@@ -61,7 +61,7 @@ def test_terminate_shuts_abandoned_task_backend_socket(monkeypatch):
 
   pool = SyncTimedbThreadPool(max_workers=1, thread_role="ingest-pool")
   try:
-    pool.apply_async(stuck)
+    res = pool.apply_async(stuck)
     assert started.wait(timeout=5)
     pool.terminate()
     assert peer.recv(1) == b""
@@ -71,6 +71,9 @@ def test_terminate_shuts_abandoned_task_backend_socket(monkeypatch):
     pool.join()
     ours.close()
     peer.close()
+  # join() after terminate() does not wait; the future resolves only after
+  # _run_task's finally has unregistered the abandoned thread.
+  res.get(timeout=5)
   assert idents[0] not in se._ABANDONED_THREAD_IDENTS
   assert pool._task_connections == {}
 
