@@ -100,6 +100,12 @@ STYLE_GUIDE = "docs/reference/documentation-style.md"
 RELEASE_NOTES = "docs/reference/release-notes.md"
 CURRENT_STATE_DOCS = tuple(d for d in EVERGREEN_DOCS if d != RELEASE_NOTES)
 PHRASING_DOCS = tuple(d for d in CURRENT_STATE_DOCS if d != STYLE_GUIDE)
+# Rule-tree indexes are not package READMEs (docs-structure-and-style.mdc,
+# "Evergreen pages and records"); only the character check covers them.
+RULE_INDEXES = (
+  "hpcperfstats/cursor-rules/RULES_README.md",
+  "monitor/cursor-rules/RULES_README.md",
+)
 
 _HISTORY_HEADING_RE = re.compile(
   r"^#+\s*(document history|change ?log|revision history)\b",
@@ -227,7 +233,7 @@ def _disallowed_chars(line: str) -> list[str]:
   ]
 
 
-@pytest.mark.parametrize("rel", EVERGREEN_DOCS)
+@pytest.mark.parametrize("rel", EVERGREEN_DOCS + RULE_INDEXES)
 def test_core_doc_chars_in_allowlist(rel):
   bad = []
   for n, line in enumerate(_doc_text(rel).splitlines(), 1):

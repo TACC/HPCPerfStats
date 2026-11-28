@@ -40,6 +40,8 @@ Pick the directory from what the reader is doing:
 
 Evergreen pages link to records only as evidence.
 
+The rule-tree indexes `hpcperfstats/cursor-rules/RULES_README.md` and `monitor/cursor-rules/RULES_README.md` are not package READMEs: they index `.mdc` rules for agents, carry no command and no `docs/` links (S9), and are maintained with the rule trees (`cursor-rules-maker.mdc`, dual registration) like the `.mdc` files beside them. They stay out of the package-README drift-guard scope and the `md_lint_files` pattern; only the character check (`RULE_INDEXES` in `test_core_docs_drift_guard.py`) covers them.
+
 ## Page templates
 
 Start every new page from its quadrant template in `docs/reference/documentation-style.md` (section "Page templates"):
