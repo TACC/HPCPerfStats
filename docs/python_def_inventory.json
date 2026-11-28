@@ -28373,7 +28373,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 11138,
+      "lineno": 11135,
       "name": "build_archive_mapping",
       "path": "hpcperfstats/dbload/lib/sync_timedb_archive_helpers.py",
       "qualname": "build_archive_mapping",

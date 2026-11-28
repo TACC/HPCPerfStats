@@ -11065,7 +11065,6 @@ def collect_stats_files_in_range(
   startdate: Any,
   enddate: Any,
   host_name_ext: Any,
-  host_scan_hints: Any | None = None,
   force_full_scan: bool = False,
   log_fn: Any | None = None,
   *,
@@ -11080,8 +11079,7 @@ def collect_stats_files_in_range(
 
   When ``mtime_days`` is a positive int, the walker uses ``--changed-within Nd``
   (incremental rescan). When ``None`` (or ``force_full_scan``), the full archive
-  ages are scanned. ``host_scan_hints`` still tracks ``__rescan_count__`` for
-  callers; per-host dir-mtime skip is retired (the walker is cheap enough).
+  ages are scanned.
 
   When startdate is ``'all'``, ``'backlog'``, or ``'current'``, every eligible file is
     returned
@@ -11096,7 +11094,6 @@ def collect_stats_files_in_range(
     enddate (Any): Time value (``datetime``, ISO string, sentinel, or
     ``None``).
     host_name_ext (Any): Host name ext passed to this helper.
-    host_scan_hints (Any | None): One of ``Any``, ``None``.
     force_full_scan (bool): Whether to enable force full scan.
     log_fn (Any | None): One of ``Any``, ``None``.
     newest_first (bool): Boolean flag for newest first.
