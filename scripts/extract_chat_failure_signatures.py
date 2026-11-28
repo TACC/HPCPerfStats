@@ -4,7 +4,7 @@ Extract failure/fix signatures from parent agent-transcript JSONL files.
 
 Walks agent-transcripts/<uuid>/<uuid>.jsonl (skips subagents/), parses each line
 as JSON, and flags rows whose text matches failure heuristics. Emits
-docs/chat_failure_registry.json for human triage.
+test_runs/chat_failure_registry.json for human triage.
 
 Usage (from HPCPerfStats/): python scripts/extract_chat_failure_signatures.py
 --transcripts-dir /path/to/agent-transcripts     --since 2026-01-04 --until
@@ -72,7 +72,7 @@ def _parse_args() -> argparse.Namespace:
   parser.add_argument(
     "--output",
     type=Path,
-    default=Path("docs/chat_failure_registry.json"),
+    default=Path("test_runs/chat_failure_registry.json"),
     help="Registry JSON output path (relative to cwd)",
   )
   parser.add_argument(
