@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from collections.abc import Mapping
@@ -15,6 +16,25 @@ from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   PERSISTENCE_ARTIFACT_REGISTRY,
 )
+
+
+def _run_populate_worker_entry(monkeypatch, shutdown) -> None:
+  """Run the populate worker loop without leaking its per-thread state.
+
+  ``_populate_pool_worker_entry`` sets the ``populate-pool`` kind (a
+  ContextVar) and the diagnostics registry for the thread it runs on; in
+  production that is a pool thread, here it is the test thread, so a later
+  test on the same thread would be allowed to scan.
+  """
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_ingest_worker_diagnostics as diag,
+    sync_timedb_populate_pool as pp,
+  )
+
+  monkeypatch.setattr(diag, "_registry", diag._registry)
+  contextvars.copy_context().run(
+    pp._populate_pool_worker_entry, "t", None, shutdown
+  )
 
 
 @pytest.mark.django_db(databases=[])
@@ -718,10 +738,12 @@ def test_populate_pool_clears_tar_hot(tmp_path, monkeypatch):
 
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   import hpcperfstats.dbload.lib.sync_timedb_archive_members_coord as coord
-  from hpcperfstats.dbload.lib import sync_timedb_populate_pool as pp
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     SyncTimedbArchiveMembersStore,
     set_process_archive_members_store,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_ingest_worker_diagnostics import (
+    get_worker_pool_kind,
   )
 
   store = SyncTimedbArchiveMembersStore(str(tmp_path))
@@ -744,7 +766,8 @@ def test_populate_pool_clears_tar_hot(tmp_path, monkeypatch):
     coord.set_ingest_tar_hot("2026-10-17", reason="populate_enqueue")
     coord.set_ingest_tar_hot("2026-10-18", reason="populate_wait")
     assert coord.ingest_tar_hot_for_day("2026-10-17")
-    pp._populate_pool_worker_entry("t", None, shutdown)
+    _run_populate_worker_entry(monkeypatch, shutdown)
+    assert get_worker_pool_kind() is None, "worker pool kind leaked"
     assert not coord.ingest_tar_hot_for_day("2026-10-17")
     assert coord.ingest_tar_hot_for_day("2026-10-18"), "waiter owns its marker"
   finally:
@@ -763,7 +786,6 @@ def test_enqueue_keeps_waiter_populate_wait_hot_reason(tmp_path, monkeypatch):
 
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   import hpcperfstats.dbload.lib.sync_timedb_archive_members_coord as coord
-  from hpcperfstats.dbload.lib import sync_timedb_populate_pool as pp
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     SyncTimedbArchiveMembersStore,
     set_process_archive_members_store,
@@ -794,7 +816,7 @@ def test_enqueue_keeps_waiter_populate_wait_hot_reason(tmp_path, monkeypatch):
     monkeypatch.setattr(
       coord, "archive_members_populate_queue_claim", _claim_once
     )
-    pp._populate_pool_worker_entry("t", None, shutdown)
+    _run_populate_worker_entry(monkeypatch, shutdown)
     assert coord.ingest_tar_hot_reason_for_day("2026-10-20") == (
       "populate_wait"
     ), "the waiter still waits; only its finally may clear the day"
@@ -814,10 +836,7 @@ def test_populate_requeue_attempts_capped(tmp_path, monkeypatch):
 
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   import hpcperfstats.dbload.lib.sync_timedb_archive_members_coord as coord
-  from hpcperfstats.dbload.lib import (
-    conf_parser as cfg,
-    sync_timedb_populate_pool as pp,
-  )
+  from hpcperfstats.dbload.lib import conf_parser as cfg
 
   monkeypatch.setattr(cfg, "get_sync_archive_retry_max_attempts", lambda: 3)
   shutdown = threading.Event()
@@ -848,5 +867,5 @@ def test_populate_requeue_attempts_capped(tmp_path, monkeypatch):
   monkeypatch.setattr(
     helpers, "execute_archive_members_populate_for_canonical", _fail
   )
-  pp._populate_pool_worker_entry("t", None, shutdown)
+  _run_populate_worker_entry(monkeypatch, shutdown)
   assert seen == {"runs": 3, "requeue": 2, "complete": 1}
