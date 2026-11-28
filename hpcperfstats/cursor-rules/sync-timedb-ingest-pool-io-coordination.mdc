@@ -51,7 +51,8 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
    The queued-day flag clears on job completion or give-up, not on claim.
    A failed job requeues until `sync_archive_retry_max_attempts`, then drops (DE-16).
    The worker clears a `populate_enqueue` hot marker in `finally` (DE-7); a `populate_wait` marker belongs to its waiter, which clears it.
-   Tests: `test_sync_timedb_archive_members_store.py::test_dequeue_populate_prefers_hot_over_cold_without_scan`, `test_sync_timedb_architecture_contract.py::test_populate_queue_complete_clears_queued_day`, `test_sync_timedb_archive_members_store.py::test_populate_requeue_attempts_capped`, `test_sync_timedb_archive_members_store.py::test_populate_pool_clears_tar_hot`.
+   `set_ingest_tar_hot` never lets `populate_enqueue` replace a reason already set, so the waiter's own enqueue keeps `populate_wait`.
+   Tests: `test_sync_timedb_archive_members_store.py::test_dequeue_populate_prefers_hot_over_cold_without_scan`, `test_sync_timedb_architecture_contract.py::test_populate_queue_complete_clears_queued_day`, `test_sync_timedb_archive_members_store.py::test_populate_requeue_attempts_capped`, `test_sync_timedb_archive_members_store.py::test_populate_pool_clears_tar_hot`, `test_sync_timedb_archive_members_store.py::test_enqueue_keeps_waiter_populate_wait_hot_reason`.
 
 ## Ingest duplicate check
 

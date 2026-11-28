@@ -1219,6 +1219,9 @@ class SyncTimedbArchiveMembersStore:
     """
     Mark a calendar day as ingest-tar-hot in memory only.
 
+    A ``populate_enqueue`` reason is kept only when the day is not already
+    hot, so it never downgrades a waiter's ``populate_wait``.
+
     Args:
       day_token (str): ISO calendar day.
       reason (str): Hot reason such as populate or chunk_prewarm.
@@ -1232,7 +1235,10 @@ class SyncTimedbArchiveMembersStore:
     """
     shard = self._shard(day_token)
     with shard.lock:
-      shard.tar_hot = str(reason)
+      # ``populate_enqueue`` is the one marker the populate worker clears, so
+      # it never replaces a reason owned by a live waiter or prewarm.
+      if reason != "populate_enqueue" or not shard.tar_hot:
+        shard.tar_hot = str(reason)
 
   def ingest_tar_hot_reason(self, day_token: str) -> str:
     """

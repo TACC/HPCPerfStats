@@ -751,6 +751,63 @@ def test_populate_pool_clears_tar_hot(tmp_path, monkeypatch):
     set_process_archive_members_store(None)
 
 
+def test_enqueue_keeps_waiter_populate_wait_hot_reason(tmp_path, monkeypatch):
+  """A waiter's ``populate_wait`` survives its own enqueue and the worker.
+
+  ``request_archive_members_populate_and_wait`` sets ``populate_wait`` and
+  then enqueues through ``enqueue_archive_members_populate``; the enqueue
+  must not downgrade the reason to ``populate_enqueue``, or the populate
+  worker clears the day while the waiter still waits.
+  """
+  import threading
+
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  import hpcperfstats.dbload.lib.sync_timedb_archive_members_coord as coord
+  from hpcperfstats.dbload.lib import sync_timedb_populate_pool as pp
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    SyncTimedbArchiveMembersStore,
+    set_process_archive_members_store,
+  )
+
+  store = SyncTimedbArchiveMembersStore(str(tmp_path))
+  set_process_archive_members_store(store)
+  shutdown = threading.Event()
+  monkeypatch.setattr(
+    helpers, "execute_archive_members_populate_for_canonical", lambda c: {}
+  )
+  try:
+    coord.set_ingest_tar_hot("2026-10-20", reason="populate_wait")
+    assert coord.enqueue_archive_members_populate(
+      "/d/2026-10-20.tar.zst", "2026-10-20"
+    )
+    assert coord.ingest_tar_hot_reason_for_day("2026-10-20") == (
+      "populate_wait"
+    )
+    claim = coord.archive_members_populate_queue_claim
+
+    def _claim_once(timeout_s=1.0):
+      job = claim(timeout_s=0.01)
+      if job is None:
+        shutdown.set()
+      return job
+
+    monkeypatch.setattr(
+      coord, "archive_members_populate_queue_claim", _claim_once
+    )
+    pp._populate_pool_worker_entry("t", None, shutdown)
+    assert coord.ingest_tar_hot_reason_for_day("2026-10-20") == (
+      "populate_wait"
+    ), "the waiter still waits; only its finally may clear the day"
+    coord.enqueue_archive_members_populate(
+      "/d/2026-10-21.tar.zst", "2026-10-21"
+    )
+    assert coord.ingest_tar_hot_reason_for_day("2026-10-21") == (
+      "populate_enqueue"
+    ), "a cold probe with no waiter still marks the day for the worker"
+  finally:
+    set_process_archive_members_store(None)
+
+
 def test_populate_requeue_attempts_capped(tmp_path, monkeypatch):
   """DE-16: a populate job that always fails stops after the attempt ceiling."""
   import threading
