@@ -31,7 +31,12 @@ def test_collect_head_metadata_parallel_matches_serial(monkeypatch, tmp_path):
   for epoch in (1700000100, 1700000200, 1700000300):
     paths.append(_write_stats_segment(host, epoch))
 
-  serial_first = helpers.collect_first_timestamps_by_path(paths)
+  serial_first = {
+    path: helpers._read_first_timestamp_from_stats_file(
+      path, helpers.parse_first_timestamp_line
+    )
+    for path in paths
+  }
   serial_identity = {}
   for path in paths:
     host_name, ts = helpers.read_stats_file_head_identity(path)

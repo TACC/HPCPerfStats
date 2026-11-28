@@ -416,7 +416,6 @@ def test_write_stats_payload_uses_insert_host_data_batch(monkeypatch):
   monkeypatch.setattr(st, "insert_proc_data_batch", lambda objs: None)
   monkeypatch.setenv("HPCPERFSTATS_HOST_INSERT_ARM", "baseline")
   monkeypatch.setenv("HPCPERFSTATS_PROC_INSERT_ARM", "baseline")
-  monkeypatch.setattr(st, "_peak_merge_proc_objs_with_existing", lambda o: o)
   monkeypatch.setattr(
     st,
     "_proc_data_row_kwargs",

@@ -33,38 +33,26 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   STREAM_ARCHIVE_TASK,
   atomic_seal_tar_to_zst,
   build_archive_mapping,
-  build_day_close_disqualified_daily_tars,
   build_remaining_raw_stats_by_daily_gz,
   collect_days_with_unmapped_closed_raw,
-  collect_first_timestamps_by_path,
-  collect_lock_sidecar_stats,
   collect_sealed_daily_archive_paths_in_range,
   collect_stats_files_in_range,
   daily_tar_needs_day_close_work,
   daily_tar_path_in_maintenance_scope,
-  daily_tar_paths_for_archive_job_tasks,
   daily_tar_paths_for_stats_paths,
-  daily_tar_paths_from_pending_archive_tasks,
   daily_tar_seal_calendar_eligible,
   dedupe_tar_keep_largest_file_per_member,
   drop_legacy_gz_if_equivalent_to_zst,
   ensure_open_daily_tar_readable,
   filter_files_to_add_to_archive,
-  find_immediate_day_close_candidates,
   get_existing_archive_members,
   get_existing_archive_members_for_daily_archive,
-  get_file_member_sizes_from_gzip_archive,
   get_mutable_tar_authority_member_map,
-  get_stats_chunk,
-  get_tar_file_tasks,
   get_tar_member_name,
   get_verified_files_to_remove,
-  ingest_stream_past_calendar_day,
   is_daily_tar_sealed_dirty,
   iter_archive_ingest_tasks,
-  iter_sealed_daily_archive_member_lines,
-  iter_tar_file_tasks,
-  merge_maintenance_skip_daily_tar_paths,
+  iter_sealed_daily_archive_member_paths,
   parse_archive_date_from_daily_tar_path,
   raw_stats_path_needs_tar_append,
   raw_stats_path_tar_append_decision,
@@ -73,13 +61,10 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   remove_verified_uncompressed_daily_tars,
   repair_truncated_daily_tar_in_place,
   replace_corrupt_tar_from_compressed_backup,
-  rescan_pending_stats_files,
-  resolve_preferred_archive_path_for_read,
   resolve_sealed_archive_path_for_ingest,
   seal_dirty_daily_archives,
   should_seal_daily_tar,
   stats_file_is_active_segment,
-  stats_path_ingest_sort_epoch,
   tar_has_duplicate_file_members,
   validate_sealed_daily_archive_for_raw_removal,
   verify_tar_archive_readable,
@@ -115,31 +100,6 @@ def test_get_tar_member_name_relative_path():
 def test_get_tar_member_name_multiple_slashes():
   """Repeated and leading slashes do not change the key."""
   assert get_tar_member_name("//a//b/c") == "b/c"
-
-
-# --- resolve_preferred_archive_path_for_read ---
-
-
-def test_resolve_preferred_archive_path_prefers_tar_when_both_exist(tmp_path):
-  """When .tar and .tar.gz exist, read from uncompressed tar."""
-  tar_p = tmp_path / "2020-01-01.tar"
-  gz_p = tmp_path / "2020-01-01.tar.gz"
-  tar_p.write_text("t")
-  gz_p.write_text("z")
-  assert resolve_preferred_archive_path_for_read(str(gz_p)) == str(tar_p)
-
-
-def test_resolve_preferred_archive_path_keeps_gz_when_no_tar(tmp_path):
-  """Only .tar.gz present: use gzip path."""
-  gz_p = tmp_path / "2020-01-01.tar.gz"
-  gz_p.write_text("z")
-  assert resolve_preferred_archive_path_for_read(str(gz_p)) == str(gz_p)
-
-
-def test_resolve_preferred_archive_path_plain_tar_unchanged(tmp_path):
-  p = tmp_path / "2020-01-01.tar"
-  p.write_text("t")
-  assert resolve_preferred_archive_path_for_read(str(p)) == str(p)
 
 
 # --- verify_tar_archive_readable / replace_corrupt_tar_from_compressed_backup ---
@@ -1259,42 +1219,6 @@ def test_verify_tar_gz_zstd_pipe_uses_helpers_thread_count(
   assert "-T13" in zstd_cmds[0]
 
 
-def test_get_file_member_sizes_from_gzip_uses_zstd_pipe_when_zstd_present(
-  monkeypatch,
-  tmp_path,
-):
-  if not shutil.which("zstd") or not zstd_gzip_supported():
-    pytest.skip("zstd gzip support required")
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz = tmp_path / "sizes.tar.gz"
-  inner = tmp_path / "body.txt"
-  inner.write_text("zzz")
-  with tarfile.open(gz, "w:gz") as tf:
-    tf.add(str(inner), arcname="only")
-
-  recorded = []
-  orig_popen = subprocess.Popen
-
-  def _wrap_popen(*args, **kwargs):
-    cmd = list(args[0]) if args else list(kwargs.get("args", []))
-    recorded.append(cmd)
-    return orig_popen(*args, **kwargs)
-
-  monkeypatch.setattr(helpers.subprocess, "Popen", _wrap_popen)
-  monkeypatch.setattr(helpers, "get_archive_zstd_thread_count", lambda: 5)
-  assert get_file_member_sizes_from_gzip_archive(str(gz)) == {"only": 3}
-  zstd_cmds = [
-    c
-    for c in recorded
-    if any("zstd" in part for part in c)
-    and "-d" in c
-    and "--format=gzip" in c
-    and "-c" in c
-  ]
-  assert "-T5" in zstd_cmds[0]
-
-
 def test_replace_corrupt_tar_from_compressed_backup_without_backup_keeps_tar(
   tmp_path,
 ):
@@ -2335,25 +2259,6 @@ def test_daily_tar_path_in_maintenance_scope_skip_and_only(tmp_path):
   )
 
 
-def test_daily_tar_paths_for_archive_job_tasks():
-  import hpcperfstats.dbload.sync_timedb as st_mod
-
-  zst_path = "/daily/2024-03-01.tar.zst"
-  tar_path = os.path.normpath(daily_tar_path_from_compressed(zst_path))
-  deferred = [
-    {
-      "task": st_mod.ArchiveTask(
-        archive_info=(zst_path, ["/raw/a"]), attempt=1
-      ),
-      "paths": ["/raw/a"],
-    }
-  ]
-  assert daily_tar_paths_for_archive_job_tasks(deferred) == frozenset(
-    [tar_path]
-  )
-  assert daily_tar_paths_for_archive_job_tasks([]) == frozenset()
-
-
 def test_should_seal_immediately_if_dirty_bypasses_idle(monkeypatch, tmp_path):
   base = 1_700_000_000
   monkeypatch.setattr(
@@ -2767,96 +2672,6 @@ def test_seal_dirty_daily_archives_isolates_per_day_failures(
   assert sealed == [ok_tar]
 
 
-# --- get_tar_file_tasks ---
-
-
-def test_get_tar_file_tasks_returns_file_members_only(tmp_path):
-  """get_tar_file_tasks returns (tar_path, member_name) for file members, not directories."""
-  tar_path = tmp_path / "test.tar"
-  a = tmp_path / "a.txt"
-  a.write_text("x")
-  (tmp_path / "subdir").mkdir()
-  sub_f = tmp_path / "subdir" / "b.txt"
-  sub_f.write_text("y")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(a), arcname="a.txt")
-    tf.add(str(tmp_path / "subdir"), arcname="subdir")
-    tf.add(str(sub_f), arcname="subdir/b.txt")
-  tasks = get_tar_file_tasks(str(tar_path))
-  assert set(tasks) == {
-    (str(tar_path), "a.txt"),
-    (str(tar_path), "subdir/b.txt"),
-  }
-
-
-def test_iter_tar_file_tasks_matches_get_tar_file_tasks(tmp_path):
-  """Streaming and eager helpers produce the same task tuples."""
-  tar_path = tmp_path / "test.tar"
-  a = tmp_path / "a.txt"
-  a.write_text("x")
-  (tmp_path / "subdir").mkdir()
-  sub_f = tmp_path / "subdir" / "b.txt"
-  sub_f.write_text("y")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(a), arcname="a.txt")
-    tf.add(str(tmp_path / "subdir"), arcname="subdir")
-    tf.add(str(sub_f), arcname="subdir/b.txt")
-
-  assert list(iter_tar_file_tasks(str(tar_path))) == get_tar_file_tasks(
-    str(tar_path)
-  )
-
-
-def test_iter_tar_file_tasks_yields_each_member_exactly_once(tmp_path):
-  """Healthy tar must not replay members through the recovery retry.
-
-  Regression: the success path fell out of the ``try`` into the trailing
-  post-restore ``yield from _iter_members()``, so every member was emitted
-  twice (a 2-member tar produced 4 ingest tasks). The sibling test above
-  compares the streaming and eager helpers against each other, so it stayed
-  green while both double-counted.
-  """
-  tar_path = tmp_path / "2024-01-01.tar"
-  for name in ("a.txt", "b.txt"):
-    (tmp_path / name).write_text("x")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(tmp_path / "a.txt"), arcname="a.txt")
-    tf.add(str(tmp_path / "b.txt"), arcname="b.txt")
-
-  tasks = list(iter_tar_file_tasks(str(tar_path)))
-  assert [name for _p, name in tasks] == ["a.txt", "b.txt"]
-  assert len(tasks) == 2
-  assert len(set(tasks)) == len(tasks)
-
-
-def test_get_tar_file_tasks_empty_tar(tmp_path):
-  """Empty tar returns empty list."""
-  tar_path = tmp_path / "empty.tar"
-  with tarfile.open(tar_path, "w"):
-    pass
-  assert get_tar_file_tasks(str(tar_path)) == []
-
-
-def test_get_tar_file_tasks_prefers_uncompressed_tar_when_both_exist(tmp_path):
-  """Deferred compression: mutable .tar wins over sibling .tar.gz for reads."""
-  day_tar = tmp_path / "2020-06-01.tar"
-  day_gz = tmp_path / "2020-06-01.tar.gz"
-  inner = tmp_path / "member.txt"
-  inner.write_text("from-plain-tar")
-  with tarfile.open(day_tar, "w") as tf:
-    tf.add(str(inner), arcname="from-tar.txt")
-  other = tmp_path / "other.txt"
-  other.write_text("from-gz-only")
-  with tarfile.open(day_gz, "w:gz") as tf:
-    tf.add(str(other), arcname="from-gz.txt")
-  tasks = get_tar_file_tasks(str(day_gz))
-  paths = {t[0] for t in tasks}
-  names = {t[1] for t in tasks}
-  assert paths == {str(day_tar)}
-  assert "from-tar.txt" in names
-  assert "from-gz.txt" not in names
-
-
 def test_iter_stream_tasks_chunked_respects_concurrency(monkeypatch):
   """Product chunk helper is gone; tests chunk locally against ingest tasks."""
   monkeypatch.setattr(
@@ -2968,123 +2783,6 @@ def test_archive_worker_process_count_uses_sync_archive_pool(monkeypatch):
   assert sta._archive_worker_process_count() == 4
   monkeypatch.setattr(sta.cfg, "get_sync_archive_pool_processes", lambda: 2)
   assert sta._archive_worker_process_count() == 2
-
-
-def test_get_tar_file_tasks_restores_corrupt_tar_from_gz(monkeypatch, tmp_path):
-  """Corrupt tar with sibling .gz is restored via zstd gzip and retried once."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = str(tmp_path / "broken.tar")
-  gz_path = f"{tar_path}.gz"
-
-  class _NoOpLock:
-    def __enter__(self):
-      return self
-
-    def __exit__(self, _exc_type, exc, tb):
-      return False
-
-  tf_calls = {"count": 0}
-  restore_calls = []
-
-  def _tf_mock(path):
-    assert path == tar_path
-    tf_calls["count"] += 1
-    if tf_calls["count"] == 1:
-      return [], 1, "corrupt tar"
-    return ["a.txt"], 0, ""
-
-  monkeypatch.setattr(helpers, "file_read_lock_wait", lambda _p: _NoOpLock())
-  monkeypatch.setattr(helpers, "file_write_lock", lambda _p: _NoOpLock())
-  monkeypatch.setattr(helpers, "_run_gnu_tf_member_names", _tf_mock)
-  monkeypatch.setattr(
-    helpers.os.path, "exists", lambda p: p in (tar_path, gz_path)
-  )
-  monkeypatch.setattr(
-    helpers.os.path,
-    "isfile",
-    lambda p: p in (tar_path, gz_path),
-  )
-  monkeypatch.setattr(
-    helpers,
-    "replace_corrupt_tar_from_compressed_backup",
-    lambda out_tar, zst, gz, threads: (
-      restore_calls.append((out_tar, zst, gz, threads)) or True
-    ),
-  )
-
-  assert get_tar_file_tasks(tar_path) == [(tar_path, "a.txt")]
-  assert tf_calls["count"] == 2
-  assert restore_calls == [
-    (
-      tar_path,
-      tar_path + ".zst",
-      gz_path,
-      helpers.get_archive_zstd_thread_count(),
-    )
-  ]
-
-
-def test_get_tar_file_tasks_raises_when_corrupt_and_no_gz(
-  monkeypatch, tmp_path
-):
-  """Corrupt tar without sibling .gz surfaces the read error."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = str(tmp_path / "broken.tar")
-
-  class _NoOpLock:
-    def __enter__(self):
-      return self
-
-    def __exit__(self, _exc_type, exc, tb):
-      return False
-
-  monkeypatch.setattr(helpers, "file_read_lock_wait", lambda _p: _NoOpLock())
-  monkeypatch.setattr(
-    helpers,
-    "_run_gnu_tf_member_names",
-    lambda _path: ([], 1, "corrupt tar"),
-  )
-  monkeypatch.setattr(helpers.os.path, "exists", lambda _p: False)
-
-  with pytest.raises(OSError):
-    get_tar_file_tasks(tar_path)
-
-
-def test_get_tar_file_tasks_raises_when_zstd_restore_fails(
-  monkeypatch, tmp_path
-):
-  """Corrupt tar with .gz still raises when zstd restore fails."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = str(tmp_path / "broken.tar")
-  gz_path = f"{tar_path}.gz"
-
-  class _NoOpLock:
-    def __enter__(self):
-      return self
-
-    def __exit__(self, _exc_type, exc, tb):
-      return False
-
-  monkeypatch.setattr(helpers, "file_read_lock_wait", lambda _p: _NoOpLock())
-  monkeypatch.setattr(
-    helpers,
-    "_run_gnu_tf_member_names",
-    lambda _path: ([], 1, "corrupt tar"),
-  )
-  monkeypatch.setattr(
-    helpers.os.path, "exists", lambda p: p in (gz_path, tar_path)
-  )
-  monkeypatch.setattr(helpers.os, "remove", lambda _p: None)
-
-  monkeypatch.setattr(
-    helpers, "decompress_compressed_to_tar", lambda *_a, **_k: False
-  )
-
-  with pytest.raises(OSError):
-    get_tar_file_tasks(tar_path)
 
 
 # --- get_existing_archive_members ---
@@ -3773,18 +3471,6 @@ def test_validate_sealed_daily_archive_validation_cache_invalidates_on_mtime_cha
   assert cache["misses"] == 2
 
 
-def test_get_file_member_sizes_from_gzip_archive_reads_gz_only(tmp_path):
-  gz = tmp_path / "x.tar.gz"
-  tar_p = tmp_path / "x.tar"
-  f = tmp_path / "inner.txt"
-  f.write_text("zzz")
-  with tarfile.open(tar_p, "w") as tf:
-    tf.add(str(f), arcname="only")
-  with tarfile.open(gz, "w:gz") as tf:
-    tf.add(str(f), arcname="only")
-  assert get_file_member_sizes_from_gzip_archive(str(gz)) == {"only": 3}
-
-
 def test_get_archive_validation_worker_count_bounds(monkeypatch):
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
@@ -3974,45 +3660,6 @@ def test_invalidate_after_daily_tar_mutation_from_tar_path(
     log_fn=None,
   )
   assert dropped == [str(tmp_path / "2026-06-04.tar.zst")]
-
-
-def test_dedupe_sealed_daily_archive_last_resort(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  zst_path = tmp_path / "2026-06-01.tar.zst"
-  zst_path.write_bytes(b"sealed")
-  calls = []
-
-  monkeypatch.setattr(
-    helpers,
-    "decompress_compressed_to_tar",
-    lambda *_a, **_k: calls.append("decompress") or True,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "dedupe_tar_keep_largest_file_per_member",
-    lambda *_a, **_k: calls.append("dedupe") or True,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "atomic_seal_tar_to_zst",
-    lambda *_a, **_k: calls.append("seal"),
-  )
-  monkeypatch.setattr(
-    helpers,
-    "invalidate_after_daily_tar_mutation",
-    lambda *_a, **_k: calls.append("invalidate"),
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_members_coord.dedupe_hint_is_set",
-    lambda *_a, **_k: True,
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_members_coord.clear_dedupe_hint",
-    lambda *_a, **_k: calls.append("clear_hint"),
-  )
-  assert helpers.dedupe_sealed_daily_archive(str(zst_path), log_fn=None)
-  assert calls == ["decompress", "dedupe", "seal", "invalidate", "clear_hint"]
 
 
 def test_get_existing_archive_members_uses_members_store(
@@ -4250,21 +3897,6 @@ def test_archive_job_done_reports_clone_counts(monkeypatch, tmp_path):
   assert "appended=1 cloned=1 copied=0 write_s=0.250" in done[0]
 
 
-def test_sort_archive_items_oldest_day_first():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    sort_archive_items_oldest_day_first,
-  )
-
-  items = [
-    ("/d/2026-03-02.tar.zst", ["b"]),
-    ("/d/2026-03-01.tar.zst", ["a"]),
-  ]
-  assert [i[0] for i in sort_archive_items_oldest_day_first(items)] == [
-    "/d/2026-03-01.tar.zst",
-    "/d/2026-03-02.tar.zst",
-  ]
-
-
 # --- get_verified_files_to_remove ---
 
 
@@ -4294,27 +3926,6 @@ def test_get_verified_files_to_remove_different_size(tmp_path):
   existing = {member_name: 2}
   to_remove = get_verified_files_to_remove([str(f1)], existing)
   assert to_remove == []
-
-
-# --- get_stats_chunk ---
-
-
-def test_get_stats_chunk_full_chunk():
-  """Full chunk returns correct slice."""
-  files = ["a", "b", "c", "d", "e"]
-  assert get_stats_chunk(files, 0, 2) == ["a", "b"]
-  assert get_stats_chunk(files, 1, 2) == ["c", "d"]
-  assert get_stats_chunk(files, 2, 2) == ["e"]
-
-
-def test_get_stats_chunk_empty_list():
-  """Empty list returns empty slice."""
-  assert get_stats_chunk([], 0, 10) == []
-
-
-def test_get_stats_chunk_out_of_range():
-  """Chunk index beyond data returns empty slice."""
-  assert get_stats_chunk(["a", "b"], 2, 2) == []
 
 
 # --- collect_stats_files_in_range ---
@@ -4519,20 +4130,6 @@ def test_collect_stats_files_in_range_includes_same_day_when_end_has_time(
   assert str(same_day) in result
 
 
-def test_collect_lock_sidecar_stats_counts_stale_and_age(tmp_path):
-  fresh = tmp_path / "fresh.fnctl.lock"
-  stale = tmp_path / "stale.fnctl.lock"
-  fresh.write_text("")
-  stale.write_text("")
-  now = time.time()
-  os.utime(fresh, (now - 5, now - 5))
-  os.utime(stale, (now - 100, now - 100))
-  stats = collect_lock_sidecar_stats(str(tmp_path), stale_after_seconds=60)
-  assert stats["lock_files"] == 2
-  assert stats["stale_lock_files"] == 1
-  assert stats["oldest_lock_age_seconds"] >= 100
-
-
 def test_collect_stats_files_in_range_sorted_oldest_first(tmp_path):
   """Results are sorted by effective timestamp, oldest first (supervisor ingest order)."""
   cn = tmp_path / ("cn001." + _ARCH_HOST_SUFFIX)
@@ -4597,89 +4194,6 @@ def test_collect_no_longer_uses_scandir_host_loop():
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
   assert not hasattr(helpers, "_collect_stats_files_in_host_dir")
-
-
-def test_rescan_pending_stats_files_excludes_processed_and_keeps_oldest_first(
-  tmp_path,
-):
-  """Rescan excludes already processed files and keeps oldest-first ordering."""
-  cn = tmp_path / ("cn001." + _ARCH_HOST_SUFFIX)
-  cn.mkdir()
-  base_ts = datetime(2020, 6, 15, 12, 0, 0)
-  old_epoch = int(base_ts.timestamp())
-  mid_epoch = int((base_ts + timedelta(minutes=1)).timestamp())
-  new_epoch = int((base_ts + timedelta(minutes=2)).timestamp())
-  for ts in [old_epoch, mid_epoch, new_epoch]:
-    p = cn / str(ts)
-    p.write_text("x")
-    os.utime(p, (ts, ts))
-
-  start = datetime(2020, 6, 1)
-  end = datetime(2020, 7, 1)
-  processed = {str(cn / str(new_epoch))}
-  pending = rescan_pending_stats_files(
-    str(tmp_path), start, end, _ARCH_HOST_SUFFIX, processed
-  )
-
-  assert [os.path.basename(p) for p in pending] == [
-    str(old_epoch),
-    str(mid_epoch),
-  ]
-
-
-def test_rescan_pending_incremental_uses_mtime_find(monkeypatch, tmp_path):
-  """Incremental rescan passes mtime_days into find-backed collect."""
-  calls = []
-
-  def _spy_collect(*args, **kwargs):
-    calls.append(dict(kwargs))
-    return ["/archive/h/1"]
-
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.collect_stats_files_in_range",
-    _spy_collect,
-  )
-  hints = {"__rescan_count__": 1}
-  pending = rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    _ARCH_HOST_SUFFIX,
-    set(),
-    host_scan_hints=hints,
-    full_rescan_every=100,
-    mtime_days=1,
-  )
-  assert pending == ["/archive/h/1"]
-  assert calls and calls[0].get("force_full_scan") is False
-  assert calls[0].get("mtime_days") == 1
-
-
-def test_rescan_pending_full_every_n_uses_full_find(monkeypatch, tmp_path):
-  """Every full_rescan_everyth rescan forces full-age find (mtime_days cleared)."""
-  calls = []
-
-  def _spy_collect(*args, **kwargs):
-    calls.append(dict(kwargs))
-    return []
-
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.collect_stats_files_in_range",
-    _spy_collect,
-  )
-  hints = {"__rescan_count__": 0}
-  rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    _ARCH_HOST_SUFFIX,
-    set(),
-    host_scan_hints=hints,
-    full_rescan_every=2,
-    mtime_days=1,
-  )
-  assert calls[0].get("force_full_scan") is True
-  assert calls[0].get("mtime_days") is None
 
 
 def test_day_scoped_closed_raw_serializes_archive_wide_collect(
@@ -4811,25 +4325,6 @@ def test_day_scoped_closed_raw_walk_splits_paths_by_day_and_shares_errors(
       _ARCH_HOST_SUFFIX,
     )
   assert not helpers._DAY_SCOPED_CLOSED_RAW_WALK._running
-
-
-def test_build_unprocessed_uses_find_backed_collect(monkeypatch, tmp_path):
-  """Unprocessed-raw builder inherits find-backed collect_stats_files_in_range."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  seen = {}
-
-  def _spy(directory, startdate, enddate, host_name_ext, **kwargs):
-    seen["called"] = True
-    seen["directory"] = directory
-    return []
-
-  monkeypatch.setattr(helpers, "collect_stats_files_in_range", _spy)
-  helpers.build_unprocessed_raw_by_daily_tar(
-    str(tmp_path), _ARCH_HOST_SUFFIX, str(tmp_path / "daily")
-  )
-  assert seen.get("called") is True
-  assert seen.get("directory") == str(tmp_path)
 
 
 def test_collect_stats_files_in_range_uses_filename_epoch_when_mtime_outside(
@@ -5091,61 +4586,6 @@ def test_build_archive_mapping_uses_precomputed_first_timestamp(tmp_path):
   assert str(stats_file) in next(iter(mapping.values()))
 
 
-def test_collect_first_timestamps_by_path(tmp_path):
-  f1 = tmp_path / "f1"
-  f2 = tmp_path / "f2"
-  f1.write_text("1709123456 job1 cn001\n")
-  f2.write_text("no timestamp\n")
-  timestamps = collect_first_timestamps_by_path([str(f1), str(f2)])
-  assert timestamps == {str(f1): "1709123456"}
-
-
-def test_rescan_pending_stats_files_uses_hints_with_periodic_full_sweep(
-  tmp_path,
-):
-  """``__rescan_count__`` advances; full sweep every N still rediscovers paths."""
-  host = tmp_path / ("n." + _ARCH_HOST_SUFFIX)
-  host.mkdir()
-  ts = int(datetime(2020, 6, 15, 12, 0, 0).timestamp())
-  f1 = host / str(ts)
-  f1.write_text("x")
-  # Recent mtime so incremental -mtime find still sees the file.
-  now = time.time()
-  os.utime(f1, (now, now))
-  hints = {}
-  first = rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    _ARCH_HOST_SUFFIX,
-    set(),
-    host_scan_hints=hints,
-    full_rescan_every=2,
-  )
-  second = rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    _ARCH_HOST_SUFFIX,
-    set(),
-    host_scan_hints=hints,
-    full_rescan_every=2,
-  )
-  third = rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    _ARCH_HOST_SUFFIX,
-    set(),
-    host_scan_hints=hints,
-    full_rescan_every=2,
-  )
-  assert len(first) == 1
-  assert len(second) == 1  # incremental mtime find still sees recent file
-  assert len(third) == 1
-  assert hints.get("__rescan_count__") == 3
-
-
 def _patch_archive_gate_pass(monkeypatch):
   import hpcperfstats.dbload.sync_timedb as st
 
@@ -5390,22 +4830,6 @@ def test_resolve_sealed_archive_path_none_when_tar_only(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
-def test_iter_sealed_daily_archive_member_lines_zst_only(tmp_path):
-  zst_p, tar_p = _write_sealed_daily_archive(
-    tmp_path,
-    day="2024-03-03",
-    member_name="host/stats.txt",
-    body="payload-line\n",
-    keep_tar=False,
-  )
-  assert not os.path.isfile(tar_p)
-  members = list(iter_sealed_daily_archive_member_lines(zst_p))
-  assert len(members) == 1
-  assert members[0][0] == "host/stats.txt"
-  assert members[0][1] == ["payload-line\n"]
-
-
-@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
 def test_iter_sealed_daily_archive_member_paths_spools_to_disk(tmp_path):
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     iter_sealed_daily_archive_member_paths,
@@ -5586,7 +5010,8 @@ def test_ingest_does_not_write_decompress_artifacts(monkeypatch, tmp_path):
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.decompress_compressed_to_tar",
     _spy_decompress,
   )
-  list(iter_sealed_daily_archive_member_lines(zst_p))
+  for _name, dest in iter_sealed_daily_archive_member_paths(zst_p):
+    os.remove(dest)
   after = set(os.listdir(tmp_path))
   assert decompress_calls == []
   new_files = after - before
@@ -5658,7 +5083,7 @@ def test_stream_archive_skips_oversize_member(monkeypatch, tmp_path):
     "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_max_file_read_bytes",
     lambda: 4,
   )
-  members = list(iter_sealed_daily_archive_member_lines(zst_p))
+  members = list(iter_sealed_daily_archive_member_paths(zst_p))
   assert members == []
 
 
@@ -6233,28 +5658,6 @@ def test_validate_for_raw_removal_skips_auto_seal_when_disabled(tmp_path):
   assert zst_path.exists()
 
 
-def test_daily_tar_paths_from_pending_archive_tasks_handles_heap_and_items():
-  import types
-
-  task = types.SimpleNamespace(
-    archive_info=("/arch/2024-03-01.tar.zst", ["/raw/a"])
-  )
-  heap_entry = (0.0, 1, 123.0, {"task": task, "paths": ["/raw/a"]})
-  plain_item = {
-    "task": types.SimpleNamespace(
-      archive_info=("/arch/2024-03-02.tar.gz", ["/raw/b"])
-    )
-  }
-  result = daily_tar_paths_from_pending_archive_tasks([heap_entry, plain_item])
-  assert result == frozenset(
-    {
-      os.path.normpath("/arch/2024-03-01.tar"),
-      os.path.normpath("/arch/2024-03-02.tar"),
-    }
-  )
-  assert daily_tar_paths_from_pending_archive_tasks([]) == frozenset()
-
-
 def test_daily_tar_paths_for_stats_paths_uses_first_ts_then_filename_epoch():
   archive_dir = "/arch"
   epoch_day = datetime(2024, 4, 5, 1, 0, 0)
@@ -6267,21 +5670,6 @@ def test_daily_tar_paths_for_stats_paths_uses_first_ts_then_filename_epoch():
   )
   assert os.path.normpath("/arch/2024-04-05.tar") in result
   assert os.path.normpath("/arch/2024-04-06.tar") in result
-
-
-def test_merge_maintenance_skip_daily_tar_paths_unions_unmapped_days():
-  archive_dir = "/arch"
-  unmapped_day = datetime(2024, 5, 2, 2, 0, 0)
-  unmapped_path = f"/raw/host/{int(unmapped_day.timestamp())}"
-  mapping = {"/arch/2024-05-01.tar.zst": ["/raw/host/1"]}
-  merged = merge_maintenance_skip_daily_tar_paths(
-    ["/arch/2024-05-09.tar"],
-    closed_paths=[unmapped_path],
-    mapping=mapping,
-    tgz_archive_dir=archive_dir,
-  )
-  assert os.path.normpath("/arch/2024-05-09.tar") in merged
-  assert os.path.normpath("/arch/2024-05-02.tar") in merged
 
 
 def test_remove_verified_uncompressed_daily_tars_skips_unmapped_day_via_skip_paths(
@@ -6759,57 +6147,6 @@ def test_raise_if_ingest_day_skipped_reads_store_skip_dict(
     set_process_archive_members_store(None)
 
 
-def test_sealed_archive_member_has_exact_size_early_exit(
-  monkeypatch,
-  tmp_path,
-  _clear_daily_archive_members_cache,
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  day_gz = tmp_path / "2024-06-11.tar.gz"
-  inner_target = tmp_path / "target.txt"
-  inner_target.write_text("x")
-  inner_noise = tmp_path / "noise.txt"
-  inner_noise.write_text("padding")
-  with tarfile.open(day_gz, "w:gz") as tf:
-    tf.add(str(inner_target), arcname="host/target")
-    for i in range(50):
-      tf.add(str(inner_noise), arcname=f"noise/{i}")
-
-  iter_count = {"n": 0}
-  real_stream = helpers._stream_compressed_archive_members
-
-  def counting_stream(path, on_member, **kwargs):
-    def counted_on_member(name, size):
-      iter_count["n"] += 1
-      on_member(name, size)
-
-    return real_stream(path, counted_on_member, **kwargs)
-
-  monkeypatch.setattr(
-    helpers, "_stream_compressed_archive_members", counting_stream
-  )
-  sealed = str(day_gz)
-  assert (
-    helpers._sealed_archive_member_has_exact_size(
-      sealed,
-      "host/target",
-      1,
-    )
-    is True
-  )
-  assert iter_count["n"] == 1
-  iter_count["n"] = 0
-  assert (
-    helpers._sealed_archive_member_has_exact_size(
-      sealed,
-      "missing/member",
-      1,
-    )
-    is False
-  )
-
-
 def test_daily_archive_has_member_falls_back_when_populate_raises(
   monkeypatch,
   tmp_path,
@@ -6852,24 +6189,11 @@ def test_daily_archive_has_member_falls_back_when_populate_raises(
     "_daily_archive_member_match_via_store",
     _raise,
   )
-  local_point_calls = {"n": 0}
-
-  def _count_local_point(*_a, **_k):
-    local_point_calls["n"] += 1
-    return False
-
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_member_has_exact_size",
-    _count_local_point,
-  )
   try:
     with pytest.raises(
       ArchiveMembersStoreUnavailableError, match="populate failed"
     ):
       helpers.daily_archive_has_member_with_size(sealed, "host/raw", 4)
-    # No local sealed point lookup may be invented as a fallback.
-    assert local_point_calls["n"] == 0
   finally:
     set_process_archive_members_store(None)
 
@@ -6899,7 +6223,6 @@ def test_ingest_sealed_path_uses_populate_not_parallel_point(
     tf.add(str(inner), arcname="host/raw")
   sealed = str(day_gz)
   populate_calls = {"n": 0}
-  point_calls = {"n": 0}
   _install_members_store(tmp_path)
 
   def _track_populate(_sealed_path, _cache_key, tar_path=None):
@@ -6912,12 +6235,6 @@ def test_ingest_sealed_path_uses_populate_not_parallel_point(
     )
     return members
 
-  def _forbidden_point_lookup(*_a, **_k):
-    point_calls["n"] += 1
-    raise AssertionError(
-      "ingest must not run local point lookup before store populate"
-    )
-
   monkeypatch.setattr(
     helpers.cfg,
     "get_sync_archive_members_cache_enabled",
@@ -6928,18 +6245,12 @@ def test_ingest_sealed_path_uses_populate_not_parallel_point(
     "_populate_members_from_sealed_scan",
     _track_populate,
   )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_member_has_exact_size",
-    _forbidden_point_lookup,
-  )
   token = set_worker_pool_kind("populate-pool")
   try:
     assert helpers.get_existing_archive_members_for_daily_archive(sealed) == {
       "host/raw": 4,
     }
     assert populate_calls["n"] == 1
-    assert point_calls["n"] == 0
   finally:
     reset_worker_pool_kind(token)
     set_process_archive_members_store(None)
@@ -7325,24 +6636,12 @@ def test_ingest_waiters_no_local_zstd_while_lock_held(
   with tarfile.open(day_gz, "w:gz") as tf:
     tf.add(str(inner), arcname="host/raw")
   sealed = str(day_gz)
-  point_calls = {"n": 0}
   store = _install_members_store(tmp_path)
-
-  def _forbidden_point_lookup(*_a, **_k):
-    point_calls["n"] += 1
-    raise AssertionError(
-      "waiters must not run local point lookup while populate held"
-    )
 
   monkeypatch.setattr(
     helpers.cfg,
     "get_sync_archive_members_cache_enabled",
     lambda: True,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_member_has_exact_size",
-    _forbidden_point_lookup,
   )
 
   # Forbid the actual decompression, not the populate wrapper: entering
@@ -7380,7 +6679,6 @@ def test_ingest_waiters_no_local_zstd_while_lock_held(
     t_wait = threading.Thread(target=_waiter)
     t_wait.start()
     time.sleep(0.05)
-    assert point_calls["n"] == 0
     store.finish_populate(
       keys.day_token,
       keys.identity,
@@ -7390,7 +6688,6 @@ def test_ingest_waiters_no_local_zstd_while_lock_held(
     t_wait.join(timeout=2)
     assert done["exc"] is None
     assert done["ok"] is True
-    assert point_calls["n"] == 0
     assert get_process_archive_members_store() is store
   finally:
     set_process_archive_members_store(None)
@@ -8238,87 +7535,6 @@ def test_prior_day_tar_removed_at_seal_when_keep_false(monkeypatch, tmp_path):
   assert zst_path.is_file()
 
 
-def test_iter_tar_file_tasks_falls_back_to_gz_when_zst_corrupt(
-  monkeypatch, tmp_path
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = tmp_path / "2020-01-04.tar"
-  zst_path = tmp_path / "2020-01-04.tar.zst"
-  gz_path = tmp_path / "2020-01-04.tar.gz"
-  tar_path.write_text("bad")
-  zst_path.write_text("bad-zst")
-  gz_path.write_text("good-gz-placeholder")
-  calls = []
-
-  def _fake_decomp(
-    compressed_path,
-    out_tar_path,
-    thread_count,
-    *,
-    remove_compressed=True,
-    **kwargs,
-  ):
-    del thread_count, remove_compressed, kwargs
-    calls.append(str(compressed_path))
-    if str(compressed_path).endswith(".tar.zst"):
-      return False
-    inner = tmp_path / "inn.txt"
-    inner.write_text("ok")
-    with tarfile.open(str(out_tar_path), "w") as tf:
-      tf.add(str(inner), arcname="only.txt")
-    return True
-
-  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _fake_decomp)
-  members = list(helpers.iter_tar_file_tasks(str(tar_path)))
-  assert members
-  assert str(zst_path) in calls
-  assert str(gz_path) in calls
-
-
-def test_iter_tar_file_tasks_restore_uses_sealed_keep_policy(
-  monkeypatch, tmp_path
-):
-  """Corrupt-tar recovery must route through replace_corrupt (sealed-keep gate)."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = tmp_path / "2020-01-06.tar"
-  zst_path = tmp_path / "2020-01-06.tar.zst"
-  tar_path.write_text("bad")
-  zst_path.write_bytes(b"sealed")
-  inner = tmp_path / "only.txt"
-  inner.write_text("ok")
-  with tarfile.open(str(tar_path), "w") as tf:
-    tf.add(str(inner), arcname="only.txt")
-
-  open_calls = {"n": 0}
-
-  def _fake_tf_list(path):
-    open_calls["n"] += 1
-    if open_calls["n"] == 1:
-      return [], 1, "corrupt"
-    return ["only.txt"], 0, ""
-
-  restore_kwargs = {}
-
-  def _spy_replace(tar_out, zst, gz, threads):
-    restore_kwargs.update(
-      {"tar": tar_out, "zst": zst, "gz": gz, "threads": threads},
-    )
-    return True
-
-  monkeypatch.setattr(helpers, "_run_gnu_tf_member_names", _fake_tf_list)
-  monkeypatch.setattr(
-    helpers,
-    "replace_corrupt_tar_from_compressed_backup",
-    _spy_replace,
-  )
-  members = list(helpers.iter_tar_file_tasks(str(tar_path)))
-  assert members == [(str(tar_path), "only.txt")]
-  assert restore_kwargs["zst"] == str(zst_path)
-  assert open_calls["n"] == 2
-
-
 def test_validate_sealed_restores_corrupt_tar_before_fail_closed(
   monkeypatch, tmp_path
 ):
@@ -8452,209 +7668,6 @@ def test_collect_days_with_unmapped_closed_raw_buckets_unmapped_only():
   assert os.path.normpath("/arch/2024-05-01.tar") not in result
 
 
-def test_build_day_close_disqualified_daily_tars_ignores_pending_ingest():
-  archive_dir = "/arch"
-
-  def d(day):
-    return os.path.normpath(f"/arch/2024-06-{day:02}.tar")
-
-  pending_day = datetime(2024, 6, 1, 3, 0, 0)
-  pending_path = f"/raw/host/{int(pending_day.timestamp())}"
-  disqualified = build_day_close_disqualified_daily_tars(
-    tgz_archive_dir=archive_dir,
-    pending_stats_paths=[pending_path],
-    inflight_paths=[],
-  )
-  assert d(1) not in disqualified
-
-
-def test_build_day_close_disqualified_daily_tars_unions_all_sources():
-  archive_dir = "/arch"
-
-  def d(day):
-    return os.path.normpath(f"/arch/2024-06-{day:02}.tar")
-
-  pending_day = datetime(2024, 6, 1, 3, 0, 0)
-  inflight_day = datetime(2024, 6, 2, 3, 0, 0)
-  pending_path = f"/raw/host/{int(pending_day.timestamp())}"
-  inflight_path = f"/raw/host/{int(inflight_day.timestamp())}"
-  disqualified = build_day_close_disqualified_daily_tars(
-    tgz_archive_dir=archive_dir,
-    remaining_raw_by_gz={"/arch/2024-06-03.tar.zst": ["/raw/x"]},
-    pending_stats_paths=[pending_path],
-    inflight_paths=[inflight_path],
-    pending_append_by_daily_tar={d(4): {"/raw/y"}, d(9): set()},
-    in_flight_archive_tars=[d(5)],
-    pending_archive_task_tars=[d(6)],
-    unmapped_closed_raw_tars=[d(7)],
-  )
-  assert d(1) not in disqualified  # pending ingest no longer disqualifies
-  assert d(2) in disqualified  # inflight append
-  assert d(3) in disqualified  # remaining raw on disk
-  assert d(4) in disqualified  # non-empty append cache
-  assert d(5) in disqualified  # in-flight archive job
-  assert d(6) in disqualified  # queued archive task
-  assert d(7) in disqualified  # unmapped closed raw
-  assert d(9) not in disqualified  # empty append-cache bucket ignored
-
-
-def test_stats_path_ingest_sort_epoch_matches_collect_order(tmp_path):
-  host_dir = tmp_path / "host.hpc"
-  host_dir.mkdir()
-  older = host_dir / "1000"
-  newer = host_dir / "2000"
-  older.write_text("x")
-  newer.write_text("y")
-  assert stats_path_ingest_sort_epoch(str(older)) == 1000
-  assert stats_path_ingest_sort_epoch(str(newer)) == 2000
-  collected = collect_stats_files_in_range(
-    str(tmp_path), "all", None, ".hpc", force_full_scan=True
-  )
-  assert collected == [str(older), str(newer)]
-
-
-def test_ingest_stream_past_calendar_day_empty_pending():
-  day = date(2020, 1, 1)
-  assert ingest_stream_past_calendar_day(
-    day,
-    pending_stats_paths=[],
-    max_sort_epoch_for_day=None,
-  )
-
-
-def test_ingest_stream_past_calendar_day_blocks_same_day_pending():
-  day = date(2020, 1, 1)
-  epoch = int(datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp())
-  pending = [f"/raw/host.hpc/{epoch}"]
-  assert not ingest_stream_past_calendar_day(
-    day,
-    pending_stats_paths=pending,
-    max_sort_epoch_for_day=epoch,
-  )
-
-
-def test_ingest_stream_past_calendar_day_true_when_min_pending_after_day():
-  day = date(2020, 1, 1)
-  day1_epoch = int(datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp())
-  day2_epoch = int(datetime(2020, 1, 2, 12, tzinfo=UTC).timestamp())
-  pending = [f"/raw/host.hpc/{day2_epoch}"]
-  assert ingest_stream_past_calendar_day(
-    day,
-    pending_stats_paths=pending,
-    max_sort_epoch_for_day=day1_epoch,
-  )
-
-
-def test_ingest_stream_past_calendar_day_restart_without_epoch_history():
-  day = date(2020, 1, 1)
-  day2_epoch = int(datetime(2020, 1, 2, 12, tzinfo=UTC).timestamp())
-  pending = [f"/raw/host.hpc/{day2_epoch}"]
-  assert ingest_stream_past_calendar_day(
-    day,
-    pending_stats_paths=pending,
-    max_sort_epoch_for_day=None,
-  )
-
-
-def test_find_immediate_day_close_candidates_orders_oldest_first(tmp_path):
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_old = str(daily_dir / "2020-01-01.tar")
-  tar_new = str(daily_dir / "2020-01-02.tar")
-  open(tar_old, "wb").close()
-  open(tar_new, "wb").close()
-  day2_ts = datetime(2020, 1, 2, 12, tzinfo=UTC).timestamp()
-  pending_path = tmp_path / "raw_day2"
-  pending_path.write_text("stats")
-  os.utime(pending_path, (day2_ts, day2_ts))
-  pending = [str(pending_path)]
-  result = find_immediate_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    candidate_tar_paths=[tar_new, tar_old],
-    disqualified_daily_tars=set(),
-    unprocessed_by_tar={
-      os.path.normpath(tar_new): pending,
-    },
-    local_tz=UTC,
-  )
-  assert result == [os.path.normpath(tar_old)]
-
-
-def test_find_immediate_day_close_candidates_skips_disqualified(tmp_path):
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = str(daily_dir / "2020-01-01.tar")
-  open(tar_path, "wb").close()
-  result = find_immediate_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    candidate_tar_paths=[tar_path],
-    disqualified_daily_tars={os.path.normpath(tar_path)},
-    unprocessed_by_tar={},
-    local_tz=UTC,
-  )
-  assert result == []
-
-
-def test_find_immediate_day_close_candidates_retries_when_tar_dropped_hint_but_tar_exists(
-  tmp_path,
-  monkeypatch,
-):
-  """Hint drift: ``tar_dropped`` phase with ``.tar`` still on disk must re-enqueue."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers_mod
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = str(daily_dir / "2020-01-01.tar")
-  open(tar_path, "wb").close()
-  monkeypatch.setattr(helpers_mod, "tar_day_dirty_by_mtime", lambda _p: False)
-  result = find_immediate_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    candidate_tar_paths=[tar_path],
-    disqualified_daily_tars=set(),
-    unprocessed_by_tar={},
-    local_tz=UTC,
-    day_phases={os.path.normpath(tar_path): {"phase": "tar_dropped"}},
-  )
-  assert result == [os.path.normpath(tar_path)]
-
-
-def test_find_immediate_day_close_candidates_requires_unprocessed_map(tmp_path):
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = str(daily_dir / "2020-01-01.tar")
-  open(tar_path, "wb").close()
-  assert (
-    find_immediate_day_close_candidates(
-      tgz_archive_dir=str(daily_dir),
-      candidate_tar_paths=[tar_path],
-      disqualified_daily_tars=set(),
-      unprocessed_by_tar=None,
-      local_tz=UTC,
-    )
-    == []
-  )
-
-
-def test_augment_unprocessed_by_tar_with_pending_paths(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    augment_unprocessed_by_tar_with_pending_paths,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_path, "wb").close()
-  day_epoch = int(datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp())
-  pending_path = f"/raw/host.hpc/{day_epoch}"
-  augmented = augment_unprocessed_by_tar_with_pending_paths(
-    {},
-    pending_stats_paths=[pending_path],
-    tgz_archive_dir=str(daily_dir),
-    checkpoint_paths=set(),
-  )
-  assert augmented[tar_path] == [pending_path]
-
-
 def test_daily_tar_eligible_for_day_close_submit_requires_checkpoint_complete(
   tmp_path,
 ):
@@ -8726,73 +7739,6 @@ def test_daily_tar_eligible_for_day_close_submit_allows_closed_raw_on_disk(
   )
   assert eligible
   assert reason == ""
-
-
-def test_build_unprocessed_raw_by_daily_tar_subtracts_checkpoint(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    build_unprocessed_raw_by_daily_tar,
-    load_checkpoint_path_set,
-  )
-
-  host = tmp_path / "n.integration.test"
-  host.mkdir()
-  day = date(2021, 3, 15)
-  ts = int(datetime(day.year, day.month, day.day, 10, tzinfo=UTC).timestamp())
-  seg = host / str(ts)
-  seg.write_text(f"{ts} job1 cn001\nline\n")
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = str(daily_dir / "2021-03-15.tar")
-  open(tar_path, "wb").close()
-  checkpoint_path = tmp_path / ".sync_timedb_state.json"
-  checkpoint_path.write_text(
-    json.dumps(
-      [
-        {
-          "path": str(seg),
-          "size": seg.stat().st_size,
-          "mtime": int(seg.stat().st_mtime),
-        }
-      ]
-    )
-  )
-  assert str(seg) in load_checkpoint_path_set(str(checkpoint_path))
-  unprocessed = build_unprocessed_raw_by_daily_tar(
-    str(tmp_path),
-    ".integration.test",
-    str(daily_dir),
-    checkpoint_path=str(checkpoint_path),
-  )
-  assert unprocessed.get(os.path.normpath(tar_path), []) == []
-
-
-def test_find_immediate_day_close_uses_checkpoint_not_pending(tmp_path):
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = str(daily_dir / "2020-01-01.tar")
-  open(tar_path, "wb").close()
-  day_epoch = int(datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp())
-  host_dir = tmp_path / "host.hpc"
-  host_dir.mkdir()
-  raw_path = str(host_dir / str(day_epoch))
-  open(raw_path, "wb").close()
-  pending_same_day = [raw_path]
-  result = find_immediate_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    candidate_tar_paths=[tar_path],
-    disqualified_daily_tars=set(),
-    unprocessed_by_tar={},
-    local_tz=UTC,
-  )
-  assert result == [os.path.normpath(tar_path)]
-  result_blocked = find_immediate_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    candidate_tar_paths=[tar_path],
-    disqualified_daily_tars=set(),
-    unprocessed_by_tar={os.path.normpath(tar_path): pending_same_day},
-    local_tz=UTC,
-  )
-  assert result_blocked == []
 
 
 def test_classify_day_close_candidates_reports_reasons(tmp_path):
@@ -8914,153 +7860,6 @@ def test_build_remaining_raw_accepts_snapshot_no_nested_collect(
   assert result == snapshot.remaining_raw_by_gz
 
 
-def test_live_unprocessed_reconcile_uses_snapshot_no_collect(
-  monkeypatch, tmp_path
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    build_live_unprocessed_by_tar_for_reconcile,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    ArchiveMaintenanceSnapshot,
-  )
-
-  collect_calls = {"n": 0}
-
-  def boom_collect(*_a, **_k):
-    collect_calls["n"] += 1
-    return []
-
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.collect_stats_files_in_range",
-    boom_collect,
-  )
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_norm = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  raw_path = str(tmp_path / "host.example.com" / "123")
-  snapshot = ArchiveMaintenanceSnapshot(
-    closed_paths=[raw_path],
-    mapping={str(daily_dir / "2020-01-01.tar.zst"): [raw_path]},
-    first_timestamp_by_path={raw_path: 123.0},
-  )
-  result = build_live_unprocessed_by_tar_for_reconcile(
-    str(tmp_path),
-    "example.com",
-    str(daily_dir),
-    checkpoint_paths=set(),
-    maintenance_snapshot=snapshot,
-  )
-  assert collect_calls["n"] == 0
-  assert tar_norm in result
-  assert raw_path in result[tar_norm]
-
-
-def test_live_unprocessed_reconcile_live_path_collects_when_no_snapshot(
-  monkeypatch,
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    build_live_unprocessed_by_tar_for_reconcile,
-  )
-
-  collect_calls = {"n": 0}
-
-  def fake_collect(archive_data_dir, start, end, host_name_ext, **kwargs):
-    collect_calls["n"] += 1
-    host_dir = tmp_path / ("n." + host_name_ext)
-    host_dir.mkdir(parents=True, exist_ok=True)
-    seg = host_dir / "100"
-    seg.write_text("100 job1 host\n")
-    return [str(seg)]
-
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.collect_stats_files_in_range",
-    fake_collect,
-  )
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  build_live_unprocessed_by_tar_for_reconcile(
-    str(tmp_path),
-    "example.com",
-    str(daily_dir),
-    checkpoint_paths=set(),
-    maintenance_snapshot=None,
-  )
-  assert collect_calls["n"] == 1
-
-
-def test_prepend_checkpoint_blocked_paths_not_excluded_when_processed():
-  """Checkpoint-blocked paths must not be dropped when still in processed_files."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    prepend_checkpoint_incomplete_paths_to_pending,
-  )
-
-  blocked = ["/a", "/b"]
-  processed = {"/a", "/x"}
-  blocked_set = set(blocked)
-  reconcile_exclude = processed - blocked_set
-  merged = prepend_checkpoint_incomplete_paths_to_pending(
-    ["/c"],
-    blocked,
-    exclude=reconcile_exclude,
-  )
-  assert merged == ["/a", "/b", "/c"]
-  legacy = prepend_checkpoint_incomplete_paths_to_pending(
-    ["/c"],
-    blocked,
-    exclude=processed,
-  )
-  assert legacy == ["/b", "/c"]
-
-
-def test_prepend_checkpoint_incomplete_paths_to_pending_dedupes_and_orders():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    prepend_checkpoint_incomplete_paths_to_pending,
-  )
-
-  pending = ["/b", "/c"]
-  blocked = ["/a", "/b"]
-  merged = prepend_checkpoint_incomplete_paths_to_pending(
-    pending,
-    blocked,
-    exclude={"/x"},
-  )
-  assert merged == ["/a", "/b", "/c"]
-
-
-def test_pending_minus_chunk_non_prefix_oldest_tar():
-  """Non-prefix chunk must not use pending[len(chunk):] (drops head, requeues chunk)."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    pending_minus_chunk,
-  )
-
-  pending = ["/p/A", "/p/B", "/p/C", "/p/D", "/p/E"]
-  chunk = ["/p/C", "/p/E"]
-  assert pending_minus_chunk(pending, chunk) == ["/p/A", "/p/B", "/p/D"]
-  # Prefix-slice bug would yield pending[2:] == [C, D, E] (wrong).
-  assert pending[len(chunk) :] == ["/p/C", "/p/D", "/p/E"]
-
-
-def test_pending_minus_chunk_prefix_matches_slice():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    pending_minus_chunk,
-  )
-
-  pending = ["/p/A", "/p/B", "/p/C", "/p/D"]
-  chunk = ["/p/A", "/p/B"]
-  assert pending_minus_chunk(pending, chunk) == pending[len(chunk) :]
-
-
-def test_pending_minus_chunk_normpath_and_order():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    pending_minus_chunk,
-  )
-
-  pending = ["/p/A", "/p/B", "/p/C"]
-  chunk = ["/p/./B"]
-  assert pending_minus_chunk(pending, chunk) == ["/p/A", "/p/C"]
-
-
 def test_resolved_checkpoint_path_set_includes_memory_entries(tmp_path):
   """In-memory checkpoint entries count before disk flush."""
   from collections import deque
@@ -9135,91 +7934,6 @@ def test_resolved_checkpoint_path_set_survives_concurrent_deque_mutation(
   finally:
     stop.set()
     worker.join(timeout=2.0)
-
-
-def test_build_live_unprocessed_blocked_drops_after_memory_checkpoint(
-  tmp_path,
-):
-  """Stale accrual blocked paths drop when merged checkpoint has them."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    build_live_unprocessed_by_tar_for_reconcile,
-    resolved_checkpoint_path_set,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    ArchiveMaintenanceSnapshot,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_norm = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_norm, "wb").close()
-  raw_path = str(tmp_path / "host.example.com" / "123")
-  os.makedirs(os.path.dirname(raw_path), exist_ok=True)
-  open(raw_path, "wb").close()
-  stat = os.stat(raw_path)
-  memory_entries = [
-    {
-      "path": raw_path,
-      "size": int(stat.st_size),
-      "mtime": int(stat.st_mtime),
-    }
-  ]
-  checkpoint_path = str(tmp_path / ".sync_timedb_state.json")
-  snapshot = ArchiveMaintenanceSnapshot(
-    closed_paths=[raw_path],
-    mapping={str(daily_dir / "2020-01-01.tar.zst"): [raw_path]},
-    first_timestamp_by_path={raw_path: 123.0},
-  )
-  stale = build_live_unprocessed_by_tar_for_reconcile(
-    str(tmp_path),
-    "example.com",
-    str(daily_dir),
-    checkpoint_path=checkpoint_path,
-    checkpoint_paths=set(),
-    maintenance_snapshot=snapshot,
-  )
-  assert raw_path in stale.get(tar_norm, [])
-  merged = resolved_checkpoint_path_set(checkpoint_path, memory_entries)
-  cleared = build_live_unprocessed_by_tar_for_reconcile(
-    str(tmp_path),
-    "example.com",
-    str(daily_dir),
-    checkpoint_path=checkpoint_path,
-    checkpoint_paths=merged,
-    maintenance_snapshot=snapshot,
-  )
-  assert cleared.get(tar_norm, []) == []
-
-
-def test_oldest_checkpoint_incomplete_tar_returns_oldest_on_disk_day(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    oldest_checkpoint_incomplete_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_old = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  tar_new = os.path.normpath(str(daily_dir / "2020-01-02.tar"))
-  open(tar_old, "wb").close()
-  open(tar_new, "wb").close()
-  d_old = datetime(2020, 1, 1, 12, tzinfo=UTC)
-  d_new = datetime(2020, 1, 2, 12, tzinfo=UTC)
-  raw_old = tmp_path / "old"
-  raw_new = tmp_path / "new"
-  raw_old.write_text("a")
-  raw_new.write_text("b")
-  os.utime(raw_old, (d_old.timestamp(), d_old.timestamp()))
-  os.utime(raw_new, (d_new.timestamp(), d_new.timestamp()))
-  unprocessed = {
-    tar_new: [str(raw_new)],
-    tar_old: [str(raw_old)],
-  }
-  assert (
-    oldest_checkpoint_incomplete_tar(
-      unprocessed, tgz_archive_dir=str(daily_dir)
-    )
-    == tar_old
-  )
 
 
 def test_classify_ghost_unprocessed_becomes_awaiting_janitor_discover(tmp_path):
@@ -10364,512 +9078,6 @@ def test_archive_append_cold_store_completes_with_inflight_first(
   assert "archive_job_done" in combined
 
 
-def test_pending_reconcile_fingerprint_updates_when_incomplete_drops():
-  """post_finalize live incomplete_n must refresh reuse fingerprint.
-
-  Operator signature: post_finalize incomplete_n=1694 then cap skipped
-  unchanged_incomplete incomplete_n=2185 (stale fingerprint).
-  """
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    try_reuse_pending_reconcile_unprocessed_cache,
-  )
-
-  cached_old = {"/daily/2026-07-20.tar": ["a"] * 10}
-  cached_new = {"/daily/2026-07-20.tar": ["a"] * 5}
-  tar = "/hpcperfstats/daily_archive/2026-07-20.tar"
-  mono = 1000.0
-  stale = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached_old,
-    last_mono=mono,
-    mono_now=mono + 30.0,
-    ttl_s=120.0,
-    hard_ceiling_s=900.0,
-    last_incomplete_n=2185,
-    last_oldest_tar=tar,
-    stall_incomplete_n=None,
-    newest_first=False,
-    last_newest_first=False,
-  )
-  assert stale is not None
-  assert stale[3] == "unchanged_incomplete"
-  assert stale[2] == 2185
-  fresh = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached_new,
-    last_mono=mono + 31.0,
-    mono_now=mono + 60.0,
-    ttl_s=120.0,
-    hard_ceiling_s=900.0,
-    last_incomplete_n=1694,
-    last_oldest_tar=tar,
-    stall_incomplete_n=None,
-    newest_first=False,
-    last_newest_first=False,
-  )
-  assert fresh is not None
-  assert fresh[2] == 1694
-  assert fresh[3] == "unchanged_incomplete"
-
-
-def test_try_reuse_pending_reconcile_unprocessed_cache_skip_vs_rescan():
-  """Same oldest+incomplete reuses past soft TTL until hard ceiling; zero incomplete rescans."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    try_reuse_pending_reconcile_unprocessed_cache,
-  )
-
-  cached = {"/archive/2020-01-01.tar": ["/a/1", "/a/2"]}
-  reused = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=150.0,
-    ttl_s=120.0,
-    last_incomplete_n=72,
-    last_oldest_tar="/archive/2020-01-01.tar",
-  )
-  assert reused is not None
-  assert reused[0] is cached
-  assert reused[1] == "/archive/2020-01-01.tar"
-  assert reused[2] == 72
-  assert reused[3] == "unchanged_incomplete"
-
-  # Past soft TTL (120s) but under hard ceiling - still reuse (reconcile-tax fix).
-  past_soft = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=230.0,
-    ttl_s=120.0,
-    hard_ceiling_s=900.0,
-    last_incomplete_n=72,
-    last_oldest_tar="/archive/2020-01-01.tar",
-  )
-  assert past_soft is not None
-  assert past_soft[3] == "unchanged_incomplete"
-
-  past_ceiling = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=1000.0 + 100.0,
-    ttl_s=120.0,
-    hard_ceiling_s=900.0,
-    last_incomplete_n=72,
-    last_oldest_tar="/archive/2020-01-01.tar",
-  )
-  assert past_ceiling is None
-
-  zero_inc = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=110.0,
-    ttl_s=120.0,
-    last_incomplete_n=0,
-    last_oldest_tar="/archive/2020-01-01.tar",
-  )
-  assert zero_inc is None
-
-  stall = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=110.0,
-    ttl_s=120.0,
-    last_incomplete_n=72,
-    last_oldest_tar="/archive/2020-01-01.tar",
-    stall_incomplete_n=72,
-  )
-  assert stall is not None
-  assert stall[3] == "oldest_day_gate_stall_unchanged"
-
-  # Stall fingerprint also reuses past soft TTL until hard ceiling.
-  stall_past_soft = try_reuse_pending_reconcile_unprocessed_cache(
-    cached=cached,
-    last_mono=100.0,
-    mono_now=350.0,
-    ttl_s=120.0,
-    hard_ceiling_s=900.0,
-    last_incomplete_n=72,
-    last_oldest_tar="/archive/2020-01-01.tar",
-    stall_incomplete_n=72,
-  )
-  assert stall_past_soft is not None
-  assert stall_past_soft[3] == "oldest_day_gate_stall_unchanged"
-
-
-def test_reconcile_orphan_inflight_for_oldest_tar_reclaims_without_archive_job(
-  tmp_path,
-):
-  """Orphan inflight paths on oldest tar are reclaimed when no archive owns them."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    reconcile_orphan_inflight_for_oldest_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  d1 = datetime(2020, 1, 1, 12, tzinfo=UTC)
-  tar_a = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_a, "wb").close()
-  blocked = []
-  for i in range(3):
-    path = tmp_path / (f"b{i}")
-    path.write_text("1000 job cn001\n")
-    os.utime(path, (d1.timestamp(), d1.timestamp()))
-    blocked.append(str(path))
-  inflight = set(blocked)
-  reclaimed = reconcile_orphan_inflight_for_oldest_tar(
-    oldest_tar=tar_a,
-    blocked_paths=blocked,
-    inflight_archive_paths=inflight,
-    pending_append_by_daily_tar={},
-    in_flight_archive_tars=set(),
-    tgz_archive_dir=str(daily_dir),
-    reclaim_throttle_s=0.0,
-  )
-  assert set(reclaimed) == set(blocked)
-
-
-def test_reconcile_orphan_inflight_skips_active_archive_job(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    reconcile_orphan_inflight_for_oldest_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  d1 = datetime(2020, 1, 1, 12, tzinfo=UTC)
-  tar_a = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_a, "wb").close()
-  path = str(tmp_path / "blocked")
-  path_obj = tmp_path / "blocked"
-  path_obj.write_text("1000 job cn001\n")
-  os.utime(path_obj, (d1.timestamp(), d1.timestamp()))
-  reclaimed = reconcile_orphan_inflight_for_oldest_tar(
-    oldest_tar=tar_a,
-    blocked_paths=[path],
-    inflight_archive_paths={path},
-    pending_append_by_daily_tar={},
-    in_flight_archive_tars={tar_a},
-    tgz_archive_dir=str(daily_dir),
-    reclaim_throttle_s=0.0,
-  )
-  assert reclaimed == []
-
-
-def test_reconcile_orphan_inflight_reclaims_cross_day_bucket_mismatch(tmp_path):
-  """Cross-day bucket blocked paths in inflight are reclaimed without archive job."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    reconcile_orphan_inflight_for_oldest_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  d2 = datetime(2020, 1, 2, 12, tzinfo=UTC)
-  tar_a = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  tar_b = os.path.normpath(str(daily_dir / "2020-01-02.tar"))
-  open(tar_a, "wb").close()
-  open(tar_b, "wb").close()
-  path_obj = tmp_path / "cross_day_blocked"
-  path_obj.write_text("1000 job cn001\n")
-  os.utime(path_obj, (d2.timestamp(), d2.timestamp()))
-  path = str(path_obj)
-  logs = []
-  reclaimed = reconcile_orphan_inflight_for_oldest_tar(
-    oldest_tar=tar_a,
-    blocked_paths=[path],
-    inflight_archive_paths={path},
-    pending_append_by_daily_tar={},
-    in_flight_archive_tars=set(),
-    tgz_archive_dir=str(daily_dir),
-    reclaim_throttle_s=0.0,
-    log_fn=lambda msg, **kwargs: logs.append(str(msg)),
-  )
-  assert reclaimed == [path]
-  assert any("cross_day_n=1" in line for line in logs)
-  assert any("detail=cross_day_bucket" in line for line in logs)
-
-
-def test_reconcile_orphan_inflight_skips_cross_day_when_calendar_tar_active(
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    reconcile_orphan_inflight_for_oldest_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  d2 = datetime(2020, 1, 2, 12, tzinfo=UTC)
-  tar_a = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  tar_b = os.path.normpath(str(daily_dir / "2020-01-02.tar"))
-  open(tar_a, "wb").close()
-  open(tar_b, "wb").close()
-  path_obj = tmp_path / "cross_day_blocked"
-  path_obj.write_text("1000 job cn001\n")
-  os.utime(path_obj, (d2.timestamp(), d2.timestamp()))
-  path = str(path_obj)
-  reclaimed = reconcile_orphan_inflight_for_oldest_tar(
-    oldest_tar=tar_a,
-    blocked_paths=[path],
-    inflight_archive_paths={path},
-    pending_append_by_daily_tar={},
-    in_flight_archive_tars={tar_b},
-    tgz_archive_dir=str(daily_dir),
-    reclaim_throttle_s=0.0,
-  )
-  assert reclaimed == []
-
-
-def test_sort_pending_stats_paths_oldest_first(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    sort_pending_stats_paths_oldest_first,
-  )
-
-  base_ts = int(datetime(2020, 6, 15, 12, 0, 0, tzinfo=UTC).timestamp())
-  paths = []
-  for offset in (2, 0, 1):
-    path = tmp_path / str(base_ts + offset * 60)
-    path.write_text("x")
-    paths.append(str(path))
-  sorted_paths = sort_pending_stats_paths_oldest_first(paths)
-  assert [os.path.basename(path) for path in sorted_paths] == [
-    str(base_ts),
-    str(base_ts + 60),
-    str(base_ts + 120),
-  ]
-
-
-def test_merge_rescan_discovered_into_pending_retains_quiet_host(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    merge_rescan_discovered_into_pending,
-  )
-
-  host_a = tmp_path / ("a." + _ARCH_HOST_SUFFIX)
-  host_b = tmp_path / ("b." + _ARCH_HOST_SUFFIX)
-  host_a.mkdir()
-  host_b.mkdir()
-  may_ts = int(datetime(2026, 5, 22, 12, tzinfo=UTC).timestamp())
-  jun_ts = int(datetime(2026, 6, 24, 12, tzinfo=UTC).timestamp())
-  may_path = host_a / str(may_ts)
-  jun_path = host_b / str(jun_ts)
-  may_path.write_text("x")
-  jun_path.write_text("x")
-  existing = [str(may_path)]
-  discovered = [str(jun_path)]
-  merged = merge_rescan_discovered_into_pending(
-    existing,
-    discovered,
-    processed_exclude=set(),
-  )
-  assert merged == [str(may_path), str(jun_path)]
-
-
-def test_cap_pending_sort_retains_global_oldest_head():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    cap_pending_stats_file_list,
-    sort_pending_stats_paths_oldest_first,
-  )
-
-  may_paths = [f"/archive/host/{1000000 + index}" for index in range(1000)]
-  handoff_paths = [f"/archive/host/{2000000 + index}" for index in range(1500)]
-  merged = handoff_paths + may_paths
-  capped = cap_pending_stats_file_list(
-    sort_pending_stats_paths_oldest_first(merged),
-    2000,
-    log_fn=lambda *_a, **_k: None,
-  )
-  assert capped[0] == may_paths[0]
-  assert len(capped) == 2000
-  assert may_paths[-1] in capped
-
-
-def test_rescan_force_snapshot_paths_uses_closed_list_despite_rescan_count(
-  tmp_path,
-  monkeypatch,
-):
-  """force_snapshot_paths unions coordinator snap with live find (not snap-only)."""
-  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  snap_path = host_dir / "snap.stats"
-  walk_path = host_dir / "walk.stats"
-  snap_path.write_text("1\n", encoding="utf-8")
-  walk_path.write_text("1\n", encoding="utf-8")
-  hints = {"__rescan_count__": 3}
-  monkeypatch.setattr(
-    helpers,
-    "collect_stats_files_in_range",
-    lambda *_a, **_k: [str(walk_path)],
-  )
-  result = helpers.rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    "cluster.test",
-    set(),
-    host_scan_hints=hints,
-    startup_closed_paths=[str(snap_path)],
-    force_snapshot_paths=True,
-  )
-  assert result == [str(snap_path), str(walk_path)]
-  assert hints["__rescan_count__"] == 4
-
-
-def test_rescan_force_snapshot_merges_incremental_find_for_post_snapshot_closes(
-  tmp_path,
-  monkeypatch,
-):
-  """Idle-refill stall: processed snap paths + new find close -> pending=[new].
-
-  Production signature (hpcperfstats04): force_snapshot_paths=True freezes on a
-  stale coordinator closed_paths list already in processed_files while newly
-  closed segments accrue on disk. Union with collect_stats_files_in_range must
-  recover the find-only path after exclude.
-  """
-  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  processed_path = host_dir / "already_ingested.stats"
-  new_closed_path = host_dir / "post_snapshot_close.stats"
-  processed_path.write_text("1\n", encoding="utf-8")
-  new_closed_path.write_text("1\n", encoding="utf-8")
-  find_calls = []
-
-  def _fake_collect(*_a, **kwargs):
-    find_calls.append(dict(kwargs))
-    return [str(new_closed_path)]
-
-  monkeypatch.setattr(helpers, "collect_stats_files_in_range", _fake_collect)
-  # full_rescan_every=5 with __rescan_count__=1 makes this a non-full tick
-  # (1 % 5 != 0), so the idle-refill union find must stay mtime-bounded rather
-  # than escalating to a full-age walk.
-  result = helpers.rescan_pending_stats_files(
-    str(tmp_path),
-    "current",
-    None,
-    "cluster.test",
-    {str(processed_path)},
-    host_scan_hints={"__rescan_count__": 1},
-    full_rescan_every=5,
-    startup_closed_paths=[str(processed_path)],
-    force_snapshot_paths=True,
-  )
-  assert result == [str(new_closed_path)]
-  assert len(find_calls) == 1
-  assert find_calls[0].get("force_full_scan") is False
-  assert find_calls[0].get("mtime_days") is not None
-
-
-def test_rescan_force_full_snapshot_without_force_flag_stays_snapshot_only(
-  tmp_path,
-  monkeypatch,
-):
-  """Non-idle should_force_full + snap must remain snapshot-only (T2 fast-path)."""
-  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  snap_path = host_dir / "snap.stats"
-  walk_path = host_dir / "walk.stats"
-  snap_path.write_text("1\n", encoding="utf-8")
-  walk_path.write_text("1\n", encoding="utf-8")
-  find_calls = []
-
-  def _fake_collect(*_a, **_k):
-    find_calls.append(1)
-    return [str(walk_path)]
-
-  monkeypatch.setattr(helpers, "collect_stats_files_in_range", _fake_collect)
-  # __rescan_count__ % full_every == 0 -> should_force_full True without idle force.
-  result = helpers.rescan_pending_stats_files(
-    str(tmp_path),
-    "all",
-    None,
-    "cluster.test",
-    set(),
-    host_scan_hints={"__rescan_count__": 0},
-    full_rescan_every=1,
-    startup_closed_paths=[str(snap_path)],
-    force_snapshot_paths=False,
-  )
-  assert result == [str(snap_path)]
-  assert find_calls == []
-
-
-def test_supplement_pending_paths_from_closed_paths_refills_toward_max(
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    supplement_pending_paths_from_closed_paths,
-  )
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  closed = []
-  for index in range(10):
-    path = host_dir / (f"seg_{index}.stats")
-    path.write_text("1\n", encoding="utf-8")
-    closed.append(str(path))
-  capped = supplement_pending_paths_from_closed_paths(
-    [closed[0]],
-    closed_paths=closed,
-    max_size=5,
-    processed_exclude=set(),
-    log_fn=lambda *_a, **_k: None,
-  )
-  assert len(capped) == 5
-  assert capped[0] == closed[0]
-
-
-def test_cross_day_db_complete_helper_contract():
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    all_ingest_outcomes_db_skip_head_tail,
-    chunk_was_cross_day_defer_dispatch,
-  )
-
-  oldest_tar = "/archive/daily/2026-05-26.tar"
-  tgz = "/archive/daily"
-  june_path = "/archive/host.cluster.test/2026-06-01_12-00-00.stats"
-  assert chunk_was_cross_day_defer_dispatch(
-    [june_path],
-    oldest_tar,
-    incomplete_n=2,
-    tgz_archive_dir=tgz,
-  )
-  outcomes = [(june_path, "db_skip", "head_tail")]
-  assert all_ingest_outcomes_db_skip_head_tail(outcomes)
-  assert not all_ingest_outcomes_db_skip_head_tail(
-    [(june_path, "ingested", "no")],
-  )
-
-
-def test_oldest_checkpoint_incomplete_tar_skips_cross_day_only(tmp_path):
-  """May-27 with only July-mapped path is not oldest; next aligned day wins."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    oldest_checkpoint_incomplete_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  may27 = os.path.normpath(str(daily_dir / "2026-05-27.tar"))
-  may29 = os.path.normpath(str(daily_dir / "2026-05-29.tar"))
-  open(may27, "wb").close()
-  open(may29, "wb").close()
-  d_july = datetime(2026, 7, 3, 12, tzinfo=UTC)
-  d_may29 = datetime(2026, 5, 29, 12, tzinfo=UTC)
-  cross = tmp_path / "cross_july"
-  aligned = tmp_path / "aligned_may29"
-  cross.write_text("x")
-  aligned.write_text("x")
-  os.utime(cross, (d_july.timestamp(), d_july.timestamp()))
-  os.utime(aligned, (d_may29.timestamp(), d_may29.timestamp()))
-  unprocessed = {
-    may27: [str(cross)],
-    may29: [str(aligned)],
-  }
-  assert (
-    oldest_checkpoint_incomplete_tar(
-      unprocessed, tgz_archive_dir=str(daily_dir)
-    )
-    == may29
-  )
-
-
 def test_day_close_eligibility_ignores_cross_day_unprocessed(tmp_path):
   """checkpoint_incomplete is false when only misaligned paths remain."""
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
@@ -10893,26 +9101,6 @@ def test_day_close_eligibility_ignores_cross_day_unprocessed(tmp_path):
   )
   assert eligible
   assert reason == ""
-
-
-def test_disq_reasons_checkpoint_incomplete_aligned_only(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    build_disqualification_reasons_by_tar,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  may27 = os.path.normpath(str(daily_dir / "2026-05-27.tar"))
-  open(may27, "wb").close()
-  d_july = datetime(2026, 7, 3, 12, tzinfo=UTC)
-  cross = tmp_path / "cross_july"
-  cross.write_text("x")
-  os.utime(cross, (d_july.timestamp(), d_july.timestamp()))
-  reasons = build_disqualification_reasons_by_tar(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={may27: [str(cross)]},
-  )
-  assert "checkpoint_incomplete" not in reasons.get(may27, set())
 
 
 def test_classify_no_stale_checkpoint_incomplete_when_unprocessed_zero(
@@ -11026,180 +9214,7 @@ def test_blocking_tar_drop_excludes_cross_day_filename(tmp_path, monkeypatch):
   assert str(cross) not in paths
 
 
-def test_supplement_at_max_replaces_with_older_closed_paths(tmp_path):
-  """Full queue of June paths + older closed_paths -> head is older."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    supplement_pending_paths_from_closed_paths,
-  )
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  d_may = datetime(2026, 5, 30, 12, tzinfo=UTC)
-  d_june = datetime(2026, 6, 7, 12, tzinfo=UTC)
-  may_paths = []
-  june_paths = []
-  for index in range(5):
-    may_path = host_dir / (f"may_{index}")
-    june_path = host_dir / (f"june_{index}")
-    may_path.write_text("1\n", encoding="utf-8")
-    june_path.write_text("1\n", encoding="utf-8")
-    os.utime(may_path, (d_may.timestamp() + index, d_may.timestamp() + index))
-    os.utime(
-      june_path, (d_june.timestamp() + index, d_june.timestamp() + index)
-    )
-    may_paths.append(str(may_path))
-    june_paths.append(str(june_path))
-  # Use numeric basenames so oldest-first sort uses epochs.
-  may_epoch = int(d_may.timestamp())
-  june_epoch = int(d_june.timestamp())
-  may_named = []
-  june_named = []
-  for index in range(5):
-    may_p = host_dir / str(may_epoch + index)
-    june_p = host_dir / str(june_epoch + index)
-    may_p.write_text("1\n", encoding="utf-8")
-    june_p.write_text("1\n", encoding="utf-8")
-    may_named.append(str(may_p))
-    june_named.append(str(june_p))
-  logs = []
-  capped = supplement_pending_paths_from_closed_paths(
-    june_named,
-    closed_paths=may_named + june_named,
-    max_size=5,
-    processed_exclude=set(),
-    log_fn=lambda msg, **_k: logs.append(str(msg)),
-  )
-  assert len(capped) == 5
-  assert capped[0] == may_named[0]
-  assert all(path in may_named for path in capped)
-  assert any("pending cap supplement replace" in line for line in logs)
-
-
-def test_supplement_stats_only_retainable_candidates(tmp_path, monkeypatch):
-  """Full queue + exclusively newer closed candidates -> zero isfile calls."""
-  import os as os_mod
-
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    supplement_pending_paths_from_closed_paths,
-  )
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  older = []
-  newer = []
-  for index in range(5):
-    old_p = host_dir / str(1_700_000_000 + index)
-    new_p = host_dir / str(1_800_000_000 + index)
-    old_p.write_text("1\n", encoding="utf-8")
-    new_p.write_text("1\n", encoding="utf-8")
-    older.append(str(old_p))
-    newer.append(str(new_p))
-  isfile_calls = []
-  real_isfile = os_mod.path.isfile
-
-  def counting_isfile(path):
-    isfile_calls.append(path)
-    return real_isfile(path)
-
-  monkeypatch.setattr(os_mod.path, "isfile", counting_isfile)
-  capped = supplement_pending_paths_from_closed_paths(
-    older,
-    closed_paths=newer,
-    max_size=5,
-    processed_exclude=set(),
-    log_fn=lambda *_a, **_k: None,
-  )
-  assert capped == older
-  assert isfile_calls == []
-
-
-def test_supplement_result_matches_legacy_ordering(tmp_path):
-  """Sort-then-stat result matches legacy isfile-everything for both modes."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    cap_pending_stats_file_list,
-    sort_pending_stats_paths_oldest_first,
-    supplement_pending_paths_from_closed_paths,
-  )
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir(parents=True)
-  all_paths = []
-  for index in range(20):
-    path = host_dir / str(1_700_000_100 + (index * 7) % 20)
-    if not path.exists():
-      path.write_text("1\n", encoding="utf-8")
-    all_paths.append(str(path))
-  # Drop two paths from disk to exercise missing-file filtering.
-  os.unlink(all_paths[3])
-  os.unlink(all_paths[11])
-  before = all_paths[5:10]
-  closed = list(all_paths)
-
-  def legacy(paths, closed_paths, max_size, newest_first):
-    exclude = set()
-    seen = set(paths or ())
-    result = list(paths or ())
-    for path in closed_paths or ():
-      if not path or path in exclude or path in seen:
-        continue
-      if not os.path.isfile(path):
-        continue
-      seen.add(path)
-      result.append(path)
-    return cap_pending_stats_file_list(
-      sort_pending_stats_paths_oldest_first(result, newest_first=newest_first),
-      max_size,
-      log_fn=lambda *_a, **_k: None,
-      newest_first=newest_first,
-    )
-
-  for newest_first in (False, True):
-    got = supplement_pending_paths_from_closed_paths(
-      before,
-      closed_paths=closed,
-      max_size=8,
-      processed_exclude=set(),
-      log_fn=lambda *_a, **_k: None,
-      newest_first=newest_first,
-    )
-    expect = legacy(before, closed, 8, newest_first)
-    assert got == expect
-
-
-def test_newest_first_pending_helpers_preserve_dispatch_order(tmp_path):
-  """Newest-first mode keeps the newest retained paths at the dispatch head."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    cap_pending_stats_file_list,
-    merge_rescan_discovered_into_pending,
-    sort_pending_stats_paths_oldest_first,
-  )
-
-  host_dir = tmp_path / "host.cluster.test"
-  host_dir.mkdir()
-  base_epoch = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp())
-  paths = []
-  for offset in range(3):
-    path = host_dir / str(base_epoch + offset)
-    path.write_text("1\n", encoding="utf-8")
-    paths.append(str(path))
-
-  assert sort_pending_stats_paths_oldest_first(
-    paths, newest_first=True
-  ) == list(reversed(paths))
-  assert cap_pending_stats_file_list(
-    paths,
-    2,
-    log_fn=None,
-    newest_first=True,
-  ) == [paths[2], paths[1]]
-  assert merge_rescan_discovered_into_pending(
-    [paths[0]],
-    [paths[2], paths[1]],
-    newest_first=True,
-  ) == [paths[2], paths[1], paths[0]]
-
-
-def test_collect_and_rescan_newest_first_treat_current_as_unfiltered(tmp_path):
+def test_collect_newest_first_treats_current_as_unfiltered(tmp_path):
   """Current mode scans all closed paths and returns newest paths first."""
   host_dir = tmp_path / ("host." + _ARCH_HOST_SUFFIX)
   host_dir.mkdir()
@@ -11217,17 +9232,6 @@ def test_collect_and_rescan_newest_first_treat_current_as_unfiltered(tmp_path):
       "current",
       None,
       _ARCH_HOST_SUFFIX,
-      newest_first=True,
-    )
-    == expected
-  )
-  assert (
-    rescan_pending_stats_files(
-      str(tmp_path),
-      "current",
-      None,
-      _ARCH_HOST_SUFFIX,
-      processed_files=set(),
       newest_first=True,
     )
     == expected

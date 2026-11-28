@@ -877,17 +877,6 @@ def test_write_stage_applies_listend_statement_timeout(monkeypatch):
   assert any("statement_timeout" in s for s in executed)
 
 
-def test_sync_timedb_peak_merge_delegates_to_shared_helper():
-  """sync_timedb peak merge must call shared parsing helper (no local Q OR)."""
-  import inspect
-
-  from hpcperfstats.dbload import sync_timedb as st
-
-  src = inspect.getsource(st._peak_merge_proc_objs_with_existing)
-  assert "peak_merge_proc_objs_with_existing" in src
-  assert "Q()" not in src
-
-
 def test_worker_main_configures_blas_before_numpy(monkeypatch):
   """Regression: listend DB workers must cap OpenBLAS before parsing imports numpy.
 

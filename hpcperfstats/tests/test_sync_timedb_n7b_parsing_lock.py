@@ -386,16 +386,6 @@ def test_sealed_populate_scan_fn_defers_on_member():
   assert "defer_on_member=True" in src
 
 
-def test_sealed_member_size_lookup_keeps_in_stream_callback():
-  """Early-exit size lookup must pass defer_on_member=False."""
-  import inspect
-
-  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
-
-  src = inspect.getsource(helpers._sealed_archive_member_has_exact_size)
-  assert "defer_on_member=False" in src
-
-
 def _assert_decode_outside_lock(tmp_path, monkeypatch, runner):
   """Shared probe: ``_decode_stats_readline`` must not run under SH."""
   stats = tmp_path / "host.example.com" / "1709123456"

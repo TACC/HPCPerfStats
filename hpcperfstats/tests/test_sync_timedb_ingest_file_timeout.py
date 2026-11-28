@@ -57,38 +57,14 @@ def test_run_ingest_timed_uses_resolved_timeout(monkeypatch, tmp_path):
   monkeypatch.setattr(st.signal, "setitimer", fake_setitimer, raising=False)
   monkeypatch.setattr(st, "record_worker_stage", lambda *_a, **_k: None)
   monkeypatch.setattr(st, "clear_worker_stage", lambda: None, raising=False)
-  monkeypatch.setattr(
-    st, "_log_long_ingest_timeout_budget_if_needed", lambda *_a, **_k: None
-  )
 
   assert st._run_ingest_timed(str(stats_file), "parse", lambda: "ok") == "ok"
   assert seen == []
 
 
-def test_ingest_per_file_timeout_log_min_default():
-  assert st.INGEST_PER_FILE_TIMEOUT_LOG_MIN_S == 7200.0
-
-
 def test_c672_017_class_budget_covers_slow_cohort_success():
   """Internal size budget helper is gone; leftover purge covers absence."""
   assert not hasattr(st, "resolve_ingest_per_file_timeout_s")
-
-
-def test_long_timeout_budget_no_warn_log(monkeypatch, tmp_path, capsys):
-  """Long-budget WARN path stays idle when timeout_s is 0."""
-  stats_file = tmp_path / "segment"
-  stats_file.write_bytes(b"x")
-  monkeypatch.setattr(st, "record_worker_stage", lambda *_a, **_k: None)
-  st._log_long_ingest_timeout_budget_if_needed(str(stats_file), 0.0)
-  out = capsys.readouterr().out
-  assert "WARN: ingest per-file timeout budget" not in out
-
-
-def test_long_timeout_budget_skips_small_files(monkeypatch, tmp_path, capsys):
-  stats_file = tmp_path / "segment"
-  stats_file.write_bytes(b"x")
-  st._log_long_ingest_timeout_budget_if_needed(str(stats_file), 0.0)
-  assert "WARN: ingest per-file timeout budget" not in capsys.readouterr().out
 
 
 def test_warn_if_pool_stall_wall_helper_gone():
@@ -213,9 +189,6 @@ def test_ingest_populate_wait_survives_sigalrm(monkeypatch, tmp_path):
   threading.Thread(target=_finish_populate, daemon=True).start()
   monkeypatch.setattr(st, "record_worker_stage", lambda *_a, **_k: None)
   monkeypatch.setattr(st, "clear_worker_stage", lambda: None, raising=False)
-  monkeypatch.setattr(
-    st, "_log_long_ingest_timeout_budget_if_needed", lambda *_a, **_k: None
-  )
 
   stats_file = tmp_path / "segment"
   stats_file.write_bytes(b"x")
@@ -238,9 +211,6 @@ def test_parse_still_times_out_without_populate_wait(monkeypatch, tmp_path):
   monkeypatch.setattr(st.cfg, "get_sync_ingest_stall_idle_s", lambda: 0.0)
   monkeypatch.setattr(st, "record_worker_stage", lambda *_a, **_k: None)
   monkeypatch.setattr(st, "clear_worker_stage", lambda: None, raising=False)
-  monkeypatch.setattr(
-    st, "_log_long_ingest_timeout_budget_if_needed", lambda *_a, **_k: None
-  )
 
   stats_file = tmp_path / "segment"
   stats_file.write_bytes(b"x")
@@ -292,9 +262,6 @@ def test_ingest_timeout_during_streaming_parse_not_quarantined(
   )
   monkeypatch.setattr(st, "update_worker_substage", lambda *_a, **_k: None)
   monkeypatch.setattr(st, "record_worker_stage", lambda *_a, **_k: None)
-  monkeypatch.setattr(
-    st, "_log_long_ingest_timeout_budget_if_needed", lambda *_a, **_k: None
-  )
   monkeypatch.setattr(
     st, "_log_ingest_per_file_timeout", lambda *_a, **_k: None
   )

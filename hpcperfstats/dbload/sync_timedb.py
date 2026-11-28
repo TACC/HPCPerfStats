@@ -29,12 +29,8 @@ Attributes:
   _ingest_emit: Task-local emit mode (``insert`` or empty for COPY bytes).
   _ingest_codon_slot_lock: Guards sticky Codon slot assignment.
   _ingest_codon_slot_next: Next sticky slot index for an ingest thread.
-  INGEST_PER_FILE_TIMEOUT_LOG_MIN_S: Attribute.
   INGEST_STALL_WATCHDOG_IDLE_S: Attribute.
-  PENDING_RECONCILE_UNPROCESSED_HARD_CEILING_S: Attribute.
-  PENDING_RECONCILE_UNPROCESSED_TTL_S: Attribute.
   SYNC_TIMEDB_CHECKPOINT_BASENAME: Attribute.
-  SYNC_TIMEDB_CHECKPOINT_FLUSH_EVERY_FILES: Attribute.
   SYNC_TIMEDB_PROCESS_TITLE: Attribute.
   _ARCHIVE_SKIP_FROM_OUTCOME: Attribute.
   _DB_COMPLETE_REASON_TO_SKIP: Attribute.
@@ -48,10 +44,7 @@ Attributes:
   _HEAP_RELEASE_EVERY_N_CHUNKS: Mid-chunk gc.collect / malloc_trim cadence.
   _heap_release_chunk_n: Per-task mid-chunk heap-release counter ContextVar.
   _INGEST_WRITE_FRAME_SLICE_ROWS: Internal COPY/ORM slice width per flush.
-  _PROC_DATA_UPDATE_FIELDS: Attribute.
-  _SUPERVISOR_CHILD_REAP_INTERVAL_S: Attribute.
   _SYNC_TIMEDB_INGEST_INLINE_ENV: Attribute.
-  _TREE_RSS_DEFER_SLEEP_SECONDS: Attribute.
   INGEST_WRITE_PHASE_KEYS: Closed-book write-phase timing key names.
   INGEST_WRITE_DETAIL_KEYS: COPY detail phases nested under db_execute (logged).
   INGEST_WRITE_LOG_KEYS: Phase + detail keys emitted on ingest outcome lines.
@@ -64,7 +57,6 @@ Attributes:
   _ingest_write_campaign_lock: Mutex for write campaign totals.
   _ingest_write_phases: Per-file write-phase ContextVar.
   _ingest_write_telem_on: Process-wide closed-book write telemetry enable.
-  _last_supervisor_child_reap_mono: Attribute.
   _sealed_archive_ingest_progress: Attribute.
   archive_thread_count: Attribute.
   chunk_size: Attribute.
@@ -143,10 +135,7 @@ from hpcperfstats.dbload.lib.multiprocessing_pool_health import (
   alive_pool_worker_count,
   hard_exit_pool_worker_error,
   pool_workers_all_idle,
-  reap_pool_worker_pids,
-  reap_zombie_children_of_self,
   terminate_pool_bounded,  # noqa: F401
-  warn_unreaped_zombie_children,
 )
 from hpcperfstats.dbload.lib.print_utils import (
   ingest_logging,
@@ -296,12 +285,6 @@ days_to_process = 5
 # Bound processed-file tracking to avoid unbounded set growth in long runs.
 processed_files_max_size = 200000
 SYNC_TIMEDB_CHECKPOINT_BASENAME = ".sync_timedb_state.json"
-SYNC_TIMEDB_CHECKPOINT_FLUSH_EVERY_FILES = (
-  cfg.get_sync_checkpoint_flush_batch_size()
-)
-
-
-INGEST_PER_FILE_TIMEOUT_LOG_MIN_S = 7200.0
 
 
 class IngestPerFileTimeoutError(TimeoutError):
@@ -358,36 +341,6 @@ class IngestPerFileTimeoutError(TimeoutError):
     super().__init__(
       f"ingest per-file timeout path={self.path} size_bytes={self.size_bytes} elapsed_s={self.elapsed_s:.3f} bytes_per_s={rate:.0f} stage={self.stage}"
     )
-
-
-def _log_long_ingest_timeout_budget_if_needed(
-  stats_file: str,
-  timeout_s: Any,
-) -> None:
-  """
-  Record long per-file budgets on the worker registry only (no WARN log).
-
-  Size and ``timeout_s`` belong on the end-of-file ``ingest file`` outcome
-  line (SOP). Do not emit a pre-work budget warning line.
-
-  Args:
-    stats_file (str): Stats file path for size lookup.
-    timeout_s (Any): Resolved per-file timeout budget (seconds).
-
-  Returns:
-    None
-
-  Examples:
-    >>> _log_long_ingest_timeout_budget_if_needed("x", 8000.0)  # doctest: +SKIP
-  """
-  if float(timeout_s) < INGEST_PER_FILE_TIMEOUT_LOG_MIN_S:
-    return
-  size_bytes = stats_file_size_bytes(stats_file)
-  update_worker_substage(
-    "long_timeout_budget",
-    timeout_s=f"{float(timeout_s):.1f}",
-    size_bytes=str(size_bytes),
-  )
 
 
 def _raise_if_ingest_per_file_deadline_exceeded(
@@ -925,15 +878,6 @@ def _in_flight_file_meta_from_paths(paths: Any, max_n: int = 10) -> Any:
       size_bytes = -1
     parts.append(f"{base}:{int(size_bytes)}")
   return ",".join(parts) if parts else "-"
-
-
-# Soft TTL: force refresh when incomplete fingerprint is absent/zero.
-PENDING_RECONCILE_UNPROCESSED_TTL_S = 120.0
-# Hard ceiling: valid incomplete fingerprint may reuse past soft TTL (caps often
-# take 200-400s; soft-only expiry caused perpetual full rebuilds).
-PENDING_RECONCILE_UNPROCESSED_HARD_CEILING_S = 900.0
-_SUPERVISOR_CHILD_REAP_INTERVAL_S = 60.0
-_last_supervisor_child_reap_mono = 0.0
 
 
 class IngestStallDiagnostics:
@@ -2027,132 +1971,8 @@ _HOST_SECOND_PRESENT_CACHE_TTL_S = (
 _HOST_SECOND_PRESENT_CACHE_MAX_ENTRIES = (
   sync_timedb_host_itimes._HOST_SECOND_PRESENT_CACHE_MAX_ENTRIES
 )
-_TREE_RSS_DEFER_SLEEP_SECONDS = 5.0
 
 tgz_archive_dir = cfg.get_daily_archive_dir_path()
-
-
-def _reap_supervisor_pool_children(
-  ingest_pool: Any,
-  archive_pool: Any,
-  populate_pool_controller: Any,
-  *,
-  context: str = "chunk_boundary",
-) -> None:
-  """
-  Reap dead pool workers and zombies; restart dead populate-pool workers.
-
-  Each step is fault-isolated so a closed/foreign ``Process.is_alive()`` raise
-  in pool reap cannot skip zombie ``waitpid`` or the unreaped-zombie WARN.
-
-  Args:
-    ingest_pool (Any): Ingest pool passed to this helper.
-    archive_pool (Any): Archive pool passed to this helper.
-    populate_pool_controller (Any): Populate pool controller passed to this
-    helper.
-    context (str): String for context.
-
-  Returns:
-    None
-
-  Examples:
-    >>> _reap_supervisor_pool_children(None, None, None, "x")  # doctest: +SKIP
-  """
-
-  def _step(name: Any, fn: Any) -> None:
-    """
-    Internal helper to handle step.
-
-    Args:
-      name (Any): Name passed to this helper.
-      fn (Any): Callable invoked by this helper.
-
-    Returns:
-      None
-
-    Examples:
-      >>> _step(None, None)  # doctest: +SKIP
-    """
-    try:
-      fn()
-    except Exception as exc:
-      log_print(
-        f"WARN: supervisor child hygiene step failed step={name} context={context} err={type(exc).__name__}: {exc}",
-        flush=True,
-      )
-
-  _step(
-    "reap_ingest_pool",
-    lambda: reap_pool_worker_pids(
-      ingest_pool,
-      context=f"{context}_ingest",
-    ),
-  )
-  _step(
-    "reap_archive_pool",
-    lambda: reap_pool_worker_pids(
-      archive_pool,
-      context=f"{context}_archive",
-    ),
-  )
-  _step(
-    "reap_zombie_children",
-    lambda: reap_zombie_children_of_self(context=context),
-  )
-  if populate_pool_controller is not None:
-    try:
-      populate_pool_controller.reap_and_restart()
-    except Exception as exc:
-      log_print(
-        f"WARN: populate-pool reap_and_restart failed: {exc}",
-        flush=True,
-      )
-  _step(
-    "warn_unreaped_zombies",
-    lambda: warn_unreaped_zombie_children(context=context),
-  )
-
-
-def _maybe_reap_supervisor_pool_children_throttled(
-  ingest_pool: Any,
-  archive_pool: Any,
-  populate_pool_controller: Any,
-  *,
-  context: str = "throttled",
-) -> Any:
-  """
-  Run supervisor child hygiene at most once per.
-
-    ``_SUPERVISOR_CHILD_REAP_INTERVAL_S``.
-
-  Args:
-    ingest_pool (Any): Ingest pool passed to this helper.
-    archive_pool (Any): Archive pool passed to this helper.
-    populate_pool_controller (Any): Populate pool controller passed to this
-    helper.
-    context (str): String for context.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _maybe_reap_supervisor_pool_children_throttled(None, None, None, "x")
-  """
-  global _last_supervisor_child_reap_mono
-  now_mono = time.monotonic()
-  if (
-    now_mono - _last_supervisor_child_reap_mono
-    < _SUPERVISOR_CHILD_REAP_INTERVAL_S
-  ):
-    return False
-  _last_supervisor_child_reap_mono = now_mono
-  _reap_supervisor_pool_children(
-    ingest_pool,
-    archive_pool,
-    populate_pool_controller,
-    context=context,
-  )
-  return True
 
 
 def _exit_on_archive_members_store_unavailable(exc: Any) -> None:
@@ -2570,20 +2390,6 @@ def _merge_ingest_write_timing_into_meta(meta: Any) -> dict[str, Any]:
     if headroom is not None:
       out["overlap_headroom_s"] = headroom
   return out
-
-
-@dataclass(frozen=True)
-class ArchiveTask:
-  """
-  Hold ArchiveTask state and behavior.
-
-  Attributes:
-    archive_info: ``archive_info``.
-    attempt: ``attempt``.
-  """
-
-  archive_info: tuple
-  attempt: int = 1
 
 
 @dataclass(frozen=True)
@@ -5364,34 +5170,6 @@ def _proc_field_or_none(row: Any, name: Any) -> Any:
     except TypeError, ValueError, OverflowError:
       return None
   return val
-
-
-_PROC_DATA_UPDATE_FIELDS = ("device", *HOST_PROC_KEYS)
-
-
-def _peak_merge_proc_objs_with_existing(proc_objs: list) -> list:
-  """
-  Raise ``vm_stk`` / ``vm_exe`` / ``vm_lib`` from existing ``proc_data`` rows.
-
-  Incoming objs keep last-write for other KEYS; peak fields use GREATEST with
-  any matching DB row so lower later samples cannot drop stored highs.
-  Delegates to shared ``peak_merge_proc_objs_with_existing``.
-
-  Args:
-    proc_objs (list): ``proc_data`` instances about to be upserted.
-
-  Returns:
-    list: Same list (objs mutated in place when a DB peer exists).
-
-  Examples:
-    >>> _peak_merge_proc_objs_with_existing([])
-    []
-  """
-  from hpcperfstats.dbload.lib.sync_timedb_parsing import (
-    peak_merge_proc_objs_with_existing,
-  )
-
-  return peak_merge_proc_objs_with_existing(proc_objs)
 
 
 def _proc_data_row_kwargs(row: Any) -> Any:

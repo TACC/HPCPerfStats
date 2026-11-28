@@ -390,25 +390,10 @@ def test_iter_sealed_daily_archive_uses_gnu_extract_not_tarfile():
   assert "_run_gnu_tvf_file_members" in spool_src
   assert "extractfile" not in spool_src
   assert "tarfile.open" not in spool_src
-  for fn in (
-    ah.iter_sealed_daily_archive_member_lines,
-    ah.iter_sealed_daily_archive_member_paths,
-  ):
-    src = inspect.getsource(fn)
-    assert "_iter_sealed_daily_archive_spooled_members" in src
-    assert "extractfile" not in src
-    assert "_open_tarfile_for_read" not in src
-    assert "tarfile.open" not in src
-
-
-def test_iter_tar_file_tasks_uses_tf_not_tarfile():
-  """iter_tar_file_tasks must list via GNU tar tf, not tarfile."""
-  import inspect
-
-  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
-
-  src = inspect.getsource(ah.iter_tar_file_tasks)
-  assert "_run_gnu_tf_member_names" in src
+  src = inspect.getsource(ah.iter_sealed_daily_archive_member_paths)
+  assert "_iter_sealed_daily_archive_spooled_members" in src
+  assert "extractfile" not in src
+  assert "_open_tarfile_for_read" not in src
   assert "tarfile.open" not in src
 
 
