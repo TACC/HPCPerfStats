@@ -36,9 +36,9 @@ def test_blank_env_uses_the_default(monkeypatch):
 
 
 def test_no_tracked_file_hardcodes_a_maintainer_data_dir():
-  """Regression: the golden corpus default was ``/data/user/sharrell/...``
-  in seven files, so every other developer's tests looked in the wrong
-  place. Dated records under ``docs/history`` / ``docs/measurements`` are
+  """Regression: the golden corpus default named one maintainer's
+  ``/data/user`` directory in seven files, so every other developer's tests
+  looked in the wrong place. Dated records under ``docs/history`` / ``docs/measurements`` are
   exempt."""
   if shutil.which("git") is None or not (_REPO / ".git").exists():
     pytest.skip("needs a git checkout")
