@@ -34,7 +34,6 @@ Attributes:
   STREAM_ARCHIVE_TASK: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME: Attribute.
-  _ARCHIVE_MEMBERS_INVALIDATION_HOOK: Attribute.
   _DAILY_ARCHIVE_MEMBERS_CACHE: Attribute.
   _DAILY_ARCHIVE_MEMBERS_CACHE_LOCK: FT-safe RLock for L1 members cache.
   _MUTABLE_TAR_AUTHORITY_MEMBERS_CACHE: Attribute.
@@ -53,7 +52,6 @@ Attributes:
   _SEALING_TARS_LOCK: Guards ``_SEALING_TARS``.
   _SEAL_SLOTS_HELD: Normalized daily ``.tar`` paths holding one of the
     ``archive_seal_parallel_workers`` process-wide seal slots.
-  _DEFERRED_PREWARM_FLUSH_HOOK: Attribute.
   _FNCTL_POPULATE_RETRY_DELAYS_S: Attribute.
   _INGEST_SKIPPED_CALENDAR_DAYS: Attribute.
   _INGEST_SKIPPED_CALENDAR_DAYS_MAX: Attribute.
@@ -3266,128 +3264,6 @@ def clear_daily_archive_members_cache() -> None:
   _LOGGED_ARCHIVE_DAY_INGEST_SKIP.clear()
 
 
-_ARCHIVE_MEMBERS_INVALIDATION_HOOK = None
-_DEFERRED_PREWARM_FLUSH_HOOK = None
-
-
-def set_archive_members_invalidation_hook(hook: Any) -> None:
-  """
-  Register supervisor callback after L1/store member cache invalidation.
-
-  Args:
-    hook (Any): Hook passed to this helper.
-
-  Returns:
-    None
-
-  Examples:
-    >>> set_archive_members_invalidation_hook(None)  # doctest: +SKIP
-  """
-  global _ARCHIVE_MEMBERS_INVALIDATION_HOOK
-  _ARCHIVE_MEMBERS_INVALIDATION_HOOK = hook
-
-
-def reset_archive_members_invalidation_hook_for_tests() -> None:
-  """
-  Clear invalidation hook (unit tests).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_archive_members_invalidation_hook_for_tests()  # doctest: +SKIP
-  """
-  global _ARCHIVE_MEMBERS_INVALIDATION_HOOK
-  _ARCHIVE_MEMBERS_INVALIDATION_HOOK = None
-
-
-def set_deferred_prewarm_flush_hook(hook: Any) -> None:
-  """
-  Register supervisor callback after daily_tar_restore clears.
-
-  Args:
-    hook (Any): Hook passed to this helper.
-
-  Returns:
-    None
-
-  Examples:
-    >>> set_deferred_prewarm_flush_hook(None)  # doctest: +SKIP
-  """
-  global _DEFERRED_PREWARM_FLUSH_HOOK
-  _DEFERRED_PREWARM_FLUSH_HOOK = hook
-
-
-def reset_deferred_prewarm_flush_hook_for_tests() -> None:
-  """
-  Clear deferred-prewarm flush hook (unit tests).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_deferred_prewarm_flush_hook_for_tests()  # doctest: +SKIP
-  """
-  global _DEFERRED_PREWARM_FLUSH_HOOK
-  _DEFERRED_PREWARM_FLUSH_HOOK = None
-
-
-def notify_daily_tar_restore_cleared(day_token: Any) -> None:
-  """
-  Flush deferred sync re-prewarm after restore key is cleared.
-
-  Args:
-    day_token (Any): Day token passed to this helper.
-
-  Returns:
-    None
-
-  Examples:
-    >>> notify_daily_tar_restore_cleared(None)  # doctest: +SKIP
-  """
-  hook = _DEFERRED_PREWARM_FLUSH_HOOK
-  if hook is None or not day_token:
-    return
-  try:
-    hook(day_token)
-  except TypeError:
-    with contextlib.suppress(Exception):
-      hook()
-  except Exception:
-    pass
-
-
-def _notify_archive_members_invalidation(
-  canonical: Any,
-  day_token: Any | None = None,
-  reason: Any | None = None,
-) -> None:
-  """
-  Internal helper to handle notify archive members invalidation.
-
-  Args:
-    canonical (Any): Canonical passed to this helper.
-    day_token (Any | None): One of ``Any``, ``None``.
-    reason (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    None
-
-  Examples:
-    >>> _notify_archive_members_invalidation(None, None, None)  # doctest: +SKIP
-  """
-  hook = _ARCHIVE_MEMBERS_INVALIDATION_HOOK
-  if hook is None:
-    return
-  try:
-    hook(canonical, day_token, reason)
-  except TypeError:
-    with contextlib.suppress(Exception):
-      hook(canonical, day_token)
-  except Exception:
-    pass
-
-
 def invalidate_after_daily_tar_mutation(
   daily_tar_or_compressed_path: str,
   *,
@@ -3420,7 +3296,7 @@ def invalidate_after_daily_tar_mutation(
   canonical = normalize_daily_compressed_path(
     os.path.normpath(daily_tar_or_compressed_path),
   )
-  invalidate_daily_archive_members_cache(canonical, reason=reason)
+  invalidate_daily_archive_members_cache(canonical)
   if log_fn and reason:
     log_fn(
       f"Archive members cache invalidated path={canonical} reason={reason}",
@@ -3428,31 +3304,22 @@ def invalidate_after_daily_tar_mutation(
     )
 
 
-def invalidate_daily_archive_members_cache(
-  compressed_path: str,
-  *,
-  reason: Any | None = None,
-) -> None:
+def invalidate_daily_archive_members_cache(compressed_path: str) -> None:
   """
   Drop cached member maps for a daily archive (append, seal, identity change).
 
   Args:
     compressed_path (str): String for compressed path.
-    reason (Any | None): One of ``Any``, ``None``.
 
   Returns:
     None
 
   Examples:
-    >>> invalidate_daily_archive_members_cache("x", None)  # doctest: +SKIP
+    >>> invalidate_daily_archive_members_cache("d.tar.zst")  # doctest: +SKIP
   """
   if not compressed_path:
     return
   canonical = normalize_daily_compressed_path(compressed_path)
-  day_date = calendar_date_from_daily_tar_path(
-    daily_tar_path_from_compressed(canonical),
-  )
-  day_token = day_date.isoformat() if day_date is not None else None
   with _DAILY_ARCHIVE_MEMBERS_CACHE_LOCK:
     drop_keys = [
       key for key in _DAILY_ARCHIVE_MEMBERS_CACHE if key[0] == canonical
@@ -3473,7 +3340,6 @@ def invalidate_daily_archive_members_cache(
       invalidate_archive_members(_daily_archive_members_cache_key(canonical))
   except Exception:
     pass
-  _notify_archive_members_invalidation(canonical, day_token, reason)
 
 
 def _daily_archive_members_cache_enabled() -> Any:

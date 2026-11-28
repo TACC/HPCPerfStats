@@ -634,7 +634,6 @@ def decompress_compressed_to_tar(
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     calendar_date_from_daily_tar_path,
     invalidate_after_daily_tar_mutation,
-    notify_daily_tar_restore_cleared,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     clear_daily_tar_restore_in_progress,
@@ -756,7 +755,6 @@ def decompress_compressed_to_tar(
     )
     return remove_ok
 
-  held_file_lock = False
   try:
     if use_store_lease:
       return _run_owned_restore()
@@ -765,13 +763,11 @@ def decompress_compressed_to_tar(
     if wait_for_other_owner:
       try:
         with file_write_lock(decomp_lock_target, timeout_seconds=lease_s):
-          held_file_lock = True
           return _run_owned_restore()
       except TimeoutError:
         return False
     try:
       with try_file_write_lock(decomp_lock_target):
-        held_file_lock = True
         return _run_owned_restore()
     except TimeoutError:
       return False
@@ -786,9 +782,6 @@ def decompress_compressed_to_tar(
         ok=os.path.isfile(tar_path),
         reason=restore_reason,
       )
-    elif held_file_lock and day_token:
-      with contextlib.suppress(Exception):
-        notify_daily_tar_restore_cleared(day_token)
 
 
 def _wait_decompress_proc(proc: subprocess.Popen, args: list) -> None:

@@ -1273,14 +1273,6 @@ def clear_daily_tar_restore_in_progress(
     f"archive: daily_tar_restore end day={day_token} ok={'yes' if ok else 'no'} reason={reason or 'missing_tar'}",
     flush=True,
   )
-  try:
-    from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-      notify_daily_tar_restore_cleared,
-    )
-
-    notify_daily_tar_restore_cleared(day_token)
-  except Exception:
-    pass
 
 
 def daily_tar_restore_in_progress_for_day(day_token: str) -> bool:

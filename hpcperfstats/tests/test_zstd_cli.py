@@ -665,11 +665,6 @@ def test_decompress_uses_file_lock_when_store_unset(monkeypatch, tmp_path):
     ".invalidate_after_daily_tar_mutation",
     lambda *a, **k: None,
   )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers"
-    ".notify_daily_tar_restore_cleared",
-    lambda *a, **k: None,
-  )
   calls = []
   hold = threading.Event()
   started = threading.Event()
@@ -735,11 +730,6 @@ def test_decompress_compressed_to_tar_does_not_skip_empty_dest(
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers"
     ".invalidate_after_daily_tar_mutation",
-    lambda *a, **k: None,
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers"
-    ".notify_daily_tar_restore_cleared",
     lambda *a, **k: None,
   )
   called = []

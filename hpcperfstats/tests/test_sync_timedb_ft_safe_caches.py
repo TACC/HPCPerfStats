@@ -193,7 +193,7 @@ def test_daily_archive_members_l1_cache_concurrent(
           {f"m{n}": n + 1},
         )
         if n % 5 == 0:
-          helpers.invalidate_daily_archive_members_cache(path, reason="test")
+          helpers.invalidate_daily_archive_members_cache(path)
         if n % 9 == 0:
           helpers.clear_daily_archive_members_cache()
     except BaseException as exc:
