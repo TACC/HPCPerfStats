@@ -164,7 +164,9 @@ The registry entries are in [Section 8 Unused registry kinds](sync-timedb-state-
 
 - Archive CLI vs orchestrator prewarm: `sync_timedb_archive.py` is an operator sealed-day tool (`all`, dates or paths) and never calls `ensure_daily_tar_restored_for_append` or the orchestrator chunk prewarm.
   The orchestrator and ingest workers own the hot-path populate through `request_archive_members_populate_and_wait`; day_close threads own seal, verify and delete; CLI scans never route through prewarm or maintenance snapshots.
-- Defer split: day_close defer checks `ingest_tar_hot` (ingest pool activity); populate-pool tar scans also defer on `archive_append_inflight` (the append worker holds the day until merge).
+- Defer split: the day_close yield poll inside a dedupe rewrite, union rebuild or seal compress (`check_day_close_yield_or_continue`) yields on `ingest_tar_hot` or a live populate owner.
+  The day_close job-entry and `wait_on_ingest` gates (`_day_close_append_or_hot_active`) ignore `ingest_tar_hot` and yield only for this day's append work, `archive_append_inflight`, a populate owner or ingest jobs for the day.
+  Populate-pool tar scans also defer on `archive_append_inflight` (the append worker holds the day until merge).
   Both keys are intentional (`sync-timedb-ingest-pool-io-coordination.mdc` items 19 and 29).
 
 ## Stall signals
