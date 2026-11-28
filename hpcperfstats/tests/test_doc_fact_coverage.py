@@ -63,7 +63,9 @@ def test_extract_finds_keys_flags_env_versions_quantities_paths(tmp_path):
   assert facts["podman-compose -p hpcperfstats ps"] == "command"
   assert "--format json" not in facts
   assert "# comment" not in facts
-  assert not any("example.org" in token for token in facts)
+  # Nothing from the prose URL (host or path) may become a fact token.
+  url_parts = ("example", "a/b.md")
+  assert not any(part in token for token in facts for part in url_parts)
 
 
 def test_extract_ledger_round_trips_through_parser(tmp_path):
