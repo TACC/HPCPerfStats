@@ -147,7 +147,6 @@ A small `rss_release` gap means you raise the roof percentage or lower `[PIPELIN
 | `Archive members cache invalidated ... reason=tar_restore_pre`, `reason=tar_restore`                                                               | Member maps invalidated around a restore                                                                                                                                                    |
 | `day_close yield tar=... phase=... reason=<REASON>`                                                                                                | day_close yields to `populate_active`, `ingest_tar_hot` or `daily_tar_restore`                                                                                                              |
 | `janitor: day_close defer ... reason=write_lock_contended`                                                                                         | A live reader or writer holds the exclusive write lock on the daily `.tar`; the legacy gzip migrate also logs `janitor: day_close defer ... phase=migrate_legacy_gz` with a hot-path reason |
-| `defer_cap_exceeded`                                                                                                                               | Defer streak passed its cap                                                                                                                                                                 |
 
 `<REASON>`: one of the listed yield reasons.
 

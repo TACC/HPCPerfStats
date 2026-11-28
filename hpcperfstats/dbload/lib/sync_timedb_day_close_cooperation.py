@@ -3,8 +3,6 @@ Cooperative defer/yield between ingest hot path and janitor day-close mutations.
 
 Attributes:
   DAY_CLOSE_YIELD_POLL_SECONDS: Attribute.
-  JANITOR_DEFER_CAP_TICKS: Attribute.
-  JANITOR_DEFER_CAP_WALL_SECONDS: Attribute.
   WRITE_LOCK_BACKOFF_BASE_S: Attribute.
   WRITE_LOCK_BACKOFF_MAX_S: Attribute.
   _yield_events: Attribute.
@@ -22,11 +20,8 @@ from typing import Any
 from hpcperfstats.dbload.lib.print_utils import log_print
 
 DAY_CLOSE_YIELD_POLL_SECONDS = 5.0
-JANITOR_DEFER_CAP_TICKS = 3
-JANITOR_DEFER_CAP_WALL_SECONDS = 15 * 60
-# Sticky backoff when seal/dedupe hits live flock (write_lock_contended).
-# Prevents day-close ticks from re-popping the same tar and burning
-# hundreds of seconds on pre_seal/dup-scan before deferring again.
+# Sticky reclaim backoff after a cooperative day_close yield, so the fill
+# does not re-claim the same tar every tick while the hot path holds it.
 WRITE_LOCK_BACKOFF_BASE_S = 30.0
 WRITE_LOCK_BACKOFF_MAX_S = 300.0
 
@@ -300,15 +295,11 @@ def daily_tar_janitor_mutation_should_defer(
   disqualified_daily_tars: set[str],
   delete_disqualified_daily_tars: set[str] | None = None,
   phase: str = "",
-  defer_cap_exceeded: bool = False,
   chunk_in_progress: bool = False,
   chunk_day_tokens: set[str] | None = None,
 ) -> tuple[bool, str]:
   """
   Pre-flight: janitor cold path should skip write and re-enqueue day-close.
-
-  ``defer_cap_exceeded`` stops aging forever but must **not** skip write-lock /
-  hot / populate / restore checks (F5). When those are clear, cap may proceed.
 
   Args:
     tar_path (str): String for tar path.
@@ -317,7 +308,6 @@ def daily_tar_janitor_mutation_should_defer(
     delete_disqualified_daily_tars (Optional[Set[str]]): Delete disqualified
     daily tars, or None when absent.
     phase (str): String for phase.
-    defer_cap_exceeded (bool): Boolean flag for defer cap exceeded.
     chunk_in_progress (bool): Boolean flag for chunk in progress.
     chunk_day_tokens (Optional[Set[str]]): Chunk day tokens, or None when
     absent.
@@ -328,7 +318,6 @@ def daily_tar_janitor_mutation_should_defer(
   Examples:
     >>> daily_tar_janitor_mutation_should_defer(0)  # doctest: +SKIP
   """
-  del defer_cap_exceeded  # aging handled by caller; still run safety checks
   from hpcperfstats.dbload.lib.file_locking import try_file_write_lock
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     calendar_date_from_daily_tar_path,
@@ -438,7 +427,7 @@ def log_janitor_day_close_yield(
 
 class JanitorDeferTracker:
   """
-  Per-tar defer streak and backoff for day_close jobs (in-memory, one per
+  Per-tar yield reclaim backoff for day_close jobs (in-memory, one per
   queue orchestrator process: ``_DAY_CLOSE_YIELD_BACKOFF``).
 
   Attributes:
@@ -459,49 +448,13 @@ class JanitorDeferTracker:
     self._lock = threading.Lock()
     self._by_tar: dict[str, dict] = {}
 
-  def record_defer(self, tar_path: str, *, reason: str = "") -> None:
-    """
-    Record defer.
-
-    Args:
-      tar_path (str): String for tar path.
-      reason (str): String for reason.
-
-    Returns:
-      None
-
-    Examples:
-      >>> JanitorDeferTracker().record_defer("x", "x")  # doctest: +SKIP
-    """
-    tar_norm = _tar_norm(tar_path)
-    if not tar_norm:
-      return
-    now = time.time()
-    with self._lock:
-      entry = self._by_tar.setdefault(
-        tar_norm,
-        {"count": 0, "first_ts": now},
-      )
-      entry["count"] = int(entry.get("count", 0)) + 1
-      entry["last_ts"] = now
-      entry["last_reason"] = reason or ""
-      if reason == "write_lock_contended":
-        streak = int(entry.get("write_lock_streak", 0)) + 1
-        entry["write_lock_streak"] = streak
-        # Doubles per contended attempt, then caps at WRITE_LOCK_BACKOFF_MAX_S.
-        exp = min(max(0, streak - 1), 4)
-        delay = min(
-          WRITE_LOCK_BACKOFF_MAX_S,
-          WRITE_LOCK_BACKOFF_BASE_S * (2**exp),
-        )
-        entry["write_lock_until"] = now + float(delay)
-
   def record_yield_backoff(self, tar_path: str) -> None:
     """
     Record a cooperative day_close yield for sticky reclaim backoff.
 
-    Same 30s->300s schedule as write_lock contention. Fill skips reclaim
-    while active so claim/vacate cannot busy-wait for minutes.
+    Backoff doubles from ``WRITE_LOCK_BACKOFF_BASE_S`` up to
+    ``WRITE_LOCK_BACKOFF_MAX_S``. Fill skips reclaim while active so
+    claim/vacate cannot busy-wait for minutes.
 
     Args:
       tar_path (str): Daily ``.tar`` path or day_close LIST identity.
@@ -562,90 +515,6 @@ class JanitorDeferTracker:
         return False
       until = float(entry.get("yield_until", 0.0) or 0.0)
       return until > clock
-
-  def write_lock_backoff_active(
-    self,
-    tar_path: str,
-    *,
-    now: float | None = None,
-  ) -> bool:
-    """
-    True while sticky write_lock_contended backoff has not expired.
-
-    Args:
-      tar_path (str): String for tar path.
-      now (Optional[float]): Now, or None when absent.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> JanitorDeferTracker().write_lock_backoff_active("x", None)
-    """
-    tar_norm = _tar_norm(tar_path)
-    if not tar_norm:
-      return False
-    clock = time.time() if now is None else float(now)
-    with self._lock:
-      entry = self._by_tar.get(tar_norm)
-      if not entry:
-        return False
-      until = float(entry.get("write_lock_until", 0.0) or 0.0)
-      return until > clock
-
-  def write_lock_backoff_skip_tars(
-    self,
-    tar_paths: Any,
-    *,
-    now: float | None = None,
-  ) -> set[str]:
-    """
-    Subset of ``tar_paths`` still inside write_lock sticky backoff.
-
-    Args:
-      tar_paths (Any): Iterable of filesystem paths as strings.
-      now (Optional[float]): Now, or None when absent.
-
-    Returns:
-      Set[str]: Set[str] produced by this call.
-
-    Examples:
-      >>> JanitorDeferTracker().write_lock_backoff_skip_tars(None, None)
-    """
-    clock = time.time() if now is None else float(now)
-    skipped: set[str] = set()
-    for tar_path in tar_paths or ():
-      if self.write_lock_backoff_active(tar_path, now=clock):
-        skipped.add(_tar_norm(tar_path))
-    return skipped
-
-  def defer_cap_exceeded(self, tar_path: str) -> bool:
-    """
-    Defer cap exceeded.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> JanitorDeferTracker().defer_cap_exceeded("x")  # doctest: +SKIP
-    """
-    tar_norm = _tar_norm(tar_path)
-    if not tar_norm:
-      return False
-    with self._lock:
-      entry = self._by_tar.get(tar_norm)
-      if not entry:
-        return False
-      count = int(entry.get("count", 0))
-      first_ts = float(entry.get("first_ts", 0.0))
-      if count >= JANITOR_DEFER_CAP_TICKS:
-        return True
-      return bool(
-        first_ts and time.time() - first_ts >= JANITOR_DEFER_CAP_WALL_SECONDS
-      )
 
   def clear_tar(self, tar_path: str) -> None:
     """

@@ -167,57 +167,71 @@ def test_check_day_close_yield_or_continue_raises(monkeypatch):
   assert exc.value.phase == "seal"
 
 
-def test_janitor_defer_empty_tar_is_dot_not_skipped():
-  tracker = coop.JanitorDeferTracker()
-  tracker.record_defer("", reason="write_lock_contended")
-  assert tracker.defer_cap_exceeded("") is False
-  assert tracker.write_lock_backoff_active("", now=time.time()) is True
-
-
-def test_janitor_write_lock_backoff_boundary_schedule():
+def test_janitor_yield_backoff_schedule_and_clear():
+  """Yield reclaim backoff doubles from 30 s, caps at 300 s, clears on ACK."""
   tracker = coop.JanitorDeferTracker()
   tar = "/daily/2020-01-01.tar"
   now = 1_000_000.0
-  monkeypatch_time = now
-
-  def _fake_time():
-    return monkeypatch_time
-
   orig = time.time
   try:
-    time.time = _fake_time
-    tracker.record_defer(tar, reason="write_lock_contended")
-    assert tracker.write_lock_backoff_active(tar, now=now + 29.9) is True
-    assert tracker.write_lock_backoff_active(tar, now=now + 30.1) is False
-    tracker.record_defer(tar, reason="write_lock_contended")
-    assert tracker.write_lock_backoff_active(tar, now=now + 59.9) is True
+    time.time = lambda: now
+    tracker.record_yield_backoff(tar)
+    assert tracker.yield_backoff_active(tar, now=now + 29.9) is True
+    assert tracker.yield_backoff_active(tar, now=now + 30.1) is False
+    for _ in range(10):
+      tracker.record_yield_backoff(tar)
+    assert tracker.yield_backoff_active(tar, now=now + 299.9) is True
+    assert tracker.yield_backoff_active(tar, now=now + 300.1) is False
   finally:
     time.time = orig
-
-
-def test_janitor_yield_backoff_and_skip_tars():
-  tracker = coop.JanitorDeferTracker()
-  tar = "/daily/2020-01-01.tar"
-  tracker.record_yield_backoff(tar)
-  assert tracker.yield_backoff_active(tar, now=time.time()) is True
-  assert tracker.yield_backoff_active("/missing.tar", now=time.time()) is False
-  skipped = tracker.write_lock_backoff_skip_tars([tar, ""], now=time.time())
-  assert skipped == set()  # yield backoff is not write_lock backoff
-  tracker.record_defer(tar, reason="write_lock_contended")
-  skipped = tracker.write_lock_backoff_skip_tars([tar], now=time.time())
-  assert os.path.normpath(tar) in skipped
-  assert tracker.write_lock_backoff_skip_tars(None) == set()
-
-
-def test_janitor_defer_cap_ticks_and_clear():
-  tracker = coop.JanitorDeferTracker()
-  tar = "/daily/2020-01-01.tar"
-  assert tracker.defer_cap_exceeded(tar) is False
-  for _ in range(coop.JANITOR_DEFER_CAP_TICKS):
-    tracker.record_defer(tar, reason="ingest_tar_hot")
-  assert tracker.defer_cap_exceeded(tar) is True
+  assert tracker.yield_backoff_active("/missing.tar", now=now) is False
   tracker.clear_tar(tar)
-  assert tracker.defer_cap_exceeded(tar) is False
+  assert tracker.yield_backoff_active(tar, now=now) is False
+
+
+def test_day_close_yield_ends_when_populate_waiter_times_out(
+  tmp_path, monkeypatch
+):
+  """Starvation bound: a waiter's ``ingest_tar_hot`` lives only as long as
+  its bounded populate wait, so day_close stops yielding afterwards even
+  when the populate never completes.
+  """
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_archive_helpers as helpers,
+    sync_timedb_archive_members_coord as coord,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    SyncTimedbArchiveMembersStore,
+    set_process_archive_members_store,
+  )
+
+  tar = str(tmp_path / "2020-01-01.tar")
+  seen = {}
+  monkeypatch.setattr(
+    helpers, "daily_archive_populate_source_exists", lambda _c: True
+  )
+  monkeypatch.setattr(
+    coord, "wait_for_daily_tar_restore_before_populate", lambda *_a, **_k: None
+  )
+  monkeypatch.setattr(
+    coord, "_enqueue_or_run_archive_members_populate", lambda *_a: None
+  )
+
+  def _wait_times_out(*_a, **_k):
+    seen["during"] = coop.day_close_yield_requested(tar)
+    return None
+
+  monkeypatch.setattr(coord, "wait_for_complete_members", _wait_times_out)
+  set_process_archive_members_store(
+    SyncTimedbArchiveMembersStore(str(tmp_path))
+  )
+  try:
+    with pytest.raises(coord.ArchiveMembersStoreUnavailableError):
+      coord.request_archive_members_populate_and_wait(tar + ".zst")
+    assert seen["during"] == (True, "ingest_tar_hot")
+    assert coop.day_close_yield_requested(tar) == (False, "")
+  finally:
+    set_process_archive_members_store(None)
 
 
 def test_daily_tar_janitor_mutation_restore_and_disqualified(monkeypatch):

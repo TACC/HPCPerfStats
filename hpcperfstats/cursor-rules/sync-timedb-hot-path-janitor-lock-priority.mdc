@@ -19,7 +19,7 @@ globs: hpcperfstats/dbload/sync_timedb*.py,hpcperfstats/dbload/lib/sync_timedb_a
 | `daily_tar_janitor_mutation_should_defer` | `sync_timedb_day_close_cooperation.py` |
 | `day_close_yield_requested` + `DayCloseYieldError` | `sync_timedb_day_close_cooperation.py`; orchestrator `_run_day_close_job` returns ``yielded`` and requeues |
 | `try_file_write_lock` (**context manager**, non-blocking; contended → `TimeoutError`) | `file_locking.py` |
-| Sticky `write_lock_contended` backoff (`JanitorDeferTracker`) | `sync_timedb_day_close_cooperation.py` |
+| Sticky yield reclaim backoff (`JanitorDeferTracker`, orchestrator `_DAY_CLOSE_YIELD_BACKOFF`) | `sync_timedb_day_close_cooperation.py` |
 | `ingest_tar_hot` occupancy | `sync_timedb_archive_members_store.py` |
 | `try_acquire_daily_tar_restore` / owner-token `clear_daily_tar_restore_in_progress` | `sync_timedb_archive_members_coord.py` |
 | Restore serialize + `{tar}.decomp` file lock | `zstd_cli.py` `decompress_compressed_to_tar` |
@@ -38,9 +38,15 @@ Only these lines are emitted; grep for them, not for other `defer` / `wait` phra
 
 ## Starvation
 
-After **3** defer attempts or **15 min** wall without hot-path signals, day_close may proceed with bounded `file_write_lock` (`JANITOR_DEFER_CAP_TICKS`, `JANITOR_DEFER_CAP_WALL_SECONDS`, `JanitorDeferTracker.defer_cap_exceeded`; no log line marks it). **`defer_cap_exceeded` must still run write-lock / hot / populate / restore checks** (F5) — cap stops aging forever, it does **not** skip safety. Sticky yield Event alone must not abort after hot/populate clear (F11c). **H20d:** day-close merge yield ``populate_active`` is live populate **owner** (`archive_members_populate_owner_active_for_day`), not a complete members map (`archive_members_populate_shows_progress_for_day`). Ingest stall defer still treats a complete map as stall-safe via ``shows_progress``.
+There is no defer cap: day_close never proceeds while the hot path holds its tar.
+Starvation is bounded because day_close runs only for a day past `sync_day_close_min_age_hours` and every holder it yields to is itself bounded:
 
-**`write_lock_contended` sticky backoff:** after a live flock defer, `JanitorDeferTracker` sets `write_lock_until` (30s…300s escalate) so workers **skip** re-popping that tar. Do **not** busy-spin seal for 500s+ with zero progress.
+- **Job entry and `wait_on_ingest`** (`_day_close_append_or_hot_active`): yield only for this day's append remainder, `archive_append_inflight`, a populate owner (`archive_members_populate_owner_active_for_day`), or ingest jobs that resolve to the day. A leftover `ingest_tar_hot` or a complete members map is not a holder (H20a, H20d).
+- **Mid-mutation poll** (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. The sticky yield Event alone must not abort after hot/populate clear (F11c).
+- **Reclaim backoff:** a `yielded` outcome requeues without an attempt bump; `JanitorDeferTracker.record_yield_backoff` holds the identity off for `WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S` so claim/vacate cannot busy-wait, and `clear_tar` resets it on `complete`.
+
+Ingest stall defer still treats a complete map as stall-safe via ``shows_progress``.
+Tests: `test_sync_timedb_day_close_cooperation.py::test_day_close_yield_ends_when_populate_waiter_times_out`, `test_sync_timedb_day_close_cooperation.py::test_janitor_yield_backoff_schedule_and_clear`, `test_sync_timedb_queue_orchestrator.py::test_day_close_stale_ingest_tar_hot_does_not_forever_yield`, `test_sync_timedb_queue_orchestrator.py::test_day_close_kick_set_ingest_tar_hot_does_not_forever_yield`.
 
 ## Overlap
 
