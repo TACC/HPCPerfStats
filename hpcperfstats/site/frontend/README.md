@@ -35,16 +35,30 @@ Do not create growth-prone caches or tool installs under `$HOME` or `/tmp`.
 
 ## Development
 
-Run the Next development server on port 3000:
+The SPA reaches the API only on the origin that serves the page.
+API calls use relative `/api/` URLs (Orval clients through `src/api/fetch-mutator.ts`, with the session cookie and CSRF header).
+No API base URL variable exists and `next.config.ts` defines no rewrites.
 
-```bash
-npm run dev
-```
+To test a change against a live API:
 
-Open <http://localhost:3000/machine/>.
-`next.config.ts` defines no rewrites, so the development server does not proxy `/api` to Django; API calls use relative URLs on the page's origin.
+1. Start the podman-compose stack with `proxy`; [Development launch overrides](../../../docs/reference/compose-services.md#development-launch-overrides) gives unprivileged ports.
 
-In production and in the podman-compose stack with `proxy`, nginx serves `/static/*` from collected static files, not Django or Gunicorn.
+2. Build the export and deploy it into the running stack:
+
+   ```bash
+   ../../../scripts/rebuild_frontend.sh --skip-npm-ci
+   ```
+
+   The script runs `npm run build:prod`, copies the export into `web` and republishes it to `proxy`; the pipeline keeps running.
+
+3. Open `/machine/` on the `proxy` ports (80 and 443, or the override ports), then hard-refresh the browser.
+   Gunicorn on `web:8000` does not serve `/machine/`.
+
+`npm run dev` starts the Next server on port 3000, but no API is reachable from it.
+Its `/api/` requests reach the Next server, which has no API routes, so `/machine/` fails the `/api/session/` check and redirects to `/login_prompt`.
+The Vitest suite covers component behavior without a server ([Run tests](../../../docs/how-to/develop/run-tests.md#run-frontend-tests)).
+
+In production and in the stack, nginx in `proxy` serves `/static/*` from collected static files, not Django or Gunicorn.
 
 ## Production build
 
