@@ -205,3 +205,33 @@ def test_reseed_dev_db_parser_wiring(corpus_mod):
     ["seed-exemplars", "--raw-root", "/r", "--ignore-log"]
   )
   assert seed.ignore_log is True
+
+
+def test_capture_plot_series_runs_on_the_columnar_table(corpus_mod):
+  """Regression: ``capture`` imported ``_JtMemoProxy`` and
+  ``COMMON_PLOT_AGGREGATE_BUNDLE`` from ``job_plot_artifacts`` after both
+  were removed, so every capture failed with ImportError. The series
+  sections are built from the columnar table in the shape the golden tests
+  read (``host`` / ``time`` base columns, reasons, peaks, type detail)."""
+  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+    table_from_records,
+  )
+
+  recs = [
+    (t * 1_000_000, h, "host_cpu", ev, "", 1.0, float(t), 1.0)
+    for h in ("c1.x", "c2.x")
+    for t in (60, 120, 180)
+    for ev in ("user", "idle")
+  ]
+  out = corpus_mod._capture_plot_series(table_from_records(recs))
+  assert set(out) == {"summary", "roofline", "gpu_roofline", "type_detail"}
+  for section in ("roofline", "gpu_roofline"):
+    assert {"columns", "reason", "peaks"} <= set(out[section])
+  assert "bw_axis" in out["gpu_roofline"]
+  td = out["type_detail"]["host_cpu"]
+  assert td["error"] is None
+  assert sorted(e for e, _u in td["events_units"]) == ["idle", "user"]
+  cols = td["columns"]
+  assert sorted(cols) == ["host", "idle", "time", "user"]
+  assert cols["host"] == ["c1.x"] * 3 + ["c2.x"] * 3
+  assert cols["time"] == [60_000_000, 120_000_000, 180_000_000] * 2

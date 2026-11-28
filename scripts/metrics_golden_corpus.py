@@ -40,7 +40,6 @@ Attributes:
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import subprocess
@@ -477,15 +476,14 @@ def _json_safe(value: Any) -> Any:
   return str(value)
 
 
-def _frame_columns(df: Any) -> dict[str, list[Any]]:
+def _frame_columns(frame: Any) -> dict[str, list[Any]]:
   """
-  Serialise a pandas DataFrame as ``{column: list}`` with JSON-safe cells.
-
-  Datetime columns become epoch microseconds; NaN / empty-string cells
-  become None.
+  Serialise a columnar series frame as ``{column: list}`` with JSON-safe
+  cells: ``host`` names, ``time`` epoch microseconds, then one list per
+  metric column (NaN becomes None).
 
   Args:
-    df (Any): DataFrame (or None / empty).
+    frame (Any): ``SeriesFrame`` (or None / empty).
 
   Returns:
     dict[str, list[Any]]: Column lists (empty dict for None/empty input).
@@ -494,25 +492,41 @@ def _frame_columns(df: Any) -> dict[str, list[Any]]:
     >>> _frame_columns(None)
     {}
   """
-  if df is None or getattr(df, "empty", True):
+  if frame is None or frame.empty:
     return {}
-  out: dict[str, list[Any]] = {}
-  for col in df.columns:
-    series = df[col]
-    if str(series.dtype).startswith("datetime64"):
-      vals = [
-        None
-        if ts is None or str(ts) == "NaT"
-        else _json_safe(ts.to_pydatetime())
-        for ts in series
-      ]
-    else:
-      vals = [
-        None if (isinstance(v, str) and v == "") else _json_safe(v)
-        for v in series.tolist()
-      ]
-    out[str(col)] = vals
+  out: dict[str, list[Any]] = {
+    "host": frame.host_names(),
+    "time": frame.time_us.tolist(),
+  }
+  for name, values in frame.columns.items():
+    out[str(name)] = _json_safe(values)
   return out
+
+
+def _roofline_columns(points: Any) -> dict[str, list[Any]]:
+  """
+  Serialise roofline points as ``host`` / ``dev`` / ``time`` /
+  ``flops_gf`` / ``bw_gb`` column lists.
+
+  Args:
+    points (Any): ``RooflinePoints`` or None.
+
+  Returns:
+    dict[str, list[Any]]: Column lists (empty dict for None/empty input).
+
+  Examples:
+    >>> _roofline_columns(None)
+    {}
+  """
+  if points is None or points.empty:
+    return {}
+  return {
+    "host": points.host_names(),
+    "dev": points.dev_names(),
+    "time": points.time_us.tolist(),
+    "flops_gf": _json_safe(points.flops_gf),
+    "bw_gb": _json_safe(points.bw_gb),
+  }
 
 
 def _save_frame_npz(path: Path, frame: Any) -> None:
@@ -666,80 +680,70 @@ def _load_plot_payloads(jid: str) -> dict[str, dict[str, Any]]:
   return out
 
 
-def _capture_plot_series(jt: Any) -> dict[str, Any]:
+def _capture_plot_series(table: Any) -> dict[str, Any]:
   """
-  Re-derive the pre-Bokeh plot series for Summary, rooflines and type detail.
+  Derive the pre-Bokeh plot series for Summary, rooflines and type detail.
 
-  Uses the same ``_JtMemoProxy`` / ``SummaryPlot`` / roofline helpers as
-  prewarm; aggregates are served from the ``jid_table`` cache filled by the
-  artifact build.
+  Uses the columnar builders prewarm uses (``summary_series``,
+  ``roofline_series``, ``roofline_peaks``, ``type_detail_series``) on the
+  job's table.
 
   Args:
-    jt (Any): ``jid_table`` of the job.
+    table (Any): ``ColumnarJobTable`` of the job.
 
   Returns:
     dict[str, Any]: ``summary``, ``roofline``, ``gpu_roofline``,
     ``type_detail`` sections with column lists and reasons.
 
   Examples:
-    >>> _capture_plot_series(jt)  # doctest: +SKIP
+    >>> _capture_plot_series(table)  # doctest: +SKIP
   """
-  import hpcperfstats.analysis.metrics.lib.gen.jid_table as jid_table_mod
-  from hpcperfstats.analysis.metrics.lib.plot import roofline as rf
-  from hpcperfstats.analysis.metrics.lib.plot.devplot import DevPlot
-  from hpcperfstats.analysis.metrics.lib.plot.summaryplot import (
-    SummaryPlot,
-    serial_summary_aggregate_prefetch_context,
+  from hpcperfstats.analysis.metrics.lib.columnar import (
+    roofline_series as rs,
+    summary_series as ss,
+    type_detail_series as tds,
   )
-  from hpcperfstats.site.lib.machine.job_plot_artifacts import (
-    COMMON_PLOT_AGGREGATE_BUNDLE,
-    _JtMemoProxy,
-  )
+  from hpcperfstats.analysis.metrics.lib.plot import roofline_peaks as rp
 
-  proxy = _JtMemoProxy(jt)
-  with contextlib.suppress(Exception):
-    proxy.prefetch_aggregate_bundle(COMMON_PLOT_AGGREGATE_BUNDLE)
   out: dict[str, Any] = {}
-  summary = SummaryPlot(proxy)
-  summary_reason = None
-  with serial_summary_aggregate_prefetch_context():
-    try:
-      summary.plot()
-    except Exception as exc:
-      summary_reason = str(exc)
-  out["summary"] = {
-    "columns": _frame_columns(summary.last_frame),
-    "render_specs": _json_safe(summary.last_render_specs),
-    "reason": summary_reason,
-  }
-  cpu_df, cpu_reason = rf._get_flops_bw_df_and_reason(proxy)
-  cpu_peaks = rf.infer_cpu_roofline_peak_flops_and_bw_gbps(proxy)
+  try:
+    summary = ss.build_summary_series(table)
+    out["summary"] = {
+      "columns": _frame_columns(summary.frame),
+      "render_specs": _json_safe(summary.render_specs),
+      "reason": None,
+    }
+  except (ValueError, KeyError) as exc:
+    out["summary"] = {"columns": {}, "render_specs": [], "reason": str(exc)}
+  cpu, cpu_reason = rs.cpu_roofline_points(table)
   out["roofline"] = {
-    "columns": _frame_columns(cpu_df),
+    "columns": _roofline_columns(cpu),
     "reason": cpu_reason,
-    "peaks": _json_safe(list(cpu_peaks)),
+    "peaks": _json_safe(rp.infer_cpu_roofline_peak_flops_and_bw_gbps(table)),
   }
-  gpu_df, gpu_reason, bw_axis = rf._get_gpu_flops_bw_df_and_reason(proxy)
-  gpu_peaks = rf.infer_gpu_roofline_peak_flops_and_bw_gbps(
-    proxy, bw_axis=bw_axis
-  )
+  gpu, gpu_reason, bw_axis = rs.gpu_roofline_points(table)
   out["gpu_roofline"] = {
-    "columns": _frame_columns(gpu_df),
+    "columns": _roofline_columns(gpu),
     "reason": gpu_reason,
     "bw_axis": bw_axis,
-    "peaks": _json_safe(list(gpu_peaks)),
+    "peaks": _json_safe(
+      rp.infer_gpu_roofline_peak_flops_and_bw_gbps(table, bw_axis=bw_axis)
+    ),
   }
   type_detail: dict[str, Any] = {}
-  for type_name in sorted((jt.schema or {}).keys()):
-    provider = jid_table_mod.TypeDetailDataProvider(
-      jt.jid, type_name, jt.start_time, jt.end_time, jt.acct_host_list
-    )
+  for type_name in sorted(table.schema or {}):
     try:
-      df, _comp = DevPlot(provider, jt.acct_host_list).plot()
+      events_units = tds.events_units_for_first_host(
+        table, type_name, table.units
+      )
+      type_list = tds.type_list_for_first_host(table, type_name)
+      series = tds.build_type_detail_series(
+        table, type_name, events_units, type_list
+      )
       type_detail[type_name] = {
-        "columns": _frame_columns(df),
-        "events_units": _json_safe(provider.get_events_units()),
-        "type_list": _json_safe(provider.get_type_list()),
+        "columns": _frame_columns(series.frame),
+        "events_units": _json_safe(events_units),
+        "type_list": _json_safe(type_list),
         "error": None,
       }
     except Exception as exc:
@@ -780,6 +784,9 @@ def capture_job(
   from hpcperfstats.analysis.metrics.lib import metrics
   from hpcperfstats.analysis.metrics.lib.columnar.copy_fetch import (
     fetch_job_frame,
+  )
+  from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
+    ColumnarJobTable,
   )
   from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
     gpu_devs_for_job,
@@ -839,7 +846,7 @@ def capture_job(
     },
     "detail": _json_safe(_load_detail_payloads(jid)),
     "plots": _json_safe(_load_plot_payloads(jid)),
-    "series": _json_safe(_capture_plot_series(jt)),
+    "series": _capture_plot_series(ColumnarJobTable.from_jid_table(jt, frame)),
   }
   golden_path = jobs_dir / f"{jid}.golden.json.gz"
   with gzip.open(golden_path, "wt", encoding="utf-8") as fh:
