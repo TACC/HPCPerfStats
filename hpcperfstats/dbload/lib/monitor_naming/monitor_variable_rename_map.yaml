@@ -288,10 +288,6 @@ type_events:
     rmdir: vfs_rmdir_ops
     mknod: vfs_mknod_ops
     rename: vfs_rename_ops
-file_event_overrides:
-  intel_pcu.c:
-    instr_retired: pcu_ctr0
-    aperf: pcu_ctr1
 host_mem_aliases:
   MemTotal: mem_total
   MemFree: mem_free

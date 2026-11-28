@@ -37,6 +37,18 @@ def test_monitor_variable_rename_map_single_packaged_copy():
   assert "removed_legacy" in load_map.load_monitor_rename_map()
 
 
+def test_rename_map_file_event_overrides_name_existing_monitor_sources():
+  """Every per-source override key names a file that exists in monitor/src."""
+  from hpcperfstats.dbload.lib.monitor_naming import load_map
+
+  monitor_src = Path(__file__).resolve().parents[2] / "monitor" / "src"
+  overrides = load_map.load_monitor_rename_map().get("file_event_overrides")
+  missing = [
+    src for src in overrides or {} if not (monitor_src / src).is_file()
+  ]
+  assert missing == []
+
+
 def test_type_probe_names_canonical_then_legacy():
   names = type_probe_names("host_cpu")
   assert names[0] == "host_cpu"

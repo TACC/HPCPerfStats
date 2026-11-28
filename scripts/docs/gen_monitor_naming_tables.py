@@ -162,18 +162,6 @@ def render(data: dict) -> str:
     lines += _pair_table("Legacy key", mapping)
   lines += [
     "",
-    "## File event overrides",
-    "",
-    "Per-source key overrides; no file in `monitor/src` has these names and"
-    " no consumer code reads this section.",
-    "",
-    "| Source file | Key | Emitted as |",
-    "| --- | --- | --- |",
-  ]
-  for src, mapping in (data.get("file_event_overrides") or {}).items():
-    lines += [f"| `{src}` | `{k}` | `{v}` |" for k, v in mapping.items()]
-  lines += [
-    "",
     "## Removed legacy symbols",
     "",
     "The monitor never emits these symbols.",

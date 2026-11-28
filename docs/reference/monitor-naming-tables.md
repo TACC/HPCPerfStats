@@ -287,15 +287,6 @@ Renames that apply on one type only, because the legacy key collides with a key 
 | `mknod` | `vfs_mknod_ops` |
 | `rename` | `vfs_rename_ops` |
 
-## File event overrides
-
-Per-source key overrides; no file in `monitor/src` has these names and no consumer code reads this section.
-
-| Source file | Key | Emitted as |
-| --- | --- | --- |
-| `intel_pcu.c` | `instr_retired` | `pcu_ctr0` |
-| `intel_pcu.c` | `aperf` | `pcu_ctr1` |
-
 ## Removed legacy symbols
 
 The monitor never emits these symbols.
