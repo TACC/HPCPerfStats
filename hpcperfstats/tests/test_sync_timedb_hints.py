@@ -10,20 +10,6 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
 )
 
 
-def test_prune_keeps_sealed_only_tar_dropped(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    prune_day_phases_hints,
-  )
-
-  tar_path = str(tmp_path / "2026-06-04.tar")
-  zst_path = str(tmp_path / "2026-06-04.tar.zst")
-  open(zst_path, "wb").close()
-  day_phases = {tar_path: "tar_dropped"}
-  pruned = prune_day_phases_hints(day_phases)
-  assert tar_path in pruned
-  assert pruned[tar_path] == "tar_dropped"
-
-
 def test_save_and_load_hints_v2_round_trip(tmp_path, monkeypatch):
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_maint.SYNC_ARCHIVE_MAINT_HINTS",
@@ -33,16 +19,12 @@ def test_save_and_load_hints_v2_round_trip(tmp_path, monkeypatch):
   os.makedirs(archive_dir, exist_ok=True)
   tar_path = str(tmp_path / "2026-01-01.tar")
   open(tar_path, "wb").close()
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    day_phase_hint_entry,
-  )
-
   save_archive_maint_hints(
     archive_dir,
     host_dirs={"/host/a": {"mtime": 1, "file_count": 2}},
     paths={},
     validated_days={},
-    day_phases={tar_path: day_phase_hint_entry(tar_path, "sealed")},
+    day_phases={tar_path: "sealed"},
     debt_queue=[{"kind": "raw_remove", "tar_path": "/tmp/2026-01-01.tar"}],
   )
   loaded = load_archive_maint_hints(archive_dir)

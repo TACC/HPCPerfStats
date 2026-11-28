@@ -139,14 +139,11 @@ def test_dedupe_merges_dot_slash_spellings_keeps_largest(tmp_path):
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     dedupe_tar_keep_largest_file_per_member,
     get_existing_archive_members,
-    tar_has_duplicate_file_members,
   )
 
   tar_path = tmp_path / "2026-10-17.tar"
   _tar_with_members(tar_path, [("./p/q", b"old"), ("p/q", b"grown-copy")])
-  assert tar_has_duplicate_file_members(str(tar_path))
   assert dedupe_tar_keep_largest_file_per_member(str(tar_path), log_fn=None)
-  assert not tar_has_duplicate_file_members(str(tar_path))
   assert get_existing_archive_members(str(tar_path)) == {"p/q": 10}
   with tarfile.open(tar_path, "r") as tf:
     assert [m.name for m in tf.getmembers() if m.isfile()] == ["p/q"]

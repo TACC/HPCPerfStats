@@ -12,7 +12,7 @@ Why the pools are sized as they are is in [Pipeline concurrency](../explanation/
 | --------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
 | A. Hot-path thread pools    | `create_sync_timedb_thread_pool` (`SyncTimedbThreadPool`)                                   | orchestrator lifetime                | ingest parse and DB write, archive tar append, populate scans               |
 | B. Session thread executors | `ThreadPoolExecutor` for day_close (max `sync_day_close_max_inflight`)                      | orchestrator lifetime                | seal -> raw removal -> tar-drop                                             |
-| C. Ephemeral burst threads  | `ThreadPoolExecutor` in a `with` block (`run_bounded_thread_pool`)                          | one maintenance call                 | archive metadata reads, parallel seal, validation, migrate                  |
+| C. Ephemeral burst threads  | `ThreadPoolExecutor` in a `with` block (`iter_bounded_thread_pool`)                         | one maintenance call                 | archive metadata reads, parallel seal, validation, migrate                  |
 | D. Subprocess CLI           | `subprocess`                                                                                | one command                          | `zstd`, GNU `tar` reads, `dd` copy fallback for appends, decompress helpers |
 | E. Codon worker processes   | `subprocess.Popen` stdio servers (`python -m hpcperfstats.dbload.lib.codon_process_worker`) | reused across files, recycled on RSS | one file parse per worker                                                   |
 
@@ -80,7 +80,7 @@ On shutdown the orchestrator `finally` force-persists the job store, then shuts 
 
 ## C. Ephemeral burst thread pools
 
-Short-lived parallel I/O in archive maintenance runs through `run_bounded_thread_pool`:
+Short-lived parallel I/O in archive maintenance runs through `iter_bounded_thread_pool`:
 
 | Site                       | Module                           | Worker count helper                    |
 | -------------------------- | -------------------------------- | -------------------------------------- |
@@ -136,13 +136,12 @@ Transient timeouts recover (waiter re-enqueue, prewarm retry) rather than exitin
 
 ## Census and blocking remaining-raw APIs
 
-| Layer               | API                                                                                   | Use                                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Census (inventory)  | `build_remaining_raw_stats_by_daily_gz`, `build_remaining_raw_for_daily_tar`          | maintenance snapshots, logging, verify worklists                                                      |
-| Blocking (decision) | `blocking_closed_raw_remains_for_day` (alias `remaining_raw_blocking_day_incomplete`) | tar drop, FS-complete, `daily_tar_needs_day_close_work`, seal defer when `only_when_no_remaining_raw` |
+| Layer               | API                                                                                   | Use                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Census (inventory)  | `build_remaining_raw_stats_by_daily_gz`, `build_remaining_raw_for_daily_tar`          | maintenance snapshots, logging, verify worklists                    |
+| Blocking (decision) | `blocking_closed_raw_remains_for_day` (alias `remaining_raw_blocking_day_incomplete`) | tar drop, FS-complete, seal defer when `only_when_no_remaining_raw` |
 
 - Day-close complete: `day_close_filesystem_complete` (disk plus blocking) is ground truth.
-- Quiescent vs FS-complete: `daily_tar_filesystem_quiescent` uses the census for startup scheduling; `day_close_filesystem_complete` uses blocking for completion gates.
 
 ## Day-close state stores
 

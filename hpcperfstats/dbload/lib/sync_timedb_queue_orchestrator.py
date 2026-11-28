@@ -1329,27 +1329,6 @@ def _day_close_held_for_discover(identity: str) -> bool:
   )
 
 
-def _discover_executor() -> ThreadPoolExecutor:
-  """
-  Return the process-wide single-worker executor for idle discover.
-
-  Returns:
-    ThreadPoolExecutor: Shared executor with ``max_workers=1``.
-
-  Examples:
-    >>> callable(_discover_executor)
-    True
-  """
-  global _discover_bg_executor
-  with _discover_bg_lock:
-    if _discover_bg_executor is None:
-      _discover_bg_executor = ThreadPoolExecutor(
-        max_workers=1,
-        thread_name_prefix="discover-bg",
-      )
-    return _discover_bg_executor
-
-
 def _run_background_discover(
   client: Any,
   archive_dir: str,
@@ -1468,10 +1447,9 @@ def _submit_background_discover(
     True
   """
   global _discover_bg_future, _discover_bg_executor
-  # Create executor + submit under one Lock hold. Do NOT call the locked
-  # discover-executor helper from here - that helper also takes
-  # ``_discover_bg_lock`` (non-reentrant), which deadlocks MainThread forever
-  # (hpcperfstats03 2026-08-26: py-spy idle under submit on nested Lock).
+  # Create executor + submit under one Lock hold. Never take
+  # ``_discover_bg_lock`` again inside this block: it is non-reentrant, and a
+  # nested acquire deadlocks MainThread forever.
   with _discover_bg_lock:
     if _discover_bg_future is not None and not _discover_bg_future.done():
       return

@@ -42,7 +42,6 @@ Attributes:
   _DAILY_ISO_DATE_RE: Attribute.
   _DAILY_TAR_BASENAME_RE: Attribute.
   _DAILY_ZST_BASENAME_RE: Attribute.
-  _DAY_CLOSE_DISQUALIFY_CODES: Attribute.
   _DAY_SCOPED_CLOSED_RAW_WALK: Shared batched raw-tree walk for
     ``build_day_scoped_closed_raw_by_gz`` (``_BatchedClosedRawWalk``).
   _MEMBER_KEY_COLLISION_WARNED: Archives whose listing already logged a
@@ -57,8 +56,6 @@ Attributes:
   _INGEST_SKIPPED_CALENDAR_DAYS_MAX: Attribute.
   _LOGGED_ARCHIVE_DAY_INGEST_SKIP: Attribute.
   _LOGGED_ARCHIVE_DAY_INGEST_SKIP_MAX: Attribute.
-  _UNMAPPED_DISQUALIFY_CACHE: Attribute.
-  _UNMAPPED_DISQUALIFY_TTL_S: Attribute.
   RECONCILE_STALL_WARN_S: Attribute.
   RECONCILE_STALL_YIELD_S: Attribute.
   RECONCILE_STAGE_PROGRESS_LOG_INTERVAL_S: Attribute.
@@ -500,42 +497,6 @@ def archive_space_admit(
   return False
 
 
-def checkpoint_incomplete_paths_aligned_with_oldest_tar(
-  blocked_paths: Any,
-  oldest_tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  Subset of ``blocked_paths`` whose calendar tar mapping includes.
-
-    ``oldest_tar``.
-
-  Args:
-    blocked_paths (Any): Iterable of filesystem paths as strings.
-    oldest_tar_norm (Any): Oldest tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> checkpoint_incomplete_paths_aligned_with_oldest_tar(None, None, "x")
-  """
-  if not oldest_tar_norm or not tgz_archive_dir:
-    return []
-  aligned = []
-  for path in blocked_paths or ():
-    if not path:
-      continue
-    if oldest_tar_norm in daily_tar_paths_for_stats_paths(
-      [path],
-      tgz_archive_dir,
-    ):
-      aligned.append(path)
-  return aligned
-
-
 def stats_path_aligned_to_daily_tar(
   stats_path: str,
   tar_norm: Any,
@@ -612,91 +573,6 @@ def filter_remaining_raw_aligned_to_tar(
   return filtered
 
 
-def remaining_raw_on_disk_counts_for_tar(
-  remaining_raw_by_gz: Any,
-  tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  Return ``(aligned_on_disk_n, cross_day_on_disk_n)`` for census under ``tar``.
-
-  Paths keyed to this tar via first_ts but whose filename/mtime day differs are
-  counted as cross-day (diagnostic only; they must not block this day).
-
-  Args:
-    remaining_raw_by_gz (Any): Remaining raw by gz passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> remaining_raw_on_disk_counts_for_tar(None, None, "x")  # doctest: +SKIP
-  """
-  aligned_paths = remaining_raw_aligned_paths_for_tar(
-    remaining_raw_by_gz,
-    tar_norm,
-    tgz_archive_dir=tgz_archive_dir,
-  )
-  tar_key = os.path.normpath(str(tar_norm or ""))
-  if not tar_key or not tgz_archive_dir:
-    return 0, 0
-  aligned_set = set(aligned_paths)
-  cross_day_n = 0
-  for gz_key, paths in (remaining_raw_by_gz or {}).items():
-    if not paths:
-      continue
-    if os.path.normpath(daily_tar_path_from_compressed(gz_key)) != tar_key:
-      continue
-    for path in paths:
-      if path and os.path.isfile(path) and path not in aligned_set:
-        cross_day_n += 1
-  return len(aligned_paths), cross_day_n
-
-
-def remaining_raw_aligned_paths_for_tar(
-  remaining_raw_by_gz: Any,
-  tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  Aligned on-disk remaining-raw paths for ``tar_norm`` (census inventory).
-
-  Args:
-    remaining_raw_by_gz (Any): Remaining raw by gz passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> remaining_raw_aligned_paths_for_tar(None, None, "x")  # doctest: +SKIP
-  """
-  tar_key = os.path.normpath(str(tar_norm or ""))
-  if not tar_key or not tgz_archive_dir:
-    return []
-  aligned = []
-  for gz_key, paths in (remaining_raw_by_gz or {}).items():
-    if not paths:
-      continue
-    if os.path.normpath(daily_tar_path_from_compressed(gz_key)) != tar_key:
-      continue
-    for path in paths:
-      if not path or not os.path.isfile(path):
-        continue
-      if stats_path_aligned_to_daily_tar(
-        path,
-        tar_key,
-        tgz_archive_dir=tgz_archive_dir,
-      ):
-        aligned.append(path)
-  return aligned
-
-
 def daily_tar_path_for_stats_path(
   stats_path: str,
   tgz_archive_dir: str,
@@ -720,243 +596,6 @@ def daily_tar_path_for_stats_path(
   if file_date is None or not tgz_archive_dir:
     return None
   return _daily_tar_path_for_date(tgz_archive_dir, file_date)
-
-
-def daily_tar_eligible_for_day_close_submit(
-  tar_norm: Any,
-  *,
-  unprocessed_by_tar: Any,
-  disqualified_daily_tars: Any,
-  day_phases: Any | None = None,
-  remaining_raw_by_gz: Any | None = None,
-  local_tz: Any | None = None,
-  now: Any | None = None,
-  day_raw_removal: Any | None = None,
-  tgz_archive_dir: Any | None = None,
-) -> Any:
-  """
-  Return ``(eligible, skip_reason)`` for async ``DAY_CLOSE`` submit.
-
-  Args:
-    tar_norm (Any): Tar norm passed to this helper.
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    disqualified_daily_tars (Any): Disqualified daily tars passed to this
-    helper.
-    day_phases (Any | None): One of ``Any``, ``None``.
-    remaining_raw_by_gz (Any | None): One of ``Any``, ``None``.
-    local_tz (Any | None): One of ``Any``, ``None``.
-    now (Any | None): One of ``Any``, ``None``.
-    day_raw_removal (Any | None): One of ``Any``, ``None``.
-    tgz_archive_dir (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> daily_tar_eligible_for_day_close_submit(0)  # doctest: +SKIP
-  """
-  tar_norm = os.path.normpath(str(tar_norm or ""))
-  if not tar_norm:
-    return False, "invalid_tar_path"
-  if unprocessed_by_tar is None:
-    return False, "missing_unprocessed_map"
-  archive_dir = tgz_archive_dir or os.path.dirname(tar_norm)
-  if aligned_unprocessed_tar_paths_still_on_disk(
-    unprocessed_by_tar,
-    tar_norm,
-    tgz_archive_dir=archive_dir,
-  ):
-    return False, "checkpoint_incomplete"
-  disqualified = _normalize_daily_tar_path_set(disqualified_daily_tars)
-  if tar_norm in disqualified:
-    return False, "disqualified"
-  if local_tz is not None and not daily_tar_seal_calendar_eligible(
-    tar_norm, local_tz, now=now
-  ):
-    return False, "calendar_grace"
-  if not daily_tar_needs_day_close_work(
-    tar_norm,
-    day_phases=day_phases,
-    remaining_raw_by_gz=remaining_raw_by_gz,
-  ):
-    return False, "no_work"
-  return True, ""
-
-
-_DAY_CLOSE_DISQUALIFY_CODES = frozenset(
-  {
-    "inflight_append_path",
-    "pending_append_cache",
-    "in_flight_archive_job",
-    "pending_archive_task",
-    "unmapped_closed_raw",
-    "calendar_grace",
-  }
-)
-
-
-def classify_day_close_candidates(
-  *,
-  tgz_archive_dir: str,
-  remaining_raw_by_gz: Any | None = None,
-  unprocessed_by_tar: Any | None = None,
-  disqualification_reasons: Any | None = None,
-  day_phases: Any | None = None,
-  local_tz: Any | None = None,
-  now: Any | None = None,
-  day_close_in_progress_tars: Any | None = None,
-  debt_heap_tars: Any | None = None,
-  newly_queued_tars: Any | None = None,
-  queued_reason: str = "scheduled_enqueue",
-  day_raw_removal: Any | None = None,
-) -> Any:
-  """
-  Classify day-close universe into queued/disqualified/skipped_no_work entries.
-
-  Args:
-    tgz_archive_dir (str): String for tgz archive dir.
-    remaining_raw_by_gz (Any | None): One of ``Any``, ``None``.
-    unprocessed_by_tar (Any | None): One of ``Any``, ``None``.
-    disqualification_reasons (Any | None): One of ``Any``, ``None``.
-    day_phases (Any | None): One of ``Any``, ``None``.
-    local_tz (Any | None): One of ``Any``, ``None``.
-    now (Any | None): One of ``Any``, ``None``.
-    day_close_in_progress_tars (Any | None): One of ``Any``, ``None``.
-    debt_heap_tars (Any | None): One of ``Any``, ``None``.
-    newly_queued_tars (Any | None): One of ``Any``, ``None``.
-    queued_reason (str): String for queued reason.
-    day_raw_removal (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> classify_day_close_candidates(0)  # doctest: +SKIP
-  """
-  if not tgz_archive_dir:
-    return []
-  unprocessed = unprocessed_by_tar or {}
-  disq = disqualification_reasons or {}
-  async_active = _normalize_daily_tar_path_set(day_close_in_progress_tars)
-  debt_tars = _normalize_daily_tar_path_set(debt_heap_tars)
-  newly_queued = _normalize_daily_tar_path_set(newly_queued_tars)
-  universe = set()
-  for tar_path in iter_daily_tar_paths(tgz_archive_dir):
-    universe.add(os.path.normpath(tar_path))
-  for tar_path in remaining_raw_by_gz or {}:
-    universe.add(os.path.normpath(daily_tar_path_from_compressed(tar_path)))
-  universe |= set(unprocessed.keys())
-  universe |= set(disq.keys())
-  universe |= async_active | debt_tars | newly_queued
-  ranked = sorted(
-    universe,
-    key=lambda tar_path: (
-      calendar_date_from_daily_tar_path(tar_path) or date.max
-    ),
-  )
-  entries = []
-  for tar_norm in ranked:
-    reasons = set(disq.get(tar_norm, set()))
-    unprocessed_list_count = len(unprocessed.get(tar_norm, ()))
-    on_disk_all_n = count_unprocessed_paths_on_disk(unprocessed, tar_norm)
-    unprocessed_paths = aligned_on_disk_unprocessed_paths_for_tar(
-      unprocessed,
-      tar_norm,
-      tgz_archive_dir=tgz_archive_dir,
-    )
-    unprocessed_count = len(unprocessed_paths)
-    cross_day_n = max(0, on_disk_all_n - unprocessed_count)
-    unprocessed_norm = {
-      os.path.normpath(str(path)) for path in unprocessed_paths if path
-    }
-    # Checkpoint-complete leftover = aligned remaining_raw on disk that is not
-    # also in the unprocessed set (avoids double-counting when remaining_raw
-    # includes checkpoint-incomplete closed raw).
-    _, processed_cross_day_n = remaining_raw_on_disk_counts_for_tar(
-      remaining_raw_by_gz,
-      tar_norm,
-      tgz_archive_dir=tgz_archive_dir,
-    )
-    remaining_aligned_paths = remaining_raw_aligned_paths_for_tar(
-      remaining_raw_by_gz,
-      tar_norm,
-      tgz_archive_dir=tgz_archive_dir,
-    )
-    processed_but_on_disk = len(
-      [
-        path
-        for path in remaining_aligned_paths
-        if os.path.normpath(str(path)) not in unprocessed_norm
-      ]
-    )
-    # Total aligned closed-raw on disk = unprocessed + checkpoint leftover.
-    on_disk_total = unprocessed_count + processed_but_on_disk
-    if unprocessed_count == 0:
-      reasons.discard("checkpoint_incomplete")
-    from hpcperfstats.dbload.lib.sync_timedb_manifest_contract import (
-      day_phase_name_from_hints,
-    )
-
-    phase_name = day_phase_name_from_hints(day_phases, tar_norm) or ""
-    mutable_tar = os.path.isfile(tar_norm)
-    needs_work = daily_tar_needs_day_close_work(
-      tar_norm,
-      day_phases=day_phases,
-      remaining_raw_by_gz=remaining_raw_by_gz,
-    )
-    _entry = lambda status: {
-      "tar_path": tar_norm,
-      "status": status,
-      "reasons": sorted(reasons),
-      "on_disk": on_disk_total,
-      "unprocessed": unprocessed_count,
-      "phase": phase_name,
-      "mutable_tar": mutable_tar,
-      "processed_but_on_disk": processed_but_on_disk,
-    }
-    if not needs_work:
-      entry = _entry("skipped_no_work")
-      if cross_day_n:
-        entry["unprocessed_cross_day_n"] = cross_day_n
-      if processed_cross_day_n:
-        entry["processed_cross_day_n"] = processed_cross_day_n
-      entries.append(entry)
-      continue
-    blocking = reasons & _DAY_CLOSE_DISQUALIFY_CODES
-    if tar_norm in async_active:
-      status = "queued"
-      reasons = set(reasons)
-      reasons.add("day_close_in_progress")
-    elif tar_norm in newly_queued:
-      status = "queued"
-      reasons = set(reasons)
-      reasons.discard("not_enqueued")
-      reasons.add(queued_reason or "scheduled_enqueue")
-    elif tar_norm in debt_tars:
-      status = "queued"
-      reasons = set(reasons)
-      reasons.add("already_in_debt_heap")
-    elif unprocessed_count > 0:
-      status = "waiting_on_ingest"
-      reasons = set(reasons)
-      reasons.add("checkpoint_incomplete")
-    elif blocking:
-      status = "disqualified"
-    else:
-      status = "ready_for_enqueue"
-      reasons = set(reasons)
-      reasons.add("awaiting_janitor_discover")
-    if mutable_tar:
-      reasons.add("mutable_tar_present")
-    entry = _entry(status)
-    if unprocessed_list_count != unprocessed_count:
-      entry["unprocessed_list"] = unprocessed_list_count
-    if cross_day_n:
-      entry["unprocessed_cross_day_n"] = cross_day_n
-    if processed_cross_day_n:
-      entry["processed_cross_day_n"] = processed_cross_day_n
-    entries.append(entry)
-  return entries
 
 
 def effective_keep_uncompressed_tar(
@@ -999,47 +638,6 @@ def effective_keep_uncompressed_tar(
   midnight = datetime.combine(today_local, dt_time.min, tzinfo=local_tz)
   grace_end = midnight + timedelta(hours=grace_h)
   return now < grace_end
-
-
-def daily_tar_seal_calendar_eligible(
-  tar_path: str,
-  local_tz: Any,
-  now: Any | None = None,
-) -> Any:
-  """
-  Whether sealing may start for ``tar_path`` by calendar policy.
-
-  Prior calendar days are eligible immediately (subject to dirty/disqualified
-  checks elsewhere). Calendar-today is eligible only after local midnight plus
-  ``archive_today_uncompressed_tar_grace_hours``. This governs **when** sealing
-  may begin, distinct from ``effective_keep_uncompressed_tar`` (whether the
-  uncompressed ``.tar`` is retained after seal).
-
-  Args:
-    tar_path (str): String for tar path.
-    local_tz (Any): Local tz passed to this helper.
-    now (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> daily_tar_seal_calendar_eligible("x", None, None)  # doctest: +SKIP
-  """
-  day_date = calendar_date_from_daily_tar_path(tar_path)
-  if day_date is None:
-    return True
-  if now is None:
-    now = datetime.now(local_tz)
-  today_local = now.date()
-  if day_date < today_local:
-    return True
-  if day_date > today_local:
-    return False
-  grace_h = float(cfg.get_archive_today_uncompressed_tar_grace_hours())
-  midnight = datetime.combine(today_local, dt_time.min, tzinfo=local_tz)
-  grace_end = midnight + timedelta(hours=grace_h)
-  return now >= grace_end
 
 
 ARCHIVE_SKIP_MEMBER_EXISTS = "member_exists"
@@ -1188,151 +786,6 @@ def daily_tar_paths_for_stats_paths(
   return frozenset(tar_paths)
 
 
-_UNMAPPED_DISQUALIFY_CACHE = {"at": 0.0, "key": None, "tars": frozenset()}
-_UNMAPPED_DISQUALIFY_TTL_S = 60.0
-
-
-def collect_unmapped_closed_raw_daily_tars(
-  archive_data_dir: str,
-  host_name_ext: Any,
-  tgz_archive_dir: str,
-  *,
-  log_fn: Any = log_print,
-  maintenance_snapshot: Any | None = None,
-  closed_paths: Any | None = None,
-  mapping: Any | None = None,
-) -> Any:
-  """
-  Daily ``.tar`` paths with closed raw on disk not present in archive mapping.
-
-  Bounded scan used when the janitor has no accrual snapshot (long ingest
-    backlog)
-  so unmapped closed segments still disqualify seal / ``.tar`` removal.
-
-  When a warm ``maintenance_snapshot`` (or explicit ``closed_paths`` +
-    ``mapping``)
-  is provided, reuse those collections — never run a full
-    ``collect_stats_files``
-  discover for day-scoped/unmapped (snapshot-first guard).
-
-  Args:
-    archive_data_dir (str): String for archive data dir.
-    host_name_ext (Any): Host name ext passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-    log_fn (Any): Callable invoked by this helper.
-    maintenance_snapshot (Any | None): One of ``Any``, ``None``.
-    closed_paths (Any | None): One of ``Any``, ``None``.
-    mapping (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> collect_unmapped_closed_raw_daily_tars(0)  # doctest: +SKIP
-  """
-  if maintenance_snapshot is not None:
-    closed_paths = list(maintenance_snapshot.closed_paths or ())
-    mapping = dict(maintenance_snapshot.mapping or {})
-  if closed_paths is not None and mapping is not None:
-    return collect_days_with_unmapped_closed_raw(
-      closed_paths, mapping, tgz_archive_dir
-    )
-  closed_paths = collect_stats_files_in_range(
-    archive_data_dir, "all", None, host_name_ext
-  )
-  if not closed_paths:
-    return frozenset()
-  mapping = build_archive_mapping(closed_paths, tgz_archive_dir)
-  return collect_days_with_unmapped_closed_raw(
-    closed_paths, mapping, tgz_archive_dir
-  )
-
-
-def get_unmapped_closed_raw_daily_tars_cached(
-  archive_data_dir: str,
-  host_name_ext: Any,
-  tgz_archive_dir: str,
-  *,
-  log_fn: Any = log_print,
-  ttl_s: Any = _UNMAPPED_DISQUALIFY_TTL_S,
-) -> Any:
-  """
-  TTL cache wrapper for :func:`collect_unmapped_closed_raw_daily_tars`.
-
-  Args:
-    archive_data_dir (str): String for archive data dir.
-    host_name_ext (Any): Host name ext passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-    log_fn (Any): Callable invoked by this helper.
-    ttl_s (Any): Ttl s passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> get_unmapped_closed_raw_daily_tars_cached("x", None, "x", None, None)
-  """
-  cache_key = (archive_data_dir, host_name_ext, tgz_archive_dir)
-  now = time.time()
-  if _UNMAPPED_DISQUALIFY_CACHE.get("key") == cache_key and now - float(
-    _UNMAPPED_DISQUALIFY_CACHE.get("at", 0.0)
-  ) < float(ttl_s):
-    return _UNMAPPED_DISQUALIFY_CACHE["tars"]
-  tars = collect_unmapped_closed_raw_daily_tars(
-    archive_data_dir,
-    host_name_ext,
-    tgz_archive_dir,
-    log_fn=log_fn,
-  )
-  _UNMAPPED_DISQUALIFY_CACHE["key"] = cache_key
-  _UNMAPPED_DISQUALIFY_CACHE["at"] = now
-  _UNMAPPED_DISQUALIFY_CACHE["tars"] = tars
-  return tars
-
-
-def collect_days_with_unmapped_closed_raw(
-  closed_paths: Any,
-  mapping: Any,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  Daily ``.tar`` paths for closed **parsable** raw stats not present in.
-
-    ``mapping``.
-
-  Unparsable closed segments are moved to DLO at ingest parse failure (see
-  ``quarantine_ingest_failed_raw_path``); they do not disqualify days here.
-  Parsable unmapped paths still block seal / ``.tar`` removal (data-gap safety).
-
-  Args:
-    closed_paths (Any): Iterable of filesystem paths as strings.
-    mapping (Any): Mapping passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> collect_days_with_unmapped_closed_raw(None, None, "x")  # doctest: +SKIP
-  """
-  if not closed_paths:
-    return frozenset()
-  mapped = set()
-  for stats_paths in (mapping or {}).values():
-    mapped.update(stats_paths)
-  tar_paths = set()
-  for path in closed_paths:
-    if path in mapped:
-      continue
-    if is_unparsable_closed_stats_path(path):
-      continue
-    file_date = _derive_stats_path_date(path, None)
-    if file_date is None:
-      continue
-    tar_paths.add(_daily_tar_path_for_date(tgz_archive_dir, file_date))
-  return frozenset(tar_paths)
-
-
 SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME = ".sync_timedb_unparsable_raw"
 SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME = (
   ".sync_timedb_unparsable_raw.json"
@@ -1375,78 +828,6 @@ def manifest_path_for_archive(archive_data_dir: str) -> Any:
   return os.path.join(
     os.path.normpath(archive_data_dir or ""),
     SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME,
-  )
-
-
-def invalidate_unmapped_disqualify_cache() -> None:
-  """
-  Drop TTL cache for ``get_unmapped_closed_raw_daily_tars_cached``.
-
-  Returns:
-    None
-
-  Examples:
-    >>> invalidate_unmapped_disqualify_cache()  # doctest: +SKIP
-  """
-  _UNMAPPED_DISQUALIFY_CACHE["at"] = 0.0
-  _UNMAPPED_DISQUALIFY_CACHE["key"] = None
-  _UNMAPPED_DISQUALIFY_CACHE["tars"] = frozenset()
-
-
-def resolve_unmapped_closed_raw_daily_tars(
-  *,
-  coordinator_snapshot: Any | None = None,
-  accrual_snapshot: Any | None = None,
-  archive_data_dir: str,
-  host_name_ext: Any,
-  tgz_archive_dir: str,
-  log_fn: Any = log_print,
-) -> Any:
-  """
-  Prefer coordinator ``closed_paths``; accrual only when non-empty; else TTL.
-
-    collect.
-
-  Args:
-    coordinator_snapshot (Any | None): One of ``Any``, ``None``.
-    accrual_snapshot (Any | None): One of ``Any``, ``None``.
-    archive_data_dir (str): String for archive data dir.
-    host_name_ext (Any): Host name ext passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-    log_fn (Any): Callable invoked by this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> resolve_unmapped_closed_raw_daily_tars(None, None, "x", None, "x", None)
-  """
-  if coordinator_snapshot is not None and coordinator_snapshot.closed_paths:
-    return set(
-      collect_days_with_unmapped_closed_raw(
-        coordinator_snapshot.closed_paths,
-        coordinator_snapshot.mapping,
-        tgz_archive_dir,
-      )
-      or ()
-    )
-  if accrual_snapshot is not None and accrual_snapshot.closed_paths:
-    return set(
-      collect_days_with_unmapped_closed_raw(
-        accrual_snapshot.closed_paths,
-        accrual_snapshot.mapping,
-        tgz_archive_dir,
-      )
-      or ()
-    )
-  return set(
-    get_unmapped_closed_raw_daily_tars_cached(
-      archive_data_dir,
-      host_name_ext,
-      tgz_archive_dir,
-      log_fn=log_fn,
-    )
-    or ()
   )
 
 
@@ -1542,32 +923,6 @@ def _quarantine_dest_path(
   else:
     rel = os.path.basename(original_norm)
   return os.path.join(quarantine_root, rel)
-
-
-def is_unparsable_closed_stats_path(path: str) -> Any:
-  """
-  True when ``path`` is a closed raw stats file with no parseable first.
-
-    timestamp.
-
-  Args:
-    path (str): String for path.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> is_unparsable_closed_stats_path("x")  # doctest: +SKIP
-  """
-  if not path or not os.path.isfile(path):
-    return False
-  base = os.path.basename(path)
-  if base.startswith("current"):
-    return False
-  if stats_file_is_active_segment(path):
-    return False
-  _host, timestamp_utc = read_stats_file_head_identity(path)
-  return timestamp_utc is None
 
 
 def _closed_raw_eligible_for_quarantine(path_norm: Any) -> Any:
@@ -1738,7 +1093,6 @@ def restore_restorable_quarantines(
   if restored_entries:
     keep = [e for e in entries if not any(e is r for r in restored_entries)]
     _save_unparsable_raw_manifest_atomic(manifest_path, keep)
-    invalidate_unmapped_disqualify_cache()
   if log_fn and any(counts.values()):
     log_fn(
       "INFO: quarantine boot restore "
@@ -1896,7 +1250,6 @@ def quarantine_ingest_failed_raw_path(
     manifest_entries
   )
   quarantine_root = quarantine_dir_for_archive(archive_data_dir)
-  manifest_len_before = len(manifest_entries)
   handled = _quarantine_one_closed_raw_path(
     path_norm,
     archive_data_dir,
@@ -1909,8 +1262,6 @@ def quarantine_ingest_failed_raw_path(
     error_detail=error_detail,
     failure_class=failure_class,
   )
-  if handled and len(manifest_entries) > manifest_len_before:
-    invalidate_unmapped_disqualify_cache()
   return handled
 
 
@@ -1999,72 +1350,6 @@ def load_checkpoint_path_set(checkpoint_path: str) -> Any:
   return matched
 
 
-def checkpoint_entries_snapshot(checkpoint_entries: Any) -> Any:
-  """
-  Stable tuple copy of in-memory checkpoint entries for cross-thread reads.
-
-  Day-close / ingest threads append and ``popleft`` the live ``deque`` while
-  main-thread finalize/reconcile may iterate it. Iterating the live deque
-  raises ``RuntimeError: deque mutated during iteration`` and kills the
-  supervisor (hpcperfstats01 2026-07-26 exit status 1). Snapshot with a short
-  retry so a concurrent mutation during ``tuple()`` cannot crash the process.
-
-  Args:
-    checkpoint_entries (Any): Checkpoint entries passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> checkpoint_entries_snapshot(None)  # doctest: +SKIP
-  """
-  if checkpoint_entries is None:
-    return ()
-  for _ in range(16):
-    try:
-      return tuple(checkpoint_entries)
-    except RuntimeError:
-      continue
-  return ()
-
-
-def resolved_checkpoint_path_set(
-  checkpoint_path: str,
-  checkpoint_entries: Any | None = None,
-) -> Any:
-  """
-  Return checkpoint-complete paths from disk plus in-memory buffer entries.
-
-  Args:
-    checkpoint_path (str): String for checkpoint path.
-    checkpoint_entries (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> resolved_checkpoint_path_set("x", None)  # doctest: +SKIP
-  """
-  paths = load_checkpoint_path_set(checkpoint_path)
-  for entry in checkpoint_entries_snapshot(checkpoint_entries):
-    if not isinstance(entry, dict):
-      continue
-    path = entry.get("path")
-    if not isinstance(path, str):
-      continue
-    fp = _checkpoint_entry_fingerprint(path)
-    if fp is None:
-      continue
-    try:
-      size = int(entry["size"])
-      mtime = int(entry["mtime"])
-    except KeyError, TypeError, ValueError:
-      continue
-    if fp["size"] == size and fp["mtime"] == mtime:
-      paths.add(path)
-  return paths
-
-
 def daily_tar_path_for_calendar_day(
   tgz_archive_dir: str,
   calendar_day_iso: Any,
@@ -2143,191 +1428,6 @@ def day_close_filesystem_complete(
   return not remaining_raw_by_gz_has_paths_on_disk(remaining, zst_path)
 
 
-def daily_tar_needs_day_close_work(
-  tar_path: str,
-  *,
-  day_phases: Any | None = None,
-  remaining_raw_by_gz: Any | None = None,
-) -> Any:
-  """
-  True when cold-path seal/raw/tar work may still be required for ``tar_path``.
-
-  ``remaining_raw_by_gz`` is accepted for backward compatibility but **ignored**
-  for decision branches; blocking map is always used after FS-complete check.
-
-  Args:
-    tar_path (str): String for tar path.
-    day_phases (Any | None): One of ``Any``, ``None``.
-    remaining_raw_by_gz (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> daily_tar_needs_day_close_work("x", None, None)  # doctest: +SKIP
-  """
-  tar_norm = os.path.normpath(str(tar_path or ""))
-  if not tar_norm:
-    return False
-  # Always use quarantine-aware blocking map for FS-complete (never raw census).
-  if day_close_filesystem_complete(tar_norm):
-    return False
-  from hpcperfstats.dbload.lib.sync_timedb_manifest_contract import (
-    day_phase_at_least,
-  )
-
-  if not day_phase_at_least(day_phases, tar_norm, "tar_dropped"):
-    return True
-  if os.path.isfile(tar_norm):
-    return True
-  zst_path, _gz_path = compressed_sibling_paths(tar_norm)
-  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
-    remaining_raw_blocking_day_incomplete,
-  )
-
-  blocking = remaining_raw_blocking_day_incomplete(tar_norm)
-  return bool(remaining_raw_by_gz_has_paths_on_disk(blocking, zst_path))
-
-
-def count_unprocessed_paths_on_disk(
-  unprocessed_by_tar: Any,
-  tar_norm: Any,
-) -> Any:
-  """
-  Count checkpoint-unprocessed paths for ``tar_norm`` that still exist on disk.
-
-  Args:
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> count_unprocessed_paths_on_disk(None, None)  # doctest: +SKIP
-  """
-  tar_key = os.path.normpath(str(tar_norm or ""))
-  count = 0
-  for path in (unprocessed_by_tar or {}).get(tar_key, ()) or ():
-    if os.path.isfile(path):
-      count += 1
-  return count
-
-
-def on_disk_unprocessed_paths_for_tar(
-  unprocessed_by_tar: Any,
-  tar_norm: Any,
-) -> Any:
-  """
-  Return on-disk checkpoint-unprocessed paths for ``tar_norm``.
-
-  Args:
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> on_disk_unprocessed_paths_for_tar(None, None)  # doctest: +SKIP
-  """
-  tar_key = os.path.normpath(str(tar_norm or ""))
-  return [
-    path
-    for path in ((unprocessed_by_tar or {}).get(tar_key, ()) or ())
-    if os.path.isfile(path)
-  ]
-
-
-def aligned_on_disk_unprocessed_paths_for_tar(
-  unprocessed_by_tar: Any,
-  tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  On-disk unprocessed paths whose filename calendar day maps to ``tar_norm``.
-
-  Args:
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> aligned_on_disk_unprocessed_paths_for_tar(None, None, "x")
-  """
-  tar_key = os.path.normpath(str(tar_norm or ""))
-  if not tar_key or not tgz_archive_dir:
-    return []
-  return checkpoint_incomplete_paths_aligned_with_oldest_tar(
-    on_disk_unprocessed_paths_for_tar(unprocessed_by_tar, tar_key),
-    tar_key,
-    tgz_archive_dir=tgz_archive_dir,
-  )
-
-
-def count_aligned_unprocessed_paths_on_disk(
-  unprocessed_by_tar: Any,
-  tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  Count tar-aligned on-disk checkpoint-unprocessed paths for ``tar_norm``.
-
-  Args:
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> count_aligned_unprocessed_paths_on_disk(None, None, "x")
-  """
-  return len(
-    aligned_on_disk_unprocessed_paths_for_tar(
-      unprocessed_by_tar,
-      tar_norm,
-      tgz_archive_dir=tgz_archive_dir,
-    )
-  )
-
-
-def aligned_unprocessed_tar_paths_still_on_disk(
-  unprocessed_by_tar: Any,
-  tar_norm: Any,
-  *,
-  tgz_archive_dir: str,
-) -> Any:
-  """
-  True when any tar-aligned checkpoint-unprocessed path still exists.
-
-  Args:
-    unprocessed_by_tar (Any): Unprocessed by tar passed to this helper.
-    tar_norm (Any): Tar norm passed to this helper.
-    tgz_archive_dir (str): String for tgz archive dir.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> aligned_unprocessed_tar_paths_still_on_disk(None, None, "x")
-  """
-  return (
-    count_aligned_unprocessed_paths_on_disk(
-      unprocessed_by_tar,
-      tar_norm,
-      tgz_archive_dir=tgz_archive_dir,
-    )
-    > 0
-  )
-
-
 def merge_daily_archive_members_l1_cache(
   canonical: Any,
   member_map: Any,
@@ -2382,53 +1482,6 @@ def build_tar_append_member_map(stats_paths: Any) -> Any:
     except OSError:
       continue
   return member_map
-
-
-def daily_tar_filesystem_quiescent(
-  tar_norm: Any,
-  remaining_raw_by_gz: Any,
-  *,
-  archive_data_dir: Any | None = None,
-  host_name_ext: Any | None = None,
-  tgz_archive_dir: Any | None = None,
-  maintenance_snapshot: Any | None = None,
-) -> Any:
-  """
-  True when no closed raw stats remain on disk for ``tar_norm``.
-
-  Args:
-    tar_norm (Any): Tar norm passed to this helper.
-    remaining_raw_by_gz (Any): Remaining raw by gz passed to this helper.
-    archive_data_dir (Any | None): One of ``Any``, ``None``.
-    host_name_ext (Any | None): One of ``Any``, ``None``.
-    tgz_archive_dir (Any | None): One of ``Any``, ``None``.
-    maintenance_snapshot (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> daily_tar_filesystem_quiescent(None, None, None, None, None, None)
-  """
-  tar_norm = os.path.normpath(str(tar_norm or ""))
-  if not tar_norm:
-    return False
-  zst_path, _gz_path = compressed_sibling_paths(tar_norm)
-  if remaining_raw_by_gz_has_paths_on_disk(remaining_raw_by_gz or {}, zst_path):
-    return False
-  if archive_data_dir and host_name_ext and tgz_archive_dir:
-    scoped = build_remaining_raw_for_daily_tar(
-      archive_data_dir,
-      host_name_ext,
-      tgz_archive_dir,
-      tar_norm,
-      maintenance_snapshot=maintenance_snapshot,
-      allow_full_snapshot=False,
-    )
-    for paths in scoped.values():
-      if paths:
-        return False
-  return True
 
 
 _DAILY_TAR_BASENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.tar$")
@@ -6744,46 +5797,6 @@ def remove_verified_uncompressed_daily_tars(
     validation_started=validation_started,
     validation_cache=validation_cache,
   )
-
-
-def tar_has_duplicate_file_members(tar_path: str) -> Any:
-  """
-  Return True if any file member path appears more than once in archive order.
-
-  Args:
-    tar_path (str): String for tar path.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> tar_has_duplicate_file_members("x")  # doctest: +SKIP
-  """
-  if not os.path.isfile(tar_path):
-    return False
-  try:
-    with file_read_lock_wait(tar_path):
-      tar_bin = _tar_list_executable()
-      result = subprocess.run(
-        [tar_bin, "tvf", tar_path],
-        capture_output=True,
-        text=True,
-        check=False,
-      )
-      if result.returncode != 0:
-        return False
-      seen = set()
-      for line in result.stdout.splitlines():
-        parsed = _parse_tar_tvf_size_and_name(line)
-        if parsed is None:
-          continue
-        name = get_tar_member_name(parsed[0])
-        if name in seen:
-          return True
-        seen.add(name)
-      return False
-  except Exception:
-    return False
 
 
 @dataclass(frozen=True)

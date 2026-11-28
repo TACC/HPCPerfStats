@@ -1322,7 +1322,7 @@ def test_background_discover_uses_claimed_scan_window(monkeypatch):
 
 
 def test_submit_background_discover_does_not_deadlock_on_lock():
-  """Nested Lock+_discover_executor must not hang MainThread (hpcperfstats03)."""
+  """Submit takes ``_discover_bg_lock`` once and must not hang MainThread."""
   import threading
 
   qo._shutdown_background_discover()

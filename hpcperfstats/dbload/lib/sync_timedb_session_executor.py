@@ -960,39 +960,3 @@ def iter_bounded_thread_pool[T, R](
         yield item, future.result(), None
       except BaseException as exc:
         yield item, None, exc
-
-
-def run_bounded_thread_pool[T, R](
-  items: Iterable[T],
-  worker_fn: Callable[[T], R],
-  *,
-  max_workers: int,
-  thread_role: str | None = None,
-  process_title: str = "sync_timedb.py",
-) -> list[tuple[T, R | None, BaseException | None]]:
-  """
-  Collect ``iter_bounded_thread_pool`` results in completion order.
-
-  Args:
-    items (Iterable[T]): Items.
-    worker_fn (Callable[[T], R]): Worker fn.
-    max_workers (int): Integer value for max workers.
-    thread_role (Optional[str]): Thread role, or None when absent.
-    process_title (str): String for process title.
-
-  Returns:
-    list[Tuple[T, Optional[R], Optional[BaseException]]]: list[Tuple[T,
-    Optional[R], Optional[BaseException]]] produced by this call.
-
-  Examples:
-    >>> run_bounded_thread_pool(None, None, 0, None, "x")  # doctest: +SKIP
-  """
-  return list(
-    iter_bounded_thread_pool(
-      items,
-      worker_fn,
-      max_workers=max_workers,
-      thread_role=thread_role,
-      process_title=process_title,
-    ),
-  )

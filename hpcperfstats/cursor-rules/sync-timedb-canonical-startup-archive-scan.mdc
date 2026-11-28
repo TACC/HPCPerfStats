@@ -19,7 +19,6 @@ globs: hpcperfstats/dbload/sync_timedb*.py
 | Production discover / reconstruct | `sync_timedb_job_discover.py`, `sync_timedb_job_reconstruct.py`, `sync_timedb_queue_orchestrator.py` |
 | Optional single-flight snapshot helper | `sync_timedb_startup_archive_scan.py` → `StartupArchiveScanCoordinator` |
 | Snapshot builder (shared) | `build_archive_maintenance_snapshot` in `sync_timedb_archive_maint.py` |
-| Unmapped resolve | `resolve_unmapped_closed_raw_daily_tars` in `sync_timedb_archive_helpers.py` |
 
 ## Required behavior (queue era)
 

@@ -70,14 +70,11 @@ Closed raw segments that **cannot be ingested** (missing head, load error, `pars
 - **What counts as a parse failure (DE-2/DE-19, 2026-10-26):** only explicit input results (no initial timestamp/host, empty stats and proc_stats). Write-stage, shutdown, DB and code faults (`TypeError`/`ValueError` from our own code) are re-raised for the coordinator to retry and are **never** quarantined. Entries carry `failure_class` (`parse`, `empty`, `exhausted` terminal; `code_fault`, `env_<type>` restored at boot by `restore_restorable_quarantines`). A reappeared quarantined path is moved again (DE-3); destination collisions get `.N` (DE-4).
 - **When:** synchronously in the **ingest pool worker** on permanent parse failure; on successful move return `ingest_ok=True` / `need_archival=False` so the supervisor does not rescan forever. On move failure keep `ingest_ok=False` for retry. **Two-phase:** `shutil.move` first, then persist the manifest (rollback the move if the manifest save fails) so a crash cannot leave a ghost original-path still on the hot tree while the manifest claims quarantine.
 - **Manifest:** `reason` (`ingest_parse_failed` or legacy `unparsable_first_timestamp` for predicate-only batch helper); optional `error_detail` for operator forensics.
-- **Deprecated:** `sync_unparsable_raw_quarantine_max_per_tick` and janitor tree scans—no longer used for DLO. Invalidate `get_unmapped_closed_raw_daily_tars_cached` TTL after successful moves.
+- **Deprecated:** `sync_unparsable_raw_quarantine_max_per_tick` and janitor tree scans—not used for DLO.
 
 ## Unmapped closed raw (parsable, not in mapping)
 
-**Parsable** closed raw still not in `build_archive_mapping` is a data-gap: disqualify via `collect_days_with_unmapped_closed_raw` (unparsable paths excluded there).
-
-- **Janitor accrual and ticks** union parsable-unmapped days into `get_disqualified_daily_tars()` with pending ingest, in-flight append, heap, append cache.
-- When `_accrual_snapshot` is absent during backlog, `_janitor_disqualified_daily_tars` also unions `get_unmapped_closed_raw_daily_tars_cached()` (TTL-bounded closed-path scan).
+**Parsable** closed raw that is in no archive is a data gap and must block the seal of its day. Day close owns this check: `_closed_raw_not_archived` (`sync_timedb_queue_orchestrator.py`) lists the day's closed raw by name before the seal and hands every file that is a same-size member of neither the open tar nor the sealed member map to ingest (`stage_exit seal result=yielded reason=unarchived_raw n=`); quarantined (unparsable) paths are off the hot tree and never listed. Regression: `test_sync_timedb_seal_after_full_discover.py::test_seal_yields_and_requeues_raw_that_is_in_no_archive`, `test_unarchived_raw_is_in_neither_the_open_tar_nor_the_sealed_copy`.
 
 ## Tar removal vs DB gate
 

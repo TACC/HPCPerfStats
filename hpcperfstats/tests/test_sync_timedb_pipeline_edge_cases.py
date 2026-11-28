@@ -322,32 +322,6 @@ def test_resolve_job_ingest_scope_empty_jid(monkeypatch):
 # --- manifest ---
 
 
-def test_day_phase_name_empty_and_malformed():
-  assert manifest.day_phase_name_from_hints(None, "/t.tar") is None
-  assert manifest.day_phase_name_from_hints({}, "") is None
-  assert (
-    manifest.day_phase_name_from_hints({"/t.tar": "sealed"}, "/t.tar")
-    == "sealed"
-  )
-  assert (
-    manifest.day_phase_name_from_hints(
-      {"/t.tar": {"phase": "raw_removed"}},
-      "/t.tar",
-    )
-    == "raw_removed"
-  )
-
-
-def test_day_phase_at_least_invalid_and_boundary():
-  phases = {"/t.tar": "sealed"}
-  assert manifest.day_phase_at_least(phases, "/t.tar", "sealed") is True
-  assert manifest.day_phase_at_least(phases, "/t.tar", "raw_removed") is False
-  assert manifest.day_phase_at_least(phases, "/missing.tar", "sealed") is False
-  assert manifest.day_phase_at_least(phases, "/t.tar", "not-a-phase") is False
-  phases2 = {"/t.tar": "tar_dropped"}
-  assert manifest.day_phase_at_least(phases2, "/t.tar", "sealed") is True
-
-
 def test_validate_manifest_payload_empty_malformed():
   assert manifest.validate_manifest_payload("day_raw_removal", None) is False
   assert manifest.validate_manifest_payload("day_raw_removal", []) is False

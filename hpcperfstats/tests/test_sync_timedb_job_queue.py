@@ -148,13 +148,14 @@ def test_steal_lease_when_owner_pid_dead():
     now_s=1000.0,
   )
   assert claim is not None
-  assert jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity="day",
-    pid_alive_fn=lambda _p: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _p: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 1
   )
   assert store.lease_token("append", "day") is None
   assert store.queued_count("append") == 1
@@ -556,13 +557,14 @@ def test_owner_token_host_scoped():
 def test_steal_refuses_foreign_host():
   store = _store()
   store._leases[(jq.JOB_KIND_INGEST, "/raw/a")] = "n:other:boot:9"
-  assert not jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="ingest",
-    identity="/raw/a",
-    pid_alive_fn=lambda _p: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _p: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 0
   )
   assert store.lease_token("ingest", "/raw/a") == "n:other:boot:9"
 
@@ -935,13 +937,14 @@ def test_rc8d_steal_does_not_require_hgetall():
     ttl_s=60,
     now_s=1000.0,
   )
-  assert jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="ingest",
-    identity=identity,
-    pid_alive_fn=lambda _p: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _p: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 1
   )
   assert store.ingest_score(identity) is not None
 

@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
-from hpcperfstats.dbload.lib.archive_compress import compressed_sibling_paths
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   build_archive_mapping,
@@ -33,9 +32,6 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   normalize_daily_compressed_path,
   read_stats_file_head_identity,
   read_stats_file_tail_identity,
-)
-from hpcperfstats.dbload.lib.sync_timedb_manifest_contract import (
-  day_phase_at_least,
 )
 from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
   iter_bounded_thread_pool,
@@ -321,75 +317,6 @@ def prune_validated_days_hints(
         continue
     pruned[gz_path] = entry
   return pruned
-
-
-def prune_day_phases_hints(day_phases: dict[str, Any]) -> dict[str, Any]:
-  """
-  Drop day-phase entries when the daily ``.tar`` fingerprint changed.
-
-  Sealed-only ``tar_dropped`` (or ``sealed``) phases with no sibling ``.tar``
-  are retained so persistence resets / prune do not rediscover finished days.
-
-  Args:
-    day_phases (Dict[str, Any]): Mapping for day phases.
-
-  Returns:
-    Dict[str, Any]: Dict[str, Any] produced by this call.
-
-  Examples:
-    >>> prune_day_phases_hints({})  # doctest: +SKIP
-  """
-  pruned: dict[str, Any] = {}
-  for tar_path, value in (day_phases or {}).items():
-    if isinstance(value, dict):
-      phase = value.get("phase", "")
-      stored_mtime = value.get("tar_mtime_ns")
-      stored_size = value.get("tar_size")
-    else:
-      phase = value
-      stored_mtime = None
-      stored_size = None
-    if not phase:
-      continue
-    tar_identity = _daily_tar_hint_identity(tar_path)
-    if tar_identity is None:
-      phase_text = str(phase)
-      if day_phase_at_least({tar_path: phase_text}, tar_path, "sealed"):
-        zst_path, gz_path = compressed_sibling_paths(str(tar_path))
-        if os.path.isfile(zst_path) or os.path.isfile(gz_path):
-          pruned[tar_path] = value
-      continue
-    if stored_mtime is not None and (
-      int(stored_mtime) != tar_identity[0]
-      or int(stored_size or -1) != tar_identity[1]
-    ):
-      continue
-    pruned[tar_path] = value
-  return pruned
-
-
-def day_phase_hint_entry(tar_path: str, phase: str) -> Any:
-  """
-  Build a hint entry with sibling ``.tar`` fingerprint for invalidation.
-
-  Args:
-    tar_path (str): String for tar path.
-    phase (str): String for phase.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> day_phase_hint_entry("x", "x")  # doctest: +SKIP
-  """
-  tar_identity = _daily_tar_hint_identity(tar_path)
-  if tar_identity is None:
-    return phase
-  return {
-    "phase": phase,
-    "tar_mtime_ns": tar_identity[0],
-    "tar_size": tar_identity[1],
-  }
 
 
 def _prune_hints_paths(hints_paths: dict[str, Any]) -> dict[str, Any]:

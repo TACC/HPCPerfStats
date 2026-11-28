@@ -81,7 +81,7 @@ Daily-tar appends go through **`clone_append`** (`sync_timedb_tar_clone_append.p
 
 - **Entry point:** In-process job-store **day_close** jobs leased by `run_sync_timedb_queue_orchestrator` (`_run_day_close_job`). Cap inflight with **`sync_day_close_max_inflight`**. Do not restore `ArchiveJanitor` / `sync_timedb_archive_janitor.py`.
 - **Pipeline order (canonical, loss-safe):** **repair/reconcile** → pre-seal verify → dedupe → seal → post-seal verify → raw remove / validate → `.tar` drop; **`allow_auto_seal=False`** on raw removal when using `DayRawRemovalCoordinator`. Seal tries `_seal_skip_existing_zst_equivalent` before compress; at most one compress per day per attempt.
-- **Calendar min-age:** do not start day_close until **`sync_day_close_min_age_hours`** after that day’s local end (`day_close_min_age_elapsed` / reconstruct predicates; `daily_tar_seal_calendar_eligible` is the separate calendar-today grace). Never set `force_remove_uncompressed_tar=True` on the production path.
+- **Calendar min-age:** do not start day_close until **`sync_day_close_min_age_hours`** after that day’s local end (`day_close_min_age_elapsed` / reconstruct predicates; the calendar-today tar never reaches seal because its day has not ended). Never set `force_remove_uncompressed_tar=True` on the production path.
 - **Hot wins flock:** day_close **defers/yields** via `sync_timedb_day_close_cooperation` when ingest/populate needs the tar (`sync-timedb-hot-path-janitor-lock-priority.mdc`). Path-level recheck before `os.remove`.
 
 ## Required tests when behavior changes

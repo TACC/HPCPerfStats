@@ -55,50 +55,6 @@ DAY_PHASE_ORDER: dict[str, int] = {
 }
 
 
-def day_phase_name_from_hints(day_phases: Any, tar_path: str) -> str | None:
-  """
-  Day phase name from hints.
-
-  Args:
-    day_phases (Any): Day phases passed to this helper.
-    tar_path (str): String for tar path.
-
-  Returns:
-    Optional[str]: Optional[str] - the result, or None when unavailable.
-
-  Examples:
-    >>> day_phase_name_from_hints(None, "x")  # doctest: +SKIP
-  """
-  import os
-
-  tar_norm = os.path.normpath(str(tar_path or ""))
-  phase = (day_phases or {}).get(tar_norm)
-  if isinstance(phase, dict):
-    return phase.get("phase")
-  return phase
-
-
-def day_phase_at_least(day_phases: Any, tar_path: str, target: str) -> bool:
-  """
-  True when persisted hint phase for ``tar_path`` is >= ``target``.
-
-  Args:
-    day_phases (Any): Day phases passed to this helper.
-    tar_path (str): String for tar path.
-    target (str): String for target.
-
-  Returns:
-    bool: True or False for this check.
-
-  Examples:
-    >>> day_phase_at_least(None, "x", "x")  # doctest: +SKIP
-  """
-  phase_name = day_phase_name_from_hints(day_phases, tar_path)
-  if phase_name not in DAY_PHASE_ORDER or target not in DAY_PHASE_ORDER:
-    return False
-  return DAY_PHASE_ORDER[phase_name] >= DAY_PHASE_ORDER[target]
-
-
 def manifest_phase_is_valid(kind: str, phase: str) -> bool:
   """
   Return True if the manifest phase is is valid.

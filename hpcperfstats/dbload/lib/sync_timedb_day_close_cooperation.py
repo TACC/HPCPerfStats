@@ -394,37 +394,6 @@ def log_janitor_day_close_defer(
     )
 
 
-def log_janitor_day_close_yield(
-  tar_path: str,
-  *,
-  phase: str,
-  reason: str,
-  log_fn: Any = log_print,
-) -> None:
-  """
-  Log the janitor day close yield.
-
-  Args:
-    tar_path (str): String for tar path.
-    phase (str): String for phase.
-    reason (str): String for reason.
-    log_fn (Any): Callable invoked by this helper.
-
-  Returns:
-    None
-
-  Examples:
-    >>> log_janitor_day_close_yield("x", "x", "x", None)  # doctest: +SKIP
-  """
-  log_janitor_day_close_defer(
-    tar_path,
-    phase=phase,
-    reason=reason,
-    log_fn=log_fn,
-    action="yield",
-  )
-
-
 class JanitorDeferTracker:
   """
   Per-tar yield reclaim backoff for day_close jobs (in-memory, one per

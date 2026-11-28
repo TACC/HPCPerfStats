@@ -1,17 +1,12 @@
-"""H14/N5 classify wrappers and prune_day_phases_hints sealed-only days."""
+"""H14/N5 removable-raw classify wrappers."""
 
 from __future__ import annotations
-
-import os
 
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   _classify_removable_after_ok,
   classify_removable_raw_paths_for_daily_gz,
   classify_removable_raw_paths_for_open_tar,
   get_tar_member_name,
-)
-from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-  prune_day_phases_hints,
 )
 
 
@@ -97,57 +92,3 @@ def test_classify_ingest_ready_skip(tmp_path):
     ingest_ready_fn=lambda _p: False,
   )
   assert out[0][1] == "skipped_not_head_tail_ingested"
-
-
-def test_prune_keeps_sealed_only_days(tmp_path):
-  tar_path = str(tmp_path / "2026-06-04.tar")
-  (tmp_path / "2026-06-04.tar.zst").write_bytes(b"z")
-  pruned = prune_day_phases_hints({tar_path: "sealed"})
-  assert pruned[tar_path] == "sealed"
-  pruned_drop = prune_day_phases_hints({tar_path: "tar_dropped"})
-  assert pruned_drop[tar_path] == "tar_dropped"
-  pruned_raw = prune_day_phases_hints({tar_path: "raw_removed"})
-  assert tar_path in pruned_raw
-
-
-def test_prune_drops_when_no_sealed_sibling(tmp_path):
-  tar_path = str(tmp_path / "2026-06-05.tar")
-  pruned = prune_day_phases_hints({tar_path: "sealed"})
-  assert tar_path not in pruned
-  (tmp_path / "2026-06-05.tar.zst").write_bytes(b"z")
-  pruned_unknown = prune_day_phases_hints({tar_path: "open"})
-  assert tar_path not in pruned_unknown
-
-
-def test_prune_keeps_string_phase_when_tar_fingerprint_present(tmp_path):
-  tar_path = str(tmp_path / "2026-06-07.tar")
-  (tmp_path / "2026-06-07.tar").write_bytes(b"tar")
-  pruned = prune_day_phases_hints({tar_path: "sealed"})
-  assert pruned[tar_path] == "sealed"
-  tar_path = str(tmp_path / "2026-06-06.tar")
-  (tmp_path / "2026-06-06.tar").write_bytes(b"tar")
-  st = os.stat(tar_path)
-  match = prune_day_phases_hints(
-    {
-      tar_path: {
-        "phase": "sealed",
-        "tar_mtime_ns": int(st.st_mtime_ns),
-        "tar_size": int(st.st_size),
-      },
-    },
-  )
-  assert tar_path in match
-  mismatch = prune_day_phases_hints(
-    {
-      tar_path: {
-        "phase": "sealed",
-        "tar_mtime_ns": 1,
-        "tar_size": 1,
-      },
-    },
-  )
-  assert tar_path not in mismatch
-  empty_phase = prune_day_phases_hints({tar_path: ""})
-  assert tar_path not in empty_phase
-  assert prune_day_phases_hints(None) == {}
-  assert prune_day_phases_hints({}) == {}

@@ -367,13 +367,14 @@ def test_steal_dead_owner_requeues_inflight():
   assert claim is not None
   assert store.queued_count("ingest") == 0
 
-  assert jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="ingest",
-    identity="/raw/steal",
-    pid_alive_fn=lambda _p: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _p: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 1
   )
   assert store.lease_token("ingest", "/raw/steal") is None
   assert jq.read_inflight_entries(store, kind="ingest") == {}
@@ -396,69 +397,66 @@ def test_hot_range_claims_negative_scores():
 
 def test_steal_lease_requires_local_host_and_boot():
   """PID probes are meaningless across hosts and across reboots."""
-  store = _store()
-  store._leases[(jq.JOB_KIND_APPEND, "day")] = "n:otherhost:boot1:99999"
-  assert not jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity="day",
-    pid_alive_fn=lambda _pid: False,
-    hostname="host1",
-    boot_id="boot1",
-  )
-  assert store.lease_token("append", "day") == "n:otherhost:boot1:99999"
-
-  store._leases[(jq.JOB_KIND_APPEND, "day")] = "n:host1:oldboot:99999"
-  assert not jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity="day",
-    pid_alive_fn=lambda _pid: False,
-    hostname="host1",
-    boot_id="boot1",
-  )
-
-  store._leases[(jq.JOB_KIND_APPEND, "day")] = "n:host1:boot1:99999"
-  assert jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity="day",
-    pid_alive_fn=lambda _pid: False,
-    hostname="host1",
-    boot_id="boot1",
-  )
-  assert store.lease_token("append", "day") is None
-  assert store.queued_count("append") == 0
+  for owner, stolen in (
+    ("n:otherhost:boot1:99999", 0),
+    ("n:host1:oldboot:99999", 0),
+    ("n:host1:boot1:99999", 1),
+  ):
+    store = _store()
+    jq.enqueue_list_job(store, kind="append", identity="day")
+    claim = jq.claim_list_job(
+      store,
+      kind="append",
+      owner_token=owner,
+      ttl_s=60,
+      now_s=1000.0,
+    )
+    assert claim is not None
+    assert (
+      jq.steal_dead_owner_leases(
+        store,
+        pid_alive_fn=lambda _pid: False,
+        hostname="host1",
+        boot_id="boot1",
+      )
+      == stolen
+    )
+    if stolen:
+      assert store.lease_token("append", "day") is None
+      assert store.queued_count("append") == 1
+    else:
+      assert store.lease_token("append", "day") == owner
+      assert store.queued_count("append") == 0
 
 
 def test_steal_list_without_inflight_does_not_rpush():
-  """LIST steal with a lease-only (no inflight) entry must not fabricate a job."""
+  """A lease with no inflight entry is never requeued as a fabricated job."""
   store = _store()
   identity = "/raw/ghost-append"
   store._leases[(jq.JOB_KIND_APPEND, identity)] = "n:host1:boot1:99999"
-  assert store.queued_count("append") == 0
-  assert jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity=identity,
-    pid_alive_fn=lambda _pid: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _pid: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 0
   )
-  assert store.lease_token("append", identity) is None
   assert store.queued_count("append") == 0
 
 
 def test_steal_lease_skips_legacy_two_field_token():
   store = _store()
   store._leases[(jq.JOB_KIND_APPEND, "day")] = "legacy:99999"
-  assert not jq.steal_job_lease_if_owner_dead(
-    store,
-    kind="append",
-    identity="day",
-    pid_alive_fn=lambda _pid: False,
-    hostname="host1",
-    boot_id="boot1",
+  assert (
+    jq.steal_dead_owner_leases(
+      store,
+      pid_alive_fn=lambda _pid: False,
+      hostname="host1",
+      boot_id="boot1",
+    )
+    == 0
   )
   assert store.lease_token("append", "day") == "legacy:99999"
 

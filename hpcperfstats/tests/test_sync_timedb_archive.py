@@ -34,13 +34,10 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   atomic_seal_tar_to_zst,
   build_archive_mapping,
   build_remaining_raw_stats_by_daily_gz,
-  collect_days_with_unmapped_closed_raw,
   collect_sealed_daily_archive_paths_in_range,
   collect_stats_files_in_range,
-  daily_tar_needs_day_close_work,
   daily_tar_path_in_maintenance_scope,
   daily_tar_paths_for_stats_paths,
-  daily_tar_seal_calendar_eligible,
   dedupe_tar_keep_largest_file_per_member,
   drop_legacy_gz_if_equivalent_to_zst,
   ensure_open_daily_tar_readable,
@@ -65,7 +62,6 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   seal_dirty_daily_archives,
   should_seal_daily_tar,
   stats_file_is_active_segment,
-  tar_has_duplicate_file_members,
   validate_sealed_daily_archive_for_raw_removal,
   verify_tar_archive_readable,
 )
@@ -3176,20 +3172,6 @@ def test_remove_verified_uncompressed_daily_tars_skips_when_raw_on_disk(
   assert day_gz.is_file()
 
 
-def test_daily_tar_needs_day_close_work_when_tar_exists_despite_tar_dropped_hint(
-  tmp_path,
-):
-  """Hint drift: ``tar_dropped`` phase but ``.tar`` still on disk needs work."""
-  day_tar = tmp_path / "2026-05-22.tar"
-  day_tar.write_bytes(b"x" * 64)
-  day_phases = {str(day_tar): "tar_dropped"}
-  assert daily_tar_needs_day_close_work(
-    str(day_tar),
-    day_phases=day_phases,
-    remaining_raw_by_gz={},
-  )
-
-
 def test_remove_verified_uncompressed_daily_tars_force_removes_with_raw(
   tmp_path,
 ):
@@ -3591,29 +3573,12 @@ def test_get_existing_archive_members_uses_max_size_for_duplicate_paths(
   assert get_existing_archive_members(str(tar_path))["host/stats"] == 6
 
 
-def test_tar_has_duplicate_file_members_true_when_same_name_twice(tmp_path):
-  tar_path = tmp_path / "d.tar"
-  with tarfile.open(tar_path, "w") as tf:
-    _tar_add_bytes(tf, "x", b"1")
-    _tar_add_bytes(tf, "x", b"22")
-  assert tar_has_duplicate_file_members(str(tar_path))
-
-
-def test_tar_has_duplicate_file_members_false_when_unique(tmp_path):
-  tar_path = tmp_path / "u.tar"
-  with tarfile.open(tar_path, "w") as tf:
-    _tar_add_bytes(tf, "a", b"x")
-    _tar_add_bytes(tf, "b", b"y")
-  assert not tar_has_duplicate_file_members(str(tar_path))
-
-
 def test_dedupe_tar_keep_largest_file_per_member_keeps_largest(tmp_path):
   tar_path = tmp_path / "dedupe.tar"
   with tarfile.open(tar_path, "w") as tf:
     _tar_add_bytes(tf, "p/q", b"small")
     _tar_add_bytes(tf, "p/q", b"muchlonger")
   assert dedupe_tar_keep_largest_file_per_member(str(tar_path), log_fn=None)
-  assert not tar_has_duplicate_file_members(str(tar_path))
   assert get_existing_archive_members(str(tar_path))["p/q"] == 10
   with tarfile.open(tar_path, "r") as tf:
     names = [m.name for m in tf.getmembers() if m.isfile()]
@@ -5704,28 +5669,6 @@ def test_archive_validation_worker_count_respects_max_workers(monkeypatch):
   assert helpers._get_archive_validation_worker_count(8) == 2
 
 
-def test_collect_unmapped_closed_raw_daily_tars_ignores_unparsable_on_disk(
-  tmp_path,
-):
-  archive_dir = tmp_path / "archive"
-  host_dir = archive_dir / "host.hpc"
-  host_dir.mkdir(parents=True)
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  raw_path = host_dir / "bad_raw"
-  raw_path.write_text("no-timestamp-here\n")
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    collect_unmapped_closed_raw_daily_tars,
-  )
-
-  result = collect_unmapped_closed_raw_daily_tars(
-    str(archive_dir),
-    ".hpc",
-    str(daily_dir),
-  )
-  assert not result
-
-
 def test_quarantine_ingest_failed_raw_path_valid_head_corrupt_body(tmp_path):
   import json
 
@@ -5768,27 +5711,6 @@ def test_quarantine_ingest_failed_raw_path_valid_head_corrupt_body(tmp_path):
   assert "unpack" in entries[0]["error_detail"]
 
 
-def test_unparsable_unmapped_does_not_disqualify_day(tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  archive_dir = tmp_path / "archive"
-  host_dir = archive_dir / "host.hpc"
-  host_dir.mkdir(parents=True)
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  day_epoch = int(datetime(2026, 1, 1, 12, 0, 0).timestamp())
-  raw_path = host_dir / str(day_epoch)
-  raw_path.write_text("not-a-stats-line\n")
-  closed_paths = helpers.collect_stats_files_in_range(
-    str(archive_dir), "all", None, ".hpc"
-  )
-  mapping = helpers.build_archive_mapping(closed_paths, str(daily_dir))
-  result = helpers.collect_days_with_unmapped_closed_raw(
-    closed_paths, mapping, str(daily_dir)
-  )
-  assert not result
-
-
 def test_effective_keep_uncompressed_tar_prior_day_false_today_grace(
   monkeypatch, tmp_path
 ):
@@ -5820,33 +5742,6 @@ def test_effective_keep_uncompressed_tar_prior_day_false_today_grace(
     today_tar,
     local_tz=tz,
     now=datetime(2026, 6, 7, 9, 0, tzinfo=tz),
-  )
-
-
-def test_daily_tar_seal_calendar_eligible_prior_day_and_today_grace(
-  monkeypatch, tmp_path
-):
-
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  prior_tar = str(daily_dir / "2026-01-01.tar")
-  today_tar = str(daily_dir / "2026-06-07.tar")
-  tz = UTC
-  monkeypatch.setattr(
-    helpers.cfg,
-    "get_archive_today_uncompressed_tar_grace_hours",
-    lambda: 8.0,
-  )
-  assert daily_tar_seal_calendar_eligible(
-    prior_tar, tz, now=datetime(2026, 6, 7, 1, 0, tzinfo=tz)
-  )
-  assert not daily_tar_seal_calendar_eligible(
-    today_tar, tz, now=datetime(2026, 6, 7, 7, 59, tzinfo=tz)
-  )
-  assert daily_tar_seal_calendar_eligible(
-    today_tar, tz, now=datetime(2026, 6, 7, 8, 0, tzinfo=tz)
   )
 
 
@@ -7611,221 +7506,6 @@ def test_replace_corrupt_tar_does_not_clobber_concurrent_append(
   assert "appended.txt" in names
 
 
-def test_unmapped_disqualify_uses_coordinator_after_accrual_trim(monkeypatch):
-  """Trimmed accrual ``closed_paths=[]`` must not hide unmapped; coordinator wins."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    resolve_unmapped_closed_raw_daily_tars,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    ArchiveMaintenanceSnapshot,
-  )
-
-  archive_dir = "/arch"
-  unmapped_day = datetime(2024, 5, 2, 2, 0, 0)
-  unmapped_path = f"/raw/host/{int(unmapped_day.timestamp())}"
-  coord_snap = ArchiveMaintenanceSnapshot(
-    closed_paths=[unmapped_path],
-    mapping={},
-  )
-  accrual_snap = ArchiveMaintenanceSnapshot(
-    closed_paths=[],
-    mapping={},
-  )
-  collect_calls = {"n": 0}
-
-  def boom_collect(*_a, **_k):
-    collect_calls["n"] += 1
-    return frozenset()
-
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers."
-    "get_unmapped_closed_raw_daily_tars_cached",
-    boom_collect,
-  )
-  result = resolve_unmapped_closed_raw_daily_tars(
-    coordinator_snapshot=coord_snap,
-    accrual_snapshot=accrual_snap,
-    archive_data_dir="/raw",
-    host_name_ext="cluster.test",
-    tgz_archive_dir=archive_dir,
-  )
-  assert os.path.normpath("/arch/2024-05-02.tar") in result
-  assert collect_calls["n"] == 0
-
-
-def test_collect_days_with_unmapped_closed_raw_buckets_unmapped_only():
-  archive_dir = "/arch"
-  mapped_day = datetime(2024, 5, 1, 2, 0, 0)
-  unmapped_day = datetime(2024, 5, 2, 2, 0, 0)
-  mapped_path = f"/raw/host/{int(mapped_day.timestamp())}"
-  unmapped_path = f"/raw/host/{int(unmapped_day.timestamp())}"
-  closed_paths = [mapped_path, unmapped_path]
-  mapping = {"/arch/2024-05-01.tar.zst": [mapped_path]}
-  result = collect_days_with_unmapped_closed_raw(
-    closed_paths, mapping, archive_dir
-  )
-  assert os.path.normpath("/arch/2024-05-02.tar") in result
-  assert os.path.normpath("/arch/2024-05-01.tar") not in result
-
-
-def test_daily_tar_eligible_for_day_close_submit_requires_checkpoint_complete(
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    daily_tar_eligible_for_day_close_submit,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2021-03-15.tar"))
-  open(tar_path, "wb").close()
-  day_ts = datetime(2021, 3, 15, 12, tzinfo=UTC).timestamp()
-  raw_path = tmp_path / "raw_pending"
-  raw_path.write_text("x")
-  os.utime(raw_path, (day_ts, day_ts))
-  eligible, reason = daily_tar_eligible_for_day_close_submit(
-    tar_path,
-    unprocessed_by_tar={tar_path: [str(raw_path)]},
-    disqualified_daily_tars=set(),
-    local_tz=UTC,
-    tgz_archive_dir=str(daily_dir),
-  )
-  assert not eligible
-  assert reason == "checkpoint_incomplete"
-  eligible, reason = daily_tar_eligible_for_day_close_submit(
-    tar_path,
-    unprocessed_by_tar={tar_path: ["/raw/ghost_only"]},
-    disqualified_daily_tars=set(),
-    local_tz=UTC,
-    tgz_archive_dir=str(daily_dir),
-  )
-  assert eligible
-  assert reason == ""
-  eligible, reason = daily_tar_eligible_for_day_close_submit(
-    tar_path,
-    unprocessed_by_tar={tar_path: []},
-    disqualified_daily_tars=set(),
-    local_tz=UTC,
-    tgz_archive_dir=str(daily_dir),
-  )
-  assert eligible
-  assert reason == ""
-
-
-def test_daily_tar_eligible_for_day_close_submit_allows_closed_raw_on_disk(
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    daily_tar_eligible_for_day_close_submit,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2026-05-22.tar"))
-  open(tar_path, "wb").close()
-
-  class _ClosedRawCoord:
-    enabled = True
-
-    def has_closed_raw_on_disk(self, tar_norm):
-      return tar_norm == tar_path
-
-  eligible, reason = daily_tar_eligible_for_day_close_submit(
-    tar_path,
-    unprocessed_by_tar={tar_path: []},
-    disqualified_daily_tars=set(),
-    local_tz=UTC,
-    day_raw_removal=_ClosedRawCoord(),
-  )
-  assert eligible
-  assert reason == ""
-
-
-def test_classify_day_close_candidates_reports_reasons(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_path, "wb").close()
-  day_ts = datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp()
-  raw_path = tmp_path / "raw_x"
-  raw_path.write_text("x")
-  os.utime(raw_path, (day_ts, day_ts))
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={tar_path: [str(raw_path)]},
-    disqualification_reasons={
-      tar_path: {"checkpoint_incomplete", "inflight_append_path"},
-    },
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "waiting_on_ingest"
-  assert "checkpoint_incomplete" in by_tar[tar_path]["reasons"]
-
-
-def test_classify_no_eligible_deferred_status(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  waiting_tar = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  ready_tar = os.path.normpath(str(daily_dir / "2020-01-02.tar"))
-  open(waiting_tar, "wb").close()
-  open(ready_tar, "wb").close()
-  day_ts = datetime(2020, 1, 1, 12, tzinfo=UTC).timestamp()
-  raw_waiting = tmp_path / "raw_waiting"
-  raw_waiting.write_text("x")
-  os.utime(raw_waiting, (day_ts, day_ts))
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={waiting_tar: [str(raw_waiting)]},
-    disqualification_reasons={},
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[waiting_tar]["status"] == "waiting_on_ingest"
-  assert by_tar[ready_tar]["status"] == "ready_for_enqueue"
-  assert "awaiting_janitor_discover" in by_tar[ready_tar]["reasons"]
-  assert "mutable_tar_present" in by_tar[ready_tar]["reasons"]
-  assert by_tar[ready_tar]["mutable_tar"] is True
-  assert "eligible_deferred" not in {e.get("status") for e in entries}
-
-
-def test_closed_raw_no_longer_blocks_day_close_candidate_report(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_path, "wb").close()
-
-  class _FakeDayRaw:
-    enabled = True
-
-    def has_closed_raw_on_disk(self, _tar):
-      return True
-
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={},
-    disqualification_reasons={},
-    local_tz=UTC,
-    day_raw_removal=_FakeDayRaw(),
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "ready_for_enqueue"
-  assert "awaiting_janitor_discover" in by_tar[tar_path]["reasons"]
-  assert "closed_raw_on_disk" not in by_tar[tar_path]["reasons"]
-
-
 def test_build_remaining_raw_accepts_snapshot_no_nested_collect(
   monkeypatch, tmp_path
 ):
@@ -7858,106 +7538,6 @@ def test_build_remaining_raw_accepts_snapshot_no_nested_collect(
   )
   assert collect_calls["n"] == 0
   assert result == snapshot.remaining_raw_by_gz
-
-
-def test_resolved_checkpoint_path_set_includes_memory_entries(tmp_path):
-  """In-memory checkpoint entries count before disk flush."""
-  from collections import deque
-
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    resolved_checkpoint_path_set,
-  )
-
-  raw_path = tmp_path / "host" / "seg"
-  raw_path.parent.mkdir(parents=True)
-  raw_path.write_text("1000 job cn001\n")
-  checkpoint_path = str(tmp_path / ".sync_timedb_state.json")
-  stat = raw_path.stat()
-  memory_entries = deque(
-    [
-      {
-        "path": str(raw_path),
-        "size": int(stat.st_size),
-        "mtime": int(stat.st_mtime),
-      }
-    ]
-  )
-  merged = resolved_checkpoint_path_set(checkpoint_path, memory_entries)
-  assert str(raw_path) in merged
-
-
-def test_resolved_checkpoint_path_set_survives_concurrent_deque_mutation(
-  tmp_path,
-):
-  """Branch D: live deque mutation must not raise during resolve (exit status 1)."""
-  import threading
-  from collections import deque
-
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    resolved_checkpoint_path_set,
-  )
-
-  raw_path = tmp_path / "host" / "seg"
-  raw_path.parent.mkdir(parents=True)
-  raw_path.write_text("1000 job cn001\n")
-  checkpoint_path = str(tmp_path / ".sync_timedb_state.json")
-  stat = raw_path.stat()
-  base = {
-    "path": str(raw_path),
-    "size": int(stat.st_size),
-    "mtime": int(stat.st_mtime),
-  }
-  memory_entries = deque([dict(base)])
-  stop = threading.Event()
-
-  def mutator():
-    n = 0
-    while not stop.is_set():
-      n += 1
-      memory_entries.append(
-        {
-          "path": str(raw_path),
-          "size": int(stat.st_size),
-          "mtime": int(stat.st_mtime),
-          "n": n,
-        }
-      )
-      while len(memory_entries) > 32:
-        memory_entries.popleft()
-
-  worker = threading.Thread(target=mutator, daemon=True)
-  worker.start()
-  try:
-    for _ in range(400):
-      merged = resolved_checkpoint_path_set(checkpoint_path, memory_entries)
-      assert str(raw_path) in merged
-  finally:
-    stop.set()
-    worker.join(timeout=2.0)
-
-
-def test_classify_ghost_unprocessed_becomes_awaiting_janitor_discover(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2020-01-01.tar"))
-  open(tar_path, "wb").close()
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={tar_path: ["/ghost/only"]},
-    disqualification_reasons={},
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "ready_for_enqueue"
-  assert "awaiting_janitor_discover" in by_tar[tar_path]["reasons"]
-  assert "mutable_tar_present" in by_tar[tar_path]["reasons"]
-  assert "checkpoint_incomplete" not in by_tar[tar_path]["reasons"]
-  assert by_tar[tar_path]["unprocessed"] == 0
-  assert by_tar[tar_path]["unprocessed_list"] == 1
 
 
 def test_populate_uses_tar_not_sealed_when_dirty(
@@ -9078,111 +8658,6 @@ def test_archive_append_cold_store_completes_with_inflight_first(
   assert "archive_job_done" in combined
 
 
-def test_day_close_eligibility_ignores_cross_day_unprocessed(tmp_path):
-  """checkpoint_incomplete is false when only misaligned paths remain."""
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    daily_tar_eligible_for_day_close_submit,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2026-05-27.tar"))
-  open(tar_path, "wb").close()
-  d_july = datetime(2026, 7, 3, 12, tzinfo=UTC)
-  cross = tmp_path / "cross_july"
-  cross.write_text("x")
-  os.utime(cross, (d_july.timestamp(), d_july.timestamp()))
-  eligible, reason = daily_tar_eligible_for_day_close_submit(
-    tar_path,
-    unprocessed_by_tar={tar_path: [str(cross)]},
-    disqualified_daily_tars=set(),
-    local_tz=UTC,
-    tgz_archive_dir=str(daily_dir),
-  )
-  assert eligible
-  assert reason == ""
-
-
-def test_classify_no_stale_checkpoint_incomplete_when_unprocessed_zero(
-  tmp_path,
-):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2026-05-31.tar"))
-  open(tar_path, "wb").close()
-  d_july = datetime(2026, 7, 3, 12, tzinfo=UTC)
-  cross = tmp_path / "cross_july"
-  cross.write_text("x")
-  os.utime(cross, (d_july.timestamp(), d_july.timestamp()))
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={tar_path: [str(cross)]},
-    disqualification_reasons={tar_path: {"checkpoint_incomplete"}},
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "ready_for_enqueue"
-  assert "checkpoint_incomplete" not in by_tar[tar_path]["reasons"]
-  assert "awaiting_janitor_discover" in by_tar[tar_path]["reasons"]
-  assert "mutable_tar_present" in by_tar[tar_path]["reasons"]
-  assert by_tar[tar_path]["unprocessed"] == 0
-  assert by_tar[tar_path]["unprocessed_cross_day_n"] == 1
-
-
-def test_classify_mutable_tar_present_reason(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2026-06-01.tar"))
-  open(tar_path, "wb").close()
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={},
-    disqualification_reasons={},
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "ready_for_enqueue"
-  assert by_tar[tar_path]["mutable_tar"] is True
-  assert "mutable_tar_present" in by_tar[tar_path]["reasons"]
-
-
-def test_classify_reports_aligned_unprocessed_and_cross_day_n(tmp_path):
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    classify_day_close_candidates,
-  )
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = os.path.normpath(str(daily_dir / "2026-05-27.tar"))
-  open(tar_path, "wb").close()
-  d_may = datetime(2026, 5, 27, 12, tzinfo=UTC)
-  d_july = datetime(2026, 7, 3, 12, tzinfo=UTC)
-  aligned = tmp_path / "aligned"
-  cross = tmp_path / "cross"
-  aligned.write_text("x")
-  cross.write_text("x")
-  os.utime(aligned, (d_may.timestamp(), d_may.timestamp()))
-  os.utime(cross, (d_july.timestamp(), d_july.timestamp()))
-  entries = classify_day_close_candidates(
-    tgz_archive_dir=str(daily_dir),
-    unprocessed_by_tar={tar_path: [str(aligned), str(cross)]},
-    disqualification_reasons={},
-    local_tz=UTC,
-  )
-  by_tar = {e["tar_path"]: e for e in entries}
-  assert by_tar[tar_path]["status"] == "waiting_on_ingest"
-  assert by_tar[tar_path]["unprocessed"] == 1
-  assert by_tar[tar_path]["unprocessed_cross_day_n"] == 1
-
-
 def test_blocking_tar_drop_excludes_cross_day_filename(tmp_path, monkeypatch):
   from hpcperfstats.dbload.lib import sync_timedb_day_raw_removal as drm
 
@@ -9445,30 +8920,6 @@ def test_ensure_restore_does_not_build_full_maint_snapshot(
   assert decomp_calls[0][1] is False
 
 
-def test_needs_work_false_when_filesystem_complete_without_phase(
-  monkeypatch,
-  tmp_path,
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  tar_path = tmp_path / "2026-06-04.tar"
-  zst_path = tmp_path / "2026-06-04.tar.zst"
-  zst_path.write_bytes(b"sealed")
-  monkeypatch.setattr(
-    helpers,
-    "day_close_filesystem_complete",
-    lambda *_a, **_k: True,
-  )
-  assert (
-    helpers.daily_tar_needs_day_close_work(
-      str(tar_path),
-      day_phases={},
-      remaining_raw_by_gz={},
-    )
-    is False
-  )
-
-
 def test_populate_uses_tar_when_sealed_missing_even_if_not_dirty_mtime(
   monkeypatch,
   tmp_path,
@@ -9708,7 +9159,6 @@ def test_cross_day_remaining_raw_does_not_block_filesystem_complete(tmp_path):
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     day_close_filesystem_complete,
     filter_remaining_raw_aligned_to_tar,
-    remaining_raw_on_disk_counts_for_tar,
   )
 
   daily_dir = tmp_path / "daily"
@@ -9729,13 +9179,6 @@ def test_cross_day_remaining_raw_does_not_block_filesystem_complete(tmp_path):
     tgz_archive_dir=str(daily_dir),
   )
   assert filtered[zst_path] == [str(aligned)]
-  aligned_n, cross_n = remaining_raw_on_disk_counts_for_tar(
-    remaining,
-    tar_path,
-    tgz_archive_dir=str(daily_dir),
-  )
-  assert aligned_n == 1
-  assert cross_n == 1
   assert (
     day_close_filesystem_complete(
       tar_path,

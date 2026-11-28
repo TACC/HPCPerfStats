@@ -294,7 +294,6 @@ def test_daily_tar_janitor_chunk_in_progress_day(monkeypatch):
 
 def test_log_helpers_none_log_fn_no_raise():
   coop.log_janitor_day_close_defer("/t", phase="seal", reason="x", log_fn=None)
-  coop.log_janitor_day_close_yield("/t", phase="seal", reason="x", log_fn=None)
   logs = []
   coop.log_janitor_day_close_defer(
     "/t",
