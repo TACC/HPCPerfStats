@@ -21,7 +21,6 @@ Subcommands (run ``seed-*`` and ``capture`` inside the dev container through
 * ``verify``: check the corpus manifest and fixture files.
 
 Attributes:
-  DEFAULT_CORPUS_DIR: Default out-of-git corpus directory on the dev host.
   CORES_PER_HOST_BY_RACK_PREFIX: Allocated cores per node assumed per
     exemplar rack prefix (first two characters of the short host name) when
     synthesizing ``job_data.ncores``; the clusters' FQDN suffixes are
@@ -50,7 +49,6 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CORPUS_DIR = "/data/user/sharrell/hpcperfstats-metrics-golden"
 CORES_PER_HOST_BY_RACK_PREFIX: dict[str, int] = {
   "c1": 144,  # horizon (Grace superchip)
   "c3": 128,  # ls6 (Milan)
@@ -78,7 +76,8 @@ def _corpus_dir(arg: str | None) -> Path:
 
   Args:
     arg (str | None): ``--dir`` value, or None to use
-      ``HPCPERFSTATS_METRICS_GOLDEN_DIR`` then ``DEFAULT_CORPUS_DIR``.
+      ``golden_corpus.metrics_golden_dir`` (``HPCPERFSTATS_METRICS_GOLDEN_DIR``
+      else ``/data/user/<user>/hpcperfstats-metrics-golden``).
 
   Returns:
     Path: Corpus directory (not created).
@@ -87,10 +86,11 @@ def _corpus_dir(arg: str | None) -> Path:
     >>> str(_corpus_dir("/tmp/x"))
     '/tmp/x'
   """
-  if arg:
-    return Path(arg)
-  env = os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_DIR", "").strip()
-  return Path(env or DEFAULT_CORPUS_DIR)
+  from hpcperfstats.analysis.metrics.lib.golden_corpus import (
+    metrics_golden_dir,
+  )
+
+  return Path(arg) if arg else metrics_golden_dir()
 
 
 def _ensure_django() -> None:

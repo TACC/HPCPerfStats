@@ -113,7 +113,7 @@ fi
 # Golden corpus: default to the dev-host location when it exists so a capture
 # never writes into the ephemeral container filesystem (fixtures were lost once
 # when the variable was unset on the host).
-DEFAULT_GOLDEN_DIR=/data/user/sharrell/hpcperfstats-metrics-golden
+DEFAULT_GOLDEN_DIR=/data/user/${USER:-$(id -un)}/hpcperfstats-metrics-golden
 if [[ -z "${HPCPERFSTATS_METRICS_GOLDEN_DIR:-}" && -d "${DEFAULT_GOLDEN_DIR}" ]]; then
   HPCPERFSTATS_METRICS_GOLDEN_DIR="${DEFAULT_GOLDEN_DIR}"
 fi

@@ -34,6 +34,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
 from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
 )
+from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions import (
   SENTINEL_GAP_HELP,
 )
@@ -140,10 +141,7 @@ def apply_golden_prose_updates(node: Any) -> Any:
 
 
 def _corpus_dir() -> Path | None:
-  raw = os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_DIR") or (
-    "/data/user/sharrell/hpcperfstats-metrics-golden"
-  )
-  d = Path(raw)
+  d = metrics_golden_dir()
   if (d / "manifest.json").is_file():
     return d
   if os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_REQUIRED") == "1":

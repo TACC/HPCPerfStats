@@ -48,7 +48,8 @@ The looser per-metric allowances (pandas-path float4 SQL sums `1e-5`, the conv-l
 ### Use the golden corpus
 
 The corpus lives outside git at `HPCPERFSTATS_METRICS_GOLDEN_DIR`.
-When the variable is unset, the tests and `scripts/metrics_golden_corpus.py` fall back to the dev host path in `DEFAULT_CORPUS_DIR` of that script, and `tests/run_dev_container_pytest.sh` mounts whichever directory exists.
+When the variable is unset, the tests and `scripts/metrics_golden_corpus.py` use `/data/user/$USER/hpcperfstats-metrics-golden` (`metrics_golden_dir` in `hpcperfstats/analysis/metrics/lib/golden_corpus.py`), and `tests/run_dev_container_pytest.sh` uses the same path.
+The runner mounts that directory into the container when it exists.
 It holds `manifest.json` (`pandas_path_commit`), `edge_jobs.json`, `jobs/<jid>.golden.json.gz` (pandas-path metric rows, detail payloads, plot JSON, pre-Bokeh series) and `jobs/<jid>.frame.npz` (the JobFrame).
 
 Golden tests skip with a reason when the corpus is absent and fail only with `HPCPERFSTATS_METRICS_GOLDEN_REQUIRED=1`.

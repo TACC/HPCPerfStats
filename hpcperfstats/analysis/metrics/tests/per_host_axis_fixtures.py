@@ -25,7 +25,6 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -40,6 +39,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
 from hpcperfstats.analysis.metrics.lib.columnar.testing import (
   table_from_records,
 )
+from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
   LLITE_METADATA_IOPS_EVENTS,
 )
@@ -441,10 +441,7 @@ def single_irregular_table() -> ColumnarJobTable:
 
 def golden_corpus_dir() -> Path | None:
   """Golden corpus directory (``HPCPERFSTATS_METRICS_GOLDEN_DIR``) or None."""
-  path = Path(
-    os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_DIR")
-    or "/data/user/sharrell/hpcperfstats-metrics-golden"
-  )
+  path = metrics_golden_dir()
   return (
     path if (path / "jobs" / "edge_multihost.frame.npz").is_file() else None
   )

@@ -1,8 +1,8 @@
 """
 Golden-corpus parity: columnar kernels vs the pandas path on real jobs.
 
-Fixtures live outside git (``HPCPERFSTATS_METRICS_GOLDEN_DIR``, default
-``/data/user/sharrell/hpcperfstats-metrics-golden``): ``jobs/<jid>.frame.npz``
+Fixtures live outside git (``golden_corpus.metrics_golden_dir``):
+``jobs/<jid>.frame.npz``
 (the decoded JobFrame) and ``jobs/<jid>.golden.json.gz`` (pandas-path
 metric rows, detail payloads, plot JSON and pre-Bokeh series). Tests skip
 with a reason when the corpus is absent unless
@@ -32,6 +32,7 @@ from hpcperfstats.analysis.metrics.lib.columnar import summary_series as ss
 from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
   ColumnarJobTable,
 )
+from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.tests import (
   per_host_axis_fixtures as per_host_axis,
 )
@@ -535,10 +536,7 @@ _DEVIATION_REPORT = _REPO / "test_runs" / "columnar_golden_deviation.json"
 
 
 def _corpus_dir() -> Path | None:
-  raw = os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_DIR") or (
-    "/data/user/sharrell/hpcperfstats-metrics-golden"
-  )
-  path = Path(raw)
+  path = metrics_golden_dir()
   if (path / "jobs").is_dir() and any((path / "jobs").glob("*.golden.json.gz")):
     return path
   if os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_REQUIRED") == "1":

@@ -38,6 +38,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.k0_decode import (
 from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
 )
+from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 
 _REPO = Path(__file__).resolve().parents[4]
 _REQUIRED = os.environ.get("HPCPERFSTATS_CODON_METRICS_REQUIRED") == "1"
@@ -829,10 +830,7 @@ def test_sentinel_series_sums_codon_equals_numpy(monkeypatch):
 
 
 def _corpus_dir() -> Path | None:
-  raw = os.environ.get("HPCPERFSTATS_METRICS_GOLDEN_DIR") or (
-    "/data/user/sharrell/hpcperfstats-metrics-golden"
-  )
-  d = Path(raw)
+  d = metrics_golden_dir()
   if (d / "manifest.json").is_file():
     return d
   return None
