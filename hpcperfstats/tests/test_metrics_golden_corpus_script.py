@@ -235,3 +235,88 @@ def test_capture_plot_series_runs_on_the_columnar_table(corpus_mod):
   assert sorted(cols) == ["host", "idle", "time", "user"]
   assert cols["host"] == ["c1.x"] * 3 + ["c2.x"] * 3
   assert cols["time"] == [60_000_000, 120_000_000, 180_000_000] * 2
+
+
+def _capture_args(tmp_path, allow):
+  return argparse.Namespace(
+    dir=str(tmp_path),
+    username="corpus",
+    jids="2",
+    allow_columnar_overwrite=allow,
+  )
+
+
+def _fake_capture(monkeypatch, corpus_mod, calls):
+  monkeypatch.setattr(corpus_mod, "_ensure_django", lambda: None)
+  monkeypatch.setattr(
+    corpus_mod,
+    "capture_job",
+    lambda jid, _d, _e: (
+      calls.append(jid)
+      or {"jid": jid, "n_rows": 1, "n_series": 1, "metrics_rows": 1}
+    ),
+  )
+
+
+def _manifest(tmp_path):
+  import json
+
+  return json.loads((tmp_path / "manifest.json").read_text())
+
+
+def test_capture_refuses_existing_corpus_without_flag(
+  tmp_path, monkeypatch, capsys, corpus_mod
+):
+  """The corpus is the pandas oracle (rule law 7): capture now runs the
+  columnar path, so it must not overwrite existing captures by default."""
+  (tmp_path / "jobs").mkdir()
+  (tmp_path / "jobs" / "1.golden.json.gz").write_bytes(b"")
+  calls = []
+  _fake_capture(monkeypatch, corpus_mod, calls)
+  assert corpus_mod.cmd_capture(_capture_args(tmp_path, False)) == 2
+  err = capsys.readouterr().err
+  assert "--allow-columnar-overwrite" in err and "law 7" in err
+  assert calls == []
+  assert not (tmp_path / "manifest.json").exists()
+
+
+def test_capture_with_flag_overwrites_and_records_provenance(
+  tmp_path, monkeypatch, corpus_mod
+):
+  (tmp_path / "jobs").mkdir()
+  (tmp_path / "jobs" / "1.golden.json.gz").write_bytes(b"")
+  calls = []
+  _fake_capture(monkeypatch, corpus_mod, calls)
+  assert corpus_mod.cmd_capture(_capture_args(tmp_path, True)) == 0
+  assert calls == ["2"]
+  manifest = _manifest(tmp_path)
+  assert manifest["capture_path"] == "columnar"
+  assert [j["capture_path"] for j in manifest["jobs"]] == ["columnar"]
+
+
+def test_capture_into_new_dir_needs_no_flag(tmp_path, monkeypatch, corpus_mod):
+  calls = []
+  _fake_capture(monkeypatch, corpus_mod, calls)
+  new = tmp_path / "new"
+  assert corpus_mod.cmd_capture(_capture_args(new, False)) == 0
+  assert calls == ["2"]
+  assert _manifest(new)["capture_path"] == "columnar"
+
+
+def test_golden_fixture_records_capture_path(tmp_path, corpus_mod):
+  import gzip
+  import json
+
+  path = tmp_path / "1.golden.json.gz"
+  corpus_mod._write_golden(path, {"jid": "1"})
+  with gzip.open(path, "rt", encoding="utf-8") as fh:
+    assert json.load(fh) == {"jid": "1", "capture_path": "columnar"}
+
+
+def test_capture_parser_has_overwrite_flag(corpus_mod):
+  args = corpus_mod.build_parser().parse_args(["capture"])
+  assert args.allow_columnar_overwrite is False
+  args = corpus_mod.build_parser().parse_args(
+    ["capture", "--allow-columnar-overwrite"]
+  )
+  assert args.allow_columnar_overwrite is True

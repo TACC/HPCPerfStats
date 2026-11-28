@@ -34,6 +34,10 @@ Attributes:
   EDGE_SAMPLE_INTERVAL_S: Seconds between synthetic samples.
   DCGM_FP64_BLANK_TEXT: DCGM FP64 blank sentinel as monitor text.
   SEEDED_FILES_LOG: Manifest-relative log of ingested raw paths (idempotence).
+  CAPTURE_PATH: Provenance written into every capture (``capture_path`` in
+    each ``*.golden.json.gz``, its ``manifest.json`` job row and the
+    manifest top level for the last capture run); pandas-era captures carry
+    no such key.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ REQUIRED_EDGE_CASES = (
   "no_data",
 )
 SEEDED_FILES_LOG = "seeded_raw_files.txt"
+CAPTURE_PATH = "columnar"
 
 
 def _corpus_dir(arg: str | None) -> Path:
@@ -775,8 +780,6 @@ def capture_job(
   Examples:
     >>> capture_job("1", Path("/tmp/corpus"), [])  # doctest: +SKIP
   """
-  import gzip
-
   from django.core.cache import cache
 
   import hpcperfstats.analysis.metrics.lib.gen.jid_table as jid_table_mod
@@ -849,8 +852,7 @@ def capture_job(
     "series": _capture_plot_series(ColumnarJobTable.from_jid_table(jt, frame)),
   }
   golden_path = jobs_dir / f"{jid}.golden.json.gz"
-  with gzip.open(golden_path, "wt", encoding="utf-8") as fh:
-    json.dump(golden, fh, separators=(",", ":"))
+  _write_golden(golden_path, golden)
   return {
     "jid": jid,
     "fixture": str(golden_path.relative_to(corpus_dir)),
@@ -864,6 +866,48 @@ def capture_job(
     "plot_kinds": sorted((golden["plots"] or {}).keys()),
     "detail_kinds": sorted((golden["detail"] or {}).keys()),
   }
+
+
+def _write_golden(path: Path, golden: dict[str, Any]) -> None:
+  """
+  Write one golden fixture as gzip JSON, stamped with ``CAPTURE_PATH``.
+
+  Args:
+    path (Path): ``jobs/<jid>.golden.json.gz`` path.
+    golden (dict[str, Any]): Fixture payload (gains ``capture_path``).
+
+  Returns:
+    None
+
+  Examples:
+    >>> _write_golden(Path("/tmp/1.golden.json.gz"), {"jid": "1"})
+  """
+  import gzip
+
+  golden["capture_path"] = CAPTURE_PATH
+  with gzip.open(path, "wt", encoding="utf-8") as fh:
+    json.dump(golden, fh, separators=(",", ":"))
+
+
+def existing_captures(corpus_dir: Path) -> list[Path]:
+  """
+  Capture files already in the corpus (``manifest.json`` and every
+  ``jobs/*.golden.json.gz`` / ``jobs/*.frame.npz``).
+
+  Args:
+    corpus_dir (Path): Corpus directory.
+
+  Returns:
+    list[Path]: Existing capture files, sorted (empty for a new corpus).
+
+  Examples:
+    >>> existing_captures(Path("/nonexistent"))
+    []
+  """
+  found = sorted((corpus_dir / "jobs").glob("*.golden.json.gz"))
+  found += sorted((corpus_dir / "jobs").glob("*.frame.npz"))
+  manifest = corpus_dir / "manifest.json"
+  return ([manifest] if manifest.is_file() else []) + found
 
 
 def pandas_path_commit() -> str:
@@ -899,24 +943,45 @@ def cmd_capture(args: argparse.Namespace) -> int:
   """
   Capture golden fixtures for every corpus job and write ``manifest.json``.
 
+  Captures run the columnar path. The corpus is the pandas-path oracle
+  (``update-metrics-columnar-codon-contract.mdc`` law 7), so a corpus that
+  already holds captures is only overwritten with
+  ``--allow-columnar-overwrite``; every capture records
+  ``capture_path`` = ``CAPTURE_PATH``.
+
   Args:
-    args (argparse.Namespace): ``dir``, ``username``, ``jids``.
+    args (argparse.Namespace): ``dir``, ``username``, ``jids``,
+      ``allow_columnar_overwrite``.
 
   Returns:
-    int: 0 when every job captured, 1 when any job failed.
+    int: 0 when every job captured, 1 when any job failed, 2 when the
+    corpus already holds captures and the flag is absent.
 
   Examples:
     >>> cmd_capture(
     ...   argparse.Namespace(  # doctest: +SKIP
-    ...     dir=None, username="corpus", jids=None
+    ...     dir=None,
+    ...     username="corpus",
+    ...     jids=None,
+    ...     allow_columnar_overwrite=False,
     ...   )
     ... )
   """
-
+  corpus_dir = _corpus_dir(args.dir)
+  existing = existing_captures(corpus_dir)
+  if existing and not args.allow_columnar_overwrite:
+    print(
+      f"capture: refused, {corpus_dir} already holds {len(existing)} "
+      f"capture file(s) (first: {existing[0]}); the golden corpus is the "
+      "pandas-path oracle (update-metrics-columnar-codon-contract.mdc law 7) "
+      "and capture runs the columnar path; pass --allow-columnar-overwrite "
+      "to re-baseline it",
+      file=sys.stderr,
+    )
+    return 2
   _ensure_django()
   from hpcperfstats.site.lib.machine.models import job_data
 
-  corpus_dir = _corpus_dir(args.dir)
   corpus_dir.mkdir(parents=True, exist_ok=True)
   edge_path = corpus_dir / "edge_jobs.json"
   edge_tags: dict[str, list[str]] = (
@@ -934,6 +999,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
   manifest: dict[str, Any] = {
     "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "pandas_path_commit": pandas_path_commit(),
+    "capture_path": CAPTURE_PATH,
     "jobs": [],
     "failed": [],
   }
@@ -956,7 +1022,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
       print(f"capture: [{index + 1}/{len(jids)}] jid={jid} FAILED {exc!r}")
       manifest["failed"].append({"jid": jid, "error": repr(exc)})
       continue
-    manifest["jobs"].append(row)
+    manifest["jobs"].append({**row, "capture_path": CAPTURE_PATH})
     print(
       f"capture: [{index + 1}/{len(jids)}] jid={jid} rows={row['n_rows']} "
       f"series={row['n_series']} metrics={row['metrics_rows']} "
@@ -1581,9 +1647,16 @@ def build_parser() -> argparse.ArgumentParser:
 
   tag = sub.add_parser("tag-edge-jobs", help="write edge_jobs.json only")
   tag.set_defaults(func=cmd_tag_edge_jobs)
-  capture = sub.add_parser("capture", help="capture pandas-path fixtures")
+  capture = sub.add_parser(
+    "capture", help="capture columnar-path fixtures (refuses to overwrite)"
+  )
   capture.add_argument("--username", default="corpus")
   capture.add_argument("--jids", help="comma-separated jids (default all)")
+  capture.add_argument(
+    "--allow-columnar-overwrite",
+    action="store_true",
+    help="re-baseline a corpus that already holds captures (law 7)",
+  )
   capture.set_defaults(func=cmd_capture)
 
   verify = sub.add_parser("verify", help="verify manifest and fixtures")

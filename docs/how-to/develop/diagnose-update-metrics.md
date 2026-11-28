@@ -54,6 +54,7 @@ It holds `manifest.json` (`pandas_path_commit`), `edge_jobs.json`, `jobs/<jid>.g
 
 Golden tests skip with a reason when the corpus is absent and fail only with `HPCPERFSTATS_METRICS_GOLDEN_REQUIRED=1`.
 Rebuild the corpus with `scripts/metrics_golden_corpus.py seed-exemplars / seed-job-data / rewrite-host-suffix / seed-edge-jobs / tag-edge-jobs / capture / verify --min-jobs 27` inside `tests/run_dev_container_pytest.sh --exec`.
+`capture` runs the columnar path and exits 2 when the corpus already holds captures; `--allow-columnar-overwrite` re-baselines it, and every capture it writes carries `"capture_path": "columnar"`.
 
 ### Reseed the dev database
 
