@@ -2047,28 +2047,33 @@ def _local_today() -> date:
 
 
 def _open_tar_member_complete(
-  members: dict[str, int], *, path: str, tgz_archive_dir: str
+  members: dict[str, int], *, path: str, tgz_archive_dir: str, tar_path: str
 ) -> bool:
   """
-  Return True when ``path`` is already a same-size member of the open tar.
+  Return True when the open tar covers ``path`` (DL-3 raw coverage).
 
   Used as the batch ``append_is_complete_fn`` for a day-close handoff so one
-  member-map snapshot answers every path of the day.
+  member-map snapshot answers every path of the day. Coverage is
+  ``raw_path_in_sealed_members``: the same size, or a larger copy whose
+  prefix the sealed-member-map worker proved is the raw.
 
   Args:
-    members (dict[str, int]): Open-tar member name to byte size.
+    members (dict[str, int]): Open-tar member key to byte size.
     path (str): Closed raw stats path.
     tgz_archive_dir (str): Daily archive directory (unused; call-shape parity
       with ``jr.append_is_complete``).
+    tar_path (str): The open tar ``members`` lists.
 
   Returns:
-    bool: True when the tar holds the member at the raw file's current size.
+    bool: True when the open tar covers the raw file now.
 
   Examples:
-    >>> _open_tar_member_complete({}, path=__file__, tgz_archive_dir="/d")
+    >>> _open_tar_member_complete(
+    ...   {}, path=__file__, tgz_archive_dir="/d", tar_path="/d/x.tar"
+    ... )
     False
   """
-  return members.get(get_tar_member_name(path)) == os.path.getsize(path)
+  return raw_path_in_sealed_members(path, members, tar_path)
 
 
 def _handoff_retryable_paths_to_ingest(
@@ -2169,7 +2174,9 @@ def _handoff_retryable_paths_to_ingest(
         )
         return 0
     else:
-      append_is_complete_fn = partial(_open_tar_member_complete, members)
+      append_is_complete_fn = partial(
+        _open_tar_member_complete, members, tar_path=tar_path
+      )
   for raw in paths:
     text = str(raw or "").strip()
     if not text or not os.path.isfile(text):

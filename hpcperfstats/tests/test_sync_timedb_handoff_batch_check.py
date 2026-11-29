@@ -19,7 +19,10 @@ from hpcperfstats.dbload.lib import (
 from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
   ArchiveMembersStoreUnavailableError,
 )
-from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.dbload.lib.sync_timedb_job_store import (
+  JOB_KIND_APPEND,
+  SyncTimedbJobStore,
+)
 
 
 def _setup(tmp_path, n=40):
@@ -127,3 +130,34 @@ def test_handoff_keeps_injected_append_predicate_without_batch_probe(
     append_is_complete_fn=lambda **_k: True,
   )
   assert n == 3
+
+
+def test_handoff_skips_raw_covered_by_proven_larger_open_tar_copy(
+  tmp_path, monkeypatch, dl3_prefix_drain
+):
+  """The handoff uses DL-3 coverage: once the worker proves the open tar's
+  larger copy starts with the raw, the raw is not handed to ingest/append
+  again (equal size alone would requeue it on every day_close claim)."""
+  import io
+  import tarfile
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar = daily / "2020-01-01.tar"
+  with tarfile.open(tar, "w") as tf:
+    info = tarfile.TarInfo("hpcperfstats/archive/h/1")
+    info.size = 6
+    tf.addfile(info, io.BytesIO(b"abcdef"))
+  raw = tmp_path / "h" / "1"
+  raw.parent.mkdir()
+  raw.write_bytes(b"abc")
+  monkeypatch.setattr(
+    ah, "_ensure_open_tar_readable_for_ingest_lookup", lambda *a, **k: None
+  )
+  logs: list[str] = []
+  n, _client = _run(tmp_path, daily, tar, [str(raw)], logs, done={str(raw)})
+  assert n == 1, "prefix unproven: the raw is appended again, as before"
+  dl3_prefix_drain()
+  n, client = _run(tmp_path, daily, tar, [str(raw)], logs, done={str(raw)})
+  assert n == 0, logs
+  assert client.queued_count(JOB_KIND_APPEND) == 0
