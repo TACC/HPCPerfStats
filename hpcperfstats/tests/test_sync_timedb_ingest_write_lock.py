@@ -38,7 +38,7 @@ def _patch_write_path_no_db(monkeypatch, *, bulk_create):
   monkeypatch.setattr(st, "_invalidate_jid_caches", lambda *_a, **_k: None)
   monkeypatch.setattr(
     st,
-    "_raise_if_ingest_per_file_deadline_exceeded",
+    "_note_ingest_write_progress",
     lambda *_a, **_k: None,
   )
   monkeypatch.setattr(st, "_ingest_write_frame_slice_rows", lambda: 100)

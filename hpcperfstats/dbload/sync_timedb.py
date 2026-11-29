@@ -339,34 +339,25 @@ class IngestPerFileTimeoutError(TimeoutError):
     )
 
 
-def _raise_if_ingest_per_file_deadline_exceeded(
-  stats_file: str,
-  stage: Any,
-) -> None:
+def _note_ingest_write_progress() -> None:
   """
-  Idle-stall check for DB phases (wall deadline deleted).
+  Record a write batch as forward progress for the ingest idle-stall window.
 
-  Args:
-    stats_file (str): Absolute closed raw stats path.
-    stage (Any): Worker stage token (unused; idle uses ``idle_stall``).
+  Called before each DB write batch: the previous batch completed, or the
+  parse that produced the payload did, so a long write or a wait before it
+  never counts as idle.
 
   Returns:
     None
 
-  Raises:
-    IngestPerFileTimeoutError: When idle stall is exceeded.
-
   Examples:
-    >>> _raise_if_ingest_per_file_deadline_exceeded("x", None)  # doctest: +SKIP
+    >>> _note_ingest_write_progress()
   """
-  del stage
   from hpcperfstats.dbload.lib.sync_timedb_ingest_progress import (
-    raise_if_ingest_idle_stalled,
     touch_ingest_progress,
   )
 
   touch_ingest_progress()
-  raise_if_ingest_idle_stalled(stats_file, "idle_stall")
 
 
 def _run_ingest_timed(
@@ -3019,8 +3010,6 @@ def _copy_bytes_slices(payload: bytes, rows: int) -> Iterator[bytes]:
 
 def _write_copy_frame_batches(
   frame: Any,
-  stats_file: str,
-  phase: str,
   insert_batch: Any,
 ) -> None:
   """
@@ -3034,8 +3023,6 @@ def _write_copy_frame_batches(
     frame (Any): Host or proc dataframe, or columnar host SoA Mapping
       (``time`` list length is the row count). ``len``/``iloc`` or Mapping
       list slices are required.
-    stats_file (str): Path used by the per-file deadline.
-    phase (str): Deadline phase, ``db_write_proc`` or ``db_write_host``.
     insert_batch (Any): Callable that accepts one dataframe or SoA slice.
 
   Returns:
@@ -3044,8 +3031,6 @@ def _write_copy_frame_batches(
   Examples:
     >>> _write_copy_frame_batches(
     ...   type("E", (), {"__len__": lambda self: 0})(),
-    ...   "f",
-    ...   "db_write_proc",
     ...   lambda batch: None,
     ... )
   """
@@ -3053,7 +3038,7 @@ def _write_copy_frame_batches(
   total = _copy_frame_row_count(frame)
   offset = 0
   while offset < total:
-    _raise_if_ingest_per_file_deadline_exceeded(stats_file, phase)
+    _note_ingest_write_progress()
     end = min(offset + step, total)
     if _ingest_write_telem_on:
       with _held_ingest_write_timing():
@@ -3063,7 +3048,6 @@ def _write_copy_frame_batches(
         if _copy_frame_row_count(batch) == 0:
           break
         with _held_ingest_write_phase("db_execute_s"):
-          _raise_if_ingest_per_file_deadline_exceeded(stats_file, phase)
           insert_batch(batch)
     else:
       batch = _slice_copy_frame(frame, offset, end)
@@ -3071,7 +3055,6 @@ def _write_copy_frame_batches(
       if _copy_frame_row_count(batch) == 0:
         break
       with _held_ingest_write_timing():
-        _raise_if_ingest_per_file_deadline_exceeded(stats_file, phase)
         insert_batch(batch)
 
 
@@ -3143,14 +3126,10 @@ def _write_stats_payload_to_db(
       step = _ingest_write_frame_slice_rows()
       with _held_ingest_write_timing():
         for part in _copy_bytes_slices(host_copy, step):
-          _raise_if_ingest_per_file_deadline_exceeded(
-            stats_file, "db_write_host"
-          )
+          _note_ingest_write_progress()
           _write_host_copy_payload(part)
         for part in _copy_bytes_slices(proc_copy, step):
-          _raise_if_ingest_per_file_deadline_exceeded(
-            stats_file, "db_write_proc"
-          )
+          _note_ingest_write_progress()
           _write_proc_copy_payload(part)
     except Exception as copy_exc:
       _reraise_if_ingest_control_flow(copy_exc)
@@ -3180,8 +3159,6 @@ def _write_stats_payload_to_db(
     if copy_proc:
       _write_copy_frame_batches(
         proc_stats,
-        stats_file,
-        "db_write_proc",
         lambda batch: bulk_insert_proc_rows(batch, copy_unique=copy_unique),
       )
     elif _ingest_write_telem_on:
@@ -3189,7 +3166,7 @@ def _write_stats_payload_to_db(
         with _held_ingest_write_phase("write_setup_s"):
           proc_it = proc_stats.itertuples(index=False)
       while True:
-        _raise_if_ingest_per_file_deadline_exceeded(stats_file, "db_write_proc")
+        _note_ingest_write_progress()
         with _held_ingest_write_timing():
           with _held_ingest_write_phase("batch_iter_s"):
             batch = list(
@@ -3203,14 +3180,11 @@ def _write_stats_payload_to_db(
             ]
           _add_ingest_orm_rows(len(batch))
           with _held_ingest_write_phase("db_execute_s"):
-            _raise_if_ingest_per_file_deadline_exceeded(
-              stats_file, "db_write_proc"
-            )
             insert_proc_data_batch(proc_objs)
     else:
       proc_it = proc_stats.itertuples(index=False)
       while True:
-        _raise_if_ingest_per_file_deadline_exceeded(stats_file, "db_write_proc")
+        _note_ingest_write_progress()
         batch = list(
           itertools.islice(proc_it, _ingest_write_frame_slice_rows())
         )
@@ -3218,9 +3192,6 @@ def _write_stats_payload_to_db(
           break
         proc_objs = [proc_data(**_proc_data_row_kwargs(row)) for row in batch]
         with _held_ingest_write_timing():
-          _raise_if_ingest_per_file_deadline_exceeded(
-            stats_file, "db_write_proc"
-          )
           insert_proc_data_batch(proc_objs)
   except Exception as e:
     _reraise_if_ingest_control_flow(e)
@@ -3244,8 +3215,6 @@ def _write_stats_payload_to_db(
       if copy_host:
         _write_copy_frame_batches(
           stats,
-          stats_file,
-          "db_write_host",
           lambda batch: bulk_insert_host_rows(batch, copy_unique=copy_unique),
         )
       elif _ingest_write_telem_on:
@@ -3253,9 +3222,7 @@ def _write_stats_payload_to_db(
           with _held_ingest_write_phase("write_setup_s"):
             stats_it = stats.itertuples(index=False)
         while True:
-          _raise_if_ingest_per_file_deadline_exceeded(
-            stats_file, "db_write_host"
-          )
+          _note_ingest_write_progress()
           with _held_ingest_write_timing():
             with _held_ingest_write_phase("batch_iter_s"):
               batch = list(
@@ -3269,17 +3236,11 @@ def _write_stats_payload_to_db(
               ]
             _add_ingest_orm_rows(len(batch))
             with _held_ingest_write_phase("db_execute_s"):
-              _raise_if_ingest_per_file_deadline_exceeded(
-                stats_file,
-                "db_write_host",
-              )
               insert_host_data_batch(host_objs)
       else:
         stats_it = stats.itertuples(index=False)
         while True:
-          _raise_if_ingest_per_file_deadline_exceeded(
-            stats_file, "db_write_host"
-          )
+          _note_ingest_write_progress()
           batch = list(
             itertools.islice(stats_it, _ingest_write_frame_slice_rows())
           )
@@ -3287,9 +3248,6 @@ def _write_stats_payload_to_db(
             break
           host_objs = [host_data_instance_from_stats_row(row) for row in batch]
           with _held_ingest_write_timing():
-            _raise_if_ingest_per_file_deadline_exceeded(
-              stats_file, "db_write_host"
-            )
             insert_host_data_batch(host_objs)
   except Exception as e:
     _reraise_if_ingest_control_flow(e)

@@ -566,7 +566,7 @@ def test_copy_arm_skips_models(monkeypatch):
   monkeypatch.setattr(st, "_invalidate_jid_caches", lambda *_a, **_k: None)
   monkeypatch.setattr(
     st,
-    "_raise_if_ingest_per_file_deadline_exceeded",
+    "_note_ingest_write_progress",
     lambda *_a, **_k: None,
   )
   monkeypatch.setattr(st, "_ingest_write_frame_slice_rows", lambda: 100)
@@ -614,7 +614,7 @@ def test_baseline_arm_counts_orm_rows(monkeypatch):
   monkeypatch.setattr(st, "_invalidate_jid_caches", lambda *_a, **_k: None)
   monkeypatch.setattr(
     st,
-    "_raise_if_ingest_per_file_deadline_exceeded",
+    "_note_ingest_write_progress",
     lambda *_a, **_k: None,
   )
   monkeypatch.setattr(st, "_ingest_write_frame_slice_rows", lambda: 100)

@@ -92,14 +92,17 @@ def test_calendar_day_from_sealed_archive_path(tmp_path):
   )
 
 
-def test_raise_if_ingest_per_file_deadline_idle_only(monkeypatch):
-  """Idle stall with idle_s=0 must not raise."""
+def test_write_progress_mark_never_raises(monkeypatch):
+  """A write batch is progress: the mark records it and never raises."""
   from hpcperfstats.dbload.lib import sync_timedb_ingest_progress as prog
 
-  del monkeypatch
-  toks = prog.begin_ingest_progress("/tmp/f", idle_s=0.0)
+  now = {"t": 0.0}
+  monkeypatch.setattr(prog, "_now", lambda: now["t"])
+  toks = prog.begin_ingest_progress("/tmp/f", idle_s=1.0)
   try:
-    st._raise_if_ingest_per_file_deadline_exceeded("/tmp/f", "db_write_host")
+    now["t"] = 1e6
+    st._note_ingest_write_progress()
+    assert prog._ingest_last_progress_mono.get() == 1e6
   finally:
     prog.end_ingest_progress(toks)
 

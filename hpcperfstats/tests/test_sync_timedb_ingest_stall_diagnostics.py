@@ -40,17 +40,6 @@ def test_add_stats_file_to_db_records_worker_entry_before_ingest(monkeypatch):
   assert recorded[0] == ("/tmp/f", "ingest", "worker_entry", None, None)
 
 
-def test_raise_if_ingest_per_file_deadline_exceeded_is_noop(monkeypatch):
-  from hpcperfstats.dbload.lib import sync_timedb_ingest_progress as prog
-
-  del monkeypatch
-  toks = prog.begin_ingest_progress("/tmp/f", idle_s=0.0)
-  try:
-    st._raise_if_ingest_per_file_deadline_exceeded("/tmp/f", "db_write_host")
-  finally:
-    prog.end_ingest_progress(toks)
-
-
 def test_build_ingest_stall_log_suffix_includes_defer_and_pipeline(monkeypatch):
   monkeypatch.setattr(
     st.cfg,

@@ -1653,10 +1653,12 @@ _READ_LOOP_DEADLINE_EVERY_BYTES = 1 << 20
 
 def _maybe_raise_ingest_read_deadline(line_idx: Any, bytes_read: Any) -> None:
   """
-  Check wall/idle ingest deadlines periodically during stats file reads.
+  Idle-stall checkpoint every ``_READ_LOOP_DEADLINE_EVERY_LINES`` lines or
+  ``_READ_LOOP_DEADLINE_EVERY_BYTES`` bytes of a stats file read.
 
-  Also heartbeats progress so idle-stall does not fire while lines are
-  advancing.
+  The byte count is the progress counter: a checkpoint that read more bytes
+  restarts the idle window, one that did not raises after
+  ``sync_ingest_stall_idle_s`` (``record_ingest_progress``).
 
   Args:
     line_idx (Any): 1-based line count so far.
@@ -1666,19 +1668,16 @@ def _maybe_raise_ingest_read_deadline(line_idx: Any, bytes_read: Any) -> None:
     None
 
   Examples:
-    >>> _maybe_raise_ingest_read_deadline(None, None)  # doctest: +SKIP
+    >>> _maybe_raise_ingest_read_deadline(None, None)
   """
   from hpcperfstats.dbload.lib.sync_timedb_ingest_progress import (
-    raise_if_ingest_idle_stalled,
-    touch_ingest_progress,
+    record_ingest_progress,
   )
 
-  if line_idx and line_idx % _READ_LOOP_DEADLINE_EVERY_LINES == 0:
-    touch_ingest_progress()
-    raise_if_ingest_idle_stalled(stage="idle_stall")
-  if bytes_read and bytes_read % _READ_LOOP_DEADLINE_EVERY_BYTES == 0:
-    touch_ingest_progress()
-    raise_if_ingest_idle_stalled(stage="idle_stall")
+  if (line_idx and line_idx % _READ_LOOP_DEADLINE_EVERY_LINES == 0) or (
+    bytes_read and bytes_read % _READ_LOOP_DEADLINE_EVERY_BYTES == 0
+  ):
+    record_ingest_progress(int(bytes_read or 0))
 
 
 @contextmanager

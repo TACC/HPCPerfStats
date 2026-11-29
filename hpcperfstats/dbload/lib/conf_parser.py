@@ -3249,8 +3249,9 @@ def get_sync_ingest_stall_idle_s() -> Any:
   """
   Seconds without parse/write progress before ingest soft-requeues (idle stall).
 
-  ``0`` disables idle-stall soft-kill. Default ``1800``. The check runs only at
-  parse checkpoints, never inside a lock or populate wait.
+  ``0`` disables idle-stall soft-kill. Default ``1800``. Evaluated at read
+  checkpoints whose byte counter did not advance; read progress and write
+  batches restart the window, so waits are never charged as idle.
 
   Returns:
     Any: Non-negative float seconds from INI/env, or ``1800.0`` on parse failure.

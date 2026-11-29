@@ -72,7 +72,7 @@ def test_copy_fail_falls_back_to_insert(monkeypatch):
   monkeypatch.setattr(st, "_invalidate_jid_caches", lambda *_a, **_k: None)
   monkeypatch.setattr(
     st,
-    "_raise_if_ingest_per_file_deadline_exceeded",
+    "_note_ingest_write_progress",
     lambda *_a, **_k: None,
   )
   monkeypatch.setattr(st, "_ingest_write_frame_slice_rows", lambda: 100)
@@ -424,7 +424,7 @@ def test_write_stats_payload_uses_insert_host_data_batch(monkeypatch):
   monkeypatch.setattr(st, "_invalidate_jid_caches", lambda *_a, **_k: None)
   monkeypatch.setattr(
     st,
-    "_raise_if_ingest_per_file_deadline_exceeded",
+    "_note_ingest_write_progress",
     lambda *_a, **_k: None,
   )
   monkeypatch.setattr(st, "_ingest_write_frame_slice_rows", lambda: 100)

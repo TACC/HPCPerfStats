@@ -174,7 +174,7 @@ Starting points:
 
 | Key                                              | Default | Effect                                                                                      |
 | ------------------------------------------------ | ------- | ------------------------------------------------------------------------------------------- |
-| `sync_ingest_stall_idle_s`                       | `1800`  | Soft-requeue when parse or write shows no progress for this many seconds (`0` disables)     |
+| `sync_ingest_stall_idle_s`                       | `1800`  | Soft-requeue when a read checkpoint shows no progress for this many seconds (`0` disables)  |
 | `sync_ingest_per_file_timeout_max_s`             | `86400` | Job-store lease EX / external ceiling (24h); not an ingest wall soft-kill                   |
 | `sync_pool_poll_timeout_s`                       | `5`     | Poll interval between progress checks in the `sync_timedb_archive.py` sliding window        |
 | `sync_timedb_archive_max_concurrent_sealed_days` | `1`     | Sealed days in flight in `sync_timedb_archive.py` (capped at `sync_archive_pool_processes`) |

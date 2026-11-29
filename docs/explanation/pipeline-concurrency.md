@@ -342,7 +342,7 @@ The idle pass walks files changed within `sync_ingest_rescan_mtime_days`; whole-
 Files skipped past `sync_ingest_queue_max_size` are found again by the next whole-archive walk.
 
 `sync_timedb` has no internal wall-clock soft-kill.
-Soft-requeue uses `sync_ingest_stall_idle_s` when parse and write heartbeats stop, and Postgres `statement_timeout` stays the absolute DB ceiling.
+Soft-requeue uses `sync_ingest_stall_idle_s`: a stats-file read checkpoint that made no progress for that long raises `idle_stall`, while read progress and DB write batches restart the window, and Postgres `statement_timeout` stays the absolute DB ceiling.
 For large sites with slow duplicate detection or bulk writes, the idle stall is the knob.
 
 A DB-complete large raw file could otherwise sit in top-level `parse` (no `duplicate_scan_streaming` substage) until abort, when `head_timestamp_present_in_db` is true but a full `readlines()` and duplicate scan run before any checkpoint.
