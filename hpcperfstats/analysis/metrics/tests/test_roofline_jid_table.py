@@ -16,7 +16,6 @@ from hpcperfstats.analysis.metrics.lib.plot.roofline import (
   _build_roofline_figure,
   plot_and_reason_gpu_roofline_from_jid_table,
   plot_and_reason_roofline_from_jid_table,
-  plot_gpu_roofline_from_jid_table,
 )
 
 
@@ -687,8 +686,8 @@ def test_gpu_roofline_uses_inferred_peaks_when_explicit_args_missing(
     "hpcperfstats.analysis.metrics.lib.plot.roofline.infer_gpu_roofline_peak_flops_and_bw_gbps",
     lambda _jt, bw_axis=None: (321.0, 12.5),
   )
-  fig = plot_gpu_roofline_from_jid_table(jt)
-  assert fig is not None
+  fig, reason, _bw_axis = plot_and_reason_gpu_roofline_from_jid_table(jt)
+  assert fig is not None, reason
   roof_renderer = fig.renderers[0]
   assert max(roof_renderer.data_source.data["perf"]) == 321.0
 
@@ -716,10 +715,10 @@ def test_gpu_roofline_explicit_peak_args_override_inferred_peaks(monkeypatch):
     "hpcperfstats.analysis.metrics.lib.plot.roofline.infer_gpu_roofline_peak_flops_and_bw_gbps",
     lambda _jt, bw_axis=None: (321.0, 12.5),
   )
-  fig = plot_gpu_roofline_from_jid_table(
+  fig, reason, _bw_axis = plot_and_reason_gpu_roofline_from_jid_table(
     jt, peak_flops_gf=111.0, peak_bw_gb=7.0
   )
-  assert fig is not None
+  assert fig is not None, reason
   roof_renderer = fig.renderers[0]
   assert max(roof_renderer.data_source.data["perf"]) == pytest.approx(111.0)
 

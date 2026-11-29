@@ -10,7 +10,6 @@ import pytest
 
 from hpcperfstats.analysis.metrics.lib.plot.job_window import (
   job_window_bounds_local,
-  job_window_label_strings,
   job_window_timestamps_utc,
 )
 
@@ -38,13 +37,6 @@ def test_job_window_timestamps_utc_valid():
   start_ts, end_ts = job_window_timestamps_utc(jt)
   assert start_ts == pd.Timestamp("2020-01-01 10:00:00+0000", tz="UTC")
   assert end_ts == pd.Timestamp("2020-01-01 11:00:00+0000", tz="UTC")
-
-
-def test_job_window_label_strings():
-  jt = _Jt("2020-01-01T10:00:00+00:00", "2020-01-01T11:00:00+00:00")
-  a, b = job_window_label_strings(jt)
-  assert "2020-01-01 10:00:00+00:00" in a
-  assert "2020-01-01 11:00:00+00:00" in b
 
 
 def test_job_window_bounds_local_converts_timezone():

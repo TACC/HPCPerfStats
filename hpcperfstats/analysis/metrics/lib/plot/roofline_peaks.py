@@ -268,20 +268,3 @@ def infer_cpu_roofline_peak_flops_and_bw_gbps(
       return ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS["nvidia_grace_cpu_chip"]
 
   return (None, None)
-
-
-def lookup_roofline_cpu_peaks(key: str) -> tuple[float, float] | None:
-  """
-  Lookup roofline cpu peaks.
-
-  Args:
-    key (str): String for key.
-
-  Returns:
-    Optional[Tuple[float, float]]: Optional[Tuple[float, float]] - the result,
-    or None when unavailable.
-
-  Examples:
-    >>> lookup_roofline_cpu_peaks("x")  # doctest: +SKIP
-  """
-  return ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS.get(canonical_type_name(key))

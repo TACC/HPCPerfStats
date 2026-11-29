@@ -91,26 +91,3 @@ def job_window_bounds_local(jt: Any) -> Any:
   if isinstance(tz, str):
     tz = ZoneInfo(tz)
   return (start_ts.astimezone(tz), end_ts.astimezone(tz))
-
-
-def job_window_label_strings(jt: Any) -> Any:
-  """
-  Return (start_label, end_label) as str(UTC datetimes) for plot axes, or
-  (None, None).
-
-  Args:
-    jt (Any): Job table with ``start_time`` / ``end_time``.
-
-  Returns:
-    Any: Two strings or ``(None, None)``.
-
-  Examples:
-    >>> job_window_label_strings(
-    ...   type("J", (), {"start_time": None, "end_time": None})()
-    ... )
-    (None, None)
-  """
-  start_ts, end_ts = job_window_timestamps_utc(jt)
-  if start_ts is None:
-    return (None, None)
-  return (str(start_ts), str(end_ts))

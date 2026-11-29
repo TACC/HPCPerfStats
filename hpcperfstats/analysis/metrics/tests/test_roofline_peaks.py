@@ -10,7 +10,6 @@ from hpcperfstats.analysis.metrics.lib.plot.roofline_peaks import (
   ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS,
   infer_cpu_roofline_peak_flops_and_bw_gbps,
   infer_gpu_roofline_peak_flops_and_bw_gbps,
-  lookup_roofline_cpu_peaks,
 )
 
 
@@ -208,16 +207,18 @@ def test_infer_gpu_roofline_returns_none_for_partial_host_roofline_peak():
   assert infer_gpu_roofline_peak_flops_and_bw_gbps(jt) == (None, None)
 
 
-def test_lookup_roofline_cpu_peaks_returns_row_or_none():
-  assert (
-    lookup_roofline_cpu_peaks("intel_x86_uncore_imc_hsw")
-    == (ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS["intel_x86_uncore_imc_hsw"])
+def test_peak_table_rows_resolve_through_canonical_type_name():
+  from hpcperfstats.dbload.lib.monitor_naming.resolve import (
+    canonical_type_name,
   )
-  assert (
-    lookup_roofline_cpu_peaks("intel_hsw_imc")
-    == (ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS["intel_x86_uncore_imc_hsw"])
-  )
-  assert lookup_roofline_cpu_peaks("no_such_key") is None
+
+  def lookup(key):
+    return ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS.get(canonical_type_name(key))
+
+  hsw = ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS["intel_x86_uncore_imc_hsw"]
+  assert lookup("intel_x86_uncore_imc_hsw") == hsw
+  assert lookup("intel_hsw_imc") == hsw
+  assert lookup("no_such_key") is None
 
 
 def test_infer_gpu_roofline_returns_none_when_peak_bw_is_zero():
