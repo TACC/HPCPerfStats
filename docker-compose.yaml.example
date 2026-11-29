@@ -110,4 +110,3 @@ services:
   # rabbitmq:
   #   ports:
   #     - "15672:15672"
-  rabbitmq: {}

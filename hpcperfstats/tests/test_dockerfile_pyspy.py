@@ -33,13 +33,6 @@ def _python_build() -> str:
   )
 
 
-def _hpcperfstats_base() -> str:
-  return _stage_body(
-    (_repo_root() / "services-conf" / "pipeline_web.Dockerfile").read_text(),
-    "hpcperfstats-base",
-  )
-
-
 def test_python_build_does_not_pip_install_unpinned_pyspy():
   """Released PyPI 0.4.2 cannot see libpython3.14t; do not install it via pip."""
   build = _python_build()

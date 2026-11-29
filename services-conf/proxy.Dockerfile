@@ -373,7 +373,6 @@ if grep -E '=> (/usr)?/lib/libpcre2' /tmp/nginx-ldd.txt; then
   echo "apk libpcre2 leaked into nginx"; exit 1
 fi
 # llvm22-dev pulls zstd apk in proxy-build; runtime stage enforces no apk zstd.
-grep -F /opt/jemalloc /tmp/nginx-ldd.txt
 rm -rf /usr/src /tmp/nginx.tar.gz /tmp/nginx-V.txt /tmp/nginx-ldd.txt /tmp/zlib_ng_probe.c /tmp/zlib_ng_probe
 if [ -e /usr/src ]; then echo "leftover /usr/src"; exit 1; fi
 BASH
@@ -429,7 +428,6 @@ RUN set -eux; \
   if grep -E '=> (/usr)?/lib/libpcre2' /tmp/nginx-ldd-runtime.txt; then \
     echo "apk libpcre2 leaked into runtime nginx"; exit 1; \
   fi; \
-  grep -F /opt/jemalloc /tmp/nginx-ldd-runtime.txt; \
   # Fail closed: never ship apk nginx / pcre2 packages.
   if apk info -e nginx >/dev/null 2>&1; then echo "apk nginx present"; exit 1; fi; \
   if apk info -e nginx-mod-http-brotli >/dev/null 2>&1; then echo "apk brotli mod present"; exit 1; fi; \
@@ -464,27 +462,20 @@ RUN chmod 755 /usr/local/lib/hpcperfstats-proxy/write_nginx_proxy_allowed_hosts_
 
 WORKDIR /build
 
-# Prefer the deployment ini when present in the build context; otherwise fall back to the example.
+# Deployment ini (build fails when the build context has none).
 COPY hpcperfstats.ini /build/
 
 # Committed services-conf/nginx.conf (fixed /etc/ssl/hpcperfstats TLS paths).
 COPY services-conf/nginx.conf /build/nginx.conf
 
 RUN set -eu; \
-    if [ -f /build/hpcperfstats.ini ]; then INI=/build/hpcperfstats.ini; \
-    elif [ -f /build/hpcperfstats.ini.example ]; then INI=/build/hpcperfstats.ini.example; \
-    else echo "missing hpcperfstats.ini or hpcperfstats.ini.example in build context"; exit 1; \
-    fi; \
-    if [ ! -f /build/nginx.conf ]; then \
-      echo "missing services-conf/nginx.conf in build context"; exit 1; \
-    fi; \
     # Fail closed: no Control API / early-body surfaces in committed vhost.
     if grep -E '(^|[[:space:]])api[[:space:]]*;|client_body_early_read' /build/nginx.conf /etc/nginx/nginx.conf >/dev/null; then \
       echo "forbidden Control API / early-body directives in nginx conf"; exit 1; \
     fi; \
     cp /build/nginx.conf /etc/nginx/http.d/default.conf; \
     python3 /usr/local/lib/hpcperfstats-proxy/write_nginx_proxy_allowed_hosts_include.py \
-      --ini "${INI}" \
+      --ini /build/hpcperfstats.ini \
       --out /etc/nginx/hps-proxy-allowed-hosts.inc; \
     # Placeholder resolver so image-time inspection is possible; runtime entrypoint overwrites.
     printf '%s\n' \

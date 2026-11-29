@@ -663,6 +663,10 @@ def test_docker_compose_proxy_runtime_tls_mount_and_entrypoint_materialize():
   assert "COPY services-conf/nginx-compress-proxy.inc" not in dockerfile
   assert "COPY services-conf/nginx-compress-static.inc" not in dockerfile
   assert "nginx.conf.example" not in dockerfile
+  # COPY hpcperfstats.ini fails the build when it is missing, so no fallback.
+  assert "COPY hpcperfstats.ini /build/" in dockerfile
+  assert "hpcperfstats.ini.example" not in dockerfile
+  assert "--ini /build/hpcperfstats.ini" in dockerfile
   assert "COPY services-conf/nginx.conf /build/nginx.conf" in dockerfile
   assert "COPY --from=ssl_certs" not in dockerfile
   assert "resolve_proxy_ssl_certs_dir.py" in dockerfile
@@ -1174,6 +1178,19 @@ def test_docker_compose_settings_example_is_valid_yaml():
   assert isinstance(parsed, dict)
   assert "volumes" in parsed
   assert "pgo_profiles" not in parsed["volumes"]
+  # An empty override (`rabbitmq: {}`) is a no-op, and uncommenting the
+  # matching hint above it would repeat the service key.
+  empty = [name for name, body in parsed["services"].items() if not body]
+  assert empty == [], empty
+
+
+def test_nginx_server_tokens_off_once_at_http_level():
+  """http-level server_tokens covers every vhost; one copy only."""
+  services = Path(__file__).resolve().parents[2] / "services-conf"
+  main = (services / "nginx-main.conf").read_text()
+  http_block = main[main.index("http {") :]
+  assert "server_tokens off;" in http_block
+  assert "server_tokens" not in (services / "nginx.conf").read_text()
 
 
 def test_docker_compose_settings_example_operator_parity():
