@@ -124,7 +124,6 @@ The benchmark-path modules are in [Run sync_timedb benchmarks](../how-to/develop
 - `hpcperfstats/tests/test_monitor_analysis_typename_contract.py`: Monitor `stats_type.st_name` values vs the `canonical.py` lists (`INTEL_IMC_STATS_TYPES`, `ARM_IMC_STATS_TYPES`, `INTEL_CORE_PMC_TYPES_ORDERED`) and roofline peak rows; skips when monitor sources are absent
 
 `hpcperfstats/tests/` also holds config parsing, service startup and health, cache, date, print and file-locking helpers, XALT models, API key mobile checks, and dbload `zstd` and row-builder helpers.
-Django's `django.utils.timezone.utc` is restored in `hpcperfstats_site/settings.py` for Django 5+.
 `hpcperfstats/tests/test_conf_parser.py` covers the absolute `get_metrics_pool_processes()` thread count, default `total_cores=40`, DB options, the sync and listend concurrency getters and the `metrics_backfill_*` getters.
 `test_pg_connection_stats_command.py` runs the `pg_connection_stats` management command with a mocked DB connection and groups backends by `application_name`.
 `test_pg_slot_budget.py` locks `estimate_django_pg_slot_peak()` (gunicorn x executor + listend + `metrics_pool` + ingest + `day_close` + reserve) and the 80% WARN against compose `max_connections=500`.
