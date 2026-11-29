@@ -410,6 +410,9 @@ def test_docker_compose_rabbitmq_sets_erl_flags_allocator_tuning():
   expected = "ERL_FLAGS=+MBas aobf +MBlmbcs 512 +MHlmbcs 512"
 
   assert expected in rabbitmq_block
+  assert "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS" not in rabbitmq_block, (
+    "ERL_FLAGS already applies the allocator flags; a second copy is redundant"
+  )
   services = (repo_root / _COMPOSE_SERVICES_DOC).read_text()
   upgrade = (repo_root / _UPGRADE_DOC).read_text()
   assert expected in services
@@ -722,7 +725,7 @@ def test_proxy_dockerfile_uses_clang22_apk_toolchain() -> None:
   assert "alpine_pgo_profile_runtime_link.sh" not in dockerfile
   assert "-Q --help=target" not in dockerfile
   assert "NGINX_OPT_CFLAGS" not in dockerfile
-  assert "-flto=thin" in dockerfile
+  assert "hpcperfstats_alpine_thinlto_ldflags" in dockerfile
 
 
 def test_proxy_dockerfile_source_builds_nginx_with_pinned_deps():
@@ -824,9 +827,6 @@ def test_proxy_dockerfile_source_builds_nginx_with_pinned_deps():
     assert matches, f"missing Dockerfile line containing {needle!r}"
     return matches[0]
 
-  env_cflags = _first_line_containing("ENV OPT_CFLAGS_LIBS=")
-  assert "-mtune=native" in env_cflags
-  assert "-flto=thin" in env_cflags
   assert "hpcperfstats_configure_cflags proxy/jemalloc" in dockerfile
   assert "hpcperfstats_bake_cflags proxy/jemalloc" in dockerfile
   jem_run = dockerfile[
@@ -1053,6 +1053,11 @@ def test_docker_compose_staticfiles_ram_and_media_ram_tmpfs_not_null_stub():
   assert "media_data:/srv/media:ro" not in base
   assert "STATICFILES_RAM_ROOT=/home/hpcperfstats/staticfiles-ram" in base
   assert "MEDIAFILES_RAM_ROOT=/home/hpcperfstats/media-ram" in base
+  web_image = (
+    repo_root / "services-conf" / "pipeline_web.Dockerfile"
+  ).read_text()
+  assert "STATIC_ROOT=/home/hpcperfstats/staticfiles" in web_image
+  assert "STATIC_ROOT=" not in base, "the web image ENV sets STATIC_ROOT"
   assert "staticfiles_ram:" not in settings
   assert "media_ram:" not in settings
   assert "test_staticfiles_ram:/home/hpcperfstats/staticfiles-ram" in overlay

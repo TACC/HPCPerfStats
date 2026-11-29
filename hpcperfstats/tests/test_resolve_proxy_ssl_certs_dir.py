@@ -12,6 +12,7 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _HELPER_PATH = _REPO_ROOT / "services-conf" / "resolve_proxy_ssl_certs_dir.py"
+_FIXTURE_DIR = _REPO_ROOT / "tests" / "fixtures" / "proxy-ssl"
 
 
 def _load_helper():
@@ -32,7 +33,7 @@ def resolve_mod():
 
 
 def test_fixture_dir_has_required_pems(resolve_mod):
-  path = resolve_mod.validate_ssl_certs_dir(resolve_mod.fixture_ssl_certs_dir())
+  path = resolve_mod.validate_ssl_certs_dir(_FIXTURE_DIR)
   assert (path / "fullchain.pem").is_file()
   assert (path / "privkey.pem").is_file()
 
@@ -165,7 +166,8 @@ def test_copy_pems_preserving_meta(resolve_mod, tmp_path: Path):
 
 def test_main_fixture_materializes(resolve_mod, tmp_path: Path, capsys):
   dest = tmp_path / "out"
-  assert resolve_mod.main(["--fixture", "--dest-dir", str(dest)]) == 0
+  argv = ["--ssl-source-mount", str(_FIXTURE_DIR), "--dest-dir", str(dest)]
+  assert resolve_mod.main(argv) == 0
   assert (dest / "fullchain.pem").is_file()
   err = capsys.readouterr().err.strip()
   assert err == str(dest.resolve())

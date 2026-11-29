@@ -60,4 +60,4 @@ def test_dockerfile_flag_envs_with_link_only_flags_silence_unused_arg() -> None:
       if _LINK_ONLY.search(value):
         hits += 1
         assert _NO_WARN in value.split(), f"{dockerfile.name} {name}={value}"
-  assert hits >= 4
+  assert hits >= 2

@@ -32,7 +32,6 @@ services:
     command: /home/hpcperfstats/services-conf/django_startup.sh
     environment:
       - HPCPERFSTATS_INI=/home/hpcperfstats/hpcperfstats.ini
-      - STATIC_ROOT=/home/hpcperfstats/staticfiles
       - STATICFILES_RAM_ROOT=/home/hpcperfstats/staticfiles-ram
       - MEDIAFILES_RAM_ROOT=/home/hpcperfstats/media-ram
     stop_grace_period: ${HPCPERFSTATS_WEB_STOP_GRACE:-30s}
@@ -310,7 +309,6 @@ services:
       # Erlang binary/heap carriers: address-order best fit + 512 KiB largest
       # mbc (reduces allocator fragmentation under many monitor publishers).
       - ERL_FLAGS=+MBas aobf +MBlmbcs 512 +MHlmbcs 512
-      - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+MBas aobf +MBlmbcs 512 +MHlmbcs 512
       - ERL_CRASH_DUMP_SECONDS=0
     stop_grace_period: 30m
     healthcheck:

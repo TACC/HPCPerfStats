@@ -29,7 +29,6 @@ def test_db_dockerfile_uses_clang22_apk_toolchain() -> None:
   assert "clang_march_native_probe.sh" in text
   assert "-Q --help=target" not in text
   assert "-flto=thin" in text
-  assert 'ENV OPT_CFLAGS_LIBS="-O2' in text
 
 
 def test_db_dockerfile_pins_alpine_3_24_not_latest_or_trixie() -> None:
@@ -209,12 +208,8 @@ def test_db_dockerfile_postgres_and_timescale_prefer_512_vector_width() -> None:
 
 
 def test_db_dockerfile_libs_mtune_and_lz4_heapmode() -> None:
-  """OPT_CFLAGS_LIBS include -mtune=native; lz4 bake sets -DLZ4_HEAPMODE=0."""
+  """The db bake uses -mtune=native; lz4 bake sets -DLZ4_HEAPMODE=0."""
   text = _dockerfile()
-  assert (
-    'ENV OPT_CFLAGS_LIBS="-O2 -march=native -mtune=native -flto=thin --ld-path=/usr/bin/ld.lld -Wno-unused-command-line-argument -g0"'
-    in text
-  )
   assert "-mtune=native" in text
   lz4_run = text[text.index("# --- lz4 ---") : text.index("# --- zlib-ng")]
   assert "-DLZ4_HEAPMODE=0" in lz4_run

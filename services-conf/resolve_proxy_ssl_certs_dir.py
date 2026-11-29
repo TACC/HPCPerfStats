@@ -8,7 +8,6 @@ Reads ``fullchain.pem`` and ``privkey.pem`` from ``--ssl-source-mount`` (typical
 
 Attributes:
   REQUIRED_PEM_NAMES: Basename tuple that must exist under the source directory.
-  FIXTURE_REL: Checkout-relative path of the committed self-signed fixture.
 """
 
 from __future__ import annotations
@@ -22,49 +21,6 @@ import sys
 from pathlib import Path
 
 REQUIRED_PEM_NAMES: tuple[str, ...] = ("fullchain.pem", "privkey.pem")
-FIXTURE_REL: str = "tests/fixtures/proxy-ssl"
-
-
-def services_conf_dir() -> Path:
-  """
-  Return the directory that contains this script (``services-conf/``).
-
-  Returns:
-    Path: Absolute path of ``services-conf/``.
-
-  Examples:
-    >>> services_conf_dir().name
-    'services-conf'
-  """
-  return Path(__file__).resolve().parent
-
-
-def repo_root() -> Path:
-  """
-  Return the git checkout root (parent of ``services-conf/``).
-
-  Returns:
-    Path: Absolute path of the HPCPerfStats checkout.
-
-  Examples:
-    >>> (repo_root() / "services-conf").is_dir()
-    True
-  """
-  return services_conf_dir().parent
-
-
-def fixture_ssl_certs_dir() -> Path:
-  """
-  Return the absolute path of the committed proxy TLS fixture directory.
-
-  Returns:
-    Path: Absolute ``tests/fixtures/proxy-ssl`` path.
-
-  Examples:
-    >>> fixture_ssl_certs_dir().name
-    'proxy-ssl'
-  """
-  return (repo_root() / FIXTURE_REL).resolve()
 
 
 def apply_stat_ownership_and_mode(path: Path, st: os.stat_result) -> None:
@@ -193,7 +149,11 @@ def resolve_readable_pem(
       readable, or escapes *mount_root*.
 
   Examples:
-    >>> resolve_readable_pem(fixture_ssl_certs_dir(), "fullchain.pem").is_file()
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> d = Path(tempfile.mkdtemp())
+    >>> _ = (d / "fullchain.pem").write_text("c", encoding="utf-8")
+    >>> resolve_readable_pem(d, "fullchain.pem").is_file()
     True
   """
   link = certs_dir / name
@@ -235,7 +195,11 @@ def validate_ssl_certs_dir(
       ``fullchain.pem`` / ``privkey.pem``.
 
   Examples:
-    >>> d = fixture_ssl_certs_dir()
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> d = Path(tempfile.mkdtemp()).resolve()
+    >>> _ = (d / "fullchain.pem").write_text("c", encoding="utf-8")
+    >>> _ = (d / "privkey.pem").write_text("k", encoding="utf-8")
     >>> validate_ssl_certs_dir(d) == d
     True
   """
@@ -296,7 +260,9 @@ def copy_pems_preserving_meta(
   Examples:
     >>> import tempfile
     >>> from pathlib import Path
-    >>> fix = fixture_ssl_certs_dir()
+    >>> fix = Path(tempfile.mkdtemp())
+    >>> _ = (fix / "fullchain.pem").write_text("c", encoding="utf-8")
+    >>> _ = (fix / "privkey.pem").write_text("k", encoding="utf-8")
     >>> td = Path(tempfile.mkdtemp()) / "out"
     >>> _ = copy_pems_preserving_meta(fix, td)
     >>> (td / "fullchain.pem").is_file()
@@ -339,7 +305,9 @@ def materialize_ssl_certs(
   Examples:
     >>> import tempfile
     >>> from pathlib import Path
-    >>> fix = fixture_ssl_certs_dir()
+    >>> fix = Path(tempfile.mkdtemp())
+    >>> _ = (fix / "fullchain.pem").write_text("c", encoding="utf-8")
+    >>> _ = (fix / "privkey.pem").write_text("k", encoding="utf-8")
     >>> td = Path(tempfile.mkdtemp())
     >>> dest = td / "nginx-ssl"
     >>> materialize_ssl_certs(fix, dest) == dest.resolve()
@@ -368,7 +336,9 @@ def main(argv: list[str] | None = None) -> int:
   Examples:
     >>> import tempfile
     >>> from pathlib import Path
-    >>> fix = fixture_ssl_certs_dir()
+    >>> fix = Path(tempfile.mkdtemp())
+    >>> _ = (fix / "fullchain.pem").write_text("c", encoding="utf-8")
+    >>> _ = (fix / "privkey.pem").write_text("k", encoding="utf-8")
     >>> td = Path(tempfile.mkdtemp())
     >>> dest = td / "out"
     >>> main(["--ssl-source-mount", str(fix), "--dest-dir", str(dest)])
@@ -378,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument(
     "--ssl-source-mount",
     type=Path,
-    default=None,
+    required=True,
     help="read-only TLS source mount (e.g. /mnt/ssl-source)",
   )
   parser.add_argument(
@@ -392,18 +362,10 @@ def main(argv: list[str] | None = None) -> int:
     required=True,
     help="destination directory for materialized PEMs",
   )
-  parser.add_argument(
-    "--fixture",
-    action="store_true",
-    help="use committed tests/fixtures/proxy-ssl as --ssl-source-mount",
-  )
   args = parser.parse_args(argv)
-  if not args.fixture and args.ssl_source_mount is None:
-    parser.error("--ssl-source-mount is required unless --fixture is set")
   try:
-    mount = fixture_ssl_certs_dir() if args.fixture else args.ssl_source_mount
     dest = materialize_ssl_certs(
-      mount,
+      args.ssl_source_mount,
       args.dest_dir,
       ssl_certs_rel=args.ssl_certs_rel,
     )
