@@ -44,16 +44,13 @@ Attributes:
   HOST_BLOCK_TYPE: Attribute.
   HOST_CPU_HW_TYPE: Attribute.
   HOST_CPU_TYPE: Attribute.
-  HOST_IB_EXT_TYPE: Attribute.
   HOST_IB_TYPE: Attribute.
   HOST_LNET_TYPE: Attribute.
   HOST_MEM_JOB_TYPE: Attribute.
   HOST_MEM_TYPE: Attribute.
   HOST_NET_TYPE: Attribute.
-  HOST_NFS_TYPE: Attribute.
   HOST_NUMA_TYPE: Attribute.
   HOST_OPA_TYPE: Attribute.
-  HOST_POWER_SOCKET_EVENTS: ``host_power_socket`` keys (all watts).
   HOST_POWER_SOCKET_TYPE: Per-socket power type (``dev`` = socket id).
   HOST_ROOFLINE_PEAK_TYPE: Attribute.
   INSTR_RETIRED: Attribute.
@@ -72,9 +69,6 @@ Attributes:
   KEEP_DEV_COLLAPSE_TYPES: Types whose ingest collapse keeps ``dev`` (GPU
     types plus ``host_power_socket``).
   LUSTRE_LLITE_TYPE: Attribute.
-  MEM_FREE: Attribute.
-  MEM_TOTAL: Attribute.
-  MEM_USED: Attribute.
   MPERF: Attribute.
   NVIDIA_GPU_INTEGER_ACTIVE: ``nvidia_gpu`` integer pipe busy percent
     (absent on A100).
@@ -88,14 +82,6 @@ Attributes:
     and x86) and on the IMC / DF uncore rows (monitor 3.1).
   PMU_SOLO_RUNNING_TIME: ``host_cpu_hw`` (Grace and x86) time the core events
     would run with no other PMU user, in ns (monitor 3.1).
-  RETIRED_HOST_CPU_HW_POWER_EVENTS: ``host_cpu_hw`` power keys retired in
-    monitor round 2 (history only).
-  RETIRED_NVIDIA_GPU_POWER_EVENTS: ``nvidia_gpu`` module/SysIO power keys
-    retired in monitor round 2 (history only).
-  SOCKET_CPU_POWER_W: ``host_power_socket`` CPU core rail watts.
-  SOCKET_MODULE_POWER_W: ``host_power_socket`` GH200 module watts.
-  SOCKET_POWER_W: ``host_power_socket`` whole-socket watts.
-  SOCKET_SYSIO_POWER_W: ``host_power_socket`` SoC (SysIO) rail watts.
   _PMC_FREQ_BY_TYPENAME: Attribute.
 """
 
@@ -219,31 +205,10 @@ GRACE_FP_ARITH_SCALAR_SINGLE = "fp_arith_inst_retired_scalar_single"
 # Monitor KEY (cpu_counter_metrics.h); uppercase form is legacy-only dual-read.
 ARM_DRAM_BW_BYTES = "arm_dram_bw_bytes"
 
-MEM_TOTAL = "mem_total"
-MEM_USED = "mem_used"
-MEM_FREE = "mem_free"
-
 HOST_CPU_TYPE = "host_cpu"
 # Per-socket power (monitor round 2, D31/D32): one row per CPU socket,
 # ``dev`` = socket id, unit W. Node-wide data (D38): never ``j:`` stamped.
 HOST_POWER_SOCKET_TYPE = "host_power_socket"
-SOCKET_CPU_POWER_W = "cpu_power_w"
-SOCKET_POWER_W = "socket_power_w"
-SOCKET_SYSIO_POWER_W = "sysio_power_w"
-SOCKET_MODULE_POWER_W = "module_power_w"
-HOST_POWER_SOCKET_EVENTS = (
-  SOCKET_CPU_POWER_W,
-  SOCKET_POWER_W,
-  SOCKET_SYSIO_POWER_W,
-  SOCKET_MODULE_POWER_W,
-)
-# Retired monitor power keys (D33/D36): no longer emitted, still in archive
-# history; analysis dual-reads them for old rows only.
-RETIRED_HOST_CPU_HW_POWER_EVENTS = (
-  DCGM_CPU_POWER_UTIL_W,
-  DCGM_CPU_POWER_LIMIT_W,
-)
-RETIRED_NVIDIA_GPU_POWER_EVENTS = ("module_power_usage", "sysio_power_usage")
 # nvidia_gpu pipe busy ratios (percent). integer_active is absent on A100;
 # tensor_dmma_active (FP64 tensor core) is NOT_PRESENT on the DCGM path and
 # real on the GPM path (Hopper / Blackwell, monitor 3.1).
@@ -269,10 +234,7 @@ HOST_MEM_JOB_TYPE = "host_mem_job"
 HOST_BLOCK_TYPE = "host_block"
 HOST_NET_TYPE = "host_net"
 HOST_NUMA_TYPE = "host_numa"
-HOST_NFS_TYPE = "host_nfs"
 HOST_IB_TYPE = "host_ib"
-# Retired separate collectors merged into HOST_IB_TYPE (monitor IB driver merge).
-HOST_IB_EXT_TYPE = "host_ib_ext"
 HOST_LNET_TYPE = "host_lnet"
 HOST_OPA_TYPE = "host_opa"
 LUSTRE_LLITE_TYPE = "lustre_llite"

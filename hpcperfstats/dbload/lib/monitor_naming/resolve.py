@@ -83,26 +83,6 @@ def arm_imc_types_probe_order() -> tuple[str, ...]:
   )
 
 
-def dram_cas_event_names() -> tuple[str, ...]:
-  """
-  Dram cas event names.
-
-  Returns:
-    tuple[str, ...]: tuple[str, ...] produced by this call.
-
-  Examples:
-    >>> dram_cas_event_names()  # doctest: +SKIP
-  """
-  return _ordered_unique(
-    (
-      canon.DRAM_CAS_READS,
-      leg.LEGACY_DRAM_CAS_READS,
-      canon.DRAM_CAS_WRITES,
-      leg.LEGACY_DRAM_CAS_WRITES,
-    ),
-  )
-
-
 def dram_cas_read_write_pairs() -> tuple[tuple[str, str], ...]:
   """
   (reads_event, writes_event) pairs to try: canonical pair first, then legacy.

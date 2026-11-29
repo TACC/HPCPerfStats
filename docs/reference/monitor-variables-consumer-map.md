@@ -133,7 +133,7 @@ Paths are relative to `hpcperfstats/`.
 | `cpu_peak_dram_bw_bytes_per_s` | `host_roofline_peak` | `analysis/metrics/lib/plot/roofline_peaks.py` | `analysis/metrics/tests/test_roofline_peaks.py` |
 | `cpu_peak_fp64_flops_per_s` | `host_roofline_peak` | `analysis/metrics/lib/columnar/roofline_series.py`; `analysis/metrics/lib/plot/roofline_peaks.py` | `analysis/metrics/tests/test_columnar_golden.py`; `analysis/metrics/tests/test_roofline_peaks.py` |
 | `cpu_peak_hbm_bw_bytes_per_s` | `host_roofline_peak` | `analysis/metrics/lib/plot/roofline_peaks.py` | `analysis/metrics/tests/test_roofline_peaks.py` |
-| `cpu_power_w` | `host_power_socket` | `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_node_power_est.py` |
+| `cpu_power_w` | `host_power_socket` | None | `analysis/metrics/tests/test_node_power_est.py` |
 | `cycles_unhalted_core` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `cycles_unhalted_ref` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `direct_read` | `host_nfs` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/columnar/job_table.py`; `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/test_summaryplot_jid_table.py` |
@@ -194,14 +194,13 @@ Paths are relative to `hpcperfstats/`.
 | `local_link_integrity_errors` | `host_ib` | `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `local_node` | `host_numa` | None | `analysis/metrics/tests/per_host_axis_fixtures.py` |
 | `ls_dispatch` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
-| `mem_free` | `host_mem` | `dbload/lib/monitor_naming/canonical.py` | None |
 | `mem_load_uops_retired_l1_hit` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `mem_load_uops_retired_l2_hit` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `mem_load_uops_retired_llc_hit` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `mem_peak` | `host_mem_job` | `analysis/metrics/lib/metrics.py` | `analysis/metrics/tests/test_mem_hwm_host_mem_job.py`; `analysis/metrics/tests/test_metrics_schema_guards.py` |
-| `mem_total` | `host_mem` | `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/per_host_axis_fixtures.py` |
-| `mem_used` | `host_mem`, `host_mem_job`, `host_sysv_shm` | `analysis/metrics/lib/columnar/summary_series.py`; `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/per_host_axis_fixtures.py`; `analysis/metrics/tests/test_codon_kernels.py`; `analysis/metrics/tests/test_columnar_bridge.py`; `analysis/metrics/tests/test_columnar_kernel_routing.py`; `analysis/metrics/tests/test_columnar_kernels.py`; `analysis/metrics/tests/test_copy_decode.py`; `analysis/metrics/tests/test_jobframe.py`; `analysis/metrics/tests/test_mem_hwm_host_mem_job.py`; `analysis/metrics/tests/test_metrics_schema_guards.py`; `analysis/metrics/tests/test_metrics_sentinel_aggregation.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py` |
-| `module_power_w` | `host_power_socket` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_node_power_est.py` |
+| `mem_total` | `host_mem` | None | `analysis/metrics/tests/per_host_axis_fixtures.py` |
+| `mem_used` | `host_mem`, `host_mem_job`, `host_sysv_shm` | `analysis/metrics/lib/columnar/summary_series.py`; `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/per_host_axis_fixtures.py`; `analysis/metrics/tests/test_codon_kernels.py`; `analysis/metrics/tests/test_columnar_bridge.py`; `analysis/metrics/tests/test_columnar_kernel_routing.py`; `analysis/metrics/tests/test_columnar_kernels.py`; `analysis/metrics/tests/test_copy_decode.py`; `analysis/metrics/tests/test_jobframe.py`; `analysis/metrics/tests/test_mem_hwm_host_mem_job.py`; `analysis/metrics/tests/test_metrics_schema_guards.py`; `analysis/metrics/tests/test_metrics_sentinel_aggregation.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py` |
+| `module_power_w` | `host_power_socket` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/test_node_power_est.py` |
 | `mperf` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py`; `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_summaryplot_jid_table.py` |
 | `nice` | `host_cpu` | `analysis/metrics/lib/columnar/consumed_series.py`; `analysis/metrics/lib/columnar/jobframe.py`; `analysis/metrics/lib/columnar/kernels.py`; `analysis/metrics/lib/columnar/summary_series.py`; `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/test_codon_kernels.py`; `analysis/metrics/tests/test_columnar_bridge.py`; `analysis/metrics/tests/test_columnar_consumed_series.py`; `analysis/metrics/tests/test_columnar_golden.py`; `analysis/metrics/tests/test_columnar_kernel_routing.py`; `analysis/metrics/tests/test_columnar_kernels.py`; `analysis/metrics/tests/test_metrics_sentinel_aggregation.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py`; `site/lib/machine/tests/test_admin_monitor_ingest_coverage.py`; `site/lib/machine/tests/test_ingest_coverage_sweeper_compose.py`; `site/lib/machine/tests/test_metrics.py` |
 | `normal_read` | `host_nfs` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/columnar/job_table.py`; `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/test_codon_kernels.py`; `analysis/metrics/tests/test_columnar_bridge.py`; `analysis/metrics/tests/test_columnar_kernel_routing.py`; `analysis/metrics/tests/test_columnar_kernels.py`; `analysis/metrics/tests/test_copy_fetch.py`; `analysis/metrics/tests/test_job_detail_fsio.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py` |
@@ -255,12 +254,11 @@ Paths are relative to `hpcperfstats/`.
 | `slab` | `host_mem` | None | `analysis/metrics/tests/per_host_axis_fixtures.py`; `analysis/metrics/tests/test_metrics_schema_guards.py` |
 | `sm_active` | `amd_gpu`, `intel_gpu`, `nvidia_gpu` | `dbload/lib/sync_timedb_parsing.py` | `analysis/metrics/tests/test_pvc_compute_engine_util_metric.py` |
 | `sm_occupancy` | `amd_gpu`, `nvidia_gpu` | `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/sync_timedb_parsing.py` | None |
-| `socket_power_w` | `host_power_socket` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_node_power_est.py` |
+| `socket_power_w` | `host_power_socket` | `analysis/metrics/lib/columnar/detail_series.py`; `analysis/metrics/lib/plot/summaryplot.py` | `analysis/metrics/tests/test_node_power_est.py` |
 | `softirq` | `host_cpu` | `analysis/metrics/lib/metrics.py` | `analysis/metrics/tests/test_columnar_golden.py`; `analysis/metrics/tests/test_metrics_sentinel_aggregation.py` |
 | `sw_rx_bytes` | `host_ib` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `sw_tx_bytes` | `host_ib` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `symbol_error` | `host_ib` | `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/host_data_jstamp_delta_repair.py` | `analysis/metrics/tests/test_summaryplot_jid_table.py` |
-| `sysio_power_w` | `host_power_socket` | `dbload/lib/monitor_naming/canonical.py` | None |
 | `system` | `host_cpu` | `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py`; `site/frontend/src/views/JobDetail.tsx` | `analysis/metrics/tests/per_host_axis_fixtures.py`; `analysis/metrics/tests/test_columnar_golden.py`; `analysis/metrics/tests/test_columnar_handoff.py`; `analysis/metrics/tests/test_columnar_kernel_routing.py`; `analysis/metrics/tests/test_columnar_kernels.py`; `analysis/metrics/tests/test_columnar_metrics_view.py`; `analysis/metrics/tests/test_columnar_schema_all_hosts.py`; `analysis/metrics/tests/test_job_for_metrics.py`; `analysis/metrics/tests/test_jobframe.py`; `analysis/metrics/tests/test_metrics_sentinel_aggregation.py`; `analysis/metrics/tests/test_per_interval_rate.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py`; `analysis/metrics/tests/test_time_imbalance.py`; `analysis/metrics/tests/test_utils_get_type.py`; `site/lib/machine/tests/test_jid_table.py`; `site/lib/machine/tests/test_job_detail_fsio.py`; `site/lib/machine/tests/test_metrics.py` |
 | `temperature` | `amd_gpu`, `intel_gpu`, `nvidia_gpu` | `dbload/codon/feed_collapse.py`; `dbload/lib/sync_timedb_parsing.py` | None |
 | `tensor_active` | `amd_gpu`, `nvidia_gpu` | `analysis/metrics/lib/metrics.py`; `analysis/metrics/lib/plot/summaryplot.py`; `dbload/lib/sync_timedb_parsing.py` | `analysis/metrics/tests/per_host_axis_fixtures.py`; `analysis/metrics/tests/test_gpu_reader_gates.py`; `analysis/metrics/tests/test_per_interval_rate.py`; `analysis/metrics/tests/test_summaryplot_jid_table.py` |
@@ -308,12 +306,13 @@ These keys reach `host_data` (or are skipped with their type) but no scanned fil
 - `host_cpu_hw`: `cpu_util_total_accum_us`, `cpu_util_user_accum_us`, `cpu_util_sys_accum_us`, `cpu_util_irq_accum_us`, `cpu_util_nice_accum_us`, `cpu_clock_est_cycles`
 - `host_ib`: `sw_rx_packets`, `sw_tx_packets`
 - `host_lnet`: `msgs_alloc`, `msgs_alloc_max`, `errors`, `tx_msgs`, `rx_msgs`, `route_msgs`, `rx_msgs_dropped`, `route_bytes`, `rx_bytes_dropped`
-- `host_mem`: `active`, `inactive`, `dirty`, `writeback`, `mapped`, `anon_pages`, `page_tables`, `nfs_unstable`, `bounce`, `anon_huge_pages`, `huge_pages_total`, `huge_pages_free`
+- `host_mem`: `mem_free`, `active`, `inactive`, `dirty`, `writeback`, `mapped`, `anon_pages`, `page_tables`, `nfs_unstable`, `bounce`, `anon_huge_pages`, `huge_pages_total`, `huge_pages_free`
 - `host_mem_job`: `anon_pages`, `mapped`, `dirty`, `writeback`, `page_tables`
 - `host_net`: `collisions`, `multicast`, `rx_compressed`, `rx_dropped`, `tx_compressed`, `tx_dropped`
 - `host_nfs`: `delay`, `xprt_bad_xids`, `xprt_req_u`, `xprt_bklog_u`, `read_timeouts`, `read_queue`, `read_rtt`, `write_timeouts`, `write_queue`, `write_rtt`
 - `host_numa`: `interleave_hit`
 - `host_opa`: `sw_port_congestion`, `port_rcv_fecn`, `port_rcv_becn`, `port_xmit_time_cong`, `port_xmit_wasted_bw`, `port_xmit_wait_data`, `port_rcv_bubble`, `port_mark_fecn`, `port_error_counter_summary`
+- `host_power_socket`: `sysio_power_w`
 - `host_ps`: `ctxt`, `processes`, `load_1`, `load_5`, `load_15`, `nr_running`, `nr_threads`
 - `host_roofline_peak`: `cpu_peak_source`, `gpu_peak_source`, `peak_calc_version`
 - `host_sysv_shm`: `segs_used`
