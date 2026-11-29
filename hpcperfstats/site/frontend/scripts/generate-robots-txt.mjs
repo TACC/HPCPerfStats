@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const targetDir = path.resolve(__dirname, "../../hpcperfstats_site/static/frontend");
 
-/** Keep in sync with src/config/publicRobotsAllowPrefixes.ts */
+/**
+ * Canonical crawlable `/pub/` URL path prefixes (no hostname), in Allow order.
+ * Web E2E expectations parse this list (hpcperfstats/tests/public_robots_js_registry.py).
+ */
 const PUBLIC_ROBOTS_ALLOW_PREFIXES = ["/pub/", "/pub/cluster-dashboard"];
 
 function formatRobotsTxtBody(allowPrefixes) {

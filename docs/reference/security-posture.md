@@ -56,7 +56,7 @@ The audit findings F1-F12 and where each control lives:
   Its lazy query parameters are allowlisted (`public_api.py`), and errors return a generic 400 or 404 that never echoes the rejected value.
   Extend the abuse review when a new `/api/pub/**` route ships.
 - `robots.txt` is `Disallow: /` with `Allow:` lines only for the anonymous `/pub/` HTML shells.
-  The prefixes live in `publicRobotsAllowPrefixes.ts`; `hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs` emits the file during the static export and nginx serves it from `STATIC_ROOT`.
+  `hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs` holds the prefixes and emits the file during the static export; nginx serves it from `STATIC_ROOT`.
   `/api/pub/` stays uncrawlable, and robots is never access control.
 
 ### Throttles

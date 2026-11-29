@@ -235,8 +235,9 @@ Container `python3` is the GIL interpreter, not the ingest interpreter.
 - Pages: Every view in `src/views/` has a test under `src/views/__tests__/`
 - Components: Every top-level component in `src/components/` is exercised; `FilterMultiCombobox`, `LayoutRouteChromeReset` and `NavLink` only through other components' tests
 - Hooks: Most of `src/hooks/` is fully line-covered; `useFocusTrap` and several `/pub/` and session hooks are only partly covered, and `use-pub-dashboard` / `use-test-login-user` are not exercised
-- Utils: Catalog and drift guards for search params, metric labels, monitor events, robots prefixes
-- Config: `src/api-paths.ts`, `src/config/publicRobotsAllowPrefixes.ts`
+- Utils: Catalog and drift guards for search params, metric labels, monitor events
+- Config: `src/api-paths.ts`
+- robots.txt: `hpcperfstats/tests/test_public_robots_js_registry.py` parses the `PUBLIC_ROBOTS_ALLOW_PREFIXES` list in `scripts/generate-robots-txt.mjs` and runs the script with `node` (skipped without `node`) to check the body the web E2E tests expect
 - A11y: `axeSeriousViolations()` in `Layout` (including Extended Search open), `JobList` (including the charts tab with histograms), `JobDetail`, `Search`, `PageApiKey`, `PageTestLogin`, `AdminMonitor`, `ExtendedSearch` (dialog shell) and `HistogramThumbnails` (thumbnail and open popover); new or materially changed page shells extend this set
 
 ## Pre-merge matrix
