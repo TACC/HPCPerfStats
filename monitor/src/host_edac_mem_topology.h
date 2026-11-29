@@ -3,10 +3,8 @@
 
 typedef void (*host_edac_dimm_fn)(long long mtps, int is_hbm, void *ctx);
 
-/* Scan EDAC dimm_mem_type; sets *has_ddr / *has_hbm when dimm_mem_speed > 0. */
-int host_edac_scan_mem_classes(int *has_ddr, int *has_hbm);
-
-/* Invoke fn for each dimm with valid dimm_mem_speed (for roofline bandwidth). */
+/* Invoke fn for each dimm with dimm_mem_speed > 0; is_hbm is 1 when dimm_mem_type names HBM.
+ * Returns -1 for NULL fn, else 0 (a missing EDAC root visits nothing). */
 int host_edac_foreach_dimm(host_edac_dimm_fn fn, void *ctx);
 
 #endif

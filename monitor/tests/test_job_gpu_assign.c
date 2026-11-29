@@ -33,22 +33,38 @@ static void write_gres(const char *path, const char *body)
   fclose(f);
 }
 
+/* gres.conf with body in a fresh TMPDIR dir that SLURM_CONF points at (production lookup). */
+static void gres_fixture_create(char *dir, size_t dir_cap, char *gres, size_t gres_cap,
+                                const char *body)
+{
+  const char *tmpdir = getenv("TMPDIR");
+  char conf[300];
+
+  assert(snprintf(dir, dir_cap, "%s/gres_dir_XXXXXX", tmpdir && tmpdir[0] ? tmpdir : "/tmp") <
+         (int)dir_cap);
+  assert(mkdtemp(dir) != NULL);
+  assert(snprintf(gres, gres_cap, "%s/gres.conf", dir) < (int)gres_cap);
+  assert(snprintf(conf, sizeof(conf), "%s/slurm.conf", dir) < (int)sizeof(conf));
+  write_gres(gres, body);
+  setenv("SLURM_CONF", conf, 1);
+  job_gpu_assign_reset_autodetect_cache();
+}
+
+static void gres_fixture_remove(const char *dir, const char *gres)
+{
+  unlink(gres);
+  rmdir(dir);
+  unsetenv("SLURM_CONF");
+  job_gpu_assign_reset_autodetect_cache();
+}
+
 static void test_nvml_grant_and_off(void)
 {
-  char gres[256];
+  char dir[256];
+  char gres[300];
   struct job_gpu_set granted;
-  const char *tmpdir = getenv("TMPDIR");
 
-  snprintf(gres, sizeof(gres), "%s/gres_XXXXXX", tmpdir && tmpdir[0] ? tmpdir : "/tmp");
-  {
-    int fd = mkstemp(gres);
-
-    assert(fd >= 0);
-    close(fd);
-  }
-  write_gres(gres, "AutoDetect=nvml\n");
-  job_gpu_assign_set_gres_conf_path(gres);
-  job_gpu_assign_reset_autodetect_cache();
+  gres_fixture_create(dir, sizeof(dir), gres, sizeof(gres), "AutoDetect=nvml\n");
   job_gpu_assign_set_nvml_hooks(mock_nvml_index, mock_minor);
 
   assert(job_gpu_assign_autodetect() == JOB_GPU_AD_NVML);
@@ -66,7 +82,7 @@ static void test_nvml_grant_and_off(void)
   assert(job_gpu_assign_map_grant("0,1,2,3", &granted) == 0);
   assert(granted.n == 0);
 
-  unlink(gres);
+  gres_fixture_remove(dir, gres);
 }
 
 static void test_set_diff(void)
@@ -133,7 +149,6 @@ static void test_gres_conf_from_slurm_conf_dir(void)
   assert(snprintf(gres, sizeof(gres), "%s/gres.conf", dir) < (int)sizeof(gres));
   assert(snprintf(conf, sizeof(conf), "%s/slurm.conf", dir) < (int)sizeof(conf));
   write_gres(gres, "AutoDetect=nvml\n");
-  job_gpu_assign_set_gres_conf_path(NULL);
   unsetenv("SLURM_CONF");
   job_gpu_assign_reset_autodetect_cache();
   unset_ad = job_gpu_assign_autodetect();
@@ -165,22 +180,12 @@ static void test_gres_conf_from_slurm_conf_dir(void)
  * not truncated into a bogus device id. */
 static void test_grant_rejects_oversized_token(void)
 {
-  char gres[256];
+  char dir[256];
+  char gres[300];
   struct job_gpu_set granted;
-  const char *tmpdir = getenv("TMPDIR");
 
   /* Arrange */
-  assert(snprintf(gres, sizeof(gres), "%s/gres_XXXXXX", tmpdir && tmpdir[0] ? tmpdir : "/tmp") <
-         (int)sizeof(gres));
-  {
-    int fd = mkstemp(gres);
-
-    assert(fd >= 0);
-    close(fd);
-  }
-  write_gres(gres, "AutoDetect=rsmi\n");
-  job_gpu_assign_set_gres_conf_path(gres);
-  job_gpu_assign_reset_autodetect_cache();
+  gres_fixture_create(dir, sizeof(dir), gres, sizeof(gres), "AutoDetect=rsmi\n");
 
   /* Act */
   assert(job_gpu_assign_map_grant("1234567890123456,1", &granted) == 0);
@@ -189,8 +194,7 @@ static void test_grant_rejects_oversized_token(void)
   assert(granted.n == 1);
   assert(strcmp(granted.devs[0], "1") == 0);
 
-  job_gpu_assign_set_gres_conf_path(NULL);
-  unlink(gres);
+  gres_fixture_remove(dir, gres);
 }
 
 /* Horizon has ConstrainDevices=no (2026-11-23): nvidia-smi in job A opened job B's GPU, so the
@@ -198,7 +202,8 @@ static void test_grant_rejects_oversized_token(void)
  * decides; open fds count only for a job without one. */
 static void test_job_set_grant_first(void)
 {
-  char gres[256];
+  char dir[256];
+  char gres[300];
   char root[256];
   char path[600];
   const char *tmpdir = getenv("TMPDIR");
@@ -210,16 +215,7 @@ static void test_job_set_grant_first(void)
   struct job_gpu_set rem;
 
   /* Arrange: AutoDetect=nvml grants; pid 4242 holds /dev/nvidia3 (collector dev "1") open. */
-  snprintf(gres, sizeof(gres), "%s/gres_XXXXXX", tmpdir && tmpdir[0] ? tmpdir : "/tmp");
-  {
-    int fd = mkstemp(gres);
-
-    assert(fd >= 0);
-    close(fd);
-  }
-  write_gres(gres, "AutoDetect=nvml\n");
-  job_gpu_assign_set_gres_conf_path(gres);
-  job_gpu_assign_reset_autodetect_cache();
+  gres_fixture_create(dir, sizeof(dir), gres, sizeof(gres), "AutoDetect=nvml\n");
   job_gpu_assign_set_nvml_hooks(mock_nvml_index, mock_minor);
   snprintf(root, sizeof(root), "%s/proc_XXXXXX", tmpdir && tmpdir[0] ? tmpdir : "/tmp");
   assert(mkdtemp(root) != NULL);
@@ -253,8 +249,7 @@ static void test_job_set_grant_first(void)
   rmdir(path);
   rmdir(root);
   unsetenv("HPCPERFSTATS_PROC_ROOT");
-  job_gpu_assign_set_gres_conf_path(NULL);
-  unlink(gres);
+  gres_fixture_remove(dir, gres);
 }
 
 int main(void)

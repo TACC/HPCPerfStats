@@ -26,9 +26,6 @@ struct job_gpu_set {
 /*! Parse AutoDetect from gres.conf (SLURM_CONF dir or /etc/slurm/gres.conf). Cached. */
 enum job_gpu_autodetect job_gpu_assign_autodetect(void);
 
-/*! Test override for gres.conf path; NULL clears. */
-void job_gpu_assign_set_gres_conf_path(const char *path);
-
 /*! Clear AutoDetect cache (tests). */
 void job_gpu_assign_reset_autodetect_cache(void);
 

@@ -54,88 +54,6 @@ static void install_dimm(const char *root, const char *mc, const char *dimm, con
   assert(write_file(path, mem_type) == 0);
 }
 
-static void setup_ddr_only(const char *root);
-static void setup_hbm_only(const char *root);
-static void setup_mixed(const char *root);
-
-static void with_edac_root(const char *fixture_name, void (*setup)(const char *root),
-                           void (*verify)(void))
-{
-  char root[512];
-  const char *tmpdir = getenv("TMPDIR");
-
-  if (tmpdir == NULL || tmpdir[0] == '\0')
-    tmpdir = "/tmp";
-  snprintf(root, sizeof(root), "%s/hpc_edac_%s_%d", tmpdir, fixture_name, (int)getpid());
-  mkdir_p(root);
-  setenv("HPCPERFSTATS_EDAC_MC_ROOT", root, 1);
-  setup(root);
-  verify();
-  unsetenv("HPCPERFSTATS_EDAC_MC_ROOT");
-}
-
-static void verify_scan_ddr_only(void)
-{
-  int has_ddr = 0;
-  int has_hbm = 0;
-
-  assert(host_edac_scan_mem_classes(&has_ddr, &has_hbm) == 0);
-  assert(has_ddr == 1);
-  assert(has_hbm == 0);
-}
-
-static void verify_scan_hbm_only(void)
-{
-  int has_ddr = 0;
-  int has_hbm = 0;
-
-  assert(host_edac_scan_mem_classes(&has_ddr, &has_hbm) == 0);
-  assert(has_ddr == 0);
-  assert(has_hbm == 1);
-}
-
-static void verify_scan_mixed(void)
-{
-  int has_ddr = 0;
-  int has_hbm = 0;
-
-  assert(host_edac_scan_mem_classes(&has_ddr, &has_hbm) == 0);
-  assert(has_ddr == 1);
-  assert(has_hbm == 1);
-}
-
-static void test_scan_ddr_only(void)
-{
-  with_edac_root("ddr_only", setup_ddr_only, verify_scan_ddr_only);
-}
-
-static void test_scan_hbm_only(void)
-{
-  with_edac_root("hbm_only", setup_hbm_only, verify_scan_hbm_only);
-}
-
-static void test_scan_mixed(void)
-{
-  with_edac_root("mixed", setup_mixed, verify_scan_mixed);
-}
-
-static void test_scan_missing_mc(void)
-{
-  char root[512];
-  int has_ddr = 1;
-  int has_hbm = 1;
-  const char *tmpdir = getenv("TMPDIR");
-
-  if (tmpdir == NULL || tmpdir[0] == '\0')
-    tmpdir = "/tmp";
-  snprintf(root, sizeof(root), "%s/hpc_edac_missing_%d", tmpdir, (int)getpid());
-  setenv("HPCPERFSTATS_EDAC_MC_ROOT", root, 1);
-  assert(host_edac_scan_mem_classes(&has_ddr, &has_hbm) == 0);
-  assert(has_ddr == 0);
-  assert(has_hbm == 0);
-  unsetenv("HPCPERFSTATS_EDAC_MC_ROOT");
-}
-
 typedef struct {
   int count;
   double ddr_bw;
@@ -173,29 +91,72 @@ static void setup_mixed(const char *root)
   install_dimm(root, "mc0", "dimm1", "6400\n", "HBM3\n");
 }
 
-static void verify_foreach_bandwidth(void)
+/* Arrange an EDAC fixture tree under TMPDIR, point HPCPERFSTATS_EDAC_MC_ROOT at it, and walk it.
+ * setup NULL leaves the root absent (no EDAC driver). */
+static bw_sum_t foreach_in_fixture(const char *fixture_name, void (*setup)(const char *root))
 {
+  char root[512];
+  const char *tmpdir = getenv("TMPDIR");
   bw_sum_t sum;
 
+  if (tmpdir == NULL || tmpdir[0] == '\0')
+    tmpdir = "/tmp";
+  snprintf(root, sizeof(root), "%s/hpc_edac_%s_%d", tmpdir, fixture_name, (int)getpid());
+  if (setup != NULL)
+    setup(root);
+  setenv("HPCPERFSTATS_EDAC_MC_ROOT", root, 1);
   memset(&sum, 0, sizeof(sum));
   assert(host_edac_foreach_dimm(sum_bw, &sum) == 0);
+  unsetenv("HPCPERFSTATS_EDAC_MC_ROOT");
+  return sum;
+}
+
+static void test_foreach_ddr_only(void)
+{
+  bw_sum_t sum = foreach_in_fixture("ddr_only", setup_ddr_only);
+
+  assert(sum.count == 1);
+  assert(sum.ddr_bw > 0.0);
+  assert(sum.hbm_bw == 0.0);
+}
+
+static void test_foreach_hbm_only(void)
+{
+  bw_sum_t sum = foreach_in_fixture("hbm_only", setup_hbm_only);
+
+  assert(sum.count == 1);
+  assert(sum.ddr_bw == 0.0);
+  assert(sum.hbm_bw > 0.0);
+}
+
+static void test_foreach_mixed(void)
+{
+  bw_sum_t sum = foreach_in_fixture("mixed", setup_mixed);
+
   assert(sum.count == 2);
   assert(sum.ddr_bw > 0.0);
   assert(sum.hbm_bw > 0.0);
 }
 
-static void test_foreach_bandwidth(void)
+static void test_foreach_missing_mc(void)
 {
-  with_edac_root("mixed_bw", setup_mixed, verify_foreach_bandwidth);
+  bw_sum_t sum = foreach_in_fixture("missing", NULL);
+
+  assert(sum.count == 0);
+}
+
+static void test_foreach_null_fn(void)
+{
+  assert(host_edac_foreach_dimm(NULL, NULL) == -1);
 }
 
 int main(void)
 {
-  test_scan_ddr_only();
-  test_scan_hbm_only();
-  test_scan_mixed();
-  test_scan_missing_mc();
-  test_foreach_bandwidth();
+  test_foreach_ddr_only();
+  test_foreach_hbm_only();
+  test_foreach_mixed();
+  test_foreach_missing_mc();
+  test_foreach_null_fn();
   printf("test_host_edac_mem_topology passed\n");
   return 0;
 }

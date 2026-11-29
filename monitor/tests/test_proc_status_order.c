@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "host_key_alias.h"
 #include "proc_status.h"
 #include "stats.h"
 #include "test_stats_stub.h"

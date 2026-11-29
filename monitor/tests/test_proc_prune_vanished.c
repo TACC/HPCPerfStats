@@ -9,7 +9,6 @@
 #include <unistd.h>
 
 #include "collect_tier.h"
-#include "schema.h"
 #include "stats.h"
 #include "stats_registry.h"
 #include "stats_sentinel.h"

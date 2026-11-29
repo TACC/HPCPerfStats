@@ -16,7 +16,7 @@ void job_sched_affinity_set_inject(job_sched_affinity_get_fn fn);
 int job_sched_affinity_read_online(cpu_set_t **out_set, size_t *out_size, size_t *out_ncpus);
 
 /*! Union affinity of up to sample_limit lowest pids; format Linux cpulist into out.
- *  Sets *cov to EXACT_ALL only when union equals online set. */
+ *  Sets *cov (may be NULL) to EXACT_ALL only when union equals online set. */
 int job_sched_affinity_union_cpulist(const int *pids, size_t npids, int sample_limit, char *out,
                                      size_t out_cap, enum job_cpu_coverage *cov);
 
@@ -24,7 +24,7 @@ int job_sched_affinity_union_cpulist(const int *pids, size_t npids, int sample_l
 int job_sched_affinity_cpu_dev_in_list(const char *cpulist, const char *cpu_dev);
 
 /*! Subtract claimed cpulists from online_list; write remainder cpulist to out.
- *  Pure string helper for tests; empty claimed -> copy of online_list. */
+ *  Empty claimed -> copy of online_list. */
 int job_sched_affinity_cpulist_subtract(const char *online_list, const char *const *claimed,
                                         size_t nclaimed, char *out, size_t out_cap);
 

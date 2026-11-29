@@ -1,5 +1,5 @@
 /*! \file host_edac_mem_topology.c
- *  EDAC dimm_mem_type scan shared by roofline peak detect and SPR IMC eventset.
+ *  EDAC dimm speed / dimm_mem_type walk for the roofline memory bandwidth peak.
  */
 
 #include <dirent.h>
@@ -68,8 +68,7 @@ static int dimm_mem_type_is_hbm(const char *mem_type)
   return strstr(mem_type, "HBM") != NULL || strstr(mem_type, "hbm") != NULL;
 }
 
-static void visit_dimm(const char *mcpath, const char *dimm_name, host_edac_dimm_fn fn, void *ctx,
-                       int *has_ddr, int *has_hbm)
+static void visit_dimm(const char *mcpath, const char *dimm_name, host_edac_dimm_fn fn, void *ctx)
 {
   char speed_path[384];
   char type_path[384];
@@ -85,28 +84,20 @@ static void visit_dimm(const char *mcpath, const char *dimm_name, host_edac_dimm
   if (path_join3(type_path, sizeof(type_path), mcpath, dimm_name, "dimm_mem_type") == 0 &&
       read_first_line(type_path, type_line, sizeof(type_line)) == 0)
     is_hbm = dimm_mem_type_is_hbm(type_line);
-
-  if (has_ddr != NULL || has_hbm != NULL) {
-    if (is_hbm) {
-      if (has_hbm != NULL)
-        *has_hbm = 1;
-    } else if (has_ddr != NULL) {
-      *has_ddr = 1;
-    }
-  }
-  if (fn != NULL)
-    fn(mtps, is_hbm, ctx);
+  fn(mtps, is_hbm, ctx);
 }
 
-static void walk_edac_mc(host_edac_dimm_fn fn, void *ctx, int *has_ddr, int *has_hbm)
+int host_edac_foreach_dimm(host_edac_dimm_fn fn, void *ctx)
 {
   DIR *mcdir;
   struct dirent *mc;
   const char *root = host_edac_mc_root();
 
+  if (fn == NULL)
+    return -1;
   mcdir = opendir(root);
   if (mcdir == NULL)
-    return;
+    return 0;
   while ((mc = readdir(mcdir)) != NULL) {
     DIR *dimm_dir;
     struct dirent *dimm;
@@ -122,27 +113,10 @@ static void walk_edac_mc(host_edac_dimm_fn fn, void *ctx, int *has_ddr, int *has
     while ((dimm = readdir(dimm_dir)) != NULL) {
       if (strncmp(dimm->d_name, "dimm", 4) != 0)
         continue;
-      visit_dimm(mcpath, dimm->d_name, fn, ctx, has_ddr, has_hbm);
+      visit_dimm(mcpath, dimm->d_name, fn, ctx);
     }
     closedir(dimm_dir);
   }
   closedir(mcdir);
-}
-
-int host_edac_scan_mem_classes(int *has_ddr, int *has_hbm)
-{
-  if (has_ddr != NULL)
-    *has_ddr = 0;
-  if (has_hbm != NULL)
-    *has_hbm = 0;
-  walk_edac_mc(NULL, NULL, has_ddr, has_hbm);
-  return 0;
-}
-
-int host_edac_foreach_dimm(host_edac_dimm_fn fn, void *ctx)
-{
-  if (fn == NULL)
-    return -1;
-  walk_edac_mc(fn, ctx, NULL, NULL);
   return 0;
 }

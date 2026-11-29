@@ -199,8 +199,6 @@ int job_sched_affinity_union_cpulist(const int *pids, size_t npids, int sample_l
         continue;
       CPU_FREE(union_set);
       CPU_FREE(online);
-      if (cov)
-        *cov = JOB_CPU_UNKNOWN;
       return -1;
     }
     for (c = 0; c < ncpus; c++) {
@@ -212,19 +210,9 @@ int job_sched_affinity_union_cpulist(const int *pids, size_t npids, int sample_l
     ok_any = 1;
   }
 
-  if (!ok_any) {
+  if (!ok_any || format_cpulist(union_set, ncpus, out, out_cap) < 0) {
     CPU_FREE(union_set);
     CPU_FREE(online);
-    if (cov)
-      *cov = JOB_CPU_UNKNOWN;
-    return -1;
-  }
-
-  if (format_cpulist(union_set, ncpus, out, out_cap) < 0) {
-    CPU_FREE(union_set);
-    CPU_FREE(online);
-    if (cov)
-      *cov = JOB_CPU_UNKNOWN;
     return -1;
   }
 

@@ -22,7 +22,6 @@
       X(vm_pte, "U=kB", "page table entry size"), X(vm_swap, "U=kB", "swapped vm size"),           \
       X(threads, "", "number of threads")
 
-static unsigned long g_proc_collect_failures;
 static time_t g_proc_collect_skip_until;
 
 static int proc_env_int_or_default(const char *name, int fallback)
@@ -164,7 +163,6 @@ static void proc_collect(struct stats_type *type)
                                               : scandir("/proc", &namelist, proc_filter_pid, 0);
   if (n < 0) {
     stats_type_set_missing_all(type, stats_sentinel_for_errno(errno));
-    g_proc_collect_failures++;
     g_proc_collect_skip_until = time(NULL) + cooldown_sec;
     ERROR("Not enough memory.\n");
   } else {

@@ -14,19 +14,9 @@
 
 static enum job_gpu_autodetect g_ad_cached = JOB_GPU_AD_UNKNOWN;
 static int g_ad_have_cache;
-static char *g_gres_conf_override;
 static job_gpu_nvml_index_fn g_nvml_index_fn;
 static job_gpu_minor_fn g_minor_fn;
 static int g_field52_warned;
-
-void job_gpu_assign_set_gres_conf_path(const char *path)
-{
-  free(g_gres_conf_override);
-  g_gres_conf_override = NULL;
-  if (path != NULL && path[0] != '\0')
-    g_gres_conf_override = strdup(path);
-  g_ad_have_cache = 0;
-}
 
 void job_gpu_assign_reset_autodetect_cache(void)
 {
@@ -61,13 +51,8 @@ static enum job_gpu_autodetect parse_autodetect_token(const char *v)
 
 static void resolve_gres_conf_path(char *out, size_t out_cap)
 {
-  const char *slurm_conf;
+  const char *slurm_conf = getenv("SLURM_CONF");
 
-  if (g_gres_conf_override != NULL) {
-    snprintf(out, out_cap, "%s", g_gres_conf_override);
-    return;
-  }
-  slurm_conf = getenv("SLURM_CONF");
   if (slurm_conf != NULL && slurm_conf[0] == '/') {
     const char *slash = strrchr(slurm_conf, '/');
 

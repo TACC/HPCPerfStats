@@ -3,7 +3,6 @@
 #define JOB_PROC_DISCOVER_H
 
 #include <stddef.h>
-#include <sys/types.h>
 
 #define JOB_PROC_JID_MAX 32
 #define JOB_PROC_GPUS_ENV_MAX 128

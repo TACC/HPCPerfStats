@@ -2,11 +2,9 @@
  * root slurmstepd process title for tokens no job process named (idle allocations). */
 #include <ctype.h>
 #include <dirent.h>
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
 
 #include "job_cgroup_mem.h"
 #include "job_proc_discover.h"
@@ -205,12 +203,9 @@ static int read_environ_keys(const char *proc_root, int pid, char *jid_out, size
   int n;
   int saw_jid = 0;
 
-  if (have_step_out)
-    *have_step_out = 0;
-  if (jid_out && jid_cap)
-    jid_out[0] = '\0';
-  if (gpus_out && gpus_cap)
-    gpus_out[0] = '\0';
+  *have_step_out = 0;
+  jid_out[0] = '\0';
+  gpus_out[0] = '\0';
 
   n = snprintf(path, sizeof(path), "%s/%d/environ", proc_root, pid);
   if (n < 0 || (size_t)n >= sizeof(path))
@@ -256,12 +251,12 @@ static int read_environ_keys(const char *proc_root, int pid, char *jid_out, size
     char *entry = data + off;
     size_t elen = strlen(entry);
 
-    if (strncmp(entry, "SLURM_JOB_ID=", 13) == 0 && jid_out && jid_cap) {
+    if (strncmp(entry, "SLURM_JOB_ID=", 13) == 0) {
       snprintf(jid_out, jid_cap, "%s", entry + 13);
       saw_jid = 1;
-    } else if (strncmp(entry, "SLURM_JOB_GPUS=", 15) == 0 && gpus_out && gpus_cap) {
+    } else if (strncmp(entry, "SLURM_JOB_GPUS=", 15) == 0) {
       snprintf(gpus_out, gpus_cap, "%s", entry + 15);
-    } else if (strncmp(entry, "SLURM_STEP_ID=", 14) == 0 && have_step_out) {
+    } else if (strncmp(entry, "SLURM_STEP_ID=", 14) == 0) {
       *have_step_out = 1;
     }
     off += elen + 1;
@@ -614,7 +609,6 @@ int job_proc_discover(struct job_proc_discover_result *out, int require_step_id,
         snprintf(fake.job_gpus, sizeof(fake.job_gpus), "%s", gpus);
       fake.pids = &pid;
       fake.npids = 1;
-      fake.named = 1;
       if (merge_named_into_result(&scratch, &fake) < 0)
         goto oom;
     }

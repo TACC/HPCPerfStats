@@ -83,8 +83,6 @@ static void populate_host_mem_job(struct job_proc_discover_result *disc)
   size_t i;
   static time_t last_warn;
 
-  if (disc == NULL)
-    return;
   type = stats_type_get("host_mem_job");
   if (type == NULL || !type->st_enabled)
     return;
@@ -204,10 +202,8 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
   enum stats_row_tier burst_tier = STATS_ROW_FULL;
 
   memset(&disc, 0, sizeof(disc));
-  if (job_proc_discover(&disc, jid_require_step_id, jid_discover_pid_cap) < 0) {
-    /* fail-open: idle sample */
-    disc.n = 0;
-  }
+  /* Fail-open: a failed discovery leaves disc empty, an idle sample. */
+  (void)job_proc_discover(&disc, jid_require_step_id, jid_discover_pid_cap);
 
   fill_available_gpus(&available);
 
@@ -266,7 +262,6 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
     memset(&claimed, 0, sizeof(claimed));
     for (i = 0; i < disc.n; i++) {
       struct job_gpu_set g_union;
-      enum job_cpu_coverage cov = JOB_CPU_UNKNOWN;
 
       cpu_lists[i][0] = '\0';
       /* Title-named jobs claim no CPUs/GPUs: those stay on the node-wide '-' payload. */
@@ -277,7 +272,7 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
       job_gpu_set_union(&claimed, &g_union, &tmp);
       claimed = tmp;
       (void)job_emit_entry_cpulist(&disc.entries[i], affinity_pid_sample_limit, cpu_lists[i],
-                                   sizeof(cpu_lists[i]), &cov);
+                                   sizeof(cpu_lists[i]), NULL);
       if (cpu_lists[i][0])
         cpu_ptrs[n_cpu_lists++] = cpu_lists[i];
     }
