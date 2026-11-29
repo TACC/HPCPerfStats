@@ -4001,7 +4001,8 @@ def get_sync_archive_scratch_max_idle_hours() -> int:
   """
   Hours archive scratch files, staging dirs and write temps may sit idle.
 
-  ``<day>.tar.{merge,dedupe,repair,decomp,zst}.tmp`` files, ``hps_*``
+  ``<day>.tar.{merge,dedupe,repair,decomp,zst}.tmp`` and
+  ``<day>.tar.zst.{gz2zst,gzmerge,offline}.tmp`` files, ``hps_*``
   staging directories and ``.atomic.*`` / ``*.json.tmp`` sidecar write temps
   idle longer than this (day files also need their day's locks free) are
   removed by the idle sweep; ``0`` disables the sweep.
