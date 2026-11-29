@@ -98,8 +98,8 @@ def _acct_timelimit_to_seconds(series: Any) -> Any:
 
 def _notify_job_cache_after_acct_ingest(
   inserted: Any,
-  job_objs: Any | None = None,
-  inserted_jids: Any | None = None,
+  job_objs: Any | None,
+  inserted_jids: Any,
 ) -> None:
   """
   Invalidate site/reference caches; optionally warm KEY_JOB after accounting.
@@ -109,15 +109,17 @@ def _notify_job_cache_after_acct_ingest(
   attribution computed before a co-tenant's accounting landed is redone.
 
   Args:
-    inserted (Any): Inserted passed to this helper.
-    job_objs (Any | None): One of ``Any``, ``None``.
-    inserted_jids (Any | None): One of ``Any``, ``None``.
+    inserted (Any): Number of job_data rows this run inserted.
+    job_objs (Any | None): Candidate job_data instances to warm, or None
+      to skip warming. Only those whose ``jid`` is in ``inserted_jids``
+      are warmed.
+    inserted_jids (Any): Iterable of the job ids this run inserted.
 
   Returns:
     None
 
   Examples:
-    >>> _notify_job_cache_after_acct_ingest(None, None, None)  # doctest: +SKIP
+    >>> _notify_job_cache_after_acct_ingest(1, [], ["777"])  # doctest: +SKIP
   """
   try:
     from hpcperfstats.site.lib.machine.cache_utils import (
@@ -128,9 +130,8 @@ def _notify_job_cache_after_acct_ingest(
 
     invalidate_after_job_data_ingest(inserted, inserted_jids=inserted_jids)
     if inserted > 0 and job_objs:
-      if inserted_jids is not None:
-        ij = frozenset(inserted_jids)
-        job_objs = [o for o in job_objs if getattr(o, "jid", None) in ij]
+      ij = frozenset(inserted_jids)
+      job_objs = [o for o in job_objs if getattr(o, "jid", None) in ij]
       if job_objs:
         warm_job_cache_entries(job_objs, get_site_content_cache_timeout())
   except Exception:
@@ -179,9 +180,9 @@ class AccountingFileShrinkError(Exception):
   Incoming sacct payload has fewer lines than the on-disk daily file.
 
   Attributes:
-    existing_lines: Attribute.
-    incoming_lines: Attribute.
-    path: Attribute.
+    existing_lines: Line count of the daily file already on disk.
+    incoming_lines: Line count of the rejected payload.
+    path: Daily accounting file the payload would have replaced.
   """
 
   def __init__(
@@ -504,24 +505,6 @@ def accounting_daily_file_path(ingest_date: Any) -> Any:
   return os.path.join(cfg.get_accounting_path(), f"{date_str}.txt")
 
 
-def count_accounting_content_lines(content: Any) -> Any:
-  """
-  Count newline-separated lines in raw sacct text (header + data rows).
-
-  Args:
-    content (Any): Content passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> count_accounting_content_lines(None)  # doctest: +SKIP
-  """
-  if isinstance(content, bytes):
-    content = content.decode("utf-8", errors="replace")
-  return len(content.splitlines())
-
-
 def _read_accounting_file_line_count(path: str) -> Any:
   """
   Internal helper to read the accounting file line count.
@@ -540,7 +523,7 @@ def _read_accounting_file_line_count(path: str) -> Any:
       return len(fh.read().splitlines())
 
 
-def persist_accounting_daily_file(ingest_date: Any, content: Any) -> bool:
+def persist_accounting_daily_file(ingest_date: Any, content: str) -> bool:
   """
   Create or overwrite the daily accounting file with raw sacct POST body.
 
@@ -553,7 +536,7 @@ def persist_accounting_daily_file(ingest_date: Any, content: Any) -> bool:
 
   Args:
     ingest_date (Any): Calendar date used to name ``YYYY-MM-DD.txt``.
-    content (Any): Pipe-delimited sacct body as ``str`` or ``bytes``.
+    content (str): Pipe-delimited sacct body, already decoded.
 
   Returns:
     bool: True when the daily file was written; False when the payload
@@ -569,12 +552,10 @@ def persist_accounting_daily_file(ingest_date: Any, content: Any) -> bool:
     ...   date(2024, 6, 15), "JobID|User\\n1|alice\\n"
     ... )  # doctest: +SKIP
   """
-  if isinstance(content, bytes):
-    content = content.decode("utf-8", errors="replace")
   if len([ln for ln in content.splitlines() if ln.strip()]) < 2:
     return False
   path = accounting_daily_file_path(ingest_date)
-  incoming_lines = count_accounting_content_lines(content)
+  incoming_lines = len(content.splitlines())
   if os.path.isfile(path):
     existing_lines = _read_accounting_file_line_count(path)
     if incoming_lines < existing_lines:
@@ -589,15 +570,15 @@ def persist_accounting_daily_file(ingest_date: Any, content: Any) -> bool:
   return True
 
 
-def sync_acct_from_content(content: Any, jobs_in_db: Any) -> Any:
+def sync_acct_from_content(content: str, jobs_in_db: Any) -> Any:
   """
   Load accounting data from pipe-delimited string into job_data.
 
-  Same logic as sync_acct but accepts raw sacct output (e.g. from API or
-  subprocess). Returns the number of new job_data rows inserted.
+  Shared by the API ingest body and sync_acct's daily-file read. Returns
+  the number of new job_data rows inserted.
 
   Args:
-    content (Any): Content passed to this helper.
+    content (str): Decoded pipe-delimited sacct text.
     jobs_in_db (Any): Jobs in db passed to this helper.
 
   Returns:
@@ -610,8 +591,6 @@ def sync_acct_from_content(content: Any, jobs_in_db: Any) -> Any:
   Examples:
     >>> sync_acct_from_content(None, None)  # doctest: +SKIP
   """
-  if isinstance(content, bytes):
-    content = content.decode("utf-8", errors="replace")
   if not content.strip():
     return 0
   try:
@@ -906,7 +885,6 @@ if __name__ == "__main__":
       log_print("Exiting due to SIGTERM")
       sys.exit(143)
 
-    # Close DB connections before long sleep to avoid idle connections.
     close_old_connections()
     connections.close_all()
   finally:
