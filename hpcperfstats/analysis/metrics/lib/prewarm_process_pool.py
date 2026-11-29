@@ -222,7 +222,6 @@ class PrewarmWorker:
 
   Attributes:
     tasks: Jobs run on the current process.
-    generation: Processes started so far for this slot (telemetry).
     _ctx: Multiprocessing context (forkserver).
     _proc: Live process or None.
     _conn: Parent end of the pipe or None.
@@ -247,7 +246,6 @@ class PrewarmWorker:
     self._proc: Any = None
     self._conn: Any = None
     self.tasks = 0
-    self.generation = 0
 
   def _start(self) -> None:
     """
@@ -272,7 +270,6 @@ class PrewarmWorker:
     child_conn.close()
     self._proc, self._conn = proc, parent_conn
     self.tasks = 0
-    self.generation += 1
 
   def kill(self) -> None:
     """

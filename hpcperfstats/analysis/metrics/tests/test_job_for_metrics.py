@@ -272,7 +272,6 @@ def test_drain_metrics_imap_times_out_when_no_worker_progress():
     metrics._drain_metrics_imap(
       pool,
       tasks=[("m", "j1")],
-      chunksize=8,
       poll_timeout_s=0.0,
       stall_timeout_s=0.0,
     )
@@ -291,7 +290,6 @@ def test_drain_metrics_imap_supports_generator_without_next():
   metrics._drain_metrics_imap(
     _FakePoolGenerator(),
     tasks=[("m", "j1")],
-    chunksize=1,
     poll_timeout_s=0.0,
     stall_timeout_s=0.5,
   )
@@ -317,7 +315,6 @@ def test_drain_metrics_imap_returns_explicit_worker_failure_outcome():
   out = metrics._drain_metrics_imap(
     _FakePoolWorkerFailure(),
     tasks=[("m", "j-worker")],
-    chunksize=1,
     poll_timeout_s=0.0,
     stall_timeout_s=0.5,
   )
@@ -370,7 +367,6 @@ def test_drain_metrics_imap_returns_worker_compute_error_outcome():
   out = metrics._drain_metrics_imap(
     _FakePoolWorkerComputeFailure(),
     tasks=[("m", "j-compute")],
-    chunksize=1,
     poll_timeout_s=0.0,
     stall_timeout_s=0.5,
   )
@@ -418,7 +414,6 @@ def test_drain_metrics_imap_returns_parent_persist_timeout_outcome(monkeypatch):
   out = metrics._drain_metrics_imap(
     _FakePoolPersistTimeout(),
     tasks=[("m", "j-persist")],
-    chunksize=1,
     poll_timeout_s=0.0,
     stall_timeout_s=0.5,
   )
@@ -489,7 +484,6 @@ def test_drain_metrics_imap_stall_clock_waits_for_persist(monkeypatch):
     metrics._drain_metrics_imap(
       _Pool(),
       tasks=[("m", "j1"), ("m", "j2")],
-      chunksize=1,
       poll_timeout_s=0.05,
       stall_timeout_s=1.0,
     )

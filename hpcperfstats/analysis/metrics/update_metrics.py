@@ -1772,14 +1772,13 @@ class _PrewarmPipeline:
   Metrics and prewarm share absolute ``metrics_pool_processes`` (pool B).
   Per successful metrics jid, prewarm runs with hard-coded persist retry
   attempts (``_METRICS_PREWARM_RETRY_ATTEMPTS``). Fail-closed: callers skip
-  prewarm when metrics failed. Mode gate: ``metrics_plot_prewarm_mode``.
+  prewarm when metrics failed and gate it on ``metrics_plot_prewarm_mode``.
 
   Attributes:
     _attempts: Attribute.
     _counters_lock: Attribute.
     _done: Attribute.
     _failed: Attribute.
-    _mode: Attribute.
   """
 
   def __init__(self) -> None:
@@ -1792,7 +1791,6 @@ class _PrewarmPipeline:
     Examples:
       >>> _PrewarmPipeline()  # doctest: +SKIP
     """
-    self._mode = cfg.get_metrics_plot_prewarm_mode()
     self._attempts = int(_METRICS_PREWARM_RETRY_ATTEMPTS)
     self._counters_lock = threading.Lock()
     self._done = 0
@@ -8543,7 +8541,6 @@ class _PublicEfRefresher:
     _thread: Worker thread, or None before ``start``.
     _lock: Guards ``_last``.
     _last: Stats dict of the last finished refresh (``{}`` before one).
-    _refreshes: Refreshes finished so far.
   """
 
   def __init__(self, interval_s: float) -> None:
@@ -8565,7 +8562,6 @@ class _PublicEfRefresher:
     self._thread = None
     self._lock = threading.Lock()
     self._last: dict[str, Any] = {}
-    self._refreshes = 0
 
   def refresh_once(self) -> dict[str, Any]:
     """
@@ -8602,7 +8598,6 @@ class _PublicEfRefresher:
       connections.close_all()
     with self._lock:
       self._last = dict(stats or {})
-      self._refreshes += 1
     _record_public_ef_refresh(stats)
     return stats
 

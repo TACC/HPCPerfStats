@@ -68,7 +68,6 @@ import traceback
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
-import numexpr as ne
 import numpy as np
 from django.db import connections, transaction
 from django.db.models import Max, Min
@@ -595,25 +594,6 @@ def _time_imbalance_min_ratio_for_rate(rate: Any, tmid: Any) -> Any:
     if min_ratio is None or ratio < min_ratio:
       min_ratio = ratio
   return min_ratio
-
-
-def _add_arrays(a: Any, b: Any) -> Any:
-  """
-  Fast path for a+b on large arrays.
-
-  Args:
-    a (Any): A passed to this helper.
-    b (Any): B passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _add_arrays(None, None)  # doctest: +SKIP
-  """
-  if getattr(a, "size", 0) >= NUMEXPR_MIN_ARRAY_SIZE:
-    return ne.evaluate("a + b")
-  return a + b
 
 
 # Default (type, units) for complex metrics when building the catalog / no-time-series rows.
@@ -2455,7 +2435,6 @@ def _persist_metrics_payload(payload: Any) -> Any:
 def _drain_metrics_imap(
   active_pool: Any,
   tasks: Any,
-  chunksize: Any,
   *,
   poll_timeout_s: Any,
   stall_timeout_s: Any,
@@ -2476,7 +2455,6 @@ def _drain_metrics_imap(
     active_pool (Any): Active pool passed to this helper.
     tasks (Any): Task payload for a worker (tuple/list per this helper's
     protocol).
-    chunksize (Any): Chunksize passed to this helper.
     poll_timeout_s (Any): Poll timeout s passed to this helper.
     stall_timeout_s (Any): Stall timeout s passed to this helper.
     progress_callback (Any | None): Optional callable for mid-batch phase
@@ -2492,7 +2470,9 @@ def _drain_metrics_imap(
     ``MetricsRunWorkerStallError`` failure path.
 
   Examples:
-    >>> _drain_metrics_imap(None, None, None, None, None)  # doctest: +SKIP
+    >>> _drain_metrics_imap(  # doctest: +SKIP
+    ...   pool, tasks, poll_timeout_s=1.0, stall_timeout_s=900.0
+    ... )
   """
   # Submit individual Futures so completion and memory release remain per job.
   submit_chunksize = 1
@@ -3049,7 +3029,6 @@ class Metrics:
       outcomes = _drain_metrics_imap(
         active_pool,
         tasks,
-        1,
         poll_timeout_s=poll_timeout_s,
         stall_timeout_s=stall_timeout_s,
         progress_callback=progress_callback,

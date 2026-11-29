@@ -172,7 +172,7 @@ def test_free_list_bounds_concurrency():
   assert pool._free.qsize() == 1
 
 
-def test_worker_slot_kill_and_recycle_logic(monkeypatch):
+def test_worker_slot_kill_and_recycle_logic():
   """``PrewarmWorker.run`` restarts dead processes and recycles at max_tasks."""
 
   class _Proc:
@@ -231,17 +231,17 @@ def test_worker_slot_kill_and_recycle_logic(monkeypatch):
   ctx = _Ctx()
   slot = ppp.PrewarmWorker(ctx)
   assert slot.run("1", [None], 900.0, 1)["ok"] is True
-  assert slot.generation == 1 and slot.tasks == 1
+  assert len(ctx.procs) == 1 and slot.tasks == 1
   # max_tasks=1 reached: the next run stops the old process and starts a new one.
   assert slot.run("2", [None], 900.0, 1)["ok"] is True
-  assert slot.generation == 2 and ctx.procs[0].killed == 1
+  assert len(ctx.procs) == 2 and ctx.procs[0].killed == 1
   # A stall kills the current process and raises; the slot restarts next time.
   ctx.conns[-1].replies.clear()
   with pytest.raises(ppp.PrewarmChildError, match="exceeded"):
     slot.run("3", [None], 0.01, None)
   assert ctx.procs[1].killed == 1 and slot._proc is None
   assert slot.run("4", [None], 900.0, None)["ok"] is True
-  assert slot.generation == 3
+  assert len(ctx.procs) == 3
 
 
 def test_prewarm_caller_keeps_no_table_reference():

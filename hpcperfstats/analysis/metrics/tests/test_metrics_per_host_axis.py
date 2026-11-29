@@ -105,7 +105,6 @@ def test_fixture_arc_is_the_ingest_rate_of_the_counter(name):
 
 
 MULTI_ALIGNED = ("edge_multihost", "aligned_2dev")
-NODE_IMBALANCES = tuple(F.SYNTH_IMBALANCE_SPECS)
 MIB = 1024 * 1024
 # Pinned union-axis values that are wrong on purpose (oracle per metric): the
 # union-axis code looked up "lnet" in grids keyed "host_lnet", so the arc peak
