@@ -6,7 +6,6 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from hpcperfstats.dbload.lib.conf_parser import get_host_name_ext
 from hpcperfstats.site.lib.machine.artifact_readiness_expressions import (
   DetailArtifactInputFingerprintHex,
   PlotArtifactInputFingerprintHex,
@@ -40,10 +39,9 @@ def test_plot_sql_fingerprint_matches_python_helper():
     telemetry_last_time=t_last,
   )
   py_fp = compute_plot_input_fingerprint(j)
-  suffix = "." + get_host_name_ext()
   sql_fp = (
     job_data.objects.filter(pk=j.pk)
-    .annotate(fp=PlotArtifactInputFingerprintHex(suffix))
+    .annotate(fp=PlotArtifactInputFingerprintHex())
     .values_list("fp", flat=True)
     .get()
   )

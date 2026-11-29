@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import pandas as pd
 
-from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
-  collapse_residual_sample_copies,
-)
 from hpcperfstats.analysis.metrics.lib.metrics import Metrics
 from hpcperfstats.dbload.lib.sync_timedb_parsing import _apply_counter_deltas
 
@@ -40,34 +37,6 @@ def test_one_modulus_wrap_from_top_half_still_corrects():
   """8-bit counter 250 -> 10 is one modulus (16), not a reset."""
   out = _apply_counter_deltas(_counter_frame([250.0, 10.0], wid=8))
   assert abs(float(out.iloc[1]["delta"]) - 16.0) < 1e-9
-
-
-def test_residual_j_copies_are_not_summed():
-  """Two co-tenant stamps of one sample count once."""
-  rows = collapse_residual_sample_copies(
-    [
-      {"host": "h", "time": 1, "event": "rd", "dev": "j:1", "arc": 5.0},
-      {"host": "h", "time": 1, "event": "rd", "dev": "j:2", "arc": 5.0},
-      {"host": "h", "time": 1, "event": "rd", "dev": "sda", "arc": 3.0},
-      {"host": "h", "time": 1, "event": "rd", "dev": "sdb", "arc": 4.0},
-    ],
-    "arc",
-  )
-  assert rows == [
-    {"host": "h", "time": 1, "event": "rd", "arc": 7.0},
-  ]
-
-
-def test_residual_poison_sample_is_dropped():
-  """A 2**64-scale rate does not survive the ceiling."""
-  rows = collapse_residual_sample_copies(
-    [
-      {"host": "h", "time": 1, "event": "rd", "dev": "", "arc": 1.0e19},
-      {"host": "h", "time": 1, "event": "rd", "dev": "", "arc": 12.0},
-    ],
-    "arc",
-  )
-  assert rows == [{"host": "h", "time": 1, "event": "rd", "arc": 12.0}]
 
 
 def test_host_wide_kernel_sums_hardware_devs_and_maxes_job_stamp_copies():

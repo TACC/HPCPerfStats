@@ -12,9 +12,6 @@ from hpcperfstats.tests import db_offload_oracles as oracles
 @pytest.mark.django_db(transaction=True)
 def test_live_distinct_host_time_count_compose_seed():
   oracles.skip_unless_compose_db()
-  from hpcperfstats.analysis.metrics.lib.live_host_sample_count import (
-    LiveJidScopedDistinctHostTimeCount,
-  )
   from hpcperfstats.analysis.metrics.lib.metrics_host_data_sql import (
     jid_scoped_distinct_host_time_count,
   )
@@ -50,10 +47,6 @@ def test_live_distinct_host_time_count_compose_seed():
       value=1.0,
     )
 
-  expr = LiveJidScopedDistinctHostTimeCount(suffix)
-  qs = job_data.objects.filter(jid=jid).annotate(live_distinct=expr)
-  row = qs.get()
-  assert int(row.live_distinct) == 3
   assert jid_scoped_distinct_host_time_count(jid, start, end) == 3
   # Live SQL probe disabled: always persisted metrics_distinct_time_count.
   job_data.objects.filter(jid=jid).update(metrics_distinct_time_count=7)

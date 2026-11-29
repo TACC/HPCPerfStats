@@ -21,10 +21,10 @@ from hpcperfstats.analysis.metrics.lib.columnar.testing import (
   table_from_records,
   to_time_us,
 )
-from hpcperfstats.analysis.metrics.lib.job_metric_display_labels import (
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
+from hpcperfstats.analysis.metrics.tests.job_metric_short_labels import (
   JOB_METRIC_SHORT_LABELS,
 )
-from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.dbload.lib.monitor_naming import canonical
 
 _T0 = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)

@@ -51,16 +51,12 @@ class PlotArtifactInputFingerprintHex(Expression):
 
   ``live_distinct`` in the canonical JSON is ``COALESCE(metrics_distinct_time_count, 0)``
   (persisted only - no request-time ``host_data`` COUNT).
-
-  Attributes:
-    host_suffix: Attribute.
   """
 
   allowed_default = True
 
   def __init__(
     self,
-    host_suffix: str,
     *,
     output_field: Any | None = None,
   ) -> None:
@@ -68,19 +64,18 @@ class PlotArtifactInputFingerprintHex(Expression):
     Initialize a new instance.
 
     Args:
-      host_suffix (str): String for host suffix (unused; kept for signature parity).
       output_field (Any | None): One of ``Any``, ``None``.
 
     Returns:
       None
 
     Examples:
-      >>> PlotArtifactInputFingerprintHex("x", None, None)  # doctest: +SKIP
+      >>> PlotArtifactInputFingerprintHex().output_field.max_length
+      64
     """
     if output_field is None:
       output_field = CharField(max_length=64)
     super().__init__(output_field=output_field)
-    self.host_suffix = host_suffix
 
   def __repr__(self) -> Any:
     """
@@ -93,7 +88,7 @@ class PlotArtifactInputFingerprintHex(Expression):
     Examples:
       >>> __repr__()  # doctest: +SKIP
     """
-    return f"{self.__class__.__name__}({self.host_suffix!r})"
+    return f"{self.__class__.__name__}()"
 
   def get_group_by_cols(self) -> Any:
     """
@@ -657,7 +652,7 @@ class TypeDetailFreshFingerprintRowCount(Expression):
     return sql, params
 
 
-def annotate_job_plots_artifacts_ready(queryset: Any, host_suffix: str) -> Any:
+def annotate_job_plots_artifacts_ready(queryset: Any) -> Any:
   """
   Annotate ``plots_artifacts_ready`` (and PG fingerprint helpers).
 
@@ -667,13 +662,12 @@ def annotate_job_plots_artifacts_ready(queryset: Any, host_suffix: str) -> Any:
 
   Args:
     queryset: ``job_data`` queryset.
-    host_suffix: FQDN suffix (e.g. ``.cluster.example``) for plot FP SQL.
 
   Returns:
     Annotated queryset.
 
   Examples:
-    >>> annotate_job_plots_artifacts_ready(None, ".x")  # doctest: +SKIP
+    >>> annotate_job_plots_artifacts_ready(None)  # doctest: +SKIP
   """
   if connections["default"].vendor != "postgresql":
     return queryset.annotate(
@@ -709,7 +703,7 @@ def annotate_job_plots_artifacts_ready(queryset: Any, host_suffix: str) -> Any:
     )
   )
   annotated = queryset.annotate(
-    expected_plot_input_fp=PlotArtifactInputFingerprintHex(host_suffix),
+    expected_plot_input_fp=PlotArtifactInputFingerprintHex(),
     expected_detail_input_fp=DetailArtifactInputFingerprintHex(),
     schema_type_slot_count=HostDataSchemaKeyCount(),
     type_detail_fresh_row_count=TypeDetailFreshFingerprintRowCount(),

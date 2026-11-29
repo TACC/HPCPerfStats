@@ -98,14 +98,12 @@ from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_bw_event_conv_tries,
   aperf_event_names,
   core_pmc_types_probe_order,
-  events_probe_names,
   grace_fp_scalar_double_event_names,
   grace_fp_scalar_single_event_names,
   host_cpu_hw_type_names,
   instr_retired_event_names,
   mperf_event_names,
   pkg_energy_event_names,
-  type_probe_names,
 )
 
 log = logging.getLogger(__name__)
@@ -169,35 +167,6 @@ _CHA_ARC_EVENTS = (
   "BYPASS_CHA_IMC_ALL,E",
   "LLC_LOOKUP_WRITE",
 )
-
-
-def _summary_type_events_feasible(schema: Any, typ: Any, events: Any) -> Any:
-  """
-  Return False when schema is known and no requested event exists for typ
-  (skip the aggregate work).
-
-  Args:
-    schema (Any): Schema passed to this helper.
-    typ (Any): Typ passed to this helper.
-    events (Any): Events passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _summary_type_events_feasible(None, None, None)  # doctest: +SKIP
-  """
-  if not isinstance(schema, dict) or not schema:
-    return True
-  if not events:
-    return any(t in schema for t in type_probe_names(typ))
-  probed_events = set(events_probe_names(list(events), typ=typ))
-  for t in type_probe_names(typ):
-    if t not in schema:
-      continue
-    if probed_events.intersection(schema[t]):
-      return True
-  return False
 
 
 def _intel_core_tries(events: Any, conv: Any) -> Any:

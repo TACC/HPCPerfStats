@@ -1296,8 +1296,8 @@ class ColumnarJobTable:
     type; there is no job-wide time axis.
 
     Returns:
-      Any: Object with ``jid``, ``hosts``, ``schemas``, ``pivots``,
-      ``per_host_distinct_time_sum`` and ``acct``.
+      Any: Object with ``jid``, ``hosts``, ``schemas``, ``pivots`` and
+      ``per_host_distinct_time_sum``.
 
     Examples:
       >>> v = ColumnarJobTable(
@@ -1430,7 +1430,6 @@ class _ColumnarMetricsView:
     pivots: The job's ``kernels.TypePivots`` (None without host data);
       the cluster peak metrics bin its pairs.
     per_host_distinct_time_sum: Sample count for invalidation.
-    acct: ``{"cores": 1, "nodes": 1}`` placeholder as in ``_JobForMetrics``.
   """
 
   def __init__(self, jid: str) -> None:
@@ -1452,7 +1451,6 @@ class _ColumnarMetricsView:
     self.schemas: dict[str, Any] = {}
     self.pivots: TypePivots | None = None
     self.per_host_distinct_time_sum = 0
-    self.acct = {"cores": 1, "nodes": 1}
 
 
 class JobTableHandoff:

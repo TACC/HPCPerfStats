@@ -340,10 +340,8 @@ def test_compute_and_prewarm_flushes_on_success_and_discards_on_failure(
     def run_for_jid(self, jid, shared_context=None):
       return {"prewarm_total_s": 0.0, "detail_s": 0.0, "plots_s": 0.0}
 
-  um._compute_and_prewarm_jid(_M(True), _P(), SimpleNamespace(jid="ok1"), None)
-  um._compute_and_prewarm_jid(
-    _M(False), _P(), SimpleNamespace(jid="bad1"), None
-  )
+  um._compute_and_prewarm_jid(_M(True), _P(), SimpleNamespace(jid="ok1"))
+  um._compute_and_prewarm_jid(_M(False), _P(), SimpleNamespace(jid="bad1"))
   assert flushed == ["ok1"]
   assert discarded == ["bad1"]
   assert not cs.is_active("bad1")

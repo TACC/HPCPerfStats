@@ -80,7 +80,6 @@ def _synthetic_cpu_job(nt, nhosts=1, phase_drop_at=None):
     def __init__(self):
       self.hosts = hosts
       self.schemas = {"cpu": schema}
-      self.acct = {"cores": 1, "nodes": nhosts}
 
   return job_utils(_Job())
 

@@ -41,7 +41,6 @@ Attributes:
   COMPUTE_BATCH_UPSHIFT_STEP: Attribute.
   COMPUTE_BATCH_WORKER_MULTIPLIER: Attribute.
   CONSUMER_STALL_EXIT_REASONS: Attribute.
-  DEBUG: Attribute.
   DEFAULT_METRICS_RANGE_DAYS: Attribute.
   DOCUMENTED_SCHEDULER_STALL_REASONS: Attribute.
   GC_COLLECT_EVERY_N_CHUNKS: Attribute.
@@ -241,8 +240,6 @@ from hpcperfstats.site.lib.machine.public_metrics_artifacts import (
   refresh_public_expansion_factor_artifacts_parallel,
   refresh_public_expansion_factor_artifacts_safe,
 )
-
-DEBUG = cfg.get_debug()
 
 # Populated after ``update_metrics_for_dates`` completes when
 # ``HPCPERFSTATS_UPDATE_METRICS_RETURN_DIAGNOSTICS`` is truthy (tests / profiling).
@@ -3236,7 +3233,7 @@ def _annotate_metrics_listing_gates(qs: Any) -> tuple[Any, Any]:
   """
   Annotate cheap metrics completeness gates used by Phase A / B keysets.
 
-  Intentionally omits correlated ``live_distinct_host_time_count_expression``
+  Intentionally omits a correlated live ``host_data`` distinct-time count
   (hot-day statement timeouts). Late host_data is signalled by the
   ``metrics_dirty_at`` stamp that ingest sets (``mark_jids_metrics_dirty``).
 
@@ -3433,13 +3430,12 @@ def _page_rows_needing_artifact_refresh(rows: Any) -> list[Any]:
 
   fp_stale: set[Any] = set()
   if need_fp:
-    suffix = _host_name_suffix()
     expected_fps = {
       jid: (plot_fp, detail_fp)
       for jid, plot_fp, detail_fp in (
         job_data.objects.filter(jid__in=need_fp)
         .annotate(
-          plot_fp=PlotArtifactInputFingerprintHex(suffix),
+          plot_fp=PlotArtifactInputFingerprintHex(),
           detail_fp=DetailArtifactInputFingerprintHex(),
         )
         .values_list("jid", "plot_fp", "detail_fp")
@@ -4287,55 +4283,6 @@ def _in_window_per_host_bounds(
   return host_min, host_max
 
 
-def _in_window_min_max_for_hosts(
-  hosts: Any,
-  start_time: Any,
-  end_time: Any,
-) -> Any:
-  """
-  Return ``(min_time, max_time)`` for host_data in ``[start_time, end_time]``.
-
-  Args:
-    hosts (Any): Hosts passed to this helper.
-    start_time (Any): Start time passed to this helper.
-    end_time (Any): End time passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _in_window_min_max_for_hosts(None, None, None)  # doctest: +SKIP
-  """
-  if not hosts or start_time is None or end_time is None:
-    return None, None
-  host_min, host_max = _in_window_per_host_bounds(hosts, start_time, end_time)
-  return _aggregate_bounds_from_host_map(hosts, host_min, host_max)
-
-
-def _in_window_min_max_by_job_rows_reference(jobs: Any) -> Any:
-  """
-  Reference per-job loop (tests); prefer :func:`_in_window_min_max_by_job_rows`.
-
-  Args:
-    jobs (Any): Jobs passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _in_window_min_max_by_job_rows_reference(None)  # doctest: +SKIP
-  """
-  bounds = {}
-  for row in jobs:
-    jid = row["jid"]
-    bounds[jid] = _in_window_min_max_for_hosts(
-      _fqdn_hosts_for_job(row),
-      row.get("start_time"),
-      row.get("end_time"),
-    )
-  return bounds
-
-
 class _WindowBounds(dict):
   """
   ``dict`` of jid -> ``(min_time, max_time)`` that also carries host coverage.
@@ -4459,23 +4406,6 @@ def _in_window_min_max_by_job_rows(jobs: Any) -> Any:
   return bounds
 
 
-def _ready_jids_from_job_rows(jobs: Any) -> Any:
-  """
-  Return ready jids from pre-fetched job rows (jid/start/end/host_list).
-
-  Args:
-    jobs (Any): Jobs passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _ready_jids_from_job_rows(None)  # doctest: +SKIP
-  """
-  ready, _bounds = _ready_jids_and_bounds_from_job_rows(jobs)
-  return ready
-
-
 def _ready_jids_and_bounds_from_job_rows(
   jobs: Any,
   *,
@@ -4584,31 +4514,6 @@ def _ready_jids_and_bounds_from_job_rows(
   return ready, bounds_by_jid
 
 
-def _filter_jids_with_samples_after_end(jids: Any) -> Any:
-  """
-  Keep jids that pass readiness (window coverage or legacy post-end per host).
-
-  Args:
-    jids (Any): Jids passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _filter_jids_with_samples_after_end(None)  # doctest: +SKIP
-  """
-  if not jids:
-    return []
-
-  jobs = list(
-    job_data.objects.filter(jid__in=jids)
-    .order_by("jid")
-    .values("jid", "start_time", "end_time", "host_list")
-  )
-  ready, _bounds = _ready_jids_and_bounds_from_job_rows(jobs)
-  return ready
-
-
 def _filter_jids_with_samples_after_end_and_bounds(
   jids: Any,
   *,
@@ -4617,7 +4522,9 @@ def _filter_jids_with_samples_after_end_and_bounds(
   backfill: bool = False,
 ) -> Any:
   """
-  Like :func:`_filter_jids_with_samples_after_end` but also return bounds map.
+  Return ``(ready_jids, bounds_by_jid)`` for jids that pass readiness.
+
+  Readiness is window coverage, or the legacy post-end sample per host.
 
   Args:
     jids (Any): Jids passed to this helper.
@@ -4764,51 +4671,6 @@ def _proxy_readiness_bucket(end_time: Any, max_time: Any) -> Any:
   if has_any_jid and (not has_post_end):
     return "reject"
   return "unknown"
-
-
-def _proxy_readiness_for_jid(jid: Any) -> Any:
-  """
-  ORM proxy for one jid: same semantics as bulk.
-
-    :func:`_proxy_reject_not_ready_jids`.
-
-  Returns ``'reject'`` when host_list-scoped in-window data proves not-ready, or
-  ``'unknown'`` when the strict host_list probe must decide (including
-  non-PostgreSQL, where bulk code treats every jid as unknown).
-
-  Args:
-    jid (Any): Jid passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _proxy_readiness_for_jid(None)  # doctest: +SKIP
-  """
-  if connections["default"].vendor != "postgresql":
-    return "unknown"
-  end_row = (
-    job_data.objects.filter(jid=jid)
-    .values("jid", "start_time", "end_time", "host_list")
-    .first()
-  )
-  if not end_row:
-    return "unknown"
-  start_time = end_row.get("start_time")
-  end_time = end_row.get("end_time")
-  if cfg.get_metrics_readiness_require_window_coverage():
-    min_t, max_t = _in_window_min_max_for_hosts(
-      _fqdn_hosts_for_job(end_row),
-      start_time,
-      end_time,
-    )
-    return _proxy_window_coverage_bucket(start_time, end_time, min_t, max_t)
-  from hpcperfstats.dbload.lib.monitor_mark_side_ingest import (
-    max_host_time_by_jid,
-  )
-
-  max_time = max_host_time_by_jid(jid).get(str(jid))
-  return _proxy_readiness_bucket(end_time, max_time)
 
 
 def _proxy_reject_not_ready_jids(jids: Any) -> Any:
@@ -7262,7 +7124,6 @@ def _compute_and_prewarm_jid(
   metrics_manager: Any,
   prewarm_pipeline: Any,
   job_ref: Any,
-  shared_pool: Any,
 ) -> Any:
   """
   Compute metrics and immediately prewarm detail/plot artifacts for one jid.
@@ -7271,13 +7132,12 @@ def _compute_and_prewarm_jid(
     metrics_manager (Any): Metrics manager passed to this helper.
     prewarm_pipeline (Any): Prewarm pipeline passed to this helper.
     job_ref (Any): Job ref passed to this helper.
-    shared_pool (Any): Shared pool passed to this helper.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _compute_and_prewarm_jid(None, None, None, None)  # doctest: +SKIP
+    >>> _compute_and_prewarm_jid(None, None, None)  # doctest: +SKIP
   """
   context = PerJidComputeContext(jid=job_ref.jid)
   # Record the (type, event) pairs this job reads; flushed to Valkey once on
@@ -9794,7 +9654,7 @@ def _main_backfill_finalize_partials(before: Any | None) -> int:
       _attach_telemetry_bounds_to_candidate(ref, bounds)
       try:
         outcome = _compute_and_prewarm_jid(
-          metrics_manager, prewarm_pipeline, ref, None
+          metrics_manager, prewarm_pipeline, ref
         )
       except Exception as exc:
         log_print(
@@ -9893,7 +9753,6 @@ def _main_one_jid(jid: Any) -> Any:
       metrics_manager,
       prewarm_pipeline,
       ref,
-      None,
     )
   except Exception as exc:
     log_print(

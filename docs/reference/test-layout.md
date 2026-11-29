@@ -149,7 +149,7 @@ Notable modules:
 - `test_metrics_telemetry_bounds.py` locks `telemetry_first_time` / `telemetry_last_time` persistence during metrics batch writes.
 - `test_per_interval_rate.py` covers node-imbalance variants (DRAM, LNET, GPU util/tensor) and GPU peak helpers.
 - `test_job_for_metrics.py` and `test_summaryplot_no_data.py` cover metrics and summaryplot edge cases.
-- `test_job_metric_display_labels.py` and `test_metrics_add_arrays.py` cover label maps and small `metrics.py` helpers.
+- `test_job_metric_display_labels.py` and `test_metrics_add_arrays.py` cover the test copy of the Job detail short labels (`job_metric_short_labels.py` in the same directory; the SPA `jobMetricDisplayLabels.ts` owns the labels) and small `metrics.py` helpers.
 - `test_bokeh_job_embed.py` is a pure-Python unit test for `bokeh_job_embed.figure_embed_kw` (no Django).
 
 Listing runs in two phases.
@@ -165,7 +165,7 @@ The columnar parity tests are in [Diagnose update_metrics](../how-to/develop/dia
 - `test_api_helpers.py`, `test_api_view_matrix.py`, `test_api_coverage_gaps.py`, `test_api_misc.py`, `test_api_coverage_closure.py`: Host-side `api.py` helper and view coverage with mocks and the LocMem cache (cache invalidation, `host_plot`, job monitor, `sacct_ingest`, `job_detail`, `job_plots`); together they hold 100% line coverage ([Measure coverage](../how-to/develop/run-tests.md#measure-coverage))
 - `test_type_detail_api.py`: Type-detail `host_data` ORM SQL does not reference `jid` (job scope is start and end time plus accounting hosts), with `django_db(databases=[])`
 - `test_oauth2.py`, `test_test_login.py`, `test_cache_middleware.py`, `test_renderers.py`, `test_update_xalt.py`: OAuth helpers, dynamic cache TTL middleware, JSON NaN sanitization, the XALT log script loop
-- `test_metrics.py`: `test_job_metric_short_labels_cover_catalog`: every `job_metrics_catalog_entries()` metric has an entry in `job_metric_display_labels.JOB_METRIC_SHORT_LABELS` (parity with the frontend short-label map)
+- `test_metrics.py`: `test_job_metric_short_labels_cover_catalog`: every `job_metrics_catalog_entries()` metric has an entry in the test copy `analysis/metrics/tests/job_metric_short_labels.JOB_METRIC_SHORT_LABELS` (parity with the frontend short-label map)
 - `test_job_plot_artifacts.py`: Gzip-serialized Bokeh `json_item` persistence (`job_plot_artifact`), fingerprinting and invalidation (needs Postgres)
 - `test_public_api.py`: Anonymous `GET/POST /api/pub/cluster-dashboard/` with `django_db(databases=[])` and mocks
 - `test_public_metrics_artifacts.py`: EF formula checks under `machine_unit_mock`; refresh and invalidate rows need Postgres (`HPCPERFSTATS_COMPOSE_NETWORK=1`)

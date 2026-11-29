@@ -302,22 +302,6 @@ def amd_df_bw_event_conv_tries() -> tuple[tuple[tuple[str, ...], float], ...]:
   )
 
 
-def rapl_types_probe_order() -> tuple[str, ...]:
-  """
-  Rapl types probe order.
-
-  Returns:
-    tuple[str, ...]: tuple[str, ...] produced by this call.
-
-  Examples:
-    >>> rapl_types_probe_order()  # doctest: +SKIP
-  """
-  return _ordered_unique(
-    canon.INTEL_RAPL_STATS_TYPES + canon.AMD_RAPL_STATS_TYPES,
-    leg.LEGACY_INTEL_RAPL_STATS_TYPES + leg.LEGACY_AMD_RAPL_STATS_TYPES,
-  )
-
-
 def host_cpu_hw_type_names() -> tuple[str, ...]:
   """
   Host cpu hw type names.

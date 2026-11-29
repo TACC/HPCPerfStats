@@ -21,7 +21,6 @@ Attributes:
     was NaN or infinite (stored as None, never as NaN).
   NO_SIMPLE_SAMPLES_MSG: Attribute.
   NO_TIME_SERIES_MSG: Attribute.
-  NUMEXPR_MIN_ARRAY_SIZE: Attribute.
   STAFF_ONLY_JOB_METRICS: Catalog metrics computed for every job but shown
     to staff sessions only (PMU sharing diagnostics).
   _BIN_PHASE_MIN_RESULTANT: Mean resultant length below which the sample
@@ -184,7 +183,6 @@ from hpcperfstats.site.lib.machine.models import (
   metrics_data,
 )
 
-NUMEXPR_MIN_ARRAY_SIZE = 100_000
 _PARENT_PERSIST_TIMEOUT_MARKERS = (
   "statement timeout",
   "lock timeout",
@@ -1587,7 +1585,6 @@ class _Schema:
 
   Attributes:
     _index: Attribute.
-    desc: Attribute.
     events: Attribute.
   """
 
@@ -1608,7 +1605,6 @@ class _Schema:
     # when upstream code passes non-string labels (e.g. pandas.Timestamp).
     self.events = [str(e) for e in events]
     self._index = {name: idx for idx, name in enumerate(self.events)}
-    self.desc = " ".join(self.events) + "\n"
 
   def __getitem__(self, name: Any) -> Any:
     """
@@ -1664,7 +1660,7 @@ def _metric_type_events_feasible(schema: Any, typ: Any, events: Any) -> Any:
 
     typ.
 
-  Same contract as SummaryPlot ``_summary_type_events_feasible``: empty/unknown
+  Same contract as ``columnar.summary_series.feasible``: empty/unknown
   schema allows ORM; populated schema skips impossible type/event probes so
   cascading ``job_arc`` helpers do not burn the database statement budget on
   empty ``host_data`` scans.
@@ -4631,11 +4627,8 @@ def job_metrics_catalog_entries() -> Any:
   """
   Ordered catalog of every job-level metric for UI and completeness checks.
 
-  Short labels for the Job detail table are defined in
-  ``hpcperfstats.analysis.metrics.lib.job_metric_display_labels.JOB_METRIC_SHORT
-    _LABELS``
-  (Python) and mirrored in the SPA
-  ``hpcperfstats/site/frontend/src/utils/jobMetricDisplayLabels.js``.
+  Short labels for the Job detail table are defined in the SPA
+  ``hpcperfstats/site/frontend/src/utils/jobMetricDisplayLabels.ts``.
 
   Returns:
     Any: Open return polymorphism from ``job_metrics_catalog_entries``:

@@ -37,7 +37,10 @@ from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
   cpu_roofline_points,
   gpu_roofline_points,
 )
-from hpcperfstats.analysis.metrics.lib.gen.utils import format_plain_decimal
+from hpcperfstats.analysis.metrics.lib.gen.utils import (
+  format_plain_decimal,
+  new_plain_log_tick_formatter,
+)
 from hpcperfstats.analysis.metrics.lib.phase_profile import (
   phase as _profile_phase,
 )
@@ -350,6 +353,8 @@ def _build_roofline_figure_impl(
       tools=["pan", "wheel_zoom", "box_zoom", "reset", "save"],
     ),
   )
+  p.xaxis.formatter = new_plain_log_tick_formatter()
+  p.yaxis.formatter = new_plain_log_tick_formatter()
   r_roof = p.line("ai", "perf", source=roof_source, line_width=2, color="navy")
   # Bokeh 3.4+: use scatter(size=...) instead of circle(size=...).
   r_job = p.scatter(

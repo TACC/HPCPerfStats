@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -32,6 +32,30 @@ def _ready_queue_jids(ready_queue):
   for item in ready_queue:
     out.append(item.jid if hasattr(item, "jid") else item)
   return out
+
+
+def _in_window_min_max_for_hosts(hosts, start_time, end_time):
+  """Reference ``(min_time, max_time)`` of host_data in one job window."""
+  if not hosts or start_time is None or end_time is None:
+    return None, None
+  host_min, host_max = update_metrics._in_window_per_host_bounds(
+    hosts, start_time, end_time
+  )
+  return update_metrics._aggregate_bounds_from_host_map(
+    hosts, host_min, host_max
+  )
+
+
+def _in_window_min_max_by_job_rows_reference(jobs):
+  """Per-job reference loop for ``_in_window_min_max_by_job_rows``."""
+  return {
+    row["jid"]: _in_window_min_max_for_hosts(
+      update_metrics._fqdn_hosts_for_job(row),
+      row.get("start_time"),
+      row.get("end_time"),
+    )
+    for row in jobs
+  }
 
 
 def _patch_strict_readiness_batch(monkeypatch, fn):
@@ -340,9 +364,6 @@ def test_fill_ready_queue_listing_operational_error_keeps_partial_ready(
     update_metrics.cfg,
     "get_metrics_readiness_require_window_coverage",
     lambda: False,
-  )
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
   )
   monkeypatch.setattr(
     update_metrics,
@@ -887,9 +908,6 @@ def test_end_time_calendar_day_half_open_bounds_span_one_day():
 @pytest.mark.machine_unit_mock
 def test_jobs_queryset_listing_sql_omits_live_distinct_and_sha256(monkeypatch):
   """Hot-day Phase A keyset omits live_distinct host_data SQL and sha256 FPs."""
-  monkeypatch.delenv(
-    "HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST", raising=False
-  )
   _patch_connections_vendor(monkeypatch, "postgresql")
   update_metrics._expected_job_metrics_row_count.cache_clear()
   d = datetime(2026, 8, 15, 12, 0, 0)
@@ -913,9 +931,6 @@ def test_jobs_queryset_artifact_catchup_sql_omits_live_distinct_and_sha256(
   monkeypatch,
 ):
   """Phase B metrics-complete keyset omits live_distinct and sha256."""
-  monkeypatch.delenv(
-    "HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST", raising=False
-  )
   _patch_connections_vendor(monkeypatch, "postgresql")
   update_metrics._expected_job_metrics_row_count.cache_clear()
   d = datetime(2026, 8, 15, 12, 0, 0)
@@ -980,9 +995,6 @@ def test_jobs_queryset_keeps_cheap_metrics_gates_without_live_distinct(
     INSUFFICIENT_DATA_FOR_METRICS_PROCESSING,
   )
 
-  monkeypatch.delenv(
-    "HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST", raising=False
-  )
   _patch_connections_vendor(monkeypatch, "postgresql")
   update_metrics._expected_job_metrics_row_count.cache_clear()
   d = datetime(2025, 4, 10, 15, 30, 0)
@@ -1013,7 +1025,7 @@ def test_jobs_queryset_includes_gate_failure_recheck(monkeypatch):
 @pytest.mark.machine_unit_mock
 def test_jobs_queryset_still_lists_artifact_only_via_phase_b(monkeypatch):
   """Metrics-complete missing-plot job is selected as artifact_only in Phase B."""
-  et = datetime(2026, 8, 15, 18, 0, 0, tzinfo=timezone.utc)
+  et = datetime(2026, 8, 15, 18, 0, 0, tzinfo=UTC)
   st = et - timedelta(hours=1)
   rows = [("art-missing", et, st, False, 2, ["h1", "h2"])]
   kept = [("art-missing", et, st, True, 2, ["h1", "h2"])]
@@ -1060,9 +1072,6 @@ def test_jobs_queryset_still_lists_artifact_only_via_phase_b(monkeypatch):
 @pytest.mark.machine_unit_mock
 def test_census_listed_avoids_live_distinct_and_fingerprint_sql(monkeypatch):
   """Census listed= uses cheap Phase A only (no live_distinct / sha256)."""
-  monkeypatch.delenv(
-    "HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST", raising=False
-  )
   _patch_connections_vendor(monkeypatch, "postgresql")
   update_metrics._expected_job_metrics_row_count.cache_clear()
   d = datetime(2026, 8, 15, 12, 0, 0)
@@ -1337,7 +1346,6 @@ def test_update_metrics_stops_between_chunks_on_shutdown(monkeypatch):
       update_metrics.shutdown_requested[0] = True
 
   monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
-  monkeypatch.setattr(update_metrics, "DEBUG", False)
 
   def _pop_at_most_two(ready_queue, cap):
     out = []
@@ -1413,7 +1421,6 @@ def test_update_metrics_uses_lightweight_job_refs(monkeypatch):
       seen.append([j.jid for j in jobs])
 
   monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
-  monkeypatch.setattr(update_metrics, "DEBUG", False)
 
   update_metrics.update_metrics(datetime(2025, 4, 10), rerun=False)
   assert seen == [[101, 102, 103]]
@@ -1464,7 +1471,6 @@ def test_update_metrics_skips_jobs_without_post_end_host_samples(monkeypatch):
       seen.append([j.jid for j in jobs])
 
   monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
-  monkeypatch.setattr(update_metrics, "DEBUG", False)
 
   update_metrics.update_metrics(datetime(2025, 4, 10), rerun=False)
   assert seen == [[101, 103]]
@@ -1514,7 +1520,6 @@ def test_update_metrics_reuses_shared_pool_per_date(monkeypatch):
       pool_calls.append(pool)
 
   monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
-  monkeypatch.setattr(update_metrics, "DEBUG", False)
 
   update_metrics.update_metrics(datetime(2025, 4, 10), rerun=False)
   assert pool_calls == [
@@ -1539,8 +1544,8 @@ def test_window_coverage_ready_requires_start_and_end_margins_job_aggregate(
     "get_metrics_readiness_require_window_coverage",
     lambda: True,
   )
-  start = datetime(2026, 6, 5, 22, 58, 35, tzinfo=timezone.utc)
-  end = datetime(2026, 6, 6, 13, 39, 44, tzinfo=timezone.utc)
+  start = datetime(2026, 6, 5, 22, 58, 35, tzinfo=UTC)
+  end = datetime(2026, 6, 6, 13, 39, 44, tzinfo=UTC)
   jobs_rows = [
     {
       "jid": "101",
@@ -1557,12 +1562,12 @@ def test_window_coverage_ready_requires_start_and_end_margins_job_aggregate(
   ]
   window_rows = {
     "101": (
-      datetime(2026, 6, 5, 23, 0, 0, tzinfo=timezone.utc),
-      datetime(2026, 6, 6, 13, 39, 0, tzinfo=timezone.utc),
+      datetime(2026, 6, 5, 23, 0, 0, tzinfo=UTC),
+      datetime(2026, 6, 6, 13, 39, 0, tzinfo=UTC),
     ),
     "102": (
-      datetime(2026, 6, 6, 4, 57, 32, tzinfo=timezone.utc),
-      datetime(2026, 6, 6, 13, 39, 30, tzinfo=timezone.utc),
+      datetime(2026, 6, 6, 4, 57, 32, tzinfo=UTC),
+      datetime(2026, 6, 6, 13, 39, 30, tzinfo=UTC),
     ),
   }
 
@@ -1590,7 +1595,9 @@ def test_window_coverage_ready_requires_start_and_end_margins_job_aggregate(
     lambda *a, **k: None,
   )
 
-  ready = update_metrics._filter_jids_with_samples_after_end(["101", "102"])
+  ready = update_metrics._filter_jids_with_samples_after_end_and_bounds(
+    ["101", "102"]
+  )[0]
   assert ready == ["101"]
 
 
@@ -1613,8 +1620,8 @@ def test_ready_jids_batches_in_window_min_max_lookups(monkeypatch):
   )
   filter_batches = []
   time_filters = []
-  start = datetime(2025, 4, 10, 11, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 10, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 10, 11, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 10, 12, 0, 0, tzinfo=UTC)
 
   def in_window_rows(hosts, time_filter):
     filter_batches.append(tuple(sorted(hosts)))
@@ -1643,7 +1650,7 @@ def test_ready_jids_batches_in_window_min_max_lookups(monkeypatch):
       "host_list": ["n1", "n2", "n3"],
     },
   ]
-  ready = update_metrics._ready_jids_from_job_rows(jobs)
+  ready = update_metrics._ready_jids_and_bounds_from_job_rows(jobs)[0]
   assert ready == ["1"]
   assert filter_batches == [
     ("n1.example.org", "n2.example.org"),
@@ -1758,10 +1765,12 @@ def test_filter_jids_postgresql_readiness_uses_orm_no_monolithic_sql(
 
   monkeypatch.setattr(update_metrics.job_data, "objects", FakeJobQuery())
   monkeypatch.setattr(
-    update_metrics, "_ready_jids_from_job_rows", lambda rows: []
+    update_metrics,
+    "_ready_jids_and_bounds_from_job_rows",
+    lambda rows, **_k: ([], {}),
   )
 
-  update_metrics._filter_jids_with_samples_after_end(["j1"])
+  update_metrics._filter_jids_with_samples_after_end_and_bounds(["j1"])
   assert exec_calls == []
 
 
@@ -1789,10 +1798,12 @@ def test_filter_jids_readiness_query_orders_by_jid(monkeypatch):
 
   monkeypatch.setattr(update_metrics.job_data, "objects", FakeJobQuery())
   monkeypatch.setattr(
-    update_metrics, "_ready_jids_from_job_rows", lambda rows: []
+    update_metrics,
+    "_ready_jids_and_bounds_from_job_rows",
+    lambda rows, **_k: ([], {}),
   )
 
-  update_metrics._filter_jids_with_samples_after_end(["b"])
+  update_metrics._filter_jids_with_samples_after_end_and_bounds(["b"])
   assert order_calls == [("jid",)]
 
 
@@ -2170,8 +2181,8 @@ def test_temporary_metrics_run_timeouts_restores_env(monkeypatch):
 @pytest.mark.machine_unit_mock
 def test_proxy_readiness_has_any_and_post_end_semantics():
   """Matches legacy Exists: any row, and strictly-after-end sample."""
-  t0 = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
-  t1 = datetime(2025, 4, 1, 13, 0, 0, tzinfo=timezone.utc)
+  t0 = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+  t1 = datetime(2025, 4, 1, 13, 0, 0, tzinfo=UTC)
   assert _proxy_readiness_has_any_and_post_end(t0, None) == (False, False)
   assert _proxy_readiness_has_any_and_post_end(None, t1) == (True, False)
   assert _proxy_readiness_has_any_and_post_end(t0, t0) == (True, False)
@@ -2191,8 +2202,8 @@ def test_proxy_reject_not_ready_jids_batches_host_aggregates(monkeypatch):
     update_metrics.cfg, "get_metrics_proxy_reject_jid_batch_size", lambda: 2
   )
   host_batches = []
-  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
-  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=timezone.utc)
+  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=UTC)
 
   def max_times(jids):
     host_batches.append(tuple(jids))
@@ -2201,7 +2212,7 @@ def test_proxy_reject_not_ready_jids_batches_host_aggregates(monkeypatch):
   def job_filter(*_a, jid__in=None, **_k):
     class _JobVals:
       def values(self, *_names, **_kw):
-        t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
         for j in jid__in:
           yield {"jid": j, "end_time": t_end}
 
@@ -2231,8 +2242,8 @@ def test_proxy_reject_not_ready_jids_partitions(monkeypatch):
     "get_metrics_proxy_reject_jid_batch_size",
     lambda: 99,
   )
-  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
-  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=timezone.utc)
+  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=UTC)
 
   by_jid = {"j1": t_after, "j2": t_end, "j3": t_after}
 
@@ -2265,8 +2276,8 @@ def test_proxy_reject_legacy_end_by_jid_not_double_consumed(monkeypatch):
     "get_metrics_readiness_require_window_coverage",
     lambda: False,
   )
-  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
-  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=timezone.utc)
+  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=UTC)
   job_values_calls = []
 
   def job_filter(*_a, jid__in=None, **_k):
@@ -2291,16 +2302,18 @@ def test_proxy_reject_legacy_end_by_jid_not_double_consumed(monkeypatch):
 
 
 @pytest.mark.machine_unit_mock
-def test_proxy_window_coverage_reject_buckets_match_singleton(monkeypatch):
-  """Coverage proxy bulk classification matches host_list window bounds helper."""
+def test_proxy_window_coverage_rejects_only_proven_coverage_failure(
+  monkeypatch,
+):
+  """Coverage proxy rejects a late first sample; no rows stay unknown."""
   _patch_connections_vendor(monkeypatch, "postgresql")
   monkeypatch.setattr(
     update_metrics.cfg,
     "get_metrics_readiness_require_window_coverage",
     lambda: True,
   )
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   first_ok = start + timedelta(minutes=5)
   last_ok = end - timedelta(minutes=5)
   first_bad = start + timedelta(hours=1)
@@ -2319,63 +2332,28 @@ def test_proxy_window_coverage_reject_buckets_match_singleton(monkeypatch):
       r["jid"]: bounds_by_jid.get(r["jid"], (None, None)) for r in rows
     },
   )
-  monkeypatch.setattr(
-    update_metrics,
-    "_in_window_min_max_for_hosts",
-    lambda hosts, st, et: (
-      bounds_by_jid.get("ok", (None, None)) if hosts else (None, None)
-    ),
-  )
 
-  def job_filter(*_a, jid=None, jid__in=None, **_k):
-    if jid is not None:
-      rows = [
-        {
-          "jid": jid,
-          "start_time": start,
-          "end_time": end,
-          "host_list": [host],
-        }
-      ]
-    else:
-      rows = [
-        {
-          "jid": j,
-          "start_time": start,
-          "end_time": end,
-          "host_list": [host],
-        }
-        for j in (jid__in or [])
-      ]
+  def job_filter(*_a, jid__in=None, **_k):
+    rows = [
+      {
+        "jid": j,
+        "start_time": start,
+        "end_time": end,
+        "host_list": [host],
+      }
+      for j in (jid__in or [])
+    ]
 
     class _JobVals:
-      def __init__(self, job_rows):
-        self._rows = job_rows
-
       def values(self, *_names, **_kw):
         return self
 
-      def first(self):
-        return self._rows[0] if self._rows else None
-
       def __iter__(self):
-        yield from self._rows
+        yield from rows
 
-    return _JobVals(rows)
+    return _JobVals()
 
   monkeypatch.setattr(update_metrics.job_data.objects, "filter", job_filter)
-
-  for jid, expected in (
-    ("ok", "unknown"),
-    ("bad_start", "reject"),
-    ("no_rows", "unknown"),
-  ):
-    monkeypatch.setattr(
-      update_metrics,
-      "_in_window_min_max_for_hosts",
-      lambda hosts, st, et, j=jid: bounds_by_jid[j],
-    )
-    assert update_metrics._proxy_readiness_for_jid(jid) == expected
 
   reject, unknown = update_metrics._proxy_reject_not_ready_jids(
     ["ok", "bad_start", "no_rows"]
@@ -2385,30 +2363,25 @@ def test_proxy_window_coverage_reject_buckets_match_singleton(monkeypatch):
 
 
 @pytest.mark.machine_unit_mock
-def test_proxy_readiness_for_jid_matches_bulk_singletons(monkeypatch):
-  """Single-jid proxy helper matches one-element bulk classification."""
+def test_proxy_reject_singletons_bucket_by_post_end_sample(monkeypatch):
+  """One-jid bulk calls reject only a jid whose newest sample is not post-end."""
   _patch_connections_vendor(monkeypatch, "postgresql")
   monkeypatch.setattr(
     update_metrics.cfg,
     "get_metrics_readiness_require_window_coverage",
     lambda: False,
   )
-  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
-  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=timezone.utc)
+  t_end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+  t_after = datetime(2025, 4, 1, 14, 0, 0, tzinfo=UTC)
 
   by_jid = {"j1": t_after, "j2": t_end, "j3": t_after}
 
-  def job_filter(*_a, jid=None, jid__in=None, **_k):
-    targets = [jid] if jid is not None else list(jid__in or ())
+  def job_filter(*_a, jid__in=None, **_k):
+    targets = list(jid__in or ())
 
     class _JobVals:
       def values(self, *_names, **_kw):
         return self
-
-      def first(self):
-        if len(targets) == 1:
-          return {"jid": targets[0], "end_time": t_end}
-        return None
 
       def __iter__(self):
         for j in targets:
@@ -2421,11 +2394,15 @@ def test_proxy_readiness_for_jid_matches_bulk_singletons(monkeypatch):
   )
   monkeypatch.setattr(update_metrics.job_data.objects, "filter", job_filter)
 
-  for jid in ["j1", "j2", "j3", "j4"]:
+  for jid, expected in (
+    ("j1", "unknown"),
+    ("j2", "reject"),
+    ("j3", "unknown"),
+    ("j4", "unknown"),
+  ):
     rset, unk = update_metrics._proxy_reject_not_ready_jids([jid])
-    bucket = update_metrics._proxy_readiness_for_jid(jid)
-    assert (bucket == "reject") == (jid in rset)
-    assert (bucket == "unknown") == (jid in unk)
+    assert (expected == "reject") == (jid in rset)
+    assert (expected == "unknown") == (jid in unk)
 
 
 @pytest.mark.machine_unit_mock
@@ -2440,9 +2417,6 @@ def test_fill_ready_queue_prefetch_one_leaves_pending_tail(monkeypatch):
       return ["j1"]
     return []
 
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
   monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
@@ -2597,9 +2571,6 @@ def test_fill_ready_queue_strict_subbatch_timeout_does_not_abort(monkeypatch):
   rr = {"idx": 0}
 
   monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
-  monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
     lambda jids: (set(), list(jids)),
@@ -2722,9 +2693,6 @@ def test_update_metrics_for_dates_global_scheduler_interleaves_dates(
     contextlib.nullcontext,
   )
   _patch_strict_readiness_batch(monkeypatch, lambda jids: list(jids))
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
   monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
@@ -3776,9 +3744,6 @@ def test_update_metrics_for_dates_rescan_picks_up_new_mid_run_jid(monkeypatch):
     contextlib.nullcontext,
   )
   monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
-  monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
     lambda jids: (set(), list(jids)),
@@ -3911,9 +3876,6 @@ def test_update_metrics_refreshes_pub_dashboards_before_first_compute(
     update_metrics,
     "_pg_session_statement_timeout_for_metrics_batch",
     contextlib.nullcontext,
-  )
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
   )
   monkeypatch.setattr(
     update_metrics,
@@ -4111,9 +4073,6 @@ def _run_deferred_recheck_flow(monkeypatch, *, ready_target=4):
     contextlib.nullcontext,
   )
   monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
-  monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
     lambda jids: (set(), list(jids)),
@@ -4224,9 +4183,6 @@ def test_update_metrics_pub_parallel_once_then_safe_in_finally(monkeypatch):
     contextlib.nullcontext,
   )
   monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
-  monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
     lambda jids: (set(), list(jids)),
@@ -4327,9 +4283,6 @@ def test_update_metrics_scheduler_runs_real_detail_prewarm_with_jid_table_stub(
     update_metrics,
     "_pg_session_statement_timeout_for_metrics_batch",
     contextlib.nullcontext,
-  )
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
   )
   monkeypatch.setattr(
     update_metrics,
@@ -4526,9 +4479,6 @@ def test_update_metrics_for_dates_per_jid_failure_does_not_stop_progress(
     contextlib.nullcontext,
   )
   _patch_strict_readiness_batch(monkeypatch, lambda jids: list(jids))
-  monkeypatch.setattr(
-    update_metrics, "_proxy_readiness_for_jid", lambda jid: "unknown"
-  )
   monkeypatch.setattr(
     update_metrics,
     "_proxy_reject_not_ready_jids",
@@ -4747,7 +4697,7 @@ def test_compute_and_prewarm_jid_logs_when_full_pipeline_succeeds(monkeypatch):
 
   ref = SimpleNamespace(jid="jid-x")
   pipe = update_metrics._PrewarmPipeline()
-  out = update_metrics._compute_and_prewarm_jid(_M(), pipe, ref, None)
+  out = update_metrics._compute_and_prewarm_jid(_M(), pipe, ref)
   assert out["ok"] is True
   joined = " ".join(" ".join(str(x) for x in tup) for tup in recorded)
   assert "jid-x" in joined and "compute complete" in joined
@@ -4806,7 +4756,7 @@ def test_main_jid_recalculates_once_without_scheduler_or_sleep(monkeypatch):
   monkeypatch.setattr(
     update_metrics,
     "_compute_and_prewarm_jid",
-    lambda metrics_manager, prewarm_pipeline, job_ref, shared_pool: (
+    lambda metrics_manager, prewarm_pipeline, job_ref: (
       calls.append(("compute", job_ref.jid, bool(job_ref.artifact_only))),
       {
         "ok": True,
@@ -5238,8 +5188,8 @@ def test_proxy_coverage_matches_strict_host_list_bucket(monkeypatch):
     "get_metrics_readiness_require_window_coverage",
     lambda: True,
   )
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   cases = (
     (start + timedelta(minutes=5), end - timedelta(minutes=5), "unknown"),
     (start + timedelta(hours=1), end - timedelta(minutes=5), "reject"),
@@ -5265,8 +5215,8 @@ def test_proxy_coverage_does_not_reject_when_host_list_bounds_pass(monkeypatch):
     "get_metrics_readiness_require_window_coverage",
     lambda: True,
   )
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   first_ok = start + timedelta(minutes=5)
   last_ok = end - timedelta(minutes=5)
 
@@ -5309,8 +5259,8 @@ def test_process_pk_chunk_proxy_reject_still_runs_strict_when_host_list_passes(
     lambda: True,
   )
   strict_calls = []
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   first_ok = start + timedelta(minutes=5)
   last_ok = end - timedelta(minutes=5)
 
@@ -5418,8 +5368,8 @@ def test_strict_in_window_bounds_query_count_bounded(monkeypatch):
   monkeypatch.setattr(
     update_metrics, "_host_name_suffix", lambda: ".example.org"
   )
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   jobs = []
   for j in range(32):
     hosts = [f"n{i:02d}" for i in range(128)]
@@ -5436,7 +5386,7 @@ def test_strict_in_window_bounds_query_count_bounded(monkeypatch):
 
 
 @pytest.mark.machine_unit_mock
-def test_ready_jids_from_job_rows_batched_matches_per_job_reference(
+def test_in_window_bounds_batched_matches_per_job_reference(
   monkeypatch,
 ):
   """Batched in-window bounds match the per-job reference implementation."""
@@ -5448,8 +5398,8 @@ def test_ready_jids_from_job_rows_batched_matches_per_job_reference(
     "get_metrics_plot_aggregate_time_slice_s",
     lambda: 86400,
   )
-  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+  start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+  end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
   end2 = end + timedelta(hours=1)
   jobs = [
     {
@@ -5483,7 +5433,7 @@ def test_ready_jids_from_job_rows_batched_matches_per_job_reference(
     update_metrics, "_host_name_suffix", lambda: ".example.org"
   )
   batched = update_metrics._in_window_min_max_by_job_rows(jobs)
-  reference = update_metrics._in_window_min_max_by_job_rows_reference(jobs)
+  reference = _in_window_min_max_by_job_rows_reference(jobs)
   assert batched == reference
 
 
@@ -5515,8 +5465,8 @@ def test_proxy_coverage_batch_query_count_bounded(monkeypatch):
         return [
           {
             "jid": j,
-            "start_time": datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc),
-            "end_time": datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc),
+            "start_time": datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC),
+            "end_time": datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC),
             "host_list": ["n1.example.org"],
           }
           for j in (jid__in or [])
@@ -5612,8 +5562,8 @@ def test_strict_readiness_batch_timeout_falls_back_per_jid_without_dropping(
     if call_state["batch"] == 0:
       call_state["batch"] = 1
       raise OperationalError("statement timeout")
-    start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=timezone.utc)
+    start = datetime(2025, 4, 1, 10, 0, 0, tzinfo=UTC)
+    end = datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
     return jids, {jids[0]: (start, end)}
 
   monkeypatch.setattr(
@@ -7024,7 +6974,7 @@ def test_compute_and_prewarm_jid_prewarm_failure_is_not_finished():
   pipe = MagicMock()
   pipe.run_for_jid.side_effect = RuntimeError("plots broke")
   out = update_metrics._compute_and_prewarm_jid(
-    mgr, pipe, SimpleNamespace(jid="x1", artifact_only=False), None
+    mgr, pipe, SimpleNamespace(jid="x1", artifact_only=False)
   )
   assert out["ok"] is False
   assert out["metrics_ok"] is True
@@ -8273,7 +8223,7 @@ def test_in_window_bounds_sql_probes_each_host_via_index(monkeypatch):
   monkeypatch.setattr(
     "django.db.connection", SimpleNamespace(cursor=lambda: _Cursor())
   )
-  t0 = datetime(2026, 10, 27, 19, 0, tzinfo=timezone.utc)
+  t0 = datetime(2026, 10, 27, 19, 0, tzinfo=UTC)
   t1 = t0 + timedelta(hours=10)
   rows = sql_mod.in_window_per_host_min_max_rows(
     ["h1", "h2"], {"time__gte": t0, "time__lte": t1}
@@ -8323,7 +8273,7 @@ def test_in_window_bounds_one_query_per_host_batch_not_per_hour(monkeypatch):
     ]
 
   _patch_in_window_per_host_min_max_rows(monkeypatch, in_window_rows)
-  start = datetime(2026, 10, 27, 19, 0, tzinfo=timezone.utc)
+  start = datetime(2026, 10, 27, 19, 0, tzinfo=UTC)
   end = start + timedelta(hours=10)
   host_min, host_max = update_metrics._in_window_per_host_bounds(
     ["a", "b", "c"], start, end

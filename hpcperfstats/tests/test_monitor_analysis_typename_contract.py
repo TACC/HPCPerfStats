@@ -14,11 +14,9 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   AMD_DF_STATS_TYPES,
   AMD_DF_TYPE,
   AMD_PMC_TYPE,
-  AMD_RAPL_STATS_TYPES,
   ARM_IMC_STATS_TYPES,
   INTEL_CORE_PMC_TYPES_ORDERED,
   INTEL_IMC_STATS_TYPES,
-  INTEL_RAPL_STATS_TYPES,
 )
 from hpcperfstats.dbload.lib.monitor_naming.legacy import (
   INGEST_LEGACY_KNL_IMC_TYPE,
@@ -28,7 +26,6 @@ from hpcperfstats.dbload.lib.monitor_naming.legacy import (
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_types_probe_order,
   imc_types_probe_order,
-  rapl_types_probe_order,
 )
 
 _RETIRED_KNL_CANONICAL_TYPES = frozenset(
@@ -124,11 +121,10 @@ def test_monitor_st_names_cover_amd_df_family_types():
 
 def test_monitor_st_names_cover_rapl_types():
   monitor = _monitor_st_names_from_sources()
-  for typename in INTEL_RAPL_STATS_TYPES + AMD_RAPL_STATS_TYPES:
+  for typename in ("intel_x86_rapl", "amd_x86_rapl"):
     assert typename in monitor, (
       f"{typename!r} RAPL type must match monitor .st_name."
     )
-    assert typename in rapl_types_probe_order()
 
 
 def test_legacy_imc_short_forms_include_icx_spr():

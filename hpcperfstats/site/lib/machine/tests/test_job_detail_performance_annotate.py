@@ -73,10 +73,6 @@ def test_job_detail_serializes_annotated_job_row():
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return None
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return None
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()

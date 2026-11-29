@@ -31,7 +31,6 @@ from django.db import DatabaseError, connection
 from django.utils import timezone as dj_tz
 
 import hpcperfstats.analysis.metrics.lib.plot as plots
-import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.analysis.metrics.lib import phase_profile
 from hpcperfstats.analysis.metrics.lib.columnar.consumed_series import (
   consumer_stage,
@@ -318,14 +317,13 @@ def compute_plot_input_fingerprint(job: job_data) -> str:
     >>> compute_plot_input_fingerprint(None)  # doctest: +SKIP
   """
   if connection.vendor == "postgresql":
-    suffix = "." + cfg.get_host_name_ext()
     from hpcperfstats.site.lib.machine.artifact_readiness_expressions import (
       PlotArtifactInputFingerprintHex,
     )
 
     return (
       job_data.objects.filter(pk=job.pk)
-      .annotate(fp=PlotArtifactInputFingerprintHex(suffix))
+      .annotate(fp=PlotArtifactInputFingerprintHex())
       .values_list("fp", flat=True)
       .get()
     )

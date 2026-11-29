@@ -1,8 +1,8 @@
 """
 Job-scoped ``host_data`` filter for shared-node co-tenant isolation.
 
-Analysis aggregates must match ``LiveJidScopedDistinctHostTimeCount`` and
-ingest stamps: rows belonging to a job have ``jid = <jid>`` (exclusive /
+Analysis aggregates must match the PostgreSQL function
+``jid_scoped_distinct_host_time_count`` and ingest stamps: rows belonging to a job have ``jid = <jid>`` (exclusive /
 sole) or ``dev = 'j:' || <jid>`` (shared non-GPU / ``host_mem_job``).
 GPU hardware ``dev`` stays numeric; optional ``job_affinity.gpu_list``
 restricts which devices count for a job.
@@ -14,7 +14,6 @@ apply only to those residual / host-wide surfaces.
 Attributes:
   SHARED_HOST_WIDE_HELP_FOOTER: User-facing red-footer copy for residual
     host-wide counters on shared jobs.
-  HOST_WIDE_RESIDUAL_CACHE_REV: Valkey day-frame cache revision.
   MAX_SANE_COUNTER_DELTA: Per-sample ``delta`` ceiling below uint64 wrap.
   MAX_SANE_COUNTER_RATE: Per-sample ``arc`` / ``value`` ceiling.
   _GPU_HOST_DATA_TYPES: Canonical GPU ``host_data.type`` names on the
@@ -34,8 +33,6 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
-from django.db.models import Q
-
 from hpcperfstats.dbload.lib.monitor_naming.canonical import GPU_STATS_TYPES
 
 _logger: logging.Logger = logging.getLogger(__name__)
@@ -45,8 +42,6 @@ SHARED_HOST_WIDE_HELP_FOOTER: str = (
   "disambiguated to this job. Job-scoped CPU, GPU, and cgroup memory use "
   "separate surfaces without this disclaimer."
 )
-
-HOST_WIDE_RESIDUAL_CACHE_REV: int = 1
 
 _GPU_HOST_DATA_TYPES: frozenset[str] = GPU_STATS_TYPES
 
@@ -70,28 +65,6 @@ def job_dev_token(jid: str) -> str:
     64
   """
   return f"j:{jid!s}"[:64]
-
-
-def job_host_data_scope_q(jid: str) -> Q:
-  """
-  Django ``Q`` matching job-owned ``host_data`` rows for one jid.
-
-  Combines exclusive/sole rows (``jid`` column) with shared stamped rows
-  (``dev = j:<jid>``). Combine with ``host__in`` and time filters in the
-  same queryset; do not use alone for host-wide admin paths.
-
-  Args:
-    jid (str): Job id.
-
-  Returns:
-    Q: ``jid=<jid> OR dev=j:<jid>``.
-
-  Examples:
-    >>> str(job_host_data_scope_q("7"))
-    "(OR: ('jid', '7'), ('dev', 'j:7'))"
-  """
-  jid_s = str(jid)
-  return Q(jid=jid_s) | Q(dev=job_dev_token(jid_s))
 
 
 def job_host_data_scope_sql(
@@ -393,25 +366,6 @@ def gpu_devs_by_host_for_job(jid: str) -> dict[str, list[str]] | None:
   return out or None
 
 
-def apply_job_host_data_scope(qs: Any, jid: str) -> Any:
-  """
-  Filter a ``host_data`` queryset to one job's rows.
-
-  Args:
-    qs (Any): Django queryset on ``host_data`` (or compatible).
-    jid (str): Job id.
-
-  Returns:
-    Any: ``qs.filter(job_host_data_scope_q(jid))``.
-
-  Examples:
-    >>> apply_job_host_data_scope(None, "1")  # doctest: +SKIP
-  """
-  if not jid:
-    return qs
-  return qs.filter(job_host_data_scope_q(str(jid)))
-
-
 @lru_cache(maxsize=1)
 def _job_scoped_host_data_types() -> frozenset[str]:
   """
@@ -466,60 +420,6 @@ def is_job_scoped_host_data_type(typ: str | None) -> bool:
   return s in _job_scoped_host_data_types()
 
 
-def use_host_wide_residual_scope(
-  typ: str | None,
-  *,
-  shared: bool,
-) -> bool:
-  """
-  True when shared-node residual types should skip jid / ``j:`` filters.
-
-  Args:
-    typ (str | None): ``host_data.type`` (required for residual branch).
-    shared (bool): ``job_is_shared_node`` for the job.
-
-  Returns:
-    bool: Host-wide residual path.
-
-  Examples:
-    >>> use_host_wide_residual_scope("host_mem", shared=True)
-    True
-    >>> use_host_wide_residual_scope("host_cpu", shared=True)
-    False
-  """
-  return bool(shared) and bool(typ) and not is_job_scoped_host_data_type(typ)
-
-
-def apply_job_or_host_wide_scope(
-  qs: Any,
-  jid: str,
-  typ: str | None = None,
-  *,
-  shared: bool = False,
-) -> Any:
-  """
-  Job-scope ``qs``, or leave host/time-only for residual types on shared jobs.
-
-  When ``typ`` is missing, always job-scope (fail closed for untyped dumps).
-
-  Args:
-    qs (Any): Django queryset already filtered by host/time (and usually type).
-    jid (str): Job id.
-    typ (str | None): ``host_data.type`` when known.
-    shared (bool): Shared-node signal for this job.
-
-  Returns:
-    Any: Scoped or passthrough queryset.
-
-  Examples:
-    >>> apply_job_or_host_wide_scope(None, "1", "host_mem", shared=True)
-    ... # doctest: +SKIP
-  """
-  if use_host_wide_residual_scope(typ, shared=shared):
-    return qs
-  return apply_job_host_data_scope(qs, jid)
-
-
 def show_shared_host_wide_help_footer(
   *,
   is_shared_node: bool,
@@ -555,42 +455,6 @@ def show_shared_host_wide_help_footer(
   return not is_job_scoped_host_data_type(typ)
 
 
-def host_wide_residual_ht_cache_key(
-  host_fingerprint: str,
-  typ: str,
-  day_iso: str,
-) -> str:
-  """
-  Valkey key for residual host-by-time day frames (no jid).
-
-  Args:
-    host_fingerprint (str): Stable sorted-host fingerprint.
-    typ (str): ``host_data.type``.
-    day_iso (str): Calendar day ``YYYY-MM-DD``.
-
-  Returns:
-    str: Cache key under ``KEY_HOST_WIDE_RESIDUAL_HT``.
-
-  Examples:
-    >>> "host_wide_residual_ht" in host_wide_residual_ht_cache_key(
-    ...   "h", "host_mem", "2026-10-22"
-    ... )
-    True
-  """
-  from hpcperfstats.site.lib.machine.cache_utils import (
-    KEY_HOST_WIDE_RESIDUAL_HT,
-    make_cache_key,
-  )
-
-  return make_cache_key(
-    KEY_HOST_WIDE_RESIDUAL_HT,
-    str(host_fingerprint),
-    str(typ),
-    str(day_iso),
-    HOST_WIDE_RESIDUAL_CACHE_REV,
-  )
-
-
 # Per-sample ceilings. Below a uint64 wrap (~1e19) and above a single host.
 MAX_SANE_COUNTER_RATE = 1.0e13
 MAX_SANE_COUNTER_DELTA = 1.0e17
@@ -613,68 +477,6 @@ def sane_counter_abs_limit(value_key: str) -> float:
   if value_key == "delta":
     return MAX_SANE_COUNTER_DELTA
   return MAX_SANE_COUNTER_RATE
-
-
-def collapse_residual_sample_copies(
-  rows: list[dict[str, Any]],
-  value_key: str = "value",
-) -> list[dict[str, Any]]:
-  """
-  One host series per (host, time, event).
-
-  Hardware ``dev`` values are summed. ``j:`` copies are used only when no
-  hardware dev is present, and then as a max so co-tenant stamps are not
-  added. Samples at or above the sane ceiling are dropped.
-
-  Args:
-    rows (list[dict[str, Any]]): Rows with ``host``, ``time``, ``dev``,
-      optional ``event``, and ``value_key``.
-    value_key (str): Numeric field to reduce.
-
-  Returns:
-    list[dict[str, Any]]: Collapsed rows.
-
-  Examples:
-    >>> collapse_residual_sample_copies([])
-    []
-  """
-  groups: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
-  for row in rows:
-    key = (row.get("host"), row.get("time"), row.get("event", ""))
-    groups.setdefault(key, []).append(row)
-  limit = sane_counter_abs_limit(value_key)
-  out: list[dict[str, Any]] = []
-  for key, items in groups.items():
-    hardware = [
-      row for row in items if not str(row.get("dev") or "").startswith("j:")
-    ]
-    chosen = hardware or [
-      row for row in items if str(row.get("dev") or "").startswith("j:")
-    ]
-    vals: list[float] = []
-    for row in chosen:
-      raw = row.get(value_key)
-      if raw is None:
-        continue
-      try:
-        val = float(raw)
-      except TypeError, ValueError:
-        continue
-      if val != val or abs(val) >= limit:
-        continue
-      vals.append(val)
-    if not vals:
-      continue
-    reduced = sum(vals) if hardware else max(vals)
-    out.append(
-      {
-        "host": key[0],
-        "time": key[1],
-        "event": key[2],
-        value_key: reduced,
-      }
-    )
-  return out
 
 
 def job_is_shared_node(jid: str) -> bool:

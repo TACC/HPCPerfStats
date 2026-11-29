@@ -41,8 +41,6 @@ from django.db.models import (
   When,
 )
 
-from hpcperfstats.dbload.lib import conf_parser as cfg
-
 from .artifact_readiness_expressions import annotate_job_plots_artifacts_ready
 from .models import metrics_data
 
@@ -226,22 +224,6 @@ def summarize_performance(
   }
 
 
-def _job_list_host_name_suffix() -> str:
-  """
-  FQDN suffix for plot fingerprint SQL (``.<host_name_ext>``).
-
-  Returns:
-    str: Dot-prefixed host name extension, or empty string when unset.
-
-  Examples:
-    >>> _job_list_host_name_suffix()  # doctest: +SKIP
-  """
-  ext = cfg.get_host_name_ext()
-  if not ext:
-    return ""
-  return "." + str(ext).lstrip(".")
-
-
 def annotate_job_list_performance_fields(queryset: Any) -> Any:
   """
   Add has_metrics_data, metrics_value_count, plots_artifacts_ready,
@@ -261,9 +243,7 @@ def annotate_job_list_performance_fields(queryset: Any) -> Any:
   Examples:
     >>> annotate_job_list_performance_fields(None)  # doctest: +SKIP
   """
-  qs = annotate_job_plots_artifacts_ready(
-    queryset, _job_list_host_name_suffix()
-  )
+  qs = annotate_job_plots_artifacts_ready(queryset)
   md_exists = Exists(metrics_data.objects.filter(jid_id=OuterRef("jid")))
   has_nonnull_metric = Exists(
     metrics_data.objects.filter(

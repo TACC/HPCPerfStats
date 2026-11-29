@@ -59,7 +59,6 @@ def test_node_imbalance_and_time_imbalance_no_runtime_warning():
     def __init__(self):
       self.hosts = {"n1": _Host()}
       self.schemas = {"cpu": schema}
-      self.acct = {"cores": 1, "nodes": 1}
 
   u = job_utils(_Job())
   with warnings.catch_warnings():
@@ -98,7 +97,6 @@ def test_time_imbalance_duplicate_tail_timestamps_no_runtime_warning():
     def __init__(self):
       self.hosts = {"n1": _Host()}
       self.schemas = {"cpu": schema}
-      self.acct = {"cores": 1, "nodes": 1}
 
   u = job_utils(_Job())
   with warnings.catch_warnings():
@@ -134,7 +132,6 @@ def test_flops_node_imbalance_detects_slower_host():
     def __init__(self):
       self.hosts = {"a": _Host(fast), "b": _Host(slow)}
       self.schemas = {"amd64_pmc": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.flops_node_imbalance().compute_metric(u)
@@ -161,7 +158,6 @@ def test_fabric_node_imbalance_ib_ext_two_hosts():
     def __init__(self):
       self.hosts = {"a": _Host(hi), "b": _Host(lo)}
       self.schemas = {"ib_ext": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.fabric_node_imbalance().compute_metric(u)
@@ -187,7 +183,6 @@ def test_max_numa_remote_rate_per_host_fallback():
     def __init__(self):
       self.hosts = {"n1": _Host()}
       self.schemas = {"host_numa": schema}
-      self.acct = {"cores": 1, "nodes": 1}
 
   u = job_utils(_Job())
   val, typename, units = metrics.max_numa_remote_rate().compute_metric(u)
@@ -213,7 +208,6 @@ def test_max_opa_congestion_rate_per_host_fallback():
     def __init__(self):
       self.hosts = {"n1": _Host()}
       self.schemas = {"host_opa": schema}
-      self.acct = {"cores": 1, "nodes": 1}
 
   u = job_utils(_Job())
   val, typename, units = metrics.max_opa_congestion_rate().compute_metric(u)
@@ -240,7 +234,6 @@ def test_dram_bw_node_imbalance_amd_df():
     def __init__(self):
       self.hosts = {"a": _Host(hi), "b": _Host(lo)}
       self.schemas = {"amd_x86_uncore_df": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.dram_bw_node_imbalance().compute_metric(u)
@@ -267,7 +260,6 @@ def test_dram_bw_node_imbalance_amd_family_df_dram_chan():
     def __init__(self):
       self.hosts = {"a": _Host(hi), "b": _Host(lo)}
       self.schemas = {"amd_x86_uncore_df_milan": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.dram_bw_node_imbalance().compute_metric(u)
@@ -294,7 +286,6 @@ def test_lnet_node_imbalance_two_hosts():
     def __init__(self):
       self.hosts = {"a": _Host(hi), "b": _Host(lo)}
       self.schemas = {"lnet": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.lnet_node_imbalance().compute_metric(u)
@@ -321,7 +312,6 @@ def test_gpu_util_node_imbalance_nvidia_snapshots():
     def __init__(self):
       self.hosts = {"a": _Host(a), "b": _Host(b)}
       self.schemas = {"nvidia_gpu": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.gpu_util_node_imbalance().compute_metric(u)
@@ -348,7 +338,6 @@ def test_tensor_node_imbalance_nvidia():
     def __init__(self):
       self.hosts = {"a": _Host(a), "b": _Host(b)}
       self.schemas = {"nvidia_gpu": schema}
-      self.acct = {"cores": 1, "nodes": 2}
 
   u = job_utils(_Job())
   val, typename, units = metrics.tensor_node_imbalance().compute_metric(u)
@@ -374,7 +363,6 @@ def test_max_gpu_power_nvidia():
     def __init__(self):
       self.hosts = {"n1": _Host()}
       self.schemas = {"nvidia_gpu": schema}
-      self.acct = {"cores": 1, "nodes": 1}
 
   u = job_utils(_Job())
   val, typename, units = metrics.max_gpu_power().compute_metric(u)

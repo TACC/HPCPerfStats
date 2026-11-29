@@ -14,9 +14,6 @@ from hpcperfstats.analysis.metrics.lib.columnar.testing import (
 )
 from hpcperfstats.analysis.metrics.lib.gen import jid_table
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils
-from hpcperfstats.analysis.metrics.lib.job_metric_display_labels import (
-  JOB_METRIC_SHORT_LABELS,
-)
 from hpcperfstats.analysis.metrics.lib.metrics import (
   METRIC_NOT_COMPUTED_YET,
   METRICS_HOST_QUERY_BATCH,
@@ -40,6 +37,9 @@ from hpcperfstats.analysis.metrics.lib.metrics import (
   max_packetrate,
   mem_hwm,
 )
+from hpcperfstats.analysis.metrics.tests.job_metric_short_labels import (
+  JOB_METRIC_SHORT_LABELS,
+)
 
 
 def test_event_index_stores_index():
@@ -48,12 +48,11 @@ def test_event_index_stores_index():
   assert idx.index == 3
 
 
-def test_schema_events_and_desc():
-  """_Schema builds events list and desc from event names."""
+def test_schema_events():
+  """_Schema builds the events list from event names."""
   events = ["a", "b", "c"]
   schema = _Schema(events)
   assert schema.events == ["a", "b", "c"]
-  assert schema.desc == "a b c\n"
 
 
 def test_schema_accepts_non_string_events():
@@ -63,7 +62,6 @@ def test_schema_accepts_non_string_events():
   events = [ts1, ts2]
   schema = _Schema(events)
   assert schema.events == [str(ts1), str(ts2)]
-  assert schema.desc == f"{ts1} {ts2}\n"
 
 
 def test_schema_getitem_returns_event_index():

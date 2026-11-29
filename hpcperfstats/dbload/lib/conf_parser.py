@@ -4703,30 +4703,3 @@ def get_large_job_window_row_count_cache_ttl() -> Any:
     return max(0, int(env))
   except TypeError, ValueError, OverflowError:
     return 300
-
-
-def get_live_distinct_use_legacy_hostlist() -> Any:
-  """
-  If True, ``LiveDistinctHostTimeCount`` unnests ``host_list`` (legacy).
-
-  Default False: use ``LiveJidScopedDistinctHostTimeCount`` (``host_data.jid`` +
-    window),
-  which matches indexed access and typical ingest. Env:
-  ``HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST`` = 1 to restore old SQL.
-
-  **Sunset:** keep only for emergency rollback on sites that cannot use jid-
-    scoped
-  live distinct SQL; remove this flag and branch once no deployment depends on
-    it.
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_live_distinct_use_legacy_hostlist``: concrete type depends on inputs
-    and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_live_distinct_use_legacy_hostlist()  # doctest: +SKIP
-  """
-  return os.environ.get(
-    "HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST", ""
-  ).strip().lower() in ("1", "true", "yes")

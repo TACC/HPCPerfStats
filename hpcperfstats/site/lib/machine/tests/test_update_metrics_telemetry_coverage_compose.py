@@ -55,7 +55,7 @@ def test_window_coverage_compose_defer_until_early_sample_inserted(monkeypatch):
     event="user",
     value=1.0,
   )
-  assert um._filter_jids_with_samples_after_end([jid]) == []
+  assert um._filter_jids_with_samples_after_end_and_bounds([jid])[0] == []
 
   early_time = start + timedelta(minutes=1)
   host_data.objects.create(
@@ -66,7 +66,8 @@ def test_window_coverage_compose_defer_until_early_sample_inserted(monkeypatch):
     event="idle",
     value=0.0,
   )
-  assert um._filter_jids_with_samples_after_end([jid]) == [jid]
+  ready = um._filter_jids_with_samples_after_end_and_bounds([jid])[0]
+  assert ready == [jid]
 
 
 @pytest.mark.skipif(
@@ -122,4 +123,5 @@ def test_cross_job_shared_host_strict_coverage_passes_job_b(monkeypatch):
     event="idle",
     value=0.0,
   )
-  assert um._filter_jids_with_samples_after_end(["job_b"]) == ["job_b"]
+  ready = um._filter_jids_with_samples_after_end_and_bounds(["job_b"])[0]
+  assert ready == ["job_b"]

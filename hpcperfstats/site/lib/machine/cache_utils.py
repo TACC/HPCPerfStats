@@ -17,10 +17,7 @@ Attributes:
   KEY_ADMIN_TIMESCALE_STATS: Attribute.
   KEY_ADMIN_XALT_STATS: Attribute.
   KEY_DATES: Attribute.
-  KEY_GPU_AGG: Attribute.
-  KEY_GPU_COUNT: Attribute.
   KEY_HOST_PLOT: Attribute.
-  KEY_HOST_WIDE_RESIDUAL_HT: Attribute.
   KEY_JID_HOST_WINDOW_ROW_COUNT: Attribute.
   KEY_JOB: Attribute.
   KEY_JOB_CACHE_VERSION: Attribute.
@@ -474,67 +471,6 @@ def warm_job_cache_entries(job_instances: Any, timeout: int) -> None:
     pass
 
 
-def invalidate_host_wide_residual_ht_for_jids(jids: Any) -> None:
-  """
-  Drop residual host-by-time day-frame Valkey keys for hosts of the given jids.
-
-  Keys are jid-independent (``KEY_HOST_WIDE_RESIDUAL_HT``). SCAN matches the
-  prefix and deletes entries whose host-fingerprint part includes any of the
-  jobs' accounting hosts.
-
-  Args:
-    jids (Any): Job ids whose host_lists drive invalidation.
-
-  Returns:
-    None
-
-  Examples:
-    >>> invalidate_host_wide_residual_ht_for_jids(None)  # doctest: +SKIP
-  """
-  if not jids:
-    return
-  hosts: set[str] = set()
-  try:
-    from hpcperfstats.site.lib.machine.models import job_data as _job_data_model
-
-    for hl in _job_data_model.objects.filter(
-      jid__in=[j for j in jids if j],
-    ).values_list("host_list", flat=True):
-      for h in hl or []:
-        s = str(h).strip()
-        if s:
-          hosts.add(s)
-  except Exception:
-    return
-  if not hosts:
-    return
-  client = get_valkey_client()
-  if client is None:
-    return
-  try:
-    for raw_key in client.scan_iter(
-      match=f"*{KEY_HOST_WIDE_RESIDUAL_HT}*",
-      count=500,
-    ):
-      key_s = (
-        raw_key.decode()
-        if isinstance(raw_key, (bytes, bytearray))
-        else str(raw_key)
-      )
-      parts = key_s.split(":")
-      # make_cache_key → prefix:host_fp:typ:day:rev (host_fp may contain commas)
-      if KEY_HOST_WIDE_RESIDUAL_HT not in parts:
-        continue
-      idx = parts.index(KEY_HOST_WIDE_RESIDUAL_HT)
-      host_fp = parts[idx + 1] if idx + 1 < len(parts) else ""
-      fp_hosts = set(host_fp.split(",")) if host_fp else set()
-      if fp_hosts & hosts:
-        with contextlib.suppress(Exception):
-          client.delete(raw_key)
-  except Exception:
-    pass
-
-
 # Trailing window update_metrics lists on its own (must equal
 # ``update_metrics.DEFAULT_METRICS_RANGE_DAYS``; a drift test pins it).
 METRICS_FRESH_WINDOW_DAYS = 7
@@ -681,14 +617,10 @@ def invalidate_jid_derived_cache_keys(
       if not jid:
         continue
       cache.delete(make_cache_key(KEY_JOB_JID_TABLE_WINDOW, jid))
-      cache.delete(f"{KEY_GPU_AGG}:v3:{jid}")
-      cache.delete(f"{KEY_GPU_COUNT}:{jid}")
       cache.delete(f"{KEY_XALT}:{jid}")
       cache.delete(f"{KEY_PROC_LIST}:{jid}")
   except Exception:
     pass
-  with contextlib.suppress(Exception):
-    invalidate_host_wide_residual_ht_for_jids(jids)
 
 
 def get_valkey_client() -> Valkey | None:
@@ -814,15 +746,9 @@ KEY_METRICS_DISTINCT = "metrics_distinct_v2"
 KEY_DATES = "dates"
 KEY_QUEUES = "queues"
 KEY_STATES = "states"
-# Aggregate GPU stats (Count/Max/Avg) cache namespace.
-KEY_GPU_AGG = "gpu_agg"
-# Per-job sum of per-host max(nvidia_gpu/amd_gpu gpu_count) in the accounting window.
-KEY_GPU_COUNT = "gpu_count"
 KEY_XALT = "xalt"
 KEY_PROC_LIST = "proc_list"
 KEY_HOST_PLOT = "host_plot"
-# Shared-node residual host-by-time day frames (no jid in key).
-KEY_HOST_WIDE_RESIDUAL_HT = "host_wide_residual_ht"
 KEY_ADMIN_CACHE_STATS = "admin_monitor_cache_stats"
 KEY_ADMIN_RMQ_STATS = "admin_monitor_rmq_stats"
 KEY_ADMIN_RMQ_SNAPSHOT = "admin_monitor_rmq_snapshot"

@@ -283,8 +283,8 @@ def collapse_residual_copies(
 ) -> tuple[np.ndarray, np.ndarray]:
   """
   Per key: SUM over hardware devices when any exist, else MAX over ``j:``
-  copies (``_reduced_event_value_sql`` / ``collapse_residual_sample_copies``);
-  the Codon kernel when baked, else :func:`_np_residual_collapse`.
+  copies (shared-node residual reads); the Codon kernel when baked, else
+  :func:`_np_residual_collapse`.
 
   Args:
     group_keys (np.ndarray): int64 key per row (for example host, time,

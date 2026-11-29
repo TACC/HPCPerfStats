@@ -389,12 +389,17 @@ class FrameIndex:
     self, typ: str, rows: np.ndarray, *, job_only: bool = False
   ) -> np.ndarray:
     """
-    Apply ``apply_job_or_host_wide_scope`` (or the job-only scope) to rows.
+    Keep the job's owned rows, or every row of a host-wide residual type.
+
+    Owned rows are those ``job_host_data_scope_sql_params`` selects (``jid``
+    or ``dev=j:<jid>``, plus untagged rows on exclusive hosts); a residual
+    type on a shared job (``is_job_scoped_host_data_type`` false) is read
+    host-wide.
 
     Args:
       typ (str): Type name of the rows.
       rows (np.ndarray): Candidate row indices.
-      job_only (bool): Force ``apply_job_host_data_scope`` (owned rows).
+      job_only (bool): Keep owned rows even for a host-wide type.
 
     Returns:
       np.ndarray: Row indices that pass the scope.

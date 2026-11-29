@@ -15,7 +15,6 @@ Attributes:
   AMD_FP_DP_OPS: AMD Zen5 ``host_cpu_hw`` double-precision FLOP lifetime
     (direct perf, ``E,W=64,U=FLOP``); other CPU classes store a sentinel.
   AMD_PMC_TYPE: Attribute.
-  AMD_RAPL_STATS_TYPES: Attribute.
   APERF: Attribute.
   ARM_DRAM_BW_BYTES: Attribute.
   ARM_EST_FLOPS: Attribute.
@@ -65,7 +64,6 @@ Attributes:
     busy percent, max over tiles (XPU Manager).
   INTEL_IMC_STATS_TYPES: Attribute.
   INTEL_LEGACY_SSE_FLOP_EVENTS: Attribute.
-  INTEL_RAPL_STATS_TYPES: Attribute.
   KEEP_DEV_COLLAPSE_TYPES: Types whose ingest collapse keeps ``dev`` (GPU
     types plus ``host_power_socket``).
   LUSTRE_LLITE_TYPE: Attribute.
@@ -112,8 +110,6 @@ AMD_DF_STATS_TYPES = (
   "amd_x86_uncore_df_genoa",
   "amd_x86_uncore_df_turin",
 )
-INTEL_RAPL_STATS_TYPES = ("intel_x86_rapl",)
-AMD_RAPL_STATS_TYPES = ("amd_x86_rapl",)
 AMD_DF_BEAT_EVENTS = (
   "dram_data_beats",
   "dram_read_beats",

@@ -111,7 +111,9 @@ def _sp() -> Any:
 
 def feasible(schema: Any, typ: str, events: Sequence[str] | None) -> bool:
   """
-  ``_summary_type_events_feasible``: schema knows an event of ``typ``.
+  Return whether the schema knows an event of ``typ`` (a read is worth it).
+
+  ``metrics._metric_type_events_feasible`` applies the same rule.
 
   Args:
     schema (Any): ``jt.schema`` (dict) or anything else (= feasible).

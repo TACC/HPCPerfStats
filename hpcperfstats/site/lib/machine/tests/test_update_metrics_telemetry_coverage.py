@@ -182,11 +182,12 @@ def test_filter_jids_with_samples_after_end_uses_window_coverage(monkeypatch):
     "persist_window_coverage_gate_failure",
     lambda *args, **kwargs: False,
   )
-  assert um._filter_jids_with_samples_after_end(["739342"]) == []
+  ready = um._filter_jids_with_samples_after_end_and_bounds(["739342"])[0]
+  assert ready == []
 
 
 @pytest.mark.machine_unit_mock
-def test_ready_jids_from_job_rows_uses_window_coverage(monkeypatch):
+def test_ready_jids_and_bounds_uses_window_coverage(monkeypatch):
   _patch_coverage_on(monkeypatch)
   start = datetime(2025, 1, 1, 10, 0, 0, tzinfo=UTC)
   end = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -205,7 +206,7 @@ def test_ready_jids_from_job_rows_uses_window_coverage(monkeypatch):
       "ok1": (start + timedelta(minutes=1), end - timedelta(minutes=1)),
     },
   )
-  assert um._ready_jids_from_job_rows(jobs) == ["ok1"]
+  assert um._ready_jids_and_bounds_from_job_rows(jobs)[0] == ["ok1"]
 
 
 @pytest.mark.machine_unit_mock
@@ -356,7 +357,7 @@ def test_ready_jids_batch_hoists_margin_config_calls(monkeypatch):
       for r in rows
     },
   )
-  um._ready_jids_from_job_rows(jobs)
+  um._ready_jids_and_bounds_from_job_rows(jobs)
   assert margin_calls == {"start": 1, "end": 1}
 
 

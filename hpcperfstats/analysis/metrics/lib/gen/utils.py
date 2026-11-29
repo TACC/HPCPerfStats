@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -297,34 +296,6 @@ def _sum_series(series: list[HostSeries]) -> HostSeries:
     sum(s.values for s in series),
     sum(s.arc for s in series),
   )
-
-
-def iter_queryset_values_dicts(
-  qs: Any,
-  *fields: Any,
-  chunk_size: int = 2000,
-) -> Iterator[Any]:
-  """
-  Yield dict rows from ``QuerySet.values(*fields)`` without ``list(qs)``.
-
-  Use for large querysets where callers process incrementally (see also
-  ``jid_table`` large-job time sampling for job-scoped bounds).
-
-  Args:
-    qs (Any): Qs passed to this helper.
-    *fields (Any): Extra positional values for ``fields``; element types match
-    the helper's documented protocol.
-    chunk_size (int): Integer value for chunk size.
-
-  Yields:
-    Iterator[Any]: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> iter_queryset_values_dicts(None, 0)  # doctest: +SKIP
-  """
-  if qs is None or not fields:
-    return
-  yield from qs.values(*fields).iterator(chunk_size=max(1, int(chunk_size)))
 
 
 def non_degenerate_y_range_for_series(
@@ -647,17 +618,20 @@ def new_plain_linear_tick_formatter() -> Any:
 
 def new_plain_log_tick_formatter() -> Any:
   """
-  Log-scale tick labels without scientific notation (built-in
-  ``BasicTickFormatter``).
+  Log-scale tick labels as plain decimals (``BasicTickFormatter``).
+
+  Log ticks span decades, so the fixed precision is wide enough for a
+  ``0.0001`` tick; BokehJS strips the trailing zeros (``0.01``, ``1000``).
 
   Returns:
     Any: ``BasicTickFormatter``.
 
   Examples:
-    >>> new_plain_log_tick_formatter().use_scientific
-    False
+    >>> f = new_plain_log_tick_formatter()
+    >>> (f.use_scientific, f.precision)
+    (False, 10)
   """
-  return BasicTickFormatter(use_scientific=False, precision=2)
+  return BasicTickFormatter(use_scientific=False, precision=10)
 
 
 def set_linear_axes_plain_numeric(plot: Any) -> None:

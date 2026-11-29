@@ -140,6 +140,29 @@ def apply_golden_prose_updates(node: Any) -> Any:
   return node
 
 
+# Roofline log axes label ticks as plain decimals
+# (``new_plain_log_tick_formatter``, no-scientific-notation-web.mdc); the
+# capture used Bokeh's default ``LogTickFormatter``. Only that exact
+# formatter object is mapped back; every other value is still compared.
+GOLDEN_LOG_TICK_FORMATTER = {"type": "object", "name": "LogTickFormatter"}
+PLAIN_LOG_TICK_FORMATTER = {
+  "type": "object",
+  "name": "BasicTickFormatter",
+  "attributes": {"precision": 10, "use_scientific": False},
+}
+
+
+def apply_golden_log_tick_formatter(node: Any) -> Any:
+  """Map the plain-decimal log tick formatter back to the golden default."""
+  if node == PLAIN_LOG_TICK_FORMATTER:
+    return dict(GOLDEN_LOG_TICK_FORMATTER)
+  if isinstance(node, dict):
+    return {k: apply_golden_log_tick_formatter(v) for k, v in node.items()}
+  if isinstance(node, list):
+    return [apply_golden_log_tick_formatter(v) for v in node]
+  return node
+
+
 def _corpus_dir() -> Path | None:
   d = metrics_golden_dir()
   if (d / "manifest.json").is_file():
@@ -840,5 +863,5 @@ def test_plot_json_matches_golden_after_id_normalization(
   if kind == "summary_plot":
     diffs = compare_summary_grid(jt, golden, got, want)
   else:
-    diffs = diff_normalized(got, want)
+    diffs = diff_normalized(apply_golden_log_tick_formatter(got), want)
   assert diffs == [], "\n".join(diffs[:20])

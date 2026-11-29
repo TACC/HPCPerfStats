@@ -25,11 +25,7 @@ from hpcperfstats.analysis.metrics.lib.gen.jid_table import (
   _normalize_job_accounting_host_list,
   _normalize_window_bound_datetime,
   _unpack_cached_job_window_row,
-  gpu_acct_window_for_job_data,
   jid_table,
-)
-from hpcperfstats.analysis.metrics.lib.gen.utils import (
-  iter_queryset_values_dicts,
 )
 from hpcperfstats.site.lib.machine.models import job_data
 
@@ -58,50 +54,6 @@ def test_normalize_job_accounting_host_list_rejects_non_sequence():
   dt = datetime(2024, 1, 2, 3, 4, 5)
   assert _normalize_job_accounting_host_list(dt) == []
   assert _normalize_job_accounting_host_list(None) == []
-
-
-def test_gpu_acct_window_for_job_data_builds_fqdns():
-  """gpu_acct_window_for_job_data mirrors jid_table FQDN rules without full init."""
-
-  class _Job:
-    host_list = ["n1", "n2"]
-    start_time = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
-    end_time = datetime(2026, 1, 2, 0, 0, 0, tzinfo=UTC)
-
-  with patch(
-    "hpcperfstats.analysis.metrics.lib.gen.jid_table.cfg.get_host_name_ext",
-    return_value="cluster.example",
-  ):
-    _st, _et, acct = gpu_acct_window_for_job_data(_Job())
-  assert acct == ["n1.cluster.example", "n2.cluster.example"]
-
-
-def test_gpu_acct_window_for_job_data_keeps_existing_fqdns():
-  """FQDN host_list values must not get a duplicate host suffix appended."""
-
-  class _Job:
-    host_list = ["n1.cluster.example", "n2.cluster.example"]
-    start_time = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
-    end_time = datetime(2026, 1, 2, 0, 0, 0, tzinfo=UTC)
-
-  with patch(
-    "hpcperfstats.analysis.metrics.lib.gen.jid_table.cfg.get_host_name_ext",
-    return_value="cluster.example",
-  ):
-    _st, _et, acct = gpu_acct_window_for_job_data(_Job())
-  assert acct == ["n1.cluster.example", "n2.cluster.example"]
-
-
-def test_gpu_acct_window_for_job_data_empty_when_no_window_times():
-  """No start/end => empty accounting host list (same guard as jid_table)."""
-
-  class _Job:
-    host_list = ["n1"]
-    start_time = None
-    end_time = None
-
-  _st, _et, acct = gpu_acct_window_for_job_data(_Job())
-  assert acct == []
 
 
 def test_normalize_host_data_schema_label_hashable_strings():
@@ -397,25 +349,6 @@ def test_time_slot_filters_chunk_and_bisect_keep_slot_width():
   assert right["time__slot_s"] == 60 and len(right["time__slots"]) == 5
 
 
-def test_iter_queryset_values_dicts_yields_rows():
-  """iter_queryset_values_dicts streams without list(qs)."""
-
-  class FakeQs:
-    def __init__(self):
-      self._rows = [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
-
-    def values(self, *fields):
-      self._fields = fields
-      return self
-
-    def iterator(self, chunk_size=2000):
-      yield from self._rows
-
-  qs = FakeQs()
-  got = list(iter_queryset_values_dicts(qs, "a", "b", chunk_size=1))
-  assert got == [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
-
-
 def test_coerce_jid_table_host_query_batch_size_rejects_non_numeric_strings():
   """Hostnames mistaken for batch sizes must fall back (large-job row count must not raise)."""
   assert (
@@ -607,7 +540,6 @@ def test_apply_large_job_sampling_uses_host_sample_budget(monkeypatch):
   assert slots[0] == inst.start_time
   assert slots[1] - slots[0] == timedelta(minutes=14, seconds=24)
   assert "time__in" not in inst._base_filter
-  assert inst._large_job_plot_cache_token == "lb200"
 
 
 def test_iter_host_time_query_chunks_nests_host_and_time():
@@ -899,7 +831,7 @@ def test_apply_large_job_sampling_skips_when_samples_fit_buckets(monkeypatch):
   )
   jt_mod.jid_table._apply_large_job_time_sampling_if_needed(inst)
   assert "time__in" not in inst._base_filter
-  assert inst._large_job_plot_cache_token == "full"
+  assert "time__slots" not in inst._base_filter
 
 
 def test_scoped_probe_sql_cannot_use_jid_or_dev_indexes():

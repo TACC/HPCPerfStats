@@ -97,7 +97,6 @@ Environment overrides for diagnosis:
 
 - `HPCPERFSTATS_LARGE_JOB_HOST_DATA_ROWS`, `HPCPERFSTATS_LARGE_JOB_TIME_BUCKETS` and `HPCPERFSTATS_LARGE_JOB_WINDOW_ROW_COUNT_CACHE_TTL` (seconds; `0` disables the cached window `COUNT(*)` for large-job gating).
 - `HPCPERFSTATS_METRICS_PLOT_AGGREGATE_TIME_SLICE_S` / `HPCPERFSTATS_PLOT_AGGREGATE_MAX_HOST_TIME_POINTS`: plot aggregate hostxtime chunks and the materialised-row budget for the design capacity of `5000x48x60` host-samples (INI `metrics_plot_aggregate_time_slice_s` / `metrics_plot_aggregate_max_host_time_points`).
-- `HPCPERFSTATS_LIVE_DISTINCT_LEGACY_HOSTLIST=1` restores `unnest(host_list)` live distinct SQL, for emergency rollback only (see the `get_live_distinct_use_legacy_hostlist()` docstring).
 - `HPCPERFSTATS_UPDATE_METRICS_MAIN_SLEEP_AFTER` defaults on; `0`/`no`/`false` makes the `update_metrics.py` entrypoint run one pass over the date range and exit, with no continuous scheduler and no post-pass sleep.
 
 ## Recalculate one job

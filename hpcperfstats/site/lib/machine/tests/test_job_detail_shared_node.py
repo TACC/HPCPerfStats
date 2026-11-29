@@ -32,10 +32,6 @@ def _patch_job_detail_for_shared_node(api_module, jid, is_shared):
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return None
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return None
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()

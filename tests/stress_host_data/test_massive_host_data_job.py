@@ -57,10 +57,10 @@ from django.utils import timezone as django_timezone
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.analysis.metrics.lib.gen import jid_table as jid_table_mod
-from hpcperfstats.analysis.metrics.lib.live_host_sample_count import (
-    live_distinct_host_time_count_expression,
-)
 from hpcperfstats.analysis.metrics.lib.metrics import expected_job_metric_row_count
+from hpcperfstats.analysis.metrics.lib.metrics_host_data_sql import (
+    jid_scoped_distinct_host_time_count,
+)
 from hpcperfstats.analysis.metrics.update_metrics import (
     _latest_sample_time_by_host,
     update_metrics,
@@ -167,22 +167,17 @@ def test_massive_host_data_stress_full_pipeline():
     probe_rows = dims.n_hosts
     assert orm_count == n_rows + probe_rows
 
-    suffix = "." + cfg.get_host_name_ext()
+    job = job_data.objects.get(jid=jid)
 
     def _live():
-      live_row = (
-          job_data.objects.filter(jid=jid)
-          .annotate(live=live_distinct_host_time_count_expression(suffix))
-          .values("live")
-          .first()
+      return jid_scoped_distinct_host_time_count(
+          jid, job.start_time, job.end_time
       )
-      return int(live_row["live"]) if live_row and live_row.get("live") is not None else 0
 
     live = profiler.phase("live_distinct_host_time_count", _live)
     _log("live_distinct live={} expected={}".format(live, live_expected))
     assert live == live_expected
 
-    job = job_data.objects.get(jid=jid)
     acct_hosts = stress_host_fqdns(cfg.get_host_name_ext(), dims.n_hosts)
 
     def _latest():
@@ -227,8 +222,8 @@ def test_massive_host_data_stress_full_pipeline():
         jid_table_mod._count_host_data_rows_for_window = _orig_row_count
 
     jt = profiler.phase("jid_table_init", _jt)
-    _log("jid_table token={} hosts={}".format(
-        getattr(jt, "_large_job_plot_cache_token", "?"),
+    _log("jid_table time_slots={} hosts={}".format(
+        len(jt._base_filter.get("time__slots") or []),
         len(jt.host_list or []),
     ))
     assert jt.host_list

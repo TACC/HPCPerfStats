@@ -1062,32 +1062,6 @@ def _unpack_cached_job_window_row(row: Any) -> Any:
   return None, None, None
 
 
-def gpu_acct_window_for_job_data(job: Any) -> Any:
-  """
-  Return ``(start_time, end_time, acct_host_list)`` for GPU host_data queries.
-
-  Uses the same FQDN construction as :class:`jid_table` without distinct-host
-  discovery, schema scans, or large-job time sampling (those are expensive and
-  unnecessary for rolled-up GPU aggregates that only need accounting hosts and
-  the job window).
-
-  Args:
-    job (Any): Job record (Django ``job_data`` or job-like mapping).
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> gpu_acct_window_for_job_data(None)  # doctest: +SKIP
-  """
-  hl_raw = getattr(job, "host_list", None)
-  st = _normalize_window_bound_datetime(getattr(job, "start_time", None))
-  et = _normalize_window_bound_datetime(getattr(job, "end_time", None))
-  if st is None and et is None:
-    return None, None, []
-  return _ensure_tz(st), _ensure_tz(et), _build_acct_host_fqdns(hl_raw)
-
-
 def _normalize_host_data_schema_label(value: Any) -> Any:
   """
   Coerce a ``host_data.type`` / ``event`` cell to a hashable string.
@@ -1124,7 +1098,6 @@ class jid_table:
     _base_filter: ``_base_filter``.
     _gpu_affinity_devs_cache: Cached ``gpu_devs_by_host_for_job`` result
       or unset.
-    _large_job_plot_cache_token: ``_large_job_plot_cache_token``.
     _shared_node: Affinity-based shared-node signal for residual host-wide reads.
     _exclusive_hosts: Host FQDNs this job holds alone; untagged rows there
       count as job rows (``job_exclusive_hosts``).
@@ -1155,7 +1128,6 @@ class jid_table:
     self._gpu_affinity_devs_cache: dict[str, list[str]] | object | None = (
       _GPU_AFF_UNSET
     )
-    self._large_job_plot_cache_token = "full"
     self._shared_node = False
     self._exclusive_hosts: list[str] = []
 
@@ -1408,7 +1380,6 @@ class jid_table:
     Examples:
       >>> jid_table()._apply_large_job_time_sampling_if_needed()  # doctest: +SKIP
     """
-    self._large_job_plot_cache_token = "full"
     if not self.acct_host_list or not self.start_time or not self.end_time:
       return
     n_hosts = len(self.acct_host_list)
@@ -1439,7 +1410,6 @@ class jid_table:
       "time__slot_s": LARGE_JOB_SLOT_S,
       "host__in": self.acct_host_list,
     }
-    self._large_job_plot_cache_token = f"lb{len(slots)}"
     _logger.info(
       "jid_table large-job time slots jid=%s hosts=%s budget=%s rows~%s "
       "slots=%s step_s=%.0f est_host_samples=%s",

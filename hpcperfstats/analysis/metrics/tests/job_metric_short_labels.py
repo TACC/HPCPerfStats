@@ -1,13 +1,9 @@
 """
-Short UI labels for job-level metrics in the Job detail table.
+Test copy of the Job detail short labels for job-level metrics.
 
-Keys must match ``job_metrics_catalog_entries()`` in ``metrics.py``. Mirror of
-``hpcperfstats/site/frontend/src/utils/jobMetricDisplayLabels.ts``. Long-form
-help text lives in the SPA ``variableMetadata.ts`` (tooltips). Units appear only
-in the bracket suffix from API metrics_list, not in these labels.
-
-Attributes:
-  JOB_METRIC_SHORT_LABELS: Metric name to short Job detail table label.
+The SPA owns the labels (``hpcperfstats/site/frontend/src/utils/
+jobMetricDisplayLabels.ts``); this copy lets the Python tests check that
+every ``job_metrics_catalog_entries()`` metric has one.
 """
 
 from __future__ import annotations

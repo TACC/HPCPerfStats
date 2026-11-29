@@ -872,3 +872,29 @@ def test_build_roofline_figure_returns_none_for_nonpositive_peaks():
     )
     is None
   )
+
+
+def test_roofline_log_axes_use_plain_decimal_ticks():
+  """Both log axes label ticks as plain decimals, never 10^n exponents."""
+  from bokeh.models import BasicTickFormatter, LogAxis
+
+  t0 = pd.Timestamp("2024-06-01 12:00:00+00:00")
+  df = pd.DataFrame(
+    {
+      "host": ["n1.cluster"],
+      "time": [t0],
+      "flops_gf": [10.0],
+      "bw_gb": [2.0],
+    }
+  )
+  fig = _build_roofline_figure(
+    points_from_df(df),
+    peak_flops_gf=100.0,
+    peak_bw_gb=10.0,
+    title="t",
+  )
+  for axis in (fig.xaxis[0], fig.yaxis[0]):
+    assert isinstance(axis, LogAxis)
+    assert isinstance(axis.formatter, BasicTickFormatter)
+    assert axis.formatter.use_scientific is False
+    assert axis.formatter.precision >= 4

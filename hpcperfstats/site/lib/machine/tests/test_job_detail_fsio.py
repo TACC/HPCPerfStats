@@ -28,10 +28,6 @@ def _patch_job_detail_fsio_context(api_module, jid, mock_j, fsio_payload):
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return None
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return None
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()
@@ -187,10 +183,6 @@ def test_job_detail_fsio_from_metrics_skips_host_queries():
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return None
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return None
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()
@@ -272,10 +264,6 @@ def test_job_detail_schema_prefers_host_data_schema_json():
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return None
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return None
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()

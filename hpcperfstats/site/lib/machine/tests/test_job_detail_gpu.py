@@ -44,10 +44,6 @@ def _patch_job_detail_context(
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return gpu_agg
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return gpu_count_cached
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()
@@ -246,14 +242,9 @@ def test_job_detail_gpu_from_metrics_data_skips_host_data_cache():
   job_mock.end_time = t0
   job_mock.metrics_data_set.all.return_value = gpu_rows
 
-  gpu_cache_calls = []
-
   def cached_se(key, timeout, fn):
     if key.startswith(f"{cu.KEY_JOB}:"):
       return job_mock
-    if key.startswith((f"{cu.KEY_GPU_AGG}:", f"{cu.KEY_GPU_COUNT}:")):
-      gpu_cache_calls.append(key)
-      return fn()
     if key.startswith(f"{cu.KEY_PROC_LIST}:"):
       return []
     return fn()
@@ -308,7 +299,6 @@ def test_job_detail_gpu_from_metrics_data_skips_host_data_cache():
   assert response.data["gpu_utilization_max"] == 99.5
   assert response.data["gpu_utilization_mean"] == 45.25
   assert response.data["gpu_count"] == 4
-  assert gpu_cache_calls == []
 
 
 def _gpu_count_table(rows):

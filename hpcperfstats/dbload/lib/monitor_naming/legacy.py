@@ -8,7 +8,6 @@ Attributes:
   LEGACY_AMD_DF_MBW_CHANNEL_EVENTS: Attribute.
   LEGACY_AMD_DF_TYPE: Attribute.
   LEGACY_AMD_PMC_TYPE: Attribute.
-  LEGACY_AMD_RAPL_STATS_TYPES: Attribute.
   LEGACY_APERF: Attribute.
   LEGACY_ARM_DRAM_BW_BYTES: Attribute.
   LEGACY_ARM_EST_FLOPS: Attribute.
@@ -27,7 +26,6 @@ Attributes:
   LEGACY_INSTR_RETIRED: Attribute.
   LEGACY_INTEL_CORE_PMC_TYPES_ORDERED: Attribute.
   LEGACY_INTEL_IMC_STATS_TYPES: Attribute.
-  LEGACY_INTEL_RAPL_STATS_TYPES: Attribute.
   LEGACY_MPERF: Attribute.
   LEGACY_PKG_ENERGY: Attribute.
   LEGACY_PMC_TYPENAME_PRIORITY: Attribute.
@@ -107,8 +105,6 @@ LEGACY_CHA_TYPENAME_PRIORITY = ("intel_skx_cha", "intel_knl_cha")
 
 LEGACY_AMD_PMC_TYPE = "amd64_pmc"
 LEGACY_AMD_DF_TYPE = "amd64_df"
-LEGACY_INTEL_RAPL_STATS_TYPES = ("intel_rapl",)
-LEGACY_AMD_RAPL_STATS_TYPES = ("amd64_rapl",)
 # Historical AMD DF channel events (pre-LIKWID family collectors).
 LEGACY_AMD_DF_MBW_CHANNEL_EVENTS = tuple(f"MBW_CHANNEL_{i}" for i in range(8))
 LEGACY_HOST_CPU_HW_TYPE = "cpu_counter_metrics"
