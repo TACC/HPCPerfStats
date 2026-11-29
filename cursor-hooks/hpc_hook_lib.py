@@ -1090,7 +1090,7 @@ def plan_authoring_precreate_read_issues(
 
   ``extra_read_basenames`` / ``extra_has_template`` come from the rule-read
   ledger and cover this turn's Reads that the lagging transcript has not yet
-  persisted (see ``record_rule_read_to_ledger``).
+  persisted (see ``record_turn_activity``).
   """
   issues = domain_rule_read_issues(
     list(PLAN_AUTHORING_REQUIRED_MDC),
@@ -1266,11 +1266,7 @@ def is_cursor_rule_read_path(path: str) -> bool:
 # ``preToolUse`` recorder persists those events under ``fcntl.flock`` so gates
 # can union the ledger with the lagging transcript. Turn key =
 # ``transcript_user_row_count`` (stable mid-turn).
-#
-# Primary sidecar: ``.hpc_turn_activity.jsonl``. Legacy ``.hpc_rule_reads.jsonl``
-# is still read for compatibility (entries without ``kind`` count as reads).
 TURN_ACTIVITY_LEDGER_SUFFIX = ".hpc_turn_activity.jsonl"
-RULE_READ_LEDGER_SUFFIX = ".hpc_rule_reads.jsonl"  # legacy alias
 
 LEDGER_KIND_READ = "read"
 LEDGER_KIND_CREATE_PLAN = "create_plan"
@@ -1283,17 +1279,6 @@ def turn_activity_ledger_path(transcript_path: str | None) -> Path | None:
   if not transcript_path:
     return None
   return Path(str(transcript_path) + TURN_ACTIVITY_LEDGER_SUFFIX)
-
-
-def rule_read_ledger_path(transcript_path: str | None) -> Path | None:
-  """Primary turn-activity ledger path (legacy name kept for callers/tests)."""
-  return turn_activity_ledger_path(transcript_path)
-
-
-def legacy_rule_read_ledger_path(transcript_path: str | None) -> Path | None:
-  if not transcript_path:
-    return None
-  return Path(str(transcript_path) + RULE_READ_LEDGER_SUFFIX)
 
 
 def transcript_user_row_count(rows: list[dict]) -> int:
@@ -1354,15 +1339,9 @@ def _read_ledger_entries(ledger: Path) -> list[dict]:
 
 
 def _read_all_ledger_files(transcript_path: str | None) -> list[dict]:
-  """Entries from primary + legacy sidecars (no turn filter)."""
-  entries: list[dict] = []
-  primary = turn_activity_ledger_path(transcript_path)
-  legacy = legacy_rule_read_ledger_path(transcript_path)
-  for path in (primary, legacy):
-    if path is None:
-      continue
-    entries.extend(_read_ledger_entries(path))
-  return entries
+  """Entries from the turn-activity sidecar (no turn filter)."""
+  path = turn_activity_ledger_path(transcript_path)
+  return [] if path is None else _read_ledger_entries(path)
 
 
 def _dedupe_ledger_entries(entries: list[dict]) -> list[dict]:
@@ -1476,15 +1455,6 @@ def record_turn_activity(
     return _append_ledger_entry(ledger, entry, user_rows)
 
   return False
-
-
-def record_rule_read_to_ledger(
-  transcript_path: str | None,
-  tool_name: str | None,
-  tool_input: dict,
-) -> bool:
-  """Persist a cursor-rule / PLAN_TEMPLATE Read (compat wrapper)."""
-  return record_turn_activity(transcript_path, tool_name, tool_input)
 
 
 def _ledger_entries_this_turn(
@@ -1601,18 +1571,6 @@ def turn_had_live_plan_disk_write_union(
   if transcript_path is not None and full_rows is not None:
     return ledger_had_live_plan_write_this_turn(transcript_path, full_rows)
   return False
-
-
-def extract_read_rule_basenames(rows: list[dict]) -> set[str]:
-  """Lowercase basenames of cursor-rules/*.mdc opened via Read in transcript rows."""
-  read_names: set[str] = set()
-  for row in rows:
-    message = row.get("message") or {}
-    for part in message.get("content") or []:
-      path = read_path_from_tool_part(part)
-      if path and is_cursor_rule_read_path(path):
-        read_names.add(Path(path).name.lower())
-  return read_names
 
 
 def _import_triggered_rules_for_paths():
@@ -1751,7 +1709,7 @@ def domain_rule_read_issues(
         issues.append(f"Rule read after first edit/plan: {rule}")
       continue
     # Ledger fallback: Read happened this turn but the transcript file has
-    # not persisted it yet (record_rule_read_to_ledger). preToolUse fires
+    # not persisted it yet (record_turn_activity). preToolUse fires
     # before any edit, so there is no ordering to enforce here.
     if rule.lower() in extra:
       continue

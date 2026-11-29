@@ -41,6 +41,17 @@ TESTING_RULE_PATH = (
 )
 
 
+def _read_rule_basenames(rows: list[dict]) -> set[str]:
+  """Lowercase basenames of rule files the transcript rows opened via Read."""
+  read_names: set[str] = set()
+  for row in rows:
+    for part in (row.get("message") or {}).get("content") or []:
+      path = lib.read_path_from_tool_part(part)
+      if path and lib.is_cursor_rule_read_path(path):
+        read_names.add(Path(path).name.lower())
+  return read_names
+
+
 def test_missing_close_gate_sections_detects_gaps():
   text = "## Final code review (senior engineer pass)\n\nSome review."
   missing = lib.missing_close_gate_sections(text)
@@ -88,7 +99,7 @@ def test_extract_read_rule_basenames_from_transcript():
       },
     },
   ]
-  read_names = lib.extract_read_rule_basenames(rows)
+  read_names = _read_rule_basenames(rows)
   assert "sync-timedb-archive-janitor-contract.mdc" in read_names
   assert len(read_names) == 1
 
@@ -127,7 +138,7 @@ def test_extract_read_rule_basenames_accepts_workspace_symlink_path():
       },
     },
   ]
-  read_names = lib.extract_read_rule_basenames(rows)
+  read_names = _read_rule_basenames(rows)
   assert "plan-live-disk-sync.mdc" in read_names
 
 
@@ -1773,9 +1784,9 @@ def _one_user_row_transcript(tmp_path, name="lag.jsonl"):
   return transcript
 
 
-def test_record_rule_read_to_ledger_writes_current_turn_entry(tmp_path):
+def test_record_turn_activity_writes_current_turn_entry(tmp_path):
   transcript = _one_user_row_transcript(tmp_path)
-  wrote = lib.record_rule_read_to_ledger(
+  wrote = lib.record_turn_activity(
     str(transcript),
     "Read",
     {
@@ -1788,22 +1799,22 @@ def test_record_rule_read_to_ledger_writes_current_turn_entry(tmp_path):
   assert "plan-creation-contract.mdc" in basenames
 
 
-def test_record_rule_read_to_ledger_ignores_unrelated_paths(tmp_path):
+def test_record_turn_activity_ignores_unrelated_paths(tmp_path):
   transcript = _one_user_row_transcript(tmp_path)
-  wrote = lib.record_rule_read_to_ledger(
+  wrote = lib.record_turn_activity(
     str(transcript),
     "Read",
     {"path": "/repo/HPCPerfStats/hpcperfstats/dbload/sync_timedb.py"},
   )
   assert wrote is False
-  ledger = lib.rule_read_ledger_path(str(transcript))
+  ledger = lib.turn_activity_ledger_path(str(transcript))
   assert ledger is not None and not ledger.is_file()
 
 
-def test_record_rule_read_to_ledger_accepts_readfile_and_template(tmp_path):
+def test_record_turn_activity_accepts_readfile_and_template(tmp_path):
   transcript = _one_user_row_transcript(tmp_path)
   assert (
-    lib.record_rule_read_to_ledger(
+    lib.record_turn_activity(
       str(transcript),
       "ReadFile",
       {"path": "/repo/HPCPerfStats/docs/plans/PLAN_TEMPLATE.md"},
@@ -1818,7 +1829,7 @@ def test_record_rule_read_to_ledger_accepts_readfile_and_template(tmp_path):
 
 def test_ledger_reads_scoped_to_current_turn(tmp_path):
   transcript = _one_user_row_transcript(tmp_path)
-  ledger = lib.rule_read_ledger_path(str(transcript))
+  ledger = lib.turn_activity_ledger_path(str(transcript))
   # A stale entry from a prior turn (different user-row count) must not count.
   ledger.write_text(
     json.dumps(
@@ -1827,6 +1838,29 @@ def test_ledger_reads_scoped_to_current_turn(tmp_path):
         "template": False,
         "partial": False,
         "user_rows": 99,
+      },
+    )
+    + "\n",
+    encoding="utf-8",
+  )
+  full_rows = lib.parse_transcript_lines(str(transcript))
+  assert (
+    lib.ledger_read_basenames_this_turn(str(transcript), full_rows) == set()
+  )
+
+
+def test_retired_rule_reads_sidecar_is_not_read(tmp_path):
+  """Only ``.hpc_turn_activity.jsonl`` proves a Read; nothing writes the
+  retired ``.hpc_rule_reads.jsonl`` sidecar, so its entries do not count."""
+  transcript = _one_user_row_transcript(tmp_path)
+  retired = Path(str(transcript) + ".hpc_rule_reads.jsonl")
+  retired.write_text(
+    json.dumps(
+      {
+        "basename": "plan-live-disk-sync.mdc",
+        "template": False,
+        "partial": False,
+        "user_rows": 1,
       },
     )
     + "\n",

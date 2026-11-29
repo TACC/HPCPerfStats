@@ -60,7 +60,6 @@ Plan template accepted for Read verification: `HPCPerfStats/docs/plans/PLAN_TEMP
 | `postToolUse` | `check-new-rule-router.py`              | After `Write`/`StrReplace` on `cursor-rules/*.mdc`, inject context if `agent-discipline-core.mdc` or `hook_task_router.py` omits the new rule                                                                                                                                                                                                                                                                                                                                                                            |
 
 The turn-activity ledger is race-safe: parallel `preToolUse` recorders take an exclusive flock before rewriting the sidecar, and compaction drops entries from prior turns (different `user_rows`).
-The hooks also read the legacy `<transcript>.hpc_rule_reads.jsonl` sidecar.
 Do not treat "`.plan.md` exists on disk" alone as same-turn Write proof.
 
 Operator discovery validation checks content and blocks at write time, not at Read time and not as a soft warning.
