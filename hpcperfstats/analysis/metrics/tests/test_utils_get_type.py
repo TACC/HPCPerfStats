@@ -30,8 +30,14 @@ class _MockJob:
       ),
       "host2": _MockHost({}),
     }
-    # Minimal acct required by utils.__init__
-    self.acct = {"cores": 1, "nodes": 1}
+
+
+def test_utils_reads_no_accounting_fields():
+  """utils needs only schemas and hosts; the unread host fields are gone."""
+  u = utils(_MockJob())
+
+  for name in ("nhosts", "hostnames", "wayness"):
+    assert not hasattr(u, name)
 
 
 def test_get_type_skips_hosts_without_typename():

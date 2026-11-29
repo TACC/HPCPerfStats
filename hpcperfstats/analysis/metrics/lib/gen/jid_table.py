@@ -1452,17 +1452,6 @@ class jid_table:
       n_hosts * est_samples,
     )
 
-  def close(self) -> None:
-    """
-    No-op; provided for context-manager symmetry.
-
-    Returns:
-      None
-
-    Examples:
-      >>> jid_table().close()  # doctest: +SKIP
-    """
-
   def __enter__(self) -> Any:
     """
     Context manager entry; return self.
@@ -1478,7 +1467,7 @@ class jid_table:
 
   def __exit__(self, _exc_type: Any, _exc_val: Any, _exc_tb: Any) -> Any:
     """
-    Context manager exit; call close().
+    Context manager exit; holds no resources, so exceptions propagate.
 
     Args:
       _exc_type (Any):  exc type passed to this helper.
@@ -1491,21 +1480,4 @@ class jid_table:
     Examples:
       >>> __exit__(None, None, None)  # doctest: +SKIP
     """
-    self.close()
     return False
-
-  def __del__(self) -> None:
-    """
-    Destructor; call close() if possible.
-
-    Prefer ``with jid_table(...)`` for guaranteed cleanup; __del__ may not
-    run at interpreter shutdown or with circular refs.
-
-    Returns:
-      None
-
-    Examples:
-      >>> __del__()  # doctest: +SKIP
-    """
-    with contextlib.suppress(Exception):
-      self.close()

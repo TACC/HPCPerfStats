@@ -4,8 +4,6 @@ resolution, ``get_type``), Bokeh axis/hover formatters in the cluster
 timezone, and plain-decimal number formatting.
 
 Attributes:
-  jid_table: ``jid_table``.
-  job_data: ``job_data``.
   local_timezone: ``local_timezone``.
   PLOT_MAX_POINTS_PER_HOST: Render resolution of one host series in a
     Summary or Type Detail plot; longer series go through
@@ -34,12 +32,6 @@ from hpcperfstats.analysis.metrics.lib.columnar.kernels import HostSeries
 
 warnings.simplefilter(action="ignore", category=UserWarning)
 warnings.simplefilter(action="ignore", category=FutureWarning)
-
-# Lazy-imported ORM dependencies so that this module can be imported in
-# environments without a configured database and without creating circular
-# imports with jid_table. Tests patch these names directly.
-job_data = None
-jid_table = None
 
 local_timezone = cfg.get_timezone()
 
@@ -115,17 +107,14 @@ class utils:
   Attributes:
     cha: ``cha``.
     freq: ``freq``.
-    hostnames: ``hostnames``.
     imc: ``imc``.
     job: ``job``.
-    nhosts: ``nhosts``.
     pmc: ``pmc``.
-    wayness: ``wayness``.
   """
 
   def __init__(self, job: Any) -> None:
     """
-    Derive host fields from a job and resolve pmc/imc/cha/freq types.
+    Resolve a job's pmc/imc/cha types and pmc frequency from its schemas.
 
     Args:
       job (Any): Job record (Django ``job_data`` or job-like mapping).
@@ -139,9 +128,6 @@ class utils:
     imc_list = list(imc_types_probe_order())
     cha_list = list(cha_typename_priority())
     self.job = job
-    self.nhosts = len(job.hosts.keys())
-    self.hostnames = sorted(job.hosts.keys())
-    self.wayness = int(job.acct["cores"]) / int(job.acct["nodes"])
     self.pmc = None
     self.imc = None
     self.cha = None
