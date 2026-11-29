@@ -31,7 +31,7 @@ hpcperfstatsd_CPPFLAGS = \
 	@METRIC_PROFILER_CPPFLAG@ \
 	@METRIC_PROFILER_BACKEND_CPPFLAG@
 
-if MONITOR_USE_DCGM_VENDOR_INCLUDES
+if GPU
 hpcperfstatsd_CPPFLAGS += \
 	-I$(top_srcdir)/third_party/nvidia-dcgm \
 	-I$(top_srcdir)/third_party/nvidia-nvml
@@ -175,7 +175,7 @@ hpcperfstatsd_CPPFLAGS += \
 	-DRABBITMQ \
 	$(MONITOR_AMQP_TIMEOUT_CPPFLAGS)
 
-if MONITOR_USE_DCGM_VENDOR_INCLUDES
+if GPU
 hpcperfstatsd_SOURCES += \
 	dcgm_session.c \
 	dcgm_session.h
@@ -215,7 +215,6 @@ TYPES 	= \
 	vfs.c \
 	vm.c
 
-if HARDWARE
 hpcperfstatsd_SOURCES += \
 	cpu_counter_metrics.h
 if CPU_BACKEND_X86
@@ -272,7 +271,6 @@ TYPES += \
 hpcperfstatsd_SOURCES += \
 	arm_imc.h \
 	arm_imc_scf.h
-endif
 endif
 endif
 

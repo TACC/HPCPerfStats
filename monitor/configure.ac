@@ -91,16 +91,6 @@ if test "x${have_rabbitmq}" = xyes; then
    [AC_MSG_ERROR([Unable to find rabbitmq-c/amqp.h (rabbitmq-c development headers)!])])
 fi
 
-AC_ARG_ENABLE([hardware],
-[  --enable-hardware	Enable processor hardware counter support (default is true)],
-[case "${enableval}" in
-  yes) hardware=true ;;
-  no)  hardware=false ;;
-  *) AC_MSG_ERROR([bad value ${enableval} for --enable-hardware]) ;;
-esac],
-[hardware=true])
-AM_CONDITIONAL([HARDWARE], [test x$hardware = xtrue])
-
 AC_ARG_WITH([cpu-counter-backend],
 [AS_HELP_STRING([--with-cpu-counter-backend={auto|x86|arm}], [CPU counter backend selection (default: auto; x86 auto = x86: direct perf core, IMC/HBM/DF uncore and RAPL power counters; aarch64 auto = arm: /proc/stat util, cpufreq clock, direct perf core and Grace SCF counters; no DCGM; x86 is x86 only)])],
 [cpu_counter_backend="$withval"],
@@ -111,27 +101,20 @@ case "$cpu_counter_backend" in
   *) AC_MSG_ERROR([bad value ${cpu_counter_backend} for --with-cpu-counter-backend]) ;;
 esac
 
-CPU_COUNTER_BACKEND_CPPFLAG=""
-
-if test "x$hardware" != "xtrue"; then
-  cpu_counter_backend="none"
-  AC_MSG_NOTICE([CPU counter backend: disabled (--disable-hardware)])
-else
-  if test "x$cpu_counter_backend" = "xauto"; then
-    case "$host_cpu" in
-      x86_64|i?86) cpu_counter_backend="x86" ;;
-      *) cpu_counter_backend="arm" ;;
-    esac
-  fi
-  dnl Kernel sources only: perf_event core, uncore and power PMUs via perf_util (x86 also
-  dnl powercap energy_uj; arm also /proc/stat and cpufreq). arm socket power is host_power_socket.
-  if test "x$cpu_counter_backend" = "xarm"; then
-    CPU_COUNTER_BACKEND_CPPFLAG="-DMONITOR_CPU_BACKEND_ARM"
-  else
-    CPU_COUNTER_BACKEND_CPPFLAG="-DMONITOR_CPU_BACKEND_X86"
-  fi
-  AC_MSG_NOTICE([CPU counter backend: ${cpu_counter_backend} (host_cpu=${host_cpu})])
+if test "x$cpu_counter_backend" = "xauto"; then
+  case "$host_cpu" in
+    x86_64|i?86) cpu_counter_backend="x86" ;;
+    *) cpu_counter_backend="arm" ;;
+  esac
 fi
+dnl Kernel sources only: perf_event core, uncore and power PMUs via perf_util (x86 also
+dnl powercap energy_uj; arm also /proc/stat and cpufreq). arm socket power is host_power_socket.
+if test "x$cpu_counter_backend" = "xarm"; then
+  CPU_COUNTER_BACKEND_CPPFLAG="-DMONITOR_CPU_BACKEND_ARM"
+else
+  CPU_COUNTER_BACKEND_CPPFLAG="-DMONITOR_CPU_BACKEND_X86"
+fi
+AC_MSG_NOTICE([CPU counter backend: ${cpu_counter_backend} (host_cpu=${host_cpu})])
 AC_SUBST([CPU_COUNTER_BACKEND_CPPFLAG])
 
 monitor_arch_arm=false
@@ -140,10 +123,8 @@ case "$host_cpu" in
 esac
 AM_CONDITIONAL([MONITOR_ARCH_ARM], [test x$monitor_arch_arm = xtrue])
 
-AM_CONDITIONAL([CPU_BACKEND_X86],
-  [test x$hardware = xtrue -a x$cpu_counter_backend = xx86])
-AM_CONDITIONAL([CPU_BACKEND_ARM],
-  [test x$hardware = xtrue -a x$cpu_counter_backend = xarm])
+AM_CONDITIONAL([CPU_BACKEND_X86], [test x$cpu_counter_backend = xx86])
+AM_CONDITIONAL([CPU_BACKEND_ARM], [test x$cpu_counter_backend = xarm])
 
 AC_ARG_ENABLE([infiniband],
 [  --enable-infiniband	Enable InfiniBand MAD support (default is true; use --enable-ib-mad-dlopen for fleet)],
@@ -233,8 +214,6 @@ else
   AC_MSG_NOTICE([GPU summary: disabled; detect=${gpu_autodetect_result}])
 fi
 AM_CONDITIONAL([GPU], [test x$gpu = xtrue])
-AM_CONDITIONAL([MONITOR_USE_DCGM_VENDOR_INCLUDES],
-  [test "x$gpu" = "xtrue"])
 
 amd_gpu_user_requested=no
 AC_ARG_ENABLE([amd-gpu],
@@ -297,21 +276,9 @@ intel_gpu_autodetect_result="not-run"
 if test "x$intel_gpu" = "xauto"; then
   intel_gpu=false
   intel_gpu_autodetect_result="no-intel-dc"
-  if test -f "${srcdir}/scripts/gpu_lspci_probe.sh"; then
-    if sh "${srcdir}/scripts/gpu_lspci_probe.sh" intel; then
-      intel_gpu=true
-      intel_gpu_autodetect_result="intel-dc-found"
-    fi
-  else
-    AC_PATH_PROG([LSPCI], [lspci], [no])
-    if test "x$LSPCI" != "xno"; then
-      if $LSPCI -nn 2>/dev/null | awk -v vendor=intel -f "${srcdir}/scripts/gpu_lspci_detect.awk"; then
-        intel_gpu=true
-        intel_gpu_autodetect_result="intel-dc-found"
-      fi
-    else
-      intel_gpu_autodetect_result="lspci-missing"
-    fi
+  if sh "${srcdir}/scripts/gpu_lspci_probe.sh" intel; then
+    intel_gpu=true
+    intel_gpu_autodetect_result="intel-dc-found"
   fi
 fi
 
@@ -460,10 +427,8 @@ AS_IF([test "x$with_systemduserunitdir" != "xno"],
       [AC_SUBST([systemduserunitdir], [$with_systemduserunitdir])])
 AM_CONDITIONAL([HAVE_SYSTEMD], [test "x$with_systemduserunitdir" != "xno"])
 
-MONITOR_FEATURE_CPPFLAGS=""
-if test "x$hardware" = "xtrue"; then
-  MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_HARDWARE"
-fi
+dnl MONITOR_WITH_HARDWARE feeds only the capability slug's `hw` token (emit_build_capabilities.py).
+MONITOR_FEATURE_CPPFLAGS=" -DMONITOR_WITH_HARDWARE"
 if test "x$infiniband" = "xtrue"; then
   MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_INFINIBAND"
   if test "x$ib_mad_dlopen" = "xtrue"; then
@@ -477,7 +442,7 @@ if test "x$beegfs" = "xtrue"; then
   MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_BEEGFS"
 fi
 if test "x$gpu" = "xtrue"; then
-  MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_GPU -DMONITOR_GPU_DCGM_DLOPEN"
+  MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_GPU"
 fi
 if test "x$amd_gpu" = "xtrue"; then
   MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_AMD_GPU"

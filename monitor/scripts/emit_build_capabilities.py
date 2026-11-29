@@ -21,7 +21,7 @@ MONITOR = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = "monitor-build-capabilities.json"
 
 _RE_CONFIG_LOG_BOOL = re.compile(
-    r"^\s*(?:infiniband|gpu|amd_gpu|lustre|beegfs|opa|hardware|debug)='(true|false)'",
+    r"^\s*(?:infiniband|gpu|amd_gpu|lustre|beegfs|opa|debug)='(true|false)'",
     re.MULTILINE,
 )
 _RE_PACKAGE_VERSION = re.compile(r'#define\s+PACKAGE_VERSION\s+"([^"]+)"')
@@ -160,8 +160,6 @@ def build_capability_slug(
         parts.append("opadyn")
     if cpu_backend:
         parts.append(_CPU_BACKEND_SLUG_TOKEN.get(cpu_backend, cpu_backend))
-    elif "HARDWARE" in features:
-        parts.append("none")
     parts.append(f"sent{sentinel_version}")
     parts.append(tier)
     slug = "-".join(parts)
@@ -301,7 +299,7 @@ def emit_capabilities(build_dir: Path, tier: str) -> dict:
         "arch": arch,
         "configure": {
             "debug": debug,
-            "hardware": cfg_log.get("hardware", "HARDWARE" in features),
+            "hardware": "HARDWARE" in features,
             "infiniband": cfg_log.get("infiniband", "INFINIBAND" in features),
             "gpu": cfg_log.get("gpu", "GPU" in features),
             "amd_gpu": cfg_log.get("amd_gpu", "AMD_GPU" in features),
