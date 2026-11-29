@@ -177,20 +177,6 @@ def cpu_delta(s0: dict[str, Any], s1: dict[str, Any]) -> dict[str, Any]:
             "cpu_resolution": resolution}
 
 
-def thread_split(s0: dict[str, Any], s1: dict[str, Any]) -> dict[str, float]:
-    """Fraction of process CPU per thread name (threads sharing a comm are summed)."""
-    per: dict[str, float] = {}
-    for tid, t1 in s1.get("threads", {}).items():
-        t0 = s0.get("threads", {}).get(tid)
-        if t0 is None or t0["run_ns"] is None or t1["run_ns"] is None:
-            continue
-        per[t1["comm"]] = per.get(t1["comm"], 0.0) + max(0, t1["run_ns"] - t0["run_ns"])
-    total = sum(per.values())
-    if total <= 0:
-        return {}
-    return {name: ns / total for name, ns in per.items()}
-
-
 def sample_cpu_ticks(pid: int, proc_root: Path | str = "/proc") -> dict[str, Any] | None:
     """``utime``/``stime`` clock ticks of one process (helper processes); None when gone."""
     text = _read(Path(proc_root) / str(pid) / "stat")

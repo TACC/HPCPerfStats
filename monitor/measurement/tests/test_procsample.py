@@ -75,9 +75,6 @@ def test_procsample_cpu_schedstat_exact(tmp_path):
     assert delta["cpu_resolution"] == "schedstat_ns"
     assert delta["cpu_s"] == 2.500000133
     assert delta["user_s"] == 2.0 and delta["system_s"] == 0.5
-    split = procsample.thread_split(s0, s1)
-    assert abs(sum(split.values()) - 1.0) < 1e-12
-    assert split["hpcperfstatsd"] > 0.99
 
 
 def test_procsample_falls_back_to_jiffies_without_schedstat(tmp_path):

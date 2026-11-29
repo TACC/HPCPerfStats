@@ -1,12 +1,6 @@
 # Shared helpers for monitor/measurement capture scripts.
 # shellcheck shell=bash
 
-measurement_root() {
-  local here
-  here="$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd)"
-  cd "${here}/.." && pwd
-}
-
 log() {
   printf '%s\n' "$*" >&2
 }

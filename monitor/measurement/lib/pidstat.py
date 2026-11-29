@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -21,17 +21,12 @@ class PidstatSample:
     """One pidstat interval row (CPU and optional RSS / I/O columns)."""
 
     time_label: str
-    pid: int | None
     cpu_pct: float | None
     usr_pct: float | None = None
     system_pct: float | None = None
     rss_kb: float | None = None
-    vsz_kb: float | None = None
-    mem_pct: float | None = None
     kb_rd_s: float | None = None
     kb_wr_s: float | None = None
-    command: str = ""
-    extras: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -107,12 +102,6 @@ def _split_time_prefix(tokens: list[str]) -> tuple[str | None, list[str], bool]:
         if len(tokens) > 1 and tokens[1].upper() in {"AM", "PM"}:
             return f"{tokens[0]} {tokens[1]}", tokens[2:], False
         return tokens[0], tokens[1:], False
-    if (
-        len(tokens) > 1
-        and _TIME_RE.match(f"{tokens[0]} {tokens[1]}")
-        and tokens[1].upper() in {"AM", "PM"}
-    ):
-        return f"{tokens[0]} {tokens[1]}", tokens[2:], False
     return None, tokens, False
 
 
@@ -126,11 +115,11 @@ def _column_names(tokens: list[str]) -> list[str]:
     _label, rest, _avg = _split_time_prefix(tokens)
     names: list[str] = []
     for token in rest:
-        if token.lower() in {"uid", "pid", "cpu", "command"} or _NAMED_HEADER.match(
-            token
+        if (
+            names
+            or token.lower() in {"uid", "pid", "cpu", "command"}
+            or _NAMED_HEADER.match(token)
         ):
-            names.append(token.lower())
-        elif names:
             names.append(token.lower())
     return names
 
@@ -231,20 +220,14 @@ def _row_from_fields(
     cpu_tok = mapped.get("%cpu")
     if cpu_tok is None:
         return None
-    pid_tok = mapped.get("pid")
     return PidstatSample(
         time_label=time_label,
-        pid=int(pid_tok) if pid_tok and pid_tok.isdigit() else None,
         cpu_pct=_to_float(cpu_tok),
         usr_pct=_to_float(mapped.get("%usr")),
         system_pct=_to_float(mapped.get("%system")),
         rss_kb=_to_float(mapped.get("rss")),
-        vsz_kb=_to_float(mapped.get("vsz")),
-        mem_pct=_to_float(mapped.get("%mem")),
         kb_rd_s=_to_float(mapped.get("kb_rd/s") or mapped.get("kbrd/s")),
         kb_wr_s=_to_float(mapped.get("kb_wr/s") or mapped.get("kbwr/s")),
-        command=mapped.get("command", ""),
-        extras=mapped,
     )
 
 

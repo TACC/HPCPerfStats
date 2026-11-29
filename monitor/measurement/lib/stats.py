@@ -18,10 +18,6 @@ DEFAULT_SEED = 20261102
 DEFAULT_RESAMPLES = 1000
 
 
-def mean(xs: Sequence[float]) -> float | None:
-    return sum(xs) / len(xs) if xs else None
-
-
 def percentile(xs: Sequence[float], p: float) -> float | None:
     """Linear-interpolation percentile (numpy ``linear`` method)."""
     if not xs:
