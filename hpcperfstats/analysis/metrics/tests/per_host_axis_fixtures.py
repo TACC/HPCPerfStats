@@ -13,9 +13,9 @@ for cross-host node imbalances the arc rates binned on one grid per job and
 type (median period, circular-mean phase, end-sample rate bins, time-weighted
 collision mean), then the relative-imbalance formula of HEAD.
 
-``capture_fixture`` runs the real ``Metrics.compute_metrics`` path on a table
-and returns the baseline record that
-``fixtures/per_host_axis_baseline.json`` stores.
+``load_baseline`` reads ``fixtures/per_host_axis_baseline.json``, the
+complex metrics and cluster grids the union-axis code at ``BASE_REV``
+computed on these fixtures.
 """
 
 from __future__ import annotations
@@ -472,11 +472,10 @@ def edge_multihost_table() -> ColumnarJobTable | None:
 
 
 class AxisFixture(NamedTuple):
-  """A fixture: builder, whether HEAD's union axis is exact for it (pinned
-  in the baseline), and the node-imbalance specs its oracle uses."""
+  """A fixture: builder, the node-imbalance specs its oracle uses, and a
+  one-line description."""
 
   build: Callable[[], ColumnarJobTable | None]
-  baseline: bool
   imbalance_specs: Mapping[str, tuple[str, str, Any]]
   description: str
 
@@ -484,53 +483,35 @@ class AxisFixture(NamedTuple):
 FIXTURES: dict[str, AxisFixture] = {
   "edge_multihost": AxisFixture(
     edge_multihost_table,
-    True,
     EDGE_IMBALANCE_SPECS,
     "golden synthetic job: 4 hosts, 60 s, aligned, linear counters",
   ),
   "aligned_2dev": AxisFixture(
     aligned_2dev_table,
-    True,
     SYNTH_IMBALANCE_SPECS,
     "4 hosts x 2 devices, 30 samples at 60 s, identical times",
   ),
   "single_irregular": AxisFixture(
     single_irregular_table,
-    True,
     SYNTH_IMBALANCE_SPECS,
     "1 host, irregular intervals, duplicate floored second, sparse "
     "host_vm and host_lnet",
   ),
   "unaligned_17_41": AxisFixture(
     unaligned_17_41_table,
-    False,
     SYNTH_IMBALANCE_SPECS,
     "3 hosts at 60 s with fixed 0 / 17 / 41 s offsets",
   ),
   "mostly_offset": AxisFixture(
     mostly_offset_table,
-    False,
     SYNTH_IMBALANCE_SPECS,
     "2 hosts 17 s apart sharing 3 ticks, the production false-0% time_imbalance shape",
   ),
   "subsecond": AxisFixture(
     subsecond_table,
-    False,
     SYNTH_IMBALANCE_SPECS,
     "4 hosts, same second, sub-second offsets, extra samples (production Horizon cadence)",
   ),
-}
-BASELINE_FIXTURES = tuple(k for k, f in FIXTURES.items() if f.baseline)
-# Pinned baseline values that are wrong at HEAD on purpose-built shapes, so a
-# correct per-host axis is expected to change them. max_lnetbw asks the
-# cluster grids for "lnet" while the pivot is keyed "host_lnet", so it always
-# takes the per-host value fallback on the union axis; with host_lnet sampled
-# on every 3rd tick every union-axis interval has a NaN end and it is None.
-KNOWN_HEAD_DEFECTS: dict[str, dict[str, str]] = {
-  "single_irregular": {
-    "max_lnetbw": "None at HEAD: sparse host_lnet on the union axis (value "
-    "fallback, cluster lookup key 'lnet' misses 'host_lnet')",
-  },
 }
 
 
@@ -556,28 +537,8 @@ def frame_digest(table: ColumnarJobTable) -> str:
   return h.hexdigest()
 
 
-def _jsonable(x: Any) -> Any:
-  """NaN -> None, +-inf -> "inf" / "-inf", NumPy scalars -> Python."""
-  if x is None or isinstance(x, (bool, str)):
-    return x
-  if isinstance(x, (int, np.integer)):
-    return int(x)
-  if isinstance(x, (float, np.floating)):
-    v = float(x)
-    if math.isnan(v):
-      return None
-    if math.isinf(v):
-      return "inf" if v > 0 else "-inf"
-    return v
-  if isinstance(x, np.ndarray):
-    return [_jsonable(v) for v in x.tolist()]
-  if isinstance(x, (list, tuple)):
-    return [_jsonable(v) for v in x]
-  raise TypeError(f"not JSON-encodable: {x!r}")
-
-
 def decode_grid(rows: list[list[Any]]) -> np.ndarray:
-  """Inverse of the grid encoding: None -> NaN, "inf" / "-inf" -> inf."""
+  """A baseline grid as floats: None -> NaN, "inf" / "-inf" -> +-inf."""
   enc = {None: np.nan, "inf": np.inf, "-inf": -np.inf}
   return np.array(
     [
@@ -622,36 +583,6 @@ def cluster_grids(table: ColumnarJobTable) -> dict[str, Any]:
     g = metrics_mod._cluster_grids(u, typ)
     grids[typ] = {"value": g.value, "arc": g.arc, "t_s": g.t_s}
   return grids
-
-
-def capture_fixture(table: ColumnarJobTable) -> dict[str, Any]:
-  """Baseline record of one table at the current code: every complex metric
-  (:func:`compute_rows`) and the cluster value / arc grids of every type
-  with rows (:func:`cluster_grids`)."""
-  from hpcperfstats.analysis.metrics.lib import metrics as metrics_mod
-
-  rows = compute_rows(table)
-  wanted = set(metrics_mod.Metrics().complex_metrics_list)
-  metrics: dict[str, Any] = {}
-  nan_metrics: list[str] = []
-  for r in rows:
-    if r["metric"] not in wanted:
-      continue
-    v = r["value"]
-    if isinstance(v, (float, np.floating)) and not math.isfinite(float(v)):
-      nan_metrics.append(r["metric"])
-    metrics[r["metric"]] = _jsonable(v)
-  assert set(metrics) == wanted, sorted(wanted ^ set(metrics))
-  grids = {
-    typ: {"value": _jsonable(g["value"]), "arc": _jsonable(g["arc"])}
-    for typ, g in cluster_grids(table).items()
-  }
-  return {
-    "frame_sha256": frame_digest(table),
-    "metrics": dict(sorted(metrics.items())),
-    "nan_metrics": sorted(nan_metrics),
-    "cluster_grids": dict(sorted(grids.items())),
-  }
 
 
 def load_baseline() -> dict[str, Any]:
