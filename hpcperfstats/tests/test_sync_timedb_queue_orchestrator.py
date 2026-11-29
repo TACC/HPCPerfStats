@@ -6663,3 +6663,224 @@ def test_startup_recovery_applies_every_daily_dir_journal(tmp_path):
   assert qo.recover_all_interrupted_appends(str(tmp_path), log_fn=None) == 1
   assert tar.read_bytes() == before
   assert not os.path.exists(tca.journal_path(str(tar)))
+
+
+def _queued_day_close(client):
+  out = []
+  while True:
+    claim = jq.claim_list_job(
+      client,
+      kind=jq.JOB_KIND_DAY_CLOSE,
+      owner_token=jq.make_lease_owner_token(),
+    )
+    if claim is None:
+      return out
+    out.append(claim.identity)
+
+
+@pytest.mark.parametrize(
+  "names",
+  [("2020-01-05.tar.gz",), ("2020-01-05.tar.gz", "2020-01-05.tar.zst")],
+  ids=["gz_only", "gz_with_zst"],
+)
+def test_daily_dir_scan_enqueues_gz_only_day(tmp_path, names):
+  """G1: a past gz day with no .tar gets one day_close job (<day>.tar)."""
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  for name in names:
+    (daily / name).write_bytes(b"x")
+  client = SyncTimedbJobStore("")
+  assert (
+    qo._enqueue_day_closes_for_daily_dir(
+      client, tgz_archive_dir=str(daily), archive_data_dir=str(tmp_path)
+    )
+    == 1
+  )
+  assert _queued_day_close(client) == [str(daily / "2020-01-05.tar")]
+
+
+def test_daily_dir_scan_enqueues_gz_with_zst_no_tar(tmp_path):
+  """G1: gz + zst with no tar and a done manifest is still enqueued."""
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  (daily / "2020-01-06.tar.gz").write_bytes(b"x")
+  (daily / "2020-01-06.tar.zst").write_bytes(b"x")
+  client = SyncTimedbJobStore("")
+  assert (
+    qo._enqueue_day_closes_for_daily_dir(
+      client, tgz_archive_dir=str(daily), archive_data_dir=str(tmp_path)
+    )
+    == 1
+  )
+
+
+def test_daily_dir_scan_gz_and_tar_day_enqueued_once(tmp_path):
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  (daily / "2020-01-07.tar").write_bytes(b"x")
+  (daily / "2020-01-07.tar.gz").write_bytes(b"x")
+  client = SyncTimedbJobStore("")
+  assert (
+    qo._enqueue_day_closes_for_daily_dir(
+      client, tgz_archive_dir=str(daily), archive_data_dir=str(tmp_path)
+    )
+    == 1
+  )
+  assert _queued_day_close(client) == [str(daily / "2020-01-07.tar")]
+
+
+def test_daily_dir_scan_skips_gz_day_younger_than_min_age(tmp_path):
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  today = date.today().isoformat()
+  (daily / f"{today}.tar.gz").write_bytes(b"x")
+  client = SyncTimedbJobStore("")
+  assert (
+    qo._enqueue_day_closes_for_daily_dir(
+      client, tgz_archive_dir=str(daily), archive_data_dir=str(tmp_path)
+    )
+    == 0
+  )
+
+
+def _assert_dead_lettered_day_not_enqueued(tmp_path, suffix):
+  """R2-1: a day_close in dead-letter cooldown is not re-enqueued by the scan."""
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  (daily / f"2020-01-08{suffix}").write_bytes(b"x")
+  identity = str(daily / "2020-01-08.tar")
+  jq.upsert_queue_dead_letter(
+    str(tmp_path),
+    kind=jq.JOB_KIND_DAY_CLOSE,
+    identity=identity,
+    attempt=5,
+    reason="legacy_gz_fail",
+  )
+  client = SyncTimedbJobStore("")
+  assert (
+    qo._enqueue_day_closes_for_daily_dir(
+      client, tgz_archive_dir=str(daily), archive_data_dir=str(tmp_path)
+    )
+    == 0
+  )
+  assert _queued_day_close(client) == []
+
+
+def test_daily_scan_skips_dead_lettered_gz_day(tmp_path):
+  _assert_dead_lettered_day_not_enqueued(tmp_path, ".tar.gz")
+
+
+def test_daily_scan_skips_dead_lettered_tar_day(tmp_path):
+  _assert_dead_lettered_day_not_enqueued(tmp_path, ".tar")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+def test_run_day_close_job_migrates_gz_only_no_raw_day(tmp_path, monkeypatch):
+  """B1: the stage runs before day_close_is_complete on a gz-only day."""
+  import gzip
+  import io
+  import tarfile
+
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  buf = io.BytesIO()
+  with tarfile.open(fileobj=buf, mode="w") as tf:
+    for i in range(3):
+      info = tarfile.TarInfo(f"hpcperfstats/archive/c1/10{i}")
+      data = bytes([65 + i]) * (100 + i)
+      info.size = len(data)
+      tf.addfile(info, io.BytesIO(data))
+  gz = daily / "2020-01-09.tar.gz"
+  gz.write_bytes(gzip.compress(buf.getvalue()))
+  monkeypatch.setattr(
+    qo, "_day_close_live_ingest_or_populate", lambda *a: False
+  )
+  qo._BOOT_FULL_DISCOVER_PENDING.clear()
+  lines = []
+  out = qo._run_day_close_job(
+    str(daily / "2020-01-09.tar"),
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda m, **k: lines.append(str(m)),
+  )
+  assert out == "complete", lines
+  zst = daily / "2020-01-09.tar.zst"
+  assert zst.exists() and not gz.exists()
+  digest = helpers.stream_archive_member_digests(str(zst))
+  assert (
+    digest.stream_sha256
+    == __import__("hashlib").sha256(buf.getvalue()).hexdigest()
+  )
+  assert any(
+    "stage_exit" in ln and "migrate_legacy_gz" in ln and "result=ok" in ln
+    for ln in lines
+  ), lines
+
+
+def _drain_one(tmp_path, monkeypatch, outcome):
+  """Drain one finished day_close future; return the job-store calls."""
+  from concurrent.futures import Future
+
+  seen = []
+  monkeypatch.setattr(
+    jq, "bump_job_attempt", lambda *a, **k: seen.append("bump") or 1
+  )
+  monkeypatch.setattr(jq, "requeue_job", lambda *a, **k: seen.append("requeue"))
+  monkeypatch.setattr(
+    qo,
+    "_dead_letter_claim",
+    lambda *a, **k: seen.append(("dead_letter", k.get("reason"))) or "x",
+  )
+  fut: Future = Future()
+  fut.set_result(outcome)
+  ident = str(tmp_path / "2020-01-09.tar")
+  claim = jq.ClaimedJob(
+    kind=jq.JOB_KIND_DAY_CLOSE,
+    identity=ident,
+    owner_token="n:h:b:1",
+    deadline=1.0,
+    score=0.0,
+  )
+  tracker = qo.JanitorDeferTracker()
+  qo._drain_day_close_ready(
+    SyncTimedbJobStore(""),
+    inflight={ident: fut},
+    leases={ident: claim},
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda *a, **k: None,
+    defer_tracker=tracker,
+  )
+  return seen, tracker, ident
+
+
+@pytest.mark.parametrize(
+  "outcome",
+  [
+    "legacy_gz_kept",
+    "legacy_gz_fail",
+    "seal_guard_merge",
+    "seal_guard_merge_verify_failed",
+  ],
+)
+def test_drain_yield_bump_outcomes_bump_attempts(
+  tmp_path, monkeypatch, outcome
+):
+  """Review-2 item 2: yield with backoff plus an attempt bump (bounded)."""
+  seen, tracker, ident = _drain_one(tmp_path, monkeypatch, outcome)
+  assert seen == ["bump", "requeue"]
+  assert tracker.yield_backoff_active(ident)
+
+
+def test_drain_dead_letter_now(tmp_path, monkeypatch):
+  """A merged tar that still trips the seal guard is a bug: dead letter now."""
+  seen, _tracker, _ident = _drain_one(
+    tmp_path, monkeypatch, "seal_guard_after_merge"
+  )
+  assert seen == [("dead_letter", "seal_guard_after_merge")]
+
+
+def test_drain_unknown_outcome_requeues_without_bump(tmp_path, monkeypatch):
+  seen, _tracker, _ident = _drain_one(tmp_path, monkeypatch, "something_new")
+  assert seen == ["requeue"]

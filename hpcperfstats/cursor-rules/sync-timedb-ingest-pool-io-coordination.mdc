@@ -120,7 +120,7 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
 
 ## Sealed-side comparisons
 
-26. **One helper for sealed-side reads:** raw-removal validation (`validate_sealed_daily_archive_for_raw_removal`), day-close reconcile, seal-skip equivalence (`_seal_skip_existing_zst_equivalent`) and legacy gzip drop (`compare_compressed_archive_members` / `drop_legacy_gz_if_equivalent_to_zst`) read the sealed side through `_sealed_archive_members_via_store_or_scan`.
+26. **One helper for sealed-side reads:** raw-removal validation (`validate_sealed_daily_archive_for_raw_removal`), day-close reconcile and seal-skip equivalence (`_seal_skip_existing_zst_equivalent`) read the sealed side through `_sealed_archive_members_via_store_or_scan`. The legacy gz drop, merge and unlink gate (`drop_legacy_gz_if_equivalent_to_zst`, `migrate_one_daily_legacy_gz`, `unlink_legacy_gz_verified`) need per-member sha256, so they stream both archives themselves (`stream_archive_member_digests`) on the day_close thread under a seal slot, never through the members store.
     The ingest hot path never calls it.
     On a sealed-only day it takes the store single-flight path (one stream per day).
     Tests: `test_sync_timedb_archive.py::test_validate_sealed_uses_store_single_flight`, `test_sync_timedb_archive.py::test_seal_skip_store_single_flight_cold`.
@@ -128,8 +128,8 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
     With a sibling tar the helper reads the sealed member map, else streams the sealed archive directly once and rewrites the map.
     Forbidden: routing the sealed side of such a comparison back through the day's members store.
     Tests: `test_sync_timedb_archive.py::test_sealed_membership_read_not_answered_by_sibling_tar`, `test_sync_timedb_archive.py::test_validation_with_sibling_tar_uses_sealed_map_not_stream`, `test_sync_timedb_archive.py::test_reconcile_merge_tar_and_zst_only_members`, `test_sync_timedb_archive.py::test_reconcile_larger_size_wins_on_conflict`, `test_sync_timedb_archive.py::test_validate_sealed_daily_archive_fails_on_tar_gz_mismatch`.
-28. **Legacy gzip compare:** the gzip side stays a direct scan; a caller holding the gzip write lock passes `already_locked=True` (scan skips the shared-lock wait, unlink uses `file_write_lock(..., already_held=True)`), and callers with snapshots pass `zst_members` / `gz_members` to avoid a second stream.
-    Test: `test_sync_timedb_archive.py::test_migrate_with_sibling_tar_drop_does_not_claim_gz_already_locked`.
+28. **Legacy gzip compare:** both sides are direct hashing streams (no store, no snapshot reuse: name and size are not proof); a caller holding the gzip write lock passes `already_locked=True` so the gate's unlink uses `file_write_lock(..., already_held=True)`.
+    Test: `test_sync_timedb_archive.py::test_drop_legacy_gz_already_locked_unlinks_under_held_write_lock`.
 
 ## Day-close cooperation
 

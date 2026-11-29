@@ -299,6 +299,11 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "skipped": "cooperative_requeue",
     "verify_failed": DEFAULT_NEGATIVE_EXIT,
     "error": DEFAULT_NEGATIVE_EXIT,
+    "legacy_gz_kept": "yield_attempt_bump",
+    "legacy_gz_fail": "yield_attempt_bump",
+    "seal_guard_merge": "yield_attempt_bump",
+    "seal_guard_merge_verify_failed": "yield_attempt_bump",
+    "seal_guard_after_merge": "dead_letter_now",
   },
   # Day-removal manifest entry statuses (raw still on disk).
   "day_removal_status": {

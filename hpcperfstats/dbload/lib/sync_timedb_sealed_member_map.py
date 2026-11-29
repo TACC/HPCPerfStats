@@ -270,6 +270,37 @@ def sealed_members_lookup(
   return members
 
 
+def sealed_member_map_source(sealed_path: str) -> str | None:
+  """
+  Return the ``source`` of the valid map of ``sealed_path``, or None (T0).
+
+  ``gz_merge`` marks a zst written by the legacy gz union merge: a kept tar
+  beside it that is a subset of the map is the stale tar an interrupted
+  merge left (``migrate_legacy_gz`` case c), not an open tar.
+
+  Args:
+    sealed_path (str): Sealed daily archive path.
+
+  Returns:
+    str | None: ``seal``, ``rebuild``, ``gz_convert``, ``gz_merge`` or
+    ``gz_drop``; None when no map is valid for the live identity.
+
+  Examples:
+    >>> sealed_member_map_source("/nonexistent.tar.zst") is None
+    True
+  """
+  live = archive_identity(sealed_path)
+  if live is None:
+    return None
+  doc = load_persistence_document(
+    sealed_member_map_path(sealed_path), SEALED_MEMBER_MAP_KIND
+  )
+  if not isinstance(doc, dict) or doc.get("zst_identity") != live:
+    return None
+  source = doc.get("source")
+  return str(source) if source else None
+
+
 def raw_path_in_sealed_members(raw_path: str, members: dict[str, int]) -> bool:
   """
   Return True when ``raw_path`` is a sealed member with the same byte size.

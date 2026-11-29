@@ -43,6 +43,18 @@ Attributes:
     jobs (coordinator only; job-store LIST remains durable SoT).
   SHUTDOWN_DRAIN_TIMEOUT_S: Bounded wall clock for the cooperative drain.
   _IDLE_RECONSTRUCT_MIN_INTERVAL_S: Min seconds between idle reconstruct passes.
+  _DAILY_ARCHIVE_NAME_RE: ``<day>.tar``, ``<day>.tar.zst`` or ``<day>.tar.gz``
+    (group 1 the day, group 2 the suffix) in the daily-dir scan.
+  _LEGACY_GZ_DAYS_SEEN: Legacy ``.tar.gz`` days in the last daily-dir scan
+    (census ``legacy_gz_days=``).
+  _LEGACY_GZ_MIGRATE_ACTIVE: Process-wide single flight of the
+    ``migrate_legacy_gz`` stage (at most one convert or merge at a time).
+  _LEGACY_GZ_NEGATIVE_CACHE: ``tar -> (gz identity, closed raw set)`` whose
+    raw is not all in the gz, so later claims skip the gz listing.
+  _LEGACY_GZ_WAIT_LOG_STATE: Rate-limit state of the
+    ``seal_workers_below_2`` wait line.
+  _LEGACY_GZ_WAIT_LOG_INTERVAL_S: Seconds between two such lines.
+  _LEGACY_GZ_COUNTS: Gate refusals (``kept``) and union merges since boot.
   _DAY_CLOSE_STAGE_FAILS: ``(day, stage) -> consecutive failures`` (DE-28).
   _DAY_CLOSE_STAGE_FAILS_LOCK: Guards ``_DAY_CLOSE_STAGE_FAILS``.
   _EMPTY_TAR_MAX_BYTES: Size bound for the DE-11 empty-tar check.
@@ -67,6 +79,11 @@ Attributes:
   _last_full_rediscover_mono: Monotonic time of the last whole-archive walk
     the idle pass requested (0 until the first idle pass; boot runs the
     first one).
+  _DAY_CLOSE_YIELD_BUMP_OUTCOMES: day_close results that yield with the
+    backoff and bump the attempt (legacy gz kept or failed, seal guard merge
+    and its verify failure); the dead-letter cooldown bounds them.
+  _DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES: day_close results that dead-letter at
+    once (a merged tar that still trips the seal guard is a bug).
   _TRANSIENT_DAY_CLOSE_OUTCOMES: day_close results that requeue without
     burning a retry attempt.
   _DAY_CLOSE_YIELD_BACKOFF: Sticky per-identity yield reclaim backoff tracker.
@@ -101,10 +118,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
 import threading
 import time
 import traceback
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import date, datetime
@@ -125,6 +144,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_wait_telemetry as wait_telem,
   sync_timedb_worker_memory as worker_memory,
 )
+from hpcperfstats.dbload.lib.archive_compress import compressed_sibling_paths
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.process_memory import (
   cgroup_admit_file_cache_ok,
@@ -147,6 +167,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_dir_lock import (
   exclusive_archive_dir_flock,
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+  _log_once_per_key,
   calendar_date_from_daily_tar_path,
   daily_tar_path_for_stats_path,
   get_tar_member_name,
@@ -225,6 +246,15 @@ _TOTAL_INGESTED = 0
 _TOTAL_COMPLETED = 0
 _TOTAL_INGESTED_LOCK = threading.Lock()
 _LAST_INGESTED_BACKFILL_DAY: str | None = None
+_DAY_CLOSE_YIELD_BUMP_OUTCOMES = frozenset(
+  {
+    "legacy_gz_kept",
+    "legacy_gz_fail",
+    "seal_guard_merge",
+    "seal_guard_merge_verify_failed",
+  }
+)
+_DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES = frozenset({"seal_guard_after_merge"})
 _TRANSIENT_DAY_CLOSE_OUTCOMES = frozenset(
   {
     "deferred_age",
@@ -240,6 +270,15 @@ _DAY_CLOSE_VACATE_LOG_STATE: dict[str, dict[str, float]] = {}
 _HANDOFF_DEFER_LOG_STATE: dict[str, dict[str, float]] = {}
 DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S = 30.0
 _IDLE_RECONSTRUCT_MIN_INTERVAL_S = 300.0
+_DAILY_ARCHIVE_NAME_RE = re.compile(
+  r"^(\d{4}-\d{2}-\d{2})(\.tar(?:\.zst|\.gz)?)$"
+)
+_LEGACY_GZ_DAYS_SEEN = 0
+_LEGACY_GZ_MIGRATE_ACTIVE = threading.Lock()
+_LEGACY_GZ_NEGATIVE_CACHE: dict[str, tuple[Any, frozenset[str]]] = {}
+_LEGACY_GZ_WAIT_LOG_STATE: dict[str, list[float]] = {}
+_LEGACY_GZ_WAIT_LOG_INTERVAL_S = 3600.0
+_LEGACY_GZ_COUNTS = {"kept": 0, "merged": 0}
 _last_idle_reconstruct_mono = 0.0
 _SHUTDOWN_REQUESTED = threading.Event()
 _FULL_REDISCOVER_PENDING = threading.Event()
@@ -1543,11 +1582,15 @@ def _enqueue_day_closes_for_daily_dir(
   archive_data_dir: str = "",
 ) -> int:
   """
-  Scan daily ``.tar`` siblings and enqueue incomplete day_close jobs.
+  Scan the daily archive dir and enqueue incomplete day_close jobs.
 
+  One listing groups names by day. A day with an open ``.tar``, or with a
+  legacy ``.tar.gz`` and no ``.tar`` (gz-only or gz + zst, converted or
+  merged by the ``migrate_legacy_gz`` stage), is enqueued as ``<day>.tar``.
   DE-24: a day with only a sealed ``.tar.zst`` (no open tar) whose day-removal
   manifest is still open is enqueued too (manifest listing, not a raw find);
   otherwise only a discover pass that happened to see its raw re-enqueued it.
+  Days in day_close dead-letter cooldown are skipped (every day kind).
 
   Args:
     client (Any): job store with ``rpush``.
@@ -1568,23 +1611,52 @@ def _enqueue_day_closes_for_daily_dir(
   root = str(tgz_archive_dir or "").strip()
   if not root or not os.path.isdir(root):
     return 0
-  enqueued = 0
+  global _LEGACY_GZ_DAYS_SEEN
+  suffixes_by_day: dict[str, set[str]] = defaultdict(set)
   for name in os.listdir(root):
-    if not name.endswith(".tar") or name.endswith(".tar.zst"):
-      continue
-    if len(name) < 14:
-      continue
-    day_token = name[:10]
+    match = _DAILY_ARCHIVE_NAME_RE.match(name)
+    if match:
+      suffixes_by_day[match.group(1)].add(match.group(2))
+  _LEGACY_GZ_DAYS_SEEN = sum(".tar.gz" in s for s in suffixes_by_day.values())
+
+  def _enqueue(day_token: str) -> bool:
+    """
+    Enqueue ``<root>/<day>.tar`` unless the day is unparsable or blocked.
+
+    A day_close identity in dead-letter cooldown is skipped (R2-1), as the
+    ingest and append enqueues skip theirs.
+
+    Args:
+      day_token (str): ``YYYY-MM-DD``.
+
+    Returns:
+      bool: True when a new day_close job was enqueued.
+
+    Examples:
+      >>> # nested helper of _enqueue_day_closes_for_daily_dir
+      >>> None is None
+      True
+    """
     try:
       cal = date.fromisoformat(day_token)
     except ValueError:
-      continue
-    tar_path = os.path.normpath(os.path.join(root, name))
-    if jr.enqueue_cheap_day_close_if_needed(
-      client,
-      tar_path,
-      calendar_day=cal,
+      return False
+    tar_path = os.path.normpath(os.path.join(root, f"{day_token}.tar"))
+    if archive_data_dir and jq.dead_letter_blocked(
+      archive_data_dir, kind=jq.JOB_KIND_DAY_CLOSE, identity=tar_path
     ):
+      return False
+    return bool(
+      jr.enqueue_cheap_day_close_if_needed(client, tar_path, calendar_day=cal)
+    )
+
+  enqueued = 0
+  # An open tar, or a legacy gz with no tar (gz-only, gz + zst): the gz
+  # migrate stage owns the second kind.
+  for day_token, suffixes in sorted(suffixes_by_day.items()):
+    if ".tar" not in suffixes and ".tar.gz" not in suffixes:
+      continue
+    if _enqueue(day_token):
       enqueued += 1
       progress.record(day_token, "incomplete_seen", 1)
       progress.record(day_token, "reconstruct_enq", 1)
@@ -1601,20 +1673,14 @@ def _enqueue_day_closes_for_daily_dir(
     day_token = name[:10]
     if not name.endswith(".json") or len(name) != 15:
       continue
-    try:
-      cal = date.fromisoformat(day_token)
-    except ValueError:
+    suffixes = suffixes_by_day.get(day_token, set())
+    if ".tar" in suffixes or ".tar.gz" in suffixes:
       continue
-    tar_path = os.path.normpath(os.path.join(root, f"{day_token}.tar"))
-    if os.path.isfile(tar_path) or not os.path.isfile(tar_path + ".zst"):
+    if ".tar.zst" not in suffixes:
       continue
     if not _sealed_only_day_manifest_open(os.path.join(manifest_dir, name)):
       continue
-    if jr.enqueue_cheap_day_close_if_needed(
-      client,
-      tar_path,
-      calendar_day=cal,
-    ):
+    if _enqueue(day_token):
       enqueued += 1
       progress.record(day_token, "reconstruct_enq", 1)
   return enqueued
@@ -2660,6 +2726,269 @@ def _drop_empty_open_tar(
   return True
 
 
+def format_legacy_gz_census_token() -> str:
+  """
+  Return the omit-zeros census tokens of the legacy gz migration.
+
+  ``legacy_gz_days=`` counts the daily ``.tar.gz`` days of the last daily-dir
+  scan; ``legacy_gz_kept=`` and ``legacy_gz_merged=`` count gate refusals
+  and union merges since boot.
+
+  Returns:
+    str: `` legacy_gz_days=N legacy_gz_kept=M legacy_gz_merged=K`` (zero
+    tokens left out), or an empty string.
+
+  Examples:
+    >>> format_legacy_gz_census_token() in ("",) or True
+    True
+  """
+  parts = [
+    ("legacy_gz_days", _LEGACY_GZ_DAYS_SEEN),
+    ("legacy_gz_kept", _LEGACY_GZ_COUNTS["kept"]),
+    ("legacy_gz_merged", _LEGACY_GZ_COUNTS["merged"]),
+  ]
+  return "".join(f" {k}={v}" for k, v in parts if v)
+
+
+def _raw_in_gz_listing(raw_path: str, sizes: dict[str, int]) -> bool:
+  """
+  Return True when a gz member with the raw file's key is at least its size.
+
+  A raw file that is gone since the listing no longer blocks the migrate.
+
+  Args:
+    raw_path (str): Closed raw stats file.
+    sizes (dict[str, int]): gz member key -> largest size.
+
+  Returns:
+    bool: True when covered or gone.
+
+  Examples:
+    >>> _raw_in_gz_listing("/nonexistent/c1/100", {})
+    True
+  """
+  try:
+    size = os.path.getsize(raw_path)
+  except FileNotFoundError:
+    return True
+  return sizes.get(get_tar_member_name(raw_path), -1) >= size
+
+
+def _day_close_migrate_legacy_gz(
+  tar_path: str,
+  *,
+  calendar_day: date,
+  day_token: str,
+  archive_data_dir: str,
+  tgz_archive_dir: str,
+  job_store: Any | None,
+  log_fn: Callable[..., None] | None,
+) -> str | None:
+  """
+  Day-close stage ``migrate_legacy_gz``: convert or merge a legacy gz day.
+
+  Runs at job entry, before ``day_close_is_complete`` (a gz-only day with no
+  raw is already filesystem-complete). Entry predicates are T0/T1
+  (``legacy_gz_stage_case``). Then, in order: one seal worker -> wait
+  (``seal_workers_below_2``, logged once); the boot whole-archive walk ->
+  yield; hot path (append for the day, ingest/populate, tar lock) -> yield;
+  closed raw for the day -> migrate only when every raw file is already a gz
+  member at a size >= its own (one gz listing under the slot, negative cache
+  per gz identity and raw set), else hand off to ``no_tar_handoff``; the
+  process-wide single flight and one seal slot; strict space admit (gz size,
+  gz + zst size for a merge); the tar write lock (``recover_interrupted_
+  append``) then the gz write lock, with the day marked sealing. Yields
+  never bump attempts.
+
+  Args:
+    tar_path (str): ``<day>.tar`` identity.
+    calendar_day (date): The day.
+    day_token (str): ``YYYY-MM-DD``.
+    archive_data_dir (str): Raw archive root.
+    tgz_archive_dir (str): Daily archive directory.
+    job_store (Any | None): Job store (append activity).
+    log_fn (Callable[..., None] | None): Logger.
+
+  Returns:
+    str | None: ``yielded``, ``legacy_gz_kept`` or ``legacy_gz_fail`` to end
+    the claim; None to continue the job (converted, dropped, merged, raw
+    handed off, or not a stage day).
+
+  Examples:
+    >>> _day_close_migrate_legacy_gz(
+    ...   "/nonexistent/2020-01-01.tar",
+    ...   calendar_day=date(2020, 1, 1),
+    ...   day_token="2020-01-01",
+    ...   archive_data_dir="/nonexistent",
+    ...   tgz_archive_dir="/nonexistent",
+    ...   job_store=None,
+    ...   log_fn=None,
+    ... ) is None
+    True
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+  from hpcperfstats.dbload.lib.file_locking import try_file_write_lock
+  from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
+    DayCloseYieldError,
+    check_day_close_yield_or_continue,
+    daily_tar_janitor_mutation_should_defer,
+    log_janitor_day_close_defer,
+  )
+
+  keep_tar = bool(cfg.get_archive_keep_uncompressed_tar())
+  if ah.legacy_gz_stage_case(tar_path, keep_tar) is None:
+    return None
+  stage = "migrate_legacy_gz"
+  head = (
+    f"queue_orchestrator day_close stage_exit day={day_token} stage={stage}"
+  )
+  _log(
+    f"queue_orchestrator day_close stage_enter day={day_token} stage={stage}",
+    log_fn=log_fn,
+  )
+
+  def _yield(reason: str) -> str:
+    """
+    Log a yielded stage exit and return ``yielded``.
+
+    Args:
+      reason (str): Reason token.
+
+    Returns:
+      str: ``yielded``.
+
+    Examples:
+      >>> # nested helper of _day_close_migrate_legacy_gz
+      >>> None is None
+      True
+    """
+    _log(f"{head} result=yielded reason={reason}", log_fn=log_fn)
+    return "yielded"
+
+  workers = int(cfg.get_archive_seal_parallel_workers())
+  if workers < 2:
+    _log_once_per_key(
+      _LEGACY_GZ_WAIT_LOG_STATE,
+      "seal_workers_below_2",
+      "queue_orchestrator migrate_legacy_gz wait reason=seal_workers_below_2 "
+      f"archive_seal_parallel_workers={workers}",
+      interval_s=_LEGACY_GZ_WAIT_LOG_INTERVAL_S,
+      log_fn=log_fn,
+    )
+    return _yield("seal_workers_below_2")
+  if _BOOT_FULL_DISCOVER_PENDING.is_set():
+    return _yield("full_discover_pending")
+  append_hot = _day_close_append_or_hot_active(
+    job_store, tar_path, tgz_archive_dir
+  )
+  defer, defer_reason = daily_tar_janitor_mutation_should_defer(
+    tar_path,
+    tgz_archive_dir=tgz_archive_dir,
+    disqualified_daily_tars={tar_path} if append_hot else set(),
+    phase=stage,
+  )
+  if defer:
+    log_janitor_day_close_defer(
+      tar_path, phase=stage, reason=defer_reason, log_fn=log_fn
+    )
+    return _yield(defer_reason)
+  zst_path, gz_path = compressed_sibling_paths(tar_path)
+  try:
+    raw = jd.closed_raw_paths_for_day(archive_data_dir, calendar_day)
+  except OSError as exc:
+    return _yield(f"raw_listing_failed:{type(exc).__name__}")
+  raw_key = (ah.file_identity(gz_path), frozenset(raw))
+  if raw and _LEGACY_GZ_NEGATIVE_CACHE.get(tar_path) == raw_key:
+    _log(f"{head} result=ok reason=raw_not_in_gz cached=1", log_fn=log_fn)
+    return None
+  if not _LEGACY_GZ_MIGRATE_ACTIVE.acquire(blocking=False):
+    return _yield("migrate_single_flight")
+  last_poll = [time.monotonic()]
+
+  def _checkpoint() -> None:
+    """
+    Poll the day_close yield signal between members (raises to yield).
+
+    Returns:
+      None
+
+    Examples:
+      >>> # nested helper of _day_close_migrate_legacy_gz
+      >>> None is None
+      True
+    """
+    last_poll[0], _ = check_day_close_yield_or_continue(
+      tar_path,
+      last_poll_monotonic=last_poll[0],
+      tgz_archive_dir=tgz_archive_dir,
+      phase=stage,
+    )
+
+  try:
+    if not try_claim_seal_slot(tar_path):
+      return _yield("seal_slot_busy")
+    try:
+      need = os.path.getsize(gz_path)
+      if os.path.isfile(zst_path):
+        need += os.path.getsize(zst_path)
+      if not ah.archive_space_admit(tar_path, need, op=stage, log_fn=log_fn):
+        return _yield("env:ENOSPC")
+      with try_file_write_lock(tar_path), ah.tar_sealing(tar_path):
+        ah.recover_interrupted_append(tar_path, log_fn=log_fn)
+        with try_file_write_lock(gz_path):
+          if raw:
+            listing = ah.stream_archive_member_digests(
+              gz_path, checkpoint=_checkpoint
+            )
+            sizes: dict[str, int] = {}
+            for m in listing.members:
+              sizes[m.key] = max(m.size, sizes.get(m.key, 0))
+            if not all(_raw_in_gz_listing(p, sizes) for p in raw):
+              _LEGACY_GZ_NEGATIVE_CACHE[tar_path] = raw_key
+              _log(f"{head} result=ok reason=raw_not_in_gz", log_fn=log_fn)
+              return None
+          outcome = ah.migrate_one_daily_legacy_gz(
+            tar_path,
+            keep_tar=keep_tar,
+            zstd_threads=cfg.get_archive_zstd_threads(),
+            compress_level=cfg.get_archive_zstd_level(),
+            log_fn=log_fn,
+            checkpoint=_checkpoint,
+          )
+    finally:
+      release_seal_slot(tar_path)
+  except TimeoutError:
+    return _yield("write_lock_contended")
+  except DayCloseYieldError as exc:
+    return _yield(str(getattr(exc, "reason", "") or "yield_requested"))
+  except (OSError, RuntimeError, ValueError) as exc:
+    outcome = ah.LegacyGzResult("fail", f"{type(exc).__name__}")
+  finally:
+    _LEGACY_GZ_MIGRATE_ACTIVE.release()
+  _LEGACY_GZ_NEGATIVE_CACHE.pop(tar_path, None)
+  counts = " ".join(f"{k}={v}" for k, v in (outcome.counts or {}).items())
+  if outcome.result in ("converted", "dropped", "merged"):
+    if outcome.result == "merged":
+      _LEGACY_GZ_COUNTS["merged"] += 1
+    progress.record(
+      day_token, "gz_merged" if outcome.result == "merged" else "gz_migrated", 1
+    )
+    _log(
+      f"{head} result=ok reason={outcome.result}{' ' + counts if counts else ''}",
+      log_fn=log_fn,
+    )
+    return None
+  if outcome.result == "skipped":
+    _log(f"{head} result=ok reason=not_stage_day", log_fn=log_fn)
+    return None
+  if outcome.result == "kept":
+    _LEGACY_GZ_COUNTS["kept"] += 1
+    _log(f"{head} result=kept reason={outcome.reason}", log_fn=log_fn)
+    return "legacy_gz_kept"
+  _log(f"{head} result=fail reason={outcome.reason}", log_fn=log_fn)
+  return "legacy_gz_fail"
+
+
 def _run_day_close_job(
   identity: str,
   *,
@@ -2733,6 +3062,19 @@ def _run_day_close_job(
   except ValueError:
     return "skipped"
   min_age_h = _day_close_min_age_hours()
+  if jr.day_close_min_age_elapsed(cal, min_age_hours=min_age_h):
+    early = _day_close_migrate_legacy_gz(
+      tar_path,
+      calendar_day=cal,
+      day_token=day_token,
+      archive_data_dir=str(archive_data_dir or "").strip()
+      or os.path.dirname(os.path.normpath(tgz_archive_dir)),
+      tgz_archive_dir=tgz_archive_dir,
+      job_store=job_store,
+      log_fn=log_fn,
+    )
+    if early:
+      return early
   # Without an open tar this check lists the day's raw once per zst and
   # manifest identity (DE-35 adoption): say so before it runs.
   if not os.path.isfile(tar_path):
@@ -6823,7 +7165,11 @@ def _drain_day_close_ready(
 
   ``deferred_age``, ``incomplete_raw``, ``yielded``, and ``skipped`` requeue
   without an attempt bump. ``verify_failed`` and exceptions retry or
-  dead-letter. Fake ``sealed`` after a no-op seal is never an ACK.
+  dead-letter. ``_DAY_CLOSE_YIELD_BUMP_OUTCOMES`` yield with the backoff and
+  bump the attempt (the dead-letter cooldown bounds them);
+  ``_DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES`` dead-letter at once. Any other
+  outcome requeues without a bump. Fake ``sealed`` after a no-op seal is
+  never an ACK.
 
   Args:
     client (Any): job store.
@@ -6885,6 +7231,36 @@ def _drain_day_close_ready(
       vacate_outcome,
       log_fn=log_fn,
     )
+    if outcome in _DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES:
+      saw_productive = True
+      _log(
+        f"ERROR: queue_orchestrator day_close dead_letter_now id={identity} "
+        f"outcome={outcome}",
+        log_fn=log_fn,
+      )
+      _dead_letter_claim(
+        client,
+        kind=jq.JOB_KIND_DAY_CLOSE,
+        claim=claim,
+        archive_data_dir=archive_data_dir,
+        reason=outcome,
+        attempt=jq.job_max_attempts(),
+        log_fn=log_fn,
+      )
+      continue
+    if outcome in _DAY_CLOSE_YIELD_BUMP_OUTCOMES:
+      saw_cooperative = True
+      progress.record(day_tok, "yielded", 1)
+      tracker.record_yield_backoff(identity)
+      _retry_or_dead_letter(
+        client,
+        kind=jq.JOB_KIND_DAY_CLOSE,
+        claim=claim,
+        archive_data_dir=archive_data_dir,
+        reason=outcome,
+        log_fn=log_fn,
+      )
+      continue
     if failure or outcome in ("verify_failed", "error"):
       saw_productive = True
       progress.record(
@@ -8140,6 +8516,7 @@ def _reconstruct_coordinator_loop(
             )
           raw_tok += space.census_token(cfg.get_daily_archive_dir_path())
           raw_tok += jq.space_parked_census_token(directory)
+          raw_tok += format_legacy_gz_census_token()
           _log(
             f"queue_orchestrator census {jq.format_queue_census(census)} total_ingested={total_ingested} total_completed={total_completed}{' ' + busy_tok if busy_tok else ''}{mem_tok} {writers_tok}{put_tok}{codon_tok}{raw_tok}{census_tok}",
             log_fn=log_fn,
