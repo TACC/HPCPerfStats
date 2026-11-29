@@ -55,7 +55,6 @@ Attributes:
   _NVIDIA_EVENT_CLASS_MAX: Attribute.
   _NVIDIA_EVENT_CLASS_MEAN: Attribute.
   _NVIDIA_EVENT_CLASS_OR: Attribute.
-  _NVIDIA_GROUP_KEY_EVENT_INDEX: Attribute.
   _READ_LOOP_DEADLINE_EVERY_BYTES: Attribute.
   _READ_LOOP_DEADLINE_EVERY_LINES: Attribute.
   _SLOW_TIER_OPT: Attribute.
@@ -104,7 +103,6 @@ from hpcperfstats.dbload.lib.monitor_naming.resolve import (
 from hpcperfstats.lib import monitor_sentinel
 from hpcperfstats.lib.dcgm_blank import (
   DCGM_FP64_BLANK,
-  is_dcgm_numeric_blank,
   nan_out_dcgm_numeric_blanks,
 )
 
@@ -881,7 +879,6 @@ _COLLAPSE_GROUP_COLS_WITH_DEV = ["host", "type", "dev", "event", "unit", "time"]
 _COUNTER_GROUP_COLS = ["host", "type", "dev", "event"]
 # Arc continuity must match counter grain (include ``dev`` for multi-GPU).
 _ARC_GROUP_COLS = ["host", "type", "dev", "event"]
-_NVIDIA_GROUP_KEY_EVENT_INDEX = _COLLAPSE_GROUP_COLS_WITH_DEV.index("event")
 
 _SLOW_TIER_OPT = "R=S"
 _TIER_MARKERS = frozenset({"@fast", "@full"})
@@ -1342,26 +1339,6 @@ def _dcg_delta_gap_threshold(dvals: Any) -> Any:
   return d_gap
 
 
-def _collapse_dcg_cpu_power_gauge_group(group: Any) -> Any:
-  """
-  Apply-reference DCGM collapse; production path uses vectorized helper.
-
-  Args:
-    group (Any): Group passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _collapse_dcg_cpu_power_gauge_group(None)  # doctest: +SKIP
-  """
-  vals = group["value"].to_numpy(dtype=np.float64, copy=False)
-  dvals = group["delta"].to_numpy(dtype=np.float64, copy=False)
-  vtot = _cluster_mean_sum_sorted(vals, 1.0)
-  dtot = _cluster_mean_sum_sorted(dvals, _dcg_delta_gap_threshold(dvals))
-  return pd.Series({"value": vtot, "delta": dtot})
-
-
 def _collapse_dcg_cpu_power_vectorized(ccm_df: Any, gcols: Any) -> Any:
   """
   Collapse DCGM CPU power gauges via explicit group loop (not groupby.apply).
@@ -1392,67 +1369,6 @@ def _collapse_dcg_cpu_power_vectorized(ccm_df: Any, gcols: Any) -> Any:
   if not rows:
     return _empty_delta_arc_frame()
   return DataFrame(rows)
-
-
-def _collapse_nvidia_gpu_group(group: Any) -> Any:
-  """
-  Apply-reference NVIDIA collapse; production path uses vectorized helper.
-
-  Args:
-    group (Any): Group passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _collapse_nvidia_gpu_group(None)  # doctest: +SKIP
-  """
-  # Prefer the event column so this works with/without ``dev`` in the group key.
-  if "event" in group.columns and len(group):
-    event_name = group["event"].iloc[0]
-  else:
-    key = group.name
-    event_name = (
-      key[_NVIDIA_GROUP_KEY_EVENT_INDEX] if isinstance(key, tuple) else key
-    )
-  group = group.copy()
-  group["value"] = nan_out_dcgm_numeric_blanks(
-    group["value"].to_numpy(dtype=np.float64)
-  )
-  if event_name in _NVIDIA_GPU_MAX_EVENTS:
-    return pd.Series(
-      {
-        "value": float(group["value"].max()),
-        "delta": group["delta"].mean(),
-      }
-    )
-  if event_name in _NVIDIA_GPU_MEAN_EVENTS:
-    return pd.Series(
-      {
-        "value": group["value"].mean(),
-        "delta": group["delta"].mean(),
-      }
-    )
-  if event_name in _NVIDIA_GPU_OR_EVENTS:
-    acc = 0
-    mask64 = (1 << 64) - 1
-    for v in group["value"]:
-      if pd.notna(v) and not is_dcgm_numeric_blank(v):
-        acc |= int(v) & mask64
-    return pd.Series(
-      {
-        "value": float(acc & mask64),
-        "delta": group["delta"].sum(min_count=1),
-      }
-    )
-  # Sum class and unknown events: duplicates within one ``dev`` are copies
-  # of one reading, so the value is their max; the delta still sums.
-  return pd.Series(
-    {
-      "value": group["value"].max(),
-      "delta": group["delta"].sum(min_count=1),
-    }
-  )
 
 
 _NVIDIA_GPU_KNOWN_EVENTS = frozenset().union(
@@ -3264,67 +3180,6 @@ def parse_stats_lines(
     start_idx, exclude_types_list, delta_carry=delta_carry
   )
   parser.feed_lines(lines)
-  finished = parser.finish()
-  from hpcperfstats.dbload.lib.monitor_mark_side_ingest import (
-    flush_parser_side_marks,
-  )
-
-  flush_parser_side_marks(parser)
-  return finished
-
-
-def parse_stats_file_streaming(
-  stats_file: str,
-  *,
-  start_line_idx: int = 0,
-  parse_start_idx: int = 0,
-  batch_size: int = STREAM_PARSE_LINE_BATCH,
-  exclude_types_list: Any | None = None,
-) -> Any:
-  """
-  Parse a large stats file in bounded batches without ``readlines()``.
-
-  Resume offsets must feed the file prefix through the parser so ``!`` schema
-  lines register; emission is gated by ``start_idx`` (same as
-    ``parse_stats_lines``).
-  Do not fast-forward with bare ``fd.readline()`` - that drops schema and
-    silently
-  discards every hardware stats line (RC-0).
-
-  Args:
-    stats_file (str): String for stats file.
-    start_line_idx (int): Integer value for start line idx.
-    parse_start_idx (int): Integer value for parse start idx.
-    batch_size (int): Integer value for batch size.
-    exclude_types_list (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> parse_stats_file_streaming("x", 0, 0, 0, None)  # doctest: +SKIP
-  """
-  emission_start = max(int(start_line_idx or 0), int(parse_start_idx or 0))
-  parser = IncrementalStatsParser(emission_start, exclude_types_list)
-  from hpcperfstats.dbload.lib.zstd_cli import (
-    advise_sequential_read_for_paths,
-  )
-
-  advise_sequential_read_for_paths(stats_file)
-  try:
-    with open(stats_file, "rb") as fd:
-      while True:
-        batch = _read_stats_line_batch_decode_after_lock(
-          fd,
-          stats_file,
-          batch_size,
-        )
-        if not batch:
-          break
-        parser.feed_lines(batch)
-        del batch
-  except FileNotFoundError:
-    return [], []
   finished = parser.finish()
   from hpcperfstats.dbload.lib.monitor_mark_side_ingest import (
     flush_parser_side_marks,

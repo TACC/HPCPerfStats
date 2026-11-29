@@ -68,7 +68,7 @@ Arc continuity (`_ARC_GROUP_COLS`) includes ``dev`` so multi-GPU rates stay per-
 
 ## Resume state integrity (RC-0)
 
-Any parse that resumes at a mid-file line index must accumulate schema/state from the prefix. Reference: `parse_stats_lines` feeds all lines and gates only the digit-timestamp branch on `i >= start_idx`. Streaming entry points (`parse_stats_file_streaming`, `parse_stats_file_streaming_incremental`) must match that contract. Callers must **not** `lines[start_idx:]` then parse with `start_idx=0` — that drops the `!` schema on small-file payload resume.
+Any parse that resumes at a mid-file line index must accumulate schema/state from the prefix. Reference: `parse_stats_lines` feeds all lines and gates only the digit-timestamp branch on `i >= start_idx`. The streaming entry point `parse_stats_file_streaming_incremental` (and the test-tree reference `parse_stats_file_streaming`) must match that contract. Callers must **not** `lines[start_idx:]` then parse with `start_idx=0` — that drops the `!` schema on small-file payload resume.
 
 ## Carry deltas: one wrap and one scale
 
@@ -92,7 +92,7 @@ Digit-line jobid belongs on stats ``tags`` (same value as proc ``tags2``). Colla
 - `_groupby_sum_min_count` — rest + NVIDIA sum/default slices
 - `_collapse_nvidia_gpu_vectorized` — NVIDIA event-class native aggregations
 - `_collapse_dcg_cpu_power_vectorized` — DCGM explicit group loop
-- `_collapse_nvidia_gpu_group` / `_collapse_dcg_cpu_power_gauge_group` — apply-reference only (tests)
+- Apply-references `_collapse_nvidia_gpu_group` / `_collapse_dcg_cpu_power_gauge_group` and the whole-file `parse_stats_file_streaming` live in the test tree (`hpcperfstats/tests/sync_timedb_parsing_reference.py`), not in this module
 - `_apply_counter_deltas` / `_apply_arc_and_finalize` — vectorized carry continuity for incremental flush; carry deltas unscaled until wrap + `* mult`; keep unix seconds until `to_pydatetime_or_none`
 - `_compile_schema_tokens` — SoA (`events`/`wids`/`mults`/`units`); `_append_compiled_stats_columns` extends without `zip(*compiled)`
 - `_compile_schema_bare_names` / `schema_bare` — proc basenames compiled at `!`

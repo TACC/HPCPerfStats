@@ -12,9 +12,7 @@ from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   _COLLAPSE_GROUP_COLS_WITH_DEV,
   EVENTMAPS_BY_TYPE,
   DeltaCarryState,
-  _collapse_dcg_cpu_power_gauge_group,
   _collapse_dcg_cpu_power_vectorized,
-  _collapse_nvidia_gpu_group,
   _collapse_nvidia_gpu_vectorized,
   _collapse_stats_with_deltas,
   build_stats_dataframes,
@@ -25,11 +23,15 @@ from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   load_stats_file_lines,
   parse_first_timestamp_line,
   parse_stats_file_path,
-  parse_stats_file_streaming,
   parse_stats_file_streaming_incremental,
   parse_stats_lines,
   stats_file_size_bytes,
   stats_payload_to_records,
+)
+from hpcperfstats.tests.sync_timedb_parsing_reference import (
+  _collapse_dcg_cpu_power_gauge_group,
+  _collapse_nvidia_gpu_group,
+  parse_stats_file_streaming,
 )
 
 # --- parse_stats_file_path ---

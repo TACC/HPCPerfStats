@@ -7,10 +7,12 @@ import os
 from hpcperfstats.dbload.lib import sync_timedb_parsing as parsing
 from hpcperfstats.dbload.lib.file_locking import LOCK_SUFFIX
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
-  parse_stats_file_streaming,
   parse_stats_file_streaming_incremental,
   parse_stats_lines,
   stats_payload_to_records,
+)
+from hpcperfstats.tests.sync_timedb_parsing_reference import (
+  parse_stats_file_streaming,
 )
 from hpcperfstats.tests.test_sync_timedb import _resume_schema_fixture_lines
 

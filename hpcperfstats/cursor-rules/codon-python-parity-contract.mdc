@@ -73,7 +73,7 @@ Headers at line indexes below `start_idx` open no sample. Marks waiting on them,
 |---|---|
 | `host_data_percore_collapse` / `collapse_percore_host_data` | management command over DB frames, not ingest |
 | update_metrics `jobframe.build_job_frame` sort, `series_frame`, `summary_series`, `type_detail_series`, `detail_series`, `roofline_series`, `bucket_host_means` glue | NumPy over output-sized arrays (user decision 2026-11-16: hot reductions only) |
-| `parse_stats_file_streaming` | test-only API |
+| `parse_stats_file_streaming` | test-only reference in `hpcperfstats/tests/sync_timedb_parsing_reference.py`; no production module imports it |
 | Test process pool (`HPCPERFSTATS_CODON_PROCESS_POOL=1`) line batch with `start_idx` | refuses with `RuntimeError`; production line batches are in-process |
 
 ## Overlap
