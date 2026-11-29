@@ -76,7 +76,7 @@ Closed raw segments that **cannot be ingested** (missing head, load error, `pars
 
 ## Unmapped closed raw (parsable, not in mapping)
 
-**Parsable** closed raw that is in no archive is a data gap and must block the seal of its day. Day close owns this check: `_closed_raw_not_archived` (`sync_timedb_queue_orchestrator.py`) lists the day's closed raw by name before the seal and hands every file that is a same-size member of neither the open tar nor the sealed member map to ingest (`stage_exit seal result=yielded reason=unarchived_raw n=`); quarantined (unparsable) paths are off the hot tree and never listed. Regression: `test_sync_timedb_seal_after_full_discover.py::test_seal_yields_and_requeues_raw_that_is_in_no_archive`, `test_unarchived_raw_is_in_neither_the_open_tar_nor_the_sealed_copy`.
+**Parsable** closed raw that is in no archive is a data gap and must block the seal of its day. Day close owns this check: `_closed_raw_not_archived` (`sync_timedb_queue_orchestrator.py`) lists the day's closed raw by name before the seal and hands every file that neither the open tar nor the sealed member map covers (DL-3 raw coverage above) to ingest (`stage_exit seal result=yielded reason=unarchived_raw n=`); quarantined (unparsable) paths are off the hot tree and never listed. Regression: `test_sync_timedb_seal_after_full_discover.py::test_seal_yields_and_requeues_raw_that_is_in_no_archive`, `test_unarchived_raw_is_in_neither_the_open_tar_nor_the_sealed_copy`.
 
 ## Tar removal vs DB gate
 

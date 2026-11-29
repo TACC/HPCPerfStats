@@ -120,7 +120,7 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
 
 ## Sealed-side comparisons
 
-26. **One helper for sealed-side reads:** raw-removal validation (`validate_sealed_daily_archive_for_raw_removal`), day-close reconcile and seal-skip equivalence (`_seal_skip_existing_zst_equivalent`) read the sealed side through `_sealed_archive_members_via_store_or_scan`. The legacy gz drop, merge and unlink gate (`drop_legacy_gz_if_equivalent_to_zst`, `migrate_one_daily_legacy_gz`, `unlink_legacy_gz_verified`) need per-member sha256, so they stream both archives themselves (`stream_archive_member_digests`) on the day_close thread under a seal slot, never through the members store.
+26. **One helper for sealed-side reads:** raw-removal validation (`validate_sealed_daily_archive_for_raw_removal`), day-close reconcile and seal-skip equivalence (`_seal_skip_existing_zst_equivalent`) read the sealed side through `_sealed_archive_members_via_store_or_scan`. The legacy gz drop, merge and unlink gate (`drop_legacy_gz_if_equivalent_to_zst`, `migrate_one_daily_legacy_gz`, `unlink_legacy_gz_verified`) need per-member sha256, so they stream both archives themselves (`stream_archive_member_digests`) on the day_close thread under a seal slot, never through the members store. The DL-3 prefix proof (`stream_member_prefix_digests`) likewise reads the archive itself, on the sealed-member-map worker under a seal slot, never through the members store or on an ingest thread.
     The ingest hot path never calls it.
     On a sealed-only day it takes the store single-flight path (one stream per day).
     Tests: `test_sync_timedb_archive.py::test_validate_sealed_uses_store_single_flight`, `test_sync_timedb_archive.py::test_seal_skip_store_single_flight_cold`.
