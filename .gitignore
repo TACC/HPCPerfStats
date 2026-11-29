@@ -21,7 +21,6 @@ rabbitmq-c/
 *.sh
 !scripts/*.sh
 !monitor/scripts/*.sh
-!monitor/tests/*.sh
 !monitor/tests/**/*.sh
 !tests/**/*.sh
 !cursor-hooks/agent-workspace/*.sh
@@ -51,7 +50,6 @@ rabbitmq-c/
 *.d
 .project
 .pydevproject
-stats.x
 bin/
 lib/
 !hpcperfstats/dbload/lib/
@@ -74,14 +72,9 @@ lib/
 **/*.pyo
 build/
 .build/
-doc/
 *.db
-*master.png
-*master.pdf
 *~
 .DS_Store
-sys_path_append.py
-analyze_conf.py
 *.out.*
 *.err.*
 *egg*

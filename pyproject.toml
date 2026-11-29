@@ -105,7 +105,6 @@ DJANGO_SETTINGS_MODULE = "hpcperfstats.site.hpcperfstats_site.settings"
 django_find_project = false
 filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
 markers = [
-  "django: marks tests requiring Django (dbs, settings).",
   "machine_unit_mock: site.lib.machine.tests mocks only; no DB (see hpcperfstats/conftest.py).",
   "compose_db: needs the default PostgreSQL DB; set by hpcperfstats/conftest.py, deselected by scripts/run_tests.py --no-django.",
   "live_valkey: live Valkey cache integration; requires HPCPERFSTATS_PYTEST_LIVE_VALKEY=1 and compose valkey.",
@@ -149,14 +148,10 @@ line-length = 80  # Google style guide (line length)
 indent-width = 2  # workspace Python indent (2 spaces, not 4)
 extend-exclude = [
   "migrations",
-  ".venv",
   "env",
-  ".git",
-  "__pycache__",
   ".ruff*",
   ".tools",
   "build",
-  "dist",
   # Byte copy of the workspace Claude hook; must stay parseable by the
   # system python3 3.9, which py314 ruff fixes would break.
   "cursor-hooks/hpc_claude_hooks.py",
@@ -329,7 +324,6 @@ directory = "htmlcov"
 paths = ["hpcperfstats"]
 min_confidence = 80
 ignore_decorators = [
-  "@receiver",
   "@pytest.fixture",
   "@api_view",
   "@authentication_classes",
