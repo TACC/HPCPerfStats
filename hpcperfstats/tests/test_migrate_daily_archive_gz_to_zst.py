@@ -3,6 +3,11 @@
 Each case runs the real script against a temp daily dir. A legacy .tar.gz is
 removed only after a byte-verified .tar.zst replacement exists; every failure
 path leaves the .tar.gz (and any .tar / .tar.zst) exactly as it was.
+
+Faults are injected with shim executables (``ln``, ``zstd``, ``pgrep``) in a
+per-test bin dir that ``_run`` puts first on PATH. The parity cases run the
+pipeline stage's ``drop_legacy_gz_if_equivalent_to_zst`` on the same
+fixtures and require the same accept/refuse answer.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ import gzip
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -18,6 +24,11 @@ import time
 from pathlib import Path
 
 import pytest
+
+from hpcperfstats.dbload.lib import (
+  sync_timedb_archive_helpers as helpers,
+  sync_timedb_sealed_member_map as smm,
+)
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO / "scripts" / "migrate_daily_archive_gz_to_zst.sh"
@@ -64,7 +75,20 @@ def _zst_bytes(zst: Path) -> bytes:
   ).stdout
 
 
-def _run(daily: Path, *args: str, env: dict | None = None):
+def _shim(daily: Path, name: str, body: str) -> Path:
+  """Write executable ``name`` into the bin dir ``_run`` puts first on PATH."""
+  bin_dir = daily.parent / "bin"
+  bin_dir.mkdir(exist_ok=True)
+  exe = bin_dir / name
+  exe.write_text("#!/bin/bash\n" + body)
+  exe.chmod(0o755)
+  return exe
+
+
+def _run(daily: Path, *args: str, pipeline_running: bool = False):
+  """Run the script; a ``pgrep`` shim reports whether sync_timedb runs."""
+  _shim(daily, "pgrep", f"exit {0 if pipeline_running else 1}\n")
+  env = dict(os.environ, PATH=f"{daily.parent / 'bin'}:{os.environ['PATH']}")
   return subprocess.run(
     [
       "bash",
@@ -73,7 +97,6 @@ def _run(daily: Path, *args: str, env: dict | None = None):
       str(daily),
       "--margin-gb",
       "0",
-      "--allow-running",
       "--log",
       str(daily.parent / "run.log"),
       *args,
@@ -82,6 +105,7 @@ def _run(daily: Path, *args: str, env: dict | None = None):
     text=True,
     env=env,
     timeout=120,
+    start_new_session=True,
   )
 
 
@@ -134,22 +158,19 @@ def test_truncated_gz_is_kept_and_no_zst_is_left(daily):
   assert _snapshot(daily) == before
 
 
-def test_bad_compressor_output_fails_verify_and_keeps_gz(daily, tmp_path):
+def test_bad_compressor_output_fails_verify_and_keeps_gz(daily):
   """A zstd that silently drops bytes must be caught by the sha256 compare."""
   _write_gz(daily, MEMBERS)
   before = _snapshot(daily)
-  shim = tmp_path / "bin"
-  shim.mkdir()
   real = shutil.which("zstd")
-  (shim / "zstd").write_text(
-    "#!/bin/bash\n"
+  _shim(
+    daily,
+    "zstd",
     'for a in "$@"; do [ "$a" = -o ] && { head -c -100 | '
     f'"{real}" "$@"; exit; }}; done\n'
-    f'exec "{real}" "$@"\n'
+    f'exec "{real}" "$@"\n',
   )
-  (shim / "zstd").chmod(0o755)
-  env = dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}")
-  proc = _run(daily, "--apply", env=env)
+  proc = _run(daily, "--apply")
   assert proc.returncode != 0
   assert "verify" in proc.stdout
   assert _snapshot(daily) == before
@@ -210,7 +231,7 @@ def test_day_with_open_tar_is_left_alone(daily):
 def test_stale_tmp_from_killed_run_is_replaced(daily):
   gz = _write_gz(daily, MEMBERS)
   raw = gzip.decompress(gz.read_bytes())
-  (daily / f"{DAY}.tar.zst.gz2zst.tmp").write_bytes(b"partial")
+  (daily / f"{DAY}.tar.zst.offline.tmp").write_bytes(b"partial")
   proc = _run(daily, "--apply")
   assert proc.returncode == 0, proc.stdout + proc.stderr
   assert _zst_bytes(daily / f"{DAY}.tar.zst") == raw
@@ -252,3 +273,268 @@ def test_second_concurrent_run_is_refused(daily):
   assert proc.returncode == 2
   assert "another run" in proc.stderr
   assert (daily / f"{DAY}.tar.gz").exists()
+
+
+# Stage-style member names, so the stage key (last two path components) and
+# the script key (the full name) pick the same copies.
+ROWS = [
+  ("hpcperfstats/archive/c1/100", b"a" * 5000),
+  ("hpcperfstats/archive/c1/200", os.urandom(7000)),
+]
+SMALL_DUP = [(ROWS[0][0], b"a" * 10)]
+GZ_MTIME = 1700000000
+
+
+def _ln_hook(daily: Path, action: str) -> Path:
+  """``ln`` shim: real link, record argv, then ``action`` on the new zst."""
+  real = shutil.which("ln")
+  log = daily.parent / "ln.args"
+  _shim(
+    daily,
+    "ln",
+    f'echo "$@" >>"{log}"\n'
+    f'"{real}" "$@" || exit\n'
+    'z="${@: -1}"; g="${z%.tar.zst}.tar.gz"\n'
+    f"{action}\n",
+  )
+  return log
+
+
+def _zst_read_hook(daily: Path, action: str) -> None:
+  """``zstd`` shim: after the first read of a .tar.zst run ``action``."""
+  real = shutil.which("zstd")
+  _shim(
+    daily,
+    "zstd",
+    'z="${@: -1}"; g="${z%.tar.zst}.tar.gz"\n'
+    'if [[ "$z" == *.tar.zst ]] && [ ! -e "$0.done" ]; then\n'
+    f'  : >"$0.done"; "{real}" "$@"; rc=$?\n'
+    f"  {action}\n"
+    "  exit $rc\n"
+    "fi\n"
+    f'exec "{real}" "$@"\n',
+  )
+
+
+_TRUNCATE_ZST = 'truncate -s -20 "$z"'
+_TOUCH_GZ = 'touch -d @1600000000 "$g"'
+# A valid zst that lacks the second member, written over the placed one.
+_SWAP_ZST = '"{zstd}" -q -f -o "$z" "{short}"'
+
+
+def _gz_with_mtime(daily: Path, members) -> Path:
+  gz = _write_gz(daily, members)
+  os.utime(gz, (GZ_MTIME, GZ_MTIME))
+  return gz
+
+
+def test_offline_sh_apply_refuses_allow_running(daily):
+  _gz_with_mtime(daily, ROWS)
+  before = _snapshot(daily)
+  proc = _run(daily, "--apply", "--allow-running", pipeline_running=True)
+  assert proc.returncode != 0
+  assert "--allow-running" in proc.stderr
+  assert _snapshot(daily) == before
+  proc = _run(daily, "--apply", pipeline_running=True)
+  assert proc.returncode != 0
+  assert "sync_timedb is running" in proc.stderr
+  proc = _run(daily, "--allow-running", pipeline_running=True)
+  assert proc.returncode == 0, proc.stdout + proc.stderr
+  assert "WOULD CONVERT " + DAY in proc.stdout
+  assert _snapshot(daily) == before
+
+
+def test_offline_sh_temp_name_distinct(daily):
+  """The script's temp is .offline.tmp; stage temps are never touched."""
+  gz = _gz_with_mtime(daily, ROWS)
+  raw = gzip.decompress(gz.read_bytes())
+  stage_tmps = {
+    f"{DAY}.tar.zst.gz2zst.tmp": b"stage convert temp",
+    f"{DAY}.tar.zst.gzmerge.tmp": b"stage merge temp",
+  }
+  for name, data in stage_tmps.items():
+    (daily / name).write_bytes(data)
+  args_log = _ln_hook(daily, ":")
+  proc = _run(daily, "--apply")
+  assert proc.returncode == 0, proc.stdout + proc.stderr
+  assert f"{DAY}.tar.zst.offline.tmp" in args_log.read_text()
+  assert _zst_bytes(daily / f"{DAY}.tar.zst") == raw
+  for name, data in stage_tmps.items():
+    assert (daily / name).read_bytes() == data
+  assert _names(daily) == sorted([f"{DAY}.tar.zst", *stage_tmps])
+
+
+@pytest.mark.parametrize(
+  ("path", "action", "reason"),
+  [
+    ("convert", _TRUNCATE_ZST, "pass 2: cannot re-read"),
+    ("convert", _SWAP_ZST, "pass 2: placed .tar.zst stream sha256"),
+    ("convert", _TOUCH_GZ, ".tar.gz changed"),
+    ("drop", _TRUNCATE_ZST, "pass 2: cannot re-read"),
+    ("drop", _SWAP_ZST, "pass 2: 1 .tar.gz members not in"),
+    ("drop", _TOUCH_GZ, ".tar.gz changed"),
+  ],
+  ids=[
+    "convert-zst-corrupt",
+    "convert-zst-swapped",
+    "convert-gz-touched",
+    "drop-zst-corrupt",
+    "drop-zst-swapped",
+    "drop-gz-touched",
+  ],
+)
+def test_offline_sh_two_pass_gate(daily, path, action, reason):
+  """A placed zst that no longer proves the gz, or a touched gz, keeps it."""
+  gz = _gz_with_mtime(daily, ROWS)
+  gz_bytes = gz.read_bytes()
+  short = daily.parent / "short.tar"
+  short.write_bytes(_tar_bytes(ROWS[:1]))
+  action = action.format(zstd=shutil.which("zstd"), short=short)
+  if path == "convert":
+    _ln_hook(daily, action)
+  else:
+    _write_zst(daily, ROWS)
+    _zst_read_hook(daily, action)
+  proc = _run(daily, "--apply")
+  assert proc.returncode != 0, proc.stdout
+  assert "FAIL " + DAY in proc.stdout
+  assert reason in proc.stdout
+  assert gz.read_bytes() == gz_bytes
+
+
+def test_offline_sh_kill_between_ln_and_rm(daily):
+  """Killed after placing the zst: gz kept, zst complete; rerun drops gz."""
+  gz = _gz_with_mtime(daily, ROWS)
+  raw = gzip.decompress(gz.read_bytes())
+  _ln_hook(daily, "kill -KILL 0")
+  _run(daily, "--apply")
+  zst = daily / f"{DAY}.tar.zst"
+  assert gz.exists()
+  assert _zst_bytes(zst) == raw
+  (daily.parent / "bin" / "ln").unlink()
+  proc = _run(daily, "--apply")
+  assert proc.returncode == 0, proc.stdout + proc.stderr
+  assert "DROPPED " + DAY in proc.stdout
+  assert _names(daily) == [zst.name]
+  assert _zst_bytes(zst) == raw
+
+
+_SAFE_RM_OPERANDS = {
+  '"${WORK:?}"',
+  '"$WORK/resv/$day"',
+  '"$tmp"',
+  '"$f"',
+  '"${W:?}"',
+}
+_GATE_FN = "rm_gz_verified"
+
+
+def test_offline_sh_single_gz_rm():
+  """Exactly one rm can name a gz: ``rm -f -- "$gz"`` in the gate function."""
+  # Comments blanked to equal length, so match offsets stay comparable.
+  text = re.sub(
+    r"(^|\s)#[^\n]*",
+    lambda c: c.group(1) + " " * (len(c.group(0)) - len(c.group(1))),
+    _SCRIPT.read_text(),
+  )
+  gate = re.search(
+    rf"^{_GATE_FN}\(\) \{{\n(.*?)^\}}$", text, re.MULTILINE | re.DOTALL
+  )
+  assert gate, f"gate function {_GATE_FN} not found"
+  gz_rms = []
+  rm_call = r"(?<![\w-])rm (?:-\w+ )*(?:-- )?([^;|&)'\n]+)"
+  for m in re.finditer(rm_call, text):
+    operands = m.group(1).split()
+    assert operands, m.group(0)
+    if all(op in _SAFE_RM_OPERANDS for op in operands):
+      continue
+    gz_rms.append((m.start(), operands))
+  assert len(gz_rms) == 1, gz_rms
+  start, operands = gz_rms[0]
+  assert operands == ['"$gz"']
+  assert gate.start(1) <= start < gate.end(1)
+
+
+def test_offline_sh_drop_only_chosen_set(daily):
+  """A smaller in-archive duplicate need not be in the zst (chosen set)."""
+  gz = _gz_with_mtime(daily, SMALL_DUP + ROWS)
+  zst = _write_zst(daily, ROWS)
+  zst_before = zst.read_bytes()
+  proc = _run(daily, "--apply")
+  assert proc.returncode == 0, proc.stdout + proc.stderr
+  assert "DROPPED " + DAY in proc.stdout
+  assert not gz.exists()
+  assert zst.read_bytes() == zst_before
+
+
+_OTHER_BYTES = [(ROWS[0][0], b"y" * len(ROWS[0][1])), ROWS[1]]
+_PARITY = {
+  "match": (ROWS, ROWS, False, True),
+  "member-missing": (ROWS, ROWS[:1], False, False),
+  "same-size-other-bytes": (ROWS, _OTHER_BYTES, False, False),
+  "touched-gz": (ROWS, ROWS, True, False),
+  "smaller-duplicate": (SMALL_DUP + ROWS, ROWS, False, True),
+  "gz-copy-larger": ([(ROWS[0][0], b"a" * 9000), ROWS[1]], ROWS, False, False),
+}
+
+
+def _stage_drop(daily: Path, gz_rows, zst_rows, touch, monkeypatch) -> bool:
+  gz = _gz_with_mtime(daily, gz_rows)
+  zst = _write_zst(daily, zst_rows)
+  smm._CACHE.clear()
+  real = helpers.stream_archive_member_digests
+  touched = []
+
+  def _stream_then_touch(path, *args, **kwargs):
+    out = real(path, *args, **kwargs)
+    if touch and str(path) == str(zst) and not touched:
+      touched.append(path)
+      os.utime(gz, (1600000000, 1600000000))
+    return out
+
+  monkeypatch.setattr(
+    helpers, "stream_archive_member_digests", _stream_then_touch
+  )
+  dropped = helpers.drop_legacy_gz_if_equivalent_to_zst(
+    str(gz), str(zst), log_fn=None
+  )
+  monkeypatch.setattr(helpers, "stream_archive_member_digests", real)
+  assert dropped == (not gz.exists())
+  return dropped
+
+
+def _sh_drop(daily: Path, gz_rows, zst_rows, touch) -> bool:
+  gz = _gz_with_mtime(daily, gz_rows)
+  _write_zst(daily, zst_rows)
+  if touch:
+    _zst_read_hook(daily, _TOUCH_GZ)
+  _run(daily, "--apply")
+  return not gz.exists()
+
+
+@pytest.mark.parametrize("case", sorted(_PARITY))
+def test_gz_gate_parity_stage_vs_offline_sh(tmp_path, monkeypatch, case):
+  """The stage drop-only and the script accept and refuse alike."""
+  gz_rows, zst_rows, touch, want = _PARITY[case]
+  stage_dir = tmp_path / "stage" / "daily_archive"
+  sh_dir = tmp_path / "sh" / "daily_archive"
+  stage_dir.mkdir(parents=True)
+  sh_dir.mkdir(parents=True)
+  stage = _stage_drop(stage_dir, gz_rows, zst_rows, touch, monkeypatch)
+  sh = _sh_drop(sh_dir, gz_rows, zst_rows, touch)
+  assert (stage, sh) == (want, want)
+
+
+def test_gz_gate_parity_convert_stream_sha256(daily):
+  """The script's logged sha256 is the stage's whole-stream sha256."""
+  gz = _gz_with_mtime(daily, SMALL_DUP + ROWS)
+  raw = gzip.decompress(gz.read_bytes())
+  digest = helpers.stream_archive_member_digests(str(gz))
+  assert digest.stream_sha256 == hashlib.sha256(raw).hexdigest()
+  proc = _run(daily, "--apply")
+  assert proc.returncode == 0, proc.stdout + proc.stderr
+  logged = re.search(r"DONE \S+ .* sha256=([0-9a-f]{64})", proc.stdout)
+  assert logged, proc.stdout
+  assert logged.group(1) == digest.stream_sha256
+  assert _zst_bytes(daily / f"{DAY}.tar.zst") == raw
+  assert not gz.exists()

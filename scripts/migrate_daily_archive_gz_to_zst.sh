@@ -4,6 +4,7 @@
 # verified replacement exists; on any error the day is left exactly as found.
 #
 # Run with the sync_timedb pipeline STOPPED. Dry run by default; --apply acts.
+# --allow-running is accepted for the dry run only.
 # In the pipeline container, as hpcperfstats (keeps owner/mode):
 #   bash /home/hpcperfstats/scripts/migrate_daily_archive_gz_to_zst.sh [--apply]
 #
@@ -13,17 +14,25 @@
 #     against the new .tar.zst)
 #   no .tar.zst -> convert: the gzip stream is decompressed with
 #     zstd --format=gzip (CRC + length checked) and recompressed with
-#     zstd -T<threads> -<level> into <day>.tar.zst.gz2zst.tmp while the uncompressed
-#     bytes are hashed; the tmp is then decompressed again and must hash to
-#     the same sha256 (byte-identical tar, duplicates and all). Then owner/mode
-#     are copied, fsync, the tmp is hard-linked to <day>.tar.zst (fails if one
-#     appeared) and only then is the .tar.gz removed
-#   .tar.zst exists -> drop the gz only if every regular-file member of the gz
-#     (name, size, sha256 of its bytes) is also in the zst; otherwise both are
-#     kept and the missing members are logged (KEEP BOTH)
+#     zstd -T<threads> -<level> into <day>.tar.zst.offline.tmp while the
+#     uncompressed stream and its members are hashed; the tmp is then
+#     decompressed again and must hash to the same sha256 (byte-identical tar,
+#     duplicates and all). Then owner/mode are copied, fsync, the tmp is
+#     hard-linked to <day>.tar.zst (fails if one appeared) and the gz goes
+#     through the gate below
+#   .tar.zst exists -> drop the gz only if, for every member name of the gz,
+#     the gz's chosen copy (largest; on equal size the later one) has the size
+#     and sha256 of the zst's chosen copy of that name; smaller duplicate
+#     copies in the gz are not required. Otherwise both are kept and the
+#     missing members are logged (KEEP BOTH)
+# Gate (rm_gz_verified, the only rm of a .tar.gz): re-read the placed
+# .tar.zst, prove every chosen gz member (name, size, sha256) is in it (and
+# for a convert that its whole stream has the gz stream sha256), recheck the
+# gz size, mtime and inode taken before the first read, then remove the gz.
 # A gz or zst that does not decompress cleanly is never removed (FAIL).
-# The .tar.gz is re-checked (size, mtime, inode) right before it is removed.
-# Only one run at a time (flock on <daily>/.migrate_daily_archive_gz_to_zst.lock).
+# The pipeline's own temps (<day>.tar.zst.gz2zst.tmp, .gzmerge.tmp) are never
+# touched. Only one run at a time (flock on
+# <daily>/.migrate_daily_archive_gz_to_zst.lock).
 set -uo pipefail
 
 DAILY=/hpcperfstats/daily_archive
@@ -70,6 +79,10 @@ while [ $# -gt 0 ]; do
 done
 
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "--jobs must be a positive integer" >&2; exit 2; }
+if [ "$APPLY" -eq 1 ] && [ "$ALLOW_RUNNING" -eq 1 ]; then
+  echo "--allow-running is for the dry run only; stop the pipeline before --apply" >&2
+  exit 2
+fi
 for bin in zstd sha256sum mkfifo tee awk stat df python3 pgrep flock ln; do
   command -v "$bin" >/dev/null || { echo "missing $bin" >&2; exit 2; }
 done
@@ -93,16 +106,32 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/migrate_gz_to_zst.XXXXXX") || exit 2
 trap 'rm -rf "${WORK:?}"' EXIT
 log "start apply=$APPLY jobs=$JOBS daily=$DAILY level=$LEVEL threads=$THREADS margin=${MARGIN_GB}GiB"
 
-# Reads a tar stream on stdin; prints one sorted line per regular file:
-# "<sha256>\t<size>\t<json name>". Exits non-zero on any tar error.
+# Reads a tar stream on stdin; prints one sorted line per member name, for
+# its chosen copy (largest; on equal size the later one):
+# "<sha256>\t<size>\t<json name>". With a file argument, also writes the
+# sha256 of the whole stream (read to EOF) there. Exits non-zero on any tar
+# error.
 cat >"$WORK/member_hashes.py" <<'PY'
 import hashlib
 import json
 import sys
 import tarfile
 
-rows = []
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|", bufsize=8 << 20) as tf:
+
+class HashingReader:
+  def __init__(self, raw):
+    self.raw = raw
+    self.hash = hashlib.sha256()
+
+  def read(self, n=-1):
+    data = self.raw.read(n)
+    self.hash.update(data)
+    return data
+
+
+src = HashingReader(sys.stdin.buffer)
+chosen = {}
+with tarfile.open(fileobj=src, mode="r|", bufsize=8 << 20) as tf:
   for m in tf:
     if not m.isreg():
       continue
@@ -117,9 +146,20 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|", bufsize=8 << 20) as tf:
       n += len(chunk)
     if n != m.size:
       sys.exit("short member %s: %d of %d bytes" % (m.name, n, m.size))
-    rows.append("%s\t%d\t%s" % (h.hexdigest(), m.size, json.dumps(m.name)))
-for row in sorted(set(rows)):
+    prev = chosen.get(m.name)
+    if prev is None or m.size >= prev[0]:
+      chosen[m.name] = (m.size, h.hexdigest())
+while src.read(8 << 20):
+  pass
+rows = [
+  "%s\t%d\t%s" % (sha, size, json.dumps(name))
+  for name, (size, sha) in chosen.items()
+]
+for row in sorted(rows):
   print(row)
+if len(sys.argv) > 1:
+  with open(sys.argv[1], "w") as out:
+    out.write(src.hash.hexdigest() + "\n")
 PY
 
 mkdir -p "$WORK/res" "$WORK/resv" "$WORK/day" "$WORK/freed"
@@ -139,15 +179,43 @@ reserve() {
   ) 9>"$WORK/resv.lock"
 }
 
+# The only rm of a .tar.gz. Pass 2: re-read the placed .tar.zst $2 by path and
+# prove it holds every chosen gz member listed in $4 (name, size, sha256);
+# with a gz stream sha256 in $5 (convert) its whole stream must also hash to
+# it. Then the gz $1 size, mtime and inode must still be the snapshot $3 taken
+# before pass 1. Scratch files go to $6. On any failure prints the reason,
+# keeps the gz and returns 1.
+rm_gz_verified() {
+  local gz=$1 zst=$2 before=$3 want=$4 stream=$5 W=$6 st
+  zstd -dc -- "$zst" 2>"$W/p2.err" |
+    python3 -I "$WORK/member_hashes.py" "$W/p2.sha" >"$W/p2.lst" 2>>"$W/p2.err"
+  st=("${PIPESTATUS[@]}")
+  if [ "${st[0]}" -ne 0 ] || [ "${st[1]}" -ne 0 ]; then
+    echo "pass 2: cannot re-read the placed .tar.zst: $(head -1 "$W/p2.err")"; return 1
+  fi
+  if [ -n "$stream" ] && [ "$(cat "$W/p2.sha")" != "$stream" ]; then
+    echo "pass 2: placed .tar.zst stream sha256 $(cat "$W/p2.sha") is not the .tar.gz $stream"; return 1
+  fi
+  LC_ALL=C comm -23 "$want" "$W/p2.lst" >"$W/p2.missing"
+  if [ -s "$W/p2.missing" ]; then
+    echo "pass 2: $(wc -l <"$W/p2.missing") .tar.gz members not in the placed .tar.zst"; return 1
+  fi
+  if [ "$(stat -c '%s %Y %i' "$gz")" != "$before" ]; then
+    echo ".tar.gz changed since it was first read (is the pipeline running?)"; return 1
+  fi
+  rm -f -- "$gz" || { echo "cannot remove the .tar.gz"; return 1; }
+  sync -f "$zst" 2>/dev/null || sync
+}
+
 # One day. Writes "<status> <n>" to $WORK/res/<day>: status
 # converted|dropped|skip|fail|space; n = bytes freed (gz size on a dry run) or,
 # for space, the freed count when the day was turned away.
 migrate_day() {
-  local gz=$1 day zst tar tmp size W before src dst zsize st need room stamp
+  local gz=$1 day zst tar tmp size W before src dst zsize st need room stamp why
   day=$(basename "$gz" .tar.gz)
   zst="$DAILY/$day.tar.zst"
   tar="$DAILY/$day.tar"
-  tmp="$zst.gz2zst.tmp"
+  tmp="$zst.offline.tmp"
   size=$(stat -c %s "$gz")
   W="$WORK/day/$day"
   mkdir -p "$W"
@@ -165,9 +233,13 @@ migrate_day() {
   if [ -e "$tar" ]; then
     skip "open .tar present; seal it with seal_open_daily_tars_to_zst.sh, then re-run"; return
   fi
+  if [ "$APPLY" -eq 1 ] && [ -e "$tmp" ]; then
+    log "removing leftover $tmp from an earlier run"
+    rm -f -- "$tmp"; mark_freed "$day"
+  fi
 
   if [ -f "$zst" ]; then
-    # gz + zst: drop the gz only if every gz member is a byte copy in the zst.
+    # gz + zst: drop the gz only if every chosen gz copy is in the zst.
     before=$(stat -c '%s %Y %i' "$gz")
     zstd -dc --format=gzip -- "$gz" 2>"$W/g.err" |
       python3 -I "$WORK/member_hashes.py" >"$W/g.lst" 2>>"$W/g.err"
@@ -183,18 +255,16 @@ migrate_day() {
     fi
     LC_ALL=C comm -23 "$W/g.lst" "$W/z.lst" >"$W/missing"
     if [ -s "$W/missing" ]; then
-      log "KEEP BOTH $day: $(wc -l <"$W/missing") of $(wc -l <"$W/g.lst") .tar.gz members are not byte copies in the .tar.zst, e.g. $(head -3 "$W/missing" | cut -f2- | tr '\t\n' '  ')"
+      log "KEEP BOTH $day: $(wc -l <"$W/missing") of $(wc -l <"$W/g.lst") .tar.gz members (largest copy per name) are not byte copies in the .tar.zst, e.g. $(head -3 "$W/missing" | cut -f2- | tr '\t\n' '  ')"
       result skip; return
     fi
     if [ "$APPLY" -eq 0 ]; then
       log "WOULD DROP $day $(gib "$size")GiB: all $(wc -l <"$W/g.lst") members are in the .tar.zst"
       result dropped "$size"; return
     fi
-    if [ "$(stat -c '%s %Y %i' "$gz")" != "$before" ] || [ ! -f "$zst" ]; then
-      fail "files changed while checking (is the pipeline running?)"; return
+    if ! why=$(rm_gz_verified "$gz" "$zst" "$before" "$W/g.lst" "" "$W"); then
+      fail "$why"; return
     fi
-    rm -f -- "$gz"
-    sync -f "$zst" 2>/dev/null || sync
     mark_freed "$day"
     log "DROPPED $day $(gib "$size")GiB: all $(wc -l <"$W/g.lst") members are in the .tar.zst"
     result dropped "$size"; return
@@ -203,10 +273,6 @@ migrate_day() {
   if [ "$APPLY" -eq 0 ]; then
     log "WOULD CONVERT $day $(gib "$size")GiB"
     result converted "$size"; return
-  fi
-  if [ -e "$tmp" ]; then
-    log "removing leftover $tmp from an earlier run"
-    rm -f -- "$tmp"; mark_freed "$day"
   fi
   need=$size
   if ! room=$(reserve "$need" "$day"); then
@@ -218,7 +284,7 @@ migrate_day() {
   before=$(stat -c '%s %Y %i' "$gz")
   log "CONVERT $day $(gib "$size")GiB"
   mkfifo "$W/fifo"
-  sha256sum <"$W/fifo" >"$W/src.sha" &
+  python3 -I "$WORK/member_hashes.py" "$W/src.sha" <"$W/fifo" >"$W/g.lst" 2>"$W/h.err" &
   local shapid=$!
   zstd -dc --format=gzip -- "$gz" 2>"$W/d.err" | tee "$W/fifo" |
     zstd -T"$THREADS" "-$LEVEL" -q -f -o "$tmp" 2>"$W/c.err"
@@ -229,10 +295,13 @@ migrate_day() {
   if [ "${st[0]}" -ne 0 ] || [ -s "$W/d.err" ]; then
     fail "gzip decompress (corrupt or truncated .tar.gz?): $(head -1 "$W/d.err")"; return
   fi
-  if [ "${st[1]}" -ne 0 ] || [ "${st[2]}" -ne 0 ] || [ -s "$W/c.err" ] || [ "$shrc" -ne 0 ]; then
+  if [ "$shrc" -ne 0 ]; then
+    fail "cannot list .tar.gz members: $(head -1 "$W/h.err")"; return
+  fi
+  if [ "${st[1]}" -ne 0 ] || [ "${st[2]}" -ne 0 ] || [ -s "$W/c.err" ]; then
     fail "compress: $(head -1 "$W/c.err")"; return
   fi
-  src=$(cut -d' ' -f1 "$W/src.sha")
+  src=$(cat "$W/src.sha")
   dst=$(zstd -dc -- "$tmp" 2>"$W/v.err" | sha256sum)
   st=("${PIPESTATUS[@]}")
   dst=${dst%% *}
@@ -250,10 +319,9 @@ migrate_day() {
   fi
   rm -f -- "$tmp"
   sync -f "$zst" 2>/dev/null || sync
-  if [ "$(stat -c %s "$zst")" -le 0 ]; then
-    fail ".tar.zst empty after placing it"; return
+  if ! why=$(rm_gz_verified "$gz" "$zst" "$before" "$W/g.lst" "$src" "$W"); then
+    fail "$why (placed .tar.zst kept)"; return
   fi
-  rm -f -- "$gz"
   mark_freed "$day"
   zsize=$(stat -c %s "$zst")
   log "DONE $day gz=$(gib "$size")GiB zst=$(gib "$zsize")GiB sha256=$src"
