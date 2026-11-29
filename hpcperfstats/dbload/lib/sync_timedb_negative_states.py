@@ -320,6 +320,14 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "skipped_no_gz": "repair_reseal",
     "skipped_no_work": "retryable_reclassify",
   },
+  # DL-3 delete gate ``delete_deferred`` tags (raw kept, entry stays
+  # ``verified``; the next ``apply_batch_delete`` re-checks).
+  "delete_deferred": {
+    "active_ingest": "cooperative_retry",
+    "write_lock_contended": "cooperative_retry",
+    "sealed_copy_unproven": "map_rebuild_retry",
+    "dl3_prefix_pending": "prefix_worker_retry",
+  },
   # Sticky members-store ``day_skip`` kinds.
   "day_skip_kind": {
     "open_tar_gnu_tvf_failed": "revalidate_or_salvage",
@@ -340,7 +348,7 @@ def negative_state_exit(domain: str, value: str) -> str:
 
   Args:
     domain (str): Table name (``ingest_outcome``, ``day_close_outcome``,
-      ``day_removal_status``, ``day_skip_kind``).
+      ``day_removal_status``, ``delete_deferred``, ``day_skip_kind``).
     value (str): The negative value observed.
 
   Returns:

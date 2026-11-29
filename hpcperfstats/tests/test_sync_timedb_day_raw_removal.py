@@ -3429,3 +3429,49 @@ def test_unmanifested_raw_memo_rewalks_after_zst_or_manifest_change(
   os.utime(zst, ns=(1, 1))
   assert blocking_closed_raw_remains_for_day(tar_path) == {}
   assert len(walks) == 3, "zst identity change re-walks"
+
+
+def test_delete_defers_while_dl3_prefix_pending(tmp_path, dl3_prefix_drain):
+  """R2-5: a raw whose sealed copy is larger is deleted only after the
+  worker proves the prefix; until then the delete defers and keeps it."""
+  day = datetime(2026, 8, 27)
+  seg, _other = _two_segments(tmp_path, day)
+  raw_bytes = seg.read_bytes()
+  seg.write_bytes(raw_bytes + b"later line\n")
+  tar_path, zst = _seal_day(tmp_path, seg, day)
+  seg.write_bytes(raw_bytes)  # raw is the prefix of its sealed copy
+  os.remove(tar_path)
+  coord = _make_coordinator(tmp_path)
+  state = _verified_ready_state(coord, tar_path, zst, [seg])
+
+  coord.apply_batch_delete(tar_path)
+
+  assert seg.is_file()
+  entry = state._manifest["entries"][str(seg)]
+  assert entry.get("delete_deferred") == "dl3_prefix_pending"
+  assert entry["status"] == "verified"
+  dl3_prefix_drain()
+  coord.apply_batch_delete(tar_path)
+  assert not seg.is_file()
+  assert state._manifest["entries"][str(seg)].get("deleted")
+
+
+def test_delete_keeps_raw_when_larger_sealed_copy_differs(
+  tmp_path, dl3_prefix_drain
+):
+  day = datetime(2026, 8, 28)
+  seg, _other = _two_segments(tmp_path, day)
+  raw_bytes = seg.read_bytes()
+  seg.write_bytes(b"X" + raw_bytes[1:] + b"later line\n")
+  tar_path, zst = _seal_day(tmp_path, seg, day)
+  seg.write_bytes(raw_bytes)
+  os.remove(tar_path)
+  coord = _make_coordinator(tmp_path)
+  state = _verified_ready_state(coord, tar_path, zst, [seg])
+  coord.apply_batch_delete(tar_path)
+  dl3_prefix_drain()
+  coord.apply_batch_delete(tar_path)
+  assert seg.is_file()
+  entry = state._manifest["entries"][str(seg)]
+  assert not entry.get("deleted")
+  assert entry["status"] == "skipped_not_in_archive"

@@ -54,6 +54,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   classify_removable_raw_paths_for_open_tar,
   ensure_daily_tar_restored_for_append,
   filter_remaining_raw_aligned_to_tar,
+  get_tar_member_name,
   quarantine_dir_for_archive,
   remaining_raw_by_gz_has_paths_on_disk,
   remove_pre_restore_tar_copies,
@@ -72,7 +73,10 @@ from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   save_persistence_document,
 )
 from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+  COVERED,
+  DL3_PREFIX_PENDING,
   archive_identity,
+  raw_member_coverage,
   raw_path_in_sealed_members,
   sealed_members_lookup,
 )
@@ -1271,7 +1275,7 @@ class _DayRawRemovalState:
     adopted = [] if members is None else found
     sealed_n = 0
     for path in adopted:
-      in_sealed = raw_path_in_sealed_members(path, members)
+      in_sealed = raw_path_in_sealed_members(path, members, zst_path)
       sealed_n += in_sealed
       self._record_entry(
         path,
@@ -2643,13 +2647,13 @@ class _DayRawRemovalState:
         return 0
       self._manifest["phase"] = PHASE_DELETING
     # INV-COPY (DL-2/DL-3): a stored ``verified`` status is not proof. Delete
-    # only when the raw file is a same-size member of the sealed archive that
-    # is on disk now, answered by the persisted sealed member map (T0: one
-    # stat + dict lookups; never a zst stream on this path).
-    sealed_members = None
+    # only when the sealed archive on disk now covers the raw file (same
+    # size, or larger with a cached prefix proof), answered by the persisted
+    # sealed member map (T0: stats + dict lookups; never a zst stream here).
+    sealed_members = sealed_path = None
     for sealed in compressed_sibling_paths(self.tar_path):
       if os.path.isfile(sealed):
-        sealed_members = sealed_members_lookup(sealed)
+        sealed_members, sealed_path = sealed_members_lookup(sealed), sealed
         break
     for path in sorted(entries.keys()):
       if max_deletes and deleted >= max_deletes:
@@ -2699,14 +2703,23 @@ class _DayRawRemovalState:
           if isinstance(entry, dict):
             entry["delete_deferred"] = "active_ingest"
         continue
-      if sealed_members is None or not raw_path_in_sealed_members(
-        path, sealed_members
-      ):
+      coverage = (
+        None
+        if sealed_members is None
+        else raw_member_coverage(
+          path,
+          sealed_members.get(get_tar_member_name(path)),
+          sealed_path,
+        )
+      )
+      if coverage != COVERED:
         with self._lock:
           entry = entries.get(path)
           if isinstance(entry, dict):
-            if sealed_members is None:
+            if coverage is None:
               entry["delete_deferred"] = "sealed_copy_unproven"
+            elif coverage == DL3_PREFIX_PENDING:
+              entry["delete_deferred"] = DL3_PREFIX_PENDING
             else:
               entry["status"] = "skipped_not_in_archive"
               entry["reason"] = "not_in_sealed_archive_at_delete"

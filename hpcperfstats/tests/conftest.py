@@ -28,6 +28,37 @@ def _daily_gz_unlink_gate_guard(monkeypatch: Any) -> Iterator[list[str]]:
 
 
 @pytest.fixture
+def dl3_prefix_drain(monkeypatch: Any) -> Any:
+  """Run the sealed-member-map worker inline: return a drain callable.
+
+  Swaps in a fresh worker queue, pending set, prefix requests and prefix
+  cache (a worker thread an earlier test started stays blocked on the old
+  queue), and stops ``_start_worker`` from starting a thread, so a test
+  decides exactly when queued prefix checks run.
+  """
+  import queue
+  from collections import OrderedDict
+
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  monkeypatch.setattr(smm, "_REBUILD_QUEUE", queue.Queue())
+  monkeypatch.setattr(smm, "_REBUILD_PENDING", set())
+  monkeypatch.setattr(smm, "_PREFIX_REQUESTS", {})
+  monkeypatch.setattr(smm, "_PREFIX_CACHE", OrderedDict())
+  monkeypatch.setattr(smm, "_PREFIX_MISMATCH_LOG_STATE", {})
+  monkeypatch.setattr(smm, "_start_worker", lambda: None)
+
+  def drain() -> int:
+    """Run every item queued now once; an item the worker requeues waits."""
+    queued = smm._REBUILD_QUEUE.qsize()
+    for _ in range(queued):
+      smm._run_worker_item(smm._REBUILD_QUEUE.get_nowait())
+    return queued
+
+  return drain
+
+
+@pytest.fixture
 def pyext() -> Iterator[Any]:
   """Baked Codon parse pyext from ``HPCPERFSTATS_CODON_PYEXT_DIR``.
 

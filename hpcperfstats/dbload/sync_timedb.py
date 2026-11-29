@@ -5542,6 +5542,33 @@ def _lookup_existing_members_for_archive_append(
   return members, members_source
 
 
+def _members_archive(
+  members_source: str, archive_fname: str, archive_tar_fname: str
+) -> str:
+  """
+  Return the archive a member map from the append lookup describes.
+
+  ``tar_scan`` maps list the open tar; every other source lists the sealed
+  archive. DL-3 prefix coverage keys its cache on that archive's identity.
+
+  Args:
+    members_source (str): Source token from
+      ``_lookup_existing_members_for_archive_append``.
+    archive_fname (str): Sealed daily archive path.
+    archive_tar_fname (str): Open daily tar path.
+
+  Returns:
+    str: The archive path.
+
+  Examples:
+    >>> _members_archive("tar_scan", "/d/a.tar.zst", "/d/a.tar")
+    '/d/a.tar'
+    >>> _members_archive("sealed_map", "/d/a.tar.zst", "/d/a.tar")
+    '/d/a.tar.zst'
+  """
+  return archive_tar_fname if members_source == "tar_scan" else archive_fname
+
+
 def _log_archive_job_begin(archive_tar_fname: Any, members_source: Any) -> int:
   """
   Capture tar size for archive_job_done; DEBUG-only begin line.
@@ -5783,7 +5810,12 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
 
     mapped_n = len(stats_files)
     stats_files_to_tar = filter_files_to_add_to_archive(
-      stats_files, existing_members, debug=DEBUG
+      stats_files,
+      existing_members,
+      debug=DEBUG,
+      archive_path=_members_archive(
+        members_source, archive_fname, archive_tar_fname
+      ),
     )
     to_add_n = len(stats_files_to_tar)
     appended_n = 0
@@ -5879,7 +5911,12 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
         )
         _ensure_job_begin_logged(members_source)
         stats_files_to_tar = filter_files_to_add_to_archive(
-          stats_files, existing_members, debug=DEBUG
+          stats_files,
+          existing_members,
+          debug=DEBUG,
+          archive_path=_members_archive(
+            members_source, archive_fname, archive_tar_fname
+          ),
         )
         to_add_n = len(stats_files_to_tar)
         if not stats_files_to_tar:
@@ -5956,7 +5993,12 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
         else:
           existing_after = {}
         to_retry = filter_files_to_add_to_archive(
-          stats_files_to_tar, existing_after, debug=DEBUG
+          stats_files_to_tar,
+          existing_after,
+          debug=DEBUG,
+          archive_path=_members_archive(
+            members_source, archive_fname, archive_tar_fname
+          ),
         )
         if to_retry:
           if not _restore_daily_tar_or_log_failure(

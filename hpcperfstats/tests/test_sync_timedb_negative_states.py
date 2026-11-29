@@ -46,3 +46,24 @@ def test_write_failed_outcome_is_environment_requeue():
   )
   src = inspect.getsource(st)
   assert src.count('outcome="ingested" if ingest_ok else "write_failed"') == 2
+
+
+def test_delete_deferred_values_have_exit_entries():
+  """Every ``delete_deferred`` tag the DL-3 delete gate writes has an exit,
+  including the R2-5 ``dl3_prefix_pending`` (worker fills the prefix cache).
+  """
+  import inspect
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_day_raw_removal as drr,
+    sync_timedb_sealed_member_map as smm,
+  )
+
+  table = ns.SYNC_TIMEDB_NEGATIVE_STATE_EXITS["delete_deferred"]
+  assert ns.negative_state_exit("delete_deferred", smm.DL3_PREFIX_PENDING) == (
+    "prefix_worker_retry"
+  )
+  src = inspect.getsource(drr._DayRawRemovalState._apply_batch_delete_body)
+  for tag in ("active_ingest", "sealed_copy_unproven", "write_lock_contended"):
+    assert f'"{tag}"' in src and tag in table
+  assert "DL3_PREFIX_PENDING" in src

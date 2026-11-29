@@ -9617,3 +9617,134 @@ def test_seal_guard_merge_kill_at_every_step(tmp_path, monkeypatch, step):
   )
   assert isinstance(out, dict), (step, out)
   assert set(_g6_listing(zst)) == {"h/a", "h/b", "h/z"}
+
+
+# --- DL-3 size >= coverage with the cached prefix proof (R2-3, R2-5) ---
+
+
+def _dl3_day(tmp_path, archived, raw, *, zst=False):
+  """Daily archive with ``h/1`` = ``archived`` beside raw ``h/1`` = ``raw``.
+
+  Returns ``(compressed_path, archive_path, raw_path)``: the archive is the
+  open ``<day>.tar``, or (``zst=True``) only its sealed ``.tar.zst``.
+  """
+  daily = tmp_path / "daily"
+  daily.mkdir(exist_ok=True)
+  tar = daily / "2026-03-05.tar"
+  with tarfile.open(tar, "w") as tf:
+    info = tarfile.TarInfo("hpcperfstats/archive/h/1")
+    info.size = len(archived)
+    tf.addfile(info, io.BytesIO(archived))
+  compressed = str(daily / "2026-03-05.tar.zst")
+  archive = str(tar)
+  if zst:
+    subprocess.run(["zstd", "-q", "-f", "-o", compressed, str(tar)], check=True)
+    tar.unlink()
+    archive = compressed
+  host = tmp_path / "h"
+  host.mkdir(exist_ok=True)
+  raw_path = host / "1"
+  raw_path.write_bytes(raw)
+  return compressed, archive, str(raw_path)
+
+
+def _dl3_callers(compressed, archive, raw, archived_size):
+  """What each DL-3 caller answers: covered (skip append / deletable)."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
+  members = {"h/1": archived_size}
+  return (
+    not filter_files_to_add_to_archive([raw], members, archive_path=archive),
+    get_verified_files_to_remove([raw], members, archive_path=archive) == [raw],
+    raw_path_in_sealed_members(raw, members, archive),
+    helpers.daily_archive_has_member_with_size(
+      compressed, "h/1", os.path.getsize(raw), raw_path=raw
+    ),
+  )
+
+
+def test_raw_covered_when_archived_copy_is_prefix_extension(
+  tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  """A larger copy whose first raw_size bytes are the raw covers it.
+
+  Before the worker proves the prefix the result is unknown: no caller
+  counts the raw as covered (an append re-appends, a delete defers).
+  """
+  compressed, archive, raw = _dl3_day(tmp_path, b"abcdef", b"abc")
+  assert _dl3_callers(compressed, archive, raw, 6) == (False,) * 4
+  dl3_prefix_drain()
+  assert _dl3_callers(compressed, archive, raw, 6) == (True,) * 4
+
+
+def test_raw_covered_by_sealed_prefix_extension(
+  tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  if not shutil.which("zstd"):
+    pytest.skip("zstd not on PATH")
+  _compressed, archive, raw = _dl3_day(tmp_path, b"abcdef", b"abc", zst=True)
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
+  assert not raw_path_in_sealed_members(raw, {"h/1": 6}, archive)
+  dl3_prefix_drain()
+  assert raw_path_in_sealed_members(raw, {"h/1": 6}, archive)
+
+
+def test_raw_larger_than_archived_copy_is_never_covered(
+  tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  compressed, archive, raw = _dl3_day(tmp_path, b"abc", b"abcdef")
+  assert _dl3_callers(compressed, archive, raw, 3) == (False,) * 4
+  assert dl3_prefix_drain() == 0, "a smaller archived copy queues nothing"
+  assert _dl3_callers(compressed, archive, raw, 3) == (False,) * 4
+
+
+def test_raw_not_covered_when_larger_copy_has_different_leading_bytes(
+  tmp_path, dl3_prefix_drain, monkeypatch, _clear_daily_archive_members_cache
+):
+  """Mismatch: the raw is kept and re-appended; WARNING once per day."""
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  lines = []
+  monkeypatch.setattr(smm, "log_print", lambda m, **k: lines.append(m))
+  compressed, archive, raw = _dl3_day(tmp_path, b"xbcdef", b"abc")
+  raw2 = os.path.join(os.path.dirname(raw), "2")
+  with open(raw2, "wb") as fh:
+    fh.write(b"q")
+  smm.raw_member_coverage(raw, 6, archive)
+  smm.raw_member_coverage(raw2, 6, archive)
+  dl3_prefix_drain()
+  for _ in range(3):
+    assert _dl3_callers(compressed, archive, raw, 6) == (False,) * 4
+    assert smm.raw_member_coverage(raw2, 6, archive) == smm.NOT_COVERED
+  assert os.path.isfile(raw)
+  warns = [ln for ln in lines if "WARNING dl3 prefix mismatch" in ln]
+  assert len(warns) == 1, lines
+  assert "day=2026-03-05" in warns[0] and f"raw={raw}" in warns[0]
+  assert "member=h/1" in warns[0] and f"archive={archive}" in warns[0]
+  # After the interval the next line carries the suppressed count.
+  state = smm._PREFIX_MISMATCH_LOG_STATE["2026-03-05"]
+  state[0] -= smm._PREFIX_MISMATCH_LOG_INTERVAL_S + 1
+  smm.raw_member_coverage(raw, 6, archive)
+  warns = [ln for ln in lines if "WARNING dl3 prefix mismatch" in ln]
+  assert len(warns) == 2 and "suppressed_n=" in warns[1]
+
+
+def test_equal_size_coverage_unchanged(
+  tmp_path, dl3_prefix_drain, monkeypatch, _clear_daily_archive_members_cache
+):
+  """Equal size is covered at once, with no prefix read or request."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  def no_read(path, wanted):
+    raise AssertionError("equal size must not read the archive")
+
+  monkeypatch.setattr(helpers, "stream_member_prefix_digests", no_read)
+  compressed, archive, raw = _dl3_day(tmp_path, b"abc", b"xyz")
+  assert _dl3_callers(compressed, archive, raw, 3) == (True,) * 4
+  assert dl3_prefix_drain() == 0

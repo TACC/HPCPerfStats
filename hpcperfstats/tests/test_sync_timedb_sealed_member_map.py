@@ -332,3 +332,150 @@ def test_members_store_reload_rekeys_full_name_day_files(tmp_path):
   )
   reloaded = SyncTimedbArchiveMembersStore(str(tmp_path))
   assert reloaded.lookup_complete_map("2026-10-17", "ident") == {"h/1": 9}
+
+
+# --- DL-3 size >= coverage: the cached prefix proof (R2-3, R2-5) ---
+
+
+def _prefix_day(tmp_path, archived=b"abcdef", raw=b"abc"):
+  """An open tar holding ``h/1`` = ``archived`` and raw ``h/1`` = ``raw``."""
+  import io
+  import tarfile
+
+  tar = tmp_path / "2026-03-01.tar"
+  with tarfile.open(tar, "w") as tf:
+    info = tarfile.TarInfo("hpcperfstats/archive/h/1")
+    info.size = len(archived)
+    tf.addfile(info, io.BytesIO(archived))
+  host = tmp_path / "h"
+  host.mkdir(exist_ok=True)
+  raw_path = host / "1"
+  raw_path.write_bytes(raw)
+  return str(tar), str(raw_path)
+
+
+def test_prefix_cache_hits_and_invalidates(tmp_path, dl3_prefix_drain):
+  tar, raw = _prefix_day(tmp_path)
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.DL3_PREFIX_PENDING
+  assert dl3_prefix_drain() == 1
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.COVERED
+  # A hit reads nothing and queues nothing.
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.COVERED
+  assert smm._REBUILD_QUEUE.empty()
+  # The raw grew (new raw identity): a miss, queued again.
+  with open(raw, "ab") as fh:
+    fh.write(b"d")
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.DL3_PREFIX_PENDING
+  dl3_prefix_drain()
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.COVERED
+  # The archive changed (new archive identity): a miss.
+  st = os.stat(tar)
+  os.utime(tar, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.DL3_PREFIX_PENDING
+  # Another member key is another entry.
+  other = os.path.join(os.path.dirname(raw), "2")
+  with open(other, "wb") as fh:
+    fh.write(b"abc")
+  assert smm.raw_member_coverage(other, 6, tar) == smm.DL3_PREFIX_PENDING
+
+
+def test_prefix_cache_lru_bound(tmp_path, dl3_prefix_drain, monkeypatch):
+  monkeypatch.setattr(smm, "_PREFIX_CACHE_MAX", 2)
+  tar, _raw = _prefix_day(tmp_path)
+  host = os.path.join(str(tmp_path), "h")
+  raws = []
+  for n in range(3):
+    path = os.path.join(host, f"x{n}")
+    with open(path, "wb") as fh:
+      fh.write(b"a" * (n + 1))
+    raws.append(path)
+    smm.raw_member_coverage(path, 9, tar)
+  dl3_prefix_drain()
+  assert len(smm._PREFIX_CACHE) == 2
+
+
+def test_prefix_check_never_reads_on_caller_path(
+  tmp_path, dl3_prefix_drain, monkeypatch
+):
+  """A miss queues one request per archive and reads no archive bytes."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  tar, raw = _prefix_day(tmp_path)
+  raw2 = os.path.join(os.path.dirname(raw), "2")
+  with open(raw2, "wb") as fh:
+    fh.write(b"zz")
+  streams = []
+
+  def no_read(path, wanted):
+    streams.append((path, dict(wanted)))
+    return {}
+
+  monkeypatch.setattr(helpers, "stream_member_prefix_digests", no_read)
+  real_open = open
+
+  def guarded_open(path, *a, **k):
+    assert os.path.normpath(str(path)) != os.path.normpath(tar), path
+    return real_open(path, *a, **k)
+
+  monkeypatch.setattr("builtins.open", guarded_open)
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.DL3_PREFIX_PENDING
+  assert smm.raw_member_coverage(raw2, 6, tar) == smm.DL3_PREFIX_PENDING
+  assert smm.raw_path_in_sealed_members(raw, {"h/1": 6}, tar) is False
+  monkeypatch.setattr("builtins.open", real_open)
+  assert streams == []
+  assert smm._REBUILD_QUEUE.qsize() == 1, "one queued pass per archive"
+  dl3_prefix_drain()
+  assert len(streams) == 1, "the worker batches every request in one pass"
+  assert streams[0][1] == {"h/1": {3}, "h/2": {2}}
+
+
+def test_prefix_worker_runs_under_a_seal_slot(
+  tmp_path, dl3_prefix_drain, monkeypatch
+):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  tar, raw = _prefix_day(tmp_path)
+  monkeypatch.setattr(
+    helpers.cfg, "get_archive_seal_parallel_workers", lambda: 1
+  )
+  held = []
+  seen = []
+  real = helpers.stream_member_prefix_digests
+
+  def spy(path, wanted):
+    seen.append(len(helpers._SEAL_SLOTS_HELD))
+    return real(path, wanted)
+
+  monkeypatch.setattr(helpers, "stream_member_prefix_digests", spy)
+  assert helpers.try_claim_seal_slot(str(tmp_path / "2026-03-02.tar"))
+  held.append(str(tmp_path / "2026-03-02.tar"))
+  try:
+    assert smm.raw_member_coverage(raw, 6, tar) == smm.DL3_PREFIX_PENDING
+    dl3_prefix_drain()
+    assert seen == [], "no free seal slot: the worker waits, nothing read"
+    assert smm._REBUILD_QUEUE.qsize() == 1
+  finally:
+    for path in held:
+      helpers.release_seal_slot(path)
+  dl3_prefix_drain()
+  assert seen == [1]
+  assert not helpers._SEAL_SLOTS_HELD
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.COVERED
+
+
+def test_prefix_read_failure_is_not_covered(
+  tmp_path, dl3_prefix_drain, monkeypatch
+):
+  """An unreadable archive ends as not covered (raw kept), not pending."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  tar, raw = _prefix_day(tmp_path)
+
+  def boom(path, wanted):
+    raise RuntimeError("zstd exit 1")
+
+  monkeypatch.setattr(helpers, "stream_member_prefix_digests", boom)
+  smm.raw_member_coverage(raw, 6, tar)
+  dl3_prefix_drain()
+  assert smm.raw_member_coverage(raw, 6, tar) == smm.NOT_COVERED
+  assert smm._REBUILD_QUEUE.empty()

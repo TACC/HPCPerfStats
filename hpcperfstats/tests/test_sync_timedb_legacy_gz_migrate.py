@@ -863,3 +863,40 @@ def test_append_after_merge_restores_from_zst(daily):
   with tarfile.open(tar) as tf:
     keys = {helpers.get_tar_member_name(m.name) for m in tf}
   assert keys == {"c1/100", "c1/200", "c2/1"}
+
+
+def test_r2_raw_deleted_after_merge_where_zst_copy_won(
+  daily, monkeypatch, dl3_prefix_drain
+):
+  """Review-2 item 4: raw equal to the gz copy, the larger zst copy wins the
+  merge; the raw is covered (deletable, not re-appended) once the worker has
+  proven it is a prefix of the zst copy."""
+  _, gz, zst = _paths(daily)
+  _gz(gz, [("c1/100", b"a" * 50, 100)])
+  _zst(zst, [("c1/100", b"a" * 80, 100)])
+  raw = daily.parent / "host" / "c1" / "100"
+  raw.parent.mkdir(parents=True)
+  raw.write_bytes(b"a" * 50)
+  monkeypatch.setattr(
+    qo.jd, "closed_raw_paths_for_day", lambda root, day: [str(raw)]
+  )
+  _run(daily)
+  assert zst.exists() and not gz.exists()
+  assert _listing(zst) == {"c1/100": (80, _sha(b"a" * 80))}
+  members = smm.sealed_members_lookup(str(zst), request_rebuild=False)
+  assert members == {"c1/100": 80}
+  assert not smm.raw_path_in_sealed_members(str(raw), members, str(zst))
+  assert helpers.filter_files_to_add_to_archive(
+    [str(raw)], members, archive_path=str(zst)
+  ) == [str(raw)]
+  dl3_prefix_drain()
+  assert smm.raw_path_in_sealed_members(str(raw), members, str(zst))
+  assert helpers.get_verified_files_to_remove(
+    [str(raw)], members, archive_path=str(zst)
+  ) == [str(raw)]
+  assert (
+    helpers.filter_files_to_add_to_archive(
+      [str(raw)], members, archive_path=str(zst)
+    )
+    == []
+  )

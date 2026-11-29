@@ -678,6 +678,7 @@ def raw_stats_path_tar_append_decision(
       compressed_path,
       member_name,
       expected_size,
+      raw_path=stats_path,
     ):
       return False, ARCHIVE_SKIP_MEMBER_EXISTS
   except Exception as exc:
@@ -701,8 +702,8 @@ def raw_stats_path_needs_tar_append(
   """
   True when closed raw exists on disk but is not a matching tar member.
 
-  Uses the same member-name and byte-size rules as
-  ``filter_files_to_add_to_archive``. Returns ``False`` when the path is
+  Uses the same DL-3 coverage rule as ``filter_files_to_add_to_archive``
+  (equal size, or a larger copy with a proven prefix). Returns ``False`` when the path is
   missing, active (same inode as ``current``), or its calendar day cannot be
   resolved.
 
@@ -2589,17 +2590,26 @@ def daily_archive_has_member_with_size(
   compressed_path: str,
   member_name: Any,
   expected_size: int,
+  raw_path: str | None = None,
 ) -> Any:
   """
-  True when the daily archive contains ``member_name`` with exact byte size.
+  True when the daily archive covers ``member_name`` of ``expected_size``.
+
+  Coverage is DL-3's (``raw_member_coverage``): the same size, or (with
+  ``raw_path``) a larger copy whose first ``expected_size`` bytes the
+  prefix worker proved are the raw's. The open tar is authoritative when it
+  exists; a sealed-only day answers from the L1 cache, the members store
+  point lookup, or a members scan, and a larger sealed copy's size comes
+  from the T0 sealed member map.
 
   Args:
     compressed_path (str): String for compressed path.
     member_name (Any): Member name passed to this helper.
-    expected_size (int): Integer value for expected size.
+    expected_size (int): Raw file size.
+    raw_path (str | None): Raw stats file (needed for a prefix proof).
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: True when covered.
 
   Raises:
     Exception: Raised when ``daily_archive_has_member_with_size`` hits a
@@ -2608,6 +2618,32 @@ def daily_archive_has_member_with_size(
   Examples:
     >>> daily_archive_has_member_with_size("x", None, 0)  # doctest: +SKIP
   """
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    COVERED,
+    raw_member_coverage,
+    sealed_members_lookup,
+  )
+
+  def _covers(size: int | None, archive: str | None) -> bool:
+    """
+    Apply DL-3 coverage to one archived size.
+
+    Args:
+      size (int | None): Archived size of ``member_name``.
+      archive (str | None): Archive holding that copy.
+
+    Returns:
+      bool: True when covered.
+
+    Examples:
+      >>> # nested helper of daily_archive_has_member_with_size
+      >>> None is None
+      True
+    """
+    if raw_path is None:
+      return size == expected_size
+    return raw_member_coverage(raw_path, size, archive) == COVERED
+
   canonical = normalize_daily_compressed_path(compressed_path)
   tar_path = daily_tar_path_from_compressed(canonical)
   if os.path.isfile(tar_path):
@@ -2617,25 +2653,29 @@ def daily_archive_has_member_with_size(
       compressed_canonical=canonical,
     )
     open_members = get_mutable_tar_authority_member_map(tar_path)
-    return open_members.get(member_name) == expected_size
+    return _covers(open_members.get(member_name), tar_path)
   if not daily_archive_populate_source_exists(canonical):
     return False
+  sealed_path = _resolve_sealed_daily_archive_path(compressed_path)
   members = _lookup_daily_archive_members_cache(compressed_path)
-  if members is not None:
-    return members.get(member_name) == expected_size
-  try:
+  if members is None:
     store_match = _daily_archive_member_match_via_store(
       canonical,
       compressed_path,
       member_name,
       expected_size,
     )
-    if store_match is not None:
-      return store_match
-  except Exception:
-    raise
-  members = get_existing_archive_members_for_daily_archive(compressed_path)
-  return members.get(member_name) == expected_size
+    if store_match:
+      return True
+    if store_match is None:
+      members = get_existing_archive_members_for_daily_archive(compressed_path)
+    else:
+      members = (
+        sealed_members_lookup(sealed_path, request_rebuild=False)
+        if sealed_path
+        else None
+      ) or {}
+  return _covers(members.get(member_name), sealed_path)
 
 
 class _MemberStreamEarlyExit(Exception):
@@ -4902,6 +4942,7 @@ def classify_removable_raw_paths_for_members(
   members: Any,
   *,
   ingest_ready_fn: Any | None = None,
+  archive_path: str | None = None,
 ) -> Any:
   """
   Classify raw paths against a validated member map without deleting.
@@ -4910,6 +4951,8 @@ def classify_removable_raw_paths_for_members(
     stats_paths (Any): Iterable of filesystem paths as strings.
     members (Any): Iterable of filesystem paths as strings.
     ingest_ready_fn (Any | None): One of ``Any``, ``None``.
+    archive_path (str | None): Archive ``members`` describes (DL-3 prefix
+      coverage); None allows equal size only.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
@@ -4924,7 +4967,9 @@ def classify_removable_raw_paths_for_members(
         (stats_path, "skipped_not_head_tail_ingested", "not_head_tail_ingested")
       )
       continue
-    removable = get_verified_files_to_remove([stats_path], members)
+    removable = get_verified_files_to_remove(
+      [stats_path], members, archive_path=archive_path
+    )
     if stats_path in removable:
       results.append((stats_path, "verified", ""))
       continue
@@ -4944,6 +4989,7 @@ def _classify_removable_after_ok(
   members: Any,
   *,
   ingest_ready_fn: Any | None = None,
+  archive_path: str | None = None,
 ) -> list:
   """Classify raw paths after seal or open-tar validation.
 
@@ -4955,6 +5001,7 @@ def _classify_removable_after_ok(
     ok (bool): True when the archive member map is usable.
     members (Any): Member name to size map, or None when invalid.
     ingest_ready_fn (Any | None): Optional per-path DB-ready predicate.
+    archive_path (str | None): Archive ``members`` describes.
 
   Returns:
     list: ``(path, status, reason)`` tuples.
@@ -4976,6 +5023,7 @@ def _classify_removable_after_ok(
     stats_paths,
     members,
     ingest_ready_fn=ingest_ready_fn,
+    archive_path=archive_path,
   )
 
 
@@ -5021,6 +5069,7 @@ def classify_removable_raw_paths_for_daily_gz(
     ok,
     members,
     ingest_ready_fn=ingest_ready_fn,
+    archive_path=gz_path,
   )
 
 
@@ -5122,6 +5171,7 @@ def classify_removable_raw_paths_for_open_tar(
     ok,
     members,
     ingest_ready_fn=ingest_ready_fn,
+    archive_path=tar_path,
   )
 
 
@@ -9247,6 +9297,82 @@ def stream_archive_member_digests(
   return ArchiveStreamDigest(reader.hexdigest(), tuple(members))
 
 
+def stream_member_prefix_digests(
+  path: str, wanted: dict[str, set[int]]
+) -> dict[tuple[str, int], str]:
+  """
+  Hash the first N bytes of the largest copy of each wanted member key.
+
+  The DL-3 prefix proof (``raw_member_coverage``): a raw file of N bytes is
+  covered by a larger archived copy only when that copy's first N bytes
+  hash to the raw's sha256. The largest copy per key is the one the member
+  maps report (on a size tie the later copy, as dedupe keeps). An
+  uncompressed tar is read with seeks over member data (T1); a ``.tar.zst``
+  / ``.tar.gz`` is one decompress stream (T2). Runs on the sealed-member-map
+  worker under a seal slot, never on a delete, claim or ingest path.
+
+  Args:
+    path (str): Archive to read.
+    wanted (dict[str, set[int]]): Member key -> prefix lengths (raw sizes).
+
+  Returns:
+    dict[tuple[str, int], str]: ``(key, length) -> sha256`` for every wanted
+    length not above the largest copy's size.
+
+  Raises:
+    RuntimeError: ``zstd`` exited nonzero, or a member was short.
+    tarfile.TarError: The archive is not a valid tar.
+
+  Examples:
+    >>> stream_member_prefix_digests("/nonexistent.tar.zst", {})
+    ... # doctest: +SKIP
+  """
+  best: dict[str, tuple[int, dict[int, str]]] = {}
+
+  def _scan(tf: tarfile.TarFile) -> None:
+    """
+    Record prefix hashes of each wanted key's largest copy in ``tf``.
+
+    Args:
+      tf (tarfile.TarFile): Open archive (seekable or stream mode).
+
+    Returns:
+      None
+
+    Raises:
+      RuntimeError: A wanted member was shorter than its header size.
+
+    Examples:
+      >>> # nested scan of stream_member_prefix_digests
+      >>> None is None
+      True
+    """
+    for member in tf:
+      key = get_tar_member_name(member.name) if member.isreg() else None
+      lengths = wanted.get(key) if key else None
+      if not lengths or member.size < best.get(key, (-1, {}))[0]:
+        continue
+      fh = tf.extractfile(member)
+      digest, done, hashes = hashlib.sha256(), 0, {}
+      for n in sorted(x for x in lengths if x <= member.size):
+        while done < n:
+          chunk = fh.read(min(_GZ_STREAM_CHUNK, n - done))
+          if not chunk:
+            raise RuntimeError(f"short member {member.name} at {done}")
+          digest.update(chunk)
+          done += len(chunk)
+        hashes[n] = digest.copy().hexdigest()
+      best[key] = (int(member.size), hashes)
+
+  if _decompress_argv(path)[0] == "cat":
+    with tarfile.open(path, mode="r:") as tf:
+      _scan(tf)
+  else:
+    with _archive_member_stream(path, stage="dl3_prefix") as (tf, _reader):
+      _scan(tf)
+  return {(k, n): sha for k, (_s, h) in best.items() for n, sha in h.items()}
+
+
 def choose_largest_member(prev: MemberCopy, cand: MemberCopy) -> bool:
   """
   Return True when ``cand`` replaces ``prev`` as the kept copy of one key.
@@ -10822,35 +10948,37 @@ def filter_files_to_add_to_archive(
   stats_files: Any,
   existing_members: Any,
   debug: bool = False,
+  *,
+  archive_path: str | None = None,
 ) -> Any:
   """
-  Return list of stats file paths that are not already in archive with same.
+  Return the stats file paths no archive copy covers (DL-3 coverage).
 
-    size.
+  A path is skipped when ``existing_members`` holds its member key at the
+  same size, or larger with a proven prefix (``raw_member_coverage``); an
+  unproven or mismatched larger copy is appended again.
 
   Args:
     stats_files (Any): Iterable of filesystem paths as strings.
-    existing_members (Any): Iterable of filesystem paths as strings.
-    debug (bool): Boolean flag for debug.
+    existing_members (Any): Member key -> size of the day's archive.
+    debug (bool): Log each skipped path.
+    archive_path (str | None): Archive ``existing_members`` describes; None
+      allows equal size only.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: List of paths to append.
 
   Examples:
-    >>> filter_files_to_add_to_archive(None, None, True)  # doctest: +SKIP
+    >>> filter_files_to_add_to_archive(["/nonexistent/h/1"], {"h/1": 3})
+    ['/nonexistent/h/1']
   """
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
   to_add = []
   for path in stats_files:
-    member_name = get_tar_member_name(path)
-    if member_name not in existing_members:
-      to_add.append(path)
-      continue
-    try:
-      file_size = os.path.getsize(path)
-    except OSError:
-      to_add.append(path)
-      continue
-    if file_size != existing_members[member_name]:
+    if not raw_path_in_sealed_members(path, existing_members, archive_path):
       to_add.append(path)
     elif debug:
       log_print(f"file {path} found in archive, skipping")
@@ -10860,33 +10988,37 @@ def filter_files_to_add_to_archive(
 def get_verified_files_to_remove(
   stats_files: Any,
   existing_members: Any,
+  *,
+  archive_path: str | None = None,
 ) -> Any:
   """
-  Return list of stats file paths that exist in archive with same size (safe to.
+  Return the stats file paths an archive copy covers (safe to remove).
 
-    remove).
+  Same DL-3 coverage as ``filter_files_to_add_to_archive``: equal size, or
+  a larger copy with a proven prefix.
 
   Args:
     stats_files (Any): Iterable of filesystem paths as strings.
-    existing_members (Any): Iterable of filesystem paths as strings.
+    existing_members (Any): Member key -> size of the archive.
+    archive_path (str | None): Archive ``existing_members`` describes; None
+      allows equal size only.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: List of covered paths.
 
   Examples:
-    >>> get_verified_files_to_remove(None, None)  # doctest: +SKIP
+    >>> get_verified_files_to_remove(["/nonexistent/h/1"], {"h/1": 3})
+    []
   """
-  to_remove = []
-  for path in stats_files:
-    member_name = get_tar_member_name(path)
-    if member_name not in existing_members:
-      continue
-    try:
-      if os.path.getsize(path) == existing_members[member_name]:
-        to_remove.append(path)
-    except OSError:
-      pass
-  return to_remove
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
+  return [
+    path
+    for path in stats_files
+    if raw_path_in_sealed_members(path, existing_members, archive_path)
+  ]
 
 
 def stats_file_is_active_segment(stats_path: str) -> Any:

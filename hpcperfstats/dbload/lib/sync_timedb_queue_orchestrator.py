@@ -2581,7 +2581,9 @@ def _remaining_raw_all_in_open_tar(
     members = get_mutable_tar_authority_member_map(tar_path)
   except OSError, RuntimeError, TimeoutError:
     return False
-  return all(raw_path_in_sealed_members(path, members) for path in paths)
+  return all(
+    raw_path_in_sealed_members(path, members, tar_path) for path in paths
+  )
 
 
 def _closed_raw_not_archived(
@@ -2636,8 +2638,8 @@ def _closed_raw_not_archived(
   return [
     path
     for path in raw
-    if not raw_path_in_sealed_members(path, in_tar)
-    and not raw_path_in_sealed_members(path, in_zst)
+    if not raw_path_in_sealed_members(path, in_tar, tar_path)
+    and not raw_path_in_sealed_members(path, in_zst, tar_path + ".zst")
   ]
 
 

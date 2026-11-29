@@ -15,6 +15,13 @@ Maps live beside the daily archives in ``{daily_dir}/.sync_timedb_sealed_
 members/<day>.json``. They are self-validating by identity, so a persistence
 contract reset does not need to remove them.
 
+Raw coverage (DL-3, ``raw_member_coverage``) is equal size, or a larger
+archived copy of the same member key whose first ``raw_size`` bytes have the
+raw file's sha256. That prefix result lives in a bounded in-process LRU keyed
+by (archive identity, member key, raw identity); the same background worker
+fills it under a seal slot, one archive pass per batch, never on a caller's
+path. Until then the raw is not covered (``dl3_prefix_pending``).
+
 Attributes:
   SEALED_MEMBER_MAP_DIRNAME: Directory (under the daily archive dir) that
     holds one JSON map per sealed day.
@@ -22,10 +29,30 @@ Attributes:
   _CACHE: Process-local cache ``map_path -> (identity, members)``.
   _CACHE_LOCK: Guards ``_CACHE``.
   _CACHE_MAX: Maximum cached day maps (oldest evicted first).
-  _REBUILD_EXECUTOR: Lazily started daemon worker thread for T2 rebuilds.
-  _REBUILD_QUEUE: Pending sealed paths for the rebuild worker.
-  _REBUILD_LOCK: Guards the executor and ``_REBUILD_PENDING``.
-  _REBUILD_PENDING: Normalized sealed paths with a queued or running rebuild.
+  _REBUILD_EXECUTOR: Lazily started daemon worker thread for T2 rebuilds and
+    DL-3 prefix checks.
+  _REBUILD_QUEUE: Pending worker items ``(kind, normalized archive path)``,
+    kind ``rebuild`` or ``prefix``.
+  _REBUILD_LOCK: Guards the executor, ``_REBUILD_PENDING`` and
+    ``_PREFIX_REQUESTS``.
+  _REBUILD_PENDING: Worker items queued or running (deduplicated).
+  COVERED: ``raw_member_coverage`` result: an archive copy holds the raw.
+  NOT_COVERED: ``raw_member_coverage`` result: no copy proven (keep the raw,
+    append it).
+  DL3_PREFIX_PENDING: ``raw_member_coverage`` result and ``delete_deferred``
+    tag: a larger archived copy exists and its prefix is not proven yet.
+  _PREFIX_MATCH: Cached prefix result: the larger copy starts with the raw.
+  _PREFIX_MISMATCH: Cached prefix result: it does not, or it was unreadable.
+  _PREFIX_CACHE: LRU ``(archive identity, member key, raw identity) -> result``.
+  _PREFIX_CACHE_MAX: Entries kept in ``_PREFIX_CACHE``.
+  _PREFIX_REQUESTS: ``archive path -> {(member key, raw path): raw identity}``
+    waiting for the worker.
+  _PREFIX_SLOT_RETRY_S: Seconds the worker waits after finding every seal slot
+    busy before it tries a requeued prefix pass again.
+  _PREFIX_MISMATCH_LOG_STATE: Rate-limit state of the mismatch WARNING, keyed
+    by archive day.
+  _PREFIX_MISMATCH_LOG_INTERVAL_S: Seconds between two mismatch WARNINGs for
+    one day.
   SEALED_INTEGRITY_CENSUS_BASENAME: A18 census file in the daily directory.
 """
 
@@ -53,9 +80,21 @@ _CACHE: OrderedDict[str, tuple[dict[str, int], dict[str, int]]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 8
 _REBUILD_EXECUTOR: threading.Thread | None = None
-_REBUILD_QUEUE: queue.Queue[str] = queue.Queue()
+_REBUILD_QUEUE: queue.Queue[tuple[str, str]] = queue.Queue()
 _REBUILD_LOCK = threading.Lock()
-_REBUILD_PENDING: set[str] = set()
+_REBUILD_PENDING: set[tuple[str, str]] = set()
+
+COVERED = "covered"
+NOT_COVERED = "not_covered"
+DL3_PREFIX_PENDING = "dl3_prefix_pending"
+_PREFIX_MATCH = "match"
+_PREFIX_MISMATCH = "mismatch"
+_PREFIX_CACHE: OrderedDict[tuple[Any, str, Any], str] = OrderedDict()
+_PREFIX_CACHE_MAX = 65536
+_PREFIX_REQUESTS: dict[str, dict[tuple[str, str], Any]] = {}
+_PREFIX_SLOT_RETRY_S = 5.0
+_PREFIX_MISMATCH_LOG_STATE: dict[str, list[float]] = {}
+_PREFIX_MISMATCH_LOG_INTERVAL_S = 86400.0
 
 
 def archive_identity(path: str) -> dict[str, int] | None:
@@ -301,17 +340,140 @@ def sealed_member_map_source(sealed_path: str) -> str | None:
   return str(source) if source else None
 
 
-def raw_path_in_sealed_members(raw_path: str, members: dict[str, int]) -> bool:
+def _file_identity(path: str) -> tuple[int, int, int, int] | None:
   """
-  Return True when ``raw_path`` is a sealed member with the same byte size.
+  Return ``(st_dev, st_ino, st_size, st_mtime_ns)`` of ``path`` (one stat).
+
+  Args:
+    path (str): File path.
+
+  Returns:
+    tuple[int, int, int, int] | None: Identity, or None when absent.
+
+  Examples:
+    >>> _file_identity("/nonexistent/1") is None
+    True
+  """
+  try:
+    st = os.stat(path)
+  except OSError:
+    return None
+  return (int(st.st_dev), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
+
+
+def raw_member_coverage(
+  raw_path: str,
+  archived_size: int | None,
+  archive_path: str | None = None,
+) -> str:
+  """
+  Return whether an archived copy of ``raw_path`` holds the raw (DL-3, T0).
+
+  Equal size covers (today's rule). A larger archived copy under the same
+  member key covers only when the cached prefix check proved that its first
+  ``raw_size`` bytes have the raw file's sha256; a smaller copy never
+  covers. A cache miss queues one prefix request for the background worker
+  and answers ``DL3_PREFIX_PENDING``; a cached mismatch logs ``WARNING dl3
+  prefix mismatch`` (once per day, rate limited) and answers ``NOT_COVERED``.
+  Cost on the caller's path: two ``stat`` calls and a dict lookup.
+
+  Args:
+    raw_path (str): Closed raw stats file.
+    archived_size (int | None): Size of the archive's copy of the raw's
+      member key (largest copy), or None when the archive lacks the key.
+    archive_path (str | None): Archive that holds that copy (open ``.tar``,
+      ``.tar.zst`` or ``.tar.gz``); None allows equal size only.
+
+  Returns:
+    str: ``COVERED``, ``NOT_COVERED`` or ``DL3_PREFIX_PENDING``.
+
+  Examples:
+    >>> raw_member_coverage("/nonexistent/1", 3)
+    'not_covered'
+  """
+  if archived_size is None:
+    return NOT_COVERED
+  raw_id = _file_identity(raw_path)
+  if raw_id is None:
+    return NOT_COVERED
+  if raw_id[2] == int(archived_size):
+    return COVERED
+  if raw_id[2] > int(archived_size) or archive_path is None:
+    return NOT_COVERED
+  archive_id = _file_identity(archive_path)
+  if archive_id is None:
+    return NOT_COVERED
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    get_tar_member_name,
+  )
+
+  key = get_tar_member_name(str(raw_path))
+  cache_key = (archive_id, key, raw_id)
+  with _CACHE_LOCK:
+    result = _PREFIX_CACHE.get(cache_key)
+    if result is not None:
+      _PREFIX_CACHE.move_to_end(cache_key)
+  if result == _PREFIX_MATCH:
+    return COVERED
+  if result == _PREFIX_MISMATCH:
+    _log_prefix_mismatch(archive_path, key, raw_path)
+    return NOT_COVERED
+  _request_prefix_check(archive_path, key, raw_path, raw_id)
+  return DL3_PREFIX_PENDING
+
+
+def _log_prefix_mismatch(archive_path: str, key: str, raw_path: str) -> None:
+  """
+  Log ``WARNING dl3 prefix mismatch`` once per archive day, rate limited.
+
+  Args:
+    archive_path (str): Archive whose larger copy does not start with the
+      raw.
+    key (str): Member key.
+    raw_path (str): Raw stats file kept on disk.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _log_prefix_mismatch("/d/2026-01-01.tar", "h/1", "/a/h/1")
+    ... # doctest: +SKIP
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    _log_once_per_key,
+  )
+
+  day = os.path.basename(os.path.normpath(str(archive_path))).split(".", 1)[0]
+  _log_once_per_key(
+    _PREFIX_MISMATCH_LOG_STATE,
+    day,
+    f"WARNING dl3 prefix mismatch day={day} raw={raw_path} member={key} "
+    f"archive={archive_path} (raw kept and re-appended)",
+    interval_s=_PREFIX_MISMATCH_LOG_INTERVAL_S,
+    log_fn=log_print,
+  )
+
+
+def raw_path_in_sealed_members(
+  raw_path: str,
+  members: dict[str, int],
+  archive_path: str | None = None,
+) -> bool:
+  """
+  Return True when an archive copy in ``members`` covers ``raw_path``.
+
+  Coverage is ``raw_member_coverage``: equal size, or a larger copy whose
+  prefix the worker proved; pending or mismatch is not covered.
 
   Args:
     raw_path (str): Raw stats file on disk.
-    members (dict[str, int]): Sealed member map (from the lookup).
+    members (dict[str, int]): Member map (sealed map or open-tar listing).
+    archive_path (str | None): Archive the map describes; None allows equal
+      size only.
 
   Returns:
-    bool: True when name and size match; False when absent, different size,
-    or the raw file cannot be stat'ed.
+    bool: True when covered; False when absent, smaller, unproven, or the
+    raw file cannot be stat'ed.
 
   Examples:
     >>> raw_path_in_sealed_members("/nonexistent/1", {"nonexistent/1": 3})
@@ -321,13 +483,8 @@ def raw_path_in_sealed_members(raw_path: str, members: dict[str, int]) -> bool:
     get_tar_member_name,
   )
 
-  name = get_tar_member_name(str(raw_path))
-  if name not in members:
-    return False
-  try:
-    return os.path.getsize(raw_path) == int(members[name])
-  except OSError:
-    return False
+  size = members.get(get_tar_member_name(str(raw_path)))
+  return raw_member_coverage(raw_path, size, archive_path) == COVERED
 
 
 def rebuild_sealed_member_map_sync(sealed_path: str) -> bool:
@@ -402,25 +559,226 @@ def request_sealed_member_map_rebuild(sealed_path: str) -> bool:
     ... )  # doctest: +SKIP
     True
   """
-  global _REBUILD_EXECUTOR
-  norm = os.path.normpath(str(sealed_path))
+  return _enqueue_worker_item(("rebuild", os.path.normpath(str(sealed_path))))
+
+
+def _request_prefix_check(
+  archive_path: str, key: str, raw_path: str, raw_id: Any
+) -> None:
+  """
+  Record one prefix request and queue its archive's worker pass.
+
+  Requests for one archive collect in ``_PREFIX_REQUESTS`` and are served by
+  a single pass, so N raw files of a day cost one archive read.
+
+  Args:
+    archive_path (str): Archive holding the larger copy.
+    key (str): Member key.
+    raw_path (str): Raw stats file.
+    raw_id (Any): Raw identity the caller saw.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _request_prefix_check("/d/x.tar", "h/1", "/a/h/1", None)
+    ... # doctest: +SKIP
+  """
+  norm = os.path.normpath(str(archive_path))
   with _REBUILD_LOCK:
-    if norm in _REBUILD_PENDING:
+    _PREFIX_REQUESTS.setdefault(norm, {})[(key, str(raw_path))] = raw_id
+  _enqueue_worker_item(("prefix", norm))
+
+
+def _enqueue_worker_item(item: tuple[str, str]) -> bool:
+  """
+  Queue ``item`` for the worker unless it is already queued or running.
+
+  Args:
+    item (tuple[str, str]): ``(kind, normalized archive path)``.
+
+  Returns:
+    bool: True when newly queued.
+
+  Examples:
+    >>> _enqueue_worker_item(("rebuild", "/nonexistent.tar.zst"))
+    ... # doctest: +SKIP
+    True
+  """
+  with _REBUILD_LOCK:
+    if item in _REBUILD_PENDING:
       return False
-    _REBUILD_PENDING.add(norm)
-    _REBUILD_QUEUE.put(norm)
+    _REBUILD_PENDING.add(item)
+    _REBUILD_QUEUE.put(item)
+  _start_worker()
+  return True
+
+
+def _start_worker() -> None:
+  """
+  Start the daemon worker thread when it is not running.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _start_worker()  # doctest: +SKIP
+  """
+  global _REBUILD_EXECUTOR
+  with _REBUILD_LOCK:
     if _REBUILD_EXECUTOR is None or not _REBUILD_EXECUTOR.is_alive():
       # Daemon thread: a T2 stream must never hold up process shutdown.
       _REBUILD_EXECUTOR = threading.Thread(
         target=_rebuild_worker, name="sealed-map-rebuild", daemon=True
       )
       _REBUILD_EXECUTOR.start()
+
+
+def _serve_prefix_requests(
+  archive_path: str, requests: dict[tuple[str, str], Any]
+) -> None:
+  """
+  Prove or refute every queued prefix request of one archive in one pass.
+
+  Hashes each requested raw file (identity checked before and after), then
+  streams the archive once for the first ``raw_size`` bytes of the largest
+  copy of each requested key (``stream_member_prefix_digests``: seeks in an
+  uncompressed tar, one decompress of a sealed archive). Results are cached
+  under the archive identity seen before the stream; an archive that changed
+  during the pass caches nothing (the next caller asks again). A read
+  failure caches a mismatch, so a broken archive costs one read per
+  identity and its raw is kept.
+
+  Args:
+    archive_path (str): Normalized archive path.
+    requests (dict[tuple[str, str], Any]): ``(member key, raw path) -> raw
+      identity`` taken from ``_PREFIX_REQUESTS``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _serve_prefix_requests("/nonexistent/2026-01-01.tar", {})
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  before = _file_identity(archive_path)
+  if before is None or not requests:
+    return
+  raw_sha: dict[tuple[str, str], tuple[Any, str]] = {}
+  wanted: dict[str, set[int]] = {}
+  for (key, raw), raw_id in requests.items():
+    digest = _sha256_file(raw)
+    if digest is None or _file_identity(raw) != raw_id:
+      continue
+    raw_sha[(key, raw)] = (raw_id, digest)
+    wanted.setdefault(key, set()).add(int(raw_id[2]))
+  started = time.monotonic()
+  try:
+    prefixes = ah.stream_member_prefix_digests(archive_path, wanted)
+  except Exception as exc:
+    log_print(
+      f"WARN: dl3 prefix read failed archive={archive_path} err={exc}",
+      flush=True,
+    )
+    prefixes = {}
+  if _file_identity(archive_path) != before:
+    return
+  with _CACHE_LOCK:
+    for (key, _raw), (raw_id, digest) in raw_sha.items():
+      match = prefixes.get((key, int(raw_id[2]))) == digest
+      _PREFIX_CACHE[(before, key, raw_id)] = (
+        _PREFIX_MATCH if match else _PREFIX_MISMATCH
+      )
+      _PREFIX_CACHE.move_to_end((before, key, raw_id))
+    while len(_PREFIX_CACHE) > _PREFIX_CACHE_MAX:
+      _PREFIX_CACHE.popitem(last=False)
+  log_print(
+    f"INFO: dl3 prefix check archive={archive_path} raws={len(raw_sha)} "
+    f"tier=T2 elapsed_s={time.monotonic() - started:.1f}",
+    flush=True,
+  )
+
+
+def _sha256_file(path: str) -> str | None:
+  """
+  Return the sha256 of a whole file, or None when it cannot be read.
+
+  Args:
+    path (str): File path.
+
+  Returns:
+    str | None: Hex digest.
+
+  Examples:
+    >>> _sha256_file("/nonexistent/1") is None
+    True
+  """
+  digest = hashlib.sha256()
+  try:
+    with open(path, "rb") as fh:
+      while chunk := fh.read(8 << 20):
+        digest.update(chunk)
+  except OSError:
+    return None
+  return digest.hexdigest()
+
+
+def _run_worker_item(item: tuple[str, str]) -> bool:
+  """
+  Run one worker item; a prefix pass first takes a seal slot.
+
+  The prefix pass competes with seals, not with ingest: it runs only while
+  it holds one of the ``archive_seal_parallel_workers`` slots (under its own
+  key, so it never shares or releases a day close's slot). With every slot
+  busy the item is queued again and its requests wait. A prefix item leaves
+  ``_REBUILD_PENDING`` when its requests are taken, so a request that
+  arrives during the pass queues the next one.
+
+  Args:
+    item (tuple[str, str]): ``(kind, normalized archive path)``.
+
+  Returns:
+    bool: False when the item was queued again for a free slot.
+
+  Examples:
+    >>> _run_worker_item(("rebuild", "/nonexistent.tar.zst"))
+    True
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    release_seal_slot,
+    try_claim_seal_slot,
+  )
+
+  kind, path = item
+  slot = f"{path}#dl3_prefix"
+  if kind == "prefix" and not try_claim_seal_slot(slot):
+    _REBUILD_QUEUE.put(item)
+    return False
+  try:
+    if kind == "rebuild":
+      rebuild_sealed_member_map_sync(path)
+    else:
+      with _REBUILD_LOCK:
+        requests = _PREFIX_REQUESTS.pop(path, {})
+        _REBUILD_PENDING.discard(item)
+      _serve_prefix_requests(path, requests)
+  except Exception as exc:
+    log_print(
+      f"WARN: sealed_member_map worker crashed item={item} err={exc}",
+      flush=True,
+    )
+  finally:
+    if kind == "prefix":
+      release_seal_slot(slot)
+    with _REBUILD_LOCK:
+      _REBUILD_PENDING.discard(item)
   return True
 
 
 def _rebuild_worker() -> None:
   """
-  Drain queued sealed-map rebuilds one at a time (daemon thread body).
+  Drain queued rebuilds and prefix passes one at a time (daemon thread).
 
   Returns:
     None
@@ -433,18 +791,10 @@ def _rebuild_worker() -> None:
   set_daemon_thread_title(
     "sync_timedb.py", script_name="sync_timedb.py", role="sealed-map-rebuild"
   )
+  idle = threading.Event()
   while True:
-    norm = _REBUILD_QUEUE.get()
-    try:
-      rebuild_sealed_member_map_sync(norm)
-    except Exception as exc:
-      log_print(
-        f"WARN: sealed_member_map rebuild crashed path={norm} err={exc}",
-        flush=True,
-      )
-    finally:
-      with _REBUILD_LOCK:
-        _REBUILD_PENDING.discard(norm)
+    if not _run_worker_item(_REBUILD_QUEUE.get()):
+      idle.wait(_PREFIX_SLOT_RETRY_S)
 
 
 SEALED_INTEGRITY_CENSUS_BASENAME = ".sync_timedb_sealed_integrity.json"

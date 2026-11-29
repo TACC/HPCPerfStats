@@ -7022,3 +7022,27 @@ def test_seal_guard_invalid_map_decides_without_map(tmp_path, monkeypatch):
   assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
   _job(daily, tmp_path, lines)
   assert calls["reconcile"] == 1
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+def test_seal_guard_restart_forgets_merge_due_and_costs_one_refusal(
+  tmp_path, monkeypatch
+):
+  """R2-4 (owner, 2026-11-28): a restart empties ``_SEAL_GUARD_MERGE_DUE``;
+  the next skip_merge claim refuses the seal once more (one more attempt
+  bump), records the tar again, and the claim after it merges."""
+  qo._SEAL_GUARD_MERGE_DUE.clear()
+  daily, tar, calls = _guard_day(tmp_path, monkeypatch)
+  lines = []
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge"
+  assert os.path.normpath(str(tar)) in qo._SEAL_GUARD_MERGE_DUE
+  qo._SEAL_GUARD_MERGE_DUE.clear()  # process restart: in-memory record gone
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
+  assert calls["reconcile"] == 0, "skip_merge honoured: nothing recorded"
+  assert os.path.normpath(str(tar)) in qo._SEAL_GUARD_MERGE_DUE
+  _job(daily, tmp_path, lines)
+  assert calls["reconcile"] == 1
+  digest = __import__(
+    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers", fromlist=["x"]
+  ).stream_archive_member_digests(str(tar) + ".zst")
+  assert {m.key for m in digest.members} == {"h/a", "h/b", "h/z"}
