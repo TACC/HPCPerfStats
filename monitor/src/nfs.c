@@ -266,11 +266,6 @@ static void nfs_collect(struct stats_type *type)
   char *line = NULL;
   size_t line_size = 0;
 
-#if !defined(__linux__)
-  (void)type;
-  return;
-#endif
-
   file = file_fopen_read(path);
   if (file == NULL) {
     if (errno != ENOENT)

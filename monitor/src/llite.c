@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "stats.h"
 #include "fileio.h"
 #include "trace.h"
 #include "string1.h"
@@ -73,8 +72,6 @@ static const char *llite_map_opcode(const char *key, int *use_sum)
 {
   size_t i;
 
-  if (key == NULL || use_sum == NULL)
-    return NULL;
   for (i = 0; i < sizeof(llite_opcode_map) / sizeof(llite_opcode_map[0]); i++) {
     if (strcmp(key, llite_opcode_map[i].src) == 0) {
       *use_sum = llite_opcode_map[i].use_sum;
@@ -95,9 +92,6 @@ static void llite_apply_stats_line(struct stats *stats, const char *key, const c
   const char *mapped;
   int use_sum = 0;
   int n;
-
-  if (stats == NULL || key == NULL || rest == NULL)
-    return;
 
   n = lustre_parse_samples_count(rest, &count, &sum);
   if (n == 0)

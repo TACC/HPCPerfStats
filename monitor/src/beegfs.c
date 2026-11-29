@@ -14,7 +14,6 @@
 #include "beegfs_mount.h"
 #include "collect_tier.h"
 #include "path_open_fail_once.h"
-#include "stats.h"
 #include "trace.h"
 
 #ifdef RABBITMQ
@@ -55,8 +54,6 @@ static void beegfs_collect_capacity(struct stats *stats, const char *mnt)
 {
   struct statvfs sv;
 
-  if (stats == NULL || mnt == NULL)
-    return;
   if (statvfs(mnt, &sv) != 0) {
     enum stats_sentinel code = stats_sentinel_for_errno(errno);
 

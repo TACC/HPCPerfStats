@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "stats.h"
 #include "trace.h"
 #include "string1.h"
 #include "lustre_obd_to_mnt.h"

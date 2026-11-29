@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "stats.h"
 #include "trace.h"
 #include "string1.h"
 #include "lustre_obd_to_mnt.h"
@@ -21,10 +20,6 @@ static const char *const mdc_stats_names[] = {
 /* Map modern/legacy opcode names onto existing lustre_mdc KEYS. */
 static const char *mdc_map_key(const char *key)
 {
-  if (key == NULL)
-    return NULL;
-  if (strcmp(key, "req_waittime") == 0)
-    return key;
   if (strcmp(key, "close") == 0)
     return "mds_close";
   if (strcmp(key, "getattr") == 0)
