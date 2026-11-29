@@ -64,10 +64,8 @@ _FRONTEND_DEV_ONLY_PACKAGES = frozenset(
   {
     "@bokeh/bokehjs",
     "@tailwindcss/postcss",
-    "autoprefixer",
     "shadcn",
     "tailwindcss",
-    "tailwindcss-animate",
     "tw-animate-css",
   }
 )

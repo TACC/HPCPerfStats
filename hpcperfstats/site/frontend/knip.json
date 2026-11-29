@@ -12,11 +12,8 @@
     "src/components/ui/**": ["exports", "types"]
   },
   "ignoreDependencies": [
-    "autoprefixer",
     "tailwindcss",
-    "tailwindcss-animate",
     "tw-animate-css",
-    "@radix-ui/react-slot",
     "shadcn",
     "@orval/zod",
     "postcss-load-config"
