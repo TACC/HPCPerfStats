@@ -47,14 +47,14 @@ def test_classify_skips_the_tar_lookup_while_ingest_is_incomplete():
   calls = []
   plan = _classify(False, calls)
   assert calls == []
-  assert plan.kinds_to_enqueue() == ("ingest",)
+  assert plan.needs_ingest is True
 
 
 def test_classify_checks_the_tar_once_ingest_is_complete():
   calls = []
   plan = _classify(True, calls)
   assert calls == [1]
-  assert plan.kinds_to_enqueue() == ("append",)
+  assert (plan.needs_ingest, plan.needs_append) == (False, True)
 
 
 @pytest.fixture

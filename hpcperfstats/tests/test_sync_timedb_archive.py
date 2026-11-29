@@ -1155,7 +1155,7 @@ def test_populate_members_from_tar_scan_duplicate_names(
   store = get_process_archive_members_store()
   assert members["short.txt"] == 13
   assert store is not None
-  assert store.dedupe_hint_is_set("2024-07-12") is True
+  assert store._shard("2024-07-12").dedupe_hint is True
 
 
 def test_verify_tar_archive_readable_rejects_garbage(tmp_path):

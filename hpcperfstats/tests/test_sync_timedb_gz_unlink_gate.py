@@ -95,7 +95,6 @@ ALLOWLIST = {
   (_H, "salvage_truncated_tar_prefix", "os.replace", "corrupt"): "`<day>.tar.corrupt.<ts>`",
   (_H, "salvage_truncated_tar_prefix", "os.replace", "tar_path"): _TAR,
   (_H, "unlink_legacy_gz_verified", "os.unlink", "gz_path"): "THE GATE: the one daily .tar.gz unlink, after pass 2 and the identity recheck",
-  ("dbload/lib/sync_timedb_archive_members_store.py", "invalidate_all", "os.unlink", "path"): "members-store day JSON",
   ("dbload/lib/sync_timedb_archive_scratch.py", "sweep_dead_archive_scratch", "os.remove", "path"): "name matched SCRATCH_NAME_RE / WRITE_TEMP_RE (scratch temps only)",
   ("dbload/lib/sync_timedb_archive_scratch.py", "sweep_dead_archive_scratch", "shutil.rmtree", "path"): "name matched STAGING_DIR_RE (staging dirs only)",
   ("dbload/lib/sync_timedb_day_raw_removal.py", "_apply_batch_delete_body", "os.remove", "path"): _RAW + " (DL-3 gate)",

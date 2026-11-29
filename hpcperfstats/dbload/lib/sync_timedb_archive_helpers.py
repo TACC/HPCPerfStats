@@ -105,7 +105,6 @@ from hpcperfstats.dbload.lib.archive_compress import (
   sum_member_bytes,
 )
 from hpcperfstats.dbload.lib.file_locking import (
-  LOCK_SUFFIX,
   _maybe_reset_stale_lock_file,
   file_read_lock_wait,
   file_write_lock,
@@ -1626,24 +1625,6 @@ def _log_archive_validation_summary(
     f"Archive validation cache summary hits={int(validation_cache['hits'])} misses={int(validation_cache['misses'])}",
     flush=True,
   )
-
-
-def _is_lock_file_name(name: Any) -> Any:
-  """
-  Return True for sidecar/advisory lock files (e.g. *.fnctl.lock).
-
-  Args:
-    name (Any): Name passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _is_lock_file_name(None)  # doctest: +SKIP
-  """
-  # Generic *.lock too: other lock implementations must not be mistaken for
-  # stats data files during archive discovery.
-  return name.endswith((LOCK_SUFFIX, ".lock"))
 
 
 def _remove_read_lock_sidecar(target_path: str) -> None:

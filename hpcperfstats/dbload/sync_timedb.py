@@ -44,7 +44,6 @@ Attributes:
   _HEAP_RELEASE_EVERY_N_CHUNKS: Mid-chunk gc.collect / malloc_trim cadence.
   _heap_release_chunk_n: Per-task mid-chunk heap-release counter ContextVar.
   _INGEST_WRITE_FRAME_SLICE_ROWS: Internal COPY/ORM slice width per flush.
-  _SYNC_TIMEDB_INGEST_INLINE_ENV: Attribute.
   INGEST_WRITE_PHASE_KEYS: Closed-book write-phase timing key names.
   INGEST_WRITE_DETAIL_KEYS: COPY detail phases nested under db_execute (logged).
   INGEST_WRITE_LOG_KEYS: Phase + detail keys emitted on ingest outcome lines.
@@ -1693,12 +1692,6 @@ def _sealed_archive_ingest_remaining_pair() -> Any:
   advance_sealed_archive_ingest_progress(1)
   remaining = max(0, progress.total_files - progress.completed_files)
   return remaining, progress.total_files
-
-
-# Set to 1/yes/true so ingest runs in the parent process (no spawn pool). Required
-# for pytest-django: pool workers would reconnect with default [DEFAULT] dbname instead
-# of the test database created for the session.
-_SYNC_TIMEDB_INGEST_INLINE_ENV = "HPCPERFSTATS_SYNC_TIMEDB_INGEST_INLINE"
 
 
 # Internal COPY/ORM slice width within one write-stage flush (not an INI knob).
@@ -6472,8 +6465,8 @@ def run_ingest_entire_archive_once_for_tests() -> None:
   In-process equivalent of ``python sync_timedb.py once`` (full archive).
 
   Uses the active Django database (e.g. pytest-django ``test_*``), unlike a
-  subprocess which would connect to ``[DEFAULT] dbname`` from ini only. Forces
-  single-process ingest so spawn workers do not open the non-test database.
+  subprocess which would connect to ``[DEFAULT] dbname`` from ini only. The
+  ingest pools are in-process threads, so they share that connection setup.
 
   Returns:
     None
@@ -6481,16 +6474,8 @@ def run_ingest_entire_archive_once_for_tests() -> None:
   Examples:
     >>> run_ingest_entire_archive_once_for_tests()  # doctest: +SKIP
   """
-  old_inline = os.environ.get(_SYNC_TIMEDB_INGEST_INLINE_ENV)
-  os.environ[_SYNC_TIMEDB_INGEST_INLINE_ENV] = "1"
-  try:
-    database_startup()
-    run_sync_timedb_supervisor_from_parsed(True, None, None)
-  finally:
-    if old_inline is None:
-      os.environ.pop(_SYNC_TIMEDB_INGEST_INLINE_ENV, None)
-    else:
-      os.environ[_SYNC_TIMEDB_INGEST_INLINE_ENV] = old_inline
+  database_startup()
+  run_sync_timedb_supervisor_from_parsed(True, None, None)
 
 
 if __name__ == "__main__":

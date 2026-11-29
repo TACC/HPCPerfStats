@@ -325,28 +325,6 @@ def test_done_manifest_resets_when_retryable_skips_remain_on_disk(tmp_path):
   assert seg.is_file()
 
 
-def test_any_active_raw_removal_work_false_when_only_retryable_skips_remain(
-  tmp_path,
-):
-  day = datetime(2022, 6, 12)
-  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
-  tar_path, _zst = _seal_day(tmp_path, seg, day)
-  coord = _make_coordinator(tmp_path, ingest_ready_fn=lambda _p: False)
-  state = coord._get_or_create_day(tar_path)
-  state._verify_body()
-  assert coord.any_needs_delete_phase()
-  assert not coord.any_active_raw_removal_work()
-  assert state.waiting_on_ingest_at_startup()
-  assert coord.count_days_waiting_on_ingest() == 1
-  state._mark_done_waiting_on_ingest()
-  # F15: retryable closed raw still on disk -> leave phase; do not mark PHASE_DONE.
-  assert coord.phase(tar_path) != PHASE_DONE
-  assert coord.any_needs_delete_phase()
-  assert not coord.any_active_raw_removal_work()
-  assert coord.count_days_waiting_on_ingest() == 1
-  assert seg.is_file()
-
-
 def test_verification_complete_all_verified_deleted_retryable_skips_handoff(
   tmp_path,
   monkeypatch,
@@ -589,8 +567,6 @@ def test_try_finish_tar_drop_drops_tar_when_raw_gone_and_phase_done(tmp_path):
     state._manifest["completed_at"] = time.time()
     _save_manifest(state._manifest_path, state._manifest)
   assert coord.phase(tar_path) == PHASE_DONE
-  assert coord.any_needs_tar_drop_finish()
-  assert tar_path in coord.days_needing_tar_drop_oldest_first()
   assert coord.try_finish_tar_drop_if_ready(tar_path)
   assert not os.path.isfile(tar_path)
   assert coord.phase(tar_path) == PHASE_DONE
@@ -1123,7 +1099,7 @@ def test_reclassify_retryable_skip_upgrades_to_verified_when_tar_member(
     state._manifest["completed_at"] = time.time()
     _save_manifest(state._manifest_path, state._manifest)
 
-  upgraded = coord.reclassify_retryable_skips_after_handoff_sync(tar_path)
+  upgraded = state._reclassify_retryable_skips_on_disk()
   assert upgraded == 1
   entry = state._manifest["entries"][str(segs[1])]
   assert entry["status"] == "verified"
@@ -1165,7 +1141,7 @@ def test_reclassify_then_batch_delete_clears_blockers(tmp_path, monkeypatch):
     state._manifest["completed_at"] = time.time()
     _save_manifest(state._manifest_path, state._manifest)
 
-  assert coord.reclassify_retryable_skips_after_handoff_sync(tar_path) == 1
+  assert state._reclassify_retryable_skips_on_disk() == 1
   coord.begin_deleting(tar_path)
   deleted = coord.apply_batch_delete(tar_path)
   assert deleted == 1
@@ -1193,20 +1169,6 @@ def test_kick_closed_raw_reclassify_opens_delete(tmp_path):
   )
   assert coord.phase(tar_path) == PHASE_DELETING
   assert state._manifest["entries"][str(seg)]["status"] == "verified"
-
-
-def test_has_active_raw_removal_work_false_when_only_verified_pending_delete(
-  tmp_path,
-):
-  day = datetime(2025, 12, 3)
-  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
-  tar_path, _zst = _seal_day(tmp_path, seg, day)
-  coord = _make_coordinator(tmp_path)
-  state = coord._get_or_create_day(tar_path)
-  state._verify_body()
-  assert coord.paths_pending_delete()
-  assert not coord.any_active_raw_removal_work()
-  assert state.has_active_raw_removal_work() is False
 
 
 def test_ghost_deleted_manifest_path_on_disk_triggers_delete_retry(
@@ -1649,7 +1611,7 @@ def test_days_needing_delete_includes_done_with_verified_on_disk_after_reopen(
   assert coord.days_needing_delete_oldest_first() == [tar_path]
 
 
-def test_any_needs_delete_phase_skips_isfile_when_no_ghost_markers(
+def test_reopen_and_ghost_predicates_skip_isfile_when_no_ghost_markers(
   tmp_path,
   monkeypatch,
 ):
@@ -1674,29 +1636,9 @@ def test_any_needs_delete_phase_skips_isfile_when_no_ghost_markers(
     "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.os.path.isfile",
     _track_isfile,
   )
-  assert coord.any_needs_delete_phase()
+  assert state.needs_reopen_for_verified_pending()
+  assert not state.needs_ghost_delete_retry()
   assert isfile_calls == []
-
-
-def test_has_active_raw_removal_work_true_when_done_with_verified_pending(
-  tmp_path,
-):
-  day = datetime(2026, 5, 24)
-  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
-  tar_path, _zst = _seal_day(tmp_path, seg, day)
-  coord = _make_coordinator(tmp_path)
-  state = coord._get_or_create_day(tar_path)
-  state._record_entry(str(seg), _zst, "verified", "verified")
-  with state._lock:
-    state._manifest["phase"] = PHASE_DONE
-    state._manifest["verified_count"] = 1
-    _save_manifest(state._manifest_path, state._manifest)
-
-  assert state.has_active_raw_removal_work()
-  assert coord.any_active_raw_removal_work()
-  n, token = coord.blocking_startup_drain_summary()
-  assert n == 1
-  assert "pending_verified=1" in token
 
 
 def test_apply_batch_delete_reopens_phase_done_verified_pending(tmp_path):

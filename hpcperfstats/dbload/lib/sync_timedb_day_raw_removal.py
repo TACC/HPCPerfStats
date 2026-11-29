@@ -2,7 +2,6 @@
 Per-day post-seal raw removal: async verify; ingest-thread batched delete.
 
 Attributes:
-  KICK_NO_HANDOFF_PROGRESS: Attribute.
   MANIFEST_SUBDIR: Attribute.
   MANIFEST_VERSION: Attribute.
   QUARANTINE_SKIP_REASONS: Attribute.
@@ -126,7 +125,6 @@ REPAIR_REQUIRED_STATUSES = frozenset(
     "skipped_active_segment",
   }
 )
-KICK_NO_HANDOFF_PROGRESS = frozenset({"noop", "quarantine_terminal"})
 _UNMANIFESTED_RAW_LOGGED: dict[str, tuple[int, int]] = {}
 _UNMANIFESTED_RAW_SCANS: dict[str, tuple[tuple[Any, Any], list[str]]] = {}
 _UNMANIFESTED_RAW_SCANS_LOCK = threading.Lock()
@@ -661,18 +659,6 @@ class _DayRawRemovalState:
     """
     self._closed_raw_pass_memo = None
     self._closed_raw_pass_memo_active = True
-
-  def _manifest_paths_on_disk(self) -> list[str]:
-    """
-    Internal helper to handle manifest paths on disk.
-
-    Returns:
-      List[str]: List[str] produced by this call.
-
-    Examples:
-      >>> _DayRawRemovalState()._manifest_paths_on_disk()  # doctest: +SKIP
-    """
-    return [path for path, entry in self._manifest_entries_on_disk()]
 
   def _closed_raw_paths_on_disk(self) -> list[str]:
     """
@@ -1741,62 +1727,6 @@ class _DayRawRemovalState:
       return False
     return has_retryable
 
-  def _async_verify_in_flight(self) -> bool:
-    """
-    Internal helper to handle async verify in flight.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState()._async_verify_in_flight()  # doctest: +SKIP
-    """
-    future = self._pipeline_future
-    return future is not None and not future.done()
-
-  def has_active_raw_removal_work(self) -> bool:
-    """
-    Return True if active raw removal work.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState().has_active_raw_removal_work()  # doctest: +SKIP
-    """
-    if self.phase() == PHASE_DONE:
-      if self.needs_reopen_for_verified_pending():
-        return True
-      if self._only_quarantine_terminal_on_disk():
-        self._finalize_quarantine_terminal_done()
-      return False
-    if self._async_verify_in_flight():
-      return True
-    if self.phase() == PHASE_VERIFYING:
-      return True
-    if self.paths_pending_delete():
-      return not (
-        self.phase() == PHASE_VERIFICATION_COMPLETE
-        and not self._async_verify_in_flight()
-      )
-    return self.phase() == PHASE_DELETING
-
-  def waiting_on_ingest_at_startup(self) -> bool:
-    """
-    Waiting on ingest at startup.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState().waiting_on_ingest_at_startup()  # doctest: +SKIP
-    """
-    return (
-      not self.delete_phase_done()
-      and not self.has_active_raw_removal_work()
-      and self.needs_delete_phase()
-    )
-
   def handoff_paths_for_ingest(self) -> list[str]:
     """
     Closed raw on disk whose manifest entry is missing or retryable.
@@ -1951,28 +1881,6 @@ class _DayRawRemovalState:
         if path:
           pending.add(path)
       return pending
-
-  def consumed_paths(self) -> set[str]:
-    """
-    Consumed paths.
-
-    Returns:
-      Set[str]: Set[str] produced by this call.
-
-    Examples:
-      >>> _DayRawRemovalState().consumed_paths()  # doctest: +SKIP
-    """
-    with self._lock:
-      removed = set()
-      for entry in self._manifest.get("entries", {}).values():
-        if not isinstance(entry, dict):
-          continue
-        if not entry.get("deleted"):
-          continue
-        path = entry.get("path")
-        if path:
-          removed.add(path)
-      return removed
 
   def reopen_delete_phase_if_verified_on_disk(self) -> bool:
     """
@@ -3106,36 +3014,6 @@ class DayRawRemovalCoordinator:
     """
     return self._get_or_create_day(tar_path).post_seal_verification_complete()
 
-  def should_handoff_before_seal(self, tar_path: str) -> bool:
-    """
-    True when closed raw handoff paths exist (pre-seal gate; paths only).
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().should_handoff_before_seal("x")
-    """
-    return self.handoff_paths_exist_before_seal(tar_path)
-
-  def handoff_paths_exist_before_seal(self, tar_path: str) -> bool:
-    """
-    Handoff paths exist before seal.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().handoff_paths_exist_before_seal("x")
-    """
-    return bool(self._get_or_create_day(tar_path).handoff_paths_for_ingest())
-
   def run_pre_seal_verify_sync(
     self,
     tar_path: str,
@@ -3249,25 +3127,6 @@ class DayRawRemovalCoordinator:
     """
     return self._get_or_create_day(tar_path).delete_phase_done()
 
-  def reclassify_retryable_skips_after_handoff_sync(self, tar_path: str) -> int:
-    """
-    Re-run classify on retryable manifest skips after handoff ingest succeeds.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      int: int produced by this call.
-
-    Examples:
-      >>> reclassify_retryable_skips_after_handoff_sync(0)  # doctest: +SKIP
-    """
-    if not self.enabled:
-      return 0
-    return self._get_or_create_day(
-      tar_path
-    )._reclassify_retryable_skips_on_disk()
-
   def raw_removal_progress_summary(self, tar_path: str) -> dict[str, Any]:
     """
     Raw removal progress summary.
@@ -3293,27 +3152,6 @@ class DayRawRemovalCoordinator:
       }
     return state.progress_summary()
 
-  def pipeline_future_done(self, tar_path: str) -> bool:
-    """
-    Pipeline future done.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().pipeline_future_done("x")  # doctest: +SKIP
-    """
-    tar_norm = os.path.normpath(tar_path or "")
-    with self._days_lock:
-      state = self._days.get(tar_norm)
-    if state is None:
-      return True
-    future = state._pipeline_future
-    return future is None or future.done()
-
   def paths_pending_delete(self) -> set[str]:
     """
     Paths pending delete.
@@ -3330,44 +3168,6 @@ class DayRawRemovalCoordinator:
     for state in states:
       pending |= state.paths_pending_delete()
     return pending
-
-  def consumed_paths(self) -> set[str]:
-    """
-    Consumed paths.
-
-    Returns:
-      Set[str]: Set[str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().consumed_paths()  # doctest: +SKIP
-    """
-    removed: set[str] = set()
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      removed |= state.consumed_paths()
-    return removed
-
-  def any_needs_delete_phase(self) -> bool:
-    """
-    Any needs delete phase.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().any_needs_delete_phase()  # doctest: +SKIP
-    """
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      if state.needs_delete_phase() and not state.delete_phase_done():
-        return True
-      if state.needs_reopen_for_verified_pending():
-        return True
-      if state.needs_ghost_delete_retry():
-        return True
-    return False
 
   def reopen_done_days_with_verified_on_disk(self) -> int:
     """
@@ -3389,69 +3189,6 @@ class DayRawRemovalCoordinator:
       ):
         reopened += 1
     return reopened
-
-  def blocking_startup_drain_summary(self) -> tuple[int, str]:
-    """
-    Return (blocking_day_count, oldest_summary_token) for drain telemetry.
-
-    Returns:
-      Tuple[int, str]: Tuple[int, str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().blocking_startup_drain_summary()
-    """
-    blockers: list[tuple[Any, str]] = []
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      if not state.has_active_raw_removal_work():
-        continue
-      in_flight = state._async_verify_in_flight()
-      pending_n = state._manifest_verified_pending_count()
-      token = f"{os.path.basename(state.tar_path)} phase={state.phase()} pending_verified={pending_n} in_flight={in_flight}"
-      blockers.append((state.day_date, token))
-    if not blockers:
-      return 0, ""
-    blockers.sort(key=lambda item: item[0])
-    return len(blockers), blockers[0][1]
-
-  def any_needs_tar_drop_finish(self) -> bool:
-    """
-    Any needs tar drop finish.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().any_needs_tar_drop_finish()  # doctest: +SKIP
-    """
-    return bool(self.days_needing_tar_drop_oldest_first())
-
-  def days_needing_tar_drop_oldest_first(self) -> list[str]:
-    """
-    Days needing tar drop oldest first.
-
-    Returns:
-      List[str]: List[str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().days_needing_tar_drop_oldest_first()
-    """
-    candidates = []
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      if not os.path.isfile(state.tar_path):
-        continue
-      zst_path, gz_path = compressed_sibling_paths(state.tar_path)
-      if not (os.path.isfile(zst_path) or os.path.isfile(gz_path)):
-        continue
-      blocking = state._remaining_raw_paths_blocking_tar_drop()
-      if remaining_raw_by_gz_has_paths_on_disk(blocking, zst_path):
-        continue
-      candidates.append((state.day_date, state.tar_path))
-    candidates.sort(key=lambda item: item[0])
-    return [tar_path for _day_date, tar_path in candidates]
 
   def remaining_raw_paths_blocking_tar_drop(
     self,
@@ -3492,38 +3229,6 @@ class DayRawRemovalCoordinator:
     if state.delete_phase_done():
       self._notify_delete_complete(tar_path)
     return True
-
-  def any_active_raw_removal_work(self) -> bool:
-    """
-    Any active raw removal work.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().any_active_raw_removal_work()
-    """
-    if not self.enabled:
-      return False
-    with self._days_lock:
-      states = list(self._days.values())
-    return any(state.has_active_raw_removal_work() for state in states)
-
-  def count_days_waiting_on_ingest(self) -> int:
-    """
-    Count the days waiting on ingest.
-
-    Returns:
-      int: int produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().count_days_waiting_on_ingest()
-    """
-    if not self.enabled:
-      return 0
-    with self._days_lock:
-      states = list(self._days.values())
-    return sum(1 for state in states if state.waiting_on_ingest_at_startup())
 
   def days_needing_delete_oldest_first(self) -> list[str]:
     """
@@ -3641,42 +3346,6 @@ class DayRawRemovalCoordinator:
       quarantine_root and path_norm.startswith(quarantine_root + os.sep)
     )
 
-  def rescan_exclude_paths(self) -> set[str]:
-    """
-    Paths that must stay out of pending rescan during handoff/delete drain.
-
-    Computes handoff/requeue paths **once** per tracked day. Does not use
-    ``handoff_paths_for_ingest()`` as a boolean probe (that builds remaining-
-      raw).
-
-    Verifyingxexcludexhandoff deadlock: while ``phase=verifying`` and not yet
-    ``verification_complete``, retryables stay **eligible for pending** -
-    ``should_handoff_day_close_to_ingest`` requires verification_complete, so
-    excluding them starves both pending and handoff.
-
-    Returns:
-      Set[str]: Set[str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().rescan_exclude_paths()  # doctest: +SKIP
-    """
-    excluded: set[str] = set()
-    with self._days_lock:
-      tar_paths = list(self._days.keys())
-    for tar_norm in tar_paths:
-      state = self._get_or_create_day(tar_norm)
-      if state.phase() == PHASE_VERIFYING and not state.verification_complete():
-        continue
-      if not (
-        state.delete_phase_done()
-        or state.verification_complete()
-        or state.has_active_raw_removal_work()
-        or state.waiting_on_ingest_at_startup()
-      ):
-        continue
-      excluded.update(self.paths_for_closed_raw_handoff_requeue(tar_norm))
-    return excluded
-
   def paths_for_closed_raw_handoff_requeue(self, tar_path: str) -> list[str]:
     """
     Retryable/unmanifested closed raw only - not manifest-blocking verify paths.
@@ -3714,32 +3383,6 @@ class DayRawRemovalCoordinator:
       seen.add(path_norm)
       paths.append(path_norm)
     return paths
-
-  def needs_verify_for_closed_raw_block(self, tar_path: str) -> bool:
-    """
-    True when manifest phase=done but non-retryable manifest paths block.
-
-      DAY_CLOSE.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().needs_verify_for_closed_raw_block("x")
-    """
-    state = self._get_or_create_day(tar_path)
-    if state.needs_ghost_delete_retry():
-      return True
-    if not state.delete_phase_done():
-      return False
-    blocking = state._blocking_manifest_paths_on_disk()
-    if not blocking:
-      return False
-    retryable = set(state._manifest_retryable_paths_on_disk())
-    return any(path not in retryable for path in blocking)
 
   def kick_closed_raw_unblock(self, tar_path: str, *, reason: str) -> str:
     """
@@ -4083,21 +3726,6 @@ class DayRawRemovalCoordinator:
     paths = self.complete_handoff_to_ingest(tar_path, reason=reason)
     return bool(paths)
 
-  def verified_paths_pending_delete(self, tar_path: str) -> set[str]:
-    """
-    Verified paths pending delete.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      Set[str]: Set[str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().verified_paths_pending_delete("x")
-    """
-    return self._get_or_create_day(tar_path).paths_pending_delete()
-
   def _verify_pipeline_body(self, state: _DayRawRemovalState) -> None:
     """
     Internal helper to handle verify pipeline body.
@@ -4153,42 +3781,6 @@ class DayRawRemovalCoordinator:
       self._verify_pipeline_body,
       state,
     )
-
-  def run_verify_sync(
-    self,
-    tar_path: str,
-    *,
-    sealed_members: Any | None = None,
-  ) -> None:
-    """
-    Run verify for one calendar day on the caller thread (janitor path).
-
-    Args:
-      tar_path (str): String for tar path.
-      sealed_members (Any | None): One of ``Any``, ``None``.
-
-    Returns:
-      None
-
-    Examples:
-      >>> DayRawRemovalCoordinator().run_verify_sync(
-      ...   "x", None
-      ... )  # doctest: +SKIP
-    """
-    if not self.enabled:
-      return
-    state = self._get_or_create_day(tar_path)
-    state._verify_sealed_members = (
-      dict(sealed_members) if sealed_members is not None else None
-    )
-    if state.delete_phase_done():
-      if state._needs_retry_after_ingest():
-        state._reset_for_reverify()
-      else:
-        return
-    if state.verification_complete():
-      return
-    self._verify_pipeline_body(state)
 
   def start_async_verify(
     self,

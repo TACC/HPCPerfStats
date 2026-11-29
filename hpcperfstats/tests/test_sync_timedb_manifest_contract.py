@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from hpcperfstats.dbload.lib.sync_timedb_manifest_contract import (
-  CHECKPOINT_ENTRY_REQUIRED_KEYS,
   MANIFEST_REQUIRED_TOP_LEVEL,
   PHASE_DELETING,
   PHASE_DONE,
   PHASE_VERIFICATION_COMPLETE,
   PHASE_VERIFYING,
   RAW_REMOVAL_PHASES,
-  UNPARSABLE_ENTRY_REQUIRED_KEYS,
   manifest_phase_is_valid,
   validate_manifest_payload,
 )
@@ -44,11 +42,6 @@ def test_validate_manifest_payload_rejects_invalid_phase():
     "day_raw_removal",
     {"phase": PHASE_VERIFYING, "tar_path": "/daily/2020-01-01.tar"},
   )
-
-
-def test_unparsable_and_checkpoint_entry_keys_non_empty():
-  assert UNPARSABLE_ENTRY_REQUIRED_KEYS
-  assert CHECKPOINT_ENTRY_REQUIRED_KEYS
 
 
 def test_manifest_phase_is_valid_for_day_raw_removal():

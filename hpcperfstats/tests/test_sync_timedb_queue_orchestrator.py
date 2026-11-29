@@ -2227,7 +2227,7 @@ def test_day_close_path_identity_records_complete_on_calendar_day(tmp_path):
   )
   assert n == 1
   assert client.queued_count("day_close") == 0
-  days = pr.get_progress_state().snapshot_days()
+  days = pr.get_progress_state()._days
   assert days["2026-06-07"].counters["complete"] == 1
   line = pr.format_day_progress_line("2026-06-07", days["2026-06-07"])
   assert "complete=1" in line
@@ -2274,7 +2274,7 @@ def test_day_close_incomplete_raw_requeues_without_ack(tmp_path):
     )
     == ""
   )
-  days = pr.get_progress_state().snapshot_days()
+  days = pr.get_progress_state()._days
   assert days["2026-06-07"].counters["incomplete_raw"] == 1
   assert days["2026-06-07"].counters["sealed"] == 0
   assert days["2026-06-07"].counters["complete"] == 0
@@ -2319,7 +2319,7 @@ def test_day_close_fake_sealed_requeues_without_ack(tmp_path):
     )
     == ""
   )
-  days = pr.get_progress_state().snapshot_days()
+  days = pr.get_progress_state()._days
   assert days["2026-07-15"].counters["complete"] == 0
   assert days["2026-07-15"].counters["sealed"] == 0
   assert days["2026-07-15"].counters["incomplete_raw"] == 1
@@ -2353,7 +2353,7 @@ def test_fill_day_close_records_dc_run_for_tar_path_identity(
       log_fn=lambda *a, **k: None,
     )
   assert n == 1
-  days = pr.get_progress_state().snapshot_days()
+  days = pr.get_progress_state()._days
   assert days["2026-06-07"].counters["dc_run"] == 1
   line = pr.format_day_progress_line("2026-06-07", days["2026-06-07"])
   assert "dc_run=1" in line

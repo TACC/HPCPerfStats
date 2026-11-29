@@ -315,7 +315,7 @@ def test_reconstruct_enqueue_skips_append_until_ingest_complete():
     ingest_is_complete_fn=lambda **_k: False,
     append_is_complete_fn=lambda **_k: False,
   )
-  assert plan.kinds_to_enqueue() == ("ingest",)
+  assert plan.needs_ingest is True
   enqueued = jr.enqueue_reconstruct_jobs_for_closed_path(
     client,
     plan,
@@ -341,7 +341,7 @@ def test_reconstruct_ingested_not_in_tar_enqueues_append_only():
     ingest_is_complete_fn=lambda **_k: True,
     append_is_complete_fn=lambda **_k: False,
   )
-  assert plan.kinds_to_enqueue() == ("append",)
+  assert (plan.needs_ingest, plan.needs_append) == (False, True)
   enqueued = jr.enqueue_reconstruct_jobs_for_closed_path(
     client,
     plan,
@@ -365,7 +365,7 @@ def test_reconstruct_skips_zadd_when_both_complete():
     ingest_is_complete_fn=lambda **_k: True,
     append_is_complete_fn=lambda **_k: True,
   )
-  assert plan.kinds_to_enqueue() == ()
+  assert (plan.needs_ingest, plan.needs_append) == (False, False)
   enqueued = jr.enqueue_reconstruct_jobs_for_closed_path(
     client,
     plan,

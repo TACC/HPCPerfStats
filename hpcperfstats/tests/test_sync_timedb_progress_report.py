@@ -162,7 +162,7 @@ def test_record_prefer_day_and_emit_reset():
     log_fn=lambda msg, flush=False: emitted.append(msg),
   )
   assert emitted
-  assert not state.snapshot_days()
+  assert not state._days
 
 
 def test_resolve_oldest_queued_day_from_catchup_score():

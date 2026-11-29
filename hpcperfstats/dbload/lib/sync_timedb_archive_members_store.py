@@ -11,7 +11,6 @@ process-wide for FIFO + ingest-hot preference.
 Attributes:
   ARCHIVE_MEMBERS_STORE_DIR_KIND: Persistence registry kind for the sidecar
     directory.
-  ARCHIVE_MEMBERS_STORE_DIR_RELPATH: Sidecar directory basename.
   MEMBERS_DAY_SCHEMA_VERSION: Schema version written into each day file.
   SyncTimedbArchiveMembersStore: Thread-safe in-process member store.
   _DayShard: Per-calendar-day lock and maps.
@@ -62,7 +61,6 @@ def _set_threading_events(
 
 
 ARCHIVE_MEMBERS_STORE_DIR_KIND = "archive_members_store_dir"
-ARCHIVE_MEMBERS_STORE_DIR_RELPATH = ".sync_timedb_archive_members"
 MEMBERS_DAY_SCHEMA_VERSION = 1
 
 
@@ -191,25 +189,6 @@ class SyncTimedbArchiveMembersStore:
         shard = _DayShard(day)
         self._shards[day] = shard
       return shard
-
-  def _day_lock(self, day_token: str) -> TimedRLock:
-    """
-    Return the TimedRLock for one calendar day.
-
-    Args:
-      day_token (str): ISO calendar day.
-
-    Returns:
-      TimedRLock: Day-shard lock.
-
-    Examples:
-      >>> isinstance(
-      ...   SyncTimedbArchiveMembersStore("/tmp/a")._day_lock("d"),
-      ...   TimedRLock,
-      ... )
-      True
-    """
-    return self._shard(day_token).lock
 
   def _store_dir(self) -> str:
     """
@@ -886,28 +865,6 @@ class SyncTimedbArchiveMembersStore:
     with shard.lock:
       shard.populate_source[str(canonical)] = str(source)
 
-  def peek_populate_source(self, canonical: str) -> str | None:
-    """
-    Return the populate-source token without consuming it.
-
-    Args:
-      canonical (str): Canonical daily archive path.
-
-    Returns:
-      str | None: Stored token, or None when unset.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").peek_populate_source(
-      ...   "/d/2026-01-01.tar",
-      ... ) is None
-      True
-    """
-    day = self._day_token_from_canonical(canonical)
-    shard = self._shard(day)
-    with shard.lock:
-      value = shard.populate_source.get(str(canonical))
-      return None if value is None else str(value)
-
   def consume_populate_source(self, canonical: str) -> str | None:
     """
     Pop the populate-source token for one canonical path.
@@ -1166,54 +1123,6 @@ class SyncTimedbArchiveMembersStore:
       event = self._wake_and_drop_event_locked(shard, ident)
     _set_threading_events([event])
     self.persist_day(day_token)
-
-  def invalidate_all(self) -> None:
-    """
-    Drop every durable member sidecar under the archive directory.
-
-    Job-store snapshots are left untouched.
-
-    Returns:
-      None
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").invalidate_all()
-    """
-    events: list[threading.Event] = []
-    with self._shards_lock:
-      shards = list(self._shards.values())
-      self._shards.clear()
-    for shard in shards:
-      with shard.lock:
-        events.extend(list(shard.events.values()))
-        shard.events.clear()
-        shard.members.clear()
-        shard.complete.clear()
-        shard.day_skip = None
-        shard.degraded = False
-        shard.dedupe_hint = False
-        shard.populate_owner.clear()
-        shard.tar_hot = ""
-        shard.append_inflight = False
-        shard.restore = ""
-        shard.populate_source.clear()
-    with self._populate_cv:
-      self._populate_jobs_hot.clear()
-      self._populate_jobs_cold.clear()
-      self._populate_queued.clear()
-      self._populate_cv.notify_all()
-    _set_threading_events(events)
-    store_dir = self._store_dir()
-    if not os.path.isdir(store_dir):
-      return
-    for name in os.listdir(store_dir):
-      if not name.endswith(".json"):
-        continue
-      path = os.path.join(store_dir, name)
-      try:
-        os.unlink(path)
-      except OSError:
-        continue
 
   def set_ingest_tar_hot(self, day_token: str, *, reason: str) -> None:
     """
@@ -1561,45 +1470,6 @@ class SyncTimedbArchiveMembersStore:
     with shard.lock:
       return str(shard.restore)
 
-  def dedupe_hint_is_set(self, day_token: str) -> bool:
-    """
-    Return True when the day saw duplicate tar members.
-
-    Args:
-      day_token (str): ISO calendar day.
-
-    Returns:
-      bool: True when the durable dedupe hint is set.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").dedupe_hint_is_set(
-      ...   "2026-01-01",
-      ... )
-      False
-    """
-    shard = self._shard(day_token)
-    with shard.lock:
-      return bool(shard.dedupe_hint)
-
-  def clear_dedupe_hint(self, day_token: str) -> None:
-    """
-    Clear the persisted dedupe hint for one calendar day.
-
-    Args:
-      day_token (str): ISO calendar day.
-
-    Returns:
-      None
-
-    Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.clear_dedupe_hint("2026-01-01")
-    """
-    shard = self._shard(day_token)
-    with shard.lock:
-      shard.dedupe_hint = False
-    self.persist_day(day_token)
-
   def complete_identity_count(self, day_token: str) -> int:
     """
     Return how many identities are marked complete for one day.
@@ -1657,155 +1527,6 @@ class SyncTimedbArchiveMembersStore:
       False
     """
     return self.complete_identity_count(day_token) > 0
-
-  # Test/compat aggregators: flat (day, identity) views.
-
-  @property
-  def _events(self) -> dict[tuple[str, str], threading.Event]:
-    """
-    Aggregate populate Events across day shards for tests.
-
-    Returns:
-      dict[tuple[str, str], threading.Event]: Flat event map.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._events
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[tuple[str, str], threading.Event] = {}
-    for day, shard in shards:
-      with shard.lock:
-        for identity, event in shard.events.items():
-          out[(day, identity)] = event
-    return out
-
-  @property
-  def _members(self) -> dict[tuple[str, str], dict[str, int]]:
-    """
-    Aggregate member maps across day shards for tests.
-
-    Returns:
-      dict[tuple[str, str], dict[str, int]]: Flat member map.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._members
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[tuple[str, str], dict[str, int]] = {}
-    for day, shard in shards:
-      with shard.lock:
-        for identity, members in shard.members.items():
-          out[(day, identity)] = members
-    return out
-
-  @property
-  def _complete(self) -> dict[tuple[str, str], bool]:
-    """
-    Aggregate complete flags across day shards for tests and coord.
-
-    Returns:
-      dict[tuple[str, str], bool]: Flat complete map.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._complete
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[tuple[str, str], bool] = {}
-    for day, shard in shards:
-      with shard.lock:
-        for identity, flag in shard.complete.items():
-          out[(day, identity)] = flag
-    return out
-
-  @property
-  def _populate_owner(self) -> dict[tuple[str, str], int]:
-    """
-    Aggregate populate owners across day shards for tests and coord.
-
-    Returns:
-      dict[tuple[str, str], int]: Flat owner map.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._populate_owner
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[tuple[str, str], int] = {}
-    for day, shard in shards:
-      with shard.lock:
-        for identity, owner in shard.populate_owner.items():
-          out[(day, identity)] = owner
-    return out
-
-  @property
-  def _tar_hot(self) -> dict[str, str]:
-    """
-    Aggregate ingest-tar-hot reasons across day shards for tests.
-
-    Returns:
-      dict[str, str]: Day to reason.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._tar_hot
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[str, str] = {}
-    for day, shard in shards:
-      with shard.lock:
-        if shard.tar_hot:
-          out[day] = shard.tar_hot
-    return out
-
-  @property
-  def _append_inflight(self) -> dict[str, bool]:
-    """
-    Aggregate append-inflight flags across day shards for tests.
-
-    Returns:
-      dict[str, bool]: Day to flag.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._append_inflight
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[str, bool] = {}
-    for day, shard in shards:
-      with shard.lock:
-        if shard.append_inflight:
-          out[day] = True
-    return out
-
-  @property
-  def _day_skip(self) -> dict[str, dict[str, str]]:
-    """
-    Aggregate sticky day-skip payloads across day shards for tests.
-
-    Returns:
-      dict[str, dict[str, str]]: Day to skip payload.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty")._day_skip
-      {}
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    out: dict[str, dict[str, str]] = {}
-    for day, shard in shards:
-      with shard.lock:
-        if shard.day_skip is not None:
-          out[day] = shard.day_skip
-    return out
 
 
 _PROCESS_STORE: SyncTimedbArchiveMembersStore | None = None

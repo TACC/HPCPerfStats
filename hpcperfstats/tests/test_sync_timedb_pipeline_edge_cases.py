@@ -450,27 +450,6 @@ def test_ingest_is_complete_empty_and_live_on_ignores_head_tail():
   )
 
 
-def test_closed_path_plan_kinds_empty_and_both():
-  empty = reconstruct.ClosedPathReconstructPlan(
-    path="/a",
-    identity="/a|1|2",
-    needs_ingest=False,
-    needs_append=False,
-    calendar_day=None,
-    tar_path=None,
-  )
-  assert empty.kinds_to_enqueue() == ()
-  both = reconstruct.ClosedPathReconstructPlan(
-    path="/a",
-    identity="/a|1|2",
-    needs_ingest=True,
-    needs_append=True,
-    calendar_day=None,
-    tar_path=None,
-  )
-  assert both.kinds_to_enqueue() == ("ingest",)
-
-
 # --- persistence envelope ---
 
 

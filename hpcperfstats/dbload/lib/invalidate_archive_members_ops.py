@@ -298,38 +298,3 @@ def invalidate_archive_members_sidecars(
     deleted += 1
   result["deleted"] = deleted
   return result
-
-
-def invalidate_archive_members_bulk(
-  *,
-  archive_dir: str,
-  day_tokens: Any | None = None,
-  dry_run: bool = False,
-  client: Any | None = None,
-) -> dict[str, Any]:
-  """
-  Compatibility wrapper for sidecar wipe (job store is ignored).
-
-  Args:
-    archive_dir (str): Archive data directory.
-    day_tokens (Any | None): Calendar days, or None for every sidecar.
-    dry_run (bool): True to report without unlinking.
-    client (Any | None): Ignored leftover argument.
-
-  Returns:
-    dict[str, Any]: Same payload as
-    :func:`invalidate_archive_members_sidecars`.
-
-  Examples:
-    >>> invalidate_archive_members_bulk(
-    ...   archive_dir="/missing",
-    ...   dry_run=True,
-    ... )["dry_run"]
-    True
-  """
-  del client
-  return invalidate_archive_members_sidecars(
-    archive_dir=archive_dir,
-    day_tokens=day_tokens,
-    dry_run=dry_run,
-  )

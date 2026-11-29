@@ -2380,41 +2380,6 @@ def plant_loaded48_queue_padding(
   return planted
 
 
-def corpus_files_under_max_bytes(
-    corpus_dir: Path,
-    *,
-    max_bytes: int = 1_048_576,
-) -> list[Path]:
-  """
-  List corpus template files at or under ``max_bytes``.
-
-  Loaded-48 soaks must not plant multi‑MB ``corpus_steady`` exemplars on every
-  refill tick — those can take many minutes each and outlive a short smoke wall.
-
-  Args:
-    corpus_dir (Path): Template corpus root.
-    max_bytes (int): Inclusive size cap (default 1 MiB).
-
-  Returns:
-    list[Path]: Matching files sorted by size then path.
-
-  Examples:
-    >>> corpus_files_under_max_bytes(Path("/tmp/c"), max_bytes=100)  # doctest: +SKIP
-    []
-  """
-  out: list[Path] = []
-  if not corpus_dir.is_dir():
-    return out
-  for host_dir in sorted(p for p in corpus_dir.iterdir() if p.is_dir()):
-    for path in sorted(p for p in host_dir.iterdir() if p.is_file()):
-      try:
-        if path.stat().st_size <= int(max_bytes):
-          out.append(path)
-      except OSError:
-        continue
-  return out
-
-
 def clear_archive_sidecars(archive_dir: Path) -> None:
   """
   Remove sync_timedb job-store / members sidecars under ``archive_dir``.

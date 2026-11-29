@@ -582,31 +582,6 @@ class ClosedPathReconstructPlan:
   tar_path: str | None
   fingerprint: str = ""
 
-  def kinds_to_enqueue(self) -> tuple[str, ...]:
-    """
-    Return job kinds that would be enqueued for this plan.
-
-    Returns:
-      tuple[str, ...]: Ordered kinds among ``ingest`` / ``append``.
-
-    Examples:
-      >>> ClosedPathReconstructPlan(
-      ...   path="/a",
-      ...   identity="/a|1|2",
-      ...   needs_ingest=True,
-      ...   needs_append=True,
-      ...   calendar_day=None,
-      ...   tar_path=None,
-      ... ).kinds_to_enqueue()
-      ('ingest',)
-    """
-    kinds: list[str] = []
-    if self.needs_ingest:
-      kinds.append(jq.JOB_KIND_INGEST)
-    elif self.needs_append:
-      kinds.append(jq.JOB_KIND_APPEND)
-    return tuple(kinds)
-
 
 def classify_closed_raw_path(
   path: str,

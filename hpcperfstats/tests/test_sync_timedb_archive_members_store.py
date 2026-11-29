@@ -18,6 +18,18 @@ from hpcperfstats.dbload.lib.sync_timedb_persistence import (
 )
 
 
+def _flat_shard_field(store, field: str) -> dict:
+  """Flatten one per-identity shard map into ``{(day, identity): value}``."""
+  out = {}
+  with store._shards_lock:
+    shards = list(store._shards.items())
+  for day, shard in shards:
+    with shard.lock:
+      for identity, value in getattr(shard, field).items():
+        out[(day, identity)] = value
+  return out
+
+
 def _run_populate_worker_entry(monkeypatch, shutdown) -> None:
   """Run the populate worker loop without leaking its per-thread state.
 
@@ -131,7 +143,6 @@ def test_invalidate_members_does_not_wipe_job_store(tmp_path):
   members = SyncTimedbArchiveMembersStore(archive)
   members.store_complete("2026-08-05", "id-a", {"host/1": 1})
   members.invalidate("2026-08-05", "id-a")
-  members.invalidate_all()
   revived_jobs = SyncTimedbJobStore(archive)
   assert "/raw/keep" in revived_jobs.ingest_identities()
   members_dir = PERSISTENCE_ARTIFACT_REGISTRY["archive_members_store_dir"]
@@ -150,22 +161,14 @@ def test_finish_and_invalidate_drop_unused_events_and_ephemeral_flags(tmp_path):
     members={"host/1": 1},
     complete=True,
   )
-  assert not store._events
-  assert not store._populate_owner
+  assert not _flat_shard_field(store, "events")
+  assert not _flat_shard_field(store, "populate_owner")
   store.clear_ingest_tar_hot("2026-08-06")
   store.clear_append_inflight("2026-08-06")
   assert not store.ingest_tar_hot("2026-08-06")
   assert not store.append_inflight("2026-08-06")
   store.invalidate("2026-08-06", "id-a")
-  assert not store._events
-  store.try_begin_populate("2026-08-07", "id-b")
-  store.set_ingest_tar_hot("2026-08-07", reason="chunk_prewarm")
-  store.set_append_inflight("2026-08-07")
-  store.invalidate_all()
-  assert not store._events
-  assert not store._tar_hot
-  assert not store._append_inflight
-  assert not store._populate_owner
+  assert not _flat_shard_field(store, "events")
 
 
 @pytest.mark.django_db(databases=[])
@@ -173,16 +176,12 @@ def test_populate_source_dropped_without_consume(tmp_path):
   store = SyncTimedbArchiveMembersStore(str(tmp_path / "archive"))
   canonical = "/daily/2026-08-08.tar.zst"
   store.set_populate_source(canonical, "tar_populated")
-  assert store.peek_populate_source(canonical) == "tar_populated"
   store.invalidate("2026-08-08", "id-a")
-  assert store.peek_populate_source(canonical) is None
+  assert store.consume_populate_source(canonical) is None
   store.set_populate_source(canonical, "sealed_populated")
   store.finish_populate("2026-08-08", "id-a", members={}, complete=True)
   assert store.consume_populate_source(canonical) == "sealed_populated"
   assert store.consume_populate_source(canonical) is None
-  store.set_populate_source(canonical, "tar_populated")
-  store.invalidate_all()
-  assert store.peek_populate_source(canonical) is None
 
 
 @pytest.mark.django_db(databases=[])
@@ -191,7 +190,7 @@ def test_complete_identity_drops_stale_sibling_events_and_incomplete_maps(
 ):
   store = SyncTimedbArchiveMembersStore(str(tmp_path / "archive"))
   assert store.wait_for_complete("2026-08-10", "id-t1", timeout_s=0.01) is None
-  assert ("2026-08-10", "id-t1") in store._events
+  assert ("2026-08-10", "id-t1") in _flat_shard_field(store, "events")
   store.finish_populate(
     "2026-08-10",
     "id-t1",
@@ -205,8 +204,8 @@ def test_complete_identity_drops_stale_sibling_events_and_incomplete_maps(
     members={"host/1": 2},
     complete=True,
   )
-  assert ("2026-08-10", "id-t1") not in store._events
-  assert ("2026-08-10", "id-t1") not in store._members
+  assert ("2026-08-10", "id-t1") not in _flat_shard_field(store, "events")
+  assert ("2026-08-10", "id-t1") not in _flat_shard_field(store, "members")
   assert not store.is_complete("2026-08-10", "id-t1")
   assert store.is_complete("2026-08-10", "id-t2")
   assert store.lookup_member("2026-08-10", "id-t2", "host/1") == 2
@@ -225,11 +224,11 @@ def test_merge_complete_identity_drops_stale_sibling_events_and_incomplete_maps(
     complete=False,
   )
   assert store.wait_for_complete("2026-08-11", "id-t3", timeout_s=0.01) is None
-  assert ("2026-08-11", "id-t3") in store._events
-  assert ("2026-08-11", "id-t3") in store._members
+  assert ("2026-08-11", "id-t3") in _flat_shard_field(store, "events")
+  assert ("2026-08-11", "id-t3") in _flat_shard_field(store, "members")
   assert store.merge_members("2026-08-11", "id-t2", {"host/new": 2})
-  assert ("2026-08-11", "id-t3") not in store._events
-  assert ("2026-08-11", "id-t3") not in store._members
+  assert ("2026-08-11", "id-t3") not in _flat_shard_field(store, "events")
+  assert ("2026-08-11", "id-t3") not in _flat_shard_field(store, "members")
   assert store.is_complete("2026-08-11", "id-t2")
   assert store.lookup_member("2026-08-11", "id-t2", "host/old") == 1
   assert store.lookup_member("2026-08-11", "id-t2", "host/new") == 2
@@ -434,7 +433,7 @@ def test_finish_populate_lock_hold_normalizes_before_rlock(tmp_path):
   day = "2026-09-01"
   assert store.try_begin_populate(day, "id-a")
   started = threading.Event()
-  acquired, waiter = _lock_hold_waiter(store._day_lock(day), started)
+  acquired, waiter = _lock_hold_waiter(store._shard(day).lock, started)
   slow = _SlowItems({"host/1": 11}, started)
 
   def finish() -> None:
@@ -460,7 +459,7 @@ def test_store_complete_lock_hold_normalizes_before_rlock(tmp_path):
   store = SyncTimedbArchiveMembersStore(str(tmp_path / "archive"))
   day = "2026-09-01"
   started = threading.Event()
-  acquired, waiter = _lock_hold_waiter(store._day_lock(day), started)
+  acquired, waiter = _lock_hold_waiter(store._shard(day).lock, started)
   slow = _SlowItems({"host/1": 11}, started)
 
   def complete() -> None:
@@ -542,7 +541,7 @@ def test_members_load_hydrate_lock_hold_builds_outside_rlock(
   store = SyncTimedbArchiveMembersStore(archive)
   day = "2026-09-01"
   started = threading.Event()
-  acquired, waiter = _lock_hold_waiter(store._day_lock(day), started)
+  acquired, waiter = _lock_hold_waiter(store._shard(day).lock, started)
 
   def fake_isdir(_path: str) -> bool:
     return True
@@ -690,7 +689,7 @@ def test_distinct_calendar_days_lock_concurrently(tmp_path):
     day: str, held: threading.Event, release: threading.Event
   ) -> None:
     try:
-      with store._day_lock(day):
+      with store._shard(day).lock:
         held.set()
         assert release.wait(timeout=2)
     except BaseException as exc:
@@ -713,8 +712,8 @@ def test_distinct_calendar_days_lock_concurrently(tmp_path):
   t_a.join(timeout=2)
   t_b.join(timeout=2)
   assert errors == []
-  assert store._day_lock(day_a) is not store._day_lock(day_b)
-  assert store._day_lock(day_a) is not store._lock
+  assert store._shard(day_a).lock is not store._shard(day_b).lock
+  assert store._shard(day_a).lock is not store._lock
 
 
 @pytest.mark.django_db(databases=[])

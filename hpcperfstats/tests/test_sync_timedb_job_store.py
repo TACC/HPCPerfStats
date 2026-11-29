@@ -212,7 +212,7 @@ def test_empty_snapshot_is_valid_hint_not_caught_up(tmp_path):
   store.persist(force=True)
   revived = SyncTimedbJobStore(str(tmp_path / "archive"))
   assert revived.ingest_identities() == []
-  assert revived.snapshot_is_empty() is True
+  assert not any(revived._lists.values())
 
 
 @pytest.mark.django_db(databases=[])
@@ -667,7 +667,7 @@ def test_ack_does_not_dirty_or_notify(tmp_path):
   (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   store.persist(force=True)
   assert store._dirty is False
-  gen_before = store._persist_gen
+  gen_before = store._writer.generation
   assert ack_job(
     store,
     kind=JOB_KIND_INGEST,
@@ -675,7 +675,7 @@ def test_ack_does_not_dirty_or_notify(tmp_path):
     owner_token=owner,
   )
   assert store._dirty is False
-  assert store._persist_gen == gen_before
+  assert store._writer.generation == gen_before
   store.close()
 
 

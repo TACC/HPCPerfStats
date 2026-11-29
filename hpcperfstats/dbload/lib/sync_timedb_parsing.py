@@ -45,7 +45,6 @@ Attributes:
   _SENTINEL_BRIDGEABLE_CODES: Catalog codes a counter delta may bridge.
   _SENTINEL_KEY_COLS: Collapsed-key columns used to match pre-collapse
     sentinel rows to their collapsed row.
-  _NVIDIA_GPU_KNOWN_EVENTS: Attribute.
   _NVIDIA_GPU_MAX_EVENTS: Attribute.
   _NVIDIA_GPU_MEAN_EVENTS: Attribute.
   _NVIDIA_GPU_OR_EVENTS: Attribute.
@@ -1267,12 +1266,6 @@ def _collapse_dcg_cpu_power_vectorized(ccm_df: Any, gcols: Any) -> Any:
   return DataFrame(rows)
 
 
-_NVIDIA_GPU_KNOWN_EVENTS = frozenset().union(
-  _NVIDIA_GPU_SUM_EVENTS,
-  _NVIDIA_GPU_MAX_EVENTS,
-  _NVIDIA_GPU_MEAN_EVENTS,
-  _NVIDIA_GPU_OR_EVENTS,
-)
 # Single-pass event->class map for NVIDIA collapse (0=sum/default, 1=max,
 # 2=mean, 3=OR). Unknown events stay sum/default (legacy behavior).
 _NVIDIA_EVENT_CLASS_SUM = 0

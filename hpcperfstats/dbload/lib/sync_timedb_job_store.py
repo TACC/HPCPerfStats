@@ -5,7 +5,6 @@ Durable queue snapshots live under the archive directory. In-flight claims
 and owner tokens stay in memory and are reconstructed after a crash.
 
 Attributes:
-  ARCHIVE_MEMBERS_STORE_DIR_RELPATH: Sidecar directory basename for members.
   CATCHUP_SCORE_BASE: Score floor for catchup-band ingest members.
   ClaimedJob: One atomically claimed job.
   HOT_SCORE_BASE: Score floor for hot-band ingest members.
@@ -80,7 +79,6 @@ QUEUE_MAX_MEMBERS_FLOOR = 1000
 QUEUE_DEAD_LETTER_KIND = "queue_dead_letter"
 JOB_STORE_SNAPSHOT_KIND = "job_store_snapshot"
 JOB_STORE_SNAPSHOT_RELPATH = ".sync_timedb_job_store.json"
-ARCHIVE_MEMBERS_STORE_DIR_RELPATH = ".sync_timedb_archive_members"
 JOB_STORE_PERSIST_INTERVAL_S = 60.0
 JOB_LEASE_TTL_FLOOR_S = 60
 INFLIGHT_REAP_GRACE_FLOOR_S = 30
@@ -181,8 +179,8 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/archive").snapshot_is_empty()
-      True
+      >>> SyncTimedbJobStore("/tmp/archive").ingest_identities()
+      []
     """
     self.archive_dir = str(archive_dir)
     self.persist_interval_s = float(persist_interval_s)
@@ -256,24 +254,6 @@ class SyncTimedbJobStore:
     """
     with self._lock:
       return len(self._inflight.get(str(kind), {}))
-
-  def snapshot_is_empty(self) -> bool:
-    """
-    Return True when no durable queue members are present.
-
-    An empty snapshot is a hint, not proof that the archive is caught up.
-
-    Returns:
-      bool: True when ingest and LIST queues are empty.
-
-    Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").snapshot_is_empty()
-      True
-    """
-    with self._lock:
-      if self._ingest:
-        return False
-      return all(not items for items in self._lists.values())
 
   def persist(self, *, force: bool = False) -> None:
     """
@@ -349,20 +329,6 @@ class SyncTimedbJobStore:
       self._writer.mark_dirty()
     else:
       self._writer.clear_dirty()
-
-  @property
-  def _persist_gen(self) -> int:
-    """
-    Dirty-mark generation counter.
-
-    Returns:
-      int: Number of durable dirty marks so far.
-
-    Examples:
-      >>> SyncTimedbJobStore("")._persist_gen
-      0
-    """
-    return self._writer.generation
 
   def _start_persist_writer(self) -> None:
     """

@@ -2,15 +2,12 @@
 Manifest phase enums and required-field registry for sync_timedb sidecars.
 
 Attributes:
-  CHECKPOINT_ENTRY_REQUIRED_KEYS: Attribute.
-  DAY_PHASE_ORDER: Attribute.
   MANIFEST_REQUIRED_TOP_LEVEL: Attribute.
   PHASE_DELETING: Attribute.
   PHASE_DONE: Attribute.
   PHASE_VERIFICATION_COMPLETE: Attribute.
   PHASE_VERIFYING: Attribute.
   RAW_REMOVAL_PHASES: Attribute.
-  UNPARSABLE_ENTRY_REQUIRED_KEYS: Attribute.
 """
 
 from __future__ import annotations
@@ -37,21 +34,6 @@ MANIFEST_REQUIRED_TOP_LEVEL: dict[str, tuple[str, ...]] = {
   "day_raw_removal": ("phase", "tar_path"),
   "day_close_manifest": ("entries",),
   "archive_maint_hints": ("version",),
-}
-
-UNPARSABLE_ENTRY_REQUIRED_KEYS: tuple[str, ...] = (
-  "original_path",
-  "quarantined_path",
-  "reason",
-)
-
-CHECKPOINT_ENTRY_REQUIRED_KEYS: tuple[str, ...] = ("path", "size", "mtime")
-
-# Janitor cold-path day phase ordering (archive_maint_hints.day_phases).
-DAY_PHASE_ORDER: dict[str, int] = {
-  "sealed": 1,
-  "raw_removed": 2,
-  "tar_dropped": 3,
 }
 
 

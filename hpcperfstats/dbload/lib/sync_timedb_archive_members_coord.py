@@ -13,21 +13,10 @@ Attributes:
   IngestArchiveLookupBudgetExceededError: Retired ingest-budget error.
   _APPEND_INFLIGHT_DEFER_LOG_STATE: Per-day last-emit map for append-inflight
     defer INFO.
-  _EMPTY_RECOVER_DEFER_LOG_STATE: Per-day last-emit map for empty-recover
-    defer INFO.
-  _IDENTITY_DRIFT_LOG_INTERVAL_S: Minimum seconds between identity-drift
-    INFO lines.
-  _IDENTITY_DRIFT_LOG_STATE: Per-day last-emit map for identity-drift INFO.
-  _POPULATE_PREFER_INGEST_HOT_REASONS: Ingest-hot reasons that rank populate
-    queue jobs ahead of cold FIFO.
   _RATE_LIMIT_STATE_MAX_DAYS: Cap on per-day rate-limit state rows.
   _RATE_LIMIT_STATE_STALE_S: Drop rate-limit rows idle longer than this.
   _SELF_INGEST_TAR_HOT_REASONS: Tar-hot reasons that count as self-hot
     populate wait.
-  _STALE_INCOMPLETE_LOG_INTERVAL_S: Minimum seconds between stale-incomplete
-    WARN lines.
-  _STALE_INCOMPLETE_LOG_STATE: Per-day last-emit map for stale-incomplete
-    WARN.
   _archive_pre_append_member_lookup: ContextVar marking archive-pool
     pre-append lookup.
 """
@@ -49,14 +38,9 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
   require_process_archive_members_store,
 )
 
-_IDENTITY_DRIFT_LOG_INTERVAL_S = 120.0
-_STALE_INCOMPLETE_LOG_INTERVAL_S = 60.0
 _RATE_LIMIT_STATE_MAX_DAYS = 128
 _RATE_LIMIT_STATE_STALE_S = 7200.0
-_IDENTITY_DRIFT_LOG_STATE: dict[str, dict[str, float]] = {}
 _APPEND_INFLIGHT_DEFER_LOG_STATE: dict[str, dict[str, float]] = {}
-_STALE_INCOMPLETE_LOG_STATE: dict[str, dict[str, float]] = {}
-_EMPTY_RECOVER_DEFER_LOG_STATE: dict[str, dict[str, float]] = {}
 
 _archive_pre_append_member_lookup = contextvars.ContextVar(
   "sync_timedb_archive_pre_append_member_lookup",
@@ -69,13 +53,6 @@ _SELF_INGEST_TAR_HOT_REASONS = frozenset(
     "populate_enqueue",
     "chunk_prewarm",
     "populate",
-  }
-)
-_POPULATE_PREFER_INGEST_HOT_REASONS = frozenset(
-  {
-    "chunk_prewarm",
-    "populate_wait",
-    "populate_enqueue",
   }
 )
 
@@ -170,72 +147,6 @@ class ArchiveMembersKeys:
   lock_key: str
   dedupe_hint_key: str
   invalidate_pending_key: str
-
-  @property
-  def progress_key(self) -> str:
-    """
-    Compatibility progress token.
-
-    Returns:
-      str: Log token.
-
-    Examples:
-      >>> ArchiveMembersKeys(
-      ...   "d",
-      ...   "i",
-      ...   "h",
-      ...   "c",
-      ...   "l",
-      ...   "dh",
-      ...   "ip",
-      ... ).progress_key.endswith(":progress")
-      True
-    """
-    return f"{self.hash_key}:progress"
-
-  @property
-  def degraded_key(self) -> str:
-    """
-    Compatibility degraded token.
-
-    Returns:
-      str: Log token.
-
-    Examples:
-      >>> ArchiveMembersKeys(
-      ...   "d",
-      ...   "i",
-      ...   "h",
-      ...   "c",
-      ...   "l",
-      ...   "dh",
-      ...   "ip",
-      ... ).degraded_key.endswith("d")
-      True
-    """
-    return f"archive_populate_degraded:{self.day_token}"
-
-  @property
-  def day_skip_key(self) -> str:
-    """
-    Compatibility day-skip token.
-
-    Returns:
-      str: Log token.
-
-    Examples:
-      >>> ArchiveMembersKeys(
-      ...   "d",
-      ...   "i",
-      ...   "h",
-      ...   "c",
-      ...   "l",
-      ...   "dh",
-      ...   "ip",
-      ... ).day_skip_key.endswith("d")
-      True
-    """
-    return f"archive_day_ingest_skip:{self.day_token}"
 
 
 def is_transient_fnctl_populate_unavailable(exc: Any) -> bool:
@@ -873,49 +784,6 @@ def invalidate_archive_members(cache_key: Any) -> None:
     return
   keys = build_archive_members_keys(cache_key)
   store.invalidate(keys.day_token, keys.identity)
-
-
-def clear_dedupe_hint(day_token: str, client: Any | None = None) -> None:
-  """
-  Clear the persisted dedupe hint for one calendar day.
-
-  Args:
-    day_token (str): ISO calendar day.
-    client (Any | None): Ignored leftover argument.
-
-  Returns:
-    None
-
-  Examples:
-    >>> clear_dedupe_hint("2026-01-01")
-  """
-  del client
-  store = get_process_archive_members_store()
-  if store is None:
-    return
-  store.clear_dedupe_hint(day_token)
-
-
-def dedupe_hint_is_set(day_token: str, client: Any | None = None) -> bool:
-  """
-  Return True when the day saw duplicate tar members.
-
-  Args:
-    day_token (str): ISO calendar day.
-    client (Any | None): Ignored leftover argument.
-
-  Returns:
-    bool: True when set.
-
-  Examples:
-    >>> dedupe_hint_is_set("2026-01-01")
-    False
-  """
-  del client
-  store = get_process_archive_members_store()
-  if store is None:
-    return False
-  return store.dedupe_hint_is_set(day_token)
 
 
 def set_ingest_tar_hot(day_token: str, *, reason: str = "populate") -> None:

@@ -499,7 +499,7 @@ class ProgressReportState:
       None
 
     Examples:
-      >>> ProgressReportState().snapshot_days()
+      >>> ProgressReportState()._days
       {}
     """
     self._lock = threading.Lock()
@@ -629,20 +629,6 @@ class ProgressReportState:
         ledger.add("dead_letter", n)
       else:
         self.window.dead_letter_by_kind[str(kind)] += int(n)
-
-  def snapshot_days(self) -> dict[str, DayActivityLedger]:
-    """
-    Return a shallow copy of day ledgers under the lock.
-
-    Returns:
-      Dict[str, DayActivityLedger]: Day -> ledger.
-
-    Examples:
-      >>> ProgressReportState().snapshot_days()
-      {}
-    """
-    with self._lock:
-      return dict(self._days)
 
   def emit_lines(
     self,
