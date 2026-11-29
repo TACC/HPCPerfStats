@@ -571,15 +571,6 @@ LOGGING = {
       "format": "[DJANGO] %(levelname)s %(asctime)s %(module)s "
       "%(name)s.%(funcName)s:%(lineno)s: %(message)s"
     },
-    "agave": {
-      "format": "[AGAVE] %(levelname)s %(asctime)s %(module)s "
-      "%(name)s.%(funcName)s:%(lineno)s: %(message)s"
-    },
-    "metrics": {
-      "format": "[METRICS] %(levelname)s %(module)s %(name)s.%(funcName)s:%(lineno)s:"
-      " %(message)s user=%(user)s sessionId=%(sessionId)s op=%(operation)s"
-      " info=%(info)s"
-    },
   },
   "handlers": {
     "console": {
@@ -593,46 +584,16 @@ LOGGING = {
       "class": "logging.StreamHandler",
       "stream": sys.stdout,
     },
-    "metrics": {
-      "level": "INFO",
-      "class": "logging.StreamHandler",
-      "formatter": "metrics",
-      "stream": sys.stdout,
-    },
-    "logfile": {
-      "level": "INFO",
-      "class": "logging.StreamHandler",
-      "stream": sys.stdout,
-    },
     # Swallow noisy DisallowedHost errors (e.g., bad 0.0.0.0 probes)
     "null": {
       "class": "logging.NullHandler",
     },
   },
   "loggers": {
-    "hpcperfstats_site": {
-      "handlers": [
-        "logfile",
-      ],
-      "level": "INFO",
-    },
     "django": {
       "handlers": ["console", "opbeat"],
       "level": "INFO",
       "propagate": True,
-    },
-    "celery": {
-      "handlers": ["console", "opbeat"],
-      "level": "DEBUG",
-      "propagate": True,
-    },
-    "opbeat": {
-      "handlers": ["console"],
-      "level": "INFO",
-    },
-    "metrics": {
-      "handlers": ["metrics"],
-      "level": "INFO",
     },
   },
 }

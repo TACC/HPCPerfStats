@@ -164,8 +164,6 @@ def _csp_for_request(request: HttpRequest, response: HttpResponse) -> str:
   ):
     return DEFAULT_CSP_NO_ACTIVE
   path = request.path or ""
-  if path.startswith("/login_prompt"):
-    return DEFAULT_CSP_STRICT
   if any(path.startswith(prefix) for prefix in _BOKEH_RELAXED_CSP_PREFIXES):
     return DEFAULT_CSP
   return DEFAULT_CSP_STRICT

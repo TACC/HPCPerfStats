@@ -125,12 +125,15 @@ def test_compress_fails_closed_without_brotli(
     compress_static_sidecars(tmp_path / "missing-root")
 
 
-def test_main_uses_argv_root(
-  tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_main_uses_static_root_env(
+  tmp_path: Path,
+  capsys: pytest.CaptureFixture[str],
+  monkeypatch: pytest.MonkeyPatch,
 ):
   js_path = tmp_path / "chunk.js"
   _write(js_path, _payload(300))
-  assert main([str(tmp_path)]) == 0
+  monkeypatch.setenv("STATIC_ROOT", str(tmp_path))
+  assert main() == 0
   assert Path(f"{js_path}.br").is_file()
   out = capsys.readouterr().out
   assert "written=" in out

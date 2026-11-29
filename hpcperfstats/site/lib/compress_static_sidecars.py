@@ -7,12 +7,10 @@ originals. Direct ``*.br`` / ``*.gz`` HTTP URLs stay 404 at nginx.
 
 Attributes:
   SIDECAR_COMPRESS_EXTENSIONS: frozenset[str]. Text suffixes nginx may
-    serve from ``*.br`` / ``*.gz`` siblings.
-  SIDECAR_SKIP_EXTENSIONS: frozenset[str]. Already-encoded or binary
-    suffixes that must not get sidecars.
+    serve from ``*.br`` / ``*.gz`` siblings. Every other suffix (``.html``
+    shells that SPA heal rewrites, fonts, images, ``.map``, existing
+    ``.br`` / ``.gz`` / ``.zst``) never gets sidecars.
   SIDECAR_MIN_BYTES: int. Match nginx gzip/brotli/zstd ``min_length``.
-  _SPA_HTML_PREFIXES: tuple[str, ...]. STATIC_ROOT-relative prefixes
-    whose HTML shells heal rewrites; never sidecar those files.
   _DEFAULT_STATIC_ROOT: str. Image/compose STATIC_ROOT when unset.
 """
 
@@ -20,37 +18,13 @@ from __future__ import annotations
 
 import gzip
 import os
-import sys
 from pathlib import Path
 from types import ModuleType
 
 SIDECAR_COMPRESS_EXTENSIONS: frozenset[str] = frozenset(
   {".js", ".mjs", ".css", ".svg", ".json", ".txt", ".xml"}
 )
-SIDECAR_SKIP_EXTENSIONS: frozenset[str] = frozenset(
-  {
-    ".br",
-    ".gz",
-    ".zst",
-    ".woff",
-    ".woff2",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".avif",
-    ".gif",
-    ".wasm",
-    ".map",
-  }
-)
 SIDECAR_MIN_BYTES = 256
-_SPA_HTML_PREFIXES: tuple[str, ...] = (
-  "frontend/machine/",
-  "frontend/pub/",
-  "machine/",
-  "pub/",
-)
 _DEFAULT_STATIC_ROOT = "/home/hpcperfstats/staticfiles"
 
 
@@ -90,8 +64,8 @@ def should_write_static_sidecars(
     size_bytes (int): Uncompressed file size in bytes.
 
   Returns:
-    bool: True when the file is large enough, not SPA HTML, and has a
-    compressible text suffix.
+    bool: True when the file is large enough and has a compressible text
+    suffix (``SIDECAR_COMPRESS_EXTENSIONS``; SPA ``.html`` is not one).
 
   Examples:
     >>> should_write_static_sidecars("rest_framework/js/api.js", 1024)
@@ -101,14 +75,7 @@ def should_write_static_sidecars(
   """
   if size_bytes < SIDECAR_MIN_BYTES:
     return False
-  normalized = rel_posix.replace("\\", "/")
-  if normalized.endswith(".html") and any(
-    normalized.startswith(prefix) for prefix in _SPA_HTML_PREFIXES
-  ):
-    return False
-  ext = Path(normalized).suffix.lower()
-  if ext in SIDECAR_SKIP_EXTENSIONS:
-    return False
+  ext = Path(rel_posix.replace("\\", "/")).suffix.lower()
   return ext in SIDECAR_COMPRESS_EXTENSIONS
 
 
@@ -194,13 +161,9 @@ def compress_static_sidecars(root_dir: str | Path) -> tuple[int, int]:
   return (written, skipped)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
   """
-  Compress STATIC_ROOT from argv or the STATIC_ROOT environment variable.
-
-  Args:
-    argv (list[str] | None): CLI args without ``sys.argv[0]``. When
-      omitted, uses ``sys.argv[1:]``. First arg overrides STATIC_ROOT.
+  Compress the tree named by env ``STATIC_ROOT`` (image default if unset).
 
   Returns:
     int: Process exit code (always 0 on success).
@@ -209,14 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     RuntimeError: Raised when the ``brotli`` package is not installed.
 
   Examples:
-    >>> main(["/no/such/static-root"])
+    >>> os.environ["STATIC_ROOT"] = "/no/such/static-root"
+    >>> main()
+    STATIC_ROOT sidecars written=0 skipped=0 root=/no/such/static-root
     0
   """
-  args = list(sys.argv[1:] if argv is None else argv)
-  if args:
-    root = args[0]
-  else:
-    root = os.environ.get("STATIC_ROOT") or _DEFAULT_STATIC_ROOT
+  root = os.environ.get("STATIC_ROOT") or _DEFAULT_STATIC_ROOT
   written, skipped = compress_static_sidecars(root)
   print(f"STATIC_ROOT sidecars written={written} skipped={skipped} root={root}")
   return 0
