@@ -1,20 +1,104 @@
-"""Regression: SPA Vite output must ship in wheels/sdists for Docker collectstatic."""
+"""Regression: site assets (SPA build, Django templates) ship in wheels/sdists."""
 
+import fnmatch
+import subprocess
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+_REPO = Path(__file__).resolve().parents[2]
+# Built separately by the frontend-builder image stage; its export lands in
+# hpcperfstats_site/static/, which MANIFEST.in ships as a whole.
+_FRONTEND_PREFIX = "hpcperfstats/site/frontend/"
+
+
+def _manifest_selects(rel: str) -> bool:
+  """
+  Apply MANIFEST.in recursive-include/-exclude lines, in order, to one path.
+
+  Args:
+    rel (str): Checkout-relative POSIX path.
+
+  Returns:
+    bool: True when the last matching line includes the path.
+  """
+  selected = False
+  text = (_REPO / "MANIFEST.in").read_text(encoding="utf-8")
+  for line in text.splitlines():
+    words = line.split()
+    if not words or words[0].startswith("#"):
+      continue
+    action, directory, *patterns = words
+    assert action in ("recursive-include", "recursive-exclude"), line
+    name = PurePosixPath(rel).name
+    if rel.startswith(directory.rstrip("/") + "/") and any(
+      fnmatch.fnmatchcase(name, pattern) for pattern in patterns
+    ):
+      selected = action == "recursive-include"
+  return selected
+
+
+def _package_data_selects(rel: str) -> bool:
+  """
+  Return True when a pyproject package-data glob matches the path.
+
+  Args:
+    rel (str): Checkout-relative POSIX path.
+
+  Returns:
+    bool: True when some package's glob matches the package-relative path.
+  """
+  data = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
+  for package, globs in data["tool"]["setuptools"]["package-data"].items():
+    package_dir = package.replace(".", "/") + "/"
+    if rel.startswith(package_dir) and any(
+      PurePosixPath(rel.removeprefix(package_dir)).full_match(glob)
+      for glob in globs
+    ):
+      return True
+  return False
 
 
 def test_manifest_in_includes_site_static_tree():
-  repo_root = Path(__file__).resolve().parents[2]
-  manifest = repo_root / "MANIFEST.in"
-  text = manifest.read_text(encoding="utf-8")
+  text = (_REPO / "MANIFEST.in").read_text(encoding="utf-8")
   assert "recursive-include hpcperfstats/site/hpcperfstats_site/static" in text
 
 
 def test_pyproject_package_data_includes_site_static_globs():
-  repo_root = Path(__file__).resolve().parents[2]
-  pyproject = repo_root / "pyproject.toml"
+  pyproject = _REPO / "pyproject.toml"
   data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
   pkg_data = data["tool"]["setuptools"]["package-data"]
   site_static = pkg_data.get("hpcperfstats.site.hpcperfstats_site", [])
   assert any("static/" in entry for entry in site_static)
+
+
+def test_every_tracked_site_html_is_packaged():
+  """A tracked Django template missing from the sdist 500s at render time."""
+  tracked = subprocess.run(
+    ["git", "-C", str(_REPO), "ls-files", "--", "hpcperfstats/site"],
+    check=True,
+    capture_output=True,
+    text=True,
+  ).stdout.splitlines()
+  html = [
+    rel
+    for rel in tracked
+    if rel.endswith(".html") and not rel.startswith(_FRONTEND_PREFIX)
+  ]
+  assert "hpcperfstats/site/lib/machine/templates/machine/test_login.html" in (
+    html
+  )
+  missing = [
+    rel
+    for rel in html
+    if not (_manifest_selects(rel) or _package_data_selects(rel))
+  ]
+  assert missing == []
+
+
+def test_manifest_html_rule_skips_frontend_sources_not_spa_export():
+  assert not _manifest_selects(
+    _FRONTEND_PREFIX + "node_modules/some-package/index.html"
+  )
+  assert _manifest_selects(
+    "hpcperfstats/site/hpcperfstats_site/static/frontend/machine/index.html"
+  )

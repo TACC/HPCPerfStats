@@ -1,2 +1,4 @@
 recursive-include hpcperfstats/site/hpcperfstats_site/media *png
 recursive-include hpcperfstats/site/hpcperfstats_site/static *
+recursive-include hpcperfstats/site *.html
+recursive-exclude hpcperfstats/site/frontend *.html
