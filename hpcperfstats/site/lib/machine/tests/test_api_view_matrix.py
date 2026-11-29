@@ -1409,13 +1409,11 @@ class TestJobMonitorGpuFallbackBranches:
       patch.object(api, "get_site_content_cache_timeout", return_value=60),
       patch.object(api, "cached_orm", side_effect=lambda _k, _t, fn: fn()),
       patch.object(api.metrics_data.objects, "filter", return_value=_MdChain()),
-      patch.object(api, "_compute_job_gpu_stats") as mock_compute,
     ):
       response = api.job_monitor_gpu_for_user(request)
     assert response.status_code == 200
     assert response.data["has_data"] is False
     assert response.data["gpu_active_total"] is None
-    mock_compute.assert_not_called()
 
   def test_empty_metrics_reports_no_data(self):
     from hpcperfstats.site.lib.machine import api

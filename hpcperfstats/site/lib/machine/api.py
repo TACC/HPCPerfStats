@@ -123,7 +123,6 @@ from .admin_monitor_ingest_coverage import (
   compute_ingest_coverage,
 )
 from .admin_monitor_telemetry_health import compute_telemetry_health
-from .bokeh_embed import new_spa_embedded_figure
 from .bokeh_plot_layout import _apply_zoom_layout_to_json_item
 from .cache_middleware import dynamic_cache_page
 from .cache_utils import (
@@ -136,8 +135,6 @@ from .cache_utils import (
   KEY_ADMIN_TIMESCALE_STATS,
   KEY_ADMIN_XALT_STATS,
   KEY_DATES,
-  KEY_GPU_AGG,
-  KEY_GPU_COUNT,
   KEY_HOST_PLOT,
   KEY_METRICS_DISTINCT,
   KEY_PROC_LIST,
@@ -396,28 +393,6 @@ def _get_small_executor() -> Any:
   return _small_executor
 
 
-def _gpu_agg_rows_for_job(j: Any) -> Any:
-  """
-  host_data GPU util rows for job window (test / non-request helper only).
-
-  Must not be wired to user-facing Job Detail (artifact-only GPU path).
-
-  Args:
-    j (Any): Job record (Django ``job_data`` or job-like mapping).
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _gpu_agg_rows_for_job(None)  # doctest: +SKIP
-  """
-  from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
-    gpu_agg_rows_for_job_window,
-  )
-
-  return gpu_agg_rows_for_job_window(j)
-
-
 def _fsio_dict_from_metrics(job: Any) -> Any:
   """
   Return job_detail-shaped fsio dict from metrics_data (Lustre+NFS+BeeGFS).
@@ -481,64 +456,6 @@ def _fsio_dict_from_metrics(job: Any) -> Any:
       _val("detail_fsio_beegfs_peak_iops"),
     ]
   return out or None
-
-
-def _compute_job_gpu_stats(
-  job: Any,
-  j: Any,
-  job_cache_timeout: int,
-  include_gpu_count: bool = True,
-) -> Any:
-  """
-  Compute per-job GPU stats from host_data (test / non-request helper only).
-
-  Must not be wired to user-facing Job Detail (artifact-only GPU path).
-
-  Args:
-    job (Any): Job record (Django ``job_data`` or job-like mapping).
-    j (Any): Job record (Django ``job_data`` or job-like mapping).
-    job_cache_timeout (int): Integer value for job cache timeout.
-    include_gpu_count (bool): Boolean flag for include gpu count.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _compute_job_gpu_stats(None, None, 0, True)  # doctest: +SKIP
-  """
-  from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
-    gpu_count_total_for_job_window,
-    reduce_gpu_agg_to_util_stats,
-  )
-
-  gpu_active, gpu_max, gpu_mean, gpu_count_total = None, None, None, None
-  close_old_connections()
-  try:
-    try:
-      agg = cached_orm(
-        f"{KEY_GPU_AGG}:v3:{job.jid}",
-        job_cache_timeout,
-        lambda: list(_gpu_agg_rows_for_job(j)),
-      )
-      if isinstance(agg, dict):
-        agg = [agg]
-      gpu_active, gpu_max, gpu_mean = reduce_gpu_agg_to_util_stats(agg)
-    except Exception:
-      pass
-
-    if include_gpu_count:
-      try:
-        gpu_count_total = cached_orm(
-          f"{KEY_GPU_COUNT}:{job.jid}",
-          job_cache_timeout,
-          lambda: gpu_count_total_for_job_window(j),
-        )
-      except Exception:
-        gpu_count_total = None
-
-    return (gpu_active, gpu_max, gpu_mean, gpu_count_total)
-  finally:
-    close_old_connections()
 
 
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
@@ -2458,145 +2375,6 @@ def home_options(request: Any) -> Any:
       "states": _normalize_home_string_list(states),
     }
   )
-
-
-def _queue_histogram_display_label(raw_queue: Any) -> Any:
-  """
-  Stable label for one queue bucket (Bokeh FactorRange factors must be.
-
-    unique).
-
-  Args:
-    raw_queue (Any): Raw queue passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _queue_histogram_display_label(None)  # doctest: +SKIP
-  """
-  s = (raw_queue or "").strip()
-  return s if s else "(no queue)"
-
-
-def _merge_queue_bar_rows(rows: Any, *, metric: Any) -> Any:
-  """
-  Merge ORM rows that map to the same display label (e.g. NULL vs '' -> '(no.
-
-    queue)').
-
-  Args:
-    rows (Any): Rows passed to this helper.
-    metric (Any): Metric passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Raises:
-    ValueError: Raised when ``_merge_queue_bar_rows`` hits a ``ValueError``
-    failure path.
-
-  Examples:
-    >>> _merge_queue_bar_rows(None, None)  # doctest: +SKIP
-  """
-  from collections import defaultdict
-
-  if metric == "jobs":
-    acc = defaultdict(int)
-    for q, c in rows:
-      acc[_queue_histogram_display_label(q)] += int(c or 0)
-  elif metric == "node_hours":
-    acc = defaultdict(float)
-    for q, v in rows:
-      acc[_queue_histogram_display_label(q)] += float(v or 0.0)
-  else:
-    raise ValueError(f"unknown queue bar metric: {metric!r}")
-  return sorted(acc.items(), key=lambda kv: (-kv[1], kv[0]))
-
-
-def _job_list_queue_bar_chart(
-  job_list_qs: Any,
-  width: int = 600,
-  height: int = 400,
-  *,
-  metric: str = "jobs",
-) -> Any:
-  """
-  Bokeh vbar of per-queue job count or summed node hours (full filtered job.
-
-    list).
-
-  Retained for unit tests and Playwright Bokeh embed fixtures even though the
-    job
-  list API no longer ships queue histograms in responses.
-
-  Args:
-    job_list_qs (Any): Job list qs passed to this helper.
-    width (int): Integer value for width.
-    height (int): Integer value for height.
-    metric (str): String for metric.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _job_list_queue_bar_chart(None, 0, 0, "x")  # doctest: +SKIP
-  """
-  from bokeh.models import ColumnDataSource
-
-  close_old_connections()
-  try:
-    if metric == "jobs":
-      rows = list(
-        job_list_qs.values("queue")
-        .annotate(_bar_top=Count("jid", distinct=True))
-        .order_by("-_bar_top")
-        .values_list("queue", "_bar_top")
-      )
-      title = "Jobs by queue"
-      y_label = "# jobs"
-    else:
-      rows = list(
-        job_list_qs.values("queue")
-        .annotate(_bar_top=Sum("node_hrs"))
-        .order_by("-_bar_top")
-        .values_list("queue", "_bar_top")
-      )
-      title = "Node hours by queue"
-      y_label = "node hours"
-    if not rows:
-      return None
-    merged = _merge_queue_bar_rows(rows, metric=metric)
-    queue_names = [str(q) for q, _ in merged]
-    tops = [float(v) for _, v in merged]
-    source = ColumnDataSource({"x": queue_names, "top": tops})
-    max_top = max(tops) if tops else 0.0
-    y_high = max(1.0, float(max_top) * 1.05) if max_top > 0 else 1.0
-    p = new_spa_embedded_figure(
-      x_range=queue_names,
-      y_range=(0.0, y_high),
-      height=height,
-      width=width,
-      title=title,
-    )
-    p.vbar(
-      x="x",
-      top="top",
-      bottom=0,
-      width=0.7,
-      source=source,
-      fill_color="#3182bd",
-      line_color="#225ea8",
-    )
-    p.xaxis.axis_label = "queue"
-    p.yaxis.axis_label = y_label
-    p.xgrid.visible = False
-    p.xaxis.major_label_orientation = (
-      "vertical" if len(queue_names) > 5 else "horizontal"
-    )
-    return p
-  finally:
-    close_old_connections()
 
 
 # Display titles for built-in job list histogram columns (column name -> UI title)

@@ -65,38 +65,7 @@ class TestCollectFutureDeadlineClosure:
     pending.cancel()
 
 
-class TestGpuAndVisibilityClosure:
-  def test_gpu_agg_rows_delegates(self):
-    from hpcperfstats.site.lib.machine import api
-
-    j = MagicMock()
-    with patch(
-      "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.gpu_agg_rows_for_job_window",
-      return_value=["row"],
-    ) as mock_fn:
-      assert api._gpu_agg_rows_for_job(j) == ["row"]
-      mock_fn.assert_called_once_with(j)
-
-  def test_compute_job_gpu_stats_dict_agg_and_count_exception(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = MagicMock(jid="j1")
-    j = MagicMock()
-    with (
-      patch.object(
-        api,
-        "cached_orm",
-        side_effect=[{"x": 1}, RuntimeError("no count")],
-      ),
-      patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.reduce_gpu_agg_to_util_stats",
-        return_value=(1, 2.0, 3.0),
-      ),
-    ):
-      out = api._compute_job_gpu_stats(job, j, 60, include_gpu_count=True)
-    assert out[0] == 1
-    assert out[3] is None
-
+class TestVisibilityClosure:
   def test_apply_non_staff_via_wrapped_request_session(self):
     from hpcperfstats.site.lib.machine import api
 
@@ -679,22 +648,6 @@ class TestJobMonitorGpuDaysClosure:
 
 
 class TestRemainingHelperLinesClosure:
-  def test_compute_job_gpu_stats_coerces_dict_agg_to_list(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = MagicMock(jid="j1")
-    j = MagicMock()
-    with (
-      patch.object(api, "cached_orm", return_value={"gpu": 1}),
-      patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.reduce_gpu_agg_to_util_stats",
-        return_value=(1, 2.0, 3.0),
-      ) as mock_reduce,
-    ):
-      out = api._compute_job_gpu_stats(job, j, 60, include_gpu_count=False)
-    mock_reduce.assert_called_once_with([{"gpu": 1}])
-    assert out[0] == 1
-
   def test_get_api_key_authorization_and_x_api_key(self):
     from hpcperfstats.site.lib.machine import api
 
@@ -841,16 +794,6 @@ class TestRemainingHelperLinesClosure:
     with patch.object(api, "get_valkey_client", return_value=None):
       stats2 = api._get_cache_stats()
     assert "location" in stats2
-
-  def test_gpu_stats_inner_exception_swallowed(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = MagicMock(jid="j1")
-    with patch.object(api, "cached_orm", side_effect=RuntimeError("gpu fail")):
-      out = api._compute_job_gpu_stats(
-        job, MagicMock(), 60, include_gpu_count=False
-      )
-    assert out == (None, None, None, None)
 
   def test_api_key_valid_empty_and_save_failure(self):
     from hpcperfstats.site.lib.machine import api

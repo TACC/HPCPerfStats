@@ -10,6 +10,10 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from hpcperfstats.site.lib.machine.tests.support.queue_bar_chart import (
+  job_list_queue_bar_chart,
+)
+
 pytestmark = pytest.mark.django_db(databases=[])
 
 
@@ -83,7 +87,6 @@ def test_job_hist_symmetric_x_padding_and_borders():
 
 def test_job_list_queue_bar_chart_y_range_strictly_positive_when_all_tops_zero():
   """All-zero vbar tops must still get a positive y span (Bokeh 3.9 embed)."""
-  from hpcperfstats.site.lib.machine.api import _job_list_queue_bar_chart
 
   mock_qs = MagicMock()
   values_chain = mock_qs.values.return_value
@@ -91,16 +94,13 @@ def test_job_list_queue_bar_chart_y_range_strictly_positive_when_all_tops_zero()
   order_chain = annotate_chain.order_by.return_value
   order_chain.values_list.return_value = [("batch", 0), ("debug", 0)]
 
-  plot = _job_list_queue_bar_chart(
-    mock_qs, width=280, height=200, metric="jobs"
-  )
+  plot = job_list_queue_bar_chart(mock_qs, width=280, height=200, metric="jobs")
   assert plot is not None
   _assert_positive_y_span(plot)
 
 
 def test_job_list_queue_bar_chart_y_range_strictly_positive_when_max_top_one():
   """Single-job queues (top values 1) must not collapse y_range."""
-  from hpcperfstats.site.lib.machine.api import _job_list_queue_bar_chart
 
   mock_qs = MagicMock()
   values_chain = mock_qs.values.return_value
@@ -108,15 +108,12 @@ def test_job_list_queue_bar_chart_y_range_strictly_positive_when_max_top_one():
   order_chain = annotate_chain.order_by.return_value
   order_chain.values_list.return_value = [("q1", 1), ("q2", 1)]
 
-  plot = _job_list_queue_bar_chart(
-    mock_qs, width=280, height=200, metric="jobs"
-  )
+  plot = job_list_queue_bar_chart(mock_qs, width=280, height=200, metric="jobs")
   assert plot is not None
   _assert_positive_y_span(plot)
 
 
 def test_job_list_queue_bar_chart_node_hours_all_zero():
-  from hpcperfstats.site.lib.machine.api import _job_list_queue_bar_chart
 
   mock_qs = MagicMock()
   values_chain = mock_qs.values.return_value
@@ -124,7 +121,7 @@ def test_job_list_queue_bar_chart_node_hours_all_zero():
   order_chain = annotate_chain.order_by.return_value
   order_chain.values_list.return_value = [("q1", 0), ("q2", 0)]
 
-  plot = _job_list_queue_bar_chart(
+  plot = job_list_queue_bar_chart(
     mock_qs, width=280, height=200, metric="node_hours"
   )
   assert plot is not None
@@ -133,7 +130,6 @@ def test_job_list_queue_bar_chart_node_hours_all_zero():
 
 def test_job_list_queue_bar_chart_merges_null_and_empty_queue_for_unique_factors():
   """NULL vs '' are separate SQL groups but both label as '(no queue)'; Bokeh forbids duplicate factors."""
-  from hpcperfstats.site.lib.machine.api import _job_list_queue_bar_chart
 
   mock_qs = MagicMock()
   values_chain = mock_qs.values.return_value
@@ -141,9 +137,7 @@ def test_job_list_queue_bar_chart_merges_null_and_empty_queue_for_unique_factors
   order_chain = annotate_chain.order_by.return_value
   order_chain.values_list.return_value = [(None, 2), ("", 3), ("normal", 5)]
 
-  plot = _job_list_queue_bar_chart(
-    mock_qs, width=280, height=200, metric="jobs"
-  )
+  plot = job_list_queue_bar_chart(mock_qs, width=280, height=200, metric="jobs")
   assert plot is not None
   factors = list(plot.x_range.factors)
   assert len(factors) == len(set(factors))
@@ -154,7 +148,6 @@ def test_job_list_queue_bar_chart_merges_null_and_empty_queue_for_unique_factors
 
 
 def test_job_list_queue_bar_chart_merges_whitespace_queue_labels_for_node_hours():
-  from hpcperfstats.site.lib.machine.api import _job_list_queue_bar_chart
 
   mock_qs = MagicMock()
   values_chain = mock_qs.values.return_value
@@ -166,7 +159,7 @@ def test_job_list_queue_bar_chart_merges_whitespace_queue_labels_for_node_hours(
     ("batch", 10.0),
   ]
 
-  plot = _job_list_queue_bar_chart(
+  plot = job_list_queue_bar_chart(
     mock_qs, width=280, height=200, metric="node_hours"
   )
   assert plot is not None

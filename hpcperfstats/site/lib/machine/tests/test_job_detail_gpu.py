@@ -201,100 +201,13 @@ def test_job_detail_log_urls_tolerate_missing_job_times():
   assert not hasattr(api, "_job_times_as_local")
 
 
-def test_compute_job_gpu_stats_helper_matches_job_detail_gpu_logic():
-  """Shared helper returns active/max/mean/count from cached aggregate values."""
+def test_api_has_no_host_data_gpu_helpers():
+  """Job Detail GPU fields come from detail artifacts; the request-time
+  host_data GPU helpers stay deleted (host-data-read-boundary)."""
   from hpcperfstats.site.lib.machine import api
 
-  job = MagicMock()
-  job.jid = "test-gpu-jid-helper"
-  j = MagicMock()
-  t0 = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
-  j.start_time = t0
-  j.end_time = t0
-  j.acct_host_list = ["n1.example.com"]
-
-  def cached_se(key, timeout, fn):
-    del timeout, fn
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return [
-        {
-          "host": "n1.example.com",
-          "dev": "0",
-          "event": "gpu_util",
-          "cnt": 4,
-          "vmax": 250.0,
-          "vmean": 80.0,
-        },
-      ]
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return 8
-    return None
-
-  with patch.object(api, "cached_orm", side_effect=cached_se):
-    gpu_active, gpu_max, gpu_mean, gpu_count = api._compute_job_gpu_stats(
-      job, j, 3600
-    )
-
-  assert gpu_max == 250.0
-  assert gpu_active == 1
-  assert gpu_mean == 80.0
-  assert gpu_count == 8
-
-
-def test_compute_job_gpu_stats_helper_uses_host_device_aware_active_count():
-  """Active GPUs are counted per (host,dev) when v3 aggregate rows are available."""
-  from hpcperfstats.site.lib.machine import api
-
-  job = MagicMock()
-  job.jid = "test-gpu-jid-host-aware"
-  j = MagicMock()
-  t0 = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
-  j.start_time = t0
-  j.end_time = t0
-  j.acct_host_list = ["n1.example.com", "n2.example.com"]
-
-  def cached_se(key, timeout, fn):
-    del timeout, fn
-    if key.startswith(f"{cu.KEY_GPU_AGG}:"):
-      return [
-        {
-          "host": "n1.example.com",
-          "dev": "0",
-          "event": "gpu_util",
-          "cnt": 4,
-          "vmax": 90.0,
-          "vmean": 50.0,
-        },
-        {
-          "host": "n1.example.com",
-          "dev": "1",
-          "event": "gpu_util",
-          "cnt": 4,
-          "vmax": 0.0,
-          "vmean": 0.0,
-        },
-        {
-          "host": "n2.example.com",
-          "dev": "0",
-          "event": "gpu_util",
-          "cnt": 4,
-          "vmax": 70.0,
-          "vmean": 40.0,
-        },
-      ]
-    if key.startswith(f"{cu.KEY_GPU_COUNT}:"):
-      return 3
-    return None
-
-  with patch.object(api, "cached_orm", side_effect=cached_se):
-    gpu_active, gpu_max, gpu_mean, gpu_count = api._compute_job_gpu_stats(
-      job, j, 3600
-    )
-
-  assert gpu_active == 2
-  assert gpu_max == 160.0
-  assert gpu_mean == 90.0
-  assert gpu_count == 3
+  assert not hasattr(api, "_compute_job_gpu_stats")
+  assert not hasattr(api, "_gpu_agg_rows_for_job")
 
 
 def test_job_detail_gpu_from_metrics_data_skips_host_data_cache():
@@ -442,93 +355,6 @@ def test_gpu_count_total_returns_none_when_no_gpu_rows_exist():
   assert gpu_count_total_for_job_window(table) is None
 
 
-def test_compute_job_gpu_stats_degrades_when_cache_set_fails():
-  """Real ``cached_orm``: cache miss + set error still returns aggregate + count from DB fns."""
-  from hpcperfstats.site.lib.machine import api, cache_utils as cu
-
-  mock_cache = MagicMock()
-  mock_cache.get.side_effect = lambda key, default=None: default
-  mock_cache.set.side_effect = OSError("valkey read-only")
-
-  job = MagicMock()
-  job.jid = "j-gpu-cache-set-fail"
-  j = MagicMock()
-  t0 = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
-  j.start_time = t0
-  j.end_time = t0
-  j.acct_host_list = ["n1.example.com"]
-
-  fake_agg = [
-    {
-      "host": "n1.example.com",
-      "dev": "0",
-      "event": "gpu_util",
-      "cnt": 4,
-      "vmax": 250.0,
-      "vmean": 80.0,
-    },
-  ]
-
-  with patch.object(cu, "cache", mock_cache):
-    with patch.object(api, "_gpu_agg_rows_for_job", return_value=fake_agg):
-      with patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.gpu_count_total_for_job_window",
-        return_value=6,
-      ):
-        gpu_active, gpu_max, gpu_mean, gpu_count = api._compute_job_gpu_stats(
-          job, j, 3600
-        )
-
-  assert gpu_max == 250.0
-  assert gpu_mean == 80.0
-  assert gpu_active == 1
-  assert gpu_count == 6
-  assert mock_cache.set.call_count >= 2
-
-
-def test_compute_job_gpu_stats_degrades_when_cache_get_raises():
-  """Real ``cached_orm``: cache.get failure skips set and still runs query fns."""
-  from hpcperfstats.site.lib.machine import api, cache_utils as cu
-
-  mock_cache = MagicMock()
-  mock_cache.get.side_effect = ConnectionError("valkey down")
-
-  job = MagicMock()
-  job.jid = "j-gpu-cache-get-fail"
-  j = MagicMock()
-  t0 = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
-  j.start_time = t0
-  j.end_time = t0
-  j.acct_host_list = ["n1.example.com"]
-
-  fake_agg = [
-    {
-      "host": "n1.example.com",
-      "dev": "0",
-      "event": "gpu_util",
-      "cnt": 4,
-      "vmax": 100.0,
-      "vmean": 50.0,
-    },
-  ]
-
-  with patch.object(cu, "cache", mock_cache):
-    with patch.object(api, "_gpu_agg_rows_for_job", return_value=fake_agg):
-      with patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.gpu_count_total_for_job_window",
-        return_value=2,
-      ):
-        gpu_active, gpu_max, gpu_mean, gpu_count = api._compute_job_gpu_stats(
-          job, j, 3600
-        )
-
-  assert gpu_max == 100.0
-  assert gpu_mean == 50.0
-  assert gpu_active == 1
-  assert gpu_count == 2
-  mock_cache.set.assert_not_called()
-
-
 def test_multiprecision_mix_payload_staff_reasons_align_with_plot_tabs():
   """Unavailable reasons follow the same Missing-/metrics style for CPU and GPU pies."""
   payload = job_detail_artifacts_mod._multiprecision_mix_payload({})
@@ -548,7 +374,6 @@ def test_multiprecision_pie_uses_category10_colors_and_inset_layout():
 
   item, reason = job_detail_artifacts_mod._pie_item_from_precision_mix(
     precision_mix={"FP32": 60.0, "FP64": 40.0},
-    title="CPU Multiprecision Mix",
     empty_reason="empty",
     help_plot_key="jobDetailPlot_multiprecision_cpu",
     label_order=job_detail_artifacts_mod._CPU_PRECISION_LABEL_ORDER,

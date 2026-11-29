@@ -67,14 +67,14 @@ The module includes **two** tests: one embeds each fixture alone; a second loads
 Current files (keep names stable unless the test is updated):
 
 - `bokeh-job-hist-single-value.json` — from `job_hist(...)` (single finite metric value; exercises histogram y-range / quad path).
-- `bokeh-queue-bars-all-zero.json` — from `_job_list_queue_bar_chart(...)` with mocked queryset rows whose bar tops are all zero (exercises explicit queue `y_range`).
+- `bokeh-queue-bars-all-zero.json` — from the test-only `job_list_queue_bar_chart(...)` (`hpcperfstats/site/lib/machine/tests/support/queue_bar_chart.py`) with mocked queryset rows whose bar tops are all zero (exercises explicit queue `y_range`).
 
 ### When to regenerate
 
 Regenerate and **commit** updated JSON in the **same task** as you change any of:
 
 - `hpcperfstats/site/lib/machine/views.py` → `job_hist` (figure shape, ranges, glyphs).
-- `hpcperfstats/site/lib/machine/api.py` → `_job_list_queue_bar_chart` (ranges, data source, dimensions).
+- `hpcperfstats/site/lib/machine/tests/support/queue_bar_chart.py` → `job_list_queue_bar_chart` (ranges, data source, dimensions).
 - Bokeh major/minor used by the SPA (`package.json` `@bokeh/bokehjs`) if the serialized `json_item` schema or the Playwright test’s CDN pin (`test_bokeh_job_list_embed_browser_e2e.py`) changes.
 
 When changing **`_BOKEH_CDN_JS`** or **`@bokeh/bokehjs`**, follow **`bokeh-version-and-vendor-patch-upgrade.mdc`** (JS/Python pin sync, Vitest + Playwright). Run **`npm run build`** (full export, not `build:prod`) in `hpcperfstats/site/frontend` so **`bokeh-playwright-smoke/index.html`** exists under **`hpcperfstats_site/static/frontend/`** for the Next-bundle Playwright test in the same module. See **`frontend-prod-test-build-boundary.mdc`**.

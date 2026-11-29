@@ -12,6 +12,8 @@ import pytest
 from django.test import RequestFactory, override_settings
 from rest_framework import status
 
+from hpcperfstats.site.lib.machine.tests.support import queue_bar_chart as qbc
+
 pytestmark = pytest.mark.django_db(databases=[])
 
 _API_COVERAGE_GAP_SETTINGS = {
@@ -149,33 +151,25 @@ class TestSanitizeHistPlotItem:
 
 class TestQueueHistogramDisplayLabel:
   def test_strips_and_defaults_empty_to_no_queue(self):
-    from hpcperfstats.site.lib.machine import api
-
-    assert api._queue_histogram_display_label("  batch  ") == "batch"
-    assert api._queue_histogram_display_label(None) == "(no queue)"
-    assert api._queue_histogram_display_label("   ") == "(no queue)"
+    assert qbc.queue_histogram_display_label("  batch  ") == "batch"
+    assert qbc.queue_histogram_display_label(None) == "(no queue)"
+    assert qbc.queue_histogram_display_label("   ") == "(no queue)"
 
 
 class TestMergeQueueBarRows:
   def test_jobs_metric_sums_duplicate_labels(self):
-    from hpcperfstats.site.lib.machine import api
-
     rows = [("", 2), (None, 3), ("normal", 5)]
-    merged = api._merge_queue_bar_rows(rows, metric="jobs")
+    merged = qbc.merge_queue_bar_rows(rows, metric="jobs")
     assert merged == [("(no queue)", 5), ("normal", 5)]
 
   def test_node_hours_metric_float_accumulation(self):
-    from hpcperfstats.site.lib.machine import api
-
     rows = [("q1", 1.5), ("q1", 2.5), ("", 0.0)]
-    merged = api._merge_queue_bar_rows(rows, metric="node_hours")
+    merged = qbc.merge_queue_bar_rows(rows, metric="node_hours")
     assert merged[0] == ("q1", 4.0)
 
   def test_unknown_metric_raises(self):
-    from hpcperfstats.site.lib.machine import api
-
     with pytest.raises(ValueError, match="unknown queue bar metric"):
-      api._merge_queue_bar_rows([], metric="bad")
+      qbc.merge_queue_bar_rows([], metric="bad")
 
 
 class TestRequireAuthAndStaff:
@@ -678,50 +672,19 @@ class TestHistogramBuilders:
 
 class TestJobListQueueBarChart:
   def test_returns_none_for_empty_rows(self):
-    from hpcperfstats.site.lib.machine import api
-
     qs = MagicMock()
     qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value = []
-    assert api._job_list_queue_bar_chart(qs) is None
+    assert qbc.job_list_queue_bar_chart(qs) is None
 
   def test_jobs_metric_builds_figure(self):
-    from hpcperfstats.site.lib.machine import api
-
     qs = MagicMock()
     qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value = [
       ("normal", 3),
       ("", 1),
     ]
-    fig = api._job_list_queue_bar_chart(qs, metric="jobs")
+    fig = qbc.job_list_queue_bar_chart(qs, metric="jobs")
     assert fig is not None
     assert fig.title.text == "Jobs by queue"
-
-
-class TestComputeJobGpuStats:
-  def test_returns_stats_from_cached_orm(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = MagicMock(jid="j1")
-    j = MagicMock()
-    with (
-      patch.object(api, "cached_orm", side_effect=[["row"], 4]),
-      patch.object(
-        api,
-        "reduce_gpu_agg_to_util_stats",
-        return_value=(1, 90.0, 50.0),
-        create=True,
-      ),
-      patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.reduce_gpu_agg_to_util_stats",
-        return_value=(1, 90.0, 50.0),
-      ),
-      patch(
-        "hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary.gpu_count_total_for_job_window",
-        return_value=2,
-      ),
-    ):
-      out = api._compute_job_gpu_stats(job, j, 60, include_gpu_count=True)
-    assert out == (1, 90.0, 50.0, 4)
 
 
 class TestSmallExecutor:
@@ -1247,13 +1210,11 @@ class TestCacheStatsScanPaths:
 
 class TestJobListQueueBarChartNodeHours:
   def test_node_hours_metric_builds_figure(self):
-    from hpcperfstats.site.lib.machine import api
-
     qs = MagicMock()
     qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value = [
       ("gpu", 12.5),
     ]
-    fig = api._job_list_queue_bar_chart(qs, metric="node_hours")
+    fig = qbc.job_list_queue_bar_chart(qs, metric="node_hours")
     assert fig is not None
     assert fig.title.text == "Node hours by queue"
 

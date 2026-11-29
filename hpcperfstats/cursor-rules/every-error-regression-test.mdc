@@ -25,7 +25,7 @@ This is **non-negotiable project law** for the whole codebase: **no fix or behav
 
 - **Leftover retired no-ops:** `hpcperfstats/tests/test_leftover_retired_purge.py` — assert deleted names gone (`not hasattr` / source); do not reintroduce always-0 wall getters or `get_sync_ingest_chunk_size`.
 - **Keyset chunking on test doubles:** `hpcperfstats/site/lib/machine/tests/test_update_metrics.py::test_iter_chunked_pks_non_queryset_does_not_double_yield` — `_iter_chunked_pks` must not mix keyset and offset paths for non-`QuerySet` objects.
-- **Bokeh queue bar embed contract:** `hpcperfstats/site/lib/machine/api.py::_job_list_queue_bar_chart` + `test_job_hist_bokeh_ranges.py` even when job-list API omits queue histograms.
+- **Bokeh queue bar embed contract:** test-only builder `hpcperfstats/site/lib/machine/tests/support/queue_bar_chart.py::job_list_queue_bar_chart` + `test_job_hist_bokeh_ranges.py` (the job-list API ships no queue histogram).
 - **Prefetch guard:** `hpcperfstats/tests/test_cache_utils.py::test_ensure_job_metrics_data_prefetched_skips_non_job_data_instances`.
 
 ## Narrow exceptions (not excuses to skip tests)
