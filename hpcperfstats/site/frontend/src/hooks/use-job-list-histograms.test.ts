@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/api-error";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import {
   JOB_LIST_HISTOGRAM_DEBOUNCE_MS,
   JOB_LIST_HISTOGRAM_JOBS_IDLE_POLL_MS,

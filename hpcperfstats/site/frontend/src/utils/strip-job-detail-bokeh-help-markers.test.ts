@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   jsonItemHasHelpQuestionLabel,
   jsonItemHelpHitRendererIds,
-  stripJobDetailBokehHelpMarkers,
+  stripJobDetailBokehHelpMarkersInPlace,
 } from "./strip-job-detail-bokeh-help-markers";
 import { prepareBokehJsonItemForEmbed } from "./remap-bokeh-json-item-ids";
+
+function stripJobDetailBokehHelpMarkers<T>(item: T): T {
+  const clone = JSON.parse(JSON.stringify(item)) as T;
+  stripJobDetailBokehHelpMarkersInPlace(clone);
+  return clone;
+}
 
 function helpMarkerFixture() {
   return {

@@ -5,7 +5,6 @@ import {
   PLOT_TAB_NO_PLOTS_AVAILABLE,
   PLOT_TAB_PLOTS_NOT_YET_COMPLETED,
   isJobDetailAnalysisPlotTab,
-  isJobDetailPlotPerformanceTerminalUnavailable,
   isJobDetailPlotPerformanceTransitional,
   isJobDetailPlotsPerformanceReady,
   jobDetailPlotGateMessage,
@@ -33,15 +32,10 @@ describe("job-detail-performance-gate", () => {
     expect(isJobDetailPlotsPerformanceReady(null)).toBe(false);
   });
 
-  it("marks ranks 1 and 6 transitional and 2–5/missing terminal", () => {
+  it("marks ranks 1 and 6 transitional", () => {
     expect(isJobDetailPlotPerformanceTransitional(1)).toBe(true);
     expect(isJobDetailPlotPerformanceTransitional(6)).toBe(true);
     expect(isJobDetailPlotPerformanceTransitional(0)).toBe(false);
-    expect(isJobDetailPlotPerformanceTerminalUnavailable(2)).toBe(true);
-    expect(isJobDetailPlotPerformanceTerminalUnavailable(5)).toBe(true);
-    expect(isJobDetailPlotPerformanceTerminalUnavailable(null)).toBe(true);
-    expect(isJobDetailPlotPerformanceTerminalUnavailable(0)).toBe(false);
-    expect(isJobDetailPlotPerformanceTerminalUnavailable(1)).toBe(false);
   });
 
   it("returns user-specified plot-tab gate messages", () => {

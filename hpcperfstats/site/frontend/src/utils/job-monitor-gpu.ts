@@ -125,21 +125,6 @@ export function mergeJobMonitorGpuPatches(
   });
 }
 
-export function patchJobMonitorGpuRowByUsername(
-  prev: JobMonitorRow[],
-  rawUsername: string,
-  patch: Record<string, unknown>,
-): JobMonitorRow[] {
-  if (!rawUsername) {
-    return prev.map((r) =>
-      r.username === "" ? { ...r, ...patch } : r,
-    );
-  }
-  return prev.map((r) =>
-    (r.username || "") !== rawUsername ? r : { ...r, ...patch },
-  );
-}
-
 export function jobMonitorSortComparable(row: JobMonitorRow, key: string): string | number {
   if (key === "username") {
     return String(row.username || "").toLowerCase();

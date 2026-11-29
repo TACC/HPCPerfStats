@@ -7,7 +7,7 @@ import {
   useUserApiKeyRetrieve,
   useUserApiKeyRotateCreate,
 } from "@/api/generated/session/session";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import { useUserApiKey } from "./use-user-api-key";
 
 vi.mock("@/api/generated/session/session", async (importOriginal) => {

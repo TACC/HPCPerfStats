@@ -3,11 +3,11 @@ import {
   applyHeaderFilterChange,
   buildHeaderFilterHref,
   clearAllHeaderFilters,
-  hrefFromPathAndSearch,
   parseHeaderFilterSet,
   serializeHeaderFilterSet,
   toggleHeaderFilterValue,
 } from "./job-list-header-filter-params";
+import { hrefFromPathAndSearch } from "./replace-path-if-changed";
 
 describe("job-list-header-filter-params", () => {
   it("parseHeaderFilterSet splits comma-separated values", () => {

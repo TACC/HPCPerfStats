@@ -10,7 +10,6 @@ export const textLinkVariants = cva(
     variants: {
       variant: {
         default: "",
-        external: "",
       },
     },
     defaultVariants: {
@@ -44,31 +43,5 @@ export function TextLink({
     >
       {children}
     </Link>
-  );
-}
-
-type ExternalTextLinkProps = ComponentPropsWithoutRef<"a"> &
-  VariantProps<typeof textLinkVariants>;
-
-/** External inline link with safe defaults for off-site targets. */
-export function ExternalTextLink({
-  className,
-  variant = "external",
-  href,
-  target = "_blank",
-  rel = "noopener noreferrer",
-  children,
-  ...props
-}: ExternalTextLinkProps) {
-  return (
-    <a
-      href={href}
-      target={target}
-      rel={rel}
-      className={cn(textLinkVariants({ variant }), className)}
-      {...props}
-    >
-      {children}
-    </a>
   );
 }

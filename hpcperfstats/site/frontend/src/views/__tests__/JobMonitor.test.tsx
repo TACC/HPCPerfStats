@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import JobMonitor from "../JobMonitor";
 import { useJobMonitorQuery } from "@/hooks/use-job-monitor";
 import { jobMonitorGpuRetrieve } from "@/api/generated/monitor/monitor";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import { renderWithProviders } from "@test/vitest/test-utils/render-with-providers";
 
 vi.mock("@/hooks/use-job-monitor", () => ({

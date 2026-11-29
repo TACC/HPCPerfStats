@@ -1,6 +1,6 @@
 /** URL helpers for job list header multi-select filters (comma-separated query values). */
 
-import { hrefFromPathAndSearch, replacePathIfChanged } from "./replace-path-if-changed";
+import { replacePathIfChanged } from "./replace-path-if-changed";
 
 export const JOB_LIST_HEADER_FILTER_KEYS = [
   "username",
@@ -211,8 +211,6 @@ export function clearAllHeaderFilters({
     },
   });
 }
-
-export { hrefFromPathAndSearch };
 
 export function clearHeaderFilterDimension(
   args: Omit<ApplyHeaderFilterChangeArgs, "nextValues">,

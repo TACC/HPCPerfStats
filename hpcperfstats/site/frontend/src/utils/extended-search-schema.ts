@@ -34,8 +34,6 @@ function optionalDate(raw: unknown) {
   return { empty: false as const, value: date.getTime(), invalid: false as const };
 }
 
-export type ExtendedSearchFormValues = Record<string, string>;
-
 export type ExtendedSearchMetricOption = { metric: string; units?: string };
 
 export function buildExtendedSearchZodSchema(metrics: ExtendedSearchMetricOption[] = []) {
@@ -111,18 +109,4 @@ export function buildExtendedSearchZodSchema(metrics: ExtendedSearchMetricOption
         );
       });
     });
-}
-
-/** Map Zod issues to the validateExtendedSearchForm result shape. */
-export function zodIssuesToValidationResult(
-  issues: z.ZodIssue[],
-): { ok: boolean; invalidHtmlIds: Set<string>; messages: string[] } {
-  const invalidHtmlIds = new Set<string>();
-  const messages: string[] = [];
-  for (const issue of issues) {
-    if (issue.message) messages.push(issue.message);
-    const id = issue.path[0];
-    if (typeof id === "string") invalidHtmlIds.add(id);
-  }
-  return { ok: messages.length === 0, invalidHtmlIds, messages: [...new Set(messages)] };
 }

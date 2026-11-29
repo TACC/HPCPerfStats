@@ -35,14 +35,6 @@ export function isJobDetailPlotPerformanceTransitional(rank: number | null): boo
   return rank === 1 || rank === 6;
 }
 
-/** Ranks 2-5 or missing are terminal: no plot fetch. */
-export function isJobDetailPlotPerformanceTerminalUnavailable(
-  rank: number | null,
-): boolean {
-  if (rank === null) return true;
-  return rank >= 2 && rank <= 5;
-}
-
 export function isJobDetailAnalysisPlotTab(tab: string): boolean {
   return tab === "summary" || tab === "roofline" || tab === "multiprecisionMix";
 }

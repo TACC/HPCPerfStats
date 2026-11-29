@@ -5,7 +5,7 @@ import { vi } from "vitest";
 import { axeSeriousViolations } from "@test/vitest/axe-test-utils";
 import Layout from "./Layout";
 import { getSessionRetrieveQueryKey } from "@/api/generated/session/session";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import {
   createTestQueryClient,
   renderWithProviders,

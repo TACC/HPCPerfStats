@@ -1,5 +1,3 @@
-import type { BokehJsonItem } from "@/types/bokeh";
-
 /**
  * Job Detail print snapshots must omit the in-plot blue ``?`` help Label from
  * ``add_job_detail_bokeh_help_marker`` (canvas glyph; print CSS cannot hide it).
@@ -152,23 +150,6 @@ export function stripJobDetailBokehHelpMarkersInPlace(root: unknown): void {
   collectHelpIds(root, labelIds, rendererIds);
   if (labelIds.size === 0 && rendererIds.size === 0) return;
   stripInPlace(root, labelIds, rendererIds);
-}
-
-/**
- * Deep-clone ``item`` and strip Job Detail in-plot help markers for print embeds.
- */
-export function stripJobDetailBokehHelpMarkers(
-  item: BokehJsonItem | null | undefined,
-): BokehJsonItem | null | undefined {
-  if (!item || typeof item !== "object") return item;
-  let clone: BokehJsonItem;
-  try {
-    clone = JSON.parse(JSON.stringify(item)) as BokehJsonItem;
-  } catch {
-    return item;
-  }
-  stripJobDetailBokehHelpMarkersInPlace(clone);
-  return clone;
 }
 
 /** Test helper: whether a tree still contains a help ``?`` Label. */

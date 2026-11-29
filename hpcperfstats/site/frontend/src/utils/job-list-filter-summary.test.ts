@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildJobListActiveFilterLines,
   buildJobListFilterSummaryLines,
-  hasExtendedSearchFilters,
-  isExtendedSearchJobsRoute,
 } from "./job-list-filter-summary";
 
 describe("buildJobListFilterSummaryLines", () => {
@@ -34,6 +32,10 @@ describe("buildJobListFilterSummaryLines", () => {
     const params = new URLSearchParams({ metrics_avg_cpuusage__gte: "50" });
     expect(buildJobListFilterSummaryLines(params).length).toBeGreaterThan(0);
   });
+
+  it("is empty for pagination-only params", () => {
+    expect(buildJobListFilterSummaryLines(new URLSearchParams({ page: "2" }))).toEqual([]);
+  });
 });
 
 describe("buildJobListActiveFilterLines", () => {
@@ -46,18 +48,5 @@ describe("buildJobListActiveFilterLines", () => {
     expect(lines.some((l) => l.includes("2024-01-15"))).toBe(true);
     expect(lines.some((l) => l.includes("gpu"))).toBe(true);
     expect(lines.some((l) => l.includes("Sort:"))).toBe(true);
-  });
-});
-
-describe("isExtendedSearchJobsRoute", () => {
-  it("detects /jobs paths", () => {
-    expect(isExtendedSearchJobsRoute("/jobs")).toBe(true);
-    expect(isExtendedSearchJobsRoute("/year/2024")).toBe(false);
-  });
-});
-
-describe("hasExtendedSearchFilters", () => {
-  it("is false for pagination-only params", () => {
-    expect(hasExtendedSearchFilters(new URLSearchParams({ page: "2" }))).toBe(false);
   });
 });

@@ -5,7 +5,14 @@
 
 import { customFetch } from "@/api/fetch-mutator";
 import { orvalResponseData } from "@/api/orval-response";
-import { API_PATHS, HISTOGRAM_EMBED_VERSION } from "@/api-paths";
+import { HISTOGRAM_EMBED_VERSION } from "@/api-paths";
+
+const API_PATHS = {
+  session: "/session/",
+  rotateUserApiKey: "/user-api-key/rotate/",
+  home: "/home/",
+  jobsHistograms: "/jobs/histograms/",
+};
 
 function buildUrl(path: string, params?: URLSearchParams): string {
   const url = path.startsWith("/api") ? path : `/api${path}`;

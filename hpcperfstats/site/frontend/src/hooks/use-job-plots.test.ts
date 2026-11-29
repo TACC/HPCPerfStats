@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import { useJobPlotsQuery } from "./use-job-plots";
 
 vi.mock("@/api/generated/jobs/jobs", () => ({

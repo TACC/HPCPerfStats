@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { ExternalTextLink, TextLink, textLinkClassName } from "./TextLink";
+import { TextLink, textLinkClassName } from "./TextLink";
 
 describe("TextLink", () => {
   it("renders with link styling classes", () => {
@@ -14,15 +14,5 @@ describe("TextLink", () => {
   it("exports textLinkClassName for raw anchors", () => {
     expect(textLinkClassName()).toContain("text-link");
     expect(textLinkClassName()).toContain("underline");
-  });
-
-  it("ExternalTextLink sets rel and target by default", () => {
-    render(
-      <ExternalTextLink href="https://example.com/logs">Logs</ExternalTextLink>,
-    );
-    const link = screen.getByRole("link", { name: "Logs" });
-    expect(link).toHaveAttribute("rel", "noopener noreferrer");
-    expect(link).toHaveAttribute("target", "_blank");
-    expect(link).toHaveClass("underline");
   });
 });

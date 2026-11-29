@@ -5,7 +5,25 @@ import {
   EXTENDED_SEARCH_PARAMETER_DEFINITIONS,
   EXTENDED_SEARCH_NUMERIC_RANGE_PAIRS,
 } from "./extended-search-parameters";
-import { validateExtendedSearchForm } from "./extended-search-validation";
+import {
+  buildExtendedSearchZodSchema,
+  type ExtendedSearchMetricOption,
+} from "./extended-search-schema";
+
+function validateExtendedSearchForm(
+  params: Record<string, string>,
+  options: { metrics?: ExtendedSearchMetricOption[] } = {},
+) {
+  const result = buildExtendedSearchZodSchema(options.metrics || []).safeParse(params);
+  const invalidHtmlIds = new Set<string>();
+  const messages: string[] = [];
+  for (const issue of result.success ? [] : result.error.issues) {
+    if (issue.message) messages.push(issue.message);
+    const id = issue.path[0];
+    if (typeof id === "string") invalidHtmlIds.add(id);
+  }
+  return { ok: messages.length === 0, invalidHtmlIds, messages: [...new Set(messages)] };
+}
 
 describe("validateExtendedSearchForm", () => {
   it("keeps the search parameter allowlist in sync with the parameter definitions", () => {

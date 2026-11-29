@@ -134,12 +134,3 @@ export function buildJobListActiveFilterLines(
   }
   return mergedLines;
 }
-
-export function hasExtendedSearchFilters(searchParams: URLSearchParams): boolean {
-  return buildJobListFilterSummaryLines(searchParams).length > 0;
-}
-
-export function isExtendedSearchJobsRoute(pathname: string): boolean {
-  const base = pathname.replace(/\/$/, "");
-  return base === "/jobs" || base.endsWith("/jobs");
-}

@@ -7,30 +7,17 @@
     "test/**/*.test.{ts,tsx}"
   ],
   "project": ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"],
-  "ignore": ["src/api/generated/**", "src/api/generated-zod/**"],
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
-    "src/components/ui/**": ["exports", "types"],
-    "src/api/fetch-mutator.ts": ["types"]
+    "src/components/ui/**": ["exports", "types"]
   },
   "ignoreDependencies": [
-    "@tailwindcss/postcss",
     "autoprefixer",
-    "postcss",
     "tailwindcss",
     "tailwindcss-animate",
     "tw-animate-css",
-    "clsx",
-    "tailwind-merge",
     "@radix-ui/react-slot",
     "shadcn",
-    "@testing-library/jest-dom",
-    "@testing-library/react",
-    "@testing-library/user-event",
-    "@vitest/coverage-v8",
-    "jest-axe",
-    "jsdom",
-    "vitest",
     "@orval/zod",
     "postcss-load-config"
   ]

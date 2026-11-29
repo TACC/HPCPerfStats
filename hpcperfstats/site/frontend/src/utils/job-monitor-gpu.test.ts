@@ -4,14 +4,13 @@ import {
   fetchJobMonitorGpuPatches,
   jobMonitorSortComparable,
   mergeJobMonitorGpuPatches,
-  patchJobMonitorGpuRowByUsername,
 } from "./job-monitor-gpu";
 
 vi.mock("@/api/generated/monitor/monitor", () => ({
   jobMonitorGpuRetrieve: vi.fn(),
 }));
 
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import { jobMonitorGpuRetrieve } from "@/api/generated/monitor/monitor";
 
 describe("mergeJobMonitorGpuPatches", () => {
@@ -51,32 +50,6 @@ describe("fetchJobMonitorGpuPatches", () => {
       usernames: "a,b",
       days: 30,
     });
-  });
-});
-
-describe("patchJobMonitorGpuRowByUsername", () => {
-  it("patches only rows with empty string username when raw username is empty", () => {
-    const prev = [
-      { username: "", gpuLoadingState: "loading" },
-      { username: "alice", gpuLoadingState: "loading" },
-    ];
-    const next = patchJobMonitorGpuRowByUsername(prev, "", JOB_MONITOR_GPU_NO_DATA_ROW);
-    expect(next[0].gpuLoadingState).toBe("no_data");
-    expect(next[1].gpuLoadingState).toBe("loading");
-  });
-
-  it("patches rows matching non-empty username using normalized match", () => {
-    const prev = [
-      { username: "bob", gpu_count_total: null },
-      { username: "ann", gpu_count_total: null },
-    ];
-    const next = patchJobMonitorGpuRowByUsername(prev, "bob", {
-      gpu_count_total: 4,
-      gpuLoadingState: "loaded",
-    });
-    expect(next[0].gpu_count_total).toBe(4);
-    expect(next[0].gpuLoadingState).toBe("loaded");
-    expect(next[1].gpu_count_total).toBeNull();
   });
 });
 

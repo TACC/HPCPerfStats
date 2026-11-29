@@ -1,9 +1,5 @@
 /** Orval 8 fetch mutator wraps JSON as `{ status, data, headers }`. */
 
-export function orvalOkEnvelope<T>(data: T) {
-  return { status: 200 as const, data, headers: new Headers() };
-}
-
 export function isOrvalFetchEnvelope(
   value: unknown,
 ): value is { status: number; data: unknown; headers?: Headers } {

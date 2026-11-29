@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { jobDetailPlaceholderData, useJobDetailQuery } from "./use-job-detail";
 import type { JobDetailResponse } from "@/api/generated/models/jobDetailResponse";
-import { orvalOkEnvelope } from "@/api/orval-response";
+import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 
 vi.mock("@/api/generated/jobs/jobs", () => ({
   useJobsRetrieve2: vi.fn(),
