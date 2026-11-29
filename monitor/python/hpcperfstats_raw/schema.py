@@ -19,8 +19,6 @@ class SchemaEntry(NamedTuple):
         is_event: ``E`` flag: a monotonically increasing counter. Subtract two
             readings (see :func:`hpcperfstats_raw.counters.counter_delta`).
             Without ``E`` the value is a gauge: an instantaneous level.
-        is_control: ``C`` flag: a control/configuration value (no collector sets it
-            today; kept for completeness of the grammar).
         unit: Unit text after ``U=`` without its leading multiplier, or None.
         multiplier: Leading integer of ``U=`` (``U=512B`` -> 512), else 1. Multiply the
             value by it to get ``unit`` (512-byte sectors -> bytes).
@@ -32,7 +30,6 @@ class SchemaEntry(NamedTuple):
     key: str
     token: str
     is_event: bool
-    is_control: bool
     unit: Optional[str]
     multiplier: int
     width: int
@@ -43,13 +40,14 @@ def parse_schema_entry(token: str) -> SchemaEntry:
     """Parse one schema token ``key[,opt[=arg]]...`` exactly as the daemon does.
 
     Option letters are case-insensitive; unknown options are ignored, as in
-    ``schema_apply_one_option()``. ``R=`` other than ``S`` means fast tier.
+    ``schema_apply_one_option()``, and so is ``C`` (control value), which no
+    collector emits. ``R=`` other than ``S`` means fast tier.
     """
     parts = token.split(",")
     key = parts[0]
     if not key:
         raise FormatError("empty schema key in %r" % token)
-    is_event = is_control = slow = False
+    is_event = slow = False
     unit: Optional[str] = None
     multiplier = 1
     width = DEFAULT_COUNTER_WIDTH
@@ -60,8 +58,6 @@ def parse_schema_entry(token: str) -> SchemaEntry:
         letter = name[:1].upper()
         if letter == "E":
             is_event = True
-        elif letter == "C":
-            is_control = True
         elif letter == "U" and arg:
             m = _UNIT_RE.match(arg)
             assert m is not None
@@ -73,7 +69,7 @@ def parse_schema_entry(token: str) -> SchemaEntry:
             width = int(arg, 0)
         elif letter == "R":
             slow = arg[:1].upper() == "S"
-    return SchemaEntry(key, token, is_event, is_control, unit, multiplier, width, slow)
+    return SchemaEntry(key, token, is_event, unit, multiplier, width, slow)
 
 
 class TypeSchema(NamedTuple):

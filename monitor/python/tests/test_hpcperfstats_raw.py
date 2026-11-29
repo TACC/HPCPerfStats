@@ -36,6 +36,10 @@ class SchemaTest(unittest.TestCase):
         e = hr.parse_schema_entry("load_1,Z=9,")
         self.assertEqual((e.key, e.is_event), ("load_1", False))
 
+    def test_control_option_accepted(self):
+        e = hr.parse_schema_entry("ctl,C,U=B")
+        self.assertEqual((e.key, e.is_event, e.unit, e.slow), ("ctl", False, "B", False))
+
     def test_fast_subset(self):
         ts = hr.parse_schema_line("!host_mem a,U=KB b,U=KB,R=S c")
         self.assertEqual([e.key for e in ts.fast_entries], ["a", "c"])
@@ -72,9 +76,16 @@ class ArchiveTest(unittest.TestCase):
         h = self.samples[0].header
         self.assertEqual((h.program, h.version, h.hostname, h.machine), (
             "hpcperfstats", "3.1", "c401-001.example.org", "x86_64"))
-        self.assertTrue(h.kernel_version.startswith("#1 SMP"))
-        self.assertEqual((h.uptime, h.sentinels_version), (86400, 1))
+        self.assertEqual(h.release, "5.14.0-570.el9.x86_64")
+        self.assertTrue(h.properties["uname"].split(" ", 3)[3].startswith("#1 SMP"))
+        self.assertEqual((h.properties["uptime"], h.sentinels_version), ("86400", 1))
         self.assertIn("x86perf", h.build_features)
+        short = next(hr.iter_records(["$x 1", "$uname Linux", "$uptime 5", "!t a"], strict=True))
+        self.assertEqual((short.program, short.machine, short.release), ("x", "", ""))
+        early = next(hr.iter_records(["$uptime 5", "!t a"], strict=True))
+        self.assertIsNone(early.program)
+        late = next(hr.iter_records(["$uptime 5", "$x 1", "!t a"], strict=True))
+        self.assertEqual((late.program, late.version, late.properties["uptime"]), ("x", "1", "5"))
         self.assertEqual(sorted(h.schemas)[:2], ["host_block", "host_cpu"])
 
     def test_samples_tiers_jobs(self):
@@ -97,7 +108,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row.values, {"uid": 812345, "vm_rss": 204800, "threads": 30})
         p = hr.parse_proc_dev(row.dev)
-        self.assertEqual((p.name, p.pid, p.cpus_allowed, p.mems_allowed), ("Web Content", 4200, "0-127", "0"))
+        self.assertEqual(p, ("Web Content", 4200))
 
     def test_proc_name_with_slash(self):
         self.assertEqual(hr.parse_proc_dev("kworker/u8:2/77/0-3/0").name, "kworker/u8:2")
@@ -111,7 +122,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual([p.delta for p in pts], [None, 496, 1000, 1000, None, 2000])
         self.assertEqual(pts[4].value.slug, "READ_FAILED")
         # The bridged delta spans the 60 s gap around the sentinel.
-        self.assertAlmostEqual(pts[5].seconds, 60.0, places=2)
+        self.assertAlmostEqual(pts[5].delta / pts[5].rate, 60.0, places=2)
 
     def test_series_scaled_counter(self):
         pts = list(hr.iter_series(self.samples, "host_ib", "mlx5_0.1", "port_rcv_data"))

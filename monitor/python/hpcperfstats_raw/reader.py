@@ -103,16 +103,14 @@ def _apply_property(header: Header, line: str) -> None:
         header.hostname = rest
     elif name == "uname":
         parts = rest.split(" ", 3)
-        parts += [""] * (4 - len(parts))
-        header.sysname, header.machine, header.release, header.kernel_version = parts
-    elif name == "uptime":
-        header.uptime = int(rest) if rest.isdigit() else None
+        parts += [""] * (3 - len(parts))
+        header.machine, header.release = parts[1], parts[2]
     elif name == "build":
         header.build = rest or None
     elif name == "sentinels":
         header.sentinels_version = int(rest) if rest.isdigit() else None
-    elif header.program is None:
-        # The first banner line is `$<program> <version>`.
+    elif header.program is None and name != "uptime":
+        # The first banner line is `$<program> <version>`; `$uptime` lives only in properties.
         header.program, header.version = name, rest
 
 

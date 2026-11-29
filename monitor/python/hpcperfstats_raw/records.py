@@ -19,9 +19,8 @@ class Header:
         program: Daemon name from ``$<program> <version>`` (``hpcperfstats``).
         version: Daemon version string (``3.1``).
         hostname: ``$hostname`` (the node's uname nodename).
-        sysname, machine, release, kernel_version: The four ``$uname`` fields.
-            ``kernel_version`` may contain spaces (``#1 SMP PREEMPT_DYNAMIC ...``).
-        uptime: ``$uptime``: host seconds since boot when the header was written.
+        machine, release: The second and third ``$uname`` fields (CPU architecture
+            and kernel release); the whole line stays in ``properties["uname"]``.
         build: ``$build`` capability slug (``x86_64-ver3.1-hw-ib-...``), or None
             from builds older than the slug.
         sentinels_version: ``$sentinels`` catalog version, or None when the daemon
@@ -36,11 +35,8 @@ class Header:
         self.program: Optional[str] = None
         self.version: Optional[str] = None
         self.hostname: Optional[str] = None
-        self.sysname: Optional[str] = None
         self.machine: Optional[str] = None
         self.release: Optional[str] = None
-        self.kernel_version: Optional[str] = None
-        self.uptime: Optional[int] = None
         self.build: Optional[str] = None
         self.sentinels_version: Optional[int] = None
         self.properties: Dict[str, str] = {}
@@ -190,25 +186,22 @@ class Sample:
 
 
 class ProcDev(NamedTuple):
-    """The four ``/``-separated parts of a ``host_proc`` device field.
+    """Process name and pid from a ``host_proc`` device field.
 
     Attributes:
         name: Process name (``comm``; may itself contain ``/``).
         pid: Process id.
-        cpus_allowed: ``Cpus_allowed_list`` of the process (``0-127``).
-        mems_allowed: ``Mems_allowed_list`` of the process (``0``).
     """
 
     name: str
     pid: int
-    cpus_allowed: str
-    mems_allowed: str
 
 
 def parse_proc_dev(dev: str) -> ProcDev:
     """Split a ``host_proc`` device such as ``python3/4121/0-127/0``.
 
-    Splits from the right so a process name containing ``/`` stays whole.
+    The device is ``<name>/<pid>/<cpus>/<mems>``. Splits from the right so a process
+    name containing ``/`` stays whole; the CPU and NUMA-node lists are not kept.
     """
-    name, pid, cpus, mems = dev.rsplit("/", 3)
-    return ProcDev(name, int(pid), cpus, mems)
+    name, pid, _cpus, _mems = dev.rsplit("/", 3)
+    return ProcDev(name, int(pid))

@@ -45,7 +45,6 @@ class Point(NamedTuple):
         value: The reading, or a :class:`Sentinel`.
         delta: Counter increase since the previous usable reading (counters only), else None.
         rate: ``delta`` per second, else None.
-        seconds: Interval the delta covers (may span bridged sentinel gaps), else None.
     """
 
     time: float
@@ -53,7 +52,6 @@ class Point(NamedTuple):
     value: Value
     delta: Optional[int]
     rate: Optional[float]
-    seconds: Optional[float]
 
 
 def iter_series(
@@ -81,9 +79,9 @@ def iter_series(
         if isinstance(v, Sentinel):
             if not v.bridgeable:
                 last = None
-            yield Point(s.time, s.jobid, v, None, None, None)
+            yield Point(s.time, s.jobid, v, None, None)
             continue
-        delta = rate = secs = None
+        delta = rate = None
         if entry.is_event and last is not None:
             d = counter_delta(last[1], v, entry.width)
             if d is not None:
@@ -91,4 +89,4 @@ def iter_series(
                 delta = d * mult
                 rate = delta / secs if secs > 0 else None
         last = (s.time, v)
-        yield Point(s.time, s.jobid, v * mult, delta, rate, secs)
+        yield Point(s.time, s.jobid, v * mult, delta, rate)
