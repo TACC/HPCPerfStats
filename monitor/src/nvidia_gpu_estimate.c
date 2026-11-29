@@ -99,15 +99,6 @@ static int peak_index(int major, int minor)
   return -1;
 }
 
-double nvidia_gpu_flops_per_sm_clock(int major, int minor, enum nvidia_gpu_pipe pipe)
-{
-  int i = peak_index(major, minor);
-
-  if (i < 0 || pipe < 0 || pipe >= NVIDIA_GPU_PIPE_NR)
-    return 0.0;
-  return (double)g_peaks[i].flops[pipe];
-}
-
 unsigned int nvidia_gpu_sm_count(const dcgm_data_t *row)
 {
   int i;

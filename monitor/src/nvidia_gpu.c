@@ -285,14 +285,12 @@ static void nvidia_gpu_collect(struct stats_type *type)
 
 out:
   /* Rows from earlier cycles were not refreshed: the whole device fetch failed. */
-  if (fail_stage != NVIDIA_GPU_FAIL_NONE)
+  if (fail_stage != NVIDIA_GPU_FAIL_NONE) {
     stats_type_set_missing_all(type, STATS_SENTINEL_BACKEND_ERROR);
-  if (fail_stage != NVIDIA_GPU_FAIL_NONE)
     g_nvidia_gpu_warmup_done = 0;
-  if (fail_stage > NVIDIA_GPU_FAIL_NONE && fail_stage < NVIDIA_GPU_FAIL_STAGE_NR)
     g_nvidia_gpu_fail_counts[fail_stage]++;
-  if (dcgm_data != NULL)
-    free(dcgm_data);
+  }
+  free(dcgm_data);
   /*
    * Do not permanently disable nvidia_gpu on one failed cycle. DCGM profiling can be
    * transiently unavailable (hostengine restart, permission windows, unsupported PROF

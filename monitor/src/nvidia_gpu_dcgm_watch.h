@@ -1,7 +1,6 @@
 #ifndef NVIDIA_GPU_DCGM_WATCH_H_
 #define NVIDIA_GPU_DCGM_WATCH_H_
 
-#include "dcgm_agent.h"
 #include "dcgm_structs.h"
 
 enum nvidia_gpu_fail_stage {

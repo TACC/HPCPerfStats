@@ -11,11 +11,6 @@ void dcgm_watch_policy_set_interval(double interval_s)
   g_dcgm_watch_interval_s = (isfinite(interval_s) && interval_s > 0.0) ? interval_s : 0.0;
 }
 
-double dcgm_watch_policy_interval_s(void)
-{
-  return g_dcgm_watch_interval_s;
-}
-
 int dcgm_watch_policy_get(long long fallback_update_us, struct dcgm_watch_policy *out)
 {
   int from_interval = g_dcgm_watch_interval_s > 0.0;

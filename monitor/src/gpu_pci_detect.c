@@ -3,7 +3,7 @@
 
 #include "gpu_pci_detect.h"
 
-int gpu_pci_line_is_gpu_class(const char *line_lower)
+static int gpu_pci_line_is_gpu_class(const char *line_lower)
 {
   if (line_lower == NULL)
     return 0;
@@ -14,7 +14,7 @@ int gpu_pci_line_is_gpu_class(const char *line_lower)
          strstr(line_lower, "accelerator") != NULL;
 }
 
-int gpu_pci_line_nvidia_pci_id(const char *line_lower)
+static int gpu_pci_line_nvidia_pci_id(const char *line_lower)
 {
   if (line_lower == NULL || strstr(line_lower, "[10de:") == NULL)
     return 0;

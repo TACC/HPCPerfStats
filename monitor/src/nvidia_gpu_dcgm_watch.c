@@ -21,7 +21,6 @@ unsigned long g_nvidia_gpu_stats_alloc_skips;
 int g_nvidia_gpu_warmup_done;
 static int g_nvidia_gpu_warmup_profile = -1;
 static int g_nvidia_gpu_runtime_ready;
-static int g_nvidia_gpu_runtime_remote;
 static int g_nvidia_gpu_session_held;
 int g_nvidia_gpu_runtime_ndev;
 dcgmHandle_t g_nvidia_gpu_runtime_handle = (dcgmHandle_t)0;
@@ -134,7 +133,6 @@ void nvidia_gpu_runtime_cleanup(void)
     g_nvidia_gpu_session_held = 0;
   }
   g_nvidia_gpu_runtime_handle = (dcgmHandle_t)0;
-  g_nvidia_gpu_runtime_remote = 0;
   g_nvidia_gpu_runtime_ndev = 0;
   g_nvidia_gpu_runtime_ready = 0;
   g_nvidia_gpu_warmup_done = 0;
@@ -159,7 +157,7 @@ int nvidia_gpu_runtime_prepare(int *fail_stage)
   }
 #endif
 
-  rc = monitor_dcgm_session_acquire(&g_nvidia_gpu_runtime_handle, &g_nvidia_gpu_runtime_remote);
+  rc = monitor_dcgm_session_acquire(&g_nvidia_gpu_runtime_handle);
   if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_handle == (dcgmHandle_t)0) {
     *fail_stage = NVIDIA_GPU_FAIL_ATTACH;
     ERROR("DCGM attach failed (embedded or 127.0.0.1 hostengine): %s%s\n", nvidia_gpu_dcgm_err(rc),

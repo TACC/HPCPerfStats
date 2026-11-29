@@ -19,7 +19,6 @@ static void test_dcgm_watch_policy_follows_interval(void)
   assert(p.update_us == 60000000LL);
   assert(p.keep_age_s == 120.0);
   assert(p.keep_samples == DCGM_WATCH_KEEP_SAMPLES);
-  assert(dcgm_watch_policy_interval_s() == 60.0);
 
   /* GPU and CPU callers get the same cadence once the interval is known. */
   assert(dcgm_watch_policy_get(10000000LL, &p) == 0);
@@ -49,14 +48,12 @@ static void test_dcgm_watch_policy_fallback_when_unset_or_invalid(void)
 
   /* Batch client never sets an interval: each caller keeps its historical refresh. */
   dcgm_watch_policy_set_interval(0.0);
-  assert(dcgm_watch_policy_interval_s() == 0.0);
   assert(dcgm_watch_policy_get(10000000LL, &p) == 1);
   assert(p.update_us == 10000000LL && p.keep_age_s == 20.0 && p.keep_samples == 2);
 
   for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     dcgm_watch_policy_set_interval(60.0);
     dcgm_watch_policy_set_interval(bad[i]); /* invalid input clears, never keeps stale */
-    assert(dcgm_watch_policy_interval_s() == 0.0);
     assert(dcgm_watch_policy_get(1000000LL, &p) == 1);
     assert(p.update_us == 1000000LL);
   }

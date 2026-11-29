@@ -18,9 +18,6 @@ enum nvidia_gpu_pipe {
   NVIDIA_GPU_PIPE_NR
 };
 
-/* FLOPs per SM per clock of pipe on compute capability major.minor; 0 for an unknown CC or a pipe
- * whose rate is not grounded in an NVIDIA document. */
-double nvidia_gpu_flops_per_sm_clock(int major, int minor, enum nvidia_gpu_pipe pipe);
 /* SMs of row: its NVML multiprocessor count, else NVML CUDA cores / FP32 lanes per SM of its CC;
  * 0 when unknown (or row NULL). */
 unsigned int nvidia_gpu_sm_count(const dcgm_data_t *row);

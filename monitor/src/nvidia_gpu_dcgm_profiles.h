@@ -26,9 +26,6 @@ int nvidia_gpu_watch_attempt_order(int order[NVIDIA_GPU_WATCH_PROFILE_NR], int l
 int nvidia_gpu_watch_profile_select(int attempt, const unsigned short **fid_out,
                                     unsigned int *nf_out, const char **name_out);
 
-/* Non-zero if field_id appears in the FieldGroupCreate list for attempt. */
-int nvidia_gpu_watch_profile_has_field(int attempt, unsigned short field_id);
-
 #ifdef __cplusplus
 }
 #endif

@@ -25,9 +25,8 @@ static void *g_xpum_handle;
 static int g_xpum_loaded;
 static char g_xpum_last_error[256];
 
-struct xpum_gpu_dyn_test_hooks g_xpum_test_hooks_storage;
+static struct xpum_gpu_dyn_test_hooks g_xpum_test_hooks_storage;
 static struct xpum_gpu_dyn_test_hooks *g_xpum_test_hooks;
-static int g_xpum_test_hooks_active;
 
 static void xpum_gpu_dyn_set_error(const char *msg)
 {
@@ -88,11 +87,9 @@ void xpum_gpu_dyn_test_set_hooks(const struct xpum_gpu_dyn_test_hooks *hooks)
 {
   memset(&g_xpum_test_hooks_storage, 0, sizeof(g_xpum_test_hooks_storage));
   g_xpum_test_hooks = NULL;
-  g_xpum_test_hooks_active = 0;
   if (hooks != NULL) {
     g_xpum_test_hooks_storage = *hooks;
     g_xpum_test_hooks = &g_xpum_test_hooks_storage;
-    g_xpum_test_hooks_active = 1;
   }
 }
 
@@ -104,7 +101,7 @@ int xpum_gpu_dyn_load(void)
 
   if (g_xpum_loaded)
     return 0;
-  if (g_xpum_test_hooks_active) {
+  if (g_xpum_test_hooks != NULL) {
     g_xpum_loaded = 1;
     return 0;
   }
@@ -150,7 +147,6 @@ void xpum_gpu_dyn_unload(void)
     g_xpum_handle = NULL;
   }
   g_xpum_loaded = 0;
-  g_xpum_test_hooks_active = 0;
   g_xpum_test_hooks = NULL;
 #define X(name) p_##name = NULL;
   XPUM_GPU_DYN_SYM_LIST
@@ -158,13 +154,13 @@ void xpum_gpu_dyn_unload(void)
 }
 
 #define XPUM_GPU_DYN_CALL(name, ...)                                                               \
-  (g_xpum_test_hooks_active && g_xpum_test_hooks != NULL && g_xpum_test_hooks->name != NULL        \
+  (g_xpum_test_hooks != NULL && g_xpum_test_hooks->name != NULL                                    \
        ? g_xpum_test_hooks->name(__VA_ARGS__)                                                      \
        : (p_##name != NULL ? p_##name(__VA_ARGS__) : XPUM_GENERIC_ERROR))
 
 xpum_result_t xpum_gpu_dyn_xpumInit(void)
 {
-  if (!g_xpum_loaded && !g_xpum_test_hooks_active)
+  if (!g_xpum_loaded && g_xpum_test_hooks == NULL)
     return XPUM_GENERIC_ERROR;
   return XPUM_GPU_DYN_CALL(xpumInit);
 }

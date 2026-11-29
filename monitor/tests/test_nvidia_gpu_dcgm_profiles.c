@@ -6,6 +6,23 @@
 #include "nvidia_gpu_dcgm_compat.h"
 #include "nvidia_gpu_dcgm_profiles.h"
 
+/* Non-zero if field_id appears in the FieldGroupCreate list for attempt. */
+static int nvidia_gpu_watch_profile_has_field(int attempt, unsigned short field_id)
+{
+  const unsigned short *fid = NULL;
+  unsigned int nf = 0;
+  const char *name = NULL;
+  unsigned int i;
+
+  if (nvidia_gpu_watch_profile_select(attempt, &fid, &nf, &name) < 0 || fid == NULL)
+    return 0;
+  for (i = 0; i < nf; i++) {
+    if (fid[i] == field_id)
+      return 1;
+  }
+  return 0;
+}
+
 /* DCGM 1132 (SysIO) / 1133 (module) power left every profile; the meters are the per-socket
  * host_power_socket type, and the basic-no-board-power fallback for DCGM <= 3.1.x went with them. */
 static void test_no_profile_watches_board_power(void)

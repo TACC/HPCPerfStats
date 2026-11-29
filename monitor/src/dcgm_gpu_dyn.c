@@ -40,7 +40,6 @@ static char g_dcgm_last_error[256];
 
 struct dcgm_gpu_dyn_test_hooks g_test_hooks_storage;
 static struct dcgm_gpu_dyn_test_hooks *g_test_hooks;
-static int g_test_hooks_active;
 
 static void dcgm_gpu_dyn_set_error(const char *msg)
 {
@@ -101,11 +100,9 @@ void dcgm_gpu_dyn_test_set_hooks(const struct dcgm_gpu_dyn_test_hooks *hooks)
 {
   memset(&g_test_hooks_storage, 0, sizeof(g_test_hooks_storage));
   g_test_hooks = NULL;
-  g_test_hooks_active = 0;
   if (hooks != NULL) {
     g_test_hooks_storage = *hooks;
     g_test_hooks = &g_test_hooks_storage;
-    g_test_hooks_active = 1;
   }
 }
 
@@ -116,7 +113,7 @@ int dcgm_gpu_dyn_load(void)
   size_t i;
 
   /* Test hooks stand in for the whole library. */
-  if (g_dcgm_loaded || g_test_hooks_active)
+  if (g_dcgm_loaded || g_test_hooks != NULL)
     return 0;
 
   g_dcgm_last_error[0] = '\0';
@@ -167,13 +164,13 @@ void dcgm_gpu_dyn_unload(void)
 }
 
 #define DCGM_GPU_DYN_CALL(name, ...)                                                               \
-  (g_test_hooks_active && g_test_hooks != NULL && g_test_hooks->name != NULL                       \
+  (g_test_hooks != NULL && g_test_hooks->name != NULL                                              \
        ? g_test_hooks->name(__VA_ARGS__)                                                           \
        : (p_##name != NULL ? p_##name(__VA_ARGS__) : DCGM_ST_UNINITIALIZED))
 
 dcgmReturn_t dcgm_gpu_dyn_dcgmInit(void)
 {
-  if (!g_dcgm_loaded && !g_test_hooks_active)
+  if (!g_dcgm_loaded && g_test_hooks == NULL)
     return DCGM_ST_UNINITIALIZED;
   return DCGM_GPU_DYN_CALL(dcgmInit);
 }
@@ -284,7 +281,7 @@ dcgmReturn_t dcgm_gpu_dyn_dcgmGetLatestValues(dcgmHandle_t pDcgmHandle, dcgmGpuG
 
 const char *dcgm_gpu_dyn_errorString(dcgmReturn_t result)
 {
-  if (g_test_hooks_active && g_test_hooks != NULL && g_test_hooks->errorString != NULL)
+  if (g_test_hooks != NULL && g_test_hooks->errorString != NULL)
     return g_test_hooks->errorString(result);
   if (p_errorString != NULL)
     return p_errorString(result);

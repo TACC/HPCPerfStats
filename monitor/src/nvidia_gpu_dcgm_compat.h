@@ -1,9 +1,6 @@
 #ifndef NVIDIA_GPU_DCGM_COMPAT_H_
 #define NVIDIA_GPU_DCGM_COMPAT_H_
 
-#ifdef MONITOR_GPU_DCGM_DLOPEN
-#include "dcgm_gpu_dyn.h"
-#endif
 #include "dcgm_gpu_api.h"
 
 #ifndef DCGM_FI_DEV_CLOCK_THROTTLE_REASONS

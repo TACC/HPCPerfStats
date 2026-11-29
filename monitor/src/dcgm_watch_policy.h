@@ -23,9 +23,6 @@ struct dcgm_watch_policy {
  */
 void dcgm_watch_policy_set_interval(double interval_s);
 
-/** The recorded interval in seconds, or 0 when unset. */
-double dcgm_watch_policy_interval_s(void);
-
 /**
  * Fill @p out for one dcgmWatchFields call.
  * @param fallback_update_us refresh to use when no interval is recorded (the caller's

@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 
-#include "dcgm_fields.h"
 #include "dcgm_structs.h"
 #include "nvidia_gpu.h"
 #include "stats_sentinel.h"

@@ -169,19 +169,3 @@ int nvidia_gpu_watch_profile_select(int attempt, const unsigned short **fid_out,
   }
   return -1;
 }
-
-int nvidia_gpu_watch_profile_has_field(int attempt, unsigned short field_id)
-{
-  const unsigned short *fid = NULL;
-  unsigned int nf = 0;
-  const char *name = NULL;
-  unsigned int i;
-
-  if (nvidia_gpu_watch_profile_select(attempt, &fid, &nf, &name) < 0 || fid == NULL)
-    return 0;
-  for (i = 0; i < nf; i++) {
-    if (fid[i] == field_id)
-      return 1;
-  }
-  return 0;
-}

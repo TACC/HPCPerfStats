@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "dcgm_agent.h"
 #include "dcgm_gpu_dyn.h"
 
 static int g_fake_init_calls;

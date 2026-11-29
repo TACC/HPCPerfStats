@@ -26,6 +26,42 @@ static void h100_row(dcgm_data_t *row)
   row->sm_clock = 1980;
 }
 
+/* FLOPs per SM per clock of pipe on CC major.minor, read back through gpu_flops_rate from a
+ * one-SM row where only that pipe is busy. */
+static double per_sm_clock(int major, int minor, enum nvidia_gpu_pipe pipe)
+{
+  dcgm_data_t row;
+  double flops = -1.0;
+  double mem_bw = -1.0;
+
+  memset(&row, 0, sizeof(row));
+  row.cc_major = major;
+  row.cc_minor = minor;
+  row.sm_count = 1;
+  row.sm_clock = 1;
+  switch (pipe) {
+  case NVIDIA_GPU_PIPE_FP64:
+    row.fp64_active = 1.0;
+    break;
+  case NVIDIA_GPU_PIPE_FP32:
+    row.fp32_active = 1.0;
+    break;
+  case NVIDIA_GPU_PIPE_FP16:
+    row.fp16_active = 1.0;
+    break;
+  case NVIDIA_GPU_PIPE_HMMA:
+    row.tensor_hmma_active = 1.0;
+    break;
+  case NVIDIA_GPU_PIPE_DMMA:
+    row.tensor_dmma_active = 1.0;
+    break;
+  default:
+    assert(0);
+  }
+  nvidia_gpu_estimate_rates(&row, &flops, &mem_bw);
+  return flops / 1.0e6;
+}
+
 static void test_null_input_zeroes_outputs(void)
 {
   double flops = 99.0;
@@ -83,7 +119,7 @@ static void test_peak_table_per_cc_matches_published_peaks(void)
   size_t i;
 
   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-    double v = nvidia_gpu_flops_per_sm_clock(t[i].major, t[i].minor, t[i].pipe);
+    double v = per_sm_clock(t[i].major, t[i].minor, t[i].pipe);
     double tflops = v * (double)t[i].sms * t[i].ref_mhz * 1.0e6 / 1.0e12;
 
     if (v != t[i].per_sm_clk)
@@ -101,12 +137,10 @@ static void test_peak_table_ungrounded_and_unknown_cc_are_zero(void)
   size_t i;
   int p;
 
-  assert(nvidia_gpu_flops_per_sm_clock(12, 0, NVIDIA_GPU_PIPE_DMMA) == 0.0);
+  assert(per_sm_clock(12, 0, NVIDIA_GPU_PIPE_DMMA) == 0.0);
   for (i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++)
     for (p = 0; p < NVIDIA_GPU_PIPE_NR; p++)
-      assert(nvidia_gpu_flops_per_sm_clock(unknown[i][0], unknown[i][1], (enum nvidia_gpu_pipe)p) ==
-             0.0);
-  assert(nvidia_gpu_flops_per_sm_clock(9, 0, NVIDIA_GPU_PIPE_NR) == 0.0);
+      assert(per_sm_clock(unknown[i][0], unknown[i][1], (enum nvidia_gpu_pipe)p) == 0.0);
 }
 
 /* SM count: the NVML multiprocessor count when known, else NVML CUDA cores / FP32 lanes per SM. */

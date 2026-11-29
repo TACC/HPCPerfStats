@@ -80,17 +80,17 @@ static dcgmReturn_t monitor_dcgm_session_attach_new(dcgmHandle_t *outh, int *use
   return (rc != DCGM_ST_OK) ? rc : DCGM_ST_INIT_ERROR;
 }
 
-dcgmReturn_t monitor_dcgm_session_acquire(dcgmHandle_t *outh, int *use_disconnect)
+dcgmReturn_t monitor_dcgm_session_acquire(dcgmHandle_t *outh)
 {
   dcgmReturn_t rc;
+  int use_disconnect;
 
-  if (outh == NULL || use_disconnect == NULL)
+  if (outh == NULL)
     return DCGM_ST_BADPARAM;
 
   if (g_dcgm_session_refcount > 0 && g_dcgm_session_handle != (dcgmHandle_t)0) {
     g_dcgm_session_refcount++;
     *outh = g_dcgm_session_handle;
-    *use_disconnect = g_dcgm_session_use_disconnect;
     return DCGM_ST_OK;
   }
 
@@ -98,16 +98,15 @@ dcgmReturn_t monitor_dcgm_session_acquire(dcgmHandle_t *outh, int *use_disconnec
   if (rc != DCGM_ST_OK)
     return rc;
 
-  rc = monitor_dcgm_session_attach_new(outh, use_disconnect);
+  rc = monitor_dcgm_session_attach_new(outh, &use_disconnect);
   if (rc != DCGM_ST_OK || *outh == (dcgmHandle_t)0) {
     (void)dcgmShutdown();
     *outh = (dcgmHandle_t)0;
-    *use_disconnect = 0;
     return (rc != DCGM_ST_OK) ? rc : DCGM_ST_INIT_ERROR;
   }
 
   g_dcgm_session_handle = *outh;
-  g_dcgm_session_use_disconnect = *use_disconnect;
+  g_dcgm_session_use_disconnect = use_disconnect;
   g_dcgm_session_refcount = 1;
   return DCGM_ST_OK;
 }

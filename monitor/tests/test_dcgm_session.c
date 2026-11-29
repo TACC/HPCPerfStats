@@ -82,21 +82,18 @@ static void test_double_acquire_single_init(void)
 {
   dcgmHandle_t h1 = (dcgmHandle_t)0;
   dcgmHandle_t h2 = (dcgmHandle_t)0;
-  int disc1 = -1;
-  int disc2 = -1;
 
   monitor_dcgm_session_test_reset();
   g_init_calls = g_shutdown_calls = g_stop_calls = g_disconnect_calls = 0;
   g_fake_handle = (dcgmHandle_t)0xabcdu;
 
-  assert(monitor_dcgm_session_acquire(&h1, &disc1) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h1) == DCGM_ST_OK);
   assert(h1 == g_fake_handle);
   assert(monitor_dcgm_session_test_refcount() == 1);
   assert(g_init_calls == 1);
 
-  assert(monitor_dcgm_session_acquire(&h2, &disc2) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h2) == DCGM_ST_OK);
   assert(h2 == g_fake_handle);
-  assert(disc2 == disc1);
   assert(monitor_dcgm_session_test_refcount() == 2);
   assert(g_init_calls == 1);
   assert(g_shutdown_calls == 0);
@@ -105,14 +102,13 @@ static void test_double_acquire_single_init(void)
 static void test_release_shutdown_only_on_last(void)
 {
   dcgmHandle_t h = (dcgmHandle_t)0;
-  int disc = 0;
 
   monitor_dcgm_session_test_reset();
   g_init_calls = g_shutdown_calls = g_stop_calls = g_disconnect_calls = 0;
   g_fake_handle = (dcgmHandle_t)0xabcdu;
 
-  assert(monitor_dcgm_session_acquire(&h, &disc) == DCGM_ST_OK);
-  assert(monitor_dcgm_session_acquire(&h, &disc) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h) == DCGM_ST_OK);
   assert(monitor_dcgm_session_test_refcount() == 2);
 
   monitor_dcgm_session_release();
@@ -141,7 +137,6 @@ static void test_release_when_idle_is_noop(void)
 static void test_embedded_start_denies_nvswitch_module(void)
 {
   dcgmHandle_t h = (dcgmHandle_t)0;
-  int disc = -1;
 
   monitor_dcgm_session_test_reset();
   g_fake_handle = (dcgmHandle_t)0xabcdu;
@@ -150,7 +145,7 @@ static void test_embedded_start_denies_nvswitch_module(void)
   g_v2_rc = DCGM_ST_OK;
   g_v1_calls = 0;
 
-  assert(monitor_dcgm_session_acquire(&h, &disc) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h) == DCGM_ST_OK);
   assert(g_v2_deny_count == 1);
   assert(g_v2_deny_first == DcgmModuleIdNvSwitch);
   assert(g_v1_calls == 0);
@@ -162,14 +157,13 @@ static void test_embedded_start_denies_nvswitch_module(void)
 static void test_v2_failure_falls_back_to_v1(void)
 {
   dcgmHandle_t h = (dcgmHandle_t)0;
-  int disc = -1;
 
   monitor_dcgm_session_test_reset();
   g_fake_handle = (dcgmHandle_t)0xbeefu;
   g_v2_rc = DCGM_ST_BADPARAM;
   g_v1_calls = 0;
 
-  assert(monitor_dcgm_session_acquire(&h, &disc) == DCGM_ST_OK);
+  assert(monitor_dcgm_session_acquire(&h) == DCGM_ST_OK);
   assert(h == g_fake_handle);
   assert(g_v1_calls == 1);
   g_v2_rc = DCGM_ST_OK;
