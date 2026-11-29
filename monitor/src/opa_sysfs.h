@@ -5,12 +5,6 @@
 
 struct stats;
 
-/* Map hfi1 ports/N/counters filename to host_opa schema key, or NULL if unmapped. */
-const char *opa_sysfs_schema_key_for_file(const char *sysfs_name);
-
-/* Map hfi1 ports/N/hw_counters filename to host_opa schema key, or NULL if unmapped. */
-const char *opa_sysfs_hw_schema_key_for_file(const char *sysfs_name);
-
 /*
  * Read overlapping utilization counters from ports/<port>/counters into stats.
  * If no classic counters are readable (e.g. CN5000 NDR EINVAL stubs), fall back

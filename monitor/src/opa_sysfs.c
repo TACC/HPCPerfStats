@@ -1,7 +1,6 @@
 /* host_opa sysfs fallback - map hfi1 ports/N/counters (+ hw_counters) to KEYS. */
 #include <errno.h>
 #include <stdio.h>
-#include <string.h>
 
 #include "opa_sysfs.h"
 #include "pscanf.h"
@@ -41,29 +40,6 @@ static const char *g_opa_sysfs_root = "/sys";
 void opa_sysfs_test_set_root(const char *root)
 {
   g_opa_sysfs_root = (root != NULL && root[0] != '\0') ? root : "/sys";
-}
-
-static const char *lookup_map(const struct opa_sysfs_map_entry *table, const char *sysfs_name)
-{
-  size_t i;
-
-  if (sysfs_name == NULL || sysfs_name[0] == '\0')
-    return NULL;
-  for (i = 0; table[i].sysfs_name != NULL; i++) {
-    if (strcmp(sysfs_name, table[i].sysfs_name) == 0)
-      return table[i].schema_key;
-  }
-  return NULL;
-}
-
-const char *opa_sysfs_schema_key_for_file(const char *sysfs_name)
-{
-  return lookup_map(opa_sysfs_map, sysfs_name);
-}
-
-const char *opa_sysfs_hw_schema_key_for_file(const char *sysfs_name)
-{
-  return lookup_map(opa_sysfs_hw_map, sysfs_name);
 }
 
 static int collect_from_map(struct stats *stats, const char *hca, int port, const char *subdir,

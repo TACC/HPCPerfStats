@@ -2,7 +2,6 @@
 #include "ib_mad_dyn.h"
 
 #include <dlfcn.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,22 +20,9 @@ IB_MAD_DYN_SYM_LIST
 
 static void *g_ibmad_handle;
 static int g_ibmad_loaded;
-static char g_ibmad_last_error[256];
 
-struct ib_mad_dyn_test_hooks g_ib_mad_test_hooks_storage;
+static struct ib_mad_dyn_test_hooks g_ib_mad_test_hooks_storage;
 static struct ib_mad_dyn_test_hooks *g_ib_mad_test_hooks;
-
-static void ib_mad_dyn_set_error(const char *msg)
-{
-  if (msg == NULL)
-    msg = "unknown error";
-  snprintf(g_ibmad_last_error, sizeof(g_ibmad_last_error), "%s", msg);
-}
-
-const char *ib_mad_dyn_last_error(void)
-{
-  return g_ibmad_last_error[0] != '\0' ? g_ibmad_last_error : "ib_mad_dyn: no error recorded";
-}
 
 static int ib_mad_dyn_resolve_one(void *lib, const char *sym, void **out)
 {
@@ -46,10 +32,8 @@ static int ib_mad_dyn_resolve_one(void *lib, const char *sym, void **out)
     return -1;
   *out = NULL;
   fn = dlsym(lib, sym);
-  if (fn == NULL) {
-    ib_mad_dyn_set_error(sym);
+  if (fn == NULL)
     return -1;
-  }
   *out = fn;
   return 0;
 }
@@ -61,10 +45,8 @@ static int ib_mad_dyn_try_open(const char *path)
   if (path == NULL || path[0] == '\0')
     return -1;
   h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
-  if (h == NULL) {
-    ib_mad_dyn_set_error(dlerror());
+  if (h == NULL)
     return -1;
-  }
   g_ibmad_handle = h;
   return 0;
 }
@@ -100,21 +82,14 @@ int ib_mad_dyn_load(void)
   if (g_ibmad_loaded)
     return 0;
 
-  g_ibmad_last_error[0] = '\0';
   override = getenv("HPCPERFSTATS_IBMAD_LIB");
   if (override != NULL && override[0] != '\0') {
-    if (!dyn_lib_path_allowed(override)) {
-      ib_mad_dyn_set_error("HPCPERFSTATS_IBMAD_LIB path not allowed");
-      return -1;
-    }
-    if (ib_mad_dyn_try_open(override) < 0)
+    if (!dyn_lib_path_allowed(override) || ib_mad_dyn_try_open(override) < 0)
       return -1;
   } else {
-    for (i = 0; default_libs[i] != NULL; i++) {
-      g_ibmad_last_error[0] = '\0';
+    for (i = 0; default_libs[i] != NULL; i++)
       if (ib_mad_dyn_try_open(default_libs[i]) == 0)
         break;
-    }
     if (g_ibmad_handle == NULL)
       return -1;
   }

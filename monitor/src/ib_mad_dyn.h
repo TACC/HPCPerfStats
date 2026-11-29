@@ -12,7 +12,6 @@ extern "C" {
 int ib_mad_dyn_load(void);
 int ib_mad_dyn_loaded(void);
 void ib_mad_dyn_unload(void);
-const char *ib_mad_dyn_last_error(void);
 
 struct ib_mad_dyn_test_hooks {
   struct ibmad_port *(*mad_rpc_open_port)(char *dev_name, int dev_port, int *mgmt_classes,

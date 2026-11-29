@@ -59,46 +59,6 @@ static int has_rec(const char *key)
   return 0;
 }
 
-static void test_classic_mapped_keys(void)
-{
-  assert(strcmp(opa_sysfs_schema_key_for_file("port_xmit_data"), "port_xmit_data") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("port_rcv_data"), "port_rcv_data") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("port_xmit_packets"), "port_xmit_pkts") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("port_rcv_packets"), "port_rcv_pkts") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("multicast_xmit_packets"),
-                "port_multicast_xmit_pkts") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("multicast_rcv_packets"),
-                "port_multicast_rcv_pkts") == 0);
-  assert(strcmp(opa_sysfs_schema_key_for_file("port_xmit_wait"), "port_xmit_wait") == 0);
-}
-
-static void test_classic_unmapped_and_null(void)
-{
-  assert(opa_sysfs_schema_key_for_file("port_rcv_fecn") == NULL);
-  assert(opa_sysfs_schema_key_for_file("DmaWait") == NULL);
-  assert(opa_sysfs_schema_key_for_file("TxWords") == NULL);
-  assert(opa_sysfs_schema_key_for_file(NULL) == NULL);
-  assert(opa_sysfs_schema_key_for_file("") == NULL);
-}
-
-static void test_hw_mapped_keys(void)
-{
-  assert(strcmp(opa_sysfs_hw_schema_key_for_file("TxWords"), "port_xmit_data") == 0);
-  assert(strcmp(opa_sysfs_hw_schema_key_for_file("RxWords"), "port_rcv_data") == 0);
-  assert(strcmp(opa_sysfs_hw_schema_key_for_file("TxPkt"), "port_xmit_pkts") == 0);
-  assert(strcmp(opa_sysfs_hw_schema_key_for_file("RxPkt"), "port_rcv_pkts") == 0);
-  assert(strcmp(opa_sysfs_hw_schema_key_for_file("TxWait"), "port_xmit_wait") == 0);
-}
-
-static void test_hw_unmapped_and_null(void)
-{
-  assert(opa_sysfs_hw_schema_key_for_file("DmaWait") == NULL);
-  assert(opa_sysfs_hw_schema_key_for_file("port_xmit_data") == NULL);
-  assert(opa_sysfs_hw_schema_key_for_file("RcvOverflow,32") == NULL);
-  assert(opa_sysfs_hw_schema_key_for_file(NULL) == NULL);
-  assert(opa_sysfs_hw_schema_key_for_file("") == NULL);
-}
-
 static void write_ull(const char *path, unsigned long long v)
 {
   FILE *f = fopen(path, "w");
@@ -113,10 +73,21 @@ static void mkdir_p(const char *path)
   assert(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
+/* <TMPDIR>/opa_sysfs_XXXXXX with class/infiniband/hfi1_0/ports/2/{counters,hw_counters}. */
 static char *make_fixture_root(void)
 {
+  static const char *const dirs[] = {
+      "class",
+      "class/infiniband",
+      "class/infiniband/hfi1_0",
+      "class/infiniband/hfi1_0/ports",
+      "class/infiniband/hfi1_0/ports/2",
+      "class/infiniband/hfi1_0/ports/2/counters",
+      "class/infiniband/hfi1_0/ports/2/hw_counters",
+  };
   const char *tmpdir = getenv("TMPDIR");
   char tmpl[256];
+  char path[512];
   char *root;
 
   if (tmpdir == NULL || tmpdir[0] == '\0')
@@ -124,7 +95,21 @@ static char *make_fixture_root(void)
   snprintf(tmpl, sizeof(tmpl), "%s/opa_sysfs_XXXXXX", tmpdir);
   root = mkdtemp(tmpl);
   assert(root != NULL);
+  for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+    snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+    mkdir_p(path);
+  }
   return strdup(root);
+}
+
+/* Write ports/2/<subdir>/<name> under the fixture root. */
+static void write_counter(const char *root, const char *subdir, const char *name,
+                          unsigned long long v)
+{
+  char path[512];
+
+  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/%s/%s", root, subdir, name);
+  write_ull(path, v);
 }
 
 static void rm_tree(const char *root)
@@ -134,34 +119,83 @@ static void rm_tree(const char *root)
   (void)test_rm_tree(root);
 }
 
-static void test_collect_classic_success_skips_hw(void)
+/* Every classic counters/ file maps to its schema key; other names in counters/ are ignored. */
+static void test_classic_map_keys(void)
 {
   char *root = make_fixture_root();
-  char path[512];
   char buf[sizeof(struct stats) + 64];
   struct stats *stats = (struct stats *)buf;
 
-  snprintf(path, sizeof(path), "%s/class", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/counters", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters", root);
-  mkdir_p(path);
+  write_counter(root, "counters", "port_xmit_data", 1ULL);
+  write_counter(root, "counters", "port_rcv_data", 2ULL);
+  write_counter(root, "counters", "port_xmit_packets", 3ULL);
+  write_counter(root, "counters", "port_rcv_packets", 4ULL);
+  write_counter(root, "counters", "multicast_xmit_packets", 5ULL);
+  write_counter(root, "counters", "multicast_rcv_packets", 6ULL);
+  write_counter(root, "counters", "port_xmit_wait", 7ULL);
+  write_counter(root, "counters", "port_rcv_fecn", 90ULL);
+  write_counter(root, "counters", "DmaWait", 91ULL);
+  write_counter(root, "counters", "TxWords", 92ULL);
 
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/counters/port_xmit_data", root);
-  write_ull(path, 111ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/counters/port_rcv_data", root);
-  write_ull(path, 222ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/TxWords", root);
-  write_ull(path, 999999ULL);
+  reset_recs();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_collect_classic_counters(stats, "hfi1_0", 2) == 0);
+  opa_sysfs_test_set_root(NULL);
+
+  assert(find_rec("port_xmit_data") == 1ULL);
+  assert(find_rec("port_rcv_data") == 2ULL);
+  assert(find_rec("port_xmit_pkts") == 3ULL);
+  assert(find_rec("port_rcv_pkts") == 4ULL);
+  assert(find_rec("port_multicast_xmit_pkts") == 5ULL);
+  assert(find_rec("port_multicast_rcv_pkts") == 6ULL);
+  assert(find_rec("port_xmit_wait") == 7ULL);
+  assert(g_nrec == 7);
+
+  rm_tree(root);
+  free(root);
+}
+
+/* The five hw_counters/ utilization files map to schema keys; other names are ignored. */
+static void test_hw_map_keys(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  write_counter(root, "hw_counters", "TxWords", 11ULL);
+  write_counter(root, "hw_counters", "RxWords", 12ULL);
+  write_counter(root, "hw_counters", "TxPkt", 13ULL);
+  write_counter(root, "hw_counters", "RxPkt", 14ULL);
+  write_counter(root, "hw_counters", "TxWait", 15ULL);
+  write_counter(root, "hw_counters", "DmaWait", 93ULL);
+  write_counter(root, "hw_counters", "port_xmit_data", 94ULL);
+  write_counter(root, "hw_counters", "RcvOverflow,32", 95ULL);
+
+  reset_recs();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_collect_hw_counters(stats, "hfi1_0", 2) == 0);
+  opa_sysfs_test_set_root(NULL);
+
+  assert(find_rec("port_xmit_data") == 11ULL);
+  assert(find_rec("port_rcv_data") == 12ULL);
+  assert(find_rec("port_xmit_pkts") == 13ULL);
+  assert(find_rec("port_rcv_pkts") == 14ULL);
+  assert(find_rec("port_xmit_wait") == 15ULL);
+  assert(g_nrec == 5);
+
+  rm_tree(root);
+  free(root);
+}
+
+static void test_collect_classic_success_skips_hw(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  write_counter(root, "counters", "port_xmit_data", 111ULL);
+  write_counter(root, "counters", "port_rcv_data", 222ULL);
+  write_counter(root, "hw_counters", "TxWords", 999999ULL);
 
   reset_recs();
   opa_sysfs_test_set_root(root);
@@ -181,38 +215,16 @@ static void test_collect_classic_success_skips_hw(void)
 static void test_collect_classic_miss_uses_hw(void)
 {
   char *root = make_fixture_root();
-  char path[512];
   char buf[sizeof(struct stats) + 64];
   struct stats *stats = (struct stats *)buf;
 
-  snprintf(path, sizeof(path), "%s/class", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2", root);
-  mkdir_p(path);
   /* Empty classic counters dir: classic collect sets nothing (CN5000 EINVAL case). */
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/counters", root);
-  mkdir_p(path);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters", root);
-  mkdir_p(path);
-
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/TxWords", root);
-  write_ull(path, 1001ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/RxWords", root);
-  write_ull(path, 1002ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/TxPkt", root);
-  write_ull(path, 1003ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/RxPkt", root);
-  write_ull(path, 1004ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/TxWait", root);
-  write_ull(path, 1005ULL);
-  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/hw_counters/DmaWait", root);
-  write_ull(path, 777ULL);
+  write_counter(root, "hw_counters", "TxWords", 1001ULL);
+  write_counter(root, "hw_counters", "RxWords", 1002ULL);
+  write_counter(root, "hw_counters", "TxPkt", 1003ULL);
+  write_counter(root, "hw_counters", "RxPkt", 1004ULL);
+  write_counter(root, "hw_counters", "TxWait", 1005ULL);
+  write_counter(root, "hw_counters", "DmaWait", 777ULL);
 
   reset_recs();
   opa_sysfs_test_set_root(root);
@@ -251,10 +263,8 @@ static void test_collect_null_and_bad_port(void)
 
 int main(void)
 {
-  test_classic_mapped_keys();
-  test_classic_unmapped_and_null();
-  test_hw_mapped_keys();
-  test_hw_unmapped_and_null();
+  test_classic_map_keys();
+  test_hw_map_keys();
   test_collect_null_and_bad_port();
   test_collect_classic_success_skips_hw();
   test_collect_classic_miss_uses_hw();

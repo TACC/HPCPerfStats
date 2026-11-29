@@ -25,7 +25,7 @@ static int g_oib_loaded;
 static int g_oib_load_failed; /* sticky: do not re-dlopen every sample */
 static char g_oib_last_error[256];
 
-struct opa_mad_dyn_test_hooks g_opa_mad_test_hooks_storage;
+static struct opa_mad_dyn_test_hooks g_opa_mad_test_hooks_storage;
 static struct opa_mad_dyn_test_hooks *g_opa_mad_test_hooks;
 
 static void opa_mad_dyn_set_error(const char *msg)

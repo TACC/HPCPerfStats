@@ -1,5 +1,4 @@
 /* host_net — network interface statistics from /sys/class/net/<dev>/statistics. */
-#include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -94,18 +93,16 @@ static void net_iface_cache_each(const char *base, const char *name, void *ctx)
     ERROR("cannot cache net iface `%s': %m\n", name);
 }
 
-static void net_iface_cache_rebuild(struct stats_type *type)
+static void net_iface_cache_rebuild(void)
 {
   long long started_us = net_monotonic_us();
-  long long elapsed_us = -1;
   int slow_warn_ms = net_env_int_or_default("HPCPERFSTATS_NET_REBUILD_WARN_MS", 50);
   int skip_sec = net_env_int_or_default("HPCPERFSTATS_NET_REBUILD_SKIP_SEC", 120);
 
-  (void)type;
   net_stats_invalidate_iface_cache();
   sys_iter_for_each("/sys/class/net", net_iface_cache_each, NULL);
   if (started_us > 0) {
-    elapsed_us = net_monotonic_us() - started_us;
+    long long elapsed_us = net_monotonic_us() - started_us;
     if (STATS_FAULT("net_rebuild_slow", NULL, &errno) ||
         elapsed_us > (long long)slow_warn_ms * 1000LL) {
       monitor_log_warn("net cache rebuild slow: elapsed_us=%lld ifaces=%zu; skip rebuild %ds\n",
@@ -141,7 +138,7 @@ static void net_collect(struct stats_type *type)
       return;
     }
     net_ticks_since_rebuild = 0;
-    net_iface_cache_rebuild(type);
+    net_iface_cache_rebuild();
   }
 
   for (i = 0; i < net_n_cached; i++)

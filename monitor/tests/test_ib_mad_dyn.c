@@ -31,7 +31,6 @@ static void test_load_missing_lib_fails(void)
   setenv("HPCPERFSTATS_IBMAD_LIB", "/nonexistent/libibmad.so.test-missing", 1);
   assert(ib_mad_dyn_load() < 0);
   assert(ib_mad_dyn_loaded() == 0);
-  assert(ib_mad_dyn_last_error()[0] != '\0');
   unsetenv("HPCPERFSTATS_IBMAD_LIB");
 }
 
