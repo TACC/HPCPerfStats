@@ -17,18 +17,18 @@ void stats_runtime_daemon_reset_types(void);
 int stats_runtime_daemon_ensure_types(void);
 void stats_runtime_daemon_set_type_controls(const char *profile, const char *disable_csv);
 
-/*! Collect metrics for enabled types (optionally requiring st_selected), wrapped with
- *  metric_profiler_collect_begin/end per type. Does not open/close the profiler cycle. */
-void stats_runtime_collect_enabled_metrics(int require_selected);
+/*! Collect metrics for enabled types, wrapped with metric_profiler_collect_begin/end per
+ *  type. Does not open/close the profiler cycle. */
+void stats_runtime_collect_enabled_metrics(void);
 
-/*! Iterate enabled types (and optionally require st_selected), run metric_profiler
- *  wrappers, then sink finalize (e.g. stats_buffer_collect).
+/*! Iterate enabled types, run metric_profiler wrappers, then sink finalize (e.g.
+ *  stats_buffer_collect).
  *
  * \param profiler_stream passed to metric_profiler_cycle_end; if NULL, stderr is used.
  * \param sink may be NULL or sink->finalize may be NULL.
  */
 int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
-                                const struct stats_sink_ops *sink, int require_selected);
+                                const struct stats_sink_ops *sink);
 
 /* Two-tier collect phase control (thin wrapper over collect_tier). */
 void stats_runtime_set_collect_phase(enum collect_phase phase);

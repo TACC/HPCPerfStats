@@ -47,10 +47,9 @@ int __wrap_pscanf(const char *path, const char *fmt, ...)
 
 /* The daemon's sink finalizes into stats_buffer_collect; record the phase that collect saw. */
 int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
-                                const struct stats_sink_ops *sink, int require_selected)
+                                const struct stats_sink_ops *sink)
 {
   (void)profiler_stream;
-  (void)require_selected;
   g_collect_calls++;
   g_collect_phase = collect_tier_get_phase();
   return sink->finalize(opaque);

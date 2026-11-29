@@ -35,7 +35,7 @@ struct stats_type {
   struct dict st_current_dict;
   /* st_prune_untouched: rows are transient entities (processes), dropped after a cycle that
    * touched none of their keys. Never set for real devices, whose untouched keys emit -1. */
-  unsigned int st_enabled : 1, st_selected : 1, st_prune_untouched : 1;
+  unsigned int st_enabled : 1, st_prune_untouched : 1;
   char st_name[STATS_TYPE_NAME_MAX];
 };
 

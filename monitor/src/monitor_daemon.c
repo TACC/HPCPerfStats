@@ -384,7 +384,7 @@ static const struct stats_sink_ops monitor_daemon_stats_collect_sink = {
 static int send_stats_buffer(struct stats_buffer *sf)
 {
   return stats_runtime_collect_cycle(monitor_log_get_stream(), sf,
-                                     &monitor_daemon_stats_collect_sink, 0);
+                                     &monitor_daemon_stats_collect_sink);
 }
 
 static void monitor_daemon_collect_to_ring(struct sf_ring_buffer *w, int write_hdr,

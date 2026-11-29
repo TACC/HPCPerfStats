@@ -10,7 +10,7 @@
 
 int nr_cpus = 8;
 int n_pmcs = 0;
-processor_t processor = (processor_t)0;
+processor_t processor = PROCESSOR_UNKNOWN;
 
 static void test_skip_probe_uses_nr_cpus_fixture(void)
 {

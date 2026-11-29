@@ -88,6 +88,10 @@ static void test_cpu_dram_cpuid_identity(void)
 
   assert(roofline_cpu_mem_bw_from_processor(NEHALEM, NULL, &ddr, &hbm) != 0);
   assert(ddr == 0.0 && hbm == 0.0);
+
+  ddr = hbm = 1.0;
+  assert(roofline_cpu_mem_bw_from_processor(PROCESSOR_UNKNOWN, NULL, &ddr, &hbm) != 0);
+  assert(ddr == 0.0 && hbm == 0.0);
 }
 
 static void test_parse_smi_flops_horizon(void)

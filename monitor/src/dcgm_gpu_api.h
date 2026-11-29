@@ -1,8 +1,6 @@
 #ifndef DCGM_GPU_API_H_
 #define DCGM_GPU_API_H_
 
-#ifdef MONITOR_GPU_DCGM_DLOPEN
-
 #include "dcgm_gpu_dyn.h"
 
 #define dcgmInit dcgm_gpu_dyn_dcgmInit
@@ -24,12 +22,5 @@
 #define dcgmUpdateAllFields dcgm_gpu_dyn_dcgmUpdateAllFields
 #define dcgmGetLatestValues dcgm_gpu_dyn_dcgmGetLatestValues
 #define errorString dcgm_gpu_dyn_errorString
-
-#else
-
-#include "dcgm_agent.h"
-#include "dcgm_fields.h"
-
-#endif
 
 #endif

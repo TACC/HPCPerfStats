@@ -20,7 +20,7 @@ char jobid[80] = "-";
 double send_freq = 1.0;
 int nr_cpus = 1;
 int n_pmcs = 0;
-processor_t processor = (processor_t)0;
+processor_t processor = PROCESSOR_UNKNOWN;
 
 static unsigned g_send_hook_calls;
 static char *g_last_payload;

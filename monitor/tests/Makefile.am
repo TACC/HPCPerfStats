@@ -2,10 +2,6 @@
 # production code linked into small check_PROGRAMS drivers.
 AUTOMAKE_OPTIONS = subdir-objects
 
-STATS_DIR_PATH = /var/log/hpcperfstats
-STATS_LOCK_PATH = /var/lock/hpcperfstats
-JOBID_FILE_PATH = /var/run/stats_jobid
-
 # Aligned with src/Makefile.am (RabbitMQ timeout feature flags).
 MONITOR_AMQP_TIMEOUT_CPPFLAGS = \
 	-DHAVE_AMQP_SET_RPC_TIMEOUT=1 \
@@ -17,9 +13,6 @@ monitor_unit_cppflags = \
 	-D_GNU_SOURCE \
 	-DSTATS_PROGRAM=\"@PACKAGE@\" \
 	-DSTATS_VERSION=\"@PACKAGE_VERSION@\" \
-	-DSTATS_DIR_PATH=\"$(STATS_DIR_PATH)\" \
-	-DSTATS_LOCK_PATH=\"$(STATS_LOCK_PATH)\" \
-	-DJOBID_FILE_PATH=\"$(JOBID_FILE_PATH)\" \
 	@CPU_COUNTER_BACKEND_CPPFLAG@ \
 	@MONITOR_FEATURE_CPPFLAGS@ \
 	@METRIC_PROFILER_CPPFLAG@ \
@@ -31,7 +24,7 @@ endif
 
 monitor_unit_cppflags += -DRABBITMQ $(MONITOR_AMQP_TIMEOUT_CPPFLAGS)
 
-if MONITOR_USE_DCGM_VENDOR_INCLUDES
+if GPU
 monitor_unit_cppflags += -I$(top_srcdir)/third_party/nvidia-dcgm
 endif
 
@@ -217,7 +210,6 @@ test_job_gpu_assign_SOURCES = \
 test_job_sched_affinity_SOURCES = \
 	test_job_sched_affinity.c \
 	$(top_srcdir)/src/job_sched_affinity.c \
-	$(top_srcdir)/src/job_gpu_assign.c \
 	$(top_srcdir)/src/job_proc_discover.c \
 	$(top_srcdir)/src/job_cgroup_mem.c \
 	$(top_srcdir)/src/path_read.c \
@@ -601,7 +593,7 @@ test_dcgm_session_SOURCES = \
 	$(top_srcdir)/src/monitor_log.c
 
 test_dcgm_session_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/third_party/nvidia-dcgm \
-	-DMONITOR_GPU_DCGM_DLOPEN -DDCGM_SESSION_TEST
+	-DDCGM_SESSION_TEST
 
 test_intel_gpu_schema_contract_SOURCES = test_intel_gpu_schema_contract.c
 test_intel_gpu_schema_contract_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src
@@ -1039,7 +1031,7 @@ test_fault_inject_hw_SOURCES = \
 	$(top_srcdir)/src/schema_entry_parse.c \
 	$(top_srcdir)/src/dict.c
 test_fault_inject_hw_CPPFLAGS = $(AM_CPPFLAGS) -DDEBUG -DMONITOR_WITH_INFINIBAND \
-	-DMONITOR_IB_MAD_DLOPEN -DMONITOR_GPU_DCGM_DLOPEN -I$(top_srcdir)/third_party/ibmad-shim \
+	-DMONITOR_IB_MAD_DLOPEN -I$(top_srcdir)/third_party/ibmad-shim \
 	-I$(top_srcdir)/third_party/nvidia-dcgm -I$(top_srcdir)/third_party/nvidia-nvml
 test_fault_inject_hw_LDADD = $(LDADD) -ldl -lm
 

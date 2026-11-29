@@ -216,7 +216,7 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
 
   /* One metrics collect for the whole burst (host_mem_job collect clears devices); through the
    * cycle wrapper so --enable-metric-profiler counts the cycle (c122-018 reported cycles=1). */
-  (void)stats_runtime_collect_cycle(monitor_log_get_stream(), NULL, NULL, 0);
+  (void)stats_runtime_collect_cycle(monitor_log_get_stream(), NULL, NULL);
   populate_host_mem_job(&disc);
 
   if (disc.n == 0) {

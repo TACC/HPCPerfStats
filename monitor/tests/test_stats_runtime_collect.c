@@ -135,7 +135,7 @@ static void test_collect_cycle_runs_collect_and_finalize(void)
   setup_type("a,E b,E,R=S");
   collect_tier_set_enabled(1);
   collect_tier_set_phase(COLLECT_FAST_ONLY);
-  assert(stats_runtime_collect_cycle(NULL, &finalize_calls, &sink, 0) == 0);
+  assert(stats_runtime_collect_cycle(NULL, &finalize_calls, &sink) == 0);
   assert(g_collect_calls == 1);
   assert(finalize_calls == 1);
   teardown_type();
@@ -145,21 +145,18 @@ static void test_collect_cycle_runs_collect_and_finalize(void)
 static void test_collect_cycle_resets_states_before_collect(void)
 {
   setup_type("a,E");
-  stats_runtime_collect_enabled_metrics(0);
+  stats_runtime_collect_enabled_metrics();
   assert(g_reset_calls == 1);
   assert(g_reset_calls_at_collect == 1);
   /* Each collected type is offered for pruning right after its collect. */
   assert(g_prune_calls == 1);
   assert(g_collect_calls_at_prune == 1);
 
-  g_type.st_selected = 0;
-  stats_runtime_collect_enabled_metrics(1);
+  g_type.st_enabled = 0;
+  stats_runtime_collect_enabled_metrics();
   assert(g_reset_calls == 1);
   assert(g_collect_calls == 1);
-
-  g_type.st_enabled = 0;
-  stats_runtime_collect_enabled_metrics(0);
-  assert(g_reset_calls == 1);
+  assert(g_prune_calls == 1);
   teardown_type();
 }
 
@@ -168,7 +165,7 @@ static void test_collect_cycle_propagates_finalize_error(void)
   struct stats_sink_ops sink = {.finalize = finalize_fail};
 
   setup_type("a,E");
-  assert(stats_runtime_collect_cycle(NULL, NULL, &sink, 0) == -1);
+  assert(stats_runtime_collect_cycle(NULL, NULL, &sink) == -1);
   assert(g_collect_calls == 1);
   teardown_type();
 }

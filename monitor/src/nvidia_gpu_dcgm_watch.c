@@ -149,13 +149,11 @@ int nvidia_gpu_runtime_prepare(int *fail_stage)
   if (g_nvidia_gpu_runtime_ready)
     return 0;
 
-#ifdef MONITOR_GPU_DCGM_DLOPEN
   if (dcgm_gpu_dyn_load() < 0) {
     *fail_stage = NVIDIA_GPU_FAIL_DCGM_INIT;
     ERROR("DCGM runtime load failed: %s\n", dcgm_gpu_dyn_last_error());
     return -1;
   }
-#endif
 
   rc = monitor_dcgm_session_acquire(&g_nvidia_gpu_runtime_handle);
   if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_handle == (dcgmHandle_t)0) {

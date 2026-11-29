@@ -197,23 +197,18 @@ int stats_runtime_daemon_ensure_types(void)
   return 0;
 }
 
-static int stats_runtime_type_collects(const struct stats_type *type, int require_selected)
-{
-  return type->st_enabled && (!require_selected || type->st_selected);
-}
-
-void stats_runtime_collect_enabled_metrics(int require_selected)
+void stats_runtime_collect_enabled_metrics(void)
 {
   size_t i = 0;
   struct stats_type *type;
 
   /* Reset every type before any collect runs, so no collect sees another type half reset. */
   while ((type = stats_type_for_each(&i)) != NULL)
-    if (stats_runtime_type_collects(type, require_selected))
+    if (type->st_enabled)
       stats_type_mark_not_updated(type);
   i = 0;
   while ((type = stats_type_for_each(&i)) != NULL) {
-    if (!stats_runtime_type_collects(type, require_selected))
+    if (!type->st_enabled)
       continue;
     metric_profiler_collect_begin(type->st_name);
     (*type->st_collect)(type);
@@ -231,14 +226,14 @@ void stats_runtime_collect_enabled_metrics(int require_selected)
 }
 
 int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
-                                const struct stats_sink_ops *sink, int require_selected)
+                                const struct stats_sink_ops *sink)
 {
   int rc = 0;
   FILE *prof_out = profiler_stream != NULL ? profiler_stream : stderr;
 
   metric_profiler_cycle_begin();
 
-  stats_runtime_collect_enabled_metrics(require_selected);
+  stats_runtime_collect_enabled_metrics();
 
   if (sink != NULL && sink->finalize != NULL)
     rc = sink->finalize(opaque);

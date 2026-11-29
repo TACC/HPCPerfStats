@@ -15,7 +15,7 @@ char jobid[80] = "job42";
 double send_freq = 1.0;
 int nr_cpus = 1;
 int n_pmcs = 0;
-processor_t processor = (processor_t)0;
+processor_t processor = PROCESSOR_UNKNOWN;
 
 int stats_buffer_test_send_hook(struct stats_buffer *sf)
 {

@@ -331,7 +331,7 @@ static void apply_cpu_mem_identity_fallback(double *cpu_bw, double *cpu_hbm_bw,
   }
 
   p = signature(&n_pmcs);
-  if (p == (processor_t)-1)
+  if (p == PROCESSOR_UNKNOWN)
     return;
   read_cpu_model_name(model, sizeof(model));
   if (roofline_cpu_mem_bw_from_processor(p, model, &ddr, &hbm) != 0)
