@@ -375,7 +375,7 @@ def test_stop_cancels_only_the_repair_commands_own_statements():
   cursor.fetchall.return_value = []
   conn = mock.MagicMock()
   conn.cursor.return_value.__enter__.return_value = cursor
-  opts = {"lookback_minutes": 120}
+  opts = {"lookback_minutes": 120, "lock_timeout_seconds": 30}
   t0 = dt.datetime(2026, 10, 25, tzinfo=dt.UTC)
   t1 = t0 + dt.timedelta(hours=1)
   with (

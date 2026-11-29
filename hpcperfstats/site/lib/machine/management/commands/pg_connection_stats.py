@@ -55,6 +55,7 @@ class Command(BaseCommand):
           WHERE datname = current_database()
           """
       )
+      # An aggregate without GROUP BY always returns exactly one row.
       row = cursor.fetchone()
       cursor.execute(
         """
@@ -71,9 +72,6 @@ class Command(BaseCommand):
           """
       )
       groups = cursor.fetchall()
-    if not row:
-      self.stdout.write("No rows returned.")
-      return
     total, active, idle, idle_in_tx = row
     self.stdout.write(
       "pg_stat_activity for current_database(): "

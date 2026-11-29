@@ -365,7 +365,7 @@ class Command(BaseCommand):
     passes = 0
     while deferred:
       passes += 1
-      sleep_s = options.get("lock_retry_sleep_seconds", 60.0)
+      sleep_s = options["lock_retry_sleep_seconds"]
       self.stdout.write(
         f"RETRY pass={passes} locked_batches={len(deferred)} in {sleep_s:g}s"
       )
@@ -521,7 +521,7 @@ class Command(BaseCommand):
     with transaction.atomic(), connection.cursor() as cursor:
       cursor.execute(_NO_TIMEOUT_SQL)
       cursor.execute(_DML_DECOMPRESS_SQL)
-      lock_s = int(options.get("lock_timeout_seconds", 30))
+      lock_s = int(options["lock_timeout_seconds"])
       cursor.execute(f"SET LOCAL lock_timeout = '{lock_s}s'")
       cols = ", ".join(_COLUMNS)
       percore = _query_frame(

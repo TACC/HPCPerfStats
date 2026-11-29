@@ -11,10 +11,10 @@ and the ``dev`` filter matches only that job's stamp. Planning is
 ``hpcperfstats.dbload.lib.host_data_jstamp_delta_repair``.
 
 ``--census`` reports the scope from ``job_affinity`` / ``job_data`` only (no
-``host_data`` read unless ``--sample`` asks for row counts). The default is
-a dry run; ``--apply`` writes, one transaction per unit slice, and marks each
-repaired job ``metrics_dirty_at`` so ``update_metrics`` recomputes it.
-Re-running is safe: rows that already hold the recomputed pair are skipped.
+``host_data`` read). The default is a dry run; ``--apply`` writes, one
+transaction per unit slice, and marks each repaired job
+``metrics_dirty_at`` so ``update_metrics`` recomputes it. Re-running is
+safe: rows that already hold the recomputed pair are skipped.
 
 Attributes:
   _NO_TIMEOUT_SQL: Disables the statement timeout for one transaction.
@@ -27,6 +27,8 @@ Attributes:
     ``{values}`` takes the VALUES placeholders.
   _WINDOW_PAD: Margin around the job window (samples near its edges).
   _UPDATE_BATCH: Rows per UPDATE statement.
+  _WORKERS: Threads that repair units concurrently.
+  _SLICE_HOURS: Hours of one unit read (and written) per transaction.
 """
 
 from __future__ import annotations
@@ -77,6 +79,8 @@ _UPDATE_SQL = (
 )
 _WINDOW_PAD = dt.timedelta(minutes=10)
 _UPDATE_BATCH = 1000
+_WORKERS = 4
+_SLICE_HOURS = 6
 
 
 class Unit(NamedTuple):
@@ -117,29 +121,6 @@ class UnitResult(NamedTuple):
   nulled: int
 
 
-def _parse_day(value: str) -> dt.datetime:
-  """Parse ``YYYY-MM-DD`` into midnight UTC.
-
-  Args:
-    value (str): Day text.
-
-  Returns:
-    dt.datetime: Timezone-aware midnight UTC.
-
-  Raises:
-    CommandError: When ``value`` is not ``YYYY-MM-DD``.
-
-  Examples:
-    >>> _parse_day("2026-11-03").isoformat()
-    '2026-11-03T00:00:00+00:00'
-  """
-  try:
-    day = dt.datetime.strptime(value, "%Y-%m-%d")
-  except ValueError as exc:
-    raise CommandError(f"expected YYYY-MM-DD, got {value!r}") from exc
-  return day.replace(tzinfo=dt.UTC)
-
-
 def _parse_cutoff(value: str) -> dt.datetime:
   """Parse the ``--before`` cutoff (a day or an ISO time; naive is UTC).
 
@@ -175,7 +156,7 @@ def _slices(
   Args:
     start (dt.datetime): First instant.
     end (dt.datetime): Last instant (included by the final slice).
-    hours (int): Slice length in hours (at least 1).
+    hours (int): Slice length in hours.
 
   Yields:
     tuple[dt.datetime, dt.datetime]: Consecutive slices, the last one ending
@@ -186,7 +167,7 @@ def _slices(
     >>> len(list(_slices(t, t + dt.timedelta(hours=13), 6)))
     3
   """
-  step = dt.timedelta(hours=max(1, int(hours)))
+  step = dt.timedelta(hours=hours)
   stop = end + dt.timedelta(microseconds=1)
   cur = start
   while cur < stop:
@@ -275,12 +256,6 @@ class Command(BaseCommand):
       help="Report units per day from job tables only, then exit.",
     )
     parser.add_argument(
-      "--sample",
-      type=int,
-      default=0,
-      help="With --census: count stamped rows for the N longest units.",
-    )
-    parser.add_argument(
       "--apply", action="store_true", help="Write changes (default: dry run)."
     )
     parser.add_argument(
@@ -292,10 +267,6 @@ class Command(BaseCommand):
       "parser went live. Rows at/after it are never read or written; jobs "
       "starting at/after it are skipped. Required except with --census.",
     )
-    parser.add_argument("--since", help="First job end day, YYYY-MM-DD UTC.")
-    parser.add_argument("--until", help="Last job end day, YYYY-MM-DD UTC.")
-    parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--slice-hours", type=int, default=6)
 
   def handle(self, *args: Any, **options: Any) -> None:
     """Run the census or the repair (override of ``BaseCommand.handle``).
@@ -304,18 +275,16 @@ class Command(BaseCommand):
 
     Args:
       *args (Any): Unused; Django may pass positional leftovers.
-      **options (Any): Parsed options: ``census``, ``sample``, ``apply``,
-        ``jid``, ``before``, ``since``, ``until``, ``workers`` and
-        ``slice_hours``.
+      **options (Any): Parsed options: ``census``, ``apply``, ``jid`` and
+        ``before``.
 
     Returns:
       None
 
     Raises:
       CommandError: When the database is not PostgreSQL, ``--before`` is
-        missing outside ``--census``, the date range is invalid, or an UPDATE
-        touches a different row count than planned (that slice is rolled
-        back).
+        missing outside ``--census``, or an UPDATE touches a different row
+        count than planned (that slice is rolled back).
 
     Examples:
       >>> # manage.py repair_jstamp_deltas --census
@@ -331,20 +300,16 @@ class Command(BaseCommand):
     cutoff = _parse_cutoff(options["before"]) if options.get("before") else None
     units = self._units(options, cutoff)
     if options["census"]:
-      self._census(units, int(options["sample"] or 0))
+      self._census(units)
       return
     apply = bool(options["apply"])
     self.stdout.write(
-      f"{'APPLY' if apply else 'DRY RUN'} units={len(units)} "
-      f"workers={options['workers']}"
+      f"{'APPLY' if apply else 'DRY RUN'} units={len(units)} workers={_WORKERS}"
     )
     totals = {"units": 0, "rows": 0, "fixed": 0, "nulled": 0}
     repaired: set[str] = set()
-    with ThreadPoolExecutor(max_workers=max(1, options["workers"])) as pool:
-      futures = [
-        pool.submit(self._run_unit, u, apply, options["slice_hours"], cutoff)
-        for u in units
-      ]
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+      futures = [pool.submit(self._run_unit, u, apply, cutoff) for u in units]
       for fut in as_completed(futures):
         res = fut.result()
         totals["units"] += 1
@@ -375,18 +340,13 @@ class Command(BaseCommand):
     """Return the ``(jid, host)`` units selected by the options.
 
     Args:
-      options (dict[str, Any]): Parsed options (``jid``, ``since``,
-        ``until``).
+      options (dict[str, Any]): Parsed options (``jid``).
       cutoff (dt.datetime | None): ``--before``; jobs starting at or after
         it are not units (their rows came from the fixed parser). ``None``
         only for ``--census`` without ``--before``.
 
     Returns:
       list[Unit]: Units, newest job first.
-
-    Raises:
-      CommandError: When only one of ``--since`` / ``--until`` is given or
-        the range is reversed.
 
     Examples:
       >>> Command()._units({"jid": ["1"]}, None)  # doctest: +SKIP
@@ -398,32 +358,22 @@ class Command(BaseCommand):
     if options.get("jid"):
       where.append("AND j.jid = ANY(%s)")
       params.append([str(j) for j in options["jid"]])
-    if bool(options.get("since")) != bool(options.get("until")):
-      raise CommandError("give both --since and --until, or neither")
-    if options.get("since"):
-      since = _parse_day(options["since"])
-      until = _parse_day(options["until"]) + dt.timedelta(days=1)
-      if until <= since:
-        raise CommandError("--until must not be before --since")
-      where.append("AND j.end_time >= %s AND j.end_time < %s")
-      params += [since, until]
     with transaction.atomic(), connection.cursor() as cursor:
       cursor.execute(_NO_TIMEOUT_SQL)
       cursor.execute(_UNITS_SQL.format(where=" ".join(where)), params)
       return [Unit(str(j), str(h), s, e) for j, h, s, e in cursor.fetchall()]
 
-  def _census(self, units: list[Unit], sample: int) -> None:
+  def _census(self, units: list[Unit]) -> None:
     """Print units, jobs and host-hours per job end day, plus pending rows.
 
     Args:
       units (list[Unit]): Selected units.
-      sample (int): Count stamped rows for this many longest units.
 
     Returns:
       None
 
     Examples:
-      >>> Command()._census([], 0)  # doctest: +SKIP
+      >>> Command()._census([])  # doctest: +SKIP
     """
     by_day: dict[str, list[Unit]] = defaultdict(list)
     for u in units:
@@ -445,41 +395,21 @@ class Command(BaseCommand):
       f"units={len(units)} host_hours={total_h:.0f} "
       f"pending_no_accounting_rows={pend_rows} jobs={pend_jobs}"
     )
-    longest = sorted(units, key=lambda u: u.end - u.start, reverse=True)
-    for u in longest[: max(0, sample)]:
-      with transaction.atomic(), connection.cursor() as cursor:
-        cursor.execute(_NO_TIMEOUT_SQL)
-        cursor.execute(
-          "SELECT count(*) FROM host_data WHERE host = %s AND time >= %s "
-          "AND time <= %s AND dev = %s",
-          [
-            u.host,
-            u.start - _WINDOW_PAD,
-            u.end + _WINDOW_PAD,
-            job_dev_token(u.jid),
-          ],
-        )
-        (n,) = cursor.fetchone()
-      self.stdout.write(f"sample jid={u.jid} host={u.host} stamped_rows={n}")
 
   def _run_unit(
-    self,
-    unit: Unit,
-    apply: bool,
-    slice_hours: int,
-    cutoff: dt.datetime | None = None,
+    self, unit: Unit, apply: bool, cutoff: dt.datetime
   ) -> UnitResult:
     """Repair (or plan) one unit slice by slice on this worker thread.
 
-    Each slice reads and, with ``apply``, writes in one transaction; carry
-    keeps every series continuous across slices. The window stops just
-    before ``cutoff``: rows at or after it hold exact per-device deltas.
+    Each ``_SLICE_HOURS`` slice reads and, with ``apply``, writes in one
+    transaction; carry keeps every series continuous across slices. The
+    window stops just before ``cutoff``: rows at or after it hold exact
+    per-device deltas.
 
     Args:
       unit (Unit): The unit.
       apply (bool): Write when true, plan only when false.
-      slice_hours (int): Hours per slice.
-      cutoff (dt.datetime | None): ``--before``; ``None`` is no limit.
+      cutoff (dt.datetime): ``--before``.
 
     Returns:
       UnitResult: Counts for the unit.
@@ -489,18 +419,16 @@ class Command(BaseCommand):
         planned (the slice rolls back).
 
     Examples:
-      >>> Command()._run_unit(unit, False, 6)  # doctest: +SKIP
+      >>> Command()._run_unit(unit, False, cutoff)  # doctest: +SKIP
     """
     close_old_connections()
     dev = job_dev_token(unit.jid)
     carries: dict[tuple[str, str], SeriesCarry | None] = {}
     rows = fixed = nulled = 0
-    stop = unit.end + _WINDOW_PAD
-    if cutoff is not None:
-      # _slices includes its end instant; stay strictly before the cutoff.
-      stop = min(stop, cutoff - dt.timedelta(microseconds=1))
+    # _slices includes its end instant; stay strictly before the cutoff.
+    stop = min(unit.end + _WINDOW_PAD, cutoff - dt.timedelta(microseconds=1))
     try:
-      for a, b in _slices(unit.start - _WINDOW_PAD, stop, slice_hours):
+      for a, b in _slices(unit.start - _WINDOW_PAD, stop, _SLICE_HOURS):
         with transaction.atomic(), connection.cursor() as cursor:
           cursor.execute(_NO_TIMEOUT_SQL)
           cursor.execute(_ROWS_SQL, [unit.host, a, b, dev, list(SKIP_TYPES)])
