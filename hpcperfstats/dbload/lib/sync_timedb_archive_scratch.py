@@ -22,7 +22,10 @@ salvage backups, the unparsable-raw quarantine), the real ``.tar`` /
 
 Attributes:
   SCRATCH_NAME_RE: ``<day>.tar.<kind>.tmp`` with ``kind`` one of ``merge``,
-    ``dedupe``, ``repair``, ``decomp`` or ``zst`` (needs the day's locks).
+    ``dedupe``, ``repair``, ``decomp``, ``zst``, or the legacy gz migrate
+    temps ``zst.gz2zst`` (convert), ``zst.gzmerge`` (merge) and
+    ``zst.offline`` (the offline ``.sh``, run only with the pipeline
+    stopped); every kind needs the day's locks.
   JOURNAL_NAME_RE: ``<day>.tar.append_journal`` (recovered, not deleted;
     needs the day's locks, no idle age).
   STAGING_DIR_RE: ``hps_union_extract_``, ``hps_pax_convert_`` (residue of
@@ -61,7 +64,9 @@ from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
 )
 
 SCRATCH_NAME_RE = re.compile(
-  r"^(\d{4}-\d{2}-\d{2})\.tar\.(?:merge|dedupe|repair|decomp|zst)\.tmp$"
+  r"^(\d{4}-\d{2}-\d{2})\.tar\."
+  r"(?:merge|dedupe|repair|decomp|zst|zst\.gz2zst|zst\.gzmerge|zst\.offline)"
+  r"\.tmp$"
 )
 STAGING_DIR_RE = re.compile(
   r"^hps_(?:union_extract|pax_convert|tar_repair)_[A-Za-z0-9_]{8}$"

@@ -56,7 +56,7 @@ An unreadable journal is renamed `.corrupt.<ts>` and the tar stays untouched.
 
 Scratch files are derived temporaries, never the only copy:
 
-- `<day>.tar.{merge,dedupe,repair,decomp,zst}.tmp`, `hps_{union_extract,pax_convert,tar_repair}_*` dirs (`pax_convert` is residue only; the convert path is gone), `.atomic.*` (including clone-append journal and new-tar temps) and `*.json.tmp` write temps.
+- `<day>.tar.{merge,dedupe,repair,decomp,zst}.tmp`, the legacy gz migrate temps `<day>.tar.zst.{gz2zst,gzmerge,offline}.tmp`, `hps_{union_extract,pax_convert,tar_repair}_*` dirs (`pax_convert` is residue only; the convert path is gone), `.atomic.*` (including clone-append journal and new-tar temps) and `*.json.tmp` write temps.
 - They live in `{daily_dir}`, `{archive_dir}`, their `.sync_timedb_*` subdirs and the sealed-ingest spool `.sync_archive_ingest_spool` (always beside the sealed archive; member extracts `hps_union_extract_*`).
 - The extract helper removes its dir on success, failure and exceptions, so only a killed process leaves one.
 

@@ -536,3 +536,42 @@ def test_ingest_spool_extract_dirs_are_swept(tmp_path):
   assert _sweep(tmp_path) == 1
   assert not dead.exists()
   assert fresh.exists() and spooled.exists()
+
+
+# --- legacy gz migrate temps: the stage's convert / merge outputs and the
+# offline .sh temp (it runs only with the pipeline stopped) ---
+
+_GZ_TEMPS = ["zst.gz2zst.tmp", "zst.gzmerge.tmp", "zst.offline.tmp"]
+
+
+@pytest.mark.parametrize("suffix", _GZ_TEMPS)
+def test_boot_sweep_removes_gz2zst_and_gzmerge_tmp(tmp_path, suffix):
+  """Migrate temps are swept like other day scratch; the gz, zst and kept
+  tar are never touched."""
+  path = _file(tmp_path, f"{DAY}.tar.{suffix}", age_s=60)
+  keep = [
+    _file(tmp_path, f"{DAY}.tar.gz", age_s=OLD),
+    _file(tmp_path, f"{DAY}.tar.zst", age_s=OLD),
+    _file(tmp_path, f"{DAY}.tar", age_s=OLD),
+  ]
+  assert _sweep(tmp_path) == 0, "the idle pass keeps a fresh temp"
+  assert _boot_sweep(tmp_path) == 1
+  assert not path.exists()
+  assert all(p.exists() for p in keep)
+
+
+@pytest.mark.parametrize("suffix", _GZ_TEMPS)
+def test_idle_sweep_removes_old_gz_migrate_tmp(tmp_path, suffix):
+  path = _file(tmp_path, f"{DAY}.tar.{suffix}")
+  assert _sweep(tmp_path) == 1
+  assert not path.exists()
+
+
+def test_boot_sweep_covers_offline_tmp(tmp_path):
+  """The offline .sh temp needs the same day locks as every day temp."""
+  path = _file(tmp_path, f"{DAY}.tar.zst.offline.tmp", age_s=60)
+  with file_write_lock(str(tmp_path / f"{DAY}.tar")):
+    assert _boot_sweep(tmp_path) == 0
+  assert path.exists()
+  assert _boot_sweep(tmp_path) == 1
+  assert not path.exists()

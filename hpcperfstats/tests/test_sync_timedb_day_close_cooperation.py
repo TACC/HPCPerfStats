@@ -232,30 +232,6 @@ def test_daily_tar_janitor_mutation_restore_and_disqualified(monkeypatch):
   assert reason == "inflight_append"
 
 
-def test_daily_tar_janitor_chunk_in_progress_day(monkeypatch):
-  tar = "/daily/2020-01-01.tar"
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.calendar_date_from_daily_tar_path",
-    lambda _p: type("D", (), {"isoformat": lambda self: "2020-01-01"})(),
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_members_coord.daily_tar_restore_in_progress_for_day",
-    lambda _d: False,
-  )
-  monkeypatch.setattr(
-    coop, "_hot_path_contention_reasons", lambda *_a, **_k: (False, "")
-  )
-  defer, reason = coop.daily_tar_janitor_mutation_should_defer(
-    tar,
-    tgz_archive_dir="/tgz",
-    disqualified_daily_tars=set(),
-    chunk_in_progress=True,
-    chunk_day_tokens={"2020-01-01"},
-  )
-  assert defer is True
-  assert reason == "chunk_in_progress_day"
-
-
 def test_log_helpers_none_log_fn_no_raise():
   coop.log_janitor_day_close_defer("/t", phase="seal", reason="x", log_fn=None)
   logs = []
@@ -305,3 +281,43 @@ def test_tar_drop_removes_append_journal(tmp_path, monkeypatch):
   assert not tar.exists()
   assert not os.path.exists(tca.journal_path(str(tar)))
   assert zst.exists()
+
+
+def test_janitor_defer_log_is_rate_limited(monkeypatch):
+  """One defer line per tar per interval, then ``suppressed_n=``."""
+  now = [1000.0]
+  monkeypatch.setattr(coop.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(coop, "_JANITOR_DEFER_LOG_STATE", {})
+  logs = []
+
+  def defer(tar):
+    coop.log_janitor_day_close_defer(
+      tar,
+      phase="migrate_legacy_gz",
+      reason="inflight_append",
+      log_fn=lambda msg, **_k: logs.append(msg),
+    )
+
+  for _ in range(5):
+    defer("/d/2026-01-01.tar")
+  assert len(logs) == 1 and "suppressed_n" not in logs[0]
+  assert logs[0] == (
+    "janitor: day_close defer tar=/d/2026-01-01.tar "
+    "phase=migrate_legacy_gz reason=inflight_append"
+  )
+  now[0] += coop.JANITOR_DEFER_LOG_INTERVAL_S + 1
+  defer("/d/2026-01-01.tar")
+  assert len(logs) == 2 and logs[1].endswith("suppressed_n=4")
+  defer("/d/2026-01-02.tar")
+  assert len(logs) == 3, "another tar has its own key"
+
+
+def test_defer_helper_has_no_retired_chunk_gate():
+  """The chunk gate is retired: no caller passes the chunk parameters."""
+  import inspect
+
+  params = inspect.signature(
+    coop.daily_tar_janitor_mutation_should_defer
+  ).parameters
+  assert "chunk_in_progress" not in params
+  assert "chunk_day_tokens" not in params

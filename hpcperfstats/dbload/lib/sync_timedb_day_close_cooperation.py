@@ -5,6 +5,10 @@ Attributes:
   DAY_CLOSE_YIELD_POLL_SECONDS: Attribute.
   WRITE_LOCK_BACKOFF_BASE_S: Attribute.
   WRITE_LOCK_BACKOFF_MAX_S: Attribute.
+  JANITOR_DEFER_LOG_INTERVAL_S: Minimum seconds between two
+    ``janitor: day_close defer`` lines for one tar (the claim/vacate
+    interval).
+  _JANITOR_DEFER_LOG_STATE: Rate-limit state of those lines, keyed by tar.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ DAY_CLOSE_YIELD_POLL_SECONDS = 5.0
 # does not re-claim the same tar every tick while the hot path holds it.
 WRITE_LOCK_BACKOFF_BASE_S = 30.0
 WRITE_LOCK_BACKOFF_MAX_S = 300.0
+JANITOR_DEFER_LOG_INTERVAL_S = 30.0
+_JANITOR_DEFER_LOG_STATE: dict[str, list[float]] = {}
 
 
 class DayCloseYieldError(Exception):
@@ -208,8 +214,6 @@ def daily_tar_janitor_mutation_should_defer(
   disqualified_daily_tars: set[str],
   delete_disqualified_daily_tars: set[str] | None = None,
   phase: str = "",
-  chunk_in_progress: bool = False,
-  chunk_day_tokens: set[str] | None = None,
 ) -> tuple[bool, str]:
   """
   Pre-flight: janitor cold path should skip write and re-enqueue day-close.
@@ -221,9 +225,6 @@ def daily_tar_janitor_mutation_should_defer(
     delete_disqualified_daily_tars (Optional[Set[str]]): Delete disqualified
     daily tars, or None when absent.
     phase (str): String for phase.
-    chunk_in_progress (bool): Boolean flag for chunk in progress.
-    chunk_day_tokens (Optional[Set[str]]): Chunk day tokens, or None when
-    absent.
 
   Returns:
     tuple[bool, str]: tuple[bool, str] produced by this call.
@@ -252,13 +253,6 @@ def daily_tar_janitor_mutation_should_defer(
   )
   if hot:
     return True, reason
-  if (
-    chunk_in_progress
-    and day_token
-    and chunk_day_tokens
-    and day_token in chunk_day_tokens
-  ):
-    return True, "chunk_in_progress_day"
   if tar_norm in (disqualified_daily_tars or set()):
     return True, "inflight_append"
   delete_disq = (
@@ -285,7 +279,12 @@ def log_janitor_day_close_defer(
   action: str = "defer",
 ) -> None:
   """
-  Log the janitor day close defer.
+  Log ``janitor: day_close defer``, at most once per tar per interval.
+
+  A deferred day_close requeues and is claimed again after its backoff, so
+  the line repeats per claim; it is rate limited per tar
+  (``JANITOR_DEFER_LOG_INTERVAL_S``) and the next line carries
+  ``suppressed_n=``. With no ``log_fn`` nothing is recorded.
 
   Args:
     tar_path (str): String for tar path.
@@ -300,11 +299,21 @@ def log_janitor_day_close_defer(
   Examples:
     >>> log_janitor_day_close_defer("x", "x", "x", None)  # doctest: +SKIP
   """
-  if log_fn:
-    log_fn(
-      f"janitor: day_close {action or 'defer'} tar={_tar_norm(tar_path)} phase={phase or ''} reason={reason or ''}",
-      flush=True,
-    )
+  if not log_fn:
+    return
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    _log_once_per_key,
+  )
+
+  tar = _tar_norm(tar_path)
+  _log_once_per_key(
+    _JANITOR_DEFER_LOG_STATE,
+    tar,
+    f"janitor: day_close {action or 'defer'} tar={tar} phase={phase or ''} "
+    f"reason={reason or ''}",
+    interval_s=JANITOR_DEFER_LOG_INTERVAL_S,
+    log_fn=log_fn,
+  )
 
 
 class JanitorDeferTracker:
