@@ -3,9 +3,7 @@
 from pathlib import Path
 
 from hpcperfstats.dbload.lib.monitor_mark_side_ingest import (
-  collect_marks,
   cpu_list_from_token,
-  detect_shared_node_contract,
   gpu_list_from_token,
   job_dev_tokens,
   parse_affinity_mark,
@@ -29,22 +27,27 @@ def test_parse_jobs_and_affinity_tokens():
   assert mark["jid"] == "9"
   assert cpu_list_from_token(mark["cpus"]) == ["0-3", "8"]
   assert gpu_list_from_token(mark["gpus"]) == []
-  assert detect_shared_node_contract(["%jobs jids=9"]) is True
-  assert detect_shared_node_contract("1710000001.0 9 h\ncpu 0 1\n") is False
   assert shared_dev_for_row("cpu", "0", "42", True) == "j:42"
   assert shared_dev_for_row("nvidia_gpu", "0", "42", True) == "0"
   assert shared_dev_for_row("cpu", "0", "42", False) == "0"
   assert job_dev_tokens(["42", "7"]) == ["j:42", "j:7"]
 
 
-def test_collect_marks_binds_following_header():
-  rows = collect_marks(
+def _ready_marks(lines):
+  parser = IncrementalStatsParser(0)
+  parser.feed_lines(lines)
+  return parser.take_ready_marks()
+
+
+def test_parser_marks_bind_following_header():
+  rows = _ready_marks(
     [
-      "%jobs jids=7,8",
-      "%affinity jid=7 cpus=0-1 gpus=0 cg=sched",
-      "%begin 7",
-      "1710000001.0 7 hosta",
-      "cpu 0 1",
+      "!cpu user sys\n",
+      "%jobs jids=7,8\n",
+      "%affinity jid=7 cpus=0-1 gpus=0 cg=sched\n",
+      "%begin 7\n",
+      "1710000001.0 7 hosta\n",
+      "cpu 0 1 2\n",
     ]
   )
   kinds = [row["kind"] for row in rows]
@@ -162,7 +165,6 @@ def test_sole_full_resource_sample_without_jobs_keeps_empty_dev():
     "1710000001.0 999 hosta\n",
     "cpu 0 10 1\n",
   ]
-  assert detect_shared_node_contract(lines) is False
   rows = _collapsed_devs(lines)
   assert rows
   assert {item[1] for item in rows} == {""}
@@ -208,7 +210,7 @@ def test_jobs_mark_without_affinity_writes_no_affinity_row(monkeypatch):
   rows = _collapsed_devs(lines)
   assert ("host_mem_job", "j:79249", "79249") in rows
   assert ("nvidia_gpu", "1", "79249") in rows
-  marks = collect_marks(lines)
+  marks = _ready_marks(lines)
   assert [m["kind"] for m in marks] == ["jobs", "affinity", "jobs"]
   assert [m["jid"] for m in marks if m["kind"] == "affinity"] == ["111"]
 

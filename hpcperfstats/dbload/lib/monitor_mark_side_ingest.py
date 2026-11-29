@@ -136,26 +136,6 @@ def gpu_list_from_token(gpus: str) -> list[str]:
   return [part for part in gpus.split(",") if part and part != "-"]
 
 
-def detect_shared_node_contract(lines: Any) -> bool:
-  """
-  True when any line is a ``%jobs`` mark with at least one jid.
-
-  Args:
-    lines (Any): Iterable of stats lines, or one payload string.
-
-  Returns:
-    bool: Whether collapsed non-GPU rows should use ``dev=j:<jid>``.
-
-  Examples:
-    >>> detect_shared_node_contract(["%jobs jids=9", "1 9 h"])
-    True
-    >>> detect_shared_node_contract("1 9 h\\ncpu 0 1\\n")
-    False
-  """
-  seq = lines.splitlines() if isinstance(lines, str) else lines or []
-  return any(parse_jobs_jids(str(line)) for line in seq)
-
-
 def shared_dev_for_row(
   typ: str,
   dev: str,
@@ -202,72 +182,6 @@ def job_dev_tokens(jids: list[str]) -> list[str]:
     ['j:42', 'j:7']
   """
   return [f"j:{jid}"[:64] for jid in jids]
-
-
-def collect_marks(lines: Any) -> list[dict[str, Any]]:
-  """
-  Walk stats lines and attach each mark to the following sample header.
-
-  Args:
-    lines (Any): Iterable of lines or one payload string.
-
-  Returns:
-    list[dict[str, Any]]: Mark dicts. ``time`` and ``host`` are filled
-    when a digit header follows the mark.
-
-  Examples:
-    >>> rows = collect_marks(
-    ...   ["%jobs jids=7", "1710000001.0 7 hosta", "cpu 0 1"]
-    ... )
-    >>> rows[0]["jids"]
-    ['7']
-    >>> rows[0]["host"]
-    'hosta'
-  """
-  seq = lines.splitlines() if isinstance(lines, str) else list(lines or [])
-  marks: list[dict[str, Any]] = []
-  pending: list[dict[str, Any]] = []
-  for raw in seq:
-    line = str(raw).strip()
-    if not line:
-      continue
-    if line.startswith("%jobs"):
-      jids = parse_jobs_jids(line)
-      if not jids:
-        continue
-      rec: dict[str, Any] = {
-        "kind": "jobs",
-        "jids": jids,
-        "time": None,
-        "host": None,
-      }
-      marks.append(rec)
-      pending.append(rec)
-      continue
-    if line.startswith("%affinity"):
-      rec_a = parse_affinity_mark(line)
-      if rec_a is None:
-        continue
-      rec_a["time"] = None
-      rec_a["host"] = None
-      marks.append(rec_a)
-      pending.append(rec_a)
-      continue
-    if line[0].isdigit():
-      parts = line.split()
-      if len(parts) < 3:
-        continue
-      try:
-        when = float(parts[0])
-      except ValueError:
-        continue
-      host = parts[2]
-      for rec_p in pending:
-        if rec_p.get("time") is None:
-          rec_p["time"] = when
-          rec_p["host"] = host
-      pending = []
-  return marks
 
 
 def _as_utc(when: Any) -> datetime | None:
@@ -424,7 +338,9 @@ def persist_monitor_marks(marks: list[dict[str, Any]]) -> None:
   failure cannot drop the host_data timestream.
 
   Args:
-    marks (list[dict[str, Any]]): Records from ``collect_marks``.
+    marks (list[dict[str, Any]]): Bound marks from
+      ``IncrementalStatsParser.take_ready_marks``, the parser's sentinel
+      runs, or the Codon bridge (``_normalize_codon_marks``).
 
   Returns:
     None
