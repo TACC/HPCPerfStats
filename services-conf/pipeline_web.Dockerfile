@@ -818,9 +818,10 @@ ARG HPCPERFSTATS_CODON_CACHEBUST=0
 COPY --from=codon-build /opt/hpcperfstats/codon_parse /opt/hpcperfstats/codon_parse
 COPY --from=codon-build /opt/hpcperfstats/codon_metrics /opt/hpcperfstats/codon_metrics
 
-# Default syslog-ng allowlist fragment (render overwrites at container start).
+# Default syslog-ng allowlist fragment; a manual
+# `python3 -m hpcperfstats.render_syslog_ng_generated` overwrites it.
 RUN /bin/bash -o pipefail -c "printf '%s\n' \
-    '# Generated fallback (build-time default). Runtime startup rewrites this file.' \
+    '# Generated fallback (build-time default). render_syslog_ng_generated rewrites this file.' \
     'source s_net {' \
     '       tcp(ip(0.0.0.0) port(514) max-connections (100) log_iw_size(100000)) ;' \
     '       udp(ip(0.0.0.0) port(514));' \

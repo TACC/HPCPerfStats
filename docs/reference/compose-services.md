@@ -137,7 +137,17 @@ podman-compose -p hpcperfstats exec pipeline sh -lc '
 
 The render must run before syslog-ng starts: pipeline startup does not refresh `/var/lib/hpcperfstats-syslog/generated.conf`, and the image ships only a build-time fallback fragment.
 Changing `[SYSLOG] allow_from` needs a new render and a syslog-ng restart; a pipeline recreate alone does not refresh that fragment.
-For daily seals, run `python3 -m hpcperfstats.seal_syslog_daily` as `hpcperfstats` on a schedule (it is not supervised).
+Daily seals are not supervised: run `python3 -m hpcperfstats.seal_syslog_daily` as `hpcperfstats` inside `pipeline` in one of two modes.
+
+- With `--date YYYY-MM-DD` it seals that one day into `log_archive/YYYY-MM-DD-syslog.tar.gz`, removes the sealed source files and exits (status 1 when writing the archive fails). Use this form from cron or any other one-shot scheduler.
+- With no arguments it never exits: every `HPCPERFSTATS_SYSLOG_SEAL_POLL_SECONDS` (default 3600, minimum 60) it seals yesterday once the local time in `[DEFAULT] timezone` is past `HPCPERFSTATS_SYSLOG_SEAL_AFTER_HOUR`:`HPCPERFSTATS_SYSLOG_SEAL_AFTER_MINUTE` (default 00:05), and records the sealed day in `log_archive/.last_seal_yyyymmdd`. Do not start it from a scheduler: each start adds another loop that never exits.
+
+```bash
+podman-compose -p hpcperfstats exec -u hpcperfstats pipeline \
+  python3 -m hpcperfstats.seal_syslog_daily --date <YYYY-MM-DD>
+```
+
+`<YYYY-MM-DD>`: the day to seal, usually yesterday in `[DEFAULT] timezone`.
 
 syslog-ng emits periodic internal stats (`stats(freq(3600))` in `services-conf/syslog-ng.conf`); `syslog-ng-ctl stats` (as root inside `pipeline`) prints the counters.
 Watch disk use on the data volume, because `logs/log_archive` grows with cluster size and retention.
