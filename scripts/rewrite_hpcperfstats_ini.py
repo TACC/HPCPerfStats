@@ -41,7 +41,6 @@ Attributes:
     ordinary section, so its keys do not leak into every other section.
   ACTIVE_OPTION_RE: Matches an uncommented ``key = value`` line.
   COMMENTED_OPTION_RE: Matches a commented ``# key = value`` line.
-  SECTION_RE: Matches a ``[SECTION]`` header line.
   PORTAL_FALLBACK_OPTIONS: Options the pre-2026-11 ``conf_parser`` still
     read from ``[PORTAL]`` when their own section lacked them (PostgreSQL
     keys and the archive paths and tuning).
@@ -76,7 +75,6 @@ from hpcperfstats.dbload.lib import conf_parser  # noqa: E402
 NO_DEFAULT_SECTION = "__hpcperfstats_no_default_section__"
 ACTIVE_OPTION_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=")
 COMMENTED_OPTION_RE = re.compile(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
-SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*$")
 PORTAL_FALLBACK_OPTIONS = frozenset(
   {
     "dbname",

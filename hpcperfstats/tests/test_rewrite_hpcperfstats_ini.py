@@ -142,8 +142,8 @@ def test_removed_today_tar_grace_key_is_dropped(tmp_path):
 
 
 def test_removed_dead_keys_are_dropped(tmp_path):
-  """Site lines for the removed recycle, batch telemetry and listend
-  peak-lookup keys are reported, not kept."""
+  """Site lines for the removed recycle, batch telemetry, listend
+  peak-lookup and checkpoint-flush keys are reported, not kept."""
   cli = _load_cli()
   removed = (
     "sync_ingest_recycle_worker_on_failure",
@@ -153,6 +153,7 @@ def test_removed_dead_keys_are_dropped(tmp_path):
     "sync_ingest_cooperative_recycle_rss_fraction",
     "sync_ingest_rss_recheck_delay_ms",
     "sync_ingest_pool_maxtasksperchild",
+    "sync_checkpoint_flush_batch_size",
   )
   site = configparser.ConfigParser(
     interpolation=None, default_section=cli.NO_DEFAULT_SECTION

@@ -384,8 +384,8 @@ def test_site_ini_with_removed_today_tar_grace_key_still_loads(
 
 def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
   """A site INI that still sets the removed cooperative-recycle, batch
-  telemetry and listend peak-lookup keys loads; the lines are ignored and
-  live getters still read.
+  telemetry, listend peak-lookup and checkpoint-flush keys loads; the lines
+  are ignored and live getters still read.
   """
   monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
   import importlib
@@ -404,12 +404,14 @@ def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
     "sync_ingest_cooperative_recycle_rss_fraction = 0.9\n"
     "sync_ingest_rss_recheck_delay_ms = 5\n"
     "sync_ingest_pool_maxtasksperchild = 4\n"
+    "sync_checkpoint_flush_batch_size = 42\n"
     "sync_timedb_mem_telemetry = yes",
   )
   with open(temp_ini, "w") as f:
     f.write(content)
   importlib.reload(cfg)
   assert cfg.get_sync_timedb_mem_telemetry() is True
+  assert cfg.get_sync_timedb_tar_append_batch_size() == 256
   for key in (
     "sync_ingest_recycle_worker_on_failure",
     "sync_ingest_worker_memory_telemetry",
@@ -418,6 +420,7 @@ def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
     "sync_ingest_cooperative_recycle_rss_fraction",
     "sync_ingest_rss_recheck_delay_ms",
     "sync_ingest_pool_maxtasksperchild",
+    "sync_checkpoint_flush_batch_size",
   ):
     assert key not in cfg.INI_OPTION_DEFAULTS, key
     assert not hasattr(cfg, f"get_{key}"), key
@@ -1159,7 +1162,6 @@ def test_sync_pipeline_tunable_defaults_and_overrides(temp_ini, monkeypatch):
   assert cfg.get_sync_ingest_queue_max_size() == 50000
   assert cfg.get_sync_ingest_rescan_mtime_days() == 1
   assert cfg.get_sync_archive_retry_max_attempts() == 5
-  assert cfg.get_sync_checkpoint_flush_batch_size() == 100
   assert cfg.get_sync_timedb_tar_append_batch_size() == 256
   assert cfg.get_sync_ingest_write_pool_processes() == 32
   assert cfg.get_sync_ingest_parse_queue_max() == 128
@@ -1184,7 +1186,6 @@ def test_sync_pipeline_tunable_defaults_and_overrides(temp_ini, monkeypatch):
     "sync_ingest_queue_max_size = 111\n"
     "sync_ingest_rescan_mtime_days = 3\n"
     "sync_archive_retry_max_attempts = 7\n"
-    "sync_checkpoint_flush_batch_size = 42\n"
     "sync_timedb_tar_append_batch_size = 2048\n"
     "sync_pool_stall_abort_after_timeouts = 90\n"
     "sync_pool_poll_timeout_s = 2.5\n"
@@ -1205,7 +1206,6 @@ def test_sync_pipeline_tunable_defaults_and_overrides(temp_ini, monkeypatch):
   assert cfg.get_sync_ingest_queue_max_size() == 111
   assert cfg.get_sync_ingest_rescan_mtime_days() == 3
   assert cfg.get_sync_archive_retry_max_attempts() == 7
-  assert cfg.get_sync_checkpoint_flush_batch_size() == 42
   assert cfg.get_sync_timedb_tar_append_batch_size() == 2048
   assert cfg.get_sync_pool_poll_timeout_s() == 2.5
   assert cfg.get_sync_pool_stall_defer_log_interval_s() == 30.0
@@ -1626,6 +1626,7 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "sync_ingest_cooperative_recycle_rss_fraction",
     "sync_ingest_rss_recheck_delay_ms",
     "sync_ingest_pool_maxtasksperchild",
+    "sync_checkpoint_flush_batch_size",
   )
   registry_opts = {opt for _sec, opt, _default in cfg.INI_OPTION_REGISTRY}
   for key in removed_keys:
@@ -1636,6 +1637,7 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "collect_sync_timedb_non_default_settings",
     "format_sync_timedb_non_default_settings_line",
     "ini_option_registry_pairs",
+    "ini_option_registry_set",
     "get_listend_db_ingest_queue_max_gb",
     "get_worker_process_count",
   ):

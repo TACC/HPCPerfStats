@@ -98,7 +98,7 @@ The Compose `valkey` service replaces `redis` (image `redis` 8.10, Open Source e
 valkey-py and django-valkey replace `redis-py` and Django's built-in `RedisCache`; the image rebuild installs them (`valkey==6.2.0`, `django-valkey==0.5.0`, backend `django_valkey.cache.ValkeyCache`, default pickle serializer).
 Both are pure-Python wheels; the optional `libvalkey` C parser extra is not installed, so the free-threaded pipeline interpreter keeps the GIL disabled.
 Wheel sha256 for audit: django-valkey `50509c60be59f61f6094720c3e326a22f54c6a3537e4729b9c63aa2e83c69e0b`, valkey `94a12c87cd070e356b2c89e2946fa582d9f65ec2e003ab1867e987220e2beae8`.
-The settings override `JOB_PLOT_REDIS_MAX_BYTES` is `JOB_PLOT_VALKEY_MAX_BYTES`; rename it wherever a host sets it.
+The settings override `JOB_PLOT_REDIS_MAX_BYTES` has no replacement (see 2026-11-29); drop it wherever a host sets it.
 
 To cut over, from the checkout holding the site INI, after `git pull` to the release:
 
@@ -176,3 +176,14 @@ A site that still serves PostgreSQL 15 keeps it as `db` by listing the tracked `
 Before it pulls this release, every such site runs the release step in [Migrate to PostgreSQL 18](../how-to/operate/migrate-to-postgresql-18.md#release-step-install-the-guards-on-a-pg15-site) once: stop the copy and `db_pg18`, add the include line, delete any site `db_pg18:` stanza, `git pull --ff-only`, `./scripts/rebuild_full_site.sh`, then start `db_pg18` and the copy again.
 A site that pulls without the include line has its `db` torn down by the next `up` and refused by the PG18 guard (no marker on the copy target): add the include line and run `podman-compose -p hpcperfstats up -d --no-build db`.
 The local `tests/docker-compose.test-overlay.yaml` must be refreshed from its example (`# overlay-version: 2`); test workflows refuse an older copy.
+
+## 2026-11-29: Removed INI key and settings override
+
+These had no reader and are gone.
+A leftover site INI line has no effect, and `scripts/rewrite_hpcperfstats_ini.sh` drops it (`dropped (not in example): ...`).
+Neither has a replacement.
+
+| Removed                                       | Notes                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------ |
+| `sync_checkpoint_flush_batch_size` (INI)      | None                                                               |
+| `JOB_PLOT_VALKEY_MAX_BYTES` (web environment) | `job_plots` writes every payload to Valkey whole, with no size cap |

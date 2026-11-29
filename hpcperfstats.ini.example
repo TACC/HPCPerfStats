@@ -345,9 +345,6 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Max re-admissions / reopens per reconstruct pass.
 # sync_dead_end_migration_batch = 500
 
-# Processed-file checkpoint writes per batch (default 100).
-# sync_checkpoint_flush_batch_size = 100
-
 # Max raw paths per sync_timedb append batch (one archive job per daily tar; default 256).
 # sync_timedb_tar_append_batch_size = 256
 

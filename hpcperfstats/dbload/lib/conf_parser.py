@@ -7,7 +7,6 @@ Attributes:
   INI_OPTION_DEFAULTS: Attribute.
   INI_OPTION_REGISTRY: Attribute.
   _ACTIVE_CONFIG_PATH: Attribute.
-  _DEFAULT_TOTAL_CORES: Attribute.
   _INI_FALLBACK_SENTINEL: Attribute.
   _INI_OPTION_REGISTRY_KEYS: Attribute.
   _INI_REGISTRY_DEFAULT_BY_OPTION: Attribute.
@@ -25,8 +24,6 @@ import os
 import re
 from typing import Any
 from zoneinfo import ZoneInfo
-
-_DEFAULT_TOTAL_CORES = "40"
 
 cfg = None
 _ACTIVE_CONFIG_PATH = None
@@ -134,7 +131,6 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_archive_scratch_max_idle_hours"),
   ("PIPELINE", "sync_dead_end_remediation_mode"),
   ("PIPELINE", "sync_dead_end_migration_batch"),
-  ("PIPELINE", "sync_checkpoint_flush_batch_size"),
   ("PIPELINE", "sync_timedb_tar_append_batch_size"),
   ("PIPELINE", "sync_host_itimes_cache_max_timestamps_per_entry"),
   ("PIPELINE", "sync_pool_poll_timeout_s"),
@@ -335,7 +331,6 @@ INI_OPTION_DEFAULTS = {
   "sync_archive_scratch_max_idle_hours": "24",
   "sync_dead_end_remediation_mode": "apply",
   "sync_dead_end_migration_batch": "500",
-  "sync_checkpoint_flush_batch_size": "100",
   "sync_timedb_tar_append_batch_size": "256",
   "sync_host_itimes_cache_max_timestamps_per_entry": "100000",
   "sync_pool_poll_timeout_s": "5",
@@ -502,23 +497,6 @@ def _ini_get_from_registry(primary_section: Any, option: Any) -> Any:
     if not cfg.has_option(context, name) and ini_registry_default(name):
       extra[name] = str(ini_registry_default(name))
   return cfg.get(context, option, vars=extra)
-
-
-def ini_option_registry_set() -> Any:
-  """
-  Return the set of (section, option) tuples in INI_OPTION_REGISTRY.
-
-  Returns:
-    Any: Open return polymorphism from ``ini_option_registry_set``: concrete
-    type depends on inputs and branch (mapping, scalar, handle, or
-    ``None``-like empty).
-
-  Examples:
-    >>> ini_option_registry_set()  # doctest: +SKIP
-  """
-  return {
-    (section, option) for section, option, _default in INI_OPTION_REGISTRY
-  }
 
 
 def _candidate_config_paths() -> Any:
@@ -4047,23 +4025,6 @@ def get_sync_dead_end_migration_batch() -> int:
   """
   _ensure_cfg_loaded()
   return max(1, _pipeline_getint("sync_dead_end_migration_batch"))
-
-
-def get_sync_checkpoint_flush_batch_size() -> Any:
-  """
-  Number of processed-file state transitions between checkpoint writes
-  (default 100).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_checkpoint_flush_batch_size``: concrete type depends on inputs
-    and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_checkpoint_flush_batch_size()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return max(1, _pipeline_getint("sync_checkpoint_flush_batch_size"))
 
 
 def get_sync_timedb_tar_append_batch_size() -> Any:

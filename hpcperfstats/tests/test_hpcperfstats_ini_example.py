@@ -11,6 +11,13 @@ from hpcperfstats.dbload.lib.ini_section_placement import (
 )
 
 
+def _registry_pairs():
+  """The ``(section, option)`` pairs in ``INI_OPTION_REGISTRY``."""
+  return {
+    (section, option) for section, option, _default in cfg.INI_OPTION_REGISTRY
+  }
+
+
 def _repo_ini_example_path():
   module_dir = Path(__file__).resolve().parents[1]
   return module_dir.parent / "hpcperfstats.ini.example"
@@ -111,6 +118,7 @@ def test_dead_day_close_knobs_removed_from_registry_and_example():
     "sync_ingest_cooperative_recycle_rss_fraction",
     "sync_ingest_rss_recheck_delay_ms",
     "sync_ingest_pool_maxtasksperchild",
+    "sync_checkpoint_flush_batch_size",
   }
   registry_options = {
     option for _section, option, _default in cfg.INI_OPTION_REGISTRY
@@ -142,7 +150,7 @@ def test_ini_example_documents_every_registry_option():
   path = _repo_ini_example_path()
   assert path.is_file(), f"missing {path}"
   documented = _parse_documented_ini_options(path)
-  registry = cfg.ini_option_registry_set()
+  registry = _registry_pairs()
   missing = registry - documented
   assert not missing, (
     f"hpcperfstats.ini.example missing documented keys: {sorted(missing)}"
@@ -152,7 +160,7 @@ def test_ini_example_documents_every_registry_option():
 def test_ini_example_has_no_unknown_options():
   path = _repo_ini_example_path()
   documented = _parse_documented_ini_options(path)
-  registry = cfg.ini_option_registry_set()
+  registry = _registry_pairs()
   extra = documented - registry
   assert not extra, (
     f"hpcperfstats.ini.example documents unknown keys: {sorted(extra)}"
@@ -204,9 +212,6 @@ def test_ini_option_registry_defaults_are_strings_or_none():
     cfg.ini_registry_default("sync_archive_members_populate_pool_processes")
     == "4"
   )
-  assert cfg.ini_option_registry_set() == {
-    (section, option) for section, option, _default in cfg.INI_OPTION_REGISTRY
-  }
 
 
 def test_ini_example_option_blocks_have_preceding_comment():

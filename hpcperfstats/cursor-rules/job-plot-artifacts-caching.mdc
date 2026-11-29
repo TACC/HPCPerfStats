@@ -13,7 +13,7 @@ alwaysApply: false
 
 ## Layers (read order)
 
-1. **Valkey (L1)** — keys managed like `JOB_PLOTS_*` in `hpcperfstats/site/lib/machine/api.py`. `job_plots` writes every payload to Valkey whole; there is no size cap (the `JOB_PLOT_VALKEY_MAX_BYTES` setting is unused).
+1. **Valkey (L1)** — keys managed like `JOB_PLOTS_*` in `hpcperfstats/site/lib/machine/api.py`. `job_plots` writes every payload to Valkey whole; there is no size cap.
 2. **PostgreSQL (L2, durable)** — model **`job_plot_artifact`**: one row per **`(jid, plot_kind, layout)`**. Payload is **gzip-compressed JSON** of the `json_item` dict; encoding constant **`gzip_json`** (`PAYLOAD_ENCODING_GZIP_JSON`).
 
 ## Canonical modules

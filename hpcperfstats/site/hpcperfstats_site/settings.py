@@ -15,7 +15,6 @@ Attributes:
   DIR: Attribute.
   INSTALLED_APPS: Attribute.
   INTERNAL_IPS: Attribute.
-  JOB_PLOT_VALKEY_MAX_BYTES: Unused pending removal; no code reads it.
   LANGUAGE_CODE: Attribute.
   LOGGING: Attribute.
   MANAGERS: Attribute.
@@ -247,11 +246,6 @@ def _is_non_http_management_command() -> Any:
   return False
 
 
-# Unused pending removal: no code reads it and job plot Valkey writes have no
-# size cap.
-JOB_PLOT_VALKEY_MAX_BYTES = int(
-  os.environ.get("JOB_PLOT_VALKEY_MAX_BYTES", "524288")
-)
 SACCT_INGEST_MAX_BODY_BYTES = _env_int(
   "SACCT_INGEST_MAX_BODY_BYTES", 8 * 1024 * 1024
 )
