@@ -2844,7 +2844,7 @@ def _reset_ingest_db_connection_after_write_error() -> None:
   """
   Best-effort rollback + close so the next ORM call gets a fresh socket.
 
-  Required after interrupted ``bulk_create`` (e.g. SIGALRM) before single-row
+  Required after a failed or interrupted ``bulk_create`` before single-row
   fallback; otherwise psycopg raises ``another command is already in progress``.
 
   Returns:

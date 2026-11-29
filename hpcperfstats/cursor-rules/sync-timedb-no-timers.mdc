@@ -17,7 +17,14 @@ globs: hpcperfstats/dbload/sync_timedb*.py,hpcperfstats/dbload/lib/sync_timedb_*
    - **byte/size** — tar append, zstd compress/decompress out
    - **unit** — lines parsed, rows flushed, members sealed, find lines
    - **Liveness alone** (PID alive) **never** resets the idle clock
-3. **Suspend catalog** — idle clock must suspend on: flock wait, members-store populate wait, restore lease wait, day_close yield. New wait classes must opt in.
+3. **No timers, so nothing to suspend** — no `SIGALRM`, `setitimer` or `signal.alarm` is armed anywhere in production (pinned by `test_sync_timedb_ingest_file_timeout.py::test_no_timer_or_idle_suspend_helper_exists` and the `_run_ingest_timed` no-`setitimer` tests). The ingest idle check (`raise_if_ingest_idle_stalled`, `sync_ingest_stall_idle_s`) runs only at parse checkpoints, so a wait is never charged as idle. Each wait carries its own bound instead:
+   - **flock wait** — `file_write_lock` / `file_read_lock_wait` `timeout_seconds` (`READ_WAIT_TIMEOUT_SECONDS`, 60 s); tar populate uses `sync_archive_members_populate_max_seconds` when above 0, else `sync_archive_members_fnctl_read_lock_timeout_seconds`; day_close takes `try_file_write_lock` (non-blocking) and defers.
+   - **members-store populate wait** — `SyncTimedbArchiveMembersStore.wait_for_complete` (`populate_max_seconds`, else `populate_wait_max_seconds`, else 30 s) returns `None`; the caller raises `ArchiveMembersStoreUnavailableError` and the drain requeues through `_requeue_bounded_without_attempt_bump`.
+   - **restore lease wait** — `wait_for_daily_tar_restore_before_populate` polls to a `_populate_max_seconds()` deadline (30 s default) and WARNs; append dispatch soft-requeues a restore-held day.
+   - **day_close yield** — cooperative `yielded` return plus `JanitorDeferTracker` backoff (`WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S`), never a blocking wait.
+   - **subprocesses** — `run_subprocess_with_progress` idle kill (law 4).
+
+   A new wait class states its own bound here; it never adds a timer.
 4. **Subprocess kill contract** — `start_new_session` / process group → SIGTERM → grace → SIGKILL → reap; never leave exclusive flock held across kill without `finally`. Prefer `run_subprocess_with_progress` in `sync_timedb_progress_io.py`.
 5. **Pool reclaim** — dead worker / packed `idle_stall` / registry no-progress only. Do not restore `stall_abort_polls_for_paths` max_s fallback walls.
 6. **External timeouts OK** — Postgres `statement_timeout`, job-store lease deadline, contention wait budgets, shutdown drain.

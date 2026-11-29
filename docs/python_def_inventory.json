@@ -34270,36 +34270,6 @@
       "kind": "module",
       "lineno": 1,
       "name": "<module>",
-      "path": "hpcperfstats/dbload/lib/sync_timedb_ingest_sigalrm.py",
-      "qualname": "<module>",
-      "repo": "HPCPerfStats",
-      "sig_annotated": true
-    },
-    {
-      "doc_ok": true,
-      "excluded": false,
-      "excluded_reason": "",
-      "has_docstring": true,
-      "is_trivial_dunder": false,
-      "issues": [],
-      "kind": "function",
-      "lineno": 17,
-      "name": "suspend_ingest_sigalrm_for_non_work_wait",
-      "path": "hpcperfstats/dbload/lib/sync_timedb_ingest_sigalrm.py",
-      "qualname": "suspend_ingest_sigalrm_for_non_work_wait",
-      "repo": "HPCPerfStats",
-      "sig_annotated": true
-    },
-    {
-      "doc_ok": true,
-      "excluded": false,
-      "excluded_reason": "",
-      "has_docstring": true,
-      "is_trivial_dunder": false,
-      "issues": [],
-      "kind": "module",
-      "lineno": 1,
-      "name": "<module>",
       "path": "hpcperfstats/dbload/lib/sync_timedb_ingest_timeout.py",
       "qualname": "<module>",
       "repo": "HPCPerfStats",
@@ -68992,7 +68962,7 @@
     "django_migrations": 100,
     "docs_scratch": 22,
     "monitor_read_only": 789,
-    "test_module": 11739,
+    "test_module": 11737,
     "test_tree": 358
   },
   "roots": [
@@ -69000,20 +68970,20 @@
     "/data/HPCPerfStats/HPCPerfStats/hpcperfstats-tools"
   ],
   "summary": {
-    "excluded": 13373,
+    "excluded": 13371,
     "excluded_by_reason": {
       "codon_compile_unit": 144,
       "cursor_hooks": 221,
       "django_migrations": 100,
       "docs_scratch": 22,
       "monitor_read_only": 789,
-      "test_module": 11739,
+      "test_module": 11737,
       "test_tree": 358
     },
-    "in_scope": 4599,
+    "in_scope": 4597,
     "in_scope_failed": 0,
-    "in_scope_ok": 4599,
-    "total_defs": 17972
+    "in_scope_ok": 4597,
+    "total_defs": 17968
   },
   "version": 1
 }

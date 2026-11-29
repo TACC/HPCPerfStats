@@ -72,8 +72,8 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
     Tests: `test_sync_timedb_archive.py::test_get_existing_archive_members_no_local_scan_when_degraded`, `test_sync_timedb_archive_members_coord.py::test_degraded_and_skip_does_not_short_circuit_clear`.
 13. **Wait bound:** `wait_for_complete_members` waits up to `sync_archive_members_populate_max_seconds`, else the populate wait seconds, else 30 s, and returns `None` on timeout; `request_archive_members_populate_and_wait` then raises `ArchiveMembersStoreUnavailableError`.
     A set `day_skip` ends the wait with `ArchiveDayIngestSkipError` and no stream.
-    No per-file wall deadline or SIGALRM applies to the wait (`respect_ingest_deadline` is ignored).
-    Tests: `test_sync_timedb_archive.py::test_concurrent_waiters_no_zstd_after_day_skip`, `test_sync_timedb_ingest_file_timeout.py::test_ingest_populate_wait_survives_sigalrm`, `test_sync_timedb_archive.py::test_sealed_stream_timeout_no_longer_ingest_per_file`.
+    No per-file wall deadline or timer applies to the wait (`respect_ingest_deadline` is ignored).
+    Tests: `test_sync_timedb_archive.py::test_concurrent_waiters_no_zstd_after_day_skip`, `test_sync_timedb_ingest_file_timeout.py::test_ingest_populate_wait_survives_short_per_file_timeout`, `test_sync_timedb_archive.py::test_sealed_stream_timeout_no_longer_ingest_per_file`.
     `populate_archive_members` raising `ArchiveMembersPopulateStalledError` once `populate_max_seconds > 0` elapses: no direct test.
 14. **Ingest drain:** every `ArchiveMembersStoreUnavailableError` is coordination, not a file defect (classified by type).
     `_drain_ingest_ready` logs `queue_orchestrator ingest defer` and requeues through `_requeue_bounded_without_attempt_bump` (counter `env_defer`, cap `sync_noprogress_escalate_after`); an `ArchiveSpaceDeferredError` under pressure parks the claim as a space dead letter.

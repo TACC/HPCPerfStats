@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import signal
 import tarfile
 import threading
 import time
@@ -13,8 +12,6 @@ from hpcperfstats.dbload import sync_timedb as st
 from hpcperfstats.dbload.lib import (
   sync_timedb_ingest_timeout as ingest_timeout_mod,
 )
-
-_SIGALRM_AVAILABLE = hasattr(signal, "SIGALRM")
 
 
 def _mib_bytes(mib):
@@ -115,34 +112,11 @@ def test_ingest_remaining_count_absent():
   assert "def _ingest_remaining_count" not in inspect.getsource(st)
 
 
-def test_suspend_sigalrm_extends_deadline_monotonic(monkeypatch):
-  """Suspend touches idle progress; wall deadline ContextVars are gone."""
-  from hpcperfstats.dbload.lib import (
-    sync_timedb_archive_members_coord as coord,
-    sync_timedb_ingest_progress as prog,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_ingest_sigalrm import (
-    suspend_ingest_sigalrm_for_non_work_wait,
-  )
-
-  del monkeypatch
-  clock = {"t": 10.0}
-  toks = prog.begin_ingest_progress(
-    "/raw/a", idle_s=100.0, clock=lambda: clock["t"]
-  )
-  try:
-    prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog._ingest_last_progress_mono.get() == 10.0
-    with suspend_ingest_sigalrm_for_non_work_wait():
-      clock["t"] = 40.0
-    assert not hasattr(coord, "get_ingest_task_deadline_monotonic")
-  finally:
-    prog.end_ingest_progress(toks)
-
-
-@pytest.mark.skipif(not _SIGALRM_AVAILABLE, reason="SIGALRM not available")
-def test_ingest_populate_wait_survives_sigalrm(monkeypatch, tmp_path):
-  """Short per-file SIGALRM must not fire during members-store populate wait."""
+def test_ingest_populate_wait_survives_short_per_file_timeout(
+  monkeypatch, tmp_path
+):
+  """A per-file timeout max shorter than the populate wait never ends it:
+  no timer is armed, and the wait returns the complete map."""
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     _daily_archive_members_cache_key,
   )
@@ -229,7 +203,7 @@ def test_parse_still_times_out_without_populate_wait(monkeypatch, tmp_path):
 def test_ingest_timeout_during_streaming_parse_not_quarantined(
   monkeypatch, tmp_path
 ):
-  """SIGALRM / IngestPerFileTimeoutError inside streaming parse must not DLO."""
+  """IngestPerFileTimeoutError inside streaming parse must not DLO."""
   stats_file = tmp_path / "host.hpc" / "1784000000"
   stats_file.parent.mkdir(parents=True)
   stats_file.write_text("x", encoding="utf-8")
@@ -350,21 +324,6 @@ def test_log_ingest_per_file_timeout_includes_size_and_rate(capsys, tmp_path):
   assert "bytes_per_s=100" in out
   assert "elapsed=10.0s" in out
   assert "stage=ingest" in out
-
-
-def test_suspend_sigalrm_for_non_work_extends_deadline_monotonic(monkeypatch):
-  """Non-work suspend must not require wall deadline ContextVars."""
-  from hpcperfstats.dbload.lib import (
-    sync_timedb_archive_members_coord as coord,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_ingest_sigalrm import (
-    suspend_ingest_sigalrm_for_non_work_wait,
-  )
-
-  del monkeypatch
-  with suspend_ingest_sigalrm_for_non_work_wait():
-    time.sleep(0.01)
-  assert not hasattr(coord, "set_ingest_task_deadline_monotonic")
 
 
 def test_ingest_write_timing_accumulates_postgres_s(monkeypatch):
@@ -503,31 +462,6 @@ def test_run_ingest_timed_wall_b_disabled_uses_idle_only(monkeypatch, tmp_path):
   assert seen["n"] == 1
 
 
-def test_suspend_non_work_wait_touches_idle_progress(monkeypatch):
-  """Lock/populate wait exit must reset idle clock (not charge wait as idle)."""
-  from hpcperfstats.dbload.lib import sync_timedb_ingest_progress as prog
-  from hpcperfstats.dbload.lib.sync_timedb_ingest_sigalrm import (
-    suspend_ingest_sigalrm_for_non_work_wait,
-  )
-
-  clock = {"t": 50.0}
-  toks = prog.begin_ingest_progress(
-    "/raw/z",
-    idle_s=100.0,
-    clock=lambda: clock["t"],
-  )
-  try:
-    prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog._ingest_last_progress_mono.get() == 50.0
-    with suspend_ingest_sigalrm_for_non_work_wait():
-      clock["t"] = 80.0
-    # touch uses real monotonic inside suspend; force a known touch after.
-    prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog._ingest_last_progress_mono.get() == 80.0
-  finally:
-    prog.end_ingest_progress(toks)
-
-
 def test_repeated_timeout_reaches_dead_letter(tmp_path, monkeypatch):
   """DE-5: idle-kill timeouts are counted; past the ceiling they dead-letter.
 
@@ -574,3 +508,20 @@ def test_repeated_timeout_reaches_dead_letter(tmp_path, monkeypatch):
   assert outcomes[:-1] == [None] * (jq.job_max_attempts() - 1)
   assert outcomes[-1] is not None
   assert outcomes[-1]["reason"] == "timeout:timeout"
+
+
+def test_no_timer_or_idle_suspend_helper_exists():
+  """No SIGALRM / setitimer is armed, so there is no suspend helper and no
+  wall deadline ContextVar in the members-store coordinator."""
+  import importlib.util
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_archive_members_coord as coord,
+  )
+
+  spec = importlib.util.find_spec(
+    "hpcperfstats.dbload.lib.sync_timedb_ingest_sigalrm"
+  )
+  assert spec is None
+  assert not hasattr(coord, "get_ingest_task_deadline_monotonic")
+  assert not hasattr(coord, "set_ingest_task_deadline_monotonic")
