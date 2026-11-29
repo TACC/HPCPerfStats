@@ -169,8 +169,6 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_cgroup_admit_max_file_cache_cgroup_pct"),
   ("PIPELINE", "sync_ingest_stuck_inflight_recycle_s"),
   ("PIPELINE", "sync_ingest_telemetry"),
-  ("PIPELINE", "sync_ingest_cooperative_recycle_rss_fraction"),
-  ("PIPELINE", "sync_ingest_rss_recheck_delay_ms"),
   ("PIPELINE", "sync_archive_require_db_ingest"),
   ("PIPELINE", "listend_db_ingest_enabled"),
   ("PIPELINE", "listend_db_ingest_backpressure"),
@@ -368,8 +366,6 @@ INI_OPTION_DEFAULTS = {
   "sync_cgroup_admit_max_file_cache_cgroup_pct": "60",
   "sync_ingest_stuck_inflight_recycle_s": "3600",
   "sync_ingest_telemetry": "no",
-  "sync_ingest_cooperative_recycle_rss_fraction": "0.5",
-  "sync_ingest_rss_recheck_delay_ms": "50",
   "sync_archive_require_db_ingest": "yes",
   "listend_db_ingest_enabled": "no",
   "listend_db_ingest_backpressure": "drop",
@@ -4342,46 +4338,6 @@ def ingest_telemetry_enabled_from_env() -> bool:
   """
   raw = os.environ.get("HPCPERFSTATS_SYNC_INGEST_TELEMETRY", "")
   return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
-def get_sync_ingest_cooperative_recycle_rss_fraction() -> Any:
-  """
-  Fraction of the per-worker tree RSS roof that sets the informational
-  ``recycle_threshold_mib`` in ingest worker memory meta (default 0.5).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_cooperative_recycle_rss_fraction``: concrete type
-    depends on inputs and branch (mapping, scalar, handle, or ``None``-like
-    empty).
-
-  Examples:
-    >>> get_sync_ingest_cooperative_recycle_rss_fraction()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return max(
-    0.0,
-    min(
-      1.0,
-      float(_pipeline_get("sync_ingest_cooperative_recycle_rss_fraction")),
-    ),
-  )
-
-
-def get_sync_ingest_rss_recheck_delay_ms() -> Any:
-  """
-  Optional RSS re-measure delay after release when above threshold (default 50).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_rss_recheck_delay_ms``: concrete type depends on inputs
-    and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_ingest_rss_recheck_delay_ms()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return max(0, _pipeline_getint("sync_ingest_rss_recheck_delay_ms"))
 
 
 def get_sync_day_close_raw_paths_per_batch() -> Any:

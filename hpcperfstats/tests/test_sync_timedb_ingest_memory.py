@@ -158,7 +158,7 @@ def test_release_ingest_worker_heap_throttles_collect_until_cadence(
   assert collect_calls == [True]
 
 
-def test_release_ingest_worker_memory_clears_l1_and_returns_meta(monkeypatch):
+def test_release_ingest_worker_memory_clears_l1_and_trims(monkeypatch):
   trim_calls = []
   archive_helpers._DAILY_ARCHIVE_MEMBERS_CACHE["day"] = {"m": True}
   monkeypatch.setattr(worker_memory, "_LIBC", None)
@@ -175,20 +175,9 @@ def test_release_ingest_worker_memory_clears_l1_and_returns_meta(monkeypatch):
       return 1
 
   monkeypatch.setattr(worker_memory.ctypes, "CDLL", lambda _name: _Libc())
-  monkeypatch.setattr(
-    st,
-    "measure_worker_rss_after_release",
-    lambda _p: {
-      "worker_pid": 999,
-      "tasks_on_worker": 1,
-      "rss_mib_after_release": 42.0,
-      "giant": "no",
-    },
-  )
-  meta = st._release_ingest_worker_memory("/data/host/1")
+  assert st._release_ingest_worker_memory() is None
   assert trim_calls == [0]
   assert archive_helpers._DAILY_ARCHIVE_MEMBERS_CACHE == {}
-  assert meta["worker_pid"] == 999
 
 
 def test_release_ingest_worker_heap_skips_malloc_trim_when_disabled(
@@ -397,7 +386,6 @@ def test_conf_parser_ingest_memory_defaults(temp_ini, monkeypatch):
   assert not hasattr(cfg, "get_sync_ingest_parse_stage_telemetry")
   assert not hasattr(cfg, "get_sync_ingest_write_telemetry")
   assert not hasattr(cfg, "get_sync_ingest_cooperative_recycle_after_giant")
-  assert cfg.get_sync_ingest_cooperative_recycle_rss_fraction() == 0.5
   assert cfg.get_sync_ingest_pool_processes() == 64
   assert cfg.get_sync_process_tree_rss_limit_cgroup_pct() == 40
 
@@ -419,6 +407,10 @@ def test_supervisor_cooperative_recycle_and_batch_telemetry_are_removed():
     "_rss_threshold_and_mib",
     "_percentile",
     "REAP_KEEP",
+    "measure_worker_rss_after_release",
+    "compute_rss_recycle_threshold_mib",
+    "ingest_pool_width",
+    "increment_worker_tasks_on_worker",
   ):
     assert not hasattr(worker_memory, name), name
   for name in (
@@ -427,9 +419,12 @@ def test_supervisor_cooperative_recycle_and_batch_telemetry_are_removed():
     "get_sync_ingest_worker_memory_telemetry_every_n_chunks",
     "get_sync_ingest_cooperative_recycle_after_giant",
     "validate_sync_ingest_pool_recycle_combo",
+    "get_sync_ingest_cooperative_recycle_rss_fraction",
+    "get_sync_ingest_rss_recheck_delay_ms",
   ):
     assert not hasattr(cfg, name), name
   assert not hasattr(st, "_handle_ingest_worker_memory_after_imap")
+  assert not hasattr(st, "_merge_worker_memory_meta")
   assert "def _handle_ingest_worker_memory_after_imap" not in (
     inspect.getsource(st)
   )

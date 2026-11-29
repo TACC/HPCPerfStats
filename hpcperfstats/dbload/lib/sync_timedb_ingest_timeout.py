@@ -20,26 +20,6 @@ import hpcperfstats.dbload.lib.conf_parser as cfg
 _TYPICAL_SEALED_MEMBER_BYTES = 32 * 1024 * 1024
 
 
-def is_giant_ingest_budget(path: str, *, trigger_s: Any | None = None) -> Any:
-  """
-  True when ``path`` resolved ingest budget meets the giant supplement.
-
-    threshold.
-
-  Args:
-    path (str): String for path.
-    trigger_s (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> is_giant_ingest_budget("x", None)  # doctest: +SKIP
-  """
-  del path, trigger_s
-  return False
-
-
 def calendar_day_from_sealed_archive_path(sealed_path: str) -> Any:
   """
   Return ``YYYY-MM-DD`` ISO day token from a sealed daily archive path.

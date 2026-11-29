@@ -150,6 +150,8 @@ def test_removed_dead_keys_are_dropped(tmp_path):
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
     "listend_db_ingest_proc_peak_lookup_chunk",
+    "sync_ingest_cooperative_recycle_rss_fraction",
+    "sync_ingest_rss_recheck_delay_ms",
   )
   site = configparser.ConfigParser(
     interpolation=None, default_section=cli.NO_DEFAULT_SECTION

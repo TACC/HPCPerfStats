@@ -8,9 +8,6 @@ from hpcperfstats.dbload.lib import sync_timedb_ingest_timeout as ingest_timeout
 
 
 def test_always_zero_public_shells():
-  assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=0.0) is False
-  assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=-1) is False
-  assert ingest_timeout.is_giant_ingest_budget("/x") is False
   assert (
     ingest_timeout.max_sealed_archive_ingest_budget_for_paths(["/a"]) == 0.0
   )
@@ -22,6 +19,7 @@ def test_always_zero_public_shells():
     "stall_abort_polls_for_sealed_archives",
     "default_giant_supplement_trigger_budget_s",
     "estimate_sealed_archive_ingest_budget_s",
+    "is_giant_ingest_budget",
   ):
     assert not hasattr(ingest_timeout, name), name
 

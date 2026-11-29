@@ -261,10 +261,6 @@ from hpcperfstats.dbload.lib.sync_timedb_wait_telemetry import (
   WAIT_COUNT_KEYS,
   WAIT_LOG_KEYS,
 )
-from hpcperfstats.dbload.lib.sync_timedb_worker_memory import (
-  increment_worker_tasks_on_worker,
-  measure_worker_rss_after_release,
-)
 from hpcperfstats.site.lib.machine.models import proc_data
 
 # archive toggle
@@ -411,36 +407,6 @@ def _run_ingest_timed(
     return fn()
   finally:
     end_ingest_progress(progress_tokens)
-
-
-def _merge_worker_memory_meta(result: Any, mem_meta: Any) -> Any:
-  """
-  Internal helper to merge the worker memory meta.
-
-  Args:
-    result (Any): Result passed to this helper.
-    mem_meta (Any): Mem meta passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _merge_worker_memory_meta(None, None)  # doctest: +SKIP
-  """
-  if not mem_meta:
-    return result
-  stats_file, need_archival, ingest_ok, elapsed_s, meta = (
-    _unpack_ingest_worker_result(result)
-  )
-  merged = dict(meta)
-  merged.update(mem_meta)
-  return _pack_ingest_worker_result(
-    stats_file,
-    need_archival,
-    ingest_ok,
-    elapsed_s,
-    merged,
-  )
 
 
 def _log_ingest_per_file_timeout(exc: Any) -> None:
@@ -1612,18 +1578,18 @@ def _release_ingest_worker_heap(*, force: bool = False) -> None:
       libc.malloc_trim(0)
 
 
-def _release_ingest_worker_memory(stats_file: str = "") -> Any:
+def _release_ingest_worker_memory() -> None:
   """
-  Full per-task worker memory release; returns telemetry meta for supervisor.
+  Full per-task worker memory release after one ingest or append task.
 
-  Args:
-    stats_file (str): String for stats file.
+  Resets the mid-chunk heap-release cadence, then clears the per-task caches
+  and trims the heap through ``release_spawn_pool_worker_memory``.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    None
 
   Examples:
-    >>> _release_ingest_worker_memory("x")  # doctest: +SKIP
+    >>> _release_ingest_worker_memory()  # doctest: +SKIP
   """
   from hpcperfstats.dbload.lib.sync_timedb_worker_memory import (
     release_spawn_pool_worker_memory,
@@ -1632,8 +1598,6 @@ def _release_ingest_worker_memory(stats_file: str = "") -> Any:
   # Reset mid-chunk cadence; end-of-file trim lives in release_spawn.
   _heap_release_chunk_n.set(0)
   release_spawn_pool_worker_memory()
-  increment_worker_tasks_on_worker()
-  return measure_worker_rss_after_release(stats_file)
 
 
 @dataclass
@@ -4904,9 +4868,7 @@ def add_stats_file_to_db(
         drop_page_cache_for_paths(stats_file)
       except Exception:
         pass
-    mem_meta = _release_ingest_worker_memory(stats_file)
-    if result is not None:
-      result = _merge_worker_memory_meta(result, mem_meta)
+    _release_ingest_worker_memory()
   return result
 
 
@@ -5555,7 +5517,7 @@ def archive_stats_files(archive_info: Any) -> Any:
     with _sync_worker_db_task():
       result = _archive_stats_files_body(archive_info)
   finally:
-    _release_ingest_worker_memory(archive_path)
+    _release_ingest_worker_memory()
   return result
 
 

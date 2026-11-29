@@ -1,5 +1,5 @@
 """
-In-worker memory release, RSS measurement and raw-byte admit budget for
+In-worker memory release, RSS roof check and raw-byte admit budget for
 ingest.
 
 Attributes:
@@ -7,15 +7,12 @@ Attributes:
     raw ``st_size`` byte (admit budget = tree RSS roof / this; default 1.0).
   _MIB_BYTES: Bytes in one mebibyte (``1024 * 1024``).
   _LIBC: Cached ``ctypes.CDLL("libc.so.6")`` handle for malloc_trim.
-  _WORKER_TASKS_ON_WORKER: Attribute.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
-import os
-import time
 from typing import Any
 
 # Design peak cgroup bytes per in-flight raw ``st_size`` byte. Ingest admit
@@ -27,7 +24,6 @@ from typing import Any
 PEAK_CGROUP_PER_RAW_FILE_BYTE = 1.0
 _MIB_BYTES = 1024 * 1024
 
-_WORKER_TASKS_ON_WORKER = 0
 _LIBC: Any | None = None
 
 
@@ -49,34 +45,6 @@ def _libc_handle() -> Any | None:
   except OSError, AttributeError:
     return None
   return _LIBC
-
-
-def increment_worker_tasks_on_worker() -> Any:
-  """
-  Increment worker tasks on worker.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> increment_worker_tasks_on_worker()  # doctest: +SKIP
-  """
-  global _WORKER_TASKS_ON_WORKER
-  _WORKER_TASKS_ON_WORKER += 1
-  return _WORKER_TASKS_ON_WORKER
-
-
-def get_worker_tasks_on_worker() -> Any:
-  """
-  Return the worker tasks on worker.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> get_worker_tasks_on_worker()  # doctest: +SKIP
-  """
-  return _WORKER_TASKS_ON_WORKER
 
 
 def release_spawn_pool_worker_memory() -> None:
@@ -131,43 +99,6 @@ def release_heap_under_pressure() -> None:
   if libc is not None:
     with contextlib.suppress(AttributeError):
       libc.malloc_trim(0)
-
-
-def ingest_pool_width() -> Any:
-  """
-  Ingest the pool width.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> ingest_pool_width()  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-
-  cap = int(cfg.get_sync_ingest_pool_processes())
-  width = int(cfg.get_sync_ingest_pool_processes())
-  return max(1, min(cap, width))
-
-
-def compute_rss_recycle_threshold_mib() -> Any:
-  """
-  Compute the rss recycle threshold mib.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> compute_rss_recycle_threshold_mib()  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-  from hpcperfstats.dbload.lib import process_memory as pm
-
-  tree_limit = int(pm.effective_process_tree_rss_limit_mib())
-  if tree_limit <= 0:
-    return 0.0
-  fraction = float(cfg.get_sync_ingest_cooperative_recycle_rss_fraction())
-  return round(fraction * tree_limit / ingest_pool_width(), 1)
 
 
 def compute_ingest_inflight_raw_bytes_budget() -> int:
@@ -260,63 +191,3 @@ def ingest_rss_over_limit(rss_bytes: int | None, limit_mib: int) -> bool:
   if int(limit_mib or 0) <= 0:
     return False
   return int(rss_bytes or 0) >= int(limit_mib) * _MIB_BYTES
-
-
-def _worker_rss_mib() -> Any:
-  """
-  Internal helper to handle worker rss mib.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _worker_rss_mib()  # doctest: +SKIP
-  """
-  from hpcperfstats.dbload.lib.process_memory import read_process_rss_bytes
-
-  rss_bytes = read_process_rss_bytes()
-  if rss_bytes <= 0:
-    return 0.0
-  return round(rss_bytes / (1024 * 1024), 1)
-
-
-def measure_worker_rss_after_release(stats_file: str) -> Any:
-  """
-  Measure RSS after release; optional recheck when above threshold.
-
-  Args:
-    stats_file (str): String for stats file.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> measure_worker_rss_after_release("x")  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-  from hpcperfstats.dbload.lib.sync_timedb_ingest_timeout import (
-    is_giant_ingest_budget,
-  )
-
-  threshold = compute_rss_recycle_threshold_mib()
-  rss_mib = _worker_rss_mib()
-  rss_recheck_fired = "no"
-  delay_ms = int(cfg.get_sync_ingest_rss_recheck_delay_ms())
-  if threshold > 0 and rss_mib > threshold and delay_ms > 0:
-    time.sleep(delay_ms / 1000.0)
-    rss_mib = _worker_rss_mib()
-    rss_recheck_fired = "yes"
-  # Informational only (soak logs / giant pool supplement context); does not retire.
-  giant = "yes" if is_giant_ingest_budget(stats_file) else "no"
-  request_worker_recycle = "no"
-  if threshold > 0 and rss_mib > threshold:
-    request_worker_recycle = "yes"
-  return {
-    "worker_pid": os.getpid(),
-    "tasks_on_worker": get_worker_tasks_on_worker(),
-    "rss_mib_after_release": rss_mib,
-    "recycle_threshold_mib": threshold,
-    "giant": giant,
-    "rss_recheck_fired": rss_recheck_fired,
-    "request_worker_recycle": request_worker_recycle,
-  }

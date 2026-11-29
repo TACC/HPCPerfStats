@@ -435,12 +435,6 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Parse-stage and write/COPY shares on ingest outcome lines (default no; enable via INI on redeploy, not pipeline env).
 # sync_ingest_telemetry = no
 
-# Fraction of the per-worker RSS roof for the informational ingest memory threshold (default 0.5).
-# sync_ingest_cooperative_recycle_rss_fraction = 0.5
-
-# Delay ms before re-reading worker RSS when it is above that threshold (default 50).
-# sync_ingest_rss_recheck_delay_ms = 50
-
 # Require head+tail DB ingest readiness before tar append or raw delete (default yes). When yes, first and last digit-leading timestamp seconds must exist in host_data. When listend live DB ingest is on, archive/delete also requires a sync_timedb file-complete mark.
 # sync_archive_require_db_ingest = yes
 

@@ -401,6 +401,8 @@ def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
     "sync_ingest_worker_memory_telemetry = yes\n"
     "sync_ingest_worker_memory_telemetry_every_n_chunks = 4\n"
     "listend_db_ingest_proc_peak_lookup_chunk = 64\n"
+    "sync_ingest_cooperative_recycle_rss_fraction = 0.9\n"
+    "sync_ingest_rss_recheck_delay_ms = 5\n"
     "sync_timedb_mem_telemetry = yes",
   )
   with open(temp_ini, "w") as f:
@@ -412,6 +414,8 @@ def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
     "listend_db_ingest_proc_peak_lookup_chunk",
+    "sync_ingest_cooperative_recycle_rss_fraction",
+    "sync_ingest_rss_recheck_delay_ms",
   ):
     assert key not in cfg.INI_OPTION_DEFAULTS, key
     assert not hasattr(cfg, f"get_{key}"), key
@@ -1617,6 +1621,8 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
     "listend_db_ingest_proc_peak_lookup_chunk",
+    "sync_ingest_cooperative_recycle_rss_fraction",
+    "sync_ingest_rss_recheck_delay_ms",
   )
   registry_opts = {opt for _sec, opt, _default in cfg.INI_OPTION_REGISTRY}
   for key in removed_keys:

@@ -400,13 +400,6 @@ def test_max_sealed_budget_zero_floor():
   )
 
 
-def test_is_giant_ingest_budget_current_wall_deleted():
-  assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=0.0) is False
-  assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=-1) is False
-  # resolved timeout is always 0, so default trigger 6600 never matches
-  assert ingest_timeout.is_giant_ingest_budget("/x") is False
-
-
 def test_default_giant_supplement_trigger_budget_s():
   assert not hasattr(
     ingest_timeout,
