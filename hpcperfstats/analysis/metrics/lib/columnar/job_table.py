@@ -210,7 +210,6 @@ class ColumnarJobTable:
     coalesce_zero: Aggregate rule for groups without a valid sample.
     _shared_node: Shared-node flag (affinity rows exist).
     _base_filter: ``jid_table._base_filter`` equivalent for legacy guards.
-    _large_job_plot_cache_token: Cache token mirrored from ``jid_table``.
     _agg_memo: Per-table memo of aggregate results.
     _sentinel_runs: ``host_sentinel_summary`` runs of the job window, or
       None until :meth:`sentinel_runs` reads them from the database.
@@ -327,9 +326,6 @@ class ColumnarJobTable:
         }
     else:
       self._base_filter = {}
-    self._large_job_plot_cache_token = (
-      f"lb{len(self.time_in)}" if self.time_in else "full"
-    )
     self.units: dict[tuple[str, str], str] = dict(units or {})
     self.coalesce_zero = bool(coalesce_zero)
     self.delta_scale = float(delta_scale)

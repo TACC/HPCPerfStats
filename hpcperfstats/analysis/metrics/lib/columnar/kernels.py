@@ -187,7 +187,6 @@ class FrameIndex:
     frame: The JobFrame.
     shared: ``job_is_shared_node(jid)``.
     type_names: Sorted distinct type names present.
-    series_type: Type index per series id.
     series_bounds: Row range ``[bounds[s], bounds[s+1])`` per series id.
     host_wide_type_ids: Type indices read host-wide (shared-node residual).
     gpu_restricted_hosts: Host ids scoped by ``job_affinity`` or None
@@ -235,9 +234,6 @@ class FrameIndex:
     self.n_rows = len(frame)
     self.type_names = sorted({t for t, _e in frame.series})
     type_index = {t: i for i, t in enumerate(self.type_names)}
-    self.series_type = np.array(
-      [type_index[t] for t, _e in frame.series], dtype=np.int64
-    ).reshape(-1)
     n_series = len(frame.series)
     self.series_bounds = np.searchsorted(
       frame.series_id, np.arange(n_series + 1), side="left"
