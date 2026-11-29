@@ -462,9 +462,6 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Seconds to hold a non-empty pending batch when the queue is never empty (default 5).
 # listend_db_ingest_flush_hold_s = 5
 
-# Max proc names per peak-merge DB lookup (default 256); avoids giant OR queries.
-# listend_db_ingest_proc_peak_lookup_chunk = 256
-
 # PostgreSQL statement_timeout ms for listend DB workers (default 600000 = 10 min).
 # 0 leaves portal db_statement_timeout_ms unchanged.
 # listend_db_ingest_statement_timeout_ms = 600000

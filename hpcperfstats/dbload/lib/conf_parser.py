@@ -179,7 +179,6 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "listend_db_ingest_batch_samples"),
   ("PIPELINE", "listend_db_ingest_flush_max_rows"),
   ("PIPELINE", "listend_db_ingest_flush_hold_s"),
-  ("PIPELINE", "listend_db_ingest_proc_peak_lookup_chunk"),
   ("PIPELINE", "listend_db_ingest_statement_timeout_ms"),
   ("PIPELINE", "listend_amqp_prefetch"),
   ("PIPELINE", "listend_amqp_consumer_count"),
@@ -379,7 +378,6 @@ INI_OPTION_DEFAULTS = {
   "listend_db_ingest_batch_samples": "100",
   "listend_db_ingest_flush_max_rows": "2000",
   "listend_db_ingest_flush_hold_s": "5",
-  "listend_db_ingest_proc_peak_lookup_chunk": "256",
   "listend_db_ingest_statement_timeout_ms": "600000",
   "listend_amqp_prefetch": "32",
   "listend_amqp_consumer_count": "16",
@@ -4629,29 +4627,6 @@ def get_listend_db_ingest_flush_hold_s() -> float:
     return max(0.0, float(_pipeline_get("listend_db_ingest_flush_hold_s")))
   except TypeError, ValueError, OverflowError:
     return 5.0
-
-
-def get_listend_db_ingest_proc_peak_lookup_chunk() -> int:
-  """
-  Max ``proc`` names per peak-merge DB lookup (default 256).
-
-  Homogeneous ``(jid, host)`` batches use ``proc__in`` slices of this size
-  instead of one giant OR query.
-
-  Returns:
-    int: Chunk size, at least 1.
-
-  Examples:
-    >>> get_listend_db_ingest_proc_peak_lookup_chunk() >= 1  # doctest: +SKIP
-    True
-  """
-  _ensure_cfg_loaded()
-  try:
-    return max(
-      1, int(_pipeline_get("listend_db_ingest_proc_peak_lookup_chunk"))
-    )
-  except TypeError, ValueError, OverflowError:
-    return 256
 
 
 def get_listend_db_ingest_statement_timeout_ms() -> int:

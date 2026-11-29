@@ -382,11 +382,10 @@ def test_site_ini_with_removed_today_tar_grace_key_still_loads(
   assert not hasattr(cfg, "get_archive_today_uncompressed_tar_grace_hours")
 
 
-def test_site_ini_with_removed_worker_recycle_keys_still_loads(
-  temp_ini, monkeypatch
-):
-  """A site INI that still sets the removed cooperative-recycle and batch
-  telemetry keys loads; the lines are ignored and live getters still read.
+def test_site_ini_with_removed_dead_keys_still_loads(temp_ini, monkeypatch):
+  """A site INI that still sets the removed cooperative-recycle, batch
+  telemetry and listend peak-lookup keys loads; the lines are ignored and
+  live getters still read.
   """
   monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
   import importlib
@@ -401,6 +400,7 @@ def test_site_ini_with_removed_worker_recycle_keys_still_loads(
     "sync_ingest_recycle_worker_on_failure = no\n"
     "sync_ingest_worker_memory_telemetry = yes\n"
     "sync_ingest_worker_memory_telemetry_every_n_chunks = 4\n"
+    "listend_db_ingest_proc_peak_lookup_chunk = 64\n"
     "sync_timedb_mem_telemetry = yes",
   )
   with open(temp_ini, "w") as f:
@@ -411,6 +411,7 @@ def test_site_ini_with_removed_worker_recycle_keys_still_loads(
     "sync_ingest_recycle_worker_on_failure",
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
+    "listend_db_ingest_proc_peak_lookup_chunk",
   ):
     assert key not in cfg.INI_OPTION_DEFAULTS, key
     assert not hasattr(cfg, f"get_{key}"), key
@@ -1615,6 +1616,7 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "sync_ingest_recycle_worker_on_failure",
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
+    "listend_db_ingest_proc_peak_lookup_chunk",
   )
   registry_opts = {opt for _sec, opt, _default in cfg.INI_OPTION_REGISTRY}
   for key in removed_keys:

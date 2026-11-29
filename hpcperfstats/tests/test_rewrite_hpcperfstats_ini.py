@@ -141,14 +141,15 @@ def test_removed_today_tar_grace_key_is_dropped(tmp_path):
   assert "archive_today_uncompressed_tar_grace_hours" not in result.text
 
 
-def test_removed_worker_recycle_keys_are_dropped(tmp_path):
-  """Site lines for the removed recycle and batch telemetry keys are
-  reported, not kept."""
+def test_removed_dead_keys_are_dropped(tmp_path):
+  """Site lines for the removed recycle, batch telemetry and listend
+  peak-lookup keys are reported, not kept."""
   cli = _load_cli()
   removed = (
     "sync_ingest_recycle_worker_on_failure",
     "sync_ingest_worker_memory_telemetry",
     "sync_ingest_worker_memory_telemetry_every_n_chunks",
+    "listend_db_ingest_proc_peak_lookup_chunk",
   )
   site = configparser.ConfigParser(
     interpolation=None, default_section=cli.NO_DEFAULT_SECTION

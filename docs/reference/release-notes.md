@@ -158,6 +158,7 @@ None has a replacement unless the table names one.
 | `sync_ingest_recycle_worker_on_failure`                                             | None; ingest runs in threads, so no worker process is retired              |
 | `sync_ingest_worker_memory_telemetry`                                               | Memory attribution lines are `sync_timedb_mem_telemetry`                   |
 | `sync_ingest_worker_memory_telemetry_every_n_chunks`                                | None                                                                       |
+| `listend_db_ingest_proc_peak_lookup_chunk`                                          | None; proc peak-merge runs in the upsert, with no DB lookup                |
 | `metrics_scheduler_mode = global_fifo` (value)                                      | Ran the same scheduler as `global_priority` and reads as `global_priority` |
 
 ## 2026-11-21: PG18 `host_data` in double precision
