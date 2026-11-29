@@ -18,7 +18,7 @@ contract reset does not need to remove them.
 Raw coverage (DL-3, ``raw_member_coverage``) is equal size, or a larger
 archived copy of the same member key whose first ``raw_size`` bytes have the
 raw file's sha256. That prefix result lives in a bounded in-process LRU keyed
-by (archive identity, member key, raw identity); the same background worker
+by (archive identity, member key, raw identity); the background rebuild worker
 fills it under a seal slot, one archive pass per batch, never on a caller's
 path. Until then the raw is not covered (``dl3_prefix_pending``).
 
@@ -27,7 +27,7 @@ Attributes:
     holds one JSON map per sealed day.
   SEALED_MEMBER_MAP_KIND: Persistence kind used for load/save envelopes.
   _CACHE: Process-local cache ``map_path -> (identity, members)``.
-  _CACHE_LOCK: Guards ``_CACHE``.
+  _CACHE_LOCK: Guards ``_CACHE`` and ``_PREFIX_CACHE``.
   _CACHE_MAX: Maximum cached day maps (oldest evicted first).
   _REBUILD_EXECUTOR: Lazily started daemon worker thread for T2 rebuilds and
     DL-3 prefix checks.
@@ -369,7 +369,7 @@ def raw_member_coverage(
   """
   Return whether an archived copy of ``raw_path`` holds the raw (DL-3, T0).
 
-  Equal size covers (today's rule). A larger archived copy under the same
+  Equal size covers. A larger archived copy under the same
   member key covers only when the cached prefix check proved that its first
   ``raw_size`` bytes have the raw file's sha256; a smaller copy never
   covers. A cache miss queues one prefix request for the background worker

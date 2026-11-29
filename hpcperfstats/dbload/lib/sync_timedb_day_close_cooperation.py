@@ -281,9 +281,9 @@ def log_janitor_day_close_defer(
   """
   Log ``janitor: day_close defer``, at most once per tar per interval.
 
-  A deferred day_close requeues and is claimed again after its backoff, so
-  the line repeats per claim; it is rate limited per tar
-  (``JANITOR_DEFER_LOG_INTERVAL_S``) and the next line carries
+  A deferred day_close is claimed again after each backoff, so unthrottled
+  the line would repeat per claim. The interval is
+  ``JANITOR_DEFER_LOG_INTERVAL_S`` and the next line logged carries
   ``suppressed_n=``. With no ``log_fn`` nothing is recorded.
 
   Args:

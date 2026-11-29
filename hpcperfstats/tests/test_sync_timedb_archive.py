@@ -4797,9 +4797,6 @@ def test_stream_archive_skips_oversize_member(monkeypatch, tmp_path):
   assert members == []
 
 
-# --- legacy daily .tar.gz -> .tar.zst migration ---
-
-
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
 def test_seal_dirty_only_when_no_remaining_raw_defers_day_with_raw(
   monkeypatch, tmp_path
@@ -9619,7 +9616,7 @@ def test_seal_guard_merge_kill_at_every_step(tmp_path, monkeypatch, step):
   assert set(_g6_listing(zst)) == {"h/a", "h/b", "h/z"}
 
 
-# --- DL-3 size >= coverage with the cached prefix proof (R2-3, R2-5) ---
+# DL-3 size >= coverage with the cached prefix proof (R2-3, R2-5).
 
 
 def _dl3_day(tmp_path, archived, raw, *, zst=False):

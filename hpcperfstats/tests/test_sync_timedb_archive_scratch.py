@@ -538,8 +538,8 @@ def test_ingest_spool_extract_dirs_are_swept(tmp_path):
   assert fresh.exists() and spooled.exists()
 
 
-# --- legacy gz migrate temps: the stage's convert / merge outputs and the
-# offline .sh temp (it runs only with the pipeline stopped) ---
+# Legacy gz migrate temps are the stage convert / merge outputs and the
+# offline .sh temp, which runs only with the pipeline stopped.
 
 _GZ_TEMPS = ["zst.gz2zst.tmp", "zst.gzmerge.tmp", "zst.offline.tmp"]
 

@@ -320,8 +320,8 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "skipped_no_gz": "repair_reseal",
     "skipped_no_work": "retryable_reclassify",
   },
-  # DL-3 delete gate ``delete_deferred`` tags (raw kept, entry stays
-  # ``verified``; the next ``apply_batch_delete`` re-checks).
+  # ``delete_deferred`` tags of a ``verified`` entry the delete gate cannot
+  # delete yet (raw kept; the next ``apply_batch_delete`` re-checks).
   "delete_deferred": {
     "active_ingest": "cooperative_retry",
     "write_lock_contended": "cooperative_retry",

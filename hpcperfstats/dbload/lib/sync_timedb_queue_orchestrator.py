@@ -1630,8 +1630,8 @@ def _enqueue_day_closes_for_daily_dir(
     """
     Enqueue ``<root>/<day>.tar`` unless the day is unparsable or blocked.
 
-    A day_close identity in dead-letter cooldown is skipped (R2-1), as the
-    ingest and append enqueues skip theirs.
+    A day_close identity in dead-letter cooldown is skipped, as the ingest
+    and append enqueues skip theirs.
 
     Args:
       day_token (str): ``YYYY-MM-DD``.
@@ -1658,8 +1658,6 @@ def _enqueue_day_closes_for_daily_dir(
     )
 
   enqueued = 0
-  # An open tar, or a legacy gz with no tar (gz-only, gz + zst): the gz
-  # migrate stage owns the second kind.
   for day_token, suffixes in sorted(suffixes_by_day.items()):
     if ".tar" not in suffixes and ".tar.gz" not in suffixes:
       continue
@@ -2747,8 +2745,8 @@ def format_legacy_gz_census_token() -> str:
   and union merges since boot.
 
   Returns:
-    str: `` legacy_gz_days=N legacy_gz_kept=M legacy_gz_merged=K`` (zero
-    tokens left out), or an empty string.
+    str: The nonzero tokens above, each with a leading space, or an empty
+    string.
 
   Examples:
     >>> format_legacy_gz_census_token() in ("",) or True
@@ -2805,9 +2803,10 @@ def _seal_guard_outcome(
   next claim's ``reconcile_merge`` merges). The same refusal after this
   claim's union merge is a bug: ``seal_guard_after_merge`` (dead letter at
   once). A refusal records the tar in ``_SEAL_GUARD_MERGE_DUE`` so the next
-  claim merges even when ``skip_merge_remaining_raw`` is set. After a merged seal, pass 2 re-reads the placed zst and requires the
-  chosen set; a mismatch is ``seal_guard_merge_verify_failed`` (the tar was
-  kept for this).
+  claim merges even when ``skip_merge_remaining_raw`` is set. After a merged
+  seal, pass 2 re-reads the placed zst and requires the chosen set; a
+  mismatch is ``seal_guard_merge_verify_failed`` (the tar was kept for that
+  check).
 
   Args:
     tar_path (str): Daily tar.
@@ -2880,16 +2879,17 @@ def _day_close_migrate_legacy_gz(
 
   Runs at job entry, before ``day_close_is_complete`` (a gz-only day with no
   raw is already filesystem-complete). Entry predicates are T0/T1
-  (``legacy_gz_stage_case``). Then, in order: one seal worker -> wait
-  (``seal_workers_below_2``, logged once); the boot whole-archive walk ->
-  yield; hot path (append for the day, ingest/populate, tar lock) -> yield;
-  closed raw for the day -> migrate only when every raw file is already a gz
-  member at a size >= its own (one gz listing under the slot, negative cache
-  per gz identity and raw set), else hand off to ``no_tar_handoff``; the
-  process-wide single flight and one seal slot; strict space admit (gz size,
-  gz + zst size for a merge); the tar write lock (``recover_interrupted_
-  append``) then the gz write lock, with the day marked sealing. Yields
-  never bump attempts.
+  (``legacy_gz_stage_case``). Then, in order: one seal worker -> yield
+  (``seal_workers_below_2``, rate-limited wait line); the boot whole-archive
+  walk -> yield; hot path (append for the day, ingest/populate, tar lock) ->
+  yield; the process-wide single flight and one seal slot; strict space
+  admit (gz size, gz + zst size for a merge); the tar write lock
+  (``recover_interrupted_append``) then the gz write lock, with the day
+  marked sealing. With closed raw for the day, it migrates only when every
+  raw file is already a gz member at a size >= its own (one gz listing under
+  those locks, negative cache per gz identity and raw set); otherwise the
+  job continues and ``no_tar_handoff`` takes the raw. Yields never bump
+  attempts.
 
   Args:
     tar_path (str): ``<day>.tar`` identity.
@@ -3492,8 +3492,8 @@ def _run_day_close_job(
       if early:
         return early
 
-      # B3: skip_merge never skips the merge a seal-guard refusal asked
-      # for, or the seal would refuse on every claim.
+      # skip_merge never skips the merge a seal-guard refusal asked for, or
+      # the seal would refuse on every claim.
       force_merge = os.path.normpath(tar_path) in _SEAL_GUARD_MERGE_DUE
       if skip_merge_remaining_raw and not force_merge:
         _log(

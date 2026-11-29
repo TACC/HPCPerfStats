@@ -5806,8 +5806,8 @@ class ReconcileResult:
     sealed (bool): Whether a seal step ran or was already valid.
     tar_removed (bool): Whether the open tar was removed when gated.
     expected_members (dict[str, tuple[int, str]] | None): Chosen set of a
-      union merge (key -> size, sha256) for the seal's pass 2; None when no
-      merge ran.
+      union merge (key -> size, sha256) for the seal's pass 2, set only on
+      the deferred-seal return; None otherwise.
   """
 
   success: bool
@@ -9099,8 +9099,9 @@ def _archive_member_stream(
   """
   Open one decompressed archive as a ``tarfile`` stream with fail-closed exit.
 
-  Spawns ``zstd -dc`` (``--format=gzip`` for ``.tar.gz``; ``cat`` for an
-  uncompressed ``.tar``) and parses its stdout with ``tarfile`` stream mode
+  Spawns the reader ``_decompress_argv`` picks from the magic bytes
+  (``zstd -dc``, ``--format=gzip`` for gzip, ``cat`` for an uncompressed
+  tar) and parses its stdout with ``tarfile`` stream mode
   through a hashing reader. A watchdog thread kills the child when the byte
   count stops advancing for ``idle_s``. On a clean exit of the ``with`` block
   the rest of the stream is drained (so the reader's hash covers it) and a
@@ -9620,8 +9621,9 @@ def unlink_legacy_gz_verified(
     expected (Any): What pass 2 must prove (see
       ``_placed_matches_expected``).
     already_locked (bool): The caller holds the gz write lock.
-    map_source (str | None): Sealed member map ``source`` to write (``gz_
-      convert``, ``gz_merge``); None writes only when the map is invalid.
+    map_source (str | None): Sealed member map ``source`` to write
+      (``gz_convert``, ``gz_merge``); None writes only when the map is
+      invalid (``source=gz_drop``).
     log_fn (Any): Logger.
     checkpoint (Callable[[], None] | None): Per-member yield poll for the
       pass-2 stream.
@@ -9729,8 +9731,8 @@ def drop_legacy_gz_if_equivalent_to_zst(
   """
   Remove the legacy ``.tar.gz`` when the ``.tar.zst`` holds every chosen copy.
 
-  Drop-only check (chosen set, every caller: the post-seal drop, the stage's
-  gz+zst day, a convert's restart): stream the gz and the zst once each
+  Drop-only check (chosen set) for the post-seal drop in
+  ``_seal_one_daily_tar``: stream the gz and the zst once each
   (name, size, sha256 per member) and drop only when, for every gz member
   key, the zst's chosen copy has the size and sha256 of the gz's chosen copy
   (largest per key, ``choose_largest_member``); the gate then re-reads the
@@ -10411,9 +10413,9 @@ def _remove_stage_tmp(zst_path: str, kind: str) -> None:
   """
   Remove the stage's own ``<day>.tar.zst.<kind>.tmp`` if present.
 
-  The stage removes its temp itself on every exit, under the tar lock; the
-  scratch sweep only covers a killed process (and deletes only in ``apply``
-  mode).
+  The stage removes its temp itself before each run and on every exit it
+  handles, under the tar lock; the scratch sweep covers a killed process
+  (and deletes only in ``apply`` mode).
 
   Args:
     zst_path (str): ``<day>.tar.zst``.
@@ -10445,13 +10447,13 @@ def _convert_legacy_gz_to_zst(
   """
   Convert a gz-only day to ``.tar.zst`` by one streaming pass (no temp tar).
 
-  K1 snapshot the gz identity and stream ``zstd -dc --format=gzip`` through
-  the hasher into ``zstd -T<n> -<level>`` writing ``<day>.tar.zst.gz2zst.tmp``;
-  K2 fsync and pass 1 (decompress the tmp: the same stream sha256 and the same
-  ordered member listing, duplicates included); K3 copy owner and mode,
-  no-clobber ``os.link`` to the zst, unlink the tmp, fsync the dir; K4-K6
-  the gate (pass 2, map ``source=gz_convert``, identity recheck, unlink).
-  The caller holds the tar and gz write locks.
+  Snapshots the gz identity and streams ``zstd -dc --format=gzip`` through
+  the hasher into ``zstd -T<n> -<level>`` writing ``<day>.tar.zst.gz2zst.tmp``,
+  fsyncs the tmp and runs pass 1 on it (the same stream sha256 and the same
+  ordered member listing, duplicates included), copies owner and mode, links
+  it to the zst with a no-clobber ``os.link``, unlinks the tmp and fsyncs the
+  dir; then the gate runs (pass 2, map ``source=gz_convert``, identity
+  recheck, unlink). The caller holds the tar and gz write locks.
 
   Args:
     gz_path (str): ``<day>.tar.gz``.
@@ -10468,8 +10470,8 @@ def _convert_legacy_gz_to_zst(
     DayCloseYieldError: The hot path wants the day (tmp removed first).
     _LegacyGzStepError: Raised inside the guarded block for a refused step
       and turned into a ``fail`` result (never escapes).
-    Exception: Any other error from ``check_day_close_yield_or_continue``
-      after the tmp is removed.
+    Exception: Any other error from the streams or ``checkpoint``; the tmp
+      stays until the next run or the scratch sweep removes it.
 
   Examples:
     >>> _convert_legacy_gz_to_zst(
@@ -10546,7 +10548,7 @@ def _emit_chosen_members(
   checkpoint: Callable[[], None] | None,
 ) -> None:
   """
-  Write the chosen copy of every key into a new zst (merge step M4).
+  Write the chosen copy of every key into a new zst (the merge's emit step).
 
   Streams each source archive again (zst first, then gz) and copies a member
   through ``tarfile`` stream mode (pax headers) into ``zstd`` only when it is
@@ -10607,18 +10609,19 @@ def _kept_tar_deleter(
   tar_path: str, tar_identity: Any, log_fn: Any
 ) -> Callable[[ArchiveStreamDigest], str]:
   """
-  Return the gate hook that deletes a kept tar after pass 2 (merge M9a).
+  Return the gate hook that deletes a kept tar after pass 2 of a merge.
 
   The hook runs inside the gate after pass 2 and the map write and before
   the gz unlink, with the stage still holding the tar lock. It rechecks the
-  tar identity from M1, streams the tar (T1) and requires, for every tar
+  tar identity taken before the merge's first read, streams and hashes the
+  tar and requires, for every tar
   member key, the placed zst's chosen copy to hold the tar copy's bytes
   (same size and sha256) or a strictly larger copy (largest wins); then it
   unlinks the tar. A refusal keeps the tar and the gz.
 
   Args:
     tar_path (str): Kept ``<day>.tar``.
-    tar_identity (Any): ``file_identity`` of the tar before M1.
+    tar_identity (Any): ``file_identity`` of the tar before the merge read.
     log_fn (Any): Logger.
 
   Returns:
@@ -10687,17 +10690,17 @@ def _merge_legacy_gz_into_zst(
   """
   Drop or union-merge a gz + zst day; the gz goes only through the gate.
 
-  M1/M2 stream the gz and the zst (name, size, mtime, sha256 per member);
-  M3 chooses per key (``choose_largest_member``: size, newer mtime, zst copy).
-  When every gz chosen copy equals the zst's own the day is a plain drop.
-  When some chosen copy comes from the gz, M4 writes every chosen copy into
-  ``<day>.tar.zst.gzmerge.tmp``, M5 fsyncs it and pass 1 requires exactly the
-  chosen set (every gz and every old-zst key, no extra names, one copy per
-  key), and M7 replaces the old zst under ``file_write_lock(zst)`` after
-  rechecking its identity (maps are identity-keyed, so no map step comes
-  first). The gate then runs pass 2, writes the map (``source=gz_merge``),
-  deletes a kept tar (M9a, Q19b) and unlinks the gz (M10). The caller holds
-  the tar and gz write locks.
+  Streams the gz and the zst (name, size, mtime, sha256 per member) and
+  chooses a copy per key (``choose_largest_member``: size, newer mtime, zst
+  copy). When every gz chosen copy equals the zst's own the day is a plain
+  drop. When some chosen copy comes from the gz, every chosen copy is written
+  into ``<day>.tar.zst.gzmerge.tmp``, which is fsynced and must hold exactly
+  the chosen set (pass 1: every gz and every old-zst key, no extra names, one
+  copy per key), and it replaces the old zst under ``file_write_lock(zst)``
+  after an identity recheck (maps are identity-keyed, so no map step comes
+  first). The gate then runs pass 2, writes the map (``source=gz_merge``
+  after a merge or a kept-tar resume), deletes a kept tar and unlinks the
+  gz. The caller holds the tar and gz write locks.
 
   Args:
     gz_path (str): ``<day>.tar.gz``.
@@ -10717,8 +10720,8 @@ def _merge_legacy_gz_into_zst(
     DayCloseYieldError: The hot path wants the day (tmp removed first).
     _LegacyGzStepError: Raised inside the guarded block for a refused step
       and turned into a ``fail`` result (never escapes).
-    Exception: Any other error from ``check_day_close_yield_or_continue``
-      after the tmp is removed.
+    Exception: Any other error from the streams or ``checkpoint``; the tmp
+      stays until the next run or the scratch sweep removes it.
 
   Examples:
     >>> _merge_legacy_gz_into_zst(
@@ -10893,9 +10896,10 @@ def migrate_one_daily_legacy_gz(
   """
   Migrate one day's legacy ``.tar.gz`` (the ``migrate_legacy_gz`` stage core).
 
-  The caller holds ``file_write_lock(<day>.tar)`` (after
-  ``recover_interrupted_append``), then ``file_write_lock(<day>.tar.gz)``,
-  one seal slot and the migrate single flight, and has admitted the space.
+  The caller holds the ``<day>.tar`` write lock (and ran
+  ``recover_interrupted_append`` under it), then the ``<day>.tar.gz`` write
+  lock, one seal slot and the migrate single flight, and has admitted the
+  space.
   Case ``a`` without a zst converts; every other stage case drops or merges.
 
   Args:

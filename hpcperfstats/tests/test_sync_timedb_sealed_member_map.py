@@ -334,7 +334,7 @@ def test_members_store_reload_rekeys_full_name_day_files(tmp_path):
   assert reloaded.lookup_complete_map("2026-10-17", "ident") == {"h/1": 9}
 
 
-# --- DL-3 size >= coverage: the cached prefix proof (R2-3, R2-5) ---
+# DL-3 size >= coverage with the cached prefix proof (R2-3, R2-5).
 
 
 def _prefix_day(tmp_path, archived=b"abcdef", raw=b"abc"):

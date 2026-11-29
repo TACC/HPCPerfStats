@@ -774,7 +774,7 @@ def test_migrate_kill_at_every_step_keeps_a_copy(daily, tmp_path, step):
   _assert_copy_survives(daily, {"c1/100", "c1/200"})
   if not gz.exists():
     assert step == "fsync_dir:2"
-  # Restart: the sweep removes the tmp, the next claim converges.
+  # On restart the sweep removes the tmp and the next claim converges.
   for tmp in daily.glob("*.gz2zst.tmp"):
     tmp.unlink()
   out = _stage(daily)
