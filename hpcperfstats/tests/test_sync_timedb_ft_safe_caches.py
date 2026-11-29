@@ -7,47 +7,6 @@ import time
 from pathlib import Path
 
 
-def test_mark_entries_cache_concurrent_get_set_clear(tmp_path: Path) -> None:
-  """
-  Concurrent load/clear of mark entries must not raise or corrupt entries.
-  """
-  from hpcperfstats.dbload.lib.sync_timedb_mark_entries_cache import (
-    clear_mark_entries_cache,
-    load_cached_mark_entries,
-  )
-
-  mark = tmp_path / "mark.json"
-  mark.write_text('{"a": {"ok": true}}\n', encoding="utf-8")
-  clear_mark_entries_cache(None)
-  errors: list[BaseException] = []
-  barrier = threading.Barrier(8)
-
-  def _worker(idx: int) -> None:
-    try:
-      barrier.wait(timeout=5)
-      for _ in range(40):
-        entries = load_cached_mark_entries(
-          str(mark),
-          load_uncached=lambda _p: {"a": {"ok": True}},
-        )
-        assert entries.get("a", {}).get("ok") is True
-        if idx % 2 == 0:
-          clear_mark_entries_cache(str(mark))
-    except BaseException as exc:
-      errors.append(exc)
-
-  threads = [
-    threading.Thread(target=_worker, args=(i,), name=f"mark-cache-{i}")
-    for i in range(8)
-  ]
-  for thread in threads:
-    thread.start()
-  for thread in threads:
-    thread.join(timeout=30)
-  assert not errors, errors
-  clear_mark_entries_cache(None)
-
-
 def test_ingest_readiness_caches_expose_ft_safe_locks() -> None:
   """
   Head/path readiness caches must expose RLocks for free-threaded access.
@@ -210,15 +169,6 @@ def test_daily_archive_members_l1_cache_concurrent(
   helpers.clear_daily_archive_members_cache()
 
 
-def test_mark_entries_cache_exposes_ft_safe_lock() -> None:
-  """Mark entries cache must expose an RLock for free-threaded access."""
-  import threading
-
-  from hpcperfstats.dbload.lib import sync_timedb_mark_entries_cache as mark
-
-  assert isinstance(mark._ENTRIES_CACHE_LOCK, type(threading.RLock()))
-
-
 def test_daily_archive_members_l1_exposes_ft_safe_lock() -> None:
   """Daily archive L1 members cache must expose an RLock."""
   import threading
@@ -232,4 +182,17 @@ def test_daily_archive_members_l1_exposes_ft_safe_lock() -> None:
   assert isinstance(
     helpers._MUTABLE_TAR_AUTHORITY_MEMBERS_CACHE_LOCK,
     type(threading.RLock()),
+  )
+
+
+def test_unused_mark_entries_cache_module_is_removed() -> None:
+  """Marks keep their master in the write-behind helper; the separate mark
+  entries L1 cache had no importer and is gone."""
+  import importlib.util
+
+  assert (
+    importlib.util.find_spec(
+      "hpcperfstats.dbload.lib.sync_timedb_mark_entries_cache"
+    )
+    is None
   )
