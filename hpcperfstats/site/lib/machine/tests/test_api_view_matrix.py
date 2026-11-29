@@ -729,20 +729,6 @@ class TestJobPlotsView:
       patch.object(api.cache, "get", side_effect=_cache_get),
       patch.object(api, "load_cached_job_plot_entry", return_value=None),
       patch.object(api, "_get_small_executor") as mock_exec,
-      patch.object(
-        api,
-        "_job_plot_inflight",
-        {
-          ("j1", "roofline", "normal"): {
-            "future": inflight_future,
-            "created_at": 0.0,
-          },
-          ("j1", "gpu_roofline", "normal"): {
-            "future": inflight_future,
-            "created_at": 0.0,
-          },
-        },
-      ),
     ):
       mock_exec.return_value.submit.return_value = inflight_future
       response = api.job_plots(request, "j1")
@@ -1646,7 +1632,6 @@ class TestJobPlotsCoverageClosure:
     request.session = {"username": "u", "is_staff": True}
     job = MagicMock(jid="j1")
     zoomed = {"zoomed": True}
-    api._job_plot_inflight.clear()
 
     class _Exec:
       def submit(self, fn):

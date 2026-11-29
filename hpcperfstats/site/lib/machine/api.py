@@ -8,15 +8,11 @@ Attributes:
   JOB_HIST_DISPLAY_NAMES: Attribute.
   JOB_LIST_HISTOGRAM_BATCH_METRICS_DEFAULT: Attribute.
   JOB_LIST_HISTOGRAM_NO_JOBS_REASON: Attribute.
-  _DETAIL_GPU_METRIC_NAMES: Attribute.
   _JOB_LIST_API_CACHE_PATHS: Attribute.
   _JOB_LIST_MACHINE_BROWSE_PREFIXES: Attribute.
   _JOB_LIST_METRIC_FILTER_OPS_ALLOWED: Attribute.
   _JOB_LIST_QUERY_FIELD_EXCLUDES_BASE: Attribute.
   _JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM: Attribute.
-  _JOB_PLOT_INFLIGHT_TTL_SECONDS: Attribute.
-  _job_plot_inflight: Attribute.
-  _job_plots_lock: Attribute.
   _small_executor: Attribute.
   logger: Attribute.
 """
@@ -26,8 +22,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import threading
-import time
 import urllib.parse
 from collections.abc import Iterator
 from concurrent.futures import (
@@ -236,13 +230,7 @@ from .views import (
 )
 
 # Shared thread pools (capped total threads per process).
-_small_executor = (
-  None  # dashboard, queue histograms, job_detail, job_plots (<=8 tasks)
-)
-_job_plots_lock = threading.Lock()
-
-_job_plot_inflight = {}
-_JOB_PLOT_INFLIGHT_TTL_SECONDS = 180
+_small_executor = None  # home_options and job_detail fan-out
 
 
 def site_response_cache_timeout(request: Any) -> Any:
@@ -390,35 +378,6 @@ def _collect_future_results_with_deadline(
   return results_by_key, remaining_keys
 
 
-def _evict_stale_inflight_plot_tasks() -> None:
-  """
-  Remove stale in-flight plot tasks to bound map growth.
-
-  Do not evict entries solely because ``future.done()`` is true: ``job_plots``
-  must run ``_finalize_job_plot_future`` first to persist results to the
-    cache.
-  Otherwise a plot that finishes after the previous request returns 202 can be
-  dropped before the client polls again.
-
-  Returns:
-    None
-
-  Examples:
-    >>> _evict_stale_inflight_plot_tasks()  # doctest: +SKIP
-  """
-  now = time.monotonic()
-  stale_keys = []
-  for inflight_key, inflight_meta in list(_job_plot_inflight.items()):
-    future = inflight_meta.get("future")
-    created_at = float(inflight_meta.get("created_at", 0.0))
-    if future is None or (now - created_at) > _JOB_PLOT_INFLIGHT_TTL_SECONDS:
-      if future is not None and not future.done():
-        future.cancel()
-      stale_keys.append(inflight_key)
-  for inflight_key in stale_keys:
-    _job_plot_inflight.pop(inflight_key, None)
-
-
 def _get_small_executor() -> Any:
   """
   Internal helper to return the small executor.
@@ -457,52 +416,6 @@ def _gpu_agg_rows_for_job(j: Any) -> Any:
   )
 
   return gpu_agg_rows_for_job_window(j)
-
-
-_DETAIL_GPU_METRIC_NAMES = (
-  "detail_gpu_active",
-  "detail_gpu_util_max",
-  "detail_gpu_util_mean",
-  "detail_gpu_count",
-)
-
-
-def _gpu_detail_tuple_from_metrics(job: Any) -> Any:
-  """
-  Return (active, max%, mean%, count) from metrics_data if all four rows.
-
-    exist.
-
-    with values.
-
-  Jobs not yet processed by update_metrics return ``None`` (Job Detail
-  uses artifacts, not a host_data fallback).
-
-  Args:
-    job (Any): Job record (Django ``job_data`` or job-like mapping).
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _gpu_detail_tuple_from_metrics(None)  # doctest: +SKIP
-  """
-  by_m = {o.metric: o for o in job.metrics_data_set.all()}
-  rows = []
-  for name in _DETAIL_GPU_METRIC_NAMES:
-    r = by_m.get(name)
-    if r is None or r.value is None:
-      return None
-    rows.append(r)
-  try:
-    return (
-      round(float(rows[0].value)),
-      float(rows[1].value),
-      float(rows[2].value),
-      round(float(rows[3].value)),
-    )
-  except TypeError, ValueError:
-    return None
 
 
 def _fsio_dict_from_metrics(job: Any) -> Any:

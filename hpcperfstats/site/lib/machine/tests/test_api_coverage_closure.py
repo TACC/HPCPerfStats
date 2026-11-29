@@ -1158,7 +1158,6 @@ class TestRemainingHelperLinesClosure:
 
     from hpcperfstats.site.lib.machine import api
 
-    api._job_plot_inflight.clear()
     request = RequestFactory().get("/api/jobs/j1/plots/", {"progressive": "1"})
     request.session = {"username": "u", "is_staff": True}
     fake_job = SimpleNamespace(jid="j1")
@@ -1191,7 +1190,6 @@ class TestRemainingHelperLinesClosure:
 
     from hpcperfstats.site.lib.machine import api
 
-    api._job_plot_inflight.clear()
     request = RequestFactory().get(
       "/api/jobs/j1/plots/", {"plot": "summary_plot", "zoom": "1"}
     )

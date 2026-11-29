@@ -409,25 +409,6 @@ class TestFsioAndGpuDetailFromMetrics:
 
     assert api._fsio_dict_from_metrics(_make_metrics_job({})) is None
 
-  def test_gpu_detail_tuple_all_four_metrics(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = _make_metrics_job(
-      {
-        "detail_gpu_active": 2.4,
-        "detail_gpu_util_max": 95.5,
-        "detail_gpu_util_mean": 50.1,
-        "detail_gpu_count": 4.0,
-      }
-    )
-    assert api._gpu_detail_tuple_from_metrics(job) == (2, 95.5, 50.1, 4)
-
-  def test_gpu_detail_tuple_none_when_missing_row(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = _make_metrics_job({"detail_gpu_active": 1.0})
-    assert api._gpu_detail_tuple_from_metrics(job) is None
-
 
 class TestPageCacheHelpers:
   def test_full_page_cache_url_digests_for_both_secure_variants(self):
@@ -743,18 +724,7 @@ class TestComputeJobGpuStats:
     assert out == (1, 90.0, 50.0, 4)
 
 
-class TestInflightPlotTasks:
-  def test_evict_stale_inflight_plot_tasks_removes_old_entries(self):
-    from hpcperfstats.site.lib.machine import api
-
-    future = MagicMock()
-    future.done.return_value = False
-    api._job_plot_inflight.clear()
-    api._job_plot_inflight["k1"] = {"future": future, "created_at": 0.0}
-    with patch.object(api.time, "monotonic", return_value=999999.0):
-      api._evict_stale_inflight_plot_tasks()
-    assert "k1" not in api._job_plot_inflight
-
+class TestSmallExecutor:
   def test_get_small_executor_is_singleton(self):
     from hpcperfstats.site.lib.machine import api
 
@@ -991,21 +961,6 @@ class TestXaltJidCoverage:
     assert out["total_jids"] == 2
     assert out["jids_with_xalt_data"] == 1
     assert out["missing_jids"] == ["j2"]
-
-
-class TestGpuDetailInvalidValues:
-  def test_gpu_detail_tuple_returns_none_on_bad_values(self):
-    from hpcperfstats.site.lib.machine import api
-
-    job = _make_metrics_job(
-      {
-        "detail_gpu_active": "not-a-number",
-        "detail_gpu_util_max": 1.0,
-        "detail_gpu_util_mean": 1.0,
-        "detail_gpu_count": 1.0,
-      }
-    )
-    assert api._gpu_detail_tuple_from_metrics(job) is None
 
 
 class TestTimescaledbStatsErrorBranches:
