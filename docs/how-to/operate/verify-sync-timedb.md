@@ -137,6 +137,50 @@ T2 passes when the same counters keep advancing across the day and archive free 
 
 Day-close progress counters often land on `[sync_timedb:thread:reconstruct-coordinator]` lines, so do not filter by the day-close thread alone.
 
+## Check the legacy gzip migration
+
+On a site with daily `.tar.gz` archives, the day_close stage `migrate_legacy_gz` converts or merges them while the pipeline runs ([Legacy gzip migration lines](../../reference/sync-timedb-stall-signatures.md#legacy-gzip-migration-lines)).
+
+To check it at T1 and again at T2:
+
+1. Count the daily `.tar.gz` files:
+
+   ```bash
+   podman-compose -p hpcperfstats exec pipeline \
+     su hpcperfstats -c 'python3 -c "
+   import os
+   from hpcperfstats.dbload.lib import conf_parser as cfg
+   d = cfg.get_daily_archive_dir_path()
+   n = [f for f in os.listdir(d) if f.endswith(\".tar.gz\")]
+   print(\"daily_archive_dir\", d, \"tar_gz\", len(n))
+   "'
+   ```
+
+2. Grep the census tokens and the stage lines:
+
+   ```bash
+   podman-compose -p hpcperfstats logs pipeline 2>&1 \
+     | grep -F 'queue_orchestrator census' \
+     | grep -oE '(total_completed|legacy_gz_[a-z]+)=[0-9]+' \
+     | tail -n 12
+   P='stage=migrate_legacy_gz result=(ok|kept|fail)'
+   P="$P|legacy gz kept|migrate_legacy_gz wait"
+   podman-compose -p hpcperfstats logs pipeline 2>&1 \
+     | grep -E "$P" | tail -n 40
+   ```
+
+   Paste back the count and the matches.
+
+The check passes when all of these hold:
+
+- The `tar_gz` count falls between T1 and T2.
+- `legacy_gz_merged=` rises only with `reason=merged` stage lines, which run on days that have both a `.tar.gz` and a `.tar.zst`.
+- `legacy_gz_kept=` stays absent (0).
+  Any nonzero value is an `ERROR legacy gz kept gz=... reason=...` line to read: the `.tar.gz` stays on disk; do not remove it by hand.
+- `total_completed=` keeps rising, so ingest is not starved while the stage runs.
+
+A `migrate_legacy_gz wait reason=seal_workers_below_2` line means `[PIPELINE] archive_seal_parallel_workers` is below 2 and the stage does not run.
+
 ## Smoke-test a --jid re-ingest
 
 `sync_timedb.py --jid <JID>` re-ingests the raw files of one job: the job window padded by 1 hour on each side, plus one earlier and one later raw stats file per host.

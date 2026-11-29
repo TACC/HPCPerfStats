@@ -66,6 +66,8 @@ Increment `SYNC_TIMEDB_PERSISTENCE_CONTRACT_VERSION` in the **same PR** as any c
 - maint hints debt/day_phases interpretation
 - DB-head/delete gate behavior affecting persisted skip reasons
 
+**No bump for an additive scan source:** a change that only makes a new set of days eligible (the daily-dir scan enqueuing gz-only and gz + zst days for the `migrate_legacy_gz` stage) does not bump when the meaning of existing persisted state is unchanged; the same reasoning kept the zero-host DB-row gate and the dead-end remediation fields (below) without a bump.
+
 Add or extend `test_sync_timedb_persistence.py` and its `test_persistence_artifact_registry_matches_dbload_sidecars` drift guard.
 
 ## Dead-end remediation state (2026-10-26, no contract bump)

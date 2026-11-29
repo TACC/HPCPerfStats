@@ -19,6 +19,8 @@ This rule keeps **A** cold-path worker contracts used by **day_close threads** a
 | Hot | Discover → ingest → append → populate | Orchestrator + thread pools + in-process job/members stores |
 | Cold | Seal → verify → raw delete → tar-drop | Orchestrator **day_close** jobs on threads (`sync_day_close_max_inflight`) |
 
+Legacy `.tar.gz` migration is the day_close stage `migrate_legacy_gz` (`sync-timedb-lock-and-archive-contract.mdc`, Day-close cold path), not a janitor tick.
+
 Ingest is **never** gated on day-close completion. Day-close waits for filesystem remaining-raw empty **and** `sync_day_close_min_age_hours` after that day’s local end.
 
 ## Canonical modules (keep)
