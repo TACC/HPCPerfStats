@@ -2891,7 +2891,9 @@ def main():
 
 
 # pyext must not auto-run main (Codon may treat ``__main__`` as true at import).
-# Bench scripts sed this to True before ``codon run``.
+# Keep this block: Codon type-checks the call even though RUN_MAIN is False,
+# and that realizes feed_lines with List[str]; without it the pyext bake fails
+# ('List[NoneType]' does not match 'List[str]').
 RUN_MAIN = False
 if RUN_MAIN:
   main()
