@@ -26,9 +26,6 @@ from hpcperfstats.analysis.metrics.lib.columnar import (
   codon_bridge,
   segments as sg,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
-  ColumnarJobTable,
-)
 from hpcperfstats.analysis.metrics.lib.columnar.jobframe import NameInterner
 from hpcperfstats.analysis.metrics.lib.columnar.k0_decode import (
   decode_copy_binary,
@@ -39,6 +36,9 @@ from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
 )
 from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_golden,
+)
 
 _REPO = Path(__file__).resolve().parents[4]
 _REQUIRED = os.environ.get("HPCPERFSTATS_CODON_METRICS_REQUIRED") == "1"
@@ -872,7 +872,7 @@ def test_golden_frames_codon_equals_numpy(monkeypatch, jid):
   frame = corpus.load_frame_npz(d / "jobs" / f"{jid}.frame.npz")
 
   def snapshot():
-    jt = ColumnarJobTable.from_golden(jid, frame, golden["jid_table"])
+    jt = table_from_golden(jid, frame, golden["jid_table"])
     out: dict[str, object] = {}
     ht = jt.get_host_time()
     out["host_time"] = (ht.host_id.copy(), ht.time_us.copy())

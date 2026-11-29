@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from hpcperfstats.analysis.metrics.tests import per_host_axis_fixtures as F
+from hpcperfstats.analysis.metrics.tests.columnar_testing import series_id_for
 
 SYNTHETIC = tuple(k for k in F.FIXTURES if k != "edge_multihost")
 US = F.US
@@ -163,7 +164,7 @@ def test_aligned_multi_host_metrics_match_baseline(name, baseline):
       # One GPU's peak (contract 18), not the pinned peak of the 2-device
       # mean: the largest owned power_usage sample of the frame.
       f = table.frame
-      rows = f.series_id == f.series_id_for("nvidia_gpu", "power_usage")
+      rows = f.series_id == series_id_for(f, "nvidia_gpu", "power_usage")
       oracle = float(f.value[rows & (f.owned == 1)].max())
       assert oracle != exp
       assert got[metric] == oracle, (metric, got[metric], oracle)
@@ -626,7 +627,7 @@ def _coarse_counter_ib_table(extra_delay_s, offsets_s=_COARSE_OFFSETS_S):
   ingest ``delta / dt``."""
   from datetime import UTC, datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -770,10 +771,10 @@ def test_half_period_cadence_keeps_its_peak(n_hosts):
   from datetime import UTC, datetime
 
   from hpcperfstats.analysis.metrics.lib import metrics
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.gen.utils import utils
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.gen.utils import utils
 
   rate_b = 1e9
   ticks = np.union1d(60.0 * np.arange(20), [630.0, 690.0, 750.0, 810.0])

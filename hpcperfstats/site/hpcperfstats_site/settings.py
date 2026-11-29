@@ -68,17 +68,11 @@ import os
 import re
 import sys
 import warnings
-from datetime import UTC
 from typing import Any
 
-import django.utils.timezone as _django_utils_timezone
+from django.core.cache.backends.base import CacheKeyWarning
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
-
-# Django 5+ removed django.utils.timezone.utc; keep alias for code/tests that still reference it.
-if not hasattr(_django_utils_timezone, "utc"):
-  _django_utils_timezone.utc = UTC
-from django.core.cache.backends.base import CacheKeyWarning
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 

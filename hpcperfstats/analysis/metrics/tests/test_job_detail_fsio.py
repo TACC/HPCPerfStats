@@ -5,9 +5,6 @@ import pandas as pd
 from hpcperfstats.analysis.metrics.lib.beegfs_metadata_iops_events import (
   BEEGFS_METADATA_IOPS_EVENTS,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.job_detail_fsio import (
   compute_job_detail_fsio_metric_rows,
   extend_fsio_payload_lists_with_peaks,
@@ -15,6 +12,9 @@ from hpcperfstats.analysis.metrics.lib.job_detail_fsio import (
 )
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
   LLITE_METADATA_IOPS_EVENTS,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 
 _T0 = pd.Timestamp("2024-06-01 12:00:00+00:00")

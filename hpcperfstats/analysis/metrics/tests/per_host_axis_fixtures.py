@@ -36,12 +36,13 @@ import numpy as np
 from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
   ColumnarJobTable,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
   LLITE_METADATA_IOPS_EVENTS,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_golden,
+  table_from_records,
 )
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   INTEL_FP_ARITH_ALL_EVENTS,
@@ -468,7 +469,7 @@ def edge_multihost_table() -> ColumnarJobTable | None:
     meta = json.load(fh)["jid_table"]
   frame = mod.load_frame_npz(d / "jobs" / "edge_multihost.frame.npz")
   frame.check_contract()
-  return ColumnarJobTable.from_golden("edge_multihost", frame, meta)
+  return table_from_golden("edge_multihost", frame, meta)
 
 
 class AxisFixture(NamedTuple):

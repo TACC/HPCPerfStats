@@ -28,7 +28,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
 from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
 )
 from hpcperfstats.dbload.lib.monitor_naming import (

@@ -405,7 +405,7 @@ def test_thinned_table_scales_fsio_delta_totals_by_slot_fraction():
   from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
     ColumnarJobTable,
   )
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

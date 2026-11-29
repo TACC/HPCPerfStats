@@ -38,6 +38,9 @@ from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions import (
   SENTINEL_GAP_HELP,
 )
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_golden,
+)
 from hpcperfstats.analysis.metrics.tests.test_columnar_golden import (
   GOLDEN_GPU_AFFINITY_JIDS,
   GOLDEN_GPU_UTIL_Y_TOP_JIDS,
@@ -548,7 +551,7 @@ def golden_tables():
       golden = json.load(fh)
     frame = corpus.load_frame_npz(d / "jobs" / f"{jid}.frame.npz")
     out[jid] = (
-      ColumnarJobTable.from_golden(jid, frame, golden["jid_table"]),
+      table_from_golden(jid, frame, golden["jid_table"]),
       golden,
     )
   return out

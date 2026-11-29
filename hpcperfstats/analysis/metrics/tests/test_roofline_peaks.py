@@ -5,12 +5,12 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import MockJobTable
 from hpcperfstats.analysis.metrics.lib.plot.roofline_peaks import (
   ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS,
   infer_cpu_roofline_peak_flops_and_bw_gbps,
   infer_gpu_roofline_peak_flops_and_bw_gbps,
 )
+from hpcperfstats.analysis.metrics.tests.columnar_testing import MockJobTable
 
 
 def _make_jt(schema, aggregate_map=None):

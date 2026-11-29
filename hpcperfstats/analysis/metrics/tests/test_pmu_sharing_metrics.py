@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
 )
 from hpcperfstats.dbload.lib.monitor_naming import load_map

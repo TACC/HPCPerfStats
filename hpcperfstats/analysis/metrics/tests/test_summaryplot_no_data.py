@@ -1,10 +1,10 @@
 import pytest
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.plot import MSG_NO_METRIC_DATA
 from hpcperfstats.analysis.metrics.lib.plot.summaryplot import SummaryPlot
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
+)
 
 
 def test_summaryplot_raises_when_no_metric_data():

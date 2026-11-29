@@ -14,8 +14,8 @@ from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
 ensure_django()
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import host_series
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils as job_utils
+from hpcperfstats.analysis.metrics.tests.columnar_testing import host_series
 
 try:
   from numpy import trapezoid as _trapz

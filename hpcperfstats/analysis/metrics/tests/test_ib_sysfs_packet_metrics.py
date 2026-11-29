@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.lib.gen.utils import utils
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   host_series,
   table_from_records,
 )
-from hpcperfstats.analysis.metrics.lib.gen.utils import utils
 from hpcperfstats.dbload.lib.monitor_naming.load_map import (
   load_monitor_rename_map,
 )

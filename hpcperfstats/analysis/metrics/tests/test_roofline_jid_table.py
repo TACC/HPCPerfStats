@@ -3,10 +3,6 @@
 import pandas as pd
 import pytest
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  MockJobTable,
-  points_from_df,
-)
 from hpcperfstats.analysis.metrics.lib.plot.roofline import (
   GPU_ROOFLINE_BW_AXIS_LINK,
   GPU_ROOFLINE_BW_AXIS_MEMORY,
@@ -16,6 +12,10 @@ from hpcperfstats.analysis.metrics.lib.plot.roofline import (
   _build_roofline_figure,
   plot_and_reason_gpu_roofline_from_jid_table,
   plot_and_reason_roofline_from_jid_table,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  MockJobTable,
+  points_from_df,
 )
 
 

@@ -4359,7 +4359,7 @@ def test_update_metrics_scheduler_runs_real_detail_prewarm_with_jid_table_stub(
   # Keep detail prewarm real, but with an empty columnar table so the scheduler
   # executes the actual ``job_detail_artifacts.open_job_table`` path without
   # DB-heavy work.
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
   from hpcperfstats.site.lib.machine import job_detail_artifacts as jda
@@ -6517,7 +6517,7 @@ def test_sliding_row_discards_handoff_on_failure(monkeypatch):
   stayed in memory up to the 16 GiB cap. Every terminal row discards.
   """
   from hpcperfstats.analysis.metrics.lib.columnar.job_table import HANDOFF
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -6671,7 +6671,7 @@ def test_sliding_session_gets_memory_admission(monkeypatch):
   assert seen["cost_model"] is update_metrics._METRICS_COST_MODEL
   assert seen["telemetry_fn"] is update_metrics._record_admission_telemetry
   from hpcperfstats.analysis.metrics.lib.columnar.job_table import HANDOFF
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

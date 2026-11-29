@@ -4,7 +4,6 @@ import inspect
 import os
 import subprocess
 import sys
-from datetime import UTC
 from pathlib import Path
 
 from django.conf import settings
@@ -18,12 +17,13 @@ def test_time_zone_from_ini():
   assert cfg.get_timezone() == settings.TIME_ZONE
 
 
-def test_django_utils_timezone_utc_alias_from_settings():
-  """Django 5+ removed timezone.utc; settings bind datetime.timezone.utc for compatibility."""
+def test_settings_do_not_restore_django_utils_timezone_utc():
+  """Settings leave Django's removed ``timezone.utc`` absent; code uses
+  ``datetime.UTC``."""
 
   from django.utils import timezone as dj_timezone
 
-  assert dj_timezone.utc is UTC
+  assert not hasattr(dj_timezone, "utc")
 
 
 def test_cache_key_warning_is_suppressed_globally():

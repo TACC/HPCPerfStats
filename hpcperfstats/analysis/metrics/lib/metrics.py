@@ -866,11 +866,23 @@ def _metric_reason_fields(
     dict[str, Any]: ``{"no_data_reason": str, "no_data_codes": dict | None}``.
 
   Examples:
-    >>> from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-    ...   table_from_records,
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
+    ...   ColumnarJobTable,
     ... )
-    >>> jt = table_from_records(
-    ...   [(1, "h", "host_cpu", "user", None, 1.0, 1.0, None)]
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.jobframe import (
+    ...   JobFrame,
+    ... )
+    >>> frame = JobFrame.from_records(
+    ...   "1", [(1, "h", "host_cpu", "user", None, 1, 1.0, 1.0, None)]
+    ... )
+    >>> jt = ColumnarJobTable(
+    ...   "1",
+    ...   frame,
+    ...   host_list=["h"],
+    ...   acct_host_list=["h"],
+    ...   schema=frame.schema(),
+    ...   start_time=None,
+    ...   end_time=None,
     ... )
     >>> _metric_reason_fields(jt, None, ["host_ib"], None, "x", True)[
     ...   "no_data_codes"

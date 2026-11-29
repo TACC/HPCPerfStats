@@ -17,10 +17,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-  to_time_us,
-)
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   REASON_ELLIPSIS,
   REASON_MAX_CHARS,
@@ -29,6 +25,10 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   format_histogram_reason,
   no_data_reason,
   sentinel_host_histogram,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
+  to_time_us,
 )
 
 _T0 = datetime(2026, 11, 16, 10, 0, tzinfo=UTC)

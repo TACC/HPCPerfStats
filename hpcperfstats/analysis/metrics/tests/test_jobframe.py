@@ -10,6 +10,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.jobframe import (
   JobFrame,
   NameInterner,
 )
+from hpcperfstats.analysis.metrics.tests.columnar_testing import series_id_for
 
 T0 = 1_700_000_000_000_000
 
@@ -85,8 +86,8 @@ def test_id_tables_round_trip_names():
     assert (typ, event) in {(t, e) for t, e in f.series}
     assert host in ("h1", "h2")
     assert dev in ("", "0", "1", "j:42", "j:7")
-  assert f.series_id_for("host_cpu", "user") == 1
-  assert f.series_id_for("host_cpu", "nope") is None
+  assert series_id_for(f, "host_cpu", "user") == 1
+  assert series_id_for(f, "host_cpu", "nope") is None
   assert f.series_ids_for_type("host_cpu") == [0, 1]
   assert f.schema() == {
     "host_cpu": ["system", "user"],
@@ -97,14 +98,16 @@ def test_id_tables_round_trip_names():
 
 def test_dev_ids_encode_empty_hardware_and_job_copies():
   f = JobFrame.from_records("42", _records())
-  empty_rows = f.dev_id[f.series_id == f.series_id_for("host_cpu", "user")]
+  empty_rows = f.dev_id[f.series_id == series_id_for(f, "host_cpu", "user")]
   assert set(empty_rows.tolist()) == {0}
-  gpu_rows = f.dev_id[f.series_id == f.series_id_for("nvidia_gpu", "gpu_util")]
+  gpu_sid = series_id_for(f, "nvidia_gpu", "gpu_util")
+  gpu_rows = f.dev_id[f.series_id == gpu_sid]
   assert all(d > 0 for d in gpu_rows.tolist())
-  mem_rows = f.dev_id[f.series_id == f.series_id_for("host_mem", "mem_used")]
+  mem_sid = series_id_for(f, "host_mem", "mem_used")
+  mem_rows = f.dev_id[f.series_id == mem_sid]
   assert all(d < 0 for d in mem_rows.tolist())
   assert all(f.devs[abs(d)].startswith("j:") for d in mem_rows.tolist())
-  owned_mem = f.owned[f.series_id == f.series_id_for("host_mem", "mem_used")]
+  owned_mem = f.owned[f.series_id == mem_sid]
   assert sorted(owned_mem.tolist()) == [0, 1]
 
 

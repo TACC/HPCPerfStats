@@ -36,6 +36,10 @@ from hpcperfstats.analysis.metrics.lib.golden_corpus import metrics_golden_dir
 from hpcperfstats.analysis.metrics.tests import (
   per_host_axis_fixtures as per_host_axis,
 )
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  series_id_for,
+  table_from_golden,
+)
 from hpcperfstats.dbload.lib.monitor_naming.resolve import type_probe_names
 
 RTOL_EXACT = 1e-9
@@ -294,13 +298,13 @@ def _affinity_filtered_table(table, golden, *, drop=True):
     _time_index=None,
   )
   meta = dict(golden["jid_table"], gpu_affinity_devs=None)
-  return ColumnarJobTable.from_golden(table.jid, frame, meta)
+  return table_from_golden(table.jid, frame, meta)
 
 
 def _gpu_rows(table, typ, event):
   """Owned frame rows of one GPU series with a finite non-blank value."""
   f = table.frame
-  sid = f.series_id_for(typ, event)
+  sid = series_id_for(f, typ, event)
   if sid is None:
     return np.empty(0, dtype=np.int64)
   v = f.value
@@ -593,7 +597,7 @@ def golden_jobs(corpus_mod):
     frame = corpus_mod.load_frame_npz(d / "jobs" / f"{jid}.frame.npz")
     frame.check_contract()
     out[jid] = (
-      ColumnarJobTable.from_golden(jid, frame, golden["jid_table"]),
+      table_from_golden(jid, frame, golden["jid_table"]),
       golden,
     )
   return out
@@ -1058,7 +1062,7 @@ def _text_rounded_table(
   frame = dataclasses.replace(
     f, value=_round(f.value), arc=_round(f.arc), delta=_round(f.delta)
   )
-  return ColumnarJobTable.from_golden(table.jid, frame, golden["jid_table"])
+  return table_from_golden(table.jid, frame, golden["jid_table"])
 
 
 # -- K2 / K3: detail payloads, type detail, roofline --------------------------

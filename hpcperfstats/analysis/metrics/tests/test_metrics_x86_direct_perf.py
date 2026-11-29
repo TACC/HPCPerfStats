@@ -31,9 +31,6 @@ from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   RAPL_MJ_RATE_TO_W,
   build_summary_series,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gen.cpu_fp_events import (
   INTEL_FP_ARITH_DOUBLE_LANES,
   INTEL_FP_ARITH_SINGLE_LANES,
@@ -45,6 +42,9 @@ from hpcperfstats.analysis.metrics.lib.gen.imc_cas_bw import (
 )
 from hpcperfstats.analysis.metrics.lib.gen.node_power_est import (
   mean_node_power_est_w,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   _apply_counter_deltas,

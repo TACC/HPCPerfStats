@@ -12,7 +12,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
   HANDOFF,
   JobTableHandoff,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
 )
 

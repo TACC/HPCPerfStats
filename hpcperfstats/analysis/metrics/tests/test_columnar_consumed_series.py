@@ -14,11 +14,11 @@ from hpcperfstats.analysis.metrics.lib.columnar import (
   kernels as kn,
 )
 from hpcperfstats.analysis.metrics.lib.columnar.jobframe import JobFrame
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.columnar.type_detail_series import (
   build_type_detail_series,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 
 US = 1_000_000

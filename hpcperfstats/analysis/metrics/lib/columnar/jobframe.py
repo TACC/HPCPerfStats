@@ -428,32 +428,6 @@ class JobFrame:
     """
     return [i for i, (t, _e) in enumerate(self.series) if t == typ]
 
-  def series_id_for(self, typ: str, event: str) -> int | None:
-    """
-    Series id for a ``(type, event)`` pair, or None when absent.
-
-    Args:
-      typ (str): Type name.
-      event (str): Event name.
-
-    Returns:
-      int | None: Series id.
-
-    Examples:
-      >>> f = JobFrame.from_records(
-      ...   "1",
-      ...   [
-      ...     (1, "h", "cpu", "user", None, 1, 1.0, None, None),
-      ...   ],
-      ... )
-      >>> f.series_id_for("cpu", "user"), f.series_id_for("cpu", "nice")
-      (0, None)
-    """
-    try:
-      return self.series.index((typ, event))
-    except ValueError:
-      return None
-
   def schema(self) -> dict[str, list[str]]:
     """
     ``type -> sorted events`` for the rows present (same shape as

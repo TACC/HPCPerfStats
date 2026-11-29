@@ -15,11 +15,11 @@ import pandas as pd
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gen.node_power_est import (
   max_node_power_est_w,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 from hpcperfstats.dbload.lib import monitor_mark_side_ingest
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (

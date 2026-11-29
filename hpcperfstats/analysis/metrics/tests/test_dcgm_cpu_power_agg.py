@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import AggTable
-from hpcperfstats.analysis.metrics.lib.columnar.testing import MockJobTable
 from hpcperfstats.analysis.metrics.lib.gen.dcgm_cpu_power_agg import (
   sum_unique_watt_values_per_host_time,
 )
@@ -14,6 +13,7 @@ from hpcperfstats.analysis.metrics.lib.gen.node_power_est import (
   build_node_power_est_dataframe,
   max_node_power_est_w,
 )
+from hpcperfstats.analysis.metrics.tests.columnar_testing import MockJobTable
 
 
 def _dev_table(values):

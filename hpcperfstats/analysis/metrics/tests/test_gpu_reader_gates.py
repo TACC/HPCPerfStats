@@ -22,12 +22,12 @@ from hpcperfstats.analysis.metrics.lib.columnar import summary_series as ss
 from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
   gpu_agg_rows,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils
 from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
   reduce_gpu_agg_to_util_stats,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
 

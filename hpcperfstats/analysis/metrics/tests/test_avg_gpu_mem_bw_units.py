@@ -7,12 +7,12 @@ from datetime import UTC, datetime
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics as metrics_mod
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.metrics import (
   _MAX_SANE_GPU_LINK_GBPS,
   Metrics,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
 

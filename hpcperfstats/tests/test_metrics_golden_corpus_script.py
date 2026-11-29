@@ -213,7 +213,7 @@ def test_capture_plot_series_runs_on_the_columnar_table(corpus_mod):
   were removed, so every capture failed with ImportError. The series
   sections are built from the columnar table in the shape the golden tests
   read (``host`` / ``time`` base columns, reasons, peaks, type detail)."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

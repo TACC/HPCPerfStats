@@ -98,7 +98,7 @@ def test_fingerprint_changes_when_telemetry_first_time_moves():
 def test_app_plot_artifact_schema_version_bumped_for_telemetry_bounds():
   from hpcperfstats.site.lib.machine import job_plot_artifacts as plot_cfg
 
-  assert plot_cfg.APP_PLOT_ARTIFACT_SCHEMA_VERSION == 27
+  assert plot_cfg.APP_PLOT_ARTIFACT_SCHEMA_VERSION == 28
 
 
 @pytest.mark.machine_unit_mock
@@ -565,7 +565,7 @@ def _no_db_plot_jt():
   """Job table stand-in for prewarm tests that must not touch the DB."""
   import pandas as pd
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import MockJobTable
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import MockJobTable
 
   now = timezone.now()
   jt = MockJobTable(["n1"])

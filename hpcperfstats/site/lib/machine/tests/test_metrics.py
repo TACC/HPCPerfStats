@@ -8,10 +8,6 @@ import pandas as pd
 import pytest
 from pandas import Timestamp
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  host_series,
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gen import jid_table
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils
 from hpcperfstats.analysis.metrics.lib.metrics import (
@@ -36,6 +32,10 @@ from hpcperfstats.analysis.metrics.lib.metrics import (
   max_mds,
   max_packetrate,
   mem_hwm,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  host_series,
+  table_from_records,
 )
 from hpcperfstats.analysis.metrics.tests.job_metric_short_labels import (
   JOB_METRIC_SHORT_LABELS,
@@ -825,10 +825,10 @@ def test_avg_cpuusage_sums_per_host_means():
   """avg_cpuusage persists sum of per-host busy-core means (not mean-of-hosts)."""
   import pandas as pd
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
 
   m = Metrics()
   t0 = pd.Timestamp("2024-01-01 00:00:00+00:00")
@@ -859,10 +859,10 @@ def test_job_arc_means_samples_within_bucket_not_sum():
   """
   import pandas as pd
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
 
   m = Metrics()
   t0 = pd.Timestamp("2024-01-01 00:00:00+00:00")
@@ -886,10 +886,10 @@ def test_job_arc_keeps_single_bucket_per_host():
   """Single remaining 5m bucket must not be dropped (short-job defensive)."""
   import pandas as pd
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
 
   m = Metrics()
   t0 = pd.Timestamp("2024-01-01 00:00:00+00:00")
@@ -908,10 +908,10 @@ def test_avg_cpuusage_scales_to_allocated_ncores():
   """Node-wide /proc util scaled by ncores/nhosts (not raw host-wide busy cores)."""
   import pandas as pd
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.metrics import Metrics
 
   m = Metrics()
   t0 = pd.Timestamp("2024-01-01 00:00:00+00:00")
@@ -947,7 +947,7 @@ def test_avg_cpuusage_reads_core_counts_for_jid_only_scheduler_refs(
   import pandas as pd
 
   import hpcperfstats.analysis.metrics.lib.metrics as metrics_mod
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -1062,10 +1062,10 @@ def test_job_cpu_gpu_watt_hours_integrates_and_gates():
   from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
     RAPL_MJ_RATE_TO_W,
   )
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.lib.gen import node_power_est as npe
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
-  from hpcperfstats.analysis.metrics.lib.gen import node_power_est as npe
 
   t0 = pd.Timestamp("2024-01-01 00:00:00+00:00")
   t1 = pd.Timestamp("2024-01-01 00:01:00+00:00")
@@ -1877,7 +1877,7 @@ def _agg_row(host, time, value):
 @pytest.mark.django_db(databases=[])
 def test_job_arc_uses_time__in_when_jid_table_large_job_sampled():
   """Large-job tables carry ``time__in``; job_arc must not require time__gte/lte."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -1901,7 +1901,7 @@ def test_job_arc_uses_time__in_when_jid_table_large_job_sampled():
 @pytest.mark.django_db(databases=[])
 def test_job_arc_nonnegative_rate_drops_negative_samples():
   """``nonnegative_rate`` drops reset/wrap samples before the bucket fold."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -1936,7 +1936,7 @@ def test_job_arc_nonnegative_rate_drops_negative_samples():
 @pytest.mark.django_db(databases=[])
 def test_job_arc_many_hosts_averages_per_host_means():
   """More hosts than the old query batch: one frame, mean across hosts."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

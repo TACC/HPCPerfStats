@@ -14,16 +14,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-  to_time_us,
-)
 from hpcperfstats.analysis.metrics.lib.sentinel_profile import SentinelConfig
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   SentinelRun,
   quality_codes,
   quality_note,
   researcher_visible,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
+  to_time_us,
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   pmu_sharing_event_names,

@@ -15,14 +15,14 @@ import numpy as np
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.sentinel_profile import (
   SentinelConfig,
   fill_interior_gaps,
 )
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import quality_note
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
+)
 
 _T0 = datetime(2026, 11, 16, 0, 0, tzinfo=UTC)
 

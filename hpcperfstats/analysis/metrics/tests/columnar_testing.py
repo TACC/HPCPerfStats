@@ -1,8 +1,7 @@
 """
 Test helpers: build a ColumnarJobTable from literal rows without a database.
 
-Used by unit tests of the metrics, detail and plot code that previously
-faked ``jid_table`` DataFrames; production code never imports this module.
+Used by the metrics, detail and plot unit tests and the golden corpus tests.
 """
 
 from __future__ import annotations
@@ -179,6 +178,69 @@ def table_from_records(
     gpu_affinity_devs=gpu_affinity_devs,
     sentinel_runs=sentinel_runs,
   )
+
+
+def table_from_golden(
+  jid: str, frame: JobFrame, meta: dict[str, Any]
+) -> ColumnarJobTable:
+  """
+  Build a table from a golden fixture's ``jid_table`` metadata block.
+
+  Args:
+    jid (str): Job id.
+    frame (JobFrame): Frame loaded from ``jobs/<jid>.frame.npz``.
+    meta (dict[str, Any]): ``golden["jid_table"]``.
+
+  Returns:
+    ColumnarJobTable: Table.
+
+  Examples:
+    >>> t = table_from_golden(
+    ...   "1", JobFrame.from_records("1", []), {"host_list": ["h1"]}
+    ... )
+    >>> t.host_list, t.schema
+    (['h1'], {})
+  """
+  return ColumnarJobTable(
+    jid,
+    frame,
+    host_list=meta.get("host_list") or [],
+    acct_host_list=meta.get("acct_host_list") or [],
+    schema=meta.get("schema") or {},
+    start_time=meta.get("start_time"),
+    end_time=meta.get("end_time"),
+    time_in=meta.get("time_in"),
+    shared=bool(meta.get("shared_node")),
+    gpu_affinity_devs=meta.get("gpu_affinity_devs"),
+  )
+
+
+def series_id_for(frame: JobFrame, typ: str, event: str) -> int | None:
+  """
+  Series id of a ``(type, event)`` pair in ``frame``, or None when absent.
+
+  Args:
+    frame (JobFrame): Frame.
+    typ (str): Type name.
+    event (str): Event name.
+
+  Returns:
+    int | None: Series id.
+
+  Examples:
+    >>> f = JobFrame.from_records(
+    ...   "1",
+    ...   [
+    ...     (1, "h", "cpu", "user", None, 1, 1.0, None, None),
+    ...   ],
+    ... )
+    >>> series_id_for(f, "cpu", "user"), series_id_for(f, "cpu", "nice")
+    (0, None)
+  """
+  try:
+    return frame.series.index((typ, event))
+  except ValueError:
+    return None
 
 
 def frame_from_df(df: Any, hosts: Sequence[str] | None = None) -> Any:

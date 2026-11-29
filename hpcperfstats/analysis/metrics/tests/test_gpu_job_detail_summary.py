@@ -80,7 +80,7 @@ def test_gpu_agg_rows_read_from_the_job_frame():
   """Util rows come from the JobFrame: Count/Max/Avg per (host, dev, event)."""
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -115,7 +115,7 @@ def test_shared_gpu_count_is_affinity_length():
   """Shared jobs count affinity devices, not the host gpu_count gauge."""
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -132,7 +132,7 @@ def test_shared_empty_gpu_list_is_zero():
   """An empty affinity list is no GPUs, not the host inventory."""
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -162,7 +162,7 @@ def _jid_79282_shape_table():
   """
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -199,7 +199,7 @@ def test_per_host_gpu_lists_add_up_and_restrict_each_host():
   """Restricted hosts count their own list; other hosts their inventory."""
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -241,7 +241,7 @@ def test_host_without_gpu_count_sample_counts_its_util_devices():
   """
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -285,7 +285,7 @@ def test_gpu_count_uses_the_vendor_the_util_sum_used():
   """
   from datetime import datetime
 
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

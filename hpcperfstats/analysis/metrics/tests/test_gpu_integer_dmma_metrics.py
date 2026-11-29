@@ -17,11 +17,11 @@ from types import SimpleNamespace
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
   to_time_us,
 )
-from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.analysis.metrics.tests.job_metric_short_labels import (
   JOB_METRIC_SHORT_LABELS,
 )

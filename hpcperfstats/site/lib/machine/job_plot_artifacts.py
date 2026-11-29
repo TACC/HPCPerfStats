@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
+from datetime import UTC
 from typing import Any, NamedTuple
 
 import bokeh
@@ -211,7 +212,8 @@ PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 # 27 (2026-11-23): Summary GPU sums keep only the per-host GPU affinity
 # devices (util, power, node power estimate), and the GPU util y-axis top
 # is the largest host's GPU count x 100.
-APP_PLOT_ARTIFACT_SCHEMA_VERSION = 27
+# 28 (2026-11-29): Roofline log axes use plain-decimal tick labels.
+APP_PLOT_ARTIFACT_SCHEMA_VERSION = 28
 
 JOB_PLOT_JSON_KEYS: dict[str, tuple[str, str]] = {
   kind: (spec.json_item_key, spec.unavailable_reason_key)
@@ -235,8 +237,8 @@ def _utc_iso_for_plot_fingerprint(dt: Any) -> str:
   if dt is None:
     return ""
   if dj_tz.is_naive(dt):
-    dt = dj_tz.make_aware(dt, dj_tz.utc)
-  dt = dt.astimezone(dj_tz.utc)
+    dt = dj_tz.make_aware(dt, UTC)
+  dt = dt.astimezone(UTC)
   # PostgreSQL ``to_char(..., 'USOF')`` uses ISO 8601 basic offset (±HHMM), no colon.
   return (
     dt.strftime("%Y-%m-%dT%H:%M:%S.")

@@ -5,11 +5,6 @@ import html
 import pandas as pd
 from bokeh.models import HoverTool
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  MockJobTable,
-  frame_from_df,
-  points_from_df,
-)
 from hpcperfstats.analysis.metrics.lib.columnar.type_detail_series import (
   TypeDetailSeries,
   build_type_detail_series,
@@ -22,6 +17,11 @@ from hpcperfstats.analysis.metrics.lib.plot.summary_metric_descriptions import (
   description_for_summary_metric,
 )
 from hpcperfstats.analysis.metrics.lib.plot.summaryplot import SummaryPlot
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  MockJobTable,
+  frame_from_df,
+  points_from_df,
+)
 
 
 def _get_series_hover_tool(plot, field_token):
@@ -77,7 +77,7 @@ def test_summaryplot_hover_uses_html_with_separators():
 
 def test_type_detail_series_uses_value_metric_when_amd_gpu_in_type_list():
   """GPU gauge-style types use the value column; amd_gpu matches nvidia_gpu/mem."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

@@ -5,13 +5,13 @@ import pandas as pd
 from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   RAPL_MJ_RATE_TO_W,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gen.node_power_est import (
   build_node_power_est_dataframe,
   max_node_power_est_w,
   mean_node_power_est_w,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 
 

@@ -526,37 +526,6 @@ class ColumnarJobTable:
       sentinel_runs=None,
     )
 
-  @classmethod
-  def from_golden(
-    cls, jid: str, frame: JobFrame, meta: dict[str, Any]
-  ) -> ColumnarJobTable:
-    """
-    Build from a golden fixture's ``jid_table`` metadata block.
-
-    Args:
-      jid (str): Job id.
-      frame (JobFrame): Frame loaded from ``jobs/<jid>.frame.npz``.
-      meta (dict[str, Any]): ``golden["jid_table"]``.
-
-    Returns:
-      ColumnarJobTable: Table.
-
-    Examples:
-      >>> ColumnarJobTable.from_golden("1", frame, meta)  # doctest: +SKIP
-    """
-    return cls(
-      jid,
-      frame,
-      host_list=meta.get("host_list") or [],
-      acct_host_list=meta.get("acct_host_list") or [],
-      schema=meta.get("schema") or {},
-      start_time=meta.get("start_time"),
-      end_time=meta.get("end_time"),
-      time_in=meta.get("time_in"),
-      shared=bool(meta.get("shared_node")),
-      gpu_affinity_devs=meta.get("gpu_affinity_devs"),
-    )
-
   def __enter__(self) -> ColumnarJobTable:
     """
     Context-manager entry (no resources to acquire).

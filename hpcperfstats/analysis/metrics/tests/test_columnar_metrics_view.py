@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
 )
 

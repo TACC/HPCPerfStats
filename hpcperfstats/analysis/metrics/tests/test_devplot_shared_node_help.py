@@ -11,7 +11,6 @@ import html
 import pandas as pd
 from bokeh.models import HoverTool
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import frame_from_df
 from hpcperfstats.analysis.metrics.lib.columnar.type_detail_series import (
   TypeDetailSeries,
 )
@@ -19,6 +18,7 @@ from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
   SHARED_HOST_WIDE_HELP_FOOTER,
 )
 from hpcperfstats.analysis.metrics.lib.plot.devplot import DevPlot
+from hpcperfstats.analysis.metrics.tests.columnar_testing import frame_from_df
 
 
 def _plot_metric_for_jid(is_shared: bool, type_name: str = "host_ib"):

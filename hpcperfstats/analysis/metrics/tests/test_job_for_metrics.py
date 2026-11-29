@@ -11,7 +11,7 @@ from hpcperfstats.analysis.metrics.lib import metrics
 
 def _two_host_table():
   """Two hosts share two wall-clock times: per-host distinct sum = 2 + 2 = 4."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 
@@ -59,7 +59,7 @@ def _two_host_table():
 
 def test_metrics_view_sparse_slow_tier_uses_nan_not_zero_fill():
   """Missing slow-tier samples at fast timestamps must not become counter value 0."""
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

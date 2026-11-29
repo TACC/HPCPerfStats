@@ -13,9 +13,9 @@ from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
 ensure_django()
 
 from hpcperfstats.analysis.metrics.lib import metrics
-from hpcperfstats.analysis.metrics.lib.columnar.testing import host_series
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils as job_utils
 from hpcperfstats.analysis.metrics.tests import per_host_axis_fixtures as F
+from hpcperfstats.analysis.metrics.tests.columnar_testing import host_series
 
 
 def test_per_interval_rate_nan_when_zero_dt():
@@ -387,7 +387,7 @@ def _counter_table(spec):
   ``host_cpu_hw`` carries another CPU family's keys); a number stores a
   cumulative value whose arc varies around it with ``_RATE_PATTERN``.
   """
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

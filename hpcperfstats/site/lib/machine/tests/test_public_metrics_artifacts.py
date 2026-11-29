@@ -1,9 +1,8 @@
 """Regression coverage for anonymous ``/pub`` expansion-factor aggregates."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from django.utils import timezone as dj_tz
 
 from hpcperfstats.site.lib.machine.models import (
   job_data,
@@ -25,9 +24,9 @@ def test_refresh_public_expansion_factor_artifacts_parallel_inline_pool(
   monkeypatch,
 ):
   """Parallel path with a pool that runs workers in-process matches sequential stats."""
-  submit = datetime(2024, 3, 1, tzinfo=dj_tz.utc)
-  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=dj_tz.utc)
-  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 3, 1, tzinfo=UTC)
+  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=UTC)
+  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=UTC)
   runtime = float((end - start).total_seconds())
   job_data.objects.create(
     jid="pub_ef_parallel_demo",
@@ -84,9 +83,9 @@ def test_invalidate_after_acct_ingest_marks_only_touched_ef_month_rows_stale():
       input_fingerprint="testfp",
       rebuild_required=False,
     )
-  submit = datetime(2024, 3, 1, tzinfo=dj_tz.utc)
-  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=dj_tz.utc)
-  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 3, 1, tzinfo=UTC)
+  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=UTC)
+  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=UTC)
   runtime = float((end - start).total_seconds())
   job_data.objects.create(
     jid="acct_inval_demo",
@@ -145,9 +144,9 @@ def test_invalidate_public_metrics_survives_statement_timeout_on_one_row(
     input_fingerprint="testfp",
     rebuild_required=False,
   )
-  submit = datetime(2024, 3, 1, tzinfo=dj_tz.utc)
-  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=dj_tz.utc)
-  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 3, 1, tzinfo=UTC)
+  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=UTC)
+  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=UTC)
   job_data.objects.create(
     jid="acct_inval_timeout",
     submit_time=submit,
@@ -159,11 +158,11 @@ def test_invalidate_public_metrics_survives_statement_timeout_on_one_row(
     host_list=["n001.cluster.example"],
   )
   # Second job in April so both months are targeted.
-  end_apr = datetime(2024, 4, 2, 2, 0, 0, tzinfo=dj_tz.utc)
+  end_apr = datetime(2024, 4, 2, 2, 0, 0, tzinfo=UTC)
   job_data.objects.create(
     jid="acct_inval_timeout_apr",
-    submit_time=datetime(2024, 4, 1, tzinfo=dj_tz.utc),
-    start_time=datetime(2024, 4, 1, 1, 0, 0, tzinfo=dj_tz.utc),
+    submit_time=datetime(2024, 4, 1, tzinfo=UTC),
+    start_time=datetime(2024, 4, 1, 1, 0, 0, tzinfo=UTC),
     end_time=end_apr,
     runtime=3600.0,
     ncores=4,
@@ -277,8 +276,8 @@ def test_build_public_expansion_factor_histogram_json_item_shape():
 
 @pytest.mark.machine_unit_mock
 def test_compute_scheduler_expansion_factor_formula_and_guards():
-  submit = datetime(2024, 6, 1, 12, 0, tzinfo=dj_tz.utc)
-  start = datetime(2024, 6, 1, 13, 0, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
+  start = datetime(2024, 6, 1, 13, 0, tzinfo=UTC)
   runtime = 100.0
   ncores = 4
   qw = (start - submit).total_seconds()
@@ -347,9 +346,9 @@ def test_refresh_public_expansion_factor_artifacts_parallel_marks_no_progress_de
 
 @pytest.mark.django_db
 def test_refresh_public_expansion_factor_artifacts_builds_rows():
-  submit = datetime(2024, 3, 1, tzinfo=dj_tz.utc)
-  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=dj_tz.utc)
-  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 3, 1, tzinfo=UTC)
+  start = datetime(2024, 3, 1, 1, 0, 0, tzinfo=UTC)
+  end = datetime(2024, 3, 15, 2, 0, 0, tzinfo=UTC)
   runtime = float((end - start).total_seconds())
   job_data.objects.create(
     jid="pub_ef_demo",
@@ -401,9 +400,9 @@ def test_invalidate_job_plot_marks_touching_public_artifacts_stale():
     invalidate_job_plot_cache_keys_for_jids,
   )
 
-  submit = datetime(2024, 4, 1, tzinfo=dj_tz.utc)
-  start = datetime(2024, 4, 5, tzinfo=dj_tz.utc)
-  end = datetime(2024, 4, 10, tzinfo=dj_tz.utc)
+  submit = datetime(2024, 4, 1, tzinfo=UTC)
+  start = datetime(2024, 4, 5, tzinfo=UTC)
+  end = datetime(2024, 4, 10, tzinfo=UTC)
   runtime = float((end - start).total_seconds())
   job_data.objects.create(
     jid="pub_ef_inv",

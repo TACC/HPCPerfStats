@@ -37,7 +37,7 @@ import math
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import (
   Any,
 )
@@ -45,7 +45,6 @@ from typing import (
 from django.db import connection, transaction
 from django.db.models import F, Max, Min, Q
 from django.db.utils import OperationalError
-from django.utils import timezone as dj_tz
 
 from hpcperfstats.site.lib.machine.models import (
   job_data,
@@ -254,11 +253,11 @@ def _period_month_bounds(year_month: str) -> tuple[datetime, datetime]:
   year_s, mon_s = year_month.split("-", 1)
   y = int(year_s)
   m = int(mon_s)
-  start = datetime(y, m, 1, tzinfo=dj_tz.utc)
+  start = datetime(y, m, 1, tzinfo=UTC)
   if m == 12:
-    end = datetime(y + 1, 1, 1, tzinfo=dj_tz.utc)
+    end = datetime(y + 1, 1, 1, tzinfo=UTC)
   else:
-    end = datetime(y, m + 1, 1, tzinfo=dj_tz.utc)
+    end = datetime(y, m + 1, 1, tzinfo=UTC)
   return start, end
 
 
@@ -276,8 +275,8 @@ def _period_year_bounds(year: int) -> tuple[datetime, datetime]:
   Examples:
     >>> _period_year_bounds(0)  # doctest: +SKIP
   """
-  start = datetime(year, 1, 1, tzinfo=dj_tz.utc)
-  end = datetime(year + 1, 1, 1, tzinfo=dj_tz.utc)
+  start = datetime(year, 1, 1, tzinfo=UTC)
+  end = datetime(year + 1, 1, 1, tzinfo=UTC)
   return start, end
 
 

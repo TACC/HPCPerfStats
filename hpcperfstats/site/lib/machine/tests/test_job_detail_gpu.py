@@ -8,11 +8,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from django.test import RequestFactory
 
-from hpcperfstats.analysis.metrics.lib.columnar.testing import (
-  table_from_records,
-)
 from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
   gpu_count_total_for_job_window,
+)
+from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+  table_from_records,
 )
 from hpcperfstats.site.lib.machine import (
   cache_utils as cu,

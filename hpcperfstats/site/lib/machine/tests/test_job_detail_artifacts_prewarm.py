@@ -41,7 +41,7 @@ def _fake_table(job, *, schema=None, llite=None, nfs=None, beegfs=None):
   power, type detail); an empty JobFrame answers them with "no data" while
   the stubbed Lustre / NFS / BeeGFS reads drive the FSIO fallback paths.
   """
-  from hpcperfstats.analysis.metrics.lib.columnar.testing import (
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
     table_from_records,
   )
 

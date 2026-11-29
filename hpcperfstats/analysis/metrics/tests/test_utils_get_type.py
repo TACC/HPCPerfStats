@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import HostSeries
-from hpcperfstats.analysis.metrics.lib.columnar.testing import host_series
 from hpcperfstats.analysis.metrics.lib.gen import utils as utils_mod
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils
+from hpcperfstats.analysis.metrics.tests.columnar_testing import host_series
 
 
 class _MockHost:
