@@ -14,9 +14,6 @@ from hpcperfstats.dbload.lib import sync_timedb_session_executor as se
 from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
   SyncTimedbThreadPool,
 )
-from hpcperfstats.dbload.lib.sync_timedb_startup_archive_scan import (
-  StartupArchiveScanCoordinator,
-)
 
 
 class _FakeRaw:
@@ -135,16 +132,6 @@ def test_abandoned_thread_reconnect_is_refused_and_closed():
   other = _FakeWrapper(_FakeRaw(None))
   connection_created.send(sender=None, connection=other)
   assert other.connection is not None
-
-
-def test_startup_archive_scan_coordinator_construct(tmp_path):
-  coord = StartupArchiveScanCoordinator(
-    archive_data_dir=str(tmp_path / "archive"),
-    host_name_ext=".hpc",
-    tgz_archive_dir=str(tmp_path / "daily"),
-    log_fn=lambda *_a, **_k: None,
-  )
-  assert coord.get_snapshot() is None
 
 
 def test_titled_thread_pool_closes_all_thread_local_connections_after_task(

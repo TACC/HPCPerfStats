@@ -242,7 +242,6 @@ combine-as-imports = true
 "hpcperfstats/dbload/lib/sync_timedb_archive_members_coord.py" = ["SIM117"]
 "hpcperfstats/dbload/lib/sync_timedb_day_raw_removal.py" = ["E402", "SIM117", "SIM102"]
 "hpcperfstats/dbload/lib/sync_timedb_ingest_timeout.py" = ["E402"]
-"hpcperfstats/dbload/lib/sync_timedb_startup_archive_scan.py" = ["E402"]
 "hpcperfstats/dbload/sync_acct.py" = ["E402", "SIM117"]
 "hpcperfstats/dbload/lib/multiprocessing_pool_health.py" = ["SIM102"]
 "hpcperfstats/dbload/lib/file_locking.py" = ["SIM115"]

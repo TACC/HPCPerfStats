@@ -466,7 +466,7 @@ The `queue_orchestrator census` line carries:
 
 The sealed integrity sweep runs on its own single-flight `integrity-sweep` daemon thread, so a multi-hour check never delays the census; a sweep error logs `WARN: sealed integrity sweep error`.
 
-These surfaces hold no persistent negative flag: `listend.py` writes no day-close state (live marks only; a dead host's active segment stays `skipped_active_segment` and does not block `done` while it is still active), and neither do `sync_timedb_codon_bridge`, `multiprocessing_pool_health`, the `sync_timedb_job_discover` capacity gates, the ingest-readiness negative cache (60 s TTL) or `startup_archive_scan`.
+These surfaces hold no persistent negative flag: `listend.py` writes no day-close state (live marks only; a dead host's active segment stays `skipped_active_segment` and does not block `done` while it is still active), and neither do `sync_timedb_codon_bridge`, `multiprocessing_pool_health`, the `sync_timedb_job_discover` capacity gates or the ingest-readiness negative cache (60 s TTL).
 
 ## Section 8 Unused registry kinds
 
