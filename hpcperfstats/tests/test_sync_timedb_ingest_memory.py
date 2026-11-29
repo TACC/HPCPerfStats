@@ -380,7 +380,6 @@ def test_conf_parser_ingest_memory_defaults(temp_ini, monkeypatch):
   import hpcperfstats.dbload.lib.conf_parser as cfg
 
   importlib.reload(cfg)
-  assert cfg.get_sync_ingest_pool_maxtasksperchild() == 0
   assert cfg.get_sync_ingest_malloc_trim_after_file() is False
   assert cfg.get_sync_ingest_telemetry() is False
   assert not hasattr(cfg, "get_sync_ingest_parse_stage_telemetry")
@@ -421,6 +420,7 @@ def test_supervisor_cooperative_recycle_and_batch_telemetry_are_removed():
     "validate_sync_ingest_pool_recycle_combo",
     "get_sync_ingest_cooperative_recycle_rss_fraction",
     "get_sync_ingest_rss_recheck_delay_ms",
+    "get_sync_ingest_pool_maxtasksperchild",
   ):
     assert not hasattr(cfg, name), name
   assert not hasattr(st, "_handle_ingest_worker_memory_after_imap")

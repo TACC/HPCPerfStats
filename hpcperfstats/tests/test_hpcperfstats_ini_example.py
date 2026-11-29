@@ -110,6 +110,7 @@ def test_dead_day_close_knobs_removed_from_registry_and_example():
     "listend_db_ingest_proc_peak_lookup_chunk",
     "sync_ingest_cooperative_recycle_rss_fraction",
     "sync_ingest_rss_recheck_delay_ms",
+    "sync_ingest_pool_maxtasksperchild",
   }
   registry_options = {
     option for _section, option, _default in cfg.INI_OPTION_REGISTRY

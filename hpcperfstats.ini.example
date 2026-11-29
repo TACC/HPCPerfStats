@@ -414,9 +414,6 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Tail timestamp lines probed before full duplicate scan on large head-present files (default 500).
 # sync_ingest_db_complete_tail_window_lines = 500
 
-# Recycle ingest pool workers after N files; 0 unlimited (default 0; archive pools always maxtasksperchild=1).
-# sync_ingest_pool_maxtasksperchild = 0
-
 # Per-task gc.collect() + malloc_trim after each ingest task (default no); set yes on sites with a small RSS roof (Horizon), see docs/explanation/pipeline-concurrency.md for Horizon RSS tuning.
 # sync_ingest_malloc_trim_after_file = no
 

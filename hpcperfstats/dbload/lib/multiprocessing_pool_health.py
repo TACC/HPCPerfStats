@@ -17,25 +17,20 @@ Attributes:
   IDLE_POOL_RECOVER_MAX: Attribute.
   IDLE_POOL_RECOVER_WALL_S: Attribute.
   IDLE_POOL_UNHEALED_RECOVER_MAX: Attribute.
-  _COLD_SYNC_TIMEDB_POOL_MAXTASKSPERCHILD: Attribute.
   _COLLECT_PENDING: Attribute.
   _IDLE_POOL_GHOST_CONTEXT: Attribute.
   _IDLE_POOL_TASKQUEUE_DEAD_CAUSE: Attribute.
   _IDLE_WORKER_WCHAN_EXACT: Attribute.
-  _INGEST_POOL_KIND_LOG_LABEL: Attribute.
   _INGEST_POOL_WORKER_CMDLINE_MARK: Attribute.
   _LOGGED_RECYCLE_INFO_PIDS_BY_POOL: Attribute.
-  _POST_RETIRE_MAINTAIN_COALESCE_S: Attribute.
   _RECYCLE_PID_FIRST_SEEN_BY_POOL: Attribute.
   _RECYCLE_TRACKING_MAX_PIDS: Attribute.
   _STALL_POLL_FAIL_LOG_INTERVAL_S: Attribute.
-  _SUPERVISOR_RETIRE_PIDS_BY_POOL: Attribute.
   _WAITPID_OSERROR_LOGGED_MAX: Attribute.
   _WAITPID_OSERROR_LOGGED_PIDS: Attribute.
   _WARNED_SLOW_RECYCLE_PIDS_BY_POOL: Attribute.
   _ZOMBIE_AGE_ERROR_THRESHOLD_S: Attribute.
   _ZOMBIE_FIRST_SEEN_MONO: Attribute.
-  _last_post_retire_maintain_monotonic: Attribute.
   _last_stall_poll_fail_log_mono: Attribute.
 """
 
@@ -56,27 +51,7 @@ from hpcperfstats.dbload.lib.print_utils import log_print
 _RECYCLE_PID_FIRST_SEEN_BY_POOL = {}
 _LOGGED_RECYCLE_INFO_PIDS_BY_POOL = {}
 _WARNED_SLOW_RECYCLE_PIDS_BY_POOL = {}
-_SUPERVISOR_RETIRE_PIDS_BY_POOL = {}
 _RECYCLE_TRACKING_MAX_PIDS = 256
-
-# Coalesce busy post_retire maintain calls so timeout waves do not thrash
-# reclaim/probe every ~10s (production exit-124 cascade).
-_POST_RETIRE_MAINTAIN_COALESCE_S = 5.0
-_last_post_retire_maintain_monotonic = 0.0
-
-
-def reset_post_retire_maintain_coalesce_for_tests() -> None:
-  """
-  Reset coalesce wall clock (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_post_retire_maintain_coalesce_for_tests()  # doctest: +SKIP
-  """
-  global _last_post_retire_maintain_monotonic
-  _last_post_retire_maintain_monotonic = 0.0
 
 
 class MultiprocessingWorkerExitError(RuntimeError):
@@ -775,12 +750,6 @@ def _dead_worker_exitcode_is_recycle(
   exitcode = getattr(proc, "exitcode", None)
   if exitcode == 0:
     return True
-  if exitcode == -signal.SIGTERM and pool is not None:
-    pid = getattr(proc, "pid", None)
-    if pid is not None:
-      retired = _SUPERVISOR_RETIRE_PIDS_BY_POOL.get(id(pool), set())
-      if pid in retired:
-        return True
   if exitcode is None:
     if _cold_sync_timedb_pool_recycles_after_every_task(
       pool,
@@ -788,14 +757,10 @@ def _dead_worker_exitcode_is_recycle(
     ):
       return True
     ctx = pool_health_context if isinstance(pool_health_context, dict) else {}
-    if "maxtasksperchild" in ctx:
-      try:
-        return int(ctx.get("maxtasksperchild") or 0) > 0
-      except TypeError, ValueError:
-        return False
-    import hpcperfstats.dbload.lib.conf_parser as cfg
-
-    return cfg.get_sync_ingest_pool_maxtasksperchild() > 0
+    try:
+      return int(ctx.get("maxtasksperchild") or 0) > 0
+    except TypeError, ValueError:
+      return False
   return False
 
 
@@ -1553,83 +1518,7 @@ def reap_pool_worker_pids(
   Examples:
     >>> reap_pool_worker_pids(None, 0, "x")  # doctest: +SKIP
   """
-  reaped = _reap_pool_worker_pids(pool, timeout_s=timeout_s, context=context)
-  if reaped:
-    pool_key = id(pool)
-    retired = _SUPERVISOR_RETIRE_PIDS_BY_POOL.get(pool_key)
-    if retired:
-      for pid in reaped:
-        retired.discard(int(pid))
-  return reaped
-
-
-def _find_pool_worker_process(pool: Any, pid: int) -> Any:
-  """
-  Internal helper to find the pool worker process.
-
-  Args:
-    pool (Any): Live handle (pool, client, or connection).
-    pid (int): Integer value for pid.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _find_pool_worker_process(None, 0)  # doctest: +SKIP
-  """
-  try:
-    pid_int = int(pid)
-  except TypeError, ValueError:
-    return None
-  for proc in iter_pool_worker_processes(pool):
-    if getattr(proc, "pid", None) == pid_int:
-      return proc
-  return None
-
-
-def retire_pool_worker_pid(pool: Any, pid: int, *, context: str = "") -> Any:
-  """
-  Supervisor-initiated cooperative worker retire (SIGTERM, exitcode -15).
-
-  Args:
-    pool (Any): Live handle (pool, client, or connection).
-    pid (int): Integer value for pid.
-    context (str): String for context.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> retire_pool_worker_pid(None, 0, "x")  # doctest: +SKIP
-  """
-  if pool is None or pid is None:
-    return False
-  proc = _find_pool_worker_process(pool, pid)
-  if proc is None:
-    return False
-  pool_key = id(pool)
-  retired = _SUPERVISOR_RETIRE_PIDS_BY_POOL.setdefault(pool_key, set())
-  pid_int = int(getattr(proc, "pid", pid))
-  retired.add(pid_int)
-  if _safe_proc_is_alive(proc, default=False):
-    terminate_fn = getattr(proc, "terminate", None)
-    if callable(terminate_fn):
-      terminate_fn()
-  reap_pool_worker_pids(pool, context=context or "supervisor_retire")
-  return True
-
-
-def reset_supervisor_retire_tracking_for_tests() -> None:
-  """
-  Reset supervisor retire tracking for tests.
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_supervisor_retire_tracking_for_tests()  # doctest: +SKIP
-  """
-  _SUPERVISOR_RETIRE_PIDS_BY_POOL.clear()
+  return _reap_pool_worker_pids(pool, timeout_s=timeout_s, context=context)
 
 
 def _read_proc_stat_fields(pid: int) -> Any:
@@ -1825,28 +1714,6 @@ def list_pool_child_pids_of_self(
   return out
 
 
-def list_ingest_pool_child_pids_of_self(*, self_pid: Any | None = None) -> Any:
-  """
-  Direct children whose cmdline matches ``[worker:ingest-pool]``.
-
-  Thin wrapper over ``list_pool_child_pids_of_self`` preserving the
-  ingest-only census used by ``sync_timedb`` reclaim/abandon paths.
-
-  Args:
-    self_pid (Any | None): Optional parent PID override (tests).
-
-  Returns:
-    Any: List of matching child PIDs.
-
-  Examples:
-    >>> list_ingest_pool_child_pids_of_self(None)  # doctest: +SKIP
-  """
-  return list_pool_child_pids_of_self(
-    cmdline_mark=_INGEST_POOL_WORKER_CMDLINE_MARK,
-    self_pid=self_pid,
-  )
-
-
 def kill_pool_children_by_ppid_census(
   *,
   cmdline_mark: str,
@@ -1922,57 +1789,6 @@ def kill_ingest_pool_children_by_ppid_census(
     context=context,
     keep_pids=keep_pids,
   )
-
-
-def reclaim_excess_ingest_pool_children(
-  pool: Any | None = None,
-  *,
-  expected: Any | None = None,
-  context: str = "",
-) -> Any:
-  """
-  Cull ingest-pool children of main when count exceeds configured processes.
-
-  Keeps alive PIDs from ``pool._pool`` when possible; orphans not registered on
-  the live Pool are SIGKILL'd first. Registered workers are **never** culled
-  even when ``len(keep) > expected`` (retire/replacement races must not
-  SIGKILL the live cohort).
-
-  Args:
-    pool (Any | None): One of ``Any``, ``None``.
-    expected (Any | None): One of ``Any``, ``None``.
-    context (str): String for context.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> reclaim_excess_ingest_pool_children(None, None, "x")  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-
-  if expected is None:
-    expected = int(cfg.get_sync_ingest_pool_processes())
-  expected = max(0, int(expected))
-  children = list_ingest_pool_child_pids_of_self()
-  if len(children) <= expected:
-    return []
-  keep = set(_alive_pool_worker_pids(pool)) if pool is not None else set()
-  keep = {pid for pid in keep if pid in children}
-  # Never truncate keep - registered workers stay alive; only orphans cull.
-  extras = [pid for pid in children if pid not in keep]
-  if not extras:
-    return []
-  log_print(
-    f"ERROR: ingest pool child_ingest over cap alive={len(children)} expected={expected} culling_n={len(extras)} context={context or 'reclaim'}",
-    flush=True,
-  )
-  _sigkill_pool_worker_pids(
-    extras,
-    context=context or "reclaim_excess",
-    blocking_reap_s=0.2,
-  )
-  return extras
 
 
 def warn_unreaped_zombie_children(*, context: str = "") -> None:
@@ -2316,7 +2132,7 @@ def terminate_pool_bounded(
       sigkill_first=bool(abandon_after_kill),
     )
   if abandon_after_kill:
-    # Orphans may sit under main outside pool._pool after retire/swap.
+    # Orphans may sit under main outside pool._pool after a pool swap.
     mark = (
       str(pool_worker_cmdline_mark)
       if pool_worker_cmdline_mark
@@ -2337,9 +2153,6 @@ def terminate_pool_bounded(
       timeout_s=float(timeout_s),
       context=context or "abandon_pool",
     )
-    # RC-8: drop retire tracking for abandoned pool identity so a recycled
-    # ``id(pool)`` cannot inherit a dead cohort's SIGTERM set.
-    _SUPERVISOR_RETIRE_PIDS_BY_POOL.pop(id(active_pool), None)
     return True
   with contextlib.suppress(Exception):
     active_pool.terminate()
@@ -2447,112 +2260,6 @@ def probe_ingest_pool_dispatch(
       flush=True,
     )
     return False
-
-
-def maintain_ingest_pool_after_supervisor_retire(
-  pool: Any,
-  *,
-  pool_health_context: Any | None = None,
-  recreate_pool_fn: Any | None = None,
-) -> Any:
-  """
-  Post-retire health check when ``maxtasksperchild=0`` (supervisor SIGTERM.
-
-    retire).
-
-  Args:
-    pool (Any): Live handle (pool, client, or connection).
-    pool_health_context (Any | None): One of ``Any``, ``None``.
-    recreate_pool_fn (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> maintain_ingest_pool_after_supervisor_retire(None, None, None)
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-
-  global _last_post_retire_maintain_monotonic
-
-  if pool is None:
-    return pool
-  if cfg.get_sync_ingest_pool_maxtasksperchild() > 0:
-    return pool
-  now = time.monotonic()
-  workers_busy = not pool_workers_all_idle(pool)
-  if (
-    workers_busy
-    and _last_post_retire_maintain_monotonic > 0.0
-    and (now - _last_post_retire_maintain_monotonic)
-    < _POST_RETIRE_MAINTAIN_COALESCE_S
-  ):
-    log_print(
-      "INFO: post_retire_maintenance coalesced reason=workers_busy "
-      f"window_s={_POST_RETIRE_MAINTAIN_COALESCE_S:.1f}",
-      flush=True,
-    )
-    return pool
-  _last_post_retire_maintain_monotonic = now
-  reclaim_excess_ingest_pool_children(
-    pool,
-    context="post_retire_maintenance",
-  )
-  reap_pool_worker_pids(pool, context="post_retire_maintenance")
-  reap_zombie_children_of_self(context="post_retire_maintenance")
-  dead_procs = list(_iter_dead_pool_worker_processes(pool))
-  metrics = _pool_recycle_gate_metrics(
-    pool,
-    dead_procs,
-    pool_health_context=pool_health_context,
-  )
-  if (
-    metrics["gap"] > 0
-    or metrics["alive"] < metrics["expected_total"] - metrics["dead_n"]
-  ):
-    log_print(
-      f"WARN: ingest pool replacement lagging alive={metrics['alive']} expected_total={metrics['expected_total']} materialized={metrics['materialized']} gap={metrics['gap']} dead_n={metrics['dead_n']} context=post_retire_maintenance",
-      flush=True,
-    )
-    # RC-M: refuse further retire/swap while replacement is still lagging.
-    return pool
-  # Busy pool: skip dispatch_probe - a 10s apply_async behind long in-flight
-  # tasks raises TimeoutError and was mis-read as a dead taskqueue, driving
-  # reclaim/SIGKILL thrash toward exit 124.
-  if not pool_workers_all_idle(pool):
-    log_print(
-      "INFO: post_retire_maintenance skip_probe reason=workers_busy",
-      flush=True,
-    )
-    return pool
-  if not probe_ingest_pool_dispatch(pool, context="post_retire_maintenance"):
-    if pool_workers_all_idle(pool) and callable(recreate_pool_fn):
-      log_print(
-        "WARN: ingest pool dispatch_probe failed after retire; proactive swap",
-        flush=True,
-      )
-      try:
-        # RC-N: abandon+kill old workers (pool._pool + PPID census) before recreate.
-        terminate_pool_bounded(
-          pool,
-          timeout_s=5.0,
-          context="proactive_swap",
-          kill_workers_first=True,
-          abandon_after_kill=True,
-        )
-        new_pool = recreate_pool_fn()
-        reclaim_excess_ingest_pool_children(
-          new_pool,
-          context="post_proactive_swap",
-        )
-        return new_pool
-      except Exception as exc:
-        log_print(
-          "ERROR: ingest pool proactive swap failed err=%s"
-          % (str(exc).strip() or type(exc).__name__),
-          flush=True,
-        )
-  return pool
 
 
 def close_pool_bounded(
@@ -3835,69 +3542,3 @@ def hard_exit_pool_worker_error(exc: MultiprocessingWorkerExitError) -> None:
     flush=True,
   )
   os._exit(int(exc.exit_code))
-
-
-_COLD_SYNC_TIMEDB_POOL_MAXTASKSPERCHILD = 1
-_INGEST_POOL_KIND_LOG_LABEL = "ingest-pool"
-
-
-def sync_timedb_spawn_pool_recycle_kwargs(*, pool_kind_log_label: Any) -> Any:
-  """
-  Return ``maxtasksperchild`` kwargs for a sync_timedb spawn pool kind.
-
-  Args:
-    pool_kind_log_label (Any): Pool kind log label passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> sync_timedb_spawn_pool_recycle_kwargs(None)  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-
-  if pool_kind_log_label == _INGEST_POOL_KIND_LOG_LABEL:
-    maxtasks = cfg.get_sync_ingest_pool_maxtasksperchild()
-    if maxtasks > 0:
-      return {"maxtasksperchild": int(maxtasks)}
-    return {}
-  return {"maxtasksperchild": _COLD_SYNC_TIMEDB_POOL_MAXTASKSPERCHILD}
-
-
-def create_sync_timedb_spawn_pool(
-  *,
-  processes: Any,
-  initializer: Any,
-  initargs: Any,
-  pool_kind_log_label: Any | None = None,
-) -> Any:
-  """
-  Create a spawn-context ``Pool`` with pool-kind recycle kwargs.
-
-  Args:
-    processes (Any): Processes passed to this helper.
-    initializer (Any): Initializer passed to this helper.
-    initargs (Any): Initargs passed to this helper.
-    pool_kind_log_label (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Raises:
-    ValueError: Raised when ``create_sync_timedb_spawn_pool`` hits a
-    ``ValueError`` failure path.
-
-  Examples:
-    >>> create_sync_timedb_spawn_pool(None, None, None, None)  # doctest: +SKIP
-  """
-  label = str(pool_kind_log_label or "").strip()
-  if not label:
-    raise ValueError(
-      "create_sync_timedb_spawn_pool requires pool_kind_log_label"
-    )
-  return multiprocessing.get_context("spawn").Pool(
-    processes=processes,
-    initializer=initializer,
-    initargs=initargs,
-    **sync_timedb_spawn_pool_recycle_kwargs(pool_kind_log_label=label),
-  )

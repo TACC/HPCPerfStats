@@ -17,7 +17,7 @@ Why the pools are sized as they are is in [Pipeline concurrency](../explanation/
 | E. Codon worker processes   | `subprocess.Popen` stdio servers (`python -m hpcperfstats.dbload.lib.codon_process_worker`) | reused across files, recycled on RSS | one file parse per worker                                                   |
 
 zstd compression runs the zstd CLI through `subprocess`, not a worker pool.
-`create_sync_timedb_spawn_pool` stays off the `sync_timedb` hot path; it lives in `multiprocessing_pool_health.py` for `listend` and metrics only and raises unless those callers pass a pool kind.
+No `sync_timedb` pool is a `multiprocessing.Pool`: ingest, append, populate and the sealed-archive CLI are thread pools, so `multiprocessing_pool_health.py` dead-worker checks find no worker processes there.
 `/dev/shm` and spawn pools are out of scope for `sync_timedb`, and no Valkey job or members bus exists.
 
 ## A. Hot-path thread pools

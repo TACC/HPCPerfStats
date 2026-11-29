@@ -734,17 +734,18 @@ def test_abort_recycle_slow_spawn_warn_not_fatal(monkeypatch):
 
 def test_abort_recycle_exitcode_none_grace(monkeypatch):
   monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 1,
-  )
-  monkeypatch.setattr(
     mph,
     "get_sync_pool_worker_recycle_grace_seconds",
     lambda: 60.0,
   )
   pool = SimpleNamespace(_pool=[_RecycledWorkerNoneExit(), _AliveWorker()])
-  mph.abort_if_pool_workers_dead(pool, context="none_exit")
-  mph.abort_if_pool_workers_dead(pool, context="none_exit")
+  ctx = {"maxtasksperchild": 1}
+  mph.abort_if_pool_workers_dead(
+    pool, context="none_exit", pool_health_context=ctx
+  )
+  mph.abort_if_pool_workers_dead(
+    pool, context="none_exit", pool_health_context=ctx
+  )
 
 
 def test_abort_recycle_grace_reaps_dead_worker_pids(monkeypatch):
@@ -1059,21 +1060,7 @@ def test_reap_pool_worker_pids_logs_reaped(monkeypatch):
   assert any("Pool worker reap context=unit" in line for line in logs)
 
 
-def test_create_sync_timedb_spawn_pool_requires_pool_kind():
-  with pytest.raises(ValueError, match="pool_kind_log_label"):
-    mph.create_sync_timedb_spawn_pool(
-      processes=1,
-      initializer=lambda: None,
-      initargs=(),
-      pool_kind_log_label="",
-    )
-
-
-def test_abort_archive_recycle_healthy_when_ingest_maxtasks_zero(monkeypatch):
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
+def test_abort_archive_recycle_healthy_beside_ingest_pool(monkeypatch):
   monkeypatch.setattr(
     mph,
     "get_sync_pool_worker_recycle_grace_seconds",
@@ -2208,94 +2195,6 @@ def test_recover_does_not_clear_pending_before_new_pool_ready(monkeypatch):
   assert excinfo.value.likely_cause == mph._IDLE_POOL_TASKQUEUE_DEAD_CAUSE
 
 
-def test_maintain_ingest_pool_refuses_swap_while_replacement_lagging(
-  monkeypatch,
-):
-  """RC-M: gap>0 must not proactive-swap."""
-  mph.reset_post_retire_maintain_coalesce_for_tests()
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  monkeypatch.setattr(mph, "reap_pool_worker_pids", lambda *a, **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: None)
-  monkeypatch.setattr(mph, "_iter_dead_pool_worker_processes", lambda pool: [])
-  monkeypatch.setattr(
-    mph,
-    "_pool_recycle_gate_metrics",
-    lambda *a, **k: {
-      "alive": 23,
-      "expected_total": 24,
-      "materialized": 23,
-      "gap": 1,
-      "dead_n": 0,
-    },
-  )
-  probe_calls = []
-  monkeypatch.setattr(
-    mph,
-    "probe_ingest_pool_dispatch",
-    lambda *a, **k: probe_calls.append(True) or False,
-  )
-  recreate_calls = []
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-  out = mph.maintain_ingest_pool_after_supervisor_retire(
-    pool,
-    recreate_pool_fn=lambda: recreate_calls.append(True) or object(),
-  )
-  assert out is pool
-  assert probe_calls == []
-  assert recreate_calls == []
-
-
-def test_maintain_ingest_pool_proactive_swap_abandons_old_pool(monkeypatch):
-  """RC-N: proactive swap must abandon+kill old pool before recreate."""
-  mph.reset_post_retire_maintain_coalesce_for_tests()
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  monkeypatch.setattr(mph, "reap_pool_worker_pids", lambda *a, **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: None)
-  monkeypatch.setattr(mph, "_iter_dead_pool_worker_processes", lambda pool: [])
-  monkeypatch.setattr(
-    mph,
-    "_pool_recycle_gate_metrics",
-    lambda *a, **k: {
-      "alive": 24,
-      "expected_total": 24,
-      "materialized": 24,
-      "gap": 0,
-      "dead_n": 0,
-    },
-  )
-  monkeypatch.setattr(mph, "probe_ingest_pool_dispatch", lambda *a, **k: False)
-  monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: True)
-  terminate_calls = []
-
-  def fake_terminate(pool, **kwargs):
-    terminate_calls.append(dict(kwargs))
-    return True
-
-  monkeypatch.setattr(mph, "terminate_pool_bounded", fake_terminate)
-  monkeypatch.setattr(
-    mph,
-    "reclaim_excess_ingest_pool_children",
-    lambda *a, **k: [],
-  )
-  new_pool = object()
-  old_pool = SimpleNamespace(_pool=[_AliveWorker()])
-  out = mph.maintain_ingest_pool_after_supervisor_retire(
-    old_pool,
-    recreate_pool_fn=lambda: new_pool,
-  )
-  assert out is new_pool
-  assert terminate_calls
-  assert terminate_calls[0].get("abandon_after_kill") is True
-  assert terminate_calls[0].get("kill_workers_first") is True
-  assert terminate_calls[0].get("context") == "proactive_swap"
-
-
 def test_terminate_pool_bounded_abandon_kills_ppid_census_orphans(monkeypatch):
   """Abandon must SIGKILL pool-kind children of main, not only pool._pool."""
   logs = []
@@ -2612,17 +2511,15 @@ def test_terminate_pool_bounded_abandon_no_repopulate_after_kill(monkeypatch):
 
 
 def test_metrics_recycle_not_misread_as_attrition(monkeypatch):
-  """Metrics health context drives recycle classification, not ingest getter."""
+  """The health context's maxtasksperchild alone decides whether a worker
+  with no exit code is a recycle; no context means not a recycle."""
+  del monkeypatch
 
   class _Proc:
     exitcode = None
     pid = 99
 
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  # Without metrics context, ingest getter=0 -> not recycle.
+  # Without a context maxtasksperchild -> not recycle.
   assert mph._dead_worker_exitcode_is_recycle(_Proc(), pool=None) is False
   # With metrics maxtasksperchild in context -> recycle.
   assert (
@@ -2633,7 +2530,7 @@ def test_metrics_recycle_not_misread_as_attrition(monkeypatch):
     )
     is True
   )
-  # Explicit 0 in context must not fall through to ingest getter.
+  # Explicit 0 in context -> not recycle.
   assert (
     mph._dead_worker_exitcode_is_recycle(
       _Proc(),
@@ -2642,73 +2539,6 @@ def test_metrics_recycle_not_misread_as_attrition(monkeypatch):
     )
     is False
   )
-
-
-def test_reclaim_excess_ingest_pool_children_kills_orphans_keeps_pool(
-  monkeypatch,
-):
-  """When child_ingest > configured, cull orphans not in pool._pool."""
-  killed = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_processes",
-    lambda: 2,
-  )
-  monkeypatch.setattr(
-    mph,
-    "list_ingest_pool_child_pids_of_self",
-    lambda: [10, 11, 20, 21],
-  )
-  monkeypatch.setattr(
-    mph,
-    "_sigkill_pool_worker_pids",
-    lambda pids, **kwargs: killed.extend(list(pids)),
-  )
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-  pool = SimpleNamespace(_pool=[_AliveWorker(pid=10), _AliveWorker(pid=11)])
-  culled = mph.reclaim_excess_ingest_pool_children(
-    pool,
-    context="post_retire_maintenance",
-  )
-  assert sorted(culled) == [20, 21]
-  assert sorted(killed) == [20, 21]
-
-
-def test_maintain_ingest_pool_reclaims_when_alive_over_cap(monkeypatch):
-  """Entry reclaim runs even when probe succeeds (no swap path)."""
-  mph.reset_post_retire_maintain_coalesce_for_tests()
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  monkeypatch.setattr(mph, "reap_pool_worker_pids", lambda *a, **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: None)
-  monkeypatch.setattr(mph, "_iter_dead_pool_worker_processes", lambda pool: [])
-  monkeypatch.setattr(
-    mph,
-    "_pool_recycle_gate_metrics",
-    lambda *a, **k: {
-      "alive": 24,
-      "expected_total": 24,
-      "materialized": 24,
-      "gap": 0,
-      "dead_n": 0,
-    },
-  )
-  # Idle so probe still runs (busy path skips probe by design).
-  monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: True)
-  monkeypatch.setattr(mph, "probe_ingest_pool_dispatch", lambda *a, **k: True)
-  reclaim_calls = []
-
-  def fake_reclaim(pool=None, **kwargs):
-    reclaim_calls.append({"pool": pool, **kwargs})
-    return [50, 51]
-
-  monkeypatch.setattr(mph, "reclaim_excess_ingest_pool_children", fake_reclaim)
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-  out = mph.maintain_ingest_pool_after_supervisor_retire(pool)
-  assert out is pool
-  assert reclaim_calls
-  assert reclaim_calls[0].get("context") == "post_retire_maintenance"
 
 
 def test_probe_ingest_pool_dispatch_success_and_failure():
@@ -2758,153 +2588,6 @@ def test_probe_ingest_pool_dispatch_logs_timeout_error_typename(monkeypatch):
   assert any(
     "dispatch_probe failed" in line and "TimeoutError" in line for line in logs
   )
-
-
-def test_maintain_ingest_pool_after_supervisor_retire_noop_when_maxtasks_positive(
-  monkeypatch,
-):
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 1,
-  )
-  probe_calls = []
-  monkeypatch.setattr(
-    mph,
-    "probe_ingest_pool_dispatch",
-    lambda *a, **k: probe_calls.append(True) or True,
-  )
-  pool = object()
-  assert mph.maintain_ingest_pool_after_supervisor_retire(pool) is pool
-  assert probe_calls == []
-
-
-def test_maintain_skips_probe_when_workers_busy(monkeypatch):
-  """Busy post_retire must not dispatch_probe (false TimeoutError thrash)."""
-  mph.reset_post_retire_maintain_coalesce_for_tests()
-  logs = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  monkeypatch.setattr(mph, "reap_pool_worker_pids", lambda *a, **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: None)
-  monkeypatch.setattr(mph, "_iter_dead_pool_worker_processes", lambda pool: [])
-  monkeypatch.setattr(
-    mph,
-    "_pool_recycle_gate_metrics",
-    lambda *a, **k: {
-      "alive": 32,
-      "expected_total": 32,
-      "materialized": 32,
-      "gap": 0,
-      "dead_n": 0,
-    },
-  )
-  monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: False)
-  monkeypatch.setattr(
-    mph, "reclaim_excess_ingest_pool_children", lambda *a, **k: []
-  )
-  monkeypatch.setattr(
-    mph, "log_print", lambda msg, flush=False: logs.append(msg)
-  )
-  probe_calls = []
-  monkeypatch.setattr(
-    mph,
-    "probe_ingest_pool_dispatch",
-    lambda *a, **k: probe_calls.append(True) or False,
-  )
-  recreate_calls = []
-  pool = SimpleNamespace(_pool=[_AliveWorker(pid=i) for i in range(32)])
-  out = mph.maintain_ingest_pool_after_supervisor_retire(
-    pool,
-    recreate_pool_fn=lambda: recreate_calls.append(True) or object(),
-  )
-  assert out is pool
-  assert probe_calls == []
-  assert recreate_calls == []
-  assert any("skip_probe" in line and "workers_busy" in line for line in logs)
-
-
-def test_reclaim_never_kills_registered_pool_workers(monkeypatch):
-  """Census over-cap must cull orphans only - never truncate registered keep."""
-  killed = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_processes",
-    lambda: 2,
-  )
-  # Three registered keep PIDs (> expected=2) plus one orphan.
-  monkeypatch.setattr(
-    mph,
-    "list_ingest_pool_child_pids_of_self",
-    lambda: [10, 11, 12, 99],
-  )
-  monkeypatch.setattr(
-    mph,
-    "_sigkill_pool_worker_pids",
-    lambda pids, **kwargs: killed.extend(list(pids)),
-  )
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-  pool = SimpleNamespace(
-    _pool=[
-      _AliveWorker(pid=10),
-      _AliveWorker(pid=11),
-      _AliveWorker(pid=12),
-    ],
-  )
-  culled = mph.reclaim_excess_ingest_pool_children(
-    pool,
-    context="post_retire_maintenance",
-  )
-  assert culled == [99]
-  assert killed == [99]
-
-
-def test_post_retire_maintain_coalesced_under_load(monkeypatch):
-  """Second maintain within coalesce window while busy skips reclaim+probe."""
-  mph.reset_post_retire_maintain_coalesce_for_tests()
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_ingest_pool_maxtasksperchild",
-    lambda: 0,
-  )
-  monkeypatch.setattr(mph, "reap_pool_worker_pids", lambda *a, **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: None)
-  monkeypatch.setattr(mph, "_iter_dead_pool_worker_processes", lambda pool: [])
-  monkeypatch.setattr(
-    mph,
-    "_pool_recycle_gate_metrics",
-    lambda *a, **k: {
-      "alive": 32,
-      "expected_total": 32,
-      "materialized": 32,
-      "gap": 0,
-      "dead_n": 0,
-    },
-  )
-  monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: False)
-  reclaim_calls = []
-  monkeypatch.setattr(
-    mph,
-    "reclaim_excess_ingest_pool_children",
-    lambda *a, **k: reclaim_calls.append(True) or [],
-  )
-  probe_calls = []
-  monkeypatch.setattr(
-    mph,
-    "probe_ingest_pool_dispatch",
-    lambda *a, **k: probe_calls.append(True) or True,
-  )
-  logs = []
-  monkeypatch.setattr(
-    mph, "log_print", lambda msg, flush=False: logs.append(msg)
-  )
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-  assert mph.maintain_ingest_pool_after_supervisor_retire(pool) is pool
-  assert len(reclaim_calls) == 1
-  assert probe_calls == []
-  assert mph.maintain_ingest_pool_after_supervisor_retire(pool) is pool
-  assert len(reclaim_calls) == 1
-  assert probe_calls == []
-  assert any("coalesced" in line and "workers_busy" in line for line in logs)
 
 
 def test_full_redispatch_thrash_triggers_immediate_recover_same_round(
@@ -3259,30 +2942,3 @@ def test_idle_redispatch_skipped_when_skip_fn_returns_populate_wait(
   assert redispatch_calls["n"] == 0
   assert not any("redispatch round=" in line for line in logs)
   assert any("redispatch skipped" in line for line in logs)
-
-
-def test_supervisor_retire_sigterm_counts_as_healthy_recycle(monkeypatch):
-  retired = {"terminate": False, "is_alive": True}
-
-  class _Proc:
-    pid = 4242
-    exitcode = None
-
-    def is_alive(self):
-      return retired["is_alive"]
-
-    def terminate(self):
-      retired["terminate"] = True
-      retired["is_alive"] = False
-      self.exitcode = -15
-
-  worker = _Proc()
-  pool = SimpleNamespace(_pool=[worker])
-  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda *_a, **_k: [])
-  mph.reset_supervisor_retire_tracking_for_tests()
-  try:
-    assert mph.retire_pool_worker_pid(pool, 4242, context="test") is True
-    assert retired["terminate"] is True
-    assert mph._dead_worker_exitcode_is_recycle(worker, pool=pool) is True
-  finally:
-    mph.reset_supervisor_retire_tracking_for_tests()

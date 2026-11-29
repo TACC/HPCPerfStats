@@ -162,7 +162,6 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_ingest_max_file_read_bytes"),
   ("PIPELINE", "sync_ingest_stream_duplicate_scan_bytes"),
   ("PIPELINE", "sync_ingest_db_complete_tail_window_lines"),
-  ("PIPELINE", "sync_ingest_pool_maxtasksperchild"),
   ("PIPELINE", "sync_ingest_malloc_trim_after_file"),
   ("PIPELINE", "sync_timedb_mem_telemetry"),
   ("PIPELINE", "sync_cgroup_admit_headroom_mib"),
@@ -359,7 +358,6 @@ INI_OPTION_DEFAULTS = {
   "sync_ingest_max_file_read_bytes": "536870912",
   "sync_ingest_stream_duplicate_scan_bytes": "8388608",
   "sync_ingest_db_complete_tail_window_lines": "500",
-  "sync_ingest_pool_maxtasksperchild": "0",
   "sync_ingest_malloc_trim_after_file": "no",
   "sync_timedb_mem_telemetry": "no",
   "sync_cgroup_admit_headroom_mib": "4096",
@@ -4192,25 +4190,6 @@ def get_sync_ingest_db_complete_tail_window_lines() -> Any:
     1,
     _pipeline_getint("sync_ingest_db_complete_tail_window_lines"),
   )
-
-
-def get_sync_ingest_pool_maxtasksperchild() -> Any:
-  """
-  Recycle ingest-pool workers after N tasks; 0 unlimited (default 0).
-
-  When 0, supervisor retires on failure/RSS only. Archive and sealed-archive
-  spawn pools always use maxtasksperchild=1.
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_pool_maxtasksperchild``: concrete type depends on inputs
-    and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_ingest_pool_maxtasksperchild()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return max(0, _pipeline_getint("sync_ingest_pool_maxtasksperchild"))
 
 
 def get_sync_ingest_malloc_trim_after_file() -> Any:

@@ -161,6 +161,7 @@ None has a replacement unless the table names one.
 | `listend_db_ingest_proc_peak_lookup_chunk`                                          | None; proc peak-merge runs in the upsert, with no DB lookup                |
 | `sync_ingest_cooperative_recycle_rss_fraction`                                      | None                                                                       |
 | `sync_ingest_rss_recheck_delay_ms`                                                  | None                                                                       |
+| `sync_ingest_pool_maxtasksperchild`                                                 | None; ingest runs in threads and recycles no worker process                |
 | `metrics_scheduler_mode = global_fifo` (value)                                      | Ran the same scheduler as `global_priority` and reads as `global_priority` |
 
 ## 2026-11-21: PG18 `host_data` in double precision
