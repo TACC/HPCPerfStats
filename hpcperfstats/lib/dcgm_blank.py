@@ -91,18 +91,12 @@ def is_dcgm_numeric_blank(value: Any) -> bool:
   return is_dcgm_fp64_blank(value) or is_dcgm_int64_blank(value)
 
 
-def nan_out_dcgm_numeric_blanks(
-  values: Any,
-  copy: bool = True,
-) -> np.ndarray:
+def nan_out_dcgm_numeric_blanks(values: Any) -> np.ndarray:
   """
-  Replace DCGM blank-family entries with NaN on a float64 array.
+  Replace DCGM blank-family entries with NaN on a float64 copy.
 
   Args:
-    values (Any): Numeric series or ndarray of DCGM telemetry.
-    copy (bool): When True (default), copy before mutating. When False,
-      mutate ``values`` in place if it is already a writeable float64
-      ndarray.
+    values (Any): Numeric series or ndarray of DCGM telemetry; never mutated.
 
   Returns:
     np.ndarray: Float64 array with blank-family entries set to NaN.
@@ -117,10 +111,7 @@ def nan_out_dcgm_numeric_blanks(
   arr = np.asarray(values, dtype=np.float64)
   if arr.size == 0:
     return arr.copy() if arr.ndim else np.asarray([], dtype=np.float64)
-  if copy or not getattr(arr, "flags", None) or not arr.flags.writeable:
-    out = arr.copy()
-  else:
-    out = arr
+  out = arr.copy()
   blank = np.isfinite(out) & (out >= DCGM_FP64_BLANK)
   out[blank] = np.nan
   return out

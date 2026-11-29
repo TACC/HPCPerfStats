@@ -175,13 +175,14 @@ def test_nvidia_bitwise_or_values_uses_finite_non_blank_bits():
   assert _nvidia_bitwise_or_values(series) == float(acc & mask64)
 
 
-def test_nan_out_dcgm_numeric_blanks_can_mutate_in_place():
-  """Blank family values become NaN without requiring a second array copy."""
+def test_nan_out_dcgm_numeric_blanks_leaves_input_unchanged():
+  """Blank family values become NaN in a copy; the caller's array is kept."""
   arr = np.array([1.0, float(DCGM_FP64_BLANK)], dtype=np.float64)
-  out = nan_out_dcgm_numeric_blanks(arr, copy=False)
-  assert out is arr
+  out = nan_out_dcgm_numeric_blanks(arr)
+  assert out is not arr
   assert np.isnan(out[1])
   assert out[0] == 1.0
+  assert arr[1] == float(DCGM_FP64_BLANK)
 
 
 def test_groupby_sum_min_count_keeps_all_nan_as_nan():

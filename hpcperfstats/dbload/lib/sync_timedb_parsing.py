@@ -1400,7 +1400,7 @@ def _nvidia_nan_out_dcgm_blanks(nv_df: Any) -> Any:
   blank = np.isfinite(vals) & (vals >= DCGM_FP64_BLANK)
   if not blank.any():
     return nv_df
-  cleaned = nan_out_dcgm_numeric_blanks(vals, copy=True)
+  cleaned = nan_out_dcgm_numeric_blanks(vals)
   out = nv_df.copy()
   out["value"] = cleaned
   return out
