@@ -167,10 +167,6 @@ esac],
 if test "x$ib_mad_dlopen" = xtrue; then
   infiniband=true
   AC_MSG_NOTICE([InfiniBand MAD: runtime libibmad dlopen (vendored third_party/ibmad-shim)])
-elif test "x$infiniband" = xfalse; then
-  :
-elif test "x$infiniband" = x; then
-  MONITOR_CFG_INFINIBAND_LIBS
 elif test "x$infiniband" != xfalse; then
   MONITOR_CFG_INFINIBAND_LIBS
 fi
@@ -207,11 +203,10 @@ AC_ARG_ENABLE([gpu],
 esac],
 [gpu=auto])
 
-dnl Round 2 (D19): libdcgm and libnvidia-ml are dlopen()ed at runtime on every arch (vendored
+dnl libdcgm and libnvidia-ml are dlopen()ed at runtime on every arch (vendored
 dnl third_party/nvidia-dcgm and third_party/nvidia-nvml headers), so one RPM runs on CPU-only,
 dnl Grace-only and GPU nodes and the build host needs neither DCGM nor an NVIDIA GPU. No
 dnl build-time lspci autodetect: nvidia_gpu probes at runtime and disables itself without GPUs.
-gpu_dlopen=true
 gpu_autodetect_result="not-run"
 if test "x$gpu" = "xauto"; then
   gpu=true
@@ -238,7 +233,6 @@ else
   AC_MSG_NOTICE([GPU summary: disabled; detect=${gpu_autodetect_result}])
 fi
 AM_CONDITIONAL([GPU], [test x$gpu = xtrue])
-AM_CONDITIONAL([GPU_DLOPEN], [test x$gpu = xtrue -a x$gpu_dlopen = xtrue])
 AM_CONDITIONAL([MONITOR_USE_DCGM_VENDOR_INCLUDES],
   [test "x$gpu" = "xtrue"])
 
@@ -374,7 +368,6 @@ elif test "x$opa_link" = xtrue; then
 fi
 AM_CONDITIONAL([OPA], [test x$opa = xtrue])
 AM_CONDITIONAL([OPA_MAD_DLOPEN], [test x$opa = xtrue -a x$opa_mad_dlopen = xtrue])
-AM_CONDITIONAL([OPA_LINK], [test x$opa = xtrue -a x$opa_mad_dlopen != xtrue])
 
 AC_ARG_ENABLE([metric-profiler],
 [AS_HELP_STRING([--enable-metric-profiler], [Enable per-collect timing profiler (default: no)])],
@@ -406,7 +399,6 @@ if test "x$metric_profiler" = xtrue; then
 fi
 AC_SUBST([METRIC_PROFILER_CPPFLAG])
 AC_SUBST([METRIC_PROFILER_BACKEND_CPPFLAG])
-AM_CONDITIONAL([METRIC_PROFILER], [test x$metric_profiler = xtrue])
 AM_CONDITIONAL([METRIC_PROFILER_BACKEND_EBPF],
   [test x$metric_profiler = xtrue && test x$metric_profiler_backend = xebpf])
 
@@ -438,13 +430,13 @@ AS_IF([test x$shared_node_multi_jid = xtrue],
 
 dnl Static libev.a (prefix-static, foreign cross) needs -lm on the probe link; try that first.
 have_libev=no
-AC_SEARCH_LIBS([ev_run], [ev], [have_libev=yes libev=yes],
+AC_SEARCH_LIBS([ev_run], [ev], [have_libev=yes],
   [], [-lm])
 if test "x${have_libev}" != xyes; then
-  AC_SEARCH_LIBS([ev_run], [ev], [libev=yes],
+  AC_SEARCH_LIBS([ev_run], [ev], [],
     [AC_MSG_ERROR([Failed to find libev])])
 fi
-AC_CHECK_HEADERS([ev.h], [ev=true], [AC_MSG_ERROR([Failed to find header ev.h])])
+AC_CHECK_HEADERS([ev.h], [], [AC_MSG_ERROR([Failed to find header ev.h])])
 
 if test "x$enable_all_static" = xyes; then
   if test -n "$MONITOR_SHARED_LIBS"; then
@@ -485,10 +477,7 @@ if test "x$beegfs" = "xtrue"; then
   MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_BEEGFS"
 fi
 if test "x$gpu" = "xtrue"; then
-  MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_GPU"
-  if test "x$gpu_dlopen" = "xtrue"; then
-    MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_GPU_DCGM_DLOPEN"
-  fi
+  MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_GPU -DMONITOR_GPU_DCGM_DLOPEN"
 fi
 if test "x$amd_gpu" = "xtrue"; then
   MONITOR_FEATURE_CPPFLAGS="$MONITOR_FEATURE_CPPFLAGS -DMONITOR_WITH_AMD_GPU"

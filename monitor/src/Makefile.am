@@ -1,10 +1,3 @@
-ACLOCAL_AMFLAGS = -I m4
-
-# Compile monitor C sources as C.
-
-AM_DISTCHECK_CONFIGURE_FLAGS = \
-  --with-systemduserunitdir=$$dc_install_base/$(systemduserunitdir)
-
 if HAVE_SYSTEMD
 systemduserunit_DATA = \
 	hpcperfstats.service \
@@ -24,10 +17,6 @@ monitor_capability_slug.h: $(top_srcdir)/scripts/emit_build_capabilities.py
 	  --header "$(abs_builddir)/monitor_capability_slug.h" \
 	  --skip-json
 
-STATS_DIR_PATH = /var/log/hpcperfstats
-STATS_LOCK_PATH = /var/lock/hpcperfstats
-JOBID_FILE_PATH = /var/run/stats_jobid
-
 # rabbitmq-c 0.9+ handshake/RPC timeout APIs (stats_buffer.c). Empty this when linking pre-0.9 headers.
 MONITOR_AMQP_TIMEOUT_CPPFLAGS = \
 	-DHAVE_AMQP_SET_RPC_TIMEOUT=1 \
@@ -37,9 +26,6 @@ hpcperfstatsd_CPPFLAGS = \
 	-D_GNU_SOURCE \
 	-DSTATS_PROGRAM=\"@PACKAGE@\" \
 	-DSTATS_VERSION=\"@PACKAGE_VERSION@\" \
-	-DSTATS_DIR_PATH=\"$(STATS_DIR_PATH)\" \
-	-DSTATS_LOCK_PATH=\"$(STATS_LOCK_PATH)\" \
-	-DJOBID_FILE_PATH=\"$(JOBID_FILE_PATH)\" \
 	@CPU_COUNTER_BACKEND_CPPFLAG@ \
 	@MONITOR_FEATURE_CPPFLAGS@ \
 	@METRIC_PROFILER_CPPFLAG@ \
@@ -379,13 +365,10 @@ TYPES += \
 	nvidia_gpu_dcgm_field.c \
 	nvidia_gpu_nvml.c \
 	nvidia_gpu_nvml_convert.c
-if GPU_DLOPEN
 hpcperfstatsd_SOURCES += \
 	dcgm_gpu_dyn.c \
 	dcgm_gpu_dyn.h \
-	dcgm_gpu_api.h
-endif
-hpcperfstatsd_SOURCES += \
+	dcgm_gpu_api.h \
 	nvidia_gpu.h \
 	nvidia_gpu_estimate.c \
 	nvidia_gpu_estimate.h \

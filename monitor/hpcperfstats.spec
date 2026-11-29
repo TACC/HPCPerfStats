@@ -39,7 +39,7 @@ BuildRequires: pkgconfig
 BuildRequires: systemd-rpm-macros
 BuildRequires: gzip
 BuildRequires: tar
-# configure auto-detects NVIDIA/AMD GPUs via lspci during %%build.
+# configure auto-detects AMD and Intel data center GPUs via lspci during %%build.
 BuildRequires: pciutils
 # InfiniBand (libibmad + headers): omit on hosts where IB support is unwanted.
 # Omni-Path STL MAD (--enable-opa): optional; requires Cornelis/Intel IFS liboib_utils.
@@ -91,7 +91,6 @@ export JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 export HPC_BUNDLE_RELEASE_BUILD=0
 export HPC_BUNDLE_ENABLE_DEBUG=1
 export CFLAGS="%{optflags} -g3 -ggdb3 -fno-omit-frame-pointer -fno-inline"
-export CXXFLAGS="${CFLAGS}"
 export LDFLAGS="${LDFLAGS:-} -Wl,--build-id=sha1"
 %else
 export HPC_BUNDLE_RELEASE_BUILD=1
