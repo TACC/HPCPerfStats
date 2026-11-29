@@ -643,8 +643,8 @@ def _build_group(
         "type": pair[0],
         "event": pair[1],
         "class": cls,
-        "host_fraction": round(count / n, 4) if n else 0.0,
-        "all_zero_fraction": round(all_zero[pair] / n, 4) if n else 0.0,
+        "host_fraction": round(count / n, 4),
+        "all_zero_fraction": round(all_zero[pair] / n, 4),
         "stages": sorted(stages),
         "last_consumed_at": max(stages.values()) if stages else None,
       }
@@ -662,11 +662,7 @@ def _build_group(
   majority_host = next(
     (h for h in hosts if gap_sig_by_host[h] == majority_sig), None
   )
-  majority_gaps = (
-    gaps_by_host.get(majority_host, frozenset())
-    if majority_host
-    else frozenset()
-  )
+  majority_gaps = gaps_by_host.get(majority_host, frozenset())
   outliers = []
   for host in hosts:
     if gap_sig_by_host[host] == majority_sig:
