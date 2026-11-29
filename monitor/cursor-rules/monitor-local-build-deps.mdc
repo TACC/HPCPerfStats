@@ -41,7 +41,7 @@ Export when using the local prefix:
 
 Typical minimal configure for bring-up:
 
-- `../configure --disable-infiniband --disable-mic --disable-gpu --disable-amd-gpu --disable-opa --disable-lustre --with-systemduserunitdir=no`
+- `../configure --disable-infiniband --disable-gpu --disable-amd-gpu --disable-intel-gpu --disable-lustre --disable-beegfs --with-systemduserunitdir=no`
 
 CPU backend:
 

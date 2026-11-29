@@ -1,6 +1,6 @@
 /* lustre_osc: several OSCs share one mount row, and the row must publish the sum of the current
- * OSC lifetime counters on every tick. The old stats_inc path re-added each lifetime onto the
- * persisting row, so tick 2 published twice the lifetime sum. */
+ * OSC lifetime counters on every tick, never re-add a lifetime onto the persisting row (which
+ * would publish twice the lifetime sum on tick 2). */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

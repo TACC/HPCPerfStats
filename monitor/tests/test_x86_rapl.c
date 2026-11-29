@@ -1,7 +1,7 @@
 /* x86_rapl: per-socket RAPL energy from the perf power PMU with powercap fallback.
  *
- * Readings are running totals in mJ (the old AMD path added a whole cumulative reading per sample
- * with stats_inc), published modulo 2^32 for the W=32 keys. Perf and powercap agree within 0.4% on
+ * Readings are running totals in mJ since begin (never a whole cumulative reading added per
+ * sample), published modulo 2^32 for the W=32 keys. Perf and powercap agree within 0.4% on
  * every measured x86 class; SPR Max (HBM only) has no energy-ram event and no dram zone. */
 #include <assert.h>
 #include <errno.h>
