@@ -399,6 +399,48 @@ def test_clone_capable(tmp_path):
   assert tca.clone_capable("/nonexistent/dir/x.tar") is False
 
 
+def test_transient_probe_errors_are_not_cached(tmp_path, monkeypatch):
+  """A full disk or fd exhaustion during the probe is not "cannot clone"."""
+  tar = str(tmp_path / "2026-07-31.tar")
+  logged = []
+  monkeypatch.setattr(tca, "log_print", lambda m, **_k: logged.append(m))
+  with mock.patch.object(
+    tca.os, "pwrite", side_effect=OSError(errno.ENOSPC, "full")
+  ):
+    assert tca.clone_capable(tar) is False
+  assert tca._CLONE_CAPABLE == {}
+  with mock.patch.object(
+    tca.os, "open", side_effect=OSError(errno.EMFILE, "fds")
+  ):
+    assert tca.clone_capable(tar) is False
+  assert tca._CLONE_CAPABLE == {}
+  assert len(logged) == 1 and "errno=ENOSPC" in logged[0]
+  assert tca.clone_capable(tar) is True
+  assert list(tca._CLONE_CAPABLE.values()) == [True]
+
+
+def test_unsupported_clone_ioctl_is_cached(tmp_path):
+  tar = str(tmp_path / "2026-07-31.tar")
+  with mock.patch.object(
+    tca, "_clone_range", side_effect=OSError(errno.EOPNOTSUPP, "no")
+  ):
+    assert tca.clone_capable(tar) is False
+  assert list(tca._CLONE_CAPABLE.values()) == [False]
+  assert tca.clone_capable(tar) is False
+
+
+@pytest.mark.parametrize("err", [errno.ENOSPC, errno.EMFILE])
+def test_transient_clone_error_in_append_does_not_mark_pair(tmp_path, err):
+  """A transient clone error rolls the append back, never notes a copy."""
+  tar = str(tmp_path / "2026-07-31.tar")
+  paths = _raw(tmp_path, [5000])
+  with mock.patch.object(tca, "_clone_range", side_effect=OSError(err, "x")):
+    with pytest.raises(OSError):
+      tca.clone_append(tar, paths)
+  assert False not in tca._CLONE_CAPABLE.values()
+  assert tca.clone_capable(tar, sample_path=paths[0]) is True
+
+
 def test_copy_fallback_cache_does_not_leak_into_clone_capable(tmp_path):
   """Copy fallback then clone_capable in one process (the xdist order)."""
   me = os.path.abspath(__file__)

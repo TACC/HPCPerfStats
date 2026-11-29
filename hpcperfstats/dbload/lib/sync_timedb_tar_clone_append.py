@@ -46,7 +46,10 @@ Attributes:
   COPY_CHUNK: ``dd`` block size for the copy fallback.
   _ALIGN_PAD_MAX_TRIES: Bound on the header alignment loop.
   _CLONE_CAPABLE: Process-local cache of clone capability by
-    ``(raw st_dev, tar dir st_dev)``.
+    ``(raw st_dev, tar dir st_dev)``; holds only definitive probe answers.
+  _PROBE_UNKNOWN_LOG_INTERVAL_S: Minimum seconds between "clone probe
+    unknown" lines for one directory.
+  _PROBE_UNKNOWN_LOG_STATE: Per-directory rate-limit state for that line.
   _OWNER_NAMES: Process-local uid/gid to user/group name cache.
 """
 
@@ -92,6 +95,8 @@ ZERO_TAIL_MAX = 1 << 20
 COPY_CHUNK = 8 << 20
 _ALIGN_PAD_MAX_TRIES = 16
 _CLONE_CAPABLE: dict[tuple[int, int], bool] = {}
+_PROBE_UNKNOWN_LOG_INTERVAL_S = 300.0
+_PROBE_UNKNOWN_LOG_STATE: dict[str, dict[str, float]] = {}
 _OWNER_NAMES: dict[tuple[str, int], str] = {}
 
 
@@ -447,8 +452,10 @@ def clone_capable(tar_path: str, sample_path: str | None = None) -> bool:
 
   Probes once per ``(raw device, tar directory device)`` pair by cloning one
   block between two unnamed ``O_TMPFILE`` files in the tar directory (no
-  residue on any exit) and caches the answer for the process. A raw file on
-  a different device than the tar can never clone.
+  residue on any exit) and caches a definitive answer for the process. A
+  probe that hit a transient error (full disk, out of fds) returns False for
+  this call only and probes again next call. A raw file on a different
+  device than the tar can never clone.
 
   Args:
     tar_path (str): Daily tar (need not exist; its directory must).
@@ -472,23 +479,33 @@ def clone_capable(tar_path: str, sample_path: str | None = None) -> bool:
   if src_dev != dir_dev:
     return False
   if key not in _CLONE_CAPABLE:
-    _CLONE_CAPABLE[key] = _probe_clone(tar_dir)
+    probed = _probe_clone(tar_dir)
+    if probed is None:
+      return False
+    _CLONE_CAPABLE[key] = probed
   return _CLONE_CAPABLE[key]
 
 
-def _probe_clone(directory: str) -> bool:
+def _probe_clone(directory: str) -> bool | None:
   """
-  Return True when ``FICLONERANGE`` works between files in ``directory``.
+  Return whether ``FICLONERANGE`` works between files in ``directory``.
+
+  Only an errno in ``CLONE_FALLBACK_ERRNOS`` (the same answers that switch an
+  append to the copy fallback) or a platform without ``O_TMPFILE`` is a
+  definitive False. Any other ``OSError`` (ENOSPC, EMFILE, ENFILE, EINTR,
+  EAGAIN, ENOMEM, EPERM, ...) leaves the answer unknown: it returns None and
+  logs at most once per ``_PROBE_UNKNOWN_LOG_INTERVAL_S`` per directory.
 
   Args:
     directory (str): Directory on the filesystem to probe.
 
   Returns:
-    bool: Clone result; False when ``O_TMPFILE`` or the clone fails.
+    bool | None: True or False when known; None when an error left the
+      answer unknown (the caller must not cache it).
 
   Examples:
-    >>> _probe_clone("/nonexistent")
-    False
+    >>> _probe_clone("/tmp") in (True, False, None)
+    True
   """
   fds: list[int] = []
   try:
@@ -497,8 +514,24 @@ def _probe_clone(directory: str) -> bool:
     os.pwrite(fds[0], b"\1" * ALIGN, 0)
     _clone_range(fds[0], fds[1], 0)
     return True
-  except OSError, AttributeError:
+  except AttributeError:
     return False
+  except OSError as exc:
+    if exc.errno in CLONE_FALLBACK_ERRNOS:
+      return False
+    from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+      _rate_limited_day_info_log,
+    )
+
+    _rate_limited_day_info_log(
+      _PROBE_UNKNOWN_LOG_STATE,
+      directory,
+      f"WARN: clone probe unknown dir={directory} "
+      f"errno={errno.errorcode.get(exc.errno or 0, exc.errno)} err={exc}",
+      interval_s=_PROBE_UNKNOWN_LOG_INTERVAL_S,
+      log_fn=log_print,
+    )
+    return None
   finally:
     for fd in fds:
       os.close(fd)
@@ -511,7 +544,9 @@ def note_clone_capability(
   Record what an append actually saw so the estimate follows reality.
 
   A batch that wrote no data (only empty files) says nothing and is ignored;
-  any copied member marks the pair as not clone-capable.
+  any copied member marks the pair as not clone-capable. A member is copied
+  only after a ``CLONE_FALLBACK_ERRNOS`` clone error; any other clone error
+  (ENOSPC, EMFILE, ...) rolls the append back and never reaches this call.
 
   Args:
     tar_path (str): Daily tar the append wrote.
