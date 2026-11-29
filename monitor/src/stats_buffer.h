@@ -19,7 +19,6 @@ struct stats_buffer {
   char *sf_port;
   char *sf_user;
   char *sf_password;
-  unsigned int sf_empty : 1;
 };
 
 struct sf_queue {

@@ -11,8 +11,6 @@
 #include <stdint.h>
 #include <sys/fcntl.h>
 #include <sys/time.h>
-#include <sys/stat.h>
-#include <sys/types.h>
 #include <ev.h>
 
 #include "daemonize.h"
@@ -21,13 +19,11 @@
 #include "fileio.h"
 #include "string1.h"
 #include "stats.h"
-#include "collect.h"
 #include "collect_tier.h"
 #include "dcgm_watch_policy.h"
 #include "stats_buffer.h"
 #include "stats_buffer_debug_shm.h"
 #include "stats_buffer_rmq_policy.h"
-#include "metric_profiler.h"
 #include "trace.h"
 #include "pscanf.h"
 #include "hwdetect.h"

@@ -55,7 +55,7 @@ static void test_set_ref_remv(void)
   assert(dict_ref(&d, "beta") == k_beta);
   assert(dict_ref(&d, "missing") == NULL);
 
-  removed = dict_remv(&d, "alpha");
+  removed = dict_entry_remv(&d, dict_entry_ref(&d, dict_strhash("alpha"), "alpha"));
   assert(removed == k_alpha);
   assert(dict_ref(&d, "alpha") == NULL);
   assert(dict_ref(&d, "beta") == k_beta);

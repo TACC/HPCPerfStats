@@ -61,7 +61,7 @@ static void test_set_missing_keeps_value_and_set_clears(void)
   assert(s->s_val[1] == 43ULL);
 
   stats_set_missing(s, "active", STATS_SENTINEL_NOT_PRESENT);
-  stats_inc(s, "active", 5ULL);
+  stats_set(s, "active", 5ULL);
   assert(s->s_val_state[2] == STATS_SENTINEL_OK);
   assert(s->s_val[2] == 5ULL);
   teardown_type();
@@ -149,11 +149,6 @@ static void test_cycle_reset_marks_active_keys_only(void)
     assert(s2->s_val_state[k] == STATS_SENTINEL_NOT_UPDATED);
     assert(s->s_val[k] == 100ULL + k);
   }
-
-  /* stats_inc accumulators continue from s_val across the reset. */
-  stats_inc(s, "mem_total", 1ULL);
-  assert(s->s_val[0] == 101ULL);
-  assert(s->s_val_state[0] == STATS_SENTINEL_OK);
   teardown_type();
 }
 

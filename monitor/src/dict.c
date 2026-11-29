@@ -106,11 +106,9 @@ static int dict_resize(struct dict *dict, size_t new_table_len)
   return 0;
 }
 
-void dict_shrink(struct dict *dict, size_t hint)
+/* Reset the table once its last key is gone and dummy slots fill over a third of it. */
+static void dict_shrink(struct dict *dict)
 {
-  /* TODO: size the shrunken table from hint. */
-  (void)hint;
-
   if (dict->d_count == 0 && dict->d_load > dict->d_table_len / 3) {
     memset(dict->d_table, 0, dict->d_table_len * sizeof(struct dict_entry));
     dict->d_load = 0;
@@ -214,7 +212,7 @@ out_exist:
   return 0;
 }
 
-char *dict_entry_remv(struct dict *dict, struct dict_entry *ent, int may_resize)
+char *dict_entry_remv(struct dict *dict, struct dict_entry *ent)
 {
   char *key;
 
@@ -226,26 +224,10 @@ char *dict_entry_remv(struct dict *dict, struct dict_entry *ent, int may_resize)
     ent->d_hash = DICT_HASH_DUMMY;
     ent->d_key = NULL;
     dict->d_count--;
-    if (may_resize)
-      dict_shrink(dict, dict->d_count);
+    dict_shrink(dict);
   }
 
   return key;
-}
-
-char *dict_remv(struct dict *dict, const char *key)
-{
-  hash_t hash;
-  struct dict_entry *ent;
-
-  if (dict == NULL || key == NULL)
-    return NULL;
-  hash = dict_strhash(key);
-  ent = dict_entry_ref(dict, hash, key);
-  if (ent == NULL)
-    return NULL;
-
-  return dict_entry_remv(dict, ent, 1);
 }
 
 char *dict_ref(struct dict *dict, const char *key)

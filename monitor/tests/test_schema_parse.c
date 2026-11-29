@@ -10,7 +10,6 @@ static void free_entry(struct schema_entry *se)
   if (se == NULL)
     return;
   free(se->se_unit);
-  free(se->se_desc);
   free(se);
 }
 

@@ -66,14 +66,15 @@ static void test_snprintf_stats_row_sparse_tiers(void)
   assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_FULL) > 0);
   assert(strcmp(buf, "host_tt dev0 @full 100 200 300 400") == 0);
 
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), &type, s) > 0);
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_LEGACY) > 0);
   assert(strstr(buf, "@fast") == NULL);
   assert(strstr(buf, "@full") == NULL);
   assert(strcmp(buf, "host_tt dev0 100 200 300 400") == 0);
 
-  assert(stats_format_snprintf_stats_row(NULL, sizeof(buf), &type, s) == -1);
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), NULL, s) == -1);
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), &type, NULL) == -1);
+  assert(stats_format_snprintf_stats_row_tier(NULL, sizeof(buf), &type, s, STATS_ROW_LEGACY) == -1);
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), NULL, s, STATS_ROW_LEGACY) == -1);
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, NULL, STATS_ROW_LEGACY) ==
+         -1);
 
   free_test_stats(s);
   schema_destroy(&type.st_schema);
@@ -96,16 +97,16 @@ static void test_snprintf_stats_row_sentinels(void)
   s->s_val_state[0] = STATS_SENTINEL_COUNTER_RESET;
   s->s_val_state[2] = STATS_SENTINEL_NOT_PRESENT;
 
-  assert(stats_format_value_sentinels() == 1);
   assert(stats_format_value_sentinel(s, 0) == STATS_SENTINEL_COUNTER_RESET);
   assert(stats_format_value_sentinel(s, 1) == 0);
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), &type, s) > 0);
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_LEGACY) > 0);
   assert(strcmp(buf, "host_tt dev0 -11 8 -2") == 0);
-  assert(stats_format_snprintf_stats_row(tiny, sizeof(tiny), &type, s) >= (int)sizeof(tiny));
+  assert(stats_format_snprintf_stats_row_tier(tiny, sizeof(tiny), &type, s, STATS_ROW_LEGACY) >=
+         (int)sizeof(tiny));
 
   stats_format_set_value_sentinels(0);
   assert(stats_format_value_sentinel(s, 0) == 0);
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), &type, s) > 0);
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_LEGACY) > 0);
   assert(strcmp(buf, "host_tt dev0 7 8 9") == 0);
   stats_format_set_value_sentinels(1);
 
@@ -137,10 +138,6 @@ static void test_sparse_rows(void)
   assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_FAST) > 0);
   assert(strcmp(buf, "host_tt dev0 @fast 100 300") == 0);
 
-  /* The legacy wrapper must stay byte-identical to the old format. */
-  assert(stats_format_snprintf_stats_row(buf, sizeof(buf), &type, s) > 0);
-  assert(strcmp(buf, "host_tt dev0 100 200 300 400") == 0);
-
   free_test_stats(s);
   schema_destroy(&type.st_schema);
 }
@@ -156,7 +153,6 @@ static void test_schema_line_with_slow_suffix(void)
   assert(stats_format_schema_entry_suffix(suf, sizeof(suf), se) > 0);
   assert(strcmp(suf, ",E,U=B,R=S") == 0);
   free(se->se_unit);
-  free(se->se_desc);
   free(se);
 }
 

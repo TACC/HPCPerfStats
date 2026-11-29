@@ -230,40 +230,6 @@ void stats_runtime_collect_enabled_metrics(int require_selected)
 #endif
 }
 
-void stats_runtime_main_prepare_types(const stats_runtime_main_prepare_spec *spec)
-{
-  size_t i = 0;
-  struct stats_type *type;
-
-  if (spec == NULL)
-    return;
-
-  stats_runtime_install_collect_tier_hook();
-  auto_disable_optional_stats_by_lspci();
-
-  if (spec->enable_all) {
-    i = 0;
-    while ((type = stats_type_for_each(&i)) != NULL)
-      type->st_enabled = 1;
-  }
-
-  i = 0;
-  while ((type = stats_type_for_each(&i)) != NULL) {
-    if (!type->st_enabled)
-      continue;
-    if (stats_type_init(type) < 0) {
-      monitor_log_error("stats_runtime: disabling `%s` due to init failure\n", type->st_name);
-      type->st_enabled = 0;
-      continue;
-    }
-    collect_tier_apply_to_type(type);
-    if (spec->select_all)
-      type->st_selected = 1;
-  }
-  if (spec->call_begin)
-    stats_runtime_begin_enabled_types();
-}
-
 int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
                                 const struct stats_sink_ops *sink, int require_selected)
 {
@@ -284,11 +250,6 @@ int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
 void stats_runtime_set_collect_phase(enum collect_phase phase)
 {
   collect_tier_set_phase(phase);
-}
-
-int stats_schema_key_active_this_phase(const struct stats_type *type, int idx)
-{
-  return collect_tier_key_active(type, idx);
 }
 
 enum collect_phase stats_runtime_collect_phase_for_tick(double now_sec, long long *last_slow_slot,

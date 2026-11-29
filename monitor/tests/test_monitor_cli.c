@@ -174,7 +174,7 @@ static void test_usage_contains_sentinel_strings(void)
 {
   FILE *tmp = tmpfile();
   assert(tmp != NULL);
-  monitor_cli_print_usage(tmp);
+  monitor_options_print_daemon_usage(tmp);
   fflush(tmp);
   rewind(tmp);
 

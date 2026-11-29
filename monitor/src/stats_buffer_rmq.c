@@ -112,7 +112,6 @@ static int rmq_backoff_until_valid;
 static unsigned rmq_fail_streak;
 static struct timespec rmq_connected_at;
 static int rmq_connected_valid;
-static int rmq_had_publish_since_connect;
 static unsigned long rmq_connect_failures;
 static unsigned long rmq_queue_failures;
 static unsigned long rmq_publish_failures;
@@ -222,7 +221,6 @@ static void rmq_note_publish_success(void)
 {
   struct timespec now;
 
-  rmq_had_publish_since_connect = 1;
   if (!rmq_connected_valid)
     return;
   if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
@@ -241,7 +239,6 @@ static void rmq_mark_connected(void)
     rmq_connected_valid = 1;
   else
     rmq_connected_valid = 0;
-  rmq_had_publish_since_connect = 0;
   /* Clear only the wait timer so the new socket can be used; keep fail_streak until stable. */
   rmq_clear_connect_backoff();
 }
@@ -334,7 +331,6 @@ static void rmq_soft_disconnect(void)
   free(rmq_declared_queue);
   rmq_declared_queue = NULL;
   rmq_connected_valid = 0;
-  rmq_had_publish_since_connect = 0;
   /* Keep rmq_warm_queue across reconnects (SIGHUP/shutdown clears it). */
 }
 

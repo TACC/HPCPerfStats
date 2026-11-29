@@ -25,7 +25,6 @@ enum stats_row_tier {
 /* Config `emit_value_sentinels` (default 1). At 0 every row prints s_val
  * unchanged and the banner has no `$sentinels` line. */
 void stats_format_set_value_sentinels(int enabled);
-int stats_format_value_sentinels(void);
 
 /* Code a row prints as "-<code>" for schema index `k`, or 0 to print s_val[k]. */
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k);
@@ -46,9 +45,6 @@ void stats_format_emit_mark_multiline(stats_format_emit_fn emit, void *opaque, i
 
 /* Append formatted text to *markp (newline between prior and new); frees/replaces *markp. */
 int stats_format_append_mark_va(char **markp, const char *fmt, va_list ap);
-
-int stats_format_snprintf_stats_row(char *buf, size_t cap, struct stats_type *type,
-                                    struct stats *stats);
 
 /* Tier-aware row formatter. STATS_ROW_LEGACY matches the legacy row exactly. */
 int stats_format_snprintf_stats_row_tier(char *buf, size_t cap, struct stats_type *type,

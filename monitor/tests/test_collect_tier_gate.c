@@ -120,7 +120,7 @@ static void test_key_value_filtered(void)
   unlink(file);
 }
 
-static void test_key_list_filtered(void)
+static void test_key_list_hook(void)
 {
   char file[] = "/tmp/hps_gate_klXXXXXX";
   int fd = mkstemp(file);
@@ -130,10 +130,11 @@ static void test_key_list_filtered(void)
   close(fd);
   write_file(file, "10 20 30\n");
 
+  collect_set_key_active_hook(allow_only, (void *)allowed);
   rec_reset();
   /* All three values consumed positionally, only "b" stored. */
-  assert(path_collect_key_list_filtered(file, dummy_stats(), allow_only, (void *)allowed, "a", "b",
-                                        "c", NULL) == 3);
+  assert(path_collect_key_list(file, dummy_stats(), "a", "b", "c", NULL) == 3);
+  collect_set_key_active_hook(NULL, NULL);
   {
     unsigned long long v = 0;
     assert(rec_find("b", &v) && v == 20ULL);
@@ -174,7 +175,7 @@ int main(void)
 {
   test_dir_filtered();
   test_key_value_filtered();
-  test_key_list_filtered();
+  test_key_list_hook();
   test_global_hook();
   printf("test_collect_tier_gate passed\n");
   return 0;

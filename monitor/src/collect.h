@@ -27,11 +27,8 @@ int path_collect_key_value(const char *path, struct stats *stats);
 int path_collect_key_value_dir(const char *dir_path, struct stats *stats);
 
 /* Filtered variants: only collect keys for which `active(ctx, stats, key)` is
- * non-zero (a NULL predicate collects everything). The non-filtered helpers
- * above delegate to these using the installed global hook. */
-int path_collect_key_list_filtered(const char *path, struct stats *stats,
-                                   collect_key_active_fn active, void *ctx,
-                                   ...) __ATTRIBUTE__SENTINEL;
+ * non-zero (a NULL predicate collects everything). path_collect_key_value and
+ * path_collect_key_value_dir delegate to these using the installed global hook. */
 int path_collect_key_value_filtered(const char *path, struct stats *stats,
                                     collect_key_active_fn active, void *ctx);
 int path_collect_key_value_dir_filtered(const char *dir_path, struct stats *stats,

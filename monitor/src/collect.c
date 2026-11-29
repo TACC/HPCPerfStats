@@ -261,8 +261,7 @@ out:
   return rc;
 }
 
-static int vpath_collect_key_list(const char *path, struct stats *stats,
-                                  collect_key_active_fn active, void *ctx, va_list key_list)
+static int vpath_collect_key_list(const char *path, struct stats *stats, va_list key_list)
 {
   char buf[COLLECT_SMALL_BUF];
   size_t n;
@@ -289,7 +288,7 @@ static int vpath_collect_key_list(const char *path, struct stats *stats,
       stats_set_missing_all(stats, STATS_SENTINEL_READ_FAILED);
       return rc;
     }
-    if (collect_key_is_active(active, ctx, stats, key))
+    if (collect_key_is_active(g_key_active_hook, g_key_active_hook_ctx, stats, key))
       stats_set(stats, key, val);
     rc++;
   }
@@ -306,22 +305,7 @@ int path_collect_key_list(const char *path, struct stats *stats, ...)
     return -1;
 
   va_start(key_list, stats);
-  rc = vpath_collect_key_list(path, stats, g_key_active_hook, g_key_active_hook_ctx, key_list);
-  va_end(key_list);
-  return rc;
-}
-
-int path_collect_key_list_filtered(const char *path, struct stats *stats,
-                                   collect_key_active_fn active, void *ctx, ...)
-{
-  va_list key_list;
-  int rc;
-
-  if (path == NULL || stats == NULL)
-    return -1;
-
-  va_start(key_list, ctx);
-  rc = vpath_collect_key_list(path, stats, active, ctx, key_list);
+  rc = vpath_collect_key_list(path, stats, key_list);
   va_end(key_list);
   return rc;
 }

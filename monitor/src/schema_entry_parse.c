@@ -95,8 +95,8 @@ struct schema_entry *parse_schema_entry(char *str)
     schema_apply_one_option(se, opt);
   }
 
-  TRACE("se_key `%s', se_type %u, se_width %u, se_unit %s, se_desc `%s'\n", se->se_key, se->se_type,
-        se->se_width, se->se_unit ? se->se_unit : "none", se->se_desc ? se->se_desc : "none");
+  TRACE("se_key `%s', se_type %u, se_width %u, se_unit %s\n", se->se_key, se->se_type, se->se_width,
+        se->se_unit ? se->se_unit : "none");
 
   return se;
 }

@@ -39,23 +39,14 @@ void monitor_log_warn(const char *fmt, ...)
     return;
   va_start(ap, fmt);
 #ifdef DEBUG
-#ifdef RABBITMQ
   vfprintf(stdout, fmt, ap);
 #else
-  vfprintf(stderr, fmt, ap);
-#endif
-#else
-#ifdef RABBITMQ
   {
     char buf[2048];
 
     vsnprintf(buf, sizeof(buf), fmt, ap);
     syslog(LOG_WARNING, "%s: %s", program_invocation_short_name, buf);
   }
-#else
-  fprintf(stderr, "%s: ", program_invocation_short_name);
-  vfprintf(stderr, fmt, ap);
-#endif
 #endif
   va_end(ap);
 }
@@ -68,23 +59,14 @@ void monitor_log_error(const char *fmt, ...)
     return;
   va_start(ap, fmt);
 #ifdef DEBUG
-#ifdef RABBITMQ
   vfprintf(stdout, fmt, ap);
 #else
-  vfprintf(stderr, fmt, ap);
-#endif
-#else
-#ifdef RABBITMQ
   {
     char buf[2048];
 
     vsnprintf(buf, sizeof(buf), fmt, ap);
     syslog(LOG_ERR, "%s: %s", program_invocation_short_name, buf);
   }
-#else
-  fprintf(stderr, "%s: ", program_invocation_short_name);
-  vfprintf(stderr, fmt, ap);
-#endif
 #endif
   va_end(ap);
 }
@@ -95,11 +77,7 @@ void monitor_log_debug(const char *fmt, ...)
   va_list ap;
 
   va_start(ap, fmt);
-#ifdef RABBITMQ
   vfprintf(stdout, fmt, ap);
-#else
-  vfprintf(stderr, fmt, ap);
-#endif
   va_end(ap);
 }
 #endif

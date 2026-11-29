@@ -152,11 +152,6 @@ enum collect_phase collect_tier_get_phase(void)
   return g_collect_phase;
 }
 
-enum collect_phase collect_tier_effective_phase(int write_hdr)
-{
-  return write_hdr ? COLLECT_FULL : g_collect_phase;
-}
-
 static int collect_tier_key_has_error_suffix(const char *key)
 {
   size_t len;

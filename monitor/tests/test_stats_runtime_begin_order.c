@@ -1,6 +1,6 @@
 /* Every type begins in plain registry order, host_cpu_hw included: each CPU backend (x86 and arm)
  * and every uncore / RAPL collector opens its own perf fds, so no type depends on another having
- * begun first. Covers the daemon and the batch (main) prepare paths. */
+ * begun first. Covers the daemon prepare path. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,24 +156,9 @@ static void test_daemon_prepare_begins_in_registry_order(void)
   stats_runtime_daemon_reset_types();
 }
 
-static void test_main_prepare_begins_in_registry_order(void)
-{
-  stats_runtime_main_prepare_spec spec = {
-      .enable_all = 0,
-      .select_all = 0,
-      .call_begin = 1,
-  };
-
-  reset_state();
-  stats_runtime_main_prepare_types(&spec);
-  assert_registry_order();
-  stats_runtime_daemon_reset_types();
-}
-
 int main(void)
 {
   test_daemon_prepare_begins_in_registry_order();
-  test_main_prepare_begins_in_registry_order();
   printf("test_stats_runtime_begin_order passed\n");
   return 0;
 }

@@ -5,24 +5,16 @@
 #include <stdlib.h>
 #include <syslog.h>
 
+/* Release uses syslog; DEBUG mirrors diagnostics to stdout for foreground runs. */
 #ifdef DEBUG
-#ifdef RABBITMQ
-/* Daemon: release uses syslog; DEBUG mirrors diagnostics to stdout for foreground runs. */
 #define ERROR(fmt, ...) fprintf(stdout, "%s:%d: " fmt, __func__, __LINE__, ##__VA_ARGS__)
-#else
-#define ERROR(fmt, ...) fprintf(stderr, "%s:%d: " fmt, __func__, __LINE__, ##__VA_ARGS__)
-#endif
 #define TRACE ERROR
 #else
 static inline void TRACE(const char *fmt, ...)
 {
   (void)fmt;
 }
-#ifdef RABBITMQ
 #define ERROR(fmt, ...) syslog(LOG_ERR, "%s: " fmt, program_invocation_short_name, ##__VA_ARGS__)
-#else
-#define ERROR(fmt, ...) fprintf(stderr, "%s: " fmt, program_invocation_short_name, ##__VA_ARGS__)
-#endif
 #endif
 
 #endif

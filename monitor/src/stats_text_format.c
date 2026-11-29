@@ -17,11 +17,6 @@ void stats_format_set_value_sentinels(int enabled)
   g_value_sentinels = enabled ? 1 : 0;
 }
 
-int stats_format_value_sentinels(void)
-{
-  return g_value_sentinels;
-}
-
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k)
 {
   return g_value_sentinels ? stats->s_val_state[k] : 0;
@@ -260,10 +255,4 @@ int stats_format_snprintf_stats_row_tier(char *buf, size_t cap, struct stats_typ
     return n + 64;
 
   return stats_format_append_values(buf, cap, (size_t)n, type, stats, tier);
-}
-
-int stats_format_snprintf_stats_row(char *buf, size_t cap, struct stats_type *type,
-                                    struct stats *stats)
-{
-  return stats_format_snprintf_stats_row_tier(buf, cap, type, stats, STATS_ROW_LEGACY);
 }

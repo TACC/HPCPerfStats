@@ -1,4 +1,4 @@
-/* stats_runtime_collect_cycle and stats_schema_key_active_this_phase. */
+/* stats_runtime_collect_cycle and collect_tier_key_active. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,20 +173,20 @@ static void test_collect_cycle_propagates_finalize_error(void)
   teardown_type();
 }
 
-static void test_schema_key_active_this_phase(void)
+static void test_key_active_this_phase(void)
 {
   setup_type("fast_k,E slow_k,E,R=S");
   collect_tier_set_enabled(1);
   collect_tier_set_phase(COLLECT_FAST_ONLY);
-  assert(stats_schema_key_active_this_phase(&g_type, 0) == 1);
-  assert(stats_schema_key_active_this_phase(&g_type, 1) == 0);
+  assert(collect_tier_key_active(&g_type, 0) == 1);
+  assert(collect_tier_key_active(&g_type, 1) == 0);
 
   collect_tier_set_phase(COLLECT_FULL);
-  assert(stats_schema_key_active_this_phase(&g_type, 1) == 1);
+  assert(collect_tier_key_active(&g_type, 1) == 1);
 
   collect_tier_set_enabled(0);
   collect_tier_set_phase(COLLECT_FAST_ONLY);
-  assert(stats_schema_key_active_this_phase(&g_type, 1) == 1);
+  assert(collect_tier_key_active(&g_type, 1) == 1);
   teardown_type();
 }
 
@@ -195,7 +195,7 @@ int main(void)
   test_collect_cycle_runs_collect_and_finalize();
   test_collect_cycle_propagates_finalize_error();
   test_collect_cycle_resets_states_before_collect();
-  test_schema_key_active_this_phase();
+  test_key_active_this_phase();
   printf("test_stats_runtime_collect passed\n");
   return 0;
 }

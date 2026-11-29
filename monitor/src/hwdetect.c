@@ -109,11 +109,6 @@ static long long hwdetect_monotonic_us(void)
   return (long long)ts.tv_sec * 1000000LL + (long long)ts.tv_nsec / 1000LL;
 }
 
-void hwdetect_reset_nvidia_disable_state(void)
-{
-  g_nvidia_detect_miss_streak = 0;
-}
-
 void hwdetect_invalidate_probe_cache(void)
 {
   memset(&g_probe_cache, 0, sizeof(g_probe_cache));

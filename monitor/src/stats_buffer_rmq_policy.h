@@ -18,7 +18,6 @@
 /* Normal drain budgets (match historical monitor_daemon.c). */
 #define STATS_BUFFER_RMQ_RESEND_MAX_BATCHES 64
 #define STATS_BUFFER_RMQ_RESEND_RUNTIME_US 12000L
-#define STATS_BUFFER_RMQ_RESEND_RUNTIME_US_BACKLOG 25000L
 /* Recovery / post-outage: fewer batches per tick. */
 #define STATS_BUFFER_RMQ_RESEND_RECOVERY_MAX_BATCHES 16
 #define STATS_BUFFER_RMQ_RESEND_RECOVERY_RUNTIME_US 8000L

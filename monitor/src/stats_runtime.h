@@ -10,20 +10,12 @@
 struct stats;
 struct stats_type;
 
-typedef struct stats_runtime_main_prepare_spec {
-  int enable_all;
-  int select_all;
-  int call_begin;
-} stats_runtime_main_prepare_spec;
-
 void stats_runtime_teardown(void);
 
 void stats_runtime_daemon_prepare_types(void);
 void stats_runtime_daemon_reset_types(void);
 int stats_runtime_daemon_ensure_types(void);
 void stats_runtime_daemon_set_type_controls(const char *profile, const char *disable_csv);
-
-void stats_runtime_main_prepare_types(const stats_runtime_main_prepare_spec *spec);
 
 /*! Collect metrics for enabled types (optionally requiring st_selected), wrapped with
  *  metric_profiler_collect_begin/end per type. Does not open/close the profiler cycle. */
@@ -38,9 +30,8 @@ void stats_runtime_collect_enabled_metrics(int require_selected);
 int stats_runtime_collect_cycle(FILE *profiler_stream, void *opaque,
                                 const struct stats_sink_ops *sink, int require_selected);
 
-/* Two-tier collect phase control (thin wrappers over collect_tier). */
+/* Two-tier collect phase control (thin wrapper over collect_tier). */
 void stats_runtime_set_collect_phase(enum collect_phase phase);
-int stats_schema_key_active_this_phase(const struct stats_type *type, int idx);
 
 /*! Decide and apply the collect phase for one fast-timer tick. Updates
  *  *last_slow_slot and the global phase; returns the chosen phase. Pass

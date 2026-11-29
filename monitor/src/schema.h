@@ -18,7 +18,6 @@ enum collect_tier {
 
 struct schema_entry {
   char *se_unit;
-  char *se_desc;
   unsigned int se_index;
   unsigned int se_type;
   unsigned int se_width;

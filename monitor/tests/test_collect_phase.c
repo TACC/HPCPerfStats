@@ -111,16 +111,13 @@ static void test_alignment_with_fast_ticks(void)
   assert(slow_runs == 2);
 }
 
-static void test_phase_get_set_and_effective(void)
+static void test_phase_get_set(void)
 {
   collect_tier_set_phase(COLLECT_FAST_ONLY);
   assert(collect_tier_get_phase() == COLLECT_FAST_ONLY);
-  /* write_hdr forces FULL regardless of current phase. */
-  assert(collect_tier_effective_phase(1) == COLLECT_FULL);
-  assert(collect_tier_effective_phase(0) == COLLECT_FAST_ONLY);
 
   collect_tier_set_phase(COLLECT_FULL);
-  assert(collect_tier_effective_phase(0) == COLLECT_FULL);
+  assert(collect_tier_get_phase() == COLLECT_FULL);
 }
 
 static void test_runtime_collect_phase_for_tick(void)
@@ -165,7 +162,7 @@ int main(void)
   test_slow_slot_math();
   test_should_run_slow();
   test_alignment_with_fast_ticks();
-  test_phase_get_set_and_effective();
+  test_phase_get_set();
   test_runtime_collect_phase_for_tick();
   test_tier_disabled_stays_full();
   printf("test_collect_phase passed\n");

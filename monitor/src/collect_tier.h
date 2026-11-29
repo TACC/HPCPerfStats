@@ -27,10 +27,6 @@ int collect_tier_enabled(void);
 void collect_tier_set_phase(enum collect_phase phase);
 enum collect_phase collect_tier_get_phase(void);
 
-/* Phase to use for a given emission: `$`/schema (write_hdr) payloads are always
- * COLLECT_FULL so schema/rotation messages never become sparse. */
-enum collect_phase collect_tier_effective_phase(int write_hdr);
-
 /* Whether schema key `idx` of `type` is active (collected/emitted) in the
  * current phase. Always 1 when the slow tier is disabled or phase is FULL;
  * otherwise only fast-tier keys are active. */

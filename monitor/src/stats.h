@@ -20,7 +20,6 @@
  * NVC++/LLVM mis-sized st_name[] for some names (e.g. host_sysv_shm). */
 #define STATS_TYPE_NAME_MAX 40
 
-extern double current_time;
 extern char jobid[80];
 extern int nr_cpus;
 extern int n_pmcs;
@@ -32,7 +31,6 @@ struct stats_type {
   int (*st_begin)(struct stats_type *type);
   void (*st_collect)(struct stats_type *type);
   char *st_schema_def;
-  unsigned int st_schema_def_owned : 1;
   struct schema st_schema;
   struct dict st_current_dict;
   /* st_prune_untouched: rows are transient entities (processes), dropped after a cycle that
@@ -66,7 +64,6 @@ struct stats_type *stats_type_get(const char *name);
 
 struct stats *get_current_stats(struct stats_type *type, const char *dev);
 void stats_set(struct stats *stats, const char *key, unsigned long long val);
-void stats_inc(struct stats *stats, const char *key, unsigned long long val);
 /* Adds one source's reading to a row summed over several sources (OSCs of one mount): stores
  * `val` while `key` is still NOT_UPDATED this cycle, adds it once a source set the key, and leaves
  * a code from a failed source in place so a partial sum is never published. */

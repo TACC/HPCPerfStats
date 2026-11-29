@@ -67,12 +67,6 @@ void stats_type_destroy(struct stats_type *type)
   if (type == NULL)
     return;
 
-  if (type->st_schema_def_owned && type->st_schema_def != NULL) {
-    free(type->st_schema_def);
-    type->st_schema_def = NULL;
-    type->st_schema_def_owned = 0;
-  }
-
   schema_destroy(&type->st_schema);
   dict_destroy(&type->st_current_dict, &key_stats_destroy);
 }
@@ -262,11 +256,6 @@ void stats_set(struct stats *stats, const char *key, unsigned long long val)
   stats_store(stats, key, val, 0);
 }
 
-void stats_inc(struct stats *stats, const char *key, unsigned long long val)
-{
-  stats_store(stats, key, val, 1);
-}
-
 void stats_accumulate(struct stats *stats, const char *key, unsigned long long val)
 {
   int i = stats_active_slot(stats, key);
@@ -345,5 +334,5 @@ void stats_type_prune_untouched(struct stats_type *type)
   /* Removal leaves a dummy slot, so the scan index stays valid. */
   while ((de = dict_for_each_ref(&type->st_current_dict, &j)) != NULL)
     if (stats_untouched(key_to_stats(de->d_key)))
-      stats_destroy(key_to_stats(dict_entry_remv(&type->st_current_dict, de, 1)));
+      stats_destroy(key_to_stats(dict_entry_remv(&type->st_current_dict, de)));
 }

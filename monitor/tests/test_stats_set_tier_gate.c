@@ -1,4 +1,4 @@
-/* stats_set/stats_inc tier gating and str_collect_key_list hook alignment. */
+/* stats_set/stats_accumulate tier gating and str_collect_key_list hook alignment. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,18 +55,18 @@ static void test_stats_set_skips_slow_on_fast_phase(void)
   schema_destroy(&g_type.st_schema);
 }
 
-static void test_stats_inc_skips_slow_on_fast_phase(void)
+static void test_stats_accumulate_skips_slow_on_fast_phase(void)
 {
   setup_host_mem_type();
   collect_tier_set_phase(COLLECT_FULL);
   stats_set(g_stats, "dirty", 10ULL);
 
   collect_tier_set_phase(COLLECT_FAST_ONLY);
-  stats_inc(g_stats, "dirty", 5ULL);
+  stats_accumulate(g_stats, "dirty", 5ULL);
   assert(g_vals[4] == 10ULL);
 
   collect_tier_set_phase(COLLECT_FULL);
-  stats_inc(g_stats, "dirty", 5ULL);
+  stats_accumulate(g_stats, "dirty", 5ULL);
   assert(g_vals[4] == 15ULL);
 
   schema_destroy(&g_type.st_schema);
@@ -118,7 +118,7 @@ static void test_tier_disabled_stores_all_keys(void)
 int main(void)
 {
   test_stats_set_skips_slow_on_fast_phase();
-  test_stats_inc_skips_slow_on_fast_phase();
+  test_stats_accumulate_skips_slow_on_fast_phase();
   test_str_collect_key_list_uses_runtime_hook();
   test_tier_disabled_stores_all_keys();
   collect_tier_set_enabled(0);

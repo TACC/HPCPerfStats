@@ -23,13 +23,6 @@ void monitor_cli_heap_dup_setting(char **slot, const char *default_literal, cons
   *slot = strdup(value);
 }
 
-void monitor_cli_print_usage(FILE *stream)
-{
-  if (stream == NULL)
-    return;
-  monitor_options_print_daemon_usage(stream);
-}
-
 void monitor_cli_parse_args(int argc, char *argv[], int *daemonmode_out)
 {
   if (daemonmode_out == NULL)

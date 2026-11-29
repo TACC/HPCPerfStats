@@ -21,7 +21,6 @@ static void schema_init_abort(struct schema *sc)
       struct schema_entry *se = key_to_schema_entry(key);
 
       free(se->se_unit);
-      free(se->se_desc);
       free(se);
     }
     dict_destroy(&sc->sc_dict, NULL);
@@ -84,7 +83,6 @@ int schema_init(struct schema *sc, const char *def)
     se->se_index = (unsigned int)nr_se++;
     if (dict_set(&sc->sc_dict, se->se_key) < 0) {
       free(se->se_unit);
-      free(se->se_desc);
       free(se);
       goto err_abort;
     }
@@ -115,7 +113,6 @@ void schema_destroy(struct schema *sc)
     struct schema_entry *se = sc->sc_ent[i];
 
     free(se->se_unit);
-    free(se->se_desc);
     free(se);
   }
   free(sc->sc_ent);
