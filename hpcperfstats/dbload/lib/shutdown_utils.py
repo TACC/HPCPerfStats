@@ -44,48 +44,6 @@ def send_sigchld_to_parent(parent_pid: Any | None = None) -> None:
     log_print(f"Failed to send SIGCHLD to parent: {e}")
 
 
-def make_sigterm_handler(
-  shutdown_flag_container: Any,
-  exit_code: int = 143,
-) -> Any:
-  """
-  Create a SIGTERM handler that sets a shared shutdown flag then exits.
-
-  Args:
-    shutdown_flag_container (Any): Shutdown flag container passed to this
-    helper.
-    exit_code (int): Integer value for exit code.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> make_sigterm_handler(None, 0)  # doctest: +SKIP
-  """
-
-  def _handler(signum: Any, frame: Any) -> None:
-    """
-    Internal helper to handle handler.
-
-    Args:
-      signum (Any): Signum passed to this helper.
-      frame (Any): Frame passed to this helper.
-
-    Returns:
-      None
-
-    Raises:
-      SystemExit: Raised when ``_handler`` hits a ``SystemExit`` failure path.
-
-    Examples:
-      >>> _handler(None, None)  # doctest: +SKIP
-    """
-    shutdown_flag_container[0] = True
-    raise SystemExit(exit_code)
-
-  return _handler
-
-
 def sleep_until_shutdown(
   seconds: Any,
   interval: int = 5,
