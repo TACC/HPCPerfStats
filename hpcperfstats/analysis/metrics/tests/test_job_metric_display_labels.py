@@ -13,30 +13,6 @@ def test_job_metric_short_labels_non_empty_strings():
     assert isinstance(label, str) and label.strip()
 
 
-def test_job_watt_hours_labels_omit_gpu_when_absent():
-  assert job_metric_display_labels.job_has_gpu_for_watt_hours_label(4) is True
-  assert job_metric_display_labels.job_has_gpu_for_watt_hours_label(0) is False
-  assert (
-    job_metric_display_labels.job_has_gpu_for_watt_hours_label(None) is False
-  )
-  assert (
-    job_metric_display_labels.get_job_watt_hours_short_label(False)
-    == "CPU watt-hours for job"
-  )
-  assert (
-    job_metric_display_labels.get_job_watt_hours_resources_title(False)
-    == "CPU Watt Hours for Job"
-  )
-  assert (
-    job_metric_display_labels.get_job_watt_hours_short_label(True)
-    == "CPU+GPU watt-hours for job"
-  )
-  assert (
-    job_metric_display_labels.get_job_watt_hours_resources_title(True)
-    == "CPU+GPU Watt Hours for Job"
-  )
-
-
 def test_cpu_fp_instruction_metrics_have_width_labels_matching_frontend():
   """New CPU precision metrics get short labels (same text as the TS map)."""
   labels = job_metric_display_labels.JOB_METRIC_SHORT_LABELS

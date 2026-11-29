@@ -677,40 +677,6 @@ def collapse_residual_sample_copies(
   return out
 
 
-def apply_gpu_affinity_dev_filter(
-  qs: Any,
-  jid: str,
-  *,
-  host: str | None = None,
-  affinity_devs: list[str] | None = None,
-) -> Any:
-  """
-  When affinity GPU lists exist, restrict ``dev__in`` to those devices.
-
-  Pass ``affinity_devs`` to avoid repeated DB lookups (``None`` means
-  look up; empty list means no GPUs allowed; non-empty restricts).
-
-  Args:
-    qs (Any): Django queryset already scoped to GPU types.
-    jid (str): Job id.
-    host (str | None): Optional host for affinity lookup.
-    affinity_devs (list[str] | None): Precomputed ``gpu_devs_for_job``
-      result; ``None`` triggers a lookup.
-
-  Returns:
-    Any: Filtered queryset, or ``qs`` unchanged when unrestricted.
-
-  Examples:
-    >>> apply_gpu_affinity_dev_filter(None, "1")  # doctest: +SKIP
-  """
-  devs = affinity_devs
-  if devs is None:
-    devs = gpu_devs_for_job(jid, host=host)
-  if devs is None:
-    return qs
-  return qs.filter(dev__in=list(devs))
-
-
 def job_is_shared_node(jid: str) -> bool:
   """
   True when the job has ``job_affinity`` rows (affinity-only).

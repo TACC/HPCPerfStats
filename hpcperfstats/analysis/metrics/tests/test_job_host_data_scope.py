@@ -6,7 +6,6 @@ from django.db.models import Q
 
 from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
   SHARED_HOST_WIDE_HELP_FOOTER,
-  apply_gpu_affinity_dev_filter,
   apply_job_host_data_scope,
   apply_job_or_host_wide_scope,
   exclusive_hosts_cache_token,
@@ -83,24 +82,6 @@ def test_gpu_devs_for_job_empty_list_when_affinity_no_gpus():
   with patch("hpcperfstats.site.lib.machine.models.job_affinity") as ja:
     ja.objects.filter.return_value.values_list.return_value = [[], None]
     assert gpu_devs_for_job("1") == []
-
-
-def test_apply_gpu_affinity_dev_filter_unrestricted():
-  with patch(
-    "hpcperfstats.analysis.metrics.lib.job_host_data_scope.gpu_devs_for_job",
-    return_value=None,
-  ):
-    qs = MagicMock()
-    assert apply_gpu_affinity_dev_filter(qs, "1") is qs
-    assert apply_gpu_affinity_dev_filter(qs, "1", affinity_devs=None) is qs
-
-
-def test_apply_gpu_affinity_dev_filter_restricts():
-  qs = MagicMock()
-  qs.filter.return_value = "gpu_scoped"
-  out = apply_gpu_affinity_dev_filter(qs, "1", affinity_devs=["0"])
-  assert out == "gpu_scoped"
-  qs.filter.assert_called_once_with(dev__in=["0"])
 
 
 def test_job_is_shared_node_affinity_true():
