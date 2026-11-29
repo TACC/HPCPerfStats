@@ -16,7 +16,7 @@ processor_t signature(int *n_pmcs)
 {
   uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
   char vendor[13];
-  processor_t rc = (processor_t)-1;
+  processor_t rc = PROCESSOR_UNKNOWN;
 
   if (n_pmcs == NULL)
     return rc;
@@ -44,13 +44,13 @@ processor_t signature(int *n_pmcs)
     TRACE("Number of PMCs = %d\n", *n_pmcs);
 
     rc = intel_cpuid_sig_to_processor(vendor, sig, stepping);
-    if (rc != (processor_t)-1) {
+    if (rc != PROCESSOR_UNKNOWN) {
       TRACE("Intel processor sig %s stepping %d -> %d\n", sig, stepping, (int)rc);
       return rc;
     }
   } else if (strncmp(vendor, "AuthenticAMD", 12) == 0) {
     rc = amd_cpuid_sig_to_processor(vendor, sig);
-    if (rc != (processor_t)-1) {
+    if (rc != PROCESSOR_UNKNOWN) {
       *n_pmcs = 6;
       TRACE("AMD EPYC processor sig %s -> %d (n_pmcs=6)\n", sig, (int)rc);
       return rc;
@@ -67,7 +67,7 @@ processor_t signature(int *n_pmcs)
   if (n_pmcs != NULL)
     *n_pmcs = 0;
   TRACE("cpuid: non-x86 host; processor signature unavailable\n");
-  return (processor_t)-1;
+  return PROCESSOR_UNKNOWN;
 }
 
 #endif

@@ -100,7 +100,6 @@ static const struct x86_core_row g_amd_zen5 = {
 };
 
 static const char *const g_class_names[] = {
-    [AMD_10H] = "amd_10h",
     [AMD_ROME] = "amd_rome",
     [AMD_MILAN] = "amd_milan",
     [AMD_GENOA] = "amd_genoa",
@@ -184,7 +183,6 @@ static int class_has_ref_cycles(processor_t proc, const struct x86_core_row *row
   if (row != NULL)
     return row->ref_cycles;
   switch (proc) {
-  case AMD_10H:
   case AMD_ROME:
   case AMD_MILAN:
   case AMD_GENOA:

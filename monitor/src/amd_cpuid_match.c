@@ -8,11 +8,11 @@ processor_t amd_cpuid_sig_to_processor(const char *vendor, const char *sig)
   unsigned int model = 0;
 
   if (vendor == NULL || sig == NULL)
-    return (processor_t)-1;
+    return PROCESSOR_UNKNOWN;
   if (strncmp(vendor, "AuthenticAMD", 12) != 0)
-    return (processor_t)-1;
+    return PROCESSOR_UNKNOWN;
   if (sscanf(sig, "%x_%x", &fam, &model) != 2)
-    return (processor_t)-1;
+    return PROCESSOR_UNKNOWN;
 
   /* EPYC Rome: Family 17h Models 30h-3Fh (display fam 0x8f). */
   if (fam == 0x8f && model >= 0x30 && model <= 0x3f)
@@ -30,5 +30,5 @@ processor_t amd_cpuid_sig_to_processor(const char *vendor, const char *sig)
   if (fam == 0xbf && model <= 0x1f)
     return AMD_TURIN;
 
-  return (processor_t)-1;
+  return PROCESSOR_UNKNOWN;
 }

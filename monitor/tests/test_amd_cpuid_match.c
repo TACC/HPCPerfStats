@@ -22,12 +22,12 @@ static void test_epyc_signatures(void)
 static void test_non_epyc_rejected(void)
 {
   /* Naples Fam17h Models 00h-0Fh, not Rome. */
-  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_1") == (processor_t)-1);
-  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_0") == (processor_t)-1);
+  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_1") == PROCESSOR_UNKNOWN);
+  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_0") == PROCESSOR_UNKNOWN);
   /* Ryzen-like Fam17h outside 30h-3Fh. */
-  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_71") == (processor_t)-1);
-  assert(amd_cpuid_sig_to_processor("GenuineIntel", "8f_31") == (processor_t)-1);
-  assert(amd_cpuid_sig_to_processor(NULL, "8f_31") == (processor_t)-1);
+  assert(amd_cpuid_sig_to_processor("AuthenticAMD", "8f_71") == PROCESSOR_UNKNOWN);
+  assert(amd_cpuid_sig_to_processor("GenuineIntel", "8f_31") == PROCESSOR_UNKNOWN);
+  assert(amd_cpuid_sig_to_processor(NULL, "8f_31") == PROCESSOR_UNKNOWN);
 }
 
 int main(void)

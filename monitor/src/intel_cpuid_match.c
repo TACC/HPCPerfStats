@@ -4,10 +4,10 @@
 processor_t intel_cpuid_sig_to_processor(const char *vendor, const char *sig, int stepping)
 {
   if (vendor == NULL || sig == NULL)
-    return (processor_t)-1;
+    return PROCESSOR_UNKNOWN;
 
   if (strncmp(vendor, "GenuineIntel", 12) != 0)
-    return (processor_t)-1;
+    return PROCESSOR_UNKNOWN;
 
   if (strncmp(sig, "06_1a", 5) == 0 || strncmp(sig, "06_1e", 5) == 0 ||
       strncmp(sig, "06_2e", 5) == 0)
@@ -42,5 +42,5 @@ processor_t intel_cpuid_sig_to_processor(const char *vendor, const char *sig, in
   if (strncmp(sig, "06_af", 5) == 0)
     return SIERRA_FOREST;
 
-  return (processor_t)-1;
+  return PROCESSOR_UNKNOWN;
 }

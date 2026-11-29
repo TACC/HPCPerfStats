@@ -2,7 +2,8 @@
 #define _CPUID_H_
 
 typedef enum {
-  AMD_10H,   /* legacy enum; signature() never returns it */
+  /* First, so a zero-initialised processor_t is unknown: before signature(), or no match. */
+  PROCESSOR_UNKNOWN,
   AMD_ROME,  /* EPYC Zen2 Fam17h Models 30h-3Fh */
   AMD_MILAN, /* EPYC Zen3 Fam19h Models 00h-0Fh */
   AMD_GENOA, /* EPYC Zen4 Genoa/Bergamo/Siena */

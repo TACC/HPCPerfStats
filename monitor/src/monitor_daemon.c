@@ -78,7 +78,7 @@ static double monitor_daemon_sample_served_at = NAN;
 char jobid[80] = "-";
 int nr_cpus;
 int n_pmcs;
-processor_t processor = (processor_t)0;
+processor_t processor = PROCESSOR_UNKNOWN;
 
 static void send_dumpfile_stats(struct sf_ring_buffer *w);
 static void monitor_daemon_free_dumpfile_paths(char **file_list, int n_files);

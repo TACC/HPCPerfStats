@@ -13,6 +13,7 @@
 #include "cpu_counter_metrics_arm_util.h"
 #include "arm_core_perf.h"
 #else
+#include "amd_processor.h"
 #include "cpu_counter_metrics_x86_publish.h"
 #include "x86_core_perf.h"
 #endif
@@ -260,7 +261,7 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
     g_arm_stat_seeded = 1;
   }
 #else
-  int is_amd = processor <= AMD_TURIN; /* AMD_10H .. AMD_TURIN lead processor_t */
+  int is_amd = amd_processor_is_epyc(processor);
 
   for (i = 0; i < nr_cpus; i++) {
     char cpu[80];

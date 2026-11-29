@@ -52,7 +52,7 @@ check_PROGRAMS += test_cpu_counter_arm_util test_cpu_counter_arm_publish \
 	test_perf_util test_arm_core_perf \
 	test_cpu_counter_x86_publish test_x86_core_perf test_x86_core_perf_bridge test_x86_uncore_perf \
 	test_x86_rapl test_arm_power_hwmon test_arm_power_socket
-check_PROGRAMS += test_monitor_cli test_ring_buffer test_stats_buffer_collect test_stats_buffer_debug_shm test_debug_shm_emit_golden test_debug_shm_schema_mirror test_monitor_timing
+check_PROGRAMS += test_monitor_cli test_ring_buffer test_stats_buffer_collect test_stats_buffer_debug_shm test_debug_shm_emit_golden test_debug_shm_schema_mirror test_monitor_timing test_monitor_daemon_write_hdr
 
 # Script tests run through the Automake test driver, so they report PASS/FAIL/SKIP lines like
 # the C drivers: each name is a generated wrapper that runs $(srcdir)/<name>.sh with the build
@@ -151,7 +151,9 @@ test_rapl_powercap_SOURCES = \
 test_cpuid_signature_SOURCES = \
 	test_cpuid_signature.c \
 	$(top_srcdir)/src/intel_cpuid_match.c \
-	$(top_srcdir)/src/amd_cpuid_match.c
+	$(top_srcdir)/src/amd_cpuid_match.c \
+	$(top_srcdir)/src/amd_processor.c \
+	$(top_srcdir)/src/intel_processor.c
 
 test_amd_cpuid_match_SOURCES = \
 	test_amd_cpuid_match.c \
@@ -1115,6 +1117,7 @@ test_fault_inject_cpu_SOURCES = \
 	test_fault_inject_cpu.c \
 	test_site_coverage.c \
 	$(top_srcdir)/src/cpu_counter_metrics.c \
+	$(top_srcdir)/src/amd_processor.c \
 	$(top_srcdir)/src/cpu_counter_metrics_arm_util.c \
 	$(top_srcdir)/src/monitor_log.c \
 	$(top_srcdir)/src/metric_profiler.c \
@@ -1187,6 +1190,24 @@ test_stats_buffer_collect_SOURCES = \
 	test_stats_buffer_collect_stubs.c \
 	$(stats_buffer_test_core_sources)
 test_stats_buffer_collect_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
+
+# Daemon core over the one-type fixture; the test stubs stats_runtime so it owns the collect phase.
+test_monitor_daemon_write_hdr_SOURCES = \
+	test_monitor_daemon_write_hdr.c \
+	test_stats_buffer_collect_stubs.c \
+	$(stats_buffer_test_core_sources) \
+	$(top_srcdir)/src/monitor_daemon.c \
+	$(top_srcdir)/src/monitor_cli.c \
+	$(top_srcdir)/src/monitor_options.c \
+	$(top_srcdir)/src/monitor_timing.c \
+	$(top_srcdir)/src/daemonize.c \
+	$(top_srcdir)/src/dcgm_watch_policy.c \
+	$(top_srcdir)/src/stats_buffer_debug_shm.c \
+	$(top_srcdir)/src/secure_path.c
+test_monitor_daemon_write_hdr_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
+# The test feeds the jobid file read (__wrap_pscanf in test_monitor_daemon_write_hdr.c).
+test_monitor_daemon_write_hdr_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=pscanf
+test_monitor_daemon_write_hdr_LDADD = $(LDADD) -lm
 
 test_stats_buffer_debug_shm_SOURCES = \
 	test_stats_buffer_debug_shm.c \

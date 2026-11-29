@@ -123,7 +123,9 @@ static void test_resolve_amd_rows(void)
 
 static void test_resolve_generic_only_classes(void)
 {
-  static const processor_t intel_like[] = {SKYLAKE, SIERRA_FOREST, WESTMERE, (processor_t)77};
+  /* No row: generic events plus ref-cycles, unknown included (it is not an AMD class). */
+  static const processor_t intel_like[] = {SKYLAKE, SIERRA_FOREST,   WESTMERE,
+                                           NEHALEM, (processor_t)77, PROCESSOR_UNKNOWN};
   struct x86_core_perf_cfg c;
   struct perf_event_attr a[X86_CORE_NEVENTS];
   int ok[X86_CORE_NEVENTS];
@@ -279,10 +281,10 @@ static void begin_with_failed_open(int err, enum stats_sentinel want)
   assert(x86_core_perf_begin(4, ICELAKE_SERVER, &c) == 0);
   logged = release_logs(f, saved, "l2_hit open failed on 4 of 4 CPU(s)");
   fclose(f);
-#if !defined(RABBITMQ) || defined(DEBUG)
+#ifdef DEBUG
   assert(logged == 1); /* once per event, not per CPU */
 #else
-  (void)logged; /* release RABBITMQ builds send warnings to syslog */
+  (void)logged; /* release builds send warnings to syslog */
 #endif
   assert(g_fake_perf_n == 4 * (INTEL_ROW_EVENTS - 1));
   for (cpu = 0; cpu < 4; cpu++) {
