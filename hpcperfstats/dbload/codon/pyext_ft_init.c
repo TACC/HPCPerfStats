@@ -584,15 +584,6 @@ copy_buf_escape(CopyBuf *buf, const char *text, size_t n)
 }
 
 static int
-copy_buf_codon(CopyBuf *buf, codon_str value)
-{
-  if (value.ptr == NULL || value.len <= 0) {
-    return 0;
-  }
-  return copy_buf_escape(buf, value.ptr, (size_t)value.len);
-}
-
-static int
 copy_buf_null(CopyBuf *buf)
 {
   return copy_buf_raw(buf, "\\N", 2);

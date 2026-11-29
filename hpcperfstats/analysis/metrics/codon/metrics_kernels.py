@@ -105,7 +105,7 @@ def _signature_ok(p: Ptr[u8], n: int) -> bool:
   return True
 
 
-def _header_end(p: Ptr[u8], n: int) -> int:
+def _header_end(p: Ptr[u8]) -> int:
   ext = _be_i32(p, 15)
   if ext < 0:
     ext = 0
@@ -117,7 +117,7 @@ def copy_count_rows_c(buf: Ptr[u8], n: int, has_owned: int) -> int:
   """Count tuples in a binary COPY stream without decoding them."""
   if not _signature_ok(buf, n):
     return ERR_SIGNATURE
-  off = _header_end(buf, n)
+  off = _header_end(buf)
   expected = 9 if has_owned != 0 else 8
   rows = 0
   while off + 2 <= n:
@@ -197,7 +197,7 @@ def copy_decode_c(
   """
   if not _signature_ok(buf, n):
     return ERR_SIGNATURE
-  off = _header_end(buf, n)
+  off = _header_end(buf)
   expected = 9 if has_owned != 0 else 8
   tables = [Dict[str, int]() for _c in range(NAME_COLS)]
   n_names = 0
