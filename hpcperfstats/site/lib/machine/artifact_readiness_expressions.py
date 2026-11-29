@@ -54,7 +54,6 @@ class PlotArtifactInputFingerprintHex(Expression):
 
   Attributes:
     host_suffix: Attribute.
-    outer_model: Attribute.
   """
 
   allowed_default = True
@@ -63,7 +62,6 @@ class PlotArtifactInputFingerprintHex(Expression):
     self,
     host_suffix: str,
     *,
-    outer_model: Any | None = None,
     output_field: Any | None = None,
   ) -> None:
     """
@@ -71,7 +69,6 @@ class PlotArtifactInputFingerprintHex(Expression):
 
     Args:
       host_suffix (str): String for host suffix (unused; kept for signature parity).
-      outer_model (Any | None): One of ``Any``, ``None``.
       output_field (Any | None): One of ``Any``, ``None``.
 
     Returns:
@@ -84,7 +81,6 @@ class PlotArtifactInputFingerprintHex(Expression):
       output_field = CharField(max_length=64)
     super().__init__(output_field=output_field)
     self.host_suffix = host_suffix
-    self.outer_model = outer_model or job_data
 
   def __repr__(self) -> Any:
     """
@@ -156,7 +152,7 @@ class PlotArtifactInputFingerprintHex(Expression):
     Examples:
       >>> PlotArtifactInputFingerprintHex()._resolve_hint_sql()  # doctest: +SKIP
     """
-    meta = self.outer_model._meta
+    meta = job_data._meta
     return " ".join(
       meta.get_field(name).column
       for name in (
@@ -193,7 +189,7 @@ class PlotArtifactInputFingerprintHex(Expression):
         f"{self.__class__.__name__} requires PostgreSQL (got {connection.vendor!r})"
       )
     ops = connection.ops
-    jt = ops.quote_name(self.outer_model._meta.db_table)
+    jt = ops.quote_name(job_data._meta.db_table)
     st = ops.quote_name("start_time")
     et = ops.quote_name("end_time")
     hl = ops.quote_name("host_list")
@@ -238,9 +234,6 @@ class PlotArtifactInputFingerprintHex(Expression):
 class DetailArtifactInputFingerprintHex(Expression):
   """
   SHA256 hex for detail artifacts (``compute_detail_input_fingerprint``).
-
-  Attributes:
-    outer_model: Attribute.
   """
 
   allowed_default = True
@@ -248,14 +241,12 @@ class DetailArtifactInputFingerprintHex(Expression):
   def __init__(
     self,
     *,
-    outer_model: Any | None = None,
     output_field: Any | None = None,
   ) -> None:
     """
     Initialize a new instance.
 
     Args:
-      outer_model (Any | None): One of ``Any``, ``None``.
       output_field (Any | None): One of ``Any``, ``None``.
 
     Returns:
@@ -267,7 +258,6 @@ class DetailArtifactInputFingerprintHex(Expression):
     if output_field is None:
       output_field = CharField(max_length=64)
     super().__init__(output_field=output_field)
-    self.outer_model = outer_model or job_data
 
   def __repr__(self) -> Any:
     """
@@ -339,7 +329,7 @@ class DetailArtifactInputFingerprintHex(Expression):
     Examples:
       >>> DetailArtifactInputFingerprintHex()._resolve_hint_sql()
     """
-    meta = self.outer_model._meta
+    meta = job_data._meta
     return " ".join(
       meta.get_field(name).column
       for name in (
@@ -375,7 +365,7 @@ class DetailArtifactInputFingerprintHex(Expression):
         f"{self.__class__.__name__} requires PostgreSQL (got {connection.vendor!r})"
       )
     ops = connection.ops
-    jt = ops.quote_name(self.outer_model._meta.db_table)
+    jt = ops.quote_name(job_data._meta.db_table)
     st = ops.quote_name("start_time")
     et = ops.quote_name("end_time")
     jcol = ops.quote_name("jid")
@@ -418,9 +408,6 @@ class DetailArtifactInputFingerprintHex(Expression):
 class HostDataSchemaKeyCount(Expression):
   """
   Scalar: number of keys in ``job_data.host_data_schema_json`` (PostgreSQL.
-
-  Attributes:
-    outer_model: Attribute.
   """
 
   allowed_default = True
@@ -428,14 +415,12 @@ class HostDataSchemaKeyCount(Expression):
   def __init__(
     self,
     *,
-    outer_model: Any | None = None,
     output_field: Any | None = None,
   ) -> None:
     """
     Initialize a new instance.
 
     Args:
-      outer_model (Any | None): One of ``Any``, ``None``.
       output_field (Any | None): One of ``Any``, ``None``.
 
     Returns:
@@ -447,7 +432,6 @@ class HostDataSchemaKeyCount(Expression):
     if output_field is None:
       output_field = IntegerField()
     super().__init__(output_field=output_field)
-    self.outer_model = outer_model or job_data
 
   def __repr__(self) -> Any:
     """
@@ -527,7 +511,7 @@ class HostDataSchemaKeyCount(Expression):
         f"{self.__class__.__name__} requires PostgreSQL (got {connection.vendor!r})"
       )
     ops = connection.ops
-    jt = ops.quote_name(self.outer_model._meta.db_table)
+    jt = ops.quote_name(job_data._meta.db_table)
     sch = ops.quote_name("host_data_schema_json")
     sql = (
       f"(SELECT COUNT(*)::integer FROM "
@@ -539,9 +523,6 @@ class HostDataSchemaKeyCount(Expression):
 class TypeDetailFreshFingerprintRowCount(Expression):
   """
   Count ``type_detail`` rows whose scope is in the job schema and FP matches.
-
-  Attributes:
-    outer_model: Attribute.
   """
 
   allowed_default = True
@@ -549,14 +530,12 @@ class TypeDetailFreshFingerprintRowCount(Expression):
   def __init__(
     self,
     *,
-    outer_model: Any | None = None,
     output_field: Any | None = None,
   ) -> None:
     """
     Initialize a new instance.
 
     Args:
-      outer_model (Any | None): One of ``Any``, ``None``.
       output_field (Any | None): One of ``Any``, ``None``.
 
     Returns:
@@ -568,7 +547,6 @@ class TypeDetailFreshFingerprintRowCount(Expression):
     if output_field is None:
       output_field = IntegerField()
     super().__init__(output_field=output_field)
-    self.outer_model = outer_model or job_data
 
   def __repr__(self) -> Any:
     """
@@ -655,7 +633,7 @@ class TypeDetailFreshFingerprintRowCount(Expression):
         f"{self.__class__.__name__} requires PostgreSQL (got {connection.vendor!r})"
       )
     ops = connection.ops
-    jd = ops.quote_name(self.outer_model._meta.db_table)
+    jd = ops.quote_name(job_data._meta.db_table)
     jdc = ops.quote_name("jid")
     sch = ops.quote_name("host_data_schema_json")
     dt = ops.quote_name(job_detail_artifact._meta.db_table)
@@ -663,7 +641,7 @@ class TypeDetailFreshFingerprintRowCount(Expression):
     fp_c = ops.quote_name("input_fingerprint")
     scope_c = ops.quote_name("artifact_scope")
     jid_c = ops.quote_name(job_detail_artifact._meta.get_field("jid").column)
-    detail_fp = DetailArtifactInputFingerprintHex(outer_model=self.outer_model)
+    detail_fp = DetailArtifactInputFingerprintHex()
     fp_sql, fp_params = detail_fp.as_sql(compiler, connection)
     sql = (
       f"(SELECT COUNT(*)::integer FROM {dt} t WHERE "

@@ -165,14 +165,12 @@ class JobPlotKindSpec(NamedTuple):
     json_item_key: ``json_item_key``.
     plot_fn: ``plot_fn``.
     unavailable_reason_key: ``unavailable_reason_key``.
-    wall_time: ``wall_time``.
   """
 
   plot_fn: Any
   empty_fallback: str
   json_item_key: str
   unavailable_reason_key: str
-  wall_time: bool = False
 
 
 JOB_PLOT_KIND_SPECS: dict[str, JobPlotKindSpec] = {
@@ -181,7 +179,6 @@ JOB_PLOT_KIND_SPECS: dict[str, JobPlotKindSpec] = {
     empty_fallback=plots.MSG_NO_METRIC_DATA,
     json_item_key="mplot_item",
     unavailable_reason_key="mplot_unavailable_reason",
-    wall_time=True,
   ),
   "roofline": JobPlotKindSpec(
     plot_fn=plots.plot_and_reason_roofline_from_jid_table,
@@ -481,54 +478,6 @@ def _normalize_loaded_plot_artifact_payload(
     "plot_item": payload,
     "unavailable_reason": None,
   }
-
-
-def upsert_job_plot_artifact(
-  jid: str,
-  plot_kind: str,
-  layout: str,
-  input_fingerprint: str,
-  plot_item: dict[str, Any],
-) -> None:
-  """
-  Upsert job plot artifact.
-
-  Args:
-    jid (str): String for jid.
-    plot_kind (str): String for plot kind.
-    layout (str): String for layout.
-    input_fingerprint (str): String for input fingerprint.
-    plot_item (Dict[str, Any]): Mapping for plot item.
-
-  Returns:
-    None
-
-  Examples:
-    >>> upsert_job_plot_artifact("x", "x", "x", "x", {})  # doctest: +SKIP
-  """
-  payload = _plot_artifact_storage_payload(plot_item, None)
-  _raw_utf8, compressed, enc = json_item_to_compressed_payload(payload)
-  job_plot_artifact.objects.bulk_create(
-    [
-      job_plot_artifact(
-        jid_id=jid,
-        plot_kind=plot_kind,
-        layout=layout,
-        payload_compressed=compressed,
-        payload_encoding=enc,
-        input_fingerprint=input_fingerprint,
-        artifact_schema=APP_PLOT_ARTIFACT_SCHEMA_VERSION,
-      )
-    ],
-    update_conflicts=True,
-    update_fields=[
-      "payload_compressed",
-      "payload_encoding",
-      "input_fingerprint",
-      "artifact_schema",
-    ],
-    unique_fields=["jid", "plot_kind", "layout"],
-  )
 
 
 def upsert_job_plot_artifact_batch(

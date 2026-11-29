@@ -75,37 +75,26 @@ def _apply_zoom_layout_to_json_item(plot_item: Any) -> Any:
     "TabPanel",
   }
 
-  def _apply_attrs(
-    attrs: Any,
-    apply_layout_sizing: bool = False,
-    allow_dimension_reset: bool = False,
-  ) -> None:
+  def _apply_attrs(attrs: dict[str, Any]) -> None:
     """
-    Internal helper to apply the attrs.
+    Stretch one layout model's serialized attributes to the zoom overlay.
 
     Args:
-      attrs (Any): Attrs passed to this helper.
-      apply_layout_sizing (bool): Boolean flag for apply layout sizing.
-      allow_dimension_reset (bool): Boolean flag for allow dimension reset.
+      attrs (dict[str, Any]): ``attributes`` mapping of a layout model.
 
     Returns:
       None
 
     Examples:
-      >>> _apply_attrs(None, True, True)  # doctest: +SKIP
+      >>> _apply_attrs({"width": 300})  # doctest: +SKIP
     """
-    if not isinstance(attrs, dict):
-      return
-    if not apply_layout_sizing:
-      return
     attrs["sizing_mode"] = "stretch_width"
     attrs["width_policy"] = "max"
     attrs["height_policy"] = "auto"
-    if allow_dimension_reset:
-      if "width" in attrs:
-        attrs["width"] = None
-      if "height" in attrs:
-        attrs["height"] = None
+    if "width" in attrs:
+      attrs["width"] = None
+    if "height" in attrs:
+      attrs["height"] = None
     if "min_width" in attrs and attrs["min_width"] is None:
       attrs["min_width"] = 600
     if "min_height" in attrs and attrs["min_height"] is None:
@@ -126,14 +115,8 @@ def _apply_zoom_layout_to_json_item(plot_item: Any) -> Any:
     """
     if isinstance(node, dict):
       attrs = node.get("attributes")
-      if isinstance(attrs, dict):
-        model_name = node.get("name")
-        is_layout_model = model_name in layout_model_names
-        _apply_attrs(
-          attrs,
-          apply_layout_sizing=is_layout_model,
-          allow_dimension_reset=is_layout_model,
-        )
+      if isinstance(attrs, dict) and node.get("name") in layout_model_names:
+        _apply_attrs(attrs)
       for value in node.values():
         _walk(value)
     elif isinstance(node, list):

@@ -23,7 +23,6 @@ from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   json_item_to_compressed_payload,
   load_cached_job_plot_entry,
   persist_job_plot_artifacts_for_jid,
-  upsert_job_plot_artifact,
   upsert_job_plot_artifact_batch,
 )
 from hpcperfstats.site.lib.machine.models import (
@@ -245,7 +244,9 @@ def test_load_cached_job_plot_entry_miss_and_hit():
     load_cached_job_plot_entry("pcache1", "summary_plot", "normal", fp) is None
   )
   item = {"doc": {"roots": []}, "root_ids": []}
-  upsert_job_plot_artifact("pcache1", "summary_plot", "normal", fp, item)
+  upsert_job_plot_artifact_batch(
+    [("pcache1", "summary_plot", "normal", fp, item)]
+  )
   entry = load_cached_job_plot_entry("pcache1", "summary_plot", "normal", fp)
   assert entry is not None
   assert entry["plot_item"] == item
@@ -265,7 +266,9 @@ def test_load_cached_job_plot_entry_stale_fingerprint():
     metrics_distinct_time_count=1,
   )
   fp_old = compute_plot_input_fingerprint(j, 1)
-  upsert_job_plot_artifact("stale1", "roofline", "normal", fp_old, {"a": 1})
+  upsert_job_plot_artifact_batch(
+    [("stale1", "roofline", "normal", fp_old, {"a": 1})]
+  )
   j.host_list = ["n1", "n2"]
   j.save(update_fields=["host_list"])
   fp_new = compute_plot_input_fingerprint(j, 999)
@@ -287,7 +290,7 @@ def test_invalidate_job_plot_cache_keys_for_jids_deletes_rows():
     metrics_distinct_time_count=0,
   )
   fp = compute_plot_input_fingerprint(j, 0)
-  upsert_job_plot_artifact("inv1", "roofline", "normal", fp, {"x": 1})
+  upsert_job_plot_artifact_batch([("inv1", "roofline", "normal", fp, {"x": 1})])
   upsert_job_detail_artifact(
     "inv1", ARTIFACT_KIND_JOB_DETAIL, "", "fp", {"x": 1}
   )
@@ -323,7 +326,9 @@ def test_load_cached_job_plot_entry_zoom_uses_normal_layout_fallback():
       ]
     }
   }
-  upsert_job_plot_artifact("zoomfb1", "summary_plot", "normal", fp, normal_item)
+  upsert_job_plot_artifact_batch(
+    [("zoomfb1", "summary_plot", "normal", fp, normal_item)]
+  )
 
   entry = load_cached_job_plot_entry(
     "zoomfb1",
@@ -352,7 +357,9 @@ def test_load_cached_job_plot_entry_returns_none_on_corrupt_payload():
     metrics_distinct_time_count=1,
   )
   fp = compute_plot_input_fingerprint(j, 1)
-  upsert_job_plot_artifact("corrupt1", "roofline", "normal", fp, {"ok": True})
+  upsert_job_plot_artifact_batch(
+    [("corrupt1", "roofline", "normal", fp, {"ok": True})]
+  )
 
   row = job_plot_artifact.objects.get(
     jid_id="corrupt1", plot_kind="roofline", layout="normal"
@@ -399,28 +406,6 @@ def test_upsert_job_plot_artifact_batch_updates_existing_row():
     bytes(row.payload_compressed), row.payload_encoding
   )
   assert out == {"plot_item": {"v": 2}, "unavailable_reason": None}
-  assert row.artifact_schema == plot_cfg.APP_PLOT_ARTIFACT_SCHEMA_VERSION
-
-
-@pytest.mark.django_db
-def test_upsert_job_plot_artifact_persists_artifact_schema():
-  from hpcperfstats.site.lib.machine import job_plot_artifacts as plot_cfg
-
-  now = timezone.now()
-  j = job_data.objects.create(
-    jid="schema1",
-    submit_time=now,
-    start_time=now,
-    end_time=now,
-    username="u1",
-    host_list=["n1"],
-    metrics_distinct_time_count=1,
-  )
-  fp = compute_plot_input_fingerprint(j, 1)
-  upsert_job_plot_artifact("schema1", "summary_plot", "normal", fp, {"x": 1})
-  row = job_plot_artifact.objects.get(
-    jid_id="schema1", plot_kind="summary_plot", layout="normal"
-  )
   assert row.artifact_schema == plot_cfg.APP_PLOT_ARTIFACT_SCHEMA_VERSION
 
 
