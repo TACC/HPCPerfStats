@@ -134,7 +134,6 @@ from hpcperfstats.dbload.lib.multiprocessing_pool_health import (
   alive_pool_worker_count,
   hard_exit_pool_worker_error,
   pool_workers_all_idle,
-  terminate_pool_bounded,  # noqa: F401
 )
 from hpcperfstats.dbload.lib.print_utils import (
   ingest_logging,

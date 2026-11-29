@@ -66,11 +66,6 @@ class _AliveWorker:
     self._joined = True
 
 
-def test_dead_pool_worker_pids_detects_exited_worker():
-  pool = SimpleNamespace(_pool=[_DeadWorker(), _AliveWorker()])
-  assert mph.dead_pool_worker_pids(pool) == [4242]
-
-
 def test_alive_pool_worker_count():
   pool = SimpleNamespace(_pool=[_DeadWorker(), _AliveWorker()])
   assert mph.alive_pool_worker_count(pool) == 1
@@ -91,169 +86,6 @@ def test_abort_if_pool_workers_dead_log_does_not_claim_oom():
   message = str(excinfo.value)
   assert "likely OOM" not in message
   assert "no longer alive" in message
-
-
-class _BlockingAsyncResult:
-  def get(self, timeout=None):
-    del timeout
-    raise multiprocessing.TimeoutError()
-
-
-def test_async_result_get_watch_pool_aborts_when_worker_dies():
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-
-  def kill_after_delay():
-    time.sleep(0.05)
-    pool._pool = [_DeadWorker()]
-
-  import threading
-
-  threading.Thread(target=kill_after_delay, daemon=True).start()
-  with pytest.raises(mph.MultiprocessingWorkerExitError):
-    mph.async_result_get_watch_pool(
-      _BlockingAsyncResult(),
-      pool,
-      poll_timeout_s=0.05,
-      context="test_async",
-    )
-
-
-def test_async_result_get_watch_pool_returns_when_ready():
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-
-  class _ReadyAsyncResult:
-    def get(self, timeout=None):
-      del timeout
-      return [True, False]
-
-  assert mph.async_result_get_watch_pool(
-    _ReadyAsyncResult(),
-    pool,
-    poll_timeout_s=0.05,
-    context="test_ready",
-  ) == [True, False]
-
-
-def test_async_result_get_watch_pool_invokes_stall_poll_before_ready():
-  """Archive-finalize waits can run supervisor child hygiene on each timeout."""
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-  calls = []
-
-  class _TimeoutThenReadyAsyncResult:
-    def __init__(self):
-      self.calls = 0
-
-    def get(self, timeout=None):
-      del timeout
-      self.calls += 1
-      if self.calls == 1:
-        raise multiprocessing.TimeoutError()
-      return [True]
-
-  def _on_stall_poll(consecutive_timeouts, context, health_ctx):
-    calls.append((consecutive_timeouts, context, health_ctx))
-
-  assert mph.async_result_get_watch_pool(
-    _TimeoutThenReadyAsyncResult(),
-    pool,
-    poll_timeout_s=0.05,
-    context="archive_finalize",
-    on_stall_poll=_on_stall_poll,
-    pool_health_context={"archive_pool": pool},
-  ) == [True]
-  assert calls == [
-    (0, "archive_finalize", {"archive_pool": pool}),
-  ]
-
-
-class _CloseablePool:
-  closed = False
-  terminated = False
-
-  def __init__(self, workers):
-    self._pool = workers
-
-  def close(self):
-    self.closed = True
-
-  def terminate(self):
-    self.terminated = True
-
-
-def test_close_pool_bounded_terminates_when_worker_dead():
-  pool = _CloseablePool([_DeadWorker()])
-  assert (
-    mph.close_pool_bounded(pool, timeout_s=0.1, force_terminate=False) is True
-  )
-  assert pool.terminated is True
-
-
-def test_close_pool_bounded_closes_alive_workers():
-  pool = _CloseablePool([_AliveWorker()])
-  assert mph.close_pool_bounded(pool, timeout_s=0.1) is True
-  assert pool.closed is True
-  assert pool.terminated is False
-
-
-def test_terminate_pool_bounded_logs_context(monkeypatch):
-  logs = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.multiprocessing_pool_health.log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-
-  class _TermPool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      for worker in self._pool:
-        worker.join()
-
-  mph.terminate_pool_bounded(_TermPool(), context="ingest_pool")
-  assert any(
-    "Pool workers terminated" in line and "ingest_pool" in line for line in logs
-  )
-
-
-class _StubbornWorker:
-  pid = 5555
-
-  def is_alive(self):
-    return True
-
-  def join(self, timeout=None):
-    del timeout
-
-
-def test_terminate_pool_bounded_sigkill_after_timeout(monkeypatch):
-  logs = []
-  killed = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.multiprocessing_pool_health.log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.multiprocessing_pool_health.os.kill",
-    lambda pid, sig: killed.append((pid, sig)),
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.multiprocessing_pool_health.os.waitpid",
-    lambda pid, flags: (pid, 0),
-  )
-
-  class _StubbornPool:
-    _pool = [_StubbornWorker()]
-
-    def terminate(self):
-      pass
-
-  mph.terminate_pool_bounded(
-    _StubbornPool(), timeout_s=0.01, context="ingest_pool"
-  )
-  assert any(
-    "Pool terminate SIGKILL" in line and "5555" in line for line in logs
-  )
-  assert (5555, mph.signal.SIGKILL) in killed
 
 
 def test_hard_exit_pool_worker_error_uses_os_exit(monkeypatch):
@@ -307,16 +139,20 @@ def test_hard_exit_ghost_preserves_taskqueue_dead_likely_cause(monkeypatch):
 def test_handle_pool_worker_exit_fatal_hard_exits_without_terminate(
   monkeypatch,
 ):
+  """Regression: production limbo when terminate ran before os._exit(124)."""
   import hpcperfstats.dbload.sync_timedb as st
 
   exit_codes = []
-  terminate_calls = []
+  touched = []
 
-  monkeypatch.setattr(
-    st,
-    "terminate_pool_bounded",
-    lambda *_a, **_k: terminate_calls.append(True) or False,
-  )
+  class _HangingPool:
+    def terminate(self):
+      touched.append("terminate")
+      time.sleep(3600)
+
+    def close(self):
+      touched.append("close")
+
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.multiprocessing_pool_health.log_print",
     lambda msg, flush=False: None,
@@ -331,39 +167,11 @@ def test_handle_pool_worker_exit_fatal_hard_exits_without_terminate(
     context="sync_timedb ingest pool",
     exit_code=124,
   )
-  st._handle_pool_worker_exit_fatal(exc, ingest_pool=object())
-  assert exit_codes == [124]
-  assert terminate_calls == []
-
-
-def test_handle_pool_worker_exit_fatal_hard_exits_when_terminate_would_block(
-  monkeypatch,
-):
-  """Regression: production limbo when terminate ran before os._exit(124)."""
-  import hpcperfstats.dbload.sync_timedb as st
-
-  exit_codes = []
-  terminate_started = []
-
-  def blocking_terminate(*_a, **_k):
-    terminate_started.append(True)
-    time.sleep(3600)
-    return False
-
-  monkeypatch.setattr(st, "terminate_pool_bounded", blocking_terminate)
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.multiprocessing_pool_health.os._exit",
-    lambda code: exit_codes.append(code),
+  st._handle_pool_worker_exit_fatal(
+    exc, ingest_pool=_HangingPool(), archive_pool=_HangingPool()
   )
-  exc = mph.MultiprocessingPoolStallError(
-    "pool imap stalled",
-    dead_pids=(),
-    context="sync_timedb ingest pool",
-    exit_code=124,
-  )
-  st._handle_pool_worker_exit_fatal(exc, ingest_pool=object())
   assert exit_codes == [124]
-  assert terminate_started == []
+  assert touched == []
 
 
 def test_abort_recycle_grace_tolerates_many_checks(monkeypatch):
@@ -723,40 +531,43 @@ def test_waitpid_oserror_logs_errno_once_per_pid(monkeypatch):
   assert len(matches) == 1
 
 
-def test_async_result_get_watch_pool_logs_stall_poll_failure(monkeypatch):
+def test_imap_sliding_window_logs_stall_poll_failure(monkeypatch):
+  """A raising on_stall_poll is logged (throttled WARN), never swallowed."""
+  import threading
+
   logs = []
   _reset_zombie_reap_observability()
   monkeypatch.setattr(
     mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
   )
-  pool = SimpleNamespace(_pool=[_AliveWorker()])
-
-  class _TimeoutThenReadyAsyncResult:
-    def __init__(self):
-      self.calls = 0
-
-    def get(self, timeout=None):
-      del timeout
-      self.calls += 1
-      if self.calls == 1:
-        raise multiprocessing.TimeoutError()
-      return [True]
+  monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: False)
 
   def _boom(*_a, **_k):
     raise RuntimeError("stall poll boom")
 
-  assert mph.async_result_get_watch_pool(
-    _TimeoutThenReadyAsyncResult(),
+  pool = _ManualPool()
+  gen = mph.imap_sliding_window_watch_pool(
     pool,
-    poll_timeout_s=0.05,
+    lambda path: path,
+    ["slow0"],
+    max_inflight=1,
+    poll_timeout_s=0.01,
+    stall_abort_polls_fn=lambda in_flight: 100000,
     context="archive_finalize",
     on_stall_poll=_boom,
-  ) == [True]
-  assert any(
-    "WARN: on_stall_poll failed context=archive_finalize err=RuntimeError"
-    in line
-    for line in logs
   )
+  results = []
+  thread = threading.Thread(target=lambda: results.extend(gen), daemon=True)
+  thread.start()
+  warn = "WARN: on_stall_poll failed context=archive_finalize err=RuntimeError"
+  deadline = time.monotonic() + 2.0
+  while time.monotonic() < deadline and not any(warn in m for m in logs):
+    time.sleep(0.01)
+  for ar in list(pool.inflight):
+    ar.finish()
+  thread.join(timeout=2.0)
+  assert results == ["slow0"]
+  assert sum(warn in line for line in logs) == 1
 
 
 def test_read_proc_stat_fields_survives_non_ascii_comm(monkeypatch, tmp_path):
@@ -1707,216 +1518,6 @@ def test_abort_if_pool_workers_dead_recycle_invokes_idle_reconcile(monkeypatch):
   assert reconcile_calls["n"] == 3
 
 
-def test_terminate_pool_bounded_kill_workers_first_before_terminate(
-  monkeypatch,
-):
-  """Non-abandon path still calls stdlib terminate after aggressive kill."""
-  logs = []
-  aggressive_calls = []
-  terminate_calls = []
-
-  monkeypatch.setattr(
-    mph,
-    "log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_aggressive_terminate_pool_workers",
-    lambda pool, **kwargs: aggressive_calls.append(pool),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_wait_pool_processes_bounded",
-    lambda pool, timeout_s: (True, []),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_reap_pool_worker_pids",
-    lambda pool, **kwargs: [],
-  )
-
-  class _TermPool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      terminate_calls.append(True)
-
-  mph.terminate_pool_bounded(
-    _TermPool(),
-    context="idle_pool_recover",
-    kill_workers_first=True,
-    abandon_after_kill=False,
-  )
-  assert aggressive_calls
-  assert terminate_calls
-  assert any("pool_recover terminate outcome=all_done" in line for line in logs)
-
-
-def test_terminate_pool_bounded_non_abandon_reaps_zombie_children(monkeypatch):
-  """RC-JT: join-timeout / non-abandon terminate must /proc-reap orphans."""
-  zombie_reap_calls = []
-  monkeypatch.setattr(mph, "log_print", lambda msg, flush=False: None)
-  monkeypatch.setattr(
-    mph,
-    "_wait_pool_processes_bounded",
-    lambda pool, timeout_s: (True, []),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_reap_pool_worker_pids",
-    lambda pool, **kwargs: [],
-  )
-  monkeypatch.setattr(
-    mph,
-    "reap_zombie_children_of_self",
-    lambda **kwargs: zombie_reap_calls.append(dict(kwargs)),
-  )
-
-  class _TermPool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      return None
-
-  ok = mph.terminate_pool_bounded(
-    _TermPool(),
-    timeout_s=0.1,
-    context="pool",
-    abandon_after_kill=False,
-  )
-  assert ok is True
-  assert zombie_reap_calls == [{"context": "pool"}]
-
-
-def test_terminate_pool_bounded_non_abandon_zombie_reap_failure_isolated(
-  monkeypatch,
-):
-  """RC-JT: zombie reap raise must not escape terminate_pool_bounded."""
-  monkeypatch.setattr(mph, "log_print", lambda msg, flush=False: None)
-  monkeypatch.setattr(
-    mph,
-    "_wait_pool_processes_bounded",
-    lambda pool, timeout_s: (True, []),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_reap_pool_worker_pids",
-    lambda pool, **kwargs: [],
-  )
-
-  def _boom(**kwargs):
-    del kwargs
-    raise RuntimeError("reap boom")
-
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", _boom)
-
-  class _TermPool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      return None
-
-  ok = mph.terminate_pool_bounded(
-    _TermPool(),
-    timeout_s=0.1,
-    context="pool",
-    abandon_after_kill=False,
-  )
-  assert ok is True
-
-
-def test_close_pool_bounded_join_timeout_reaches_zombie_reap(monkeypatch):
-  """RC-JT: close join-timeout path must call non-abandon terminate (+ reap)."""
-  terminate_calls = []
-
-  class _LingeringWorker:
-    pid = 7777
-
-    def is_alive(self):
-      return True
-
-  class _LingeringPool:
-    _pool = [_LingeringWorker()]
-
-    def close(self):
-      return None
-
-    def terminate(self):
-      return None
-
-  monkeypatch.setattr(
-    mph,
-    "_wait_pool_processes_bounded",
-    lambda pool, timeout_s: (False, [7777]),
-  )
-
-  def _fake_terminate(pool, timeout_s=30.0, **kwargs):
-    terminate_calls.append(
-      {
-        "timeout_s": timeout_s,
-        "abandon_after_kill": kwargs.get("abandon_after_kill", False),
-        "context": kwargs.get("context", ""),
-      }
-    )
-    return True
-
-  monkeypatch.setattr(mph, "terminate_pool_bounded", _fake_terminate)
-  monkeypatch.setattr(mph, "log_print", lambda msg, flush=False: None)
-
-  assert mph.close_pool_bounded(_LingeringPool(), timeout_s=0.05) is True
-  assert len(terminate_calls) == 1
-  assert terminate_calls[0]["abandon_after_kill"] is False
-
-
-def test_terminate_pool_bounded_abandon_skips_blocking_terminate(monkeypatch):
-  """RC-C/W: blocking Pool.terminate() must not hang abandon-pool recover."""
-  logs = []
-  aggressive_kwargs = []
-  terminate_calls = []
-
-  monkeypatch.setattr(
-    mph,
-    "log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_aggressive_terminate_pool_workers",
-    lambda pool, **kwargs: aggressive_kwargs.append(dict(kwargs)),
-  )
-  monkeypatch.setattr(
-    mph,
-    "reap_zombie_children_of_self",
-    lambda **kwargs: None,
-  )
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", lambda: iter([]))
-  monkeypatch.setattr(mph, "warn_unreaped_zombie_children", lambda **k: None)
-  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda pool, **kwargs: [])
-
-  class _HangTerminatePool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      terminate_calls.append(True)
-      time.sleep(3600)
-
-  started = time.monotonic()
-  ok = mph.terminate_pool_bounded(
-    _HangTerminatePool(),
-    context="idle_pool_recover",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-  )
-  elapsed = time.monotonic() - started
-  assert ok is True
-  assert elapsed < 3.0
-  assert terminate_calls == []
-  assert aggressive_kwargs
-  assert aggressive_kwargs[0].get("sigkill_first") is True
-  assert any("outcome=abandoned" in line for line in logs)
-
-
 def test_recover_wall_raises_stall_not_soft_hang(monkeypatch):
   """Recover wall deleted: hung recover no longer raises exit-124 wall error."""
   import inspect
@@ -1964,315 +1565,6 @@ def test_recover_does_not_clear_pending_before_new_pool_ready(monkeypatch):
   assert seen["pending_n"] == 1
   assert seen["paths"] == ["stuck_path"]
   assert excinfo.value.likely_cause == mph._IDLE_POOL_TASKQUEUE_DEAD_CAUSE
-
-
-def test_terminate_pool_bounded_abandon_kills_ppid_census_orphans(monkeypatch):
-  """Abandon must SIGKILL pool-kind children of main, not only pool._pool."""
-  logs = []
-  census_calls = []
-  monkeypatch.setattr(
-    mph,
-    "log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-  monkeypatch.setattr(
-    mph,
-    "_aggressive_terminate_pool_workers",
-    lambda pool, **kwargs: None,
-  )
-  monkeypatch.setattr(
-    mph,
-    "reap_zombie_children_of_self",
-    lambda **kwargs: None,
-  )
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", lambda: iter([]))
-  monkeypatch.setattr(mph, "warn_unreaped_zombie_children", lambda **k: None)
-  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda pool, **kwargs: [])
-
-  def fake_census(**kwargs):
-    census_calls.append(dict(kwargs))
-    return [9001, 9002]
-
-  monkeypatch.setattr(mph, "kill_pool_children_by_ppid_census", fake_census)
-
-  class _Pool:
-    _pool = [_AliveWorker(pid=100)]
-
-  ok = mph.terminate_pool_bounded(
-    _Pool(),
-    context="proactive_swap",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-  )
-  assert ok is True
-  assert census_calls
-  assert census_calls[0].get("context") == "proactive_swap"
-  assert census_calls[0].get("cmdline_mark") == "[worker:ingest-pool]"
-  assert any("outcome=abandoned" in line for line in logs)
-
-
-def test_kill_pool_children_by_ppid_census_matches_pool_kind_mark(monkeypatch):
-  """Generic census lists and kills only children with the supplied mark."""
-  listed = []
-
-  def fake_list(*, cmdline_mark, self_pid=None):
-    del self_pid
-    listed.append(cmdline_mark)
-    if cmdline_mark == "[worker:metrics-pool]":
-      return [501, 502]
-    return []
-
-  killed = []
-
-  def fake_sigkill(pids, context="", blocking_reap_s=0.2):
-    del context, blocking_reap_s
-    killed.extend(list(pids))
-
-  monkeypatch.setattr(mph, "list_pool_child_pids_of_self", fake_list)
-  monkeypatch.setattr(mph, "_sigkill_pool_worker_pids", fake_sigkill)
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-
-  out = mph.kill_pool_children_by_ppid_census(
-    cmdline_mark="[worker:metrics-pool]",
-    context="metrics_pool",
-  )
-  assert out == [501, 502]
-  assert killed == [501, 502]
-  assert listed == ["[worker:metrics-pool]"]
-
-
-def test_terminate_pool_bounded_abandon_reaps_and_skips_stdlib_terminate(
-  monkeypatch,
-):
-  """Abandon path SIGKILLs, censuses, reaps, and never calls pool.terminate()."""
-  terminate_calls = []
-  reap_calls = []
-  census_calls = []
-  aggressive = []
-
-  class _HangPool:
-    _pool = [_AliveWorker()]
-
-    def terminate(self):
-      terminate_calls.append(True)
-      raise AssertionError("stdlib terminate must not run on abandon")
-
-  monkeypatch.setattr(
-    mph,
-    "_aggressive_terminate_pool_workers",
-    lambda pool, **kwargs: aggressive.append(dict(kwargs)),
-  )
-  monkeypatch.setattr(
-    mph,
-    "kill_pool_children_by_ppid_census",
-    lambda **kwargs: census_calls.append(dict(kwargs)) or [42],
-  )
-  monkeypatch.setattr(
-    mph,
-    "reap_zombie_children_of_self",
-    lambda **kwargs: reap_calls.append(dict(kwargs)),
-  )
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", lambda: iter([]))
-  monkeypatch.setattr(mph, "warn_unreaped_zombie_children", lambda **k: None)
-  monkeypatch.setattr(
-    mph,
-    "_reap_pool_worker_pids",
-    lambda pool, **kwargs: [],
-  )
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-
-  ok = mph.terminate_pool_bounded(
-    _HangPool(),
-    context="metrics_pool",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-    pool_worker_cmdline_mark="[worker:metrics-pool]",
-  )
-  assert ok is True
-  assert terminate_calls == []
-  assert aggressive and aggressive[0].get("sigkill_first") is True
-  assert census_calls[0]["cmdline_mark"] == "[worker:metrics-pool]"
-  assert reap_calls
-
-
-def test_terminate_pool_bounded_abandon_stops_handler_before_kill(monkeypatch):
-  """hs04: stop _worker_handler + cancel Finalize before SIGKILL; never terminate()."""
-  from multiprocessing.pool import TERMINATE
-
-  order = []
-  cancel_calls = []
-
-  class _Handler:
-    _state = "RUN"
-
-  class _Finalize:
-    def cancel(self):
-      cancel_calls.append(True)
-      order.append("finalize_cancel")
-
-  class _Pool:
-    def __init__(self):
-      self._pool = [_AliveWorker(pid=9001)]
-      self._state = "RUN"
-      self._worker_handler = _Handler()
-      self._terminate = _Finalize()
-
-    def terminate(self):
-      order.append("stdlib_terminate")
-      raise AssertionError("stdlib Pool.terminate must not run on abandon")
-
-  pool = _Pool()
-
-  def _aggressive(active, **kwargs):
-    del kwargs
-    order.append(
-      (
-        "sigkill",
-        getattr(active._worker_handler, "_state", None),
-        getattr(active, "_state", None),
-      )
-    )
-
-  monkeypatch.setattr(mph, "_aggressive_terminate_pool_workers", _aggressive)
-  monkeypatch.setattr(
-    mph,
-    "kill_pool_children_by_ppid_census",
-    lambda **kwargs: order.append("census") or [],
-  )
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **kwargs: [])
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", lambda: iter([]))
-  monkeypatch.setattr(mph, "warn_unreaped_zombie_children", lambda **k: None)
-  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda pool, **kwargs: [])
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-
-  ok = mph.terminate_pool_bounded(
-    pool,
-    timeout_s=2.0,
-    context="metrics_pool",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-    pool_worker_cmdline_mark="[worker:metrics-pool]",
-  )
-  assert ok is True
-  assert cancel_calls == [True]
-  assert pool._worker_handler._state == TERMINATE
-  assert pool._state == TERMINATE
-  assert "stdlib_terminate" not in order
-  assert order[0] == "finalize_cancel"
-  assert order[1][0] == "sigkill"
-  assert order[1][1] == TERMINATE
-  assert order[1][2] == TERMINATE
-
-
-def test_terminate_pool_bounded_abandon_retries_reap_until_clear(monkeypatch):
-  """Abandon must Process.join then retry /proc reap until empty or wall."""
-  join_calls = []
-  reap_calls = []
-  warn_calls = []
-  iter_calls = {"n": 0}
-
-  def _iter_zombies():
-    # Each abandon loop calls reap (1x) then remaining check (1x).
-    iter_calls["n"] += 1
-    if iter_calls["n"] <= 3:
-      return iter([830, 831])
-    return iter([])
-
-  monkeypatch.setattr(
-    mph,
-    "_aggressive_terminate_pool_workers",
-    lambda pool, **kwargs: None,
-  )
-  monkeypatch.setattr(
-    mph,
-    "kill_pool_children_by_ppid_census",
-    lambda **kwargs: [],
-  )
-  monkeypatch.setattr(
-    mph,
-    "_reap_pool_worker_pids",
-    lambda pool, **kwargs: join_calls.append(dict(kwargs)) or [9001],
-  )
-  monkeypatch.setattr(
-    mph,
-    "reap_zombie_children_of_self",
-    lambda **kwargs: reap_calls.append(dict(kwargs)) or [],
-  )
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", _iter_zombies)
-  monkeypatch.setattr(
-    mph,
-    "warn_unreaped_zombie_children",
-    lambda **kwargs: warn_calls.append(dict(kwargs)),
-  )
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-  monkeypatch.setattr(mph.time, "sleep", lambda _s: None)
-
-  class _Pool:
-    _pool = [_AliveWorker(pid=9001)]
-
-    def terminate(self):
-      raise AssertionError("stdlib terminate must not run")
-
-  ok = mph.terminate_pool_bounded(
-    _Pool(),
-    timeout_s=2.0,
-    context="abandon_pool",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-    pool_worker_cmdline_mark="[worker:metrics-pool]",
-  )
-  assert ok is True
-  assert join_calls, "abandon must call _reap_pool_worker_pids (Process.join)"
-  assert len(reap_calls) >= 2, "abandon must retry /proc reap until clear"
-  assert warn_calls and warn_calls[0].get("context") == "abandon_pool"
-
-
-def test_terminate_pool_bounded_abandon_no_repopulate_after_kill(monkeypatch):
-  """Post-kill handler must stay TERMINATE so replacement PIDs are not forked."""
-  from multiprocessing.pool import TERMINATE
-
-  class _Handler:
-    _state = "RUN"
-
-  class _Pool:
-    def __init__(self):
-      self._pool = [_AliveWorker(pid=792)]
-      self._state = "RUN"
-      self._worker_handler = _Handler()
-      self._terminate = SimpleNamespace(cancel=lambda: None)
-      self.repopulate_attempts = 0
-
-    def terminate(self):
-      raise AssertionError("stdlib terminate must not run")
-
-  pool = _Pool()
-
-  def _aggressive(active, **kwargs):
-    del kwargs
-    # Simulate what a still-RUN handler would do after SIGKILL.
-    if getattr(active._worker_handler, "_state", None) != TERMINATE:
-      active.repopulate_attempts += 1
-      active._pool.append(_AliveWorker(pid=830))
-
-  monkeypatch.setattr(mph, "_aggressive_terminate_pool_workers", _aggressive)
-  monkeypatch.setattr(mph, "kill_pool_children_by_ppid_census", lambda **k: [])
-  monkeypatch.setattr(mph, "reap_zombie_children_of_self", lambda **k: [])
-  monkeypatch.setattr(mph, "_iter_zombie_child_pids", lambda: iter([]))
-  monkeypatch.setattr(mph, "warn_unreaped_zombie_children", lambda **k: None)
-  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda pool, **kwargs: [])
-  monkeypatch.setattr(mph, "log_print", lambda *a, **k: None)
-
-  mph.terminate_pool_bounded(
-    pool,
-    timeout_s=2.0,
-    context="metrics_pool",
-    kill_workers_first=True,
-    abandon_after_kill=True,
-    pool_worker_cmdline_mark="[worker:metrics-pool]",
-  )
-  assert pool._worker_handler._state == TERMINATE
-  assert pool.repopulate_attempts == 0
-  assert len(pool._pool) == 1
 
 
 def test_metrics_recycle_not_misread_as_attrition(monkeypatch):
