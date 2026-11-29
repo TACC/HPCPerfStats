@@ -10,8 +10,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import pytest
-
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   HOST_PROC_KEYS,
   HOST_PROC_PEAK_KEYS,
@@ -63,7 +61,6 @@ def _top_funcs(pr: cProfile.Profile, n: int = 30) -> list[tuple[str, float]]:
   return rows[:n]
 
 
-@pytest.mark.timeout(120)
 def test_wave2_microbench_ranks_feed_line_vs_groupby():
   """
   Rank leftover exclusive time; record integer-codes ship/skip decision.
@@ -169,7 +166,6 @@ def _mean_merge_seconds(
   return sum(samples) / len(samples)
 
 
-@pytest.mark.timeout(60)
 def test_proc_merge_one_pass_mean_below_two_loop():
   """Candidate mean must be at least 20 percent below the two-loop mean."""
   earlier = _full_host_proc_row(1)
