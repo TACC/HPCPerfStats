@@ -75,29 +75,28 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
     return super().process_response(request, response)
 
 
-def dynamic_cache_page(
-  timeout_resolver: Any,
-  *,
-  cache: Any | None = None,
-  key_prefix: Any | None = None,
-) -> Any:
+def dynamic_cache_page(timeout_resolver: Any) -> Any:
   """
   Like Django's cache_page but ``timeout_resolver(request)`` sets each TTL.
 
+  Uses the default cache alias and an empty key prefix, as ``cache_page``
+  does when called without ``cache`` / ``key_prefix``.
+
   Args:
-    timeout_resolver (Any): Timeout resolver passed to this helper.
-    cache (Any | None): One of ``Any``, ``None``.
-    key_prefix (Any | None): One of ``Any``, ``None``.
+    timeout_resolver (Any): Callable taking the request and returning the
+      page TTL in seconds, or ``None``.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: View decorator.
 
   Examples:
-    >>> dynamic_cache_page(None, None, None)  # doctest: +SKIP
+    >>> dynamic_cache_page(lambda request: 60)  # doctest: +SKIP
   """
+  # Passing None (not omitting the kwargs) selects cache_page's defaults
+  # instead of the CACHE_MIDDLEWARE_* settings.
   return decorator_from_middleware_with_args(DynamicTimeoutCacheMiddleware)(
     timeout_resolver=timeout_resolver,
     page_timeout=None,
-    cache_alias=cache,
-    key_prefix=key_prefix,
+    cache_alias=None,
+    key_prefix=None,
   )

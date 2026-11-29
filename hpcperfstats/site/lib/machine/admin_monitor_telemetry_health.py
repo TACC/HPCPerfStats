@@ -343,8 +343,6 @@ def build_telemetry_health_payload(
   error: str | None = None,
   expected_core_types: Sequence[str] | None = None,
   all_zero_limit: int | None = None,
-  informational_all_zero_cap: int | None = None,
-  window_hours: int | None = None,
   hosts_sampled: int | None = None,
   hosts_sampled_fqdns: Sequence[str] | None = None,
   monitor_identities: Sequence[Mapping[str, Any]] | None = None,
@@ -370,10 +368,6 @@ def build_telemetry_health_payload(
       to ``EXPECTED_CORE_TYPES``.
     all_zero_limit (int | None): Max actionable all-zero pairs returned;
       defaults to ``ALL_ZERO_RESULT_LIMIT``.
-    informational_all_zero_cap (int | None): Cap for informational all-zero
-      findings; defaults to ``INFORMATIONAL_ALL_ZERO_CAP``.
-    window_hours (int | None): Window hours reported in the payload; defaults
-      to ``WINDOW_HOURS``.
     hosts_sampled (int | None): Count of Valkey FQDNs included in the scan;
       included in ``ok_summary`` when not None.
     hosts_sampled_fqdns (Sequence[str] | None): Sampled FQDN list.
@@ -425,12 +419,6 @@ def build_telemetry_health_payload(
     if all_zero_limit is None
     else max(0, int(all_zero_limit))
   )
-  info_cap = (
-    INFORMATIONAL_ALL_ZERO_CAP
-    if informational_all_zero_cap is None
-    else max(0, int(informational_all_zero_cap))
-  )
-  hours = WINDOW_HOURS if window_hours is None else int(window_hours)
   when = computed_at or dj_timezone.now()
   if when.tzinfo is None:
     when = when.replace(tzinfo=UTC)
@@ -480,7 +468,7 @@ def build_telemetry_health_payload(
     findings = [_finding(kind="incomplete_scan", severity="high", message=err)]
     md = _format_monitor_handoff_markdown(
       computed_at_iso=when.isoformat(),
-      window_hours=hours,
+      window_hours=WINDOW_HOURS,
       hosts_sampled_fqdns=fqdns,
       monitor_identities=identities,
       findings=findings,
@@ -491,7 +479,7 @@ def build_telemetry_health_payload(
       informational_count=0,
     )
     return {
-      "window_hours": hours,
+      "window_hours": WINDOW_HOURS,
       "computed_at": when.isoformat(),
       "timed_out": True,
       "error": err,
@@ -505,7 +493,7 @@ def build_telemetry_health_payload(
       "ok_summary": _ok_summary(
         nonzero_pairs=0,
         scanned_note=(
-          f"Scan timed out within {hours}h window; "
+          f"Scan timed out within {WINDOW_HOURS}h window; "
           "expand again or refresh after load eases."
         ),
       ),
@@ -596,7 +584,7 @@ def build_telemetry_health_payload(
         truncated = True
     else:
       informational_count += 1
-      if informational_count <= info_cap:
+      if informational_count <= INFORMATIONAL_ALL_ZERO_CAP:
         findings.append(
           _finding(
             kind="all_zero_other_event",
@@ -654,14 +642,14 @@ def build_telemetry_health_payload(
   if sampled_n is not None:
     sample_suffix = f" Sampled {int(sampled_n)} recently reporting host(s)."
   scanned_note = (
-    f"Scanned non-error (type, event) pairs in the last {hours} hours; "
+    f"Scanned non-error (type, event) pairs in the last {WINDOW_HOURS} hours; "
     f"{nonzero_pairs} pair(s) had at least one non-zero value or arc."
     f"{sample_suffix}"
   )
   if healthy:
     scanned_note = (
       f"No actionable all-zero or missing-core anomalies in the last "
-      f"{hours} hours ({nonzero_pairs} non-zero type/event pair(s))."
+      f"{WINDOW_HOURS} hours ({nonzero_pairs} non-zero type/event pair(s))."
       f"{sample_suffix}"
     )
     if informational_count:
@@ -672,7 +660,7 @@ def build_telemetry_health_payload(
 
   md = _format_monitor_handoff_markdown(
     computed_at_iso=when.isoformat(),
-    window_hours=hours,
+    window_hours=WINDOW_HOURS,
     hosts_sampled_fqdns=fqdns,
     monitor_identities=identities,
     findings=findings,
@@ -684,7 +672,7 @@ def build_telemetry_health_payload(
   )
 
   return {
-    "window_hours": hours,
+    "window_hours": WINDOW_HOURS,
     "computed_at": when.isoformat(),
     "timed_out": False,
     "error": error,
@@ -1109,7 +1097,6 @@ def compute_telemetry_health(*, force_refresh: bool = False) -> dict[str, Any]:
       aggregates, sampled_fqdns = _fetch_type_event_aggregates(
         window_hours=WINDOW_HOURS,
       )
-      identities: list[dict[str, Any]] = []
       try:
         identities = load_monitor_identities_for_hosts(
           get_valkey_client(),
@@ -1169,17 +1156,3 @@ def compute_telemetry_health(*, force_refresh: bool = False) -> dict[str, Any]:
   with contextlib.suppress(Exception):
     cache.set(KEY_ADMIN_TELEMETRY_HEALTH, payload, timeout=TIMEOUT_ADMIN_STATS)
   return payload
-
-
-def expected_core_types() -> tuple[str, ...]:
-  """
-  Return the expected core monitor type names for missing-type checks.
-
-  Returns:
-    tuple[str, ...]: The immutable ``EXPECTED_CORE_TYPES`` tuple.
-
-  Examples:
-    >>> "host_cpu" in expected_core_types()
-    True
-  """
-  return EXPECTED_CORE_TYPES

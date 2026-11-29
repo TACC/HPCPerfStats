@@ -1,5 +1,5 @@
 """
-Cheap host_data freshness helpers (LATERAL per-host max, site-wide LIMIT 1).
+Cheap host_data freshness helpers (LATERAL per-host max, short-window max).
 
 Avoid multi-day ``GROUP BY host, max(time)`` over the hypertable - that path
 scans hundreds of millions of rows on large sites (Admin Monitor hang).
@@ -84,7 +84,6 @@ HOST_DATA_FRESHNESS_WINDOW = timedelta(hours=3)
 def latest_sample_time_by_host(
   hosts: Any,
   *,
-  batch_size: Any | None = None,
   since: datetime | None = None,
 ) -> Any:
   """
@@ -96,7 +95,6 @@ def latest_sample_time_by_host(
 
   Args:
     hosts (Any): Hosts passed to this helper.
-    batch_size (Any | None): One of ``Any``, ``None``.
     since (datetime | None): Lower time bound applied inside each per-host
       probe (``time >= since``); hosts without a sample since then are
       absent from the result. None keeps the unbounded probe (existing
@@ -107,16 +105,12 @@ def latest_sample_time_by_host(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> latest_sample_time_by_host(None, None)  # doctest: +SKIP
+    >>> latest_sample_time_by_host(["c001.example.org"])  # doctest: +SKIP
   """
   latest_by_host = {}
   if not hosts:
     return latest_by_host
   host_list = sorted(hosts)
-  batch = max(
-    1,
-    int(batch_size if batch_size is not None else HOST_LAST_TIME_LOOKUP_BATCH),
-  )
   conn = connections["default"]
   if conn.vendor == "postgresql":
     ops = conn.ops
@@ -134,8 +128,8 @@ def latest_sample_time_by_host(
       ") AS m ON TRUE"
     )
     using = getattr(conn, "alias", None) or "default"
-    for i in range(0, len(host_list), batch):
-      chunk = host_list[i : i + batch]
+    for i in range(0, len(host_list), HOST_LAST_TIME_LOOKUP_BATCH):
+      chunk = host_list[i : i + HOST_LAST_TIME_LOOKUP_BATCH]
       with transaction.atomic(using=using), conn.cursor() as cursor:
         cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
         cursor.execute(sql, [chunk] if since is None else [chunk, since])
@@ -144,8 +138,8 @@ def latest_sample_time_by_host(
             latest_by_host[row_host] = row_time
     return latest_by_host
 
-  for i in range(0, len(host_list), batch):
-    chunk = host_list[i : i + batch]
+  for i in range(0, len(host_list), HOST_LAST_TIME_LOOKUP_BATCH):
+    chunk = host_list[i : i + HOST_LAST_TIME_LOOKUP_BATCH]
     base = host_data.objects.filter(host__in=chunk)
     if since is not None:
       base = base.filter(time__gte=since)
@@ -189,36 +183,6 @@ def latest_sample_time_by_host_in_window(window: Any | None = None) -> Any:
     if host and last_time is not None:
       latest_by_host[host] = last_time
   return latest_by_host
-
-
-def newest_host_data_sample_time(window: Any | None = None) -> Any:
-  """
-  Return the newest ``host_data.time`` in ``window``, or ``None``.
-
-  Uses ``ORDER BY time DESC LIMIT 1`` (chunk-friendly) - not ``max(time)``
-  over an unbounded table.
-
-  Args:
-    window (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Open return polymorphism from ``newest_host_data_sample_time``:
-    concrete type depends on inputs and branch (mapping, scalar, handle, or
-    ``None``-like empty).
-
-  Examples:
-    >>> newest_host_data_sample_time(None)  # doctest: +SKIP
-  """
-  if window is None:
-    window = HOST_DATA_FRESHNESS_WINDOW
-  now = timezone.now()
-  time_bounds = now - window
-  return (
-    host_data.objects.filter(time__gt=time_bounds)
-    .order_by("-time")
-    .values_list("time", flat=True)
-    .first()
-  )
 
 
 def format_host_data_newest_iso(value: Any) -> Any:

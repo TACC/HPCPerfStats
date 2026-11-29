@@ -414,13 +414,6 @@ def _calendar_day_from_bound_value(value: Any) -> Any:
   m = _NAIVE_MIDNIGHT_ISO.match(text)
   if m:
     return date_cls(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-  # Aware / offset ISO (...Z or ±HH:MM) - leave for Django.
-  if "T" in text.upper() and (
-    text.endswith("Z")
-    or "+" in text[10:]
-    or (text.count("-") >= 3 and text.rfind("-") > 10)
-  ):
-    return None
   return None
 
 

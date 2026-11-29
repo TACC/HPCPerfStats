@@ -50,7 +50,6 @@ Attributes:
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import logging
 import os
 import time
@@ -304,8 +303,6 @@ def get_site_content_cache_timeout() -> Any:
   m = get_site_newest_job_end_time()
   if m is None:
     return SITE_CACHE_TTL_FRESH_SECONDS
-  if m.tzinfo is None:
-    m = timezone.make_aware(m, UTC)
   now = timezone.now()
   if now - m < timedelta(days=SITE_FRESHNESS_WINDOW_DAYS):
     return SITE_CACHE_TTL_FRESH_SECONDS
@@ -528,11 +525,8 @@ def invalidate_host_wide_residual_ht_for_jids(jids: Any) -> None:
       # make_cache_key → prefix:host_fp:typ:day:rev (host_fp may contain commas)
       if KEY_HOST_WIDE_RESIDUAL_HT not in parts:
         continue
-      try:
-        idx = parts.index(KEY_HOST_WIDE_RESIDUAL_HT)
-        host_fp = parts[idx + 1] if idx + 1 < len(parts) else ""
-      except ValueError:
-        continue
+      idx = parts.index(KEY_HOST_WIDE_RESIDUAL_HT)
+      host_fp = parts[idx + 1] if idx + 1 < len(parts) else ""
       fp_hosts = set(host_fp.split(",")) if host_fp else set()
       if fp_hosts & hosts:
         with contextlib.suppress(Exception):
@@ -864,40 +858,6 @@ def make_cache_key(prefix: str, *parts: Any) -> str:
   if not parts:
     return prefix
   return ":".join([prefix] + [str(p) for p in parts])
-
-
-def make_cache_key_bounded(
-  prefix: str,
-  *parts: Any,
-  max_piece_len: int = 56,
-  digest_len: int = 40,
-) -> str:
-  """
-  Like ``make_cache_key`` but replace overly long *parts* with a SHA-256 prefix.
-
-  Keeps keys under typical Memcached 250-byte limits when *parts* include long
-  event-name lists (e.g. aggregate DataFrame cache keys).
-
-  Args:
-    prefix (str): String for prefix.
-    *parts (Any): Extra positional values for ``parts``; element types match
-    the helper's documented protocol.
-    max_piece_len (int): Integer value for max piece len.
-    digest_len (int): Integer value for digest len.
-
-  Returns:
-    str: str produced by this call.
-
-  Examples:
-    >>> make_cache_key_bounded("x", 0, 0)  # doctest: +SKIP
-  """
-  pieces = [prefix]
-  for p in parts:
-    s = str(p)
-    if len(s) > max_piece_len:
-      s = hashlib.sha256(s.encode("utf-8")).hexdigest()[:digest_len]
-    pieces.append(s)
-  return ":".join(pieces)
 
 
 def register_job_plot_cache_key(jid: Any, cache_key: Any) -> None:

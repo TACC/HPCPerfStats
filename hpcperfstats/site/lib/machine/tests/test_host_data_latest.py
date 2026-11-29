@@ -65,39 +65,6 @@ def test_latest_sample_time_by_host_postgresql_lateral_limit_1(monkeypatch):
 
 
 @pytest.mark.machine_unit_mock
-def test_newest_host_data_sample_time_uses_order_by_limit(monkeypatch):
-  calls = {}
-  expected = datetime(2026, 8, 4, 0, 55, tzinfo=UTC)
-  fixed_now = datetime(2026, 8, 4, 12, 0, tzinfo=UTC)
-  monkeypatch.setattr(host_data_latest.timezone, "now", lambda: fixed_now)
-
-  class FakeQS:
-    def filter(self, **kwargs):
-      calls["filter"] = kwargs
-      return self
-
-    def order_by(self, *args):
-      calls["order_by"] = args
-      return self
-
-    def values_list(self, *args, **kwargs):
-      calls["values_list"] = (args, kwargs)
-      return self
-
-    def first(self):
-      return expected
-
-  qs = FakeQS()
-  monkeypatch.setattr(host_data_latest.host_data, "objects", MagicMock())
-  host_data_latest.host_data.objects.filter = qs.filter
-
-  out = host_data_latest.newest_host_data_sample_time()
-  assert out == expected
-  assert calls["order_by"] == ("-time",)
-  assert calls["filter"]["time__gt"] == fixed_now - timedelta(hours=3)
-
-
-@pytest.mark.machine_unit_mock
 def test_latest_sample_time_by_host_in_window_uses_short_window(monkeypatch):
   captured = {}
 

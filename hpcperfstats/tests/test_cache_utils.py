@@ -357,31 +357,6 @@ def test_job_instance_cache_key_distinct_from_jid_table_window_key():
   )
 
 
-def test_make_cache_key_bounded_short_parts_unchanged():
-  from hpcperfstats.site.lib.machine.cache_utils import make_cache_key_bounded
-
-  k = make_cache_key_bounded("agg_df", "j1", "t", "arc", "lb2048")
-  assert k.count(":") == 4
-  assert "j1" in k
-  assert len(k) < 250
-
-
-def test_make_cache_key_bounded_hashes_long_event_list():
-  from hpcperfstats.site.lib.machine.cache_utils import make_cache_key_bounded
-
-  long_ev = ":".join(f"e{i}" for i in range(200))
-  k = make_cache_key_bounded(
-    "agg_df",
-    "jid9",
-    "typ1",
-    "value",
-    long_ev,
-    "lb2048",
-  )
-  assert len(k) < 250
-  assert long_ev not in k
-
-
 def test_make_job_detail_cache_key_versioned():
   from hpcperfstats.site.lib.machine.cache_utils import (
     KEY_JOB,

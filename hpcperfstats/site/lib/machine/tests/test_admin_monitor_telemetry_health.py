@@ -509,9 +509,8 @@ def test_build_payload_includes_hosts_sampled():
 
 
 def test_expected_core_types_include_host_cpu_mem():
-  cores = th.expected_core_types()
-  assert "host_cpu" in cores
-  assert "host_mem" in cores
+  assert "host_cpu" in th.EXPECTED_CORE_TYPES
+  assert "host_mem" in th.EXPECTED_CORE_TYPES
 
 
 def test_build_payload_sentinel_only_core_event_is_not_all_zero():
