@@ -199,7 +199,6 @@ Set `yes` where the roof is too small: Horizon has a 128 GiB cgroup and a 40% ro
 
 The roof scales with runtime `memory.max`: 40% of a 128g cgroup leaves about 76 GiB outside the sync soft roof for `listend` and `update_metrics`.
 `limit_cgroup_pct=0` disables defer and the byte budget, and the gates fail open when `memory.max` is unknown.
-Fair-share cooperative recycle remains post-task only.
 
 The same roof gates new ingest admission on measured sync tree RSS, with no separate INI key.
 At or above the roof, `_fill_ingest_band` is skipped (`fill_block=skip_rss_pressure`, log `queue_orchestrator rss_hold rss_mib=... limit_mib=... inflight=...`, 30 s rate limit, `suppressed_n=`) while completions keep draining.

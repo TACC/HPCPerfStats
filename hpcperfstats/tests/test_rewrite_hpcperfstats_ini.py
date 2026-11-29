@@ -141,6 +141,31 @@ def test_removed_today_tar_grace_key_is_dropped(tmp_path):
   assert "archive_today_uncompressed_tar_grace_hours" not in result.text
 
 
+def test_removed_worker_recycle_keys_are_dropped(tmp_path):
+  """Site lines for the removed recycle and batch telemetry keys are
+  reported, not kept."""
+  cli = _load_cli()
+  removed = (
+    "sync_ingest_recycle_worker_on_failure",
+    "sync_ingest_worker_memory_telemetry",
+    "sync_ingest_worker_memory_telemetry_every_n_chunks",
+  )
+  site = configparser.ConfigParser(
+    interpolation=None, default_section=cli.NO_DEFAULT_SECTION
+  )
+  site.read_string(
+    _SITE.replace(
+      "archive_seal_parallel_workers = 2.0\n",
+      "archive_seal_parallel_workers = 2.0\n"
+      + "".join(f"{key} = yes\n" for key in removed),
+    )
+  )
+  result = cli.rewrite_from_example(site, _EXAMPLE.read_text())
+  for key in removed:
+    assert ("PIPELINE", key) in result.dropped, key
+    assert key not in result.text, key
+
+
 def test_non_default_value_sits_under_its_commented_default(tmp_path):
   _cli, result = _rewrite(tmp_path)
   lines = _lines(result.text)

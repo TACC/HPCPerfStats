@@ -21,7 +21,7 @@ If a knob belongs in INI or settings — for example **`server=`**, paths, pool 
 | Knob | Production surface | Forbidden as production contract |
 |------|--------------------|----------------------------------|
 | Parse-stage **and** write/COPY shares on `ingest file` lines | **`[PIPELINE] sync_ingest_telemetry`** (default **no**) — one knob for both token families | Dual INI keys; `HPCPERFSTATS_SYNC_INGEST_TELEMETRY` (or retired PARSE/WRITE env names) for overnight/prod enable |
-| Worker memory batch lines | **`[PIPELINE] sync_ingest_worker_memory_telemetry`** | New env-only memory telem |
+| Memory attribution lines (`sync_timedb_mem_telemetry:`) | **`[PIPELINE] sync_timedb_mem_telemetry`** (default **no**) | New env-only memory telem |
 
 Ship INI keys + `conf_parser` getters + commented `# key = no` in **`hpcperfstats.ini.example`** in the **same task** as the telem feature (`hpcperfstats-ini-format.mdc`, `deploy-ini-with-code-no-phase-zero.mdc`). Overnight enable = bake **`sync_ingest_telemetry = yes`** into site INI on the **same redeploy** as the CODE that needs it — not compose `environment:`. Test/CI may set **`HPCPERFSTATS_SYNC_INGEST_TELEMETRY=1`** to override INI default-off.
 

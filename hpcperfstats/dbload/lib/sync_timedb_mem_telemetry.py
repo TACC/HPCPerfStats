@@ -1,8 +1,7 @@
 """
 Exhaustive gated ``sync_timedb_mem_telemetry:`` OOM attribution lines.
 
-Enable with PIPELINE ``sync_timedb_mem_telemetry=yes`` (default no). Distinct
-from ``sync_ingest_worker_memory_telemetry`` (worker recycle batch_summary).
+Enable with PIPELINE ``sync_timedb_mem_telemetry=yes`` (default no).
 
 Attributes:
   _MIB: Bytes in one mebibyte.

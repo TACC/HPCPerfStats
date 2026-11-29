@@ -420,12 +420,6 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Per-task gc.collect() + malloc_trim after each ingest task (default no); set yes on sites with a small RSS roof (Horizon), see docs/explanation/pipeline-concurrency.md for Horizon RSS tuning.
 # sync_ingest_malloc_trim_after_file = no
 
-# Worker memory telemetry: one batch_summary line per ingest chunk (default no; enable for soak).
-# sync_ingest_worker_memory_telemetry = no
-
-# Emit worker memory telemetry every N ingest chunks (default 1).
-# sync_ingest_worker_memory_telemetry_every_n_chunks = 1
-
 # Exhaustive OOM attribution lines (cgroup/stat/RSS/inflight/headroom/file_cache). Default no.
 # sync_timedb_mem_telemetry = no
 
@@ -441,13 +435,10 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Parse-stage and write/COPY shares on ingest outcome lines (default no; enable via INI on redeploy, not pipeline env).
 # sync_ingest_telemetry = no
 
-# Cooperative recycle when maxtasksperchild=0 (supervisor retires worker after result).
-# sync_ingest_recycle_worker_on_failure = yes
-
-# Cooperative recycle RSS fraction of per-worker roof (default 0.5).
+# Fraction of the per-worker RSS roof for the informational ingest memory threshold (default 0.5).
 # sync_ingest_cooperative_recycle_rss_fraction = 0.5
 
-# Delay ms before re-checking worker RSS for cooperative recycle (default 50).
+# Delay ms before re-reading worker RSS when it is above that threshold (default 50).
 # sync_ingest_rss_recheck_delay_ms = 50
 
 # Require head+tail DB ingest readiness before tar append or raw delete (default yes). When yes, first and last digit-leading timestamp seconds must exist in host_data. When listend live DB ingest is on, archive/delete also requires a sync_timedb file-complete mark.

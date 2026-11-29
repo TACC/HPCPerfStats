@@ -104,6 +104,9 @@ def test_dead_day_close_knobs_removed_from_registry_and_example():
     "sync_budget_min_archive_percent",
     "sync_overprovision_archive_multiplier",
     "archive_today_uncompressed_tar_grace_hours",
+    "sync_ingest_recycle_worker_on_failure",
+    "sync_ingest_worker_memory_telemetry",
+    "sync_ingest_worker_memory_telemetry_every_n_chunks",
   }
   registry_options = {
     option for _section, option, _default in cfg.INI_OPTION_REGISTRY

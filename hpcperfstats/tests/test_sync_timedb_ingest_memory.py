@@ -393,12 +393,43 @@ def test_conf_parser_ingest_memory_defaults(temp_ini, monkeypatch):
   importlib.reload(cfg)
   assert cfg.get_sync_ingest_pool_maxtasksperchild() == 0
   assert cfg.get_sync_ingest_malloc_trim_after_file() is False
-  assert cfg.get_sync_ingest_worker_memory_telemetry() is False
   assert cfg.get_sync_ingest_telemetry() is False
   assert not hasattr(cfg, "get_sync_ingest_parse_stage_telemetry")
   assert not hasattr(cfg, "get_sync_ingest_write_telemetry")
   assert not hasattr(cfg, "get_sync_ingest_cooperative_recycle_after_giant")
-  assert cfg.get_sync_ingest_recycle_worker_on_failure() is True
   assert cfg.get_sync_ingest_cooperative_recycle_rss_fraction() == 0.5
   assert cfg.get_sync_ingest_pool_processes() == 64
   assert cfg.get_sync_process_tree_rss_limit_cgroup_pct() == 40
+
+
+def test_supervisor_cooperative_recycle_and_batch_telemetry_are_removed():
+  """Ingest runs in threads: no worker is retired and no batch summary is
+  logged, so the reap classifier, retire predicates and batch accumulator
+  are gone with their INI getters.
+  """
+  import inspect
+
+  import hpcperfstats.dbload.lib.conf_parser as cfg
+
+  for name in (
+    "WorkerMemoryBatchAccumulator",
+    "classify_supervisor_reap_kind",
+    "should_supervisor_retire_worker",
+    "should_defer_supervisor_retire",
+    "_rss_threshold_and_mib",
+    "_percentile",
+    "REAP_KEEP",
+  ):
+    assert not hasattr(worker_memory, name), name
+  for name in (
+    "get_sync_ingest_recycle_worker_on_failure",
+    "get_sync_ingest_worker_memory_telemetry",
+    "get_sync_ingest_worker_memory_telemetry_every_n_chunks",
+    "get_sync_ingest_cooperative_recycle_after_giant",
+    "validate_sync_ingest_pool_recycle_combo",
+  ):
+    assert not hasattr(cfg, name), name
+  assert not hasattr(st, "_handle_ingest_worker_memory_after_imap")
+  assert "def _handle_ingest_worker_memory_after_imap" not in (
+    inspect.getsource(st)
+  )

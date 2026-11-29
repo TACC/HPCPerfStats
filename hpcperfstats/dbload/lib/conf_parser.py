@@ -164,14 +164,11 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_ingest_db_complete_tail_window_lines"),
   ("PIPELINE", "sync_ingest_pool_maxtasksperchild"),
   ("PIPELINE", "sync_ingest_malloc_trim_after_file"),
-  ("PIPELINE", "sync_ingest_worker_memory_telemetry"),
-  ("PIPELINE", "sync_ingest_worker_memory_telemetry_every_n_chunks"),
   ("PIPELINE", "sync_timedb_mem_telemetry"),
   ("PIPELINE", "sync_cgroup_admit_headroom_mib"),
   ("PIPELINE", "sync_cgroup_admit_max_file_cache_cgroup_pct"),
   ("PIPELINE", "sync_ingest_stuck_inflight_recycle_s"),
   ("PIPELINE", "sync_ingest_telemetry"),
-  ("PIPELINE", "sync_ingest_recycle_worker_on_failure"),
   ("PIPELINE", "sync_ingest_cooperative_recycle_rss_fraction"),
   ("PIPELINE", "sync_ingest_rss_recheck_delay_ms"),
   ("PIPELINE", "sync_archive_require_db_ingest"),
@@ -367,14 +364,11 @@ INI_OPTION_DEFAULTS = {
   "sync_ingest_db_complete_tail_window_lines": "500",
   "sync_ingest_pool_maxtasksperchild": "0",
   "sync_ingest_malloc_trim_after_file": "no",
-  "sync_ingest_worker_memory_telemetry": "no",
-  "sync_ingest_worker_memory_telemetry_every_n_chunks": "1",
   "sync_timedb_mem_telemetry": "no",
   "sync_cgroup_admit_headroom_mib": "4096",
   "sync_cgroup_admit_max_file_cache_cgroup_pct": "60",
   "sync_ingest_stuck_inflight_recycle_s": "3600",
   "sync_ingest_telemetry": "no",
-  "sync_ingest_recycle_worker_on_failure": "yes",
   "sync_ingest_cooperative_recycle_rss_fraction": "0.5",
   "sync_ingest_rss_recheck_delay_ms": "50",
   "sync_archive_require_db_ingest": "yes",
@@ -4244,30 +4238,9 @@ def get_sync_ingest_malloc_trim_after_file() -> Any:
   )
 
 
-def get_sync_ingest_worker_memory_telemetry() -> Any:
-  """
-  Log one worker_memory batch_summary line per ingest chunk when yes
-  (default no).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_worker_memory_telemetry``: concrete type depends on
-    inputs and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_ingest_worker_memory_telemetry()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return _parse_bool(
-    _pipeline_get("sync_ingest_worker_memory_telemetry"),
-  )
-
-
 def get_sync_timedb_mem_telemetry() -> Any:
   """
   Emit exhaustive ``sync_timedb_mem_telemetry:`` OOM attribution lines (default no).
-
-  Distinct from ``sync_ingest_worker_memory_telemetry`` (worker recycle summaries).
 
   Returns:
     Any: Bool-like from INI (default off).
@@ -4338,26 +4311,6 @@ def get_sync_ingest_stuck_inflight_recycle_s() -> Any:
   return max(0, _pipeline_getint("sync_ingest_stuck_inflight_recycle_s"))
 
 
-def get_sync_ingest_worker_memory_telemetry_every_n_chunks() -> Any:
-  """
-  Emit worker_memory batch_summary every N ingest chunks (default 1).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_worker_memory_telemetry_every_n_chunks``: concrete type
-    depends on inputs and branch (mapping, scalar, handle, or ``None``-like
-    empty).
-
-  Examples:
-    >>> get_sync_ingest_worker_memory_telemetry_every_n_chunks()
-  """
-  _ensure_cfg_loaded()
-  return max(
-    1,
-    _pipeline_getint("sync_ingest_worker_memory_telemetry_every_n_chunks"),
-  )
-
-
 def get_sync_ingest_telemetry() -> Any:
   """
   Append parse-stage and write/COPY tokens on ingest outcome lines (default no).
@@ -4393,25 +4346,10 @@ def ingest_telemetry_enabled_from_env() -> bool:
   return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
-def get_sync_ingest_recycle_worker_on_failure() -> Any:
-  """
-  Supervisor-retire ingest workers after failed outcomes (default yes).
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_ingest_recycle_worker_on_failure``: concrete type depends on
-    inputs and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_ingest_recycle_worker_on_failure()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return _parse_bool(_pipeline_get("sync_ingest_recycle_worker_on_failure"))
-
-
 def get_sync_ingest_cooperative_recycle_rss_fraction() -> Any:
   """
-  Fair-share RSS fraction for success-path cooperative recycle (default 0.5).
+  Fraction of the per-worker tree RSS roof that sets the informational
+  ``recycle_threshold_mib`` in ingest worker memory meta (default 0.5).
 
   Returns:
     Any: Open return polymorphism from

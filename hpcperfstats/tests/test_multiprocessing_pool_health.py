@@ -3259,3 +3259,30 @@ def test_idle_redispatch_skipped_when_skip_fn_returns_populate_wait(
   assert redispatch_calls["n"] == 0
   assert not any("redispatch round=" in line for line in logs)
   assert any("redispatch skipped" in line for line in logs)
+
+
+def test_supervisor_retire_sigterm_counts_as_healthy_recycle(monkeypatch):
+  retired = {"terminate": False, "is_alive": True}
+
+  class _Proc:
+    pid = 4242
+    exitcode = None
+
+    def is_alive(self):
+      return retired["is_alive"]
+
+    def terminate(self):
+      retired["terminate"] = True
+      retired["is_alive"] = False
+      self.exitcode = -15
+
+  worker = _Proc()
+  pool = SimpleNamespace(_pool=[worker])
+  monkeypatch.setattr(mph, "_reap_pool_worker_pids", lambda *_a, **_k: [])
+  mph.reset_supervisor_retire_tracking_for_tests()
+  try:
+    assert mph.retire_pool_worker_pid(pool, 4242, context="test") is True
+    assert retired["terminate"] is True
+    assert mph._dead_worker_exitcode_is_recycle(worker, pool=pool) is True
+  finally:
+    mph.reset_supervisor_retire_tracking_for_tests()

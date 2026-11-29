@@ -382,6 +382,40 @@ def test_site_ini_with_removed_today_tar_grace_key_still_loads(
   assert not hasattr(cfg, "get_archive_today_uncompressed_tar_grace_hours")
 
 
+def test_site_ini_with_removed_worker_recycle_keys_still_loads(
+  temp_ini, monkeypatch
+):
+  """A site INI that still sets the removed cooperative-recycle and batch
+  telemetry keys loads; the lines are ignored and live getters still read.
+  """
+  monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
+  import importlib
+
+  import hpcperfstats.dbload.lib.conf_parser as cfg
+
+  with open(temp_ini) as f:
+    content = f.read()
+  content = content.replace(
+    "daily_archive_dir = /tmp",
+    "daily_archive_dir = /tmp\n"
+    "sync_ingest_recycle_worker_on_failure = no\n"
+    "sync_ingest_worker_memory_telemetry = yes\n"
+    "sync_ingest_worker_memory_telemetry_every_n_chunks = 4\n"
+    "sync_timedb_mem_telemetry = yes",
+  )
+  with open(temp_ini, "w") as f:
+    f.write(content)
+  importlib.reload(cfg)
+  assert cfg.get_sync_timedb_mem_telemetry() is True
+  for key in (
+    "sync_ingest_recycle_worker_on_failure",
+    "sync_ingest_worker_memory_telemetry",
+    "sync_ingest_worker_memory_telemetry_every_n_chunks",
+  ):
+    assert key not in cfg.INI_OPTION_DEFAULTS, key
+    assert not hasattr(cfg, f"get_{key}"), key
+
+
 def test_get_archive_zstd_threads_default_and_override(temp_ini, monkeypatch):
   monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
   import importlib
@@ -1578,6 +1612,9 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "sync_day_close_manifest_stale_seconds",
     "sync_archive_worker_stall_seconds",
     "archive_today_uncompressed_tar_grace_hours",
+    "sync_ingest_recycle_worker_on_failure",
+    "sync_ingest_worker_memory_telemetry",
+    "sync_ingest_worker_memory_telemetry_every_n_chunks",
   )
   registry_opts = {opt for _sec, opt, _default in cfg.INI_OPTION_REGISTRY}
   for key in removed_keys:
