@@ -237,7 +237,7 @@ def test_boot_only_skips_pre_boot_lines(mod):
     _ts(72)
     + "ingest file path=/arch/host/2 outcome=ingested elapsed_s=1.0 ingest_ok=yes archive=yes db_skip=no size_bytes=1000 stats_rows=10",
   ]
-  # Default excludes startup; --boot-only remains an explicit alias.
+  # Default excludes startup.
   outcomes = mod.analyze_lines(lines)
   assert outcomes["backlog_at_start"] == "100"
   assert outcomes["backlog_latest"] == "80"

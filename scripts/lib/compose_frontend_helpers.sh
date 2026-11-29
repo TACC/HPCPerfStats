@@ -80,10 +80,6 @@ build_web_image_with_target() {
     "${REPO_ROOT}"
 }
 
-compose_cp_supported() {
-  return 1
-}
-
 podman_cli_available() {
   command -v podman >/dev/null 2>&1
 }

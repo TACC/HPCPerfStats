@@ -102,14 +102,13 @@ def _payloads(
   return out
 
 
-def _time_case(ld: object, msgs: list[bytes], archive_dir: str) -> float:
+def _time_case(ld: object, msgs: list[bytes]) -> float:
   """
   Append every payload once and return elapsed nanoseconds.
 
   Args:
     ld (object): Imported ``hpcperfstats.listend`` module.
     msgs (list[bytes]): Payloads to append in order.
-    archive_dir (str): Scratch archive root (emptied before the run).
 
   Returns:
     float: Wall nanoseconds for all appends.
@@ -163,7 +162,7 @@ def main() -> int:
       if resend:
         for m in msgs:
           ld.append_monitor_payload_to_archive(m)
-      runs.append(_time_case(ld, msgs, archive_dir))
+      runs.append(_time_case(ld, msgs))
     ld._release_sticky_archive_writer()
     total_bytes = sum(len(m) for m in msgs)
     med = statistics.median(runs)

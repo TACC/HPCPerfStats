@@ -937,7 +937,6 @@ def parse_log_lines(
   *,
   since_minutes: float | None = None,
   exclude_startup: bool = True,
-  boot_only: bool | None = None,
 ) -> LogMetrics:
   """
   Parse the log lines.
@@ -946,16 +945,13 @@ def parse_log_lines(
     lines (Iterable[str]): Lines.
     since_minutes (Optional[float]): Since minutes, or None when absent.
     exclude_startup (bool): Boolean flag for exclude startup.
-    boot_only (Optional[bool]): Boot only, or None when absent.
 
   Returns:
     LogMetrics: LogMetrics produced by this call.
 
   Examples:
-    >>> parse_log_lines(None, None, True, None)  # doctest: +SKIP
+    >>> parse_log_lines(None, None, True)  # doctest: +SKIP
   """
-  if boot_only is not None:
-    exclude_startup = bool(boot_only)
   metrics = LogMetrics()
   for ts, body in _iter_filtered_lines(
     lines,
@@ -1002,7 +998,6 @@ def _report_count_from_unlink_sum(
   *,
   since_minutes: float | None = None,
   exclude_startup: bool = True,
-  boot_only: bool | None = None,
 ) -> int:
   """
   Internal helper to handle report count from unlink sum.
@@ -1011,16 +1006,13 @@ def _report_count_from_unlink_sum(
     lines (Iterable[str]): Lines.
     since_minutes (Optional[float]): Since minutes, or None when absent.
     exclude_startup (bool): Boolean flag for exclude startup.
-    boot_only (Optional[bool]): Boot only, or None when absent.
 
   Returns:
     int: int produced by this call.
 
   Examples:
-    >>> _report_count_from_unlink_sum(None, None, True, None)  # doctest: +SKIP
+    >>> _report_count_from_unlink_sum(None, None, True)  # doctest: +SKIP
   """
-  if boot_only is not None:
-    exclude_startup = bool(boot_only)
   count = 0
   for _ts, body in _iter_filtered_lines(
     lines,
@@ -1038,7 +1030,6 @@ def resolve_window_minutes(
   lines: Iterable[str] | None = None,
   since_minutes: float | None = None,
   exclude_startup: bool = True,
-  boot_only: bool | None = None,
 ) -> float:
   """
   Resolve the window minutes.
@@ -1048,16 +1039,13 @@ def resolve_window_minutes(
     lines (Optional[Iterable[str]]): Lines, or None when absent.
     since_minutes (Optional[float]): Since minutes, or None when absent.
     exclude_startup (bool): Boolean flag for exclude startup.
-    boot_only (Optional[bool]): Boot only, or None when absent.
 
   Returns:
     float: float produced by this call.
 
   Examples:
-    >>> resolve_window_minutes(None, None, None, True, None)  # doctest: +SKIP
+    >>> resolve_window_minutes(None, None, None, True)  # doctest: +SKIP
   """
-  if boot_only is not None:
-    exclude_startup = bool(boot_only)
   if since_minutes is not None and since_minutes > 0:
     return float(since_minutes)
   if metrics.first_ts is not None and metrics.last_ts is not None:
@@ -1764,7 +1752,6 @@ def analyze_lines(
   *,
   since_minutes: float | None = None,
   exclude_startup: bool = True,
-  boot_only: bool | None = None,
 ) -> dict[str, str]:
   """
   Analyze lines.
@@ -1773,7 +1760,6 @@ def analyze_lines(
     lines (Iterable[str]): Lines.
     since_minutes (Optional[float]): Since minutes, or None when absent.
     exclude_startup (bool): Boolean flag for exclude startup.
-    boot_only (Optional[bool]): Boot only, or None when absent.
 
   Returns:
     dict[str, str]: dict[str, str] produced by this call.
@@ -1783,10 +1769,8 @@ def analyze_lines(
     path.
 
   Examples:
-    >>> analyze_lines(None, None, True, None)  # doctest: +SKIP
+    >>> analyze_lines(None, None, True)  # doctest: +SKIP
   """
-  if boot_only is not None:
-    exclude_startup = bool(boot_only)
   line_list = list(lines)
   metrics = parse_log_lines(
     line_list,
@@ -1894,14 +1878,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     help=(
       "Include pre-ingest startup lines in the measurement window "
       "(default starts at last 'queue_orchestrator ingest write stage started')"
-    ),
-  )
-  parser.add_argument(
-    "--boot-only",
-    action="store_true",
-    help=(
-      "Deprecated alias: startup is already excluded by default "
-      "(same as omitting --include-startup)"
     ),
   )
   return parser.parse_args(argv)

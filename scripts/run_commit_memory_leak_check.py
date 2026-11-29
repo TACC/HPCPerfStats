@@ -305,8 +305,6 @@ def restore_curated_workloads() -> None:
   Examples:
     >>> restore_curated_workloads()
   """
-  global _PROCESS_MEMORY_MOD
-  global _PROCESS_MEMORY_ORIG_READ
   if _PROCESS_MEMORY_MOD is not None and _PROCESS_MEMORY_ORIG_READ is not None:
     _PROCESS_MEMORY_MOD.read_process_rss_bytes = _PROCESS_MEMORY_ORIG_READ
 
