@@ -64,6 +64,25 @@ def test_loaded48_soak_isolates_codon_in_subprocess() -> None:
   assert "shutdown_codon_parse_pool" in child
 
 
+def test_shutdown_codon_parse_pool_kills_every_worker_without_alias() -> None:
+  """The one teardown entry kills each worker and empties the pool."""
+
+  class _Proc:
+    def __init__(self) -> None:
+      self.killed = False
+      self.stdin = None
+
+    def kill(self) -> None:
+      self.killed = True
+
+  procs = [_Proc(), _Proc()]
+  bridge._codon_workers = [{"proc": p} for p in procs] + [{"proc": None}]
+  bridge.shutdown_codon_parse_pool()
+  assert bridge._codon_workers == []
+  assert all(p.killed for p in procs)
+  assert not hasattr(bridge, "_shutdown_codon_pool")
+
+
 def test_missing_extension_returns_none(
   monkeypatch: pytest.MonkeyPatch,
 ) -> None:

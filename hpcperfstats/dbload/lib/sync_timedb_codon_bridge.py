@@ -177,7 +177,7 @@ def _configure_slot_pool(n: int) -> None:
   _slot_n = n
   _slot_locks = [threading.Lock() for _ in range(n)]
   if prev != n:
-    _shutdown_codon_pool()
+    shutdown_codon_parse_pool()
 
 
 def configure_codon_context_pool_from_ini(
@@ -458,7 +458,7 @@ def _get_codon_pool() -> list[dict[str, Any]]:
       n = codon_context_pool_size()
       _codon_workers = [_spawn_codon_worker() for _ in range(n)]
       if not _codon_atexit_registered:
-        atexit.register(_shutdown_codon_pool)
+        atexit.register(shutdown_codon_parse_pool)
         _codon_atexit_registered = True
     return _codon_workers
 
@@ -774,15 +774,17 @@ def _call_via_codon_process_pool(
   )
 
 
-def _shutdown_codon_pool() -> None:
+def shutdown_codon_parse_pool() -> None:
   """
   SIGKILL Codon Popen workers (FT-safe; no multiprocessing teardown).
+
+  Used on supervisor exit, slot-pool resize and the ``atexit`` hook.
 
   Returns:
     None
 
   Examples:
-    >>> _shutdown_codon_pool()
+    >>> shutdown_codon_parse_pool()
   """
   global _codon_workers
   with _codon_worker_cv:
@@ -798,20 +800,7 @@ def _shutdown_codon_pool() -> None:
         proc.stdin.close()
     with contextlib.suppress(Exception):
       proc.kill()
-    # Do not wait/poll — under FT, Popen.wait can spin the caller thread.
-
-
-def shutdown_codon_parse_pool() -> None:
-  """
-  Public teardown for Codon spawn workers (supervisor exit / process finally).
-
-  Returns:
-    None
-
-  Examples:
-    >>> shutdown_codon_parse_pool()
-  """
-  _shutdown_codon_pool()
+    # Do not wait/poll: under FT, Popen.wait can spin the caller thread.
 
 
 def codon_ingest_parse_enabled() -> bool:
@@ -1089,7 +1078,6 @@ def _load_codon_module() -> Any | None:
     ... )
     True
   """
-  global _codon_mod, _codon_probe_done, _codon_gil_ok
   if _truthy(os.environ.get(CODON_FORCE_DISABLE_ENV)):
     return None
   with _codon_load_lock:
