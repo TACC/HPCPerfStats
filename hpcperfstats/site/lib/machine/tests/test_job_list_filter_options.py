@@ -56,4 +56,20 @@ def test_build_job_list_filter_options_facets_per_dimension():
   }
   assert options["usernames"] == ["a"]
   assert options["states"] == ["completed", "canceled"]
-  assert options["truncated"]["usernames"] is False
+  assert options["truncated"] == {
+    "usernames": False,
+    "accounts": False,
+    "queues": False,
+  }
+
+
+def test_truncated_flags_cover_only_capped_string_dimensions():
+  from hpcperfstats.site.lib.machine.openapi_serializers import (
+    JobListFilterOptionsTruncatedSerializer,
+  )
+
+  assert set(JobListFilterOptionsTruncatedSerializer().fields) == {
+    "usernames",
+    "accounts",
+    "queues",
+  }

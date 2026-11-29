@@ -187,3 +187,9 @@ Neither has a replacement.
 | --------------------------------------------- | ------------------------------------------------------------------ |
 | `sync_checkpoint_flush_batch_size` (INI)      | None                                                               |
 | `JOB_PLOT_VALKEY_MAX_BYTES` (web environment) | `job_plots` writes every payload to Valkey whole, with no size cap |
+
+## 2026-11-29: Job list `filter_options.truncated.states` removed
+
+`GET /api/jobs/` and `GET /api/jobs/filter_options/` return `filter_options.truncated` with `usernames`, `accounts` and `queues` only.
+The removed `states` flag was always `false`: state options are the fixed `MAJOR_JOB_STATE_GROUPS`, never capped.
+A script that reads `truncated["states"]` must treat the missing key as `false`.

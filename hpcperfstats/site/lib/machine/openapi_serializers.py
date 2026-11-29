@@ -296,7 +296,6 @@ class JobListFilterOptionsTruncatedSerializer(serializers.Serializer):
   usernames = serializers.BooleanField(required=False)
   accounts = serializers.BooleanField(required=False)
   queues = serializers.BooleanField(required=False)
-  states = serializers.BooleanField(required=False)
 
 
 class JobListFilterOptionsSerializer(serializers.Serializer):

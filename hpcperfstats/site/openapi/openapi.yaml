@@ -2084,8 +2084,6 @@ components:
           type: boolean
         queues:
           type: boolean
-        states:
-          type: boolean
     JobListHistogramBatchResponse:
       type: object
       description: Batch histogram envelope from job_list_histograms_batch.

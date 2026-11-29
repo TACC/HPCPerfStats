@@ -102,7 +102,6 @@ def build_job_list_filter_options(
     "usernames": False,
     "accounts": False,
     "queues": False,
-    "states": False,
   }
   options = {
     "usernames": [],

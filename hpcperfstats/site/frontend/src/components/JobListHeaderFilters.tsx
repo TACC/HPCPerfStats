@@ -44,7 +44,6 @@ export type JobListFilterOptions = {
     usernames?: boolean;
     accounts?: boolean;
     queues?: boolean;
-    states?: boolean;
   };
 };
 

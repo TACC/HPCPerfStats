@@ -47,7 +47,6 @@ JOB_LIST_WIRE_EXAMPLE = {
       "usernames": False,
       "accounts": False,
       "queues": False,
-      "states": False,
     },
   },
   "qname": "Filtered jobs",

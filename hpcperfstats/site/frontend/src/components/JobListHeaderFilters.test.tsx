@@ -26,7 +26,6 @@ const filterOptions = {
     usernames: false,
     accounts: false,
     queues: false,
-    states: false,
   },
 };
 
