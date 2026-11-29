@@ -43,7 +43,6 @@ def parse_monitor_identity_from_dollar_message(
   message: str,
   *,
   updated_at: int | None = None,
-  schema_types_cap: int | None = None,
 ) -> dict[str, Any] | None:
   """
   Parse a monitor ``$`` schema-rotation payload into an identity mapping.
@@ -56,8 +55,6 @@ def parse_monitor_identity_from_dollar_message(
   Args:
     message (str): Full ``$`` rotation payload text.
     updated_at (int | None): Unix epoch for ``updated_at``; defaults to now.
-    schema_types_cap (int | None): Max schema type names; defaults to
-      ``SCHEMA_TYPES_CAP``.
 
   Returns:
     dict[str, Any] | None: Identity document with ``fqdn``,
@@ -102,11 +99,6 @@ def parse_monitor_identity_from_dollar_message(
   capability_slug: str | None = None
   schema_types: list[str] = []
   seen_types: set[str] = set()
-  cap = (
-    SCHEMA_TYPES_CAP
-    if schema_types_cap is None
-    else max(0, int(schema_types_cap))
-  )
 
   for raw in lines[2:]:
     line = raw.strip()
@@ -132,7 +124,11 @@ def parse_monitor_identity_from_dollar_message(
       if not fields:
         continue
       type_name = fields[0].strip()
-      if type_name and type_name not in seen_types and len(schema_types) < cap:
+      if (
+        type_name
+        and type_name not in seen_types
+        and len(schema_types) < SCHEMA_TYPES_CAP
+      ):
         seen_types.add(type_name)
         schema_types.append(type_name)
 

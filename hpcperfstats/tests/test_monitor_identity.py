@@ -46,6 +46,14 @@ def test_parse_dollar_message_tolerates_missing_build():
   assert ident["schema_types"] == ["host_cpu"]
 
 
+def test_parse_caps_schema_types_at_module_cap():
+  types = [f"t{i}" for i in range(mi.SCHEMA_TYPES_CAP + 5)]
+  body = "$\n1 node1.example.com\n" + "".join(f"!{t} v,E\n" for t in types)
+  ident = mi.parse_monitor_identity_from_dollar_message(body, updated_at=1)
+  assert ident is not None
+  assert ident["schema_types"] == types[: mi.SCHEMA_TYPES_CAP]
+
+
 def test_parse_rejects_non_fqdn_and_non_dollar():
   assert mi.parse_monitor_identity_from_dollar_message("not-dollar") is None
   assert (

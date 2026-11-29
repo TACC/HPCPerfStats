@@ -156,29 +156,6 @@ def bridge_proven(typename: str, build_slug: str | None) -> bool:
   return "likwid" not in tokens or "x86perf" in tokens
 
 
-def is_bridgeable(code: int, typename: str, build_slug: str | None) -> bool:
-  """
-  Report whether a counter delta may span a gap of ``code`` on ``typename``.
-
-  Args:
-    code (int): Negative sentinel code.
-    typename (str): Monitor type name.
-    build_slug (str | None): ``$build`` capability slug, or None when the
-      stream carried no ``$build`` line.
-
-  Returns:
-    bool: True when the catalog marks the code bridgeable and the type's
-    bridge is proven on this build.
-
-  Examples:
-    >>> is_bridgeable(-3, "host_ib", None)
-    True
-    >>> is_bridgeable(-2, "host_ib", None)
-    False
-  """
-  return lookup(code).bridge and bridge_proven(typename, build_slug)
-
-
 def sentinel_codes(values: np.ndarray) -> np.ndarray:
   """
   Per-entry sentinel code (negative) or 0 where the value is not a sentinel.

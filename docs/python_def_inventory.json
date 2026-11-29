@@ -49658,7 +49658,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 150,
+      "lineno": 146,
       "name": "set_monitor_identity",
       "path": "hpcperfstats/lib/monitor_identity.py",
       "qualname": "set_monitor_identity",
@@ -49673,7 +49673,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 209,
+      "lineno": 205,
       "name": "load_monitor_identities_for_hosts",
       "path": "hpcperfstats/lib/monitor_identity.py",
       "qualname": "load_monitor_identities_for_hosts",
@@ -49749,21 +49749,6 @@
       "issues": [],
       "kind": "function",
       "lineno": 159,
-      "name": "is_bridgeable",
-      "path": "hpcperfstats/lib/monitor_sentinel.py",
-      "qualname": "is_bridgeable",
-      "repo": "HPCPerfStats",
-      "sig_annotated": true
-    },
-    {
-      "doc_ok": true,
-      "excluded": false,
-      "excluded_reason": "",
-      "has_docstring": true,
-      "is_trivial_dunder": false,
-      "issues": [],
-      "kind": "function",
-      "lineno": 182,
       "name": "sentinel_codes",
       "path": "hpcperfstats/lib/monitor_sentinel.py",
       "qualname": "sentinel_codes",
@@ -68827,7 +68812,7 @@
     "django_migrations": 100,
     "docs_scratch": 22,
     "monitor_read_only": 782,
-    "test_module": 11848,
+    "test_module": 11849,
     "test_tree": 359
   },
   "roots": [
@@ -68835,19 +68820,19 @@
     "/data/HPCPerfStats/HPCPerfStats/hpcperfstats-tools"
   ],
   "summary": {
-    "excluded": 13476,
+    "excluded": 13477,
     "excluded_by_reason": {
       "codon_compile_unit": 144,
       "cursor_hooks": 221,
       "django_migrations": 100,
       "docs_scratch": 22,
       "monitor_read_only": 782,
-      "test_module": 11848,
+      "test_module": 11849,
       "test_tree": 359
     },
-    "in_scope": 4588,
+    "in_scope": 4587,
     "in_scope_failed": 0,
-    "in_scope_ok": 4588,
+    "in_scope_ok": 4587,
     "total_defs": 18064
   },
   "version": 1
