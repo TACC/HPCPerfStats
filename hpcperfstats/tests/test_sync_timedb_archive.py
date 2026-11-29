@@ -15,6 +15,7 @@ from unittest import mock
 
 import pytest
 
+import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 import hpcperfstats.dbload.sync_timedb_archive as sta
 from hpcperfstats.dbload import sync_timedb as st
 from hpcperfstats.dbload.lib.archive_compress import (
@@ -7447,7 +7448,7 @@ def test_append_post_success_skips_tf_when_size_grows(monkeypatch, tmp_path):
     st, "_restore_daily_tar_or_log_failure", lambda *_a, **_k: True
   )
 
-  def _grow(dest, _files):
+  def _grow(dest, _files, _names=None):
     with open(dest, "ab") as fh:
       fh.write(b"grew")
     return CloneAppendResult(appended=1, cloned=1)
@@ -9704,7 +9705,8 @@ def test_raw_larger_than_archived_copy_is_never_covered(
 def test_raw_not_covered_when_larger_copy_has_different_leading_bytes(
   tmp_path, dl3_prefix_drain, monkeypatch, _clear_daily_archive_members_cache
 ):
-  """Mismatch: the raw is kept and re-appended; WARNING once per day."""
+  """Mismatch: the raw is kept (not covered by the larger copy); WARNING
+  once per day. The append then archives it as a .vN copy."""
   from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
 
   lines = []
@@ -9718,7 +9720,7 @@ def test_raw_not_covered_when_larger_copy_has_different_leading_bytes(
   dl3_prefix_drain()
   for _ in range(3):
     assert _dl3_callers(compressed, archive, raw, 6) == (False,) * 4
-    assert smm.raw_member_coverage(raw2, 6, archive) == smm.NOT_COVERED
+    assert smm.raw_member_coverage(raw2, 6, archive) == smm.PREFIX_MISMATCH
   assert os.path.isfile(raw)
   warns = [ln for ln in lines if "WARNING dl3 prefix mismatch" in ln]
   assert len(warns) == 1, lines
@@ -9745,3 +9747,187 @@ def test_equal_size_coverage_unchanged(
   compressed, archive, raw = _dl3_day(tmp_path, b"abc", b"xyz")
   assert _dl3_callers(compressed, archive, raw, 3) == (True,) * 4
   assert dl3_prefix_drain() == 0
+
+
+# Prefix mismatch keeps both copies: the raw is archived as <name>.vN.
+
+
+def _keep_both_day(tmp_path, archived=b"XBCDEF", raw=b"abc"):
+  """Open tar ``2024-03-01.tar`` holding ``h/1000`` = ``archived``.
+
+  Returns ``(archive_key, tar_path, raw_path)``; the raw ``h/1000`` holds
+  ``raw`` (smaller, other leading bytes: a prefix mismatch).
+  """
+  tar = tmp_path / "2024-03-01.tar"
+  with tarfile.open(tar, "w") as tf:
+    info = tarfile.TarInfo("hpcperfstats/archive/h/1000")
+    info.size = len(archived)
+    tf.addfile(info, io.BytesIO(archived))
+  raw_path = tmp_path / "h" / "1000"
+  raw_path.parent.mkdir(exist_ok=True)
+  raw_path.write_bytes(raw)
+  return str(tmp_path / "2024-03-01.tar.zst"), str(tar), str(raw_path)
+
+
+def _prove(raw, tar, drain):
+  """Run the prefix worker for ``raw`` against the current tar identity."""
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  smm.raw_member_coverage(raw, os.path.getsize(tar), tar)
+  drain()
+
+
+def _tar_names(tar):
+  with tarfile.open(tar) as tf:
+    return [m.name for m in tf if m.isreg()]
+
+
+def test_prefix_mismatch_archives_raw_as_v2_and_raw_is_deletable(
+  monkeypatch, tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  archive_key, tar, raw = _keep_both_day(tmp_path)
+  _patch_archive_gate_pass(monkeypatch)
+  _prove(raw, tar, dl3_prefix_drain)
+  assert archive_stats_files((archive_key, [raw]))
+  names = _tar_names(tar)
+  v2 = os.path.abspath(raw).lstrip("/") + ".v2"
+  assert v2 in names, names
+  with tarfile.open(tar) as tf:
+    assert tf.extractfile(v2).read() == b"abc"
+  members = helpers.get_mutable_tar_authority_member_map(tar)
+  assert members["h/1000"] == 6 and members["h/1000.v2"] == 3
+  assert get_verified_files_to_remove([raw], members, archive_path=tar) == [raw]
+  assert smm.raw_path_in_sealed_members(raw, members, tar)
+
+
+def test_prefix_mismatch_loop_ends_after_one_cycle(
+  monkeypatch, tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  archive_key, tar, raw = _keep_both_day(tmp_path)
+  _patch_archive_gate_pass(monkeypatch)
+  _prove(raw, tar, dl3_prefix_drain)
+  assert archive_stats_files((archive_key, [raw]))
+  size_after_first = os.path.getsize(tar)
+  for _ in range(2):
+    assert archive_stats_files((archive_key, [raw]))
+    dl3_prefix_drain()
+  assert os.path.getsize(tar) == size_after_first
+  assert len(_tar_names(tar)) == 2
+
+
+def test_second_prefix_mismatch_archives_v3(
+  monkeypatch, tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  archive_key, tar, raw = _keep_both_day(tmp_path)
+  _patch_archive_gate_pass(monkeypatch)
+  _prove(raw, tar, dl3_prefix_drain)
+  assert archive_stats_files((archive_key, [raw]))
+  with open(raw, "wb") as fh:
+    fh.write(b"qrst")  # a later state that matches neither copy
+  _prove(raw, tar, dl3_prefix_drain)
+  assert archive_stats_files((archive_key, [raw]))
+  base = os.path.abspath(raw).lstrip("/")
+  names = _tar_names(tar)
+  assert base + ".v2" in names and base + ".v3" in names, names
+  members = helpers.get_mutable_tar_authority_member_map(tar)
+  assert members["h/1000.v3"] == 4
+
+
+def test_pending_prefix_appends_under_the_original_name(
+  monkeypatch, tmp_path, dl3_prefix_drain, _clear_daily_archive_members_cache
+):
+  """Unknown is not a mismatch: no suffixed copy until the worker refutes."""
+  archive_key, tar, raw = _keep_both_day(tmp_path)
+  _patch_archive_gate_pass(monkeypatch)
+  assert archive_stats_files((archive_key, [raw]))
+  names = _tar_names(tar)
+  assert not [n for n in names if n.endswith(".v2")], names
+
+
+def test_seal_dedupe_keeps_name_and_v2_separate(tmp_path):
+  tar = tmp_path / "2024-03-02.tar"
+  with tarfile.open(tar, "w") as tf:
+    for name, data in (
+      ("hpcperfstats/archive/h/1", b"XBCDEF"),
+      ("hpcperfstats/archive/h/1.v2", b"abc"),
+      ("hpcperfstats/archive/h/1", b"XBC"),
+    ):
+      info = tarfile.TarInfo(name)
+      info.size = len(data)
+      tf.addfile(info, io.BytesIO(data))
+  dedupe_tar_keep_largest_file_per_member(str(tar), log_fn=None)
+  with tarfile.open(tar) as tf:
+    got = {m.name: tf.extractfile(m).read() for m in tf if m.isreg()}
+  assert got == {
+    "hpcperfstats/archive/h/1": b"XBCDEF",
+    "hpcperfstats/archive/h/1.v2": b"abc",
+  }
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_restore_and_populate_keep_the_v2_member(tmp_path):
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  _key, tar, _raw = _keep_both_day(tmp_path)
+  with tarfile.open(tar, "a") as tf:
+    info = tarfile.TarInfo("hpcperfstats/archive/h/1000.v2")
+    info.size = 3
+    tf.addfile(info, io.BytesIO(b"abc"))
+  zst = tar + ".zst"
+  helpers.atomic_seal_tar_to_zst(
+    tar, zst, 1, 3, keep_uncompressed_tar=False, log_fn=None
+  )
+  os.remove(tar) if os.path.exists(tar) else None
+  smm._CACHE.clear()
+  assert smm.sealed_members_lookup(zst, request_rebuild=False) == {
+    "h/1000": 6,
+    "h/1000.v2": 3,
+  }
+  ok, scanned = helpers._scan_compressed_archive_members_and_readable(zst)
+  assert ok and helpers.members_by_key(dict(scanned))["h/1000.v2"] == 3
+  assert helpers.ensure_daily_tar_restored_for_append(
+    tar, 1, space_gate="growth"
+  )
+  assert "hpcperfstats/archive/h/1000.v2" in _tar_names(tar)
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_sealed_archive_ingest_skips_preserved_copies(tmp_path, monkeypatch):
+  """A .vN member is a preservation copy: the sealed-archive ingest never
+  feeds it to add_stats_file_to_db (no second ingest of the segment), and
+  the skip is logged once per day with its count."""
+  import hpcperfstats.dbload.sync_timedb as st
+
+  _key, tar, _raw = _keep_both_day(tmp_path)
+  with tarfile.open(tar, "a") as tf:
+    for name in (
+      "hpcperfstats/archive/h/1000.v2",
+      "hpcperfstats/archive/h/1000.v3",
+    ):
+      info = tarfile.TarInfo(name)
+      info.size = 3
+      tf.addfile(info, io.BytesIO(b"abc"))
+  zst = tar + ".zst"
+  subprocess.run(["zstd", "-q", "-f", "-o", zst, tar], check=True)
+  os.remove(tar)
+  lines, skipped = [], []
+  monkeypatch.setattr(helpers, "log_print", lambda m, **k: lines.append(m))
+  helpers._PRESERVED_SKIP_LOG_STATE.clear()
+  names = [
+    n
+    for n, _p in iter_sealed_daily_archive_member_paths(
+      zst, on_member_skipped=lambda: skipped.append(1)
+    )
+  ]
+  assert names == ["h/1000"]
+  assert len(skipped) == 2
+  skips = [ln for ln in lines if "skipped preserved copies" in ln]
+  assert len(skips) == 1 and "day=2024-03-01" in skips[0] and "n=2" in skips[0]
+  ingested = []
+  monkeypatch.setattr(
+    st, "add_stats_file_to_db", lambda path: ingested.append(path)
+  )
+  sta._process_stream_archive(zst)
+  assert len(ingested) == 1 and not ingested[0].endswith((".v2", ".v3"))

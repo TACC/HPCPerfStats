@@ -22,6 +22,9 @@ Attributes:
   _GZ_GATE_LOG_INTERVAL_S: Minimum seconds between two ``legacy gz kept``
     ERROR lines for one gz identity.
   _GZ_GATE_LOG_STATE: Rate-limit state of those ERROR lines.
+  _PRESERVED_SKIP_LOG_STATE: Rate-limit state of the sealed-archive ingest
+    ``skipped preserved copies`` line, keyed by day.
+  _PRESERVED_SKIP_LOG_INTERVAL_S: Seconds between two such lines for a day.
   _GZ_GATE_LOG_STATE_MAX: Bound on ``_GZ_GATE_LOG_STATE`` keys.
   SKIP_KIND_OPEN_TAR_GNU_TVF_FAILED: Sticky skip kind when open daily tar GNU tvf fails.
   SKIP_KIND_READ_ERROR: Attribute.
@@ -1431,12 +1434,19 @@ def merge_daily_archive_members_l1_cache(
         cached[name] = size_i
 
 
-def build_tar_append_member_map(stats_paths: Any) -> Any:
+def build_tar_append_member_map(
+  stats_paths: Any, member_names: dict[str, str] | None = None
+) -> Any:
   """
-  Member name → byte size for paths successfully appended to a daily tar.
+  Member key -> byte size for paths successfully appended to a daily tar.
+
+  A path appended under a stored name (a ``.vN`` preservation copy) is
+  keyed by that name's member key.
 
   Args:
     stats_paths (Any): Iterable of filesystem paths as strings.
+    member_names (dict[str, str] | None): Raw path -> stored member name for
+      the paths not stored under their own name.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
@@ -1449,7 +1459,8 @@ def build_tar_append_member_map(stats_paths: Any) -> Any:
     if not path:
       continue
     try:
-      member_map[get_tar_member_name(path)] = int(os.path.getsize(path))
+      name = (member_names or {}).get(path, path)
+      member_map[get_tar_member_name(name)] = int(os.path.getsize(path))
     except OSError:
       continue
   return member_map
@@ -1471,6 +1482,8 @@ _GZIP_MAGIC = b"\x1f\x8b"
 _GZ_GATE_LOG_INTERVAL_S = 3600.0
 _GZ_GATE_LOG_STATE_MAX = 4096
 _GZ_GATE_LOG_STATE: dict[str, list[float]] = {}
+_PRESERVED_SKIP_LOG_STATE: dict[str, list[float]] = {}
+_PRESERVED_SKIP_LOG_INTERVAL_S = 86400.0
 
 
 def _get_archive_validation_worker_count(
@@ -2620,17 +2633,17 @@ def daily_archive_has_member_with_size(
   """
   from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
     COVERED,
-    raw_member_coverage,
+    raw_coverage_in_members,
     sealed_members_lookup,
   )
 
-  def _covers(size: int | None, archive: str | None) -> bool:
+  def _covers(members: dict[str, int], archive: str | None) -> bool:
     """
-    Apply DL-3 coverage to one archived size.
+    Apply DL-3 coverage (preservation copies included) to one member map.
 
     Args:
-      size (int | None): Archived size of ``member_name``.
-      archive (str | None): Archive holding that copy.
+      members (dict[str, int]): Member key to size of ``archive``.
+      archive (str | None): Archive the map describes.
 
     Returns:
       bool: True when covered.
@@ -2641,8 +2654,8 @@ def daily_archive_has_member_with_size(
       True
     """
     if raw_path is None:
-      return size == expected_size
-    return raw_member_coverage(raw_path, size, archive) == COVERED
+      return members.get(member_name) == expected_size
+    return raw_coverage_in_members(raw_path, members, archive) == COVERED
 
   canonical = normalize_daily_compressed_path(compressed_path)
   tar_path = daily_tar_path_from_compressed(canonical)
@@ -2653,7 +2666,7 @@ def daily_archive_has_member_with_size(
       compressed_canonical=canonical,
     )
     open_members = get_mutable_tar_authority_member_map(tar_path)
-    return _covers(open_members.get(member_name), tar_path)
+    return _covers(open_members, tar_path)
   if not daily_archive_populate_source_exists(canonical):
     return False
   sealed_path = _resolve_sealed_daily_archive_path(compressed_path)
@@ -2675,7 +2688,7 @@ def daily_archive_has_member_with_size(
         if sealed_path
         else None
       ) or {}
-  return _covers(members.get(member_name), sealed_path)
+  return _covers(members, sealed_path)
 
 
 class _MemberStreamEarlyExit(Exception):
@@ -8455,7 +8468,9 @@ def _iter_sealed_daily_archive_spooled_members(
   Yield ``(member_name, spool_path)`` via GNU ``tar tvf`` + named ``tar -x``.
 
   Caller must hold any required read lock around the full iteration. Oversize
-  members are skipped (and ``on_member_skipped`` invoked when provided).
+  members and ``.vN`` preservation copies (``PRESERVED_COPY_SUFFIX_RE``) are
+  skipped (and ``on_member_skipped`` invoked for each when provided); the
+  preservation-copy skip is logged once per day.
 
   Args:
     sealed_path (str): Sealed ``.tar.zst`` / ``.tar.gz`` path.
@@ -8485,12 +8500,35 @@ def _iter_sealed_daily_archive_spooled_members(
     raise RuntimeError(
       f"gnu tar tvf failed for sealed extract rc={rc} stderr={stderr_text!r}",
     )
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    PRESERVED_COPY_SUFFIX_RE,
+  )
+
   size_by_name: dict[str, int] = {}
+  preserved_n = 0
   for name, size_i in tvf_rows:
+    if PRESERVED_COPY_SUFFIX_RE.search(get_tar_member_name(name)):
+      # A .vN preservation copy holds data the raw's live ingest already
+      # wrote; ingesting it again would be a second ingest of the segment.
+      preserved_n += 1
+      continue
     prev = size_by_name.get(name)
     size_int = int(size_i)
     if prev is None or size_int > prev:
       size_by_name[name] = size_int
+  if preserved_n:
+    day = os.path.basename(str(sealed_path)).split(".", 1)[0]
+    _log_once_per_key(
+      _PRESERVED_SKIP_LOG_STATE,
+      day,
+      f"sync_timedb_archive: skipped preserved copies day={day} "
+      f"n={preserved_n} archive={sealed_path}",
+      interval_s=_PRESERVED_SKIP_LOG_INTERVAL_S,
+      log_fn=log_print,
+    )
+    if on_member_skipped is not None:
+      for _ in range(preserved_n):
+        on_member_skipped()
   for member_name, size_int in size_by_name.items():
     if max_bytes > 0 and size_int > max_bytes:
       log_print(

@@ -20,7 +20,10 @@ archived copy of the same member key whose first ``raw_size`` bytes have the
 raw file's sha256. That prefix result lives in a bounded in-process LRU keyed
 by (archive identity, member key, raw identity); the background rebuild worker
 fills it under a seal slot, one archive pass per batch, never on a caller's
-path. Until then the raw is not covered (``dl3_prefix_pending``).
+path. Until then the raw is not covered (``dl3_prefix_pending``). A raw whose
+larger copy fails the proof is archived as a preservation copy
+``<name>.vN`` (``preserved_copy_name``), which then covers it at its exact
+size.
 
 Attributes:
   SEALED_MEMBER_MAP_DIRNAME: Directory (under the daily archive dir) that
@@ -41,6 +44,15 @@ Attributes:
     append it).
   DL3_PREFIX_PENDING: ``raw_member_coverage`` result and ``delete_deferred``
     tag: a larger archived copy exists and its prefix is not proven yet.
+  PREFIX_MISMATCH: ``raw_member_coverage`` result: the worker proved the
+    larger copy does not start with the raw; the append archives the raw as
+    a preservation copy (``preserved_copy_name``).
+  PRESERVED_COPY_SUFFIX_RE: Member-key suffix ``.vN`` (N >= 2) of a
+    preservation copy: a raw kept beside a larger copy of its key whose
+    prefix differs. Shared by the writer, the coverage lookup and the
+    sealed-archive ingest skip.
+  _PREFIX_UNREADABLE: Cached prefix result: the archive could not be read
+    (not covered, no preservation copy).
   _PREFIX_MATCH: Cached prefix result: the larger copy starts with the raw.
   _PREFIX_MISMATCH: Cached prefix result: it does not, or it was unreadable.
   _PREFIX_CACHE: LRU ``(archive identity, member key, raw identity) -> result``.
@@ -62,6 +74,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -87,8 +100,11 @@ _REBUILD_PENDING: set[tuple[str, str]] = set()
 COVERED = "covered"
 NOT_COVERED = "not_covered"
 DL3_PREFIX_PENDING = "dl3_prefix_pending"
+PREFIX_MISMATCH = "prefix_mismatch"
+PRESERVED_COPY_SUFFIX_RE = re.compile(r"\.v(?:[2-9]|[1-9][0-9]+)$")
 _PREFIX_MATCH = "match"
 _PREFIX_MISMATCH = "mismatch"
+_PREFIX_UNREADABLE = "unreadable"
 _PREFIX_CACHE: OrderedDict[tuple[Any, str, Any], str] = OrderedDict()
 _PREFIX_CACHE_MAX = 65536
 _PREFIX_REQUESTS: dict[str, dict[tuple[str, str], Any]] = {}
@@ -385,7 +401,8 @@ def raw_member_coverage(
       ``.tar.zst`` or ``.tar.gz``); None allows equal size only.
 
   Returns:
-    str: ``COVERED``, ``NOT_COVERED`` or ``DL3_PREFIX_PENDING``.
+    str: ``COVERED``, ``NOT_COVERED``, ``DL3_PREFIX_PENDING`` or
+    ``PREFIX_MISMATCH``.
 
   Examples:
     >>> raw_member_coverage("/nonexistent/1", 3)
@@ -417,6 +434,8 @@ def raw_member_coverage(
     return COVERED
   if result == _PREFIX_MISMATCH:
     _log_prefix_mismatch(archive_path, key, raw_path)
+    return PREFIX_MISMATCH
+  if result == _PREFIX_UNREADABLE:
     return NOT_COVERED
   _request_prefix_check(archive_path, key, raw_path, raw_id)
   return DL3_PREFIX_PENDING
@@ -448,10 +467,75 @@ def _log_prefix_mismatch(archive_path: str, key: str, raw_path: str) -> None:
     _PREFIX_MISMATCH_LOG_STATE,
     day,
     f"WARNING dl3 prefix mismatch day={day} raw={raw_path} member={key} "
-    f"archive={archive_path} (raw kept and re-appended)",
+    f"archive={archive_path} (raw archived as a .vN copy)",
     interval_s=_PREFIX_MISMATCH_LOG_INTERVAL_S,
     log_fn=log_print,
   )
+
+
+def _preserved_copy_keys(members: dict[str, int], key: str) -> list[str]:
+  """
+  Return the preservation-copy keys ``<key>.v2``, ``<key>.v3`` ... present.
+
+  The writer always takes the next free suffix, so the run is contiguous.
+
+  Args:
+    members (dict[str, int]): Member key to size.
+    key (str): Raw member key.
+
+  Returns:
+    list[str]: Present suffixed keys in order.
+
+  Examples:
+    >>> _preserved_copy_keys({"h/1": 5, "h/1.v2": 3}, "h/1")
+    ['h/1.v2']
+  """
+  out: list[str] = []
+  n = 2
+  while f"{key}.v{n}" in members:
+    out.append(f"{key}.v{n}")
+    n += 1
+  return out
+
+
+def raw_coverage_in_members(
+  raw_path: str,
+  members: dict[str, int],
+  archive_path: str | None = None,
+) -> str:
+  """
+  Return the DL-3 coverage of ``raw_path`` by a member map.
+
+  A preservation copy (``<key>.vN``) of the raw's exact size covers it;
+  otherwise ``raw_member_coverage`` decides from the ``<key>`` copy (same
+  size, or larger with a proven prefix).
+
+  Args:
+    raw_path (str): Closed raw stats file.
+    members (dict[str, int]): Member key to size (sealed map or open-tar
+      listing).
+    archive_path (str | None): Archive the map describes; None allows equal
+      size only.
+
+  Returns:
+    str: ``COVERED``, ``NOT_COVERED``, ``DL3_PREFIX_PENDING`` or
+    ``PREFIX_MISMATCH``.
+
+  Examples:
+    >>> raw_coverage_in_members("/nonexistent/1", {"nonexistent/1": 3})
+    'not_covered'
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    get_tar_member_name,
+  )
+
+  key = get_tar_member_name(str(raw_path))
+  copies = _preserved_copy_keys(members, key)
+  if copies:
+    raw_id = _file_identity(raw_path)
+    if raw_id is not None and any(members[k] == raw_id[2] for k in copies):
+      return COVERED
+  return raw_member_coverage(raw_path, members.get(key), archive_path)
 
 
 def raw_path_in_sealed_members(
@@ -462,8 +546,9 @@ def raw_path_in_sealed_members(
   """
   Return True when an archive copy in ``members`` covers ``raw_path``.
 
-  Coverage is ``raw_member_coverage``: equal size, or a larger copy whose
-  prefix the worker proved; pending or mismatch is not covered.
+  Coverage is ``raw_coverage_in_members``: an exact-size preservation copy,
+  the same size, or a larger copy whose prefix the worker proved; pending or
+  mismatch is not covered.
 
   Args:
     raw_path (str): Raw stats file on disk.
@@ -479,12 +564,66 @@ def raw_path_in_sealed_members(
     >>> raw_path_in_sealed_members("/nonexistent/1", {"nonexistent/1": 3})
     False
   """
+  return raw_coverage_in_members(raw_path, members, archive_path) == COVERED
+
+
+def preserved_copy_name(raw_path: str, members: dict[str, int]) -> str:
+  """
+  Return the stored member name for a preservation copy of ``raw_path``.
+
+  The raw's absolute path (the name the clone writer stores) plus the next
+  free ``.vN`` suffix of its member key in ``members``, starting at
+  ``.v2``.
+
+  Args:
+    raw_path (str): Raw stats file.
+    members (dict[str, int]): Member key to size of the target archive.
+
+  Returns:
+    str: Stored tar member name, for example ``<abs path>.v2``.
+
+  Examples:
+    >>> preserved_copy_name("/a/h/1", {"h/1": 5})
+    'a/h/1.v2'
+  """
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     get_tar_member_name,
   )
 
-  size = members.get(get_tar_member_name(str(raw_path)))
-  return raw_member_coverage(raw_path, size, archive_path) == COVERED
+  key = get_tar_member_name(str(raw_path))
+  n = 2 + len(_preserved_copy_keys(members, key))
+  return f"{os.path.abspath(str(raw_path)).lstrip('/')}.v{n}"
+
+
+def preserved_copy_names(
+  raw_paths: list[str],
+  members: dict[str, int],
+  archive_path: str | None,
+) -> dict[str, str]:
+  """
+  Return ``raw path -> stored name`` for the raws to archive as copies.
+
+  A raw whose larger ``<key>`` copy failed the prefix proof
+  (``PREFIX_MISMATCH``) is appended as ``<name>.vN`` so both versions are
+  kept; every other raw keeps its own name.
+
+  Args:
+    raw_paths (list[str]): Raws about to be appended.
+    members (dict[str, int]): Member key to size of the target archive.
+    archive_path (str | None): Archive ``members`` describes.
+
+  Returns:
+    dict[str, str]: Stored names for the preservation copies only.
+
+  Examples:
+    >>> preserved_copy_names([], {}, None)
+    {}
+  """
+  return {
+    path: preserved_copy_name(path, members)
+    for path in raw_paths
+    if raw_coverage_in_members(path, members, archive_path) == PREFIX_MISMATCH
+  }
 
 
 def rebuild_sealed_member_map_sync(sealed_path: str) -> bool:
@@ -646,8 +785,8 @@ def _serve_prefix_requests(
   uncompressed tar, one decompress of a sealed archive). Results are cached
   under the archive identity seen before the stream; an archive that changed
   during the pass caches nothing (the next caller asks again). A read
-  failure caches a mismatch, so a broken archive costs one read per
-  identity and its raw is kept.
+  failure caches ``unreadable`` (not covered, no preservation copy), so a
+  broken archive costs one read per identity and its raw is kept.
 
   Args:
     archive_path (str): Normalized archive path.
@@ -681,15 +820,18 @@ def _serve_prefix_requests(
       f"WARN: dl3 prefix read failed archive={archive_path} err={exc}",
       flush=True,
     )
-    prefixes = {}
+    prefixes = None
   if _file_identity(archive_path) != before:
     return
   with _CACHE_LOCK:
     for (key, _raw), (raw_id, digest) in raw_sha.items():
-      match = prefixes.get((key, int(raw_id[2]))) == digest
-      _PREFIX_CACHE[(before, key, raw_id)] = (
-        _PREFIX_MATCH if match else _PREFIX_MISMATCH
-      )
+      if prefixes is None:
+        result = _PREFIX_UNREADABLE
+      elif prefixes.get((key, int(raw_id[2]))) == digest:
+        result = _PREFIX_MATCH
+      else:
+        result = _PREFIX_MISMATCH
+      _PREFIX_CACHE[(before, key, raw_id)] = result
       _PREFIX_CACHE.move_to_end((before, key, raw_id))
     while len(_PREFIX_CACHE) > _PREFIX_CACHE_MAX:
       _PREFIX_CACHE.popitem(last=False)

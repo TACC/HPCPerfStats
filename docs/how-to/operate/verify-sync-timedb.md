@@ -226,7 +226,7 @@ To check the gate after a deploy:
 3. At T1 and T2, confirm that `not_head_tail_ingested` counts fall as the head day's unprocessed files decline.
 
 Raw coverage for append and delete is equal size, or a larger archived copy whose first bytes the sealed-member-map worker proved are the raw's.
-At T1, `dl3 prefix check` lines show that worker running; a `WARNING dl3 prefix mismatch` line names a raw kept on disk because its larger archived copy has other leading bytes.
+At T1, `dl3 prefix check` lines show that worker running; a `WARNING dl3 prefix mismatch` line names a raw whose larger archived copy has other leading bytes; the next append stores it as a `<name>.vN` preservation copy, then day close deletes it.
 
 Gate skips with ingest still progressing are not a stall.
 Frozen `waiting_on_ingest` days with only gate skips and no ingest progress are a stall.

@@ -479,3 +479,30 @@ def test_prefix_read_failure_is_not_covered(
   dl3_prefix_drain()
   assert smm.raw_member_coverage(raw, 6, tar) == smm.NOT_COVERED
   assert smm._REBUILD_QUEUE.empty()
+
+
+def test_preserved_copy_suffix_format_is_pinned(tmp_path):
+  """``<name>.vN`` with N >= 2, next free suffix; the regex is shared by the
+  writer, the coverage lookup and the sealed-archive ingest skip."""
+  rx = smm.PRESERVED_COPY_SUFFIX_RE
+  assert rx.search("h/1000.v2") and rx.search("h/1000.v10")
+  assert not rx.search("h/1000") and not rx.search("h/1000.v")
+  assert not rx.search("h/1000.v1") and not rx.search("h/v2")
+  raw = str(tmp_path / "h" / "1000")
+  base = os.path.abspath(raw).lstrip("/")
+  assert smm.preserved_copy_name(raw, {"h/1000": 9}) == base + ".v2"
+  assert (
+    smm.preserved_copy_name(raw, {"h/1000": 9, "h/1000.v2": 3}) == base + ".v3"
+  )
+
+
+def test_raw_covered_by_exact_size_preserved_copy(tmp_path, dl3_prefix_drain):
+  raw = tmp_path / "h" / "1"
+  raw.parent.mkdir()
+  raw.write_bytes(b"abc")
+  members = {"h/1": 9, "h/1.v2": 5, "h/1.v3": 3}
+  assert smm.raw_path_in_sealed_members(str(raw), members, "/none.tar")
+  assert smm._REBUILD_QUEUE.empty(), "an exact copy needs no prefix proof"
+  assert not smm.raw_path_in_sealed_members(
+    str(raw), {"h/1": 9, "h/1.v2": 5}, None
+  )

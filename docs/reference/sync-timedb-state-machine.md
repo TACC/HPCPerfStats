@@ -183,7 +183,10 @@ A negative, memory state in `sync_timedb_sealed_member_map.py` (`raw_member_cove
 - Clear: the worker (`_run_worker_item`) takes a seal slot under its own key, hashes each requested raw file and reads the archive once for every pending request (`stream_member_prefix_digests`: seeks in an open tar, one decompress of a sealed archive), and caches match or mismatch in `_PREFIX_CACHE` (bounded LRU, key archive identity `(st_dev, st_ino, st_size, st_mtime_ns)`, member key, raw identity).
   An archive or raw file that changes gets a new identity, so a stale entry is never read; a restart empties the cache and the next caller queues the pass again.
 - Bound: one queued pass per archive at a time; with every seal slot busy the pass waits `_PREFIX_SLOT_RETRY_S` and retries.
-- Terminal: match covers the raw (deleted, not appended again); a mismatch or an unreadable archive keeps the raw and re-appends it, with `WARNING dl3 prefix mismatch day= raw= member= archive=` once per day (`suppressed_n=`).
+- Terminal: match covers the raw (deleted, not appended again).
+  A mismatch logs `WARNING dl3 prefix mismatch day= raw= member= archive=` once per day (`suppressed_n=`), and the next append stores the raw as a preservation copy `<name>.vN` (next free suffix, `PRESERVED_COPY_SUFFIX_RE`), which covers it at its exact size, so the raw is deleted and the loop ends.
+  An unreadable archive keeps the raw and re-appends it under its own name.
+- Preservation copies: seal dedupe keeps `<name>` and `<name>.vN` apart (distinct member keys); the sealed-archive ingest skips them (`skipped preserved copies day= n=` once per day), because their samples are the raw's, already in the DB.
 - Rationale: stats segments only grow, so a larger copy of the same key is usually a later state of the raw; the prefix proof keeps a larger copy with other leading bytes from covering it.
 
 #### day_close `migrate_legacy_gz`

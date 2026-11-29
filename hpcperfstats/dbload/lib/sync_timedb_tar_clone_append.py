@@ -810,15 +810,20 @@ def _write_members(
   tar_path: str,
   offset: int,
   sources: list[tuple[str, int, os.stat_result]],
+  names: dict[str, str] | None = None,
 ) -> tuple[int, int, int]:
   """
   Write every member at ``offset`` and the end-of-archive blocks after them.
+
+  A member is stored under its raw path, or under ``names[path]`` when
+  given (a ``.vN`` preservation copy).
 
   Args:
     fd (int): Tar descriptor opened read-write.
     tar_path (str): Path of that descriptor (copy-fallback ``dd`` output).
     offset (int): Logical end to start at.
     sources (list[tuple[str, int, os.stat_result]]): Opened raw files.
+    names (dict[str, str] | None): Absolute raw path -> stored member name.
 
   Returns:
     tuple[int, int, int]: ``(new_size, cloned, copied)``.
@@ -834,7 +839,9 @@ def _write_members(
   cloned = copied = 0
   can_clone = True
   for path, src_fd, st in sources:
-    hdr = build_member_header(path.lstrip("/"), st, offset)
+    hdr = build_member_header(
+      (names or {}).get(path, path.lstrip("/")), st, offset
+    )
     os.pwrite(fd, hdr, offset)
     data_off = offset + len(hdr)
     size = st.st_size
@@ -859,7 +866,9 @@ def _write_members(
 
 
 def _create_new_tar(
-  tar_path: str, sources: list[tuple[str, int, os.stat_result]]
+  tar_path: str,
+  sources: list[tuple[str, int, os.stat_result]],
+  names: dict[str, str] | None = None,
 ) -> tuple[int, int, int]:
   """
   Build a new tar in an ``.atomic.`` temp and hard-link it into place.
@@ -867,6 +876,7 @@ def _create_new_tar(
   Args:
     tar_path (str): Daily tar that does not exist yet.
     sources (list[tuple[str, int, os.stat_result]]): Opened raw files.
+    names (dict[str, str] | None): Absolute raw path -> stored member name.
 
   Returns:
     tuple[int, int, int]: ``(new_size, cloned, copied)``.
@@ -883,7 +893,7 @@ def _create_new_tar(
     prefix=".atomic.", suffix=os.path.basename(tar_path), dir=parent
   )
   try:
-    result = _write_members(fd, tmp, 0, sources)
+    result = _write_members(fd, tmp, 0, sources, names)
     os.fsync(fd)
     os.link(tmp, tar_path)
   finally:
@@ -899,6 +909,7 @@ def clone_append(
   paths: Any,
   *,
   log_fn: Any = log_print,
+  member_names: dict[str, str] | None = None,
 ) -> CloneAppendResult:
   """
   Append ``paths`` to ``tar_path``; the caller holds the tar's write lock.
@@ -913,6 +924,8 @@ def clone_append(
     tar_path (str): Daily ``.tar`` (created when missing).
     paths (Any): Raw files to append, in order.
     log_fn (Any): Logger callable.
+    member_names (dict[str, str] | None): Raw path -> stored member name for
+      paths not stored under their own path (``.vN`` preservation copies).
 
   Returns:
     CloneAppendResult: Counts, timing and offsets.
@@ -932,6 +945,7 @@ def clone_append(
   """
   started = time.monotonic()
   paths = list(paths)
+  names = {os.path.abspath(p): n for p, n in (member_names or {}).items()}
   with _open_sources(paths) as sources:
     skipped = len(paths) - len(sources)
     if not sources:
@@ -940,7 +954,7 @@ def clone_append(
     try:
       fd = os.open(tar_path, os.O_RDWR)
     except FileNotFoundError:
-      new_size, cloned, copied = _create_new_tar(tar_path, sources)
+      new_size, cloned, copied = _create_new_tar(tar_path, sources, names)
       note_clone_capability(tar_path, sources[0][0], cloned, copied)
       return CloneAppendResult(
         appended=len(sources),
@@ -974,7 +988,7 @@ def clone_append(
         # EOF, so the record padding past the logical end must go first.
         os.ftruncate(fd, old_end)
         new_size, cloned, copied = _write_members(
-          fd, tar_path, old_end, sources
+          fd, tar_path, old_end, sources, names
         )
         os.fsync(fd)
       except BaseException:

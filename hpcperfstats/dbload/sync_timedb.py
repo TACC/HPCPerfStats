@@ -250,6 +250,9 @@ from hpcperfstats.dbload.lib.sync_timedb_progress_io import ProgressIdleError
 from hpcperfstats.dbload.lib.sync_timedb_queue_orchestrator import (
   run_sync_timedb_queue_orchestrator,
 )
+from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+  preserved_copy_names,
+)
 from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
   create_sync_timedb_thread_pool,
 )
@@ -5395,7 +5398,11 @@ def format_tar_append_failure_log(
   return f"{prefix} for {tar_path} ({exc}); leaving raw stats files in place"
 
 
-def _append_to_tar(tar_path: str, file_paths: Any) -> CloneAppendResult:
+def _append_to_tar(
+  tar_path: str,
+  file_paths: Any,
+  member_names: dict[str, str] | None = None,
+) -> CloneAppendResult:
   """
   Append ``file_paths`` to the daily tar by cloning their blocks into it.
 
@@ -5407,6 +5414,8 @@ def _append_to_tar(tar_path: str, file_paths: Any) -> CloneAppendResult:
   Args:
     tar_path (str): Daily ``.tar`` path.
     file_paths (Any): Sequence of raw stats paths.
+    member_names (dict[str, str] | None): Raw path -> stored member name for
+      ``.vN`` preservation copies; other paths keep their own name.
 
   Returns:
     CloneAppendResult: Append counts and timing (empty when nothing to add).
@@ -5440,7 +5449,9 @@ def _append_to_tar(tar_path: str, file_paths: Any) -> CloneAppendResult:
         f"refusing to create daily tar while sealed archive exists without restored sibling: {tar_path}",
       )
     try:
-      return clone_append(tar_path, present, log_fn=log_print)
+      return clone_append(
+        tar_path, present, log_fn=log_print, member_names=member_names
+      )
     except ProgressIdleError as exc:
       # Operator grep token (docs/reference/sync-timedb-stall-signatures.md).
       raise RuntimeError(
@@ -5809,6 +5820,7 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
           )
 
     mapped_n = len(stats_files)
+    member_names: dict[str, str] = {}
     stats_files_to_tar = filter_files_to_add_to_archive(
       stats_files,
       existing_members,
@@ -5947,7 +5959,16 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
       else 0
     )
     try:
-      append_stats.append(_append_to_tar(archive_tar_fname, stats_files_to_tar))
+      member_names.update(
+        preserved_copy_names(
+          stats_files_to_tar,
+          existing_members,
+          _members_archive(members_source, archive_fname, archive_tar_fname),
+        )
+      )
+      append_stats.append(
+        _append_to_tar(archive_tar_fname, stats_files_to_tar, member_names)
+      )
     except (RuntimeError, OSError) as exc:
       log_print(
         format_tar_append_failure_log(archive_tar_fname, exc, retry=False),
@@ -6006,7 +6027,18 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
           ):
             return False
           try:
-            append_stats.append(_append_to_tar(archive_tar_fname, to_retry))
+            member_names.update(
+              preserved_copy_names(
+                to_retry,
+                existing_after,
+                _members_archive(
+                  members_source, archive_fname, archive_tar_fname
+                ),
+              )
+            )
+            append_stats.append(
+              _append_to_tar(archive_tar_fname, to_retry, member_names)
+            )
           except (RuntimeError, OSError) as exc:
             log_print(
               format_tar_append_failure_log(archive_tar_fname, exc, retry=True),
@@ -6030,7 +6062,7 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
 
       canonical = normalize_daily_compressed_path(archive_fname)
       cache_key = _daily_archive_members_cache_key(canonical)
-      member_map = build_tar_append_member_map(stats_files_to_tar)
+      member_map = build_tar_append_member_map(stats_files_to_tar, member_names)
       appended_n = len(member_map)
       saw_dupes = len(member_map) < len(stats_files_to_tar)
       merged = False

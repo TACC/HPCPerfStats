@@ -54,7 +54,6 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   classify_removable_raw_paths_for_open_tar,
   ensure_daily_tar_restored_for_append,
   filter_remaining_raw_aligned_to_tar,
-  get_tar_member_name,
   quarantine_dir_for_archive,
   remaining_raw_by_gz_has_paths_on_disk,
   remove_pre_restore_tar_copies,
@@ -76,7 +75,7 @@ from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
   COVERED,
   DL3_PREFIX_PENDING,
   archive_identity,
-  raw_member_coverage,
+  raw_coverage_in_members,
   raw_path_in_sealed_members,
   sealed_members_lookup,
 )
@@ -2706,11 +2705,7 @@ class _DayRawRemovalState:
       coverage = (
         None
         if sealed_members is None
-        else raw_member_coverage(
-          path,
-          sealed_members.get(get_tar_member_name(path)),
-          sealed_path,
-        )
+        else raw_coverage_in_members(path, sealed_members, sealed_path)
       )
       if coverage != COVERED:
         with self._lock:
