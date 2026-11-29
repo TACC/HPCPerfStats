@@ -35,8 +35,6 @@ int path_collect_key_value_dir_filtered(const char *dir_path, struct stats *stat
                                         collect_key_active_fn active, void *ctx);
 
 int str_collect_key_list(const char *str, struct stats *stats, ...) __ATTRIBUTE__SENTINEL;
-int str_collect_prefix_key_list(const char *str, struct stats *stats, const char *prefix,
-                                ...) __ATTRIBUTE__SENTINEL;
 
 /* Invalidate per-process collect caches (SIGHUP, jobid/rotate reset, shutdown). */
 void cpu_stats_invalidate_file_caches(void);

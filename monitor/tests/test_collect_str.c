@@ -76,30 +76,6 @@ static void test_str_collect_key_list(void)
   test_stats_stub_unbind();
 }
 
-static void test_str_collect_prefix_key_list(void)
-{
-  struct test_stats_stub stub;
-  char *path;
-  char content[64];
-  unsigned long long val;
-
-  test_stats_stub_reset(&stub);
-  test_stats_stub_bind(&stub);
-
-  path = write_temp_file("1 2\n");
-  read_temp_into(content, sizeof(content), path);
-  assert(str_collect_prefix_key_list(content, &g_dummy_stats, "pfx_", "a", "b", NULL) == 2);
-  assert(test_stats_stub_find(&stub, "pfx_a", &val) && val == 1ULL);
-  assert(test_stats_stub_find(&stub, "pfx_b", &val) && val == 2ULL);
-
-  assert(str_collect_prefix_key_list(NULL, &g_dummy_stats, "pfx_", "a", NULL) == -1);
-  assert(str_collect_prefix_key_list("1", &g_dummy_stats, NULL, "a", NULL) == -1);
-
-  unlink(path);
-  free(path);
-  test_stats_stub_unbind();
-}
-
 int main(void)
 {
   struct test_stats_stub stub;
@@ -108,7 +84,6 @@ int main(void)
   test_stats_stub_bind(&stub);
 
   test_str_collect_key_list();
-  test_str_collect_prefix_key_list();
 
   test_stats_stub_unbind();
   printf("test_collect_str passed\n");

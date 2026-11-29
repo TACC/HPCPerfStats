@@ -3,9 +3,9 @@
 
 A collector that cannot read a counter must mark it with stats_set_missing* (it is emitted as
 ``-<n>``), never store 0 (indistinguishable from a real 0) or skip it silently. This flags, in
-collector files (``get_current_stats`` / ``stats_set`` / ``stats_inc``), an ``if`` whose condition
-tests a read-like call for failure (directly, or a variable the previous statement assigned from
-one) and whose body
+collector files (``get_current_stats`` / ``stats_set`` / ``stats_accumulate``), an ``if`` whose
+condition tests a read-like call for failure (directly, or a variable the previous statement
+assigned from one) and whose body
 
 - stores 0 with ``stats_set(..., 0)``, or
 - only logs / cleans up and then does a bare ``continue;`` / ``return;`` / ``goto``.
@@ -39,7 +39,7 @@ _CLEANUP = re.compile(
     r"^\s*(ERROR|TRACE|WARN|monitor_log_\w+|fclose|free|close|closedir|endmntent|"
     r"path_open_record_failure_once|\(void\)\s*\w+)\s*\("
 )
-_COLLECTOR = re.compile(r"\b(get_current_stats|stats_set|stats_inc)\s*\(")
+_COLLECTOR = re.compile(r"\b(get_current_stats|stats_set|stats_accumulate)\s*\(")
 
 
 def _strip_comments(text: str) -> str:

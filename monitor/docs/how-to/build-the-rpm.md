@@ -331,7 +331,7 @@ The run writes `expectations_<SLUG>__<PROFILE>.json` and `test_runs/monitor/vali
 
 ### Metric profiler
 
-`--enable-metric-profiler` times each type's `st_collect` and each metric's `stats_set` / `stats_inc` path; without it none of the profiler is compiled.
+`--enable-metric-profiler` times each type's `st_collect` and each metric's `stats_set` / `stats_accumulate` path; without it none of the profiler is compiled.
 `--with-metric-profiler-backend=none` keeps attribution internal (wall time, thread CPU time, inferred wait).
 `--with-metric-profiler-backend=ebpf` also emits host-side attribution signals with each periodic report, and `scripts/build_static_bundle.sh` then builds a pinned static `libbpf` into the same `PREFIX`.
 

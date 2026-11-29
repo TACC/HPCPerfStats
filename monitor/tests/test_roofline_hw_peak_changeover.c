@@ -7,7 +7,6 @@
 #include "stats.h"
 #include "roofline_hw_peak.h"
 
-double current_time = 0.0;
 char jobid[80] = "-";
 int nr_cpus = 64;
 int n_pmcs = 0;

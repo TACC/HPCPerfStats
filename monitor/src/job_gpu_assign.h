@@ -51,9 +51,6 @@ void job_gpu_set_diff(const struct job_gpu_set *universe, const struct job_gpu_s
 /*! Format gpus= csv or "-" into out. */
 void job_gpu_set_format_wire(const struct job_gpu_set *set, char *out, size_t out_cap);
 
-/*! Return 1 if every granted dev is in available and sizes match (exact full grant). */
-int job_gpu_set_exact_equal(const struct job_gpu_set *granted, const struct job_gpu_set *available);
-
 /*! Test inject: map NVML index V -> collector i, and minor N -> i. -1 = unmapped. */
 typedef int (*job_gpu_nvml_index_fn)(int nvml_index);
 typedef int (*job_gpu_minor_fn)(int minor);

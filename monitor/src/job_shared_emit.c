@@ -237,7 +237,7 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
     if (job_emit_entry_emits_affinity(&disc.entries[0]))
       (void)job_emit_entry_cpulist(&disc.entries[0], affinity_pid_sample_limit, cpulist,
                                    sizeof(cpulist), &cov);
-    full_resource = job_emit_sole_ctx(&disc.entries[0], cov, NULL, &available, &ctx);
+    full_resource = job_emit_sole_ctx(&disc.entries[0], cov, &available, &ctx);
     if (full_resource) {
       stats_buffer_set_row_filter(job_emit_row_filter, &ctx);
       insert_serialized(w, disc.entries[0].jid, NULL, NULL, 1, &burst_tier);

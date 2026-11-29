@@ -1,4 +1,4 @@
-/* Affinity union + full-resource predicate helpers. */
+/* Affinity union and CPU list helpers. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "job_gpu_assign.h"
 #include "job_sched_affinity.h"
 
 static cpu_set_t *g_masks[8];
@@ -55,27 +54,6 @@ static void test_union_cpulist(void)
   g_masks[0] = g_masks[1] = NULL;
 }
 
-static void test_full_resource_table(void)
-{
-  struct job_gpu_set granted = {.inventory_known = 0};
-  struct job_gpu_set available = {.inventory_known = 1, .n = 0};
-
-  /* GPU-less known-empty + empty grant */
-  assert(job_gpu_set_exact_equal(&granted, &available));
-
-  available.inventory_known = 0;
-  assert(!job_gpu_set_exact_equal(&granted, &available));
-
-  available.inventory_known = 1;
-  snprintf(available.devs[0], JOB_GPU_DEV_STR, "0");
-  available.n = 1;
-  assert(!job_gpu_set_exact_equal(&granted, &available));
-
-  snprintf(granted.devs[0], JOB_GPU_DEV_STR, "0");
-  granted.n = 1;
-  assert(job_gpu_set_exact_equal(&granted, &available));
-}
-
 static void test_cpu_dev_in_list(void)
 {
   assert(job_sched_affinity_cpu_dev_in_list("0-2,4", "0") == 1);
@@ -105,7 +83,6 @@ static void test_cpulist_subtract(void)
 int main(void)
 {
   test_union_cpulist();
-  test_full_resource_table();
   test_cpu_dev_in_list();
   test_cpulist_subtract();
   printf("test_job_sched_affinity: ok\n");

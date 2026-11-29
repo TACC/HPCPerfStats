@@ -414,20 +414,3 @@ void job_gpu_set_format_wire(const struct job_gpu_set *set, char *out, size_t ou
     used += (size_t)pn;
   }
 }
-
-int job_gpu_set_exact_equal(const struct job_gpu_set *granted, const struct job_gpu_set *available)
-{
-  size_t i;
-
-  if (granted == NULL || available == NULL)
-    return 0;
-  if (!available->inventory_known)
-    return 0;
-  if (granted->n != available->n)
-    return 0;
-  for (i = 0; i < granted->n; i++) {
-    if (strcmp(granted->devs[i], available->devs[i]) != 0)
-      return 0;
-  }
-  return 1;
-}

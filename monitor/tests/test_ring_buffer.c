@@ -1,7 +1,7 @@
 /*
  * Ring buffer / stats_buffer integration tests (STATS_BUFFER_TEST_SEND_HOOK in stats_buffer_rmq.c).
- * Exercises ring_buffer_insert, ring_buffer_resend, ring_buffer_load_file, ring_buffer_truncate
- * without a live broker.
+ * Exercises ring_buffer_insert, ring_buffer_resend_limited, ring_buffer_load_file,
+ * ring_buffer_truncate without a live broker.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -86,7 +86,7 @@ static void free_payload_buf(struct stats_buffer *sf)
 static void drain_ring(struct sf_ring_buffer *w)
 {
   reset_hook();
-  ring_buffer_resend(w);
+  ring_buffer_resend_limited(w, -1, -1, NULL);
   assert(w->q_count == 0);
 }
 
@@ -169,7 +169,7 @@ static void test_resend_single_drains(void)
   memset(&w, 0, sizeof(w));
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -183,7 +183,7 @@ static void test_resend_batch_merge(void)
   assert(ring_buffer_insert(make_payload_buf("1.0 job host a\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host b\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host c\n"), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -197,7 +197,7 @@ static void test_resend_schema_then_stats(void)
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf(" $hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 2u);
 }
@@ -211,7 +211,7 @@ static void test_resend_stops_on_send_failure(void)
   g_fail_after_n = 1;
   assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 j h x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.status != 0);
   assert(w.q_count == 1);
   drain_ring(&w);
@@ -233,7 +233,7 @@ static void test_resend_limited_batches(void)
   assert(w.q_count > 0);
   assert(g_send_hook_calls == 1u);
 
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
 }
 
@@ -269,7 +269,7 @@ static void test_resend_soft_max_splits_multi_message(void)
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p3), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 3u);
@@ -288,7 +288,7 @@ static void test_resend_soft_max_allows_merge_under_cap(void)
   stats_buffer_rmq_test_set_soft_max_bytes(50);
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 1u);
   assert(strcmp(g_last_payload, "aaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbb\n") == 0);
@@ -356,7 +356,7 @@ static void test_load_file_partial_failure_rolls_back(void)
   fclose(f);
   assert(w.q_count == 1);
   assert(w.l_count == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(g_send_hook_calls == 1u);
   assert(strcmp(g_last_payload, "$ old\n") == 0);
 }
@@ -376,7 +376,7 @@ static void test_truncate_drops_newest(void)
   assert(w.q_count == 1);
   assert(w.q == w.q_first);
   assert(ring_buffer_insert(make_payload_buf("d\n"), &w, -1, 1) == 0);
-  ring_buffer_resend(&w);
+  ring_buffer_resend_limited(&w, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(strcmp(g_last_payload, "a\nd\n") == 0);
 

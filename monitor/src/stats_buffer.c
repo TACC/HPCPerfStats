@@ -421,8 +421,8 @@ void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long 
 
       if (merged == NULL) {
         w->status = -1;
-        ERROR("ring_buffer_resend: merged batch malloc failed (%zu bytes, batch=%d)\n", batch_len,
-              batch_count);
+        ERROR("ring_buffer_resend_limited: merged batch malloc failed (%zu bytes, batch=%d)\n",
+              batch_len, batch_count);
         break;
       }
       char *dst = merged;
@@ -461,11 +461,6 @@ void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long 
         break;
     }
   }
-}
-
-void ring_buffer_resend(struct sf_ring_buffer *w)
-{
-  ring_buffer_resend_limited(w, -1, -1, NULL);
 }
 
 int stats_buffer_write_file(struct stats_buffer *sf, char *path)

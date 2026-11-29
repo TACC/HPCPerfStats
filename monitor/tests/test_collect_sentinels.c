@@ -1,5 +1,5 @@
 /* collect.c helpers set value sentinels instead of skipping keys or storing 0 on failure:
- * str_collect_key_list / str_collect_prefix_key_list / path_collect_key_list parse failures and
+ * str_collect_key_list / path_collect_key_list parse failures and
  * path_collect_key_value(_dir) misses, plus path_collect_single return codes. */
 #include <assert.h>
 #include <stdio.h>
@@ -74,15 +74,6 @@ static void test_str_collect_key_list_no_digits_keeps_value(void)
   assert(s->s_val[K_B] == 99ULL);
 
   assert(str_collect_key_list("", s, "a", NULL) == 0);
-}
-
-static void test_str_collect_prefix_key_list_short_line(void)
-{
-  struct stats *s = fresh_stats("prefix");
-
-  assert(str_collect_prefix_key_list("8", s, "", "a", "b", NULL) == 1);
-  assert(s->s_val_state[K_A] == STATS_SENTINEL_OK && s->s_val[K_A] == 8ULL);
-  assert(s->s_val_state[K_B] == STATS_SENTINEL_READ_FAILED);
 }
 
 static void test_path_collect_key_list(void)
@@ -196,7 +187,6 @@ int main(void)
 
   test_str_collect_key_list_bad_token();
   test_str_collect_key_list_no_digits_keeps_value();
-  test_str_collect_prefix_key_list_short_line();
   test_path_collect_key_list();
   test_path_collect_key_value();
   test_path_collect_key_value_dir();

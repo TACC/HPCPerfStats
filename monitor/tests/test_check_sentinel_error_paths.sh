@@ -55,7 +55,7 @@ void g(struct stats *s, const char *path)
     fp = fopen(path, "r");
     if (fp == NULL)
       continue;
-    stats_inc(s, "k", 1);
+    stats_accumulate(s, "k", 1);
   }
   if (pscanf(path, "%llu", &v) != 1)
     return;

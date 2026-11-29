@@ -54,7 +54,6 @@ enum stats_row_tier stats_buffer_payload_row_tier(const struct stats_buffer *sf)
 int stats_wr_hdr(struct stats_buffer *sf);
 int stats_buffer_write_file(struct stats_buffer *sf, char *path);
 
-void ring_buffer_resend(struct sf_ring_buffer *w);
 void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long max_runtime_us,
                                 int *processed_entries);
 
@@ -93,7 +92,7 @@ int stats_buffer_rmq_batch_can_add(size_t batch_len, int batch_count, size_t nex
                                    size_t soft_max);
 
 #ifdef STATS_BUFFER_TEST_SEND_HOOK
-/* Unit tests provide this to exercise ring_buffer_resend without a live broker. */
+/* Unit tests provide this to exercise ring_buffer_resend_limited without a live broker. */
 int stats_buffer_test_send_hook(struct stats_buffer *sf);
 /* 0 restores production STATS_BUFFER_RMQ_SOFT_MAX_BYTES. */
 void stats_buffer_rmq_test_set_soft_max_bytes(size_t n);

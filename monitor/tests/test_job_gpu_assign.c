@@ -111,19 +111,14 @@ static void test_set_diff(void)
   assert(rem.inventory_known == 1);
 }
 
-static void test_wire_and_equal(void)
+static void test_format_wire(void)
 {
   struct job_gpu_set a = {.n = 0, .inventory_known = 1};
-  struct job_gpu_set b = {.n = 0, .inventory_known = 1};
   char wire[64];
 
   snprintf(a.devs[0], JOB_GPU_DEV_STR, "0");
   snprintf(a.devs[1], JOB_GPU_DEV_STR, "1");
   a.n = 2;
-  snprintf(b.devs[0], JOB_GPU_DEV_STR, "0");
-  snprintf(b.devs[1], JOB_GPU_DEV_STR, "1");
-  b.n = 2;
-  assert(job_gpu_set_exact_equal(&a, &b));
   job_gpu_set_format_wire(&a, wire, sizeof(wire));
   assert(strcmp(wire, "0,1") == 0);
   job_gpu_set_format_wire(NULL, wire, sizeof(wire));
@@ -256,7 +251,7 @@ int main(void)
 {
   test_nvml_grant_and_off();
   test_set_diff();
-  test_wire_and_equal();
+  test_format_wire();
   test_gres_conf_from_slurm_conf_dir();
   test_grant_rejects_oversized_token();
   test_job_set_grant_first();

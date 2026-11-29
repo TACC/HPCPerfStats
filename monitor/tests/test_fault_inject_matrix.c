@@ -92,9 +92,6 @@ static void test_collect_helpers(void)
   s = fresh(&g_t, "str");
   assert(str_collect_key_list("1 x", s, "a", "b", NULL) == 1);
   assert(state(s, "b") == STATS_SENTINEL_READ_FAILED);
-  s = fresh(&g_t, "pre");
-  assert(str_collect_prefix_key_list("4", s, "", "a", "b", NULL) == 1);
-  assert(state(s, "b") == STATS_SENTINEL_READ_FAILED);
 
   s = fresh(&g_t, "list");
   assert(path_collect_key_list(write_tmp("short", "5\n"), s, "a", "b", NULL) == 1);

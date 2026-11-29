@@ -17,8 +17,8 @@ Sparse `@fast`/`@full` rows are not enough — **slow keys must be skipped at co
 
 ## Central gate (required)
 
-- **`stats_set` / `stats_inc`** in `stats.c` must call `collect_tier_key_active()` before storing. Do not add per-collector one-offs when this path covers the emit.
-- **`str_collect_key_list` / `str_collect_prefix_key_list`** must honor `collect_set_key_active_hook` (same pattern as `path_collect_*`).
+- **`stats_set` / `stats_accumulate`** in `stats.c` must call `collect_tier_key_active()` before storing. Do not add per-collector one-offs when this path covers the emit.
+- **`str_collect_key_list`** must honor `collect_set_key_active_hook` (same pattern as `path_collect_*`).
 - **`host_key_alias_emit`** relies on `stats_set` — no separate gate needed once `stats.c` is correct.
 
 ## Daemon / runtime

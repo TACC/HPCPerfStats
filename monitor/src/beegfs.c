@@ -16,9 +16,7 @@
 #include "path_open_fail_once.h"
 #include "trace.h"
 
-#ifdef RABBITMQ
 #include "monitor_daemon.h"
-#endif
 
 #define BEEGFS_IO_MIN_INTERVAL_S 30
 #define BEEGFS_MAX_MOUNTS 32
@@ -157,10 +155,8 @@ static int beegfs_should_refresh_io(void)
 
   now = time(NULL);
   min_iv = BEEGFS_IO_MIN_INTERVAL_S;
-#ifdef RABBITMQ
   if (sample_freq > (double)min_iv)
     min_iv = (time_t)sample_freq;
-#endif
   if (g_beegfs_last_io_refresh != 0 && (now - g_beegfs_last_io_refresh) < min_iv)
     return 0;
   return 1;

@@ -32,22 +32,6 @@ static void test_mark_shapes(void)
   assert(strstr(aff, "cg=sched") != NULL);
 }
 
-static void test_full_resource_predicate_logic(void)
-{
-  /* Sole full-resource => no marks (logic locked here; daemon uses same predicates). */
-  int sole = 1;
-  enum { EXACT_ALL = 2 } cov = EXACT_ALL;
-  struct job_gpu_set granted = {.n = 4, .inventory_known = 0};
-  struct job_gpu_set available = {.n = 4, .inventory_known = 1};
-  int i;
-
-  for (i = 0; i < 4; i++) {
-    snprintf(granted.devs[i], JOB_GPU_DEV_STR, "%d", i);
-    snprintf(available.devs[i], JOB_GPU_DEV_STR, "%d", i);
-  }
-  assert(sole && cov == EXACT_ALL && job_gpu_set_exact_equal(&granted, &available));
-}
-
 static void test_host_mem_job_dev_format(void)
 {
   char dev[2 + JOB_PROC_JID_MAX + 1];
@@ -93,14 +77,12 @@ static void test_job_shared_emit_title_named_sole_is_unmarked(void)
 {
   int pid = 5001;
   struct job_proc_jid_entry e = entry_of("79249", &pid, 1);
-  struct job_gpu_set empty;
   struct job_gpu_set available;
   struct job_emit_filter_ctx c;
 
-  memset(&empty, 0, sizeof(empty));
   gpu_set_of(&available, 4);
   /* No SLURM_JOB_GPUS and unknown CPU coverage: still the unmarked (no %jobs) payload. */
-  assert(job_emit_sole_ctx(&e, JOB_CPU_UNKNOWN, &empty, &available, &c) == 1);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_UNKNOWN, &available, &c) == 1);
   assert(keep(&c, "nvidia_gpu", "3") == 1); /* whole node, every GPU */
   assert(keep(&c, "host_cpu", "17") == 1);
   assert(keep(&c, "ib", "mlx5_0.1") == 1);
@@ -111,31 +93,30 @@ static void test_job_shared_emit_title_named_sole_is_unmarked(void)
   /* CPU-only node: same unmarked decision. */
   memset(&available, 0, sizeof(available));
   available.inventory_known = 1;
-  assert(job_emit_sole_ctx(&e, JOB_CPU_UNKNOWN, &empty, &available, &c) == 1);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_UNKNOWN, &available, &c) == 1);
 }
 
 static void test_job_shared_emit_env_named_sole_keeps_full_resource_rule(void)
 {
   int pid = 6001;
   struct job_proc_jid_entry e = entry_of("111", &pid, 0);
-  struct job_gpu_set granted;
   struct job_gpu_set partial;
   struct job_gpu_set available;
   struct job_emit_filter_ctx c;
 
   gpu_set_of(&available, 4);
-  gpu_set_of(&granted, 4);
   gpu_set_of(&partial, 1);
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &granted, &available, &c) == 1);
-  assert(job_emit_sole_ctx(&e, JOB_CPU_PARTIAL, &granted, &available, &c) == 0);
-  /* Marked path filters GPUs to the job's set. */
-  assert(job_emit_sole_ctx(&e, JOB_CPU_PARTIAL, &partial, &available, &c) == 0);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &available, &c) == 1);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_PARTIAL, &available, &c) == 0);
+  assert(c.entry == NULL && c.gpus == NULL);
+  /* Marked path: the per-jid payload filters GPUs to the job's set. */
+  job_emit_multi_ctx(&e, &partial, "0-3", &c);
   assert(keep(&c, "nvidia_gpu", "0") == 1);
   assert(keep(&c, "nvidia_gpu", "2") == 0);
   available.inventory_known = 0;
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &granted, &available, &c) == 0);
-  assert(job_emit_sole_ctx(NULL, JOB_CPU_EXACT_ALL, &granted, &available, &c) == 0);
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &granted, NULL, &c) == 0);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &available, &c) == 0);
+  assert(job_emit_sole_ctx(NULL, JOB_CPU_EXACT_ALL, &available, &c) == 0);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, NULL, &c) == 0);
 }
 
 /* M2 regression (jid 79282, hpcperfstats04): a sole job on every online CPU that requested
@@ -145,26 +126,21 @@ static void test_job_shared_emit_sole_all_cpus_owns_gpus_without_grant(void)
 {
   int pid = 6001;
   struct job_proc_jid_entry e = entry_of("79282", &pid, 0);
-  struct job_gpu_set empty;
-  struct job_gpu_set partial;
   struct job_gpu_set available;
   struct job_emit_filter_ctx c;
 
-  memset(&empty, 0, sizeof(empty));
-  gpu_set_of(&partial, 1);
+  /* The GPU grant is not an input: only CPU coverage and inventory decide. */
   gpu_set_of(&available, 4);
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &empty, &available, &c) == 1);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &available, &c) == 1);
   assert(keep(&c, "nvidia_gpu", "0") == 1);
+  assert(keep(&c, "nvidia_gpu", "2") == 1);
   assert(keep(&c, "nvidia_gpu", "3") == 1);
   assert(keep(&c, "host_cpu", "143") == 1);
   assert(keep(&c, "ib", "mlx5_0.1") == 1);
-  /* A partial grant does not mark a whole-CPU job either. */
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &partial, &available, &c) == 1);
-  assert(keep(&c, "nvidia_gpu", "2") == 1);
   /* CPU-only node (known-empty inventory): unmarked too. */
   memset(&available, 0, sizeof(available));
   available.inventory_known = 1;
-  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &empty, &available, &c) == 1);
+  assert(job_emit_sole_ctx(&e, JOB_CPU_EXACT_ALL, &available, &c) == 1);
 }
 
 /* M3: a sole job on part of the node is split like N >= 2: its payload keeps only its CPUs and
@@ -341,7 +317,6 @@ int main(void)
 {
   assert(job_proc_jid_acceptable("62909"));
   test_mark_shapes();
-  test_full_resource_predicate_logic();
   test_host_mem_job_dev_format();
   test_job_shared_emit_title_named_sole_is_unmarked();
   test_job_shared_emit_env_named_sole_keeps_full_resource_rule();

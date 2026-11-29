@@ -42,7 +42,7 @@ With `enable_slow_tier 1`:
 - Key tiers come from a static `(type, key)` table in `collect_tier.c` plus a rule that makes any key ending in `_error` or `_errors` slow.
 - A `KEYS` macro can mark a key slow with `R=S`.
 - Fast samples collect and emit only fast keys; full samples collect and emit every key.
-- On fast ticks the collectors skip `stats_set` and `stats_inc` for slow keys, so host CPU drops as well as wire volume.
+- On fast ticks the collectors skip `stats_set` and `stats_accumulate` for slow keys, so host CPU drops as well as wire volume.
 
 With `enable_slow_tier 0` every key is collected and emitted full-width every `sample_freq`.
 The row tokens (`@fast`, `@full`) and the `,R=S` schema suffix are defined in [the raw data format](../RAW_DATA_FORMAT.md).

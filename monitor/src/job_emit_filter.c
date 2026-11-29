@@ -114,23 +114,20 @@ int job_emit_entry_emits_affinity(const struct job_proc_jid_entry *e)
 }
 
 int job_emit_sole_ctx(const struct job_proc_jid_entry *e, enum job_cpu_coverage cov,
-                      const struct job_gpu_set *g_union, const struct job_gpu_set *available,
-                      struct job_emit_filter_ctx *out)
+                      const struct job_gpu_set *available, struct job_emit_filter_ctx *out)
 {
-  int unmarked;
-
   if (e == NULL || out == NULL || available == NULL)
     return 0;
-  /* Every online CPU (or an idle allocation): no second job fits, so the node is the job's. */
-  unmarked =
-      !job_emit_entry_emits_affinity(e) || (cov == JOB_CPU_EXACT_ALL && available->inventory_known);
   memset(out, 0, sizeof(*out));
+  /* Every online CPU (or an idle allocation): no second job fits, so the node is the job's. */
+  if (job_emit_entry_emits_affinity(e) && !(cov == JOB_CPU_EXACT_ALL && available->inventory_known))
+    return 0;
   out->entry = e;
-  out->gpus = unmarked ? available : g_union;
+  out->gpus = available;
   out->include_node_wide = 1;
   out->include_proc = 1;
   out->include_gpu = 1;
-  return unmarked;
+  return 1;
 }
 
 void job_emit_multi_ctx(const struct job_proc_jid_entry *e, const struct job_gpu_set *g_union,

@@ -38,7 +38,7 @@ static int rmq_declare_queue_and_bind_to_exchange(amqp_connection_state_t conn,
                                                   struct stats_buffer *sf);
 
 #ifdef DEBUG
-/* Decode rabbitmq-c failures for DEBUG builds (ERROR -> stdout when RABBITMQ+DEBUG). */
+/* Decode rabbitmq-c failures (ERROR -> stdout in DEBUG builds). */
 static void rmq_debug_log_amqp_status(const char *ctx, int st)
 {
   int save_e = errno;
