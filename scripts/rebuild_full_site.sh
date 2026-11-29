@@ -3,7 +3,8 @@
 # compose down + up -d --no-build. db_pg18 (profile pg18-migrate, legacy PG15 sites)
 # is restarted only when it was running before the rebuild.
 # CPython bake uses --enable-optimizations only (no custom Clang host profiles).
-# Pipeline cgroup memory.high is commented out (do not throttle below memory.max).
+# Leaves pipeline cgroup memory.high at the default (max); a value below
+# memory.max throttles every new process in the pipeline cgroup.
 # Never use podman-compose up --build here.
 #
 # Usage (from the git checkout that contains docker-compose.yaml):
@@ -23,8 +24,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=lib/podman_runtime.sh
 source "${SCRIPT_DIR}/lib/podman_runtime.sh"
-# shellcheck source=lib/compose_pipeline_memory_high.sh
-source "${SCRIPT_DIR}/lib/compose_pipeline_memory_high.sh"
 # shellcheck source=lib/compose_frontend_helpers.sh
 source "${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
 # shellcheck source=lib/pipeline_supervisor_shutdown.sh
@@ -682,15 +681,9 @@ print_stack_summary() {
   done
 }
 
-run_compose_up_memory_high_and_summary() {
+run_compose_up_and_summary() {
   echo "=== rebuild_full_site.sh: starting podman-compose down + up (no --build) ==="
   run_stack_up_and_verify || exit 1
-
-  # memory.high left at the cgroup default (max). Do not call apply_pipeline_memory_high.
-  # PHASE=memory_high
-  # if [[ "${DRY_RUN}" -eq 0 ]]; then
-  #   apply_pipeline_memory_high || exit 1
-  # fi
 
   PHASE=summary
   print_stack_summary
@@ -719,7 +712,7 @@ main() {
     return 0
   fi
 
-  run_compose_up_memory_high_and_summary
+  run_compose_up_and_summary
   echo "Full-site rebuild complete (build + up)."
 }
 

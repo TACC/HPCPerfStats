@@ -5,7 +5,7 @@ on:
     paths:
       - "pyproject.toml"
       - "hpcperfstats/site/frontend/package*.json"
-      - "docker-compose.yaml"
+      - "docker-compose.defaults.yaml"
       - "services-conf/pipeline_web.Dockerfile"
       - "tests/run_security_audit_workflow.sh"
       - ".github/workflows/security-audit.yaml"

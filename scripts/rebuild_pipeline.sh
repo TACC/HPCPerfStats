@@ -21,8 +21,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=lib/compose_frontend_helpers.sh
 source "${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
-# shellcheck source=lib/compose_pipeline_memory_high.sh
-source "${SCRIPT_DIR}/lib/compose_pipeline_memory_high.sh"
 # shellcheck source=lib/pipeline_supervisor_shutdown.sh
 source "${SCRIPT_DIR}/lib/pipeline_supervisor_shutdown.sh"
 
@@ -322,9 +320,6 @@ main() {
         "${CONTAINER_STATIC_ROOT_FRONTEND}" \
         "STATIC_ROOT/frontend (post-rebuild)" || true
     fi
-    # memory.high left at the cgroup default (max), as in rebuild_full_site.sh:
-    # below memory.max it throttles every new process (hpcperfstats04 2026-11-02).
-    # apply_pipeline_memory_high || exit 1
   fi
 
   echo "Rebuild complete (built while up → cut over to new image). Status:"

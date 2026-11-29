@@ -465,6 +465,23 @@ def test_security_audit_is_fail_closed_for_both_tools():
   assert "/data/podman/" in workflow
 
 
+def test_security_audit_path_filters_match_repo_files():
+  """Regression: the filter named the gitignored site ``docker-compose.yaml``.
+
+  A pull request never carries that file, so compose changes in the tracked
+  ``docker-compose.defaults.yaml`` did not trigger the audit.
+  """
+  import yaml
+
+  doc = yaml.safe_load(_read(".github/workflows/security-audit.yaml"))
+  # PyYAML (YAML 1.1) loads the bare ``on:`` key as boolean True.
+  paths = doc[True]["pull_request"]["paths"]
+  assert "docker-compose.defaults.yaml" in paths
+  assert "docker-compose.yaml" not in paths
+  for pattern in paths:
+    assert any(_REPO_ROOT.glob(pattern)), pattern
+
+
 def test_full_orchestrator_runs_complete_matrix_without_recursion():
   orchestrator = _read("tests/run_all_compose_workflows.sh")
   required_workflows = (

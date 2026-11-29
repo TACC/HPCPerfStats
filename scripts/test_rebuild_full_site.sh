@@ -12,12 +12,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 FULL_SITE_SCRIPT="${SCRIPT_DIR}/rebuild_full_site.sh"
-MEMORY_LIB="${SCRIPT_DIR}/lib/compose_pipeline_memory_high.sh"
 RUNTIME_ADAPTER="${SCRIPT_DIR}/lib/podman_runtime.sh"
 HELPERS="${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
 BAKE_FLAGS="${REPO_ROOT}/services-conf/bake_clang_flags.sh"
 
-for path in "${FULL_SITE_SCRIPT}" "${MEMORY_LIB}" "${RUNTIME_ADAPTER}" "${HELPERS}" "${BAKE_FLAGS}"; do
+for path in "${FULL_SITE_SCRIPT}" "${RUNTIME_ADAPTER}" "${HELPERS}" "${BAKE_FLAGS}"; do
   if [[ ! -f "${path}" ]]; then
     echo "missing ${path}" >&2
     exit 1
@@ -35,10 +34,6 @@ fi
 
 if ! bash -n "${FULL_SITE_SCRIPT}"; then
   echo "bash -n failed for rebuild_full_site.sh" >&2
-  exit 1
-fi
-if ! bash -n "${MEMORY_LIB}"; then
-  echo "bash -n failed for compose_pipeline_memory_high.sh" >&2
   exit 1
 fi
 if ! bash -n "${BAKE_FLAGS}"; then
@@ -89,10 +84,6 @@ if ! grep -q 'podman_runtime.sh' "${FULL_SITE_SCRIPT}"; then
   echo "rebuild_full_site.sh must source podman_runtime.sh" >&2
   exit 1
 fi
-if ! grep -q 'compose_pipeline_memory_high.sh' "${FULL_SITE_SCRIPT}"; then
-  echo "rebuild_full_site.sh must source compose_pipeline_memory_high.sh" >&2
-  exit 1
-fi
 if grep -q 'pgo_lib.sh' "${FULL_SITE_SCRIPT}"; then
   echo "rebuild_full_site.sh must not source pgo_lib.sh" >&2
   exit 1
@@ -101,20 +92,14 @@ if ! grep -q 'podman_runtime_require' "${FULL_SITE_SCRIPT}"; then
   echo "rebuild_full_site.sh must call podman_runtime_require" >&2
   exit 1
 fi
-if grep -E '^[[:space:]]*apply_pipeline_memory_high([[:space:]]|\|)' "${FULL_SITE_SCRIPT}"; then
-  echo "rebuild_full_site.sh must keep apply_pipeline_memory_high commented out" >&2
-  exit 1
-fi
-if ! grep -q '^[[:space:]]*#[[:space:]]*apply_pipeline_memory_high' "${FULL_SITE_SCRIPT}"; then
-  echo "rebuild_full_site.sh must retain a commented apply_pipeline_memory_high call" >&2
+# memory.high below memory.max throttled every new process in the pipeline cgroup
+# (hpcperfstats04 2026-11-02: stat probe timed out, podman exec hung).
+if grep -qE 'pipeline_memory_high|>[^#]*memory\.high' "${FULL_SITE_SCRIPT}"; then
+  echo "rebuild_full_site.sh must leave pipeline memory.high at the default (max)" >&2
   exit 1
 fi
 if ! grep -q 'do not source' "${FULL_SITE_SCRIPT}"; then
   echo "rebuild_full_site.sh must refuse being sourced (exit kills login shell)" >&2
-  exit 1
-fi
-if ! grep -q '^read_pipeline_memory_max_bytes()' "${MEMORY_LIB}"; then
-  echo "compose_pipeline_memory_high.sh must define read_pipeline_memory_max_bytes" >&2
   exit 1
 fi
 if grep -q 'build_musl_gcc_toolchain_image' "${FULL_SITE_SCRIPT}"; then

@@ -12,7 +12,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_SCRIPT="${SCRIPT_DIR}/rebuild_pipeline.sh"
 HELPERS="${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
-MEMORY_LIB="${SCRIPT_DIR}/lib/compose_pipeline_memory_high.sh"
 FRONTEND_SCRIPT="${SCRIPT_DIR}/rebuild_frontend.sh"
 RECREATE_SCRIPT="${SCRIPT_DIR}/recreate_web_pipeline.sh"
 RUNTIME_ADAPTER="${SCRIPT_DIR}/lib/podman_runtime.sh"
@@ -34,15 +33,6 @@ fi
 
 if ! bash -n "${HELPERS}"; then
   echo "bash -n failed for compose_frontend_helpers.sh" >&2
-  exit 1
-fi
-
-if [[ ! -f "${MEMORY_LIB}" ]]; then
-  echo "missing ${MEMORY_LIB}" >&2
-  exit 1
-fi
-if ! bash -n "${MEMORY_LIB}"; then
-  echo "bash -n failed for compose_pipeline_memory_high.sh" >&2
   exit 1
 fi
 
@@ -122,34 +112,10 @@ if ! grep -q 'compose_frontend_helpers.sh' "${PIPELINE_SCRIPT}"; then
   exit 1
 fi
 
-if ! grep -q 'compose_pipeline_memory_high.sh' "${PIPELINE_SCRIPT}"; then
-  echo "rebuild_pipeline.sh must source compose_pipeline_memory_high.sh" >&2
-  exit 1
-fi
 # memory.high below memory.max throttled every new process in the pipeline cgroup
 # (hpcperfstats04 2026-11-02: stat probe timed out, podman exec hung).
-if grep -E '^[[:space:]]*apply_pipeline_memory_high([[:space:]]|\|)' "${PIPELINE_SCRIPT}"; then
-  echo "rebuild_pipeline.sh must keep apply_pipeline_memory_high commented out" >&2
-  exit 1
-fi
-if ! grep -q '^[[:space:]]*#[[:space:]]*apply_pipeline_memory_high' "${PIPELINE_SCRIPT}"; then
-  echo "rebuild_pipeline.sh must retain a commented apply_pipeline_memory_high call" >&2
-  exit 1
-fi
-if ! grep -q 'State.CgroupPath' "${MEMORY_LIB}"; then
-  echo "compose_pipeline_memory_high.sh must read podman inspect .State.CgroupPath on host" >&2
-  exit 1
-fi
-if ! grep -q 'CgroupPath' "${MEMORY_LIB}"; then
-  echo "compose_pipeline_memory_high.sh must set memory.high via podman CgroupPath on host" >&2
-  exit 1
-fi
-if ! grep -q '/sys/fs/cgroup' "${MEMORY_LIB}"; then
-  echo "compose_pipeline_memory_high.sh must write under host /sys/fs/cgroup" >&2
-  exit 1
-fi
-if grep -qE 'exec -u 0.*> /sys/fs/cgroup/memory\.high' "${MEMORY_LIB}"; then
-  echo "compose_pipeline_memory_high.sh must not write memory.high only inside container (ro cgroup)" >&2
+if grep -qE 'pipeline_memory_high|>[^#]*memory\.high' "${PIPELINE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh must leave pipeline memory.high at the default (max)" >&2
   exit 1
 fi
 

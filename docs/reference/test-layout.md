@@ -199,7 +199,7 @@ Run them from `hpcperfstats-tools` with `python -m pytest`.
 
 The rebuild scripts are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#choose-a-rebuild-script) and the proxy contract is in [Compose services](compose-services.md#proxy); these tests lock them.
 
-- `scripts/test_rebuild_pipeline.sh`, `scripts/test_rebuild_full_site.sh`: The pipeline `memory.high` write stays commented out in both rebuild scripts (`rebuild_pipeline.sh` builds `hpcperfstats-pipeline-refresh`)
+- `scripts/test_rebuild_pipeline.sh`, `scripts/test_rebuild_full_site.sh`: Neither rebuild script writes the pipeline `memory.high` (`rebuild_pipeline.sh` builds `hpcperfstats-pipeline-refresh`)
 - `hpcperfstats/tests/test_rebuild_proxy_script.py`: `scripts/rebuild_proxy.sh` with a fake podman: build while the old proxy serves, recreate only `proxy`, image id and `nginx -t` checks
 - `hpcperfstats/tests/test_no_custom_pgo.py`: No custom Clang profile-guided bake surface; CPython uses upstream `--enable-optimizations`
 - `hpcperfstats/site/hpcperfstats_site/tests/test_spa_static_root_heal.py`: `spa_static_root_heal` fingerprint sync when `machine/index.html` sha256 diverges

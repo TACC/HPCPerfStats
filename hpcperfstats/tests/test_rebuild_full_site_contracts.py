@@ -9,14 +9,6 @@ def _repo_root() -> Path:
   return Path(__file__).resolve().parents[2]
 
 
-def test_compose_pipeline_memory_high_uses_state_cgroup_path() -> None:
-  lib = (
-    _repo_root() / "scripts" / "lib" / "compose_pipeline_memory_high.sh"
-  ).read_text()
-  assert "{{.State.CgroupPath}}" in lib
-  assert "pipeline_cgroup_dir_on_host" in lib
-
-
 def test_docker_compose_example_keeps_stack_image_names() -> None:
   example = (_repo_root() / "docker-compose.yaml.example").read_text()
   assert (
