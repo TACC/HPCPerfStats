@@ -66682,7 +66682,7 @@
     "django_migrations": 100,
     "docs_scratch": 22,
     "monitor_read_only": 782,
-    "test_module": 11700,
+    "test_module": 11701,
     "test_tree": 368
   },
   "roots": [
@@ -66690,20 +66690,20 @@
     "/data/HPCPerfStats/HPCPerfStats/hpcperfstats-tools"
   ],
   "summary": {
-    "excluded": 13333,
+    "excluded": 13334,
     "excluded_by_reason": {
       "codon_compile_unit": 144,
       "cursor_hooks": 217,
       "django_migrations": 100,
       "docs_scratch": 22,
       "monitor_read_only": 782,
-      "test_module": 11700,
+      "test_module": 11701,
       "test_tree": 368
     },
     "in_scope": 4445,
     "in_scope_failed": 0,
     "in_scope_ok": 4445,
-    "total_defs": 17778
+    "total_defs": 17779
   },
   "version": 1
 }

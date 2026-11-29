@@ -683,8 +683,8 @@ def _sync_acct_dataframe(df: Any, jobs_in_db: Any) -> Any:
     }
   )
 
-  df = df[~df["jid"].isin(jobs_in_db)]
   df["jid"] = df["jid"].apply(str)
+  df = df[~df["jid"].isin(jobs_in_db)]
 
   # The ini value is a Python-list literal (``['secure', 'secret']``) or a
   # bare/comma-separated word list; take the words, never its characters.

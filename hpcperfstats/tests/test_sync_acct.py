@@ -55,11 +55,34 @@ def test_sync_acct_from_content_skips_existing_jids(mock_jd, mock_notify):
   before_qs.values_list.side_effect = [[], []]
 
   with patch.object(mock_jd.objects, "bulk_create", return_value=None) as bulk:
-    inserted = sync_acct_from_content(content, jobs_in_db={999, "999"})
+    inserted = sync_acct_from_content(content, jobs_in_db={"999"})
 
   assert inserted == 0
   bulk.assert_not_called()
   mock_notify.assert_not_called()
+
+
+@patch("hpcperfstats.dbload.sync_acct._notify_job_cache_after_acct_ingest")
+@patch("hpcperfstats.dbload.sync_acct.job_data")
+def test_sync_acct_prefilter_drops_numeric_jid_already_in_db(
+  mock_jd, mock_notify
+):
+  """read_csv types JobID as int64 and DB jids are str: the prefilter must
+  compare them as str (it matched nothing before)."""
+  from hpcperfstats.dbload.sync_acct import sync_acct_from_content
+
+  content = "\n".join(
+    [SACCT_HEADER, _sacct_row(jid="999"), _sacct_row(jid="1000")]
+  )
+  filter_qs = MagicMock()
+  filter_qs.values_list.side_effect = [[], ["1000"]]
+  mock_jd.objects.filter.return_value = filter_qs
+
+  inserted = sync_acct_from_content(content, jobs_in_db={"999"})
+
+  assert inserted == 1
+  first_filter = mock_jd.objects.filter.call_args_list[0]
+  assert first_filter.kwargs["jid__in"] == ["1000"]
 
 
 @patch("hpcperfstats.dbload.sync_acct._notify_job_cache_after_acct_ingest")
