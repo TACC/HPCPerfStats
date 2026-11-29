@@ -300,28 +300,23 @@ def get_live_distinct_time_count_for_jid(jid: str) -> int:
     return persisted_i
 
 
-def compute_plot_input_fingerprint(
-  job: job_data,
-  live_distinct_time_count: int | None = None,
-) -> str:
+def compute_plot_input_fingerprint(job: job_data) -> str:
   """
   Compute the plot input fingerprint.
 
-  Uses persisted ``metrics_distinct_time_count`` only (no live ``host_data``
-  COUNT). ``live_distinct_time_count`` is ignored when provided (legacy
-  signature compatibility); both JSON keys use the persisted count.
+  Uses persisted ``metrics_distinct_time_count`` only (the website and the
+  pipeline never live-COUNT ``host_data``); both the ``live_distinct`` and
+  ``mdc`` JSON keys carry the persisted count.
 
   Args:
     job (job_data): Job.
-    live_distinct_time_count (int | None): Ignored; kept for signature parity.
 
   Returns:
     str: str produced by this call.
 
   Examples:
-    >>> compute_plot_input_fingerprint(None, 0)  # doctest: +SKIP
+    >>> compute_plot_input_fingerprint(None)  # doctest: +SKIP
   """
-  del live_distinct_time_count  # website/pipeline must not live-COUNT host_data
   if connection.vendor == "postgresql":
     suffix = "." + cfg.get_host_name_ext()
     from hpcperfstats.site.lib.machine.artifact_readiness_expressions import (

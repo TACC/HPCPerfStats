@@ -181,7 +181,6 @@ def test_gpu_pie_a100_like_job_keeps_hmma_imma_fp_and_remainder():
 def test_multiprecision_pie_hover_uses_share_of_busy():
   item, reason = jda._pie_item_from_precision_mix(
     precision_mix={"FP32": 60.0, "FP64": 40.0},
-    title="CPU Multiprecision Mix",
     empty_reason="empty",
     help_plot_key="jobDetailPlot_multiprecision_cpu",
     label_order=jda._CPU_PRECISION_LABEL_ORDER,
@@ -268,7 +267,6 @@ def test_multiprecision_pie_legend_below_frame_with_long_labels():
       "Integer pipe": 25.0,
       "FP16": 5.0,
     },
-    title="GPU Multiprecision Mix",
     empty_reason="empty",
     help_plot_key="jobDetailPlot_multiprecision_gpu",
     label_order=jda._GPU_PRECISION_LABEL_ORDER,

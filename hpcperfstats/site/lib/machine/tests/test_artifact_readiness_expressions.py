@@ -16,7 +16,6 @@ from hpcperfstats.site.lib.machine.job_detail_artifacts import (
 )
 from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   compute_plot_input_fingerprint,
-  get_live_distinct_time_count_for_jid,
 )
 from hpcperfstats.site.lib.machine.models import job_data
 
@@ -40,8 +39,7 @@ def test_plot_sql_fingerprint_matches_python_helper():
     telemetry_first_time=t_first,
     telemetry_last_time=t_last,
   )
-  live = get_live_distinct_time_count_for_jid(j.jid)
-  py_fp = compute_plot_input_fingerprint(j, live)
+  py_fp = compute_plot_input_fingerprint(j)
   suffix = "." + get_host_name_ext()
   sql_fp = (
     job_data.objects.filter(pk=j.pk)

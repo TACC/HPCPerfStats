@@ -19,7 +19,6 @@ from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   PAYLOAD_ENCODING_GZIP_JSON,
   compute_plot_input_fingerprint,
   decompress_plot_item_dict,
-  get_live_distinct_time_count_for_jid,
   json_item_to_compressed_payload,
   load_cached_job_plot_entry,
   persist_job_plot_artifacts_for_jid,
@@ -62,13 +61,13 @@ def test_fingerprint_stable_for_same_job_fields():
     host_list=["n1", "n2"],
     metrics_distinct_time_count=42,
   )
-  fp1 = compute_plot_input_fingerprint(j, 99)
-  fp2 = compute_plot_input_fingerprint(j, 99)
+  fp1 = compute_plot_input_fingerprint(j)
+  fp2 = compute_plot_input_fingerprint(j)
   assert fp1 == fp2
   j.refresh_from_db()
   j.host_list = ["n1", "n2", "n3"]
   j.save(update_fields=["host_list"])
-  fp3 = compute_plot_input_fingerprint(j, 100)
+  fp3 = compute_plot_input_fingerprint(j)
   assert fp3 != fp1
 
 
@@ -88,10 +87,10 @@ def test_fingerprint_changes_when_telemetry_first_time_moves():
     telemetry_first_time=start + timedelta(minutes=5),
     telemetry_last_time=end - timedelta(minutes=5),
   )
-  fp1 = compute_plot_input_fingerprint(j, 5)
+  fp1 = compute_plot_input_fingerprint(j)
   j.telemetry_first_time = start + timedelta(minutes=1)
   j.save(update_fields=["telemetry_first_time"])
-  fp2 = compute_plot_input_fingerprint(j, 5)
+  fp2 = compute_plot_input_fingerprint(j)
   assert fp2 != fp1
 
 
@@ -238,8 +237,7 @@ def test_load_cached_job_plot_entry_miss_and_hit():
     host_list=["n1"],
     metrics_distinct_time_count=1,
   )
-  live = get_live_distinct_time_count_for_jid("pcache1")
-  fp = compute_plot_input_fingerprint(j, live)
+  fp = compute_plot_input_fingerprint(j)
   assert (
     load_cached_job_plot_entry("pcache1", "summary_plot", "normal", fp) is None
   )
@@ -265,13 +263,13 @@ def test_load_cached_job_plot_entry_stale_fingerprint():
     host_list=["n1"],
     metrics_distinct_time_count=1,
   )
-  fp_old = compute_plot_input_fingerprint(j, 1)
+  fp_old = compute_plot_input_fingerprint(j)
   upsert_job_plot_artifact_batch(
     [("stale1", "roofline", "normal", fp_old, {"a": 1})]
   )
   j.host_list = ["n1", "n2"]
   j.save(update_fields=["host_list"])
-  fp_new = compute_plot_input_fingerprint(j, 999)
+  fp_new = compute_plot_input_fingerprint(j)
   assert (
     load_cached_job_plot_entry("stale1", "roofline", "normal", fp_new) is None
   )
@@ -289,7 +287,7 @@ def test_invalidate_job_plot_cache_keys_for_jids_deletes_rows():
     host_list=["n1"],
     metrics_distinct_time_count=0,
   )
-  fp = compute_plot_input_fingerprint(j, 0)
+  fp = compute_plot_input_fingerprint(j)
   upsert_job_plot_artifact_batch([("inv1", "roofline", "normal", fp, {"x": 1})])
   upsert_job_detail_artifact(
     "inv1", ARTIFACT_KIND_JOB_DETAIL, "", "fp", {"x": 1}
@@ -313,7 +311,7 @@ def test_load_cached_job_plot_entry_zoom_uses_normal_layout_fallback():
     host_list=["n1"],
     metrics_distinct_time_count=1,
   )
-  fp = compute_plot_input_fingerprint(j, 1)
+  fp = compute_plot_input_fingerprint(j)
   normal_item = {
     "doc": {
       "roots": [
@@ -356,7 +354,7 @@ def test_load_cached_job_plot_entry_returns_none_on_corrupt_payload():
     host_list=["n1"],
     metrics_distinct_time_count=1,
   )
-  fp = compute_plot_input_fingerprint(j, 1)
+  fp = compute_plot_input_fingerprint(j)
   upsert_job_plot_artifact_batch(
     [("corrupt1", "roofline", "normal", fp, {"ok": True})]
   )
@@ -386,7 +384,7 @@ def test_upsert_job_plot_artifact_batch_updates_existing_row():
     host_list=["n1"],
     metrics_distinct_time_count=1,
   )
-  fp = compute_plot_input_fingerprint(j, 1)
+  fp = compute_plot_input_fingerprint(j)
   upsert_job_plot_artifact_batch(
     [
       ("batch1", "summary_plot", "normal", fp, {"v": 1}),
@@ -454,10 +452,6 @@ def test_persist_job_plot_artifacts_persists_fresh_unavailable_rows(
   )
 
   monkeypatch.setattr(
-    "hpcperfstats.site.lib.machine.job_plot_artifacts.get_live_distinct_time_count_for_jid",
-    lambda jid: 1,
-  )
-  monkeypatch.setattr(
     "hpcperfstats.site.lib.machine.job_plot_artifacts.open_job_table",
     lambda jid, **_k: _no_db_plot_jt(),
   )
@@ -472,7 +466,7 @@ def test_persist_job_plot_artifacts_persists_fresh_unavailable_rows(
 
   persist_job_plot_artifacts_for_jid(job.jid)
 
-  fp = compute_plot_input_fingerprint(job, 1)
+  fp = compute_plot_input_fingerprint(job)
   entry = load_cached_job_plot_entry(job.jid, "summary_plot", "normal", fp)
   assert entry is not None
   assert entry["plot_item"] is None
@@ -498,10 +492,6 @@ def test_persist_job_plot_artifacts_marks_plot_exceptions_unavailable(
   )
 
   monkeypatch.setattr(
-    "hpcperfstats.site.lib.machine.job_plot_artifacts.get_live_distinct_time_count_for_jid",
-    lambda jid: 1,
-  )
-  monkeypatch.setattr(
     "hpcperfstats.site.lib.machine.job_plot_artifacts.open_job_table",
     lambda jid, **_k: _no_db_plot_jt(),
   )
@@ -518,7 +508,7 @@ def test_persist_job_plot_artifacts_marks_plot_exceptions_unavailable(
     ArtifactBuildFailedError,
   )
 
-  fp = compute_plot_input_fingerprint(job, 1)
+  fp = compute_plot_input_fingerprint(job)
   # Retryable failures stay misses (no terminal row under the real fp) ...
   for _ in range(ARTIFACT_BUILD_RETRY_LIMIT - 1):
     with pytest.raises(ArtifactBuildFailedError):
@@ -704,10 +694,6 @@ def test_persist_job_plot_artifacts_reuses_context_rows_map(monkeypatch):
   calls = {"rows": 0}
   shared = {"_telemetry": {}}
 
-  monkeypatch.setattr(
-    "hpcperfstats.site.lib.machine.job_plot_artifacts.get_live_distinct_time_count_for_jid",
-    lambda jid: 1,
-  )
   monkeypatch.setattr(
     "hpcperfstats.site.lib.machine.job_plot_artifacts.open_job_table",
     lambda jid, **_k: _no_db_plot_jt(),

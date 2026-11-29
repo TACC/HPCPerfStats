@@ -711,7 +711,6 @@ def _gpu_precision_mix_from_metric_values(
 def _pie_item_from_precision_mix(
   *,
   precision_mix: dict[str, float],
-  title: str,
   empty_reason: str,
   help_plot_key: str,
   label_order: tuple[str, ...],
@@ -722,7 +721,6 @@ def _pie_item_from_precision_mix(
 
   Args:
     precision_mix (Dict[str, float]): Mapping for precision mix.
-    title (str): String for title.
     empty_reason (str): String for empty reason.
     help_plot_key (str): String for help plot key.
     label_order (tuple[str, ...]): Sequence for label order.
@@ -734,7 +732,7 @@ def _pie_item_from_precision_mix(
     Any]], Optional[str]] produced by this call.
 
   Examples:
-    >>> _pie_item_from_precision_mix({}, "x", "x", "x", [])  # doctest: +SKIP
+    >>> _pie_item_from_precision_mix({}, "x", "x", [])  # doctest: +SKIP
   """
   if not precision_mix:
     return None, empty_reason
@@ -763,10 +761,8 @@ def _pie_item_from_precision_mix(
     }
   )
   plot_span = _MULTIPRECISION_PLOT_RANGE
-  del (
-    title
-  )  # SPA section h3 is the user-facing title; Bokeh title clipped wedges.
-  # Title cleared: SPA renders the section h3; Bokeh title duplicated and clipped wedges.
+  # The SPA section h3 is the user-facing title; a Bokeh title duplicated it
+  # and clipped the wedges.
   p = figure(
     title="",
     height=360,
@@ -845,7 +841,6 @@ def _multiprecision_mix_payload(
   gpu_mix = _gpu_precision_mix_from_metric_values(metric_values)
   cpu_plot_item, cpu_reason = _pie_item_from_precision_mix(
     precision_mix=cpu_mix,
-    title="CPU Multiprecision Mix",
     empty_reason=_blank_pie_reason(
       metric_values,
       _CPU_PRECISION_METRIC_TO_LABEL,
@@ -858,7 +853,6 @@ def _multiprecision_mix_payload(
   )
   gpu_plot_item, gpu_reason = _pie_item_from_precision_mix(
     precision_mix=gpu_mix,
-    title="GPU Multiprecision Mix",
     empty_reason=_blank_pie_reason(
       metric_values,
       _GPU_PRECISION_METRIC_TO_LABEL,
