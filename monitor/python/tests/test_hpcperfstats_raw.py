@@ -26,7 +26,7 @@ class SchemaTest(unittest.TestCase):
         # host_block declares `e`; the daemon upper-cases option letters.
         self.assertTrue(hr.parse_schema_entry("rd_ios,e").is_event)
         e = hr.parse_schema_entry("gpu_peak,U=FLOP/s")
-        self.assertEqual((e.unit, e.multiplier, e.is_gauge), ("FLOP/s", 1, True))
+        self.assertEqual((e.unit, e.multiplier, e.is_event), ("FLOP/s", 1, False))
 
     def test_width_and_fast_tier_r(self):
         e = hr.parse_schema_entry("pkg_energy,E,W=32,U=mJ,R=F")

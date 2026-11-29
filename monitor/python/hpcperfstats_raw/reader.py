@@ -169,7 +169,7 @@ def parse_row(
         )
     head = rest.rsplit(None, keep)
     dev = head[0]
-    vals = toks[len(toks) - n :] if n else []
+    vals = toks[len(toks) - n :]
     values = {e.key: parse_value(v) for e, v in zip(entries, vals)}
     return Row(type_name, dev, tier, values, tuple(entries), tuple(vals), line_no)
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, NamedTuple, Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 from .wire import DEFAULT_COUNTER_WIDTH, SCHEMA_CHAR, FormatError
 
@@ -37,11 +37,6 @@ class SchemaEntry(NamedTuple):
     multiplier: int
     width: int
     slow: bool
-
-    @property
-    def is_gauge(self) -> bool:
-        """True for an instantaneous level (no ``E`` flag)."""
-        return not self.is_event
 
 
 def parse_schema_entry(token: str) -> SchemaEntry:
@@ -94,21 +89,9 @@ class TypeSchema(NamedTuple):
     entries: Tuple[SchemaEntry, ...]
 
     @property
-    def keys(self) -> List[str]:
-        """All key names in ``@full`` / legacy row order."""
-        return [e.key for e in self.entries]
-
-    @property
     def fast_entries(self) -> Tuple[SchemaEntry, ...]:
         """Keys carried by ``@fast`` rows: entries without ``R=S``, in schema order."""
         return tuple(e for e in self.entries if not e.slow)
-
-    def entry(self, key: str) -> SchemaEntry:
-        """Schema entry for ``key`` (KeyError when the type has no such key)."""
-        for e in self.entries:
-            if e.key == key:
-                return e
-        raise KeyError(key)
 
 
 def parse_schema_line(line: str) -> TypeSchema:

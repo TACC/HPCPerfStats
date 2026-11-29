@@ -157,7 +157,7 @@ class KeysCatalogDrift(unittest.TestCase):
         self.assertGreaterEqual(len(schemas), 15)
         for typ, ts in schemas.items():
             self.assertIn(typ, catalog)
-            self.assertEqual(ts.keys, list(catalog[typ]["keys"]), typ)
+            self.assertEqual([e.key for e in ts.entries], list(catalog[typ]["keys"]), typ)
             for e in ts.entries:
                 k = catalog[typ]["keys"][e.key]
                 ref = hr.parse_schema_entry(",".join([e.key, k["options"]]))

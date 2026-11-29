@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from .schema import SchemaEntry, TypeSchema
-from .wire import NO_JOB, TIER_FAST, Value, is_sentinel
+from .wire import NO_JOB, Value, is_sentinel
 
 
 class Header:
@@ -114,11 +114,6 @@ class Row(NamedTuple):
     raw: Tuple[str, ...]
     line_no: int
 
-    @property
-    def is_fast(self) -> bool:
-        """True for an ``@fast`` row, which omits the slow (``R=S``) keys."""
-        return self.tier == TIER_FAST
-
     def get(self, key: str) -> Optional[int]:
         """Reading for ``key``; None when absent from this row or a sentinel."""
         v = self.values.get(key)
@@ -183,12 +178,6 @@ class Sample:
             if r.type == type_name and r.dev == dev:
                 return r
         return None
-
-    def iter_values(self) -> Iterator[Tuple[str, str, str, Value]]:
-        """Flatten to ``(type, dev, key, value)`` tuples."""
-        for r in self.rows:
-            for k, v in r.values.items():
-                yield r.type, r.dev, k, v
 
     def __repr__(self) -> str:
         return "Sample(time=%.6f jobid=%s host=%s rows=%d marks=%d)" % (
