@@ -190,7 +190,6 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "archive_dir"),
   ("PIPELINE", "daily_archive_dir"),
   ("PIPELINE", "archive_keep_uncompressed_tar"),
-  ("PIPELINE", "archive_today_uncompressed_tar_grace_hours"),
   ("PIPELINE", "archive_zstd_threads"),
   ("PIPELINE", "ingest_zstd_threads"),
   ("PIPELINE", "archive_zstd_level"),
@@ -394,7 +393,6 @@ INI_OPTION_DEFAULTS = {
   "archive_dir": "%(data_dir)s/archive",
   "daily_archive_dir": "%(data_dir)s/daily_archive",
   "archive_keep_uncompressed_tar": "no",
-  "archive_today_uncompressed_tar_grace_hours": "24.0",
   "archive_zstd_threads": "4",
   "ingest_zstd_threads": "4",
   "archive_zstd_level": "9",
@@ -977,8 +975,8 @@ def get_archive_keep_uncompressed_tar() -> Any:
   """
   Return True if daily ``.tar`` should always be kept after sealing.
 
-  Default False; calendar-today grace is handled by
-  ``effective_keep_uncompressed_tar`` unless this global override is yes.
+  Default False: day close drops a day's ``.tar`` at seal once its raw is
+  gone. True keeps the ``.tar`` beside the ``.tar.zst``.
 
   Returns:
     Any: Open return polymorphism from ``get_archive_keep_uncompressed_tar``:
@@ -994,26 +992,6 @@ def get_archive_keep_uncompressed_tar() -> Any:
     "archive_keep_uncompressed_tar",
   )
   return raw.lower() in ("yes", "true", "1")
-
-
-def get_archive_today_uncompressed_tar_grace_hours() -> Any:
-  """
-  Hours after local midnight to retain today's uncompressed ``.tar`` when
-  the global ``archive_keep_uncompressed_tar`` is off.
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_archive_today_uncompressed_tar_grace_hours``: concrete type depends
-    on inputs and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_archive_today_uncompressed_tar_grace_hours()  # doctest: +SKIP
-  """
-  _ensure_cfg_loaded()
-  return max(
-    0.0,
-    _pipeline_getfloat("archive_today_uncompressed_tar_grace_hours"),
-  )
 
 
 def get_archive_zstd_level() -> Any:

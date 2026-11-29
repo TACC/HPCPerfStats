@@ -154,6 +154,7 @@ None has a replacement unless the table names one.
 | `sync_enable_ingest_first_durability_mode`                                          | None                                                                       |
 | `sync_day_close_manifest_stale_seconds`                                             | None                                                                       |
 | `sync_archive_worker_stall_seconds`                                                 | None                                                                       |
+| `archive_today_uncompressed_tar_grace_hours`                                        | None                                                                       |
 | `metrics_scheduler_mode = global_fifo` (value)                                      | Ran the same scheduler as `global_priority` and reads as `global_priority` |
 
 ## 2026-11-21: PG18 `host_data` in double precision

@@ -5711,40 +5711,6 @@ def test_quarantine_ingest_failed_raw_path_valid_head_corrupt_body(tmp_path):
   assert "unpack" in entries[0]["error_detail"]
 
 
-def test_effective_keep_uncompressed_tar_prior_day_false_today_grace(
-  monkeypatch, tmp_path
-):
-
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  prior_tar = str(daily_dir / "2026-01-01.tar")
-  today_tar = str(daily_dir / "2026-06-07.tar")
-  tz = UTC
-  monkeypatch.setattr(
-    helpers.cfg, "get_archive_keep_uncompressed_tar", lambda: False
-  )
-  monkeypatch.setattr(
-    helpers.cfg,
-    "get_archive_today_uncompressed_tar_grace_hours",
-    lambda: 8.0,
-  )
-  assert not helpers.effective_keep_uncompressed_tar(
-    prior_tar, local_tz=tz, now=datetime(2026, 6, 7, 12, 0, tzinfo=tz)
-  )
-  assert helpers.effective_keep_uncompressed_tar(
-    today_tar,
-    local_tz=tz,
-    now=datetime(2026, 6, 7, 6, 0, tzinfo=tz),
-  )
-  assert not helpers.effective_keep_uncompressed_tar(
-    today_tar,
-    local_tz=tz,
-    now=datetime(2026, 6, 7, 9, 0, tzinfo=tz),
-  )
-
-
 def _local_day_epoch(day_str):
   """Unix second for noon on ``YYYY-MM-DD`` in local timezone (stable tar bucket)."""
   day = datetime.strptime(day_str, "%Y-%m-%d")

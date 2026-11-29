@@ -487,11 +487,8 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Competing AMQP consume threads, one BlockingConnection each (default 16; floor 1; no upper clamp). Archive writers are 2× this count.
 # listend_amqp_consumer_count = 16
 
-# Keep uncompressed YYYY-MM-DD.tar after sealing globally (default no). Prior days drop at seal when raw is gone; calendar-today uses grace hours below.
+# Keep uncompressed YYYY-MM-DD.tar after sealing (default no: day close drops it at seal once raw is gone).
 # archive_keep_uncompressed_tar = no
-
-# Hours after local midnight to retain today's uncompressed .tar when global keep is off (default 24).
-# archive_today_uncompressed_tar_grace_hours = 24
 
 # zstd -T thread count for seal/restore/archive decompress (default 4 -> -T4); 0 uses -T0 (all cores per job).
 # archive_zstd_threads = 4

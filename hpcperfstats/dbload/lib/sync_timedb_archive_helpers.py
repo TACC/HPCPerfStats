@@ -77,7 +77,7 @@ import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time as dt_time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
@@ -596,48 +596,6 @@ def daily_tar_path_for_stats_path(
   if file_date is None or not tgz_archive_dir:
     return None
   return _daily_tar_path_for_date(tgz_archive_dir, file_date)
-
-
-def effective_keep_uncompressed_tar(
-  tar_path: str,
-  *,
-  local_tz: Any,
-  now: Any | None = None,
-) -> Any:
-  """
-  Whether to retain uncompressed ``.tar`` after seal for ``tar_path``.
-
-  When global ``archive_keep_uncompressed_tar`` is yes, always keep. Otherwise
-  prior calendar days drop at seal when raw is gone; calendar-today keeps until
-  local midnight plus ``archive_today_uncompressed_tar_grace_hours``.
-
-  Args:
-    tar_path (str): String for tar path.
-    local_tz (Any): Local tz passed to this helper.
-    now (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> effective_keep_uncompressed_tar("x", None, None)  # doctest: +SKIP
-  """
-  if cfg.get_archive_keep_uncompressed_tar():
-    return True
-  day_date = calendar_date_from_daily_tar_path(tar_path)
-  if day_date is None:
-    return True
-  if now is None:
-    now = datetime.now(local_tz)
-  today_local = now.date()
-  if day_date < today_local:
-    return False
-  if day_date > today_local:
-    return False
-  grace_h = float(cfg.get_archive_today_uncompressed_tar_grace_hours())
-  midnight = datetime.combine(today_local, dt_time.min, tzinfo=local_tz)
-  grace_end = midnight + timedelta(hours=grace_h)
-  return now < grace_end
 
 
 ARCHIVE_SKIP_MEMBER_EXISTS = "member_exists"

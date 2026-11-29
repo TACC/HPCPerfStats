@@ -103,6 +103,7 @@ def test_dead_day_close_knobs_removed_from_registry_and_example():
     "sync_budget_archive_ratio",
     "sync_budget_min_archive_percent",
     "sync_overprovision_archive_multiplier",
+    "archive_today_uncompressed_tar_grace_hours",
   }
   registry_options = {
     option for _section, option, _default in cfg.INI_OPTION_REGISTRY

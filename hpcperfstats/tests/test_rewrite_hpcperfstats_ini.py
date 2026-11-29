@@ -120,6 +120,27 @@ def test_unknown_site_keys_are_reported_not_written(tmp_path):
   assert "retired_knob" not in result.text
 
 
+def test_removed_today_tar_grace_key_is_dropped(tmp_path):
+  """A site line for the removed grace-hours key is reported, not kept."""
+  cli = _load_cli()
+  site = configparser.ConfigParser(
+    interpolation=None, default_section=cli.NO_DEFAULT_SECTION
+  )
+  site.read_string(
+    _SITE.replace(
+      "archive_seal_parallel_workers = 2.0\n",
+      "archive_seal_parallel_workers = 2.0\n"
+      "archive_today_uncompressed_tar_grace_hours = 8\n",
+    )
+  )
+  result = cli.rewrite_from_example(site, _EXAMPLE.read_text())
+  assert (
+    "PIPELINE",
+    "archive_today_uncompressed_tar_grace_hours",
+  ) in result.dropped
+  assert "archive_today_uncompressed_tar_grace_hours" not in result.text
+
+
 def test_non_default_value_sits_under_its_commented_default(tmp_path):
   _cli, result = _rewrite(tmp_path)
   lines = _lines(result.text)

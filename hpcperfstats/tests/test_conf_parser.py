@@ -352,6 +352,36 @@ def test_archive_zstd_drop_page_cache_alias_is_not_read(temp_ini, monkeypatch):
   assert not hasattr(cfg, "get_archive_zstd_drop_page_cache")
 
 
+def test_site_ini_with_removed_today_tar_grace_key_still_loads(
+  temp_ini, monkeypatch
+):
+  """A site INI that still sets the removed grace-hours key loads; the line
+  is ignored and the live keep getter reads the site value.
+  """
+  monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
+  import importlib
+
+  import hpcperfstats.dbload.lib.conf_parser as cfg
+
+  with open(temp_ini) as f:
+    content = f.read()
+  content = content.replace(
+    "daily_archive_dir = /tmp",
+    "daily_archive_dir = /tmp\n"
+    "archive_keep_uncompressed_tar = yes\n"
+    "archive_today_uncompressed_tar_grace_hours = 8",
+  )
+  with open(temp_ini, "w") as f:
+    f.write(content)
+  importlib.reload(cfg)
+  assert cfg.get_archive_keep_uncompressed_tar() is True
+  assert cfg.get_archive_zstd_threads() == 4
+  assert "archive_today_uncompressed_tar_grace_hours" not in (
+    cfg.INI_OPTION_DEFAULTS
+  )
+  assert not hasattr(cfg, "get_archive_today_uncompressed_tar_grace_hours")
+
+
 def test_get_archive_zstd_threads_default_and_override(temp_ini, monkeypatch):
   monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
   import importlib
@@ -1480,7 +1510,6 @@ def test_archive_janitor_and_dispatch_defaults(temp_ini, monkeypatch):
   assert cfg.get_sync_day_close_max_inflight() == 8
   assert cfg.get_sync_day_close_raw_removal_max_deletes_per_pass() == 0
   assert cfg.get_archive_keep_uncompressed_tar() is False
-  assert cfg.get_archive_today_uncompressed_tar_grace_hours() == 24.0
   assert not hasattr(cfg, "get_archive_janitor_days_per_tick")
   assert not hasattr(cfg, "get_archive_janitor_raw_paths_per_tick")
   assert not hasattr(cfg, "get_archive_janitor_budget_seconds")
@@ -1548,6 +1577,7 @@ def test_unread_ini_keys_and_dead_helpers_are_removed():
     "sync_enable_ingest_first_durability_mode",
     "sync_day_close_manifest_stale_seconds",
     "sync_archive_worker_stall_seconds",
+    "archive_today_uncompressed_tar_grace_hours",
   )
   registry_opts = {opt for _sec, opt, _default in cfg.INI_OPTION_REGISTRY}
   for key in removed_keys:

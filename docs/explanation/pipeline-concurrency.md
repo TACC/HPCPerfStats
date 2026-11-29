@@ -122,7 +122,7 @@ For a multi-week backlog or disk pressure, raise `sync_day_close_max_inflight` a
 On very large trees (about 100k+ closed paths), `sync_day_close_max_inflight` sets both pipeline occupancy and parallel workers.
 Ingest never waits for `day_close`.
 
-With the default `archive_keep_uncompressed_tar=no`, a prior-day `.tar` is dropped at seal once raw is gone, and calendar-today keeps its `.tar` for `archive_today_uncompressed_tar_grace_hours` (24h after local midnight).
+With the default `archive_keep_uncompressed_tar=no`, a prior-day `.tar` is dropped at seal once raw is gone.
 Set global `archive_keep_uncompressed_tar=yes` during heavy same-day append if late raw appends need the uncompressed `.tar`.
 
 ### Duplicate tar members
