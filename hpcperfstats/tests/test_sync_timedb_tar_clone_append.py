@@ -36,7 +36,10 @@ GIB = 1 << 30
 
 
 @pytest.fixture(autouse=True)
-def _reflink(tmp_path):
+def _reflink(tmp_path, monkeypatch):
+  # Fresh per test: a copy-fallback test records False for the shared
+  # /tmp device pair, which a later test on the same worker would read.
+  monkeypatch.setattr(tca, "_CLONE_CAPABLE", {})
   if not tca._probe_clone(str(tmp_path)):
     pytest.fail(f"test filesystem at {tmp_path} cannot reflink")
 
@@ -376,10 +379,7 @@ def test_clone_append_accepts_a_one_shot_iterable(tmp_path):
   assert (res.appended, res.skipped) == (2, 1)
 
 
-def test_empty_only_batch_does_not_record_clone_capability(
-  tmp_path, monkeypatch
-):
-  monkeypatch.setattr(tca, "_CLONE_CAPABLE", {})
+def test_empty_only_batch_does_not_record_clone_capability(tmp_path):
   paths = _raw(tmp_path, [0, 0])
   tca.clone_append(str(tmp_path / "2026-07-31.tar"), paths)
   assert tca._CLONE_CAPABLE == {}
@@ -397,6 +397,31 @@ def test_clone_capable(tmp_path):
   assert tca.clone_capable(tar) is True
   assert tca.clone_capable(tar, sample_path="/proc/self/stat") is False
   assert tca.clone_capable("/nonexistent/dir/x.tar") is False
+
+
+def test_copy_fallback_cache_does_not_leak_into_clone_capable(tmp_path):
+  """Copy fallback then clone_capable in one process (the xdist order)."""
+  me = os.path.abspath(__file__)
+  run = subprocess.run(
+    [
+      sys.executable,
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider",
+      "-p",
+      "no:xdist",
+      f"--basetemp={tmp_path / 'bt'}",
+      f"{me}::test_clone_append_copy_fallback",
+      f"{me}::test_clone_capable",
+    ],
+    capture_output=True,
+    text=True,
+    cwd=os.path.dirname(os.path.dirname(os.path.dirname(me))),
+  )
+  assert run.returncode == 0, run.stdout[-3000:]
+  assert "2 passed" in run.stdout
 
 
 def test_header_alignment_for_long_names_and_odd_offsets():
