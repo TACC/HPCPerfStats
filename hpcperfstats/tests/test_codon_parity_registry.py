@@ -173,7 +173,7 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
   ),
   ParityFeature(
     "file-session windows (one parser in CPython; carried arm in Codon)",
-    "hpcperfstats.dbload.lib.codon_file_bundles:iter_codon_flush_line_bundles",
+    "hpcperfstats.tests.codon_file_session_fake:iter_codon_flush_line_bundles",
     ("_fs_cut_window", "trailing_jobs_arm"),
     (
       f"{_T}/test_codon_canonical_parity.py::test_window_split_keeps_shared_stamp_across_boundary",

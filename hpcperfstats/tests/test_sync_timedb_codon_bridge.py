@@ -854,13 +854,14 @@ def test_worker_parse_file_frames_requires_kernel_file_api(
     list(worker.codon_worker_parse_file_frames(__file__, 1024))
 
 
-def test_worker_source_does_not_import_codon_file_bundles() -> None:
+def test_worker_source_does_not_import_host_test_fakes() -> None:
   from pathlib import Path
 
   src = Path("hpcperfstats/dbload/lib/codon_process_worker.py").read_text(
     encoding="utf-8"
   )
-  assert "codon_file_bundles" not in src
+  assert "codon_file_session_fake" not in src
+  assert "hpcperfstats.tests" not in src
 
 
 def test_proto4_parse_file_request_no_lines() -> None:

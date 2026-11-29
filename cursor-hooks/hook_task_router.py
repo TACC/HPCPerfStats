@@ -169,7 +169,7 @@ HPCPERFSTATS_ROUTER_ENTRIES: list[RouterEntry] = [
       "hpcperfstats/dbload/lib/sync_timedb_codon_bridge.py",
       "hpcperfstats/dbload/lib/sync_timedb_sample_ingest.py",
       "hpcperfstats/dbload/lib/codon_process_worker.py",
-      "hpcperfstats/dbload/lib/codon_file_bundles.py",
+      "hpcperfstats/tests/codon_file_session_fake.py",
       "hpcperfstats/dbload/lib/monitor_mark_side_ingest.py",
       "hpcperfstats/dbload/lib/monitor_naming/legacy.py",
       "hpcperfstats/dbload/lib/monitor_naming/canonical.py",

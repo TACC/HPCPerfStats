@@ -9,7 +9,7 @@ globs:
   - hpcperfstats/dbload/lib/sync_timedb_codon_bridge.py
   - hpcperfstats/dbload/lib/sync_timedb_sample_ingest.py
   - hpcperfstats/dbload/lib/codon_process_worker.py
-  - hpcperfstats/dbload/lib/codon_file_bundles.py
+  - hpcperfstats/tests/codon_file_session_fake.py
   - hpcperfstats/dbload/lib/monitor_mark_side_ingest.py
   - hpcperfstats/dbload/lib/monitor_naming/legacy.py
   - hpcperfstats/dbload/lib/monitor_naming/canonical.py
@@ -61,7 +61,7 @@ The twin is the **spec and the oracle**: it runs when Codon is disabled at boot 
      - `HPCPERFSTATS_CODON_PYEXT_DIR=<extracted codon_parse> tests/run_dev_container_pytest.sh --ft hpcperfstats/tests/test_codon_canonical_parity.py hpcperfstats/tests/test_codon_exclude_parity.py`;
      - `HPCPERFSTATS_CODON_METRICS_REQUIRED=1 … test_codon_kernels.py`.
    - Source parity alone does not prove the bake (the 2026-10-29 window-boundary bug lived only in `feed_collapse_capi`).
-6. **Fakes follow the kernel.** Host fakes (`codon_file_bundles`, `codon_file_session_fake`, `codon_worker_fake_mod`) mirror the kernel's window and gate semantics. A kernel ABI change (new kwarg, PROTO bump) updates the fakes and every monkeypatched stub in the same task.
+6. **Fakes follow the kernel.** Host fakes (`codon_file_session_fake` with its `iter_codon_flush_line_bundles` window splitter, `codon_worker_fake_mod`) mirror the kernel's window and gate semantics. A kernel ABI change (new kwarg, PROTO bump) updates the fakes and every monkeypatched stub in the same task.
 
 ## Resume semantics (both sides)
 
