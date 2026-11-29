@@ -461,6 +461,9 @@ def test_copy_fallback_cache_does_not_leak_into_clone_capable(tmp_path):
     capture_output=True,
     text=True,
     cwd=os.path.dirname(os.path.dirname(os.path.dirname(me))),
+    # DB-free run: under compose the inherited flag would make the child
+    # create test_hpcperfstats, which the outer session already holds.
+    env={**os.environ, "HPCPERFSTATS_COMPOSE_NETWORK": "0"},
   )
   assert run.returncode == 0, run.stdout[-3000:]
   assert "2 passed" in run.stdout

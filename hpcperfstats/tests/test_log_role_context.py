@@ -1,6 +1,7 @@
 """Tests for log role context wired from process_title hooks."""
 
 import io
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -208,6 +209,9 @@ def test_log_role_does_not_leak_between_tests():
       f"{rel}::test_log_role_starts_unset",
     ],
     cwd=root,
+    # DB-free run: under compose the inherited flag would make the child
+    # create test_hpcperfstats, which the outer session already holds.
+    env={**os.environ, "HPCPERFSTATS_COMPOSE_NETWORK": "0"},
     capture_output=True,
     text=True,
     check=False,
