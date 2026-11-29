@@ -5,9 +5,6 @@ Attributes:
   DAY_CLOSE_YIELD_POLL_SECONDS: Attribute.
   WRITE_LOCK_BACKOFF_BASE_S: Attribute.
   WRITE_LOCK_BACKOFF_MAX_S: Attribute.
-  _yield_events: Attribute.
-  _yield_lock: Attribute.
-  _yield_reasons: Attribute.
 """
 
 from __future__ import annotations
@@ -65,11 +62,6 @@ class DayCloseYieldError(Exception):
     )
 
 
-_yield_lock = threading.Lock()
-_yield_events: dict[str, threading.Event] = {}
-_yield_reasons: dict[str, str] = {}
-
-
 def _tar_norm(tar_path: str) -> str:
   """
   Internal helper to handle tar norm.
@@ -84,82 +76,6 @@ def _tar_norm(tar_path: str) -> str:
     >>> _tar_norm("x")  # doctest: +SKIP
   """
   return os.path.normpath(tar_path or "")
-
-
-def signal_day_close_yield(
-  tar_path: str,
-  *,
-  reason: str,
-  log_fn: Any = log_print,
-) -> None:
-  """
-  Non-blocking hint for day-close worker to yield (janitor-first race).
-
-  Args:
-    tar_path (str): String for tar path.
-    reason (str): String for reason.
-    log_fn (Any): Callable invoked by this helper.
-
-  Returns:
-    None
-
-  Examples:
-    >>> signal_day_close_yield("x", "x", None)  # doctest: +SKIP
-  """
-  tar_norm = _tar_norm(tar_path)
-  if not tar_norm:
-    return
-  with _yield_lock:
-    ev = _yield_events.setdefault(tar_norm, threading.Event())
-    _yield_reasons[tar_norm] = reason or "yield_requested"
-    ev.set()
-  if log_fn:
-    log_fn(
-      f"janitor: day_close yield signal tar={tar_norm} reason={reason or 'yield_requested'}",
-      flush=True,
-    )
-
-
-def clear_day_close_yield(tar_path: str) -> None:
-  """
-  Clear day close yield.
-
-  Args:
-    tar_path (str): String for tar path.
-
-  Returns:
-    None
-
-  Examples:
-    >>> clear_day_close_yield("x")  # doctest: +SKIP
-  """
-  tar_norm = _tar_norm(tar_path)
-  if not tar_norm:
-    return
-  with _yield_lock:
-    _yield_events.pop(tar_norm, None)
-    _yield_reasons.pop(tar_norm, None)
-
-
-def day_close_yield_event_set(tar_path: str) -> bool:
-  """
-  Day close yield event set.
-
-  Args:
-    tar_path (str): String for tar path.
-
-  Returns:
-    bool: True or False for this check.
-
-  Examples:
-    >>> day_close_yield_event_set("x")  # doctest: +SKIP
-  """
-  tar_norm = _tar_norm(tar_path)
-  if not tar_norm:
-    return False
-  with _yield_lock:
-    ev = _yield_events.get(tar_norm)
-    return bool(ev is not None and ev.is_set())
 
 
 def _hot_path_contention_reasons(
@@ -200,9 +116,6 @@ def _hot_path_contention_reasons(
   )
   if populate_active:
     return True, "populate_active"
-  # Sticky yield Event alone must not abort after hot/populate clear (F11c).
-  if day_close_yield_event_set(tar_norm):
-    clear_day_close_yield(tar_norm)
   return False, ""
 
 

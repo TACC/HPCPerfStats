@@ -30,7 +30,9 @@ globs: hpcperfstats/dbload/sync_timedb*.py,hpcperfstats/dbload/lib/sync_timedb_a
 Only these lines are emitted; grep for them, not for other `defer` / `wait` phrasings:
 
 - `janitor: day_close defer tar=… phase=raw_delete reason=write_lock_contended path=…` (`sync_timedb_day_raw_removal.py`; the only `day_close defer` line)
-- `janitor: day_close yield signal tar=… reason=…` when ingest asks a day_close to yield; the yielding job raises `DayCloseYieldError` (`day_close yield tar=… phase=… reason=…`) and the orchestrator requeues it
+- `queue_orchestrator day_close stage_exit day=… stage=… result=yielded reason=…` (`_run_day_close_job`): the one line for every yield. `check_day_close_yield_or_continue` and `day_close_yield_requested` log nothing; a hot-path poll raises `DayCloseYieldError` (reason `ingest_tar_hot` or `populate_active`), and the job's handler logs it with the stage it was in. Stage-level reasons: `wait_on_ingest`, `full_discover_pending`, `unarchived_raw`, `seal_slot_busy`, `stall_confirmed` (reconcile merge progress stall)
+- `queue_orchestrator day_close vacate day=… identity=… outcome=yielded` and the re-`claim day=… identity=…`, rate-limited per day (`DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S`, `suppressed_n=`)
+- `queue_orchestrator day_close wait_on_ingest skip_yield day=… reason=phase_done_sealed|append_idle` when the job continues instead of yielding
 - `janitor: day_close pre_seal_verify tar_restore begin|done day=…`
 - `archive: daily_tar_restore begin day=… reason=… caller=…` and `archive: daily_tar_restore end day=… ok=yes|no reason=…` (`sync_timedb_archive_members_coord.py`; reason `missing_tar` by default) — at most **one** begin per day until matching owner `end`
 - `INFO: archive_job soft_skip day=… reason=daily_tar_restore`
@@ -42,7 +44,7 @@ There is no defer cap: day_close never proceeds while the hot path holds its tar
 Starvation is bounded because day_close runs only for a day past `sync_day_close_min_age_hours` and every holder it yields to is itself bounded:
 
 - **Job entry and `wait_on_ingest`** (`_day_close_append_or_hot_active`): yield only for this day's append remainder, `archive_append_inflight`, a populate owner (`archive_members_populate_owner_active_for_day`), or ingest jobs that resolve to the day. A leftover `ingest_tar_hot` or a complete members map is not a holder (H20a, H20d).
-- **Mid-mutation poll** (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. The sticky yield Event alone must not abort after hot/populate clear (F11c).
+- **Mid-mutation poll** (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. There is no sticky yield signal: a poll yields only while one of those holders is live.
 - **Reclaim backoff:** a `yielded` outcome requeues without an attempt bump; `JanitorDeferTracker.record_yield_backoff` holds the identity off for `WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S` so claim/vacate cannot busy-wait, and `clear_tar` resets it on `complete`.
 
 Ingest stall defer still treats a complete map as stall-safe via ``shows_progress``.

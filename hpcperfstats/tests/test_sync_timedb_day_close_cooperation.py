@@ -10,18 +10,6 @@ import pytest
 from hpcperfstats.dbload.lib import sync_timedb_day_close_cooperation as coop
 
 
-@pytest.fixture(autouse=True)
-def _clear_yield_state():
-  # Current behavior: empty string normalizes to "." - clear both.
-  coop.clear_day_close_yield("")
-  coop.clear_day_close_yield(".")
-  coop.clear_day_close_yield("/daily/2020-01-01.tar")
-  yield
-  coop.clear_day_close_yield("")
-  coop.clear_day_close_yield(".")
-  coop.clear_day_close_yield("/daily/2020-01-01.tar")
-
-
 def test_tar_norm_empty_becomes_dot():
   """Empty tar paths normpath to '.' and are not treated as missing."""
   assert coop._tar_norm("") == os.path.normpath("")
@@ -29,31 +17,8 @@ def test_tar_norm_empty_becomes_dot():
   assert coop._tar_norm(None) == "."
 
 
-def test_signal_empty_tar_sets_dot_event():
-  logs = []
-  coop.signal_day_close_yield(
-    "", reason="ingest_tar_hot", log_fn=lambda msg, **_k: logs.append(msg)
-  )
-  assert coop.day_close_yield_event_set("") is True
-  assert coop.day_close_yield_event_set(".") is True
-  assert any("yield signal tar=." in line for line in logs)
-
-
-def test_signal_and_clear_named_tar():
+def test_hot_path_without_hot_signal_does_not_yield(monkeypatch):
   tar = "/daily/2020-01-01.tar"
-  coop.signal_day_close_yield(tar, reason="populate_active", log_fn=None)
-  assert coop.day_close_yield_event_set(tar) is True
-  coop.clear_day_close_yield(tar)
-  assert coop.day_close_yield_event_set(tar) is False
-
-
-def test_day_close_yield_event_set_unknown_false():
-  assert coop.day_close_yield_event_set("/daily/missing.tar") is False
-
-
-def test_hot_path_sticky_yield_alone_does_not_abort(monkeypatch):
-  tar = "/daily/2020-01-01.tar"
-  coop.signal_day_close_yield(tar, reason="stale", log_fn=None)
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.calendar_date_from_daily_tar_path",
     lambda _p: None,
@@ -65,7 +30,6 @@ def test_hot_path_sticky_yield_alone_does_not_abort(monkeypatch):
   hot, reason = coop._hot_path_contention_reasons(tar, tgz_archive_dir="/tgz")
   assert hot is False
   assert reason == ""
-  assert coop.day_close_yield_event_set(tar) is False
 
 
 def test_hot_path_ingest_tar_hot(monkeypatch):
