@@ -748,7 +748,6 @@ def main() -> int:
             schema_by_type,
             full_body=full_body,
             fast_body=fast_body,
-            schema_body=schema_body,
             no_freshness=args.no_freshness or is_fixture,
             strict=args.strict_plausibility,
         )

@@ -1,7 +1,6 @@
 """Parse monitor message schema lines and tier markers."""
 from __future__ import annotations
 
-_SLOW_TIER_OPT = ",R=S"
 _TIER_MARKERS = frozenset({"@fast", "@full"})
 
 

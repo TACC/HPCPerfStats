@@ -148,7 +148,6 @@ def check_plausibility(
     *,
     full_body: str | None,
     fast_body: str | None,
-    schema_body: str | None,
     no_freshness: bool,
     strict: bool,
 ) -> tuple[list[str], list[str], list[str]]:

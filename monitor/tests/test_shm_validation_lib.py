@@ -574,7 +574,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=bad,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=False,
         )
@@ -590,7 +589,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=bad,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=True,
         )
@@ -615,7 +613,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=body,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=False,
         )
@@ -639,7 +636,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=body,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=False,
         )
@@ -656,7 +652,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=body,
             fast_body=None,
-            schema_body=None,
             no_freshness=False,
             strict=True,
         )
@@ -700,7 +695,6 @@ class PlausibilityTests(unittest.TestCase):
             schema,
             full_body=body,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=False,
         )
@@ -1310,7 +1304,7 @@ class Round2ShmChecksTests(unittest.TestCase):
         body = "1234567890.0 0 h\nintel_gpu 0 @full 50 400 250\n"
         _, warnings, errors = check_plausibility(
             _round2_manifest(schema), schema, full_body=body, fast_body=None,
-            schema_body=None, no_freshness=True, strict=False)
+            no_freshness=True, strict=False)
         self.assertEqual(errors, [])
         self.assertTrue(any("compute_engine_util=250 > 100 %" in w for w in warnings), warnings)
 
@@ -1320,7 +1314,7 @@ class Round2ShmChecksTests(unittest.TestCase):
                 "host_cpu_hw 0 @full 0\n")
         _, warnings, errors = check_plausibility(
             _round2_manifest(schema), schema, full_body=body, fast_body=None,
-            schema_body=None, no_freshness=True, strict=True)
+            no_freshness=True, strict=True)
         self.assertEqual(warnings, [])
         self.assertTrue(any("cpu_power_w=95" in e for e in errors), errors)
         self.assertTrue(any("retired key 'dcgm_cpu_power_util_w'" in e for e in errors), errors)
@@ -1459,7 +1453,7 @@ class Round2ShmChecksTests(unittest.TestCase):
 
         def warns(m):
             return check_plausibility(m, schema, full_body=body, fast_body=None,
-                                      schema_body=None, no_freshness=True, strict=False)[1]
+                                      no_freshness=True, strict=False)[1]
 
         self.assertEqual(warns(manifest), [])
         manifest["types"]["lustre_osc"]["devices"] = ["/scratch"]
@@ -1467,7 +1461,7 @@ class Round2ShmChecksTests(unittest.TestCase):
         manifest["types"]["lustre_osc"].pop("devices")
         no_vm = "1234567890.0 - h\n"
         got = check_plausibility(manifest, schema, full_body=no_vm, fast_body=None,
-                                 schema_body=None, no_freshness=True, strict=False)[1]
+                                 no_freshness=True, strict=False)[1]
         self.assertEqual(got, ["WARN plausibility type 'host_vm' missing from full payload"])
 
     def test_probe_scoped_port_types_absent_without_collectible_port(self) -> None:
@@ -1481,7 +1475,7 @@ class Round2ShmChecksTests(unittest.TestCase):
 
         def warns(m):
             return check_plausibility(m, schema, full_body=body, fast_body=None,
-                                      schema_body=None, no_freshness=True, strict=False)[1]
+                                      no_freshness=True, strict=False)[1]
 
         self.assertEqual(warns(manifest), [])
         manifest["types"]["host_ib"]["devices"] = ["mlx5_0.1"]
@@ -1882,7 +1876,6 @@ class PapiShmValidateTests(unittest.TestCase):
             schema,
             full_body=body,
             fast_body=None,
-            schema_body=None,
             no_freshness=True,
             strict=False,
         )
@@ -2503,7 +2496,7 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         fast = None
         if fast_vals is not None:
             fast = f"{1000.0 - dt} - h\nhost_cpu_hw 0 @fast {' '.join(self._row(**fast_vals))}\n"
-        return check_plausibility(manifest, schema, full_body=full, fast_body=fast, schema_body=None,
+        return check_plausibility(manifest, schema, full_body=full, fast_body=fast,
                                   no_freshness=True, strict=True)
 
     def test_x86_schema_contract_passes_with_new_keys(self) -> None:
@@ -2571,7 +2564,7 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         _, warnings, _ = check_plausibility(
             {"enable_slow_tier": False, "types": {}}, schema,
             full_body="1000.0 - h\nintel_x86_uncore_imc_spr mbox0 5 100 90\n", fast_body=None,
-            schema_body=None, no_freshness=True, strict=False)
+            no_freshness=True, strict=False)
         self.assertEqual(warnings, [])
 
     def test_pair_rates_ignore_other_types_in_the_payload(self) -> None:
@@ -2584,7 +2577,7 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         full = f"1000.0 - h\nhost_block sda @full 1 2\nhost_cpu_hw 0 @full {vals}\n"
         fast = f"970.0 - h\nhost_block sda @fast 1 2\nhost_cpu_hw 0 @fast {vals}\n"
         _, warnings, errors = check_plausibility(manifest, schema, full_body=full, fast_body=fast,
-                                                 schema_body=None, no_freshness=True, strict=True)
+                                                 no_freshness=True, strict=True)
         self.assertEqual((warnings, errors), ([], []))
 
     def test_pair_rates_handle_w48_wrap(self) -> None:
