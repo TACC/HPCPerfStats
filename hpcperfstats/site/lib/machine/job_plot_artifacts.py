@@ -27,7 +27,6 @@ from typing import Any, NamedTuple
 
 import bokeh
 from bokeh.embed import json_item
-from django.conf import settings
 from django.db import DatabaseError, connection
 from django.utils import timezone as dj_tz
 
@@ -219,19 +218,6 @@ JOB_PLOT_JSON_KEYS: dict[str, tuple[str, str]] = {
   kind: (spec.json_item_key, spec.unavailable_reason_key)
   for kind, spec in JOB_PLOT_KIND_SPECS.items()
 }
-
-
-def get_job_plot_valkey_max_bytes() -> int:
-  """
-  Return the job plot valkey max bytes.
-
-  Returns:
-    int: int produced by this call.
-
-  Examples:
-    >>> get_job_plot_valkey_max_bytes()  # doctest: +SKIP
-  """
-  return int(getattr(settings, "JOB_PLOT_VALKEY_MAX_BYTES", 512 * 1024))
 
 
 def _utc_iso_for_plot_fingerprint(dt: Any) -> str:

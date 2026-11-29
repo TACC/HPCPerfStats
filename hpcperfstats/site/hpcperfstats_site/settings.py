@@ -15,7 +15,7 @@ Attributes:
   DIR: Attribute.
   INSTALLED_APPS: Attribute.
   INTERNAL_IPS: Attribute.
-  JOB_PLOT_VALKEY_MAX_BYTES: Attribute.
+  JOB_PLOT_VALKEY_MAX_BYTES: Unused pending removal; no code reads it.
   LANGUAGE_CODE: Attribute.
   LOGGING: Attribute.
   MANAGERS: Attribute.
@@ -247,7 +247,8 @@ def _is_non_http_management_command() -> Any:
   return False
 
 
-# Skip Valkey caching for job plot json_items when UTF-8 JSON exceeds this size (default 512 KiB).
+# Unused pending removal: no code reads it and job plot Valkey writes have no
+# size cap.
 JOB_PLOT_VALKEY_MAX_BYTES = int(
   os.environ.get("JOB_PLOT_VALKEY_MAX_BYTES", "524288")
 )
