@@ -6,7 +6,6 @@ proc_data and job_affinity. Maps to TimescaleDB/PostgreSQL tables.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import secrets
 from typing import Any
 
@@ -691,21 +690,6 @@ class ApiKey(models.Model):
       is_staff=is_staff,
     )
     return obj, raw_key
-
-  def matches_raw_key(self, raw_key: str) -> bool:
-    """
-    Constant-time comparison helper for explicit validation paths.
-
-    Args:
-      raw_key (str): String for raw key.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> ApiKey().matches_raw_key("x")  # doctest: +SKIP
-    """
-    return hmac.compare_digest(self.key, self.hash_raw_key(raw_key))
 
 
 class TestLoginUser(models.Model):
