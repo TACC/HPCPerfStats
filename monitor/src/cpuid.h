@@ -9,10 +9,6 @@ typedef enum {
   AMD_TURIN, /* EPYC Zen5 Fam1Ah Models 00h-1Fh */
   NEHALEM,
   WESTMERE,
-  SANDYBRIDGE,
-  IVYBRIDGE,
-  HASWELL,
-  BROADWELL,
   SKYLAKE,      /* client 06_4e / 06_5e */
   SKYLAKE_X,    /* server 06_55 stepping < 5 */
   CASCADE_LAKE, /* server 06_55 stepping >= 5 (also Cooper Lake) */
@@ -20,8 +16,7 @@ typedef enum {
   SAPPHIRE_RAPIDS,
   EMERALD_RAPIDS,
   GRANITE_RAPIDS,
-  SIERRA_FOREST,
-  ARM_GRACE /* Neoverse V2 / Grace */
+  SIERRA_FOREST
 } processor_t;
 
 processor_t signature(int *n_pmcs);

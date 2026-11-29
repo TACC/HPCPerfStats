@@ -107,10 +107,6 @@ static const char *const g_class_names[] = {
     [AMD_TURIN] = "amd_turin",
     [NEHALEM] = "nehalem",
     [WESTMERE] = "westmere",
-    [SANDYBRIDGE] = "sandybridge",
-    [IVYBRIDGE] = "ivybridge",
-    [HASWELL] = "haswell",
-    [BROADWELL] = "broadwell",
     [SKYLAKE] = "skylake",
     [SKYLAKE_X] = "skylake_x",
     [CASCADE_LAKE] = "cascade_lake",
@@ -119,7 +115,6 @@ static const char *const g_class_names[] = {
     [EMERALD_RAPIDS] = "emerald_rapids",
     [GRANITE_RAPIDS] = "granite_rapids",
     [SIERRA_FOREST] = "sierra_forest",
-    [ARM_GRACE] = "arm_grace",
 };
 
 struct x86_core_slot {

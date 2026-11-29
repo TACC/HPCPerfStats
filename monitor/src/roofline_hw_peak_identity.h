@@ -58,7 +58,6 @@ enum {
 };
 
 int roofline_nvidia_sm_count_from_name(const char *name);
-double roofline_nvidia_hbm_bw_from_name(const char *name);
 /* GH200 HBM class comes from memory.total MiB (HBM3e at or above the MEM_MIB_MIN floor); GB200
  * ignores mem. */
 double roofline_nvidia_hbm_bw_from_name_mem(const char *name, double mem_total_mib);

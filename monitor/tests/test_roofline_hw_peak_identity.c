@@ -11,8 +11,9 @@ static void test_gb200_sm_and_hbm(void)
 {
   assert(roofline_nvidia_sm_count_from_name("NVIDIA GB200") == ROOFLINE_GB200_SM_COUNT);
   assert(roofline_nvidia_sm_count_from_name("Tesla V100") == 0);
-  assert(roofline_nvidia_hbm_bw_from_name("NVIDIA GB200") == ROOFLINE_GB200_HBM_BW_BYTES_PER_S);
-  assert(roofline_nvidia_hbm_bw_from_name("Unknown GPU") == 0.0);
+  assert(roofline_nvidia_hbm_bw_from_name_mem("NVIDIA GB200", 0.0) ==
+         ROOFLINE_GB200_HBM_BW_BYTES_PER_S);
+  assert(roofline_nvidia_hbm_bw_from_name_mem("Unknown GPU", 0.0) == 0.0);
 }
 
 static void test_gh200_sm_hbm_c2c(void)
@@ -34,11 +35,12 @@ static void test_s3_ls6_gpu_identity(void)
   const char *rtx = "NVIDIA RTX PRO 6000 Blackwell Server Edition";
 
   assert(roofline_nvidia_sm_count_from_name(h100) == ROOFLINE_H100_SM_COUNT);
-  assert(roofline_nvidia_hbm_bw_from_name(h100) == ROOFLINE_H100_HBM_BW_BYTES_PER_S);
+  assert(roofline_nvidia_hbm_bw_from_name_mem(h100, 0.0) == ROOFLINE_H100_HBM_BW_BYTES_PER_S);
   assert(roofline_nvidia_sm_count_from_name(a100) == ROOFLINE_A100_40_SM_COUNT);
-  assert(roofline_nvidia_hbm_bw_from_name(a100) == ROOFLINE_A100_40_HBM_BW_BYTES_PER_S);
+  assert(roofline_nvidia_hbm_bw_from_name_mem(a100, 0.0) == ROOFLINE_A100_40_HBM_BW_BYTES_PER_S);
   assert(roofline_nvidia_sm_count_from_name(rtx) == ROOFLINE_RTX_PRO_6000_SM_COUNT);
-  assert(roofline_nvidia_hbm_bw_from_name(rtx) == ROOFLINE_RTX_PRO_6000_GDDR_BW_BYTES_PER_S);
+  assert(roofline_nvidia_hbm_bw_from_name_mem(rtx, 0.0) ==
+         ROOFLINE_RTX_PRO_6000_GDDR_BW_BYTES_PER_S);
   assert(roofline_nvidia_sm_count_from_name("NVIDIA GB202GL") == ROOFLINE_RTX_PRO_6000_SM_COUNT);
   /* Match order: GH200 before H100 substring; RTX before H100. */
   assert(roofline_nvidia_sm_count_from_name("NVIDIA GH200") == ROOFLINE_GH200_SM_COUNT);
@@ -180,7 +182,7 @@ static void test_parse_smi_mem_pcie_horizon(void)
   assert(gen == 4 && width == 16);
   io = roofline_pcie_gen_lane_bytes_per_s(gen) * (double)width;
   assert(io > 0.0);
-  mem = 4.0 * roofline_nvidia_hbm_bw_from_name(name);
+  mem = 4.0 * roofline_nvidia_hbm_bw_from_name_mem(name, 0.0);
   assert(fabs(mem - 4.0 * ROOFLINE_GB200_HBM_BW_BYTES_PER_S) < 1.0);
 }
 
@@ -206,7 +208,7 @@ static void test_parse_smi_mem_pcie_vista_gh200(void)
 
 static void test_unknown_gpu_no_invent(void)
 {
-  assert(roofline_nvidia_hbm_bw_from_name("NVIDIA GeForce RTX 4090") == 0.0);
+  assert(roofline_nvidia_hbm_bw_from_name_mem("NVIDIA GeForce RTX 4090", 0.0) == 0.0);
   assert(roofline_nvidia_sm_count_from_name("NVIDIA GeForce RTX 4090") == 0);
   assert(roofline_nvidia_c2c_bw_from_name("NVIDIA GeForce RTX 4090") == 0.0);
 }

@@ -10,8 +10,6 @@
  * D9/D31): DCGM read 0 W for every Grace meter on GB200 (finding 22).
  */
 
-#include <stddef.h>
-
 #include "stats_sentinel.h"
 
 /* Meter kinds; each maps to one host_power_socket key. */

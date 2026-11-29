@@ -97,11 +97,6 @@ double roofline_nvidia_hbm_bw_from_name_mem(const char *name, double mem_total_m
   return 0.0;
 }
 
-double roofline_nvidia_hbm_bw_from_name(const char *name)
-{
-  return roofline_nvidia_hbm_bw_from_name_mem(name, 0.0);
-}
-
 double roofline_nvidia_c2c_bw_from_name(const char *name)
 {
   if (name == NULL)

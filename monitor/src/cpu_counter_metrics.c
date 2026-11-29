@@ -2,13 +2,11 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <errno.h>
 #include <unistd.h>
 #include <time.h>
 #include "stats.h"
 #include "trace.h"
 #include "cpuid.h"
-#include "monitor_log.h"
 #ifdef MONITOR_CPU_BACKEND_ARM
 #include "cpu_counter_metrics_arm_state.h"
 #include "cpu_counter_metrics_arm_publish.h"

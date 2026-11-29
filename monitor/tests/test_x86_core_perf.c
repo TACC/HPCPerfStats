@@ -123,7 +123,7 @@ static void test_resolve_amd_rows(void)
 
 static void test_resolve_generic_only_classes(void)
 {
-  static const processor_t intel_like[] = {SKYLAKE, SIERRA_FOREST, BROADWELL, (processor_t)77};
+  static const processor_t intel_like[] = {SKYLAKE, SIERRA_FOREST, WESTMERE, (processor_t)77};
   struct x86_core_perf_cfg c;
   struct perf_event_attr a[X86_CORE_NEVENTS];
   int ok[X86_CORE_NEVENTS];
