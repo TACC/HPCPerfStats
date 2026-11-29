@@ -15,7 +15,7 @@ struct dict sb_dict;
 
 static int lustre_lov_name_valid(const char *lov_name)
 {
-  return strlen(lov_name) >= LUSTRE_SB_HEX_LEN;
+  return strlen(lov_name) > LUSTRE_SB_HEX_LEN;
 }
 
 static char *lustre_sb_mnt_alloc(const char *sb_hex, const char *mnt_prefix)
