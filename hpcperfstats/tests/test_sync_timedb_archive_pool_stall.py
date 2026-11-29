@@ -174,7 +174,6 @@ def test_decompress_idle_kill_releases_restore_token(tmp_path, monkeypatch):
       str(sealed),
       str(tar),
       1,
-      remove_compressed=False,
       restore_reason="corrupt_tar",
       restore_caller="test",
     )

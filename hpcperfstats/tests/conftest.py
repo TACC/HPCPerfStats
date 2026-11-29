@@ -10,6 +10,22 @@ from typing import Any
 
 import pytest
 
+from hpcperfstats.tests.gz_unlink_guard import install_runtime_guard
+
+
+@pytest.fixture(autouse=True)
+def _daily_gz_unlink_gate_guard(monkeypatch: Any) -> Iterator[list[str]]:
+  """Fail any test in which package code removes a daily gz outside the gate.
+
+  Every legacy ``YYYY-MM-DD.tar.gz`` may be the last copy of its members;
+  only ``unlink_legacy_gz_verified`` may remove, rename over or move one
+  (``test_sync_timedb_gz_unlink_gate.py``).
+  """
+  violations: list[str] = []
+  install_runtime_guard(monkeypatch, violations)
+  yield violations
+  assert not violations, f"daily .tar.gz removed outside the gate: {violations}"
+
 
 @pytest.fixture
 def pyext() -> Iterator[Any]:

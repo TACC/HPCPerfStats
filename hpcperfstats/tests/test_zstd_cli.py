@@ -283,7 +283,6 @@ def test_decompress_verifies_tmp_before_replace_no_pipe_preflight(
     str(zst_path),
     str(tar_path),
     1,
-    remove_compressed=False,
   )
   assert pipe_calls == []
   assert len(verify_calls) == 1
@@ -317,7 +316,7 @@ def test_decompress_tmp_verify_failure_skips_replace(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
-def test_decompress_compressed_to_tar_round_trip_removes_zst(tmp_path):
+def test_decompress_compressed_to_tar_round_trip_keeps_zst(tmp_path):
   tar_path = tmp_path / "2024-01-02.tar"
   zst_path = tmp_path / "2024-01-02.tar.zst"
   member = tmp_path / "m.txt"
@@ -329,7 +328,7 @@ def test_decompress_compressed_to_tar_round_trip_removes_zst(tmp_path):
 
   assert decompress_compressed_to_tar(str(zst_path), str(tar_path), 1)
   assert tar_path.is_file()
-  assert not zst_path.is_file()
+  assert zst_path.is_file()
 
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
@@ -364,7 +363,7 @@ def test_decompress_compressed_to_tar_invalidates_members_pre_and_post(
     (str(tar_path), "tar_restore"),
   ]
   assert tar_path.is_file()
-  assert not zst_path.is_file()
+  assert zst_path.is_file()
 
 
 def test_decompress_compressed_to_tar_failure_does_not_invalidate(
@@ -442,7 +441,6 @@ def test_concurrent_decompress_compressed_to_tar_runs_one_zstd(
       str(zst_path),
       str(tar_path),
       1,
-      remove_compressed=False,
     )
 
   try:
@@ -497,7 +495,6 @@ def test_decompress_conflict_does_not_remove_tmp(monkeypatch, tmp_path):
       str(zst_path),
       str(tar_path),
       1,
-      remove_compressed=False,
       wait_for_other_owner=False,
     )
     assert removes == []
@@ -587,7 +584,6 @@ def test_decompress_uses_file_lock_when_store_unset(monkeypatch, tmp_path):
         str(zst_path),
         str(tar_path),
         1,
-        remove_compressed=False,
       )
     )
 
@@ -598,7 +594,6 @@ def test_decompress_uses_file_lock_when_store_unset(monkeypatch, tmp_path):
     str(zst_path),
     str(tar_path),
     1,
-    remove_compressed=False,
     wait_for_other_owner=False,
   )
   hold.set()
@@ -649,7 +644,6 @@ def test_decompress_compressed_to_tar_does_not_skip_empty_dest(
     str(zst_path),
     str(tar_path),
     1,
-    remove_compressed=False,
   )
   assert called
   assert tar_path.stat().st_size > 0
@@ -697,7 +691,6 @@ def test_decompress_wait_owner_empty_dest_is_not_success(monkeypatch, tmp_path):
       str(tar_path),
       1,
       wait_for_other_owner=True,
-      remove_compressed=False,
     )
     assert called == []
   finally:

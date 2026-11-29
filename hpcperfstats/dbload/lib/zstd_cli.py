@@ -548,7 +548,6 @@ def decompress_compressed_to_tar(
   tar_path: str,
   thread_count: int,
   *,
-  remove_compressed: bool = True,
   restore_reason: str = "missing_tar",
   restore_caller: str = "decompress_compressed_to_tar",
   wait_for_other_owner: bool = True,
@@ -557,7 +556,11 @@ def decompress_compressed_to_tar(
   already_locked: bool = False,
 ) -> bool:
   """
-  Decompress to a verified sibling ``.tar``; unlink compressed only on success.
+  Decompress to a verified sibling ``.tar``; the compressed source stays.
+
+  A restore never removes the ``.tar.zst`` / ``.tar.gz`` it read: the reseal
+  replaces a zst with ``os.replace`` and a gz goes only through the gz unlink
+  gate (``unlink_legacy_gz_verified``) after the reseal is verified.
 
   Exclusive ownership: in-process members-store ``daily_tar_restore`` lease
   when the store is installed; otherwise ``{tar}.decomp`` file write lock.
@@ -573,7 +576,6 @@ def decompress_compressed_to_tar(
     compressed_path (str): String for compressed path.
     tar_path (str): String for tar path.
     thread_count (int): Integer value for thread count.
-    remove_compressed (bool): Boolean flag for remove compressed.
     restore_reason (str): String for restore reason.
     restore_caller (str): String for restore caller.
     wait_for_other_owner (bool): Boolean flag for wait for other owner.
@@ -705,21 +707,12 @@ def decompress_compressed_to_tar(
           os.remove(tmp_path)
       return False
     drop_page_cache_for_paths(compressed_path, tar_path)
-    remove_ok = True
-    if remove_compressed:
-      try:
-        with file_write_lock(compressed_path):
-          if os.path.isfile(compressed_path):
-            os.remove(compressed_path)
-      except OSError:
-        remove_ok = False
-    # Post-identity drop (tar present; sealed may be gone when remove_compressed).
     invalidate_after_daily_tar_mutation(
       tar_path,
       reason="tar_restore",
       log_fn=log_print,
     )
-    return remove_ok
+    return True
 
   try:
     if use_store_lease:

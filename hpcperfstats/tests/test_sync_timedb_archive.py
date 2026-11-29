@@ -72,6 +72,7 @@ from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   CloneAppendResult,
 )
 from hpcperfstats.dbload.lib.zstd_cli import (
+  decompress_compressed_to_tar,
   zstd_executable,
   zstd_gzip_supported,
 )
@@ -1258,8 +1259,6 @@ def test_replace_corrupt_tar_from_compressed_backup_restores_via_zstd(
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
     assert compressed_path == str(zst_path)
@@ -1295,11 +1294,9 @@ def test_replace_corrupt_tar_falls_back_to_gz_when_zst_bad(
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
-    del thread_count, remove_compressed
+    del thread_count
     calls.append(compressed_path)
     if str(compressed_path).endswith(".tar.zst"):
       return False
@@ -1377,11 +1374,9 @@ def test_replace_corrupt_tar_replaces_via_decomp_tmp(monkeypatch, tmp_path):
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
-    del compressed_path, thread_count, remove_compressed, kwargs
+    del compressed_path, thread_count, kwargs
     seen["dest"] = out_tar_path
     seen["tar_during_restore"] = tar_path.read_text()
     inner = tmp_path / "inn.txt"
@@ -1416,11 +1411,9 @@ def test_replace_corrupt_decompress_outside_write_lock(monkeypatch, tmp_path):
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
-    del compressed_path, thread_count, remove_compressed, kwargs
+    del compressed_path, thread_count, kwargs
     try:
       with try_file_write_lock(str(tar_path)):
         lock_free.append(True)
@@ -1884,151 +1877,24 @@ def test_archive_gz_members_contained_in_zst_rejects_missing_or_wrong_size():
   assert not archive_gz_members_contained_in_zst(gz_members, {"a.txt": 11})
 
 
-def test_drop_legacy_gz_removes_when_zst_is_superset(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_drop_legacy_gz_already_locked_unlinks_under_held_write_lock(tmp_path):
+  """The stage holds the gz write lock; the gate must not nested-lock it."""
+  import gzip
 
-  gz_path = tmp_path / "2024-03-01.tar.gz"
-  zst_path = tmp_path / "2024-03-01.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-  gz_members = {"a.txt": 10, "b.txt": 20}
-  zst_members = {"a.txt": 10, "b.txt": 20, "c.txt": 5}
-
-  def _scan(path, **_kwargs):
-    if str(path).endswith(".tar.gz"):
-      return True, dict(gz_members)
-    return True, dict(zst_members)
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: _scan(path),
-  )
-  drop_legacy_gz_if_equivalent_to_zst(str(gz_path), str(zst_path), log_fn=None)
-  assert not gz_path.exists()
-
-
-def test_drop_legacy_gz_keeps_when_zst_missing_gz_member(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-02.tar.gz"
-  zst_path = tmp_path / "2024-03-02.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-
-  def _scan(path, **_kwargs):
-    if str(path).endswith(".tar.gz"):
-      return True, {"a.txt": 10, "b.txt": 20}
-    return True, {"a.txt": 10}
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: _scan(path),
-  )
-  drop_legacy_gz_if_equivalent_to_zst(str(gz_path), str(zst_path), log_fn=None)
-  assert gz_path.exists()
-
-
-def test_drop_legacy_gz_keeps_when_zst_member_size_differs(
-  monkeypatch, tmp_path
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-03.tar.gz"
-  zst_path = tmp_path / "2024-03-03.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-
-  def _scan(path, **_kwargs):
-    if str(path).endswith(".tar.gz"):
-      return True, {"a.txt": 10, "b.txt": 20}
-    return True, {"a.txt": 10, "b.txt": 21, "c.txt": 5}
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: _scan(path),
-  )
-  drop_legacy_gz_if_equivalent_to_zst(str(gz_path), str(zst_path), log_fn=None)
-  assert gz_path.exists()
-
-
-def test_drop_legacy_gz_uses_provided_zst_members_no_zst_scan(
-  monkeypatch, tmp_path
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-04.tar.gz"
-  zst_path = tmp_path / "2024-03-04.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-  zst_members = {"a.txt": 10, "b.txt": 20, "c.txt": 5}
-  zst_scan_calls = {"n": 0}
-
-  def _forbidden_zst(path, **kwargs):
-    zst_scan_calls["n"] += 1
-    return False, {}
-
-  def _scan_gz_only(path, **kwargs):
-    if str(path).endswith(".tar.gz"):
-      return True, {"a.txt": 10, "b.txt": 20}
-    raise AssertionError("zst must not scan when snapshot provided")
-
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    _forbidden_zst,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_scan_compressed_archive_members_and_readable",
-    _scan_gz_only,
-  )
-  drop_legacy_gz_if_equivalent_to_zst(
-    str(gz_path),
-    str(zst_path),
-    log_fn=None,
-    zst_members=zst_members,
-  )
-  assert zst_scan_calls["n"] == 0
-  assert not gz_path.exists()
-
-
-def test_drop_legacy_gz_already_locked_unlinks_under_held_write_lock(
-  monkeypatch,
-  tmp_path,
-):
-  """Migrate holds gz write lock; drop must not nested-lock the same path."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.file_locking import file_write_lock
 
   gz_path = tmp_path / "2025-03-20.tar.gz"
   zst_path = tmp_path / "2025-03-20.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-
-  monkeypatch.setattr(
-    helpers,
-    "_scan_compressed_archive_members_and_readable",
-    lambda path, **kwargs: (True, {"a.txt": 10}),
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: (True, {"a.txt": 10}),
-  )
+  raw = tmp_path / "raw"
+  raw.write_bytes(b"a" * 10)
+  tar_path = tmp_path / "plain.tar"
+  with tarfile.open(tar_path, "w") as tf:
+    tf.add(str(raw), arcname="h/a")
+  gz_path.write_bytes(gzip.compress(tar_path.read_bytes()))
+  subprocess.run(["zstd", "-q", "-o", str(zst_path), str(tar_path)], check=True)
   with file_write_lock(str(gz_path), timeout_seconds=1):
-    drop_legacy_gz_if_equivalent_to_zst(
+    assert drop_legacy_gz_if_equivalent_to_zst(
       str(gz_path),
       str(zst_path),
       log_fn=None,
@@ -2099,91 +1965,6 @@ def test_compare_compressed_members_coordinated_zst_cold(monkeypatch, tmp_path):
   assert gz_members == {"host/raw": 4}
   assert zst_members == {"host/raw": 4, "extra": 5}
   assert zst_calls["n"] == 1
-
-
-def test_drop_legacy_propagates_store_unavailable(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-  from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
-    ArchiveMembersStoreUnavailableError,
-  )
-
-  gz_path = tmp_path / "2020-01-07.tar.gz"
-  zst_path = tmp_path / "2020-01-07.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-
-  def _raise_unavailable(*_a, **_k):
-    raise ArchiveMembersStoreUnavailableError("store down")
-
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    _raise_unavailable,
-  )
-  with pytest.raises(ArchiveMembersStoreUnavailableError, match="store down"):
-    helpers.drop_legacy_gz_if_equivalent_to_zst(
-      str(gz_path),
-      str(zst_path),
-      log_fn=None,
-    )
-
-
-def test_migrate_legacy_gz_drop_reuses_compare_snapshot(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-12.tar.gz"
-  zst_path = tmp_path / "2024-03-12.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-  compare_calls = {"n": 0}
-  real_compare = helpers.compare_compressed_archive_members
-  drop_snapshots = []
-
-  def _scan(path, **kwargs):
-    if str(path).endswith(".tar.gz"):
-      return True, {"a.txt": 10}
-    return True, {"a.txt": 10, "b.txt": 5}
-
-  def counting_compare(*args, **kwargs):
-    compare_calls["n"] += 1
-    return real_compare(*args, **kwargs)
-
-  def capturing_drop(gz, zst, log_fn=None, **kwargs):
-    drop_snapshots.append(dict(kwargs))
-    gz_path.unlink()
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: _scan(path),
-  )
-  monkeypatch.setattr(
-    helpers,
-    "compare_compressed_archive_members",
-    counting_compare,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "drop_legacy_gz_if_equivalent_to_zst",
-    capturing_drop,
-  )
-  status = helpers.migrate_one_daily_legacy_gz(
-    str(gz_path),
-    zstd_threads=1,
-    compress_level=3,
-    keep_uncompressed_tar=True,
-    log_fn=None,
-  )
-  assert status == helpers.MIGRATE_GZ_STATUS_DROPPED_ONLY
-  assert compare_calls["n"] == 1
-  assert drop_snapshots[0]["gz_members"] == {"a.txt": 10}
-  assert drop_snapshots[0]["zst_members"] == {"a.txt": 10, "b.txt": 5}
-
-
-# --- is_daily_tar_sealed_dirty / should_seal_daily_tar ---
 
 
 def test_is_daily_tar_sealed_dirty_missing_zst(tmp_path):
@@ -5177,52 +4958,6 @@ def test_migrate_one_skipped_locked_on_write_lock_timeout(
   assert gz_path.exists()
 
 
-def test_migrate_one_gz_only_converts_via_decompress_and_seal(
-  monkeypatch, tmp_path
-):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-13.tar.gz"
-  tar_path = tmp_path / "2024-03-13.tar"
-  zst_path = tmp_path / "2024-03-13.tar.zst"
-  gz_path.write_bytes(b"gz")
-  remove_compressed_values = []
-
-  def _decompress(gz, tar, threads, remove_compressed=True):
-    del threads
-    assert gz == str(gz_path)
-    remove_compressed_values.append(remove_compressed)
-    tar_path.write_bytes(b"tar-bytes")
-    return True
-
-  seal_calls = []
-
-  def _seal(tar, zst, *args, **kwargs):
-    del args, kwargs
-    seal_calls.append((tar, zst))
-    zst_path.write_bytes(b"zst")
-
-  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _decompress)
-  monkeypatch.setattr(helpers, "atomic_seal_tar_to_zst", _seal)
-
-  def _drop_gz(*_a, **_k):
-    gz_path.unlink(missing_ok=True)
-
-  monkeypatch.setattr(helpers, "drop_legacy_gz_if_equivalent_to_zst", _drop_gz)
-  status = helpers.migrate_one_daily_legacy_gz(
-    str(gz_path),
-    zstd_threads=1,
-    compress_level=3,
-    keep_uncompressed_tar=True,
-    log_fn=None,
-  )
-  assert status == helpers.MIGRATE_GZ_STATUS_CONVERTED
-  assert not gz_path.exists()
-  assert zst_path.exists()
-  assert seal_calls
-  assert remove_compressed_values == [False]
-
-
 def test_migrate_legacy_dry_run_does_not_mutate(monkeypatch, tmp_path):
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
@@ -5239,168 +4974,6 @@ def test_migrate_legacy_dry_run_does_not_mutate(monkeypatch, tmp_path):
   assert gz_path.exists()
   assert summary.get("gz_remaining") == 1
   assert summary.get(helpers.MIGRATE_GZ_STATUS_CONVERTED, 0) >= 0
-
-
-def test_migrate_one_gz_only_avoids_nested_lock_failure(monkeypatch, tmp_path):
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2024-03-15.tar.gz"
-  tar_path = tmp_path / "2024-03-15.tar"
-  zst_path = tmp_path / "2024-03-15.tar.zst"
-  gz_path.write_bytes(b"gz")
-
-  def _decompress(gz, tar, threads, remove_compressed=True):
-    del threads
-    assert gz == str(gz_path)
-    assert tar == str(tar_path)
-    # This assertion documents the production failure mode:
-    # if remove_compressed=True here, helper-level gzip removal re-locks gz_path
-    # while migrate_one_daily_legacy_gz already holds its write lock.
-    assert remove_compressed is False
-    tar_path.write_bytes(b"tar-bytes")
-    return True
-
-  def _seal(tar, zst, *args, **kwargs):
-    del args, kwargs
-    assert tar == str(tar_path)
-    assert zst == str(zst_path)
-    zst_path.write_bytes(b"zst")
-
-  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _decompress)
-  monkeypatch.setattr(helpers, "atomic_seal_tar_to_zst", _seal)
-
-  def _drop_gz(*_a, **_k):
-    gz_path.unlink(missing_ok=True)
-
-  monkeypatch.setattr(helpers, "drop_legacy_gz_if_equivalent_to_zst", _drop_gz)
-
-  status = helpers.migrate_one_daily_legacy_gz(
-    str(gz_path),
-    zstd_threads=1,
-    compress_level=3,
-    keep_uncompressed_tar=True,
-    log_fn=None,
-  )
-
-  assert status == helpers.MIGRATE_GZ_STATUS_CONVERTED
-  assert not gz_path.exists()
-  assert zst_path.exists()
-
-
-def test_migrate_one_gz_only_drop_does_not_nested_lock_gz(
-  monkeypatch,
-  tmp_path,
-):
-  """Canary 2025-03-20: real drop while migrate holds gz write lock."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2025-03-20.tar.gz"
-  tar_path = tmp_path / "2025-03-20.tar"
-  zst_path = tmp_path / "2025-03-20.tar.zst"
-  gz_path.write_bytes(b"gz")
-
-  def _scan(path, **_kwargs):
-    del path
-    return True, {"a.txt": 10}
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: (True, {"a.txt": 10}),
-  )
-
-  def _decompress(gz, tar, threads, remove_compressed=True, **kwargs):
-    del gz, threads, remove_compressed, kwargs
-    Path(tar).write_bytes(b"tar-bytes")
-    return True
-
-  def _seal(tar, zst, *args, **kwargs):
-    del tar, args, kwargs
-    Path(zst).write_bytes(b"zst")
-    return {"a.txt": 10}
-
-  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _decompress)
-  monkeypatch.setattr(helpers, "atomic_seal_tar_to_zst", _seal)
-
-  lock_held = []
-  real = helpers.file_write_lock
-
-  @contextlib.contextmanager
-  def _lock(path, timeout_seconds=0, expiry_seconds=None, already_held=False):
-    lock_held.append(already_held)
-    kw = {"timeout_seconds": timeout_seconds, "already_held": already_held}
-    if expiry_seconds is not None:
-      kw["expiry_seconds"] = expiry_seconds
-    with real(path, **kw):
-      yield
-
-  monkeypatch.setattr(helpers, "file_write_lock", _lock)
-  status = helpers.migrate_one_daily_legacy_gz(
-    str(gz_path),
-    zstd_threads=1,
-    compress_level=3,
-    keep_uncompressed_tar=True,
-    log_fn=None,
-  )
-  assert status == helpers.MIGRATE_GZ_STATUS_CONVERTED
-  assert not gz_path.exists()
-  assert zst_path.exists()
-  assert tar_path.exists()
-  assert True in lock_held
-
-
-def test_migrate_one_dropped_only_does_not_nested_lock_gz(
-  monkeypatch,
-  tmp_path,
-):
-  """Canary drop-only: zst exists; migrate still holds gz write lock."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-
-  gz_path = tmp_path / "2025-03-20.tar.gz"
-  zst_path = tmp_path / "2025-03-20.tar.zst"
-  gz_path.write_bytes(b"gz")
-  zst_path.write_bytes(b"zst")
-
-  def _scan(path, **_kwargs):
-    del path
-    return True, {"a.txt": 10}
-
-  monkeypatch.setattr(
-    helpers, "_scan_compressed_archive_members_and_readable", _scan
-  )
-  monkeypatch.setattr(
-    helpers,
-    "_sealed_archive_members_via_store_or_scan",
-    lambda path, **kwargs: (True, {"a.txt": 10}),
-  )
-
-  lock_held = []
-  real = helpers.file_write_lock
-
-  @contextlib.contextmanager
-  def _lock(path, timeout_seconds=0, expiry_seconds=None, already_held=False):
-    lock_held.append(already_held)
-    kw = {"timeout_seconds": timeout_seconds, "already_held": already_held}
-    if expiry_seconds is not None:
-      kw["expiry_seconds"] = expiry_seconds
-    with real(path, **kw):
-      yield
-
-  monkeypatch.setattr(helpers, "file_write_lock", _lock)
-  status = helpers.migrate_one_daily_legacy_gz(
-    str(gz_path),
-    zstd_threads=1,
-    compress_level=3,
-    keep_uncompressed_tar=True,
-    log_fn=None,
-  )
-  assert status == helpers.MIGRATE_GZ_STATUS_DROPPED_ONLY
-  assert not gz_path.exists()
-  assert zst_path.exists()
-  assert True in lock_held
 
 
 def test_migrate_with_sibling_tar_drop_does_not_claim_gz_already_locked(
@@ -5450,8 +5023,8 @@ def test_migrate_one_gz_only_uses_tmp_decompress_dir(monkeypatch, tmp_path):
   gz_path.write_bytes(b"gz")
   seen_tar_targets = []
 
-  def _decompress(gz, tar, threads, remove_compressed=True):
-    del threads, remove_compressed
+  def _decompress(gz, tar, threads):
+    del threads
     assert gz == str(gz_path)
     seen_tar_targets.append(tar)
     Path(tar).write_bytes(b"tar-bytes")
@@ -5500,8 +5073,8 @@ def test_migrate_gz_only_empty_tmp_does_not_unlink_gz(monkeypatch, tmp_path):
   temp_dir.mkdir()
   seen = {}
 
-  def _decompress(gz, tar, threads, remove_compressed=True):
-    del threads, remove_compressed
+  def _decompress(gz, tar, threads):
+    del threads
     seen["gz"] = gz
     seen["dest"] = tar
     seen["dest_exists"] = os.path.isfile(tar)
@@ -7422,11 +6995,9 @@ def test_validate_sealed_restores_corrupt_tar_before_fail_closed(
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
-    del compressed_path, thread_count, remove_compressed
+    del compressed_path, thread_count
     inner = tmp_path / "member.txt"
     inner.write_text("payload")
     with tarfile.open(str(out_tar_path), "w") as tf:
@@ -7465,11 +7036,9 @@ def test_replace_corrupt_tar_does_not_clobber_concurrent_append(
     compressed_path,
     out_tar_path,
     thread_count,
-    *,
-    remove_compressed=True,
     **kwargs,
   ):
-    del compressed_path, thread_count, remove_compressed
+    del compressed_path, thread_count
     with tarfile.open(str(out_tar_path), "w") as tf:
       tf.add(str(appended), arcname="appended.txt")
     return True
@@ -8728,34 +8297,85 @@ def test_verify_tar_read_lock_timeout_not_treated_as_corrupt(
     helpers.verify_tar_archive_readable(str(tar_path))
 
 
-def test_decompress_restore_keeps_zst_on_active_ingest_day(
-  monkeypatch, tmp_path
-):
-  """Restore keeps sealed sibling (day-close owns unlink after blocking empty)."""
+def test_decompress_has_no_unlink_option():
+  """R4/S2: decompress cannot unlink its compressed source (no option)."""
+  import inspect
+
+  assert (
+    "remove_compressed"
+    not in inspect.signature(decompress_compressed_to_tar).parameters
+  )
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+@pytest.mark.parametrize("sealed", ["zst", "gz", "zst+gz"])
+def test_restore_for_append_keeps_compressed(tmp_path, sealed):
+  """R4: restore-for-append leaves every compressed sibling in place."""
+  import gzip
+
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
   tar_path = tmp_path / "2024-06-07.tar"
-  zst_path = tmp_path / "2024-06-07.tar.zst"
-  zst_path.write_bytes(b"placeholder-zst")
-  captured = {}
-
-  def _fake_decompress(
-    src, dst, zstd_threads, remove_compressed=True, **kwargs
-  ):
-    captured["remove_compressed"] = remove_compressed
-    with tarfile.open(dst, "w") as tf:
-      tf.addfile(tarfile.TarInfo(name="host/raw"), io.BytesIO(b"x"))
-    return True
-
-  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _fake_decompress)
-  assert (
-    helpers.ensure_daily_tar_restored_for_append(
-      str(tar_path), 1, space_gate="growth"
+  raw = tmp_path / "raw"
+  raw.write_bytes(b"x" * 300)
+  with tarfile.open(tar_path, "w") as tf:
+    tf.add(str(raw), arcname="h/1")
+  data = tar_path.read_bytes()
+  if "zst" in sealed:
+    subprocess.run(
+      ["zstd", "-q", "-o", str(tar_path) + ".zst", str(tar_path)], check=True
     )
-    is True
+  if "gz" in sealed:
+    (tmp_path / "2024-06-07.tar.gz").write_bytes(gzip.compress(data))
+  before = sorted(p.name for p in tmp_path.iterdir() if ".tar." in p.name)
+  tar_path.unlink()
+  assert helpers.ensure_daily_tar_restored_for_append(
+    str(tar_path), 1, space_gate="growth"
   )
-  assert captured.get("remove_compressed") is False
-  assert zst_path.is_file()
+  assert tar_path.read_bytes()[:512] == data[:512]
+  after = sorted(p.name for p in tmp_path.iterdir() if ".tar." in p.name)
+  assert [n for n in after if not n.endswith(".lock")] == before
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_restored_gz_dropped_only_through_gate(tmp_path, monkeypatch):
+  """R4/Q14: a gz restored for append goes only after the verified reseal."""
+  import gzip
+
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_path = tmp_path / "2024-06-08.tar"
+  gz_path = tmp_path / "2024-06-08.tar.gz"
+  raw = tmp_path / "raw"
+  raw.write_bytes(b"y" * 400)
+  with tarfile.open(tar_path, "w") as tf:
+    tf.add(str(raw), arcname="h/1")
+  gz_path.write_bytes(gzip.compress(tar_path.read_bytes()))
+  tar_path.unlink()
+  assert helpers.ensure_daily_tar_restored_for_append(
+    str(tar_path), 1, space_gate="growth"
+  )
+  assert gz_path.exists() and tar_path.exists()
+  gate_calls = []
+  real_gate = helpers.unlink_legacy_gz_verified
+  monkeypatch.setattr(
+    helpers,
+    "unlink_legacy_gz_verified",
+    lambda *a, **k: gate_calls.append(a[0]) or real_gate(*a, **k),
+  )
+  assert helpers._seal_one_daily_tar(
+    str(tar_path),
+    str(tar_path) + ".zst",
+    str(gz_path),
+    zstd_threads=1,
+    compress_level=3,
+    keep_uncompressed_tar=True,
+    log_fn=None,
+    remaining_raw_by_gz=None,
+    force_remove_uncompressed_tar=False,
+  )
+  assert gate_calls == [str(gz_path)]
+  assert not gz_path.exists() and os.path.isfile(str(tar_path) + ".zst")
 
 
 def test_ensure_daily_tar_restored_does_not_treat_empty_dest_as_present(
@@ -8771,10 +8391,8 @@ def test_ensure_daily_tar_restored_does_not_treat_empty_dest_as_present(
   zst_path.write_bytes(b"placeholder-zst")
   called = []
 
-  def _fake_decompress(
-    src, dst, zstd_threads, remove_compressed=True, **kwargs
-  ):
-    del zstd_threads, remove_compressed, kwargs
+  def _fake_decompress(src, dst, zstd_threads, **kwargs):
+    del zstd_threads, kwargs
     called.append((src, dst))
     with tarfile.open(dst, "w") as tf:
       tf.addfile(tarfile.TarInfo(name="host/raw"), io.BytesIO(b"x"))
@@ -8866,10 +8484,8 @@ def test_ensure_restore_does_not_build_full_maint_snapshot(
     snapshot_calls.append(1)
     raise AssertionError("must not build full maint snapshot on restore")
 
-  def _fake_decompress(
-    src, dst, zstd_threads, remove_compressed=True, **kwargs
-  ):
-    decomp_calls.append((src, remove_compressed))
+  def _fake_decompress(src, dst, zstd_threads, **kwargs):
+    decomp_calls.append(src)
     with tarfile.open(dst, "w") as tf:
       tf.addfile(tarfile.TarInfo(name="host/raw"), io.BytesIO(b"x"))
     return True
@@ -8885,8 +8501,8 @@ def test_ensure_restore_does_not_build_full_maint_snapshot(
     is True
   )
   assert snapshot_calls == []
-  assert len(decomp_calls) == 1
-  assert decomp_calls[0][1] is False
+  assert decomp_calls == [str(zst_path)]
+  assert zst_path.exists()
 
 
 def test_populate_uses_tar_when_sealed_missing_even_if_not_dirty_mtime(

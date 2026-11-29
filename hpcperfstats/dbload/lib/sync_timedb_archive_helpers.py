@@ -9,6 +9,15 @@ Attributes:
   ARCHIVE_SKIP_MISSING_PATH: Attribute.
   ARCHIVE_SKIP_UNRESOLVED_DAY: Attribute.
   INGEST_PARSE_FAILED_QUARANTINE_REASON: Attribute.
+  GZ_PROOF_MULTISET: Gz unlink gate proof for a convert: the placed zst is
+    byte-identical to the gz (ordered listing, duplicates included).
+  GZ_PROOF_CHOSEN: Gz unlink gate proof for a drop or merge: the placed zst
+    holds the chosen copy of every expected member key.
+  _GZ_STREAM_CHUNK: Read size of the gate's archive hashing streams.
+  _GZ_GATE_LOG_INTERVAL_S: Minimum seconds between two ``legacy gz kept``
+    ERROR lines for one gz identity.
+  _GZ_GATE_LOG_STATE: Rate-limit state of those ERROR lines.
+  _GZ_GATE_LOG_STATE_MAX: Bound on ``_GZ_GATE_LOG_STATE`` keys.
   MIGRATE_GZ_STATUS_CONVERTED: Attribute.
   MIGRATE_GZ_STATUS_DROPPED_ONLY: Attribute.
   MIGRATE_GZ_STATUS_FAILED: Attribute.
@@ -66,6 +75,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import re
 import shutil
@@ -75,10 +85,10 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.dbload.lib.archive_compress import (
@@ -121,6 +131,7 @@ from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
   iter_bounded_thread_pool,
 )
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
+  _fsync_dir,
   recover_interrupted_append,
 )
 from hpcperfstats.dbload.lib.zstd_cli import (
@@ -129,6 +140,7 @@ from hpcperfstats.dbload.lib.zstd_cli import (
   drop_page_cache_for_paths,
   zstd_compress_tar_to_file,
   zstd_compressed_archive_pipe_readable,
+  zstd_executable,
   zstd_gzip_supported,
   zstd_test,
 )
@@ -1449,6 +1461,12 @@ _DAILY_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 STREAM_ARCHIVE_TASK = "stream_archive"
 
+GZ_PROOF_MULTISET = "multiset"
+GZ_PROOF_CHOSEN = "chosen_set"
+_GZ_STREAM_CHUNK = 8 << 20
+_GZ_GATE_LOG_INTERVAL_S = 3600.0
+_GZ_GATE_LOG_STATE_MAX = 4096
+_GZ_GATE_LOG_STATE: dict[str, list[float]] = {}
 MIGRATE_GZ_STATUS_CONVERTED = "converted"
 MIGRATE_GZ_STATUS_DROPPED_ONLY = "dropped_only"
 MIGRATE_GZ_STATUS_SKIPPED_LOCKED = "skipped_locked"
@@ -2750,29 +2768,6 @@ def _populate_tar_file_read_lock_wait(target_path: str) -> Any:
   return file_read_lock_wait(target_path, timeout_seconds=timeout)
 
 
-def _decompress_should_unlink_compressed(tar_path: str) -> Any:
-  """
-  Whether restore may unlink the sealed sibling after materialize.
-
-  Restore hot path must **never** build a full maintenance / remaining-raw
-  census (gated prewarm stall). Day-close tar-drop owns sealed unlink after
-  blocking remaining-raw is empty. While a sealed sibling exists, keep it.
-
-  Args:
-    tar_path (str): String for tar path.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _decompress_should_unlink_compressed("x")  # doctest: +SKIP
-  """
-  if not tar_path:
-    return True
-  zst_path, gz_path = compressed_sibling_paths(tar_path)
-  return not (os.path.isfile(zst_path) or os.path.isfile(gz_path))
-
-
 def _populate_should_use_tar_scan(
   tar_path: str,
   zst_path: str,
@@ -3684,7 +3679,6 @@ def ensure_daily_tar_restored_for_append(
   need = 0 if space_gate == "off" else sp.restore_bytes_estimate(tar_path)
   with sp.reserving(f"restore:{tar_path}", need, tar_path=tar_path):
     zst_path, gz_path = compressed_sibling_paths(tar_path)
-    remove_compressed = _decompress_should_unlink_compressed(tar_path)
     sealed = (
       zst_path
       if os.path.isfile(zst_path)
@@ -3692,7 +3686,7 @@ def ensure_daily_tar_restored_for_append(
     )
     if sealed:
       log_print(
-        f"INFO: archive decompress restore begin tar={tar_path} from={sealed} remove_compressed={remove_compressed}",
+        f"INFO: archive decompress restore begin tar={tar_path} from={sealed}",
         flush=True,
       )
     for sealed_src in (zst_path, gz_path):
@@ -3702,11 +3696,10 @@ def ensure_daily_tar_restored_for_append(
         sealed_src,
         tar_path,
         zstd_threads,
-        remove_compressed=remove_compressed,
         wait_for_other_owner=wait_for_other_owner,
       ):
         log_print(
-          f"INFO: archive decompress restore tar={tar_path} from={sealed_src} remove_compressed={remove_compressed}",
+          f"INFO: archive decompress restore tar={tar_path} from={sealed_src}",
           flush=True,
         )
         return True
@@ -3820,7 +3813,6 @@ def replace_corrupt_tar_from_compressed_backup(
       os.remove(rebuild)
   except OSError:
     pass
-  remove_compressed = _decompress_should_unlink_compressed(tar_path)
   restored = False
   try:
     for sealed_src in (zst_path, gz_path):
@@ -3830,7 +3822,6 @@ def replace_corrupt_tar_from_compressed_backup(
         sealed_src,
         rebuild,
         zstd_threads,
-        remove_compressed=remove_compressed,
         restore_reason="corrupt_tar",
         restore_caller="replace_corrupt_tar_from_compressed_backup",
         already_locked=False,
@@ -8830,62 +8821,752 @@ def compare_compressed_archive_members(
   )
 
 
-def drop_legacy_gz_if_equivalent_to_zst(
-  gz_path: str,
-  zst_path: str,
-  log_fn: Any = log_print,
-  *,
-  gz_members: Any | None = None,
-  zst_members: Any | None = None,
-  already_locked: bool = False,
-) -> None:
+class ArchiveMemberDigest(NamedTuple):
   """
-  Remove legacy ``.tar.gz`` when all gzip members match in ``.tar.zst``.
+  One regular-file member of a streamed archive, with its content hash.
+
+  Attributes:
+    key: Member key (``<node>/<epoch>``, ``get_tar_member_name``).
+    name: Member name as stored in the archive.
+    size: Byte size from the header (equal to the bytes read).
+    mtime: Header modification time (seconds, float).
+    sha256: Hex SHA-256 of the member bytes.
+  """
+
+  key: str
+  name: str
+  size: int
+  mtime: float
+  sha256: str
+
+
+class ArchiveStreamDigest(NamedTuple):
+  """
+  Whole-stream hash and ordered member listing of one decompressed archive.
+
+  Attributes:
+    stream_sha256: Hex SHA-256 of the complete decompressed tar stream.
+    members: Regular-file members in archive order, duplicates included.
+  """
+
+  stream_sha256: str
+  members: tuple[ArchiveMemberDigest, ...]
+
+
+class MemberCopy(NamedTuple):
+  """
+  One candidate copy of a member key for the shared largest-wins rule.
+
+  Attributes:
+    size: Byte size.
+    mtime: Header modification time (seconds); 0.0 when unknown.
+    sha256: Hex SHA-256, or ``""`` when the caller compared sizes only.
+    source: Archive the copy lives in: ``zst``, ``gz`` or ``tar``.
+    index: Position in its archive (later duplicates break size ties).
+    name: Stored member name.
+  """
+
+  size: int
+  mtime: float
+  sha256: str
+  source: str
+  index: int
+  name: str
+
+
+class _HashingTeeReader:
+  """
+  File-like reader that hashes every byte read and can copy it to a sink.
+
+  ``tarfile`` stream mode reads through it, so the whole-stream SHA-256 and
+  the byte count cover exactly the bytes the tar parser saw; ``drain`` reads
+  the rest (end-of-archive padding) so the hash covers the full stream.
+
+  Attributes:
+    nbytes: Bytes read so far (the progress counter of the idle watchdog).
+    _raw: Wrapped binary pipe.
+    _sink: Binary writer that receives a copy of every byte, or None.
+    _hash: Running SHA-256 of every byte read.
+  """
+
+  def __init__(self, raw: Any, sink: Any | None = None) -> None:
+    """
+    Wrap ``raw`` (a binary pipe) and optionally tee into ``sink``.
+
+    Args:
+      raw (Any): Binary file object with ``read``.
+      sink (Any | None): Binary file object with ``write``, or None.
+
+    Returns:
+      None
+
+    Examples:
+      >>> import io
+      >>> _HashingTeeReader(io.BytesIO(b"ab")).read(1)
+      b'a'
+    """
+    self._raw = raw
+    self._sink = sink
+    self._hash = hashlib.sha256()
+    self.nbytes = 0
+
+  def read(self, size: int = -1) -> bytes:
+    """
+    Read up to ``size`` bytes, hash them and copy them to the sink.
+
+    Args:
+      size (int): Maximum bytes; negative reads to EOF.
+
+    Returns:
+      bytes: The bytes read (empty at EOF).
+
+    Examples:
+      >>> import io
+      >>> _HashingTeeReader(io.BytesIO(b"ab")).read()
+      b'ab'
+    """
+    data = (
+      self._raw.read(size)
+      if size is not None and size >= 0
+      else (self._raw.read())
+    )
+    if data:
+      self._hash.update(data)
+      self.nbytes += len(data)
+      if self._sink is not None:
+        self._sink.write(data)
+    return data
+
+  def drain(self) -> None:
+    """
+    Read and hash everything left in the stream.
+
+    Returns:
+      None
+
+    Examples:
+      >>> import io
+      >>> r = _HashingTeeReader(io.BytesIO(b"abc"))
+      >>> r.drain()
+      >>> r.nbytes
+      3
+    """
+    while self.read(_GZ_STREAM_CHUNK):
+      pass
+
+  def hexdigest(self) -> str:
+    """
+    Return the SHA-256 of every byte read so far.
+
+    Returns:
+      str: Hex digest.
+
+    Examples:
+      >>> import io
+      >>> len(_HashingTeeReader(io.BytesIO(b"")).hexdigest())
+      64
+    """
+    return self._hash.hexdigest()
+
+
+def file_identity(path: str) -> tuple[int, int, int, int] | None:
+  """
+  Return ``(st_dev, st_ino, st_size, st_mtime_ns)`` of ``path``, or None.
+
+  The gz unlink gate snapshots this before a proof and rechecks it under the
+  write lock, so a file replaced or rewritten in between is never unlinked.
 
   Args:
-    gz_path (str): String for gz path.
-    zst_path (str): String for zst path.
-    log_fn (Any): Callable invoked by this helper.
-    gz_members (Any | None): One of ``Any``, ``None``.
-    zst_members (Any | None): One of ``Any``, ``None``.
-    already_locked (bool): Skip gzip fnctl when the caller holds the gz write
-    lock.
+    path (str): File path.
+
+  Returns:
+    tuple[int, int, int, int] | None: Identity, or None when missing.
+
+  Examples:
+    >>> file_identity("/nonexistent/2026-01-01.tar.gz") is None
+    True
+  """
+  try:
+    st = os.stat(path)
+  except OSError:
+    return None
+  return (int(st.st_dev), int(st.st_ino), int(st.st_size), st.st_mtime_ns)
+
+
+def _decompress_argv(path: str) -> list[str]:
+  """
+  Return the ``zstd -dc`` argv that decompresses ``path`` to stdout.
+
+  Args:
+    path (str): ``.tar.gz`` (read with ``--format=gzip``) or ``.tar.zst``.
+
+  Returns:
+    list[str]: Argv.
+
+  Examples:
+    >>> _decompress_argv("/a/2026-01-01.tar.gz")[-3:]
+    ['--format=gzip', '--', '/a/2026-01-01.tar.gz']
+  """
+  fmt = ["--format=gzip"] if str(path).endswith(".gz") else []
+  return [zstd_executable(), "-dc", "-q", *fmt, "--", str(path)]
+
+
+def stream_archive_member_digests(
+  path: str,
+  *,
+  sink: Any | None = None,
+  checkpoint: Callable[[], None] | None = None,
+  stage: str = "migrate_legacy_gz",
+  idle_s: float | None = None,
+) -> ArchiveStreamDigest:
+  """
+  Decompress ``path`` once and hash the stream and every regular member.
+
+  One T2 read: ``zstd -dc`` (``--format=gzip`` for ``.tar.gz``) feeds a
+  ``tarfile`` stream parser through a hashing reader, the same contract as
+  the offline ``migrate_daily_archive_gz_to_zst.sh`` member hasher. With
+  ``sink`` every decompressed byte is also written there (the convert's
+  compressor stdin). Fails closed: a nonzero ``zstd`` exit (CRC, length or
+  frame checksum error), a tar parse error, a short member, or no progress for
+  ``idle_s`` (``sync_ingest_stall_idle_s``; the child is killed) raises.
+
+  Args:
+    path (str): Archive to read.
+    sink (Any | None): Binary writer that receives every decompressed byte.
+    checkpoint (Callable[[], None] | None): Called once per member (day_close
+      yield poll); may raise to stop the stream.
+    stage (str): Progress SOP stage token.
+    idle_s (float | None): Idle window; None reads the INI value.
+
+  Returns:
+    ArchiveStreamDigest: Stream hash and ordered member listing.
+
+  Raises:
+    RuntimeError: ``zstd`` exited nonzero, or a member was short.
+    ProgressIdleError: The stream made no progress for ``idle_s``.
+    tarfile.TarError: The decompressed bytes are not a valid tar.
+    Exception: Any error from ``checkpoint`` or the sink (for example
+      ``DayCloseYieldError``, ``BrokenPipeError``), after the decompressor is
+      killed.
+
+  Examples:
+    >>> stream_archive_member_digests("/nonexistent.tar.zst")  # doctest: +SKIP
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+    ProgressIdleError,
+    _kill_process_group,
+    log_progress_sop,
+  )
+
+  window = float(
+    cfg.get_sync_ingest_stall_idle_s() if idle_s is None else idle_s
+  )
+  with tempfile.TemporaryFile() as err:
+    proc = subprocess.Popen(
+      _decompress_argv(path),
+      stdout=subprocess.PIPE,
+      stderr=err,
+      start_new_session=True,
+    )
+    reader = _HashingTeeReader(proc.stdout, sink)
+    finished = threading.Event()
+    stalled = threading.Event()
+
+    def _watch() -> None:
+      """
+      Kill the decompressor when ``reader.nbytes`` stops advancing.
+
+      Returns:
+        None
+
+      Examples:
+        >>> # nested watchdog; started by stream_archive_member_digests
+        >>> None is None
+        True
+      """
+      last, last_mono = reader.nbytes, time.monotonic()
+      while not finished.wait(1.0):
+        now = time.monotonic()
+        advancing = reader.nbytes > last
+        if advancing:
+          last, last_mono = reader.nbytes, now
+        log_progress_sop(
+          stage=stage,
+          path=str(path),
+          advancing=advancing,
+          idle_s=now - last_mono,
+          last_progress=last_mono,
+          metric="bytes",
+        )
+        if window > 0 and now - last_mono >= window:
+          stalled.set()
+          _kill_process_group(proc)
+          return
+
+    watcher = threading.Thread(
+      target=_watch, name="gz-gate-stream-watch", daemon=True
+    )
+    watcher.start()
+    members: list[ArchiveMemberDigest] = []
+    try:
+      with tarfile.open(
+        fileobj=reader, mode="r|", bufsize=_GZ_STREAM_CHUNK
+      ) as tf:
+        for member in tf:
+          if checkpoint is not None:
+            checkpoint()
+          if not member.isreg():
+            continue
+          digest = hashlib.sha256()
+          got = 0
+          fh = tf.extractfile(member)
+          while chunk := fh.read(_GZ_STREAM_CHUNK):
+            digest.update(chunk)
+            got += len(chunk)
+          if got != member.size:
+            raise RuntimeError(
+              f"short member {member.name}: {got} of {member.size} bytes"
+            )
+          members.append(
+            ArchiveMemberDigest(
+              get_tar_member_name(member.name),
+              member.name,
+              int(member.size),
+              float(member.mtime),
+              digest.hexdigest(),
+            )
+          )
+      reader.drain()
+      rc = proc.wait()
+    except BaseException:
+      _kill_process_group(proc)
+      raise
+    finally:
+      finished.set()
+      watcher.join(timeout=5.0)
+      with contextlib.suppress(OSError):
+        proc.stdout.close()
+    if stalled.is_set():
+      raise ProgressIdleError(
+        f"archive stream idle stall stage={stage} path={path}",
+        idle_s=window,
+        path=str(path),
+      )
+    if rc != 0:
+      err.seek(0)
+      tail = err.read()[-500:].decode(errors="replace").strip()
+      raise RuntimeError(f"zstd -dc {path} exited {rc}: {tail}")
+  return ArchiveStreamDigest(reader.hexdigest(), tuple(members))
+
+
+def choose_largest_member(prev: MemberCopy, cand: MemberCopy) -> bool:
+  """
+  Return True when ``cand`` replaces ``prev`` as the kept copy of one key.
+
+  The one member rule for gz merges, seal-guard merges, reconcile and dedupe:
+  the larger size wins. On a size tie inside one archive the later copy wins
+  (dedupe order). Across archives an equal hash keeps the zst copy (no
+  change); otherwise the newer member mtime wins, and an equal mtime keeps
+  the zst copy.
+
+  Args:
+    prev (MemberCopy): Copy kept so far.
+    cand (MemberCopy): Copy being considered.
+
+  Returns:
+    bool: True when ``cand`` wins.
+
+  Examples:
+    >>> a = MemberCopy(5, 1.0, "x", "zst", 0, "h/1")
+    >>> b = MemberCopy(5, 2.0, "y", "gz", 0, "h/1")
+    >>> choose_largest_member(a, b)
+    True
+    >>> choose_largest_member(a, b._replace(mtime=1.0))
+    False
+  """
+  if cand.size != prev.size:
+    return cand.size > prev.size
+  if cand.source == prev.source:
+    return cand.index > prev.index
+  if cand.sha256 and cand.sha256 == prev.sha256:
+    return cand.source == "zst"
+  if cand.mtime != prev.mtime:
+    return cand.mtime > prev.mtime
+  return cand.source == "zst"
+
+
+def chosen_member_copies(
+  *sources: tuple[str, ArchiveStreamDigest],
+) -> tuple[dict[str, MemberCopy], int]:
+  """
+  Apply ``choose_largest_member`` per key across one or more archives.
+
+  Args:
+    *sources (tuple[str, ArchiveStreamDigest]): ``(source, digest)`` pairs;
+      ``source`` is ``zst``, ``gz`` or ``tar``.
+
+  Returns:
+    tuple[dict[str, MemberCopy], int]: Chosen copy per key, and how many keys
+    were settled by the equal-size, equal-mtime, different-hash zst rule.
+
+  Examples:
+    >>> d = ArchiveStreamDigest(
+    ...   "s", (ArchiveMemberDigest("h/1", "a/h/1", 3, 0.0, "x"),)
+    ... )
+    >>> sorted(chosen_member_copies(("gz", d))[0])
+    ['h/1']
+  """
+  chosen: dict[str, MemberCopy] = {}
+  ties: set[str] = set()
+  for source, digest in sources:
+    for index, m in enumerate(digest.members):
+      cand = MemberCopy(m.size, m.mtime, m.sha256, source, index, m.name)
+      prev = chosen.get(m.key)
+      if prev is None:
+        chosen[m.key] = cand
+        continue
+      full_tie = (
+        prev.source != source
+        and prev.size == cand.size
+        and prev.mtime == cand.mtime
+        and prev.sha256 != cand.sha256
+      )
+      if choose_largest_member(prev, cand):
+        chosen[m.key] = cand
+      if full_tie:
+        ties.add(m.key)
+  return chosen, len(ties)
+
+
+def _log_once_per_key(
+  state: dict[str, list[float]],
+  key: str,
+  message: str,
+  *,
+  interval_s: float,
+  log_fn: Any,
+) -> None:
+  """
+  Log ``message`` once per ``key`` per ``interval_s`` with ``suppressed_n=``.
+
+  The first call for a key always logs (no monotonic-clock warm-up).
+
+  Args:
+    state (dict[str, list[float]]): ``key -> [last_log_mono, suppressed]``.
+    key (str): Rate-limit key (for example a gz path plus its identity).
+    message (str): Log line.
+    interval_s (float): Minimum seconds between lines for one key.
+    log_fn (Any): Logger; None drops the line.
 
   Returns:
     None
 
   Examples:
-    >>> drop_legacy_gz_if_equivalent_to_zst("x", "x", None, None, None)
+    >>> out = []
+    >>> s = {}
+    >>> for _ in range(3):
+    ...   _log_once_per_key(
+    ...     s, "k", "m", interval_s=60, log_fn=lambda m, **k: out.append(m)
+    ...   )
+    >>> out
+    ['m']
   """
-  if not os.path.isfile(gz_path) or not os.path.isfile(zst_path):
+  now = time.monotonic()
+  entry = state.get(key)
+  if entry is not None and now - entry[0] < interval_s:
+    entry[1] += 1
     return
-  gz_contained_in_zst, gz_members, zst_members = (
-    compare_compressed_archive_members(
-      gz_path,
-      zst_path,
-      gz_members=gz_members,
-      zst_members=zst_members,
-      already_locked=already_locked,
-    )
+  suppressed = int(entry[1]) if entry is not None else 0
+  state[key] = [now, 0.0]
+  if len(state) > _GZ_GATE_LOG_STATE_MAX:
+    state.pop(next(iter(state)))
+  if log_fn:
+    suffix = f" suppressed_n={suppressed}" if suppressed else ""
+    log_fn(f"{message}{suffix}", flush=True)
+
+
+def _legacy_gz_kept(
+  gz_path: str,
+  reason: str,
+  *,
+  gz_identity: Any,
+  log_fn: Any,
+) -> bool:
+  """
+  Log ``ERROR legacy gz kept`` once per gz identity and return False.
+
+  Args:
+    gz_path (str): The gz that stays on disk.
+    reason (str): Why the gate refused.
+    gz_identity (Any): Identity snapshot (rate-limit key).
+    log_fn (Any): Logger.
+
+  Returns:
+    bool: Always False (the gz was not unlinked).
+
+  Examples:
+    >>> _legacy_gz_kept("/a.tar.gz", "test", gz_identity=None, log_fn=None)
+    False
+  """
+  _log_once_per_key(
+    _GZ_GATE_LOG_STATE,
+    f"{gz_path}:{gz_identity}",
+    f"ERROR legacy gz kept gz={gz_path} reason={reason}",
+    interval_s=_GZ_GATE_LOG_INTERVAL_S,
+    log_fn=log_fn,
   )
-  if gz_contained_in_zst:
-    try:
-      with file_write_lock(gz_path, already_held=already_locked):
-        os.remove(gz_path)
-      if log_fn:
-        log_fn(
-          f"Removed legacy gzip archive after zst equivalence: {gz_path}",
-          flush=True,
+  return False
+
+
+def _placed_matches_expected(
+  placed: ArchiveStreamDigest,
+  *,
+  proof: str,
+  expected: Any,
+) -> str:
+  """
+  Return ``""`` when the placed zst proves ``expected``, else a reason.
+
+  ``multiset`` (a convert, byte-identical): equal stream hash and an equal
+  ordered ``(name, size, sha256)`` listing, duplicates included. ``chosen_set``
+  (drop-only, merge): for every expected key the placed zst's own chosen copy
+  has the expected size and hash.
+
+  Args:
+    placed (ArchiveStreamDigest): Pass-2 digest of the placed zst.
+    proof (str): ``GZ_PROOF_MULTISET`` or ``GZ_PROOF_CHOSEN``.
+    expected (Any): ``ArchiveStreamDigest`` (multiset) or
+      ``dict[str, tuple[int, str]]`` key -> (size, sha256) (chosen set).
+
+  Returns:
+    str: Empty when proven, else the refusal reason.
+
+  Examples:
+    >>> d = ArchiveStreamDigest("s", ())
+    >>> _placed_matches_expected(d, proof=GZ_PROOF_MULTISET, expected=d)
+    ''
+  """
+  if proof == GZ_PROOF_MULTISET:
+    if placed.stream_sha256 != expected.stream_sha256:
+      return "pass2_stream_sha256_mismatch"
+    listing = [(m.name, m.size, m.sha256) for m in placed.members]
+    if listing != [(m.name, m.size, m.sha256) for m in expected.members]:
+      return "pass2_listing_mismatch"
+    return ""
+  if proof != GZ_PROOF_CHOSEN:
+    return f"unknown_proof:{proof}"
+  placed_chosen, _ties = chosen_member_copies(("zst", placed))
+  for key, (size, sha) in expected.items():
+    have = placed_chosen.get(key)
+    if have is None:
+      return f"pass2_member_missing:{key}"
+    if have.size != int(size) or have.sha256 != sha:
+      return f"pass2_member_differs:{key}"
+  return ""
+
+
+def unlink_legacy_gz_verified(
+  gz_path: str,
+  zst_path: str,
+  *,
+  proof: str,
+  gz_identity: tuple[int, int, int, int] | None,
+  expected: Any,
+  already_locked: bool = False,
+  map_source: str | None = None,
+  log_fn: Any = log_print,
+  checkpoint: Callable[[], None] | None = None,
+) -> bool:
+  """
+  The only code that may remove a daily legacy ``.tar.gz``.
+
+  Every gz may be the last copy of its members, so the caller's pass 1 is
+  not enough. The gate itself:
+
+  1. Pass 2: snapshots the placed zst identity, then streams the zst again
+     (fresh ``open`` by path; ``zstd -dc`` checks every frame checksum) and
+     proves ``expected`` (``_placed_matches_expected``).
+  2. Map: writes the sealed member map from the pass-2 listing, never
+     earlier, when ``map_source`` is given or the zst has no valid map.
+  3. Identity: under ``file_write_lock(gz)`` and then
+     ``file_write_lock(zst)`` (the lock a seal takes to replace a zst)
+     rechecks the gz identity from before pass 1 and the zst identity from
+     pass 2, then unlinks the gz and fsyncs the directory.
+
+  Any mismatch, error, timeout or missing file keeps the gz and logs
+  ``ERROR legacy gz kept`` once per gz identity.
+
+  Args:
+    gz_path (str): Legacy daily ``YYYY-MM-DD.tar.gz``.
+    zst_path (str): Sibling ``YYYY-MM-DD.tar.zst`` already placed.
+    proof (str): ``GZ_PROOF_MULTISET`` (convert) or ``GZ_PROOF_CHOSEN``.
+    gz_identity (tuple[int, int, int, int] | None): ``file_identity`` of the
+      gz taken before the caller's pass 1.
+    expected (Any): What pass 2 must prove (see
+      ``_placed_matches_expected``).
+    already_locked (bool): The caller holds the gz write lock.
+    map_source (str | None): Sealed member map ``source`` to write (``gz_
+      convert``, ``gz_merge``); None writes only when the map is invalid.
+    log_fn (Any): Logger.
+    checkpoint (Callable[[], None] | None): Per-member yield poll for the
+      pass-2 stream.
+
+  Returns:
+    bool: True when the gz was unlinked.
+
+  Examples:
+    >>> unlink_legacy_gz_verified(
+    ...   "/nonexistent/2026-01-01.tar.gz",
+    ...   "/nonexistent/2026-01-01.tar.zst",
+    ...   proof=GZ_PROOF_CHOSEN,
+    ...   gz_identity=None,
+    ...   expected={},
+    ...   log_fn=None,
+    ... )
+    False
+  """
+  if gz_identity is None or file_identity(gz_path) != gz_identity:
+    return _legacy_gz_kept(
+      gz_path, "gz_identity_changed", gz_identity=gz_identity, log_fn=log_fn
+    )
+  zst_identity = file_identity(zst_path)
+  zst_map_identity = archive_identity(zst_path)
+  if zst_identity is None:
+    return _legacy_gz_kept(
+      gz_path, "zst_missing", gz_identity=gz_identity, log_fn=log_fn
+    )
+  try:
+    placed = stream_archive_member_digests(zst_path, checkpoint=checkpoint)
+  except (OSError, RuntimeError, tarfile.TarError) as exc:
+    return _legacy_gz_kept(
+      gz_path,
+      f"pass2_read_failed:{type(exc).__name__}",
+      gz_identity=gz_identity,
+      log_fn=log_fn,
+    )
+  refusal = _placed_matches_expected(placed, proof=proof, expected=expected)
+  if refusal:
+    return _legacy_gz_kept(
+      gz_path, refusal, gz_identity=gz_identity, log_fn=log_fn
+    )
+  if (
+    map_source or sealed_members_lookup(zst_path, request_rebuild=False) is None
+  ):
+    write_sealed_member_map(
+      zst_path,
+      {m.name: m.size for m in placed.members},
+      source=map_source or "gz_drop",
+      identity=zst_map_identity,
+    )
+  try:
+    with (
+      file_write_lock(gz_path, already_held=already_locked),
+      file_write_lock(zst_path),
+    ):
+      if file_identity(gz_path) != gz_identity:
+        return _legacy_gz_kept(
+          gz_path, "gz_identity_changed", gz_identity=gz_identity, log_fn=log_fn
         )
-    except OSError as exc:
-      if log_fn:
-        log_fn(f"Could not remove legacy gzip {gz_path}: {exc}", flush=True)
-    return
+      if file_identity(zst_path) != zst_identity:
+        return _legacy_gz_kept(
+          gz_path,
+          "zst_identity_changed",
+          gz_identity=gz_identity,
+          log_fn=log_fn,
+        )
+      os.unlink(gz_path)
+      _fsync_dir(os.path.dirname(os.path.abspath(gz_path)))
+  except (OSError, TimeoutError) as exc:
+    return _legacy_gz_kept(
+      gz_path,
+      f"unlink_failed:{type(exc).__name__}",
+      gz_identity=gz_identity,
+      log_fn=log_fn,
+    )
   if log_fn:
     log_fn(
-      f"Keeping legacy gzip {gz_path}: member mismatch with {zst_path} (gzip_bytes={sum_member_bytes(gz_members)} zst_bytes={sum_member_bytes(zst_members)} gzip_members={len(gz_members)} zst_members={len(zst_members)})",
+      f"Removed legacy gzip archive after zst equivalence: {gz_path}",
       flush=True,
     )
+  return True
+
+
+def drop_legacy_gz_if_equivalent_to_zst(
+  gz_path: str,
+  zst_path: str,
+  log_fn: Any = log_print,
+  *,
+  already_locked: bool = False,
+  checkpoint: Callable[[], None] | None = None,
+) -> bool:
+  """
+  Remove the legacy ``.tar.gz`` when the ``.tar.zst`` holds every chosen copy.
+
+  Drop-only check (chosen set, every caller: the post-seal drop, the stage's
+  gz+zst day, a convert's restart): stream the gz and the zst once each
+  (name, size, sha256 per member) and drop only when, for every gz member
+  key, the zst's chosen copy has the size and sha256 of the gz's chosen copy
+  (largest per key, ``choose_largest_member``); the gate then re-reads the
+  zst (pass 2) before the unlink. Smaller in-archive duplicate copies in the
+  gz are not required. Any other difference keeps the gz; the day_close
+  ``migrate_legacy_gz`` stage then union-merges the two archives.
+
+  Args:
+    gz_path (str): Legacy daily gzip archive.
+    zst_path (str): Sibling ``.tar.zst``.
+    log_fn (Any): Logger.
+    already_locked (bool): The caller holds the gz write lock.
+    checkpoint (Callable[[], None] | None): Per-member yield poll.
+
+  Returns:
+    bool: True when the gz was unlinked.
+
+  Examples:
+    >>> drop_legacy_gz_if_equivalent_to_zst(
+    ...   "/nonexistent/2026-01-01.tar.gz", "/nonexistent/2026-01-01.tar.zst"
+    ... )
+    False
+  """
+  if not os.path.isfile(gz_path) or not os.path.isfile(zst_path):
+    return False
+  gz_identity = file_identity(gz_path)
+  try:
+    gz_digest = stream_archive_member_digests(gz_path, checkpoint=checkpoint)
+    zst_digest = stream_archive_member_digests(zst_path, checkpoint=checkpoint)
+  except (OSError, RuntimeError, tarfile.TarError) as exc:
+    return _legacy_gz_kept(
+      gz_path,
+      f"pass1_read_failed:{type(exc).__name__}",
+      gz_identity=gz_identity,
+      log_fn=log_fn,
+    )
+  gz_chosen, _ = chosen_member_copies(("gz", gz_digest))
+  zst_chosen, _ = chosen_member_copies(("zst", zst_digest))
+  expected = {k: (c.size, c.sha256) for k, c in gz_chosen.items()}
+  differ = []
+  for key, want in sorted(expected.items()):
+    have = zst_chosen.get(key)
+    if have is None or (have.size, have.sha256) != want:
+      differ.append(key)
+  if differ:
+    if log_fn:
+      log_fn(
+        f"Keeping legacy gzip {gz_path}: member mismatch with {zst_path} "
+        f"(gzip_members={len(expected)} zst_members={len(zst_chosen)} "
+        f"differ_n={len(differ)} sample={differ[0]})",
+        flush=True,
+      )
+    return False
+  return unlink_legacy_gz_verified(
+    gz_path,
+    zst_path,
+    proof=GZ_PROOF_CHOSEN,
+    gz_identity=gz_identity,
+    expected=expected,
+    already_locked=already_locked,
+    log_fn=log_fn,
+    checkpoint=checkpoint,
+  )
 
 
 def _seal_skip_existing_zst_equivalent(
@@ -9196,7 +9877,7 @@ def _seal_one_daily_tar(
 
   set_daemon_thread_title("", script_name="sync_timedb.py", role="archive-seal")
   try:
-    zst_members = atomic_seal_tar_to_zst(
+    sealed_members = atomic_seal_tar_to_zst(
       tar_path,
       zst_path,
       zstd_threads,
@@ -9206,12 +9887,10 @@ def _seal_one_daily_tar(
       remaining_raw_by_gz=remaining_raw_by_gz,
       force_remove_uncompressed_tar=force_remove_uncompressed_tar,
     )
-    drop_legacy_gz_if_equivalent_to_zst(
-      gz_path,
-      zst_path,
-      log_fn=log_fn,
-      zst_members=zst_members,
-    )
+    # A refused or failed seal proves nothing new about the zst, so the
+    # drop's two archive streams wait for a seal that placed or kept one.
+    if isinstance(sealed_members, dict):
+      drop_legacy_gz_if_equivalent_to_zst(gz_path, zst_path, log_fn=log_fn)
   except (subprocess.CalledProcessError, RuntimeError, TimeoutError) as exc:
     stderr = str(getattr(exc, "stderr", "") or "").strip()[-500:]
     if log_fn:
@@ -9448,7 +10127,7 @@ def _migrate_one_daily_legacy_gz_locked(
     if not os.path.isfile(seal_tar_path):
       return MIGRATE_GZ_STATUS_FAILED
     try:
-      zst_members = atomic_seal_tar_to_zst(
+      atomic_seal_tar_to_zst(
         seal_tar_path,
         zst_path,
         zstd_threads,
@@ -9470,7 +10149,6 @@ def _migrate_one_daily_legacy_gz_locked(
         gz_path,
         zst_path,
         log_fn=log_fn,
-        zst_members=zst_members,
         already_locked=gz_already_locked,
       )
     if os.path.isfile(gz_path):
@@ -9478,7 +10156,7 @@ def _migrate_one_daily_legacy_gz_locked(
     return MIGRATE_GZ_STATUS_CONVERTED
 
   if os.path.isfile(zst_path):
-    gz_contained, gz_members, zst_members = compare_compressed_archive_members(
+    gz_contained, _, _ = compare_compressed_archive_members(
       gz_path,
       zst_path,
       already_locked=gz_already_locked,
@@ -9488,8 +10166,6 @@ def _migrate_one_daily_legacy_gz_locked(
         gz_path,
         zst_path,
         log_fn=log_fn,
-        gz_members=gz_members,
-        zst_members=zst_members,
         already_locked=gz_already_locked,
       )
       if os.path.isfile(gz_path):
@@ -9510,8 +10186,6 @@ def _migrate_one_daily_legacy_gz_locked(
     return _seal_and_drop()
 
   if os.path.isfile(gz_path):
-    # The caller already holds the gz_path write lock; the advisory lock is not
-    # reentrant, so decompress must not take it again via remove_compressed.
     temp_tar_path = tar_path
     remove_temp_tar_after = False
     if decompress_tmp_dir:
@@ -9537,7 +10211,6 @@ def _migrate_one_daily_legacy_gz_locked(
       gz_path,
       temp_tar_path,
       zstd_threads,
-      remove_compressed=False,
     ):
       if log_fn:
         log_fn(
