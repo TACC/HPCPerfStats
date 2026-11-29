@@ -1,6 +1,7 @@
 """
-XALT database models: run, join_run_object, lib. Used for executable path and
-  library info per job (read via views).
+XALT database models: run, join_run_object, lib, join_link_object, link. The
+  job detail API reads run, join_run_object and lib for executable path and
+  library info per job.
 """
 
 from __future__ import annotations

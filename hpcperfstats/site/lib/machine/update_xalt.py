@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """
-XALT data enrichment script. Uses Django ORM for xalt DB (run, join_run_object,
-lib). Note: Current job_data has no exe, exec_path, cwd, threads or a link to
-Libraries. XALT run data is still queried in views. This script optionally
-iterates by date and logs xalt runs for jobs.
+XALT log script. Uses the Django ORM for the xalt DB (``run``). Note: job_data
+has no exe, exec_path, cwd, threads or a link to libraries; the job detail API
+(``api.job_detail``) queries XALT run data directly. This script iterates
+job_data by end date and logs each job's XALT exec paths.
 """
 
 from __future__ import annotations
