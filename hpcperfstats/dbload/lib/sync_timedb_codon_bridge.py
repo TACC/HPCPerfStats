@@ -24,7 +24,6 @@ Attributes:
     Codon worker processes (tests).
   CODON_PARSE_DIR: Baked pyext directory (``/opt/hpcperfstats/codon_parse``).
   MAX_CODON_SLOTS: Hard cap matching Codon kernel banks (128).
-  DEFAULT_CONTEXT_POOL_FRACTION: Default stripe fraction (1.0).
   _codon_mod: Cached imported Codon extension module or ``False`` if unavailable.
   _codon_probe_done: Whether the import probe has run once.
   _codon_gil_ok: True when FT build kept GIL off after Codon import.
@@ -79,7 +78,6 @@ MAX_CODON_SLOTS = 128
 # Reserved carry key the kernel reads its sentinel bridge limit from
 # (``feed_collapse.CARRY_BRIDGE_MAX_KEY``).
 CODON_CARRY_BRIDGE_MAX_KEY = "\0cfg\0bridge_max"
-DEFAULT_CONTEXT_POOL_FRACTION = 1.0
 _sticky_codon_slot = threading.local()
 
 _codon_mod: Any | bool | None = None
@@ -156,36 +154,6 @@ def _is_free_threaded_build() -> bool:
     return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
   except Exception:
     return False
-
-
-def derive_codon_context_pool_size(
-  parse_pool: int,
-  fraction: float = DEFAULT_CONTEXT_POOL_FRACTION,
-) -> int:
-  """
-  Derive striped Codon slot count from ingest parse width.
-
-  Args:
-    parse_pool (int): ``sync_ingest_pool_processes`` (or test override).
-    fraction (float): Share of ``parse_pool`` to use as slots
-      (``DEFAULT_CONTEXT_POOL_FRACTION`` gives one slot per parse thread).
-
-  Returns:
-    int: ``N`` in ``[1, MAX_CODON_SLOTS]``.
-
-  Examples:
-    >>> derive_codon_context_pool_size(64, 0.5)
-    32
-    >>> derive_codon_context_pool_size(64, 0.125)
-    8
-  """
-  pool = max(1, int(parse_pool))
-  frac = float(fraction)
-  if frac <= 0.0:
-    return 1
-  if frac >= 1.0:
-    return min(MAX_CODON_SLOTS, pool)
-  return min(MAX_CODON_SLOTS, max(1, round(pool * frac)))
 
 
 def _configure_slot_pool(n: int) -> None:
@@ -735,7 +703,7 @@ def _popen_rpc(
   JSON (pickle forbidden); see ``codon_process_worker``.
 
   Args:
-    kind (str): ``fp`` or ``parse``.
+    kind (str): ``parse`` (line-batch request kind).
     lines (list[str]): Stats lines.
     carry_raw (dict[str, list[float]] | None): ``parse`` only — cross-flush
       counter carry to seed before this window.
@@ -766,15 +734,6 @@ def _popen_rpc(
       frame = encode_request(kind, list(lines), carry_raw, carry_arc, exclude)
       proc.stdin.write(frame)
       proc.stdin.flush()
-      if kind == "fp":
-        hdr = proc.stdout.read(_RESP_HDR.size)
-        if not hdr or len(hdr) < _RESP_HDR.size:
-          raise RuntimeError(_codon_worker_eof(proc))
-        _ver, _status, n = struct.unpack_from("!BBI", hdr, 0)
-        body = proc.stdout.read(n) if n else b""
-        if len(body) < n:
-          raise RuntimeError(_codon_worker_eof(proc))
-        return decode_response(kind, hdr + body)
       return _popen_read_parse_response(proc)
   finally:
     _release_codon_worker(worker, sticky=sticky)
@@ -791,7 +750,7 @@ def _call_via_codon_process_pool(
   Run Codon ``kind`` on the Popen worker pool; update occupancy.
 
   Args:
-    kind (str): ``fp`` or ``parse``.
+    kind (str): ``parse`` (line-batch request kind).
     lines (list[str]): Stats lines.
     carry_raw (dict[str, list[float]] | None): ``parse`` only — cross-flush
       counter carry to seed before this window.
@@ -853,39 +812,6 @@ def shutdown_codon_parse_pool() -> None:
     >>> shutdown_codon_parse_pool()
   """
   _shutdown_codon_pool()
-
-
-def reset_codon_bridge_for_tests() -> None:
-  """
-  Clear the cached Codon extension probe (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_codon_bridge_for_tests()
-  """
-  global _codon_mod, _codon_probe_done, _codon_gil_ok, _slot_held
-  _shutdown_codon_pool()
-  _codon_mod = None
-  _codon_probe_done = False
-  _codon_gil_ok = False
-  _slot_held = 0
-  _configure_slot_pool(1)
-
-
-def codon_parse_available() -> bool:
-  """
-  Return whether a Codon parse extension is importable and enabled.
-
-  Returns:
-    bool: True when the extension module loaded successfully.
-
-  Examples:
-    >>> isinstance(codon_parse_available(), bool)
-    True
-  """
-  return _load_codon_module() is not None
 
 
 def codon_ingest_parse_enabled() -> bool:
@@ -1231,34 +1157,6 @@ def _load_codon_module_locked() -> Any | None:
   return mod
 
 
-def _invoke_mod_fn(mod: Any, name: str, lines: list[str], slot: int) -> Any:
-  """
-  Call ``mod.name(lines, slot)`` with one-arg fallback for test doubles.
-
-  Args:
-    mod (Any): Loaded extension or fake module.
-    name (str): Attribute name of the callable.
-    lines (list[str]): Stats lines.
-    slot (int): Stripe slot index.
-
-  Returns:
-    Any: Callable return value.
-
-  Examples:
-    >>> class _M:
-    ...   @staticmethod
-    ...   def feed_and_collapse_fingerprint(lines, slot=0):
-    ...     return (0, 0, 0.0, 0.0)
-    >>> _invoke_mod_fn(_M(), "feed_and_collapse_fingerprint", [], 0)
-    (0, 0, 0.0, 0.0)
-  """
-  fn = getattr(mod, name)
-  try:
-    return fn(list(lines), slot)
-  except TypeError:
-    return fn(list(lines))
-
-
 def _invoke_parse_mod_fn(
   mod: Any,
   lines: list[str],
@@ -1457,51 +1355,6 @@ def _finish_codon_parse_result(
         carry.codon_parsed_host_rows = result.get("parsed_host_rows")
     return stats, procs
   return result
-
-
-def try_codon_feed_collapse_fingerprint(
-  lines: list[str],
-) -> dict[str, Any] | None:
-  """
-  Run Codon feed+collapse fingerprint on ``lines``, or None to use CPython.
-
-  Args:
-    lines (list[str]): Stats file text lines (same contract as feed_lines).
-
-  Returns:
-    dict[str, Any] | None: Fingerprint keys ``raw_stats``, ``collapsed_rows``,
-    ``collapsed_value_sum``, ``proc_rows`` when Codon ran; otherwise None.
-
-  Examples:
-    >>> try_codon_feed_collapse_fingerprint([]) is None or isinstance(
-    ...   try_codon_feed_collapse_fingerprint([]), dict
-    ... )
-    True
-  """
-  mod = _load_codon_module()
-  if mod is None:
-    return None
-
-  try:
-    if _use_codon_process_pool():
-      raw_stats, collapsed_rows, value_sum, proc_rows = (
-        _call_via_codon_process_pool("fp", lines)
-      )
-    else:
-      raw_stats, collapsed_rows, value_sum, proc_rows = _call_with_slot_lock(
-        lambda *, slot: _invoke_mod_fn(
-          mod, "feed_and_collapse_fingerprint", lines, slot
-        )
-      )
-  except Exception as exc:
-    logger.warning("codon feed_and_collapse failed; using CPython: %s", exc)
-    return None
-  return {
-    "raw_stats": int(raw_stats),
-    "collapsed_rows": int(collapsed_rows),
-    "collapsed_value_sum": float(value_sum),
-    "proc_rows": int(proc_rows),
-  }
 
 
 def try_codon_parse_collapse(

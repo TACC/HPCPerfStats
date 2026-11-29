@@ -1772,45 +1772,6 @@ def enqueue_list_job(
   return store.enqueue_list(kind, identity, dedupe=dedupe)
 
 
-def claim_ingest_job(
-  store: SyncTimedbJobStore,
-  *,
-  band: str,
-  owner_token: str,
-  ttl_s: int | None = None,
-  now_s: float | None = None,
-  probe_depth: int | None = None,
-) -> ClaimedJob | None:
-  """
-  Claim one ingest job from a score band.
-
-  Args:
-    store (SyncTimedbJobStore): In-process job store.
-    band (str): hot or catchup.
-    owner_token (str): Token from make_lease_owner_token.
-    ttl_s (int | None): Deadline override.
-    now_s (float | None): Clock override for tests.
-    probe_depth (int | None): Unused leftover from the probe loop.
-
-  Returns:
-    ClaimedJob | None: Claim, or None when the band has no free work.
-
-  Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
-    >>> claim_ingest_job(store, band="hot", owner_token="n:h:b:1") is None
-    True
-  """
-  del probe_depth
-  jobs = store.claim_ingest(
-    band=band,
-    owner_token=owner_token,
-    ttl_s=ttl_s,
-    now_s=now_s,
-    max_n=1,
-  )
-  return jobs[0] if jobs else None
-
-
 def claim_list_job(
   store: SyncTimedbJobStore,
   *,
@@ -2121,65 +2082,6 @@ def read_job_payload_field(
     )
 
 
-def read_job_fingerprint(
-  store: SyncTimedbJobStore,
-  *,
-  kind: str,
-  identity: str,
-) -> str:
-  """
-  Return the stored fingerprint for a job identity, or empty.
-
-  Args:
-    store (SyncTimedbJobStore): In-process job store.
-    kind (str): Job kind.
-    identity (str): Job identity.
-
-  Returns:
-    str: Fingerprint text, or empty when unset.
-
-  Examples:
-    >>> read_job_fingerprint(
-    ...   SyncTimedbJobStore(""),
-    ...   kind="ingest",
-    ...   identity="/a",
-    ... )
-    ''
-  """
-  with store._lock:
-    return str(
-      store._payloads.get((str(kind), str(identity)), {}).get(
-        "fingerprint",
-      )
-      or "",
-    )
-
-
-def fingerprint_matches_path(path: str, fingerprint: str) -> bool:
-  """
-  Return True when path's current size and mtime match fingerprint.
-
-  Args:
-    path (str): Filesystem path to stat.
-    fingerprint (str): size|mtime_ns from ingest_fingerprint.
-
-  Returns:
-    bool: True when the live stat matches.
-
-  Examples:
-    >>> fingerprint_matches_path("/missing", "1|2")
-    False
-  """
-  text = str(fingerprint or "")
-  if "|" not in text or not path:
-    return False
-  try:
-    st = os.stat(path)
-  except OSError:
-    return False
-  return text == ingest_fingerprint(st.st_size, st.st_mtime_ns)
-
-
 def ingest_band_slot_caps(pool_size: int) -> tuple[int, int]:
   """
   Compute reserved hot and catchup ingest slot caps.
@@ -2446,37 +2348,6 @@ def bump_job_attempt(
       store._mark_dirty_locked()
   store._maybe_persist_locked()
   return nxt
-
-
-def read_job_attempt(
-  store: SyncTimedbJobStore,
-  *,
-  kind: str,
-  identity: str,
-) -> int:
-  """
-  Read the recorded attempt counter for a job identity.
-
-  Args:
-    store (SyncTimedbJobStore): In-process job store.
-    kind (str): Job kind.
-    identity (str): Job identity.
-
-  Returns:
-    int: Attempt count, or 0 when unset.
-
-  Examples:
-    >>> read_job_attempt(SyncTimedbJobStore(""), kind="ingest", identity="x")
-    0
-  """
-  with store._lock:
-    raw = store._payloads.get((str(kind), str(identity)), {}).get(
-      "attempt",
-    )
-  try:
-    return int(raw or 0)
-  except TypeError, ValueError:
-    return 0
 
 
 def read_inflight_entry(
@@ -3133,23 +3004,6 @@ def parse_lease_owner(owner_token: str) -> LeaseOwner:
   return LeaseOwner(nonce, "", "", pid)
 
 
-def parse_lease_owner_pid(owner_token: str) -> int | None:
-  """
-  Return the PID embedded in an owner token.
-
-  Args:
-    owner_token (str): Owner token.
-
-  Returns:
-    int | None: PID, or None when unparsable.
-
-  Examples:
-    >>> parse_lease_owner_pid("n:h:b:7")
-    7
-  """
-  return parse_lease_owner(owner_token).pid
-
-
 def lease_owner_is_locally_evaluable(
   owner: LeaseOwner,
   *,
@@ -3209,53 +3063,6 @@ def _pid_is_alive(pid: int) -> bool:
   except OSError:
     return False
   return True
-
-
-def renew_job_lease(
-  store: SyncTimedbJobStore,
-  *,
-  kind: str,
-  identity: str,
-  owner_token: str,
-  ttl_s: int | None = None,
-  now_s: float | None = None,
-) -> bool:
-  """
-  Extend the in-memory deadline when this owner still holds the claim.
-
-  Args:
-    store (SyncTimedbJobStore): In-process job store.
-    kind (str): Job kind.
-    identity (str): Job identity.
-    owner_token (str): Owner token from the claim.
-    ttl_s (int | None): Deadline override.
-    now_s (float | None): Clock override for tests.
-
-  Returns:
-    bool: True when the claim was still owned and got extended.
-
-  Examples:
-    >>> renew_job_lease(
-    ...   SyncTimedbJobStore(""),
-    ...   kind="ingest",
-    ...   identity="x",
-    ...   owner_token="n:h:b:1",
-    ... )
-    False
-  """
-  if not owner_token:
-    return False
-  ttl = int(job_lease_ttl_seconds() if ttl_s is None else ttl_s)
-  now = time.time() if now_s is None else float(now_s)
-  ident = str(identity)
-  with store._lock:
-    entry = store._inflight.get(kind, {}).get(ident)
-    if entry is None or entry[1] != owner_token:
-      return False
-    _deadline, owner, score = entry
-    store._inflight[kind][ident] = (now + ttl, owner, score)
-    store._leases[(kind, ident)] = owner_token
-    return True
 
 
 def reap_expired_inflight(

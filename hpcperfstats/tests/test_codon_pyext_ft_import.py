@@ -9,15 +9,16 @@ from pathlib import Path
 import pytest
 
 from hpcperfstats.dbload.lib import sync_timedb_codon_bridge as bridge
+from hpcperfstats.tests.codon_bridge_reset import reset_codon_bridge
 
 _PYEXT_DIR = os.environ.get("HPCPERFSTATS_CODON_PYEXT_DIR", "").strip()
 
 
 @pytest.fixture(autouse=True)
 def _reset_bridge():
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   yield
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
 
 def _ft_artifacts_ready() -> bool:
@@ -43,13 +44,11 @@ def test_bridge_ft_pyext_fingerprint_empty(
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
   monkeypatch.delenv(bridge.CODON_EXT_ENV, raising=False)
   monkeypatch.syspath_prepend(_PYEXT_DIR)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   sys.path.insert(0, _PYEXT_DIR)
-  out = bridge.try_codon_feed_collapse_fingerprint([])
-  assert out == {
-    "raw_stats": 0,
-    "collapsed_rows": 0,
-    "collapsed_value_sum": 0.0,
-    "proc_rows": 0.0,
-  }
-  assert bridge.codon_parse_available() is True
+  mod = bridge._load_codon_module()
+  assert mod is not None
+  out = bridge._call_with_slot_lock(
+    lambda *, slot: mod.feed_and_collapse_fingerprint([], slot)
+  )
+  assert tuple(out) == (0, 0, 0.0, 0.0)

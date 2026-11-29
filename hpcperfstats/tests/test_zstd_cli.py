@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import io
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -14,27 +12,24 @@ from unittest.mock import patch
 import pytest
 
 from hpcperfstats.dbload.lib.zstd_cli import (
+  _thread_args,
   decompress_compressed_to_tar,
   drop_page_cache_for_fd,
   drop_page_cache_for_paths,
   zstd_compress_tar_to_file,
-  zstd_decompress_stdout,
-  zstd_decompress_verbose,
-  zstd_drop_page_cache_for_paths,
+  zstd_compressed_archive_pipe_readable,
   zstd_executable,
-  zstd_gzip_decompress_verbose,
   zstd_gzip_supported,
   zstd_test,
-  zstd_thread_cli_args,
 )
 
 
-def test_zstd_thread_cli_args_zero_uses_t0():
-  assert zstd_thread_cli_args(0) == ["-T0"]
+def test_zstd_thread_args_zero_uses_t0():
+  assert _thread_args(0) == ["-T0"]
 
 
-def test_zstd_thread_cli_args_positive():
-  assert zstd_thread_cli_args(4) == ["-T4"]
+def test_zstd_thread_args_positive():
+  assert _thread_args(4) == ["-T4"]
 
 
 def test_archive_zstd_never_runs_under_nice_or_ionice(monkeypatch, tmp_path):
@@ -62,6 +57,7 @@ def test_archive_zstd_never_runs_under_nice_or_ionice(monkeypatch, tmp_path):
 
   tar_path = tmp_path / "day.tar"
   tar_path.write_bytes(b"payload")
+  (tmp_path / "day.tar.zst").write_bytes(b"sealed")
   with (
     patch.object(zc.subprocess, "run", side_effect=_fake_run),
     patch.object(zc.subprocess, "Popen", side_effect=_fake_popen),
@@ -70,10 +66,10 @@ def test_archive_zstd_never_runs_under_nice_or_ionice(monkeypatch, tmp_path):
       str(tar_path), str(tmp_path / "day.tar.zst"), 0, 7
     )
     zstd_test(str(tmp_path / "day.tar.zst"), 0)
-    with zstd_decompress_stdout(str(tmp_path / "day.tar.zst"), 0):
-      pass
-  assert len(argvs) == 3
-  for argv in argvs:
+    zstd_compressed_archive_pipe_readable(str(tmp_path / "day.tar.zst"), 0)
+  zstd_argvs = [argv for argv in argvs if argv[0] != "/usr/bin/tar"]
+  assert len(zstd_argvs) == 3
+  for argv in zstd_argvs:
     assert argv[0] == zstd_executable()
     assert not {"/usr/bin/nice", "/usr/bin/ionice", "nice", "ionice"} & set(
       argv
@@ -106,50 +102,6 @@ def test_zstd_compress_tar_to_file_uses_t0_when_thread_count_zero(
     zstd_compress_tar_to_file(str(tar_path), str(zst_path), 0, 6)
 
   assert "-T0" in captured[0]
-
-
-def test_zstd_gzip_decompress_verbose_invokes_zstd_gzip_format(monkeypatch):
-  captured = []
-
-  def _fake_run(cmd, *args, **kwargs):
-    captured.append(cmd)
-    return subprocess.CompletedProcess(cmd, 0, stdout="out\n", stderr="err\n")
-
-  with (
-    patch("hpcperfstats.dbload.lib.zstd_cli.shutil.which", return_value=None),
-    patch(
-      "hpcperfstats.dbload.lib.zstd_cli.subprocess.run",
-      side_effect=_fake_run,
-    ),
-    patch("hpcperfstats.dbload.lib.zstd_cli.log_print"),
-    patch(
-      "hpcperfstats.dbload.lib.zstd_cli.decompress_compressed_to_tar",
-      return_value=True,
-    ),
-  ):
-    zstd_gzip_decompress_verbose("/tmp/x.tar.gz", 4)
-
-  assert captured == []
-
-
-def test_zstd_decompress_verbose_native_decompress_path(monkeypatch):
-  captured = []
-
-  def _fake_decomp(
-    compressed_path, tar_path, thread_count, *, remove_compressed=True
-  ):
-    captured.append(
-      (compressed_path, tar_path, thread_count, remove_compressed)
-    )
-    return True
-
-  with patch(
-    "hpcperfstats.dbload.lib.zstd_cli.decompress_compressed_to_tar",
-    side_effect=_fake_decomp,
-  ):
-    zstd_decompress_verbose("/tmp/small.tar.zst", 2)
-
-  assert captured == [("/tmp/small.tar.zst", "/tmp/small.tar", 2, True)]
 
 
 def test_zstd_compress_tar_to_file_command_shape(monkeypatch, tmp_path):
@@ -216,7 +168,7 @@ def test_page_cache_hints_noop_off_linux(monkeypatch, tmp_path):
     "hpcperfstats.dbload.lib.zstd_cli.os.open",
     lambda *a, **k: open_calls.append(a) or 1,
   )
-  zstd_drop_page_cache_for_paths(str(path))
+  drop_page_cache_for_paths(str(path))
   assert open_calls == []
 
 
@@ -235,23 +187,6 @@ def test_drop_page_cache_for_fd_invokes_posix_fadvise(monkeypatch):
   assert advised == [(7, 4096, 1024, os.POSIX_FADV_DONTNEED)]
 
 
-def test_drop_page_cache_alias_matches_primary(monkeypatch, tmp_path):
-  path = tmp_path / "stats.raw"
-  path.write_bytes(b"x")
-  dropped = []
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.zstd_cli._page_cache_hints_enabled",
-    lambda: True,
-  )
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.zstd_cli._advise_drop_cache",
-    lambda p: dropped.append(p),
-  )
-  drop_page_cache_for_paths(str(path))
-  zstd_drop_page_cache_for_paths(str(path))
-  assert dropped == [str(path), str(path)]
-
-
 def test_page_cache_hints_invoke_fadvise_on_linux(monkeypatch, tmp_path):
   path = tmp_path / "day.tar.zst"
   path.write_bytes(b"z")
@@ -266,7 +201,7 @@ def test_page_cache_hints_invoke_fadvise_on_linux(monkeypatch, tmp_path):
     "hpcperfstats.dbload.lib.zstd_cli._advise_drop_cache",
     lambda p: dropped.append(p),
   )
-  zstd_drop_page_cache_for_paths(str(path))
+  drop_page_cache_for_paths(str(path))
   assert dropped == [str(path)]
 
 
@@ -284,7 +219,7 @@ def test_page_cache_hints_disabled_when_ini_off(monkeypatch, tmp_path):
     "hpcperfstats.dbload.lib.zstd_cli.os.open",
     lambda *a, **k: open_calls.append(a) or 1,
   )
-  zstd_drop_page_cache_for_paths(str(path))
+  drop_page_cache_for_paths(str(path))
   assert open_calls == []
 
 
@@ -454,45 +389,9 @@ def test_decompress_compressed_to_tar_failure_does_not_invalidate(
   assert not tar_path.is_file()
 
 
-def test_zstd_decompress_stdout_tolerates_sigpipe_after_reader_closes_pipe():
-  class _FakeProc:
-    args = ["/usr/bin/zstd", "-d", "-c", "-T1", "-q", "/tmp/x.zst"]
-
-    def __init__(self):
-      self.stdout = io.BytesIO(b"a")
-
-    def wait(self):
-      return -signal.SIGPIPE
-
-  with (
-    patch(
-      "hpcperfstats.dbload.lib.zstd_cli.subprocess.Popen",
-      return_value=_FakeProc(),
-    ),
-    zstd_decompress_stdout("/tmp/x.zst", 1) as out,
-  ):
-    assert out.read(1) == b"a"
-
-
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
 def test_zstd_gzip_supported_when_zstd_on_path():
   assert zstd_gzip_supported() in (True, False)
-
-
-@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
-@pytest.mark.skipif(
-  not zstd_gzip_supported(), reason="zstd without gzip support"
-)
-def test_zstd_gzip_decompress_stdout_streams_gzip_payload(tmp_path):
-  import gzip
-
-  gz = tmp_path / "payload.gz"
-  with gzip.open(gz, "wb") as f:
-    f.write(b"hello-zstd-gzip-stream")
-  from hpcperfstats.dbload.lib.zstd_cli import zstd_gzip_decompress_stdout
-
-  with zstd_gzip_decompress_stdout(str(gz), 2) as out:
-    assert out.read() == b"hello-zstd-gzip-stream"
 
 
 def test_concurrent_decompress_compressed_to_tar_runs_one_zstd(

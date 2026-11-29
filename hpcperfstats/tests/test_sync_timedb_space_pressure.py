@@ -27,6 +27,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_space_pressure as sp,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.tests.sync_timedb_append_reset import reset_append_day_lists
 
 GIB = 1 << 30
 TIB = 1 << 40
@@ -51,7 +52,7 @@ def test_append_batch_need_clone_capable(
   monkeypatch, tmp_path, capable, expected
 ):
   """A cloned append writes headers, not data: reserve per-member bytes."""
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   for i in range(3):
     raw = tmp_path / f"raw{i}"
     raw.write_bytes(b"r" * 1000)
@@ -68,13 +69,13 @@ def test_append_batch_need_clone_capable(
   tar = str(tmp_path / "2026-09-01.tar")
   assert qo._append_batch_need("2026-09-01", tar, 3) == expected
   assert seen == [(tar, str(tmp_path / "raw0"))]
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_append_batch_need_unknown_day_reserves_raw_bytes(
   monkeypatch, tmp_path
 ):
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   monkeypatch.setattr(sp, "restore_bytes_estimate", lambda _t: 0)
   _set(monkeypatch, threshold=TIB, free=TIB // 2)
   calls = []
@@ -172,7 +173,7 @@ def test_fill_under_pressure_claims_then_submits_every_clone_day(
     note_day_remainder,
   )
 
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   client = SyncTimedbJobStore("")
   for day in ("2026-09-02", "2026-09-01"):
     raw = tmp_path / f"raw-{day}"
@@ -229,7 +230,7 @@ def test_census_token(monkeypatch):
 
 def _parked_days(monkeypatch, tmp_path, *, days):
   """Park one raw file per day; ``days`` maps day -> 'open'|'sealed'|'new'."""
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   daily = tmp_path / "daily"
   daily.mkdir(exist_ok=True)
   for day, kind in days.items():
@@ -265,21 +266,21 @@ def test_clone_days_append_under_pressure(monkeypatch, tmp_path):
   )
   got = qo._select_append_day(daily)
   assert got == frozenset({"2026-09-01", "2026-09-02"})  # sealed day waits
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_no_pressure_allows_every_day(monkeypatch, tmp_path):
   _set(monkeypatch, threshold=TIB, free=3 * TIB)
   daily = _parked_days(monkeypatch, tmp_path, days={"2026-09-03": "sealed"})
   assert qo._select_append_day(daily) is sp.ALL_DAYS
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_append_restore_waits_for_pressure_to_end(monkeypatch, tmp_path):
   _set(monkeypatch, threshold=5 * TIB, free=4 * TIB)
   held = tmp_path / "2026-09-03.tar"
   monkeypatch.setattr(sp, "restore_bytes_estimate", lambda _t: GIB)
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   raw = tmp_path / "raw"
   raw.write_bytes(b"r")
   qo._APPEND_DAY_LISTS.add("2026-09-04", _claim(str(raw)))
@@ -288,7 +289,7 @@ def test_append_restore_waits_for_pressure_to_end(monkeypatch, tmp_path):
   assert not held.exists()
   _set(monkeypatch, threshold=5 * TIB, free=11 * TIB)
   assert qo._append_batch_need("2026-09-04", tar, 1) == GIB + 1
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def _tar_bytes(n: int) -> bytes:
@@ -440,7 +441,7 @@ def _submit(
     note_day_remainder,
   )
 
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   for day in days:
     raw = tmp_path / f"raw-{day}"
     raw.write_bytes(b"r" * 1000)
@@ -555,7 +556,7 @@ def test_reservation_ignores_a_tar_that_shrank(tmp_path):
 
 
 def _one_parked_day(monkeypatch, tmp_path, *, restore):
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   raw = tmp_path / "raw-2026-09-01"
   raw.write_bytes(b"r")
   qo._APPEND_DAY_LISTS.add("2026-09-01", _claim(str(raw)))
@@ -652,7 +653,7 @@ def test_day_close_restore_holds_a_reservation(monkeypatch, tmp_path):
 
 def test_try_submit_none_means_blocked(monkeypatch, tmp_path):
   """Review #8: None passed in is 'appends wait', not 'compute here'."""
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   raw = tmp_path / "raw-2026-09-01"
   raw.write_bytes(b"r")
   qo._APPEND_DAY_LISTS.add("2026-09-01", _claim(str(raw)))
@@ -709,13 +710,13 @@ def test_pressure_refuses_every_day_close_and_ingest_restore(
 def test_pressure_refuses_every_append_restore(monkeypatch, tmp_path):
   _set(monkeypatch, threshold=TIB, free=TIB // 2)
   monkeypatch.setattr(sp, "restore_bytes_estimate", lambda _t: GIB)
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   raw = tmp_path / "raw"
   raw.write_bytes(b"r")
   qo._APPEND_DAY_LISTS.add("2026-09-04", _claim(str(raw)))
   tar = str(tmp_path / "2026-09-04.tar")
   assert qo._append_batch_need("2026-09-04", tar, 1) is None
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_pressure_selects_only_clone_appends_to_existing_tars(
@@ -737,7 +738,7 @@ def test_pressure_selects_only_clone_appends_to_existing_tars(
     },
   )
   assert qo._select_append_day(daily) == frozenset({"2026-09-01", "2026-09-02"})
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_pressure_with_only_gated_days_claims_nothing_new_to_submit(
@@ -746,7 +747,7 @@ def test_pressure_with_only_gated_days_claims_nothing_new_to_submit(
   _set(monkeypatch, threshold=TIB, free=TIB // 2)
   daily = _parked_days(monkeypatch, tmp_path, days={"2026-09-03": "sealed"})
   assert qo._select_append_day(daily) == frozenset()
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 @pytest.mark.parametrize(
@@ -831,7 +832,7 @@ def test_pressure_off_still_keeps_the_hard_reserve(monkeypatch, tmp_path):
   Only the pressure freeze switches off: a restore-bearing batch still has
   to keep ``sync_archive_min_free_bytes`` net of other reservations.
   """
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   raw = tmp_path / "raw"
   raw.write_bytes(b"r")
   qo._APPEND_DAY_LISTS.add("2026-09-05", _claim(str(raw)))
@@ -843,7 +844,7 @@ def test_pressure_off_still_keeps_the_hard_reserve(monkeypatch, tmp_path):
   assert qo._append_batch_need("2026-09-05", tar, 1) == 2 * GIB + 1
   sp.reserve("other", 7 * GIB)
   assert qo._append_batch_need("2026-09-05", tar, 1) is None
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
 
 def test_pressure_off_breach_parks_the_batch_without_submit(
@@ -859,4 +860,4 @@ def test_pressure_off_breach_parks_the_batch_without_submit(
   assert submit(_Pool()) == 0
   assert qo._APPEND_DAY_LISTS.peek_first("2026-09-01") is not None
   assert sp.reserved_bytes() == 0
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()

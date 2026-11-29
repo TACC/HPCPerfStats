@@ -8,6 +8,9 @@ import hpcperfstats.dbload.lib.conf_parser as cfg
 import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 import hpcperfstats.dbload.lib.sync_timedb_archive_maint as maint
 import hpcperfstats.dbload.lib.sync_timedb_ingest_readiness as readiness
+from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+  save_persistence_document,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -101,13 +104,15 @@ def test_maint_fingerprints_prefer_find_printf_cache(tmp_path):
   arch_suffix = "cluster.maint.findfp"
   host = tmp_path / ("n." + arch_suffix)
   path = _write_stats_segment(host, 1700000500)
-  sf.clear_fingerprint_caches()
+  sf._path_fp_cache.clear()
+  sf._host_fp_cache.clear()
   sf.update_fingerprint_caches_from_records(
     [sf.FindStatsRecord(path=path, mtime=1700000500.0, size=42, inode=7)]
   )
   assert maint._path_fingerprint(path) == (1700000500, 42)
   assert maint._host_dir_fingerprint(str(host)) == (1700000500, 1)
-  sf.clear_fingerprint_caches()
+  sf._path_fp_cache.clear()
+  sf._host_fp_cache.clear()
 
 
 def test_save_and_load_archive_maint_hints_roundtrip(tmp_path, monkeypatch):
@@ -116,26 +121,24 @@ def test_save_and_load_archive_maint_hints_roundtrip(tmp_path, monkeypatch):
     True,
   )
   archive_dir = str(tmp_path)
-  maint.save_archive_maint_hints(
-    archive_dir,
-    host_dirs={"/h/host": {"mtime": 1, "file_count": 2}},
-    paths={
-      "/h/host/1": {
-        "mtime": 2,
-        "size": 3,
-        "first_ts": "9",
-        "host": "h",
-        "unix_second": 9,
-      }
-    },
-    validated_days={
-      "/z/day.tar.zst": {
-        "mtime_ns": 1,
-        "size": 2,
-        "ok": True,
-        "member_count": 1,
-        "member_byte_sum": 10,
-      }
+  save_persistence_document(
+    maint.maint_hints_path(archive_dir),
+    "archive_maint_hints",
+    {
+      "version": 2,
+      "host_dirs": {"/h/host": {"mtime": 1, "file_count": 2}},
+      "paths": {},
+      "validated_days": {
+        "/z/day.tar.zst": {
+          "mtime_ns": 1,
+          "size": 2,
+          "ok": True,
+          "member_count": 1,
+          "member_byte_sum": 10,
+        }
+      },
+      "day_phases": {},
+      "debt_queue": [],
     },
   )
   loaded = maint.load_archive_maint_hints(archive_dir)

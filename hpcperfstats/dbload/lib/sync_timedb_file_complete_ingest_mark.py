@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Any
 
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
@@ -216,68 +216,6 @@ def record_file_complete_ingest_mark(
       flush=True,
     )
   return True
-
-
-def clear_file_complete_ingest_marks(
-  paths: Iterable[str],
-  *,
-  archive_data_dir: str | None = None,
-  log_fn: LogFn = None,
-) -> int:
-  """
-  Clear marks for the given paths. Return count removed.
-
-  Args:
-    paths (Iterable[str]): Paths.
-    archive_data_dir (str | None): One of ``str``, ``None``.
-    log_fn (LogFn): Log fn.
-
-  Returns:
-    int: int produced by this call.
-
-  Examples:
-    >>> clear_file_complete_ingest_marks(None, None, None)  # doctest: +SKIP
-  """
-  path_set = {os.path.normpath(p) for p in (paths or ()) if p}
-  if not path_set:
-    return 0
-  archive_dir = (
-    archive_data_dir if archive_data_dir is not None else _default_archive_dir()
-  )
-  if not archive_dir:
-    return 0
-  mark_path = file_complete_ingest_mark_path(archive_dir)
-
-  def _selected(key: str, meta: Any) -> bool:
-    """
-    Select entries whose path or fingerprint matches a cleared path.
-
-    Args:
-      key (str): Fingerprint key ``path|mtime|size``.
-      meta (Any): Stored entry value.
-
-    Returns:
-      bool: True when the entry should be removed.
-
-    Examples:
-      >>> True
-      True
-    """
-    meta_path = ""
-    if isinstance(meta, dict):
-      meta_path = os.path.normpath(str(meta.get("path") or ""))
-    fp_path = key.split("|", 1)[0] if "|" in key else ""
-    if meta_path in path_set or fp_path in path_set:
-      return True
-    return any(path_fingerprint_key(p) == key for p in path_set)
-
-  removed = _store(mark_path).remove_if(_selected)
-  if removed and log_fn is not None:
-    log_fn(
-      f"INFO: file_complete_ingest_mark cleared n={removed}",
-      flush=True,
-    )
-  return removed
 
 
 def maybe_record_file_complete_ingest_mark_from_outcome(

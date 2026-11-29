@@ -1,19 +1,15 @@
 """
 Brownfield reconstruct helpers for sync_timedb greenfield job queues.
 
-Library-only (slice 2): classify closed raw paths and day-close targets from
-disk + Timescale + durable marks, enqueue only when complete predicates are
-false, and encode the laws that empty job-store queues are not \"caught up\"
-and ``.sync_timedb_state.json`` is not reconstruct source of truth. Not wired
-into ``sync_timedb.py`` until the orchestrator cutover slice.
+Classify closed raw paths and day-close targets from disk + Timescale +
+durable marks and enqueue only when complete predicates are false. An empty
+job store is no proof of catch-up, and the ``.sync_timedb_state.json``
+checkpoint is never read.
 
 Attributes:
   DAY_CLOSE_MIN_AGE_HOURS_DEFAULT: Post day-end age before day_close is due
     (the ``sync_day_close_min_age_hours`` INI default).
   DEFAULT_INGEST_HOT_DAYS: Hot-band window when INI is not consulted yet.
-  RECONSTRUCT_CHECKPOINT_BASENAME: Checkpoint sidecar name (not reconstruct
-    SoT).
-  RECONSTRUCT_SOURCES: Documented reconstruct sources of truth.
   _DISCOVER_UNREADABLE_TARS: Open daily tar path -> ``(st_size,
     st_mtime_ns)`` whose GNU ``tvf`` failed in discover; that identity is
     answered "needs append" without listing it again.
@@ -39,66 +35,11 @@ from hpcperfstats.dbload.lib.sync_timedb_stats_find import (
   is_internal_archive_stats_path,
 )
 
-RECONSTRUCT_CHECKPOINT_BASENAME = ".sync_timedb_state.json"
-RECONSTRUCT_SOURCES = frozenset({"disk", "timescale", "marks"})
 DAY_CLOSE_MIN_AGE_HOURS_DEFAULT = float(
   INI_OPTION_DEFAULTS["sync_day_close_min_age_hours"]
 )
 DEFAULT_INGEST_HOT_DAYS = 8
 _DISCOVER_UNREADABLE_TARS: dict[str, tuple[int, int]] = {}
-
-
-def empty_job_queues_mean_caught_up() -> bool:
-  """
-  Return whether empty job-store structures imply the archive is caught up.
-
-  Law (OQ-1 / residual gaps): empty ``job:v1`` queues are never \"caught up\".
-  Reconstruct always classifies from disk + Timescale + marks.
-
-  Returns:
-    bool: Always ``False``.
-
-  Examples:
-    >>> empty_job_queues_mean_caught_up()
-    False
-  """
-  return False
-
-
-def checkpoint_sidecar_is_reconstruct_source_of_truth() -> bool:
-  """
-  Return whether ``.sync_timedb_state.json`` is reconstruct source of truth.
-
-  Law: checkpoint may be unread at cutover; marks + disk + Timescale decide
-  would-enqueue / enqueue. This helper returns ``False`` so callers cannot
-  treat the sidecar as SoT by accident.
-
-  Returns:
-    bool: Always ``False``.
-
-  Examples:
-    >>> checkpoint_sidecar_is_reconstruct_source_of_truth()
-    False
-    >>> RECONSTRUCT_CHECKPOINT_BASENAME
-    '.sync_timedb_state.json'
-  """
-  return False
-
-
-def reconstruct_sources_of_truth() -> frozenset[str]:
-  """
-  Return the frozen set of reconstruct sources of truth labels.
-
-  Returns:
-    frozenset[str]: ``{\"disk\", \"timescale\", \"marks\"}``.
-
-  Examples:
-    >>> "marks" in reconstruct_sources_of_truth()
-    True
-    >>> RECONSTRUCT_CHECKPOINT_BASENAME in reconstruct_sources_of_truth()
-    False
-  """
-  return RECONSTRUCT_SOURCES
 
 
 def _default_listend_enabled() -> bool:

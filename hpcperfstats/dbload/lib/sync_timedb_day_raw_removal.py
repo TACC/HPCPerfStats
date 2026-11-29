@@ -2792,39 +2792,6 @@ class _DayRawRemovalState:
     return deleted
 
 
-def day_raw_delete_safe_during_chunk(
-  day_raw_removal: Any,
-  chunk_calendar_day_hint: str | None,
-) -> bool:
-  """
-  True when oldest pending delete day is calendar-disjoint from in-flight.
-
-    ingest.
-
-  Args:
-    day_raw_removal (Any): Day raw removal passed to this helper.
-    chunk_calendar_day_hint (Optional[str]): Chunk calendar day hint, or None
-    when absent.
-
-  Returns:
-    bool: True or False for this check.
-
-  Examples:
-    >>> day_raw_delete_safe_during_chunk(None, None)  # doctest: +SKIP
-  """
-  if not chunk_calendar_day_hint:
-    return False
-  if day_raw_removal is None or not day_raw_removal.enabled:
-    return False
-  blocking_tar = day_raw_removal.oldest_day_needing_delete()
-  if not blocking_tar:
-    return False
-  delete_day = calendar_date_from_daily_tar_path(blocking_tar)
-  if delete_day is None:
-    return False
-  return delete_day.isoformat() != chunk_calendar_day_hint
-
-
 def remaining_raw_by_gz_blocking_tar_drop(
   *,
   tar_path: str,
@@ -3549,19 +3516,6 @@ class DayRawRemovalCoordinator:
     with self._days_lock:
       states = list(self._days.values())
     return sum(1 for state in states if state.waiting_on_ingest_at_startup())
-
-  def oldest_day_needing_delete(self) -> str | None:
-    """
-    Oldest day needing delete.
-
-    Returns:
-      Optional[str]: Optional[str] - the result, or None when unavailable.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().oldest_day_needing_delete()  # doctest: +SKIP
-    """
-    days = self.days_needing_delete_oldest_first()
-    return days[0] if days else None
 
   def days_needing_delete_oldest_first(self) -> list[str]:
     """

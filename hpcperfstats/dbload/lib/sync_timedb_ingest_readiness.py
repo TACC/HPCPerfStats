@@ -237,37 +237,6 @@ def host_timestamp_seconds_all_present(host: Any, unix_seconds: int) -> Any:
   )
 
 
-def gate_identities_ready_in_db(gate_by_host: Any) -> Any:
-  """
-  Return True when every host's gate seconds pass the batched DB gate.
-
-  Args:
-    gate_by_host (Any): Gate by host passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> gate_identities_ready_in_db(None)  # doctest: +SKIP
-  """
-  if not gate_by_host:
-    return False
-  pairs: list[tuple[Any, Any]] = []
-  for host, seconds in gate_by_host.items():
-    host_key = str(host).strip()
-    for sec in seconds:
-      pairs.append((host_key, int(sec)))
-  if not pairs:
-    return False
-  present = sync_timedb_host_itimes.host_timestamp_seconds_present_batch(pairs)
-  for host, seconds in gate_by_host.items():
-    host_key = str(host).strip()
-    for sec in seconds:
-      if not present.get((host_key, int(sec)), False):
-        return False
-  return True
-
-
 def archive_db_head_ingest_gate_enabled() -> Any:
   """
   Whether tar append and raw removal require DB ingest readiness.

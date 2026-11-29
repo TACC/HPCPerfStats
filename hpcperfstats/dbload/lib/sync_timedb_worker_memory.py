@@ -71,34 +71,6 @@ def _libc_handle() -> Any | None:
   return _LIBC
 
 
-def reset_libc_handle_for_tests() -> None:
-  """
-  Drop the cached libc handle (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_libc_handle_for_tests()  # doctest: +SKIP
-  """
-  global _LIBC
-  _LIBC = None
-
-
-def reset_worker_tasks_on_worker_for_tests() -> None:
-  """
-  Reset worker tasks on worker for tests.
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_worker_tasks_on_worker_for_tests()  # doctest: +SKIP
-  """
-  global _WORKER_TASKS_ON_WORKER
-  _WORKER_TASKS_ON_WORKER = 0
-
-
 def increment_worker_tasks_on_worker() -> Any:
   """
   Increment worker tasks on worker.

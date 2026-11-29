@@ -85,16 +85,3 @@ def load_cached_mark_entries(
   with _ENTRIES_CACHE_LOCK:
     _ENTRIES_CACHE[path] = (identity[0], identity[1], dict(entries))
   return dict(entries)
-
-
-def reset_mark_entries_cache_for_tests() -> None:
-  """
-  Clear the process cache (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_mark_entries_cache_for_tests()  # doctest: +SKIP
-  """
-  clear_mark_entries_cache(None)

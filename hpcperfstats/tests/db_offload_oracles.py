@@ -9,8 +9,8 @@ from typing import Any
 
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   HOST_PROC_PEAK_KEYS,
+  _nullable_int_max,
   merge_proc_row_dicts,
-  peak_merge_proc_objs_with_existing,
 )
 from hpcperfstats.site.lib.machine.models import host_data, job_data, proc_data
 
@@ -121,6 +121,48 @@ def seed_host_data_second(host: str, unix_second: int) -> None:
 def seed_host_data_seconds(host: str, unix_seconds: set[int]) -> None:
   for sec in unix_seconds:
     seed_host_data_second(host, sec)
+
+
+def peak_merge_proc_objs_with_existing(
+  proc_objs: list,
+  *,
+  lookup_chunk_size: int = 256,
+) -> list:
+  """
+  Python reference for the SQL peak merge: raise peak fields from DB rows.
+
+  Groups by ``(jid, host)`` and loads existing ``proc_data`` rows with
+  ``proc__in`` slices of ``lookup_chunk_size``; each matching object gets
+  ``GREATEST`` of its peak fields and the stored ones. Mutates in place and
+  returns the same list.
+  """
+  if not proc_objs:
+    return proc_objs
+  # Imported here so tests can monkeypatch the model module attribute.
+  from hpcperfstats.site.lib.machine.models import proc_data as model
+
+  chunk_size = max(1, int(lookup_chunk_size))
+  existing: dict[tuple[Any, Any, Any], Any] = {}
+  by_jh: dict[tuple[Any, Any], list] = {}
+  for obj in proc_objs:
+    by_jh.setdefault((obj.jid, obj.host), []).append(obj)
+  for (jid, host), group in by_jh.items():
+    procs = list(dict.fromkeys(obj.proc for obj in group))
+    for i in range(0, len(procs), chunk_size):
+      for row in model.objects.filter(
+        jid=jid, host=host, proc__in=procs[i : i + chunk_size]
+      ).only("jid", "host", "proc", *HOST_PROC_PEAK_KEYS):
+        existing[(row.jid, row.host, row.proc)] = row
+  for obj in proc_objs:
+    prior = existing.get((obj.jid, obj.host, obj.proc))
+    if prior is not None:
+      for key in HOST_PROC_PEAK_KEYS:
+        setattr(
+          obj,
+          key,
+          _nullable_int_max(getattr(prior, key, None), getattr(obj, key, None)),
+        )
+  return proc_objs
 
 
 def peak_merge_then_insert(

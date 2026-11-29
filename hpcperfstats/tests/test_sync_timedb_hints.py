@@ -6,7 +6,9 @@ import os
 from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
   load_archive_maint_hints,
   maint_hints_path,
-  save_archive_maint_hints,
+)
+from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+  save_persistence_document,
 )
 
 
@@ -19,13 +21,17 @@ def test_save_and_load_hints_v2_round_trip(tmp_path, monkeypatch):
   os.makedirs(archive_dir, exist_ok=True)
   tar_path = str(tmp_path / "2026-01-01.tar")
   open(tar_path, "wb").close()
-  save_archive_maint_hints(
-    archive_dir,
-    host_dirs={"/host/a": {"mtime": 1, "file_count": 2}},
-    paths={},
-    validated_days={},
-    day_phases={tar_path: "sealed"},
-    debt_queue=[{"kind": "raw_remove", "tar_path": "/tmp/2026-01-01.tar"}],
+  save_persistence_document(
+    maint_hints_path(archive_dir),
+    "archive_maint_hints",
+    {
+      "version": 2,
+      "host_dirs": {"/host/a": {"mtime": 1, "file_count": 2}},
+      "paths": {},
+      "validated_days": {},
+      "day_phases": {tar_path: "sealed"},
+      "debt_queue": [{"kind": "raw_remove", "tar_path": "/tmp/2026-01-01.tar"}],
+    },
   )
   loaded = load_archive_maint_hints(archive_dir)
   assert loaded is not None
@@ -73,44 +79,6 @@ def test_load_hints_accepts_schema_version_without_legacy_version_key(
   assert loaded["version"] == 2
   assert loaded["schema_version"] == 2
   assert len(loaded["debt_queue"]) == 2
-
-
-def test_validated_days_hint_dropped_when_daily_tar_mtime_changes(
-  tmp_path, monkeypatch
-):
-  monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_archive_maint.SYNC_ARCHIVE_MAINT_HINTS",
-    lambda: True,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_archive_maint import (
-    prune_validated_days_hints,
-  )
-
-  archive_dir = str(tmp_path / "archive")
-  os.makedirs(archive_dir, exist_ok=True)
-  daily_dir = tmp_path / "daily"
-  daily_dir.mkdir()
-  tar_path = daily_dir / "2026-01-01.tar"
-  zst_path = daily_dir / "2026-01-01.tar.zst"
-  tar_path.write_bytes(b"tar-v1")
-  zst_path.write_bytes(b"zst-v1")
-  st = zst_path.stat()
-  tar_st = tar_path.stat()
-  hints = {
-    str(zst_path): {
-      "mtime_ns": int(st.st_mtime_ns),
-      "size": int(st.st_size),
-      "tar_mtime_ns": int(tar_st.st_mtime_ns),
-      "tar_size": int(tar_st.st_size),
-      "ok": True,
-      "member_count": 1,
-      "member_byte_sum": 1,
-    },
-  }
-  assert str(zst_path) in prune_validated_days_hints(hints)
-  tar_path.write_bytes(b"tar-v2-changed")
-  pruned = prune_validated_days_hints(hints)
-  assert str(zst_path) not in pruned
 
 
 def test_load_hints_v1_still_supported(tmp_path, monkeypatch):

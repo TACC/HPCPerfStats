@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from hpcperfstats.dbload.lib import sync_timedb_codon_bridge as bridge
+from hpcperfstats.tests.codon_bridge_reset import reset_codon_bridge
 
 _REPO = Path(__file__).resolve().parents[3]
 _LOG_DIR = _REPO.parent / "test_runs"
@@ -64,7 +65,7 @@ def test_codon_stripe_stress_io_equals_cpython(
   ``slot_occ_max > 1`` (real concurrency, not process-wide lock).
   """
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   assert not hasattr(bridge, "_CODON_RT_SERIALIZE")
   assert not hasattr(bridge, "_codon_rt_lock")
   if not bridge.codon_ingest_parse_enabled():
@@ -81,7 +82,7 @@ def test_codon_stripe_stress_io_equals_cpython(
   bridge._configure_slot_pool(n)
   if bridge._use_codon_process_pool():
     bridge._get_codon_pool()
-    warm = bridge.try_codon_feed_collapse_fingerprint(_corpus_families(0)[0])
+    warm = bridge.try_codon_parse_collapse(_corpus_families(0)[0])
     assert warm is not None, "codon process-pool warm failed"
   workers = n
   iters = 4

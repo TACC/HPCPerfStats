@@ -15,11 +15,10 @@ from hpcperfstats.dbload.lib.multiprocessing_pool_health import (
 
 
 @pytest.fixture(autouse=True)
-def _reset_worker_memory_state():
-  wm.reset_worker_tasks_on_worker_for_tests()
+def _reset_worker_memory_state(monkeypatch):
+  monkeypatch.setattr(wm, "_WORKER_TASKS_ON_WORKER", 0)
   reset_supervisor_retire_tracking_for_tests()
   yield
-  wm.reset_worker_tasks_on_worker_for_tests()
   reset_supervisor_retire_tracking_for_tests()
 
 

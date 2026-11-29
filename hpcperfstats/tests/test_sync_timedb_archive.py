@@ -80,6 +80,21 @@ from hpcperfstats.dbload.sync_timedb_archive import (
   parse_sync_timedb_archive_argv,
 )
 
+
+def _store_complete_members(keys, members, *, saw_duplicates=False):
+  """Publish a complete member map into the process members store."""
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    require_process_archive_members_store,
+  )
+
+  require_process_archive_members_store().store_complete(
+    keys.day_token,
+    keys.identity,
+    {str(name): int(size) for name, size in members.items()},
+    saw_duplicates=saw_duplicates,
+  )
+
+
 # --- get_tar_member_name ---
 
 
@@ -3635,7 +3650,6 @@ def test_get_existing_archive_members_uses_members_store(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -3652,7 +3666,7 @@ def test_get_existing_archive_members_uses_members_store(
   cache_key = helpers._daily_archive_members_cache_key(str(zst_path))
   keys = build_archive_members_keys(cache_key)
   try:
-    store_complete_members(keys, {"cached/member": 11})
+    _store_complete_members(keys, {"cached/member": 11})
     members = helpers.get_existing_archive_members_for_daily_archive(
       str(zst_path)
     )
@@ -6067,7 +6081,6 @@ def test_ingest_sealed_path_uses_populate_not_parallel_point(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -6090,7 +6103,7 @@ def test_ingest_sealed_path_uses_populate_not_parallel_point(
     del tar_path
     populate_calls["n"] += 1
     members = {"host/raw": 4}
-    store_complete_members(
+    _store_complete_members(
       build_archive_members_keys(_cache_key),
       members,
     )
@@ -6250,7 +6263,7 @@ def test_ingest_worker_never_streams_sealed_on_cold_store(
     set_worker_pool_kind,
   )
   from hpcperfstats.dbload.lib.sync_timedb_populate_pool import (
-    reset_populate_pool_controller_for_tests,
+    set_populate_pool_controller,
   )
 
   day_gz = tmp_path / "2024-06-13.tar.gz"
@@ -6309,7 +6322,7 @@ def test_ingest_worker_never_streams_sealed_on_cold_store(
     assert populate_stream_calls["n"] == 1
   finally:
     stop.set()
-    reset_populate_pool_controller_for_tests()
+    set_populate_pool_controller(None)
     set_process_archive_members_store(None)
 
 
@@ -6334,7 +6347,7 @@ def test_sealed_stream_timeout_no_longer_ingest_per_file(
     set_worker_pool_kind,
   )
   from hpcperfstats.dbload.lib.sync_timedb_populate_pool import (
-    reset_populate_pool_controller_for_tests,
+    set_populate_pool_controller,
   )
 
   day_gz = tmp_path / "2024-06-13.tar.gz"
@@ -6384,7 +6397,7 @@ def test_sealed_stream_timeout_no_longer_ingest_per_file(
     assert results == [True]
   finally:
     stop.set()
-    reset_populate_pool_controller_for_tests()
+    set_populate_pool_controller(None)
     set_process_archive_members_store(None)
 
 
@@ -7166,7 +7179,6 @@ def test_daily_archive_has_member_prefers_open_tar_when_tar_and_sealed_exist(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -7189,7 +7201,7 @@ def test_daily_archive_has_member_prefers_open_tar_when_tar_and_sealed_exist(
     helpers.normalize_daily_compressed_path(sealed_str),
   )
   keys = build_archive_members_keys(cache_key)
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: 4},
     saw_duplicates=False,
@@ -7236,7 +7248,6 @@ def test_concurrent_duplicate_check_avoids_parallel_tar_scans_with_store_warm(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -7253,7 +7264,7 @@ def test_concurrent_duplicate_check_avoids_parallel_tar_scans_with_store_warm(
     helpers.normalize_daily_compressed_path(sealed_str),
   )
   keys = build_archive_members_keys(cache_key)
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: 4},
     saw_duplicates=False,
@@ -7792,7 +7803,6 @@ def test_tar_append_merges_store_without_invalidate(monkeypatch, tmp_path):
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
     lookup_full_members,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -7812,7 +7822,7 @@ def test_tar_append_merges_store_without_invalidate(monkeypatch, tmp_path):
     normalize_daily_compressed_path(archive_key),
   )
   keys = build_archive_members_keys(cache_key)
-  store_complete_members(keys, {"existing": 10}, saw_duplicates=False)
+  _store_complete_members(keys, {"existing": 10}, saw_duplicates=False)
 
   invalidated = []
   _patch_archive_gate_pass(monkeypatch)
@@ -7847,7 +7857,6 @@ def test_archive_stats_files_body_uses_open_tar_not_store_when_mutable_tar_exist
   import hpcperfstats.dbload.sync_timedb as st
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   helpers.clear_mutable_tar_authority_members_cache()
@@ -7871,7 +7880,7 @@ def test_archive_stats_files_body_uses_open_tar_not_store_when_mutable_tar_exist
   keys = build_archive_members_keys(cache_key)
   member_existing = helpers.get_tar_member_name(str(raw_existing))
   member_new = helpers.get_tar_member_name(str(new_raw))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {
       member_existing: raw_existing.stat().st_size,
@@ -7911,7 +7920,6 @@ def test_archive_stats_files_body_noop_when_open_tar_contains_all_batch_members(
   import hpcperfstats.dbload.sync_timedb as st
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   helpers.clear_mutable_tar_authority_members_cache()
@@ -7937,7 +7945,7 @@ def test_archive_stats_files_body_noop_when_open_tar_contains_all_batch_members(
     normalize_daily_compressed_path(archive_key),
   )
   keys = build_archive_members_keys(cache_key)
-  store_complete_members(
+  _store_complete_members(
     keys,
     {
       helpers.get_tar_member_name(
@@ -7982,7 +7990,6 @@ def test_archive_stats_files_skips_restore_when_to_add_zero_sealed(
   import hpcperfstats.dbload.sync_timedb as st
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -8001,7 +8008,7 @@ def test_archive_stats_files_skips_restore_when_to_add_zero_sealed(
   )
   keys = build_archive_members_keys(cache_key)
   member_name = helpers.get_tar_member_name(str(raw_existing))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: raw_existing.stat().st_size},
     saw_duplicates=False,
@@ -8259,7 +8266,6 @@ def test_archive_stats_files_restores_when_to_add_positive_sealed(
   import hpcperfstats.dbload.sync_timedb as st
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   raw_existing = tmp_path / "1709123456"
@@ -8275,7 +8281,7 @@ def test_archive_stats_files_restores_when_to_add_positive_sealed(
   )
   keys = build_archive_members_keys(cache_key)
   member_name = helpers.get_tar_member_name(str(raw_existing))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: raw_existing.stat().st_size},
     saw_duplicates=False,
@@ -8448,7 +8454,6 @@ def test_archive_stats_files_body_to_add_when_store_warm_no_archive_on_disk(
   import hpcperfstats.dbload.sync_timedb as st
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   helpers.clear_daily_archive_members_cache()
@@ -8465,7 +8470,7 @@ def test_archive_stats_files_body_to_add_when_store_warm_no_archive_on_disk(
   )
   keys = build_archive_members_keys(cache_key)
   member_name = helpers.get_tar_member_name(str(raw))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: raw.stat().st_size},
     saw_duplicates=False,
@@ -8498,7 +8503,6 @@ def test_raw_stats_path_needs_tar_append_when_store_warm_no_archive_on_disk(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   helpers.clear_daily_archive_members_cache()
@@ -8518,7 +8522,7 @@ def test_raw_stats_path_needs_tar_append_when_store_warm_no_archive_on_disk(
   )
   keys = build_archive_members_keys(cache_key)
   member_name = helpers.get_tar_member_name(str(raw_path))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: raw_path.stat().st_size},
     saw_duplicates=False,
@@ -8801,7 +8805,6 @@ def test_ensure_daily_tar_restored_invalidates_stale_store_warm(
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
     members_cache_is_fully_warm,
-    store_complete_members,
   )
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
     set_process_archive_members_store,
@@ -8828,7 +8831,7 @@ def test_ensure_daily_tar_restored_invalidates_stale_store_warm(
     lambda: True,
   )
   try:
-    store_complete_members(
+    _store_complete_members(
       keys,
       {"host/raw": 4},
       saw_duplicates=False,
@@ -9090,7 +9093,6 @@ def test_raw_stats_path_needs_tar_append_when_store_claims_but_open_tar_missing(
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     build_archive_members_keys,
-    store_complete_members,
   )
 
   helpers.clear_mutable_tar_authority_members_cache()
@@ -9109,7 +9111,7 @@ def test_raw_stats_path_needs_tar_append_when_store_claims_but_open_tar_missing(
   )
   keys = build_archive_members_keys(cache_key)
   member_name = helpers.get_tar_member_name(str(raw))
-  store_complete_members(
+  _store_complete_members(
     keys,
     {member_name: raw.stat().st_size},
     saw_duplicates=False,

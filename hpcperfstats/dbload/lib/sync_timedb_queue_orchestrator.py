@@ -142,7 +142,6 @@ from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
   note_day_remainder,
   rebuild_day_remainders_from_job_store,
   remainder_day_for_identity,
-  reset_day_remainder_for_tests,
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_dir_lock import (
   exclusive_archive_dir_flock,
@@ -5904,20 +5903,6 @@ def _drain_ingest_ready(
         archive_data_dir, kind=jq.JOB_KIND_INGEST, identity=identity
       )
   return done
-
-
-def reset_append_day_lists_for_tests() -> None:
-  """
-  Clear process-local append day lists (unit tests).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_append_day_lists_for_tests()
-  """
-  _APPEND_DAY_LISTS.clear()
-  reset_day_remainder_for_tests()
 
 
 def reset_total_ingested_for_tests() -> None:

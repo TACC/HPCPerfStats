@@ -35,7 +35,7 @@ def _obj(**overrides):
 
 
 def test_proc_soa_peak_merge_copy() -> None:
-  """Columnar peak-merge matches DataFrame collapse + COPY bytes."""
+  """Duplicate-key columnar SoA peak-merges to the DataFrame COPY bytes."""
   import pandas as pd
 
   cols = {
@@ -59,11 +59,12 @@ def test_proc_soa_peak_merge_copy() -> None:
   }
   frame = pd.DataFrame(cols)
   via_frame = pdi.proc_rows_to_copy_bytes(frame, copy_unique=False)
-  via_soa = pdi.proc_rows_to_copy_bytes(
-    pdi._collapse_proc_columnar_conflict_keys(cols),
-    copy_unique=True,
-  )
+  via_soa = pdi.proc_rows_to_copy_bytes(cols, copy_unique=False)
   assert via_frame == via_soa
+  lines = via_soa.decode("utf-8").splitlines()
+  assert len(lines) == 1
+  row = dict(zip(pdi.PROC_DATA_COPY_COLUMNS, lines[0].split("\t"), strict=True))
+  assert (row["vm_peak"], row["vm_stk"], row["threads"]) == ("99", "9", "8")
 
 
 def test_proc_soa_copy_unique_skips_collapse() -> None:

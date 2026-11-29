@@ -12,6 +12,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_queue_orchestrator as qo,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.tests.sync_timedb_append_reset import reset_append_day_lists
 
 
 def test_append_to_tar_samples_existence_and_appends_inside_lock():
@@ -71,7 +72,7 @@ def test_append_jobs_group_per_daily_tar(monkeypatch):
     "daily_tar_path_for_stats_path",
     lambda path, daily: "/daily/2026-08-01.tar",
   )
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   for name in ("/raw/a", "/raw/b", "/raw/c"):
@@ -125,7 +126,7 @@ def test_fill_append_slots_interleaved_days_batches_same_tar(monkeypatch):
     return "/daily/2026-08-02.tar"
 
   monkeypatch.setattr(qo, "daily_tar_path_for_stats_path", _tar_for)
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   identities = [
@@ -196,7 +197,7 @@ def test_fill_append_slots_holds_claims_when_tar_inflight(monkeypatch):
     "daily_tar_path_for_stats_path",
     lambda path, daily: "/daily/2026-08-01.tar",
   )
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   for name in ("/raw/a", "/raw/b"):

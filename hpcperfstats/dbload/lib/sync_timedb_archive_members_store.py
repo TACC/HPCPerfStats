@@ -1600,26 +1600,6 @@ class SyncTimedbArchiveMembersStore:
       shard.dedupe_hint = False
     self.persist_day(day_token)
 
-  def list_dedupe_hint_days(self) -> list[str]:
-    """
-    Return calendar days that currently have a dedupe hint.
-
-    Returns:
-      list[str]: Day tokens.
-
-    Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").list_dedupe_hint_days()
-      []
-    """
-    with self._shards_lock:
-      shards = list(self._shards.items())
-    days: list[str] = []
-    for day, shard in shards:
-      with shard.lock:
-        if shard.dedupe_hint:
-          days.append(day)
-    return sorted(days)
-
   def complete_identity_count(self, day_token: str) -> int:
     """
     Return how many identities are marked complete for one day.

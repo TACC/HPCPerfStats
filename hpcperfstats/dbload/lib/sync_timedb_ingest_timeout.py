@@ -159,29 +159,6 @@ def sealed_archive_member_count_hint(
   return max(1, compressed_size // _TYPICAL_SEALED_MEMBER_BYTES)
 
 
-def estimate_sealed_archive_ingest_budget_s(
-  sealed_path: str,
-  *,
-  member_count: Any | None = None,
-) -> Any:
-  """
-  Sealed-day wall-clock budget - always ``0`` (internal walls deleted).
-
-  Args:
-    sealed_path (str): Daily sealed archive path (ignored; always 0.0).
-    member_count (Any | None): Optional member count (ignored; always 0.0).
-
-  Returns:
-    float: Always ``0.0``.
-
-  Examples:
-    >>> estimate_sealed_archive_ingest_budget_s("/x.tar.zst")
-    0.0
-  """
-  del sealed_path, member_count
-  return 0.0
-
-
 def max_sealed_archive_ingest_budget_for_paths(
   sealed_paths: Any,
   *,

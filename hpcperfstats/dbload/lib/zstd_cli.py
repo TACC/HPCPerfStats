@@ -11,13 +11,11 @@ import contextlib
 import io
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
-from typing import Any, BinaryIO
+from typing import Any
 
 from hpcperfstats.dbload.lib.archive_compress import (
   DAILY_ARCHIVE_GZ_SUFFIX,
@@ -185,22 +183,6 @@ def drop_page_cache_for_fd(fd: Any, offset: int, length: int) -> None:
     pass
 
 
-def zstd_drop_page_cache_for_paths(*paths: str) -> None:
-  """
-  Deprecated alias for :func:`drop_page_cache_for_paths`.
-
-  Args:
-    *paths (str): Passed through to ``drop_page_cache_for_paths``.
-
-  Returns:
-    None
-
-  Examples:
-    >>> zstd_drop_page_cache_for_paths()  # doctest: +SKIP
-  """
-  drop_page_cache_for_paths(*paths)
-
-
 def zstd_executable() -> str:
   """
   Zstd executable.
@@ -253,22 +235,6 @@ def _thread_args(thread_count: int) -> list[str]:
   if int(thread_count) == 0:
     return ["-T0"]
   return [f"-T{max(1, int(thread_count))}"]
-
-
-def zstd_thread_cli_args(thread_count: int) -> list[str]:
-  """
-  Zstd thread cli args.
-
-  Args:
-    thread_count (int): Integer value for thread count.
-
-  Returns:
-    list[str]: list[str] produced by this call.
-
-  Examples:
-    >>> zstd_thread_cli_args(0)  # doctest: +SKIP
-  """
-  return _thread_args(thread_count)
 
 
 def _tar_list_executable() -> str:
@@ -784,137 +750,6 @@ def decompress_compressed_to_tar(
       )
 
 
-def _wait_decompress_proc(proc: subprocess.Popen, args: list) -> None:
-  """
-  Internal helper to wait for the decompress proc.
-
-  Args:
-    proc (subprocess.Popen): Proc.
-    args (list): Sequence for args.
-
-  Returns:
-    None
-
-  Raises:
-    subprocess.CalledProcessError: Raised when ``_wait_decompress_proc`` hits
-    a ``subprocess.CalledProcessError`` failure path.
-
-  Examples:
-    >>> _wait_decompress_proc(None, [])  # doctest: +SKIP
-  """
-  rc = proc.wait()
-  if rc != 0:
-    if os.name == "posix" and rc in (-signal.SIGPIPE, 128 + signal.SIGPIPE):
-      return
-    raise subprocess.CalledProcessError(rc, args)
-
-
-@contextlib.contextmanager
-def _decompress_stdout(
-  cmd: list[str],
-  *,
-  input_path: str | None = None,
-) -> Iterator[BinaryIO]:
-  """
-  Internal helper to handle decompress stdout.
-
-  Args:
-    cmd (list[str]): Sequence for cmd.
-    input_path (str | None): One of ``str``, ``None``.
-
-  Yields:
-    Iterator[BinaryIO]: Decompressed stdout stream.
-
-  Raises:
-    RuntimeError: When the child stdout pipe is missing.
-
-  Examples:
-    >>> _decompress_stdout(["zstd", "-dc", "x.zst"])  # doctest: +SKIP
-  """
-  if input_path:
-    _advise_sequential_read(input_path)
-  proc = _popen_zstd(
-    cmd,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
-  )
-  if proc.stdout is None:
-    raise RuntimeError("subprocess stdout pipe missing")
-  try:
-    yield proc.stdout
-  finally:
-    proc.stdout.close()
-    _wait_decompress_proc(proc, cmd)
-    if input_path:
-      _advise_drop_cache(input_path)
-
-
-def zstd_decompress_verbose(
-  zst_path: str,
-  thread_count: int,
-) -> subprocess.CompletedProcess:
-  """
-  Restore sibling ``.tar`` from ``.tar.zst`` using the safe decompress helper.
-
-  Args:
-    zst_path (str): String for zst path.
-    thread_count (int): Integer value for thread count.
-
-  Returns:
-    subprocess.CompletedProcess: subprocess.CompletedProcess produced by this
-    call.
-
-  Raises:
-    ValueError: Raised when ``zstd_decompress_verbose`` hits a ``ValueError``
-    failure path.
-    subprocess.CalledProcessError: Raised when ``zstd_decompress_verbose``
-    hits a ``subprocess.CalledProcessError`` failure path.
-
-  Examples:
-    >>> zstd_decompress_verbose("x", 0)  # doctest: +SKIP
-  """
-  if not zst_path.endswith(DAILY_ARCHIVE_ZST_SUFFIX):
-    raise ValueError(f"expected .tar.zst path: {zst_path}")
-  tar_path = zst_path[: -len(DAILY_ARCHIVE_ZST_SUFFIX)] + ".tar"
-  ok = decompress_compressed_to_tar(zst_path, tar_path, thread_count)
-  if not ok:
-    raise subprocess.CalledProcessError(1, [zstd_executable(), "-d", zst_path])
-  return subprocess.CompletedProcess([zstd_executable(), "-d", zst_path], 0)
-
-
-@contextlib.contextmanager
-def zstd_decompress_stdout(
-  zst_path: str,
-  thread_count: int,
-) -> Iterator[BinaryIO]:
-  """
-  Zstd decompress stdout.
-
-  Args:
-    zst_path (str): String for zst path.
-    thread_count (int): Integer value for thread count.
-
-  Yields:
-    Iterator[BinaryIO]: Iterator[BinaryIO] produced by this call.
-
-  Examples:
-    >>> zstd_decompress_stdout("x.tar.zst", 0)  # doctest: +SKIP
-  """
-  cmd = [
-    zstd_executable(),
-    "-d",
-    "-c",
-    *_thread_args(thread_count),
-    "-q",
-    zst_path,
-  ]
-  with _decompress_stdout(
-    cmd,
-    input_path=zst_path,
-  ) as stdout:
-    yield stdout
-
-
 def zstd_test(
   zst_path: str,
   thread_count: int,
@@ -958,117 +793,6 @@ def zstd_test(
       stderr=result.stderr,
     )
   _advise_drop_cache(zst_path)
-  return result
-
-
-def zstd_gzip_decompress_verbose(
-  gz_path: str,
-  thread_count: int,
-) -> subprocess.CompletedProcess:
-  """
-  Restore sibling ``.tar`` from legacy ``.tar.gz`` using the safe decompress
-  helper.
-
-  Args:
-    gz_path (str): String for gz path.
-    thread_count (int): Integer value for thread count.
-
-  Returns:
-    subprocess.CompletedProcess: subprocess.CompletedProcess produced by this
-    call.
-
-  Raises:
-    ValueError: Raised when ``zstd_gzip_decompress_verbose`` hits a
-    ``ValueError`` failure path.
-    subprocess.CalledProcessError: Raised when
-    ``zstd_gzip_decompress_verbose`` hits a ``subprocess.CalledProcessError``
-    failure path.
-
-  Examples:
-    >>> zstd_gzip_decompress_verbose("x", 0)  # doctest: +SKIP
-  """
-  if not gz_path.endswith(DAILY_ARCHIVE_GZ_SUFFIX):
-    raise ValueError(f"expected .tar.gz path: {gz_path}")
-  tar_path = gz_path[: -len(DAILY_ARCHIVE_GZ_SUFFIX)] + ".tar"
-  ok = decompress_compressed_to_tar(gz_path, tar_path, thread_count)
-  if not ok:
-    raise subprocess.CalledProcessError(1, [zstd_executable(), "-d", gz_path])
-  return subprocess.CompletedProcess([zstd_executable(), "-d", gz_path], 0)
-
-
-@contextlib.contextmanager
-def zstd_gzip_decompress_stdout(
-  gz_path: str,
-  thread_count: int,
-) -> Iterator[BinaryIO]:
-  """
-  Zstd gzip decompress stdout.
-
-  Args:
-    gz_path (str): String for gz path.
-    thread_count (int): Integer value for thread count.
-
-  Yields:
-    Iterator[BinaryIO]: Iterator[BinaryIO] produced by this call.
-
-  Examples:
-    >>> zstd_gzip_decompress_stdout("x.tar.gz", 0)  # doctest: +SKIP
-  """
-  cmd = [
-    zstd_executable(),
-    "-d",
-    *_GZIP_FORMAT,
-    "-c",
-    *_thread_args(thread_count),
-    "-q",
-    gz_path,
-  ]
-  with _decompress_stdout(
-    cmd,
-    input_path=gz_path,
-  ) as stdout:
-    yield stdout
-
-
-def zstd_gzip_test(
-  gz_path: str,
-  thread_count: int,
-) -> subprocess.CompletedProcess:
-  """
-  Zstd gzip test.
-
-  Args:
-    gz_path (str): String for gz path.
-    thread_count (int): Integer value for thread count.
-
-  Returns:
-    subprocess.CompletedProcess: subprocess.CompletedProcess produced by this
-    call.
-
-  Raises:
-    subprocess.CalledProcessError: Raised when ``zstd_gzip_test`` hits a
-    ``subprocess.CalledProcessError`` failure path.
-
-  Examples:
-    >>> zstd_gzip_test("x", 0)  # doctest: +SKIP
-  """
-  _advise_sequential_read(gz_path)
-  cmd = [
-    zstd_executable(),
-    "-t",
-    *_GZIP_FORMAT,
-    *_thread_args(thread_count),
-    "-q",
-    gz_path,
-  ]
-  result = _run_zstd(cmd, capture_output=True, text=True, check=False)
-  if result.returncode != 0:
-    raise subprocess.CalledProcessError(
-      result.returncode,
-      result.args,
-      stderr=result.stderr,
-    )
-  _advise_drop_cache(gz_path)
   return result
 
 

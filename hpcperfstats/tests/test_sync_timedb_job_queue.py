@@ -112,14 +112,14 @@ def test_claim_is_exclusive_and_non_owner_ack_fails():
   store = _store()
   jq.zadd_ingest_job(store, identity="p|1|2", score=5)
   owner = jq.make_lease_owner_token(pid=111, hostname="h", boot_id="b")
-  claim = jq.claim_ingest_job(
+  (_claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=owner,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   assert store.lease_token("ingest", "p|1|2") == owner
   assert not jq.ack_job(
     store,
@@ -166,14 +166,14 @@ def test_reconcile_this_owner_orphan_lease_requeues():
   identity = "/raw/a"
   jq.zadd_ingest_job(store, identity=identity, score=5)
   owner = "n:h:b:1"
-  claim = jq.claim_ingest_job(
+  (_claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=owner,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   assert store.queued_count("ingest") == 0
   kept = jq.reconcile_this_owner_orphan_leases(
     store,
@@ -219,11 +219,18 @@ def test_ranged_claim_prefers_hot_range_without_starving_catchup():
       identity=catch_id,
     ),
   )
-  hot = jq.claim_ingest_job(store, band="hot", owner_token="n:h:b:1")
-  assert hot is not None and hot.identity == hot_id
-  assert jq.claim_ingest_job(store, band="hot", owner_token="n:h:b:2") is None
-  catch = jq.claim_ingest_job(store, band="catchup", owner_token="n:h:b:3")
-  assert catch is not None and catch.identity == catch_id
+  (hot,) = jq.claim_ingest_jobs(
+    store, band="hot", owner_token="n:h:b:1", max_n=1
+  )
+  assert hot.identity == hot_id
+  assert (
+    jq.claim_ingest_jobs(store, band="hot", owner_token="n:h:b:2", max_n=1)
+    == []
+  )
+  (catch,) = jq.claim_ingest_jobs(
+    store, band="catchup", owner_token="n:h:b:3", max_n=1
+  )
+  assert catch.identity == catch_id
   assert store.queued_count("ingest") == 0
 
 
@@ -246,9 +253,14 @@ def test_zadd_same_member_reband_overwrites_score():
   jq.zadd_ingest_job(store, identity=ident, score=hot)
   jq.zadd_ingest_job(store, identity=ident, score=catch)
   assert store.queued_count("ingest") == 1
-  assert jq.claim_ingest_job(store, band="hot", owner_token="n:h:b:1") is None
-  claim = jq.claim_ingest_job(store, band="catchup", owner_token="n:h:b:1")
-  assert claim is not None and claim.identity == ident
+  assert (
+    jq.claim_ingest_jobs(store, band="hot", owner_token="n:h:b:1", max_n=1)
+    == []
+  )
+  (claim,) = jq.claim_ingest_jobs(
+    store, band="catchup", owner_token="n:h:b:1", max_n=1
+  )
+  assert claim.identity == ident
 
 
 def test_list_queue_fifo_for_append():
@@ -280,16 +292,6 @@ def test_invalidate_protects_job_store_sidecar(tmp_path):
   assert not day.exists()
   assert other.exists()
   assert job.exists()
-
-
-def test_reconstruct_laws_empty_queues_and_checkpoint_not_sot():
-  from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
-
-  assert jr.empty_job_queues_mean_caught_up() is False
-  assert jr.checkpoint_sidecar_is_reconstruct_source_of_truth() is False
-  assert jr.RECONSTRUCT_CHECKPOINT_BASENAME == ".sync_timedb_state.json"
-  assert "marks" in jr.reconstruct_sources_of_truth()
-  assert ".sync_timedb_state.json" not in jr.reconstruct_sources_of_truth()
 
 
 def test_reconstruct_enqueue_skips_append_until_ingest_complete():
@@ -495,14 +497,14 @@ def test_claim_is_atomic_pop_and_lease():
   """A claim must move the member to in-flight under a lease in one step."""
   store = _store()
   jq.zadd_ingest_job(store, identity="/raw/a", score=5)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   assert claim.identity == "/raw/a"
   assert store.queued_count("ingest") == 0
   assert store.lease_token("ingest", "/raw/a") == "n:h:b:1"
@@ -516,26 +518,28 @@ def test_lease_conflict_leaves_identity_on_map():
   store._leases[(jq.JOB_KIND_INGEST, "held")] = "other:h:b:2"
   store._inflight[jq.JOB_KIND_INGEST]["held"] = (2000.0, "other:h:b:2", 5.0)
   store._ingest.pop("held", None)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None and claim.identity == "free"
+  assert claim.identity == "free"
   assert "held" in jq.read_inflight_entries(store, kind="ingest")
 
 
 def test_inflight_reaped_on_expired_deadline():
   store = _store()
   jq.zadd_ingest_job(store, identity="/raw/a", score=5)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   recovered = jq.reap_expired_inflight(
     store,
@@ -584,36 +588,6 @@ def test_lease_ttl_matches_oq1_per_file_max(monkeypatch):
   assert jq.job_lease_ttl_seconds() == jq.JOB_LEASE_TTL_FLOOR_S
 
 
-def test_renew_lease_extends_deadline():
-  store = _store()
-  jq.zadd_ingest_job(store, identity="/raw/a", score=5)
-  claim = jq.claim_ingest_job(
-    store,
-    band="hot",
-    owner_token="n:h:b:1",
-    ttl_s=60,
-    now_s=1000.0,
-  )
-  assert claim is not None
-  assert jq.renew_job_lease(
-    store,
-    kind="ingest",
-    identity="/raw/a",
-    owner_token="n:h:b:1",
-    ttl_s=60,
-    now_s=1150.0,
-  )
-  assert (
-    jq.reap_expired_inflight(
-      store,
-      kind="ingest",
-      now_s=1200.0,
-      ttl_s=60,
-    )
-    == []
-  )
-
-
 def test_lease_identity_excludes_fingerprint():
   path = "/raw/same"
   first = jq.ingest_identity(path, 10, 1)
@@ -633,17 +607,6 @@ def test_lease_identity_excludes_fingerprint():
     fingerprint=jq.ingest_fingerprint(20, 2),
   )
   assert store.queued_count("ingest") == 1
-
-
-def test_fingerprint_revalidated_at_dispatch(tmp_path):
-  raw = tmp_path / "host" / "1"
-  raw.parent.mkdir()
-  raw.write_bytes(b"x")
-  st = raw.stat()
-  fp = jq.ingest_fingerprint(st.st_size, st.st_mtime_ns)
-  assert jq.fingerprint_matches_path(str(raw), fp)
-  raw.write_bytes(b"xy")
-  assert not jq.fingerprint_matches_path(str(raw), fp)
 
 
 def test_future_day_score_is_poppable():
@@ -691,12 +654,13 @@ def test_persist_omits_inflight_and_leases(tmp_path):
   store = SyncTimedbJobStore(str(tmp_path / "archive"))
   jq.zadd_ingest_job(store, identity="/raw/a", score=1)
   jq.enqueue_list_job(store, kind="append", identity="/raw/a", dedupe=True)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   store.persist(force=True)
   reloaded = SyncTimedbJobStore(str(tmp_path / "archive"))
@@ -817,12 +781,13 @@ def test_append_list_dedupe_skips_queued_identity():
 def test_census_counts_queued_and_inflight():
   store = _store()
   jq.zadd_ingest_job(store, identity="/a", score=1)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   census = jq.queue_census(store)
   assert census["ingest"]["inflight"] == 1
@@ -894,12 +859,12 @@ def test_rc8b_claim_returns_fingerprint(tmp_path):
   store = _store()
   identity = jq.ingest_identity(str(raw), st.st_size, st.st_mtime_ns)
   jq.zadd_ingest_job(store, identity=identity, score=1.0, fingerprint=fp)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=jq.make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+    max_n=1,
   )
-  assert claim is not None
   assert claim.fingerprint == fp
 
 
@@ -930,12 +895,13 @@ def test_rc8d_steal_does_not_require_hgetall():
   identity = "/raw/steal"
   jq.zadd_ingest_job(store, identity=identity, score=1.0)
   owner = "n:host1:boot1:9"
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=owner,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   assert (
     jq.steal_dead_owner_leases(

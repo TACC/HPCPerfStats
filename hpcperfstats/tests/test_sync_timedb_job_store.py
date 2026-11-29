@@ -18,7 +18,7 @@ from hpcperfstats.dbload.lib.sync_timedb_job_store import (
   JOB_KIND_INGEST,
   SyncTimedbJobStore,
   ack_job,
-  claim_ingest_job,
+  claim_ingest_jobs,
   claim_list_job,
   encode_ingest_score,
   enqueue_list_job,
@@ -33,15 +33,17 @@ def test_claim_ack_same_identity_cannot_double_claim(tmp_path):
   store = SyncTimedbJobStore(str(tmp_path / "archive"))
   zadd_ingest_job(store, identity="/raw/a", score=1.0)
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  first = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert first is not None
+  (first,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert first.identity == "/raw/a"
-  second = claim_ingest_job(
-    store,
-    band="hot",
-    owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+  assert (
+    claim_ingest_jobs(
+      store,
+      band="hot",
+      owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+      max_n=1,
+    )
+    == []
   )
-  assert second is None
   assert ack_job(
     store,
     kind=JOB_KIND_INGEST,
@@ -49,12 +51,13 @@ def test_claim_ack_same_identity_cannot_double_claim(tmp_path):
     owner_token=owner,
   )
   assert (
-    claim_ingest_job(
+    claim_ingest_jobs(
       store,
       band="hot",
       owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+      max_n=1,
     )
-    is None
+    == []
   )
 
 
@@ -78,18 +81,20 @@ def test_hot_and_catchup_bands_claim_independently(tmp_path):
   assert catch_score >= CATCHUP_SCORE_BASE
   zadd_ingest_job(store, identity="/raw/hot", score=hot_score)
   zadd_ingest_job(store, identity="/raw/catch", score=catch_score)
-  hot = claim_ingest_job(
+  (hot,) = claim_ingest_jobs(
     store,
     band="hot",
     owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+    max_n=1,
   )
-  catch = claim_ingest_job(
+  (catch,) = claim_ingest_jobs(
     store,
     band="catchup",
     owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+    max_n=1,
   )
-  assert hot is not None and hot.identity == "/raw/hot"
-  assert catch is not None and catch.identity == "/raw/catch"
+  assert hot.identity == "/raw/hot"
+  assert catch.identity == "/raw/catch"
 
 
 @pytest.mark.django_db(databases=[])
@@ -126,8 +131,7 @@ def test_requeue_restores_identity_and_owner_check(tmp_path):
   store = SyncTimedbJobStore(str(tmp_path / "archive"))
   zadd_ingest_job(store, identity="/raw/r", score=2.0)
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert not requeue_job(
     store,
     kind=JOB_KIND_INGEST,
@@ -142,12 +146,12 @@ def test_requeue_restores_identity_and_owner_check(tmp_path):
     owner_token=owner,
     score=2.0,
   )
-  again = claim_ingest_job(
+  (again,) = claim_ingest_jobs(
     store,
     band="hot",
     owner_token=make_lease_owner_token(pid=1, hostname="h", boot_id="b"),
+    max_n=1,
   )
-  assert again is not None
   assert again.identity == "/raw/r"
 
 
@@ -158,8 +162,7 @@ def test_reload_keeps_queues_drops_inflight(tmp_path):
   zadd_ingest_job(store, identity="/raw/queued", score=3.0)
   zadd_ingest_job(store, identity="/raw/busy", score=4.0)
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   store.persist(force=True)
   revived = SyncTimedbJobStore(archive)
   queued = set(revived.ingest_identities())
@@ -221,8 +224,7 @@ def test_reload_drops_payload_for_claimed_and_orphan_identities(tmp_path):
     store, identity="/raw/claim", score=1.0, fingerprint="claim-fp"
   )
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert claim.identity == "/raw/claim"
   store._payloads[(JOB_KIND_INGEST, "/raw/orphan")] = {
     "fingerprint": "dead",
@@ -245,8 +247,7 @@ def test_ack_drops_inflight_lease_and_payload(tmp_path):
   store = SyncTimedbJobStore(str(tmp_path / "archive"))
   zadd_ingest_job(store, identity="/raw/done", score=1.0, fingerprint="fp")
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert store.inflight_count(JOB_KIND_INGEST) == 1
   assert (JOB_KIND_INGEST, "/raw/done") in store._payloads
   ack_job(store, kind=JOB_KIND_INGEST, identity="/raw/done", owner_token=owner)
@@ -617,8 +618,7 @@ def test_shadow_tracks_zadd_and_claim(tmp_path):
   assert "/raw/q" in store._shadow_ingest
   assert (JOB_KIND_INGEST, "/raw/q") in store._shadow_payloads
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert "/raw/q" not in store._shadow_ingest
   assert (JOB_KIND_INGEST, "/raw/q") not in store._shadow_payloads
   store.close()
@@ -664,8 +664,7 @@ def test_ack_does_not_dirty_or_notify(tmp_path):
   store = SyncTimedbJobStore(str(tmp_path / "archive"))
   zadd_ingest_job(store, identity="/raw/done", score=1.0, fingerprint="fp")
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim = claim_ingest_job(store, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   store.persist(force=True)
   assert store._dirty is False
   gen_before = store._persist_gen
@@ -697,7 +696,7 @@ def test_ingest_band_counters_match_map(tmp_path):
   assert store._ingest_hot_n == 2
   assert store._ingest_catchup_n == 1
   owner = make_lease_owner_token(pid=1, hostname="h", boot_id="b")
-  claim_ingest_job(store, band="hot", owner_token=owner)
+  claim_ingest_jobs(store, band="hot", owner_token=owner, max_n=1)
   assert store._ingest_hot_n == 1
   store.persist(force=True)
   revived = SyncTimedbJobStore(str(tmp_path / "archive"))

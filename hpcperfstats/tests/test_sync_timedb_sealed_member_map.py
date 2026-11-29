@@ -36,7 +36,6 @@ def test_raw_path_membership_requires_same_size(tmp_path):
   name = "/".join(raw.parts[-2:])
   assert smm.raw_path_in_sealed_members(str(raw), {name: 3})
   assert not smm.raw_path_in_sealed_members(str(raw), {name: 4})
-  assert smm.sealed_member_map_census(str(tmp_path)) == {"maps": 0, "valid": 0}
 
 
 # --- DE-36: ``./``-prefixed tar member names are the same file ---

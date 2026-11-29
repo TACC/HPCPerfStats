@@ -235,12 +235,13 @@ def test_discover_stops_at_queue_max_size_and_resumes(monkeypatch):
   assert stats.stopped_at_capacity is True
   assert client.queued_count("ingest") == 2
 
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     client,
     band="catchup",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   jq.ack_job(
     client,

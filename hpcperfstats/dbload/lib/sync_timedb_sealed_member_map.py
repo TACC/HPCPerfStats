@@ -416,41 +416,6 @@ def _rebuild_worker() -> None:
         _REBUILD_PENDING.discard(norm)
 
 
-def sealed_member_map_census(daily_dir: str) -> dict[str, Any]:
-  """
-  Summarize map coverage for operator census (no decompression).
-
-  Args:
-    daily_dir (str): Daily archive directory.
-
-  Returns:
-    dict[str, Any]: ``maps`` count and ``valid`` count (identity matches).
-
-  Examples:
-    >>> sealed_member_map_census("/nonexistent")
-    {'maps': 0, 'valid': 0}
-  """
-  root = os.path.join(str(daily_dir), SEALED_MEMBER_MAP_DIRNAME)
-  maps = valid = 0
-  try:
-    names = sorted(os.listdir(root))
-  except OSError:
-    return {"maps": 0, "valid": 0}
-  for name in names:
-    if not name.endswith(".json"):
-      continue
-    maps += 1
-    try:
-      with open(os.path.join(root, name), encoding="utf-8") as fh:
-        doc = json.load(fh)
-    except OSError, ValueError:
-      continue
-    sealed = str(doc.get("sealed_path") or "")
-    if sealed and archive_identity(sealed) == doc.get("zst_identity"):
-      valid += 1
-  return {"maps": maps, "valid": valid}
-
-
 SEALED_INTEGRITY_CENSUS_BASENAME = ".sync_timedb_sealed_integrity.json"
 
 

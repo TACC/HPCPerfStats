@@ -24,6 +24,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_dir_lock import (
   orchestrator_lock_path,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.tests.sync_timedb_append_reset import reset_append_day_lists
 
 
 def test_exclusive_archive_dir_flock_rejects_second_nonblocking_holder(
@@ -1239,8 +1240,9 @@ def test_boot_steals_dead_owner_leases():
   jq.reset_job_queue_script_cache_for_tests()
   jq.zadd_ingest_job(client, identity="/raw/dead", score=1.0)
   owner = "n:host1:boot1:99999"
-  claim = jq.claim_ingest_job(client, band="hot", owner_token=owner)
-  assert claim is not None
+  (_claim,) = jq.claim_ingest_jobs(
+    client, band="hot", owner_token=owner, max_n=1
+  )
   stolen = jq.steal_dead_owner_leases(
     client,
     pid_alive_fn=lambda _pid: False,
@@ -1378,7 +1380,7 @@ def test_fill_append_slots_missing_paths_ack_and_bounded(monkeypatch, tmp_path):
   monkeypatch.setattr(jq, "ack_job", _ack)
   monkeypatch.setattr(jq, "requeue_job", _requeue)
   monkeypatch.setattr(os.path, "isfile", lambda p: False)
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
 
   class _Pool:
     def apply_async(self, *a, **k):
@@ -1434,7 +1436,7 @@ def test_fill_append_slots_stops_when_busy_tar_batch_is_full(
   monkeypatch.setattr(qo, "daily_tar_path_for_stats_path", lambda _p, _d: tar)
   monkeypatch.setattr(qo, "calendar_date_from_daily_tar_path", lambda _p: day)
   monkeypatch.setattr(os.path, "isfile", lambda _p: True)
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   try:
     qo._fill_append_slots(
       SyncTimedbJobStore(""),
@@ -1448,7 +1450,7 @@ def test_fill_append_slots_stops_when_busy_tar_batch_is_full(
     assert requeued == [identities[2]]
     assert len(pending) == 2
   finally:
-    qo.reset_append_day_lists_for_tests()
+    reset_append_day_lists()
 
 
 def test_census_includes_fill_block_when_set():
@@ -1882,14 +1884,14 @@ def test_reband_at_claim_moves_stale_hot_to_catchup(monkeypatch):
     "_calendar_day_for_ingest_path",
     lambda path, tgz: date(2026, 6, 1),
   )
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   did = qo._reband_claimed_ingest_if_needed(
     client,
     claim,
@@ -1908,12 +1910,13 @@ def test_poison_routes_to_dead_letter(tmp_path, monkeypatch):
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   jq.zadd_ingest_job(client, identity="/raw/a", score=1)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   first = qo._retry_or_dead_letter(
     client,
@@ -1923,12 +1926,13 @@ def test_poison_routes_to_dead_letter(tmp_path, monkeypatch):
     reason="boom",
   )
   assert first == "requeued"
-  claim2 = jq.claim_ingest_job(
+  (claim2,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:2",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   second = qo._retry_or_dead_letter(
     client,
@@ -2144,12 +2148,13 @@ def test_day_close_failure_requeues(tmp_path, monkeypatch):
   assert n == 1
   assert client.queued_count("day_close") == 1
   assert (
-    jq.read_job_attempt(
+    jq.read_job_payload_field(
       client,
       kind="day_close",
       identity="2026-08-01",
+      name="attempt",
     )
-    == 0
+    == ""
   )
 
 
@@ -2182,12 +2187,13 @@ def test_day_close_verify_failed_bumps_attempt(tmp_path, monkeypatch):
   )
   assert n == 1
   assert (
-    jq.read_job_attempt(
+    jq.read_job_payload_field(
       client,
       kind="day_close",
       identity="2026-08-02",
+      name="attempt",
     )
-    == 1
+    == "1"
   )
 
 
@@ -2260,12 +2266,13 @@ def test_day_close_incomplete_raw_requeues_without_ack(tmp_path):
   assert n == 1
   assert client.queued_count("day_close") == 1
   assert (
-    jq.read_job_attempt(
+    jq.read_job_payload_field(
       client,
       kind="day_close",
       identity=ident,
+      name="attempt",
     )
-    == 0
+    == ""
   )
   days = pr.get_progress_state().snapshot_days()
   assert days["2026-06-07"].counters["incomplete_raw"] == 1
@@ -2304,12 +2311,13 @@ def test_day_close_fake_sealed_requeues_without_ack(tmp_path):
   assert n == 1
   assert client.queued_count("day_close") == 1
   assert (
-    jq.read_job_attempt(
+    jq.read_job_payload_field(
       client,
       kind="day_close",
       identity=ident,
+      name="attempt",
     )
-    == 0
+    == ""
   )
   days = pr.get_progress_state().snapshot_days()
   assert days["2026-07-15"].counters["complete"] == 0
@@ -3981,7 +3989,6 @@ def test_missing_path_acks_without_requeue_or_dead_letter(
   monkeypatch.setattr(
     jq, "append_queue_dead_letter", lambda *_a, **_k: letters.append(1)
   )
-  monkeypatch.setattr(jq, "claim_ingest_job", _claim)
   monkeypatch.setattr(jq, "claim_ingest_jobs", _claim_jobs)
   monkeypatch.setattr(os.path, "isfile", lambda p: False)
 
@@ -4045,7 +4052,6 @@ def test_missing_path_acks_when_ingest_complete(monkeypatch, tmp_path):
     "ack_job",
     lambda *a, **k: acked.append(k.get("identity")) or True,
   )
-  monkeypatch.setattr(jq, "claim_ingest_job", _claim)
   monkeypatch.setattr(jq, "claim_ingest_jobs", _claim_jobs)
   monkeypatch.setattr(os.path, "isfile", lambda p: False)
 
@@ -4106,7 +4112,6 @@ def test_fill_ingest_ack_drops_fnctl_lock_sidecar(monkeypatch, tmp_path):
     "ack_job",
     lambda *a, **k: acked.append(k.get("identity")) or True,
   )
-  monkeypatch.setattr(jq, "claim_ingest_job", _claim)
   monkeypatch.setattr(jq, "claim_ingest_jobs", _claim_jobs)
   monkeypatch.setattr(
     jq,
@@ -4159,7 +4164,6 @@ def test_fill_ingest_skip_budget_breaks(monkeypatch, tmp_path):
       out.append(claim)
     return out
 
-  monkeypatch.setattr(jq, "claim_ingest_job", _claim)
   monkeypatch.setattr(jq, "claim_ingest_jobs", _claim_jobs)
   monkeypatch.setattr(jq, "requeue_job", lambda *a, **k: True)
   monkeypatch.setattr(jq, "ack_job", lambda *a, **k: True)
@@ -4282,12 +4286,13 @@ def test_ingest_timeout_requeues_without_attempt_bump(tmp_path, monkeypatch):
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/timeout"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
 
   class _Ready:
@@ -4306,7 +4311,12 @@ def test_ingest_timeout_requeues_without_attempt_bump(tmp_path, monkeypatch):
     archive_data_dir=str(tmp_path),
   )
   assert n == 1
-  assert jq.read_job_attempt(client, kind="ingest", identity=identity) == 0
+  assert (
+    jq.read_job_payload_field(
+      client, kind="ingest", identity=identity, name="attempt"
+    )
+    == ""
+  )
 
 
 def test_zcount_failure_is_fail_closed():
@@ -4722,7 +4732,7 @@ def test_append_reap_skip_includes_held_stats_identities():
     deadline=1.0e9,
     score=0.0,
   )
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   qo._APPEND_DAY_LISTS.add("2026-06-03", parked)
   skip = qo._append_reap_skip_identities(
     {"/d/2026-06-03.tar": object()},
@@ -4751,7 +4761,7 @@ def test_append_fill_waits_for_full_batch_when_day_remainder_over_batch(
     note_day_remainder,
   )
 
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   note_day_remainder("append", "2026-06-03", 8)
   qo._APPEND_DAY_LISTS.add("2026-06-03", _append_fill_claim("/raw/a"))
   monkeypatch.setattr(
@@ -4788,7 +4798,7 @@ def test_append_fill_submits_tail_when_day_remainder_at_or_under_batch(
     note_day_remainder,
   )
 
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   note_day_remainder("append", "2026-06-03", 1)
   qo._APPEND_DAY_LISTS.add("2026-06-03", _append_fill_claim("/raw/a"))
   monkeypatch.setattr(
@@ -4822,7 +4832,7 @@ def test_append_fill_holds_tail_while_discover_busy_or_ingest_remains(
     note_day_remainder,
   )
 
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   note_day_remainder("append", "2026-06-03", 1)
   note_day_remainder("ingest", "2026-06-03", 1)
   qo._APPEND_DAY_LISTS.add("2026-06-03", _append_fill_claim("/raw/a"))
@@ -5156,12 +5166,13 @@ def test_drain_bare_TimeoutError_leaves_inflight_no_soft_requeue(
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/timeout_escape"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   logs = []
 
@@ -5207,12 +5218,13 @@ def test_drain_timeout_sentinel_is_not_deadline_protected(
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/timeout_sentinel"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   inflight = {identity: qo._IngestTimeoutSentinel()}
   protected = qo._protect_local_inflight_deadlines(
@@ -5246,14 +5258,14 @@ def test_reaper_after_ttl_reclaims_sentinel(tmp_path, monkeypatch):
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/sentinel_ttl"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   client._inflight[jq.JOB_KIND_INGEST][identity] = (
     1.0,
     claim.owner_token,
@@ -5299,12 +5311,13 @@ def test_drain_rich_TimeoutError_soft_requeues_without_fail(
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/timeout_rich"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   logs = []
 
@@ -5332,7 +5345,12 @@ def test_drain_rich_TimeoutError_soft_requeues_without_fail(
     log_fn=lambda *a, **k: logs.append(" ".join(str(x) for x in a)),
   )
   assert n == 1
-  assert jq.read_job_attempt(client, kind="ingest", identity=identity) == 0
+  assert (
+    jq.read_job_payload_field(
+      client, kind="ingest", identity=identity, name="attempt"
+    )
+    == ""
+  )
   joined = "\n".join(logs)
   assert "ingest timeout" in joined
   assert "ingest fail" not in joined
@@ -5348,12 +5366,13 @@ def test_drain_packed_timeout_rich_log(tmp_path, monkeypatch):
   jq.reset_job_queue_script_cache_for_tests()
   identity = "/raw/packed_timeout"
   jq.zadd_ingest_job(client, identity=identity, score=1.0)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   logs = []
 
@@ -5386,7 +5405,12 @@ def test_drain_packed_timeout_rich_log(tmp_path, monkeypatch):
     log_fn=lambda *a, **k: logs.append(" ".join(str(x) for x in a)),
   )
   assert n == 1
-  assert jq.read_job_attempt(client, kind="ingest", identity=identity) == 0
+  assert (
+    jq.read_job_payload_field(
+      client, kind="ingest", identity=identity, name="attempt"
+    )
+    == ""
+  )
   joined = "\n".join(logs)
   assert "queue_orchestrator ingest timeout" in joined
   assert "timeout_s=8000.2" in joined
@@ -6536,14 +6560,14 @@ def test_copy_failed_sets_emit_insert(monkeypatch):
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   assert client.zadd_ingest("/raw/copy-fail", 0.0) == 1
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:1",
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
 
   class _Fail:
     def ready(self):
@@ -6571,14 +6595,14 @@ def test_copy_failed_sets_emit_insert(monkeypatch):
     )
     == "insert"
   )
-  again = jq.claim_ingest_job(
+  (again,) = jq.claim_ingest_jobs(
     client,
     band="hot",
     owner_token="n:h:b:2",
     ttl_s=60,
     now_s=2000.0,
+    max_n=1,
   )
-  assert again is not None
   assert again.emit == "insert"
 
 

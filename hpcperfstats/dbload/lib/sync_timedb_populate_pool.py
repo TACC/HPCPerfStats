@@ -57,20 +57,6 @@ def set_populate_pool_controller(controller: Any) -> None:
   _POPULATE_POOL_CONTROLLER = controller
 
 
-def reset_populate_pool_controller_for_tests() -> None:
-  """
-  Clear the process-wide populate controller for unit tests.
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_populate_pool_controller_for_tests()
-  """
-  global _POPULATE_POOL_CONTROLLER
-  _POPULATE_POOL_CONTROLLER = None
-
-
 class PopulatePoolController:
   """
   Long-lived populate workers submitted on SyncTimedbThreadPool.

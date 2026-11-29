@@ -69,45 +69,6 @@ _PROC_PASSTHROUGH_COLUMNS = frozenset(("jid", "host", "proc"))
 _PROC_CONFLICT_COLS: tuple[str, ...] = ("jid", "host", "proc")
 
 
-def _collapse_proc_columnar_conflict_keys(
-  cols: Mapping[str, Sequence[Any]],
-) -> dict[str, list[Any]]:
-  """
-  Peak-merge collapse on ``(jid, host, proc)`` for columnar proc SoA.
-
-  Args:
-    cols (Mapping[str, Sequence[Any]]): Proc column lists.
-
-  Returns:
-    dict[str, list[Any]]: Collapsed SoA aligned to ``PROC_DATA_COPY_COLUMNS``.
-
-  Examples:
-    >>> _collapse_proc_columnar_conflict_keys({"proc": []})["proc"]
-    []
-  """
-  n = len(cols.get("proc", []))
-  if n == 0:
-    return {c: list(cols.get(c, [])) for c in PROC_DATA_COPY_COLUMNS}
-  as_dicts: list[dict[str, Any]] = []
-  for i in range(n):
-    as_dicts.append(
-      {
-        c: (cols[c][i] if c in cols and i < len(cols[c]) else None)
-        for c in PROC_DATA_COPY_COLUMNS
-      }
-    )
-  keys = [(d.get("jid"), d.get("host"), d.get("proc")) for d in as_dicts]
-  if len(set(keys)) == len(keys):
-    return {
-      c: list(cols.get(c, [])) if c in cols else [None] * n
-      for c in PROC_DATA_COPY_COLUMNS
-    }
-  merged = _collapse_proc_conflict_keys(as_dicts)
-  if not merged:
-    return {c: [] for c in PROC_DATA_COPY_COLUMNS}
-  return {c: [row.get(c) for row in merged] for c in PROC_DATA_COPY_COLUMNS}
-
-
 def _collapse_proc_conflict_keys(
   rows: Sequence[Any] | pd.DataFrame,
 ) -> Sequence[Any] | pd.DataFrame:

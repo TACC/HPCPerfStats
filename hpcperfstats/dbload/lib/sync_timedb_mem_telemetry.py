@@ -31,22 +31,6 @@ _LAST_EDGE_OOM_KILL: int | None = None
 _LAST_EDGE_EV_MAX: int | None = None
 
 
-def reset_mem_telemetry_state_for_tests() -> None:
-  """
-  Clear process-local delta / edge state (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_mem_telemetry_state_for_tests()
-  """
-  _PREV.clear()
-  global _LAST_EDGE_OOM_KILL, _LAST_EDGE_EV_MAX
-  _LAST_EDGE_OOM_KILL = None
-  _LAST_EDGE_EV_MAX = None
-
-
 def _mib(nbytes: Any) -> int:
   """
   Convert bytes to truncated mebibytes.

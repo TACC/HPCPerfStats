@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from hpcperfstats.dbload.lib import sync_timedb_codon_bridge as bridge
+from hpcperfstats.tests.codon_bridge_reset import reset_codon_bridge
 from hpcperfstats.tests.codon_file_session_fake import (
   attach_parse_stats_file_codon_fake,
 )
@@ -16,9 +17,9 @@ from hpcperfstats.tests.codon_file_session_fake import (
 
 @pytest.fixture(autouse=True)
 def _reset_bridge():
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   yield
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
 
 def test_ensure_codon_parse_dir_on_sys_path_idempotent(
@@ -68,32 +69,25 @@ def test_missing_extension_returns_none(
 ) -> None:
   monkeypatch.setenv(bridge.CODON_FORCE_DISABLE_ENV, "1")
   assert bridge.try_codon_parse_collapse(["1.0 j h"]) is None
-  assert bridge.try_codon_feed_collapse_fingerprint(["1.0 j h"]) is None
-  assert bridge.codon_parse_available() is False
+  assert bridge._load_codon_module() is None
 
 
-def test_loaded_extension_fingerprint_path(
+def test_fingerprint_only_extension_has_no_parse_divert(
   monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   mod = ModuleType("fake_codon_parse")
 
   def _fp(lines: list[str]) -> tuple[int, int, float, float]:
-    assert lines
     return (10, 5, 1.5, 2.0)
 
   mod.feed_and_collapse_fingerprint = _fp  # type: ignore[attr-defined]
   monkeypatch.setitem(sys.modules, "fake_codon_parse", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_parse")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
-  out = bridge.try_codon_feed_collapse_fingerprint(["x"])
-  assert out == {
-    "raw_stats": 10,
-    "collapsed_rows": 5,
-    "collapsed_value_sum": 1.5,
-    "proc_rows": 2,
-  }
-  # Full parse API absent → None (CPython path)
+  reset_codon_bridge()
+  assert bridge._load_codon_module() is mod
+  assert bridge.codon_ingest_parse_enabled() is False
+  # Full parse API absent -> None (CPython path)
   assert bridge.try_codon_parse_collapse(["x"]) is None
 
 
@@ -114,7 +108,7 @@ def test_loaded_extension_parse_stats_lines_codon_path(
   monkeypatch.setitem(sys.modules, "fake_codon_parse_full", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_parse_full")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   out = bridge.try_codon_parse_collapse(["row"])
   assert out is not None
   stats, procs = out
@@ -165,7 +159,7 @@ def test_format_codon_parse_startup_line_enabled_with_parse_api(
   monkeypatch.setitem(sys.modules, "fake_codon_parse_startup", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_parse_startup")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   monkeypatch.setattr(
     bridge,
     "configure_codon_context_pool_from_ini",
@@ -239,23 +233,6 @@ def test_configure_codon_slots_equal_ingest_threads(
     bridge.configure_codon_context_pool_from_ini() == bridge.MAX_CODON_SLOTS
   )
   bridge._configure_slot_pool(1)
-
-
-def test_codon_n_equals_ingest_pool_default() -> None:
-  """Default fraction 1.0 maps ingest pool width P to N Codon workers."""
-  assert bridge.DEFAULT_CONTEXT_POOL_FRACTION == 1.0
-  assert bridge.MAX_CODON_SLOTS == 128
-  assert bridge.derive_codon_context_pool_size(64) == 64
-  assert bridge.derive_codon_context_pool_size(48, 1.0) == 48
-
-
-def test_derive_codon_context_pool_size_fraction() -> None:
-  assert bridge.derive_codon_context_pool_size(64, 0.5) == 32
-  assert bridge.derive_codon_context_pool_size(64) == 64
-  assert bridge.derive_codon_context_pool_size(64, 1.0) == 64
-  assert bridge.derive_codon_context_pool_size(64, 0.125) == 8
-  assert bridge.derive_codon_context_pool_size(1, 0.125) == 1
-  assert bridge.derive_codon_context_pool_size(96, 0.125) == 12
 
 
 def test_codon_ipc_binary_roundtrip_no_pickle() -> None:
@@ -389,7 +366,7 @@ def test_codon_bridge_skip_finished(monkeypatch: pytest.MonkeyPatch) -> None:
   monkeypatch.setitem(sys.modules, "fake_codon_finished", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_finished")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
   carry = DeltaCarryState()
   out = bridge.try_codon_parse_collapse(["row"], carry=carry)
@@ -491,7 +468,7 @@ def test_streaming_incremental_diverts_flush_to_codon(
   monkeypatch.setitem(sys.modules, "fake_codon_stream_divert", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_stream_divert")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
   def _parse_file(
     path: str,
@@ -569,8 +546,8 @@ def test_gil_enabled_after_import_fail_closed(
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
   monkeypatch.setattr(bridge, "_is_free_threaded_build", lambda: True)
   monkeypatch.setattr(bridge, "_is_gil_enabled", lambda: True)
-  bridge.reset_codon_bridge_for_tests()
-  assert bridge.codon_parse_available() is False
+  reset_codon_bridge()
+  assert bridge._load_codon_module() is None
   line = bridge.format_codon_parse_startup_line()
   assert "gil_enabled_after_import" in line or "extension_unavailable" in line
 
@@ -597,7 +574,7 @@ def test_slot_lock_held_only_during_native_call(
   monkeypatch.setitem(sys.modules, "fake_codon_slot", mod)
   monkeypatch.setenv(bridge.CODON_EXT_ENV, "fake_codon_slot")
   monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   bridge._configure_slot_pool(4)
   assert bridge.try_codon_parse_collapse(["x"]) == ([], [])
   assert held_during and held_during[0] >= 1

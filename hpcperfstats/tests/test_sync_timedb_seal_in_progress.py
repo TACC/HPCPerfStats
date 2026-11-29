@@ -25,6 +25,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_archive_helpers as helpers,
   sync_timedb_job_reconstruct as jr,
 )
+from hpcperfstats.tests.sync_timedb_append_reset import reset_append_day_lists
 
 DAY = "2026-07-31"
 
@@ -128,7 +129,7 @@ def test_append_dispatch_parks_a_sealing_day(monkeypatch):
   from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
 
   tar_path = os.path.normpath(f"/d/{DAY}.tar")
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   qo._APPEND_DAY_LISTS.add(
     DAY,
     jq.ClaimedJob(
@@ -168,4 +169,4 @@ def test_append_dispatch_parks_a_sealing_day(monkeypatch):
   assert _submit() == 1
   assert len(submitted) == 1
   assert qo._APPEND_DAY_LISTS.peek_len(DAY) == 0
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()

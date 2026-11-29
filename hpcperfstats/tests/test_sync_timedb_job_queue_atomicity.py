@@ -34,12 +34,13 @@ def test_claim_ingest_moves_member_to_inflight_under_lease():
   store = _store()
   _seed_ingest(store, "p|1|1", 5)
 
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
 
   assert claim is not None
@@ -62,12 +63,13 @@ def test_claim_skips_leased_member_and_deprioritizes_it():
   store._inflight[jq.JOB_KIND_INGEST]["held|1|1"] = (2000.0, OWNER_B, 5.0)
   store._ingest.pop("held|1|1", None)
 
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
 
   assert claim is not None and claim.identity == "free|1|1"
@@ -79,14 +81,14 @@ def test_crashed_owner_ingest_job_is_reaped_back_onto_queue():
   """A worker that dies mid-job must not silently drop the file forever."""
   store = _store()
   _seed_ingest(store, "p|1|1", 7)
-  claim = jq.claim_ingest_job(
+  (_claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
 
   too_early = jq.reap_expired_inflight(
     store,
@@ -113,23 +115,24 @@ def test_reaped_job_reclaim_survives_late_ack_from_dead_owner():
   """A late ack from a reaped owner must not erase the new owner's claim."""
   store = _store()
   _seed_ingest(store, "p|1|1", 7)
-  first = jq.claim_ingest_job(
+  (_first,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert first is not None
   jq.reap_expired_inflight(store, kind="ingest", now_s=1200.0, ttl_s=60)
-  second = jq.claim_ingest_job(
+  (second,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_B,
     ttl_s=60,
     now_s=1200.0,
+    max_n=1,
   )
-  assert second is not None and second.owner_token == OWNER_B
+  assert second.owner_token == OWNER_B
   jq.bump_job_attempt(store, kind="ingest", identity="p|1|1")
   jq.write_job_fingerprint(
     store,
@@ -148,12 +151,18 @@ def test_reaped_job_reclaim_survives_late_ack_from_dead_owner():
   inflight = jq.read_inflight_entries(store, kind="ingest")
   assert inflight["p|1|1"][1] == OWNER_B
   assert store.lease_token("ingest", "p|1|1") == OWNER_B
-  assert jq.read_job_attempt(store, kind="ingest", identity="p|1|1") == 1
   assert (
-    jq.read_job_fingerprint(
+    jq.read_job_payload_field(
+      store, kind="ingest", identity="p|1|1", name="attempt"
+    )
+    == "1"
+  )
+  assert (
+    jq.read_job_payload_field(
       store,
       kind="ingest",
       identity="p|1|1",
+      name="fingerprint",
     )
     == "9|9"
   )
@@ -189,7 +198,12 @@ def test_late_ack_non_owner_preserves_list_pending_and_payload():
     owner_token=OWNER_A,
   )
 
-  assert jq.read_job_attempt(store, kind="append", identity="/raw/a") == 1
+  assert (
+    jq.read_job_payload_field(
+      store, kind="append", identity="/raw/a", name="attempt"
+    )
+    == "1"
+  )
   assert (
     jq.enqueue_list_job(
       store,
@@ -223,7 +237,12 @@ def test_ack_clears_inflight_lease_payload_and_pending():
 
   assert jq.read_inflight_entries(store, kind="append") == {}
   assert store.lease_token("append", "/raw/a") is None
-  assert jq.read_job_attempt(store, kind="append", identity="/raw/a") == 0
+  assert (
+    jq.read_job_payload_field(
+      store, kind="append", identity="/raw/a", name="attempt"
+    )
+    == ""
+  )
   assert (
     jq.enqueue_list_job(
       store,
@@ -238,14 +257,14 @@ def test_ack_clears_inflight_lease_payload_and_pending():
 def test_requeue_returns_ingest_job_with_explicit_score():
   store = _store()
   _seed_ingest(store, "p|1|1", 7)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
 
   assert jq.requeue_job(
     store,
@@ -263,12 +282,13 @@ def test_requeue_returns_ingest_job_with_explicit_score():
 def test_requeue_without_score_lands_in_catchup_band():
   store = _store()
   _seed_ingest(store, "p|1|1", 7)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
 
   jq.requeue_job(
@@ -280,60 +300,6 @@ def test_requeue_without_score_lands_in_catchup_band():
 
   score = store.ingest_score("p|1|1")
   assert jq.decode_ingest_band(score) == "catchup"
-
-
-def test_renew_extends_deadline_so_reaper_leaves_live_owner_alone():
-  """Long jobs stay owned only while they keep renewing."""
-  store = _store()
-  _seed_ingest(store, "p|1|1", 7)
-  jq.claim_ingest_job(
-    store,
-    band="hot",
-    owner_token=OWNER_A,
-    ttl_s=60,
-    now_s=1000.0,
-  )
-
-  assert jq.renew_job_lease(
-    store,
-    kind="ingest",
-    identity="p|1|1",
-    owner_token=OWNER_A,
-    ttl_s=60,
-    now_s=1150.0,
-  )
-
-  assert (
-    jq.reap_expired_inflight(
-      store,
-      kind="ingest",
-      now_s=1200.0,
-      ttl_s=60,
-    )
-    == []
-  )
-  assert jq.read_inflight_entries(store, kind="ingest")["p|1|1"][0] == (
-    pytest.approx(1210.0)
-  )
-
-
-def test_renew_fails_for_non_owner():
-  store = _store()
-  _seed_ingest(store, "p|1|1", 7)
-  jq.claim_ingest_job(
-    store,
-    band="hot",
-    owner_token=OWNER_A,
-    ttl_s=60,
-    now_s=1000.0,
-  )
-  assert not jq.renew_job_lease(
-    store,
-    kind="ingest",
-    identity="p|1|1",
-    owner_token=OWNER_B,
-    ttl_s=60,
-  )
 
 
 def test_lease_ttl_matches_oq1_and_grace_is_small(monkeypatch):
@@ -357,14 +323,14 @@ def test_steal_dead_owner_requeues_inflight():
   """Steal must clear inflight and restore the queued member immediately."""
   store = _store()
   _seed_ingest(store, "/raw/steal", 7)
-  claim = jq.claim_ingest_job(
+  (_claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None
   assert store.queued_count("ingest") == 0
 
   assert (
@@ -385,14 +351,15 @@ def test_hot_range_claims_negative_scores():
   """Clock skew can mint a negative hot score; it must still be claimable."""
   store = _store()
   _seed_ingest(store, "skewed|1|1", -5)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  assert claim is not None and claim.identity == "skewed|1|1"
+  assert claim.identity == "skewed|1|1"
 
 
 def test_steal_lease_requires_local_host_and_boot():
@@ -548,12 +515,13 @@ def test_queue_census_counts_queued_and_inflight():
   store = _store()
   _seed_ingest(store, "p|1|1", 1)
   _seed_ingest(store, "p|2|1", 2)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   jq.enqueue_list_job(store, kind="append", identity="/raw/a")
   census = jq.queue_census(store)
@@ -566,19 +534,21 @@ def test_count_inflight_by_band_uses_recorded_scores():
   store = _store()
   _seed_ingest(store, "hot|1|1", 5)
   _seed_ingest(store, "cold|1|1", jq.CATCHUP_SCORE_BASE + 5)
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="hot",
     owner_token=OWNER_A,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
-  jq.claim_ingest_job(
+  jq.claim_ingest_jobs(
     store,
     band="catchup",
     owner_token=OWNER_B,
     ttl_s=60,
     now_s=1000.0,
+    max_n=1,
   )
   assert jq.count_inflight_by_band(store) == (1, 1)
 
@@ -587,7 +557,12 @@ def test_attempt_counter_increments_and_dead_letter_persists(tmp_path):
   store = _store()
   assert jq.bump_job_attempt(store, kind="ingest", identity="p|1|1") == 1
   assert jq.bump_job_attempt(store, kind="ingest", identity="p|1|1") == 2
-  assert jq.read_job_attempt(store, kind="ingest", identity="p|1|1") == 2
+  assert (
+    jq.read_job_payload_field(
+      store, kind="ingest", identity="p|1|1", name="attempt"
+    )
+    == "2"
+  )
 
   archive_dir = str(tmp_path)
   assert jq.append_queue_dead_letter(
@@ -638,12 +613,13 @@ def test_reap_respects_limit():
   store = _store()
   for index in range(5):
     _seed_ingest(store, f"p|{index}|1", index)
-    jq.claim_ingest_job(
+    jq.claim_ingest_jobs(
       store,
       band="hot",
       owner_token=f"n:h:b:{index}",
       ttl_s=60,
       now_s=1000.0,
+      max_n=1,
     )
   reaped = jq.reap_expired_inflight(
     store,

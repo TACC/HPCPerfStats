@@ -8,7 +8,6 @@ from hpcperfstats.dbload.lib import sync_timedb_proc_data_insert as pdi
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   HOST_PROC_PEAK_KEYS,
   _nullable_int_max,
-  peak_merge_proc_objs_with_existing,
 )
 from hpcperfstats.site.lib.machine.models import proc_data
 from hpcperfstats.tests import db_offload_oracles as oracles
@@ -100,7 +99,7 @@ def test_proc_upsert_without_python_merge_matches_reference(
   ref_in = oracles.proc_model(
     jid=jid, host=host, proc=proc, vm_peak=80, vm_hwm=200
   )
-  peak_merge_proc_objs_with_existing([ref_in])
+  oracles.peak_merge_proc_objs_with_existing([ref_in])
   pdi.insert_proc_data_batch([ref_in])
   ref_row = proc_data.objects.get(jid=jid, host=host, proc=proc)
   ref_peaks = oracles.peak_fields(ref_row)

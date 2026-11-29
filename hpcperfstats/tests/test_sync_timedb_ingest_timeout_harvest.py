@@ -11,7 +11,6 @@ def test_always_zero_public_shells():
   assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=0.0) is False
   assert ingest_timeout.is_giant_ingest_budget("/x", trigger_s=-1) is False
   assert ingest_timeout.is_giant_ingest_budget("/x") is False
-  assert ingest_timeout.estimate_sealed_archive_ingest_budget_s("/x") == 0.0
   assert (
     ingest_timeout.max_sealed_archive_ingest_budget_for_paths(["/a"]) == 0.0
   )
@@ -22,6 +21,7 @@ def test_always_zero_public_shells():
     "stall_abort_polls_for_paths",
     "stall_abort_polls_for_sealed_archives",
     "default_giant_supplement_trigger_budget_s",
+    "estimate_sealed_archive_ingest_budget_s",
   ):
     assert not hasattr(ingest_timeout, name), name
 
@@ -162,19 +162,9 @@ def test_sealed_member_count_hint_branches(tmp_path, monkeypatch):
   )
 
 
-def test_estimate_and_max_sealed_budget_always_zero(tmp_path):
+def test_max_sealed_budget_always_zero(tmp_path):
   sealed = tmp_path / "2026-01-01.tar.zst"
   sealed.write_bytes(b"x" * 100)
-  assert (
-    ingest_timeout.estimate_sealed_archive_ingest_budget_s(str(sealed)) == 0.0
-  )
-  assert (
-    ingest_timeout.estimate_sealed_archive_ingest_budget_s(
-      str(sealed),
-      member_count=2,
-    )
-    == 0.0
-  )
   assert ingest_timeout.max_sealed_archive_ingest_budget_for_paths(None) == 0.0
   assert (
     ingest_timeout.max_sealed_archive_ingest_budget_for_paths(["", None]) == 0.0

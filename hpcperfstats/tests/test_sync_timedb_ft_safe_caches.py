@@ -14,12 +14,11 @@ def test_mark_entries_cache_concurrent_get_set_clear(tmp_path: Path) -> None:
   from hpcperfstats.dbload.lib.sync_timedb_mark_entries_cache import (
     clear_mark_entries_cache,
     load_cached_mark_entries,
-    reset_mark_entries_cache_for_tests,
   )
 
   mark = tmp_path / "mark.json"
   mark.write_text('{"a": {"ok": true}}\n', encoding="utf-8")
-  reset_mark_entries_cache_for_tests()
+  clear_mark_entries_cache(None)
   errors: list[BaseException] = []
   barrier = threading.Barrier(8)
 
@@ -46,7 +45,7 @@ def test_mark_entries_cache_concurrent_get_set_clear(tmp_path: Path) -> None:
   for thread in threads:
     thread.join(timeout=30)
   assert not errors, errors
-  reset_mark_entries_cache_for_tests()
+  clear_mark_entries_cache(None)
 
 
 def test_ingest_readiness_caches_expose_ft_safe_locks() -> None:

@@ -823,37 +823,6 @@ def clear_stale_incomplete_archive_members(
   store.clear_degraded(keys.day_token)
 
 
-def store_complete_members(
-  keys: ArchiveMembersKeys,
-  members: dict,
-  *,
-  saw_duplicates: bool = False,
-) -> None:
-  """
-  Write a complete member map into the process store.
-
-  Args:
-    keys (ArchiveMembersKeys): Day handle.
-    members (dict): Member name to size map.
-    saw_duplicates (bool): True when the tar listed duplicate names.
-
-  Returns:
-    None
-
-  Examples:
-    >>> store_complete_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
-    ...   {},
-    ... )
-  """
-  require_process_archive_members_store().store_complete(
-    keys.day_token,
-    keys.identity,
-    {str(name): int(size) for name, size in (members or {}).items()},
-    saw_duplicates=saw_duplicates,
-  )
-
-
 def merge_appended_members(
   cache_key: Any,
   member_map: Any,
@@ -904,64 +873,6 @@ def invalidate_archive_members(cache_key: Any) -> None:
     return
   keys = build_archive_members_keys(cache_key)
   store.invalidate(keys.day_token, keys.identity)
-
-
-def invalidate_archive_members_bulk(
-  *,
-  day_tokens: Any | None = None,
-  dry_run: bool = False,
-  client: Any | None = None,
-) -> dict:
-  """
-  Drop member sidecars for selected days, or every day when omitted.
-
-  Args:
-    day_tokens (Any | None): Calendar days, or None for all.
-    dry_run (bool): True to report without mutating.
-    client (Any | None): Ignored leftover argument.
-
-  Returns:
-    dict: ``{"days": int, "dry_run": bool}``.
-
-  Examples:
-    >>> invalidate_archive_members_bulk(dry_run=True)["dry_run"]
-    True
-  """
-  del client
-  store = get_process_archive_members_store()
-  if store is None or dry_run:
-    return {"days": 0, "dry_run": bool(dry_run)}
-  if day_tokens:
-    count = 0
-    for day in day_tokens:
-      store.invalidate(str(day), "")
-      store.clear_day_skip(str(day))
-      store.clear_degraded(str(day))
-      count += 1
-    return {"days": count, "dry_run": False}
-  store.invalidate_all()
-  return {"days": 1, "dry_run": False}
-
-
-def list_dedupe_hint_day_tokens(client: Any | None = None) -> list:
-  """
-  Return calendar days that currently have a dedupe hint.
-
-  Args:
-    client (Any | None): Ignored leftover argument.
-
-  Returns:
-    list: Day tokens.
-
-  Examples:
-    >>> list_dedupe_hint_day_tokens()
-    []
-  """
-  del client
-  store = get_process_archive_members_store()
-  if store is None:
-    return []
-  return store.list_dedupe_hint_days()
 
 
 def clear_dedupe_hint(day_token: str, client: Any | None = None) -> None:
@@ -1088,28 +999,6 @@ def ingest_tar_hot_reason_for_day(day_token: str) -> str:
   if store is None or not day_token:
     return ""
   return store.ingest_tar_hot_reason(day_token)
-
-
-def ingest_tar_hot_is_self_populate_only(day_token: str) -> bool:
-  """
-  True when hot is set solely by populate wait/enqueue/prewarm.
-
-  Args:
-    day_token (str): ISO calendar day.
-
-  Returns:
-    bool: True when self-hot only.
-
-  Examples:
-    >>> ingest_tar_hot_is_self_populate_only("2026-01-01")
-    False
-  """
-  if not day_token or not ingest_tar_hot_for_day(day_token):
-    return False
-  if archive_append_inflight_for_day(day_token):
-    return False
-  reason = ingest_tar_hot_reason_for_day(day_token)
-  return (not reason) or reason in _SELF_INGEST_TAR_HOT_REASONS
 
 
 def set_archive_append_inflight(
@@ -1293,26 +1182,6 @@ def daily_tar_restore_in_progress_for_day(day_token: str) -> bool:
   if store is None or not day_token:
     return False
   return store.restore_in_progress(day_token)
-
-
-def daily_tar_restore_reason_for_day(day_token: str) -> str:
-  """
-  Return the restore owner token, or empty.
-
-  Args:
-    day_token (str): ISO calendar day.
-
-  Returns:
-    str: Owner token.
-
-  Examples:
-    >>> daily_tar_restore_reason_for_day("2026-01-01")
-    ''
-  """
-  store = get_process_archive_members_store()
-  if store is None or not day_token:
-    return ""
-  return store.restore_reason(day_token)
 
 
 def wait_for_daily_tar_restore_before_populate(

@@ -108,32 +108,6 @@ def touch_ingest_progress(*, clock: Any = time.monotonic) -> None:
   _ingest_last_progress_mono.set(float(clock()))
 
 
-def get_ingest_last_progress_mono() -> float | None:
-  """
-  Return the monotonic timestamp of the last progress heartbeat.
-
-  Returns:
-    float | None: Last progress time, or ``None`` when unset.
-
-  Examples:
-    >>> get_ingest_last_progress_mono()  # doctest: +SKIP
-  """
-  return _ingest_last_progress_mono.get()
-
-
-def get_ingest_idle_stall_s() -> float | None:
-  """
-  Return the active idle-stall window for this worker task.
-
-  Returns:
-    float | None: Idle seconds, or ``None`` when idle stall is disabled.
-
-  Examples:
-    >>> get_ingest_idle_stall_s()  # doctest: +SKIP
-  """
-  return _ingest_idle_stall_s.get()
-
-
 def raise_if_ingest_idle_stalled(
   stats_file: str | None = None,
   stage: str = "idle_stall",

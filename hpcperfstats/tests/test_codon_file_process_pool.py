@@ -18,6 +18,7 @@ from hpcperfstats.dbload.lib import (
   codon_process_worker as w,
   sync_timedb_codon_bridge as bridge,
 )
+from hpcperfstats.tests.codon_bridge_reset import reset_codon_bridge
 
 FAKE = "hpcperfstats.tests.codon_worker_fake_mod"
 
@@ -26,10 +27,10 @@ FAKE = "hpcperfstats.tests.codon_worker_fake_mod"
 def pool(monkeypatch: pytest.MonkeyPatch):
   monkeypatch.setenv(bridge.CODON_EXT_ENV, FAKE)
   monkeypatch.setattr(bridge, "_use_codon_file_process_pool", lambda: True)
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   bridge._configure_slot_pool(2)
   yield
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
 
 def _frames(path: Path, **kw: Any) -> list[dict[str, Any]]:
@@ -198,7 +199,7 @@ def test_worker_process_count_equals_ingest_slot_count(
   monkeypatch.setattr(
     bridge, "_spawn_codon_worker", lambda: {"proc": None, "busy": False}
   )
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   monkeypatch.setattr(cfg, "get_sync_ingest_pool_processes", lambda: 5)
   assert bridge.configure_codon_context_pool_from_ini() == 5
   assert len(bridge._get_codon_pool()) == 5
@@ -207,7 +208,7 @@ def test_worker_process_count_equals_ingest_slot_count(
   n = bridge.configure_codon_context_pool_from_ini()
   assert n == bridge.MAX_CODON_SLOTS == len(bridge._get_codon_pool())
   bridge._codon_workers = []
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
 
 
 def test_frame_larger_than_pipe_buffer_is_read_in_full(
@@ -264,7 +265,7 @@ def test_worker_recycled_between_files_when_rss_over_limit(
     "hpcperfstats.dbload.lib.conf_parser.get_sync_codon_parse_flush_max_mib",
     lambda: 16,
   )
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   bridge._configure_slot_pool(1)
   path = tmp_path / "stats"
   path.write_text("a\n", encoding="utf-8")
@@ -352,7 +353,7 @@ def test_worker_streams_mem_lines_to_stderr_when_enabled(
   capfd: pytest.CaptureFixture,
 ) -> None:
   monkeypatch.setenv(w.WORKER_MEM_ENV, "1")
-  bridge.reset_codon_bridge_for_tests()
+  reset_codon_bridge()
   bridge._configure_slot_pool(2)
   path = tmp_path / "stats"
   path.write_text("a\nb\n", encoding="utf-8")

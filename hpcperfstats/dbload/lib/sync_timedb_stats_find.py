@@ -77,20 +77,6 @@ class FindStatsDiscoveryError(RuntimeError):
   """
 
 
-def clear_fingerprint_caches() -> None:
-  """
-  Clear fingerprint caches.
-
-  Returns:
-    None
-
-  Examples:
-    >>> clear_fingerprint_caches()  # doctest: +SKIP
-  """
-  _path_fp_cache.clear()
-  _host_fp_cache.clear()
-
-
 def lookup_path_fingerprint(path: str) -> tuple[int, int] | None:
   """
   Lookup path fingerprint.

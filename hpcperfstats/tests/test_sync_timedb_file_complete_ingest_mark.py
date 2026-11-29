@@ -14,7 +14,6 @@ from hpcperfstats.dbload.lib import (
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   FILE_COMPLETE_INGEST_MARK_SCHEMA_VERSION,
   load_persistence_document,
-  save_persistence_document,
 )
 
 
@@ -156,75 +155,6 @@ def test_load_entries_none_entries_is_empty(tmp_path):
       handle,
     )
   assert fcm._load_entries_uncached(mark) == {}
-
-
-def test_clear_empty_paths_returns_zero(tmp_path):
-  assert (
-    fcm.clear_file_complete_ingest_marks([], archive_data_dir=str(tmp_path))
-    == 0
-  )
-  assert (
-    fcm.clear_file_complete_ingest_marks(None, archive_data_dir=str(tmp_path))
-    == 0
-  )
-  assert (
-    fcm.clear_file_complete_ingest_marks([""], archive_data_dir=str(tmp_path))
-    == 0
-  )
-
-
-def test_clear_empty_archive_dir_returns_zero(tmp_path):
-  seg = _seg(tmp_path)
-  fcm.record_file_complete_ingest_mark(seg, archive_data_dir=str(tmp_path))
-  assert fcm.clear_file_complete_ingest_marks([seg], archive_data_dir="") == 0
-
-
-def test_clear_missing_mark_file_returns_zero(tmp_path):
-  seg = _seg(tmp_path)
-  assert (
-    fcm.clear_file_complete_ingest_marks(
-      [seg],
-      archive_data_dir=str(tmp_path),
-    )
-    == 0
-  )
-
-
-def test_clear_by_meta_path_and_fingerprint(tmp_path):
-  seg = _seg(tmp_path)
-  other = _seg(tmp_path, name="host/1710000001")
-  fcm.record_file_complete_ingest_mark(seg, archive_data_dir=str(tmp_path))
-  fcm.record_file_complete_ingest_mark(other, archive_data_dir=str(tmp_path))
-  logs = []
-  removed = fcm.clear_file_complete_ingest_marks(
-    [seg],
-    archive_data_dir=str(tmp_path),
-    log_fn=lambda msg, **_k: logs.append(msg),
-  )
-  assert removed == 1
-  assert fcm.has_file_complete_ingest_mark(
-    other, archive_data_dir=str(tmp_path)
-  )
-  assert not fcm.has_file_complete_ingest_mark(
-    seg, archive_data_dir=str(tmp_path)
-  )
-  assert any("cleared n=1" in line for line in logs)
-
-
-def test_clear_drops_non_dict_meta_via_fingerprint_prefix(tmp_path):
-  seg = _seg(tmp_path)
-  key = fcm.path_fingerprint_key(seg)
-  mark = fcm.file_complete_ingest_mark_path(str(tmp_path))
-  save_persistence_document(
-    mark,
-    "file_complete_ingest_mark",
-    {"schema_version": 1, "entries": {key: "not-a-dict"}},
-  )
-  removed = fcm.clear_file_complete_ingest_marks(
-    [seg],
-    archive_data_dir=str(tmp_path),
-  )
-  assert removed == 1
 
 
 def test_maybe_record_rejects_ingest_not_ok(tmp_path):

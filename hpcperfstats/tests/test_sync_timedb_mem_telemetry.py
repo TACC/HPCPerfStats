@@ -8,6 +8,13 @@ from hpcperfstats.dbload.lib import (
 )
 
 
+def _fresh_mem_telemetry_state(monkeypatch) -> None:
+  """Give the test an empty delta snapshot and no edge history."""
+  monkeypatch.setattr(mt, "_PREV", {})
+  monkeypatch.setattr(mt, "_LAST_EDGE_OOM_KILL", None)
+  monkeypatch.setattr(mt, "_LAST_EDGE_EV_MAX", None)
+
+
 def test_cgroup_admit_headroom_ok_fail_open_and_block(monkeypatch):
   assert pm.cgroup_admit_headroom_ok(0) is True
   monkeypatch.setattr(pm, "read_cgroup_memory_max_bytes", lambda: None)
@@ -91,7 +98,7 @@ def test_cgroup_admit_file_cache_ok_fail_open_and_block(monkeypatch):
 
 
 def test_format_includes_contract_tokens(monkeypatch):
-  mt.reset_mem_telemetry_state_for_tests()
+  _fresh_mem_telemetry_state(monkeypatch)
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.conf_parser.get_sync_timedb_mem_telemetry",
     lambda: True,
@@ -250,7 +257,7 @@ def test_format_includes_contract_tokens(monkeypatch):
 
 
 def test_telem_silent_when_knob_off(monkeypatch):
-  mt.reset_mem_telemetry_state_for_tests()
+  _fresh_mem_telemetry_state(monkeypatch)
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.conf_parser.get_sync_timedb_mem_telemetry",
     lambda: False,
@@ -261,7 +268,7 @@ def test_telem_silent_when_knob_off(monkeypatch):
 
 
 def test_edge_oom_kill_delta(monkeypatch):
-  mt.reset_mem_telemetry_state_for_tests()
+  _fresh_mem_telemetry_state(monkeypatch)
   snap1 = {"ev_oom_kill": 2, "ev_max": 10}
   assert mt.detect_edge_events(snap1) == []
   snap2 = {"ev_oom_kill": 3, "ev_max": 12}

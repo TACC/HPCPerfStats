@@ -8,6 +8,7 @@ threads as sacred law.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 from datetime import date, datetime
 
@@ -120,15 +121,63 @@ def test_arch_predicate_day_close_is_filesystem_plus_min_age():
   )
 
 
-def test_arch_empty_job_queues_do_not_mean_caught_up():
+def _unmarked_closed_raw(tmp_path):
+  """Write one closed raw file under a fresh archive root; return both."""
+  archive = tmp_path / "archive"
+  raw = archive / "host" / str(int(datetime(2026, 8, 20, 12).timestamp()))
+  raw.parent.mkdir(parents=True)
+  raw.write_bytes(b"1724155200.0 host\n")
+  return str(archive), str(raw)
+
+
+def _classify_with_production_predicates(archive, raw):
+  """Classify ``raw`` with the default (marks-only, listend on) predicates."""
+  st = os.stat(raw)
+  return jr.classify_closed_raw_path(
+    raw,
+    tgz_archive_dir=str(os.path.join(archive, "daily")),
+    size=st.st_size,
+    mtime_ns=st.st_mtime_ns,
+    calendar_day=date(2026, 8, 20),
+    archive_data_dir=archive,
+    listend_enabled=True,
+  )
+
+
+def test_arch_empty_job_queues_do_not_mean_caught_up(tmp_path):
   """Empty in-process job-store queues never imply archive catch-up."""
-  assert jr.empty_job_queues_mean_caught_up() is False
+  archive, raw = _unmarked_closed_raw(tmp_path)
+  client = SyncTimedbJobStore("")
+  assert client.queued_count(jq.JOB_KIND_INGEST) == 0
+  assert client.inflight_count(jq.JOB_KIND_INGEST) == 0
+  plan = _classify_with_production_predicates(archive, raw)
+  assert plan.needs_ingest is True
+  enqueued = jr.enqueue_reconstruct_jobs_for_closed_path(
+    client, plan, today=date(2026, 8, 24), archive_data_dir=archive
+  )
+  assert enqueued["ingest"] is True
+  assert client.ingest_score(plan.identity) is not None
 
 
-def test_arch_checkpoint_sidecar_not_reconstruct_source_of_truth():
+def test_arch_checkpoint_sidecar_not_reconstruct_source_of_truth(tmp_path):
   """``.sync_timedb_state.json`` is not reconstruct source of truth."""
-  assert jr.checkpoint_sidecar_is_reconstruct_source_of_truth() is False
-  assert "disk" in jr.reconstruct_sources_of_truth()
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_file_complete_ingest_mark as fcm,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+    save_persistence_document,
+  )
+
+  archive, raw = _unmarked_closed_raw(tmp_path)
+  st = os.stat(raw)
+  save_persistence_document(
+    os.path.join(archive, ".sync_timedb_state.json"),
+    "ingest_checkpoint",
+    [{"path": raw, "size": st.st_size, "mtime": int(st.st_mtime)}],
+  )
+  assert _classify_with_production_predicates(archive, raw).needs_ingest
+  assert fcm.record_file_complete_ingest_mark(raw, archive_data_dir=archive)
+  assert not _classify_with_production_predicates(archive, raw).needs_ingest
 
 
 def test_oq1_no_heartbeat_renew_in_orchestrator_source():
@@ -918,7 +967,10 @@ def test_noprogress_resets_on_real_progress(tmp_path):
 
   def _claim():
     store.zadd_ingest(ident, score)
-    return jq.claim_ingest_job(store, band=band, owner_token="n:h:b:1")
+    (claim,) = jq.claim_ingest_jobs(
+      store, band=band, owner_token="n:h:b:1", max_n=1
+    )
+    return claim
 
   qo._requeue_bounded_without_attempt_bump(
     store,
@@ -936,8 +988,9 @@ def test_noprogress_resets_on_real_progress(tmp_path):
     )
     == "1"
   )
-  claim = jq.claim_ingest_job(store, band=band, owner_token="n:h:b:2")
-  assert claim is not None
+  (claim,) = jq.claim_ingest_jobs(
+    store, band=band, owner_token="n:h:b:2", max_n=1
+  )
   assert store.ack(kind="ingest", identity=ident, owner_token=claim.owner_token)
   assert (
     jq.read_job_payload_field(
@@ -1120,7 +1173,12 @@ def test_append_batch_failure_does_not_dead_letter_every_path(tmp_path):
     )
   assert jq._dead_letter_index(str(tmp_path)) == {}
   for job in jobs[:3]:
-    assert jq.read_job_attempt(store, kind="append", identity=job.identity) == 0
+    assert (
+      jq.read_job_payload_field(
+        store, kind="append", identity=job.identity, name="attempt"
+      )
+      == ""
+    )
 
 
 def test_append_dead_letter_reason_carries_outcome(tmp_path):

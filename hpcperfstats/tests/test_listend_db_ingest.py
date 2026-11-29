@@ -750,7 +750,7 @@ def test_peak_merge_uses_jid_host_in_fast_path(monkeypatch):
   from types import SimpleNamespace
   from unittest import mock
 
-  from hpcperfstats.dbload.lib import sync_timedb_parsing as parsing
+  from hpcperfstats.tests import db_offload_oracles as oracles
 
   filter_calls = []
 
@@ -784,7 +784,7 @@ def test_peak_merge_uses_jid_host_in_fast_path(monkeypatch):
     )
     for i in range(5)
   ]
-  out = parsing.peak_merge_proc_objs_with_existing(objs, lookup_chunk_size=256)
+  out = oracles.peak_merge_proc_objs_with_existing(objs, lookup_chunk_size=256)
   assert out is objs
   assert len(filter_calls) == 1
   call = filter_calls[0]
@@ -799,7 +799,7 @@ def test_peak_merge_subchunks_large_mixed_batch(monkeypatch):
   from types import SimpleNamespace
   from unittest import mock
 
-  from hpcperfstats.dbload.lib import sync_timedb_parsing as parsing
+  from hpcperfstats.tests import db_offload_oracles as oracles
 
   filter_calls = []
 
@@ -835,7 +835,7 @@ def test_peak_merge_subchunks_large_mixed_batch(monkeypatch):
     )
     for i in range(n)
   ]
-  parsing.peak_merge_proc_objs_with_existing(objs, lookup_chunk_size=chunk)
+  oracles.peak_merge_proc_objs_with_existing(objs, lookup_chunk_size=chunk)
   assert len(filter_calls) == (n + chunk - 1) // chunk
   sizes = [len(c["proc__in"]) for c in filter_calls]
   assert sizes == [256, 256, 88]

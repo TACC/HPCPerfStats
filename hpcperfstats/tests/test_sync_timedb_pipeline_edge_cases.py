@@ -18,7 +18,6 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_append_day_lists as day_lists,
   sync_timedb_ingest_progress as ingest_progress,
   sync_timedb_ingest_readiness as readiness,
-  sync_timedb_ingest_sigalrm as ingest_sigalrm,
   sync_timedb_ingest_timeout as ingest_timeout,
   sync_timedb_jid_scope as jid_scope,
   sync_timedb_job_reconstruct as reconstruct,
@@ -341,7 +340,6 @@ def test_validate_manifest_payload_empty_malformed():
 
 
 def test_timeout_helpers_always_zero_on_empty_and_max():
-  assert ingest_timeout.estimate_sealed_archive_ingest_budget_s("/x") == 0.0
   assert ingest_timeout.max_sealed_archive_ingest_budget_for_paths([]) == 0.0
   assert ingest_timeout.max_sealed_archive_ingest_budget_for_paths(None) == 0.0
   assert not hasattr(ingest_timeout, "resolve_ingest_per_file_timeout_s")
@@ -395,9 +393,7 @@ def test_sealed_member_count_hint_garbage_and_missing(tmp_path):
   assert hint >= 1
 
 
-def test_estimate_sealed_budget_zero_floor(tmp_path):
-  del tmp_path
-  assert ingest_timeout.estimate_sealed_archive_ingest_budget_s("/x") == 0.0
+def test_max_sealed_budget_zero_floor():
   assert ingest_timeout.max_sealed_archive_ingest_budget_for_paths(None) == 0.0
   assert (
     ingest_timeout.max_sealed_archive_ingest_budget_for_paths(["", None]) == 0.0
@@ -422,10 +418,6 @@ def test_default_giant_supplement_trigger_budget_s():
 
 
 def test_reconstruct_laws_and_select_ingest_band_boundary():
-  assert reconstruct.empty_job_queues_mean_caught_up() is False
-  assert (
-    reconstruct.checkpoint_sidecar_is_reconstruct_source_of_truth() is False
-  )
   today = date(2026, 8, 24)
   assert reconstruct.select_ingest_band(date(2026, 8, 24), today=today) == "hot"
   assert (
@@ -610,8 +602,6 @@ def test_path_fingerprint_missing_and_gate_identities_empty():
     )
     == {}
   )
-  assert readiness.gate_identities_ready_in_db(None) is False
-  assert readiness.gate_identities_ready_in_db({}) is False
 
 
 def test_filter_paths_empty_payload():
@@ -727,10 +717,10 @@ def test_append_day_lists_peek_first_empty_and_present():
 def test_ingest_progress_idle_zero_and_none_tokens():
   ingest_progress.end_ingest_progress(None)
   toks = ingest_progress.begin_ingest_progress("/x", idle_s=0.0)
-  assert ingest_progress.get_ingest_idle_stall_s() is None
+  assert ingest_progress._ingest_idle_stall_s.get() is None
   ingest_progress.raise_if_ingest_idle_stalled("/x")
   ingest_progress.end_ingest_progress(toks)
-  assert ingest_progress.get_ingest_idle_stall_s() is None
+  assert ingest_progress._ingest_idle_stall_s.get() is None
 
 
 def test_ingest_progress_boundary_stall(monkeypatch):
@@ -752,32 +742,6 @@ def test_ingest_progress_boundary_stall(monkeypatch):
       )
   finally:
     ingest_progress.end_ingest_progress(toks)
-
-
-def test_populate_wait_sigalrm_guard_respect_and_ignore():
-  seen = {"n": 0}
-
-  def _touch(*, clock=None):
-    del clock
-    seen["n"] += 1
-
-  import hpcperfstats.dbload.lib.sync_timedb_ingest_progress as prog
-
-  orig = prog.touch_ingest_progress
-  prog.touch_ingest_progress = _touch
-  try:
-    with ingest_sigalrm.populate_wait_ingest_sigalrm_guard(
-      respect_ingest_deadline=True,
-    ):
-      pass
-    assert seen["n"] == 0
-    with ingest_sigalrm.populate_wait_ingest_sigalrm_guard(
-      respect_ingest_deadline=False,
-    ):
-      pass
-    assert seen["n"] == 1
-  finally:
-    prog.touch_ingest_progress = orig
 
 
 # --- progress_io ---

@@ -40,12 +40,13 @@ def _real_claim(client, identity, *, score=5.0):
   """Enqueue then atomically claim so lease/in-flight state really exists."""
   jq.zadd_ingest_job(client, identity=identity, score=score)
   band = jq.decode_ingest_band(score)
-  claim = jq.claim_ingest_job(
+  (claim,) = jq.claim_ingest_jobs(
     client,
     band=band,
     owner_token=jq.make_lease_owner_token(),
+    max_n=1,
   )
-  assert claim is not None and claim.identity == identity
+  assert claim.identity == identity
   return claim
 
 
@@ -165,7 +166,10 @@ def test_recycle_requeues_healthy_survivors_without_burning_an_attempt():
   assert inflight == {} and claims == {} and submitted == {}
   assert client.ingest_score(survivor) == -3.0
   assert (
-    jq.read_job_attempt(client, kind=jq.JOB_KIND_INGEST, identity=survivor) == 0
+    jq.read_job_payload_field(
+      client, kind=jq.JOB_KIND_INGEST, identity=survivor, name="attempt"
+    )
+    == ""
   )
 
 

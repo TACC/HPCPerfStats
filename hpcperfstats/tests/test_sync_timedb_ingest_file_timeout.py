@@ -122,7 +122,7 @@ def test_suspend_sigalrm_extends_deadline_monotonic(monkeypatch):
     sync_timedb_ingest_progress as prog,
   )
   from hpcperfstats.dbload.lib.sync_timedb_ingest_sigalrm import (
-    suspend_ingest_sigalrm_for_populate_wait,
+    suspend_ingest_sigalrm_for_non_work_wait,
   )
 
   del monkeypatch
@@ -132,8 +132,8 @@ def test_suspend_sigalrm_extends_deadline_monotonic(monkeypatch):
   )
   try:
     prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog.get_ingest_last_progress_mono() == 10.0
-    with suspend_ingest_sigalrm_for_populate_wait():
+    assert prog._ingest_last_progress_mono.get() == 10.0
+    with suspend_ingest_sigalrm_for_non_work_wait():
       clock["t"] = 40.0
     assert not hasattr(coord, "get_ingest_task_deadline_monotonic")
   finally:
@@ -518,12 +518,12 @@ def test_suspend_non_work_wait_touches_idle_progress(monkeypatch):
   )
   try:
     prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog.get_ingest_last_progress_mono() == 50.0
+    assert prog._ingest_last_progress_mono.get() == 50.0
     with suspend_ingest_sigalrm_for_non_work_wait():
       clock["t"] = 80.0
     # touch uses real monotonic inside suspend; force a known touch after.
     prog.touch_ingest_progress(clock=lambda: clock["t"])
-    assert prog.get_ingest_last_progress_mono() == 80.0
+    assert prog._ingest_last_progress_mono.get() == 80.0
   finally:
     prog.end_ingest_progress(toks)
 

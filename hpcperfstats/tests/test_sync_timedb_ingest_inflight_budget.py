@@ -12,6 +12,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_worker_memory as wm,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.tests.sync_timedb_append_reset import reset_append_day_lists
 
 
 def test_peak_cgroup_constant_and_budget_from_roof(monkeypatch):
@@ -745,7 +746,7 @@ def test_append_admits_one_when_file_cache_blocked_and_idle(monkeypatch):
     "daily_tar_path_for_stats_path",
     lambda path, daily: f"{daily}/2026-08-01.tar",
   )
-  qo.reset_append_day_lists_for_tests()
+  reset_append_day_lists()
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
   for name in ("/raw/a", "/raw/b"):
