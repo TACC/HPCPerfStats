@@ -70,7 +70,7 @@ def get_job_full_dataframe(
   Examples:
     >>> get_job_full_dataframe("x", None, None, True)  # doctest: +SKIP
   """
-  base_url = api_url or get_api_base_url() or "http://localhost:8000/api/"
+  base_url = api_url or get_api_base_url()
   resolved_api_key = api_key or load_cached_api_key(base_url)
   client = ApiClient(
     base_url=base_url,

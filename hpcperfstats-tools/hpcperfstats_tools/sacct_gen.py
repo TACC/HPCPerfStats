@@ -26,22 +26,13 @@ from .api_key_cache import (
 from .config import get_api_base_url
 
 
-def _daterange(
-  start_date: datetime,
-  end_date: datetime,
-  inclusive_end: bool = True,
-) -> Iterator[Any]:
+def _daterange(start_date: datetime, end_date: datetime) -> Iterator[Any]:
   """
-  Yield each calendar day from start_date through end_date.
-
-  By default both ends are included (CLI date range is inclusive). Pass
-  ``inclusive_end=False`` for a half-open ``[start, end)`` span.
+  Yield each calendar day from start_date through end_date, both included.
 
   Args:
     start_date (datetime): First day to yield.
-    end_date (datetime): Last day to yield when ``inclusive_end`` is True;
-      exclusive upper bound when False.
-    inclusive_end (bool): When True (default), include ``end_date``.
+    end_date (datetime): Last day to yield.
 
   Yields:
     datetime: One datetime per day in the range (time-of-day preserved
@@ -54,9 +45,7 @@ def _daterange(
     >>> [d.strftime("%Y-%m-%d") for d in _daterange(start, end)]
     ['2024-01-01', '2024-01-02']
   """
-  days = int((end_date - start_date).days)
-  if inclusive_end:
-    days += 1
+  days = int((end_date - start_date).days) + 1
   for n in range(max(0, days)):
     yield start_date + timedelta(n)
 

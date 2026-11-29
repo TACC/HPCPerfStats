@@ -133,25 +133,23 @@ def _get_json(
   client: ApiClient,
   base_url: str,
   path: str,
-  verify: bool,
-  api_key: str | None,
 ) -> tuple[dict[str, object] | None, int]:
   """
   GET path and print a user-facing message for any failure.
+
+  Failure output never echoes the client's API key.
 
   Args:
     client (ApiClient): Client.
     base_url (str): String for base url.
     path (str): String for path.
-    verify (bool): Unused; kept for call compatibility.
-    api_key (Optional[str]): Unused; never echoed in failure output.
 
   Returns:
     Tuple[Optional[Dict[str, object]], int]: Tuple[Optional[Dict[str, object]], int]
     produced by this call.
 
   Examples:
-    >>> _get_json(None, "x", "x", True, None)  # doctest: +SKIP
+    >>> _get_json(None, "x", "x")  # doctest: +SKIP
   """
   result = client.get_json(path)
   url = base_url.rstrip("/") + "/" + path.lstrip("/")
@@ -209,9 +207,7 @@ def print_jobstats(
     timeout=30,
   )
 
-  detail, status = _get_json(
-    client, api_url, f"jobs/{jid}/", verify_tls, api_key
-  )
+  detail, status = _get_json(client, api_url, f"jobs/{jid}/")
   if detail is None:
     if status == 0:
       return 1
@@ -223,7 +219,7 @@ def print_jobstats(
   if api_key:
     save_cached_api_key(api_url, api_key)
 
-  home, _ = _get_json(client, api_url, "home/", verify_tls, api_key)
+  home, _ = _get_json(client, api_url, "home/")
   if home is None:
     home = {}
   hostname = home.get("machine_name", "-")
@@ -328,7 +324,7 @@ Files:
   )
   parser.add_argument(
     "--api-url",
-    default=get_api_base_url() or "http://localhost:8000/api/",
+    default=get_api_base_url(),
     help="Base URL for the HPCPerfStats REST API (default: from INI or %(default)s)",
   )
   parser.add_argument(

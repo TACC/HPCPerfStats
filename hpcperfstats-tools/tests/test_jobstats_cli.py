@@ -54,6 +54,7 @@ def test_print_jobstats_auth_failure_prints_display_cache_path(capsys):
   from hpcperfstats_tools.jobstats_cli import _get_json
 
   client = MagicMock()
+  client.api_key = "bad-key"
   client.get_json.return_value = MagicMock(
     status_code=401, ok=False, data=None, error="unauthorized"
   )
@@ -61,9 +62,7 @@ def test_print_jobstats_auth_failure_prints_display_cache_path(capsys):
     "hpcperfstats_tools.jobstats_cli.api_key_help_url",
     return_value="http://x/api-key/",
   ):
-    data, code = _get_json(
-      client, "http://localhost:8000/api/", "jobs/1/", True, "bad-key"
-    )
+    data, code = _get_json(client, "http://localhost:8000/api/", "jobs/1/")
   assert data is None
   assert code == 401
   out = capsys.readouterr().out

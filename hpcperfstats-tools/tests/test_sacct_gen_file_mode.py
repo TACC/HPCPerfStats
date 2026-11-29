@@ -161,13 +161,7 @@ def test_daterange_cli_inclusive_end():
   assert [d.strftime("%Y-%m-%d") for d in _daterange(start, start)] == [
     "2024-01-01",
   ]
-  assert [
-    d.strftime("%Y-%m-%d") for d in _daterange(start, end, inclusive_end=False)
-  ] == [
-    "2024-01-01",
-    "2024-01-02",
-    "2024-01-03",
-  ]
+  assert list(_daterange(end, start)) == []
 
 
 def test_main_file_mode_default_end_is_start_day(tmp_path, capsys):

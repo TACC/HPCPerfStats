@@ -8,7 +8,6 @@ HPCPERFSTATS_TOOLS_INI environment variable (no default path), e.g.::
     base_url = http://localhost:8000/api/
 
 Attributes:
-  _CONFIG_PATH: INI path that was loaded at import, or None.
   _cfg: Parser holding the loaded INI contents.
 """
 
@@ -21,30 +20,28 @@ from pathlib import Path
 _cfg = configparser.ConfigParser()
 
 
-def _load_config() -> Path | None:
+def _load_config() -> None:
   """
-  Load configuration from HPCPERFSTATS_TOOLS_INI if set.
+  Load configuration from HPCPERFSTATS_TOOLS_INI into ``_cfg`` if set.
 
   Returns:
-    Optional[Path]: Optional[Path] - the result, or None when unavailable.
+    None
 
   Examples:
     >>> _load_config()  # doctest: +SKIP
   """
   env_path = os.environ.get("HPCPERFSTATS_TOOLS_INI")
   if not env_path:
-    return None
+    return
   path = Path(env_path).expanduser()
   try:
     if path.is_file():
       _cfg.read(path)
-      return path
   except OSError:
     pass
-  return None
 
 
-_CONFIG_PATH = _load_config()
+_load_config()
 
 
 def get_api_base_url(
