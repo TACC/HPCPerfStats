@@ -940,13 +940,3 @@ export function getVariableTooltipContent(name: unknown) {
       : null;
   return { description, researcherUse };
 }
-
-/** Plain-text tooltip body (definition plus optional researcher note, for non-React callers). */
-export function getDescriptionForVariable(name: unknown) {
-  const parts = getVariableTooltipContent(name);
-  if (!parts) return null;
-  if (parts.researcherUse) {
-    return `${parts.description}\n\n—\n\n${parts.researcherUse}`;
-  }
-  return parts.description;
-}

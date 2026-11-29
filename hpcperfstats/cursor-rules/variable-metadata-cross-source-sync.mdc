@@ -22,7 +22,7 @@ Tooltip and help text for metrics/events live in **several files**. After changi
 |-------|-----------------------------|---------------------------|
 | Monitor `host_data.event` names | Monitor `KEYS` macros + dbload renames (see `variable-metadata-monitor-contract.mdc`) | — |
 | Per-event descriptions | `hpcperfstats/site/frontend/src/utils/generate-variable-metadata-monitor-events.py` (`DESC`, `generic()`, `collect_all_names()` extras) | `variableMetadataMonitorEvents.ts` (`MONITOR_EVENT_METADATA`) |
-| Merged UI map | `variableMetadata.ts` (`JOB_ACCOUNTING_AND_DERIVED_METADATA`, `SUMMARY_PLOT_METRIC_METADATA`) spread over `MONITOR_EVENT_METADATA` | `VARIABLE_METADATA` / `getDescriptionForVariable` |
+| Merged UI map | `variableMetadata.ts` (`JOB_ACCOUNTING_AND_DERIVED_METADATA`, `SUMMARY_PLOT_METRIC_METADATA`) spread over `MONITOR_EVENT_METADATA` | `VARIABLE_METADATA` / `getVariableTooltipContent` |
 | Job catalog metrics | `metrics.py` + `variableMetadata.ts` `JOB_ACCOUNTING_*` | See `variable-metadata-derived-metrics-sync.mdc` |
 | Summary subplot column help | **`variableMetadata.ts` → `SUMMARY_PLOT_METRIC_METADATA`** | **`hpcperfstats/analysis/metrics/lib/plot/summary_metric_descriptions.py` → `SUMMARY_METRIC_DESCRIPTIONS`** — **same keys, same prose** (see comment at top of `summary_metric_descriptions.py`) |
 | Job Detail Bokeh plot help (roofline, multiprecision, fixed embed keys) | **`variableMetadata.ts` → `JOB_DETAIL_BOKEH_PLOT_METADATA`** | **`hpcperfstats/analysis/metrics/lib/plot/job_detail_bokeh_plot_descriptions.py` → `JOB_DETAIL_BOKEH_HELP`** — **same keys, same prose** |

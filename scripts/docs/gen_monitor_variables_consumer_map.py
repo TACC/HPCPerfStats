@@ -216,7 +216,7 @@ CONSUMER_STAGES = (
   (
     "UI tooltips",
     "`site/frontend/src/utils/variableMetadata.ts`"
-    " (`getDescriptionForVariable`), `variableMetadataMonitorEvents.ts`",
+    " (`getVariableTooltipContent`), `variableMetadataMonitorEvents.ts`",
   ),
 )
 

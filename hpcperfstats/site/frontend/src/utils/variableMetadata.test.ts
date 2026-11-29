@@ -5,7 +5,6 @@ import {
 } from "./extended-search-parameters";
 import { JOB_METRIC_SHORT_LABELS } from "./jobMetricDisplayLabels";
 import {
-  getDescriptionForVariable,
   getVariableTooltipContent,
   normalizeVariableKey,
   VARIABLE_METADATA,
@@ -37,52 +36,66 @@ describe("getVariableTooltipContent", () => {
     expect(ev?.description).toBeTruthy();
     expect(ev?.researcherUse).toBeNull();
   });
+
+  it("keeps the definition and the researcher guidance in separate fields", () => {
+    const runtime = getVariableTooltipContent("runtime");
+    expect(runtime?.description).toMatch(/Elapsed runtime/);
+    expect(runtime?.description).not.toMatch(/requested time|timing out/i);
+    expect(runtime?.researcherUse).toMatch(/requested time|timing out/i);
+  });
 });
 
-describe("getDescriptionForVariable", () => {
-  it("appends researcher guidance after an em-dash separator when present", () => {
-    const text = getDescriptionForVariable("runtime");
-    expect(text).toMatch(/Elapsed runtime/);
-    expect(text).toMatch(/\n\n—\n\n/);
-    expect(text).toMatch(/requested time|timing out/i);
-  });
-
+describe("getVariableTooltipContent description", () => {
   it("returns a description for a documented metric", () => {
-    expect(getDescriptionForVariable("avg_cpuusage")).toBeTruthy();
-    expect(getDescriptionForVariable("mem_hwm")).toBeTruthy();
-    expect(getDescriptionForVariable("avg_fabric_mb_per_gflops")).toMatch(
+    expect(getVariableTooltipContent("avg_cpuusage")?.description).toBeTruthy();
+    expect(getVariableTooltipContent("mem_hwm")?.description).toBeTruthy();
+    expect(getVariableTooltipContent("avg_fabric_mb_per_gflops")?.description).toMatch(
       /fabric bandwidth/i,
     );
-    expect(getDescriptionForVariable("flops_node_imbalance")).toMatch(/FLOP/i);
-    expect(getDescriptionForVariable("avg_tensor_active")).toMatch(/tensor/i);
-    expect(getDescriptionForVariable("avg_fp16_active")).toMatch(/FP16/i);
-    expect(getDescriptionForVariable("avg_fp32_active")).toMatch(/FP32/i);
-    expect(getDescriptionForVariable("avg_fp64_active")).toMatch(/FP64/i);
-    expect(getDescriptionForVariable("dram_bw_node_imbalance")).toMatch(/DRAM/i);
-    expect(getDescriptionForVariable("max_node_power_est_w")).toMatch(/node power/i);
-    expect(getDescriptionForVariable("avg_node_power_est_w")).toMatch(/Mean estimated on-node power/i);
+    expect(getVariableTooltipContent("flops_node_imbalance")?.description).toMatch(/FLOP/i);
+    expect(getVariableTooltipContent("avg_tensor_active")?.description).toMatch(/tensor/i);
+    expect(getVariableTooltipContent("avg_fp16_active")?.description).toMatch(/FP16/i);
+    expect(getVariableTooltipContent("avg_fp32_active")?.description).toMatch(/FP32/i);
+    expect(getVariableTooltipContent("avg_fp64_active")?.description).toMatch(/FP64/i);
+    expect(getVariableTooltipContent("dram_bw_node_imbalance")?.description).toMatch(/DRAM/i);
+    expect(getVariableTooltipContent("max_node_power_est_w")?.description).toMatch(
+      /node power/i,
+    );
+    expect(getVariableTooltipContent("avg_node_power_est_w")?.description).toMatch(
+      /Mean estimated on-node power/i,
+    );
   });
 
   it("documents shared filesystem metrics with the job detail section", () => {
-    expect(getDescriptionForVariable("avg_sharedfs_bw")).toMatch(
+    expect(getVariableTooltipContent("avg_sharedfs_bw")?.description).toMatch(
       /Lustre llite, NFS, and BeeGFS/i,
     );
-    expect(getDescriptionForVariable("avg_sharedfs_iops")).toMatch(/BeeGFS/i);
-    expect(getDescriptionForVariable("detail_fsio_llite_read_mb")).toMatch(
+    expect(getVariableTooltipContent("avg_sharedfs_iops")?.description).toMatch(/BeeGFS/i);
+    expect(getVariableTooltipContent("detail_fsio_llite_read_mb")?.description).toMatch(
       /Lustre llite/i,
     );
-    expect(getDescriptionForVariable("detail_fsio_nfs_read_mb")).toMatch(/NFS/i);
-    expect(getDescriptionForVariable("detail_fsio_beegfs_read_mb")).toMatch(/BeeGFS/i);
-    expect(getDescriptionForVariable("beegfs_read_mb_s")).toMatch(/BeeGFS client read/i);
-    expect(getDescriptionForVariable("beegfs_iops")).toMatch(/BeeGFS client metadata/i);
+    expect(getVariableTooltipContent("detail_fsio_nfs_read_mb")?.description).toMatch(/NFS/i);
+    expect(getVariableTooltipContent("detail_fsio_beegfs_read_mb")?.description).toMatch(
+      /BeeGFS/i,
+    );
+    expect(getVariableTooltipContent("beegfs_read_mb_s")?.description).toMatch(
+      /BeeGFS client read/i,
+    );
+    expect(getVariableTooltipContent("beegfs_iops")?.description).toMatch(
+      /BeeGFS client metadata/i,
+    );
   });
 
   it("documents metrics_distinct_time_count for staff Sample Count help", () => {
-    expect(getDescriptionForVariable("metrics_distinct_time_count")).toMatch(/distinct sample timestamps/i);
+    expect(getVariableTooltipContent("metrics_distinct_time_count")?.description).toMatch(
+      /distinct sample timestamps/i,
+    );
   });
 
   it("documents staff_artifact_contract for staff Artifact schema help", () => {
-    expect(getDescriptionForVariable("staff_artifact_contract")).toMatch(/artifact schema/i);
+    expect(getVariableTooltipContent("staff_artifact_contract")?.description).toMatch(
+      /artifact schema/i,
+    );
     expect(getVariableTooltipContent("staff_artifact_contract")?.researcherUse).toMatch(
       /current and DB differ/i
     );
@@ -108,33 +121,48 @@ describe("getDescriptionForVariable", () => {
   });
 
   it("returns a description for code-derived definitions", () => {
-    expect(getDescriptionForVariable("utilization")).toMatch(/GPU utilization/i);
-    expect(getDescriptionForVariable("read_bytes")).toMatch(/Bytes read/i);
+    expect(getVariableTooltipContent("utilization")?.description).toMatch(/GPU utilization/i);
+    expect(getVariableTooltipContent("read_bytes")?.description).toMatch(/Bytes read/i);
   });
 
   it("merges monitor event metadata from variableMetadataMonitorEvents", () => {
-    expect(getDescriptionForVariable("CAS_READS")).toMatch(/DRAM|memory controller/i);
-    expect(getDescriptionForVariable("port_xmit_data")).toMatch(/InfiniBand|fabric/i);
+    expect(getVariableTooltipContent("CAS_READS")?.description).toMatch(
+      /DRAM|memory controller/i,
+    );
+    expect(getVariableTooltipContent("port_xmit_data")?.description).toMatch(
+      /InfiniBand|fabric/i,
+    );
   });
 
   it("falls back for unknown variables", () => {
-    expect(getDescriptionForVariable("unknown_metric_xyz")).toMatch(/Telemetry variable/i);
+    expect(getVariableTooltipContent("unknown_metric_xyz")?.description).toMatch(
+      /Telemetry variable/i,
+    );
+  });
+
+  it("returns null for empty or non-string names", () => {
+    expect(getVariableTooltipContent("")).toBeNull();
+    expect(getVariableTooltipContent(undefined)).toBeNull();
   });
 
   it("documents job summary Bokeh subplot metric column names", () => {
-    expect(getDescriptionForVariable("cpu")).toMatch(/CPU cores in use/i);
-    expect(getDescriptionForVariable("nfs_iops")).toMatch(/NFS client read/i);
-    expect(getDescriptionForVariable("lustre_read_mb_s")).toMatch(/Lustre client read/i);
-    expect(getDescriptionForVariable("summary_hardware_error_rates")).toMatch(
+    expect(getVariableTooltipContent("cpu")?.description).toMatch(/CPU cores in use/i);
+    expect(getVariableTooltipContent("nfs_iops")?.description).toMatch(/NFS client read/i);
+    expect(getVariableTooltipContent("lustre_read_mb_s")?.description).toMatch(
+      /Lustre client read/i,
+    );
+    expect(getVariableTooltipContent("summary_hardware_error_rates")?.description).toMatch(
       /each subplot is one InfiniBand/i,
     );
-    expect(getDescriptionForVariable("summary_hardware_error_rates")).toMatch(
+    expect(getVariableTooltipContent("summary_hardware_error_rates")?.description).toMatch(
       /Each line is one host/i,
     );
   });
 
-  it("returns null for metrics with no doc text (sf evictrate)", () => {
+  it("falls back for metrics with no doc text (sf evictrate)", () => {
     expect(VARIABLE_METADATA.avg_sf_evictrate).toBeUndefined();
-    expect(getDescriptionForVariable("avg_sf_evictrate")).toMatch(/Telemetry variable/i);
+    expect(getVariableTooltipContent("avg_sf_evictrate")?.description).toMatch(
+      /Telemetry variable/i,
+    );
   });
 });

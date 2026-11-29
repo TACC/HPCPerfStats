@@ -28,7 +28,7 @@ The consumer stages read `host_data` in these modules (paths relative to `hpcper
 | Roofline | `analysis/metrics/lib/plot/roofline.py`, `analysis/metrics/lib/plot/roofline_peaks.py` |
 | Node power estimate | `analysis/metrics/lib/gen/node_power_est.py` |
 | API and Type Detail | `site/lib/machine/api.py` |
-| UI tooltips | `site/frontend/src/utils/variableMetadata.ts` (`getDescriptionForVariable`), `variableMetadataMonitorEvents.ts` |
+| UI tooltips | `site/frontend/src/utils/variableMetadata.ts` (`getVariableTooltipContent`), `variableMetadataMonitorEvents.ts` |
 
 ## Types
 
