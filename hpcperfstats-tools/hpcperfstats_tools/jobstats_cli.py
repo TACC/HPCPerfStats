@@ -319,7 +319,7 @@ Environment variables:
                          (where to obtain an API key).
 
 Files:
-  ~/.hpcperfstats-api  Cached API keys per API base URL. Written when you pass --api-key.
+  ~/.hpcperfstats-api  Cached API keys per API base URL. Written after the API accepts --api-key.
 """,
   )
   parser.add_argument(
@@ -342,11 +342,7 @@ Files:
   parser.add_argument("jid", help="Job id to summarize")
   args = parser.parse_args(argv)
   verify_tls = not args.insecure
-  api_key = args.api_key
-  if api_key:
-    save_cached_api_key(args.api_url, api_key)
-  else:
-    api_key = load_cached_api_key(args.api_url)
+  api_key = args.api_key or load_cached_api_key(args.api_url)
   if not api_key:
     help_url = api_key_help_url(args.api_url)
     print(

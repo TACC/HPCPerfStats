@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from hpcperfstats_tools import api_key_cache
 from hpcperfstats_tools.jobstats_cli import (
   _bar,
   _compute_metrics,
@@ -75,7 +76,55 @@ def test_print_jobstats_auth_failure_prints_display_cache_path(capsys):
   assert "bad-key" not in out
 
 
-def test_print_jobstats_returns_0(capsys):
+@pytest.mark.parametrize("status", [401, 403])
+def test_main_does_not_cache_api_key_rejected_by_server(
+  tmp_path, capsys, status
+):
+  """A key the API rejects is never written to the cache or echoed."""
+  cache = tmp_path / "keys"
+  client = MagicMock()
+  client.get_json.return_value = MagicMock(
+    status_code=status, ok=False, data=None, error="denied"
+  )
+  with (
+    patch.object(api_key_cache, "API_KEY_CACHE", cache),
+    patch("hpcperfstats_tools.jobstats_cli.ApiClient", return_value=client),
+  ):
+    code = main(
+      ["--api-url", "http://localhost:8000/api/", "--api-key", "bad-key", "9"]
+    )
+  assert code == 1
+  assert not cache.exists()
+  captured = capsys.readouterr()
+  assert "bad-key" not in captured.out + captured.err
+
+
+def test_main_caches_api_key_after_successful_request(tmp_path):
+  """A key the API accepts is cached under its base URL."""
+  cache = tmp_path / "keys"
+  with (
+    patch.object(api_key_cache, "API_KEY_CACHE", cache),
+    patch(
+      "hpcperfstats_tools.jobstats_cli.ApiClient",
+      return_value=_job_detail_ok_client(),
+    ),
+  ):
+    code = main(
+      ["--api-url", "http://localhost:8000/api/", "--api-key", "good-key", "9"]
+    )
+  assert code == 0
+  assert cache.read_text(encoding="utf-8") == (
+    "http://localhost:8000/api good-key\n"
+  )
+
+
+def _job_detail_ok_client() -> MagicMock:
+  """
+  Build an ApiClient stand-in answering job detail then home with 200.
+
+  Returns:
+    MagicMock: Client whose get_json yields the two successful results.
+  """
   detail = {
     "job_data": {
       "jid": "9",
@@ -96,7 +145,17 @@ def test_print_jobstats_returns_0(capsys):
       status_code=200, ok=True, data={"machine_name": "test"}, error=None
     ),
   ]
-  with patch("hpcperfstats_tools.jobstats_cli.ApiClient", return_value=client):
+  return client
+
+
+def test_print_jobstats_returns_0(tmp_path, capsys):
+  with (
+    patch.object(api_key_cache, "API_KEY_CACHE", tmp_path / "keys"),
+    patch(
+      "hpcperfstats_tools.jobstats_cli.ApiClient",
+      return_value=_job_detail_ok_client(),
+    ),
+  ):
     code = print_jobstats("9", "http://localhost:8000/api/", True, "key")
   assert code == 0
   out = capsys.readouterr().out
