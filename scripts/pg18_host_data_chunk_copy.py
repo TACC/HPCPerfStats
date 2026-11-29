@@ -59,7 +59,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -229,47 +229,6 @@ class RunSummary:
   copied: int
   failed: int
   rows_total: int
-
-
-def parse_chunk_tsv(lines: Iterable[str]) -> list[ChunkRow]:
-  """
-  Parse pipe-delimited TSV lines into :class:`ChunkRow` values.
-
-  Expected columns: chunk_schema, chunk_name, range_start, range_end,
-  is_compressed (t/f). Kept for unit tests and offline fixtures.
-
-  Args:
-    lines (Iterable[str]): Raw TSV lines (five fields per line).
-
-  Returns:
-    list[ChunkRow]: Parsed chunk metadata rows.
-
-  Raises:
-    ValueError: Raised when a line does not have five pipe-separated fields.
-
-  Examples:
-    >>> parse_chunk_tsv([])
-    []
-  """
-  rows: list[ChunkRow] = []
-  for raw in lines:
-    line = raw.strip()
-    if not line:
-      continue
-    parts = line.split("|")
-    if len(parts) != 5:
-      raise ValueError(f"expected 5 TSV fields, got {len(parts)}: {line!r}")
-    schema, name, start_s, end_s, compressed_s = parts
-    rows.append(
-      ChunkRow(
-        chunk_schema=schema,
-        chunk_name=name,
-        range_start=_parse_pg_timestamptz(start_s),
-        range_end=_parse_pg_timestamptz(end_s),
-        is_compressed=compressed_s.strip().lower() in {"t", "true", "1"},
-      )
-    )
-  return rows
 
 
 def _parse_pg_timestamptz(value: str) -> datetime:

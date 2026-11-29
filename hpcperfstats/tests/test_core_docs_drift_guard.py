@@ -55,7 +55,6 @@ _RECORD_PREFIXES = (
   "docs/measurements/",
   "monitor/measurement/",
   "tests/site_measurement/",
-  "protocols/",
 )
 
 

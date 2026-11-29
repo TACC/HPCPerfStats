@@ -36,14 +36,12 @@ hpcperfstats-tools/
 # ---------------------------------------------------------------------------
 
 # Pytest trees (hpcperfstats/tests, site/lib/machine/tests, tests/pipeline_e2e, …)
-tests/
 **/tests/
 
 # Local agent/CI test run logs and scratch (see test-runs-output-directory.mdc)
 test_runs/
 
 # Pytest entrypoints outside tests/ directories
-conftest.py
 **/conftest.py
 
 # Shell regression scripts (scripts/rebuild_*.sh remain — those are deploy tools)
@@ -54,10 +52,8 @@ scripts/test_*.sh
 **/*.test.ts
 **/*.test.tsx
 **/test-utils/
-**/test-fixtures/
 hpcperfstats/site/frontend/test/
 hpcperfstats/site/frontend/vitest.config.ts
-hpcperfstats/site/frontend/scripts/fix-tests-next.mjs
 hpcperfstats/site/frontend/README.md
 
 # ---------------------------------------------------------------------------

@@ -48,7 +48,7 @@ Evergreen pages describe the code at HEAD and are maintained.
 Every page in `tutorials/`, `how-to/`, `reference/`, `explanation/` and the READMEs is evergreen.
 
 Records describe what was true at a date and are not maintained.
-`docs/history/` and `docs/measurements/` hold records, as do the paper kits under `monitor/measurement/`, `tests/site_measurement/` and `protocols/`.
+`docs/history/` and `docs/measurements/` hold records, as do the paper kits under `monitor/measurement/` and `tests/site_measurement/`.
 
 | Property                              | Evergreen                            | Record                                       |
 | ------------------------------------- | ------------------------------------ | -------------------------------------------- |

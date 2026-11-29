@@ -16,11 +16,11 @@ Keep these patterns in **`.dockerignore`** unless a deliberate runtime contract 
 
 | Pattern class | Examples |
 |---------------|----------|
-| Pytest trees | `tests/`, `**/tests/` |
+| Pytest trees | `**/tests/` (a leading `**/` also matches the root `tests/`) |
 | Local run logs | `test_runs/` |
-| Pytest entrypoints | `conftest.py`, `**/conftest.py` |
+| Pytest entrypoints | `**/conftest.py` (also matches the root `conftest.py`) |
 | Shell regression scripts | `scripts/test_*.sh` (not `scripts/rebuild_*.sh`) |
-| Frontend Vitest / a11y | `**/__tests__/`, `**/*.test.ts`, `**/*.test.tsx`, `**/test-utils/`, `**/test-fixtures/`, `hpcperfstats/site/frontend/test/` |
+| Frontend Vitest / a11y | `**/__tests__/`, `**/*.test.ts`, `**/*.test.tsx`, `**/test-utils/`, `hpcperfstats/site/frontend/test/` |
 | Frontend test-only files | `vitest.config.ts`, `setupTests.ts` under `frontend/test/vitest/`, `axe-test-utils.ts`, playwright smoke assets |
 | Cursor / agent rules | `hpcperfstats/cursor-rules/`, `**/*.mdc`, `.cursor/` |
 | Docs (not runtime) | `docs/` |

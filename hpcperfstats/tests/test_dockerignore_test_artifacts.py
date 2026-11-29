@@ -67,6 +67,10 @@ def _match_dockerignore(rel_path: str, pattern: str) -> bool:
   if fnmatch.fnmatch(rel, pattern):
     return True
 
+  # Docker's leading **/ also matches zero directories (root conftest.py).
+  if pattern.startswith("**/") and fnmatch.fnmatch(rel, pattern[3:]):
+    return True
+
   if "**" in pattern:
     regex = "^" + fnmatch.translate(pattern).replace(r"\*\*", ".*") + "$"
     if re.match(regex, rel):
@@ -169,7 +173,6 @@ def _looks_like_test_artifact(rel_path: str) -> bool:
     "vitest.config.ts",
     "setupTests.ts",
     "axe-test-utils.ts",
-    "fix-tests-next.mjs",
     "playwright_axe.py",
   }:
     return True
@@ -179,7 +182,6 @@ def _looks_like_test_artifact(rel_path: str) -> bool:
 def test_dockerignore_lists_required_test_patterns():
   content = (_repo_root() / ".dockerignore").read_text()
   required = (
-    "tests/",
     "**/tests/",
     "test_runs/",
     "**/conftest.py",
@@ -206,6 +208,16 @@ def test_dockerignore_lists_required_dev_patterns():
   )
   for pattern in required:
     assert pattern in content, f"missing .dockerignore pattern: {pattern}"
+
+
+def test_recursive_patterns_cover_root_paths_without_duplicates():
+  """A leading **/ matches at the root, so tests/ and conftest.py need no copy."""
+  patterns = _dockerignore_patterns(_repo_root())
+  assert "tests/" not in patterns
+  assert "conftest.py" not in patterns
+  assert _is_excluded("conftest.py", patterns)
+  assert _is_excluded("tests/pipeline_e2e/test_x.py", patterns)
+  assert _is_excluded("hpcperfstats/site/conftest.py", patterns)
 
 
 def test_dockerignore_drops_retired_top_level_dirs():

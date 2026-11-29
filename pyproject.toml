@@ -252,7 +252,6 @@ combine-as-imports = true
 "hpcperfstats/site/lib/machine/api.py" = ["E402", "PGH003", "E741"]
 "scripts/python_def_inventory.py" = ["E741"]
 "scripts/python_def_docstring_upgrade.py" = ["E402"]
-"scripts/restore_docstring_prose_from_git.py" = ["E402"]
 "hpcperfstats/site/hpcperfstats_site/settings.py" = ["E402"]
 "hpcperfstats/site/lib/machine/update_xalt.py" = ["E402"]
 "hpcperfstats/site/lib/machine/tests/test_jid_table.py" = ["E402"]
@@ -289,11 +288,6 @@ quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
 docstring-code-format = true
-
-[tool.hpcperfstats.testing]
-web_e2e_runner = "tests/run_web_e2e_workflow.sh"
-db_pytest_runner = "tests/run_db_pytest_workflow.sh"
-valkey_cache_pytest_runner = "tests/run_valkey_cache_pytest_workflow.sh"
 
 [tool.coverage.run]
 branch = true

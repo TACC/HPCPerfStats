@@ -35,7 +35,7 @@ Pick the directory from what the reader is doing:
 | Kind | Paths | Rules |
 |------|-------|-------|
 | Evergreen | `README.md`, `docs/index.md`, `docs/{tutorials,how-to,reference,explanation}/**`, package READMEs | Describe `HEAD`; `docs-current-state-only.mdc`; prose lint, naming and anatomy checks; links must resolve |
-| Record | `docs/history/**`, `docs/measurements/**`, `docs/plans/**`, paper kits (`monitor/measurement/`, `tests/site_measurement/`, `protocols/`) | Line after the H1: `Historical record, <DATE>. Not maintained.`; exempt from current-state wording, prose lint, naming and anatomy; never edited to match new code |
+| Record | `docs/history/**`, `docs/measurements/**`, `docs/plans/**`, paper kits (`monitor/measurement/`, `tests/site_measurement/`) | Line after the H1: `Historical record, <DATE>. Not maintained.`; exempt from current-state wording, prose lint, naming and anatomy; never edited to match new code |
 | Release notes | `docs/reference/release-notes.md` | Evergreen and append-only; exempt only from current-state wording; no history banner |
 
 Evergreen pages link to records only as evidence.

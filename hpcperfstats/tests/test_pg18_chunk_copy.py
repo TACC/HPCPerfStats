@@ -85,15 +85,8 @@ def test_build_delete_range_and_copy_sql_for_retry() -> None:
   )
 
 
-def test_parse_chunk_tsv_and_watermark_days() -> None:
+def test_watermark_days() -> None:
   mod = _load_mod()
-  lines = [
-    "_timescaledb_internal|_hyper_1_3_chunk|2026-07-01 00:00:00+00|2026-07-02 00:00:00+00|t",
-  ]
-  rows = mod.parse_chunk_tsv(lines)
-  assert len(rows) == 1
-  assert rows[0].is_compressed is True
-  assert rows[0].range_end.day == 2
   now = datetime(2026, 9, 4, tzinfo=UTC)
   wm = mod.watermark_from_now(days=3, now=now)
   assert wm == datetime(2026, 9, 1, tzinfo=UTC)

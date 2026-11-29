@@ -45,8 +45,6 @@ Opt-in gates:
 
 ## Runners
 
-`pyproject.toml` names the canonical runners under `[tool.hpcperfstats.testing]`: `web_e2e_runner`, `db_pytest_runner`, `valkey_cache_pytest_runner`.
-
 | Script                                         | Role                                                                                                      |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `scripts/run_tests.py`                         | Host pytest wrapper                                                                                       |
