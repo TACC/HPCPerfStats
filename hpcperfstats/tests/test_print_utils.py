@@ -7,12 +7,12 @@ import sys
 
 from hpcperfstats.dbload.lib.print_utils import (
   _script_prefix,
-  flush_log_print_queue,
   ingest_logging,
   janitorial_logging,
   log_print,
   set_log_role,
 )
+from hpcperfstats.tests.log_drain_helpers import flush_log_print_queue
 
 
 def test_script_prefix_uses_main_file(monkeypatch):

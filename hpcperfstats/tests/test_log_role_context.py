@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from hpcperfstats.dbload.lib.print_utils import (
-  flush_log_print_queue,
   format_log_prefix,
   get_log_role,
   ingest_logging,
@@ -21,6 +20,7 @@ from hpcperfstats.dbload.lib.process_title import (
   set_daemon_process_title,
   set_daemon_thread_title,
 )
+from hpcperfstats.tests.log_drain_helpers import flush_log_print_queue
 
 
 @pytest.fixture

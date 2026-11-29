@@ -407,48 +407,10 @@ def cleanup_orphan_fnctl_lock_sidecars(
   )
 
 
-def cleanup_orphan_fnctl_lock_sidecars_for_targets(
-  target_paths: Any,
-  *,
-  now: Any | None = None,
-) -> Any:
-  """
-  Remove uncontended lock sidecars for specific targets (no directory walk).
-
-  Used for debt-day-targeted daily ``.tar`` / sealed sibling cleanup on janitor
-  ticks. Never unlinks while an exclusive flock probe fails (live SH/EX holder).
-
-  Args:
-    target_paths (Any): Iterable of filesystem paths as strings.
-    now (Any | None): One of ``Any``, ``None``.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> cleanup_orphan_fnctl_lock_sidecars_for_targets(None, None)
-  """
-  if now is None:
-    now = time.time()
-  removed = 0
-  seen = set()
-  for path in target_paths or ():
-    if not path:
-      continue
-    norm = os.path.normpath(path)
-    if norm in seen:
-      continue
-    seen.add(norm)
-    if _maybe_reset_stale_lock_file(norm, now, 0):
-      removed += 1
-  return removed
-
-
 @contextmanager
 def file_write_lock(
   target_path: str,
   timeout_seconds: int = READ_WAIT_TIMEOUT_SECONDS,
-  expiry_seconds: int = LOCK_EXPIRY_SECONDS,
   *,
   already_held: bool = False,
 ) -> Iterator[Any]:
@@ -464,7 +426,6 @@ def file_write_lock(
   Args:
     target_path (str): Filesystem path whose sidecar flock is acquired.
     timeout_seconds (int): Seconds to wait for a contended lock.
-    expiry_seconds (int): Stale-sidecar expiry used by the reset helper.
     already_held (bool): Skip acquire when the caller already holds the lock.
 
   Yields:
@@ -561,7 +522,6 @@ def try_file_write_lock(target_path: str) -> Iterator[Any]:
 def file_read_lock_wait(
   target_path: str,
   timeout_seconds: int = READ_WAIT_TIMEOUT_SECONDS,
-  expiry_seconds: int = LOCK_EXPIRY_SECONDS,
 ) -> Iterator[Any]:
   """
   Acquire a shared lock, waiting for active writer lock release.
@@ -571,7 +531,6 @@ def file_read_lock_wait(
   Args:
     target_path (str): String for target path.
     timeout_seconds (int): Integer value for timeout seconds.
-    expiry_seconds (int): Integer value for expiry seconds.
 
   Yields:
     Iterator[Any]: Value produced by this call (type depends on inputs).
@@ -585,7 +544,7 @@ def file_read_lock_wait(
     failure path.
 
   Examples:
-    >>> file_read_lock_wait("x", 0, 0)  # doctest: +SKIP
+    >>> file_read_lock_wait("x", 0)  # doctest: +SKIP
   """
   telem_on = _file_lock_telem_on
   wait_t0 = time.monotonic() if telem_on else 0.0

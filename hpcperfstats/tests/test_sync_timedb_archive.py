@@ -6972,15 +6972,13 @@ def test_populate_tar_read_lock_wait_uses_populate_max_seconds(
   tar_path.write_bytes(b"x")
   captured = {}
 
-  def _capture_wait(path, timeout_seconds=60, expiry_seconds=None):
+  def _capture_wait(path, timeout_seconds=60):
     captured["timeout"] = timeout_seconds
     from hpcperfstats.dbload.lib.file_locking import (
       file_read_lock_wait as _real,
     )
 
-    return _real(
-      path, timeout_seconds=timeout_seconds, expiry_seconds=expiry_seconds
-    )
+    return _real(path, timeout_seconds=timeout_seconds)
 
   monkeypatch.setattr(helpers, "file_read_lock_wait", _capture_wait)
   monkeypatch.setattr(

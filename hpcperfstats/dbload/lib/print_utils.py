@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import contextvars
 import inspect
-import io
 import sys
 import threading
 from collections import deque
@@ -114,32 +113,6 @@ def _log_drain_loop() -> None:
     finally:
       if done is not None:
         done.set()
-
-
-def flush_log_print_queue(timeout_s: float = 30.0) -> None:
-  """
-  Block until the async log drain queue has flushed prior lines.
-
-  Appends a barrier event so in-flight writes that already left the queue
-  are still observed before return (empty-queue alone races the writer).
-
-  Args:
-    timeout_s (float): Maximum seconds to wait for the queue to drain.
-
-  Returns:
-    None
-
-  Examples:
-    >>> flush_log_print_queue(timeout_s=0.1) is None
-    True
-  """
-  done = threading.Event()
-  _ensure_log_drain_thread()
-  with _log_drain_cond:
-    # Null stream: barrier only; drain loop still sets ``done``.
-    _log_drain_queue.append((io.StringIO(), "", False, done))
-    _log_drain_cond.notify()
-  done.wait(timeout=float(timeout_s))
 
 
 def set_log_role(role: str | None) -> None:
