@@ -334,6 +334,8 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "tar_truncated_or_unreadable": "revalidate_or_salvage",
     "zst_frame_invalid": "revalidate_or_reseal",
     "read_error": "revalidate",
+    # No longer produced; kept so a day_skip shard saved by an older
+    # release still resolves to an explicit exit.
     "salvage_backup_failed": "revalidate_or_salvage",
   },
 }

@@ -565,12 +565,15 @@ def test_attempt_counter_increments_and_dead_letter_persists(tmp_path):
   )
 
   archive_dir = str(tmp_path)
-  assert jq.append_queue_dead_letter(
-    archive_dir,
-    kind="ingest",
-    identity="p|1|1",
-    attempt=2,
-    reason="parse failure",
+  assert (
+    jq.upsert_queue_dead_letter(
+      archive_dir,
+      kind="ingest",
+      identity="p|1|1",
+      attempt=2,
+      reason="parse failure",
+    )
+    is not None
   )
   path = jq.queue_dead_letter_path(archive_dir)
   assert os.path.isfile(path)

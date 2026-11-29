@@ -2719,52 +2719,6 @@ def _upsert_queue_dead_letter_locked(
   return entry
 
 
-def append_queue_dead_letter(
-  archive_data_dir: str,
-  *,
-  kind: str,
-  identity: str,
-  attempt: int,
-  reason: str,
-  max_entries: int = 5000,
-) -> bool:
-  """
-  Record a job that exhausted its retries (see ``upsert_queue_dead_letter``).
-
-  Args:
-    archive_data_dir (str): Archive data directory root.
-    kind (str): Job kind.
-    identity (str): Job identity.
-    attempt (int): Attempt count at give-up time.
-    reason (str): Short failure reason.
-    max_entries (int): Cap on retained entries.
-
-  Returns:
-    bool: True when the entry was persisted.
-
-  Examples:
-    >>> append_queue_dead_letter(
-    ...   "/nonexistent-dir",
-    ...   kind="ingest",
-    ...   identity="x",
-    ...   attempt=9,
-    ...   reason="boom",
-    ... )
-    False
-  """
-  return (
-    upsert_queue_dead_letter(
-      archive_data_dir,
-      kind=kind,
-      identity=identity,
-      attempt=attempt,
-      reason=reason,
-      max_entries=max_entries,
-    )
-    is not None
-  )
-
-
 def dead_letter_blocked(
   archive_data_dir: str,
   *,

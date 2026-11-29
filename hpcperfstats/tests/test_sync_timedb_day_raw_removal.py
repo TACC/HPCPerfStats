@@ -280,33 +280,6 @@ def test_start_async_verify_runs_verify_only(tmp_path, monkeypatch):
   assert completed == [os.path.normpath(tar_path)]
 
 
-def test_days_needing_delete_oldest_first_sorted(tmp_path):
-  (tmp_path / "daily").mkdir(exist_ok=True)
-  tar_old = os.path.normpath(str(tmp_path / "daily" / "2022-06-01.tar"))
-  tar_new = os.path.normpath(str(tmp_path / "daily" / "2022-06-03.tar"))
-  open(tar_old, "wb").close()
-  open(tar_new, "wb").close()
-  coord = _make_coordinator(tmp_path)
-  for tar_path in (tar_new, tar_old):
-    state = coord._get_or_create_day(tar_path)
-    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
-  assert coord.days_needing_delete_oldest_first() == [tar_old, tar_new]
-
-
-def test_raw_removal_progress_summary_reports_pending_delete(tmp_path):
-  day = datetime(2022, 6, 7)
-  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
-  tar_path, _zst = _seal_day(tmp_path, seg, day)
-  coord = _make_coordinator(tmp_path)
-  coord.start_async_verify(tar_path)
-  state = coord._get_or_create_day(tar_path)
-  state._pipeline_future.result(timeout=10.0)
-  summary = coord.raw_removal_progress_summary(tar_path)
-  assert summary["phase"] == PHASE_VERIFICATION_COMPLETE
-  assert summary["verified_count"] >= 1
-  assert summary["pending_delete"] >= 1
-
-
 def test_done_manifest_resets_when_retryable_skips_remain_on_disk(tmp_path):
   day = datetime(2022, 6, 9)
   seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
@@ -446,8 +419,9 @@ def test_mark_done_waiting_on_ingest_skips_phase_done_while_retryable(tmp_path):
   assert seg.is_file()
 
 
-def test_reopen_stale_done_clears_verify_stage(tmp_path):
-  """Reopen must not leave verify_stage=post_seal with phase=verifying."""
+def test_done_manifest_reopen_on_load_clears_post_seal_verify_stage(tmp_path):
+  """A stale done manifest (all skipped, raw on disk) reopens on load and
+  drops verify_stage back to pre-seal, so the next claim reseals."""
   day = datetime(2026, 5, 31)
   seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
   tar_path, zst = _seal_day(tmp_path, seg, day)
@@ -463,9 +437,12 @@ def test_reopen_stale_done_clears_verify_stage(tmp_path):
     state._manifest["verified_count"] = 0
     state._manifest["skipped_count"] = 1
     _save_manifest(state._manifest_path, state._manifest)
-  assert state.reopen_stale_done_all_skipped()
-  assert state.phase() == PHASE_VERIFYING
-  assert state.verify_stage() != VERIFY_STAGE_POST_SEAL
+
+  fresh = _make_coordinator(tmp_path, ingest_ready_fn=lambda _p: False)
+  reopened = fresh._get_or_create_day(tar_path)
+  assert reopened.phase() == PHASE_VERIFICATION_COMPLETE
+  assert reopened.verify_stage() == VERIFY_STAGE_PRE_SEAL
+  assert reopened._manifest["completed_at"] is None
 
 
 def test_apply_batch_delete_marks_done_when_only_retryable_skips_remain(
@@ -529,15 +506,8 @@ def test_skip_stuck_older_day_allows_younger_delete_in_one_pass(
   monkeypatch.setattr(os, "remove", _selective_remove)
 
   pass_log = []
-  for tar_path in coord.days_needing_delete_oldest_first():
-    deleted = coord.apply_batch_delete(tar_path)
-    pass_log.append((tar_path, deleted))
-    if (
-      deleted == 0
-      and coord.needs_delete_phase(tar_path)
-      and not coord.delete_phase_done(tar_path)
-    ):
-      continue
+  for tar_path in (os.path.normpath(tar_old), os.path.normpath(tar_young)):
+    pass_log.append((tar_path, coord.apply_batch_delete(tar_path)))
 
   assert pass_log[0][0] == os.path.normpath(tar_old)
   assert pass_log[0][1] == 0
@@ -1591,9 +1561,9 @@ def test_try_finish_tar_drop_manifest_done_stale_accrual(tmp_path, monkeypatch):
   assert not os.path.isfile(tar_path)
 
 
-def test_days_needing_delete_includes_done_with_verified_on_disk_after_reopen(
-  tmp_path,
-):
+def test_done_manifest_with_verified_raw_on_disk_reopens_on_load(tmp_path):
+  """A done manifest whose verified raw is still on disk reopens on load
+  and the next delete pass removes the raw."""
   day = datetime(2026, 5, 24)
   seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
   tar_path, _zst = _seal_day(tmp_path, seg, day)
@@ -1605,10 +1575,11 @@ def test_days_needing_delete_includes_done_with_verified_on_disk_after_reopen(
     state._manifest["verified_count"] = 1
     _save_manifest(state._manifest_path, state._manifest)
 
-  assert coord.days_needing_delete_oldest_first() == [tar_path]
-  assert coord.reopen_done_days_with_verified_on_disk() == 1
-  assert coord.phase(tar_path) == PHASE_DELETING
-  assert coord.days_needing_delete_oldest_first() == [tar_path]
+  fresh = _make_coordinator(tmp_path)
+  assert fresh.phase(tar_path) == PHASE_VERIFICATION_COMPLETE
+  assert fresh._get_or_create_day(tar_path)._manifest["reverify_cycles"] == 1
+  assert fresh.apply_batch_delete(tar_path) >= 1
+  assert not seg.is_file()
 
 
 def test_reopen_and_ghost_predicates_skip_isfile_when_no_ghost_markers(
@@ -1664,26 +1635,6 @@ def test_apply_batch_delete_reopens_phase_done_verified_pending(tmp_path):
   assert state._manifest_verified_pending_count() == 0
   entry = state._manifest["entries"][seg_str]
   assert entry.get("deleted") is True
-
-
-def test_handoff_ingest_complete_triggers_delete_not_second_handoff(tmp_path):
-  """RC-I: stale done all-skipped reopens verify instead of silent done."""
-  day = datetime(2026, 6, 1)
-  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
-  tar_path, zst = _seal_day(tmp_path, seg, day)
-  coord = _make_coordinator(tmp_path, ingest_ready_fn=lambda _p: False)
-  state = coord._get_or_create_day(tar_path)
-  state._record_entry(
-    str(seg), zst, "skipped_not_in_archive", "not_in_sealed_archive"
-  )
-  with state._lock:
-    state._manifest["phase"] = PHASE_DONE
-    state._manifest["skipped_count"] = 1
-    _save_manifest(state._manifest_path, state._manifest)
-
-  assert state.stale_done_all_skipped_still_on_disk()
-  assert coord.reopen_done_days_with_verified_on_disk() == 1
-  assert state.phase() == PHASE_VERIFYING
 
 
 def test_pre_seal_verify_slices_by_paths_per_tick(tmp_path, monkeypatch):

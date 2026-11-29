@@ -36,8 +36,6 @@ Attributes:
   SEAL_OUTPUT_FRACTION: Seal admission estimate, zst bytes = tar / N.
   ZST_RESTORE_EXPANSION_FACTOR: Restore admission estimate, tar = zst * N.
   SALVAGE_DIRNAME: Directory (beside the daily tars) for salvage backups.
-  SKIP_KIND_SALVAGE_BACKUP_FAILED: ``day_skip`` kind when the salvage backup
-    cannot be made (space or I/O); G3 retries.
   _TVR_LINE_RE: Parser for GNU ``tar -tvR`` block-prefixed lines.
   PRE_RESTORE_INFIX: Basename infix of the renamed copy a corrupt-tar
     restore keeps until post-seal parity passes (DL-1).
@@ -6678,7 +6676,6 @@ def _ensure_open_tar_readable_for_ingest_lookup(
 
 
 SALVAGE_DIRNAME = ".sync_timedb_tar_salvage"
-SKIP_KIND_SALVAGE_BACKUP_FAILED = "salvage_backup_failed"
 _TVR_LINE_RE = re.compile(r"^block (\d+): (.*)$")
 
 

@@ -51,7 +51,6 @@ GATE_CALLEES = frozenset(
     "_retry_or_dead_letter",
     "_dead_letter_claim",
     "_fail_append_batch",
-    "append_queue_dead_letter",
     "upsert_queue_dead_letter",
     "set_day_skip",
     "set_archive_day_ingest_skip",

@@ -294,7 +294,7 @@ def test_fill_cgroup_headroom_skip_never_dead_letters(monkeypatch, tmp_path):
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
   monkeypatch.setattr(
     jq,
-    "append_queue_dead_letter",
+    "upsert_queue_dead_letter",
     lambda *_a, **k: letters.append(str(k.get("reason"))),
   )
   monkeypatch.setattr(
@@ -373,7 +373,7 @@ def test_fill_budget_skip_never_dead_letters(monkeypatch, tmp_path):
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
   monkeypatch.setattr(
     jq,
-    "append_queue_dead_letter",
+    "upsert_queue_dead_letter",
     lambda *_a, **k: letters.append(str(k.get("reason"))),
   )
   monkeypatch.setattr(

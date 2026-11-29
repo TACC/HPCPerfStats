@@ -503,18 +503,6 @@ class _DayRawRemovalState:
       PHASE_DONE,
     )
 
-  def needs_delete_phase(self) -> bool:
-    """
-    Needs delete phase.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState().needs_delete_phase()  # doctest: +SKIP
-    """
-    return self.phase() in (PHASE_VERIFICATION_COMPLETE, PHASE_DELETING)
-
   def delete_phase_done(self) -> bool:
     """
     Delete the phase done.
@@ -526,61 +514,6 @@ class _DayRawRemovalState:
       >>> _DayRawRemovalState().delete_phase_done()  # doctest: +SKIP
     """
     return self.phase() == PHASE_DONE
-
-  def stale_done_all_skipped_still_on_disk(self) -> bool:
-    """
-    True when phase=done but verify skipped every on-disk path (RC-I census).
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState().stale_done_all_skipped_still_on_disk()
-    """
-    if self.phase() != PHASE_DONE:
-      return False
-    with self._lock:
-      verified_n = int(self._manifest.get("verified_count", 0))
-      entries = dict(self._manifest.get("entries", {}))
-    if verified_n > 0:
-      return False
-    for path, entry in entries.items():
-      if not isinstance(entry, dict):
-        continue
-      if not os.path.isfile(path):
-        continue
-      if entry.get("status") == "verified" and not entry.get("deleted"):
-        return True
-    return (
-      verified_n == 0
-      and bool(entries)
-      and any(os.path.isfile(path) for path in entries)
-    )
-
-  def reopen_stale_done_all_skipped(self) -> bool:
-    """
-    Reopen stale done all skipped.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> _DayRawRemovalState().reopen_stale_done_all_skipped()  # doctest: +SKIP
-    """
-    if not self.stale_done_all_skipped_still_on_disk():
-      return False
-    with self._lock:
-      self._manifest["phase"] = PHASE_VERIFYING
-      # Clear stage so _close_one_day re-runs verify (avoid VERIFYING+POST_SEAL trap).
-      self._manifest["verify_stage"] = VERIFY_STAGE_NONE
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
-    if self.log_fn:
-      self.log_fn(
-        f"Day raw removal reopen stale done (all skipped on disk) day={self.day_date.isoformat()}",
-        flush=True,
-      )
-    return True
 
   def _resolve_maintenance_snapshot(self) -> Any:
     """
@@ -1829,35 +1762,6 @@ class _DayRawRemovalState:
         flush=True,
       )
 
-  def progress_summary(self) -> dict[str, Any]:
-    """
-    Progress summary.
-
-    Returns:
-      Dict[str, Any]: Dict[str, Any] produced by this call.
-
-    Examples:
-      >>> _DayRawRemovalState().progress_summary()  # doctest: +SKIP
-    """
-    with self._lock:
-      entries = self._manifest.get("entries", {})
-      pending_delete = 0
-      for entry in entries.values():
-        if not isinstance(entry, dict):
-          continue
-        if entry.get("status") == "verified" and not entry.get("deleted"):
-          pending_delete += 1
-      return {
-        "phase": str(self._manifest.get("phase") or ""),
-        "worker_stage": str(self._manifest.get("worker_stage") or ""),
-        "members_done": int(self._manifest.get("members_done", 0) or 0),
-        "members_total": int(self._manifest.get("members_total", 0) or 0),
-        "last_progress_ts": self._manifest.get("last_progress_ts"),
-        "verified_count": int(self._manifest.get("verified_count", 0)),
-        "pending_delete": pending_delete,
-        "deleted_count": int(self._manifest.get("deleted_count", 0)),
-      }
-
   def paths_pending_delete(self) -> set[str]:
     """
     Paths pending delete.
@@ -3097,21 +3001,6 @@ class DayRawRemovalCoordinator:
       return True
     return state._post_seal_verify_body()
 
-  def needs_delete_phase(self, tar_path: str) -> bool:
-    """
-    Needs delete phase.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      bool: True or False for this check.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().needs_delete_phase("x")  # doctest: +SKIP
-    """
-    return self._get_or_create_day(tar_path).needs_delete_phase()
-
   def delete_phase_done(self, tar_path: str) -> bool:
     """
     Delete the phase done.
@@ -3126,31 +3015,6 @@ class DayRawRemovalCoordinator:
       >>> DayRawRemovalCoordinator().delete_phase_done("x")  # doctest: +SKIP
     """
     return self._get_or_create_day(tar_path).delete_phase_done()
-
-  def raw_removal_progress_summary(self, tar_path: str) -> dict[str, Any]:
-    """
-    Raw removal progress summary.
-
-    Args:
-      tar_path (str): String for tar path.
-
-    Returns:
-      Dict[str, Any]: Dict[str, Any] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().raw_removal_progress_summary("x")
-    """
-    tar_norm = os.path.normpath(tar_path or "")
-    with self._days_lock:
-      state = self._days.get(tar_norm)
-    if state is None:
-      return {
-        "phase": "",
-        "verified_count": 0,
-        "pending_delete": 0,
-        "deleted_count": 0,
-      }
-    return state.progress_summary()
 
   def paths_pending_delete(self) -> set[str]:
     """
@@ -3168,27 +3032,6 @@ class DayRawRemovalCoordinator:
     for state in states:
       pending |= state.paths_pending_delete()
     return pending
-
-  def reopen_done_days_with_verified_on_disk(self) -> int:
-    """
-    Reopen ``phase=done`` days that still have verified paths on disk.
-
-    Returns:
-      int: int produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().reopen_done_days_with_verified_on_disk()
-    """
-    reopened = 0
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      if (
-        state.reopen_delete_phase_if_verified_on_disk()
-        or state.reopen_stale_done_all_skipped()
-      ):
-        reopened += 1
-    return reopened
 
   def remaining_raw_paths_blocking_tar_drop(
     self,
@@ -3229,29 +3072,6 @@ class DayRawRemovalCoordinator:
     if state.delete_phase_done():
       self._notify_delete_complete(tar_path)
     return True
-
-  def days_needing_delete_oldest_first(self) -> list[str]:
-    """
-    Days needing delete oldest first.
-
-    Returns:
-      List[str]: List[str] produced by this call.
-
-    Examples:
-      >>> DayRawRemovalCoordinator().days_needing_delete_oldest_first()
-    """
-    candidates = []
-    with self._days_lock:
-      states = list(self._days.values())
-    for state in states:
-      if (
-        (state.needs_delete_phase() and not state.delete_phase_done())
-        or state.needs_ghost_delete_retry()
-        or state.needs_reopen_for_verified_pending()
-      ):
-        candidates.append((state.day_date, state.tar_path))
-    candidates.sort(key=lambda item: item[0])
-    return [tar_path for _day_date, tar_path in candidates]
 
   def should_handoff_to_ingest(self, tar_path: str) -> bool:
     """

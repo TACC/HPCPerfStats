@@ -1963,11 +1963,6 @@ def _drain_one_ingest_failure(monkeypatch, tmp_path, exc):
   )
   monkeypatch.setattr(
     jq,
-    "append_queue_dead_letter",
-    lambda *a, **k: seen["letters"].append(k) or True,
-  )
-  monkeypatch.setattr(
-    jq,
     "upsert_queue_dead_letter",
     lambda *a, **k: seen["letters"].append(k) or {"cycle": 1},
   )
@@ -3987,7 +3982,7 @@ def test_missing_path_acks_without_requeue_or_dead_letter(
   )
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 3)
   monkeypatch.setattr(
-    jq, "append_queue_dead_letter", lambda *_a, **_k: letters.append(1)
+    jq, "upsert_queue_dead_letter", lambda *_a, **_k: letters.append(1)
   )
   monkeypatch.setattr(jq, "claim_ingest_jobs", _claim_jobs)
   monkeypatch.setattr(os.path, "isfile", lambda p: False)
@@ -4416,7 +4411,7 @@ def test_skip_fp_refresh_admits_mismatched_head(monkeypatch, tmp_path):
     lambda *a, **k: bumps.append(k.get("identity")) or 99,
   )
   monkeypatch.setattr(
-    jq, "append_queue_dead_letter", lambda *a, **k: letters.append(a) or True
+    jq, "upsert_queue_dead_letter", lambda *a, **k: letters.append(a)
   )
 
   def _write_fp(*a, **k):

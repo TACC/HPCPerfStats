@@ -50,7 +50,7 @@ def test_retry_or_dead_letter_claim_none_empty_dir_and_score(monkeypatch):
   monkeypatch.setattr(jq, "bump_job_attempt", lambda *_a, **_k: 99)
   monkeypatch.setattr(
     jq,
-    "append_queue_dead_letter",
+    "upsert_queue_dead_letter",
     lambda *_a, **_k: letters.append(1),
   )
   monkeypatch.setattr(jq, "ack_job", lambda *_a, **_k: True)
@@ -124,7 +124,7 @@ def test_requeue_ingest_fill_skip_no_attempt_burn(monkeypatch):
   )
   monkeypatch.setattr(
     jq,
-    "append_queue_dead_letter",
+    "upsert_queue_dead_letter",
     lambda *_a, **k: letters.append(str(k.get("reason"))),
   )
   for reason in (
