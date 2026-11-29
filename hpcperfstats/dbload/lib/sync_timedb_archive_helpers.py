@@ -9,11 +9,16 @@ Attributes:
   ARCHIVE_SKIP_MISSING_PATH: Attribute.
   ARCHIVE_SKIP_UNRESOLVED_DAY: Attribute.
   INGEST_PARSE_FAILED_QUARANTINE_REASON: Attribute.
+  SEAL_NEEDS_MERGE: ``atomic_seal_tar_to_zst`` result when the tar lacks a
+    member key of the existing zst, or holds it smaller: the seal never
+    overwrites, and day_close routes the day to the reconcile union merge.
   GZ_PROOF_MULTISET: Gz unlink gate proof for a convert: the placed zst is
     byte-identical to the gz (ordered listing, duplicates included).
   GZ_PROOF_CHOSEN: Gz unlink gate proof for a drop or merge: the placed zst
     holds the chosen copy of every expected member key.
   _GZ_STREAM_CHUNK: Read size of the gate's archive hashing streams.
+  _ZSTD_MAGIC: First four bytes of a zstd frame.
+  _GZIP_MAGIC: First two bytes of a gzip stream.
   _GZ_GATE_LOG_INTERVAL_S: Minimum seconds between two ``legacy gz kept``
     ERROR lines for one gz identity.
   _GZ_GATE_LOG_STATE: Rate-limit state of those ERROR lines.
@@ -88,7 +93,6 @@ import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.dbload.lib.archive_compress import (
   DAILY_ARCHIVE_ZST_SUFFIX,
   archive_member_maps_equivalent,
-  archive_member_maps_union,
   classify_daily_tar_zst_reconcile,
   compressed_sibling_paths,
   daily_compressed_path_for_date,
@@ -1457,9 +1461,12 @@ _DAILY_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 STREAM_ARCHIVE_TASK = "stream_archive"
 
+SEAL_NEEDS_MERGE = "needs_merge"
 GZ_PROOF_MULTISET = "multiset"
 GZ_PROOF_CHOSEN = "chosen_set"
 _GZ_STREAM_CHUNK = 8 << 20
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_GZIP_MAGIC = b"\x1f\x8b"
 _GZ_GATE_LOG_INTERVAL_S = 3600.0
 _GZ_GATE_LOG_STATE_MAX = 4096
 _GZ_GATE_LOG_STATE: dict[str, list[float]] = {}
@@ -5748,6 +5755,9 @@ class ReconcileResult:
     reason (str): Diagnostic reason string.
     sealed (bool): Whether a seal step ran or was already valid.
     tar_removed (bool): Whether the open tar was removed when gated.
+    expected_members (dict[str, tuple[int, str]] | None): Chosen set of a
+      union merge (key -> size, sha256) for the seal's pass 2; None when no
+      merge ran.
   """
 
   success: bool
@@ -5755,6 +5765,7 @@ class ReconcileResult:
   reason: str
   sealed: bool = False
   tar_removed: bool = False
+  expected_members: dict[str, tuple[int, str]] | None = None
 
 
 def _gnu_tvf_file_member_map_despite_fail(tar_path: str) -> dict[str, int]:
@@ -6030,10 +6041,9 @@ def _rewrite_daily_tar_largest_member_wins(
       file_n += 1
       name = get_tar_member_name(member.name)
       prev = file_keep.get(name)
-      if (
-        prev is None
-        or member.size > prev[0]
-        or (member.size == prev[0] and idx > prev[1])
+      if prev is None or choose_largest_member(
+        MemberCopy(prev[0], 0.0, "", "tar", prev[1], ""),
+        MemberCopy(member.size, 0.0, "", "tar", idx, ""),
       ):
         file_keep[name] = (member.size, idx)
   if skip_without_duplicates and file_n == len(file_keep):
@@ -7485,9 +7495,14 @@ def _copy_union_member_into_tar(
   tar_path: str,
   zst_path: str,
   extract_dir: str,
+  source: str | None = None,
 ) -> bool:
   """
   Copy one union member into the merge tar via GNU tar named extract.
+
+  With ``source`` (``tar`` or ``zst``, the chosen copy of
+  ``choose_largest_member``) only that archive is read; without it the tar
+  is tried first, then the zst.
 
   Args:
     dest_tar_path (str): Merge tmp path (``tar -r`` destination).
@@ -7496,6 +7511,7 @@ def _copy_union_member_into_tar(
     tar_path (str): Open daily tar path.
     zst_path (str): Sealed zst sibling path.
     extract_dir (str): Staging directory for one-member extract.
+    source (str | None): Archive that holds the chosen copy.
 
   Returns:
     bool: True when the member was copied.
@@ -7512,9 +7528,9 @@ def _copy_union_member_into_tar(
     False
   """
   sources: list[tuple[str, bool]] = []
-  if os.path.isfile(tar_path):
+  if source in (None, "tar") and os.path.isfile(tar_path):
     sources.append((tar_path, False))
-  if os.path.isfile(zst_path):
+  if source in (None, "zst") and os.path.isfile(zst_path):
     sources.append((zst_path, True))
   for source_path, from_zst in sources:
     work, extracted = _extract_member_copy(
@@ -7621,6 +7637,66 @@ def _emit_reconcile_stage_progress(
   )
 
 
+def seal_guard_missing_members(tar_path: str) -> list[str] | None:
+  """
+  Return the zst member keys the open tar lacks or holds smaller (T0/T1).
+
+  The cheap form of the ``atomic_seal_tar_to_zst`` guard for day_close: the
+  zst side is the valid sealed member map (T0), the tar side the open-tar
+  authority listing (GNU ``tvf``, T1). An invalid map is unknown: None (no
+  rebuild is queued; the seal itself decides the guard from the zst).
+
+  Args:
+    tar_path (str): Open ``<day>.tar``.
+
+  Returns:
+    list[str] | None: Sorted keys the tar lacks (empty when the guard
+    passes), or None when no valid map exists.
+
+  Examples:
+    >>> seal_guard_missing_members("/nonexistent/2026-01-01.tar") is None
+    True
+  """
+  zst_path, _gz = compressed_sibling_paths(tar_path)
+  members = sealed_members_lookup(zst_path, request_rebuild=False)
+  if members is None:
+    return None
+  tar_keys = members_by_key(get_mutable_tar_authority_member_map(tar_path))
+  return sorted(k for k, size in members.items() if tar_keys.get(k, -1) < size)
+
+
+def chosen_set_mismatch(path: str, expected: dict[str, tuple[int, str]]) -> str:
+  """
+  Return ``""`` when ``path`` holds exactly ``expected``, else a reason.
+
+  Streams the archive once (name, size, sha256 per member): its chosen copy
+  of every key must have the expected size and hash, and it must hold no
+  other key. Pass 1 (merge tmp) and pass 2 (placed zst) of the seal-guard
+  union merge.
+
+  Args:
+    path (str): Archive to check (``.tar`` tmp or ``.tar.zst``).
+    expected (dict[str, tuple[int, str]]): Key -> (size, sha256).
+
+  Returns:
+    str: Empty when proven, else the refusal reason.
+
+  Examples:
+    >>> chosen_set_mismatch("/nonexistent.tar", {})
+    'read_failed:RuntimeError'
+  """
+  try:
+    have, _ = chosen_member_copies(("tar", stream_archive_member_digests(path)))
+  except (OSError, RuntimeError, tarfile.TarError) as exc:
+    return f"read_failed:{type(exc).__name__}"
+  if set(have) != set(expected):
+    return "member_set_mismatch"
+  for key, (size, sha) in expected.items():
+    if (have[key].size, have[key].sha256) != (size, sha):
+      return f"member_differs:{key}"
+  return ""
+
+
 def rebuild_daily_tar_member_union_in_place(
   tar_path: str,
   zst_path: str,
@@ -7633,6 +7709,8 @@ def rebuild_daily_tar_member_union_in_place(
   stall_warn_s: float | None = None,
   stall_yield_s: float | None = None,
   on_merge_progress: Any | None = None,
+  union_sources: dict[str, str] | None = None,
+  verify_tmp: Callable[[str], str] | None = None,
 ) -> bool:
   """
   Rebuild the open daily tar to match a union member map via GNU tar.
@@ -7660,6 +7738,10 @@ def rebuild_daily_tar_member_union_in_place(
     stall_yield_s (float | None): Seconds of no progress before yield.
     on_merge_progress (Any | None): Optional
       ``(done, total, last_progress_mono)`` callback for manifest updates.
+    union_sources (dict[str, str] | None): Member key -> ``tar`` or ``zst``,
+      the archive holding the chosen copy.
+    verify_tmp (Callable[[str], str] | None): Pass 1 on the finished merge
+      tmp, before the replace; a non-empty return keeps the old tar.
 
   Returns:
     bool: True on success; False on failure.
@@ -7789,6 +7871,7 @@ def rebuild_daily_tar_member_union_in_place(
         tar_path=tar_path,
         zst_path=zst_path,
         extract_dir=extract_dir,
+        source=(union_sources or {}).get(member_name),
       ):
         with contextlib.suppress(OSError):
           os.remove(tmp_path)
@@ -7813,7 +7896,9 @@ def rebuild_daily_tar_member_union_in_place(
         log_fn=log_fn,
         force=False,
       )
-    if not verify_tar_archive_readable(tmp_path):
+    if not verify_tar_archive_readable(tmp_path) or (
+      verify_tmp is not None and verify_tmp(tmp_path)
+    ):
       with contextlib.suppress(OSError):
         os.remove(tmp_path)
       return False
@@ -7998,12 +8083,48 @@ def reconcile_open_tar_with_sealed_zst(
     return ReconcileResult(False, action, reason)
   if action == "repair_tar_only":
     return ReconcileResult(False, action, reason)
+  expected: dict[str, tuple[int, str]] | None = None
   if action == "merge_and_seal":
-    union_members = archive_member_maps_union(tar_members, zst_members)
+    try:
+      chosen, _ties = chosen_member_copies(
+        ("zst", stream_archive_member_digests(zst_path, stage="tar_merge")),
+        ("tar", stream_archive_member_digests(tar_path, stage="tar_merge")),
+      )
+    except (OSError, RuntimeError, tarfile.TarError) as exc:
+      if log_fn:
+        log_fn(
+          f"ERROR seal guard merge verify failed tar={tar_path} "
+          f"zst={zst_path} reason=member_read_failed:{type(exc).__name__}",
+          flush=True,
+        )
+      return ReconcileResult(False, action, "merge_failed")
+    expected = {k: (c.size, c.sha256) for k, c in chosen.items()}
+    refusals: list[str] = []
+
+    def _pass1(tmp_path: str) -> str:
+      """
+      Prove the merge tmp holds exactly the chosen copy of every key.
+
+      Args:
+        tmp_path (str): Finished ``<day>.tar.merge.tmp``.
+
+      Returns:
+        str: ``""`` when proven, else the refusal reason.
+
+      Examples:
+        >>> # nested pass 1 of reconcile_open_tar_with_sealed_zst
+        >>> None is None
+        True
+      """
+      reason = chosen_set_mismatch(tmp_path, expected)
+      if reason:
+        refusals.append(reason)
+      return reason
+
     if not rebuild_daily_tar_member_union_in_place(
       tar_path,
       zst_path,
-      union_members,
+      {k: c.size for k, c in chosen.items()},
       log_fn=log_fn,
       tgz_archive_dir=tgz_archive_dir,
       yield_phase="tar_merge",
@@ -8011,11 +8132,26 @@ def reconcile_open_tar_with_sealed_zst(
       stall_warn_s=stall_warn_s,
       stall_yield_s=stall_yield_s,
       on_merge_progress=on_merge_progress,
+      union_sources={k: c.source for k, c in chosen.items()},
+      verify_tmp=_pass1,
     ):
+      if refusals:
+        _log_once_per_key(
+          _GZ_GATE_LOG_STATE,
+          f"merge_verify:{archive_identity(zst_path)}:"
+          f"{archive_identity(tar_path)}",
+          f"ERROR seal guard merge verify failed tar={tar_path} "
+          f"zst={zst_path} reason={refusals[0]}",
+          interval_s=_GZ_GATE_LOG_INTERVAL_S,
+          log_fn=log_fn,
+        )
+        return ReconcileResult(False, action, "merge_verify_failed")
       return ReconcileResult(False, action, "merge_failed")
     tar_members = get_mutable_tar_authority_member_map(tar_path)
   if defer_seal and reason in ("tar_superset_of_zst", "divergent_maps"):
-    return ReconcileResult(True, action, reason, sealed=False)
+    return ReconcileResult(
+      True, action, reason, sealed=False, expected_members=expected
+    )
   if action == "noop":
     if force_remove_uncompressed_tar and zst_exists and zst_readable:
       try:
@@ -8875,21 +9011,31 @@ def _decompress_argv(path: str) -> list[str]:
   """
   Return the argv that writes the uncompressed tar stream of ``path``.
 
+  The format comes from the file's magic bytes, not its name, so temps
+  (``<day>.tar.zst.gz2zst.tmp``, ``<day>.tar.merge.tmp``) read correctly:
+  gzip -> ``zstd -dc --format=gzip``, anything else that is not zstd -> an
+  uncompressed tar (``cat``), zstd (or unreadable) -> ``zstd -dc``.
+
   Args:
-    path (str): ``.tar.gz`` (``zstd -dc --format=gzip``), ``.tar.zst``
-      (``zstd -dc``) or an uncompressed ``.tar`` (``cat``).
+    path (str): Archive path.
 
   Returns:
     list[str]: Argv.
 
   Examples:
-    >>> _decompress_argv("/a/2026-01-01.tar.gz")[-3:]
-    ['--format=gzip', '--', '/a/2026-01-01.tar.gz']
+    >>> _decompress_argv("/nonexistent/2026-01-01.tar.zst")[1:3]
+    ['-dc', '-q']
   """
-  if str(path).endswith(".tar"):
+  try:
+    with open(path, "rb") as fh:
+      magic = fh.read(4)
+  except OSError:
+    magic = _ZSTD_MAGIC
+  if magic[:2] == _GZIP_MAGIC:
+    return [zstd_executable(), "-dc", "-q", "--format=gzip", "--", str(path)]
+  if magic != _ZSTD_MAGIC:
     return ["cat", "--", str(path)]
-  fmt = ["--format=gzip"] if str(path).endswith(".gz") else []
-  return [zstd_executable(), "-dc", "-q", *fmt, "--", str(path)]
+  return [zstd_executable(), "-dc", "-q", "--", str(path)]
 
 
 @contextlib.contextmanager
@@ -9598,7 +9744,8 @@ def atomic_seal_tar_to_zst(
     ``os.replace``.
 
   Returns a zst member map snapshot when seal skipped or compress succeeded;
-    ``None`` otherwise.
+    ``SEAL_NEEDS_MERGE`` when the existing zst has a member key the tar lacks
+    or holds smaller (the zst is never overwritten then); ``None`` otherwise.
 
   Args:
     tar_path (str): String for tar path.
@@ -9667,13 +9814,24 @@ def atomic_seal_tar_to_zst(
           if not existing_ok:
             existing_members = None
         if existing_members is not None:
-          if len(existing_members) > len(tar_members):
-            if log_fn:
-              log_fn(
-                f"Seal refused: existing zst has more members than tar (zst={len(existing_members)} tar={len(tar_members)}): {zst_path}",
-                flush=True,
-              )
-            return None
+          tar_keys = members_by_key(tar_members)
+          missing = sorted(
+            k
+            for k, size in members_by_key(existing_members).items()
+            if tar_keys.get(k, -1) < size
+          )
+          if missing:
+            _log_once_per_key(
+              _GZ_GATE_LOG_STATE,
+              f"seal_guard:{zst_path}:{archive_identity(zst_path)}:"
+              f"{archive_identity(tar_path)}",
+              "WARNING seal guard: tar lacks existing zst members "
+              f"missing_members={len(missing)} sample={missing[0]} "
+              f"zst={zst_path} -> reconcile_merge",
+              interval_s=_GZ_GATE_LOG_INTERVAL_S,
+              log_fn=log_fn,
+            )
+            return SEAL_NEEDS_MERGE
           if sum_member_bytes(existing_members) > sum_member_bytes(tar_members):
             if log_fn:
               log_fn(
@@ -9805,9 +9963,9 @@ def _seal_one_daily_tar(
   log_fn: Any,
   remaining_raw_by_gz: Any,
   force_remove_uncompressed_tar: bool,
-) -> bool:
+) -> bool | str:
   """
-  Internal helper to seal the one daily tar.
+  Seal one daily tar, then drop its legacy gz through the gate.
 
   Args:
     tar_path (str): String for tar path.
@@ -9822,8 +9980,9 @@ def _seal_one_daily_tar(
     uncompressed tar.
 
   Returns:
-    bool: True when the seal ran without raising, False when it failed (the
-    failure and zstd's stderr are logged).
+    bool | str: True when the seal ran without raising, False when it failed
+    (the failure and zstd's stderr are logged), ``SEAL_NEEDS_MERGE`` when the
+    seal guard routed the day to the union merge.
 
   Examples:
     >>> _seal_one_daily_tar("x", "x", "x", None, None, None, None, None, True)
@@ -9842,6 +10001,8 @@ def _seal_one_daily_tar(
       remaining_raw_by_gz=remaining_raw_by_gz,
       force_remove_uncompressed_tar=force_remove_uncompressed_tar,
     )
+    if sealed_members == SEAL_NEEDS_MERGE:
+      return SEAL_NEEDS_MERGE
     # A refused or failed seal proves nothing new about the zst, so the
     # drop's two archive streams wait for a seal that placed or kept one.
     if isinstance(sealed_members, dict):
@@ -9873,6 +10034,7 @@ def seal_dirty_daily_archives(
   skip_daily_tar_paths: Any | None = None,
   only_daily_tar_paths: Any | None = None,
   only_when_no_remaining_raw: bool = False,
+  needs_merge_out: set[str] | None = None,
 ) -> list[str]:
   """
   Seal every dirty ``YYYY-MM-DD.tar`` under ``daily_archive_dir`` per policy.
@@ -9900,6 +10062,8 @@ def seal_dirty_daily_archives(
     only_daily_tar_paths (Any | None): One of ``Any``, ``None``.
     only_when_no_remaining_raw (bool): Boolean flag for only when no remaining
     raw.
+    needs_merge_out (set[str] | None): Receives the daily tars whose seal
+      returned ``SEAL_NEEDS_MERGE`` (not counted as failed).
 
   Returns:
     list[str]: Daily tar paths whose seal failed (logged with zstd stderr);
@@ -9963,27 +10127,26 @@ def seal_dirty_daily_archives(
   }
   workers = _get_archive_seal_worker_count(len(candidates))
   if workers <= 1 or len(candidates) <= 1:
-    return [
-      c[0]
+    results = [
+      (c, _seal_one_daily_tar(c[0], c[1], c[2], **seal_kwargs))
       for c in candidates
-      if not _seal_one_daily_tar(c[0], c[1], c[2], **seal_kwargs)
     ]
-
-  _seal_candidate = lambda candidate: _seal_one_daily_tar(
-    candidate[0], candidate[1], candidate[2], **seal_kwargs
-  )
-  failed: list[str] = []
-  for candidate, result, err in iter_bounded_thread_pool(
-    candidates,
-    _seal_candidate,
-    max_workers=workers,
-    thread_role="archive-seal",
-  ):
-    if err is not None:
-      raise err
-    if not result:
-      failed.append(candidate[0])
-  return failed
+  else:
+    results = []
+    for candidate, result, err in iter_bounded_thread_pool(
+      candidates,
+      lambda c: _seal_one_daily_tar(c[0], c[1], c[2], **seal_kwargs),
+      max_workers=workers,
+      thread_role="archive-seal",
+    ):
+      if err is not None:
+        raise err
+      results.append((candidate, result))
+  if needs_merge_out is not None:
+    needs_merge_out.update(
+      c[0] for c, result in results if result == SEAL_NEEDS_MERGE
+    )
+  return [c[0] for c, result in results if not result]
 
 
 class LegacyGzResult(NamedTuple):

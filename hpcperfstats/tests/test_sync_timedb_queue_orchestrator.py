@@ -6884,3 +6884,141 @@ def test_drain_dead_letter_now(tmp_path, monkeypatch):
 def test_drain_unknown_outcome_requeues_without_bump(tmp_path, monkeypatch):
   seen, _tracker, _ident = _drain_one(tmp_path, monkeypatch, "something_new")
   assert seen == ["requeue"]
+
+
+def _guard_day(tmp_path, monkeypatch, *, merges=None, map_valid=True):
+  """A tar lacking a zst member, manifest phase done (skip_merge set)."""
+  import io
+  import tarfile
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_archive_helpers as helpers,
+    sync_timedb_job_reconstruct as jr,
+  )
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar = daily / "2020-01-03.tar"
+
+  def write(rows):
+    with tarfile.open(tar, "w") as tf:
+      for name, data in rows:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+
+  write([("h/a", b"a"), ("h/z", b"z")])
+  helpers.atomic_seal_tar_to_zst(
+    str(tar), str(tar) + ".zst", 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  write([("h/a", b"a"), ("h/b", b"b" * 50)])
+  if not map_valid:
+    os.utime(str(tar) + ".zst", ns=(1, 1))
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
+  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(
+    qo, "_day_close_live_ingest_or_populate", lambda *a: False
+  )
+  monkeypatch.setattr(qo, "_closed_raw_not_archived", lambda *a, **k: [])
+  qo._BOOT_FULL_DISCOVER_PENDING.clear()
+  calls = {"reconcile": 0}
+  real = helpers.reconcile_open_tar_with_sealed_zst
+
+  def reconcile(*a, **k):
+    calls["reconcile"] += 1
+    if merges is False:
+      return helpers.ReconcileResult(True, "merge_and_seal", "divergent_maps")
+    return real(*a, **k)
+
+  monkeypatch.setattr(helpers, "reconcile_open_tar_with_sealed_zst", reconcile)
+
+  class _Coord:
+    def __init__(self, **_kw):
+      pass
+
+    def phase(self, _tar):
+      return "done"
+
+    def apply_batch_delete(self, _tar):
+      return 0
+
+    def run_pre_seal_verify_sync(self, _tar, **_k):
+      return True
+
+    def run_post_seal_verify_sync(self, _tar):
+      return True
+
+    def has_closed_raw_on_disk(self, _tar):
+      return False
+
+    def remaining_raw_paths_blocking_tar_drop(self, _tar):
+      return {}
+
+    def closed_raw_paths_on_disk(self, _tar):
+      return []
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
+    _Coord,
+  )
+  return daily, tar, calls
+
+
+def _job(daily, tmp_path, lines):
+  return qo._run_day_close_job(
+    str(daily / "2020-01-03.tar"),
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda m, **k: lines.append(str(m)),
+  )
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+def test_seal_guard_route_runs_merge_despite_skip_merge_remaining_raw(
+  tmp_path, monkeypatch
+):
+  """B3/R5: the refusal bumps; the next skip_merge claim still merges."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  qo._SEAL_GUARD_MERGE_DUE.clear()
+  daily, tar, calls = _guard_day(tmp_path, monkeypatch)
+  zst = str(tar) + ".zst"
+  before = helpers.stream_archive_member_digests(zst)
+  lines = []
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
+  assert calls["reconcile"] == 0
+  assert helpers.stream_archive_member_digests(zst) == before
+  _job(daily, tmp_path, lines)
+  assert calls["reconcile"] == 1, lines
+  digest = helpers.stream_archive_member_digests(zst)
+  assert {m.key for m in digest.members} == {"h/a", "h/b", "h/z"}
+  assert str(tar) not in qo._SEAL_GUARD_MERGE_DUE
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+def test_seal_guard_trip_after_merge_dead_letters(tmp_path, monkeypatch):
+  """A merge that leaves the guard tripping returns seal_guard_after_merge."""
+  qo._SEAL_GUARD_MERGE_DUE.clear()
+  daily, tar, _calls = _guard_day(tmp_path, monkeypatch, merges=False)
+  zst_before = (daily / "2020-01-03.tar.zst").read_bytes()
+  lines = []
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge"
+  assert _job(daily, tmp_path, lines) == "seal_guard_after_merge", lines
+  assert (daily / "2020-01-03.tar.zst").read_bytes() == zst_before
+  assert tar.exists()
+  assert any("ERROR seal guard tripped after merge" in ln for ln in lines)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+def test_seal_guard_invalid_map_decides_without_map(tmp_path, monkeypatch):
+  """R2-4: an invalid map burns nothing and needs no map: the seal decides."""
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  smm._CACHE.clear()
+  qo._SEAL_GUARD_MERGE_DUE.clear()
+  daily, _tar, calls = _guard_day(tmp_path, monkeypatch, map_valid=False)
+  lines = []
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
+  _job(daily, tmp_path, lines)
+  assert calls["reconcile"] == 1

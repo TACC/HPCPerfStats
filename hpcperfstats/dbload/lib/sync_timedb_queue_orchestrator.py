@@ -55,6 +55,10 @@ Attributes:
     ``seal_workers_below_2`` wait line.
   _LEGACY_GZ_WAIT_LOG_INTERVAL_S: Seconds between two such lines.
   _LEGACY_GZ_COUNTS: Gate refusals (``kept``) and union merges since boot.
+  _SEAL_GUARD_COUNTS: Seal-guard merge routes and failed merge verifies
+    since boot.
+  _SEAL_GUARD_MERGE_DUE: Daily tars whose last seal the guard refused; their
+    next claim runs ``reconcile_merge`` even when skip_merge is set.
   _DAY_CLOSE_STAGE_FAILS: ``(day, stage) -> consecutive failures`` (DE-28).
   _DAY_CLOSE_STAGE_FAILS_LOCK: Guards ``_DAY_CLOSE_STAGE_FAILS``.
   _EMPTY_TAR_MAX_BYTES: Size bound for the DE-11 empty-tar check.
@@ -173,6 +177,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   get_tar_member_name,
   release_seal_slot,
   restore_restorable_quarantines,
+  seal_guard_missing_members,
   tar_seal_in_progress,
   try_claim_seal_slot,
 )
@@ -279,6 +284,8 @@ _LEGACY_GZ_NEGATIVE_CACHE: dict[str, tuple[Any, frozenset[str]]] = {}
 _LEGACY_GZ_WAIT_LOG_STATE: dict[str, list[float]] = {}
 _LEGACY_GZ_WAIT_LOG_INTERVAL_S = 3600.0
 _LEGACY_GZ_COUNTS = {"kept": 0, "merged": 0}
+_SEAL_GUARD_COUNTS = {"merges": 0, "merge_fail": 0}
+_SEAL_GUARD_MERGE_DUE: set[str] = set()
 _last_idle_reconstruct_mono = 0.0
 _SHUTDOWN_REQUESTED = threading.Event()
 _FULL_REDISCOVER_PENDING = threading.Event()
@@ -2728,7 +2735,10 @@ def _drop_empty_open_tar(
 
 def format_legacy_gz_census_token() -> str:
   """
-  Return the omit-zeros census tokens of the legacy gz migration.
+  Return the omit-zeros census tokens of the gz migration and seal guard.
+
+  ``seal_guard_merges=`` and ``seal_guard_merge_fail=`` count seal-guard
+  refusals routed to the union merge and failed merge verifies since boot.
 
   ``legacy_gz_days=`` counts the daily ``.tar.gz`` days of the last daily-dir
   scan; ``legacy_gz_kept=`` and ``legacy_gz_merged=`` count gate refusals
@@ -2743,6 +2753,8 @@ def format_legacy_gz_census_token() -> str:
     True
   """
   parts = [
+    ("seal_guard_merges", _SEAL_GUARD_COUNTS["merges"]),
+    ("seal_guard_merge_fail", _SEAL_GUARD_COUNTS["merge_fail"]),
     ("legacy_gz_days", _LEGACY_GZ_DAYS_SEEN),
     ("legacy_gz_kept", _LEGACY_GZ_COUNTS["kept"]),
     ("legacy_gz_merged", _LEGACY_GZ_COUNTS["merged"]),
@@ -2772,6 +2784,83 @@ def _raw_in_gz_listing(raw_path: str, sizes: dict[str, int]) -> bool:
   except FileNotFoundError:
     return True
   return sizes.get(get_tar_member_name(raw_path), -1) >= size
+
+
+def _seal_guard_outcome(
+  tar_path: str,
+  *,
+  needs_merge: set[str],
+  merged_this_claim: bool,
+  merged_expected: dict[str, tuple[int, str]] | None,
+  stage_exit: Callable[..., None],
+  log_fn: Callable[..., None] | None,
+) -> str | None:
+  """
+  Turn a seal-guard refusal or a failed merge pass 2 into a day_close outcome.
+
+  A seal the guard refused (the tar lacks a zst member key, or holds it
+  smaller) yields ``seal_guard_merge`` (backoff plus an attempt bump; the
+  next claim's ``reconcile_merge`` merges). The same refusal after this
+  claim's union merge is a bug: ``seal_guard_after_merge`` (dead letter at
+  once). A refusal records the tar in ``_SEAL_GUARD_MERGE_DUE`` so the next
+  claim merges even when ``skip_merge_remaining_raw`` is set. After a merged seal, pass 2 re-reads the placed zst and requires the
+  chosen set; a mismatch is ``seal_guard_merge_verify_failed`` (the tar was
+  kept for this).
+
+  Args:
+    tar_path (str): Daily tar.
+    needs_merge (set[str]): Tars whose seal returned ``SEAL_NEEDS_MERGE``.
+    merged_this_claim (bool): ``reconcile_merge`` union-merged this claim.
+    merged_expected (dict[str, tuple[int, str]] | None): Chosen set of that
+      merge (key -> size, sha256), or None.
+    stage_exit (Callable[..., None]): The job's ``_stage_exit`` logger.
+    log_fn (Callable[..., None] | None): Logger.
+
+  Returns:
+    str | None: The outcome, or None to continue.
+
+  Examples:
+    >>> _seal_guard_outcome(
+    ...   "/x.tar",
+    ...   needs_merge=set(),
+    ...   merged_this_claim=False,
+    ...   merged_expected=None,
+    ...   stage_exit=lambda *a, **k: None,
+    ...   log_fn=None,
+    ... ) is None
+    True
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    chosen_set_mismatch,
+  )
+
+  if tar_path in needs_merge:
+    if merged_this_claim:
+      missing = seal_guard_missing_members(tar_path)
+      _log(
+        f"ERROR seal guard tripped after merge tar={tar_path} "
+        f"missing_members={'unknown' if missing is None else len(missing)}",
+        log_fn=log_fn,
+      )
+      stage_exit("seal", result="fail", reason="seal_guard_after_merge")
+      return "seal_guard_after_merge"
+    _SEAL_GUARD_COUNTS["merges"] += 1
+    _SEAL_GUARD_MERGE_DUE.add(os.path.normpath(tar_path))
+    stage_exit("seal", result="yielded", reason="seal_guard_merge")
+    return "seal_guard_merge"
+  zst_path = tar_path + ".zst"
+  if merged_expected is not None and os.path.isfile(zst_path):
+    reason = chosen_set_mismatch(zst_path, merged_expected)
+    if reason:
+      _SEAL_GUARD_COUNTS["merge_fail"] += 1
+      _log(
+        f"ERROR seal guard merge verify failed tar={tar_path} zst={zst_path} "
+        f"reason=pass2:{reason}",
+        log_fn=log_fn,
+      )
+      stage_exit("seal", result="fail", reason="merge_verify_failed")
+      return "seal_guard_merge_verify_failed"
+  return None
 
 
 def _day_close_migrate_legacy_gz(
@@ -3281,6 +3370,9 @@ def _run_day_close_job(
       return None
 
     skip_merge_remaining_raw = False
+    merged_this_claim = False
+    merged_expected: dict[str, tuple[int, str]] | None = None
+    needs_merge: set[str] = set()
     # True only on H19 append_idle remaining path (not phase_done_sealed):
     # remaining already answered; do not re-find between seal and post_seal.
     # Cleared after raw_delete so tar_drop can re-probe (3J).
@@ -3398,7 +3490,10 @@ def _run_day_close_job(
       if early:
         return early
 
-      if skip_merge_remaining_raw:
+      # B3: skip_merge never skips the merge a seal-guard refusal asked
+      # for, or the seal would refuse on every claim.
+      force_merge = os.path.normpath(tar_path) in _SEAL_GUARD_MERGE_DUE
+      if skip_merge_remaining_raw and not force_merge:
         _log(
           f"queue_orchestrator day_close skip_merge day={day_token} "
           "reason=append_idle_remaining_raw",
@@ -3456,7 +3551,7 @@ def _run_day_close_job(
           remaining_raw_by_gz = (
             remaining_fn(tar_path) if callable(remaining_fn) else {}
           )
-          reconcile_open_tar_with_sealed_zst(
+          reconciled = reconcile_open_tar_with_sealed_zst(
             tar_path,
             zstd_threads=get_archive_zstd_threads(),
             compress_level=get_archive_zstd_level(),
@@ -3470,6 +3565,16 @@ def _run_day_close_job(
             # tar defers it); 02 2026-10-30 resealed 322 GB 09-11 here mid-append.
             defer_seal=True,
           )
+          if reconciled.reason == "merge_verify_failed":
+            _SEAL_GUARD_COUNTS["merge_fail"] += 1
+            _stage_exit(
+              "reconcile_merge", result="fail", reason="merge_verify_failed"
+            )
+            return "seal_guard_merge_verify_failed"
+          if reconciled.success and reconciled.action == "merge_and_seal":
+            merged_this_claim = True
+            merged_expected = reconciled.expected_members
+            _SEAL_GUARD_MERGE_DUE.discard(os.path.normpath(tar_path))
           progress.record(day_token, "reconcile", 1)
           _day_close_stage_failure(day_token, "reconcile_merge", failed=False)
           _stage_exit("reconcile_merge", result="ok")
@@ -3631,7 +3736,9 @@ def _run_day_close_job(
           zstd_threads=get_archive_zstd_threads(),
           compress_level=get_archive_zstd_level(),
           keep_uncompressed_tar=(
-            get_archive_keep_uncompressed_tar() or raw_remains_for_seal
+            get_archive_keep_uncompressed_tar()
+            or raw_remains_for_seal
+            or merged_expected is not None
           ),
           idle_seconds=0,
           seal_immediately_if_dirty=True,
@@ -3639,10 +3746,21 @@ def _run_day_close_job(
           only_when_no_remaining_raw=not seal_with_raw,
           remaining_raw_by_gz=remaining_for_seal,
           log_fn=quiet,
+          needs_merge_out=needs_merge,
         )
       )
     finally:
       release_seal_slot(tar_path)
+    early = _seal_guard_outcome(
+      tar_path,
+      needs_merge=needs_merge,
+      merged_this_claim=merged_this_claim,
+      merged_expected=merged_expected,
+      stage_exit=_stage_exit,
+      log_fn=log_fn,
+    )
+    if early:
+      return early
     if archive_identity(tar_path + ".zst") != sealed_before:
       note_fn = getattr(day_state, "note_sealed_archive_changed", None)
       if callable(note_fn):
@@ -3749,9 +3867,20 @@ def _run_day_close_job(
           only_when_no_remaining_raw=True,
           remaining_raw_by_gz=remaining_for_reseal,
           log_fn=quiet,
+          needs_merge_out=needs_merge,
         )
       finally:
         release_seal_slot(tar_path)
+      early = _seal_guard_outcome(
+        tar_path,
+        needs_merge=needs_merge,
+        merged_this_claim=merged_this_claim,
+        merged_expected=None,
+        stage_exit=_stage_exit,
+        log_fn=log_fn,
+      )
+      if early:
+        return early
       failed = tar_path in (reseal_failed or ())
       _stage_exit(
         "seal",

@@ -163,6 +163,16 @@ Each flag lists when it is set, what clears it, its bounded retry and its termin
 - Terminal: the running seals finish (the zstd progress idle kill bounds each) and the day takes a slot.
 - Rationale: concurrent multi-TB seals on a saturated shared volume free nothing for hours.
 
+#### day_close seal guard `seal_guard_merge`
+
+- Polarity: negative, outcome.
+- Set: `atomic_seal_tar_to_zst` finds an existing zst member key the tar lacks or holds smaller and returns `SEAL_NEEDS_MERGE` without touching the zst; the seal stage (or the post-delete reseal) returns `seal_guard_merge`.
+- Clear: the next claim's `reconcile_merge` union-merges the tar with the zst (`choose_largest_member`: size, newer mtime, zst copy), pass 1 proves the merge tmp, the seal places the zst and pass 2 proves it; the refusal records the tar in `_SEAL_GUARD_MERGE_DUE`, so `reconcile_merge` runs on the next claim even when `skip_merge_remaining_raw` is set.
+- Bound: yield backoff plus an attempt bump per `seal_guard_merge` and per `seal_guard_merge_verify_failed`; the seal decides the guard from the zst itself (sealed map, else one stream), so an invalid map never blocks it. A restart empties `_SEAL_GUARD_MERGE_DUE`, costing one more refused seal and bump.
+- Terminal: the dead-letter cooldown; `seal_guard_after_merge` (the guard still trips after this claim's merge) dead-letters at once with an ERROR. Both files stay on disk on every refusal.
+- Census: `seal_guard_merges=`, `seal_guard_merge_fail=`.
+- Rationale: a reseal from a tar that lacks a sealed member would drop that member's only copy.
+
 #### day_close `migrate_legacy_gz`
 
 The stage converts or merges a legacy daily `.tar.gz` before the job's completeness check (a gz-only day with no raw is already filesystem-complete).

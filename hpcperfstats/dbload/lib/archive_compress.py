@@ -101,34 +101,6 @@ def daily_compressed_path_for_date(tgz_archive_dir: str, file_date: Any) -> str:
   )
 
 
-def archive_member_maps_union(
-  tar_members: dict[str, int],
-  zst_members: dict[str, int],
-) -> dict[str, int]:
-  """
-  Union of tar and zst member maps; largest byte size wins per basename.
-
-  When sizes tie, prefer the tar side (AR-06 open-tar authority).
-
-  Args:
-    tar_members (dict[str, int]): Open tar basename -> byte size.
-    zst_members (dict[str, int]): Sealed archive basename -> byte size.
-
-  Returns:
-    dict[str, int]: Canonical union map.
-
-  Examples:
-    >>> archive_member_maps_union({"a": 10, "b": 5}, {"a": 20, "c": 3})
-    {'a': 20, 'c': 3, 'b': 5}
-  """
-  union: dict[str, int] = dict(zst_members or {})
-  for name, tar_size in (tar_members or {}).items():
-    prev = union.get(name)
-    if prev is None or tar_size >= prev:
-      union[name] = int(tar_size)
-  return union
-
-
 def classify_daily_tar_zst_reconcile(
   tar_members: dict[str, int],
   zst_members: dict[str, int],

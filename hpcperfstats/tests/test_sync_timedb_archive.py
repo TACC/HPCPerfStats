@@ -20,7 +20,6 @@ from hpcperfstats.dbload import sync_timedb as st
 from hpcperfstats.dbload.lib.archive_compress import (
   DAILY_ARCHIVE_ZST_SUFFIX,
   archive_gz_members_contained_in_zst,
-  archive_member_maps_union,
   daily_tar_path_from_compressed,
   normalize_daily_compressed_path,
 )
@@ -30,6 +29,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   ARCHIVE_SKIP_ACTIVE_SEGMENT,
   ARCHIVE_SKIP_MEMBER_EXISTS,
   ARCHIVE_SKIP_MISSING_PATH,
+  SEAL_NEEDS_MERGE,
   STREAM_ARCHIVE_TASK,
   atomic_seal_tar_to_zst,
   build_archive_mapping,
@@ -512,16 +512,6 @@ def test_reconcile_repairs_eof_truncated_tar_and_seals(tmp_path, monkeypatch):
   assert (tmp_path / "2026-08-21.tar.zst").is_file()
 
 
-def test_archive_member_maps_union_largest_wins():
-  assert archive_member_maps_union({"a": 10}, {"a": 20}) == {"a": 20}
-  assert archive_member_maps_union({"a": 100, "b": 1}, {"a": 50, "c": 2}) == {
-    "a": 100,
-    "b": 1,
-    "c": 2,
-  }
-
-
-@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
 def test_reconcile_merge_tar_and_zst_only_members(tmp_path):
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
@@ -9309,3 +9299,321 @@ def test_extract_recreate_repair_keeps_stored_member_names(tmp_path):
     files = sorted(m.name for m in tf.getmembers() if m.isfile())
   assert files == stored
   assert not [n for n in names if n.startswith("./") or n == "."]
+
+
+def _g6_tar(path, rows):
+  """Write a GNU tar of ``(name, bytes, mtime)`` rows at ``path``."""
+  with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tf:
+    for name, data, mtime in rows:
+      info = tarfile.TarInfo(name)
+      info.size = len(data)
+      info.mtime = mtime
+      tf.addfile(info, io.BytesIO(data))
+
+
+def _g6_listing(zst):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  digest = helpers.stream_archive_member_digests(str(zst))
+  return {m.key: (m.size, m.sha256) for m in digest.members}
+
+
+def _g6_sha(data):
+  import hashlib
+
+  return hashlib.sha256(data).hexdigest()
+
+
+def _g6_day(tmp_path, zst_rows, tar_rows, day="2023-07-01"):
+  tar = tmp_path / f"{day}.tar"
+  zst = tmp_path / f"{day}.tar.zst"
+  _g6_tar(tar, zst_rows)
+  atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  tar.unlink()
+  _g6_tar(tar, tar_rows)
+  return tar, zst
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_reseal_missing_zst_member_becomes_union_merge(tmp_path):
+  """Revised Q19a: a tar lacking a zst member name never overwrites it."""
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"a" * 10, 1), ("h/z", b"z" * 4, 1)],
+    [("h/a", b"a" * 10, 1), ("h/b", b"b" * 500, 1), ("h/c", b"c" * 500, 1)],
+  )
+  before = zst.read_bytes()
+  out = atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  assert out == SEAL_NEEDS_MERGE
+  assert zst.read_bytes() == before
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_seal_guard_trips_on_smaller_tar_copy(tmp_path):
+  """S1/R1: every zst name is in the tar, one at a smaller size."""
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"a" * 100, 1)],
+    [("h/a", b"a" * 50, 1), ("h/b", b"b" * 900, 1)],
+  )
+  out = atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  assert out == SEAL_NEEDS_MERGE
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_reseal_superset_tar_does_not_merge(tmp_path):
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"a" * 10, 1)],
+    [("h/a", b"a" * 10, 1), ("h/b", b"b" * 5, 1)],
+  )
+  out = atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  assert isinstance(out, dict) and set(out) == {"h/a", "h/b"}
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_reseal_name_check_uses_member_key_normalization(tmp_path):
+  tar, zst = _g6_day(
+    tmp_path,
+    [("./x/h/a", b"a" * 10, 1)],
+    [("x/h/a", b"a" * 10, 1), ("x/h/b", b"b", 1)],
+  )
+  out = atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  assert isinstance(out, dict)
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_seal_guard_merge_error_logged_once(tmp_path):
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"a" * 10, 1), ("h/z", b"z", 1)],
+    [("h/a", b"a" * 10, 1), ("h/b", b"b" * 50, 1)],
+  )
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  helpers._GZ_GATE_LOG_STATE.clear()
+  lines = []
+  for _ in range(4):
+    atomic_seal_tar_to_zst(
+      str(tar),
+      str(zst),
+      1,
+      3,
+      keep_uncompressed_tar=True,
+      log_fn=lambda m, **k: lines.append(m),
+    )
+  warns = [ln for ln in lines if "seal guard: tar lacks existing zst" in ln]
+  assert len(warns) == 1 and "missing_members=1" in warns[0]
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_refused_seal_skips_post_seal_drop(tmp_path, monkeypatch):
+  """A needs_merge seal never reaches the gz drop (no T2 streams)."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"a", 1), ("h/z", b"z", 1)],
+    [("h/a", b"a", 1), ("h/b", b"b" * 9, 1)],
+  )
+  gz = tmp_path / "2023-07-01.tar.gz"
+  gz.write_bytes(b"gz")
+  calls = []
+  monkeypatch.setattr(
+    helpers,
+    "drop_legacy_gz_if_equivalent_to_zst",
+    lambda *a, **k: calls.append(a),
+  )
+  out = helpers._seal_one_daily_tar(
+    str(tar),
+    str(zst),
+    str(gz),
+    zstd_threads=1,
+    compress_level=3,
+    keep_uncompressed_tar=True,
+    log_fn=None,
+    remaining_raw_by_gz=None,
+    force_remove_uncompressed_tar=False,
+  )
+  assert out == SEAL_NEEDS_MERGE and calls == []
+
+
+def _reconcile(tar, zst):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+
+  return helpers.reconcile_open_tar_with_sealed_zst(
+    str(tar),
+    zstd_threads=1,
+    compress_level=3,
+    remaining_raw_by_gz={},
+    force_remove_uncompressed_tar=False,
+    log_fn=None,
+    keep_uncompressed_tar=True,
+    defer_seal=True,
+  )
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+@pytest.mark.parametrize(
+  "tar_mtime,zst_mtime,winner",
+  [(200, 100, "tar"), (100, 200, "zst"), (100, 100, "zst")],
+)
+def test_reconcile_union_tie_rules_match_gz_merge(
+  tmp_path, tar_mtime, zst_mtime, winner
+):
+  """Q20: size tie -> newer member mtime, full tie -> the zst copy."""
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"Z" * 10, zst_mtime), ("h/z", b"zz", 1)],
+    [("h/a", b"T" * 10, tar_mtime), ("h/b", b"bb", 1)],
+  )
+  res = _reconcile(tar, zst)
+  assert res.success and res.action == "merge_and_seal"
+  with tarfile.open(tar) as tf:
+    data = {
+      m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()
+    }
+  want = b"T" * 10 if winner == "tar" else b"Z" * 10
+  assert data["h/a"] == want
+  assert set(data) == {"h/a", "h/b", "h/z"}
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_seal_guard_merge_tie_rules(tmp_path):
+  """Larger size wins whichever side holds it (shared choose_largest_member)."""
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"Z" * 30, 1), ("h/z", b"z", 1)],
+    [("h/a", b"T" * 10, 9), ("h/b", b"b" * 40, 1)],
+  )
+  assert _reconcile(tar, zst).success
+  with tarfile.open(tar) as tf:
+    sizes = {m.name: m.size for m in tf.getmembers() if m.isfile()}
+  assert sizes == {"h/a": 30, "h/b": 40, "h/z": 1}
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_seal_guard_merge_verify_failure_keeps_both(tmp_path, monkeypatch):
+  """Pass-1 mismatch: old tar and old zst unchanged; merge_verify_failed."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"Z" * 10, 1), ("h/z", b"zz", 1)],
+    [("h/a", b"T" * 10, 9), ("h/b", b"bb", 1)],
+  )
+  tar_before, zst_before = tar.read_bytes(), zst.read_bytes()
+  real = helpers._copy_union_member_into_tar
+
+  def wrong_source(dest, name, size, *, source, **kw):
+    return real(
+      dest, name, size, source="zst" if name == "h/a" else source, **kw
+    )
+
+  monkeypatch.setattr(helpers, "_copy_union_member_into_tar", wrong_source)
+  res = _reconcile(tar, zst)
+  assert not res.success and res.reason == "merge_verify_failed"
+  assert tar.read_bytes() == tar_before and zst.read_bytes() == zst_before
+
+
+def test_choose_largest_member_is_the_only_tie_rule():
+  """Q20: one parametrised table, one winner, for every caller."""
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    MemberCopy,
+    choose_largest_member,
+  )
+
+  def copy(size, mtime, sha, source, index=0):
+    return MemberCopy(size, mtime, sha, source, index, "h/a")
+
+  table = [
+    (copy(5, 1, "x", "zst"), copy(6, 0, "y", "gz"), True),
+    (copy(6, 1, "x", "zst"), copy(5, 9, "y", "tar"), False),
+    (copy(5, 1, "x", "zst"), copy(5, 2, "y", "tar"), True),
+    (copy(5, 2, "x", "zst"), copy(5, 1, "y", "gz"), False),
+    (copy(5, 1, "x", "tar"), copy(5, 1, "y", "zst"), True),
+    (copy(5, 1, "x", "zst"), copy(5, 1, "y", "gz"), False),
+    (copy(5, 1, "x", "zst"), copy(5, 9, "x", "gz"), False),
+    (copy(5, 1, "x", "tar", 0), copy(5, 0, "y", "tar", 1), True),
+  ]
+  for prev, cand, want in table:
+    assert choose_largest_member(prev, cand) is want, (prev, cand)
+
+
+_G6_KILL_CHILD = """
+import os, signal, sys
+sys.path.insert(0, {root!r})
+from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as h
+h.archive_space_admit = lambda *a, **k: True
+step, tar = sys.argv[1:]
+die = lambda *a, **k: os.kill(os.getpid(), signal.SIGKILL)
+n = {{"r": 0}}
+real_replace = os.replace
+def replace(a, b, **k):
+  n["r"] += 1
+  if step == f"before_replace:{{n['r']}}":
+    die()
+  out = real_replace(a, b, **k)
+  if step == f"after_replace:{{n['r']}}":
+    die()
+  return out
+os.replace = replace
+h.reconcile_open_tar_with_sealed_zst(
+  tar, zstd_threads=1, compress_level=3, remaining_raw_by_gz={{}},
+  force_remove_uncompressed_tar=False, log_fn=None,
+  keep_uncompressed_tar=True, defer_seal=True)
+h.atomic_seal_tar_to_zst(
+  tar, tar + ".zst", 1, 3, keep_uncompressed_tar=True, log_fn=None)
+"""
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+@pytest.mark.parametrize(
+  "step",
+  [
+    "before_replace:1",
+    "after_replace:1",
+    "before_replace:2",
+    "after_replace:2",
+  ],
+)
+def test_seal_guard_merge_kill_at_every_step(tmp_path, monkeypatch, step):
+  """S1-S7: a kill at the union replace or the seal replace loses no member."""
+  import signal
+  import sys
+
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  monkeypatch.setattr(helpers, "archive_space_admit", lambda *a, **k: True)
+  tar, zst = _g6_day(
+    tmp_path,
+    [("h/a", b"Z" * 10, 1), ("h/z", b"zz", 1)],
+    [("h/a", b"T" * 10, 9), ("h/b", b"bb", 1)],
+  )
+  root = os.path.dirname(os.path.dirname(os.path.dirname(helpers.__file__)))
+  script = tmp_path / "child.py"
+  script.write_text(_G6_KILL_CHILD.format(root=root))
+  proc = subprocess.run(
+    [sys.executable, str(script), step, str(tar)],
+    capture_output=True,
+    text=True,
+  )
+  assert proc.returncode == -signal.SIGKILL, (step, proc.stderr)
+  for tmp in tmp_path.glob("*.tmp"):
+    tmp.unlink()
+  _reconcile(tar, zst)
+  out = atomic_seal_tar_to_zst(
+    str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
+  )
+  assert isinstance(out, dict), (step, out)
+  assert set(_g6_listing(zst)) == {"h/a", "h/b", "h/z"}
