@@ -10,6 +10,13 @@ import pytest
 from hpcperfstats.dbload.lib import multiprocessing_pool_health as mph
 
 
+def _reset_zombie_reap_observability():
+  """Clear the module's waitpid / stall-poll / zombie-age log throttles."""
+  mph._WAITPID_OSERROR_LOGGED_PIDS.clear()
+  mph._ZOMBIE_FIRST_SEEN_MONO.clear()
+  mph._last_stall_poll_fail_log_mono = 0.0
+
+
 class _DeadWorker:
   pid = 4242
   exitcode = -9
@@ -59,24 +66,6 @@ class _AliveWorker:
     self._joined = True
 
 
-class _BlockingPool:
-  def __init__(self):
-    self._pool = [_AliveWorker()]
-
-  def imap_unordered(self, fn, iterable, chunksize=1):
-    del fn, iterable, chunksize
-
-    class _IMap:
-      def next(self, timeout=None):
-        del timeout
-        raise multiprocessing.TimeoutError()
-
-    return _IMap()
-
-  def kill_worker(self):
-    self._pool = [_DeadWorker()]
-
-
 def test_dead_pool_worker_pids_detects_exited_worker():
   pool = SimpleNamespace(_pool=[_DeadWorker(), _AliveWorker()])
   assert mph.dead_pool_worker_pids(pool) == [4242]
@@ -102,27 +91,6 @@ def test_abort_if_pool_workers_dead_log_does_not_claim_oom():
   message = str(excinfo.value)
   assert "likely OOM" not in message
   assert "no longer alive" in message
-
-
-def test_imap_unordered_watch_pool_aborts_when_worker_dies():
-  pool = _BlockingPool()
-
-  def kill_after_delay():
-    time.sleep(0.05)
-    pool.kill_worker()
-
-  import threading
-
-  threading.Thread(target=kill_after_delay, daemon=True).start()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.05,
-    context="test_imap",
-  )
-  with pytest.raises(mph.MultiprocessingWorkerExitError):
-    next(iterator)
 
 
 class _BlockingAsyncResult:
@@ -218,158 +186,6 @@ def test_close_pool_bounded_terminates_when_worker_dead():
     mph.close_pool_bounded(pool, timeout_s=0.1, force_terminate=False) is True
   )
   assert pool.terminated is True
-
-
-def test_imap_unordered_watch_pool_aborts_on_stuck_worker_stall(monkeypatch):
-  del monkeypatch
-  pool = _BlockingPool()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=2,
-    context="test_stall",
-  )
-  with pytest.raises(mph.MultiprocessingPoolStallError) as excinfo:
-    next(iterator)
-  assert excinfo.value.exit_code == 124
-
-
-def test_imap_stall_logs_before_raise(monkeypatch):
-  logs = []
-  monkeypatch.setattr(
-    mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
-  )
-  pool = _BlockingPool()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=2,
-    context="test_stall_log",
-  )
-  with pytest.raises(mph.MultiprocessingPoolStallError):
-    next(iterator)
-  assert any("ERROR:" in line and "Pool imap stalled" in line for line in logs)
-  assert any("test_stall_log" in line for line in logs)
-
-
-def test_imap_stall_warning_callback(monkeypatch):
-  del monkeypatch
-  warnings = []
-
-  def on_stall_warning(consecutive, abort_after, poll_timeout_s, context):
-    warnings.append(
-      (consecutive, abort_after, poll_timeout_s, context),
-    )
-
-  pool = _BlockingPool()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=4,
-    context="test_warn",
-    on_stall_warning=on_stall_warning,
-  )
-  with pytest.raises(mph.MultiprocessingPoolStallError):
-    next(iterator)
-  assert warnings[0][0] == 2
-  assert warnings[1][0] == 3
-  assert warnings[-1][0] == 4
-
-
-def test_imap_unordered_watch_pool_honors_stall_abort_override(monkeypatch):
-  del monkeypatch
-  warnings = []
-
-  def on_stall_warning(consecutive, abort_after, poll_timeout_s, context):
-    warnings.append((consecutive, abort_after))
-
-  pool = _BlockingPool()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=2,
-    context="test_override",
-    on_stall_warning=on_stall_warning,
-  )
-  with pytest.raises(mph.MultiprocessingPoolStallError):
-    next(iterator)
-  assert warnings[-1] == (2, 2)
-
-
-def test_imap_stall_fatal_summary_appended_to_error(monkeypatch):
-  logs = []
-  monkeypatch.setattr(
-    mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
-  )
-
-  def on_stall_fatal_summary(consecutive, abort_after, poll_timeout_s, context):
-    del consecutive, abort_after, poll_timeout_s, context
-    return " diagnostics_summary=worker_stages=-"
-
-  pool = _BlockingPool()
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [1],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=2,
-    context="test_fatal_summary",
-    on_stall_fatal_summary=on_stall_fatal_summary,
-  )
-  with pytest.raises(mph.MultiprocessingPoolStallError):
-    next(iterator)
-  error_lines = [
-    line for line in logs if "ERROR:" in line and "Pool imap stalled" in line
-  ]
-  assert error_lines
-  assert "diagnostics_summary=worker_stages=-" in error_lines[-1]
-
-
-class _DeferStallPool:
-  """Pool whose imap iterator times out until ``release_after`` poll attempts."""
-
-  def __init__(self, release_after=5):
-    self.release_after = release_after
-
-  def imap_unordered(self, fn, iterable, chunksize=1):
-    del fn, chunksize
-    items = iter(iterable)
-    release_after = self.release_after
-
-    class _Iterator:
-      def __init__(self):
-        self._timeouts = 0
-
-      def next(self, timeout=None):
-        del timeout
-        self._timeouts += 1
-        if self._timeouts >= release_after:
-          return next(items)
-        raise multiprocessing.TimeoutError
-
-    return _Iterator()
-
-
-def test_imap_stall_counter_resets_during_store_populate_progress(monkeypatch):
-  del monkeypatch
-  pool = _DeferStallPool(release_after=5)
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [42],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=2,
-    on_stall_poll=lambda *_a, **_k: True,
-  )
-  assert next(iterator) == 42
 
 
 def test_close_pool_bounded_closes_alive_workers():
@@ -794,7 +610,7 @@ def test_abort_recycle_grace_reaps_zombie_children(monkeypatch):
 
 def test_warn_unreaped_zombie_children_logs_when_zombies_remain(monkeypatch):
   logs = []
-  mph.reset_zombie_reap_observability_for_tests()
+  _reset_zombie_reap_observability()
   monkeypatch.setattr(
     mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
   )
@@ -814,7 +630,7 @@ def test_warn_unreaped_zombie_children_escalates_to_error_past_threshold(
   monkeypatch,
 ):
   logs = []
-  mph.reset_zombie_reap_observability_for_tests()
+  _reset_zombie_reap_observability()
   monkeypatch.setattr(
     mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
   )
@@ -887,7 +703,7 @@ def test_reap_pool_worker_pids_survives_is_alive_assertion_error(monkeypatch):
 
 def test_waitpid_oserror_logs_errno_once_per_pid(monkeypatch):
   logs = []
-  mph.reset_zombie_reap_observability_for_tests()
+  _reset_zombie_reap_observability()
   monkeypatch.setattr(
     mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
   )
@@ -909,7 +725,7 @@ def test_waitpid_oserror_logs_errno_once_per_pid(monkeypatch):
 
 def test_async_result_get_watch_pool_logs_stall_poll_failure(monkeypatch):
   logs = []
-  mph.reset_zombie_reap_observability_for_tests()
+  _reset_zombie_reap_observability()
   monkeypatch.setattr(
     mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
   )
@@ -939,32 +755,6 @@ def test_async_result_get_watch_pool_logs_stall_poll_failure(monkeypatch):
   assert any(
     "WARN: on_stall_poll failed context=archive_finalize err=RuntimeError"
     in line
-    for line in logs
-  )
-
-
-def test_imap_unordered_watch_pool_logs_stall_poll_failure(monkeypatch):
-  logs = []
-  mph.reset_zombie_reap_observability_for_tests()
-  monkeypatch.setattr(
-    mph, "log_print", lambda msg, **kwargs: logs.append(str(msg))
-  )
-  pool = _DeferStallPool(release_after=2)
-
-  def _boom(*_a, **_k):
-    raise RuntimeError("imap stall boom")
-
-  iterator = mph.imap_unordered_watch_pool(
-    pool,
-    lambda x: x,
-    [7],
-    poll_timeout_s=0.01,
-    stall_abort_after_timeouts=50,
-    on_stall_poll=_boom,
-  )
-  assert next(iterator) == 7
-  assert any(
-    "WARN: on_stall_poll failed context=" in line and "err=RuntimeError" in line
     for line in logs
   )
 
@@ -1785,14 +1575,6 @@ def test_imap_sliding_window_ghost_fatal_after_reconcile_exhausted(monkeypatch):
   assert excinfo.value.likely_cause == mph._IDLE_POOL_TASKQUEUE_DEAD_CAUSE
 
 
-def test_dedupe_ingest_paths_preserve_order_counts_duplicates():
-  paths = ["/archive/host/1781085150"] * 8 + ["/archive/host/1781081790"]
-  unique, duplicate_n, sample = mph.dedupe_ingest_paths_preserve_order(paths)
-  assert len(unique) == 2
-  assert duplicate_n == 7
-  assert "1781085150:8" in sample
-
-
 def test_sliding_window_suppresses_duplicate_normpath_dispatch(capsys):
   class _AutoFinishPool(_ManualPool):
     def apply_async(self, fn, args=()):
@@ -1833,16 +1615,6 @@ def test_ingest_path_dispatch_label_host_basename():
     == "c637-051/1780788583"
   )
   assert mph.ingest_path_dispatch_label("dup_path") == "dup_path"
-
-
-def test_pool_recover_dedupes_duplicate_pending_paths():
-  pending = ["/archive/a/1781085150"] * 8 + ["/archive/a/1781081790"]
-  unique, duplicate_n, _sample = mph.dedupe_ingest_paths_preserve_order(pending)
-  assert duplicate_n == 7
-  assert len(unique) == 2
-  assert unique[0].endswith("1781085150")
-  assert unique[1].endswith("1781081790")
-  assert len(unique) == 2
 
 
 def test_reconcile_full_redispatch_then_recovery_callback(monkeypatch):
@@ -2156,7 +1928,6 @@ def test_recover_wall_raises_stall_not_soft_hang(monkeypatch):
 
 def test_recover_does_not_clear_pending_before_new_pool_ready(monkeypatch):
   """RC-F: pending_async must remain until recover callback proves new pool."""
-  monkeypatch.setattr(mph, "IDLE_POOL_RECOVER_WALL_S", 0.3)
   monkeypatch.setattr(mph, "idle_pool_ghost_abort_polls", lambda _n: 1000)
   monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: True)
   monkeypatch.setattr(mph, "get_sync_pool_idle_reconcile_max_rounds", lambda: 3)
@@ -2241,7 +2012,7 @@ def test_terminate_pool_bounded_abandon_kills_ppid_census_orphans(monkeypatch):
 
 
 def test_kill_pool_children_by_ppid_census_matches_pool_kind_mark(monkeypatch):
-  """Generic census matches the supplied mark; ingest wrapper stays ingest-only."""
+  """Generic census lists and kills only children with the supplied mark."""
   listed = []
 
   def fake_list(*, cmdline_mark, self_pid=None):
@@ -2249,8 +2020,6 @@ def test_kill_pool_children_by_ppid_census_matches_pool_kind_mark(monkeypatch):
     listed.append(cmdline_mark)
     if cmdline_mark == "[worker:metrics-pool]":
       return [501, 502]
-    if cmdline_mark == "[worker:ingest-pool]":
-      return [601]
     return []
 
   killed = []
@@ -2269,11 +2038,7 @@ def test_kill_pool_children_by_ppid_census_matches_pool_kind_mark(monkeypatch):
   )
   assert out == [501, 502]
   assert killed == [501, 502]
-  assert "[worker:metrics-pool]" in listed
-
-  ingest_out = mph.kill_ingest_pool_children_by_ppid_census(context="ingest")
-  assert ingest_out == [601]
-  assert "[worker:ingest-pool]" in listed
+  assert listed == ["[worker:metrics-pool]"]
 
 
 def test_terminate_pool_bounded_abandon_reaps_and_skips_stdlib_terminate(
@@ -2541,55 +2306,6 @@ def test_metrics_recycle_not_misread_as_attrition(monkeypatch):
   )
 
 
-def test_probe_ingest_pool_dispatch_success_and_failure():
-  class _OkAsync:
-    def get(self, timeout=None):
-      del timeout
-      return True
-
-  class _OkPool:
-    def apply_async(self, fn, args):
-      del fn, args
-      return _OkAsync()
-
-  assert mph.probe_ingest_pool_dispatch(_OkPool(), context="test") is True
-
-  class _FailPool:
-    def apply_async(self, fn, args):
-      del fn, args
-      raise RuntimeError("dead taskqueue")
-
-  assert mph.probe_ingest_pool_dispatch(_FailPool(), context="test") is False
-
-
-def test_probe_ingest_pool_dispatch_logs_timeout_error_typename(monkeypatch):
-  """Empty str(TimeoutError) must still log TimeoutError in err=."""
-  logs = []
-  monkeypatch.setattr(
-    mph,
-    "log_print",
-    lambda msg, flush=False: logs.append(msg),
-  )
-
-  class _TimeoutAsync:
-    def get(self, timeout=None):
-      del timeout
-      raise multiprocessing.TimeoutError()
-
-  class _TimeoutPool:
-    def apply_async(self, fn, args):
-      del fn, args
-      return _TimeoutAsync()
-
-  assert (
-    mph.probe_ingest_pool_dispatch(_TimeoutPool(), context="post_retire")
-    is False
-  )
-  assert any(
-    "dispatch_probe failed" in line and "TimeoutError" in line for line in logs
-  )
-
-
 def test_full_redispatch_thrash_triggers_immediate_recover_same_round(
   monkeypatch,
 ):
@@ -2826,8 +2542,7 @@ def test_healed_recover_different_pending_still_allows_cap(monkeypatch):
 
 
 def test_idle_pool_recover_skipped_when_skip_fn_returns_reason(monkeypatch):
-  """populate_wait skip must prevent recover wall / exit 124."""
-  monkeypatch.setattr(mph, "IDLE_POOL_RECOVER_WALL_S", 0.3)
+  """populate_wait skip must prevent the recover callback / exit 124."""
   monkeypatch.setattr(mph, "idle_pool_ghost_abort_polls", lambda _n: 1000)
   monkeypatch.setattr(mph, "pool_workers_all_idle", lambda _p: True)
   monkeypatch.setattr(mph, "get_sync_pool_idle_reconcile_max_rounds", lambda: 3)

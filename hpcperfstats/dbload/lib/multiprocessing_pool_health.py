@@ -15,7 +15,6 @@ can be matched to the pool kind, not confused with the ``[main]`` supervisor.
 
 Attributes:
   IDLE_POOL_RECOVER_MAX: Attribute.
-  IDLE_POOL_RECOVER_WALL_S: Attribute.
   IDLE_POOL_UNHEALED_RECOVER_MAX: Attribute.
   _COLLECT_PENDING: Attribute.
   _IDLE_POOL_GHOST_CONTEXT: Attribute.
@@ -167,44 +166,6 @@ def ingest_path_dispatch_label(path: str) -> Any:
   return base
 
 
-def dedupe_ingest_paths_preserve_order(paths: Any) -> Any:
-  """
-  First occurrence wins; return (unique_paths, duplicate_n, duplicate_sample).
-
-  ``duplicate_sample`` entries are ``basename:count`` strings (capped by
-    caller).
-
-  Args:
-    paths (Any): Iterable of filesystem paths as strings.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> dedupe_ingest_paths_preserve_order(None)  # doctest: +SKIP
-  """
-  norm_counts = {}
-  first_path_by_norm = {}
-  order = []
-  for path in paths or ():
-    if not path:
-      continue
-    norm = ingest_path_normpath(path)
-    norm_counts[norm] = norm_counts.get(norm, 0) + 1
-    if norm not in first_path_by_norm:
-      first_path_by_norm[norm] = path
-      order.append(norm)
-  unique = [first_path_by_norm[norm] for norm in order]
-  total = sum(norm_counts.values())
-  duplicate_n = max(0, total - len(unique))
-  duplicate_sample = []
-  for norm in order:
-    count = norm_counts[norm]
-    if count > 1:
-      duplicate_sample.append(f"{os.path.basename(norm)}:{count}")
-  return unique, duplicate_n, duplicate_sample
-
-
 def pending_ingest_normpaths(pending_async: Any) -> Any:
   """
   Normpath keys for paths currently in a sliding-window ``pending_async`` map.
@@ -240,25 +201,6 @@ def get_sync_pool_poll_timeout_s() -> Any:
   import hpcperfstats.dbload.lib.conf_parser as cfg
 
   return cfg.get_sync_pool_poll_timeout_s()
-
-
-def get_sync_pool_worker_recycle_grace_polls() -> Any:
-  """
-  Deprecated poll-count grace; prefer.
-
-    ``get_sync_pool_worker_recycle_grace_seconds``.
-
-  Returns:
-    Any: Open return polymorphism from
-    ``get_sync_pool_worker_recycle_grace_polls``: concrete type depends on
-    inputs and branch (mapping, scalar, handle, or ``None``-like empty).
-
-  Examples:
-    >>> get_sync_pool_worker_recycle_grace_polls()  # doctest: +SKIP
-  """
-  import hpcperfstats.dbload.lib.conf_parser as cfg
-
-  return cfg.get_sync_pool_worker_recycle_grace_polls()
 
 
 def get_sync_pool_worker_recycle_grace_seconds() -> Any:
@@ -1310,22 +1252,6 @@ _ZOMBIE_FIRST_SEEN_MONO = {}
 _ZOMBIE_AGE_ERROR_THRESHOLD_S = 60.0
 
 
-def reset_zombie_reap_observability_for_tests() -> None:
-  """
-  Clear waitpid / stall-poll / zombie-age tracking (unit tests only).
-
-  Returns:
-    None
-
-  Examples:
-    >>> reset_zombie_reap_observability_for_tests()  # doctest: +SKIP
-  """
-  global _last_stall_poll_fail_log_mono
-  _WAITPID_OSERROR_LOGGED_PIDS.clear()
-  _ZOMBIE_FIRST_SEEN_MONO.clear()
-  _last_stall_poll_fail_log_mono = 0.0
-
-
 def _log_waitpid_oserror(pid: int, exc: Any) -> None:
   """
   Log waitpid OSError once per pid so systematic failures are visible.
@@ -1761,36 +1687,6 @@ def kill_pool_children_by_ppid_census(
   return targets
 
 
-def kill_ingest_pool_children_by_ppid_census(
-  *,
-  context: str = "",
-  keep_pids: Any | None = None,
-) -> Any:
-  """
-  SIGKILL ingest-pool children of main except optional ``keep_pids``.
-
-  Thin wrapper used by ``sync_timedb``; delegates to
-  ``kill_pool_children_by_ppid_census`` with the ingest cmdline mark.
-
-  Args:
-    context (str): Operator-facing context string.
-    keep_pids (Any | None): PIDs to leave alive.
-
-  Returns:
-    Any: List of targeted PIDs.
-
-  Examples:
-    >>> kill_ingest_pool_children_by_ppid_census(
-    ...   context="x", keep_pids=None
-    ... )  # doctest: +SKIP
-  """
-  return kill_pool_children_by_ppid_census(
-    cmdline_mark=_INGEST_POOL_WORKER_CMDLINE_MARK,
-    context=context,
-    keep_pids=keep_pids,
-  )
-
-
 def warn_unreaped_zombie_children(*, context: str = "") -> None:
   """
   Log WARN/ERROR when direct zombie children remain after a reap attempt.
@@ -2192,76 +2088,6 @@ def terminate_pool_bounded(
   return all_done
 
 
-def _ingest_pool_dispatch_probe_worker(_sentinel: Any) -> Any:
-  """
-  Picklable no-op task proving the pool taskqueue can dequeue work.
-
-  Args:
-    _sentinel (Any):  sentinel passed to this helper.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Examples:
-    >>> _ingest_pool_dispatch_probe_worker(None)  # doctest: +SKIP
-  """
-  del _sentinel
-  return True
-
-
-def probe_ingest_pool_dispatch(
-  pool: Any,
-  timeout_s: float = 10.0,
-  *,
-  context: str = "",
-) -> Any:
-  """
-  Return True when a trivial ``apply_async`` completes within ``timeout_s``.
-
-  Args:
-    pool (Any): Live handle (pool, client, or connection).
-    timeout_s (float): Floating-point value for timeout s.
-    context (str): String for context.
-
-  Returns:
-    Any: Value produced by this call (type depends on inputs).
-
-  Raises:
-    RuntimeError: Raised when ``probe_ingest_pool_dispatch`` hits a
-    ``RuntimeError`` failure path.
-
-  Examples:
-    >>> probe_ingest_pool_dispatch(None, 0, "x")  # doctest: +SKIP
-  """
-  apply_async = getattr(pool, "apply_async", None)
-  if not callable(apply_async):
-    log_print(
-      "ERROR: pool_recover respawn dispatch_probe failed missing apply_async "
-      "context=%s" % (context or "pool"),
-      flush=True,
-    )
-    return False
-  try:
-    async_result = apply_async(_ingest_pool_dispatch_probe_worker, (None,))
-    get_fn = getattr(async_result, "get", None)
-    if not callable(get_fn):
-      raise RuntimeError("async result missing get")
-    get_fn(timeout=max(0.5, float(timeout_s)))
-    log_print(
-      "INFO: pool_recover respawn dispatch_probe ok context=%s"
-      % (context or "pool"),
-      flush=True,
-    )
-    return True
-  except Exception as exc:
-    err_s = str(exc).strip() or type(exc).__name__
-    log_print(
-      f"ERROR: pool_recover respawn dispatch_probe failed context={context or 'pool'} err={err_s}",
-      flush=True,
-    )
-    return False
-
-
 def close_pool_bounded(
   active_pool: Any,
   timeout_s: float = 30.0,
@@ -2341,176 +2167,10 @@ def _stall_warning_thresholds(stall_abort_after: Any) -> Any:
   )
 
 
-def imap_unordered_watch_pool(
-  pool: Any,
-  fn: Any,
-  iterable: Any,
-  *,
-  poll_timeout_s: Any | None = None,
-  stall_abort_after_timeouts: Any | None = None,
-  context: str = "",
-  on_stall_warning: Any | None = None,
-  on_stall_poll: Any | None = None,
-  on_stall_fatal_summary: Any | None = None,
-  pool_health_context: Any | None = None,
-) -> Iterator[Any]:
-  """
-  Like ``pool.imap_unordered`` but abort when a worker dies (OOM-safe).
-
-  Args:
-    pool (Any): Live handle (pool, client, or connection).
-    fn (Any): Callable invoked by this helper.
-    iterable (Any): Iterable passed to this helper.
-    poll_timeout_s (Any | None): One of ``Any``, ``None``.
-    stall_abort_after_timeouts (Any | None): One of ``Any``, ``None``.
-    context (str): String for context.
-    on_stall_warning (Any | None): One of ``Any``, ``None``.
-    on_stall_poll (Any | None): One of ``Any``, ``None``.
-    on_stall_fatal_summary (Any | None): One of ``Any``, ``None``.
-    pool_health_context (Any | None): One of ``Any``, ``None``.
-
-  Yields:
-    Iterator[Any]: Value produced by this call (type depends on inputs).
-
-  Raises:
-    MultiprocessingPoolStallError: Raised when ``imap_unordered_watch_pool``
-    hits a ``MultiprocessingPoolStallError`` failure path.
-
-  Examples:
-    >>> imap_unordered_watch_pool(0)  # doctest: +SKIP
-  """
-  if pool is None:
-    return iter(())
-  poll_timeout_s = (
-    get_sync_pool_poll_timeout_s()
-    if poll_timeout_s is None
-    else max(0.05, float(poll_timeout_s))
-  )
-  # Timeout polling on IMapIterator is reliable only with chunksize=1.
-  try:
-    iterator = pool.imap_unordered(fn, iterable, chunksize=1)
-  except TypeError:
-    iterator = pool.imap_unordered(fn, iterable)
-  iterator_next = getattr(iterator, "next", None)
-  health_ctx = dict(pool_health_context or ())
-  if health_ctx.get("active_pool") is None:
-    health_ctx["active_pool"] = pool
-
-  def _abort_pool_health() -> None:
-    """
-    Internal helper to handle abort pool health.
-
-    Returns:
-      None
-
-    Examples:
-      >>> _abort_pool_health()  # doctest: +SKIP
-    """
-    ctx = dict(health_ctx)
-    if ctx.get("in_flight_sample") is None:
-      sample_fn = ctx.get("in_flight_sample_fn")
-      if callable(sample_fn):
-        ctx["in_flight_sample"] = sample_fn()
-    abort_if_pool_workers_dead(
-      pool,
-      context=context,
-      pool_health_context=ctx,
-    )
-
-  if not callable(iterator_next):
-    for item in iterator:
-      _abort_pool_health()
-      yield item
-    return
-  if stall_abort_after_timeouts is None:
-    stall_abort_after = 0
-  else:
-    stall_abort_after = max(0, int(stall_abort_after_timeouts))
-  warn_thresholds = (
-    _stall_warning_thresholds(stall_abort_after)
-    if stall_abort_after > 0
-    else ()
-  )
-  warned_thresholds = set()
-  consecutive_timeouts = 0
-  while True:
-    _abort_pool_health()
-    try:
-      item = iterator_next(timeout=poll_timeout_s)
-    except StopIteration:
-      break
-    except multiprocessing.TimeoutError:
-      deferred = False
-      if on_stall_poll is not None:
-        ctx = dict(health_ctx)
-        if ctx.get("in_flight_sample") is None:
-          sample_fn = ctx.get("in_flight_sample_fn")
-          if callable(sample_fn):
-            ctx["in_flight_sample"] = sample_fn()
-        try:
-          deferred = bool(on_stall_poll(consecutive_timeouts, context, ctx))
-        except Exception as exc:
-          _log_on_stall_poll_failure(exc, context=context)
-          deferred = False
-      if deferred:
-        consecutive_timeouts = 0
-      else:
-        consecutive_timeouts += 1
-      for threshold in warn_thresholds:
-        if (
-          consecutive_timeouts >= threshold
-          and threshold not in warned_thresholds
-          and on_stall_warning is not None
-        ):
-          warned_thresholds.add(threshold)
-          on_stall_warning(
-            consecutive_timeouts,
-            stall_abort_after,
-            poll_timeout_s,
-            context,
-          )
-      if stall_abort_after > 0 and consecutive_timeouts >= stall_abort_after:
-        estimated_stall_s = consecutive_timeouts * poll_timeout_s
-        message = f"Pool imap stalled after {consecutive_timeouts} consecutive poll timeouts (context={context or 'pool'} poll_timeout_s={poll_timeout_s:.3f} estimated_stall_s={estimated_stall_s:.1f})"
-        fatal_extra = ""
-        if on_stall_fatal_summary is not None:
-          try:
-            fatal_extra = (
-              on_stall_fatal_summary(
-                consecutive_timeouts,
-                stall_abort_after,
-                poll_timeout_s,
-                context,
-              )
-              or ""
-            )
-          except Exception:
-            fatal_extra = ""
-        log_print(f"ERROR: {message}{fatal_extra}", flush=True)
-        if on_stall_warning is not None:
-          on_stall_warning(
-            consecutive_timeouts,
-            stall_abort_after,
-            poll_timeout_s,
-            context,
-          )
-        raise MultiprocessingPoolStallError(
-          message,
-          dead_pids=[],
-          context=context,
-          exit_code=124,
-        ) from None
-      continue
-    consecutive_timeouts = 0
-    yield item
-
-
 _IDLE_POOL_TASKQUEUE_DEAD_CAUSE = "idle_pool_taskqueue_dead"
-# Wall-clock budget for sync one-shot recover (RC-F/G/H); never soft-hang forever.
-IDLE_POOL_RECOVER_WALL_S = 30.0
 # Max successful idle-pool recovers per sliding-window imap session.
 IDLE_POOL_RECOVER_MAX = 3
-# Identical skip_no pending after this many probe-ok recovers -> path soft-fail
+# Identical skip_no pending after this many recovers -> path soft-fail
 # (not process exit 124). Aligns with recover cap by default.
 IDLE_POOL_UNHEALED_RECOVER_MAX = 3
 
@@ -2566,13 +2226,10 @@ def imap_sliding_window_watch_pool(
 
   When the same pending normpaths remain after
     ``IDLE_POOL_UNHEALED_RECOVER_MAX``
-  probe-ok recovers (or recover cap is hit with non-empty pending), those paths
-    are
-  soft-failed via ``soft_fail_unhealed_paths_fn`` (or a path-as-item default)
-    and the
-  imap session continues - exit **124** is reserved for recover wall / probe
-    fail /
-  empty soft-fail at cap (true taskqueue death).
+  successful recovers (or recover cap is hit with non-empty pending), those
+  paths are soft-failed via ``soft_fail_unhealed_paths_fn`` (or a path-as-item
+  default) and the imap session continues - exit **124** is reserved for a
+  failed recover callback / empty soft-fail at cap (true taskqueue death).
 
   Args:
     pool (Any): Live handle (pool, client, or connection).
@@ -3001,9 +2658,9 @@ def imap_sliding_window_watch_pool(
 
     Returns ``None`` on skip / already-in-flight, or a (possibly empty) list of
     ``(path, item)`` collected via skip / unhealed soft-fail on success. Raises
-    stall exit **124** only for recover wall / probe fail / empty soft-fail at
+    stall exit **124** only for a failed recover callback / empty soft-fail at
     recover cap (true taskqueue death). Identical pending after
-    ``IDLE_POOL_UNHEALED_RECOVER_MAX`` probe-ok recovers soft-fails those paths
+    ``IDLE_POOL_UNHEALED_RECOVER_MAX`` successful recovers soft-fails those paths
     instead of burning process exit.
 
     Returns:
@@ -3067,7 +2724,6 @@ def imap_sliding_window_watch_pool(
       f"INFO: pool imap idle reconcile pool_recover pending_async_n={pending_before} recover_count={int(pool_recover_count) + 1}/{int(IDLE_POOL_RECOVER_MAX)} pending_sample={pending_sample} context={context or 'pool'}",
       flush=True,
     )
-    # RC-F/G/H: wall-clock abort - never soft-hang MainThread on recover.
     recover_box = {}
     recover_error = {}
 
