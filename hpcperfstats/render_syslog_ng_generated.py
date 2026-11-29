@@ -9,7 +9,6 @@ Run before ``syslog-ng`` starts in the pipeline container. Writes
 from __future__ import annotations
 
 import os
-import sys
 from typing import Any
 
 from hpcperfstats.dbload.lib import conf_parser as cfg
@@ -61,24 +60,19 @@ def render_syslog_ng_generated_text() -> Any:
   )
 
 
-def main(argv: Any | None = None) -> Any:
+def main() -> Any:
   """
   Atomically write the fragment to the configured generated-config path.
-
-  Args:
-    argv (Any | None): Argument list, or ``None`` for ``sys.argv``;
-      ``--print-path`` also prints the output path.
 
   Returns:
     Any: ``int`` exit status 0.
 
   Examples:
-    >>> main(["render", "--print-path"])  # doctest: +SKIP
+    >>> main()  # doctest: +SKIP
   """
   from hpcperfstats.dbload.lib.process_title import set_script_process_title
 
   set_script_process_title()
-  argv = argv if argv is not None else sys.argv
   out_path = cfg.get_syslog_generated_config_path()
   os.makedirs(os.path.dirname(out_path), exist_ok=True)
   text = render_syslog_ng_generated_text()
@@ -86,8 +80,6 @@ def main(argv: Any | None = None) -> Any:
   with open(tmp, "w", encoding="ascii") as f:
     f.write(text)
   os.replace(tmp, out_path)
-  if "--print-path" in argv:
-    print(out_path)
   return 0
 
 
