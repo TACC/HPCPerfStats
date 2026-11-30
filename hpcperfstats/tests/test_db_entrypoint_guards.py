@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import os
 import shutil
-import signal
 import subprocess
-import time
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,31 +92,51 @@ def _guard_ok(
   return _pg18(tmp_path, "hpc_guard_data_dir && echo GUARD_OK", role)
 
 
-def _hold_lock(path: Path) -> subprocess.Popen[bytes]:
+# Takes flock(2) on argv[1], says so, and holds it until killed. One process
+# with no child: once it is reaped the kernel has dropped the lock.
+_HOLDER = (
+  "import fcntl, os, sys\n"
+  "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\n"
+  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+  "print('locked', flush=True)\n"
+  "sys.stdin.read()\n"
+)
+
+
+def _hold_lock(path: Path) -> subprocess.Popen[str]:
   """Start a process holding ``flock`` on ``path`` until killed.
+
+  The holder reports the lock on stdout, so nothing probes it: a probing
+  ``flock -n`` could take the lock first and make a ``flock -n`` holder
+  exit, and a wall-clock probe budget ran out under load.
 
   Args:
     path (Path): Lock file (created when missing).
 
   Returns:
-    subprocess.Popen[bytes]: The holder; release it with ``_release``.
+    subprocess.Popen[str]: The holder; release it with ``_release``.
   """
   holder = subprocess.Popen(
-    ["flock", "-n", str(path), "sleep", "30"], start_new_session=True
+    [sys.executable, "-c", _HOLDER, str(path)],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
   )
-  for _ in range(100):
-    probe = subprocess.run(["flock", "-n", str(path), "true"], check=False)
-    if path.exists() and probe.returncode != 0:
-      return holder
-    time.sleep(0.05)
-  _release(holder)
-  raise AssertionError("lock holder did not start")
+  assert holder.stdout is not None
+  if holder.stdout.readline() != "locked\n":
+    _release(holder)
+    raise AssertionError("lock holder did not start")
+  return holder
 
 
-def _release(holder: subprocess.Popen[bytes]) -> None:
-  """Kill the holder and its ``sleep`` child (both keep the lock fd)."""
-  os.killpg(holder.pid, signal.SIGKILL)
-  holder.wait()
+def _release(holder: subprocess.Popen[str]) -> None:
+  """Kill and reap the holder; its exit closed the fd, so the lock is free.
+
+  A ``flock ... sleep`` holder left a ``sleep`` grandchild that could still
+  hold the fd after ``wait`` returned for ``flock``.
+  """
+  holder.kill()
+  holder.communicate()
 
 
 @pytest.mark.parametrize(
