@@ -407,6 +407,19 @@ def test_triggered_rules_product_python_dispatches_surgical_bug_fix():
   )
   assert "grok-surgical-bug-fix-mandate.mdc" in fe_rules
   assert "refactor-dedup-priorities.mdc" in fe_rules
+  for rules in (py_rules, nested_rules, fe_rules):
+    assert "no-silent-utility-removal.mdc" in rules
+  docker_rules = triggered_rules_for_paths(
+    ["services-conf/pipeline_web.Dockerfile"],
+  )
+  assert "no-silent-utility-removal.mdc" in docker_rules
+
+
+def test_claude_bug_prompt_rules_include_no_silent_utility_removal():
+  import hpc_claude_hooks as hooks
+
+  assert "no-silent-utility-removal.mdc" in hooks.BUG_RULES
+  assert hooks.BUG_RE.search("why did you turn codon off? fix it")
 
 
 def test_triggered_rules_dispatch_no_dead_code_rule_by_tree():

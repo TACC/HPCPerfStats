@@ -50,6 +50,7 @@ BUG_RULES = (
   "logic-change-checklist.mdc",
   "grok-surgical-bug-fix-mandate.mdc",
   "refactor-dedup-priorities.mdc",
+  "no-silent-utility-removal.mdc",
 )
 PLAN_RE = re.compile(r"\b(plan|\.plan\.md|cursor plan|create ?plan)\b", re.I)
 PLAN_RULES = (

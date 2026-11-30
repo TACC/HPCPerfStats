@@ -918,10 +918,12 @@ HPCPERFSTATS_ROUTER_ENTRIES: list[RouterEntry] = [
       "services-conf/**",
       "hpcperfstats/cursor-rules/grok-surgical-bug-fix-mandate.mdc",
       "hpcperfstats/cursor-rules/refactor-dedup-priorities.mdc",
+      "hpcperfstats/cursor-rules/no-silent-utility-removal.mdc",
     ],
     "rules": [
       "grok-surgical-bug-fix-mandate.mdc",
       "refactor-dedup-priorities.mdc",
+      "no-silent-utility-removal.mdc",
     ],
   },
   {
