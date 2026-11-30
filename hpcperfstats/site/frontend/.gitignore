@@ -8,7 +8,7 @@ src/config/site-identity.ts
 public/vendor/bokeh.min.js
 
 # Orval client (npm run generate:api). Hand-written: orval.config.ts,
-# src/api/fetch-mutator.ts, src/api/index.ts. Directories kept via generated*/.gitignore.
+# src/api/fetch-mutator.ts. Directories kept via generated*/.gitignore.
 src/api/generated/**
 !src/api/generated/.gitignore
 src/api/generated-zod/**
@@ -21,10 +21,6 @@ out/
 # Next / TypeScript tooling output
 next-env.d.ts
 *.tsbuildinfo
-
-# Legacy Vite local output (Next export uses out/ above)
-dist/
-.vite/
 
 # Local env overrides
 .env*.local

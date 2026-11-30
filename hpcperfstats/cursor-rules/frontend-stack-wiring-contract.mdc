@@ -56,7 +56,7 @@ Shared chrome (layout, session, extended search) also uses `useHomeOptions`, ses
 
 ## Law
 
-1. **Views consume thin hooks only** — do not call `@/api/generated/**` directly from `src/views/**` except through a colocated thin hook in `src/hooks/`. Do not add new usage of the legacy `src/api/index.ts` facade.
+1. **Views consume thin hooks only** — do not call `@/api/generated/**` directly from `src/views/**` except through a colocated thin hook in `src/hooks/`. API requests go through the Orval client only, whose mutator is `customFetch` in `src/api/fetch-mutator.ts`.
 2. **Thin hooks wrap Orval** — map generated hook results to view-friendly `{ data, error, loading }` shapes; keep TanStack Query options in the hook, not the view. Loading flags must follow **`interactive-ready-controls.mdc`**: `initialLoading` (first paint), `tableBusy` / `sectionBusy` (stale-data refetch), scoped `optionsLoading` for secondary panels.
 3. **Routing is canonical** — `/machine/**` views read `useMachineRouteParams().flatParams` and `view`; every new `MachineRouteView` needs `parseMachineSlug`, `matchMachineView` in `machine-route-client.tsx`, and a pathname test in `machine-route-client.test.tsx`.
 4. **Validation registry is mandatory** — any JSON validated by `customFetch` must resolve in `response-schema-registry.ts` (exact key or dynamic matcher). Unregistered routes skip Zod and hide wire drift.
