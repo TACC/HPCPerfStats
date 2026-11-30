@@ -262,6 +262,23 @@ def test_derive_host_status_null_tail_falls_back_to_older_rotation():
   assert out["status"] == ic.STATUS_CURRENT
 
 
+def test_derive_host_status_record_shape():
+  """The host record carries only the fields readers use (two-sweep memory
+  reads ``closed_last_sample_at`` / ``ingest_backlog_s`` back)."""
+  entries = [{"rotated_at": ROT_AT, "closed_last_sample_at": ROT_AT - 10}]
+  previous = {"closed_last_sample_at": ROT_AT - 10, "ingest_backlog_s": 3590}
+  out = ic.derive_host_status(entries, ROT_AT - 3600, previous, NOW)
+  assert set(out) == {
+    "status",
+    "status_reason",
+    "closed_until",
+    "closed_last_sample_at",
+    "open_segment_age_s",
+    "ingest_backlog_s",
+  }
+  assert out["status"] == ic.STATUS_INGEST_BEHIND
+
+
 def test_derive_host_status_whole_second_compare():
   """Microseconds on host_data.time never create a false backlog."""
   entries = [{"rotated_at": ROT_AT, "closed_last_sample_at": ROT_AT - 10}]

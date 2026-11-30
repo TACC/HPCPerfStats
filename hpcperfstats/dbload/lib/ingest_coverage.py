@@ -197,8 +197,7 @@ def derive_host_status(
 
   Returns:
     dict[str, Any]: ``status``, ``status_reason``, ``closed_until``,
-    ``closed_last_sample_at``, ``open_segment_age_s``, ``ingest_backlog_s``,
-    ``prev_closed_last_sample_at``, ``prev_backlog_s``.
+    ``closed_last_sample_at``, ``open_segment_age_s``, ``ingest_backlog_s``.
 
   Examples:
     >>> rot = [{"rotated_at": 1000, "closed_last_sample_at": 990}]
@@ -244,8 +243,6 @@ def derive_host_status(
       max(0, int(now) - closed_until) if closed_until else None
     ),
     "ingest_backlog_s": backlog,
-    "prev_closed_last_sample_at": prev_closed,
-    "prev_backlog_s": prev_backlog,
   }
 
 
