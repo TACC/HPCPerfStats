@@ -98,7 +98,7 @@ The Compose `valkey` service replaces `redis` (image `redis` 8.10, Open Source e
 valkey-py and django-valkey replace `redis-py` and Django's built-in `RedisCache`; the image rebuild installs them (`valkey==6.2.0`, `django-valkey==0.5.0`, backend `django_valkey.cache.ValkeyCache`, default pickle serializer).
 Both are pure-Python wheels; the optional `libvalkey` C parser extra is not installed, so the free-threaded pipeline interpreter keeps the GIL disabled.
 Wheel sha256 for audit: django-valkey `50509c60be59f61f6094720c3e326a22f54c6a3537e4729b9c63aa2e83c69e0b`, valkey `94a12c87cd070e356b2c89e2946fa582d9f65ec2e003ab1867e987220e2beae8`.
-The settings override `JOB_PLOT_REDIS_MAX_BYTES` has no replacement (see 2026-11-29); drop it wherever a host sets it.
+The settings override `JOB_PLOT_REDIS_MAX_BYTES` is `JOB_PLOT_VALKEY_MAX_BYTES`; rename it wherever a host sets it.
 
 To cut over, from the checkout holding the site INI, after `git pull` to the release:
 
@@ -182,6 +182,7 @@ The local `tests/docker-compose.test-overlay.yaml` must be refreshed from its ex
 These had no reader and are gone.
 A leftover site INI line has no effect, and `scripts/rewrite_hpcperfstats_ini.sh` drops it (`dropped (not in example): ...`).
 Neither has a replacement.
+This corrects the 2026-11-04 entry: drop `JOB_PLOT_VALKEY_MAX_BYTES`, or a `JOB_PLOT_REDIS_MAX_BYTES` line a host never renamed, instead of renaming it.
 
 | Removed                                       | Notes                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------ |
