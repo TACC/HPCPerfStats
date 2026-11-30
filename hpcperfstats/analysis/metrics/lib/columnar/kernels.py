@@ -1,22 +1,26 @@
 """
 Columnar reductions over one JobFrame (``segments`` kernels: Codon or NumPy).
 
-Each function reproduces one ``host_data`` read of the pandas path, with the
-same scope rule, NULL handling and sane ceilings, but from the in-memory
-frame instead of a SQL statement:
+Each method answers one ``host_data`` read from the in-memory frame, with the
+job-ownership scope rule, NULL handling and sane ceilings applied:
 
-* :meth:`FrameIndex.host_time_keys` — ``jid_table.get_host_time_df``;
-* :meth:`FrameIndex.sum_per_sample` — ``host_data_sum_metric_per_sample_rows``
-  (``mode="sql"``) and ``host_data_sum_val_per_sample_queryset``
-  (``mode="orm"``), the two engines behind
+* :meth:`FrameIndex.host_time_keys` - sorted distinct owned
+  ``(host, time)`` pairs (``ColumnarJobTable.get_host_time``);
+* :meth:`FrameIndex.sum_per_sample` - per-sample sums over the selected
+  events in two engines, ``mode="sql"`` (a group needs a valid sample) and
+  ``mode="orm"`` (``Coalesce(SUM, 0)``), behind
   ``ColumnarJobTable.get_aggregate``, the ``type_detail_series`` per-event
   sums and the ``job_arc`` sample sums;
-* :meth:`FrameIndex.raw_rows` — ``_host_data_metric_rows_batched`` without
-  ``sum_per_sample`` (``job_value_mean``);
-* :meth:`FrameIndex.delta_sum_by_event` — ``_scoped_delta_sum_rows``;
-* :meth:`FrameIndex.gpu_group_stats` — ``_collect_gpu_annotate_rows``;
-* :meth:`FrameIndex.metrics_pivot` — the ``_JobForMetrics`` pivots, built
-  per type on first use through :class:`TypePivots`.
+* :meth:`FrameIndex.raw_rows` - scoped raw ``(host, time, value)`` samples
+  (``Metrics.job_value_mean``);
+* :meth:`FrameIndex.delta_sum_by_event` - ``SUM(delta)`` per event (the
+  llite / beegfs / nfs totals);
+* :meth:`FrameIndex.gpu_group_stats` - Count / Max / Avg of GPU ``value``
+  per host, optionally per device and event (GPU util, count and power
+  reads);
+* :meth:`FrameIndex.metrics_pivot` - per-type host x time grids for
+  ``ColumnarJobTable.metrics_view``, built on first use through
+  :class:`TypePivots`.
 
 Every result carries integer ids; names are resolved by the caller.
 
@@ -103,7 +107,7 @@ class AggTable:
   @property
   def empty(self) -> bool:
     """
-    True when the table has no rows (DataFrame ``empty`` parity).
+    True when the table has no rows.
 
     Returns:
       bool: Emptiness flag.
@@ -181,7 +185,7 @@ class GroupStats:
 class FrameIndex:
   """
   Query layer over a sorted JobFrame: scope masks, series lookup and the
-  reference reductions behind every pandas-path read.
+  reductions behind every ``ColumnarJobTable`` read.
 
   Attributes:
     frame: The JobFrame.
@@ -493,7 +497,7 @@ class FrameIndex:
 
   def host_time_keys(self) -> tuple[np.ndarray, np.ndarray]:
     """
-    Distinct ``(host, time)`` over job-owned rows, sorted (``get_host_time_df``).
+    Distinct ``(host, time)`` over job-owned rows, sorted.
 
     Returns:
       tuple[np.ndarray, np.ndarray]: ``(host_id, time_us)`` arrays.
@@ -561,10 +565,10 @@ class FrameIndex:
     types collapse each ``(host, time, event)`` to the hardware-device SUM,
     else the ``j:`` MAX, before the per-sample total.
 
-    ``mode="sql"`` mirrors the inline PostgreSQL SUM: the ceiling applies by
+    ``mode="sql"`` is the strict engine: the ceiling applies by
     default and a group exists only when it has a valid sample.
 
-    ``mode="orm"`` mirrors ``host_data_sum_val_per_sample_queryset``: a group
+    ``mode="orm"`` is the ``Coalesce(SUM, 0)`` engine: a group
     exists for every scoped row that passes the blank / device filters and
     is not a monitor value sentinel (``JobFrame.sentinel`` code 0), and
     a group without a valid sample sums to ``0`` (``Coalesce``); the ceiling
@@ -753,10 +757,9 @@ class FrameIndex:
     col: str,
   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Scoped raw samples ``(host_id, time_us, value)`` with NaN for NULL
-    (``_host_data_metric_rows_batched`` without ``sum_per_sample``). GPU
-    types keep only :meth:`_gpu_usable` rows (no DCGM blank, affinity
-    devices only).
+    Scoped raw samples ``(host_id, time_us, value)`` with NaN for NULL, one
+    row per stored sample (no per-sample sum). GPU types keep only
+    :meth:`_gpu_usable` rows (no DCGM blank, affinity devices only).
 
     Args:
       typ (str): Type name.
@@ -790,7 +793,7 @@ class FrameIndex:
     events: Sequence[str],
   ) -> dict[str, float]:
     """
-    ``SUM(delta)`` per event (``_scoped_delta_sum_rows``).
+    ``SUM(delta)`` per event over job-owned rows.
 
     Residual types on shared jobs collapse each ``(host, time, event)`` to
     the hardware SUM else ``j:`` MAX over samples with
@@ -853,7 +856,10 @@ class FrameIndex:
     group_event: bool = True,
   ) -> GroupStats:
     """
-    Count / Max / Avg of ``value`` per group (``_collect_gpu_annotate_rows``).
+    Count / Max / Avg of GPU ``value`` per host, device and event group.
+
+    With ``group_dev`` or ``group_event`` False, devices or events fold
+    into the host group.
 
     Rows are job-owned, carry ``value < DCGM_FP64_BLANK`` (NULL excluded)
     and pass the GPU affinity dev filter. A host with per-device rows drops

@@ -2,19 +2,15 @@
 ColumnarJobTable: the ``jid_table`` data surface served from one JobFrame.
 
 ``jid_table`` keeps the job metadata reads (window, accounting hosts,
-schema) on the ORM; every ``host_data`` read that the pandas path issued as
-a SQL statement is answered here by a kernel over the frame fetched once
-per job (plan decision T4 / Stage 4). Accessors return arrays and plain
-Python containers, never DataFrames.
-
-Each accessor documents the pandas-path function it replaces so parity
-reviews can be done side by side.
+schema) on the ORM; every ``host_data`` read is answered here by a
+:mod:`kernels` reduction over the frame fetched once per job. Accessors
+return arrays and plain Python containers.
 
 Attributes:
   _GPU_TYPES: GPU ``host_data.type`` names (DCGM blank filter on sums).
   HANDOFF: Process-wide metrics-to-prewarm table handoff.
-  _JOB_ARC_SQL_FIRST: Order of engines ``job_arc`` tries (SQL CTE first,
-    then the ORM ``Coalesce(Sum, 0)`` rows), mirroring the pandas path.
+  _JOB_ARC_SQL_FIRST: Order of ``sum_per_sample`` engines ``job_arc_value``
+    tries: ``MODE_SQL`` first, then ``MODE_ORM`` (``Coalesce(SUM, 0)``).
 """
 
 from __future__ import annotations
@@ -594,7 +590,7 @@ class ColumnarJobTable:
 
   def get_host_time(self) -> HostTimeTable:
     """
-    ``jid_table.get_host_time_df``: distinct owned ``(host, time)``.
+    Distinct owned ``(host, time)`` pairs of the job.
 
     Returns:
       HostTimeTable: Sorted pairs.
@@ -654,15 +650,12 @@ class ColumnarJobTable:
     """
     Per-sample sums of ``val_col`` for the first probe type with rows.
 
-    The pandas path answered this with two engines depending on the time
-    chunk (D36): the inline SQL SUM (NULL and over-ceiling samples dropped,
-    group absent without a valid sample) for the last hourly chunk and the
-    ORM ``Coalesce(SUM, 0)`` (no ceiling) for earlier chunks. The columnar
-    path uses one rule for every sample: a group exists for every scoped
+    One rule applies to every sample: a group exists for every scoped
     sample that is not a monitor value sentinel, NULL samples (and ``arc`` /
     ``delta`` samples at or above the sane ceiling) do not contribute, and a
-    group without a contribution sums to ``0``. ``value`` is never ceiling-filtered (peak FLOP/s and
-    cumulative byte counters exceed 1e13). GPU types drop ``val_col >=
+    group without a contribution sums to ``0``. ``value`` is never
+    ceiling-filtered (peak FLOP/s and cumulative byte counters exceed
+    1e13). GPU types drop ``val_col >=
     DCGM_FP64_BLANK`` rows, keep only the GPU affinity devices (per host,
     at both grains) and never apply the ceiling; ``group_by_dev`` keeps
     devices. Shared-node residual
@@ -755,8 +748,9 @@ class ColumnarJobTable:
     align_events: Sequence[str] | None = None,
   ) -> float | None:
     """
-    ``Metrics.job_arc`` for one concrete probe type: SQL-CTE sample sums,
-    else the ORM ``Coalesce(Sum, 0)`` rows, then the 5-minute fold.
+    ``Metrics.job_arc`` for one concrete probe type: ``MODE_SQL`` sample
+    sums, else ``MODE_ORM`` ``Coalesce(SUM, 0)`` sums, then the 5-minute
+    fold.
 
     Args:
       typ (str): Concrete type name.
@@ -820,7 +814,7 @@ class ColumnarJobTable:
     align_events: Sequence[str] = (),
   ) -> AggTable:
     """
-    ``_host_data_metric_rows_batched(sum_per_sample=True)``: ORM-engine sums.
+    Per-sample ``Coalesce(SUM, 0)`` sums of ``col`` over ``events``.
 
     With ``align_events`` (the other side of a ratio) and sentinel rows in
     the frame, only samples that are not a gap over ``events`` plus
@@ -873,7 +867,7 @@ class ColumnarJobTable:
     col: str,
   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    ``_host_data_metric_rows_batched`` raw rows: ``(host_id, time_us, value)``.
+    Scoped raw samples ``(host_id, time_us, value)``, NaN for NULL.
 
     Args:
       typ (str): Concrete type name.
@@ -941,7 +935,7 @@ class ColumnarJobTable:
 
   def get_llite_delta_by_event(self) -> dict[str, float]:
     """
-    ``jid_table.get_llite_delta_by_event`` as ``{event: delta_sum}``.
+    Lustre llite byte deltas summed per event, keyed by event name.
 
     Returns:
       dict[str, float]: Canonical ``vfs_*`` byte deltas.
@@ -964,7 +958,7 @@ class ColumnarJobTable:
 
   def get_beegfs_delta_by_event(self) -> dict[str, float]:
     """
-    ``jid_table.get_beegfs_delta_by_event`` as ``{event: delta_sum}``.
+    BeeGFS byte deltas summed per event, keyed by event name.
 
     Returns:
       dict[str, float]: Canonical byte deltas.
@@ -987,7 +981,7 @@ class ColumnarJobTable:
 
   def get_nfs_delta_totals_mb(self) -> list[float] | None:
     """
-    ``jid_table.get_nfs_delta_totals_mb``: ``[read_mb, write_mb]`` or None.
+    NFS read / write delta totals in MB: ``[read_mb, write_mb]`` or None.
 
     Returns:
       list[float] | None: Totals, or None when both are zero / absent.
@@ -1026,7 +1020,7 @@ class ColumnarJobTable:
     self, gpu_typ: str, events: Sequence[str]
   ) -> list[dict[str, Any]]:
     """
-    ``_collect_gpu_annotate_rows`` with Count/Max/Avg per (host, dev, event).
+    Count / Max / Avg of GPU ``value`` per ``(host, dev, event)``.
 
     Args:
       gpu_typ (str): GPU type.
@@ -1075,7 +1069,7 @@ class ColumnarJobTable:
 
   def gpu_max_per_host(self, gpu_typ: str, event: str) -> list[dict[str, Any]]:
     """
-    ``_collect_gpu_annotate_rows`` with ``Max(value)`` per host.
+    ``Max(value)`` of one GPU event per host.
 
     Args:
       gpu_typ (str): GPU type.
@@ -1110,7 +1104,7 @@ class ColumnarJobTable:
     self, gpu_typ: str, event: str
   ) -> list[dict[str, Any]]:
     """
-    ``_collect_gpu_annotate_rows`` with ``Max(value)`` per (host, dev).
+    ``Max(value)`` of one GPU event per ``(host, dev)``.
 
     Args:
       gpu_typ (str): GPU type.
@@ -1229,7 +1223,7 @@ class ColumnarJobTable:
 
   def metrics_view(self) -> Any:
     """
-    ``_JobForMetrics`` replacement: per-host series per type.
+    Per-host series per type for the ``Metrics`` folds.
 
     ``view.schemas`` lists every type; ``hosts[h].stats`` are lazy mappings
     over one :class:`kernels.TypePivots` (also ``view.pivots``, which the
@@ -1285,7 +1279,7 @@ def open_job_table(job: Any, *, handoff: bool = True) -> ColumnarJobTable:
   Build the per-job table: ``jid_table`` metadata reads plus one COPY fetch.
 
   The table is also stored in :data:`HANDOFF` so the detail / plot prewarm
-  of the same jid reuses the frame (plan T4: one fetch per job).
+  of the same jid reuses the frame (one fetch per job).
 
   Args:
     job (Any): Job-like object with ``jid`` (candidate ref or model).
@@ -1399,7 +1393,7 @@ class _ColumnarMetricsView:
 class JobTableHandoff:
   """
   Thread-safe per-jid handoff of a ColumnarJobTable from the metrics worker
-  to the detail/plot prewarm (T4: one fetch per job).
+  to the detail/plot prewarm (one fetch per job).
 
   The barrier batch path runs metrics for a whole batch before its prewarm,
   so every table of the batch waits here; the cap is on frame bytes as well
