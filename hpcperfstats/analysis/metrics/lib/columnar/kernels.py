@@ -8,9 +8,9 @@ frame instead of a SQL statement:
 * :meth:`FrameIndex.host_time_keys` — ``jid_table.get_host_time_df``;
 * :meth:`FrameIndex.sum_per_sample` — ``host_data_sum_metric_per_sample_rows``
   (``mode="sql"``) and ``host_data_sum_val_per_sample_queryset``
-  (``mode="orm"``), the two engines behind ``get_aggregate_df``,
-  ``TypeDetailDataProvider.get_aggregate_df`` and the ``job_arc`` sample
-  sums;
+  (``mode="orm"``), the two engines behind
+  ``ColumnarJobTable.get_aggregate``, the ``type_detail_series`` per-event
+  sums and the ``job_arc`` sample sums;
 * :meth:`FrameIndex.raw_rows` — ``_host_data_metric_rows_batched`` without
   ``sum_per_sample`` (``job_value_mean``);
 * :meth:`FrameIndex.delta_sum_by_event` — ``_scoped_delta_sum_rows``;

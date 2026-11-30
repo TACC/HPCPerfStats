@@ -51,7 +51,7 @@ Multi-`dev` metric collapse in ingest parse (`_collapse_stats_with_deltas` and h
 | First-row carry application | Index-aligned / mapped assignment (`.loc[...]` once) — **never** `iterrows()` + `.at[...]` or per-row `index.get_loc` |
 | Streaming resume offset | Feed every line from offset 0 through `feed_line` / `feed_lines`; gate emission with parser `start_idx` (same as `parse_stats_lines`). Physical `readline` skip is forbidden. |
 
-Arc continuity (`_ARC_GROUP_COLS`) includes ``dev`` so multi-GPU rates stay per-device. Node-level summary plots still sum across devices in ``get_aggregate_df``.
+Arc continuity (`_ARC_GROUP_COLS`) includes ``dev`` so multi-GPU rates stay per-device. Node-level summary plots sum across devices in ``ColumnarJobTable.get_aggregate``.
 
 ## Keep-`dev` type sets (D34, monitor round 2)
 

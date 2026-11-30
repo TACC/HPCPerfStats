@@ -2,10 +2,9 @@
 K2/K3 type-detail series: the data half of ``DevPlot.plot`` and the
 ``stats_data`` table of the ``type_detail`` artifact, from a ColumnarJobTable.
 
-``TypeDetailDataProvider`` read one type at a time with job-or-host-wide
-scope: distinct ``(host, time)`` of that type, ``(event, unit)`` pairs and
-the type list of the first host, and a ``Coalesce(SUM, 0)`` per sample for
-each event. Here the same answers come from the frame, and ``(event, unit)``
+Reads one type at a time with job-or-host-wide scope, all from the frame:
+distinct ``(host, time)`` of that type, the type list of the first host,
+and a ``Coalesce(SUM, 0)`` per sample for each event. ``(event, unit)``
 pairs come from ``jid_table`` metadata (``units`` map) or the golden
 fixture.
 
@@ -53,8 +52,8 @@ class TypeDetailSeries:
 
 def type_host_time(jt: Any, type_name: str) -> tuple[np.ndarray, np.ndarray]:
   """
-  ``TypeDetailDataProvider.get_host_time_df``: distinct ``(host, time)`` of
-  rows of ``type_name`` under the job-or-host-wide scope.
+  Distinct ``(host, time)`` of rows of ``type_name`` under the
+  job-or-host-wide scope.
 
   Args:
     jt (Any): ColumnarJobTable.
@@ -83,8 +82,8 @@ def type_host_time(jt: Any, type_name: str) -> tuple[np.ndarray, np.ndarray]:
 
 def type_list_for_first_host(jt: Any, type_name: str) -> list[str]:
   """
-  ``TypeDetailDataProvider.get_type_list``: ``[type_name]`` when the first
-  accounting host has scoped rows of that type, else ``[]``.
+  ``[type_name]`` when the first accounting host has scoped rows of that
+  type, else ``[]``.
 
   Args:
     jt (Any): ColumnarJobTable.
@@ -116,9 +115,8 @@ def events_units_for_first_host(
   jt: Any, type_name: str, units: dict[tuple[str, str], str] | None
 ) -> list[tuple[str, str]]:
   """
-  ``TypeDetailDataProvider.get_events_units``: distinct ``(event, unit)`` of
-  the first accounting host for ``type_name`` (sorted by event; the ORM
-  returned them in database order).
+  Distinct ``(event, unit)`` of the first accounting host for
+  ``type_name``, sorted by event.
 
   Args:
     jt (Any): ColumnarJobTable.

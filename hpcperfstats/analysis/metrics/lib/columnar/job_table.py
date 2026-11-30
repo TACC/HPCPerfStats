@@ -652,8 +652,7 @@ class ColumnarJobTable:
     fill: bool = True,
   ) -> AggTable:
     """
-    ``jid_table.get_aggregate_df``: per-sample sums of ``val_col`` for the
-    first probe type with rows.
+    Per-sample sums of ``val_col`` for the first probe type with rows.
 
     The pandas path answered this with two engines depending on the time
     chunk (D36): the inline SQL SUM (NULL and over-ceiling samples dropped,
@@ -1314,7 +1313,7 @@ def host_data_table(
 ) -> ColumnarJobTable:
   """
   Single-host table for the host plot: every ``host_data`` row of one host
-  in a time range, no job scope (the ``HostDataProvider`` replacement).
+  in a time range, no job scope.
 
   Groups without a valid sample stay NaN (``coalesce_zero=False``), as the
   single-host aggregates did.
