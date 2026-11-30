@@ -301,7 +301,16 @@ def _pg_session_statement_timeout_for_admin_host_stats_query() -> Iterator[Any]:
     Iterator[Any]: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _pg_session_statement_timeout_for_admin_host_stats_query()
+    Needs live Postgres (opens a transaction and runs ``SET LOCAL``):
+
+    >>> from django.db import connection
+    >>> with (
+    ...   _pg_session_statement_timeout_for_admin_host_stats_query()
+    ... ):  # doctest: +SKIP
+    ...   with connection.cursor() as cursor:
+    ...     _ = cursor.execute("SHOW statement_timeout")
+    ...     cursor.fetchone()[0] != "0"
+    True
   """
   if connection.vendor != "postgresql":
     yield
@@ -958,7 +967,17 @@ def _build_job_list_queryset_from_request(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _build_job_list_queryset_from_request(None, [], True, None)
+    >>> from django.test import RequestFactory
+    >>> req = RequestFactory().get(
+    ...   "/api/jobs/", {"queue": "normal", "order_by": "-runtime"}
+    ... )
+    >>> qs, fields, cur_metrics, order_by = (
+    ...   _build_job_list_queryset_from_request(req)
+    ... )
+    >>> fields
+    {'queue': 'normal', 'order_by': '-runtime'}
+    >>> cur_metrics, order_by, qs.query.order_by
+    ({}, '-runtime', ('-runtime',))
   """
   fields = request.GET.dict()
   fields = {k: v for k, v in fields.items() if v}
@@ -1050,7 +1069,17 @@ def _full_page_cache_url_digests_for_request_paths(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _full_page_cache_url_digests_for_request_paths(None, None)
+    >>> import hashlib
+    >>> from django.test import RequestFactory
+    >>> req = RequestFactory().get("/")
+    >>> digests = _full_page_cache_url_digests_for_request_paths(
+    ...   req, ["api/x/"]
+    ... )
+    >>> sorted(digests) == sorted(
+    ...   hashlib.md5(uri).hexdigest()
+    ...   for uri in (b"http://testserver/api/x/", b"https://testserver/api/x/")
+    ... )
+    True
   """
   factory = RequestFactory()
   host = request.get_host() or "localhost"
@@ -1088,7 +1117,17 @@ def _delete_django_cache_page_entries_for_request(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _delete_django_cache_page_entries_for_request(None, None)
+    >>> from django.conf import settings
+    >>> from django.core.cache import cache
+    >>> from django.test import RequestFactory
+    >>> from django.utils.cache import _generate_cache_header_key
+    >>> page = RequestFactory().get("/api/x/")
+    >>> prefix = settings.CACHE_MIDDLEWARE_KEY_PREFIX
+    >>> cache.set(_generate_cache_header_key(prefix, page), [])
+    >>> _delete_django_cache_page_entries_for_request(page, ["/api/x/"])
+    1
+    >>> _delete_django_cache_page_entries_for_request(page, ["/api/x/"])
+    0
   """
   factory = RequestFactory()
   host = request.get_host() or "localhost"
@@ -1134,7 +1173,27 @@ def _valkey_delete_cache_page_keys_matching_digests(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _valkey_delete_cache_page_keys_matching_digests(None, None)
+    >>> class _Client:
+    ...   def __init__(self):
+    ...     self.keys = {
+    ...       b":1:views.decorators.cache.cache_page.p.GET.abc123.d41d": 1,
+    ...       b":1:views.decorators.cache.cache_page.p.GET.zzz999.d41d": 1,
+    ...       b":1:job_plots.abc123": 1,
+    ...     }
+    ...
+    ...   def scan_iter(self, match=None, count=None):
+    ...     return list(self.keys)
+    ...
+    ...   def delete(self, key):
+    ...     return int(self.keys.pop(key, None) is not None)
+    >>> client = _Client()
+    >>> _valkey_delete_cache_page_keys_matching_digests(client, {"abc123"})
+    1
+    >>> sorted(client.keys)  # doctest: +NORMALIZE_WHITESPACE
+    [b':1:job_plots.abc123',
+     b':1:views.decorators.cache.cache_page.p.GET.zzz999.d41d']
+    >>> _valkey_delete_cache_page_keys_matching_digests(None, {"abc123"})
+    0
   """
   if not digests or client is None or not hasattr(client, "scan_iter"):
     return 0
@@ -1922,17 +1981,13 @@ def test_login_user(request: Any) -> Any:
 
   Examples:
     >>> from unittest.mock import patch
-    >>> from django.http import Http404
     >>> from django.test import RequestFactory
     >>> req = RequestFactory().get("/api/test-login/user/")
     >>> with patch(
     ...   "hpcperfstats.site.lib.machine.test_login.cfg.get_separate_test_login",
     ...   return_value=False,
     ... ):
-    ...   try:
-    ...     test_login_user(req)
-    ...   except Http404:
-    ...     404
+    ...   test_login_user(req).status_code
     404
   """
   require_separate_test_login()
@@ -2614,7 +2669,13 @@ def _job_list_metric_hist_pair(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _job_list_metric_hist_pair(None, None, None, None, None, None)
+    >>> import pandas as pd
+    >>> df = pd.DataFrame({"runtime": [10.0, 20.0, 30.0, 40.0]})
+    >>> thumb, full = _job_list_metric_hist_pair(
+    ...   df, "runtime", "Runtime [s]", "Runtime", (280, 200), (600, 400)
+    ... )
+    >>> (thumb.width, thumb.height), (full.width, full.height)
+    ((280, 200), (600, 400))
   """
   tw, th = thumb_wh
   fw, fh = full_wh
@@ -2847,7 +2908,16 @@ def _build_metric_histogram_payload(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _build_metric_histogram_payload(None, None, None, None, [], [])
+    >>> import pandas as pd
+    >>> df = pd.DataFrame({"runtime": [10.0, 20.0, 30.0, 40.0]})
+    >>> hist_metrics = [("runtime", "Runtime [s]")]
+    >>> out = _build_metric_histogram_payload(df, hist_metrics, "runtime", 4)
+    >>> out["metric"], out["nj"], out["plot_unavailable_reason"]
+    ('runtime', 4, None)
+    >>> sorted(out["plot_item_thumb"])
+    ['doc', 'root_id', 'target_id', 'version']
+    >>> _build_metric_histogram_payload(df, hist_metrics, "cpi", 4) is None
+    True
   """
   label = None
   for m, lbl in hist_metrics:
@@ -4575,7 +4645,14 @@ def _compute_job_monitor_gpu_for_username(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _compute_job_monitor_gpu_for_username(None, None, None, None)
+    Needs live Postgres (``metrics_data`` rows) and the site cache:
+
+    >>> from datetime import datetime, timezone
+    >>> start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    >>> _compute_job_monitor_gpu_for_username(  # doctest: +SKIP
+    ...   "alice", 7, start, 300
+    ... )["username"]
+    'alice'
   """
 
   def _compute_user_gpu() -> Any:
