@@ -8,6 +8,11 @@ Attributes:
     entries pickled by the previous release are never read.
   PAGE_CACHE_KEY_PREFIX: ``key_prefix`` that ``dynamic_cache_page`` and the
     staff page-cache invalidation build keys with.
+  CACHE_IDENTITY_HEADER: Request header, set only by the middleware, that
+    names the caller (``username|is_staff``); listed in ``Vary`` so every
+    cached entry belongs to one identity.
+  CACHE_IDENTITY_META: ``request.META`` key Django reads for
+    ``CACHE_IDENTITY_HEADER``.
   _UNPICKLE_ERRORS: Exceptions ``pickle.loads`` raises for an entry written
     by other code (removed or renamed class or module, truncated bytes).
   _logged_unpickle_prefixes: Key prefixes already warned about in this
@@ -22,12 +27,15 @@ from typing import Any
 
 from django.core.cache import caches
 from django.middleware.cache import CacheMiddleware
+from django.utils.cache import patch_vary_headers
 from django.utils.decorators import decorator_from_middleware_with_args
 
 logger = logging.getLogger(__name__)
 
 PAGE_CACHE_KEY_VERSION = 2
 PAGE_CACHE_KEY_PREFIX = f"page-v{PAGE_CACHE_KEY_VERSION}"
+CACHE_IDENTITY_HEADER = "X-Hpc-Cache-Identity"
+CACHE_IDENTITY_META = "HTTP_X_HPC_CACHE_IDENTITY"
 
 _UNPICKLE_ERRORS = (
   pickle.UnpicklingError,
@@ -138,7 +146,9 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
   sets ``page_timeout`` from ``timeout_resolver(request)`` before storing
   (None when the resolver raises), and reads through
   ``_MissOnUnpickleErrorCache`` so an entry that no longer unpickles is a
-  miss instead of an HTTP 500.
+  miss instead of an HTTP 500. It also authenticates before the cache lookup
+  and keys every entry by caller identity, so a cached response is never
+  served to another user or to an unauthenticated request.
 
   Attributes:
     _timeout_resolver: Callable taking the request and returning the page
@@ -194,6 +204,45 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
     """
     return _MissOnUnpickleErrorCache(caches[self.cache_alias], self.key_prefix)
 
+  def process_request(self, request: Any) -> Any:
+    """
+    Authenticate, then look up the cache entry for this caller only.
+
+    Django's ``FetchFromCacheMiddleware.process_request`` returns a cached
+    response before the view runs, keyed by URL and the response's ``Vary``
+    headers. Here the canonical ``api._require_auth`` runs first: an
+    unauthenticated request skips the cache (the view returns its own 401),
+    and an authenticated one gets a server-set ``CACHE_IDENTITY_HEADER`` of
+    ``username|is_staff`` that the stored entry varies on. A client-sent
+    value of that header is discarded.
+
+    Args:
+      request (Any): Django ``HttpRequest`` with ``session`` attached by
+        ``SessionMiddleware``.
+
+    Returns:
+      Any: Cached ``HttpResponse`` on a hit for this identity, else ``None``.
+
+    Examples:
+      >>> from django.test import RequestFactory
+      >>> mw = DynamicTimeoutCacheMiddleware(lambda r: None)
+      >>> req = RequestFactory().get("/api/x/", HTTP_X_HPC_CACHE_IDENTITY="a|1")
+      >>> req.session = {}
+      >>> mw.process_request(req) is None, CACHE_IDENTITY_META in req.META
+      (True, False)
+    """
+    from . import api  # api imports this module at load time
+
+    request.META.pop(CACHE_IDENTITY_META, None)
+    if api._require_auth(request) is not None:
+      request._cache_update_cache = False
+      return None
+    session = getattr(request, "session", {})
+    request.META[CACHE_IDENTITY_META] = (
+      f"{session.get('username', '')}|{int(bool(session.get('is_staff')))}"
+    )
+    return super().process_request(request)
+
   def process_response(self, request: Any, response: Any) -> Any:
     """
     Process the response.
@@ -222,6 +271,8 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
         self.page_timeout = self._timeout_resolver(request)
       except Exception:
         self.page_timeout = None
+    if CACHE_IDENTITY_META in request.META:
+      patch_vary_headers(response, (CACHE_IDENTITY_HEADER,))
     return super().process_response(request, response)
 
 
