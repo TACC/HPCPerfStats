@@ -306,7 +306,8 @@ class JobFrame:
   def from_records(cls, jid: str, records: Iterable[Sequence[Any]]) -> JobFrame:
     """
     Build a frame from ``(time_us, host, type, event, dev, owned, value, arc,
-    delta)`` records (tests and the NumPy decoder).
+    delta)`` records. Tests and doctests build frames with this constructor;
+    the COPY fetch builds them with ``build_job_frame``.
 
     ``dev`` None is the empty device; float None is NaN.
 
