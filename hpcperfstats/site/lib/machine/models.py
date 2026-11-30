@@ -1,6 +1,11 @@
 """
 The database models of hpcperfstats: job_data, metrics_data, host_data,
 proc_data and job_affinity. Maps to TimescaleDB/PostgreSQL tables.
+
+Attributes:
+  PAYLOAD_ENCODING_GZIP_JSON: ``payload_encoding`` value of the
+    ``job_plot_artifact``, ``job_detail_artifact`` and
+    ``public_metrics_artifact`` rows: gzip-compressed UTF-8 JSON.
 """
 
 from __future__ import annotations
@@ -14,6 +19,8 @@ from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
+
+PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 
 
 class job_data(models.Model):

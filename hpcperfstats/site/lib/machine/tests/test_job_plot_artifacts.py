@@ -44,6 +44,35 @@ def test_json_item_to_compressed_payload_roundtrip():
   assert out == big
 
 
+@pytest.mark.django_db(databases=[])
+def test_payload_encoding_gzip_json_defined_once_in_models():
+  import ast
+  import inspect
+
+  from hpcperfstats.site.lib.machine import (
+    job_detail_artifacts,
+    job_plot_artifacts,
+    models,
+    public_metrics_artifacts,
+  )
+
+  assert models.PAYLOAD_ENCODING_GZIP_JSON == "gzip_json"
+  for mod in (
+    job_plot_artifacts,
+    job_detail_artifacts,
+    public_metrics_artifacts,
+  ):
+    assert mod.PAYLOAD_ENCODING_GZIP_JSON is models.PAYLOAD_ENCODING_GZIP_JSON
+    assigned = {
+      t.id
+      for node in ast.parse(inspect.getsource(mod)).body
+      if isinstance(node, ast.Assign)
+      for t in node.targets
+      if isinstance(t, ast.Name)
+    }
+    assert "PAYLOAD_ENCODING_GZIP_JSON" not in assigned, mod.__name__
+
+
 def test_decompress_plot_item_dict_rejects_unknown_encoding():
   with pytest.raises(ValueError, match="Unsupported"):
     decompress_plot_item_dict(b"x", "unknown_codec")

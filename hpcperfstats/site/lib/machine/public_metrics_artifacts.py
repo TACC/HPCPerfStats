@@ -17,7 +17,6 @@ task) and **completes** that pass before starting job-based metrics.
 Attributes:
   APP_PUBLIC_METRICS_SCHEMA_VERSION: Attribute.
   EF_HIST_BIN_EDGES: Attribute.
-  PAYLOAD_ENCODING_GZIP_JSON: Attribute.
   PUBLIC_EF_MONTH_DAILY: Attribute.
   PUBLIC_EF_YEAR_WEEKLY: Attribute.
   _PUBLIC_EF_KIND_MONTH: Attribute.
@@ -47,6 +46,7 @@ from django.db.models import F, Max, Min, Q
 from django.db.utils import OperationalError
 
 from hpcperfstats.site.lib.machine.models import (
+  PAYLOAD_ENCODING_GZIP_JSON,
   job_data,
   public_metrics_artifact,
 )
@@ -54,8 +54,6 @@ from hpcperfstats.site.lib.machine.models import (
 logger = logging.getLogger(__name__)
 
 APP_PUBLIC_METRICS_SCHEMA_VERSION = 2
-
-PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 
 # Expansion-factor aggregates derived from scheduler timestamps only (see Carlson EF definitions).
 PUBLIC_EF_MONTH_DAILY = "ef_month_daily"

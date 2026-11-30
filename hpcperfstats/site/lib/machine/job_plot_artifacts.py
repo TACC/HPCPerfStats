@@ -10,7 +10,6 @@ Attributes:
   JOB_PLOT_LAYOUT_NORMAL: Attribute.
   JOB_PLOT_LAYOUT_ZOOM_V3: Attribute.
   LIVE_DISTINCT_SQL_PROBE_ENABLED: When True, freshen via SQL; production False.
-  PAYLOAD_ENCODING_GZIP_JSON: Attribute.
   ARTIFACT_BUILD_RETRY_LIMIT: Builds a failing artifact gets before its
     failure payload is stored under the real fingerprint (terminal).
   logger: Attribute.
@@ -45,7 +44,7 @@ from .bokeh_plot_layout import (
   _apply_zoom_layout_to_bokeh_model,
   _apply_zoom_layout_to_json_item,
 )
-from .models import job_data, job_plot_artifact
+from .models import PAYLOAD_ENCODING_GZIP_JSON, job_data, job_plot_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +196,6 @@ JOB_PLOT_KINDS: tuple[str, ...] = tuple(JOB_PLOT_KIND_SPECS.keys())
 
 JOB_PLOT_LAYOUT_NORMAL = "normal"
 JOB_PLOT_LAYOUT_ZOOM_V3 = "zoom_v3"
-
-PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 
 # Bump when plot artifact semantics change (independent of Bokeh version).
 # See hpcperfstats/cursor-rules/job-plot-artifacts-caching.mdc and machine/tests/test_job_plot_artifacts.py.

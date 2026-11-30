@@ -6,7 +6,6 @@ Attributes:
   ARTIFACT_KIND_JOB_DETAIL: Attribute.
   ARTIFACT_KIND_MULTIPRECISION_MIX: Attribute.
   ARTIFACT_KIND_TYPE_DETAIL: Attribute.
-  PAYLOAD_ENCODING_GZIP_JSON: Attribute.
   _CPU_MULTIPRECISION_MIX_IDLE_REASON: Blank CPU pie reason when its inputs
     were sampled but every value is 0 (idle job).
   _CPU_MULTIPRECISION_MIX_UNAVAILABLE_REASON: Attribute.
@@ -86,11 +85,10 @@ from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   artifact_build_failure_fingerprint,
 )
 
-from .models import job_data, job_detail_artifact
+from .models import PAYLOAD_ENCODING_GZIP_JSON, job_data, job_detail_artifact
 
 logger = logging.getLogger(__name__)
 
-PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 ARTIFACT_KIND_JOB_DETAIL = "job_detail"
 ARTIFACT_KIND_TYPE_DETAIL = "type_detail"
 ARTIFACT_KIND_MULTIPRECISION_MIX = "multiprecision_mix"
