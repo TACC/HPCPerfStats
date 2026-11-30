@@ -814,7 +814,6 @@ def _fetch_sentinel_run_shares(
   *,
   window_hours: int,
   now: datetime,
-  host_batch_size: int | None = None,
 ) -> list[dict[str, Any]]:
   """
   Window share of each host/type/event/code's sentinel runs.
@@ -827,8 +826,6 @@ def _fetch_sentinel_run_shares(
     fqdns (Sequence[str]): Sampled hosts.
     window_hours (int): Lookback hours.
     now (datetime): Window end.
-    host_batch_size (int | None): Hosts per query; ``HOST_BATCH_SIZE`` when
-      None. Test seam; every current caller uses the default.
 
   Returns:
     list[dict[str, Any]]: ``fqdn``, ``type``, ``event``, ``code``, ``share``.
@@ -843,7 +840,7 @@ def _fetch_sentinel_run_shares(
   hi = now.timestamp()
   lo = hi - window_s
   start = datetime.fromtimestamp(lo, tz=UTC)
-  batch = max(1, int(host_batch_size or HOST_BATCH_SIZE))
+  batch = HOST_BATCH_SIZE
   spans: dict[tuple[str, str, str, int], list[tuple[float, float]]] = {}
   hosts = list(fqdns)
   for i in range(0, len(hosts), batch):

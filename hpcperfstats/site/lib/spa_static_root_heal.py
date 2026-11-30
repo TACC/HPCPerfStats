@@ -389,25 +389,17 @@ def ensure_spa_shells_in_static_root(
   *,
   static_root: str | Path,
   package_frontend: str | Path,
-  required: Sequence[str] = REQUIRED_SPA_SHELLS,
-  err: TextIO | None = None,
-  out: TextIO | None = None,
 ) -> None:
   """
   Verify or auto-heal SPA shells under ``STATIC_ROOT/frontend``.
 
-  Raises ``SystemExit(1)`` when shells remain missing after an attempted heal
-  (or when the package frontend lacks required shells).
+  Checks ``REQUIRED_SPA_SHELLS``; progress goes to stdout and diagnostics to
+  stderr. Raises ``SystemExit(1)`` when shells remain missing after an
+  attempted heal (or when the package frontend lacks required shells).
 
   Args:
     static_root (str | Path): Django ``STATIC_ROOT``.
     package_frontend (str | Path): Image package ``static/frontend`` tree.
-    required (Sequence[str]): Shell paths relative to a frontend root.
-      Test seam; every current caller uses ``REQUIRED_SPA_SHELLS``.
-    err (TextIO | None): Diagnostics stream; ``None`` means stderr.
-      Test seam; every current caller uses the default.
-    out (TextIO | None): Progress stream; ``None`` means stdout.
-      Test seam; every current caller uses the default.
 
   Returns:
     None
@@ -420,8 +412,9 @@ def ensure_spa_shells_in_static_root(
     ...   static_root=settings.STATIC_ROOT, package_frontend=pkg
     ... )
   """
-  err_stream = err if err is not None else sys.stderr
-  out_stream = out if out is not None else sys.stdout
+  required = REQUIRED_SPA_SHELLS
+  err_stream = sys.stderr
+  out_stream = sys.stdout
   dest_frontend = Path(static_root) / "frontend"
   package = Path(package_frontend)
   missing = missing_required_shells(dest_frontend, required)
