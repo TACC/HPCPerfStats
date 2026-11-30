@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -8754,12 +8755,29 @@ def test_compress_yield_never_removes_live_zst(tmp_path, monkeypatch):
   def _yield_now(*_a, **_k):
     raise DayCloseYieldError(tar_p, phase="seal", reason="test")
 
+  # The yield is only polled while zstd runs. Real zstd refuses the existing
+  # -o target and exits 1 at once; under load it was gone before the first
+  # poll and the test saw CalledProcessError. A stand-in that runs until
+  # killed makes the first poll take the yield path every time.
+  procs = []
+
+  def _popen_running(cmd, **kwargs):
+    assert cmd[cmd.index("-o") + 1] == str(live)
+    procs.append(
+      subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)"], **kwargs
+      )
+    )
+    return procs[-1]
+
+  monkeypatch.setattr(zc, "_popen_zstd", _popen_running)
   monkeypatch.setattr(coop, "check_day_close_yield_or_continue", _yield_now)
   with pytest.raises(DayCloseYieldError):
     zc.zstd_compress_tar_to_file(
       tar_p, str(live), 1, 3, tgz_archive_dir=str(tmp_path)
     )
-  assert live.exists(), "yield cleanup must only remove temp outputs"
+  assert procs[0].wait(timeout=60) < 0, "the yield kills the compressor"
+  assert live.read_bytes() == b"sealed bytes", "yield must keep the live zst"
 
 
 def test_iter_tar_members_is_a_plain_iterator(tmp_path):
