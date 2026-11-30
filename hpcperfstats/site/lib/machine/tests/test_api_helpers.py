@@ -461,13 +461,21 @@ class TestPageCacheHelpers:
     )
 
 
-class TestJSONResponseAndSiteCacheTimeout:
-  def test_json_response_json_method(self):
-    from hpcperfstats.site.lib.machine.api import _JSONResponse
+class TestHistogramViewsReturnPlainResponse:
+  def test_missing_group_returns_plain_drf_response(self):
+    from rest_framework.response import Response
 
-    resp = _JSONResponse({"ok": True})
-    assert resp.json() == {"ok": True}
+    from hpcperfstats.site.lib.machine import api
 
+    request = RequestFactory().get("/api/jobs/histograms/")
+    with patch.object(api, "check_for_tokens", return_value=True):
+      resp = api.job_list_histograms(request)
+    assert resp.status_code == status.HTTP_400_BAD_REQUEST
+    assert type(resp) is Response
+    assert resp.data["allowed_groups"] == ["metric"]
+
+
+class TestSiteResponseCacheTimeout:
   def test_site_response_cache_timeout_delegates(self):
     from hpcperfstats.site.lib.machine import api
 

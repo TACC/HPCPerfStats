@@ -51,7 +51,7 @@ def test_job_list_histograms_uses_full_nj_when_large():
     response = job_list_histograms(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["nj"] == over_nj
   assert data["histogram_nj"] == over_nj
   assert data["histogram_sampled"] is False
@@ -202,7 +202,7 @@ def test_job_list_histograms_batch_uses_full_nj_when_large():
     response = job_list_histograms_batch(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["nj"] == over_nj
   assert data["histogram_nj"] == over_nj
   assert data["histogram_sampled"] is False

@@ -5,6 +5,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pandas as pd
 import pytest
 from django.test import RequestFactory, override_settings
+from rest_framework.response import Response
 
 
 class TestJobListHistogramsView:
@@ -39,7 +40,7 @@ class TestJobListHistogramsView:
       response = job_list_histograms(request)
 
     assert response.status_code == 400
-    data = response.json()
+    data = response.data
     assert data["error"] == "Unknown group 'queue'."
     assert data["allowed_groups"] == ["metric"]
 
@@ -57,7 +58,8 @@ class TestJobListHistogramsView:
       response = job_list_histograms(request)
 
     assert response.status_code == 400
-    data = response.json()
+    assert type(response) is Response
+    data = response.data
     assert data["error"] == "Missing 'group' parameter."
     assert data["allowed_groups"] == ["metric"]
 
@@ -84,7 +86,7 @@ class TestJobListHistogramsView:
       response = job_list_histograms(request)
 
     assert response.status_code == 200
-    data = response.json()
+    data = response.data
     assert data["group"] == "metric"
     assert data["metric"] == "runtime"
     assert data["nj"] == 0
@@ -134,7 +136,7 @@ def test_metric_group_null_plot_items_when_job_hist_returns_none():
     response = job_list_histograms(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["group"] == "metric"
   assert data["metric"] == "runtime"
   assert data["plot_item_thumb"] is None
@@ -251,7 +253,7 @@ def test_metric_group_invalid_json_payload_is_replaced_with_unavailable_reason()
     response = job_list_histograms(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["group"] == "metric"
   assert data["plot_item_thumb"] is None
   assert data["plot_item_full"] is None
@@ -299,7 +301,7 @@ def test_job_list_histograms_batch_returns_multiple_metrics():
     response = job_list_histograms_batch(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["nj"] == 2
   assert len(data["histograms"]) == 2
 
@@ -331,7 +333,7 @@ def test_batch_nj_zero_returns_stub_per_requested_metric():
     response = job_list_histograms_batch(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert data["nj"] == 0
   assert len(data["histograms"]) == 3
   metrics = {row["metric"] for row in data["histograms"]}
@@ -382,7 +384,7 @@ def test_batch_never_omits_requested_metric_when_payload_builder_returns_none():
     response = job_list_histograms_batch(request)
 
   assert response.status_code == 200
-  data = response.json()
+  data = response.data
   assert len(data["histograms"]) == 2
   assert data["histograms"][0]["metric"] == "runtime"
   assert data["histograms"][1]["metric"] == "unknown_metric"
@@ -572,9 +574,7 @@ class TestJobListNoHistogramsInResponse:
 
     # With empty DB we may get 404 (no data) or 200 (empty list)
     if response.status_code == 200:
-      data = getattr(response, "data", None)
-      if data is None:
-        data = response.json()
+      data = response.data
       assert "script" not in data, (
         "job_list must not return script (use histograms endpoint)"
       )

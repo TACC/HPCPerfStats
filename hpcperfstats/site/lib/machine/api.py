@@ -80,28 +80,6 @@ def _staff_api_opaque_error(context: str, exc: BaseException) -> str:
   return f"{context}; see server logs for details."
 
 
-class _JSONResponse(Response):
-  """
-  Response subclass with a json() helper for unit tests.
-
-  Django's test client adds a json() method on response objects, but when
-  calling views directly (as these tests do) we get the raw DRF Response.
-  Providing json() keeps tests readable without changing production behavior.
-  """
-
-  def json(self) -> Any:
-    """
-    Return the JSON-serializable payload.
-
-    Returns:
-      Any: Value produced by this call (type depends on inputs).
-
-    Examples:
-      >>> _JSONResponse().json()  # doctest: +SKIP
-    """
-    return self.data
-
-
 from hpcperfstats.analysis.metrics.lib.gen.jid_table import _as_host_data_fqdn
 from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
   job_is_shared_node,
@@ -124,7 +102,7 @@ from .admin_monitor_ingest_coverage import (
 )
 from .admin_monitor_telemetry_health import compute_telemetry_health
 from .bokeh_plot_layout import _apply_zoom_layout_to_json_item
-from .cache_middleware import dynamic_cache_page
+from .cache_middleware import PAGE_CACHE_KEY_PREFIX, dynamic_cache_page
 from .cache_utils import (
   KEY_ADMIN_CACHE_STATS,
   KEY_ADMIN_HOST_STATS,
@@ -1115,7 +1093,7 @@ def _delete_django_cache_page_entries_for_request(
   factory = RequestFactory()
   host = request.get_host() or "localhost"
   deleted = 0
-  key_prefix = settings.CACHE_MIDDLEWARE_KEY_PREFIX
+  key_prefix = PAGE_CACHE_KEY_PREFIX
   for raw_path in paths:
     path = raw_path if (raw_path or "").startswith("/") else f"/{raw_path}"
     for secure in (False, True):
@@ -1123,7 +1101,7 @@ def _delete_django_cache_page_entries_for_request(
       hk = _generate_cache_header_key(key_prefix, req)
       if cache.delete(hk):
         deleted += 1
-      ck = get_cache_key(req)
+      ck = get_cache_key(req, key_prefix)
       if ck is not None:
         if cache.delete(ck):
           deleted += 1
@@ -2933,7 +2911,7 @@ def job_list_histograms(request: Any) -> Any:
     return err
   group = (request.GET.get("group") or "").strip()
   if not group:
-    return _JSONResponse(
+    return Response(
       {
         "error": "Missing 'group' parameter.",
         "allowed_groups": ["metric"],
@@ -2950,7 +2928,7 @@ def job_list_histograms(request: Any) -> Any:
     # Preserve a consistent shape even when no jobs match the filter.
     if group == "metric":
       metric_name = (request.GET.get("metric") or "").strip()
-      return _JSONResponse(
+      return Response(
         {
           "group": "metric",
           "metric": metric_name or None,
@@ -2961,7 +2939,7 @@ def job_list_histograms(request: Any) -> Any:
           "plot_unavailable_reason": "No jobs matched this query.",
         }
       )
-    return _JSONResponse(
+    return Response(
       {
         "error": f"Unknown group '{group}'.",
         "allowed_groups": ["metric"],
@@ -2991,9 +2969,9 @@ def job_list_histograms(request: Any) -> Any:
         status=status.HTTP_400_BAD_REQUEST,
       )
     payload.update(hist_meta)
-    return _JSONResponse(payload)
+    return Response(payload)
 
-  return _JSONResponse(
+  return Response(
     {
       "error": f"Unknown group '{group}'.",
       "allowed_groups": ["metric"],
@@ -3035,7 +3013,7 @@ def job_list_histograms_batch(request: Any) -> Any:
   histograms = _build_histogram_batch_entries(
     metric_names, nj, plot_qs, cur_metrics
   )
-  return _JSONResponse({**hist_meta, "histograms": histograms})
+  return Response({**hist_meta, "histograms": histograms})
 
 
 def _include_filter_options(request: Any) -> Any:
