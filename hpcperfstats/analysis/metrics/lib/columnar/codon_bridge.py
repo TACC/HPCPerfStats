@@ -230,6 +230,43 @@ def _deepbind_libomp(directory: str) -> None:
     ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND | os.RTLD_GLOBAL)
 
 
+def _foreign_codon_runtime(directory: str) -> str | None:
+  """
+  Path of a ``libcodonrt.so`` this process mapped from another directory.
+
+  The pyext's ``libcodonrt.so`` dependency binds by SONAME to a runtime that
+  is already loaded (the sync_timedb parse bake), while
+  :func:`_enable_gc_thread_registration` maps a second, unused Boehm GC by
+  path. Kernel threads then allocate on a collector they never registered
+  with and crash or hang, so one baked Codon runtime is allowed per process.
+
+  Args:
+    directory (str): Pyext directory holding this bake's ``libcodonrt.so``.
+
+  Returns:
+    str | None: The foreign runtime path, or None (also when
+    ``/proc/self/maps`` is unreadable).
+
+  Examples:
+    >>> _foreign_codon_runtime("/nonexistent") is None
+    True
+  """
+  own = os.path.realpath(os.path.join(directory, "libcodonrt.so"))
+  try:
+    with open("/proc/self/maps", encoding="utf-8", errors="replace") as fh:
+      paths = {line.split(maxsplit=5)[-1].strip() for line in fh}
+  except OSError:
+    return None
+  return next(
+    (
+      p
+      for p in sorted(paths)
+      if os.path.basename(p) == "libcodonrt.so" and os.path.realpath(p) != own
+    ),
+    None,
+  )
+
+
 def _gc_enter() -> None:
   """
   Register the calling thread with Boehm on its outermost kernel call.
@@ -294,6 +331,11 @@ def _probe_locked() -> None:
   if not os.path.isfile(os.path.join(directory, PYEXT_SO)):
     _state.module = False
     _state.reason = f"missing_so dir={directory}"
+    return
+  foreign = _foreign_codon_runtime(directory)
+  if foreign:
+    _state.module = False
+    _state.reason = f"other_codon_runtime_loaded path={foreign}"
     return
   if directory not in sys.path:
     sys.path.insert(0, directory)

@@ -921,3 +921,41 @@ def test_bake_script_requires_gil_off_smoke() -> None:
     / "codon"
     / "pyext_ft_init.c"
   ).read_text(encoding="utf-8")
+
+
+def test_other_codon_runtime_loaded_keeps_cpython_path(
+  tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Another bake's ``libcodonrt.so`` already mapped (update_metrics kernels):
+  the parse pyext would bind to that runtime's Boehm GC while threads
+  register with a second copy, so the bridge refuses the import and stays
+  boot-disabled (CPython path), never raising."""
+  import mmap
+  from pathlib import Path
+
+  if not Path("/proc/self/maps").is_file():
+    pytest.skip("needs /proc/self/maps")
+  own = tmp_path / "codon_parse"
+  own.mkdir()
+  other = tmp_path / "codon_metrics"
+  other.mkdir()
+  lib = other / "libcodonrt.so"
+  lib.write_bytes(b"\0" * mmap.PAGESIZE)
+  monkeypatch.setattr(bridge, "CODON_PARSE_DIR", str(own))
+  monkeypatch.setattr(sys, "path", list(sys.path))
+  monkeypatch.delenv(bridge.CODON_EXT_ENV, raising=False)
+  monkeypatch.delenv(bridge.CODON_FORCE_DISABLE_ENV, raising=False)
+  monkeypatch.setattr(
+    bridge.importlib,
+    "import_module",
+    lambda name: pytest.fail(f"imported {name}"),
+  )
+  with lib.open("rb") as fh, mmap.mmap(fh.fileno(), 0, prot=mmap.PROT_READ):
+    assert bridge._foreign_codon_runtime(str(own)) == str(lib)
+    assert bridge._foreign_codon_runtime(str(other)) is None
+    assert bridge._load_codon_module() is None
+    assert bridge.codon_ingest_parse_enabled() is False
+    assert bridge.format_codon_parse_startup_line() == (
+      "codon_parse status=disabled reason=other_codon_runtime_loaded "
+      f"path={lib}"
+    )

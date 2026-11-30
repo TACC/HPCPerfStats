@@ -37,6 +37,12 @@ The pyext links the kernel with `-Wl,-rpath,$ORIGIN`, so everything loads from t
 `services-conf/supervisord.conf` sets each `PYTHONPATH`, and both bridges also add their directory to `sys.path` when it exists.
 Do not put a `hpcperfstats_codon_parse.py` stub on `PYTHONPATH`: it shadows the extension.
 
+A process loads one of the two bakes, never both.
+Both ship a `libcodonrt.so` with the same SONAME: the second pyext binds to the runtime already loaded, while its bridge maps its own copy to register threads with Boehm, so kernel threads allocate on a collector they never registered with and crash or hang.
+Each bridge checks `/proc/self/maps` before its import and stays disabled with `reason=other_codon_runtime_loaded path=<libcodonrt.so>` when the other bake's runtime is mapped.
+`hpcperfstats/tests/test_codon_runtime_process_isolation.py` keeps every free-threaded supervisord program and its child processes on one side.
+For the same reason, run the parse parity suites and `test_codon_kernels.py` in separate pytest processes, never in one command.
+
 Both scripts build the same way:
 
 - The kernel compiles with `codon build -release --mcpu=native --linker-flags "-flto=thin" --lib` (never `--disable-native`); the parse kernel exports `feed_and_collapse_fingerprint_c`, `parse_stats_lines_codon_run_c` and the file-session entries.
@@ -132,7 +138,7 @@ print(b.log_codon_parse_startup())"
 
 ### codon_parse status=disabled
 
-The `reason=` names the cause: `extension_unavailable` (no `.so` on the path), `gil_enabled_after_import`, or `HPCPERFSTATS_CODON_PARSE_DISABLE`.
+The `reason=` names the cause: `extension_unavailable` (no `.so` on the path), `gil_enabled_after_import`, `other_codon_runtime_loaded` (the metrics bake's runtime is already in the process), or `HPCPERFSTATS_CODON_PARSE_DISABLE`.
 `HPCPERFSTATS_CODON_PARSE_DISABLE=1` turns the bridge off in tests and soaks and logs `status=disabled reason=HPCPERFSTATS_CODON_PARSE_DISABLE`.
 With the bridge off, ingest runs the CPython parser and the stall signatures are the same.
 
@@ -140,6 +146,7 @@ With the bridge off, ingest runs the CPython parser and the stall signatures are
 
 On the pipeline interpreter a missing `hpcperfstats_codon_metrics.so` logs `codon_metrics status=disabled ... required=1` and the scheduler refuses to start; production has no NumPy fallback.
 Rebuild the image.
+`reason=other_codon_runtime_loaded` means the parse bake's runtime was loaded first in the same process; outside `update_metrics` and its prewarm workers the reductions then use the NumPy reference.
 
 ### Files fail with Codon errors
 

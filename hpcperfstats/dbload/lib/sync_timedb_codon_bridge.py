@@ -36,6 +36,9 @@ Attributes:
   _codon_worker_cv: Condition guarding worker checkout / busy flags.
   _codon_atexit_registered: Whether ``atexit`` kill-only shutdown is registered.
   _codon_load_lock: Serializes the first Codon import and bank warmup.
+  _codon_foreign_runtime: ``libcodonrt.so`` path of another Codon bake
+    already mapped in this process when the probe ran (the import was then
+    refused; boot-disabled, CPython path), else None.
   _gc_lib: Loaded ``libgc`` handle after ``GC_allow_register_threads``.
   _boehm_timing_started: True once Boehm's own collection timer was started.
   _gc_tls: Per-thread Boehm registration flag.
@@ -91,6 +94,7 @@ _codon_workers: list[dict[str, Any]] = []
 _codon_worker_cv = threading.Condition()
 _codon_atexit_registered: bool = False
 _codon_load_lock = threading.Lock()
+_codon_foreign_runtime: str | None = None
 
 
 def _truthy(raw: str | None) -> bool:
@@ -841,6 +845,11 @@ def format_codon_parse_startup_line() -> str:
   if _truthy(os.environ.get(CODON_FORCE_DISABLE_ENV)):
     return "codon_parse status=disabled reason=HPCPERFSTATS_CODON_PARSE_DISABLE"
   mod = _load_codon_module()
+  if mod is None and _codon_foreign_runtime:
+    return (
+      "codon_parse status=disabled reason=other_codon_runtime_loaded "
+      f"path={_codon_foreign_runtime}"
+    )
   if mod is None:
     gil = _is_gil_enabled()
     if gil is True and _codon_probe_done and not _codon_gil_ok:
@@ -946,6 +955,43 @@ def _deepbind_codon_libomp(directory: str = CODON_PARSE_DIR) -> None:
     return
   mode = os.RTLD_NOW | os.RTLD_DEEPBIND | os.RTLD_GLOBAL
   ctypes.CDLL(lib, mode=mode)
+
+
+def _foreign_codon_runtime(directory: str) -> str | None:
+  """
+  Path of a ``libcodonrt.so`` this process mapped from another directory.
+
+  The pyext's ``libcodonrt.so`` dependency binds by SONAME to a runtime that
+  is already loaded (the update_metrics bake), while :func:`_codon_gc_allow`
+  maps a second, unused Boehm GC by path. Parse threads then allocate on a
+  collector they never registered with and crash or hang, so one baked
+  Codon runtime is allowed per process.
+
+  Args:
+    directory (str): Pyext directory holding this bake's ``libcodonrt.so``.
+
+  Returns:
+    str | None: The foreign runtime path, or None (also when
+    ``/proc/self/maps`` is unreadable).
+
+  Examples:
+    >>> _foreign_codon_runtime("/nonexistent") is None
+    True
+  """
+  own = os.path.realpath(os.path.join(directory, "libcodonrt.so"))
+  try:
+    with open("/proc/self/maps", encoding="utf-8", errors="replace") as fh:
+      paths = {line.split(maxsplit=5)[-1].strip() for line in fh}
+  except OSError:
+    return None
+  return next(
+    (
+      p
+      for p in sorted(paths)
+      if os.path.basename(p) == "libcodonrt.so" and os.path.realpath(p) != own
+    ),
+    None,
+  )
 
 
 class _GcStackBase(ctypes.Structure):
@@ -1095,7 +1141,7 @@ def _load_codon_module_locked() -> Any | None:
     >>> _load_codon_module_locked() is None or True  # doctest: +SKIP
     True
   """
-  global _codon_mod, _codon_probe_done, _codon_gil_ok
+  global _codon_mod, _codon_probe_done, _codon_gil_ok, _codon_foreign_runtime
   if _codon_probe_done:
     return None if _codon_mod is False else _codon_mod
   _codon_probe_done = True
@@ -1109,6 +1155,10 @@ def _load_codon_module_locked() -> Any | None:
   # Avoid nested OpenMP under multi-slot Codon entry (bundled libomp).
   os.environ.setdefault("OMP_NUM_THREADS", "1")
   if not os.environ.get(CODON_EXT_ENV):
+    _codon_foreign_runtime = _foreign_codon_runtime(CODON_PARSE_DIR)
+    if _codon_foreign_runtime:
+      _codon_mod = False
+      return None
     _deepbind_codon_libomp()
   try:
     mod = importlib.import_module(mod_name)
