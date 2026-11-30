@@ -95,6 +95,7 @@ Use the **Read** tool on the listed `hpcperfstats/cursor-rules/<file>.mdc` when 
 | Frontend fonts / CSP middleware / SPA asset URLs | `no-cdn-in-production.mdc` |
 | Frontend jest-axe / Playwright axe (`axe-test-utils`, page shell tests) | `frontend-a11y-regression.mdc` |
 | Web-facing pages | `web-pages-e2e-test-maintenance.mdc`, `web-pages-full-e2e-completion-gate.mdc` |
+| `hpcperfstats/site/frontend/app/pub/**`, `hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs`, `services-conf/nginx-static-files.conf`, `services-conf/nginx-edge-security-headers.inc`, `test_web_pages_e2e.py`, `test_web_pages_browser_e2e.py`, `hpcperfstats/tests/public_robots_js_registry.py`, `hpcperfstats/tests/test_public_robots_js_registry.py` | `pub-surface-and-robots-sync.mdc` |
 
 ### Deploy, compose, nginx, docs
 

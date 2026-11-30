@@ -462,6 +462,24 @@ def test_measurement_records_rule_routes_and_is_dual_registered():
   assert lib.rule_dual_registration_issues([str(rule)]) == []
 
 
+def test_pub_surface_rule_routes_and_is_dual_registered():
+  """Every path in the robots rule's globs dispatches it, and it has a row."""
+  for path in (
+    "hpcperfstats/site/frontend/app/pub/[[...slug]]/pub-route-client.tsx",
+    "hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs",
+    "services-conf/nginx-static-files.conf",
+    "services-conf/nginx-edge-security-headers.inc",
+    "hpcperfstats/site/lib/machine/tests/test_web_pages_e2e.py",
+    "hpcperfstats/site/lib/machine/tests/test_web_pages_browser_e2e.py",
+    "hpcperfstats/tests/public_robots_js_registry.py",
+    "hpcperfstats/tests/test_public_robots_js_registry.py",
+  ):
+    rules = triggered_rules_for_paths([f"/repo/HPCPerfStats/{path}"])
+    assert "pub-surface-and-robots-sync.mdc" in rules, path
+  rule = RULES_DIR / "pub-surface-and-robots-sync.mdc"
+  assert lib.rule_dual_registration_issues([str(rule)]) == []
+
+
 def test_triggered_rules_for_cursor_hooks_path():
   rules = triggered_rules_for_paths([HOOK_LIB_PATH])
   assert "testing-best-practices.mdc" in rules

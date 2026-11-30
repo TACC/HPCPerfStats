@@ -614,6 +614,22 @@ HPCPERFSTATS_ROUTER_ENTRIES: list[RouterEntry] = [
     ],
   },
   {
+    "id": "pub_surface_robots",
+    "patterns": [
+      "hpcperfstats/site/frontend/app/pub/**",
+      "hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs",
+      "services-conf/nginx-static-files.conf",
+      "services-conf/nginx-edge-security-headers.inc",
+      "hpcperfstats/site/lib/machine/tests/test_web_pages_e2e.py",
+      "hpcperfstats/site/lib/machine/tests/test_web_pages_browser_e2e.py",
+      "hpcperfstats/tests/public_robots_js_registry.py",
+      "hpcperfstats/tests/test_public_robots_js_registry.py",
+    ],
+    "rules": [
+      "pub-surface-and-robots-sync.mdc",
+    ],
+  },
+  {
     "id": "bokeh_version_upgrade",
     "patterns": [
       "hpcperfstats/site/frontend/package.json",
