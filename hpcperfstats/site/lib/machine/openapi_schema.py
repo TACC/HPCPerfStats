@@ -208,6 +208,7 @@ JOB_LIST_SCHEMA = extend_schema(
     200: os.JobListResponseSerializer,
     **_auth_responses(),
     **_common_error_responses(),
+    503: OpenApiResponse(description="Database temporarily unavailable"),
   },
 )
 

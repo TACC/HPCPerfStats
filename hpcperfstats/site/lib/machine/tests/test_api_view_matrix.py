@@ -290,8 +290,8 @@ class TestJobListView:
       response = api.job_list(request)
     assert response.status_code == 401
 
-  def test_count_statement_timeout_returns_404(self):
-    """Regression: date-browse count timeout must not 500 (web 2026-09-03)."""
+  def test_count_statement_timeout_returns_503(self):
+    """A count timeout is a 503, never a 500 or an empty-search 404."""
     from django.db.utils import OperationalError
 
     from hpcperfstats.site.lib.machine import api
@@ -311,8 +311,8 @@ class TestJobListView:
       ),
     ):
       response = api.job_list(request)
-    assert response.status_code == 404
-    assert response.data["error"] == "No data found for this search request"
+    assert response.status_code == 503
+    assert response.data["error"] == "Job search is temporarily unavailable"
 
   def test_empty_query_returns_zero_jobs(self):
     from hpcperfstats.site.lib.machine import api
@@ -854,7 +854,7 @@ class TestJobPlotsReadyAndLoading:
 
 
 class TestJobListCountFailure:
-  def test_count_exception_returns_404(self):
+  def test_count_exception_returns_503(self):
     from hpcperfstats.site.lib.machine import api
 
     request = RequestFactory().get("/api/jobs/")
@@ -870,7 +870,7 @@ class TestJobListCountFailure:
       ),
     ):
       response = api.job_list(request)
-    assert response.status_code == 404
+    assert response.status_code == 503
 
 
 class TestAdminMonitorView:

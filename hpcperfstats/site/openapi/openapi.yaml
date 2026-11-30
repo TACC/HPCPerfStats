@@ -504,6 +504,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
           description: Server error
+        '503':
+          description: Database temporarily unavailable
   /api/jobs/{jid}/{type_name}/:
     get:
       operationId: jobs_retrieve_3

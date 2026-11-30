@@ -3221,11 +3221,11 @@ def job_list(request: Any) -> Any:
   try:
     nj = job_list_qs.count()
   except Exception:
-    # Database unavailable or other error: behave as if no jobs matched.
+    # A DB failure (e.g. statement timeout) must not read as an empty search.
     logger.exception("job_list: count() failed")
     return Response(
-      {"error": "No data found for this search request"},
-      status=status.HTTP_404_NOT_FOUND,
+      {"error": "Job search is temporarily unavailable"},
+      status=status.HTTP_503_SERVICE_UNAVAILABLE,
     )
 
   qname, filter_summary = build_job_list_qname_and_filter_summary(fields)
