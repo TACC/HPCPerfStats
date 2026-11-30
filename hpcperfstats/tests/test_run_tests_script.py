@@ -91,6 +91,84 @@ def test_no_django_collects_host_tests_and_drops_default_db_tests():
   assert db not in out.splitlines()
 
 
+def test_doctest_mode_runs_doctest_modules_over_in_scope_paths(monkeypatch):
+  runner = _load_runner()
+  captured = {}
+  monkeypatch.setattr(sys, "argv", ["run_tests.py", "--doctest", "-x"])
+  monkeypatch.setattr(
+    "pytest.main",
+    lambda args: captured.setdefault("args", args) or 0,
+  )
+
+  runner.main()
+
+  args = captured["args"]
+  assert args[:7] == [
+    "--doctest-modules",
+    "-q",
+    "-o",
+    "python_functions=",
+    "-o",
+    "python_classes=",
+    "-x",
+  ]
+  assert args[7:] == runner.doctest_module_paths()
+
+
+def test_doctest_mode_collects_only_doctests_from_product_modules():
+  """Product views named ``test_*`` must not be collected as tests."""
+  root = Path(__file__).resolve().parents[2]
+  out = subprocess.run(
+    [
+      sys.executable,
+      "scripts/run_tests.py",
+      "--doctest",
+      "--collect-only",
+      "-q",
+      "-p",
+      "no:cacheprovider",
+    ],
+    cwd=root,
+    capture_output=True,
+    text=True,
+    check=False,
+  ).stdout
+  items = [ln for ln in out.splitlines() if "::" in ln]
+  assert any(ln.endswith("api.test_login_user") for ln in items), out[-2000:]
+  assert not [ln for ln in items if ln.endswith("::test_login_user")]
+  assert not [ln for ln in items if ln.endswith("::test_login_page")]
+
+
+def test_doctest_module_paths_match_the_docstring_inventory_scope():
+  runner = _load_runner()
+  paths = runner.doctest_module_paths()
+
+  for expected in (
+    "hpcperfstats/dbload/sync_timedb.py",
+    "hpcperfstats/lib/dcgm_blank.py",
+    "scripts/run_tests.py",
+    "hpcperfstats-tools/hpcperfstats_tools/__init__.py",
+  ):
+    assert expected in paths
+  for path in paths:
+    parts = path.split("/")
+    assert path.endswith(".py")
+    assert not parts[-1].startswith("test_")
+    assert parts[-1] != "conftest.py"
+    assert not {"tests", "migrations", "codon", "node_modules", "docs"} & set(
+      parts
+    ), path
+
+
+def test_pre_push_runs_the_module_doctests():
+  text = (
+    Path(__file__).resolve().parents[2] / ".pre-commit-config.yaml"
+  ).read_text(encoding="utf-8")
+  hook = text.split("id: python-doctest-pre-push", 1)[1].split("- id:", 1)[0]
+  assert "scripts/run_tests.py --doctest" in hook
+  assert "stages: [pre-push]" in hook
+
+
 def test_test_login_product_module_is_not_collected_by_pytest():
   from hpcperfstats.site.lib.machine import test_login
 

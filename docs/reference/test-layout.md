@@ -8,6 +8,7 @@ It is for developers choosing where to add a test or which suite to run; the com
 - Unit (`python scripts/run_tests.py --no-django`, Vitest `npm test -- --run`): Pure helpers, mocked API views (`django_db(databases=[])`), SPA page shells with jest-axe (`axeSeriousViolations`)
 - Integration (`tests/run_db_pytest_workflow.sh`, `tests/run_valkey_cache_pytest_workflow.sh`): Postgres, Valkey, Timescale
 - E2E (`tests/run_web_e2e_workflow.sh`, `tests/run_pipeline_e2e_workflow.sh`): Browser UX, nginx, full pipeline
+- Doctests (`python scripts/run_tests.py --doctest`, pre-push hook `python-doctest-pre-push`): the docstring `Examples:` of every module in the docstring inventory scope; an example that needs a live database, Valkey or daemon carries `# doctest: +SKIP`, so the run needs no compose (`hpcperfstats/tests/test_run_tests_script.py` pins the scope and the hook)
 
 Prove correctness at the narrowest layer first; escalate only when mocks cannot exercise the contract.
 `--no-django` covers the Unit layer only, so a green run is not a full check ([Run the complete check](../how-to/develop/run-tests.md#run-the-complete-check)).
@@ -47,17 +48,17 @@ Opt-in gates:
 
 ## Runners
 
-| Script                                         | Role                                                                                                      |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `scripts/run_tests.py`                         | Host pytest wrapper                                                                                       |
-| `tests/run_all_compose_workflows.sh`           | Runs the eight compose workflows in order                                                                 |
-| `tests/compose_test_cmd.sh`                    | Project-scoped `podman-compose` command with the test overlay                                             |
-| `tests/run_dev_container_pytest.sh`            | Pytest in the dev container (`--ft` for the free-threaded interpreter, `--exec`, `--mount`)               |
-| `scripts/lib/podman_runtime.sh`                | Canonical rootless runtime, `/data` cache and storage validation, project names, Podman health inspection |
-| `tests/podman_compose_teardown.sh`             | Project-scoped `down -v --remove-orphans`; never a global prune                                           |
-| `tests/verify_podman_project_isolation.sh`     | Positive-control regression proving teardown does not remove unrelated Podman assets                      |
-| `tests/run_podman_development_stack_verify.sh` | Starts and verifies the isolated `hpcperfstats-dev` stack on unprivileged ports                           |
-| `tests/pip_compose_test_extras_fallback.sh`    | Installs the Django, pytest, pytest-django and pytest-cov test floors when the editable install fails     |
+| Script                                         | Role                                                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `scripts/run_tests.py`                         | Host pytest wrapper; `--doctest` runs the in-scope module doctests (also the `python-doctest-pre-push` hook) |
+| `tests/run_all_compose_workflows.sh`           | Runs the eight compose workflows in order                                                                    |
+| `tests/compose_test_cmd.sh`                    | Project-scoped `podman-compose` command with the test overlay                                                |
+| `tests/run_dev_container_pytest.sh`            | Pytest in the dev container (`--ft` for the free-threaded interpreter, `--exec`, `--mount`)                  |
+| `scripts/lib/podman_runtime.sh`                | Canonical rootless runtime, `/data` cache and storage validation, project names, Podman health inspection    |
+| `tests/podman_compose_teardown.sh`             | Project-scoped `down -v --remove-orphans`; never a global prune                                              |
+| `tests/verify_podman_project_isolation.sh`     | Positive-control regression proving teardown does not remove unrelated Podman assets                         |
+| `tests/run_podman_development_stack_verify.sh` | Starts and verifies the isolated `hpcperfstats-dev` stack on unprivileged ports                              |
+| `tests/pip_compose_test_extras_fallback.sh`    | Installs the Django, pytest, pytest-django and pytest-cov test floors when the editable install fails        |
 
 ## Test modules
 
@@ -94,6 +95,7 @@ Modules under `hpcperfstats/tests/` are host unit tests with no Postgres unless 
 - `hpcperfstats/tests/test_codon_exclude_parity.py`: Codon dynamic exclusion; kernel, bridge and IPC cases run on the host venv; the three real-pyext cases need a bake from this tree in `HPCPERFSTATS_CODON_PYEXT_DIR` and the free-threaded 3.14t (the host `.venv` is not, so they skip there)
 - `hpcperfstats/tests/test_codon_parity_registry.py`: Lists every Codon/CPython twin implementation and its parity tests; fails on an unregistered Codon export, a NumPy reference without a twin, or a new direct CPython-parser call site
 - `hpcperfstats/tests/test_codon_canonical_parity.py`, `test_listend_codon_divert.py`: Kernel source vs `IncrementalStatsParser`: legacy CTL/CTR decode, the resume `start_idx` gate (rows, marks, stamps), the `%jobs` arm across file-session windows, `proc`/`host_proc` rows, listend samples
+- `hpcperfstats/tests/test_codon_runtime_process_isolation.py`: no free-threaded supervisord program or spawned child imports both Codon bridges (AST closure, function-local imports included; one allowed lazy edge)
 
 To run the real-pyext parity cases against a bake from this tree:
 

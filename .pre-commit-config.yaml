@@ -185,3 +185,12 @@ repos:
         language: system
         stages: [pre-push]
         pass_filenames: false
+      # Docstring Examples of every in-scope module (run_tests.py --doctest
+      # lists them); live-service examples carry `# doctest: +SKIP`.
+      - id: python-doctest-pre-push
+        name: python module doctests (pre-push)
+        entry: ../.venv/bin/python3 scripts/run_tests.py --doctest
+        language: system
+        stages: [pre-push]
+        files: ^(hpcperfstats/|scripts/|services-conf/|hpcperfstats-tools/hpcperfstats_tools/).*\.py$
+        pass_filenames: false

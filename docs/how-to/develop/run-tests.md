@@ -51,6 +51,20 @@ The host Python environment is the workspace virtualenv one level up, `../.venv`
 - With no options the runner runs `pytest -v hpcperfstats`.
 - Extra arguments go to pytest, for example `python scripts/run_tests.py -k metrics`.
 
+### Run the module doctests
+
+`--doctest` runs the docstring `Examples:` of every in-scope product module through `pytest --doctest-modules`, with the checkout's Django settings and `HPCPERFSTATS_INI`:
+
+```bash
+../.venv/bin/python3 scripts/run_tests.py --doctest
+```
+
+- The module list is the docstring inventory scope (`scripts/python_def_inventory.py`): `hpcperfstats/`, `scripts/`, `services-conf/` and `hpcperfstats-tools/hpcperfstats_tools/`, without tests, migrations, Codon compile units and `docs` trees.
+- It needs no Postgres, Valkey or compose: examples that need a live service carry `# doctest: +SKIP`.
+- Extra arguments go to pytest (for example `-x` or `-k sync_timedb`); the module list stays the same.
+- To run one module: `../.venv/bin/python3 -m pytest --doctest-modules -q <PATH>`.
+- The pre-push hook `python-doctest-pre-push` runs the same command.
+
 You can also run `pytest` directly:
 
 ```bash
@@ -474,7 +488,7 @@ The commit stage runs on staged files:
   When a pattern is intentional (word-split flag lists, printf format variables, literal `$` in grep patterns, trap handlers), add a scoped `# shellcheck disable=SCxxxx  # reason` on that line, never a repo-wide disable.
   `hpcperfstats/tests/test_static_analysis.py::test_shellcheck_clean_on_all_tracked_scripts` guards the tree (it skips when `shellcheck` is not on `PATH`).
 
-The push stage runs frontend `npm run typecheck` and `npm run lint:dead` (knip), and `vulture hpcperfstats scripts/vulture_whitelist.py --min-confidence 80`.
+The push stage runs frontend `npm run typecheck` and `npm run lint:dead` (knip), `vulture hpcperfstats scripts/vulture_whitelist.py --min-confidence 80`, and the module doctests (`scripts/run_tests.py --doctest`, [Run the module doctests](#run-the-module-doctests)) when the push touches Python under their scope.
 Run both stages over the whole tree without committing:
 
 ```bash
