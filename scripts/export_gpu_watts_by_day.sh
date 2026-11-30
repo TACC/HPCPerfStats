@@ -12,6 +12,9 @@
 #
 # Samples outside any job window are still exported, with an empty jid.
 #
+# psql runs in the `db` service through PODMAN_COMPOSE
+# (scripts/lib/podman_runtime.sh; project HPCPERFSTATS_COMPOSE_PROJECT).
+#
 # Usage (from checkout with docker-compose.yaml):
 #   ./scripts/export_gpu_watts_by_day.sh
 #   ./scripts/export_gpu_watts_by_day.sh 7 gpu_watts_last_week.csv
@@ -21,6 +24,8 @@
 #   HPCPERFSTATS_GPU_EXPORT_KEEP_STAGING=1   keep lookup table after run
 #   HPCPERFSTATS_GPU_EXPORT_WORK_MEM=512MB   session work_mem for COPY
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DAYS="${1:-7}"
 OUTFILE="${2:-gpu_watts_last_week.csv}"
@@ -34,15 +39,17 @@ if ! [[ "$DAYS" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-COMPOSE=(docker compose -p hpcperfstats -f docker-compose.yaml)
+# shellcheck source=lib/podman_runtime.sh
+source "${SCRIPT_DIR}/lib/podman_runtime.sh"
+podman_runtime_require
 
 psql_cmd() {
-  "${COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
+  "${PODMAN_COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
     -v ON_ERROR_STOP=1 -c "$1"
 }
 
 psql_at() {
-  "${COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats -Atc "$1"
+  "${PODMAN_COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats -Atc "$1"
 }
 
 # Run SQL and stream COPY stdout to a host file (append or truncate via redirect).
@@ -51,10 +58,10 @@ psql_copy_to() {
   local sql="$1"
   local mode="$2"
   if [[ "$mode" == ">" ]]; then
-    "${COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
+    "${PODMAN_COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
       -v ON_ERROR_STOP=1 -c "$sql" >"$OUTFILE"
   else
-    "${COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
+    "${PODMAN_COMPOSE[@]}" exec -T db psql -h localhost -U hpcperfstats \
       -v ON_ERROR_STOP=1 -c "$sql" >>"$OUTFILE"
   fi
 }

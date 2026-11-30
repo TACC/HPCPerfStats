@@ -6,7 +6,7 @@ It is for operators of a site with GPU nodes; use it when you need raw GPU watta
 ## Prerequisites
 
 - The `db` service is running.
-- The host has a `docker` command that reaches the stack: `scripts/export_gpu_watts_by_day.sh` runs `docker compose -p hpcperfstats -f docker-compose.yaml exec -T db psql`.
+- The host has `podman` and `podman-compose`: `scripts/export_gpu_watts_by_day.sh` runs `psql` through `podman-compose --project-name hpcperfstats exec -T db`, the `PODMAN_COMPOSE` command of `scripts/lib/podman_runtime.sh`, and exits with status 69 when either command is missing.
 - Enough free disk for the CSV in the directory you write it to; every sample is one line.
 
 ## Export the samples
@@ -57,6 +57,7 @@ The first line of the CSV is that header; later days append rows without a heade
 ## Troubleshooting
 
 - `days must be a positive integer` and exit status 2: the first argument is not a whole number above zero.
+- `Required Podman runtime command not found` and exit status 69: `podman` or `podman-compose` is not on `PATH`.
 - `job lookup is empty` and exit status 1: no `job_data` row ended in the window, or every such row has an empty `host_list`; nothing is exported.
 - Every `jid` is empty: the GPU hosts ran no job that ended in the window, or their telemetry windows miss the samples.
 
