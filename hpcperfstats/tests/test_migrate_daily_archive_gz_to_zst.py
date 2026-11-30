@@ -12,6 +12,7 @@ fixtures and require the same accept/refuse answer.
 
 from __future__ import annotations
 
+import fcntl
 import gzip
 import hashlib
 import io
@@ -20,7 +21,6 @@ import re
 import shutil
 import subprocess
 import tarfile
-import time
 from pathlib import Path
 
 import pytest
@@ -261,15 +261,15 @@ def test_parallel_jobs_convert_every_day(daily):
 
 def test_second_concurrent_run_is_refused(daily):
   _write_gz(daily, MEMBERS)
-  lock = daily / ".migrate_daily_archive_gz_to_zst.lock"
-  lock.touch()
-  holder = subprocess.Popen(["flock", str(lock), "sleep", "30"])
+  # Held here, so it is held before the run starts. A background
+  # ``flock ... sleep`` holder given a fixed 0.5 s to start could still be
+  # starting under load, and the run then took the lock itself.
+  fd = os.open(daily / ".migrate_daily_archive_gz_to_zst.lock", os.O_CREAT)
   try:
-    time.sleep(0.5)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     proc = _run(daily, "--apply")
   finally:
-    holder.kill()
-    holder.wait()
+    os.close(fd)
   assert proc.returncode == 2
   assert "another run" in proc.stderr
   assert (daily / f"{DAY}.tar.gz").exists()
