@@ -268,19 +268,6 @@ def amd_df_types_probe_order() -> tuple[str, ...]:
   )
 
 
-def amd_df_type_names() -> tuple[str, ...]:
-  """
-  Amd DataFrame type names.
-
-  Returns:
-    tuple[str, ...]: tuple[str, ...] produced by this call.
-
-  Examples:
-    >>> amd_df_type_names()  # doctest: +SKIP
-  """
-  return amd_df_types_probe_order()
-
-
 def amd_df_bw_event_conv_tries() -> tuple[tuple[tuple[str, ...], float], ...]:
   """
   (events, conv) for AMD DF BW: live beat counters first, then historical MBW.

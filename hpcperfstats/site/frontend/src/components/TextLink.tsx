@@ -18,12 +18,6 @@ export const textLinkVariants = cva(
   },
 );
 
-export function textLinkClassName(
-  ...args: Parameters<typeof textLinkVariants>
-): string {
-  return textLinkVariants(...args);
-}
-
 type TextLinkProps = ComponentPropsWithoutRef<typeof Link> &
   VariantProps<typeof textLinkVariants>;
 

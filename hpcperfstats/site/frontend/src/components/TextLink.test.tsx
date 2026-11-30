@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { TextLink, textLinkClassName } from "./TextLink";
+import { TextLink, textLinkVariants } from "./TextLink";
 
 describe("TextLink", () => {
   it("renders with link styling classes", () => {
@@ -11,8 +11,8 @@ describe("TextLink", () => {
     expect(link).toHaveAttribute("href", "/machine/job/1");
   });
 
-  it("exports textLinkClassName for raw anchors", () => {
-    expect(textLinkClassName()).toContain("text-link");
-    expect(textLinkClassName()).toContain("underline");
+  it("exports textLinkVariants for raw anchors", () => {
+    expect(textLinkVariants()).toContain("text-link");
+    expect(textLinkVariants()).toContain("underline");
   });
 });

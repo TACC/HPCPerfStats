@@ -144,7 +144,7 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_bw_event_conv_tries,
-  amd_df_type_names,
+  amd_df_types_probe_order,
   amd_pmc_type_names,
   arm_dram_bw_event_names,
   arm_est_flops_event_names,
@@ -3516,7 +3516,7 @@ class Metrics:
         MemBwFamily(
           (typ,), df_tries[:1] if typ in AMD_DF_STATS_TYPES else df_tries[::-1]
         )
-        for typ in amd_df_type_names()
+        for typ in amd_df_types_probe_order()
       ),
       MemBwFamily(
         imc_types_probe_order(),

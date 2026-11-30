@@ -4,7 +4,7 @@ import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { ChevronDownIcon } from "lucide-react";
-import { TextLink, textLinkClassName } from "@/components/TextLink";
+import { TextLink, textLinkVariants } from "@/components/TextLink";
 import type { JobListEntry } from "@/api/generated/models/jobListEntry";
 import type { JobListResponse } from "@/api/generated/models/jobListResponse";
 import { useMinWidth } from "@/hooks/use-media-query";
@@ -825,7 +825,7 @@ export default function JobList() {
       {renderPaginationNav("bottom")}
 
       <p className="mt-2 mb-0 text-sm">
-        <a href="#job-list-distributions" onClick={handleJumpToDistributions} className={textLinkClassName()}>
+        <a href="#job-list-distributions" onClick={handleJumpToDistributions} className={textLinkVariants()}>
           Jump to histograms for this list
         </a>
       </p>
@@ -833,7 +833,7 @@ export default function JobList() {
 
       {!isLgUp ? (
         <p className="mt-2 mb-4 text-center text-sm" hidden={listViewTab !== "charts"}>
-          <a href="#job-list-table" onClick={handleBackToJobTable} className={textLinkClassName()}>
+          <a href="#job-list-table" onClick={handleBackToJobTable} className={textLinkVariants()}>
             Continue to job table
           </a>
         </p>

@@ -50,7 +50,7 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_bw_event_conv_tries,
-  amd_df_type_names,
+  amd_df_types_probe_order,
   arm_dram_bw_event_names,
   arm_est_flops_event_names,
   arm_imc_types_probe_order,
@@ -490,7 +490,7 @@ def cpu_roofline_points(jt: Any) -> tuple[RooflinePoints | None, str | None]:
   for pmc_typ in amd_flop_type_names():
     for flop_ev in fp_ops_retired_event_names():
       agg_flops, fsrc = _agg_arc(jt, pmc_typ, [flop_ev], 1e-9)
-      for df_typ in amd_df_type_names():
+      for df_typ in amd_df_types_probe_order():
         tries = (
           amd_df_bw_event_conv_tries()[:1]
           if df_typ in AMD_DF_STATS_TYPES

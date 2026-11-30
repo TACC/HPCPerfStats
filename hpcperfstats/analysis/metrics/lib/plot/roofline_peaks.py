@@ -41,7 +41,7 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   HOST_ROOFLINE_PEAK_TYPE,
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
-  amd_df_type_names,
+  amd_df_types_probe_order,
   amd_pmc_type_names,
   arm_imc_types_probe_order,
   canonical_type_name,
@@ -256,7 +256,7 @@ def infer_cpu_roofline_peak_flops_and_bw_gbps(
       if row is not None:
         return row
 
-  amd_pmc, amd_df = amd_pmc_type_names(), amd_df_type_names()
+  amd_pmc, amd_df = amd_pmc_type_names(), amd_df_types_probe_order()
   hw = host_cpu_hw_type_names()
   has_df = any(t in keys for t in amd_df)
   has_amd_flops = any(t in keys for t in amd_pmc) or any(t in keys for t in hw)
