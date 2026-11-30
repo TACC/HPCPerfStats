@@ -1117,12 +1117,11 @@ def _delete_django_cache_page_entries_for_request(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> from django.conf import settings
     >>> from django.core.cache import cache
     >>> from django.test import RequestFactory
     >>> from django.utils.cache import _generate_cache_header_key
     >>> page = RequestFactory().get("/api/x/")
-    >>> prefix = settings.CACHE_MIDDLEWARE_KEY_PREFIX
+    >>> prefix = PAGE_CACHE_KEY_PREFIX
     >>> cache.set(_generate_cache_header_key(prefix, page), [])
     >>> _delete_django_cache_page_entries_for_request(page, ["/api/x/"])
     1
