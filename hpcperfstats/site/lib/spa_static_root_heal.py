@@ -403,8 +403,11 @@ def ensure_spa_shells_in_static_root(
     static_root (str | Path): Django ``STATIC_ROOT``.
     package_frontend (str | Path): Image package ``static/frontend`` tree.
     required (Sequence[str]): Shell paths relative to a frontend root.
+      Test seam; every current caller uses ``REQUIRED_SPA_SHELLS``.
     err (TextIO | None): Diagnostics stream; ``None`` means stderr.
+      Test seam; every current caller uses the default.
     out (TextIO | None): Progress stream; ``None`` means stdout.
+      Test seam; every current caller uses the default.
 
   Returns:
     None

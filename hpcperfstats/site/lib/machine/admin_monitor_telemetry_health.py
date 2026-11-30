@@ -365,9 +365,11 @@ def build_telemetry_health_payload(
       ``timed_out`` is set so the UI cannot show a false healthy signal.
     error (str | None): Operator-facing error/timeout message, or None.
     expected_core_types (Sequence[str] | None): Core types to require; defaults
-      to ``EXPECTED_CORE_TYPES``.
+      to ``EXPECTED_CORE_TYPES``. Tests pass a custom set; production uses
+      the default.
     all_zero_limit (int | None): Max actionable all-zero pairs returned;
-      defaults to ``ALL_ZERO_RESULT_LIMIT``.
+      defaults to ``ALL_ZERO_RESULT_LIMIT``. Tests pass a small cap;
+      production uses the default.
     hosts_sampled (int | None): Count of Valkey FQDNs included in the scan;
       included in ``ok_summary`` when not None.
     hosts_sampled_fqdns (Sequence[str] | None): Sampled FQDN list.
@@ -710,6 +712,7 @@ def sentinel_run_findings(
     shares (Sequence[Mapping[str, Any]]): ``fqdn``, ``type``, ``event``,
       ``code``, ``share`` rows.
     not_updated_frac (float | None): Threshold override; None reads INI.
+      Tests pass a fixed threshold; production uses the default.
 
   Returns:
     list[dict[str, Any]]: Findings, by host, type and event.
@@ -825,7 +828,7 @@ def _fetch_sentinel_run_shares(
     window_hours (int): Lookback hours.
     now (datetime): Window end.
     host_batch_size (int | None): Hosts per query; ``HOST_BATCH_SIZE`` when
-      None.
+      None. Test seam; every current caller uses the default.
 
   Returns:
     list[dict[str, Any]]: ``fqdn``, ``type``, ``event``, ``code``, ``share``.
@@ -967,9 +970,11 @@ def _fetch_type_event_aggregates(
   Args:
     window_hours (int): Lookback hours for ``time >= now() - interval``.
     host_sample_limit (int | None): Max FQDNs to sample; defaults to
-      ``HOST_SAMPLE_LIMIT``.
+      ``HOST_SAMPLE_LIMIT``. Tests pass a small cap; production uses the
+      default.
     host_batch_size (int | None): Hosts per SQL batch; defaults to
-      ``HOST_BATCH_SIZE``.
+      ``HOST_BATCH_SIZE``. Tests pass a small batch to force several
+      queries; production uses the default.
 
   Returns:
     tuple[list[dict[str, Any]], list[str]]: Merged rows with ``type``,

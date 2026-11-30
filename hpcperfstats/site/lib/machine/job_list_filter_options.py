@@ -33,7 +33,8 @@ def _distinct_string_values(
   Args:
     queryset (Any): Queryset passed to this helper.
     orm_field (Any): Orm field passed to this helper.
-    cap (Any): Cap passed to this helper.
+    cap (Any): Max distinct values returned. Tests pass a small cap to
+      exercise truncation; production uses ``JOB_LIST_FILTER_OPTIONS_MAX``.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).

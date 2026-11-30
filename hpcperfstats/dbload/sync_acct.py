@@ -451,9 +451,12 @@ def _load_acct_file_for_daemon(
     path (str): Accounting file path.
     jobs_in_db (Any): Job ids already stored, forwarded to sync_acct.
     dead_letter (bool): Move a permanently unimportable file. Default
-      False, so a run without the flag does not relocate files.
+      False, so a run without the flag does not relocate files. Tests omit
+      it for the skip-only path; the daemon loop always passes its
+      ``--dead-letter`` CLI value.
     dead_lettered (list[tuple[str, str, str]] | None): Collector for
-      source, destination, and reason. None discards the record.
+      source, destination, and reason. None discards the record. Tests
+      omit it; the daemon loop always passes its summary list.
 
   Returns:
     None
