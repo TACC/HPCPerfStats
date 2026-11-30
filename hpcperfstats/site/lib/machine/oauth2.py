@@ -137,56 +137,55 @@ def oauth_callback(request: Any) -> Any:
   state = request.GET.get("state")
   saved_state = request.session.get("auth_state")
 
-  if not saved_state or saved_state != state:
+  if not saved_state or saved_state != state or "code" not in request.GET:
     return HttpResponseRedirect("/logout")
 
-  if "code" in request.GET:
-    redirect_uri = _get_redirect_uri()
-    code = request.GET["code"]
-    body = {
-      "grant_type": "authorization_code",
-      "code": code,
-      "redirect_uri": redirect_uri,
-    }
+  redirect_uri = _get_redirect_uri()
+  code = request.GET["code"]
+  body = {
+    "grant_type": "authorization_code",
+    "code": code,
+    "redirect_uri": redirect_uri,
+  }
 
-    response = _http_session.post(
-      f"{tenant_base_url}/oauth2/tokens",
-      json=body,
-      auth=HTTPBasicAuth(client_id, client_key),
-    )
-    token_data = response.json()
+  response = _http_session.post(
+    f"{tenant_base_url}/oauth2/tokens",
+    json=body,
+    auth=HTTPBasicAuth(client_id, client_key),
+  )
+  token_data = response.json()
 
-    headers = {
-      "x-tapis-token": token_data["result"]["access_token"]["access_token"]
-    }
-    user_response = _http_session.get(
-      f"{tenant_base_url}/oauth2/userinfo", headers=headers
-    )
-    user_data = user_response.json()
+  headers = {
+    "x-tapis-token": token_data["result"]["access_token"]["access_token"]
+  }
+  user_response = _http_session.get(
+    f"{tenant_base_url}/oauth2/userinfo", headers=headers
+  )
+  user_data = user_response.json()
 
-    request.session["access_token"] = token_data["result"]["access_token"][
-      "access_token"
-    ]
-    request.session["refresh_token"] = token_data["result"]["refresh_token"][
-      "refresh_token"
-    ]
-    now_epoch = int(time.time())
-    request.session["oauth_login_epoch"] = now_epoch
-    request.session["oauth_last_seen_epoch"] = now_epoch
-    request.session["oauth_last_validated_epoch"] = now_epoch
-    request.session["oauth_access_token_expiry_epoch"] = (
-      _extract_access_token_expiry_epoch(token_data, now_epoch)
-    )
-    request.session["username"] = user_data["result"]["username"]
+  request.session["access_token"] = token_data["result"]["access_token"][
+    "access_token"
+  ]
+  request.session["refresh_token"] = token_data["result"]["refresh_token"][
+    "refresh_token"
+  ]
+  now_epoch = int(time.time())
+  request.session["oauth_login_epoch"] = now_epoch
+  request.session["oauth_last_seen_epoch"] = now_epoch
+  request.session["oauth_last_validated_epoch"] = now_epoch
+  request.session["oauth_access_token_expiry_epoch"] = (
+    _extract_access_token_expiry_epoch(token_data, now_epoch)
+  )
+  request.session["username"] = user_data["result"]["username"]
 
-    # Staff status comes from the email domain matching staff_email_domain in the ini.
-    request.session["email"] = user_data["result"]["email"]
-    request.session["is_staff"] = (
-      user_data["result"]["email"].split("@")[-1] == staff_email_domain
-    )
-    next_url = request.session.pop("auth_next", None)
-    safe_next = _safe_redirect_path(next_url)
-    return HttpResponseRedirect(safe_next if safe_next is not None else "/")
+  # Staff status comes from the email domain matching staff_email_domain in the ini.
+  request.session["email"] = user_data["result"]["email"]
+  request.session["is_staff"] = (
+    user_data["result"]["email"].split("@")[-1] == staff_email_domain
+  )
+  next_url = request.session.pop("auth_next", None)
+  safe_next = _safe_redirect_path(next_url)
+  return HttpResponseRedirect(safe_next if safe_next is not None else "/")
 
 
 def _is_synthetic_access_token(access_token: Any) -> bool:

@@ -124,6 +124,16 @@ class TestOauthCallback:
     response = oauth2.oauth_callback(request)
     assert response.url == "/logout"
 
+  def test_valid_state_without_code_redirects_not_500(self):
+    """A user cancelling at Tapis (error, no code) is redirected, not a 500."""
+    from hpcperfstats.site.lib.machine import oauth2
+
+    request = RequestFactory().get("/cb?state=good&error=access_denied")
+    request.session = {"auth_state": "good"}
+    response = oauth2.oauth_callback(request)
+    assert response is not None
+    assert response.url == "/logout"
+
   def test_success_sets_session_and_redirects(self):
     from hpcperfstats.site.lib.machine import oauth2
 
