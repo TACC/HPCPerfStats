@@ -53,7 +53,10 @@ def _set_threading_events(
     None
 
   Examples:
-    >>> _set_threading_events([])
+    >>> event = threading.Event()
+    >>> _set_threading_events([event, None])
+    >>> event.is_set()
+    True
   """
   for event in events:
     if event is not None:
@@ -147,11 +150,15 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").is_complete(
-      ...   "2026-01-01",
-      ...   "id",
-      ... )
-      False
+      >>> import os, shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> os.path.isdir(store._store_dir())
+      True
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> SyncTimedbArchiveMembersStore(d).is_complete("2026-01-01", "id")
+      True
+      >>> shutil.rmtree(d)
     """
     self.archive_dir = str(archive_dir)
     self._shards_lock = threading.Lock()
@@ -177,10 +184,14 @@ class SyncTimedbArchiveMembersStore:
       _DayShard: Day-local lock and maps.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/a")._shard(
-      ...   "2026-01-01",
-      ... ).day_token
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store._shard("2026-01-01").day_token
       '2026-01-01'
+      >>> store._shard("2026-01-01") is store._shard("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     day = str(day_token)
     with self._shards_lock:
@@ -198,10 +209,12 @@ class SyncTimedbArchiveMembersStore:
       str: Absolute directory path.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/a")._store_dir().endswith(
-      ...   ".sync_timedb_archive_members",
-      ... )
-      True
+      >>> import os, shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store_dir = SyncTimedbArchiveMembersStore(d)._store_dir()
+      >>> os.path.relpath(store_dir, d)
+      '.sync_timedb_archive_members'
+      >>> shutil.rmtree(d)
     """
     return artifact_path(self.archive_dir, ARCHIVE_MEMBERS_STORE_DIR_KIND)
 
@@ -216,10 +229,12 @@ class SyncTimedbArchiveMembersStore:
       str: Absolute JSON path.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/a")._day_path(
-      ...   "2026-01-01",
-      ... ).endswith("2026-01-01.json")
-      True
+      >>> import os, shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> path = SyncTimedbArchiveMembersStore(d)._day_path("2026-01-01")
+      >>> os.path.relpath(path, d)
+      '.sync_timedb_archive_members/2026-01-01.json'
+      >>> shutil.rmtree(d)
     """
     return os.path.join(self._store_dir(), f"{day_token}.json")
 
@@ -239,11 +254,17 @@ class SyncTimedbArchiveMembersStore:
       threading.Event: Shared completion event.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/a")
-      >>> shard = store._shard("d")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> shard = store._shard("2026-01-01")
       >>> with shard.lock:
-      ...   isinstance(store._event_locked(shard, "i"), threading.Event)
+      ...   first = store._event_locked(shard, "id")
+      ...   first is store._event_locked(shard, "id")
       True
+      >>> isinstance(first, threading.Event)
+      True
+      >>> shutil.rmtree(d)
     """
     key = str(identity)
     event = shard.events.get(key)
@@ -268,11 +289,20 @@ class SyncTimedbArchiveMembersStore:
       threading.Event | None: Popped Event, or None when none was stored.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> shard = store._shard("2026-01-01")
       >>> with shard.lock:
       ...   store._wake_and_drop_event_locked(shard, "id") is None
       True
+      >>> with shard.lock:
+      ...   event = store._event_locked(shard, "id")
+      ...   store._wake_and_drop_event_locked(shard, "id") is event
+      True
+      >>> "id" in shard.events
+      False
+      >>> shutil.rmtree(d)
     """
     return shard.events.pop(str(identity), None)
 
@@ -296,11 +326,18 @@ class SyncTimedbArchiveMembersStore:
       list[threading.Event]: Events to wake after the lock is released.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> shard = store._shard("2026-01-01")
       >>> with shard.lock:
-      ...   store._drop_stale_identities_locked(shard, "id")
-      []
+      ...   shard.members["old"] = {"host/1": 1}
+      ...   stale = store._event_locked(shard, "old")
+      ...   store._drop_stale_identities_locked(shard, "new") == [stale]
+      True
+      >>> shard.members
+      {}
+      >>> shutil.rmtree(d)
     """
     keep = str(keep_identity)
     events: list[threading.Event] = []
@@ -325,9 +362,14 @@ class SyncTimedbArchiveMembersStore:
       bool: True when this thread should scan; False when it must wait.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.try_begin_populate("2026-01-01", "id")
       True
+      >>> store.try_begin_populate("2026-01-01", "id")
+      False
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     shard = self._shard(day_token)
@@ -361,15 +403,22 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.try_begin_populate("2026-01-01", "id")
       True
       >>> store.finish_populate(
       ...   "2026-01-01",
       ...   "id",
-      ...   members={},
+      ...   members={"host/1": 10},
       ...   complete=True,
       ... )
+      >>> store.lookup_complete_map("2026-01-01", "id")
+      {'host/1': 10}
+      >>> store.populate_owner_active("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     normalized = None
@@ -412,12 +461,15 @@ class SyncTimedbArchiveMembersStore:
       or sticky skip.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").wait_for_complete(
-      ...   "2026-01-01",
-      ...   "id",
-      ...   timeout_s=0.01,
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.wait_for_complete("2026-01-01", "id", timeout_s=0.01) is None
       True
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.wait_for_complete("2026-01-01", "id", timeout_s=0.01)
+      {'host/1': 10}
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     shard = self._shard(day_token)
@@ -466,8 +518,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.store_complete("2026-01-01", "id", {"a": 1})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.lookup_member("2026-01-01", "id", "host/1")
+      10
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     normalized = {str(name): int(size) for name, size in members.items()}
@@ -495,11 +552,15 @@ class SyncTimedbArchiveMembersStore:
       bool: True when the map is complete.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").is_complete(
-      ...   "2026-01-01",
-      ...   "id",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.is_complete("2026-01-01", "id")
       False
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.is_complete("2026-01-01", "id")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -524,12 +585,18 @@ class SyncTimedbArchiveMembersStore:
       sticky-skipped.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").lookup_member(
-      ...   "2026-01-01",
-      ...   "id",
-      ...   "host/1",
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.lookup_member("2026-01-01", "id", "host/1") is None
       True
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.lookup_member("2026-01-01", "id", "host/1")
+      10
+      >>> store.set_day_skip("2026-01-01", kind="read_error")
+      >>> store.lookup_member("2026-01-01", "id", "host/1") is None
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -560,8 +627,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.set_day_skip("2026-01-01", kind="read_error")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_day_skip("2026-01-01", kind="read_error", detail="eof")
+      >>> reloaded = SyncTimedbArchiveMembersStore(d)
+      >>> reloaded.get_day_skip("2026-01-01")
+      {'kind': 'read_error', 'detail': 'eof'}
+      >>> shutil.rmtree(d)
     """
     events: list[threading.Event] = []
     shard = self._shard(day_token)
@@ -588,10 +661,15 @@ class SyncTimedbArchiveMembersStore:
       dict[str, str] | None: kind/detail payload, or None when unset.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").get_day_skip(
-      ...   "2026-01-01",
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.get_day_skip("2026-01-01") is None
       True
+      >>> store.set_day_skip("2026-01-01", kind="zst_frame_invalid")
+      >>> store.get_day_skip("2026-01-01")["kind"]
+      'zst_frame_invalid'
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -611,7 +689,15 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").touch_day_skip("d")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_day_skip("2026-01-01", kind="read_error")
+      >>> before = store.get_day_skip("2026-01-01")["set_at"]
+      >>> store.touch_day_skip("2026-01-01")
+      >>> store.get_day_skip("2026-01-01")["set_at"] >= before
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -631,8 +717,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_day_skip("2026-01-01", kind="read_error")
       >>> store.clear_day_skip("2026-01-01")
+      >>> SyncTimedbArchiveMembersStore(d).get_day_skip("2026-01-01") is None
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -655,11 +747,15 @@ class SyncTimedbArchiveMembersStore:
       dict[str, int] | None: Complete map, or None.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").lookup_complete_map(
-      ...   "2026-01-01",
-      ...   "id",
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.lookup_complete_map("2026-01-01", "id") is None
       True
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.lookup_complete_map("2026-01-01", "id")
+      {'host/1': 10}
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -681,11 +777,16 @@ class SyncTimedbArchiveMembersStore:
       bool: True when complete and the map has at least one member.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").is_fully_warm(
-      ...   "2026-01-01",
-      ...   "id",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.store_complete("2026-01-01", "empty", {})
+      >>> store.is_fully_warm("2026-01-01", "empty")
       False
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.is_fully_warm("2026-01-01", "id")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -716,18 +817,17 @@ class SyncTimedbArchiveMembersStore:
       bool: True when a complete map was updated.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").merge_members(
-      ...   "2026-01-01",
-      ...   "id",
-      ...   {"a": 1},
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.merge_members("2026-01-01", "id", {"host/1": 5, "host/2": 7})
       True
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").merge_members(
-      ...   "2026-01-01",
-      ...   "id",
-      ...   {},
-      ... )
+      >>> sorted(store.lookup_complete_map("2026-01-01", "id").items())
+      [('host/1', 10), ('host/2', 7)]
+      >>> store.merge_members("2026-01-01", "id", {})
       False
+      >>> shutil.rmtree(d)
     """
     if not member_map:
       return False
@@ -773,8 +873,15 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.try_begin_populate("2026-01-01", "id")
+      True
       >>> store.clear_incomplete("2026-01-01", "id")
+      >>> store.populate_owner_active("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     event = None
@@ -798,8 +905,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.set_degraded("2026-01-01")
+      >>> SyncTimedbArchiveMembersStore(d).is_degraded("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -817,8 +929,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_degraded("2026-01-01")
       >>> store.clear_degraded("2026-01-01")
+      >>> SyncTimedbArchiveMembersStore(d).is_degraded("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -836,10 +954,15 @@ class SyncTimedbArchiveMembersStore:
       bool: True when degraded is set.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").is_degraded(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.is_degraded("2026-01-01")
       False
+      >>> store.set_degraded("2026-01-01")
+      >>> store.is_degraded("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -857,8 +980,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.set_populate_source("/d/2026-01-01.tar", "tar_populated")
+      >>> store.consume_populate_source("/d/2026-01-01.tar")
+      'tar_populated'
+      >>> shutil.rmtree(d)
     """
     day = self._day_token_from_canonical(canonical)
     shard = self._shard(day)
@@ -876,10 +1004,15 @@ class SyncTimedbArchiveMembersStore:
       str | None: Stored token, or None when unset.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").consume_populate_source(
-      ...   "/d/2026-01-01.tar",
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_populate_source("/d/2026-01-01.tar", "sealed_populated")
+      >>> store.consume_populate_source("/d/2026-01-01.tar")
+      'sealed_populated'
+      >>> store.consume_populate_source("/d/2026-01-01.tar") is None
       True
+      >>> shutil.rmtree(d)
     """
     day = self._day_token_from_canonical(canonical)
     shard = self._shard(day)
@@ -898,10 +1031,14 @@ class SyncTimedbArchiveMembersStore:
       str: ISO day token, or the basename stem when no date is found.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/a")._day_token_from_canonical(
-      ...   "/d/2026-01-01.tar",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store._day_token_from_canonical("/d/2026-01-01.tar.zst")
       '2026-01-01'
+      >>> store._day_token_from_canonical("/d/notes.txt")
+      'notes.txt'
+      >>> shutil.rmtree(d)
     """
     base = os.path.basename(str(canonical))
     for suffix in (".tar.zst", ".tar.gz", ".tar"):
@@ -920,10 +1057,16 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_populate_source("/d/2026-01-01.tar", "tar_populated")
       >>> shard = store._shard("2026-01-01")
       >>> with shard.lock:
       ...   store._drop_populate_source_locked(shard)
+      >>> shard.populate_source
+      {}
+      >>> shutil.rmtree(d)
     """
     shard.populate_source.clear()
 
@@ -938,9 +1081,14 @@ class SyncTimedbArchiveMembersStore:
       bool: True when the job was newly queued.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.enqueue_populate({"day_token": "2026-01-01"})
       True
+      >>> store.enqueue_populate({"day_token": "2026-01-01"})
+      False
+      >>> shutil.rmtree(d)
     """
     day = ""
     if isinstance(job, dict):
@@ -973,11 +1121,15 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store._enqueue_populate_job_locked(
-      ...   {"day_token": "x"},
-      ...   hot_rank=0,
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> with store._populate_cv:
+      ...   store._enqueue_populate_job_locked({"day_token": "a"}, hot_rank=0)
+      ...   store._enqueue_populate_job_locked({"day_token": "b"}, hot_rank=2)
+      >>> list(store._populate_jobs_cold), list(store._populate_jobs_hot)
+      ([{'day_token': 'a'}], [{'day_token': 'b'}])
+      >>> shutil.rmtree(d)
     """
     rank = 0 if hot_rank is None else int(hot_rank)
     if rank > 0:
@@ -993,10 +1145,18 @@ class SyncTimedbArchiveMembersStore:
       bool: True when no populate jobs are queued.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore(
-      ...   "/tmp/empty"
-      ... )._populate_queue_empty_locked()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> with store._populate_cv:
+      ...   store._populate_queue_empty_locked()
       True
+      >>> store.enqueue_populate({"day_token": "2026-01-01"})
+      True
+      >>> with store._populate_cv:
+      ...   store._populate_queue_empty_locked()
+      False
+      >>> shutil.rmtree(d)
     """
     return not self._populate_jobs_hot and not self._populate_jobs_cold
 
@@ -1011,9 +1171,15 @@ class SyncTimedbArchiveMembersStore:
       int: Prefer rank (0 when the day is not ingest-hot).
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store._populate_job_hot_rank({"day_token": "x"})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store._populate_job_hot_rank({"day_token": "2026-01-01"})
       0
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate_wait")
+      >>> store._populate_job_hot_rank({"day_token": "2026-01-01"})
+      2
+      >>> shutil.rmtree(d)
     """
     if not isinstance(job, dict):
       return 0
@@ -1038,10 +1204,19 @@ class SyncTimedbArchiveMembersStore:
       Any: Job payload, or None on timeout.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").dequeue_populate(
-      ...   timeout_s=0.01,
-      ... ) is None
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.dequeue_populate(timeout_s=0.01) is None
       True
+      >>> store.enqueue_populate({"day_token": "2026-01-01"})
+      True
+      >>> store.set_ingest_tar_hot("2026-01-02", reason="populate_wait")
+      >>> store.enqueue_populate({"day_token": "2026-01-02"})
+      True
+      >>> store.dequeue_populate(timeout_s=0.01)
+      {'day_token': '2026-01-02'}
+      >>> shutil.rmtree(d)
     """
     deadline = time.time() + max(0.0, float(timeout_s))
     with self._populate_cv:
@@ -1065,8 +1240,18 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.complete_populate_job({"day_token": "2026-01-01"})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> job = {"day_token": "2026-01-01"}
+      >>> store.enqueue_populate(job)
+      True
+      >>> store.dequeue_populate(timeout_s=0.01) == job
+      True
+      >>> store.complete_populate_job(job)
+      >>> store.enqueue_populate(job)
+      True
+      >>> shutil.rmtree(d)
     """
     if not isinstance(job, dict):
       return
@@ -1087,8 +1272,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.requeue_populate_job({"day_token": "2026-01-01"})
+      >>> store.dequeue_populate(timeout_s=0.01)
+      {'day_token': '2026-01-01'}
+      >>> shutil.rmtree(d)
     """
     if not isinstance(job, dict):
       return
@@ -1109,8 +1299,16 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
       >>> store.invalidate("2026-01-01", "id")
+      >>> store.is_complete("2026-01-01", "id")
+      False
+      >>> SyncTimedbArchiveMembersStore(d).is_complete("2026-01-01", "id")
+      False
+      >>> shutil.rmtree(d)
     """
     ident = str(identity)
     event = None
@@ -1139,8 +1337,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate_wait")
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate_enqueue")
+      >>> store.ingest_tar_hot_reason("2026-01-01")
+      'populate_wait'
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1160,10 +1364,15 @@ class SyncTimedbArchiveMembersStore:
       str: Reason string, or empty.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").ingest_tar_hot_reason(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.ingest_tar_hot_reason("2026-01-01")
       ''
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="chunk_prewarm")
+      >>> store.ingest_tar_hot_reason("2026-01-01")
+      'chunk_prewarm'
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1180,8 +1389,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate_wait")
       >>> store.clear_ingest_tar_hot("2026-01-01")
+      >>> store.ingest_tar_hot("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1198,10 +1413,15 @@ class SyncTimedbArchiveMembersStore:
       bool: True when a hot reason is set.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").ingest_tar_hot(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.ingest_tar_hot("2026-01-01")
       False
+      >>> store.set_ingest_tar_hot("2026-01-01", reason="populate_enqueue")
+      >>> store.ingest_tar_hot("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     return bool(self.ingest_tar_hot_reason(day_token))
 
@@ -1216,8 +1436,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.set_append_inflight("2026-01-01")
+      >>> store.append_inflight("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1234,8 +1459,14 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_append_inflight("2026-01-01")
       >>> store.clear_append_inflight("2026-01-01")
+      >>> store.append_inflight("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1252,10 +1483,15 @@ class SyncTimedbArchiveMembersStore:
       bool: True when the in-memory append flag is set.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").append_inflight(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.append_inflight("2026-01-01")
       False
+      >>> store.set_append_inflight("2026-01-01")
+      >>> store.append_inflight("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1275,9 +1511,13 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").persist_day(
-      ...   "2026-01-01",
-      ... )
+      >>> import os, shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.persist_day("2026-01-01")
+      >>> os.path.isfile(store._day_path("2026-01-01"))
+      True
+      >>> shutil.rmtree(d)
     """
     day = str(day_token)
     shard = self._shard(day)
@@ -1315,7 +1555,17 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").load()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> reader = SyncTimedbArchiveMembersStore(d)
+      >>> writer = SyncTimedbArchiveMembersStore(d)
+      >>> writer.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> reader.lookup_complete_map("2026-01-01", "id") is None
+      True
+      >>> reader.load()
+      >>> reader.lookup_complete_map("2026-01-01", "id")
+      {'host/1': 10}
+      >>> shutil.rmtree(d)
     """
     store_dir = self._store_dir()
     if not os.path.isdir(store_dir):
@@ -1373,9 +1623,14 @@ class SyncTimedbArchiveMembersStore:
       bool: True when this caller now owns restore.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.try_acquire_restore("2026-01-01", "t1")
       True
+      >>> store.try_acquire_restore("2026-01-01", "t2")
+      False
+      >>> shutil.rmtree(d)
     """
     day = str(day_token)
     if not day or day == "unknown":
@@ -1400,11 +1655,16 @@ class SyncTimedbArchiveMembersStore:
       bool: True when this caller still owns restore.
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
       >>> store.try_acquire_restore("2026-01-01", "t1")
       True
       >>> store.renew_restore("2026-01-01", "t1")
       True
+      >>> store.renew_restore("2026-01-01", "t2")
+      False
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1422,8 +1682,18 @@ class SyncTimedbArchiveMembersStore:
       None
 
     Examples:
-      >>> store = SyncTimedbArchiveMembersStore("/tmp/empty")
-      >>> store.clear_restore("2026-01-01")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.try_acquire_restore("2026-01-01", "t1")
+      True
+      >>> store.clear_restore("2026-01-01", "t2")
+      >>> store.restore_in_progress("2026-01-01")
+      True
+      >>> store.clear_restore("2026-01-01", "t1")
+      >>> store.restore_in_progress("2026-01-01")
+      False
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1441,10 +1711,16 @@ class SyncTimedbArchiveMembersStore:
       bool: True when restore is owned.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").restore_in_progress(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.restore_in_progress("2026-01-01")
       False
+      >>> store.try_acquire_restore("2026-01-01", "t1")
+      True
+      >>> store.restore_in_progress("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1461,10 +1737,16 @@ class SyncTimedbArchiveMembersStore:
       str: Owner token, or empty.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").restore_reason(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.restore_reason("2026-01-01")
       ''
+      >>> store.try_acquire_restore("2026-01-01", "t1")
+      True
+      >>> store.restore_reason("2026-01-01")
+      't1'
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1481,10 +1763,15 @@ class SyncTimedbArchiveMembersStore:
       int: Count of complete identities.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").complete_identity_count(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.complete_identity_count("2026-01-01")
       0
+      >>> store.store_complete("2026-01-01", "id", {"host/1": 10})
+      >>> store.complete_identity_count("2026-01-01")
+      1
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1501,10 +1788,16 @@ class SyncTimedbArchiveMembersStore:
       bool: True when a populate owner thread holds this day.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").populate_owner_active(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.populate_owner_active("2026-01-01")
       False
+      >>> store.try_begin_populate("2026-01-01", "id")
+      True
+      >>> store.populate_owner_active("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     shard = self._shard(day_token)
     with shard.lock:
@@ -1521,10 +1814,15 @@ class SyncTimedbArchiveMembersStore:
       bool: True when any complete flag is set.
 
     Examples:
-      >>> SyncTimedbArchiveMembersStore("/tmp/empty").any_complete_identity(
-      ...   "2026-01-01",
-      ... )
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.any_complete_identity("2026-01-01")
       False
+      >>> store.store_complete("2026-01-01", "id", {})
+      >>> store.any_complete_identity("2026-01-01")
+      True
+      >>> shutil.rmtree(d)
     """
     return self.complete_identity_count(day_token) > 0
 
@@ -1546,7 +1844,15 @@ def set_process_archive_members_store(
     None
 
   Examples:
-    >>> set_process_archive_members_store(None)
+    >>> import shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> prev = get_process_archive_members_store()
+    >>> store = SyncTimedbArchiveMembersStore(d)
+    >>> set_process_archive_members_store(store)
+    >>> get_process_archive_members_store() is store
+    True
+    >>> set_process_archive_members_store(prev)
+    >>> shutil.rmtree(d)
   """
   global _PROCESS_STORE
   with _PROCESS_STORE_LOCK:
@@ -1561,8 +1867,11 @@ def get_process_archive_members_store() -> SyncTimedbArchiveMembersStore | None:
     SyncTimedbArchiveMembersStore | None: Installed store.
 
   Examples:
+    >>> prev = get_process_archive_members_store()
+    >>> set_process_archive_members_store(None)
     >>> get_process_archive_members_store() is None
     True
+    >>> set_process_archive_members_store(prev)
   """
   with _PROCESS_STORE_LOCK:
     return _PROCESS_STORE
@@ -1579,7 +1888,20 @@ def require_process_archive_members_store() -> SyncTimedbArchiveMembersStore:
     RuntimeError: No process-wide store has been installed.
 
   Examples:
-    >>> require_process_archive_members_store()  # doctest: +SKIP
+    >>> import shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> prev = get_process_archive_members_store()
+    >>> set_process_archive_members_store(None)
+    >>> require_process_archive_members_store()
+    Traceback (most recent call last):
+    ...
+    RuntimeError: archive members store is not installed
+    >>> store = SyncTimedbArchiveMembersStore(d)
+    >>> set_process_archive_members_store(store)
+    >>> require_process_archive_members_store() is store
+    True
+    >>> set_process_archive_members_store(prev)
+    >>> shutil.rmtree(d)
   """
   store = get_process_archive_members_store()
   if store is None:

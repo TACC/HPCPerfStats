@@ -1681,7 +1681,22 @@ def try_codon_parse_file_stream(
     Exception: Re-raises Codon/IPC failures (no CPython mid-divert fallback).
 
   Examples:
-    >>> try_codon_parse_file_stream("/missing", 1024, None, lambda s, p: None)
+    >>> import os
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {CODON_FORCE_DISABLE_ENV: "1"}):
+    ...   try:
+    ...     try_codon_parse_file_stream(
+    ...       "/missing", 1024, None, lambda s, p: None
+    ...     )
+    ...   except RuntimeError as exc:
+    ...     print(exc)
+    codon parse file stream unavailable (extension missing)
+    >>> try_codon_parse_file_stream(
+    ...   "/data/archive/c401-001.example.com/1767225600",
+    ...   1 << 20,
+    ...   None,
+    ...   lambda stats, procs: None,
+    ... )  # doctest: +SKIP
   """
   mod = _load_codon_module()
   if mod is None:

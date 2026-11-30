@@ -456,8 +456,13 @@ class SyncTimedbThreadPool:
       None
 
     Examples:
-      >>> SyncTimedbThreadPool(max_workers=1, thread_role="ingest-pool")
-      <...>  # doctest: +SKIP
+      >>> pool = SyncTimedbThreadPool(max_workers=0, thread_role="ingest-pool")
+      >>> pool._processes, pool.thread_role, pool.is_active
+      (1, 'ingest-pool', True)
+      >>> pool.close()
+      >>> pool.join()
+      >>> pool.is_active
+      False
     """
     self.process_title = str(process_title)
     self.thread_role = str(thread_role)
@@ -560,10 +565,10 @@ class SyncTimedbThreadPool:
 
     Examples:
       >>> pool = SyncTimedbThreadPool(max_workers=1, thread_role="ingest-pool")
-      >>> pool.apply_async(lambda: 1).get()
-      1
+      >>> pool.apply_async(lambda a, b=0: a + b, (1,), {"b": 2}).get()
+      3
       >>> pool.terminate()
-      ... pool.join()
+      >>> pool.join()
     """
     del callback, error_callback
     kwargs = dict(kwds or {})
@@ -595,10 +600,14 @@ class SyncTimedbThreadPool:
 
     Examples:
       >>> pool = SyncTimedbThreadPool(max_workers=1, thread_role="x")
-      >>> list(pool.imap_unordered(lambda x: x + 1, [1], chunksize=1))
-      [2]
+      >>> sorted(pool.imap_unordered(lambda x: x + 1, [1, 2, 3]))
+      [2, 3, 4]
+      >>> pool.imap_unordered(lambda x: x, [1], chunksize=0)
+      Traceback (most recent call last):
+      ...
+      ValueError: chunksize must be >= 1
       >>> pool.close()
-      ... pool.join()
+      >>> pool.join()
     """
     if int(chunksize) < 1:
       raise ValueError("chunksize must be >= 1")
@@ -673,8 +682,12 @@ class SyncTimedbThreadPool:
 
     Examples:
       >>> pool = SyncTimedbThreadPool(max_workers=1, thread_role="ingest-pool")
+      >>> pool.apply_async(lambda: 1).get()
+      1
       >>> pool.terminate()
-      ... pool.join()
+      >>> pool.join()
+      >>> pool.is_active
+      False
     """
     if self._terminated:
       self._executor.shutdown(wait=False, cancel_futures=True)
@@ -745,7 +758,7 @@ def create_sync_timedb_thread_pool(
     >>> pool.apply_async(lambda: 3).get()
     3
     >>> pool.terminate()
-    ... pool.join()
+    >>> pool.join()
   """
   return SyncTimedbThreadPool(
     max_workers=max_workers,

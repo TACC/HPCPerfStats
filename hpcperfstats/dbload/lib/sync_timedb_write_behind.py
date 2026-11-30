@@ -129,7 +129,13 @@ class WriteBehindWriter:
     Examples:
       >>> w = WriteBehindWriter(name="x", write_fn=lambda f: None)
       >>> w.start()
-      ... w.stop()
+      >>> first = w._thread
+      >>> w.start()
+      >>> w._thread is first, first.is_alive()
+      (True, True)
+      >>> w.stop()
+      >>> first.is_alive()
+      False
     """
     with self._cv:
       if self._thread is not None and self._thread.is_alive():

@@ -179,8 +179,13 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/archive").ingest_identities()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbJobStore(d)
+      >>> store.ingest_identities()
       []
+      >>> store.close()
+      >>> shutil.rmtree(d)
     """
     self.archive_dir = str(archive_dir)
     self.persist_interval_s = float(persist_interval_s)
@@ -231,7 +236,7 @@ class SyncTimedbJobStore:
       first.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").ingest_identities()
+      >>> SyncTimedbJobStore("").ingest_identities()
       []
     """
     with self._lock:
@@ -249,7 +254,7 @@ class SyncTimedbJobStore:
       int: In-flight count.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").inflight_count("ingest")
+      >>> SyncTimedbJobStore("").inflight_count("ingest")
       0
     """
     with self._lock:
@@ -275,8 +280,16 @@ class SyncTimedbJobStore:
       TimeoutError: When a forced flush does not finish in time.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> import os, shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbJobStore(d)
+      >>> store.enqueue_list("append", "/tar/a")
+      1
       >>> store.persist(force=True)
+      >>> os.path.exists(os.path.join(d, JOB_STORE_SNAPSHOT_RELPATH))
+      True
+      >>> store.close()
+      >>> shutil.rmtree(d)
     """
     if not self.archive_dir:
       return
@@ -291,8 +304,11 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbJobStore(d)
       >>> store.close()
+      >>> shutil.rmtree(d)
     """
     self._writer.stop()
 
@@ -397,7 +413,19 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").load()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> first = SyncTimedbJobStore(d)
+      >>> first.enqueue_list("append", "/tar/a")
+      1
+      >>> first.persist(force=True)
+      >>> first.close()
+      >>> second = SyncTimedbJobStore(d)
+      >>> second.load()
+      >>> second.list_slice("append", 0, -1)
+      ['/tar/a']
+      >>> second.close()
+      >>> shutil.rmtree(d)
     """
     if not self.archive_dir:
       return
@@ -462,7 +490,7 @@ class SyncTimedbJobStore:
       list[tuple[float, str]]: Min-heap of ``(score, identity)``.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_heap_for_band_locked("hot") == []
       True
     """
@@ -482,7 +510,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_heap_push_locked("/a", 1.0) is None
       True
     """
@@ -514,7 +542,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_set_locked("/a", 1.0) is None
       True
     """
@@ -540,7 +568,7 @@ class SyncTimedbJobStore:
       float | None: Prior score, or None when absent.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_pop_locked("/missing") is None
       True
     """
@@ -564,7 +592,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_band_inc_locked(1.0)
     """
     if decode_ingest_band(score) == "hot":
@@ -583,7 +611,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_band_dec_locked(1.0)
     """
     if decode_ingest_band(score) == "hot":
@@ -599,7 +627,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._rebuild_ingest_band_counts_locked()
     """
     hot_n = 0
@@ -620,7 +648,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._rebuild_shadow_locked()
     """
     self._shadow_ingest = dict(self._ingest)
@@ -649,7 +677,7 @@ class SyncTimedbJobStore:
       bool: True when queued (not merely in-flight).
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty")._identity_is_queued_locked(
+      >>> SyncTimedbJobStore("")._identity_is_queued_locked(
       ...   "ingest",
       ...   "/a",
       ... )
@@ -673,7 +701,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._shadow_sync_payload_locked("ingest", "/a")
     """
     key = (str(kind), str(identity))
@@ -698,7 +726,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._prune_shadow_payloads_locked(queued=set())
     """
     for key in list(self._shadow_payloads):
@@ -713,7 +741,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._ingest_rebuild_heaps_locked() is None
       True
     """
@@ -734,7 +762,7 @@ class SyncTimedbJobStore:
       set[tuple[str, str]]: Queued ingest and LIST identities.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._queued_identities_locked()
       set()
     """
@@ -757,7 +785,7 @@ class SyncTimedbJobStore:
       set[tuple[str, str]]: In-flight identities across all job kinds.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._inflight_identities_locked()
       set()
     """
@@ -783,7 +811,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._prune_orphan_payloads_locked(active=set())
     """
     for key in list(self._payloads):
@@ -798,7 +826,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._mark_dirty_locked()
     """
     self._writer.mark_dirty()
@@ -811,7 +839,7 @@ class SyncTimedbJobStore:
       None
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._maybe_persist_locked()
     """
     if not self._dirty:
@@ -847,7 +875,7 @@ class SyncTimedbJobStore:
       int: 1 when the identity is newly queued, else 0.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.zadd_ingest("/raw/a", 1.0)
       1
     """
@@ -944,7 +972,7 @@ class SyncTimedbJobStore:
       ValueError: When kind is not a LIST kind.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.enqueue_list("append", "/tar/a")
       1
     """
@@ -995,7 +1023,7 @@ class SyncTimedbJobStore:
       ValueError: When owner_token is empty or max_n is less than 1.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.claim_ingest(band="hot", owner_token="n:h:b:1")
       []
     """
@@ -1085,7 +1113,7 @@ class SyncTimedbJobStore:
       ValueError: When kind is not a LIST kind or owner_token is empty.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.claim_list(kind="append", owner_token="n:h:b:1") is None
       True
     """
@@ -1140,7 +1168,7 @@ class SyncTimedbJobStore:
       bool: True when this owner cleared its own in-flight entry.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.ack(kind="ingest", identity="/a", owner_token="n:h:b:1")
       False
     """
@@ -1181,7 +1209,7 @@ class SyncTimedbJobStore:
       bool: True when this owner requeued its own claim.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.requeue(kind="append", identity="d", owner_token="n:h:b:1")
       False
     """
@@ -1221,7 +1249,7 @@ class SyncTimedbJobStore:
       bool: True when the queue is below the configured cap.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store._has_capacity_locked("ingest", queue_capacity_limit())
       True
     """
@@ -1240,7 +1268,7 @@ class SyncTimedbJobStore:
       int: Queued member count, or 0 for unknown kinds.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").queued_count("ingest")
+      >>> SyncTimedbJobStore("").queued_count("ingest")
       0
     """
     with self._lock:
@@ -1262,7 +1290,7 @@ class SyncTimedbJobStore:
       int: Matching member count.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").ingest_count_in_score_range(0, 1)
+      >>> SyncTimedbJobStore("").ingest_count_in_score_range(0, 1)
       0
     """
     low = _bound_to_float(lo, default=float("-inf"))
@@ -1288,7 +1316,7 @@ class SyncTimedbJobStore:
       float | None: Score, or None when the identity is not queued.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").ingest_score("/a") is None
+      >>> SyncTimedbJobStore("").ingest_score("/a") is None
       True
     """
     with self._lock:
@@ -1307,7 +1335,7 @@ class SyncTimedbJobStore:
       list[str]: Identities in the requested slice.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").list_slice("append", 0, -1)
+      >>> SyncTimedbJobStore("").list_slice("append", 0, -1)
       []
     """
     with self._lock:
@@ -1342,7 +1370,7 @@ class SyncTimedbJobStore:
       lengths differ, or membership differs.
 
     Examples:
-      >>> store = SyncTimedbJobStore("/tmp/empty")
+      >>> store = SyncTimedbJobStore("")
       >>> store.reorder_list("day_close", [])
       False
     """
@@ -1378,7 +1406,7 @@ class SyncTimedbJobStore:
       str | None: Owner token, or None when the lease is absent.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").lease_token("ingest", "/a") is None
+      >>> SyncTimedbJobStore("").lease_token("ingest", "/a") is None
       True
     """
     with self._lock:
@@ -1396,7 +1424,7 @@ class SyncTimedbJobStore:
       bool: True when the identity is in flight.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").inflight_contains("ingest", "a")
+      >>> SyncTimedbJobStore("").inflight_contains("ingest", "a")
       False
     """
     with self._lock:
@@ -1422,7 +1450,7 @@ class SyncTimedbJobStore:
       bool: True when the identity was in flight and rewritten.
 
     Examples:
-      >>> SyncTimedbJobStore("/tmp/empty").extend_inflight_deadline(
+      >>> SyncTimedbJobStore("").extend_inflight_deadline(
       ...   kind="ingest",
       ...   identity="a",
       ... )
@@ -1702,7 +1730,7 @@ def zadd_ingest_job(
     int: 1 when newly queued, else 0.
 
   Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
+    >>> store = SyncTimedbJobStore("")
     >>> zadd_ingest_job(store, identity="/a", score=0)
     1
   """
@@ -1731,7 +1759,7 @@ def enqueue_list_job(
     int: Queue depth after push, or 0 when skipped.
 
   Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
+    >>> store = SyncTimedbJobStore("")
     >>> enqueue_list_job(store, kind="append", identity="p")
     1
   """
@@ -1760,7 +1788,7 @@ def claim_list_job(
     ClaimedJob | None: Claim, or None when the queue is empty.
 
   Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
+    >>> store = SyncTimedbJobStore("")
     >>> claim_list_job(store, kind="append", owner_token="n:h:b:1") is None
     True
   """
@@ -1792,7 +1820,7 @@ def ack_job(
     bool: True when this owner cleared its own in-flight entry.
 
   Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
+    >>> store = SyncTimedbJobStore("")
     >>> ack_job(store, kind="append", identity="d", owner_token="n:h:b:1")
     False
   """
@@ -1821,7 +1849,7 @@ def requeue_job(
     bool: True when this owner requeued its own claim.
 
   Examples:
-    >>> store = SyncTimedbJobStore("/tmp/empty")
+    >>> store = SyncTimedbJobStore("")
     >>> requeue_job(store, kind="append", identity="d", owner_token="n:h:b:1")
     False
   """

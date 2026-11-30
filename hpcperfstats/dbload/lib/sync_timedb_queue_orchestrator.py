@@ -355,8 +355,8 @@ class AtomicPoolRef:
 
     Examples:
       >>> r = AtomicPoolRef(None)
-      ... r.set("n")
-      ... r.get()
+      >>> r.set("n")
+      >>> r.get()
       'n'
     """
     with self._lock:
@@ -381,8 +381,8 @@ class IngestRecycleGate:
 
     Examples:
       >>> g = IngestRecycleGate()
-      ... g.recycle_requested.is_set()
-      False
+      >>> g.recycle_requested.is_set(), g.paused.is_set()
+      (False, False)
     """
     self.recycle_requested = threading.Event()
     self.paused = threading.Event()
@@ -428,7 +428,7 @@ class SubsystemShutdownBarrier:
 
     Examples:
       >>> b = SubsystemShutdownBarrier(["x"])
-      ... b.mark_drained("x")
+      >>> b.mark_drained("x")
       >>> b.drained["x"].is_set()
       True
     """
@@ -2480,7 +2480,22 @@ def _day_close_log_claim_if_allowed(
     None
 
   Examples:
-    >>> _day_close_log_claim_if_allowed("2020-01-01", "/d/2020-01-01.tar")
+    >>> _ = _DAY_CLOSE_CLAIM_LOG_STATE.pop("2020-01-01", None)
+    >>> lines = []
+    >>> for _ in range(2):
+    ...   _day_close_log_claim_if_allowed(
+    ...     "2020-01-01",
+    ...     "/d/2020-01-01.tar",
+    ...     log_fn=lambda msg, **kw: lines.append(msg),
+    ...   )
+    >>> len(lines)
+    1
+    >>> print(lines[0])  # doctest: +NORMALIZE_WHITESPACE
+    queue_orchestrator day_close claim day=2020-01-01
+      identity=/d/2020-01-01.tar
+    >>> _DAY_CLOSE_CLAIM_LOG_STATE["2020-01-01"]["suppressed"]
+    1.0
+    >>> del _DAY_CLOSE_CLAIM_LOG_STATE["2020-01-01"]
   """
   _rate_limited_day_info_log(
     _DAY_CLOSE_CLAIM_LOG_STATE,
@@ -2514,11 +2529,14 @@ def _day_close_log_vacate_if_allowed(
     None
 
   Examples:
-    >>> _day_close_log_vacate_if_allowed(
+    >>> _day_close_log_vacate_if_allowed(  # doctest: +NORMALIZE_WHITESPACE
     ...   "2020-01-01",
     ...   "/d/2020-01-01.tar",
     ...   "complete",
+    ...   log_fn=print,
     ... )
+    queue_orchestrator day_close vacate day=2020-01-01
+      identity=/d/2020-01-01.tar outcome=complete
   """
   line = f"queue_orchestrator day_close vacate day={day_tok} identity={identity} outcome={outcome}"
   if outcome == "yielded":
@@ -4041,9 +4059,11 @@ def _retry_or_dead_letter(
     ...   None,
     ...   kind="ingest",
     ...   claim=None,
-    ...   archive_data_dir="/a",
+    ...   archive_data_dir="",
     ...   reason="x",
+    ...   log_fn=print,
     ... )
+    queue_orchestrator retry_or_dead_letter missing claim kind=ingest reason=x
     'dropped_no_claim'
   """
   if claim is None or client is None:
@@ -4501,7 +4521,10 @@ def _requeue_claimed_job_without_attempt_bump(
     str: ``\"requeued\"`` or ``\"dropped_no_claim\"``.
 
   Examples:
-    >>> _requeue_claimed_job_without_attempt_bump(None, claim=None)
+    >>> _requeue_claimed_job_without_attempt_bump(
+    ...   None, claim=None, log_fn=print
+    ... )
+    queue_orchestrator requeue_without_bump missing claim
     'dropped_no_claim'
   """
   if claim is None or client is None:
@@ -7207,17 +7230,10 @@ def _fill_day_close_slots(
 
   Examples:
     >>> from concurrent.futures import ThreadPoolExecutor
-    >>> stub = type(
-    ...   "C",
-    ...   (),
-    ...   {
-    ...     "script_load": lambda self, s: "sha",
-    ...     "evalsha": lambda self, *a: False,
-    ...   },
-    ... )()
+    >>> store = SyncTimedbJobStore("")
     >>> with ThreadPoolExecutor(max_workers=1) as ex:
     ...   _fill_day_close_slots(
-    ...     stub,
+    ...     store,
     ...     executor=ex,
     ...     inflight={},
     ...     leases={},
@@ -7225,6 +7241,26 @@ def _fill_day_close_slots(
     ...     archive_data_dir="/a",
     ...   )
     (0, 0)
+
+    A day under yield backoff is requeued without a submit:
+
+    >>> tracker = JanitorDeferTracker()
+    >>> tracker.record_yield_backoff("/d/2020-01-01.tar")
+    >>> store.enqueue_list("day_close", "/d/2020-01-01.tar")
+    1
+    >>> with ThreadPoolExecutor(max_workers=1) as ex:
+    ...   _fill_day_close_slots(
+    ...     store,
+    ...     executor=ex,
+    ...     inflight={},
+    ...     leases={},
+    ...     tgz_archive_dir="/d",
+    ...     archive_data_dir="/a",
+    ...     defer_tracker=tracker,
+    ...   )
+    (0, 1)
+    >>> store.list_slice("day_close", 0, -1)
+    ['/d/2020-01-01.tar']
   """
   tracker = (
     defer_tracker if defer_tracker is not None else _DAY_CLOSE_YIELD_BACKOFF
@@ -7624,23 +7660,22 @@ def _queues_appear_idle(client: Any) -> bool:
   Empty queues still do **not** mean caught up (reconstruct law).
 
   Args:
-    client (Any): job store with ``zcard`` / ``llen`` / ``hlen``.
+    client (Any): :class:`SyncTimedbJobStore` read through
+      ``jq.queue_census``; any census failure reads as not idle.
 
   Returns:
-    bool: True when all job structures report zero length.
+    bool: True when every job kind reports zero queued and in-flight.
 
   Examples:
-    >>> class _C:
-    ...   def zcard(self, k):
-    ...     return 0
-    ...
-    ...   def llen(self, k):
-    ...     return 0
-    ...
-    ...   def hlen(self, k):
-    ...     return 0
-    >>> _queues_appear_idle(_C())
+    >>> store = SyncTimedbJobStore("")
+    >>> _queues_appear_idle(store)
     True
+    >>> store.enqueue_list("discover", "all")
+    1
+    >>> _queues_appear_idle(store)
+    False
+    >>> _queues_appear_idle(object())
+    False
   """
   try:
     census = jq.queue_census(client)

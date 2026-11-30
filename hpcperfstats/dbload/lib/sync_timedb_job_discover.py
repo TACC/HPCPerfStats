@@ -356,7 +356,7 @@ def stream_enqueue_ingest_from_find_records(
   before the frontier is fully queued.
 
   Args:
-    client (Any): job store with ``zadd`` / ``rpush``.
+    client (Any): :class:`SyncTimedbJobStore` receiving the jobs.
     records (Iterable[FindStatsRecord]): Streaming find records (generator
       OK).
     tgz_archive_dir (str): Daily archive directory for append classify.
@@ -378,38 +378,21 @@ def stream_enqueue_ingest_from_find_records(
     frontier day.
 
   Examples:
-    >>> class _C:
-    ...   def __init__(self):
-    ...     self.z = {}
-    ...     self.l = {}
-    ...
-    ...   def zadd(self, key, mapping):
-    ...     self.z.update(mapping)
-    ...     return 1
-    ...
-    ...   def zscore(self, key, member):
-    ...     return self.z.get(member)
-    ...
-    ...   def zcard(self, key):
-    ...     return len(self.z)
-    ...
-    ...   def hset(self, *a, **k):
-    ...     return 1
-    ...
-    ...   def rpush(self, key, *vals):
-    ...     self.l.setdefault(key, []).extend(vals)
-    ...     return len(vals)
+    >>> store = jq.SyncTimedbJobStore("")
+    >>> path = "/archive/c101-001.example.edu/1787359835"
     >>> stats = stream_enqueue_ingest_from_find_records(
-    ...   _C(),
-    ...   [FindStatsRecord(path="/a", mtime=1.0, size=10, inode=1)],
+    ...   store,
+    ...   [FindStatsRecord(path=path, mtime=1.0, size=10, inode=1)],
     ...   tgz_archive_dir="/daily",
     ...   today=date(2026, 8, 24),
     ...   calendar_day_fn=lambda rec: date(2026, 8, 20),
     ...   ingest_is_complete_fn=lambda **k: False,
     ...   append_is_complete_fn=lambda **k: True,
     ... )
-    >>> stats.enqueued_ingest
-    1
+    >>> stats.seen, stats.enqueued_ingest
+    (1, 1)
+    >>> store.ingest_identities()
+    ['/archive/c101-001.example.edu/1787359835']
   """
   seen = 0
   enqueued_ingest = 0
@@ -625,7 +608,7 @@ def stream_enqueue_ingest_from_find_stdout_chunks(
   Parse find stdout chunks and enqueue ingest jobs as records complete.
 
   Args:
-    client (Any): job store with ``zadd`` / ``rpush``.
+    client (Any): :class:`SyncTimedbJobStore` receiving the jobs.
     chunks (Iterable[bytes]): GNU find ``-printf`` stdout chunks.
     tgz_archive_dir (str): Daily archive directory.
     today (date): Local today for score encode.
@@ -645,38 +628,20 @@ def stream_enqueue_ingest_from_find_stdout_chunks(
     StreamingDiscoverStats: Seen / enqueued / skipped counters.
 
   Examples:
-    >>> class _C:
-    ...   def __init__(self):
-    ...     self.z = {}
-    ...     self.l = {}
-    ...
-    ...   def zadd(self, key, mapping):
-    ...     self.z.update(mapping)
-    ...     return 1
-    ...
-    ...   def zscore(self, key, member):
-    ...     return self.z.get(member)
-    ...
-    ...   def zcard(self, key):
-    ...     return len(self.z)
-    ...
-    ...   def hset(self, *a, **k):
-    ...     return 1
-    ...
-    ...   def rpush(self, key, *vals):
-    ...     self.l.setdefault(key, []).extend(vals)
-    ...     return len(vals)
-    >>> raw = b"/a\\x001.0\\x0010\\x001\\x00"
-    >>> stream_enqueue_ingest_from_find_stdout_chunks(
-    ...   _C(),
+    >>> store = jq.SyncTimedbJobStore("")
+    >>> path = b"/archive/c101-001.example.edu/1787359835"
+    >>> raw = path + b"\\x001.0\\x0010\\x001\\x00"
+    >>> stats = stream_enqueue_ingest_from_find_stdout_chunks(
+    ...   store,
     ...   [raw],
     ...   tgz_archive_dir="/daily",
     ...   today=date(2026, 8, 24),
     ...   calendar_day_fn=lambda rec: date(2026, 8, 20),
     ...   ingest_is_complete_fn=lambda **k: False,
     ...   append_is_complete_fn=lambda **k: True,
-    ... ).seen
-    1
+    ... )
+    >>> stats.seen, stats.enqueued_ingest
+    (1, 1)
   """
   return stream_enqueue_ingest_from_find_records(
     client,

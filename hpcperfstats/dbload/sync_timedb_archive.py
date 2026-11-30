@@ -217,7 +217,20 @@ def _resolve_sealed_paths_from_argv(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _resolve_sealed_paths_from_argv(None, None, None, None)
+    >>> import os, shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> sealed = os.path.join(d, "2026-01-01.tar.zst")
+    >>> open(sealed, "wb").close()
+    >>> missing = os.path.join(d, "2026-01-02.tar.zst")
+    >>> paths, skipped = _resolve_sealed_paths_from_argv(
+    ...   "paths", None, None, [sealed, missing]
+    ... )
+    >>> [os.path.basename(p) for p in paths], skipped
+    (['2026-01-01.tar.zst'], 1)
+    >>> shutil.rmtree(d)
+    >>> _resolve_sealed_paths_from_argv(
+    ...   "date", "2026-01-01", "2026-01-02", []
+    ... )  # doctest: +SKIP
   """
   daily_dir = cfg.get_daily_archive_dir_path()
   if mode == "date":
@@ -385,7 +398,19 @@ def _update_archive_sliding_window_stall_diagnostics(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _update_archive_sliding_window_stall_diagnostics(None, None, None, True)
+    >>> from types import SimpleNamespace
+    >>> diag = SimpleNamespace()
+    >>> _update_archive_sliding_window_stall_diagnostics(
+    ...   diag, ["/d/2026-01-01.tar.zst"], 4
+    ... )
+    (0, 0.0)
+    >>> diag.current_imap_in_flight, diag.imap_batch_cap, diag.ingest_pipeline
+    (1, 4, 'sealed_archive_backfill')
+    >>> _update_archive_sliding_window_stall_diagnostics(
+    ...   None, ["/d/2026-01-01.tar.zst"], 4, log_budget=True
+    ... )  # doctest: +ELLIPSIS
+    [...] sync_timedb_archive: in_flight sealed_days=1 ...
+    (0, 0.0)
   """
   sealed_paths = _sealed_paths_from_tasks(in_flight_tasks)
   poll_s = float(cfg.get_sync_pool_poll_timeout_s())

@@ -992,7 +992,33 @@ def filter_and_sort_find_records(
     List[FindStatsRecord]: List[FindStatsRecord] produced by this call.
 
   Examples:
-    >>> filter_and_sort_find_records(None, "x", None, None, None, True)
+    >>> recs = [
+    ...   FindStatsRecord("/a/c1.example.edu/1700000200", 1700000200.0, 9, 2),
+    ...   FindStatsRecord("/a/c1.example.edu/1700000100", 1700000100.0, 9, 1),
+    ...   FindStatsRecord("/a/c1.example.edu/current", 1700000300.0, 9, 3),
+    ...   FindStatsRecord("/a/c1.example.edu/1700000300", 1700000300.0, 9, 4),
+    ...   FindStatsRecord("/a/other.host/1700000000", 1700000000.0, 9, 5),
+    ... ]
+    >>> live = {"/a/c1.example.edu": 4}
+    >>> kept = filter_and_sort_find_records(
+    ...   recs,
+    ...   ".example.edu",
+    ...   "all",
+    ...   None,
+    ...   live,
+    ... )
+    >>> [os.path.basename(r.path) for r in kept]
+    ['1700000100', '1700000200']
+    >>> newest = filter_and_sort_find_records(
+    ...   recs,
+    ...   ".example.edu",
+    ...   "all",
+    ...   None,
+    ...   live,
+    ...   newest_first=True,
+    ... )
+    >>> [os.path.basename(r.path) for r in newest]
+    ['1700000200', '1700000100']
   """
   suffix = (host_name_ext or "").strip()
   if not suffix:
@@ -1087,7 +1113,17 @@ def discover_stats_records(
     List[FindStatsRecord]: List[FindStatsRecord] produced by this call.
 
   Examples:
-    >>> discover_stats_records("x", None, None, "x", None, True, None, None)
+    >>> import shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> discover_stats_records(
+    ...   os.path.join(d, "missing"),
+    ...   "all",
+    ...   None,
+    ...   ".example.edu",
+    ...   mtime_days=1,
+    ... )
+    []
+    >>> shutil.rmtree(d)
   """
   records = run_find_stats(
     archive_dir,
@@ -1135,7 +1171,28 @@ def expand_sorted_records_with_window_neighbors(
     List[FindStatsRecord]: List[FindStatsRecord] produced by this call.
 
   Examples:
-    >>> expand_sorted_records_with_window_neighbors([], None, None, 0)
+    >>> from datetime import timezone
+    >>> items = [
+    ...   (FindStatsRecord(f"/a/h/{ep}", float(ep), 1, ep), ep)
+    ...   for ep in (100, 200, 300, 400, 500)
+    ... ]
+    >>> start = datetime.fromtimestamp(250, tz=timezone.utc)
+    >>> end = datetime.fromtimestamp(350, tz=timezone.utc)
+    >>> [
+    ...   r.path
+    ...   for r in expand_sorted_records_with_window_neighbors(
+    ...     items, start, end
+    ...   )
+    ... ]
+    ['/a/h/200', '/a/h/300', '/a/h/400']
+    >>> gap_end = datetime.fromtimestamp(260, tz=timezone.utc)
+    >>> [
+    ...   r.path
+    ...   for r in expand_sorted_records_with_window_neighbors(
+    ...     items, start, gap_end, neighbor_files=0
+    ...   )
+    ... ]
+    ['/a/h/200', '/a/h/300']
   """
   if not sorted_items:
     return []
@@ -1207,7 +1264,23 @@ def filter_host_scoped_window_records(
     List[FindStatsRecord]: List[FindStatsRecord] produced by this call.
 
   Examples:
-    >>> filter_host_scoped_window_records(None, [], None, None, None, 0)
+    >>> from datetime import timezone
+    >>> recs = [
+    ...   FindStatsRecord(f"/a/{host}/{ep}", float(ep), 1, ep)
+    ...   for host in ("c1.example.edu", "c2.example.edu")
+    ...   for ep in (100, 200, 300)
+    ... ]
+    >>> kept = filter_host_scoped_window_records(
+    ...   recs,
+    ...   ["c1.example.edu"],
+    ...   datetime.fromtimestamp(190, tz=timezone.utc),
+    ...   datetime.fromtimestamp(210, tz=timezone.utc),
+    ...   neighbor_files=0,
+    ... )
+    >>> [r.path for r in kept]
+    ['/a/c1.example.edu/200']
+    >>> filter_host_scoped_window_records(recs, [], None, None)
+    []
   """
   allow = {str(h).strip() for h in (host_fqdns or ()) if str(h or "").strip()}
   if not allow:
@@ -1284,7 +1357,20 @@ def discover_host_scoped_stats_records(
     List[FindStatsRecord]: List[FindStatsRecord] produced by this call.
 
   Examples:
-    >>> discover_host_scoped_stats_records("x", [], None, None, None, None)
+    >>> import shutil, tempfile
+    >>> from datetime import timezone
+    >>> d = tempfile.mkdtemp()
+    >>> start = datetime.fromtimestamp(0, tz=timezone.utc)
+    >>> discover_host_scoped_stats_records(d, [], start, start)
+    []
+    >>> discover_host_scoped_stats_records(
+    ...   os.path.join(d, "missing"),
+    ...   ["c1.example.edu"],
+    ...   start,
+    ...   start,
+    ... )
+    []
+    >>> shutil.rmtree(d)
   """
   if not archive_dir or not os.path.isdir(archive_dir):
     return []
@@ -1354,7 +1440,13 @@ def collect_host_scoped_stats_paths(
     List[str]: List[str] produced by this call.
 
   Examples:
-    >>> collect_host_scoped_stats_paths("x", [], None, None, None, None)
+    >>> import shutil, tempfile
+    >>> from datetime import timezone
+    >>> d = tempfile.mkdtemp()
+    >>> start = datetime.fromtimestamp(0, tz=timezone.utc)
+    >>> collect_host_scoped_stats_paths(d, [], start, start, log_fn=print)
+    []
+    >>> shutil.rmtree(d)
   """
   return [
     rec.path

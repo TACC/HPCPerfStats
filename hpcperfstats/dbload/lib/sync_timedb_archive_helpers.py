@@ -1210,7 +1210,27 @@ def quarantine_ingest_failed_raw_path(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> quarantine_ingest_failed_raw_path("x", "x", None, None, None)
+    >>> d = tempfile.mkdtemp()
+    >>> raw = os.path.join(d, "c401-001", "1700000000")
+    >>> os.makedirs(os.path.dirname(raw))
+    >>> with open(raw, "w") as f:
+    ...   _ = f.write("junk")
+    >>> quarantine_ingest_failed_raw_path(
+    ...   raw,
+    ...   d,
+    ...   "parse_failed",
+    ...   log_fn=None,
+    ...   error_detail="initial_timestamp_not_found",
+    ... )
+    True
+    >>> moved = os.path.join(
+    ...   quarantine_dir_for_archive(d), "c401-001", "1700000000"
+    ... )
+    >>> os.path.exists(raw), os.path.isfile(moved)
+    (False, True)
+    >>> quarantine_ingest_failed_raw_path("", d, "parse_failed")
+    False
+    >>> shutil.rmtree(d)
   """
   if not path or not archive_data_dir:
     return False
@@ -1542,7 +1562,18 @@ def _iter_archive_validation_results_stream(
     Iterator[Any]: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _iter_archive_validation_results_stream(None, None, None, True)
+    >>> from unittest import mock
+    >>> list(_iter_archive_validation_results_stream([]))
+    []
+    >>> sealed = "/nonexistent/2024-01-02.tar.zst"
+    >>> env = {"SYNC_ARCHIVE_VALIDATION_WORKERS": "1"}
+    >>> with mock.patch.dict(os.environ, env):
+    ...   rows = list(
+    ...     _iter_archive_validation_results_stream([sealed], log_fn=print)
+    ...   )
+    Skipping removal: sealed archive missing: /nonexistent/2024-01-02.tar.zst
+    >>> rows
+    [('/nonexistent/2024-01-02.tar.zst', False, None)]
   """
   gz_paths = list(gz_paths)
   if not gz_paths:
@@ -1611,7 +1642,18 @@ def _log_archive_validation_summary(
     None
 
   Examples:
-    >>> _log_archive_validation_summary(None, 0, 0, 0, 0, None, None)
+    >>> _log_archive_validation_summary(
+    ...   log_fn=print,
+    ...   validation_targets_count=3,
+    ...   workers=2,
+    ...   success_count=2,
+    ...   failed_count=1,
+    ...   validation_started=time.time(),
+    ...   validation_cache={"hits": 1, "misses": 2},
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    Archive validation parallel summary archives=3 workers=2 success=2
+      failed=1 elapsed_s=...
+    Archive validation cache summary hits=1 misses=2
   """
   if not log_fn:
     return
@@ -1792,7 +1834,14 @@ def _member_key_rows(
     list[tuple[str, int]]: ``(key, size)`` in archive order.
 
   Examples:
-    >>> _member_key_rows("/d/x.tar", [("./a/h/1", 3), ("a/h/1", 5)])
+    >>> tar = "/nonexistent/member-key-collision.tar"
+    >>> rows = [("./a/h/1", 3), ("a/h/1", 5)]
+    >>> _member_key_rows(tar, rows)  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    [...] WARN: tar member key collision
+      tar=/nonexistent/member-key-collision.tar key=h/1
+      names=./a/h/1,a/h/1 (largest size kept)
+    [('h/1', 3), ('h/1', 5)]
+    >>> _member_key_rows(tar, rows)
     [('h/1', 3), ('h/1', 5)]
   """
   first: dict[str, str] = {}
@@ -2844,7 +2893,23 @@ def _log_populate_source_decision(
     None
 
   Examples:
-    >>> _log_populate_source_decision(None, "x", "x", "x", "x")
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> _log_populate_source_decision(
+    ...   "2024-01-02", tar, tar + ".zst", tar + ".gz", ""
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    [...] INFO: populate_source_decision day=2024-01-02 dirty=False
+      sealed_exists=False use_tar=False reason=sealed_only
+      tar=...2024-01-02.tar sealed=
+    >>> with tarfile.open(tar, "w"):
+    ...   pass
+    >>> _log_populate_source_decision(
+    ...   "2024-01-02", tar, tar + ".zst", tar + ".gz", ""
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    [...] INFO: populate_source_decision day=2024-01-02 dirty=True
+      sealed_exists=False use_tar=True reason=tar_exists
+      tar=...2024-01-02.tar sealed=
+    >>> shutil.rmtree(d)
   """
   use_tar, reason = _populate_should_use_tar_scan(
     tar_path,
@@ -3074,7 +3139,25 @@ def mark_archive_day_ingest_skip_and_raise(
     ``ArchiveMembersStoreUnavailableError`` failure path.
 
   Examples:
-    >>> mark_archive_day_ingest_skip_and_raise("x", None, None, None)
+    An environment errno (here ENOSPC) is transient: it raises
+    ``ArchiveMembersStoreUnavailableError`` and sets no day skip.
+
+    >>> import errno
+    >>> from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+    ...   build_archive_members_keys,
+    ... )
+    >>> sealed = "/nonexistent/2024-01-02.tar.zst"
+    >>> keys = build_archive_members_keys((sealed, None, None))
+    >>> try:
+    ...   mark_archive_day_ingest_skip_and_raise(
+    ...     sealed, keys, None, OSError(errno.ENOSPC, "No space left")
+    ...   )
+    ... except Exception as exc:
+    ...   print(type(exc).__name__)
+    ...   print(exc)  # doctest: +NORMALIZE_WHITESPACE
+    ArchiveMembersStoreUnavailableError
+    transient sealed populate read day=2024-01-02 kind=zst_frame_invalid
+      path=/nonexistent/2024-01-02.tar.zst
   """
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     _SELF_INGEST_TAR_HOT_REASONS,
@@ -3429,7 +3512,21 @@ def _scan_compressed_archive_members_and_readable(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _scan_compressed_archive_members_and_readable("x", True)
+    >>> d = tempfile.mkdtemp()
+    >>> os.makedirs(os.path.join(d, "src", "c401"))
+    >>> with open(os.path.join(d, "src", "c401", "1700000000"), "w") as f:
+    ...   _ = f.write("hello")
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   tf.add(os.path.join(d, "src", "c401"), arcname="c401")
+    >>> _ = subprocess.run(["zstd", "-q", tar, "-o", tar + ".zst"], check=True)
+    >>> _scan_compressed_archive_members_and_readable(tar + ".zst")
+    (True, {'c401/1700000000': 5})
+    >>> _scan_compressed_archive_members_and_readable(
+    ...   os.path.join(d, "2024-01-03.tar.zst")
+    ... )
+    (False, {})
+    >>> shutil.rmtree(d)
   """
   readable, members, _duplicates, _stream_error = (
     _stream_compressed_archive_members(
@@ -3548,7 +3645,18 @@ def validate_sealed_daily_archive_for_raw_removal(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> validate_sealed_daily_archive_for_raw_removal("x", None, None, True)
+    >>> validate_sealed_daily_archive_for_raw_removal(
+    ...   "/nonexistent/notes.txt", print
+    ... )  # doctest: +NORMALIZE_WHITESPACE
+    Skipping removal validation: not a daily compressed archive:
+      /nonexistent/notes.txt
+    (False, None)
+    >>> validate_sealed_daily_archive_for_raw_removal(
+    ...   "/nonexistent/2024-01-02.tar.zst", print, allow_auto_seal=False
+    ... )  # doctest: +NORMALIZE_WHITESPACE
+    Skipping removal: sealed archive missing:
+      /nonexistent/2024-01-02.tar.zst
+    (False, None)
   """
   _log_skip = lambda msg: log_fn(msg, flush=True) if log_fn else None
   fmt = detect_compressed_format(archive_compressed_path)
@@ -3816,7 +3924,19 @@ def replace_corrupt_tar_from_compressed_backup(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> replace_corrupt_tar_from_compressed_backup("x", "x", "x", None)
+    With no sealed backup the tar is left as-is and the call returns True:
+
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with open(tar, "wb") as f:
+    ...   _ = f.write(b"garbage")
+    >>> replace_corrupt_tar_from_compressed_backup(
+    ...   tar, tar + ".zst", tar + ".gz", 1
+    ... )
+    True
+    >>> sorted(os.listdir(d)), os.path.getsize(tar)
+    (['2024-01-02.tar'], 7)
+    >>> shutil.rmtree(d)
   """
   covered, why = _tar_readable_prefix_covered_by_sealed(
     tar_path, (zst_path, gz_path)
@@ -3992,7 +4112,12 @@ def _gnu_sealed_decompress_cmd(
     list[str] | None: Decompress command argv, or ``None`` when unsupported.
 
   Examples:
-    >>> _gnu_sealed_decompress_cmd("/missing.tar.zst", 1)
+    >>> cmd = _gnu_sealed_decompress_cmd("/d/2024-01-02.tar.zst", 4)
+    >>> os.path.basename(cmd[0]), cmd[1:]
+    ('zstd', ['-d', '-c', '-T4', '-q', '/d/2024-01-02.tar.zst'])
+    >>> _gnu_sealed_decompress_cmd("/d/2024-01-02.tar.gz", 4)[1:3]
+    ['-d', '--format=gzip']
+    >>> print(_gnu_sealed_decompress_cmd("/d/notes.txt", 4))
     None
   """
   fmt = detect_compressed_format(archive_path)
@@ -4466,7 +4591,16 @@ def _build_populate_source_decision(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _build_populate_source_decision(None, "x", "x", "x", "x")
+    >>> _build_populate_source_decision(
+    ...   "2024-01-02",
+    ...   "/d/2024-01-02.tar",
+    ...   "/d/2024-01-02.tar.zst",
+    ...   "/d/2024-01-02.tar.gz",
+    ...   None,
+    ... )  # doctest: +NORMALIZE_WHITESPACE
+    {'day_token': '2024-01-02', 'tar_path': '/d/2024-01-02.tar',
+     'zst_path': '/d/2024-01-02.tar.zst', 'gz_path': '/d/2024-01-02.tar.gz',
+     'sealed_path': ''}
   """
   return {
     "day_token": day_token,
@@ -4498,7 +4632,16 @@ def _populate_members_from_sealed_scan(
     ``Exception`` failure path.
 
   Examples:
-    >>> _populate_members_from_sealed_scan("x", None, None)
+    Only populate-pool threads may scan; any other thread is refused:
+
+    >>> sealed = "/nonexistent/2024-01-02.tar.zst"
+    >>> try:
+    ...   _populate_members_from_sealed_scan(sealed, (sealed, None, None))
+    ... except Exception as exc:
+    ...   print(type(exc).__name__)
+    ...   print(exc)
+    ArchiveMembersStoreUnavailableError
+    archive members populate scan forbidden for pool_kind=None
   """
   _ensure_populate_scan_allowed()
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
@@ -4950,7 +5093,26 @@ def classify_removable_raw_paths_for_members(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> classify_removable_raw_paths_for_members(None, None, None)
+    >>> d = tempfile.mkdtemp()
+    >>> os.makedirs(os.path.join(d, "c401"))
+    >>> paths = []
+    >>> for name, size in (("1700000000", 6), ("1700000600", 5), ("17", 1)):
+    ...   paths.append(os.path.join(d, "c401", name))
+    ...   with open(paths[-1], "w") as f:
+    ...     _ = f.write("x" * size)
+    >>> members = {"c401/1700000000": 6, "c401/1700000600": 4}
+    >>> for path, status, reason in classify_removable_raw_paths_for_members(
+    ...   paths, members
+    ... ):
+    ...   print((os.path.basename(path), status, reason))
+    ('1700000000', 'verified', '')
+    ('1700000600', 'skipped_size_mismatch', 'size_mismatch')
+    ('17', 'skipped_not_in_archive', 'not_in_sealed_archive')
+    >>> classify_removable_raw_paths_for_members(
+    ...   paths[:1], members, ingest_ready_fn=lambda p: False
+    ... )[0][1:]
+    ('skipped_not_head_tail_ingested', 'not_head_tail_ingested')
+    >>> shutil.rmtree(d)
   """
   results = []
   for stats_path in stats_paths:
@@ -5252,7 +5414,22 @@ def build_remaining_raw_stats_by_daily_gz(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> build_remaining_raw_stats_by_daily_gz("x", None, "x", None, True, None)
+    >>> from types import SimpleNamespace
+    >>> snap = SimpleNamespace(
+    ...   remaining_raw_by_gz={
+    ...     "/d/2024-01-02.tar.zst": ["/raw/c401/1704196800"]
+    ...   }
+    ... )
+    >>> build_remaining_raw_stats_by_daily_gz(
+    ...   "/raw", "", "/d", maintenance_snapshot=snap
+    ... )
+    {'/d/2024-01-02.tar.zst': ['/raw/c401/1704196800']}
+    >>> build_remaining_raw_stats_by_daily_gz(
+    ...   "/raw", "", "/d", allow_full_snapshot=False, log_fn=print
+    ... )  # doctest: +NORMALIZE_WHITESPACE
+    remaining_raw skip full snapshot (allow_full_snapshot=False; prefer
+      day-scoped or published snapshot)
+    {}
   """
   if maintenance_snapshot is not None:
     return dict(maintenance_snapshot.remaining_raw_by_gz or {})
@@ -5502,7 +5679,28 @@ def build_day_scoped_closed_raw_by_gz(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> build_day_scoped_closed_raw_by_gz("x", None, "x", "x", None, None, None)
+    >>> d = tempfile.mkdtemp()
+    >>> raw_dir, daily_dir = os.path.join(d, "raw"), os.path.join(d, "daily")
+    >>> os.makedirs(os.path.join(raw_dir, "c401"))
+    >>> os.makedirs(daily_dir)
+    >>> raw = os.path.join(raw_dir, "c401", "1704196800")
+    >>> with open(raw, "w") as f:
+    ...   _ = f.write("1704196800 c401")
+    >>> os.utime(raw, (1704196800, 1704196800))
+    >>> tar = os.path.join(daily_dir, "2024-01-02.tar")
+    >>> by_gz = build_day_scoped_closed_raw_by_gz(
+    ...   raw_dir, "", daily_dir, tar, closed_paths_snapshot=[raw], log_fn=print
+    ... )  # doctest: +NORMALIZE_WHITESPACE
+    day-scoped closed_raw tar=2024-01-02.tar paths=1
+      (no full maintenance snapshot)
+    >>> [
+    ...   (os.path.basename(k), [os.path.relpath(p, d) for p in v])
+    ...   for k, v in by_gz.items()
+    ... ]
+    [('2024-01-02.tar.zst', ['raw/c401/1704196800'])]
+    >>> build_day_scoped_closed_raw_by_gz(raw_dir, "", daily_dir, "/d/notes")
+    {}
+    >>> shutil.rmtree(d)
   """
   tar_norm = os.path.normpath(str(tar_path or ""))
   day = calendar_date_from_daily_tar_path(tar_norm)
@@ -5576,7 +5774,27 @@ def build_remaining_raw_for_daily_tar(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> build_remaining_raw_for_daily_tar("x", None, "x", "x", None, True, None)
+    The published snapshot is filtered to this tar's calendar day:
+
+    >>> from types import SimpleNamespace
+    >>> d = tempfile.mkdtemp()
+    >>> raw_dir, daily_dir = os.path.join(d, "raw"), os.path.join(d, "daily")
+    >>> os.makedirs(os.path.join(raw_dir, "c401"))
+    >>> raw = os.path.join(raw_dir, "c401", "1704196800")
+    >>> with open(raw, "w") as f:
+    ...   _ = f.write("1704196800 c401")
+    >>> os.utime(raw, (1704196800, 1704196800))
+    >>> tar = os.path.join(daily_dir, "2024-01-02.tar")
+    >>> other = os.path.join(daily_dir, "2024-01-03.tar.zst")
+    >>> snap = SimpleNamespace(
+    ...   remaining_raw_by_gz={tar + ".zst": [raw], other: [raw]}
+    ... )
+    >>> by_gz = build_remaining_raw_for_daily_tar(
+    ...   raw_dir, "", daily_dir, tar, maintenance_snapshot=snap
+    ... )
+    >>> [(os.path.basename(k), len(v)) for k, v in by_gz.items()]
+    [('2024-01-02.tar.zst', 1)]
+    >>> shutil.rmtree(d)
   """
   tar_norm = os.path.normpath(tar_path)
   if maintenance_snapshot is not None:
@@ -5909,8 +6127,13 @@ def _repair_extract_recreate_required_free_bytes(
     int: Required free bytes on the tar filesystem.
 
   Examples:
+    Payload (50) + tar size (100) + 128 MiB headroom; an empty member map
+    counts the tar size as the payload:
+
     >>> _repair_extract_recreate_required_free_bytes(100, {"a": 50})
-    178257920
+    134217878
+    >>> _repair_extract_recreate_required_free_bytes(100, {})
+    134217928
   """
   payload = sum(int(v) for v in (expected_members or {}).values())
   if payload <= 0:
@@ -5929,7 +6152,22 @@ def tar_members_recoverable_via_partial_gnu_listing(tar_path: str) -> bool:
     bool: True for EOF-truncated archives with intact member headers.
 
   Examples:
-    >>> tar_members_recoverable_via_partial_gnu_listing("/missing.tar")
+    A tar cut inside its second member's data still lists both headers:
+
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   for name, size in (("c401/1700000000", 6), ("c401/1700000600", 5000)):
+    ...     info = tarfile.TarInfo(name)
+    ...     info.size = size
+    ...     tf.addfile(info, io.BytesIO(b"x" * size))
+    >>> os.truncate(tar, 1024 + 512 + 100)
+    >>> tar_members_recoverable_via_partial_gnu_listing(tar)
+    True
+    >>> tar_members_recoverable_via_partial_gnu_listing(tar + ".missing")
+    False
+    >>> shutil.rmtree(d)
   """
   if not os.path.isfile(tar_path):
     return False
@@ -5982,7 +6220,21 @@ def tar_members_recoverable_despite_gnu_tf_fail(tar_path: str) -> bool:
     bool: True when partial GNU listing or tarfile proves recoverability.
 
   Examples:
-    >>> tar_members_recoverable_despite_gnu_tf_fail("/missing.tar")
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("c401/1700000000")
+    ...   info.size = 5000
+    ...   tf.addfile(info, io.BytesIO(b"x" * 5000))
+    >>> os.truncate(tar, 512 + 100)
+    >>> tar_members_recoverable_despite_gnu_tf_fail(tar)
+    True
+    >>> with open(tar, "wb") as f:
+    ...   _ = f.write(bytes(10))
+    >>> tar_members_recoverable_despite_gnu_tf_fail(tar)
+    False
+    >>> shutil.rmtree(d)
   """
   return tar_members_recoverable_via_partial_gnu_listing(
     tar_path
@@ -7314,12 +7566,28 @@ def _extract_member_copy(
       the extract directory is removed.
 
   Examples:
-    >>> import tempfile
-    >>> work, path = _extract_member_copy(
-    ...   "/missing.tar", "h/1", 1, tempfile.gettempdir()
+    The subprocess progress line is rate limited, so the examples
+    capture stdout.
+
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> os.makedirs(os.path.join(d, "raw", "c401"))
+    >>> with open(os.path.join(d, "raw", "c401", "1700000000"), "wb") as fh:
+    ...   _ = fh.write(b"hello!")
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> _ = subprocess.run(
+    ...   ["tar", "-cf", tar, "-C", os.path.join(d, "raw"), "c401"],
+    ...   check=True,
     ... )
-    >>> path, shutil.rmtree(work)
-    ('', None)
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...   work, path = _extract_member_copy(tar, "c401/1700000000", 6, d)
+    >>> os.path.relpath(path, work)
+    'c401/1700000000'
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...   work2, path2 = _extract_member_copy(tar, "c401/1700000000", 7, d)
+    >>> path2
+    ''
+    >>> shutil.rmtree(d)
   """
   work = tempfile.mkdtemp(prefix="hps_union_extract_", dir=work_root)
   try:
@@ -7388,8 +7656,24 @@ def _gnu_tar_extract_named_member(
     bool: True when tar extract exited 0.
 
   Examples:
-    >>> _gnu_tar_extract_named_member("x.tar", "a", "/tmp")
-    False
+    The subprocess progress line is rate limited, so the example
+    captures stdout.
+
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("./node/c401/1700000000")
+    ...   info.size = 6
+    ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> out = os.path.join(d, "out")
+    >>> os.mkdir(out)
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...   ok = _gnu_tar_extract_named_member(tar, "c401/1700000000", out)
+    ...   missing = _gnu_tar_extract_named_member(tar + ".gone", "c401/1", out)
+    >>> ok, missing, os.listdir(os.path.join(out, "node", "c401"))
+    (True, False, ['1700000000'])
+    >>> shutil.rmtree(d)
   """
   tar_bin = str(_tar_list_executable())
   from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
@@ -7491,8 +7775,32 @@ def _gnu_tar_append_extracted_member(
     bool: True when tar append exited 0.
 
   Examples:
-    >>> _gnu_tar_append_extracted_member("/tmp/x.tar", "/tmp", "nope")
-    False
+    The subprocess progress line is rate limited, so the example
+    captures stdout.
+
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> os.makedirs(os.path.join(d, "x", "c401"))
+    >>> for name in ("1700000000", "1700000600"):
+    ...   with open(os.path.join(d, "x", "c401", name), "w") as f:
+    ...     _ = f.write(name)
+    >>> dest = os.path.join(d, "merge.tar")
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...   created = _gnu_tar_append_extracted_member(
+    ...     dest, os.path.join(d, "x"), "c401/1700000000"
+    ...   )
+    ...   appended = _gnu_tar_append_extracted_member(
+    ...     dest, os.path.join(d, "x"), "c401/1700000600"
+    ...   )
+    ...   missing = _gnu_tar_append_extracted_member(
+    ...     dest, os.path.join(d, "x"), "c401/nope"
+    ...   )
+    >>> created, appended, missing
+    (True, True, False)
+    >>> with tarfile.open(dest) as tf:
+    ...   tf.getnames()
+    ['c401/1700000000', 'c401/1700000600']
+    >>> shutil.rmtree(d)
   """
   tar_bin = str(_tar_list_executable())
   from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
@@ -7723,8 +8031,23 @@ def chosen_set_mismatch(path: str, expected: dict[str, tuple[int, str]]) -> str:
     str: Empty when proven, else the refusal reason.
 
   Examples:
-    >>> chosen_set_mismatch("/nonexistent.tar", {})
-    'read_failed:RuntimeError'
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("c401/1700000000")
+    ...   info.size = 6
+    ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> sha = hashlib.sha256(b"hello!").hexdigest()
+    >>> chosen_set_mismatch(tar, {"c401/1700000000": (6, sha)})
+    ''
+    >>> chosen_set_mismatch(tar, {"c401/1700000000": (7, sha)})
+    'member_differs:c401/1700000000'
+    >>> chosen_set_mismatch(tar, {})
+    'member_set_mismatch'
+    >>> chosen_set_mismatch(os.path.join(d, "missing.tar"), {})
+    'read_failed:ReadError'
+    >>> shutil.rmtree(d)
   """
   try:
     have, _ = chosen_member_copies(("tar", stream_archive_member_digests(path)))
@@ -8332,7 +8655,23 @@ def dedupe_tar_keep_largest_file_per_member(
     ``Exception`` failure path.
 
   Examples:
-    >>> dedupe_tar_keep_largest_file_per_member("x", None, "x", "x")
+    A missing tar, or one with no duplicate member, needs no rewrite:
+
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> dedupe_tar_keep_largest_file_per_member(tar, None)
+    True
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("c401/1700000000")
+    ...   info.size = 6
+    ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> before = os.stat(tar).st_mtime_ns
+    >>> dedupe_tar_keep_largest_file_per_member(tar, None)
+    True
+    >>> os.stat(tar).st_mtime_ns == before, sorted(os.listdir(d))
+    (True, ['2024-01-02.tar'])
+    >>> shutil.rmtree(d)
   """
   from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
     DayCloseYieldError,
@@ -8612,7 +8951,23 @@ def iter_sealed_daily_archive_member_paths(
     ``ValueError`` failure path.
 
   Examples:
-    >>> iter_sealed_daily_archive_member_paths("x", None)
+    The checks run on the first ``next()``:
+
+    >>> next(
+    ...   iter_sealed_daily_archive_member_paths("/d/2024-01-02.tar")
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    Traceback (most recent call last):
+    ...
+    ValueError: sync_timedb_archive requires sealed archive
+      (.tar.zst or .tar.gz): /d/2024-01-02.tar
+    >>> next(
+    ...   iter_sealed_daily_archive_member_paths(
+    ...     "/nonexistent/2024-01-02.tar.zst"
+    ...   )
+    ... )
+    Traceback (most recent call last):
+    ...
+    FileNotFoundError: /nonexistent/2024-01-02.tar.zst
   """
   fmt = detect_compressed_format(sealed_path)
   if fmt not in ("zst", "gz"):
@@ -8722,7 +9077,22 @@ def collect_sealed_daily_archive_paths_in_range(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> collect_sealed_daily_archive_paths_in_range("x", None, None)
+    >>> d = tempfile.mkdtemp()
+    >>> for name in ("2024-01-02.tar.zst", "2024-01-03.tar"):
+    ...   open(os.path.join(d, name), "wb").close()
+    >>> paths, tar_only = collect_sealed_daily_archive_paths_in_range(
+    ...   d, date(2024, 1, 1), date(2024, 1, 3)
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    [...] sync_timedb_archive: skipped_tar_only (unsealed day):
+      ...2024-01-03.tar
+    >>> [os.path.basename(p) for p in paths], tar_only
+    (['2024-01-02.tar.zst'], 1)
+    >>> paths, tar_only = collect_sealed_daily_archive_paths_in_range(
+    ...   d, "all", None
+    ... )
+    >>> [os.path.basename(p) for p in paths], tar_only
+    (['2024-01-02.tar.zst'], 0)
+    >>> shutil.rmtree(d)
   """
   from hpcperfstats.dbload.lib.date_utils import daterange
 
@@ -9838,7 +10208,27 @@ def _seal_skip_existing_zst_equivalent(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _seal_skip_existing_zst_equivalent("x", "x", None, None)
+    >>> import io
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("c401/1700000000")
+    ...   info.size = 6
+    ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> _seal_skip_existing_zst_equivalent(tar, tar + ".zst", 1, print)
+    (False, None)
+    >>> _ = subprocess.run(["zstd", "-q", tar, "-o", tar + ".zst"], check=True)
+    >>> _seal_skip_existing_zst_equivalent(
+    ...   tar, tar + ".zst", 1, print
+    ... )  # doctest: +ELLIPSIS +NORMALIZE_WHITESPACE
+    Seal skipped: tar and zst already equivalent (members=1):
+      ...2024-01-02.tar.zst
+    (True, {'c401/1700000000': 6})
+    >>> _seal_skip_existing_zst_equivalent(
+    ...   os.path.join(d, "gone.tar"), tar + ".zst", 1, print
+    ... )
+    (True, None)
+    >>> shutil.rmtree(d)
   """
   if not os.path.isfile(zst_path):
     return False, None
@@ -10129,7 +10519,34 @@ def _seal_one_daily_tar(
     seal guard routed the day to the union merge.
 
   Examples:
-    >>> _seal_one_daily_tar("x", "x", "x", None, None, None, None, None, True)
+    It runs on a seal worker thread (it sets that thread's title and log
+    role), so the example submits it to one:
+
+    >>> import io
+    >>> from concurrent.futures import ThreadPoolExecutor
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with tarfile.open(tar, "w") as tf:
+    ...   info = tarfile.TarInfo("c401/1700000000")
+    ...   info.size = 6
+    ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> logged = []
+    >>> with ThreadPoolExecutor(1) as pool:
+    ...   sealed = pool.submit(
+    ...     _seal_one_daily_tar,
+    ...     tar,
+    ...     tar + ".zst",
+    ...     tar + ".gz",
+    ...     zstd_threads=1,
+    ...     compress_level=3,
+    ...     keep_uncompressed_tar=True,
+    ...     log_fn=lambda msg, **kw: logged.append(msg),
+    ...     remaining_raw_by_gz={},
+    ...     force_remove_uncompressed_tar=False,
+    ...   ).result()
+    >>> sealed, os.path.isfile(tar + ".zst"), os.path.isfile(tar)
+    (True, True, True)
+    >>> shutil.rmtree(d)
   """
   from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
 

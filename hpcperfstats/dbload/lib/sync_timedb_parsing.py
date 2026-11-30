@@ -2197,7 +2197,25 @@ def tail_window_timestamps_all_present_streaming(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> tail_window_timestamps_all_present_streaming("x", None, None, None)
+    >>> import os, shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> p = os.path.join(d, "1767225600")
+    >>> with open(p, "w") as fh:
+    ...   _ = fh.write(
+    ...     "1767225600.0 1234 c401-001\\ncpu 0 1 2\\n"
+    ...     "1767225660.0 1234 c401-001\\ncpu 0 3 4\\n"
+    ...   )
+    >>> tail_window_timestamps_all_present_streaming(
+    ...   p, {1767225600, 1767225660}
+    ... )
+    True
+    >>> tail_window_timestamps_all_present_streaming(p, {1767225600})
+    False
+    >>> tail_window_timestamps_all_present_streaming(
+    ...   p, None, timestamp_present=lambda sec: sec >= 1767225600
+    ... )
+    True
+    >>> shutil.rmtree(d)
   """
   import hpcperfstats.dbload.lib.conf_parser as cfg
   from hpcperfstats.dbload.lib.sync_timedb_ingest_worker_diagnostics import (
@@ -3225,7 +3243,7 @@ def note_monitor_header(message: str, host: str, carry: Any) -> None:
   Examples:
     >>> c = DeltaCarryState()
     >>> note_monitor_header(
-    ...   "$hostname h\n$build aarch64-ver3.1-hw-arm-full", "h", c
+    ...   "$hostname h\\n$build aarch64-ver3.1-hw-arm-full", "h", c
     ... )
     >>> c.raw[_CARRY_BUILD_KEY + "h"]
     [1.0]
@@ -3401,7 +3419,7 @@ def _sentinel_deltas(
     >>> d, dt = _sentinel_deltas(
     ...   df, np.zeros(3, np.int64), df.value.to_numpy() < 0, None
     ... )
-    >>> d[2], dt[2]
+    >>> float(d[2]), float(dt[2])
     (30.0, 20.0)
   """
   raw = carry.raw if carry is not None else {}
@@ -3906,7 +3924,7 @@ def _sentinel_run_marks(
     >>> _sentinel_run_marks(k, np.array([True]), np.array([-2.0]), None)[0][
     ...   "jids"
     ... ]
-    'cpu\t\tuser\t-2\t10.0\t1\t1\t'
+    'cpu\\t\\tuser\\t-2\\t10.0\\t1\\t1\\t'
   """
   if not sent.any():
     return []
@@ -4098,9 +4116,11 @@ def _sentinel_bridge_arc(out: Any, fix: dict) -> Any:
     Any: ``out`` with corrected ``arc`` and ``delta``.
 
   Examples:
-    >>> _sentinel_bridge_arc(
-    ...   pd.DataFrame({"delta": [1.0], "arc": [1.0]}), {}
-    ... ).arc[0]
+    >>> float(
+    ...   _sentinel_bridge_arc(
+    ...     pd.DataFrame({"delta": [1.0], "arc": [1.0]}), {}
+    ...   ).arc[0]
+    ... )
     1.0
   """
   if not fix:

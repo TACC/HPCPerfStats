@@ -114,7 +114,18 @@ class ArchiveDayIngestSkipError(RuntimeError):
       None
 
     Examples:
-      >>> ArchiveDayIngestSkipError("2026-01-01", "x", "read_error", "x")
+      >>> err = ArchiveDayIngestSkipError(
+      ...   "2026-01-01",
+      ...   "/d/2026-01-01.tar.zst",
+      ...   "zst_frame_invalid",
+      ...   "bad magic",
+      ... )
+      >>> err.kind, err.day_token
+      ('zst_frame_invalid', '2026-01-01')
+      >>> print(err)  # doctest: +NORMALIZE_WHITESPACE
+      archive day ingest skip day=2026-01-01
+      sealed_path=/d/2026-01-01.tar.zst kind=zst_frame_invalid
+      detail=bad magic
     """
     self.day_token = day_token
     self.sealed_path = sealed_path
@@ -740,8 +751,26 @@ def merge_appended_members(
     bool: True when a map was updated.
 
   Examples:
-    >>> merge_appended_members(None, {}, True)
+    >>> import shutil, tempfile
+    >>> from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    ...   SyncTimedbArchiveMembersStore,
+    ...   set_process_archive_members_store,
+    ... )
+    >>> d = tempfile.mkdtemp()
+    >>> prev = get_process_archive_members_store()
+    >>> store = SyncTimedbArchiveMembersStore(d)
+    >>> set_process_archive_members_store(store)
+    >>> cache_key = ("/d/2026-01-01.tar.zst", None, None)
+    >>> keys = build_archive_members_keys(cache_key)
+    >>> store.store_complete(keys.day_token, keys.identity, {"host/1": 10})
+    >>> merge_appended_members(cache_key, {"host/2": 7}, saw_duplicates=True)
+    True
+    >>> sorted(store.lookup_complete_map(keys.day_token, keys.identity))
+    ['host/1', 'host/2']
+    >>> merge_appended_members(cache_key, {})
     False
+    >>> set_process_archive_members_store(prev)
+    >>> shutil.rmtree(d)
   """
   if not member_map:
     return False
@@ -943,8 +972,33 @@ def try_acquire_daily_tar_restore(
     str: Owner token, or empty on conflict.
 
   Examples:
-    >>> try_acquire_daily_tar_restore("2026-01-01", reason="x", caller="t")
+    >>> import contextlib, io, shutil, tempfile
+    >>> from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    ...   SyncTimedbArchiveMembersStore,
+    ...   set_process_archive_members_store,
+    ... )
+    >>> d = tempfile.mkdtemp()
+    >>> prev = get_process_archive_members_store()
+    >>> set_process_archive_members_store(SyncTimedbArchiveMembersStore(d))
+    >>> buf = io.StringIO()
+    >>> with contextlib.redirect_stdout(buf):
+    ...   token = try_acquire_daily_tar_restore(
+    ...     "2026-01-01",
+    ...     reason="missing_tar",
+    ...     caller="append",
+    ...   )
+    >>> token.startswith("missing_tar:append:")
+    True
+    >>> "daily_tar_restore begin day=2026-01-01" in buf.getvalue()
+    True
+    >>> try_acquire_daily_tar_restore(
+    ...   "2026-01-01",
+    ...   reason="missing_tar",
+    ...   caller="day_close",
+    ... )
     ''
+    >>> set_process_archive_members_store(prev)
+    >>> shutil.rmtree(d)
   """
   if not day_token or day_token == "unknown":
     return ""
@@ -1180,7 +1234,16 @@ def _log_append_inflight_defer_if_allowed(day_token: str) -> None:
     None
 
   Examples:
-    >>> _log_append_inflight_defer_if_allowed("2026-01-01")
+    >>> import contextlib, io
+    >>> stale = _APPEND_INFLIGHT_DEFER_LOG_STATE.pop("2026-01-01", None)
+    >>> buf = io.StringIO()
+    >>> with contextlib.redirect_stdout(buf):
+    ...   _log_append_inflight_defer_if_allowed("2026-01-01")
+    ...   _log_append_inflight_defer_if_allowed("2026-01-01")
+    >>> buf.getvalue().count("populate deferred while append inflight")
+    1
+    >>> _APPEND_INFLIGHT_DEFER_LOG_STATE.pop("2026-01-01")["suppressed"]
+    1.0
   """
   _rate_limited_day_info_log(
     _APPEND_INFLIGHT_DEFER_LOG_STATE,

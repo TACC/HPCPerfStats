@@ -557,7 +557,26 @@ def worker_registry_shows_member_match_wait(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> worker_registry_shows_member_match_wait(None, None, None, None)
+    >>> worker_registry_shows_member_match_wait(None)
+    False
+    >>> registry = {
+    ...   "101:7": {
+    ...     "substage": "archive_member_lookup",
+    ...     "lookup_mode": "store_wait",
+    ...     "t0": time.monotonic(),
+    ...   },
+    ... }
+    >>> worker_registry_shows_member_match_wait(
+    ...   registry,
+    ...   progress_grace_s=60.0,
+    ... )
+    True
+    >>> worker_registry_shows_member_match_wait(
+    ...   registry,
+    ...   alive_pids=["202"],
+    ...   progress_grace_s=60.0,
+    ... )
+    False
   """
   if registry is None:
     return False
@@ -630,7 +649,23 @@ def worker_registry_shows_recent_progress(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> worker_registry_shows_recent_progress(None, None, None, None)
+    >>> worker_registry_shows_recent_progress(None)
+    False
+    >>> now = time.monotonic()
+    >>> registry = {
+    ...   "dispatch:1": {"t0": now},
+    ...   "101:7": {"stage": "parse", "t0": now - 120.0},
+    ... }
+    >>> worker_registry_shows_recent_progress(
+    ...   registry,
+    ...   progress_grace_s=60.0,
+    ... )
+    False
+    >>> worker_registry_shows_recent_progress(
+    ...   registry,
+    ...   progress_grace_s=300.0,
+    ... )
+    True
   """
   if registry is None:
     return False

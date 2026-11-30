@@ -139,7 +139,28 @@ def _maybe_log_parallel_task_progress(
     float: float produced by this call.
 
   Examples:
-    >>> _maybe_log_parallel_task_progress("x", 0, 0, 0, 0, 0, None)
+    >>> msgs = []
+    >>> last = _maybe_log_parallel_task_progress(
+    ...   prefix="head scan",
+    ...   total=20000,
+    ...   done=5000,
+    ...   errors=1,
+    ...   started_mono=0.0,
+    ...   last_progress_mono=0.0,
+    ...   log_fn=lambda msg, flush: msgs.append(msg),
+    ... )
+    >>> last > 0.0, msgs  # doctest: +ELLIPSIS
+    (True, ['head scan: progress done=5000/20000 errors=1 elapsed_s=...'])
+    >>> _maybe_log_parallel_task_progress(
+    ...   prefix="head scan",
+    ...   total=10,
+    ...   done=5,
+    ...   errors=0,
+    ...   started_mono=0.0,
+    ...   last_progress_mono=7.5,
+    ...   log_fn=print,
+    ... )
+    7.5
   """
   if total < _ARCHIVE_METADATA_PROGRESS_MIN_PATHS or log_fn is None:
     return last_progress_mono
@@ -647,7 +668,19 @@ def build_archive_maintenance_snapshot(
     call.
 
   Examples:
-    >>> build_archive_maintenance_snapshot("x", "x", "x", True, None)
+    >>> import shutil, tempfile
+    >>> archive_dir, daily_dir = tempfile.mkdtemp(), tempfile.mkdtemp()
+    >>> snap = build_archive_maintenance_snapshot(
+    ...   archive_dir,
+    ...   ".example.com",
+    ...   daily_dir,
+    ...   build_ready_set=False,
+    ...   log_fn=None,
+    ... )
+    >>> snap.closed_paths, snap.mapping, snap.ready_paths
+    ([], {}, set())
+    >>> shutil.rmtree(archive_dir)
+    >>> shutil.rmtree(daily_dir)
   """
   # CLI/scripts (e.g. migrate_daily_archive_gz_to_zst) may call this without
   # a prior django.setup(); ingest_readiness imports host_data models.

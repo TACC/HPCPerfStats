@@ -483,7 +483,22 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState().post_seal_verification_complete()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st.post_seal_verification_complete()
+      False
+      >>> st._manifest["verify_stage"] = VERIFY_STAGE_POST_SEAL
+      >>> st.post_seal_verification_complete()
+      True
+      >>> shutil.rmtree(d)
     """
     return self.verify_stage() == VERIFY_STAGE_POST_SEAL
 
@@ -543,7 +558,24 @@ class _DayRawRemovalState:
       Dict[str, List[str]]: Mapping of compressed path to closed raw paths.
 
     Examples:
-      >>> _DayRawRemovalState()._build_remaining_raw_for_daily_tar()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._build_remaining_raw_for_daily_tar() == {
+      ...   os.path.join(d, "2026-01-02.tar.zst"): [raw]
+      ... }
+      True
+      >>> shutil.rmtree(d)
     """
     if (
       self._closed_raw_pass_memo_active
@@ -634,7 +666,24 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._has_closed_raw_existing_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._has_closed_raw_existing_on_disk()
+      False
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st._has_closed_raw_existing_on_disk()
+      True
+      >>> shutil.rmtree(d)
     """
     if self._only_quarantine_terminal_on_disk():
       self._finalize_quarantine_terminal_done()
@@ -671,7 +720,29 @@ class _DayRawRemovalState:
       Dict[str, List[str]]: Dict[str, List[str]] produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._filter_accrual_paths_blocking_tar_drop({})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> gone = os.path.join(d, "c001.cluster", "1767358800")
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> zst = os.path.join(d, "2026-01-02.tar.zst")
+      >>> st._filter_accrual_paths_blocking_tar_drop({zst: [raw, gone]}) == {
+      ...   zst: [raw]
+      ... }
+      True
+      >>> st.get_quarantine_skip_paths = lambda: {raw}
+      >>> st._filter_accrual_paths_blocking_tar_drop({zst: [raw, gone]})
+      {}
+      >>> shutil.rmtree(d)
     """
     if not remaining:
       return {}
@@ -708,7 +779,24 @@ class _DayRawRemovalState:
       Dict[str, List[str]]: Dict[str, List[str]] produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._remaining_raw_paths_blocking_tar_drop()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._remaining_raw_paths_blocking_tar_drop() == {
+      ...   os.path.join(d, "2026-01-02.tar.zst"): [raw]
+      ... }
+      True
+      >>> shutil.rmtree(d)
     """
     if self._only_quarantine_terminal_on_disk():
       self._finalize_quarantine_terminal_done()
@@ -732,7 +820,25 @@ class _DayRawRemovalState:
       int: int produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._count_quarantine_accrual_paths_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._count_quarantine_accrual_paths_on_disk()
+      0
+      >>> st.get_quarantine_skip_paths = lambda: {raw}
+      >>> st._count_quarantine_accrual_paths_on_disk()
+      1
+      >>> shutil.rmtree(d)
     """
     if self.verification_complete() or self.phase() == PHASE_DELETING:
       blocking = self._remaining_raw_paths_blocking_tar_drop()
@@ -873,7 +979,23 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._entry_is_quarantine_terminal_skip({})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._entry_is_quarantine_terminal_skip(
+      ...   {"status": "skipped_quarantine", "reason": "quarantine"}
+      ... )
+      True
+      >>> st._entry_is_quarantine_terminal_skip({"status": "verified"})
+      False
+      >>> shutil.rmtree(d)
     """
     if not isinstance(entry, dict):
       return False
@@ -929,7 +1051,25 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._all_closed_raw_terminal_or_gone()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._all_closed_raw_terminal_or_gone()
+      False
+      >>> st._record_entry(raw, "z", "skipped_quarantine", "quarantine")
+      >>> st._all_closed_raw_terminal_or_gone()
+      True
+      >>> shutil.rmtree(d)
     """
     if self.verification_complete() and not self.delete_phase_done():
       return not any(
@@ -988,8 +1128,29 @@ class _DayRawRemovalState:
       bool: True when the manifest was reopened.
 
     Examples:
-      >>> _DayRawRemovalState().reopen_done_with_blocking_raw_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st.reopen_done_with_blocking_raw_on_disk()
       False
+      >>> st._record_entry(raw, "z", "skipped_seal_invalid", "seal_invalid")
+      >>> st._manifest["phase"] = PHASE_DONE
+      >>> st._manifest["verify_stage"] = VERIFY_STAGE_POST_SEAL
+      >>> st.reopen_done_with_blocking_raw_on_disk()
+      True
+      >>> st.phase(), st.verify_stage(), st._manifest["reverify_cycles"]
+      ('verification_complete', 'pre_seal_complete', 1)
+      >>> shutil.rmtree(d)
     """
     if self.phase() != PHASE_DONE:
       return False
@@ -1035,8 +1196,28 @@ class _DayRawRemovalState:
       bool: True when the manifest went back to ``verifying``.
 
     Examples:
-      >>> _DayRawRemovalState().reopen_verify_if_tar_grew_since_verify()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> open(st.tar_path, "w").close()
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> st._manifest["verified_tar_identity"] = archive_identity(st.tar_path)
+      >>> st.reopen_verify_if_tar_grew_since_verify()
       False
+      >>> with open(st.tar_path, "a") as tar_file:
+      ...   _ = tar_file.write("late raw member")
+      >>> st.reopen_verify_if_tar_grew_since_verify()
+      True
+      >>> st.phase(), st.verify_stage()
+      ('verifying', 'none')
+      >>> shutil.rmtree(d)
     """
     with self._lock:
       recorded = self._manifest.get("verified_tar_identity")
@@ -1246,7 +1427,25 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._entry_is_verified_ghost_on_disk({})
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._entry_is_verified_ghost_on_disk(
+      ...   {"status": "verified", "deleted": True}
+      ... )
+      True
+      >>> st._entry_is_verified_ghost_on_disk(
+      ...   {"status": "verified", "deleted": False}
+      ... )
+      False
+      >>> shutil.rmtree(d)
     """
     if not isinstance(entry, dict):
       return False
@@ -1263,7 +1462,24 @@ class _DayRawRemovalState:
       int: int produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._manifest_verified_pending_count()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._manifest_verified_pending_count()
+      0
+      >>> st._record_entry("/r/c001/1767355200", "z", "verified", "verified")
+      >>> st._record_entry("/r/c001/1767358800", "z", "verified", "verified")
+      >>> st._manifest["entries"]["/r/c001/1767358800"]["deleted"] = True
+      >>> st._manifest_verified_pending_count()
+      1
+      >>> shutil.rmtree(d)
     """
     with self._lock:
       entries = self._manifest.get("entries", {})
@@ -1303,7 +1519,25 @@ class _DayRawRemovalState:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._verified_pending_paths_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> gone = os.path.join(d, "c001.cluster", "1767358800")
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(raw, "z", "verified", "verified")
+      >>> st._record_entry(gone, "z", "verified", "verified")
+      >>> st._verified_pending_paths_on_disk() == [raw]
+      True
+      >>> shutil.rmtree(d)
     """
     with self._lock:
       entries = dict(self._manifest.get("entries", {}))
@@ -1361,7 +1595,23 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState().needs_reopen_for_verified_pending()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry("/r/c001/1767355200", "z", "verified", "verified")
+      >>> st.needs_reopen_for_verified_pending()
+      False
+      >>> st._manifest["phase"] = PHASE_DONE
+      >>> st.needs_reopen_for_verified_pending()
+      True
+      >>> shutil.rmtree(d)
     """
     if self.phase() != PHASE_DONE:
       return False
@@ -1375,7 +1625,26 @@ class _DayRawRemovalState:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._blocking_manifest_paths_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> held = os.path.join(d, "c001.cluster", "1767358800")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> open(held, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(raw, "z", "skipped_not_in_archive", "not_in_archive")
+      >>> st._record_entry(held, "z", "skipped_quarantine", "quarantine")
+      >>> st._blocking_manifest_paths_on_disk() == [raw]
+      True
+      >>> shutil.rmtree(d)
     """
     return [
       path
@@ -1397,7 +1666,25 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._only_quarantine_terminal_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._only_quarantine_terminal_on_disk()
+      False
+      >>> st._record_entry(raw, "z", "skipped_quarantine", "quarantine")
+      >>> st._only_quarantine_terminal_on_disk()
+      True
+      >>> shutil.rmtree(d)
     """
     on_disk = self._manifest_entries_on_disk()
     if not on_disk:
@@ -1415,7 +1702,21 @@ class _DayRawRemovalState:
       None
 
     Examples:
-      >>> _DayRawRemovalState()._finalize_quarantine_terminal_done()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=print,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._finalize_quarantine_terminal_done()
+      Day raw removal quarantine-terminal done day=2026-01-02 on_disk=0
+      >>> st.phase(), os.path.isfile(st._manifest_path)
+      ('done', True)
+      >>> shutil.rmtree(d)
     """
     if self.delete_phase_done():
       return
@@ -1470,7 +1771,25 @@ class _DayRawRemovalState:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._manifest_retryable_paths_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest_retryable_paths_on_disk() == [raw]
+      True
+      >>> shutil.rmtree(d)
     """
     return [
       path
@@ -1491,7 +1810,33 @@ class _DayRawRemovalState:
       int: int produced by this call.
 
     Examples:
-      >>> _DayRawRemovalState()._reclassify_retryable_skips_on_disk()
+      A day still in ``verifying`` reclassifies nothing; with neither an open
+      tar nor a sealed archive to classify against, no entry is upgraded:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._reclassify_retryable_skips_on_disk()
+      0
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> st._reclassify_retryable_skips_on_disk()
+      0
+      >>> st._manifest["entries"][raw]["status"]
+      'skipped_not_head_tail_ingested'
+      >>> shutil.rmtree(d)
     """
     if self.phase() not in (
       PHASE_DONE,
@@ -1612,7 +1957,30 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._manifest_only_waiting_on_ingest()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> held = os.path.join(d, "c001.cluster", "1767358800")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> open(held, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(held, "z", "skipped_quarantine", "quarantine")
+      >>> st._manifest_only_waiting_on_ingest()
+      False
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest_only_waiting_on_ingest()
+      True
+      >>> shutil.rmtree(d)
     """
     on_disk = self._manifest_entries_on_disk()
     if not on_disk:
@@ -1635,7 +2003,28 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState()._only_waiting_on_ingest_blocks_completion()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._only_waiting_on_ingest_blocks_completion()
+      False
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> st._only_waiting_on_ingest_blocks_completion()
+      True
+      >>> shutil.rmtree(d)
     """
     if self.delete_phase_done():
       return self._manifest_only_waiting_on_ingest()
@@ -1696,7 +2085,28 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState().should_handoff_day_close_to_ingest()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st.should_handoff_day_close_to_ingest()
+      False
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> st.should_handoff_day_close_to_ingest()
+      True
+      >>> shutil.rmtree(d)
     """
     if not self.verification_complete():
       return False
@@ -1794,7 +2204,25 @@ class _DayRawRemovalState:
       bool: True or False for this check.
 
     Examples:
-      >>> _DayRawRemovalState().reopen_delete_phase_if_verified_on_disk()
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._manifest["phase"] = PHASE_DONE
+      >>> st.reopen_delete_phase_if_verified_on_disk()
+      False
+      >>> st._record_entry("/r/c001/1767355200", "z", "verified", "verified")
+      >>> st.reopen_delete_phase_if_verified_on_disk()
+      True
+      >>> st.phase()
+      'deleting'
+      >>> shutil.rmtree(d)
     """
     if self.phase() != PHASE_DONE:
       return False
@@ -1856,7 +2284,24 @@ class _DayRawRemovalState:
       None
 
     Examples:
-      >>> _DayRawRemovalState()._record_entry("x", "x", "x", "x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> raw = "/r/c001/1767355200"
+      >>> st._record_entry(raw, "z", "skipped_not_in_archive", "not_in_archive")
+      >>> st._record_entry(raw, "z", "verified", "verified")
+      >>> st._manifest["entries"][raw]["status"]
+      'verified'
+      >>> st._manifest["verified_count"], st._manifest["skipped_count"]
+      (1, 0)
+      >>> shutil.rmtree(d)
     """
     fp = _path_fingerprint(path)
     entry = {
@@ -2043,7 +2488,26 @@ class _DayRawRemovalState:
       List[str]: Existing file paths to try, longest-first.
 
     Examples:
-      >>> _DayRawRemovalState()._stats_path_candidates_for_tar_member("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._stats_path_candidates_for_tar_member(
+      ...   "c001.cluster/1767355200"
+      ... ) == [raw]
+      True
+      >>> st._stats_path_candidates_for_tar_member("")
+      []
+      >>> shutil.rmtree(d)
     """
     name = str(member_name or "").strip()
     if not name:
@@ -2385,7 +2849,25 @@ class _DayRawRemovalState:
       Any: Value produced by this call (type depends on inputs).
 
     Examples:
-      >>> _DayRawRemovalState()._batch_delete_completion_context(None)
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> pending = {"/r/c001/1767355200": {"status": "verified"}}
+      >>> st._batch_delete_completion_context(pending)["raw_delete_complete"]
+      False
+      >>> ctx = st._batch_delete_completion_context({})
+      >>> ctx["raw_delete_complete"], ctx["all_closed_raw_terminal_or_gone"]
+      (True, True)
+      >>> ctx["remaining_raw_by_gz"]
+      {}
+      >>> shutil.rmtree(d)
     """
     remaining_verified = [
       path
@@ -2899,7 +3381,24 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().pre_seal_verification_complete("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.pre_seal_verification_complete(tar)
+      False
+      >>> coord._get_or_create_day(tar)._manifest["verify_stage"] = (
+      ...   VERIFY_STAGE_PRE_SEAL
+      ... )
+      >>> coord.pre_seal_verification_complete(tar)
+      True
+      >>> shutil.rmtree(d)
     """
     return self._get_or_create_day(tar_path).pre_seal_verification_complete()
 
@@ -2914,7 +3413,24 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().post_seal_verification_complete("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.post_seal_verification_complete(tar)
+      False
+      >>> coord._get_or_create_day(tar)._manifest["verify_stage"] = (
+      ...   VERIFY_STAGE_POST_SEAL
+      ... )
+      >>> coord.post_seal_verification_complete(tar)
+      True
+      >>> shutil.rmtree(d)
     """
     return self._get_or_create_day(tar_path).post_seal_verification_complete()
 
@@ -2936,7 +3452,25 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().run_pre_seal_verify_sync("x")
+      A day with no open ``.tar`` to classify against is not verified; a
+      disabled coordinator answers True without doing any work:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.run_pre_seal_verify_sync(tar, max_classify_batches=1)
+      False
+      >>> coord.enabled = False
+      >>> coord.run_pre_seal_verify_sync(tar)
+      True
+      >>> shutil.rmtree(d)
     """
     if not self.enabled:
       return True
@@ -2970,7 +3504,26 @@ class DayRawRemovalCoordinator:
       None
 
     Examples:
-      >>> DayRawRemovalCoordinator().update_reconcile_progress("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.update_reconcile_progress(
+      ...   tar,
+      ...   worker_stage="reconcile_merge",
+      ...   members_done=3,
+      ...   members_total=10,
+      ... )
+      >>> manifest = coord._get_or_create_day(tar)._manifest
+      >>> manifest["worker_stage"], manifest["members_done"]
+      ('reconcile_merge', 3)
+      >>> shutil.rmtree(d)
     """
     if not self.enabled:
       return
@@ -2992,7 +3545,23 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().run_post_seal_verify_sync("x")
+      Without a sealed ``.tar.zst`` there is no parity to prove:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.run_post_seal_verify_sync(tar)
+      False
+      >>> coord.post_seal_verification_complete(tar)
+      False
+      >>> shutil.rmtree(d)
     """
     if not self.enabled:
       return True
@@ -3047,7 +3616,24 @@ class DayRawRemovalCoordinator:
       Dict[str, List[str]]: Dict[str, List[str]] produced by this call.
 
     Examples:
-      >>> DayRawRemovalCoordinator().remaining_raw_paths_blocking_tar_drop("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.remaining_raw_paths_blocking_tar_drop(tar) == {
+      ...   os.path.join(d, "2026-01-02.tar.zst"): [raw]
+      ... }
+      True
+      >>> shutil.rmtree(d)
     """
     return self._get_or_create_day(
       tar_path
@@ -3064,7 +3650,29 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().try_finish_tar_drop_if_ready("x")
+      A missing ``.tar`` is already dropped; an open ``.tar`` without a sealed
+      sibling is kept:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=print,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.try_finish_tar_drop_if_ready(tar)
+      True
+      >>> open(tar, "w").close()
+      >>> coord.try_finish_tar_drop_if_ready(
+      ...   tar
+      ... )  # doctest: +NORMALIZE_WHITESPACE
+      tar_drop_skip day=2026-01-02 reason=sealed_missing remaining_n=0
+      quarantine_n=0 sealed=missing validation=ok
+      False
+      >>> shutil.rmtree(d)
     """
     state = self._get_or_create_day(tar_path)
     if not state.try_finish_tar_drop_if_ready():
@@ -3084,7 +3692,29 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().should_handoff_to_ingest("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.should_handoff_to_ingest(tar)
+      False
+      >>> st = coord._get_or_create_day(tar)
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> coord.should_handoff_to_ingest(tar)
+      True
+      >>> shutil.rmtree(d)
     """
     return self.handoff_eligible_after_verify(tar_path)
 
@@ -3099,7 +3729,31 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator().handoff_eligible_after_verify("x")
+      Raw that is not yet ingested blocks handoff until verify completes:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> st = coord._get_or_create_day(tar)
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> coord.handoff_eligible_after_verify(tar)
+      False
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> coord.handoff_eligible_after_verify(tar)
+      True
+      >>> shutil.rmtree(d)
     """
     return self._get_or_create_day(
       tar_path
@@ -3133,7 +3787,24 @@ class DayRawRemovalCoordinator:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> DayRawRemovalCoordinator().closed_raw_paths_on_disk("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.closed_raw_paths_on_disk(tar)
+      []
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> coord.closed_raw_paths_on_disk(tar) == [raw]
+      True
+      >>> shutil.rmtree(d)
     """
     state = self._get_or_create_day(tar_path)
     return [
@@ -3151,7 +3822,24 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator()._closed_raw_path_is_quarantine_skip("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=lambda: {"/r/c001/1767358800"},
+      ... )
+      >>> coord._closed_raw_path_is_quarantine_skip("/r/c001/1767355200")
+      False
+      >>> coord._closed_raw_path_is_quarantine_skip("/r/c001/1767358800")
+      True
+      >>> coord._closed_raw_path_is_quarantine_skip(
+      ...   os.path.join(quarantine_dir_for_archive(d), "c001", "1767355200")
+      ... )
+      True
+      >>> shutil.rmtree(d)
     """
     path_norm = os.path.normpath(str(path or ""))
     if not path_norm:
@@ -3177,7 +3865,24 @@ class DayRawRemovalCoordinator:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> DayRawRemovalCoordinator().paths_for_closed_raw_handoff_requeue("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> held = os.path.join(d, "c001.cluster", "1767358800")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> open(held, "w").close()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=lambda: {held},
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.paths_for_closed_raw_handoff_requeue(tar) == [raw]
+      True
+      >>> shutil.rmtree(d)
     """
     state = self._get_or_create_day(tar_path)
     paths: list[str] = []
@@ -3218,7 +3923,39 @@ class DayRawRemovalCoordinator:
       str: Kick outcome (``handoff``, ``delete_reopen``, ``noop``, ...).
 
     Examples:
-      >>> DayRawRemovalCoordinator().kick_closed_raw_unblock("x", "x")
+      A day whose only on-disk raw is quarantined is closed as terminal;
+      retryable raw on a ``phase=done`` day is handed to ingest:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> handed = []
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ...   on_handoff_to_ingest=lambda tar, paths, why: handed.append(why),
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> st = coord._get_or_create_day(tar)
+      >>> st._record_entry(raw, "z", "skipped_quarantine", "quarantine")
+      >>> coord.kick_closed_raw_unblock(tar, reason="stuck")
+      'quarantine_terminal'
+      >>> st.phase()
+      'done'
+      >>> st._manifest["entries"].clear()
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> coord.kick_closed_raw_unblock(tar, reason="stuck")
+      'handoff'
+      >>> handed
+      ['stuck']
+      >>> shutil.rmtree(d)
     """
     if not self.enabled:
       return "noop"
@@ -3449,8 +4186,28 @@ class DayRawRemovalCoordinator:
       List[str]: Paths passed to ``on_handoff_to_ingest`` (may be empty).
 
     Examples:
-      >>> DayRawRemovalCoordinator().kick_closed_raw_paths_to_ingest("x")
-      []
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> handed = []
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ...   on_handoff_to_ingest=lambda tar, paths, why: handed.append(
+      ...     (paths, why)
+      ...   ),
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.kick_closed_raw_paths_to_ingest(tar) == [raw]
+      True
+      >>> handed == [([raw], "day_close_wait_on_ingest")]
+      True
+      >>> shutil.rmtree(d)
     """
     return self.requeue_closed_raw_paths_for_ingest(
       tar_path,
@@ -3481,7 +4238,30 @@ class DayRawRemovalCoordinator:
       bool: False only when the wired callback raised.
 
     Examples:
-      >>> DayRawRemovalCoordinator()._call_on_handoff_to_ingest("x.tar", [], "")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> handed = []
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=print,
+      ...   get_quarantine_skip_paths=set,
+      ...   on_handoff_to_ingest=lambda tar, paths, why: handed.append(paths),
+      ... )
+      >>> coord._call_on_handoff_to_ingest(
+      ...   "/a/2026-01-02.tar", ["/r/c001/1767355200"], "kick"
+      ... )
+      True
+      >>> handed
+      [['/r/c001/1767355200']]
+      >>> coord.on_handoff_to_ingest = lambda tar, paths, why: 1 / 0
+      >>> coord._call_on_handoff_to_ingest(
+      ...   "/a/2026-01-02.tar", ["/r/c001/1767355200"], "kick", closed_raw=True
+      ... )
+      Day raw removal closed-raw handoff callback failed tar=/a/2026-01-02.tar
+      False
+      >>> shutil.rmtree(d)
     """
     if self.on_handoff_to_ingest is None or not paths:
       return True
@@ -3515,7 +4295,33 @@ class DayRawRemovalCoordinator:
       List[str]: List[str] produced by this call.
 
     Examples:
-      >>> DayRawRemovalCoordinator().complete_handoff_to_ingest("x", "x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> handed = []
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ...   on_handoff_to_ingest=lambda tar, paths, why: handed.append(why),
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.complete_handoff_to_ingest(tar, reason="verify_done")
+      []
+      >>> st = coord._get_or_create_day(tar)
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> coord.complete_handoff_to_ingest(tar, reason="verify_done") == [raw]
+      True
+      >>> handed, st.phase()
+      (['verify_done'], 'verification_complete')
+      >>> shutil.rmtree(d)
     """
     state = self._get_or_create_day(tar_path)
     if not state.should_handoff_day_close_to_ingest():
@@ -3539,7 +4345,30 @@ class DayRawRemovalCoordinator:
       bool: True or False for this check.
 
     Examples:
-      >>> DayRawRemovalCoordinator()._try_handoff_to_ingest("x", "x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> raw = os.path.join(d, "c001.cluster", "1767355200")
+      >>> os.makedirs(os.path.dirname(raw))
+      >>> open(raw, "w").close()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> st = coord._get_or_create_day(tar)
+      >>> st._record_entry(
+      ...   raw, "z", "skipped_not_head_tail_ingested", "not_head_tail_ingested"
+      ... )
+      >>> st._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+      >>> coord._try_handoff_to_ingest(tar, reason="verify_done")
+      False
+      >>> coord.on_handoff_to_ingest = lambda tar, paths, why: None
+      >>> coord._try_handoff_to_ingest(tar, reason="verify_done")
+      True
+      >>> shutil.rmtree(d)
     """
     if not self.enabled or self.on_handoff_to_ingest is None:
       return False
@@ -3619,7 +4448,23 @@ class DayRawRemovalCoordinator:
       None
 
     Examples:
-      >>> DayRawRemovalCoordinator().start_async_verify("x", None)
+      An empty day verifies on the background thread with nothing to record:
+
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> tar = os.path.join(d, "2026-01-02.tar")
+      >>> coord.start_async_verify(tar)
+      >>> coord.shutdown(wait=True)
+      >>> coord.phase(tar)
+      'verification_complete'
+      >>> shutil.rmtree(d)
     """
     if not self.enabled:
       return
@@ -3647,7 +4492,24 @@ class DayRawRemovalCoordinator:
       None
 
     Examples:
-      >>> DayRawRemovalCoordinator()._notify_delete_complete("x")
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> done = []
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=print,
+      ...   get_quarantine_skip_paths=set,
+      ...   on_pipeline_complete=done.append,
+      ... )
+      >>> coord._notify_delete_complete("/a/2026-01-02.tar")
+      >>> done
+      ['/a/2026-01-02.tar']
+      >>> coord.on_pipeline_complete = lambda tar: 1 / 0
+      >>> coord._notify_delete_complete("/a/2026-01-02.tar")
+      Day raw removal on_complete failed tar=/a/2026-01-02.tar
+      >>> shutil.rmtree(d)
     """
     if self.on_pipeline_complete is None:
       return

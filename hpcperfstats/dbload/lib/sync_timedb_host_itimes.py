@@ -80,17 +80,39 @@ def _log_itimes_query_bounded_failure(
   """
   Internal helper to log the itimes query bounded failure.
 
+  Warns once per ``(hostname, ts_low, ts_high)`` window per process; repeat
+  failures for the same window log nothing.
+
   Args:
     hostname (Any): Hostname passed to this helper.
-    ts_low (Any): Ts low passed to this helper.
-    ts_high (Any): Ts high passed to this helper.
+    ts_low (Any): Window start (``datetime``).
+    ts_high (Any): Window end (``datetime``).
     exc (Any): Exception instance being classified or logged.
 
   Returns:
     None
 
   Examples:
-    >>> _log_itimes_query_bounded_failure(None, None, None, None)
+    >>> import contextlib, io
+    >>> from datetime import datetime, timezone
+    >>> lo = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    >>> hi = datetime(2026, 8, 21, tzinfo=timezone.utc)
+    >>> buf = io.StringIO()
+    >>> with contextlib.redirect_stdout(buf):
+    ...   for _ in range(2):
+    ...     _log_itimes_query_bounded_failure(
+    ...       "c101-001", lo, hi, TimeoutError("statement timeout")
+    ...     )
+    >>> lines = buf.getvalue().splitlines()
+    >>> len(lines)
+    1
+    >>> print(lines[0].split("] ", 1)[1])  # doctest: +NORMALIZE_WHITESPACE
+    WARN: host_itimes scan query bounded failure host=c101-001
+      window=2026-08-20T00:00:00+00:00..2026-08-21T00:00:00+00:00:
+      statement timeout
+    >>> _ITIMES_TIMEOUT_WARNED.discard(
+    ...   ("c101-001", int(lo.timestamp()), int(hi.timestamp()))
+    ... )
   """
   warn_key = (hostname, int(ts_low.timestamp()), int(ts_high.timestamp()))
   with _ITIMES_TIMEOUT_WARNED_LOCK:

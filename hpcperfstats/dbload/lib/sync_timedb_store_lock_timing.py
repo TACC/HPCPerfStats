@@ -282,8 +282,10 @@ class TimedRLock:
 
     Examples:
       >>> lock = TimedRLock("job_store")
-      >>> lock.__enter__()
-      TimedRLock(...)
+      >>> lock.__enter__() is lock
+      True
       >>> lock.__exit__(None, None, None)
+      >>> lock._is_owned()
+      False
     """
     self.release()

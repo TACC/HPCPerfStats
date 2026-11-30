@@ -510,10 +510,20 @@ def filter_paths_head_ingested(
     head_identity_by_path (Any | None): One of ``Any``, ``None``.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: ``(ready_paths, skipped_paths)``, two lists in ``paths`` order.
 
   Examples:
-    >>> filter_paths_head_ingested(None, None, None, None, None)
+    >>> filter_paths_head_ingested([])
+    ([], [])
+    >>> filter_paths_head_ingested(  # doctest: +SKIP
+    ...   ["/archive/c101-001.example.edu/1787359835"],
+    ...   gate_identities_by_path={
+    ...     "/archive/c101-001.example.edu/1787359835": {
+    ...       "c101-001": {1787359835, 1787446235},
+    ...     },
+    ...   },
+    ... )
+    (['/archive/c101-001.example.edu/1787359835'], [])
   """
   del head_identity_by_path  # no longer used for head-only batch conversion
   if gate_identities_by_path is None:

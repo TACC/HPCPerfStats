@@ -106,9 +106,10 @@ class DayActivityLedger:
 
     Examples:
       >>> d = DayActivityLedger()
-      ... d.add("gate_skip", 2)
-      ... d.counters["gate_skip"]
-      2
+      >>> d.add("gate_skip", 2)
+      >>> d.add("not_a_token", 5)
+      >>> d.counters["gate_skip"], "not_a_token" in d.counters
+      (2, False)
     """
     if n <= 0 or key not in self.counters:
       return
@@ -168,8 +169,9 @@ class WindowHealthCounters:
 
     Examples:
       >>> w = WindowHealthCounters()
-      ... w.add_undated("attempt_bump")
-      ... w.undated["attempt_bump"]
+      >>> w.add_undated("attempt_bump")
+      >>> w.add_undated("attempt_bump", 0)
+      >>> w.undated["attempt_bump"]
       1
     """
     if n <= 0:
@@ -318,7 +320,9 @@ def format_day_progress_line(day: str, ledger: DayActivityLedger) -> str:
 
   Examples:
     >>> d = DayActivityLedger()
-    ... d.add("gate_skip", 3)
+    >>> format_day_progress_line("2025-05-05", d)
+    ''
+    >>> d.add("gate_skip", 3)
     >>> format_day_progress_line("2025-05-05", d)
     'queue_orchestrator progress day=2025-05-05 gate_skip=3'
   """
@@ -581,7 +585,17 @@ class ProgressReportState:
 
     Examples:
       >>> s = ProgressReportState()
-      ... s.record_day("2025-01-01", "ingest", 1)
+      >>> s.record_day("2025-01-01", "ingest", 1)
+      >>> s.record_day(None, "skip_complete", 2)
+      >>> s.window.undated["skip_complete"]
+      2
+      >>> s.emit_lines(
+      ...   band_ratios={},
+      ...   busy_kinds=[],
+      ...   census_inflight={},
+      ...   queue_depth_now={},
+      ... )[0]
+      'queue_orchestrator progress day=2025-01-01 ingest=1'
     """
     if n <= 0:
       return
@@ -615,7 +629,17 @@ class ProgressReportState:
 
     Examples:
       >>> s = ProgressReportState()
-      ... s.record_dead_letter(None, "ingest", 1)
+      >>> s.record_dead_letter(None, "ingest", 1)
+      >>> s.record_dead_letter("2025-01-01", "append", 2)
+      >>> dict(s.window.dead_letter_by_kind)
+      {'ingest': 1}
+      >>> s.emit_lines(
+      ...   band_ratios={},
+      ...   busy_kinds=[],
+      ...   census_inflight={},
+      ...   queue_depth_now={},
+      ... )[0]
+      'queue_orchestrator progress day=2025-01-01 dead_letter=2'
     """
     if n <= 0:
       return
@@ -848,7 +872,14 @@ def record(day: str | None, key: str, n: int = 1) -> None:
     None
 
   Examples:
-    >>> reset_progress_state_for_tests()
-    ... record("2025-01-01", "ingest", 1)
+    >>> state = reset_progress_state_for_tests()
+    >>> record("2025-01-01", "ingest", 2)
+    >>> state.emit_lines(
+    ...   band_ratios={},
+    ...   busy_kinds=[],
+    ...   census_inflight={},
+    ...   queue_depth_now={},
+    ... )[0]
+    'queue_orchestrator progress day=2025-01-01 ingest=2'
   """
   get_progress_state().record_day(day, key, n)

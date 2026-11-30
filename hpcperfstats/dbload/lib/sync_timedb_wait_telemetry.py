@@ -279,12 +279,14 @@ def add(key: str, delta_s: float) -> None:
     None
 
   Examples:
+    >>> was = enabled()
     >>> set_enabled(True)
-    ... begin_file()
-    ... add("wq_put_s", 0.5)
+    >>> begin_file()
+    >>> add("wq_put_s", 0.5)
+    >>> add("not_a_key", 1.0)
     >>> snapshot()["wq_put_s"]
     0.5
-    >>> set_enabled(False)
+    >>> set_enabled(was)
   """
   led = _ledger.get()
   if led is None or delta_s <= 0.0 or key not in led.acc:
@@ -304,12 +306,14 @@ def add_stage_cpu(stage: str, cpu_s: float) -> None:
     None
 
   Examples:
+    >>> was = enabled()
     >>> set_enabled(True)
-    ... begin_file()
-    ... add_stage_cpu("arc_s", 1.0)
-    >>> snapshot()["arc_cpu_s"]
-    1.0
-    >>> set_enabled(False)
+    >>> begin_file()
+    >>> add_stage_cpu("arc_s", 1.0)
+    >>> snap = snapshot()
+    >>> snap["arc_cpu_s"], snap["stages_cpu_s"]
+    (1.0, 1.0)
+    >>> set_enabled(was)
   """
   if cpu_s <= 0.0:
     return
@@ -358,11 +362,17 @@ def stamp_enqueue(payload: Any) -> None:
 
   Examples:
     >>> from types import SimpleNamespace
+    >>> was = enabled()
     >>> p = SimpleNamespace(wait={})
-    ... set_enabled(False)
-    ... stamp_enqueue(p)
+    >>> set_enabled(False)
+    >>> stamp_enqueue(p)
     >>> p.wait
     {}
+    >>> set_enabled(True)
+    >>> stamp_enqueue(p)
+    >>> sorted(p.wait)
+    ['enq_mono']
+    >>> set_enabled(was)
   """
   if _enabled:
     payload.wait["enq_mono"] = time.monotonic()
@@ -381,12 +391,19 @@ def writer_exec_scope(payload: Any) -> Iterator[None]:
 
   Examples:
     >>> from types import SimpleNamespace
+    >>> was = enabled()
     >>> p = SimpleNamespace(wait={})
-    ... set_enabled(False)
+    >>> set_enabled(False)
     >>> with writer_exec_scope(p):
     ...   pass
     >>> p.wait
     {}
+    >>> set_enabled(True)
+    >>> with writer_exec_scope(p):
+    ...   pass
+    >>> {"deq_mono", "exec_s"} <= set(p.wait)
+    True
+    >>> set_enabled(was)
   """
   if not _enabled:
     yield
@@ -417,12 +434,15 @@ def apply_payload(payload: Any, join_wait_s: float) -> None:
 
   Examples:
     >>> from types import SimpleNamespace
+    >>> was = enabled()
     >>> set_enabled(True)
-    ... begin_file()
-    >>> apply_payload(SimpleNamespace(wait={}), 1.5)
-    >>> snapshot()["wq_join_s"]
-    1.5
-    >>> set_enabled(False)
+    >>> begin_file()
+    >>> wait = {"enq_mono": 10.0, "deq_mono": 10.25, "exec_s": 2.0}
+    >>> apply_payload(SimpleNamespace(wait=wait), 1.5)
+    >>> snap = snapshot()
+    >>> snap["wq_n"], snap["wq_join_s"], snap["wq_resid_s"], snap["w_exec_s"]
+    (1.0, 1.5, 0.25, 2.0)
+    >>> set_enabled(was)
   """
   w = payload.wait
   add("wq_n", 1.0)
@@ -674,8 +694,14 @@ def record_pygc_pause(seconds: float, generation: int) -> None:
     None
 
   Examples:
+    >>> was = enabled()
+    >>> set_enabled(False)
     >>> reset_pygc_for_tests()
-    ... record_pygc_pause(0.01, 0)
+    >>> record_pygc_pause(0.01, 2)
+    >>> list(_PYGC_PAUSES)
+    [(0.01, 2)]
+    >>> reset_pygc_for_tests()
+    >>> set_enabled(was)
   """
   _PYGC_PAUSES.append((float(seconds), int(generation)))
 
@@ -717,7 +743,9 @@ def install_pygc_callbacks() -> None:
 
   Examples:
     >>> install_pygc_callbacks()
-    ... install_pygc_callbacks()
+    >>> install_pygc_callbacks()
+    >>> gc.callbacks.count(_pygc_callback)
+    1
   """
   if _PYGC_INSTALLED.is_set():
     return

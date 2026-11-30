@@ -720,7 +720,7 @@ def enqueue_reconstruct_jobs_for_closed_path(
   not mean caught up.
 
   Args:
-    client (Any): job store supporting ``zadd`` / ``rpush``.
+    client (Any): :class:`SyncTimedbJobStore`; None enqueues nothing.
     plan (ClosedPathReconstructPlan): Classify result for one closed path.
     today (date): Local today for hot/catchup score encode.
     hot_days (int): Hot-band window length.
@@ -734,18 +734,7 @@ def enqueue_reconstruct_jobs_for_closed_path(
     the file is neither queued nor in flight.
 
   Examples:
-    >>> class _C:
-    ...   def __init__(self):
-    ...     self.z = {}
-    ...     self.l = {}
-    ...
-    ...   def zadd(self, key, mapping):
-    ...     self.z.update(mapping)
-    ...     return 1
-    ...
-    ...   def rpush(self, key, *vals):
-    ...     self.l.setdefault(key, []).extend(vals)
-    ...     return len(vals)
+    >>> store = jq.SyncTimedbJobStore("")
     >>> plan = ClosedPathReconstructPlan(
     ...   path="/a",
     ...   identity="/a|1|2",
@@ -755,9 +744,11 @@ def enqueue_reconstruct_jobs_for_closed_path(
     ...   tar_path=None,
     ... )
     >>> enqueue_reconstruct_jobs_for_closed_path(
-    ...   _C(), plan, today=date(2026, 8, 24)
-    ... )["ingest"]
-    True
+    ...   store, plan, today=date(2026, 8, 24)
+    ... )
+    {'ingest': True, 'append': False}
+    >>> store.ingest_identities()
+    ['/a|1|2']
   """
   enqueued = {"ingest": False, "append": False}
   if client is None or plan is None:
@@ -839,7 +830,7 @@ def enqueue_day_close_if_needed(
   enqueued.
 
   Args:
-    client (Any): job store with ``rpush``.
+    client (Any): :class:`SyncTimedbJobStore`; None enqueues nothing.
     tar_path (str): Daily tar identity / path.
     calendar_day (date | None): Day for min-age when not injected.
     phase_name (str | None): Ignored removal/manifest phase.
@@ -851,15 +842,9 @@ def enqueue_day_close_if_needed(
     bool: True when a day_close identity was enqueued.
 
   Examples:
-    >>> class _C:
-    ...   def __init__(self):
-    ...     self.l = {}
-    ...
-    ...   def rpush(self, key, *vals):
-    ...     self.l.setdefault(key, []).extend(vals)
-    ...     return len(vals)
+    >>> store = jq.SyncTimedbJobStore("")
     >>> enqueue_day_close_if_needed(
-    ...   _C(),
+    ...   store,
     ...   "/d/2026-08-01.tar",
     ...   calendar_day=date(2026, 8, 1),
     ...   phase_name="done",
@@ -867,6 +852,15 @@ def enqueue_day_close_if_needed(
     ...   min_age_elapsed=True,
     ... )
     True
+    >>> store.list_slice("day_close", 0, -1)
+    ['/d/2026-08-01.tar']
+    >>> enqueue_day_close_if_needed(
+    ...   store,
+    ...   "/d/2026-08-02.tar",
+    ...   filesystem_complete=True,
+    ...   min_age_elapsed=True,
+    ... )
+    False
   """
   if client is None:
     return False
@@ -909,7 +903,7 @@ def enqueue_cheap_day_close_if_needed(
   today's tar is not RPUSH'd onto the LIST head.
 
   Args:
-    client (Any): job store with ``rpush``.
+    client (Any): :class:`SyncTimedbJobStore`; None enqueues nothing.
     tar_path (str): Daily tar identity / path.
     calendar_day (date | None): Day for min-age when not parsed from
       ``tar_path`` basename.
@@ -922,29 +916,21 @@ def enqueue_cheap_day_close_if_needed(
     bool: True when a day_close identity was enqueued.
 
   Examples:
-    >>> class _C:
-    ...   def __init__(self):
-    ...     self.n = 0
-    ...
-    ...   def rpush(self, key, *vals):
-    ...     self.n += len(vals)
-    ...     return self.n
-    ...
-    ...   def eval(self, *a, **k):
-    ...     return 1
-    ...
-    ...   def evalsha(self, *a, **k):
-    ...     return 1
-    ...
-    ...   def script_load(self, s):
-    ...     return "x"
+    >>> store = jq.SyncTimedbJobStore("")
     >>> enqueue_cheap_day_close_if_needed(
-    ...   _C(),
+    ...   store,
     ...   "/d/2026-08-01.tar",
-    ...   calendar_day=date(2026, 8, 1),
-    ...   now=datetime(2026, 8, 27, 12, 0, 0),
+    ...   min_age_elapsed=True,
     ... )
     True
+    >>> enqueue_cheap_day_close_if_needed(
+    ...   store,
+    ...   "/d/2026-08-02.tar",
+    ...   min_age_elapsed=False,
+    ... )
+    False
+    >>> store.list_slice("day_close", 0, -1)
+    ['/d/2026-08-01.tar']
   """
   cal = calendar_day
   if cal is None:

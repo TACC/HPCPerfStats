@@ -675,7 +675,15 @@ def _prewarm_archive_members_for_sealed_chunk_inner(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _prewarm_archive_members_for_sealed_chunk_inner(None)
+    >>> _prewarm_archive_members_for_sealed_chunk_inner(
+    ...   []
+    ... )  # doctest: +ELLIPSIS
+    [...] archive chunk prewarm begin sealed_paths=0 days=[]
+    [...] archive chunk prewarm complete elapsed_s=... days=-
+    '-'
+    >>> _prewarm_archive_members_for_sealed_chunk_inner(
+    ...   ["/hpcperfstats/daily/2026-01-01.tar.zst"]
+    ... )  # doctest: +SKIP
   """
   day_items = []
   seen = set()
@@ -906,7 +914,12 @@ class IngestStallDiagnostics:
       Any: Value produced by this call (type depends on inputs).
 
     Examples:
-      >>> IngestStallDiagnostics().seconds_since_last_imap_completion()
+      >>> diag = IngestStallDiagnostics()
+      >>> diag.seconds_since_last_imap_completion()
+      -1.0
+      >>> diag.note_imap_completion()
+      >>> diag.seconds_since_last_imap_completion() >= 0.0
+      True
     """
     last = self.last_imap_completion_monotonic
     if last is None:
@@ -922,6 +935,7 @@ class IngestStallDiagnostics:
 
     Examples:
       >>> IngestStallDiagnostics().format_day_close_pipeline_detail()
+      '0 detail=-'
     """
     coord = self.day_close_manifest
     if coord is None:
@@ -1040,7 +1054,14 @@ def _ingest_stall_defer_state(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _ingest_stall_defer_state(None, None, None, 0, None, None, None)
+    >>> _ingest_stall_defer_state("", None)
+    (False, 'no_day_hint')
+    >>> _ingest_stall_defer_state(
+    ...   "2026-01-01",
+    ...   None,
+    ...   stall_diagnostics=IngestStallDiagnostics(),
+    ...   consecutive_timeouts=3,
+    ... )  # doctest: +SKIP
   """
   registry = (
     getattr(stall_diagnostics, "worker_registry", None)
@@ -1418,7 +1439,9 @@ def _make_ingest_stall_poll_fn(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _make_ingest_stall_poll_fn(None, None, None, None, None)
+    >>> on_stall_poll = _make_ingest_stall_poll_fn(None, None)
+    >>> on_stall_poll(1, None, {"in_flight_sample": []})
+    False
   """
   defer_log_state = {}
 
@@ -2535,7 +2558,10 @@ def _timestamp_second_present_for_duplicate(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _timestamp_second_present_for_duplicate(None, None, None)
+    >>> _timestamp_second_present_for_duplicate(
+    ...   "c401-001", 1767225600, None
+    ... )  # doctest: +SKIP
+    True
   """
   del (
     timestamp_utc
@@ -2565,7 +2591,14 @@ def _try_db_complete_head_tail_fast_path(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _try_db_complete_head_tail_fast_path("x", None, None, None)
+    >>> _try_db_complete_head_tail_fast_path(
+    ...   "/a/1767225600", "c401-001", None, lines=["$hostname c401-001\\n"]
+    ... ) is None
+    True
+    >>> _try_db_complete_head_tail_fast_path(
+    ...   "/a/1767225600", "c401-001", None
+    ... )  # doctest: +SKIP
+    (-1, True)
   """
   # Live listend dual-write can place head+tail while middles were dropped from
   # the live queue — never trust this weak probe when live ingest is enabled.
@@ -2616,7 +2649,16 @@ def _try_db_complete_tail_window_fast_path(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _try_db_complete_tail_window_fast_path("x", None, None, None, None)
+    >>> import os, shutil, tempfile
+    >>> from datetime import UTC, datetime
+    >>> d = tempfile.mkdtemp()
+    >>> p = os.path.join(d, "1767225600")
+    >>> with open(p, "w") as fh:
+    ...   _ = fh.write("1767225600.0 1234 c401-001\\ncpu 0 1 2\\n")
+    >>> ts = datetime.fromtimestamp(1767225600, tz=UTC)
+    >>> _try_db_complete_tail_window_fast_path(p, "c401-001", ts) is None
+    True
+    >>> shutil.rmtree(d)
   """
   if cfg.get_listend_db_ingest_enabled():
     return None
@@ -3087,7 +3129,17 @@ def _write_stats_payload_to_db(
     failure path.
 
   Examples:
-    >>> _write_stats_payload_to_db("x", None, None, True)
+    >>> _write_stats_payload_to_db(
+    ...   "/a/1767225600", {"host_copy": b"", "proc_copy": b""}, {}
+    ... )
+    ('/a/1767225600', True, True)
+    >>> _write_stats_payload_to_db(
+    ...   "/a/1767225600",
+    ...   {"host_copy": b"...", "proc_copy": b""},
+    ...   {},
+    ...   copy_unique=True,
+    ... )  # doctest: +SKIP
+    ('/a/1767225600', True, True)
   """
   update_worker_substage("db_write")
   if emit == "insert":
@@ -3438,7 +3490,12 @@ def _pack_ingest_worker_result(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _pack_ingest_worker_result("x", None, None, None, None)
+    >>> _pack_ingest_worker_result("/a/1767225600", True, True, 1.5)
+    ('/a/1767225600', True, True, 1.5, {})
+    >>> _pack_ingest_worker_result(
+    ...   "/a/1767225600", False, True, 2, {"db_skip": "head_tail"}
+    ... )
+    ('/a/1767225600', False, True, 2.0, {'db_skip': 'head_tail'})
   """
   meta = dict(outcome_meta or {})
   return (stats_file, need_archival, ingest_ok, float(elapsed_s), meta)
@@ -3526,7 +3583,15 @@ def _ingest_file_outcome_from_worker(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _ingest_file_outcome_from_worker("x", None, None, None, None)
+    >>> o = _ingest_file_outcome_from_worker(
+    ...   "/a/1767225600", True, True, 1.5, {"stats_rows": 10}
+    ... )
+    >>> o.outcome, o.db_skip, o.elapsed_s, o.stats_rows
+    ('ingested', 'no', 1.5, 10)
+    >>> _ingest_file_outcome_from_worker(
+    ...   "/a/1767225600", False, False, 0.2, None
+    ... ).outcome
+    'parse_fail'
   """
   meta = dict(outcome_meta or {})
   outcome = str(meta.get("outcome") or "")
@@ -4320,7 +4385,11 @@ def _add_stats_file_to_db_streaming_incremental(
       never quarantined.
 
   Examples:
-    >>> _add_stats_file_to_db_streaming_incremental("x", None)
+    >>> import time
+    >>> _add_stats_file_to_db_streaming_incremental(
+    ...   "/hpcperfstats/archive/c401-001.example.com/1767225600",
+    ...   time.time(),
+    ... )  # doctest: +SKIP
   """
   _ensure_ingest_codon_sticky_slot()
   parse_t0 = time.time()
@@ -5030,7 +5099,20 @@ def _add_processed_path(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _add_processed_path("x", None, None, None, "x", None)
+    >>> import os, shutil, tempfile
+    >>> from collections import deque
+    >>> d = tempfile.mkdtemp()
+    >>> p = os.path.join(d, "1767225600")
+    >>> open(p, "w").close()
+    >>> done, order, entries = set(), deque(), deque()
+    >>> ck = os.path.join(d, ".sync_timedb_state.json")
+    >>> _add_processed_path(p, done, order, entries, ck)
+    True
+    >>> p in done, len(order), len(entries)
+    (True, 1, 1)
+    >>> _add_processed_path(os.path.join(d, "gone"), done, order, entries, ck)
+    False
+    >>> shutil.rmtree(d)
   """
   fp = _path_fingerprint(path)
   if fp is None:
@@ -5351,7 +5433,10 @@ def _decompress_sealed_or_log_append_fail(
     bool: True when decompress succeeded; False after logging.
 
   Examples:
-    >>> _decompress_sealed_or_log_append_fail("", "sealed zst")
+    >>> _decompress_sealed_or_log_append_fail(
+    ...   "/nonexistent/2026-01-01.tar.zst", "sealed zst"
+    ... )  # doctest: +ELLIPSIS
+    [...] ERROR: could not restore daily tar from sealed zst before append; ...
     False
   """
   if _decompress_compressed_archive(compressed_path):
@@ -5503,7 +5588,19 @@ def _lookup_existing_members_for_archive_append(
     ``sealed_map``, ``store``, ``sealed_stream``, or ``tar_scan``.
 
   Examples:
-    >>> _lookup_existing_members_for_archive_append(None, None)
+    >>> import os, shutil, tarfile, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> raw = os.path.join(d, "1767225600")
+    >>> with open(raw, "w") as fh:
+    ...   _ = fh.write("1767225600.0 1234 c401-001\\n")
+    >>> tar_path = os.path.join(d, "2026-01-01.tar")
+    >>> with tarfile.open(tar_path, "w") as tf:
+    ...   tf.add(raw, arcname="c401-001.example.com/1767225600")
+    >>> _lookup_existing_members_for_archive_append(
+    ...   os.path.join(d, "2026-01-01.tar.zst"), tar_path
+    ... )
+    ({'c401-001.example.com/1767225600': 27}, 'tar_scan')
+    >>> shutil.rmtree(d)
   """
   canonical = normalize_daily_compressed_path(archive_fname)
   tar_exists = os.path.exists(archive_tar_fname)
@@ -6403,7 +6500,9 @@ def run_sync_timedb_supervisor_from_parsed(
     None
 
   Examples:
-    >>> run_sync_timedb_supervisor_from_parsed(None, None, None)
+    >>> run_sync_timedb_supervisor_from_parsed(
+    ...   True, "2026-01-01", "2026-01-02"
+    ... )  # doctest: +SKIP
   """
   _reset_sync_runtime_caches()
   if startdate is None and enddate is None:
