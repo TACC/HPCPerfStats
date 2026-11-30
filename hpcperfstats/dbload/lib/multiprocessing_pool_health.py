@@ -89,7 +89,16 @@ class MultiprocessingWorkerExitError(RuntimeError):
       None
 
     Examples:
-      >>> MultiprocessingWorkerExitError(None, None, "x", 0, "x", None)
+      >>> err = MultiprocessingWorkerExitError(
+      ...   "pool worker died",
+      ...   dead_pids=[101, None, "102"],
+      ...   context="ingest",
+      ...   likely_cause="sigkill",
+      ... )
+      >>> err.dead_pids, err.exit_code, err.context, err.diagnostics
+      ((101, 102), 137, 'ingest', {})
+      >>> str(err)
+      'pool worker died likely_cause=sigkill'
     """
     super().__init__(message)
     self.dead_pids = tuple(int(p) for p in dead_pids if p is not None)
@@ -318,7 +327,27 @@ def reconcile_idle_pending_async(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> reconcile_idle_pending_async(None, None, None, None, None, None, True)
+    >>> import multiprocessing
+    >>> class Res:
+    ...   def __init__(self, value):
+    ...     self.value = value
+    ...
+    ...   def get(self, timeout=None):
+    ...     if self.value is None:
+    ...       raise multiprocessing.TimeoutError
+    ...     return self.value
+    >>> pending = {Res("done-a"): "a.tar", Res(None): "b.tar"}
+    >>> reconcile_idle_pending_async(
+    ...   None,
+    ...   pending,
+    ...   str.upper,
+    ...   apply_async=lambda fn, args: Res(fn(*args)),
+    ... )
+    ([('a.tar', 'done-a')], 1)
+    >>> [(path, res.get(timeout=0)) for res, path in pending.items()]
+    [('b.tar', 'B.TAR')]
+    >>> reconcile_idle_pending_async(None, {}, str.upper)
+    ([], 0)
   """
   apply_async_fn = apply_async or getattr(pool, "apply_async", None)
   if not callable(apply_async_fn):
@@ -618,9 +647,8 @@ def _cold_sync_timedb_pool_recycles_after_every_task(
   pool_health_context: Any | None = None,
 ) -> Any:
   """
-  True when ``pool`` is not the supervised ingest pool (hardcoded.
-
-    maxtasksperchild=1).
+  True when ``pool`` is not the supervised ingest pool (hardcoded
+  maxtasksperchild=1).
 
   Args:
     pool (Any): Live handle (pool, client, or connection).
@@ -630,7 +658,18 @@ def _cold_sync_timedb_pool_recycles_after_every_task(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _cold_sync_timedb_pool_recycles_after_every_task(None, None)
+    >>> ingest_pool, cold_pool = object(), object()
+    >>> ctx = {"ingest_pool": ingest_pool}
+    >>> _cold_sync_timedb_pool_recycles_after_every_task(
+    ...   cold_pool, pool_health_context=ctx
+    ... )
+    True
+    >>> _cold_sync_timedb_pool_recycles_after_every_task(
+    ...   ingest_pool, pool_health_context=ctx
+    ... )
+    False
+    >>> _cold_sync_timedb_pool_recycles_after_every_task(cold_pool)
+    False
   """
   ctx = pool_health_context or {}
   ingest_pool = ctx.get("ingest_pool")
@@ -800,7 +839,20 @@ def _is_maxtasksperchild_recycle_in_progress(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _is_maxtasksperchild_recycle_in_progress(None, None, None)
+    >>> from types import SimpleNamespace as NS
+    >>> alive = NS(pid=11, exitcode=None, is_alive=lambda: True)
+    >>> recycled = NS(pid=10, exitcode=0, is_alive=lambda: False)
+    >>> killed = NS(pid=12, exitcode=-9, is_alive=lambda: False)
+    >>> _is_maxtasksperchild_recycle_in_progress(
+    ...   NS(_pool=[recycled, alive, alive]), [recycled]
+    ... )
+    True
+    >>> _is_maxtasksperchild_recycle_in_progress(
+    ...   NS(_pool=[killed, alive, alive]), [killed]
+    ... )
+    False
+    >>> _is_maxtasksperchild_recycle_in_progress(NS(_pool=[alive]), [])
+    False
   """
   if not dead_procs:
     return False
@@ -866,7 +918,15 @@ def _is_recycle_stuck_replacements_lagging(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _is_recycle_stuck_replacements_lagging(None, None, None)
+    >>> from types import SimpleNamespace as NS
+    >>> alive = NS(pid=11, exitcode=None, is_alive=lambda: True)
+    >>> recycled = NS(pid=10, exitcode=0, is_alive=lambda: False)
+    >>> _is_recycle_stuck_replacements_lagging(NS(_pool=[recycled]), [recycled])
+    True
+    >>> _is_recycle_stuck_replacements_lagging(
+    ...   NS(_pool=[recycled, alive, alive]), [recycled]
+    ... )
+    False
   """
   if not dead_procs:
     return False
@@ -1047,7 +1107,26 @@ def _handle_healthy_maxtasksperchild_recycle(
     None
 
   Examples:
-    >>> _handle_healthy_maxtasksperchild_recycle(None, None, None, None, None)
+    >>> import contextlib, io, os
+    >>> from types import SimpleNamespace as NS
+    >>> pid = os.getpid()  # never this process's own child: waitpid is a no-op
+    >>> dead = NS(pid=pid, exitcode=0, is_alive=lambda: False)
+    >>> pool = NS(_pool=[dead, NS(pid=None, is_alive=lambda: True)])
+    >>> calls = []
+    >>> out = io.StringIO()
+    >>> with contextlib.redirect_stdout(out):
+    ...   _handle_healthy_maxtasksperchild_recycle(
+    ...     pool,
+    ...     [dead],
+    ...     context="ingest",
+    ...     diagnostics={"likely_cause": "recycle"},
+    ...     pool_health_context={"idle_reconcile_fn": lambda: calls.append(1)},
+    ...   )
+    >>> calls, "INFO: pool worker recycle in progress" in out.getvalue()
+    ([1], True)
+    >>> pid in _LOGGED_RECYCLE_INFO_PIDS_BY_POOL[id(pool)]
+    True
+    >>> _reset_recycle_tracking(pool)
   """
   reconcile_fn = (pool_health_context or {}).get("idle_reconcile_fn")
   if callable(reconcile_fn):

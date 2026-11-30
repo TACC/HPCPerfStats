@@ -441,10 +441,16 @@ def file_write_lock(
     >>> import tempfile
     >>> with tempfile.TemporaryDirectory() as d:
     ...   p = str(Path(d) / "x.tar")
-    ...   Path(p).write_bytes(b"x")
+    ...   _ = Path(p).write_bytes(b"x")
+    ...   with file_write_lock(p, timeout_seconds=1):
+    ...     held = sorted(q.name for q in Path(d).iterdir())
     ...   with file_write_lock(p, already_held=True):
-    ...     True
-    True
+    ...     skipped = sorted(q.name for q in Path(d).iterdir())
+    ...   after = sorted(q.name for q in Path(d).iterdir())
+    >>> held
+    ['x.tar', 'x.tar.fnctl.lock']
+    >>> skipped, after
+    (['x.tar'], ['x.tar'])
   """
   if already_held:
     yield

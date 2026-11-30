@@ -264,8 +264,13 @@ def encode_request(
     ValueError: When ``kind`` is not ``fp`` or ``parse``.
 
   Examples:
-    >>> encode_request("fp", ["a"])[:2]
-    b'\\x02\\x01'
+    >>> frame = encode_request("fp", ["a"])
+    >>> frame[0] == PROTO_VER and frame[1] == KIND_FP
+    True
+    >>> decode_request(frame)
+    ('fp', ['a'])
+    >>> decode_request(encode_request("parse", ["a"], exclude=["ib"]))[1]
+    {'lines': ['a'], 'carry_raw': {}, 'carry_arc': {}, 'exclude': ['ib']}
   """
   if kind == "fp":
     kind_b = KIND_FP

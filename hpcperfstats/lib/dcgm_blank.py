@@ -102,11 +102,10 @@ def nan_out_dcgm_numeric_blanks(values: Any) -> np.ndarray:
     np.ndarray: Float64 array with blank-family entries set to NaN.
 
   Examples:
-    >>> nan_out_dcgm_numeric_blanks([1.0, DCGM_FP64_BLANK])[0]
-    1.0
-    >>> import numpy as np
-    >>> np.isnan(nan_out_dcgm_numeric_blanks([DCGM_FP64_BLANK])[0])
-    True
+    >>> nan_out_dcgm_numeric_blanks([1.0, DCGM_FP64_BLANK]).tolist()
+    [1.0, nan]
+    >>> nan_out_dcgm_numeric_blanks([]).tolist()
+    []
   """
   arr = np.asarray(values, dtype=np.float64)
   if arr.size == 0:

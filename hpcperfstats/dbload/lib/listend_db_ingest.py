@@ -1935,8 +1935,10 @@ def start_listend_db_ingest_pool(
       global pool, or ``None`` when live ingest is disabled.
 
   Examples:
-    >>> start_listend_db_ingest_pool(enabled=False)
-    None
+    >>> start_listend_db_ingest_pool(enabled=False) is None
+    ... # doctest: +ELLIPSIS
+    [...] listend db ingest disabled; skipping live DB pool
+    True
   """
   global _GLOBAL_POOL
   if _GLOBAL_POOL is not None:

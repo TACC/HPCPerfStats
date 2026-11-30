@@ -261,9 +261,10 @@ def _fail_acct_load(reason: str, exc: BaseException | None = None) -> NoReturn:
     AccountingFileLoadError: Always, with ``reason`` on the instance.
 
   Examples:
+    >>> import hpcperfstats.dbload.sync_acct as sync_acct
     >>> try:
-    ...   _fail_acct_load("missing required sacct columns: JobID")
-    ... except AccountingFileLoadError as err:
+    ...   sync_acct._fail_acct_load("missing required sacct columns: JobID")
+    ... except sync_acct.AccountingFileLoadError as err:
     ...   err.reason
     'missing required sacct columns: JobID'
   """
@@ -333,10 +334,11 @@ def _acct_load_is_unimportable(exc: BaseException) -> bool:
     bool: True when the file should be renamed into the box.
 
   Examples:
-    >>> err = AccountingFileLoadError("missing required sacct columns: JobID")
-    >>> _acct_load_is_unimportable(err)
+    >>> import hpcperfstats.dbload.sync_acct as sync_acct
+    >>> err = sync_acct.AccountingFileLoadError("missing sacct columns: JobID")
+    >>> sync_acct._acct_load_is_unimportable(err)
     True
-    >>> _acct_load_is_unimportable(RuntimeError("disk"))
+    >>> sync_acct._acct_load_is_unimportable(RuntimeError("disk"))
     False
   """
   if not isinstance(exc, AccountingFileLoadError):

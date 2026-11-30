@@ -1140,7 +1140,7 @@ def build_docstring_lines(
     ...   .body[0],
     ...   source="def f(x: int) -> int:\\n  return x\\n",
     ... )[0]
-    'F.'
+    'F for this object.'
   """
   existing = ast.get_docstring(fn)
   trivial = fn.name in TRIVIAL_DUNDERS

@@ -192,8 +192,12 @@ def declare_durable_quorum_queue(channel: Any, queue_name: str) -> Any:
     ...   def queue_declare(self, **kwargs):
     ...     self.last = kwargs
     ...     return kwargs
+    >>> from unittest import mock
     >>> ch = _Ch()
-    >>> out = declare_durable_quorum_queue(ch, "stampede3")
+    >>> log_globals = declare_durable_quorum_queue.__globals__
+    >>> with mock.patch.dict(log_globals, log_print=print):
+    ...   out = declare_durable_quorum_queue(ch, "q")
+    AMQP attached to existing queue 'q' (passive declare; type unchanged)
     >>> out is ch
     True
     >>> ch.last.get("passive")

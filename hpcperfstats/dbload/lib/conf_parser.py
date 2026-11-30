@@ -3149,7 +3149,9 @@ def get_sync_archive_members_fnctl_read_lock_timeout_seconds() -> Any:
     ``None``-like empty).
 
   Examples:
-    >>> get_sync_archive_members_fnctl_read_lock_timeout_seconds()
+    >>> wait_s = get_sync_archive_members_fnctl_read_lock_timeout_seconds()
+    >>> 60 <= wait_s <= 3600
+    True
   """
   _ensure_cfg_loaded()
   try:
