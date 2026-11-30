@@ -33,6 +33,12 @@ if [[ -n "${PYEXT_DIR}" \
   && -f "${PYEXT_DIR}/hpcperfstats_codon_parse.so" \
   && -f "${PYEXT_DIR}/libhpcperfstats_codon_kernel.so" ]]; then
   PODMAN_PYEXT_ARGS+=(-v "${PYEXT_DIR}:/pyext:ro" -e HPCPERFSTATS_CODON_PYEXT_MOUNT=1)
+  # The pyext links $ORIGIN/../codon_runtime: the bake's sibling when it has
+  # one, else the container links the image's shared runtime there.
+  _rt="$(dirname "${PYEXT_DIR%/}")/codon_runtime"
+  if [[ -f "${_rt}/libcodonrt.so" ]]; then
+    PODMAN_PYEXT_ARGS+=(-v "${_rt}:/codon_runtime:ro")
+  fi
   PYEXT_SRC="host_mount:${PYEXT_DIR}"
 else
   PYEXT_SRC="image:/opt/hpcperfstats/codon_parse"
@@ -66,6 +72,7 @@ SAMPLES="${HPCPERFSTATS_CODON_BENCH_SAMPLES}"
 echo "=== arm_b pyext ==="
 if [[ "${HPCPERFSTATS_CODON_PYEXT_MOUNT:-0}" == "1" && -f /pyext/hpcperfstats_codon_parse.so ]]; then
   PYEXT_ROOT=/pyext
+  [[ -e /codon_runtime ]] || ln -s /opt/hpcperfstats/codon_runtime /codon_runtime
 elif [[ -f /opt/hpcperfstats/codon_parse/hpcperfstats_codon_parse.so ]]; then
   PYEXT_ROOT=/opt/hpcperfstats/codon_parse
 else

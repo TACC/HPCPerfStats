@@ -62,7 +62,8 @@ def dl3_prefix_drain(monkeypatch: Any) -> Any:
 def pyext() -> Iterator[Any]:
   """Baked Codon parse pyext from ``HPCPERFSTATS_CODON_PYEXT_DIR``.
 
-  Loads it the way the bridge does: Codon's ``libomp`` is deep-bound first,
+  Loads it the way the bridge does: Codon's ``libomp`` (in the bake's
+  sibling ``codon_runtime`` directory) is deep-bound first,
   or, with NumPy/MKL already imported, the interpreter hangs at exit after
   the tests pass. Skips when no bake is mounted.
   """
@@ -75,7 +76,9 @@ def pyext() -> Iterator[Any]:
     _deepbind_codon_libomp,
   )
 
-  _deepbind_codon_libomp(pyext_dir)
+  _deepbind_codon_libomp(
+    str(Path(pyext_dir).resolve().parent / "codon_runtime")
+  )
   sys.path.insert(0, pyext_dir)
   try:
     import hpcperfstats_codon_parse as mod

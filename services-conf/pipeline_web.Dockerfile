@@ -737,7 +737,9 @@ RUN /bin/bash -o pipefail -c '\
 
 # Codon FT parse pyext (build stage). Download pinned Codon, compile class-free
 # feed_collapse --lib + Py_MOD_GIL_USED trampoline with --mcpu=native / ThinLTO,
-# bundle Codon runtime next to $ORIGIN. Runtime copies only /opt/hpcperfstats/codon_parse
+# bundle the Codon runtime once in /opt/hpcperfstats/codon_runtime, which both
+# kernels link through $ORIGIN/../codon_runtime (one runtime and one Boehm GC
+# per process). Runtime copies only /opt/hpcperfstats/codon_{parse,metrics,runtime}
 # (no /opt/codon in the slim image).
 FROM python-build AS codon-build
 ENV CODON_VERSION=0.20.8 \
@@ -763,14 +765,15 @@ RUN chmod +x /tmp/codon-src/build_codon_ext.sh \
      /tmp/codon-src/build_codon_ext.sh \
   && test -f /opt/hpcperfstats/codon_parse/hpcperfstats_codon_parse.so \
   && test -f /opt/hpcperfstats/codon_parse/libhpcperfstats_codon_kernel.so \
-  && test -f /opt/hpcperfstats/codon_parse/libcodonrt.so \
-  && test -f /opt/hpcperfstats/codon_parse/libomp.so \
-  && test -f /opt/hpcperfstats/codon_parse/libgfortran.so.5 \
-  && test -f /opt/hpcperfstats/codon_parse/libquadmath.so.0 \
-  && test -f /opt/hpcperfstats/codon_parse/libgcc_s.so.1 \
+  && test -f /opt/hpcperfstats/codon_runtime/libcodonrt.so \
+  && test -f /opt/hpcperfstats/codon_runtime/libomp.so \
+  && test -f /opt/hpcperfstats/codon_runtime/libgfortran.so.5 \
+  && test -f /opt/hpcperfstats/codon_runtime/libquadmath.so.0 \
+  && test -f /opt/hpcperfstats/codon_runtime/libgcc_s.so.1 \
+  && test ! -e /opt/hpcperfstats/codon_parse/libcodonrt.so \
   && rm -rf /tmp/codon-src
 # update_metrics columnar kernels (COPY decode + segment reductions): same
-# bake shape, own pyext dir. Fail closed: the scheduler refuses to start
+# bake shape, own pyext dir, same shared codon_runtime. Fail closed: the scheduler refuses to start
 # without hpcperfstats_codon_metrics.so on /opt/python3.14t.
 COPY hpcperfstats/analysis/metrics/codon/ /tmp/codon-metrics-src/
 RUN chmod +x /tmp/codon-metrics-src/build_codon_metrics_ext.sh \
@@ -779,8 +782,8 @@ RUN chmod +x /tmp/codon-metrics-src/build_codon_metrics_ext.sh \
      /tmp/codon-metrics-src/build_codon_metrics_ext.sh \
   && test -f /opt/hpcperfstats/codon_metrics/hpcperfstats_codon_metrics.so \
   && test -f /opt/hpcperfstats/codon_metrics/libhpcperfstats_codon_metrics_kernel.so \
-  && test -f /opt/hpcperfstats/codon_metrics/libcodonrt.so \
-  && test -f /opt/hpcperfstats/codon_metrics/libomp.so \
+  && test ! -e /opt/hpcperfstats/codon_metrics/libcodonrt.so \
+  && test ! -e /opt/hpcperfstats/codon_metrics/libomp.so \
   && rm -rf /tmp/codon-metrics-src /opt/codon
 
 # Slim runtime: COPY only /opt install prefixes (never /usr/src or cmake build dirs).
@@ -817,6 +820,7 @@ COPY --from=python-build /opt/python3.14t /opt/python3.14t
 ARG HPCPERFSTATS_CODON_CACHEBUST=0
 COPY --from=codon-build /opt/hpcperfstats/codon_parse /opt/hpcperfstats/codon_parse
 COPY --from=codon-build /opt/hpcperfstats/codon_metrics /opt/hpcperfstats/codon_metrics
+COPY --from=codon-build /opt/hpcperfstats/codon_runtime /opt/hpcperfstats/codon_runtime
 
 # Default syslog-ng allowlist fragment; a manual
 # `python3 -m hpcperfstats.render_syslog_ng_generated` overwrites it.
@@ -879,11 +883,10 @@ RUN /bin/bash -o pipefail -c '\
 
 # Codon pyext lands via COPY --from=codon-build (above). Own for pipeline uid.
 RUN test -f /opt/hpcperfstats/codon_parse/hpcperfstats_codon_parse.so \
-  && test -f /opt/hpcperfstats/codon_parse/libcodonrt.so \
-  && chown -R hpcperfstats:hpcperfstats /opt/hpcperfstats/codon_parse \
   && test -f /opt/hpcperfstats/codon_metrics/hpcperfstats_codon_metrics.so \
-  && test -f /opt/hpcperfstats/codon_metrics/libcodonrt.so \
-  && chown -R hpcperfstats:hpcperfstats /opt/hpcperfstats/codon_metrics
+  && test -f /opt/hpcperfstats/codon_runtime/libcodonrt.so \
+  && chown -R hpcperfstats:hpcperfstats /opt/hpcperfstats/codon_parse \
+    /opt/hpcperfstats/codon_metrics /opt/hpcperfstats/codon_runtime
 
 
 # Gunicorn stays GIL (/usr/local/bin/gunicorn). background_thread:false is fork-safe for prefork.

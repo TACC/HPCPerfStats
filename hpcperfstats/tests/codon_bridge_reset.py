@@ -11,6 +11,5 @@ def reset_codon_bridge() -> None:
   bridge._codon_mod = None
   bridge._codon_probe_done = False
   bridge._codon_gil_ok = False
-  bridge._codon_foreign_runtime = None
   bridge._slot_held = 0
   bridge._configure_slot_pool(1)

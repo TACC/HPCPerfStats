@@ -72,7 +72,7 @@ def test_build_script_bakes_native_thinlto_with_ft_smoke_gate() -> None:
   assert "flto=thin" in text
   assert re.search(r"codon build[^\n]*--disable-native", text) is None
   assert "--relocation-model=pic --lib" in text
-  assert "-Wl,-rpath,'$ORIGIN'" in text
+  assert "-Wl,-rpath,'$ORIGIN:$ORIGIN/../codon_runtime'" in text
   assert "patchelf --set-rpath" in text
   assert "codon_metrics_pyext_314t_gil_off=pass" in text
   assert "codon_metrics_pyext_314t=pass" in text
@@ -114,9 +114,11 @@ def test_dockerfile_bakes_metrics_pyext_in_codon_build_and_ships_it() -> None:
     "test -f /opt/hpcperfstats/codon_metrics/hpcperfstats_codon_metrics.so"
     in base
   )
-  assert (
-    "chown -R hpcperfstats:hpcperfstats /opt/hpcperfstats/codon_metrics" in base
-  )
+  chown = base.split("chown -R hpcperfstats:hpcperfstats", 1)[1].split("\n\n")[
+    0
+  ]
+  assert "/opt/hpcperfstats/codon_metrics" in chown
+  assert "/opt/hpcperfstats/codon_runtime" in chown
 
 
 def test_supervisord_update_metrics_sees_pyext_dir_single_omp_thread() -> None:

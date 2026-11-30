@@ -364,6 +364,10 @@ if [[ -n "${HPCPERFSTATS_CODON_PYEXT_DIR:-}" \
   && -f "${HPCPERFSTATS_CODON_PYEXT_DIR}/hpcperfstats_codon_parse.so" \
   && -f "${HPCPERFSTATS_CODON_PYEXT_DIR}/libhpcperfstats_codon_kernel.so" ]]; then
   RUN_ARGS+=(-v "${HPCPERFSTATS_CODON_PYEXT_DIR}:/opt/hpcperfstats/codon_parse:ro")
+  _parse_rt="$(dirname "${HPCPERFSTATS_CODON_PYEXT_DIR%/}")/codon_runtime"
+  if [[ -f "${_parse_rt}/libcodonrt.so" ]]; then
+    RUN_ARGS+=(-v "${_parse_rt}:/opt/hpcperfstats/codon_runtime:ro")
+  fi
 fi
 RUN_ARGS+=(--entrypoint bash pipeline -s)
 

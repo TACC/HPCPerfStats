@@ -107,8 +107,14 @@ done
 # Metrics Codon pyext: a host-side build directory (CODON_METRICS_BUILD_DIR,
 # e.g. test_runs/codon_metrics_out from a codon-build container run) is
 # mounted at the baked path so tests see the image layout before a rebuild.
+# Its sibling codon_runtime (the shared Codon runtime the pyext links) is
+# mounted too when present.
 if [[ -n "${HPCPERFSTATS_CODON_METRICS_BUILD_DIR:-}" && -d "${HPCPERFSTATS_CODON_METRICS_BUILD_DIR}" ]]; then
   run_args+=(-v "${HPCPERFSTATS_CODON_METRICS_BUILD_DIR}:/opt/hpcperfstats/codon_metrics:ro")
+  _metrics_rt="$(dirname "${HPCPERFSTATS_CODON_METRICS_BUILD_DIR%/}")/codon_runtime"
+  if [[ -f "${_metrics_rt}/libcodonrt.so" ]]; then
+    run_args+=(-v "${_metrics_rt}:/opt/hpcperfstats/codon_runtime:ro")
+  fi
 fi
 # Golden corpus: default to the dev-host location when it exists so a capture
 # never writes into the ephemeral container filesystem (fixtures were lost once

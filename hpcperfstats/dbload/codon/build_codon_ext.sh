@@ -4,8 +4,11 @@
 # Produces /opt/hpcperfstats/codon_parse with:
 #   libhpcperfstats_codon_kernel.so  — Codon --lib (@export C entry)
 #   hpcperfstats_codon_parse.so      — pyext_ft_init.c (Py_MOD_GIL_NOT_USED)
-#   libcodonrt.so / libomp.so / libgfortran / libquadmath / libgcc_s
-# linked with -Wl,-rpath,$ORIGIN (no /opt/codon at runtime).
+# The Codon runtime (libcodonrt.so / libomp.so / libgfortran / libquadmath /
+# libgcc_s) goes to CODON_RUNTIME, the sibling codon_runtime directory that
+# both baked kernels share (rpath $ORIGIN/../codon_runtime), so a process that
+# loads both kernels maps one runtime and one Boehm GC. No /opt/codon at
+# runtime.
 set -euo pipefail
 
 CODON_HOME="${CODON_HOME:-/opt/codon}"
@@ -27,7 +30,8 @@ if [[ ! -f "${CODON_SRC}/feed_collapse_capi.py" || ! -f "${CODON_SRC}/pyext_ft_i
   exit 1
 fi
 
-mkdir -p "${CODON_OUT}" /opt/codon-shim
+CODON_RUNTIME="$(dirname "${CODON_OUT}")/codon_runtime"
+mkdir -p "${CODON_OUT}" "${CODON_RUNTIME}" /opt/codon-shim
 ln -sfn "${CLANGXX}" /opt/codon-shim/g++
 # Codon --lib links zlib; prefer image zlib-ng when present.
 if [[ -f /opt/zlib-ng/lib/libz.so ]]; then
@@ -122,9 +126,9 @@ rm -f "${_disasm_tmp}"
 
 for _rt in libcodonrt.so libomp.so libgcc_s.so.1 libgfortran.so.5 libquadmath.so.0; do
   if [[ -f "${CODON_HOME}/lib/codon/${_rt}" ]]; then
-    cp -a "${CODON_HOME}/lib/codon/${_rt}" "${CODON_OUT}/${_rt}"
+    cp -a "${CODON_HOME}/lib/codon/${_rt}" "${CODON_RUNTIME}/${_rt}"
   elif [[ -f "${CODON_HOME}/lib/${_rt}" ]]; then
-    cp -a "${CODON_HOME}/lib/${_rt}" "${CODON_OUT}/${_rt}"
+    cp -a "${CODON_HOME}/lib/${_rt}" "${CODON_RUNTIME}/${_rt}"
   else
     echo "missing_codon_runtime ${_rt}" >&2
     exit 1
@@ -134,8 +138,8 @@ done
 g++ -Wno-unused-command-line-argument -flto=thin \
   "${CODON_OUT}/pyext_ft_init.o" -shared \
   -L"${CODON_OUT}" -lhpcperfstats_codon_kernel \
-  -Wl,-rpath,'$ORIGIN' \
-  -L"${CODON_OUT}" -lcodonrt -lomp \
+  -Wl,-rpath,'$ORIGIN:$ORIGIN/../codon_runtime' \
+  -L"${CODON_RUNTIME}" -lcodonrt -lomp \
   -L/opt/python3.14t/lib -Wl,-rpath,/opt/python3.14t/lib \
   -lpthread -ldl -lz -lm -lc \
   -o "${CODON_OUT}/hpcperfstats_codon_parse.so"
@@ -144,8 +148,8 @@ if ! command -v patchelf >/dev/null 2>&1; then
   echo "patchelf_required" >&2
   exit 1
 fi
-patchelf --set-rpath '$ORIGIN' "${CODON_OUT}/libhpcperfstats_codon_kernel.so"
-patchelf --set-rpath '$ORIGIN:/opt/python3.14t/lib' "${CODON_OUT}/hpcperfstats_codon_parse.so"
+patchelf --set-rpath '$ORIGIN/../codon_runtime' "${CODON_OUT}/libhpcperfstats_codon_kernel.so"
+patchelf --set-rpath '$ORIGIN:$ORIGIN/../codon_runtime:/opt/python3.14t/lib' "${CODON_OUT}/hpcperfstats_codon_parse.so"
 rm -f "${CODON_OUT}/pyext_ft_init.o"
 
 python3 -c "

@@ -397,58 +397,42 @@ def test_missing_sentinel_exports_disable_kernel(monkeypatch, tmp_path):
   assert codon_bridge._state.reason == f"missing_methods {','.join(sentinel)}"
 
 
-@pytest.fixture
-def foreign_codon_runtime(tmp_path):
-  """Map a file named ``libcodonrt.so`` from another directory, as a loaded
-  sync_timedb parse bake would, so ``/proc/self/maps`` lists it."""
+def test_kernel_loads_beside_another_mapped_codon_runtime(
+  monkeypatch, tmp_path
+):
+  """Another bake's ``libcodonrt.so`` mapped in the process never disables
+  the kernel: libomp deep-bind and Boehm thread registration both use the
+  shared ``codon_runtime`` directory beside the pyext directory, which is
+  the runtime the pyext links."""
   import mmap
   from pathlib import Path
 
   if not Path("/proc/self/maps").is_file():
     pytest.skip("needs /proc/self/maps")
-  other = tmp_path / "codon_parse"
+  other = tmp_path / "elsewhere"
   other.mkdir()
   lib = other / "libcodonrt.so"
   lib.write_bytes(b"\0" * mmap.PAGESIZE)
-  with lib.open("rb") as fh, mmap.mmap(fh.fileno(), 0, prot=mmap.PROT_READ):
-    yield str(lib)
-
-
-def test_foreign_codon_runtime_ignores_own_bake(
-  tmp_path, foreign_codon_runtime
-):
-  own = tmp_path / "codon_metrics"
-  own.mkdir()
-  assert codon_bridge._foreign_codon_runtime(str(own)) == foreign_codon_runtime
-  other_dir = str(tmp_path / "codon_parse")
-  assert codon_bridge._foreign_codon_runtime(other_dir) is None
-
-
-def test_other_codon_runtime_loaded_disables_kernel_without_import(
-  monkeypatch, tmp_path, foreign_codon_runtime
-):
-  """A second Codon runtime in one process shares the first one's Boehm GC
-  unregistered (segfault / hang in concurrent ``copy_decode``); the bridge
-  takes the boot-disabled path instead of importing the pyext."""
   own = tmp_path / "codon_metrics"
   own.mkdir()
   (own / codon_bridge.PYEXT_SO).write_bytes(b"")
-  monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(own))
+  monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, f"{own}/")
   monkeypatch.setenv(codon_bridge.CODON_METRICS_REQUIRED_ENV, "0")
+  fake = SimpleNamespace(
+    **{m: (lambda *a: 0) for m in codon_bridge._KERNEL_METHODS}
+  )
   monkeypatch.setattr(
-    codon_bridge.importlib,
-    "import_module",
-    lambda name: pytest.fail(f"imported {name}"),
+    codon_bridge.importlib, "import_module", lambda _name: fake
   )
-  assert codon_bridge.kernels() is None
-  assert codon_bridge._state.reason == (
-    f"other_codon_runtime_loaded path={foreign_codon_runtime}"
+  seen = []
+  monkeypatch.setattr(codon_bridge, "_deepbind_libomp", seen.append)
+  monkeypatch.setattr(
+    codon_bridge,
+    "_enable_gc_thread_registration",
+    lambda d: seen.append(d),
   )
-  logged = []
-  codon_bridge.require_codon_metrics(logged.append)
-  assert logged == [
-    "codon_metrics status=disabled reason=other_codon_runtime_loaded "
-    f"path={foreign_codon_runtime} required=0"
-  ]
-  k, s, c = sg.group_sum(np.array([2, 1, 2]), np.array([1.0, 2.0, 3.0]))
-  assert (k.tolist(), s.tolist(), c.tolist()) == ([1, 2], [2.0, 4.0], [1, 2])
+  monkeypatch.setattr(sys, "path", list(sys.path))
+  with lib.open("rb") as fh, mmap.mmap(fh.fileno(), 0, prot=mmap.PROT_READ):
+    assert codon_bridge.kernels() is fake
+  assert codon_bridge._state.reason == "enabled"
+  assert seen == [str(tmp_path / "codon_runtime")] * 2

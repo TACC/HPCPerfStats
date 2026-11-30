@@ -27,10 +27,8 @@ def test_build_script_is_in_image_only_no_podman_host_bake() -> None:
   assert "libcodonrt.so" in text
   assert "libomp.so" in text
   assert "patchelf" in text
-  assert (
-    '-L"${CODON_OUT}" -lcodonrt' in text or '-L"${CODON_OUT}" -lcodonrt' in text
-  )
-  assert "patchelf --set-rpath '$ORIGIN'" in text
+  assert '-L"${CODON_RUNTIME}" -lcodonrt' in text
+  assert "patchelf --set-rpath '$ORIGIN/../codon_runtime'" in text
   assert "podman" not in text
   assert "codon_parse_image" not in text
   assert "Py_MOD_GIL_NOT_USED" in text or "GIL_NOT_USED" in text
@@ -80,7 +78,8 @@ def test_dockerfile_codon_build_stage_copies_to_runtime() -> None:
   base = _stage_body(text, "hpcperfstats-base")
   assert "COPY --from=codon-build /opt/hpcperfstats/codon_parse" in base
   assert "HPCPERFSTATS_CODON_CACHEBUST" in base
-  assert "test -f /opt/hpcperfstats/codon_parse/libcodonrt.so" in base
+  assert "COPY --from=codon-build /opt/hpcperfstats/codon_runtime" in base
+  assert "test -f /opt/hpcperfstats/codon_runtime/libcodonrt.so" in base
   assert "codon_parse_image" not in text
   assert "build_codon_ext_in_pipeline.sh" not in text
 
@@ -148,3 +147,60 @@ def test_codon_experiment_scripts_default_codon_home_to_image_pin() -> None:
       check=True,
     ).stdout
     assert out == f"/data/user/u/codon-{pin.group(1)}", name
+
+
+_METRICS_BUILD = (
+  _REPO
+  / "hpcperfstats"
+  / "analysis"
+  / "metrics"
+  / "codon"
+  / "build_codon_metrics_ext.sh"
+)
+_RUNTIME_LIBS = (
+  "libcodonrt.so",
+  "libomp.so",
+  "libgcc_s.so.1",
+  "libgfortran.so.5",
+  "libquadmath.so.0",
+)
+
+
+def test_both_bakes_share_one_codon_runtime_directory() -> None:
+  """Both kernels link one runtime copy, so a process loading both maps one
+  ``libcodonrt`` (one Boehm GC) and one ``libomp``."""
+  for build in (_BUILD, _METRICS_BUILD):
+    text = build.read_text(encoding="utf-8")
+    assert 'CODON_RUNTIME="$(dirname "${CODON_OUT}")/codon_runtime"' in text
+    assert '"${CODON_RUNTIME}/${_rt}"' in text, build
+    assert '"${CODON_OUT}/${_rt}"' not in text, build
+    assert "-Wl,-rpath,'$ORIGIN:$ORIGIN/../codon_runtime'" in text, build
+    assert '-L"${CODON_RUNTIME}" -lcodonrt -lomp' in text, build
+    assert "--set-rpath '$ORIGIN/../codon_runtime' " in text, build
+    for lib in _RUNTIME_LIBS:
+      assert lib in text, (build, lib)
+  codon = _stage_body(_DOCKERFILE.read_text(encoding="utf-8"), "codon-build")
+  for lib in _RUNTIME_LIBS:
+    assert f"test -f /opt/hpcperfstats/codon_runtime/{lib}" in codon
+  for bake in ("codon_parse", "codon_metrics"):
+    assert f"test ! -e /opt/hpcperfstats/{bake}/libcodonrt.so" in codon
+
+
+def test_bridges_load_the_shared_runtime_directory() -> None:
+  """Thread registration and the libomp deep-bind use the same files the
+  pyexts link, for both bridges and the parse worker's Boehm census.
+  """
+  from hpcperfstats.analysis.metrics.lib.columnar import codon_bridge
+  from hpcperfstats.dbload.lib import (
+    codon_process_worker,
+    sync_timedb_codon_bridge as parse,
+  )
+
+  shared = "/opt/hpcperfstats/codon_runtime"
+  assert shared == parse.CODON_RUNTIME_DIR
+  assert shared == codon_process_worker.CODON_RUNTIME_DIR
+  metrics_runtime = Path(codon_bridge.CODON_METRICS_DIR).parent / (
+    codon_bridge.CODON_RUNTIME_DIRNAME
+  )
+  assert str(metrics_runtime) == shared
+  assert parse._deepbind_codon_libomp.__defaults__ == (shared,)

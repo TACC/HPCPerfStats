@@ -23,6 +23,9 @@ Attributes:
   CODON_PROCESS_POOL_ENV: When ``1``/true, line-batch parses also use the
     Codon worker processes (tests).
   CODON_PARSE_DIR: Baked pyext directory (``/opt/hpcperfstats/codon_parse``).
+  CODON_RUNTIME_DIR: The one Codon runtime directory (``libcodonrt.so``,
+    ``libomp.so``) that both baked kernels link through their rpath, so a
+    process that loads both maps one Boehm GC.
   MAX_CODON_SLOTS: Hard cap matching Codon kernel banks (128).
   _codon_mod: Cached imported Codon extension module or ``False`` if unavailable.
   _codon_probe_done: Whether the import probe has run once.
@@ -36,9 +39,6 @@ Attributes:
   _codon_worker_cv: Condition guarding worker checkout / busy flags.
   _codon_atexit_registered: Whether ``atexit`` kill-only shutdown is registered.
   _codon_load_lock: Serializes the first Codon import and bank warmup.
-  _codon_foreign_runtime: ``libcodonrt.so`` path of another Codon bake
-    already mapped in this process when the probe ran (the import was then
-    refused; boot-disabled, CPython path), else None.
   _gc_lib: Loaded ``libgc`` handle after ``GC_allow_register_threads``.
   _boehm_timing_started: True once Boehm's own collection timer was started.
   _gc_tls: Per-thread Boehm registration flag.
@@ -77,6 +77,7 @@ CODON_FORCE_DISABLE_ENV = "HPCPERFSTATS_CODON_PARSE_DISABLE"
 CODON_PROCESS_POOL_ENV = "HPCPERFSTATS_CODON_PROCESS_POOL"
 # Dockerfile codon-build install dir (supervisord PYTHONPATH; also self-wired).
 CODON_PARSE_DIR = "/opt/hpcperfstats/codon_parse"
+CODON_RUNTIME_DIR = "/opt/hpcperfstats/codon_runtime"
 MAX_CODON_SLOTS = 128
 # Reserved carry key the kernel reads its sentinel bridge limit from
 # (``feed_collapse.CARRY_BRIDGE_MAX_KEY``).
@@ -94,7 +95,6 @@ _codon_workers: list[dict[str, Any]] = []
 _codon_worker_cv = threading.Condition()
 _codon_atexit_registered: bool = False
 _codon_load_lock = threading.Lock()
-_codon_foreign_runtime: str | None = None
 
 
 def _truthy(raw: str | None) -> bool:
@@ -845,11 +845,6 @@ def format_codon_parse_startup_line() -> str:
   if _truthy(os.environ.get(CODON_FORCE_DISABLE_ENV)):
     return "codon_parse status=disabled reason=HPCPERFSTATS_CODON_PARSE_DISABLE"
   mod = _load_codon_module()
-  if mod is None and _codon_foreign_runtime:
-    return (
-      "codon_parse status=disabled reason=other_codon_runtime_loaded "
-      f"path={_codon_foreign_runtime}"
-    )
   if mod is None:
     gil = _is_gil_enabled()
     if gil is True and _codon_probe_done and not _codon_gil_ok:
@@ -929,7 +924,7 @@ def _ensure_codon_parse_dir_on_sys_path() -> None:
     sys.path.insert(0, CODON_PARSE_DIR)
 
 
-def _deepbind_codon_libomp(directory: str = CODON_PARSE_DIR) -> None:
+def _deepbind_codon_libomp(directory: str = CODON_RUNTIME_DIR) -> None:
   """
   Load bundled ``libomp.so`` with ``RTLD_DEEPBIND`` before the pyext import.
 
@@ -940,8 +935,8 @@ def _deepbind_codon_libomp(directory: str = CODON_PARSE_DIR) -> None:
   copy keeps its OpenMP locks inside that library.
 
   Args:
-    directory (str): Pyext directory holding the bundled ``libomp.so``
-      (tests pass an extracted bake).
+    directory (str): Codon runtime directory holding the bundled
+      ``libomp.so`` (tests pass the ``codon_runtime`` of an extracted bake).
 
   Returns:
     None
@@ -955,43 +950,6 @@ def _deepbind_codon_libomp(directory: str = CODON_PARSE_DIR) -> None:
     return
   mode = os.RTLD_NOW | os.RTLD_DEEPBIND | os.RTLD_GLOBAL
   ctypes.CDLL(lib, mode=mode)
-
-
-def _foreign_codon_runtime(directory: str) -> str | None:
-  """
-  Path of a ``libcodonrt.so`` this process mapped from another directory.
-
-  The pyext's ``libcodonrt.so`` dependency binds by SONAME to a runtime that
-  is already loaded (the update_metrics bake), while :func:`_codon_gc_allow`
-  maps a second, unused Boehm GC by path. Parse threads then allocate on a
-  collector they never registered with and crash or hang, so one baked
-  Codon runtime is allowed per process.
-
-  Args:
-    directory (str): Pyext directory holding this bake's ``libcodonrt.so``.
-
-  Returns:
-    str | None: The foreign runtime path, or None (also when
-    ``/proc/self/maps`` is unreadable).
-
-  Examples:
-    >>> _foreign_codon_runtime("/nonexistent") is None
-    True
-  """
-  own = os.path.realpath(os.path.join(directory, "libcodonrt.so"))
-  try:
-    with open("/proc/self/maps", encoding="utf-8", errors="replace") as fh:
-      paths = {line.split(maxsplit=5)[-1].strip() for line in fh}
-  except OSError:
-    return None
-  return next(
-    (
-      p
-      for p in sorted(paths)
-      if os.path.basename(p) == "libcodonrt.so" and os.path.realpath(p) != own
-    ),
-    None,
-  )
 
 
 class _GcStackBase(ctypes.Structure):
@@ -1021,7 +979,7 @@ def _codon_gc_allow() -> None:
     True
   """
   global _gc_lib
-  lib_path = os.path.join(CODON_PARSE_DIR, "libcodonrt.so")
+  lib_path = os.path.join(CODON_RUNTIME_DIR, "libcodonrt.so")
   if not os.path.isfile(lib_path):
     return
   lib = ctypes.CDLL(lib_path, mode=os.RTLD_NOW | os.RTLD_GLOBAL)
@@ -1141,7 +1099,7 @@ def _load_codon_module_locked() -> Any | None:
     >>> _load_codon_module_locked() is None or True  # doctest: +SKIP
     True
   """
-  global _codon_mod, _codon_probe_done, _codon_gil_ok, _codon_foreign_runtime
+  global _codon_mod, _codon_probe_done, _codon_gil_ok
   if _codon_probe_done:
     return None if _codon_mod is False else _codon_mod
   _codon_probe_done = True
@@ -1155,10 +1113,6 @@ def _load_codon_module_locked() -> Any | None:
   # Avoid nested OpenMP under multi-slot Codon entry (bundled libomp).
   os.environ.setdefault("OMP_NUM_THREADS", "1")
   if not os.environ.get(CODON_EXT_ENV):
-    _codon_foreign_runtime = _foreign_codon_runtime(CODON_PARSE_DIR)
-    if _codon_foreign_runtime:
-      _codon_mod = False
-      return None
     _deepbind_codon_libomp()
   try:
     mod = importlib.import_module(mod_name)

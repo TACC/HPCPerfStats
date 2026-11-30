@@ -26,8 +26,9 @@ To bake both kernel sets:
    The stage, `FROM python-build`, downloads and checks the pinned Codon into `/opt/codon`, runs one build script per product, and fails closed unless its smoke tokens print.
 
 The runtime stage copies only the output directories with `COPY --from=codon-build`; `/opt/codon` is not in the slim image.
-Each directory holds the pyext, its kernel library (`libhpcperfstats_codon_kernel.so` or `libhpcperfstats_codon_metrics_kernel.so`) and the Codon runtime libraries (`libcodonrt.so`, `libomp.so`, `libgfortran.so.5`, `libquadmath.so.0`, `libgcc_s.so.1`).
-The pyext links the kernel with `-Wl,-rpath,$ORIGIN`, so everything loads from that one directory.
+Each product directory holds the pyext and its kernel library (`libhpcperfstats_codon_kernel.so` or `libhpcperfstats_codon_metrics_kernel.so`).
+The Codon runtime libraries (`libcodonrt.so`, `libomp.so`, `libgfortran.so.5`, `libquadmath.so.0`, `libgcc_s.so.1`) exist once, in `/opt/hpcperfstats/codon_runtime`.
+Each pyext has rpath `$ORIGIN:$ORIGIN/../codon_runtime` and each kernel `$ORIGIN/../codon_runtime`, so both kernels load the same runtime files.
 
 | Product          | Build script                                                     | Output and `PYTHONPATH` for the daemon                              | Hard smoke tokens                                        |
 | ---------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -37,11 +38,10 @@ The pyext links the kernel with `-Wl,-rpath,$ORIGIN`, so everything loads from t
 `services-conf/supervisord.conf` sets each `PYTHONPATH`, and both bridges also add their directory to `sys.path` when it exists.
 Do not put a `hpcperfstats_codon_parse.py` stub on `PYTHONPATH`: it shadows the extension.
 
-A process loads one of the two bakes, never both.
-Both ship a `libcodonrt.so` with the same SONAME: the second pyext binds to the runtime already loaded, while its bridge maps its own copy to register threads with Boehm, so kernel threads allocate on a collector they never registered with and crash or hang.
-Each bridge checks `/proc/self/maps` before its import and stays disabled with `reason=other_codon_runtime_loaded path=<libcodonrt.so>` when the other bake's runtime is mapped.
-`hpcperfstats/tests/test_codon_runtime_process_isolation.py` keeps every free-threaded supervisord program and its child processes on one side.
-For the same reason, run the parse parity suites and `test_codon_kernels.py` in separate pytest processes, never in one command.
+A process can load both kernels.
+It then maps one `libcodonrt.so`, so one Boehm collector, and one `libomp.so`.
+Both bridges deep-bind `libomp.so` and register their threads with Boehm from `/opt/hpcperfstats/codon_runtime`, the files the pyexts link.
+`hpcperfstats/tests/test_codon_runtime_bake_contract.py` pins this layout for both build scripts, the Dockerfile and the bridges.
 
 Both scripts build the same way:
 
@@ -138,7 +138,7 @@ print(b.log_codon_parse_startup())"
 
 ### codon_parse status=disabled
 
-The `reason=` names the cause: `extension_unavailable` (no `.so` on the path), `gil_enabled_after_import`, `other_codon_runtime_loaded` (the metrics bake's runtime is already in the process), or `HPCPERFSTATS_CODON_PARSE_DISABLE`.
+The `reason=` names the cause: `extension_unavailable` (no `.so` on the path), `gil_enabled_after_import`, or `HPCPERFSTATS_CODON_PARSE_DISABLE`.
 `HPCPERFSTATS_CODON_PARSE_DISABLE=1` turns the bridge off in tests and soaks and logs `status=disabled reason=HPCPERFSTATS_CODON_PARSE_DISABLE`.
 With the bridge off, ingest runs the CPython parser and the stall signatures are the same.
 
@@ -146,7 +146,6 @@ With the bridge off, ingest runs the CPython parser and the stall signatures are
 
 On the pipeline interpreter a missing `hpcperfstats_codon_metrics.so` logs `codon_metrics status=disabled ... required=1` and the scheduler refuses to start; production has no NumPy fallback.
 Rebuild the image.
-`reason=other_codon_runtime_loaded` means the parse bake's runtime was loaded first in the same process; outside `update_metrics` and its prewarm workers the reductions then use the NumPy reference.
 
 ### Files fail with Codon errors
 

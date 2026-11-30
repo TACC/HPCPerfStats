@@ -21,6 +21,9 @@ Attributes:
   CODON_METRICS_DIR: Baked pyext directory in the image.
   CODON_METRICS_DIR_ENV: Env override of the pyext directory (host builds,
     container tests).
+  CODON_RUNTIME_DIRNAME: Sibling directory of the pyext directory holding the
+    one Codon runtime (``libcodonrt.so``, ``libomp.so``) that both baked
+    kernels link, so a process that loads both maps one Boehm GC.
   CODON_METRICS_REQUIRED_ENV: ``1`` forces the kernel to be required, ``0``
     makes it optional; unset derives the answer from ``sys.executable``.
   CODON_METRICS_DISABLE_ENV: Test-only switch that ignores the kernel.
@@ -59,6 +62,7 @@ CODON_METRICS_DISABLE_ENV = "HPCPERFSTATS_CODON_METRICS_DISABLE"
 PIPELINE_INTERPRETER_PREFIX = "/opt/python3.14t/"
 MODULE_NAME = "hpcperfstats_codon_metrics"
 PYEXT_SO = "hpcperfstats_codon_metrics.so"
+CODON_RUNTIME_DIRNAME = "codon_runtime"
 
 _KERNEL_METHODS = (
   "copy_count_rows",
@@ -185,7 +189,8 @@ def _enable_gc_thread_registration(directory: str) -> Any:
   once enough of them allocate; the decoder's name dictionary allocates.
 
   Args:
-    directory (str): Pyext directory holding ``libcodonrt.so``.
+    directory (str): Shared Codon runtime directory holding
+      ``libcodonrt.so`` (the one the pyext links through its rpath).
 
   Returns:
     Any: ``ctypes.CDLL`` handle, or None when the runtime is absent.
@@ -217,7 +222,7 @@ def _deepbind_libomp(directory: str) -> None:
   resolve into that runtime and spin when a Codon-calling thread exits.
 
   Args:
-    directory (str): Pyext directory.
+    directory (str): Shared Codon runtime directory holding ``libomp.so``.
 
   Returns:
     None
@@ -228,43 +233,6 @@ def _deepbind_libomp(directory: str) -> None:
   lib = os.path.join(directory, "libomp.so")
   if os.path.isfile(lib):
     ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND | os.RTLD_GLOBAL)
-
-
-def _foreign_codon_runtime(directory: str) -> str | None:
-  """
-  Path of a ``libcodonrt.so`` this process mapped from another directory.
-
-  The pyext's ``libcodonrt.so`` dependency binds by SONAME to a runtime that
-  is already loaded (the sync_timedb parse bake), while
-  :func:`_enable_gc_thread_registration` maps a second, unused Boehm GC by
-  path. Kernel threads then allocate on a collector they never registered
-  with and crash or hang, so one baked Codon runtime is allowed per process.
-
-  Args:
-    directory (str): Pyext directory holding this bake's ``libcodonrt.so``.
-
-  Returns:
-    str | None: The foreign runtime path, or None (also when
-    ``/proc/self/maps`` is unreadable).
-
-  Examples:
-    >>> _foreign_codon_runtime("/nonexistent") is None
-    True
-  """
-  own = os.path.realpath(os.path.join(directory, "libcodonrt.so"))
-  try:
-    with open("/proc/self/maps", encoding="utf-8", errors="replace") as fh:
-      paths = {line.split(maxsplit=5)[-1].strip() for line in fh}
-  except OSError:
-    return None
-  return next(
-    (
-      p
-      for p in sorted(paths)
-      if os.path.basename(p) == "libcodonrt.so" and os.path.realpath(p) != own
-    ),
-    None,
-  )
 
 
 def _gc_enter() -> None:
@@ -332,16 +300,14 @@ def _probe_locked() -> None:
     _state.module = False
     _state.reason = f"missing_so dir={directory}"
     return
-  foreign = _foreign_codon_runtime(directory)
-  if foreign:
-    _state.module = False
-    _state.reason = f"other_codon_runtime_loaded path={foreign}"
-    return
   if directory not in sys.path:
     sys.path.insert(0, directory)
   os.environ.setdefault("OMP_NUM_THREADS", "1")
+  runtime = os.path.join(
+    os.path.dirname(os.path.normpath(directory)), CODON_RUNTIME_DIRNAME
+  )
   try:
-    _deepbind_libomp(directory)
+    _deepbind_libomp(runtime)
     mod = importlib.import_module(MODULE_NAME)
   except Exception as exc:  # fail closed with the reason
     _state.module = False
@@ -354,7 +320,7 @@ def _probe_locked() -> None:
     return
   gil_check = getattr(sys, "_is_gil_enabled", None)
   _state.gil_off = bool(gil_check is not None and gil_check() is False)
-  _state.gc_lib = _enable_gc_thread_registration(directory)
+  _state.gc_lib = _enable_gc_thread_registration(runtime)
   _state.module = mod
   _state.reason = "enabled"
 

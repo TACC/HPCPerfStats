@@ -19,6 +19,8 @@ may still round-trip ``carry_*`` in the sidecar.
 
 Attributes:
   CODON_PARSE_DIR: Baked pyext directory (``/opt/hpcperfstats/codon_parse``).
+  CODON_RUNTIME_DIR: Codon runtime directory both baked kernels link
+    (``libcodonrt.so``).
   PROTO_VER: Wire-protocol version (mismatch fail-closed; 3 = columnar
     SoA parse response + JSON sidecar; 5 = sidecar ``parsed_host_rows``;
     6 = ``KIND_PARSE_FILE`` ``start_idx`` resume gate replaces ``resume_byte``).
@@ -60,6 +62,7 @@ from typing import Any
 from hpcperfstats.dbload.lib.date_utils import to_pydatetime_or_none
 
 CODON_PARSE_DIR = "/opt/hpcperfstats/codon_parse"
+CODON_RUNTIME_DIR = "/opt/hpcperfstats/codon_runtime"
 CODON_EXT_ENV = "HPCPERFSTATS_CODON_PARSE_MODULE"
 PROTO_VER = 6
 KIND_FP = 1
@@ -981,7 +984,7 @@ def _boehm_stats_mib() -> dict[str, int]:
   """
   import ctypes
 
-  path = os.path.join(CODON_PARSE_DIR, "libcodonrt.so")
+  path = os.path.join(CODON_RUNTIME_DIR, "libcodonrt.so")
   try:
     lib = ctypes.CDLL(path)
     out: dict[str, int] = {}

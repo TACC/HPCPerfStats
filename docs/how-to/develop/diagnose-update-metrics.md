@@ -79,7 +79,7 @@ It applies no migrations, so run `manage.py migrate` first when the dev schema i
 ### Test an unbaked Codon metrics build
 
 Before a bake is in the image, build the metrics pyext in a `codon-build` container with the host Codon mounted at `/opt/codon` (`CODON_SRC=.../analysis/metrics/codon CODON_OUT=<dir> build_codon_metrics_ext.sh`).
-Point `HPCPERFSTATS_CODON_METRICS_BUILD_DIR=<dir>` at the output; the runner mounts it at `/opt/hpcperfstats/codon_metrics`.
+Point `HPCPERFSTATS_CODON_METRICS_BUILD_DIR=<dir>` at the output; the runner mounts it at `/opt/hpcperfstats/codon_metrics`, and the build's sibling `codon_runtime` directory at `/opt/hpcperfstats/codon_runtime`.
 In the image, the scheduler refuses to start on `/opt/python3.14t` without `hpcperfstats_codon_metrics.so` (`codon_metrics status=disabled ...` then `SystemExit`).
 
 ## Tune throughput

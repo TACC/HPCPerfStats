@@ -134,7 +134,7 @@ Test-only soak overrides (production uses the INI keys named):
 - `HPCPERFSTATS_LOADED48_PRECREATE_CHUNKS=<epoch_min>:<epoch_max>`: Pre-creates the daily `host_data` chunks; a fresh DB otherwise serializes every first insert of a day under a hypertable-wide `ShareUpdateExclusiveLock`
 
 Use `HPCPERFSTATS_LOADED48_BIG_CLONE_CAP` with a corpus that holds a multi-GB real file (`HPCPERFSTATS_SYNC_TIMEDB_SCREEN_CORPUS=test_runs/sync_timedb_bench/<corpus>`), so a 14 GB file is not copied hundreds of times.
-To run with a freshly baked Codon extension instead of the image one, set `HPCPERFSTATS_CODON_PYEXT_DIR` to a directory holding the whole `/opt/hpcperfstats/codon_parse` tree and confirm the child log shows `codon_parse status=enabled`.
+To run with a freshly baked Codon extension instead of the image one, set `HPCPERFSTATS_CODON_PYEXT_DIR` to a directory holding the whole `/opt/hpcperfstats/codon_parse` tree (a sibling `codon_runtime` directory is mounted too when present, else the image's shared runtime is used) and confirm the child log shows `codon_parse status=enabled`.
 
 ### Codon worker processes
 
