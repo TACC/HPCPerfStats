@@ -131,22 +131,14 @@ class ArchiveMembersKeys:
   Day plus identity handle for one daily archive.
 
   Attributes:
-    complete_key: Compatibility log token.
     day_token: ISO calendar day.
-    dedupe_hint_key: Compatibility log token.
-    hash_key: Compatibility log token.
+    hash_key: Token named in the populate wait-timeout error.
     identity: Store identity suffix.
-    invalidate_pending_key: Compatibility log token.
-    lock_key: Compatibility log token.
   """
 
   day_token: str
   identity: str
   hash_key: str
-  complete_key: str
-  lock_key: str
-  dedupe_hint_key: str
-  invalidate_pending_key: str
 
 
 def is_transient_fnctl_populate_unavailable(exc: Any) -> bool:
@@ -290,10 +282,6 @@ def build_archive_members_keys(cache_key: Any) -> ArchiveMembersKeys:
     day_token=day_token,
     identity=suffix,
     hash_key=f"archive_members:{suffix}",
-    complete_key=f"archive_members_complete:{suffix}",
-    lock_key=f"archive_members_lock:{suffix}",
-    dedupe_hint_key=f"archive_dedupe_hint:{day_token}",
-    invalidate_pending_key=f"archive_members_invalidate:{suffix}",
   )
 
 
@@ -427,7 +415,7 @@ def populate_degraded_is_set(
 
   Examples:
     >>> populate_degraded_is_set(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -458,7 +446,7 @@ def set_archive_day_ingest_skip(
 
   Examples:
     >>> set_archive_day_ingest_skip(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   kind="read_error",
     ... )
   """
@@ -486,7 +474,7 @@ def clear_archive_day_ingest_skip(
 
   Examples:
     >>> clear_archive_day_ingest_skip(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -512,7 +500,7 @@ def get_archive_day_ingest_skip(
 
   Examples:
     >>> get_archive_day_ingest_skip(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -540,7 +528,7 @@ def archive_day_ingest_skip_error_from_store(
 
   Examples:
     >>> archive_day_ingest_skip_error_from_store(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   "x",
     ... )
   """
@@ -578,9 +566,9 @@ def _raise_if_archive_day_ingest_skip(
 
   Examples:
     >>> _raise_if_archive_day_ingest_skip(  # doctest: +SKIP
-      ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
-      ...   "x",
-      ... )
+    ...   ArchiveMembersKeys("d", "i", "h"),
+    ...   "x",
+    ... )
   """
   err = archive_day_ingest_skip_error_from_store(
     keys,
@@ -603,7 +591,7 @@ def lookup_full_members(keys: ArchiveMembersKeys) -> dict | None:
 
   Examples:
     >>> lookup_full_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   store = get_process_archive_members_store()
@@ -629,7 +617,7 @@ def members_cache_is_fully_warm(
 
   Examples:
     >>> members_cache_is_fully_warm(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -660,7 +648,7 @@ def member_match_when_warm(
 
   Examples:
     >>> member_match_when_warm(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   "host/1",
     ...   1,
     ... )
@@ -697,7 +685,7 @@ def maybe_clear_orphan_incomplete_archive_members(
 
   Examples:
     >>> maybe_clear_orphan_incomplete_archive_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -723,7 +711,7 @@ def clear_stale_incomplete_archive_members(
 
   Examples:
     >>> clear_stale_incomplete_archive_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ... )
   """
   del client
@@ -1230,7 +1218,7 @@ def populate_archive_members(
 
   Examples:
     >>> populate_archive_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   lambda on_member: (True, False),
     ... )
   """
@@ -1377,7 +1365,7 @@ def wait_for_complete_members(
 
   Examples:
     >>> wait_for_complete_members(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   timeout_s=0.01,
     ... )
   """
@@ -1421,7 +1409,7 @@ def wait_for_member_match(
 
   Examples:
     >>> wait_for_member_match(  # doctest: +SKIP
-    ...   ArchiveMembersKeys("d", "i", "h", "c", "l", "dh", "ip"),
+    ...   ArchiveMembersKeys("d", "i", "h"),
     ...   "host/1",
     ...   1,
     ... )

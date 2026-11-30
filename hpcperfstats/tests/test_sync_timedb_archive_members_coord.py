@@ -5,6 +5,7 @@ from __future__ import annotations
 from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
   ArchiveMembersKeys,
   ArchiveMembersStoreUnavailableError,
+  build_archive_members_keys,
   is_transient_ingest_archive_coordination_error,
   lookup_full_members,
   members_cache_is_fully_warm,
@@ -37,10 +38,19 @@ def _keys(day: str = "2026-08-01") -> ArchiveMembersKeys:
     day_token=day,
     identity=suffix,
     hash_key=f"archive_members:{suffix}",
-    complete_key=f"archive_members_complete:{suffix}",
-    lock_key=f"archive_members_lock:{suffix}",
-    dedupe_hint_key=f"archive_dedupe_hint:{day}",
-    invalidate_pending_key=f"archive_members_invalidate:{suffix}",
+  )
+
+
+def test_build_archive_members_keys_carries_only_read_fields():
+  """The handle holds the day, store identity and wait-timeout log token."""
+  keys = build_archive_members_keys(
+    ("/d/2026-01-01.tar.zst", (11, 22), None),
+  )
+  suffix = "2026-01-01:11:22:none:none"
+  assert keys == ArchiveMembersKeys(
+    day_token="2026-01-01",
+    identity=suffix,
+    hash_key=f"archive_members:{suffix}",
   )
 
 
