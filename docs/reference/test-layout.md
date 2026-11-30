@@ -23,10 +23,12 @@ Split a monolithic function when that materially reduces the mock surface, and l
 
 ## Markers and environment gates
 
+The checkout-root `conftest.py` points an unset or blank `HPCPERFSTATS_INI` at the tracked `hpcperfstats.ini.example` before Django settings load (`hpcperfstats/tests/test_root_conftest_ini.py`).
+
 `hpcperfstats/conftest.py` sets the markers:
 
 - `compose_db` marks every test that needs the default PostgreSQL database; outside compose that is the set that skips, and `scripts/run_tests.py --no-django` deselects it.
-  The root `conftest.py` applies `django_db` to `site/lib/machine/tests` by default, and `pytest_collection_modifyitems` skips the Postgres-backed ones unless `HPCPERFSTATS_COMPOSE_NETWORK=1`.
+  It applies `django_db` to `site/lib/machine/tests` by default, and `pytest_collection_modifyitems` skips the Postgres-backed ones unless `HPCPERFSTATS_COMPOSE_NETWORK=1`.
 - `django_db(databases=[])` tests need only Django settings and mocks and still run on the host.
 - `@pytest.mark.machine_unit_mock` marks pure mocks with no Django DB fixture, so pytest neither attaches `django_db` nor skips them for missing Compose.
 - `live_valkey` marks the live cache tests.
@@ -189,14 +191,17 @@ Vitest picks up `*.test.{ts,tsx}` / `*.spec.{ts,tsx}` under `src/` and `app/`, p
 - `src/views/__tests__/PageClusterDashboard.test.tsx`: Yearly period keys before monthly after a grouping switch, the loading state, interactivity during refetch
 - `src/components/ExtendedSearch.test.tsx`, `src/utils/normalize-job-list-histogram-entry.test.ts`, `src/utils/table-sort-a11y.test.ts`, `src/utils/job-list-route-title-context.test.ts`, `src/utils/jobMetricDisplayLabels.test.ts`, `src/utils/useDocumentTitle.test.ts`: Extended search, histogram entries, sortable-table a11y, route titles, short labels for the job-level metrics table, document titles
 
-`hpcperfstats-tools/tests/` covers the client CLI and API helpers: `test_api_client.py`, `test_api_auth_headers.py`, `test_job_dataframe.py`, `test_sacct_gen_security.py`, `test_config.py` (INI `base_url`), `test_api_key_cache.py` (`~/.hpcperfstats-api` parsing) and `test_jobstats_cli.py` (`jobstats` formatting and `main()` exit codes).
+`hpcperfstats-tools/tests/` covers the client CLI and API helpers: `test_api_client.py`, `test_api_auth_headers.py`, `test_job_dataframe.py`, `test_sacct_gen_security.py` (redirects; the API key is cached only after an accepted ingest), `test_config.py` (INI `base_url`), `test_api_key_cache.py` (`~/.hpcperfstats-api` parsing) and `test_jobstats_cli.py` (`jobstats` formatting and `main()` exit codes).
 Run them from `hpcperfstats-tools` with `python -m pytest`.
 
 ## Deploy and proxy contract tests
 
 The rebuild scripts are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#choose-a-rebuild-script) and the proxy contract is in [Compose services](compose-services.md#proxy); these tests lock them.
 
+- `hpcperfstats/tests/test_scripts_shell_selftests.py`: Runs every `scripts/test_*.sh` self-test with `TMPDIR` under `/data`
 - `scripts/test_rebuild_pipeline.sh`, `scripts/test_rebuild_full_site.sh`: Neither rebuild script writes the pipeline `memory.high` (`rebuild_pipeline.sh` builds `hpcperfstats-pipeline-refresh`)
+- `scripts/test_rebuild_frontend_verify.sh`: `rebuild_frontend.sh` deploy helpers, the podman staged-volume path without `collectstatic`, and the SPA shell check under `machine/` and `pub/`
+- `scripts/test_recreate_web_pipeline.sh`: `recreate_web_pipeline.sh` recreates `web` and `pipeline` through the compose frontend helpers, with no `logs -f`, `--tail` or bare `compose up`; then runs `scripts/test_rebuild_pipeline.sh`
 - `hpcperfstats/tests/test_rebuild_proxy_script.py`: `scripts/rebuild_proxy.sh` with a fake podman: build while the old proxy serves, recreate only `proxy`, image id and `nginx -t` checks
 - `hpcperfstats/tests/test_no_custom_pgo.py`: No custom Clang profile-guided bake surface; CPython uses upstream `--enable-optimizations`
 - `hpcperfstats/site/hpcperfstats_site/tests/test_spa_static_root_heal.py`: `spa_static_root_heal` fingerprint sync when `machine/index.html` sha256 diverges

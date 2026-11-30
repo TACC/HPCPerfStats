@@ -30,7 +30,7 @@ For a deployed portal, use its URL, such as `https://stats.cluster.domain.edu/ap
 
 Both tools authenticate with an API key from the web UI (`/api-key/`), sent in the `X-API-Key` header.
 A run that passes `--api-key` caches the key in `~/.hpcperfstats-api` for that base URL; later runs use the cached key.
-`hpcperfstats-jobstats` caches the key only after the API accepts it, so a rejected key is never stored.
+Both cache the key only after the API accepts it (`hpcperfstats-sacct-gen` after the first successful ingest POST), so a rejected key is never stored.
 
 ## Run hpcperfstats-jobstats
 

@@ -269,11 +269,8 @@ def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
     )
     sys.exit(1)
 
-  api_key = args.api_key
-  if api_key:
-    save_cached_api_key(base_url, api_key)
-  else:
-    api_key = load_cached_api_key(base_url)
+  uncached_key = bool(args.api_key)
+  api_key = args.api_key or load_cached_api_key(base_url)
   if not api_key:
     help_url = api_key_help_url(base_url)
     print(
@@ -294,6 +291,10 @@ def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
       continue
     ok, msg = send_to_api(base_url, api_key, date_str, body)
     if ok:
+      # Cache --api-key only once the API has accepted it.
+      if uncached_key:
+        save_cached_api_key(base_url, api_key)
+        uncached_key = False
       print(f"{date_str}: ingested {msg} new job(s)")
     else:
       print(f"{date_str}: ingest failed: {msg}", file=sys.stderr)
@@ -331,7 +332,8 @@ Environment variables:
                          API mode only.
 
 Files:
-  ~/.hpcperfstats-api  Cached API keys per API base URL. Written when you pass --api-key.
+  ~/.hpcperfstats-api  Cached API keys per API base URL. Written after the first
+                       ingest that accepts --api-key.
 """,
   )
   parser.add_argument(

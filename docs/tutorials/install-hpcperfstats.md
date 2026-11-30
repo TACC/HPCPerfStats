@@ -304,7 +304,7 @@ To set up accounting ingest on the Slurm login node:
    `<API_KEY>`: a staff-capable key from the site.
    The first form ingests today only (default range today .. today); the second ingests an inclusive date range.
 
-`--api-key` is optional once a key is cached: each run that passes it saves the key in `~/.hpcperfstats-api` for that `[API] base_url`, and later API-mode runs use the cached key.
+`--api-key` is optional once a key is cached: a run that passes it saves the key in `~/.hpcperfstats-api` for that `[API] base_url` after the first ingest POST the API accepts, and later API-mode runs use the cached key.
 
 Each successful POST also creates or overwrites the daily file `{acct_path}/YYYY-MM-DD.txt` (the same pipe-delimited body Slurm returned) when the body has at least one job row.
 The API rejects a payload with fewer lines than the existing file for that date (HTTP 409), so a partial `sacct` export cannot replace a fuller one; header-only or empty POSTs skip the write without a 409.
