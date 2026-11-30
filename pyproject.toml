@@ -126,9 +126,10 @@ script-files = [
 
 [tool.setuptools.packages.find]
 include = ["hpcperfstats*"]
-# Monorepo client package under hpcperfstats-tools/ must stay a separate
-# distribution (import hpcperfstats_tools); do not absorb into hpcperfstats.
-exclude = ["hpcperfstats_tools", "hpcperfstats_tools.*"]
+# Namespace discovery takes any directory matching include, hyphens too.
+# hpcperfstats-tools/ is a separate distribution (import hpcperfstats_tools);
+# frontend node_modules/ ships a few npm-bundled .py files.
+exclude = ["hpcperfstats-tools*", "hpcperfstats.site.frontend.node_modules*"]
 
 [tool.setuptools.package-data]
 hpcperfstats = [

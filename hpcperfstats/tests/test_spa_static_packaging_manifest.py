@@ -95,6 +95,39 @@ def test_every_tracked_site_html_is_packaged():
   assert missing == []
 
 
+def _packages_find_excludes(name: str) -> bool:
+  """
+  Return True when a ``packages.find`` exclude glob drops a package name.
+
+  Setuptools matches each discovered dotted name with ``fnmatchcase``.
+
+  Args:
+    name (str): Dotted package name as namespace discovery yields it.
+
+  Returns:
+    bool: True when some exclude pattern matches the name.
+  """
+  data = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
+  find = data["tool"]["setuptools"]["packages"]["find"]
+  return any(fnmatch.fnmatchcase(name, pat) for pat in find["exclude"])
+
+
+def test_packages_find_drops_frontend_node_modules():
+  """Namespace discovery would ship the .py files some npm packages carry."""
+  for name in (
+    "hpcperfstats.site.frontend.node_modules",
+    "hpcperfstats.site.frontend.node_modules.flatted.python",
+    "hpcperfstats.site.frontend.node_modules.railroad-diagrams",
+  ):
+    assert _packages_find_excludes(name), name
+  for name in (
+    "hpcperfstats",
+    "hpcperfstats.site.lib.machine",
+    "hpcperfstats.site.hpcperfstats_site",
+  ):
+    assert not _packages_find_excludes(name), name
+
+
 def test_manifest_html_rule_skips_frontend_sources_not_spa_export():
   assert not _manifest_selects(
     _FRONTEND_PREFIX + "node_modules/some-package/index.html"

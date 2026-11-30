@@ -1,13 +1,15 @@
 """Regression: monorepo client package must not join the server distribution.
 
 ``hpcperfstats-tools/hpcperfstats_tools`` lives in-tree but remains a separate
-installable package. Main ``pyproject.toml`` uses ``include = ["hpcperfstats*"]``,
-which would otherwise match ``hpcperfstats_tools``.
+installable package. Main ``pyproject.toml`` uses ``include = ["hpcperfstats*"]``
+with namespace discovery, which yields ``hpcperfstats-tools`` and
+``hpcperfstats-tools.hpcperfstats_tools`` unless excluded.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import tomllib
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,33 +37,47 @@ def _candidate_packages(repo_root: Path) -> list[str]:
   return names
 
 
-def test_include_glob_would_match_hpcperfstats_tools_without_exclude() -> None:
-  """Prove the include glob alone would absorb the client package."""
-  tools_pkg = _REPO_ROOT / "hpcperfstats-tools" / "hpcperfstats_tools"
-  assert tools_pkg.is_dir(), (
-    "expected in-tree hpcperfstats-tools/hpcperfstats_tools"
-  )
-  assert (tools_pkg / "__init__.py").is_file()
-  assert fnmatch.fnmatch("hpcperfstats_tools", "hpcperfstats*")
+def _discovered(repo_root: Path) -> list[str]:
+  """Return candidate names that pyproject ``packages.find`` keeps.
 
+  Setuptools matches dotted names with ``fnmatchcase``; namespace discovery
+  also yields every parent directory, hyphenated ones included.
 
-def test_find_candidates_with_exclude_omit_hpcperfstats_tools() -> None:
-  """Discovery with the same exclude patterns must omit hpcperfstats_tools."""
-  include = ["hpcperfstats*"]
-  exclude = ["hpcperfstats_tools", "hpcperfstats_tools.*"]
-  found = [
+  Args:
+    repo_root (Path): Git checkout root containing ``pyproject.toml``.
+
+  Returns:
+    list[str]: Candidate names matching include and no exclude pattern.
+
+  Examples:
+    >>> "hpcperfstats" in _discovered(_REPO_ROOT)
+    True
+  """
+  data = tomllib.loads((repo_root / "pyproject.toml").read_text("utf-8"))
+  find = data["tool"]["setuptools"]["packages"]["find"]
+  names = set()
+  for name in _candidate_packages(repo_root):
+    parts = name.split(".")
+    names.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+  return [
     name
-    for name in _candidate_packages(_REPO_ROOT)
-    if any(fnmatch.fnmatch(name, pat) for pat in include)
-    and not any(fnmatch.fnmatch(name, pat) for pat in exclude)
+    for name in sorted(names)
+    if any(fnmatch.fnmatchcase(name, pat) for pat in find["include"])
+    and not any(fnmatch.fnmatchcase(name, pat) for pat in find["exclude"])
   ]
-  assert "hpcperfstats_tools" not in found
-  assert not any(name.startswith("hpcperfstats_tools.") for name in found)
+
+
+def test_include_glob_matches_the_hyphenated_tools_directory() -> None:
+  """Prove the include glob alone would absorb the client tree."""
+  tools_pkg = _REPO_ROOT / "hpcperfstats-tools" / "hpcperfstats_tools"
+  assert (tools_pkg / "__init__.py").is_file()
+  assert fnmatch.fnmatchcase(
+    "hpcperfstats-tools.hpcperfstats_tools", "hpcperfstats*"
+  )
+
+
+def test_pyproject_find_omits_the_tools_tree() -> None:
+  """Discovery with the pyproject patterns ships nothing from hpcperfstats-tools/."""
+  found = _discovered(_REPO_ROOT)
+  assert not [name for name in found if name.startswith("hpcperfstats-tools")]
   assert "hpcperfstats" in found
-
-
-def test_pyproject_declares_hpcperfstats_tools_exclude() -> None:
-  """pyproject.toml must keep the setuptools exclude for the client package."""
-  text = (_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-  assert 'exclude = ["hpcperfstats_tools", "hpcperfstats_tools.*"]' in text
-  assert 'include = ["hpcperfstats*"]' in text
