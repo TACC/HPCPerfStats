@@ -846,7 +846,13 @@ def _count_host_data_rows_for_window_cached(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _count_host_data_rows_for_window_cached(None, None, None, None)
+    >>> _count_host_data_rows_for_window_cached("101", None, None, ["c1"])
+    0
+    >>> from datetime import datetime, timedelta, timezone
+    >>> t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    >>> n = _count_host_data_rows_for_window_cached(  # doctest: +SKIP
+    ...   "101", t0, t0 + timedelta(hours=1), ["c1.example.org"]
+    ... )
   """
   default_ttl = 300
   try:

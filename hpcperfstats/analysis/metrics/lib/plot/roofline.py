@@ -429,7 +429,13 @@ def plot_and_reason_roofline_from_jid_table(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> plot_and_reason_roofline_from_jid_table(None, None, None)
+    >>> from types import SimpleNamespace
+    >>> plot_and_reason_roofline_from_jid_table(SimpleNamespace(host_list=[]))
+    (None, 'No hosts found in host_data for this job/time range')
+    >>> from hpcperfstats.analysis.metrics.lib.gen.jid_table import jid_table
+    >>> fig, reason = plot_and_reason_roofline_from_jid_table(  # doctest: +SKIP
+    ...   jid_table("1234567"), peak_flops_gf=3000.0, peak_bw_gb=200.0
+    ... )
   """
   if not jt.host_list:
     return (None, "No hosts found in host_data for this job/time range")

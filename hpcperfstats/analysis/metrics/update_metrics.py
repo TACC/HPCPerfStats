@@ -1806,7 +1806,10 @@ class _PrewarmPipeline:
       Any: Value produced by this call (type depends on inputs).
 
     Examples:
-      >>> _PrewarmPipeline()._persist_detail_plot_elapsed(None, None)
+      >>> pipeline = _PrewarmPipeline()
+      >>> detail_s, plots_s = pipeline._persist_detail_plot_elapsed(
+      ...   "1234567", None
+      ... )  # doctest: +SKIP
     """
     pool = get_prewarm_process_pool(log_fn=log_print)
     if pool is not None:
@@ -3521,7 +3524,8 @@ def _iter_chunked_pks_artifact_catchup(
     Iterator[Any]: ``(candidate_refs, total_so_far)`` pairs.
 
   Examples:
-    >>> list(_iter_chunked_pks_artifact_catchup(job_data.objects.none(), 10))
+    >>> queryset = job_data.objects.none()
+    >>> list(_iter_chunked_pks_artifact_catchup(queryset, 10))  # doctest: +SKIP
     []
   """
   total = 0
@@ -3977,7 +3981,31 @@ def evaluate_job_window_coverage_ready(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> evaluate_job_window_coverage_ready(None, None, None, None, None, None)
+    >>> from datetime import datetime, timedelta
+    >>> t0 = datetime(2026, 1, 1)
+    >>> t1 = t0 + timedelta(hours=1)
+    >>> ready, reason = evaluate_job_window_coverage_ready(
+    ...   t0,
+    ...   t1,
+    ...   t0 + timedelta(seconds=30),
+    ...   t1 - timedelta(seconds=60),
+    ...   start_margin_s=120,
+    ...   end_margin_s=120,
+    ... )
+    >>> ready, reason["start_lag_s"], reason["end_lag_s"]
+    (True, 30.0, 60.0)
+    >>> ready, reason = evaluate_job_window_coverage_ready(
+    ...   t0,
+    ...   t1,
+    ...   t0 + timedelta(minutes=5),
+    ...   t1,
+    ...   start_margin_s=120,
+    ...   end_margin_s=120,
+    ... )
+    >>> ready, reason["start_ok"], reason["end_ok"]
+    (False, False, True)
+    >>> evaluate_job_window_coverage_ready(t0, t1, None, None)[0]
+    False
   """
   if start_margin_s is None:
     start_margin_s = float(cfg.get_metrics_readiness_start_margin_seconds())
@@ -4431,7 +4459,17 @@ def _ready_jids_and_bounds_from_job_rows(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _ready_jids_and_bounds_from_job_rows(None, None, None, None)
+    >>> _ready_jids_and_bounds_from_job_rows([])
+    ([], {})
+    >>> from datetime import datetime, timedelta
+    >>> t0 = datetime(2026, 1, 1)
+    >>> t1 = t0 + timedelta(hours=2)
+    >>> row = {"jid": "101", "start_time": t0, "end_time": t1}
+    >>> ready, bounds = _ready_jids_and_bounds_from_job_rows(
+    ...   [row], precomputed_bounds_by_jid={"101": (t0, t1)}
+    ... )
+    >>> ready, bounds["101"] == (t0, t1)
+    (['101'], True)
   """
   if not jobs:
     return [], {}
@@ -4537,7 +4575,11 @@ def _filter_jids_with_samples_after_end_and_bounds(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _filter_jids_with_samples_after_end_and_bounds(None, None, None)
+    >>> _filter_jids_with_samples_after_end_and_bounds([])
+    ([], {})
+    >>> ready, bounds = _filter_jids_with_samples_after_end_and_bounds(
+    ...   ["1234567"], backfill=True
+    ... )  # doctest: +SKIP
   """
   if not jids:
     return [], {}
@@ -4579,7 +4621,20 @@ def _strict_host_list_coverage_bucket(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _strict_host_list_coverage_bucket(None, None, None, None, None, None)
+    >>> from datetime import datetime, timedelta
+    >>> t0 = datetime(2026, 1, 1)
+    >>> t1 = t0 + timedelta(hours=1)
+    >>> margins = {"start_margin_s": 120, "end_margin_s": 120}
+    >>> _strict_host_list_coverage_bucket(
+    ...   t0, t1, t0 + timedelta(seconds=30), t1, **margins
+    ... )
+    'unknown'
+    >>> _strict_host_list_coverage_bucket(
+    ...   t0, t1, t0 + timedelta(minutes=10), t1, **margins
+    ... )
+    'reject'
+    >>> _strict_host_list_coverage_bucket(t0, t1, None, None, **margins)
+    'unknown'
   """
   if start_time is None or end_time is None:
     return "unknown"
@@ -4770,7 +4825,14 @@ def _adjust_readiness_probe_target(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _adjust_readiness_probe_target(None, None, None, None, None)
+    >>> _adjust_readiness_probe_target(256, True, 0.1, True, 1024)
+    128
+    >>> _adjust_readiness_probe_target(256, False, 0.1, True, 1024)
+    320
+    >>> _adjust_readiness_probe_target(1000, False, 0.1, True, 1024)
+    1024
+    >>> _adjust_readiness_probe_target(256, False, 5.0, True, 1024)
+    256
   """
   target = max(READINESS_PROBE_TARGET_MIN, int(current_target))
   if had_error:
@@ -8003,7 +8065,15 @@ def _compute_jid_outcomes_batch(
     Any: Sorted per-jid scheduler outcome dicts.
 
   Examples:
-    >>> _compute_jid_outcomes_batch(None, None, None, None, None)
+    >>> _compute_jid_outcomes_batch([], None, None, None)
+    []
+    >>> manager = metrics.Metrics()
+    >>> outcomes = _compute_jid_outcomes_batch(
+    ...   _job_refs_from_jids(["1234567"]),
+    ...   manager,
+    ...   _PrewarmPipeline(),
+    ...   manager.ensure_pool(),
+    ... )  # doctest: +SKIP
   """
   if not job_refs:
     return []

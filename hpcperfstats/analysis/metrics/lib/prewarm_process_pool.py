@@ -395,8 +395,19 @@ class PrewarmProcessPool:
       None
 
     Examples:
-      >>> PrewarmProcessPool(2, max_tasks_per_child=None, stall_timeout_s=0.0)
-      <...PrewarmProcessPool object at ...>  # doctest: +SKIP
+      >>> lines = []
+      >>> pool = PrewarmProcessPool(
+      ...   2,
+      ...   max_tasks_per_child=None,
+      ...   stall_timeout_s=0.0,
+      ...   log_fn=lines.append,
+      ...   worker_factory=object,
+      ... )
+      >>> pool.processes, len(pool._slots), pool._free.qsize()
+      (2, 2, 2)
+      >>> lines  # doctest: +NORMALIZE_WHITESPACE
+      ['prewarm process pool: ready processes=2 max_tasks_per_child=None
+        stall_timeout_s=0']
     """
     self.processes = max(1, int(processes))
     self.max_tasks_per_child = max_tasks_per_child

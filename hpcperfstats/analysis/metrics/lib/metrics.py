@@ -225,7 +225,13 @@ class MetricsRunWorkerStallError(TimeoutError):
       None
 
     Examples:
-      >>> MetricsRunWorkerStallError(None, None, True, None, None)
+      >>> err = MetricsRunWorkerStallError(
+      ...   "900", "metrics run stalled", pending_jobs=["101", "102"]
+      ... )
+      >>> err.stalled_for_s, err.pool_reset_confirmed, err.pending_jobs
+      (900.0, False, ['101', '102'])
+      >>> isinstance(err, TimeoutError), str(err), err.partial_outcomes
+      (True, 'metrics run stalled', [])
     """
     super().__init__(message)
     self.stalled_for_s = float(stalled_for_s)
@@ -278,7 +284,13 @@ def _metrics_run_outcome(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _metrics_run_outcome(None, None, None, 0, None, 0, None, None)
+    >>> out = _metrics_run_outcome(
+    ...   "101", ok=1, status="ok", persisted_rows=42, persist_s=-1.0
+    ... )
+    >>> out["jid"], out["ok"], out["persisted_rows"], out["persist_s"]
+    ('101', True, 42, 0.0)
+    >>> out["error_type"] is None and out["distinct_time_count"] is None
+    True
   """
   return {
     "jid": _metrics_jid_value(jid),
@@ -4935,7 +4947,10 @@ def persist_window_coverage_gate_failure(
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> persist_window_coverage_gate_failure(None, None, None, None)
+    >>> persist_window_coverage_gate_failure("  ")
+    False
+    >>> persist_window_coverage_gate_failure("1234567")  # doctest: +SKIP
+    True
   """
   jid = str(jid or "").strip()
   if not jid:
