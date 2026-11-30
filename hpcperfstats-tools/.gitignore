@@ -13,7 +13,6 @@ hpcperfstats.ini
 docker-compose.app.yaml
 services-conf/nginx.conf
 dist/
-rabbitmq-c/
 tacc_stats.egg-info/
 *.pyc
 *.o
@@ -22,18 +21,12 @@ tacc_stats.egg-info/
 *.d
 .project
 .pydevproject
-stats.x
 bin/
 lib/
 build/
-doc/
 *.db
-*master.png
-*master.pdf
 *~
 .DS_Store
-sys_path_append.py
-analyze_conf.py
 *.out.*
 *.err.*
 analysis/*.sh
