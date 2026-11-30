@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -13,8 +14,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "retired" / "collapse_percore_parallel.sh"
-# Generous: the fake jobs run in the background, and a 16-way pytest -n run
-# starves them for well over 30 s; a real hang still fails.
+# Only bounds a real hang: every wait polls for an event (runner exit, a job
+# marker), not for elapsed time.
 _WAIT_S = 180
 
 # Stands in for `podman exec` into the db and pipeline containers. In the db
@@ -86,8 +87,20 @@ fi
 """
 
 
-@pytest.fixture
-def env(tmp_path):
+def _make_env(tmp_path):
+  """Fake podman/psql plus a private copy of the script under ``tmp_path``.
+
+  stop and wait_for_run match processes by the script's own path
+  (``pkill -f "$SELF _job"``), so tests sharing the repo copy killed each
+  other's jobs under pytest -n. The copy sits in a fake checkout whose
+  ``hpcperfstats`` links to the repo, so sync_command still finds the
+  repo's repair command.
+  """
+  script = tmp_path / "checkout" / "scripts" / "retired" / SCRIPT.name
+  script.parent.mkdir(parents=True)
+  shutil.copy2(SCRIPT, script)
+  checkout_pkg = tmp_path / "checkout" / "hpcperfstats"
+  checkout_pkg.symlink_to(REPO_ROOT / "hpcperfstats")
   bin_dir = tmp_path / "bin"
   db_bin = tmp_path / "db_bin"
   for path, text in (
@@ -110,12 +123,18 @@ def env(tmp_path):
     "COLLAPSE_POLL_S": "0.2",
     "COLLAPSE_STATUS_S": "0",
     "COLLAPSE_MERGE_RETRY_S": "0.5",
+    "TEST_COLLAPSE_SCRIPT": str(script),
   }
+
+
+@pytest.fixture
+def env(tmp_path):
+  return _make_env(tmp_path)
 
 
 def _run(env, *args, **extra):
   return subprocess.run(
-    [str(SCRIPT), *args],
+    [env["TEST_COLLAPSE_SCRIPT"], *args],
     env={**env, **extra},
     capture_output=True,
     text=True,
@@ -129,15 +148,34 @@ def _calls(env):
   return path.read_text().splitlines() if path.exists() else []
 
 
-def _wait_finished(env, n_jobs):
-  logs = Path(env["COLLAPSE_RUN_DIR"]) / "current" / "logs"
+def _alive(pid):
+  """True while ``pid`` runs. A zombie counts as gone: in the compose test
+  container pytest is PID 1, inherits the detached runner and never reaps
+  it, so /proc/<pid> outlives the process (host init reaps it at once).
+  """
+  try:
+    stat = Path(f"/proc/{pid}/stat").read_text()
+  except FileNotFoundError:
+    return False
+  return stat.rsplit(") ", 1)[1][0] != "Z"
+
+
+def _wait_until(cond, message):
   deadline = time.monotonic() + _WAIT_S
-  while time.monotonic() < deadline:
-    done = [p for p in logs.glob("*.log") if "\nrc=" in p.read_text()]
-    if len(done) == n_jobs:
-      return
+  while not cond():
+    assert time.monotonic() < deadline, message
     time.sleep(0.2)
-  raise AssertionError("jobs did not finish")
+
+
+def _wait_finished(env, out, n_jobs):
+  """Wait for the runner start printed in ``out`` to exit, then check that
+  exactly ``n_jobs`` jobs logged an rc (xargs exits after its last job).
+  """
+  runner = int(out.stdout.rsplit("runner pid=", 1)[1].split()[0])
+  _wait_until(lambda: not _alive(runner), "runner did not exit")
+  logs = Path(env["COLLAPSE_RUN_DIR"]) / "current" / "logs"
+  done = [p for p in logs.glob("*.log") if "\nrc=" in p.read_text()]
+  assert len(done) == n_jobs, "jobs did not finish"
 
 
 def test_script_is_executable_and_parses():
@@ -156,7 +194,7 @@ def test_start_runs_every_shard_once_with_a_day_and_its_hosts(env):
   out = _run(env, "start", "2026-10-24", "2026-10-25", "2026-10-09")
   assert out.returncode == 0, out.stderr
   assert "2026-10-09 no hosts, skipped" in out.stdout
-  _wait_finished(env, 6)  # 10-24: 2 shards, 10-25: 4 shards
+  _wait_finished(env, out, 6)  # 10-24: 2 shards, 10-25: 4 shards
   calls = _calls(env)
   assert len(calls) == 6
   for call in calls:
@@ -178,7 +216,7 @@ def test_auto_repairs_every_day_with_percore_rows_compressed_included(env):
   assert "repairing every day with per-core rows: 2026-10-01 2026-10-24" in (
     out.stdout
   )
-  _wait_finished(env, 4)
+  _wait_finished(env, out, 4)
   days = {c.split("--since ")[1].split()[0] for c in _calls(env)}
   assert days == {"2026-10-01", "2026-10-24"}
 
@@ -189,25 +227,14 @@ def test_auto_waits_for_the_merge_then_repairs_the_skipped_day(env):
   merge.write_text("2026-10-24\n")
   fast = {**env, "COLLAPSE_POLL_S": "0.2", "COLLAPSE_MERGE_RETRY_S": "0.5"}
   proc = subprocess.Popen(
-    [str(SCRIPT), "auto", "2026-10-01"],
+    [env["TEST_COLLAPSE_SCRIPT"], "auto", "2026-10-01"],
     env=fast,
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,
   )
-  deadline = time.monotonic() + _WAIT_S
-  while (
-    "waiting to retry days the merge holds"
-    not in "".join(
-      (Path(env["FAKE_STATE"]) / "calls.log").read_text()
-      if (Path(env["FAKE_STATE"]) / "calls.log").exists()
-      else ""
-    )
-    and time.monotonic() < deadline
-  ):
-    if len(_calls(env)) >= 2:
-      break
-    time.sleep(0.2)
+  # 2026-10-01's two shards started, so start already skipped 2026-10-24.
+  _wait_until(lambda: len(_calls(env)) >= 2, "2026-10-01 jobs did not start")
   merge.unlink()  # the merge commits
   out, _ = proc.communicate(timeout=60)
   assert proc.returncode == 0, out
@@ -224,20 +251,31 @@ def test_auto_stops_the_previous_run_before_starting(env):
   first = _run(env, "start", "2026-10-25", FAKE_JOB_S="30")
   assert first.returncode == 0, first.stderr
   runner = int(first.stdout.split("runner pid=")[1].split()[0])
-  time.sleep(1)
+  running = Path(env["FAKE_STATE"]).glob
+  _wait_until(lambda: any(running("running.*")), "jobs did not start")
   assert _run(env, "status").stdout.count("start ") >= 1  # jobs running
   out = _run(env, "auto", "2026-10-01")
   assert out.returncode == 0, out.stderr
   assert "repair processes left=0" in out.stdout
-  # First run's runner is gone. A zombie counts as gone: in the compose test
-  # container pytest is PID 1, inherits the detached runner and never reaps
-  # it, so /proc/<pid> outlives the kill (host init reaps it at once).
-  stat = Path(f"/proc/{runner}/stat")
-  assert not stat.exists() or stat.read_text().split(") ", 1)[1][0] == "Z"
+  assert not _alive(runner)  # first run's runner is gone
   pkills = (Path(env["FAKE_STATE"]) / "pkill.log").read_text()
   assert "pkill -f collapse_percore_host_data" in pkills
   assert "jobs finished=" in out.stdout  # status lines while waiting
   assert "auto done: every affected day has run" in out.stdout
+
+
+def test_a_stop_in_another_test_leaves_this_tests_jobs_alone(env, tmp_path):
+  """Regression: under pytest -n one test's stop (auto, restart) pkilled
+  every test's jobs by the shared script path; the victim then failed with
+  "jobs did not finish".
+  """
+  out = _run(env, "start", "2026-10-24", FAKE_JOB_S="3")
+  assert out.returncode == 0, out.stderr
+  running = Path(env["FAKE_STATE"]).glob
+  _wait_until(lambda: any(running("running.*")), "jobs did not start")
+  assert _run(_make_env(tmp_path / "other"), "stop").returncode == 0
+  _wait_finished(env, out, 2)
+  assert len(_calls(env)) == 2
 
 
 def test_auto_stops_on_a_start_failure_that_is_not_the_merge(env):
@@ -260,7 +298,7 @@ def test_a_day_the_merge_writes_is_skipped_and_the_rest_run(env):
   )
   assert out.returncode == 0, out.stderr
   assert "SKIPPED 2026-10-24: the merge is writing to it" in out.stdout
-  _wait_finished(env, 4)
+  _wait_finished(env, out, 4)
   assert {c.split("--since ")[1].split()[0] for c in _calls(env)} == {
     "2026-10-25"
   }
@@ -313,7 +351,7 @@ def test_compressed_days_are_repaired_in_place_not_refused(env):
   out = _run(env, "start", "2026-10-24", "2026-10-25", FAKE_COMP="2026-10-24")
   assert out.returncode == 0, out.stderr
   assert "2026-10-24 compressed: one job, hosts found per window" in out.stdout
-  _wait_finished(env, 5)  # 10-24: 1 job; 10-25: 4 host shards
+  _wait_finished(env, out, 5)  # 10-24: 1 job; 10-25: 4 host shards
   walked = (Path(env["FAKE_STATE"]) / "host_walk.log").read_text().split()
   assert walked == ["2026-10-25"]
   day24 = [c for c in _calls(env) if "--since 2026-10-24" in c]
@@ -334,7 +372,7 @@ def test_start_pauses_an_enabled_policy_and_resume_policy_restores_it(env):
   assert out.returncode == 0, out.stderr
   assert "paused compression policy job 1003" in out.stdout
   assert "alter_job(1003, scheduled => false)" in alter.read_text()
-  _wait_finished(env, 2)
+  _wait_finished(env, out, 2)
   out = _run(env, "resume-policy")
   assert "job 1003 is scheduled again" in out.stdout
   assert "alter_job(1003, scheduled => true)" in alter.read_text()
@@ -419,8 +457,9 @@ def test_stop_cancels_only_the_repair_commands_own_statements():
 
 def test_start_copies_this_checkouts_repair_command_into_the_pipeline(env):
   """A fix to the command must reach the jobs with a git pull, no rebuild."""
-  assert _run(env, "start", "2026-10-24").returncode == 0
-  _wait_finished(env, 2)
+  out = _run(env, "start", "2026-10-24")
+  assert out.returncode == 0, out.stderr
+  _wait_finished(env, out, 2)
   src, dst = (Path(env["FAKE_STATE"]) / "cp.log").read_text().split()
   assert Path(src).resolve() == REPO_ROOT / "hpcperfstats" / _CMD
   assert (
@@ -429,13 +468,14 @@ def test_start_copies_this_checkouts_repair_command_into_the_pipeline(env):
 
 
 def test_restart_reruns_the_same_days(env):
-  assert _run(env, "start", "2026-10-24", "2026-10-25").returncode == 0
-  _wait_finished(env, 6)
+  out = _run(env, "start", "2026-10-24", "2026-10-25")
+  assert out.returncode == 0, out.stderr
+  _wait_finished(env, out, 6)
   first = sorted(_calls(env))
   out = _run(env, "restart")
   assert out.returncode == 0, out.stderr
   assert "restarting days: 2026-10-24 2026-10-25" in out.stdout
-  _wait_finished(env, 6)
+  _wait_finished(env, out, 6)
   assert sorted(_calls(env)) == sorted(first * 2)
 
 
@@ -446,8 +486,9 @@ def test_password_server_uses_the_container_password_and_never_prompts(env):
   assert survey.returncode == 0, survey.stderr
   assert "2026-10-24|f|200 GB|700|98.9" in survey.stdout
   assert "2026-10-01|t|10 GB|1000|has_percore=true" in survey.stdout
-  assert _run(env, "start", "2026-10-24", **pw).returncode == 0
-  _wait_finished(env, 2)
+  out = _run(env, "start", "2026-10-24", **pw)
+  assert out.returncode == 0, out.stderr
+  _wait_finished(env, out, 2)
   assert len(_calls(env)) == 2
   assert not (Path(env["FAKE_STATE"]) / "prompt.log").exists()
 
