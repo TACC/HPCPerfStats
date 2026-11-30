@@ -739,7 +739,15 @@ def refresh_public_expansion_factor_artifacts_parallel(
     Dict[str, int]: Dict[str, int] produced by this call.
 
   Examples:
-    >>> refresh_public_expansion_factor_artifacts_parallel(None, 0, 0, None)
+    Needs live Postgres (``job_data`` month/year keys and EF artifact rows):
+
+    >>> from multiprocessing.pool import ThreadPool
+    >>> with ThreadPool(2) as pool:  # doctest: +SKIP
+    ...   stats = refresh_public_expansion_factor_artifacts_parallel(
+    ...     pool, poll_timeout_s=5.0, no_progress_timeout_s=120.0
+    ...   )
+    ...   stats["degraded"]
+    0
   """
   months = _month_keys_present()
   years = _year_keys_present()

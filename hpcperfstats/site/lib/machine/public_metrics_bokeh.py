@@ -63,7 +63,18 @@ def build_public_expansion_factor_histogram_json_item(
     when unavailable.
 
   Examples:
-    >>> build_public_expansion_factor_histogram_json_item("x", "x", [], [])
+    >>> build_public_expansion_factor_histogram_json_item(
+    ...   period_key="2026-01", period_kind="month", edges=[1.0], counts=[0]
+    ... ) is None
+    True
+    >>> item = build_public_expansion_factor_histogram_json_item(
+    ...   period_key="2026-01",
+    ...   period_kind="month",
+    ...   edges=[1.0, 2.0, 4.0],
+    ...   counts=[3, 5, 1],
+    ... )
+    >>> sorted(item)
+    ['doc', 'root_id', 'target_id', 'version']
   """
   if len(edges) < 2:
     return None

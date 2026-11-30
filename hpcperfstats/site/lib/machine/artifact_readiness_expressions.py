@@ -276,6 +276,7 @@ class DetailArtifactInputFingerprintHex(Expression):
 
     Examples:
       >>> DetailArtifactInputFingerprintHex().get_group_by_cols()
+      [DetailArtifactInputFingerprintHex()]
     """
     return [self]
 
@@ -323,6 +324,7 @@ class DetailArtifactInputFingerprintHex(Expression):
 
     Examples:
       >>> DetailArtifactInputFingerprintHex()._resolve_hint_sql()
+      'start_time end_time jid metrics_distinct_time_count'
     """
     meta = job_data._meta
     return " ".join(
@@ -565,6 +567,7 @@ class TypeDetailFreshFingerprintRowCount(Expression):
 
     Examples:
       >>> TypeDetailFreshFingerprintRowCount().get_group_by_cols()
+      [TypeDetailFreshFingerprintRowCount()]
     """
     return [self]
 
@@ -621,7 +624,13 @@ class TypeDetailFreshFingerprintRowCount(Expression):
       ``NotImplementedError`` failure path.
 
     Examples:
-      >>> TypeDetailFreshFingerprintRowCount().as_sql(None, None)
+      >>> from types import SimpleNamespace
+      >>> TypeDetailFreshFingerprintRowCount().as_sql(  # doctest: +ELLIPSIS
+      ...   None, SimpleNamespace(vendor="sqlite")
+      ... )
+      Traceback (most recent call last):
+      ...
+      NotImplementedError: ...Count requires PostgreSQL (got 'sqlite')
     """
     if connection.vendor != "postgresql":
       raise NotImplementedError(

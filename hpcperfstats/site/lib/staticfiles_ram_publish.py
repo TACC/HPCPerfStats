@@ -77,7 +77,7 @@ def _file_sha256(path: Path) -> str:
     >>> from pathlib import Path
     >>> with tempfile.TemporaryDirectory() as tmp:
     ...   p = Path(tmp) / "a.bin"
-    ...   p.write_bytes(b"abc")
+    ...   _ = p.write_bytes(b"abc")
     ...   _file_sha256(p) == hashlib.sha256(b"abc").hexdigest()
     True
   """
@@ -183,7 +183,7 @@ def _restore_backup(dest: Path, backup: Path) -> None:
     ...   backup = Path(tmp) / "bak"
     ...   dest.mkdir()
     ...   backup.mkdir()
-    ...   (backup / "keep.txt").write_text("ok", encoding="utf-8")
+    ...   _ = (backup / "keep.txt").write_text("ok", encoding="utf-8")
     ...   _restore_backup(dest, backup)
     ...   (dest / "keep.txt").read_text(encoding="utf-8")
     'ok'
@@ -231,8 +231,8 @@ def _replace_dest_children(
     ...   dest.mkdir()
     ...   staging.mkdir()
     ...   backup.mkdir()
-    ...   (dest / "old.txt").write_text("old", encoding="utf-8")
-    ...   (staging / "new.txt").write_text("new", encoding="utf-8")
+    ...   _ = (dest / "old.txt").write_text("old", encoding="utf-8")
+    ...   _ = (staging / "new.txt").write_text("new", encoding="utf-8")
     ...   _replace_dest_children(dest, staging, backup)
     ...   (dest / "new.txt").read_text(encoding="utf-8")
     'new'
@@ -319,7 +319,7 @@ def publish_tree_to_ram(
     ...   src = Path(tmp) / "src"
     ...   dest = Path(tmp) / "dest"
     ...   src.mkdir()
-    ...   (src / "hello.txt").write_text("hi", encoding="utf-8")
+    ...   _ = (src / "hello.txt").write_text("hi", encoding="utf-8")
     ...   publish_tree_to_ram(src, dest)
     ...   (dest / "hello.txt").read_text(encoding="utf-8")
     'hi'
@@ -379,9 +379,11 @@ def _paths_for_kind(
 
   Examples:
     >>> import os
-    >>> os.environ.pop("STATIC_ROOT", None)
-    >>> os.environ.pop("STATICFILES_RAM_ROOT", None)
-    >>> src, dest, required = _paths_for_kind("static")
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ):
+    ...   _ = os.environ.pop("STATIC_ROOT", None)
+    ...   _ = os.environ.pop("STATICFILES_RAM_ROOT", None)
+    ...   src, dest, required = _paths_for_kind("static")
     >>> src.as_posix() == DEFAULT_STATIC_ROOT
     True
     >>> dest.as_posix() == DEFAULT_STATIC_RAM_ROOT
@@ -418,17 +420,18 @@ def main(argv: list[str] | None = None) -> int:
       tree cannot be mirrored.
 
   Examples:
-    >>> from pathlib import Path
+    >>> import os
     >>> import tempfile
-    >>> with tempfile.TemporaryDirectory() as tmp:
+    >>> from pathlib import Path
+    >>> from unittest import mock
+    >>> with tempfile.TemporaryDirectory() as tmp:  # doctest: +ELLIPSIS
     ...   src = Path(tmp) / "media"
     ...   dest = Path(tmp) / "media-ram"
     ...   src.mkdir()
-    ...   import os
-    ...
-    ...   os.environ["MEDIA_ROOT"] = str(src)
-    ...   os.environ["MEDIAFILES_RAM_ROOT"] = str(dest)
-    ...   main(["--kind", "media"])
+    ...   env = {"MEDIA_ROOT": str(src), "MEDIAFILES_RAM_ROOT": str(dest)}
+    ...   with mock.patch.dict(os.environ, env):
+    ...     main(["--kind", "media"])
+    published media .../media -> .../media-ram
     0
   """
   parser = argparse.ArgumentParser(

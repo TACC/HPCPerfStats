@@ -233,7 +233,12 @@ class PublicClusterDashboardThrottle(ScopedRateThrottle):
       Any: Value produced by this call (type depends on inputs).
 
     Examples:
-      >>> PublicClusterDashboardThrottle().get_cache_key(None, None)
+      >>> from django.test import RequestFactory
+      >>> request = RequestFactory().get(
+      ...   "/api/pub/dashboard/", REMOTE_ADDR="203.0.113.7"
+      ... )
+      >>> PublicClusterDashboardThrottle().get_cache_key(request, None)
+      'throttle_public_cluster_dashboard_203.0.113.7'
     """
     ident = self.get_ident(request)
     if not ident:

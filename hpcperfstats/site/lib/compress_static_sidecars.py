@@ -172,9 +172,10 @@ def main() -> int:
     RuntimeError: Raised when the ``brotli`` package is not installed.
 
   Examples:
-    >>> os.environ["STATIC_ROOT"] = "/no/such/static-root"
-    >>> main()
-    STATIC_ROOT sidecars written=0 skipped=0 root=/no/such/static-root
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {"STATIC_ROOT": "/no/such/root"}):
+    ...   main()
+    STATIC_ROOT sidecars written=0 skipped=0 root=/no/such/root
     0
   """
   root = os.environ.get("STATIC_ROOT") or _DEFAULT_STATIC_ROOT
