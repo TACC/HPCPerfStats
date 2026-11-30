@@ -745,31 +745,6 @@ class ColumnarJobTable:
     self._agg_memo[key] = out
     return out
 
-  def get_aggregate_df(self, *args: Any, **kwargs: Any) -> AggTable:
-    """
-    Alias of :meth:`get_aggregate` for callers written against ``jid_table``.
-
-    Args:
-      *args (Any): Positional ``get_aggregate`` arguments.
-      **kwargs (Any): Keyword ``get_aggregate`` arguments.
-
-    Returns:
-      AggTable: Aggregate rows.
-
-    Examples:
-      >>> ColumnarJobTable(
-      ...   "1",
-      ...   JobFrame.from_records("1", []),
-      ...   host_list=[],
-      ...   acct_host_list=[],
-      ...   schema={},
-      ...   start_time=None,
-      ...   end_time=None,
-      ... ).get_aggregate_df("host_cpu", "arc", ["user"]).empty
-      True
-    """
-    return self.get_aggregate(*args, **kwargs)
-
   def job_arc_value(
     self,
     typ: str,
