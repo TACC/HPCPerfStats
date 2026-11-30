@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -43,8 +44,9 @@ describe("bokehjs-bundle Turbopack entry (Bokeh 3.10+)", () => {
     expect(bundle).not.toMatch(
       /from\s+['"]@bokeh\/bokehjs\/build\/js\/bokeh\.esm\.min\.js['"]/,
     );
-    expect(bundle).toContain('"/static/frontend/vendor/bokeh.min.js"');
-    expect(bundle).toContain('"/vendor/bokeh.min.js"');
+    expect(bundle).toContain("`/static/frontend/vendor/${BOKEH_VENDOR_FILE}`");
+    expect(bundle).toContain("`/vendor/${BOKEH_VENDOR_FILE}`");
+    expect(bundle).not.toContain("vendor/bokeh.min.js");
     expect(bundle).toContain("export function loadBokehRuntime");
     expect(bundle).toContain("createElement(\"script\")");
 
@@ -81,5 +83,27 @@ describe("bokehjs-bundle Turbopack entry (Bokeh 3.10+)", () => {
     expect(smoke).toContain("loadBokehRuntime");
     expect(smoke).not.toContain('import("@bokeh/bokehjs")');
     expect(identity).toContain('import("./sync-bokeh-vendor.mjs")');
+  });
+
+  it("vendors Bokeh under a content-hash name so immutable caching is safe", () => {
+    const umd = fs.readFileSync(
+      path.join(
+        path.dirname(require.resolve("@bokeh/bokehjs/package.json")),
+        "build/js/bokeh.min.js",
+      ),
+    );
+    const hash = crypto.createHash("sha256").update(umd).digest("hex");
+    const expected = `bokeh.${hash.slice(0, 16)}.min.js`;
+    const generated = fs.readFileSync(
+      path.join(frontendRoot, "src/config/bokeh-vendor.ts"),
+      "utf8",
+    );
+    expect(generated).toContain(
+      `export const BOKEH_VENDOR_FILE = "${expected}";`,
+    );
+    const vendored = fs
+      .readdirSync(path.join(frontendRoot, "public/vendor"))
+      .filter((name) => /^bokeh.*\.min\.js$/.test(name));
+    expect(vendored).toEqual([expected]);
   });
 });

@@ -8,11 +8,14 @@
  * ``DocumentConfig``.
  *
  * Load the **stock UMD** ``bokeh.min.js`` as an unprocessed same-origin script
- * (synced to ``public/vendor/`` by ``scripts/sync-bokeh-vendor.mjs``). That
+ * (synced to ``public/vendor/bokeh.<content hash>.min.js`` by
+ * ``scripts/sync-bokeh-vendor.mjs``, which also writes ``BOKEH_VENDOR_FILE``). That
  * matches the CDN Playwright path and keeps a single registered model graph.
  *
  * See ``bokeh-version-and-vendor-patch-upgrade.mdc``.
  */
+
+import { BOKEH_VENDOR_FILE } from "@/config/bokeh-vendor";
 
 /** Runtime shape set on ``window.Bokeh`` by the UMD build. */
 export type HpcperfstatsBokehRuntime = {
@@ -34,8 +37,8 @@ export type HpcperfstatsBokehRuntime = {
  * may expose ``public/`` at the unprefixed ``/vendor/...`` path.
  */
 export const BOKEH_VENDOR_SCRIPT_CANDIDATES = [
-  "/static/frontend/vendor/bokeh.min.js",
-  "/vendor/bokeh.min.js",
+  `/static/frontend/vendor/${BOKEH_VENDOR_FILE}`,
+  `/vendor/${BOKEH_VENDOR_FILE}`,
 ] as const;
 
 let loadPromise: Promise<HpcperfstatsBokehRuntime> | null = null;

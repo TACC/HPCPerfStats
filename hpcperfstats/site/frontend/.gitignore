@@ -4,8 +4,10 @@ coverage/
 # Build-time cluster identity from hpcperfstats.ini (scripts/write-site-identity.mjs).
 src/config/site-identity.ts
 
-# Stock Bokeh UMD synced from node_modules (@bokeh/bokehjs) - scripts/sync-bokeh-vendor.mjs
-public/vendor/bokeh.min.js
+# Stock Bokeh UMD synced from node_modules (@bokeh/bokehjs) as bokeh.<content hash>.min.js,
+# plus its generated file name - scripts/sync-bokeh-vendor.mjs
+public/vendor/bokeh*.min.js
+src/config/bokeh-vendor.ts
 
 # Orval client (npm run generate:api). Hand-written: orval.config.ts,
 # src/api/fetch-mutator.ts. Directories kept via generated*/.gitignore.
