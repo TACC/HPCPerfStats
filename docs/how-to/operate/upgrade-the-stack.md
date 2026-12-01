@@ -46,6 +46,7 @@ To deploy a release:
 2. Run `./scripts/rebuild_full_site.sh`.
    It bakes the INI into the image (immutable-image policy: never bind-mount a mutable INI over production).
 3. Check the end of the output for `Stack summary`: the Compose network id, `podman-compose ps -a`, and the container and image id of each service.
+4. As root, let the rebuild follow the deploy smoke T0 (about 15 minutes), then read its result ([Deploy smoke](#deploy-smoke)).
 
 The image build runs the Dockerfile stage `codon-build` (`hpcperfstats/dbload/codon/build_codon_ext.sh` inside the image) and ships `/opt/hpcperfstats/codon_parse` for `sync_timedb` (on `PYTHONPATH` in supervisord).
 Never prebuild `.so` files on the host or stage them into the build context.
@@ -67,6 +68,9 @@ A drain that passes `stopwaitsecs` prints `killing '<PROGRAM>' with SIGKILL` in 
 
 `<PROGRAM>`: the supervisord program name.
 
+To stop the pipeline by hand, use `./scripts/rebuild_pipeline.sh` or `podman-compose -p hpcperfstats stop pipeline`, which honour the Compose `stop_grace_period` (`HPCPERFSTATS_PIPELINE_STOP_GRACE`, default 480s) and so the supervisord `stopwaitsecs` drains.
+Never use plain `podman stop` or `podman restart` on the pipeline container: their 10 s default SIGKILLs the drain, and the `sync_timedb` last-exit record then reads `drain_killed`.
+
 ### SPA static files
 
 `./scripts/rebuild_full_site.sh` is the primary way to land SPA fixes: it recreates `web`, whose startup heal syncs the new frontend into `staticfiles_data`.
@@ -79,6 +83,44 @@ Those are empty after a host reboot until `web` finishes that step.
 
 An image build `collectstatic` alone cannot update the named volume, because the volume masks the image layer.
 When the package image itself lacks the shells, `web` fail-closes: rebuild target `hpcperfstats-full`, or run `./scripts/rebuild_frontend.sh`, which also republishes `staticfiles_ram` so `proxy` serves the new frontend without a `web` restart.
+
+### Deploy smoke
+
+`./scripts/rebuild_pipeline.sh` and `./scripts/rebuild_full_site.sh` run the deploy smoke suite `tests/run_deploy_smoke.sh` by default: the [deployed-site smoke](run-deployed-site-smoke.md) and the `sync_timedb` smoke, at T0, T1 (+4 h) and T2 (+24 h).
+
+- `--no-tests` skips it; `--build-only` and `--no-start` never run it; `--dry-run` prints its commands.
+- It needs root and `systemd-run`, `journalctl` and `setsid`; otherwise the rebuild prints one `WARN: deploy smoke skipped` line and continues.
+- The rebuild exit status reflects only the deploy, never the smoke.
+
+Before the build, `tests/run_deploy_smoke.sh --pre-deploy` stops the smoke timers and units of earlier deploys and marks their open tiers superseded.
+On the first run on a host (no stored non-staff test key) it asks once for the operator API key.
+It runs `tests/run_site_smoke.sh --mint-only`, which stores only the non-staff key ([Store the test key before a deploy](run-deployed-site-smoke.md#store-the-test-key-before-a-deploy)).
+Without a terminal it prints one `WARN` line, and each tier later skips its site part.
+
+After the stack is up, T0 runs as the systemd unit `hpcperfstats-deploy-smoke-<DEPLOY_ID>-t0`, and the rebuild follows its journal.
+T0 waits until the pipeline `StartedAt` plus 15 minutes, so the rebuild returns about 15 minutes after the stack comes up, plus the T0 run time.
+Ctrl-C or a dropped ssh session stops only the display: the unit finishes T0 and schedules T1 and T2 as systemd timers.
+To read the results later (root, from the checkout):
+
+```bash
+tests/run_deploy_smoke.sh --status --deploy-id <DEPLOY_ID>
+```
+
+`./scripts/recreate_web_pipeline.sh` does not run the suite; it prints the command to run it.
+
+`<DEPLOY_ID>`: the pipeline `StartedAt` as UTC `YYYYMMDDTHHMMSSZ`, a dash, and the first 12 characters of the image id; the rebuild prints it, and `tests/run_deploy_smoke.sh --print-deploy-id` prints the running pipeline's.
+
+Each deploy writes `test_runs/deploy_smoke/<DEPLOY_ID>/` (mode 0700); the suite keeps the newest 20 deploy directories:
+
+| Path                     | Content                                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `suite.json`, `suite.md` | Suite state and summary per tier; `--status` prints `suite.md` with overdue tiers marked                                      |
+| `site_t<N>/`             | `report.json` and `report.md` copied from the site smoke run                                                                  |
+| `sync_t<N>/`             | `pipeline.log`, `facts.json`, `log_capture_end`, `summary.json`, `report.json`, `report.md`, and `logs/` excerpts per finding |
+| `SUPERSEDED`             | Present when a newer deploy replaced this one; it closes the open tiers                                                       |
+
+Exit codes of a tier and of the suite: 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
+To find what a `sync_timedb` finding id means, see [Run the scripted smoke](verify-sync-timedb.md#run-the-scripted-smoke).
 
 ## Change pipeline limits
 
