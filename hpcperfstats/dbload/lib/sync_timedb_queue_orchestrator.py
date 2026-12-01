@@ -62,8 +62,6 @@ Attributes:
   _DAY_CLOSE_STAGE_FAILS: ``(day, stage) -> consecutive failures`` (DE-28).
   _DAY_CLOSE_STAGE_FAILS_LOCK: Guards ``_DAY_CLOSE_STAGE_FAILS``.
   _EMPTY_TAR_MAX_BYTES: Size bound for the DE-11 empty-tar check.
-  _CODE_FAULT_REASONS: Dead-letter reasons (exception names) classified as
-    our own code faults; their terminal quarantine stays restorable.
   _SEALED_ONLY_MANIFEST_PHASE_CACHE: ``(manifest_path, mtime_ns) -> phase``
     for the DE-24 sealed-only daily-dir scan.
   _SHUTDOWN_REQUESTED: Event set by ``SIGTERM``/``SIGINT`` handlers.
@@ -171,6 +169,8 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_dir_lock import (
   exclusive_archive_dir_flock,
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+  DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
+  QUARANTINE_CODE_FAULT_REASONS,
   _log_once_per_key,
   calendar_date_from_daily_tar_path,
   daily_tar_path_for_stats_path,
@@ -1541,9 +1541,6 @@ def _shutdown_background_discover() -> None:
 
 
 _SEALED_ONLY_MANIFEST_PHASE_CACHE: dict[tuple[str, int], str] = {}
-_CODE_FAULT_REASONS = frozenset(
-  {"TypeError", "ValueError", "AttributeError", "KeyError", "IndexError"}
-)
 
 
 def _sealed_only_day_manifest_open(manifest_path: str) -> bool:
@@ -4226,7 +4223,7 @@ def _resolve_terminal_dead_letter(
   # deploy; anything else that exhausted every cycle is terminal.
   if env_tag:
     failure_class = f"env_{env_tag}"
-  elif reason in _CODE_FAULT_REASONS:
+  elif reason in QUARANTINE_CODE_FAULT_REASONS:
     failure_class = "code_fault"
   else:
     failure_class = "exhausted"
@@ -4245,7 +4242,7 @@ def _resolve_terminal_dead_letter(
     quarantine_ingest_failed_raw_path(
       path,
       archive_data_dir,
-      "dead_letter_exhausted",
+      DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
       log_fn=log_fn or log_print,
       error_detail=reason,
       failure_class=failure_class,

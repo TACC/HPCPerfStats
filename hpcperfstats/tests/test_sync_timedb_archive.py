@@ -8834,6 +8834,85 @@ def test_boot_restores_non_parse_quarantine(tmp_path):
   assert manifest["entries"] == []
 
 
+def test_boot_restores_codon_runtime_error_quarantine_and_dead_letter(
+  tmp_path,
+):
+  """Regression (hpcperfstats01 2026-11-30): a Codon ``RuntimeError`` dead
+  letter that exhausted its cycles was quarantined as ``exhausted`` (never
+  restored), its terminal dead letter blocked re-queueing forever, and its day
+  was sealed-only. After the fix deploy boot restore must bring it back."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  import hpcperfstats.dbload.lib.sync_timedb_job_store as js
+
+  raw = _a3_raw(tmp_path)
+  ident = os.path.normpath(str(raw))
+  entry = None
+  for cycle in range(64):
+    entry = js.upsert_queue_dead_letter(
+      str(tmp_path),
+      kind="ingest",
+      identity=ident,
+      attempt=5,
+      reason="RuntimeError",
+      now=1.0e9 + cycle * 1.0e7,
+    )
+    if entry and entry.get("terminal"):
+      break
+  assert entry and entry["terminal"]
+  assert js.dead_letter_blocked(str(tmp_path), kind="ingest", identity=ident)
+  assert helpers.quarantine_ingest_failed_raw_path(
+    ident,
+    str(tmp_path),
+    "dead_letter_exhausted",
+    log_fn=None,
+    error_detail="RuntimeError",
+    failure_class="exhausted",
+  )
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar = helpers.daily_tar_path_for_stats_path(ident, str(daily))
+  with open(helpers.compressed_sibling_paths(tar)[0], "wb") as fh:
+    fh.write(b"sealed")
+  counts = helpers.restore_restorable_quarantines(
+    str(tmp_path), str(daily), log_fn=None
+  )
+  assert counts == {"restored": 1, "kept_terminal": 0, "skipped": 0}
+  assert raw.exists()
+  assert not js.dead_letter_blocked(
+    str(tmp_path), kind="ingest", identity=ident
+  )
+  manifest = json.loads(
+    (tmp_path / ".sync_timedb_unparsable_raw.json").read_text()
+  )
+  assert manifest["entries"] == []
+
+
+def test_sealed_only_day_keeps_other_code_fault_quarantine(tmp_path):
+  """Only an exhausted code-fault dead letter reopens a sealed-only day; any
+  other restorable quarantine there stays put (a restore would unpack and
+  reseal the whole day)."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  raw = _a3_raw(tmp_path)
+  assert helpers.quarantine_ingest_failed_raw_path(
+    str(raw),
+    str(tmp_path),
+    "ingest_parse_failed",
+    log_fn=None,
+    error_detail="cannot unpack non-iterable NoneType object",
+  )
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar = helpers.daily_tar_path_for_stats_path(str(raw), str(daily))
+  with open(helpers.compressed_sibling_paths(tar)[0], "wb") as fh:
+    fh.write(b"sealed")
+  counts = helpers.restore_restorable_quarantines(
+    str(tmp_path), str(daily), log_fn=None
+  )
+  assert counts == {"restored": 0, "kept_terminal": 0, "skipped": 1}
+  assert not raw.exists()
+
+
 def test_parse_quarantine_not_restored(tmp_path):
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 

@@ -9,6 +9,8 @@ Attributes:
   ARCHIVE_SKIP_MISSING_PATH: Attribute.
   ARCHIVE_SKIP_UNRESOLVED_DAY: Attribute.
   INGEST_PARSE_FAILED_QUARANTINE_REASON: Attribute.
+  DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON: Quarantine ``reason`` of a dead
+    letter that exhausted its cooldown cycles.
   SEAL_NEEDS_MERGE: ``atomic_seal_tar_to_zst`` result when the tar lacks a
     member key of the existing zst, or holds it smaller: the seal never
     overwrites, and day_close routes the day to the reconcile union merge.
@@ -30,6 +32,8 @@ Attributes:
   SKIP_KIND_READ_ERROR: Attribute.
   SKIP_KIND_TAR_TRUNCATED: Attribute.
   SKIP_KIND_ZST_FRAME_INVALID: Attribute.
+  QUARANTINE_CODE_FAULT_REASONS: Dead-letter reasons (exception names) that
+    are our own code faults; their terminal quarantine stays restorable.
   QUARANTINE_EMPTY_MARKERS: ``error_detail`` text of an empty-payload file.
   QUARANTINE_PARSE_MARKERS: ``error_detail`` text of explicit parse failures.
   QUARANTINE_TERMINAL_CLASSES: Quarantine classes never auto-restored.
@@ -108,6 +112,10 @@ from hpcperfstats.dbload.lib.file_locking import (
   file_write_lock,
 )
 from hpcperfstats.dbload.lib.print_utils import janitorial_logging, log_print
+from hpcperfstats.dbload.lib.sync_timedb_job_store import (
+  JOB_KIND_INGEST,
+  remove_queue_dead_letter,
+)
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   CORRUPT,
   MISSING,
@@ -762,6 +770,7 @@ SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME = (
   ".sync_timedb_unparsable_raw.json"
 )
 INGEST_PARSE_FAILED_QUARANTINE_REASON = "ingest_parse_failed"
+DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON = "dead_letter_exhausted"
 
 
 def quarantine_dir_for_archive(archive_data_dir: str) -> Any:
@@ -929,6 +938,17 @@ QUARANTINE_PARSE_MARKERS = (
 )
 QUARANTINE_EMPTY_MARKERS = ("empty stats and proc_stats",)
 QUARANTINE_TERMINAL_CLASSES = frozenset({"parse", "empty", "exhausted"})
+# RuntimeError is the Codon bridge's hard-fail type (worker, IPC, pyext).
+QUARANTINE_CODE_FAULT_REASONS = frozenset(
+  {
+    "TypeError",
+    "ValueError",
+    "AttributeError",
+    "KeyError",
+    "IndexError",
+    "RuntimeError",
+  }
+)
 
 
 def quarantine_failure_class_for_detail(error_detail: Any) -> str:
@@ -970,13 +990,17 @@ def restore_restorable_quarantines(
   Move non-parse quarantines back to their original path at boot (A3).
 
   Restores manifest entries whose ``failure_class`` (derived for legacy
-  entries) is not ``parse``/``empty``, plus orphan files in the quarantine
-  directory that have no manifest entry. A file is moved back only when its
-  original path is absent (never overwrite) and the day is not sealed-only
-  (an open ``.tar`` exists or the day has no archive yet); a sealed-only day
-  already closed, so the file is left for the operator. Boot discover
-  re-enqueues restored files; a truly broken one re-quarantines through the
-  bounded dead-letter cycle.
+  entries) is not terminal, plus orphan files in the quarantine directory
+  that have no manifest entry. A file is moved back only when its original
+  path is absent (never overwrite) and the day is not sealed-only (an open
+  ``.tar`` exists or the day has no archive yet); a sealed-only day already
+  closed, so the file is left for the operator. A dead letter exhausted by
+  a code fault (``QUARANTINE_CODE_FAULT_REASONS`` in ``error_detail``, even
+  when its stored class is ``exhausted``) never reached the DB, so it is
+  restored into a sealed-only day too, which reopens and reseals. Each
+  restore drops the path's ingest dead letter (a terminal one blocks
+  re-queueing). Boot discover re-enqueues restored files; a truly broken
+  one re-quarantines through the bounded dead-letter cycle.
 
   Args:
     archive_data_dir (str): Archive data root (quarantine lives under it).
@@ -1002,14 +1026,18 @@ def restore_restorable_quarantines(
     for e in entries
     if isinstance(e, dict)
   }
-  candidates: list[tuple[dict | None, str, str]] = []
+  candidates: list[tuple[dict | None, str, str, bool]] = []
   for e in entries:
     if not isinstance(e, dict):
       continue
     klass = str(e.get("failure_class") or "") or (
       quarantine_failure_class_for_detail(e.get("error_detail"))
     )
-    if klass in QUARANTINE_TERMINAL_CLASSES:
+    code_fault_dead_letter = (
+      e.get("reason") == DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON
+      and e.get("error_detail") in QUARANTINE_CODE_FAULT_REASONS
+    )
+    if klass in QUARANTINE_TERMINAL_CLASSES and not code_fault_dead_letter:
       counts["kept_terminal"] += 1
       continue
     candidates.append(
@@ -1017,6 +1045,7 @@ def restore_restorable_quarantines(
         e,
         os.path.normpath(str(e.get("quarantined_path") or "")),
         os.path.normpath(str(e.get("original_path") or "")),
+        code_fault_dead_letter,
       )
     )
   for dirpath, _dirs, files in os.walk(quarantine_root):
@@ -1025,13 +1054,19 @@ def restore_restorable_quarantines(
       if qpath not in known:
         rel = os.path.relpath(qpath, quarantine_root)
         candidates.append(
-          (None, qpath, os.path.join(os.path.normpath(archive_data_dir), rel))
+          (
+            None,
+            qpath,
+            os.path.join(os.path.normpath(archive_data_dir), rel),
+            False,
+          )
         )
   restored_entries: list[dict] = []
-  for entry, qpath, original in candidates:
+  for entry, qpath, original, into_sealed_day in candidates:
     day_tar = daily_tar_path_for_stats_path(original, tgz_archive_dir)
     sealed_only = bool(
-      day_tar
+      not into_sealed_day
+      and day_tar
       and not os.path.isfile(day_tar)
       and any(os.path.isfile(p) for p in compressed_sibling_paths(day_tar))
     )
@@ -1059,6 +1094,9 @@ def restore_restorable_quarantines(
         log_fn(f"WARNING: quarantine restore failed {qpath}: {exc}", flush=True)
       continue
     counts["restored"] += 1
+    remove_queue_dead_letter(
+      archive_data_dir, kind=JOB_KIND_INGEST, identity=original
+    )
     if entry is not None:
       restored_entries.append(entry)
   if restored_entries:
