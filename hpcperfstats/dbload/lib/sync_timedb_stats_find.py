@@ -37,7 +37,6 @@ from typing import (
   Any,
 )
 
-import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.dbload.lib.file_locking import LOCK_SUFFIX
 
 # GNU stat --printf argv: interpret \0 as NUL (do not embed real NULs -
@@ -805,7 +804,6 @@ def iter_find_stats_stdout_chunks(
   if proc.stdout is None:
     raise RuntimeError("subprocess stdout pipe missing")
   last_progress = time.monotonic()
-  idle_s = float(cfg.get_sync_ingest_stall_idle_s())
   bytes_seen = 0
   finished_stdout = False
   from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
@@ -832,8 +830,7 @@ def iter_find_stats_stdout_chunks(
       # last line of a walk are forced past the advancing=true rate limit.
       first = not bytes_seen
       bytes_seen += len(chunk)
-      now = time.monotonic()
-      last_progress = now
+      last_progress = time.monotonic()
       log_progress_sop(
         stage="find_stats",
         path=str(archive_dir),
@@ -844,9 +841,6 @@ def iter_find_stats_stdout_chunks(
         force=first,
       )
       yield chunk
-      if idle_s > 0.0 and (now - last_progress) >= idle_s:
-        # Unreachable while chunks arrive; kept for contract clarity.
-        pass
   finally:
     try:
       # Early generator close / exception leaves writers blocked on a full
