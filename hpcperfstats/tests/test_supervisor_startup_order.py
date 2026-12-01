@@ -46,12 +46,25 @@ def test_supervisord_hpcperfstats_programs_set_home_and_user_environment():
 
 
 def test_supervisord_python_pipeline_programs_stopwaitsecs_covers_drain():
-  """stopwaitsecs must exceed sync_timedb SHUTDOWN_DRAIN_TIMEOUT_S (default supervisord is 10s)."""
+  """stopwaitsecs covers the sync_timedb drain plus the shutdown finally.
+
+  After the cooperative drain (capped at SHUTDOWN_DRAIN_TIMEOUT_S) the
+  orchestrator still runs its finally (job store force persist, populate
+  stop, pool terminate) and writes the last-exit ``exited`` record; a
+  supervisord SIGKILL inside that window leaves ``state=stopping``
+  (``drain_killed``). The finally cost is not measured yet, so the margin
+  is a fixed shutdown_finally_margin_s until a stop on a backlog site is
+  timed (supervisord's own default is 10 s).
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_queue_orchestrator import (
+    SHUTDOWN_DRAIN_TIMEOUT_S,
+  )
+
+  shutdown_finally_margin_s = 8
   config = configparser.ConfigParser()
   config.read(_supervisord_conf_path())
 
-  # Keep in lockstep with sync_timedb_queue_orchestrator.SHUTDOWN_DRAIN_TIMEOUT_S.
-  min_stopwaitsecs = 120
+  min_stopwaitsecs = SHUTDOWN_DRAIN_TIMEOUT_S + shutdown_finally_margin_s
   required_programs = (
     "program:hpcperfstats-rabbitmq-listener",
     "program:sync_timedb",
@@ -64,7 +77,7 @@ def test_supervisord_python_pipeline_programs_stopwaitsecs_covers_drain():
     value = int(raw)
     assert value >= min_stopwaitsecs, (
       f"{section} stopwaitsecs={value} must be >= {min_stopwaitsecs} "
-      "(sync_timedb cooperative drain)"
+      "(SHUTDOWN_DRAIN_TIMEOUT_S + shutdown finally margin)"
     )
 
 
