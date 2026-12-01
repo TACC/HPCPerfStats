@@ -576,6 +576,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "codon_respawn_n",
       "sealed_map_q",
       "populate_q",
+      "populate_deferred_append",
       "integrity",
     ),
     _SUMMARY,

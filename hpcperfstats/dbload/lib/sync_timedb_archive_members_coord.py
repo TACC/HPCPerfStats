@@ -11,8 +11,9 @@ Attributes:
   ArchiveMembersStoreConnectionError: Unused I/O subclass of store failure.
   ArchiveMembersStoreUnavailableError: Populate/lookup contract failure.
   IngestArchiveLookupBudgetExceededError: Retired ingest-budget error.
-  _APPEND_INFLIGHT_DEFER_LOG_STATE: Per-day last-emit map for append-inflight
-    defer INFO.
+  _APPEND_INFLIGHT_DEFER_LOCK: Guards ``_APPEND_INFLIGHT_DEFER_N``.
+  _APPEND_INFLIGHT_DEFER_N: Populate polls deferred by an in-flight append
+    since the last census line.
   _RATE_LIMIT_STATE_MAX_DAYS: Cap on per-day rate-limit state rows.
   _RATE_LIMIT_STATE_STALE_S: Drop rate-limit rows idle longer than this.
   _SELF_INGEST_TAR_HOT_REASONS: Tar-hot reasons that count as self-hot
@@ -26,6 +27,7 @@ from __future__ import annotations
 import contextvars
 import os
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -40,7 +42,8 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
 
 _RATE_LIMIT_STATE_MAX_DAYS = 128
 _RATE_LIMIT_STATE_STALE_S = 7200.0
-_APPEND_INFLIGHT_DEFER_LOG_STATE: dict[str, dict[str, float]] = {}
+_APPEND_INFLIGHT_DEFER_LOCK = threading.Lock()
+_APPEND_INFLIGHT_DEFER_N = 0
 
 _archive_pre_append_member_lookup = contextvars.ContextVar(
   "sync_timedb_archive_pre_append_member_lookup",
@@ -1223,34 +1226,43 @@ def _rate_limited_day_info_log(
   log_fn(f"{message}{suffix}", flush=True)
 
 
-def _log_append_inflight_defer_if_allowed(day_token: str) -> None:
+def _note_append_inflight_defer() -> None:
   """
-  Rate-limit the append-inflight defer INFO line.
+  Count one populate poll deferred because an append is in flight.
 
-  Args:
-    day_token (str): ISO calendar day.
+  The count is read and reset by the census line
+  (``populate_deferred_append=``); the defer itself logs nothing.
 
   Returns:
     None
 
   Examples:
-    >>> import contextlib, io
-    >>> stale = _APPEND_INFLIGHT_DEFER_LOG_STATE.pop("2026-01-01", None)
-    >>> buf = io.StringIO()
-    >>> with contextlib.redirect_stdout(buf):
-    ...   _log_append_inflight_defer_if_allowed("2026-01-01")
-    ...   _log_append_inflight_defer_if_allowed("2026-01-01")
-    >>> buf.getvalue().count("populate deferred while append inflight")
+    >>> _ = take_append_inflight_defer_count()
+    >>> _note_append_inflight_defer()
+    >>> take_append_inflight_defer_count()
     1
-    >>> _APPEND_INFLIGHT_DEFER_LOG_STATE.pop("2026-01-01")["suppressed"]
-    1.0
   """
-  _rate_limited_day_info_log(
-    _APPEND_INFLIGHT_DEFER_LOG_STATE,
-    day_token,
-    f"INFO: populate deferred while append inflight day={day_token}",
-    interval_s=30.0,
-  )
+  global _APPEND_INFLIGHT_DEFER_N
+  with _APPEND_INFLIGHT_DEFER_LOCK:
+    _APPEND_INFLIGHT_DEFER_N += 1
+
+
+def take_append_inflight_defer_count() -> int:
+  """
+  Return and reset the append-inflight populate defers since the last call.
+
+  Returns:
+    int: Defers counted since the previous call (one census interval).
+
+  Examples:
+    >>> _ = take_append_inflight_defer_count()
+    >>> take_append_inflight_defer_count()
+    0
+  """
+  global _APPEND_INFLIGHT_DEFER_N
+  with _APPEND_INFLIGHT_DEFER_LOCK:
+    n, _APPEND_INFLIGHT_DEFER_N = _APPEND_INFLIGHT_DEFER_N, 0
+  return n
 
 
 def populate_archive_members(
@@ -1332,7 +1344,7 @@ def populate_archive_members(
       # The archive-pool pre-append lookup runs inside the same job that
       # set archive_append_inflight, so it must not defer on its own
       # flag -- that self-deadlocks until populate_max_seconds.
-      _log_append_inflight_defer_if_allowed(keys.day_token)
+      _note_append_inflight_defer()
       time.sleep(_wait_poll_seconds())
       continue
     if not store.try_begin_populate(keys.day_token, keys.identity):

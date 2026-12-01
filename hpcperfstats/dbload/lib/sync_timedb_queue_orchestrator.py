@@ -8583,7 +8583,9 @@ def _census_health_tokens(directory: str) -> str:
     str: ``uptime_s= census_gap_s= total_day_complete= total_tar_delete=
     total_dead_letter= total_gate_skip= total_ingest_handoff= coord_idle_s=
     dc_stage= dead_letter= persist= codon_respawn_n= sealed_map_q=
-    populate_q= integrity=``.
+    populate_q= populate_deferred_append= integrity=``;
+    ``populate_deferred_append`` counts populate polls deferred by an
+    in-flight append since the previous census line.
 
   Examples:
     >>> _census_health_tokens("/nonexistent").split()[2].split("=")[0]
@@ -8591,6 +8593,7 @@ def _census_health_tokens(directory: str) -> str:
   """
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     populate_queue_census_token,
+    take_append_inflight_defer_count,
   )
   from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
     format_codon_respawn_census_token,
@@ -8614,6 +8617,7 @@ def _census_health_tokens(directory: str) -> str:
       format_codon_respawn_census_token(),
       sealed_map_queue_census_token(),
       populate_queue_census_token(),
+      f"populate_deferred_append={take_append_inflight_defer_count()}",
       integrity_census_token(),
     )
   )

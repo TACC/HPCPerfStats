@@ -10026,3 +10026,36 @@ def test_sealed_archive_ingest_skips_preserved_copies(tmp_path, monkeypatch):
   )
   sta._process_stream_archive(zst)
   assert len(ingested) == 1 and not ingested[0].endswith((".v2", ".v3"))
+
+
+def test_f2_row5_append_inflight_defers_count_on_census(monkeypatch, capsys):
+  """F2 row 5: N defers give populate_deferred_append=N and no defer INFO."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_members_coord as coord_mod
+  from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
+
+  defers = {"left": 5}
+
+  class _Store:
+    def lookup_complete_map(self, _day, _identity):
+      return None if defers["left"] else {"host/x": 1}
+
+  def _inflight(_day):
+    defers["left"] -= 1
+    return True
+
+  coord_mod.take_append_inflight_defer_count()
+  monkeypatch.setattr(
+    coord_mod, "require_process_archive_members_store", _Store
+  )
+  monkeypatch.setattr(coord_mod, "archive_append_inflight_for_day", _inflight)
+  monkeypatch.setattr(coord_mod, "_wait_poll_seconds", lambda: 0.0)
+  monkeypatch.setattr(coord_mod, "_populate_max_seconds", lambda: 0.0)
+  keys = coord_mod.ArchiveMembersKeys("2024-03-13", "/d/2024-03-13.tar", "h")
+  assert coord_mod.populate_archive_members(
+    keys, lambda _cb: (True, False)
+  ) == {"host/x": 1}
+  assert "populate deferred" not in capsys.readouterr().out
+  monkeypatch.setattr(qo.live, "census_clock_tokens", lambda: "uptime_s=1")
+  tokens = qo._census_health_tokens("/nonexistent").split()
+  assert "populate_deferred_append=5" in tokens
+  assert coord_mod.take_append_inflight_defer_count() == 0

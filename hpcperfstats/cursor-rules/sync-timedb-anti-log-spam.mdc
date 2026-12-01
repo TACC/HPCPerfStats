@@ -20,7 +20,7 @@ Canonical helper: `_rate_limited_day_info_log` (+ day-specific wrappers) in `syn
 
 ## Motivating regression (RC-ER, 2026-07-29)
 
-A bare `log_print` of a populate-wait defer in `wait_for_complete_members` fired on every retry while an append was inflight, so concurrent ingest-pool waiters wrote tens of identical INFO lines per second. Populate waits block in `SyncTimedbArchiveMembersStore.wait_for_complete` (bounded by `populate_max_seconds`, else `populate_wait_max_seconds`, else 30 s) and log nothing per poll; the append-inflight defer logs through `_log_append_inflight_defer_if_allowed`.
+A bare `log_print` of a populate-wait defer in `wait_for_complete_members` fired on every retry while an append was inflight, so concurrent ingest-pool waiters wrote tens of identical INFO lines per second. Populate waits block in `SyncTimedbArchiveMembersStore.wait_for_complete` (bounded by `populate_max_seconds`, else `populate_wait_max_seconds`, else 30 s) and log nothing per poll; the append-inflight defer logs nothing either and is counted (`_note_append_inflight_defer`) into the census token `populate_deferred_append=` (defers since the previous census line). Do not restore a per-defer INFO line.
 
 ## Required tests (same task)
 
