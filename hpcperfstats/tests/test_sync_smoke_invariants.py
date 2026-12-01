@@ -1,0 +1,289 @@
+"""sync_smoke invariants: each fires on a crafted tree, quiet on a healthy one.
+
+Facts come from the real collector (``python3 -I -``) over temp trees built
+by the collector test's helpers, with a fake ``/proc`` for the process
+census; log-derived inputs go through ``InvariantContext``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from hpcperfstats.tests.test_sync_smoke_collect_facts import (
+  BTIME,
+  NOW,
+  OLD,
+  collect_tree,
+  healthy_tree,
+  main_proc,
+  restore_proc,
+  touch,
+  write_json,
+)
+
+# isort: off
+# sync_smoke and site_smoke resolve only after sync_smoke_import (imported
+# by the collector test module) put tests/ on sys.path.
+from site_smoke.finding import ID_PATTERN
+from sync_smoke import invariants as inv
+# isort: on
+
+PREFIX = "SYNC-INVARIANT-"
+
+
+def _by_name(findings) -> dict:
+  out: dict = {}
+  for f in findings:
+    out.setdefault(f.id.removeprefix(PREFIX), []).append(f)
+  return out
+
+
+def _severity(findings, name: str) -> str:
+  hits = _by_name(findings)[name]
+  assert len(hits) == 1
+  return hits[0].severity
+
+
+@pytest.fixture
+def healthy(tmp_path):
+  healthy_tree(tmp_path)
+  return tmp_path
+
+
+def test_every_invariant_has_a_valid_id_and_finding_shape(healthy):
+  facts = collect_tree(healthy)
+  findings = inv.check_invariants(facts)
+  names = [n for n, _fn in inv.INVARIANTS]
+  assert sorted(_by_name(findings)) == sorted(names)
+  assert len(set(names)) == len(names)
+  for f in findings:
+    assert ID_PATTERN.fullmatch(f.id)
+    assert f.id in inv.INVARIANT_IDS
+    assert (f.layer, f.why_live) == ("data", "real-data")
+    assert f.message
+    f.to_dict()
+
+
+def test_healthy_tree_raises_no_warn_or_fail(healthy):
+  facts = collect_tree(healthy)
+  prev = json.loads(json.dumps(facts))
+  ctx = inv.InvariantContext(
+    prev_facts=prev, busy_kinds=frozenset({"append"}), queues_changing=True
+  )
+  findings = inv.check_invariants(facts, ctx)
+  bad = [(f.id, f.severity, f.message) for f in findings]
+  assert all(f.severity in ("info", "n/a") for f in findings), bad
+  passes = {f.id for f in findings if f.severity == "info"}
+  assert all(inv.PASS_TAG in f.tags for f in findings if f.severity == "info")
+  # The healthy tree exercises every invariant's pass path except the ones
+  # whose subject does not exist there.
+  assert PREFIX + "MANIFEST-DONE-RAW" in passes
+  assert PREFIX + "PERSISTENCE-RESET" in passes
+
+
+def test_skipped_sections_give_skipped_findings():
+  facts = {
+    key: {"skipped": "error: OSError"}
+    for key in (
+      "manifests",
+      "daily_archive",
+      "job_store",
+      "dead_letters",
+      "members_shards",
+      "zstd_restores",
+      "persistence",
+      "processes",
+    )
+  }
+  findings = inv.check_invariants(facts)
+  assert {f.severity for f in findings} == {"skipped"}
+  assert all("skipped" in f.message for f in findings)
+
+
+def _fire_manifest_done_raw(root):
+  raw = touch(root / "archive" / "h1.cluster" / "1767225600")
+  write_json(
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
+    {
+      "phase": "done",
+      "entries": {str(raw): {"path": str(raw), "status": "verified"}},
+    },
+  )
+  return {}, "fail"
+
+
+def _fire_tar_zst_dual(root):
+  touch(root / "daily" / "2026-01-01.tar")
+  return {}, "warn"
+
+
+def _fire_append_journal_stale(root):
+  touch(root / "daily" / "2026-11-29.tar.append_journal")
+  return {"prev": "same"}, "warn"
+
+
+def _fire_salvage_stale(root):
+  touch(root / "daily" / ".sync_timedb_tar_salvage" / "2026-01-06.512.json")
+  return {"prev": "same"}, "warn"
+
+
+def _fire_pending_not_busy(_root):
+  return {"busy_kinds": frozenset()}, "warn"
+
+
+def _fire_dead_letter_terminal(root):
+  path = root / "archive" / ".sync_timedb_queue_dead_letter.json"
+  doc = json.loads(path.read_text())
+  doc["entries"].append(
+    {"kind": "append", "identity": "/t/b", "reason": "x", "terminal": True}
+  )
+  write_json(path, doc)
+  return {}, "fail"
+
+
+def _fire_members_shard_flagged(root):
+  write_json(
+    root / "archive" / ".sync_timedb_archive_members" / "2026-01-02.json",
+    {
+      "day_token": "2026-01-02",
+      "identities": {},
+      "day_skip": {"kind": "read_error", "detail": "eof"},
+      "degraded": True,
+    },
+  )
+  return {}, "warn"
+
+
+def _fire_job_store_stale(root):
+  path = root / "archive" / ".sync_timedb_job_store.json"
+  os.utime(path, (NOW - 600, NOW - 600))
+  return {"queues_changing": True}, "fail"
+
+
+def _fire_decomp_tmp_stale(root):
+  touch(root / "daily" / "2026-01-05.tar.decomp.tmp", mtime=NOW - 3600)
+  return {}, "warn"
+
+
+def _fire_pre_restore_stale(root):
+  touch(root / "daily" / "2026-01-05.tar.pre-restore.1767600000")
+  return {}, "warn"
+
+
+def _fire_two_restores(root):
+  return {
+    "procs": [
+      main_proc(),
+      restore_proc(5000, root / "daily", "2026-01-05"),
+      restore_proc(5001, root / "daily", "2026-01-05"),
+    ]
+  }, "fail"
+
+
+def _fire_persistence_reset(root):
+  write_json(
+    root / "archive" / ".sync_timedb_persistence.json",
+    {"contract_version": 9, "written_at": BTIME + 130},
+  )
+  return {}, "warn"
+
+
+FIRE = {
+  "MANIFEST-DONE-RAW": _fire_manifest_done_raw,
+  "TAR-ZST-DUAL": _fire_tar_zst_dual,
+  "APPEND-JOURNAL-STALE": _fire_append_journal_stale,
+  "SALVAGE-STALE": _fire_salvage_stale,
+  "PENDING-NOT-BUSY": _fire_pending_not_busy,
+  "DEAD-LETTER-TERMINAL": _fire_dead_letter_terminal,
+  "MEMBERS-SHARD-FLAGGED": _fire_members_shard_flagged,
+  "JOB-STORE-STALE": _fire_job_store_stale,
+  "DECOMP-TMP-STALE": _fire_decomp_tmp_stale,
+  "PRE-RESTORE-STALE": _fire_pre_restore_stale,
+  "TWO-RESTORES": _fire_two_restores,
+  "PERSISTENCE-RESET": _fire_persistence_reset,
+}
+
+
+def test_every_invariant_has_a_firing_case():
+  assert sorted(FIRE) == sorted(n for n, _fn in inv.INVARIANTS)
+
+
+@pytest.mark.parametrize("name", sorted(FIRE))
+def test_invariant_fires_on_crafted_tree(healthy, name):
+  opts, expected = FIRE[name](healthy)
+  facts = collect_tree(healthy, opts.get("procs"))
+  prev = json.loads(json.dumps(facts)) if opts.get("prev") else None
+  ctx = inv.InvariantContext(
+    prev_facts=prev,
+    busy_kinds=opts.get("busy_kinds", frozenset({"append"})),
+    queues_changing=opts.get("queues_changing", False),
+  )
+  findings = inv.check_invariants(facts, ctx)
+  assert _severity(findings, name) == expected, [
+    (f.id, f.severity, f.message) for f in findings
+  ]
+  others = [
+    (f.id, f.severity)
+    for f in findings
+    if f.id != PREFIX + name and f.severity in ("warn", "fail")
+  ]
+  assert others == []
+
+
+def test_tar_zst_dual_not_applicable_when_tars_are_kept(healthy):
+  touch(healthy / "daily" / "2026-01-01.tar")
+  facts = collect_tree(healthy, archive_keep_uncompressed_tar="yes")
+  assert facts["config"]["keep_uncompressed_tar"] is True
+  assert _severity(inv.check_invariants(facts), "TAR-ZST-DUAL") == "n/a"
+
+
+def test_tar_zst_dual_quiet_for_young_or_open_day(healthy):
+  touch(healthy / "daily" / "2026-11-29.tar.zst")
+  facts = collect_tree(healthy)
+  assert facts["daily_archive"]["dual_days"] == ["2026-11-29"]
+  assert _severity(inv.check_invariants(facts), "TAR-ZST-DUAL") == "info"
+
+
+def test_surviving_scratch_needs_previous_tier_and_same_mtime(healthy):
+  journal = touch(healthy / "daily" / "2026-11-29.tar.append_journal")
+  facts = collect_tree(healthy)
+  name = "APPEND-JOURNAL-STALE"
+  assert _severity(inv.check_invariants(facts), name) == "n/a"
+  prev = json.loads(json.dumps(facts))
+  os.utime(journal, (OLD + 60, OLD + 60))
+  later = collect_tree(healthy)
+  ctx = inv.InvariantContext(prev_facts=prev)
+  assert _severity(inv.check_invariants(later, ctx), name) == "info"
+
+
+def test_pending_not_busy_without_census_is_skipped(healthy):
+  facts = collect_tree(healthy)
+  assert _severity(inv.check_invariants(facts), "PENDING-NOT-BUSY") == (
+    "skipped"
+  )
+
+
+def test_job_store_stale_quiet_when_queues_unchanged(healthy):
+  path = healthy / "archive" / ".sync_timedb_job_store.json"
+  os.utime(path, (NOW - 600, NOW - 600))
+  facts = collect_tree(healthy)
+  quiet = inv.InvariantContext(queues_changing=False)
+  unknown = inv.InvariantContext()
+  name = "JOB-STORE-STALE"
+  assert _severity(inv.check_invariants(facts, quiet), name) == "info"
+  assert _severity(inv.check_invariants(facts, unknown), name) == "skipped"
+
+
+def test_decomp_tmp_quiet_while_its_restore_runs(healthy):
+  touch(healthy / "daily" / "2026-01-05.tar.decomp.tmp", mtime=NOW - 3600)
+  procs = [main_proc(), restore_proc(5000, healthy / "daily", "2026-01-05")]
+  facts = collect_tree(healthy, procs)
+  assert _severity(inv.check_invariants(facts), "DECOMP-TMP-STALE") == "info"
+
+
+def test_persistence_reset_not_applicable_without_main(healthy):
+  facts = collect_tree(healthy, procs=[])
+  assert _severity(inv.check_invariants(facts), "PERSISTENCE-RESET") == "n/a"

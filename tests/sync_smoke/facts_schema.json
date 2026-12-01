@@ -1,0 +1,467 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.invalid/sync_smoke/facts.schema.json",
+  "title": "sync_smoke facts (collect_facts.py stdout)",
+  "description": "Read-only sync_timedb state facts from inside the pipeline container. Any section except the scalar header keys may be {\"skipped\": reason}. Times are unix seconds (float); sizes are bytes.",
+  "type": "object",
+  "required": [
+    "schema_version", "collected_at", "collector_pid", "archive_dir",
+    "daily_archive_dir", "config", "sidecars", "last_exit", "persistence",
+    "job_store", "dead_letters", "manifests", "members_shards", "integrity",
+    "daily_archive", "statvfs", "processes", "zstd_restores", "errors"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "collected_at": {"type": "number"},
+    "collector_pid": {"type": "integer", "description": "pid of the collector; never listed in processes"},
+    "archive_dir": {"type": ["string", "null"]},
+    "daily_archive_dir": {"type": ["string", "null"]},
+    "config": {
+      "type": "object",
+      "required": ["source", "min_age_h", "keep_uncompressed_tar"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"enum": ["cli_or_env", "conf_parser"], "description": "where archive_dir/daily_archive_dir came from"},
+        "min_age_h": {"type": ["number", "null"], "description": "sync_day_close_min_age_hours (conf_parser)"},
+        "keep_uncompressed_tar": {"type": ["boolean", "null"], "description": "archive_keep_uncompressed_tar (conf_parser)"}
+      }
+    },
+    "sidecars": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "kind -> stat of {archive_dir}/<registry basename> or {daily_archive_dir}/<basename>",
+          "propertyNames": {
+            "enum": [
+              "ingest_checkpoint", "archive_dead_letter", "queue_dead_letter",
+              "archive_maint_hints", "day_close_manifest", "day_raw_removal_dir",
+              "unparsable_raw", "zero_host_ingest_mark", "file_complete_ingest_mark",
+              "job_store_snapshot", "archive_members_store_dir", "last_exit",
+              "persistence_contract", "orchestrator_lock", "sealed_integrity",
+              "tar_salvage_dir"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["path", "present", "is_dir", "size", "mtime"],
+            "additionalProperties": false,
+            "properties": {
+              "path": {"type": "string"},
+              "present": {"type": "boolean"},
+              "is_dir": {"type": "boolean"},
+              "size": {"type": ["integer", "null"]},
+              "mtime": {"type": ["number", "null"]}
+            }
+          }
+        }
+      ]
+    },
+    "last_exit": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["present", "mtime", "record", "invalid"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "mtime": {"type": ["number", "null"]},
+            "record": {
+              "type": ["object", "null"],
+              "description": "E5 .sync_timedb_last_exit.json as written (schema_version, state, process_id, pid, boot_id, started_at, stopping_at, signal, code, reason, drain_s, exited_at); not validated here, classify_previous grades it"
+            },
+            "invalid": {"type": ["string", "null"], "description": "why a present file gave no record"}
+          }
+        }
+      ]
+    },
+    "persistence": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["present", "mtime", "contract_version", "written_at"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "mtime": {"type": ["number", "null"]},
+            "contract_version": {"type": ["integer", "null"]},
+            "written_at": {"type": ["number", "null"], "description": "set when the contract was initialised or reset"}
+          }
+        }
+      ]
+    },
+    "job_store": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{archive_dir}/.sync_timedb_job_store.json counts; over the byte cap the section is skipped",
+          "required": [
+            "present", "size", "mtime", "age_s", "contract_version",
+            "schema_version", "ingest_queued", "lists", "pending",
+            "pending_not_listed", "payloads"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "size": {"type": ["integer", "null"]},
+            "mtime": {"type": ["number", "null"]},
+            "age_s": {"type": ["number", "null"], "description": "collected_at - mtime"},
+            "contract_version": {"type": ["integer", "null"]},
+            "schema_version": {"type": ["integer", "null"]},
+            "ingest_queued": {"type": "integer"},
+            "lists": {"$ref": "#/$defs/list_kind_counts"},
+            "pending": {"$ref": "#/$defs/list_kind_counts"},
+            "pending_not_listed": {"$ref": "#/$defs/list_kind_counts"},
+            "payloads": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "dead_letters": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{archive_dir}/.sync_timedb_queue_dead_letter.json",
+          "required": [
+            "present", "total", "live", "terminal", "space", "by_kind",
+            "terminal_entries", "terminal_truncated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "total": {"type": "integer"},
+            "live": {"type": "integer"},
+            "terminal": {"type": "integer"},
+            "space": {"type": "integer"},
+            "by_kind": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["live", "terminal"],
+                "additionalProperties": false,
+                "properties": {"live": {"type": "integer"}, "terminal": {"type": "integer"}}
+              }
+            },
+            "terminal_entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["kind", "identity", "reason", "recorded_at", "cycle"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"type": "string"},
+                  "identity": {"type": "string"},
+                  "reason": {"type": "string"},
+                  "recorded_at": {"type": ["number", "null"]},
+                  "cycle": {"type": ["integer", "null"]}
+                }
+              }
+            },
+            "terminal_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "manifests": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{archive_dir}/.sync_timedb_day_raw_removal/<day>.json; phase=done days checked newest first within byte/stat/time budgets",
+          "required": [
+            "present", "count", "by_phase", "not_done", "not_done_truncated",
+            "done_days", "done_checked", "done_unchecked", "done_raw_on_disk",
+            "done_raw_on_disk_truncated", "budget_exhausted"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "by_phase": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "not_done": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["day", "phase", "mtime"],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {"$ref": "#/$defs/day"},
+                  "phase": {"type": "string"},
+                  "mtime": {"type": "number"}
+                }
+              }
+            },
+            "not_done_truncated": {"type": "integer"},
+            "done_days": {"type": "array", "items": {"$ref": "#/$defs/day"}, "description": "every phase=done day (uncapped)"},
+            "done_checked": {"type": "integer"},
+            "done_unchecked": {"type": "integer", "description": "phase=done days not checked (budget)"},
+            "done_raw_on_disk": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["day", "raw_on_disk", "verified_pending", "sample"],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {"$ref": "#/$defs/day"},
+                  "raw_on_disk": {"type": "integer", "description": "entry paths still on disk (quarantine and active-segment statuses excluded)"},
+                  "verified_pending": {"type": "integer", "description": "verified entries not marked deleted"},
+                  "sample": {"type": "array", "items": {"type": "string"}, "maxItems": 5}
+                }
+              }
+            },
+            "done_raw_on_disk_truncated": {"type": "integer"},
+            "budget_exhausted": {"enum": [null, "time", "stat", "bytes"]}
+          }
+        }
+      ]
+    },
+    "members_shards": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{archive_dir}/.sync_timedb_archive_members/<day>.json flags",
+          "required": [
+            "present", "count", "total_bytes", "degraded", "day_skip",
+            "flagged", "flagged_truncated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "total_bytes": {"type": "integer"},
+            "degraded": {"type": "integer"},
+            "day_skip": {"type": "integer"},
+            "flagged": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["day", "degraded", "day_skip_kind"],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {"$ref": "#/$defs/day"},
+                  "degraded": {"type": "boolean"},
+                  "day_skip_kind": {"type": ["string", "null"]}
+                }
+              }
+            },
+            "flagged_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "integrity": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{daily_archive_dir}/.sync_timedb_sealed_integrity.json (one row per checked day)",
+          "required": [
+            "present", "rows", "ok", "failed", "operator_restore_needed",
+            "reseal_from_tar", "unchecked_sealed", "oldest_checked_at",
+            "newest_checked_at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "rows": {"type": "integer"},
+            "ok": {"type": "integer"},
+            "failed": {"type": "integer"},
+            "operator_restore_needed": {"$ref": "#/$defs/day_list"},
+            "reseal_from_tar": {"$ref": "#/$defs/day_list"},
+            "unchecked_sealed": {"type": "integer", "description": ".tar.zst days with no census row"},
+            "oldest_checked_at": {"type": ["number", "null"]},
+            "newest_checked_at": {"type": ["number", "null"]}
+          }
+        }
+      ]
+    },
+    "daily_archive": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "one scandir of daily_archive_dir plus its .sync_timedb_tar_salvage/",
+          "required": [
+            "present", "entries", "tar", "tar_zst", "tar_gz", "open_tar",
+            "dual_tar_zst", "dual_days", "zst_days", "days_open",
+            "decomp_tmp", "decomp_tmp_truncated", "pre_restore",
+            "pre_restore_truncated", "append_journals",
+            "append_journals_truncated", "salvage", "salvage_truncated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "entries": {"type": "integer"},
+            "tar": {"type": "integer"},
+            "tar_zst": {"type": "integer"},
+            "tar_gz": {"type": "integer"},
+            "open_tar": {"type": "integer", "description": "<day>.tar without <day>.tar.zst"},
+            "dual_tar_zst": {"type": "integer"},
+            "dual_days": {"$ref": "#/$defs/day_list"},
+            "zst_days": {"type": "array", "items": {"$ref": "#/$defs/day"}},
+            "days_open": {"$ref": "#/$defs/day_list"},
+            "decomp_tmp": {"$ref": "#/$defs/file_rows"},
+            "decomp_tmp_truncated": {"type": "integer"},
+            "pre_restore": {"$ref": "#/$defs/file_rows"},
+            "pre_restore_truncated": {"type": "integer"},
+            "append_journals": {"$ref": "#/$defs/file_rows"},
+            "append_journals_truncated": {"type": "integer"},
+            "salvage": {"$ref": "#/$defs/file_rows"},
+            "salvage_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "statvfs": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["archive_dir", "daily_archive_dir"],
+          "additionalProperties": false,
+          "properties": {
+            "archive_dir": {"$ref": "#/$defs/statvfs_row"},
+            "daily_archive_dir": {"$ref": "#/$defs/statvfs_row"}
+          }
+        }
+      ]
+    },
+    "processes": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "sync_timedb processes from /proc/*/cmdline, collector excluded",
+          "required": ["own_pid", "boot_time", "flock_holders", "sync_timedb", "mains", "workers"],
+          "additionalProperties": false,
+          "properties": {
+            "own_pid": {"type": "integer"},
+            "boot_time": {"type": ["number", "null"]},
+            "flock_holders": {"type": "array", "items": {"type": "integer"}, "description": "pids holding the {archive_dir}/.sync_timedb_orchestrator.fnctl.lock flock (/proc/locks)"},
+            "sync_timedb": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["pid", "ppid", "role", "exe", "start_unix", "jid_run", "holds_flock", "cmdline"],
+                "additionalProperties": false,
+                "properties": {
+                  "pid": {"type": "integer"},
+                  "ppid": {"type": ["integer", "null"]},
+                  "role": {"type": "string", "description": "process title role (main, worker:<pool>), untitled, or launcher"},
+                  "exe": {"type": ["string", "null"]},
+                  "start_unix": {"type": ["number", "null"]},
+                  "jid_run": {"type": "boolean"},
+                  "holds_flock": {"type": "boolean"},
+                  "cmdline": {"type": "string"}
+                }
+              }
+            },
+            "mains": {"type": "integer", "description": "main or untitled rows that are not --jid runs"},
+            "workers": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "zstd_restores": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["processes", "restores_by_day"],
+          "additionalProperties": false,
+          "properties": {
+            "processes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["pid", "ppid", "mode", "output", "inputs", "restore", "day"],
+                "additionalProperties": false,
+                "properties": {
+                  "pid": {"type": "integer"},
+                  "ppid": {"type": ["integer", "null"]},
+                  "mode": {"enum": ["decompress", "compress"]},
+                  "output": {"type": ["string", "null"]},
+                  "inputs": {"type": "array", "items": {"type": "string"}},
+                  "restore": {"type": "boolean", "description": "decompress into <day>.tar.decomp.tmp"},
+                  "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]}
+                }
+              }
+            },
+            "restores_by_day": {
+              "type": "object",
+              "propertyNames": {"$ref": "#/$defs/day"},
+              "additionalProperties": {"type": "integer"}
+            }
+          }
+        }
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["section", "error"],
+        "additionalProperties": false,
+        "properties": {"section": {"type": "string"}, "error": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "skipped": {
+      "type": "object",
+      "required": ["skipped"],
+      "additionalProperties": false,
+      "properties": {"skipped": {"type": "string", "minLength": 1}}
+    },
+    "day": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "day_list": {"type": "array", "items": {"$ref": "#/$defs/day"}},
+    "list_kind_counts": {
+      "type": "object",
+      "required": ["discover", "append", "day_close"],
+      "additionalProperties": false,
+      "properties": {
+        "discover": {"type": "integer"},
+        "append": {"type": "integer"},
+        "day_close": {"type": "integer"}
+      }
+    },
+    "file_rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "day", "size", "mtime"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]},
+          "size": {"type": "integer"},
+          "mtime": {"type": "number"}
+        }
+      }
+    },
+    "statvfs_row": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["path", "total_bytes", "free_bytes", "avail_bytes", "avail_pct", "files_free"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string"},
+            "total_bytes": {"type": "integer"},
+            "free_bytes": {"type": "integer"},
+            "avail_bytes": {"type": "integer"},
+            "avail_pct": {"type": ["number", "null"]},
+            "files_free": {"type": "integer"}
+          }
+        }
+      ]
+    }
+  }
+}
