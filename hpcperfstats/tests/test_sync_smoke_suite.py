@@ -450,7 +450,9 @@ def test_bad_deploy_id_is_a_usage_error(deploy_dir: Path) -> None:
     )
 
 
-def test_prune_keeps_newest_twenty_and_current(tmp_path: Path) -> None:
+def test_prune_keeps_newest_twenty_and_current(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
   root = tmp_path / "deploy_smoke"
   root.mkdir()
   ids = [f"202611{day:02d}T000000Z-0123456789ab" for day in range(1, 26)]
@@ -460,6 +462,9 @@ def test_prune_keeps_newest_twenty_and_current(tmp_path: Path) -> None:
   link = root / "20261127T000000Z-fedcba987654"
   link.symlink_to(tmp_path)
   assert suite.main(["prune", "--root", str(root), "--current", ids[0]]) == 0
+  out = capsys.readouterr().out.splitlines()
+  assert out[-1] == "suite: exit=0"
+  assert out[0] == f"suite: pruned test_runs/deploy_smoke/{ids[1]}"
   left = {p.name for p in root.iterdir()}
   assert ids[0] in left
   assert not left & set(ids[1:5])

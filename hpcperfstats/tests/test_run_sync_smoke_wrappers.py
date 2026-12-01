@@ -700,6 +700,7 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
   assert doc["t0"]["sync"] == {"exit": 0, "report_dir": "sync_t0"}
   assert doc["t1"]["status"] == doc["t2"]["status"] == "scheduled"
   assert doc["t1"]["unit"] == f"hpcperfstats-deploy-smoke-{rig.deploy_id}-t1"
+  assert f"# Deploy smoke {rig.deploy_id}" in result.stderr
   last = result.stdout.splitlines()[-1]
   assert last == (
     f"deploy-smoke: exit=0 tier=t0 deploy_id={rig.deploy_id} "

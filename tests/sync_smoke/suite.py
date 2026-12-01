@@ -899,6 +899,7 @@ def main(argv: list[str] | None = None) -> int:
   Examples:
     >>> import tempfile
     >>> main(["prune", "--root", tempfile.mkdtemp()])
+    suite: exit=0
     0
   """
   args = build_parser().parse_args(argv)

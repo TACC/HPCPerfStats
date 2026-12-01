@@ -519,7 +519,7 @@ run_tier() {
   fi
   suite_step prune --root "$DEPLOY_MOUNT" --keep "$DEPLOY_DIRS_KEPT" \
     --current "$DEPLOY_ID" || true
-  run_suite status --deploy-dir "$MOUNT_DIR" ||
+  suite_step status --deploy-dir "$MOUNT_DIR" ||
     die SUITE "cannot render suite.md"
   finish "$SUITE_EXIT"
 }
