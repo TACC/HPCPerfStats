@@ -142,6 +142,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_job_discover as jd,
   sync_timedb_job_reconstruct as jr,
   sync_timedb_job_store as jq,
+  sync_timedb_liveness as live,
   sync_timedb_mem_telemetry as mem_telem,
   sync_timedb_progress_report as progress,
   sync_timedb_space_pressure as space,
@@ -157,9 +158,6 @@ from hpcperfstats.dbload.lib.process_memory import (
   effective_cgroup_admit_max_file_cache_mib,
   effective_process_tree_rss_limit_mib,
   read_process_rss_bytes,
-)
-from hpcperfstats.dbload.lib.process_title import (
-  set_daemon_thread_title,
 )
 from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
   AppendDayClaimLists,
@@ -1443,6 +1441,7 @@ def _run_background_discover(
     >>> callable(_run_background_discover)
     True
   """
+  live.note_thread_start("discover-bg")
   try:
     claim = jq.claim_list_job(
       client,
@@ -1935,9 +1934,7 @@ def _run_integrity_sweep(
   Examples:
     >>> _run_integrity_sweep("/nonexistent", None)
   """
-  set_daemon_thread_title(
-    "integrity-sweep", script_name="sync_timedb.py", role="integrity-sweep"
-  )
+  live.set_thread_role("integrity-sweep")
   try:
     sealed_integrity_sweep_once(tgz_archive_dir, log_fn=log_fn)
   except Exception as exc:
@@ -3194,11 +3191,7 @@ def _run_day_close_job(
       os.path.join(tgz_archive_dir, f"{day_token}.tar")
     )
   with contextlib.suppress(Exception):
-    set_daemon_thread_title(
-      "day-close",
-      script_name="sync_timedb.py",
-      role="day-close",
-    )
+    live.set_thread_role("day-close")
   if _day_close_live_ingest_or_populate(
     job_store,
     tar_path,
@@ -8062,11 +8055,7 @@ def _ingest_coordinator_loop(
     >>> callable(_ingest_coordinator_loop)
     True
   """
-  set_daemon_thread_title(
-    "ingest-coordinator",
-    script_name="sync_timedb.py",
-    role="ingest-coordinator",
-  )
+  live.set_thread_role("ingest-coordinator")
   role = "ingest-coordinator"
   last_reap = time.monotonic()
   last_fill_empty_log = 0.0
@@ -8339,11 +8328,7 @@ def _append_coordinator_loop(
     >>> callable(_append_coordinator_loop)
     True
   """
-  set_daemon_thread_title(
-    "append-coordinator",
-    script_name="sync_timedb.py",
-    role="append-coordinator",
-  )
+  live.set_thread_role("append-coordinator")
   role = "append-coordinator"
   last_reap = time.monotonic()
   try:
@@ -8443,11 +8428,7 @@ def _day_close_coordinator_loop(
     >>> callable(_day_close_coordinator_loop)
     True
   """
-  set_daemon_thread_title(
-    "day-close-coordinator",
-    script_name="sync_timedb.py",
-    role="day-close-coordinator",
-  )
+  live.set_thread_role("day-close-coordinator")
   role = "day-close-coordinator"
   last_reap = time.monotonic()
   try:
@@ -8645,11 +8626,7 @@ def _reconstruct_coordinator_loop(
     >>> callable(_reconstruct_coordinator_loop)
     True
   """
-  set_daemon_thread_title(
-    "reconstruct-coordinator",
-    script_name="sync_timedb.py",
-    role="reconstruct-coordinator",
-  )
+  live.set_thread_role("reconstruct-coordinator")
   role = "reconstruct-coordinator"
   last_census = 0.0
   last_reap = time.monotonic()

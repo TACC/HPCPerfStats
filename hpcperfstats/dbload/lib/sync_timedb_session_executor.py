@@ -32,8 +32,8 @@ from django.db.utils import OperationalError
 
 from hpcperfstats.dbload.lib.process_title import (
   current_libpq_application_name,
-  set_daemon_thread_title,
 )
+from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -518,10 +518,9 @@ class SyncTimedbThreadPool:
     )
 
     ident = threading.get_ident()
-    set_daemon_thread_title(
-      "",
+    set_thread_role(
+      self.thread_role,
       script_name=self.process_title,
-      role=self.thread_role,
     )
     pool_token = set_worker_pool_kind(self.thread_role)
     with _ABANDONED_LOCK:
@@ -865,10 +864,9 @@ class SessionSingleFlightExecutor:
       Examples:
         >>> SessionSingleFlightExecutor()._run()  # doctest: +SKIP
       """
-      set_daemon_thread_title(
-        "",
+      set_thread_role(
+        self.thread_role,
         script_name=self.process_title,
-        role=self.thread_role,
       )
       apply_libpq_application_name()
       close_old_connections()
@@ -933,10 +931,9 @@ def iter_bounded_thread_pool[T, R](
   if workers <= 1 or len(item_list) <= 1:
     for item in item_list:
       if thread_role:
-        set_daemon_thread_title(
-          "",
+        set_thread_role(
+          thread_role,
           script_name=process_title,
-          role=thread_role,
         )
       try:
         yield item, worker_fn(item), None
@@ -958,10 +955,9 @@ def iter_bounded_thread_pool[T, R](
       >>> _task(None)  # doctest: +SKIP
     """
     if thread_role:
-      set_daemon_thread_title(
-        "",
+      set_thread_role(
+        thread_role,
         script_name=process_title,
-        role=thread_role,
       )
     return worker_fn(item)
 

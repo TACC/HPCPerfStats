@@ -367,11 +367,9 @@ def _read_head_metadata_one(
   Examples:
     >>> _read_head_metadata_one("x")  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
-  set_daemon_thread_title(
-    "", script_name="sync_timedb.py", role="archive-discovery"
-  )
+  set_thread_role("archive-discovery")
   try:
     host, timestamp_utc = read_stats_file_head_identity(path)
   except Exception:
@@ -399,11 +397,9 @@ def _read_tail_metadata_one(
   Examples:
     >>> _read_tail_metadata_one("x")  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
-  set_daemon_thread_title(
-    "", script_name="sync_timedb.py", role="archive-discovery"
-  )
+  set_thread_role("archive-discovery")
   try:
     host, timestamp_utc = read_stats_file_tail_identity(path)
   except Exception:

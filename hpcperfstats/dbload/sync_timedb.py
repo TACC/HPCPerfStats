@@ -93,6 +93,7 @@ from datetime import UTC, date as date_cls, datetime, timedelta
 
 from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
 from hpcperfstats.dbload.lib.process_title import set_daemon_process_title
+from hpcperfstats.dbload.lib.sync_timedb_liveness import note_thread_start
 
 ensure_django()
 
@@ -6607,6 +6608,7 @@ if __name__ == "__main__":
   signal.signal(signal.SIGTERM, _sigterm_handler)
   try:
     set_daemon_process_title(name=SYNC_TIMEDB_PROCESS_TITLE, role="main")
+    note_thread_start("main")
     from hpcperfstats.dbload.lib.python_abi_startup_log import (
       log_python_abi_startup,
     )

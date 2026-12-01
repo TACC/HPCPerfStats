@@ -42,7 +42,7 @@ from typing import Any
 
 from hpcperfstats.dbload.lib.file_locking import file_write_lock
 from hpcperfstats.dbload.lib.print_utils import log_print
-from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
   save_persistence_document,
@@ -376,9 +376,7 @@ class WriteBehindWriter:
       >>> True
       True
     """
-    set_daemon_thread_title(
-      "sync_timedb.py", script_name="sync_timedb.py", role=self.name
-    )
+    set_thread_role(self.name, title="sync_timedb.py")
     while True:
       with self._cv:
         while True:

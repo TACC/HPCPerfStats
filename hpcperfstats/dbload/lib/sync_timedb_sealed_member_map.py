@@ -931,11 +931,9 @@ def _rebuild_worker() -> None:
   Examples:
     >>> _rebuild_worker  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
-  set_daemon_thread_title(
-    "sync_timedb.py", script_name="sync_timedb.py", role="sealed-map-rebuild"
-  )
+  set_thread_role("sealed-map-rebuild", title="sync_timedb.py")
   idle = threading.Event()
   while True:
     if not _run_worker_item(_REBUILD_QUEUE.get()):

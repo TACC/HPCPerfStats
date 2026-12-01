@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hpcperfstats.dbload.lib import sync_timedb_wait_telemetry as wait_telem
-from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
 _PUT_BLOCK_EPS_S = 0.001
 _PUT_BLOCK_LOCK = threading.Lock()
@@ -482,10 +482,10 @@ def _write_worker_main(worker_idx: int, process_title: str) -> None:
     apply_libpq_application_name,
   )
 
-  set_daemon_thread_title(
-    f"ingest-write-{worker_idx}",
+  set_thread_role(
+    "ingest-write-pool",
+    title=f"ingest-write-{worker_idx}",
     script_name=process_title,
-    role="ingest-write-pool",
   )
   apply_libpq_application_name()
   close_old_connections()

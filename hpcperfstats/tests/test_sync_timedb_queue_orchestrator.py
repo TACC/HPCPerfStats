@@ -4960,7 +4960,7 @@ def test_reconstruct_coordinator_reaps_discover_kind():
 
 
 def test_coordinator_roles_no_double_thread_prefix():
-  """set_daemon_thread_title already prefixes thread: - role= must not repeat."""
+  """set_thread_role already prefixes thread: - role= must not repeat."""
   for fn_name in (
     "_ingest_coordinator_loop",
     "_append_coordinator_loop",
@@ -5869,7 +5869,7 @@ def test_day_close_coordinator_sleeps_poll_on_yield_only_churn(monkeypatch):
   monkeypatch.setattr(qo, "_fill_day_close_slots", _fill)
   monkeypatch.setattr(qo, "_drain_day_close_ready", _drain)
   monkeypatch.setattr(qo, "shutdown_requested", lambda: False)
-  monkeypatch.setattr(qo, "set_daemon_thread_title", lambda *a, **k: None)
+  monkeypatch.setattr(qo.live, "set_thread_role", lambda *a, **k: None)
   monkeypatch.setattr(qo, "_reap_stale_inflight", lambda *a, **k: 0)
 
   with contextlib.suppress(StopIteration):
@@ -7312,3 +7312,146 @@ def test_action_required_tag_rejects_unknown_kind():
   )
   with pytest.raises(ValueError):
     action_required_tag("typo")
+
+
+@pytest.fixture
+def thread_start_lines(monkeypatch):
+  """Fresh once-per-process role set; collect ``thread_start`` lines."""
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+
+  lines: list[str] = []
+  monkeypatch.setattr(live, "_STARTED_ROLES", set())
+  monkeypatch.setattr(
+    live, "log_print", lambda msg, *a, **k: lines.append(str(msg))
+  )
+  return lines
+
+
+def test_thread_start_once_per_role_across_threads(thread_start_lines):
+  """E2: many threads of each role race; every role logs exactly once."""
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib.sync_timedb_roles import (
+    SYNC_TIMEDB_THREAD_ROLES,
+  )
+
+  start = threading.Barrier(16)
+
+  def _worker() -> None:
+    start.wait()
+    for role in SYNC_TIMEDB_THREAD_ROLES:
+      live.note_thread_start(role)
+
+  threads = [threading.Thread(target=_worker) for _ in range(16)]
+  for t in threads:
+    t.start()
+  for t in threads:
+    t.join()
+  assert sorted(thread_start_lines) == sorted(
+    f"queue_orchestrator thread_start role={r}"
+    for r in SYNC_TIMEDB_THREAD_ROLES
+  )
+
+
+def test_thread_start_pool_threads_log_their_role_once(thread_start_lines):
+  """E2: a 4-thread sync_timedb pool logs its role once; other scripts never."""
+  from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
+    create_sync_timedb_thread_pool,
+  )
+
+  for script, role in (
+    ("sync_timedb.py", "ingest-pool"),
+    ("update_metrics.py", "metrics-pool"),
+  ):
+    pool = create_sync_timedb_thread_pool(
+      max_workers=4, thread_role=role, process_title=script
+    )
+    try:
+      for r in [pool.apply_async(time.sleep, (0.01,)) for _ in range(12)]:
+        r.get()
+    finally:
+      pool.terminate()
+      pool.join()
+  assert thread_start_lines == [
+    "queue_orchestrator thread_start role=ingest-pool"
+  ]
+
+
+def test_thread_start_real_reconstruct_loop_logs_once(thread_start_lines):
+  """E2: the real coordinator entry logs its role; a second run does not."""
+  barrier = qo.SubsystemShutdownBarrier(["reconstruct-coordinator"])
+  barrier.draining.set()
+  for _ in range(2):
+    t = threading.Thread(
+      target=lambda: qo._reconstruct_coordinator_loop(
+        client=None,
+        directory="/nonexistent",
+        tgz_archive_dir="/nonexistent",
+        poll_s=0.01,
+        barrier=barrier,
+        rescan_mtime_days=1,
+        startdate=None,
+        enddate=None,
+        run_once=False,
+        run_once_exit=threading.Event(),
+        busy_flags={},
+        busy_lock=threading.Lock(),
+        log_fn=None,
+      )
+    )
+    t.start()
+    t.join(timeout=10)
+  assert thread_start_lines == [
+    "queue_orchestrator thread_start role=reconstruct-coordinator"
+  ]
+
+
+def _role_entry_literals() -> set[str]:
+  """Literal roles passed to every thread_start entry point in sync_timedb."""
+  import ast
+
+  lib = Path(qo.__file__).resolve().parent
+  paths = sorted(lib.glob("sync_timedb*.py"))
+  paths += sorted(lib.parent.glob("sync_timedb*.py"))
+  found: set[str] = set()
+  for path in paths:
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+      if not isinstance(node, ast.Call):
+        continue
+      fn = node.func
+      name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+      args = [
+        a
+        for a in node.args[:1]
+        if name in ("set_thread_role", "note_thread_start")
+      ] + [
+        k.value
+        for k in node.keywords
+        if k.arg == "thread_role"
+        or (k.arg == "name" and name == "WriteBehindWriter")
+      ]
+      found |= {
+        a.value
+        for a in args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+      }
+  return found
+
+
+def test_thread_start_every_role_has_an_entry_site():
+  """E2: each sync_timedb role reaches a thread_start entry point.
+
+  ``day-raw-removal`` is the thread-name prefix of the
+  ``day-raw-removal-verify`` executor; write-behind writers log their
+  ``name`` from ``WriteBehindWriter._main`` (``sidecar-persist-<kind>`` is
+  an f-string).
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_roles import (
+    SYNC_TIMEDB_THREAD_ROLES,
+  )
+
+  expected = {
+    r
+    for r in SYNC_TIMEDB_THREAD_ROLES
+    if r != "day-raw-removal" and not r.startswith("sidecar-persist-")
+  }
+  assert expected - _role_entry_literals() == set()
