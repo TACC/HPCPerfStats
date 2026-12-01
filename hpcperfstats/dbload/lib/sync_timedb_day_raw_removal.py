@@ -2951,6 +2951,8 @@ class _DayRawRemovalState:
         sealed_members, sealed_path = sealed_members_lookup(sealed), sealed
         break
     day_iso = self.day_date.isoformat()
+    removed_n = removed_bytes = 0
+    started = time.monotonic()
     for path in sorted(entries.keys()):
       stage_heartbeat(day_iso)
       if max_deletes and deleted >= max_deletes:
@@ -3017,14 +3019,11 @@ class _DayRawRemovalState:
               entry["status"] = "skipped_not_in_archive"
               entry["reason"] = "not_in_sealed_archive_at_delete"
         continue
-      if self.log_fn:
-        self.log_fn(
-          "removing stats file (day raw removal preflight): " + path,
-          flush=True,
-        )
       try:
         with try_file_write_lock(path):
           os.remove(path)
+        removed_n += 1
+        removed_bytes += int((fp or {}).get("size", 0))
         with self._lock:
           entry = entries.get(path)
           if isinstance(entry, dict):
@@ -3050,6 +3049,13 @@ class _DayRawRemovalState:
           entry = entries.get(path)
           if isinstance(entry, dict):
             entry["delete_failed"] = str(exc)
+    if removed_n and self.log_fn:
+      self.log_fn(
+        f"day raw removal deleted day={day_iso} n={removed_n} "
+        f"bytes={removed_bytes} "
+        f"elapsed_s={time.monotonic() - started:.1f}",
+        flush=True,
+      )
     with self._lock:
       entries = self._manifest.get("entries", {})
     completion = self._batch_delete_completion_context(entries)

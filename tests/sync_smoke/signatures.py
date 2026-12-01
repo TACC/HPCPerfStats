@@ -756,4 +756,6 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
 )
 
-REMOVED_LINES: tuple[str, ...] = ()
+REMOVED_LINES: tuple[str, ...] = (
+  "removing stats file (day raw removal preflight)",
+)

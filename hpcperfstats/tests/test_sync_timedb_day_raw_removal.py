@@ -3368,3 +3368,96 @@ def test_delete_keeps_raw_when_larger_sealed_copy_differs(
   entry = state._manifest["entries"][str(seg)]
   assert not entry.get("deleted")
   assert entry["status"] == "skipped_not_in_archive"
+
+
+def _seal_day_segments(tmp_path, segs, day):
+  """Seal several closed segments of one day into its ``.tar.zst``."""
+  tgz_dir = tmp_path / "daily"
+  tgz_dir.mkdir(exist_ok=True)
+  zst_key = str(tgz_dir / f"{day:%Y-%m-%d}.tar.zst")
+  tar_path = daily_tar_path_from_compressed(zst_key)
+  with tarfile.open(tar_path, "w") as tf:
+    for seg in segs:
+      tf.add(str(seg), arcname=get_tar_member_name(str(seg)))
+  atomic_seal_tar_to_zst(
+    tar_path,
+    zst_key,
+    num_threads=1,
+    compress_level=6,
+    keep_uncompressed_tar=True,
+    log_fn=None,
+  )
+  return tar_path, zst_key
+
+
+def _two_segment_day(tmp_path, monkeypatch, day):
+  """Return (state, segs, log_lines) for a day with two verified segments."""
+  host = tmp_path / "n.cluster.integration.test"
+  host.mkdir(parents=True, exist_ok=True)
+  segs = []
+  for hour in (10, 12):
+    ts = int(datetime(day.year, day.month, day.day, hour).timestamp())
+    seg = host / str(ts)
+    seg.write_text(f"{ts} job1 cn001\n" + "x" * (hour * 10) + "\n")
+    os.utime(seg, (ts, ts))
+    segs.append(seg)
+  tar_path, zst = _seal_day_segments(tmp_path, segs, day)
+  log_lines = []
+  coord = _make_coordinator(
+    tmp_path, log_fn=lambda msg, **kwargs: log_lines.append(msg)
+  )
+  monkeypatch.setattr(
+    cfg, "get_sync_day_close_raw_removal_max_deletes_per_pass", lambda: 0
+  )
+  state = coord._get_or_create_day(tar_path)
+  for seg in segs:
+    state._record_entry(str(seg), zst, "verified", "verified")
+  with state._lock:
+    state._manifest["phase"] = PHASE_DELETING
+    state._manifest["verified_count"] = len(segs)
+    _save_manifest(state._manifest_path, state._manifest)
+  return state, segs, log_lines
+
+
+def test_f2_row1_batch_delete_logs_one_summary_per_day(tmp_path, monkeypatch):
+  """F2 row 1: one ``day raw removal deleted`` line per batch, no per-file."""
+  day = datetime(2022, 6, 21)
+  state, segs, log_lines = _two_segment_day(tmp_path, monkeypatch, day)
+  total = sum(seg.stat().st_size for seg in segs)
+  assert state.apply_batch_delete() == 2
+  assert not any(seg.is_file() for seg in segs)
+  summaries = [ln for ln in log_lines if "day raw removal deleted " in ln]
+  assert len(summaries) == 1, log_lines
+  tokens = dict(t.split("=", 1) for t in summaries[0].split() if "=" in t)
+  assert tokens["day"] == "2022-06-21"
+  assert tokens["n"] == "2"
+  assert tokens["bytes"] == str(total)
+  assert float(tokens["elapsed_s"]) >= 0.0
+  assert not any(str(seg) in ln for ln in log_lines for seg in segs)
+  entries = state._manifest["entries"]
+  assert all(entries[str(seg)].get("deleted") is True for seg in segs)
+  assert state._manifest["deleted_count"] == 2
+
+
+def test_f2_row1_failed_delete_logs_its_path(tmp_path, monkeypatch):
+  """F2 row 1: a failed delete still names its path; the rest are counted."""
+  day = datetime(2022, 6, 22)
+  state, segs, log_lines = _two_segment_day(tmp_path, monkeypatch, day)
+  bad = str(segs[0])
+  real_remove = os.remove
+
+  def _remove(path):
+    if path == bad:
+      raise OSError(13, "Permission denied")
+    real_remove(path)
+
+  monkeypatch.setattr(os, "remove", _remove)
+  assert state.apply_batch_delete() == 1
+  assert segs[0].is_file() and not segs[1].is_file()
+  failed = [ln for ln in log_lines if bad in ln]
+  assert len(failed) == 1 and "Could not remove" in failed[0]
+  summaries = [ln for ln in log_lines if "day raw removal deleted " in ln]
+  assert len(summaries) == 1 and " n=1 " in summaries[0]
+  entries = state._manifest["entries"]
+  assert entries[bad].get("delete_failed")
+  assert entries[str(segs[1])].get("deleted") is True
