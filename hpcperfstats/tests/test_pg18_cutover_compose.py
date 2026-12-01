@@ -199,7 +199,7 @@ def test_new_install_db_is_guarded_pg18_primary() -> None:
   gucs = _gucs(db["command"])
   assert gucs["io_method"] == "worker" and int(gucs["io_workers"]) >= 1
   assert gucs["hba_file"] == "/etc/postgresql/pg_hba.conf"
-  assert db["shm_size"] == "16gb" and db["stop_grace_period"] == "30m"
+  assert db["shm_size"] == "16gb" and db["stop_grace_period"] == "60m"
 
 
 def test_legacy_overlay_keeps_pg15_as_db() -> None:

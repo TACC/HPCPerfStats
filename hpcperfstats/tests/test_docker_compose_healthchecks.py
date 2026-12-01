@@ -556,19 +556,22 @@ def _compose_service_block(content: str, service: str) -> str:
   return match.group(1)
 
 
-def test_docker_compose_rabbitmq_stop_grace_period_is_30m():
-  """RabbitMQ, db and legacy db_pg18 stop_grace_period stay 30m (orderly shutdown)."""
+def test_docker_compose_stateful_service_stop_grace_periods():
+  """db, rabbitmq and legacy db_pg18 get 60m before SIGKILL; valkey gets 20m."""
   repo_root = Path(__file__).resolve().parents[2]
   content = (repo_root / "docker-compose.defaults.yaml").read_text()
   legacy = (repo_root / "docker-compose.pg15-primary.yaml").read_text()
 
   for service in ("rabbitmq", "db"):
     block = _compose_service_block(content, service)
-    assert "stop_grace_period: 30m" in block, service
-  assert "stop_grace_period: 30m" in _compose_service_block(legacy, "db_pg18")
+    assert "stop_grace_period: 60m" in block, service
+  assert "stop_grace_period: 60m" in _compose_service_block(legacy, "db_pg18")
+  assert "stop_grace_period: 20m" in _compose_service_block(content, "valkey")
   services = (repo_root / _COMPOSE_SERVICES_DOC).read_text()
-  assert "`stop_grace_period: 30m` gives the broker" in services
-  assert "`db` gets 30m" in services
+  assert "`stop_grace_period: 60m` gives the broker" in services
+  assert "`db_pg18` get 60m before SIGKILL; `valkey` gets 20m" in services
+  for row in ("| `db`       | 60m", "| `rabbitmq` | 60m", "| `valkey`   | 20m"):
+    assert row in services, row
 
 
 def test_operator_rabbitmq_recovery_runbook_exists():

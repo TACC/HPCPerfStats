@@ -330,7 +330,7 @@ On hosts with less than 96 GiB RAM, lower `mem_limit`, `memswap_limit` and the a
 | Node name          | Static `hostname: rabbitmq-prod` and `RABBITMQ_NODENAME=rabbit@rabbitmq-prod`, so recreates add no `rabbit@*` mnesia trees                                                     |
 | Management login   | `loopback_users.guest = false` in `services-conf/rabbitmq_management.conf`, so `web` can authenticate to `rabbitmq`                                                            |
 
-`stop_grace_period: 30m` gives the broker time for orderly shutdown (quorum and mnesia) before SIGKILL.
+`stop_grace_period: 60m` gives the broker time for orderly shutdown (quorum and mnesia) before SIGKILL.
 Recreate `rabbitmq` after changing limits, the watermark, logging, crash-dump knobs or `ERL_FLAGS`; recreate `rabbitmq` and `pipeline` after changing `rabbitmq_frame_max.conf` ([Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change)).
 Existing brokers and the quorum default are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change); recovery and preserve-extract are in [Recover RabbitMQ](../how-to/operate/recover-rabbitmq.md).
 
@@ -448,10 +448,11 @@ Compose `stop_grace_period` per service:
 | ---------- | ----------------------------------------- | -------------------------------------------------------- |
 | `web`      | 30s (`HPCPERFSTATS_WEB_STOP_GRACE`)       | Gunicorn drain                                           |
 | `pipeline` | 480s (`HPCPERFSTATS_PIPELINE_STOP_GRACE`) | Sequential program drains can finish                     |
-| `db`       | 30m                                       | SIGINT fast shutdown plus checkpoint on a large database |
-| `rabbitmq` | 30m                                       | Quorum and mnesia shutdown                               |
+| `db`       | 60m                                       | SIGINT fast shutdown plus checkpoint on a large database |
+| `rabbitmq` | 60m                                       | Quorum and mnesia shutdown                               |
+| `valkey`   | 20m                                       | Optional RDB save at SIGTERM (no durable data)           |
 
-`db` gets 30m before SIGKILL, and so do `rabbitmq` and, on a PostgreSQL 15 site, `db_pg18`.
+`db`, `rabbitmq` and, on a PostgreSQL 15 site, `db_pg18` get 60m before SIGKILL; `valkey` gets 20m.
 A shorter pipeline override SIGKILLs mid-drain.
 `scripts/rebuild_pipeline.sh` stop timeouts match: `HPCPERFSTATS_PIPELINE_STOP_TIMEOUT` defaults to 480 and `HPCPERFSTATS_WEB_STOP_TIMEOUT` stays 30.
 SIGTERM-driven exit 143 is the T0 expectation in [Verify sync_timedb after a deploy](../how-to/operate/verify-sync-timedb.md#run-t0) when the wall clock covers the drain.
@@ -487,7 +488,7 @@ Production site configuration stays in `hpcperfstats.ini` and `docker-compose.ya
 
 `./scripts/rebuild_full_site.sh` builds `web`, `proxy` and `hpcperfstats-db:guard1` with `podman build` (Clang ThinLTO through `services-conf/bake_clang_flags.sh` on Alpine `db` and `proxy` and Debian `python-build`), then runs `podman-compose down` and `up -d --no-build`.
 Before it builds or stops anything, it refuses when the database binds do not match the site file (a PG18 bind without the marker on a site without the legacy include, a PG15 bind not retired, a site-file `db_pg18:` service).
-After `down` it stops every container on the host that still mounts a database bind (`podman stop -t 1800`) and requires both locks free before `up`; on a PostgreSQL 15 site it restarts `db_pg18` only when it was running.
+After `down` it stops every container on the host that still mounts a database bind (`podman stop -t 3600`) and requires both locks free before `up`; on a PostgreSQL 15 site it restarts `db_pg18` only when it was running.
 CPython always bakes with upstream `--enable-optimizations` (no custom Clang profile-guided rebuild flags).
 The per-service rebuild scripts are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#choose-a-rebuild-script); never use `up --build` for a refresh.
 

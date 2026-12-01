@@ -94,7 +94,7 @@ def test_rebuild_full_site_preflight_runs_before_build_and_shutdown() -> None:
   up = _script_fn("compose_up_project_stack")
   assert up.index("compose_down_project") < up.index("db_bind_containers_stop")
   assert up.index("db_bind_containers_stop") < up.index("up -d --no-build")
-  assert "podman stop -t 1800" in script
+  assert "podman stop -t 3600" in script
 
 
 def _script_fn(name: str) -> str:

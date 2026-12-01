@@ -157,7 +157,7 @@ services:
       timeout: 3s
       retries: 10
     stop_signal: SIGINT
-    stop_grace_period: 30m
+    stop_grace_period: 60m
     # No postgres_runtime: two servers in one socket dir collide on
     # .s.PGSQL.5432.lock while PG15 `db` owns it.
     volumes:

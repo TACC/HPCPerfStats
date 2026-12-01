@@ -152,7 +152,7 @@ compose_bind_volumes_verify_mounted() {
     "${PODMAN[@]}" stop "${other_offenders[@]}" >/dev/null 2>&1 || true
   fi
   if [[ "${#db_offenders[@]}" -gt 0 ]]; then
-    "${PODMAN[@]}" stop -t 1800 "${db_offenders[@]}" >/dev/null 2>&1 || true
+    "${PODMAN[@]}" stop -t 3600 "${db_offenders[@]}" >/dev/null 2>&1 || true
   fi
   return 1
 }

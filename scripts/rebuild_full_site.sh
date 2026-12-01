@@ -70,7 +70,7 @@ stack running, when docker-compose.yaml still names docker-compose.pg18-primary.
 or defines db_pg18 itself, when the db data binds do not match the include line,
 or when the merged compose wiring mounts PG15 data into a PG18 image (or back).
 After down, every container on the host that mounts the PG15 or PG18 bind is
-stopped (podman stop -t 1800) and both server lock files must be free before up.
+stopped (podman stop -t 3600) and both server lock files must be free before up.
 
 Down uses each service stop_grace_period from compose (do not pass down -t; a global
 timeout overrides longer db/rabbitmq/pg18 grace and risks SIGKILL mid-shutdown).
@@ -499,8 +499,8 @@ db_bind_containers_stop() {
   fi
   for ctr in "${hits[@]}"; do
     if [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' "${ctr}")" == true ]]; then
-      echo "rebuild_full_site.sh: ${ctr} mounts a db data bind; podman stop -t 1800 ${ctr}"
-      "${PODMAN[@]}" stop -t 1800 "${ctr}" >/dev/null || true
+      echo "rebuild_full_site.sh: ${ctr} mounts a db data bind; podman stop -t 3600 ${ctr}"
+      "${PODMAN[@]}" stop -t 3600 "${ctr}" >/dev/null || true
     fi
     if [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' "${ctr}")" != false ]]; then
       echo "rebuild_full_site.sh: ${ctr} mounts a db data bind and is still running" >&2
@@ -520,7 +520,7 @@ db_bind_containers_stop() {
 
 compose_up_project_stack() {
   compose_down_project || return 1
-  LAST_STEP="db bind container scan (stop -t 1800, lock files free)"
+  LAST_STEP="db bind container scan (stop -t 3600, lock files free)"
   echo "rebuild_full_site.sh: ${LAST_STEP} ..."
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[dry-run] (not executed) db_bind_containers_stop"

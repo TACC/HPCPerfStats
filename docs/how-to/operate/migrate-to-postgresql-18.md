@@ -98,7 +98,7 @@ Never use a `docker-compose.override.yaml` for the include line or the cutover: 
 
 5. Restart the copy with the Phase C start block; it resumes from `state.json`.
 
-Every database stop on this page goes through `podman-compose ... stop` or `podman stop -t 1800`: a plain `podman stop` or `podman rm -f` kills PostgreSQL after 10 seconds.
+Every database stop on this page goes through `podman-compose ... stop` or `podman stop -t 3600`: a plain `podman stop` or `podman rm -f` kills PostgreSQL after 10 seconds.
 
 ## How the copy keeps the window short
 
