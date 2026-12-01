@@ -35,8 +35,11 @@ Attributes:
 
 from __future__ import annotations
 
+import functools
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
@@ -228,6 +231,51 @@ def stage_clear() -> None:
   """
   with _STAGE_LOCK:
     _STAGES.pop(threading.get_ident(), None)
+
+
+def clears_day_close_stage(
+  fn: Callable[..., Any],
+) -> Callable[..., Any]:
+  """
+  Wrap a day_close job so its worker's stage entry is dropped on any exit.
+
+  Args:
+    fn (Callable[..., Any]): The day_close job function.
+
+  Returns:
+    Callable[..., Any]: ``fn`` with ``stage_clear`` in a ``finally``.
+
+  Examples:
+    >>> @clears_day_close_stage
+    ... def job():
+    ...   stage_mark("2026-01-02", "seal")
+    ...   return "complete"
+    >>> job(), dc_stage_token()
+    ('complete', 'dc_stage=-')
+  """
+
+  @functools.wraps(fn)
+  def _job(*args: Any, **kwargs: Any) -> Any:
+    """
+    Run the day_close job, then drop this worker's stage entry.
+
+    Args:
+      *args (Any): Positional arguments of the wrapped job.
+      **kwargs (Any): Keyword arguments of the wrapped job.
+
+    Returns:
+      Any: The job's return value.
+
+    Examples:
+      >>> clears_day_close_stage(lambda: 1)()
+      1
+    """
+    try:
+      return fn(*args, **kwargs)
+    finally:
+      stage_clear()
+
+  return _job
 
 
 def dc_stage_token(now: float | None = None) -> str:

@@ -39,6 +39,9 @@ Attributes:
   _REBUILD_LOCK: Guards the executor, ``_REBUILD_PENDING`` and
     ``_PREFIX_REQUESTS``.
   _REBUILD_PENDING: Worker items queued or running (deduplicated).
+  _INTEGRITY_LOCK: Guards ``_INTEGRITY_SNAPSHOT``.
+  _INTEGRITY_SNAPSHOT: ``(ok, failed, unchecked, oldest_check_age_s at
+    taken_at, taken_at)`` from the last integrity sweep call, or None.
   COVERED: ``raw_member_coverage`` result: an archive copy holds the raw.
   NOT_COVERED: ``raw_member_coverage`` result: no copy proven (keep the raw,
     append it).
@@ -99,6 +102,8 @@ _REBUILD_EXECUTOR: threading.Thread | None = None
 _REBUILD_QUEUE: queue.Queue[tuple[str, str]] = queue.Queue()
 _REBUILD_LOCK = threading.Lock()
 _REBUILD_PENDING: set[tuple[str, str]] = set()
+_INTEGRITY_LOCK = threading.Lock()
+_INTEGRITY_SNAPSHOT: tuple[int, int, int, float | None, float] | None = None
 
 COVERED = "covered"
 NOT_COVERED = "not_covered"
@@ -921,6 +926,21 @@ def _run_worker_item(item: tuple[str, str]) -> bool:
   return True
 
 
+def sealed_map_queue_census_token() -> str:
+  """
+  Return the census token ``sealed_map_q=<n>`` (worker items queued or running).
+
+  Returns:
+    str: The token.
+
+  Examples:
+    >>> sealed_map_queue_census_token().startswith("sealed_map_q=")
+    True
+  """
+  with _REBUILD_LOCK:
+    return f"sealed_map_q={len(_REBUILD_PENDING)}"
+
+
 def _rebuild_worker() -> None:
   """
   Drain queued rebuilds and prefix passes one at a time (daemon thread).
@@ -963,6 +983,79 @@ def _load_integrity_census(path: str) -> dict[str, Any]:
   except OSError, ValueError:
     return {}
   return doc if isinstance(doc, dict) else {}
+
+
+def _note_integrity_snapshot(
+  daily_dir: str, names: list[str], census: dict[str, Any]
+) -> None:
+  """
+  Count the sealed archives by integrity result for the census token.
+
+  A day counts as ``ok`` or ``failed`` while its census entry matches the
+  live ``.tar.zst`` identity; any other sealed archive is unchecked.
+
+  Args:
+    daily_dir (str): Daily archive directory.
+    names (list[str]): ``*.tar.zst`` basenames in ``daily_dir``.
+    census (dict[str, Any]): Integrity census ``day -> result``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _note_integrity_snapshot("/nonexistent", [], {})
+    >>> integrity_census_token()
+    'integrity=0/0/0/-'
+  """
+  global _INTEGRITY_SNAPSHOT
+  ok = failed = unchecked = 0
+  oldest: float | None = None
+  for name in names:
+    entry = census.get(name.split(".", 1)[0]) or {}
+    live = archive_identity(os.path.join(daily_dir, name))
+    if live is None:
+      continue
+    if entry.get("zst_identity") != live:
+      unchecked += 1
+      continue
+    if entry.get("status") == "ok":
+      ok += 1
+    else:
+      failed += 1
+    checked = float(entry.get("checked_at") or 0.0)
+    oldest = checked if oldest is None else min(oldest, checked)
+  now = time.time()
+  with _INTEGRITY_LOCK:
+    _INTEGRITY_SNAPSHOT = (
+      ok,
+      failed,
+      unchecked,
+      None if oldest is None else now - oldest,
+      now,
+    )
+
+
+def integrity_census_token() -> str:
+  """
+  Return ``integrity=<ok>/<failed>/<unchecked>/<oldest_check_age_s>``.
+
+  ``oldest_check_age_s`` is the age of the oldest current check (``-`` with
+  none); ``integrity=-`` until the first sweep call.
+
+  Returns:
+    str: The census token.
+
+  Examples:
+    >>> integrity_census_token().startswith("integrity=")
+    True
+  """
+  with _INTEGRITY_LOCK:
+    snap = _INTEGRITY_SNAPSHOT
+  if snap is None:
+    return "integrity=-"
+  ok, failed, unchecked, oldest, taken_at = snap
+  age = "-" if oldest is None else str(int(oldest + time.time() - taken_at))
+  return f"integrity={ok}/{failed}/{unchecked}/{age}"
 
 
 def sealed_integrity_sweep_once(
@@ -1054,5 +1147,7 @@ def sealed_integrity_sweep_once(
     with open(tmp, "w", encoding="utf-8") as fh:
       json.dump(census, fh, sort_keys=True)
     os.replace(tmp, census_path)
+    _note_integrity_snapshot(daily_dir, names, census)
     return result
+  _note_integrity_snapshot(daily_dir, names, census)
   return None

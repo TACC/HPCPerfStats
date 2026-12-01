@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.dbload.lib.sync_timedb_liveness import stage_heartbeat
 
 DAY_CLOSE_YIELD_POLL_SECONDS = 5.0
 # Sticky reclaim backoff after a cooperative day_close yield, so the fill
@@ -197,6 +198,7 @@ def check_day_close_yield_or_continue(
   """
   if not should_poll_day_close_yield(last_poll_monotonic):
     return last_poll_monotonic, False
+  stage_heartbeat(os.path.basename(str(tar_path))[:10])
   requested, reason = day_close_yield_requested(
     tar_path,
     tgz_archive_dir=tgz_archive_dir,

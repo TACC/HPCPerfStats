@@ -43,6 +43,9 @@ Attributes:
   _boehm_timing_started: True once Boehm's own collection timer was started.
   _gc_tls: Per-thread Boehm registration flag.
   _sticky_codon_slot: Ingest thread id -> sticky slot index.
+  _respawn_n: Codon worker processes started to replace a dead, cut-off or
+    over-RSS worker (census ``codon_respawn_n``).
+  _respawn_lock: Guards ``_respawn_n``.
 """
 
 from __future__ import annotations
@@ -95,6 +98,8 @@ _codon_workers: list[dict[str, Any]] = []
 _codon_worker_cv = threading.Condition()
 _codon_atexit_registered: bool = False
 _codon_load_lock = threading.Lock()
+_respawn_n: int = 0
+_respawn_lock = threading.Lock()
 
 
 def _truthy(raw: str | None) -> bool:
@@ -445,6 +450,43 @@ def _spawn_codon_worker() -> dict[str, Any]:
   return {"proc": proc, "lock": threading.Lock(), "busy": False}
 
 
+def _respawn_codon_worker(worker: dict[str, Any]) -> None:
+  """
+  Replace ``worker``'s process with a fresh Codon server and count it.
+
+  The caller has the worker checked out and killed or lost its process.
+
+  Args:
+    worker (dict[str, Any]): Worker record from ``_spawn_codon_worker``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> rec = {"proc": None}
+    >>> _respawn_codon_worker(rec)  # doctest: +SKIP
+  """
+  global _respawn_n
+  worker["proc"] = _spawn_codon_worker()["proc"]
+  with _respawn_lock:
+    _respawn_n += 1
+
+
+def format_codon_respawn_census_token() -> str:
+  """
+  Return the census token ``codon_respawn_n=<n>`` (respawns since boot).
+
+  Returns:
+    str: The token, present whether or not Codon workers run.
+
+  Examples:
+    >>> format_codon_respawn_census_token().startswith("codon_respawn_n=")
+    True
+  """
+  with _respawn_lock:
+    return f"codon_respawn_n={_respawn_n}"
+
+
 def _get_codon_pool() -> list[dict[str, Any]]:
   """
   Lazily start one Codon Popen stdio server per slot (one per ingest thread).
@@ -659,7 +701,7 @@ def _popen_parse_file_frames(
   try:
     with worker["lock"]:
       if worker["proc"].poll() is not None:
-        worker["proc"] = _spawn_codon_worker()["proc"]
+        _respawn_codon_worker(worker)
       proc = worker["proc"]
       proc.stdin.write(
         encode_parse_file_request(
@@ -687,7 +729,7 @@ def _popen_parse_file_frames(
       # Queued frames would be read as the next file's; a grown heap never shrinks.
       with contextlib.suppress(Exception):
         worker["proc"].kill()
-      worker["proc"] = _spawn_codon_worker()["proc"]
+      _respawn_codon_worker(worker)
     _release_codon_worker(worker, sticky=False)
     _codon_gc_leave()
 
@@ -731,7 +773,7 @@ def _popen_rpc(
     with worker["lock"]:
       proc = worker["proc"]
       if proc.poll() is not None:
-        worker["proc"] = _spawn_codon_worker()["proc"]
+        _respawn_codon_worker(worker)
         proc = worker["proc"]
       if proc.stdin is None or proc.stdout is None:
         raise RuntimeError("codon worker pipes missing")

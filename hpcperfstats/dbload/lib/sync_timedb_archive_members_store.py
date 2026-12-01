@@ -135,6 +135,7 @@ class SyncTimedbArchiveMembersStore:
     _populate_jobs_hot: Ingest-hot populate jobs (deque; not persisted).
     _populate_jobs_cold: Cold populate jobs (deque; not persisted).
     _populate_queued: Calendar days already queued for populate.
+    _populate_running: Jobs dequeued and not yet completed or requeued.
     _populate_cv: Condition used by populate waiters and owners.
     _shards: Day token to ``_DayShard``.
     _shards_lock: Lock covering create/lookup of ``_shards`` only.
@@ -169,6 +170,7 @@ class SyncTimedbArchiveMembersStore:
     self._populate_jobs_hot: deque[Any] = deque()
     self._populate_jobs_cold: deque[Any] = deque()
     self._populate_queued: set[str] = set()
+    self._populate_running = 0
     self._populate_cv = threading.Condition(self._lock)
     if self.archive_dir:
       os.makedirs(self._store_dir(), exist_ok=True)
@@ -1227,6 +1229,7 @@ class SyncTimedbArchiveMembersStore:
         if remaining <= 0:
           return None
         self._populate_cv.wait(timeout=remaining)
+      self._populate_running += 1
       if self._populate_jobs_hot:
         return self._populate_jobs_hot.popleft()
       return self._populate_jobs_cold.popleft()
@@ -1255,13 +1258,10 @@ class SyncTimedbArchiveMembersStore:
       True
       >>> shutil.rmtree(d)
     """
-    if not isinstance(job, dict):
-      return
-    day = str(job.get("day_token") or "")
-    if not day:
-      return
     with self._lock:
-      self._populate_queued.discard(day)
+      self._populate_running = max(0, self._populate_running - 1)
+      if isinstance(job, dict) and job.get("day_token"):
+        self._populate_queued.discard(str(job["day_token"]))
 
   def requeue_populate_job(self, job: Any) -> None:
     """
@@ -1286,8 +1286,37 @@ class SyncTimedbArchiveMembersStore:
       return
     hot_rank = self._populate_job_hot_rank(job)
     with self._populate_cv:
+      self._populate_running = max(0, self._populate_running - 1)
       self._enqueue_populate_job_locked(job, hot_rank=hot_rank)
       self._populate_cv.notify()
+
+  def populate_queue_depth(self) -> tuple[int, int]:
+    """
+    Return ``(pending, running)`` populate jobs.
+
+    Returns:
+      tuple[int, int]: Jobs waiting in the queues, and jobs a worker
+      dequeued and has not completed or requeued.
+
+    Examples:
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.enqueue_populate({"day_token": "2026-01-01"})
+      True
+      >>> store.enqueue_populate({"day_token": "2026-01-02"})
+      True
+      >>> job = store.dequeue_populate(timeout_s=0.01)
+      >>> store.populate_queue_depth()
+      (1, 1)
+      >>> store.complete_populate_job(job)
+      >>> store.populate_queue_depth()
+      (1, 0)
+      >>> shutil.rmtree(d)
+    """
+    with self._lock:
+      pending = len(self._populate_jobs_hot) + len(self._populate_jobs_cold)
+      return pending, self._populate_running
 
   def invalidate(self, day_token: str, identity: str) -> None:
     """

@@ -7579,3 +7579,407 @@ def test_census_totals_on_the_real_census_line(monkeypatch, tmp_path):
   assert int(tokens["uptime_s"]) >= 0
   assert tokens["total_day_complete"] == "2"
   assert all(k in tokens for k in _TOTAL_TOKENS)
+
+
+_E7_TOKENS = (
+  "coord_idle_s",
+  "dc_stage",
+  "dead_letter",
+  "persist",
+  "codon_respawn_n",
+  "sealed_map_q",
+  "populate_q",
+  "integrity",
+)
+
+
+@pytest.fixture
+def fresh_stages(monkeypatch):
+  """Empty day-close stage map and coordinator beats for one test."""
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+
+  monkeypatch.setattr(live, "_STAGES", {})
+  monkeypatch.setattr(live, "_COORD_BEAT", {})
+  return live
+
+
+def test_health_token_coord_idle_per_coordinator(fresh_stages):
+  """E7: coord_idle_s ages each coordinator from its last loop beat."""
+  live = fresh_stages
+  assert live.coord_idle_token() == (
+    "coord_idle_s=ingest:-,append:-,day_close:-"
+  )
+  live.coord_beat("ingest")
+  live.coord_beat("append")
+  live._COORD_BEAT["append"] -= 42.5
+  live.coord_beat("day_close")
+  live._COORD_BEAT["day_close"] -= 301.5
+  now = live._COORD_BEAT["ingest"]
+  assert live.coord_idle_token(now=now) == (
+    "coord_idle_s=ingest:0,append:42,day_close:301"
+  )
+
+
+def test_health_token_coord_beat_is_first_in_every_coordinator_loop():
+  """E7: each coordinator beats at the top of its ``while True`` loop."""
+  import ast
+
+  for fn_name, key in (
+    ("_ingest_coordinator_loop", "ingest"),
+    ("_append_coordinator_loop", "append"),
+    ("_day_close_coordinator_loop", "day_close"),
+  ):
+    tree = ast.parse(inspect.getsource(getattr(qo, fn_name)).lstrip())
+    loops = [
+      n
+      for n in ast.walk(tree)
+      if isinstance(n, ast.While)
+      and isinstance(n.test, ast.Constant)
+      and n.test.value is True
+    ]
+    first = loops[0].body[0]
+    assert ast.unparse(first) == f"live.coord_beat({key!r})", fn_name
+
+
+def test_dc_stage_reports_the_oldest_of_concurrent_workers(fresh_stages):
+  """E7: two workers mark stages; the token shows the oldest; idle tracks beats."""
+  live = fresh_stages
+  first_marked = threading.Event()
+  release = threading.Event()
+
+  def _worker(day: str, stage: str, wait: threading.Event | None) -> None:
+    if wait is not None:
+      wait.wait()
+    live.stage_mark(day, stage)
+    if wait is None:
+      first_marked.set()
+    release.wait()
+    live.stage_clear()
+
+  a = threading.Thread(target=_worker, args=("2026-01-01", "seal", None))
+  a.start()
+  first_marked.wait()
+  b = threading.Thread(
+    target=_worker, args=("2026-01-02", "raw_delete", first_marked)
+  )
+  b.start()
+  while len(live._STAGES) < 2:
+    time.sleep(0.01)
+  entered = min(e[2] for e in live._STAGES.values())
+  assert live.dc_stage_token(now=entered + 100) == (
+    "dc_stage=2026-01-01:seal:100:100"
+  )
+  # A helper thread (seal, verify pool) heartbeats the day, not its thread.
+  live.stage_heartbeat("2026-01-01")
+  tok = live.dc_stage_token(now=time.monotonic() + 5)
+  assert tok.startswith("dc_stage=2026-01-01:seal:")
+  assert int(tok.rsplit(":", 1)[1]) == 5
+  release.set()
+  a.join()
+  b.join()
+  assert live.dc_stage_token() == "dc_stage=-"
+
+
+def test_stage_mark_rejects_a_name_outside_day_close_stages(fresh_stages):
+  """E7: _stage_mark accepts DAY_CLOSE_STAGES only (and logs stage_enter)."""
+  from hpcperfstats.dbload.lib.sync_timedb_roles import DAY_CLOSE_STAGES
+
+  lines: list[str] = []
+  for stage in DAY_CLOSE_STAGES:
+    qo._stage_mark("2026-01-02", stage, lambda m, **k: lines.append(m))
+  assert lines == [
+    f"queue_orchestrator day_close stage_enter day=2026-01-02 stage={s}"
+    for s in DAY_CLOSE_STAGES
+  ]
+  with pytest.raises(ValueError):
+    qo._stage_mark("2026-01-02", "sealing", None)
+  fresh_stages.stage_clear()
+
+
+def test_stage_mark_every_stage_path_calls_the_one_helper():
+  """E7: every DAY_CLOSE_STAGES name reaches _stage_mark; no other stage_enter."""
+  import ast
+
+  from hpcperfstats.dbload.lib.sync_timedb_roles import DAY_CLOSE_STAGES
+
+  src = Path(qo.__file__).read_text(encoding="utf-8")
+  marked: set[str] = set()
+  for node in ast.walk(ast.parse(src)):
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") in (
+      "_stage_mark",
+      "_stage_enter",
+    ):
+      stage_arg = (
+        node.args[1] if node.func.id == "_stage_mark" else (node.args[0])
+      )
+      if isinstance(stage_arg, ast.Constant):
+        marked.add(stage_arg.value)
+  assert marked == set(DAY_CLOSE_STAGES)
+  assert src.count("day_close stage_enter day=") == 1
+
+
+def test_dc_stage_set_by_migrate_and_complete_check_paths(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """E7: migrate_legacy_gz and complete_check mark through _stage_mark."""
+  live = fresh_stages
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  (daily / "2020-01-01.tar.gz").write_bytes(b"x")
+  monkeypatch.setattr(qo.cfg, "get_archive_seal_parallel_workers", lambda: 1)
+  monkeypatch.setattr(
+    qo.cfg, "get_archive_keep_uncompressed_tar", lambda: False
+  )
+  seen: list[str] = []
+  out = qo._day_close_migrate_legacy_gz(
+    str(daily / "2020-01-01.tar"),
+    calendar_day=date(2020, 1, 1),
+    day_token="2020-01-01",
+    archive_data_dir=str(tmp_path),
+    tgz_archive_dir=str(daily),
+    job_store=None,
+    log_fn=lambda *a, **k: None,
+  )
+  assert out == "yielded"
+  seen.append(live.dc_stage_token())
+  live.stage_clear()
+  monkeypatch.setattr(
+    qo, "_day_close_live_ingest_or_populate", lambda *a, **k: False
+  )
+  monkeypatch.setattr(qo, "_day_close_migrate_legacy_gz", lambda *a, **k: None)
+
+  def _complete(*a, **k):
+    seen.append(live.dc_stage_token())
+    return True
+
+  monkeypatch.setattr(qo.jr, "day_close_is_complete", _complete)
+  assert (
+    qo._run_day_close_job(
+      "2020-01-02", tgz_archive_dir=str(daily), log_fn=lambda *a, **k: None
+    )
+    == "complete"
+  )
+  assert seen[0].startswith("dc_stage=2020-01-01:migrate_legacy_gz:")
+  assert seen[1].startswith("dc_stage=2020-01-02:complete_check:")
+  assert live.dc_stage_token() == "dc_stage=-"
+
+
+def test_dc_stage_cleared_when_the_day_close_job_raises(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """E7: _run_day_close_job's finally drops the stage on an exception."""
+  live = fresh_stages
+  monkeypatch.setattr(
+    qo, "_day_close_live_ingest_or_populate", lambda *a, **k: False
+  )
+
+  def _boom(*a, day_token: str, **k):
+    qo._stage_mark(day_token, "migrate_legacy_gz", None)
+    raise RuntimeError("boom")
+
+  monkeypatch.setattr(qo, "_day_close_migrate_legacy_gz", _boom)
+  with pytest.raises(RuntimeError):
+    qo._run_day_close_job(
+      "2020-01-02", tgz_archive_dir=str(tmp_path), log_fn=lambda *a, **k: None
+    )
+  assert live.dc_stage_token() == "dc_stage=-"
+
+
+def test_dc_stage_heartbeat_from_yield_poll_and_raw_removal(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """E7: the yield poll (seal, dedupe, merge loops) and verify/delete beat."""
+  from hpcperfstats.dbload.lib import sync_timedb_day_close_cooperation as coop
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    _DayRawRemovalState,
+  )
+
+  live = fresh_stages
+  live.stage_mark("2026-01-02", "seal")
+  entry = live._STAGES[threading.get_ident()]
+  monkeypatch.setattr(
+    coop, "day_close_yield_requested", lambda *a, **k: (False, "")
+  )
+
+  def _from_helper_thread(fn) -> None:
+    entry[3] = 0.0
+    t = threading.Thread(target=fn)
+    t.start()
+    t.join()
+    assert entry[3] > 0.0
+
+  _from_helper_thread(
+    lambda: coop.check_day_close_yield_or_continue(
+      str(tmp_path / "2026-01-02.tar"), last_poll_monotonic=0.0
+    )
+  )
+  state = _DayRawRemovalState(
+    tar_path=str(tmp_path / "2026-01-02.tar"),
+    archive_data_dir=str(tmp_path),
+    host_name_ext="cluster",
+    tgz_archive_dir=str(tmp_path),
+    log_fn=None,
+    get_quarantine_skip_paths=set,
+  )
+  _from_helper_thread(
+    lambda: state._record_entry("/r/c001/1767355200", "z", "verified", "ok")
+  )
+  live.stage_clear()
+
+
+def test_health_token_dead_letter_live_and_terminal(tmp_path):
+  """E7: dead_letter=<live>/<terminal> from the queue dead-letter sidecar."""
+  d = str(tmp_path)
+  assert jq.dead_letter_census_token(d) == "dead_letter=0/0"
+  for i in range(3):
+    jq.upsert_queue_dead_letter(
+      d, kind="ingest", identity=f"/r/{i}", attempt=5, reason="fail"
+    )
+  for _ in range(20):
+    jq.upsert_queue_dead_letter(
+      d, kind="day_close", identity="2026-01-01", attempt=5, reason="x"
+    )
+  assert jq.dead_letter_census_token(d) == "dead_letter=3/1"
+
+
+def test_health_token_persist_age_and_error_type(monkeypatch):
+  """E7: persist= lists every writer; '-' before success; error type only."""
+  from hpcperfstats.dbload.lib import sync_timedb_write_behind as wb
+
+  ok = wb.WriteBehindWriter(name="b-writer", write_fn=lambda f: None)
+  bad = wb.WriteBehindWriter(name="a-writer", write_fn=lambda f: None)
+  ok._ok_at = time.monotonic() - 12.4
+  bad._error = OSError(28, "No space left on device")
+  monkeypatch.setattr(wb, "iter_writers", lambda: [ok, bad])
+  assert wb.persist_census_token() == "persist=a-writer:-:OSError,b-writer:12"
+  monkeypatch.setattr(wb, "iter_writers", list)
+  assert wb.persist_census_token() == "persist=-"
+
+
+def test_health_token_codon_respawn_counts_each_replacement(monkeypatch):
+  """E7: codon_respawn_n counts every replaced Codon worker process."""
+  from hpcperfstats.dbload.lib import sync_timedb_codon_bridge as cb
+
+  monkeypatch.setattr(cb, "_respawn_n", 0)
+  monkeypatch.setattr(cb, "_spawn_codon_worker", lambda: {"proc": "new"})
+  worker = {"proc": "old"}
+  threads = [
+    threading.Thread(target=cb._respawn_codon_worker, args=(worker,))
+    for _ in range(8)
+  ]
+  for t in threads:
+    t.start()
+  for t in threads:
+    t.join()
+  assert worker["proc"] == "new"
+  assert cb.format_codon_respawn_census_token() == "codon_respawn_n=8"
+
+
+def test_health_token_sealed_map_queue_depth(monkeypatch):
+  """E7: sealed_map_q counts worker items queued or running."""
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  monkeypatch.setattr(smm, "_REBUILD_PENDING", set())
+  monkeypatch.setattr(smm, "_start_worker", lambda: None)
+  monkeypatch.setattr(smm, "_REBUILD_QUEUE", __import__("queue").Queue())
+  assert smm._enqueue_worker_item(("rebuild", "/a.tar.zst"))
+  assert smm._enqueue_worker_item(("prefix", "/b.tar.zst"))
+  assert not smm._enqueue_worker_item(("rebuild", "/a.tar.zst"))
+  assert smm.sealed_map_queue_census_token() == "sealed_map_q=2"
+
+
+def test_health_token_populate_queue_pending_and_running(monkeypatch, tmp_path):
+  """E7: populate_q=<pending>/<running> from the process members store."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_members_coord as coord
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    SyncTimedbArchiveMembersStore,
+  )
+
+  store = SyncTimedbArchiveMembersStore(str(tmp_path))
+  monkeypatch.setattr(coord, "get_process_archive_members_store", lambda: store)
+  for day in ("2026-01-01", "2026-01-02", "2026-01-03"):
+    store.enqueue_populate({"day_token": day})
+  first = store.dequeue_populate(timeout_s=0.01)
+  second = store.dequeue_populate(timeout_s=0.01)
+  assert coord.populate_queue_census_token() == "populate_q=1/2"
+  store.complete_populate_job(first)
+  store.requeue_populate_job(second)
+  assert coord.populate_queue_census_token() == "populate_q=2/0"
+  monkeypatch.setattr(coord, "get_process_archive_members_store", lambda: None)
+  assert coord.populate_queue_census_token() == "populate_q=0/0"
+
+
+def test_health_token_integrity_counts_current_checks(monkeypatch, tmp_path):
+  """E7: integrity=<ok>/<failed>/<unchecked>/<oldest_age_s>, '-' before."""
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  monkeypatch.setattr(smm, "_INTEGRITY_SNAPSHOT", None)
+  assert smm.integrity_census_token() == "integrity=-"
+  names = []
+  for day in ("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"):
+    (tmp_path / f"{day}.tar.zst").write_bytes(day.encode())
+    names.append(f"{day}.tar.zst")
+  now = time.time()
+
+  def _entry(day: str, status: str, age: float) -> dict:
+    return {
+      "zst_identity": smm.archive_identity(str(tmp_path / f"{day}.tar.zst")),
+      "status": status,
+      "checked_at": now - age,
+    }
+
+  census = {
+    "2026-01-01": _entry("2026-01-01", "ok", 100.0),
+    "2026-01-02": _entry("2026-01-02", "failed", 7200.0),
+    # Changed since its check: unchecked again.
+    "2026-01-03": dict(_entry("2026-01-03", "ok", 5.0), zst_identity={}),
+  }
+  smm._note_integrity_snapshot(str(tmp_path), names, census)
+  ok, failed, unchecked, age = (
+    smm.integrity_census_token().split("=")[1].split("/")
+  )
+  assert (ok, failed, unchecked) == ("1", "1", "2")
+  assert 7199 <= int(age) <= 7300
+  smm._note_integrity_snapshot(str(tmp_path), names, {})
+  assert smm.integrity_census_token() == "integrity=0/0/4/-"
+
+
+def test_health_token_every_e7_token_on_the_real_census_line(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """E7: the reconstruct-coordinator census line carries all E7 tokens."""
+  lines: list[str] = []
+  barrier = qo.SubsystemShutdownBarrier(["reconstruct-coordinator"])
+  monkeypatch.setattr(
+    qo, "_idle_reconstruct_pass", lambda *a, **k: barrier.draining.set()
+  )
+  monkeypatch.setattr(
+    qo.jq, "queue_census", lambda c: {"ingest": {"inflight": 0, "queued": 1}}
+  )
+  monkeypatch.setattr(qo, "_emit_progress_report_if_due", lambda *a, **k: None)
+  fresh_stages.stage_mark("2026-01-02", "seal")
+  try:
+    qo._reconstruct_coordinator_loop(
+      client=None,
+      directory=str(tmp_path),
+      tgz_archive_dir=str(tmp_path),
+      poll_s=0.01,
+      barrier=barrier,
+      rescan_mtime_days=1,
+      startdate=None,
+      enddate=None,
+      run_once=False,
+      run_once_exit=threading.Event(),
+      busy_flags={},
+      busy_lock=threading.Lock(),
+      log_fn=lambda msg, *a, **k: lines.append(str(msg)),
+    )
+  finally:
+    fresh_stages.stage_clear()
+  census = [m for m in lines if m.startswith("queue_orchestrator census ")]
+  assert len(census) == 1, lines
+  tokens = _tokens(census[0])
+  assert all(k in tokens for k in _E7_TOKENS), tokens
+  assert tokens["dc_stage"].startswith("2026-01-02:seal:")
+  assert tokens["dead_letter"] == "0/0"
+  assert " " not in "".join(tokens[k] for k in _E7_TOKENS)

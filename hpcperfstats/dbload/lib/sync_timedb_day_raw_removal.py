@@ -66,6 +66,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
 from hpcperfstats.dbload.lib.sync_timedb_ingest_readiness import (
   filter_paths_head_ingested,
 )
+from hpcperfstats.dbload.lib.sync_timedb_liveness import stage_heartbeat
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
   save_persistence_document,
@@ -2303,6 +2304,7 @@ class _DayRawRemovalState:
       (1, 0)
       >>> shutil.rmtree(d)
     """
+    stage_heartbeat(self.day_date.isoformat())
     fp = _path_fingerprint(path)
     entry = {
       "path": path,
@@ -2948,7 +2950,9 @@ class _DayRawRemovalState:
       if os.path.isfile(sealed):
         sealed_members, sealed_path = sealed_members_lookup(sealed), sealed
         break
+    day_iso = self.day_date.isoformat()
     for path in sorted(entries.keys()):
+      stage_heartbeat(day_iso)
       if max_deletes and deleted >= max_deletes:
         break
       with self._lock:

@@ -1647,6 +1647,22 @@ def requeue_populate_queue_job(job: Any) -> None:
   store.requeue_populate_job(job)
 
 
+def populate_queue_census_token() -> str:
+  """
+  Return the census token ``populate_q=<pending>/<running>``.
+
+  Returns:
+    str: The token; ``populate_q=0/0`` without a process members store.
+
+  Examples:
+    >>> populate_queue_census_token()
+    'populate_q=0/0'
+  """
+  store = get_process_archive_members_store()
+  pending, running = (0, 0) if store is None else store.populate_queue_depth()
+  return f"populate_q={pending}/{running}"
+
+
 def archive_members_populate_queue_claim(*, timeout_s: float = 1.0) -> Any:
   """
   Blocking pop for populate-pool workers.

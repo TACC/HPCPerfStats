@@ -2918,6 +2918,36 @@ def _seal_guard_outcome(
   return None
 
 
+def _stage_mark(
+  day_token: str, stage: str, log_fn: Callable[..., None] | None
+) -> None:
+  """
+  Enter a day_close stage: record it for ``dc_stage``, log ``stage_enter``.
+
+  Every stage path of a day_close job calls this (the job's ``finally``
+  drops the entry, ``clears_day_close_stage``).
+
+  Args:
+    day_token (str): ``YYYY-MM-DD``.
+    stage (str): A ``DAY_CLOSE_STAGES`` entry (anything else raises).
+    log_fn (Callable[..., None] | None): Logger.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _stage_mark("2026-01-02", "seal", lambda *a, **k: None)
+    >>> live.dc_stage_token().startswith("dc_stage=2026-01-02:seal:")
+    True
+    >>> live.stage_clear()
+  """
+  live.stage_mark(day_token, stage)
+  _log(
+    f"queue_orchestrator day_close stage_enter day={day_token} stage={stage}",
+    log_fn=log_fn,
+  )
+
+
 def _day_close_migrate_legacy_gz(
   tar_path: str,
   *,
@@ -2987,10 +3017,7 @@ def _day_close_migrate_legacy_gz(
   head = (
     f"queue_orchestrator day_close stage_exit day={day_token} stage={stage}"
   )
-  _log(
-    f"queue_orchestrator day_close stage_enter day={day_token} stage={stage}",
-    log_fn=log_fn,
-  )
+  _stage_mark(day_token, "migrate_legacy_gz", log_fn)
 
   def _yield(reason: str) -> str:
     """
@@ -3134,6 +3161,7 @@ def _day_close_migrate_legacy_gz(
   return "legacy_gz_fail"
 
 
+@live.clears_day_close_stage
 def _run_day_close_job(
   identity: str,
   *,
@@ -3219,11 +3247,7 @@ def _run_day_close_job(
   # Without an open tar this check lists the day's raw once per zst and
   # manifest identity (DE-35 adoption): say so before it runs.
   if not os.path.isfile(tar_path):
-    _log(
-      f"queue_orchestrator day_close stage_enter day={day_token} "
-      "stage=complete_check",
-      log_fn=log_fn,
-    )
+    _stage_mark(day_token, "complete_check", log_fn)
   if jr.day_close_is_complete(
     tar_path,
     calendar_day=cal,
@@ -3319,10 +3343,7 @@ def _run_day_close_job(
       """
       nonlocal stage
       stage = name
-      _log(
-        f"queue_orchestrator day_close stage_enter day={day_token} stage={name}",
-        log_fn=log_fn,
-      )
+      _stage_mark(day_token, name, log_fn)
 
     def _stage_exit(name: str, *, result: str, reason: str = "") -> None:
       """
@@ -8064,6 +8085,7 @@ def _ingest_coordinator_loop(
   last_stuck_recycle = 0.0
   try:
     while True:
+      live.coord_beat("ingest")
       draining = barrier.draining.is_set() or shutdown_requested()
       if draining:
         barrier.draining.set()
@@ -8333,6 +8355,7 @@ def _append_coordinator_loop(
   last_reap = time.monotonic()
   try:
     while True:
+      live.coord_beat("append")
       draining = barrier.draining.is_set() or shutdown_requested()
       if draining:
         barrier.draining.set()
@@ -8433,6 +8456,7 @@ def _day_close_coordinator_loop(
   last_reap = time.monotonic()
   try:
     while True:
+      live.coord_beat("day_close")
       draining = barrier.draining.is_set() or shutdown_requested()
       if draining:
         barrier.draining.set()
@@ -8582,24 +8606,51 @@ def _raw_stats_files_on_disk_token(
   return "" if n is None else f" raw_stats_files_on_disk={n}"
 
 
-def _census_health_tokens() -> str:
+def _census_health_tokens(directory: str) -> str:
   """
-  Return the census liveness tokens: clock and lifetime totals.
+  Return the census liveness tokens: clock, lifetime totals and health.
 
   Call once per census line (``census_gap_s`` restarts on each call).
 
+  Args:
+    directory (str): Archive data directory (queue dead letters).
+
   Returns:
     str: ``uptime_s= census_gap_s= total_day_complete= total_tar_delete=
-    total_dead_letter= total_gate_skip= total_ingest_handoff=``.
+    total_dead_letter= total_gate_skip= total_ingest_handoff= coord_idle_s=
+    dc_stage= dead_letter= persist= codon_respawn_n= sealed_map_q=
+    populate_q= integrity=``.
 
   Examples:
-    >>> _census_health_tokens().split()[2].startswith("total_day_complete=")
-    True
+    >>> _census_health_tokens("/nonexistent").split()[2].split("=")[0]
+    'total_day_complete'
   """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+    populate_queue_census_token,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
+    format_codon_respawn_census_token,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    integrity_census_token,
+    sealed_map_queue_census_token,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_write_behind import (
+    persist_census_token,
+  )
+
   return " ".join(
     (
       live.census_clock_tokens(),
       progress.get_progress_state().totals_token(),
+      live.coord_idle_token(),
+      live.dc_stage_token(),
+      jq.dead_letter_census_token(directory),
+      persist_census_token(),
+      format_codon_respawn_census_token(),
+      sealed_map_queue_census_token(),
+      populate_queue_census_token(),
+      integrity_census_token(),
     )
   )
 
@@ -8727,7 +8778,7 @@ def _reconstruct_coordinator_loop(
           raw_tok += space.census_token(cfg.get_daily_archive_dir_path())
           raw_tok += jq.space_parked_census_token(directory)
           raw_tok += format_legacy_gz_census_token()
-          health_tok = _census_health_tokens()
+          health_tok = _census_health_tokens(directory)
           _log(
             f"queue_orchestrator census {jq.format_queue_census(census)} total_ingested={total_ingested} total_completed={total_completed}{' ' + busy_tok if busy_tok else ''}{mem_tok} {writers_tok}{put_tok}{codon_tok}{raw_tok}{census_tok} {health_tok}",
             log_fn=log_fn,

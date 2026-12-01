@@ -2891,6 +2891,30 @@ def space_parked_census_token(archive_data_dir: str) -> str:
   return f" parked_space={n}" if n else ""
 
 
+def dead_letter_census_token(archive_data_dir: str) -> str:
+  """
+  Return the census token ``dead_letter=<live>/<terminal>``.
+
+  Live entries (cooldown or space park) wait for a readmit; terminal ones
+  need their resolution (quarantine, or an operator for a day).
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+
+  Returns:
+    str: The token; ``dead_letter=0/0`` without a sidecar.
+
+  Examples:
+    >>> dead_letter_census_token("/nope")
+    'dead_letter=0/0'
+  """
+  entries = (
+    _dead_letter_index(archive_data_dir).values() if archive_data_dir else ()
+  )
+  terminal = sum(1 for e in entries if e.get("terminal"))
+  return f"dead_letter={len(entries) - terminal}/{terminal}"
+
+
 def mark_dead_letters_readmitted(
   archive_data_dir: str,
   keys: list[tuple[str, str]],

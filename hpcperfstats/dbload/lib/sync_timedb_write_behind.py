@@ -734,6 +734,32 @@ def iter_writers() -> list[WriteBehindWriter]:
   return live
 
 
+def persist_census_token() -> str:
+  """
+  Return the census token ``persist=<name>:<age_s>[:<error type>],...``.
+
+  One item per writer (sorted by name): seconds since its last successful
+  write (``-`` before the first) and, while its latest write failed, the
+  exception type name.
+
+  Returns:
+    str: The token; ``persist=-`` when no writer exists.
+
+  Examples:
+    >>> w = WriteBehindWriter(name="doctest-writer", write_fn=lambda f: None)
+    >>> "doctest-writer:-" in persist_census_token()
+    True
+  """
+  items = []
+  for writer in sorted(iter_writers(), key=lambda w: w.name):
+    age, err = writer.health()
+    item = f"{writer.name}:{'-' if age is None else int(age)}"
+    if err is not None:
+      item += ":" + err.split("(", 1)[0]
+    items.append(item)
+  return "persist=" + (",".join(items) or "-")
+
+
 def reset_write_behind_for_tests(*, flush: bool = True) -> None:
   """
   Stop all writers and forget all stores (tests; ``flush=False`` = crash).
