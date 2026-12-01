@@ -171,14 +171,29 @@ def test_docker_compose_json_file_logging_rotated():
   assert 'max-file: "3"' in content
   for service in [
     "web",
-    "pipeline",
     "valkey",
     "proxy",
     "db",
     "rabbitmq",
   ]:
     assert f"{service}:" in content
-  assert content.count("logging: *hpc-logging") == 6
+  assert content.count("logging: *hpc-logging") == 5
+  # Podman ignores max-file and truncates at max-size, so the anchor comment
+  # must not promise rotation.
+  anchor_comment = content.split("x-logging: &hpc-logging", 1)[0]
+  assert "Podman ignores" in anchor_comment and "truncat" in anchor_comment
+  services = yaml.safe_load(content)["services"]
+  for service in ["web", "valkey", "proxy", "db", "rabbitmq"]:
+    logging = services[service]["logging"]
+    assert logging["driver"] == "json-file"
+    assert logging["options"]["max-size"] == "100m"
+  # Pipeline alone keeps a larger log (>= 30 h at measured rates) so the
+  # sync_timedb verify tiers can read back to the previous tier.
+  pipeline_logging = services["pipeline"]["logging"]
+  assert pipeline_logging == {
+    "driver": "json-file",
+    "options": {"max-size": "500m"},
+  }
   # Anchors do not cross files: the legacy copy target spells logging out.
   legacy = (repo_root / "docker-compose.pg15-primary.yaml").read_text()
   db_pg18 = legacy.split("  db_pg18:\n", 1)[1]

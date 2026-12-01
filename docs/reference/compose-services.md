@@ -458,7 +458,16 @@ SIGTERM-driven exit 143 is the T0 expectation in [Verify sync_timedb after a dep
 
 ## Logging
 
-`docker-compose.yaml` uses the `json-file` logging driver with `max-size: 100m` and `max-file: 3`, so stdout stays available to Compose and does not flood host syslog or journald.
+Every service uses the `json-file` logging driver, so stdout stays available to Compose and does not flood host syslog or journald.
+
+| Service                                    | Options                                                       | History under Podman                                                       |
+| ------------------------------------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `pipeline`                                 | `max-size: 500m` (its own block)                              | 500 MB: 11-14 days at the measured 1.5-1.9 MB/h, over 24 h even at 20 MB/h |
+| `web`, `valkey`, `proxy`, `db`, `rabbitmq` | `max-size: 100m`, `max-file: 3` (shared `hpc-logging` anchor) | 100 MB                                                                     |
+
+Podman ignores `max-file` and truncates the log file when it reaches `max-size` instead of rotating it, so `max-size` is the whole history `podman logs` can return; Docker rotates and keeps `max-file` files.
+The `pipeline` limit is larger so the [sync_timedb verify tiers](../how-to/operate/verify-sync-timedb.md) can read back to the previous tier and to the boot lines.
+A changed limit applies when the container is recreated.
 
 ## Development launch overrides
 
