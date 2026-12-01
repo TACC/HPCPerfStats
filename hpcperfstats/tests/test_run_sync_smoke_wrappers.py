@@ -1,0 +1,984 @@
+"""Host tests for ``tests/run_sync_timedb_smoke.sh`` and ``tests/run_deploy_smoke.sh``.
+
+Each test copies both wrappers and the real ``tests/sync_smoke/suite.py``
+into a throwaway checkout and runs them with a fake ``bin`` directory first
+on ``PATH`` (``podman``, ``systemd-run``, ``systemctl``, ``flock``,
+``sleep``, ``getenforce``, ``id``) and a fake ``tests/run_site_smoke.sh``.
+The ``podman`` stub answers ``ps`` / ``inspect`` / ``logs`` / ``exec`` and,
+for ``podman run``, maps the ``-v`` bind mounts back to host paths: the
+analyzer is faked (it writes a report and prints the contract exit line),
+while ``python3 -m sync_smoke suite`` runs the real ``suite.py`` on the host
+Python. Every stub appends to ``STUB_STATE/order`` so tests can check what
+happened before what (no lock during the T0 wait).
+
+Attributes:
+  CHECKOUT (Path): Git checkout root.
+  IMAGE (str): Pipeline image ID the ``podman inspect`` stub reports.
+  WEB_COMMIT (str): Commit in the web container's ``build_identity.json``.
+  _PODMAN_STUB (str): Python source of the ``podman`` stub.
+  _SH_STUBS (dict[str, str]): Other stub command names to ``/bin/sh`` body.
+  _SITE_STUB (str): ``/bin/sh`` body of the fake ``run_site_smoke.sh``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+CHECKOUT = Path(__file__).resolve().parents[2]
+IMAGE = "0123456789ab" + "d" * 52
+WEB_COMMIT = "c0ffee1234567"
+
+_PODMAN_STUB = r"""
+import json, os, subprocess, sys
+S = os.environ["STUB_STATE"]
+args = sys.argv[1:]
+with open(os.path.join(S, "order"), "a") as fh:
+  fh.write("podman " + " ".join(args[:1]) + "\n")
+with open(os.path.join(S, "podman_calls"), "a") as fh:
+  fh.write(json.dumps(args) + "\n")
+cmd = args[0]
+if cmd == "ps":
+  ps = os.path.join(S, "ps")
+  if os.path.exists(ps):
+    sys.stdout.write(open(ps).read())
+  else:
+    print("p_web_1 web\np_pipeline_1 pipeline\np_db_1 db")
+elif cmd == "inspect":
+  print(os.environ["STUB_STARTED"], os.environ["STUB_IMAGE"])
+elif cmd == "logs":
+  print("2026-11-30T12:00:01.000000000Z [sync_timedb:thread:main] boot")
+elif cmd == "exec":
+  if "cat" in args:
+    print('{"commit": "%s", "built_at": "x"}' % os.environ["STUB_WEB_COMMIT"])
+  else:
+    sys.stdin.read()
+    if os.environ.get("STUB_FACTS_RC", "0") != "0":
+      sys.exit(int(os.environ["STUB_FACTS_RC"]))
+    print('{"schema_version": 1}')
+elif cmd == "run":
+  mounts = []
+  rest = []
+  i = 1
+  while i < len(args):
+    if args[i] == "-v":
+      src, dst = args[i + 1].split(":")[:2]
+      mounts.append((dst, src))
+      i += 2
+    else:
+      rest.append(args[i])
+      i += 1
+  mounts.sort(key=lambda m: -len(m[0]))
+  def host(path):
+    for dst, src in mounts:
+      if path == dst or path.startswith(dst + "/"):
+        return src + path[len(dst):]
+    return path
+  mod = rest.index("-m")
+  sub = rest[mod + 2]
+  tail = [host(a) for a in rest[mod + 3:]]
+  if sub == "analyze":
+    tier_dir = tail[tail.index("--tier-dir") + 1]
+    if not os.environ.get("STUB_ANALYZE_NO_LINE"):
+      with open(os.path.join(tier_dir, "report.json"), "w") as fh:
+        fh.write("{}\n")
+      code = os.environ.get("STUB_ANALYZE_EXIT", "0")
+      cdir = rest[rest.index("--tier-dir") + 1]
+      print(f"sync-smoke: exit={code} report={cdir}/report.json")
+  else:
+    harness = dict((d, s) for d, s in mounts)["/srv/sync_smoke_harness/sync_smoke"]
+    code = (
+      "import sys; sys.path.insert(0, sys.argv[1]);"
+      "from sync_smoke import suite; sys.exit(suite.main(sys.argv[2:]))"
+    )
+    rc = subprocess.run(
+      [os.environ["STUB_PYTHON"], "-c", code, os.path.dirname(harness), *tail]
+    ).returncode
+    sys.exit(rc)
+"""
+
+_SH_STUBS = {
+  "id": 'echo "${STUB_UID:-0}"\n',
+  "getenforce": 'echo "${STUB_SELINUX:-Disabled}"\n',
+  "sleep": 'echo "sleep $*" >>"$STUB_STATE/order"\n',
+  "flock": (
+    'echo "flock $*" >>"$STUB_STATE/order"\n'
+    'echo "$*" >>"$STUB_STATE/flock_calls"\n'
+    'exit "${STUB_FLOCK_RC:-0}"\n'
+  ),
+  "systemctl": (
+    'echo "$*" >>"$STUB_STATE/systemctl_calls"\n'
+    'case "$1" in\n'
+    '  list-units) [ ! -f "$STUB_STATE/units" ] || cat "$STUB_STATE/units" ;;\n'
+    '  list-timers) echo "NEXT LEFT UNIT" ;;\n'
+    "esac\n"
+  ),
+  "systemd-run": (
+    'echo "systemd-run" >>"$STUB_STATE/order"\n'
+    'for a in "$@"; do printf \'%s\\n\' "$a"; done >>"$STUB_STATE/systemd_run"\n'
+    'echo "--END--" >>"$STUB_STATE/systemd_run"\n'
+    'exit "${STUB_SYSTEMD_RUN_RC:-0}"\n'
+  ),
+}
+
+_SITE_STUB = r"""S="$STUB_STATE"
+echo "site $*" >>"$S/order"
+printf '%s\n' "$*" >>"$S/site_calls"
+if [ -n "${STUB_SITE_NO_LINE:-}" ]; then exit 3; fi
+ts=20261130T121500Z
+mkdir -p "test_runs/site_smoke/$ts"
+echo '{"site": true}' >"test_runs/site_smoke/$ts/report.json"
+echo '# site' >"test_runs/site_smoke/$ts/report.md"
+echo "Report: $PWD/test_runs/site_smoke/$ts/report.md"
+echo "site-smoke: exit=${STUB_SITE_EXIT:-0} tier=smoke profile=non-staff image=match deploy_skew=ok report=test_runs/site_smoke/$ts/report.json"
+exit "${STUB_SITE_EXIT:-0}"
+"""
+
+
+def deploy_id_for(started: int, image: str = IMAGE) -> str:
+  """Compute the deploy id the suite derives from StartedAt and the image.
+
+  Args:
+    started (int): Pipeline StartedAt (unix).
+    image (str): Pipeline image ID.
+
+  Returns:
+    str: ``<UTC YYYYMMDDTHHMMSSZ>-<image 12>``.
+  """
+  stamp = datetime.fromtimestamp(started, UTC).strftime("%Y%m%dT%H%M%SZ")
+  return f"{stamp}-{image[:12]}"
+
+
+class Rig:
+  """Throwaway checkout, fake bin dir and stub state for wrapper runs.
+
+  Attributes:
+    root (Path): Fake checkout base directory.
+    bin (Path): Stub directory placed first on ``PATH``.
+    state (Path): Stub record directory (``STUB_STATE``).
+    keys (Path): Key dir passed as ``HPC_SITE_SMOKE_KEY_DIR``.
+    started (int): StartedAt the ``podman inspect`` stub reports.
+    env (dict[str, str]): Environment for the wrapper processes.
+  """
+
+  def __init__(self, tmp_path: Path) -> None:
+    """Create the checkout, stubs and default environment under ``tmp_path``.
+
+    Args:
+      tmp_path (Path): pytest temporary directory.
+
+    Returns:
+      None
+    """
+    self.root = tmp_path / "checkout"
+    tests = self.root / "tests"
+    (tests / "sync_smoke").mkdir(parents=True)
+    (tests / "site_smoke").mkdir()
+    for name in ("run_sync_timedb_smoke.sh", "run_deploy_smoke.sh"):
+      shutil.copy2(CHECKOUT / "tests" / name, tests / name)
+    for name in ("suite.py", "suite_schema.json"):
+      shutil.copy2(
+        CHECKOUT / "tests" / "sync_smoke" / name, tests / "sync_smoke"
+      )
+    for name in ("__init__.py", "__main__.py", "collect_facts.py"):
+      (tests / "sync_smoke" / name).write_text("# stub\n")
+    (tests / "site_smoke" / "__init__.py").write_text("# stub\n")
+    site = tests / "run_site_smoke.sh"
+    site.write_text(f"#!/bin/sh\n{_SITE_STUB}")
+    site.chmod(0o755)
+    self.bin = tmp_path / "bin"
+    self.bin.mkdir()
+    for name, body in _SH_STUBS.items():
+      self._stub(name, f"#!/bin/sh\n{body}")
+    self._stub("podman", f"#!{sys.executable}\n{_PODMAN_STUB}")
+    self.state = tmp_path / "state"
+    self.state.mkdir()
+    self.keys = tmp_path / "keys"
+    self.keys.mkdir(mode=0o700)
+    self.started = int(time.time()) - 100
+    self.env = {
+      "PATH": f"{self.bin}:/usr/bin:/bin",
+      "HOME": str(tmp_path / "home"),
+      "LANG": "C",
+      "STUB_STATE": str(self.state),
+      "STUB_IMAGE": IMAGE,
+      "STUB_WEB_COMMIT": WEB_COMMIT,
+      "STUB_PYTHON": sys.executable,
+      "HPC_SITE_SMOKE_KEY_DIR": str(self.keys),
+      "HPC_SITE_SMOKE_LOCK": str(tmp_path / "smoke.lock"),
+    }
+
+  def _stub(self, name: str, text: str) -> None:
+    """Write an executable stub.
+
+    Args:
+      name (str): Command name.
+      text (str): Full script text including the shebang.
+
+    Returns:
+      None
+    """
+    path = self.bin / name
+    path.write_text(text)
+    path.chmod(0o755)
+
+  @property
+  def deploy_id(self) -> str:
+    """Deploy id of the stubbed running pipeline.
+
+    Returns:
+      str: Deploy id.
+    """
+    return deploy_id_for(self.started, self.env["STUB_IMAGE"])
+
+  @property
+  def suite_root(self) -> Path:
+    """``test_runs/deploy_smoke`` of the fake checkout.
+
+    Returns:
+      Path: Deploy smoke root.
+    """
+    return self.root / "test_runs" / "deploy_smoke"
+
+  def write_key(self) -> None:
+    """Store a non-staff test key in the key dir.
+
+    Returns:
+      None
+    """
+    key = self.keys / "nonstaff.key"
+    key.write_text("k" * 32 + "\n")
+    key.chmod(0o600)
+
+  def run(
+    self, script: str, *args: str, stdin: int | None = None, **env: str
+  ) -> subprocess.CompletedProcess:
+    """Run one copied wrapper from the checkout.
+
+    Args:
+      script (str): ``run_sync_timedb_smoke.sh`` or ``run_deploy_smoke.sh``.
+      *args (str): Wrapper arguments.
+      stdin (int | None): File descriptor for stdin (a pty slave); devnull
+        when None.
+      **env (str): Extra environment variables.
+
+    Returns:
+      subprocess.CompletedProcess: Finished process (text mode).
+    """
+    full_env = {**self.env, "STUB_STARTED": str(self.started), **env}
+    return subprocess.run(
+      ["bash", str(self.root / "tests" / script), *args],
+      stdin=subprocess.DEVNULL if stdin is None else stdin,
+      cwd=self.root,
+      env=full_env,
+      capture_output=True,
+      text=True,
+      timeout=120,
+      check=False,
+    )
+
+  def sync(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+    """Run the sync wrapper.
+
+    Args:
+      *args (str): Wrapper arguments.
+      **env (str): Extra environment variables.
+
+    Returns:
+      subprocess.CompletedProcess: Finished process.
+    """
+    return self.run("run_sync_timedb_smoke.sh", *args, **env)
+
+  def suite(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+    """Run the deploy smoke suite wrapper.
+
+    Args:
+      *args (str): Wrapper arguments.
+      **env (str): Extra environment variables.
+
+    Returns:
+      subprocess.CompletedProcess: Finished process.
+    """
+    return self.run("run_deploy_smoke.sh", *args, **env)
+
+  def lines(self, name: str) -> list[str]:
+    """Return a stub record file's lines (empty when absent).
+
+    Args:
+      name (str): Record file name under ``STUB_STATE``.
+
+    Returns:
+      list[str]: Lines.
+    """
+    path = self.state / name
+    return path.read_text().splitlines() if path.exists() else []
+
+  def podman_calls(self, cmd: str) -> list[list[str]]:
+    """Return the argv of every ``podman <cmd>`` call.
+
+    Args:
+      cmd (str): Podman sub-command (``run``, ``logs``, ...).
+
+    Returns:
+      list[list[str]]: Argument lists after ``podman``.
+    """
+    calls = [json.loads(line) for line in self.lines("podman_calls")]
+    return [c for c in calls if c[0] == cmd]
+
+  def analyze_argv(self) -> list[str]:
+    """Return the argv of the single analyzer ``podman run``.
+
+    Returns:
+      list[str]: Arguments after ``podman``.
+    """
+    runs = [c for c in self.podman_calls("run") if "analyze" in c]
+    assert len(runs) == 1, runs
+    return runs[0]
+
+  def systemd_runs(self) -> list[list[str]]:
+    """Return the argv of every ``systemd-run`` call.
+
+    Returns:
+      list[list[str]]: Argument lists.
+    """
+    calls, cur = [], []
+    for line in self.lines("systemd_run"):
+      if line == "--END--":
+        calls.append(cur)
+        cur = []
+      else:
+        cur.append(line)
+    return calls
+
+  def state_doc(self, deploy_id: str | None = None) -> dict:
+    """Read ``suite.json`` of a deploy.
+
+    Args:
+      deploy_id (str | None): Deploy id; the running one when None.
+
+    Returns:
+      dict: Parsed document.
+    """
+    path = self.suite_root / (deploy_id or self.deploy_id) / "suite.json"
+    return json.loads(path.read_text())
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+  """Provide a fresh stubbed checkout.
+
+  Args:
+    tmp_path (Path): pytest temporary directory.
+
+  Returns:
+    Rig: The rig.
+  """
+  return Rig(tmp_path)
+
+
+def _value(argv: list[str], flag: str) -> str:
+  """Return the value after ``flag`` in ``argv``.
+
+  Args:
+    argv (list[str]): Argument list.
+    flag (str): Option name.
+
+  Returns:
+    str: Its value.
+  """
+  return argv[argv.index(flag) + 1]
+
+
+# run_sync_timedb_smoke.sh
+
+
+def test_sync_t0_waits_without_the_lock(rig: Rig, tmp_path: Path) -> None:
+  result = rig.sync("--tier", "t0", "--deploy-dir", str(tmp_path / "d"))
+  assert result.returncode == 0, result.stderr
+  order = rig.lines("order")
+  sleeps = [i for i, line in enumerate(order) if line.startswith("sleep ")]
+  flocks = [i for i, line in enumerate(order) if line.startswith("flock ")]
+  assert len(sleeps) == 1
+  assert sleeps[0] < flocks[0]
+  assert 780 <= int(order[sleeps[0]].split()[1]) <= 800
+  assert "--now" not in rig.analyze_argv()
+
+
+def test_sync_now_skips_the_wait_and_tells_the_analyzer(
+  rig: Rig, tmp_path: Path
+) -> None:
+  result = rig.sync(
+    "--tier", "t0", "--deploy-dir", str(tmp_path / "d"), "--now"
+  )
+  assert result.returncode == 0, result.stderr
+  assert not [o for o in rig.lines("order") if o.startswith("sleep")]
+  assert rig.analyze_argv()[-1] == "--now"
+
+
+def test_sync_capture_and_analyzer_argv(rig: Rig, tmp_path: Path) -> None:
+  deploy = tmp_path / "deploy_smoke" / rig.deploy_id
+  result = rig.sync("--tier", "t0", "--deploy-dir", str(deploy), "--now")
+  assert result.returncode == 0, result.stderr
+  deploy = deploy.resolve()
+  tier = deploy / "sync_t0"
+  assert (tier / "pipeline.log").stat().st_mode & 0o777 == 0o600
+  assert "[sync_timedb:thread:main]" in (tier / "pipeline.log").read_text()
+  assert json.loads((tier / "facts.json").read_text()) == {"schema_version": 1}
+  assert int((tier / "log_capture_end").read_text()) >= rig.started
+  assert deploy.stat().st_mode & 0o777 == 0o700
+  assert rig.podman_calls("logs") == [
+    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"]
+  ]
+  execs = [c for c in rig.podman_calls("exec") if "python3" in c]
+  assert execs == [
+    ["exec", "-i", "-u", "hpcperfstats", "p_pipeline_1", "python3", "-I", "-"]
+  ]
+  mount = f"/srv/deploy_smoke/{rig.deploy_id}"
+  tests = rig.root.resolve() / "tests"
+  assert rig.analyze_argv() == [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--entrypoint",
+    "python3",
+    "--user",
+    "0",
+    "-e",
+    "PYTHONPATH=/srv/sync_smoke_harness",
+    "-e",
+    "PYTHONDONTWRITEBYTECODE=1",
+    "-v",
+    f"{tests}/sync_smoke:/srv/sync_smoke_harness/sync_smoke:ro,rbind",
+    "-v",
+    f"{tests}/site_smoke:/srv/sync_smoke_harness/site_smoke:ro,rbind",
+    "-v",
+    f"{deploy}:{mount}:rbind",
+    IMAGE,
+    "-m",
+    "sync_smoke",
+    "analyze",
+    "--tier",
+    "t0",
+    "--tier-dir",
+    f"{mount}/sync_t0",
+    "--deploy-id",
+    rig.deploy_id,
+    "--started-at",
+    str(rig.started),
+    "--deploy-kind",
+    "full",
+    "--web-build",
+    WEB_COMMIT,
+    "--now",
+  ]
+  last = result.stdout.splitlines()[-1]
+  assert last == f"sync-smoke: exit=0 tier=t0 report={tier}/report.json"
+
+
+def test_sync_selinux_enforcing_relabels_binds(
+  rig: Rig, tmp_path: Path
+) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    STUB_SELINUX="Enforcing",
+  )
+  assert result.returncode == 0, result.stderr
+  mounts = [a for a in rig.analyze_argv() if a.startswith("/")]
+  assert [m.rsplit(":", 1)[1] for m in mounts if ":" in m] == [
+    "ro,z",
+    "ro,z",
+    "z",
+  ]
+
+
+def test_sync_t1_reads_since_previous_capture_end(
+  rig: Rig, tmp_path: Path
+) -> None:
+  deploy = tmp_path / "d"
+  (deploy / "sync_t0").mkdir(parents=True)
+  (deploy / "sync_t0" / "log_capture_end").write_text("1795850000\n")
+  result = rig.sync(
+    "--tier", "t1", "--deploy-dir", str(deploy), "--deploy-kind", "pool"
+  )
+  assert result.returncode == 0, result.stderr
+  assert not [o for o in rig.lines("order") if o.startswith("sleep")]
+  assert _value(rig.podman_calls("logs")[0], "--since") == "1795850000"
+  argv = rig.analyze_argv()
+  assert _value(argv, "--prev-tier-dir") == "/srv/deploy_smoke/d/sync_t0"
+  assert _value(argv, "--deploy-kind") == "pool"
+
+
+def test_sync_t2_prefers_t1_as_previous_tier(rig: Rig, tmp_path: Path) -> None:
+  deploy = tmp_path / "d"
+  for name in ("sync_t0", "sync_t1"):
+    (deploy / name).mkdir(parents=True)
+  result = rig.sync("--tier", "t2", "--deploy-dir", str(deploy))
+  assert result.returncode == 0, result.stderr
+  argv = rig.analyze_argv()
+  assert _value(argv, "--prev-tier-dir") == "/srv/deploy_smoke/d/sync_t1"
+  assert _value(rig.podman_calls("logs")[0], "--since") == str(rig.started)
+
+
+def test_sync_prev_tier_dir_outside_deploy_dir_is_refused(
+  rig: Rig, tmp_path: Path
+) -> None:
+  (tmp_path / "other").mkdir()
+  result = rig.sync(
+    "--tier",
+    "t1",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--prev-tier-dir",
+    str(tmp_path / "other"),
+  )
+  assert result.returncode == 3
+  assert "HARNESS-USAGE" in result.stderr
+
+
+def test_sync_lock_busy_is_harness_busy(rig: Rig, tmp_path: Path) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    STUB_FLOCK_RC="1",
+  )
+  assert result.returncode == 3
+  assert "HARNESS-BUSY" in result.stderr
+  assert rig.lines("flock_calls") == ["-n 9", "-w 600 9"]
+  assert not rig.podman_calls("logs")
+
+
+@pytest.mark.parametrize("code", ["1", "2"])
+def test_sync_exit_follows_the_analyzer(
+  rig: Rig, tmp_path: Path, code: str
+) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    STUB_ANALYZE_EXIT=code,
+  )
+  assert result.returncode == int(code)
+  assert result.stdout.splitlines()[-1].startswith(f"sync-smoke: exit={code} ")
+
+
+def test_sync_analyzer_without_exit_line_is_harness_error(
+  rig: Rig, tmp_path: Path
+) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    STUB_ANALYZE_NO_LINE="1",
+  )
+  assert result.returncode == 3
+  assert "HARNESS-NO-EXIT" in result.stderr
+  assert result.stdout.splitlines()[-1].startswith("sync-smoke: exit=3 ")
+
+
+def test_sync_failed_facts_still_runs_the_analyzer(
+  rig: Rig, tmp_path: Path
+) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    STUB_FACTS_RC="1",
+  )
+  assert result.returncode == 0, result.stderr
+  assert "facts collection" in result.stderr
+  assert not (tmp_path / "d" / "sync_t0" / "facts.json").exists()
+  rig.analyze_argv()
+
+
+def test_sync_refuses_non_root_without_project(
+  rig: Rig, tmp_path: Path
+) -> None:
+  result = rig.sync(
+    "--tier", "t0", "--deploy-dir", str(tmp_path / "d"), STUB_UID="1000"
+  )
+  assert result.returncode == 3
+  assert "HARNESS-NOT-ROOT" in result.stderr
+
+
+def test_sync_project_filters_podman_ps(rig: Rig, tmp_path: Path) -> None:
+  result = rig.sync(
+    "--tier",
+    "t0",
+    "--deploy-dir",
+    str(tmp_path / "d"),
+    "--now",
+    "--project",
+    "hpcperfstats-test",
+    STUB_UID="1000",
+  )
+  assert result.returncode == 0, result.stderr
+  ps = rig.podman_calls("ps")[0]
+  assert (
+    _value(ps, "--filter")
+    == "label=com.docker.compose.project=hpcperfstats-test"
+  )
+
+
+def test_sync_without_pipeline_is_harness_error(
+  rig: Rig, tmp_path: Path
+) -> None:
+  (rig.state / "ps").write_text("p_web_1 web\n")
+  result = rig.sync("--tier", "t0", "--deploy-dir", str(tmp_path / "d"))
+  assert result.returncode == 3
+  assert "HARNESS-NO-PIPELINE" in result.stderr
+
+
+def test_sync_missing_harness_is_harness_error(
+  rig: Rig, tmp_path: Path
+) -> None:
+  (rig.root / "tests" / "sync_smoke" / "collect_facts.py").unlink()
+  result = rig.sync("--tier", "t0", "--deploy-dir", str(tmp_path / "d"))
+  assert result.returncode == 3
+  assert "HARNESS-NO-HARNESS" in result.stderr
+
+
+# run_deploy_smoke.sh
+
+
+def test_print_deploy_id(rig: Rig) -> None:
+  rig.started = int(datetime(2026, 11, 30, 6, 7, 8, tzinfo=UTC).timestamp())
+  result = rig.suite("--print-deploy-id")
+  assert result.returncode == 0, result.stderr
+  assert result.stdout == "20261130T060708Z-0123456789ab\n"
+
+
+def test_print_deploy_id_without_pipeline_fails(rig: Rig) -> None:
+  (rig.state / "ps").write_text("")
+  result = rig.suite("--print-deploy-id")
+  assert result.returncode == 3
+  assert "HARNESS-NO-PIPELINE" in result.stderr
+
+
+def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--from-rebuild", "--deploy-id", rig.deploy_id)
+  assert result.returncode == 0, result.stderr
+  order = rig.lines("order")
+  first_sleep = order.index(next(o for o in order if o.startswith("sleep ")))
+  site_at = order.index(next(o for o in order if o.startswith("site ")))
+  first_flock = order.index(next(o for o in order if o.startswith("flock ")))
+  assert first_sleep < site_at < first_flock
+  assert rig.lines("site_calls") == [
+    "--tier smoke --profile non-staff --non-interactive --keep 48"
+  ]
+  deploy = rig.suite_root / rig.deploy_id
+  assert json.loads((deploy / "site_t0" / "report.json").read_text()) == {
+    "site": True
+  }
+  assert (deploy / "site_t0" / "report.md").is_file()
+  doc = rig.state_doc()
+  assert doc["t0"]["status"] == "done"
+  assert doc["t0"]["site"]["report_dir"] == "site_t0"
+  assert doc["t0"]["sync"] == {"exit": 0, "report_dir": "sync_t0"}
+  assert doc["t1"]["status"] == doc["t2"]["status"] == "scheduled"
+  assert doc["t1"]["unit"] == f"hpcperfstats-deploy-smoke-{rig.deploy_id}-t1"
+  last = result.stdout.splitlines()[-1]
+  assert last == (
+    f"deploy-smoke: exit=0 tier=t0 deploy_id={rig.deploy_id} "
+    f"suite=test_runs/deploy_smoke/{rig.deploy_id}/suite.json"
+  )
+
+
+def test_t0_schedules_t1_and_t2_at_absolute_times(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now")
+  assert result.returncode == 0, result.stderr
+  runs = rig.systemd_runs()
+  assert len(runs) == 2
+  for argv, tier, offset in zip(
+    runs, ("t1", "t2"), (4 * 3600, 86400), strict=True
+  ):
+    unit = f"hpcperfstats-deploy-smoke-{rig.deploy_id}-{tier}"
+    due = datetime.fromtimestamp(rig.started + offset, UTC)
+    assert argv[:9] == [
+      f"--unit={unit}",
+      f"--on-calendar={due:%Y-%m-%d %H:%M:%S} UTC",
+      "--timer-property=AccuracySec=1s",
+      "--collect",
+      "-p",
+      "User=root",
+      "--setenv=HOME=/root",
+      f"--setenv=PATH={rig.env['PATH']}",
+      f"--description=HPCPerfStats deploy smoke {tier} for {rig.deploy_id}",
+    ]
+    assert argv[9:11] == ["/bin/bash", "-c"]
+    assert argv[11] == (
+      f"cd {rig.root.resolve()} && tests/run_deploy_smoke.sh --tier {tier} "
+      f"--deploy-id {rig.deploy_id} --deploy-kind full"
+    )
+    assert f"stop {unit}.timer {unit}.service" in rig.lines("systemctl_calls")
+  doc = rig.state_doc()
+  assert doc["t2"]["due_at"] == (
+    f"{datetime.fromtimestamp(rig.started + 86400, UTC):%Y-%m-%dT%H:%M:%SZ}"
+  )
+
+
+def test_late_t0_schedules_past_due_tier_on_active(rig: Rig) -> None:
+  rig.write_key()
+  rig.started = int(time.time()) - 5 * 3600
+  result = rig.suite("--now")
+  assert result.returncode == 0, result.stderr
+  t1, t2 = rig.systemd_runs()
+  assert t1[1] == "--on-active=60"
+  assert t2[1].startswith("--on-calendar=")
+
+
+@pytest.mark.parametrize(
+  ("kind", "tiers"), [("interpreter", []), ("pool", ["t1"])]
+)
+def test_deploy_kind_limits_scheduled_tiers(
+  rig: Rig, kind: str, tiers: list[str]
+) -> None:
+  rig.write_key()
+  result = rig.suite("--now", "--deploy-kind", kind)
+  assert result.returncode == 0, result.stderr
+  units = [argv[0].rsplit("-", 1)[1] for argv in rig.systemd_runs()]
+  assert units == tiers
+  assert _value(rig.analyze_argv(), "--deploy-kind") == kind
+
+
+def test_missing_key_skips_site_part(rig: Rig) -> None:
+  result = rig.suite("--from-rebuild", "--now")
+  assert result.returncode == 1, result.stderr
+  assert not rig.lines("site_calls")
+  doc = rig.state_doc()
+  assert "--mint-only" in doc["t0"]["site"]["skipped_reason"]
+  assert doc["t0"]["sync"]["exit"] == 0
+  rig.analyze_argv()
+
+
+def test_manual_t0_passes_operator_site_options(rig: Rig) -> None:
+  result = rig.suite("--now", "--site-tier", "deep", "--site-profile", "full")
+  assert result.returncode == 0, result.stderr
+  assert rig.lines("site_calls") == ["--tier deep --profile full --keep 48"]
+
+
+def test_exit_is_max_of_site_and_sync(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now", STUB_SITE_EXIT="1", STUB_ANALYZE_EXIT="2")
+  assert result.returncode == 2
+  doc = rig.state_doc()
+  assert (doc["t0"]["site"]["exit"], doc["t0"]["sync"]["exit"]) == (1, 2)
+
+
+def test_site_without_exit_line_is_harness_error(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now", STUB_SITE_NO_LINE="1")
+  assert result.returncode == 3
+  assert "HARNESS-SITE-NO-EXIT" in result.stderr
+  assert rig.state_doc()["t0"]["site"]["exit"] == 3
+
+
+def test_t1_runs_non_interactive_site_and_sync_tier(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  result = rig.suite("--tier", "t1", "--deploy-id", rig.deploy_id)
+  assert result.returncode == 0, result.stderr
+  assert rig.lines("site_calls")[-1] == (
+    "--tier smoke --profile non-staff --non-interactive --keep 48"
+  )
+  analyze = [c for c in rig.podman_calls("run") if "analyze" in c][-1]
+  assert _value(analyze, "--tier") == "t1"
+  assert _value(analyze, "--prev-tier-dir").endswith("/sync_t0")
+  assert len(rig.systemd_runs()) == 2
+  doc = rig.state_doc()
+  assert doc["t0"]["status"] == doc["t1"]["status"] == "done"
+  assert doc["t2"]["status"] == "scheduled"
+  assert (rig.suite_root / rig.deploy_id / "site_t1" / "report.json").is_file()
+
+
+def test_tier_of_replaced_image_is_superseded_quietly(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  old_id = rig.deploy_id
+  sites = len(rig.lines("site_calls"))
+  rig.env["STUB_IMAGE"] = "fedcba987654" + "e" * 52
+  result = rig.suite("--tier", "t1", "--deploy-id", old_id)
+  assert result.returncode == 0, result.stderr
+  assert result.stdout.splitlines()[-1] == (
+    f"deploy-smoke: exit=0 tier=t1 deploy_id={old_id} superseded"
+  )
+  assert len(rig.lines("site_calls")) == sites
+  doc = rig.state_doc(old_id)
+  assert doc["t1"]["status"] == doc["t2"]["status"] == "superseded"
+  assert doc["t0"]["status"] == "done"
+  assert (rig.suite_root / old_id / "SUPERSEDED").is_file()
+
+
+def test_restart_with_same_image_keeps_the_deploy(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  old_id = rig.deploy_id
+  rig.started += 600
+  result = rig.suite("--tier", "t1", "--deploy-id", old_id)
+  assert result.returncode == 0, result.stderr
+  doc = rig.state_doc(old_id)
+  assert doc["t1"]["status"] == "done"
+  assert any("pipeline restarted" in n for n in doc["notes"])
+  analyze = [c for c in rig.podman_calls("run") if "analyze" in c][-1]
+  assert _value(analyze, "--started-at") == str(rig.started)
+
+
+def test_pre_deploy_stops_units_and_marks_open_deploys_superseded(
+  rig: Rig,
+) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  old = rig.deploy_id
+  done = "20261101T000000Z-0123456789ab"
+  (rig.suite_root / done).mkdir()
+  (rig.suite_root / done / "suite.json").write_text('{"status": "done"}\n')
+  (rig.state / "units").write_text(
+    f"hpcperfstats-deploy-smoke-{old}-t1.timer loaded active waiting x\n"
+    f"hpcperfstats-deploy-smoke-{old}-t0.service loaded active running x\n"
+    "hpcperfstats-deploy-smoke-bogus.timer loaded active waiting x\n"
+  )
+  result = rig.suite("--pre-deploy")
+  assert result.returncode == 0, result.stderr
+  stops = [c for c in rig.lines("systemctl_calls") if c.startswith("stop ")]
+  assert stops[-2:] == [
+    f"stop hpcperfstats-deploy-smoke-{old}-t1.timer",
+    f"stop hpcperfstats-deploy-smoke-{old}-t0.service",
+  ]
+  assert (rig.suite_root / old / "SUPERSEDED").is_file()
+  assert not (rig.suite_root / done / "SUPERSEDED").exists()
+  assert not rig.lines("site_calls")[1:]
+  status = rig.suite("--status", "--deploy-id", old)
+  doc = rig.state_doc(old)
+  assert doc["t1"]["status"] == doc["t2"]["status"] == "superseded"
+  assert status.returncode == 0, status.stderr
+
+
+def test_pre_deploy_without_key_and_tty_warns(rig: Rig) -> None:
+  result = rig.suite("--pre-deploy")
+  assert result.returncode == 0, result.stderr
+  assert "run tests/run_site_smoke.sh --mint-only once" in result.stderr
+  assert not rig.lines("site_calls")
+
+
+def test_pre_deploy_without_key_on_tty_mints(rig: Rig) -> None:
+  primary, secondary = pty.openpty()
+  try:
+    result = rig.run("run_deploy_smoke.sh", "--pre-deploy", stdin=secondary)
+  finally:
+    os.close(primary)
+    os.close(secondary)
+  assert result.returncode == 0, result.stderr
+  assert rig.lines("site_calls") == ["--mint-only"]
+
+
+def test_pre_deploy_under_project_uses_no_systemd(rig: Rig) -> None:
+  result = rig.suite(
+    "--pre-deploy", "--project", "hpcperfstats-test", STUB_UID="1000"
+  )
+  assert result.returncode == 0, result.stderr
+  assert not rig.lines("systemctl_calls")
+
+
+def test_project_run_schedules_nothing_and_forwards_project(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now", "--project", "hpcperfstats-test", STUB_UID="1000")
+  assert result.returncode == 0, result.stderr
+  assert not rig.systemd_runs()
+  assert rig.lines("site_calls") == [
+    "--tier smoke --profile full --keep 48 --project hpcperfstats-test"
+  ]
+  doc = rig.state_doc()
+  assert doc["t1"]["status"] == doc["t2"]["status"] == "skipped"
+
+
+def test_status_shows_overdue_tier(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now", "--deploy-kind", "pool").returncode == 0
+  path = rig.suite_root / rig.deploy_id / "suite.json"
+  doc = json.loads(path.read_text())
+  lost = datetime.fromtimestamp(time.time() - 3 * 3600, UTC)
+  doc["t1"]["due_at"] = f"{lost:%Y-%m-%dT%H:%M:%SZ}"
+  path.write_text(json.dumps(doc))
+  result = rig.suite("--status")
+  assert result.returncode == 1, result.stderr
+  assert "SUITE-TIER-OVERDUE: t1" in result.stdout
+  assert "## Timers" in result.stdout
+  assert result.stdout.splitlines()[-1] == (
+    f"deploy-smoke: exit=1 tier=status deploy_id={rig.deploy_id} "
+    f"suite=test_runs/deploy_smoke/{rig.deploy_id}/suite.json"
+  )
+
+
+def test_status_without_pipeline_prints_saved_suite_md(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now", STUB_ANALYZE_EXIT="2").returncode == 2
+  (rig.state / "ps").write_text("")
+  result = rig.suite("--status")
+  assert result.returncode == 2
+  assert "overdue tiers not recomputed" in result.stderr
+  assert f"# Deploy smoke {rig.deploy_id}" in result.stdout
+
+
+def test_status_with_no_runs(rig: Rig) -> None:
+  result = rig.suite("--status")
+  assert result.returncode == 0
+  assert result.stdout.splitlines()[-1] == (
+    "deploy-smoke: exit=0 tier=status deploy_id=none"
+  )
+
+
+def test_suite_keeps_newest_twenty_deploy_dirs(rig: Rig) -> None:
+  rig.write_key()
+  rig.suite_root.mkdir(parents=True)
+  for day in range(1, 26):
+    (rig.suite_root / f"202610{day:02d}T000000Z-0123456789ab").mkdir()
+  assert rig.suite("--now").returncode == 0
+  left = sorted(p.name for p in rig.suite_root.iterdir())
+  assert len(left) == 20
+  assert left[-1] == rig.deploy_id
+  assert left[0] == "20261007T000000Z-0123456789ab"
+
+
+def test_suite_refuses_non_root(rig: Rig) -> None:
+  result = rig.suite("--now", STUB_UID="1000")
+  assert result.returncode == 3
+  assert "HARNESS-NOT-ROOT" in result.stderr
+
+
+@pytest.mark.parametrize(
+  "args",
+  [
+    ["--pre-deploy", "--status"],
+    ["--deploy-id", "nope"],
+    ["--from-rebuild", "--tier", "t1"],
+    ["--deploy-kind", "fast"],
+  ],
+)
+def test_suite_usage_errors(rig: Rig, args: list[str]) -> None:
+  result = rig.suite(*args)
+  assert result.returncode == 3
+  assert not rig.lines("podman_calls")

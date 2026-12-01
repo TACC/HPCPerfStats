@@ -906,6 +906,7 @@ def main(argv: list[str] | None = None) -> int:
   now = time.time()
   if args.command == "prune":
     cmd_prune(args)
+    print("suite: exit=0")
     return 0
   if args.command == "schedule" and not args.skip_reason:
     if args.unit is None or args.due_at is None:
