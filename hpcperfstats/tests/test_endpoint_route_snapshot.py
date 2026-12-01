@@ -30,3 +30,28 @@ def test_pipeline_http_matrix_covers_all_expected_templates():
   templates = frozenset(s.route_template for s in specs)
   assert templates == EXPECTED_ROUTE_TEMPLATES
   assert specs[-1].path == "/api/user-api-key/rotate/"
+
+
+def test_internal_and_new_h_routes_have_contract_specs():
+  """healthz is hidden at the edge; ready may 503; the beacon returns 204."""
+  specs = build_pipeline_http_endpoint_specs(
+    jid="j",
+    username="u",
+    fqdn="h.example.com",
+    time_gte_iso="2020-01-01T00:00:00+00:00",
+    time_lte_iso="2020-01-02T00:00:00+00:00",
+  )
+  by_template = {s.route_template: s for s in specs}
+  healthz = by_template["healthz"]
+  assert (healthz.ok_status_min, healthz.ok_status_max) == (404, 404)
+  ready = by_template["api/health/ready/"]
+  assert (ready.ok_status_min, ready.ok_status_max) == (200, 503)
+  beacon = by_template["api/client-error/"]
+  assert beacon.method == "POST" and beacon.csrf_post
+  assert (beacon.ok_status_min, beacon.ok_status_max) == (204, 204)
+  # The beacon must run while the session is still authenticated, before
+  # drop-staff and key rotation change it.
+  paths = [s.path for s in specs]
+  assert paths.index("/api/client-error/") < paths.index(
+    "/api/session/drop-staff/"
+  )

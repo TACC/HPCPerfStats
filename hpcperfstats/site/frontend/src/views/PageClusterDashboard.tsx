@@ -4,6 +4,7 @@ import { useId, useMemo, useState } from "react";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LazyExpansionHistogram from "@/components/LazyExpansionHistogram";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -14,6 +15,7 @@ import type {
   PubDashboardHistogramBlock,
   PubDashboardHistogramMap,
 } from "../types/view-models";
+import { contentPageState, type PageState } from "../utils/page-state";
 import { useDocumentTitle } from "../utils/useDocumentTitle";
 
 const CLUSTER_DASH_TAB_EXPANSION = "expansion-factors";
@@ -215,9 +217,14 @@ export default function PageClusterDashboard() {
   const error = loadError || null;
   const typedBundle =
     bundle && typeof bundle === "object" ? (bundle as PubDashboardBundle) : null;
+  let pageState: PageState;
+  if (initialLoading) pageState = "loading";
+  else if (typedBundle == null) pageState = error ? "error" : "empty";
+  else if (typedBundle.status !== "ready") pageState = "empty";
+  else pageState = contentPageState({ busy: !!refetchBusy, empty: false });
 
   return (
-    <div className="container mx-auto px-4 py-4">
+    <PageStateRoot state={pageState} className="container mx-auto px-4 py-4">
       <header className="mb-4">
         <h1 className="text-xl font-semibold">Dashboard</h1>
       </header>
@@ -244,6 +251,6 @@ export default function PageClusterDashboard() {
           <ClusterDashboardTabs bundle={typedBundle} />
         </div>
       )}
-    </div>
+    </PageStateRoot>
   );
 }

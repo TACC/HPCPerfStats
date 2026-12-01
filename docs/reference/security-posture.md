@@ -28,20 +28,20 @@ Items are ranked P0 (patch now), P1 (abuse resistance and operations) and P2 (ha
 
 The audit findings F1-F12 and where each control lives:
 
-| ID  | Severity | Area             | Current status                                                                                                                                                                                                                                                                                               |
-| --- | -------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| F1  | High     | Dependencies     | Fixed. `pyproject.toml` sets runtime floors `Django>=6.1.3,<6.2`, `requests>=2.34.2`, `cryptography>=50.0.2` and `pillow>=13.0.0`; the [audit workflow](#scan-methods) runs `pip-audit` and `npm audit` in the production context.                                                                           |
-| F2  | Medium   | Authentication   | Fixed. `check_for_tokens` in `oauth2.py` enforces `SESSION_IDLE_TIMEOUT_SECONDS` and `SESSION_ABSOLUTE_TIMEOUT_SECONDS`, validates the OAuth token periodically and falls back to the refresh token.                                                                                                         |
-| F3  | Medium   | Abuse            | Fixed. DRF throttles cover authenticated requests, expensive reads and staff ingest (see [Throttles](#throttles)); `sacct_ingest` rejects bodies over `SACCT_INGEST_MAX_BODY_BYTES`.                                                                                                                         |
-| F4  | Medium   | Configuration    | Fixed. `CORS_ALLOWED_ORIGINS` comes from the environment; outside `DEBUG`, `_validate_cors_allowed_origins` fails startup on an empty list or a dev localhost origin. `CSRF_TRUSTED_ORIGINS` copies the same list.                                                                                           |
-| F5  | Low      | CSP              | Mostly mitigated. The `/machine/` and `/pub/` SPA HTML keeps `unsafe-eval` in `script-src` for Bokeh; script hashes replace `unsafe-inline` for scripts. Plots carry no CustomJS (hovers are pre-formatted in Python). Removing `unsafe-eval` needs a Bokeh embed without it.                                |
-| F6  | Medium   | Observability    | Fixed. `/csp-report/` is `@csrf_exempt` and returns 204 without reading the body (nginx `client_max_body_size` bounds the upload); `test_csp_report_endpoint.py` covers both.                                                                                                                                |
-| F7  | Low      | API keys         | Open, optional (see [Open items](#open-items)).                                                                                                                                                                                                                                                              |
-| F8  | Low      | Subprocess, SQL  | Ongoing review (see [Open items](#open-items)).                                                                                                                                                                                                                                                              |
-| F9  | Low      | Operations       | Mitigated. `tests/run_security_audit_workflow.sh` runs on the test compose project with the settings and test overlay, so it needs no host bind paths from a site overlay.                                                                                                                                   |
-| F10 | Medium   | CSRF             | Fixed. `_require_csrf_for_session_post` guards the session POST views `drop_staff_for_session`, `invalidate_cache_for_page`, `sacct_ingest`, `user_api_key_rotate` and `test_login_user`; `session_info` sets `csrftoken` with `@ensure_csrf_cookie`; the SPA fetch mutator fails closed without the cookie. |
-| F11 | Medium   | Input validation | Fixed. `customFetch` parses responses with the Orval `@orval/zod` schemas; `bokehJsonItemSchema` checks Bokeh embeds.                                                                                                                                                                                        |
-| F12 | Low      | XSS (href)       | Fixed. `isSafeHttpUrl` guards `client_url` and `server_url` on Job Detail; entity paths use `encodeURIComponent`.                                                                                                                                                                                            |
+| ID  | Severity | Area             | Current status                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --- | -------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | High     | Dependencies     | Fixed. `pyproject.toml` sets runtime floors `Django>=6.1.3,<6.2`, `requests>=2.34.2`, `cryptography>=50.0.2` and `pillow>=13.0.0`; the [audit workflow](#scan-methods) runs `pip-audit` and `npm audit` in the production context.                                                                                                                                                                                                                |
+| F2  | Medium   | Authentication   | Fixed. `check_for_tokens` in `oauth2.py` enforces `SESSION_IDLE_TIMEOUT_SECONDS` and `SESSION_ABSOLUTE_TIMEOUT_SECONDS`, validates the OAuth token periodically and falls back to the refresh token.                                                                                                                                                                                                                                              |
+| F3  | Medium   | Abuse            | Fixed. DRF throttles cover authenticated requests, expensive reads and staff ingest (see [Throttles](#throttles)); `sacct_ingest` rejects bodies over `SACCT_INGEST_MAX_BODY_BYTES`.                                                                                                                                                                                                                                                              |
+| F4  | Medium   | Configuration    | Fixed. `CORS_ALLOWED_ORIGINS` comes from the environment; outside `DEBUG`, `_validate_cors_allowed_origins` fails startup on an empty list or a dev localhost origin. `CSRF_TRUSTED_ORIGINS` copies the same list.                                                                                                                                                                                                                                |
+| F5  | Low      | CSP              | Mostly mitigated. The `/machine/` and `/pub/` SPA HTML keeps `unsafe-eval` in `script-src` for Bokeh; script hashes replace `unsafe-inline` for scripts. Plots carry no CustomJS (hovers are pre-formatted in Python). Removing `unsafe-eval` needs a Bokeh embed without it.                                                                                                                                                                     |
+| F6  | Medium   | Observability    | Fixed. `/csp-report/` is `@csrf_exempt` and always returns 204. It reads at most `CSP_REPORT_MAX_BODY_BYTES` (16 KiB) and never reads a body that declares more, logs one sanitized line per report (directive, truncated blocked URI and document path; at most `CSP_REPORT_MAX_REPORTS_PER_REQUEST` per body), rate-limits those lines per process and stores nothing; `test_csp_report_endpoint.py` and `test_csp_report_logging.py` cover it. |
+| F7  | Low      | API keys         | Open, optional (see [Open items](#open-items)).                                                                                                                                                                                                                                                                                                                                                                                                   |
+| F8  | Low      | Subprocess, SQL  | Ongoing review (see [Open items](#open-items)).                                                                                                                                                                                                                                                                                                                                                                                                   |
+| F9  | Low      | Operations       | Mitigated. `tests/run_security_audit_workflow.sh` runs on the test compose project with the settings and test overlay, so it needs no host bind paths from a site overlay.                                                                                                                                                                                                                                                                        |
+| F10 | Medium   | CSRF             | Fixed. `_require_csrf_for_session_post` guards the session POST views `drop_staff_for_session`, `invalidate_cache_for_page`, `sacct_ingest`, `user_api_key_rotate` and `test_login_user`; `session_info` sets `csrftoken` with `@ensure_csrf_cookie`; the SPA fetch mutator fails closed without the cookie.                                                                                                                                      |
+| F11 | Medium   | Input validation | Fixed. `customFetch` parses responses with the Orval `@orval/zod` schemas; `bokehJsonItemSchema` checks Bokeh embeds.                                                                                                                                                                                                                                                                                                                             |
+| F12 | Low      | XSS (href)       | Fixed. `isSafeHttpUrl` guards `client_url` and `server_url` on Job Detail; entity paths use `encodeURIComponent`.                                                                                                                                                                                                                                                                                                                                 |
 
 ## Backend controls
 
@@ -55,6 +55,16 @@ The audit findings F1-F12 and where each control lives:
 - Anonymous `GET /api/pub/cluster-dashboard/` returns pre-warmed JSON bundles only.
   Its lazy query parameters are allowlisted (`public_api.py`), and errors return a generic 400 or 404 that never echoes the rejected value.
   Extend the abuse review when a new `/api/pub/**` route ships.
+- Authenticated views are cached only keyed by identity.
+  `dynamic_cache_page` (`cache_middleware.py`) runs `_require_auth` before the cache lookup: an unauthenticated request skips the cache, and an authenticated one gets a server-set `X-Hpc-Cache-Identity` request header (`username|is_staff`) that the stored entry varies on, so `Vary` contains `X-Hpc-Cache-Identity`.
+  A client-sent value of that header is discarded.
+  A change that caches an authenticated view any other way needs a security review; the deployed-site smoke check `CACHE-CROSS-ROLE` fails when the `Vary` entry is missing.
+- `/healthz` is internal only: it returns `ok` with no detail, and nginx has no location for it, so the edge answers 404 (`test_nginx_static_wsgi_contract.py` asserts no location mentions it; the smoke check `EDGE-HEALTHZ-HIDDEN` confirms it live).
+  Never add an nginx location for it.
+  The dependency detail is `GET /api/health/ready/`, staff only, with exception class names and no exception messages in its `detail` fields.
+- `POST /api/client-error/` is the SPA error-boundary beacon.
+  It rejects bodies over `CLIENT_ERROR_MAX_BYTES` (4 KiB) with 413 before parsing or authentication, requires the CSRF header for session posts and authentication, and is throttled by `ClientErrorThrottle` (`CLIENT_ERROR_THROTTLE_RATE`, set in code, per session user, else API key, else client IP).
+  An accepted report is logged as one sanitized line (each field truncated, unprintable characters replaced, quoted) and never stored; the view returns 204.
 - `robots.txt` is `Disallow: /` with `Allow:` lines only for the anonymous `/pub/` HTML shells.
   `hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs` holds the prefixes and emits the file during the static export; nginx serves it from `STATIC_ROOT`.
   `/api/pub/` stays uncrawlable, and robots is never access control.
@@ -78,12 +88,18 @@ When you remove a throttled view, move its 429 regression to the replacement end
 nginx owns the browser-facing headers on every HTTPS response; Django middleware repeats them as defense in depth for direct Gunicorn access.
 
 - `nginx-edge-security-headers.inc` sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` (preload off), `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, a deny-all `Permissions-Policy` and `X-Frame-Options: SAMEORIGIN`.
-- CSP carries `frame-ancestors 'self'`; same-origin framing stays allowed by design.
+- Header CSPs carry `frame-ancestors 'self'` and `report-uri /csp-report/`; same-origin framing stays allowed by design.
+- SPA shells deliver their CSP in a `<meta>` tag, which cannot carry `frame-ancestors`, `report-uri`, `report-to` or `sandbox`, so the meta policy omits them and `X-Frame-Options: SAMEORIGIN` enforces SPA framing.
+- `/machine/` and `/pub/` send no enforcing CSP header, so a stale header cannot block the shell.
+  They send `Content-Security-Policy-Report-Only` with the same policy and hashes as the meta, plus `frame-ancestors 'self'` and `report-uri /csp-report/`, minus `upgrade-insecure-requests` (ignored in a report-only policy).
+  `proxy_entrypoint.sh` writes it to `/etc/nginx/nginx-csp-{machine,pub}-report-only.inc` from the served HTML at proxy start; after an SPA change that does not restart `proxy`, restart it so the reports match the new hashes.
 - SPA shells use build-time SHA-256 hashes for `script-src`, with no `script-src 'unsafe-inline'`; `/machine/` and `/pub/` add `unsafe-eval` for Bokeh.
 - `/machine/` and `/pub/` use `style-src 'self' 'unsafe-inline'` without style hashes (CSP3 ignores `unsafe-inline` next to a hash), because BokehJS injects `<style>` at runtime.
 - JSON responses and redirects get `script-src 'none'; style-src 'none'`; non-Bokeh HTML shells (login) get a strict policy without `unsafe-eval`.
 - Same-origin `Access-Control-Allow-Origin`; production origins fail closed (F4).
 - Public aggregates are cacheable (`max-age=120`); loading and error responses use `no-store`. Never cache authenticated responses publicly.
+- Every proxied response carries `X-Request-ID`, nginx's own `$request_id` (32 hex characters); a client-sent value is replaced before Django sees it, and Django accepts only a bounded `[A-Za-z0-9-]` token for its log lines (`request_id_logging.py`).
+- `/api/` responses carry `Server-Timing` (`app;dur=`, `db;dur=` when SQL ran, `cache;desc=hit|miss` for cached views), set by `ServerTimingMiddleware`; it exposes durations and cache state to the caller, never query text or identities.
 - OCSP stapling uses `ssl_stapling`, `ssl_stapling_verify`, `ssl_trusted_certificate` (the CA bundle) and a runtime `resolver` include built from `/etc/resolv.conf`.
   A leaf without an AIA OCSP URL (many Let's Encrypt certificates) does not staple, and that must not take the site offline.
   Operators merge the TLS and OCSP directives into their gitignored `nginx.conf`.
@@ -162,6 +178,12 @@ These host tests guard the controls above; the compose workflows run the DB-depe
 
 - `hpcperfstats/site/hpcperfstats_site/tests/test_settings_security.py`
 - `hpcperfstats/site/hpcperfstats_site/tests/test_csp_report_endpoint.py`
+- `hpcperfstats/site/lib/machine/tests/test_csp_report_logging.py`
+- `hpcperfstats/site/lib/machine/tests/test_client_error_endpoint.py`
+- `hpcperfstats/site/lib/machine/tests/test_health_endpoints.py`
+- `hpcperfstats/site/lib/machine/tests/test_cache_middleware.py` (identity-keyed cache)
+- `hpcperfstats/site/lib/machine/tests/test_request_id_logging.py`
+- `hpcperfstats/tests/test_nginx_request_id_contract.py`
 - `hpcperfstats/site/lib/machine/tests/test_api_security_throttles.py`
 - `hpcperfstats/site/lib/machine/tests/test_api_key_page_security.py`
 - `hpcperfstats/site/lib/machine/tests/test_http_headers_security_cache.py`
@@ -172,6 +194,7 @@ These host tests guard the controls above; the compose workflows run the DB-depe
 
 - [Run tests](../how-to/develop/run-tests.md)
 - [Compose services](compose-services.md)
+- [Run the deployed-site smoke test](../how-to/operate/run-deployed-site-smoke.md)
 - [Architecture](../explanation/architecture.md)
 
 [dependabot-121]: https://github.com/TACC/HPCPerfStats/security/dependabot/121

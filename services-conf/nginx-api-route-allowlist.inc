@@ -15,6 +15,18 @@ location = /api/cache/invalidate-page/ {
     proxy_pass http://django_server;
 }
 
+location = /api/client-error/ {
+    include /etc/nginx/nginx-django-proxy-common.inc;
+    include /etc/nginx/nginx-csp-no-active.inc;
+    proxy_pass http://django_server;
+}
+
+location = /api/health/ready/ {
+    include /etc/nginx/nginx-django-proxy-common.inc;
+    include /etc/nginx/nginx-csp-no-active.inc;
+    proxy_pass http://django_server;
+}
+
 location = /api/home/ {
     include /etc/nginx/nginx-django-proxy-common.inc;
     include /etc/nginx/nginx-csp-no-active.inc;

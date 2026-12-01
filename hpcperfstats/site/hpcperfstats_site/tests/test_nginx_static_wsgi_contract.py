@@ -121,6 +121,41 @@ def test_nginx_static_files_conf_includes_edge_headers_on_every_owned_location()
   assert conf.count("include /etc/nginx/nginx-edge-security-headers.inc") >= 9
 
 
+def _spa_location_body(conf: str, seg: str) -> str:
+  return conf.split(f"location ^~ /{seg}/ {{")[1].split("\n}")[0]
+
+
+def test_nginx_spa_locations_send_report_only_csp_beside_edge_headers():
+  """SPA shells report CSP violations (Report-Only) but never enforce a header.
+
+  The include sits at location level beside the edge include, so the
+  location's add_header set still carries X-Frame-Options, X-Request-ID
+  and the other edge headers (a location-level add_header drops inherited
+  server-level ones).
+  """
+  conf = (_SERVICES / "nginx-static-files.conf").read_text(encoding="utf-8")
+  edge_inc = "include /etc/nginx/nginx-edge-security-headers.inc;"
+  for seg in ("machine", "pub"):
+    body = _spa_location_body(conf, seg)
+    # One-file glob: an older proxy image (no Report-Only writer) must still
+    # pass `nginx -t` instead of crash-looping on a missing include.
+    ro_inc = f"include /etc/nginx/nginx-csp-{seg}-report-only.in[c];"
+    assert body.count(ro_inc) == 1, seg
+    assert edge_inc in body, seg
+    assert "nginx-csp-no-active.inc" not in body
+    assert "nginx-csp-django-html.inc" not in body
+    assert f"include /etc/nginx/nginx-csp-{seg}.inc" not in body
+    other = "pub" if seg == "machine" else "machine"
+    assert f"nginx-csp-{other}-report-only.inc" not in body
+  assert conf.count("-report-only.in[c];") == 2
+  assert "-report-only.inc;" not in conf
+  edge = (_SERVICES / "nginx-edge-security-headers.inc").read_text(
+    encoding="utf-8"
+  )
+  assert "add_header X-Request-ID $request_id always;" in edge
+  assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in edge
+
+
 def test_nginx_static_files_conf_spa_uses_document_csp_not_nginx_hash_header():
   conf = (_SERVICES / "nginx-static-files.conf").read_text(encoding="utf-8")
   # Hash CSP is embedded in HTML meta; nginx must not send a competing header.
@@ -161,10 +196,22 @@ def test_proxy_entrypoint_writes_csp_only_under_etc_nginx():
   assert 'CSP_MACHINE="${CSP_OUT_DIR}/nginx-csp-machine.inc"' in entry
   assert "refusing CSP include under public static tree" in entry
   assert '--out-dir "${FRONTEND_STATIC_ROOT}"' not in entry
-  regen_idx = entry.index("write_nginx_spa_csp_includes.py")
-  validate_idx = entry.index('validate_csp_include "${CSP_PUB}" "pub"')
-  nginx_t_idx = entry.index("nginx -t")
-  assert regen_idx < validate_idx < nginx_t_idx
+  assert (
+    'CSP_MACHINE_RO="${CSP_OUT_DIR}/nginx-csp-machine-report-only.inc"' in entry
+  )
+  assert 'CSP_PUB_RO="${CSP_OUT_DIR}/nginx-csp-pub-report-only.inc"' in entry
+  # write_spa_csp_includes() regenerates then validates; startup calls it
+  # before `nginx -t` and the exec, and --refresh-csp before the reload.
+  fn = entry.split("write_spa_csp_includes() {")[1].split("\n}\n")[0]
+  assert fn.index("write_nginx_spa_csp_includes.py") < fn.index(
+    'validate_csp_include "${CSP_PUB_RO}"'
+  )
+  startup = entry.split('if [ "${1:-}" = "--refresh-csp" ]; then')[1]
+  refresh, rest = startup.split("\nfi\n", 1)
+  assert refresh.index("write_spa_csp_includes") < refresh.index("nginx -t")
+  assert refresh.index("nginx -t") < refresh.index("nginx -s reload")
+  assert rest.index("\nwrite_spa_csp_includes\n") < rest.index("\nnginx -t\n")
+  assert rest.index("\nnginx -t\n") < rest.index('exec nginx -g "daemon off;"')
   # Bokeh style-src 'unsafe-inline' is allowed; script-src 'unsafe-inline' is not.
   assert "script-src[^;]*unsafe-inline" in entry
   assert 'grep -q "unsafe-inline"' not in entry
@@ -202,6 +249,60 @@ def test_proxy_csp_validate_rejects_only_script_src_unsafe_inline(tmp_path):
     "style-only unsafe-inline must pass validation"
   )
   assert bad_proc.returncode == 0, "script-src unsafe-inline must be detected"
+
+
+def _run_validate_csp_include(path, label: str, header: str):
+  import subprocess
+
+  entry = (_SERVICES / "proxy_entrypoint.sh").read_text(encoding="utf-8")
+  fn = (
+    "validate_csp_include() {"
+    + entry.split("validate_csp_include() {")[1].split("\n}\n")[0]
+    + "\n}\n"
+  )
+  return subprocess.run(
+    [
+      "sh",
+      "-c",
+      fn + 'validate_csp_include "$1" "$2" "$3"',
+      "sh",
+      str(path),
+      label,
+      header,
+    ],
+    check=False,
+    capture_output=True,
+    text=True,
+  )
+
+
+def test_proxy_validate_csp_include_requires_header_kind_and_report_uri(
+  tmp_path,
+):
+  """Report-Only includes must carry that header and report-uri."""
+  from hpcperfstats.site.lib.spa_csp_meta import build_nginx_csp_include
+
+  ro = tmp_path / "ro.inc"
+  enf = tmp_path / "enf.inc"
+  no_uri = tmp_path / "no_uri.inc"
+  ro.write_text(build_nginx_csp_include(report_only=True), encoding="utf-8")
+  enf.write_text(build_nginx_csp_include(), encoding="utf-8")
+  no_uri.write_text(
+    "add_header Content-Security-Policy-Report-Only "
+    "\"script-src 'self'\" always;\n",
+    encoding="utf-8",
+  )
+  ro_h = "Content-Security-Policy-Report-Only"
+  enf_h = "Content-Security-Policy"
+  assert _run_validate_csp_include(ro, "ro", ro_h).returncode == 0
+  assert _run_validate_csp_include(enf, "enf", enf_h).returncode == 0
+  wrong = _run_validate_csp_include(enf, "ro", ro_h)
+  assert wrong.returncode != 0
+  assert "lacks Content-Security-Policy-Report-Only" in wrong.stderr
+  assert _run_validate_csp_include(ro, "enf", enf_h).returncode != 0
+  missing = _run_validate_csp_include(no_uri, "ro", ro_h)
+  assert missing.returncode != 0
+  assert "lacks report-uri" in missing.stderr
 
 
 def test_package_frontend_static_has_no_nginx_config_files():
@@ -285,6 +386,10 @@ _POST_DJANGO_LOCATIONS = (
   "location = /test-login/ {",
 )
 
+# Root routes deliberately without an nginx location: the proxy catch-all
+# answers 404, only in-container / compose-network clients reach Django.
+_INTERNAL_ONLY_DJANGO_ROUTES = ("healthz",)
+
 
 def _nginx_location_body(conf, head):
   """Return the text of one top-level nginx location block (head to ``}``)."""
@@ -334,13 +439,38 @@ def test_every_root_django_route_has_an_nginx_method_decision():
   assert not set(_GET_ONLY_DJANGO_LOCATIONS) & set(_POST_DJANGO_LOCATIONS)
   routes = [str(p.pattern) for p in get_resolver().url_patterns]
   assert "api/" in routes
+  for internal in _INTERNAL_ONLY_DJANGO_ROUTES:
+    assert internal in routes, f"stale internal-only route: {internal}"
   heads = {
-    _nginx_location_head_for_root_route(r) for r in routes if r != "api/"
+    _nginx_location_head_for_root_route(r)
+    for r in routes
+    if r != "api/" and r not in _INTERNAL_ONLY_DJANGO_ROUTES
   }
   missing = sorted(heads - classified)
   stale = sorted(classified - heads)
   assert not missing, f"classify as GET-only or POST in this file: {missing}"
   assert not stale, f"remove locations for deleted Django routes: {stale}"
+
+
+def test_internal_only_routes_have_no_nginx_location():
+  """``/healthz`` stays internal: no proxy location may mention it."""
+  for name in (
+    "nginx-static-files.conf",
+    "nginx.conf",
+    "nginx-main.conf",
+    "nginx-api-route-allowlist.inc",
+    "nginx-django-proxy-common.inc",
+  ):
+    text = (_SERVICES / name).read_text(encoding="utf-8")
+    for route in _INTERNAL_ONLY_DJANGO_ROUTES:
+      assert route not in text, (name, route)
+
+
+def test_wsgi_answers_internal_healthz():
+  """Direct Gunicorn clients (compose healthcheck) get the shallow 200."""
+  response = Client().get("/healthz", HTTP_HOST="127.0.0.1:8000")
+  assert response.status_code == 200
+  assert response.content == b"ok"
 
 
 def test_get_only_django_views_have_no_post_handling():
@@ -463,7 +593,7 @@ def test_nginx_logs_go_to_container_console_not_files():
     ln.strip() for ln in main.splitlines() if not ln.strip().startswith("#")
   ]
   assert "error_log /dev/stderr warn;" in directives
-  assert "access_log /dev/stdout combined;" in directives
+  assert "access_log /dev/stdout combined_request_id;" in directives
   for name in ("nginx-main.conf", "nginx.conf", "nginx-static-files.conf"):
     text = (_SERVICES / name).read_text(encoding="utf-8")
     assert "/var/log/nginx" not in "\n".join(

@@ -1,7 +1,7 @@
 ---
 description: Keep web pages end-to-end coverage current
 alwaysApply: false
-globs: hpcperfstats/site/**/*
+globs: hpcperfstats/site/**/*,tests/site_smoke/**
 ---
 
 # Web Pages E2E Test Maintenance
@@ -53,6 +53,19 @@ Also follow **`pub-surface-and-robots-sync.mdc`** when changing anonymous **`/pu
 - **`test_web_pages_browser_e2e.py`** runs axe on a **minimal empty HTML document** after `robots.txt` checks — this validates the Playwright axe harness only; it does **not** scan the React SPA (WSGI direct hits do not serve `/machine/` shells per production contract).
 - **Real SPA axe** runs in compose-backed modules: [`test_a11y_axe_browser.py`](tests/pipeline_e2e/test_a11y_axe_browser.py) (`_AXE_SMOKE_PATHS` + Extended Search open) and [`test_job_detail_browser.py`](tests/pipeline_e2e/test_job_detail_browser.py).
 - When adding a new primary SPA route, extend `_AXE_SMOKE_PATHS` in the same task (see **`frontend-a11y-regression.mdc`**).
+
+## Deployed-site smoke coverage (`tests/site_smoke/`)
+
+The deployed-site smoke harness fails closed on coverage: every route template in `EXPECTED_ROUTE_TEMPLATES` and every view in `tests/site_smoke/page_map.json` needs at least one registered check (`@check(..., covers_routes=..., covers_views=...)` in `tests/site_smoke/checks/`), or a live run exits 3 with `COVERAGE-UNCOVERED-<X>`.
+
+In the same task as a new or renamed SPA view or route:
+
+- Add or update its `page_map.json` entry (URL pattern, ready signal and fallback selector, suspect files) and the check that covers it.
+- Keep `hpcperfstats/tests/test_site_smoke_page_map.py` green: page-map views must equal the `parseMachineSlug` heads in `machine-route-params.ts` plus the pub views.
+- Keep `hpcperfstats/tests/test_site_smoke_frontend_contract.py` green: every `data-testid`, `data-*` attribute, element id, h1 and placeholder the harness waits on must exist in the SPA, so rename both sides together.
+- Keep `hpcperfstats/tests/test_site_smoke_routes.py` green (coverage gate and route snapshot drift).
+
+The operator procedure is `docs/how-to/operate/run-deployed-site-smoke.md`; the modules are listed in `docs/reference/test-layout.md`.
 
 ## Bokeh job-list `json_item` fixtures (Playwright embed regression)
 

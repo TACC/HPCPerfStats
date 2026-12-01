@@ -6,6 +6,7 @@
 import { ApiError, parseApiErrorBody } from "./api-error";
 import { parseApiResponse } from "./parse-api-response";
 import { orvalResponseData } from "./orval-response";
+import { requestIdFromHeaders } from "@/utils/request-id";
 
 export type ErrorType<_T> = ApiError;
 
@@ -59,6 +60,7 @@ export async function customFetch<T>(
   });
 
   const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const requestId = requestIdFromHeaders(res.headers);
 
   if (res.status === 401) {
     const next = encodeURIComponent(
@@ -69,11 +71,11 @@ export async function customFetch<T>(
     if (typeof window !== "undefined") {
       window.location.href = next ? `/login_prompt?next=${next}` : "/login_prompt";
     }
-    throw new ApiError("Unauthorized", 401, parseApiErrorBody(payload, 401).body);
+    throw new ApiError("Unauthorized", 401, parseApiErrorBody(payload, 401).body, requestId);
   }
 
   if (!res.ok) {
-    throw parseApiErrorBody(payload, res.status);
+    throw parseApiErrorBody(payload, res.status, requestId);
   }
 
   const validated = parseApiResponse<unknown>(upperMethod, url, payload);

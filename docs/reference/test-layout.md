@@ -45,6 +45,7 @@ Opt-in gates:
 | `HPCPERFSTATS_PIPELINE_E2E=1`            | `tests/pipeline_e2e/`                                                                            |
 | `HPCPERFSTATS_METRICS_GOLDEN_REQUIRED=1` | Golden tests fail instead of skipping when the corpus is absent                                  |
 | `HPCPERFSTATS_CODON_METRICS_REQUIRED=1`  | Codon metrics kernel tests fail instead of skipping without the pyext                            |
+| `HPCPERFSTATS_SMOKE_IMAGE_BUILD=1`       | `hpcperfstats/tests/test_site_smoke_image_build.py` (real `podman build` of the smoke image)     |
 
 ## Runners
 
@@ -174,12 +175,18 @@ The columnar parity tests are in [Diagnose update_metrics](../how-to/develop/dia
 - `test_public_metrics_artifacts.py`: EF formula checks under `machine_unit_mock`; refresh and invalidate rows need Postgres (`HPCPERFSTATS_COMPOSE_NETWORK=1`)
 - `test_job_list_performance_summary.py`: Job list `performance` labels and `sort_rank`, and ORM `performance_sort_rank` ordering vs `summarize_performance()`
 - `test_query_utils.py`: The `get_job_list_order_by` allowlist (`performance_sort_rank`; `has_metrics` is rejected); `/api/jobs/` entries expose `performance`, sorted with `order_by=performance_sort_rank` or `-performance_sort_rank`
-- `hpcperfstats/site/lib/machine/tests/test_job_detail_staff_sample_count.py`: Staff-only `staff_metrics_distinct_time_count` on `job_detail` JSON (mocked ORM)
+- `hpcperfstats/site/lib/machine/tests/test_job_detail_staff_sample_count.py`: Staff-only `staff_metrics_distinct_time_count` and `job_data.sample_count` on `job_detail` JSON (mocked ORM)
 - `hpcperfstats/site/lib/machine/tests/test_job_data_jid_length.py`: `machine_unit_mock`: `job_data.jid` `max_length` is 512 and the logged heterogeneous JobIDs are longer than 32; compose: Postgres `bulk_create` of the logged 36-character jid
 - `test_valkey_cache_live.py`: Django `ValkeyCache` against live Valkey when `HPCPERFSTATS_PYTEST_LIVE_VALKEY=1`; otherwise skipped
 - `hpcperfstats/site/lib/machine/tests/test_web_pages_e2e.py`: Compose PostgreSQL page tests (the web workflow sets `HPCPERFSTATS_COMPOSE_NETWORK=1` and runs `manage.py migrate --noinput` first)
 - `hpcperfstats/site/lib/machine/tests/test_web_pages_browser_e2e.py`: Playwright: Django stub server, and the `/machine/*` and `/pub/*` SPA shells return 404 from WSGI per the nginx ownership contract
 - `test_bokeh_job_list_embed_browser_e2e.py`: Bundled Bokeh in the Next-built static tree; fixtures in `hpcperfstats/site/frontend/test/fixtures/`
+- `test_health_endpoints.py`: `/healthz` shallow and internal only, staff `/api/health/ready/` with 503 when a mocked dependency fails
+- `test_client_error_endpoint.py`: `POST /api/client-error/` authentication, CSRF, throttle, 4 KiB cap, one sanitized log line, nothing stored
+- `test_csp_report_logging.py`: `csp_report` bounded body read, both report formats, rate-limited log lines, no input reflection
+- `test_server_timing_middleware.py`, `test_request_id_logging.py`: `Server-Timing` on `/api/` responses; the nginx request id on Django log records, only when well formed
+- `test_session_build_identity.py`: Staff-only `build` (commit, build time, migration head) in `GET /api/session/`
+- `test_admin_monitor_data_quality.py`: Admin Monitor `section=data_quality` (Q1-Q4) statements, bounds and classification with mocked SQL
 
 ### Frontend and tools
 
@@ -195,6 +202,44 @@ Vitest picks up `*.test.{ts,tsx}` / `*.spec.{ts,tsx}` under `src/` and `app/`, p
 
 `hpcperfstats-tools/tests/` covers the client CLI and API helpers: `test_api_client.py`, `test_api_auth_headers.py`, `test_job_dataframe.py`, `test_sacct_gen_security.py` (redirects; the API key is cached only after an accepted ingest), `test_config.py` (INI `base_url`), `test_api_key_cache.py` (`~/.hpcperfstats-api` parsing) and `test_jobstats_cli.py` (`jobstats` formatting and `main()` exit codes).
 Run them from `hpcperfstats-tools` with `python -m pytest`.
+
+### Deployed-site smoke
+
+`tests/site_smoke/` is the `site_smoke` harness package that runs inside the smoke container against the live site ([Run the deployed-site smoke test](../how-to/operate/run-deployed-site-smoke.md)); `tests/run_site_smoke.sh` is its host wrapper.
+`page_map.json` maps every SPA view to its URL pattern, ready signal and suspect files, and the coverage gate fails a run (`COVERAGE-UNCOVERED-<X>`, exit 3) when a route template or page-map view has no registered check.
+Host tests import the package through `hpcperfstats/tests/site_smoke_import.py`.
+Every module below is a host test unless it says compose or opt-in.
+
+- `test_site_smoke_registry.py`: Check decorator, tier selection, run loop, module loading
+- `test_site_smoke_routes.py`: Coverage gate, route snapshot drift, `DEPLOY-IMAGE`, smoke settings
+- `test_site_smoke_page_map.py`: `page_map.json` views equal the SPA routers (`machine-route-params.ts` plus the pub views)
+- `test_site_smoke_frontend_contract.py`: Every selector, `data-*` attribute, h1 and placeholder the harness waits on exists in the SPA
+- `test_site_smoke_policy.py`: Tiers and caps, limiter, retry and `flaky`, budgets, record-only mode
+- `test_site_smoke_report.py`: Report schema, exit codes with `n/a` and `skipped`, paste blocks, own-host refusal, 0700 report dir
+- `test_site_smoke_redaction.py`: No secret value survives into a written artifact
+- `test_site_smoke_stdin_frames.py`: Stdin frame parsing and the stdout protocol (minted key)
+- `test_site_smoke_preflight.py`: Own host, public path and proxy fallback, OAuth callback, commit
+- `test_site_smoke_auth.py`: Role jars, non-staff mint order, `--remint`, session expiry; holds the `FakeSite` auth emulation the other auth-layer modules use
+- `test_site_smoke_checks_misc.py`: `AUTH-*` checks, anonymous matrix, proxy mapping, profiles
+- `test_site_smoke_api.py`: API role expectations, OpenAPI shapes, edge statuses
+- `test_site_smoke_cache_cross_role.py`: `CACHE-CROSS-ROLE` nonce URL, request order, `Vary` identity detection
+- `test_site_smoke_access_scope.py`: `ACCESS-OBJECT-SCOPE` and `ACCESS-STAFF-403`
+- `test_site_smoke_edge.py`: Header, cookie, TLS, robots and SPA asset predicates, `/healthz` hidden
+- `test_site_smoke_browser.py`: Browser and a11y predicates, plus headless Chromium against fixtures under an enforced CSP
+- `test_site_smoke_sampler.py`: Seed determinism, ranges, page picks, empty data
+- `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers
+- `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
+- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps
+- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `DEPLOY-MIGRATIONS`
+- `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down and Q1-Q4 SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
+- `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)
+- `test_run_site_smoke_wrapper.py`: `tests/run_site_smoke.sh` with stubbed podman tools: refusals, flock, image rebuild on label mismatch, secrets on stdin only, minted key 0600, SELinux bind option, log merge, timeout, exit code
+- `test_compose_site_smoke_profile.py`: `site_smoke` only under profile `smoke`, no ports, `depends_on` or `build`, read-only harness and key dir, Dockerfile `FROM` the `WEB_IMAGE` arg
+- `test_site_smoke_image_build.py`: Opt-in (`HPCPERFSTATS_SMOKE_IMAGE_BUILD=1`, needs podman): a real build of `services-conf/site_smoke.Dockerfile` on the local web image and a Chromium launch inside it
+- `test_playwright_axe_collect.py`: `collect_axe_violations` with `wcag22aa` under an enforced strict CSP (skips without Chromium)
+- `test_a11y_smoke_paths.py`: Every `_AXE_SMOKE_PATHS` entry routes to a real SPA view, not PageNotFound
+- `test_proxy_ssl_fixture_san.py`: The compose proxy TLS fixture verifies strictly for the self-test hostname, and the test overlay example carries the alias
+- `tests/pipeline_e2e/test_site_smoke_selftest.py`: Self-test: the real wrapper with the hidden `--project`, `--ca-file`, `--allow-foreign-host` and `--no-oauth` flags against the seeded compose test project, DB truth on; expects no fail and only documented warns; run on the host by phase 2 of `tests/run_pipeline_e2e_workflow.sh`
 
 ## Deploy and proxy contract tests
 
@@ -216,8 +261,9 @@ The rebuild scripts are in [Upgrade the stack](../how-to/operate/upgrade-the-sta
 - `test_nginx_proxies_django_root_routes_by_exact_match_only`, `test_probe_paths_under_real_api_routes_not_covered`: Every Django location is an exact `=` match or an anchored `~ ^...$` regex
 - `test_nginx_rejects_non_normalized_raw_uris_before_location_match`: The server-level `$request_uri` guard, so probes like `//oast.me//..` never match `location = /`
 - `hpcperfstats/tests/test_write_nginx_resolver_include.py`: OCSP resolver include generation
-- `hpcperfstats/site/hpcperfstats_site/tests/test_nginx_static_wsgi_contract.py`: The Django `Client` (WSGI) never resolves `STATIC_URL` paths or SPA shells: 404 for `/static/`, `/machine/`, `/pub/` and `/robots.txt`; edge HSTS and framing headers; OCSP and CSP includes (`copy-next-export.mjs` writes `nginx-csp-machine.inc` / `nginx-csp-pub.inc`); the hybrid compression location split, allowlist snapshots
+- `hpcperfstats/site/hpcperfstats_site/tests/test_nginx_static_wsgi_contract.py`: The Django `Client` (WSGI) never resolves `STATIC_URL` paths or SPA shells: 404 for `/static/`, `/machine/`, `/pub/` and `/robots.txt`; edge HSTS and framing headers; OCSP and CSP includes (`/machine/` and `/pub/` include `nginx-csp-{machine,pub}-report-only.inc`, never an enforcing CSP); the hybrid compression location split, allowlist snapshots
 - `hpcperfstats/site/hpcperfstats_site/tests/test_csp_report_endpoint.py`: The CSP report endpoint accepts a POST without a CSRF token
+- `hpcperfstats/tests/test_nginx_request_id_contract.py`: nginx sends its own request id to Django and the client and logs it as `rid=` (`combined_request_id`)
 
 ## Image build contract tests
 

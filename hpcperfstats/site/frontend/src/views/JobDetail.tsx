@@ -13,6 +13,7 @@ import type {
   JobMetricCell,
 } from "@/types/view-models";
 import BannerErrorMessage from "../components/BannerErrorMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import BokehEmbed from "../components/BokehEmbed";
 import TabStatusMessage from "../components/TabStatusMessage";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -31,6 +32,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { contentPageState } from "@/utils/page-state";
 import { formatDateTime } from "../utils/formatDateTime";
 import { formatDecimalStandard } from "../utils/formatDecimal";
 import { formatGpuClockThrottleReasons } from "../utils/gpuClockThrottleReasons";
@@ -853,7 +855,7 @@ export default function JobDetail() {
 
   if (initialLoading) {
     return (
-      <div className="job-detail-skeleton" aria-busy="true">
+      <PageStateRoot state="loading" className="job-detail-skeleton" aria-busy="true">
         <span className="sr-only" role="status" aria-label="Loading job detail">
           Loading job detail
         </span>
@@ -865,11 +867,17 @@ export default function JobDetail() {
           <Skeleton className="mb-2 h-4 w-2/3" />
           <Skeleton className="min-h-[320px] w-full rounded-md" />
         </div>
-      </div>
+      </PageStateRoot>
     );
   }
-  if (error) return <BannerErrorMessage message={error} />;
-  if (!data) return null;
+  if (error) {
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
+  }
+  if (!data) return <PageStateRoot state="empty" />;
 
   const detailData = data as JobDetailViewData;
   const job: JobSummaryRow = detailData.job_data ?? {};
@@ -1168,7 +1176,8 @@ export default function JobDetail() {
   }
 
   return (
-    <div
+    <PageStateRoot
+      state={contentPageState({ busy: detailBusy || detailsLoading, empty: false })}
       className="job-detail-page"
       data-job-detail-print={printLayoutActive ? "1" : undefined}
       data-job-detail-print-plots={
@@ -1236,7 +1245,7 @@ export default function JobDetail() {
             <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
               <div>
                 <div className="text-muted-foreground-foreground">Job ID</div>
-                <div>{job.jid}</div>
+                <div data-testid="job-detail-jid">{job.jid}</div>
               </div>
               <div>
                 <div className="text-muted-foreground">Status</div>
@@ -1592,7 +1601,6 @@ export default function JobDetail() {
         <div className="job-detail-analysis-panel rounded-b-lg border border-t-0 bg-background p-3">
           <TabsContent
             value="summary"
-            id="job-detail-panel-plot-summary"
             keepMounted={printMountsPlotPanels}
             {...(printMountsPlotPanels
               ? ({ hidden: false, inert: false } as { hidden: boolean; inert: boolean })
@@ -1668,7 +1676,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="roofline"
-            id="job-detail-panel-plot-roofline"
             keepMounted={printMountsPlotPanels}
             {...(printMountsPlotPanels
               ? ({ hidden: false, inert: false } as { hidden: boolean; inert: boolean })
@@ -1728,7 +1735,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="metrics"
-            id="job-detail-panel-metrics"
             keepMounted={printLayoutActive}
             {...(printLayoutActive
               ? ({ hidden: false, inert: false } as { hidden: boolean; inert: boolean })
@@ -1764,7 +1770,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="multiprecisionMix"
-            id="job-detail-panel-multiprecision-mix"
             keepMounted={printMountsPlotPanels}
             {...(printMountsPlotPanels
               ? ({ hidden: false, inert: false } as { hidden: boolean; inert: boolean })
@@ -1881,7 +1886,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="processes"
-            id="job-detail-panel-processes"
             className="job-detail-print-out-of-scope mt-0"
           >
             {detailsLoading ? (
@@ -1978,7 +1982,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="execHosts"
-            id="job-detail-panel-exec-hosts"
             className="job-detail-print-out-of-scope mt-0"
           >
             <h3 className="text-base font-medium">Execution parameters</h3>
@@ -2054,7 +2057,9 @@ export default function JobDetail() {
             )}
             <h3 className="mt-3 text-base font-medium">Hosts</h3>
             {!host_list.length ? (
-              <p className="text-muted-foreground mb-0">Data not available.</p>
+              <p className="text-muted-foreground mb-0" data-testid="job-detail-hosts-empty">
+                Data not available.
+              </p>
             ) : (
               <Table className="border text-sm">
                   <TableCaption className="sr-only">
@@ -2067,7 +2072,7 @@ export default function JobDetail() {
                   </TableHeader>
                   <TableBody>
                     {host_list.map((host, i) => (
-                      <TableRow key={`host-${host}-${i}`}>
+                      <TableRow key={`host-${host}-${i}`} data-testid="job-detail-hosts-row">
                         <TableCell>{host}</TableCell>
                       </TableRow>
                     ))}
@@ -2077,7 +2082,6 @@ export default function JobDetail() {
           </TabsContent>
           <TabsContent
             value="device"
-            id="job-detail-panel-device"
             className="job-detail-print-out-of-scope mt-0"
           >
             <p className="mb-3 text-sm text-muted-foreground" role="note">
@@ -2131,6 +2135,6 @@ export default function JobDetail() {
         </div>
         </Tabs>
       </section>
-    </div>
+    </PageStateRoot>
   );
 }

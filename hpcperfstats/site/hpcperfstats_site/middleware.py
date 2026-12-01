@@ -1,5 +1,5 @@
 """
-Default Cache-Control and security-header middleware (CSP, COOP, Permissions-Policy).
+Default Cache-Control, security-header and Server-Timing middleware.
 
 Attributes:
   DEFAULT_COOP: Cross-Origin-Opener-Policy value applied by DefaultSecurityHeadersMiddleware.
@@ -10,12 +10,18 @@ Attributes:
   DEFAULT_PERMISSIONS_POLICY: Permissions-Policy value applied by DefaultSecurityHeadersMiddleware.
   _BOKEH_RELAXED_CSP_PREFIXES: Path prefixes that keep Bokeh unsafe-eval for HTML responses.
   _REDIRECT_STATUSES: HTTP redirect status codes treated as no-active-content responses.
+  _SERVER_TIMING_CACHE_STATES: ``request._hpc_cache`` values reported as
+    ``cache;desc=...`` (set by ``cache_middleware.dynamic_cache_page``).
+  _SERVER_TIMING_PATH_PREFIX: Only responses under this path get Server-Timing.
 """
 
 from __future__ import annotations
 
+import time
+from contextlib import ExitStack
 from typing import Any
 
+from django.db import connections
 from django.http import HttpRequest, HttpResponse
 
 DEFAULT_PERMISSIONS_POLICY = (
@@ -104,6 +110,9 @@ _BOKEH_RELAXED_CSP_PREFIXES = (
 )
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+_SERVER_TIMING_PATH_PREFIX = "/api/"
+_SERVER_TIMING_CACHE_STATES = frozenset({"hit", "miss"})
 
 
 def _response_is_html(response: HttpResponse) -> bool:
@@ -280,4 +289,104 @@ class DefaultSecurityHeadersMiddleware:
     if "Content-Security-Policy-Report-Only" not in response:
       response["Content-Security-Policy-Report-Only"] = DEFAULT_CSP_REPORT_ONLY
 
+    return response
+
+
+class ServerTimingMiddleware:
+  """
+  Add ``Server-Timing`` to ``/api/`` responses for latency triage.
+
+  The value is ``app;dur=<ms>`` (time spent in the rest of the Django stack),
+  then ``db;dur=<ms>`` (summed SQL execute time over every configured
+  database alias, timed with ``connection.execute_wrapper``) when at least
+  one query ran, then ``cache;desc=hit|miss`` when ``dynamic_cache_page``
+  set ``request._hpc_cache``. The header is always replaced, never
+  appended: a DRF response is cached when it renders, after this middleware
+  ran, so the stored entry can carry the miss's header, and a replayed hit
+  must still report ``hit`` with its own durations. Durations exclude the
+  time to stream a ``StreamingHttpResponse`` body.
+
+  Attributes:
+    get_response: Next middleware/view callable in the Django stack.
+  """
+
+  def __init__(self, get_response: Any) -> None:
+    """
+    Store the next middleware callable.
+
+    Args:
+      get_response (Any): Next middleware or view callable.
+
+    Returns:
+      None
+
+    Examples:
+      >>> ServerTimingMiddleware(print).get_response is print
+      True
+    """
+    self.get_response = get_response
+
+  def __call__(self, request: HttpRequest) -> HttpResponse:
+    """
+    Time the downstream stack and its SQL, then set ``Server-Timing``.
+
+    Args:
+      request (HttpRequest): Incoming request; non-``/api/`` paths pass
+        through untouched.
+
+    Returns:
+      HttpResponse: Downstream response, with ``Server-Timing`` replaced on
+      ``/api/`` paths.
+
+    Examples:
+      >>> from django.test import RequestFactory
+      >>> mw = ServerTimingMiddleware(lambda r: HttpResponse("{}"))
+      >>> mw(RequestFactory().get("/api/home/"))["Server-Timing"][:8]
+      'app;dur='
+    """
+    if not request.path.startswith(_SERVER_TIMING_PATH_PREFIX):
+      return self.get_response(request)
+    db_seconds = 0.0
+    db_queries = 0
+
+    def time_query(
+      execute: Any, sql: Any, params: Any, many: bool, context: dict
+    ) -> Any:
+      """
+      Run one SQL execute and add its wall time to the request's db total.
+
+      Args:
+        execute (Any): Next callable in Django's execute-wrapper chain.
+        sql (Any): SQL text (``str``) passed through unchanged.
+        params (Any): Query parameters (sequence, mapping or ``None``).
+        many (bool): True for ``executemany``.
+        context (dict): Django wrapper context (``connection``, ``cursor``).
+
+      Returns:
+        Any: Whatever ``execute`` returns.
+
+      Examples:
+        >>> time_query(lambda *a: "row", "SELECT 1", (), False, {})
+        'row'
+      """
+      nonlocal db_seconds, db_queries
+      started = time.perf_counter()
+      try:
+        return execute(sql, params, many, context)
+      finally:
+        db_seconds += time.perf_counter() - started
+        db_queries += 1
+
+    started = time.perf_counter()
+    with ExitStack() as stack:
+      for connection in connections.all():
+        stack.enter_context(connection.execute_wrapper(time_query))
+      response = self.get_response(request)
+    parts = [f"app;dur={(time.perf_counter() - started) * 1000:.1f}"]
+    if db_queries:
+      parts.append(f"db;dur={db_seconds * 1000:.1f}")
+    cache_state = getattr(request, "_hpc_cache", None)
+    if cache_state in _SERVER_TIMING_CACHE_STATES:
+      parts.append(f"cache;desc={cache_state}")
+    response["Server-Timing"] = ", ".join(parts)
     return response

@@ -20,6 +20,8 @@ EXPECTED_ROUTE_TEMPLATES: frozenset[str] = frozenset(
     "api-key/",
     "api/admin_monitor/",
     "api/cache/invalidate-page/",
+    "api/client-error/",
+    "api/health/ready/",
     "api/home/",
     "api/host_plot/",
     "api/job_monitor/",
@@ -40,6 +42,7 @@ EXPECTED_ROUTE_TEMPLATES: frozenset[str] = frozenset(
     "api/user-api-key/",
     "api/user-api-key/rotate/",
     "csp-report/",
+    "healthz",
     "login/",
     "login_prompt",
     "test-login/",
@@ -133,6 +136,11 @@ def build_pipeline_http_endpoint_specs(
     PipelineHttpEndpointSpec(
       "csp-report/", "GET", "/csp-report/", 405, 405, None, True
     )
+  )
+  # Internal liveness probe: no nginx location, so through the proxy (the
+  # matrix base URL) the catch-all answers 404. In-container clients get 200.
+  add(
+    PipelineHttpEndpointSpec("healthz", "GET", "/healthz", 404, 404, None, True)
   )
   add(
     PipelineHttpEndpointSpec("login/", "GET", "/login/", 200, 499, None, True)
@@ -305,6 +313,18 @@ def build_pipeline_http_endpoint_specs(
       False,
     )
   )
+  # Staff readiness: 503 is a valid answer when a dependency is down.
+  add(
+    PipelineHttpEndpointSpec(
+      "api/health/ready/",
+      "GET",
+      "/api/health/ready/",
+      200,
+      503,
+      "application/json",
+      False,
+    )
+  )
   add(
     PipelineHttpEndpointSpec(
       "api/session/",
@@ -379,6 +399,23 @@ def build_pipeline_http_endpoint_specs(
       False,
       csrf_post=True,
       post_data="",
+    )
+  )
+  add(
+    PipelineHttpEndpointSpec(
+      "api/client-error/",
+      "POST",
+      "/api/client-error/",
+      204,
+      204,
+      None,
+      False,
+      csrf_post=True,
+      post_data=(
+        '{"message":"pipeline matrix probe","digest":null,'
+        '"path":"/machine/","request_id":null}'
+      ),
+      extra_headers={"Content-Type": "application/json"},
     )
   )
   add(

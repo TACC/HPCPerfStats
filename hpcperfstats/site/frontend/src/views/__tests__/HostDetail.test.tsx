@@ -4,6 +4,7 @@ import HostDetail from "../HostDetail";
 import { useHostPlotQuery } from "@/hooks/use-host-plot";
 import { renderWithProviders } from "@test/vitest/test-utils/render-with-providers";
 import { VALID_BOKEH_JSON_ITEM } from "@test/vitest/test-utils/bokeh-fixtures";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-host-plot", () => ({
   useHostPlotQuery: vi.fn(),
@@ -130,5 +131,49 @@ describe("HostDetail", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/host plot api failed/i);
     });
+  });
+
+  it.each([
+    ["loading", { loading: true }],
+    ["error", { error: "Host plot API failed" }],
+    [
+      "empty",
+      {
+        data: {
+          host: "node1.cluster",
+          plot_item: null,
+          plot_unavailable_reason: "none",
+          end_time__gte: "2024-01-01T00:00:00Z",
+          end_time__lte: "2024-01-02T00:00:00Z",
+        },
+      },
+    ],
+    [
+      "loading",
+      {
+        detailBusy: true,
+        data: {
+          host: "node1.cluster",
+          plot_item: VALID_BOKEH_JSON_ITEM,
+          end_time__gte: "2024-01-01T00:00:00Z",
+          end_time__lte: "2024-01-02T00:00:00Z",
+        },
+      },
+    ],
+    [
+      "ready",
+      {
+        data: {
+          host: "node1.cluster",
+          plot_item: VALID_BOKEH_JSON_ITEM,
+          end_time__gte: "2024-01-01T00:00:00Z",
+          end_time__lte: "2024-01-02T00:00:00Z",
+        },
+      },
+    ],
+  ] as const)("marks the view root data-page-state=%s", (state, overrides) => {
+    setHostPlotQueryMock(overrides as never);
+    const { container } = renderHostDetail();
+    expectSinglePageState(container, state);
   });
 });

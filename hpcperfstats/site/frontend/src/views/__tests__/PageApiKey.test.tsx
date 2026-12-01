@@ -5,6 +5,7 @@ import { axeSeriousViolations } from "@test/vitest/axe-test-utils";
 import PageApiKey from "../PageApiKey";
 import { SessionContext } from "../../session-context";
 import { useUserApiKey } from "@/hooks/use-user-api-key";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-user-api-key");
 
@@ -149,5 +150,19 @@ describe("PageApiKey", () => {
 
     await user.click(screen.getByRole("button", { name: "Copy API key" }));
     expect(clearRawKeyFromCache).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["loading", { loading: true, data: null, error: null }],
+    ["error", { loading: false, data: null, error: "API key service down" }],
+    ["ready", { loading: false, data: { username: "alice", raw_key: null, key_prefix: "abc" }, error: null }],
+  ] as const)("marks the view root data-page-state=%s with no nested <main>", (state, overrides) => {
+    vi.mocked(useUserApiKey).mockReturnValue({
+      ...vi.mocked(useUserApiKey)(),
+      ...overrides,
+    } as never);
+    const { container } = renderPage();
+    expectSinglePageState(container, state);
+    expect(container.querySelector("main")).toBeNull();
   });
 });

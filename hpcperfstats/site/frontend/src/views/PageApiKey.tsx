@@ -4,6 +4,7 @@ import { TextLink } from "@/components/TextLink";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -88,15 +89,23 @@ export default function PageApiKey() {
   }
 
   if (loading) {
-    return <LoadingMessage message="Loading API key…" />;
+    return (
+      <PageStateRoot state="loading">
+        <LoadingMessage message="Loading API key…" />
+      </PageStateRoot>
+    );
   }
 
   if (error && !username && !keyPrefix && rawKey === null) {
-    return <BannerErrorMessage message={error} />;
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
   }
 
   return (
-    <>
+    <PageStateRoot state="ready">
       <div
         id="api-key-page-announce"
         className="sr-only"
@@ -110,7 +119,7 @@ export default function PageApiKey() {
             Back to HPCPerfStats
           </TextLink>
         </p>
-        <main id="api-key-main">
+        <div id="api-key-main">
           <Card className="shadow-sm">
             <CardHeader>
               <CardTitle className="text-xl">HPCPerfStats API key</CardTitle>
@@ -192,8 +201,8 @@ export default function PageApiKey() {
               </form>
             </CardContent>
           </Card>
-        </main>
+        </div>
       </div>
-    </>
+    </PageStateRoot>
   );
 }

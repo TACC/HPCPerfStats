@@ -38,6 +38,10 @@ services:
       - test_staticfiles_ram:/srv/static:ro
       - test_media_ram:/srv/media:ro
       - test_proxy_ssl_source:/mnt/ssl-source:ro
+    networks:
+      hpcperfstats_net:
+        aliases:
+          - servername.domain.edu
   # PostgreSQL 18 db (role primary): same mount point as postgres_data_pg18.
   db:
     volumes:

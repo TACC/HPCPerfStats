@@ -253,3 +253,41 @@ def test_cached_view_still_hits_for_same_identity():
 
   assert first.content == second.content
   assert calls == ["alice"]
+
+
+def test_server_timing_reports_miss_then_hit_through_dynamic_cache_page():
+  """A replayed hit reports hit, not the miss header the entry may carry."""
+  from hpcperfstats.site.hpcperfstats_site.middleware import (
+    ServerTimingMiddleware,
+  )
+
+  cache.clear()
+  view, calls = _identity_view()
+  timed = ServerTimingMiddleware(view)
+  path = "/api/test-server-timing/"
+
+  def get():
+    request = RequestFactory().get(path)
+    request.session = _Session(_login("alice"))
+    response = timed(request)
+    response.render()
+    return request, response
+
+  miss_request, miss = get()
+  hit_request, hit = get()
+
+  assert (miss_request._hpc_cache, hit_request._hpc_cache) == ("miss", "hit")
+  assert miss["Server-Timing"].endswith("cache;desc=miss")
+  assert hit["Server-Timing"].endswith("cache;desc=hit")
+  assert hit.content == miss.content
+  assert calls == ["alice"]
+
+
+def test_unauthenticated_cached_view_reports_no_cache_state():
+  """An anonymous call skips the cache, so it is neither a hit nor a miss."""
+  cache.clear()
+  view, _ = _identity_view()
+  request = RequestFactory().get("/api/test-server-timing-anon/")
+  request.session = _Session({})
+  assert view(request).status_code == 401
+  assert not hasattr(request, "_hpc_cache")

@@ -1,0 +1,28 @@
+{
+  "record_only": true,
+  "hang_timeout_s": 60,
+  "default": {"warn_ms": 2000, "fail_ms": 10000},
+  "routes": {
+    "api/session/": {"warn_ms": 500, "fail_ms": 3000},
+    "api/home/": {"warn_ms": 3000, "fail_ms": 15000},
+    "api/jobs/": {"warn_ms": 3000, "fail_ms": 15000},
+    "api/jobs/histograms/": {"warn_ms": 5000, "fail_ms": 20000},
+    "api/jobs/histograms/batch/": {"warn_ms": 5000, "fail_ms": 20000},
+    "api/jobs/<str:pk>/": {"warn_ms": 3000, "fail_ms": 15000},
+    "api/jobs/<str:pk>/plots/": {"warn_ms": 5000, "fail_ms": 30000},
+    "api/jobs/<str:jid>/<str:type_name>/": {"warn_ms": 5000, "fail_ms": 30000},
+    "api/host_plot/": {"warn_ms": 5000, "fail_ms": 30000},
+    "api/admin_monitor/": {"warn_ms": 5000, "fail_ms": 20000},
+    "api/job_monitor/": {"warn_ms": 3000, "fail_ms": 15000},
+    "api/pub/cluster-dashboard/": {"warn_ms": 3000, "fail_ms": 15000}
+  },
+  "views": {
+    "search": {"warn_ms": 4000, "fail_ms": 20000},
+    "jobList": {"warn_ms": 5000, "fail_ms": 25000},
+    "jobDetail": {"warn_ms": 6000, "fail_ms": 30000},
+    "typeDetail": {"warn_ms": 8000, "fail_ms": 40000},
+    "hostDetail": {"warn_ms": 8000, "fail_ms": 40000},
+    "adminMonitor": {"warn_ms": 8000, "fail_ms": 40000},
+    "pubClusterDashboard": {"warn_ms": 5000, "fail_ms": 25000}
+  }
+}

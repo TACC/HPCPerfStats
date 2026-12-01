@@ -75,3 +75,58 @@ def test_job_list_omits_sample_count_for_non_staff():
 
   assert response.status_code == 200
   assert "sample_count" not in response.data["job_list"][0]
+
+
+def _job_list_queryset(order_by, is_staff):
+  from hpcperfstats.site.lib.machine import api
+
+  request = RequestFactory().get("/api/jobs/", {"order_by": order_by})
+  request.session = {"username": "u1", "is_staff": is_staff}
+  with patch.object(
+    api, "_apply_non_staff_job_visibility", side_effect=lambda qs, _r: qs
+  ):
+    qs, _fields, _cur, resolved = api._build_job_list_queryset_from_request(
+      request
+    )
+  return qs, resolved
+
+
+@pytest.mark.machine_unit_mock
+@pytest.mark.parametrize(
+  "order_by", ["sample_count", "-sample_count", "-metrics_distinct_time_count"]
+)
+def test_job_list_sample_count_order_ignored_for_non_staff(order_by):
+  qs, resolved = _job_list_queryset(order_by, is_staff=False)
+
+  assert resolved == "-end_time"
+  assert qs.query.order_by == ("-end_time",)
+
+
+@pytest.mark.machine_unit_mock
+@pytest.mark.parametrize(
+  ("order_by", "resolved_order"),
+  [
+    ("sample_count", "metrics_distinct_time_count"),
+    ("-sample_count", "-metrics_distinct_time_count"),
+  ],
+)
+def test_job_list_sample_count_order_kept_for_staff(order_by, resolved_order):
+  qs, resolved = _job_list_queryset(order_by, is_staff=True)
+
+  assert resolved == resolved_order
+  assert "metrics_distinct_time_count" in str(qs.query.order_by)
+
+
+@pytest.mark.machine_unit_mock
+def test_job_list_rows_strip_sample_count_copy_for_non_staff():
+  from hpcperfstats.site.lib.machine import api
+
+  rows = [{"jid": "1", "sample_count": 5}]
+  staff = RequestFactory().get("/api/jobs/")
+  staff.session = {"is_staff": True}
+  non_staff = RequestFactory().get("/api/jobs/")
+  non_staff.session = {"is_staff": False}
+
+  assert api._without_staff_sample_count(staff, rows) == rows
+  assert api._without_staff_sample_count(non_staff, rows) == [{"jid": "1"}]
+  assert rows == [{"jid": "1", "sample_count": 5}]

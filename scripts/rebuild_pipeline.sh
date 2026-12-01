@@ -327,6 +327,7 @@ main() {
     "${PODMAN_COMPOSE[@]}" ps 2>/dev/null | grep -E 'web|pipeline|proxy' || true
   fi
   echo "If you changed frontend/OpenAPI, also run: ./scripts/rebuild_frontend.sh"
+  echo "Then smoke-test the deployed site (root): tests/run_site_smoke.sh --tier smoke"
 }
 
 trap cleanup EXIT

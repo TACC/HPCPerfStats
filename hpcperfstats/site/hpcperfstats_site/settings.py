@@ -467,6 +467,9 @@ if _running_under_pytest() and not _use_live_valkey_cache:
   }
 # Full-page cache middleware removed in Django 4.0; ORM uses cache_utils.
 MIDDLEWARE = (
+  # First, so every later middleware and view logs with the nginx request id.
+  "hpcperfstats.site.hpcperfstats_site.request_id_logging.RequestIdMiddleware",
+  "hpcperfstats.site.hpcperfstats_site.middleware.ServerTimingMiddleware",
   "django.middleware.security.SecurityMiddleware",
   "django.middleware.clickjacking.XFrameOptionsMiddleware",
   "corsheaders.middleware.CorsMiddleware",
@@ -555,16 +558,24 @@ SESSION_ENGINE = "django.contrib.sessions.backends.file"
 LOGGING = {
   "version": 1,
   "disable_existing_loggers": False,
+  "filters": {
+    # Stamps record.request_id (nginx X-Request-ID, or "-" outside a request).
+    "request_id": {
+      "()": "hpcperfstats.site.hpcperfstats_site.request_id_logging."
+      "RequestIdLogFilter",
+    },
+  },
   "formatters": {
     "default": {
-      "format": "[DJANGO] %(levelname)s %(asctime)s %(module)s "
-      "%(name)s.%(funcName)s:%(lineno)s: %(message)s"
+      "format": "[DJANGO] %(levelname)s %(asctime)s req=%(request_id)s "
+      "%(module)s %(name)s.%(funcName)s:%(lineno)s: %(message)s"
     },
   },
   "handlers": {
     "console": {
       "level": "DEBUG",
       "class": "logging.StreamHandler",
+      "filters": ["request_id"],
       "formatter": "default",
       "stream": sys.stdout,
     },

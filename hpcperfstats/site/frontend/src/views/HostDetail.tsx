@@ -7,6 +7,7 @@ import PageBreadcrumbs from "../components/PageBreadcrumbs";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import BokehPlotWithLimitation from "../components/BokehPlotWithLimitation";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import { formatDateTime } from "../utils/formatDateTime";
 import { useMachineRouteParams } from "../hooks/use-machine-route-params";
 import { useStableSearchParamsKey } from "../hooks/use-stable-search-params";
@@ -14,6 +15,7 @@ import { buildAsyncPageTitle } from "../utils/async-page-title";
 import { useDocumentTitle } from "../utils/useDocumentTitle";
 import { useHostPlotQuery } from "@/hooks/use-host-plot";
 import { cn } from "@/lib/utils";
+import { contentPageState } from "@/utils/page-state";
 
 /** Host plot identity: host + end_time range only (ignore unrelated QS). */
 export function buildHostPlotParamsFromSearch(
@@ -62,9 +64,21 @@ export default function HostDetail() {
     }),
   );
 
-  if (loading) return <LoadingMessage message="Loading host plot…" />;
-  if (error && !data) return <BannerErrorMessage message={error} />;
-  if (!data) return null;
+  if (loading) {
+    return (
+      <PageStateRoot state="loading">
+        <LoadingMessage message="Loading host plot…" />
+      </PageStateRoot>
+    );
+  }
+  if (error && !data) {
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
+  }
+  if (!data) return <PageStateRoot state="empty" />;
 
   const hostName = String(data.host ?? host);
   const plot_item = data.plot_item as BokehJsonItem | null | undefined;
@@ -74,7 +88,11 @@ export default function HostDetail() {
       : null;
 
   return (
-    <div className={cn(detailBusy && "opacity-55")} aria-busy={detailBusy}>
+    <PageStateRoot
+      state={contentPageState({ busy: !!detailBusy, empty: !plot_item })}
+      className={cn(detailBusy && "opacity-55")}
+      aria-busy={detailBusy}
+    >
       {detailBusy ? (
         <p className="mb-2 text-sm text-muted-foreground" role="status">
           Updating host plot…
@@ -111,6 +129,6 @@ export default function HostDetail() {
           unavailableReason={plot_unavailable_reason}
         />
       </div>
-    </div>
+    </PageStateRoot>
   );
 }

@@ -4,6 +4,7 @@ import { TextLink } from "@/components/TextLink";
 import { useState, type FormEvent } from "react";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,26 +42,30 @@ export default function PageTestLogin() {
   }
 
   if (loading) {
-    return <LoadingMessage message="Loading test user…" />;
+    return (
+      <PageStateRoot state="loading">
+        <LoadingMessage message="Loading test user…" />
+      </PageStateRoot>
+    );
   }
 
   if (unavailable) {
     return (
-      <div className="mx-auto max-w-[640px] px-4">
+      <PageStateRoot state="error" className="mx-auto max-w-[640px] px-4">
         <p className="mb-3">
           <TextLink href="/machine/">Back to HPCPerfStats</TextLink>
         </p>
         <BannerErrorMessage message="Test login is not available on this site." />
-      </div>
+      </PageStateRoot>
     );
   }
 
   return (
-    <div className="mx-auto max-w-[640px] px-4">
+    <PageStateRoot state="ready" className="mx-auto max-w-[640px] px-4">
       <p className="mb-3">
         <TextLink href="/machine/">Back to HPCPerfStats</TextLink>
       </p>
-      <main id="test-login-create-main">
+      <div id="test-login-create-main">
         <Card className="shadow-sm">
           <CardHeader>
             <CardTitle className="text-xl">Create test user</CardTitle>
@@ -119,7 +124,7 @@ export default function PageTestLogin() {
             </form>
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+    </PageStateRoot>
   );
 }

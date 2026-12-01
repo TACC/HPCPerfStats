@@ -1311,11 +1311,11 @@ def test_docker_compose_postgres_unix_socket_shared_with_password_auth():
   ini_example = (repo_root / "hpcperfstats.ini.example").read_text()
   hba = (repo_root / "services-conf" / "postgres_pg_hba.conf").read_text()
 
-  # db + web + pipeline share the socket dir. The legacy PG15 db keeps it
-  # (volumes !override lists it); the copy target db_pg18 must not mount it
-  # (same port -> socket lock clash) but enforces the same client auth.
+  # db + web + pipeline + site_smoke share the socket dir. The legacy PG15 db
+  # keeps it (volumes !override lists it); the copy target db_pg18 must not
+  # mount it (same port -> socket lock clash) but enforces the same auth.
   legacy = (repo_root / "docker-compose.pg15-primary.yaml").read_text()
-  assert content.count("postgres_runtime:/run/postgresql") == 3
+  assert content.count("postgres_runtime:/run/postgresql") == 4
   assert legacy.count("postgres_runtime:/run/postgresql") == 1
   pg18 = legacy.split("  db_pg18:\n", 1)[1]
   assert "- postgres_runtime:" not in pg18
@@ -1353,3 +1353,23 @@ def test_docker_compose_postgres_unix_socket_shared_with_password_auth():
   assert "\n# host = /run/postgresql\n" in ini_example
   assert conf_parser.ini_registry_default("port") == "5432"
   assert "\n# port = 5432\n" in ini_example
+
+
+def test_web_has_shallow_healthz_healthcheck():
+  """web probes the internal /healthz (no DB) on loopback, after startup."""
+  repo_root = Path(__file__).resolve().parents[2]
+  compose = yaml.safe_load(
+    (repo_root / "docker-compose.defaults.yaml").read_text()
+  )
+  check = compose["services"]["web"]["healthcheck"]
+  test = " ".join(check["test"])
+  assert "curl -fsS" in test
+  assert "http://127.0.0.1:8000/healthz" in test
+  # django_startup.sh runs migrate/collectstatic/heal before gunicorn binds.
+  assert check["start_period"].endswith("s")
+  assert int(check["start_period"][:-1]) >= 300
+  assert check["timeout"] == "5s"
+  # The proxy keeps its own TCP-only check.
+  assert "nc -z 127.0.0.1 80" in " ".join(
+    compose["services"]["proxy"]["healthcheck"]["test"]
+  )

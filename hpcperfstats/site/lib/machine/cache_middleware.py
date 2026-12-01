@@ -214,7 +214,9 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
     unauthenticated request skips the cache (the view returns its own 401),
     and an authenticated one gets a server-set ``CACHE_IDENTITY_HEADER`` of
     ``username|is_staff`` that the stored entry varies on. A client-sent
-    value of that header is discarded.
+    value of that header is discarded. For an authenticated request,
+    ``request._hpc_cache`` is set to ``"hit"`` or ``"miss"`` for the
+    ``Server-Timing`` header (``ServerTimingMiddleware``).
 
     Args:
       request (Any): Django ``HttpRequest`` with ``session`` attached by
@@ -241,7 +243,9 @@ class DynamicTimeoutCacheMiddleware(CacheMiddleware):
     request.META[CACHE_IDENTITY_META] = (
       f"{session.get('username', '')}|{int(bool(session.get('is_staff')))}"
     )
-    return super().process_request(request)
+    cached = super().process_request(request)
+    request._hpc_cache = "miss" if cached is None else "hit"
+    return cached
 
   def process_response(self, request: Any, response: Any) -> Any:
     """

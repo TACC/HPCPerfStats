@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PRODUCTION_EXCLUDED_EXPORT_DIRS,
+  SPA_CSP_INCLUDE_NAMES,
   copyRecursive,
   runCopyNextExport,
+  sha256CspHash,
 } from "./copy-next-export.mjs";
 
 describe("copy-next-export production mode", () => {
@@ -157,6 +159,79 @@ describe("copy-next-export production mode", () => {
       allowBokehStyleInline: true,
     });
     expect(rebuilt).toBe(machineInc);
+  });
+
+  it("meta CSP drops meta-unsupported directives; header include keeps them", () => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "copy-next-export-"));
+    const outDir = path.join(tmpRoot, "out");
+    const targetDir = path.join(tmpRoot, "static");
+    const edgeDir = path.join(tmpRoot, "edge_nginx");
+    const scriptBody = 'self.__next_f.push([1,"x"])';
+    for (const seg of ["machine", "pub"]) {
+      fs.mkdirSync(path.join(outDir, seg), { recursive: true });
+      fs.writeFileSync(
+        path.join(outDir, seg, "index.html"),
+        `<html><head></head><body><script>${scriptBody}</script></body></html>`,
+      );
+    }
+    runCopyNextExport({ out: outDir, target: targetDir, edgeNginxDir: edgeDir });
+
+    for (const seg of ["machine", "pub"]) {
+      const html = fs.readFileSync(path.join(targetDir, seg, "index.html"), "utf8");
+      const meta = html.match(/http-equiv="Content-Security-Policy" content="([^"]*)"/)?.[1];
+      expect(meta).toBeDefined();
+      for (const directive of ["frame-ancestors", "report-uri", "report-to", "sandbox"]) {
+        expect(meta).not.toContain(directive);
+      }
+      expect(meta).toContain(sha256CspHash(scriptBody));
+      const inc = fs.readFileSync(path.join(edgeDir, `nginx-csp-${seg}.inc`), "utf8");
+      expect(inc).toContain("frame-ancestors 'self'");
+      expect(inc).toContain("report-uri /csp-report/");
+      const headerPolicy = inc.split('"')[1];
+      // Every other directive stays byte-identical to the header policy.
+      expect(meta).toBe(
+        headerPolicy
+          .split("; ")
+          .filter((d) => !d.startsWith("frame-ancestors") && !d.startsWith("report-uri"))
+          .join("; "),
+      );
+    }
+  });
+
+  it("writes Report-Only includes with the meta hashes plus report-uri", () => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "copy-next-export-"));
+    const outDir = path.join(tmpRoot, "out");
+    const targetDir = path.join(tmpRoot, "static");
+    const edgeDir = path.join(tmpRoot, "edge_nginx");
+    const scriptBody = 'self.__next_f.push([1,"ro"])';
+    for (const seg of ["machine", "pub"]) {
+      fs.mkdirSync(path.join(outDir, seg), { recursive: true });
+      fs.writeFileSync(
+        path.join(outDir, seg, "index.html"),
+        `<html><head></head><body><script>${scriptBody}</script></body></html>`,
+      );
+    }
+    runCopyNextExport({ out: outDir, target: targetDir, edgeNginxDir: edgeDir });
+
+    expect([...fs.readdirSync(edgeDir)].sort()).toEqual([...SPA_CSP_INCLUDE_NAMES].sort());
+    for (const name of SPA_CSP_INCLUDE_NAMES) {
+      expect(fs.existsSync(path.join(targetDir, name))).toBe(false);
+    }
+    for (const seg of ["machine", "pub"]) {
+      const inc = fs.readFileSync(path.join(edgeDir, `nginx-csp-${seg}-report-only.inc`), "utf8");
+      expect(inc.startsWith('add_header Content-Security-Policy-Report-Only "')).toBe(true);
+      expect(inc.trimEnd().endsWith('" always;')).toBe(true);
+      const directives = inc.split('"')[1].split("; ");
+      expect(directives).toContain("report-uri /csp-report/");
+      expect(directives).toContain("frame-ancestors 'self'");
+      expect(directives).not.toContain("upgrade-insecure-requests");
+      const html = fs.readFileSync(path.join(targetDir, seg, "index.html"), "utf8");
+      const meta = html.match(/http-equiv="Content-Security-Policy" content="([^"]*)"/)?.[1];
+      expect(meta?.split("; ").filter((d) => d !== "upgrade-insecure-requests")).toEqual(
+        directives.filter((d) => !d.startsWith("frame-ancestors") && !d.startsWith("report-uri")),
+      );
+      expect(inc).toContain(sha256CspHash(scriptBody));
+    }
   });
 
   it("does not import or invoke Node sidecar compression", () => {

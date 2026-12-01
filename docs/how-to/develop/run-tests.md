@@ -233,6 +233,42 @@ The URL drift guard keeps the endpoint matrix complete:
 - The browser phase of `tests/run_pipeline_e2e_workflow.sh` (phase 2) drives each check through Playwright (`page.goto` for HTML and redirects, `APIRequestContext` for JSON APIs) with status and `Content-Type` checks.
 - Adding a URL without updating the catalog and the builder fails CI.
 
+### Deployed-site smoke harness
+
+The host tests of the smoke harness (`tests/site_smoke/`) and its wrapper are in the default `hpcperfstats` collection; to run only them:
+
+```bash
+../.venv/bin/python3 -m pytest -q -p no:cacheprovider \
+  hpcperfstats/tests/test_site_smoke_*.py \
+  hpcperfstats/tests/test_run_site_smoke_wrapper.py \
+  hpcperfstats/tests/test_compose_site_smoke_profile.py \
+  hpcperfstats/tests/test_playwright_axe_collect.py
+```
+
+- The Chromium cases need `../.venv/bin/python3 -m playwright install chromium`; `test_playwright_axe_collect.py` skips without it.
+
+- `test_site_smoke_truth_sql.py` and `test_site_smoke_readonly_db.py` skip on the host; run them on compose PostgreSQL:
+
+  ```bash
+  T=hpcperfstats/tests
+  tests/run_db_pytest_workflow.sh -- \
+    $T/test_site_smoke_truth_sql.py $T/test_site_smoke_readonly_db.py
+  ```
+
+- `test_site_smoke_image_build.py` builds the real smoke image `FROM` the local web image and launches Chromium in it; it downloads Chromium, so it runs only on request:
+
+  ```bash
+  HPCPERFSTATS_SMOKE_IMAGE_BUILD=1 ../.venv/bin/python3 -m pytest \
+    -q -p no:cacheprovider \
+    hpcperfstats/tests/test_site_smoke_image_build.py
+  ```
+
+  It builds on `localhost/hpcperfstats` unless `HPCPERFSTATS_SMOKE_WEB_IMAGE` names another image.
+
+The self-test `tests/pipeline_e2e/test_site_smoke_selftest.py` runs the real `tests/run_site_smoke.sh` (smoke image build, compose profile, mounts, stdin frames, minted key, log merge) against the seeded test project.
+Phase 2 of `tests/run_pipeline_e2e_workflow.sh` runs it from the host with `../.venv/bin/python3` after the browser tests, so `--skip-browser` skips it.
+It runs rootless under the hidden `--project` flag; the live run on the deploy host is in [Run the deployed-site smoke test](../operate/run-deployed-site-smoke.md).
+
 ### sync_timedb regression battery
 
 Run the host battery before closing any stall-related change:

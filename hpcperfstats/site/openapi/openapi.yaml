@@ -23,6 +23,9 @@ paths:
         - ?section=ingest_coverage[&group_by=signature|rack|schema|slug] ->
           {"ingest_coverage": {...}} (Valkey reads only; the scan runs in the
           ingest_coverage_sweeper program; never part of the full bundle)
+        - ?section=data_quality -> {"data_quality": {"checks": [Q1..Q4],
+          "computed_at": ...}} (``admin_monitor_data_quality``; never part of the
+          full bundle)
         - omitted/other       -> {"host_stats": [...], "rabbitmq_host_stats": [...],
                                   "cache_stats": {...},
                                     "rabbitmq_stats":
@@ -166,6 +169,118 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Authentication required
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Forbidden
+  /api/client-error/:
+    post:
+      operationId: client_error_create
+      description: |-
+        Accept one SPA client error report, log it, store nothing.
+
+        Order: size cap (413), CSRF header for session posts (403), authentication
+        (401), body shape (400), then one log line and 204.
+
+        Args:
+          request (Any): DRF POST request with a JSON body.
+
+        Returns:
+          Any: ``Response`` 204 with no body, or a 400/401/403/413 error.
+
+        Examples:
+          >>> client_error_report(None)  # doctest: +SKIP
+      tags:
+      - session
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientErrorReportRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ClientErrorReportRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ClientErrorReportRequest'
+        required: true
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '204':
+          description: Report logged; nothing stored
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: ''
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Body larger than 4096 bytes
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Throttled
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Authentication required
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Forbidden
+  /api/health/ready/:
+    get:
+      operationId: health_ready_retrieve
+      description: |-
+        Staff-only readiness: per-dependency checks, 200 when all pass else 503.
+
+        Args:
+          request (Any): DRF request from an authenticated staff session or key.
+
+        Returns:
+          Any: ``Response`` ``{"ok": bool, "checks": [...]}`` (200 or 503), or the
+            401/403 error from ``_require_staff``.
+
+        Examples:
+          >>> health_ready(None)  # doctest: +SKIP
+      tags:
+      - admin
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReady'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReady'
+          description: At least one dependency check failed
         '401':
           content:
             application/json:
@@ -1244,6 +1359,10 @@ paths:
       description: |-
         Return current session state for SPA (logged_in, username, is_staff).
 
+        Staff sessions also get ``build`` (``commit``, ``built_at``,
+        ``migration_head``; see ``hpcperfstats.site.build_identity``); non-staff
+        payloads carry no build fields.
+
         Args:
           request (Any): Request passed to this helper.
 
@@ -1513,6 +1632,58 @@ paths:
           description: Forbidden
 components:
   schemas:
+    AdminMonitorDataQuality:
+      type: object
+      description: |-
+        ``section=data_quality`` payload: the four checks and their compute time.
+
+        Subclasses ``Serializer``; ``computed_at`` is an ISO-8601 timestamp.
+      properties:
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminMonitorDataQualityCheck'
+        computed_at:
+          type: string
+      required:
+      - checks
+      - computed_at
+    AdminMonitorDataQualityCheck:
+      type: object
+      description: |-
+        One Q1-Q4 data-quality check from ``admin_monitor_data_quality``.
+
+        Subclasses ``Serializer`` with the per-check wire shape: the measured
+        ``value`` in ``unit`` against the ``warn`` / ``fail`` thresholds.
+      properties:
+        id:
+          $ref: '#/components/schemas/IdEnum'
+        value:
+          type: number
+          format: double
+          nullable: true
+        unit:
+          type: string
+        warn:
+          type: number
+          format: double
+          nullable: true
+        fail:
+          type: number
+          format: double
+          nullable: true
+        status:
+          $ref: '#/components/schemas/StatusEnum'
+        detail:
+          type: string
+      required:
+      - detail
+      - fail
+      - id
+      - status
+      - unit
+      - value
+      - warn
     AdminMonitorHostStat:
       type: object
       description: |-
@@ -1562,6 +1733,30 @@ components:
         ingest_coverage:
           type: object
           additionalProperties: {}
+        data_quality:
+          $ref: '#/components/schemas/AdminMonitorDataQuality'
+    ClientErrorReportRequest:
+      type: object
+      description: |-
+        Request body of ``POST /api/client-error/`` (at most 4096 bytes).
+
+        Subclasses ``Serializer``; documents the fields ``client_error`` parses.
+      properties:
+        message:
+          type: string
+        digest:
+          type: string
+          nullable: true
+        path:
+          type: string
+        request_id:
+          type: string
+          nullable: true
+      required:
+      - digest
+      - message
+      - path
+      - request_id
     DropStaffResponse:
       type: object
       description: |-
@@ -1636,6 +1831,39 @@ components:
       description: |-
         * `memory_bw` - memory_bw
         * `pcie_nvlink` - pcie_nvlink
+    HealthCheck:
+      type: object
+      description: |-
+        One dependency check returned by ``GET /api/health/ready/``.
+
+        Subclasses ``Serializer``; ``detail`` never carries exception text.
+      properties:
+        name:
+          type: string
+        ok:
+          type: boolean
+        detail:
+          type: string
+      required:
+      - detail
+      - name
+      - ok
+    HealthReady:
+      type: object
+      description: |-
+        Staff readiness response: overall ``ok`` plus per-dependency checks.
+
+        Subclasses ``Serializer``; the same body is sent with 200 and 503.
+      properties:
+        ok:
+          type: boolean
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthCheck'
+      required:
+      - checks
+      - ok
     HomeMetricOption:
       type: object
       description: |-
@@ -1727,6 +1955,18 @@ components:
       - end_time__lte
       - host
       - plot_item
+    IdEnum:
+      enum:
+      - Q1
+      - Q2
+      - Q3
+      - Q4
+      type: string
+      description: |-
+        * `Q1` - Q1
+        * `Q2` - Q2
+        * `Q3` - Q3
+        * `Q4` - Q4
     InvalidateCacheRequestRequest:
       type: object
       description: |-
@@ -2582,6 +2822,28 @@ components:
           type: string
         detail:
           type: string
+    SessionBuild:
+      type: object
+      description: |-
+        Staff-only deploy identity nested in ``GET /api/session/`` as ``build``.
+
+        Subclasses ``Serializer`` with the ``session_build_payload`` shape; every
+        field is null when the image has no identity file or the migration table
+        is unreadable.
+      properties:
+        commit:
+          type: string
+          nullable: true
+        built_at:
+          type: string
+          nullable: true
+        migration_head:
+          type: string
+          nullable: true
+      required:
+      - built_at
+      - commit
+      - migration_head
     SessionInfo:
       type: object
       description: |-
@@ -2603,6 +2865,8 @@ components:
           type: string
         separate_test_login:
           type: boolean
+        build:
+          $ref: '#/components/schemas/SessionBuild'
       required:
       - is_staff
       - logged_in
@@ -2629,6 +2893,18 @@ components:
       - current_plot
       - db_detail
       - db_plot
+    StatusEnum:
+      enum:
+      - ok
+      - warn
+      - fail
+      - unknown
+      type: string
+      description: |-
+        * `ok` - ok
+        * `warn` - warn
+        * `fail` - fail
+        * `unknown` - unknown
     TestLoginUser:
       type: object
       description: |-

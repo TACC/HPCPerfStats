@@ -219,6 +219,7 @@ deploy_to_compose() {
     "STATIC_ROOT/frontend"
   verify_proxy_frontend_matches_web
   verify_proxy_file_count_matches_web
+  refresh_proxy_spa_csp
   print_container_deploy_fingerprint \
     "web STATIC_ROOT" \
     web \
@@ -248,6 +249,7 @@ main() {
   else
     echo "Skipping deploy (--no-deploy)."
   fi
+  echo "Then smoke-test the deployed site (root): tests/run_site_smoke.sh --tier smoke"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

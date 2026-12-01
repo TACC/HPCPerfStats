@@ -4,6 +4,7 @@ import {
   gitCommitHref,
   gitCommitMenuLabel,
   isDisplayableGitCommit,
+  siteBuildMetaContent,
   shortGitCommitLabel,
 } from "./site-git-commit";
 
@@ -31,5 +32,11 @@ describe("site-git-commit", () => {
     );
     expect(gitCommitHref(full)).toContain("/tree/");
     expect(gitCommitHref(full)).not.toContain("/commit/");
+  });
+
+  it("uses the baked commit for the build meta and 'unknown' when it is unset", () => {
+    expect(siteBuildMetaContent(" abcdef1234 ")).toBe("abcdef1234");
+    expect(siteBuildMetaContent("")).toBe("unknown");
+    expect(siteBuildMetaContent("   ")).toBe("unknown");
   });
 });

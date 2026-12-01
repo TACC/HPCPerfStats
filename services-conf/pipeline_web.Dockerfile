@@ -905,7 +905,40 @@ WORKDIR /home/hpcperfstats
 COPY --chown=hpcperfstats:hpcperfstats . .
 
 # .git is in the build context for frontend-builder SPA bake only — do not ship history.
-RUN rm -rf /home/hpcperfstats/.git
+# Before dropping it, write the staff /api/session/ build identity
+# (hpcperfstats/site/build_identity.py): the build arg commit, else HEAD read
+# from the ref files (no git binary in this stage), plus the UTC build time.
+# A commit that is not lowercase hex is written as null.
+ARG HPCPERFSTATS_GIT_COMMIT=unknown
+RUN /bin/bash -o pipefail -c '\
+  set -euo pipefail; \
+  cd /home/hpcperfstats; \
+  commit="${HPCPERFSTATS_GIT_COMMIT:-unknown}"; \
+  if [[ ! "${commit}" =~ ^[0-9a-f]{7,40}$ && -f .git/HEAD ]]; then \
+    head="$(cat .git/HEAD)"; \
+    commit="${head}"; \
+    if [[ "${head}" == "ref: "* ]]; then \
+      ref="${head#ref: }"; \
+      commit=""; \
+      if [[ -f ".git/${ref}" ]]; then \
+        commit="$(cat ".git/${ref}")"; \
+      elif [[ -f .git/packed-refs ]]; then \
+        while read -r sha name; do \
+          if [[ "${name}" == "${ref}" ]]; then commit="${sha}"; fi; \
+        done < .git/packed-refs; \
+      fi; \
+    fi; \
+  fi; \
+  commit_json=null; \
+  if [[ "${commit}" =~ ^[0-9a-f]{7,40}$ ]]; then \
+    commit_json="\"${commit}\""; \
+  fi; \
+  built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+  printf "{\"commit\": %s, \"built_at\": \"%s\"}\n" \
+    "${commit_json}" "${built_at}" \
+    > hpcperfstats/site/build_identity.json; \
+  echo "build identity: commit=${commit_json} built_at=${built_at}"; \
+  rm -rf /home/hpcperfstats/.git'
 
 # Cloud-synced checkouts may not preserve host execute bits; compose invokes these
 # scripts directly as container commands.

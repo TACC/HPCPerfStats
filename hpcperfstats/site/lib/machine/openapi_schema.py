@@ -3,7 +3,9 @@ Apply drf-spectacular ``@extend_schema`` metadata to machine API views.
 
 Attributes:
   ADMIN_MONITOR_SCHEMA: Attribute.
+  CLIENT_ERROR_SCHEMA: ``POST /api/client-error/`` (SPA error beacon, 204).
   DROP_STAFF_SCHEMA: Attribute.
+  HEALTH_READY_SCHEMA: ``GET /api/health/ready/`` (staff readiness checks).
   HOME_OPTIONS_SCHEMA: Attribute.
   HOST_PLOT_SCHEMA: Attribute.
   INVALIDATE_CACHE_SCHEMA: Attribute.
@@ -425,6 +427,35 @@ ADMIN_MONITOR_SCHEMA = extend_schema(
     200: os.AdminMonitorResponseSerializer,
     **_auth_responses(),
     **_common_error_responses(),
+  },
+)
+
+HEALTH_READY_SCHEMA = extend_schema(
+  tags=["admin"],
+  responses={
+    200: os.HealthReadySerializer,
+    503: OpenApiResponse(
+      response=os.HealthReadySerializer,
+      description="At least one dependency check failed",
+    ),
+    **_auth_responses(),
+  },
+)
+
+CLIENT_ERROR_SCHEMA = extend_schema(
+  tags=["session"],
+  request=os.ClientErrorReportSerializer,
+  responses={
+    204: OpenApiResponse(description="Report logged; nothing stored"),
+    400: OpenApiResponse(response=os.ErrorDetailSerializer),
+    413: OpenApiResponse(
+      response=os.ErrorDetailSerializer,
+      description="Body larger than 4096 bytes",
+    ),
+    429: OpenApiResponse(
+      response=os.ErrorDetailSerializer, description="Throttled"
+    ),
+    **_auth_responses(),
   },
 )
 

@@ -7,9 +7,11 @@ import { useJobMonitorQuery } from "@/hooks/use-job-monitor";
 import { useJobMonitorGpuPatches } from "@/hooks/use-job-monitor-gpu-patches";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import SortableTableHeader from "../components/SortableTableHeader";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { contentPageState, type PageState } from "@/utils/page-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -139,8 +141,17 @@ export default function JobMonitor() {
     });
   }, [rows, sortKey, sortDir]);
 
+  // Rows reach the table one effect after `data`; until then the table would show a false empty state.
+  const results = (data as JobMonitorApiResponse | null)?.results;
+  const resultCount = Array.isArray(results) ? results.length : 0;
+  let pageState: PageState;
+  if (initialLoading) pageState = "loading";
+  else if (error) pageState = "error";
+  else if (rows.length !== resultCount) pageState = "loading";
+  else pageState = contentPageState({ busy: !!tableBusy, empty: resultCount === 0 });
+
   return (
-    <>
+    <PageStateRoot state={pageState}>
       <h1 className="mb-3 text-2xl font-semibold tracking-tight">Job failure monitor</h1>
       <p className="mb-3 text-muted-foreground">
         Aggregated job outcomes by user for the last {windowDays} days. Only users
@@ -281,8 +292,8 @@ export default function JobMonitor() {
           </TableHeader>
           <TableBody>
             {sortedRows.map((row, index) => (
-              <TableRow key={row.username || `(unknown-${index})`}>
-                <TableCell>
+              <TableRow key={row.username || `(unknown-${index})`} data-testid="job-monitor-row">
+                <TableCell data-testid="job-monitor-username">
                   {row.username ? (
                     <TextLink href={`/machine/username/${encodeURIComponent(row.username)}/`}>
                       {row.username}
@@ -291,7 +302,9 @@ export default function JobMonitor() {
                     "(unknown)"
                   )}
                 </TableCell>
-                <TableCell>{formatDecimalStandard(row.total_jobs)}</TableCell>
+                <TableCell data-testid="job-monitor-total-jobs">
+                  {formatDecimalStandard(row.total_jobs)}
+                </TableCell>
                 <TableCell>{formatDecimalStandard(row.failed_jobs)}</TableCell>
                 <TableCell>{formatDecimalStandard(row.failed_rate)}</TableCell>
                 <TableCell>{formatDecimalStandard(row.timedout_jobs)}</TableCell>
@@ -308,7 +321,11 @@ export default function JobMonitor() {
             ))}
             {rows.length === 0 && (
               <TableRow>
-                <TableCell colSpan={9} className="text-center text-muted-foreground">
+                <TableCell
+                  colSpan={9}
+                  className="text-center text-muted-foreground"
+                  data-testid="job-monitor-empty"
+                >
                   No jobs found in the selected time window.
                 </TableCell>
               </TableRow>
@@ -318,6 +335,6 @@ export default function JobMonitor() {
         </div>
         </div>
       )}
-    </>
+    </PageStateRoot>
   );
 }

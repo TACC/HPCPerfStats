@@ -51,6 +51,10 @@ READERS: dict[str, tuple[str, str]] = {
     NO_VALUE,
     "head/tail presence",
   ),
+  "site/lib/machine/admin_monitor_data_quality.py": (
+    NO_VALUE,
+    "Q1 newest sample time",
+  ),
   "site/lib/machine/admin_monitor_telemetry_health.py": (
     SQL_VALUE,
     "telemetry has_nonzero + per-code sentinel counts",

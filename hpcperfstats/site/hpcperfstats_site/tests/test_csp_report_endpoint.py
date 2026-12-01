@@ -31,8 +31,9 @@ def test_csp_report_large_body_gets_204():
 @pytest.mark.django_db(databases=[])
 @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=1024)
 def test_csp_report_body_over_upload_limit_gets_204_not_400():
-  """The view never reads the body, so Django's RequestDataTooBig (400 when
-  the body exceeds DATA_UPLOAD_MAX_MEMORY_SIZE) cannot fire."""
+  """The view reads at most CSP_REPORT_MAX_BODY_BYTES via request.read, never
+  request.body, so Django's RequestDataTooBig (400 when the body exceeds
+  DATA_UPLOAD_MAX_MEMORY_SIZE) cannot fire."""
   client = Client(enforce_csrf_checks=True)
   response = client.post(
     "/csp-report/",

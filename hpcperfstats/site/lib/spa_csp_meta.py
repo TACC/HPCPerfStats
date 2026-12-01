@@ -10,6 +10,10 @@ Attributes:
   INLINE_STYLE_RE: Regex matching ``<style>`` bodies.
   STYLE_ATTR_RE: Regex matching HTML ``style="..."`` attribute values.
   CSP_META_RE: Regex matching an existing CSP ``<meta http-equiv>`` tag.
+  META_UNSUPPORTED_CSP_DIRECTIVES: Directives the CSP spec ignores (with a
+    console error) when delivered via ``<meta http-equiv>``.
+  REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES: Directives browsers ignore (with a
+    console warning) in a ``Content-Security-Policy-Report-Only`` header.
 """
 
 from __future__ import annotations
@@ -31,6 +35,12 @@ STYLE_ATTR_RE = re.compile(r"\sstyle\s*=\s*(['\"])([\s\S]*?)\1", re.IGNORECASE)
 CSP_META_RE = re.compile(
   r"<meta\s+http-equiv=(['\"])Content-Security-Policy\1[^>]*>\s*",
   re.IGNORECASE,
+)
+META_UNSUPPORTED_CSP_DIRECTIVES = frozenset(
+  {"frame-ancestors", "report-uri", "report-to", "sandbox"}
+)
+REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES = frozenset(
+  {"sandbox", "upgrade-insecure-requests"}
 )
 
 
@@ -144,6 +154,8 @@ def build_csp_policy(
   style_attr_hashes: list[str] | None = None,
   allow_unsafe_eval: bool = False,
   allow_bokeh_style_inline: bool = False,
+  meta: bool = False,
+  report_only: bool = False,
 ) -> str:
   """
   Build a Content-Security-Policy header/meta value (no nginx wrapper).
@@ -156,6 +168,13 @@ def build_csp_policy(
     allow_bokeh_style_inline (bool): When True, use ``style-src 'self'
       'unsafe-inline'`` and omit style hashes (CSP3 ignores ``unsafe-inline``
       when hashes are present). Required for BokehJS runtime ``<style>`` tags.
+    meta (bool): When True, drop ``META_UNSUPPORTED_CSP_DIRECTIVES`` for a
+      ``<meta>`` policy; SPA framing is enforced by the nginx
+      ``X-Frame-Options`` header instead.
+    report_only (bool): When True, drop
+      ``REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES`` for a
+      ``Content-Security-Policy-Report-Only`` header (keeps ``report-uri``
+      and ``frame-ancestors``).
 
   Returns:
     str: CSP policy string.
@@ -165,6 +184,10 @@ def build_csp_policy(
     True
     >>> "unsafe-inline" in build_csp_policy(allow_bokeh_style_inline=True)
     True
+    >>> "frame-ancestors" in build_csp_policy(meta=True)
+    False
+    >>> "upgrade-insecure-requests" in build_csp_policy(report_only=True)
+    False
   """
   scripts = ["'self'", *(script_hashes or [])]
   if allow_unsafe_eval:
@@ -176,22 +199,24 @@ def build_csp_policy(
     styles = ["'self'", *(style_hashes or [])]
     if style_attr_hashes:
       styles.extend(["'unsafe-hashes'", *style_attr_hashes])
-  return "; ".join(
-    [
-      "default-src 'self'",
-      "base-uri 'self'",
-      "object-src 'none'",
-      "frame-ancestors 'self'",
-      "form-action 'self'",
-      "img-src 'self' data:",
-      "font-src 'self' data:",
-      f"style-src {' '.join(styles)}",
-      f"script-src {' '.join(scripts)}",
-      "connect-src 'self'",
-      "upgrade-insecure-requests",
-      "report-uri /csp-report/",
-    ]
+  directives = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+    "form-action 'self'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    f"style-src {' '.join(styles)}",
+    f"script-src {' '.join(scripts)}",
+    "connect-src 'self'",
+    "upgrade-insecure-requests",
+    "report-uri /csp-report/",
+  ]
+  dropped = (META_UNSUPPORTED_CSP_DIRECTIVES if meta else frozenset()) | (
+    REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES if report_only else frozenset()
   )
+  return "; ".join(d for d in directives if d.split(" ")[0] not in dropped)
 
 
 def build_nginx_csp_include(
@@ -201,6 +226,7 @@ def build_nginx_csp_include(
   style_attr_hashes: list[str] | None = None,
   allow_unsafe_eval: bool = False,
   allow_bokeh_style_inline: bool = False,
+  report_only: bool = False,
 ) -> str:
   """
   Render an nginx ``add_header Content-Security-Policy ...`` include body.
@@ -212,6 +238,8 @@ def build_nginx_csp_include(
     allow_unsafe_eval (bool): When True, append ``'unsafe-eval'`` (machine/pub Bokeh).
     allow_bokeh_style_inline (bool): When True, Bokeh-safe ``style-src`` without
       style hashes (see ``build_csp_policy``).
+    report_only (bool): When True, emit a
+      ``Content-Security-Policy-Report-Only`` header (reports, never blocks).
 
   Returns:
     str: Include file text ending with a newline.
@@ -219,6 +247,8 @@ def build_nginx_csp_include(
   Examples:
     >>> "add_header Content-Security-Policy" in build_nginx_csp_include()
     True
+    >>> build_nginx_csp_include(report_only=True).split(" ")[1]
+    'Content-Security-Policy-Report-Only'
   """
   policy = build_csp_policy(
     script_hashes=script_hashes,
@@ -226,8 +256,14 @@ def build_nginx_csp_include(
     style_attr_hashes=style_attr_hashes,
     allow_unsafe_eval=allow_unsafe_eval,
     allow_bokeh_style_inline=allow_bokeh_style_inline,
+    report_only=report_only,
   )
-  return f'add_header Content-Security-Policy "{policy}" always;\n'
+  header = (
+    "Content-Security-Policy-Report-Only"
+    if report_only
+    else "Content-Security-Policy"
+  )
+  return f'add_header {header} "{policy}" always;\n'
 
 
 def inject_csp_meta_into_html(html: str, policy: str) -> str:
@@ -290,6 +326,7 @@ def inject_csp_meta_into_frontend_tree(frontend_root: Path) -> int:
       **hashes,
       allow_unsafe_eval=allow_bokeh,
       allow_bokeh_style_inline=allow_bokeh,
+      meta=True,
     )
     next_html = inject_csp_meta_into_html(without_meta, policy)
     if next_html != raw:
@@ -301,16 +338,24 @@ def inject_csp_meta_into_frontend_tree(frontend_root: Path) -> int:
 def write_spa_csp_includes(
   frontend_root: Path,
   out_dir: Path,
-) -> tuple[Path, Path]:
+) -> tuple[Path, ...]:
   """
   Write private machine/pub CSP includes under ``out_dir`` (never under ``/static``).
+
+  Per segment: ``nginx-csp-<seg>.inc`` (enforcing header, not included by
+  nginx; proxy validation only) and ``nginx-csp-<seg>-report-only.inc``
+  (``Content-Security-Policy-Report-Only`` with ``report-uri``, included
+  by the ``/machine/`` and ``/pub/`` locations). Both come from the same
+  hashes, so the report-only header reports what the document meta
+  enforces.
 
   Args:
     frontend_root (Path): SPA export root used as HTML hash source.
     out_dir (Path): Private nginx include directory (for example ``/etc/nginx``).
 
   Returns:
-    tuple[Path, Path]: Paths to the machine and pub include files written.
+    tuple[Path, ...]: Paths written, in order machine, machine report-only,
+    pub, pub report-only.
 
   Raises:
     FileNotFoundError: When ``machine/`` or ``pub/`` HTML trees are missing/empty.
@@ -328,24 +373,19 @@ def write_spa_csp_includes(
     raise FileNotFoundError(f"no HTML under {pub_dir}")
 
   out_dir.mkdir(parents=True, exist_ok=True)
-  machine_hashes = collect_inline_csp_hashes(machine_dir)
-  pub_hashes = collect_inline_csp_hashes(pub_dir)
-  machine_out = out_dir / "nginx-csp-machine.inc"
-  pub_out = out_dir / "nginx-csp-pub.inc"
-  machine_out.write_text(
-    build_nginx_csp_include(
-      **machine_hashes,
-      allow_unsafe_eval=True,
-      allow_bokeh_style_inline=True,
-    ),
-    encoding="utf-8",
-  )
-  pub_out.write_text(
-    build_nginx_csp_include(
-      **pub_hashes,
-      allow_unsafe_eval=True,
-      allow_bokeh_style_inline=True,
-    ),
-    encoding="utf-8",
-  )
-  return machine_out, pub_out
+  written: list[Path] = []
+  for seg, seg_dir in (("machine", machine_dir), ("pub", pub_dir)):
+    hashes = collect_inline_csp_hashes(seg_dir)
+    for suffix, report_only in (("", False), ("-report-only", True)):
+      out = out_dir / f"nginx-csp-{seg}{suffix}.inc"
+      out.write_text(
+        build_nginx_csp_include(
+          **hashes,
+          allow_unsafe_eval=True,
+          allow_bokeh_style_inline=True,
+          report_only=report_only,
+        ),
+        encoding="utf-8",
+      )
+      written.append(out)
+  return tuple(written)

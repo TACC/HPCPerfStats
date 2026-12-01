@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "ready_signal": {
+    "attribute": "data-page-state",
+    "selector": "[data-page-state]",
+    "done_states": ["ready", "empty", "error"],
+    "ok_states": ["ready", "empty"]
+  },
+  "error_h1": ["Page error", "Dashboard error"],
+  "not_found_h1": "Page not found",
+  "views": {
+    "search": {
+      "router": "machine",
+      "url_patterns": ["/machine/"],
+      "example": "/machine/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "Browse jobs by time",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/Search.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "jobList": {
+      "router": "machine",
+      "url_patterns": [
+        "/machine/jobs/",
+        "/machine/year/<year>/",
+        "/machine/date/<date>/",
+        "/machine/username/<username>/",
+        "/machine/account/<account>/",
+        "/machine/queue/<queue>/",
+        "/machine/host/<host>/"
+      ],
+      "example": "/machine/date/<date>/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": null,
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/JobList.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "jobDetail": {
+      "router": "machine",
+      "url_patterns": ["/machine/job/<jid>/"],
+      "example": "/machine/job/<jid>/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "#job-detail-glance-heading"},
+      "expected_h1": null,
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/JobDetail.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "typeDetail": {
+      "router": "machine",
+      "url_patterns": ["/machine/job/<jid>/<type_name>/"],
+      "example": "/machine/job/<jid>/<type_name>/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": null,
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/TypeDetail.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "hostDetail": {
+      "router": "machine",
+      "url_patterns": ["/machine/host/<host>/plot/"],
+      "example": "/machine/host/<host>/plot/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": null,
+      "expected_h1_suffix": " utilization",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/HostDetail.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "adminMonitor": {
+      "router": "machine",
+      "url_patterns": ["/machine/admin_monitor/"],
+      "example": "/machine/admin_monitor/",
+      "auth": "user",
+      "staff_only": true,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "HPCPerfStats Monitor",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/AdminMonitor.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "jobMonitor": {
+      "router": "machine",
+      "url_patterns": ["/machine/job_monitor/"],
+      "example": "/machine/job_monitor/",
+      "auth": "user",
+      "staff_only": true,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "Job failure monitor",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/JobMonitor.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "pageApiKey": {
+      "router": "machine",
+      "url_patterns": ["/machine/api-key/"],
+      "example": "/machine/api-key/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "#api-key-main"},
+      "expected_h1": null,
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/PageApiKey.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    },
+    "pageTestLogin": {
+      "router": "machine",
+      "url_patterns": ["/machine/test-login/"],
+      "example": "/machine/test-login/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "disabled_in_production",
+      "ready": {"fallback_selector": "#test-login-create-main"},
+      "expected_h1": null,
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/PageTestLogin.tsx",
+        "hpcperfstats/site/lib/machine/test_login.py"
+      ]
+    },
+    "notFound": {
+      "router": "machine",
+      "url_patterns": ["/machine/<unknown>/"],
+      "example": "/machine/site-smoke-no-such-view/",
+      "auth": "user",
+      "staff_only": false,
+      "expect": "page_not_found",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "Page not found",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/PageNotFound.tsx",
+        "hpcperfstats/site/frontend/src/utils/machine-route-params.ts"
+      ]
+    },
+    "pubClusterDashboard": {
+      "router": "pub",
+      "url_patterns": ["/pub/cluster-dashboard/", "/pub/"],
+      "example": "/pub/cluster-dashboard/",
+      "auth": "anon",
+      "staff_only": false,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "Dashboard",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/PageClusterDashboard.tsx",
+        "hpcperfstats/site/frontend/app/pub/[[...slug]]/pub-route-client.tsx",
+        "hpcperfstats/site/lib/machine/api.py"
+      ]
+    }
+  }
+}

@@ -43,6 +43,18 @@ services:
       - hpcperfstatsdata:/hpcperfstats/
       - valkey_runtime:/run/valkey
       - postgres_runtime:/run/postgresql
+    healthcheck:
+      # Shallow liveness (/healthz: no DB, no session; nginx has no location
+      # for it). Host 127.0.0.1 is always in ALLOWED_HOSTS (settings.py).
+      # start_period covers django_startup.sh (migrate, collectstatic, SPA
+      # heal, sidecar compress, ram publish) before gunicorn binds.
+      test:
+        - CMD-SHELL
+        - curl -fsS -o /dev/null http://127.0.0.1:8000/healthz || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 600s
     networks:
       hpcperfstats_net:
         aliases:
@@ -336,6 +348,77 @@ services:
       hpcperfstats_net:
         aliases:
           - rabbitmq
+
+  # One-shot deployed-site smoke test, run only by tests/run_site_smoke.sh
+  # (profile smoke keeps it out of a plain `up`). The wrapper builds the
+  # image FROM the running web container's image ID
+  # (services-conf/site_smoke.Dockerfile) and passes its tag in
+  # HPC_SITE_SMOKE_TAG; the default tag never exists, so pull_policy never
+  # fails closed. No ports and no depends_on: it reaches the site through the
+  # public URL (or the proxy) and the DB through the socket volume, read-only.
+  # Harness code is bind-mounted read-only, so a harness change needs no
+  # rebuild. The wrapper sets HPC_SITE_SMOKE_BIND_OPT to z only when SELinux
+  # is Enforcing or Permissive (rbind is podman's bind default).
+  site_smoke:
+    profiles:
+      - smoke
+    image: ${HPC_SITE_SMOKE_TAG:-hpcperfstats-site-smoke:unset}
+    pull_policy: never
+    # stdout carries the minted test key as a protocol line to the wrapper;
+    # no log driver may keep a copy (podman's default is journald).
+    logging:
+      driver: none
+    mem_limit: ${HPCPERFSTATS_SITE_SMOKE_MEM:-6g}
+    memswap_limit: ${HPCPERFSTATS_SITE_SMOKE_MEM:-6g}
+    environment:
+      - HPCPERFSTATS_INI=/home/hpcperfstats/hpcperfstats.ini
+      - PYTHONPATH=/srv/site_smoke
+      - DJANGO_SETTINGS_MODULE=site_smoke.smoke_settings
+    volumes:
+      - type: bind
+        source: ./tests/site_smoke
+        target: /srv/site_smoke/site_smoke
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      - type: bind
+        source: ./hpcperfstats/tests/urlconf_route_catalog.py
+        target: /srv/site_smoke/smoke_helpers/urlconf_route_catalog.py
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      - type: bind
+        source: ./hpcperfstats/tests/playwright_axe.py
+        target: /srv/site_smoke/smoke_helpers/playwright_axe.py
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      - type: bind
+        source: ./hpcperfstats/tests/fixtures/axe-core
+        target: /srv/site_smoke/smoke_helpers/fixtures/axe-core
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      # Report dirs test_runs/site_smoke/<UTC ts>/, created private by the
+      # wrapper; the only read-write bind.
+      - type: bind
+        source: ./test_runs/site_smoke
+        target: /srv/site_smoke_reports
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      # Test-key dir (mode checked by the wrapper); the secrets themselves
+      # arrive as stdin frames.
+      - type: bind
+        source: ${HPC_SITE_SMOKE_KEY_DIR:-/root/.config/hpcperfstats-site-smoke}
+        target: /srv/site_smoke_keys
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      - postgres_runtime:/run/postgresql
+    networks:
+      hpcperfstats_net:
+        aliases:
+          - site_smoke
 
 volumes:
   # Ephemeral Valkey Unix socket dir shared by valkey, web, and pipeline.

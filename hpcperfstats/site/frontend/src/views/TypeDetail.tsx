@@ -7,6 +7,7 @@ import { formatDecimalStandard } from "../utils/formatDecimal";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import BokehPlotWithLimitation from "../components/BokehPlotWithLimitation";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import PageBreadcrumbs from "../components/PageBreadcrumbs";
 import { VariableInfoLabel } from "../components/VariableInfoLabel";
 import {
@@ -23,6 +24,7 @@ import { buildAsyncPageTitle } from "../utils/async-page-title";
 import { useDocumentTitle } from "../utils/useDocumentTitle";
 import { useTypeDetailQuery } from "@/hooks/use-type-detail";
 import { cn } from "@/lib/utils";
+import { contentPageState } from "@/utils/page-state";
 
 export default function TypeDetail() {
   const { flatParams } = useMachineRouteParams();
@@ -41,9 +43,21 @@ export default function TypeDetail() {
     }),
   );
 
-  if (loading) return <LoadingMessage message="Loading type detail…" />;
-  if (error && !data) return <BannerErrorMessage message={error} />;
-  if (!data) return null;
+  if (loading) {
+    return (
+      <PageStateRoot state="loading">
+        <LoadingMessage message="Loading type detail…" />
+      </PageStateRoot>
+    );
+  }
+  if (error && !data) {
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
+  }
+  if (!data) return <PageStateRoot state="empty" />;
 
   const {
     type_name,
@@ -61,7 +75,14 @@ export default function TypeDetail() {
   };
 
   return (
-    <div className={cn(detailBusy && "opacity-55")} aria-busy={detailBusy}>
+    <PageStateRoot
+      state={contentPageState({
+        busy: !!detailBusy,
+        empty: !tplot_item && stats_data.length === 0,
+      })}
+      className={cn(detailBusy && "opacity-55")}
+      aria-busy={detailBusy}
+    >
       {detailBusy ? (
         <p className="mb-2 text-sm text-muted-foreground" role="status">
           Updating type detail…
@@ -108,7 +129,9 @@ export default function TypeDetail() {
         />
       </h2>
       {stats_data.length === 0 ? (
-        <p className="text-muted-foreground">No counter samples for this type on this job.</p>
+        <p className="text-muted-foreground" data-testid="type-detail-empty">
+          No counter samples for this type on this job.
+        </p>
       ) : (
         <Table className="border text-sm">
           <TableCaption className="sr-only">
@@ -138,6 +161,6 @@ export default function TypeDetail() {
           </TableBody>
         </Table>
       )}
-    </div>
+    </PageStateRoot>
   );
 }

@@ -20,14 +20,15 @@ Every new bind volume or optional knob goes into `docker-compose.yaml.example` t
 
 The services:
 
-| Service    | Image                                                | Role                                             |
-| ---------- | ---------------------------------------------------- | ------------------------------------------------ |
-| `web`      | `hpcperfstats` (target `hpcperfstats-full`)          | Django under Gunicorn                            |
-| `pipeline` | `hpcperfstats` (same image as `web`)                 | supervisord ingest, archive and metrics programs |
-| `db`       | `hpcperfstats-db:guard1`                             | TimescaleDB on PostgreSQL 18                     |
-| `valkey`   | `docker.io/valkey/valkey:9.2.0-alpine3.24`           | Shared cache                                     |
-| `rabbitmq` | `docker.io/library/rabbitmq:4.4.1-management-alpine` | Broker for monitor -> site messages              |
-| `proxy`    | `hpcperfstats-proxy`                                 | nginx TLS front door, static files and the SPA   |
+| Service      | Image                                                | Role                                                |
+| ------------ | ---------------------------------------------------- | --------------------------------------------------- |
+| `web`        | `hpcperfstats` (target `hpcperfstats-full`)          | Django under Gunicorn                               |
+| `pipeline`   | `hpcperfstats` (same image as `web`)                 | supervisord ingest, archive and metrics programs    |
+| `db`         | `hpcperfstats-db:guard1`                             | TimescaleDB on PostgreSQL 18                        |
+| `valkey`     | `docker.io/valkey/valkey:9.2.0-alpine3.24`           | Shared cache                                        |
+| `rabbitmq`   | `docker.io/library/rabbitmq:4.4.1-management-alpine` | Broker for monitor -> site messages                 |
+| `proxy`      | `hpcperfstats-proxy`                                 | nginx TLS front door, static files and the SPA      |
+| `site_smoke` | `hpcperfstats-site-smoke:<WEB_IMAGE_ID_12>`          | One-shot deployed-site smoke test (profile `smoke`) |
 
 ## web
 
@@ -51,6 +52,13 @@ The disk binds `/data/hpcperfstats_site/staticfiles` (`staticfiles_data`) and `/
 Browsers must load `/static/*` through `proxy` (ports 80 and 443).
 Hitting `web:8000` directly is not a supported way to load hashed SPA assets, because Gunicorn does not serve `/static/` URLs.
 For local parity, run the full stack including `proxy`, or run `manage.py runserver --nostatic` and still reach `/static/` through nginx rather than Django's dev static handler.
+
+### Healthcheck
+
+The `web` healthcheck runs `curl -fsS -o /dev/null http://127.0.0.1:8000/healthz` inside the container every 30s (timeout 5s, 3 retries, `start_period: 600s` to cover `django_startup.sh`).
+`/healthz` is a shallow liveness probe: 200 with body `ok`, no authentication, no database and no session.
+nginx has no location for it, so through `proxy` it gets the catch-all 404; only in-container and compose-network clients reach it.
+The dependency checks (database, Valkey, RabbitMQ, XALT, migrations, SPA shells) are the staff-only `GET /api/health/ready/`, which returns 200 or 503 with one entry per check.
 
 ## pipeline
 
@@ -369,7 +377,7 @@ Never point production `proxy_ssl_source.device` at `tests/fixtures/proxy-ssl`.
 After a certificate renew or a change of TLS source path, restart `proxy` only (`podman-compose -p hpcperfstats restart proxy`); no image rebuild is needed.
 Image rebuilds that leave `proxy` running are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#choose-a-rebuild-script).
 
-The entrypoint also regenerates the OCSP `resolver` include from the container `/etc/resolv.conf`, waits for SPA HTML under `/srv/static/frontend/{machine,pub}/index.html`, and may write private diagnostic CSP includes under `/etc/nginx/` (never under `/srv/static`).
+The entrypoint also regenerates the OCSP `resolver` include from the container `/etc/resolv.conf`, waits for SPA HTML under `/srv/static/frontend/{machine,pub}/index.html`, and writes the SPA CSP includes under `/etc/nginx/` (never under `/srv/static`) from that HTML before `nginx -t`.
 Certificates without an AIA OCSP URL do not staple, which must not take the site offline.
 
 ### Hostnames
@@ -392,6 +400,12 @@ Nested `/api/` locations come from the generated `services-conf/nginx-api-route-
 When you add a top-level Django route, extend the allowlist in `nginx-static-files.conf`.
 When you add nested `api/` routes, update the route catalog and regenerate `nginx-api-route-allowlist.inc` in the same change.
 
+### Request ids
+
+nginx sends its `$request_id` (32 hex characters) to Django as `X-Request-ID` and returns it to the client in the `X-Request-ID` response header; a client-sent `X-Request-ID` is never forwarded.
+The access log uses the `combined_request_id` format (`nginx-main.conf`): the built-in `combined` fields plus `rid=<REQUEST_ID>`.
+Django's console log lines carry the same id as `req=<REQUEST_ID>` (`request_id_logging.py`), so one id ties the client, the proxy line and the web lines together.
+
 ### Static files, CSP and compression
 
 HTTP GETs for `*.inc` under `/static/`, and direct `*.br` / `*.gz` / `*.zst` sidecar URLs, return 404.
@@ -399,7 +413,32 @@ nginx compresses Gunicorn and SPA HTML on the fly (zstd, then Brotli, then gzip)
 
 nginx is the public authority for HSTS, framing, COOP, Permissions-Policy, Referrer-Policy and CSP (hash-based for SPA shells, no-active for JSON and redirects).
 SPA shells carry their own hash CSP in an HTML `<meta http-equiv="Content-Security-Policy">` tag, written at frontend export and SPA heal.
-The `/machine/` and `/pub/` locations must not send a competing hash CSP header, and they set `open_file_cache off` so a heal is not served stale.
+The `/machine/` and `/pub/` locations send no enforcing CSP header, only `Content-Security-Policy-Report-Only` with the same hashes and `report-uri /csp-report/` (`nginx-csp-{machine,pub}-report-only.inc`), and they set `open_file_cache off` so a heal is not served stale.
+The proxy builds that header at start, so restart `proxy` after an SPA change that leaves it running, or browsers report scripts the new HTML allows.
+
+## site_smoke
+
+`site_smoke` is the one-shot container of the deployed-site smoke test; only `tests/run_site_smoke.sh` runs it ([Run the deployed-site smoke test](../how-to/operate/run-deployed-site-smoke.md)).
+It sits under `profiles: ["smoke"]`, so `up` never starts it, and it has no `build:`, no `depends_on` and no ports.
+
+- Image: `services-conf/site_smoke.Dockerfile` is `FROM` the `WEB_IMAGE` build arg, the running `web` container's image ID, and adds Playwright, Chromium and the pins in `services-conf/site_smoke-requirements.txt` (build context `services-conf/`).
+  The wrapper tags it `hpcperfstats-site-smoke:<WEB_IMAGE_ID_12>`, labels it `hpcperfstats.web_image`, rebuilds it when the label differs from the running image, and passes the tag in `HPC_SITE_SMOKE_TAG`.
+  The default tag `hpcperfstats-site-smoke:unset` never exists, and `pull_policy: never` makes a run without the wrapper fail closed.
+- Memory: `mem_limit` and `memswap_limit` read `HPCPERFSTATS_SITE_SMOKE_MEM` (default `6g`); set it on the wrapper command to raise it.
+- Environment: `PYTHONPATH=/srv/site_smoke` and `DJANGO_SETTINGS_MODULE=site_smoke.smoke_settings`, which opens every database connection with `default_transaction_read_only=on` and a 30 s `statement_timeout`.
+
+Mounts:
+
+| Source                                                                                    | Target                           | Mode                            |
+| ----------------------------------------------------------------------------------------- | -------------------------------- | ------------------------------- |
+| `./tests/site_smoke`                                                                      | `/srv/site_smoke/site_smoke`     | read-only                       |
+| `./hpcperfstats/tests/urlconf_route_catalog.py`, `playwright_axe.py`, `fixtures/axe-core` | `/srv/site_smoke/smoke_helpers/` | read-only                       |
+| `./test_runs/site_smoke`                                                                  | `/srv/site_smoke_reports`        | read-write (report directories) |
+| `HPC_SITE_SMOKE_KEY_DIR` (default `/root/.config/hpcperfstats-site-smoke`)                | `/srv/site_smoke_keys`           | read-only                       |
+| `postgres_runtime`                                                                        | `/run/postgresql`                | database socket                 |
+
+The harness code is bind-mounted, so a harness change needs no image rebuild.
+The binds use `HPC_SITE_SMOKE_BIND_OPT`, which the wrapper sets to `z` only when SELinux is `Enforcing` or `Permissive`.
 
 ## Stop grace periods
 

@@ -67,13 +67,12 @@ def main(argv: list[str] | None = None) -> int:
   args = parser.parse_args(argv)
   mod = _load_spa_csp_meta()
   try:
-    machine_out, pub_out = mod.write_spa_csp_includes(
-      args.frontend_root, args.out_dir
-    )
+    written = mod.write_spa_csp_includes(args.frontend_root, args.out_dir)
   except FileNotFoundError as exc:
     print(f"write_nginx_spa_csp_includes: {exc}", file=sys.stderr)
     return 1
-  print(f"write_nginx_spa_csp_includes: wrote {machine_out} and {pub_out}")
+  names = " ".join(str(p) for p in written)
+  print(f"write_nginx_spa_csp_includes: wrote {names}")
   return 0
 
 

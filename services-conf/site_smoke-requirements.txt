@@ -1,0 +1,8 @@
+# Pinned extras for the site_smoke image (services-conf/site_smoke.Dockerfile).
+# requests, Django, jsonschema's dependencies and the product come from the
+# web image. Versions match the host .venv the harness unit tests run under.
+playwright==1.65.2
+greenlet==3.5.6
+pyee==13.0.1
+typing_extensions==4.16.0
+jsonschema==4.26.0

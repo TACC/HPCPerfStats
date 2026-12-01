@@ -614,6 +614,17 @@ HPCPERFSTATS_ROUTER_ENTRIES: list[RouterEntry] = [
     ],
   },
   {
+    "id": "site_smoke_page_map",
+    "patterns": [
+      "tests/site_smoke/**",
+      "hpcperfstats/tests/test_site_smoke_page_map.py",
+      "hpcperfstats/tests/test_site_smoke_frontend_contract.py",
+    ],
+    "rules": [
+      "web-pages-e2e-test-maintenance.mdc",
+    ],
+  },
+  {
     "id": "pub_surface_robots",
     "patterns": [
       "hpcperfstats/site/frontend/app/pub/**",
@@ -969,6 +980,16 @@ HPCPERFSTATS_ROUTER_ENTRIES: list[RouterEntry] = [
       "implementation-review-workflow.mdc",
       "plan-template-enforcement.mdc",
     ],
+  },
+  {
+    "id": "unlazy_scopes",
+    "patterns": [
+      ".unlazy/*",
+      "*/.unlazy/*",
+      ".unlazy-retired/*",
+      "*/.unlazy-retired/*",
+    ],
+    "rules": ["unlazy-scope-lifecycle.mdc"],
   },
 ]
 

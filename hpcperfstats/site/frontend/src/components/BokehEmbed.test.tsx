@@ -465,4 +465,50 @@ describe("BokehEmbed", () => {
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(embedItem).not.toHaveBeenCalled();
   });
+
+  describe("data-plot-state", () => {
+    function plotState(container: HTMLElement) {
+      const wrappers = container.querySelectorAll("[data-plot-state]");
+      expect(wrappers).toHaveLength(1);
+      return wrappers[0].getAttribute("data-plot-state");
+    }
+
+    it("is loading while the external query runs", () => {
+      const { container } = renderBokehEmbed(<BokehEmbed plotName="Summary" isLoadingExternal />);
+      expect(plotState(container)).toBe("loading");
+    });
+
+    it("is unavailable with no item, and staff can read the reason by test id", () => {
+      const reason = "Missing CPI counters in host_data";
+      const { container } = renderBokehEmbed(
+        <BokehEmbed plotName="Heatmap" unavailableReason={reason} />,
+        { logged_in: true, username: "alice", is_staff: true },
+      );
+      expect(plotState(container)).toBe("unavailable");
+      expect(screen.getByTestId("plot-status-message")).toHaveTextContent(
+        "Unavailable — Data not available.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Show plot error details" }));
+      expect(screen.getByTestId("plot-unavailable-reason")).toHaveTextContent(reason);
+    });
+
+    it("goes from loading to rendered once the embed is idle", async () => {
+      window.Bokeh = {
+        embed: { embed_item: vi.fn(() => Promise.resolve(embedViewsWithIdleDoc())) },
+      };
+      const { container } = renderBokehEmbed(
+        <BokehEmbed item={VALID_BOKEH_JSON_ITEM} id="bokeh-plot-state" plotName="State" />,
+      );
+      expect(plotState(container)).toBe("loading");
+      await waitFor(() => expect(plotState(container)).toBe("rendered"));
+    });
+
+    it("is error when the payload cannot be embedded", async () => {
+      window.Bokeh = { embed: { embed_item: vi.fn() } };
+      const { container } = renderBokehEmbed(
+        <BokehEmbed item={{ not: "a json_item" }} id="bokeh-plot-error" plotName="Broken" />,
+      );
+      await waitFor(() => expect(plotState(container)).toBe("error"));
+    });
+  });
 });

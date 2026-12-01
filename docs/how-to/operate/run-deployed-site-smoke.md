@@ -1,0 +1,151 @@
+# Run the deployed-site smoke test
+
+This page runs the read-only smoke and consistency test against the live site from its own deploy host.
+It is for operators with root on the deploy host.
+Use it after a deploy or when users report a broken page.
+
+The test runs in a one-shot `site_smoke` container built from the running `web` image plus Playwright and Chromium.
+It signs in as the real roles, walks every API route and SPA view, compares what the site shows with the database, and checks the nginx edge.
+Every finding carries a `why_live` reason (`edge`, `real-auth`, `real-data`, `deploy-skew`, `cross-layer`, `browser-runtime` or `data-quality`): checks a unit test can cover live in the unit suite instead.
+
+## Prerequisites
+
+- A root shell on the deploy host, in the checkout base directory (the directory that holds `docker-compose.yaml` and `tests/run_site_smoke.sh`).
+  The wrapper refuses to run anywhere else, and as any other user.
+- The stack running under project `hpcperfstats`, with `web` up; `db` and `proxy` are discovered too and only warned about when missing.
+- `podman-compose` with `--profile` support, and about 20 GB free under the Podman storage root (the wrapper warns below that).
+- The deployed web image serves authenticated cached pages keyed by identity (`Vary` contains `X-Hpc-Cache-Identity`); without it `CACHE-CROSS-ROLE` fails.
+- Build identity on staff `GET /api/session/`, the `X-Request-ID` header and the SPA `data-page-state` ready signals deployed.
+  When one is missing the run records `H1-ABSENT`, `H3-ABSENT` or `H7-ABSENT` as `info` and falls back to a heuristic.
+- The operator's staff API key at hand; the wrapper reads it with a hidden prompt.
+- Optional: a browser `sessionid` cookie from a fresh real login, for the one real OAuth check (`AUTH-OAUTH-CALLBACK`); leave the prompt empty to skip it.
+
+## Run the smoke tier
+
+To run the default tier and profile:
+
+1. From the checkout base directory, start the wrapper:
+
+   ```bash
+   tests/run_site_smoke.sh --tier smoke
+   ```
+
+2. Paste the operator API key at the `Operator API key` prompt.
+
+3. Paste the `sessionid` cookie at the next prompt, or press Enter to skip the OAuth check.
+
+4. On the first run, copy the minted non-staff test key it prints once; it is also stored 0600 in the key directory.
+
+The last two lines name the report and summarize the run:
+
+```text
+Report: <CHECKOUT>/test_runs/site_smoke/<TS>/report.md
+site-smoke: exit=0 tier=smoke profile=full image=match deploy_skew=ok report=test_runs/site_smoke/<TS>/report.json
+```
+
+The smoke tier takes about 5 minutes; the first run after a deploy also builds the smoke image.
+
+## Choose the tier, profile and flags
+
+| Flag                  | Effect                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--tier smoke`        | Default: preflight, auth, every route once, one day, one job, every view once, `CACHE-CROSS-ROLE`, `EDGE-*` and `DEPLOY-*`; at most 500 requests |
+| `--tier deep`         | Every check, more sampled days and jobs; at most 2000 requests                                                                                   |
+| `--profile full`      | Default: operator, non-staff, anonymous and OAuth roles                                                                                          |
+| `--profile non-staff` | No operator session; staff-only checks report `n/a`, so a clean run exits 0                                                                      |
+| `--preflight`         | Wrapper and container preflight only (no sessionid prompt)                                                                                       |
+| `--remint`            | Rotate the stored non-staff test key                                                                                                             |
+| `--allow-writes`      | Also call the side-effect routes (test key rotate, page invalidate, `refresh=1`)                                                                 |
+| `--seed N`            | Replay the sampler of an earlier run (`seed` in its report)                                                                                      |
+| `--non-interactive`   | No prompts: runs profile `non-staff` with the stored test key only, because no staff key is ever stored                                          |
+| `--base-url URL`      | Site URL; default `https://` plus the first `[DEFAULT] server` in `./hpcperfstats.ini`                                                           |
+| `--keep N`            | Keep only the newest N report directories                                                                                                        |
+
+Request caps include browser sub-requests but not `/static/` assets, which nginx serves without Django; expensive reads run at most 2 per second.
+`api/sacct/ingest/` is never called.
+
+## What a default run writes
+
+A run without `--allow-writes` writes no user-visible data.
+It does write:
+
+- session rows for the roles it signs in as, refreshed by every page load;
+- `last_used_at` on the API keys it uses;
+- plot artifacts that its plot polling makes the site generate, for at most 2 sampled jobs;
+- the non-staff test key, on the first run only.
+
+The API-key page is rendered only for roles that already hold a key, because the page's `GET /api/user-api-key/` mints a key otherwise.
+The report header lists the writes the run made under `Side effects`.
+
+## Keys and secrets
+
+The key directory is `/root/.config/hpcperfstats-site-smoke/`, mode 0700 and owned by root; the wrapper creates it and refuses to run when the directory or a key file has another mode or owner, or is a symlink.
+
+The directory holds one file, `nonstaff.key` (0600): the minted non-staff test key, the only key a test ever rotates.
+The operator (staff) key is never written to disk: the wrapper reads it with a hidden prompt for each run and keeps it in memory.
+The wrapper refuses to run (`HARNESS-KEY-DIR-EXTRA`, exit 3) when any other file is in the key directory, because the directory is bind-mounted read-only into the smoke container at `/srv/site_smoke_keys`.
+
+The operator key, the `sessionid` and the test key reach the container only as framed lines on stdin, never as an argument or environment variable, and are redacted from every artifact.
+
+To rotate the test key (it refuses when the operator owns more than one active non-staff key):
+
+```bash
+tests/run_site_smoke.sh --remint --tier smoke
+```
+
+## Read the report
+
+Each run writes `test_runs/site_smoke/<TS>/` in the checkout (UTC timestamp, mode 0700, root-owned because it holds other users' data):
+
+| Path                                     | Content                                                                                                                                |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `report.json`                            | Meta (base URL, checkout and deployed commit, seed, tier, profile, side effects, test key prefix), summary, findings, samples, timings |
+| `report.md`                              | Summary, failures and warnings grouped by layer, wrapper notes, and the Hand to Claude line                                            |
+| `log_windows.tsv`                        | One line per failing or warning finding with a log window                                                                              |
+| `logs/<N>-web.log`, `logs/<N>-proxy.log` | `podman logs` for that window, filtered by request id when the finding has one                                                         |
+| `artifacts/`                             | Screenshots                                                                                                                            |
+
+Each finding has its id, severity, layer, `why_live`, URL, role, expected and actual values, database truth with a `fault_layer`, a curl `repro` that reads `$HPCPERFSTATS_API_KEY`, suspect files and the SQL that ran.
+
+To hand a run to Claude, give it the line at the end of `report.md`:
+
+```text
+Diagnose test_runs/site_smoke/<TS>/report.json
+```
+
+Wrapper exit codes:
+
+| Code | Meaning                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------- |
+| 0    | Pass; `info` and `n/a` findings allowed                                                                        |
+| 1    | Any `warn` or `skipped` finding (a database query timeout included)                                            |
+| 2    | Any `fail`                                                                                                     |
+| 3    | Harness error: refusal, lock busy, image build, preflight, login, coverage gate, database unreachable, timeout |
+
+## Verify the result
+
+```bash
+tests/run_site_smoke.sh --tier smoke; echo "rc=$?"
+```
+
+Expect a last wrapper line with `exit=0` (or `exit=1` with documented warns) and a matching `rc=`.
+
+## Troubleshooting
+
+- `HARNESS-BUSY`: another run (an unattended run, a manual run or `--remint`) held `/run/hpcperfstats-site-smoke.lock` for 10 minutes.
+  Wait for it to finish.
+- A long first run after a deploy: the smoke image is tagged `hpcperfstats-site-smoke:<WEB_IMAGE_ID_12>` and built `FROM` the running web container's image ID, so a new web image triggers a rebuild (Chromium download); the newest 2 smoke tags are kept.
+  `HARNESS-IMAGE-BUILD` means that `podman build` failed; its output is on stderr.
+- `EDGE-PATH-NOT-TESTED` (warn): the container could not reach the public hostname, so requests went to the proxy container IP with the real hostname kept for TLS, SNI and cookies.
+  The nginx edge was still tested, the external network path was not.
+- `PREFLIGHT-OAUTH-CALLBACK`: `info` when the slashless `/oauth_callback` redirects to `/oauth_callback/` (one extra hop); `fail` when it returns 404, which means a real Tapis login cannot complete.
+- `AUTH-NONSTAFF-KEY-EXISTS`: the operator already owns a non-staff key that is not in `nonstaff.key`; run with `--remint`.
+- `DEPLOY-SKEW` in the wrapper notes: the checkout `HEAD` differs from the deployed commit; reports name suspect files from the checkout, so update the checkout first.
+- The container runs out of memory: its limit is `HPCPERFSTATS_SITE_SMOKE_MEM` (default `6g`); raise it on the command, for example `HPCPERFSTATS_SITE_SMOKE_MEM=8g tests/run_site_smoke.sh --tier deep`.
+
+## Related
+
+- [Compose services](../../reference/compose-services.md#site_smoke)
+- [Security posture](../../reference/security-posture.md)
+- [Test layout](../../reference/test-layout.md#deployed-site-smoke)
+- [Upgrade the stack](upgrade-the-stack.md)

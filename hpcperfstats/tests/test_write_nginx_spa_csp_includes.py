@@ -46,6 +46,89 @@ def test_inject_csp_meta_covers_inline_script_hash(tmp_path: Path):
   assert "unsafe-inline" not in pub_html.split("script-src")[1].split(";")[0]
 
 
+def test_meta_csp_omits_meta_unsupported_directives_header_keeps_them(
+  tmp_path: Path,
+):
+  """Browsers ignore frame-ancestors/report-* in meta and log a console error."""
+  frontend = tmp_path / "frontend"
+  body = 'self.__next_f.push([1,"x"])'
+  for seg in ("machine", "pub"):
+    (frontend / seg).mkdir(parents=True)
+    (frontend / seg / "index.html").write_text(
+      f"<html><head></head><body><script>{body}</script></body></html>",
+      encoding="utf-8",
+    )
+  inject_csp_meta_into_frontend_tree(frontend)
+  machine_out, _, pub_out, _ = write_spa_csp_includes(
+    frontend, tmp_path / "etc"
+  )
+  for seg, inc in (("machine", machine_out), ("pub", pub_out)):
+    html = (frontend / seg / "index.html").read_text(encoding="utf-8")
+    meta = html.split('content="')[1].split('"')[0]
+    for directive in ("frame-ancestors", "report-uri", "report-to", "sandbox"):
+      assert directive not in meta
+    assert sha256_csp_hash(body) in meta
+    header = inc.read_text(encoding="utf-8").split('"')[1]
+    assert "frame-ancestors 'self'" in header
+    assert "report-uri /csp-report/" in header
+    kept = [
+      d
+      for d in header.split("; ")
+      if not d.startswith(("frame-ancestors", "report-uri"))
+    ]
+    assert meta == "; ".join(kept)
+
+
+def test_report_only_includes_mirror_meta_policy_with_report_uri(
+  tmp_path: Path,
+):
+  """Report-Only header = meta policy (same hashes) + report-uri/frame-ancestors.
+
+  Report-Only drops what a report-only policy ignores
+  (upgrade-insecure-requests, sandbox) and never sends the enforcing header.
+  """
+  frontend = tmp_path / "frontend"
+  body = 'self.__next_f.push([1,"x"])'
+  for seg in ("machine", "pub"):
+    (frontend / seg).mkdir(parents=True)
+    (frontend / seg / "index.html").write_text(
+      f"<html><head></head><body><script>{body}</script></body></html>",
+      encoding="utf-8",
+    )
+  inject_csp_meta_into_frontend_tree(frontend)
+  out_dir = tmp_path / "etc"
+  paths = write_spa_csp_includes(frontend, out_dir)
+  assert [p.name for p in paths] == [
+    "nginx-csp-machine.inc",
+    "nginx-csp-machine-report-only.inc",
+    "nginx-csp-pub.inc",
+    "nginx-csp-pub-report-only.inc",
+  ]
+  for seg in ("machine", "pub"):
+    text = (out_dir / f"nginx-csp-{seg}-report-only.inc").read_text(
+      encoding="utf-8"
+    )
+    assert text.startswith('add_header Content-Security-Policy-Report-Only "')
+    assert text.rstrip().endswith('" always;')
+    assert text.count("add_header") == 1
+    header = text.split('"')[1]
+    directives = header.split("; ")
+    assert "report-uri /csp-report/" in directives
+    assert "frame-ancestors 'self'" in directives
+    assert "upgrade-insecure-requests" not in header
+    assert "sandbox" not in header
+    html = (frontend / seg / "index.html").read_text(encoding="utf-8")
+    meta = html.split('content="')[1].split('"')[0]
+    meta_directives = meta.split("; ")
+    assert [d for d in meta_directives if d != "upgrade-insecure-requests"] == [
+      d
+      for d in directives
+      if not d.startswith(("frame-ancestors", "report-uri"))
+    ]
+    assert sha256_csp_hash(body) in header
+    assert "unsafe-inline" not in header.split("script-src ")[1].split(";")[0]
+
+
 def test_build_csp_policy_bokeh_style_inline_omits_style_hashes():
   from hpcperfstats.site.lib.spa_csp_meta import build_csp_policy
 
@@ -81,7 +164,7 @@ def test_write_spa_csp_includes_writes_only_to_out_dir(tmp_path: Path):
     f"<html><body><script>{script_body}</script></body></html>",
     encoding="utf-8",
   )
-  machine_out, pub_out = write_spa_csp_includes(frontend, out_dir)
+  machine_out, _, pub_out, _ = write_spa_csp_includes(frontend, out_dir)
   assert machine_out.parent == out_dir
   assert not (frontend / "nginx-csp-machine.inc").exists()
   machine_text = machine_out.read_text(encoding="utf-8")

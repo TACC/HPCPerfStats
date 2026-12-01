@@ -6,6 +6,7 @@ import { useJobMonitorQuery } from "@/hooks/use-job-monitor";
 import { jobMonitorGpuRetrieve } from "@/api/generated/monitor/monitor";
 import { orvalOkEnvelope } from "@test/vitest/test-utils/orval-envelope";
 import { renderWithProviders } from "@test/vitest/test-utils/render-with-providers";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-job-monitor", () => ({
   useJobMonitorQuery: vi.fn(),
@@ -306,5 +307,40 @@ describe("JobMonitor", () => {
     const tableWrapper = screen.getByRole("button", { name: /User/i }).closest("[aria-busy]");
     expect(tableWrapper).toHaveAttribute("aria-busy", "true");
     expect(tableWrapper?.className).not.toContain("pointer-events-none");
+  });
+
+  describe("smoke harness hooks", () => {
+    it("is ready with per-user total_jobs exposed by test id", async () => {
+      setJobMonitorQueryMock({
+        data: {
+          window_days: 30,
+          results: [{ username: "alice", total_jobs: 20, failed_jobs: 2, failed_rate: 10 }],
+        },
+      });
+      vi.mocked(jobMonitorGpuRetrieve).mockResolvedValue(
+        orvalOkEnvelope({ username: "alice", has_data: false }),
+      );
+      const view = renderWithProviders(<JobMonitor />);
+      await waitFor(() => expectSinglePageState(view.container, "ready"));
+      const row = screen.getByTestId("job-monitor-row");
+      expect(within(row).getByTestId("job-monitor-username")).toHaveTextContent("alice");
+      expect(within(row).getByTestId("job-monitor-total-jobs")).toHaveTextContent("20.00");
+    });
+
+    it("is empty when the window has no qualifying users", async () => {
+      setJobMonitorQueryMock({ data: { window_days: 30, results: [] } });
+      const view = renderWithProviders(<JobMonitor />);
+      await waitFor(() => expectSinglePageState(view.container, "empty"));
+      expect(screen.getByTestId("job-monitor-empty")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["loading", { initialLoading: true }],
+      ["error", { error: "Monitor failed" }],
+    ] as const)("marks data-page-state=%s", (state, overrides) => {
+      setJobMonitorQueryMock(overrides);
+      const view = renderWithProviders(<JobMonitor />);
+      expectSinglePageState(view.container, state);
+    });
   });
 });

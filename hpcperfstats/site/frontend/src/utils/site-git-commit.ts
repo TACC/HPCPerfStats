@@ -18,3 +18,8 @@ export function gitCommitMenuLabel(fullSha: string): string {
 export function gitCommitHref(fullSha: string): string {
   return `${GITHUB_TREE_BASE}${fullSha.trim().toLowerCase()}`;
 }
+
+/** `<meta name="hpcperfstats-build">` content: the baked commit, or `unknown` when unset. */
+export function siteBuildMetaContent(commit: string): string {
+  return commit.trim() || "unknown";
+}

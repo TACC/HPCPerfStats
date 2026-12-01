@@ -1,0 +1,589 @@
+"""Data-quality SLIs Q1-Q4 (record-only) and the H8 agreement check.
+
+Q1 ingest freshness, Q2 metrics completeness, Q3 volume against the
+``Q3_BASELINE_WEEKS`` same-weekday median and Q4 accounting freshness are
+computed from DB truth with the windows of the deployed Admin Monitor
+``section=data_quality`` (H8), but graded with this module's ``Q*_WARN_*``
+/ ``Q*_FAIL_*`` thresholds. While
+``budgets.json`` ``record_only`` is true a breach is reported as ``info``
+tagged ``record-only``. ``H8-AGREE`` asserts that the deployed section's
+values match the harness's own (time-based values shifted by the section's
+``computed_at`` age); without the section it reports ``H8-ABSENT``.
+
+Attributes:
+  Q1_WARN_MINUTES (float): Q1 warn above this age.
+  Q1_FAIL_MINUTES (float): Q1 fail above this age.
+  Q1_LOOKBACK_DAYS (int): Oldest ``host_data`` time Q1 probes.
+  Q1_SKEW_MINUTES (int): Newest sample time accepted past ``now``.
+  Q2_WARN_PCT (float): Q2 warn below this share.
+  Q2_WINDOW_START_HOURS (int): Oldest job end age Q2 counts.
+  Q2_WINDOW_END_HOURS (int): Youngest job end age Q2 counts.
+  Q3_WARN_PCT (float): Q3 warn below this share of the weekday median.
+  Q3_BASELINE_WEEKS (int): Prior same-weekday days in the median.
+  Q4_WARN_HOURS (float): Q4 warn above this age.
+  H8_TOLERANCE (dict[str, float]): Allowed absolute difference per Q id.
+  R_ADMIN (str): Route template of the Admin Monitor API.
+  _MEMO (weakref.WeakKeyDictionary): Per-run cache of computed Q values.
+"""
+
+from __future__ import annotations
+
+import statistics
+import weakref
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from site_smoke.finding import Finding
+from site_smoke.policy import record_only
+from site_smoke.registry import check
+from site_smoke.sampler import json_or_none, role_get
+from site_smoke.truth_db import TruthError
+
+if TYPE_CHECKING:
+  from site_smoke.config import RunContext
+
+Q1_WARN_MINUTES = 15.0
+Q1_FAIL_MINUTES = 120.0
+Q1_LOOKBACK_DAYS = 7
+Q1_SKEW_MINUTES = 5
+Q2_WARN_PCT = 95.0
+Q2_WINDOW_START_HOURS = 26
+Q2_WINDOW_END_HOURS = 2
+Q3_WARN_PCT = 30.0
+Q3_BASELINE_WEEKS = 8
+Q4_WARN_HOURS = 24.0
+H8_TOLERANCE = {"Q1": 2.0, "Q2": 2.0, "Q3": 1.0, "Q4": 0.05}
+R_ADMIN = "api/admin_monitor/"
+_MEMO: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+@dataclass(frozen=True)
+class QValue:
+  """One data-quality measurement and its threshold verdict.
+
+  Attributes:
+    id (str): ``Q1`` .. ``Q4``.
+    value (float | None): Measured value (None when unknown).
+    unit (str): ``minutes``, ``%`` or ``hours``.
+    warn (float | None): Warn threshold.
+    fail (float | None): Fail threshold.
+    severity (str): ``info``, ``warn`` or ``fail`` before record-only.
+    detail (str): Human detail.
+  """
+
+  id: str
+  value: float | None
+  unit: str
+  warn: float | None
+  fail: float | None
+  severity: str
+  detail: str
+
+
+def grade(
+  value: float | None,
+  warn: float | None,
+  fail: float | None,
+  *,
+  higher_is_worse: bool,
+) -> str:
+  """Return ``info``, ``warn`` or ``fail`` for a value and its thresholds.
+
+  Args:
+    value (float | None): Measured value; None grades ``info`` (unknown).
+    warn (float | None): Warn threshold (None: no warn level).
+    fail (float | None): Fail threshold (None: no fail level).
+    higher_is_worse (bool): Ages (Q1, Q4) vs shares (Q2, Q3).
+
+  Returns:
+    str: Severity.
+
+  Examples:
+    >>> grade(20, 15, 120, higher_is_worse=True)
+    'warn'
+    >>> grade(90, 95, None, higher_is_worse=False)
+    'warn'
+  """
+  if value is None:
+    return "info"
+
+  def breached(limit: float | None) -> bool:
+    """Say whether ``value`` is past ``limit`` in the bad direction.
+
+    Args:
+      limit (float | None): Threshold.
+
+    Returns:
+      bool: Past the limit.
+
+    Examples:
+      >>> breached(None)  # doctest: +SKIP
+      False
+    """
+    if limit is None:
+      return False
+    return value > limit if higher_is_worse else value < limit
+
+  if breached(fail):
+    return "fail"
+  return "warn" if breached(warn) else "info"
+
+
+def q1(now: datetime, newest: datetime | None) -> QValue:
+  """Q1: minutes since the newest ``host_data`` sample.
+
+  Args:
+    now (datetime): DB ``now()``.
+    newest (datetime | None): Newest sample in the lookback, or None.
+
+  Returns:
+    QValue: ``fail`` with no value when no sample is recent.
+
+  Examples:
+    >>> t = datetime(2026, 1, 1)
+    >>> q1(t, t.replace(minute=0)).severity
+    'info'
+    >>> q1(t, None).severity
+    'fail'
+  """
+  if newest is None:
+    return QValue(
+      "Q1",
+      None,
+      "minutes",
+      Q1_WARN_MINUTES,
+      Q1_FAIL_MINUTES,
+      "fail",
+      f"no host_data in the last {Q1_LOOKBACK_DAYS} days",
+    )
+  minutes = max(0.0, (now - newest).total_seconds() / 60)
+  return QValue(
+    "Q1",
+    round(minutes, 2),
+    "minutes",
+    Q1_WARN_MINUTES,
+    Q1_FAIL_MINUTES,
+    grade(minutes, Q1_WARN_MINUTES, Q1_FAIL_MINUTES, higher_is_worse=True),
+    f"newest host_data sample at {newest.isoformat()}",
+  )
+
+
+def q2(total: int, with_metrics: int) -> QValue:
+  """Q2: percent of recently ended jobs with persisted metrics.
+
+  Args:
+    total (int): Jobs that ended in the Q2 window.
+    with_metrics (int): Of those, jobs with ``metrics_version`` set.
+
+  Returns:
+    QValue: Unknown (``info``) when no job ended in the window.
+
+  Examples:
+    >>> q2(100, 90).severity
+    'warn'
+    >>> q2(0, 0).value is None
+    True
+  """
+  pct = round(100.0 * with_metrics / total, 2) if total else None
+  return QValue(
+    "Q2",
+    pct,
+    "%",
+    Q2_WARN_PCT,
+    None,
+    grade(pct, Q2_WARN_PCT, None, higher_is_worse=False),
+    f"{with_metrics} of {total} jobs that ended {Q2_WINDOW_START_HOURS}h to "
+    f"{Q2_WINDOW_END_HOURS}h ago have metrics",
+  )
+
+
+def q3(target: int, baseline: list[int]) -> QValue:
+  """Q3: last complete site-local day's jobs vs the weekday median.
+
+  Args:
+    target (int): Jobs that ended on the last complete day.
+    baseline (list[int]): Counts of the same weekday in prior weeks.
+
+  Returns:
+    QValue: Unknown (``info``) when the median is zero.
+
+  Examples:
+    >>> q3(20, [100, 100, 100]).severity
+    'warn'
+  """
+  median = statistics.median(baseline) if baseline else 0
+  pct = round(100.0 * target / median, 2) if median else None
+  return QValue(
+    "Q3",
+    pct,
+    "%",
+    Q3_WARN_PCT,
+    None,
+    grade(pct, Q3_WARN_PCT, None, higher_is_worse=False),
+    f"{target} jobs on the last complete day; weekday median over "
+    f"{len(baseline)} weeks is {median:g}",
+  )
+
+
+def q4(now: datetime, newest: datetime | None) -> QValue:
+  """Q4: hours since the newest ``job_data.end_time``.
+
+  Args:
+    now (datetime): DB ``now()``.
+    newest (datetime | None): Newest end time not after now, or None.
+
+  Returns:
+    QValue: ``fail`` with no value when there is no job.
+
+  Examples:
+    >>> t = datetime(2026, 1, 3)
+    >>> q4(t, datetime(2026, 1, 1)).severity
+    'warn'
+  """
+  if newest is None:
+    return QValue("Q4", None, "hours", Q4_WARN_HOURS, None, "fail", "no jobs")
+  hours = (now - newest).total_seconds() / 3600
+  return QValue(
+    "Q4",
+    round(hours, 3),
+    "hours",
+    Q4_WARN_HOURS,
+    None,
+    grade(hours, Q4_WARN_HOURS, None, higher_is_worse=True),
+    f"newest job end time {newest.isoformat()}",
+  )
+
+
+def quality_finding(q: QValue, record_only_on: bool) -> Finding:
+  """Turn a ``QValue`` into its finding, applying record-only mode.
+
+  Args:
+    q (QValue): Measurement.
+    record_only_on (bool): Thresholds are record-only.
+
+  Returns:
+    Finding: Layer ``quality``; a breach is ``info`` + ``record-only``
+    while record-only is on.
+
+  Examples:
+    >>> f = quality_finding(q2(100, 50), True)
+    >>> (f.id, f.severity, f.tags)
+    ('Q2', 'info', ['record-only'])
+  """
+  severity, tags = record_only(q.severity, record_only_on)
+  return Finding(
+    id=q.id,
+    severity=severity,
+    layer="quality",
+    why_live="data-quality",
+    message=f"{q.id} {q.value!r} {q.unit} ({q.severity}): {q.detail}",
+    expected={"warn": q.warn, "fail": q.fail},
+    actual=q.value,
+    tags=list(tags),
+  )
+
+
+def compute_quality(truth: Any, record: list[dict]) -> tuple[datetime, dict]:
+  """Run the Q templates and return DB ``now()`` and the Q values.
+
+  Args:
+    truth (Any): ``TruthDB``.
+    record (list[dict]): ``db_queries`` list to append to.
+
+  Returns:
+    tuple[datetime, dict]: ``(now, {"Q1": QValue, ...})``.
+
+  Raises:
+    TruthError: On a timeout or database error.
+
+  Examples:
+    >>> compute_quality(truth, [])[1]["Q1"].unit  # doctest: +SKIP
+    'minutes'
+  """
+  fresh = truth.query(
+    "Q1_INGEST_FRESHNESS",
+    {"lookback_days": Q1_LOOKBACK_DAYS, "skew_minutes": Q1_SKEW_MINUTES},
+    record,
+  )[0]
+  done = truth.query(
+    "Q2_METRICS_COMPLETENESS",
+    {"start_hours": Q2_WINDOW_START_HOURS, "end_hours": Q2_WINDOW_END_HOURS},
+    record,
+  )[0]
+  weeks = truth.query(
+    "Q3_WEEKDAY_COUNTS", {"tz": truth.tz, "weeks": Q3_BASELINE_WEEKS}, record
+  )
+  acct = truth.query("Q4_ACCOUNTING_FRESHNESS", {}, record)[0]
+  counts = [int(row["n"]) for row in weeks]
+  values = {
+    "Q1": q1(fresh["now"], fresh["newest"]),
+    "Q2": q2(int(done["total"]), int(done["with_metrics"])),
+    "Q3": q3(counts[0] if counts else 0, counts[1:]),
+    "Q4": q4(acct["now"], acct["newest"]),
+  }
+  return fresh["now"], values
+
+
+def _quality(ctx: RunContext) -> tuple[datetime, dict, list[dict]]:
+  """Return the run's Q values, computing them once per context.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    tuple[datetime, dict, list[dict]]: DB now, Q values, queries.
+
+  Raises:
+    TruthError: On a timeout or database error (not cached).
+
+  Examples:
+    >>> _quality(ctx)[1]["Q4"].id  # doctest: +SKIP
+    'Q4'
+  """
+  if ctx not in _MEMO:
+    queries: list[dict] = []
+    now, values = compute_quality(ctx.truth, queries)
+    _MEMO[ctx] = (now, values, queries)
+  return _MEMO[ctx]
+
+
+def h8_disagreements(
+  harness: dict[str, QValue], section: dict, now: datetime
+) -> dict[str, dict]:
+  """Compare the deployed ``data_quality`` section with the harness values.
+
+  Q1 and Q4 are ages: the section's value is shifted by the age of its
+  ``computed_at`` (it is cached) before comparing with ``H8_TOLERANCE``.
+
+  Args:
+    harness (dict[str, QValue]): Harness Q values.
+    section (dict): ``data_quality`` object (``checks``, ``computed_at``).
+    now (datetime): DB ``now()`` when the harness measured.
+
+  Returns:
+    dict[str, dict]: Q id to ``{"harness", "deployed"}`` for each
+    disagreement (missing ids included).
+
+  Examples:
+    >>> h = {"Q2": q2(100, 99)}
+    >>> sec = {"checks": [{"id": "Q2", "value": 99.0}], "computed_at": None}
+    >>> h8_disagreements(h, sec, datetime(2026, 1, 1))
+    {}
+  """
+  deployed = {c.get("id"): c.get("value") for c in section.get("checks") or []}
+  age_min = 0.0
+  computed_at = section.get("computed_at")
+  if computed_at:
+    stamp = datetime.fromisoformat(str(computed_at).replace("Z", "+00:00"))
+    age_min = max(0.0, (now - stamp).total_seconds() / 60)
+  shift = {"Q1": age_min, "Q4": age_min / 60}
+  out: dict[str, dict] = {}
+  for qid, q in harness.items():
+    theirs = deployed.get(qid)
+    if q.value is None and theirs is None:
+      continue
+    if (
+      q.value is None
+      or theirs is None
+      or abs(q.value - (float(theirs) + shift.get(qid, 0.0)))
+      > H8_TOLERANCE[qid]
+    ):
+      out[qid] = {"harness": q.value, "deployed": theirs}
+  return out
+
+
+def _q_check(ctx: RunContext, qid: str) -> list[Finding]:
+  """Emit one Q finding (``skipped`` when a DB query timed out).
+
+  Args:
+    ctx (RunContext): Run context.
+    qid (str): ``Q1`` .. ``Q4``.
+
+  Returns:
+    list[Finding]: One finding with the Q queries attached.
+
+  Examples:
+    >>> _q_check(ctx, "Q1")  # doctest: +SKIP
+  """
+  try:
+    _now, values, queries = _quality(ctx)
+  except TruthError as exc:
+    return [
+      Finding(
+        id=qid,
+        severity="skipped",
+        layer="quality",
+        why_live="data-quality",
+        message=f"quality query failed: {exc}",
+      )
+    ]
+  finding = quality_finding(
+    values[qid], bool(ctx.budgets.get("record_only", True))
+  )
+  finding.db_queries = list(queries)
+  return [finding]
+
+
+@check("Q1", layer="quality", why_live="data-quality", order=70)
+def check_q1(ctx: RunContext) -> list[Finding]:
+  """Q1 ingest freshness (record-only).
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One Q1 finding.
+
+  Examples:
+    >>> check_q1(ctx)  # doctest: +SKIP
+  """
+  return _q_check(ctx, "Q1")
+
+
+@check("Q2", layer="quality", why_live="data-quality", order=71)
+def check_q2(ctx: RunContext) -> list[Finding]:
+  """Q2 metrics completeness (record-only).
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One Q2 finding.
+
+  Examples:
+    >>> check_q2(ctx)  # doctest: +SKIP
+  """
+  return _q_check(ctx, "Q2")
+
+
+@check("Q3", layer="quality", why_live="data-quality", order=72)
+def check_q3(ctx: RunContext) -> list[Finding]:
+  """Q3 volume vs the same-weekday median (record-only).
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One Q3 finding.
+
+  Examples:
+    >>> check_q3(ctx)  # doctest: +SKIP
+  """
+  return _q_check(ctx, "Q3")
+
+
+@check("Q4", layer="quality", why_live="data-quality", order=73)
+def check_q4(ctx: RunContext) -> list[Finding]:
+  """Q4 accounting freshness (record-only).
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One Q4 finding.
+
+  Examples:
+    >>> check_q4(ctx)  # doctest: +SKIP
+  """
+  return _q_check(ctx, "Q4")
+
+
+def h8_findings(
+  harness: dict[str, QValue], status: int, body: Any, now: datetime
+) -> list[Finding]:
+  """Map the Admin Monitor ``data_quality`` response to H8 findings.
+
+  Args:
+    harness (dict[str, QValue]): Harness Q values.
+    status (int): HTTP status of ``api/admin_monitor/?section=data_quality``.
+    body (Any): JSON body (None when not JSON).
+    now (datetime): DB ``now()`` of the harness measurement.
+
+  Returns:
+    list[Finding]: ``H8-ABSENT`` (info) without the section, else one
+    ``H8-AGREE`` (``info`` when every value agrees, ``fail`` otherwise).
+
+  Examples:
+    >>> [f.id for f in h8_findings({}, 400, None, datetime(2026, 1, 1))]
+    ['H8-ABSENT']
+  """
+  section = body.get("data_quality") if isinstance(body, dict) else None
+  if status != 200 or not isinstance(section, dict) or "checks" not in section:
+    return [
+      Finding(
+        id="H8-ABSENT",
+        severity="info",
+        layer="quality",
+        why_live="deploy-skew",
+        message="Admin Monitor section=data_quality is not deployed",
+        http_status=status,
+      )
+    ]
+  diff = h8_disagreements(harness, section, now)
+  return [
+    Finding(
+      id="H8-AGREE",
+      severity="fail" if diff else "info",
+      layer="quality",
+      why_live="cross-layer",
+      message=(
+        f"data_quality disagrees with the harness on {', '.join(sorted(diff))}"
+        if diff
+        else "data_quality agrees with the harness Q1-Q4"
+      ),
+      expected={k: v["harness"] for k, v in diff.items()},
+      actual={k: v["deployed"] for k, v in diff.items()},
+      http_status=status,
+      suspect_files=(
+        ["hpcperfstats/site/lib/machine/admin_monitor_data_quality.py"]
+        if diff
+        else []
+      ),
+    )
+  ]
+
+
+@check(
+  "H8-DATA-QUALITY",
+  layer="quality",
+  why_live="cross-layer",
+  needs_roles=("operator",),
+  staff_only=True,
+  covers_routes=(R_ADMIN,),
+  order=74,
+)
+def check_h8(ctx: RunContext) -> list[Finding]:
+  """Assert the deployed ``data_quality`` section agrees with Q1-Q4.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: From ``h8_findings`` (``skipped`` on a DB timeout).
+
+  Examples:
+    >>> check_h8(ctx)  # doctest: +SKIP
+  """
+  try:
+    now, values, queries = _quality(ctx)
+  except TruthError as exc:
+    return [
+      Finding(
+        id="H8-DATA-QUALITY",
+        severity="skipped",
+        layer="quality",
+        why_live="cross-layer",
+        message=f"quality query failed: {exc}",
+      )
+    ]
+  resp = role_get(
+    ctx, "operator", "/api/admin_monitor/", {"section": "data_quality"}
+  )
+  findings = h8_findings(values, resp.status, json_or_none(resp), now)
+  for finding in findings:
+    finding.url = resp.url
+    finding.role = "operator"
+    finding.request_id = resp.request_id
+    finding.db_queries = list(queries)
+  return findings

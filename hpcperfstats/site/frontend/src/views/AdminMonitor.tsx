@@ -15,6 +15,11 @@ import type {
 } from "@/types/view-models";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
+import AdminMonitorDataQualityPanel, {
+  dataQualitySectionTitle,
+} from "../components/AdminMonitorDataQualityPanel";
+import type { AdminMonitorDataQuality } from "@/api/generated/models/adminMonitorDataQuality";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -74,10 +79,30 @@ const ROW_CLASS: Record<FreshnessBucket, string> = {
   gt_week: "bg-zinc-900/10",
 };
 
+type AdminMonitorSectionState = "collapsed" | "loading" | "error" | "ready";
+
+/** `data-section-state` of a lazily loaded section: the smoke harness waits for it after expanding. */
+function adminSectionState({
+  open,
+  initialLoading,
+  busy,
+  error,
+}: {
+  open: boolean;
+  initialLoading: boolean;
+  busy: boolean;
+  error: string | null;
+}): AdminMonitorSectionState {
+  if (!open) return "collapsed";
+  if (initialLoading || busy) return "loading";
+  return error ? "error" : "ready";
+}
+
 type AdminMonitorCollapsibleSectionProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   panelId: string;
+  sectionState: AdminMonitorSectionState;
   ariaLabel: string;
   title: ReactNode;
   children: ReactNode;
@@ -116,12 +141,19 @@ function AdminMonitorCollapsibleSection({
   open,
   onOpenChange,
   panelId,
+  sectionState,
   ariaLabel,
   title,
   children,
 }: AdminMonitorCollapsibleSectionProps) {
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className="mb-4 rounded-[var(--radius)] border border-border">
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      className="mb-4 rounded-[var(--radius)] border border-border"
+      data-testid={`${panelId}-section`}
+      data-section-state={sectionState}
+    >
       <CollapsibleTrigger
         render={
           <Button
@@ -629,6 +661,8 @@ export default function AdminMonitor() {
   const [ingestCoverageExpanded, setIngestCoverageExpanded] = useState(false);
   const [ingestCoverageRefreshSeq, setIngestCoverageRefreshSeq] = useState(0);
   const [ingestCoverageGroupBy, setIngestCoverageGroupBy] = useState("signature");
+  const [dataQualityExpanded, setDataQualityExpanded] = useState(false);
+  const [dataQualityRefreshSeq, setDataQualityRefreshSeq] = useState(0);
   const [hostTablePage, setHostTablePage] = useState(1);
   const [rabbitHostTablePage, setRabbitHostTablePage] = useState(1);
   const { sort: hostSort, onSort: handleHostSort } = useTableSort("host", "asc", "asc");
@@ -743,6 +777,19 @@ export default function AdminMonitor() {
     groupBy: ingestCoverageGroupBy,
     pickResponse: (res: AdminMonitorSectionResponse) =>
       (res.ingest_coverage as AdminMonitorIngestCoverage | null | undefined) || null,
+  });
+
+  const {
+    data: dataQuality,
+    error: dataQualityError,
+    initialLoading: dataQualityInitialLoading,
+    sectionBusy: dataQualitySectionBusy,
+  } = useAdminMonitorSectionQuery({
+    section: "data_quality",
+    enabled: dataQualityExpanded,
+    refreshSeq: dataQualityRefreshSeq,
+    pickResponse: (res: AdminMonitorSectionResponse) =>
+      (res.data_quality as AdminMonitorDataQuality | null | undefined) || null,
   });
 
   const ingestCoverageTitle = useMemo(() => {
@@ -901,13 +948,19 @@ export default function AdminMonitor() {
   };
 
   return (
-    <>
+    <PageStateRoot state="ready">
       <h1 className="mb-3 text-2xl font-semibold tracking-tight">HPCPerfStats Monitor</h1>
 
       <AdminMonitorCollapsibleSection
         open={hostTimeExpanded}
         onOpenChange={setHostTimeExpanded}
         panelId="admin-monitor-host-time"
+        sectionState={adminSectionState({
+          open: hostTimeExpanded,
+          initialLoading: hostInitialLoading,
+          busy: hostSectionBusy,
+          error: hostError,
+        })}
         ariaLabel="Most recent host data timestamps in database"
         title={`Most recent host data timestamps in database${hostHeaderSummary}`}
       >
@@ -1084,6 +1137,12 @@ export default function AdminMonitor() {
         open={xaltExpanded}
         onOpenChange={setXaltExpanded}
         panelId="admin-monitor-xalt-coverage"
+        sectionState={adminSectionState({
+          open: xaltExpanded,
+          initialLoading: xaltInitialLoading,
+          busy: xaltSectionBusy,
+          error: xaltError,
+        })}
         ariaLabel="XALT job coverage (last 3 days)"
         title={`XALT job coverage (last 3 days)${xaltHeaderSummary}`}
       >
@@ -1247,6 +1306,12 @@ export default function AdminMonitor() {
         open={rabbitHostTimeExpanded}
         onOpenChange={setRabbitHostTimeExpanded}
         panelId="admin-monitor-rabbit-host-time"
+        sectionState={adminSectionState({
+          open: rabbitHostTimeExpanded,
+          initialLoading: rabbitHostInitialLoading,
+          busy: rabbitHostSectionBusy,
+          error: rabbitHostError,
+        })}
         ariaLabel="Most recent host data timestamps in RabbitMQ"
         title={`Most recent host data timestamps in RabbitMQ${rabbitHostHeaderSummary}`}
       >
@@ -1444,6 +1509,12 @@ export default function AdminMonitor() {
         open={timescaledbExpanded}
         onOpenChange={setTimescaledbExpanded}
         panelId="admin-monitor-timescaledb-stats"
+        sectionState={adminSectionState({
+          open: timescaledbExpanded,
+          initialLoading: timescaledbInitialLoading,
+          busy: timescaledbSectionBusy,
+          error: timescaledbError,
+        })}
         ariaLabel="TimescaleDB statistics"
         title="TimescaleDB statistics"
       >
@@ -1522,6 +1593,12 @@ export default function AdminMonitor() {
         open={cacheExpanded}
         onOpenChange={setCacheExpanded}
         panelId="admin-monitor-cache-stats"
+        sectionState={adminSectionState({
+          open: cacheExpanded,
+          initialLoading: cacheInitialLoading,
+          busy: cacheSectionBusy,
+          error: cacheError,
+        })}
         ariaLabel="Cache and Valkey statistics"
         title="Cache / Valkey statistics"
       >
@@ -1572,6 +1649,12 @@ export default function AdminMonitor() {
         open={rabbitExpanded}
         onOpenChange={setRabbitExpanded}
         panelId="admin-monitor-rabbitmq-stats"
+        sectionState={adminSectionState({
+          open: rabbitExpanded,
+          initialLoading: rabbitInitialLoading,
+          busy: rabbitSectionBusy,
+          error: rabbitError,
+        })}
         ariaLabel="RabbitMQ statistics"
         title="RabbitMQ statistics"
       >
@@ -1674,6 +1757,12 @@ export default function AdminMonitor() {
         open={telemetryHealthExpanded}
         onOpenChange={setTelemetryHealthExpanded}
         panelId="admin-monitor-telemetry-health"
+        sectionState={adminSectionState({
+          open: telemetryHealthExpanded,
+          initialLoading: telemetryHealthInitialLoading,
+          busy: telemetryHealthSectionBusy,
+          error: telemetryHealthError,
+        })}
         ariaLabel="Telemetry health over the last 12 hours"
         title={telemetryHealthTitle}
       >
@@ -1901,6 +1990,12 @@ export default function AdminMonitor() {
         open={ingestCoverageExpanded}
         onOpenChange={setIngestCoverageExpanded}
         panelId="admin-monitor-ingest-coverage"
+        sectionState={adminSectionState({
+          open: ingestCoverageExpanded,
+          initialLoading: ingestCoverageInitialLoading,
+          busy: ingestCoverageSectionBusy,
+          error: ingestCoverageError,
+        })}
         ariaLabel="Ingest versus Job Detail coverage"
         title={ingestCoverageTitle}
       >
@@ -1930,6 +2025,41 @@ export default function AdminMonitor() {
           <div className="text-muted-foreground">No ingest coverage data available.</div>
         )}
       </AdminMonitorCollapsibleSection>
-    </>
+
+      <AdminMonitorCollapsibleSection
+        open={dataQualityExpanded}
+        onOpenChange={setDataQualityExpanded}
+        panelId="admin-monitor-data-quality"
+        sectionState={adminSectionState({
+          open: dataQualityExpanded,
+          initialLoading: dataQualityInitialLoading,
+          busy: dataQualitySectionBusy,
+          error: dataQualityError,
+        })}
+        ariaLabel="Data quality checks"
+        title={dataQualitySectionTitle(
+          dataQualityInitialLoading || dataQualityError ? null : dataQuality,
+        )}
+      >
+        <AdminMonitorSectionRefreshButton
+          initialLoading={dataQualityInitialLoading}
+          sectionBusy={dataQualitySectionBusy}
+          onRefresh={() => setDataQualityRefreshSeq((s) => s + 1)}
+        />
+        {dataQualityInitialLoading && <LoadingMessage message="Loading data quality checks…" />}
+        {dataQualityError && !dataQualityInitialLoading && (
+          <BannerErrorMessage
+            variant="inline"
+            message={`Error loading data quality checks: ${dataQualityError}`}
+          />
+        )}
+        {!dataQualityInitialLoading && !dataQualityError && dataQuality && (
+          <AdminMonitorDataQualityPanel dataQuality={dataQuality} />
+        )}
+        {!dataQualityInitialLoading && !dataQualityError && !dataQuality && (
+          <div className="text-muted-foreground">No data quality checks available.</div>
+        )}
+      </AdminMonitorCollapsibleSection>
+    </PageStateRoot>
   );
 }

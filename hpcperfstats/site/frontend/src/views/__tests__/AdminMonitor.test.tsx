@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AdminMonitor from "../AdminMonitor";
 import { useAdminMonitorSectionQuery } from "@/hooks/use-admin-monitor-section";
@@ -20,6 +20,7 @@ vi.mock("../../utils/download-text-file", () => ({
 import { copyToClipboard } from "../../utils/copy-to-clipboard";
 import { downloadTextFile } from "../../utils/download-text-file";
 import { RABBITMQ_HOST_BUCKET_DOWNLOAD_FILENAME } from "../../utils/format-rabbitmq-host-bucket-download";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 function mockSectionQuery(
   sectionResponses: Record<
@@ -73,7 +74,9 @@ function mockSectionQuery(
                       ? { telemetry_health: fixture.data }
                       : section === "ingest_coverage"
                         ? { ingest_coverage: fixture.data }
-                        : {};
+                        : section === "data_quality"
+                          ? { data_quality: fixture.data }
+                          : {};
       return {
         data: pickResponse(raw as never),
         error: fixture.error ?? null,
@@ -712,6 +715,76 @@ describe("AdminMonitor", () => {
       openCoverage();
       fireEvent.click(await screen.findByRole("button", { name: /abc123/ }));
       expect(await axeSeriousViolations(view.container)).toEqual([]);
+    });
+  });
+
+  describe("data quality section", () => {
+    const dataQuality = {
+      computed_at: "2026-11-30T15:00:00Z",
+      checks: [
+        { id: "Q1", value: 3, unit: "minutes", warn: 15, fail: 120, status: "ok", detail: "a" },
+        { id: "Q2", value: 90, unit: "%", warn: 95, fail: 80, status: "warn", detail: "b" },
+        { id: "Q3", value: 10, unit: "%", warn: 50, fail: 20, status: "fail", detail: "c" },
+        { id: "Q4", value: null, unit: "hours", warn: 6, fail: 26, status: "unknown", detail: "d" },
+      ],
+    };
+
+    function expandDataQuality() {
+      fireEvent.click(screen.getByRole("button", { name: /^Data quality \(Q1-Q4\)/ }));
+    }
+
+    function sectionState() {
+      return screen
+        .getByTestId("admin-monitor-data-quality-section")
+        .getAttribute("data-section-state");
+    }
+
+    it("stays collapsed and unfetched until expanded, on a ready page", () => {
+      mockSectionQuery({ data_quality: { data: dataQuality } });
+      const view = renderWithProviders(<AdminMonitor />);
+      expectSinglePageState(view.container, "ready");
+      expect(sectionState()).toBe("collapsed");
+      expect(useAdminMonitorSectionQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ section: "data_quality", enabled: false }),
+      );
+    });
+
+    it("shows loading while the first payload is in flight", () => {
+      mockSectionQuery({ data_quality: { initialLoading: true } });
+      renderWithProviders(<AdminMonitor />);
+      expandDataQuality();
+      expect(sectionState()).toBe("loading");
+      expect(screen.getByText("Loading data quality checks…")).toBeInTheDocument();
+    });
+
+    it("renders ok, warn, fail and unknown checks with text status and a summary title", async () => {
+      mockSectionQuery({ data_quality: { data: dataQuality } });
+      const view = renderWithProviders(<AdminMonitor />);
+      expandDataQuality();
+      expect(sectionState()).toBe("ready");
+      for (const [id, label] of [
+        ["Q1", "OK"],
+        ["Q2", "Warning"],
+        ["Q3", "Failing"],
+        ["Q4", "Unknown"],
+      ]) {
+        const row = screen.getByTestId(`data-quality-row-${id}`);
+        expect(within(row).getByTestId("data-quality-status")).toHaveTextContent(label);
+      }
+      expect(
+        screen.getByRole("button", {
+          name: "Data quality (Q1-Q4) \u2014 1 failing, 1 warning, 1 unknown",
+        }),
+      ).toBeInTheDocument();
+      expect(await axeSeriousViolations(view.container)).toEqual([]);
+    });
+
+    it("shows an inline error and an error section state", () => {
+      mockSectionQuery({ data_quality: { error: "Forbidden" } });
+      renderWithProviders(<AdminMonitor />);
+      expandDataQuality();
+      expect(sectionState()).toBe("error");
+      expect(screen.getByText("Error loading data quality checks: Forbidden")).toBeInTheDocument();
     });
   });
 });

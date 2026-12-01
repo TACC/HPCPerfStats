@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.invalid/site_smoke/report.schema.json",
+  "title": "site_smoke report",
+  "type": "object",
+  "required": ["schema_version", "meta", "summary", "findings", "samples", "timings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "meta": {
+      "type": "object",
+      "required": [
+        "base_url", "checkout_commit", "deployed_commit", "seed", "tier",
+        "profile", "roles", "side_effects", "key_prefix", "web_image",
+        "image_match", "containers", "started_at", "finished_at",
+        "incomplete", "requests_used", "max_requests", "report_dir"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {"type": "string"},
+        "checkout_commit": {"type": "string"},
+        "deployed_commit": {"type": ["string", "null"]},
+        "seed": {"type": "integer"},
+        "tier": {"enum": ["smoke", "deep"]},
+        "profile": {"enum": ["full", "non-staff"]},
+        "roles": {"type": "array", "items": {"enum": ["anon", "operator", "nonstaff", "oauth"]}},
+        "side_effects": {"type": "array", "items": {"type": "string"}},
+        "key_prefix": {"type": ["string", "null"]},
+        "web_image": {"type": "string"},
+        "image_match": {"enum": ["match", "mismatch", "unknown"]},
+        "containers": {"type": "object", "additionalProperties": {"type": "string"}},
+        "started_at": {"type": "string"},
+        "finished_at": {"type": "string"},
+        "incomplete": {"type": "boolean"},
+        "requests_used": {"type": "integer", "minimum": 0},
+        "max_requests": {"type": "integer", "minimum": 0},
+        "report_dir": {"type": "string"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "by_severity", "by_layer", "exit_code"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "by_severity": {
+          "type": "object",
+          "propertyNames": {"enum": ["fail", "warn", "info", "skipped", "n/a"]},
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "by_layer": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "exit_code": {"enum": [0, 1, 2, 3]}
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "samples": {"type": ["object", "null"]},
+    "timings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "name", "ms"],
+        "properties": {
+          "kind": {"type": "string"},
+          "name": {"type": "string"},
+          "ms": {"type": "number"},
+          "requests": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "strlist": {"type": "array", "items": {"type": "string"}},
+    "finding": {
+      "type": "object",
+      "required": [
+        "id", "severity", "layer", "why_live", "message", "url", "role",
+        "expected", "actual", "truth", "fault_layer", "http_status",
+        "body_excerpt", "timing_ms", "request_id", "repro", "artifacts",
+        "suspect_files", "db_queries", "log_window", "log_excerpts", "tags",
+        "covers", "paste_block"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9-]*$"},
+        "severity": {"enum": ["fail", "warn", "info", "skipped", "n/a"]},
+        "layer": {"enum": ["preflight", "coverage", "auth", "api", "data", "browser", "access", "a11y", "edge", "deploy", "quality", "load", "harness"]},
+        "why_live": {"enum": ["edge", "real-auth", "real-data", "deploy-skew", "cross-layer", "browser-runtime", "data-quality"]},
+        "message": {"type": "string"},
+        "url": {"type": ["string", "null"]},
+        "role": {"type": ["string", "null"]},
+        "expected": true,
+        "actual": true,
+        "truth": {"type": ["object", "null"]},
+        "fault_layer": {"enum": ["data", "api", "api_stale_cache", "frontend", "api_error", "unknown", null]},
+        "http_status": {"type": ["integer", "null"]},
+        "body_excerpt": {"type": ["string", "null"], "maxLength": 2048},
+        "timing_ms": {"type": ["number", "null"]},
+        "request_id": {"type": ["string", "null"]},
+        "repro": {"type": ["string", "null"]},
+        "artifacts": {"$ref": "#/$defs/strlist"},
+        "suspect_files": {"$ref": "#/$defs/strlist"},
+        "db_queries": {"type": "array", "items": {"type": "object"}},
+        "log_window": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["since", "until"],
+              "additionalProperties": false,
+              "properties": {
+                "since": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+                "until": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"}
+              }
+            }
+          ]
+        },
+        "log_excerpts": {"$ref": "#/$defs/strlist"},
+        "tags": {"$ref": "#/$defs/strlist"},
+        "covers": {"$ref": "#/$defs/strlist"},
+        "paste_block": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

@@ -56,6 +56,23 @@ class TestSessionInfoView:
     assert response.status_code == 200
     assert response.data["logged_in"] is True
     assert response.data["username"] == "bob"
+    assert "build" not in response.data
+
+  def test_staff_session_includes_build_identity(self):
+    from hpcperfstats.site.lib.machine import api
+
+    request = RequestFactory().get("/api/session-info/")
+    request.session = {"username": "ops", "is_staff": True}
+    build = {"commit": None, "built_at": None, "migration_head": "0050_x"}
+    with (
+      patch.object(api, "_require_auth", return_value=None),
+      patch.object(api.cfg, "get_host_name_ext", return_value="cluster"),
+      patch.object(api.cfg, "get_separate_test_login", return_value=False),
+      patch.object(api, "session_build_payload", return_value=build),
+    ):
+      response = api.session_info(request)
+    assert response.status_code == 200
+    assert response.data["build"] == build
 
 
 class TestHomeOptionsView:

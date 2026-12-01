@@ -21,6 +21,7 @@ import {
   captureJobDetailPrintBokehSnapshots,
   disposeJobDetailPrintBokehTargets,
 } from "@/utils/job-detail-print-snapshot";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 /** When true, print readiness treats every scoped plot as settled (jsdom has no Bokeh layout). */
 const printTestFlags = vi.hoisted(() => ({ settleAllPrintPlots: false }));
@@ -200,6 +201,11 @@ function renderJobDetail(
   });
 }
 
+/** Mounted analysis tabpanel named by its tab (aria-labelledby), hidden or not. */
+function analysisPanel(tabName: string) {
+  return screen.queryByRole("tabpanel", { name: tabName, hidden: true });
+}
+
 describe("JobDetail", () => {
   beforeEach(() => {
     setJobDetailQueryMock({ data: minimalJobDetailResponse });
@@ -251,9 +257,12 @@ describe("JobDetail", () => {
     await waitFor(() => {
       expect(screen.getAllByRole("tabpanel").length).toBeGreaterThan(0);
     });
-    const violations = await axeSeriousViolations(view.container);
-    // Base UI Tabs can emit aria-controls ids that axe does not resolve in jsdom.
-    expect(violations.filter((v) => v.id !== "aria-valid-attr-value")).toEqual([]);
+    // Covers aria-valid-attr-value: the selected tab's aria-controls must name its mounted panel.
+    expect(await axeSeriousViolations(view.container)).toEqual([]);
+    const selectedTab = screen.getByRole("tab", { selected: true });
+    expect(document.getElementById(selectedTab.getAttribute("aria-controls") ?? "")).toBe(
+      screen.getByRole("tabpanel"),
+    );
   });
 
   it("renders a Print button after job detail loads", async () => {
@@ -314,9 +323,9 @@ describe("JobDetail", () => {
     await waitFor(() => {
       expect(document.querySelector("[data-job-detail-print='1']")).toBeTruthy();
       expect(document.querySelector("[data-job-detail-print-plots='1']")).toBeTruthy();
-      const summaryPanel = document.querySelector("#job-detail-panel-plot-summary");
-      const metricsPanel = document.querySelector("#job-detail-panel-metrics");
-      const mpPanel = document.querySelector("#job-detail-panel-multiprecision-mix");
+      const summaryPanel = analysisPanel("Summary plots");
+      const metricsPanel = analysisPanel("Metrics");
+      const mpPanel = analysisPanel("Multiprecision Mix");
       expect(summaryPanel).toBeTruthy();
       expect(mpPanel).toBeTruthy();
       expect(summaryPanel?.hasAttribute("hidden")).toBe(false);
@@ -324,8 +333,8 @@ describe("JobDetail", () => {
       expect(mpPanel?.hasAttribute("hidden")).toBe(false);
     });
     expect(loadDetailWithoutDeferParts).toHaveBeenCalledWith(["xalt", "proc"]);
-    expect(document.querySelector("#job-detail-panel-processes")).not.toBeInTheDocument();
-    expect(document.querySelector("#job-detail-panel-device")).not.toBeInTheDocument();
+    expect(analysisPanel("Processes")).not.toBeInTheDocument();
+    expect(analysisPanel("Device data")).not.toBeInTheDocument();
     await waitFor(() => {
       expect(printSpy).toHaveBeenCalled();
     });
@@ -488,7 +497,7 @@ describe("JobDetail", () => {
     await waitFor(() => {
       expect(printSpy).toHaveBeenCalledTimes(2);
     });
-    expect(document.querySelector("#job-detail-panel-metrics")).toBeTruthy();
+    expect(analysisPanel("Metrics")).toBeTruthy();
     expect(document.querySelector(".job-detail-metrics-section")).toBeTruthy();
     printSpy.mockRestore();
   });
@@ -521,8 +530,8 @@ describe("JobDetail", () => {
       expect(document.querySelector("[data-job-detail-print-plots='0']")).toBeTruthy();
       expect(printSpy).toHaveBeenCalled();
     });
-    expect(document.querySelector("#job-detail-panel-plot-summary")).not.toBeInTheDocument();
-    expect(document.querySelector("#job-detail-panel-multiprecision-mix")).not.toBeInTheDocument();
+    expect(analysisPanel("Summary plots")).not.toBeInTheDocument();
+    expect(analysisPanel("Multiprecision Mix")).not.toBeInTheDocument();
     expect(loadDetailWithoutDeferParts).not.toHaveBeenCalledWith(["xalt", "proc"]);
     printSpy.mockRestore();
   });
@@ -2378,5 +2387,48 @@ describe("mergeProgressiveJobPlotsState", () => {
     };
     const next = mergeProgressiveJobPlotsState(prev, resp);
     expect(next.summary_plot.plotItem).toEqual({ a: 2 });
+  });
+
+  describe("smoke harness hooks", () => {
+    beforeEach(() => {
+      setJobDetailQueryMock({ data: minimalJobDetailResponse });
+      mockAllPlotCallsReady();
+    });
+
+    afterEach(() => {
+      vi.mocked(useJobDetailQuery).mockReset();
+      vi.mocked(useJobPlotsQuery).mockReset();
+    });
+
+    it("is ready with the jid and one Hosts row per host_list entry", async () => {
+      setJobDetailQueryMock({
+        data: { ...minimalJobDetailResponse, host_list: ["c001", "c002"] },
+      });
+      const view = renderJobDetail("12345", { is_staff: false }, "tab=execHosts");
+      await waitFor(() => expectSinglePageState(view.container, "ready"));
+      expect(screen.getByTestId("job-detail-jid")).toHaveTextContent("12345");
+      expect(screen.getAllByTestId("job-detail-hosts-row").map((r) => r.textContent)).toEqual([
+        "c001",
+        "c002",
+      ]);
+    });
+
+    it("marks an empty host list", async () => {
+      renderJobDetail("12345", { is_staff: false }, "tab=execHosts");
+      expect(await screen.findByTestId("job-detail-hosts-empty")).toHaveTextContent(
+        "Data not available.",
+      );
+    });
+
+    it.each([
+      ["loading", { initialLoading: true, data: null }],
+      ["loading", { detailsLoading: true }],
+      ["loading", { detailBusy: true }],
+      ["error", { error: "Job not found", data: null }],
+    ] as const)("marks data-page-state=%s", (state, overrides) => {
+      setJobDetailQueryMock({ data: minimalJobDetailResponse, ...overrides } as never);
+      const view = renderJobDetail("12345");
+      expectSinglePageState(view.container, state);
+    });
   });
 });

@@ -12,6 +12,8 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-Host nginx;
 proxy_set_header X-Forwarded-Port $server_port;
+# nginx's own id, never the client's; Django logs it (request_id_logging.py).
+proxy_set_header X-Request-ID $request_id;
 proxy_set_header Accept-Encoding "";
 proxy_buffer_size 16k;
 proxy_buffers 8 16k;
@@ -29,6 +31,7 @@ proxy_hide_header X-Content-Type-Options;
 proxy_hide_header Referrer-Policy;
 proxy_hide_header Cross-Origin-Opener-Policy;
 proxy_hide_header Permissions-Policy;
+proxy_hide_header X-Request-ID;
 
 include /etc/nginx/nginx-edge-security-headers.inc;
 include /etc/nginx/nginx-compress-proxy.inc;

@@ -14,6 +14,17 @@ const targetDir = path.resolve(frontendRoot, "../hpcperfstats_site/static/fronte
 const INLINE_SCRIPT_RE = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
 const INLINE_STYLE_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
 const STYLE_ATTR_RE = /\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi;
+/** Directives the CSP spec ignores (with a console error) in a `<meta http-equiv>` policy. */
+const META_UNSUPPORTED_CSP_DIRECTIVES = ["frame-ancestors", "report-uri", "report-to", "sandbox"];
+/** Directives browsers ignore (with a console warning) in a Content-Security-Policy-Report-Only header. */
+const REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES = ["sandbox", "upgrade-insecure-requests"];
+/** Private SPA CSP include basenames: enforcing (validation only) and Report-Only (nginx-included). */
+export const SPA_CSP_INCLUDE_NAMES = [
+  "nginx-csp-machine.inc",
+  "nginx-csp-machine-report-only.inc",
+  "nginx-csp-pub.inc",
+  "nginx-csp-pub-report-only.inc",
+];
 
 /**
  * @param {string} content
@@ -115,7 +126,12 @@ export function collectInlineCspHashes(rootDir) {
  *   styleAttrHashes?: string[],
  *   allowUnsafeEval?: boolean,
  *   allowBokehStyleInline?: boolean,
- * }} options
+ *   meta?: boolean,
+ *   reportOnly?: boolean,
+ * }} options `meta` drops directives a `<meta>` CSP cannot carry; SPA
+ *   framing is enforced by the nginx X-Frame-Options header instead.
+ *   `reportOnly` drops directives a Report-Only header ignores (keeps
+ *   `report-uri` and `frame-ancestors`).
  * @returns {string}
  */
 export function buildCspPolicy({
@@ -124,6 +140,8 @@ export function buildCspPolicy({
   styleAttrHashes = [],
   allowUnsafeEval = false,
   allowBokehStyleInline = false,
+  meta = false,
+  reportOnly = false,
 } = {}) {
   const scriptParts = ["'self'", ...scriptHashes];
   if (allowUnsafeEval) {
@@ -153,7 +171,15 @@ export function buildCspPolicy({
     "connect-src 'self'",
     "upgrade-insecure-requests",
     "report-uri /csp-report/",
-  ].join("; ");
+  ]
+    .filter((d) => {
+      const name = d.split(" ")[0];
+      return (
+        !(meta && META_UNSUPPORTED_CSP_DIRECTIVES.includes(name)) &&
+        !(reportOnly && REPORT_ONLY_UNSUPPORTED_CSP_DIRECTIVES.includes(name))
+      );
+    })
+    .join("; ");
 }
 
 /**
@@ -163,12 +189,16 @@ export function buildCspPolicy({
  *   styleAttrHashes?: string[],
  *   allowUnsafeEval?: boolean,
  *   allowBokehStyleInline?: boolean,
- * }} options
+ *   reportOnly?: boolean,
+ * }} options `reportOnly` emits Content-Security-Policy-Report-Only.
  * @returns {string}
  */
 export function buildNginxCspInclude(options = {}) {
   const policy = buildCspPolicy(options);
-  return `add_header Content-Security-Policy "${policy}" always;\n`;
+  const header = options.reportOnly
+    ? "Content-Security-Policy-Report-Only"
+    : "Content-Security-Policy";
+  return `add_header ${header} "${policy}" always;\n`;
 }
 
 const CSP_META_RE =
@@ -212,6 +242,7 @@ export function injectCspMetaIntoFrontendTree(frontendRoot) {
       ...hashes,
       allowUnsafeEval,
       allowBokehStyleInline: allowUnsafeEval,
+      meta: true,
     });
     const next = injectCspMetaIntoHtml(withoutMeta, policy);
     if (next !== raw) {
@@ -227,27 +258,25 @@ export function injectCspMetaIntoFrontendTree(frontendRoot) {
  * @param {string} outDir Private directory for nginx-csp-*.inc (NOT under static/)
  */
 export function writeNginxCspIncludes(htmlRoot, outDir = htmlRoot) {
-  const machineHashes = collectInlineCspHashes(path.join(htmlRoot, "machine"));
-  const pubHashes = collectInlineCspHashes(path.join(htmlRoot, "pub"));
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(outDir, "nginx-csp-machine.inc"),
-    buildNginxCspInclude({
-      ...machineHashes,
-      allowUnsafeEval: true,
-      allowBokehStyleInline: true,
-    }),
-    "utf8",
-  );
-  fs.writeFileSync(
-    path.join(outDir, "nginx-csp-pub.inc"),
-    buildNginxCspInclude({
-      ...pubHashes,
-      allowUnsafeEval: true,
-      allowBokehStyleInline: true,
-    }),
-    "utf8",
-  );
+  for (const seg of ["machine", "pub"]) {
+    const hashes = collectInlineCspHashes(path.join(htmlRoot, seg));
+    for (const [suffix, reportOnly] of [
+      ["", false],
+      ["-report-only", true],
+    ]) {
+      fs.writeFileSync(
+        path.join(outDir, `nginx-csp-${seg}${suffix}.inc`),
+        buildNginxCspInclude({
+          ...hashes,
+          allowUnsafeEval: true,
+          allowBokehStyleInline: true,
+          reportOnly,
+        }),
+        "utf8",
+      );
+    }
+  }
 }
 
 /** Private CSP artifact dir beside Django static/, never under STATIC_URL. */
@@ -293,7 +322,7 @@ export function runCopyNextExport({
   const skipped = productionStatic ? [...PRODUCTION_EXCLUDED_EXPORT_DIRS] : [];
   copyRecursive(out, target, { productionStatic });
   // Never publish nginx config into the public static/frontend tree.
-  for (const name of ["nginx-csp-machine.inc", "nginx-csp-pub.inc"]) {
+  for (const name of SPA_CSP_INCLUDE_NAMES) {
     const leaked = path.join(target, name);
     if (fs.existsSync(leaked)) {
       fs.rmSync(leaked, { force: true });

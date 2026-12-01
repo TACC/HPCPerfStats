@@ -4,6 +4,7 @@ import TypeDetail from "../TypeDetail";
 import { useTypeDetailQuery } from "@/hooks/use-type-detail";
 import { renderWithProviders } from "@test/vitest/test-utils/render-with-providers";
 import { VALID_BOKEH_JSON_ITEM } from "@test/vitest/test-utils/bokeh-fixtures";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-type-detail", () => ({
   useTypeDetailQuery: vi.fn(),
@@ -159,5 +160,31 @@ describe("TypeDetail", () => {
         "/machine/job/12345?tab=device",
       );
     });
+  });
+
+  it.each([
+    ["loading", { loading: true }],
+    ["error", { error: "Type detail failed" }],
+    [
+      "empty",
+      { data: { type_name: "cpu", jobid: "12345", tplot_item: null, stats_data: [], schema: [] } },
+    ],
+    [
+      "ready",
+      {
+        data: {
+          type_name: "cpu",
+          jobid: "12345",
+          tplot_item: null,
+          stats_data: [["2024-01-01 00:00", [1]]],
+          schema: ["user"],
+        },
+      },
+    ],
+  ] as const)("marks the view root data-page-state=%s", (state, overrides) => {
+    setTypeDetailQueryMock(overrides as never);
+    const { container } = renderTypeDetail();
+    expectSinglePageState(container, state);
+    if (state === "empty") expect(screen.getByTestId("type-detail-empty")).toBeInTheDocument();
   });
 });

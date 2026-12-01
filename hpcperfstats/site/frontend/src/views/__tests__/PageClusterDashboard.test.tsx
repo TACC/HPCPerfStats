@@ -15,6 +15,7 @@ vi.mock("@/components/LazyExpansionHistogram", () => ({
 
 import { usePubDashboard } from "@/hooks/use-pub-dashboard";
 import { parseApiResponse } from "@/api/parse-api-response";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 const mockReadyBundle = parseApiResponse("GET", "/api/pub/cluster-dashboard/", {
   status: "ready",
@@ -95,5 +96,20 @@ describe("PageClusterDashboard", () => {
     });
     expect(screen.getByText("Updating dashboard…")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Monthly" })).toBeEnabled();
+  });
+
+  it.each([
+    ["loading", { initialLoading: true, bundle: null }],
+    ["error", { bundle: null, error: "Dashboard unavailable" }],
+    ["empty", { bundle: { status: "loading", detail: "metrics_not_ready" } }],
+    ["loading", { refetchBusy: true }],
+    ["ready", {}],
+  ] as const)("marks the view root data-page-state=%s", (state, overrides) => {
+    vi.mocked(usePubDashboard).mockReturnValue({
+      ...vi.mocked(usePubDashboard)(),
+      ...overrides,
+    } as never);
+    const { container } = render(<PageClusterDashboard />);
+    expectSinglePageState(container, state);
   });
 });

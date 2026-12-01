@@ -1,0 +1,221 @@
+"""site_smoke Q1-Q4 predicates, record-only mode, H8 agreement, DEPLOY-MIGRATIONS."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+from hpcperfstats.tests.site_smoke_import import FakeAdapter, make_ctx
+
+# isort: off
+# site_smoke resolves only after site_smoke_import put it on sys.path.
+from site_smoke import registry
+from site_smoke.checks import deploy, quality
+from site_smoke.config import Secrets
+from site_smoke.truth_db import TruthError
+# isort: on
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def test_q1_thresholds() -> None:
+  assert quality.q1(NOW, NOW - timedelta(minutes=10)).severity == "info"
+  assert quality.q1(NOW, NOW - timedelta(minutes=16)).severity == "warn"
+  late = quality.q1(NOW, NOW - timedelta(hours=3))
+  assert (late.severity, late.value) == ("fail", 180.0)
+  assert quality.q1(NOW, None).severity == "fail"
+
+
+def test_q2_q3_q4_thresholds() -> None:
+  assert quality.q2(100, 96).severity == "info"
+  assert quality.q2(100, 94).severity == "warn"
+  assert quality.q2(0, 0).value is None
+  assert quality.q3(40, [100, 100, 90]).severity == "info"
+  assert quality.q3(20, [100, 100, 90]).severity == "warn"
+  assert quality.q3(5, [0, 0]).value is None
+  assert quality.q4(NOW, NOW - timedelta(hours=2)).severity == "info"
+  assert quality.q4(NOW, NOW - timedelta(hours=25)).severity == "warn"
+  assert quality.q4(NOW, None).severity == "fail"
+
+
+def test_record_only_downgrades_breaches_to_info() -> None:
+  """While thresholds are record-only a fail is info tagged record-only."""
+  q = quality.q1(NOW, None)
+  on = quality.quality_finding(q, True)
+  assert (on.id, on.severity, on.tags, on.layer) == (
+    "Q1",
+    "info",
+    ["record-only"],
+    "quality",
+  )
+  off = quality.quality_finding(q, False)
+  assert (off.severity, off.tags) == ("fail", [])
+  ok = quality.quality_finding(quality.q2(10, 10), True)
+  assert (ok.severity, ok.tags) == ("info", [])
+
+
+class FakeTruth:
+  """Answers the four Q templates by name."""
+
+  tz = "UTC"
+
+  def __init__(self, fail=False) -> None:
+    self.fail = fail
+    self.names: list[str] = []
+
+  def query(self, name, params, record=None):
+    self.names.append(name)
+    if record is not None:
+      record.append({"template": name})
+    if self.fail:
+      raise TruthError(name, "canceled", timeout=True)
+    return {
+      "Q1_INGEST_FRESHNESS": [
+        {"now": NOW, "newest": NOW - timedelta(minutes=30)}
+      ],
+      "Q2_METRICS_COMPLETENESS": [{"total": 200, "with_metrics": 150}],
+      "Q3_WEEKDAY_COUNTS": [{"n": n} for n in (50, 100, 100, 100)],
+      "Q4_ACCOUNTING_FRESHNESS": [
+        {"now": NOW, "newest": NOW - timedelta(hours=1)}
+      ],
+    }[name]
+
+
+def test_compute_quality_uses_only_q_templates() -> None:
+  record: list[dict] = []
+  now, values = quality.compute_quality(FakeTruth(), record)
+  assert now == NOW
+  assert [r["template"] for r in record] == [
+    "Q1_INGEST_FRESHNESS",
+    "Q2_METRICS_COMPLETENESS",
+    "Q3_WEEKDAY_COUNTS",
+    "Q4_ACCOUNTING_FRESHNESS",
+  ]
+  assert values["Q1"].value == 30.0
+  assert values["Q2"].value == 75.0
+  assert values["Q3"].value == 50.0
+  assert values["Q4"].value == 1.0
+
+
+def test_q_checks_are_record_only_and_computed_once(tmp_path) -> None:
+  """Q1-Q4 share one computation; breaches are record-only info."""
+  ctx = make_ctx(tmp_path)
+  ctx.truth = FakeTruth()
+  findings = [
+    f
+    for fn in (
+      quality.check_q1,
+      quality.check_q2,
+      quality.check_q3,
+      quality.check_q4,
+    )
+    for f in fn(ctx)
+  ]
+  assert [f.id for f in findings] == ["Q1", "Q2", "Q3", "Q4"]
+  assert all(f.severity == "info" for f in findings)
+  assert findings[0].tags == ["record-only"]
+  assert len(ctx.truth.names) == 4
+
+
+def test_q_check_timeout_is_skipped(tmp_path) -> None:
+  ctx = make_ctx(tmp_path)
+  ctx.truth = FakeTruth(fail=True)
+  assert [(f.id, f.severity) for f in quality.check_q2(ctx)] == [
+    ("Q2", "skipped")
+  ]
+
+
+def test_q_checks_registered_without_roles() -> None:
+  """Q1-Q4 need only the DB, so the non-staff unattended run keeps them."""
+  for qid in ("Q1", "Q2", "Q3", "Q4"):
+    chk = registry.REGISTRY[qid]
+    assert (chk.layer, chk.why_live) == ("quality", "data-quality")
+    assert not chk.needs_roles and not chk.staff_only
+  h8 = registry.REGISTRY["H8-DATA-QUALITY"]
+  assert h8.staff_only and h8.covers_routes == ("api/admin_monitor/",)
+
+
+def _section(values: dict, computed_at: datetime) -> dict:
+  return {
+    "data_quality": {
+      "checks": [{"id": k, "value": v} for k, v in values.items()],
+      "computed_at": computed_at.isoformat(),
+    }
+  }
+
+
+def test_h8_absent_when_section_missing() -> None:
+  for status, body in ((400, None), (200, {"telemetry_health": {}})):
+    f = quality.h8_findings({}, status, body, NOW)
+    assert [(x.id, x.severity) for x in f] == [("H8-ABSENT", "info")]
+
+
+def test_h8_agrees_after_shifting_cached_ages() -> None:
+  """A 4-minute-old section agrees once Q1/Q4 ages are shifted."""
+  _, harness = quality.compute_quality(FakeTruth(), [])
+  body = _section(
+    {"Q1": 26.0, "Q2": 75.0, "Q3": 50.0, "Q4": 1.0 - 4 / 60},
+    NOW - timedelta(minutes=4),
+  )
+  f = quality.h8_findings(harness, 200, body, NOW)
+  assert [(x.id, x.severity) for x in f] == [("H8-AGREE", "info")]
+
+
+def test_h8_disagreement_fails_with_expected_actual() -> None:
+  _, harness = quality.compute_quality(FakeTruth(), [])
+  body = _section({"Q1": 30.0, "Q2": 60.0, "Q3": 50.0, "Q4": 1.0}, NOW)
+  f = quality.h8_findings(harness, 200, body, NOW)[0]
+  assert (f.id, f.severity) == ("H8-AGREE", "fail")
+  assert f.expected == {"Q2": 75.0} and f.actual == {"Q2": 60.0}
+
+
+def test_h8_check_reads_admin_monitor_section(tmp_path) -> None:
+  _, harness = quality.compute_quality(FakeTruth(), [])
+  body = _section({k: v.value for k, v in harness.items()}, NOW)
+  adapter = FakeAdapter([(200, {}, json.dumps(body))])
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(operator_key="k" * 64),
+    adapter_factory=lambda: adapter,
+  )
+  ctx.truth = FakeTruth()
+  f = quality.check_h8(ctx)
+  assert [(x.id, x.severity) for x in f] == [("H8-AGREE", "info")]
+  assert "section=data_quality" in adapter.sent[0].url
+
+
+def test_deploy_migrations_mapping() -> None:
+  ok = deploy.migrations_findings([], 0, "No changes detected")
+  assert [(f.id, f.severity) for f in ok] == [("DEPLOY-MIGRATIONS", "info")]
+  bad = deploy.migrations_findings(["machine.0099_x"], 0, "")
+  assert (bad[0].severity, bad[0].actual) == ("fail", ["machine.0099_x"])
+  drift = deploy.migrations_findings([], 1, "Migrations for 'machine':")
+  assert [(f.id, f.severity) for f in drift] == [
+    ("DEPLOY-MIGRATIONS", "info"),
+    ("DEPLOY-MIGRATIONS-MISSING", "fail"),
+  ]
+  assert "Migrations for" in drift[1].actual
+
+
+def test_deploy_check_combines_plan_and_makemigrations(
+  monkeypatch, tmp_path
+) -> None:
+  monkeypatch.setattr(
+    deploy, "unapplied_migrations", lambda: ["machine.0099_x"]
+  )
+  monkeypatch.setattr(deploy, "makemigrations_check", lambda: (0, ""))
+  f = deploy.check_deploy_migrations(make_ctx(tmp_path))
+  assert [(x.id, x.severity) for x in f] == [("DEPLOY-MIGRATIONS", "fail")]
+  assert registry.REGISTRY["DEPLOY-MIGRATIONS"].layer == "deploy"
+
+
+def test_makemigrations_check_maps_system_exit(monkeypatch) -> None:
+  """--check exiting 1 (changes) is captured, never raised."""
+  import django.core.management as management
+
+  def fake(*args, **kwargs):
+    kwargs["stdout"].write("Migrations for 'machine':\n")
+    raise SystemExit(1)
+
+  monkeypatch.setattr(management, "call_command", fake)
+  assert deploy.makemigrations_check() == (1, "Migrations for 'machine':\n")

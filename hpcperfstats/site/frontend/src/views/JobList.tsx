@@ -42,11 +42,13 @@ import {
   PaginationLink,
 } from "@/components/ui/pagination";
 import { cn } from "@/lib/utils";
+import { contentPageState } from "@/utils/page-state";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import HistogramThumbnails from "../components/HistogramThumbnails";
 import JobListFilterSummary from "../components/JobListFilterSummary";
 import JobListHeaderFilters from "../components/JobListHeaderFilters";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import PageBreadcrumbs from "../components/PageBreadcrumbs";
 import { useExtendedSearchLayout } from "../context/extended-search-layout-context";
 import { formatDateTime } from "../utils/formatDateTime";
@@ -305,8 +307,14 @@ export default function JobList() {
     });
   }, [asURLSearchParams, paramsFromRoute, jobListData?.order_by, jobListData?.filter_summary]);
 
-  if (error) return <BannerErrorMessage message={error} />;
-  if (!initialLoading && !jobListData) return null;
+  if (error) {
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
+  }
+  if (!initialLoading && !jobListData) return <PageStateRoot state="empty" />;
 
   const showTableSkeleton = initialLoading && !jobListData;
 
@@ -610,8 +618,12 @@ export default function JobList() {
     </>
   );
 
+  const pageState = showTableSkeleton
+    ? "loading"
+    : contentPageState({ busy: tableBusy, empty: job_list.length === 0 });
+
   return (
-    <>
+    <PageStateRoot state={pageState}>
       <PageBreadcrumbs items={breadcrumbItems} />
       {showTableSkeleton ? (
         <span className="sr-only" role="status" aria-label="Loading job list">
@@ -623,7 +635,9 @@ export default function JobList() {
         <p className="job-list-page-summary mb-2 text-sm text-muted-foreground">{pageSummary}</p>
       ) : null}
       <JobListFilterSummary lines={filterSummaryLines} />
-      <h2 className="mb-1 text-lg font-medium">{JOB_LIST_TABLE_HEADERS.jobCount} = {nj}</h2>
+      <h2 className="mb-1 text-lg font-medium" data-testid="job-list-total" data-nj={nj}>
+        {JOB_LIST_TABLE_HEADERS.jobCount} = {nj}
+      </h2>
       {tableBusy ? (
         <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
           Updating job list…
@@ -732,7 +746,7 @@ export default function JobList() {
             ))}
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableBody data-testid="job-list-rows">
           {showTableSkeleton
             ? [1, 2, 3, 4, 5].map((i) => (
                 <TableRow key={`skeleton-${i}`}>
@@ -744,7 +758,11 @@ export default function JobList() {
             : null}
           {!showTableSkeleton && job_list.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={columns.length} className="py-4 text-center text-muted-foreground">
+              <TableCell
+                colSpan={columns.length}
+                className="py-4 text-center text-muted-foreground"
+                data-testid="job-list-empty"
+              >
                 No jobs match these filters.{" "}
                 {filterSummaryLines.length > 0 ? (
                   <Button
@@ -762,8 +780,8 @@ export default function JobList() {
           ) : null}
           {!showTableSkeleton
             ? job_list.map((job) => (
-            <TableRow key={job.jid}>
-              <TableCell>
+            <TableRow key={job.jid} data-testid="job-list-row">
+              <TableCell data-testid="job-row-jid">
                 <TextLink href={`/machine/job/${job.jid}/`}>{job.jid}</TextLink>
               </TableCell>
               {isStaff ? (
@@ -838,6 +856,6 @@ export default function JobList() {
           </a>
         </p>
       ) : null}
-    </>
+    </PageStateRoot>
   );
 }

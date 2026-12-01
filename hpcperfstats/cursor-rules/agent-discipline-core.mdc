@@ -96,6 +96,7 @@ Use the **Read** tool on the listed `hpcperfstats/cursor-rules/<file>.mdc` when 
 | Frontend fonts / CSP middleware / SPA asset URLs | `no-cdn-in-production.mdc` |
 | Frontend jest-axe / Playwright axe (`axe-test-utils`, page shell tests) | `frontend-a11y-regression.mdc` |
 | Web-facing pages | `web-pages-e2e-test-maintenance.mdc`, `web-pages-full-e2e-completion-gate.mdc` |
+| `tests/site_smoke/**` (deployed-site smoke harness, `page_map.json`), `hpcperfstats/tests/test_site_smoke_page_map.py`, `hpcperfstats/tests/test_site_smoke_frontend_contract.py` | `web-pages-e2e-test-maintenance.mdc` (new SPA view or route needs a `page_map.json` entry and a registered smoke check) |
 | `hpcperfstats/site/frontend/app/pub/**`, `hpcperfstats/site/frontend/scripts/generate-robots-txt.mjs`, `services-conf/nginx-static-files.conf`, `services-conf/nginx-edge-security-headers.inc`, `test_web_pages_e2e.py`, `test_web_pages_browser_e2e.py`, `hpcperfstats/tests/public_robots_js_registry.py`, `hpcperfstats/tests/test_public_robots_js_registry.py` | `pub-surface-and-robots-sync.mdc` |
 
 ### Deploy, compose, nginx, docs
@@ -130,6 +131,7 @@ Use the **Read** tool on the listed `hpcperfstats/cursor-rules/<file>.mdc` when 
 |---------------|------------------|
 | `hpcperfstats/cursor-rules/*.mdc` | `agent-discipline-core.mdc`, `implementation-review-workflow.mdc` |
 | `hpcperfstats/**/lib/**`, `.gitignore` (when editing `lib/` negation lines) | `package-lib-colocation.mdc` |
+| `.unlazy/**`, `.unlazy-retired/**` (unlazy scope ledgers; also when creating, closing or cleaning up a scope) | `unlazy-scope-lifecycle.mdc` |
 
 ### Plans (only when authoring or implementing a plan)
 

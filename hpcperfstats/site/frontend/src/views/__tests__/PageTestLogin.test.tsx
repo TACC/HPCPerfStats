@@ -4,6 +4,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { axeSeriousViolations } from "@test/vitest/axe-test-utils";
 import PageTestLogin from "../PageTestLogin";
 import { useTestLoginUser } from "@/hooks/use-test-login-user";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-test-login-user");
 
@@ -82,5 +83,19 @@ describe("PageTestLogin", () => {
     await user.type(screen.getByLabelText("Password"), "secret12");
     await user.click(screen.getByRole("button", { name: "Save test user" }));
     expect(save).toHaveBeenCalledWith("qa", "secret12");
+  });
+
+  it.each([
+    ["loading", { loading: true, data: null, error: null }],
+    ["error", { loading: false, data: null, error: "Not found" }],
+    ["ready", { loading: false, data: { configured: false }, error: null }],
+  ] as const)("marks the view root data-page-state=%s with no nested <main>", (state, overrides) => {
+    vi.mocked(useTestLoginUser).mockReturnValue({
+      ...vi.mocked(useTestLoginUser)(),
+      ...overrides,
+    } as never);
+    const { container } = render(<PageTestLogin />);
+    expectSinglePageState(container, state);
+    expect(container.querySelector("main")).toBeNull();
   });
 });

@@ -21,6 +21,7 @@ Solve one task on a running site or in the checkout.
 - [Upgrade the stack](how-to/operate/upgrade-the-stack.md)
 - [Recover RabbitMQ](how-to/operate/recover-rabbitmq.md)
 - [Verify `sync_timedb`](how-to/operate/verify-sync-timedb.md)
+- [Run the deployed-site smoke test](how-to/operate/run-deployed-site-smoke.md)
 - [Migrate to PostgreSQL 18](how-to/operate/migrate-to-postgresql-18.md)
 - [List XALT executables per job](how-to/operate/list-xalt-executables.md)
 - [Export GPU power by day](how-to/operate/export-gpu-power-by-day.md)

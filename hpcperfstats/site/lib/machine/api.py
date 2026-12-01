@@ -56,6 +56,7 @@ from rest_framework.decorators import (
 from rest_framework.response import Response
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.site.build_identity import session_build_payload
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,10 @@ from hpcperfstats.dbload.sync_acct import (
   sync_acct_from_content,
 )
 
+from .admin_monitor_data_quality import (
+  KEY_ADMIN_DATA_QUALITY,
+  compute_data_quality,
+)
 from .admin_monitor_ingest_coverage import (
   all_cache_keys as ingest_coverage_cache_keys,
   compute_ingest_coverage,
@@ -772,6 +777,39 @@ def _hide_staff_only_metrics(request: Any) -> bool:
   return session is not None and not session.get("is_staff", False)
 
 
+def _without_staff_sample_count(
+  request: Any, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+  """
+  Return ``rows`` without the staff-only ``sample_count`` key for non-staff.
+
+  Staff sessions get ``rows`` unchanged. Non-staff sessions get new dicts,
+  so cached or loaded artifacts behind ``rows`` are never modified. Used by
+  ``job_list`` rows, ``job_detail`` ``job_data`` and ``gpu_inventory``.
+
+  Args:
+    request (Any): DRF ``Request`` or Django ``HttpRequest`` with a session.
+    rows (list[dict[str, Any]]): Response rows that may carry
+      ``sample_count``.
+
+  Returns:
+    list[dict[str, Any]]: ``rows`` for staff, else copies without
+      ``sample_count``.
+
+  Examples:
+    >>> from types import SimpleNamespace
+    >>> req = SimpleNamespace(session={"is_staff": False})
+    >>> _without_staff_sample_count(req, [{"jid": "1", "sample_count": 5}])
+    [{'jid': '1'}]
+  """
+  if request.session.get("is_staff", False):
+    return rows
+  return [
+    {key: val for key, val in row.items() if key != "sample_count"}
+    for row in rows
+  ]
+
+
 def _apply_non_staff_job_visibility(queryset: Any, request: Any) -> Any:
   """
   Restrict non-staff visibility to own jobs and jobs in own-used accounts.
@@ -994,7 +1032,14 @@ def _build_job_list_queryset_from_request(
     for k, v in fields.items()
     if k.split("_", 1)[0] != "metrics" and k not in excluded_fields
   }
+  # Staff-only data (STAFF_ONLY_JOB_METRICS, the sample count) cannot be
+  # filtered or sorted on by non-staff; this also keeps those metrics out of
+  # the job-list histograms, which only plot filter columns. A non-staff
+  # sample-count sort falls back to the default order (bookmarks keep working).
+  hide_staff_only = _hide_staff_only_metrics(request)
   order_by = get_job_list_order_by(fields) or "-end_time"
+  if hide_staff_only and order_by.lstrip("-") == "metrics_distinct_time_count":
+    order_by = "-end_time"
   acct_data, header_multi_kwargs = apply_job_list_header_acct_multi_filters(
     acct_data
   )
@@ -1010,10 +1055,6 @@ def _build_job_list_queryset_from_request(
     queryset = annotate_job_list_performance_fields(queryset)
   queryset = _apply_job_list_performance_sort_rank_filter(queryset, fields)
   queryset = _apply_job_list_major_state_filter(queryset, fields)
-  # Staff-only metrics (STAFF_ONLY_JOB_METRICS) cannot be filtered on by
-  # non-staff; this also keeps them out of the job-list histograms, which only
-  # plot filter columns.
-  hide_staff_only = _hide_staff_only_metrics(request)
   cur_metrics = {
     k.split("_", 1)[1]: v
     for k, v in fields.items()
@@ -1935,6 +1976,10 @@ def session_info(request: Any) -> Any:
   """
   Return current session state for SPA (logged_in, username, is_staff).
 
+  Staff sessions also get ``build`` (``commit``, ``built_at``,
+  ``migration_head``; see ``hpcperfstats.site.build_identity``); non-staff
+  payloads carry no build fields.
+
   Args:
     request (Any): Request passed to this helper.
 
@@ -1948,15 +1993,16 @@ def session_info(request: Any) -> Any:
   if err is not None:
     return err
   is_staff = bool(request.session.get("is_staff", False))
-  return Response(
-    {
-      "logged_in": True,
-      "username": request.session.get("username", ""),
-      "is_staff": is_staff,
-      "machine_name": cfg.get_host_name_ext(),
-      "separate_test_login": bool(is_staff and cfg.get_separate_test_login()),
-    }
-  )
+  payload = {
+    "logged_in": True,
+    "username": request.session.get("username", ""),
+    "is_staff": is_staff,
+    "machine_name": cfg.get_host_name_ext(),
+    "separate_test_login": bool(is_staff and cfg.get_separate_test_login()),
+  }
+  if is_staff:
+    payload["build"] = session_build_payload()
+  return Response(payload)
 
 
 @TEST_LOGIN_USER_SCHEMA
@@ -3286,10 +3332,9 @@ def job_list(request: Any) -> Any:
     request.get_full_path() if "?" in request.get_full_path() else None
   )
 
-  serialized_jobs = JobListSerializer(page.object_list, many=True).data
-  if not request.session.get("is_staff", False):
-    for row in serialized_jobs:
-      row.pop("sample_count", None)
+  serialized_jobs = _without_staff_sample_count(
+    request, JobListSerializer(page.object_list, many=True).data
+  )
 
   return Response(
     {
@@ -3692,6 +3737,10 @@ def job_detail(request: Any, pk: Any) -> Any:
     payload["staff_artifact_contract"] = staff_artifact_contract_payload(
       job.jid
     )
+  payload["job_data"] = _without_staff_sample_count(
+    request, [payload["job_data"]]
+  )[0]
+  payload["gpu_inventory"] = _without_staff_sample_count(request, gpu_inventory)
 
   return Response(payload)
 
@@ -4310,6 +4359,9 @@ def admin_monitor(request: Any) -> Any:
   - ?section=ingest_coverage[&group_by=signature|rack|schema|slug] ->
     {"ingest_coverage": {...}} (Valkey reads only; the scan runs in the
     ingest_coverage_sweeper program; never part of the full bundle)
+  - ?section=data_quality -> {"data_quality": {"checks": [Q1..Q4],
+    "computed_at": ...}} (``admin_monitor_data_quality``; never part of the
+    full bundle)
   - omitted/other       -> {"host_stats": [...], "rabbitmq_host_stats": [...],
                             "cache_stats": {...},
                               "rabbitmq_stats":
@@ -4391,6 +4443,7 @@ def admin_monitor(request: Any) -> Any:
       "xalt": [KEY_ADMIN_XALT_STATS],
       "telemetry_health": [KEY_ADMIN_TELEMETRY_HEALTH],
       "ingest_coverage": ingest_coverage_cache_keys(),
+      "data_quality": [KEY_ADMIN_DATA_QUALITY],
     }
     keys_to_clear = []
     if section in keys_by_section:
@@ -4428,6 +4481,11 @@ def admin_monitor(request: Any) -> Any:
           force_refresh=refresh, group_by=request.GET.get("group_by")
         )
       }
+    )
+
+  if section == "data_quality":
+    return Response(
+      {"data_quality": compute_data_quality(force_refresh=refresh)}
     )
 
   host_stats = cached_orm(

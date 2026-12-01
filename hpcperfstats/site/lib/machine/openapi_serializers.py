@@ -34,6 +34,20 @@ class BokehJsonItemField(serializers.JSONField):
   """
 
 
+class SessionBuildSerializer(serializers.Serializer):
+  """
+  Staff-only deploy identity nested in ``GET /api/session/`` as ``build``.
+
+  Subclasses ``Serializer`` with the ``session_build_payload`` shape; every
+  field is null when the image has no identity file or the migration table
+  is unreadable.
+  """
+
+  commit = serializers.CharField(allow_null=True)
+  built_at = serializers.CharField(allow_null=True)
+  migration_head = serializers.CharField(allow_null=True)
+
+
 class SessionInfoSerializer(serializers.Serializer):
   """
   Hold SessionInfoSerializer state and behavior.
@@ -52,6 +66,8 @@ class SessionInfoSerializer(serializers.Serializer):
   machine_name = serializers.CharField(required=False)
   # Always sent by session_info; optional so older documented payloads still parse.
   separate_test_login = serializers.BooleanField(required=False)
+  # Staff sessions only; absent for non-staff.
+  build = SessionBuildSerializer(required=False)
 
 
 class TestLoginUserSerializer(serializers.Serializer):
@@ -645,6 +661,34 @@ class AdminMonitorHostStatSerializer(serializers.Serializer):
   age_bucket = serializers.CharField(required=False, allow_blank=True)
 
 
+class AdminMonitorDataQualityCheckSerializer(serializers.Serializer):
+  """
+  One Q1-Q4 data-quality check from ``admin_monitor_data_quality``.
+
+  Subclasses ``Serializer`` with the per-check wire shape: the measured
+  ``value`` in ``unit`` against the ``warn`` / ``fail`` thresholds.
+  """
+
+  id = serializers.ChoiceField(choices=["Q1", "Q2", "Q3", "Q4"])
+  value = serializers.FloatField(allow_null=True)
+  unit = serializers.CharField()
+  warn = serializers.FloatField(allow_null=True)
+  fail = serializers.FloatField(allow_null=True)
+  status = serializers.ChoiceField(choices=["ok", "warn", "fail", "unknown"])
+  detail = serializers.CharField(allow_blank=True)
+
+
+class AdminMonitorDataQualitySerializer(serializers.Serializer):
+  """
+  ``section=data_quality`` payload: the four checks and their compute time.
+
+  Subclasses ``Serializer``; ``computed_at`` is an ISO-8601 timestamp.
+  """
+
+  checks = AdminMonitorDataQualityCheckSerializer(many=True)
+  computed_at = serializers.CharField()
+
+
 class AdminMonitorResponseSerializer(serializers.Serializer):
   """
   Section keys at top level; only one or a combined bundle is present per.
@@ -660,6 +704,43 @@ class AdminMonitorResponseSerializer(serializers.Serializer):
   xalt_stats = serializers.DictField(required=False)
   telemetry_health = serializers.DictField(required=False)
   ingest_coverage = serializers.DictField(required=False)
+  data_quality = AdminMonitorDataQualitySerializer(required=False)
+
+
+class HealthCheckSerializer(serializers.Serializer):
+  """
+  One dependency check returned by ``GET /api/health/ready/``.
+
+  Subclasses ``Serializer``; ``detail`` never carries exception text.
+  """
+
+  name = serializers.CharField()
+  ok = serializers.BooleanField()
+  detail = serializers.CharField(allow_blank=True)
+
+
+class HealthReadySerializer(serializers.Serializer):
+  """
+  Staff readiness response: overall ``ok`` plus per-dependency checks.
+
+  Subclasses ``Serializer``; the same body is sent with 200 and 503.
+  """
+
+  ok = serializers.BooleanField()
+  checks = HealthCheckSerializer(many=True)
+
+
+class ClientErrorReportSerializer(serializers.Serializer):
+  """
+  Request body of ``POST /api/client-error/`` (at most 4096 bytes).
+
+  Subclasses ``Serializer``; documents the fields ``client_error`` parses.
+  """
+
+  message = serializers.CharField(allow_blank=True)
+  digest = serializers.CharField(allow_null=True, allow_blank=True)
+  path = serializers.CharField(allow_blank=True)
+  request_id = serializers.CharField(allow_null=True, allow_blank=True)
 
 
 class JobMonitorRowSerializer(serializers.Serializer):

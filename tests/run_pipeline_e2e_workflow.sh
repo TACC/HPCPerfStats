@@ -135,7 +135,7 @@ if [[ "$WITH_BROWSER" -eq 1 ]]; then
   echo "Seeding live DB records for browser/API phase..."
   compose_test run --rm \
     --entrypoint bash \
-    web -lc "python3 hpcperfstats/site/manage.py shell -c \"from datetime import timedelta; from django.utils import timezone; from hpcperfstats.site.lib.machine.models import ApiKey, job_data; pipeline_key = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; pipeline_jid = 'pipeline_e2e_j01'; pipeline_user = 'pipeline_e2e_user'; pipeline_host = 'node001'; key_hash = ApiKey.hash_raw_key(pipeline_key); ApiKey.objects.update_or_create(key=key_hash, defaults={'key_prefix': pipeline_key[:12], 'username': pipeline_user, 'is_staff': True, 'is_active': True}); now = timezone.now(); start = now - timedelta(hours=4); end = now - timedelta(hours=2); job_data.objects.update_or_create(jid=pipeline_jid, defaults={'submit_time': start, 'start_time': start, 'end_time': end, 'runtime': 7200.0, 'node_hrs': 16.0, 'nhosts': 2, 'ncores': 4, 'username': pipeline_user, 'account': 'pipeline', 'queue': 'debug', 'state': 'COMPLETED', 'host_list': [pipeline_host], 'metrics_distinct_time_count': 1}); print('Seeded API key and job_data for browser phase.')\""
+    web -lc "python3 hpcperfstats/site/manage.py shell -c \"from datetime import timedelta; from django.utils import timezone; from hpcperfstats.site.lib.machine.models import ApiKey, job_data; pipeline_key = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; pipeline_jid = 'pipeline_e2e_j01'; pipeline_user = 'pipeline_e2e_user'; pipeline_host = 'node001'; key_hash = ApiKey.hash_raw_key(pipeline_key); ApiKey.objects.update_or_create(key=key_hash, defaults={'key_prefix': pipeline_key[:12], 'username': pipeline_user, 'is_staff': True, 'is_active': True}); now = timezone.now(); start = now - timedelta(hours=4); end = now - timedelta(hours=2); job_data.objects.update_or_create(jid=pipeline_jid, defaults={'submit_time': start, 'start_time': start, 'end_time': end, 'runtime': 7200.0, 'node_hrs': 16.0, 'nhosts': 1, 'ncores': 4, 'username': pipeline_user, 'account': 'pipeline', 'queue': 'debug', 'state': 'COMPLETED', 'host_list': [pipeline_host], 'metrics_distinct_time_count': 1}); print('Seeded API key and job_data for browser phase.')\""
 
   echo "Starting web and proxy for browser phase..."
   compose_test up -d web proxy
@@ -198,6 +198,14 @@ except urllib.error.HTTPError as exc:
     "${compose_web_repo_bind_mount_args[@]}" \
     --entrypoint bash \
     web -lc "cd /home/hpcperfstats && if ! python3 -m pip install -q -e '.[test]'; then echo 'python3 -m pip install -e failed; using PYTHONPATH fallback for pipeline browser phase.'; export PYTHONPATH=/home/hpcperfstats; source tests/pip_compose_test_extras_fallback.sh; pip_compose_test_extras_fallback; python3 -m pip install -q 'playwright>=1.60.0'; fi; ${PLAYWRIGHT_SETUP}python3 -m pytest -q tests/pipeline_e2e/test_job_detail_browser.py tests/pipeline_e2e/test_all_endpoints_browser.py tests/pipeline_e2e/test_spa_navigation_overlays_browser.py tests/pipeline_e2e/test_a11y_axe_browser.py"
+
+  # The site smoke self-test drives podman (the real wrapper, the
+  # site_smoke image and compose profile), so it runs from the host
+  # against the stack above, not inside a container.
+  echo "Running the deployed-site smoke self-test from the host (phase 2)..."
+  HOST_PYTHON="${HPCPERFSTATS_HOST_PYTHON:-${ROOT_DIR}/../.venv/bin/python3}"
+  HPCPERFSTATS_PIPELINE_E2E=1 "$HOST_PYTHON" -m pytest -q -p no:cacheprovider \
+    tests/pipeline_e2e/test_site_smoke_selftest.py
 fi
 
 if [[ "$WITH_BROWSER" -eq 1 ]]; then

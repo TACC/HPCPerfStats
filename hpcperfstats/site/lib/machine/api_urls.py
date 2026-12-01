@@ -2,7 +2,7 @@
 URL routing for machine REST API.
 
 Attributes:
-  urlpatterns: Attribute.
+  urlpatterns: Machine API routes mounted under ``/api/``.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView
 
-from . import api, public_api
+from . import api, client_error, health, public_api
 
 urlpatterns = [
   path("schema/", SpectacularAPIView.as_view(), name="schema"),
@@ -33,6 +33,8 @@ urlpatterns = [
   path("job_monitor/", api.job_monitor),
   path("job_monitor/gpu/", api.job_monitor_gpu_for_user),
   path("sacct/ingest/", api.sacct_ingest),
+  path("health/ready/", health.health_ready),
+  path("client-error/", client_error.client_error_report),
   path(
     "pub/cluster-dashboard/",
     public_api.PublicClusterDashboardAggregateView.as_view(),

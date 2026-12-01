@@ -15,7 +15,7 @@ allowlist or browsers will see **404** from nginx before Django runs. Project
 rule: ``hpcperfstats/cursor-rules/nginx-django-route-allowlist-sync.mdc``.
 
 Attributes:
-  urlpatterns: Attribute.
+  urlpatterns: Root routes (API include, auth, CSP reports, health).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from django.views.generic import RedirectView
 from hpcperfstats.site.hpcperfstats_site.views import (
   csp_report,
 )
+from hpcperfstats.site.lib.machine.health import healthz
 from hpcperfstats.site.lib.machine.oauth2 import (
   login_oauth,
   login_prompt,
@@ -38,6 +39,9 @@ from hpcperfstats.site.lib.machine.test_login import test_login_page
 urlpatterns = [
   path("api/", include("hpcperfstats.site.lib.machine.api_urls")),
   path("csp-report/", csp_report, name="csp_report"),
+  # Internal liveness probe (compose web healthcheck). Deliberately absent
+  # from the proxy allowlist: through nginx it gets the catch-all 404.
+  path("healthz", healthz, name="healthz"),
   path("", lambda r: HttpResponseRedirect("/machine/")),
   path(
     "api-key/",

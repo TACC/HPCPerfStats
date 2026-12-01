@@ -13,12 +13,15 @@ export type ApiErrorBody = z.infer<typeof apiErrorBodySchema>;
 export class ApiError extends Error {
   readonly status: number;
   readonly body: ApiErrorBody;
+  /** nginx `X-Request-ID` of the failed response, when it carried a valid one. */
+  readonly requestId: string | null;
 
-  constructor(message: string, status: number, body: ApiErrorBody) {
+  constructor(message: string, status: number, body: ApiErrorBody, requestId: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.body = body;
+    this.requestId = requestId;
   }
 }
 
@@ -39,7 +42,11 @@ export function extractApiErrorMessage(
   return fallback ?? `HTTP ${status}`;
 }
 
-export function parseApiErrorBody(payload: unknown, status: number): ApiError {
+export function parseApiErrorBody(
+  payload: unknown,
+  status: number,
+  requestId: string | null = null,
+): ApiError {
   const parsed = apiErrorBodySchema.safeParse(payload);
   const body: ApiErrorBody = parsed.success
     ? parsed.data
@@ -49,5 +56,5 @@ export function parseApiErrorBody(payload: unknown, status: number): ApiError {
   if (isDevEnvironment() && !parsed.success && payload && typeof payload === "object") {
     console.warn("API error body failed schema validation", parsed.error?.issues?.slice(0, 3));
   }
-  return new ApiError(extractApiErrorMessage(body, status), status, body);
+  return new ApiError(extractApiErrorMessage(body, status), status, body, requestId);
 }

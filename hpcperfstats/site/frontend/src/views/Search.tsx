@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import BannerErrorMessage from "../components/BannerErrorMessage";
 import LoadingMessage from "../components/LoadingMessage";
+import PageStateRoot from "../components/PageStateRoot";
 import { buttonVariants, Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -73,8 +74,20 @@ export default function Search() {
     setPendingMonthScroll(null);
   }, [pendingMonthScroll, visibleMonthCount]);
 
-  if (loading) return <LoadingMessage message="Loading…" />;
-  if (error) return <BannerErrorMessage message={error} />;
+  if (loading) {
+    return (
+      <PageStateRoot state="loading">
+        <LoadingMessage message="Loading…" />
+      </PageStateRoot>
+    );
+  }
+  if (error) {
+    return (
+      <PageStateRoot state="error">
+        <BannerErrorMessage message={error} />
+      </PageStateRoot>
+    );
+  }
 
   const yearList = normalizeYearList(options?.year_list);
   const dateList = normalizeDateList(options?.date_list);
@@ -229,7 +242,7 @@ export default function Search() {
     ) : null;
 
   return (
-    <div className="pb-6">
+    <PageStateRoot state={bothEmpty ? "empty" : "ready"} className="pb-6">
       <h1 className="mb-3 text-2xl font-semibold tracking-tight">Browse jobs by time</h1>
       <p className="mb-3 text-sm text-muted-foreground">
         Open a year or calendar day to see job lists. If you already know a job ID, use{" "}
@@ -238,13 +251,15 @@ export default function Search() {
       </p>
 
       {bothEmpty ? (
-        <p className="text-muted-foreground">No job data available.</p>
+        <p className="text-muted-foreground" data-testid="search-empty">
+          No job data available.
+        </p>
       ) : (
         <>
           {yearRow}
           {calendarSection}
         </>
       )}
-    </div>
+    </PageStateRoot>
   );
 }

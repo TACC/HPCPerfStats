@@ -9,6 +9,7 @@ import { renderWithProviders } from "@test/vitest/test-utils/render-with-provide
 import { nextNavigationMock } from "@test/vitest/test-utils/next-navigation-state";
 import { VALID_BOKEH_JSON_ITEM } from "@test/vitest/test-utils/bokeh-fixtures";
 import type { MetricHistStatusMap } from "@/types/view-models";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("@/hooks/use-job-list", () => ({
   useJobListQuery: vi.fn(),
@@ -1491,5 +1492,50 @@ describe("JobList", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy error detail" })).not.toBeInTheDocument();
   });
-});
 
+  describe("smoke harness hooks", () => {
+    const twoJobs = {
+      job_list: [
+        { jid: 101, username: "alice", performance: null },
+        { jid: 102, username: "bob", performance: null },
+      ],
+      nj: 57,
+      aggregates: {},
+      qname: "Jobs",
+      order_by: "-end_time",
+      pagination: { page: 1, num_pages: 1 },
+    };
+
+    it("exposes nj, rows and row jids by test id once ready", async () => {
+      setJobListQueryMock({ data: twoJobs });
+      const view = renderJobList();
+      await waitFor(() => expectSinglePageState(view.container, "ready"));
+      expect(screen.getByTestId("job-list-total")).toHaveAttribute("data-nj", "57");
+      expect(screen.getByTestId("job-list-total")).toHaveTextContent("Jobs = 57");
+      const rows = within(screen.getByTestId("job-list-rows")).getAllByTestId("job-list-row");
+      expect(rows).toHaveLength(2);
+      expect(screen.getAllByTestId("job-row-jid").map((cell) => cell.textContent)).toEqual([
+        "101",
+        "102",
+      ]);
+      expect(screen.queryByTestId("job-list-empty")).not.toBeInTheDocument();
+    });
+
+    it("marks an empty list and its empty row", async () => {
+      setJobListQueryMock({ data: { ...twoJobs, job_list: [], nj: 0 } });
+      const view = renderJobList();
+      await waitFor(() => expectSinglePageState(view.container, "empty"));
+      expect(screen.getByTestId("job-list-empty")).toHaveTextContent(/no jobs match/i);
+    });
+
+    it.each([
+      ["loading", { initialLoading: true }],
+      ["loading", { tableBusy: true, data: twoJobs }],
+      ["error", { error: "Job list failed" }],
+    ] as const)("marks data-page-state=%s", (state, overrides) => {
+      setJobListQueryMock(overrides as never);
+      const view = renderJobList();
+      expectSinglePageState(view.container, state);
+    });
+  });
+});

@@ -35,7 +35,7 @@ def _raw_key() -> str:
 _AXE_SMOKE_PATHS = (
     "/machine/",
     "/machine/jobs/",
-    "/machine/home/",
+    "/machine/job_monitor/",
     "/machine/api-key",
 )
 
@@ -72,6 +72,14 @@ def test_axe_wcag_smoke_selected_routes():
       )
       assert resp is not None, path
       assert 200 <= resp.status <= 399, (path, resp.status)
+      # Scan the routed view only once its ready signal leaves "loading"
+      # (session, lazy view and data skeletons all report loading).
+      page.wait_for_function(
+          "() => { const e = document.querySelector('[data-page-state]');"
+          " return !!e && e.getAttribute('data-page-state') !== 'loading'; }",
+          timeout=60000,
+      )
+      assert page.locator("h1", has_text="Page not found").count() == 0, path
       assert_no_serious_axe_violations(page, wait_ms=250)
 
     page.goto(base + "/machine/jobs/", wait_until="domcontentloaded", timeout=120000)

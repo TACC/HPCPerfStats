@@ -79,7 +79,8 @@ if (gitCommit) {
   console.log(`write-site-identity: SITE_GIT_COMMIT=${gitCommit.slice(0, 7)}…`);
 } else {
   console.warn(
-    `write-site-identity: SITE_GIT_COMMIT unset (staff commit link hidden); ` +
+    `write-site-identity: SITE_GIT_COMMIT unset (staff commit link hidden; ` +
+      `hpcperfstats-build meta is "unknown"); ` +
       `checked env HPCPERFSTATS_GIT_COMMIT and .git under ${gitCheckoutRoot}`,
   );
 }

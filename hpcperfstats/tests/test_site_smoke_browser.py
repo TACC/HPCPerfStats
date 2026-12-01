@@ -1,0 +1,1094 @@
+"""site_smoke browser and a11y checks: predicates plus real headless Chromium.
+
+Pure predicates (ready signal, h1, rendered vs API, web vitals, keyboard and
+landmark checks, suspect files, console allow-list, cookies, launch args)
+run on literals. The Chromium tests serve fixtures through ``page.route``
+with an enforced CSP (no network), and a local TLS server proves the
+``--ca-file`` SPKI pin accepts only the verified certificate.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import http.cookiejar
+import http.server
+import json
+import ssl
+import threading
+from urllib.parse import urlsplit
+
+import pytest
+import requests
+
+from hpcperfstats.tests.site_smoke_import import FakeAdapter, make_ctx
+
+# isort: off
+# site_smoke resolves only after site_smoke_import put it on sys.path.
+from site_smoke import browser as smoke_browser
+from site_smoke.checks import a11y, browser as checks
+from site_smoke.config import load_page_map
+from site_smoke.finding import HarnessError
+from site_smoke.samples import JobSample, Samples
+# isort: on
+
+PAGE_MAP = load_page_map()
+DONE = PAGE_MAP["ready_signal"]["done_states"]
+
+
+def _job(jid="101", types=("cpu", "mem"), hosts=("c1", "c2")):
+  return JobSample(
+    jid=jid,
+    day="2026-11-29",
+    kind="first",
+    user="alice",
+    account="A-1",
+    queue="normal",
+    hosts=list(hosts),
+    schema_types=list(types),
+  )
+
+
+def _samples(jobs):
+  return Samples(
+    seed=7,
+    days=["2026-11-29", "2026-11-28"],
+    random_days=["2026-02-03"],
+    month="2026-11",
+    year="2026",
+    jobs=jobs,
+    users=["alice"],
+    accounts=["A-1"],
+    queues=["normal"],
+  )
+
+
+def test_combine_page_states_prefers_error_then_loading_then_empty():
+  assert smoke_browser.combine_page_states(["ready", "error"], DONE) == "error"
+  assert smoke_browser.combine_page_states(["loading", "ready"], DONE) == (
+    "loading"
+  )
+  assert smoke_browser.combine_page_states(["ready", "empty"], DONE) == "empty"
+  assert smoke_browser.combine_page_states(["ready"], DONE) == "ready"
+  assert smoke_browser.combine_page_states([], DONE) is None
+
+
+def test_classify_ready_h7_fallback_terminal_and_timeout():
+  h7 = smoke_browser.classify_ready(
+    {"mode": "h7", "states": ["ready"]}, DONE, 9
+  )
+  assert (h7.mode, h7.page_state, h7.ok, h7.h7_absent) == (
+    "h7",
+    "ready",
+    True,
+    False,
+  )
+  fallback = smoke_browser.classify_ready({"mode": "fallback"}, DONE, 9)
+  assert (fallback.ok, fallback.h7_absent, fallback.page_state) == (
+    True,
+    True,
+    None,
+  )
+  error = smoke_browser.classify_ready(
+    {"mode": "h7", "states": ["error"]}, DONE, 9
+  )
+  assert not error.ok
+  timeout = smoke_browser.classify_ready(None, DONE, 60000)
+  assert (timeout.mode, timeout.ok) == ("timeout", False)
+  terminal = smoke_browser.classify_ready({"mode": "terminal"}, DONE, 9)
+  assert terminal.h7_absent
+
+
+def test_combine_plot_states():
+  assert smoke_browser.combine_plot_states([]) == "none"
+  assert smoke_browser.combine_plot_states(["rendered", "error"]) == "error"
+  assert smoke_browser.combine_plot_states(["loading", "rendered"]) == "loading"
+  assert smoke_browser.combine_plot_states(["rendered"]) == "rendered"
+
+
+@pytest.mark.parametrize(
+  ("h1s", "expected", "expect", "problem"),
+  [
+    (["Page error"], None, "render", "error boundary h1 'Page error'"),
+    (
+      ["Dashboard error"],
+      None,
+      "render",
+      "error boundary h1 'Dashboard error'",
+    ),
+    (
+      ["Page not found"],
+      None,
+      "render",
+      "h1 'Page not found' on a routed view",
+    ),
+    (["Page not found"], None, "page_not_found", None),
+    (
+      ["Browse jobs by time"],
+      None,
+      "page_not_found",
+      ("expected h1 'Page not found'"),
+    ),
+    (["Job  101 /\nType cpu"], "Job 101 / Type cpu", "render", None),
+    (
+      ["Dashboard"],
+      "Job failure monitor",
+      "render",
+      ("h1 ['Dashboard'] is not 'Job failure monitor'"),
+    ),
+    ([], None, "disabled_in_production", None),
+  ],
+)
+def test_h1_problem(h1s, expected, expect, problem):
+  assert (
+    checks.h1_problem(h1s, expected=expected, expect=expect, page_map=PAGE_MAP)
+    == problem
+  )
+
+
+def test_compare_job_list_detects_each_field():
+  api = {"qname": "2026-11-29", "nj": 2, "job_list": [{"jid": 7}, {"jid": 8}]}
+  ok = {
+    "h1s": ["2026-11-29"],
+    "nj": 2,
+    "rows": 2,
+    "firstJid": "7",
+    "empty": False,
+  }
+  assert checks.compare_job_list(ok, api) == []
+  bad = {"h1s": ["x"], "nj": 3, "rows": 1, "firstJid": "8", "empty": True}
+  assert [m["field"] for m in checks.compare_job_list(bad, api)] == [
+    "h1",
+    "nj",
+    "rows",
+    "first_jid",
+    "empty",
+  ]
+  empty_api = {"qname": "q", "nj": 0, "job_list": []}
+  empty_page = {
+    "h1s": ["q"],
+    "nj": 0,
+    "rows": 0,
+    "firstJid": None,
+    "empty": True,
+  }
+  assert checks.compare_job_list(empty_page, empty_api) == []
+  assert checks.compare_job_list(None, api)[0]["field"] == "rendered"
+
+
+def test_compare_hosts_and_plot_availability():
+  assert checks.compare_hosts(["c1", "c2"], ["c1", "c2"]) == []
+  assert checks.compare_hosts(None, []) == []
+  assert checks.compare_hosts(["c2", "c1"], ["c1", "c2"]) == [
+    {"field": "hosts", "page": ["c2", "c1"], "api": ["c1", "c2"]}
+  ]
+  item = {"plot_item": {"doc": 1}, "plot_unavailable_reason": None}
+  reason = {"plot_item": None, "plot_unavailable_reason": "no samples"}
+  keys = ("plot_item", "plot_unavailable_reason")
+  assert checks.compare_plot(item, *keys, "rendered", "") == []
+  assert checks.compare_plot(reason, *keys, "unavailable", "") == []
+  assert (
+    checks.compare_plot(reason, *keys, "none", checks.PLOT_UNAVAILABLE_TEXT)
+    == []
+  )
+  assert checks.compare_plot(item, *keys, "unavailable", "")[0]["field"] == (
+    "plot_available"
+  )
+  assert checks.compare_plot(reason, *keys, "none", "a rendered plot")[0][
+    "api"
+  ] == {"available": False, "reason": "no samples"}
+
+
+def test_pub_period_keys_and_grouping_compare():
+  bundle = {
+    "sections": {
+      "expansion_factor": {
+        "monthly_period_keys": ["2026-10", "2026-11"],
+        "yearly_weekly_histograms": {"2025": {}, "2026": {}},
+      }
+    }
+  }
+  assert checks.pub_period_keys(bundle, "monthly") == ["2026-11", "2026-10"]
+  assert checks.pub_period_keys(bundle, "yearly") == ["2026", "2025"]
+  assert checks.pub_period_keys({}, "yearly") == []
+  assert checks.compare_pub_grouping("yearly", ["2026"], "Yearly 2026") == []
+  assert checks.compare_pub_grouping("yearly", [], checks.PUB_EMPTY_TEXT) == []
+  assert (
+    checks.compare_pub_grouping("monthly", ["2026-11"], None)[0]["field"]
+    == "monthly"
+  )
+
+
+def test_recent_days_and_plan_visits_smoke():
+  date_list = [
+    ["2026-11", [["2026-11-29", "29"], ["2026-11-03", "3"]]],
+    ["2026-10", [["2026-10-31", "31"]]],
+  ]
+  assert checks.recent_days(date_list, 2) == ["2026-11-29", "2026-11-03"]
+  visits, na, nosample = checks.plan_visits(
+    PAGE_MAP, _samples([_job()]), tier="smoke", role="operator", staff=True
+  )
+  assert na == {} and nosample == []
+  by_view = {}
+  for visit in visits:
+    by_view.setdefault(visit.view, []).append(visit)
+  assert set(by_view) == set(PAGE_MAP["views"])
+  assert all(len(v) == 1 for v in by_view.values())
+  assert by_view["pubClusterDashboard"][0].role == "anon"
+  assert by_view["search"][0].role == "operator"
+  type_visit = by_view["typeDetail"][0]
+  assert type_visit.path == "/machine/job/101/cpu/"
+  assert type_visit.expected_h1 == "Job 101 / Type cpu"
+  assert by_view["hostDetail"][0].expected_h1 == "c1 utilization"
+  assert by_view["notFound"][0].expected_h1 == "Page not found"
+  assert by_view["pageTestLogin"][0].allowed == {"/api/test-login/": (403, 404)}
+
+
+class QueryAdapter(FakeAdapter):
+  """FakeAdapter answering by path plus query string."""
+
+  def __init__(self, routes):
+    super().__init__()
+    self.routes = routes
+
+  def send(self, request, **kwargs):
+    parts = urlsplit(request.url)
+    key = parts.path + (f"?{parts.query}" if parts.query else "")
+    self.replies = [self.routes.get(key, (404, {}, "{}"))]
+    return super().send(request, **kwargs)
+
+
+def test_derive_samples_walks_recent_days_until_a_job_is_visible(tmp_path):
+  home = {
+    "date_list": [["2026-11", [["2026-11-29", "29"], ["2026-11-28", "28"]]]]
+  }
+  row = {"jid": 55, "username": "bob", "account": "B", "queue": "gpu"}
+  detail = {"host_list": ["g1"], "schema": {"gpu": {}, "cpu": {}}}
+  adapter = QueryAdapter(
+    {
+      "/api/home/": (200, {}, json.dumps(home)),
+      "/api/jobs/?end_time__date=2026-11-29": (200, {}, '{"job_list": []}'),
+      "/api/jobs/?end_time__date=2026-11-28": (
+        200,
+        {},
+        json.dumps({"job_list": [row]}),
+      ),
+      "/api/jobs/55/": (200, {}, json.dumps(detail)),
+    }
+  )
+  ctx = make_ctx(tmp_path, adapter_factory=lambda: adapter)
+  samples = checks.derive_samples(ctx, "nonstaff")
+  assert samples.days == ["2026-11-28"]
+  job = samples.jobs[0]
+  assert (job.jid, job.user, job.hosts, job.schema_types) == (
+    "55",
+    "bob",
+    ["g1"],
+    ["cpu", "gpu"],
+  )
+  assert ctx.limiter.used == 4
+
+
+def test_derive_samples_none_without_dates(tmp_path):
+  adapter = QueryAdapter({"/api/home/": (200, {}, '{"date_list": []}')})
+  ctx = make_ctx(tmp_path, adapter_factory=lambda: adapter)
+  assert checks.derive_samples(ctx, "operator") is None
+
+
+class StubSession:
+  def __init__(self, cookie):
+    self.cookie = cookie
+
+  def has_session_cookie(self, role):
+    return self.cookie
+
+
+def test_visit_plan_without_key_renders_only_pub_and_skips_machine(
+  tmp_path, monkeypatch
+):
+  ctx = make_ctx(tmp_path)
+  monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
+  visits, gaps = checks.visit_plan(ctx)
+  assert [v.view for v in visits] == ["pubClusterDashboard"]
+  assert {g.severity for g in gaps} == {"skipped"}
+  assert sorted(c for g in gaps for c in g.covers) == sorted(
+    v for v in PAGE_MAP["views"] if v != "pubClusterDashboard"
+  )
+
+
+def test_visit_plan_non_staff_profile_marks_staff_views_na(
+  tmp_path, monkeypatch
+):
+  from site_smoke.config import Secrets
+
+  adapter = QueryAdapter({})
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(test_key="k" * 64),
+    adapter_factory=lambda: adapter,
+    profile="non-staff",
+  )
+  monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
+  visits, gaps = checks.visit_plan(ctx)
+  assert {v.role for v in visits if v.view == "search"} == {"nonstaff"}
+  by_view = {g.covers[0]: g.severity for g in gaps}
+  assert by_view["adminMonitor"] == by_view["jobMonitor"] == "n/a"
+  assert by_view["jobDetail"] == "skipped"  # home 404: no derived sample
+
+
+@pytest.mark.parametrize(
+  ("role", "allow_writes", "planned"),
+  [
+    ("operator", False, True),
+    ("nonstaff", False, True),
+    ("oauth", False, False),
+    ("anon", False, False),
+    ("oauth", True, True),
+  ],
+)
+def test_plan_visits_key_page_only_for_key_identity_roles(
+  role, allow_writes, planned
+):
+  visits, na, _ = checks.plan_visits(
+    PAGE_MAP,
+    None,
+    tier="smoke",
+    role=role,
+    staff=role == "operator",
+    allow_writes=allow_writes,
+  )
+  assert ("pageApiKey" in {v.view for v in visits}) is planned
+  if planned:
+    assert "pageApiKey" not in na
+  else:
+    assert na["pageApiKey"] == checks.MINT_KEY_REASON
+
+
+def test_note_side_effect_records_each_write_once(tmp_path):
+  ctx = make_ctx(tmp_path)
+  checks.note_side_effect(ctx, checks.BROWSER_SIDE_EFFECT)
+  checks.note_side_effect(ctx, checks.BROWSER_SIDE_EFFECT)
+  assert ctx.side_effects == [checks.BROWSER_SIDE_EFFECT]
+
+
+def test_plan_visits_deep_fans_out_and_non_staff_drops_staff_views():
+  jobs = [_job(str(n)) for n in range(5)]
+  visits, na, _ = checks.plan_visits(
+    PAGE_MAP, _samples(jobs), tier="deep", role="nonstaff", staff=False
+  )
+  assert sorted(na) == ["adminMonitor", "jobMonitor"]
+  paths = [v.path for v in visits if v.view == "jobList"]
+  assert "/machine/date/2026-02-03/" in paths  # random calendar day
+  assert "/machine/username/alice/" in paths
+  assert "/machine/host/c1/" in paths
+  assert "/machine/year/2026/" in paths
+  details = [v for v in visits if v.view == "jobDetail"]
+  assert len(details) == checks.DEEP_MAX_JOBS
+  assert all(v.view not in na for v in visits)
+
+
+def test_plan_visits_without_sample_reports_job_bound_views():
+  visits, _, nosample = checks.plan_visits(
+    PAGE_MAP, None, tier="smoke", role="operator", staff=True
+  )
+  assert nosample == ["hostDetail", "jobDetail", "jobList", "typeDetail"]
+  assert {v.view for v in visits}.isdisjoint(nosample)
+
+
+@pytest.mark.parametrize(
+  ("metric", "value", "klass"),
+  [
+    ("lcp_ms", 2500.0, "good"),
+    ("lcp_ms", 2500.1, "needs-improvement"),
+    ("lcp_ms", 4000.1, "poor"),
+    ("cls", 0.1, "good"),
+    ("cls", 0.26, "poor"),
+    ("long_task_ms", 300.0, "needs-improvement"),
+    ("lcp_ms", None, "unknown"),
+  ],
+)
+def test_vital_class(metric, value, klass):
+  assert checks.vital_class(metric, value) == klass
+
+
+def test_vitals_finding_maps_classes_and_record_only():
+  poor = {"lcp_ms": 5000.0, "cls": 0.0, "long_task_ms": 0.0}
+  assert checks.vitals_finding(poor, record_only_on=False)[:2] == ("fail", [])
+  assert checks.vitals_finding(poor, record_only_on=True)[:2] == (
+    "info",
+    ["record-only"],
+  )
+  meh = {"lcp_ms": 100.0, "cls": 0.2, "long_task_ms": 0.0}
+  assert checks.vitals_finding(meh, record_only_on=False)[0] == "warn"
+  good = {"lcp_ms": None, "cls": 0.0, "long_task_ms": 0.0}
+  assert checks.vitals_finding(good, record_only_on=False) is None
+  assert checks.vitals_from_record(
+    {"lcp": 812.44, "cls": 0.012345, "longTaskMs": 51.26, "longTasks": 1}
+  ) == {"lcp_ms": 812.4, "cls": 0.0123, "long_task_ms": 51.3, "long_tasks": 1.0}
+
+
+def test_console_allow_list_and_csp_lines():
+  assert (
+    smoke_browser.console_problem(
+      "Failed to load resource: the server responded with a status of 403 ()"
+    )
+    is None
+  )
+  assert smoke_browser.console_problem("Refused to load the script x") == "csp"
+  assert (
+    smoke_browser.console_problem(
+      "Loading the image 'https://x/y.png' violates the following Content "
+      "Security Policy directive: \"img-src 'self'\"."
+    )
+    == "csp"
+  )
+  assert (
+    smoke_browser.console_problem("Uncaught TypeError: a is null") == "error"
+  )
+
+
+def test_subrequest_problems_classifies_and_honours_expected_statuses():
+  records = [
+    {"url": "https://h/api/jobs/1/", "status": 500, "failure": None},
+    {"url": "https://h/api/test-login/user/", "status": 404, "failure": None},
+    {"url": "https://h/static/a.js", "status": 404, "failure": None},
+    {"url": "https://cdn.jsdelivr.net/x.js", "status": 200, "failure": None},
+    {"url": "https://h/api/x/", "status": None, "failure": "net::ERR_ABORTED"},
+    {"url": "https://h/api/y/", "status": None, "failure": "net::ERR_FAILED"},
+    {"url": "data:image/png;base64,xx", "status": 200, "failure": None},
+  ]
+  problems = smoke_browser.subrequest_problems(
+    records, "h", {"/api/test-login/": (404,)}
+  )
+  assert [(p["url"].rsplit("/", 2)[-2], p["problem"]) for p in problems] == [
+    ("1", "http-5xx"),
+    ("static", "http-4xx"),
+    ("cdn.jsdelivr.net", "third-party"),
+    ("y", "failed"),
+  ]
+
+
+def test_record_findings_turn_events_into_ids():
+  records = {
+    "requests": [
+      {"url": "https://h/api/a/", "status": 502, "request_id": "r1"},
+      {"url": "https://unpkg.com/x.js", "status": 200},
+    ],
+    "console_errors": ["boom"],
+    "refused": [],
+    "page_errors": ["TypeError: x"],
+    "csp": [{"directive": "script-src-elem", "disposition": "enforce"}],
+  }
+  out = checks.record_findings(records, "h", {})
+  assert [(fid, sev) for fid, sev, _, _ in out] == [
+    ("BROWSER-CSP-VIOLATION", "fail"),
+    ("BROWSER-THIRD-PARTY", "fail"),
+    ("BROWSER-SUBREQUEST", "fail"),
+    ("BROWSER-PAGE-ERROR", "fail"),
+    ("BROWSER-CONSOLE-ERROR", "warn"),
+  ]
+  assert checks.first_request_id(out[2][3]) == "r1"
+  only_4xx = checks.record_findings(
+    {"requests": [{"url": "https://h/api/b/", "status": 404}]}, "h", {}
+  )
+  assert [r[:2] for r in only_4xx] == [("BROWSER-SUBREQUEST", "warn")]
+  report_only = {"csp": [{"directive": "x", "disposition": "report"}]}
+  assert [r[:2] for r in checks.record_findings(report_only, "h", {})] == [
+    ("BROWSER-CSP-REPORT-ONLY", "warn")
+  ]
+
+
+def test_suspect_files_from_page_map():
+  files = checks.suspect_files_for(PAGE_MAP, "typeDetail")
+  assert files == PAGE_MAP["views"]["typeDetail"]["suspect_files"]
+  with_api = checks.suspect_files_for(PAGE_MAP, "search", api=True)
+  assert with_api[0] == "hpcperfstats/site/lib/machine/api.py"
+  assert len(with_api) == len(set(with_api))
+  assert checks.suspect_files_for(PAGE_MAP, "noSuchView") == []
+
+
+def test_login_redirect_denied_state_and_test_login_predicates():
+  assert checks.login_redirect_ok(
+    "/login_prompt", "?next=%2Fmachine%2Fjobs%2F", "/machine/jobs/"
+  )
+  assert checks.login_redirect_ok("/login_prompt", "", "/machine/")
+  assert not checks.login_redirect_ok(
+    "/login_prompt", "?next=%2Fmachine%2Fjob%2F1%2F", "/machine/jobs/"
+  )
+  assert not checks.login_redirect_ok("/machine/jobs/", "", "/machine/jobs/")
+  assert checks.denied_visible(
+    {"pageStates": [], "alerts": ["Error: no"]}, [403]
+  )
+  assert not checks.denied_visible({"pageStates": ["error"]}, [200])
+  assert not checks.denied_visible(
+    {"pageStates": ["ready"], "alerts": []}, [403]
+  )
+  assert checks.test_login_disabled(checks.TEST_LOGIN_DISABLED_TEXT, None)
+  assert not checks.test_login_disabled("Create test user", 200)
+
+
+def test_a11y_landmark_focus_and_keyboard_predicates():
+  assert a11y.landmark_problems({"mains": 1, "h1s": ["x"]}) == []
+  assert a11y.landmark_problems({"mains": 2, "h1s": ["a", "b"]}) == [
+    "2 <main> elements",
+    "2 h1 elements",
+  ]
+  assert a11y.focus_on_heading({"tag": "h1"})
+  assert a11y.focus_on_heading({"tag": "div", "id": "main-content"})
+  assert not a11y.focus_on_heading({"tag": "button", "id": "x", "role": ""})
+  assert a11y.focus_returned(
+    {"controls": a11y.EXTENDED_SEARCH_PANEL}, a11y.EXTENDED_SEARCH_PANEL
+  )
+  assert not a11y.focus_returned({"controls": ""}, a11y.EXTENDED_SEARCH_PANEL)
+  size = {"width": 20, "height": 10}
+  assert a11y.focus_indicator_visible(
+    {
+      **size,
+      "outlineStyle": "none",
+      "outlineWidth": 0,
+      "boxShadow": "rgb(0, 0, 0) 0px 0px 0px 3px",
+    }
+  )
+  assert not a11y.focus_indicator_visible(
+    {**size, "outlineStyle": "solid", "outlineWidth": 0, "boxShadow": "none"}
+  )
+  assert not a11y.focus_indicator_visible(
+    {"width": 0, "height": 0, "outlineStyle": "solid", "outlineWidth": 2}
+  )
+
+
+def test_axe_buckets_map_impacts_to_severities():
+  violations = [
+    {"id": "color-contrast", "impact": "serious", "nodes": [{"target": ["p"]}]},
+    {"id": "region", "impact": "moderate", "nodes": []},
+    {"id": "x", "impact": None, "nodes": [{"target": "div"}]},
+  ]
+  buckets = a11y.axe_buckets(violations)
+  assert [v["id"] for v in buckets["fail"]] == ["color-contrast"]
+  assert [v["id"] for v in buckets["warn"]] == ["region"]
+  assert buckets["info"][0]["targets"] == ["div"]
+
+
+def test_cookies_for_browser_copies_host_cookies_with_flags():
+  jar = requests.cookies.RequestsCookieJar()
+  jar.set_cookie(
+    http.cookiejar.Cookie(
+      0,
+      "sessionid",
+      "s1",
+      None,
+      False,
+      "stats.example",
+      False,
+      False,
+      "/",
+      True,
+      True,
+      None,
+      False,
+      None,
+      None,
+      {"HttpOnly": None, "SameSite": "Lax"},
+    )
+  )
+  jar.set("other", "x", domain="elsewhere.example", path="/")
+  cookies = smoke_browser.cookies_for_browser(jar, "Stats.Example")
+  assert cookies == [
+    {
+      "name": "sessionid",
+      "value": "s1",
+      "domain": "stats.example",
+      "path": "/",
+      "secure": True,
+      "httpOnly": True,
+      "sameSite": "Lax",
+      "expires": -1,
+    }
+  ]
+  pasted = smoke_browser.cookies_for_browser(
+    requests.cookies.RequestsCookieJar(), "stats.example", sessionid="p"
+  )
+  assert [(c["name"], c["value"], c["httpOnly"]) for c in pasted] == [
+    ("sessionid", "p", True)
+  ]
+
+
+def test_launch_args_map_host_and_pin_only_when_configured(tmp_path):
+  ctx = make_ctx(tmp_path)
+  assert smoke_browser.launch_args(ctx.config) == []
+  ctx.config.proxy_ip = "10.89.0.5"
+  assert smoke_browser.launch_args(ctx.config, ["PIN="]) == [
+    "--host-resolver-rules=MAP stats.example 10.89.0.5",
+    "--ignore-certificate-errors-spki-list=PIN=",
+  ]
+
+
+def test_browser_checks_cover_every_page_map_view():
+  from site_smoke.registry import REGISTRY
+
+  assert set(REGISTRY["BROWSER-PAGES"].covers_views) == set(PAGE_MAP["views"])
+  assert set(REGISTRY["A11Y-PAGES"].covers_views) == set(PAGE_MAP["views"])
+  assert REGISTRY["A11Y-PAGES"].tiers == frozenset({"deep"})
+  assert "login_prompt" in REGISTRY["ACCESS-PAGE-MATRIX"].covers_routes
+
+
+def test_close_is_idempotent_without_a_session(tmp_path):
+  ctx = make_ctx(tmp_path)
+  smoke_browser.close(ctx)
+  smoke_browser.close(ctx)
+  assert ctx.browser is None
+
+
+FIXTURE = (
+  "<!doctype html><html><head>{meta}</head><body>"
+  '<main data-page-state="{state}"><h1>Fixture</h1></main>'
+  "<script>window.ran = 1</script>"
+  '<img src="https://cdn.example/x.png" alt=""></body></html>'
+)
+POLICY = "default-src 'self'; script-src 'self'; img-src 'self'"
+
+
+def _serve(rec, *, meta: bool, state: str = "ready"):
+  """Answer every request of the page from a fixture with an enforced CSP."""
+
+  def handle(route):
+    if route.request.url.endswith("/fixture/"):
+      headers = {"Content-Type": "text/html"}
+      if not meta:
+        headers["Content-Security-Policy"] = POLICY
+      tag = (
+        f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
+        if meta
+        else ""
+      )
+      route.fulfill(
+        status=200, headers=headers, body=FIXTURE.format(meta=tag, state=state)
+      )
+    else:
+      route.fulfill(status=404, body="")
+
+  rec.page.route("**/*", handle)
+
+
+@pytest.mark.parametrize("meta", [False, True], ids=["header-csp", "meta-csp"])
+def test_chromium_records_csp_violations_under_enforced_csp(tmp_path, meta):
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  try:
+    with sess.open_page("anon", "fixture") as rec:
+      _serve(rec, meta=meta)
+      assert rec.goto("/fixture/") == 200
+      ready = rec.wait_ready(PAGE_MAP, "search")
+      assert (ready.mode, ready.page_state) == ("h7", "ready")
+      assert rec.page.evaluate("() => window.ran") is None  # CSP blocked it
+      record = rec.collect()
+      directives = sorted(v["directive"] for v in record["csp"])
+      assert directives == ["img-src", "script-src-elem"]
+      assert len(rec.refused) == 2 and rec.console_errors == []
+      shot = rec.screenshot("anon", "fixture")
+    assert shot == "artifacts/anon-fixture.png"
+    assert (ctx.config.report_dir / shot).stat().st_size > 0
+    assert ctx.limiter.used >= 1
+    found = checks.record_findings(
+      {
+        "requests": rec.requests,
+        "console_errors": rec.console_errors,
+        "refused": rec.refused,
+        "page_errors": rec.page_errors,
+        "csp": record["csp"],
+      },
+      ctx.config.hostname,
+      {},
+    )
+    assert [f[0] for f in found] == [
+      "BROWSER-CSP-VIOLATION",
+      "BROWSER-THIRD-PARTY",
+    ]
+  finally:
+    sess.close()
+    sess.close()
+
+
+def test_chromium_ready_falls_back_without_h7(tmp_path):
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  try:
+    with sess.open_page("anon", "fallback") as rec:
+
+      def handle(route):
+        route.fulfill(
+          status=200,
+          headers={"Content-Type": "text/html"},
+          body="<main id='main-content'><h1>Browse jobs by time</h1></main>",
+        )
+
+      rec.page.route("**/*", handle)
+      rec.goto("/machine/")
+      ready = rec.wait_ready(PAGE_MAP, "search")
+      observed = rec.observe()
+    assert (ready.mode, ready.h7_absent, ready.ok) == ("fallback", True, True)
+    assert observed["h1s"] == ["Browse jobs by time"]
+    assert a11y.landmark_problems(observed) == []
+    with sess.open_page("anon", "disabled") as rec:
+
+      def banner(route):
+        route.fulfill(
+          status=200,
+          headers={"Content-Type": "text/html"},
+          body="<main id='main-content'><div role='alert'>"
+          f"Error: {checks.TEST_LOGIN_DISABLED_TEXT}</div></main>",
+        )
+
+      rec.page.route("**/*", banner)
+      rec.goto("/machine/test-login/")
+      ready = rec.wait_ready(PAGE_MAP, "pageTestLogin")
+      text = rec.observe()["mainText"]
+    assert ready.mode == "fallback"
+    assert checks.test_login_disabled(text, None)
+  finally:
+    sess.close()
+
+
+def _tls_material(tmp_path):
+  """Write a CA and a leaf for stats.example signed by it; return paths."""
+  from cryptography import x509
+  from cryptography.hazmat.primitives import hashes, serialization
+  from cryptography.hazmat.primitives.asymmetric import ec
+  from cryptography.x509.oid import NameOID
+
+  now = dt.datetime.now(dt.UTC)
+  ca_key = ec.generate_private_key(ec.SECP256R1())
+  ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "smoke ca")])
+  ca = (
+    x509.CertificateBuilder()
+    .subject_name(ca_name)
+    .issuer_name(ca_name)
+    .public_key(ca_key.public_key())
+    .serial_number(1)
+    .not_valid_before(now - dt.timedelta(days=1))
+    .not_valid_after(now + dt.timedelta(days=30))
+    .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+    .add_extension(
+      x509.KeyUsage(
+        digital_signature=False,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=True,
+        crl_sign=True,
+        encipher_only=False,
+        decipher_only=False,
+      ),
+      True,
+    )
+    .add_extension(
+      x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), False
+    )
+    .sign(ca_key, hashes.SHA256())
+  )
+  key = ec.generate_private_key(ec.SECP256R1())
+  leaf = (
+    x509.CertificateBuilder()
+    .subject_name(
+      x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "stats.example")])
+    )
+    .issuer_name(ca_name)
+    .public_key(key.public_key())
+    .serial_number(2)
+    .not_valid_before(now - dt.timedelta(days=1))
+    .not_valid_after(now + dt.timedelta(days=30))
+    .add_extension(
+      x509.SubjectAlternativeName([x509.DNSName("stats.example")]), False
+    )
+    .add_extension(
+      x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+      False,
+    )
+    .add_extension(
+      x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), False
+    )
+    .sign(ca_key, hashes.SHA256())
+  )
+  pem = serialization.Encoding.PEM
+  tmp_path.mkdir(parents=True, exist_ok=True)
+  (tmp_path / "ca.pem").write_bytes(ca.public_bytes(pem))
+  (tmp_path / "leaf.pem").write_bytes(leaf.public_bytes(pem))
+  (tmp_path / "key.pem").write_bytes(
+    key.private_bytes(
+      pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+  )
+  return tmp_path / "ca.pem", tmp_path / "leaf.pem", tmp_path / "key.pem"
+
+
+@pytest.fixture
+def tls_server(tmp_path):
+  ca, leaf, key = _tls_material(tmp_path)
+
+  class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+      self.send_response(200)
+      self.send_header("Content-Type", "text/html")
+      self.end_headers()
+      self.wfile.write(
+        b"<main data-page-state='ready'><h1>Dashboard</h1></main>"
+      )
+
+    def log_message(self, *args):
+      pass
+
+  server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+  context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  context.load_cert_chain(leaf, key)
+  server.socket = context.wrap_socket(server.socket, server_side=True)
+  thread = threading.Thread(target=server.serve_forever, daemon=True)
+  thread.start()
+  yield server.server_address[1], str(ca)
+  server.shutdown()
+  server.server_close()
+
+
+def test_chromium_trusts_ca_file_via_verified_spki_pin_only(
+  tmp_path, tls_server
+):
+  from playwright.sync_api import Error as PlaywrightError
+
+  port, ca_file = tls_server
+  base = f"https://stats.example:{port}"
+  trusted = make_ctx(
+    tmp_path / "t", base_url=base, ca_file=ca_file, proxy_ip="127.0.0.1"
+  )
+  try:
+    sess = smoke_browser.session(trusted)
+    with sess.open_page("anon", "tls") as rec:
+      assert rec.goto("/pub/") == 200
+      assert rec.wait_ready(PAGE_MAP, "pubClusterDashboard").page_state == (
+        "ready"
+      )
+  finally:
+    smoke_browser.close(trusted)
+  assert trusted.browser is None
+  untrusted = make_ctx(tmp_path / "u", base_url=base, proxy_ip="127.0.0.1")
+  try:
+    sess = smoke_browser.session(untrusted)
+    with (
+      sess.open_page("anon", "tls") as rec,
+      pytest.raises(PlaywrightError, match="ERR_CERT_AUTHORITY_INVALID"),
+    ):
+      rec.goto("/pub/")
+  finally:
+    smoke_browser.close(untrusted)
+
+
+def test_spki_pin_refuses_a_server_that_fails_ca_verification(
+  tmp_path, tls_server
+):
+  port, _ = tls_server
+  other_ca, _, _ = _tls_material(tmp_path / "other")
+  ctx = make_ctx(
+    tmp_path,
+    base_url=f"https://stats.example:{port}",
+    ca_file=str(other_ca),
+    proxy_ip="127.0.0.1",
+  )
+  with pytest.raises(HarnessError) as err:
+    smoke_browser.session(ctx)
+  assert err.value.finding_id == "PREFLIGHT-CHROMIUM-CA"
+  smoke_browser.close(ctx)
+
+
+JOB_LIST_PAGE = """<!doctype html><html><body>
+<main id="main-content"><div data-page-state="ready">
+<h1>2026-11-29</h1><h2 data-testid="job-list-total" data-nj="3">Jobs = 3</h2>
+<table><tbody data-testid="job-list-rows">
+<tr data-testid="job-list-row"><td data-testid="job-row-jid">
+<a href="/machine/job/7/">7</a></td></tr>
+<tr data-testid="job-list-row"><td data-testid="job-row-jid">
+<a href="/machine/job/8/">8</a></td></tr>
+</tbody></table></div></main>
+<script>
+fetch('/api/jobs/?end_time__date=2026-11-29');
+fetch('/api/jobs/histograms/batch/');
+</script></body></html>"""
+
+
+def test_render_visit_reports_rendered_api_mismatch_and_failed_subrequest(
+  tmp_path,
+):
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  api = {"qname": "2026-11-29", "nj": 2, "job_list": [{"jid": 7}, {"jid": 8}]}
+
+  def handle(route):
+    path = urlsplit(route.request.url).path
+    if path == "/api/jobs/":
+      route.fulfill(status=200, json=api, headers={"X-Request-ID": "r" * 32})
+    elif path.startswith("/api/"):
+      route.fulfill(status=500, body="boom", headers={"X-Request-ID": "e" * 32})
+    else:
+      route.fulfill(
+        status=200, headers={"Content-Type": "text/html"}, body=JOB_LIST_PAGE
+      )
+
+  visit = checks.Visit(
+    view="jobList",
+    path="/machine/date/2026-11-29/",
+    role="anon",
+    api_path=r"/api/jobs/",
+  )
+  try:
+    sess.context_for("anon").route("**/*", handle)
+    findings = checks.render_visit(
+      ctx, sess, visit, screenshot=True, h7_absent=set()
+    )
+  finally:
+    sess.close()
+  by_id = {f.id: f for f in findings}
+  mismatch = by_id["BROWSER-RENDERED-API"]
+  assert (mismatch.severity, mismatch.fault_layer) == ("fail", "frontend")
+  assert mismatch.expected == {"nj": 2} and mismatch.actual == {"nj": 3}
+  sub = by_id["BROWSER-SUBREQUEST"]
+  assert sub.severity == "fail" and sub.request_id == "e" * 32
+  assert sub.suspect_files[0] == "hpcperfstats/site/lib/machine/api.py"
+  assert sub.artifacts and sub.log_window is not None
+  page = by_id["BROWSER-PAGE"]
+  assert page.actual["ready"] == "h7"
+  assert "artifacts/anon-joblist.png" in page.artifacts
+  assert all(f.covers == ["jobList"] for f in findings)
+
+
+TABS_PAGE = """<!doctype html><html><body><main>
+<div role="tablist">
+<button role="tab" aria-selected="true">Metrics</button>
+<button role="tab" aria-selected="false">Hosts</button>
+<button role="tab" aria-selected="false" disabled>Device</button>
+</div>
+<div data-testid="admin-monitor-host-time-section" data-section-state="collapsed">
+<button>Host time</button></div>
+<div data-testid="admin-monitor-cache-stats-section" data-section-state="collapsed">
+<button>Cache</button></div>
+<div data-testid="admin-monitor-off-section" data-section-state="collapsed">
+<button disabled>Off</button></div>
+</main><script>
+document.querySelectorAll('[role=tab]').forEach((t) => t.addEventListener(
+  'click', () => document.querySelectorAll('[role=tab]').forEach(
+    (o) => o.setAttribute('aria-selected', String(o === t)))));
+document.querySelectorAll('[data-section-state] button').forEach((b) =>
+  b.addEventListener('click', () => {
+    const root = b.parentElement;
+    root.setAttribute('data-section-state', 'loading');
+    setTimeout(() => root.setAttribute('data-section-state',
+      root.dataset.testid.includes('cache') ? 'error' : 'ready'), 300);
+  }));
+</script></body></html>"""
+
+
+def test_iter_tabs_and_expand_sections_skip_disabled_controls(tmp_path):
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  try:
+    with sess.open_page("anon", "tabs") as rec:
+      rec.page.route(
+        "**/*",
+        lambda route: route.fulfill(
+          status=200, headers={"Content-Type": "text/html"}, body=TABS_PAGE
+        ),
+      )
+      rec.goto("/machine/job/1/")
+      tabs = list(smoke_browser.iter_tabs(rec))
+      states = smoke_browser.expand_sections(rec)
+  finally:
+    sess.close()
+  assert tabs == [("Metrics", True), ("Hosts", True)]
+  assert states == {
+    "admin-monitor-host-time-section": "ready",
+    "admin-monitor-cache-stats-section": "error",
+    "admin-monitor-off-section": "collapsed",
+  }
+
+
+def test_admin_section_problems_and_job_monitor_compare():
+  states = {
+    f"admin-monitor-{s}-section": "ready" for s in checks.ADMIN_SECTIONS
+  }
+  assert len(checks.ADMIN_SECTIONS) == 9
+  assert checks.admin_section_problems(states) == []
+  states["admin-monitor-cache-stats-section"] = "error"
+  del states["admin-monitor-host-time-section"]
+  del states["admin-monitor-data-quality-section"]
+  assert [p[:2] for p in checks.admin_section_problems(states)] == [
+    ("H8-ABSENT", "info"),
+    ("BROWSER-ADMIN-SECTIONS", "fail"),
+    ("BROWSER-ADMIN-SECTIONS", "warn"),
+  ]
+  api = {"results": [{"username": "a"}, {"username": "b"}]}
+  assert checks.compare_job_monitor({"rows": 2, "empty": False}, api) == []
+  assert [
+    m["field"]
+    for m in checks.compare_job_monitor({"rows": 0, "empty": True}, api)
+  ] == ["rows", "empty"]
+  assert checks.compare_job_monitor({"rows": 0, "empty": True}, {}) == []
+  assert checks.compare_job_monitor(None, api)[0]["field"] == "rendered"
+
+
+def _cdp(rid: str, url: str, **resp: object) -> dict:
+  return {"requestId": rid, "response": {"url": url, **resp}}
+
+
+def test_static_responses_are_recorded_but_not_charged_to_the_cap() -> None:
+  """Immutable /static/ assets do no Django work, so the cap skips them."""
+  rec = smoke_browser.PageRecorder(None, "operator", "probe", None)
+  base = "https://stats.example"
+  rec._on_cdp_response(_cdp("1", f"{base}/machine/"))
+  rec._on_cdp_response(_cdp("2", f"{base}/api/session/"))
+  rec._on_cdp_response(_cdp("3", f"{base}/static/frontend/_next/a.js"))
+  rec._on_cdp_response(_cdp("4", f"{base}/static/vendor/bokeh.x.min.js"))
+  rec._on_cdp_response(_cdp("5", f"{base}/media/logo.png"))
+  rec._on_cdp_response(_cdp("6", f"{base}/api/home/", fromDiskCache=True))
+  assert rec.static_ids == {"3", "4"}
+  assert rec.network_count() == 3
+
+
+class _FakeResp:
+  def __init__(self, path: str, body: object, status: int = 200) -> None:
+    self.url = f"https://stats.example{path}"
+    self.status = status
+    self._body = body
+
+  def json(self) -> object:
+    if isinstance(self._body, Exception):
+      raise self._body
+    return self._body
+
+
+def test_api_json_skips_a_response_whose_body_was_lost() -> None:
+  """A client-side redirect drops the first body; the next match is used."""
+  rec = smoke_browser.PageRecorder(None, "anon", "pub", None)
+  path = "/api/pub/cluster-dashboard/"
+  rec.api_responses = [
+    _FakeResp(path, RuntimeError("No resource with given identifier")),
+    _FakeResp(path, {"status": "ready"}),
+  ]
+  assert rec.api_json(path, first=True)[2] == {"status": "ready"}
+
+
+def test_api_json_reports_an_unreadable_match_and_none_when_absent() -> None:
+  rec = smoke_browser.PageRecorder(None, "anon", "pub", None)
+  path = "/api/pub/cluster-dashboard/"
+  rec.api_responses = [_FakeResp(path, ValueError("not json"), status=200)]
+  url, status, body = rec.api_json(path, first=True)
+  assert (status, body) == (200, None) and url.endswith(path)
+  assert rec.api_json("/api/jobs/") is None
+
+
+def test_example_url_views_are_compared_with_their_api_response() -> None:
+  """Without an api_path the pub check could never see the dashboard
+  bundle and always warned "dashboard API response not observed"."""
+  visits, _na, _nosample = checks.plan_visits(
+    PAGE_MAP, None, tier="smoke", role="operator", staff=True
+  )
+  by_view = {v.view: v for v in visits}
+  assert by_view["pubClusterDashboard"].api_path == (
+    r"/api/pub/cluster-dashboard/"
+  )
+  assert by_view["jobMonitor"].api_path == r"/api/job_monitor/"

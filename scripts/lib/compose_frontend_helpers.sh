@@ -348,6 +348,21 @@ publish_web_static_tree_to_ram() {
     -m hpcperfstats.site.lib.staticfiles_ram_publish --kind static
 }
 
+refresh_proxy_spa_csp() {
+  # The proxy builds its CSP Report-Only header from the served HTML at start;
+  # rewrite it for the new SPA and reload nginx, or say how to when the
+  # running proxy image predates the refresh mode.
+  if ! "${PODMAN_COMPOSE[@]}" exec -T proxy \
+    grep -q -- "--refresh-csp" /usr/local/bin/proxy_entrypoint.sh; then
+    echo "WARN proxy image has no --refresh-csp; its CSP Report-Only header" >&2
+    echo "  is stale until: ${PODMAN_COMPOSE[*]} restart proxy" >&2
+    return 0
+  fi
+  echo "Refreshing proxy SPA CSP includes and reloading nginx ..."
+  "${PODMAN_COMPOSE[@]}" exec -T proxy \
+    /usr/local/bin/proxy_entrypoint.sh --refresh-csp
+}
+
 verify_proxy_frontend_matches_web() {
   local web_probe="${CONTAINER_STATIC_ROOT_FRONTEND}/machine/index.html"
   local proxy_probe="${PROXY_STATIC_ROOT_FRONTEND}/machine/index.html"

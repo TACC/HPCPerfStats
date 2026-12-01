@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Search from "../Search";
 import * as useHomeOptionsModule from "../../hooks/use-home-options";
 import { axeSeriousViolations } from "@test/vitest/axe-test-utils";
+import { expectSinglePageState } from "@test/vitest/test-utils/page-state";
 
 vi.mock("../../hooks/use-home-options", () => ({
   useHomeOptions: vi.fn(),
@@ -127,5 +128,17 @@ describe("Search", () => {
     const target = document.getElementById("search-month-January-2024");
     expect(target).toBeTruthy();
     expect(scrollIntoView.mock.instances).toContain(target);
+  });
+
+  it.each([
+    ["loading", { loading: true, options: null }],
+    ["error", { error: "Home API unavailable", options: null }],
+    ["empty", { options: { year_list: [], date_list: [] } }],
+    ["ready", {}],
+  ] as const)("marks the view root data-page-state=%s", (state, overrides) => {
+    setHomeOptions(overrides);
+    const { container } = render(<Search />);
+    expectSinglePageState(container, state);
+    if (state === "empty") expect(screen.getByTestId("search-empty")).toBeInTheDocument();
   });
 });
