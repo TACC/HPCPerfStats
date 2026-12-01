@@ -15,6 +15,8 @@ Attributes:
   WindowHealthCounters: Cross-cut / undated counters for one window.
   _BUSY_KIND_ORDER: Stable kind order for ``busy=`` tokens.
   _DAY_COUNTER_KEYS: Ordered day-line counter token names.
+  TOTAL_KEYS: Counter keys with a process-lifetime census total, in census
+    order (``complete`` is ``total_day_complete``).
   day_token_from_day_close_identity: Calendar day from tar path or YYYY-MM-DD.
   _STATE: Process-wide :class:`ProgressReportState` singleton.
   _STATE_LOCK: Guards lazy creation of ``_STATE``.
@@ -82,6 +84,14 @@ _DAY_COUNTER_KEYS = (
   "incomplete_seen",
   "populate_wait",
   "populate_degraded",
+)
+
+TOTAL_KEYS = (
+  "complete",
+  "tar_delete",
+  "dead_letter",
+  "gate_skip",
+  "ingest_handoff",
 )
 
 _BUSY_KIND_ORDER = ("ingest", "append", "discover", "day_close")
@@ -612,6 +622,7 @@ class ProgressReportState:
     window: :class:`WindowHealthCounters` for the open window.
     _window_started_mono: Monotonic time when the current window opened.
     _fill_block: Latest ingest fill-block reason for status footers.
+    _totals: Process-lifetime counts of ``TOTAL_KEYS`` (never reset).
   """
 
   def __init__(self) -> None:
@@ -630,6 +641,7 @@ class ProgressReportState:
     self.window = WindowHealthCounters()
     self._window_started_mono = time.monotonic()
     self._fill_block: str | None = None
+    self._totals: dict[str, int] = dict.fromkeys(TOTAL_KEYS, 0)
 
   def set_fill_block(self, block: str | None) -> None:
     """
@@ -720,6 +732,8 @@ class ProgressReportState:
       return
     text = str(day or "").strip()
     with self._lock:
+      if key in self._totals:
+        self._totals[key] += int(n)
       if text:
         ledger = self._days.get(text)
         if ledger is None:
@@ -764,6 +778,7 @@ class ProgressReportState:
       return
     text = str(day or "").strip()
     with self._lock:
+      self._totals["dead_letter"] += int(n)
       if text:
         ledger = self._days.get(text)
         if ledger is None:
@@ -772,6 +787,30 @@ class ProgressReportState:
         ledger.add("dead_letter", n)
       else:
         self.window.dead_letter_by_kind[str(kind)] += int(n)
+
+  def totals_token(self) -> str:
+    """
+    Return the census ``total_<key>=`` tokens since this process started.
+
+    Every ``record_day`` / ``record_dead_letter`` event counts, dated or
+    undated; window resets do not clear them.
+
+    Returns:
+      str: ``total_day_complete= total_tar_delete= total_dead_letter=
+      total_gate_skip= total_ingest_handoff=``, space separated.
+
+    Examples:
+      >>> s = ProgressReportState()
+      >>> s.record_day(None, "complete", 2)
+      >>> s.totals_token().split()[0]
+      'total_day_complete=2'
+    """
+    with self._lock:
+      totals = dict(self._totals)
+    return " ".join(
+      f"total_{'day_complete' if k == 'complete' else k}={totals[k]}"
+      for k in TOTAL_KEYS
+    )
 
   def emit_lines(
     self,

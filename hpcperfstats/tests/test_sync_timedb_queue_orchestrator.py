@@ -7455,3 +7455,127 @@ def test_thread_start_every_role_has_an_entry_site():
     if r != "day-raw-removal" and not r.startswith("sidecar-persist-")
   }
   assert expected - _role_entry_literals() == set()
+
+
+_TOTAL_TOKENS = (
+  "total_day_complete",
+  "total_tar_delete",
+  "total_dead_letter",
+  "total_gate_skip",
+  "total_ingest_handoff",
+)
+
+
+def _tokens(text: str) -> dict[str, str]:
+  """``key=value`` tokens of a log message (other words ignored)."""
+  return dict(t.split("=", 1) for t in text.split() if "=" in t)
+
+
+def test_census_totals_count_dated_and_undated_events():
+  """E3: totals equal every recorded event, survive window resets, rise."""
+  state = pr.reset_progress_state_for_tests()
+  try:
+    pr.record("2026-01-01", "complete", 1)
+    pr.record(None, "complete", 2)
+    pr.record("2026-01-02", "tar_delete", 1)
+    pr.record("2026-01-02", "gate_skip", 4)
+    pr.record(None, "gate_skip", 1)
+    pr.record("2026-01-03", "ingest_handoff", 7)
+    pr.record("2026-01-03", "ingest", 9)
+    state.record_dead_letter("2026-01-01", "append", 1)
+    state.record_dead_letter(None, "ingest", 2)
+    first = _tokens(state.totals_token())
+    assert first == {
+      "total_day_complete": "3",
+      "total_tar_delete": "1",
+      "total_dead_letter": "3",
+      "total_gate_skip": "5",
+      "total_ingest_handoff": "7",
+    }
+    state.reset_window()
+    pr.record(None, "tar_delete", 1)
+    pr.record("2026-01-04", "complete", 0)
+    second = _tokens(state.totals_token())
+    assert tuple(second) == _TOTAL_TOKENS
+    assert all(int(second[k]) >= int(first[k]) for k in _TOTAL_TOKENS)
+    assert second["total_tar_delete"] == "2"
+    assert second["total_day_complete"] == "3"
+  finally:
+    pr.reset_progress_state_for_tests()
+  # A new process (fresh state) starts every total at zero.
+  assert set(_tokens(pr.get_progress_state().totals_token()).values()) == {"0"}
+
+
+def test_census_totals_concurrent_records_are_not_lost():
+  """E3: free-threaded recorders never lose an increment."""
+  state = pr.reset_progress_state_for_tests()
+  try:
+
+    def _work(i: int) -> None:
+      for _ in range(500):
+        pr.record(None if i % 2 else "2026-01-01", "complete", 1)
+
+    threads = [threading.Thread(target=_work, args=(i,)) for i in range(8)]
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    assert _tokens(state.totals_token())["total_day_complete"] == "4000"
+  finally:
+    pr.reset_progress_state_for_tests()
+
+
+def test_census_totals_clock_tokens_uptime_and_gap(monkeypatch):
+  """E3: uptime_s from process start; census_gap_s since the last line."""
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+
+  monkeypatch.setattr(live, "_PROCESS_START_MONO", 1000.0)
+  monkeypatch.setattr(live, "_LAST_CENSUS_MONO", None)
+  assert live.census_clock_tokens(now=1100.0) == ("uptime_s=100 census_gap_s=-")
+  assert live.census_clock_tokens(now=1160.5) == (
+    "uptime_s=160 census_gap_s=60.5"
+  )
+
+
+def test_census_totals_on_the_real_census_line(monkeypatch, tmp_path):
+  """E3: the reconstruct-coordinator census line carries every E3 token."""
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+
+  lines: list[str] = []
+  barrier = qo.SubsystemShutdownBarrier(["reconstruct-coordinator"])
+  monkeypatch.setattr(live, "_LAST_CENSUS_MONO", None)
+  monkeypatch.setattr(
+    qo, "_idle_reconstruct_pass", lambda *a, **k: barrier.draining.set()
+  )
+  monkeypatch.setattr(
+    qo.jq, "queue_census", lambda c: {"ingest": {"inflight": 0, "queued": 1}}
+  )
+  monkeypatch.setattr(qo, "_emit_progress_report_if_due", lambda *a, **k: None)
+  monkeypatch.setattr(qo, "_reap_stale_inflight", lambda *a, **k: 0)
+  pr.reset_progress_state_for_tests()
+  pr.record(None, "complete", 2)
+  try:
+    qo._reconstruct_coordinator_loop(
+      client=None,
+      directory=str(tmp_path),
+      tgz_archive_dir=str(tmp_path),
+      poll_s=0.01,
+      barrier=barrier,
+      rescan_mtime_days=1,
+      startdate=None,
+      enddate=None,
+      run_once=False,
+      run_once_exit=threading.Event(),
+      busy_flags={},
+      busy_lock=threading.Lock(),
+      log_fn=lambda msg, *a, **k: lines.append(str(msg)),
+    )
+  finally:
+    pr.reset_progress_state_for_tests()
+  census = [m for m in lines if m.startswith("queue_orchestrator census ")]
+  assert len(census) == 1, lines
+  tokens = _tokens(census[0])
+  assert tokens["census_gap_s"] == "-"
+  assert int(tokens["uptime_s"]) >= 0
+  assert tokens["total_day_complete"] == "2"
+  assert all(k in tokens for k in _TOTAL_TOKENS)

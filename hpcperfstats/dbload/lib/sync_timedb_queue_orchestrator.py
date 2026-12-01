@@ -8582,6 +8582,28 @@ def _raw_stats_files_on_disk_token(
   return "" if n is None else f" raw_stats_files_on_disk={n}"
 
 
+def _census_health_tokens() -> str:
+  """
+  Return the census liveness tokens: clock and lifetime totals.
+
+  Call once per census line (``census_gap_s`` restarts on each call).
+
+  Returns:
+    str: ``uptime_s= census_gap_s= total_day_complete= total_tar_delete=
+    total_dead_letter= total_gate_skip= total_ingest_handoff=``.
+
+  Examples:
+    >>> _census_health_tokens().split()[2].startswith("total_day_complete=")
+    True
+  """
+  return " ".join(
+    (
+      live.census_clock_tokens(),
+      progress.get_progress_state().totals_token(),
+    )
+  )
+
+
 def _reconstruct_coordinator_loop(
   *,
   client: Any,
@@ -8705,8 +8727,9 @@ def _reconstruct_coordinator_loop(
           raw_tok += space.census_token(cfg.get_daily_archive_dir_path())
           raw_tok += jq.space_parked_census_token(directory)
           raw_tok += format_legacy_gz_census_token()
+          health_tok = _census_health_tokens()
           _log(
-            f"queue_orchestrator census {jq.format_queue_census(census)} total_ingested={total_ingested} total_completed={total_completed}{' ' + busy_tok if busy_tok else ''}{mem_tok} {writers_tok}{put_tok}{codon_tok}{raw_tok}{census_tok}",
+            f"queue_orchestrator census {jq.format_queue_census(census)} total_ingested={total_ingested} total_completed={total_completed}{' ' + busy_tok if busy_tok else ''}{mem_tok} {writers_tok}{put_tok}{codon_tok}{raw_tok}{census_tok} {health_tok}",
             log_fn=log_fn,
           )
           snap = mem_telem.snapshot_pipeline_mem_telemetry(
