@@ -1,0 +1,946 @@
+"""sync_smoke tiers.py: every Group C check on synthetic log lines and facts.
+
+Each check gets a pass case, a warn/fail case, a not-enough-data case and,
+where it has one, its fallback (the line or fact it reads on an image
+without Group E). Lines use the contract formats of the E items, built as
+``podman logs --timestamps`` text and parsed by ``logparse``.
+``test_every_check_id_is_tested`` keeps this module in step with
+``tiers.CHECK_IDS``. ``make_ctx`` and the line builders are shared with the
+other ``test_sync_smoke_*`` modules of this leaf.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from hpcperfstats.tests.sync_smoke_import import fixture_lines
+
+# isort: off
+# sync_smoke resolves only after sync_smoke_import put it on sys.path.
+from sync_smoke import components as C
+from sync_smoke import tiers as T
+from sync_smoke.logparse import parse_lines
+# isort: on
+
+BASE = 1796100000.0
+BOOT = (
+  "queue_orchestrator boot_ready archive_dir=/a pid=41 process_id=ab"
+  " flock=held build=abc1234 abi=cp314t gil=0 codon=enabled pool=8"
+  " hot_cap=4 catchup_cap=2 day_close_max=2 min_age_h=24 remediation=on"
+  " job_store={js} jobs=10 days_incomplete=3 leases_stolen=0"
+  " discover_submitted=1 persistence_reset=0 previous_exit={pe}"
+  " exit_code={code} exit_reason={reason} drain_s=4.2"
+)
+
+
+def line(t: float, role: str, msg: str, script: str = "sync_timedb") -> str:
+  """One ``--timestamps`` log line ``t`` seconds after ``BASE``."""
+  stamp = datetime.fromtimestamp(BASE + t, tz=UTC).strftime(
+    "%Y-%m-%dT%H:%M:%S.%f000Z"
+  )
+  prefix = f"{script}:main" if role == "main" else f"{script}:thread:{role}"
+  return f"{stamp} [{prefix}] {msg}"
+
+
+def toks(**kw: object) -> str:
+  return " ".join(f"{k}={v}" for k, v in kw.items())
+
+
+def census(t: float, **kw: object) -> str:
+  fields = {"ingest": "0/0", "append": "0/0", "discover": "0/0"}
+  fields.update({"day_close": "0/0", "total_completed": 100})
+  fields.update(kw)
+  return line(
+    t, "reconstruct-coordinator", "queue_orchestrator census " + toks(**fields)
+  )
+
+
+def status(t: float, **kw: object) -> str:
+  return line(
+    t, "reconstruct-coordinator", "queue_orchestrator status " + toks(**kw)
+  )
+
+
+def progress(t: float, day: str, **kw: object) -> str:
+  return line(
+    t,
+    "reconstruct-coordinator",
+    f"queue_orchestrator progress day={day} " + toks(**kw),
+  )
+
+
+def boot(
+  t: float = 5,
+  js: str = "present",
+  pe: str = "clean",
+  code: str = "143",
+  reason: str = "shutdown",
+) -> str:
+  return line(t, "main", BOOT.format(js=js, pe=pe, code=code, reason=reason))
+
+
+def make_ctx(
+  lines: list[str] = (),
+  *,
+  tier: str = "t0",
+  facts: dict | None = None,
+  end: float | None = None,
+  started_at: float = BASE,
+  **kw: object,
+) -> T.TierContext:
+  """A TierContext over ``lines`` (window starts at ``started_at``)."""
+  records = T.sync_records(parse_lines(lines))
+  last = records[-1].ts.timestamp() if records else BASE
+  return T.TierContext(
+    tier=tier,
+    records=records,
+    facts=facts,
+    started_at=started_at,
+    end=end if end is not None else last + 30,
+    log_first=records[0].ts.timestamp() if records else None,
+    **kw,
+  )
+
+
+def run(cid: str, ctx: T.TierContext) -> list:
+  spec = next(s for s in T.CHECKS if s.id == cid)
+  return spec.fn(ctx)
+
+
+def sev(findings: list, prefix: str | None = None) -> set[str]:
+  return {
+    f.severity for f in findings if prefix is None or f.id.startswith(prefix)
+  }
+
+
+def procs(*rows: dict, mains: int | None = None, holders=(41,)) -> dict:
+  return {
+    "processes": {
+      "own_pid": 9,
+      "boot_time": BASE - 1000,
+      "flock_holders": list(holders),
+      "sync_timedb": list(rows),
+      "mains": len(rows) if mains is None else mains,
+      "workers": 0,
+    }
+  }
+
+
+def main_row(exe: str = "/opt/python3.14t/bin/python3.14t", **kw) -> dict:
+  row = {"pid": 41, "ppid": 1, "role": "main", "exe": exe}
+  row.update({"start_unix": BASE, "jid_run": False, "holds_flock": True})
+  row.update({"cmdline": "sync_timedb.py [main]"})
+  row.update(kw)
+  return row
+
+
+def daily(open_tar: int, days_open: list[str] | None = None) -> dict:
+  return {
+    "daily_archive": {"open_tar": open_tar, "days_open": days_open or []},
+    "config": {"min_age_h": 24, "source": "conf_parser"},
+  }
+
+
+def prev_summary(**kw: object) -> dict:
+  doc = {"schema_version": 1, "started_at": BASE, "group_e": True}
+  doc.update(kw)
+  return doc
+
+
+def test_every_check_id_is_tested():
+  text = Path(__file__).read_text()
+  missing = [cid for cid in T.CHECK_IDS if f'"{cid}' not in text]
+  assert not missing
+
+
+def test_deploy_kind_tier_selection():
+  assert T.deploy_kind_tiers("full") == ("t0", "t1", "t2")
+  assert T.deploy_kind_tiers("interpreter") == ("t0",)
+  assert T.deploy_kind_tiers("pool") == ("t0", "t1")
+  t0 = {s.id for s in T.select_checks("t0")}
+  t1 = {s.id for s in T.select_checks("t1")}
+  t2 = {s.id for s in T.select_checks("t2")}
+  assert "SYNC-T0-BOOT-READY" in t0 and "SYNC-T0-BOOT-READY" not in t2
+  assert "SYNC-T2-ADVANCE" in t2 and "SYNC-T2-ADVANCE" not in t0
+  assert "SYNC-T1-HOT-BAND" in t1 and "SYNC-T1-HOT-BAND" not in t2
+  assert "SYNC-CENSUS-ALIVE" in t0 & t1 & t2
+
+
+def test_check_that_raises_is_a_harness_fail():
+  spec = T.CheckSpec("SYNC-T0-ABI", ("t0",), lambda ctx: 1 / 0)
+  out = T.run_checks(make_ctx(), [spec])
+  assert [(f.id, f.layer, f.severity) for f in out] == [
+    ("SYNC-HARNESS-CHECK-T0-ABI", "harness", "fail")
+  ]
+
+
+def test_one_orchestrator():
+  cid = "SYNC-T0-ONE-ORCHESTRATOR"
+  assert sev(run(cid, make_ctx(facts=procs(main_row())))) == {"info"}
+  two = procs(main_row(), main_row(pid=42), holders=(41, 42))
+  assert sev(run(cid, make_ctx(facts=two))) == {"fail"}
+  assert sev(run(cid, make_ctx(facts=procs(mains=0)))) == {"fail"}
+  assert sev(run(cid, make_ctx(facts=None))) == {"skipped"}
+  # fallback: E1 flock=held when the process census is missing
+  assert sev(run(cid, make_ctx([boot()], facts=None))) == {"info"}
+  cli = main_row(pid=50, role="untitled", cmdline="sync_timedb_archive.py x")
+  out = run(cid, make_ctx(facts=procs(main_row(), cli, mains=1)))
+  assert out[0].covers == ["role:sealed-archive-pool"]
+
+
+def test_boot_ready():
+  cid = "SYNC-T0-BOOT-READY"
+  assert sev(run(cid, make_ctx([boot()]))) == {"info"}
+  logging = [
+    census(4, uptime_s=4),
+    line(5, "main", "queue_orchestrator day_remainder rebuilt"),
+  ]
+  assert sev(run(cid, make_ctx(logging, end=BASE + 60))) == {"warn"}
+  assert sev(run(cid, make_ctx(logging, end=BASE + 900))) == {"fail"}
+  # fallback on an image without Group E: boot discover seen=
+  old = [line(5, "main", "queue_orchestrator boot discover seen=6 ingest=1")]
+  assert sev(run(cid, make_ctx(old))) == {"info"}
+  # not enough data: the log starts long after StartedAt
+  assert sev(run(cid, make_ctx([census(4000)]))) == {"skipped"}
+
+
+def test_abi():
+  cid = "SYNC-T0-ABI"
+  assert sev(run(cid, make_ctx([boot()], facts=procs(main_row())))) == {"info"}
+  bad = procs(main_row(exe="/usr/bin/python3.12"))
+  assert sev(run(cid, make_ctx(facts=bad))) == {"fail"}
+  assert sev(run(cid, make_ctx([boot().replace("gil=0", "gil=1")]))) == {"fail"}
+  # fallback: the python_abi startup line
+  abi = "python_abi executable=/opt/python3.14t/bin/python3.14t"
+  ok = [line(1, "main", f"{abi} Py_GIL_DISABLED=1")]
+  gil = [line(1, "main", f"{abi} Py_GIL_DISABLED=0")]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  assert sev(run(cid, make_ctx(gil))) == {"fail"}
+  assert sev(run(cid, make_ctx(facts=None))) == {"skipped"}
+
+
+def test_job_store():
+  cid = "SYNC-T0-JOB-STORE"
+  assert sev(run(cid, make_ctx([boot()]))) == {"info"}
+  assert sev(run(cid, make_ctx([boot(js="reconstructed")]))) == {"info"}
+  assert sev(run(cid, make_ctx([boot(js="absent")]))) == {"fail"}
+  rebuilt = line(6, "main", "queue_orchestrator day_remainder rebuilt ingest=1")
+  assert sev(run(cid, make_ctx([boot(js="absent"), rebuilt]))) == {"info"}
+  # fallback: the facts job store section
+  present = {"job_store": {"present": True}}
+  absent = {"job_store": {"present": False}}
+  assert sev(run(cid, make_ctx(facts=present))) == {"info"}
+  assert sev(run(cid, make_ctx(facts=absent))) == {"fail"}
+  assert sev(run(cid, make_ctx(facts=None))) == {"skipped"}
+
+
+def test_roles():
+  cid = "SYNC-T0-ROLES"
+  starts = [
+    line(1, r, f"queue_orchestrator thread_start role={r}")
+    for r in C.REQUIRED_ROLES
+  ]
+  assert sev(run(cid, make_ctx(starts))) == {"info"}
+  assert sev(run(cid, make_ctx(starts[1:]))) == {"fail"}
+  # fallback: log prefixes; a missing one is only a warn there
+  prefixes = [line(1, r, "hello") for r in C.REQUIRED_ROLES]
+  assert sev(run(cid, make_ctx(prefixes))) == {"info"}
+  assert sev(run(cid, make_ctx(prefixes[1:]))) == {"warn"}
+  assert sev(run(cid, make_ctx([census(4000)]))) == {"skipped"}
+
+
+def test_completed_rising():
+  cid = "SYNC-T0-COMPLETED-RISING"
+  rising = [census(60 * i, total_completed=100 + i) for i in range(5)]
+  assert sev(run(cid, make_ctx(rising))) == {"info"}
+  frozen = [census(60 * i, ingest="8/40") for i in range(5)]
+  assert sev(run(cid, make_ctx(frozen))) == {"fail"}
+  idle = [census(60 * i) for i in range(5)]
+  assert sev(run(cid, make_ctx(idle))) == {"info"}
+  assert sev(run(cid, make_ctx(frozen[:3]))) == {"skipped"}
+
+
+def test_deadend():
+  cid = "SYNC-T0-DEADEND"
+  ok = line(1, "main", "INFO: dead_end migration snapshot verified root=/r")
+  assert sev(run(cid, make_ctx([ok]))) == {"info"}
+  bad = line(
+    1,
+    "main",
+    "ERROR: dead_end migration snapshot failed root=/r err=x;"
+    " migrations run in report mode",
+  )
+  assert sev(run(cid, make_ctx([bad]))) == {"warn"}
+  assert sev(run(cid, make_ctx([census(1)]))) == {"n/a"}
+
+
+@pytest.mark.parametrize(
+  ("pe", "code", "reason", "want"),
+  [
+    ("clean", "143", "shutdown", "info"),
+    ("clean", "143", "boot_interrupted", "warn"),
+    ("clean", "2", "db_unavailable", "warn"),
+    ("clean", "1", "error", "fail"),
+    ("clean", "0", "run_once", "n/a"),
+    ("drain_killed", "-", "-", "warn"),
+    ("crashed", "-", "-", "fail"),
+    ("none", "-", "-", "n/a"),
+  ],
+)
+def test_previous_exit(pe, code, reason, want):
+  ctx = make_ctx([boot(pe=pe, code=code, reason=reason)])
+  out = run("SYNC-T0-PREVIOUS-EXIT", ctx)
+  assert sev(out) == {want}
+  if pe == "drain_killed":
+    assert "130s" in out[0].message and "10s" in out[0].message
+
+
+def test_previous_exit_without_e5():
+  cid = "SYNC-T0-PREVIOUS-EXIT"
+  assert sev(run(cid, make_ctx([census(1)]))) == {"n/a"}
+  assert sev(run(cid, make_ctx([census(4000)]))) == {"skipped"}
+
+
+def test_deploy_skew():
+  cid = "SYNC-DEPLOY-SKEW"
+  assert sev(run(cid, make_ctx([boot()], web_build="abc1234def"))) == {"info"}
+  assert sev(run(cid, make_ctx([boot()], web_build="fff9999"))) == {"warn"}
+  assert sev(run(cid, make_ctx([boot()]))) == {"n/a"}
+  assert sev(run(cid, make_ctx([census(1)], web_build="abc1234"))) == {"n/a"}
+
+
+def test_dayclose_cadence():
+  cid = "SYNC-T1-DAYCLOSE-CADENCE"
+  e4 = status(1, days_age_eligible=3)
+  prev = prev_summary(last_census={"tokens": {"total_day_complete": "5"}})
+  kw = {"tier": "t1", "prev_summary": prev}
+  done = [e4, census(2, total_day_complete=7)]
+  assert sev(run(cid, make_ctx(done, **kw))) == {"info"}
+  cycling = [
+    e4,
+    census(2, total_day_complete=5),
+    progress(3, "2026-11-01", yielded=2),
+  ]
+  assert sev(run(cid, make_ctx(cycling, **kw))) == {"warn"}
+  dead = [e4, census(2, total_day_complete=5)]
+  assert sev(run(cid, make_ctx(dead, **kw))) == {"fail"}
+  none = [status(1, days_age_eligible=0)]
+  assert sev(run(cid, make_ctx(none, tier="t1"))) == {"n/a"}
+  # fallback: progress complete= and the facts days_open
+  old = [census(2), progress(3, "2026-11-01", complete=1)]
+  facts = daily(1, ["2026-11-01"])
+  assert sev(run(cid, make_ctx(old, tier="t1", facts=facts))) == {"info"}
+  assert sev(run(cid, make_ctx([census(2)], tier="t1"))) == {"skipped"}
+
+
+def test_hot_band():
+  cid = "SYNC-T1-HOT-BAND"
+  ok = [boot(), status(1, ingest_hot="4/9"), status(601, ingest_hot="4/2")]
+  assert sev(run(cid, make_ctx(ok, tier="t1"))) == {"info"}
+  low = [boot(), status(1, ingest_hot="1/9"), status(601, ingest_hot="0/9")]
+  assert sev(run(cid, make_ctx(low, tier="t1"))) == {"warn"}
+  assert sev(run(cid, make_ctx(ok[:2], tier="t1"))) == {"skipped"}
+
+
+def test_archive_drain():
+  cid = "SYNC-ARCHIVE-DRAIN"
+  prev = prev_summary(last_status={"tokens": {"open_tar": "10"}})
+  kw = {"tier": "t1", "prev_summary": prev}
+  assert sev(run(cid, make_ctx([status(1, open_tar=7)], **kw))) == {"info"}
+  assert sev(run(cid, make_ctx([status(1, open_tar=12)], **kw))) == {"warn"}
+  assert sev(run(cid, make_ctx([status(1, open_tar=0)], **kw))) == {"n/a"}
+  # fallback: facts daily_archive open_tar vs the previous tier's facts
+  flat = make_ctx(tier="t1", facts=daily(5), prev_facts=daily(5))
+  assert sev(run(cid, flat)) == {"warn"}
+  assert sev(run(cid, make_ctx(tier="t1", facts=daily(5)))) == {"skipped"}
+  assert sev(run(cid, make_ctx(tier="t1"))) == {"skipped"}
+
+
+def test_gate_drain():
+  cid = "SYNC-GATE-DRAIN"
+  gate = line(10, "day-close", "manifest reason=not_head_tail_ingested n=3")
+  hi = prev_summary(counts={"gate_rate": 100.0})
+  lo = prev_summary(counts={"gate_rate": 0.1})
+  kw = {"tier": "t1", "prev_capture_end": BASE - 5, "end": BASE + 3600}
+  assert sev(run(cid, make_ctx([gate], prev_summary=hi, **kw))) == {"info"}
+  assert sev(run(cid, make_ctx([gate], prev_summary=lo, **kw))) == {"warn"}
+  assert sev(run(cid, make_ctx([census(1)], **kw))) == {"n/a"}
+  assert sev(run(cid, make_ctx([gate], **kw))) == {"skipped"}
+
+
+def test_t2_advance():
+  cid = "SYNC-T2-ADVANCE"
+  base = {"total_completed": "100", "total_day_complete": "3"}
+  kw = {
+    "tier": "t2",
+    "prev_summary": prev_summary(last_census={"tokens": base}),
+  }
+  up = [census(1, total_completed=150, total_day_complete=3)]
+  assert sev(run(cid, make_ctx(up, **kw))) == {"info"}
+  stuck = [census(1, total_day_complete=3, append="2/9")]
+  assert sev(run(cid, make_ctx(stuck, **kw))) == {"fail"}
+  idle = [census(1, total_day_complete=3)]
+  assert sev(run(cid, make_ctx(idle, **kw))) == {"info"}
+  assert sev(run(cid, make_ctx(tier="t2"))) == {"skipped"}
+  space = {"statvfs": {"archive_dir": {"avail_pct": 3.0}}}
+  assert sev(run(cid, make_ctx(up, facts=space, **kw))) == {"info", "warn"}
+  # rebaseline: after a restart the totals restart from this window
+  reset = [census(1, total_completed=5), census(61, total_completed=9)]
+  assert sev(run(cid, make_ctx(reset, restarted="uptime fell", **kw))) == {
+    "info"
+  }
+
+
+def test_operator_action():
+  cid = "SYNC-OPERATOR-ACTION"
+  tagged = line(
+    1,
+    "day-close",
+    "ACTION_REQUIRED kind=dead_letter_terminal ERROR: queue_orchestrator"
+    " dead_letter terminal kind=day_close identity=/d/2026-11-01.tar"
+    " reason=x (day stays in census)",
+  )
+  out = run(cid, make_ctx([tagged], tier="t1"))
+  assert sev(out) == {"fail"} and "2026-11-01" in out[0].message
+  # fallback: the untagged source lines (reseal_from_tar is no action)
+  untagged = [
+    line(
+      1,
+      "day-close",
+      "ERROR: queue_orchestrator day_close reverify_cycles exhausted"
+      " day=2026-11-02",
+    ),
+    line(
+      2,
+      "day-close",
+      "janitor: ERROR legacy gz kept gz=/d/2026-09-01.tar.gz reason=zst_missing",
+    ),
+    line(
+      3,
+      "integrity-sweep",
+      "ERROR: sealed integrity sweep failed path=/d/2026-10-01.tar.zst"
+      " readable_members=1 expected_members=2 action=reseal_from_tar err=''",
+    ),
+  ]
+  out = run(cid, make_ctx(untagged, tier="t2"))
+  assert {f.actual["kind"] for f in out} == {
+    "reverify_exhausted",
+    "legacy_gz_kept",
+  }
+  assert sev(run(cid, make_ctx([census(1)], tier="t1"))) == {"info"}
+
+
+def test_restarted_between_tiers():
+  cid = "SYNC-RESTARTED-BETWEEN-TIERS"
+  kw = {"tier": "t1", "prev_summary": prev_summary()}
+  assert sev(run(cid, make_ctx(**kw))) == {"info"}
+  assert sev(run(cid, make_ctx(restarted="StartedAt changed", **kw))) == {
+    "warn"
+  }
+  assert sev(run(cid, make_ctx(tier="t1"))) == {"n/a"}
+
+
+def test_log_window_short():
+  cid = "SYNC-LOG-WINDOW-SHORT"
+  kw = {"tier": "t1", "prev_capture_end": BASE}
+  assert sev(run(cid, make_ctx([census(30)], **kw))) == {"info"}
+  assert sev(run(cid, make_ctx([census(7200)], **kw))) == {"warn"}
+  assert sev(run(cid, make_ctx(**kw))) == {"warn"}
+  # T0 compares with StartedAt
+  assert sev(run(cid, make_ctx([census(7200)]))) == {"warn"}
+
+
+def test_quarantine_growth():
+  cid = "SYNC-QUARANTINE-GROWTH"
+  q = line(
+    1,
+    "ingest-coordinator",
+    "ERROR: queue_orchestrator dead_letter terminal quarantine path=/a/x"
+    " moved=True failure_class=code_fault",
+  )
+  assert sev(run(cid, make_ctx([q], tier="t1"))) == {"warn"}
+  assert sev(run(cid, make_ctx([census(1)], tier="t1"))) == {"info"}
+  short = make_ctx([census(7200)], tier="t1", prev_capture_end=BASE)
+  assert sev(run(cid, short)) == {"skipped"}
+
+
+def test_reaped_growth():
+  cid = "SYNC-REAPED-GROWTH"
+  reap = line(
+    10,
+    "reconstruct-coordinator",
+    "queue_orchestrator reaped kind=append count=5 first=/x",
+  )
+  kw = {"tier": "t1", "prev_capture_end": BASE - 5, "end": BASE + 3600}
+  lo = prev_summary(counts={"reaped_rate": 1.0})
+  hi = prev_summary(counts={"reaped_rate": 50.0})
+  assert sev(run(cid, make_ctx([reap], prev_summary=lo, **kw))) == {"warn"}
+  assert sev(run(cid, make_ctx([reap], prev_summary=hi, **kw))) == {"info"}
+  assert sev(run(cid, make_ctx([reap], **kw))) == {"skipped"}
+  assert sev(run(cid, make_ctx([census(1)], **kw))) == {"info"}
+
+
+def test_census_alive():
+  cid = "SYNC-CENSUS-ALIVE"
+  steady = [census(60 * i) for i in range(5)]
+  assert sev(run(cid, make_ctx(steady))) == {"info"}
+  assert sev(run(cid, make_ctx([census(0), census(900)]))) == {"fail"}
+  assert sev(run(cid, make_ctx(steady, end=BASE + 840))) == {"fail"}
+  # E3 census_gap_s shows a gap that started before the window
+  e3 = [census(0, census_gap_s=700.0, uptime_s=900)]
+  assert sev(run(cid, make_ctx(e3))) == {"fail"}
+  assert sev(run(cid, make_ctx([], end=BASE + 60))) == {"skipped"}
+  assert sev(run(cid, make_ctx([], end=BASE + 900))) == {"fail"}
+
+
+def test_coord_idle():
+  cid = "SYNC-COORD-IDLE"
+  ok = [census(1, coord_idle_s="ingest:1,append:0,day_close:12")]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  hung = [census(1, coord_idle_s="ingest:1,append:900,day_close:12")]
+  out = run(cid, make_ctx(hung))
+  assert [f.id for f in out if f.severity == "fail"] == [
+    "SYNC-COORD-IDLE-APPEND-COORDINATOR"
+  ]
+  assert "role:append-coordinator" not in out[-1].covers
+  back = [hung[0], census(61, coord_idle_s="ingest:1,append:2,day_close:1")]
+  assert sev(run(cid, make_ctx(back)), "SYNC-COORD-IDLE-") == {"warn"}
+  # fallback: no E7 -> n/a for every coordinator
+  out = run(cid, make_ctx([census(1)]))
+  assert sev(out) == {"n/a"} and len(out[0].covers) == 3
+
+
+def test_stage_stuck():
+  cid = "SYNC-STAGE-STUCK"
+  ok = [census(1, dc_stage="2026-11-01:seal:620:3")]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  idle = [census(1, dc_stage="2026-11-01:seal:4000:2000")]
+  out = run(cid, make_ctx(idle))
+  assert [f.id for f in out if f.severity == "fail"] == [
+    "SYNC-STAGE-STUCK-SEAL"
+  ]
+  assert "stage:seal" not in out[-1].covers
+  old = [census(1, dc_stage="2026-11-01:seal:30000:5")]
+  assert sev(run(cid, make_ctx(old)), "SYNC-STAGE-STUCK-") == {"warn"}
+  assert sev(run(cid, make_ctx([census(1, dc_stage="-")]))) == {"info"}
+  # fallback: stage_enter with no exit, age only
+  enter = line(
+    1,
+    "day-close",
+    "queue_orchestrator day_close stage_enter day=2026-11-01"
+    " stage=post_seal_verify",
+  )
+  out = run(cid, make_ctx([enter], end=BASE + 30000))
+  assert sev(out, "SYNC-STAGE-STUCK-") == {"warn"}
+  enter_only = enter.replace("post_seal_verify", "complete_check")
+  assert sev(run(cid, make_ctx([enter_only], end=BASE + 30000))) == {"info"}
+
+
+def test_queue_not_draining():
+  cid = "SYNC-QUEUE-NOT-DRAINING"
+  tokens = {"populate_q": "9/1", "sealed_map_q": "4", "dead_letter": "3/0"}
+  kw = {
+    "tier": "t1",
+    "prev_summary": prev_summary(last_census={"tokens": tokens}),
+  }
+  falling = [census(1, populate_q="2/1", sealed_map_q=0, dead_letter="1/0")]
+  assert sev(run(cid, make_ctx(falling, **kw))) == {"info"}
+  rising = [census(1, populate_q="12/1", sealed_map_q=4, dead_letter="5/0")]
+  out = run(cid, make_ctx(rising, **kw))
+  assert {f.id for f in out if f.severity == "warn"} == {
+    "SYNC-QUEUE-NOT-DRAINING-POPULATE",
+    "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP",
+    "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER",
+  }
+  # not enough data: one census and no previous tier
+  only = make_ctx([census(1, populate_q="2/0")], tier="t1")
+  assert sev(run(cid, only), "SYNC-QUEUE-NOT-DRAINING-POPULATE") == {"skipped"}
+  # fallback: facts dead_letters live; populate and sealed map n/a
+  out = run(
+    cid,
+    make_ctx(
+      [census(1)],
+      tier="t1",
+      facts={"dead_letters": {"live": 4}},
+      prev_facts={"dead_letters": {"live": 4}},
+    ),
+  )
+  assert {f.id: f.severity for f in out} == {
+    "SYNC-QUEUE-NOT-DRAINING-POPULATE": "n/a",
+    "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP": "n/a",
+    "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER": "warn",
+  }
+  out = run(
+    cid, make_ctx([census(1)], tier="t1", facts={"dead_letters": {"live": 4}})
+  )
+  assert sev(out, "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER") == {"skipped"}
+
+
+def test_persist():
+  cid = "SYNC-PERSIST"
+  ok = [
+    census(
+      1, persist="job-store-persist:2,sidecar-persist-zero_host_ingest_mark:5"
+    )
+  ]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  out = run(cid, make_ctx([census(1, persist="job-store-persist:2:err")]))
+  assert [f.id for f in out if f.severity == "fail"] == [
+    "SYNC-PERSIST-JOB-STORE-PERSIST"
+  ]
+  assert "role:job-store-persist" in out[0].covers
+  stale = [
+    census(1, append="1/2", persist="job-store-persist:200"),
+    census(61, append="1/3", persist="job-store-persist:260"),
+  ]
+  assert sev(run(cid, make_ctx(stale)), "SYNC-PERSIST-") == {"warn"}
+  # E9 ERROR line without E7
+  e9 = [
+    line(
+      1,
+      "job-store-persist",
+      "ERROR: write-behind write failed name=job-store-persist fail_n=3"
+      " err=OSError suppressed_n=2",
+    )
+  ]
+  assert sev(run(cid, make_ctx(e9)), "SYNC-PERSIST-") == {"fail"}
+  assert sev(run(cid, make_ctx([census(1)]))) == {"n/a"}
+
+
+def integrity_facts(**kw: object) -> dict:
+  sec = {
+    "present": True,
+    "operator_restore_needed": [],
+    "reseal_from_tar": [],
+    "unchecked_sealed": 0,
+    "oldest_checked_at": BASE - 100,
+  }
+  sec.update(kw)
+  return {"collected_at": BASE, "integrity": sec}
+
+
+def test_integrity():
+  cid = "SYNC-INTEGRITY"
+  assert sev(run(cid, make_ctx(tier="t1", facts=integrity_facts()))) == {"info"}
+  bad = integrity_facts(operator_restore_needed=["2026-10-01"])
+  assert sev(run(cid, make_ctx(tier="t1", facts=bad))) == {"fail"}
+  out = run(
+    cid,
+    make_ctx(tier="t1", facts=integrity_facts(reseal_from_tar=["2026-10-02"])),
+  )
+  assert sev(out) == {"info"} and any("reseal" in f.tags for f in out)
+  old = integrity_facts(unchecked_sealed=3, oldest_checked_at=BASE - 200000)
+  assert sev(run(cid, make_ctx(tier="t1", facts=old))) == {"warn"}
+  # E7 integrity token when the facts section is unusable
+  e7 = [census(1, integrity="10/0/3/90000")]
+  assert sev(run(cid, make_ctx(e7, tier="t2"))) == {"warn"}
+  assert sev(run(cid, make_ctx(tier="t1"))) == {"skipped"}
+
+
+def test_codon():
+  cid = "SYNC-CODON"
+  assert sev(run(cid, make_ctx([census(1)]))) == {"info"}
+  failed = [line(1, "ingest-pool", "ERROR: codon parse_file failed path=/a/x")]
+  assert sev(run(cid, make_ctx(failed))) == {"warn"}
+  respawn = [census(1, codon_respawn_n=0), census(61, codon_respawn_n=3)]
+  assert sev(run(cid, make_ctx(respawn))) == {"warn"}
+
+
+def test_component_errors():
+  cid = "SYNC-COMPONENT-ERROR"
+  assert sev(run(cid, make_ctx([census(1)]))) == {"info"}
+  warn = [
+    line(1, "populate-pool", "WARNING dl3 prefix mismatch day=2026-11-03")
+  ]
+  out = run(cid, make_ctx(warn))
+  assert [(f.id, f.severity) for f in out[:-1]] == [
+    ("SYNC-COMPONENT-ERROR-ROLE-POPULATE-POOL", "warn")
+  ]
+  assert "role:populate-pool" not in out[-1].covers
+  seal = [line(1, "archive-seal", "Seal failed day=2026-11-01 err=x")]
+  assert sev(run(cid, make_ctx(seal)), f"{cid}-") == {"fail"}
+  stage = [
+    line(
+      1,
+      "day-close",
+      "queue_orchestrator day_close stage_exit day=2026-11-01 stage=dedupe"
+      " result=fail",
+    )
+  ]
+  out = run(cid, make_ctx(stage))
+  assert (out[0].id, out[0].severity) == (
+    "SYNC-COMPONENT-ERROR-STAGE-DEDUPE",
+    "fail",
+  )
+  q = [line(1, "ingest-coordinator", "WARNING Quarantined unparsable raw x")]
+  assert run(cid, make_ctx(q))[0].covers == ["subsystem:quarantine"]
+  unknown = [line(1, "mystery-thread", "ERROR: boom")]
+  assert run(cid, make_ctx(unknown))[0].id == f"{cid}-UNREGISTERED"
+  # lines other checks grade are left out
+  codon = [line(1, "ingest-pool", "ERROR: codon parse_file failed")]
+  assert sev(run(cid, make_ctx(codon))) == {"info"}
+
+
+def test_stall_queue_no_ack():
+  cid = "SYNC-STALL-QUEUE-NO-ACK"
+  frozen = [census(600 * i, append="5/9") for i in range(8)]
+  out = run(cid, make_ctx(frozen))
+  assert [f.id for f in out if f.severity == "fail"] == [
+    "SYNC-STALL-QUEUE-NO-ACK-APPEND"
+  ]
+  acked = [*frozen, progress(1200, "2026-11-01", complete=1)]
+  assert sev(run(cid, make_ctx(acked))) == {"info"}
+  assert sev(run(cid, make_ctx(frozen[:3]))) == {"info"}
+  assert sev(run(cid, make_ctx([]))) == {"skipped"}
+
+
+def test_stall_orphan_inflight():
+  cid = "SYNC-STALL-ORPHAN-INFLIGHT"
+  o = "discover:2"
+  assert sev(run(cid, make_ctx([status(1, ingest_hot="0/0")]))) == {"info"}
+  assert sev(run(cid, make_ctx([status(1, orphan_inflight=o)]))) == {"warn"}
+  both = [status(1, orphan_inflight=o), status(601, orphan_inflight=o)]
+  assert sev(run(cid, make_ctx(both))) == {"fail"}
+  assert sev(run(cid, make_ctx([census(1)]))) == {"skipped"}
+
+
+def test_stall_ack_thrash():
+  cid = "SYNC-STALL-ACK-THRASH"
+  ok = [progress(1, "2026-11-27", gate_skip=3, ingest_handoff=1)]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  assert sev(run(cid, make_ctx([progress(1, "2026-11-27", gate_skip=3)]))) == {
+    "fail"
+  }
+  assert sev(run(cid, make_ctx([census(1)]))) == {"skipped"}
+
+
+def test_stall_false_done():
+  cid = "SYNC-STALL-FALSE-DONE"
+  backlog = status(1, days_age_eligible=4)
+  assert sev(run(cid, make_ctx([backlog, census(2, append="1/0")]))) == {"info"}
+  assert sev(run(cid, make_ctx([backlog, census(2)]))) == {"fail"}
+  rescan = progress(3, "2026-11-01", reconstruct_enq=6)
+  assert sev(run(cid, make_ctx([backlog, census(2), rescan]))) == {"info"}
+  assert sev(run(cid, make_ctx([census(2)]))) == {"skipped"}
+  assert sev(run(cid, make_ctx([]))) == {"skipped"}
+
+
+def test_stall_completion_rate():
+  cid = "SYNC-STALL-COMPLETION-RATE"
+  full = [census(60 * i, ingest="8/90", codon_slot_occ="8/8") for i in range(5)]
+  assert sev(run(cid, make_ctx(full))) == {"fail"}
+  moving = [
+    census(60 * i, ingest="8/90", codon_slot_occ="8/8", total_completed=i)
+    for i in range(5)
+  ]
+  assert sev(run(cid, make_ctx(moving))) == {"info"}
+  assert sev(run(cid, make_ctx(full[:2]))) == {"skipped"}
+  # E1 pool= instead of the codon_slot_occ denominator
+  wide = [
+    census(60 * i, ingest="8/90", codon_slot_occ="8/64") for i in range(5)
+  ]
+  assert sev(run(cid, make_ctx(wide))) == {"info"}
+  assert sev(run(cid, make_ctx([boot(), *wide]))) == {"fail"}
+
+
+def test_stall_hot_band_starvation():
+  cid = "SYNC-STALL-HOT-BAND-STARVATION"
+  bad = [
+    boot(),
+    status(1, ingest_hot="0/40", ingest_catchup="6/0"),
+    status(601, ingest_hot="0/40", ingest_catchup="6/0"),
+  ]
+  assert sev(run(cid, make_ctx(bad))) == {"fail"}
+  ok = [
+    boot(),
+    status(1, ingest_hot="4/40", ingest_catchup="2/0"),
+    status(601, ingest_hot="4/40", ingest_catchup="2/0"),
+  ]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  assert sev(run(cid, make_ctx(bad[1:]))) == {"skipped"}
+  assert sev(run(cid, make_ctx(bad[:2]))) == {"skipped"}
+
+
+def test_stall_alone_progress():
+  cid = "SYNC-STALL-ALONE-PROGRESS"
+  fill = line(
+    10,
+    "ingest-coordinator",
+    "queue_orchestrator ingest fill empty deep_queue local_inflight=0"
+    " fill_block=skip_file_cache_pressure",
+  )
+  later = line(
+    70,
+    "ingest-coordinator",
+    "queue_orchestrator ingest fill empty deep_queue local_inflight=0"
+    " fill_block=skip_file_cache_pressure",
+  )
+  bad = [census(0), fill, census(60), later]
+  assert sev(run(cid, make_ctx(bad))) == {"fail"}
+  ok = [census(0), fill, census(60, total_completed=150), later]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  assert sev(run(cid, make_ctx([census(0)]))) == {"info"}
+
+
+def test_stall_day_close_pre_stage():
+  cid = "SYNC-STALL-DAY-CLOSE-PRE-STAGE"
+  sticky = [boot(), status(1, day_close="2/30"), status(601, day_close="2/30")]
+  assert sev(run(cid, make_ctx(sticky))) == {"fail"}
+  enter = line(
+    300,
+    "day-close",
+    "queue_orchestrator day_close stage_enter day=2026-11-01 stage=seal",
+  )
+  assert sev(run(cid, make_ctx([*sticky, enter]))) == {"info"}
+  assert sev(run(cid, make_ctx(sticky[:2]))) == {"skipped"}
+
+
+def test_stall_discover():
+  cid = "SYNC-STALL-DISCOVER"
+  busy = census(1, busy="discover")
+  seen = line(2, "discover-bg", "queue_orchestrator discover seen=5 ingest=1")
+  assert sev(run(cid, make_ctx([busy, seen]))) == {"info"}
+  assert sev(run(cid, make_ctx([busy, seen], end=BASE + 7200))) == {"fail"}
+  other = make_ctx([census(1, busy="append")], end=BASE + 7200)
+  assert sev(run(cid, other)) == {"info"}
+  assert sev(run(cid, make_ctx([]))) == {"skipped"}
+
+
+def test_stall_rss_hold():
+  cid = "SYNC-STALL-RSS-HOLD"
+  hold = "queue_orchestrator rss_hold rss_mib=9 limit_mib=8 inflight=0"
+  bad = [line(t, "ingest-coordinator", hold) for t in (0, 500, 1000)]
+  assert sev(run(cid, make_ctx(bad))) == {"fail"}
+  release = line(
+    1100, "ingest-coordinator", "queue_orchestrator rss_release x=1"
+  )
+  assert sev(run(cid, make_ctx([*bad, release]))) == {"info"}
+  assert sev(run(cid, make_ctx(bad[:2]))) == {"info"}
+
+
+def test_stall_codon_slots():
+  cid = "SYNC-STALL-CODON-SLOTS"
+  full = [census(300 * i, codon_slot_occ="64/64") for i in range(5)]
+  assert sev(run(cid, make_ctx(full))) == {"fail"}
+  ok = [
+    census(300 * i, codon_slot_occ="64/64", total_completed=i) for i in range(5)
+  ]
+  assert sev(run(cid, make_ctx(ok))) == {"info"}
+  assert sev(run(cid, make_ctx([status(1)]))) == {"skipped"}
+
+
+def test_stall_progress():
+  cid = "SYNC-STALL-PROGRESS"
+  stuck = line(
+    1,
+    "worker:ingest",
+    "progress stage=zstd_decompress path=/d/x.tar.decomp.tmp"
+    " advancing=false idle_s=900.0 metric=bytes",
+  )
+  out = run(cid, make_ctx([stuck]))
+  assert out[0].id == "SYNC-STALL-PROGRESS-ZSTD-DECOMPRESS"
+  assert out[0].covers == ["role:daily-tar-restore-renew"]
+  moving = stuck.replace("advancing=false idle_s=900.0", "advancing=true")
+  assert sev(run(cid, make_ctx([stuck, moving]))) == {"info"}
+  blip = stuck.replace("idle_s=900.0", "idle_s=31.0")
+  assert sev(run(cid, make_ctx([blip]))) == {"info"}
+
+
+@pytest.mark.parametrize(
+  ("cid", "msg"),
+  [
+    ("SYNC-FORBIDDEN-DB-LOCK-WAIT", "DB lock wait 3.0s"),
+    (
+      "SYNC-FORBIDDEN-WRITE-STAGE-STATEMENT-TIMEOUT",
+      "canceling statement due to statement timeout CONTEXT: COPY"
+      " host_data_ingest_stage, line 1",
+    ),
+  ],
+)
+def test_forbidden_any(cid, msg):
+  assert sev(run(cid, make_ctx([line(1, "ingest-pool", msg)]))) == {"fail"}
+  assert sev(run(cid, make_ctx([census(1)]))) == {"info"}
+
+
+def test_forbidden_already_in_progress_dozens():
+  cid = "SYNC-FORBIDDEN-ALREADY-IN-PROGRESS"
+  msg = "ERROR: another command is already in progress"
+  few = [line(i, "ingest-write-1", msg) for i in range(3)]
+  assert sev(run(cid, make_ctx(few))) == {"info"}
+  many = [
+    line(i, "ingest-write-1", msg) for i in range(C.ALREADY_IN_PROGRESS_DOZENS)
+  ]
+  assert sev(run(cid, make_ctx(many))) == {"fail"}
+
+
+def test_forbidden_dead_letter_members_store_growing():
+  cid = "SYNC-FORBIDDEN-DEAD-LETTER-MEMBERS-STORE"
+  dl = line(
+    1,
+    "ingest-coordinator",
+    "queue_orchestrator dead_letter kind=ingest identity=/a/y attempt=5"
+    " reason=ArchiveMembersStoreUnavailableError cycle=0 readmit_at=None",
+  )
+  assert sev(run(cid, make_ctx([dl]))) == {"info"}
+  assert sev(run(cid, make_ctx([dl], tier="t1"))) == {"fail"}
+  assert sev(run(cid, make_ctx([census(1)], tier="t1"))) == {"info"}
+
+
+def test_forbidden_dual_zstd_restore_from_facts():
+  cid = "SYNC-FORBIDDEN-DUAL-ZSTD-RESTORE"
+
+  def facts(n: int) -> dict:
+    return {
+      "zstd_restores": {"processes": [], "restores_by_day": {"2026-11-04": n}}
+    }
+
+  assert sev(run(cid, make_ctx(facts=facts(2)))) == {"fail"}
+  assert sev(run(cid, make_ctx(facts=facts(1)))) == {"info"}
+  assert sev(run(cid, make_ctx(facts=None))) == {"skipped"}
+
+
+def test_invariants_get_previous_facts_and_census_context():
+  out = run("SYNC-INVARIANT", make_ctx([census(1)], facts=None))
+  assert "SYNC-INVARIANT-TWO-RESTORES" in {f.id for f in out}
+  ctx = make_ctx([census(1, busy="append"), census(61, append="1/1")])
+  assert ctx.busy_kinds == frozenset() and ctx.queues_changing is True
+  busy = make_ctx([census(1, busy="append,discover")]).busy_kinds
+  assert busy == {"append", "discover"}
+
+
+def test_indicators_absent():
+  cid = "SYNC-INDICATORS-ABSENT"
+  out = run(cid, make_ctx([census(1)]))
+  assert sev(out) == {"info"} and "E3" in out[0].message
+  synthetic = make_ctx(fixture_lines("synthetic_indicators.log"))
+  assert run(cid, synthetic)[0].message == "all expected indicators present"
+  assert synthetic.indicators == dict.fromkeys(
+    ("E1", "E2", "E3", "E4", "E7"), True
+  )
+
+
+def test_synthetic_indicator_fixture_uses_e_paths():
+  lines = fixture_lines("synthetic_indicators.log")
+  ctx = make_ctx(lines, web_build="v572-240")
+  for cid in (
+    "SYNC-T0-BOOT-READY",
+    "SYNC-T0-PREVIOUS-EXIT",
+    "SYNC-T0-JOB-STORE",
+    "SYNC-DEPLOY-SKEW",
+  ):
+    assert sev(run(cid, ctx)) == {"info"}, cid
+  failing = {f.id for f in run("SYNC-PERSIST", ctx) if f.severity == "fail"}
+  assert "SYNC-PERSIST-FILE-COMPLETE-MARK" in failing
+  kinds = {
+    f.actual["kind"]
+    for f in run("SYNC-OPERATOR-ACTION", make_ctx(lines, tier="t1"))
+  }
+  assert kinds == {
+    "dead_letter_terminal",
+    "reverify_exhausted",
+    "operator_restore_needed",
+    "legacy_gz_kept",
+  }

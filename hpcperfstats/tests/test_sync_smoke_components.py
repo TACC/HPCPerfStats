@@ -1,0 +1,183 @@
+"""sync_smoke components.py: registry drift, check wiring, coverage gate.
+
+The registry mirrors the code constants (thread roles, external roles,
+day_close stages, ``JOB_KINDS_ALL``); every component names check ids that
+exist and that really evaluate it; a component no finding covers is
+``SYNC-COVERAGE-<component>`` (exit 3) while n/a and skipped count; known
+issues downgrade to info only until their expiry date.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from hpcperfstats.dbload.lib import sync_timedb_roles as roles
+from hpcperfstats.dbload.lib.sync_timedb_job_store import JOB_KINDS_ALL
+from hpcperfstats.tests.test_sync_smoke_tiers import make_ctx
+
+# isort: off
+# sync_smoke resolves only after sync_smoke_import put it on sys.path.
+from site_smoke.finding import Finding
+from site_smoke.report import compute_exit
+from sync_smoke import components as C
+from sync_smoke import tiers as T
+from sync_smoke.invariants import INVARIANT_IDS
+from sync_smoke.signatures import SIGNATURES
+# isort: on
+
+
+def test_registry_mirrors_code_constants():
+  assert roles.SYNC_TIMEDB_THREAD_ROLES == C.SYNC_TIMEDB_THREAD_ROLES
+  assert roles.EXTERNAL_THREAD_ROLES == C.EXTERNAL_THREAD_ROLES
+  assert roles.DAY_CLOSE_STAGES == C.DAY_CLOSE_STAGES
+  assert tuple(JOB_KINDS_ALL) == C.JOB_KINDS
+  consts, err = C.live_constants()
+  assert err is None and C.registry_drift(consts) == []
+
+
+def test_registry_has_every_role_kind_and_stage():
+  names = set(C.COMPONENTS)
+  assert len(names) == len(C.REGISTRY)
+  for role in C.SYNC_TIMEDB_THREAD_ROLES:
+    assert C.COMPONENTS[f"role:{role}"].kind == "role"
+  for role in C.EXTERNAL_THREAD_ROLES:
+    assert C.COMPONENTS[f"role:{role}"].kind == "external_role"
+  for kind in C.JOB_KINDS:
+    assert f"kind:{kind}" in names
+  for stage in C.DAY_CLOSE_STAGES:
+    assert f"stage:{stage}" in names
+  assert {c.kind for c in C.REGISTRY} <= set(C.COMPONENT_KINDS)
+  assert any(c.kind == "subsystem" for c in C.REGISTRY)
+
+
+def test_registry_drift_reports_a_mismatch():
+  consts = {
+    "roles": (*C.SYNC_TIMEDB_THREAD_ROLES, "new-role"),
+    "external_roles": C.EXTERNAL_THREAD_ROLES,
+    "stages": C.DAY_CLOSE_STAGES,
+  }
+  assert [d.split(":")[0] for d in C.registry_drift(consts)] == ["roles"]
+
+
+def test_required_roles_are_boot_roles():
+  assert set(C.REQUIRED_ROLES) <= set(C.SYNC_TIMEDB_THREAD_ROLES)
+  assert "sealed-archive-pool" not in C.REQUIRED_ROLES
+  for load_only in ("ingest-pool", "archive-pool", "day-close"):
+    assert load_only not in C.REQUIRED_ROLES
+
+
+@pytest.mark.parametrize("comp", C.REGISTRY, ids=lambda c: c.name)
+def test_every_component_has_checks_or_na_reasons(comp):
+  known = set(T.CHECK_IDS) | set(INVARIANT_IDS)
+  for field in ("progress", "stall", "incorrect"):
+    value = getattr(comp, field)
+    if isinstance(value, str):
+      assert value.startswith(C.NA_PREFIX) and len(value) > len(C.NA_PREFIX)
+    else:
+      assert value, f"{comp.name}.{field} is empty"
+      assert set(value) <= known, f"{comp.name}: no check function {value}"
+  assert comp.check_ids
+
+
+def _spec_for(check_id: str) -> T.CheckSpec:
+  if check_id in INVARIANT_IDS:
+    return next(s for s in T.CHECKS if s.id == "SYNC-INVARIANT")
+  return next(s for s in T.CHECKS if s.id == check_id)
+
+
+@pytest.mark.parametrize("comp", C.REGISTRY, ids=lambda c: c.name)
+def test_every_component_check_evaluates_it_on_empty_input(comp):
+  for check_id in comp.check_ids:
+    spec = _spec_for(check_id)
+    findings = spec.fn(make_ctx(tier=spec.tiers[0]))
+    C.attach_covers(findings)
+    assert any(comp.name in f.covers for f in findings), (comp.name, check_id)
+
+
+def test_signature_stalls_and_forbidden_lines_have_checks():
+  for sig in SIGNATURES:
+    if sig.kind in ("stall", "forbidden"):
+      assert f"SYNC-{sig.id}" in T.CHECK_IDS
+
+
+def test_coverage_gate_silent_component_is_exit_3():
+  required = C.required_components(T.selected_ids(T.select_checks("t0")))
+  assert "role:main" in required and "kind:append" in required
+  gaps = C.coverage_findings([], required)
+  assert {f.id for f in gaps} >= {"SYNC-COVERAGE-ROLE-MAIN"}
+  assert all(f.layer == "harness" and f.severity == "fail" for f in gaps)
+  assert compute_exit(gaps, harness_error=bool(gaps)) == 3
+
+
+def test_coverage_gate_counts_na_and_skipped():
+  na = Finding("SYNC-X", "n/a", "data", "real-data", covers=["role:main"])
+  sk = Finding("SYNC-Y", "skipped", "data", "real-data", covers=["stage:seal"])
+  assert C.coverage_findings([na, sk], ["role:main", "stage:seal"]) == []
+  assert compute_exit([na], harness_error=False) == 0
+
+
+def test_required_components_follow_the_tier_selection():
+  t0 = set(C.required_components(T.selected_ids(T.select_checks("t0"))))
+  t1 = set(C.required_components(T.selected_ids(T.select_checks("t1"))))
+  assert "subsystem:shutdown-drain" in t0
+  assert "subsystem:shutdown-drain" not in t1
+  assert "subsystem:quarantine" in t1
+
+
+def test_known_issue_downgrades_until_expiry():
+  issue = C.KNOWN_ISSUES[0]
+  assert issue.expires == date(2027, 1, 31)
+  assert "TODO.md item 4" in issue.reason
+  f = Finding(
+    "SYNC-CODON",
+    "warn",
+    "data",
+    "real-data",
+    message="codon parse_file failed x3",
+  )
+  (before,) = C.apply_known_issues([f], date(2027, 1, 31))
+  assert before.severity == "info" and C.KNOWN_ISSUE_TAG in before.tags
+  (after,) = C.apply_known_issues([f], date(2027, 2, 1))
+  assert after.severity == "warn" and C.KNOWN_ISSUE_EXPIRED_TAG in after.tags
+  other = Finding("SYNC-CODON", "warn", "data", "real-data", message="respawn")
+  assert C.apply_known_issues([other], date(2026, 12, 1)) == [other]
+
+
+def test_known_issue_matches_excerpt_of_codon_lines():
+  lines = [
+    "2026-12-01T08:11:07Z ERROR:hpcperfstats.dbload.lib."
+    "sync_timedb_codon_bridge:codon parse_file failed (fail-hard)"
+  ]
+  ctx = make_ctx(lines)
+  (f,) = T.check_codon(ctx)
+  assert f.severity == "warn"
+  (g,) = C.apply_known_issues([f], date(2026, 12, 1))
+  assert g.severity == "info"
+
+
+@pytest.mark.parametrize(
+  ("role", "want"),
+  [
+    ("main", "role:main"),
+    ("worker:ingest", "role:worker"),
+    ("ingest-write-3", "role:ingest-write-pool"),
+    ("day-close_2", "role:day-close"),
+    (
+      "sidecar-persist-zero_host_ingest_mark",
+      "role:sidecar-persist-zero_host_ingest_mark",
+    ),
+    ("listend-db-1", None),
+    (None, None),
+  ],
+)
+def test_component_for_role(role, want):
+  assert C.component_for_role(role) == want
+
+
+def test_normalize_id_matches_finding_pattern():
+  for comp in C.REGISTRY:
+    Finding(
+      f"SYNC-COVERAGE-{comp.finding_suffix}", "fail", "harness", "real-data"
+    ).validate()
