@@ -1354,6 +1354,25 @@ def test_worker_pread_closes_fd_source_contract():
   assert "os.close" in src
 
 
+def test_worker_decodes_sample_bytes_like_file_ingest():
+  """Regression: live samples decode with the file-ingest decoder, so a
+  non-ASCII byte (a ``\\xff\\xfe`` process name) reaches both engines as
+  ``?`` instead of U+FFFD, which the Codon pyext cannot read."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+  from hpcperfstats.dbload.lib.sync_timedb_parsing import (
+    _decode_stats_readline,
+  )
+
+  src = inspect.getsource(ldi._worker_main)
+  assert "message = _decode_stats_readline(raw)" in src
+  assert 'raw.decode("utf-8"' not in src
+  assert _decode_stats_readline(b"host_proc \xff\xfe(x)/1/0/0 1\n") == (
+    "host_proc ??(x)/1/0/0 1\n"
+  )
+
+
 def test_listend_production_path_has_no_spawn_or_shared_memory():
   """Architecture: listend production modules must not use spawn or shm."""
   from pathlib import Path

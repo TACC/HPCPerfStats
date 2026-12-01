@@ -2839,10 +2839,23 @@ def feed_and_collapse_fingerprint(
 
 
 def stats_file_decode_line(raw) -> str:
-  """Decode one stats file line as ASCII (replace errors)."""
+  """Decode stats file bytes as ASCII; each byte >= 0x80 becomes ``?``.
+
+  U+FFFD from ``errors="replace"`` would make a non-ASCII Codon str, whose
+  length word carries its kind bits; the pyext reads that word as a byte
+  count. The closing strict decode yields an ASCII-kind str.
+  """
   if type(raw) is str:
     return raw
-  return raw.decode("ascii", "replace")
+  try:
+    return raw.decode("ascii")
+  except UnicodeDecodeError:
+    return (
+      raw.decode("ascii", "replace")
+      .replace("\ufffd", "?")
+      .encode("ascii")
+      .decode("ascii")
+    )
 
 
 def stats_file_line_starts_time_sample(

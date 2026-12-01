@@ -1096,16 +1096,17 @@ def _decode_stats_readline(raw: bytes | str) -> str:
     raw (bytes | str): Line as returned by text or binary ``readline``.
 
   Returns:
-    str: ASCII text with ``errors=replace`` for non-ASCII bytes.
+    str: ASCII text; each byte >= 0x80 becomes ``?``, as in the Codon
+      kernel's ``stats_file_decode_line``.
 
   Examples:
-    >>> _decode_stats_readline(b"cpu 0 1\\n")
-    'cpu 0 1\\n'
+    >>> _decode_stats_readline(b"cpu \\xff0 1\\n")
+    'cpu ?0 1\\n'
     >>> _decode_stats_readline("cpu 0 1\\n")
     'cpu 0 1\\n'
   """
   if isinstance(raw, bytes):
-    return raw.decode("ascii", "replace")
+    return raw.decode("ascii", "replace").replace("\ufffd", "?")
   return raw
 
 

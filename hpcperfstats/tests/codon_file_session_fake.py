@@ -20,14 +20,14 @@ def _decode_stats_line(raw: bytes) -> str:
     raw (bytes): Line bytes, or text that is already decoded.
 
   Returns:
-    str: ASCII text; invalid bytes are replaced.
+    str: ASCII text; each byte >= 0x80 becomes ``?`` (kernel parity).
 
   Examples:
-    >>> _decode_stats_line(b"cpu 0")
-    'cpu 0'
+    >>> _decode_stats_line(b"cpu \\xff0")
+    'cpu ?0'
   """
   if isinstance(raw, bytes):
-    return raw.decode("ascii", "replace")
+    return raw.decode("ascii", "replace").replace("\ufffd", "?")
   return str(raw)
 
 

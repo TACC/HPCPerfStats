@@ -594,3 +594,66 @@ def test_pyext_file_session_seeds_bridge_max(
 
   assert float(delta_at_140(3)) == 40.0
   assert delta_at_140(2) == "\\N"
+
+
+# A host_proc comm made of raw bytes, as hpcperfstats01 ingested from
+# v572-232 on 2026-11-30 (the kernel comm was ``\xff\xfe(x) Z 1``).
+_NON_ASCII_STATS = (
+  b"!host_cpu user,E,U=cs system,E,U=cs\n"
+  b"!host_proc uid vm_rss threads\n"
+  b"1795946197.0 9 hosta\n"
+  b"host_cpu 0 1000 200\n"
+  b"host_proc python/41/0-3/0 1000 2048 4\n"
+  b"host_proc \xff\xfe(x) Z 1/3886044/0-27/0 0 5056 1\n"
+  b"1795946257.0 9 hosta\n"
+  b"host_cpu 0 1100 260\n"
+  b"host_proc \xff\xfe(x) Z 1/3886044/0-27/0 0 5060 1\n"
+)
+
+
+def test_non_ascii_stats_bytes_decode_to_question_mark_both_engines() -> None:
+  """Regression: both engines turn each stats byte >= 0x80 into ``?`` and
+  parse the line like any other (Codon used to keep U+FFFD, a non-ASCII str
+  the pyext cannot read)."""
+  from hpcperfstats.dbload.lib.sync_timedb_parsing import (
+    IncrementalStatsParser,
+    _decode_stats_readline,
+  )
+
+  mod = _load_feed_collapse()
+  raws = _NON_ASCII_STATS.splitlines(keepends=True)
+  decoded = [_decode_stats_readline(r) for r in raws]
+  assert decoded == [mod.stats_file_decode_line(r) for r in raws]
+  assert "host_proc ??(x) Z 1/3886044/0-27/0 0 5056 1\n" in decoded
+  lines = [ln.rstrip("\n") for ln in decoded]
+  _assert_rows_match(_codon_rows(mod, lines), _cpython_rows(lines))
+  parser = IncrementalStatsParser(0)
+  parser.feed_lines(lines)
+  assert {p["proc"] for p in parser.finish()[1]} == {"python", "??(x) Z 1"}
+
+
+@pytest.mark.parametrize("emit_insert", [0, 1])
+def test_pyext_file_session_non_ascii_bytes_parse(
+  pyext: Any, tmp_path: Path, emit_insert: int
+) -> None:
+  """Regression (hpcperfstats01 2026-11-30): the baked kernel decoded these
+  bytes to U+FFFD, whose Codon str carries its kind in the length word; the
+  COPY window raised a bare ``MemoryError`` and the INSERT window crashed."""
+  path = tmp_path / "stats.txt"
+  path.write_bytes(_NON_ASCII_STATS)
+  assert pyext.parse_stats_file_codon_open(str(path), 1 << 20, 0, 0)
+  procs: set[str] = set()
+  host_rows = 0
+  while (
+    frame := pyext.parse_stats_file_codon_next(0, emit_insert=emit_insert)
+  ) is not None:
+    stats = frame["stats"]
+    if emit_insert:
+      procs |= set(frame["procs"]["proc"])
+      host_rows += len(stats["type"])
+    else:
+      proc_copy = stats["proc_copy"].decode("ascii").splitlines()
+      procs |= {ln.split("\t")[2] for ln in proc_copy}
+      host_rows += len(stats["host_copy"].decode("ascii").splitlines())
+  assert procs == {"python", "??(x) Z 1"}
+  assert host_rows > 0

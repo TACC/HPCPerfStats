@@ -64,6 +64,15 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     ),
   ),
   ParityFeature(
+    "stats file byte decode (each byte >= 0x80 becomes ?)",
+    f"{_P}:_decode_stats_readline",
+    ("stats_file_decode_line", "_stats_file_fd_readline"),
+    (
+      f"{_T}/test_codon_canonical_parity.py::test_non_ascii_stats_bytes_decode_to_question_mark_both_engines",
+      f"{_T}/test_codon_canonical_parity.py::test_pyext_file_session_non_ascii_bytes_parse",
+    ),
+  ),
+  ParityFeature(
     "counter deltas (wrap, mult, carry, resent copies)",
     f"{_P}:_apply_counter_deltas",
     ("apply_counter_deltas_cols",),

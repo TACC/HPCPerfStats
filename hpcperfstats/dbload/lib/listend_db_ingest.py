@@ -979,6 +979,7 @@ def _worker_main(
   from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
   from hpcperfstats.dbload.lib.sync_timedb_parsing import (
     DeltaCarryState,
+    _decode_stats_readline,
     note_monitor_header,
   )
   from hpcperfstats.dbload.lib.sync_timedb_sample_ingest import (
@@ -1149,7 +1150,7 @@ def _worker_main(
         )
 
         drop_page_cache_for_fd(fd, offset, len(raw))
-        message = raw.decode("utf-8", errors="replace")
+        message = _decode_stats_readline(raw)
         raw = None
       except Exception as pread_exc:
         _inc_counter(counters, "db_err")

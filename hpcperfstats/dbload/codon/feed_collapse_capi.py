@@ -98,8 +98,7 @@ def _stats_file_fd_readline(slot: int) -> str:
         _fs_read_buf[slot] = ""
         return buf
       return ""
-    chunk = chunk_b.decode("ascii", "replace")
-    buf = buf + chunk
+    buf = buf + stats_file_decode_line(chunk_b)
     _fs_read_buf[slot] = buf
 
 
