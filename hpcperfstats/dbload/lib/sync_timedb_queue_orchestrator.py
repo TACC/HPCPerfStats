@@ -65,6 +65,8 @@ Attributes:
   _SEALED_ONLY_MANIFEST_PHASE_CACHE: ``(manifest_path, mtime_ns) -> phase``
     for the DE-24 sealed-only daily-dir scan.
   _SHUTDOWN_REQUESTED: Event set by ``SIGTERM``/``SIGINT`` handlers.
+  _SHUTDOWN_SIGNUM: One-slot list holding the signal number the cooperative
+    handler saw (None when shutdown was requested without a signal).
   _FULL_REDISCOVER_PENDING: Event set when a discover walk dropped incomplete
     catchup files at the ingest cap; the idle pass answers it with a
     whole-archive walk once the queue is below its low-water mark.
@@ -197,6 +199,7 @@ from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
   JanitorDeferTracker,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+from hpcperfstats.dbload.lib.sync_timedb_last_exit import track_last_exit
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   effective_remediation_mode,
   environment_error_tag,
@@ -288,6 +291,7 @@ _SEAL_GUARD_COUNTS = {"merges": 0, "merge_fail": 0}
 _SEAL_GUARD_MERGE_DUE: set[str] = set()
 _last_idle_reconstruct_mono = 0.0
 _SHUTDOWN_REQUESTED = threading.Event()
+_SHUTDOWN_SIGNUM: list[int | None] = [None]
 _FULL_REDISCOVER_PENDING = threading.Event()
 _BOOT_FULL_DISCOVER_PENDING = threading.Event()
 _DISCOVER_FRONTIER_LOCK = threading.Lock()
@@ -544,7 +548,29 @@ def reset_shutdown_for_tests() -> None:
     >>> reset_shutdown_for_tests()
   """
   _SHUTDOWN_REQUESTED.clear()
+  _SHUTDOWN_SIGNUM[0] = None
   _shutdown_utils.shutdown_requested[0] = False
+
+
+def _shutdown_signal_name() -> str | None:
+  """
+  Return the name of the signal that requested shutdown, if one did.
+
+  Returns:
+    str | None: ``SIGTERM`` / ``SIGINT``, or None when the flag was set
+      without a signal (fail-closed coordinator death, tests).
+
+  Examples:
+    >>> _shutdown_signal_name() is None
+    True
+  """
+  signum = _SHUTDOWN_SIGNUM[0]
+  if signum is None:
+    return None
+  try:
+    return signal.Signals(signum).name
+  except ValueError:
+    return str(signum)
 
 
 def install_cooperative_shutdown_handlers(
@@ -567,10 +593,11 @@ def install_cooperative_shutdown_handlers(
 
   def _handler(_signum: int, _frame: Any) -> None:
     """
-    Flag-only signal handler: request cooperative shutdown.
+    Flag-only signal handler: note the signal and request shutdown.
 
     Args:
-      _signum (int): Delivered signal number.
+      _signum (int): Delivered signal number (kept for the last-exit
+        ``stopping`` record; no I/O here).
       _frame (Any): Interpreter frame (unused).
 
     Returns:
@@ -580,6 +607,7 @@ def install_cooperative_shutdown_handlers(
       >>> callable(_handler)
       True
     """
+    _SHUTDOWN_SIGNUM[0] = _signum
     request_shutdown()
 
   installed = True
@@ -8782,7 +8810,11 @@ def run_sync_timedb_queue_orchestrator(
   streaming discover, then loops: fill/drain ingest (hot/catchup caps),
   append (archive pool), and day_close (thread pool, max inflight 4). Idle
   poll uses ``sync_pool_poll_timeout_s``. Never calls
-  ``run_sync_timedb_supervisor_loop`` or starts ``ArchiveJanitor``.
+  ``run_sync_timedb_supervisor_loop`` or starts ``ArchiveJanitor``. Inside
+  the flock it keeps ``.sync_timedb_last_exit.json``
+  (``sync_timedb_last_exit``): ``running`` at boot, ``stopping`` when the
+  main loop first sees the shutdown flag, ``exited`` with code and reason on
+  any exit.
 
   Args:
     archive_dir (str): Archive data directory root.
@@ -8813,7 +8845,14 @@ def run_sync_timedb_queue_orchestrator(
   if not directory:
     raise ValueError("archive_dir is required")
 
-  with exclusive_archive_dir_flock(directory, blocking=True):
+  # track_last_exit is entered after the flock is acquired and left before it
+  # is released, so only the flock holder writes the last-exit record.
+  with (
+    exclusive_archive_dir_flock(directory, blocking=True),
+    track_last_exit(
+      directory, shutdown_requested_fn=shutdown_requested, log_fn=log_fn
+    ) as last_exit,
+  ):
     ensure_persistence_contract(directory, log_fn=log_fn, allow_reset=True)
     client = SyncTimedbJobStore(directory)
     members_store = SyncTimedbArchiveMembersStore(directory)
@@ -8840,7 +8879,9 @@ def run_sync_timedb_queue_orchestrator(
       sweep_dead_archive_scratch(
         tgz_archive_dir, archive_dir=directory, log_fn=log_fn, boot=True
       )
-    install_cooperative_shutdown_handlers(log_fn=log_fn)
+    last_exit.handlers_installed = install_cooperative_shutdown_handlers(
+      log_fn=log_fn
+    )
     try:
       stolen = jq.steal_dead_owner_leases(client)
     except Exception as exc:
@@ -9105,6 +9146,7 @@ def run_sync_timedb_queue_orchestrator(
         if shutdown_requested():
           if drain_deadline == 0.0:
             drain_deadline = time.monotonic() + SHUTDOWN_DRAIN_TIMEOUT_S
+            last_exit.mark_stopping(_shutdown_signal_name())
           if not barrier.draining.is_set():
             barrier.draining.set()
             with busy_lock:
