@@ -69,7 +69,7 @@ The roles are `SYNC_TIMEDB_THREAD_ROLES` in `hpcperfstats/dbload/lib/sync_timedb
 | `archive-discovery`                         | Stats-file head metadata reads                                           |
 | `populate-pool`                             | Members-store populate from the daily tar or sealed file                 |
 | `reconstruct-coordinator`                   | Idle reconstruct passes, census and progress lines                       |
-| `day-close-coordinator`                     | day_close claims                                                         |
+| `day-close-coordinator`                     | Claims day_close jobs                                                    |
 | `day-close`                                 | day_close workers                                                        |
 | `day-raw-removal`                           | Thread-name prefix of the day raw removal session executor (no log role) |
 | `day-raw-removal-verify`                    | Day raw removal verify and delete passes                                 |

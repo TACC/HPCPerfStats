@@ -37,6 +37,12 @@ Greppable shape:
 progress stage=… path=… advancing=true|false idle_s=… last_progress=… metric=bytes|lines|members
 ```
 
+Cadence (`log_progress_sop` in `sync_timedb_progress_io.py`): per stage and path, `advancing=true` and `advancing=false` are rate-limited on separate clocks. `advancing=true` logs at the stage's first and last line (callers pass `force=True`: `run_subprocess_with_progress` for `zstd_decompress` / `tar_append_copy`, the seal `zstd_compress` loop, the `find_stats` walk) and at most once per `_PROGRESS_ADVANCING_LOG_INTERVAL_S` in between; `advancing=false` logs at most once per `_PROGRESS_LOG_MIN_INTERVAL_S` and is never held back by a recent `advancing=true` line, so a stall shows without waiting for the advancing interval. Thinning is log-only: the idle clock and the idle kill still see every checkpoint. Test: `test_f2_row3_advancing_true_thinned_false_kept` (`test_sync_timedb_no_timers_progress.py`).
+
+## Day-close stage heartbeat (a progress checkpoint, not a timer)
+
+The census `dc_stage=<day>:<stage>:<age_s>:<idle_s>` comes from `sync_timedb_liveness`: a day-close worker enters each stage through `stage_mark` (via `_stage_mark`), stage work loops call `stage_heartbeat` when they advance (seal, dedupe, merge and migrate yield polls; day raw removal verify and delete loops, by day from helper threads), and `_run_day_close_job` is wrapped by `clears_day_close_stage`, which calls `stage_clear` in `finally`. `coord_idle_s=` is the same idea per coordinator loop (`coord_beat` first in each loop iteration). Both are read-only indicators: they arm no timer, kill nothing and yield nothing; the 60 s census only reports the age of the last beat. A new long stage loop calls `stage_heartbeat` where it makes progress, never on a clock. Tests: `test_dc_stage_heartbeat_from_yield_poll_and_raw_removal`, `test_dc_stage_cleared_when_the_day_close_job_raises`, `test_health_token_coord_beat_is_first_in_every_coordinator_loop` (`test_sync_timedb_queue_orchestrator.py`).
+
 ## Allowed non-blocking timeouts
 
 `async_result.get(timeout=0)`, short join/reap waits, poll intervals — these are not work soft-kill walls.

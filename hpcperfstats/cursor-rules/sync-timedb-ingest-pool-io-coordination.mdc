@@ -94,8 +94,8 @@ Tests are cited as `file::name` under `hpcperfstats/tests/`.
     A read-lock timeout raises `ArchiveMembersStoreUnavailableError` (transient fnctl) and never sets `day_skip`.
     Tests: `test_sync_timedb_archive.py::test_populate_tar_read_lock_wait_uses_populate_max_seconds`, `test_sync_timedb_archive.py::test_tar_populate_waits_fnctl_until_write_lock_released`.
 19. **Append-inflight defer:** while `archive_append_inflight` is set for the day, `populate_archive_members` polls instead of scanning, except inside `archive_pre_append_member_lookup_context` (the append job's own lookup).
-    The defer line `INFO: populate deferred while append inflight day=` is rate-limited to once per 30 s per day.
-    Test: `test_sync_timedb_archive.py::test_archive_append_cold_store_completes_with_inflight_first`; the log rate limit has no direct test.
+    A deferred poll logs nothing; it is counted, and the 60 s census carries `populate_deferred_append=<defers since the previous census line>`.
+    Tests: `test_sync_timedb_archive.py::test_archive_append_cold_store_completes_with_inflight_first`, `test_sync_timedb_archive.py::test_f2_row5_append_inflight_defers_count_on_census`.
 20. **Unreadable scan (`mark_archive_day_ingest_skip_and_raise`):** these are transient (`ArchiveMembersStoreUnavailableError`, no `day_skip`): fnctl read-lock timeout, an environment errno, a sealed archive that re-probes readable or transient, and a truncated tar while append is in flight, while a non-self hot reason is set, or while the mutable tar verifies readable.
     A truncated tar with a sealed sibling raises `prefer sealed fallback`, and `_populate_members_from_tar_scan` repopulates from the sealed archive.
     A sealed failure with a readable tar repopulates from the tar and clears `day_skip` and `degraded`.
