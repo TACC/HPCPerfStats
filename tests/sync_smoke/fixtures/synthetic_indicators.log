@@ -1,0 +1,26 @@
+2026-12-01T08:00:00.000000001-06:00 [sync_timedb:main] python_abi executable=/opt/python3.14t/bin/python3.14t Py_GIL_DISABLED=1 version=3.14.0
+2026-12-01T08:00:01.100000000-06:00 [sync_timedb:main] codon_parse status=enabled module=hpcperfstats_codon_parse
+2026-12-01T08:00:02.000000000-06:00 [sync_timedb:thread:populate-pool] queue_orchestrator thread_start role=populate-pool
+2026-12-01T08:00:02.000500000-06:00 [sync_timedb:thread:ingest-coordinator] queue_orchestrator thread_start role=ingest-coordinator
+2026-12-01T08:00:05.000000000-06:00 [sync_timedb:main] queue_orchestrator boot discover seen=6248 ingest=15 append=2395 day_close=26 skipped=3838 daily_scan_day_close=26
+2026-12-01T08:00:06.000000000-06:00 [sync_timedb:main] queue_orchestrator boot_ready archive_dir=/hpcperfstats/archive pid=41 process_id=0f3c9a1e2b7d4c5e8f9a0b1c2d3e4f50 flock=held build=v572-240 abi=cp314t gil=0 codon=enabled pool=64 hot_cap=42 catchup_cap=22 day_close_max=4 min_age_h=24 remediation=on job_store=present jobs=1711 days_incomplete=36 leases_stolen=0 discover_submitted=1 persistence_reset=0 previous_exit=clean exit_code=143 exit_reason=shutdown drain_s=4.2
+2026-12-01T08:01:06.000000000-06:00 [sync_timedb:thread:reconstruct-coordinator] queue_orchestrator census ingest=3/0 discover=1/0 append=1711/323 day_close=2/36 total_ingested=13148 total_completed=13148 busy=ingest,append,discover,day_close codon_slot_occ=3/64 uptime_s=66 census_gap_s=- total_day_complete=0 total_tar_delete=0 total_dead_letter=0 total_gate_skip=4 total_ingest_handoff=2 coord_idle_s=ingest:1,append:0,day_close:12 dc_stage=2026-11-01:seal:620:3 dead_letter=0/0 persist=job_store:2,file_complete_mark:5:err codon_respawn_n=0 sealed_map_q=4 populate_q=1/2 integrity=10/0/3/86400
+2026-12-01T08:10:06.000000000-06:00 [sync_timedb:thread:reconstruct-coordinator] queue_orchestrator status ingest_hot=8/0 ingest_catchup=0/0 append=1711/414 discover=1/0 day_close=2/36 append_q_delta=97 oldest_day=2026-11-25 oldest_age_s=502698 busy=ingest,append,discover,day_close days_open=36 days_age_eligible=30 open_tar=36 dual_tar_zst=2 tar_gz=5
+2026-12-01T08:10:06.000100000-06:00 [sync_timedb:thread:reconstruct-coordinator] queue_orchestrator progress day=2026-11-01 dc_run=2 sealed=1 gz_migrated=1 reconcile=1
+2026-12-01T08:11:00.000000000-06:00 [sync_timedb:thread:day-close] ACTION_REQUIRED kind=dead_letter_terminal ERROR: queue_orchestrator dead_letter terminal kind=day_close identity=/hpcperfstats/daily_archive/2026-11-01.tar reason=seal_guard_after_merge (day stays in census)
+2026-12-01T08:11:01.000000000-06:00 [sync_timedb:thread:day-close] ERROR: queue_orchestrator day_close reverify_cycles exhausted day=2026-11-02 (repairs keep reopening without a passing parity)
+2026-12-01T08:11:02.000000000-06:00 [sync_timedb:thread:integrity-sweep] ACTION_REQUIRED kind=operator_restore_needed ERROR: sealed integrity sweep failed path=/hpcperfstats/daily_archive/2026-10-01.tar.zst readable_members=10 expected_members=12 action=operator_restore_needed err='truncated' (file left untouched)
+2026-12-01T08:11:03.000000000-06:00 [sync_timedb:thread:day-close] janitor: ERROR legacy gz kept gz=/hpcperfstats/daily_archive/2026-09-01.tar.gz reason=zst_missing
+2026-12-01T08:11:03.500000000-06:00 [sync_timedb:thread:day-close] janitor: ACTION_REQUIRED kind=legacy_gz_kept ERROR legacy gz kept gz=/hpcperfstats/daily_archive/2026-09-02.tar.gz reason=zst_identity_changed
+2026-12-01T08:11:04.000000000-06:00 [sync_timedb:thread:populate-pool] WARNING dl3 prefix mismatch day=2026-11-03 raw=/hpcperfstats/archive/x member=x archive=/hpcperfstats/daily_archive/2026-11-03.tar
+2026-12-01T08:11:05.000000000-06:00 [sync_timedb:thread:ingest-coordinator] queue_orchestrator dead_letter kind=ingest identity=/hpcperfstats/archive/y attempt=5 reason=ArchiveMembersStoreUnavailableError cycle=0 readmit_at=None
+2026-12-01T08:11:06.000000000-06:00 [sync_timedb:thread:ingest-coordinator] queue_orchestrator dead_letter kind=append identity=/hpcperfstats/archive/z attempt=5 reason=timeout cycle=1 readmit_at=1796000000.0
+2026-12-01T08:11:07.000000000-06:00 ERROR:hpcperfstats.dbload.lib.sync_timedb_codon_bridge:codon parse_file failed (fail-hard; no CPython fallback mid-file)
+2026-12-01T08:11:07.000100000-06:00 Traceback (most recent call last):
+2026-12-01T08:11:07.000200000-06:00 RuntimeError: MemoryError
+2026-12-01T14:11:08Z [sync_timedb:worker:ingest] progress stage=zstd_decompress path=/hpcperfstats/daily_archive/2026-11-04.tar.decomp.tmp advancing=false idle_s=61.0 last_progress=1.0 metric=bytes
+2026-12-01T08:11:09.000000000-06:00 [sync_timedb:thread:day-close] queue_orchestrator day_close stage_exit day=2026-11-01 stage=migrate_legacy_gz result=yielded reason=seal_slot_busy reason=duplicate
+this line has no timestamp
+2026-12-01T08:11:10.000000000-06:00 [listend:thread:amqp-consumer-0] Error while consuming from RabbitMQ: (72066683, 67108864)
+2026-12-01T08:11:11.000000000-06:00 [sync_timedb:thread:ingest-pool] canceling statement due to statement timeout CONTEXT: COPY host_data_ingest_stage, line 1
+2026-12-01T08:11:12.000000000-06:00 [sync_timedb:thread:ingest-pool] canceling statement due to statement timeout CONTEXT: SELECT 1 FROM job_data
