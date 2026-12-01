@@ -27,6 +27,9 @@ from pathlib import Path
 
 import pytest
 
+# Puts tests/ on sys.path, so the lazy site_smoke imports below resolve.
+from hpcperfstats.tests.site_smoke_import import install_fake_stack
+
 WRAPPER = Path(__file__).resolve().parents[2] / "tests" / "run_site_smoke.sh"
 WEB_IMAGE = "ab" * 32
 HEAD = "c0ffee" + "0" * 34
@@ -875,8 +878,6 @@ def test_mint_only_cli_stops_after_auth_bootstrap(
   import io
 
   from site_smoke import cli
-
-  from hpcperfstats.tests.site_smoke_import import install_fake_stack
 
   calls = install_fake_stack(monkeypatch, minted_key="9" * 64)
   out = io.StringIO()
