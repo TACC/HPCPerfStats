@@ -983,3 +983,33 @@ def test_suite_usage_errors(rig: Rig, args: list[str]) -> None:
   result = rig.suite(*args)
   assert result.returncode == 3
   assert not rig.lines("podman_calls")
+
+
+# Both wrappers
+
+
+@pytest.mark.parametrize("script", ["sync", "suite"])
+def test_wrapper_files_are_private_under_a_loose_umask(
+  rig: Rig, tmp_path: Path, script: str
+) -> None:
+  rig.write_key()
+  old = os.umask(0o022)
+  try:
+    if script == "sync":
+      deploy = tmp_path / "deploy_smoke" / rig.deploy_id
+      result = rig.sync("--tier", "t0", "--deploy-dir", str(deploy), "--now")
+    else:
+      deploy = rig.suite_root / rig.deploy_id
+      result = rig.suite("--from-rebuild", "--now")
+  finally:
+    os.umask(old)
+  assert result.returncode == 0, result.stderr
+  paths = [deploy, *deploy.rglob("*")]
+  names = {p.name for p in paths}
+  assert {"pipeline.log", "log_capture_end", "facts.json"} <= names
+  loose = [
+    (str(p.relative_to(deploy)), oct(p.stat().st_mode & 0o777))
+    for p in paths
+    if p.stat().st_mode & 0o077
+  ]
+  assert not loose
