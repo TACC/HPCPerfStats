@@ -20,6 +20,7 @@ Split a monolithic function when that materially reduces the mock surface, and l
 - `analysis/metrics/`: every pytest module goes under `hpcperfstats/analysis/metrics/tests/`, never beside `update_metrics.py` or under `lib/plot/` / `lib/gen/`.
 - Frontend: `*.test.{ts,tsx}` colocated under `hpcperfstats/site/frontend/src/`.
 - Opt-in suites outside the default `testpaths`: `tests/stress_host_data/`, `tests/pipeline_e2e/`, `tests/sync_timedb_benchmark`, `tests/sync_timedb_day_close_soak/`.
+- Live smoke harnesses outside the default `testpaths`, tested from `hpcperfstats/tests/`: `tests/site_smoke/`, `tests/sync_smoke/`.
 - Cross-layer registries (routes, metric labels, extended-search params) need drift tests that fail when source and consumer lists diverge.
 
 ## Markers and environment gates
@@ -92,6 +93,9 @@ Modules under `hpcperfstats/tests/` are host unit tests with no Postgres unless 
 - `hpcperfstats/tests/test_sync_timedb_host_itimes.py`: Mocked `host_data` Unix-second probes: empty second sets, 24h chunk bounds, overflow, statement-timeout overflow
 - `hpcperfstats/tests/test_sync_timedb_db_offload_high_confidence.py`: Compose: DB oracles for ingest DB offloads (proc peak upsert, batched second-presence); run via `tests/run_db_pytest_workflow.sh -- hpcperfstats/tests/test_sync_timedb_db_offload_high_confidence.py`
 - `hpcperfstats/tests/test_sync_timedb_pipeline_edge_cases.py`: Cross-module empty, malformed and boundary units for parsing, `--jid` coercion, persistence envelopes, ingest timeout (always-0 walls), reconstruct bands, readiness live-on, append `peek_first`, idle progress
+- `hpcperfstats/tests/test_sync_timedb_roles.py`: The `sync_timedb_roles` thread role and `day_close` stage tuples: unique, kebab-case roles and snake_case stages, stage order, every listed role set in sync_timedb code, external roles only in the shared libraries, stdlib-only imports
+- `hpcperfstats/tests/test_sync_timedb_roles_drift.py`: Every thread role call site (`set_thread_role`, `note_thread_start`, `thread_role=`, `thread_name_prefix=`, thread and writer `name=`, process titles, `set_log_role`) and every `day_close` stage call site (`_stage_mark`, `_stage_enter`, `_stage_exit`) uses a name from `sync_timedb_roles`; the four shared libraries keep their literals (`EXTERNAL_THREAD_ROLES`)
+- `hpcperfstats/tests/test_sync_timedb_last_exit.py`: The `sync_timedb_last_exit` record: shutdown writes `stopping` then exit 143, run-once exits 0, boot exceptions record their code and reraise, a pre-flock exit leaves the record untouched, only the orchestrator writes it, the signal handler does no I/O, a leftover `stopping` or `running` record classifies as drain-killed or crashed, atomic writes, a failed write warns once and never masks the exit
 - `hpcperfstats/tests/test_sync_timedb_*_harvest.py`: Absence of deleted leftovers: the retired file-state machine (`test_sync_timedb_leftover_harvest.py`), the always-0 ingest-timeout shells (`test_sync_timedb_ingest_timeout_harvest.py`), the removable-raw classify wrappers (`test_sync_timedb_h14_n5_harvest.py`)
 - `hpcperfstats/tests/test_codon_exclude_parity.py`: Codon dynamic exclusion; kernel, bridge and IPC cases run on the host venv; the three real-pyext cases need a bake from this tree in `HPCPERFSTATS_CODON_PYEXT_DIR` and the free-threaded 3.14t (the host `.venv` is not, so they skip there)
 - `hpcperfstats/tests/test_codon_parity_registry.py`: Lists every Codon/CPython twin implementation and its parity tests; fails on an unregistered Codon export, a NumPy reference without a twin, or a new direct CPython-parser call site
@@ -239,7 +243,30 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_playwright_axe_collect.py`: `collect_axe_violations` with `wcag22aa` under an enforced strict CSP (skips without Chromium)
 - `test_a11y_smoke_paths.py`: Every `_AXE_SMOKE_PATHS` entry routes to a real SPA view, not PageNotFound
 - `test_proxy_ssl_fixture_san.py`: The compose proxy TLS fixture verifies strictly for the self-test hostname, and the test overlay example carries the alias
+- `test_site_smoke_hourly_removed.py`: No hourly site smoke systemd unit ships; the site smoke runs at deploy time and at the T1 and T2 follow-ups through `tests/run_deploy_smoke.sh`
 - `tests/pipeline_e2e/test_site_smoke_selftest.py`: Self-test: the real wrapper with the hidden `--project`, `--ca-file`, `--allow-foreign-host` and `--no-oauth` flags against the seeded compose test project, DB truth on; expects no fail and only documented warns; run on the host by phase 2 of `tests/run_pipeline_e2e_workflow.sh`
+
+### sync_timedb live smoke
+
+`tests/sync_smoke/` is the `sync_smoke` harness package (`python3 -m sync_smoke analyze|suite`) that runs in a one-shot container on the running pipeline image, bind-mounted read-only from the checkout.
+`tests/run_sync_timedb_smoke.sh` runs one tier (`t0`, `t1` or `t2`): it captures the pipeline log and `collect_facts.py` state facts read-only, then runs `analyze`.
+`tests/run_deploy_smoke.sh` is the deploy suite: the deployed-site smoke and the sync tier per tier, T1 and T2 scheduled as `systemd-run` timers, state in `test_runs/deploy_smoke/<DEPLOY_ID>/`.
+Both wrappers exit 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
+Host tests import the package through `hpcperfstats/tests/sync_smoke_import.py`, which also exports `FIXTURES_DIR` for `tests/sync_smoke/fixtures/` (`hpcperfstats02_window.log`, a real pipeline log window used for calibration, and `synthetic_indicators.log`, synthetic Group E lines).
+Every module below is a host test in `hpcperfstats/tests/` unless it says otherwise.
+
+- `test_sync_smoke_logparse.py`: `podman logs --timestamps` lines become typed records: kind precedence, order-free tokens (first repeated key wins), timestamp forms, role prefixes, forbidden lines over their base kind, the real fixture window, fixtures kept small
+- `test_sync_smoke_signatures.py`: The signatures table: unique upper-kebab ids, valid fields, each example parses to its kind, doc anchors exist, code signatures are emitted and absent ones are not, `REMOVED_LINES` literals are gone from code, docs, rules and the table
+- `test_sync_smoke_collect_facts.py`: `collect_facts.py` streamed as `python3 -I -` with paths from an `HPCPERFSTATS_INI` file or the CLI: temp-tree counts, facts schema, no Django, process census over a fake `/proc` (`--proc-root`) and real processes
+- `test_sync_smoke_invariants.py`: Each state invariant fires on a crafted tree and stays quiet on a healthy one, with facts from the real collector
+- `test_sync_smoke_components.py`: The component registry mirrors the thread roles, external roles, `day_close` stages and `JOB_KINDS_ALL`; every component names check ids that exist and evaluate it; an uncovered component is `SYNC-COVERAGE-<X>` (exit 3); known issues downgrade to info only until their expiry date
+- `test_sync_smoke_tiers.py`: Every Group C tier check gets a pass, a warn or fail, a not-enough-data and (where it has one) a fallback case; `test_every_check_id_is_tested` keeps it in step with `tiers.CHECK_IDS`; `make_ctx` and the line builders are shared with the other `test_sync_smoke_*` modules
+- `test_sync_smoke_baseline.py`: Deploy and tier dirs 0700, tier files 0600, the `YYYYMMDDTHHMMSSZ-<12 hex>` deploy id, a pipeline restart between tiers detected from `StartedAt`, the main start time, an `uptime_s` drop or a `boot_ready` line
+- `test_sync_smoke_report.py`: `report.json` validates against `report_schema.json`, the exit code equals `site_smoke.report.compute_exit`, paste blocks fit `PASTE_WIDTH` without heredocs, fail and warn findings get a 0600 log excerpt
+- `test_sync_smoke_analyze.py`: `python3 -m sync_smoke analyze` end to end without Django on a tier dir built like the wrapper leaves it; writes `summary.json`, `report.json` and `report.md` and prints `sync-smoke: exit=<N> report=<PATH>` last
+- `test_sync_smoke_suite.py`: `suite.py` driven with the arguments `tests/run_deploy_smoke.sh` passes; `suite.json` validates against `suite_schema.json`
+- `test_run_sync_smoke_wrappers.py`: Both wrappers with stubbed `podman`, `systemd-run`, `systemctl`, `flock` and a fake `tests/run_site_smoke.sh`, running the real `suite.py`: T0 waits without the lock, `HARNESS-BUSY`, capture since the previous tier, analyzer argv and exit, T1 and T2 timers, superseded deploys, `--pre-deploy`, `--status`, `--print-deploy-id`, `--project`, private files under a loose umask
+- `tests/pipeline_e2e/test_sync_smoke_selftest.py`: Self-test: the real `tests/run_sync_timedb_smoke.sh` and `tests/run_deploy_smoke.sh` with the hidden `--project` flag (rootless, so T1 and T2 are recorded skipped) against the seeded test project's pipeline; fails on exit 3, a `HARNESS-*` finding or a `SYNC-COVERAGE-*` gap; run on the host by phase 3 of `tests/run_pipeline_e2e_workflow.sh`
 
 ## Deploy and proxy contract tests
 
@@ -249,6 +276,7 @@ The rebuild scripts are in [Upgrade the stack](../how-to/operate/upgrade-the-sta
 - `scripts/test_rebuild_pipeline.sh`, `scripts/test_rebuild_full_site.sh`: Neither rebuild script writes the pipeline `memory.high` (`rebuild_pipeline.sh` builds `hpcperfstats-pipeline-refresh`)
 - `scripts/test_rebuild_frontend_verify.sh`: `rebuild_frontend.sh` deploy helpers, the podman staged-volume path without `collectstatic`, and the SPA shell check under `machine/` and `pub/`
 - `scripts/test_recreate_web_pipeline.sh`: `recreate_web_pipeline.sh` recreates `web` and `pipeline` through the compose frontend helpers, with no `logs -f`, `--tail` or bare `compose up`; then runs `scripts/test_rebuild_pipeline.sh`
+- `hpcperfstats/tests/test_rebuild_deploy_smoke.py`: `rebuild_pipeline.sh` and `rebuild_full_site.sh` with fake tools run the real `tests/run_deploy_smoke.sh --pre-deploy` before the build and start the T0 unit after it; a missing key on a TTY mints before the build, a stored key is reused, non-root or a missing script warns once and skips, a failing smoke keeps the rebuild status, a failed full-site up verify runs no T0
 - `hpcperfstats/tests/test_rebuild_proxy_script.py`: `scripts/rebuild_proxy.sh` with a fake podman: build while the old proxy serves, recreate only `proxy`, image id and `nginx -t` checks
 - `hpcperfstats/tests/test_no_custom_pgo.py`: No custom Clang profile-guided bake surface; CPython uses upstream `--enable-optimizations`
 - `hpcperfstats/site/hpcperfstats_site/tests/test_spa_static_root_heal.py`: `spa_static_root_heal` fingerprint sync when `machine/index.html` sha256 diverges

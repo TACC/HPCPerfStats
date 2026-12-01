@@ -111,7 +111,7 @@ Monitor (C) tests are separate: see `monitor/README.md`.
 - `tests/run_db_pytest_workflow.sh`: Resets compose volumes, builds `web`, starts `db` and `valkey`, migrates the dev DB, installs Playwright/Chromium, runs `pytest -q hpcperfstats` (including `test_web_pages_browser_e2e.py`)
 - `tests/run_valkey_cache_pytest_workflow.sh`: `test_valkey_cache_live.py` against real Valkey (`HPCPERFSTATS_PYTEST_LIVE_VALKEY=1`)
 - `tests/run_web_e2e_workflow.sh`: `migrate`, then `test_web_pages_e2e.py`, `test_web_pages_browser_e2e.py` and `test_nginx_static_wsgi_contract.py` with `HPCPERFSTATS_COMPOSE_NETWORK=1`
-- `tests/run_pipeline_e2e_workflow.sh`: Opt-in full pipeline and browser run (`tests/pipeline_e2e/`): RabbitMQ ingest, `sync_timedb once`, `update_metrics`, then live `web` and the Playwright endpoint matrix
+- `tests/run_pipeline_e2e_workflow.sh`: Opt-in full pipeline and browser run (`tests/pipeline_e2e/`): RabbitMQ ingest, `sync_timedb once`, `update_metrics`, then live `web` and the Playwright endpoint matrix, then the sync smoke self-test against the test `pipeline`
 - `tests/run_update_metrics_diagnosis_workflow.sh`: Mixed-scale `update_metrics` phase timings ([Diagnose update_metrics](diagnose-update-metrics.md))
 - `tests/run_stress_host_data_workflow.sh`: 400,000-row `host_data` orchestrator smoke (`tests/stress_host_data/`)
 - `tests/run_security_audit_workflow.sh`: pip-audit and npm audit ([Scan dependencies](#scan-dependencies))
@@ -181,7 +181,7 @@ E2E_SEED_CMD="python your_seed_script.py" \
   tests/run_web_e2e_workflow.sh
 ```
 
-`tests/run_pipeline_e2e_workflow.sh` adds `--skip-playwright-install` and `--skip-browser` (skips the phase 2 browser, navigation and API matrix; see `--help`).
+`tests/run_pipeline_e2e_workflow.sh` adds `--skip-playwright-install`, `--skip-browser` (skips the phase 2 browser, navigation and API matrix) and `--skip-sync-smoke` (skips the phase 3 sync smoke self-test); see `--help`.
 
 ### Clean up a test project
 
@@ -224,7 +224,9 @@ tests/run_pipeline_e2e_workflow.sh
 
 It starts `db`, `valkey` and `rabbitmq`, migrates, runs the synthetic ingest and metrics phase, then starts `web` for the endpoint and browser phases.
 It installs Chromium unless `--skip-playwright-install` is set.
-Test-project host ports are fixed at HTTP `18080`, HTTPS `18443` and RabbitMQ `15673`, so the development ports (`8080`, `8443` and `5673`) cannot contend.
+Phase 3 starts the test project's `pipeline` on the seeded archive and DB, waits up to `SYNC_SMOKE_CENSUS_WAIT_SEC` for its first `queue_orchestrator census` line, then runs `tests/pipeline_e2e/test_sync_smoke_selftest.py` from the host with `../.venv/bin/python3`.
+It tees the run to `test_runs/sync_smoke_selftest_<UTC_STAMP>.log` and ends with `SYNC-SMOKE-SELFTEST-OK` (or `SYNC-SMOKE-SELFTEST-FAILED` and exit 1); `--skip-sync-smoke` skips the phase.
+Test-project host ports are fixed at HTTP `18080`, HTTPS `18443`, RabbitMQ `15673` and pipeline syslog `15514`, so the development ports cannot contend.
 
 The URL drift guard keeps the endpoint matrix complete:
 
@@ -268,6 +270,22 @@ The host tests of the smoke harness (`tests/site_smoke/`) and its wrapper are in
 The self-test `tests/pipeline_e2e/test_site_smoke_selftest.py` runs the real `tests/run_site_smoke.sh` (smoke image build, compose profile, mounts, stdin frames, minted key, log merge) against the seeded test project.
 Phase 2 of `tests/run_pipeline_e2e_workflow.sh` runs it from the host with `../.venv/bin/python3` after the browser tests, so `--skip-browser` skips it.
 It runs rootless under the hidden `--project` flag; the live run on the deploy host is in [Run the deployed-site smoke test](../operate/run-deployed-site-smoke.md).
+
+### sync_timedb live smoke harness
+
+The host tests of the sync smoke harness (`tests/sync_smoke/`), its fixtures under `tests/sync_smoke/fixtures/` and the wrappers `tests/run_sync_timedb_smoke.sh` and `tests/run_deploy_smoke.sh` are in the default `hpcperfstats` collection; to run only them:
+
+```bash
+../.venv/bin/python3 -m pytest -q -p no:cacheprovider \
+  hpcperfstats/tests/test_sync_smoke_*.py \
+  hpcperfstats/tests/test_run_sync_smoke_wrappers.py \
+  hpcperfstats/tests/test_rebuild_deploy_smoke.py \
+  hpcperfstats/tests/test_sync_timedb_roles.py \
+  hpcperfstats/tests/test_sync_timedb_roles_drift.py
+```
+
+The self-test `tests/pipeline_e2e/test_sync_smoke_selftest.py` runs both real wrappers with the hidden `--project` flag against the seeded test project; phase 3 of `tests/run_pipeline_e2e_workflow.sh` runs it ([Pipeline end to end](#pipeline-end-to-end)).
+The modules are listed in [Test layout](../../reference/test-layout.md#sync_timedb-live-smoke).
 
 ### sync_timedb regression battery
 
