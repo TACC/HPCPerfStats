@@ -95,6 +95,7 @@ The operator key, the `sessionid` and the test key reach the container only as f
 
 The deploy suite runs the site smoke without prompts, so it needs `nonstaff.key`.
 When the file is missing, the rebuild scripts' pre-deploy step (`tests/run_deploy_smoke.sh --pre-deploy`, before the build) runs `--mint-only` against the still-running site, which prompts for the operator API key.
+Without a terminal the pre-deploy step prints one `WARN` line instead, and every deploy suite tier skips its site part until a key is stored.
 To store the key yourself before a deploy:
 
 1. From the checkout base directory, in an interactive root shell, run:
