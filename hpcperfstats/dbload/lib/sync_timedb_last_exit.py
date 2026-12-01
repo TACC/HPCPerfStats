@@ -16,6 +16,7 @@ reset leaves it alone. Writes go to a temp file and ``os.replace``; a failed
 write logs one WARN per process and never blocks or changes the exit.
 
 Attributes:
+  _LAST_EXIT_STEM: Record file name without its ``.json`` suffix.
   LAST_EXIT_FILENAME: Record file name inside ``archive_dir``.
   LAST_EXIT_SCHEMA_VERSION: ``schema_version`` this module writes and reads.
   LAST_EXIT_STATES: Valid ``state`` values.
@@ -39,7 +40,8 @@ from typing import Any
 from hpcperfstats.dbload.lib.db_unavailable import DatabaseUnavailableExit
 from hpcperfstats.dbload.lib.print_utils import log_print
 
-LAST_EXIT_FILENAME = ".sync_timedb_last_exit.json"
+_LAST_EXIT_STEM = ".sync_timedb_last_exit"
+LAST_EXIT_FILENAME = f"{_LAST_EXIT_STEM}.json"
 LAST_EXIT_SCHEMA_VERSION = 1
 LAST_EXIT_STATES = ("running", "stopping", "exited")
 LAST_EXIT_REASONS = (
@@ -141,17 +143,19 @@ def write_last_exit(archive_dir: str, record: dict[str, Any]) -> None:
     >>> read_last_exit(d)["state"]
     'running'
   """
-  path = last_exit_path(archive_dir)
-  tmp = f"{path}.tmp.{os.getpid()}"
+  # Literal suffixes at each call let the gz-unlink static guard prove these
+  # targets are never a daily .tar.gz.
+  base = os.path.join(str(archive_dir), _LAST_EXIT_STEM)
+  pid = os.getpid()
   try:
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(f"{base}.{pid}.tmp", "w", encoding="utf-8") as fh:
       json.dump(record, fh, sort_keys=True)
       fh.flush()
       os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    os.replace(f"{base}.{pid}.tmp", f"{base}.json")
   except BaseException:
     with contextlib.suppress(OSError):
-      os.unlink(tmp)
+      os.unlink(f"{base}.{pid}.tmp")
     raise
 
 
