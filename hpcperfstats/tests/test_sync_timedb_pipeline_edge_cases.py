@@ -769,3 +769,41 @@ def test_decode_counter_line_unknown_and_ctl_other():
   assert "OTHER" in out
   assert legacy.legacy_output_type("intel_knl_mc") == "intel_knl_mc_dclk"
   assert legacy.legacy_output_type("cpu") == "cpu"
+
+
+def test_f2_reading_chunk_data_replaced_by_empty_row_warn(monkeypatch):
+  """F2: no ``Reading Chunk Data``; an empty version row logs one WARN."""
+  import django.db
+
+  class _Cursor:
+    def __init__(self, row):
+      self._row = row
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *exc):
+      return False
+
+    def execute(self, *a, **k):
+      return None
+
+    def fetchone(self):
+      return self._row
+
+  logs: list[str] = []
+  monkeypatch.setattr(st, "DEBUG", False)
+  monkeypatch.setattr(
+    st, "log_print", lambda *a, **k: logs.append(" ".join(map(str, a)))
+  )
+  for row in (None, ("PostgreSQL 18", "1 GB")):
+    monkeypatch.setattr(
+      django.db,
+      "connection",
+      SimpleNamespace(cursor=lambda r=row: _Cursor(r)),
+    )
+    st.database_startup()
+  assert logs == [
+    "WARN: database_startup: version query returned no row",
+    "Database Size: 1 GB",
+  ]

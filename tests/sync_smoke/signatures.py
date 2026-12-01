@@ -764,4 +764,5 @@ SIGNATURES: tuple[Signature, ...] = (
 REMOVED_LINES: tuple[str, ...] = (
   "removing stats file (day raw removal preflight)",
   "queue_orchestrator day_close claim day=",
+  "Reading Chunk Data",
 )

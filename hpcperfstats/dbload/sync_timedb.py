@@ -6256,7 +6256,9 @@ def database_startup() -> None:
         [cfg.get_db_name()],
       )
       row = cur.fetchone()
-      if row:
+      if not row:
+        log_print("WARN: database_startup: version query returned no row")
+      else:
         if DEBUG:
           log_print("Postgresql server version:", row[0])
         log_print("Database Size:", row[1])
@@ -6270,8 +6272,6 @@ def database_startup() -> None:
               log_print("{} Size: {:8.1f} {:8.1f}".format(*x))
         except Exception:
           pass
-      else:
-        log_print("Reading Chunk Data")
   except (OperationalError, DatabaseError) as exc:
     if is_database_unavailable_error(exc):
       log_and_raise_database_unavailable(
