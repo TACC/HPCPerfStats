@@ -56,10 +56,11 @@ The Python thread names `discover-bg` (background discover walk) and `job-store-
 | `sealed=`, `tar_delete=`                      | Seal and tar drop ran                                                                |
 | `reconstruct_enq=`, `incomplete_seen=`        | Reconstruct found incomplete days                                                    |
 
-Day-close identities are full daily tar paths, and `day_close=4/61` on a status line is inflight over queued jobs, not a day count.
+Day-close identities are full daily tar paths, and `day_close=4/61` on a census line is inflight over queued jobs, not a day count.
 
-`queue_orchestrator status` prints `<KIND>=<INFLIGHT>/<QUEUED>` per kind and always includes `ingest_hot=` and `ingest_catchup=`, even idle (`ingest_hot=0/0`, `ingest_catchup=0/0`).
-It also prints `busy=`, `orphan_inflight`, `<KIND>_q_delta=`, `oldest_day=`, `oldest_age_s=` and, when a fill submits nothing, `fill_block=`.
+`queue_orchestrator status` always prints `ingest_hot=` and `ingest_catchup=` as `<INFLIGHT>/<QUEUED>`, even idle (`ingest_hot=0/0`, `ingest_catchup=0/0`).
+It also prints `orphan_inflight=` (store inflight of a kind that is not `busy=`), `<KIND>_q_delta=`, `oldest_day=` and `oldest_age_s=`; the per-kind `<KIND>=<INFLIGHT>/<QUEUED>` ratios, `busy=` and `fill_block=` are on the census line only.
+The `fill_block=` values below appear on the census line while the fill submits nothing.
 Do not grep `ingest_hot` alone as a stall probe.
 
 | `fill_block=` value                                   | Fill failure                                           |

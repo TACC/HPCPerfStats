@@ -596,7 +596,7 @@ SIGNATURES: tuple[Signature, ...] = (
     ("ingest_hot", "ingest_catchup", "oldest_day", "oldest_age_s"),
     _SUMMARY,
   ),
-  *_tokens("STATUS", ("orphan_inflight", "fill_block"), _SUMMARY),
+  *_tokens("STATUS", ("orphan_inflight",), _SUMMARY),
   Signature(
     id="STATUS-Q-DELTA",
     regex=(
@@ -645,7 +645,7 @@ SIGNATURES: tuple[Signature, ...] = (
     "STALL-QUEUE-NO-ACK",
     r"queue_orchestrator status .*_q_delta=",
     "_q_delta=",
-    "queue_orchestrator status ingest_hot=0/0 append=1/9 append_q_delta=0",
+    "queue_orchestrator status ingest_hot=0/0 append_q_delta=0",
     "Queues non-zero, queued delta near 0, no day ACKs",
   ),
   _stall(
@@ -695,9 +695,9 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
   _stall(
     "STALL-DAY-CLOSE-PRE-STAGE",
-    r"queue_orchestrator status .*\bday_close=",
+    r"queue_orchestrator census .*\bday_close=",
     "day_close=",
-    "queue_orchestrator status ingest_hot=0/0 day_close=4/61",
+    "queue_orchestrator census ingest=0/0 day_close=4/61",
     "day_close= sticky at sync_day_close_max_inflight with no stage_enter"
     " lines",
   ),

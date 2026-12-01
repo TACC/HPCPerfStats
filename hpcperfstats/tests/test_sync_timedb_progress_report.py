@@ -43,7 +43,7 @@ def test_format_status_always_includes_ingest_bands():
   assert "day_close=" not in line
 
 
-def test_format_status_idle_and_busy_includes_discover():
+def test_format_status_idle_and_busy_kinds_only_filter_orphans():
   idle = pr.format_status_line(
     band_ratios={},
     queue_deltas={},
@@ -62,7 +62,7 @@ def test_format_status_idle_and_busy_includes_discover():
   assert "ingest_hot=8/200" in line
   assert "ingest_catchup_q_delta=3" in line
   assert "append_q_delta=" not in line
-  assert "busy=ingest,discover" in line
+  assert "busy=" not in line
   assert "orphan_inflight=day_close:2" in line
   assert "oldest_day=2025-05-05" in line
 
@@ -111,28 +111,17 @@ def test_format_status_omits_zero_extra_meters():
   assert line.startswith("queue_orchestrator status ingest_hot=0/0")
 
 
-def test_format_status_includes_fill_block():
-  line = pr.format_status_line(
-    band_ratios={"ingest_hot": {"inflight": 0, "queued": 452}},
-    queue_deltas={},
-    busy_kinds=["append"],
-    orphan_inflight={},
-    fill_block="claim_none",
-  )
-  assert "fill_block=claim_none" in line
-  assert "ingest_hot=0/452" in line
-
-
 def test_progress_state_set_fill_block():
   state = pr.reset_progress_state_for_tests()
   state.set_fill_block("skip_missing")
+  assert state.fill_block() == "skip_missing"
   lines = state.emit_lines(
     band_ratios={},
     busy_kinds=[],
     census_inflight={},
     queue_depth_now={},
   )
-  assert any("fill_block=skip_missing" in line for line in lines)
+  assert not any("fill_block=" in line for line in lines)
 
 
 def test_format_queue_census_is_current_over_queued():
@@ -463,3 +452,37 @@ def test_configured_archive_backlog_reads_ini_dir(tmp_path, monkeypatch):
   }
   monkeypatch.setattr(cfg, "get_daily_archive_dir_path", lambda: "")
   assert pr.configured_archive_backlog() is None
+
+
+def test_f2_row8_status_drops_tokens_the_census_carries():
+  """F2 row 8: status keeps its own tokens; census-repeated ones are gone."""
+  state = pr.reset_progress_state_for_tests()
+  state.set_fill_block("claim_none")
+  lines = state.emit_lines(
+    band_ratios={
+      "ingest_hot": {"inflight": 2, "queued": 9},
+      "ingest_catchup": {"inflight": 1, "queued": 4},
+      "append": {"inflight": 1, "queued": 3},
+      "discover": {"inflight": 1, "queued": 1},
+      "day_close": {"inflight": 4, "queued": 61},
+    },
+    busy_kinds=["ingest", "append", "discover"],
+    census_inflight={"day_close": 2},
+    queue_depth_now={},
+    oldest_day="2025-05-05",
+    oldest_age_s=86400,
+    extra_meters={"rss_mib": 12},
+  )
+  status = [ln for ln in lines if ln.startswith("queue_orchestrator status ")]
+  assert len(status) == 1
+  keys = {t.split("=", 1)[0] for t in status[0].split()[2:]}
+  assert keys >= {
+    "ingest_hot",
+    "ingest_catchup",
+    "oldest_day",
+    "oldest_age_s",
+    "orphan_inflight",
+    "rss_mib",
+  }
+  assert not keys & {"append", "discover", "day_close", "busy", "fill_block"}
+  assert state.fill_block() == "claim_none"

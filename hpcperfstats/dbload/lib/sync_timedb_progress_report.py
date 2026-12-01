@@ -525,24 +525,29 @@ def format_status_line(
   oldest_age_s: int | None = None,
   undated: Mapping[str, int] | None = None,
   dead_letter_by_kind: Mapping[str, int] | None = None,
-  fill_block: str | None = None,
   extra_meters: Mapping[str, float] | None = None,
   archive_backlog: Mapping[str, int] | None = None,
 ) -> str:
   """
   Format omit-zeros ``queue_orchestrator status`` footer (always one line).
 
+  The footer carries only what the 60 s census line does not: the ingest
+  hot/catch-up bands, queue deltas, the oldest queued day, orphan inflight,
+  undated dead letters, supervisor meters and the archive backlog. The
+  per-kind ``append=`` / ``discover=`` / ``day_close=`` ratios, ``busy=``
+  and ``fill_block=`` are on the census line only.
+
   Args:
     band_ratios (Mapping[str, Mapping[str, int]]): Name ->
       ``{"inflight": n, "queued": n}``.
     queue_deltas (Mapping[str, int]): Queued-depth delta vs window start.
-    busy_kinds (Iterable[str]): Local busy kinds.
+    busy_kinds (Iterable[str]): Local busy kinds (excluded from
+      ``orphan_inflight=``; not printed).
     orphan_inflight (Mapping[str, int]): Kind -> store inflight.
     oldest_day (Optional[str]): Oldest queued day token.
     oldest_age_s (Optional[int]): Age of oldest head in seconds.
     undated (Optional[Mapping[str, int]]): Undated fallback counters.
     dead_letter_by_kind (Optional[Mapping[str, int]]): Undated dead letters.
-    fill_block (Optional[str]): Last ingest fill-block reason token.
     extra_meters (Optional[Mapping[str, float]]): Omit-zero supervisor meters
       such as store-lock totals, ``rss_mib``, and ``admit_probes``.
     archive_backlog (Optional[Mapping[str, int]]): Daily archive backlog
@@ -555,26 +560,19 @@ def format_status_line(
 
   Examples:
     >>> format_status_line(
-    ...   band_ratios={"append": {"inflight": 1, "queued": 2}},
+    ...   band_ratios={"ingest_hot": {"inflight": 1, "queued": 2}},
     ...   queue_deltas={},
     ...   busy_kinds=["append"],
-    ...   orphan_inflight={},
+    ...   orphan_inflight={"discover": 1},
     ... )
-    'queue_orchestrator status ingest_hot=0/0 ingest_catchup=0/0 append=1/2 busy=append'
+    'queue_orchestrator status ingest_hot=1/2 ingest_catchup=0/0 orphan_inflight=discover:1'
   """
   parts = ["queue_orchestrator status"]
-  for name in (
-    "ingest_hot",
-    "ingest_catchup",
-    "append",
-    "discover",
-    "day_close",
-  ):
+  for name in ("ingest_hot", "ingest_catchup"):
     entry = band_ratios.get(name) or {}
     i = int(entry.get("inflight", 0) or 0)
     q = int(entry.get("queued", 0) or 0)
-    if name in ("ingest_hot", "ingest_catchup") or i or q:
-      parts.append(f"{name}={i}/{q}")
+    parts.append(f"{name}={i}/{q}")
   for name, delta in sorted(queue_deltas.items()):
     d = int(delta or 0)
     if d == 0:
@@ -587,11 +585,6 @@ def format_status_line(
   orphan = format_orphan_inflight(orphan_inflight, busy_kinds)
   if orphan:
     parts.append(orphan)
-  busy = format_busy_token(busy_kinds)
-  if busy:
-    parts.append(busy)
-  if fill_block:
-    parts.append(f"fill_block={fill_block!s}")
   for kind, n in sorted((dead_letter_by_kind or {}).items()):
     if int(n or 0):
       parts.append(f"dead_letter_{kind}={int(n)}")
@@ -607,8 +600,6 @@ def format_status_line(
   for key, n in sorted((undated or {}).items()):
     if int(n or 0):
       parts.append(f"{key}={int(n)}")
-  if len(parts) == 1:
-    parts.append("idle")
   return " ".join(parts)
 
 
@@ -621,7 +612,7 @@ class ProgressReportState:
     _days: Calendar day -> :class:`DayActivityLedger`.
     window: :class:`WindowHealthCounters` for the open window.
     _window_started_mono: Monotonic time when the current window opened.
-    _fill_block: Latest ingest fill-block reason for status footers.
+    _fill_block: Latest ingest fill-block reason (census ``fill_block=``).
     _totals: Process-lifetime counts of ``TOTAL_KEYS`` (never reset).
   """
 
@@ -852,7 +843,6 @@ class ProgressReportState:
       undated = dict(self.window.undated)
       dead = dict(self.window.dead_letter_by_kind)
       start = dict(self.window.queue_depth_start)
-      fill_block = self._fill_block
     lines: list[str] = []
     for day, ledger in day_items:
       line = format_day_progress_line(day, ledger)
@@ -879,7 +869,6 @@ class ProgressReportState:
         oldest_age_s=oldest_age_s,
         undated=undated,
         dead_letter_by_kind=dead,
-        fill_block=fill_block,
         extra_meters=extra_meters,
         archive_backlog=archive_backlog,
       ),

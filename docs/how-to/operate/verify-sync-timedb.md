@@ -123,7 +123,7 @@ To run T1 and then T2:
 2. Grep the ingest fill state:
 
    ```bash
-   P='queue_orchestrator status |ingest fill (under-capacity'
+   P='queue_orchestrator (status|census) |ingest fill (under-capacity'
    P="$P|empty deep_queue)"
    P="$P|ingest fill skip_(fp|missing|reband) penalty"
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
