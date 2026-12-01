@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.invalid/sync_smoke/report.schema.json",
+  "title": "sync_smoke tier report",
+  "type": "object",
+  "required": ["schema_version", "meta", "summary", "findings", "components"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "meta": {
+      "type": "object",
+      "required": [
+        "tier", "deploy_id", "deploy_kind", "deploy_kind_tiers", "started_at",
+        "capture_end", "analyzed_at", "now_flag", "web_build", "pipeline_build",
+        "tier_dir", "prev_tier_dir", "log_lines", "sync_lines",
+        "unparsed_lines", "log_first", "log_last", "indicators", "group_e",
+        "restarted", "checks_run"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tier": {"enum": ["t0", "t1", "t2"]},
+        "deploy_id": {"type": "string"},
+        "deploy_kind": {"enum": ["full", "interpreter", "pool"]},
+        "deploy_kind_tiers": {"type": "array", "items": {"enum": ["t0", "t1", "t2"]}},
+        "started_at": {"$ref": "#/$defs/iso"},
+        "capture_end": {"$ref": "#/$defs/iso"},
+        "analyzed_at": {"$ref": "#/$defs/iso"},
+        "now_flag": {"type": "boolean"},
+        "web_build": {"type": ["string", "null"]},
+        "pipeline_build": {"type": ["string", "null"]},
+        "tier_dir": {"type": "string"},
+        "prev_tier_dir": {"type": ["string", "null"]},
+        "log_lines": {"type": "integer", "minimum": 0},
+        "sync_lines": {"type": "integer", "minimum": 0},
+        "unparsed_lines": {"type": "integer", "minimum": 0},
+        "log_first": {"oneOf": [{"$ref": "#/$defs/iso"}, {"type": "null"}]},
+        "log_last": {"oneOf": [{"$ref": "#/$defs/iso"}, {"type": "null"}]},
+        "indicators": {
+          "type": "object",
+          "propertyNames": {"enum": ["E1", "E2", "E3", "E4", "E7"]},
+          "additionalProperties": {"type": "boolean"}
+        },
+        "group_e": {"type": "boolean"},
+        "restarted": {"type": ["string", "null"]},
+        "checks_run": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "by_severity", "by_layer", "exit_code", "coverage"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "by_severity": {
+          "type": "object",
+          "propertyNames": {"enum": ["fail", "warn", "info", "skipped", "n/a"]},
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "by_layer": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "exit_code": {"enum": [0, 1, 2, 3]},
+        "coverage": {
+          "type": "object",
+          "required": ["required", "covered", "missing"],
+          "additionalProperties": false,
+          "properties": {
+            "required": {"type": "integer", "minimum": 0},
+            "covered": {"type": "integer", "minimum": 0},
+            "missing": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {"$ref": "https://hpcperfstats.invalid/site_smoke/report.schema.json#/$defs/finding"}
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "kind", "findings", "worst"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"enum": ["role", "external_role", "job_kind", "stage", "subsystem"]},
+          "findings": {"type": "integer", "minimum": 0},
+          "worst": {"enum": ["fail", "warn", "info", "skipped", "n/a", null]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "iso": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"}
+  }
+}
