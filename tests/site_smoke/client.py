@@ -153,6 +153,91 @@ def parse_retry_after(value: str | None, now: float | None = None) -> float:
   return max(0.0, min(RETRY_AFTER_MAX_S, seconds))
 
 
+@dataclass(frozen=True)
+class FailedRequest:
+  """The request a network error belongs to, for the NETWORK finding.
+
+  Attributes:
+    method (str): HTTP method.
+    url (str): Absolute URL including the query string.
+    role (str | None): Role whose client sent it; ``None`` when unknown.
+    elapsed_ms (float | None): Wall time of the failed attempt.
+  """
+
+  method: str
+  url: str
+  role: str | None = None
+  elapsed_ms: float | None = None
+
+
+def note_failed_request(
+  exc: requests.RequestException,
+  *,
+  method: str,
+  url: str,
+  role: str,
+  elapsed_ms: float,
+) -> None:
+  """Attach a ``FailedRequest`` to ``exc`` before ``RoleClient`` re-raises it.
+
+  ``exc.request`` (set by ``requests`` on transport errors) wins for the
+  method and URL because it carries the encoded query string.
+
+  Args:
+    exc (requests.RequestException): Error about to propagate.
+    method (str): Method passed to ``RoleClient.request``.
+    url (str): Resolved URL without the ``params`` query.
+    role (str): Client role.
+    elapsed_ms (float): Wall time of the failed attempt.
+
+  Returns:
+    None
+
+  Examples:
+    >>> err = requests.ReadTimeout("slow")
+    >>> note_failed_request(
+    ...   err, method="GET", url="https://h/", role="anon", elapsed_ms=1.04
+    ... )
+    >>> failed_request(err)
+    FailedRequest(method='GET', url='https://h/', role='anon', elapsed_ms=1.0)
+  """
+  sent = getattr(exc, "request", None)
+  exc.smoke_failed_request = FailedRequest(
+    method=(getattr(sent, "method", None) or method).upper(),
+    url=getattr(sent, "url", None) or url,
+    role=role,
+    elapsed_ms=round(elapsed_ms, 1),
+  )
+
+
+def failed_request(exc: requests.RequestException) -> FailedRequest | None:
+  """Return the request a network error belongs to, when it is known.
+
+  Uses what ``note_failed_request`` attached, else ``exc.request`` (no role
+  or timing), else ``None``. The URL is never parsed out of the message.
+
+  Args:
+    exc (requests.RequestException): Network error from a check.
+
+  Returns:
+    FailedRequest | None: Request details, or ``None``.
+
+  Examples:
+    >>> failed_request(requests.ConnectionError("refused")) is None
+    True
+    >>> sent = requests.Request("GET", "https://h/x").prepare()
+    >>> failed_request(requests.ReadTimeout(request=sent)).url
+    'https://h/x'
+  """
+  noted = getattr(exc, "smoke_failed_request", None)
+  if isinstance(noted, FailedRequest):
+    return noted
+  sent = getattr(exc, "request", None)
+  if sent is None or not getattr(sent, "url", None):
+    return None
+  return FailedRequest(method=(sent.method or "GET").upper(), url=sent.url)
+
+
 class Limiter:
   """Token-bucket rate limiter plus the run's total request cap.
 
@@ -559,11 +644,18 @@ class RoleClient:
       except requests.exceptions.SSLError:
         # TLS errors are fatal; SSLError subclasses ConnectionError.
         raise
-      except requests.ConnectionError, requests.Timeout:
+      except (requests.ConnectionError, requests.Timeout) as exc:
         if may_retry and attempt == 0:
           attempt = 1
           self.limiter.backoff(RETRY_DEFAULT_S)
           continue
+        note_failed_request(
+          exc,
+          method=method,
+          url=url,
+          role=self.role,
+          elapsed_ms=(time.perf_counter() - started) * 1000.0,
+        )
         raise
       elapsed_ms = (time.perf_counter() - started) * 1000.0
       if resp.status_code == 429:

@@ -287,3 +287,68 @@ def test_timings_record_the_requests_each_check_spent(tmp_path):
     "SPEND-THREE": 3,
     "SPEND-NONE": 0,
   }
+
+
+def test_network_finding_names_the_request_that_timed_out(tmp_path):
+  # Live T0 (hpcperfstats01/03): a ReadTimeout gave a NETWORK finding with
+  # url, role and timing_ms all null, so nobody could tell which request hung.
+  reg: dict = {}
+  url = "https://stats.example/api/jobs/42/?scope=all"
+
+  def timed_out(ctx):
+    raise requests.ReadTimeout(
+      "Read timed out. (read timeout=60.0)",
+      request=requests.Request("POST", url).prepare(),
+    )
+
+  registry.check("T-TIMEOUT", layer="api", why_live="edge", registry=reg)(
+    timed_out
+  )
+  ctx = make_ctx(tmp_path)
+  registry.run_checks(ctx, reg)
+  (finding,) = ctx.findings
+  assert finding.id == "T-TIMEOUT-NETWORK"
+  assert finding.severity == "fail"
+  assert finding.url == url
+  assert "POST" in finding.message
+  assert url in finding.message
+  assert finding.repro == f"curl -sS -i -X POST '{url}'"
+  assert finding.role is None
+  assert finding.http_status is None
+
+
+def test_network_finding_from_role_client_has_role_and_timing(tmp_path):
+  from hpcperfstats.tests.site_smoke_import import FakeAdapter
+
+  url = "https://stats.example/api/home/"
+  timeout = requests.ReadTimeout(
+    "Read timed out.", request=requests.Request("GET", url).prepare()
+  )
+  reg: dict = {}
+
+  def hangs(ctx):
+    ctx.client_for("nonstaff").get("/api/home/", retry=False)
+    return []
+
+  registry.check(
+    "T-ROLE",
+    layer="api",
+    why_live="edge",
+    needs_roles=("nonstaff",),
+    registry=reg,
+  )(hangs)
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(test_key="k" * 40),
+    adapter_factory=lambda: FakeAdapter([timeout]),
+  )
+  registry.run_checks(ctx, reg)
+  (finding,) = ctx.findings
+  assert finding.id == "T-ROLE-NETWORK"
+  assert finding.url == url
+  assert finding.role == "nonstaff"
+  assert isinstance(finding.timing_ms, float)
+  assert finding.timing_ms >= 0.0
+  assert finding.repro == (
+    f"curl -sS -i -H \"X-API-Key: $HPCPERFSTATS_API_KEY\" '{url}'"
+  )

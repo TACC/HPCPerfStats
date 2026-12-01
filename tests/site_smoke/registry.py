@@ -281,7 +281,8 @@ def run_checks(ctx: RunContext, checks: dict[str, Check]) -> None:
 
   Per check: profile/credential gaps give one ``n/a`` or ``skipped``
   finding; a check that yields nothing gets one ``info`` finding; a network
-  failure after the client's retry is a ``fail`` (``fault_layer=api_error``);
+  failure after the client's retry is a ``fail`` (``fault_layer=api_error``)
+  carrying the failed request's url, role, timing and repro when known;
   any other exception is a ``fail`` in layer ``harness``; once the request
   cap is hit every remaining check is ``skipped``. ``HarnessError``
   propagates (exit 3). Findings without ``covers`` inherit the check's.
@@ -299,7 +300,8 @@ def run_checks(ctx: RunContext, checks: dict[str, Check]) -> None:
   Examples:
     >>> run_checks(ctx, load_all_checks())  # doctest: +SKIP
   """
-  from site_smoke.client import CapExceeded
+  from site_smoke.checks.api import repro_curl
+  from site_smoke.client import CapExceeded, failed_request
 
   cap_hit = False
   for chk in select_checks(checks, ctx.config.tier):
@@ -326,9 +328,16 @@ def run_checks(ctx: RunContext, checks: dict[str, Check]) -> None:
       ctx.emit(_gap_finding(chk, "skipped", f"request cap reached: {exc}"))
       emitted += 1
     except requests.RequestException as exc:
-      failed = _gap_finding(chk, "fail", f"network error: {exc}")
+      sent = failed_request(exc)
+      where = f" ({sent.method} {sent.url})" if sent else ""
+      failed = _gap_finding(chk, "fail", f"network error{where}: {exc}")
       failed.id = f"{chk.id}-NETWORK"
       failed.fault_layer = "api_error"
+      if sent is not None:
+        failed.url = sent.url
+        failed.role = sent.role
+        failed.timing_ms = sent.elapsed_ms
+        failed.repro = repro_curl(sent.method, sent.url, sent.role)
       ctx.emit(failed)
       emitted += 1
     except Exception as exc:  # one broken check must not stop the run
