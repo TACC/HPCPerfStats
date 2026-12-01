@@ -27,6 +27,8 @@ Attributes:
   _SNAPSHOT_FAILED: Process flag; a failed snapshot forces report mode.
   DEFAULT_NEGATIVE_EXIT: Exit for unknown negative values (bounded cooldown).
   SYNC_TIMEDB_NEGATIVE_STATE_EXITS: G2 table, domain -> value -> exit edge.
+  ACTION_REQUIRED_KINDS: ``kind=`` values of the ``ACTION_REQUIRED`` prefix
+    on terminal lines that need an operator.
 """
 
 from __future__ import annotations
@@ -365,3 +367,38 @@ def negative_state_exit(domain: str, value: str) -> str:
   return SYNC_TIMEDB_NEGATIVE_STATE_EXITS.get(str(domain), {}).get(
     str(value), DEFAULT_NEGATIVE_EXIT
   )
+
+
+ACTION_REQUIRED_KINDS = (
+  "dead_letter_terminal",
+  "reverify_exhausted",
+  "operator_restore_needed",
+  "legacy_gz_kept",
+)
+
+
+def action_required_tag(kind: str) -> str:
+  """
+  Return the ``ACTION_REQUIRED kind=<kind> `` prefix for an operator line.
+
+  Prefixed lines are the terminal negative states sync_timedb cannot resolve
+  on its own; the tag lets operators and the deploy smoke find them with one
+  grep. The prefix goes in front of the existing message, which keeps its
+  text and rate limit.
+
+  Args:
+    kind (str): One of ``ACTION_REQUIRED_KINDS``.
+
+  Returns:
+    str: ``ACTION_REQUIRED kind=<kind> `` (trailing space included).
+
+  Raises:
+    ValueError: When ``kind`` is not in ``ACTION_REQUIRED_KINDS``.
+
+  Examples:
+    >>> action_required_tag("legacy_gz_kept")
+    'ACTION_REQUIRED kind=legacy_gz_kept '
+  """
+  if kind not in ACTION_REQUIRED_KINDS:
+    raise ValueError(f"unknown ACTION_REQUIRED kind: {kind!r}")
+  return f"ACTION_REQUIRED kind={kind} "

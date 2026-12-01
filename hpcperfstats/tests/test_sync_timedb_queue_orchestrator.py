@@ -7179,3 +7179,136 @@ def test_boot_ready_build_token_reads_build_identity(monkeypatch, tmp_path):
   assert qo._boot_runtime_tokens().split()[0] == "build=unknown"
   ident.write_text('{"commit": "abc1234", "built_at": "2026-12-01T00:00Z"}')
   assert qo._boot_runtime_tokens().split()[0] == "build=abc1234"
+
+
+def test_action_required_tag_dead_letter_terminal():
+  """E6: a terminal day_close dead letter line carries the tag."""
+  logs: list[str] = []
+  qo._resolve_terminal_dead_letter(
+    "day_close",
+    "/d/2020-01-01.tar",
+    "/nope",
+    {"reason": "seal_guard_after_merge"},
+    log_fn=lambda msg, **k: logs.append(str(msg)),
+  )
+  assert logs == [
+    "ACTION_REQUIRED kind=dead_letter_terminal ERROR: queue_orchestrator "
+    "dead_letter terminal kind=day_close identity=/d/2020-01-01.tar "
+    "reason=seal_guard_after_merge (day stays in census)"
+  ]
+
+
+def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
+  """E6: reverify_cycles exhausted carries the tag; outcome unchanged."""
+  from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  day = "2026-07-30"
+  (daily / f"{day}.tar").write_bytes(b"tar")
+  logs: list[str] = []
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
+  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+
+  class _Day:
+    def reverify_exhausted(self):
+      return True
+
+  class _Coord:
+    def __init__(self, **_kw):
+      pass
+
+    def phase(self, _tar_path):
+      return "verifying"
+
+    def _get_or_create_day(self, _tar_path):
+      return _Day()
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
+    _Coord,
+  )
+  outcome = qo._run_day_close_job(
+    day,
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    job_store=SyncTimedbJobStore(str(tmp_path)),
+    log_fn=lambda msg, **k: logs.append(str(msg)),
+  )
+  assert outcome == "verify_failed"
+  tagged = [ln for ln in logs if "reverify_cycles exhausted" in ln]
+  assert len(tagged) == 1
+  assert tagged[0].startswith(
+    "ACTION_REQUIRED kind=reverify_exhausted ERROR: queue_orchestrator "
+    f"day_close reverify_cycles exhausted day={day} "
+  )
+
+
+def test_action_required_tag_operator_restore_needed(tmp_path, monkeypatch):
+  """E6: only action=operator_restore_needed integrity lines are tagged."""
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_archive_helpers as ah,
+    sync_timedb_sealed_member_map as smm,
+  )
+
+  lines: list[str] = []
+  monkeypatch.setattr(smm, "log_print", lambda m, **k: lines.append(str(m)))
+  monkeypatch.setattr(
+    ah,
+    "_stream_compressed_archive_members",
+    lambda _p: (False, {}, {}, "truncated"),
+  )
+  (tmp_path / "2026-01-01.tar.zst").write_bytes(b"zst")
+  (tmp_path / "2026-01-02.tar.zst").write_bytes(b"zst")
+  (tmp_path / "2026-01-02.tar").write_bytes(b"tar")
+  first = smm.sealed_integrity_sweep_once(str(tmp_path), log_fn=None)
+  second = smm.sealed_integrity_sweep_once(str(tmp_path), log_fn=None)
+  assert first["action"] == "operator_restore_needed"
+  assert second["action"] == "reseal_from_tar"
+  assert len(lines) == 2
+  assert lines[0].startswith(
+    "ACTION_REQUIRED kind=operator_restore_needed ERROR: sealed integrity "
+    "sweep failed path="
+  )
+  assert lines[1].startswith("ERROR: sealed integrity sweep failed path=")
+
+
+def test_action_required_tag_legacy_gz_kept_keeps_rate_limit():
+  """E6: legacy gz kept is tagged and still logs once per gz identity."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  lines: list[str] = []
+  gz = f"/tag-test/{time.monotonic_ns()}.tar.gz"
+  for _ in range(3):
+    assert (
+      ah._legacy_gz_kept(
+        gz,
+        "pass2_mismatch",
+        gz_identity=(1, 2),
+        log_fn=lambda m, **k: lines.append(str(m)),
+      )
+      is False
+    )
+  assert len(lines) == 1
+  assert lines[0].startswith(
+    f"ACTION_REQUIRED kind=legacy_gz_kept ERROR legacy gz kept gz={gz} "
+    "reason=pass2_mismatch"
+  )
+
+
+def test_action_required_tag_rejects_unknown_kind():
+  """E6: the tag helper only accepts the four documented kinds."""
+  from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
+    ACTION_REQUIRED_KINDS,
+    action_required_tag,
+  )
+
+  assert ACTION_REQUIRED_KINDS == (
+    "dead_letter_terminal",
+    "reverify_exhausted",
+    "operator_restore_needed",
+    "legacy_gz_kept",
+  )
+  with pytest.raises(ValueError):
+    action_required_tag("typo")

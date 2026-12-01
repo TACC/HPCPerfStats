@@ -206,6 +206,7 @@ from hpcperfstats.dbload.lib.sync_timedb_last_exit import (
   track_last_exit,
 )
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
+  action_required_tag,
   effective_remediation_mode,
   environment_error_tag,
   is_environment_error,
@@ -3377,6 +3378,7 @@ def _run_day_close_job(
     exhausted_fn = getattr(day_state, "reverify_exhausted", None)
     if callable(exhausted_fn) and exhausted_fn():
       _log(
+        f"{action_required_tag('reverify_exhausted')}"
         f"ERROR: queue_orchestrator day_close reverify_cycles exhausted "
         f"day={day_token} (repairs keep reopening without a passing parity)",
         log_fn=log_fn,
@@ -4250,6 +4252,7 @@ def _resolve_terminal_dead_letter(
   reason = str(entry.get("reason") or "")
   if kind not in (jq.JOB_KIND_INGEST, jq.JOB_KIND_APPEND):
     _log(
+      f"{action_required_tag('dead_letter_terminal')}"
       f"ERROR: queue_orchestrator dead_letter terminal kind={kind} "
       f"identity={identity} reason={reason} (day stays in census)",
       log_fn=log_fn,

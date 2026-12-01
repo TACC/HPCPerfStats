@@ -121,6 +121,7 @@ from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   MISSING,
   READABLE,
   TRANSIENT,
+  action_required_tag,
   is_environment_error,
   stderr_reports_environment_error,
 )
@@ -9932,7 +9933,8 @@ def _legacy_gz_kept(
   log_fn: Any,
 ) -> bool:
   """
-  Log ``ERROR legacy gz kept`` once per gz identity and return False.
+  Log ``ACTION_REQUIRED kind=legacy_gz_kept ERROR legacy gz kept`` once per
+  gz identity and return False.
 
   Args:
     gz_path (str): The gz that stays on disk.
@@ -9950,6 +9952,7 @@ def _legacy_gz_kept(
   _log_once_per_key(
     _GZ_GATE_LOG_STATE,
     f"{gz_path}:{gz_identity}",
+    f"{action_required_tag('legacy_gz_kept')}"
     f"ERROR legacy gz kept gz={gz_path} reason={reason}",
     interval_s=_GZ_GATE_LOG_INTERVAL_S,
     log_fn=log_fn,

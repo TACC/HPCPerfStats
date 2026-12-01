@@ -81,6 +81,9 @@ from collections import OrderedDict
 from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
+  action_required_tag,
+)
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
   save_persistence_document,
@@ -980,7 +983,8 @@ def sealed_integrity_sweep_once(
   ``{daily_dir}/.sync_timedb_sealed_integrity.json`` with the readable member
   count, the expected count (from the map when present), whether an open tar
   exists (``action=reseal_from_tar``; day close then reseals, DE-9) or not
-  (``action=operator_restore_needed``), and logged at ERROR.
+  (``action=operator_restore_needed``, tagged ``ACTION_REQUIRED``), and
+  logged at ERROR.
 
   Args:
     daily_dir (str): Daily archive directory.
@@ -1034,8 +1038,13 @@ def sealed_integrity_sweep_once(
         if result["tar_present"]
         else "operator_restore_needed"
       )
+      tag = (
+        action_required_tag("operator_restore_needed")
+        if result["action"] == "operator_restore_needed"
+        else ""
+      )
       log_print(
-        f"ERROR: sealed integrity sweep failed path={sealed} "
+        f"{tag}ERROR: sealed integrity sweep failed path={sealed} "
         f"readable_members={result['readable_members']} "
         f"expected_members={result['expected_members']} "
         f"action={result['action']} err={str(err or '')[:300]!r} "
