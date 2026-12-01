@@ -20,6 +20,12 @@ Durability rules:
 Attributes:
   DEFAULT_WRITE_BEHIND_INTERVAL_S: Default coalescing interval in seconds.
   FORCE_FLUSH_TIMEOUT_S: Upper bound a forced flush waits for the writer.
+  MAX_BACKOFF_EXP: Cap on the failed-write retry exponent; the retry waits
+    ``interval_s * 2 ** min(fail_n, MAX_BACKOFF_EXP)`` after a failure.
+  _ALL_WRITERS: Weak references to every writer built (``iter_writers``);
+    no GC callbacks, dead references are pruned under the lock.
+  _ALL_WRITERS_LOCK: Guards ``_ALL_WRITERS`` (writers are built while
+    ``_REGISTRY_LOCK`` is held, so it cannot be that lock).
   _REGISTRY_LOCK: Guards the writer and store registries.
   _STORES: Entry stores by sidecar path.
   _WRITERS: Running writers, flushed at shutdown.
@@ -30,10 +36,12 @@ from __future__ import annotations
 import atexit
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from typing import Any
 
 from hpcperfstats.dbload.lib.file_locking import file_write_lock
+from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
@@ -42,9 +50,12 @@ from hpcperfstats.dbload.lib.sync_timedb_persistence import (
 
 DEFAULT_WRITE_BEHIND_INTERVAL_S = 60.0
 FORCE_FLUSH_TIMEOUT_S = 120.0
+MAX_BACKOFF_EXP = 4
 
 _WRITERS: list[WriteBehindWriter] = []
 _STORES: dict[str, WriteBehindEntryStore] = {}
+_ALL_WRITERS: list[weakref.ref[WriteBehindWriter]] = []
+_ALL_WRITERS_LOCK = threading.Lock()
 _REGISTRY_LOCK = threading.Lock()
 
 
@@ -58,11 +69,15 @@ class WriteBehindWriter:
     _cv: Condition guarding every field below.
     _dirty: True when a write is owed.
     _error: Failure from the latest write attempt.
+    _error_log_state: ``_log_once_per_key`` state for the failure ERROR.
+    _fail_n: Consecutive failed writes (0 after a success).
     _force: True when a flush was requested.
     _force_asked: Count of flush requests made.
     _force_done: Count of flush requests completed.
     _gen: Dirty-mark counter used to coalesce racing writes.
-    _last: Monotonic time of the last successful write.
+    _last: Monotonic time of the last write attempt (or of ``start``).
+    _log_lock: Serializes the rate-limited failure ERROR.
+    _ok_at: Monotonic time of the last successful write, or ``None``.
     _stop: True when ``stop`` asked the thread to exit.
     _thread: The daemon writer thread, or ``None``.
     _write_fn: Callback that performs one write.
@@ -102,8 +117,15 @@ class WriteBehindWriter:
     self._force_done = 0
     self._force_asked = 0
     self._error: BaseException | None = None
+    self._fail_n = 0
     self._last = 0.0
+    self._ok_at: float | None = None
+    self._log_lock = threading.Lock()
+    self._error_log_state: dict[str, list[float]] = {}
     self._thread: threading.Thread | None = None
+    with _ALL_WRITERS_LOCK:
+      _ALL_WRITERS[:] = [r for r in _ALL_WRITERS if r() is not None]
+      _ALL_WRITERS.append(weakref.ref(self))
 
   @property
   def dirty(self) -> bool:
@@ -118,6 +140,24 @@ class WriteBehindWriter:
       False
     """
     return self._dirty
+
+  def health(self) -> tuple[float | None, str | None]:
+    """
+    Report seconds since the last successful write and the latest error.
+
+    Returns:
+      tuple[float | None, str | None]: ``(age_s, error)``; ``age_s`` is
+        ``None`` before the first successful write and ``error`` is the
+        ``repr`` of the latest write failure, ``None`` after a success.
+
+    Examples:
+      >>> WriteBehindWriter(name="x", write_fn=lambda f: None).health()
+      (None, None)
+    """
+    with self._cv:
+      ok_at, error = self._ok_at, self._error
+    age = None if ok_at is None else time.monotonic() - ok_at
+    return age, None if error is None else repr(error)
 
   def start(self) -> None:
     """
@@ -281,12 +321,49 @@ class WriteBehindWriter:
     except BaseException as exc:
       with self._cv:
         self._error = exc
+        self._last = time.monotonic()
+        self._fail_n += 1
+        fail_n = self._fail_n
+      self._log_error(exc, fail_n)
       return
     with self._cv:
       self._error = None
-      self._last = time.monotonic()
+      self._fail_n = 0
+      self._last = self._ok_at = time.monotonic()
       if self._gen == gen:
         self._dirty = False
+
+  def _log_error(self, exc: BaseException, fail_n: int) -> None:
+    """
+    Log a failed write as ERROR, at most once per ``interval_s``.
+
+    Lines dropped inside the interval are counted and reported as
+    ``suppressed_n=`` on the next line (shared ``_log_once_per_key``).
+
+    Args:
+      exc (BaseException): The write failure.
+      fail_n (int): Consecutive failures including this one.
+
+    Returns:
+      None
+
+    Examples:
+      >>> w = WriteBehindWriter(name="x", write_fn=lambda f: None)
+      >>> w._log_error(OSError("disk full"), 1)  # doctest: +SKIP
+    """
+    from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+      _log_once_per_key,
+    )
+
+    with self._log_lock:
+      _log_once_per_key(
+        self._error_log_state,
+        self.name,
+        f"ERROR: write-behind write failed name={self.name} "
+        f"fail_n={fail_n} err={exc!r}",
+        interval_s=self.interval_s,
+        log_fn=log_print,
+      )
 
   def _main(self) -> None:
     """
@@ -312,7 +389,8 @@ class WriteBehindWriter:
               return
             break
           if self._dirty:
-            left = self.interval_s - (time.monotonic() - self._last)
+            delay = self.interval_s * 2 ** min(self._fail_n, MAX_BACKOFF_EXP)
+            left = delay - (time.monotonic() - self._last)
             if left <= 0:
               break
             self._cv.wait(left)
@@ -640,6 +718,24 @@ def flush_all_write_behind() -> None:
       writer.flush(inline_ok=True)
 
 
+def iter_writers() -> list[WriteBehindWriter]:
+  """
+  Return every live writer (started or not); collected writers drop out.
+
+  Returns:
+    list[WriteBehindWriter]: Snapshot of the weak writer registry.
+
+  Examples:
+    >>> w = WriteBehindWriter(name="x", write_fn=lambda f: None)
+    >>> w in iter_writers()
+    True
+  """
+  with _ALL_WRITERS_LOCK:
+    live = [w for w in (r() for r in _ALL_WRITERS) if w is not None]
+    _ALL_WRITERS[:] = [weakref.ref(w) for w in live]
+  return live
+
+
 def reset_write_behind_for_tests(*, flush: bool = True) -> None:
   """
   Stop all writers and forget all stores (tests; ``flush=False`` = crash).
@@ -671,6 +767,7 @@ __all__ = [
   "WriteBehindWriter",
   "flush_all_write_behind",
   "get_entry_store",
+  "iter_writers",
   "load_persistence_document",
   "reset_write_behind_for_tests",
 ]

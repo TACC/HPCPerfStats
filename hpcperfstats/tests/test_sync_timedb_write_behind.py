@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 import time
@@ -373,3 +374,208 @@ def test_two_thousand_sets_on_big_store_stay_fast_and_write_once(
   store.flush()
   assert elapsed < 1.0
   assert len(saves) == 1
+
+
+def _failing_writer(name: str, interval_s: float, attempts: list[float]):
+  def boom(force: bool) -> None:
+    attempts.append(time.monotonic())
+    raise OSError("disk full")
+
+  return wb.WriteBehindWriter(name=name, write_fn=boom, interval_s=interval_s)
+
+
+def _capture_errors(monkeypatch) -> list[str]:
+  # The ERROR helper imports sync_timedb_archive_helpers lazily; import it
+  # here so its one-time cost does not skew the attempt cadence measured.
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers  # noqa: F401
+
+  lines: list[str] = []
+  monkeypatch.setattr(
+    wb,
+    "log_print",
+    lambda msg, *a, **k: lines.append(str(msg)),
+  )
+  return lines
+
+
+def test_failing_write_retries_at_backoff_cadence_not_spinning(monkeypatch):
+  """E9: a failed write left ``_last`` at the last success, so ``_main``
+  saw the interval as elapsed and retried at once in a tight loop."""
+  _capture_errors(monkeypatch)
+  attempts: list[float] = []
+  writer = _failing_writer("t-backoff", 0.02, attempts)
+  writer.start()
+  try:
+    writer.mark_dirty()
+    time.sleep(0.8)
+  finally:
+    writer.stop(final_flush=False)
+  # 0.02 s interval, delays 0.04, 0.08, 0.16, 0.32, 0.32 ... (2**MAX_BACKOFF_EXP).
+  assert 3 <= len(attempts) <= 8, len(attempts)
+  gaps = [b - a for a, b in itertools.pairwise(attempts)]
+  assert min(gaps) >= 0.02 * 2 * 0.9, gaps
+  assert gaps[-1] >= 0.02 * 8 * 0.9, gaps
+  assert max(gaps) <= 0.02 * 2**wb.MAX_BACKOFF_EXP * 3, gaps
+
+
+def test_backoff_resets_after_a_successful_write(monkeypatch):
+  _capture_errors(monkeypatch)
+  state = {"fail": True, "calls": 0}
+
+  def flaky(force: bool) -> None:
+    state["calls"] += 1
+    if state["fail"]:
+      raise OSError("disk full")
+
+  writer = wb.WriteBehindWriter(name="t-backoff-reset", write_fn=flaky)
+  writer.interval_s = 0.02
+  writer.start()
+  try:
+    writer.mark_dirty()
+    deadline = time.monotonic() + 3.0
+    while writer._fail_n < 3 and time.monotonic() < deadline:
+      time.sleep(0.01)
+    assert writer._fail_n >= 3
+    state["fail"] = False
+    writer.flush()
+    assert writer._fail_n == 0
+    assert writer.dirty is False
+    assert writer.health()[1] is None
+  finally:
+    writer.stop(final_flush=False)
+
+
+def test_failing_write_logs_one_error_per_interval_with_suppressed_n(
+  monkeypatch,
+):
+  lines = _capture_errors(monkeypatch)
+  attempts: list[float] = []
+  writer = _failing_writer("t-suppressed", 0.5, attempts)
+  writer.start()
+  try:
+    for _ in range(5):
+      with pytest.raises(OSError):
+        writer.flush()
+    errors = [ln for ln in lines if ln.startswith("ERROR")]
+    assert len(attempts) == 5
+    assert len(errors) == 1, errors
+    assert "name=t-suppressed" in errors[0]
+    assert "fail_n=1" in errors[0]
+    assert "OSError" in errors[0]
+    assert "suppressed_n=" not in errors[0]
+    time.sleep(0.55)
+    with pytest.raises(OSError):
+      writer.flush()
+  finally:
+    writer.stop(final_flush=False)
+  errors = [ln for ln in lines if ln.startswith("ERROR")]
+  assert len(errors) == 2, errors
+  assert "suppressed_n=4" in errors[1]
+  assert "fail_n=6" in errors[1]
+
+
+def test_suppressed_state_is_per_writer(monkeypatch):
+  lines = _capture_errors(monkeypatch)
+  a = _failing_writer("t-suppressed-a", 3600.0, [])
+  b = _failing_writer("t-suppressed-b", 3600.0, [])
+  for w in (a, b):
+    with pytest.raises(OSError):
+      w.flush(inline_ok=True)
+  errors = [ln for ln in lines if ln.startswith("ERROR")]
+  assert len(errors) == 2, errors
+
+
+def test_health_before_first_write_and_after_success_and_failure(
+  monkeypatch,
+):
+  _capture_errors(monkeypatch)
+  state = {"fail": False}
+
+  def fn(force: bool) -> None:
+    if state["fail"]:
+      raise OSError("disk full")
+
+  writer = wb.WriteBehindWriter(name="t-health", write_fn=fn, interval_s=3600)
+  assert writer.health() == (None, None)
+  writer.start()
+  try:
+    assert writer.health() == (None, None)
+    writer.flush()
+    age, err = writer.health()
+    assert err is None
+    assert age is not None and 0.0 <= age < 5.0
+    time.sleep(0.05)
+    state["fail"] = True
+    with pytest.raises(OSError):
+      writer.flush()
+    age2, err2 = writer.health()
+    assert age2 is not None and age2 >= age + 0.04
+    assert err2 == repr(OSError("disk full"))
+  finally:
+    writer.stop(final_flush=False)
+
+
+def test_health_age_stays_none_while_writes_never_succeed(monkeypatch):
+  _capture_errors(monkeypatch)
+  writer = _failing_writer("t-health-grow", 0.02, [])
+  writer.start()
+  try:
+    writer.mark_dirty()
+    time.sleep(0.2)
+    age, err = writer.health()
+  finally:
+    writer.stop(final_flush=False)
+  assert age is None
+  assert err is not None and "disk full" in err
+
+
+def test_iter_writers_lists_live_writers_and_drops_collected():
+  import gc
+
+  w1 = wb.WriteBehindWriter(name="t-iter-1", write_fn=lambda f: None)
+  w2 = wb.WriteBehindWriter(name="t-iter-2", write_fn=lambda f: None)
+  live = wb.iter_writers()
+  assert isinstance(live, list)
+  assert w1 in live and w2 in live
+  del live
+  name2 = w2.name
+  del w2
+  gc.collect()
+  names = [w.name for w in wb.iter_writers()]
+  assert "t-iter-1" in names
+  assert name2 not in names
+
+
+def test_iter_writers_includes_entry_store_writers(tmp_path):
+  store = _store(tmp_path)
+  assert store._writer in wb.iter_writers()
+
+
+def test_iter_writers_is_thread_safe_under_concurrent_creation():
+  stop = threading.Event()
+  errors: list[BaseException] = []
+
+  def churn() -> None:
+    try:
+      while not stop.is_set():
+        wb.WriteBehindWriter(name="t-iter-churn", write_fn=lambda f: None)
+    except BaseException as exc:
+      errors.append(exc)
+
+  def scan() -> None:
+    try:
+      while not stop.is_set():
+        for w in wb.iter_writers():
+          w.health()
+    except BaseException as exc:
+      errors.append(exc)
+
+  threads = [threading.Thread(target=churn) for _ in range(4)]
+  threads += [threading.Thread(target=scan) for _ in range(4)]
+  for t in threads:
+    t.start()
+  time.sleep(0.5)
+  stop.set()
+  for t in threads:
+    t.join(5)
+  assert errors == []
