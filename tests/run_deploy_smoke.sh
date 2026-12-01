@@ -214,10 +214,9 @@ deploy_id_started() {
   date -u -d "${id:0:4}-${id:4:2}-${id:6:2} ${id:9:2}:${id:11:2}:${id:13:2}" +%s
 }
 
-# Run python3 -m sync_smoke suite "$@" in a one-shot container on the
-# running pipeline image (deploy root mounted read-write at DEPLOY_MOUNT).
-# Sets SUITE_OUT (its stdout) and SUITE_EXIT; returns 1 when the output has
-# no "suite: exit=" line.
+# python3 -m sync_smoke suite "$@" in a one-shot container on the running
+# pipeline image. Sets SUITE_OUT (its stdout) and SUITE_EXIT; returns 1 when
+# the last stdout line is not "suite: exit=<n>".
 run_suite() {
   local rc=0 last
   SUITE_OUT="$(timeout "$SUITE_TIMEOUT_SEC" podman run --rm --network none \
@@ -256,7 +255,6 @@ project_args() {
   [[ -z "$PROJECT" ]] || printf '%s\n' --project "$PROJECT"
 }
 
-# Systemd units are used only by root runs without --project.
 use_systemd() {
   [[ "$UID_NUM" == 0 && -z "$PROJECT" ]]
 }

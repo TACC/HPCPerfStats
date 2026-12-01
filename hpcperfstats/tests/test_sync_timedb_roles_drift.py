@@ -31,7 +31,7 @@ _SHARED = tuple(
 )
 _QO = _LIB / "sync_timedb_queue_orchestrator.py"
 
-# Role call sites whose role is a parameter, not a literal: the pool, executor
+# Role call sites that take the role as a parameter: the pool, executor
 # and writer classes pass the role their constructor got (the constructor
 # call sites are scanned), and the helpers forward their argument.
 _DYNAMIC_ROLE_SITES = {

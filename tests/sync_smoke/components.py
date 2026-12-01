@@ -17,7 +17,7 @@ and the persistence stack, too heavy for the analyzer); the drift tests in
 ``live_constants`` imports the code module lazily, so a missing package is a
 harness finding instead of a crash.
 
-Stdlib only: the analyzer runs it under ``python3 -I`` in the pipeline image.
+Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
   COORD_IDLE_FAIL_S (float): E7 ``coord_idle_s`` above this fails.
@@ -281,7 +281,7 @@ class Component:
     return any(p.search(message) for p in self._log_res)
 
   def is_fail_line(self, message: str) -> bool:
-    """Return True when ``message`` is a line Group G grades fail.
+    """Return True when ``message`` is a line ``SYNC-COMPONENT-ERROR`` fails.
 
     Args:
       message (str): Log message.

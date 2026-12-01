@@ -860,8 +860,8 @@ def _shard_flags(path: str, size: int) -> tuple[bool, dict | None]:
   """Return a members shard's ``degraded`` flag and ``day_skip`` payload.
 
   Small shards are parsed in full; larger ones are read at head and tail
-  (``persist_day`` writes the flags after ``identities``; a compact
-  sorted-key writer would put them first).
+  (``persist_day`` writes the flags after ``identities``; the head covers
+  a writer that puts them first).
 
   Args:
     path (str): Shard JSON path.

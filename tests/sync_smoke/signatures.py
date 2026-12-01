@@ -18,7 +18,7 @@ Drift rules (``hpcperfstats/tests/test_sync_smoke_signatures.py``):
 - ``literal`` is a substring of every line ``regex`` matches (the parser
   tests it before running the regex), and ``example`` matches ``regex``.
 
-Stdlib only: the analyzer runs it under ``python3 -I`` in the pipeline image.
+Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
   SD (str): Stall-signatures reference, checkout-relative.
@@ -89,7 +89,7 @@ class Signature:
       modules that emit the literal.
     parent (str | None): For a token, the id of the line that carries it.
     trigger (str): For a forbidden line, one of ``TRIGGERS``.
-    example (str): A message the regex matches (empty for tokens).
+    example (str): A message the regex matches.
     note (str): Why the entry exists or where external text comes from.
     pattern (re.Pattern[str]): ``regex`` compiled once.
   """

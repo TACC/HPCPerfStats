@@ -13,7 +13,7 @@ the main process start time moved, E3 ``uptime_s`` fell, or a
 ``boot_ready`` line appears in a T1/T2 window) is rebaselined: diffs of
 in-memory counters start from the first census line of its own window.
 
-Stdlib only: the analyzer runs it under ``python3 -I`` in the pipeline image.
+Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
   DEPLOY_ID_RE (re.Pattern[str]): ``<UTC StartedAt YYYYMMDDTHHMMSSZ>-<image

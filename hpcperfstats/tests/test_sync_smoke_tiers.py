@@ -6,7 +6,7 @@ without Group E). Lines use the contract formats of the E items, built as
 ``podman logs --timestamps`` text and parsed by ``logparse``.
 ``test_every_check_id_is_tested`` keeps this module in step with
 ``tiers.CHECK_IDS``. ``make_ctx`` and the line builders are shared with the
-other ``test_sync_smoke_*`` modules of this leaf.
+other ``test_sync_smoke_*`` modules.
 """
 
 from __future__ import annotations
@@ -184,7 +184,7 @@ def test_one_orchestrator():
   assert sev(run(cid, make_ctx(facts=two))) == {"fail"}
   assert sev(run(cid, make_ctx(facts=procs(mains=0)))) == {"fail"}
   assert sev(run(cid, make_ctx(facts=None))) == {"skipped"}
-  # fallback: E1 flock=held when the process census is missing
+  # Falls back to E1 flock=held when the process census is missing.
   assert sev(run(cid, make_ctx([boot()], facts=None))) == {"info"}
   cli = main_row(pid=50, role="untitled", cmdline="sync_timedb_archive.py x")
   out = run(cid, make_ctx(facts=procs(main_row(), cli, mains=1)))
@@ -200,10 +200,10 @@ def test_boot_ready():
   ]
   assert sev(run(cid, make_ctx(logging, end=BASE + 60))) == {"warn"}
   assert sev(run(cid, make_ctx(logging, end=BASE + 900))) == {"fail"}
-  # fallback on an image without Group E: boot discover seen=
+  # Without Group E the check falls back to boot discover seen=.
   old = [line(5, "main", "queue_orchestrator boot discover seen=6 ingest=1")]
   assert sev(run(cid, make_ctx(old))) == {"info"}
-  # not enough data: the log starts long after StartedAt
+  # Skipped when the log starts long after StartedAt.
   assert sev(run(cid, make_ctx([census(4000)]))) == {"skipped"}
 
 
@@ -213,7 +213,7 @@ def test_abi():
   bad = procs(main_row(exe="/usr/bin/python3.12"))
   assert sev(run(cid, make_ctx(facts=bad))) == {"fail"}
   assert sev(run(cid, make_ctx([boot().replace("gil=0", "gil=1")]))) == {"fail"}
-  # fallback: the python_abi startup line
+  # Falls back to the python_abi startup line.
   abi = "python_abi executable=/opt/python3.14t/bin/python3.14t"
   ok = [line(1, "main", f"{abi} Py_GIL_DISABLED=1")]
   gil = [line(1, "main", f"{abi} Py_GIL_DISABLED=0")]
@@ -229,7 +229,7 @@ def test_job_store():
   assert sev(run(cid, make_ctx([boot(js="absent")]))) == {"fail"}
   rebuilt = line(6, "main", "queue_orchestrator day_remainder rebuilt ingest=1")
   assert sev(run(cid, make_ctx([boot(js="absent"), rebuilt]))) == {"info"}
-  # fallback: the facts job store section
+  # Falls back to the facts job store section.
   present = {"job_store": {"present": True}}
   absent = {"job_store": {"present": False}}
   assert sev(run(cid, make_ctx(facts=present))) == {"info"}
@@ -245,7 +245,7 @@ def test_roles():
   ]
   assert sev(run(cid, make_ctx(starts))) == {"info"}
   assert sev(run(cid, make_ctx(starts[1:]))) == {"fail"}
-  # fallback: log prefixes; a missing one is only a warn there
+  # Falls back to log prefixes, where a missing one is only a warn.
   prefixes = [line(1, r, "hello") for r in C.REQUIRED_ROLES]
   assert sev(run(cid, make_ctx(prefixes))) == {"info"}
   assert sev(run(cid, make_ctx(prefixes[1:]))) == {"warn"}
@@ -329,7 +329,7 @@ def test_dayclose_cadence():
   assert sev(run(cid, make_ctx(dead, **kw))) == {"fail"}
   none = [status(1, days_age_eligible=0)]
   assert sev(run(cid, make_ctx(none, tier="t1"))) == {"n/a"}
-  # fallback: progress complete= and the facts days_open
+  # Falls back to progress complete= and the facts days_open.
   old = [census(2), progress(3, "2026-11-01", complete=1)]
   facts = daily(1, ["2026-11-01"])
   assert sev(run(cid, make_ctx(old, tier="t1", facts=facts))) == {"info"}
@@ -352,7 +352,7 @@ def test_archive_drain():
   assert sev(run(cid, make_ctx([status(1, open_tar=7)], **kw))) == {"info"}
   assert sev(run(cid, make_ctx([status(1, open_tar=12)], **kw))) == {"warn"}
   assert sev(run(cid, make_ctx([status(1, open_tar=0)], **kw))) == {"n/a"}
-  # fallback: facts daily_archive open_tar vs the previous tier's facts
+  # Falls back to facts daily_archive open_tar vs the previous tier's facts.
   flat = make_ctx(tier="t1", facts=daily(5), prev_facts=daily(5))
   assert sev(run(cid, flat)) == {"warn"}
   assert sev(run(cid, make_ctx(tier="t1", facts=daily(5)))) == {"skipped"}
@@ -387,7 +387,7 @@ def test_t2_advance():
   assert sev(run(cid, make_ctx(tier="t2"))) == {"skipped"}
   space = {"statvfs": {"archive_dir": {"avail_pct": 3.0}}}
   assert sev(run(cid, make_ctx(up, facts=space, **kw))) == {"info", "warn"}
-  # rebaseline: after a restart the totals restart from this window
+  # After a restart the totals rebaseline from this window.
   reset = [census(1, total_completed=5), census(61, total_completed=9)]
   assert sev(run(cid, make_ctx(reset, restarted="uptime fell", **kw))) == {
     "info"
@@ -405,7 +405,7 @@ def test_operator_action():
   )
   out = run(cid, make_ctx([tagged], tier="t1"))
   assert sev(out) == {"fail"} and "2026-11-01" in out[0].message
-  # fallback: the untagged source lines (reseal_from_tar is no action)
+  # Falls back to the untagged source lines (reseal_from_tar is no action).
   untagged = [
     line(
       1,
@@ -508,7 +508,7 @@ def test_coord_idle():
   assert "role:append-coordinator" not in out[-1].covers
   back = [hung[0], census(61, coord_idle_s="ingest:1,append:2,day_close:1")]
   assert sev(run(cid, make_ctx(back)), "SYNC-COORD-IDLE-") == {"warn"}
-  # fallback: no E7 -> n/a for every coordinator
+  # Without E7 every coordinator is n/a.
   out = run(cid, make_ctx([census(1)]))
   assert sev(out) == {"n/a"} and len(out[0].covers) == 3
 
@@ -526,7 +526,7 @@ def test_stage_stuck():
   old = [census(1, dc_stage="2026-11-01:seal:30000:5")]
   assert sev(run(cid, make_ctx(old)), "SYNC-STAGE-STUCK-") == {"warn"}
   assert sev(run(cid, make_ctx([census(1, dc_stage="-")]))) == {"info"}
-  # fallback: stage_enter with no exit, age only
+  # Falls back to stage_enter with no exit, age only.
   enter = line(
     1,
     "day-close",
@@ -555,10 +555,10 @@ def test_queue_not_draining():
     "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP",
     "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER",
   }
-  # not enough data: one census and no previous tier
+  # Skipped with one census and no previous tier.
   only = make_ctx([census(1, populate_q="2/0")], tier="t1")
   assert sev(run(cid, only), "SYNC-QUEUE-NOT-DRAINING-POPULATE") == {"skipped"}
-  # fallback: facts dead_letters live; populate and sealed map n/a
+  # Falls back to facts for dead_letters; populate and sealed map n/a.
   out = run(
     cid,
     make_ctx(

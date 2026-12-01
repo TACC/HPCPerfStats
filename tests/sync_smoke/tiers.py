@@ -12,9 +12,9 @@ registry's components for their id (``components.attach_covers``).
 
 ``CHECKS`` lists every check with the tiers that run it; ``select_checks``
 picks a tier's checks and ``deploy_kind_tiers`` the tiers a deploy kind
-schedules (interpreter-only redeploy T0; pool-size change T0 + T1).
+schedules (``DEPLOY_KINDS``; interpreter-only and pool redeploys run fewer).
 
-Stdlib only: the analyzer runs it under ``python3 -I`` in the pipeline image.
+Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
   PASS_TAG (str): Tag that marks a passing ``info`` finding.
@@ -682,7 +682,7 @@ def check_one_orchestrator(ctx: TierContext) -> list[Finding]:
     ctx (TierContext): Tier inputs.
 
   Returns:
-    list[Finding]: Fail on 0 or more than one main or flock holder.
+    list[Finding]: Fail unless one main and at most one flock holder.
 
   Examples:
     >>> check_one_orchestrator(ctx(facts=None, records=[]))  # doctest: +SKIP
@@ -1051,7 +1051,7 @@ def check_previous_exit(ctx: TierContext) -> list[Finding]:
     ctx (TierContext): Tier inputs.
 
   Returns:
-    list[Finding]: Graded per the plan's previous-exit table.
+    list[Finding]: Graded by ``previous_exit`` and the exit code / reason.
 
   Examples:
     >>> check_previous_exit(ctx(records=[]))  # doctest: +SKIP
@@ -1473,8 +1473,8 @@ def check_t2_advance(ctx: TierContext) -> list[Finding]:
 def check_operator_action(ctx: TierContext) -> list[Finding]:
   """``SYNC-OPERATOR-ACTION``: lines that need an operator (E6).
 
-  Source: ``ACTION_REQUIRED kind=`` tags; fallback the four untagged
-  source lines (terminal dead letter, reverify exhausted, integrity
+  Source: ``ACTION_REQUIRED kind=`` tags; fallback the untagged
+  ``ACTION_SOURCES`` lines (terminal dead letter, reverify exhausted, integrity
   ``operator_restore_needed``, legacy gz kept).
 
   Args:

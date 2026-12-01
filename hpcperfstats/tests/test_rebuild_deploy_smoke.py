@@ -414,7 +414,7 @@ def test_rebuild_deploy_smoke_default_run_pre_deploys_then_follows_t0(
   pre = _first(log, "systemctl list-units")
   build = _first(log, "podman build")
   assert pre < build
-  # No stored key and no terminal: one WARN, no mint.
+  # With no stored key and no terminal it warns once and mints nothing.
   assert "no stored non-staff test key and no TTY" in out
   assert not any(line.startswith("site ") for line in log)
   run = _first(log, "systemd-run ")
@@ -428,7 +428,8 @@ def test_rebuild_deploy_smoke_default_run_pre_deploys_then_follows_t0(
   assert _first(log, "deploy-identity") < run
   rec = _systemd_run(rebuild)
   assert rec["argv"] == _t0_argv(rebuild)
-  # Own session: a terminal's Ctrl-C or hangup never reaches it or the unit.
+  # systemd-run runs in its own session, so a terminal's Ctrl-C or hangup
+  # never reaches it or the unit.
   assert rec["sid"] != rec["parent_sid"]
   assert f"journalctl -fu {UNIT}" in log
   assert (rebuild.state / "journalctl_killed").exists()

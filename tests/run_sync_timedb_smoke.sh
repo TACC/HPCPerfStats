@@ -5,16 +5,10 @@
 # flock and podman only (no host python or jq). Usually started by
 # tests/run_deploy_smoke.sh, which owns the deploy dir and suite.json.
 #
-# Steps: refuse unless root (non-root only with the hidden --project for the
-# rootless self-test); discover the pipeline (and web) containers with
-# podman ps; read the pipeline StartedAt and image ID; at T0 wait until
-# StartedAt + T0_WAIT_SEC unless --now, without the lock; take the shared
-# smoke lock (flock -n, then flock -w LOCK_WAIT_SEC, else HARNESS-BUSY) for
-# capture and analysis only; write <tier dir>/pipeline.log (podman logs
-# --timestamps --since StartedAt at T0, else the previous tier's capture
-# end), <tier dir>/log_capture_end and <tier dir>/facts.json (podman exec
-# collect_facts.py); run python3 -m sync_smoke analyze with tests/sync_smoke
-# and tests/site_smoke bind-mounted read-only and the deploy dir read-write.
+# The T0 start delay runs without the lock; the shared smoke lock covers
+# capture and analysis only. A tier's pipeline.log starts at the previous
+# tier's log_capture_end (pipeline StartedAt at T0). Non-root runs need the
+# hidden --project (rootless self-test).
 #
 # Last stdout line: sync-smoke: exit=<n> tier=<t> report=<tier dir>/report.json
 # Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
@@ -174,7 +168,6 @@ default_prev_tier_dir() {
 main() {
   parse_args "$@"
 
-  # 1. Root, checkout, harness files, deploy dir.
   local uid checkout
   uid="$(id -u)"
   checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -207,7 +200,6 @@ main() {
     prev_name="${PREV_TIER_DIR##*/}"
   fi
 
-  # 2. Pipeline container, StartedAt, image.
   discover_containers
   local inspect started image
   inspect="$(podman inspect -f '{{.State.StartedAt.Unix}} {{.Image}}' \
@@ -218,7 +210,7 @@ main() {
   [[ "$image" =~ ^[0-9a-f]{64}$ ]] ||
     die PIPELINE-INSPECT "cannot read the image ID of ${pipeline}"
 
-  # 3. T0 start delay, without the lock (a manual site smoke may run).
+  # T0 start delay, before the lock so a manual site smoke can run meanwhile.
   if [[ "$TIER" == t0 ]] && ((!NOW)); then
     local remaining=$((started + T0_WAIT_SEC - $(date +%s)))
     if ((remaining > 0)); then
@@ -227,7 +219,6 @@ main() {
     fi
   fi
 
-  # 4. Shared smoke lock for capture and analysis.
   local lock
   if [[ "$uid" == 0 ]]; then
     lock="${HPC_SITE_SMOKE_LOCK:-/run/hpcperfstats-site-smoke.lock}"
@@ -241,7 +232,6 @@ main() {
       die BUSY "another smoke run still holds ${lock} after $((LOCK_WAIT_SEC / 60)) min"
   fi
 
-  # 5. Capture: full log stream since the window start, then facts.
   [[ ! -L "$tier_dir" ]] || die DEPLOY-DIR "${tier_dir} is a symlink"
   [[ -d "$tier_dir" ]] || mkdir -m 700 -- "$tier_dir"
   local since="$started" prev_end=""
@@ -271,7 +261,6 @@ main() {
     log "WARN facts collection in ${pipeline} failed; the analyzer reports it"
   fi
 
-  # 6. Analysis in a one-shot container on the running pipeline image.
   local selinux=Disabled bind_opt=rbind
   if command -v getenforce >/dev/null 2>&1; then
     selinux="$(getenforce 2>/dev/null)" || selinux=unknown

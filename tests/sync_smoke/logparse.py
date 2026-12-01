@@ -12,7 +12,7 @@ claims is ``error`` or ``warn`` by its leading severity word, else
 ``other``. Tokens are every ``key=value`` in the message, order-free
 (the first occurrence of a key wins).
 
-Stdlib only: the analyzer runs it under ``python3 -I`` in the pipeline image.
+Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
   KIND_PRECEDENCE (tuple[str, ...]): Record kinds, most specific first.
