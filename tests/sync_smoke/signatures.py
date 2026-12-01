@@ -451,6 +451,16 @@ SIGNATURES: tuple[Signature, ...] = (
     tiers=("t0",),
   ),
   _line(
+    "DISCOVER-SEEN",
+    "other",
+    "queue_orchestrator discover seen=",
+    _SUMMARY,
+    regex=r"queue_orchestrator discover seen=(?P<seen>\d+)",
+    example="queue_orchestrator discover seen=12 ingest=3 append=0"
+    " day_close=0 skipped=9 daily_scan_day_close=0",
+    note="periodic rescan summary; the boot pass logs BOOT-DISCOVER",
+  ),
+  _line(
     "PYTHON-ABI",
     "other",
     "python_abi executable=",

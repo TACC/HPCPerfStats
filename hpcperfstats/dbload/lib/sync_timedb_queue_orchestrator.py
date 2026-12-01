@@ -1212,7 +1212,10 @@ def _boot_stream_discover(
   this call does **not** mean caught up. ``mtime_days`` is the scan window from the
   claimed discover identity (or caller fallback): a positive value is the
   incremental rescan (boot first pass and periodic reconstruct); ``None`` is the
-  whole-archive catch-up. Append skip-complete uses
+  whole-archive catch-up. The summary line reads ``queue_orchestrator boot
+  discover seen=`` during the boot pass (while ``_BOOT_FULL_DISCOVER_PENDING``
+  is set) and ``queue_orchestrator discover seen=`` on later rescans.
+  Append skip-complete uses
   :func:`jr.discover_append_is_complete` (warm members store / open-tar only;
   never ``populate_and_wait``).
 
@@ -1281,8 +1284,15 @@ def _boot_stream_discover(
     rescan_s = time.monotonic() - rescan_t0
     if rescan_s > 0.0:
       rescan_tok = f" rescan_s={rescan_s:.3f}"
+  # Walks before the boot whole-archive walk ends are the boot pass; every
+  # later walk is a periodic rescan.
+  head = (
+    "queue_orchestrator boot discover seen="
+    if _BOOT_FULL_DISCOVER_PENDING.is_set()
+    else "queue_orchestrator discover seen="
+  )
   _log(
-    f"queue_orchestrator boot discover seen={stats.seen} ingest={stats.enqueued_ingest} append={stats.enqueued_append} day_close={stats.enqueued_day_close} skipped={stats.skipped_complete} daily_scan_day_close={day_n}{rescan_tok}",
+    f"{head}{stats.seen} ingest={stats.enqueued_ingest} append={stats.enqueued_append} day_close={stats.enqueued_day_close} skipped={stats.skipped_complete} daily_scan_day_close={day_n}{rescan_tok}",
     log_fn=log_fn,
   )
   return stats

@@ -8044,3 +8044,35 @@ def test_f2_row4_vacate_carries_claim_fields_and_held_s(tmp_path, monkeypatch):
   vacates = [ln for ln in logs if "day_close vacate" in ln]
   assert len(vacates) == 1 and "held_s=" in vacates[0]
   assert "outcome=yielded" in vacates[0]
+
+
+def test_f2_row7_boot_pass_says_boot_discover_rescans_say_discover(
+  tmp_path, monkeypatch
+):
+  """F2 row 7: ``boot discover seen=`` only on the boot pass."""
+
+  class _C:
+    def zadd(self, *a, **k):
+      return 0
+
+    def rpush(self, *a, **k):
+      return 0
+
+  def _walk(boot: bool) -> list[str]:
+    logs: list[str] = []
+    monkeypatch.setattr(qo._BOOT_FULL_DISCOVER_PENDING, "is_set", lambda: boot)
+    qo._boot_stream_discover(
+      _C(),
+      str(tmp_path / "archive"),
+      tgz_archive_dir=str(tmp_path / "daily"),
+      log_fn=lambda msg, **k: logs.append(str(msg)),
+      mtime_days=1,
+    )
+    return [ln for ln in logs if "discover seen=" in ln]
+
+  assert [ln.split(" seen=")[0] for ln in _walk(True)] == [
+    "queue_orchestrator boot discover"
+  ]
+  assert [ln.split(" seen=")[0] for ln in _walk(False)] == [
+    "queue_orchestrator discover"
+  ]
