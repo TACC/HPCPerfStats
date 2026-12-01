@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.local/sync_smoke/suite_schema.json",
+  "title": "Deploy smoke suite state (test_runs/deploy_smoke/<deploy_id>/suite.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "deploy_id",
+    "pipeline_image",
+    "started_at",
+    "deploy_kind",
+    "created_at",
+    "t0",
+    "t1",
+    "t2",
+    "exit",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "deploy_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$"
+    },
+    "pipeline_image": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "started_at": {"$ref": "#/$defs/iso"},
+    "deploy_kind": {"enum": ["full", "interpreter", "pool"]},
+    "created_at": {"$ref": "#/$defs/iso"},
+    "t0": {"$ref": "#/$defs/tier"},
+    "t1": {"$ref": "#/$defs/tier"},
+    "t2": {"$ref": "#/$defs/tier"},
+    "exit": {"$ref": "#/$defs/exit"},
+    "notes": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "iso": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "iso_or_null": {
+      "oneOf": [{"$ref": "#/$defs/iso"}, {"type": "null"}]
+    },
+    "exit": {"type": "integer", "minimum": 0, "maximum": 3},
+    "exit_or_null": {
+      "oneOf": [{"$ref": "#/$defs/exit"}, {"type": "null"}]
+    },
+    "rel_dir_or_null": {
+      "oneOf": [
+        {"type": "string", "pattern": "^(site|sync)_t[012]$"},
+        {"type": "null"}
+      ]
+    },
+    "tier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "due_at",
+        "started_at",
+        "finished_at",
+        "unit",
+        "site",
+        "sync",
+        "exit"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "scheduled",
+            "running",
+            "done",
+            "superseded",
+            "skipped",
+            "overdue"
+          ]
+        },
+        "due_at": {"$ref": "#/$defs/iso_or_null"},
+        "started_at": {"$ref": "#/$defs/iso_or_null"},
+        "finished_at": {"$ref": "#/$defs/iso_or_null"},
+        "unit": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^hpcperfstats-deploy-smoke-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}-t[012]$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "site": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["exit", "report_dir", "skipped_reason"],
+          "properties": {
+            "exit": {"$ref": "#/$defs/exit_or_null"},
+            "report_dir": {"$ref": "#/$defs/rel_dir_or_null"},
+            "skipped_reason": {
+              "oneOf": [{"type": "string"}, {"type": "null"}]
+            }
+          }
+        },
+        "sync": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["exit", "report_dir"],
+          "properties": {
+            "exit": {"$ref": "#/$defs/exit_or_null"},
+            "report_dir": {"$ref": "#/$defs/rel_dir_or_null"}
+          }
+        },
+        "exit": {"$ref": "#/$defs/exit_or_null"}
+      }
+    }
+  }
+}
