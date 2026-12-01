@@ -3831,6 +3831,8 @@ def _run_day_close_job(
         result="ok",
         reason="deferred_raw_not_in_tar" if seal_deferred else "",
       )
+      if not seal_deferred:
+        progress.record(day_token, "sealed", 1)
 
     # H19 append_idle already answered remaining; do not re-find at post-seal
     # (01 2026-09-26: hung on has_closed after seal exit, before post_seal).
@@ -3945,6 +3947,8 @@ def _run_day_close_job(
         result="fail" if failed else "ok",
         reason="seal_failed" if failed else "reseal_after_delete",
       )
+      if not failed:
+        progress.record(day_token, "sealed", 1)
       if os.path.isfile(tar_path) or os.path.isfile(zst_path):
         _stage_enter("post_seal_verify")
         try:

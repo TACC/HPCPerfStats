@@ -245,11 +245,6 @@ def test_resolve_oldest_queued_day_from_day_close_tar_path():
   assert age == 86400
 
 
-# Day keys listed in _DAY_COUNTER_KEYS whose recording call is added by another
-# leaf of the sync-smoke-suite plan. ``sealed`` is recorded at the seal ok exit
-# in sync_timedb_queue_orchestrator.py by leaf L1a, which empties this set.
-PENDING_CALLERS = frozenset({"sealed"})
-
 _DBLOAD_DIR = Path(pr.__file__).resolve().parent.parent
 
 
@@ -328,9 +323,7 @@ def test_day_counter_keys_every_key_has_a_caller():
   sites = _recorded_day_keys()
   keys = list(pr._DAY_COUNTER_KEYS)
   assert len(keys) == len(set(keys)), "duplicate _DAY_COUNTER_KEYS entries"
-  stale = sorted(PENDING_CALLERS & set(sites))
-  assert not stale, f"remove from PENDING_CALLERS, now recorded: {stale}"
-  orphans = sorted(set(keys) - set(sites) - PENDING_CALLERS)
+  orphans = sorted(set(keys) - set(sites))
   assert not orphans, f"_DAY_COUNTER_KEYS with no caller: {orphans}"
 
 
