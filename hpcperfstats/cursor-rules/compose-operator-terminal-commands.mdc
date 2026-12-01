@@ -411,6 +411,15 @@ A monitor correctness block wrapped prep and verify in `if timeout … $PREP …
 |----|-------|
 | In the node block, before the build: `CM=$(ls -d /opt/apps/cmake/*/bin 2>/dev/null \| sort -V \| tail -n 1)`, then `command -v cmake >/dev/null \|\| export PATH=$PATH:$CM`, then `echo "cmake=$(command -v cmake)"` so a missing cmake shows before the build | Assume a root shell on a compute node has the build tools the dev host has (`module load` does not work as root there) |
 
+### Anti-pattern — `journalctl -b -1` for a site that "went down" (hpcperfstats01 2026-11-30)
+
+The operator said 01 "went down", and the block looked for OOM kills in the previous boot (`journalctl -k -b -1`). `last -x` showed no reboot since 2026-10-26: only the stack had stopped, so `-b -1` was a clean poweroff a month earlier and the grep found nothing. `podman logs` of the old pipeline container also saved 1 line, because the container had already been removed.
+
+| Do | Don't |
+|----|-------|
+| Check `uptime` and `last -x reboot shutdown \| head -n 6` first; search the boot that covers the outage (`journalctl -k -b 0 --since -4d`) | Assume "down" means a host reboot and read `-b -1` |
+| Read container exit state with `podman inspect <c> --format "$T"`, building `T` over short lines (`T="$T rc={{.State.ExitCode}}"`) for `OOMKilled`, `ExitCode`, `FinishedAt`; plus `podman events --since 72h --until 1s --filter event=died` | Rely on `podman logs` of a container that `up` may already have recreated |
+
 ### Anti-pattern — GPU node discovery commands (GPU field response, 2026-11-18)
 
 Four GPU-node commands failed on real nodes during the GPU discovery round:
