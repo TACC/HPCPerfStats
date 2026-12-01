@@ -1804,8 +1804,9 @@ def _persist_component(name: str) -> str:
 def check_persist(ctx: TierContext) -> list[Finding]:
   """``SYNC-PERSIST-<name>``: write-behind writers keep succeeding.
 
-  Source: E7 ``persist=<name>:<age_s>[:err]`` (fail on ``:err``, warn on
-  age above ``PERSIST_STALL_S`` while queues change) and the E9
+  Source: E7 ``persist=<name>:<age_s>[:err]``, where ``age_s`` is how
+  long a write has been owed (fail on ``:err``, warn on age above
+  ``PERSIST_STALL_S`` while queues change) and the E9
   ``write-behind write failed name=`` ERROR (fail).
 
   Args:
@@ -1849,7 +1850,7 @@ def check_persist(ctx: TierContext) -> list[Finding]:
         bad[name] = finding(fid, "fail", f"{name} last write failed", **kw)
       elif age is not None and age > C.PERSIST_STALL_S and ctx.queues_changing:
         bad[name] = finding(
-          fid, "warn", f"{name} last success {age:g}s ago", **kw
+          fid, "warn", f"{name} write owed for {age:g}s", **kw
         )
   covered = {c for f in bad.values() for c in f.covers}
   if not rows and not bad:

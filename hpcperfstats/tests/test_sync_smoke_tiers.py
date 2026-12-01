@@ -596,7 +596,15 @@ def test_persist():
     census(1, append="1/2", persist="job-store-persist:200"),
     census(61, append="1/3", persist="job-store-persist:260"),
   ]
-  assert sev(run(cid, make_ctx(stale)), "SYNC-PERSIST-") == {"warn"}
+  out = run(cid, make_ctx(stale))
+  assert sev(out, "SYNC-PERSIST-") == {"warn"}
+  assert out[0].message == "job-store-persist write owed for 260s"
+  # hpcperfstats01 T0: a clean writer reports 0 while queues move.
+  idle = [
+    census(1, append="1/2", persist="job-store-persist:0"),
+    census(61, append="1/3", persist="job-store-persist:0"),
+  ]
+  assert sev(run(cid, make_ctx(idle))) == {"info"}
   # E9 ERROR line without E7
   e9 = [
     line(

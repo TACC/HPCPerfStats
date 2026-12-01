@@ -6,6 +6,7 @@ import itertools
 import json
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -485,37 +486,61 @@ def test_suppressed_state_is_per_writer(monkeypatch):
   assert len(errors) == 2, errors
 
 
-def test_health_before_first_write_and_after_success_and_failure(
-  monkeypatch,
-):
+def _fake_clock(monkeypatch) -> list[float]:
+  clock = [1000.0]
+  monkeypatch.setattr(
+    wb, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+  )
+  return clock
+
+
+def test_health_age_is_zero_while_clean_after_a_success(monkeypatch):
+  """hpcperfstats01 T0: an idle writer with nothing owed reported its age
+  since the last success, so SYNC-PERSIST warned with no write owed."""
+  from sync_smoke.components import PERSIST_STALL_S
+
+  import hpcperfstats.tests.sync_smoke_import  # noqa: F401
+
+  clock = _fake_clock(monkeypatch)
+  writer = wb.WriteBehindWriter(name="t-health-idle", write_fn=lambda f: None)
+  assert writer.health() == (0.0, None)
+  writer.mark_dirty()
+  writer.flush(inline_ok=True)
+  clock[0] += PERSIST_STALL_S * 10
+  assert writer.health() == (0.0, None)
+
+
+def test_health_age_counts_while_a_write_is_owed(monkeypatch):
   _capture_errors(monkeypatch)
-  state = {"fail": False}
+  clock = _fake_clock(monkeypatch)
+  state = {"fail": True}
 
   def fn(force: bool) -> None:
     if state["fail"]:
       raise OSError("disk full")
 
-  writer = wb.WriteBehindWriter(name="t-health", write_fn=fn, interval_s=3600)
-  assert writer.health() == (None, None)
-  writer.start()
-  try:
-    assert writer.health() == (None, None)
-    writer.flush()
-    age, err = writer.health()
-    assert err is None
-    assert age is not None and 0.0 <= age < 5.0
-    time.sleep(0.05)
-    state["fail"] = True
-    with pytest.raises(OSError):
-      writer.flush()
-    age2, err2 = writer.health()
-    assert age2 is not None and age2 >= age + 0.04
-    assert err2 == repr(OSError("disk full"))
-  finally:
-    writer.stop(final_flush=False)
+  writer = wb.WriteBehindWriter(name="t-health-owed", write_fn=fn)
+  writer.mark_dirty()
+  clock[0] += 5.0
+  writer.mark_dirty()
+  assert writer.health() == (5.0, None)
+  with pytest.raises(OSError):
+    writer.flush(inline_ok=True)
+  clock[0] += 7.0
+  age, err = writer.health()
+  assert age == 12.0
+  assert err == repr(OSError("disk full"))
+  state["fail"] = False
+  writer.flush(inline_ok=True)
+  assert writer.health() == (0.0, None)
+  writer.mark_dirty()
+  clock[0] += 3.0
+  assert writer.health() == (3.0, None)
+  writer.clear_dirty()
+  assert writer.health() == (0.0, None)
 
 
-def test_health_age_stays_none_while_writes_never_succeed(monkeypatch):
+def test_health_age_grows_while_writes_never_succeed(monkeypatch):
   _capture_errors(monkeypatch)
   writer = _failing_writer("t-health-grow", 0.02, [])
   writer.start()
@@ -525,8 +550,9 @@ def test_health_age_stays_none_while_writes_never_succeed(monkeypatch):
     age, err = writer.health()
   finally:
     writer.stop(final_flush=False)
-  assert age is None
+  assert age >= 0.15
   assert err is not None and "disk full" in err
+  assert writer.health()[0] == 0.0
 
 
 def test_iter_writers_lists_live_writers_and_drops_collected():

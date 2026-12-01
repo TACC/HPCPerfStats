@@ -166,7 +166,7 @@ Do not grep `ingest_hot` alone as a stall probe.
 | `coord_idle_s=ingest:<S>,append:<S>,day_close:<S>` | Seconds since each coordinator loop last iterated; a value that only grows is a hung coordinator                                                              |
 | `dc_stage=<DAY>:<STAGE>:<AGE_S>:<IDLE_S>`          | Oldest running day_close stage: its age and the seconds since its last heartbeat; `-` when no stage runs                                                      |
 | `dead_letter=<LIVE>/<TERMINAL>`                    | Dead letters in the job store, live and out of cycles                                                                                                         |
-| `persist=<NAME>:<AGE_S>[:<ERR>],...`               | Per write-behind writer: seconds since its last successful write (`-` before the first) and the error type of a failing write; `persist=-` with no writer     |
+| `persist=<NAME>:<AGE_S>[:<ERR>],...`               | Per write-behind writer: seconds a write has been owed (`0` while clean) and the error type of a failing write; `persist=-` with no writer                    |
 | `codon_respawn_n=`                                 | Codon worker respawns since boot                                                                                                                              |
 | `sealed_map_q=`                                    | Sealed member map rebuild items queued or running                                                                                                             |
 | `populate_q=<PENDING>/<RUNNING>`                   | Members-store populate requests                                                                                                                               |

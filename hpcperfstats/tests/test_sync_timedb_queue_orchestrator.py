@@ -7877,15 +7877,15 @@ def test_health_token_dead_letter_live_and_terminal(tmp_path):
 
 
 def test_health_token_persist_age_and_error_type(monkeypatch):
-  """E7: persist= lists every writer; '-' before success; error type only."""
+  """E7: persist= lists every writer; owed-write age (0 clean); error type."""
   from hpcperfstats.dbload.lib import sync_timedb_write_behind as wb
 
-  ok = wb.WriteBehindWriter(name="b-writer", write_fn=lambda f: None)
+  owed = wb.WriteBehindWriter(name="b-writer", write_fn=lambda f: None)
   bad = wb.WriteBehindWriter(name="a-writer", write_fn=lambda f: None)
-  ok._ok_at = time.monotonic() - 12.4
+  owed._dirty, owed._dirty_since = True, time.monotonic() - 12.4
   bad._error = OSError(28, "No space left on device")
-  monkeypatch.setattr(wb, "iter_writers", lambda: [ok, bad])
-  assert wb.persist_census_token() == "persist=a-writer:-:OSError,b-writer:12"
+  monkeypatch.setattr(wb, "iter_writers", lambda: [owed, bad])
+  assert wb.persist_census_token() == "persist=a-writer:0:OSError,b-writer:12"
   monkeypatch.setattr(wb, "iter_writers", list)
   assert wb.persist_census_token() == "persist=-"
 

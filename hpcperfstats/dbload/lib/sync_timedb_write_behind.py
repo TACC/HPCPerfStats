@@ -77,7 +77,8 @@ class WriteBehindWriter:
     _gen: Dirty-mark counter used to coalesce racing writes.
     _last: Monotonic time of the last write attempt (or of ``start``).
     _log_lock: Serializes the rate-limited failure ERROR.
-    _ok_at: Monotonic time of the last successful write, or ``None``.
+    _dirty_since: Monotonic time the writer last went from clean to
+      dirty, or ``None`` while clean.
     _stop: True when ``stop`` asked the thread to exit.
     _thread: The daemon writer thread, or ``None``.
     _write_fn: Callback that performs one write.
@@ -119,7 +120,7 @@ class WriteBehindWriter:
     self._error: BaseException | None = None
     self._fail_n = 0
     self._last = 0.0
-    self._ok_at: float | None = None
+    self._dirty_since: float | None = None
     self._log_lock = threading.Lock()
     self._error_log_state: dict[str, list[float]] = {}
     self._thread: threading.Thread | None = None
@@ -141,22 +142,24 @@ class WriteBehindWriter:
     """
     return self._dirty
 
-  def health(self) -> tuple[float | None, str | None]:
+  def health(self) -> tuple[float, str | None]:
     """
-    Report seconds since the last successful write and the latest error.
+    Report how long a write has been owed and the latest error.
 
     Returns:
-      tuple[float | None, str | None]: ``(age_s, error)``; ``age_s`` is
-        ``None`` before the first successful write and ``error`` is the
-        ``repr`` of the latest write failure, ``None`` after a success.
+      tuple[float, str | None]: ``(age_s, error)``; ``age_s`` is the
+        seconds since the writer went from clean to dirty without a
+        successful write since (``0.0`` while nothing is owed) and
+        ``error`` is the ``repr`` of the latest write failure, ``None``
+        after a success.
 
     Examples:
       >>> WriteBehindWriter(name="x", write_fn=lambda f: None).health()
-      (None, None)
+      (0.0, None)
     """
     with self._cv:
-      ok_at, error = self._ok_at, self._error
-    age = None if ok_at is None else time.monotonic() - ok_at
+      since, error = self._dirty_since, self._error
+    age = 0.0 if since is None else time.monotonic() - since
     return age, None if error is None else repr(error)
 
   def start(self) -> None:
@@ -201,6 +204,8 @@ class WriteBehindWriter:
       >>> WriteBehindWriter(name="x", write_fn=lambda f: None).mark_dirty()
     """
     with self._cv:
+      if not self._dirty:
+        self._dirty_since = time.monotonic()
       self._dirty = True
       self._gen += 1
       self._cv.notify_all()
@@ -230,7 +235,7 @@ class WriteBehindWriter:
       >>> WriteBehindWriter(name="x", write_fn=lambda f: None).clear_dirty()
     """
     with self._cv:
-      self._dirty = False
+      self._dirty, self._dirty_since = False, None
 
   def flush(self, *, inline_ok: bool = False) -> None:
     """
@@ -293,7 +298,7 @@ class WriteBehindWriter:
       thread = self._thread
       self._stop = True
       if not final_flush:
-        self._dirty = False
+        self._dirty, self._dirty_since = False, None
       self._cv.notify_all()
     if thread is not None and thread.is_alive():
       thread.join(FORCE_FLUSH_TIMEOUT_S)
@@ -329,9 +334,9 @@ class WriteBehindWriter:
     with self._cv:
       self._error = None
       self._fail_n = 0
-      self._last = self._ok_at = time.monotonic()
+      self._last = time.monotonic()
       if self._gen == gen:
-        self._dirty = False
+        self._dirty, self._dirty_since = False, None
 
   def _log_error(self, exc: BaseException, fail_n: int) -> None:
     """
@@ -738,22 +743,22 @@ def persist_census_token() -> str:
   """
   Return the census token ``persist=<name>:<age_s>[:<error type>],...``.
 
-  One item per writer (sorted by name): seconds since its last successful
-  write (``-`` before the first) and, while its latest write failed, the
-  exception type name.
+  One item per writer (sorted by name): seconds a write has been owed
+  without a successful write (``0`` while clean) and, while its latest
+  write failed, the exception type name.
 
   Returns:
     str: The token; ``persist=-`` when no writer exists.
 
   Examples:
     >>> w = WriteBehindWriter(name="doctest-writer", write_fn=lambda f: None)
-    >>> "doctest-writer:-" in persist_census_token()
+    >>> "doctest-writer:0" in persist_census_token()
     True
   """
   items = []
   for writer in sorted(iter_writers(), key=lambda w: w.name):
     age, err = writer.health()
-    item = f"{writer.name}:{'-' if age is None else int(age)}"
+    item = f"{writer.name}:{int(age)}"
     if err is not None:
       item += ":" + err.split("(", 1)[0]
     items.append(item)
