@@ -104,6 +104,7 @@ main() {
   echo "Detached recreate finished. Container status:"
   "${PODMAN_COMPOSE[@]}" ps 2>/dev/null | grep -E 'web|pipeline' || true
   echo "Optional status sample (non-blocking): podman-compose --project-name ${HPCPERFSTATS_COMPOSE_PROJECT} logs pipeline 2>&1 | grep -Ei 'error|warn|critical|traceback' | tail -40"
+  echo "Then run the deploy smoke (root): tests/run_deploy_smoke.sh"
 }
 
 main "$@"

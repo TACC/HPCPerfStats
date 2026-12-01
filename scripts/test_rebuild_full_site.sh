@@ -151,4 +151,70 @@ if grep -qE 'fprofile-instr|PGO_PHASE|profile-opt|profile-gen-stamp' "${BAKE_FLA
   exit 1
 fi
 
+# Deploy smoke: --no-tests parsed; --pre-deploy after preflight and before the
+# build; the T0 unit after print_stack_summary and only past
+# run_stack_up_and_verify || exit 1; never the site smoke directly.
+if ! grep -qE '^    --no-tests\)$' "${FULL_SITE_SCRIPT}" \
+  || ! grep -q 'NO_TESTS=1' "${FULL_SITE_SCRIPT}" \
+  || ! grep -q -- '--no-tests  ' "${FULL_SITE_SCRIPT}"; then
+  echo "rebuild_full_site.sh must parse and document --no-tests" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016  # literal $ text matched in script source
+if ! grep -q 'DEPLOY_SMOKE="${REPO_ROOT}/tests/run_deploy_smoke.sh"' "${FULL_SITE_SCRIPT}"; then
+  echo "rebuild_full_site.sh must call tests/run_deploy_smoke.sh" >&2
+  exit 1
+fi
+if grep -q 'run_site_smoke.sh' "${FULL_SITE_SCRIPT}"; then
+  echo "rebuild_full_site.sh must not reference run_site_smoke.sh (the deploy suite runs it)" >&2
+  exit 1
+fi
+pre_order="$(awk '
+  /^main\(\)/ { m = 1 }
+  m && /^  preflight$/ { pre = NR }
+  m && /^  deploy_smoke_decide$/ { dec = NR }
+  m && /^  deploy_smoke_pre_deploy$/ { pd = NR }
+  m && /^  compose_build_all_images$/ { b = NR }
+  m && /^}$/ { exit }
+  END { if (pre && pre < dec && dec < pd && pd < b) print "yes" }
+' "${FULL_SITE_SCRIPT}")"
+if [[ "${pre_order}" != "yes" ]]; then
+  echo "rebuild_full_site.sh main must run preflight, deploy_smoke_decide, deploy_smoke_pre_deploy, then compose_build_all_images" >&2
+  exit 1
+fi
+t0_order="$(awk '
+  /^run_compose_up_and_summary\(\)/ { m = 1 }
+  m && /^  run_stack_up_and_verify \|\| exit 1$/ { up = NR }
+  m && /^  print_stack_summary$/ { sum = NR }
+  m && /^  deploy_smoke_run_t0$/ { t0 = NR }
+  m && /^}$/ { exit }
+  END { if (up && up < sum && sum < t0) print "yes" }
+' "${FULL_SITE_SCRIPT}")"
+if [[ "${t0_order}" != "yes" ]]; then
+  echo "rebuild_full_site.sh run_compose_up_and_summary must run deploy_smoke_run_t0 after run_stack_up_and_verify || exit 1 and print_stack_summary" >&2
+  exit 1
+fi
+if [[ "$(grep -c '^  deploy_smoke_run_t0$' "${FULL_SITE_SCRIPT}")" != 1 ]]; then
+  echo "rebuild_full_site.sh must call deploy_smoke_run_t0 exactly once" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016  # literal $ text matched in script source
+if ! grep -q 'setsid -w "${DEPLOY_SMOKE_ARGV\[@\]}" &' "${FULL_SITE_SCRIPT}" \
+  || ! grep -q 'trap deploy_smoke_on_interrupt INT HUP' "${FULL_SITE_SCRIPT}"; then
+  echo "rebuild_full_site.sh must run systemd-run in its own session and trap INT/HUP while following" >&2
+  exit 1
+fi
+# The two rebuild scripts carry the same deploy smoke block.
+smoke_block() {
+  awk '/^# Deploy smoke \(tests\/run_deploy_smoke.sh\)/ { on = 1 }
+    on { print }
+    on && /^deploy_smoke_run_t0\(\)/ { t0 = 1 }
+    t0 && /^}$/ { exit }' "$1"
+}
+if [[ -z "$(smoke_block "${FULL_SITE_SCRIPT}")" ]] \
+  || [[ "$(smoke_block "${FULL_SITE_SCRIPT}")" != "$(smoke_block "${SCRIPT_DIR}/rebuild_pipeline.sh")" ]]; then
+  echo "rebuild_full_site.sh and rebuild_pipeline.sh deploy smoke blocks differ" >&2
+  exit 1
+fi
+
 echo "test_rebuild_full_site.sh: All checks passed"

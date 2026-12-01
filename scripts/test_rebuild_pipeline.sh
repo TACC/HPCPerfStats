@@ -251,6 +251,57 @@ if ! grep -q 'cleanup_pipeline_rebuild_scratch' "${PIPELINE_SCRIPT}"; then
   exit 1
 fi
 
+# Deploy smoke: --no-tests parsed; --pre-deploy before the build; the T0 unit
+# after the post-rebuild frontend checks; never the site smoke directly.
+if ! grep -qE '^    --no-tests\)$' "${PIPELINE_SCRIPT}" \
+  || ! grep -q 'NO_TESTS=1' "${PIPELINE_SCRIPT}" \
+  || ! grep -q -- '--no-tests  ' "${PIPELINE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh must parse and document --no-tests" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016  # literal $ text matched in script source
+if ! grep -q 'DEPLOY_SMOKE="${REPO_ROOT}/tests/run_deploy_smoke.sh"' "${PIPELINE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh must call tests/run_deploy_smoke.sh" >&2
+  exit 1
+fi
+if grep -q 'run_site_smoke.sh' "${PIPELINE_SCRIPT}" "${RECREATE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh / recreate_web_pipeline.sh must not reference run_site_smoke.sh (the deploy suite runs it)" >&2
+  exit 1
+fi
+if ! grep -q 'tests/run_deploy_smoke.sh' "${RECREATE_SCRIPT}"; then
+  echo "recreate_web_pipeline.sh must hint at tests/run_deploy_smoke.sh" >&2
+  exit 1
+fi
+if ! grep -q -- '--pipeline-stop-timeout S Timeout for compose stop pipeline (default 480)' "${PIPELINE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh help must give the 480 s PIPELINE_STOP_TIMEOUT default" >&2
+  exit 1
+fi
+smoke_order="$(awk '
+  /^main\(\)/ { m = 1 }
+  m && /^  preflight$/ { pre = NR }
+  m && /^  deploy_smoke_decide$/ { dec = NR }
+  m && /^  deploy_smoke_pre_deploy$/ { pd = NR }
+  m && /^  build_pipeline_image$/ { b = NR }
+  m && /STATIC_ROOT\/frontend \(post-rebuild\)/ { v = NR }
+  m && /^  deploy_smoke_run_t0$/ { t0 = NR }
+  m && /^}$/ { exit }
+  END { if (pre < dec && dec < pd && pd < b && b < v && v < t0) print "yes" }
+' "${PIPELINE_SCRIPT}")"
+if [[ "${smoke_order}" != "yes" ]]; then
+  echo "rebuild_pipeline.sh main must run preflight, deploy_smoke_decide, deploy_smoke_pre_deploy, the build, the post-rebuild frontend check, then deploy_smoke_run_t0" >&2
+  exit 1
+fi
+if [[ "$(grep -c '^  deploy_smoke_run_t0$' "${PIPELINE_SCRIPT}")" != 1 ]]; then
+  echo "rebuild_pipeline.sh must call deploy_smoke_run_t0 exactly once" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016  # literal $ text matched in script source
+if ! grep -q 'setsid -w "${DEPLOY_SMOKE_ARGV\[@\]}" &' "${PIPELINE_SCRIPT}" \
+  || ! grep -q 'trap deploy_smoke_on_interrupt INT HUP' "${PIPELINE_SCRIPT}"; then
+  echo "rebuild_pipeline.sh must run systemd-run in its own session and trap INT/HUP while following" >&2
+  exit 1
+fi
+
 if ! grep -q 'compose_frontend_helpers.sh' "${FRONTEND_SCRIPT}"; then
   echo "rebuild_frontend.sh must source compose_frontend_helpers.sh" >&2
   exit 1

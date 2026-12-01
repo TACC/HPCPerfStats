@@ -740,18 +740,43 @@ def test_help_lists_public_flags_only(rig: Rig) -> None:
 
 
 @pytest.mark.parametrize(
-  "script", ["scripts/rebuild_pipeline.sh", "scripts/rebuild_frontend.sh"]
+  "script",
+  [
+    "scripts/rebuild_frontend.sh",
+    "scripts/rebuild_pipeline.sh",
+    "scripts/rebuild_full_site.sh",
+    "scripts/recreate_web_pipeline.sh",
+  ],
 )
 def test_rebuild_scripts_print_smoke_command_last_without_running_it(
   script: str,
 ) -> None:
+  """rebuild_frontend.sh keeps its site smoke hint as its last line.
+
+  rebuild_pipeline.sh and rebuild_full_site.sh run the deploy smoke instead
+  (the deploy suite calls run_site_smoke.sh itself), and
+  recreate_web_pipeline.sh only names run_deploy_smoke.sh in its last line.
+  """
   text = (WRAPPER.parents[1] / script).read_text()
-  line = (
-    '  echo "Then smoke-test the deployed site (root): '
-    'tests/run_site_smoke.sh --tier smoke"\n}\n'
-  )
-  assert text.count(line) == 1
-  assert text.count("run_site_smoke.sh") == 1
+  if script == "scripts/rebuild_frontend.sh":
+    line = (
+      '  echo "Then smoke-test the deployed site (root): '
+      'tests/run_site_smoke.sh --tier smoke"\n}\n'
+    )
+    assert text.count(line) == 1
+    assert text.count("run_site_smoke.sh") == 1
+    return
+  assert "run_site_smoke.sh" not in text
+  if script == "scripts/recreate_web_pipeline.sh":
+    line = (
+      '  echo "Then run the deploy smoke (root): '
+      'tests/run_deploy_smoke.sh"\n}\n'
+    )
+    assert text.count(line) == 1
+    assert text.count("run_deploy_smoke.sh") == 1
+    return
+  assert 'DEPLOY_SMOKE="${REPO_ROOT}/tests/run_deploy_smoke.sh"' in text
+  assert "  deploy_smoke_run_t0\n}\n" in text
 
 
 @pytest.mark.parametrize("link", ["test_runs", "test_runs/site_smoke"])

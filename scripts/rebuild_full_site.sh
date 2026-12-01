@@ -12,6 +12,7 @@
 #   ./scripts/rebuild_full_site.sh --dry-run
 #   ./scripts/rebuild_full_site.sh --build-only
 #   ./scripts/rebuild_full_site.sh --no-start
+#   ./scripts/rebuild_full_site.sh --no-tests
 set -euo pipefail
 
 if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
@@ -34,6 +35,7 @@ source "${SCRIPT_DIR}/lib/compose_bind_volume_guard.sh"
 DRY_RUN=0
 BUILD_ONLY=0
 NO_START=0
+NO_TESTS=0
 
 PG18_SERVICE=db_pg18
 DB_IMAGE=hpcperfstats-db:guard1
@@ -89,7 +91,20 @@ Options:
   --dry-run        Print planned steps only
   --build-only     Build images only; do not up -d
   --no-start       Build images, skip up -d
+  --no-tests       Do not run the deploy smoke (see below)
   -h, --help       Show this help
+
+Deploy smoke (root only; skipped by --no-tests, --build-only, --no-start;
+--dry-run prints the commands): after preflight, before the build,
+tests/run_deploy_smoke.sh --pre-deploy stops earlier deploys' smoke timers
+and units and, on a terminal, asks once for the operator API key to store
+the non-staff test key. After the stack summary (never when up or its
+checks failed), T0 runs as the systemd unit
+hpcperfstats-deploy-smoke-<deploy_id>-t0 (it waits until about 15 min after
+the pipeline start) and the rebuild follows its journal. Ctrl-C or an ssh
+drop stops only the display; the unit finishes T0 and schedules T1 / T2.
+Results: tests/run_deploy_smoke.sh --status. The exit status of this script
+reflects the rebuild only, never the smoke.
 EOF
 }
 
@@ -122,6 +137,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-start)
       NO_START=1
+      shift
+      ;;
+    --no-tests)
+      NO_TESTS=1
       shift
       ;;
     -h | --help)
@@ -631,6 +650,142 @@ restart_db_pg18_if_it_was_running() {
   echo "rebuild_full_site.sh: ${name} ready; io_method=${io_method}"
 }
 
+# Deploy smoke (tests/run_deploy_smoke.sh). Only that script is called; it
+# runs the site smoke and the sync_timedb smoke itself.
+DEPLOY_SMOKE="${REPO_ROOT}/tests/run_deploy_smoke.sh"
+DEPLOY_SMOKE_ID_RE='^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$'
+# Lets journald hand the unit's last lines to the follower before it is killed.
+DEPLOY_SMOKE_JOURNAL_DRAIN_S=2
+DEPLOY_SMOKE_STATE=off
+DEPLOY_SMOKE_UNIT=""
+DEPLOY_SMOKE_ID=""
+DEPLOY_SMOKE_FOLLOW_PID=""
+DEPLOY_SMOKE_INTERRUPTED=0
+DEPLOY_SMOKE_ARGV=()
+
+# Decide once, before the build, whether the deploy smoke runs (state run,
+# dry-run or off). A missing precondition prints its one WARN here.
+deploy_smoke_decide() {
+  local tool
+  if [[ "${NO_TESTS}" -eq 1 || "${BUILD_ONLY}" -eq 1 || "${NO_START}" -eq 1 ]]; then
+    DEPLOY_SMOKE_STATE=off
+    return 0
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    DEPLOY_SMOKE_STATE=dry-run
+    return 0
+  fi
+  if [[ "$(id -u)" != 0 ]]; then
+    echo "WARN: deploy smoke skipped: not root (run tests/run_deploy_smoke.sh as root later)" >&2
+    return 0
+  fi
+  if [[ ! -x "${DEPLOY_SMOKE}" ]]; then
+    echo "WARN: deploy smoke skipped: ${DEPLOY_SMOKE} is missing or not executable" >&2
+    return 0
+  fi
+  for tool in systemd-run journalctl setsid; do
+    if ! command -v "${tool}" >/dev/null 2>&1; then
+      echo "WARN: deploy smoke skipped: ${tool} not found on PATH" >&2
+      return 0
+    fi
+  done
+  DEPLOY_SMOKE_STATE=run
+}
+
+# Before the build, while the old stack still serves: stop earlier deploys'
+# smoke timers and units and mint the non-staff test key when none is stored
+# (asks for the operator API key on a terminal).
+deploy_smoke_pre_deploy() {
+  local rc=0
+  case "${DEPLOY_SMOKE_STATE}" in
+    dry-run)
+      echo "[dry-run] ${DEPLOY_SMOKE} --pre-deploy"
+      return 0
+      ;;
+    run) ;;
+    *) return 0 ;;
+  esac
+  echo "Deploy smoke: stopping earlier deploys' smoke units (run_deploy_smoke.sh --pre-deploy) ..."
+  "${DEPLOY_SMOKE}" --pre-deploy || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    echo "WARN: run_deploy_smoke.sh --pre-deploy exited ${rc}; the rebuild continues" >&2
+  fi
+}
+
+deploy_smoke_set_t0_argv() {
+  DEPLOY_SMOKE_UNIT="hpcperfstats-deploy-smoke-$1-t0"
+  DEPLOY_SMOKE_ARGV=(
+    systemd-run --wait --collect -p User=root --setenv=HOME=/root
+    "--setenv=PATH=${PATH}" "--unit=${DEPLOY_SMOKE_UNIT}"
+    "${DEPLOY_SMOKE}" --from-rebuild --deploy-id "$1"
+  )
+}
+
+deploy_smoke_stop_follow() {
+  if [[ -n "${DEPLOY_SMOKE_FOLLOW_PID}" ]]; then
+    kill "${DEPLOY_SMOKE_FOLLOW_PID}" 2>/dev/null || true
+    wait "${DEPLOY_SMOKE_FOLLOW_PID}" 2>/dev/null || true
+    DEPLOY_SMOKE_FOLLOW_PID=""
+  fi
+}
+
+deploy_smoke_print_status_hint() {
+  echo "Deploy smoke results (root): tests/run_deploy_smoke.sh --status --deploy-id ${DEPLOY_SMOKE_ID}"
+  echo "Suite summary: ${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}/suite.md"
+}
+
+# INT / HUP while following: stop the display only. systemd-run runs in its
+# own session, so neither it nor the unit sees the signal.
+deploy_smoke_on_interrupt() {
+  DEPLOY_SMOKE_INTERRUPTED=1
+  deploy_smoke_stop_follow
+  echo ""
+  echo "Stopped following ${DEPLOY_SMOKE_UNIT}; the unit keeps running T0 and then schedules T1 / T2."
+  deploy_smoke_print_status_hint
+}
+
+# After the stack is up: run T0 as a systemd unit and follow its journal.
+# Always returns 0: the rebuild's exit status reflects the deploy only.
+deploy_smoke_run_t0() {
+  local rc=0 run_pid
+  case "${DEPLOY_SMOKE_STATE}" in
+    dry-run)
+      deploy_smoke_set_t0_argv '<deploy_id>'
+      echo "[dry-run] ${DEPLOY_SMOKE} --print-deploy-id"
+      echo "[dry-run] ${DEPLOY_SMOKE_ARGV[*]}"
+      return 0
+      ;;
+    run) ;;
+    *)
+      echo "Deploy smoke not run. Run it later (root): tests/run_deploy_smoke.sh"
+      return 0
+      ;;
+  esac
+  DEPLOY_SMOKE_ID="$("${DEPLOY_SMOKE}" --print-deploy-id)" || DEPLOY_SMOKE_ID=""
+  if [[ ! "${DEPLOY_SMOKE_ID}" =~ ${DEPLOY_SMOKE_ID_RE} ]]; then
+    echo "WARN: deploy smoke skipped: run_deploy_smoke.sh --print-deploy-id gave no deploy id (is the pipeline running?)" >&2
+    return 0
+  fi
+  deploy_smoke_set_t0_argv "${DEPLOY_SMOKE_ID}"
+  echo "Deploy smoke T0 runs as systemd unit ${DEPLOY_SMOKE_UNIT} (it waits until about 15 min after the pipeline start)."
+  echo "Following its journal; Ctrl-C stops only the display."
+  journalctl -fu "${DEPLOY_SMOKE_UNIT}" &
+  DEPLOY_SMOKE_FOLLOW_PID=$!
+  trap deploy_smoke_on_interrupt INT HUP
+  setsid -w "${DEPLOY_SMOKE_ARGV[@]}" &
+  run_pid=$!
+  wait "${run_pid}" || rc=$?
+  if [[ "${DEPLOY_SMOKE_INTERRUPTED}" -eq 1 ]]; then
+    trap - INT HUP
+    return 0
+  fi
+  sleep "${DEPLOY_SMOKE_JOURNAL_DRAIN_S}"
+  deploy_smoke_stop_follow
+  trap - INT HUP
+  echo "Deploy smoke T0 finished (systemd-run exit ${rc}; the rebuild exit status ignores it)."
+  deploy_smoke_print_status_hint
+}
+
 PHASE=preflight
 UP_COMPLETED=0
 LAST_STEP=
@@ -687,11 +842,15 @@ run_compose_up_and_summary() {
 
   PHASE=summary
   print_stack_summary
+  echo "Full-site rebuild complete (build + up)."
+  deploy_smoke_run_t0
 }
 
 main() {
   trap on_exit EXIT
   preflight
+  deploy_smoke_decide
+  deploy_smoke_pre_deploy
 
   PHASE=build
   echo "rebuild_full_site.sh: project=${HPCPERFSTATS_COMPOSE_PROJECT} DRY_RUN=${DRY_RUN} BUILD_ONLY=${BUILD_ONLY} NO_START=${NO_START}"
@@ -713,7 +872,6 @@ main() {
   fi
 
   run_compose_up_and_summary
-  echo "Full-site rebuild complete (build + up)."
 }
 
 main "$@"
