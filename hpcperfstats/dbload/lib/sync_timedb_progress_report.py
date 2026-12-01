@@ -552,7 +552,7 @@ def format_status_line(
       such as store-lock totals, ``rss_mib``, and ``admit_probes``.
     archive_backlog (Optional[Mapping[str, int]]): Daily archive backlog
       counts from :func:`scan_archive_backlog`; every key prints, zeros
-      included, so a drained archive reads ``0`` rather than absent.
+      included, so a drained archive reads ``0``.
 
   Returns:
     str: Status line. Always includes ``ingest_hot=`` /
@@ -783,8 +783,9 @@ class ProgressReportState:
     """
     Return the census ``total_<key>=`` tokens since this process started.
 
-    Every ``record_day`` / ``record_dead_letter`` event counts, dated or
-    undated; window resets do not clear them.
+    Every ``record_day`` of a ``TOTAL_KEYS`` key and every
+    ``record_dead_letter`` counts, dated or undated; window resets do not
+    clear them.
 
     Returns:
       str: ``total_day_complete= total_tar_delete= total_dead_letter=

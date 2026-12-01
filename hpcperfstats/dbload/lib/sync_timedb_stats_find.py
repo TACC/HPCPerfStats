@@ -828,7 +828,7 @@ def iter_find_stats_stdout_chunks(
             force=True,
           )
         break
-      # Unit progress = bytes streamed from walker stdout; the first and the
+      # Progress counts bytes streamed from walker stdout; the first and the
       # last line of a walk are forced past the advancing=true rate limit.
       first = not bytes_seen
       bytes_seen += len(chunk)

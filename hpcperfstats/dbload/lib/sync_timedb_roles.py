@@ -1,7 +1,7 @@
 """
 Thread roles and day_close stage names of the sync_timedb pipeline.
 
-One source for the role names set at ``set_daemon_thread_title`` /
+One source for the role names set at ``set_thread_role`` /
 ``thread_role=`` / thread-name call sites and for the ordered day_close
 stage names logged as ``stage_enter`` / ``stage_exit``. The live smoke
 component registry and its drift test compare against these tuples.
