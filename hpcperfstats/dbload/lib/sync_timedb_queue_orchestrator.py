@@ -91,11 +91,12 @@ Attributes:
   _TRANSIENT_DAY_CLOSE_OUTCOMES: day_close results that requeue without
     burning a retry attempt.
   _DAY_CLOSE_YIELD_BACKOFF: Sticky per-identity yield reclaim backoff tracker.
-  _DAY_CLOSE_CLAIM_LOG_STATE: Rate-limit state for day_close claim INFO.
+  _DAY_CLOSE_CLAIMED_AT: Monotonic claim time per in-flight day_close
+    identity (day-close-coordinator thread only), read for vacate held_s=.
   _DAY_CLOSE_VACATE_LOG_STATE: Rate-limit state for day_close vacate INFO.
   _HANDOFF_DEFER_LOG_STATE: Rate-limit state for the handoff deferred INFO.
-  DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S: Seconds between claim/vacate INFO
-    lines per calendar day (yielded reclaim spam guard).
+  DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S: Seconds between ``yielded`` vacate
+    INFO lines per calendar day (yielded reclaim spam guard).
   _day_close_identity_sort_key: Calendar sort key for oldest-first fill (H18).
   _prioritize_day_close_list_oldest_first: Reorder day_close LIST before claim.
   _discover_bg_executor: Single-worker executor for idle fd -X GNU stat (P1-10).
@@ -278,7 +279,7 @@ _TRANSIENT_DAY_CLOSE_OUTCOMES = frozenset(
 )
 # Sticky reclaim backoff after cooperative day_close yield (30s->300s).
 _DAY_CLOSE_YIELD_BACKOFF = JanitorDeferTracker()
-_DAY_CLOSE_CLAIM_LOG_STATE: dict[str, dict[str, float]] = {}
+_DAY_CLOSE_CLAIMED_AT: dict[str, float] = {}
 _DAY_CLOSE_VACATE_LOG_STATE: dict[str, dict[str, float]] = {}
 _HANDOFF_DEFER_LOG_STATE: dict[str, dict[str, float]] = {}
 DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S = 30.0
@@ -2491,67 +2492,28 @@ def _day_close_complete_wait_on_ingest_handoff(
     kick_unblock(tar_path, reason="day_close_wait_on_ingest")
 
 
-def _day_close_log_claim_if_allowed(
-  day_tok: str,
-  identity: str,
-  *,
-  log_fn: Callable[..., None] | None = None,
-) -> None:
-  """
-  Rate-limit day_close claim INFO (yield reclaim can otherwise flood).
-
-  Args:
-    day_tok (str): Calendar day token.
-    identity (str): day_close LIST identity.
-    log_fn (Callable[..., None] | None): Optional logger.
-
-  Returns:
-    None
-
-  Examples:
-    >>> _ = _DAY_CLOSE_CLAIM_LOG_STATE.pop("2020-01-01", None)
-    >>> lines = []
-    >>> for _ in range(2):
-    ...   _day_close_log_claim_if_allowed(
-    ...     "2020-01-01",
-    ...     "/d/2020-01-01.tar",
-    ...     log_fn=lambda msg, **kw: lines.append(msg),
-    ...   )
-    >>> len(lines)
-    1
-    >>> print(lines[0])  # doctest: +NORMALIZE_WHITESPACE
-    queue_orchestrator day_close claim day=2020-01-01
-      identity=/d/2020-01-01.tar
-    >>> _DAY_CLOSE_CLAIM_LOG_STATE["2020-01-01"]["suppressed"]
-    1.0
-    >>> del _DAY_CLOSE_CLAIM_LOG_STATE["2020-01-01"]
-  """
-  _rate_limited_day_info_log(
-    _DAY_CLOSE_CLAIM_LOG_STATE,
-    day_tok or "unknown",
-    f"queue_orchestrator day_close claim day={day_tok} identity={identity}",
-    interval_s=DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S,
-    log_fn=log_fn or log_print,
-    skip_unknown_day=False,
-  )
-
-
 def _day_close_log_vacate_if_allowed(
   day_tok: str,
   identity: str,
   outcome: str,
   *,
+  held_s: float | None = None,
   log_fn: Callable[..., None] | None = None,
 ) -> None:
   """
-  Rate-limit day_close vacate INFO for cooperative ``yielded`` outcomes.
+  Log the one line of a day_close slot: day, identity, outcome, held_s.
 
-  Non-yield vacates always log (complete / fail need operator visibility).
+  The claim logs nothing; this vacate line carries the claim's ``day=`` and
+  ``identity=`` plus ``held_s=`` (seconds from claim to vacate, ``-`` when
+  the claim time is unknown). Cooperative ``yielded`` vacates are
+  rate-limited per day with ``suppressed_n=``; every other vacate logs
+  (complete / fail need operator visibility).
 
   Args:
     day_tok (str): Calendar day token.
     identity (str): day_close LIST identity.
     outcome (str): Drain outcome token.
+    held_s (float | None): Seconds the slot was held, or None.
     log_fn (Callable[..., None] | None): Optional logger.
 
   Returns:
@@ -2562,12 +2524,17 @@ def _day_close_log_vacate_if_allowed(
     ...   "2020-01-01",
     ...   "/d/2020-01-01.tar",
     ...   "complete",
+    ...   held_s=12.34,
     ...   log_fn=print,
     ... )
     queue_orchestrator day_close vacate day=2020-01-01
-      identity=/d/2020-01-01.tar outcome=complete
+      identity=/d/2020-01-01.tar outcome=complete held_s=12.3
   """
-  line = f"queue_orchestrator day_close vacate day={day_tok} identity={identity} outcome={outcome}"
+  held = "-" if held_s is None else f"{held_s:.1f}"
+  line = (
+    f"queue_orchestrator day_close vacate day={day_tok} identity={identity}"
+    f" outcome={outcome} held_s={held}"
+  )
   if outcome == "yielded":
     _rate_limited_day_info_log(
       _DAY_CLOSE_VACATE_LOG_STATE,
@@ -7368,11 +7335,7 @@ def _fill_day_close_slots(
     leases[claim.identity] = claim
     day_tok = progress.day_token_from_day_close_identity(claim.identity)
     progress.record(day_tok, "dc_run", 1)
-    _day_close_log_claim_if_allowed(
-      day_tok,
-      claim.identity,
-      log_fn=log_fn,
-    )
+    _DAY_CLOSE_CLAIMED_AT[claim.identity] = time.monotonic()
     submitted += 1
   return submitted, backoff_skips
 
@@ -7450,11 +7413,12 @@ def _drain_day_close_ready(
         log_fn=log_fn,
       )
     day_tok = progress.day_token_from_day_close_identity(identity)
-    vacate_outcome = failure or outcome
+    claimed_at = _DAY_CLOSE_CLAIMED_AT.pop(identity, None)
     _day_close_log_vacate_if_allowed(
       day_tok,
       identity,
-      vacate_outcome,
+      failure or outcome,
+      held_s=None if claimed_at is None else time.monotonic() - claimed_at,
       log_fn=log_fn,
     )
     if outcome in _DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES:

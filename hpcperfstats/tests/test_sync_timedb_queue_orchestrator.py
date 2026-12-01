@@ -2412,7 +2412,7 @@ def test_day_close_error_detail_is_logged(monkeypatch):
 
 
 def test_day_close_claim_vacate_and_stage_enter_logged(tmp_path, monkeypatch):
-  """Fill/drain and job body emit claim/vacate/stage_enter breadcrumbs."""
+  """Drain and job body emit vacate/stage_enter breadcrumbs; fill is silent."""
   from concurrent.futures import Future
 
   from hpcperfstats.dbload.lib import (
@@ -2511,7 +2511,6 @@ def test_day_close_claim_vacate_and_stage_enter_logged(tmp_path, monkeypatch):
   assert any("day_close vacate" in line for line in logs)
   # Drain records yield backoff; clear so the fill assertion below can submit.
   qo._DAY_CLOSE_YIELD_BACKOFF.clear_tar(str(tar))
-  qo._DAY_CLOSE_CLAIM_LOG_STATE.clear()
   qo._DAY_CLOSE_VACATE_LOG_STATE.clear()
 
   class _Ex:
@@ -2537,7 +2536,8 @@ def test_day_close_claim_vacate_and_stage_enter_logged(tmp_path, monkeypatch):
     log_fn=lambda msg, **k: fill_logs.append(str(msg)),
   )
   assert submitted == 1
-  assert any("day_close claim" in line for line in fill_logs)
+  assert not any("day_close claim" in line for line in fill_logs)
+  assert str(tar) in qo._DAY_CLOSE_CLAIMED_AT
 
 
 def test_day_close_wait_on_ingest_yield(tmp_path, monkeypatch):
@@ -5773,7 +5773,6 @@ def test_day_close_yield_backoff_skips_reclaim_without_claim_log(
     JanitorDeferTracker,
   )
 
-  qo._DAY_CLOSE_CLAIM_LOG_STATE.clear()
   qo._DAY_CLOSE_VACATE_LOG_STATE.clear()
   tracker = JanitorDeferTracker()
   client = SyncTimedbJobStore("")
@@ -6259,7 +6258,6 @@ def test_day_close_claim_vacate_yield_log_rate_limited(tmp_path):
   )
 
   qo._DAY_CLOSE_VACATE_LOG_STATE.clear()
-  qo._DAY_CLOSE_CLAIM_LOG_STATE.clear()
   tracker = JanitorDeferTracker()
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
@@ -7983,3 +7981,66 @@ def test_health_token_every_e7_token_on_the_real_census_line(
   assert tokens["dc_stage"].startswith("2026-01-02:seal:")
   assert tokens["dead_letter"] == "0/0"
   assert " " not in "".join(tokens[k] for k in _E7_TOKENS)
+
+
+def test_f2_row4_vacate_carries_claim_fields_and_held_s(tmp_path, monkeypatch):
+  """F2 row 4: no claim line; vacate has day, identity, held_s=; yields 30 s."""
+  from concurrent.futures import Future
+
+  from hpcperfstats.dbload.lib import sync_timedb_job_store as jq
+  from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
+    JanitorDeferTracker,
+  )
+
+  qo._DAY_CLOSE_VACATE_LOG_STATE.clear()
+  monkeypatch.setattr(qo.cfg, "get_sync_day_close_max_inflight", lambda: 1)
+  client = SyncTimedbJobStore("")
+  jq.reset_job_queue_script_cache_for_tests()
+  ident = str(tmp_path / "2020-03-02.tar")
+
+  class _Ex:
+    def submit(self, *a, **k):
+      return Future()
+
+  def _cycle(outcome: str, logs: list[str]) -> None:
+    jq.enqueue_list_job(client, kind="day_close", identity=ident)
+    inflight: dict = {}
+    leases: dict = {}
+    assert qo._fill_day_close_slots(
+      client,
+      executor=_Ex(),
+      inflight=inflight,
+      leases=leases,
+      tgz_archive_dir=str(tmp_path),
+      archive_data_dir=str(tmp_path),
+      log_fn=lambda msg, **k: logs.append(str(msg)),
+      defer_tracker=JanitorDeferTracker(),
+    ) == (1, 0)
+    inflight[ident].set_result(outcome)
+    qo._drain_day_close_ready(
+      client,
+      inflight=inflight,
+      leases=leases,
+      archive_data_dir=str(tmp_path),
+      log_fn=lambda msg, **k: logs.append(str(msg)),
+      defer_tracker=JanitorDeferTracker(),
+    )
+
+  logs: list[str] = []
+  _cycle("incomplete_raw", logs)
+  assert not any("day_close claim" in ln for ln in logs)
+  vacates = [ln for ln in logs if "day_close vacate" in ln]
+  assert len(vacates) == 1, logs
+  tokens = dict(t.split("=", 1) for t in vacates[0].split() if "=" in t)
+  assert tokens["day"] == "2020-03-02"
+  assert tokens["identity"] == ident
+  assert tokens["outcome"] == "incomplete_raw"
+  assert float(tokens["held_s"]) >= 0.0
+  assert ident not in qo._DAY_CLOSE_CLAIMED_AT
+
+  logs = []
+  for _ in range(4):
+    _cycle("yielded", logs)
+  vacates = [ln for ln in logs if "day_close vacate" in ln]
+  assert len(vacates) == 1 and "held_s=" in vacates[0]
+  assert "outcome=yielded" in vacates[0]

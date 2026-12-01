@@ -305,13 +305,6 @@ SIGNATURES: tuple[Signature, ...] = (
     " stage=reconcile_merge members_done=4 advancing=true",
   ),
   _line(
-    "DAY-CLOSE-CLAIM",
-    "other",
-    "queue_orchestrator day_close claim day=",
-    _DAY_CLOSE,
-    tiers=_T12,
-  ),
-  _line(
     "DAY-CLOSE-VACATE",
     "other",
     "queue_orchestrator day_close vacate day=",
@@ -322,7 +315,7 @@ SIGNATURES: tuple[Signature, ...] = (
     ),
     tiers=_T12,
     example="queue_orchestrator day_close vacate day=2026-11-14"
-    " identity=/d/2026-11-14.tar outcome=yielded",
+    " identity=/d/2026-11-14.tar outcome=yielded held_s=0.4",
   ),
   _line(
     "DAY-CLOSE-TAR-DROP",
@@ -636,6 +629,7 @@ SIGNATURES: tuple[Signature, ...] = (
     _SUMMARY,
     tiers=_T12,
   ),
+  *_tokens("DAY-CLOSE-VACATE", ("held_s",), _DAY_CLOSE, tiers=_T12),
   _stall(
     "STALL-QUEUE-NO-ACK",
     r"queue_orchestrator status .*_q_delta=",
@@ -758,4 +752,5 @@ SIGNATURES: tuple[Signature, ...] = (
 
 REMOVED_LINES: tuple[str, ...] = (
   "removing stats file (day raw removal preflight)",
+  "queue_orchestrator day_close claim day=",
 )

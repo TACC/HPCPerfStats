@@ -114,7 +114,7 @@ To run T1 and then T2:
    P='queue_orchestrator progress day=.*(dc_run=|complete='
    P="$P|incomplete_raw=|deferred_age=|yielded=|verify_failed="
    P="$P|tar_delete=)"
-   P="$P|queue_orchestrator day_close (tar_drop|claim|vacate"
+   P="$P|queue_orchestrator day_close (tar_drop|vacate"
    P="$P|stage_enter|stage_exit|stage_progress)|stall_confirmed"
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
      | grep -E "$P" | tail -80
