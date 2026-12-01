@@ -135,3 +135,25 @@ def test_manifest_html_rule_skips_frontend_sources_not_spa_export():
   assert _manifest_selects(
     "hpcperfstats/site/hpcperfstats_site/static/frontend/machine/index.html"
   )
+
+
+def test_build_identity_json_ships_in_wheel():
+  """The image writes build_identity.json into the checkout, then installs
+  the package with ``pip install --no-deps .``; the pipeline imports
+  ``hpcperfstats.site.build_identity`` from site-packages, so a wheel
+  without the file logs ``boot_ready build=unknown`` (hpcperfstats01)."""
+  assert _package_data_selects("hpcperfstats/site/build_identity.json")
+
+
+def test_dockerfile_writes_build_identity_before_package_install():
+  """Both the full and pipeline-refresh targets inherit hpcperfstats-base,
+  so the write must precede the install inside that stage."""
+  dockerfile = (_REPO / "services-conf" / "pipeline_web.Dockerfile").read_text(
+    encoding="utf-8"
+  )
+  base = dockerfile.split("AS hpcperfstats-base", 1)[1].split("\nFROM ", 1)[0]
+  write_idx = base.index("> hpcperfstats/site/build_identity.json")
+  install_idx = base.index("pip install --no-cache-dir --no-deps .")
+  assert write_idx < install_idx
+  for target in ("hpcperfstats-pipeline-refresh", "hpcperfstats-full"):
+    assert f"\nFROM hpcperfstats-base AS {target}\n" in dockerfile, target

@@ -139,6 +139,11 @@ hpcperfstats = [
 "hpcperfstats.dbload.lib.monitor_naming" = [
   "monitor_variable_rename_map.yaml",
 ]
+# Written by the image build (pipeline_web.Dockerfile), untracked; absent at
+# dev time, when the glob matches nothing.
+"hpcperfstats.site" = [
+  "build_identity.json",
+]
 "hpcperfstats.site.hpcperfstats_site" = [
   "static/**/*",
 ]
