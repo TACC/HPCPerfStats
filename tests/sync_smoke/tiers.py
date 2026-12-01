@@ -224,7 +224,7 @@ class TierContext:
 
   @property
   def status(self) -> list[Record]:
-    """Return the window's 600 s status lines.
+    """Return the window's ``STATUS_INTERVAL_S`` status lines.
 
     Returns:
       list[Record]: Status records in order.
@@ -672,6 +672,46 @@ def aggregate(
   return finding(cid, severity, message, covers=covers, **kw)
 
 
+def too_few(
+  ctx: TierContext,
+  cid: str,
+  need: int,
+  interval: float,
+  what: str,
+  skipped: str,
+) -> Finding:
+  """Grade a window that holds fewer periodic lines than a check needs.
+
+  A window shorter than ``need`` intervals of a line's cadence cannot hold
+  ``need`` such lines (T0 captures about 15 min after StartedAt, so one
+  ``status`` line is normal there): ``n/a``. A longer window that still
+  lacks them is a real gap: ``skipped``.
+
+  Args:
+    ctx (TierContext): Tier inputs (window start and end).
+    cid (str): Check id.
+    need (int): Lines the check needs.
+    interval (float): Cadence of those lines in seconds
+      (``C.STATUS_INTERVAL_S`` or ``C.CENSUS_INTERVAL_S``).
+    what (str): Line kind for the n/a reason (``status``, ``census``).
+    skipped (str): Message of the ``skipped`` finding.
+
+  Returns:
+    Finding: ``n/a`` or ``skipped``.
+
+  Examples:
+    >>> too_few(ctx(records=[]), "X", 2, 600.0, "status", "")  # doctest: +SKIP
+  """
+  span = ctx.end - ctx.window_start
+  if span >= need * interval:
+    return finding(cid, "skipped", skipped)
+  word = {1: "one", 2: "two"}.get(need, str(need))
+  unit = "interval" if need == 1 else "intervals"
+  return finding(
+    cid, "n/a", f"window {span:.0f}s shorter than {word} {what} {unit}"
+  )
+
+
 def check_one_orchestrator(ctx: TierContext) -> list[Finding]:
   """``SYNC-T0-ONE-ORCHESTRATOR``: exactly one main per archive_dir.
 
@@ -986,12 +1026,15 @@ def check_completed_rising(ctx: TierContext) -> list[Finding]:
   cid = "SYNC-T0-COMPLETED-RISING"
   rows = [r for r in ctx.census if num(r.tokens.get("total_completed"))]
   if len(rows) < C.COMPLETED_WINDOW:
+    why = f"{len(rows)} census lines with total_completed, need"
     return [
-      finding(
+      too_few(
+        ctx,
         cid,
-        "skipped",
-        f"{len(rows)} census lines with total_completed, need"
-        f" {C.COMPLETED_WINDOW}",
+        C.COMPLETED_WINDOW,
+        C.CENSUS_INTERVAL_S,
+        "census",
+        f"{why} {C.COMPLETED_WINDOW}",
       )
     ]
   last = rows[-C.COMPLETED_WINDOW :]
@@ -1271,7 +1314,8 @@ def check_hot_band(ctx: TierContext) -> list[Finding]:
     if pair(r.tokens.get("ingest_hot"))
   ]
   if len(rows) < 2:
-    return [finding(cid, "skipped", f"{len(rows)} status lines, need 2")]
+    why = f"{len(rows)} status lines, need 2"
+    return [too_few(ctx, cid, 2, C.STATUS_INTERVAL_S, "status", why)]
   cap = num(ctx.boot.get("hot_cap"))
   limit = cap if cap is not None else 1
   starved = all(q > 0 and i < limit for _r, (i, q) in rows)
@@ -2173,7 +2217,9 @@ def stall_orphan_inflight(ctx: TierContext) -> list[Finding]:
   cid = "SYNC-STALL-ORPHAN-INFLIGHT"
   rows = ctx.status
   if not rows:
-    return [finding(cid, "skipped", "no status lines")]
+    return [
+      too_few(ctx, cid, 1, C.STATUS_INTERVAL_S, "status", "no status lines")
+    ]
 
   def orphan(r: Record) -> bool:
     """Return True when a status line names orphan inflight jobs.
@@ -2289,7 +2335,9 @@ def stall_completion_rate(ctx: TierContext) -> list[Finding]:
   cid = "SYNC-STALL-COMPLETION-RATE"
   rows = ctx.census[-C.COMPLETED_WINDOW :]
   if len(rows) < C.COMPLETED_WINDOW:
-    return [finding(cid, "skipped", f"{len(rows)} census lines")]
+    why = f"{len(rows)} census lines"
+    n = C.COMPLETED_WINDOW
+    return [too_few(ctx, cid, n, C.CENSUS_INTERVAL_S, "census", why)]
   pool = num(ctx.boot.get("pool")) or num(
     (rows[-1].tokens.get("codon_slot_occ") or "/").split("/")[1]
   )
@@ -2330,7 +2378,8 @@ def stall_hot_band_starvation(ctx: TierContext) -> list[Finding]:
   if cap is None:
     return [finding(cid, "skipped", "no boot_ready catchup_cap")]
   if len(rows) < 2:
-    return [finding(cid, "skipped", f"{len(rows)} status lines, need 2")]
+    why = f"{len(rows)} status lines, need 2"
+    return [too_few(ctx, cid, 2, C.STATUS_INTERVAL_S, "status", why)]
 
   def starved(r: Record) -> bool:
     """Return True when catch-up exceeds its cap while hot is queued.
@@ -2408,7 +2457,8 @@ def stall_day_close_pre_stage(ctx: TierContext) -> list[Finding]:
   cid = "SYNC-STALL-DAY-CLOSE-PRE-STAGE"
   span = ctx.status[-2:]
   if len(span) < 2:
-    return [finding(cid, "skipped", f"{len(span)} status lines, need 2")]
+    why = f"{len(span)} status lines, need 2"
+    return [too_few(ctx, cid, 2, C.STATUS_INTERVAL_S, "status", why)]
   lo, hi = ts(span[0]), ts(span[-1])
   rows = [
     r

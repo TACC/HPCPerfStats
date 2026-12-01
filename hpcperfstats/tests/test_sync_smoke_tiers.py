@@ -26,6 +26,8 @@ from sync_smoke.logparse import parse_lines
 # isort: on
 
 BASE = 1796100000.0
+# Window end long enough to hold every periodic line a check needs.
+LONG = BASE + 7200
 BOOT = (
   "queue_orchestrator boot_ready archive_dir=/a pid=41 process_id=ab"
   " flock=held build=abc1234 abi=cp314t gil=0 codon=enabled pool=8"
@@ -260,7 +262,7 @@ def test_completed_rising():
   assert sev(run(cid, make_ctx(frozen))) == {"fail"}
   idle = [census(60 * i) for i in range(5)]
   assert sev(run(cid, make_ctx(idle))) == {"info"}
-  assert sev(run(cid, make_ctx(frozen[:3]))) == {"skipped"}
+  assert sev(run(cid, make_ctx(frozen[:3], end=LONG))) == {"skipped"}
 
 
 def test_deadend():
@@ -342,7 +344,7 @@ def test_hot_band():
   assert sev(run(cid, make_ctx(ok, tier="t1"))) == {"info"}
   low = [boot(), status(1, ingest_hot="1/9"), status(601, ingest_hot="0/9")]
   assert sev(run(cid, make_ctx(low, tier="t1"))) == {"warn"}
-  assert sev(run(cid, make_ctx(ok[:2], tier="t1"))) == {"skipped"}
+  assert sev(run(cid, make_ctx(ok[:2], tier="t1", end=LONG))) == {"skipped"}
 
 
 def test_archive_drain():
@@ -712,7 +714,7 @@ def test_stall_orphan_inflight():
   assert sev(run(cid, make_ctx([status(1, orphan_inflight=o)]))) == {"warn"}
   both = [status(1, orphan_inflight=o), status(601, orphan_inflight=o)]
   assert sev(run(cid, make_ctx(both))) == {"fail"}
-  assert sev(run(cid, make_ctx([census(1)]))) == {"skipped"}
+  assert sev(run(cid, make_ctx([census(1)], end=LONG))) == {"skipped"}
 
 
 def test_stall_ack_thrash():
@@ -745,7 +747,7 @@ def test_stall_completion_rate():
     for i in range(5)
   ]
   assert sev(run(cid, make_ctx(moving))) == {"info"}
-  assert sev(run(cid, make_ctx(full[:2]))) == {"skipped"}
+  assert sev(run(cid, make_ctx(full[:2], end=LONG))) == {"skipped"}
   # E1 pool= instead of the codon_slot_occ denominator
   wide = [
     census(60 * i, ingest="8/90", codon_slot_occ="8/64") for i in range(5)
@@ -768,8 +770,8 @@ def test_stall_hot_band_starvation():
     status(601, ingest_hot="4/40", ingest_catchup="2/0"),
   ]
   assert sev(run(cid, make_ctx(ok))) == {"info"}
-  assert sev(run(cid, make_ctx(bad[1:]))) == {"skipped"}
-  assert sev(run(cid, make_ctx(bad[:2]))) == {"skipped"}
+  assert sev(run(cid, make_ctx(bad[1:], end=LONG))) == {"skipped"}
+  assert sev(run(cid, make_ctx(bad[:2], end=LONG))) == {"skipped"}
 
 
 def test_stall_alone_progress():
@@ -803,7 +805,7 @@ def test_stall_day_close_pre_stage():
     "queue_orchestrator day_close stage_enter day=2026-11-01 stage=seal",
   )
   assert sev(run(cid, make_ctx([*sticky, enter]))) == {"info"}
-  assert sev(run(cid, make_ctx(sticky[:2]))) == {"skipped"}
+  assert sev(run(cid, make_ctx(sticky[:2], end=LONG))) == {"skipped"}
 
 
 REAL_CENSUS = (
@@ -850,7 +852,8 @@ def test_stall_day_close_pre_stage_reads_census_day_close():
   assert sev(run(cid, make_ctx([*stuck, enter]))) == {"info"}
   assert sev(run(cid, make_ctx(real_window(dc="1/36")))) == {"info"}
   assert sev(run(cid, make_ctx(real_window(dc="2/0")))) == {"info"}
-  assert sev(run(cid, make_ctx(real_window(until=60)))) == {"skipped"}
+  short = real_window(until=60)
+  assert sev(run(cid, make_ctx(short, end=LONG))) == {"skipped"}
 
 
 def test_stall_discover():
@@ -999,3 +1002,55 @@ def test_synthetic_indicator_fixture_uses_e_paths():
     "operator_restore_needed",
     "legacy_gz_kept",
   }
+
+
+STATUS_CHECKS = (
+  ("SYNC-STALL-HOT-BAND-STARVATION", "t0"),
+  ("SYNC-STALL-DAY-CLOSE-PRE-STAGE", "t0"),
+  ("SYNC-T1-HOT-BAND", "t1"),
+)
+
+
+@pytest.mark.parametrize(("cid", "tier"), STATUS_CHECKS)
+def test_short_window_one_status_line_is_na(cid, tier):
+  """Regression: a T0 window holds one status line, so need-2 was skipped.
+
+  T0 captures about 15 min after StartedAt and ``queue_orchestrator
+  status`` comes every ``STATUS_INTERVAL_S``, so one status line is the
+  normal shape there; ``skipped`` made every clean T0 exit 1.
+  """
+  one = [
+    boot(),
+    status(60, ingest_hot="0/40", ingest_catchup="6/0", day_close="2/30"),
+  ]
+  short = run(cid, make_ctx(one, tier=tier, end=BASE + 900))
+  assert sev(short) == {"n/a"}
+  assert "window 900s shorter than two status intervals" in short[0].message
+  # A window that should hold two status lines but has one is a real gap.
+  long = run(cid, make_ctx(one, tier=tier, end=LONG))
+  assert sev(long) == {"skipped"}
+
+
+def test_short_window_no_status_line_is_na():
+  cid = "SYNC-STALL-ORPHAN-INFLIGHT"
+  assert sev(run(cid, make_ctx([census(1)], end=BASE + 300))) == {"n/a"}
+  assert sev(run(cid, make_ctx([census(1)], end=LONG))) == {"skipped"}
+
+
+@pytest.mark.parametrize(
+  "cid", ["SYNC-T0-COMPLETED-RISING", "SYNC-STALL-COMPLETION-RATE"]
+)
+def test_short_window_few_census_lines_is_na(cid):
+  few = [census(60 * i, ingest="8/90") for i in range(2)]
+  assert sev(run(cid, make_ctx(few, end=BASE + 120))) == {"n/a"}
+  assert sev(run(cid, make_ctx(few, end=BASE + 3600))) == {"skipped"}
+
+
+def test_status_and_census_intervals_mirror_the_code():
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_progress_report as progress,
+    sync_timedb_queue_orchestrator as qo,
+  )
+
+  assert progress.PROGRESS_REPORT_INTERVAL_S == C.STATUS_INTERVAL_S
+  assert qo.CENSUS_LOG_INTERVAL_S == C.CENSUS_INTERVAL_S

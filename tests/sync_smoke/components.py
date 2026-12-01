@@ -36,6 +36,11 @@ Attributes:
   INTEGRITY_OLDEST_CHECK_WARN_S (float): Oldest integrity check age that
     warns while unchecked sealed days remain.
   COMPLETED_WINDOW (int): Census lines ``total_completed`` must rise across.
+  STATUS_INTERVAL_S (float): ``queue_orchestrator status`` cadence (mirror
+    of ``sync_timedb_progress_report.PROGRESS_REPORT_INTERVAL_S``); a
+    window shorter than N of these cannot hold N status lines.
+  CENSUS_INTERVAL_S (float): Census cadence (mirror of
+    ``sync_timedb_queue_orchestrator.CENSUS_LOG_INTERVAL_S``).
   TIER_OVERDUE_S (float): Scheduled tier lateness the suite reports.
   BOOT_IDLE_FAIL_S (float): No ``[sync_timedb`` line for this long while
     ``boot_ready`` is missing fails ``SYNC-T0-BOOT-READY``.
@@ -105,6 +110,8 @@ CODON_STALL_S = 900.0
 PERSIST_STALL_S = 120.0
 INTEGRITY_OLDEST_CHECK_WARN_S = 86400.0
 COMPLETED_WINDOW = 5
+STATUS_INTERVAL_S = 600.0
+CENSUS_INTERVAL_S = 60.0
 TIER_OVERDUE_S = 3600.0
 BOOT_IDLE_FAIL_S = 600.0
 QUEUE_STALL_S = 3600.0
