@@ -108,6 +108,7 @@ The ingest pool splits into a hot band and a catch-up band: `hot_cap = (2 * pool
 `<CALLER>`: `ingest_membership`, `populate_tar_scan` or an `append_` caller.
 
 Long ingest, tar and zstd work logs progress as `progress stage=... advancing=true|false idle_s=... metric=bytes|lines|members`; `idle_s` counts seconds since the last progress, and liveness alone never resets it.
+Per stage and path, `advancing=true` logs at the start and end of the work and at most once per `_PROGRESS_ADVANCING_LOG_INTERVAL_S` in between; `advancing=false` logs at most once per `_PROGRESS_LOG_MIN_INTERVAL_S` on its own clock (`sync_timedb_progress_io.py`), so a stall shows without waiting for the advancing interval.
 
 With `[PIPELINE] sync_ingest_telemetry = yes`, `ingest file path=` lines add parse-stage tokens (`lock_s`, `decode_s`, `feed_s`, `proc_merge_s`, `hw_df_s`, `proc_df_s`, `build_df_s`, `delta_s`, `collapse_normalize_s`, `collapse_host_sum_s`, `collapse_ccm_s`, `collapse_gpu_s`, `collapse_concat_s`, `collapse_sort_s`, `collapse_s`, `arc_s`, `concat_s`, `start_s`, `chunk_setup_s`, `take_cols_s`, `heap_release_s`, `jid_invalidate_s`, `stages_sum_s`, and `parse_unaccounted_s` = `parse_elapsed_s - stages_sum_s - postgres_s`), write tokens (`orm_materialize_s`, `orm_bulk_prep_s`, `batch_iter_s`, `write_setup_s`, `db_execute_s`, `db_commit_s`, `copy_s`, `conflict_insert_s`), `overlap_headroom_s` and `orm_rows`.
 Every line carries `host_insert_arm=` and `proc_insert_arm=`.

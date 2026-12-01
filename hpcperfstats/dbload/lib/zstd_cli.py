@@ -969,6 +969,7 @@ def zstd_compress_tar_to_file(
     idle_s = float(cfg.get_sync_ingest_stall_idle_s())
     stdout_acc = bytearray()
     stderr_acc = bytearray()
+    first = True
     try:
       while proc.poll() is None:
         out_chunk, err_chunk = drain_subprocess_pipes(proc, timeout_s=0.05)
@@ -992,7 +993,9 @@ def zstd_compress_tar_to_file(
           idle_s=now - last_progress,
           last_progress=last_progress,
           metric="bytes",
+          force=first,
         )
+        first = False
         if idle_s > 0.0 and (now - last_progress) >= idle_s:
           _kill_process_group(proc)
           raise ProgressIdleError(
@@ -1022,6 +1025,19 @@ def zstd_compress_tar_to_file(
       out_chunk, err_chunk = drain_subprocess_pipes(proc, timeout_s=1.0)
       stdout_acc.extend(out_chunk)
       stderr_acc.extend(err_chunk)
+      now = time.monotonic()
+      with contextlib.suppress(OSError):
+        if os.path.getsize(zst_path) > last_size:
+          last_progress = now
+      log_progress_sop(
+        stage="zstd_compress",
+        path=zst_path,
+        advancing=last_progress == now,
+        idle_s=now - last_progress,
+        last_progress=last_progress,
+        metric="bytes",
+        force=True,
+      )
       if proc.returncode != 0:
         stderr = bytes(stderr_acc)
         raise subprocess.CalledProcessError(

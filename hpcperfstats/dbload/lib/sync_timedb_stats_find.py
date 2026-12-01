@@ -808,20 +808,32 @@ def iter_find_stats_stdout_chunks(
   idle_s = float(cfg.get_sync_ingest_stall_idle_s())
   bytes_seen = 0
   finished_stdout = False
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+    log_progress_sop,
+  )
+
   try:
     while True:
       chunk = proc.stdout.read(read_n)
       if not chunk:
         finished_stdout = True
+        if bytes_seen:
+          log_progress_sop(
+            stage="find_stats",
+            path=str(archive_dir),
+            advancing=True,
+            idle_s=time.monotonic() - last_progress,
+            last_progress=last_progress,
+            metric="bytes",
+            force=True,
+          )
         break
+      # Unit progress = bytes streamed from walker stdout; the first and the
+      # last line of a walk are forced past the advancing=true rate limit.
+      first = not bytes_seen
       bytes_seen += len(chunk)
       now = time.monotonic()
-      # Unit progress = bytes streamed from walker stdout.
       last_progress = now
-      from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
-        log_progress_sop,
-      )
-
       log_progress_sop(
         stage="find_stats",
         path=str(archive_dir),
@@ -829,7 +841,7 @@ def iter_find_stats_stdout_chunks(
         idle_s=0.0,
         last_progress=last_progress,
         metric="bytes",
-        force=False,
+        force=first,
       )
       yield chunk
       if idle_s > 0.0 and (now - last_progress) >= idle_s:

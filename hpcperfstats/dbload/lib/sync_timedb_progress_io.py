@@ -7,8 +7,13 @@ TERM then SIGKILL on idle stall (no absolute wall timeout).
 
 Attributes:
   ProgressIdleError: Raised when idle-no-progress kill fires on a subprocess.
-  _progress_log_last_mono: Rate-limit map for SOP progress lines.
-  _PROGRESS_LOG_MIN_INTERVAL_S: Minimum seconds between SOP lines per key.
+  _progress_log_last_mono: Rate-limit map for SOP progress lines, keyed by
+    stage, path and advancing state.
+  _PROGRESS_LOG_MIN_INTERVAL_S: Minimum seconds between ``advancing=false``
+    SOP lines per stage and path.
+  _PROGRESS_ADVANCING_LOG_INTERVAL_S: Minimum seconds between
+    ``advancing=true`` SOP lines per stage and path; callers force the
+    first and last line of a stage.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from hpcperfstats.dbload.lib.print_utils import log_print
 
 _progress_log_last_mono: dict[str, float] = {}
 _PROGRESS_LOG_MIN_INTERVAL_S = 30.0
+_PROGRESS_ADVANCING_LOG_INTERVAL_S = 300.0
 
 
 class ProgressIdleError(RuntimeError):
@@ -81,6 +87,12 @@ def log_progress_sop(
   """
   Emit one greppable progress SOP line (rate-limited unless ``force``).
 
+  ``advancing=true`` lines are limited to one per
+  ``_PROGRESS_ADVANCING_LOG_INTERVAL_S`` and ``advancing=false`` lines to one
+  per ``_PROGRESS_LOG_MIN_INTERVAL_S``, each on its own clock, so a stall
+  shows within ``_PROGRESS_LOG_MIN_INTERVAL_S`` however recently the stage
+  advanced. Callers pass ``force`` on a stage's first and last line.
+
   Args:
     stage (str): Work stage token (e.g. ``tar_append``).
     path (str): Path or day label.
@@ -88,7 +100,7 @@ def log_progress_sop(
     idle_s (float): Seconds since last semantic progress.
     last_progress (float | None): Monotonic last-progress timestamp.
     metric (str): ``bytes``, ``lines``, or ``members``.
-    force (bool): Bypass rate limit.
+    force (bool): Bypass rate limit (stage start and end).
     clock (Any): Monotonic clock (injectable for tests).
 
   Returns:
@@ -105,11 +117,16 @@ def log_progress_sop(
     ...   force=True,
     ... )  # doctest: +SKIP
   """
-  key = f"{stage}:{path}"
+  key = f"{stage}:{path}:{advancing}"
+  interval = (
+    _PROGRESS_ADVANCING_LOG_INTERVAL_S
+    if advancing
+    else _PROGRESS_LOG_MIN_INTERVAL_S
+  )
   now = float(clock())
   if not force:
     last = _progress_log_last_mono.get(key)
-    if last is not None and (now - last) < _PROGRESS_LOG_MIN_INTERVAL_S:
+    if last is not None and (now - last) < interval:
       return
   _progress_log_last_mono[key] = now
   last_s = f"{float(last_progress):.3f}" if last_progress is not None else "-"
@@ -225,6 +242,7 @@ def run_subprocess_with_progress(
   proc = subprocess.Popen(args, **kwargs)
   last_metric = float(measure())
   last_progress_mono = float(clock())
+  first = True
   try:
     while True:
       rc = proc.poll()
@@ -242,9 +260,10 @@ def run_subprocess_with_progress(
         idle_s=idle_elapsed,
         last_progress=last_progress_mono,
         metric=metric,
-        force=False,
+        force=first or rc is not None,
         clock=clock,
       )
+      first = False
       if rc is not None:
         stdout, stderr = proc.communicate()
         return subprocess.CompletedProcess(

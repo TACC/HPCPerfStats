@@ -157,3 +157,64 @@ def test_arch_no_internal_wall_timers_append_and_ingest():
   assert "signal.alarm" not in timed_src
   assert "signal.signal" not in timed_src
   assert not hasattr(ingest_timeout, "stall_abort_polls_for_paths")
+
+
+class _FakeProc:
+  """Popen stand-in that exits once the fake clock reaches ``end_t``."""
+
+  def __init__(self, clock: dict, end_t: float) -> None:
+    self._clock, self._end_t, self.pid = clock, end_t, 0
+
+  def poll(self) -> int | None:
+    return 0 if self._clock["t"] >= self._end_t else None
+
+  def communicate(self) -> tuple[str, str]:
+    return "", ""
+
+
+def test_f2_row3_advancing_true_thinned_false_kept(monkeypatch):
+  """F2 row 3: advancing=true at start, end and every 5 min; false at 30 s."""
+  logs: list[str] = []
+  clock = {"t": 0.0}
+  monkeypatch.setattr(progress_io, "_progress_log_last_mono", {})
+  monkeypatch.setattr(
+    progress_io, "log_print", lambda msg, **_k: logs.append(msg)
+  )
+  monkeypatch.setattr(
+    progress_io.subprocess,
+    "Popen",
+    lambda *_a, **_k: _FakeProc(clock, 1000.0),
+  )
+  monkeypatch.setattr(
+    progress_io.time,
+    "sleep",
+    lambda s: clock.__setitem__("t", clock["t"] + s),
+  )
+
+  def _run(progress_fn) -> list[float]:
+    logs.clear()
+    progress_io.run_subprocess_with_progress(
+      ["zstd"],
+      progress_path="/d/x.tar.decomp.tmp",
+      stage="zstd_decompress",
+      idle_s=0.0,
+      poll_s=1.0,
+      progress_fn=progress_fn,
+      clock=lambda: clock["t"],
+    )
+    return [float(ln.split("last_progress=")[1].split()[0]) for ln in logs]
+
+  ticks = iter(range(1, 10**6))
+  advancing = _run(lambda: next(ticks))
+  assert all("advancing=true" in ln for ln in logs)
+  assert advancing == [0.0, 300.0, 600.0, 900.0, 1000.0]
+  clock["t"] = 0.0
+  monkeypatch.setattr(
+    progress_io.subprocess,
+    "Popen",
+    lambda *_a, **_k: _FakeProc(clock, 95.0),
+  )
+  _run(lambda: 7)
+  idle = [float(ln.split("idle_s=")[1].split()[0]) for ln in logs]
+  assert all("advancing=false" in ln for ln in logs)
+  assert idle == [0.0, 30.0, 60.0, 90.0, 95.0]

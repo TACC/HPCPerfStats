@@ -746,7 +746,7 @@ def test_log_progress_sop_rate_limit(monkeypatch):
   progress_io.log_progress_sop(
     stage="tar_append",
     path="/x",
-    advancing=False,
+    advancing=True,
     idle_s=1.0,
     last_progress=1.0,
     metric="bytes",
