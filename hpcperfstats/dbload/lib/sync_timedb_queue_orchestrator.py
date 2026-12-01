@@ -4289,6 +4289,46 @@ def _resolve_terminal_dead_letter(
   return moved
 
 
+def _resolve_stranded_terminal_dead_letters(
+  archive_data_dir: str,
+  *,
+  log_fn: Callable[..., None] | None = None,
+) -> int:
+  """
+  Resolve terminal ingest/append dead letters whose raw is still on disk.
+
+  A terminal entry blocks enqueue, so its raw must leave the hot tree
+  through ``_resolve_terminal_dead_letter``. A raw that a boot restore put
+  back without dropping its dead letter, or whose quarantine move failed,
+  never got that exit and held its day open forever. Boot runs this right
+  before ``restore_restorable_quarantines``: a code-fault or ``env_*``
+  quarantine is restored at once with its dead letter dropped (queued
+  again); any other class stays quarantined (DE-1 terminal exit).
+
+  Args:
+    archive_data_dir (str): Archive data root.
+    log_fn (Callable[..., None] | None): Optional logger.
+
+  Returns:
+    int: Raw files quarantined.
+
+  Examples:
+    >>> _resolve_stranded_terminal_dead_letters("/nope")
+    0
+  """
+  moved = 0
+  for entry in jq.terminal_dead_letters(archive_data_dir):
+    kind = str(entry.get("kind") or "")
+    identity = str(entry.get("identity") or "")
+    if kind in (jq.JOB_KIND_INGEST, jq.JOB_KIND_APPEND) and os.path.isfile(
+      _path_from_ingest_identity(identity) or identity
+    ):
+      moved += _resolve_terminal_dead_letter(
+        kind, identity, archive_data_dir, entry, log_fn=log_fn
+      )
+  return moved
+
+
 def _readmit_due_dead_letters(
   client: Any,
   archive_data_dir: str,
@@ -9057,7 +9097,11 @@ def run_sync_timedb_queue_orchestrator(
     # A17: verified snapshot of the sidecars the dead-end migrations rewrite;
     # a failure keeps every migration in report mode for this process.
     snapshot_dead_end_sidecars(directory, log_fn=log_fn or log_print)
-    # A3: misquarantined (non-parse) files go back before boot discover.
+    # A3: misquarantined (non-parse) files go back before boot discover; a
+    # terminal dead letter whose raw is still on disk is quarantined first.
+    _resolve_stranded_terminal_dead_letters(
+      directory, log_fn=log_fn or log_print
+    )
     restore_restorable_quarantines(
       directory,
       cfg.get_daily_archive_dir_path(),

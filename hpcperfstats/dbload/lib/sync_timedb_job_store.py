@@ -2869,6 +2869,29 @@ def due_dead_letter_readmissions(
   return due[: max(0, int(limit))]
 
 
+def terminal_dead_letters(archive_data_dir: str) -> list[dict[str, Any]]:
+  """
+  Return every terminal dead-letter entry (cooldown cycles exhausted).
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+
+  Returns:
+    list[dict[str, Any]]: Terminal entries of every kind.
+
+  Examples:
+    >>> terminal_dead_letters("/nope")
+    []
+  """
+  if not archive_data_dir:
+    return []
+  return [
+    e
+    for e in _dead_letter_index(archive_data_dir).values()
+    if e.get("terminal")
+  ]
+
+
 def space_parked_census_token(archive_data_dir: str) -> str:
   """
   Return the census token counting space-parked dead letters, or ``""``.

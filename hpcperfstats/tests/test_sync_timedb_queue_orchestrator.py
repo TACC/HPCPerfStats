@@ -7196,6 +7196,92 @@ def test_action_required_tag_dead_letter_terminal():
   ]
 
 
+def _stranded_terminal_boot(monkeypatch, tmp_path, reason, kind="ingest"):
+  """Boot an orchestrator over a raw file whose terminal dead letter
+  (``reason``) is on disk with no quarantine entry; return raw and archive."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
+  from hpcperfstats.tests.test_sync_timedb_last_exit import (
+    _run,
+    stub_orchestrator_boot,
+  )
+
+  archive = stub_orchestrator_boot(monkeypatch, tmp_path, stop="run_once")
+  monkeypatch.setattr(
+    qo, "restore_restorable_quarantines", helpers.restore_restorable_quarantines
+  )
+  monkeypatch.setattr(qo, "effective_remediation_mode", lambda: "apply")
+  # A current contract keeps boot from resetting the seeded dead letter.
+  qo.ensure_persistence_contract(str(archive), allow_reset=True)
+  raw = archive / "c317-009.ls6.tacc.utexas.edu" / "1792460452"
+  raw.parent.mkdir()
+  raw.write_text("1792460452 c317-009\n")
+  entry = None
+  for cycle in range(64):
+    entry = jq.upsert_queue_dead_letter(
+      str(archive),
+      kind=kind,
+      identity=str(raw),
+      attempt=5,
+      reason=reason,
+      now=1.79e9 + cycle * 1.0e7,
+    )
+    if entry and entry.get("terminal"):
+      break
+  assert entry and entry["terminal"]
+  _run(archive, run_once=True)
+  return raw, archive
+
+
+def test_boot_readmits_stranded_code_fault_terminal_dead_letter(
+  monkeypatch, tmp_path
+):
+  """Regression (hpcperfstats02 2026-12-01): a terminal ``ValueError`` ingest
+  dead letter whose raw was back on disk with no quarantine entry (an older
+  boot restored the code-fault quarantine but kept the dead letter) blocked
+  enqueue forever, and its day yielded ``unarchived_raw`` every claim. Boot
+  must give it the code-fault exit: the raw stays on disk and the dead letter
+  is gone, so discover and the day-close handoff queue it again."""
+  raw, archive = _stranded_terminal_boot(monkeypatch, tmp_path, "ValueError")
+  assert raw.is_file()
+  assert not jq.dead_letter_blocked(
+    str(archive), kind="ingest", identity=str(raw)
+  )
+
+
+def test_boot_quarantines_stranded_exhausted_terminal_dead_letter(
+  monkeypatch, tmp_path
+):
+  """A stranded terminal dead letter that is no code fault takes the DE-1
+  terminal exit at boot: its raw is quarantined (``exhausted``, never
+  restored), so its day can close."""
+  import json
+
+  raw, archive = _stranded_terminal_boot(monkeypatch, tmp_path, "parse_fail")
+  assert not raw.exists()
+  manifest = json.loads(
+    (archive / ".sync_timedb_unparsable_raw.json").read_text()
+  )
+  [entry] = manifest["entries"]
+  assert (entry["original_path"], entry["failure_class"]) == (
+    str(raw),
+    "exhausted",
+  )
+
+
+def test_boot_readmits_stranded_env_terminal_append_dead_letter(
+  monkeypatch, tmp_path
+):
+  """An append dead letter restored from an ``env_*`` quarantine loses its
+  dead letter too; keeping it would block the append forever."""
+  raw, archive = _stranded_terminal_boot(
+    monkeypatch, tmp_path, "env:EIO", kind="append"
+  )
+  assert raw.is_file()
+  assert not jq.dead_letter_blocked(
+    str(archive), kind="append", identity=str(raw)
+  )
+
+
 def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
   """E6: reverify_cycles exhausted carries the tag; outcome unchanged."""
   from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr

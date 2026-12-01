@@ -113,6 +113,7 @@ from hpcperfstats.dbload.lib.file_locking import (
 )
 from hpcperfstats.dbload.lib.print_utils import janitorial_logging, log_print
 from hpcperfstats.dbload.lib.sync_timedb_job_store import (
+  JOB_KIND_APPEND,
   JOB_KIND_INGEST,
   remove_queue_dead_letter,
 )
@@ -999,9 +1000,9 @@ def restore_restorable_quarantines(
   a code fault (``QUARANTINE_CODE_FAULT_REASONS`` in ``error_detail``, even
   when its stored class is ``exhausted``) never reached the DB, so it is
   restored into a sealed-only day too, which reopens and reseals. Each
-  restore drops the path's ingest dead letter (a terminal one blocks
-  re-queueing). Boot discover re-enqueues restored files; a truly broken
-  one re-quarantines through the bounded dead-letter cycle.
+  restore drops the path's ingest and append dead letters (a terminal one
+  blocks re-queueing). Boot discover re-enqueues restored files; a truly
+  broken one re-quarantines through the bounded dead-letter cycle.
 
   Args:
     archive_data_dir (str): Archive data root (quarantine lives under it).
@@ -1095,9 +1096,8 @@ def restore_restorable_quarantines(
         log_fn(f"WARNING: quarantine restore failed {qpath}: {exc}", flush=True)
       continue
     counts["restored"] += 1
-    remove_queue_dead_letter(
-      archive_data_dir, kind=JOB_KIND_INGEST, identity=original
-    )
+    for kind in (JOB_KIND_INGEST, JOB_KIND_APPEND):
+      remove_queue_dead_letter(archive_data_dir, kind=kind, identity=original)
     if entry is not None:
       restored_entries.append(entry)
   if restored_entries:
