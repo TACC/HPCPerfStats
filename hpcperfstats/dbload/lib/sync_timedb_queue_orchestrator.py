@@ -124,6 +124,7 @@ import contextlib
 import os
 import re
 import signal
+import sys
 import threading
 import time
 import traceback
@@ -199,7 +200,11 @@ from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
   JanitorDeferTracker,
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
-from hpcperfstats.dbload.lib.sync_timedb_last_exit import track_last_exit
+from hpcperfstats.dbload.lib.sync_timedb_last_exit import (
+  LastExitRecorder,
+  format_previous_exit_tokens,
+  track_last_exit,
+)
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   effective_remediation_mode,
   environment_error_tag,
@@ -208,6 +213,7 @@ from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   snapshot_dead_end_sidecars,
 )
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+  artifact_path,
   ensure_persistence_contract,
   load_persistence_document,
   save_persistence_document,
@@ -8793,6 +8799,155 @@ def _reconstruct_coordinator_loop(
     barrier.mark_drained(role)
 
 
+def _boot_job_store_state(directory: str, *, persistence_reset: bool) -> str:
+  """
+  Classify the job-store snapshot the boot is about to load.
+
+  Args:
+    directory (str): Archive data directory root.
+    persistence_reset (bool): True when ``ensure_persistence_contract`` just
+      reset the registered sidecars (the snapshot among them).
+
+  Returns:
+    str: ``present`` when the snapshot file exists, ``reconstructed`` when a
+      persistence reset removed it (reconstruct refills the queues), else
+      ``absent``.
+
+  Examples:
+    >>> _boot_job_store_state("/no/such/dir", persistence_reset=True)
+    'reconstructed'
+  """
+  if os.path.exists(artifact_path(directory, jq.JOB_STORE_SNAPSHOT_KIND)):
+    return "present"
+  return "reconstructed" if persistence_reset else "absent"
+
+
+def _boot_days_incomplete() -> int:
+  """
+  Count calendar days that still have queued or in-flight ingest or append.
+
+  Reads the per-day remainder counters that
+  ``rebuild_day_remainders_from_job_store`` filled at boot.
+
+  Returns:
+    int: Distinct days with a positive ingest or append remainder.
+
+  Examples:
+    >>> isinstance(_boot_days_incomplete(), int)
+    True
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_append_day_lists as dl
+
+  with dl._DAY_REMAINDER_LOCK:
+    return len(set(dl._DAY_INGEST_LEFT) | set(dl._DAY_APPEND_LEFT))
+
+
+def _boot_runtime_tokens() -> str:
+  """
+  Render the build, interpreter ABI, GIL and Codon tokens of ``boot_ready``.
+
+  ``build=`` is the image's ``build_identity.json`` commit (``unknown`` when
+  the file is missing or invalid); ``gil=`` is ``sys._is_gil_enabled()`` as
+  ``1``/``0`` (``-`` when the runtime does not expose it).
+
+  Returns:
+    str: ``build= abi= gil= codon=`` tokens.
+
+  Examples:
+    >>> _boot_runtime_tokens().startswith("build=")
+    True
+  """
+  from hpcperfstats.dbload.lib.python_abi_startup_log import (
+    gil_enabled_runtime,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
+    codon_ingest_parse_enabled,
+  )
+  from hpcperfstats.site.build_identity import (
+    BUILD_IDENTITY_PATH,
+    read_build_identity,
+  )
+
+  build = read_build_identity(BUILD_IDENTITY_PATH)["commit"] or "unknown"
+  abi = f"cp{sys.version_info.major}{sys.version_info.minor}{sys.abiflags}"
+  gil = gil_enabled_runtime()
+  return (
+    f"build={build} abi={abi} gil={'-' if gil is None else int(gil)} "
+    f"codon={'enabled' if codon_ingest_parse_enabled() else 'disabled'}"
+  )
+
+
+def _format_boot_ready_line(
+  directory: str,
+  *,
+  last_exit: LastExitRecorder,
+  pool: int,
+  hot_cap: int,
+  catchup_cap: int,
+  day_close_max: int,
+  job_store: str,
+  jobs: int,
+  leases_stolen: int,
+  discover_submitted: int,
+  persistence_reset: bool,
+) -> str:
+  """
+  Build the once-per-process ``queue_orchestrator boot_ready`` line.
+
+  Logged right after ``boot discover submitted``: boot holds the flock, the
+  pools are up and the first discover walk is queued.
+
+  Args:
+    directory (str): Archive data directory root (flock held).
+    last_exit (LastExitRecorder): This process's last-exit recorder; gives
+      ``process_id`` and the graded previous exit.
+    pool (int): Ingest pool size.
+    hot_cap (int): Reserved hot-band ingest slots.
+    catchup_cap (int): Catchup-band ingest slots.
+    day_close_max (int): ``sync_day_close_max_inflight`` workers.
+    job_store (str): ``present`` / ``reconstructed`` / ``absent``.
+    jobs (int): Queued jobs loaded from the snapshot (all kinds).
+    leases_stolen (int): Dead-owner leases stolen at boot.
+    discover_submitted (int): Boot discover identities newly queued.
+    persistence_reset (bool): True when the persistence contract reset.
+
+  Returns:
+    str: The full log message (tokens are ``key=value`` with no spaces).
+
+  Examples:
+    >>> line = _format_boot_ready_line(
+    ...   "/a",
+    ...   last_exit=LastExitRecorder("/a"),
+    ...   pool=3,
+    ...   hot_cap=2,
+    ...   catchup_cap=1,
+    ...   day_close_max=4,
+    ...   job_store="absent",
+    ...   jobs=0,
+    ...   leases_stolen=0,
+    ...   discover_submitted=2,
+    ...   persistence_reset=False,
+    ... )
+    >>> line.split()[:3]
+    ['queue_orchestrator', 'boot_ready', 'archive_dir=/a']
+  """
+  return (
+    f"queue_orchestrator boot_ready archive_dir={directory} "
+    f"pid={os.getpid()} process_id={last_exit.process_id or '-'} "
+    f"flock=held {_boot_runtime_tokens()} "
+    f"pool={pool} hot_cap={hot_cap} catchup_cap={catchup_cap} "
+    f"day_close_max={day_close_max} "
+    f"min_age_h={_day_close_min_age_hours():g} "
+    f"remediation={effective_remediation_mode()} "
+    f"job_store={job_store} jobs={jobs} "
+    f"days_incomplete={_boot_days_incomplete()} "
+    f"leases_stolen={leases_stolen} "
+    f"discover_submitted={discover_submitted} "
+    f"persistence_reset={int(persistence_reset)} "
+    f"{format_previous_exit_tokens(last_exit.previous)}"
+  )
+
+
 def run_sync_timedb_queue_orchestrator(
   archive_dir: str,
   startdate: Any,
@@ -8814,7 +8969,7 @@ def run_sync_timedb_queue_orchestrator(
   the flock it keeps ``.sync_timedb_last_exit.json``
   (``sync_timedb_last_exit``): ``running`` at boot, ``stopping`` when the
   main loop first sees the shutdown flag, ``exited`` with code and reason on
-  any exit.
+  any exit; boot logs one ``boot_ready`` line after boot discover.
 
   Args:
     archive_dir (str): Archive data directory root.
@@ -8853,8 +9008,14 @@ def run_sync_timedb_queue_orchestrator(
       directory, shutdown_requested_fn=shutdown_requested, log_fn=log_fn
     ) as last_exit,
   ):
-    ensure_persistence_contract(directory, log_fn=log_fn, allow_reset=True)
+    persistence_reset = ensure_persistence_contract(
+      directory, log_fn=log_fn, allow_reset=True
+    )
+    job_store_state = _boot_job_store_state(
+      directory, persistence_reset=persistence_reset
+    )
     client = SyncTimedbJobStore(directory)
+    jobs_loaded = sum(client.queued_count(kind) for kind in jq.JOB_KINDS_ALL)
     members_store = SyncTimedbArchiveMembersStore(directory)
     set_process_archive_members_store(members_store)
     # A17: verified snapshot of the sidecars the dead-end migrations rewrite;
@@ -8987,14 +9148,16 @@ def run_sync_timedb_queue_orchestrator(
         log_fn=log_fn,
       )
     # Boot discover off MainThread (same executor as idle reconstruct).
+    discover_submitted = 0
     try:
       for boot_mtime_days in (rescan_mtime_days, None):
-        jq.enqueue_list_job(
+        if jq.enqueue_list_job(
           client,
           kind=jq.JOB_KIND_DISCOVER,
           identity=discover_job_identity(directory, boot_mtime_days),
           dedupe=True,
-        )
+        ):
+          discover_submitted += 1
         if boot_mtime_days is None:
           _BOOT_FULL_DISCOVER_PENDING.set()
     except Exception as exc:
@@ -9014,6 +9177,22 @@ def run_sync_timedb_queue_orchestrator(
     # Log only after submit returns - a pre-submit line lied when MainThread
     # deadlocked inside nested ``_discover_bg_lock`` acquire (hpcperfstats03).
     _log("queue_orchestrator boot discover submitted", log_fn=log_fn)
+    _log(
+      _format_boot_ready_line(
+        directory,
+        last_exit=last_exit,
+        pool=ingest_pool_size,
+        hot_cap=hot_cap,
+        catchup_cap=catchup_cap,
+        day_close_max=day_close_workers,
+        job_store=job_store_state,
+        jobs=jobs_loaded,
+        leases_stolen=int(stolen or 0),
+        discover_submitted=discover_submitted,
+        persistence_reset=bool(persistence_reset),
+      ),
+      log_fn=log_fn,
+    )
     pool_ref = AtomicPoolRef(ingest_pool)
     recycle_gate = IngestRecycleGate()
     barrier = SubsystemShutdownBarrier(

@@ -7041,3 +7041,141 @@ def test_seal_guard_restart_forgets_merge_due_and_costs_one_refusal(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers", fromlist=["x"]
   ).stream_archive_member_digests(str(tar) + ".zst")
   assert {m.key for m in digest.members} == {"h/a", "h/b", "h/z"}
+
+
+_BOOT_READY_TOKENS = (
+  "archive_dir",
+  "pid",
+  "process_id",
+  "flock",
+  "build",
+  "abi",
+  "gil",
+  "codon",
+  "pool",
+  "hot_cap",
+  "catchup_cap",
+  "day_close_max",
+  "min_age_h",
+  "remediation",
+  "job_store",
+  "jobs",
+  "days_incomplete",
+  "leases_stolen",
+  "discover_submitted",
+  "persistence_reset",
+  "previous_exit",
+  "exit_code",
+  "exit_reason",
+  "drain_s",
+)
+
+
+def _boot_ready_tokens(line: str) -> dict[str, str]:
+  """``key=value`` tokens of one boot_ready message."""
+  return dict(tok.split("=", 1) for tok in line.split()[2:])
+
+
+def test_boot_ready_line_tokens(monkeypatch, tmp_path):
+  """E1: one boot_ready per process, after boot discover, every token."""
+  from hpcperfstats.tests.test_sync_timedb_last_exit import (
+    stub_orchestrator_boot,
+  )
+
+  lines: list[str] = []
+  archive = stub_orchestrator_boot(monkeypatch, tmp_path, lines=lines)
+  try:
+    qo.run_sync_timedb_queue_orchestrator(
+      str(archive), None, None, ".ext", None
+    )
+  finally:
+    qo.reset_shutdown_for_tests()
+  ready = [i for i, m in enumerate(lines) if " boot_ready " in m]
+  assert len(ready) == 1, lines
+  submitted = lines.index("queue_orchestrator boot discover submitted")
+  assert ready[0] > submitted
+  line = lines[ready[0]]
+  assert line.startswith("queue_orchestrator boot_ready ")
+  tokens = _boot_ready_tokens(line)
+  assert tuple(tokens) == _BOOT_READY_TOKENS
+  assert all(tokens.values()), tokens
+  assert tokens["archive_dir"] == str(archive)
+  assert tokens["pid"] == str(os.getpid())
+  assert len(tokens["process_id"]) == 32
+  assert tokens["flock"] == "held"
+  assert (tokens["pool"], tokens["hot_cap"], tokens["catchup_cap"]) == (
+    "3",
+    "2",
+    "1",
+  )
+  assert tokens["day_close_max"] == "2"
+  assert tokens["min_age_h"] == "24"
+  # A fresh archive dir has no contract file: boot resets (old=missing).
+  assert tokens["job_store"] == "reconstructed"
+  assert tokens["jobs"] == "0"
+  assert tokens["days_incomplete"] == "0"
+  assert tokens["leases_stolen"] == "0"
+  assert tokens["discover_submitted"] == "2"
+  assert tokens["persistence_reset"] == "1"
+  assert tokens["codon"] in ("enabled", "disabled")
+  assert tokens["gil"] in ("0", "1", "-")
+  assert tokens["abi"].startswith("cp3")
+  assert (
+    tokens["previous_exit"],
+    tokens["exit_code"],
+    tokens["exit_reason"],
+    tokens["drain_s"],
+  ) == ("none", "-", "-", "-")
+
+
+def test_boot_ready_reports_previous_clean_exit(monkeypatch, tmp_path):
+  """E1 + E5: the second boot grades the first run's 143 shutdown."""
+  from hpcperfstats.tests.test_sync_timedb_last_exit import (
+    stub_orchestrator_boot,
+  )
+
+  lines: list[str] = []
+  archive = stub_orchestrator_boot(monkeypatch, tmp_path, lines=lines)
+  for _ in range(2):
+    try:
+      qo.run_sync_timedb_queue_orchestrator(
+        str(archive), None, None, ".ext", None
+      )
+    finally:
+      qo.reset_shutdown_for_tests()
+  ready = [m for m in lines if " boot_ready " in m]
+  assert len(ready) == 2
+  second = _boot_ready_tokens(ready[1])
+  assert second["previous_exit"] == "clean"
+  assert (second["exit_code"], second["exit_reason"]) == ("143", "shutdown")
+  assert float(second["drain_s"]) >= 0.0
+  assert second["job_store"] == "present"
+  assert second["persistence_reset"] == "0"
+  first_id = _boot_ready_tokens(ready[0])["process_id"]
+  assert second["process_id"] != first_id
+
+
+def test_boot_ready_job_store_state_after_reset(tmp_path):
+  """E1 job_store=: present file, reset with no file, or nothing at all."""
+  directory = str(tmp_path)
+  assert qo._boot_job_store_state(directory, persistence_reset=False) == (
+    "absent"
+  )
+  assert qo._boot_job_store_state(directory, persistence_reset=True) == (
+    "reconstructed"
+  )
+  (tmp_path / ".sync_timedb_job_store.json").write_text("{}")
+  assert qo._boot_job_store_state(directory, persistence_reset=True) == (
+    "present"
+  )
+
+
+def test_boot_ready_build_token_reads_build_identity(monkeypatch, tmp_path):
+  """E1 build=: build_identity.json commit, unknown when missing."""
+  from hpcperfstats.site import build_identity
+
+  ident = tmp_path / "build_identity.json"
+  monkeypatch.setattr(build_identity, "BUILD_IDENTITY_PATH", ident)
+  assert qo._boot_runtime_tokens().split()[0] == "build=unknown"
+  ident.write_text('{"commit": "abc1234", "built_at": "2026-12-01T00:00Z"}')
+  assert qo._boot_runtime_tokens().split()[0] == "build=abc1234"
