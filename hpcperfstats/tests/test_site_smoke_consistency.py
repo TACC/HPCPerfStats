@@ -380,8 +380,9 @@ def test_t4_check_without_recent_host_data_warns_data(tmp_path) -> None:
 def test_no_smoke_tier_check_runs_a_whole_table_template() -> None:
   """Templates without a WHERE clause on job_data stay out of the smoke tier.
 
-  Repeated runs use the smoke tier; a full scan there would add database
-  load every hour (S_DAY_COUNTS and T2_YEARS are deep-only).
+  Every deploy and its T1/T2 follow-ups run the smoke tier; a full scan
+  there would add database load to each of those runs (S_DAY_COUNTS and
+  T2_YEARS are deep-only).
   """
   from site_smoke import registry, truth_db
 

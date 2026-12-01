@@ -105,6 +105,12 @@ def build_parser() -> argparse.ArgumentParser:
     "--remint", action="store_true", help="rotate the non-staff test key"
   )
   p.add_argument(
+    "--mint-only",
+    action="store_true",
+    help="preflight and auth bootstrap only: mint (or rotate) the "
+    "non-staff test key, run no checks; implies profile non-staff",
+  )
+  p.add_argument(
     "--allow-writes",
     action="store_true",
     help="also run side-effect routes (key rotate, invalidate, refresh)",
@@ -182,7 +188,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
   return RunConfig(
     base_url=args.base_url,
     tier=args.tier,
-    profile=args.profile,
+    profile="non-staff" if args.mint_only else args.profile,
     seed=(
       args.seed
       if args.seed is not None
@@ -204,6 +210,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     non_interactive=args.non_interactive,
     remint=args.remint,
     preflight_only=args.preflight,
+    mint_only=args.mint_only,
     proxy_ip=args.proxy_ip,
   )
 
@@ -304,6 +311,8 @@ def run(ctx: RunContext) -> None:
   integration("auth", "bootstrap")(ctx)
   if ctx.minted_key:
     ctx.protocol("minted-key", ctx.minted_key)
+  if ctx.config.mint_only:
+    return
   ctx.log("opening read-only DB truth")
   integration("truth_db", "open_truth")(ctx)
   ctx.log(f"sampling (seed {ctx.config.seed})")

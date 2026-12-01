@@ -61,6 +61,8 @@ class RunConfig:
     non_interactive (bool): No secrets are typed (unattended runs).
     remint (bool): Rotate the non-staff test key.
     preflight_only (bool): Run preflight and stop.
+    mint_only (bool): Run preflight and auth bootstrap (which mints or
+      rotates the non-staff test key), then stop.
     proxy_ip (str | None): Proxy container IP the public hostname maps to
       when the public path is unreachable.
   """
@@ -87,6 +89,7 @@ class RunConfig:
   non_interactive: bool = False
   remint: bool = False
   preflight_only: bool = False
+  mint_only: bool = False
   proxy_ip: str | None = None
 
   @property

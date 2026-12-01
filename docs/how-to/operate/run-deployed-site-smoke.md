@@ -2,7 +2,10 @@
 
 This page runs the read-only smoke and consistency test against the live site from its own deploy host.
 It is for operators with root on the deploy host.
-Use it after a deploy or when users report a broken page.
+Use it when users report a broken page, or to repeat a deploy's run by hand.
+
+Deploys run it for you: `scripts/rebuild_pipeline.sh` and `scripts/rebuild_full_site.sh` start the deploy suite `tests/run_deploy_smoke.sh`, which runs this site smoke at deploy time and again at the T1 and T2 follow-ups.
+Those runs are non-interactive, so they need the stored non-staff test key; see [Store the test key before a deploy](#store-the-test-key-before-a-deploy).
 
 The test runs in a one-shot `site_smoke` container built from the running `web` image plus Playwright and Chromium.
 It signs in as the real roles, walks every API route and SPA view, compares what the site shows with the database, and checks the nginx edge.
@@ -55,6 +58,7 @@ The smoke tier takes about 5 minutes; the first run after a deploy also builds t
 | `--profile non-staff` | No operator session; staff-only checks report `n/a`, so a clean run exits 0                                                                      |
 | `--preflight`         | Wrapper and container preflight only (no sessionid prompt)                                                                                       |
 | `--remint`            | Rotate the stored non-staff test key                                                                                                             |
+| `--mint-only`         | Prompt for the operator API key, store the non-staff test key, run no checks (terminal only)                                                     |
 | `--allow-writes`      | Also call the side-effect routes (test key rotate, page invalidate, `refresh=1`)                                                                 |
 | `--seed N`            | Replay the sampler of an earlier run (`seed` in its report)                                                                                      |
 | `--non-interactive`   | No prompts: runs profile `non-staff` with the stored test key only, because no staff key is ever stored                                          |
@@ -86,6 +90,28 @@ The operator (staff) key is never written to disk: the wrapper reads it with a h
 The wrapper refuses to run (`HARNESS-KEY-DIR-EXTRA`, exit 3) when any other file is in the key directory, because the directory is bind-mounted read-only into the smoke container at `/srv/site_smoke_keys`.
 
 The operator key, the `sessionid` and the test key reach the container only as framed lines on stdin, never as an argument or environment variable, and are redacted from every artifact.
+
+## Store the test key before a deploy
+
+The deploy suite runs the site smoke without prompts, so it needs `nonstaff.key`.
+When the file is missing, the rebuild scripts' pre-deploy step (`tests/run_deploy_smoke.sh --pre-deploy`, before the build) runs `--mint-only` against the still-running site, which prompts for the operator API key.
+To store the key yourself before a deploy:
+
+1. From the checkout base directory, in an interactive root shell, run:
+
+   ```bash
+   tests/run_site_smoke.sh --mint-only
+   ```
+
+2. Paste the operator API key at the `Operator API key` prompt.
+
+It runs the preflight and the auth bootstrap only (about 30 seconds, no checks), mints the non-staff test key and stores it 0600 as `nonstaff.key`.
+When the operator already owns one active non-staff key but no file holds it, `--mint-only` rotates that key into a new stored one; with more than one it refuses (`AUTH-REMINT-REFUSED`).
+The operator key is only held in memory; it is never stored.
+Without a terminal on stdin it prints one `WARN MINT-NO-TTY` line with this instruction and exits 1.
+`--mint-only` cannot be combined with `--non-interactive` or `--preflight`.
+
+## Rotate the test key
 
 To rotate the test key (it refuses when the operator owns more than one active non-staff key):
 
@@ -132,14 +158,15 @@ Expect a last wrapper line with `exit=0` (or `exit=1` with documented warns) and
 
 ## Troubleshooting
 
-- `HARNESS-BUSY`: another run (an unattended run, a manual run or `--remint`) held `/run/hpcperfstats-site-smoke.lock` for 10 minutes.
+- `HARNESS-BUSY`: another run (a deploy suite run, a manual run, `--remint` or `--mint-only`) held `/run/hpcperfstats-site-smoke.lock` for 10 minutes.
   Wait for it to finish.
 - A long first run after a deploy: the smoke image is tagged `hpcperfstats-site-smoke:<WEB_IMAGE_ID_12>` and built `FROM` the running web container's image ID, so a new web image triggers a rebuild (Chromium download); the newest 2 smoke tags are kept.
   `HARNESS-IMAGE-BUILD` means that `podman build` failed; its output is on stderr.
 - `EDGE-PATH-NOT-TESTED` (warn): the container could not reach the public hostname, so requests went to the proxy container IP with the real hostname kept for TLS, SNI and cookies.
   The nginx edge was still tested, the external network path was not.
 - `PREFLIGHT-OAUTH-CALLBACK`: `info` when the slashless `/oauth_callback` redirects to `/oauth_callback/` (one extra hop); `fail` when it returns 404, which means a real Tapis login cannot complete.
-- `AUTH-NONSTAFF-KEY-EXISTS`: the operator already owns a non-staff key that is not in `nonstaff.key`; run with `--remint`.
+- `AUTH-NONSTAFF-KEY-EXISTS`: the operator already owns a non-staff key that is not in `nonstaff.key`; run `--mint-only` (or `--remint`) to rotate it into a stored key.
+- `HARNESS-MINT-NO-KEY` (exit 3): `--mint-only` finished without a stored `nonstaff.key`; the report names the failing auth step.
 - `DEPLOY-SKEW` in the wrapper notes: the checkout `HEAD` differs from the deployed commit; reports name suspect files from the checkout, so update the checkout first.
 - The container runs out of memory: its limit is `HPCPERFSTATS_SITE_SMOKE_MEM` (default `6g`); raise it on the command, for example `HPCPERFSTATS_SITE_SMOKE_MEM=8g tests/run_site_smoke.sh --tier deep`.
 

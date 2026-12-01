@@ -12,6 +12,12 @@
 # minted non-staff key 0600; merge podman logs for the failure windows;
 # exit with the container's code.
 #
+# --mint-only (run by the rebuild's deploy smoke when no key is stored):
+# prompt on the terminal for the operator API key, run preflight and the
+# auth bootstrap only, store the minted (or, when an active non-staff key
+# exists but no file, rotated) non-staff key 0600, run no checks. Without
+# a terminal it prints one WARN and exits 1. The staff key is never stored.
+#
 # Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error (refusal,
 # lock busy, image build, timeout, no exit line, bad usage).
 #
@@ -40,6 +46,7 @@ TIER=smoke
 PROFILE=full
 PREFLIGHT=0
 REMINT=0
+MINT_ONLY=0
 ALLOW_WRITES=0
 SEED=""
 NON_INTERACTIVE=0
@@ -69,6 +76,9 @@ Options:
   --profile full|non-staff   full (default) or non-staff (staff checks n/a)
   --preflight                run the wrapper and container preflight only
   --remint                   rotate the stored non-staff test key
+  --mint-only                prompt for the operator API key, store the
+                             non-staff test key, run no checks (terminal
+                             only; rotates an active key with no file)
   --allow-writes             also run side-effect routes
   --seed N                   sampler seed (replays a run)
   --non-interactive          no prompts: profile non-staff with the stored
@@ -160,6 +170,7 @@ parse_args() {
         ;;
       --preflight) PREFLIGHT=1 ;;
       --remint) REMINT=1 ;;
+      --mint-only) MINT_ONLY=1 ;;
       --allow-writes) ALLOW_WRITES=1 ;;
       --non-interactive) NON_INTERACTIVE=1 ;;
       --allow-foreign-host) ALLOW_FOREIGN_HOST=1 ;;
@@ -478,6 +489,15 @@ cleanup() {
 
 main() {
   parse_args "$@"
+  if ((MINT_ONLY)); then
+    ((!NON_INTERACTIVE && !PREFLIGHT)) ||
+      die USAGE "--mint-only cannot be combined with --non-interactive or --preflight"
+    if [[ ! -t 0 ]]; then
+      log "WARN MINT-NO-TTY: --mint-only reads the operator API key from a terminal; run it as root from the checkout base directory in an interactive shell: tests/run_site_smoke.sh --mint-only"
+      exit 1
+    fi
+    PROFILE=non-staff
+  fi
 
   # 1. Root, checkout base directory, compose file.
   UID_NUM="$(id -u)"
@@ -610,7 +630,7 @@ main() {
     fi
   else
     read_secret "Operator API key" operator_key
-    if ((!NO_OAUTH && !PREFLIGHT)); then
+    if ((!NO_OAUTH && !PREFLIGHT && !MINT_ONLY)); then
       read_secret "Browser sessionid cookie for the OAuth check (empty skips)" sessionid
     fi
   fi
@@ -630,6 +650,7 @@ main() {
   [[ -z "$SEED" ]] || CLI_ARGS+=(--seed "$SEED")
   ((!PREFLIGHT)) || CLI_ARGS+=(--preflight)
   ((!REMINT)) || CLI_ARGS+=(--remint)
+  ((!MINT_ONLY)) || CLI_ARGS+=(--mint-only)
   ((!ALLOW_WRITES)) || CLI_ARGS+=(--allow-writes)
   ((!NON_INTERACTIVE)) || CLI_ARGS+=(--non-interactive)
   ((!ALLOW_FOREIGN_HOST)) || CLI_ARGS+=(--allow-foreign-host)
@@ -669,6 +690,10 @@ main() {
     code="$container_exit"
   else
     note "HARNESS-NO-EXIT: container ended (status ${run_rc}) without an exit line"
+  fi
+  if ((MINT_ONLY && code < 2)) && [[ ! -s "${KEY_DIR}/nonstaff.key" ]]; then
+    note "HARNESS-MINT-NO-KEY: --mint-only finished without a stored ${KEY_DIR}/nonstaff.key"
+    code=3
   fi
   if [[ -n "$report_rel" && "$report_rel" != "${ts}/report.json" ]]; then
     note "WARN container reported ${report_rel}, expected ${ts}/report.json"

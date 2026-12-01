@@ -782,3 +782,188 @@ def test_abnormal_exit_removes_the_still_running_container(rig: Rig) -> None:
     c.startswith("rm -f ") and c.endswith("_site_smoke_run")
     for c in rig.calls("podman")
   )
+
+
+def run_on_tty(rig: Rig, *args: str, typed: str) -> subprocess.CompletedProcess:
+  """Run the wrapper with a pseudo-terminal on stdin and type ``typed``.
+
+  Args:
+    rig (Rig): The rig.
+    *args (str): Wrapper arguments.
+    typed (str): Text typed on the terminal (secrets end in a newline).
+
+  Returns:
+    subprocess.CompletedProcess: Finished process (text mode).
+  """
+  master, slave = pty.openpty()
+  try:
+    proc = subprocess.Popen(
+      ["bash", str(rig.root / "tests" / "run_site_smoke.sh"), *args],
+      cwd=rig.root,
+      env=rig.env,
+      stdin=slave,
+      stdout=subprocess.PIPE,
+      stderr=subprocess.PIPE,
+      text=True,
+    )
+    os.close(slave)
+    slave = -1
+    os.write(master, typed.encode())
+    out, err = proc.communicate(timeout=60)
+  finally:
+    if slave >= 0:
+      os.close(slave)
+    os.close(master)
+  return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def test_mint_only_without_terminal_warns_once_and_exits_nonzero(
+  rig: Rig,
+) -> None:
+  result = rig.run("--mint-only")
+  assert result.returncode == 1
+  assert result.stderr.count("WARN") == 1
+  assert "MINT-NO-TTY" in result.stderr
+  assert "tests/run_site_smoke.sh --mint-only" in result.stderr
+  assert not rig.calls("podman") and not rig.calls("flock")
+  assert not rig.keys.exists()
+
+
+@pytest.mark.parametrize("other", ["--non-interactive", "--preflight"])
+def test_mint_only_refuses_conflicting_flags(rig: Rig, other: str) -> None:
+  result = rig.run("--mint-only", other)
+  assert result.returncode == 3
+  assert "HARNESS-USAGE" in result.stderr
+  assert not (rig.state / "compose_argv").exists()
+
+
+def test_mint_only_reads_operator_key_on_tty_and_stores_only_nonstaff_key(
+  rig: Rig,
+) -> None:
+  minted = "d" * 64
+  (rig.state / "protocol").write_text(f"HPC-SMOKE minted-key {minted}\n")
+  result = run_on_tty(rig, "--mint-only", typed=OPERATOR_KEY + "\n")
+  assert result.returncode == 0, result.stderr
+  assert "Operator API key" in result.stderr
+  assert "sessionid" not in result.stderr
+  frames = (rig.state / "compose_stdin").read_text()
+  assert frames == f"OPERATOR_KEY {OPERATOR_KEY}\nSESSIONID \nTEST_KEY \nEND\n"
+  argv = rig.compose_argv()
+  assert "--mint-only" in argv
+  assert argv[argv.index("--profile", 4) + 1] == "non-staff"
+  assert [p.name for p in rig.keys.iterdir()] == ["nonstaff.key"]
+  key_file = rig.keys / "nonstaff.key"
+  assert key_file.read_text() == minted + "\n"
+  assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+  assert (
+    OPERATOR_KEY not in key_file.read_text() + result.stdout + result.stderr
+  )
+
+
+def test_mint_only_without_a_stored_key_afterwards_is_harness_error(
+  rig: Rig,
+) -> None:
+  result = run_on_tty(rig, "--mint-only", typed=OPERATOR_KEY + "\n")
+  assert result.returncode == 3
+  assert "HARNESS-MINT-NO-KEY" in result.stderr
+  assert "site-smoke: exit=3 " in result.stdout
+
+
+def test_mint_only_cli_stops_after_auth_bootstrap(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  import io
+
+  from site_smoke import cli
+
+  from hpcperfstats.tests.site_smoke_import import install_fake_stack
+
+  calls = install_fake_stack(monkeypatch, minted_key="9" * 64)
+  out = io.StringIO()
+  code = cli.main(
+    [
+      "--base-url",
+      "https://stats.example",
+      "--report-dir",
+      str(tmp_path / "20261130T150000Z"),
+      "--profile",
+      "full",
+      "--mint-only",
+    ],
+    stdin=io.StringIO(f"OPERATOR_KEY {OPERATOR_KEY}\nEND\n"),
+    stdout=out,
+    stderr=io.StringIO(),
+  )
+  assert calls == ["run_preflight", "bootstrap", "close"]
+  assert code == 0
+  lines = out.getvalue().splitlines()
+  assert lines[0] == "HPC-SMOKE minted-key " + "9" * 64
+  assert lines[-1] == "HPC-SMOKE exit 0"
+  args = cli.build_parser().parse_args(
+    ["--base-url", "https://h", "--report-dir", "/r", "--mint-only"]
+  )
+  assert cli.build_config(args).profile == "non-staff"
+
+
+def _mint_only_ctx(tmp_path: Path):
+  """Return ``(FakeSite, ctx)`` for a ``--mint-only`` run with no stored key.
+
+  Args:
+    tmp_path (Path): pytest temporary directory.
+
+  Returns:
+    tuple: The fake site and a non-staff ``mint_only`` run context.
+  """
+  from hpcperfstats.tests.test_site_smoke_auth import site_ctx
+
+  return site_ctx(tmp_path, profile="non-staff", mint_only=True)
+
+
+def test_mint_only_mints_a_nonstaff_key_without_a_staff_session(
+  tmp_path: Path,
+) -> None:
+  from site_smoke import auth
+
+  site, ctx = _mint_only_ctx(tmp_path)
+  auth.bootstrap(ctx)
+  assert ctx.minted_key and site.keys[ctx.minted_key]["is_staff"] is False
+  assert "operator" not in ctx.clients
+
+
+def test_mint_only_rotates_an_active_nonstaff_key_with_no_stored_file(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from site_smoke import auth
+
+  site, ctx = _mint_only_ctx(tmp_path)
+  site.add_key("c" * 64)
+  monkeypatch.setattr(auth, "count_active_nonstaff_keys", lambda u: 1)
+  auth.bootstrap(ctx)
+  assert site.keys["c" * 64]["active"] is False
+  assert site.keys[ctx.minted_key] == {
+    "username": "operator1",
+    "is_staff": False,
+    "active": True,
+  }
+  assert "rotated the non-staff test key (--mint-only)" in ctx.side_effects
+  assert not [f for f in ctx.findings if f.id == "AUTH-REMINT-VERIFY"]
+
+
+def test_mint_only_refuses_to_rotate_more_than_one_active_nonstaff_key(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from site_smoke import auth
+  from site_smoke.finding import HarnessError
+
+  site, ctx = _mint_only_ctx(tmp_path)
+  site.add_key("c" * 64)
+  site.add_key("e" * 64)
+  monkeypatch.setattr(
+    auth, "count_active_nonstaff_keys", lambda u: len(site.active_keys(False))
+  )
+  with pytest.raises(HarnessError) as err:
+    auth.bootstrap(ctx)
+  assert err.value.finding_id == "AUTH-REMINT-REFUSED"
+  assert "re-run --mint-only" in err.value.message
+  assert ctx.minted_key is None
+  assert site.keys["c" * 64]["active"] and site.keys["e" * 64]["active"]

@@ -381,6 +381,35 @@ def remint(ctx: RunContext) -> None:
   """
   client = ctx.client_for("nonstaff")
   identity = _nonstaff_identity_for_remint(ctx, client)
+  _rotate(ctx, client, identity, "--remint")
+
+
+def _rotate(
+  ctx: RunContext, client: RoleClient, identity: dict, flag: str
+) -> None:
+  """Rotate the key of a non-staff session and set ``ctx.minted_key``.
+
+  Refuses when more than one active non-staff key exists for the user, or
+  when that number cannot be determined, because the rotate route revokes
+  all of them.
+
+  Args:
+    ctx (RunContext): Run context.
+    client (RoleClient): ``nonstaff`` client holding a non-staff session.
+    identity (dict): That session's ``/api/session/`` JSON.
+    flag (str): Wrapper flag named in messages (``--remint``,
+      ``--mint-only``).
+
+  Returns:
+    None
+
+  Raises:
+    HarnessError: ``AUTH-REMINT-REFUSED`` when the key count is above one
+      or unknown; ``AUTH-REMINT`` when the rotate route fails.
+
+  Examples:
+    >>> _rotate(ctx, client, identity, "--remint")  # doctest: +SKIP
+  """
   username = str(identity.get("username") or "")
   try:
     active = count_active_nonstaff_keys(username)
@@ -389,14 +418,14 @@ def remint(ctx: RunContext) -> None:
       "AUTH-REMINT-REFUSED",
       "cannot determine how many active non-staff keys "
       f"{username!r} has ({type(exc).__name__}); rotation revokes all of "
-      "them, so --remint refuses",
+      f"them, so {flag} refuses",
     ) from exc
   if active > 1:
     raise HarnessError(
       "AUTH-REMINT-REFUSED",
       f"{username!r} has {active} active non-staff API keys; rotation would "
       "revoke every one of them, not only the smoke test key. Revoke the "
-      "extra keys first, then re-run --remint",
+      f"extra keys first, then re-run {flag}",
     )
   resp = client.request("POST", ROTATE_PATH, headers=csrf_headers(client))
   body = json_or_none(resp)
@@ -407,27 +436,32 @@ def remint(ctx: RunContext) -> None:
       f"POST {ROTATE_PATH} answered HTTP {resp.status} without a new key",
     )
   ctx.minted_key = str(raw)
-  ctx.side_effects.append("rotated the non-staff test key (--remint)")
+  ctx.side_effects.append(f"rotated the non-staff test key ({flag})")
   _identities(ctx)["nonstaff"] = identity
   _verify_minted(ctx)
 
 
-def mint(ctx: RunContext) -> None:
+def mint(ctx: RunContext, *, rotate_existing: bool = False) -> None:
   """Mint the non-staff test key once and set ``ctx.minted_key``.
 
   Order: fresh jar + operator key header (first request only), then
-  drop-staff, then ``GET /api/user-api-key/``.
+  drop-staff, then ``GET /api/user-api-key/``. With ``rotate_existing``
+  (``--mint-only``: the operator has no stored key file), an active
+  non-staff key the route will not show again is rotated from that same
+  session instead of refused.
 
   Args:
     ctx (RunContext): Run context.
+    rotate_existing (bool): Rotate an existing active non-staff key.
 
   Returns:
     None
 
   Raises:
     HarnessError: ``AUTH-NONSTAFF-KEY-EXISTS`` when the operator already
-      owns an active non-staff key (``raw_key`` null; use ``--remint``);
-      ``AUTH-MINT`` when the key route fails; bootstrap errors.
+      owns an active non-staff key (``raw_key`` null; use ``--remint``)
+      and ``rotate_existing`` is False; ``AUTH-MINT`` when the key route
+      fails; rotation and bootstrap errors.
 
   Examples:
     >>> mint(ctx)  # doctest: +SKIP
@@ -441,6 +475,10 @@ def mint(ctx: RunContext) -> None:
       "AUTH-MINT", f"GET {USER_KEY_PATH} answered HTTP {resp.status}"
     )
   raw = body.get("raw_key")
+  if not raw and rotate_existing:
+    ctx.log("an active non-staff key exists but none is stored; rotating it")
+    _rotate(ctx, client, identity, "--mint-only")
+    return
   if not raw:
     raise HarnessError(
       "AUTH-NONSTAFF-KEY-EXISTS",
@@ -593,8 +631,9 @@ def bootstrap(ctx: RunContext) -> None:
   """Prepare every role jar for the run (CLI integration point 2).
 
   Opens the operator session (profile ``full``), the non-staff session
-  from the stored test key, a re-mint (``--remint``) or a first mint, and
-  loads the pasted OAuth cookie. A key minted here is left in
+  from the stored test key, a re-mint (``--remint``) or a first mint (with
+  ``--mint-only``, a rotation when an active non-staff key exists but none
+  is stored), and loads the pasted OAuth cookie. A key minted here is left in
   ``ctx.minted_key``; the CLI writes the single ``minted-key`` protocol
   line after this returns.
 
@@ -631,4 +670,4 @@ def bootstrap(ctx: RunContext) -> None:
       what="stored non-staff test key (use --remint if it was revoked)",
     )
     return
-  mint(ctx)
+  mint(ctx, rotate_existing=cfg.mint_only)
