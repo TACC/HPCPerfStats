@@ -19,7 +19,8 @@ Signals the live smoke reads from the log without touching production:
 Every structure is guarded by its own lock: the pipeline runs free-threaded.
 
 Attributes:
-  SYNC_TIMEDB_SCRIPT: Script name whose threads log ``thread_start``.
+  SYNC_TIMEDB_SCRIPT: Script name whose process and threads log
+    ``thread_start``.
   COORDINATORS: ``coord_idle_s`` keys in census order.
   _PROCESS_START_MONO: Monotonic time this module was imported (boot).
   _THREAD_START_LOCK: Guards ``_STARTED_ROLES``.
@@ -42,7 +43,10 @@ from collections.abc import Callable
 from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
-from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+from hpcperfstats.dbload.lib.process_title import (
+  resolve_script_process_title_name,
+  set_daemon_thread_title,
+)
 from hpcperfstats.dbload.lib.sync_timedb_roles import DAY_CLOSE_STAGES
 
 SYNC_TIMEDB_SCRIPT = "sync_timedb.py"
@@ -63,6 +67,9 @@ def note_thread_start(role: str) -> None:
   """
   Log ``queue_orchestrator thread_start role=<role>`` once per process.
 
+  Only a process whose script resolves to ``sync_timedb.py`` logs; other
+  importers (tests, doctests, ``sync_timedb_archive.py``) stay silent.
+
   Args:
     role (str): Thread role (``SYNC_TIMEDB_THREAD_ROLES`` entry).
 
@@ -73,6 +80,8 @@ def note_thread_start(role: str) -> None:
     >>> _STARTED_ROLES.add("doctest-role")
     >>> note_thread_start("doctest-role")
   """
+  if resolve_script_process_title_name() != SYNC_TIMEDB_SCRIPT:
+    return
   with _THREAD_START_LOCK:
     if role in _STARTED_ROLES:
       return
@@ -90,7 +99,8 @@ def set_thread_role(
   Title the current thread with its role and note the role's first start.
 
   Shared pools also run in ``listend.py`` and ``update_metrics.py``; only a
-  ``sync_timedb.py`` thread logs ``thread_start``.
+  ``sync_timedb.py`` thread of the ``sync_timedb.py`` process logs
+  ``thread_start``.
 
   Args:
     role (str): Thread role (``SYNC_TIMEDB_THREAD_ROLES`` entry).

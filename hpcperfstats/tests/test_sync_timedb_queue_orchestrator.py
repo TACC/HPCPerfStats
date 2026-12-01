@@ -7320,9 +7320,45 @@ def thread_start_lines(monkeypatch):
   lines: list[str] = []
   monkeypatch.setattr(live, "_STARTED_ROLES", set())
   monkeypatch.setattr(
+    live, "resolve_script_process_title_name", lambda: "sync_timedb.py"
+  )
+  monkeypatch.setattr(
     live, "log_print", lambda msg, *a, **k: lines.append(str(msg))
   )
   return lines
+
+
+def test_thread_start_only_in_sync_timedb_process(
+  thread_start_lines, monkeypatch
+):
+  """E2: default-arg set_thread_role logs only in the sync_timedb.py process.
+
+  Regression: the doctest runner printed thread_start because the default
+  ``script_name`` argument was ``sync_timedb.py`` in every process.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+
+  def _start(role: str) -> None:
+    t = threading.Thread(target=live.set_thread_role, args=(role,))
+    t.start()
+    t.join()
+
+  monkeypatch.setattr(
+    live, "resolve_script_process_title_name", lambda: "run_tests.py"
+  )
+  _start("archive-seal")
+  live.note_thread_start("discover-bg")
+  assert thread_start_lines == []
+  assert set() == live._STARTED_ROLES
+
+  monkeypatch.setattr(
+    live, "resolve_script_process_title_name", lambda: "sync_timedb.py"
+  )
+  _start("archive-seal")
+  _start("archive-seal")
+  assert thread_start_lines == [
+    "queue_orchestrator thread_start role=archive-seal"
+  ]
 
 
 def test_thread_start_once_per_role_across_threads(thread_start_lines):
