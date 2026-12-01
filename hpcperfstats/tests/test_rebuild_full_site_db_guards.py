@@ -473,13 +473,13 @@ def test_full_rebuild_stops_every_db_bind_container_before_up(
   rc, out, log = site.run()
   assert rc == 0, out
   down = _calls(log, "down --remove-orphans")
-  stops = _calls(log, "podman stop -t 1800")
+  stops = _calls(log, "podman stop -t 3600")
   up = _calls(log, "compose --project-name hpcperfstats up -d --no-build")
   assert down and up and len(stops) == 2, log
   assert down[0] < min(stops) and max(stops) < up[0]
-  assert "podman stop -t 1800 hpcperfstats-dev_db_1" in log
-  assert "podman stop -t 1800 stray_pg18_copy" in log
-  assert "stop -t 1800 old_stopped" not in log
+  assert "podman stop -t 3600 hpcperfstats-dev_db_1" in log
+  assert "podman stop -t 3600 stray_pg18_copy" in log
+  assert "stop -t 3600 old_stopped" not in log
   assert "unrelated" not in log.replace("podman inspect unrelated", "")
   assert f"flock -n {site.pg15}/.hpc-server.lock true" not in log
   assert "podman ps -a --format {{.Names}}" in log
@@ -618,5 +618,5 @@ def test_bind_guard_stops_db_offenders_with_long_timeout(
   )
   assert proc.returncode == 1, proc.stderr
   calls = log.read_text().splitlines()
-  assert "stop -t 1800 hpcperfstats_db_1" in calls
+  assert "stop -t 3600 hpcperfstats_db_1" in calls
   assert "stop hpcperfstats_pipeline_1 hpcperfstats_web_1" in calls
