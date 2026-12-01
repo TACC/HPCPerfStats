@@ -15,8 +15,8 @@ Attributes:
   WindowHealthCounters: Cross-cut / undated counters for one window.
   _BUSY_KIND_ORDER: Stable kind order for ``busy=`` tokens.
   _DAY_COUNTER_KEYS: Ordered day-line counter token names.
-  TOTAL_KEYS: Counter keys with a process-lifetime census total, in census
-    order (``complete`` is ``total_day_complete``).
+  TOTAL_KEYS: Counter key -> census token of its process-lifetime total,
+    in census order.
   day_token_from_day_close_identity: Calendar day from tar path or YYYY-MM-DD.
   _STATE: Process-wide :class:`ProgressReportState` singleton.
   _STATE_LOCK: Guards lazy creation of ``_STATE``.
@@ -86,13 +86,13 @@ _DAY_COUNTER_KEYS = (
   "populate_degraded",
 )
 
-TOTAL_KEYS = (
-  "complete",
-  "tar_delete",
-  "dead_letter",
-  "gate_skip",
-  "ingest_handoff",
-)
+TOTAL_KEYS = {
+  "complete": "total_day_complete",
+  "tar_delete": "total_tar_delete",
+  "dead_letter": "total_dead_letter",
+  "gate_skip": "total_gate_skip",
+  "ingest_handoff": "total_ingest_handoff",
+}
 
 _BUSY_KIND_ORDER = ("ingest", "append", "discover", "day_close")
 
@@ -807,10 +807,7 @@ class ProgressReportState:
     """
     with self._lock:
       totals = dict(self._totals)
-    return " ".join(
-      f"total_{'day_complete' if k == 'complete' else k}={totals[k]}"
-      for k in TOTAL_KEYS
-    )
+    return " ".join(f"{tok}={totals[k]}" for k, tok in TOTAL_KEYS.items())
 
   def emit_lines(
     self,
