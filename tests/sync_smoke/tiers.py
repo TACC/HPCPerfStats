@@ -2392,36 +2392,43 @@ def stall_day_close_pre_stage(ctx: TierContext) -> list[Finding]:
   """``SYNC-STALL-DAY-CLOSE-PRE-STAGE``: day_close slots held, no stage.
 
   Args:
-    ctx (TierContext): Tier inputs (status ``day_close=``, E1
-      ``day_close_max``).
+    ctx (TierContext): Tier inputs (census ``day_close=`` between the
+      last two status lines, else ``day_close=`` on those status lines
+      for images that still print it there; E1 ``day_close_max``).
 
   Returns:
-    list[Finding]: Fail when the last two status lines show day_close at
-    its max (any inflight when unknown) with work queued and no
-    ``stage_enter`` between them.
+    list[Finding]: Fail when every ``day_close=`` line between the last two
+    status lines shows day_close at its max (any inflight when unknown)
+    with work queued and no ``stage_enter`` between them.
 
   Examples:
     >>> stall_day_close_pre_stage(ctx(records=[]))  # doctest: +SKIP
   """
   cid = "SYNC-STALL-DAY-CLOSE-PRE-STAGE"
-  rows = [r for r in ctx.status if pair(r.tokens.get("day_close"))][-2:]
+  span = ctx.status[-2:]
+  if len(span) < 2:
+    return [finding(cid, "skipped", f"{len(span)} status lines, need 2")]
+  lo, hi = ts(span[0]), ts(span[-1])
+  rows = [
+    r
+    for r in ctx.census
+    if lo <= ts(r) <= hi and pair(r.tokens.get("day_close"))
+  ] or [r for r in span if pair(r.tokens.get("day_close"))]
   if len(rows) < 2:
-    return [finding(cid, "skipped", f"{len(rows)} status lines, need 2")]
+    return [finding(cid, "skipped", f"{len(rows)} day_close= lines, need 2")]
   cap = num(ctx.boot.get("day_close_max")) or 1
   sticky = all(
     pair(r.tokens["day_close"])[0] >= cap and pair(r.tokens["day_close"])[1] > 0
     for r in rows
   )
-  entered = any(
-    ts(rows[0]) <= ts(r) <= ts(rows[-1]) for r in ctx.of_kind("stage_enter")
-  )
+  entered = any(lo <= ts(r) <= hi for r in ctx.of_kind("stage_enter"))
   if sticky and not entered:
     return [
       finding(
         cid,
         "fail",
         f"day_close at {cap:g} inflight with no stage_enter",
-        evidence=rows,
+        evidence=[rows[0], rows[-1]],
       )
     ]
   return [finding(cid, "info", "day_close stages run")]

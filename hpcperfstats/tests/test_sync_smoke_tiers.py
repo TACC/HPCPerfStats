@@ -798,6 +798,53 @@ def test_stall_day_close_pre_stage():
   assert sev(run(cid, make_ctx(sticky[:2]))) == {"skipped"}
 
 
+REAL_CENSUS = (
+  "queue_orchestrator census ingest=3/0 discover=1/0 append=1711/323"
+  " day_close={dc} total_ingested=13148 total_completed=13148"
+  " busy=ingest,append,discover,day_close codon_slot_occ=3/64 uptime_s=66"
+  " census_gap_s=- total_day_complete=0 total_tar_delete=0"
+  " total_dead_letter=0 total_gate_skip=4 total_ingest_handoff=2"
+  " coord_idle_s=ingest:1,append:0,day_close:12 dc_stage=- dead_letter=0/0"
+)
+# The status line carries no append=/discover=/day_close=/busy=/fill_block=.
+REAL_STATUS = (
+  "queue_orchestrator status ingest_hot=8/0 ingest_catchup=0/0"
+  " append_q_delta=97 oldest_day=2026-11-25 oldest_age_s=502698"
+  " days_open=36 days_age_eligible=30 open_tar=36 dual_tar_zst=2 tar_gz=5"
+)
+
+
+def real_window(dc: str = "2/36", until: int = 600) -> list[str]:
+  """Census every 60 s and status every 600 s, shaped like a real log."""
+  role = "reconstruct-coordinator"
+  out = [boot()]
+  for t in range(10, until + 11, 60):
+    out.append(line(t, role, REAL_CENSUS.format(dc=dc)))
+    if t % 600 == 10:
+      out.append(line(t + 1, role, REAL_STATUS))
+  return out
+
+
+def test_stall_day_close_pre_stage_reads_census_day_close():
+  """Regression: day_close= is on the census line only, not the status.
+
+  The check read ``day_close=`` from the status line, so on a real
+  log it was always skipped and never caught the stall.
+  """
+  cid = "SYNC-STALL-DAY-CLOSE-PRE-STAGE"
+  stuck = real_window()
+  assert sev(run(cid, make_ctx(stuck))) == {"fail"}
+  enter = line(
+    400,
+    "day-close",
+    "queue_orchestrator day_close stage_enter day=2026-11-01 stage=seal",
+  )
+  assert sev(run(cid, make_ctx([*stuck, enter]))) == {"info"}
+  assert sev(run(cid, make_ctx(real_window(dc="1/36")))) == {"info"}
+  assert sev(run(cid, make_ctx(real_window(dc="2/0")))) == {"info"}
+  assert sev(run(cid, make_ctx(real_window(until=60)))) == {"skipped"}
+
+
 def test_stall_discover():
   cid = "SYNC-STALL-DISCOVER"
   busy = census(1, busy="discover")
