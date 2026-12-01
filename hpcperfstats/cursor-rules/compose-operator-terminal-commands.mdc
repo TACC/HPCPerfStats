@@ -420,6 +420,14 @@ The operator said 01 "went down", and the block looked for OOM kills in the prev
 | Check `uptime` and `last -x reboot shutdown \| head -n 6` first; search the boot that covers the outage (`journalctl -k -b 0 --since -4d`) | Assume "down" means a host reboot and read `-b -1` |
 | Read container exit state with `podman inspect <c> --format "$T"`, building `T` over short lines (`T="$T rc={{.State.ExitCode}}"`) for `OOMKilled`, `ExitCode`, `FinishedAt`; plus `podman events --since 72h --until 1s --filter event=died` | Rely on `podman logs` of a container that `up` may already have recreated |
 
+### Anti-pattern — hard-coded pipeline container name in a log-rate block (hpcperfstats04 2026-12-01)
+
+A lines-per-hour block ran `podman logs --timestamps hpcperfstats_pipeline_1` on a host whose pipeline was not started. `podman logs` printed one `Error:` line, the awk counted it as a log line, `date -d 'Error:'` failed twice, and the block printed `lines=1 lines_per_h=3600` as if it were a measurement.
+
+| Do | Don't |
+|----|-------|
+| Find the container first (`podman ps -a --format '{{.Names}}' \| grep -E '(^\|[_-])pipeline([_-][0-9]+)?$'`), print `container=` (or `NONE`), count only lines whose first field is a timestamp (`$1 ~ /^[0-9][0-9][0-9][0-9]-/`), send the rest to stderr as `skip:`, and call `date -d` only when the count is above 0 | Hard-code `hpcperfstats_pipeline_1`, count every line `podman logs` prints, or turn an error line into a rate |
+
 ### Anti-pattern — GPU node discovery commands (GPU field response, 2026-11-18)
 
 Four GPU-node commands failed on real nodes during the GPU discovery round:
