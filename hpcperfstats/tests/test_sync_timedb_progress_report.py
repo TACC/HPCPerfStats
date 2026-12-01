@@ -70,6 +70,10 @@ def test_format_status_idle_and_busy_includes_discover():
 def test_report_due_is_false_until_the_interval():
   """A fresh window must not look due at its start time."""
   state = pr.ProgressReportState()
+  # A real monotonic start such as 16020.190991501093 makes
+  # (start + 600.0) - start round to just under 600.0; a whole-second start
+  # keeps the sum exact, so the boundary assert below is deterministic.
+  state._window_started_mono = 16020.0
   assert (
     state.report_due(
       now_mono=state._window_started_mono,
