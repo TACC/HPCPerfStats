@@ -428,7 +428,6 @@ SIGNATURES: tuple[Signature, ...] = (
       r"|reverify_exhausted|operator_restore_needed|legacy_gz_kept)\b"
     ),
     tiers=_T12,
-    planned_item="E6",
     example="ACTION_REQUIRED kind=legacy_gz_kept ERROR legacy gz kept"
     " gz=/d/x.tar.gz reason=zst_missing",
   ),
@@ -438,7 +437,6 @@ SIGNATURES: tuple[Signature, ...] = (
     "queue_orchestrator boot_ready ",
     _SUMMARY,
     tiers=("t0",),
-    planned_item="E1",
     example="queue_orchestrator boot_ready archive_dir=/a pid=7"
     " process_id=ab flock=held build=unknown abi=3.14t gil=0"
     " job_store=present previous_exit=clean exit_code=143",
@@ -450,7 +448,6 @@ SIGNATURES: tuple[Signature, ...] = (
     _THREADS,
     regex=r"queue_orchestrator thread_start role=(?P<role>\S+)",
     tiers=("t0",),
-    planned_item="E2",
     example="queue_orchestrator thread_start role=populate-pool",
   ),
   _line(
@@ -575,7 +572,6 @@ SIGNATURES: tuple[Signature, ...] = (
       "total_ingest_handoff",
     ),
     _SUMMARY,
-    planned_item="E3",
   ),
   *_tokens(
     "CENSUS",
@@ -590,7 +586,6 @@ SIGNATURES: tuple[Signature, ...] = (
       "integrity",
     ),
     _SUMMARY,
-    planned_item="E7",
   ),
   *_tokens(
     "STATUS",
@@ -617,7 +612,6 @@ SIGNATURES: tuple[Signature, ...] = (
     ("days_open", "days_age_eligible", "open_tar", "dual_tar_zst", "tar_gz"),
     _SUMMARY,
     tiers=_T12,
-    planned_item="E4",
   ),
   *_tokens(
     "PROGRESS-DAY",
@@ -641,7 +635,6 @@ SIGNATURES: tuple[Signature, ...] = (
     ("sealed", "gz_migrated", "gz_merged", "reconcile"),
     _SUMMARY,
     tiers=_T12,
-    planned_item="E8",
   ),
   _stall(
     "STALL-QUEUE-NO-ACK",
