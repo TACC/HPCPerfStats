@@ -454,6 +454,8 @@ Compose `stop_grace_period` per service:
 
 `db`, `rabbitmq` and, on a PostgreSQL 15 site, `db_pg18` get 60m before SIGKILL; `valkey` gets 20m.
 A shorter pipeline override SIGKILLs mid-drain.
+Stop the pipeline with `./scripts/rebuild_pipeline.sh` or `podman-compose -p hpcperfstats stop pipeline`, which honour this grace period and so the supervisord `stopwaitsecs` drains.
+Never use plain `podman stop` or `podman restart` on the pipeline container: their 10 s default SIGKILLs the drain, and the `sync_timedb` last-exit record then reads `drain_killed`.
 `scripts/rebuild_pipeline.sh` stop timeouts match: `HPCPERFSTATS_PIPELINE_STOP_TIMEOUT` defaults to 480 and `HPCPERFSTATS_WEB_STOP_TIMEOUT` stays 30.
 SIGTERM-driven exit 143 is the T0 expectation in [Verify sync_timedb after a deploy](../how-to/operate/verify-sync-timedb.md#run-t0) when the wall clock covers the drain.
 
@@ -590,7 +592,8 @@ Outcome lines include `parse_elapsed_s=` / `postgres_s=` / `elapsed_s=`.
 
 ### day_close progress
 
-Grep the pipeline log for `queue_orchestrator day_close claim`, `queue_orchestrator day_close stage_enter`, `queue_orchestrator day_close stage_exit` and `queue_orchestrator day_close vacate` (`outcome=`).
+Grep the pipeline log for `queue_orchestrator day_close stage_enter`, `queue_orchestrator day_close stage_exit` and `queue_orchestrator day_close vacate`.
+Each vacate line carries the slot's `day=`, `identity=`, `outcome=` and `held_s=` (seconds from claim to vacate, `-` when unknown).
 
 ### Connections and ingest rate
 
