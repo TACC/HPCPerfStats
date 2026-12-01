@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pipeline ingest E2E (RabbitMQ -> archive -> sync_timedb -> update_metrics).
-# Browser/navigation phase is included unless explicitly skipped.
+# Browser/navigation phase and the sync smoke self-test are included unless
+# explicitly skipped.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,11 +12,16 @@ cd "$ROOT_DIR"
 export HPCPERFSTATS_HTTP_PORT=18080
 export HPCPERFSTATS_HTTPS_PORT=18443
 export HPCPERFSTATS_AMQP_PORT=15673
+export HPCPERFSTATS_SYSLOG_PORT=15514
 
 KEEP_ENV=0
 SKIP_BUILD=0
 SKIP_PLAYWRIGHT_INSTALL=0
 WITH_BROWSER=1
+WITH_SYNC_SMOKE=1
+# Seconds to wait for the test pipeline's first sync_timedb census line.
+readonly SYNC_SMOKE_CENSUS_WAIT_SEC=600
+HOST_PYTHON="${HPCPERFSTATS_HOST_PYTHON:-${ROOT_DIR}/../.venv/bin/python3}"
 
 usage() {
   cat <<'EOF'
@@ -29,6 +35,7 @@ Options:
   --skip-build                   Skip docker compose build web
   --skip-playwright-install      Skip Playwright browser install in phase 2 container
   --skip-browser                 Skip phase 2 browser/navigation/API matrix tests
+  --skip-sync-smoke              Skip phase 3 sync/deploy smoke wrapper self-test
   -h, --help                     Show this help
 
 Environment:
@@ -51,6 +58,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-browser)
       WITH_BROWSER=0
+      ;;
+    --skip-sync-smoke)
+      WITH_SYNC_SMOKE=0
       ;;
     -h|--help)
       usage
@@ -203,13 +213,48 @@ except urllib.error.HTTPError as exc:
   # site_smoke image and compose profile), so it runs from the host
   # against the stack above, not inside a container.
   echo "Running the deployed-site smoke self-test from the host (phase 2)..."
-  HOST_PYTHON="${HPCPERFSTATS_HOST_PYTHON:-${ROOT_DIR}/../.venv/bin/python3}"
   HPCPERFSTATS_PIPELINE_E2E=1 "$HOST_PYTHON" -m pytest -q -p no:cacheprovider \
     tests/pipeline_e2e/test_site_smoke_selftest.py
 fi
 
-if [[ "$WITH_BROWSER" -eq 1 ]]; then
-  echo "Pipeline E2E workflow completed (phase 1 + phase 2)."
-else
-  echo "Pipeline E2E workflow completed (phase 1 only)."
+if [[ "$WITH_SYNC_SMOKE" -eq 1 ]]; then
+  # tests/run_sync_timedb_smoke.sh and tests/run_deploy_smoke.sh drive
+  # podman (test_sync_smoke_selftest.py runs both), so they run from the
+  # host with the hidden --project flag (rootless: no systemd timers, T1
+  # and T2 are recorded skipped) against the pipeline on the archive and
+  # DB phase 1 seeded.
+  echo "Starting the pipeline for the sync smoke self-test (phase 3)..."
+  compose_test up -d pipeline
+  echo "Waiting for the first sync_timedb census line..."
+  census=0
+  for _ in $(seq 1 $((SYNC_SMOKE_CENSUS_WAIT_SEC / 5))); do
+    pipeline_id="$(compose_service_container_id pipeline 2>/dev/null || true)"
+    if [[ -n "$pipeline_id" ]] &&
+      "${PODMAN[@]}" logs "$pipeline_id" 2>&1 |
+      grep -q 'queue_orchestrator census'; then
+      census=1
+      break
+    fi
+    sleep 5
+  done
+  if [[ "$census" -ne 1 ]]; then
+    echo "No sync_timedb census line within ${SYNC_SMOKE_CENSUS_WAIT_SEC}s." >&2
+    compose_test logs --tail=80 pipeline >&2 || true
+    exit 1
+  fi
+  mkdir -p test_runs
+  sync_smoke_log="test_runs/sync_smoke_selftest_$(date -u +%Y%m%d-%H%M%S).log"
+  echo "Running the sync/deploy smoke self-test from the host (phase 3); log ${sync_smoke_log}"
+  if ! HPCPERFSTATS_PIPELINE_E2E=1 "$HOST_PYTHON" -m pytest -q \
+    -p no:cacheprovider tests/pipeline_e2e/test_sync_smoke_selftest.py \
+    2>&1 | tee "$sync_smoke_log"; then
+    echo "SYNC-SMOKE-SELFTEST-FAILED (log ${sync_smoke_log})" | tee -a "$sync_smoke_log" >&2
+    exit 1
+  fi
+  echo "SYNC-SMOKE-SELFTEST-OK" | tee -a "$sync_smoke_log"
 fi
+
+phases="phase 1"
+[[ "$WITH_BROWSER" -eq 0 ]] || phases+=" + phase 2"
+[[ "$WITH_SYNC_SMOKE" -eq 0 ]] || phases+=" + phase 3"
+echo "Pipeline E2E workflow completed (${phases})."
