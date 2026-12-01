@@ -298,6 +298,20 @@ def test_qs_lock_copies_meet_dependabot_111_112_floor():
   )
 
 
+def test_cross_spawn_lock_copies_meet_dependabot_132_floor():
+  """Dependabot #132 / GHSA-ghv9-86vm-4v8m: cross-spawn 7.0.x batch-file
+  command injection on Windows; fixed in 7.1.0.
+
+  eslint, execa 9 (orval) and execa 5 (shadcn dotenvx) ask for ``^7.0``, so
+  the lock resolves the fix without an override.
+  """
+  _assert_lock_copies_meet_floor(
+    "cross-spawn",
+    {7: (7, 1, 0)},
+    reason="GHSA-ghv9-86vm-4v8m / Dependabot #132",
+  )
+
+
 def test_xmldom_override_meets_dependabot_110_floor():
   """Dependabot #110 / GHSA-6gmq-8vp8-gcm6: @xmldom/xmldom <= 0.9.11 is vulnerable."""
   _assert_npm_override_floor(

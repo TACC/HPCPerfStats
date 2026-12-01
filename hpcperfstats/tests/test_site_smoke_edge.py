@@ -230,6 +230,15 @@ def test_csp_hash_problems_match_and_miss_inline_scripts():
   ]
 
 
+@pytest.mark.parametrize("end_tag", ["</script >", "</SCRIPT\t\n>"])
+def test_csp_hash_problems_see_scripts_with_spaced_end_tags(end_tag):
+  """CodeQL #60: an end tag with whitespace still closes the inline script."""
+  doc = _shell() + f"<script>evil(){end_tag}"
+  assert edge.csp_hash_problems(doc) == [
+    f"inline script not allowed by meta CSP: {edge.csp_hash('evil()')}"
+  ]
+
+
 def test_content_type_ok_by_suffix():
   assert edge.content_type_ok("/a.js", "text/javascript; charset=utf-8")
   assert edge.content_type_ok("/a.css", "text/css")

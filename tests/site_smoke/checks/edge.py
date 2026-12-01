@@ -95,7 +95,8 @@ CONTENT_TYPES = {
 }
 REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")
 _INLINE_SCRIPT_RE = re.compile(
-  r"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL
+  r"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script\b[^>]*>",
+  re.IGNORECASE | re.DOTALL,
 )
 _META_CSP_RE = re.compile(
   r"<meta\s+http-equiv=(['\"])Content-Security-Policy\1[^>]*>", re.IGNORECASE
@@ -422,6 +423,7 @@ def peer_not_after(
     >>> peer_not_after("stats.example")  # doctest: +SKIP
   """
   context = ssl.create_default_context(cafile=ca_file)
+  context.minimum_version = ssl.TLSVersion.TLSv1_2
   with socket.create_connection(
     (connect_ip or hostname, port), timeout=10
   ) as s:

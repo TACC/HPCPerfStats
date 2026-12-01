@@ -239,6 +239,7 @@ def verified_peer_der(
     >>> verified_peer_der("stats.example")  # doctest: +SKIP
   """
   context = ssl.create_default_context(cafile=ca_file)
+  context.minimum_version = ssl.TLSVersion.TLSv1_2
   with socket.create_connection(
     (connect_ip or hostname, port), timeout=timeout_s
   ) as sock:

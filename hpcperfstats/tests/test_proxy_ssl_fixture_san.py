@@ -25,6 +25,7 @@ TEST_HOST = "servername.domain.edu"
 def _handshake(server_hostname: str) -> dict:
   """Serve the fixture on loopback and verify it strictly as a client."""
   server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
   server_ctx.load_cert_chain(SSL_DIR / "fullchain.pem", SSL_DIR / "privkey.pem")
   listener = socket.socket()
   listener.bind(("127.0.0.1", 0))
@@ -43,6 +44,7 @@ def _handshake(server_hostname: str) -> dict:
   thread = threading.Thread(target=serve, daemon=True)
   thread.start()
   client_ctx = ssl.create_default_context(cafile=str(SSL_DIR / "fullchain.pem"))
+  client_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
   assert client_ctx.verify_flags & ssl.VERIFY_X509_STRICT
   try:
     with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:

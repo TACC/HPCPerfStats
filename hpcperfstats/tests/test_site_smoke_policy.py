@@ -393,6 +393,7 @@ def _serve_tls(chain):
 
   server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
   ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  ctx.minimum_version = ssl.TLSVersion.TLSv1_2
   ctx.load_cert_chain(chain)
 
   def remember_sni(sock, server_name, _ctx):
