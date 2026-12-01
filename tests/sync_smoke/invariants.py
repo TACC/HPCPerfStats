@@ -18,8 +18,6 @@ Attributes:
     restore writing it that counts as stale.
   PRE_RESTORE_STALE_S (float): Age of a ``*.tar.pre-restore.*`` copy of an
     age-eligible day that counts as stale.
-  DEFAULT_MIN_AGE_H (float): ``sync_day_close_min_age_hours`` INI default,
-    used when the facts carry no value.
   PERSISTENCE_RESET_SLACK_S (float): Seconds the contract write may precede
     the main process start time (tick rounding).
   SAMPLE_MAX (int): Items named in a finding's ``actual``.
@@ -37,12 +35,13 @@ from typing import Any
 
 from site_smoke.finding import Finding
 
+from sync_smoke import components as C
+
 ID_PREFIX = "SYNC-INVARIANT-"
 PASS_TAG = "pass"
 JOB_STORE_STALE_S = 120.0
 DECOMP_TMP_STALE_S = 600.0
 PRE_RESTORE_STALE_S = 86400.0
-DEFAULT_MIN_AGE_H = 60.0
 PERSISTENCE_RESET_SLACK_S = 1.0
 SAMPLE_MAX = 10
 
@@ -152,7 +151,7 @@ def _day_age_eligible(day: str, now: float, min_age_h: float) -> bool:
 
 
 def _min_age_h(facts: dict) -> float:
-  """Return the facts' ``config.min_age_h`` or ``DEFAULT_MIN_AGE_H``.
+  """Return ``config.min_age_h`` or ``C.SYNC_DAY_CLOSE_MIN_AGE_H``.
 
   Args:
     facts (dict): Facts document.
@@ -165,7 +164,9 @@ def _min_age_h(facts: dict) -> float:
     2.0
   """
   value = (facts.get("config") or {}).get("min_age_h")
-  return float(value) if isinstance(value, int | float) else DEFAULT_MIN_AGE_H
+  if isinstance(value, int | float):
+    return float(value)
+  return C.SYNC_DAY_CLOSE_MIN_AGE_H
 
 
 def check_manifest_done_raw(

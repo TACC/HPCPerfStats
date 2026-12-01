@@ -403,7 +403,7 @@ class TierContext:
     daily = section(self.facts, "daily_archive")
     if daily is not None:
       min_age_h = num((self.facts or {}).get("config", {}).get("min_age_h"))
-      min_age_h = 60.0 if min_age_h is None else min_age_h
+      min_age_h = C.SYNC_DAY_CLOSE_MIN_AGE_H if min_age_h is None else min_age_h
       days = [
         d
         for d in daily.get("days_open") or []

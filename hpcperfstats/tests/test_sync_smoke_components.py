@@ -9,11 +9,13 @@ issues downgrade to info only until their expiry date.
 
 from __future__ import annotations
 
+import doctest
+import importlib
 from datetime import date
 
 import pytest
 
-from hpcperfstats.dbload.lib import sync_timedb_roles as roles
+from hpcperfstats.dbload.lib import conf_parser, sync_timedb_roles as roles
 from hpcperfstats.dbload.lib.sync_timedb_job_store import JOB_KINDS_ALL
 from hpcperfstats.tests.test_sync_smoke_tiers import make_ctx
 
@@ -181,3 +183,37 @@ def test_normalize_id_matches_finding_pattern():
     Finding(
       f"SYNC-COVERAGE-{comp.finding_suffix}", "fail", "harness", "real-data"
     ).validate()
+
+
+DOCTEST_MODULES = (
+  "components",
+  "logparse",
+  "signatures",
+  "tiers",
+  "report",
+  "baseline",
+  "invariants",
+  "collect_facts",
+  "suite",
+  "analyze",
+)
+
+
+@pytest.mark.parametrize("name", DOCTEST_MODULES)
+def test_harness_docstring_examples_pass(name):
+  module = importlib.import_module(f"sync_smoke.{name}")
+  result = doctest.testmod(module, report=False)
+  assert result.failed == 0, f"sync_smoke.{name}: {result}"
+
+
+def test_min_age_default_matches_pipeline_ini_default():
+  ini = conf_parser.INI_OPTION_DEFAULTS["sync_day_close_min_age_hours"]
+  assert float(ini) == C.SYNC_DAY_CLOSE_MIN_AGE_H
+
+
+def test_age_eligible_days_falls_back_to_pipeline_default(monkeypatch):
+  monkeypatch.setattr(C, "SYNC_DAY_CLOSE_MIN_AGE_H", 1e9)
+  ctx = make_ctx(
+    facts={"daily_archive": {"days_open": ["2020-01-01"]}, "config": {}},
+  )
+  assert ctx.age_eligible_days == (0, "facts daily_archive days_open")

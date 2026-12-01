@@ -125,9 +125,9 @@ def pipeline_paste_block(window: dict, container: str) -> str | None:
   Examples:
     >>> print(pipeline_paste_block({"since": "2026-12-01T08:00:00Z",
     ...   "until": "2026-12-01T08:01:00Z"}, "p"))
-    podman logs --timestamps --since 2026-12-01T08:00:00Z \\
-      --until 2026-12-01T08:01:00Z p 2>&1 | grep -F '[sync_timedb' \\
-      | tail -n 200
+    podman logs --timestamps --since 2026-12-01T08:00:00Z --until \\
+      2026-12-01T08:01:00Z p 2>&1 | grep -F '[sync_timedb' | tail -n \\
+      200
   """
   tokens = [
     "podman",
@@ -306,8 +306,9 @@ def _md_text(value: Any) -> str:
 def render_markdown(doc: dict) -> str:
   """Render the report as Markdown for operators.
 
-  Fail, warn and skipped findings get a section each with expected/actual,
-  the excerpt path and a ``bash`` paste block; info notes (not passes),
+  Fail, warn and skipped findings get a section each with expected/actual
+  and the excerpt path; fail and warn findings with a ``log_window`` also
+  get a ``bash`` paste block; info notes (not passes),
   passes and n/a are listed one line each.
 
   Args:
@@ -320,7 +321,7 @@ def render_markdown(doc: dict) -> str:
     >>> render_markdown(build_report([], {"tier": "t0", "deploy_id": "d"}, []))[
     ...   :30
     ... ]
-    '# sync_timedb smoke t0 (deploy '
+    '# sync_timedb smoke t0 (deploy'
   """
   meta, summary = doc["meta"], doc["summary"]
   sev = summary["by_severity"]
