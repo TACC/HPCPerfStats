@@ -15,11 +15,38 @@ An empty job-store snapshot does not mean the site is caught up: reconstruct pre
 | `<ARCHIVE_DIR>/.sync_timedb_job_store.json`             | Job-store snapshot: ingest, append, discover and day_close queues and leases |
 | `<ARCHIVE_DIR>/.sync_timedb_archive_members/<DAY>.json` | Members-store map, skip and degraded state for one day                       |
 | `<ARCHIVE_DIR>/.sync_timedb_zero_host_ingest_mark.json` | Zero-host ingest marks for the archive and delete DB gate                    |
-| `<DAILY_DIR>/.sync_timedb_sealed_integrity.json`        | Sealed-archive integrity sweep results, one row per failure with `action=`   |
+| `<ARCHIVE_DIR>/.sync_timedb_last_exit.json`             | Last-exit record of the orchestrator process (below)                         |
+| `<DAILY_DIR>/.sync_timedb_sealed_integrity.json`        | Sealed-archive integrity sweep results, one row per checked day              |
 | `<DAILY_DIR>/.sync_timedb_tar_salvage/`                 | Truncated-tar salvage backups; empty after post-seal parity                  |
 
 `<ARCHIVE_DIR>`: `[PIPELINE] archive_dir`; `<DAILY_DIR>`: `[PIPELINE] daily_archive_dir`.
 `<DAY>`: the calendar day `YYYY-MM-DD`.
+
+Each integrity row holds the day's `status`, the `.tar.zst` identity it checked and `checked_at`; a failed row adds the readable and expected member counts and `action=reseal_from_tar` (an open tar exists, day_close reseals) or `action=operator_restore_needed`.
+
+### Last-exit record
+
+`.sync_timedb_last_exit.json` is a JSON object with `schema_version` (1), `state`, `process_id` (uuid4 hex), `pid`, `boot_id`, `started_at`, `stopping_at`, `signal`, `code`, `reason`, `drain_s` and `exited_at`.
+Only the orchestrator writes it, inside its `archive_dir` flock, through a temp file and `os.replace`:
+
+| `state`    | Written when                                                                                                                                  |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `running`  | The flock is held at boot                                                                                                                     |
+| `stopping` | The main loop first sees the shutdown flag, before the drain                                                                                  |
+| `exited`   | The orchestrator returns or raises; `code`/`reason` are `143 shutdown`, `143 boot_interrupted`, `2 db_unavailable`, `1 error` or `0 run_once` |
+
+The next boot grades the record it finds (`classify_previous` in `hpcperfstats/dbload/lib/sync_timedb_last_exit.py`) and prints the grade on its `boot_ready` line:
+
+| `previous_exit=` | Record found                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `clean`          | `state=exited`; `exit_code=`, `exit_reason=` and `drain_s=` come from it                                                 |
+| `drain_killed`   | `state=stopping` with no `exited` after it: the stop budget ran out during the drain (for example a plain `podman stop`) |
+| `crashed`        | `state=running`: the process died with no shutdown flag (OOM kill, SIGKILL)                                              |
+| `none`           | No file, or one that fails validation                                                                                    |
+
+The file is not a registered persistence sidecar: it validates itself, so a persistence contract reset leaves it alone.
+`--jid` runs and exits before the flock never touch it.
+A failed write logs one `WARN: queue_orchestrator last_exit write failed path=... state=... err=...` per process and never blocks the exit.
 
 ## Thread titles and log prefixes
 
@@ -27,39 +54,92 @@ Each long-lived thread sets the title `sync_timedb.py [thread:<ROLE>]` and the l
 The kernel keeps only the first 15 bytes of a thread name, so `ps -L` shows `sync_timedb.py` for every thread; count roles from log prefixes.
 The process title stays `sync_timedb.py [main]`.
 
-| Role                      | Work                                                     |
-| ------------------------- | -------------------------------------------------------- |
-| `populate-pool`           | Members-store populate from the daily tar or sealed file |
-| `ingest-pool`             | Raw file parse and ingest                                |
-| `ingest-write-pool`       | Database write stage                                     |
-| `ingest-coordinator`      | Ingest fill, claims and ACKs                             |
-| `append-coordinator`      | Daily tar append jobs                                    |
-| `day-close-coordinator`   | day_close claims                                         |
-| `day-close`               | day_close workers                                        |
-| `reconstruct-coordinator` | Idle reconstruct passes and progress counters            |
-| `integrity-sweep`         | Sealed-archive integrity sweep                           |
+The roles are `SYNC_TIMEDB_THREAD_ROLES` in `hpcperfstats/dbload/lib/sync_timedb_roles.py`:
 
-`<ROLE>`: one of the roles in the table, for example `[thread:populate-pool]`.
-The Python thread names `discover-bg` (background discover walk) and `job-store-persist` (the only writer of the job-store sidecar) show in `py-spy dump`.
+| Role                                        | Work                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------ |
+| `main`                                      | Orchestrator main loop, boot and shutdown                                |
+| `ingest-coordinator`                        | Ingest fill, claims and ACKs                                             |
+| `ingest-pool`                               | Raw file parse and ingest                                                |
+| `ingest-write-pool`                         | Database write stage                                                     |
+| `append-coordinator`                        | Daily tar append jobs                                                    |
+| `archive-pool`                              | Archive thread pool the append jobs run on                               |
+| `archive-seal`                              | Seal of a daily tar to `.tar.zst`                                        |
+| `archive-validation`                        | Legacy `.tar.gz` validation workers                                      |
+| `archive-discovery`                         | Stats-file head metadata reads                                           |
+| `populate-pool`                             | Members-store populate from the daily tar or sealed file                 |
+| `reconstruct-coordinator`                   | Idle reconstruct passes, census and progress lines                       |
+| `day-close-coordinator`                     | day_close claims                                                         |
+| `day-close`                                 | day_close workers                                                        |
+| `day-raw-removal`                           | Thread-name prefix of the day raw removal session executor (no log role) |
+| `day-raw-removal-verify`                    | Day raw removal verify and delete passes                                 |
+| `sealed-map-rebuild`                        | Sealed member map rebuild worker                                         |
+| `integrity-sweep`                           | Sealed-archive integrity sweep                                           |
+| `discover-bg`                               | Background discover walk                                                 |
+| `gz-gate-stream-watch`                      | Progress watchdog of a legacy `.tar.gz` member stream                    |
+| `job-store-persist`                         | Only writer of the job-store sidecar                                     |
+| `sidecar-persist-file_complete_ingest_mark` | Write-behind writer of the file-complete ingest mark sidecar             |
+| `sidecar-persist-zero_host_ingest_mark`     | Write-behind writer of the zero-host ingest mark sidecar                 |
+| `sealed-archive-pool`                       | Manual `sync_timedb_archive.py` CLI only, not run by supervisord         |
+
+Shared libraries set four more roles (`EXTERNAL_THREAD_ROLES`): `daily-tar-restore-renew` (lease renewal during a sealed-to-tar restore), `hps-log-drain` (log drain), `idle-pool-recover` (idle pool recovery) and `worker` (pool worker processes, log prefix `worker:<POOL>`).
+
+`<ROLE>`: one of the roles above, for example `[thread:populate-pool]`; a pool thread name can carry an index (`ingest-write-7` belongs to `ingest-write-pool`).
+`queue_orchestrator thread_start role=<ROLE>` logs once per role per process, the first time a thread of that role starts, so roles that start only under load (pools, day-close workers, writers) log it later than boot.
+Threads of the `listend.py` and `update_metrics.py` pools never log it.
 
 ## Orchestrator summary lines
 
-`queue_orchestrator progress day=` prints omit-zeros day counters every interval:
+`queue_orchestrator boot_ready` logs once per process, right after `boot discover submitted`, when boot holds the flock, the pools are up and the first discover walk is queued:
 
-| Counter                                       | Meaning                                                                              |
-| --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `gate_skip=`, `ingest_handoff=`               | Gate skips and handoffs to ingest                                                    |
-| `dc_run=`                                     | A day_close slot is busy, including a long pre-seal verify                           |
-| `complete=`                                   | Day finished: filesystem complete and past `[PIPELINE] sync_day_close_min_age_hours` |
-| `incomplete_raw=`                             | Closed raw remains; the day is requeued, not acknowledged                            |
-| `deferred_age=`, `yielded=`, `verify_failed=` | day_close deferred by age, yielded cooperatively, or failed verify                   |
-| `sealed=`, `tar_delete=`                      | Seal and tar drop ran                                                                |
-| `reconstruct_enq=`, `incomplete_seen=`        | Reconstruct found incomplete days                                                    |
+| Token                                                      | Meaning                                                                                                                               |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `archive_dir=`, `pid=`, `process_id=`, `flock=held`        | The archive this process owns, its PID and the `process_id` of its last-exit record                                                   |
+| `build=`, `abi=`, `gil=`, `codon=`                         | Image commit from `build_identity.json` (`unknown` when missing), interpreter ABI (`cp314t`), GIL state `1`/`0`, `enabled`/`disabled` |
+| `pool=`, `hot_cap=`, `catchup_cap=`, `day_close_max=`      | Ingest pool size, its two bands and the day_close worker cap                                                                          |
+| `min_age_h=`, `remediation=`                               | `[PIPELINE] sync_day_close_min_age_hours` and the effective remediation mode                                                          |
+| `job_store=`                                               | `present` (snapshot found), `reconstructed` (a persistence reset removed it) or `absent`                                              |
+| `jobs=`, `days_incomplete=`, `leases_stolen=`              | Queued jobs loaded, days with queued or in-flight ingest or append, dead-owner leases stolen                                          |
+| `discover_submitted=`                                      | Boot discover identities newly queued                                                                                                 |
+| `persistence_reset=`                                       | `1` when the persistence contract reset the registered sidecars at this boot                                                          |
+| `previous_exit=`, `exit_code=`, `exit_reason=`, `drain_s=` | The graded [last-exit record](#last-exit-record); `-` when unknown                                                                    |
+
+The first boot on a fresh archive shows `job_store=reconstructed persistence_reset=1`.
+
+`queue_orchestrator progress day=` prints omit-zeros day counters every `PROGRESS_REPORT_INTERVAL_S`:
+
+| Counter                                                                  | Meaning                                                                                                        |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `discover=`, `unresolved_day=`, `skip_complete=`                         | Discover outcomes; `unresolved_day=` files have no resolvable day, `skip_complete=` files are already complete |
+| `ingest=`, `ingested=`, `db_skip=`, `timeout=`, `fail=`, `soft_requeue=` | Ingest outcomes                                                                                                |
+| `archive=`, `append_drop=`                                               | Append outcomes                                                                                                |
+| `gate_skip=`, `ingest_handoff=`                                          | Gate skips and handoffs to ingest                                                                              |
+| `dc_run=`                                                                | A day_close slot is busy, including a long pre-seal verify                                                     |
+| `complete=`                                                              | Day finished: filesystem complete and past `[PIPELINE] sync_day_close_min_age_hours`                           |
+| `incomplete_raw=`                                                        | Closed raw remains; the day is requeued, not acknowledged                                                      |
+| `deferred_age=`, `yielded=`, `verify_failed=`                            | day_close deferred by age, yielded cooperatively, or failed verify                                             |
+| `gz_migrated=`, `gz_merged=`                                             | Legacy `.tar.gz` converted or dropped, or union-merged (`migrate_legacy_gz`)                                   |
+| `reconcile=`, `dedupe=`                                                  | `reconcile_merge` and `dedupe` stages ran                                                                      |
+| `sealed=`, `raw_delete=`, `tar_delete=`                                  | Seal ok exit (also the reseal after a raw delete), raw delete, tar drop                                        |
+| `dead_letter=`, `attempt_bump=`, `requeue_noprogress=`                   | Dead letters, attempt bumps and no-progress requeues                                                           |
+| `reconstruct_enq=`, `incomplete_seen=`                                   | Reconstruct found incomplete days                                                                              |
+| `populate_wait=`, `populate_degraded=`                                   | A waiter marked the day hot for members-store populate; the day's members shard marked degraded                |
 
 Day-close identities are full daily tar paths, and `day_close=4/61` on a census line is inflight over queued jobs, not a day count.
 
-`queue_orchestrator status` always prints `ingest_hot=` and `ingest_catchup=` as `<INFLIGHT>/<QUEUED>`, even idle (`ingest_hot=0/0`, `ingest_catchup=0/0`).
-It also prints `orphan_inflight=` (store inflight of a kind that is not `busy=`), `<KIND>_q_delta=`, `oldest_day=` and `oldest_age_s=`; the per-kind `<KIND>=<INFLIGHT>/<QUEUED>` ratios, `busy=` and `fill_block=` are on the census line only.
+`queue_orchestrator status` prints every `PROGRESS_REPORT_INTERVAL_S`.
+It always prints `ingest_hot=` and `ingest_catchup=` as `<INFLIGHT>/<QUEUED>`, even idle (`ingest_hot=0/0`, `ingest_catchup=0/0`).
+It also prints `orphan_inflight=` (store inflight of a kind that is not busy), `<KIND>_q_delta=`, `oldest_day=` and `oldest_age_s=`; the per-kind `<KIND>=<INFLIGHT>/<QUEUED>` ratios, `busy=` and `fill_block=` are on the census line only.
+Its daily archive backlog tokens come from one name-only listing of `<DAILY_DIR>` and print even when 0 (absent means the directory could not be listed):
+
+| Token                | Counts                                                                            |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `days_open=`         | Days that still have a `.tar` or `.tar.gz` (a finished day keeps only `.tar.zst`) |
+| `days_age_eligible=` | Open days past `[PIPELINE] sync_day_close_min_age_hours`                          |
+| `open_tar=`          | `.tar` without `.tar.zst`                                                         |
+| `dual_tar_zst=`      | `.tar` with `.tar.zst` (a seal not yet finished by tar drop)                      |
+| `tar_gz=`            | Legacy `.tar.gz` files                                                            |
+
 The `fill_block=` values below appear on the census line while the fill submits nothing.
 Do not grep `ingest_hot` alone as a stall probe.
 
@@ -77,34 +157,54 @@ Do not grep `ingest_hot` alone as a stall probe.
 - `total_ingested=`: successful ingests with rows written since process start, including `0`, excluding `db_skip`.
 - `total_completed=`: every successful ACK since process start, including `db_skip` and other archive-complete outcomes.
 - `codon_slot_occ=<HELD>/<N>` when the Codon bridge is on, and `fill_block=` while set.
+- `uptime_s=` (seconds since process start) and `census_gap_s=` (seconds since the previous census line, `-` on the first).
+- `total_day_complete=`, `total_tar_delete=`, `total_dead_letter=`, `total_gate_skip=`, `total_ingest_handoff=`: process-lifetime totals of the matching day counters, dated or undated; window resets never clear them.
+- The health tokens below, and `populate_deferred_append=` (populate polls deferred by an append in flight since the previous census line).
+
+| Token                                              | Meaning                                                                                                                                                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coord_idle_s=ingest:<S>,append:<S>,day_close:<S>` | Seconds since each coordinator loop last iterated; a value that only grows is a hung coordinator                                                              |
+| `dc_stage=<DAY>:<STAGE>:<AGE_S>:<IDLE_S>`          | Oldest running day_close stage: its age and the seconds since its last heartbeat; `-` when no stage runs                                                      |
+| `dead_letter=<LIVE>/<TERMINAL>`                    | Dead letters in the job store, live and out of cycles                                                                                                         |
+| `persist=<NAME>:<AGE_S>[:<ERR>],...`               | Per write-behind writer: seconds since its last successful write (`-` before the first) and the error type of a failing write; `persist=-` with no writer     |
+| `codon_respawn_n=`                                 | Codon worker respawns since boot                                                                                                                              |
+| `sealed_map_q=`                                    | Sealed member map rebuild items queued or running                                                                                                             |
+| `populate_q=<PENDING>/<RUNNING>`                   | Members-store populate requests                                                                                                                               |
+| `integrity=<OK>/<FAILED>/<UNCHECKED>/<OLDEST_S>`   | Sealed archives by integrity result at the last sweep call, and the age of the oldest current check (`-` with none); `integrity=-` until the first sweep call |
+
+Each day_close stage enters through one stage mark, and long stage loops (seal, dedupe, merge and migrate yield polls, day raw removal verify and delete) heartbeat it; the worker's entry is cleared when its job ends, also on error.
+A rising `<IDLE_S>` on a stage that is still running is a hung stage; a large `<AGE_S>` with a small `<IDLE_S>` is a long stage that is progressing.
 
 A rising `total_completed` means files complete even when `ingest=0/0` or `total_ingested` is frozen during `db_skip` catch-up.
 A frozen `total_completed` with `ingest=0/0` is idle ingest.
-A restart resets both counters to 0.
+A restart resets every census counter and total to 0; `uptime_s=` falling between two lines shows it.
 An ingest-zero window between `stuck_cohort_recycle` and `ingest pool recycled via pause protocol` is the recycle join.
 
 `<KIND>`: `ingest`, `append`, `discover` or `day_close`; `<INFLIGHT>`, `<QUEUED>`, `<HELD>`, `<N>`: counts.
+
+Periodic discover rescans log `queue_orchestrator discover seen=... ingest=... append=... day_close=... skipped=...`; the boot pass logs the same tokens as `queue_orchestrator boot discover seen=`.
 
 The ingest pool splits into a hot band and a catch-up band: `hot_cap = (2 * pool) // 3` and `catchup_cap` takes the rest (`ingest_band_slot_caps`; 64 slots give 42 and 22).
 
 ## Ingest lines
 
-| Line or token                                                                                                       | Meaning                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ingest file path=... outcome=... elapsed_s=... timeout_s=... ingest_ok=... archive=... db_skip=... size_bytes=...` | One line per file                                                                                           |
-| `parse_elapsed_s=`, `postgres_s=`, `elapsed_s=`                                                                     | Parse time, ORM write time, total wall time                                                                 |
-| `ingest per-file timeout`                                                                                           | Budget expired; includes `size_bytes=` and `bytes_per_s=`; the file soft-requeues (`outcome=timeout`)       |
-| `idle_stall`, `advancing=false`, `tar append idle stall`                                                            | Heartbeat stopped for `[PIPELINE] sync_ingest_stall_idle_s`; the file soft-requeues                         |
-| `ingest fill empty deep_queue`                                                                                      | Local inflight is zero but the score map is deep; with `fill_block=`, `stats=`, `hot_used=`, `catch_used=`  |
-| `ingest fill under-capacity`                                                                                        | Inflight below the pool, deep map, fill submitted 0; same tokens                                            |
-| `queue_orchestrator ingest defer` with `transient defer open-tar repair during append inflight`                     | Expected while append writers hold the day                                                                  |
-| `queue_orchestrator dead_letter readmit n=`                                                                         | Dead letters re-admitted after their `cycle` / `readmit_at` cooldown                                        |
-| `ERROR: queue_orchestrator dead_letter terminal`                                                                    | Dead letter out of cycles; operator action                                                                  |
-| `stuck_cohort_recycle`                                                                                              | Census `oldest_inflight_s` past `[PIPELINE] sync_ingest_stuck_inflight_recycle_s` (default `3600`) recycled |
-| `DEBUG: file_complete_ingest_mark recorded`                                                                         | Only with `[DEFAULT] debug`; the `outcome=ingested` line reports the file at INFO                           |
-| `zero_host_ingest_mark recorded`                                                                                    | Zero-host mark written for the DB gate                                                                      |
-| `not_head_tail_ingested`, `skipped_not_head_tail_ingested`                                                          | DB gate: head or tail seconds not yet in `host_data`                                                        |
-| `daily_tar_repair caller=<CALLER> outcome=ok`                                                                       | Truncated open tar repaired before ingest; `open_tar_gnu_tvf_failed` logs once per day                      |
+| Line or token                                                                                                       | Meaning                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingest file path=... outcome=... elapsed_s=... timeout_s=... ingest_ok=... archive=... db_skip=... size_bytes=...` | One line per file                                                                                                                                                                               |
+| `parse_elapsed_s=`, `postgres_s=`, `elapsed_s=`                                                                     | Parse time, ORM write time, total wall time                                                                                                                                                     |
+| `ingest per-file timeout`                                                                                           | Budget expired; includes `size_bytes=` and `bytes_per_s=`; the file soft-requeues (`outcome=timeout`)                                                                                           |
+| `idle_stall`, `advancing=false`, `tar append idle stall`                                                            | Heartbeat stopped for `[PIPELINE] sync_ingest_stall_idle_s`; the file soft-requeues                                                                                                             |
+| `ingest fill empty deep_queue`                                                                                      | Local inflight is zero but the score map is deep; with `fill_block=`, `stats=`, `hot_used=`, `catch_used=`                                                                                      |
+| `ingest fill under-capacity`                                                                                        | Inflight below the pool, deep map, fill submitted 0; same tokens                                                                                                                                |
+| `queue_orchestrator ingest defer` with `transient defer open-tar repair during append inflight`                     | Expected while append writers hold the day                                                                                                                                                      |
+| `queue_orchestrator dead_letter readmit n=`                                                                         | Dead letters re-admitted after their `cycle` / `readmit_at` cooldown                                                                                                                            |
+| `ACTION_REQUIRED kind=dead_letter_terminal ERROR: queue_orchestrator dead_letter terminal`                          | day_close dead letter out of cycles; operator action                                                                                                                                            |
+| `stuck_cohort_recycle`                                                                                              | Census `oldest_inflight_s` past `[PIPELINE] sync_ingest_stuck_inflight_recycle_s` (default `3600`) recycled                                                                                     |
+| `DEBUG: file_complete_ingest_mark recorded`                                                                         | Only with `[DEFAULT] debug`; the `outcome=ingested` line reports the file at INFO                                                                                                               |
+| `ERROR: write-behind write failed name=... fail_n=... err=...`                                                      | A sidecar write keeps failing; retries back off (`interval_s * 2**min(fail_n, MAX_BACKOFF_EXP)`), one line per writer per `interval_s` with `suppressed_n=`; census `persist=` names the writer |
+| `zero_host_ingest_mark recorded`                                                                                    | Zero-host mark written for the DB gate                                                                                                                                                          |
+| `not_head_tail_ingested`, `skipped_not_head_tail_ingested`                                                          | DB gate: head or tail seconds not yet in `host_data`                                                                                                                                            |
+| `daily_tar_repair caller=<CALLER> outcome=ok`                                                                       | Truncated open tar repaired before ingest; `open_tar_gnu_tvf_failed` logs once per day                                                                                                          |
 
 `<CALLER>`: `ingest_membership`, `populate_tar_scan` or an `append_` caller.
 
@@ -132,6 +232,10 @@ A small `rss_release` gap means you raise the roof percentage or lower `[PIPELIN
 
 ## Archive and day_close lines
 
+A day_close job runs its stages in this order (`DAY_CLOSE_STAGES`), each logged as `stage_enter` and `stage_exit` with `stage=`:
+`migrate_legacy_gz`, `complete_check`, `disk_remaining_raw`, `pre_seal_verify`, `wait_on_ingest`, `reconcile_merge`, `dedupe`, `no_tar_handoff`, `raw_delete_pre_seal`, `seal`, `post_seal_verify`, `raw_delete`, `tar_drop`.
+A job skips stages that do not apply to its day, and a yield ends the claim at the current stage.
+
 | Line or token                                                                                                                                      | Meaning                                                                                                                                                                                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `INFO: archive_job_done day=... outcome=... tar_bytes=... members_source=... mapped=... to_add=... appended=... cloned=... copied=... write_s=...` | One line per append job                                                                                                                                                                                                   |
@@ -142,6 +246,7 @@ A small `rss_release` gap means you raise the roof percentage or lower `[PIPELIN
 | `stage_progress ... advancing=true` with `members_done` rising                                                                                     | Long merge that is progressing, not a stall                                                                                                                                                                               |
 | `stall_confirmed`                                                                                                                                  | Confirmed no progress; the worker yields its lease cooperatively                                                                                                                                                          |
 | `wait_on_ingest skip_yield reason=append_idle`                                                                                                     | Idle append and no hot ingest: day_close continues instead of yielding                                                                                                                                                    |
+| `day raw removal deleted day=... n=... bytes=... elapsed_s=...`                                                                                    | One line per pass that removed raw files; the manifest records every file, and a failed delete logs `Could not remove <PATH>`                                                                                             |
 | `queue_orchestrator day_close tar_drop`                                                                                                            | Open tar dropped after seal and raw delete                                                                                                                                                                                |
 | `pre_seal_verify classify progress`                                                                                                                | Pre-seal classify advancing on a large day                                                                                                                                                                                |
 | `daily_tar_restore begin`, `daily_tar_restore end`                                                                                                 | Exclusive sealed-to-tar restore; at most one owner per day                                                                                                                                                                |
@@ -157,6 +262,19 @@ A small `rss_release` gap means you raise the roof percentage or lower `[PIPELIN
 | manifest `delete_deferred=dl3_prefix_pending`                                                                                                      | The raw's sealed copy is larger and its prefix is not proven yet; the raw stays and the next delete pass checks again                                                                                                     |
 
 `<REASON>`: one of the listed yield reasons.
+
+### Operator action lines
+
+Four lines that need an operator carry the prefix `ACTION_REQUIRED kind=<KIND>` in front of the unchanged message, with the same rate limits:
+
+| `<KIND>`                  | Line                                                                                                                                                 |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dead_letter_terminal`    | `ERROR: queue_orchestrator dead_letter terminal kind=... identity=... reason=...` (day_close)                                                        |
+| `reverify_exhausted`      | `ERROR: queue_orchestrator day_close reverify_cycles exhausted day=...`                                                                              |
+| `operator_restore_needed` | `ERROR: sealed integrity sweep failed path=... action=operator_restore_needed` (no open tar to reseal from; `action=reseal_from_tar` stays untagged) |
+| `legacy_gz_kept`          | `ERROR legacy gz kept gz=... reason=...`                                                                                                             |
+
+`grep ACTION_REQUIRED` over the pipeline log lists every open operator action; [Verify dead-end remediation](../how-to/operate/verify-sync-timedb.md#verify-dead-end-remediation) says what to do for each.
 
 ## Legacy gzip migration lines
 
@@ -220,16 +338,20 @@ These lines mark a regression:
 
 Read 2 or 3 consecutive status and census lines before you call a stall:
 
-| Pattern                                                                                                                   | Diagnosis                             |
-| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Queues non-zero, queued delta near 0, no day ACKs                                                                         | Stall                                 |
-| Inflight without `busy=`                                                                                                  | Orphan inflight                       |
-| `gate_skip=` without `ingest_handoff=`                                                                                    | ACK thrash                            |
-| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                            | False done                            |
-| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                     | Completion-rate stall                 |
-| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                           | Hot-band starvation                   |
-| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed` | Alone-progress admit missing          |
-| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                               | day_close hang before its first stage |
+| Pattern                                                                                                                   | Diagnosis                               |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Queues non-zero, queued delta near 0, no day ACKs                                                                         | Stall                                   |
+| Inflight without `busy=`                                                                                                  | Orphan inflight                         |
+| `gate_skip=` without `ingest_handoff=`                                                                                    | ACK thrash                              |
+| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                            | False done                              |
+| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                     | Completion-rate stall                   |
+| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                           | Hot-band starvation                     |
+| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed` | Alone-progress admit missing            |
+| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                               | day_close hang before its first stage   |
+| One `coord_idle_s=` value growing across census lines                                                                     | Hung coordinator loop                   |
+| `dc_stage=` with `<IDLE_S>` growing across census lines                                                                   | Hung day_close stage                    |
+| `census_gap_s=` well above 60 or census lines missing                                                                     | Reconstruct coordinator delayed or hung |
+| One `persist=` writer age growing, with `:<ERR>`                                                                          | Sidecar writes failing                  |
 
 For a completion-rate stall, compare `parse_elapsed_s=` with `postgres_s=`, check thread `wchan` (`futex_do_wait` across most threads means lock contention), and confirm `readlink /proc/<PID>/exe` is `/opt/python3.14t/bin/python3.14t`.
 `<PID>`: the `sync_timedb.py [main]` process ID.
