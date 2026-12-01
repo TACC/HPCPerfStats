@@ -1,6 +1,7 @@
 # Verify sync_timedb after a deploy
 
 This page takes an operator through the T0, T1 and T2 checks that prove `sync_timedb` still makes progress after a pipeline redeploy.
+The rebuild scripts run these checks as a scripted smoke; the manual steps below show what each check reads.
 Use it when a deploy changes `sync_timedb` ingest, archive or day_close code, or when you suspect a stall.
 
 > [!IMPORTANT]
@@ -22,17 +23,81 @@ The log lines, census tokens and sidecars named here are defined in [sync_timedb
 Production runs one `sync_timedb.py` process per `archive_dir`, the queue orchestrator (`run_sync_timedb_queue_orchestrator`), under an exclusive flock.
 Each tier has a time and its pass criteria:
 
-| Tier        | When                                                                                      | Pass criteria                                                                                                                                                                                             |
-| ----------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T0 smoke    | 15 minutes after the deploy                                                               | Pipeline up; one orchestrator flock holder; job store present or reconstruct logged incomplete work; coordinator threads running; no second `sync_timedb` for the same `archive_dir`                      |
-| T1 progress | 4 hours after the deploy, or after the first append or day_close progress on the head day | Ingest hot and catch-up depth trending (or reconstruct shows complete); `complete=` cadence on age-eligible days with no remaining raw; past-day `open_tar_n` and dual `.tar` + `.tar.zst` counts falling |
-| T2 catch-up | 24 hours after the deploy, or when the head day advances                                  | Completed ingest claims keep their cadence; day_close drains age-eligible days; no persistence wipe or contract bump used as a fix                                                                        |
+| Tier        | When                                                                                      | Pass criteria                                                                                                                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T0 smoke    | 15 minutes after the deploy                                                               | One `boot_ready` line with `flock=held`; one `sync_timedb.py [main]` per `archive_dir`; `job_store=present` or `reconstructed`; required roles logged `thread_start`; previous exit `clean`; `total_completed` rising |
+| T1 progress | 4 hours after the deploy, or after the first append or day_close progress on the head day | Ingest hot and catch-up depth trending (or reconstruct shows complete); `complete=` cadence on age-eligible days with no remaining raw; status `open_tar=` and `dual_tar_zst=` falling                                |
+| T2 catch-up | 24 hours after the deploy, or when the head day advances                                  | Census totals advanced since T1; day_close drains age-eligible days (`days_age_eligible=` falling); no `ACTION_REQUIRED` line; no persistence wipe or contract bump used as a fix                                     |
 
 Some deploys need fewer tiers:
 
 - Interpreter-only redeploy: run T0 with the ABI check; skip T1 and T2 unless ingest, day_close or pool behavior changed.
 - Pool-size change (`sync_ingest_pool_processes`, `metrics_pool_processes`, `gunicorn_workers`, `listend_db_ingest_pool_processes`): run T0 and T1; run T2 only if a new stall signature appears.
 - One-job re-ingest: run the [`--jid` smoke](#smoke-test-a---jid-re-ingest) instead of the tiers.
+
+## Run the scripted smoke
+
+`./scripts/rebuild_pipeline.sh` and `./scripts/rebuild_full_site.sh` run the deploy smoke suite after every deploy and schedule T1 and T2 as systemd timers ([Deploy smoke](upgrade-the-stack.md#deploy-smoke) in Upgrade the stack).
+Each tier captures the pipeline log and a read-only state snapshot, then grades them in a one-shot container on the running pipeline image.
+
+To read the results (root, from the checkout):
+
+```bash
+tests/run_deploy_smoke.sh --status
+tests/run_deploy_smoke.sh --status --deploy-id <DEPLOY_ID>
+```
+
+`--status` prints `suite.md` of the newest deploy (or of `<DEPLOY_ID>`): one line per tier with its exit and report paths.
+Open `test_runs/deploy_smoke/<DEPLOY_ID>/sync_t<N>/report.md` for the findings; each fail or warn finding carries a log excerpt under `logs/` and a `podman logs` block to paste.
+
+To run a tier by hand (root, from the checkout):
+
+```bash
+tests/run_deploy_smoke.sh --now
+tests/run_deploy_smoke.sh --tier t1 --deploy-id <DEPLOY_ID>
+tests/run_sync_timedb_smoke.sh --tier t0 --now \
+  --deploy-dir test_runs/deploy_smoke/<DEPLOY_ID>
+```
+
+The first line runs a full T0 (site and `sync_timedb` parts) without the 15-minute wait and schedules T1 and T2; the second runs a scheduled tier now; the third runs only the `sync_timedb` part into an existing deploy directory.
+`--deploy-kind interpreter` schedules T0 only and `--deploy-kind pool` T0 and T1 (default `full`: all three), as in [Choose the tiers](#choose-the-tiers).
+Both wrappers wait for the shared smoke lock `/run/hpcperfstats-site-smoke.lock` only while they capture and analyze; a lock still held after the wait is `HARNESS-BUSY`.
+
+`<DEPLOY_ID>`: the pipeline `StartedAt` as UTC `YYYYMMDDTHHMMSSZ`, a dash, and the first 12 characters of the image id (`tests/run_deploy_smoke.sh --print-deploy-id`).
+
+Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
+Not enough data is `skipped`, never a pass.
+The main finding ids:
+
+| Finding id                                                                          | Reads                                                                                                                                                                                      | Grades                                                                                                                               |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `SYNC-T0-ONE-ORCHESTRATOR`                                                          | Process census, `boot_ready flock=held`                                                                                                                                                    | Fail on no `sync_timedb.py [main]` or more than one per `archive_dir`                                                                |
+| `SYNC-T0-BOOT-READY`                                                                | `boot_ready`                                                                                                                                                                               | Warn while absent and the pipeline still logs; fail when absent and no `[sync_timedb` line for `BOOT_IDLE_FAIL_S`                    |
+| `SYNC-T0-ABI`                                                                       | Process `exe`, `boot_ready abi=`/`gil=`                                                                                                                                                    | Fail on an interpreter other than `python3.14t` or the GIL on                                                                        |
+| `SYNC-T0-JOB-STORE`                                                                 | Facts, `boot_ready job_store=`                                                                                                                                                             | Fail when the job store is absent with no reconstruct explanation                                                                    |
+| `SYNC-T0-ROLES`                                                                     | `thread_start role=`                                                                                                                                                                       | Fail on a missing boot role (`REQUIRED_ROLES` in `tests/sync_smoke/components.py`)                                                   |
+| `SYNC-T0-COMPLETED-RISING`                                                          | Last census lines                                                                                                                                                                          | Fail when `total_completed` is frozen with work queued                                                                               |
+| `SYNC-T0-DEADEND`                                                                   | [Dead-end lines](#verify-dead-end-remediation)                                                                                                                                             | Warn on ERROR or report-mode lines                                                                                                   |
+| `SYNC-T0-PREVIOUS-EXIT`                                                             | `boot_ready previous_exit=`                                                                                                                                                                | Pass on `clean` 143 shutdown; warn on `boot_interrupted`, exit 2 or `drain_killed`; fail on exit 1 or `crashed`                      |
+| `SYNC-DEPLOY-SKEW`                                                                  | `boot_ready build=` against the web build                                                                                                                                                  | Warn on a mismatch                                                                                                                   |
+| `SYNC-T1-DAYCLOSE-CADENCE`, `SYNC-T1-HOT-BAND`, `SYNC-T2-ADVANCE`                   | Census totals, progress day counters, status bands                                                                                                                                         | Day completions, hot band use and counter advance between tiers                                                                      |
+| `SYNC-ARCHIVE-DRAIN`, `SYNC-GATE-DRAIN`, `SYNC-QUEUE-NOT-DRAINING-<Q>`              | Status backlog tokens, `not_head_tail_ingested`, census queues                                                                                                                             | Warn when a backlog does not fall from the previous tier while work exists                                                           |
+| `SYNC-OPERATOR-ACTION`                                                              | `ACTION_REQUIRED kind=` lines                                                                                                                                                              | Fail; names the day and the action                                                                                                   |
+| `SYNC-CENSUS-ALIVE`, `SYNC-COORD-IDLE-<ROLE>`, `SYNC-STAGE-STUCK-<STAGE>`           | Census times, `coord_idle_s=`, `dc_stage=`                                                                                                                                                 | Fail on a missing census, a hung coordinator or a stage idle past `STAGE_IDLE_FAIL_S`; warn on a stage older than `STAGE_AGE_WARN_S` |
+| `SYNC-PERSIST-<NAME>`                                                               | `persist=`                                                                                                                                                                                 | Fail on a writer error; warn on a stale writer                                                                                       |
+| `SYNC-INTEGRITY`                                                                    | `integrity=`, integrity sidecar rows                                                                                                                                                       | Fail on `operator_restore_needed`; warn on old unchecked sealed days                                                                 |
+| `SYNC-CODON`                                                                        | `codon parse_file failed`, `codon_respawn_n=`                                                                                                                                              | Warn with the count (info while a known issue is open)                                                                               |
+| `SYNC-QUARANTINE-GROWTH`, `SYNC-REAPED-GROWTH`                                      | Terminal quarantines, lease reaps per hour                                                                                                                                                 | Warn when they appear or rise between tiers                                                                                          |
+| `SYNC-COMPONENT-ERROR-<COMPONENT>`                                                  | ERROR and WARN lines per thread role or stage                                                                                                                                              | Warn, or fail for lines the component marks fatal                                                                                    |
+| `SYNC-STALL-<PATTERN>`, `SYNC-FORBIDDEN-<LINE>`                                     | [Stall patterns](../../reference/sync-timedb-stall-signatures.md#stall-patterns), [lines that must not appear](../../reference/sync-timedb-stall-signatures.md#lines-that-must-not-appear) | Fail                                                                                                                                 |
+| `SYNC-INVARIANT-<NAME>`                                                             | State snapshot (manifests, tars, journals, job store)                                                                                                                                      | Fail or warn per invariant                                                                                                           |
+| `SYNC-RESTARTED-BETWEEN-TIERS`, `SYNC-LOG-WINDOW-SHORT`                             | `uptime_s=` drop, StartedAt, log start                                                                                                                                                     | Warn; the tier rebaselines or skips the checks that need the missing hours                                                           |
+| `SYNC-INDICATORS-ABSENT`, `SYNC-DEPLOY-KIND-TIER`                                   | No census health tokens; a tier the deploy kind skips                                                                                                                                      | Info or n/a                                                                                                                          |
+| `SUITE-TIER-OVERDUE`                                                                | `suite.json` due times                                                                                                                                                                     | Warn on a tier past due by more than an hour (a timer lost to a reboot)                                                              |
+| `SYNC-COVERAGE-<COMPONENT>`, `SYNC-HARNESS-*`, `SYNC-BASELINE-MODE`, `HARNESS-BUSY` | Coverage gate, missing log or facts, loose file modes, lock                                                                                                                                | Harness error (exit 3): fix the harness or the host, then rerun the tier                                                             |
+
+`<Q>`, `<ROLE>`, `<STAGE>`, `<NAME>`, `<COMPONENT>`, `<PATTERN>`, `<LINE>`: the queue, role, stage, writer, component, stall pattern or forbidden line the finding names.
+The thresholds are the named constants in `tests/sync_smoke/components.py`.
 
 ## Run T0
 
@@ -69,7 +134,7 @@ To run T0:
      | grep -oE '\[sync_timedb:thread:[a-z-]+\]' \
      | sort | uniq -c
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
-     | grep -E 'python_abi|orchestrator flock' | tail -10
+     | grep -E 'python_abi|boot_ready|thread_start' | tail -40
    ```
 
    Paste back the process rows, the `exe` path, the role counts and the last matches.
@@ -81,6 +146,7 @@ To run T0:
    P="$P|sync_timedb_mem_telemetry:|skip_cgroup_headroom"
    P="$P|skip_file_cache_pressure|stuck_cohort_recycle"
    P="$P|dead_letter|archive_job_done |ingest per-file timeout"
+   P="$P|ACTION_REQUIRED"
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
      | grep -E "$P" | tail -80
    ```
@@ -92,10 +158,11 @@ T0 passes when all of these hold:
 - One `sync_timedb.py [main]` row and one `readlink` result of `/opt/python3.14t/bin/python3.14t`.
   `python3` on the container PATH (`/usr/local/bin/python3`) is the GIL build and is not the daemon; `listend` and `update_metrics` run on the same free-threaded interpreter.
 - A `python_abi ... Py_GIL_DISABLED=1` line.
-- `.sync_timedb_job_store.json` exists, or reconstruct logs explain why it is empty.
-- The role counts include `[sync_timedb:thread:populate-pool]`, `[sync_timedb:thread:ingest-coordinator]` and `[sync_timedb:thread:append-coordinator]`.
-- `queue_orchestrator census` lines show `total_completed=` rising while listend is on.
-- A SIGTERM of the process exits with 143, not 0.
+- One `queue_orchestrator boot_ready` line since the start, with `flock=held`, `abi=cp314t`, `gil=0` and `build=` matching the deployed commit.
+- `boot_ready job_store=present`, or `job_store=reconstructed persistence_reset=1` (first boot on a fresh archive, or a contract reset) with reconstruct lines that refill the queues.
+- `boot_ready previous_exit=clean exit_code=143 exit_reason=shutdown`; `drain_killed` means the stop budget killed the drain ([Last-exit record](../../reference/sync-timedb-stall-signatures.md#last-exit-record)) and `crashed` means the process died without a shutdown.
+- `thread_start role=` lines for `main`, `ingest-coordinator`, `ingest-write-pool`, `append-coordinator`, `populate-pool`, `reconstruct-coordinator`, `day-close-coordinator` and `discover-bg`.
+- `queue_orchestrator census` lines show `total_completed=` rising while listend is on, and `census_gap_s=` near 60.
 
 T0 fails on two orchestrators for one `archive_dir`, on `deferred_age=` burning day_close attempts, or on any pattern in [Stall patterns](../../reference/sync-timedb-stall-signatures.md#stall-patterns).
 
@@ -130,10 +197,26 @@ To run T1 and then T2:
      | grep -E "$P" | tail -80
    ```
 
-3. Repeat both greps at T2 and compare with the T1 output.
+3. Read the census health and the archive backlog:
+
+   ```bash
+   P='(uptime_s|census_gap_s|total_[a-z_]+|coord_idle_s'
+   P="$P|dc_stage|dead_letter|persist|populate_q|sealed_map_q"
+   P="$P|integrity|days_open|days_age_eligible|open_tar"
+   P="$P|dual_tar_zst|tar_gz)=[^ ]+"
+   podman-compose -p hpcperfstats logs pipeline 2>&1 \
+     | grep -E 'queue_orchestrator (census|status) ' \
+     | tail -n 4 | grep -oE "$P"
+   podman-compose -p hpcperfstats logs pipeline 2>&1 \
+     | grep -F 'ACTION_REQUIRED' | tail -n 20
+   ```
+
+4. Repeat the greps at T2 and compare with the T1 output.
 
 T1 passes when age-eligible days with no remaining raw show `complete=` (and `tar_delete=` once the tar is dropped), days with remaining raw show `incomplete_raw=` or `yielded=`, and `ingest_hot=` inflight tracks the hot cap while hot work is queued.
 T2 passes when the same counters keep advancing across the day and archive free space rises.
+Across both tiers, `coord_idle_s=` values stay small, a `dc_stage=` entry's idle seconds stay small while its age grows, `persist=` shows no `:<ERR>` writer, `days_age_eligible=`, `open_tar=` and `dual_tar_zst=` fall, and the `ACTION_REQUIRED` grep is empty.
+`uptime_s=` lower at T2 than at T1 means the pipeline restarted between the tiers; compare totals from the restart on.
 
 Day-close progress counters often land on `[sync_timedb:thread:reconstruct-coordinator]` lines, so do not filter by the day-close thread alone.
 
@@ -241,7 +324,7 @@ Check these lines per tier:
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | T0   | `dead_end migration snapshot verified` (or an ERROR plus report-mode lines), `queue_orchestrator day_remainder rebuilt ingest=... append=...`, `quarantine boot restore restored=...`, `Day raw removal reopen done ... reason=blocking_raw_on_disk` for frozen days                                                                                                                 |
 | T1   | Every dead letter carries `cycle` and `readmit_at`; `queue_orchestrator dead_letter readmit n=` each idle pass while entries are due; `skipped_seal_invalid` counts fall as frozen days reseal; `tar salvaged to valid prefix` (or `archive_space_admit deny ... reason=env:ENOSPC`) for truncated tars; `.sync_timedb_tar_salvage/` and `*.pre-restore.*` empty after the day seals |
-| T2   | Archive free space rises; each `sealed integrity sweep failed` line maps to a `.sync_timedb_sealed_integrity.json` row with `action=`; `ERROR: queue_orchestrator dead_letter terminal` and `reverify_cycles exhausted` are the only operator-action signatures                                                                                                                      |
+| T2   | Archive free space rises; each `sealed integrity sweep failed` line maps to a `.sync_timedb_sealed_integrity.json` row with `action=`; every operator-action line carries `ACTION_REQUIRED kind=` (`dead_letter_terminal`, `reverify_exhausted`, `operator_restore_needed`, `legacy_gz_kept`)                                                                                        |
 
 A `.sync_timedb_sealed_integrity.json` row with `action=operator_restore_needed` needs a restore of that day's archive from tape.
 
