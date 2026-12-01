@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+from collections import defaultdict
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 from hpcperfstats.dbload.lib import (
   sync_timedb_job_store as jq,
@@ -236,3 +239,126 @@ def test_resolve_oldest_queued_day_from_day_close_tar_path():
   )
   assert day == "2026-07-15"
   assert age == 86400
+
+
+# Day keys listed in _DAY_COUNTER_KEYS whose recording call is added by another
+# leaf of the sync-smoke-suite plan. ``sealed`` is recorded at the seal ok exit
+# in sync_timedb_queue_orchestrator.py by leaf L1a, which empties this set.
+PENDING_CALLERS = frozenset({"sealed"})
+
+_DBLOAD_DIR = Path(pr.__file__).resolve().parent.parent
+
+
+def _sync_timedb_modules() -> list[Path]:
+  """Every sync_timedb* source module under hpcperfstats/dbload."""
+  paths = sorted(_DBLOAD_DIR.glob("sync_timedb*.py"))
+  paths += sorted((_DBLOAD_DIR / "lib").glob("sync_timedb*.py"))
+  return paths
+
+
+def _literal_keys(node: ast.expr) -> set[str]:
+  """String literals a key argument can evaluate to (IfExp branches too)."""
+  if isinstance(node, ast.Constant) and isinstance(node.value, str):
+    return {node.value}
+  if isinstance(node, ast.IfExp):
+    return _literal_keys(node.body) | _literal_keys(node.orelse)
+  return set()
+
+
+def _key_arg(call: ast.Call, index: int) -> ast.expr | None:
+  """Positional argument ``index`` or the ``key=`` keyword of ``call``."""
+  for kw in call.keywords:
+    if kw.arg == "key":
+      return kw.value
+  if len(call.args) > index:
+    return call.args[index]
+  return None
+
+
+def _recorded_day_keys() -> dict[str, list[str]]:
+  """
+  Map each literal day key to the ``file:line`` sites that record it.
+
+  Matches ``progress.record(day, key, ...)``, ``<x>.record_day(day, key,
+  ...)`` and ``ledger.add(key, ...)`` (multi-line calls included).
+  """
+  sites: dict[str, list[str]] = defaultdict(list)
+  for path in _sync_timedb_modules():
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+      if not isinstance(node, ast.Call):
+        continue
+      func = node.func
+      if not isinstance(func, ast.Attribute):
+        continue
+      owner = func.value.id if isinstance(func.value, ast.Name) else ""
+      if (func.attr, owner) == ("record", "progress") or (
+        func.attr == "record_day"
+      ):
+        arg = _key_arg(node, 1)
+      elif func.attr == "add" and owner == "ledger":
+        arg = _key_arg(node, 0)
+      else:
+        continue
+      if arg is None:
+        continue
+      for key in _literal_keys(arg):
+        sites[key].append(f"{path.name}:{node.lineno}")
+  return dict(sites)
+
+
+def test_day_counter_keys_cover_all_record_calls():
+  """E8: a recorded key missing from _DAY_COUNTER_KEYS is silently dropped."""
+  sites = _recorded_day_keys()
+  # The scan must see the known multi-line, IfExp and ledger.add callers.
+  assert {"verify_failed", "gz_migrated", "gz_merged", "dead_letter"} <= set(
+    sites
+  )
+  known = set(pr._DAY_COUNTER_KEYS)
+  unknown = {k: v for k, v in sorted(sites.items()) if k not in known}
+  assert not unknown, f"recorded keys missing from _DAY_COUNTER_KEYS: {unknown}"
+
+
+def test_day_counter_keys_every_key_has_a_caller():
+  """E8: a listed key nobody records is a token that can never appear."""
+  sites = _recorded_day_keys()
+  keys = list(pr._DAY_COUNTER_KEYS)
+  assert len(keys) == len(set(keys)), "duplicate _DAY_COUNTER_KEYS entries"
+  stale = sorted(PENDING_CALLERS & set(sites))
+  assert not stale, f"remove from PENDING_CALLERS, now recorded: {stale}"
+  orphans = sorted(set(keys) - set(sites) - PENDING_CALLERS)
+  assert not orphans, f"_DAY_COUNTER_KEYS with no caller: {orphans}"
+
+
+def test_day_counter_keys_new_keys_reach_the_day_line():
+  """E8: reconcile and legacy gz outcomes print on the day line."""
+  ledger = pr.DayActivityLedger()
+  for key in ("reconcile", "gz_migrated", "gz_merged"):
+    ledger.add(key, 1)
+  line = pr.format_day_progress_line("2026-01-01", ledger)
+  assert "reconcile=1" in line
+  assert "gz_migrated=1" in line
+  assert "gz_merged=1" in line
+
+
+def test_day_counter_keys_members_store_records_populate_counters(tmp_path):
+  """E8: populate_wait / populate_degraded reach the day line."""
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
+    SyncTimedbArchiveMembersStore,
+  )
+
+  state = pr.reset_progress_state_for_tests()
+  store = SyncTimedbArchiveMembersStore(str(tmp_path))
+  store.set_ingest_tar_hot("2026-01-01", reason="populate_wait")
+  store.set_ingest_tar_hot("2026-01-01", reason="populate_enqueue")
+  store.set_degraded("2026-01-01")
+  lines = state.emit_lines(
+    band_ratios={},
+    busy_kinds=[],
+    census_inflight={},
+    queue_depth_now={},
+  )
+  assert lines[0] == (
+    "queue_orchestrator progress day=2026-01-01 populate_wait=1"
+    " populate_degraded=1"
+  )

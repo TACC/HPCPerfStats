@@ -35,7 +35,6 @@ PROGRESS_REPORT_INTERVAL_S = 600.0
 # Day-line tokens (prefer day). Values are counter attribute names.
 _DAY_COUNTER_KEYS = (
   "discover",
-  "discover_skip",
   "unresolved_day",
   "skip_complete",
   "ingest",
@@ -48,6 +47,9 @@ _DAY_COUNTER_KEYS = (
   "ingest_handoff",
   "soft_requeue",
   "append_drop",
+  "gz_migrated",
+  "gz_merged",
+  "reconcile",
   "sealed",
   "dedupe",
   "raw_delete",

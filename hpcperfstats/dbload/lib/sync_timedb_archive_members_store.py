@@ -28,6 +28,7 @@ from collections import deque
 from collections.abc import Iterable
 from typing import Any
 
+from hpcperfstats.dbload.lib import sync_timedb_progress_report as progress
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   artifact_path,
   load_persistence_document,
@@ -917,6 +918,7 @@ class SyncTimedbArchiveMembersStore:
     with shard.lock:
       shard.degraded = True
     self.persist_day(day_token)
+    progress.record(day_token, "populate_degraded", 1)
 
   def clear_degraded(self, day_token: str) -> None:
     """
@@ -1352,6 +1354,8 @@ class SyncTimedbArchiveMembersStore:
       # it never replaces a reason owned by a live waiter or prewarm.
       if reason != "populate_enqueue" or not shard.tar_hot:
         shard.tar_hot = str(reason)
+    if reason == "populate_wait":
+      progress.record(day_token, "populate_wait", 1)
 
   def ingest_tar_hot_reason(self, day_token: str) -> str:
     """
