@@ -77,7 +77,6 @@ def test_record_and_has_roundtrip(tmp_path):
     is True
   )
   assert fcm.has_file_complete_ingest_mark(seg, archive_data_dir=str(tmp_path))
-  assert any("file_complete_ingest_mark recorded" in line for line in logs)
 
 
 def test_record_missing_path_returns_false(tmp_path):
@@ -308,3 +307,24 @@ def test_record_is_visible_without_disk_reload(tmp_path, monkeypatch):
     archive_data_dir=str(tmp_path),
   )
   assert loads["n"] == 0
+
+
+def test_f2_row2_mark_line_is_debug_only(tmp_path, monkeypatch):
+  """F2 row 2: an INFO run records the mark silently; a DEBUG run logs it."""
+  seg = _seg(tmp_path)
+
+  def _record(debug: bool) -> list[str]:
+    logs: list[str] = []
+    monkeypatch.setattr(fcm.cfg, "get_debug", lambda: debug)
+    assert fcm.record_file_complete_ingest_mark(
+      seg,
+      archive_data_dir=str(tmp_path),
+      log_fn=lambda msg, **_k: logs.append(msg),
+    )
+    return logs
+
+  assert _record(False) == []
+  assert _record(True) == [
+    f"DEBUG: file_complete_ingest_mark recorded path={seg}"
+  ]
+  assert fcm.has_file_complete_ingest_mark(seg, archive_data_dir=str(tmp_path))

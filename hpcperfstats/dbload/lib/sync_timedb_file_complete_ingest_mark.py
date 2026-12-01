@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   artifact_path,
   load_persistence_document,
@@ -178,7 +179,9 @@ def record_file_complete_ingest_mark(
   Args:
     path (str): String for path.
     archive_data_dir (str | None): One of ``str``, ``None``.
-    log_fn (LogFn): Log fn.
+    log_fn (LogFn): Receives one ``DEBUG: file_complete_ingest_mark
+      recorded path=`` line when ``DEFAULT.debug`` is on; nothing otherwise
+      (the ``outcome=ingested`` ingest line already reports the file).
 
   Returns:
     bool: True or False for this check.
@@ -210,9 +213,9 @@ def record_file_complete_ingest_mark(
       "marked_at": time.time(),
     },
   )
-  if log_fn is not None:
+  if log_fn is not None and cfg.get_debug():
     log_fn(
-      f"INFO: file_complete_ingest_mark recorded path={path}",
+      f"DEBUG: file_complete_ingest_mark recorded path={path}",
       flush=True,
     )
   return True

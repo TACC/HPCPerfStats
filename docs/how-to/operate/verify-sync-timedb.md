@@ -275,7 +275,7 @@ Symptom: `ingest per-file timeout` lines, or outcome lines with a large `postgre
 
 ```bash
 P='DB lock wait|ingest per-file timeout|ingest fail .*TimeoutError'
-P="$P|file_complete_ingest_mark recorded|idle_stall|advancing=false"
+P="$P|outcome=ingested|idle_stall|advancing=false"
 P="$P|tar append idle stall|canceling statement"
 podman-compose -p hpcperfstats logs pipeline 2>&1 \
   | grep -E "$P" | tail -80
