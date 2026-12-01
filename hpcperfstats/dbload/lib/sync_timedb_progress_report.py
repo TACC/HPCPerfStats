@@ -8,6 +8,8 @@ when known).
 
 Attributes:
   PROGRESS_REPORT_INTERVAL_S: Emit interval in seconds (600).
+  ARCHIVE_BACKLOG_KEYS: Daily archive backlog tokens on the ``status`` line.
+  _DAILY_ARCHIVE_NAME_RE: ``YYYY-MM-DD.tar[.zst|.gz]`` basename matcher.
   DayActivityLedger: Per-day counters for one reporting window.
   ProgressReportState: Thread-safe day + window ledgers with emit helpers.
   WindowHealthCounters: Cross-cut / undated counters for one window.
@@ -21,6 +23,7 @@ Attributes:
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections import defaultdict
@@ -31,6 +34,18 @@ from typing import (
 )
 
 PROGRESS_REPORT_INTERVAL_S = 600.0
+
+# Status-line daily archive backlog tokens, in print order.
+ARCHIVE_BACKLOG_KEYS = (
+  "days_open",
+  "days_age_eligible",
+  "open_tar",
+  "dual_tar_zst",
+  "tar_gz",
+)
+_DAILY_ARCHIVE_NAME_RE = re.compile(
+  r"(\d{4}-\d{2}-\d{2})\.tar(\.zst|\.gz)?",
+)
 
 # Day-line tokens (prefer day). Values are counter attribute names.
 _DAY_COUNTER_KEYS = (
@@ -309,6 +324,99 @@ def resolve_oldest_queued_day(
   return oldest.isoformat(), age_s
 
 
+def scan_archive_backlog(
+  daily_archive_dir: str,
+  *,
+  min_age_hours: float,
+  now: datetime | None = None,
+) -> dict[str, int] | None:
+  """
+  Count daily archive days that day_close has not finished, by name only.
+
+  One ``os.scandir`` of ``daily_archive_dir``; no ``stat`` and no member
+  reads. A day is open while it still has a ``.tar`` or a legacy ``.tar.gz``
+  (a finished day keeps only ``.tar.zst``).
+
+  Args:
+    daily_archive_dir (str): Daily archive directory.
+    min_age_hours (float): ``sync_day_close_min_age_hours``.
+    now (Optional[datetime]): Local wall clock; defaults to now.
+
+  Returns:
+    dict[str, int] | None: One count per :data:`ARCHIVE_BACKLOG_KEYS` entry
+    (open days, open days past the day_close min age, ``.tar`` without
+    ``.tar.zst``, ``.tar`` with ``.tar.zst``, ``.tar.gz``), or ``None`` when
+    the directory cannot be listed.
+
+  Examples:
+    >>> import tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> for n in ("2026-01-01.tar", "2026-01-01.tar.zst", "2026-01-02.tar"):
+    ...   open(os.path.join(d, n), "w").close()
+    >>> scan_archive_backlog(
+    ...   d, min_age_hours=60.0, now=datetime(2026, 1, 5, 0, 0)
+    ... )["days_age_eligible"]
+    1
+    >>> scan_archive_backlog(os.path.join(d, "missing"), min_age_hours=0.0)
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_job_reconstruct import (
+    day_close_min_age_elapsed,
+  )
+
+  suffixes: dict[str, set[str]] = defaultdict(set)
+  try:
+    with os.scandir(daily_archive_dir) as entries:
+      for entry in entries:
+        match = _DAILY_ARCHIVE_NAME_RE.fullmatch(entry.name)
+        if match and entry.is_file(follow_symlinks=False):
+          suffixes[match.group(1)].add(match.group(2) or "")
+  except OSError:
+    return None
+  counts = dict.fromkeys(ARCHIVE_BACKLOG_KEYS, 0)
+  for day, present in suffixes.items():
+    has_tar = "" in present
+    counts["open_tar"] += has_tar and ".zst" not in present
+    counts["dual_tar_zst"] += has_tar and ".zst" in present
+    counts["tar_gz"] += ".gz" in present
+    if not (has_tar or ".gz" in present):
+      continue
+    counts["days_open"] += 1
+    try:
+      cal = date.fromisoformat(day)
+    except ValueError:
+      continue
+    counts["days_age_eligible"] += day_close_min_age_elapsed(
+      cal,
+      now=now,
+      min_age_hours=min_age_hours,
+    )
+  return counts
+
+
+def configured_archive_backlog() -> dict[str, int] | None:
+  """
+  Scan the configured daily archive directory for status backlog tokens.
+
+  Returns:
+    dict[str, int] | None: :func:`scan_archive_backlog` counts, or ``None``
+    when the directory is unset, unreadable or the config fails to load.
+
+  Examples:
+    >>> isinstance(configured_archive_backlog(), (dict, type(None)))
+    True
+  """
+  from hpcperfstats.dbload.lib import conf_parser as cfg
+
+  try:
+    daily_dir = cfg.get_daily_archive_dir_path()
+    min_age_hours = float(cfg.get_sync_day_close_min_age_hours())
+  except Exception:
+    return None
+  if not daily_dir:
+    return None
+  return scan_archive_backlog(daily_dir, min_age_hours=min_age_hours)
+
+
 def format_day_progress_line(day: str, ledger: DayActivityLedger) -> str:
   """
   Format one omit-zeros ``queue_orchestrator progress day=`` line.
@@ -409,6 +517,7 @@ def format_status_line(
   dead_letter_by_kind: Mapping[str, int] | None = None,
   fill_block: str | None = None,
   extra_meters: Mapping[str, float] | None = None,
+  archive_backlog: Mapping[str, int] | None = None,
 ) -> str:
   """
   Format omit-zeros ``queue_orchestrator status`` footer (always one line).
@@ -426,6 +535,9 @@ def format_status_line(
     fill_block (Optional[str]): Last ingest fill-block reason token.
     extra_meters (Optional[Mapping[str, float]]): Omit-zero supervisor meters
       such as store-lock totals, ``rss_mib``, and ``admit_probes``.
+    archive_backlog (Optional[Mapping[str, int]]): Daily archive backlog
+      counts from :func:`scan_archive_backlog`; every key prints, zeros
+      included, so a drained archive reads ``0`` rather than absent.
 
   Returns:
     str: Status line. Always includes ``ingest_hot=`` /
@@ -477,6 +589,11 @@ def format_status_line(
     token = format_positive_meter(str(name), float(value or 0.0))
     if token:
       parts.append(token)
+  if archive_backlog is not None:
+    parts.extend(
+      f"{key}={int(archive_backlog.get(key, 0) or 0)}"
+      for key in ARCHIVE_BACKLOG_KEYS
+    )
   for key, n in sorted((undated or {}).items()):
     if int(n or 0):
       parts.append(f"{key}={int(n)}")
@@ -666,6 +783,7 @@ class ProgressReportState:
     oldest_day: str | None = None,
     oldest_age_s: int | None = None,
     extra_meters: Mapping[str, float] | None = None,
+    archive_backlog: Mapping[str, int] | None = None,
   ) -> list[str]:
     """
     Build progress + status lines for the current window (does not reset).
@@ -678,6 +796,8 @@ class ProgressReportState:
       oldest_day (Optional[str]): Oldest queued day.
       oldest_age_s (Optional[int]): Oldest head age seconds.
       extra_meters (Optional[Mapping[str, float]]): Omit-zero status meters.
+      archive_backlog (Optional[Mapping[str, int]]): Daily archive backlog
+        counts for the status line.
 
     Returns:
       List[str]: Day lines (if any) then one status line.
@@ -725,6 +845,7 @@ class ProgressReportState:
         dead_letter_by_kind=dead,
         fill_block=fill_block,
         extra_meters=extra_meters,
+        archive_backlog=archive_backlog,
       ),
     )
     return lines
@@ -770,9 +891,13 @@ class ProgressReportState:
     oldest_age_s: int | None = None,
     extra_meters: Mapping[str, float] | None = None,
     log_fn: Callable[..., None] | None = None,
+    archive_backlog_fn: Callable[[], Mapping[str, int] | None] | None = None,
   ) -> bool:
     """
     When the interval has elapsed, emit lines, reset the window, return True.
+
+    The status line carries the daily archive backlog tokens, scanned once
+    per emitted report (never on a tick that does not emit).
 
     Args:
       now_mono (Optional[float]): Monotonic now (tests inject).
@@ -785,6 +910,9 @@ class ProgressReportState:
       oldest_age_s (Optional[int]): Oldest head age seconds.
       extra_meters (Optional[Mapping[str, float]]): Omit-zero status meters.
       log_fn (Optional[Callable[..., None]]): Logger (``log_print``-compatible).
+      archive_backlog_fn (Optional[Callable[[], Mapping[str, int] | None]]):
+        Backlog source; defaults to :func:`configured_archive_backlog`.
+        ``None`` from it leaves the tokens off the line.
 
     Returns:
       bool: True when a report was emitted.
@@ -813,6 +941,7 @@ class ProgressReportState:
       oldest_day=oldest_day,
       oldest_age_s=oldest_age_s,
       extra_meters=extra_meters,
+      archive_backlog=(archive_backlog_fn or configured_archive_backlog)(),
     )
     quiet = log_fn
     if quiet is not None:

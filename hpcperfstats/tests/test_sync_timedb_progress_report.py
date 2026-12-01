@@ -362,3 +362,107 @@ def test_day_counter_keys_members_store_records_populate_counters(tmp_path):
     "queue_orchestrator progress day=2026-01-01 populate_wait=1"
     " populate_degraded=1"
   )
+
+
+def _touch_daily(daily, *names):
+  for name in names:
+    (daily / name).write_bytes(b"")
+
+
+def test_rollup_archive_backlog_tokens(tmp_path):
+  """E4: counts come from names alone, members are never read."""
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  _touch_daily(
+    daily,
+    "2026-01-01.tar.zst",  # finished day
+    "2026-01-02.tar",  # open tar, age eligible
+    "2026-01-03.tar",  # dual, age eligible
+    "2026-01-03.tar.zst",
+    "2026-01-04.tar.gz",  # legacy gz only, age eligible
+    "2026-01-05.tar.gz",  # legacy gz beside zst
+    "2026-01-05.tar.zst",
+    "2026-01-09.tar",  # open tar, too young
+    "2026-01-02.tar.fnctl.lock",
+    "2026-01-02.tar.append_journal",
+    ".sync_timedb_sealed_integrity.json",
+    "notes.tar",
+  )
+  (daily / "2026-01-06.tar").mkdir()
+  counts = pr.scan_archive_backlog(
+    str(daily),
+    min_age_hours=60.0,
+    now=datetime(2026, 1, 9, 12, 0),
+  )
+  assert counts == {
+    "days_open": 5,
+    "days_age_eligible": 4,
+    "open_tar": 2,
+    "dual_tar_zst": 1,
+    "tar_gz": 2,
+  }
+  assert (
+    pr.scan_archive_backlog(str(tmp_path / "missing"), min_age_hours=0.0)
+    is None
+  )
+
+
+def test_rollup_archive_backlog_tokens_on_status_line(tmp_path):
+  """E4: the 600 s status line prints every token, zeros included."""
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  _touch_daily(daily, "2000-01-01.tar", "2000-01-01.tar.zst")
+  state = pr.ProgressReportState()
+  emitted: list[str] = []
+  kwargs = {
+    "interval_s": 600.0,
+    "band_ratios": {},
+    "busy_kinds": [],
+    "census_inflight": {},
+    "queue_depth_now": {},
+    "log_fn": lambda msg, flush=False: emitted.append(msg),
+  }
+  calls: list[int] = []
+
+  def backlog():
+    calls.append(1)
+    return pr.scan_archive_backlog(str(daily), min_age_hours=60.0)
+
+  assert not state.maybe_emit_and_reset(
+    now_mono=state._window_started_mono, archive_backlog_fn=backlog, **kwargs
+  )
+  assert not calls, "no scan on a tick that does not emit"
+  assert state.maybe_emit_and_reset(
+    now_mono=state._window_started_mono + 601.0,
+    archive_backlog_fn=backlog,
+    **kwargs,
+  )
+  assert calls == [1]
+  assert emitted[-1].endswith(
+    " days_open=1 days_age_eligible=1 open_tar=0 dual_tar_zst=1 tar_gz=0"
+  )
+  emitted.clear()
+  assert state.maybe_emit_and_reset(
+    now_mono=state._window_started_mono + 601.0,
+    archive_backlog_fn=lambda: None,
+    **kwargs,
+  )
+  assert "days_open=" not in emitted[-1]
+
+
+def test_configured_archive_backlog_reads_ini_dir(tmp_path, monkeypatch):
+  """E4: the default source scans the configured daily archive dir."""
+  from hpcperfstats.dbload.lib import conf_parser as cfg
+
+  _touch_daily(tmp_path, "2000-01-01.tar.gz")
+  monkeypatch.setattr(cfg, "get_daily_archive_dir_path", lambda: str(tmp_path))
+  monkeypatch.setattr(cfg, "get_sync_day_close_min_age_hours", lambda: 60.0)
+  assert pr.configured_archive_backlog() == {
+    "days_open": 1,
+    "days_age_eligible": 1,
+    "open_tar": 0,
+    "dual_tar_zst": 0,
+    "tar_gz": 1,
+  }
+  monkeypatch.setattr(cfg, "get_daily_archive_dir_path", lambda: "")
+  assert pr.configured_archive_backlog() is None
