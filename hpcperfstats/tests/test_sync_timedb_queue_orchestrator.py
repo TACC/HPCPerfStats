@@ -7947,59 +7947,46 @@ def test_dc_stage_heartbeat_from_yield_poll_and_raw_removal(
   live.stage_clear()
 
 
-def test_dc_stage_seal_stage_compress_heartbeats_the_day(
-  fresh_stages, monkeypatch, tmp_path
-):
+def _seal_heartbeat_day(tmp_path, monkeypatch, live):
   """
-  E7: the day_close seal stage's zstd compress beats the day's dc_stage.
+  One day tar, a 50 ms seal watch interval and the day's seal stage marked.
 
-  hpcperfstats02 2026-12-02: SYNC-STAGE-STUCK-SEAL idle 14426 s while a
-  multi-TB seal compress ran for hours; seal_dirty_daily_archives sealed
-  without tgz_archive_dir, so zstd ran non-cooperatively (no yield poll,
-  hence no stage_heartbeat).
+  Returns ``(daily_dir, tar_path, entry)``; ``entry[3]`` (last beat) starts
+  at 0 so any beat shows.
   """
   import io
-  import subprocess
   import tarfile
-  from zoneinfo import ZoneInfo
 
-  from hpcperfstats.dbload.lib import (
-    sync_timedb_day_close_cooperation as coop,
-    zstd_cli,
-  )
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    seal_dirty_daily_archives,
-  )
+  from hpcperfstats.dbload.lib import sync_timedb_progress_io as progress_io
 
-  live = fresh_stages
   daily = tmp_path / "daily"
   daily.mkdir()
   tar_path = str(daily / "2026-01-02.tar")
   with tarfile.open(tar_path, "w") as tf:
-    info = tarfile.TarInfo("c401/1767312000")
-    info.size = 6
-    tf.addfile(info, io.BytesIO(b"hello!"))
-  monkeypatch.setattr(coop, "DAY_CLOSE_YIELD_POLL_SECONDS", 0.0)
-  monkeypatch.setattr(
-    coop, "day_close_yield_requested", lambda *a, **k: (False, "")
-  )
-  # zstd starts after a short delay so the compress loop polls at least once.
-  monkeypatch.setattr(
-    zstd_cli,
-    "_popen_zstd",
-    lambda cmd, **kw: subprocess.Popen(
-      ["sh", "-c", 'sleep 0.6; exec "$@"', "sh", *cmd], **kw
-    ),
-  )
+    for i in range(64):
+      info = tarfile.TarInfo(f"c401/{1767312000 + i}")
+      info.size = 4096
+      tf.addfile(info, io.BytesIO(os.urandom(4096)))
+  monkeypatch.setattr(progress_io, "_PROGRESS_LOG_MIN_INTERVAL_S", 0.05)
   live.stage_mark("2026-01-02", "seal")
   entry = live._STAGES[threading.get_ident()]
   entry[3] = 0.0
-  failed: list[list[str]] = []
-  # Seal workers run on a helper thread; the beat must find the day's entry.
+  return str(daily), tar_path, entry
+
+
+def _seal_day_on_helper_thread(daily, tar_path):
+  """Run the day_close seal on a helper thread, as seal workers do."""
+  from zoneinfo import ZoneInfo
+
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    seal_dirty_daily_archives,
+  )
+
+  failed: list = []
   t = threading.Thread(
     target=lambda: failed.append(
       seal_dirty_daily_archives(
-        str(daily),
+        daily,
         local_tz=ZoneInfo("UTC"),
         zstd_threads=1,
         compress_level=3,
@@ -8013,9 +8000,147 @@ def test_dc_stage_seal_stage_compress_heartbeats_the_day(
   )
   t.start()
   t.join()
-  assert failed == [[]]
+  return failed
+
+
+def _slow_blocking_compress(monkeypatch, entry, idles):
+  """
+  Make the blocking ``_run_zstd`` compress write its output over ~1.2 s.
+
+  zstd compresses to a side file, then the fake copies it into the real
+  output in 12 chunks, 0.1 s apart, recording the stage idle after each.
+  """
+  import subprocess
+
+  from hpcperfstats.dbload.lib import zstd_cli
+
+  def _run(cmd, **kw):
+    if "-o" not in cmd:
+      return subprocess.run(cmd, **kw)
+    out = cmd[cmd.index("-o") + 1]
+    side = out + ".side"
+    cmd = list(cmd)
+    cmd[cmd.index("-o") + 1] = side
+    result = subprocess.run(cmd, **kw)
+    data = open(side, "rb").read()
+    os.remove(side)
+    step = max(1, len(data) // 12 + 1)
+    with open(out, "wb") as f:
+      for i in range(0, len(data), step):
+        f.write(data[i : i + step])
+        f.flush()
+        time.sleep(0.1)
+        idles.append(time.monotonic() - entry[3])
+    return result
+
+  monkeypatch.setattr(zstd_cli, "_run_zstd", _run)
+
+
+def test_dc_stage_seal_blocking_compress_heartbeats_the_day(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """
+  E7: a long blocking seal compress keeps the day's dc_stage idle near 0.
+
+  hpcperfstats02 2026-12-02: SYNC-STAGE-STUCK-SEAL seal day=2026-11-20 idle
+  14426 s for a healthy multi-hour seal of a 2.6 TB tar; the blocking
+  ``_run_zstd`` compress beat nothing while its output grew.
+  """
+  live = fresh_stages
+  daily, tar_path, entry = _seal_heartbeat_day(tmp_path, monkeypatch, live)
+  idles: list[float] = []
+  _slow_blocking_compress(monkeypatch, entry, idles)
+  assert _seal_day_on_helper_thread(daily, tar_path) == [[]]
   assert os.path.isfile(tar_path + ".zst")
-  assert entry[3] > 0.0
+  assert len(idles) >= 10
+  # The watcher samples every 50 ms; the tail of a growing compress is fresh.
+  assert max(idles[3:]) < 0.5, idles
+  live.stage_clear()
+
+
+@pytest.mark.skipif(
+  not os.path.isfile(f"/proc/self/task/{threading.get_native_id()}/io"),
+  reason="needs Linux per-thread /proc io accounting",
+)
+def test_dc_stage_seal_equivalence_scan_heartbeats_the_day(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """
+  E7: a long pre-compress full read of the seal keeps dc_stage idle near 0.
+
+  hpcperfstats02 2026-12-02: the seal's equivalence scan streamed the
+  day's 446 GB ``.tar.zst`` (a ``zstd | tar tvf`` child pipe) for hours
+  with no stage heartbeat. The fake scan is a child process reading the
+  tar slowly, as that pipe reads the zst.
+  """
+  import subprocess
+  import sys
+
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  live = fresh_stages
+  daily, tar_path, entry = _seal_heartbeat_day(tmp_path, monkeypatch, live)
+  idles: list[float] = []
+  reader = (
+    "import sys, time\n"
+    "f = open(sys.argv[1], 'rb', buffering=0)\n"
+    "for _ in range(12):\n"
+    "  f.read(16384)\n"
+    "  time.sleep(0.1)\n"
+  )
+
+  def _slow_scan(tar, zst, num_threads, log_fn):
+    del zst, num_threads, log_fn
+    proc = subprocess.Popen([sys.executable, "-c", reader, tar])
+    while proc.poll() is None:
+      time.sleep(0.1)
+      idles.append(time.monotonic() - entry[3])
+    return True, None
+
+  monkeypatch.setattr(ah, "_seal_skip_existing_zst_equivalent", _slow_scan)
+  assert _seal_day_on_helper_thread(daily, tar_path) == [[]]
+  assert len(idles) >= 10
+  assert max(idles[4:]) < 0.5, idles
+  live.stage_clear()
+
+
+def test_dc_stage_seal_blocking_compress_never_yields_to_ingest_hot(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """
+  The day_close seal compress runs to the end while its day is ingest-hot.
+
+  User decision 2026-12-02: the seal stage and post-delete reseal only
+  heartbeat; they never yield (``DayCloseYieldError``) or idle-kill.
+  """
+  import subprocess
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_day_close_cooperation as coop,
+    zstd_cli,
+  )
+
+  live = fresh_stages
+  daily, tar_path, entry = _seal_heartbeat_day(tmp_path, monkeypatch, live)
+  monkeypatch.setattr(coop, "DAY_CLOSE_YIELD_POLL_SECONDS", 0.0)
+  monkeypatch.setattr(
+    coop,
+    "day_close_yield_requested",
+    lambda *a, **k: (True, "ingest_tar_hot"),
+  )
+  # A cooperative compress would poll (and yield) while zstd sleeps first.
+  monkeypatch.setattr(
+    zstd_cli,
+    "_popen_zstd",
+    lambda cmd, **kw: subprocess.Popen(
+      ["sh", "-c", 'sleep 0.6; exec "$@"', "sh", *cmd], **kw
+    ),
+  )
+  idles: list[float] = []
+  _slow_blocking_compress(monkeypatch, entry, idles)
+  assert _seal_day_on_helper_thread(daily, tar_path) == [[]]
+  assert os.path.isfile(tar_path + ".zst")
+  assert idles, "the seal compress ran through the blocking path"
   live.stage_clear()
 
 

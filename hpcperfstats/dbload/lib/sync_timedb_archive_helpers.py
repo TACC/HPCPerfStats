@@ -10532,6 +10532,103 @@ def _get_archive_seal_worker_count(total_candidates: Any) -> Any:
   )
 
 
+@contextlib.contextmanager
+def _seal_stage_heartbeat(tar_path: str, zst_path: str) -> Iterator[None]:
+  """
+  Beat the tar's day_close stage while this seal thread's I/O advances.
+
+  The seal's long steps (the equivalence scan of the existing zst, the
+  tar listings, ``zstd -t``, the blocking compress and the post-seal gz
+  drop) run in subprocesses or blocking calls with no stage loop of their
+  own. A watcher thread wakes every ``_PROGRESS_LOG_MIN_INTERVAL_S`` and
+  calls ``stage_heartbeat`` for the tar's calendar day only when something
+  grew since its last look: the temp ``.zst`` size, or the read+write byte
+  counters (``/proc`` ``rchar`` + ``wchar``) of this thread or of a child
+  process it started. It never kills, yields or times out anything
+  (``sync-timedb-no-timers.mdc``: a progress checkpoint, not a timer).
+  Without ``/proc`` only the temp ``.zst`` size counts.
+
+  Args:
+    tar_path (str): Daily ``YYYY-MM-DD.tar`` being sealed on this thread.
+    zst_path (str): Its ``.tar.zst``; the compress writes ``<zst_path>.tmp``.
+
+  Yields:
+    None: While the seal runs; the watcher stops and joins on exit.
+
+  Examples:
+    >>> tar = "/nonexistent/2099-01-01.tar"
+    >>> with _seal_stage_heartbeat(tar, tar + ".zst"):
+    ...   pass
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_progress_io as progress_io
+  from hpcperfstats.dbload.lib.sync_timedb_liveness import stage_heartbeat
+
+  day = os.path.basename(tar_path)[:10]
+  task_dir = f"/proc/self/task/{threading.get_native_id()}"
+  tmp_zst = f"{zst_path}.tmp"
+  stop = threading.Event()
+
+  def _counters() -> dict[str, int]:
+    """
+    Return the seal's byte counters: temp zst size and per-task I/O.
+
+    Returns:
+      dict[str, int]: ``tmp_zst`` size, ``self`` and each child pid's
+      ``rchar + wchar``; a counter that cannot be read is left out.
+
+    Examples:
+      >>> # nested; sampled by _watch
+      >>> isinstance({}, dict)
+      True
+    """
+    seen: dict[str, int] = {}
+    with contextlib.suppress(OSError):
+      seen["tmp_zst"] = os.path.getsize(tmp_zst)
+    try:
+      with open(f"{task_dir}/children", encoding="ascii") as fh:
+        pids = fh.read().split()
+    except OSError:
+      pids = []
+    for key, io_path in (
+      ("self", f"{task_dir}/io"),
+      *((pid, f"/proc/{pid}/io") for pid in pids),
+    ):
+      try:
+        with open(io_path, encoding="ascii") as fh:
+          io = dict(line.split(":", 1) for line in fh.read().splitlines())
+        seen[key] = int(io["rchar"]) + int(io["wchar"])
+      except OSError, KeyError, ValueError:
+        continue
+    return seen
+
+  def _watch() -> None:
+    """
+    Beat the day each interval in which a seal counter grew.
+
+    Returns:
+      None
+
+    Examples:
+      >>> # nested; run on the watcher thread by _seal_stage_heartbeat
+      >>> None is None
+      True
+    """
+    last = _counters()
+    while not stop.wait(progress_io._PROGRESS_LOG_MIN_INTERVAL_S):
+      cur = _counters()
+      if any(v > last.get(k, 0) for k, v in cur.items()):
+        stage_heartbeat(day)
+      last = cur
+
+  watcher = threading.Thread(target=_watch, name="archive-seal", daemon=True)
+  watcher.start()
+  try:
+    yield
+  finally:
+    stop.set()
+    watcher.join()
+
+
 def _seal_one_daily_tar(
   tar_path: str,
   zst_path: str,
@@ -10589,8 +10686,7 @@ def _seal_one_daily_tar(
     ...     log_fn=lambda msg, **kw: logged.append(msg),
     ...     remaining_raw_by_gz={},
     ...     force_remove_uncompressed_tar=False,
-    ...   ).result()  # doctest: +ELLIPSIS
-    [...progress stage=zstd_compress...
+    ...   ).result()
     >>> sealed, os.path.isfile(tar + ".zst"), os.path.isfile(tar)
     (True, True, True)
     >>> shutil.rmtree(d)
@@ -10599,25 +10695,23 @@ def _seal_one_daily_tar(
 
   set_thread_role("archive-seal")
   try:
-    sealed_members = atomic_seal_tar_to_zst(
-      tar_path,
-      zst_path,
-      zstd_threads,
-      compress_level,
-      keep_uncompressed_tar,
-      log_fn=log_fn,
-      remaining_raw_by_gz=remaining_raw_by_gz,
-      force_remove_uncompressed_tar=force_remove_uncompressed_tar,
-      # Cooperative compress: progress idle kill, yield poll and the day's
-      # dc_stage heartbeat (a non-cooperative zstd beat nothing for hours).
-      tgz_archive_dir=os.path.dirname(tar_path),
-    )
-    if sealed_members == SEAL_NEEDS_MERGE:
-      return SEAL_NEEDS_MERGE
-    # A refused or failed seal proves nothing new about the zst, so the
-    # drop's two archive streams wait for a seal that placed or kept one.
-    if isinstance(sealed_members, dict):
-      drop_legacy_gz_if_equivalent_to_zst(gz_path, zst_path, log_fn=log_fn)
+    with _seal_stage_heartbeat(tar_path, zst_path):
+      sealed_members = atomic_seal_tar_to_zst(
+        tar_path,
+        zst_path,
+        zstd_threads,
+        compress_level,
+        keep_uncompressed_tar,
+        log_fn=log_fn,
+        remaining_raw_by_gz=remaining_raw_by_gz,
+        force_remove_uncompressed_tar=force_remove_uncompressed_tar,
+      )
+      if sealed_members == SEAL_NEEDS_MERGE:
+        return SEAL_NEEDS_MERGE
+      # A refused or failed seal proves nothing new about the zst, so the
+      # drop's two archive streams wait for a seal that placed or kept one.
+      if isinstance(sealed_members, dict):
+        drop_legacy_gz_if_equivalent_to_zst(gz_path, zst_path, log_fn=log_fn)
   except (subprocess.CalledProcessError, RuntimeError, TimeoutError) as exc:
     stderr = str(getattr(exc, "stderr", "") or "").strip()[-500:]
     if log_fn:

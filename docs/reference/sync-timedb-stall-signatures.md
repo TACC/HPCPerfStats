@@ -173,6 +173,8 @@ Do not grep `ingest_hot` alone as a stall probe.
 | `integrity=<OK>/<FAILED>/<UNCHECKED>/<OLDEST_S>`   | Sealed archives by integrity result at the last sweep call, and the age of the oldest current check (`-` with none); `integrity=-` until the first sweep call |
 
 Each day_close stage enters through one stage mark, and long stage loops (seal, dedupe, merge and migrate yield polls, day raw removal verify and delete) heartbeat it; the worker's entry is cleared when its job ends, also on error.
+A seal of the `seal` stage or the post-delete reseal also beats its day from a watcher thread whenever its I/O grew since the last look: the temp `.zst` size, or the read and write bytes of the seal thread or of a `zstd` or `tar` child process it started.
+So a healthy multi-hour equivalence scan or compress keeps `<IDLE_S>` small, and a seal whose reads and writes stop shows a growing `<IDLE_S>`.
 A rising `<IDLE_S>` on a stage that is still running is a hung stage; a large `<AGE_S>` with a small `<IDLE_S>` is a long stage that is progressing.
 
 A rising `total_completed` means files complete even when `ingest=0/0` or `total_ingested` is frozen during `db_skip` catch-up.
