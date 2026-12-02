@@ -5,21 +5,21 @@
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2025-02-05",
-      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-07-06",
-      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-07-21",
-      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
       "expires": "2027-01-31"
     },
     {
