@@ -26,14 +26,14 @@
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-08-03",
-      "reason": "integrity sweep marked failed but zstd -t decoded the whole file (rc=0) on 2026-12-02; sweep false failure under investigation",
+      "reason": "verified complete on 2026-12-02 (zstd -t rc=0; full tar listing 14640 / 14358 members, every exit 0); sweep false failure fixed in 42ced765, clears at the first sweep after deploy",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-08-04",
-      "reason": "integrity sweep marked failed but zstd -t decoded the whole file (rc=0) on 2026-12-02; sweep false failure under investigation",
+      "reason": "verified complete on 2026-12-02 (zstd -t rc=0; full tar listing 14640 / 14358 members, every exit 0); sweep false failure fixed in 42ced765, clears at the first sweep after deploy",
       "expires": "2027-01-31"
     },
     {
