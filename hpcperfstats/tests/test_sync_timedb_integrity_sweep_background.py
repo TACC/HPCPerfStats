@@ -169,7 +169,7 @@ def test_integrity_sweep_reads_the_archive_once(monkeypatch, tmp_path):
 # day whose identity is unchanged, so the rows stayed failed for good.
 
 
-def _good_sealed_day(daily, day="2026-08-03"):
+def _good_sealed_day(daily, day="2026-08-03", tail=b""):
   import io
   import shutil
   import subprocess
@@ -185,6 +185,8 @@ def _good_sealed_day(daily, day="2026-08-03"):
       info = tarfile.TarInfo(f"hpcperfstats/archive/c{i}.vista/17920068{i}")
       info.size = len(data)
       tf.addfile(info, io.BytesIO(data))
+  with open(tar_p, "ab") as fh:
+    fh.write(tail)
   zst_p = daily / f"{day}.tar.zst"
   subprocess.run(["zstd", "-q", "-f", str(tar_p), "-o", str(zst_p)], check=True)
   tar_p.unlink()
@@ -240,16 +242,109 @@ def test_signal_killed_decompress_records_no_failed_row(
   assert _census(smm, daily)["2026-08-03"]["status"] == "ok"
 
 
-def test_zstd_sigpipe_after_tar_exits_clean_is_inconclusive():
+def test_gnu_tvf_pipeline_rc_folding_matrix():
   from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
 
-  assert ah._gnu_tvf_pipeline_rc(0, -13) == -13
+  # tar exits 0 only after it parsed the end-of-archive marker, then closes
+  # the pipe: a zstd SIGPIPE then means bytes followed that marker.
+  assert ah._gnu_tvf_pipeline_rc(0, -13) == 0
   assert ah._gnu_tvf_pipeline_rc(2, -13) == 1, "tar failed reading the stream"
   assert ah._gnu_tvf_pipeline_rc(2, -9) == -9
+  assert ah._gnu_tvf_pipeline_rc(0, -9) == -9
+  assert ah._gnu_tvf_pipeline_rc(0, None) == -9, "never reaped counts killed"
   assert ah._gnu_tvf_pipeline_rc(-9, 0) == -9
+  assert ah._gnu_tvf_pipeline_rc(-13, 0) == -13
   assert ah._gnu_tvf_pipeline_rc(0, 1) == 1
   assert ah._gnu_tvf_pipeline_rc(2, 0) == 1
   assert ah._gnu_tvf_pipeline_rc(0, 0) == 0
+
+
+# Production signature (2026-12-02, after the inconclusive fix): GNU tar
+# stops at the end-of-archive marker and exits 0 although bytes follow, and
+# zstd, still writing, dies of SIGPIPE. That pair was folded to -SIGPIPE
+# (inconclusive), so a day with a tail past the marker larger than the pipe
+# buffer never got a census row and was decompressed again every
+# SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S.
+_PAST_PIPE_BUFFER = 1 << 20
+
+
+def _spy_pipeline_rc(monkeypatch):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  seen: list[tuple[int, int | None]] = []
+  real = ah._gnu_tvf_pipeline_rc
+
+  def _spy(tar_rc, decomp_rc):
+    seen.append((tar_rc, decomp_rc))
+    return real(tar_rc, decomp_rc)
+
+  monkeypatch.setattr(ah, "_gnu_tvf_pipeline_rc", _spy)
+  return seen
+
+
+def _tail_after_eoa():
+  return b"\0" * _PAST_PIPE_BUFFER + b"\x5a\xa5garbage" * (
+    _PAST_PIPE_BUFFER // 9
+  )
+
+
+def test_trailing_bytes_after_eoa_record_an_ok_row(
+  monkeypatch, tmp_path, _sweep
+):
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily, tail=_tail_after_eoa())
+  seen = _spy_pipeline_rc(monkeypatch)
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert seen == [(0, -13)], "the tail must make zstd die of SIGPIPE"
+  assert res["status"] == "ok" and res["readable_members"] == 3
+  assert res["expected_members"] is None
+  assert _census(smm, daily)["2026-08-03"]["status"] == "ok"
+  assert not any("inconclusive" in m or "sweep failed" in m for m in logs)
+  assert len(smm.sealed_members_lookup(str(zst), request_rebuild=False)) == 3
+  assert smm.sealed_integrity_sweep_once(str(daily)) is None, "not re-read"
+
+
+def test_trailing_bytes_after_eoa_match_the_sealed_map(
+  monkeypatch, tmp_path, _sweep
+):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily, tail=_tail_after_eoa())
+  rows, _rc, _err = ah._run_gnu_tvf_file_members(str(zst))
+  assert smm.write_sealed_member_map(str(zst), dict(rows), source="seal")
+  _spy_pipeline_rc(monkeypatch)
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "ok"
+  assert res["readable_members"] == res["expected_members"] == 3
+
+
+def test_second_tar_past_eoa_fails_against_the_sealed_map(tmp_path, _sweep):
+  import io
+  import tarfile
+
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  second = io.BytesIO()
+  name = "hpcperfstats/archive/c9.vista/179200689"
+  with tarfile.open(fileobj=second, mode="w", format=tarfile.GNU_FORMAT) as tf:
+    info = tarfile.TarInfo(name)
+    info.size = 2 * _PAST_PIPE_BUFFER
+    tf.addfile(info, io.BytesIO(b"t" * info.size))
+  zst = _good_sealed_day(daily, tail=second.getvalue())
+  rows, rc, _err = ah._run_gnu_tvf_file_members(str(zst))
+  assert rc == 0 and len(rows) == 3, "tar lists only the first archive"
+  expected = dict(rows) | {ah.get_tar_member_name(name): 2 * _PAST_PIPE_BUFFER}
+  assert smm.write_sealed_member_map(str(zst), expected, source="seal")
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "failed"
+  assert (res["readable_members"], res["expected_members"]) == (3, 4)
+  assert res["action"] == "operator_restore_needed"
+  assert any("sweep failed" in m for m in logs)
 
 
 def test_read_lock_wait_timeout_records_no_failed_row(

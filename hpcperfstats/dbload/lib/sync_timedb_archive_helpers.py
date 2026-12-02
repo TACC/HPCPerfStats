@@ -4199,9 +4199,12 @@ def _gnu_tvf_pipeline_rc(tar_rc: int, decomp_rc: int | None) -> int:
   ``0`` is a clean listing, ``1`` a stream that tar or the decompressor
   judged bad, and a negative code (the signal) an inconclusive check: a
   signalled child (OOM SIGKILL, the reap kill) never judged the stream. A
-  decompressor SIGPIPE is the consequence when tar itself failed (``1``) and
-  inconclusive when tar exited clean. A decompressor never reaped counts as
-  killed.
+  decompressor SIGPIPE follows from tar closing the pipe: after tar failed
+  it is that failure (``1``); after tar exited clean it is ``0``, because
+  GNU tar exits 0 only once it parsed the end-of-archive marker, so the
+  bytes zstd was still writing lay past it (a tail no tar reader lists; a
+  second archive there is caught by the expected-member compare). A
+  decompressor never reaped counts as killed.
 
   Args:
     tar_rc (int): ``tar`` return code.
@@ -4214,14 +4217,14 @@ def _gnu_tvf_pipeline_rc(tar_rc: int, decomp_rc: int | None) -> int:
     >>> _gnu_tvf_pipeline_rc(0, 0), _gnu_tvf_pipeline_rc(2, 0)
     (0, 1)
     >>> _gnu_tvf_pipeline_rc(0, -13), _gnu_tvf_pipeline_rc(2, -13)
-    (-13, 1)
+    (0, 1)
   """
   decomp = -signal.SIGKILL if decomp_rc is None else decomp_rc
   if tar_rc < 0:
     return tar_rc
-  if decomp < 0 and (decomp != -signal.SIGPIPE or tar_rc == 0):
+  if decomp < 0 and decomp != -signal.SIGPIPE:
     return decomp
-  return 0 if tar_rc == 0 and decomp == 0 else 1
+  return 0 if tar_rc == 0 and decomp in (0, -signal.SIGPIPE) else 1
 
 
 def _run_gnu_tvf_file_members(
