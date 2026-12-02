@@ -2339,9 +2339,10 @@ def test_seal_dirty_daily_archives_seals_multiple_days_in_parallel(
     log_fn=None,
     remaining_raw_by_gz=None,
     force_remove_uncompressed_tar=False,
+    tgz_archive_dir="",
   ):
     del num_threads, compress_level, keep_uncompressed_tar, log_fn
-    del remaining_raw_by_gz, force_remove_uncompressed_tar
+    del remaining_raw_by_gz, force_remove_uncompressed_tar, tgz_archive_dir
     with lock:
       active["count"] += 1
       active["max"] = max(active["max"], active["count"])
@@ -3084,12 +3085,14 @@ def test_validate_sealed_daily_archive_seals_from_valid_tar_when_zst_missing(
     log_fn=None,
     remaining_raw_by_gz=None,
     force_remove_uncompressed_tar=False,
+    tgz_archive_dir="",
   ):
     del (
       keep_uncompressed_tar,
       log_fn,
       remaining_raw_by_gz,
       force_remove_uncompressed_tar,
+      tgz_archive_dir,
     )
     seal_calls["count"] += 1
     from hpcperfstats.dbload.lib.zstd_cli import (

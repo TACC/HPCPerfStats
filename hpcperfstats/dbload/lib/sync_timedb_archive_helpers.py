@@ -10589,7 +10589,8 @@ def _seal_one_daily_tar(
     ...     log_fn=lambda msg, **kw: logged.append(msg),
     ...     remaining_raw_by_gz={},
     ...     force_remove_uncompressed_tar=False,
-    ...   ).result()
+    ...   ).result()  # doctest: +ELLIPSIS
+    [...progress stage=zstd_compress...
     >>> sealed, os.path.isfile(tar + ".zst"), os.path.isfile(tar)
     (True, True, True)
     >>> shutil.rmtree(d)
@@ -10607,6 +10608,9 @@ def _seal_one_daily_tar(
       log_fn=log_fn,
       remaining_raw_by_gz=remaining_raw_by_gz,
       force_remove_uncompressed_tar=force_remove_uncompressed_tar,
+      # Cooperative compress: progress idle kill, yield poll and the day's
+      # dc_stage heartbeat (a non-cooperative zstd beat nothing for hours).
+      tgz_archive_dir=os.path.dirname(tar_path),
     )
     if sealed_members == SEAL_NEEDS_MERGE:
       return SEAL_NEEDS_MERGE

@@ -7947,6 +7947,78 @@ def test_dc_stage_heartbeat_from_yield_poll_and_raw_removal(
   live.stage_clear()
 
 
+def test_dc_stage_seal_stage_compress_heartbeats_the_day(
+  fresh_stages, monkeypatch, tmp_path
+):
+  """
+  E7: the day_close seal stage's zstd compress beats the day's dc_stage.
+
+  hpcperfstats02 2026-12-02: SYNC-STAGE-STUCK-SEAL idle 14426 s while a
+  multi-TB seal compress ran for hours; seal_dirty_daily_archives sealed
+  without tgz_archive_dir, so zstd ran non-cooperatively (no yield poll,
+  hence no stage_heartbeat).
+  """
+  import io
+  import subprocess
+  import tarfile
+  from zoneinfo import ZoneInfo
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_day_close_cooperation as coop,
+    zstd_cli,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    seal_dirty_daily_archives,
+  )
+
+  live = fresh_stages
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar_path = str(daily / "2026-01-02.tar")
+  with tarfile.open(tar_path, "w") as tf:
+    info = tarfile.TarInfo("c401/1767312000")
+    info.size = 6
+    tf.addfile(info, io.BytesIO(b"hello!"))
+  monkeypatch.setattr(coop, "DAY_CLOSE_YIELD_POLL_SECONDS", 0.0)
+  monkeypatch.setattr(
+    coop, "day_close_yield_requested", lambda *a, **k: (False, "")
+  )
+  # zstd starts after a short delay so the compress loop polls at least once.
+  monkeypatch.setattr(
+    zstd_cli,
+    "_popen_zstd",
+    lambda cmd, **kw: subprocess.Popen(
+      ["sh", "-c", 'sleep 0.6; exec "$@"', "sh", *cmd], **kw
+    ),
+  )
+  live.stage_mark("2026-01-02", "seal")
+  entry = live._STAGES[threading.get_ident()]
+  entry[3] = 0.0
+  failed: list[list[str]] = []
+  # Seal workers run on a helper thread; the beat must find the day's entry.
+  t = threading.Thread(
+    target=lambda: failed.append(
+      seal_dirty_daily_archives(
+        str(daily),
+        local_tz=ZoneInfo("UTC"),
+        zstd_threads=1,
+        compress_level=3,
+        keep_uncompressed_tar=True,
+        idle_seconds=0,
+        seal_immediately_if_dirty=True,
+        only_daily_tar_paths={tar_path},
+        log_fn=None,
+      )
+    )
+  )
+  t.start()
+  t.join()
+  assert failed == [[]]
+  assert os.path.isfile(tar_path + ".zst")
+  assert entry[3] > 0.0
+  live.stage_clear()
+
+
 def test_health_token_dead_letter_live_and_terminal(tmp_path):
   """E7: dead_letter=<live>/<terminal> from the queue dead-letter sidecar."""
   d = str(tmp_path)
