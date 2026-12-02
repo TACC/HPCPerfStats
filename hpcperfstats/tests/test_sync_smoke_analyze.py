@@ -170,6 +170,61 @@ def test_t1_rebaselines_after_restart(tmp_path):
   assert doc["meta"]["restarted"]
 
 
+def _restore_needed(d: Path, days: list[str]) -> None:
+  facts = json.loads((d / "facts.json").read_text())
+  facts["integrity"] = {**facts.get("integrity", {})}
+  facts["integrity"].pop("skipped", None)
+  facts["integrity"]["operator_restore_needed"] = days
+  (d / "facts.json").write_text(json.dumps(facts))
+
+
+def _ack_file(root: Path, items: list[dict]) -> Path:
+  path = root / "acknowledged.json"
+  path.write_text(json.dumps({"schema_version": 1, "items": items}))
+  return path
+
+
+ACK = {
+  "host": "hpcperfstats01",
+  "finding_id": "SYNC-INTEGRITY",
+  "item": "2026-07-06",
+  "reason": "no copy left",
+  "expires": "2099-01-01",
+}
+
+
+def test_acknowledged_day_is_info_only_on_its_host(tmp_path):
+  d = tier_dir(tmp_path, "t1", "hpcperfstats02_window.log", FIXTURE_END)
+  _restore_needed(d, ["2026-07-06"])
+  acks = _ack_file(tmp_path, [ACK])
+  doc = report_of(
+    analyze(
+      d, "--host", "hpcperfstats01", "--acknowledged", str(acks), tier="t1"
+    ),
+    d,
+  )
+  rows = [f for f in doc["findings"] if f["id"] == "SYNC-INTEGRITY"]
+  assert [f["severity"] for f in rows] == ["info"]
+  assert "acknowledged" in rows[0]["tags"]
+  doc = report_of(
+    analyze(
+      d, "--host", "hpcperfstats03", "--acknowledged", str(acks), tier="t1"
+    ),
+    d,
+  )
+  rows = [f for f in doc["findings"] if f["id"] == "SYNC-INTEGRITY"]
+  assert "fail" in [f["severity"] for f in rows]
+
+
+def test_malformed_acknowledged_file_is_a_harness_fail(tmp_path):
+  d = tier_dir(tmp_path, "t1", "hpcperfstats02_window.log", FIXTURE_END)
+  acks = _ack_file(tmp_path, [{**ACK, "expires": "soon"}])
+  res = analyze(d, "--acknowledged", str(acks), tier="t1")
+  doc = report_of(res, d)
+  assert res.returncode == 3
+  assert "SYNC-HARNESS-ACKNOWLEDGED" in {f["id"] for f in doc["findings"]}
+
+
 def test_missing_facts_is_exit_3(tmp_path):
   d = tier_dir(tmp_path, "t0", "hpcperfstats02_window.log", FIXTURE_END)
   (d / "facts.json").unlink()

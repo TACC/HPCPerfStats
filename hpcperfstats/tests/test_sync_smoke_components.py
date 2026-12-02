@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import doctest
 import importlib
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -145,6 +146,106 @@ def test_known_issue_downgrades_until_expiry():
   assert after.severity == "warn" and C.KNOWN_ISSUE_EXPIRED_TAG in after.tags
   other = Finding("SYNC-CODON", "warn", "data", "real-data", message="respawn")
   assert C.apply_known_issues([other], date(2026, 12, 1)) == [other]
+
+
+def _ack(**kw: object) -> C.Acknowledgement:
+  base = {
+    "host": "hpcperfstats01",
+    "finding_id": "SYNC-INTEGRITY",
+    "item": "2026-07-06",
+    "reason": "no copy left",
+    "expires": date(2027, 1, 31),
+  }
+  return C.Acknowledgement(**{**base, **kw})
+
+
+def _integrity(days: list[str]) -> Finding:
+  return Finding(
+    "SYNC-INTEGRITY",
+    "fail",
+    "data",
+    "real-data",
+    message="operator_restore_needed: " + ", ".join(days),
+    actual=days,
+  )
+
+
+def test_acknowledged_items_only_downgrade_until_expiry():
+  acks = (_ack(), _ack(item="2026-07-21"))
+  f = _integrity(["2026-07-06", "2026-07-21"])
+  (g,) = C.apply_acknowledged([f], "hpcperfstats01", date(2027, 1, 31), acks)
+  assert g.severity == "info" and C.ACKNOWLEDGED_TAG in g.tags
+  assert "2026-07-06 until 2027-01-31: no copy left" in g.message
+  (h,) = C.apply_acknowledged([f], "hpcperfstats01", date(2027, 2, 1), acks)
+  assert h.severity == "fail" and C.ACKNOWLEDGED_EXPIRED_TAG in h.tags
+  assert h.actual == ["2026-07-06", "2026-07-21"]
+
+
+def test_unacknowledged_item_keeps_the_finding_failing():
+  f = _integrity(["2026-07-06", "2026-09-01"])
+  day = date(2026, 12, 2)
+  (g,) = C.apply_acknowledged([f], "hpcperfstats01", day, (_ack(),))
+  assert g.severity == "fail" and g.actual == ["2026-09-01"]
+  assert "acknowledged: 2026-07-06" in g.message
+
+
+@pytest.mark.parametrize(
+  ("host", "fid"),
+  [
+    ("hpcperfstats02", "SYNC-INTEGRITY"),
+    (None, "SYNC-INTEGRITY"),
+    ("hpcperfstats01", "SYNC-INVARIANT-MEMBERS-SHARD-FLAGGED"),
+  ],
+)
+def test_acknowledgement_needs_its_host_and_finding(host, fid):
+  f = replace(_integrity(["2026-07-06"]), id=fid)
+  assert C.apply_acknowledged([f], host, date(2026, 12, 2), (_ack(),)) == [f]
+
+
+def test_acknowledgement_matches_shard_rows_by_day_and_fqdn_host():
+  row = {"day": "2023-05-08", "degraded": True, "day_skip_kind": None}
+  f = Finding(
+    "SYNC-INVARIANT-MEMBERS-SHARD-FLAGGED",
+    "warn",
+    "data",
+    "real-data",
+    message="1 members shard(s) flagged: 2023-05-08:degraded",
+    actual=[row],
+  )
+  ack = _ack(
+    host="hpcperfstats02",
+    finding_id="SYNC-INVARIANT-MEMBERS-SHARD-FLAGGED",
+    item="2023-05-08",
+  )
+  host = "hpcperfstats02.tacc.utexas.edu"
+  (g,) = C.apply_acknowledged([f], host, date(2026, 12, 2), (ack,))
+  assert g.severity == "info"
+
+
+def test_committed_acknowledged_file_loads_and_is_sorted():
+  acks = C.load_acknowledged()
+  assert acks, "seeded with the pre-existing operator-action items"
+  keys = [(a.host, a.finding_id, a.item) for a in acks]
+  assert keys == sorted(set(keys))
+  assert all(a.reason.strip() for a in acks)
+
+
+@pytest.mark.parametrize(
+  "doc",
+  [
+    "[]",
+    '{"schema_version": 1, "items": [{"host": "h"}]}',
+    '{"schema_version": 1, "items": [{"host": "h", "finding_id": "X",'
+    ' "item": "d", "reason": "r", "expires": "soon"}]}',
+    '{"schema_version": 1, "items": [{"host": "h", "finding_id": "X",'
+    ' "item": "d", "reason": " ", "expires": "2027-01-01"}]}',
+  ],
+)
+def test_malformed_acknowledged_file_raises(tmp_path, doc):
+  path = tmp_path / "acknowledged.json"
+  path.write_text(doc)
+  with pytest.raises(ValueError, match="acknowledged"):
+    C.load_acknowledged(path)
 
 
 def test_known_issue_matches_excerpt_of_codon_lines():

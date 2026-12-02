@@ -26,6 +26,7 @@ import json
 import os
 import pty
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -477,6 +478,8 @@ def test_sync_capture_and_analyzer_argv(rig: Rig, tmp_path: Path) -> None:
     str(rig.started),
     "--deploy-kind",
     "full",
+    "--host",
+    socket.gethostname().split(".")[0],
     "--web-build",
     WEB_COMMIT,
     "--now",

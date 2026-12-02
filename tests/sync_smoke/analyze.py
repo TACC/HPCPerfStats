@@ -2,7 +2,8 @@
 
 Reads ``<tier dir>/pipeline.log`` and ``facts.json`` (plus the previous
 tier's ``summary.json`` / ``facts.json``), runs the tier's Group C checks,
-applies ``KNOWN_ISSUES`` and the component coverage gate, and writes
+applies ``KNOWN_ISSUES``, this host's acknowledge list
+(``acknowledged.json``) and the component coverage gate, and writes
 ``summary.json``, ``report.json`` and ``report.md``. The last stdout line
 is ``sync-smoke: exit=<n> report=<tier dir>/report.json``; the process
 exits with the same code (0 ok, 1 warn/skipped, 2 fail, 3 harness).
@@ -64,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
   p.add_argument("--deploy-kind", default="full", choices=DEPLOY_KIND_NAMES)
   p.add_argument("--prev-tier-dir", type=Path, default=None)
   p.add_argument("--web-build", default=None)
+  p.add_argument(
+    "--host",
+    default=None,
+    help="this host's name; selects its acknowledge-list entries",
+  )
+  p.add_argument("--acknowledged", type=Path, default=C.ACKNOWLEDGED_PATH)
   p.add_argument(
     "--now",
     action="store_true",
@@ -235,9 +242,16 @@ def analyze(args: argparse.Namespace) -> tuple[Path, int]:
   specs = T.select_checks(args.tier)
   findings += T.run_checks(ctx, specs)
   C.attach_covers(findings)
-  findings = C.apply_known_issues(
-    findings, datetime.fromtimestamp(capture_end, tz=UTC).date()
-  )
+  today = datetime.fromtimestamp(capture_end, tz=UTC).date()
+  findings = C.apply_known_issues(findings, today)
+  try:
+    acks = C.load_acknowledged(args.acknowledged)
+  except ValueError as exc:
+    acks = ()
+    findings.append(
+      B.harness_finding("SYNC-HARNESS-ACKNOWLEDGED", "fail", str(exc))
+    )
+  findings = C.apply_acknowledged(findings, args.host, today, acks)
   required = C.required_components(T.selected_ids(specs))
   findings += C.coverage_findings(findings, required)
   summary = B.build_summary(

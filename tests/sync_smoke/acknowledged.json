@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "host": "hpcperfstats01",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2025-02-05",
+      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats01",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-07-06",
+      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats01",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-07-21",
+      "reason": "sealed .tar.zst gone from daily_archive, no other copy found; root cause investigation open",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats01",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-08-03",
+      "reason": "integrity sweep marked failed but zstd -t decoded the whole file (rc=0) on 2026-12-02; sweep false failure under investigation",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats01",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-08-04",
+      "reason": "integrity sweep marked failed but zstd -t decoded the whole file (rc=0) on 2026-12-02; sweep false failure under investigation",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats02",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2022-02-22",
+      "reason": "integrity sweep marked failed; operator check pending",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats02",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-08-29",
+      "reason": "integrity sweep marked failed; operator check pending",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats02",
+      "finding_id": "SYNC-INVARIANT-MEMBERS-SHARD-FLAGGED",
+      "item": "2023-05-08",
+      "reason": "old daily tar unreadable; members shard degraded",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats03",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-05-22",
+      "reason": "integrity sweep marked failed; operator check pending",
+      "expires": "2027-01-31"
+    },
+    {
+      "host": "hpcperfstats04",
+      "finding_id": "SYNC-INTEGRITY",
+      "item": "2026-08-28",
+      "reason": "integrity sweep marked failed; operator check pending",
+      "expires": "2027-01-31"
+    }
+  ]
+}

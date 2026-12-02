@@ -277,7 +277,7 @@ main() {
     "$image" -m sync_smoke analyze
     --tier "$TIER" --tier-dir "${mount_dir}/sync_${TIER}"
     --deploy-id "$deploy_id" --started-at "$started"
-    --deploy-kind "$DEPLOY_KIND")
+    --deploy-kind "$DEPLOY_KIND" --host "${HOSTNAME%%.*}")
   [[ -z "$prev_name" ]] || argv+=(--prev-tier-dir "${mount_dir}/${prev_name}")
   local build
   build="$(web_build)"

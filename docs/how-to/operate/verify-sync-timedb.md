@@ -99,6 +99,13 @@ The main finding ids:
 `<Q>`, `<ROLE>`, `<STAGE>`, `<NAME>`, `<COMPONENT>`, `<PATTERN>`, `<LINE>`: the queue, role, stage, writer, component, stall pattern or forbidden line the finding names.
 The thresholds are the named constants in `tests/sync_smoke/components.py`.
 
+A pre-existing problem that needs an operator and does not change between deploys (a sealed day marked `operator_restore_needed`, a flagged members shard) goes in `tests/sync_smoke/acknowledged.json`.
+Each entry names the short host name, the exact finding id, one item of that finding (a day), a reason and an `expires` date.
+While unexpired, a finding whose every item is acknowledged for this host is `info`, tagged `acknowledged`, with each item's reason and expiry in its message.
+A finding that also has other items keeps its severity and lists only those in `actual`.
+After `expires` the item fails again (tag `acknowledged-expired`).
+`tests/run_sync_timedb_smoke.sh` passes the host's short name as `--host`; an unreadable or malformed list is `SYNC-HARNESS-ACKNOWLEDGED` (exit 3).
+
 ## Run T0
 
 To run T0:

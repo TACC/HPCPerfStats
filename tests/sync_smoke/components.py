@@ -80,6 +80,12 @@ Attributes:
     their expiry date.
   KNOWN_ISSUE_TAG (str): Tag on a downgraded finding.
   KNOWN_ISSUE_EXPIRED_TAG (str): Tag on a matching finding past expiry.
+  ACKNOWLEDGED_PATH (Path): Committed per-host acknowledge list.
+  ACKNOWLEDGED_TAG (str): Tag on a finding whose items are all
+    acknowledged.
+  ACKNOWLEDGED_EXPIRED_TAG (str): Tag on a finding with an acknowledgement
+    past its expiry.
+  _ACK_FIELDS (tuple[str, ...]): Keys every acknowledge-list item holds.
   _ID_JUNK_RE (re.Pattern[str]): Characters a finding id cannot hold.
   _ROLE_SUFFIX_RE (re.Pattern[str]): Trailing thread index of a role.
   _ROLE_ALIASES (dict[str, str]): Thread-name role prefixes to roles.
@@ -93,10 +99,12 @@ Attributes:
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 
 from site_smoke.finding import Finding
 
@@ -187,6 +195,10 @@ PARENT_NA = f"{NA_PREFIX}covered by the parent component"
 ERR = "SYNC-COMPONENT-ERROR"
 KNOWN_ISSUE_TAG = "known-issue"
 KNOWN_ISSUE_EXPIRED_TAG = "known-issue-expired"
+ACKNOWLEDGED_PATH = Path(__file__).with_name("acknowledged.json")
+ACKNOWLEDGED_TAG = "acknowledged"
+ACKNOWLEDGED_EXPIRED_TAG = "acknowledged-expired"
+_ACK_FIELDS = ("host", "finding_id", "item", "reason", "expires")
 _ID_JUNK_RE = re.compile(r"[^A-Z0-9-]+")
 _ROLE_SUFFIX_RE = re.compile(r"[-_]\d+$")
 _ROLE_ALIASES = {"ingest-write": "ingest-write-pool"}
@@ -324,6 +336,30 @@ class KnownIssue:
   id: str
   finding_prefixes: tuple[str, ...]
   signature: str
+  reason: str
+  expires: date
+
+
+@dataclass(frozen=True)
+class Acknowledgement:
+  """One pre-existing operator-action item a host's smoke reports as info.
+
+  Unlike ``KnownIssue`` (a log signature on every host), it names one item
+  of one finding on one host, so a new item of the same finding still
+  fails.
+
+  Attributes:
+    host (str): Short host name (``hpcperfstats01``).
+    finding_id (str): Exact finding id (``SYNC-INTEGRITY``).
+    item (str): One entry of the finding's ``actual`` list: the string
+      itself, or a row's ``day``.
+    reason (str): Why it is accepted and what clears it.
+    expires (date): Last day the acknowledgement applies.
+  """
+
+  host: str
+  finding_id: str
+  item: str
   reason: str
   expires: date
 
@@ -872,6 +908,117 @@ def apply_known_issues(
       )
     else:
       out.append(replace(f, tags=[*f.tags, KNOWN_ISSUE_EXPIRED_TAG]))
+  return out
+
+
+def load_acknowledged(path: Path = ACKNOWLEDGED_PATH) -> tuple[Acknowledgement, ...]:
+  """Read and validate the acknowledge list.
+
+  Args:
+    path (Path): ``{"schema_version": 1, "items": [...]}`` document; each
+      item holds every ``_ACK_FIELDS`` key, ``expires`` as ``YYYY-MM-DD``
+      and a non-blank ``reason``.
+
+  Returns:
+    tuple[Acknowledgement, ...]: Items in file order.
+
+  Raises:
+    ValueError: The file is unreadable, not that shape, or an item is
+      incomplete; the message starts with ``acknowledged``.
+
+  Examples:
+    >>> all(a.reason for a in load_acknowledged())
+    True
+  """
+  try:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1:
+      raise ValueError("expected schema_version 1")
+    acks = []
+    for item in doc["items"]:
+      missing = [k for k in _ACK_FIELDS if not str(item.get(k, "")).strip()]
+      if missing:
+        raise ValueError(f"item {item} lacks {', '.join(missing)}")
+      acks.append(
+        Acknowledgement(
+          **{k: item[k] for k in _ACK_FIELDS[:4]},
+          expires=date.fromisoformat(item["expires"]),
+        )
+      )
+  except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+    raise ValueError(f"acknowledged list {path}: {exc}") from exc
+  return tuple(acks)
+
+
+def apply_acknowledged(
+  findings: Iterable[Finding],
+  host: str | None,
+  today: date,
+  acks: tuple[Acknowledgement, ...],
+) -> list[Finding]:
+  """Report acknowledged items of warn/fail findings as acknowledged.
+
+  An item is a string entry of ``actual`` or a row's ``day``. A finding
+  whose every item has an unexpired acknowledgement for ``host`` becomes
+  ``info`` tagged ``ACKNOWLEDGED_TAG``; one with other items keeps its
+  severity with ``actual`` narrowed to those. An expired acknowledgement
+  counts as none and tags the finding ``ACKNOWLEDGED_EXPIRED_TAG``. The
+  message lists each acknowledged item with its expiry and reason.
+
+  Args:
+    findings (Iterable[Finding]): Findings of the run.
+    host (str | None): This host's name (a domain suffix is dropped);
+      None applies nothing.
+    today (date): Analysis date (UTC).
+    acks (tuple[Acknowledgement, ...]): ``load_acknowledged()`` result.
+
+  Returns:
+    list[Finding]: Same order.
+
+  Examples:
+    >>> ack = Acknowledgement("h", "X", "d1", "why", date(2027, 1, 1))
+    >>> f = Finding("X", "fail", "data", "real-data", actual=["d1"])
+    >>> apply_acknowledged([f], "h.example", date(2026, 12, 2), (ack,))[
+    ...   0
+    ... ].severity
+    'info'
+  """
+  short = (host or "").split(".")[0]
+  out: list[Finding] = []
+  for f in findings:
+    mine = {
+      a.item: a for a in acks if a.host == short and a.finding_id == f.id
+    }
+    items = f.actual if isinstance(f.actual, list) else []
+    keys = [i.get("day") if isinstance(i, dict) else i for i in items]
+    if f.severity not in ("warn", "fail") or not mine.keys() & set(keys):
+      out.append(f)
+      continue
+    live = {k: a for k, a in mine.items() if today <= a.expires}
+    rest = [i for i, k in zip(items, keys, strict=True) if k not in live]
+    noted = "; ".join(
+      f"{k} until {a.expires.isoformat()}: {a.reason}"
+      for k, a in live.items()
+      if k in keys
+    )
+    tags = list(f.tags)
+    if len(live) < len(mine.keys() & set(keys)):
+      tags.append(ACKNOWLEDGED_EXPIRED_TAG)
+    if not live:
+      out.append(replace(f, tags=tags))
+    elif rest:
+      out.append(
+        replace(f, actual=rest, message=f"{f.message} (acknowledged: {noted})")
+      )
+    else:
+      out.append(
+        replace(
+          f,
+          severity="info",
+          message=f"{f.message} (acknowledged: {noted})",
+          tags=[*tags, ACKNOWLEDGED_TAG],
+        )
+      )
   return out
 
 
