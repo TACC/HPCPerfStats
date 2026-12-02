@@ -255,18 +255,21 @@ def test_zstd_sigpipe_after_tar_exits_clean_is_inconclusive():
 def test_read_lock_wait_timeout_records_no_failed_row(
   monkeypatch, tmp_path, _sweep
 ):
-  import contextlib
-
   from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
 
   smm, logs = _sweep
   daily = tmp_path / "daily"
   _good_sealed_day(daily)
 
-  @contextlib.contextmanager
-  def _timeout(_path):
-    raise TimeoutError("read lock wait exceeded 180 s")
-    yield
+  class _timeout:
+    def __init__(self, _path):
+      pass
+
+    def __enter__(self):
+      raise TimeoutError("read lock wait exceeded 180 s")
+
+    def __exit__(self, *_exc):
+      return False
 
   monkeypatch.setattr(ah, "_archive_file_read_lock_wait", _timeout)
   res = smm.sealed_integrity_sweep_once(str(daily))
