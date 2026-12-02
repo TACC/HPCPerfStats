@@ -497,9 +497,12 @@ def _fake_clock(monkeypatch) -> list[float]:
 def test_health_age_is_zero_while_clean_after_a_success(monkeypatch):
   """hpcperfstats01 T0: an idle writer with nothing owed reported its age
   since the last success, so SYNC-PERSIST warned with no write owed."""
+  # isort: off
+  # sync_smoke resolves only after sync_smoke_import put it on sys.path.
+  import hpcperfstats.tests.sync_smoke_import  # noqa: F401
   from sync_smoke.components import PERSIST_STALL_S
 
-  import hpcperfstats.tests.sync_smoke_import  # noqa: F401
+  # isort: on
 
   clock = _fake_clock(monkeypatch)
   writer = wb.WriteBehindWriter(name="t-health-idle", write_fn=lambda f: None)
@@ -538,6 +541,29 @@ def test_health_age_counts_while_a_write_is_owed(monkeypatch):
   assert writer.health() == (3.0, None)
   writer.clear_dirty()
   assert writer.health() == (0.0, None)
+
+
+def test_health_age_restarts_at_each_success_when_marks_race_it(monkeypatch):
+  """hpcperfstats01 T1: a busy writer re-marked during every successful
+  write kept _dirty_since from its first dirty edge, so 'write owed for
+  5014s' grew forever although every write succeeded."""
+  clock = _fake_clock(monkeypatch)
+  holder: dict = {}
+
+  def fn(force: bool) -> None:
+    clock[0] += 2.0
+    holder["w"].mark_dirty()
+
+  writer = wb.WriteBehindWriter(name="t-health-race", write_fn=fn)
+  holder["w"] = writer
+  writer.mark_dirty()
+  for _ in range(20):
+    writer.flush(inline_ok=True)
+    assert writer.dirty
+    clock[0] += 1.0
+    age, err = writer.health()
+    assert err is None
+    assert age <= 3.0, age
 
 
 def test_health_age_grows_while_writes_never_succeed(monkeypatch):

@@ -78,7 +78,8 @@ class WriteBehindWriter:
     _last: Monotonic time of the last write attempt (or of ``start``).
     _log_lock: Serializes the rate-limited failure ERROR.
     _dirty_since: Monotonic time the writer last went from clean to
-      dirty, or ``None`` while clean.
+      dirty (or the start of the last successful write a mark raced),
+      or ``None`` while clean.
     _stop: True when ``stop`` asked the thread to exit.
     _thread: The daemon writer thread, or ``None``.
     _write_fn: Callback that performs one write.
@@ -320,7 +321,7 @@ class WriteBehindWriter:
       >>> WriteBehindWriter(name="x", write_fn=lambda f: None)._attempt(True)
     """
     with self._cv:
-      gen = self._gen
+      gen, start = self._gen, time.monotonic()
     try:
       self._write_fn(force)
     except BaseException as exc:
@@ -335,8 +336,8 @@ class WriteBehindWriter:
       self._error = None
       self._fail_n = 0
       self._last = time.monotonic()
-      if self._gen == gen:
-        self._dirty, self._dirty_since = False, None
+      self._dirty &= self._gen != gen
+      self._dirty_since = start if self._dirty else None
 
   def _log_error(self, exc: BaseException, fail_n: int) -> None:
     """
