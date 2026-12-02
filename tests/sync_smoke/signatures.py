@@ -403,6 +403,15 @@ SIGNATURES: tuple[Signature, ...] = (
     " action=operator_restore_needed err=''",
   ),
   _line(
+    "SEALED-INTEGRITY-INCONCLUSIVE",
+    "other",
+    "sealed integrity sweep inconclusive path=",
+    f"{SD}#census-sidecars",
+    tiers=_T12,
+    example="WARN: sealed integrity sweep inconclusive path=/d/x.tar.zst"
+    " err=TimeoutError: 'lock' (no census row; retried)",
+  ),
+  _line(
     "LEGACY-GZ-KEPT",
     "error",
     "legacy gz kept gz=",

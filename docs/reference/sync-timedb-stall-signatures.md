@@ -23,6 +23,9 @@ An empty job-store snapshot does not mean the site is caught up: reconstruct pre
 `<DAY>`: the calendar day `YYYY-MM-DD`.
 
 Each integrity row holds the day's `status`, the `.tar.zst` identity it checked and `checked_at`; a failed row adds the readable and expected member counts and `action=reseal_from_tar` (an open tar exists, day_close reseals) or `action=operator_restore_needed`.
+A row is failed only when the check judged the stream: `zstd` or `tar` exited non-zero on its own, or a clean stream did not list the expected members.
+A check that never judged it (a signal-killed `zstd` or `tar`, a `zstd` SIGPIPE after `tar` exited clean, the read-lock wait timeout, another `OSError`, `MemoryError`, an environment errno in stderr) writes no row and logs `WARN: sealed integrity sweep inconclusive path= err=`, at most once per day per `SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S` with `suppressed_n=`; the day stays unchecked and goes behind the other due days for that interval.
+The sweep checks a failed day again once its `checked_at` is older than `SEALED_INTEGRITY_FAILED_RECHECK_S`, even when its identity is unchanged, so a failed row that stays failed was confirmed again within that interval.
 
 ### Last-exit record
 

@@ -157,3 +157,265 @@ def test_integrity_sweep_reads_the_archive_once(monkeypatch, tmp_path):
   assert bad["status"] == "failed"
   assert streams == ["2026-08-02.tar.zst", "2026-08-03.tar.zst"]
   assert any("doesn't match checksum" in m for m in logs)
+
+
+# --- Inconclusive checks never freeze a failed row ---
+#
+# Production signature (hpcperfstats01, 2026-12-02): the census held
+# 2026-08-03 and 2026-08-04 as status=failed action=operator_restore_needed
+# readable_members=0 while ``zstd -t`` passed on both (1.57 TB / 1.70 TB).
+# A check that never judged the stream (a signal-killed child, a read-lock
+# wait timeout) had been recorded as corruption, and the sweep skips every
+# day whose identity is unchanged, so the rows stayed failed for good.
+
+
+def _good_sealed_day(daily, day="2026-08-03"):
+  import io
+  import shutil
+  import subprocess
+  import tarfile
+
+  if not shutil.which("zstd"):
+    pytest.skip("zstd not on PATH")
+  daily.mkdir(exist_ok=True)
+  tar_p = daily / f"{day}.tar"
+  with tarfile.open(tar_p, "w", format=tarfile.GNU_FORMAT) as tf:
+    for i in range(3):
+      data = b"s" * (100 + i)
+      info = tarfile.TarInfo(f"hpcperfstats/archive/c{i}.vista/17920068{i}")
+      info.size = len(data)
+      tf.addfile(info, io.BytesIO(data))
+  zst_p = daily / f"{day}.tar.zst"
+  subprocess.run(["zstd", "-q", "-f", str(tar_p), "-o", str(zst_p)], check=True)
+  tar_p.unlink()
+  return zst_p
+
+
+@pytest.fixture
+def _sweep(monkeypatch):
+  from hpcperfstats.dbload.lib import sync_timedb_sealed_member_map as smm
+
+  smm._CACHE.clear()
+  monkeypatch.setattr(smm, "_INTEGRITY_INCONCLUSIVE", {})
+  monkeypatch.setattr(smm, "_INTEGRITY_INCONCLUSIVE_LOG_STATE", {})
+  logs: list[str] = []
+  monkeypatch.setattr(smm, "log_print", lambda msg, **_k: logs.append(msg))
+  yield smm, logs
+  smm._CACHE.clear()
+
+
+def _census(smm, daily):
+  path = daily / smm.SEALED_INTEGRITY_CENSUS_BASENAME
+  if not path.exists():
+    return {}
+  import json
+
+  return json.loads(path.read_text())
+
+
+def test_signal_killed_decompress_records_no_failed_row(
+  monkeypatch, tmp_path, _sweep
+):
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  _good_sealed_day(daily)
+  real_cmd = ah._gnu_sealed_decompress_cmd
+  monkeypatch.setattr(
+    ah,
+    "_gnu_sealed_decompress_cmd",
+    lambda *a, **k: ["sh", "-c", "kill -9 $$"],
+  )
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res is not None and res["status"] == "inconclusive"
+  assert "2026-08-03" not in _census(smm, daily), "never freeze a failed row"
+  assert not any("sweep failed" in m for m in logs)
+  assert any(
+    m.startswith("WARN: sealed integrity sweep inconclusive") for m in logs
+  )
+  monkeypatch.setattr(ah, "_gnu_sealed_decompress_cmd", real_cmd)
+  ok = smm.sealed_integrity_sweep_once(str(daily))
+  assert ok["status"] == "ok" and ok["readable_members"] == 3
+  assert _census(smm, daily)["2026-08-03"]["status"] == "ok"
+
+
+def test_zstd_sigpipe_after_tar_exits_clean_is_inconclusive():
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  assert ah._gnu_tvf_pipeline_rc(0, -13) == -13
+  assert ah._gnu_tvf_pipeline_rc(2, -13) == 1, "tar failed reading the stream"
+  assert ah._gnu_tvf_pipeline_rc(2, -9) == -9
+  assert ah._gnu_tvf_pipeline_rc(-9, 0) == -9
+  assert ah._gnu_tvf_pipeline_rc(0, 1) == 1
+  assert ah._gnu_tvf_pipeline_rc(2, 0) == 1
+  assert ah._gnu_tvf_pipeline_rc(0, 0) == 0
+
+
+def test_read_lock_wait_timeout_records_no_failed_row(
+  monkeypatch, tmp_path, _sweep
+):
+  import contextlib
+
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  _good_sealed_day(daily)
+
+  @contextlib.contextmanager
+  def _timeout(_path):
+    raise TimeoutError("read lock wait exceeded 180 s")
+    yield
+
+  monkeypatch.setattr(ah, "_archive_file_read_lock_wait", _timeout)
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "inconclusive"
+  assert _census(smm, daily) == {}
+  assert any("read lock wait exceeded" in m for m in logs)
+
+
+def test_inconclusive_warn_is_rate_limited_with_suppressed_n(
+  monkeypatch, tmp_path, _sweep
+):
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  _good_sealed_day(daily)
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  monkeypatch.setattr(
+    ah,
+    "_stream_compressed_archive_members",
+    lambda *a, **k: (False, {}, False, MemoryError()),
+  )
+  clock = [1_000_000.0]
+  # smm.time is the time module, so the limiter sees the same clock.
+  monkeypatch.setattr(smm.time, "monotonic", lambda: clock[0])
+  for _ in range(5):
+    smm.sealed_integrity_sweep_once(str(daily))
+  warns = [m for m in logs if "sweep inconclusive" in m]
+  assert len(warns) == 1
+  clock[0] += smm.SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S + 1
+  smm.sealed_integrity_sweep_once(str(daily))
+  warns = [m for m in logs if "sweep inconclusive" in m]
+  assert len(warns) == 2 and "suppressed_n=4" in warns[1]
+
+
+def test_inconclusive_day_goes_behind_other_due_days(
+  monkeypatch, tmp_path, _sweep
+):
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  _good_sealed_day(daily, "2026-08-03")
+  _good_sealed_day(daily, "2026-08-04")
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  real = ah._stream_compressed_archive_members
+  seen: list[str] = []
+
+  def _stream(path, *a, **k):
+    seen.append(os.path.basename(path))
+    if "2026-08-03" in path:
+      return False, {}, False, TimeoutError("lock")
+    return real(path, *a, **k)
+
+  monkeypatch.setattr(ah, "_stream_compressed_archive_members", _stream)
+  assert smm.sealed_integrity_sweep_once(str(daily))["status"] == (
+    "inconclusive"
+  )
+  assert smm.sealed_integrity_sweep_once(str(daily))["status"] == "ok"
+  # Only the inconclusive day is still due: it is retried, not dropped.
+  assert smm.sealed_integrity_sweep_once(str(daily))["status"] == (
+    "inconclusive"
+  )
+  assert seen == [
+    "2026-08-03.tar.zst",
+    "2026-08-04.tar.zst",
+    "2026-08-03.tar.zst",
+  ]
+
+
+def test_truly_corrupt_zst_still_records_operator_restore_needed(
+  tmp_path, _sweep
+):
+  smm, logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily)
+  data = zst.read_bytes()
+  zst.write_bytes(data[: len(data) // 2])
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "failed"
+  assert res["action"] == "operator_restore_needed"
+  assert _census(smm, daily)["2026-08-03"]["status"] == "failed"
+  assert any("sweep failed" in m for m in logs)
+
+
+def test_garbled_zst_still_records_failed(tmp_path, _sweep):
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily)
+  data = bytearray(zst.read_bytes())
+  for i in range(12, len(data) - 4):
+    data[i] ^= 0x5A
+  zst.write_bytes(bytes(data))
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "failed"
+  assert res["action"] == "operator_restore_needed"
+
+
+def _frozen_failed_row(smm, daily, zst, age_s):
+  import json
+
+  row = {
+    "zst_identity": smm.archive_identity(str(zst)),
+    "checked_at": time.time() - age_s,
+    "status": "failed",
+    "readable_members": 0,
+    "expected_members": None,
+    "tar_present": False,
+    "action": "operator_restore_needed",
+  }
+  path = daily / smm.SEALED_INTEGRITY_CENSUS_BASENAME
+  path.write_text(json.dumps({"2026-08-03": row}))
+
+
+def test_stale_failed_row_with_unchanged_identity_is_rechecked(
+  tmp_path, _sweep
+):
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily)
+  _frozen_failed_row(
+    smm, daily, zst, smm.SEALED_INTEGRITY_FAILED_RECHECK_S + 60
+  )
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res is not None and res["status"] == "ok"
+  row = _census(smm, daily)["2026-08-03"]
+  assert row["status"] == "ok" and "action" not in row
+
+
+def test_recent_failed_row_with_unchanged_identity_is_not_rechecked(
+  tmp_path, _sweep
+):
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily)
+  _frozen_failed_row(smm, daily, zst, 60)
+  assert smm.sealed_integrity_sweep_once(str(daily)) is None
+  assert _census(smm, daily)["2026-08-03"]["status"] == "failed"
+
+
+def test_stale_failed_row_of_a_corrupt_file_stays_failed(tmp_path, _sweep):
+  smm, _logs = _sweep
+  daily = tmp_path / "daily"
+  zst = _good_sealed_day(daily)
+  zst.write_bytes(zst.read_bytes()[:40])
+  _frozen_failed_row(
+    smm, daily, zst, smm.SEALED_INTEGRITY_FAILED_RECHECK_S + 60
+  )
+  before = time.time()
+  res = smm.sealed_integrity_sweep_once(str(daily))
+  assert res["status"] == "failed"
+  row = _census(smm, daily)["2026-08-03"]
+  assert row["status"] == "failed" and row["checked_at"] >= before
+  assert smm.sealed_integrity_sweep_once(str(daily)) is None

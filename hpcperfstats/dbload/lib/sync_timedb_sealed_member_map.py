@@ -69,6 +69,16 @@ Attributes:
   _PREFIX_MISMATCH_LOG_INTERVAL_S: Seconds between two mismatch WARNINGs for
     one day.
   SEALED_INTEGRITY_CENSUS_BASENAME: A18 census file in the daily directory.
+  SEALED_INTEGRITY_FAILED_RECHECK_S: Age after which the sweep checks a
+    ``failed`` day again although its ``.tar.zst`` identity is unchanged, so
+    a false failure clears by itself and a real one is re-confirmed.
+  SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S: Seconds a day whose check was
+    inconclusive goes behind every other due day, and the interval of its
+    rate-limited WARN.
+  _INTEGRITY_INCONCLUSIVE: ``sealed path -> monotonic time`` of the last
+    inconclusive check (process-local; the census is not written).
+  _INTEGRITY_INCONCLUSIVE_LOG_STATE: Rate-limit state of the inconclusive
+    WARN, keyed by day.
 """
 
 from __future__ import annotations
@@ -86,6 +96,7 @@ from typing import Any
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   action_required_tag,
+  stderr_reports_environment_error,
 )
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
@@ -961,6 +972,10 @@ def _rebuild_worker() -> None:
 
 
 SEALED_INTEGRITY_CENSUS_BASENAME = ".sync_timedb_sealed_integrity.json"
+SEALED_INTEGRITY_FAILED_RECHECK_S = 86400.0
+SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S = 3600.0
+_INTEGRITY_INCONCLUSIVE: dict[str, float] = {}
+_INTEGRITY_INCONCLUSIVE_LOG_STATE: dict[str, dict[str, float]] = {}
 
 
 def _load_integrity_census(path: str) -> dict[str, Any]:
@@ -1066,8 +1081,11 @@ def sealed_integrity_sweep_once(
   """
   Check one sealed daily archive end to end (A18; the routine T2 consumer).
 
-  Oldest unchecked (or changed) ``.tar.zst`` first, one per call, so the
-  cost is bounded per idle reconstruct pass. One full member stream
+  Oldest unchecked (or changed) ``.tar.zst`` first, then ``failed`` days
+  last checked over ``SEALED_INTEGRITY_FAILED_RECHECK_S`` ago, one per call,
+  so the cost is bounded per idle reconstruct pass; a day whose last check
+  was inconclusive goes behind the others for
+  ``SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S``. One full member stream
   (``zstd -d -c | tar tvf``, which verifies every frame checksum); a pass
   refreshes the sealed member map. A failure **never** deletes
   or rewrites the sealed file: it is recorded in
@@ -1075,14 +1093,18 @@ def sealed_integrity_sweep_once(
   count, the expected count (from the map when present), whether an open tar
   exists (``action=reseal_from_tar``; day close then reseals, DE-9) or not
   (``action=operator_restore_needed``, tagged ``ACTION_REQUIRED``), and
-  logged at ERROR.
+  logged at ERROR. A check that never judged the stream (a signalled
+  child, ``OSError`` including the read-lock ``TimeoutError``,
+  ``MemoryError``, an environment errno in stderr, the file gone) is
+  inconclusive: no census row, one rate-limited WARN, retried later.
 
   Args:
     daily_dir (str): Daily archive directory.
     log_fn (Any): Logger callable.
 
   Returns:
-    dict[str, Any] | None: The recorded result, or None when nothing is due.
+    dict[str, Any] | None: The recorded result (``status=inconclusive`` is
+    returned but not recorded), or None when nothing is due.
 
   Examples:
     >>> sealed_integrity_sweep_once("/nonexistent") is None
@@ -1096,12 +1118,28 @@ def sealed_integrity_sweep_once(
     names = sorted(n for n in os.listdir(daily_dir) if n.endswith(".tar.zst"))
   except OSError:
     return None
+  now, mono = time.time(), time.monotonic()
+  due = []
   for name in names:
     day = name.split(".", 1)[0]
     sealed = os.path.join(daily_dir, name)
     live = archive_identity(sealed)
-    if live is None or (census.get(day) or {}).get("zst_identity") == live:
+    row = census.get(day) or {}
+    fresh = row.get("zst_identity") != live
+    stale_failed = (
+      row.get("status") == "failed"
+      and now - float(row.get("checked_at") or 0.0)
+      >= SEALED_INTEGRITY_FAILED_RECHECK_S
+    )
+    if live is None or not (fresh or stale_failed):
       continue
+    deferred = (
+      mono - _INTEGRITY_INCONCLUSIVE.get(sealed, -float("inf"))
+      < SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S
+    )
+    due.append((deferred, not fresh, day, sealed, live))
+  # Fresh days before rechecks, recently inconclusive days last, then by day.
+  for _deferred, _recheck, day, sealed, live in sorted(due)[:1]:
     expected = sealed_members_lookup(sealed, request_rebuild=False)
     # One read: zstd -d -c verifies every frame checksum and a non-zero zstd
     # exit makes the stream unreadable, so a separate zstd -t only doubled
@@ -1109,6 +1147,28 @@ def sealed_integrity_sweep_once(
     readable, members, _dups, err = ah._stream_compressed_archive_members(
       sealed
     )
+    if not readable and (
+      err is None
+      or isinstance(err, (OSError, MemoryError))
+      or stderr_reports_environment_error(err)
+    ):
+      from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+        _rate_limited_day_info_log,
+      )
+
+      _INTEGRITY_INCONCLUSIVE[sealed] = time.monotonic()
+      _rate_limited_day_info_log(
+        _INTEGRITY_INCONCLUSIVE_LOG_STATE,
+        day,
+        f"WARN: sealed integrity sweep inconclusive path={sealed} "
+        f"err={type(err).__name__}: {str(err or '')[:300]!r} "
+        "(no census row; retried)",
+        interval_s=SEALED_INTEGRITY_INCONCLUSIVE_RETRY_S,
+        log_fn=log_print,
+      )
+      _note_integrity_snapshot(daily_dir, names, census)
+      return {"zst_identity": live, "status": "inconclusive"}
+    _INTEGRITY_INCONCLUSIVE.pop(sealed, None)
     ok = readable and (expected is None or members == expected)
     tar_path = sealed[: -len(".zst")]
     result = {

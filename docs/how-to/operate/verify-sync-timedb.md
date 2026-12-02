@@ -334,6 +334,7 @@ Check these lines per tier:
 | T2   | Archive free space rises; each `sealed integrity sweep failed` line maps to a `.sync_timedb_sealed_integrity.json` row with `action=`; every operator-action line carries `ACTION_REQUIRED kind=` (`dead_letter_terminal`, `reverify_exhausted`, `operator_restore_needed`, `legacy_gz_kept`)                                                                                        |
 
 A `.sync_timedb_sealed_integrity.json` row with `action=operator_restore_needed` needs a restore of that day's archive from tape.
+The sweep reads a failed day again once its `checked_at` is older than `SEALED_INTEGRITY_FAILED_RECHECK_S` ([census sidecars](../../reference/sync-timedb-stall-signatures.md#census-sidecars)), so a row that stays failed has been confirmed by a fresh read.
 
 ## Verify the Codon parse bridge
 

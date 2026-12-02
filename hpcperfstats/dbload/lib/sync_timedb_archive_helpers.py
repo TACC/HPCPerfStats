@@ -82,6 +82,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tarfile
@@ -3493,7 +3494,8 @@ def _stream_compressed_archive_members(
         archive_threads=archive_threads,
       )
       if rc != 0:
-        err = RuntimeError(
+        # A negative rc (signalled child) never judged the stream.
+        err = (ChildProcessError if rc < 0 else RuntimeError)(
           f"gnu tar tvf failed rc={rc} stderr={stderr_text!r}",
         )
         result = (False, {}, False, err)
@@ -4190,6 +4192,38 @@ def _gnu_sealed_decompress_cmd(
   return None
 
 
+def _gnu_tvf_pipeline_rc(tar_rc: int, decomp_rc: int | None) -> int:
+  """
+  Fold the ``zstd -d -c | tar tvf -`` exit codes into one pipeline code.
+
+  ``0`` is a clean listing, ``1`` a stream that tar or the decompressor
+  judged bad, and a negative code (the signal) an inconclusive check: a
+  signalled child (OOM SIGKILL, the reap kill) never judged the stream. A
+  decompressor SIGPIPE is the consequence when tar itself failed (``1``) and
+  inconclusive when tar exited clean. A decompressor never reaped counts as
+  killed.
+
+  Args:
+    tar_rc (int): ``tar`` return code.
+    decomp_rc (int | None): Decompressor return code (None: not reaped).
+
+  Returns:
+    int: ``0``, ``1`` or the negative signal code.
+
+  Examples:
+    >>> _gnu_tvf_pipeline_rc(0, 0), _gnu_tvf_pipeline_rc(2, 0)
+    (0, 1)
+    >>> _gnu_tvf_pipeline_rc(0, -13), _gnu_tvf_pipeline_rc(2, -13)
+    (-13, 1)
+  """
+  decomp = -signal.SIGKILL if decomp_rc is None else decomp_rc
+  if tar_rc < 0:
+    return tar_rc
+  if decomp < 0 and (decomp != -signal.SIGPIPE or tar_rc == 0):
+    return decomp
+  return 0 if tar_rc == 0 and decomp == 0 else 1
+
+
 def _run_gnu_tvf_file_members(
   tar_path: str,
   *,
@@ -4205,8 +4239,9 @@ def _run_gnu_tvf_file_members(
 
   Returns:
     tuple[list[tuple[str, int]], int, str]: Occurrences ``(key, size)``
-    (``get_tar_member_name`` keys) in archive order, process exit code, and
-    stderr text.
+    (``get_tar_member_name`` keys) in archive order, exit code (negative
+    when a child was signalled; a sealed pipe folds both children through
+    ``_gnu_tvf_pipeline_rc``), and stderr text.
 
   Raises:
     RuntimeError: When the child stdout pipe is missing.
@@ -4269,7 +4304,7 @@ def _run_gnu_tvf_file_members(
         with contextlib.suppress(OSError, subprocess.SubprocessError):
           p_decomp.wait(timeout=30)
       stderr_text = (tar_stderr or "") + (decomp_stderr or "")
-      rc = 0 if (tar_rc == 0 and p_decomp.returncode == 0) else 1
+      rc = _gnu_tvf_pipeline_rc(tar_rc, p_decomp.returncode)
     return _member_key_rows(tar_path, occurrences), rc, stderr_text
 
   proc = subprocess.Popen(
