@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.core.exceptions import EmptyResultSet
+from django.db import connections
+
 from .job_list_performance import PERFORMANCE_STATUS_BY_SORT_RANK
 from .job_list_state_groups import major_state_options_from_raw
 
@@ -46,10 +49,22 @@ def _distinct_string_values(
     queryset.exclude(**{f"{orm_field}__isnull": True})
     .exclude(**{orm_field: ""})
     .values_list(orm_field, flat=True)
-    .distinct()
-    .order_by(orm_field)
+    .order_by()
   )
-  values = list(qs[: cap + 1])
+  try:
+    sql, params = qs.query.sql_with_params()
+  except EmptyResultSet:
+    return [], False
+  # A plain DISTINCT ... ORDER BY ... LIMIT over the filter lets PostgreSQL
+  # walk the whole field index and filter every row of the table. OFFSET 0
+  # keeps the subquery separate, so it reads only the matching rows and
+  # sorts their distinct values.
+  with connections[qs.db].cursor() as cursor:
+    cursor.execute(
+      f"SELECT DISTINCT v FROM ({sql} OFFSET 0) AS s (v) ORDER BY 1 LIMIT %s",
+      [*params, cap + 1],
+    )
+    values = [row[0] for row in cursor.fetchall()]
   truncated = len(values) > cap
   if truncated:
     values = values[:cap]
