@@ -147,7 +147,10 @@ Each flag lists when it is set, what clears it, its bounded retry and its termin
   Dedupe copies the tar only when its header pass finds a repeated file name, so a clean tar holds the lock for the header read alone.
   The seal stage right after dedupe runs `_closed_raw_not_archived` and hands any unarchived raw to ingest.
 - Readers: discover's `discover_raw_needs_tar_append` returns "no append" for a sealing tar without reading it, and `_try_submit_pending_append_days` keeps a sealing day's append claims parked (lease kept, no requeue, no attempt bump).
-- Clear: when that block exits, success or failure; bounded by the seal's own progress idle kill.
+- Clear: when that block exits, success or failure.
+  A seal given `tgz_archive_dir` (the `reconcile_open_tar_with_sealed_zst` seal) is bounded by the zstd progress idle kill.
+  The day_close seal stage and post-delete reseal (`_seal_one_daily_tar`) compress through the blocking `_run_zstd` and are never killed.
+  Their `_seal_stage_heartbeat` beats the day's `dc_stage` only while seal I/O grows, so a hung seal shows as growing `dc_stage` idle (`SYNC-STAGE-STUCK`).
 - Terminal: the seal ends.
   Files discover skipped are re-found by the next whole-archive walk, and day close hands any raw it finds unarchived back to ingest (`unarchived_raw`, post-seal remaining raw).
 - Rationale: a read of a sealing tar waits the 60 s read-lock timeout per file and, timed out, queues a needless append (`soft_skip reason=open_tar_members_unavailable` loops).
@@ -161,7 +164,7 @@ Each flag lists when it is set, what clears it, its bounded retry and its termin
   The day-close tar drop (`remove_verified_uncompressed_daily_tars`) never seals (`allow_auto_seal=False`); a tar with no sealed copy waits for the post-delete reseal.
 - Clear: a slot is released in the `finally` around `seal_dirty_daily_archives` or the reconcile `atomic_seal_tar_to_zst`, success or failure.
 - Bound: yield backoff 30-300 s, no attempt bump.
-- Terminal: the running seals finish (the zstd progress idle kill bounds each) and the day takes a slot.
+- Terminal: the running seals finish (each bounded as `_SEALING_TARS` Clear states) and the day takes a slot.
 - Rationale: concurrent multi-TB seals on a saturated shared volume free nothing for hours.
 
 #### day_close seal guard `seal_guard_merge`
