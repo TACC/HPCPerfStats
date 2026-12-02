@@ -428,6 +428,24 @@ A lines-per-hour block ran `podman logs --timestamps hpcperfstats_pipeline_1` on
 |----|-------|
 | Find the container first (`podman ps -a --format '{{.Names}}' \| grep -E '(^\|[_-])pipeline([_-][0-9]+)?$'`), print `container=` (or `NONE`), count only lines whose first field is a timestamp (`$1 ~ /^[0-9][0-9][0-9][0-9]-/`), send the rest to stderr as `skip:`, and call `date -d` only when the count is above 0 | Hard-code `hpcperfstats_pipeline_1`, count every line `podman logs` prints, or turn an error line into a rate |
 
+### Anti-pattern — `nohup` notice read as the first sample of a node log (c313-031 2026-12-02)
+
+A monitor soak started its RSS logger with `nohup sh rsslog.sh "$P" >rss.log 2>&1 &`. `nohup` wrote `nohup: ignoring input` into `rss.log` before the first sample. The check block's slope awk took line 1 as the start (`NR==1{t=$1;…}`), so `t` was 0 and it printed `hours 498950 … MiB_per_h 1.4e-06`, which looks like a measurement.
+
+| Do | Don't |
+|----|-------|
+| Start background loggers with `</dev/null` (`nohup sh x.sh "$P" </dev/null >log 2>&1 &`), and have every reader take only lines whose first field is the timestamp: `A='$1 ~ /^[0-9]+$/ {if (!n++) {t=$1; a=$6}; e=$1; b=$6}'`, printing the sample count `n` with the rate | Take `NR==1` as the first sample, or compute a rate from a log that another process's notices can also write to |
+
+### Anti-pattern — host block assumes `zstd` and an exact mount destination (hpcperfstats01 2026-12-02)
+
+A block that checked moved `.tar.zst` files on the hpcperfstats01 host printed `command -v zstd tar` (only `/bin/tar` came back) and still ran `zstd -t` and `zstd -dc | tar -tvf -` in the background: every log read `zstd: command not found`, `zt=127`, `ps=127 2 0`. Earlier, `podman inspect` mounts were matched with `$2 == "/hpcperfstats"` while the destination is `/hpcperfstats/`, so the host path came back empty and a host `find` searched `/`. The site hosts have no `zstd`; the pipeline image does.
+
+| Do | Don't |
+|----|-------|
+| Run `zstd` / `tar` checks in the pipeline image: `I=$(podman inspect "$C" --format '{{.Image}}')`, then `podman run -d --rm --network none --user 0 --entrypoint bash -v "$T:/t:ro" -v "$O:/o" "$I" -c '...'` (add `,z` to both volumes when `getenforce` is `Enforcing`), writing one result line per file with `zt=` and `${PIPESTATUS[*]}` | Call `zstd` on a site host, or print `command -v` and carry on when it is missing |
+| Branch on a host tool before using it (`if command -v X >/dev/null; then ...; else echo "NO X"; fi`; never `exit` in a paste block, it closes the operator's shell) | Treat `command -v` output as information only |
+| Map a container path to the host with the trailing slash stripped (`{d = $2; sub(/\/$/, "", d)}`) and print `NOT FOUND` when nothing matched; a host path known from the operator (for example `/data/hpcperfstats_data/site_data/daily_archive` on hpcperfstats01) beats a lookup | Compare `$2` to `/hpcperfstats` exactly, or run `find` on an empty or guessed path |
+
 ### Anti-pattern — GPU node discovery commands (GPU field response, 2026-11-18)
 
 Four GPU-node commands failed on real nodes during the GPU discovery round:
