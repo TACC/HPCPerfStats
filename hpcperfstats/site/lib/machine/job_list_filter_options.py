@@ -88,6 +88,7 @@ def _distinct_major_state_keys(queryset: Any) -> Any:
     queryset.exclude(state__isnull=True)
     .exclude(state="")
     .values_list("state", flat=True)
+    .order_by()
     .distinct()
   )
   return major_state_options_from_raw(raw_states)

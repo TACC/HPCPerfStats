@@ -13,6 +13,7 @@ from django.db.models import Q
 from django.test.utils import CaptureQueriesContext
 
 from hpcperfstats.site.lib.machine.job_list_filter_options import (
+  _distinct_major_state_keys,
   _distinct_string_values,
 )
 from hpcperfstats.site.lib.machine.models import job_data
@@ -101,6 +102,31 @@ def test_distinct_on_empty_result_set_returns_no_values(visible):
   )
 
   assert _distinct_string_values(visible(), "username") == ([], False)
+
+
+@pytest.mark.django_db
+def test_state_options_ignore_the_job_list_order():
+  # The job-list builder hands over a queryset ordered by -end_time; DISTINCT
+  # then ran over (state, end_time), one row per job, and timed out for staff
+  # (3.3M jobs, hpcperfstats01 2026-12-02).
+  with connection.cursor() as cur:
+    cur.execute(
+      "INSERT INTO job_data (jid, submit_time, start_time, end_time,"
+      " username, state, host_list)"
+      " SELECT g::text, now(), now(), now() - g * interval '1 minute',"
+      " 'u1', CASE WHEN g %% %s = 0 THEN 'COMPLETED' ELSE 'CANCELLED' END,"
+      " ARRAY['n1'] FROM generate_series(1, 50) g",
+      [2],
+    )
+  ordered = job_data.objects.order_by("-end_time")
+
+  with CaptureQueriesContext(connection) as ctx:
+    states = _distinct_major_state_keys(ordered)
+
+  assert states == ["completed", "canceled"]
+  with connection.cursor() as cur:
+    cur.execute(ctx.captured_queries[0]["sql"])
+    assert len(cur.fetchall()) == 2
 
 
 @pytest.mark.django_db

@@ -56,7 +56,8 @@ def test_build_job_list_filter_options_facets_per_dimension():
     calls.append(exclude_header_dimension)
     qs = _string_dimension_qs()
     if exclude_header_dimension == "state":
-      qs.values_list.return_value.distinct.return_value = [
+      inner = qs.values_list.return_value.order_by.return_value
+      inner.distinct.return_value = [
         "COMPLETED",
         "CANCELLED by 123",
         "RUNNING",
