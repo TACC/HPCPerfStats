@@ -17,6 +17,7 @@ and the hardware-error **catalog** (coverage vs reviewer classes — not a new c
 | `lib/profiler_lines.py` | `metric-profiler:` journal parser for the optional `--profile-collectors` leg |
 | `lib/stats.py`, `collector_matrix.py`, `driver_map.py`, `schedule.py`, `leg_summary.py`, `profile_report.py` | statistics, per-driver table, report |
 | `bin/summarize_profile.py`, `bin/aggregate_profiles.py` | rebuild a report; cross-architecture CSV/Markdown/LaTeX |
+| `bin/run_memory_soak.sh` | memory soak of one build under the unit's cgroup cap with a refused broker (`--rss-max-kib`, `--mem-current-max-mib`, `--dd-load`; `--sighup-every`, repeatable `--conf-line`, `--shm-type` for reload and DCGM fault soaks); writes `verdict.txt` (`--help`) |
 
 **Runbook:** [RUNBOOK.md](RUNBOOK.md)
 

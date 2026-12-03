@@ -25,13 +25,15 @@ def _run(*args: str, **kw) -> subprocess.CompletedProcess:
 
 def _write_run(d: Path, rows: list[tuple], meta: dict[str, str] | None = None,
                noise: bool = True) -> Path:
-    """rows: (offset_s, rss_kib, mem_current, high, max). Non-numeric lines are interleaved."""
+    """rows: (offset_s, rss_kib, mem_current, high, max[, shm_rows, shm_sentinel_rows,
+    shm_codes]). Non-numeric lines are interleaved."""
     d.mkdir(parents=True, exist_ok=True)
     lines = [HEADER]
     if noise:
         lines.append("nohup: ignoring input")
-    for i, (off, rss, mc, high, mx) in enumerate(rows):
-        lines.append(f"{START + off} {rss} {mc} {high} {mx} 0 {i} {i * 65536}")
+    for i, (off, rss, mc, high, mx, *shm) in enumerate(rows):
+        lines.append(" ".join(str(x) for x in (START + off, rss, mc, high, mx, 0, i, i * 65536,
+                                               *shm)))
         if noise and i == len(rows) // 2:
             lines.append("# 1800003600 logger note 99999999")
     (d / "samples.tsv").write_text("\n".join(lines) + "\n")
@@ -59,17 +61,32 @@ def test_help_names_cap_and_criteria():
     r = _run("--help")
     assert r.returncode == 0
     for s in ("MemoryAccounting=yes", "MemoryHigh=256M", "MemoryMax=512M", "SOAK_PASS",
-              "SOAK_FAIL", "--evaluate", "--dd-load", "--rss-max-kib", "Broker return"):
+              "SOAK_FAIL", "--evaluate", "--dd-load", "--rss-max-kib", "Broker return",
+              "--mem-current-max-mib", "--conf-line", "--sighup-every", "--shm-type",
+              "sighups_sent", "shm_recovered", "shm_fault_fired", "dcgm_v2_starts",
+              "dcgm_attach_failures", "A100", "--shm-type nvidia_gpu",
+              "debug_fault_inject dcgm_fetch@60+30"):
         assert s in r.stdout
+
+
+_RUN = ("--binary", "/bin/true", "--rss-max-kib", "1")
 
 
 @pytest.mark.parametrize("args, msg", [
     ((), "--binary is required"),
     (("--binary", "/bin/true"), "--rss-max-kib is required"),
-    (("--binary", "/bin/true", "--rss-max-kib", "1", "--duration", "5x"), "bad --duration"),
-    (("--binary", "/bin/true", "--rss-max-kib", "1", "--interval", "0"), "--interval must be"),
+    (_RUN + ("--duration", "5x"), "bad --duration"),
+    (_RUN + ("--interval", "0"), "--interval must be"),
     (("--out",), "--out needs a value"),
     (("--nope",), "unknown argument"),
+    (_RUN + ("--mem-current-max-mib", "0"), "--mem-current-max-mib must be a positive integer"),
+    (_RUN + ("--mem-current-max-mib", "6x"), "--mem-current-max-mib must be a positive integer"),
+    (_RUN + ("--sighup-every", "0"), "--sighup-every must be a positive integer"),
+    (_RUN + ("--sighup-every", "1m"), "--sighup-every must be a positive integer"),
+    (_RUN + ("--shm-type", "nvidia gpu"), "--shm-type must be a type name"),
+    (_RUN + ("--shm-type", "../x"), "--shm-type must be a type name"),
+    (_RUN + ("--conf-line", "a\nb"), "--conf-line must be one line"),
+    (_RUN + ("--conf-line",), "--conf-line needs a value"),
 ])
 def test_usage_errors_exit_2(args, msg):
     r = _run(*args)
@@ -138,6 +155,148 @@ def test_rss_bound_from_cli_overrides_meta_and_is_required(tmp_path):
     assert r.returncode == 1 and "no RssAnon bound" in r.stderr
 
 
+def test_mem_current_bound_default_cli_and_meta(tmp_path):
+    rows = _flat(mc=100 * MIB)
+    d = _write_run(tmp_path / "default", rows)
+    assert _run("--evaluate", str(d)).returncode == 1
+    assert _line(d, "memory_current_max_bytes") == \
+        f"memory_current_max_bytes {100 * MIB} (limit < {64 * MIB}) FAIL"
+    assert _run("--evaluate", str(d), "--mem-current-max-mib", "128").returncode == 0
+    assert _line(d, "memory_current_max_bytes").endswith(f"(limit < {128 * MIB}) PASS")
+    d = _write_run(tmp_path / "meta", rows, {"mem_current_max_mib": "128"})
+    assert _run("--evaluate", str(d)).returncode == 0
+    # The CLI bound wins over run.meta.
+    assert _run("--evaluate", str(d), "--mem-current-max-mib", "96").returncode == 1
+
+
+def test_sighups_sent_criterion(tmp_path):
+    d = _write_run(tmp_path / "ok", _flat(), {"sighup_every_s": "40", "sighups_sent": "3"})
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert _line(d, "sighups_sent") == "sighups_sent 3 (limit >= 1) PASS"
+    d = _write_run(tmp_path / "none", _flat(), {"sighup_every_s": "40", "sighups_sent": "0"})
+    assert _run("--evaluate", str(d)).returncode == 1
+    assert _line(d, "sighups_sent") == "sighups_sent 0 (limit >= 1) FAIL"
+    d = _write_run(tmp_path / "lost", _flat(), {"sighup_every_s": "40"})
+    assert _run("--evaluate", str(d)).returncode == 1
+    assert _line(d, "sighups_sent") == "sighups_sent NOT_MEASURED FAIL"
+    # Without --sighup-every there is no reload criterion.
+    d = _write_run(tmp_path / "off", _flat())
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert not [x for x in _verdict(d) if x.startswith("sighups_sent")]
+
+
+def _shm_rows(windows: set[int], last_rows: int = 2, last_sent: int = 0) -> list[tuple]:
+    """Flat run with nvidia_gpu shm columns; intervals in WINDOWS show sentinel rows."""
+    rows = []
+    flat = _flat()
+    for i, r in enumerate(flat):
+        if i == len(flat) - 1:
+            shm = (last_rows, last_sent, "-7" if last_sent else "-")
+        elif i in windows:
+            shm = (2, 2, "-3,-7")
+        else:
+            shm = (2, 0, "-")
+        rows.append(r + shm)
+    return rows
+
+
+FAULT = {"shm_type": "nvidia_gpu", "fault_inject": "yes"}
+
+
+def test_shm_fault_fired_and_recovered_passes(tmp_path):
+    rows = _shm_rows({100, 101, 400})
+    rows[200] = rows[200][:5] + (2, 1, "-9")
+    d = _write_run(tmp_path / "run", rows, FAULT)
+    r = _run("--evaluate", str(d))
+    assert r.returncode == 0, r.stdout
+    assert _line(d, "shm_recovered") == \
+        "shm_recovered nvidia_gpu last interval rows 2 sentinel_rows 0 PASS"
+    assert _line(d, "shm_fault_fired") == \
+        "shm_fault_fired nvidia_gpu intervals_with_sentinel_rows 4 of 721 codes -3,-7,-9 " \
+        "(limit >= 1) PASS"
+
+
+@pytest.mark.parametrize("name, rows, meta", [
+    ("shm_recovered", _shm_rows({100}, last_sent=1), FAULT),
+    ("shm_recovered", _shm_rows({100}, last_rows=0), FAULT),
+    ("shm_fault_fired", _shm_rows(set()), FAULT),
+    ("shm_recovered", [r[:5] + ("NA", "NA", "NA") for r in _flat()], FAULT),
+    # A run logged without --shm-type has no shm columns.
+    ("shm_recovered", _flat(), FAULT),
+])
+def test_shm_criteria_fail(tmp_path, name, rows, meta):
+    d = _write_run(tmp_path / "run", rows, meta)
+    assert _run("--evaluate", str(d)).returncode == 1
+    assert _line(d, name).endswith(" FAIL")
+
+
+def test_shm_not_measured_and_no_fault_inject(tmp_path):
+    d = _write_run(tmp_path / "na", [r[:5] + ("NA", "NA", "NA") for r in _flat()], FAULT)
+    _run("--evaluate", str(d))
+    assert _line(d, "shm_recovered") == \
+        "shm_recovered nvidia_gpu NOT_MEASURED (no DEBUG /dev/shm fast mirror) FAIL"
+    # Without debug_fault_inject the sentinel count is reported, not judged.
+    d = _write_run(tmp_path / "nofault", _shm_rows({5}),
+                   {"shm_type": "nvidia_gpu", "fault_inject": "no"})
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert "shm_sentinel_intervals nvidia_gpu 1 of 721 codes -3,-7 (no fault injection)" \
+        in _verdict(d)
+    assert not [x for x in _verdict(d) if x.startswith("shm_fault_fired")]
+    # --shm-type on the command line enables the criteria for a run logged with the columns.
+    d = _write_run(tmp_path / "cli", _shm_rows(set(), last_sent=1))
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert _run("--evaluate", str(d), "--shm-type", "nvidia_gpu").returncode == 1
+
+
+V2 = "DCGM embedded engine started (v2, 12 unused modules denied)"
+ATTACH = "ERROR: DCGM attach failed (embedded or 127.0.0.1 hostengine): Error\n"
+
+
+def _with_log(d: Path, starts: int, failures: int = 0, other: str = "") -> Path:
+    (d / "daemon.log").write_text(other + f"info: {V2}\n" * starts + ATTACH * failures)
+    return d
+
+
+def _clean_shm_run(d: Path, meta: dict[str, str] | None = None) -> Path:
+    m = {"shm_type": "nvidia_gpu", "fault_inject": "no", "sighup_every_s": "40",
+         "sighups_sent": "3"}
+    m.update(meta or {})
+    return _write_run(d, _shm_rows(set()), m)
+
+
+def test_dcgm_log_criteria_pass(tmp_path):
+    d = _with_log(_clean_shm_run(tmp_path / "run"), 4)
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 4 (limit >= sighups_sent + 1 = 4) PASS"
+    assert _line(d, "dcgm_attach_failures") == "dcgm_attach_failures 0 (limit 0) PASS"
+
+
+@pytest.mark.parametrize("starts, failures, name", [
+    (3, 0, "dcgm_v2_starts"),
+    (4, 1, "dcgm_attach_failures"),
+    (0, 2, "dcgm_v2_starts"),
+])
+def test_dcgm_log_criteria_fail(tmp_path, starts, failures, name):
+    d = _with_log(_clean_shm_run(tmp_path / "run"), starts, failures)
+    assert _run("--evaluate", str(d)).returncode == 1
+    assert _line(d, name).endswith(" FAIL")
+
+
+def test_dcgm_log_na_without_dcgm_lines_or_log(tmp_path):
+    d = _with_log(_clean_shm_run(tmp_path / "run"), 0, 0, other="Enabled types: cpu mem\n")
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert "dcgm_v2_starts n/a (no DCGM start or attach lines in daemon.log)" in _verdict(d)
+    assert not [x for x in _verdict(d) if x.startswith("dcgm_attach_failures")]
+    d = _clean_shm_run(tmp_path / "nolog")
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert not [x for x in _verdict(d) if x.startswith("dcgm_")]
+    # Without --sighup-every one start (the daemon's own) is enough.
+    d = _with_log(_clean_shm_run(tmp_path / "noreload", {"sighup_every_s": None,
+                                                         "sighups_sent": None}), 1)
+    assert _run("--evaluate", str(d)).returncode == 0
+    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 1 (limit >= sighups_sent + 1 = 1) PASS"
+
+
 def _exe(path: Path, body: str) -> Path:
     path.write_text("#!/bin/bash\n" + body + "\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -194,3 +353,99 @@ def test_open_broker_port_is_refused(tmp_path):
         r = _run("--binary", "/bin/true", "--rss-max-kib", "1", "--broker-port",
                  str(s.getsockname()[1]), "--out", str(tmp_path / "o"))
     assert r.returncode == 1 and "accepts connections" in r.stderr
+
+
+STUB_DAEMON = """\
+import os, signal, sys, time
+print(' '.join(sys.argv[1:]), flush=True)
+shm = os.environ['HPCPERFSTATS_DEBUG_SHM_DIR']
+hups = os.environ['HUP_LOG']
+V2 = 'DCGM embedded engine started (v2, 12 unused modules denied)'
+def hup(*_):
+    with open(hups, 'a') as f:
+        f.write('hup\\n')
+    print(V2, flush=True)
+signal.signal(signal.SIGHUP, hup)
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+print(V2, flush=True)
+os.makedirs(shm, mode=0o700, exist_ok=True)
+while 'NO_SHM' in os.environ:
+    time.sleep(0.2)
+while True:
+    with open(shm + '/fast.tmp', 'w') as f:
+        f.write('1800000000.000000 - host\\nnvidia_gpu 0 @fast 10 -3\\n'
+                'nvidia_gpu 1 @fast -9 -3\\nhost_mem mem @fast -3 -3\\n')
+    os.rename(shm + '/fast.tmp', shm + '/fast')
+    time.sleep(0.2)
+"""
+
+
+def test_short_run_with_reloads_conf_lines_and_shm(tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    _exe(stubs / "systemd-run", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
+    daemon = tmp_path / "hpcperfstatsd"
+    daemon.write_text(f"#!{sys.executable}\n{STUB_DAEMON}")
+    daemon.chmod(0o755)
+    out = tmp_path / "out"
+    hup_log = tmp_path / "hups"
+    env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", HUP_LOG=str(hup_log))
+    r = _run("--binary", str(daemon), "--rss-max-kib", "65536", "--duration", "6s",
+             "--interval", "1", "--baseline", "0", "--broker-port", str(_refused_port()),
+             "--sighup-every", "1", "--shm-type", "nvidia_gpu", "--mem-current-max-mib", "4096",
+             "--conf-line", "debug_fault_inject dcgm_fetch@60+30",
+             "--conf-line", "disable_types ib", "--out", str(out), env=env)
+    conf = (out / "soak.conf").read_text()
+    assert conf.endswith("debug_fault_inject dcgm_fetch@60+30\ndisable_types ib\n")
+    meta = (out / "run.meta").read_text().splitlines()
+    sent = int(next(x for x in meta if x.startswith("sighups_sent="))[13:])
+    # The loop waits SEC before the first reload and sends none in the last SEC.
+    assert sent >= 2
+    assert sent == len(hup_log.read_text().splitlines())
+    assert len((out / "sighups.log").read_text().splitlines()) == sent
+    for s in ("sighup_every_s=1", "shm_type=nvidia_gpu", "fault_inject=yes",
+              "mem_current_max_mib=4096", "end_reason=completed",
+              "conf_line=debug_fault_inject dcgm_fetch@60+30", "conf_line=disable_types ib"):
+        assert s in meta
+    shm_dir = next(x for x in meta if x.startswith("shm_dir="))[8:]
+    assert shm_dir.startswith("/dev/shm/hpcperfstats-soak-")
+    assert not os.path.exists(shm_dir)
+    assert (out / "shm_final" / "fast").is_file()
+    samples = [x.split() for x in (out / "samples.tsv").read_text().splitlines()
+               if x[:1].isdigit()]
+    assert len(samples) >= 2 and all(len(x) == 11 for x in samples)
+    # host_mem rows are another type; one of the two nvidia_gpu rows is all sentinels.
+    assert samples[-1][8:] == ["2", "1", "-3,-9"]
+    v = _verdict(out)
+    assert _line(out, "sighups_sent") == f"sighups_sent {sent} (limit >= 1) PASS"
+    assert _line(out, "dcgm_v2_starts") == \
+        f"dcgm_v2_starts {sent + 1} (limit >= sighups_sent + 1 = {sent + 1}) PASS"
+    assert _line(out, "dcgm_attach_failures").endswith(" PASS")
+    assert _line(out, "shm_fault_fired").endswith(" PASS")
+    # The stub never recovers, and runs outside a capped cgroup.
+    assert _line(out, "shm_recovered").endswith(" FAIL")
+    assert r.returncode == 1 and v[0] == "SOAK_FAIL"
+    assert not (out / ".stop").exists()
+
+
+def test_shm_columns_na_without_mirror(tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    _exe(stubs / "systemd-run", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
+    daemon = tmp_path / "hpcperfstatsd"
+    daemon.write_text(f"#!{sys.executable}\n{STUB_DAEMON}")
+    daemon.chmod(0o755)
+    out = tmp_path / "out"
+    env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", HUP_LOG=str(tmp_path / "h"),
+               NO_SHM="1")
+    _run("--binary", str(daemon), "--rss-max-kib", "65536", "--duration", "5s",
+         "--interval", "1", "--baseline", "0", "--broker-port", str(_refused_port()),
+         "--shm-type", "nvidia_gpu", "--out", str(out), env=env)
+    lines = (out / "samples.tsv").read_text().splitlines()
+    assert lines[0].endswith(" spool_bytes shm_rows shm_sentinel_rows shm_codes")
+    samples = [x.split() for x in lines if x[:1].isdigit()]
+    assert samples and all(x[8:] == ["NA", "NA", "NA"] for x in samples)
+    assert _line(out, "shm_recovered") == \
+        "shm_recovered nvidia_gpu NOT_MEASURED (no DEBUG /dev/shm fast mirror) FAIL"
+    meta = (out / "run.meta").read_text()
+    assert "fault_inject=no" in meta and "sighups_sent" not in meta

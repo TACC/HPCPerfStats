@@ -89,6 +89,7 @@ Page cache from spool writes counts against the cap, so the spool starts writeba
 After an OOM kill `Restart=always` restarts the daemon; the spool survives and only the RAM window is lost.
 A memory claim about the daemon (RSS or the unit's `memory.current` under an outage) needs a run of `measurement/bin/run_memory_soak.sh`, which runs a build under the same cap with a refused broker and writes `verdict.txt`.
 On cgroup v1 run it as root: a `--user` scope gets no memory controller there and reports `cap_applied=no`.
+For a GPU node, run a DEBUG build with `--sighup-every SEC` (periodic conf reloads), `--conf-line 'debug_fault_inject dcgm_fetch@60+30'` (re-armed on every reload), `--shm-type nvidia_gpu` (rows and sentinel rows from the DEBUG `/dev/shm` mirror, DCGM start and attach lines in `daemon.log`) and `--mem-current-max-mib N`; `run_memory_soak.sh --help` lists the criteria and an A100 example.
 
 ## Build and test
 
