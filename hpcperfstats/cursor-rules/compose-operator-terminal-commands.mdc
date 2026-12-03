@@ -446,6 +446,14 @@ A block that checked moved `.tar.zst` files on the hpcperfstats01 host printed `
 | Branch on a host tool before using it (`if command -v X >/dev/null; then ...; else echo "NO X"; fi`; never `exit` in a paste block, it closes the operator's shell) | Treat `command -v` output as information only |
 | Map a container path to the host with the trailing slash stripped (`{d = $2; sub(/\/$/, "", d)}`) and print `NOT FOUND` when nothing matched; a host path known from the operator (for example `/data/hpcperfstats_data/site_data/daily_archive` on hpcperfstats01) beats a lookup | Compare `$2` to `/hpcperfstats` exactly, or run `find` on an empty or guessed path |
 
+### Anti-pattern — redirect after an `&&`/`||` list (hpcperfstats02 2026-12-02)
+
+A detached placement ran `podman exec -d ... sh -c "$P >/tmp/place.log 2>&1"` with `P='a && b && c || { echo FAIL; rm -f part; }'`. A redirect binds to the last simple command or group only, so the log existed only when the `||` branch ran; on success the operator's `tail -f /tmp/place.log` failed with `No such file or directory`.
+
+| Do | Don't |
+|----|-------|
+| Group the whole list before redirecting: `sh -c "{ $P; } >/tmp/x.log 2>&1"`, and end the list with an explicit `echo OK` / `echo FAIL` so the log always gets a verdict line; test that the success path writes the log | Append `>log` after `a && b || c`, or test only the failure branch of a detached block |
+
 ### Anti-pattern — GPU node discovery commands (GPU field response, 2026-11-18)
 
 Four GPU-node commands failed on real nodes during the GPU discovery round:
