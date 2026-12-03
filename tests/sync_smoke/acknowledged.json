@@ -5,21 +5,21 @@
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2025-02-05",
-      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
+      "reason": "moved back to daily_archive on 2026-12-02 from /data/hpcperfstats_db/temp_zst (left there by a manual month move); clears when the sweep re-checks it",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-07-06",
-      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
+      "reason": "moved back to daily_archive on 2026-12-02 from /data/hpcperfstats_db/temp_zst (left there by a manual month move); clears when the sweep re-checks it",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats01",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-07-21",
-      "reason": "sealed .tar.zst found in /data/hpcperfstats_db/temp_zst (left there by a manual month move); verify and move back to daily_archive",
+      "reason": "moved back to daily_archive on 2026-12-02 from /data/hpcperfstats_db/temp_zst (left there by a manual month move); clears when the sweep re-checks it",
       "expires": "2027-01-31"
     },
     {
@@ -40,14 +40,14 @@
       "host": "hpcperfstats02",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2022-02-22",
-      "reason": "integrity sweep marked failed; operator check pending",
+      "reason": "verified complete on 2026-12-02 (full tar listing 552 members, every exit 0); sweep false failure fixed in 42ced765, clears at the first sweep after deploy",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats02",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-08-29",
-      "reason": "integrity sweep marked failed; operator check pending",
+      "reason": "really damaged: zstd decodes cleanly but the tar inside ends early (tar: Unexpected EOF in archive after 4314 members, checked 2026-12-02); sealed 2026-09-02 from a truncated tar, no .tar or .tar.gz left to restore from",
       "expires": "2027-01-31"
     },
     {
@@ -61,14 +61,14 @@
       "host": "hpcperfstats03",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-05-22",
-      "reason": "integrity sweep marked failed; operator check pending",
+      "reason": "verified complete on 2026-12-02 (full tar listing 6161 members, every exit 0); sweep false failure fixed in 42ced765, clears at the first sweep after deploy",
       "expires": "2027-01-31"
     },
     {
       "host": "hpcperfstats04",
       "finding_id": "SYNC-INTEGRITY",
       "item": "2026-08-28",
-      "reason": "integrity sweep marked failed; operator check pending",
+      "reason": "verified complete on 2026-12-02 (full tar listing 10693 members, every exit 0); sweep false failure fixed in 42ced765, clears at the first sweep after deploy",
       "expires": "2027-01-31"
     }
   ]
