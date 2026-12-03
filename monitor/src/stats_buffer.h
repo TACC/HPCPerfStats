@@ -36,15 +36,17 @@ struct sf_ring_buffer {
   int d_count;              // # of stats deleted (accumulated)
   int s_count;              // # of successful sent stats (accumulated)
   int r_count;              // # of successful resent stats (accumulated)
-  int f_count;              // # of stats dumped in file (accumulated)
-  int l_count;              // # of stats loaded from file (accumulated)
+  int f_count;              // # of stats moved to the spool (accumulated)
 };
+
+struct stats_spool;
 
 int stats_buffer_open(struct stats_buffer *sf, const char *host, const char *port,
                       const char *queue, const char *user, const char *password);
 int stats_buffer_close(struct stats_buffer *sf);
 int stats_buffer_mark(struct stats_buffer *sf, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
+/* Appends the sample header and rows, then releases the payload's spare capacity. */
 int stats_buffer_collect(struct stats_buffer *sf);
 
 /*! Freeze sample header timestamp for a multi-payload burst; NULL clears.
@@ -52,22 +54,24 @@ int stats_buffer_collect(struct stats_buffer *sf);
 void stats_buffer_set_frozen_time(const struct timespec *ts);
 enum stats_row_tier stats_buffer_payload_row_tier(const struct stats_buffer *sf);
 int stats_wr_hdr(struct stats_buffer *sf);
-int stats_buffer_write_file(struct stats_buffer *sf, char *path);
 
-void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long max_runtime_us,
-                                int *processed_entries);
+/*! Send the RAM ring oldest first, then (sp and conn non-NULL) spooled records oldest first,
+ *  together within max_batches AMQP bodies and max_runtime_us (<= 0: no limit). A body holds a
+ *  `$` alone or up to RING_BATCH_ENTRIES (stats_buffer.c) samples under the soft max. Spooled records publish with conn's host,
+ *  port, queue and credentials and are committed only after their publish succeeds. w->status
+ *  keeps the last send status; processed_entries (may be NULL) counts the records sent. */
+void ring_buffer_resend_limited(struct sf_ring_buffer *w, struct stats_spool *sp,
+                                const struct stats_buffer *conn, int max_batches,
+                                long max_runtime_us, int *processed_entries);
 
+/*! Full ring: overwrite the oldest non-`$` entry, which becomes the newest; -1 when not allowed
+ *  or every entry is a `$` (the caller keeps sf). max_buffer_size -1: no cap. */
 int ring_buffer_insert(struct stats_buffer *sf, struct sf_ring_buffer *w, int max_buffer_size,
                        int allow_ring_buffer_overwrite);
 
-/*! Free the newest entries until at most keep (<= 0: none) remain; older entries keep their order. */
-void ring_buffer_truncate(struct sf_ring_buffer *w, int keep);
-
-/*! Append every dumpfile record to the ring. On failure (-1) nothing from the file stays queued. */
-int ring_buffer_load_file(FILE *sf_file, struct sf_ring_buffer *w, const char *host,
-                          const char *port, const char *queue, const char *user,
-                          const char *password, int max_buffer_size,
-                          int allow_ring_buffer_overwrite);
+/*! Append the oldest entries to the spool and free them until at most keep remain. Returns 0, or
+ *  the -errno of the failed append (that entry and the newer ones stay in the ring). */
+int ring_buffer_spill(struct sf_ring_buffer *w, struct stats_spool *sp, int keep);
 
 void stats_buffer_rmq_shutdown(void);
 void stats_buffer_runtime_caches_reset(void);

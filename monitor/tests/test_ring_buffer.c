@@ -1,9 +1,10 @@
 /*
  * Ring buffer / stats_buffer integration tests (STATS_BUFFER_TEST_SEND_HOOK in stats_buffer_rmq.c).
- * Exercises ring_buffer_insert, ring_buffer_resend_limited, ring_buffer_load_file,
- * ring_buffer_truncate without a live broker.
+ * Exercises ring_buffer_insert, ring_buffer_spill and ring_buffer_resend_limited (RAM ring, then
+ * a real stats_spool under TMPDIR) without a live broker.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,13 @@
 #include "stats.h"
 #include "stats_buffer.h"
 #include "stats_buffer_rows.h"
+#include "stats_spool.h"
+#include "test_rm_tree.h"
 #include "test_stats_buffer_collect_stubs.h"
+
+/* test_ring_buffer_stubs.c (-Wl,--wrap=free) */
+void test_free_watch(const void *a, const void *b);
+unsigned test_free_watched_count(void);
 
 char jobid[80] = "-";
 double send_freq = 1.0;
@@ -24,6 +31,8 @@ processor_t processor = PROCESSOR_UNKNOWN;
 
 static unsigned g_send_hook_calls;
 static char *g_last_payload;
+/* Every published body, each followed by '|'. */
+static char g_sent_log[1024];
 /* When >= 0, return -1 from hook after this many successful invocations (for failure-path tests). */
 static int g_fail_after_n = -1;
 
@@ -35,21 +44,13 @@ int stats_buffer_test_send_hook(struct stats_buffer *sf)
   g_send_hook_calls++;
   if (g_fail_after_n >= 0 && (int)g_send_hook_calls > g_fail_after_n)
     return -1;
+  {
+    size_t used = strlen(g_sent_log);
+
+    assert(snprintf(g_sent_log + used, sizeof(g_sent_log) - used, "%s|", g_last_payload) <
+           (int)(sizeof(g_sent_log) - used));
+  }
   return 0;
-}
-
-/* With -Wl,--wrap=calloc, a positive count makes the Nth calloc from now return NULL. Ring node
- * allocation is the only calloc on the load path. */
-static int g_calloc_fail_at;
-
-void *__real_calloc(size_t n, size_t size);
-void *__wrap_calloc(size_t n, size_t size);
-
-void *__wrap_calloc(size_t n, size_t size)
-{
-  if (g_calloc_fail_at > 0 && --g_calloc_fail_at == 0)
-    return NULL;
-  return __real_calloc(n, size);
 }
 
 static void reset_hook(void)
@@ -58,6 +59,7 @@ static void reset_hook(void)
   free(g_last_payload);
   g_last_payload = NULL;
   g_fail_after_n = -1;
+  g_sent_log[0] = '\0';
 }
 
 static struct stats_buffer *make_payload_buf(const char *payload)
@@ -86,8 +88,53 @@ static void free_payload_buf(struct stats_buffer *sf)
 static void drain_ring(struct sf_ring_buffer *w)
 {
   reset_hook();
-  ring_buffer_resend_limited(w, -1, -1, NULL);
+  ring_buffer_resend_limited(w, NULL, NULL, -1, -1, NULL);
   assert(w->q_count == 0);
+}
+
+static struct stats_spool *open_test_spool(char *dir, size_t dir_len)
+{
+  const char *tmp = getenv("TMPDIR");
+  struct stats_spool_config cfg = {0};
+  struct stats_spool *sp;
+
+  assert(snprintf(dir, dir_len, "%s/test_ring_spool.XXXXXX",
+                  tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp") < (int)dir_len);
+  assert(mkdtemp(dir) != NULL);
+  cfg.dir = dir;
+  cfg.record_cap = 100;
+  sp = stats_spool_open(&cfg);
+  assert(sp != NULL);
+  return sp;
+}
+
+static void close_test_spool(struct stats_spool *sp, const char *dir)
+{
+  assert(stats_spool_close(sp) == 0);
+  assert(test_rm_tree(dir) == 0);
+}
+
+static unsigned long spooled_count(const struct stats_spool *sp)
+{
+  struct stats_spool_counters c;
+
+  stats_spool_get_counters(sp, &c);
+  return c.spooled;
+}
+
+/* Ring payloads from q_first to q, each followed by '|'. */
+static void ring_order(const struct sf_ring_buffer *w, char *out, size_t out_len)
+{
+  const struct sf_queue *node = w->q_first;
+  size_t used = 0;
+
+  out[0] = '\0';
+  for (int i = 0; i < w->q_count; i++, node = node->forward) {
+    int n = snprintf(out + used, out_len - used, "%s|", node->sf->sf_data);
+
+    assert(n > 0 && (size_t)n < out_len - used);
+    used += (size_t)n;
+  }
 }
 
 static void test_insert_empty_and_append(void)
@@ -114,13 +161,60 @@ static void test_insert_full_no_overwrite(void)
   drain_ring(&w);
 }
 
+/* The replaced entry's payload and buffer are both freed (the overwrite once leaked them). */
 static void test_insert_full_overwrite(void)
 {
   struct sf_ring_buffer w;
+  struct stats_buffer *old = make_payload_buf("a\n");
+
   memset(&w, 0, sizeof(w));
-  assert(ring_buffer_insert(make_payload_buf("a\n"), &w, 1, 1) == 0);
+  assert(ring_buffer_insert(old, &w, 1, 1) == 0);
+  test_free_watch(old, old->sf_data);
   assert(ring_buffer_insert(make_payload_buf("b\n"), &w, 1, 1) == 0);
+  assert(test_free_watched_count() == 2u);
+  test_free_watch(NULL, NULL);
   assert(w.q_count == 1);
+  assert(w.d_count == 1);
+  assert(strcmp(w.q_first->sf->sf_data, "b\n") == 0);
+  drain_ring(&w);
+}
+
+/* Overwriting behind a `$` head relinks the new entry as the newest; the order is kept. */
+static void test_insert_overwrite_schema_head_keeps_order(void)
+{
+  struct sf_ring_buffer w;
+  char order[256];
+
+  memset(&w, 0, sizeof(w));
+  assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, 3, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("a\n"), &w, 3, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("b\n"), &w, 3, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("c\n"), &w, 3, 1) == 0);
+  assert(w.q_count == 3);
+  ring_order(&w, order, sizeof(order));
+  assert(strcmp(order, "$hdr\n|b\n|c\n|") == 0);
+  assert(strcmp(w.q->sf->sf_data, "c\n") == 0);
+  reset_hook();
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  assert(strcmp(g_sent_log, "$hdr\n|b\nc\n|") == 0);
+}
+
+/* The only non-`$` entry is already the newest: its payload is swapped in place. */
+static void test_insert_overwrite_victim_is_newest(void)
+{
+  struct sf_ring_buffer w;
+  char order[256];
+
+  memset(&w, 0, sizeof(w));
+  assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, 2, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("x\n"), &w, 2, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("y\n"), &w, 2, 1) == 0);
+  ring_order(&w, order, sizeof(order));
+  assert(strcmp(order, "$hdr\n|y\n|") == 0);
+  assert(w.q == w.q_first->forward && w.q->forward == w.q_first);
+  assert(ring_buffer_insert(make_payload_buf("z\n"), &w, 2, 1) == 0);
+  ring_order(&w, order, sizeof(order));
+  assert(strcmp(order, "$hdr\n|z\n|") == 0);
   drain_ring(&w);
 }
 
@@ -169,7 +263,7 @@ static void test_resend_single_drains(void)
   memset(&w, 0, sizeof(w));
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -183,7 +277,7 @@ static void test_resend_batch_merge(void)
   assert(ring_buffer_insert(make_payload_buf("1.0 job host a\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host b\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host c\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -197,7 +291,7 @@ static void test_resend_schema_then_stats(void)
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf(" $hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 2u);
 }
@@ -211,7 +305,7 @@ static void test_resend_stops_on_send_failure(void)
   g_fail_after_n = 1;
   assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 j h x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.status != 0);
   assert(w.q_count == 1);
   drain_ring(&w);
@@ -228,12 +322,12 @@ static void test_resend_limited_batches(void)
   for (int i = 0; i < 5; i++)
     assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
 
-  ring_buffer_resend_limited(&w, 1, -1, &processed);
+  ring_buffer_resend_limited(&w, NULL, NULL, 1, -1, &processed);
   assert(processed > 0);
   assert(w.q_count > 0);
   assert(g_send_hook_calls == 1u);
 
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
 }
 
@@ -269,7 +363,7 @@ static void test_resend_soft_max_splits_multi_message(void)
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p3), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 3u);
@@ -288,104 +382,104 @@ static void test_resend_soft_max_allows_merge_under_cap(void)
   stats_buffer_rmq_test_set_soft_max_bytes(50);
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 1u);
   assert(strcmp(g_last_payload, "aaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbb\n") == 0);
   stats_buffer_rmq_test_set_soft_max_bytes(0);
 }
 
-static void test_load_file_two_records(void)
+/* Spill moves the oldest entries to the spool until the RAM window holds keep entries. */
+static void test_spill_keeps_ram_window(void)
 {
+  char dir[512];
+  struct stats_spool *sp = open_test_spool(dir, sizeof(dir));
   struct sf_ring_buffer w;
-  FILE *f = tmpfile();
-  assert(f != NULL);
-  assert(fputs("line1\n", f) >= 0);
-  assert(fputs("\n", f) >= 0);
-  assert(fputs("line2\n", f) >= 0);
-  rewind(f);
-  memset(&w, 0, sizeof(w));
-  assert(ring_buffer_load_file(f, &w, "127.0.0.1", "5672", "q", "u", "p", -1, 1) == 0);
-  /* Two records: line1 block, blank separator, line2 block; final insert flushes last. */
-  assert(w.q_count == 2);
-  assert(w.l_count == 2);
-  fclose(f);
-  drain_ring(&w);
-}
+  struct stats_buffer *conn = make_payload_buf("");
+  char order[256];
+  char payload[32];
 
-static void test_load_file_leading_blank_skipped(void)
-{
-  struct sf_ring_buffer w;
-  FILE *f = tmpfile();
-  assert(f != NULL);
-  assert(fputs("\n\n", f) >= 0);
-  assert(fputs("a\n", f) >= 0);
-  /* No blank line after the record: only the final ring_buffer_insert flushes "a". */
-  rewind(f);
   memset(&w, 0, sizeof(w));
-  assert(ring_buffer_load_file(f, &w, "127.0.0.1", "5672", "q", "u", "p", -1, 1) == 0);
-  assert(w.q_count == 1);
-  fclose(f);
-  drain_ring(&w);
-}
+  for (int i = 0; i < 5; i++) {
+    snprintf(payload, sizeof(payload), "s%d\n", i);
+    assert(ring_buffer_insert(make_payload_buf(payload), &w, -1, 1) == 0);
+  }
+  assert(ring_buffer_spill(&w, sp, 3) == 0);
+  assert(w.q_count == 3 && w.f_count == 2);
+  assert(spooled_count(sp) == 2);
+  ring_order(&w, order, sizeof(order));
+  assert(strcmp(order, "s2\n|s3\n|s4\n|") == 0);
 
-static void test_load_file_open_fails(void)
-{
-  struct sf_ring_buffer w;
-  FILE *f = tmpfile();
-  memset(&w, 0, sizeof(w));
-  assert(ring_buffer_load_file(f, &w, NULL, "5672", "q", "u", "p", -1, 1) == -1);
-  fclose(f);
-}
+  /* At the window nothing moves; a failed append leaves the entry in RAM. */
+  assert(ring_buffer_spill(&w, sp, 3) == 0);
+  assert(spooled_count(sp) == 2);
+  assert(ring_buffer_spill(&w, NULL, 0) == -EINVAL);
+  assert(w.q_count == 3 && w.f_count == 2);
 
-/* Entries queued before a failed load stay; nothing from the file does. */
-static void test_load_file_partial_failure_rolls_back(void)
-{
-  struct sf_ring_buffer w;
-  FILE *f = tmpfile();
-  assert(f != NULL);
-  assert(fputs("r1\n\nr2\n\nr3\n", f) >= 0);
-  rewind(f);
-  memset(&w, 0, sizeof(w));
+  /* Drain: the RAM window goes out first, then the spooled records. */
   reset_hook();
-  assert(ring_buffer_insert(make_payload_buf("$ old\n"), &w, -1, 1) == 0);
-  /* r1 links a ring node; the node calloc for r2 fails. */
-  g_calloc_fail_at = 2;
-  assert(ring_buffer_load_file(f, &w, "127.0.0.1", "5672", "q", "u", "p", -1, 1) == -1);
-  g_calloc_fail_at = 0;
-  fclose(f);
-  assert(w.q_count == 1);
-  assert(w.l_count == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
-  assert(g_send_hook_calls == 1u);
-  assert(strcmp(g_last_payload, "$ old\n") == 0);
+  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  assert(strcmp(g_sent_log, "s2\ns3\ns4\n|s0\ns1\n|") == 0);
+  assert(w.q_count == 0 && stats_spool_empty(sp));
+  free_payload_buf(conn);
+  close_test_spool(sp, dir);
 }
 
-static void test_truncate_drops_newest(void)
+/* The RAM ring (with a fresh `$`) is sent before the spool, and both share one budget. */
+static void test_resend_ring_before_spool(void)
 {
+  char dir[512];
+  struct stats_spool *sp = open_test_spool(dir, sizeof(dir));
   struct sf_ring_buffer w;
+  struct stats_buffer *conn = make_payload_buf("");
+  int processed = 0;
 
   memset(&w, 0, sizeof(w));
-  reset_hook();
-  assert(ring_buffer_insert(make_payload_buf("a\n"), &w, -1, 1) == 0);
-  assert(ring_buffer_insert(make_payload_buf("b\n"), &w, -1, 1) == 0);
-  assert(ring_buffer_insert(make_payload_buf("c\n"), &w, -1, 1) == 0);
-  ring_buffer_truncate(&w, 5);
-  assert(w.q_count == 3);
-  ring_buffer_truncate(&w, 1);
-  assert(w.q_count == 1);
-  assert(w.q == w.q_first);
-  assert(ring_buffer_insert(make_payload_buf("d\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, -1, -1, NULL);
-  assert(w.q_count == 0);
-  assert(strcmp(g_last_payload, "a\nd\n") == 0);
+  assert(ring_buffer_insert(make_payload_buf("old0\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("old1\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_spill(&w, sp, 0) == 0);
+  assert(ring_buffer_insert(make_payload_buf("new0\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, -1, 1) == 0);
 
-  assert(ring_buffer_insert(make_payload_buf("e\n"), &w, -1, 1) == 0);
-  ring_buffer_truncate(&w, 0);
-  assert(w.q_count == 0);
-  assert(w.q == NULL && w.q_first == NULL);
-  ring_buffer_truncate(&w, 0);
-  assert(w.q_count == 0);
+  reset_hook();
+  ring_buffer_resend_limited(&w, sp, conn, 2, -1, &processed);
+  assert(strcmp(g_sent_log, "new0\n|$hdr\n|") == 0);
+  assert(processed == 2 && w.q_count == 0);
+  assert(spooled_count(sp) == 2);
+
+  reset_hook();
+  ring_buffer_resend_limited(&w, sp, conn, -1, -1, &processed);
+  assert(strcmp(g_sent_log, "old0\nold1\n|") == 0);
+  assert(processed == 2 && w.r_count == 4);
+  assert(stats_spool_empty(sp));
+  free_payload_buf(conn);
+  close_test_spool(sp, dir);
+}
+
+/* A failed publish commits nothing: the records stay spooled for the next tick. */
+static void test_resend_spool_failure_keeps_records(void)
+{
+  char dir[512];
+  struct stats_spool *sp = open_test_spool(dir, sizeof(dir));
+  struct sf_ring_buffer w;
+  struct stats_buffer *conn = make_payload_buf("");
+
+  memset(&w, 0, sizeof(w));
+  assert(ring_buffer_insert(make_payload_buf("old0\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_spill(&w, sp, 0) == 0);
+  reset_hook();
+  g_fail_after_n = 0;
+  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  assert(w.status != 0);
+  assert(spooled_count(sp) == 1);
+
+  reset_hook();
+  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  assert(w.status == 0);
+  assert(strcmp(g_sent_log, "old0\n|") == 0);
+  assert(stats_spool_empty(sp));
+  free_payload_buf(conn);
+  close_test_spool(sp, dir);
 }
 
 /* The `$`-always-full invariant and tier selection (stats_buffer_row_tier_decide). */
@@ -401,6 +495,8 @@ static void test_collect_assembles_tier_rows(void)
   reset_hook();
   sf = make_payload_buf("");
   assert(stats_buffer_collect(sf) == 0);
+  /* The payload keeps no spare capacity once collected. */
+  assert(sf->sf_data_cap == sf->sf_data_len + 1);
   assert(strstr(sf->sf_data, "host_tt dev0 @fast 5") != NULL);
   assert(strstr(sf->sf_data, " 6") == NULL);
   free_payload_buf(sf);
@@ -445,11 +541,11 @@ int main(void)
   test_rmq_batch_can_add();
   test_resend_soft_max_splits_multi_message();
   test_resend_soft_max_allows_merge_under_cap();
-  test_load_file_two_records();
-  test_load_file_leading_blank_skipped();
-  test_load_file_open_fails();
-  test_load_file_partial_failure_rolls_back();
-  test_truncate_drops_newest();
+  test_insert_overwrite_schema_head_keeps_order();
+  test_insert_overwrite_victim_is_newest();
+  test_spill_keeps_ram_window();
+  test_resend_ring_before_spool();
+  test_resend_spool_failure_keeps_records();
   reset_hook();
   printf("test_ring_buffer passed\n");
   return 0;

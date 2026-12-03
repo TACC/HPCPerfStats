@@ -355,6 +355,154 @@ static void test_require_step_skips_env_only(void)
   job_proc_discover_result_clear(&r);
 }
 
+/* Append one NUL-terminated environ entry at off; returns the offset after its NUL. */
+static size_t env_put(char *buf, size_t off, const char *entry)
+{
+  size_t n = strlen(entry) + 1;
+
+  memcpy(buf + off, entry, n);
+  return off + n;
+}
+
+/* Append one filler entry "F=xxx...\0" ending exactly at target (target - off >= 3). */
+static size_t env_fill_to(char *buf, size_t off, size_t target)
+{
+  assert(target >= off + 3);
+  buf[off] = 'F';
+  buf[off + 1] = '=';
+  memset(buf + off + 2, 'x', target - off - 3);
+  buf[target - 1] = '\0';
+  return target;
+}
+
+/* Fill [off, target) with filler entries of at most entry_len bytes each. */
+static size_t env_fill_many(char *buf, size_t off, size_t target, size_t entry_len)
+{
+  while (target - off > entry_len + 3)
+    off = env_fill_to(buf, off, off + entry_len);
+  return env_fill_to(buf, off, target);
+}
+
+static void write_environ_pid(int pid, const char *token, const char *environ_blob,
+                              size_t environ_len)
+{
+  char cg[256];
+
+  assert(snprintf(cg, sizeof(cg), "0::/system.slice/slurmstepd.scope/%s/step_0/user/task_0\n",
+                  token) < (int)sizeof(cg));
+  mk_pid(pid, 1000, cg, environ_blob, environ_len);
+}
+
+/* A 200 KB environ is parsed in 4096-byte chunks: a key split across a 4096 boundary is found,
+ * a SLURM_JOB_GPUS value of gpus_cap - 1 bytes spanning a boundary is kept whole, a longer one
+ * is cut to gpus_cap - 1 bytes, the last occurrence of a key wins, and a final entry with no
+ * trailing NUL that ends exactly on a 4096 boundary is still read. */
+static void test_large_environ_streamed(void)
+{
+  const size_t big_len = 200 * 1024;
+  char *big = malloc(big_len);
+  char gpus_exact[JOB_PROC_GPUS_ENV_MAX + 32];
+  char gpus_long[JOB_PROC_GPUS_ENV_MAX + 32];
+  char small[2 * 4096];
+  struct job_proc_discover_result r;
+  size_t off;
+
+  assert(big != NULL);
+  fresh_roots();
+
+  /* pid 7101: earlier SLURM_JOB_ID/SLURM_JOB_GPUS entries are overridden by later ones. */
+  off = env_put(big, 0, "SLURM_JOB_ID=111");
+  off = env_put(big, off, "SLURM_JOB_GPUS=9");
+  off = env_fill_many(big, off, 4096 - 6, 1000);
+  off = env_put(big, off, "SLURM_JOB_ID=4242"); /* "SLURM_" | "JOB_ID=4242" across 4096 */
+  assert(off > 4096);
+  off = env_fill_to(big, off, off + 3 * 4096 + 17); /* one entry longer than a chunk */
+  off = env_fill_many(big, off, 5 * 4096 - 20, 1000);
+  memcpy(gpus_exact, "SLURM_JOB_GPUS=", 15);
+  memset(gpus_exact + 15, '7', JOB_PROC_GPUS_ENV_MAX - 1); /* gpus_cap - 1 value bytes */
+  gpus_exact[15 + JOB_PROC_GPUS_ENV_MAX - 1] = '\0';
+  off = env_put(big, off, gpus_exact);
+  off = env_put(big, off, "SLURM_STEP_ID=0");
+  off = env_fill_many(big, off, big_len, 1500);
+  assert(off == big_len);
+  write_environ_pid(7101, "tokBig", big, big_len);
+
+  /* pid 7201: SLURM_JOB_GPUS value of gpus_cap bytes is cut to gpus_cap - 1, like snprintf;
+   * the second SLURM_JOB_ID (no chunk boundary involved) wins over the first. */
+  off = env_put(small, 0, "SLURM_JOB_ID=1");
+  off = env_put(small, off, "SLURM_JOB_ID=5050");
+  memcpy(gpus_long, "SLURM_JOB_GPUS=", 15);
+  memset(gpus_long + 15, '3', JOB_PROC_GPUS_ENV_MAX);
+  gpus_long[15 + JOB_PROC_GPUS_ENV_MAX] = '\0';
+  off = env_put(small, off, gpus_long);
+  write_environ_pid(7201, "tokLong", small, off);
+
+  /* pid 7301: last entry has no NUL and ends exactly at byte 4096 (EOF on a chunk edge). */
+  off = env_fill_many(small, 0, 4096 - 16, 1000);
+  memcpy(small + off, "SLURM_JOB_ID=555", 16);
+  write_environ_pid(7301, "tokEdge", small, off + 16);
+
+  memset(&r, 0, sizeof(r));
+  assert(job_proc_discover(&r, 0, 4096) == 0);
+  assert(r.n == 3);
+  assert(strcmp(r.entries[0].jid, "4242") == 0);
+  assert(strcmp(r.entries[0].job_gpus, gpus_exact + 15) == 0);
+  assert(strlen(r.entries[0].job_gpus) == JOB_PROC_GPUS_ENV_MAX - 1);
+  assert(strcmp(r.entries[1].jid, "5050") == 0);
+  assert(strlen(r.entries[1].job_gpus) == JOB_PROC_GPUS_ENV_MAX - 1);
+  assert(strncmp(r.entries[1].job_gpus, gpus_long + 15, JOB_PROC_GPUS_ENV_MAX - 1) == 0);
+  assert(strcmp(r.entries[2].jid, "555") == 0);
+  assert(r.entries[2].job_gpus[0] == '\0');
+  job_proc_discover_result_clear(&r);
+
+  /* Only pid 7101 carries SLURM_STEP_ID (after the 4096-boundary entries). */
+  memset(&r, 0, sizeof(r));
+  assert(job_proc_discover(&r, 1, 4096) == 0);
+  assert(r.n == 1 && strcmp(r.entries[0].jid, "4242") == 0);
+  job_proc_discover_result_clear(&r);
+  free(big);
+}
+
+/* Non-pid names in the proc root never count toward pid_cap; the walk keeps alphasort order,
+ * so pid_cap = 20 keeps "100".."119" and drops "2". Twenty pids in one jid also grow the pid
+ * array past its first capacities. */
+static void test_pid_cap_keeps_alphasort_prefix(void)
+{
+  static const char env[] = {'S', 'L', 'U', 'R', 'M', '_', 'J', 'O', 'B',
+                             '_', 'I', 'D', '=', '7', '7', '7', '\0'};
+  const char *names[] = {"self", "sys", "net", "0x1"};
+  struct job_proc_discover_result r;
+  char path[512];
+  size_t i;
+  int pid;
+
+  fresh_roots();
+  for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    assert(snprintf(path, sizeof(path), "%s/%s", g_root, names[i]) < (int)sizeof(path));
+    assert(mkdir(path, 0755) == 0);
+    if (geteuid() == 0)
+      assert(chown(path, 1000, 1000) == 0);
+  }
+  write_environ_pid(2, "tokCap", env, sizeof(env));
+  for (pid = 100; pid < 120; pid++)
+    write_environ_pid(pid, "tokCap", env, sizeof(env));
+
+  memset(&r, 0, sizeof(r));
+  assert(job_proc_discover(&r, 0, 20) == 0);
+  assert(r.n == 1 && strcmp(r.entries[0].jid, "777") == 0);
+  assert(r.entries[0].npids == 20);
+  for (i = 0; i < 20; i++)
+    assert(r.entries[0].pids[i] == 100 + (int)i);
+  job_proc_discover_result_clear(&r);
+
+  /* A pid_cap past the pid count keeps all 21, sorted numerically. */
+  memset(&r, 0, sizeof(r));
+  assert(job_proc_discover(&r, 0, 4096) == 0);
+  assert(r.n == 1 && r.entries[0].npids == 21);
+  assert(r.entries[0].pids[0] == 2 && r.entries[0].pids[20] == 119);
+  job_proc_discover_result_clear(&r);
+}
+
 int main(void)
 {
   const char *tmpdir = getenv("TMPDIR");
@@ -379,6 +527,8 @@ int main(void)
   test_bad_title_stays_unnamed();
   test_vanished_root_pid_fails_open();
   test_require_step_skips_env_only();
+  test_large_environ_streamed();
+  test_pid_cap_keeps_alphasort_prefix();
   assert(test_rm_tree(g_parent) == 0);
   printf("test_job_proc_discover: ok\n");
   return 0;

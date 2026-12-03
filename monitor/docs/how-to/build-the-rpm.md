@@ -87,7 +87,7 @@ The script prints key names only, never values.
 | `/etc/sysconfig/hpcperfstatsd`         | `0644` | `%config(noreplace)`: optional `HPCPERFSTATS_*` environment |
 | `hpcperfstats.service` in the unit dir | `0644` | Runs `hpcperfstatsd -c /etc/hpcperfstats/hpcperfstats.conf` |
 | `/usr/libexec/hpcperfstats/stubs/lshw` | `0755` | No-op `lshw` the unit binds over the real one for DCGM      |
-| `/var/lib/hpcperfstats/dump`           | `0700` | Unsent samples spilled when the ring buffer is full         |
+| `/var/lib/hpcperfstats/dump`           | `0700` | Disk spool of unsent samples past the RAM window            |
 
 The package is `hpcperfstatsd` and the systemd unit is `hpcperfstats.service`.
 `%post` enables the unit and starts (or restarts) it.

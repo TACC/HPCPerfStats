@@ -22,10 +22,17 @@ static void intel_gnr_imc_collect(struct stats_type *type)
   x86_uncore_perf_collect(type, &g_intel_gnr_imc);
 }
 
+static void intel_gnr_imc_end(struct stats_type *type)
+{
+  (void)type;
+  x86_uncore_perf_end(&g_intel_gnr_imc);
+}
+
 struct stats_type intel_gnr_imc_stats_type = {
     .st_name = "intel_x86_uncore_imc_gnr",
     .st_begin = &intel_gnr_imc_begin,
     .st_collect = &intel_gnr_imc_collect,
+    .st_end = &intel_gnr_imc_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(KEYS),
 #undef X

@@ -1,5 +1,4 @@
-/* hpcperfstatsd daemon core: ring buffer, dumpfiles, timers, jobid transitions, config reload. */
-#include <dirent.h>
+/* hpcperfstatsd daemon core: RAM ring and disk spool, timers, jobid transitions, config reload. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +9,10 @@
 #include <limits.h>
 #include <stdint.h>
 #include <sys/fcntl.h>
-#include <sys/time.h>
 #include <ev.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "daemonize.h"
 #include "monitor_cli.h"
@@ -28,10 +29,12 @@
 #include "pscanf.h"
 #include "hwdetect.h"
 #include "monitor_timing.h"
+#include "monitor_jobid_watch.h"
 #include "monitor_log.h"
 #include "monitor_options.h"
 #include "monitor_release_log.h"
 #include "stats_sink.h"
+#include "stats_spool.h"
 #include "stats_text_format.h"
 #include "stats_runtime.h"
 #ifdef MONITOR_SHARED_NODE_MULTI_JID
@@ -51,7 +54,7 @@ char *jobid_file_path = (char *)monitor_cli_lit_jobid_file_path;
 double sample_freq = 30;
 double sample_freq_slow = 600;
 double send_freq = 300;
-double buffer_hours = 6.0;
+double buffer_hours = 48.0;
 int enable_slow_tier = 1;
 int emit_value_sentinels = 1;
 char *collection_profile = NULL;
@@ -59,9 +62,6 @@ char *disable_types = NULL;
 char *intel_gpu_backend = NULL;
 int max_buffer_size = 0;
 int allow_ring_buffer_overwrite = 1;
-int file_mode_enabled = 0;
-int send_success_count = 0;
-int send_success_count_max = 3;
 ev_timer sample_timer;
 ev_timer send_timer;
 ev_timer rotate_timer;
@@ -70,7 +70,13 @@ static int max_buffer_size_explicit = 0;
 static double sample_timer_period = 300.0;
 static unsigned long g_payload_build_drop_count;
 static unsigned long g_ring_insert_fail_count;
-static unsigned long g_dumpfile_save_fail_count;
+static struct stats_spool *g_spool;
+/* The spool's directory and record cap, to reopen it when a reload changes them. */
+static char *g_spool_dir;
+static long g_spool_record_cap;
+/* Set while unsent samples sit in the spool or beyond the RAM window; cleared with one heap trim
+ * when they have all been sent. */
+static int g_backlog;
 static long long monitor_daemon_last_slow_slot = -1;
 /* CLOCK_REALTIME start of the last sample-timer collect (NAN: none yet). */
 static double monitor_daemon_sample_served_at = NAN;
@@ -79,16 +85,6 @@ char jobid[80] = "-";
 int nr_cpus;
 int n_pmcs;
 processor_t processor = PROCESSOR_UNKNOWN;
-
-static void send_dumpfile_stats(struct sf_ring_buffer *w);
-static void monitor_daemon_free_dumpfile_paths(char **file_list, int n_files);
-static int save_file_stats_buffer(struct stats_buffer *sf);
-
-enum {
-  MONITOR_DUMPFILE_MAX_FILES_PER_CALL = 2,
-  MONITOR_DUMPFILE_REPLAY_MAX_BATCHES_PER_FILE = 32,
-  MONITOR_DUMPFILE_REPLAY_MAX_RUNTIME_US = 25000
-};
 
 static long monitor_daemon_monotonic_us(void)
 {
@@ -150,15 +146,6 @@ static void monitor_daemon_log_ring_resend_line(void)
 #endif
 }
 
-static void monitor_daemon_log_dumpfile_resend_line(void)
-{
-#ifdef DEBUG
-  monitor_log_info("Resending stats in the dumpfile\n");
-#else
-  /* Silent in release. */
-#endif
-}
-
 struct stats_buffer *monitor_daemon_alloc_stats_buffer(void)
 {
   struct stats_buffer *sf = malloc(sizeof(*sf));
@@ -196,7 +183,34 @@ static void monitor_daemon_apply_dynamic_buffer_size_if_needed(void)
   max_buffer_size = monitor_daemon_buffer_size_for_hours(sample_freq, buffer_hours);
 }
 
-/* After a send attempt: if the ring buffer still has entries, try to drain it over RMQ. */
+/* RAM window: entries kept in RAM before the oldest spills to the spool, about two send
+ * intervals plus slack for job begin/end, `$` rotation and reload payloads. */
+static int monitor_daemon_ram_window(void)
+{
+  double sends = ceil(send_freq / sample_freq);
+
+  return sends < (double)(INT_MAX / 4) ? 2 * (int)sends + 4 : INT_MAX / 2;
+}
+
+/* RAM cap while the spool cannot be written: the fallback hours of samples, never under the
+ * window so spilling can resume. */
+int monitor_daemon_ram_cap(void)
+{
+  int cap =
+      monitor_daemon_buffer_size_for_hours(sample_freq, STATS_SPOOL_RAM_FALLBACK_SEC / 3600.0);
+  int window = monitor_daemon_ram_window();
+
+  return cap > window ? cap : window + 1;
+}
+
+static void monitor_daemon_spill_ram_window(struct sf_ring_buffer *w)
+{
+  if (w->q_count > monitor_daemon_ram_window())
+    (void)ring_buffer_spill(w, g_spool, monitor_daemon_ram_window());
+}
+
+/* Send the RAM ring, then the spool within the remaining budget; save the spool cursor once, and
+ * trim the heap once when a backlog has drained. */
 static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer *w)
 {
   long started_us;
@@ -205,29 +219,39 @@ static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer 
   int processed = 0;
   int max_batches = STATS_BUFFER_RMQ_RESEND_MAX_BATCHES;
   long runtime_budget_us = STATS_BUFFER_RMQ_RESEND_RUNTIME_US;
+  struct stats_spool_counters spool;
+  struct stats_buffer *conn = NULL;
+  unsigned long depth;
 
-  if (w->q_count <= 0)
+  stats_spool_get_counters(g_spool, &spool);
+  if (!stats_spool_empty(g_spool) || w->q_count > monitor_daemon_ram_window())
+    g_backlog = 1;
+  if (w->q_count <= 0 && stats_spool_empty(g_spool))
     return;
+  /* Spooled records go out with the current host, port, queue and credentials. */
+  if (!stats_spool_empty(g_spool))
+    conn = monitor_daemon_alloc_stats_buffer();
   q_before = w->q_count;
-  stats_buffer_rmq_choose_resend_limits(stats_buffer_rmq_in_recovery(), q_before, &max_batches,
+  depth = (unsigned long)q_before + spool.spooled;
+  stats_buffer_rmq_choose_resend_limits(stats_buffer_rmq_in_recovery(),
+                                        depth > INT_MAX ? INT_MAX : (int)depth, &max_batches,
                                         &runtime_budget_us);
   started_us = monitor_daemon_monotonic_us();
   monitor_daemon_log_ring_resend_line();
-  ring_buffer_resend_limited(w, max_batches, runtime_budget_us, &processed);
+  ring_buffer_resend_limited(w, g_spool, conn, max_batches, runtime_budget_us, &processed);
   elapsed_us = (started_us > 0) ? monitor_daemon_monotonic_us() - started_us : -1;
+  (void)stats_spool_save_cursor(g_spool);
+  if (conn != NULL) {
+    stats_buffer_close(conn);
+    free(conn);
+  }
   monitor_daemon_log_resend_stats(q_before, processed, elapsed_us, w->status, w->q_count);
-  if (w->q_count > 0)
-    send_success_count = 0;
-}
-
-static void monitor_daemon_maybe_send_dumpfiles_after_sample_timer(struct sf_ring_buffer *w)
-{
-  if (file_mode_enabled != 1 || w->q_count != 0)
-    return;
-  if (send_success_count < send_success_count_max)
-    return;
-  monitor_daemon_log_dumpfile_resend_line();
-  send_dumpfile_stats(w);
+  if (g_backlog && w->q_count == 0 && stats_spool_empty(g_spool)) {
+    g_backlog = 0;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+  }
 }
 
 void monitor_daemon_conf_set_buffer_max(int value)
@@ -242,21 +266,6 @@ static void monitor_daemon_jobid_assign(char *dest, size_t dest_len, const char 
     return;
   snprintf(dest, dest_len, "%s", (src != NULL && src[0] != '\0') ? src : "-");
 }
-
-static void monitor_daemon_maybe_send_dumpfiles_after_jobid_cleared(struct sf_ring_buffer *w,
-                                                                    const char *new_jobid)
-{
-  if (file_mode_enabled != 1 || w->q_count != 0)
-    return;
-  if (strcmp(new_jobid, "-") != 0)
-    return;
-  if (send_success_count <= 0)
-    return;
-  monitor_daemon_log_dumpfile_resend_line();
-  send_dumpfile_stats(w);
-}
-
-static int get_dumpfile_number(void);
 
 static double monitor_daemon_get_realtime_now(void)
 {
@@ -360,12 +369,50 @@ int read_conf_file(void)
   return 0;
 }
 
-void monitor_daemon_prime_file_mode_from_dumpdir(void)
+void monitor_daemon_spool_open_or_reload(void)
 {
-  if (get_dumpfile_number() > 0) {
-    file_mode_enabled = 1;
-    send_success_count = 0;
+  struct stats_spool_config cfg = {0};
+  char *dir;
+
+  if (g_spool != NULL && dumpfile_dir != NULL && g_spool_dir != NULL &&
+      strcmp(g_spool_dir, dumpfile_dir) == 0 && g_spool_record_cap == max_buffer_size)
+    return;
+  /* Closing keeps the files and the cursor; the reopen indexes them under the new settings. */
+  (void)stats_spool_close(g_spool);
+  g_spool = NULL;
+  free(g_spool_dir);
+  g_spool_dir = NULL;
+  if (dumpfile_dir == NULL || (dir = strdup(dumpfile_dir)) == NULL) {
+    monitor_log_error("Cannot open the spool: no dump directory or out of memory\n");
+    return;
   }
+  cfg.dir = dir;
+  cfg.record_cap = max_buffer_size;
+  g_spool = stats_spool_open(&cfg);
+  if (g_spool == NULL) {
+    monitor_log_error("Cannot open the spool under %s\n", dir);
+    free(dir);
+    return;
+  }
+  g_spool_dir = dir;
+  g_spool_record_cap = max_buffer_size;
+}
+
+void monitor_daemon_spool_close(struct sf_ring_buffer *w)
+{
+  int n = w->q_count;
+  int rc = ring_buffer_spill(w, g_spool, 0);
+
+  if (rc < 0)
+    monitor_log_error("Cannot spool %d unsent sample(s) at shutdown (%s); they are lost\n",
+                      w->q_count, strerror(-rc));
+  else if (n > 0)
+    monitor_log_info("Spooled %d unsent sample(s) at shutdown\n", n);
+  if ((rc = stats_spool_close(g_spool)) < 0)
+    monitor_log_error("Spool close failed: %s\n", strerror(-rc));
+  g_spool = NULL;
+  free(g_spool_dir);
+  g_spool_dir = NULL;
 }
 
 static int monitor_daemon_sink_finalize_stats_buffer(void *opaque)
@@ -431,265 +478,16 @@ static void monitor_daemon_collect_to_ring(struct sf_ring_buffer *w, int write_h
 #ifdef DEBUG
   stats_sentinel_debug_write_shm();
 #endif
-  rc = ring_buffer_insert(sf, w, max_buffer_size, allow_ring_buffer_overwrite);
+  rc = ring_buffer_insert(sf, w, monitor_daemon_ram_cap(), allow_ring_buffer_overwrite);
   if (rc < 0) {
     g_ring_insert_fail_count++;
-    ERROR("Failed adding stats to ring buffer (failures=%lu). Saving stats to dumpfile\n",
+    ERROR("Failed adding stats to ring buffer (failures=%lu). Dropping sample\n",
           g_ring_insert_fail_count);
-    rc = save_file_stats_buffer(sf);
     stats_buffer_close(sf);
     free(sf);
-    if (rc == 0) {
-      w->f_count++;
-      file_mode_enabled = 1;
-      send_success_count = 0;
-    } else {
-      g_dumpfile_save_fail_count++;
-      ERROR("Failed saving dropped payload to dumpfile (failures=%lu)\n",
-            g_dumpfile_save_fail_count);
-    }
-  }
-}
-
-static int get_dumpfile_number(void)
-{
-  DIR *d;
-  struct dirent *dir;
-  int n_files = 0;
-  d = opendir(dumpfile_dir);
-  if (d) {
-    while ((dir = readdir(d)) != NULL) {
-      if (dir->d_type == DT_REG)
-        n_files++;
-    }
-    closedir(d);
-  }
-  return n_files;
-}
-
-static char **get_dumpfile_list(int *out_n)
-{
-  DIR *d;
-  struct dirent *dir;
-  char **name_list = NULL;
-  size_t cap = 0;
-  size_t n = 0;
-
-  if (out_n == NULL)
-    return NULL;
-  *out_n = 0;
-
-  d = opendir(dumpfile_dir);
-  if (!d)
-    return NULL;
-
-  while ((dir = readdir(d)) != NULL) {
-    size_t path_len;
-    char **grown;
-
-    if (dir->d_type != DT_REG)
-      continue;
-    if (dir->d_name[0] == '\0' || strchr(dir->d_name, '/') != NULL)
-      continue;
-    if (n == cap) {
-      size_t ncap = cap ? cap * 2 : 16;
-      if (ncap < cap || ncap > SIZE_MAX / sizeof(*name_list))
-        goto fail;
-      grown = realloc(name_list, ncap * sizeof(*name_list));
-      if (grown == NULL)
-        goto fail;
-      name_list = grown;
-      cap = ncap;
-    }
-    path_len = strlen(dumpfile_dir) + 1 + strlen(dir->d_name) + 1;
-    name_list[n] = malloc(path_len);
-    if (name_list[n] == NULL)
-      goto fail;
-    snprintf(name_list[n], path_len, "%s/%s", dumpfile_dir, dir->d_name);
-    n++;
-  }
-  closedir(d);
-  *out_n = (int)n;
-  return name_list;
-
-fail:
-  closedir(d);
-  monitor_daemon_free_dumpfile_paths(name_list, (int)n);
-  *out_n = -1;
-  return NULL;
-}
-
-static char *get_current_dumpfile(void)
-{
-  struct timeval tp;
-  time_t t;
-  struct tm *time_info;
-  char time_str[16];
-  char *file_str;
-
-  if (dumpfile_dir == NULL)
-    return NULL;
-  gettimeofday(&tp, NULL);
-  t = tp.tv_sec;
-  time_info = localtime(&t);
-  if (time_info == NULL)
-    return NULL;
-  if (strftime(time_str, sizeof(time_str), "%Y-%m-%d.sf", time_info) == 0)
-    return NULL;
-  if (asprintf(&file_str, "%s/%s", dumpfile_dir, time_str) < 0)
-    return NULL;
-  return file_str;
-}
-
-static int save_file_stats_buffer(struct stats_buffer *sf)
-{
-  int rc;
-  char *file_path = get_current_dumpfile();
-
-  if (file_path == NULL) {
-    ERROR("Failed allocating dumpfile path\n");
-    return -1;
-  }
-  rc = stats_buffer_write_file(sf, file_path);
-  if (rc != 0)
-    ERROR("Failed saving stats to dumpfile\n");
-  free(file_path);
-  return rc;
-}
-
-static int save_file_ring_buffer(struct sf_ring_buffer *w)
-{
-  int rc;
-  char *file_path;
-  struct sf_queue *sfq;
-
-  /* Nothing buffered (common on SIGINT/SIGTERM after successful sends) is not an error. */
-  if (w->q_count == 0)
-    return 0;
-
-  file_path = get_current_dumpfile();
-  if (file_path == NULL) {
-    ERROR("Failed allocating dumpfile path\n");
-    return -1;
-  }
-  sfq = w->q_first;
-  do {
-    rc = stats_buffer_write_file(sfq->sf, file_path);
-    if (rc == -1) {
-      ERROR("Error saving stats to dumpfile %s\n", file_path);
-      free(file_path);
-      return -1;
-    }
-    w->f_count++;
-    sfq = sfq->forward;
-  } while (sfq != w->q_first);
-  free(file_path);
-  return 0;
-}
-
-static void monitor_daemon_free_dumpfile_paths(char **file_list, int n_files)
-{
-  int i;
-
-  if (file_list == NULL)
-    return;
-  for (i = 0; i < n_files; i++)
-    free(file_list[i]);
-  free(file_list);
-}
-
-/*
- * Load one dumpfile into the ring and drain over RMQ.
- * Returns 0 when replay finished with an empty ring, 1 when the ring still has
- * samples, -1 on open/load failure, -2 when the file could not be deleted (nothing queued).
- */
-static int monitor_daemon_replay_one_dumpfile(const char *path, struct sf_ring_buffer *w)
-{
-  static int remove_fail_logged;
-  int rc;
-  int q_before;
-  FILE *f;
-
-  if (path == NULL || w == NULL)
-    return -1;
-  f = file_fopen_read(path);
-  if (f == NULL)
-    return -1;
-  q_before = w->q_count;
-  rc = ring_buffer_load_file(f, w, server, port, queue, rmq_user, rmq_password, max_buffer_size,
-                             allow_ring_buffer_overwrite);
-  fclose(f);
-  if (rc != 0)
-    return -1;
-  if (remove(path) != 0) {
-    /* A file left on disk is replayed again later, so none of it may be sent now. */
-    int err = errno;
-
-    w->l_count -= w->q_count - q_before;
-    ring_buffer_truncate(w, q_before);
-    if (monitor_release_log_should_emit(&remove_fail_logged, monitor_release_log_first_only()))
-      ERROR("Cannot delete dumpfile %s (%s); leaving it unsent\n", path, strerror(err));
-    return -2;
-  }
-  monitor_release_log_clear_latch(&remove_fail_logged);
-  monitor_daemon_log_ring_resend_line();
-  ring_buffer_resend_limited(w, MONITOR_DUMPFILE_REPLAY_MAX_BATCHES_PER_FILE,
-                             MONITOR_DUMPFILE_REPLAY_MAX_RUNTIME_US, NULL);
-  if (w->q_count != 0) {
-#ifdef DEBUG
-    monitor_log_info("w_q_count = %d\n", w->q_count);
-#endif
-    return 1;
-  }
-  return 0;
-}
-
-static void send_dumpfile_stats(struct sf_ring_buffer *w)
-{
-  int n_files = 0;
-  int n_files_attempted = 0;
-  int n_files_deleted = 0;
-  char **file_list;
-  int i;
-
-  if (w == NULL)
-    return;
-  file_list = get_dumpfile_list(&n_files);
-  if (n_files < 0) {
-    ERROR("Error listing dumpfiles in `%s'\n", dumpfile_dir);
     return;
   }
-  if (n_files == 0) {
-    free(file_list);
-    return;
-  }
-  for (i = 0; i < n_files; i++) {
-    int replay_rc;
-
-    if (n_files_attempted >= MONITOR_DUMPFILE_MAX_FILES_PER_CALL)
-      break;
-    replay_rc = monitor_daemon_replay_one_dumpfile(file_list[i], w);
-    if (replay_rc < 0) {
-      if (replay_rc == -1)
-        monitor_log_info("Error opening or loading stats file %s\n", file_list[i]);
-      send_success_count = 0;
-      break;
-    }
-    n_files_deleted++;
-    if (replay_rc > 0) {
-      send_success_count = 0;
-      break;
-    }
-    n_files_attempted++;
-  }
-  if (n_files_deleted == n_files)
-    file_mode_enabled = 0;
-  monitor_daemon_free_dumpfile_paths(file_list, n_files);
-}
-
-void monitor_daemon_replay_dumpfiles_if_present(struct sf_ring_buffer *w)
-{
-  send_dumpfile_stats(w);
+  monitor_daemon_spill_ram_window(w);
 }
 
 static void print_buffer_status(struct sf_ring_buffer *w)
@@ -697,12 +495,11 @@ static void print_buffer_status(struct sf_ring_buffer *w)
 #ifdef DEBUG
   /* One fprintf: fewer lock/syscall round-trips than seven separate prints. */
   monitor_log_info(
-      "status = %d, allow_overwrite = %d, file_mode = %d, #succ_send = %d/%d\n"
+      "status = %d, allow_overwrite = %d\n"
       "#acc_processed = %d, #cur_buffered = %d/%d, #acc_succ_sent = %d, #acc_succ_resent = %d\n"
-      "#acc_deleted = %d, #acc_saved = %d, #acc_loaded = %d\n",
-      w->status, allow_ring_buffer_overwrite, file_mode_enabled, send_success_count,
-      send_success_count_max, w->b_count, w->q_count, max_buffer_size, w->s_count, w->r_count,
-      w->d_count, w->f_count, w->l_count);
+      "#acc_deleted = %d, #acc_spooled = %d\n",
+      w->status, allow_ring_buffer_overwrite, w->b_count, w->q_count, monitor_daemon_ram_window(),
+      w->s_count, w->r_count, w->d_count, w->f_count);
 #else
   (void)w; /* Release: hourly_status_timer replaces tick-based status chatter. */
 #endif
@@ -717,6 +514,7 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
   unsigned long d_ring = 0, d_ib = 0, d_nv = 0;
   unsigned long d_opa = 0;
   char sentinels[512];
+  struct stats_spool_counters spool;
   static unsigned long prev_c, prev_q, prev_p;
   static unsigned long prev_ring, prev_ib, prev_nv, prev_opa;
   static int have_prev;
@@ -751,16 +549,19 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
   prev_nv = nv_c;
   prev_opa = opa_c;
   have_prev = 1;
+  stats_spool_get_counters(g_spool, &spool);
 
   monitor_log_info("hourly status: buffered=%d/%d processed=%d sent=%d resent=%d "
-                   "file_mode=%d rmq_fail_delta connect=%lu queue=%lu publish=%lu "
+                   "rmq_fail_delta connect=%lu queue=%lu publish=%lu "
                    "(total connect=%lu queue=%lu publish=%lu) "
                    "ring_resend_fail_delta=%lu ib_mad_fail_delta=%lu nvidia_zero_delta=%lu "
                    "opa_mad_fail_delta=%lu "
-                   "(total ring_resend=%lu ib_mad=%lu nvidia_zero=%lu opa_mad=%lu)\n",
-                   w->q_count, max_buffer_size, w->b_count, w->s_count, w->r_count,
-                   file_mode_enabled, d_c, d_q, d_p, rmq_c, rmq_q, rmq_p, d_ring, d_ib, d_nv, d_opa,
-                   ring_c, ib_c, nv_c, opa_c);
+                   "(total ring_resend=%lu ib_mad=%lu nvidia_zero=%lu opa_mad=%lu) "
+                   "spooled=%lu spool_bytes=%llu spool_dropped=%lu spool_fallback=%d "
+                   "spool_bad=%lu\n",
+                   w->q_count, monitor_daemon_ram_window(), w->b_count, w->s_count, w->r_count, d_c,
+                   d_q, d_p, rmq_c, rmq_q, rmq_p, d_ring, d_ib, d_nv, d_opa, ring_c, ib_c, nv_c,
+                   opa_c, spool.spooled, spool.bytes, spool.dropped, spool.fallback, spool.bad);
   if (monitor_release_sentinel_summary(sentinels, sizeof(sentinels)) > 0)
     monitor_log_info("hourly %s\n", sentinels);
 }
@@ -798,9 +599,11 @@ void monitor_daemon_sample_timer_cb(struct ev_loop *loop, ev_timer *w_, int reve
   stats_runtime_collect_phase_for_tick(now_s, &monitor_daemon_last_slow_slot, sample_freq_slow);
 #ifdef MONITOR_SHARED_NODE_MULTI_JID
   job_shared_emit_sample_burst(w);
+  monitor_daemon_spill_ram_window(w);
 #else
   monitor_daemon_collect_to_ring(w, 0, NULL);
 #endif
+  stats_spool_tick(g_spool);
   monitor_daemon_sample_served_at = now_s;
   monitor_daemon_reanchor_sample_timer(loop, sample_timer_period);
   print_buffer_status(w);
@@ -813,14 +616,8 @@ void monitor_daemon_send_timer_cb(struct ev_loop *loop, ev_timer *w_, int revent
   static double last_send_fire;
   double now_s = monitor_daemon_get_realtime_now();
   struct sf_ring_buffer *w = (struct sf_ring_buffer *)w_->data;
-  int q_before = w->q_count;
   monitor_daemon_log_timer_drift("send", now_s, send_freq, &last_send_fire);
   monitor_daemon_resend_ring_buffer_if_nonempty(w);
-  if (w->q_count < q_before)
-    send_success_count++;
-  else if (w->q_count > 0)
-    send_success_count = 0;
-  monitor_daemon_maybe_send_dumpfiles_after_sample_timer(w);
   print_buffer_status(w);
 }
 
@@ -850,7 +647,6 @@ static void monitor_daemon_fd_apply_jobid_change(struct sf_ring_buffer *w, const
   monitor_daemon_reanchor_sample_timer(EV_DEFAULT, sample_timer_period);
   monitor_daemon_collect_to_ring(w, write_hdr, mark_line);
   free(mark_line);
-  monitor_daemon_maybe_send_dumpfiles_after_jobid_cleared(w, new_jobid);
 }
 
 void monitor_daemon_fd_cb(struct ev_loop *loop, ev_stat *w_, int revents)
@@ -879,8 +675,8 @@ void monitor_daemon_signal_cb_int(struct ev_loop *loop, ev_signal *sig, int reve
   (void)revents;
   struct sf_ring_buffer *w = (struct sf_ring_buffer *)sig->data;
   monitor_daemon_resend_ring_buffer_if_nonempty(w);
-  save_file_ring_buffer(w);
   print_buffer_status(w);
+  monitor_daemon_spool_close(w);
   stats_buffer_rmq_shutdown();
   stats_runtime_daemon_reset_types();
   monitor_log_info("Stopping hpcperfstatsd\n");
@@ -905,16 +701,13 @@ void monitor_daemon_signal_cb_hup(struct ev_loop *loop, ev_signal *sig, int reve
   stats_buffer_runtime_caches_reset();
   hwdetect_invalidate_probe_cache();
   read_conf_file();
+#ifndef MONITOR_SHARED_NODE_MULTI_JID
+  monitor_jobid_watch_arm(loop, jobid_file_path, w);
+#endif
   if (stats_runtime_daemon_ensure_types() < 0)
     monitor_log_warn("Failed preparing daemon stats runtime after SIGHUP\n");
-  monitor_daemon_prime_file_mode_from_dumpdir();
+  monitor_daemon_spool_open_or_reload();
   monitor_daemon_resend_ring_buffer_if_nonempty(w);
-  if (w->q_count == 0)
-    monitor_daemon_replay_dumpfiles_if_present(w);
-  else
-    monitor_log_info(
-        "Skipping dumpfile replay on reload: ring buffer still has %d queued sample(s)\n",
-        w->q_count);
   sample_timer_period = sample_freq;
   send_timer.repeat = send_freq;
   monitor_daemon_reanchor_sample_timer(EV_DEFAULT, sample_timer_period);
@@ -923,7 +716,6 @@ void monitor_daemon_signal_cb_hup(struct ev_loop *loop, ev_signal *sig, int reve
   monitor_log_info("Setting hpcperfstatsd send frequency to %.1fs\n", send_freq);
   monitor_log_info("Setting hpcperfstatsd buffer capacity to %d samples (%.2fh)\n", max_buffer_size,
                    buffer_hours);
-  send_success_count = 0;
   /*
    * Match daemon startup: emit `$`/schema refresh after reload so archives see updated types
    * without waiting for the periodic rotate timer.

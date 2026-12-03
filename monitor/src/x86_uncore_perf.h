@@ -143,6 +143,10 @@ void x86_uncore_perf_publish(const struct x86_uncore_perf *u, struct stats_type 
 /** Closes every fd and forgets the rows. */
 void x86_uncore_perf_close(struct x86_uncore_perf *u);
 
+/** Collector end (teardown, SIGHUP): closes every fd but keeps the rows' names and lifetimes, so
+ * the next x86_uncore_perf_attach continues them. Reads in between see no counters. */
+void x86_uncore_perf_end(struct x86_uncore_perf *u);
+
 /** Collector begin: disables @p type when @p cpu_matches is 0 or no PMU of the profile exists,
  * else attaches. @return 0, -1 when disabled. */
 int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches);

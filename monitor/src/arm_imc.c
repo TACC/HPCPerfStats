@@ -205,9 +205,16 @@ static void arm_aarch64_imc_collect(struct stats_type *type)
     arm_aarch64_imc_collect_dmc(type);
 }
 
+static void arm_aarch64_imc_end(struct stats_type *type)
+{
+  (void)type;
+  arm_aarch64_imc_cleanup();
+}
+
 struct stats_type arm_imc_stats_type = {
     .st_begin = &arm_aarch64_imc_begin,
     .st_collect = &arm_aarch64_imc_collect,
+    .st_end = &arm_aarch64_imc_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(ARM_AARCH64_IMC_KEYS),
 #undef X

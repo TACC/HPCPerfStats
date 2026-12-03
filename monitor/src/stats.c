@@ -67,6 +67,8 @@ void stats_type_destroy(struct stats_type *type)
   if (type == NULL)
     return;
 
+  if (type->st_enabled && type->st_end != NULL)
+    (*type->st_end)(type);
   schema_destroy(&type->st_schema);
   dict_destroy(&type->st_current_dict, &key_stats_destroy);
 }

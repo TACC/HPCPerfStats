@@ -147,7 +147,7 @@ void hwdetect_probe_optional_stack_presence(int *has_nvidia_gpu, int *has_amd_gp
   int intel = 0;
   int ib = 0;
   int opa = 0;
-  FILE *fp = popen("/usr/sbin/lspci -nn 2>/dev/null", "r");
+  FILE *fp;
   char line[1024];
 
   if (g_probe_cache.valid && now_mono_us > 0 && ttl_us > 0 &&
@@ -167,6 +167,7 @@ void hwdetect_probe_optional_stack_presence(int *has_nvidia_gpu, int *has_amd_gp
   }
   g_probe_cache_misses++;
 
+  fp = popen("/usr/sbin/lspci -nn 2>/dev/null", "r");
   if (fp == NULL) {
     if (has_nvidia_gpu != NULL)
       *has_nvidia_gpu = sysfs_proc_indicates_nvidia_gpu();

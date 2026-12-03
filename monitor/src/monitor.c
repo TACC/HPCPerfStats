@@ -10,6 +10,7 @@
 #include "metric_profiler.h"
 #include "monitor_cli.h"
 #include "monitor_daemon.h"
+#include "monitor_jobid_watch.h"
 #include "monitor_log.h"
 #include "secure_path.h"
 #include "stats_buffer.h"
@@ -68,14 +69,14 @@ static void monitor_load_initial_jobid(void)
 
 static void monitor_start_timers_and_jobid_watcher(struct sf_ring_buffer *rb)
 {
-  static ev_stat fd_watcher;
   static ev_timer rmq_io_timer;
 
   /*
    * Full `$`/banner + `!` schema (`stats_wr_hdr`): listend treats payloads whose body begins with
    * `$` as rotation/schema messages.
-   * Startup emits `$` synchronously in main (after CPU topology init) before dumpfile replay so a
-   * fresh daemon rotates listend `current` immediately; this timer only handles periodic rotation.
+   * Startup emits `$` synchronously in main (after CPU topology init) before the spooled backlog so
+   * a fresh daemon rotates listend `current` immediately; this timer only handles periodic
+   * rotation.
    */
   rotate_timer.data = (void *)rb;
   ev_timer_init(&rotate_timer, monitor_daemon_rotate_timer_cb,
@@ -87,14 +88,11 @@ static void monitor_start_timers_and_jobid_watcher(struct sf_ring_buffer *rb)
 #endif
 
 #ifndef MONITOR_SHARED_NODE_MULTI_JID
-  fd_watcher.data = (void *)rb;
-  ev_stat_init(&fd_watcher, monitor_daemon_fd_cb, jobid_file_path, EV_READ);
-  ev_stat_start(EV_DEFAULT, &fd_watcher);
+  monitor_jobid_watch_arm(EV_DEFAULT, jobid_file_path, rb);
 #ifdef DEBUG
   monitor_log_info("Starting hpcperfstatsd watching fd %s\n", jobid_file_path);
 #endif
 #else
-  (void)fd_watcher;
 #ifdef DEBUG
   monitor_log_info("Shared-node multi-jid build: skipping stats_jobid watcher\n");
 #endif
@@ -244,7 +242,7 @@ int main(int argc, char *argv[])
 
   monitor_try_mk_dumpdir();
   stats_buffer_debug_shm_init();
-  monitor_daemon_prime_file_mode_from_dumpdir();
+  monitor_daemon_spool_open_or_reload();
 
   struct sf_ring_buffer ring_buffer;
   memset(&ring_buffer, 0, sizeof(ring_buffer));
@@ -267,9 +265,8 @@ int main(int argc, char *argv[])
 #endif
 
   /*
-   * Empty ring: publish `$` before replay so listend recreates `current` on startup.
-   * If replay ran first, backlog sits ahead of `$` in the ring and broker/RMQ ordering could delay
-   * rotation until those publishes succeed (head-of-line blocking).
+   * Empty ring: publish `$` before the spooled backlog so listend recreates `current` on startup;
+   * the same send then drains the spool (legacy dumpfiles first) within its budget.
    */
   monitor_daemon_rotate_collect_flush(&ring_buffer);
 #ifdef DEBUG
@@ -278,7 +275,6 @@ int main(int argc, char *argv[])
                    ring_buffer.q_count);
 #endif
 
-  monitor_daemon_replay_dumpfiles_if_present(&ring_buffer);
   monitor_start_timers_and_jobid_watcher(&ring_buffer);
 
   ev_run(EV_DEFAULT, 0);

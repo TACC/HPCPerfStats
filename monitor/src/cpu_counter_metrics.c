@@ -276,9 +276,22 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
 #endif
 }
 
+/* Teardown (SIGHUP, shutdown): closes every counter fd and frees the per-CPU state, so the
+ * next begin opens afresh and a type disabled on reload holds nothing. */
+static void cpu_counter_metrics_end(struct stats_type *type)
+{
+  (void)type;
+#ifdef MONITOR_CPU_BACKEND_ARM
+  arm_backend_cleanup();
+#else
+  x86_core_perf_cleanup();
+#endif
+}
+
 struct stats_type cpu_counter_metrics_stats_type = {
     .st_begin = &cpu_counter_metrics_begin,
     .st_collect = &cpu_counter_metrics_collect,
+    .st_end = &cpu_counter_metrics_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(CPU_COUNTER_METRICS_KEYS),
 #undef X

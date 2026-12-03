@@ -592,7 +592,7 @@ static void test_nvml_fetch_falls_back_to_dcgm(void)
   int gets;
 
   set_dcgm_hooks(&hooks);
-  nvidia_gpu_runtime_cleanup(); /* a node on NVML+GPM never prepared the DCGM path */
+  nvidia_gpu_runtime_release(); /* a node on NVML+GPM never prepared the DCGM path */
   nvidia_gpu_nvml_test_set_api(&g_nvml_api);
   assert(nvidia_gpu_stats_type.st_begin(&nvidia_gpu_stats_type) == 0);
   gpu_tick_after_gpm_gap();

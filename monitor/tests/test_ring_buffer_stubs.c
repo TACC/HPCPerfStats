@@ -1,32 +1,33 @@
 /*
- * Satisfy symbols referenced by exported-but-unused-in-test paths in stats_buffer.c
- * when linking a minimal test_ring_buffer binary.
+ * Free counter for test_ring_buffer (linked with -Wl,--wrap=free): counts frees of watched
+ * pointers so a test can prove that a replaced ring payload was released.
  */
 #include <stddef.h>
 
-#include "dict.h"
-#include "stats.h"
+void __real_free(void *p);
+void __wrap_free(void *p);
+void test_free_watch(const void *a, const void *b);
+unsigned test_free_watched_count(void);
 
-void cpu_stats_invalidate_file_caches(void) {}
+static const void *g_watched[2];
+static unsigned g_watched_frees;
 
-void net_stats_invalidate_iface_cache(void) {}
-
-int pscanf(const char *path, const char *fmt, ...)
+void __wrap_free(void *p)
 {
-  (void)path;
-  (void)fmt;
-  return 0;
+  if (p != NULL && (p == g_watched[0] || p == g_watched[1]))
+    g_watched_frees++;
+  __real_free(p);
 }
 
-struct stats_type *stats_type_for_each(size_t *i)
+/* Count frees of a and b (either may be NULL) from now on. */
+void test_free_watch(const void *a, const void *b)
 {
-  (void)i;
-  return NULL;
+  g_watched[0] = a;
+  g_watched[1] = b;
+  g_watched_frees = 0;
 }
 
-char *dict_for_each(struct dict *dict, size_t *i)
+unsigned test_free_watched_count(void)
 {
-  (void)dict;
-  (void)i;
-  return NULL;
+  return g_watched_frees;
 }

@@ -182,7 +182,7 @@ static int insert_serialized(struct sf_ring_buffer *w, const char *hdr_jobid, co
     if (mirror_shm)
       stats_buffer_debug_shm_write_sample(sf, tier);
   }
-  rc = ring_buffer_insert(sf, w, max_buffer_size, allow_ring_buffer_overwrite);
+  rc = ring_buffer_insert(sf, w, monitor_daemon_ram_cap(), allow_ring_buffer_overwrite);
   if (rc < 0) {
     stats_buffer_close(sf);
     free(sf);

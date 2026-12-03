@@ -14,7 +14,7 @@ Loaded every agent turn. Keep these short; do not add more `alwaysApply: true` f
 | `workspace-single-cursor-directory.mdc` | Exactly one `<workspace_root>/.cursor/`; no nested `.cursor/` under git paths |
 | `out-of-monitor-hpcperfstats-rules.mdc` | Authorized non-monitor work loads `hpcperfstats/cursor-rules/` |
 
-## Domain rules (59 files - `alwaysApply: false`)
+## Domain rules (61 files - `alwaysApply: false`)
 
 **Mandatory when triggered**, not optional. Agents must use the **Read** tool on matching rules from the router in `agent-discipline-core.mdc` before editing trigger paths.
 
@@ -32,6 +32,7 @@ Notable contracts (see filename in `HPCPerfStats/monitor/cursor-rules/`):
 - **`monitor-beegfs-procfs.mdc`** - BeeGFS client detect + I/O bytes from the client's storage TCP counters (no server query); capacity via `statvfs`
 - **`monitor-security-hardening.mdc`** - privileged dump/shm/`dlopen`/exec/conf hardening
 - **`monitor-systemd-service-contract.mdc`** - root-daemon sandbox invariants, required device access, and unit/package/test coupling
+- **`monitor-memory-bounds.mdc`** - RAM window of about two send intervals with the backlog in the disk spool, no uncapped inserts, vendor-engine failures back off instead of re-initializing per sample, no per-pid paths in long-lived lists, `st_end` for every `st_begin` resource, the unit memory cap, and `run_memory_soak.sh` behind every memory claim
 - **`monitor-runtime-path-coherence.mdc`** - default path synchronization across CLI, startup permissions, systemd, RPM, docs, and tests
 - **`monitor-roofline-peak-detect.mdc`** - `host_roofline_peak` NVML/smi/DRM/EDAC gaps + allowlisted GB200/Grace identity
 - **`monitor-xpum-integration.mdc`** - Intel PVC / XPU Manager (`intel_gpu`, vendored headers, libxpum dlopen)

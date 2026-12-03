@@ -20,6 +20,9 @@
 #include "stats.h"
 #include "trace.h"
 
+#define XPUMCLI_DISCOVERY_CAP 65536
+#define XPUMCLI_DUMP_CAP 262144
+
 #ifdef INTEL_GPU_TEST_BUILD
 static intel_gpu_xpumcli_capture_fn g_test_capture;
 void intel_gpu_xpumcli_test_set_capture(intel_gpu_xpumcli_capture_fn fn)
@@ -451,8 +454,7 @@ void intel_gpu_xpumcli_publish_sample(struct stats *stats, const struct intel_gp
 
 int intel_gpu_xpumcli_collect(struct stats_type *type, int *ids, int max_ids, int *nids)
 {
-  char disc_buf[65536];
-  char dump_buf[262144];
+  char *buf;
   char *argv_disc[4];
   char *argv_dump[16];
   char dev_csv[128];
@@ -467,19 +469,25 @@ int intel_gpu_xpumcli_collect(struct stats_type *type, int *ids, int max_ids, in
 
   if (type == NULL || !type->st_enabled)
     return -1;
+  /* Discovery is parsed into device_ids before the dump capture reuses the buffer. */
+  buf = malloc(XPUMCLI_DUMP_CAP);
+  if (buf == NULL) {
+    TRACE("intel_gpu: cannot allocate xpumcli capture buffer\n");
+    return -1;
+  }
 
   argv_disc[0] = "/usr/bin/xpumcli";
   argv_disc[1] = "discovery";
   argv_disc[2] = NULL;
-  if (intel_gpu_xpumcli_capture(argv_disc, disc_buf, sizeof(disc_buf)) != 0) {
+  if (intel_gpu_xpumcli_capture(argv_disc, buf, XPUMCLI_DISCOVERY_CAP) != 0) {
     TRACE("intel_gpu: xpumcli discovery failed\n");
-    return -1;
+    goto out;
   }
-  if (intel_gpu_xpumcli_parse_discovery(disc_buf, device_ids, INTEL_GPU_XPUMCLI_MAX_DEVICES,
-                                        &ndev) != 0 ||
+  if (intel_gpu_xpumcli_parse_discovery(buf, device_ids, INTEL_GPU_XPUMCLI_MAX_DEVICES, &ndev) !=
+          0 ||
       ndev <= 0) {
     TRACE("intel_gpu: xpumcli discovery parsed no devices\n");
-    return -1;
+    goto out;
   }
   if (ids != NULL && nids != NULL) {
     *nids = ndev < max_ids ? ndev : max_ids;
@@ -490,7 +498,7 @@ int intel_gpu_xpumcli_collect(struct stats_type *type, int *ids, int max_ids, in
     int n =
         snprintf(dev_csv + pos, sizeof(dev_csv) - pos, "%s%d", i == 0 ? "" : ",", device_ids[i]);
     if (n < 0 || (size_t)n >= sizeof(dev_csv) - pos)
-      return -1;
+      goto out;
     pos += (size_t)n;
   }
 
@@ -507,13 +515,11 @@ int intel_gpu_xpumcli_collect(struct stats_type *type, int *ids, int max_ids, in
   argv_dump[ai++] = "1";
   argv_dump[ai] = NULL;
 
-  if (intel_gpu_xpumcli_capture(argv_dump, dump_buf, sizeof(dump_buf)) != 0) {
+  if (intel_gpu_xpumcli_capture(argv_dump, buf, XPUMCLI_DUMP_CAP) != 0) {
     TRACE("intel_gpu: xpumcli dump failed\n");
-    return -1;
+    goto out;
   }
-  nsamples = intel_gpu_xpumcli_parse_dump_csv(dump_buf, samples, INTEL_GPU_XPUMCLI_MAX_DEVICES);
-  if (nsamples <= 0)
-    return -1;
+  nsamples = intel_gpu_xpumcli_parse_dump_csv(buf, samples, INTEL_GPU_XPUMCLI_MAX_DEVICES);
 
   for (i = 0; i < nsamples; i++) {
     char dev[16];
@@ -526,5 +532,7 @@ int intel_gpu_xpumcli_collect(struct stats_type *type, int *ids, int max_ids, in
     intel_gpu_xpumcli_publish_sample(stats, &samples[i], ndev);
     ok_any = 1;
   }
+out:
+  free(buf);
   return ok_any ? 0 : -1;
 }

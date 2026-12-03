@@ -35,9 +35,6 @@ extern char *disable_types;
 extern char *intel_gpu_backend;
 extern int max_buffer_size;
 extern int allow_ring_buffer_overwrite;
-extern int file_mode_enabled;
-extern int send_success_count;
-extern int send_success_count_max;
 extern ev_timer sample_timer;
 extern ev_timer send_timer;
 extern ev_timer rotate_timer;
@@ -46,11 +43,17 @@ extern ev_timer hourly_status_timer;
 int read_conf_file(void);
 void monitor_daemon_conf_set_buffer_max(int value);
 void monitor_daemon_finalize_runtime_settings(void);
-void monitor_daemon_prime_file_mode_from_dumpdir(void);
-void monitor_daemon_replay_dumpfiles_if_present(struct sf_ring_buffer *w);
+/* Open the disk spool under dumpfile_dir with record cap max_buffer_size (legacy dumpfiles are
+ * adopted); on reload, reopen it only when either changed. Files and cursor are kept. */
+void monitor_daemon_spool_open_or_reload(void);
+/* Shutdown: append the RAM ring to the spool, then sync and close it. */
+void monitor_daemon_spool_close(struct sf_ring_buffer *w);
 void monitor_daemon_reanchor_sample_timer(struct ev_loop *loop, double period);
 void monitor_daemon_rotate_collect_flush(struct sf_ring_buffer *w);
 struct stats_buffer *monitor_daemon_alloc_stats_buffer(void);
+/* Ring insert cap, STATS_SPOOL_RAM_FALLBACK_SEC of samples and always above the RAM window, so it
+ * binds only while the spool cannot be written. */
+int monitor_daemon_ram_cap(void);
 
 void monitor_daemon_rotate_timer_cb(struct ev_loop *loop, ev_timer *w_, int revents);
 void monitor_daemon_sample_timer_cb(struct ev_loop *loop, ev_timer *w_, int revents);

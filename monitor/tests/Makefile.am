@@ -46,6 +46,12 @@ check_PROGRAMS += test_cpu_counter_arm_util test_cpu_counter_arm_publish \
 	test_cpu_counter_x86_publish test_x86_core_perf test_x86_core_perf_bridge test_x86_uncore_perf \
 	test_x86_rapl test_arm_power_hwmon test_arm_power_socket
 check_PROGRAMS += test_monitor_cli test_ring_buffer test_stats_buffer_collect test_stats_buffer_debug_shm test_debug_shm_emit_golden test_debug_shm_schema_mirror test_monitor_timing test_monitor_daemon_write_hdr
+check_PROGRAMS += test_monitor_jobid_watch
+check_PROGRAMS += test_stats_spool
+check_PROGRAMS += test_hwdetect_probe_cache
+check_PROGRAMS += test_nvidia_gpu_dcgm_reset
+check_PROGRAMS += test_stats_runtime_phase test_stats_runtime_st_end
+check_PROGRAMS += test_job_shared_emit_ram_cap
 
 # Script tests run through the Automake test driver, so they report PASS/FAIL/SKIP lines like
 # the C drivers: each name is a generated wrapper that runs $(srcdir)/<name>.sh with the build
@@ -60,6 +66,8 @@ $(monitor_script_tests): Makefile
 	  '$(abs_srcdir)/$@.sh' '$(abs_top_builddir)' >$@ && chmod +x $@
 
 TESTS = $(check_PROGRAMS) $(monitor_script_tests)
+# Executable .sh tests run directly from $(srcdir) and report under their own file name.
+TESTS += test_service_unit_contract.sh
 
 # Run from source (not generated): avoids Automake distdir-am needing a built .sh on some versions.
 check-local:
@@ -110,7 +118,7 @@ check-local:
 	  $(MAKE) check-rabbitmq-integration; \
 	fi
 
-EXTRA_DIST = test_monitor_configure_help.sh.in test_static_bundle_configure_flags.sh test_prepare_rpmbuild_stampede3.sh test_prepare_rpmbuild_ls6.sh test_prepare_rpmbuild_horizon.sh test_prepare_rpmbuild_measure_flag.sh test_site_conf.sh test_spec_site_conf_contract.sh test_metric_profiler_link_stubs.sh test_ib_mad_dyn.c test_opa_mad_dyn.c test_gpu_lspci_detect_parity.sh test_monitor_configure_amd_auto.sh test_monitor_configure_intel_gpu_auto.sh fixtures/gpu_lspci_lines.tsv fixtures/opa_lspci_lines.tsv fixtures/nfs/mountstats_v3_v4.txt fixtures/stampede3_lspci_profiles/README.md fixtures/stampede3_lspci_profiles/skx fixtures/stampede3_lspci_profiles/clx fixtures/stampede3_lspci_profiles/icx fixtures/stampede3_lspci_profiles/spr fixtures/stampede3_lspci_profiles/h100 fixtures/stampede3_lspci_profiles/pvc fixtures/stampede3_lspci_profiles/amd-rtx fixtures/ls6_lspci_profiles/README.md fixtures/ls6_lspci_profiles/genoa fixtures/ls6_lspci_profiles/milan fixtures/ls6_lspci_profiles/a100 fixtures/vista_lspci_profiles/README.md fixtures/vista_lspci_profiles/gg fixtures/vista_lspci_profiles/gh fixtures/horizon_lspci_profiles/README.md fixtures/horizon_lspci_profiles/gb test_validate_stampede3_profile.sh test_make_dist_extra_dist_prereqs.sh test_valgrind_cpp_linter_scripts.sh test_prepare_monitor_tree_clean.sh test_build_accel.sh test_hpc_debug_build_configure.sh test_rpm_debug_shm_verify.sh test_monitor_release_logging_contract.sh test_net_debug_trace_format.sh test_debug_log_newline_contract.sh test_cpu_backend_configure.sh test_script_word_lists.sh test_configure_rabbitmq_static_probe.sh test_stats_buffer_rmq_reconnect_contract.sh test_amd_legacy_removed.sh test_intel_legacy_pmc_removed.sh test_lshw_stub.sh test_canary_gemm_load.sh test_canary_counter_check.sh test_rpm_debug_counter_check.sh test_counter_accuracy_lib.py test_correctness_summary.py test_correctness_matrix.py test_campaign_verify_node.py test_perf_raw_flops_check.sh test_run_warning_gate.sh test_service_unit_lshw.sh test_hpcperfstats_service_sandbox.sh test_job_shared_emit_debug_shm_mirror.sh test_ib_mad_dlopen_link_deps.sh test_check_local_posix_safe.sh test_dcgm_session.c run_tests.sh README.md test_ring_buffer.c test_ring_buffer_stubs.c test_stats_buffer_collect.c test_stats_buffer_collect_stubs.c test_stats_buffer_collect_stubs.h test_debug_shm_emit_fixture.c test_debug_shm_emit_fixture.h test_debug_shm_emit_validate.c test_debug_shm_emit_validate.h test_debug_shm_emit_golden.c test_debug_shm_schema_mirror.c test_shm_message_correctness.sh test_shm_message_golden.sh test_check_sentinel_error_paths.sh test_independent_read_check.sh test_consumer_parse_shm_capture.sh test_fault_inject_verify.sh test_fault_ci_files.sh test_shm_validation_lib.sh test_shm_validation_lib.py test_build_scripts_py36.sh test_build_scripts_py36.py test_host_edac_mem_topology.c expected/debug_shm_fast.txt expected/debug_shm_full.txt expected/synthetic_fixture/schema expected/synthetic_fixture/fast expected/synthetic_fixture/full expected/synthetic_fixture/monitor-build-capabilities.json expected/synthetic_fixture/expectations_synthetic_debug_tier1.json test_stats_buffer_rows.c test_stats_buffer_rmq_policy.c test_stats_runtime_collect.c test_ib_family.c test_ib_mad_backoff.c test_ib_mad_stubs.c test_stats_stub.h test_stats_missing_stub.h test_rm_tree.h test_ib_mad_sw_swap.c test_nvidia_gpu_estimate.c test_nvidia_gpu_dcgm_profiles.c test_roofline_detect_fixture.c test_daemonize.c test_path_open_fail_once.c test_monitor_timing.c test_stats_text_format.c test_arm_aarch64_imc_schema.c test_rabbitmq_integration.sh rmq_integration_validate.py requirements-rabbitmq-integration.txt requirements-cpp-linter.txt scripts/bootstrap_local_rabbitmq.sh $(top_srcdir)/scripts/check_unsafe_c_patterns.sh $(top_srcdir)/scripts/check_unsafe_c_patterns.allowlist $(top_srcdir)/scripts/check_emitted_variable_names.py $(top_srcdir)/scripts/check_sentinel_error_paths.py $(top_srcdir)/scripts/check_sentinel_error_paths.allowlist $(top_srcdir)/scripts/consumer_parse_check.py $(top_srcdir)/scripts/fault_inject_check.py $(top_srcdir)/scripts/check_fault_ci_files.py $(top_srcdir)/scripts/lib/fault_ci_files.py $(top_srcdir)/scripts/fault_inject_verify.sh $(top_srcdir)/scripts/lib/log_compiler_exec.sh $(top_srcdir)/scripts/lib/independent_read.py $(top_srcdir)/scripts/emit_build_capabilities.py $(top_srcdir)/scripts/build_message_expectations.py $(top_srcdir)/scripts/validate_shm_messages.py $(top_srcdir)/scripts/lib/message_parse.py $(top_srcdir)/scripts/lib/row_validate.py $(top_srcdir)/scripts/lib/sentinel_catalog.py $(top_srcdir)/scripts/lib/sentinel_validate.py $(top_srcdir)/scripts/lib/payload_parse.py $(top_srcdir)/scripts/lib/device_validate.py $(top_srcdir)/scripts/lib/listend_contract.py $(top_srcdir)/scripts/lib/host_live_probes.py $(top_srcdir)/scripts/lib/value_plausibility.py $(top_srcdir)/scripts/lib/live_spot_check.py $(top_srcdir)/scripts/lib/golden_diff.py $(top_srcdir)/scripts/lib/cross_sample_validate.py $(top_srcdir)/scripts/lib/cross_sample_stimulus.py $(top_srcdir)/scripts/lib/shm_snapshot.py $(top_srcdir)/scripts/lib/daemon_conf.py $(top_srcdir)/scripts/lib/papi_shm_validate.py $(top_srcdir)/scripts/lib/tacc_system_profiles.py $(top_srcdir)/scripts/validate_stampede3_profile.sh $(top_srcdir)/scripts/lib/__init__.py $(top_srcdir)/scripts/canary_gemm_load.sh $(top_srcdir)/scripts/campaign_verify_node.sh $(top_srcdir)/scripts/canary_counter_check.sh $(top_srcdir)/scripts/lib/counter_accuracy.py $(top_srcdir)/scripts/lib/correctness_summary.py $(top_srcdir)/scripts/correctness_matrix.py $(top_srcdir)/scripts/lib/correctness_classes.tsv $(top_srcdir)/scripts/lib/correctness_expected.tsv $(top_srcdir)/scripts/rpm_debug_shm_verify.sh $(top_srcdir)/scripts/perf_raw_flops_check.sh $(top_srcdir)/scripts/lib/build_accel.sh $(top_srcdir)/scripts/run_warning_gate.sh $(top_srcdir)/scripts/unreachable_functions.allowlist \
+EXTRA_DIST = test_monitor_configure_help.sh.in test_static_bundle_configure_flags.sh test_prepare_rpmbuild_stampede3.sh test_prepare_rpmbuild_ls6.sh test_prepare_rpmbuild_horizon.sh test_prepare_rpmbuild_measure_flag.sh test_site_conf.sh test_spec_site_conf_contract.sh test_metric_profiler_link_stubs.sh test_ib_mad_dyn.c test_opa_mad_dyn.c test_gpu_lspci_detect_parity.sh test_monitor_configure_amd_auto.sh test_monitor_configure_intel_gpu_auto.sh fixtures/gpu_lspci_lines.tsv fixtures/opa_lspci_lines.tsv fixtures/nfs/mountstats_v3_v4.txt fixtures/stampede3_lspci_profiles/README.md fixtures/stampede3_lspci_profiles/skx fixtures/stampede3_lspci_profiles/clx fixtures/stampede3_lspci_profiles/icx fixtures/stampede3_lspci_profiles/spr fixtures/stampede3_lspci_profiles/h100 fixtures/stampede3_lspci_profiles/pvc fixtures/stampede3_lspci_profiles/amd-rtx fixtures/ls6_lspci_profiles/README.md fixtures/ls6_lspci_profiles/genoa fixtures/ls6_lspci_profiles/milan fixtures/ls6_lspci_profiles/a100 fixtures/vista_lspci_profiles/README.md fixtures/vista_lspci_profiles/gg fixtures/vista_lspci_profiles/gh fixtures/horizon_lspci_profiles/README.md fixtures/horizon_lspci_profiles/gb test_validate_stampede3_profile.sh test_make_dist_extra_dist_prereqs.sh test_valgrind_cpp_linter_scripts.sh test_prepare_monitor_tree_clean.sh test_build_accel.sh test_hpc_debug_build_configure.sh test_rpm_debug_shm_verify.sh test_monitor_release_logging_contract.sh test_net_debug_trace_format.sh test_debug_log_newline_contract.sh test_cpu_backend_configure.sh test_script_word_lists.sh test_configure_rabbitmq_static_probe.sh test_stats_buffer_rmq_reconnect_contract.sh test_amd_legacy_removed.sh test_intel_legacy_pmc_removed.sh test_lshw_stub.sh test_canary_gemm_load.sh test_canary_counter_check.sh test_rpm_debug_counter_check.sh test_counter_accuracy_lib.py test_correctness_summary.py test_correctness_matrix.py test_campaign_verify_node.py test_perf_raw_flops_check.sh test_run_warning_gate.sh test_service_unit_lshw.sh test_service_unit_contract.sh test_hpcperfstats_service_sandbox.sh test_job_shared_emit_debug_shm_mirror.sh test_ib_mad_dlopen_link_deps.sh test_check_local_posix_safe.sh test_dcgm_session.c run_tests.sh README.md test_ring_buffer.c test_ring_buffer_stubs.c test_stats_buffer_collect.c test_stats_buffer_collect_stubs.c test_stats_buffer_collect_stubs.h test_debug_shm_emit_fixture.c test_debug_shm_emit_fixture.h test_debug_shm_emit_validate.c test_debug_shm_emit_validate.h test_debug_shm_emit_golden.c test_debug_shm_schema_mirror.c test_shm_message_correctness.sh test_shm_message_golden.sh test_check_sentinel_error_paths.sh test_independent_read_check.sh test_consumer_parse_shm_capture.sh test_fault_inject_verify.sh test_fault_ci_files.sh test_shm_validation_lib.sh test_shm_validation_lib.py test_build_scripts_py36.sh test_build_scripts_py36.py test_host_edac_mem_topology.c expected/debug_shm_fast.txt expected/debug_shm_full.txt expected/synthetic_fixture/schema expected/synthetic_fixture/fast expected/synthetic_fixture/full expected/synthetic_fixture/monitor-build-capabilities.json expected/synthetic_fixture/expectations_synthetic_debug_tier1.json test_stats_buffer_rows.c test_stats_buffer_rmq_policy.c test_stats_runtime_collect.c test_ib_family.c test_ib_mad_backoff.c test_ib_mad_stubs.c test_stats_stub.h test_stats_missing_stub.h test_rm_tree.h test_ib_mad_sw_swap.c test_nvidia_gpu_estimate.c test_nvidia_gpu_dcgm_profiles.c test_roofline_detect_fixture.c test_daemonize.c test_path_open_fail_once.c test_monitor_timing.c test_stats_text_format.c test_arm_aarch64_imc_schema.c test_rabbitmq_integration.sh rmq_integration_validate.py requirements-rabbitmq-integration.txt requirements-cpp-linter.txt scripts/bootstrap_local_rabbitmq.sh $(top_srcdir)/scripts/check_unsafe_c_patterns.sh $(top_srcdir)/scripts/check_unsafe_c_patterns.allowlist $(top_srcdir)/scripts/check_emitted_variable_names.py $(top_srcdir)/scripts/check_sentinel_error_paths.py $(top_srcdir)/scripts/check_sentinel_error_paths.allowlist $(top_srcdir)/scripts/consumer_parse_check.py $(top_srcdir)/scripts/fault_inject_check.py $(top_srcdir)/scripts/check_fault_ci_files.py $(top_srcdir)/scripts/lib/fault_ci_files.py $(top_srcdir)/scripts/fault_inject_verify.sh $(top_srcdir)/scripts/lib/log_compiler_exec.sh $(top_srcdir)/scripts/lib/independent_read.py $(top_srcdir)/scripts/emit_build_capabilities.py $(top_srcdir)/scripts/build_message_expectations.py $(top_srcdir)/scripts/validate_shm_messages.py $(top_srcdir)/scripts/lib/message_parse.py $(top_srcdir)/scripts/lib/row_validate.py $(top_srcdir)/scripts/lib/sentinel_catalog.py $(top_srcdir)/scripts/lib/sentinel_validate.py $(top_srcdir)/scripts/lib/payload_parse.py $(top_srcdir)/scripts/lib/device_validate.py $(top_srcdir)/scripts/lib/listend_contract.py $(top_srcdir)/scripts/lib/host_live_probes.py $(top_srcdir)/scripts/lib/value_plausibility.py $(top_srcdir)/scripts/lib/live_spot_check.py $(top_srcdir)/scripts/lib/golden_diff.py $(top_srcdir)/scripts/lib/cross_sample_validate.py $(top_srcdir)/scripts/lib/cross_sample_stimulus.py $(top_srcdir)/scripts/lib/shm_snapshot.py $(top_srcdir)/scripts/lib/daemon_conf.py $(top_srcdir)/scripts/lib/papi_shm_validate.py $(top_srcdir)/scripts/lib/tacc_system_profiles.py $(top_srcdir)/scripts/validate_stampede3_profile.sh $(top_srcdir)/scripts/lib/__init__.py $(top_srcdir)/scripts/canary_gemm_load.sh $(top_srcdir)/scripts/campaign_verify_node.sh $(top_srcdir)/scripts/canary_counter_check.sh $(top_srcdir)/scripts/lib/counter_accuracy.py $(top_srcdir)/scripts/lib/correctness_summary.py $(top_srcdir)/scripts/correctness_matrix.py $(top_srcdir)/scripts/lib/correctness_classes.tsv $(top_srcdir)/scripts/lib/correctness_expected.tsv $(top_srcdir)/scripts/rpm_debug_shm_verify.sh $(top_srcdir)/scripts/perf_raw_flops_check.sh $(top_srcdir)/scripts/lib/build_accel.sh $(top_srcdir)/scripts/run_warning_gate.sh $(top_srcdir)/scripts/unreachable_functions.allowlist \
 	test_raw_data_reader.sh \
 	$(top_srcdir)/scripts/gen_metrics_reference.py \
 	$(top_srcdir)/scripts/lib/keys_catalog.py \
@@ -379,7 +387,19 @@ test_path_collect_SOURCES = \
 
 test_path_open_fail_once_SOURCES = \
 	test_path_open_fail_once.c \
-	$(top_srcdir)/src/path_open_fail_once.c
+	$(top_srcdir)/src/path_open_fail_once.c \
+	$(top_srcdir)/src/proc.c \
+	$(top_srcdir)/src/proc_status.c \
+	$(top_srcdir)/src/proc_filter.c \
+	$(top_srcdir)/src/host_key_alias.c \
+	$(top_srcdir)/src/monitor_log.c \
+	$(top_srcdir)/src/metric_profiler.c \
+	$(top_srcdir)/src/stats.c \
+	$(top_srcdir)/src/collect_tier.c \
+	$(top_srcdir)/src/schema.c \
+	$(top_srcdir)/src/schema_entry_parse.c \
+	$(top_srcdir)/src/dict.c
+test_path_open_fail_once_CPPFLAGS = $(AM_CPPFLAGS) -DDEBUG
 
 test_path_read_SOURCES = \
 	test_path_read.c \
@@ -572,6 +592,15 @@ test_hwdetect_lspci_SOURCES = \
 	$(top_srcdir)/src/sys_iter.c \
 	$(top_srcdir)/src/path_open_fail_once.c
 
+# Includes hwdetect.c with popen/pclose routed to a fixture stub.
+test_hwdetect_probe_cache_SOURCES = \
+	test_hwdetect_probe_cache.c \
+	$(top_srcdir)/src/gpu_pci_detect.c \
+	$(top_srcdir)/src/ib_common.c \
+	$(top_srcdir)/src/ib_port_state.c \
+	$(top_srcdir)/src/sys_iter.c \
+	$(top_srcdir)/src/path_open_fail_once.c
+
 test_gpu_pci_detect_SOURCES = \
 	test_gpu_pci_detect.c \
 	$(top_srcdir)/src/gpu_pci_detect.c
@@ -736,6 +765,7 @@ endif
 test_stats_runtime_type_controls_SOURCES = \
 	test_stats_runtime_type_controls.c \
 	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/path_open_fail_once.c \
 	$(top_srcdir)/src/collect_tier.c \
 	$(top_srcdir)/src/monitor_timing.c \
 	$(top_srcdir)/src/dict.c
@@ -744,6 +774,7 @@ test_stats_runtime_type_controls_SOURCES = \
 test_stats_runtime_begin_order_SOURCES = \
 	test_stats_runtime_begin_order.c \
 	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/path_open_fail_once.c \
 	$(top_srcdir)/src/collect_tier.c \
 	$(top_srcdir)/src/monitor_timing.c \
 	$(top_srcdir)/src/dict.c
@@ -751,8 +782,55 @@ test_stats_runtime_begin_order_SOURCES = \
 test_stats_runtime_collect_SOURCES = \
 	test_stats_runtime_collect.c \
 	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/path_open_fail_once.c \
 	$(top_srcdir)/src/collect_tier.c \
 	$(top_srcdir)/src/monitor_timing.c \
+	$(top_srcdir)/src/schema.c \
+	$(top_srcdir)/src/schema_entry_parse.c \
+	$(top_srcdir)/src/dict.c
+
+# Failed-path reset only on slow ticks / the 600 s stamp (the test stubs the reset to count it).
+test_stats_runtime_phase_SOURCES = \
+	test_stats_runtime_phase.c \
+	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/collect_tier.c \
+	$(top_srcdir)/src/monitor_timing.c \
+	$(top_srcdir)/src/schema.c \
+	$(top_srcdir)/src/schema_entry_parse.c \
+	$(top_srcdir)/src/dict.c
+
+# st_end teardown hook through the real stats.c, the x86 uncore end on the fake perf layer, and
+# every collector st_end before begin.
+test_stats_runtime_st_end_SOURCES = \
+	test_stats_runtime_st_end.c \
+	test_fake_perf.c \
+	test_fake_perf.h \
+	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/monitor_timing.c \
+	$(top_srcdir)/src/path_open_fail_once.c \
+	$(top_srcdir)/src/intel_skx_imc.c \
+	$(top_srcdir)/src/intel_icx_imc.c \
+	$(top_srcdir)/src/intel_spr_imc.c \
+	$(top_srcdir)/src/intel_emr_imc.c \
+	$(top_srcdir)/src/intel_gnr_imc.c \
+	$(top_srcdir)/src/intel_srf_imc.c \
+	$(top_srcdir)/src/intel_processor.c \
+	$(top_srcdir)/src/amd_x86_uncore_df.c \
+	$(top_srcdir)/src/amd_processor.c \
+	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/intel_rapl.c \
+	$(top_srcdir)/src/amd64_rapl.c \
+	$(top_srcdir)/src/x86_rapl.c \
+	$(top_srcdir)/src/rapl_powercap.c \
+	$(top_srcdir)/src/arm_power_socket.c \
+	$(top_srcdir)/src/arm_power_hwmon.c \
+	$(top_srcdir)/src/arm_imc.c \
+	$(top_srcdir)/src/arm_imc_scf.c \
+	$(top_srcdir)/src/perf_util.c \
+	$(top_srcdir)/src/monitor_log.c \
+	$(top_srcdir)/src/metric_profiler.c \
+	$(top_srcdir)/src/stats.c \
+	$(top_srcdir)/src/collect_tier.c \
 	$(top_srcdir)/src/schema.c \
 	$(top_srcdir)/src/schema_entry_parse.c \
 	$(top_srcdir)/src/dict.c
@@ -802,6 +880,7 @@ test_collect_tier_table_SOURCES = \
 test_collect_phase_SOURCES = \
 	test_collect_phase.c \
 	$(top_srcdir)/src/stats_runtime.c \
+	$(top_srcdir)/src/path_open_fail_once.c \
 	$(top_srcdir)/src/collect_tier.c \
 	$(top_srcdir)/src/monitor_timing.c \
 	$(top_srcdir)/src/schema.c \
@@ -1148,6 +1227,7 @@ test_stats_type_get_SOURCES = \
 
 stats_buffer_test_core_sources = \
 	$(top_srcdir)/src/stats_buffer.c \
+	$(top_srcdir)/src/stats_spool.c \
 	$(top_srcdir)/src/stats_buffer_rmq.c \
 	$(top_srcdir)/src/stats_buffer_rmq_policy.c \
 	$(top_srcdir)/src/monitor_release_log.c \
@@ -1171,11 +1251,12 @@ test_monitor_cli_SOURCES = \
 
 test_ring_buffer_SOURCES = \
 	test_ring_buffer.c \
+	test_ring_buffer_stubs.c \
 	test_stats_buffer_collect_stubs.c \
 	$(stats_buffer_test_core_sources)
 test_ring_buffer_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
-# Load-failure tests fail a ring-node calloc (__wrap_calloc in test_ring_buffer.c).
-test_ring_buffer_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=calloc
+# The overwrite test counts frees of the replaced entry (__wrap_free in test_ring_buffer_stubs.c).
+test_ring_buffer_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=free
 
 test_stats_buffer_collect_SOURCES = \
 	test_stats_buffer_collect.c \
@@ -1189,6 +1270,7 @@ test_monitor_daemon_write_hdr_SOURCES = \
 	test_stats_buffer_collect_stubs.c \
 	$(stats_buffer_test_core_sources) \
 	$(top_srcdir)/src/monitor_daemon.c \
+	$(top_srcdir)/src/monitor_jobid_watch.c \
 	$(top_srcdir)/src/monitor_cli.c \
 	$(top_srcdir)/src/monitor_options.c \
 	$(top_srcdir)/src/monitor_timing.c \
@@ -1197,9 +1279,35 @@ test_monitor_daemon_write_hdr_SOURCES = \
 	$(top_srcdir)/src/stats_buffer_debug_shm.c \
 	$(top_srcdir)/src/secure_path.c
 test_monitor_daemon_write_hdr_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
-# The test feeds the jobid file read (__wrap_pscanf in test_monitor_daemon_write_hdr.c).
-test_monitor_daemon_write_hdr_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=pscanf
+# The test feeds the jobid file read and counts heap trims (__wrap_pscanf, __wrap_malloc_trim in
+# test_monitor_daemon_write_hdr.c).
+test_monitor_daemon_write_hdr_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=pscanf -Wl,--wrap=malloc_trim
 test_monitor_daemon_write_hdr_LDADD = $(LDADD) -lm
+
+# Daemon sample timer built for shared-node multi-jid, over empty discovery roots.
+test_job_shared_emit_ram_cap_SOURCES = \
+	test_job_shared_emit_ram_cap.c \
+	test_stats_buffer_collect_stubs.c \
+	$(stats_buffer_test_core_sources) \
+	$(top_srcdir)/src/monitor_daemon.c \
+	$(top_srcdir)/src/monitor_cli.c \
+	$(top_srcdir)/src/monitor_options.c \
+	$(top_srcdir)/src/monitor_timing.c \
+	$(top_srcdir)/src/daemonize.c \
+	$(top_srcdir)/src/dcgm_watch_policy.c \
+	$(top_srcdir)/src/stats_buffer_debug_shm.c \
+	$(top_srcdir)/src/secure_path.c \
+	$(top_srcdir)/src/job_shared_emit.c \
+	$(top_srcdir)/src/job_proc_discover.c \
+	$(top_srcdir)/src/job_sched_affinity.c \
+	$(top_srcdir)/src/job_gpu_assign.c \
+	$(top_srcdir)/src/job_cgroup_mem.c \
+	$(top_srcdir)/src/job_emit_filter.c \
+	$(top_srcdir)/src/proc_filter.c \
+	$(top_srcdir)/src/path_read.c
+test_job_shared_emit_ram_cap_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK \
+	-DMONITOR_SHARED_NODE_MULTI_JID
+test_job_shared_emit_ram_cap_LDADD = $(LDADD) -lm
 
 test_stats_buffer_debug_shm_SOURCES = \
 	test_stats_buffer_debug_shm.c \
@@ -1223,6 +1331,24 @@ test_debug_shm_schema_mirror_SOURCES = \
 	$(top_srcdir)/src/stats_buffer_debug_shm.c \
 	$(top_srcdir)/src/secure_path.c \
 	$(top_srcdir)/src/monitor_log.c
+
+test_monitor_jobid_watch_SOURCES = \
+	test_monitor_jobid_watch.c \
+	$(top_srcdir)/src/monitor_jobid_watch.c \
+	$(top_srcdir)/src/monitor_log.c
+test_monitor_jobid_watch_LDADD = $(LDADD) -lm
+
+# Built with -DDEBUG in every build so the "spool_write" fault point is live.
+test_stats_spool_SOURCES = \
+	test_stats_spool.c \
+	test_stats_spool_stubs.c \
+	test_stats_spool_stubs.h \
+	$(top_srcdir)/src/stats_spool.c \
+	$(top_srcdir)/src/stats_spool.h \
+	$(top_srcdir)/src/monitor_log.c \
+	$(top_srcdir)/src/monitor_release_log.c
+test_stats_spool_CPPFLAGS = $(AM_CPPFLAGS) -DDEBUG
+test_stats_spool_LDADD = $(LDADD)
 
 test_monitor_timing_SOURCES = \
 	test_monitor_timing.c \
@@ -1303,6 +1429,7 @@ test_amd_x86_uncore_df_schema_LDADD = $(LDADD)
 test_metric_profiler_LDADD = $(LDADD)
 test_hwdetect_policy_LDADD = $(LDADD)
 test_hwdetect_lspci_LDADD = $(LDADD)
+test_hwdetect_probe_cache_LDADD = $(LDADD)
 test_gpu_pci_detect_LDADD = $(LDADD)
 test_dcgm_gpu_dyn_LDADD = $(LDADD) -ldl
 test_dcgm_session_LDADD = $(LDADD) -ldl
@@ -1328,6 +1455,8 @@ endif
 test_stats_runtime_type_controls_LDADD = $(LDADD) -lm
 test_stats_runtime_begin_order_LDADD = $(LDADD) -lm
 test_stats_runtime_collect_LDADD = $(LDADD) -lm
+test_stats_runtime_phase_LDADD = $(LDADD) -lm
+test_stats_runtime_st_end_LDADD = $(LDADD) -lm
 test_nvidia_gpu_estimate_LDADD = $(LDADD) -lm
 test_nvidia_gpu_dcgm_field_LDADD = $(LDADD)
 test_nvidia_gpu_dcgm_profiles_LDADD = $(LDADD)
@@ -1349,6 +1478,32 @@ test_beegfs_io_LDADD = $(LDADD)
 test_lustre_llite_paths_LDADD = $(LDADD)
 test_stats_type_get_LDADD = $(LDADD)
 test_dcgm_watch_policy_LDADD = $(LDADD) -lm
+
+# nvidia_gpu DCGM path over the libdcgm test hooks: group reset, prepare backoff, st_end release.
+test_nvidia_gpu_dcgm_reset_SOURCES = \
+	test_nvidia_gpu_dcgm_reset.c \
+	$(top_srcdir)/src/nvidia_gpu.c \
+	$(top_srcdir)/src/nvidia_gpu_dcgm_watch.c \
+	$(top_srcdir)/src/nvidia_gpu_dcgm_profiles.c \
+	$(top_srcdir)/src/nvidia_gpu_dcgm_field.c \
+	$(top_srcdir)/src/nvidia_gpu_nvml.c \
+	$(top_srcdir)/src/nvidia_gpu_nvml_convert.c \
+	$(top_srcdir)/src/nvidia_gpu_estimate.c \
+	$(top_srcdir)/src/dcgm_session.c \
+	$(top_srcdir)/src/dcgm_gpu_dyn.c \
+	$(top_srcdir)/src/dcgm_watch_policy.c \
+	$(top_srcdir)/src/dyn_lib_path.c \
+	$(top_srcdir)/src/monitor_release_log.c \
+	$(top_srcdir)/src/monitor_log.c \
+	$(top_srcdir)/src/metric_profiler.c \
+	$(top_srcdir)/src/stats.c \
+	$(top_srcdir)/src/collect_tier.c \
+	$(top_srcdir)/src/schema.c \
+	$(top_srcdir)/src/schema_entry_parse.c \
+	$(top_srcdir)/src/dict.c
+test_nvidia_gpu_dcgm_reset_CPPFLAGS = $(AM_CPPFLAGS) -DDCGM_SESSION_TEST \
+	-I$(top_srcdir)/third_party/nvidia-dcgm -I$(top_srcdir)/third_party/nvidia-nvml
+test_nvidia_gpu_dcgm_reset_LDADD = $(LDADD) -ldl -lm
 test_monitor_cli_LDADD = $(LDADD)
 test_ring_buffer_LDADD = $(LDADD)
 test_stats_buffer_collect_LDADD = $(LDADD)

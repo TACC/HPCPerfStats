@@ -17,6 +17,7 @@ struct job_proc_jid_entry {
   char cgroup_relpath[JOB_PROC_CGROUP_RELPATH_MAX];
   int *pids;
   size_t npids;
+  size_t pids_cap; /* allocated length of pids */
   /* 1 when no non-root pid carried SLURM_JOB_ID and the jid came from the root
    * slurmstepd process title (idle allocation: only the extern step is left).
    * Such entries never emit %affinity (no SLURM_JOB_GPUS, stepd affinity is not the grant). */

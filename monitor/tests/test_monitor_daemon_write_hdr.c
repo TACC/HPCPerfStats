@@ -1,7 +1,10 @@
 /* monitor_daemon_collect_to_ring via its public callers: a `$` rotate or a job end (write_hdr)
  * forces COLLECT_FULL, so fast and slow keys emit as @full; a job begin keeps the phase it was
- * given. stats_runtime is stubbed so the test owns the phase. */
+ * given. During a broker outage the RAM window spills to the disk spool, a rotated `$` is sent
+ * with the RAM ring before the spooled backlog, and the heap is trimmed once when it drains.
+ * stats_runtime is stubbed so the test owns the phase. */
 #include <assert.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +16,8 @@
 #include "stats.h"
 #include "stats_buffer.h"
 #include "stats_runtime.h"
+#include "stats_spool.h"
+#include "test_rm_tree.h"
 #include "test_stats_buffer_collect_stubs.h"
 
 int stats_collect_on_changeover;
@@ -21,12 +26,43 @@ static char *g_payload;
 static unsigned g_collect_calls;
 static enum collect_phase g_collect_phase;
 static const char *g_jobid_file_value = "-";
+static int g_broker_down;
+/* Per published body: 'S' for a `$` body or the number of sample rows it carries. */
+static char g_bodies[64];
+static unsigned g_malloc_trims;
+
+static unsigned count_rows(const char *s)
+{
+  unsigned n = 0;
+
+  while ((s = strstr(s, "host_tt dev0 ")) != NULL) {
+    n++;
+    s++;
+  }
+  return n;
+}
 
 int stats_buffer_test_send_hook(struct stats_buffer *sf)
 {
+  size_t used = strlen(g_bodies);
+
+  if (g_broker_down)
+    return -1;
   free(g_payload);
   g_payload = strdup(sf->sf_data != NULL ? sf->sf_data : "");
   assert(g_payload != NULL);
+  assert(used + 2 < sizeof(g_bodies));
+  g_bodies[used] = g_payload[0] == '$' ? 'S' : (char)('0' + count_rows(g_payload));
+  g_bodies[used + 1] = '\0';
+  return 0;
+}
+
+/* With -Wl,--wrap=malloc_trim, count the daemon's heap trims. */
+int __wrap_malloc_trim(size_t pad);
+int __wrap_malloc_trim(size_t pad)
+{
+  (void)pad;
+  g_malloc_trims++;
   return 0;
 }
 
@@ -177,6 +213,85 @@ static void test_job_end_forces_full_collect(void)
   stats_buffer_collect_fixture_teardown(&g_fx);
 }
 
+static void tick(void (*cb)(struct ev_loop *, ev_timer *, int))
+{
+  ev_timer t = {0};
+
+  t.data = &g_ring;
+  cb(EV_DEFAULT, &t, 0);
+}
+
+static unsigned long spooled(void)
+{
+  char path[PATH_MAX];
+  struct stats_spool_config cfg = {0};
+  struct stats_spool_counters c;
+  struct stats_spool *sp;
+
+  assert(snprintf(path, sizeof(path), "%s", dumpfile_dir) < (int)sizeof(path));
+  cfg.dir = path;
+  sp = stats_spool_open(&cfg);
+  assert(sp != NULL);
+  stats_spool_get_counters(sp, &c);
+  assert(stats_spool_close(sp) == 0);
+  return c.spooled;
+}
+
+/* H = 2 * ceil(send_freq / sample_freq) + 4 = 6 entries stay in RAM; older ones spill. */
+static void test_outage_rotation_sends_ring_then_spool(void)
+{
+  static char dir[256];
+  const char *tmp = getenv("TMPDIR");
+  int resent_before;
+
+  arrange(COLLECT_FULL);
+  assert(snprintf(dir, sizeof(dir), "%s/test_write_hdr_spool.XXXXXX",
+                  tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp") < (int)sizeof(dir));
+  assert(mkdtemp(dir) != NULL);
+  dumpfile_dir = dir;
+  sample_freq = 30;
+  send_freq = 30;
+  monitor_daemon_spool_open_or_reload();
+
+  g_broker_down = 1;
+  for (int i = 0; i < 9; i++)
+    tick(monitor_daemon_sample_timer_cb);
+  assert(g_ring.q_count == 6);
+  monitor_daemon_rotate_collect_flush(&g_ring);
+  tick(monitor_daemon_send_timer_cb);
+  assert(g_ring.q_count == 6);
+  assert(g_ring.q->sf->sf_data[0] == '$');
+  assert(g_malloc_trims == 0);
+
+  g_broker_down = 0;
+  g_bodies[0] = '\0';
+  resent_before = g_ring.r_count;
+  /* One tick drains it unless the runtime budget (slow under valgrind) cuts it short. */
+  for (int i = 0; i < 10 && g_ring.r_count - resent_before < 10; i++)
+    tick(monitor_daemon_send_timer_cb);
+  /* Five newest samples, then the `$`, then the four spooled samples oldest first. */
+  assert(strcmp(g_bodies, "5S4") == 0);
+  assert(g_ring.q_count == 0);
+  assert(g_malloc_trims == 1);
+  tick(monitor_daemon_send_timer_cb);
+  assert(g_malloc_trims == 1);
+
+  /* Shutdown appends the RAM ring to the spool; the next open finds it. */
+  g_broker_down = 1;
+  tick(monitor_daemon_sample_timer_cb);
+  monitor_daemon_spool_close(&g_ring);
+  assert(g_ring.q_count == 0);
+  assert(spooled() == 1);
+  g_broker_down = 0;
+  monitor_daemon_spool_open_or_reload();
+  g_bodies[0] = '\0';
+  tick(monitor_daemon_send_timer_cb);
+  assert(strcmp(g_bodies, "1") == 0);
+  monitor_daemon_spool_close(&g_ring);
+  assert(test_rm_tree(dir) == 0);
+  stats_buffer_collect_fixture_teardown(&g_fx);
+}
+
 int main(void)
 {
   server = "127.0.0.1";
@@ -185,6 +300,7 @@ int main(void)
   test_rotate_forces_full_collect();
   test_job_begin_keeps_fast_phase();
   test_job_end_forces_full_collect();
+  test_outage_rotation_sends_ring_then_spool();
   ev_timer_stop(EV_DEFAULT, &sample_timer);
   free(g_payload);
   printf("test_monitor_daemon_write_hdr passed\n");

@@ -11,12 +11,12 @@
 #include "stats.h"
 #include "collect.h"
 #include "collect_tier.h"
-#include "path_open_fail_once.h"
 #include "stats_buffer.h"
 #include "stats_buffer_data_append.h"
 #include "stats_buffer_rows.h"
 #include "stats_buffer_rmq_internal.h"
 #include "stats_buffer_uts.h"
+#include "stats_spool.h"
 #include "stats_text_format.h"
 #if defined(__has_include)
 #if __has_include("monitor_capability_slug.h")
@@ -222,6 +222,7 @@ int stats_buffer_collect(struct stats_buffer *sf)
 
   stats_buffer_append_mark_lines(sf);
   stats_buffer_append_enabled_type_rows(sf, stats_buffer_payload_row_tier(sf));
+  stats_buffer_data_shrink(&sf->sf_data, sf->sf_data_len, &sf->sf_data_cap);
 out:
   return rc;
 }
@@ -283,8 +284,14 @@ int ring_buffer_insert(struct stats_buffer *sf, struct sf_ring_buffer *w, int ma
       }
       victim->sf = sf;
     }
+    /* The reused node becomes the newest; unless it already is, relink it after w->q. */
+    if (victim != w->q) {
+      if (victim == w->q_first)
+        w->q_first = victim->forward;
+      remque(victim);
+      insque(victim, w->q);
+    }
     w->q = victim;
-    w->q_first = w->q->forward;
     w->d_count += 1;
     goto out;
   }
@@ -321,10 +328,18 @@ static void ring_buffer_drop_node(struct sf_ring_buffer *w, struct sf_queue *nod
   w->q_count -= 1;
 }
 
-void ring_buffer_truncate(struct sf_ring_buffer *w, int keep)
+int ring_buffer_spill(struct sf_ring_buffer *w, struct stats_spool *sp, int keep)
 {
-  while (w->q_count > 0 && w->q_count > keep)
-    ring_buffer_drop_node(w, w->q);
+  while (w->q_count > 0 && w->q_count > keep) {
+    const struct stats_buffer *sf = w->q_first->sf;
+    int rc = stats_spool_append(sp, sf->sf_data, sf->sf_data_len);
+
+    if (rc < 0)
+      return rc;
+    w->f_count++;
+    ring_buffer_drop_node(w, w->q_first);
+  }
+  return 0;
 }
 
 static size_t g_rmq_soft_max_override; /* 0 = use STATS_BUFFER_RMQ_SOFT_MAX_BYTES */
@@ -359,100 +374,134 @@ void stats_buffer_rmq_test_set_soft_max_bytes(size_t n)
 }
 #endif
 
-void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long max_runtime_us,
-                                int *processed_entries)
+enum { RING_BATCH_ENTRIES = 10 };
+
+/* Send the oldest ring entries as one body: a `$` alone, else up to RING_BATCH_ENTRIES samples
+ * under the soft max. Returns the entries sent and dropped, 0 when none could be batched, or -1
+ * after a failed send (w->status). */
+static int ring_buffer_send_head(struct sf_ring_buffer *w)
 {
-  enum { max_batch_entries = 10 };
+  struct sf_queue *head = w->q_first;
+  struct sf_queue *node;
+  size_t batch_len = 1;
+  int batch_count = 0;
+
+  if (head == NULL || head->sf == NULL)
+    return 0;
+
+  /* Keep schema/header payloads isolated: listend.py treats `$` specially. */
+  if (stats_buffer_is_schema_payload(head->sf)) {
+    w->status = stats_buffer_send_payload(head->sf);
+    if (w->status != 0)
+      return -1;
+    ring_buffer_drop_node(w, head);
+    return 1;
+  }
+
+  node = head;
+  while (batch_count < w->q_count && batch_count < RING_BATCH_ENTRIES) {
+    if (node == NULL || node->sf == NULL || node->sf->sf_data == NULL)
+      break;
+    if (stats_buffer_is_schema_payload(node->sf))
+      break;
+    if (!stats_buffer_rmq_batch_can_add(batch_len, batch_count, node->sf->sf_data_len,
+                                        stats_buffer_rmq_soft_max_bytes()))
+      break;
+    batch_len += node->sf->sf_data_len;
+    batch_count++;
+    node = node->forward;
+    if (node == head)
+      break;
+  }
+
+  if (batch_count <= 0)
+    return 0;
+
+  if (batch_count == 1) {
+    w->status = stats_buffer_send_payload(head->sf);
+  } else {
+    char *merged = (char *)malloc(batch_len);
+    struct stats_buffer merged_sf;
+
+    if (merged == NULL) {
+      w->status = -1;
+      ERROR("ring_buffer_resend_limited: merged batch malloc failed (%zu bytes, batch=%d)\n",
+            batch_len, batch_count);
+      return -1;
+    }
+    char *dst = merged;
+    node = head;
+    for (int i = 0; i < batch_count; i++) {
+      size_t n = node->sf->sf_data_len;
+      memcpy(dst, node->sf->sf_data, n);
+      dst += n;
+      node = node->forward;
+    }
+    *dst = '\0';
+
+    merged_sf = *head->sf;
+    merged_sf.sf_data = merged;
+    merged_sf.sf_data_len = (size_t)(dst - merged);
+    w->status = stats_buffer_send_payload(&merged_sf);
+    free(merged);
+  }
+
+  if (w->status != 0)
+    return -1;
+  for (int i = 0; i < batch_count; i++)
+    ring_buffer_drop_node(w, w->q_first);
+  return batch_count;
+}
+
+/* Send the next spool batch (same body rules as the ring) with conn's connection settings and
+ * commit it. Returns the records sent, 0 when nothing is unsent or the spool cannot be read (it
+ * logs that), or -1 after a failed send (w->status). */
+static int ring_buffer_send_spool_batch(struct sf_ring_buffer *w, struct stats_spool *sp,
+                                        const struct stats_buffer *conn)
+{
+  struct stats_spool_batch b;
+  struct stats_buffer msg;
+
+  if (stats_spool_next_batch(sp, RING_BATCH_ENTRIES, stats_buffer_rmq_soft_max_bytes() - 1, &b) <=
+      0)
+    return 0;
+  msg = *conn;
+  msg.sf_mark = NULL;
+  msg.sf_data = (char *)b.data;
+  msg.sf_data_len = b.len;
+  msg.sf_data_cap = b.len + 1;
+  w->status = stats_buffer_send_payload(&msg);
+  if (w->status != 0)
+    return -1;
+  (void)stats_spool_commit(sp);
+  return b.count;
+}
+
+void ring_buffer_resend_limited(struct sf_ring_buffer *w, struct stats_spool *sp,
+                                const struct stats_buffer *conn, int max_batches,
+                                long max_runtime_us, int *processed_entries)
+{
   int batches = 0;
-  long started_us = -1;
+  long started_us = max_runtime_us > 0 ? stats_buffer_monotonic_us() : -1;
 
   if (processed_entries != NULL)
     *processed_entries = 0;
 
-  if (max_runtime_us > 0)
-    started_us = stats_buffer_monotonic_us();
+  for (;;) {
+    int sent;
 
-  while (w->q_count > 0) {
-    struct sf_queue *head = w->q_first;
-    struct sf_queue *node;
-    size_t batch_len = 1;
-    int batch_count = 0;
-
-    if (head == NULL || head->sf == NULL)
+    if (w->q_count > 0)
+      sent = ring_buffer_send_head(w);
+    else if (sp != NULL && conn != NULL)
+      sent = ring_buffer_send_spool_batch(w, sp, conn);
+    else
       break;
-
-    /* Keep schema/header payloads isolated: listend.py treats `$` specially. */
-    if (stats_buffer_is_schema_payload(head->sf)) {
-      w->status = stats_buffer_send_payload(head->sf);
-      if (w->status != 0)
-        break;
-      w->r_count++;
-      if (processed_entries != NULL)
-        (*processed_entries)++;
-      ring_buffer_drop_node(w, w->q_first);
-      batches++;
-      goto maybe_budget_break;
-    }
-
-    node = head;
-    while (batch_count < w->q_count && batch_count < max_batch_entries) {
-      if (node == NULL || node->sf == NULL || node->sf->sf_data == NULL)
-        break;
-      if (stats_buffer_is_schema_payload(node->sf))
-        break;
-      if (!stats_buffer_rmq_batch_can_add(batch_len, batch_count, node->sf->sf_data_len,
-                                          stats_buffer_rmq_soft_max_bytes()))
-        break;
-      batch_len += node->sf->sf_data_len;
-      batch_count++;
-      node = node->forward;
-      if (node == head)
-        break;
-    }
-
-    if (batch_count <= 0)
+    if (sent <= 0)
       break;
-
-    if (batch_count == 1) {
-      w->status = stats_buffer_send_payload(head->sf);
-    } else {
-      char *merged = (char *)malloc(batch_len);
-      struct stats_buffer merged_sf;
-
-      if (merged == NULL) {
-        w->status = -1;
-        ERROR("ring_buffer_resend_limited: merged batch malloc failed (%zu bytes, batch=%d)\n",
-              batch_len, batch_count);
-        break;
-      }
-      char *dst = merged;
-      node = head;
-      for (int i = 0; i < batch_count; i++) {
-        size_t n = node->sf->sf_data_len;
-        memcpy(dst, node->sf->sf_data, n);
-        dst += n;
-        node = node->forward;
-      }
-      *dst = '\0';
-
-      merged_sf = *head->sf;
-      merged_sf.sf_data = merged;
-      merged_sf.sf_data_len = (size_t)(dst - merged);
-      w->status = stats_buffer_send_payload(&merged_sf);
-      free(merged);
-    }
-
-    if (w->status != 0)
-      break;
-
-    w->r_count += batch_count;
+    w->r_count += sent;
     if (processed_entries != NULL)
-      *processed_entries += batch_count;
-    for (int i = 0; i < batch_count; i++)
-      ring_buffer_drop_node(w, w->q_first);
+      *processed_entries += sent;
     batches++;
-
-  maybe_budget_break:
     if (max_batches > 0 && batches >= max_batches)
       break;
     if (max_runtime_us > 0 && started_us > 0) {
@@ -461,87 +510,4 @@ void ring_buffer_resend_limited(struct sf_ring_buffer *w, int max_batches, long 
         break;
     }
   }
-}
-
-int stats_buffer_write_file(struct stats_buffer *sf, char *path)
-{
-  int rc = 0;
-  FILE *sf_file = path_file_fopen_append(path);
-  if (sf_file == NULL) {
-    rc = -1;
-    goto out;
-  }
-
-  fseek(sf_file, 0, SEEK_END);
-  fprintf(sf_file, "%s", sf->sf_data);
-
-  if (ferror(sf_file)) {
-    ERROR("error writing to `%s': %m\n", path);
-    rc = -1;
-  }
-out:
-  if (sf_file != NULL)
-    fclose(sf_file);
-  return rc;
-}
-
-static struct stats_buffer *stats_buffer_new(const char *host, const char *port, const char *queue,
-                                             const char *user, const char *password)
-{
-  struct stats_buffer *sf = malloc(sizeof(*sf));
-
-  if (sf != NULL && stats_buffer_open(sf, host, port, queue, user, password) < 0) {
-    free(sf);
-    sf = NULL;
-  }
-  return sf;
-}
-
-int ring_buffer_load_file(FILE *sf_file, struct sf_ring_buffer *w, const char *host,
-                          const char *port, const char *queue, const char *user,
-                          const char *password, int max_buffer_size,
-                          int allow_ring_buffer_overwrite)
-{
-  int q_before = w->q_count;
-  int stats_start = 0;
-  char *line_buf = NULL;
-  size_t line_buf_size = 0;
-  struct stats_buffer *sf;
-
-  /* Replay inserts with no cap (ring_buffer_insert(..., -1, ...)); the limit is unused. */
-  (void)max_buffer_size;
-  if (sf_file == NULL || (sf = stats_buffer_new(host, port, queue, user, password)) == NULL)
-    return -1;
-  while (getline(&line_buf, &line_buf_size, sf_file) != -1) {
-    if (line_buf[0] != '\n') {
-      if (stats_buffer_data_append_fmt(&sf->sf_data, &sf->sf_data_len, &sf->sf_data_cap, "%s",
-                                       line_buf) < 0) {
-        /* Best-effort on OOM. */
-      }
-      stats_start = 1;
-      continue;
-    }
-    if (stats_start == 0)
-      continue;
-    if (ring_buffer_insert(sf, w, -1, allow_ring_buffer_overwrite) < 0)
-      goto fail;
-    if ((sf = stats_buffer_new(host, port, queue, user, password)) == NULL)
-      goto fail;
-  }
-  if (ring_buffer_insert(sf, w, -1, allow_ring_buffer_overwrite) < 0)
-    goto fail;
-  w->l_count += w->q_count - q_before;
-  TRACE("Loaded %d stats from dumpfile\n", w->q_count - q_before);
-  free(line_buf);
-  return 0;
-
-fail:
-  /* The dumpfile stays on disk, so a queued prefix would be sent now and again on its next replay. */
-  if (sf != NULL) {
-    stats_buffer_close(sf);
-    free(sf);
-  }
-  ring_buffer_truncate(w, q_before);
-  free(line_buf);
-  return -1;
 }

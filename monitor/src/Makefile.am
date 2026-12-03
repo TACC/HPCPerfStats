@@ -153,7 +153,9 @@ hpcperfstatsd_SOURCES += \
 	stats_buffer_rows.c \
 	stats_buffer_rows.h \
 	stats_buffer_uts.c \
-	stats_buffer_uts.h
+	stats_buffer_uts.h \
+	stats_spool.c \
+	stats_spool.h
 if MONITOR_SHARED_NODE_MULTI_JID
 hpcperfstatsd_SOURCES += \
 	job_proc_discover.c \
@@ -170,6 +172,11 @@ hpcperfstatsd_SOURCES += \
 	job_shared_emit.h \
 	host_mem_job.c \
 	host_mem_job.h
+endif
+if !MONITOR_SHARED_NODE_MULTI_JID
+hpcperfstatsd_SOURCES += \
+	monitor_jobid_watch.c \
+	monitor_jobid_watch.h
 endif
 hpcperfstatsd_CPPFLAGS += \
 	-DRABBITMQ \

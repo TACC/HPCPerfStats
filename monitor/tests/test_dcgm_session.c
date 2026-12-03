@@ -1,5 +1,6 @@
 /* Unit tests for process-wide DCGM session refcount (no real libdcgm). */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -12,7 +13,7 @@ static int g_stop_calls;
 static int g_disconnect_calls;
 static dcgmHandle_t g_fake_handle;
 static unsigned int g_v2_deny_count;
-static dcgmModuleId_t g_v2_deny_first;
+static dcgmModuleId_t g_v2_deny[DcgmModuleIdCount];
 static dcgmReturn_t g_v2_rc = DCGM_ST_OK;
 static int g_v1_calls;
 
@@ -33,7 +34,7 @@ static dcgmReturn_t fake_dcgmStartEmbedded_v2(dcgmStartEmbeddedV2Params_v1 *para
   if (params == NULL)
     return DCGM_ST_BADPARAM;
   g_v2_deny_count = params->blackListCount;
-  g_v2_deny_first = params->blackList[0];
+  memcpy(g_v2_deny, params->blackList, sizeof(g_v2_deny));
   if (g_v2_rc != DCGM_ST_OK)
     return g_v2_rc;
   params->dcgmHandle = g_fake_handle;
@@ -132,22 +133,36 @@ static void test_release_when_idle_is_noop(void)
   assert(g_stop_calls == 0);
 }
 
-/* On c122-018 the embedded engine's NVSwitch module used 28 core-s/h although no monitor field
- * reads NVSwitch entities. */
-static void test_embedded_start_denies_nvswitch_module(void)
+static int deny_listed(dcgmModuleId_t id)
 {
+  for (unsigned int i = 0; i < g_v2_deny_count; i++)
+    if (g_v2_deny[i] == id)
+      return 1;
+  return 0;
+}
+
+/* Every embedded module no nvidia_gpu field needs is denied: watches use DCGM_FI_DEV_* fields
+ * (Core cache manager) and DCGM_FI_PROF_* fields (Profiling module). On c122-018 the NVSwitch
+ * module alone used 28 core-s/h although no monitor field reads NVSwitch entities. */
+static void test_embedded_start_denies_unused_modules(void)
+{
+  static const dcgmModuleId_t denied[] = {
+      DcgmModuleIdNvSwitch, DcgmModuleIdVGPU,   DcgmModuleIdIntrospect, DcgmModuleIdHealth,
+      DcgmModuleIdPolicy,   DcgmModuleIdConfig, DcgmModuleIdDiag};
   dcgmHandle_t h = (dcgmHandle_t)0;
 
   monitor_dcgm_session_test_reset();
   g_fake_handle = (dcgmHandle_t)0xabcdu;
   g_v2_deny_count = 0;
-  g_v2_deny_first = DcgmModuleIdCore;
   g_v2_rc = DCGM_ST_OK;
   g_v1_calls = 0;
 
   assert(monitor_dcgm_session_acquire(&h) == DCGM_ST_OK);
-  assert(g_v2_deny_count == 1);
-  assert(g_v2_deny_first == DcgmModuleIdNvSwitch);
+  assert(g_v2_deny_count == sizeof(denied) / sizeof(denied[0]));
+  for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++)
+    assert(deny_listed(denied[i]));
+  assert(!deny_listed(DcgmModuleIdCore));
+  assert(!deny_listed(DcgmModuleIdProfiling));
   assert(g_v1_calls == 0);
   monitor_dcgm_session_release();
 }
@@ -176,7 +191,7 @@ int main(void)
   test_double_acquire_single_init();
   test_release_shutdown_only_on_last();
   test_release_when_idle_is_noop();
-  test_embedded_start_denies_nvswitch_module();
+  test_embedded_start_denies_unused_modules();
   test_v2_failure_falls_back_to_v1();
   dcgm_gpu_dyn_test_set_hooks(NULL);
   printf("test_dcgm_session passed\n");

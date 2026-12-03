@@ -317,7 +317,7 @@ int x86_uncore_perf_count_packages(const char *cpu_dir)
   return bad ? 0 : n;
 }
 
-void x86_uncore_perf_close(struct x86_uncore_perf *u)
+void x86_uncore_perf_end(struct x86_uncore_perf *u)
 {
   int i, j;
 
@@ -331,9 +331,16 @@ void x86_uncore_perf_close(struct x86_uncore_perf *u)
         close(d->ctr[j].fd);
     free(d->ctr);
     d->ctr = NULL;
+    d->n_cpus = 0;
   }
-  u->n = 0;
   u->n_open = 0;
+}
+
+void x86_uncore_perf_close(struct x86_uncore_perf *u)
+{
+  x86_uncore_perf_end(u);
+  if (u != NULL)
+    u->n = 0;
 }
 
 /* Logs failed class event @p e of class @p ci once per attach. */

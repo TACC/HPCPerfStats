@@ -130,3 +130,16 @@ int stats_buffer_data_append_fmt(char **data, size_t *len, size_t *cap, const ch
   va_end(ap);
   return r;
 }
+
+void stats_buffer_data_shrink(char **data, size_t len, size_t *cap)
+{
+  char *q;
+
+  if (data == NULL || *data == NULL || cap == NULL || *cap <= len + 1)
+    return;
+  q = realloc(*data, len + 1);
+  if (q == NULL)
+    return;
+  *data = q;
+  *cap = len + 1;
+}

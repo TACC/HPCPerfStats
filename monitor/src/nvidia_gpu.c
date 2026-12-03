@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include "dcgm_gpu_api.h"
+#include "dcgm_watch_policy.h"
 #include "nvidia_gpu.h"
 #include "nvidia_gpu_dcgm_field.h"
 #include "nvidia_gpu_estimate.h"
@@ -248,16 +249,12 @@ static void nvidia_gpu_collect(struct stats_type *type)
   if (rc != DCGM_ST_OK) {
     fail_stage = NVIDIA_GPU_FAIL_FETCH;
     ERROR("DCGM fetch latest values failed: %s\n", nvidia_gpu_dcgm_err(rc));
-    /* A fetch that fails from startup still shows its GPUs: the code lands on rows 0..ndev-1. */
-    for (i = 0; i < g_nvidia_gpu_runtime_ndev; i++) {
-      char dev[16];
-
-      snprintf(dev, sizeof(dev), "%d", i);
-      (void)get_current_stats(type, dev);
-    }
-    nvidia_gpu_runtime_cleanup();
+    /* Keep the engine; the next prepare rebuilds the groups after the retry backoff. */
+    nvidia_gpu_runtime_reset_groups();
+    dcgm_retry_backoff_fail(&g_nvidia_gpu_prepare_backoff);
     goto out;
   }
+  g_nvidia_gpu_prepare_backoff = (struct dcgm_retry_backoff){0};
 
   for (i = 0; i < g_nvidia_gpu_runtime_ndev; i++) {
     struct stats *stats;
@@ -284,10 +281,18 @@ static void nvidia_gpu_collect(struct stats_type *type)
   }
 
 out:
-  /* Rows from earlier cycles were not refreshed: the whole device fetch failed. */
+  /* No row was refreshed. Every known GPU still shows a row (also when the fetch failed from
+   * startup) and carries BACKOFF while prepare waits, else BACKEND_ERROR. */
   if (fail_stage != NVIDIA_GPU_FAIL_NONE) {
-    stats_type_set_missing_all(type, STATS_SENTINEL_BACKEND_ERROR);
-    g_nvidia_gpu_warmup_done = 0;
+    for (i = 0; i < g_nvidia_gpu_runtime_ndev; i++) {
+      char dev[16];
+
+      snprintf(dev, sizeof(dev), "%d", i);
+      (void)get_current_stats(type, dev);
+    }
+    stats_type_set_missing_all(type, fail_stage == NVIDIA_GPU_FAIL_BACKOFF
+                                         ? STATS_SENTINEL_BACKOFF
+                                         : STATS_SENTINEL_BACKEND_ERROR);
     g_nvidia_gpu_fail_counts[fail_stage]++;
   }
   free(dcgm_data);
@@ -318,10 +323,20 @@ out:
   }
 }
 
+/* SIGHUP and shutdown: stop the DCGM engine and start the next prepare without backoff. The
+ * NVML+GPM source keeps its own state across a reload. */
+static void nvidia_gpu_end(struct stats_type *type)
+{
+  (void)type;
+  nvidia_gpu_runtime_release();
+  g_nvidia_gpu_prepare_backoff = (struct dcgm_retry_backoff){0};
+}
+
 struct stats_type nvidia_gpu_stats_type = {
     .st_name = "nvidia_gpu",
     .st_begin = &nvidia_gpu_begin,
     .st_collect = &nvidia_gpu_collect,
+    .st_end = &nvidia_gpu_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(KEYS),
 #undef X

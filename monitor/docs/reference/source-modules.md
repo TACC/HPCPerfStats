@@ -25,6 +25,7 @@ The daemon splits into small, testable units along these lines (not exhaustive; 
 | Daemon loop, RabbitMQ send, ring buffer                 | `monitor_daemon.c`, `monitor_daemon.h`, `monitor_release_log.c`, `monitor_timing.c`                          |
 | Schema text                                             | `schema_entry_parse.c` (`parse_schema_entry`), `schema.c`                                                    |
 | RabbitMQ payloads                                       | `stats_buffer.c`, `stats_buffer_data_append.c`                                                               |
+| Disk spool of unsent samples                            | `stats_spool.c`, `stats_spool.h`                                                                             |
 | DEBUG shm mirror                                        | `stats_buffer_debug_shm.c`, `stats_buffer_debug_shm.h`                                                       |
 | Private dirs, privileged `dlopen` path gate             | `secure_path.c` (`ensure_private_dir`), `dyn_lib_path.c` (`dyn_lib_path_allowed`)                            |
 | Intel CPUID and generation gating                       | `cpuid.c`, `intel_cpuid_match.c`, `intel_processor.c`                                                        |
@@ -76,10 +77,13 @@ The backend uses no DCGM: embedded DCGM ran five 100-200 Hz timer loops (about 6
 
 DCGM watch cadence
 : `dcgmWatchFields` refresh equals the collect interval (`sample_freq`, set on conf load and SIGHUP), and history is 2 refreshes; with no recorded interval each caller's fallback refresh applies.
-`dcgm_session.c` starts the embedded engine with the NVSwitch module denied (`DcgmModuleIdNvSwitch`) and logs which start path ran.
+`dcgm_session.c` starts the embedded engine with every module no `nvidia_gpu` field needs denied (NvSwitch, VGPU, Introspect, Health, Policy, Config, Diag; Core and Profiling stay) and logs which start path ran.
+`dcgm_watch_policy.c` also holds the prepare retry backoff: 1, 2, 4, 8, 16, then every 20 samples.
+A fetch, group or watch failure drops only the DCGM groups and keeps the engine; an attach or discovery failure, shutdown and SIGHUP (`st_end`) release it.
 
 Daemon loop
 : `monitor_release_log.c` gives release builds a compact startup block, an hourly status line and first-fail RabbitMQ errors; DEBUG builds keep verbose tick status and resend chatter.
+The ring holds the RAM window (`2 * ceil(send_freq / sample_freq) + 4` entries); past it the oldest entries spill to the disk spool (`stats_spool.c`), and each send tick sends the ring first, then drains the spool ([README: unsent samples and the spool](../../README.md#unsent-samples-and-the-spool)).
 The full `$` schema header goes out every 6 h and when JOBID unloads to `-`.
 After each collect, `monitor_daemon_reanchor_sample_timer` re-arms a one-shot timer to the next `sample_freq` boundary measured from libev's cached `ev_now()` (which predates the collect).
 A boundary less than a quarter period after the last collect start counts as served, so each boundary gets one collect (`monitor_timing_reanchor_wait` in `monitor_timing.c`).

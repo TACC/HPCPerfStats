@@ -11,13 +11,18 @@
 #include "metric_profiler.h"
 #include "monitor_log.h"
 #include "monitor_timing.h"
+#include "path_open_fail_once.h"
 #include "stats.h"
 #include "string1.h"
 #include "trace.h"
 
+/* Failed-path window when the slow tier is off (with it on, each slow tick is the window). */
+#define STATS_RUNTIME_FAIL_RESET_US 600000000LL
+
 static int g_daemon_types_ready;
 static char *g_type_profile;
 static char *g_disabled_types_csv;
+static long long g_fail_reset_stamp_us = -1;
 
 /* collect.c read-gating hook: skip reads for keys inactive in the current phase. */
 static int stats_runtime_collect_key_active(void *ctx, struct stats *stats, const char *key)
@@ -92,6 +97,22 @@ static long long stats_runtime_monotonic_us(void)
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
     return -1;
   return (long long)ts.tv_sec * 1000000LL + (long long)ts.tv_nsec / 1000LL;
+}
+
+/* Slow tier off: reset the failed-path list once every STATS_RUNTIME_FAIL_RESET_US of monotonic
+ * time, so a wall-clock step neither skips nor repeats a window. */
+static void stats_runtime_reset_failed_paths_on_stamp(void)
+{
+  long long now_us = stats_runtime_monotonic_us();
+
+  if (now_us < 0)
+    return;
+  if (g_fail_reset_stamp_us < 0) {
+    g_fail_reset_stamp_us = now_us;
+  } else if (now_us - g_fail_reset_stamp_us >= STATS_RUNTIME_FAIL_RESET_US) {
+    path_open_fail_reset_skips();
+    g_fail_reset_stamp_us = now_us;
+  }
 }
 
 static void stats_runtime_init_one_type(struct stats_type *type)
@@ -254,6 +275,7 @@ enum collect_phase stats_runtime_collect_phase_for_tick(double now_sec, long lon
   long long prev = (last_slow_slot != NULL) ? *last_slow_slot : -1;
 
   if (!collect_tier_enabled()) {
+    stats_runtime_reset_failed_paths_on_stamp();
     collect_tier_set_phase(COLLECT_FULL);
     return COLLECT_FULL;
   }
@@ -262,6 +284,7 @@ enum collect_phase stats_runtime_collect_phase_for_tick(double now_sec, long lon
     phase = COLLECT_FULL;
     if (last_slow_slot != NULL)
       *last_slow_slot = monitor_collect_slow_slot(now_sec, sample_freq_slow);
+    path_open_fail_reset_skips();
   }
   collect_tier_set_phase(phase);
   return phase;

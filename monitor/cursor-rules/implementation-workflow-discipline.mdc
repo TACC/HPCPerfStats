@@ -42,6 +42,7 @@ Use these during **plan**, **implement**, **self-review**, and **verification** 
 | [monitor-debug-shm.mdc](monitor-debug-shm.mdc) | DEBUG `/dev/shm` mirror (`schema`/`fast`/`full`) |
 | [monitor-security-hardening.mdc](monitor-security-hardening.mdc) | Privileged dump/shm/`dlopen`/exec/conf path hardening |
 | [monitor-systemd-service-contract.mdc](monitor-systemd-service-contract.mdc) | Root-daemon systemd sandbox, device access, package/test coupling |
+| [monitor-memory-bounds.mdc](monitor-memory-bounds.mdc) | Ring / spool / DCGM / job discovery / failed-path list edits: RAM window plus disk spool, capped inserts, engine backoff, `st_end` teardown, unit memory cap, `run_memory_soak.sh` for memory claims |
 | [monitor-runtime-path-coherence.mdc](monitor-runtime-path-coherence.mdc) | Default paths across CLI, startup modes, unit allowlists, RPM, docs, tests |
 | [monitor-debug-vs-symbols.mdc](monitor-debug-vs-symbols.mdc) | `--enable-debug` vs `-g`; release quiet logging policy |
 | [monitor-roofline-peak-detect.mdc](monitor-roofline-peak-detect.mdc) | `host_roofline_peak` NVML/smi/DRM/EDAC + allowlisted identity |

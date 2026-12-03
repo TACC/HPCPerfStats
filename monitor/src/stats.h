@@ -30,6 +30,9 @@ extern int stats_collect_on_changeover;
 struct stats_type {
   int (*st_begin)(struct stats_type *type);
   void (*st_collect)(struct stats_type *type);
+  /* Optional: releases what st_begin acquired (fds, mappings, heap). Called by
+   * stats_type_destroy for an enabled type; must be safe when st_begin never ran or failed. */
+  void (*st_end)(struct stats_type *type);
   char *st_schema_def;
   struct schema st_schema;
   struct dict st_current_dict;

@@ -6,7 +6,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "stats.h"
-#include "path_open_fail_once.h"
+#include "fileio.h"
 #include "trace.h"
 #include "string1.h"
 #include "monitor_log.h"
@@ -86,7 +86,7 @@ static void proc_collect_pid(struct stats_type *type, const char *pid)
   TRACE("pid %s\n", pid);
 
   snprintf(path, sizeof(path), "/proc/%s/status", pid);
-  file = path_file_fopen_read(path);
+  file = file_fopen_read(path); /* per-pid status skips the failed-path list: pids exit, reused */
   if (file == NULL)
     goto out;
   setvbuf(file, file_buf, _IOFBF, sizeof(file_buf));

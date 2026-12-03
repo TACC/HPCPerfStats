@@ -84,10 +84,17 @@ static void intel_rapl_collect(struct stats_type *type)
   }
 }
 
+static void intel_rapl_end(struct stats_type *type)
+{
+  (void)type;
+  x86_rapl_end(&g_intel_rapl);
+}
+
 struct stats_type intel_rapl_stats_type = {
     .st_name = "intel_x86_rapl",
     .st_begin = &intel_rapl_begin,
     .st_collect = &intel_rapl_collect,
+    .st_end = &intel_rapl_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(KEYS),
 #undef X

@@ -17,6 +17,13 @@
 #define JOB_PROC_STEPD_SCOPE_REL "/system.slice/slurmstepd.scope"
 #define JOB_PROC_STEPD_TITLE_PREFIX "slurmstepd: ["
 #define JOB_PROC_CMDLINE_MAX 128
+#define JOB_PROC_ENV_CHUNK 4096
+/* Longest environ key read; entries keep this many bytes plus the largest value cap. */
+#define JOB_PROC_ENV_KEY_MAX (sizeof("SLURM_JOB_GPUS=") - 1)
+#define JOB_PROC_ENV_CARRY                                                                         \
+  (JOB_PROC_ENV_KEY_MAX + JOB_PROC_GPUS_ENV_MAX > JOB_PROC_ENV_CHUNK                               \
+       ? JOB_PROC_ENV_KEY_MAX + JOB_PROC_GPUS_ENV_MAX                                              \
+       : JOB_PROC_ENV_CHUNK)
 
 struct scope_bucket {
   char token[JOB_PROC_TOKEN_MAX];
@@ -86,28 +93,31 @@ void job_proc_discover_result_clear(struct job_proc_discover_result *r)
     free(r->entries[i].pids);
     r->entries[i].pids = NULL;
     r->entries[i].npids = 0;
+    r->entries[i].pids_cap = 0;
   }
   r->n = 0;
 }
 
-static int bucket_add_pid(struct scope_bucket *b, int pid)
+/*! Append pid to a unique pid array, doubling its capacity when full. Returns 0, or -1 on
+ *  allocation failure (array unchanged). */
+static int pid_array_add(int **pids, size_t *npids, size_t *cap, int pid)
 {
   size_t i;
 
-  for (i = 0; i < b->npids; i++) {
-    if (b->pids[i] == pid)
+  for (i = 0; i < *npids; i++) {
+    if ((*pids)[i] == pid)
       return 0;
   }
-  if (b->npids + 1 > b->cap) {
-    size_t ncap = b->cap ? b->cap * 2 : 8;
-    int *np = realloc(b->pids, ncap * sizeof(*np));
+  if (*npids + 1 > *cap) {
+    size_t ncap = *cap ? *cap * 2 : 8;
+    int *np = realloc(*pids, ncap * sizeof(*np));
 
     if (np == NULL)
       return -1;
-    b->pids = np;
-    b->cap = ncap;
+    *pids = np;
+    *cap = ncap;
   }
-  b->pids[b->npids++] = pid;
+  (*pids)[(*npids)++] = pid;
   return 0;
 }
 
@@ -191,15 +201,20 @@ static int read_cgroup_line(const char *proc_root, int pid, char *buf, size_t ca
   return 0;
 }
 
+/*! Read SLURM_JOB_ID / SLURM_JOB_GPUS / SLURM_STEP_ID from /proc/<pid>/environ in
+ *  JOB_PROC_ENV_CHUNK reads. Only the first JOB_PROC_ENV_CARRY - 1 bytes of an entry are kept,
+ *  which covers the longest key plus gpus_cap, so values are cut exactly as snprintf would.
+ *  The last occurrence of a key wins. Returns 0 when SLURM_JOB_ID was seen, 1 when not, -1 when
+ *  environ cannot be opened. */
 static int read_environ_keys(const char *proc_root, int pid, char *jid_out, size_t jid_cap,
                              char *gpus_out, size_t gpus_cap, int *have_step_out)
 {
   char path[512];
+  char chunk[JOB_PROC_ENV_CHUNK];
+  char entry[JOB_PROC_ENV_CARRY];
+  size_t elen = 0;
+  size_t got;
   FILE *f;
-  char *data = NULL;
-  size_t data_cap = 0;
-  size_t data_len = 0;
-  size_t off;
   int n;
   int saw_jid = 0;
 
@@ -213,55 +228,44 @@ static int read_environ_keys(const char *proc_root, int pid, char *jid_out, size
   f = fopen(path, "re");
   if (f == NULL)
     return -1;
-  for (;;) {
-    char chunk[4096];
-    size_t got = fread(chunk, 1, sizeof(chunk), f);
+  do {
+    size_t i = 0;
 
-    if (got == 0)
-      break;
-    if (data_len + got + 1 > data_cap) {
-      size_t ncap = data_cap ? data_cap * 2 : 8192;
-      char *nd;
+    got = fread(chunk, 1, sizeof(chunk), f);
+    if (got == 0) {
+      if (elen == 0)
+        break;
+      chunk[0] = '\0'; /* EOF ends an entry that has no trailing NUL */
+      got = 1;
+      fclose(f);
+      f = NULL;
+    }
+    while (i < got) {
+      const char *nul = memchr(chunk + i, '\0', got - i);
+      size_t take = (nul != NULL ? (size_t)(nul - chunk) : got) - i;
+      size_t room = sizeof(entry) - 1 - elen;
 
-      while (ncap < data_len + got + 1)
-        ncap *= 2;
-      nd = realloc(data, ncap);
-      if (nd == NULL) {
-        free(data);
-        fclose(f);
-        return -1;
+      if (take > room)
+        take = room;
+      memcpy(entry + elen, chunk + i, take);
+      elen += take;
+      if (nul == NULL)
+        break;
+      i = (size_t)(nul - chunk) + 1;
+      entry[elen] = '\0';
+      elen = 0;
+      if (strncmp(entry, "SLURM_JOB_ID=", 13) == 0) {
+        snprintf(jid_out, jid_cap, "%s", entry + 13);
+        saw_jid = 1;
+      } else if (strncmp(entry, "SLURM_JOB_GPUS=", 15) == 0) {
+        snprintf(gpus_out, gpus_cap, "%s", entry + 15);
+      } else if (strncmp(entry, "SLURM_STEP_ID=", 14) == 0) {
+        *have_step_out = 1;
       }
-      data = nd;
-      data_cap = ncap;
     }
-    memcpy(data + data_len, chunk, got);
-    data_len += got;
-  }
-  fclose(f);
-  if (data == NULL) {
-    data = calloc(1, 1);
-    if (data == NULL)
-      return -1;
-    data_len = 0;
-  }
-  data[data_len] = '\0';
-
-  off = 0;
-  while (off < data_len) {
-    char *entry = data + off;
-    size_t elen = strlen(entry);
-
-    if (strncmp(entry, "SLURM_JOB_ID=", 13) == 0) {
-      snprintf(jid_out, jid_cap, "%s", entry + 13);
-      saw_jid = 1;
-    } else if (strncmp(entry, "SLURM_JOB_GPUS=", 15) == 0) {
-      snprintf(gpus_out, gpus_cap, "%s", entry + 15);
-    } else if (strncmp(entry, "SLURM_STEP_ID=", 14) == 0) {
-      *have_step_out = 1;
-    }
-    off += elen + 1;
-  }
-  free(data);
+  } while (f != NULL);
+  if (f != NULL)
+    fclose(f);
   return saw_jid ? 0 : 1;
 }
 
@@ -392,7 +396,7 @@ static int scan_bucket_extern_stepd(const char *proc_root, const char *scope_dir
   fclose(f);
   if (job_proc_jid_from_stepd_title(title, got, jid, sizeof(jid)) < 0)
     return 0;
-  if (bucket_add_pid(b, pid) < 0)
+  if (pid_array_add(&b->pids, &b->npids, &b->cap, pid) < 0)
     return -1;
   snprintf(b->jid, sizeof(b->jid), "%s", jid);
   if (b->cgroup_relpath[0] == '\0')
@@ -478,25 +482,22 @@ static int merge_named_into_result(struct job_proc_discover_result *out, struct 
       snprintf(e->cgroup_relpath, sizeof(e->cgroup_relpath), "%s", b->cgroup_relpath);
   }
   for (i = 0; i < b->npids; i++) {
-    size_t j;
-    int *np;
-    int found = 0;
-
-    for (j = 0; j < e->npids; j++) {
-      if (e->pids[j] == b->pids[i]) {
-        found = 1;
-        break;
-      }
-    }
-    if (found)
-      continue;
-    np = realloc(e->pids, (e->npids + 1) * sizeof(*np));
-    if (np == NULL)
+    if (pid_array_add(&e->pids, &e->npids, &e->pids_cap, b->pids[i]) < 0)
       return -1;
-    e->pids = np;
-    e->pids[e->npids++] = b->pids[i];
   }
   return 0;
+}
+
+/*! scandir filter: keep only pid-shaped names so non-pid /proc entries allocate no dirent. */
+static int proc_name_is_pid(const struct dirent *de)
+{
+  const char *s = de->d_name;
+
+  if (*s < '1' || *s > '9')
+    return 0;
+  while (isdigit((unsigned char)*++s))
+    ;
+  return *s == '\0';
 }
 
 int job_proc_discover(struct job_proc_discover_result *out, int require_step_id, int pid_cap)
@@ -520,7 +521,7 @@ int job_proc_discover(struct job_proc_discover_result *out, int require_step_id,
   proc_root = job_proc_discover_proc_root();
   memset(&scratch, 0, sizeof(scratch));
 
-  n = scandir(proc_root, &namelist, NULL, alphasort);
+  n = scandir(proc_root, &namelist, proc_name_is_pid, alphasort);
   if (n < 0) {
     if (!g_discover_warned) {
       monitor_log_warn("job_proc_discover: scandir(%s) failed: %m (fail-open)\n", proc_root);
@@ -561,7 +562,7 @@ int job_proc_discover(struct job_proc_discover_result *out, int require_step_id,
       if (parse_cgroup_relpath(cgroup, rel, sizeof(rel)) == 0 &&
           (b->cgroup_relpath[0] == '\0' || !root))
         snprintf(b->cgroup_relpath, sizeof(b->cgroup_relpath), "%s", rel);
-      if (bucket_add_pid(b, pid) < 0)
+      if (pid_array_add(&b->pids, &b->npids, &b->cap, pid) < 0)
         goto oom;
       if (root)
         continue;

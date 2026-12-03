@@ -21,8 +21,13 @@ BindPaths=-/tmp/xpum_p.sock -/tmp/xpum_up.sock
 # them (host /tmp: "+" skips the sandbox) before BindPaths is applied to ExecStart. Returns at
 # once when xpum.service is not active, gives up after 60 s, and never fails the start.
 ExecStartPre=+/bin/sh -c 'systemctl -q is-active xpum.service || exit 0; i=0; while [ "$$i" -lt 60 ]; do [ -S /tmp/xpum_p.sock ] && [ -S /tmp/xpum_up.sock ] && exit 0; sleep 1; i=$$((i + 1)); done; exit 0'
-# Default per-process soft FD limit is often 1024; collectors (one perf fd per event per CPU) + dumpfiles can exceed it (EMFILE).
+# Default per-process soft FD limit is often 1024; collectors (one perf fd per event per CPU) + spool files can exceed it (EMFILE).
 LimitNOFILE=1048576
+# Fault containment: reclaim pressure above MemoryHigh, OOM kill (then Restart=always) at
+# MemoryMax. Page cache charged to the unit counts too.
+MemoryAccounting=yes
+MemoryHigh=256M
+MemoryMax=512M
 EnvironmentFile=-/etc/sysconfig/hpcperfstatsd
 # Prefer stub lshw on PATH for bare `lshw` callers (harmless; not DCGM enforcement).
 Environment=PATH=/usr/libexec/hpcperfstats/stubs:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin

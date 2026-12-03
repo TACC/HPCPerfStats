@@ -35,7 +35,10 @@ void stats_runtime_set_collect_phase(enum collect_phase phase);
 
 /*! Decide and apply the collect phase for one fast-timer tick. Updates
  *  *last_slow_slot and the global phase; returns the chosen phase. Pass
- *  *last_slow_slot < 0 on the first tick to force a full (slow) collection. */
+ *  *last_slow_slot < 0 on the first tick to force a full (slow) collection.
+ *  Also resets the failed-path list (path_open_fail_reset_skips) once per window: on each slow
+ *  tick, or on a fixed monotonic interval (STATS_RUNTIME_FAIL_RESET_US) when the slow tier is
+ *  off. Never on a forced full collect (stats_runtime_set_collect_phase) or a type reload. */
 enum collect_phase stats_runtime_collect_phase_for_tick(double now_sec, long long *last_slow_slot,
                                                         double sample_freq_slow);
 

@@ -18,7 +18,7 @@ static int g_last_watch_profile = -1;
 unsigned long g_nvidia_gpu_fail_counts[NVIDIA_GPU_FAIL_STAGE_NR];
 unsigned long g_nvidia_gpu_gid_oob_skips;
 unsigned long g_nvidia_gpu_stats_alloc_skips;
-int g_nvidia_gpu_warmup_done;
+static int g_nvidia_gpu_warmup_done;
 static int g_nvidia_gpu_warmup_profile = -1;
 static int g_nvidia_gpu_runtime_ready;
 static int g_nvidia_gpu_session_held;
@@ -27,6 +27,7 @@ dcgmHandle_t g_nvidia_gpu_runtime_handle = (dcgmHandle_t)0;
 dcgmGpuGrp_t g_nvidia_gpu_runtime_group = (dcgmGpuGrp_t)NULL;
 dcgmFieldGrp_t g_nvidia_gpu_runtime_field_group = (dcgmFieldGrp_t)NULL;
 unsigned int g_nvidia_gpu_runtime_gpu_ids[DCGM_MAX_NUM_DEVICES];
+struct dcgm_retry_backoff g_nvidia_gpu_prepare_backoff;
 
 #define NVIDIA_DCGM_GPU_LIST_LEGACY_CAP 16
 
@@ -118,7 +119,7 @@ static int nvidia_gpu_maybe_warmup(dcgmHandle_t dcgm_handle, int watch_profile)
   return 0;
 }
 
-void nvidia_gpu_runtime_cleanup(void)
+void nvidia_gpu_runtime_reset_groups(void)
 {
   if (g_nvidia_gpu_runtime_field_group != (dcgmFieldGrp_t)NULL) {
     (void)dcgmFieldGroupDestroy(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_field_group);
@@ -128,63 +129,72 @@ void nvidia_gpu_runtime_cleanup(void)
     (void)dcgmGroupDestroy(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_group);
     g_nvidia_gpu_runtime_group = (dcgmGpuGrp_t)NULL;
   }
+  g_nvidia_gpu_runtime_ready = 0;
+}
+
+void nvidia_gpu_runtime_release(void)
+{
+  nvidia_gpu_runtime_reset_groups();
   if (g_nvidia_gpu_session_held) {
     monitor_dcgm_session_release();
     g_nvidia_gpu_session_held = 0;
   }
   g_nvidia_gpu_runtime_handle = (dcgmHandle_t)0;
   g_nvidia_gpu_runtime_ndev = 0;
-  g_nvidia_gpu_runtime_ready = 0;
   g_nvidia_gpu_warmup_done = 0;
   g_nvidia_gpu_warmup_profile = -1;
 }
 
-int nvidia_gpu_runtime_prepare(int *fail_stage)
+/* Hold the session (acquired once, then reused) and list the GPUs. A failure releases it. */
+static int nvidia_gpu_runtime_attach(int *fail_stage)
+{
+  dcgmReturn_t rc;
+
+  if (!g_nvidia_gpu_session_held) {
+    if (dcgm_gpu_dyn_load() < 0) {
+      *fail_stage = NVIDIA_GPU_FAIL_DCGM_INIT;
+      ERROR("DCGM runtime load failed: %s\n", dcgm_gpu_dyn_last_error());
+      return -1;
+    }
+    rc = monitor_dcgm_session_acquire(&g_nvidia_gpu_runtime_handle);
+    if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_handle == (dcgmHandle_t)0) {
+      *fail_stage = NVIDIA_GPU_FAIL_ATTACH;
+      ERROR("DCGM attach failed (embedded or 127.0.0.1 hostengine): %s%s\n",
+            nvidia_gpu_dcgm_err(rc),
+            rc == DCGM_ST_CONNECTION_NOT_VALID ? " (start nv-hostengine on this node?)" : "");
+      nvidia_gpu_runtime_release();
+      return -1;
+    }
+    g_nvidia_gpu_session_held = 1;
+  }
+  rc = nvidia_gpu_discover_gpu_ids(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_gpu_ids,
+                                   &g_nvidia_gpu_runtime_ndev);
+  if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_ndev <= 0) {
+    *fail_stage = NVIDIA_GPU_FAIL_DISCOVERY;
+    if (rc != DCGM_ST_OK)
+      ERROR("DCGM list devices failed: %s\n", nvidia_gpu_dcgm_err(rc));
+    else
+      ERROR("DCGM reports no supported GPUs\n");
+    nvidia_gpu_runtime_release();
+    return -1;
+  }
+  return 0;
+}
+
+/* Create and watch the groups on the held session; a failure resets the groups only. */
+static int nvidia_gpu_runtime_watch(int *fail_stage)
 {
   dcgmReturn_t rc;
   int i;
   int watch_profile = 0;
   char group_name[] = "gpu_all";
 
-  if (g_nvidia_gpu_runtime_ready)
-    return 0;
-
-  if (dcgm_gpu_dyn_load() < 0) {
-    *fail_stage = NVIDIA_GPU_FAIL_DCGM_INIT;
-    ERROR("DCGM runtime load failed: %s\n", dcgm_gpu_dyn_last_error());
-    return -1;
-  }
-
-  rc = monitor_dcgm_session_acquire(&g_nvidia_gpu_runtime_handle);
-  if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_handle == (dcgmHandle_t)0) {
-    *fail_stage = NVIDIA_GPU_FAIL_ATTACH;
-    ERROR("DCGM attach failed (embedded or 127.0.0.1 hostengine): %s%s\n", nvidia_gpu_dcgm_err(rc),
-          rc == DCGM_ST_CONNECTION_NOT_VALID ? " (start nv-hostengine on this node?)" : "");
-    g_nvidia_gpu_session_held = 0;
-    nvidia_gpu_runtime_cleanup();
-    return -1;
-  }
-  g_nvidia_gpu_session_held = 1;
-  rc = nvidia_gpu_discover_gpu_ids(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_gpu_ids,
-                                   &g_nvidia_gpu_runtime_ndev);
-  if (rc != DCGM_ST_OK) {
-    *fail_stage = NVIDIA_GPU_FAIL_DISCOVERY;
-    ERROR("DCGM list devices failed: %s\n", nvidia_gpu_dcgm_err(rc));
-    nvidia_gpu_runtime_cleanup();
-    return -1;
-  }
-  if (g_nvidia_gpu_runtime_ndev <= 0) {
-    ERROR("DCGM reports no supported GPUs\n");
-    nvidia_gpu_runtime_cleanup();
-    return -1;
-  }
-
   rc = dcgmGroupCreate(g_nvidia_gpu_runtime_handle, DCGM_GROUP_EMPTY, group_name,
                        &g_nvidia_gpu_runtime_group);
   if (rc != DCGM_ST_OK) {
     *fail_stage = NVIDIA_GPU_FAIL_GROUP_CREATE;
     ERROR("DCGM group creation failed: %s\n", nvidia_gpu_dcgm_err(rc));
-    nvidia_gpu_runtime_cleanup();
+    nvidia_gpu_runtime_reset_groups();
     return -1;
   }
   for (i = 0; i < g_nvidia_gpu_runtime_ndev; i++) {
@@ -194,7 +204,7 @@ int nvidia_gpu_runtime_prepare(int *fail_stage)
       *fail_stage = NVIDIA_GPU_FAIL_GROUP_ADD_DEVICE;
       ERROR("DCGM group add device gpu_id=%u failed: %s\n", g_nvidia_gpu_runtime_gpu_ids[i],
             nvidia_gpu_dcgm_err(rc));
-      nvidia_gpu_runtime_cleanup();
+      nvidia_gpu_runtime_reset_groups();
       return -1;
     }
   }
@@ -249,7 +259,7 @@ int nvidia_gpu_runtime_prepare(int *fail_stage)
       break;
     }
     if (rc != DCGM_ST_OK || g_nvidia_gpu_runtime_field_group == (dcgmFieldGrp_t)NULL) {
-      nvidia_gpu_runtime_cleanup();
+      nvidia_gpu_runtime_reset_groups();
       return -1;
     }
   }
@@ -261,9 +271,23 @@ int nvidia_gpu_runtime_prepare(int *fail_stage)
     monitor_log_warn("nvidia_gpu: using DCGM fallback watch profile %s\n", profile_name);
   }
   if (nvidia_gpu_maybe_warmup(g_nvidia_gpu_runtime_handle, watch_profile) < 0) {
-    nvidia_gpu_runtime_cleanup();
+    nvidia_gpu_runtime_reset_groups();
     return -1;
   }
   g_nvidia_gpu_runtime_ready = 1;
   return 0;
+}
+
+int nvidia_gpu_runtime_prepare(int *fail_stage)
+{
+  if (g_nvidia_gpu_runtime_ready)
+    return 0;
+  if (!dcgm_retry_backoff_due(&g_nvidia_gpu_prepare_backoff)) {
+    *fail_stage = NVIDIA_GPU_FAIL_BACKOFF;
+    return -1;
+  }
+  if (nvidia_gpu_runtime_attach(fail_stage) == 0 && nvidia_gpu_runtime_watch(fail_stage) == 0)
+    return 0;
+  dcgm_retry_backoff_fail(&g_nvidia_gpu_prepare_backoff);
+  return -1;
 }

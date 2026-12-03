@@ -9,7 +9,7 @@
  * primitives), perf_open (subject: event name), mad_query (HCA), dcgm_fetch, nvml_fetch (GPM
  * sample; the NVML+GPM source gives up and DCGM serves the next collect), hwmon_read (meter
  * name: CPU, Grace, SysIO, Module), scandir (host_proc), statfs (host_tmpfs mount dir),
- * net_rebuild_slow (host_net).
+ * net_rebuild_slow (host_net), spool_write (spool segment name).
  *
  * Collector code uses none of this directly: stats.h maps stats_set_missing* onto the *_at
  * wrappers. The recording functions are weak, so units linked without stats_sentinel_debug.c

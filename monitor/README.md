@@ -41,6 +41,55 @@ To install it on a node:
 The unit is `hpcperfstats`, not `hpcperfstatsd`, which is the package and binary name.
 To roll a new RPM out to a whole cluster (consumer order, conf upgrades, switching a collector off), see [Deploy to nodes](docs/how-to/build-the-rpm.md#deploy-to-nodes); the site-wide install, including the scheduler prolog, is the [install tutorial](../docs/tutorials/install-hpcperfstats.md).
 
+## Operate the daemon
+
+### Unsent samples and the spool
+
+RAM holds about two send intervals of samples (`2 * ceil(send_freq / sample_freq) + 4` entries, 24 with the default conf).
+While the broker refuses sends, each sample past that window moves from RAM to the disk spool, so a long outage grows the spool, not the daemon.
+
+- The spool lives in the dump directory: `-t <DIR>` (`--tmp`), default `/var/lib/hpcperfstats/dump`, mode `0700`.
+- It holds segments `spool-<SEQ>.sfs` (16-digit sequence; 64 records or 8 MiB each) and `spool.cursor`, which names the next unsent record.
+- It keeps `buffer_hours` of unsent samples (default 48, `ceil(buffer_hours * 3600 / sample_freq)` records, or the `-b <RECORDS>` count when given) and at most 2 GiB; past that the oldest segment is dropped and counted.
+- Dump files `YYYY-MM-DD.sf` left by older builds are adopted at start and drained before any segment; each is deleted once fully sent.
+- A healthy broker keeps the spool empty and the daemon does no spool I/O.
+
+When the broker returns, each send tick sends the RAM window first (the newest samples, including any new `$` schema), then drains the spool oldest-first within the per-tick resend budget.
+A clean shutdown appends the RAM ring to the spool and syncs it to disk.
+After a restart the daemon resumes at `spool.cursor`; a missing or corrupt cursor resends from the start of the oldest file (logged once).
+On `SIGHUP` the daemon reopens the spool only when the dump directory or the record cap changed; the files and the cursor are kept.
+
+If a spool write fails (disk full, I/O error, permissions), the daemon logs it once, keeps samples in RAM capped at 6 h of samples (oldest overwritten), and retries the spool every 600 s.
+
+### Hourly status line
+
+Release builds log one `hourly status:` line to the journal.
+Its spool tokens are:
+
+| Token             | Meaning                                                         |
+| ----------------- | --------------------------------------------------------------- |
+| `spooled=`        | Unsent records on disk                                          |
+| `spool_bytes=`    | Bytes of segment and adopted dump files                         |
+| `spool_dropped=`  | Unsent records dropped by the `buffer_hours` cap or 2 GiB guard |
+| `spool_fallback=` | `1` while spool writes fail and samples stay in RAM             |
+| `spool_bad=`      | Malformed records skipped while reading the spool               |
+
+`buffered=<N>/<WINDOW>` on the same line is the RAM ring depth against the RAM window.
+
+```bash
+journalctl -u hpcperfstats --since -2h | grep 'hourly status'
+```
+
+### Memory cap
+
+`hpcperfstats.service` sets `MemoryAccounting=yes`, `MemoryHigh=256M` (reclaim pressure) and `MemoryMax=512M` (OOM kill).
+On cgroup v1 hosts (RHEL/Rocky 8 default) systemd applies only `MemoryMax`, as `memory.limit_in_bytes`: the 512M OOM cap holds and `MemoryHigh` adds no reclaim pressure.
+`stat -fc %T /sys/fs/cgroup` prints `tmpfs` on v1 or hybrid and `cgroup2fs` on v2.
+Page cache from spool writes counts against the cap, so the spool starts writeback after each record and drops written and consumed ranges from the cache.
+After an OOM kill `Restart=always` restarts the daemon; the spool survives and only the RAM window is lost.
+A memory claim about the daemon (RSS or the unit's `memory.current` under an outage) needs a run of `measurement/bin/run_memory_soak.sh`, which runs a build under the same cap with a refused broker and writes `verdict.txt`.
+On cgroup v1 run it as root: a `--user` scope gets no memory controller there and reports `cap_applied=no`.
+
 ## Build and test
 
 This section is for monitor developers.

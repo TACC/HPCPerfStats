@@ -16,8 +16,8 @@ flowchart LR
   accDescr: The daemon collects fast and full samples, publishes them to RabbitMQ, and listend writes per-host archive files.
   C[collectors] --> D[hpcperfstatsd ring buffer]
   D -->|send_freq drain| Q[RabbitMQ queue]
-  D -.->|send failure| F[dumpfile spool]
-  F -.->|replay| D
+  D -.->|past RAM window, broker down| F[disk spool]
+  F -.->|drain after the RAM window| Q
   Q --> L[listend.py]
   L --> A[archive_dir/HOST/current]
 ```
@@ -117,14 +117,27 @@ The host's share is `delta(running) / delta(enabled)`, and the share lost to oth
 Analysis reports these as `avg_pmu_running_pct` and `avg_pmu_outside_pct`; deploy the analysis release before an RPM that carries new sharing keys.
 `scripts/canary_counter_check.sh` prints the three shares per load.
 
-## Dumpfiles and conf permissions
+## Disk spool and conf permissions
 
-When a RabbitMQ send fails, the daemon spools samples under the dumpfile directory, default `/var/lib/hpcperfstats/dump`, mode `0700` through `ensure_private_dir`, not a world-writable `/tmp`.
-Appends create files with `O_NOFOLLOW` and mode `0600`.
+The daemon keeps only a short RAM window of unsent samples, about two send intervals, and moves the rest of a broker outage to a disk spool (`stats_spool.c`).
+A node can then ride out a long outage without its memory growing with the outage, and the systemd memory cap stays far from the backlog size.
+A healthy broker drains the ring every send tick, so the spool stays empty and the daemon does no spool I/O.
 
-Replay loads a dumpfile into the ring and deletes it before anything from it is sent.
-If the delete fails, the loaded samples leave the ring again and the file stays on disk unsent, with one `Cannot delete dumpfile` error until a delete succeeds, so a later replay cannot send them twice.
-A load that fails partway leaves nothing from that file in the ring (`ring_buffer_load_file`).
+- The spool directory is the dump directory, default `/var/lib/hpcperfstats/dump` (`-t`), created mode `0700` through `ensure_private_dir`, not a world-writable `/tmp`.
+- Segments `spool-<SEQ>.sfs` are created with `O_CREAT | O_EXCL` and mode `0600`, and appended with `O_APPEND`.
+  Each record is framed as `#spool <BYTES>` plus a newline, followed by the full payload; `#` is the raw format's comment character.
+- `spool.cursor` names the file and offset of the next unsent record; it is replaced by a temporary file and `rename` once per send tick.
+  A record is marked sent only after the broker accepts it, so a crash resends at most one tick's batches (at-least-once).
+- Retention keeps at least the `buffer_hours` record cap, drops the oldest whole segment past it, and bounds the files at 2 GiB.
+  When a dropped segment held a `$` schema record, the newest one is sent before the next spooled sample, so the consumer never reads samples without a schema.
+- Dump files `YYYY-MM-DD.sf` written by older builds are adopted at start, drained first and deleted only once fully sent.
+
+Order after an outage: each send tick publishes the RAM window first, so the newest samples and any new `$` arrive at once, then drains the spool oldest-first within the per-tick resend budget.
+listend appends samples within a host stream in arrival order, as it does for any sample sent after a `$`.
+
+Spool page cache is charged to the unit's cgroup, and `IOSchedulingClass=idle` can leave dirty pages unwritten during heavy job I/O.
+The spool therefore starts writeback of each record (`sync_file_range`), drops the previous tick's written range and every consumed range from the cache (`POSIX_FADV_DONTNEED`), and syncs only at shutdown.
+A write failure keeps samples in RAM, capped at 6 h of samples, and the spool is retried every 600 s.
 
 The RPM installs `hpcperfstats.conf` with mode `0600` because it holds broker credentials, as `%config(noreplace)`; [build the RPM](../how-to/build-the-rpm.md) covers the site conf that supplies them.
 
@@ -138,7 +151,8 @@ The shipped `hpcperfstats.service` adds a systemd sandbox as defense in depth, n
 - `PrivateTmp=true`, `ProtectSystem=strict`, `ProtectHome=true`.
 - `ProtectKernelTunables=true`, `ProtectControlGroups=true`, `NoNewPrivileges=true`.
 - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
-- `ReadWritePaths=/var/lib/hpcperfstats /run` for dumpfiles and runtime files.
+- `ReadWritePaths=/var/lib/hpcperfstats /run` for the disk spool and runtime files.
+- `MemoryAccounting=yes`, `MemoryHigh=256M` and `MemoryMax=512M` cap the unit's memory, page cache included; after an OOM kill `Restart=always` restarts the daemon and the spool survives.
 - `BindPaths=-/tmp/xpum_p.sock -/tmp/xpum_up.sock` exposes the XPU Manager sockets in the host `/tmp`, which `PrivateTmp` would hide from `xpumcli` (without them PVC `intel_gpu` emits no rows and `xpumcli` reports `XPUM Service Status Error`).
 - `PrivateDevices` is unset on purpose, so `/dev/infiniband`, GPU device nodes and perf stay available.
 

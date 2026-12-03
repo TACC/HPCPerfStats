@@ -1,8 +1,10 @@
 /* lustre_obd_to_mnt - map Lustre OBD names to mount points via /proc/fs/lustre/lov. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <time.h>
 #include "trace.h"
 #include "dict.h"
 #include "lustre_obd_to_mnt.h"
@@ -10,8 +12,23 @@
 
 #define LUSTRE_SB_HEX_LEN 16
 #define LUSTRE_SB_MNT_OFFSET (LUSTRE_SB_HEX_LEN + 1)
+#define LUSTRE_SB_REBUILD_MIN_US 60000000ULL
 
 struct dict sb_dict;
+static const char *lustre_lov_dir_path = "/proc/fs/lustre/lov";
+static uint64_t lustre_sb_last_build_us;
+
+static uint64_t lustre_sb_monotonic_us(void)
+{
+  struct timespec ts;
+
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
+/* Tests that include this file swap the clock to step the rebuild interval. */
+static uint64_t (*lustre_sb_clock_us)(void) = lustre_sb_monotonic_us;
 
 static int lustre_lov_name_valid(const char *lov_name)
 {
@@ -84,23 +101,21 @@ static void lustre_sb_dict_load_lov_dir(DIR *lov_dir)
 
 __attribute__((constructor)) static void sb_dict_init(void)
 {
-  const char *lov_dir_path = "/proc/fs/lustre/lov";
-  DIR *lov_dir = NULL;
+  DIR *lov_dir;
 
+  lustre_sb_last_build_us = lustre_sb_clock_us();
+  dict_destroy(&sb_dict, free);
   if (dict_init(&sb_dict, 8) < 0) {
     ERROR("cannot create sb_dict: %m\n");
     return;
   }
 
-  lov_dir = path_opendir_or_record_fail(lov_dir_path);
-  if (lov_dir == NULL)
-    goto out;
-
-  lustre_sb_dict_load_lov_dir(lov_dir);
-
-out:
-  if (lov_dir != NULL)
+  /* Plain opendir: lov appears only once a Lustre client mounts, so a miss must not latch. */
+  lov_dir = opendir(lustre_lov_dir_path);
+  if (lov_dir != NULL) {
+    lustre_sb_dict_load_lov_dir(lov_dir);
     closedir(lov_dir);
+  }
 
   TRACE("found %zu lustre filesystems\n", sb_dict.d_count);
 
@@ -134,7 +149,8 @@ char *lustre_obd_to_mnt(const char *name)
   }
 
   sb_mnt = dict_ref(&sb_dict, name + strlen(name) - LUSTRE_SB_HEX_LEN);
-  if (sb_mnt == NULL) {
+  if (sb_mnt == NULL &&
+      lustre_sb_clock_us() - lustre_sb_last_build_us >= LUSTRE_SB_REBUILD_MIN_US) {
     char miss[384];
 
     snprintf(miss, sizeof(miss), "lustre:sb:%s", name);

@@ -70,9 +70,16 @@ static void arm_power_socket_collect(struct stats_type *type)
   }
 }
 
+static void arm_power_socket_end(struct stats_type *type)
+{
+  (void)type;
+  arm_power_hwmon_close(&g_arm_power);
+}
+
 struct stats_type arm_power_socket_stats_type = {
     .st_begin = &arm_power_socket_begin,
     .st_collect = &arm_power_socket_collect,
+    .st_end = &arm_power_socket_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(ARM_POWER_SOCKET_KEYS),
 #undef X

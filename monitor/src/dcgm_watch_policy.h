@@ -1,4 +1,5 @@
-/* dcgm_watch_policy - dcgmWatchFields cadence tied to the daemon's collect interval.
+/* dcgm_watch_policy - dcgmWatchFields cadence tied to the daemon's collect interval, and the
+ * sample-count backoff for retrying a failed DCGM prepare.
  *
  * The daemon reads DCGM values once per sample (dcgmGetLatestValues), so DCGM refreshing
  * fields faster than sample_freq, or keeping an hour of history, is pure overhead. Pure C,
@@ -30,5 +31,21 @@ void dcgm_watch_policy_set_interval(double interval_s);
  * @return 0 from the recorded interval, 1 from the fallback, -1 when @p out is NULL.
  */
 int dcgm_watch_policy_get(long long fallback_update_us, struct dcgm_watch_policy *out);
+
+/* Prepare retry backoff, counted in samples: after the n-th consecutive failure the next attempt
+ * comes 1, 2, 4, 8, 16, then DCGM_RETRY_MAX_SAMPLES samples later. Caller-owned state; a zeroed
+ * struct (fresh, or after a success) attempts at once. */
+#define DCGM_RETRY_MAX_SAMPLES 20
+
+struct dcgm_retry_backoff {
+  unsigned int failures; /* consecutive failed attempts (saturates) */
+  unsigned int wait;     /* samples still to skip before the next attempt */
+};
+
+/** One sample: 1 when an attempt is due now, 0 when this sample is skipped. */
+int dcgm_retry_backoff_due(struct dcgm_retry_backoff *b);
+
+/** Record a failed attempt and schedule the next one. */
+void dcgm_retry_backoff_fail(struct dcgm_retry_backoff *b);
 
 #endif
