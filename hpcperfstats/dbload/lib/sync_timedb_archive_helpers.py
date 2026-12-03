@@ -6621,6 +6621,7 @@ def ensure_open_daily_tar_readable(
   zstd_threads: Any | None = None,
   wait_for_restore_owner: bool = True,
   require_recoverable_before_repair: bool = False,
+  defer_repair_while_append_inflight: bool = False,
 ) -> OpenDailyTarEnsureResult:
   """
   Make open ``YYYY-MM-DD.tar`` GNU-readable via restore, in-place repair, or backup.
@@ -6635,6 +6636,9 @@ def ensure_open_daily_tar_readable(
     zstd_threads (Any | None): Zstd threads for sealed restore.
     wait_for_restore_owner (bool): Wait on foreign restore lease when true.
     require_recoverable_before_repair (bool): Skip repair when unrecoverable.
+    defer_repair_while_append_inflight (bool): Return the transient
+      ``append_inflight`` instead of salvaging, repairing or restoring an
+      unreadable tar while the day's append is in flight (ingest callers).
 
   Returns:
     OpenDailyTarEnsureResult: Readable flag and transient defer metadata.
@@ -6656,6 +6660,7 @@ def ensure_open_daily_tar_readable(
   )
   zst_path, gz_path = compressed_sibling_paths(tar_norm)
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+    archive_append_inflight_for_day,
     daily_tar_restore_in_progress_for_day,
   )
 
@@ -6726,6 +6731,13 @@ def ensure_open_daily_tar_readable(
       readable=False,
       transient=True,
       transient_reason="tar_verify_timeout",
+    )
+  # The append writes this tar now and repairs it itself first.
+  if defer_repair_while_append_inflight and archive_append_inflight_for_day(
+    day_token
+  ):
+    return OpenDailyTarEnsureResult(
+      readable=False, transient=True, transient_reason="append_inflight"
     )
   # Salvage, in-place repair and sealed restore all write a second copy:
   # under space pressure the corrupt tar waits, untouched, for 2X free.
@@ -6929,7 +6941,9 @@ def _ensure_open_tar_readable_for_ingest_lookup(
     None
 
   Raises:
-    ArchiveMembersStoreUnavailableError: Transient defer.
+    ArchiveOwnerDeferredError: The day's append, restore or day_close holder
+      must finish first (the tar needs a repair).
+    ArchiveMembersStoreUnavailableError: Other transient defer.
     ArchiveSpaceDeferredError: The space gate refused the repair.
     ArchiveDayIngestSkipError: Sticky day skip when unrecoverable.
     skip_exc: Same as ``ArchiveDayIngestSkipError`` after skip state is recorded.
@@ -6943,8 +6957,8 @@ def _ensure_open_tar_readable_for_ingest_lookup(
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
     ArchiveDayIngestSkipError,
     ArchiveMembersStoreUnavailableError,
+    ArchiveOwnerDeferredError,
     ArchiveSpaceDeferredError,
-    archive_append_inflight_for_day,
     build_archive_members_keys,
     set_archive_day_ingest_skip,
   )
@@ -6953,12 +6967,6 @@ def _ensure_open_tar_readable_for_ingest_lookup(
   )
 
   day_token = str(calendar_date_from_daily_tar_path(tar_path) or "?")
-  if day_token not in ("", "?", "unknown") and archive_append_inflight_for_day(
-    day_token
-  ):
-    raise ArchiveMembersStoreUnavailableError(
-      f"transient defer open-tar repair during append inflight day={day_token}",
-    )
   try:
     result = ensure_open_daily_tar_readable(
       tar_path,
@@ -6967,13 +6975,20 @@ def _ensure_open_tar_readable_for_ingest_lookup(
       log_fn=log_print,
       zstd_threads=get_ingest_zstd_thread_count(),
       wait_for_restore_owner=True,
+      defer_repair_while_append_inflight=True,
     )
   except DayCloseYieldError as exc:
-    raise ArchiveMembersStoreUnavailableError(
+    raise ArchiveOwnerDeferredError(
       f"transient day_close yield during open-tar repair day={day_token}",
+      day_token=day_token,
     ) from exc
+  reason = result.transient_reason or "transient open-tar repair defer"
+  if result.transient and reason in ("append_inflight", "restore_in_progress"):
+    raise ArchiveOwnerDeferredError(
+      f"transient defer open-tar repair during {reason} day={day_token}",
+      day_token=day_token,
+    )
   if result.transient:
-    reason = result.transient_reason or "transient open-tar repair defer"
     if reason == sp.SPACE_DEFER_REASON:
       raise ArchiveSpaceDeferredError(reason)
     raise ArchiveMembersStoreUnavailableError(reason)

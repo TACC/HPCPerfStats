@@ -89,6 +89,8 @@ class _DayShard:
     tar_hot: In-memory ingest-tar-hot reason, or empty.
     append_inflight: True when an append is in flight.
     restore: In-memory restore owner token, or empty.
+    owner_gen: Count of append and restore owners that finished for the day
+      (owner progress for parked ingest claims).
     populate_source: Ephemeral populate-source token by canonical path.
   """
 
@@ -118,6 +120,7 @@ class _DayShard:
     self.tar_hot: str = ""
     self.append_inflight: bool = False
     self.restore: str = ""
+    self.owner_gen: int = 0
     self.populate_source: dict[str, str] = {}
 
 
@@ -1503,6 +1506,7 @@ class SyncTimedbArchiveMembersStore:
     """
     shard = self._shard(day_token)
     with shard.lock:
+      shard.owner_gen += int(shard.append_inflight)
       shard.append_inflight = False
 
   def append_inflight(self, day_token: str) -> bool:
@@ -1730,8 +1734,9 @@ class SyncTimedbArchiveMembersStore:
     """
     shard = self._shard(day_token)
     with shard.lock:
-      if token is None or shard.restore == str(token):
+      if shard.restore and (token is None or shard.restore == str(token)):
         shard.restore = ""
+        shard.owner_gen += 1
 
   def restore_in_progress(self, day_token: str) -> bool:
     """
@@ -1758,6 +1763,38 @@ class SyncTimedbArchiveMembersStore:
     shard = self._shard(day_token)
     with shard.lock:
       return bool(shard.restore)
+
+  def owner_progress(self, day_token: str) -> tuple[bool, int]:
+    """
+    Return whether the day has a live archive owner, and its generation.
+
+    A live owner is an in-flight append, a restore token or a populate
+    owner. The generation counts append and restore owners that finished,
+    so a changed value means the owner advanced even when the next append
+    already holds the day again.
+
+    Args:
+      day_token (str): ISO calendar day.
+
+    Returns:
+      tuple[bool, int]: ``(live owner, owner generation)``.
+
+    Examples:
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> store = SyncTimedbArchiveMembersStore(d)
+      >>> store.set_append_inflight("2026-01-01")
+      >>> store.owner_progress("2026-01-01")
+      (True, 0)
+      >>> store.clear_append_inflight("2026-01-01")
+      >>> store.owner_progress("2026-01-01")
+      (False, 1)
+      >>> shutil.rmtree(d)
+    """
+    shard = self._shard(day_token)
+    with shard.lock:
+      live = shard.append_inflight or shard.restore or shard.populate_owner
+      return (bool(live), shard.owner_gen)
 
   def restore_reason(self, day_token: str) -> str:
     """

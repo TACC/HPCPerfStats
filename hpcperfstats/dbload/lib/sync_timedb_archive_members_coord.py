@@ -82,6 +82,39 @@ class ArchiveSpaceDeferredError(ArchiveMembersStoreUnavailableError):
   """
 
 
+class ArchiveOwnerDeferredError(ArchiveMembersStoreUnavailableError):
+  """
+  Raised when an ingest lookup defers to the day's live archive owner.
+
+  The open tar needs a repair that must not run beside the day's append,
+  restore or day_close holder. A transient
+  ``ArchiveMembersStoreUnavailableError`` whose type tells the drain to park
+  the claim on that owner (``archive_day_owner_progress``) instead of
+  burning its ``env_defer`` counter.
+
+  Attributes:
+    day_token: ISO calendar day the owner holds.
+  """
+
+  def __init__(self, detail: str, *, day_token: str) -> None:
+    """
+    Store the deferring day beside the message.
+
+    Args:
+      detail (str): Log text (``transient defer open-tar repair ...``).
+      day_token (str): ISO calendar day the owner holds.
+
+    Returns:
+      None
+
+    Examples:
+      >>> ArchiveOwnerDeferredError("x", day_token="2026-12-01").day_token
+      '2026-12-01'
+    """
+    super().__init__(detail)
+    self.day_token = str(day_token)
+
+
 class IngestArchiveLookupBudgetExceededError(TimeoutError):
   """Raised when an ingest archive lookup exceeds its per-file budget."""
 
@@ -955,6 +988,27 @@ def archive_append_inflight_for_day(day_token: str) -> bool:
   if store is None or not day_token:
     return False
   return store.append_inflight(day_token)
+
+
+def archive_day_owner_progress(day_token: str) -> tuple[bool, int]:
+  """
+  Return whether the day has a live archive owner, and its generation.
+
+  Args:
+    day_token (str): ISO calendar day.
+
+  Returns:
+    tuple[bool, int]: ``(live owner, owner generation)``; ``(False, 0)``
+    without a process store.
+
+  Examples:
+    >>> archive_day_owner_progress("2026-01-01")
+    (False, 0)
+  """
+  store = get_process_archive_members_store()
+  if store is None or not day_token:
+    return (False, 0)
+  return store.owner_progress(day_token)
 
 
 def try_acquire_daily_tar_restore(

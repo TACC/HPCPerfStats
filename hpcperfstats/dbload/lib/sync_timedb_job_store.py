@@ -47,7 +47,7 @@ import socket
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from itertools import islice
@@ -2618,6 +2618,8 @@ def upsert_queue_dead_letter(
   now: float | None = None,
   max_entries: int = 5000,
   space: bool = False,
+  owner_day: str = "",
+  owner_gen: int = 0,
 ) -> dict[str, Any] | None:
   """
   Record (or advance) a job that exhausted its retries: cooldown, then terminal.
@@ -2625,9 +2627,11 @@ def upsert_queue_dead_letter(
   One entry per kind+identity (DE-1): each give-up bumps ``cycle`` and sets
   ``readmit_at = now + backoff[cycle-1]``; past the last cooldown the entry is
   ``terminal`` and the caller resolves it (quarantine the raw file, or an ERROR
-  for a day). A ``space`` park (work the space gate refused under pressure)
-  keeps the prior ``cycle``, is never terminal and stays blocked until
-  pressure ends. Past ``max_entries`` only terminal entries are trimmed; live
+  for a day). A park keeps the prior ``cycle`` and is never terminal: a
+  ``space`` park (work the space gate refused under pressure) stays blocked
+  until pressure ends, an owner park (``owner_day``, an ingest that deferred to
+  the day's append, restore or populate owner) while that owner is live and
+  its generation is still ``owner_gen``. Past ``max_entries`` only terminal entries are trimmed; live
   entries are kept and a WARN is logged (hpcperfstats01 2026-11-14: the old
   newest-N trim dropped 647 live ingest cooldowns).
 
@@ -2641,6 +2645,9 @@ def upsert_queue_dead_letter(
     now (float | None): Clock override (tests).
     max_entries (int): Size above which terminal entries are trimmed.
     space (bool): Park a space-pressure refusal (no cycle, never terminal).
+    owner_day (str): Park on this day's archive owner (no cycle, never
+      terminal); empty for no owner park.
+    owner_gen (int): The owner generation the park waits to change.
 
   Returns:
     dict[str, Any] | None: The stored entry, or None when the write failed.
@@ -2667,6 +2674,8 @@ def upsert_queue_dead_letter(
       ts,
       int(max_entries),
       bool(space),
+      str(owner_day),
+      int(owner_gen),
     )
 
 
@@ -2680,6 +2689,8 @@ def _upsert_queue_dead_letter_locked(
   ts: float,
   max_entries: int,
   space: bool = False,
+  owner_day: str = "",
+  owner_gen: int = 0,
 ) -> dict[str, Any] | None:
   """
   Body of ``upsert_queue_dead_letter`` (caller holds the write lock).
@@ -2694,6 +2705,8 @@ def _upsert_queue_dead_letter_locked(
     ts (float): Current time.
     max_entries (int): Size above which terminal entries are trimmed.
     space (bool): Park a space-pressure refusal (no cycle, never terminal).
+    owner_day (str): Park on this day's archive owner; empty for none.
+    owner_gen (int): Owner generation the park waits to change.
 
   Returns:
     dict[str, Any] | None: Stored entry, or None when the write failed.
@@ -2705,6 +2718,7 @@ def _upsert_queue_dead_letter_locked(
   """
   entries = _load_dead_letter_entries(archive_data_dir)
   key = (kind, identity)
+  park = bool(space or owner_day)
   prior = next(
     (e for e in entries if (e.get("kind"), e.get("identity")) == key), None
   )
@@ -2718,16 +2732,18 @@ def _upsert_queue_dead_letter_locked(
     "first_recorded_at": (prior or {}).get("first_recorded_at")
     or (prior or {}).get("recorded_at")
     or ts,
-    "cycle": int((prior or {}).get("cycle") or 0) + (0 if space else 1),
+    "cycle": int((prior or {}).get("cycle") or 0) + (0 if park else 1),
     "env": bool(env or str(reason).startswith("env:")),
     "space": bool(space),
+    "owner_day": owner_day,
+    "owner_gen": int(owner_gen),
   }
   schedule = _dead_letter_schedule(entry)
-  entry["terminal"] = not space and entry["cycle"] > len(schedule)
+  entry["terminal"] = not park and entry["cycle"] > len(schedule)
   entry["readmit_at"] = (
     None
     if entry["terminal"]
-    else ts + (0.0 if space else schedule[entry["cycle"] - 1])
+    else ts + (0.0 if park else schedule[entry["cycle"] - 1])
   )
   entries.append(entry)
   if len(entries) > max_entries:
@@ -2759,7 +2775,7 @@ def dead_letter_blocked(
 
   Replaces the permanent "ever dead-lettered" check (DE-1): once
   ``readmit_at`` passes, reconstruct and handoff may enqueue the path again.
-  A ``space`` park is blocked exactly while space pressure lasts.
+  A park is blocked exactly while it is held (``_dead_letter_park_held``).
 
   Args:
     archive_data_dir (str): Archive data directory root.
@@ -2781,12 +2797,43 @@ def dead_letter_blocked(
     return False
   if entry.get("terminal"):
     return True
+  if entry.get("space") or entry.get("owner_day"):
+    return _dead_letter_park_held(entry)
+  ts = time.time() if now is None else float(now)
+  return ts < float(entry.get("readmit_at") or 0.0)
+
+
+def _dead_letter_park_held(entry: dict[str, Any]) -> bool:
+  """
+  Return True while a parked dead letter must stay out of the queue.
+
+  A ``space`` park is held while space pressure lasts; an owner park while
+  its day has a live archive owner whose generation is still the one the
+  park recorded (the owner has not finished or advanced since).
+
+  Args:
+    entry (dict[str, Any]): Dead-letter entry.
+
+  Returns:
+    bool: True while held; False for an entry that is not a park.
+
+  Examples:
+    >>> _dead_letter_park_held({"owner_day": "2026-01-01", "owner_gen": 0})
+    False
+  """
   if entry.get("space"):
     from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
 
     return sp.under_pressure()
-  ts = time.time() if now is None else float(now)
-  return ts < float(entry.get("readmit_at") or 0.0)
+  owner_day = str(entry.get("owner_day") or "")
+  if not owner_day:
+    return False
+  from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+    archive_day_owner_progress,
+  )
+
+  live, gen = archive_day_owner_progress(owner_day)
+  return live and gen == int(entry.get("owner_gen") or 0)
 
 
 def remove_queue_dead_letter(
@@ -2835,7 +2882,7 @@ def due_dead_letter_readmissions(
   """
   Return non-terminal entries whose cooldown elapsed and were not re-admitted.
 
-  ``space`` parks are held back while space pressure lasts.
+  Parks are held back while ``_dead_letter_park_held`` says so.
 
   Args:
     archive_data_dir (str): Archive data directory root.
@@ -2851,22 +2898,59 @@ def due_dead_letter_readmissions(
   """
   if not archive_data_dir:
     return []
-  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
-
   ts = time.time() if now is None else float(now)
-  index = _dead_letter_index(archive_data_dir)
-  held = any(e.get("space") for e in index.values()) and sp.under_pressure()
   due = [
     e
-    for e in index.values()
+    for e in _dead_letter_index(archive_data_dir).values()
     if not e.get("terminal")
-    and not (held and e.get("space"))
+    and not _dead_letter_park_held(e)
     and float(e.get("readmit_at") or 0.0) <= ts
     and float(e.get("readmitted_at") or -1.0)
     < float(e.get("readmit_at") or 0.0)
   ]
   due.sort(key=lambda e: float(e.get("readmit_at") or 0.0))
   return due[: max(0, int(limit))]
+
+
+def drop_dead_letters_for_missing_raw(
+  archive_data_dir: str,
+  path_of: Callable[[str], str],
+) -> int:
+  """
+  Drop non-terminal ingest and append entries whose raw file is gone.
+
+  Nothing is left to retry for a deleted raw file, but its entry (often
+  already readmitted) would otherwise stay forever and inflate the census
+  ``dead_letter=`` count. Terminal entries stay: their raw was quarantined
+  and the entry records that resolution. One ``stat`` per entry, one write
+  only when something is dropped.
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+    path_of (Callable[[str], str]): Identity -> raw file path.
+
+  Returns:
+    int: Entries dropped.
+
+  Examples:
+    >>> drop_dead_letters_for_missing_raw("/nope", str)
+    0
+  """
+  if not archive_data_dir:
+    return 0
+  with _DEAD_LETTER_WRITE_LOCK:
+    entries = _load_dead_letter_entries(archive_data_dir)
+    kept = [
+      e
+      for e in entries
+      if e.get("terminal")
+      or e.get("kind") not in (JOB_KIND_INGEST, JOB_KIND_APPEND)
+      or os.path.isfile(path_of(str(e.get("identity") or "")))
+    ]
+    dropped = len(entries) - len(kept)
+    if dropped and not _save_dead_letter_entries(archive_data_dir, kept):
+      return 0
+    return dropped
 
 
 def terminal_dead_letters(archive_data_dir: str) -> list[dict[str, Any]]:

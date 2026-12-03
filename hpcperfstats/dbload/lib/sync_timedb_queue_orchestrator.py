@@ -184,8 +184,10 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   try_claim_seal_slot,
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
+  ArchiveOwnerDeferredError,
   ArchiveSpaceDeferredError,
   _rate_limited_day_info_log,
+  archive_day_owner_progress,
   is_transient_ingest_archive_coordination_error,
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (
@@ -4136,12 +4138,14 @@ def _dead_letter_claim(
   attempt: int,
   log_fn: Callable[..., None] | None = None,
   space: bool = False,
+  owner: tuple[str, int] | None = None,
 ) -> str:
   """
   Dead-letter one claim now: record the cooldown entry, ACK, resolve terminal.
 
-  With ``space`` the claim is parked until space pressure ends instead
-  (no cycle, never terminal; see ``upsert_queue_dead_letter``).
+  With ``space`` the claim is parked until space pressure ends instead, and
+  with ``owner`` until that day's archive owner finishes or advances (no
+  cycle, never terminal; see ``upsert_queue_dead_letter``).
 
   Args:
     client (Any): Job store.
@@ -4152,6 +4156,8 @@ def _dead_letter_claim(
     attempt (int): Attempt count recorded on the entry.
     log_fn (Callable[..., None] | None): Optional logger.
     space (bool): Park a space-pressure refusal.
+    owner (tuple[str, int] | None): ``(day, owner generation)`` to park on
+      that day's archive owner, or None.
 
   Returns:
     str: ``dead_letter`` or ``dead_letter_terminal``.
@@ -4181,6 +4187,8 @@ def _dead_letter_claim(
       attempt=attempt,
       reason=reason,
       space=space,
+      owner_day=owner[0] if owner else "",
+      owner_gen=owner[1] if owner else 0,
     )
   jq.ack_job(
     client,
@@ -4343,6 +4351,8 @@ def _readmit_due_dead_letters(
   never rediscovered without this pass. Attempts restart at zero; a further
   failure advances the entry's cycle. Batched by
   ``sync_dead_end_migration_batch``; report mode logs and changes nothing.
+  Ingest and append entries whose raw file is gone are dropped first
+  (``drop_dead_letters_for_missing_raw``), readmitted or not.
 
   Args:
     client (Any): Job store.
@@ -4359,30 +4369,32 @@ def _readmit_due_dead_letters(
   """
   if client is None or not archive_data_dir:
     return 0
+  report = effective_remediation_mode() == "report"
+  gone = (
+    0
+    if report
+    else jq.drop_dead_letters_for_missing_raw(
+      archive_data_dir, _path_from_ingest_identity
+    )
+  )
   due = jq.due_dead_letter_readmissions(
     archive_data_dir,
     now=now,
     limit=cfg.get_sync_dead_end_migration_batch(),
   )
-  if not due:
-    return 0
-  if effective_remediation_mode() == "report":
+  if report and due:
     _log(
       f"INFO: dead_end report would readmit dead_letters n={len(due)}",
       log_fn=log_fn,
     )
+    return 0
+  if not due and not gone:
     return 0
   readmitted: list[tuple[str, str]] = []
   today = _local_today()
   for entry in due:
     kind = str(entry.get("kind") or "")
     identity = str(entry.get("identity") or "")
-    path = _path_from_ingest_identity(identity) or identity
-    if kind in (jq.JOB_KIND_INGEST, jq.JOB_KIND_APPEND) and not os.path.isfile(
-      path
-    ):
-      readmitted.append((kind, identity))  # gone: nothing left to retry
-      continue
     jq.write_job_payload_field(
       client, kind=kind, identity=identity, name="attempt", value="0"
     )
@@ -4413,7 +4425,7 @@ def _readmit_due_dead_letters(
     readmitted.append((kind, identity))
   jq.mark_dead_letters_readmitted(archive_data_dir, readmitted, now=now)
   _log(
-    f"queue_orchestrator dead_letter readmit n={len(readmitted)}",
+    f"queue_orchestrator dead_letter readmit n={len(readmitted)} gone={gone}",
     log_fn=log_fn,
   )
   return len(readmitted)
@@ -6277,20 +6289,27 @@ def _drain_ingest_ready(
           f"queue_orchestrator ingest defer identity={identity} err={type(exc).__name__} detail={exc}",
           log_fn=log_fn,
         )
-        # Space refusals last until pressure ends: park, do not spin G1.
-        if (
-          claim is not None
-          and isinstance(exc, ArchiveSpaceDeferredError)
-          and space.under_pressure()
-        ):
+        # Space refusals last until pressure ends, owner defers until the
+        # day's append / restore / populate owner finishes or advances:
+        # park, do not spin G1. An owner defer with no live owner takes G1.
+        space_park = (
+          isinstance(exc, ArchiveSpaceDeferredError) and space.under_pressure()
+        )
+        live, gen = (
+          archive_day_owner_progress(exc.day_token)
+          if isinstance(exc, ArchiveOwnerDeferredError)
+          else (False, 0)
+        )
+        if claim is not None and (space_park or live):
           _dead_letter_claim(
             client,
             kind=jq.JOB_KIND_INGEST,
             claim=claim,
             archive_data_dir=archive_data_dir,
-            reason=space.SPACE_DEFER_REASON,
+            reason=space.SPACE_DEFER_REASON if space_park else "owner_park",
             attempt=0,
-            space=True,
+            space=space_park,
+            owner=None if space_park else (exc.day_token, gen),
             log_fn=log_fn,
           )
           continue
