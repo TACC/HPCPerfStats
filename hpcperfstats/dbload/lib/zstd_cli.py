@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -250,6 +251,41 @@ def _tar_list_executable() -> str:
   return shutil.which("tar") or "/bin/tar"
 
 
+def _gnu_tvf_pipeline_rc(tar_rc: int, decomp_rc: int | None) -> int:
+  """
+  Fold ``decompress -c | tar t[v]f -`` exit codes into one pipeline code.
+
+  ``0`` is a clean listing, ``1`` a stream that tar or the decompressor
+  judged bad, and a negative code (the signal) an inconclusive check: a
+  signalled child (OOM SIGKILL, the reap kill) never judged the stream. A
+  decompressor SIGPIPE follows from tar closing the pipe: after tar failed
+  it is that failure (``1``); after tar exited clean it is ``0``, because
+  GNU tar exits 0 only once it parsed the end-of-archive marker, so the
+  bytes zstd was still writing lay past it (a tail no tar reader lists; a
+  second archive there is caught by the expected-member compare). A
+  decompressor never reaped counts as killed.
+
+  Args:
+    tar_rc (int): ``tar`` return code.
+    decomp_rc (int | None): Decompressor return code (None: not reaped).
+
+  Returns:
+    int: ``0``, ``1`` or the negative signal code.
+
+  Examples:
+    >>> _gnu_tvf_pipeline_rc(0, 0), _gnu_tvf_pipeline_rc(2, 0)
+    (0, 1)
+    >>> _gnu_tvf_pipeline_rc(0, -13), _gnu_tvf_pipeline_rc(2, -13)
+    (0, 1)
+  """
+  decomp = -signal.SIGKILL if decomp_rc is None else decomp_rc
+  if tar_rc < 0:
+    return tar_rc
+  if decomp < 0 and decomp != -signal.SIGPIPE:
+    return decomp
+  return 0 if tar_rc == 0 and decomp in (0, -signal.SIGPIPE) else 1
+
+
 def _tar_readable_via_decompress_tar_pipe(
   decompress_cmd: list[str],
   tar_bin: str,
@@ -257,7 +293,9 @@ def _tar_readable_via_decompress_tar_pipe(
   input_path: str | None = None,
 ) -> bool:
   """
-  Full list scan: ``decompress -c | tar tf -`` (both must exit 0).
+  Full list scan: ``decompress -c | tar tf -`` folded by
+  ``_gnu_tvf_pipeline_rc`` (a decompressor SIGPIPE after a clean tar is a
+  complete read: the bytes past the end-of-archive marker are unread).
 
   Args:
     decompress_cmd (list[str]): Sequence for decompress cmd.
@@ -297,8 +335,7 @@ def _tar_readable_via_decompress_tar_pipe(
   if p_decomp.stdout is not None:
     p_decomp.stdout.close()
   p_tar.communicate()
-  decomp_rc = p_decomp.wait()
-  ok = p_tar.returncode == 0 and decomp_rc == 0
+  ok = _gnu_tvf_pipeline_rc(p_tar.returncode, p_decomp.wait()) == 0
   if input_path and ok:
     _advise_drop_cache(input_path)
   return ok
