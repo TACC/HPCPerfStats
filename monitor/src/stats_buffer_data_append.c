@@ -120,17 +120,6 @@ int stats_buffer_data_append_vfmt(char **data, size_t *len, size_t *cap, const c
   return stats_buffer_data_append_vfmt_grow(data, len, cap, fmt, ap, add);
 }
 
-int stats_buffer_data_append_fmt(char **data, size_t *len, size_t *cap, const char *fmt, ...)
-{
-  va_list ap;
-  int r;
-
-  va_start(ap, fmt);
-  r = stats_buffer_data_append_vfmt(data, len, cap, fmt, ap);
-  va_end(ap);
-  return r;
-}
-
 void stats_buffer_data_shrink(char **data, size_t len, size_t *cap)
 {
   char *q;

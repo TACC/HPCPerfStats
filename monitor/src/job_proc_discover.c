@@ -255,10 +255,10 @@ static int read_environ_keys(const char *proc_root, int pid, char *jid_out, size
       entry[elen] = '\0';
       elen = 0;
       if (strncmp(entry, "SLURM_JOB_ID=", 13) == 0) {
-        snprintf(jid_out, jid_cap, "%s", entry + 13);
+        snprintf(jid_out, jid_cap, "%.*s", (int)(jid_cap - 1), entry + 13);
         saw_jid = 1;
       } else if (strncmp(entry, "SLURM_JOB_GPUS=", 15) == 0) {
-        snprintf(gpus_out, gpus_cap, "%s", entry + 15);
+        snprintf(gpus_out, gpus_cap, "%.*s", (int)(gpus_cap - 1), entry + 15);
       } else if (strncmp(entry, "SLURM_STEP_ID=", 14) == 0) {
         *have_step_out = 1;
       }
