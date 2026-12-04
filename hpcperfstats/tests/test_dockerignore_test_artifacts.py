@@ -227,6 +227,7 @@ def test_dockerignore_lists_required_dev_patterns():
     ".unlazy/",
     ".unlazy-retired/",
     "scripts/dev/",
+    "vendor/",
   )
   for pattern in required:
     assert pattern in content, f"missing .dockerignore pattern: {pattern}"

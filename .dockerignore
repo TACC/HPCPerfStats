@@ -73,6 +73,8 @@ CLAUDE*.md
 .unlazy/
 .unlazy-retired/
 scripts/dev/
+# Vendored agent-skill submodules (third-party, never needed at runtime)
+vendor/
 
 # Operator / design docs (root README.md kept for setuptools metadata)
 docs/
