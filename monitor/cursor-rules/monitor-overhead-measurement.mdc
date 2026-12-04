@@ -145,6 +145,15 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    package, including between runs. The harness records the daemon's sha256 after install and
    aborts when it changes before or during any leg (`check_daemon_binary`); after every run
    check `rpm -qa --last | grep hpcperf` and drop legs that ran after a foreign install.
+20. **Memory is reported with CPU.** Every profile carries daemon RSS next to core-s/h: the
+   sampler stores `VmRSS`, `RssAnon`, `RssFile`, `VmHWM`, PSS and USS per second, and helper
+   processes (standalone DCGM `nv-hostengine`) with their CPU ticks and `VmRSS`. Each leg reports
+   mean RSS / RssAnon / PSS / USS, peak RSS and `rss_slope_mib_per_h` (least squares within each
+   same-PID segment over the quiet window, so a restart is never growth; `None` under 60 s). The
+   headline adds peak RSS (max over ALL legs), RssAnon, growth within a leg, the RSS change from
+   the first to the last ALL leg and helper RSS; the per-group table adds `RSS Δ MiB` and
+   `Helper RSS Δ MiB` beside CPU. A slow leak shows in the growth rows, never only in a mean
+   (81 GB RSS on one node, 2026-12). Raw without a field reports `NOT_MEASURED`, never 0.
 
 ## Tests
 

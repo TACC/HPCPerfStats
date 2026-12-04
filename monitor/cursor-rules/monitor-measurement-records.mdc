@@ -30,7 +30,9 @@ someone reading the paper later can check every number against. Layout and file 
    `overhead_profile/campaign_<name>_compare.md` and one summary record
    `monitor_overhead_campaign_<name>_<date>.md` with the sections of the existing records: Summary
    (table, including where the raw data lives), What this supports, Limits, Suggested citation
-   wording. Add a README index row for every new record.
+   wording. Its per-node table reports memory with CPU: daemon core-s/h and rotation next to RSS
+   steady state, peak RSS and RSS growth (`monitor-overhead-measurement.mdc` law 20); a column the
+   campaign's harness did not produce reads `n/m`. Add a README index row for every new record.
 3. **Tables are rebuilt, not edited.** After adding or replacing a profile, rerun
    `monitor/measurement/bin/aggregate_profiles.py --out docs/measurements/overhead_profile
    docs/measurements/overhead_profile/*/profile.json` and copy each `profile.json` into

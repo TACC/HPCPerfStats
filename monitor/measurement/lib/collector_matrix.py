@@ -25,12 +25,14 @@ COLUMNS = (
     ("ms_per_fast_sample", "ms_per_fast_sample", False),
     ("ms_per_full_sample", "ms_per_full_sample", False),
     ("uss_mib", "uss_mib_delta", False),
+    ("rss_mib", "rss_mib_delta", False),
     ("broker_bytes_acked_per_h", "broker_bytes_per_h_delta", False),
     ("wakeups_per_s", "wakeups_per_s_delta", False),
     ("perf_event_fds", "perf_event_fds_delta", False),
     ("init_cpu_s", "init_cpu_s_delta", False),
     ("irq_core_s_per_h", "irq_core_s_per_h_delta", False),
     ("helper_core_s_per_h", "helper_core_s_per_h_delta", False),
+    ("helper_rss_mib", "helper_rss_mib_delta", False),
 )
 # Cost a group causes outside the daemon process: interrupt time (CPU counter rotation, c573-002
 # x86_perf 1,396 core-s/h against 0.23 in the daemon) and helper processes (standalone DCGM
@@ -39,6 +41,8 @@ _NODE_KEYS = {
     "irq_core_s_per_h": lambda n: None if n.get("irq_cores") is None else n["irq_cores"] * 3600.0,
     "helper_core_s_per_h": lambda n: (None if n.get("helper_cores") is None
                                       else sum(n["helper_cores"].values()) * 3600.0),
+    "helper_rss_mib": lambda n: (None if n.get("helper_rss_mib") is None
+                                 else sum(n["helper_rss_mib"].values())),
 }
 RESIDUAL_FRACTION = 0.10
 

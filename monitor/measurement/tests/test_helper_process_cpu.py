@@ -76,7 +76,8 @@ def test_sample_cpu_ticks_reads_stat(tmp_path: Path) -> None:
     (tmp_path / "99").mkdir()
     fields = ["99", "(nv-hostengine)", "S"] + ["0"] * 10 + ["321", "45"] + ["0"] * 40
     (tmp_path / "99" / "stat").write_text(" ".join(fields) + "\n")
-    assert procsample.sample_cpu_ticks(99, tmp_path) == {"pid": 99, "utime": 321, "stime": 45}
+    assert procsample.sample_cpu_ticks(99, tmp_path) == {"pid": 99, "utime": 321, "stime": 45,
+                                                          "rss_kib": None}
     assert procsample.sample_cpu_ticks(100, tmp_path) is None
 
 

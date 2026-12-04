@@ -48,6 +48,11 @@ HEADLINE_METRICS: tuple[tuple[str, str, str], ...] = (
     ("daemon_pss_mib", "PSS steady state", "MiB"),
     ("daemon_uss_mib", "USS steady state", "MiB"),
     ("daemon_vmhwm_mib", "VmHWM", "MiB"),
+    ("daemon_rss_peak_mib", "RSS peak (max over ALL legs)", "MiB"),
+    ("daemon_rss_anon_mib", "RssAnon (heap) steady state", "MiB"),
+    ("daemon_rss_slope_mib_per_h", "RSS growth within a leg", "MiB/h"),
+    ("daemon_rss_run_growth_mib", "RSS change, first to last ALL leg", "MiB"),
+    ("helper_rss_mib", "Helper process RSS (ALL)", "MiB"),
     ("daemon_threads", "Threads", "count"),
     ("daemon_fds", "Open FDs", "count"),
     ("daemon_perf_event_fds", "perf_event FDs held", "count"),
@@ -84,7 +89,8 @@ HEADLINE_METRICS: tuple[tuple[str, str, str], ...] = (
     ("gpu_interference", "GPU-side interference", "-"),
 )
 CSV_KEYS = ("daemon_cpu_core_s_per_h", "daemon_cpu_pct_node", "daemon_cpu_1s_max_pct",
-            "daemon_uss_mib", "daemon_rss_mib", "broker_bytes_acked_per_h",
+            "daemon_uss_mib", "daemon_rss_mib", "daemon_rss_peak_mib",
+            "daemon_rss_slope_mib_per_h", "broker_bytes_acked_per_h",
             "node_busy_cores_delta", "node_power_w_delta", "fwq_mean_slowdown_pct",
             "fwq_frac_above_off_p99", "daemon_perf_event_fds")
 
@@ -183,7 +189,9 @@ def _metrics(legs: list[dict[str, Any]], flags: dict[str, Any], gpus: list[Any])
         "daemon_user_s_per_h": "user_s_per_h", "daemon_system_s_per_h": "system_s_per_h",
         "cost_ms_per_fast_sample": "ms_per_fast_sample", "cost_ms_per_full_sample": "ms_per_full_sample",
         "cost_ms_per_send": "ms_per_send", "daemon_rss_mib": "rss_mib", "daemon_pss_mib": "pss_mib",
-        "daemon_uss_mib": "uss_mib", "daemon_vmhwm_mib": "vmhwm_mib", "daemon_threads": "threads",
+        "daemon_uss_mib": "uss_mib", "daemon_vmhwm_mib": "vmhwm_mib",
+        "daemon_rss_anon_mib": "rss_anon_mib", "daemon_rss_slope_mib_per_h": "rss_slope_mib_per_h",
+        "daemon_threads": "threads",
         "daemon_fds": "fds", "daemon_perf_event_fds": "perf_event_fds",
         "daemon_wakeups_per_s": "wakeups_per_s", "daemon_minflt_per_s": "minflt_per_s",
         "daemon_majflt_per_s": "majflt_per_s", "daemon_read_bytes_per_h": "read_bytes_per_h",
@@ -201,6 +209,21 @@ def _metrics(legs: list[dict[str, Any]], flags: dict[str, Any], gpus: list[Any])
         put(f"daemon_cpu_1s_{q}_pct", "% of one core",
             _combine(all_legs, lambda leg, q=q: ((leg.get("process") or {}).get("cpu_1s_pct") or {}).get(q)),
             no_all)
+
+    peaks = [p for p in (_proc("rss_peak_mib")(leg) for leg in all_legs) if p is not None]
+    if peaks:
+        m["daemon_rss_peak_mib"] = measured(max(peaks), "MiB", src_all, n=len(peaks))
+    else:
+        m["daemon_rss_peak_mib"] = not_measured(no_all if not all_legs else "no RSS samples in ALL legs")
+    rss = [r for r in (_proc("rss_mib")(leg) for leg in all_legs) if r is not None]
+    if len(rss) >= 2:
+        m["daemon_rss_run_growth_mib"] = measured(rss[-1] - rss[0], "MiB", src_all, n=len(rss))
+    else:
+        m["daemon_rss_run_growth_mib"] = not_measured("fewer than 2 ALL legs with RSS")
+    helper = lambda leg: (sum((leg.get("node") or {}).get("helper_rss_mib", {}).values())  # noqa: E731
+                          if (leg.get("node") or {}).get("helper_rss_mib") else None)
+    put("helper_rss_mib", "MiB", _combine(all_legs, helper),
+        "no helper process (standalone DCGM) sampled in ALL legs", src=src_all)
 
     broker_seen = any((leg.get("process") or {}).get("broker_socket_seen") for leg in all_legs)
     for key, pkey in (("broker_bytes_acked_per_h", "broker_bytes_acked_per_h"),
@@ -500,14 +523,15 @@ def _set_lines(gs: dict[str, Any]) -> list[str]:
               "(CPU counter rotation, standalone DCGM); cite it, not daemon CPU alone.", "",
               "| Driver group | Types | Node core-s/h | Daemon CPU core-s/h [95% CI] | Interrupt Δ "
               "core-s/h | Helper Δ core-s/h | Share of ALL | ms/fast | ms/full | "
-              "USS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |",
+              "USS Δ MiB | RSS Δ MiB | Helper RSS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | "
+              "Init Δ CPU-s | Notes |",
               "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- "
-              "| --- |"]
+              "| --- | --- | --- |"]
     num = _num
     for r in mx.get("rows", []):
         if r["status"] != "ok":
             lines.append(f"| {r['group']} | {', '.join(r['types'])} | NOT_MEASURED ({r.get('reason')}) "
-                         "| | | | | | | | | | | | |")
+                         "| | | | | | | | | | | | | | |")
             continue
         c = r["cpu_core_s_per_h"]
         ci = f" [{c['lo']:.4g}, {c['hi']:.4g}]" if c.get("lo") is not None else ""
@@ -516,6 +540,7 @@ def _set_lines(gs: dict[str, Any]) -> list[str]:
                      f"{num(r.get('helper_core_s_per_h_delta'))} | "
                      f"{num(r.get('share_of_all'))} | {num(r.get('ms_per_fast_sample'))} | "
                      f"{num(r.get('ms_per_full_sample'))} | {num(r.get('uss_mib_delta'))} | "
+                     f"{num(r.get('rss_mib_delta'))} | {num(r.get('helper_rss_mib_delta'))} | "
                      f"{num(r.get('broker_bytes_per_h_delta'))} | {num(r.get('wakeups_per_s_delta'))} | "
                      f"{num(r.get('perf_event_fds_delta'))} | {num(r.get('init_cpu_s_delta'))} | "
                      f"{'; '.join(r['notes'])} |")

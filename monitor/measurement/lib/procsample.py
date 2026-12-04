@@ -123,6 +123,8 @@ def sample_process(pid: int, proc_root: Path | str = "/proc") -> dict[str, Any] 
         "num_threads": stat["num_threads"],
         "starttime": stat["starttime"],
         "rss_kib": status.get("VmRSS"),
+        "rss_anon_kib": status.get("RssAnon"),
+        "rss_file_kib": status.get("RssFile"),
         "vmhwm_kib": status.get("VmHWM"),
         "pss_kib": smaps.get("Pss"),
         "uss_kib": smaps.get("uss_kib"),
@@ -178,12 +180,14 @@ def cpu_delta(s0: dict[str, Any], s1: dict[str, Any]) -> dict[str, Any]:
 
 
 def sample_cpu_ticks(pid: int, proc_root: Path | str = "/proc") -> dict[str, Any] | None:
-    """``utime``/``stime`` clock ticks of one process (helper processes); None when gone."""
-    text = _read(Path(proc_root) / str(pid) / "stat")
+    """``utime``/``stime`` clock ticks and VmRSS of one process (helper processes); None when gone."""
+    pdir = Path(proc_root) / str(pid)
+    text = _read(pdir / "stat")
     if text is None:
         return None
     stat = parse_pid_stat(text)
-    return {"pid": pid, "utime": stat["utime"], "stime": stat["stime"]}
+    rss = parse_proc_status(_read(pdir / "status") or "").get("VmRSS")
+    return {"pid": pid, "utime": stat["utime"], "stime": stat["stime"], "rss_kib": rss}
 
 
 def find_pid_by_comm(comm: str, proc_root: Path | str = "/proc") -> int | None:

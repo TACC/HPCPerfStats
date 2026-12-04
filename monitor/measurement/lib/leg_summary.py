@@ -88,6 +88,32 @@ def _segments(samples: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return segs
 
 
+RSS_SLOPE_MIN_S = 60.0
+
+
+def _rss_slope_mib_per_h(segs: list[list[dict[str, Any]]]) -> float | None:
+    """Least-squares RSS growth, MiB per hour, pooled within same-PID segments.
+
+    Each segment is centred on its own means, so a restart (new PID, small RSS again) never
+    reads as a drop or a jump. None with fewer than 3 points or under RSS_SLOPE_MIN_S covered.
+    """
+    sxy = sxx = span = 0.0
+    points = 0
+    for seg in segs:
+        pts = [(s["wall"], s["proc"]["rss_kib"]) for s in seg if s["proc"].get("rss_kib")]
+        if len(pts) < 2:
+            continue
+        mx = sum(x for x, _ in pts) / len(pts)
+        my = sum(y for _, y in pts) / len(pts)
+        sxy += sum((x - mx) * (y - my) for x, y in pts)
+        sxx += sum((x - mx) ** 2 for x, _ in pts)
+        span += pts[-1][0] - pts[0][0]
+        points += len(pts)
+    if points < 3 or span < RSS_SLOPE_MIN_S or sxx <= 0:
+        return None
+    return sxy / sxx * 3600.0 / 1024.0
+
+
 def _rate(segs: list[list[dict[str, Any]]], getter, per: float) -> float | None:
     """Sum of per-segment counter deltas divided by covered seconds, scaled by ``per``."""
     total = 0.0
@@ -320,7 +346,9 @@ def _process_summary(meta: dict[str, Any], settle: list[dict[str, Any]],
         "rss_mib": mean_of("rss_kib", 1 / 1024),
         "pss_mib": mean_of("pss_kib", 1 / 1024),
         "uss_mib": mean_of("uss_kib", 1 / 1024),
+        "rss_anon_mib": mean_of("rss_anon_kib", 1 / 1024),
         "rss_peak_mib": max((p["rss_kib"] for p in pq if p.get("rss_kib")), default=0) / 1024 or None,
+        "rss_slope_mib_per_h": _rss_slope_mib_per_h(segs),
         "vmhwm_mib": (pq[-1].get("vmhwm_kib") or 0) / 1024 or None,
         "threads": med_of("num_threads"),
         "fds": med_of("fds"),
@@ -412,6 +440,7 @@ def _node_summary(quiet: list[dict[str, Any]], proc: dict[str, Any] | None) -> d
         "energy": energy,
         "harness_cpu_s_per_h": harness,
         "helper_cores": helpers,
+        "helper_rss_mib": _helper_rss_mib(nodes),
         "non_daemon_busy_cores": non_daemon,
         "outside_process_cores": outside,
         "loadavg1_max": max((s["node"].get("loadavg1") or 0) for s in nodes),
@@ -436,6 +465,17 @@ def _helper_cores(nodes: list[dict[str, Any]]) -> dict[str, float]:
                 span += b["wall"] - a["wall"]
         if span > 0:
             out[comm] = ticks / CLK_TCK / span
+    return out
+
+
+def _helper_rss_mib(nodes: list[dict[str, Any]]) -> dict[str, float]:
+    """Mean VmRSS (MiB) of each helper process over the samples that carry it."""
+    out: dict[str, float] = {}
+    for comm in sorted({c for s in nodes for c in (s.get("helpers") or {})}):
+        kib = [s["helpers"][comm]["rss_kib"] for s in nodes
+               if ((s.get("helpers") or {}).get(comm) or {}).get("rss_kib")]
+        if kib:
+            out[comm] = sum(kib) / len(kib) / 1024
     return out
 
 
