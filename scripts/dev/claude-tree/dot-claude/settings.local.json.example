@@ -1,0 +1,5 @@
+{
+  "env": {
+    "HPCPERFSTATS_AGENT_PROFILE": "container"
+  }
+}

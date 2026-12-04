@@ -1,0 +1,29 @@
+# Local notes for this host (example)
+
+Copy this file to `CLAUDE.local.md` at the checkout root (gitignored) and edit it for your
+machine. Claude Code loads it every session next to `CLAUDE.md`. Keep host-specific facts here,
+never in `CLAUDE.md` or `.claude/` (the repo is public). The list below is the example of one
+EL9 dev host; delete what your host lacks.
+
+## Host tools (this dev host only)
+
+Installed here; prefer them in your own Bash work over ad-hoc equivalents:
+`bc` (shell math), `parallel` (not serial loops / `xargs -P`), `pv` (progress on long pipes),
+`ts`/`sponge` (moreutils), `mlr` (CSV/JSON slicing instead of throwaway Python), `difft`,
+`hyperfine` (benchmarks), `strace`/`ltrace`/`perf` (`perf_event_paranoid=2`: per-process only),
+`pidstat`/`iostat`/`mpstat`, `lsof`, `numactl -H`, `lstopo-no-graphics`, `yq`, `sqlite3`,
+`skopeo`/`buildah`, `clang` 21; `../.venv/bin/py-spy` and `../.venv/bin/pre-commit`. `psql` is
+the PG13 client (use `podman exec ... db psql -h localhost` for PG18). `ccache`/`mold` are used
+automatically by the monitor `build_static_bundle.sh` / `run_valgrind_check.sh`
+(`scripts/lib/build_accel.sh`; release builds keep the system linker; `HPC_BUNDLE_CCACHE=0` /
+`HPC_BUNDLE_MOLD=0` to disable). CRB is enabled. Install pip packages yourself into
+`<workspace_root>/.venv`; dnf packages go to the user as a paste block.
+
+Operator commands for other hosts (production hosts, compute nodes) must not assume any of
+these: use base tools there (`grep`, not `rg`; no `bc`/`parallel`/`pv`/`mlr`) unless verified
+on that host.
+
+## Production containers (example)
+
+The operator runs commands on the production host as root, against the podman containers
+`hpcperfstats_db_1` and `hpcperfstats_pipeline_1`.

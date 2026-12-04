@@ -1,0 +1,747 @@
+"""Tests for the staged Claude Code project hooks (claude-tree/dot-claude/hooks).
+
+Each hook test builds a throwaway project (``.claude/rules``, a monitor rule,
+skills, the hook modules copied into ``.claude/hooks``) and runs the entry
+script as a subprocess under the system ``python3`` with JSON on stdin, the
+way Claude Code does.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+CHECKOUT = Path(__file__).resolve().parents[2]
+STAGED = CHECKOUT / "scripts" / "dev" / "claude-tree" / "dot-claude"
+HOOKS_SRC = STAGED / "hooks"
+C1_MODULES = ("hpc_claude_hooks", "hook_rules", "hook_ledger", "hook_gate")
+SYSTEM_PY = "/usr/bin/python3"
+HOOK_PY = SYSTEM_PY if os.path.exists(SYSTEM_PY) else sys.executable
+SID = "sess-1"
+
+
+def _load_module(name: str):
+  spec = importlib.util.spec_from_file_location(
+    "staged_" + name, HOOKS_SRC / (name + ".py")
+  )
+  module = importlib.util.module_from_spec(spec)
+  sys.path.insert(0, str(HOOKS_SRC))
+  try:
+    spec.loader.exec_module(module)
+  finally:
+    sys.path.remove(str(HOOKS_SRC))
+  return module
+
+
+hook_rules = _load_module("hook_rules")
+
+
+def _write(path: Path, text: str) -> Path:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(text, encoding="utf-8")
+  return path
+
+
+def _rule(paths: list | None, body: str = "Body.\n") -> str:
+  if paths is None:
+    return "# Always\n\n" + body
+  items = "".join(f'  - "{p}"\n' for p in paths)
+  return f"---\npaths:\n{items}---\n\n# Rule\n\n{body}"
+
+
+PLAN_CHECKS_STUB = (
+  "def plan_write_issues(rel_path, new_text):\n"
+  "  return ['BAD marker in ' + rel_path] if 'BAD' in new_text else []\n"
+)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+  """A project dir with rules, a monitor rule, skills and the hooks."""
+  root = tmp_path / "proj"
+  rules = root / ".claude" / "rules"
+  _write(rules / "always.md", _rule(None))
+  _write(
+    rules / "py-rule.md",
+    _rule(
+      ["hpcperfstats/**/*.py"], "See @../../docs/ref.md for the contract.\n"
+    ),
+  )
+  _write(
+    rules / "hooks-rule.md",
+    _rule([".claude/hooks/**", ".claude/settings.json"]),
+  )
+  _write(rules / "plan-creation-contract.md", _rule([".plans/**"]))
+  _write(rules / "unlazy-scope-lifecycle.md", _rule([".unlazy/**"]))
+  _write(
+    rules / "surgical-bug-fix-mandate.md", _rule(["services-conf/never/**"])
+  )
+  _write(rules / "monitor" / "mon-rule.md", _rule(["monitor/**"]))
+  _write(root / "docs" / "ref.md", "Reference doc.\n")
+  skills = root / ".claude" / "skills"
+  _write(
+    skills / "fe-skill" / "SKILL.md",
+    '---\nname: fe-skill\ndescription: "frontend"\npaths:\n'
+    '  - "hpcperfstats/site/frontend/**"\n---\n\nFrontend.\n',
+  )
+  _write(
+    skills / "operator-commands" / "SKILL.md",
+    "---\nname: operator-commands\ndescription: ops\n---\n\nLaws.\n",
+  )
+  _write(
+    skills / "operator-commands" / "reference" / "db.md",
+    "".join(f"line {i}\n" for i in range(20)),
+  )
+  hooks = root / ".claude" / "hooks"
+  hooks.mkdir(parents=True)
+  for name in C1_MODULES:
+    shutil.copy(HOOKS_SRC / (name + ".py"), hooks / (name + ".py"))
+  _write(hooks / "hook_plan_checks.py", PLAN_CHECKS_STUB)
+  return root
+
+
+def run_hook(
+  project_dir: Path, event: str, payload: dict | str, env: dict | None = None
+) -> dict | None:
+  """Run the entry script; return its JSON output (None when silent)."""
+  full_env = {
+    k: v for k, v in os.environ.items() if k != "HPCPERFSTATS_AGENT_PROFILE"
+  }
+  full_env["CLAUDE_PROJECT_DIR"] = str(project_dir)
+  full_env.update(env or {})
+  data = payload if isinstance(payload, str) else json.dumps(payload)
+  proc = subprocess.run(
+    [
+      HOOK_PY,
+      str(project_dir / ".claude" / "hooks" / "hpc_claude_hooks.py"),
+      event,
+    ],
+    input=data,
+    capture_output=True,
+    text=True,
+    env=full_env,
+    timeout=30,
+    check=False,
+  )
+  assert proc.returncode == 0, proc.stderr
+  return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+
+def edit(
+  project_dir: Path, rel: str, agent: str | None = None, **extra
+) -> dict | None:
+  payload = {
+    "session_id": SID,
+    "cwd": str(project_dir),
+    "tool_name": extra.pop("tool_name", "Edit"),
+    "tool_input": {"file_path": str(project_dir / rel), **extra},
+  }
+  if agent:
+    payload["agent_id"] = agent
+  return run_hook(project_dir, "pre-edit", payload, extra.pop("env", None))
+
+
+def read(project_dir: Path, rel: str, agent: str | None = None, **ti) -> None:
+  payload = {
+    "session_id": SID,
+    "cwd": str(project_dir),
+    "tool_name": "Read",
+    "tool_input": {"file_path": str(project_dir / rel), **ti},
+  }
+  if agent:
+    payload["agent_id"] = agent
+  assert run_hook(project_dir, "post-tool", payload) is None
+
+
+def decision(out: dict | None) -> str:
+  if out is None:
+    return "allow"
+  return out["hookSpecificOutput"]["permissionDecision"]
+
+
+def reason(out: dict | None) -> str:
+  return (
+    "" if out is None else out["hookSpecificOutput"]["permissionDecisionReason"]
+  )
+
+
+def ledger(project_dir: Path, agent: str = "main") -> list:
+  path = project_dir / ".claude" / "state" / SID / (agent + ".jsonl")
+  return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+
+
+def test_pre_edit_denies_until_rules_loaded(project: Path) -> None:
+  out = edit(project, "hpcperfstats/x.py")
+  assert decision(out) == "deny"
+  assert str(project / ".claude/rules/py-rule.md") in reason(out)
+  assert "always.md" not in reason(out)
+  read(project, ".claude/rules/py-rule.md")
+  run_hook(
+    project,
+    "instructions-loaded",
+    {
+      "session_id": SID,
+      "file_path": str(project / "docs/ref.md"),
+      "load_reason": "include",
+    },
+  )
+  assert edit(project, "hpcperfstats/x.py") is None
+  assert edit(project, "README.md") is None
+
+
+def test_pre_edit_requires_imported_docs(project: Path) -> None:
+  read(project, ".claude/rules/py-rule.md")
+  out = edit(project, "hpcperfstats/x.py")
+  assert decision(out) == "deny"
+  assert str(project / "docs/ref.md") in reason(out)
+  assert "imported by .claude/rules/py-rule.md" in reason(out)
+  assert f"Read {project / '.claude/rules/py-rule.md'} [" not in reason(out)
+  read(project, "docs/ref.md")
+  assert edit(project, "hpcperfstats/x.py") is None
+
+
+def test_pre_edit_requires_skill(project: Path) -> None:
+  out = edit(project, "hpcperfstats/site/frontend/src/a.ts")
+  assert decision(out) == "deny"
+  assert "skill `fe-skill`" in reason(out)
+  run_hook(
+    project,
+    "post-tool",
+    {
+      "session_id": SID,
+      "tool_name": "Skill",
+      "tool_input": {"skill": "fe-skill"},
+    },
+  )
+  assert edit(project, "hpcperfstats/site/frontend/src/a.ts") is None
+  out = edit(project, "docs/how-to/operate/run.md")
+  assert "skill `operator-commands`" in reason(out)
+  read(project, ".claude/skills/operator-commands/SKILL.md")
+  assert edit(project, "docs/how-to/operate/run.md") is None
+
+
+PLAN_IN_PROGRESS = (
+  "# P\n\n## Operator discovery\n\n**Status:** `in progress`\n\n"
+  "### Pending commands\n\nnone\n\n## 1. Problem\n"
+)
+
+
+def _load_plan_rules(project: Path) -> None:
+  read(project, ".claude/rules/plan-creation-contract.md")
+  read(project, ".claude/skills/operator-commands/SKILL.md")
+
+
+def test_partial_read_rules(project: Path) -> None:
+  read(project, ".claude/rules/py-rule.md", offset=10, limit=5)
+  read(project, "docs/ref.md", limit=1)
+  assert edit(project, "hpcperfstats/x.py") is None
+  _load_plan_rules(project)
+  ref = ".claude/skills/operator-commands/reference/db.md"
+  read(project, ref, offset=5, limit=3)
+  plan = ".plans/p.plan.md"
+  out = edit(project, plan, tool_name="Write", content=PLAN_IN_PROGRESS)
+  assert decision(out) == "deny"
+  assert str(project / ref) + " in FULL" in reason(out)
+  read(project, ref, limit=10)
+  assert (
+    decision(edit(project, plan, tool_name="Write", content=PLAN_IN_PROGRESS))
+    == "deny"
+  )
+  read(project, ref, limit=2000)
+  assert (
+    edit(project, plan, tool_name="Write", content=PLAN_IN_PROGRESS) is None
+  )
+  done = PLAN_IN_PROGRESS.replace("in progress", "complete")
+  assert (
+    edit(project, ".plans/q.plan.md", tool_name="Write", content=done) is None
+  )
+
+
+def test_full_read_without_limit_counts(project: Path) -> None:
+  _load_plan_rules(project)
+  read(project, ".claude/skills/operator-commands/reference/db.md")
+  out = edit(
+    project, ".plans/p.plan.md", tool_name="Write", content=PLAN_IN_PROGRESS
+  )
+  assert out is None
+
+
+def test_ledger_scoped_per_agent(project: Path) -> None:
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  assert edit(project, "hpcperfstats/x.py") is None
+  out = edit(project, "hpcperfstats/x.py", agent="sub1")
+  assert decision(out) == "deny"
+  assert "agent `sub1`" in reason(out)
+  read(project, ".claude/rules/py-rule.md", agent="sub1")
+  read(project, "docs/ref.md", agent="sub1")
+  assert edit(project, "hpcperfstats/x.py", agent="sub1") is None
+  assert {r["kind"] for r in ledger(project, "sub1")} == {"read"}
+
+
+def test_ledger_resets_on_compact(project: Path) -> None:
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  assert edit(project, "hpcperfstats/x.py") is None
+  run_hook(project, "session-start", {"session_id": SID, "source": "compact"})
+  assert decision(edit(project, "hpcperfstats/x.py")) == "deny"
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  assert edit(project, "hpcperfstats/x.py") is None
+  run_hook(project, "session-start", {"session_id": SID, "source": "startup"})
+  assert edit(project, "hpcperfstats/x.py") is None
+
+
+def test_compact_instructions_loaded_starts_epoch(project: Path) -> None:
+  read(project, "docs/ref.md")
+  for rel in (".claude/rules/py-rule.md", ".claude/rules/hooks-rule.md"):
+    run_hook(
+      project,
+      "instructions-loaded",
+      {
+        "session_id": SID,
+        "file_path": str(project / rel),
+        "load_reason": "compact",
+      },
+    )
+  kinds = [r["kind"] for r in ledger(project)]
+  assert kinds == ["read", "epoch", "loaded", "loaded"]
+  out = edit(project, "hpcperfstats/x.py")
+  assert str(project / "docs/ref.md") in reason(out)
+  assert f"Read {project / '.claude/rules/py-rule.md'} [" not in reason(out)
+
+
+def test_gate_uses_ledger_not_transcript(project: Path, tmp_path: Path) -> None:
+  transcript = tmp_path / "t.jsonl"
+  row = {
+    "type": "assistant",
+    "message": {
+      "content": [
+        {
+          "type": "tool_use",
+          "name": "Read",
+          "input": {"file_path": str(project / ".claude/rules/py-rule.md")},
+        }
+      ]
+    },
+  }
+  transcript.write_text(json.dumps(row) + "\n")
+  payload = {
+    "session_id": SID,
+    "transcript_path": str(transcript),
+    "tool_name": "Edit",
+    "tool_input": {"file_path": str(project / "hpcperfstats/x.py")},
+  }
+  out = run_hook(project, "pre-edit", payload)
+  assert "py-rule.md" in reason(out)
+
+
+def test_gate_exception_denies(project: Path) -> None:
+  out = run_hook(project, "pre-edit", "{not json")
+  assert decision(out) == "deny"
+  assert "JSONDecodeError" in reason(out)
+  (project / ".claude/hooks/hook_plan_checks.py").unlink()
+  _load_plan_rules(project)
+  out = edit(project, ".plans/p.plan.md", tool_name="Write", content="# P\n")
+  assert decision(out) == "deny"
+  assert "hook_plan_checks" in reason(out)
+  stop = {"session_id": SID, "last_assistant_message": "done"}
+  assert run_hook(project, "stop", stop) is None
+
+
+def test_stop_delegates_to_hook_stop(project: Path) -> None:
+  _write(
+    project / ".claude/hooks/hook_stop.py",
+    "def run_stop(payload, project_dir):\n"
+    "  return {'decision': 'block', 'reason': str(project_dir)}\n",
+  )
+  out = run_hook(project, "stop", {"session_id": SID})
+  assert out == {"decision": "block", "reason": str(project)}
+
+
+def test_plan_dir_gated(project: Path) -> None:
+  out = edit(project, ".plans/p.plan.md", tool_name="Write", content="# P\n")
+  assert decision(out) == "deny"
+  assert "plan-creation-contract.md" in reason(out)
+  assert "skill `operator-commands`" in reason(out)
+  _load_plan_rules(project)
+  assert (
+    edit(project, ".plans/p.plan.md", tool_name="Write", content="# P\n")
+    is None
+  )
+  out = edit(project, ".plans/p.plan.md", tool_name="Write", content="BAD\n")
+  assert "BAD marker in .plans/p.plan.md" in reason(out)
+  _write(project / ".plans/p.plan.md", "# P\nok\n")
+  out = edit(project, ".plans/p.plan.md", old_string="ok", new_string="BAD")
+  assert decision(out) == "deny"
+  out = edit(project, ".unlazy/s/PLAN.md")
+  assert "unlazy-scope-lifecycle.md" in reason(out)
+
+
+def test_hooks_dir_gated(project: Path) -> None:
+  for rel in (".claude/hooks/hook_gate.py", ".claude/settings.json"):
+    assert "hooks-rule.md" in reason(edit(project, rel))
+  read(project, ".claude/rules/hooks-rule.md")
+  assert (
+    edit(project, ".claude/hooks/new.py", tool_name="Write", content="") is None
+  )
+
+
+def test_excluded_paths_never_gated(project: Path) -> None:
+  _write(project / ".claude/rules/everything.md", _rule(["**"]))
+  assert decision(edit(project, "anything.txt")) == "deny"
+  for rel in (
+    ".claude/state/x/main.jsonl",
+    ".claude/settings.local.json",
+    "test_runs/a/b.log",
+  ):
+    assert edit(project, rel) is None
+  assert (
+    run_hook(
+      project,
+      "pre-edit",
+      {"session_id": SID, "tool_input": {"file_path": "/elsewhere/x.py"}},
+    )
+    is None
+  )
+
+
+def test_profile_container_monitor_dual(project: Path) -> None:
+  read(project, ".claude/rules/monitor/mon-rule.md")
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  mon, cont = "monitor/src/a.c", "hpcperfstats/x.py"
+
+  def prof(value: str | None, rel: str) -> dict | None:
+    env = {} if value is None else {"HPCPERFSTATS_AGENT_PROFILE": value}
+    return edit(project, rel, env=env)
+
+  out = prof(None, mon)
+  assert decision(out) == "ask"
+  assert "`container`" in reason(out)
+  assert decision(prof("container", mon)) == "ask"
+  assert prof("container", cont) is None
+  assert prof("monitor", mon) is None
+  out = prof("monitor", cont)
+  assert decision(out) == "ask"
+  assert "`monitor`" in reason(out)
+  assert prof("dual", mon) is None
+  assert prof("dual", cont) is None
+  out = prof("bogus", cont)
+  assert decision(out) == "deny"
+  assert "bogus" in reason(out)
+
+
+def test_monitor_rule_required_on_monitor_paths(project: Path) -> None:
+  out = edit(
+    project, "monitor/src/a.c", env={"HPCPERFSTATS_AGENT_PROFILE": "dual"}
+  )
+  assert ".claude/rules/monitor/mon-rule.md" in reason(out)
+  assert "py-rule" not in reason(out)
+
+
+def test_prompt_keyword_extras(project: Path) -> None:
+  out = run_hook(
+    project, "prompt", {"session_id": SID, "prompt": "fix the bug in x"}
+  )
+  ctx = out["hookSpecificOutput"]["additionalContext"]
+  assert ".claude/rules/" in ctx
+  assert ".plans/" in ctx
+  assert ".claude/rules/surgical-bug-fix-mandate.md" in ctx
+  assert ".cursor" not in ctx
+  row = ledger(project)[-1]
+  assert row["kind"] == "prompt"
+  assert row["keywords"] == ["bug", "monitor-bug"]
+  assert "surgical-bug-fix-mandate" in row["rules"]
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  out = edit(project, "hpcperfstats/x.py")
+  assert "surgical-bug-fix-mandate.md" in reason(out)
+  assert "prompt keyword: Bug/stall/timeout" in reason(out)
+  assert edit(project, "README.md") is None
+  run_hook(project, "prompt", {"session_id": SID, "prompt": "add a column"})
+  assert edit(project, "hpcperfstats/x.py") is None
+
+
+def test_post_tool_ledger_rows(project: Path) -> None:
+  base = {"session_id": SID, "cwd": str(project)}
+  calls = (
+    (
+      "Read",
+      {"file_path": str(project / "docs/ref.md"), "offset": 3, "limit": 4},
+    ),
+    ("Skill", {"skill": "fe-skill"}),
+    ("Bash", {"command": "ls"}),
+    ("Write", {"file_path": str(project / "a.txt"), "content": ""}),
+    ("NotebookEdit", {"notebook_path": str(project / "n.ipynb")}),
+    ("Grep", {"pattern": "x"}),
+  )
+  for tool, ti in calls:
+    run_hook(
+      project, "post-tool", {**base, "tool_name": tool, "tool_input": ti}
+    )
+  rows = [{k: v for k, v in r.items() if k != "ts"} for r in ledger(project)]
+  assert rows == [
+    {"kind": "read", "path": "docs/ref.md", "offset": 3, "limit": 4},
+    {"kind": "skill", "name": "fe-skill"},
+    {"kind": "bash", "command": "ls"},
+    {"kind": "edit", "path": "a.txt"},
+    {"kind": "edit", "path": "n.ipynb"},
+  ]
+
+
+def _git(repo: Path, *args: str) -> None:
+  subprocess.run(
+    [
+      "git",
+      "-C",
+      str(repo),
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      *args,
+    ],
+    check=True,
+    capture_output=True,
+  )
+
+
+def bash(project: Path, command: str, cwd: Path) -> dict | None:
+  payload = {
+    "session_id": SID,
+    "cwd": str(cwd),
+    "tool_name": "Bash",
+    "tool_input": {"command": command},
+  }
+  return run_hook(project, "pre-bash", payload)
+
+
+def test_stash_guard_bash_hook(project: Path, tmp_path: Path) -> None:
+  repo = tmp_path / "repo"
+  repo.mkdir()
+  _git(repo, "init", "-q")
+  _write(repo / "a.txt", "a\n")
+  _write(repo / "b.txt", "b\n")
+  _git(repo, "add", "a.txt", "b.txt")
+  _git(repo, "commit", "-q", "-m", "init")
+  hook = _write(repo / ".git" / "hooks" / "pre-commit", "#!/bin/sh\nexit 0\n")
+  hook.chmod(0o755)
+  _write(repo / "b.txt", "other session's work\n")
+  r = str(repo)
+  for cmd in (
+    f"git -C {r} commit -m x",
+    f"cd {r} && git commit -m x",
+    "git commit -m x",
+    f"bash -c 'git -C {r} commit -m x'",
+    f"git -C {r} -c core.editor=true commit -m x",
+  ):
+    out = bash(project, cmd, repo)
+    assert decision(out) == "deny", cmd
+    assert "COMMIT WOULD STASH" in reason(out)
+  for cmd in (
+    f"ISOLATED_COMMIT_BYPASS=1 git -C {r} commit -m x",
+    "export ISOLATED_COMMIT_BYPASS=1; git commit -m x",
+    "git isolated-commit -m x -- a.txt",
+    "git status && git diff",
+    "cat <<EOF\ngit add -A\nEOF",
+    "git add a.txt",
+    "echo git commit",
+  ):
+    assert bash(project, cmd, repo) is None, cmd
+  _git(repo, "checkout", "--", "b.txt")
+  assert bash(project, "git commit -m nope", repo) is None
+  for cmd, needle in (
+    ("git commit --no-verify -m x", "--no-verify"),
+    ("git commit -nm x", "skips the git hooks"),
+    ("git push --no-verify", "--no-verify"),
+    ("git -c core.hooksPath=/dev/null commit -m x", "core.hooksPath"),
+    ("git add -A", "git add -A"),
+    ("git add --all", "git add --all"),
+    ("git add .", "git add ."),
+    ("git -C x add -Av", "git add -Av"),
+  ):
+    out = bash(project, cmd, repo)
+    assert decision(out) == "deny", cmd
+    assert needle in reason(out), cmd
+  assert bash(project, "git commit -m 'no n here'", repo) is None
+
+
+GLOB_CASES = (
+  ("hpcperfstats/*.py", "hpcperfstats/a.py", True),
+  ("hpcperfstats/*.py", "hpcperfstats/sub/a.py", False),
+  ("hpcperfstats/**/*.py", "hpcperfstats/a.py", True),
+  ("hpcperfstats/**/*.py", "hpcperfstats/a/b/c.py", True),
+  ("hpcperfstats/**", "hpcperfstats", False),
+  ("hpcperfstats/**", "hpcperfstats/a/b", True),
+  ("**/*.md", "README.md", True),
+  ("**/*.md", "docs/a/b.md", True),
+  ("**", "a/b/c", True),
+  ("*.md", "README.md", True),
+  ("*.md", "docs/a.md", False),
+  ("docs/*", "docs/a.md", True),
+  ("docs/*", "docs/a/b.md", False),
+  ("a/**/b.py", "a/b.py", True),
+  ("a/**/b.py", "a/x/y/b.py", True),
+  ("a/**/b.py", "ab.py", False),
+  ("file?.txt", "file1.txt", True),
+  ("file?.txt", "file12.txt", False),
+  ("file?.txt", "file/.txt", False),
+  ("[ab].py", "a.py", True),
+  ("[ab].py", "c.py", False),
+  ("[!ab].py", "c.py", True),
+  ("[!ab].py", "a.py", False),
+  ("[a-c]x", "bx", True),
+  ("[ab.py", "[ab.py", False),
+  ("[ab.py", "a.py", False),
+  ("docs/", "docs/x.md", True),
+  ("/docs/x.md", "docs/x.md", True),
+  ("./docs/x.md", "docs/x.md", True),
+  ("x.py", "sub/x.py", False),
+  (".plans/*.plan.md", ".plans/a.plan.md", True),
+  (".plans/*.plan.md", ".plans/old/a.plan.md", False),
+  ("a.b", "axb", False),
+  ("a\\*b", "a*b", True),
+  ("a\\*b", "axb", False),
+)
+
+
+@pytest.mark.parametrize(("pattern", "path", "expected"), GLOB_CASES)
+def test_glob_semantics(pattern: str, path: str, expected: bool) -> None:
+  assert hook_rules.glob_match(pattern, path) is expected
+
+
+FRONTMATTER_VARIANTS = {
+  "block-double": '---\npaths:\n  - "a/**"\n  - "b/*.py"\n---\nx\n',
+  "block-single": "---\npaths:\n  - 'a/**'\n  - 'it''s/x'\n---\nx\n",
+  "block-plain": "---\npaths:\n  - a/**\n  - b/c.py # comment\n---\nx\n",
+  "block-flush": '---\npaths:\n- "a/**"\n- b\nname: z\n---\nx\n',
+  "flow": '---\npaths: ["a/**", "b/{x,y}.py"]\n---\nx\n',
+  "flow-multiline": '---\npaths: [\n  "a/**",\n  "b"\n]\n---\nx\n',
+  "scalar": '---\npaths: "only/**"\n---\nx\n',
+  "escaped": '---\npaths:\n  - "a\\"b"\n  - "tab\\tx"\n---\nx\n',
+  "no-paths": '---\ndescription: "a: b"\n---\nx\n',
+  "no-frontmatter": "# Title\n\npaths:\n  - a\n",
+  "comment-lines": '---\n# c\npaths:\n  # inner\n  - "a"\n\n  - "b"\n---\n',
+  "other-keys-first": '---\nname: s\ndescription: d\npaths:\n  - "x/**"\n---\n',
+}
+
+
+def _yaml_paths(text: str):
+  lines = text.splitlines()
+  if not lines or lines[0].strip() != "---":
+    return None
+  try:
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+  except StopIteration:
+    return None
+  data = yaml.safe_load("\n".join(lines[1:end])) or {}
+  value = data.get("paths") if isinstance(data, dict) else None
+  if value is None:
+    return None
+  return (value,) if isinstance(value, str) else tuple(value)
+
+
+def test_hook_frontmatter_parser_matches_yaml(tmp_path: Path) -> None:
+  tree = tmp_path / ".claude" / "rules"
+  for name, text in FRONTMATTER_VARIANTS.items():
+    _write(tree / (name + ".md"), text)
+  for f in sorted(tree.glob("*.md")):
+    text = f.read_text()
+    assert hook_rules.parse_frontmatter_paths(text) == _yaml_paths(text), f.name
+
+
+def test_hook_frontmatter_parser_matches_yaml_staged_tree() -> None:
+  rules = sorted((STAGED / "rules").rglob("*.md"))
+  if not rules:
+    pytest.skip("staged rules tree not generated yet (converter output)")
+  staged = rules + sorted((STAGED / "skills").glob("*/SKILL.md"))
+  for f in staged:
+    text = f.read_text(encoding="utf-8")
+    try:
+      expected = _yaml_paths(text)
+    except yaml.YAMLError:
+      continue  # test_frontmatter_yaml_parses owns unparseable headers
+    assert hook_rules.parse_frontmatter_paths(text) == expected, f
+
+
+def test_keyword_tables_name_real_rules() -> None:
+  bases = (
+    CHECKOUT / "hpcperfstats" / "cursor-rules",
+    CHECKOUT / ".claude" / "rules",
+    STAGED / "rules",
+  )
+  for row in hook_rules.KEYWORD_ROWS:
+    for name in row.rules:
+      if name == hook_rules.OPERATOR_SKILL:
+        continue
+      stem = name.split("/")[-1]
+      if name.startswith("monitor/"):
+        cands = [CHECKOUT / "monitor" / "cursor-rules" / (stem + ".mdc")]
+        cands += [STAGED / "rules" / (name + ".md")]
+      else:
+        cands = [b / (stem + ".mdc") for b in bases] + [
+          b / (stem + ".md") for b in bases
+        ]
+      cands += [STAGED / "skills" / stem / "SKILL.md"]
+      assert any(c.is_file() for c in cands), (row.key, name)
+
+
+def _hook_files() -> list:
+  return sorted(HOOKS_SRC.glob("*.py"))
+
+
+def test_hooks_stdlib_only() -> None:
+  files = _hook_files()
+  assert {f.stem for f in files} >= set(C1_MODULES)
+  allowed = (
+    set(sys.stdlib_module_names) | {f.stem for f in files} | {"__future__"}
+  )
+  for f in files:
+    tree = ast.parse(f.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+      if isinstance(node, ast.Import):
+        names = [a.name for a in node.names]
+      elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        names = [node.module or ""]
+      else:
+        continue
+      for name in names:
+        assert name.split(".")[0] in allowed, (f.name, name)
+
+
+def test_hook_parses_on_system_python39() -> None:
+  if not os.path.exists(SYSTEM_PY):
+    pytest.skip("no /usr/bin/python3 on this host")
+  code = (
+    "import sys, ast\n"
+    "for p in sys.argv[1:]:\n"
+    "  compile(open(p).read(), p, 'exec')\n"
+    "print(sys.version_info[:2])\n"
+  )
+  proc = subprocess.run(
+    [SYSTEM_PY, "-I", "-c", code, *map(str, _hook_files())],
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  assert proc.returncode == 0, proc.stderr
+
+
+def test_hook_runs_fast(project: Path) -> None:
+  import time
+
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  start = time.monotonic()
+  assert edit(project, "hpcperfstats/x.py") is None
+  assert time.monotonic() - start < 1.0
