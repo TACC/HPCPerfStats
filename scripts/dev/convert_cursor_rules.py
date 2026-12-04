@@ -707,11 +707,11 @@ def restrict(
 ) -> tuple[list[str], str]:
   """Keep a Claude glob on its tree's side of the container/monitor split.
 
-  Container: globs under ``monitor/`` are dropped unless ``keep_monitor``
-  (the monitor tree has no same-named rule, so the old dual-workspace hook
-  fell back to the container copy there); a ``**/x`` glob that
-  matches a tracked ``monitor/`` file is rewritten to explicit top-level
-  dirs. Monitor: globs under ``monitor/`` (or the monitor rule dir) stay;
+  Container: with ``keep_monitor`` (the monitor tree has no same-named
+  rule, so the old dual-workspace hook fell back to the container copy for
+  monitor paths) every glob stays as is. Otherwise globs under
+  ``monitor/`` are dropped and a ``**/x`` glob that matches a tracked
+  ``monitor/`` file is rewritten to explicit top-level dirs. Monitor: globs under ``monitor/`` (or the monitor rule dir) stay;
   ``**`` becomes ``monitor/**`` and ``**/x`` becomes ``monitor/**/x``; a
   monitor-relative glob (monitor router or monitor ``.mdc``) is rebased
   under ``monitor/`` when that matches a tracked file; anything else is
@@ -725,8 +725,8 @@ def restrict(
       monitor-relative).
     files (list[str]): Tracked checkout-relative paths.
     dirs (list[str]): Top-level dirs for the container rewrite.
-    keep_monitor (bool): Container rule with no monitor copy; its explicit
-      ``monitor/`` globs stay.
+    keep_monitor (bool): Container rule with no monitor copy; its globs
+      keep matching ``monitor/``.
 
   Returns:
     tuple[list[str], str]: Resulting globs and a change tag (``""`` when
@@ -737,12 +737,16 @@ def restrict(
     ([], 'monitor-excluded')
     >>> restrict("monitor/docs/**", "container", False, [], [], True)
     (['monitor/docs/**'], '')
+    >>> restrict("**/x.py", "container", False, ["monitor/x.py"], [], True)
+    (['**/x.py'], '')
     >>> restrict("**/x.c", "monitor", True, [], [])
     (['monitor/**/x.c'], 'restricted-to-monitor')
   """
   if tree == CONTAINER:
+    if keep_monitor:
+      return [glob], ""
     if glob.startswith("monitor/"):
-      return ([glob], "") if keep_monitor else ([], "monitor-excluded")
+      return [], "monitor-excluded"
     if glob.startswith("**/") and any(
       glob_match(glob, f) for f in files if f.startswith("monitor/")
     ):

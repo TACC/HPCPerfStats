@@ -1,23 +1,10 @@
 ---
 paths:
+  - "**/.gitignore"
   - "**/docker-compose.defaults.yaml"
   - "**/docker-compose.yaml"
   - "**/docker-compose.yaml.example"
-  - ".claude/**/.gitignore"
-  - ".github/**/.gitignore"
-  - ".gitignore"
-  - ".plans/**/.gitignore"
-  - ".unlazy-retired/**/.gitignore"
-  - ".unlazy/**/.gitignore"
-  - ".vale/**/.gitignore"
-  - "docs/**/.gitignore"
-  - "hpcperfstats-tools/**/.gitignore"
-  - "hpcperfstats/**/.gitignore"
-  - "scripts/**/.gitignore"
-  - "services-conf/**/.gitignore"
   - "services-conf/resolve_proxy_ssl_certs_dir.py"
-  - "test_runs/**/.gitignore"
-  - "tests/**/.gitignore"
 ---
 # docker-compose.yaml Example Sync
 

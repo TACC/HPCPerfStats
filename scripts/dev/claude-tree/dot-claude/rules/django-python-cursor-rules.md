@@ -1,25 +1,12 @@
 ---
 paths:
-  - "*.py"
-  - ".claude/**/*.py"
-  - ".github/**/*.py"
-  - ".plans/**/*.py"
-  - ".unlazy-retired/**/*.py"
-  - ".unlazy/**/*.py"
-  - ".vale/**/*.py"
-  - "docs/**/*.py"
-  - "hpcperfstats-tools/**/*.py"
-  - "hpcperfstats/**/*.py"
+  - "**/*.py"
   - "hpcperfstats/site/lib/machine/api.py"
   - "hpcperfstats/site/lib/machine/job_list_filter_summary.py"
   - "hpcperfstats/site/lib/machine/models*"
   - "hpcperfstats/site/lib/machine/models*/**"
   - "hpcperfstats/site/lib/machine/serializers*"
   - "hpcperfstats/site/lib/machine/serializers*/**"
-  - "scripts/**/*.py"
-  - "services-conf/**/*.py"
-  - "test_runs/**/*.py"
-  - "tests/**/*.py"
 ---
 # Django Python Cursor Rules
 

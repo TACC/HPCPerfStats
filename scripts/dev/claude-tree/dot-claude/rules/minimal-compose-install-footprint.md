@@ -1,26 +1,14 @@
 ---
 paths:
+  - "**/README.md"
   - "**/docker-compose.defaults.yaml"
   - "**/docker-compose.yaml"
   - "**/docker-compose.yaml.example"
-  - ".claude/**/README.md"
-  - ".github/**/README.md"
-  - ".plans/**/README.md"
-  - ".unlazy-retired/**/README.md"
-  - ".unlazy/**/README.md"
-  - ".vale/**/README.md"
   - "README.md"
-  - "docs/**/README.md"
   - "docs/how-to/operate/**/*.md"
   - "docs/reference/compose-services.md"
   - "docs/reference/release-notes.md"
   - "docs/tutorials/install-hpcperfstats.md"
-  - "hpcperfstats-tools/**/README.md"
-  - "hpcperfstats/**/README.md"
-  - "scripts/**/README.md"
-  - "services-conf/**/README.md"
-  - "test_runs/**/README.md"
-  - "tests/**/README.md"
 ---
 # Minimal Compose Install Footprint
 

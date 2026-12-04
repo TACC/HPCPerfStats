@@ -1,21 +1,11 @@
 ---
 paths:
-  - ".claude/**/README.md"
+  - "**/README.md"
   - ".claude/hooks/README.md"
-  - ".github/**/README.md"
-  - ".plans/**/README.md"
-  - ".unlazy-retired/**/README.md"
-  - ".unlazy/**/README.md"
-  - ".vale/**/README.md"
   - "README.md"
   - "docs/**/*.md"
-  - "docs/**/README.md"
-  - "hpcperfstats-tools/**/README.md"
   - "hpcperfstats-tools/README.md"
   - "hpcperfstats/**/README.md"
-  - "scripts/**/README.md"
-  - "services-conf/**/README.md"
-  - "test_runs/**/README.md"
   - "tests/**/README.md"
 ---
 # Docs structure and style

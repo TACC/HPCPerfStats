@@ -226,29 +226,36 @@ def test_no_double_monitor_prefix_and_tree_split(results, files):
         assert p.startswith(ccr.MONITOR_PREFIXES), (r.dest, p)
       elif shadowed:
         assert not p.startswith("monitor/"), (r.dest, p)
-    if r.source.tree == ccr.CONTAINER and r.paths:
-      broad = [g for g in r.paths if not g.startswith("monitor/")]
+    if r.source.tree == ccr.CONTAINER and r.paths and shadowed:
       hit = [
-        f for f in monitor_files if any(ccr.glob_match(g, f) for g in broad)
+        f for f in monitor_files if any(ccr.glob_match(g, f) for g in r.paths)
       ]
       assert not hit, (r.dest, hit[:3])
 
 
-def test_unshadowed_container_rule_keeps_explicit_monitor_globs(results):
-  """Regression: docs-current-state-only lost its monitor/docs globs.
+@pytest.mark.parametrize(
+  ("dest", "monitor_path"),
+  [
+    ("rules/docs-current-state-only.md", "monitor/docs/reference/x.md"),
+    (
+      "rules/runtime-resource-and-metrics-safety.md",
+      "monitor/measurement/bin/aggregate_profiles.py",
+    ),
+  ],
+)
+def test_unshadowed_container_rule_keeps_monitor_paths(
+  results, dest, monitor_path
+):
+  """Regression: container rules with no monitor copy stopped loading there.
 
   The old dual-workspace hook fell back to the container copy for a
-  monitor path when the monitor tree had no same-named rule, so explicit
-  ``monitor/`` globs of such a rule must survive the tree split.
+  monitor path when the monitor tree had no same-named rule, so both an
+  explicit ``monitor/`` glob (docs-current-state-only) and a broad glob
+  (runtime-resource-and-metrics-safety, operator 2026-12-04) must still
+  match monitor files.
   """
-  conv = next(
-    r for r in results if r.dest == "rules/docs-current-state-only.md"
-  )
-  assert "monitor/docs/how-to/**" in conv.paths
-  assert ccr.glob_match(
-    next(g for g in conv.paths if g.startswith("monitor/docs/reference")),
-    "monitor/docs/reference/x.md",
-  )
+  conv = next(r for r in results if r.dest == dest)
+  assert any(ccr.glob_match(g, monitor_path) for g in conv.paths)
 
 
 @pytest.mark.parametrize(

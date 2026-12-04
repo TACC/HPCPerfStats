@@ -1,29 +1,17 @@
 ---
 paths:
-  - ".claude/**/README.md"
-  - ".github/**/README.md"
-  - ".plans/**/README.md"
-  - ".unlazy-retired/**/README.md"
-  - ".unlazy/**/README.md"
-  - ".vale/**/README.md"
+  - "**/README.md"
   - "README.md"
-  - "docs/**/README.md"
   - "docs/explanation/**"
   - "docs/how-to/**"
   - "docs/index.md"
   - "docs/reference/**"
   - "docs/tutorials/**"
-  - "hpcperfstats-tools/**/README.md"
-  - "hpcperfstats/**/README.md"
   - "hpcperfstats/tests/test_core_docs_drift_guard.py"
   - "monitor/docs/explanation/**"
   - "monitor/docs/how-to/**"
   - "monitor/docs/reference/**"
   - "monitor/docs/{how-to,explanation,reference}/**"
-  - "scripts/**/README.md"
-  - "services-conf/**/README.md"
-  - "test_runs/**/README.md"
-  - "tests/**/README.md"
 ---
 # Evergreen docs describe the current code only
 
