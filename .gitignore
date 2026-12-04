@@ -53,6 +53,9 @@ rabbitmq-c/
 .pydevproject
 bin/
 lib/
+# The vendored unlazy skill ships its own scripts/lib/ (staged tree and live .claude/).
+!scripts/dev/claude-tree/dot-claude/skills/unlazy/scripts/lib/
+!.claude/skills/unlazy/scripts/lib/
 !hpcperfstats/dbload/lib/
 !hpcperfstats/dbload/lib/**
 !hpcperfstats/analysis/metrics/lib/
@@ -101,6 +104,9 @@ monitor/site/hpcperfstats.site.conf
 hpcperfstats/site/hpcperfstats_site/static/frontend/
 scripts/unlazy*
 GATES.md
+# core.ignorecase makes GATES.md also match the unlazy skill's reference gates.md.
+!scripts/dev/claude-tree/dot-claude/skills/unlazy/references/gates.md
+!.claude/skills/unlazy/references/gates.md
 
 # Claude Code: live plans and backlog, unlazy scopes, per-developer settings
 # and hook state (the checked-in config is CLAUDE.md and .claude/).

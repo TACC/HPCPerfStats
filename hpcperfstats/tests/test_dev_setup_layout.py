@@ -632,6 +632,29 @@ def test_no_symlinks_under_claude(root: ConfigRoot) -> None:
   assert not symlink_issues(root)
 
 
+def test_config_files_not_gitignored(root: ConfigRoot) -> None:
+  """Every config file on disk is committable (no ``.gitignore`` hit).
+
+  Regression: the repo-wide ``lib/`` ignore silently dropped the vendored
+  unlazy skill's ``scripts/lib/*.mjs`` from the commit, so every clone got
+  the skill without its library.
+  """
+  files = [
+    p.relative_to(root.checkout).as_posix()
+    for p in root.claude_dir.rglob("*")
+    if p.is_file() and not {"__pycache__", ".ruff_cache"} & set(p.parts)
+  ]
+  proc = subprocess.run(
+    ["git", "check-ignore", "--no-index", "--stdin"],
+    cwd=root.checkout,
+    input="\n".join(files),
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  assert not proc.stdout.split(), proc.stdout
+
+
 def test_single_claude_dir(root: ConfigRoot) -> None:
   """After the cut-over: one ``.claude/`` and ``CLAUDE.md``, at the root."""
   if root.staged is not None:
