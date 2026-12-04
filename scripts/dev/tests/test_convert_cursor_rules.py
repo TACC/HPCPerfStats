@@ -7,6 +7,7 @@ tracked files plus synthetic paths for untracked targets.
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import re
 import sys
@@ -345,12 +346,41 @@ def test_rerun_is_deterministic(results, written, tmp_path):
   assert first == second
 
 
+def _triaged_outputs() -> set[str]:
+  """Staged files whose source has a reviewed destination in the clause map.
+
+  Triage rewrites (or merges away) those files on purpose, so only the
+  untriaged rest must still equal a fresh conversion.
+  """
+  map_tsv = CHECKOUT / "docs/history/cursor-rule-migration-map.tsv"
+  with map_tsv.open(newline="", encoding="utf-8") as fh:
+    rows = list(csv.DictReader(fh, delimiter="\t"))
+  sources = {r["source"] for r in rows if r["destination"] != "pending"}
+  # Triage may also create a file with no converter source of its own.
+  out = {
+    r["dest_ref"].split("#", 1)[0].removeprefix(".claude/")
+    for r in rows
+    if r["destination"] in {"rule", "skill"}
+    and r["dest_ref"].startswith(".claude/")
+  }
+  for src in sources:
+    stem = src.rsplit("/", 1)[-1].removesuffix(".mdc")
+    if src.startswith("hpcperfstats/cursor-rules/"):
+      out |= {f"rules/{stem}.md", f"skills/{stem}/SKILL.md"}
+    elif src.startswith("monitor/cursor-rules/"):
+      out |= {f"rules/monitor/{stem}.md", f"skills/monitor-{stem}/SKILL.md"}
+  return out
+
+
 def test_staged_tree_is_current(written):
-  """The committed staged output equals a fresh conversion."""
+  """Every untriaged staged file equals a fresh conversion."""
   if not (STAGED / "rules").is_dir():
     pytest.skip("staged tree not generated yet")
+  triaged = _triaged_outputs()
   fresh = {
-    str(p.relative_to(written)): p.read_bytes() for p in written.rglob("*.md")
+    str(p.relative_to(written)): p.read_bytes()
+    for p in written.rglob("*.md")
+    if str(p.relative_to(written)) not in triaged
   }
   for rel, data in fresh.items():
     assert (STAGED / rel).read_bytes() == data, rel
@@ -359,7 +389,7 @@ def test_staged_tree_is_current(written):
     for p in (STAGED / "rules").rglob("*.md")
     if p.name != "README.md"
   }
-  assert staged_rules == {k for k in fresh if k.startswith("rules/")}
+  assert staged_rules - triaged == {k for k in fresh if k.startswith("rules/")}
 
 
 def test_converter_rejects_long_skill_description(tmp_path):
