@@ -81,19 +81,54 @@ def new_text_for(project_dir: Path, rel: str, tool_name: str, tool_input: dict) 
   return text
 
 
-def operator_discovery_in_progress(plan_text: str) -> bool:
-  """True when ``## Operator discovery`` is in progress or has pending bash."""
+_BASH_BLOCK = re.compile(r"```(?:bash|sh)\b(.*?)```", re.I | re.S)
+_PIPELINE = r"(?:exec|run)\s+(?:-\S+\s+)*pipeline\b|hpcperfstats_pipeline_1"
+# Reference file -> pattern of a Pending block that needs it (operator decision
+# 2026-12-04: read the area files the blocks touch, not every reference file).
+OPERATOR_AREAS = (
+  ("db.md", re.compile(r"(?:exec|run)\s+(?:-\S+\s+)*db\b|hpcperfstats_db_1|\bpsql\b|\bpg_dump\b")),
+  ("pipeline-logs.md", re.compile(r"\blogs\s+(?:-\S+\s+)*(?:pipeline|hpcperfstats_pipeline_1)\b")),
+  ("pipeline-python.md", re.compile(r"(?:" + _PIPELINE + r").*\bpython3?\b")),
+  ("pipeline-processes.md", re.compile(r"(?:" + _PIPELINE + r").*(?:\bps\b|py-spy|/proc/|\btop\b|pidstat)")),
+  ("valkey-rabbitmq.md", re.compile(r"valkey|rabbitmq")),
+  ("gpu.md", re.compile(r"\bdcgmi\b|nvidia-smi|xpumcli")),
+  ("monitor-nodes.md", re.compile(r"\bssh\b|\brpm\s+-q|\bsystemctl\b|hpcperfstats_monitor")),
+  ("podman-compose.md", re.compile(r"podman-compose")),
+  ("host.md", re.compile(r"\bpodman\s+(?:inspect|ps)\b|\bdf\b|iostat|/proc/diskstats|journalctl|openssl|\bmount\b")),
+)
+
+
+def _operator_discovery_section(plan_text: str) -> str | None:
   m = _OD_HEADING.search(plan_text or "")
   if not m:
-    return False
+    return None
   rest = plan_text[m.end() :]
   nxt = re.search(r"^##\s", rest, re.M)
-  section = rest[: nxt.start()] if nxt else rest
+  return rest[: nxt.start()] if nxt else rest
+
+
+def operator_discovery_in_progress(plan_text: str) -> bool:
+  """True when ``## Operator discovery`` is in progress or has pending bash."""
+  section = _operator_discovery_section(plan_text)
+  if section is None:
+    return False
   pending = _PENDING.search(section)
-  if pending and re.search(r"```bash\b", pending.group(1), re.I):
+  if pending and _BASH_BLOCK.search(pending.group(1)):
     return True
   st = _OD_STATUS.search(section)
   return bool(st) and st.group(1).lower() == "in progress"
+
+
+def operator_reference_files(plan_text: str, available: list) -> list:
+  """Reference files the Pending blocks need; every file for an unknown block."""
+  section = _operator_discovery_section(plan_text) or ""
+  pending = _PENDING.search(section)
+  need = set()
+  for block in _BASH_BLOCK.findall(pending.group(1) if pending else ""):
+    text = " ".join(block.split()).lower()
+    hits = {name for name, pat in OPERATOR_AREAS if pat.search(text)}
+    need |= hits or set(available)
+  return sorted(n for n in available if n in need)
 
 
 def _add(reqs: list, req: dict) -> None:
@@ -144,10 +179,11 @@ def requirements(
     and operator_discovery_in_progress(plan_text)
   ):
     ref_dir = Path(project_dir) / OPERATOR_REFERENCE_DIR
-    for f in sorted(ref_dir.glob("*.md")) if ref_dir.is_dir() else ():
-      p = f.relative_to(project_dir).as_posix()
+    available = sorted(f.name for f in ref_dir.glob("*.md")) if ref_dir.is_dir() else []
+    for name in operator_reference_files(plan_text, available):
+      p = OPERATOR_REFERENCE_DIR + "/" + name
       _add(reqs, {"key": "full:" + p, "kind": "full", "name": p, "path": p,
-                  "why": "Operator discovery in progress: read in FULL"})
+                  "why": "a Pending block needs this area: read in FULL"})
   return reqs
 
 

@@ -43,6 +43,7 @@ def _load_module(name: str):
 
 
 hook_rules = _load_module("hook_rules")
+hook_gate = _load_module("hook_gate")
 
 
 def _write(path: Path, text: str) -> Path:
@@ -231,8 +232,60 @@ def test_pre_edit_requires_skill(project: Path) -> None:
 
 PLAN_IN_PROGRESS = (
   "# P\n\n## Operator discovery\n\n**Status:** `in progress`\n\n"
-  "### Pending commands\n\nnone\n\n## 1. Problem\n"
+  "### Pending commands\n\n#### db\n\n```bash\n"
+  "podman-compose -p hpcperfstats exec -T db psql -h localhost -c 'select 1'\n"
+  "```\n\n## 1. Problem\n"
 )
+
+
+def _plan_with_block(block: str) -> str:
+  return (
+    "# P\n\n## Operator discovery\n\n**Status:** `in progress`\n\n"
+    f"### Pending commands\n\n```bash\n{block}\n```\n\n## 1. Problem\n"
+  )
+
+
+@pytest.mark.parametrize(
+  ("block", "files"),
+  [
+    (
+      "podman exec hpcperfstats_db_1 psql -h localhost -c 'select 1'",
+      ["db.md"],
+    ),
+    ("nvidia-smi -q", ["gpu.md"]),
+    (
+      "podman-compose -p hpcperfstats logs pipeline 2>&1 | grep -c x",
+      ["pipeline-logs.md", "podman-compose.md"],
+    ),
+    ("frobnicate --now", ["db.md", "gpu.md", "host.md"]),
+  ],
+)
+def test_operator_reference_files_follow_pending_blocks(block, files) -> None:
+  """Regression: the gate demanded every reference file (operator 2026-12-04).
+
+  Only the area files a Pending block touches are required; a block the
+  gate cannot place still requires every file.
+  """
+  available = [
+    "db.md",
+    "gpu.md",
+    "host.md",
+    "pipeline-logs.md",
+    "podman-compose.md",
+  ]
+  if block == "frobnicate --now":
+    files = available
+  assert (
+    hook_gate.operator_reference_files(_plan_with_block(block), available)
+    == files
+  )
+
+
+def test_operator_reference_files_none_without_blocks() -> None:
+  plan = (
+    PLAN_IN_PROGRESS.split("### Pending")[0] + "### Pending commands\n\nnone\n"
+  )
+  assert hook_gate.operator_reference_files(plan, ["db.md", "gpu.md"]) == []
 
 
 def _load_plan_rules(project: Path) -> None:
