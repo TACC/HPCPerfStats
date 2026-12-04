@@ -25,6 +25,8 @@ from lib.profile_report import (
 )
 
 LABELS = {k: (label, unit) for k, label, unit in HEADLINE_METRICS}
+# A profile written before a CSV key existed reports that metric as not measured.
+_ABSENT = {"status": NOT_MEASURED, "reason": "not in this profile's schema"}
 _TEX = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
         "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
 
@@ -77,7 +79,7 @@ def main() -> int:
             print(f"excluded {path} ({host.get('short')}): not_idle {prof['not_idle']}",
                   file=sys.stderr)
             continue
-        rows.append((host, prof["metrics"]))
+        rows.append((host, {k: prof["metrics"].get(k, _ABSENT) for k in CSV_KEYS}))
     heads = ["host", "arch", "cpu_model", *CSV_KEYS]
     buf = io.StringIO()
     w = csv.writer(buf)

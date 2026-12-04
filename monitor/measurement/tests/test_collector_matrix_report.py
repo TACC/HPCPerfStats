@@ -244,6 +244,28 @@ def test_aggregate_profiles_check_reports_stale_and_writes_nothing(tmp_path):
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
 
 
+def test_aggregate_profiles_missing_metric_is_not_measured(tmp_path):
+    """Regression: a profile.json written before a CSV key existed raised KeyError.
+
+    The committed overhead profiles predate the memory metrics; the aggregator
+    must render an absent metric like NOT_MEASURED (empty CSV cell, n/m in the
+    tables), never fail and never print 0.
+    """
+    run = _write_run(tmp_path / "old", _legs(), RUN_META)
+    profile_report.write_outputs(run)
+    prof = json.loads((run / "profile.json").read_text())
+    missing = profile_report.CSV_KEYS[-1]
+    del prof["metrics"][missing]
+    (run / "profile.json").write_text(json.dumps(prof))
+    out = tmp_path / "agg"
+    subprocess.run([sys.executable, str(ROOT / "bin" / "aggregate_profiles.py"), "--out", str(out),
+                    str(run / "profile.json")], capture_output=True, text=True, check=True)
+    row = next(csv.DictReader((out / "profiles.csv").open()))
+    assert row[missing] == ""
+    assert "n/m" in (out / "profiles.md").read_text()
+    assert "n/m" in (out / "profiles.tex").read_text()
+
+
 def test_contaminated_legs_excluded_unless_smoke_run(tmp_path):
     legs = _legs()
     for leg in legs:
