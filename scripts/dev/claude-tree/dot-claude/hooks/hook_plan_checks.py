@@ -1,11 +1,11 @@
-"""Plan-file checks for writes to ``.plans/*.plan.md`` (ported from cursor-hooks/hpc_hook_lib.py).
+"""Plan-file checks for writes to ``.plans/*.plan.md``.
 
 ``plan_write_issues(rel_path, new_text)`` returns one message per problem (empty = the write may
 proceed); ``hpc_claude_hooks.py pre-edit`` denies the write with them. stdlib only, system
-python3 3.9. The checks and their source functions:
+python3 3.9. The checks and the functions that run them:
 
-- template sections (``PLAN_CONTENT_SECTIONS`` / ``plan_content_issues``; the source's
-  ``## Cursor rules / docs sync`` heading is ``## 5. Rules / docs sync`` here);
+- template sections (``PLAN_CONTENT_SECTIONS`` / ``plan_content_issues``; the
+  rules/docs heading is ``## 5. Rules / docs sync``);
 - closing todo order (``PLAN_CLOSING_TODO_ORDER`` / ``closing_todo_order_issues``), plus
   ``post-implementation-review`` as the last todo;
 - sync_timedb todo ids (``sync_timedb_plan_todo_issues``), triggered only by sync_timedb paths

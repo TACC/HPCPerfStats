@@ -10,7 +10,7 @@ user prompt (``hook_ledger.session_rows_since``) on a gated path. Completion wor
 "fixed", "complete", "ready") in a final message on a turn without edits add the gate back when
 earlier turns edited gated paths after the last passing close; they never remove a requirement.
 
-Close requirements (ported from ``cursor-hooks/hpc_hook_lib.py``), all in the final message
+Close requirements, all in the final message
 (``last_assistant_message``), in this order:
 
 1. ``## Agent rule dispatch`` listing every rule the edited paths match as ``<name>.md``
