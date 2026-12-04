@@ -58,6 +58,13 @@ _ALLOWED_PATHS = {
   # The rewordings and scope-change ledgers quote the same rule text.
   "docs/history/cursor-rule-migration-rewordings.tsv",
   "docs/history/cursor-rule-migration-scope-changes.tsv",
+  # The two allowlisted operator rules above were split by the migration into
+  # the operator-commands skill references and a docs/history incidents record;
+  # they keep the same historical anti-pattern names.
+  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/pipeline-python.md",
+  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/podman-compose.md",
+  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/valkey-rabbitmq.md",
+  "docs/history/operator-command-incidents.md",
 }
 # Separate distributions / trees with their own history.
 _EXCLUDED_PREFIXES = ("monitor/",)
