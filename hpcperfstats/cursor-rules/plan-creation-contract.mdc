@@ -149,5 +149,5 @@ A plan — and the work it describes — is **not complete** until:
 - **`chat-analysis-for-rules.mdc`** — on-demand transcript mining for rule ideas; this rule requires enshrining patterns discovered during implementation plans in the same task when clear.
 - **`deploy-ini-with-code-no-phase-zero.mdc`** — redeploy INI + code together; no Phase 0 operator-only INI steps in plans.
 - **`plan-live-disk-sync.mdc`** — live plan file on disk is authority; operator discovery findings table; chat does not count.
-- **`grok-surgical-bug-fix-mandate.mdc`** — zero-expansion bug patches: compress the root-cause block; no unrelated adjacent cleanup; no new abstractions unless 3+ copies.
+- **`surgical-bug-fix-mandate.mdc`** — zero-expansion bug patches: compress the root-cause block; no unrelated adjacent cleanup; no new abstractions unless 3+ copies.
 - **`refactor-dedup-priorities.mdc`** — less code first, no golf; bug-plan Compression Refactor follows the same order.

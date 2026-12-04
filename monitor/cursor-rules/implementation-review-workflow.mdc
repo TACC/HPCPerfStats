@@ -51,4 +51,4 @@ If step 3 surfaces a new gap, return to step 2, fix, re-test, then update the ch
 - **`logic-change-checklist.mdc`** — deeper contract/invariant/failure-mode checklist for runtime logic changes.
 - **`traceback-fix-discipline.mdc`** — root-cause-first defaults for tracebacks and test failures.
 - **`test-first-discipline.mdc`** — tests before or with behavior changes; the post-code review must confirm test coverage ran or document blockers.
-- **`grok-surgical-bug-fix-mandate.mdc`** — zero-expansion compression of the failing block; metric block on bug plans.
+- **`surgical-bug-fix-mandate.mdc`** — zero-expansion compression of the failing block; metric block on bug plans.

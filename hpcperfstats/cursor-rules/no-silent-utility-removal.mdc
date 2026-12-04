@@ -45,6 +45,6 @@ Under `## Final code review (senior engineer pass)`, add one line: `Utility remo
 
 ## Overlap
 
-- `grok-surgical-bug-fix-mandate.mdc` - surgical repair of the root-cause block; switching the block off is not a repair.
+- `surgical-bug-fix-mandate.mdc` - surgical repair of the root-cause block; switching the block off is not a repair.
 - `bugfix-and-perf-change-playbook.mdc`, `exhaustive-error-path-analysis.mdc` - find and reproduce the root cause before patching.
 - `no-dead-code-or-stale-comments.mdc` - dead-code removal; code a person can reach is utility here.

@@ -395,17 +395,17 @@ def test_hook_task_router_rules_exist_and_are_documented():
 
 def test_triggered_rules_product_python_dispatches_surgical_bug_fix():
   py_rules = triggered_rules_for_paths(["hpcperfstats/listend.py"])
-  assert "grok-surgical-bug-fix-mandate.mdc" in py_rules
+  assert "surgical-bug-fix-mandate.mdc" in py_rules
   assert "refactor-dedup-priorities.mdc" in py_rules
   nested_rules = triggered_rules_for_paths(
     ["hpcperfstats/dbload/lib/listend_db_ingest.py"],
   )
-  assert "grok-surgical-bug-fix-mandate.mdc" in nested_rules
+  assert "surgical-bug-fix-mandate.mdc" in nested_rules
   assert "refactor-dedup-priorities.mdc" in nested_rules
   fe_rules = triggered_rules_for_paths(
     ["hpcperfstats/site/frontend/src/views/JobDetail.tsx"],
   )
-  assert "grok-surgical-bug-fix-mandate.mdc" in fe_rules
+  assert "surgical-bug-fix-mandate.mdc" in fe_rules
   assert "refactor-dedup-priorities.mdc" in fe_rules
   for rules in (py_rules, nested_rules, fe_rules):
     assert "no-silent-utility-removal.mdc" in rules
@@ -940,12 +940,12 @@ def test_triggered_rules_monitor_src_dispatches_surgical_bug_fix():
   src_rules = triggered_rules_for_paths(
     ["HPCPerfStats/monitor/src/stats_buffer_rmq.c"],
   )
-  assert "grok-surgical-bug-fix-mandate.mdc" in src_rules
+  assert "surgical-bug-fix-mandate.mdc" in src_rules
   assert "refactor-dedup-priorities.mdc" in src_rules
   test_rules = triggered_rules_for_paths(
     ["HPCPerfStats/monitor/tests/test_ib_sysfs_parsing.c"],
   )
-  assert "grok-surgical-bug-fix-mandate.mdc" in test_rules
+  assert "surgical-bug-fix-mandate.mdc" in test_rules
   assert "refactor-dedup-priorities.mdc" in test_rules
 
   body = _minimal_plan_markdown().replace(

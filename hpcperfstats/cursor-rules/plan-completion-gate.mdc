@@ -59,7 +59,7 @@ After the implementation and its tests pass, and **before** the git hooks (plan 
 
 - **Scope:** only the files and hunks this change touched, not a whole-repo sweep. Files that were already dirty before the change stay out.
 - **Behavior-preserving only:** an edit that changes behavior is a failed pass; revert it.
-- **Bug fixes:** stay inside the root-cause block; the pass must not expand the patch (`grok-surgical-bug-fix-mandate.mdc` wins over the skill).
+- **Bug fixes:** stay inside the root-cause block; the pass must not expand the patch (`surgical-bug-fix-mandate.mdc` wins over the skill).
 - **Leave untouched:** generated or vendored files and text that tests grep (*Keep* list in `no-dead-code-or-stale-comments.mdc`).
 - **Re-test:** re-run the change's tests after the cleanup edits.
 - **Report:** a `Code cleanup pass:` line in `## Final code review (senior engineer pass)` naming what was removed or condensed, or `no findings`.

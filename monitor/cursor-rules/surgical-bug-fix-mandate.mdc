@@ -4,7 +4,7 @@ globs: HPCPerfStats/monitor/src/**,HPCPerfStats/monitor/tests/**
 alwaysApply: false
 ---
 
-# Grok Surgical Bug-Fix Mandate
+# Surgical Bug-Fix Mandate
 
 **Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional. Not an always-on file (`RULES_README.md`); description + globs + router dispatch attach it during product-code work.
 

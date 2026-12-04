@@ -20,7 +20,7 @@ Use any of these when you want the agent to follow this template and the close g
 - **“Include final code review per plan-creation-contract”**
 - **“Implement this plan”** (with attached plan or Cursor Plan todos)
 
-The agent must read this file, **Write the plan to** `.cursor/plans/<name>.plan.md` (chat and CreatePlan alone do not count — `plan-live-disk-sync.mdc`), include **Plan disk file**, **Final code review**, and **Post-implementation review** sections, add closing todos `code-cleanup`, then `git-hooks-pre-close`, then `post-implementation-review`, and for bug/hotfix/regression plans fill **Root Cause Analysis** (Problem and facts) plus Approach subsections **Target File & Line Numbers**, **Minimally Invasive Fix**, **Fix compression sequence**, and **Compression metric block**. See `plan-template-enforcement.mdc`, `plan-completion-gate.mdc`, and `grok-surgical-bug-fix-mandate.mdc`.
+The agent must read this file, **Write the plan to** `.cursor/plans/<name>.plan.md` (chat and CreatePlan alone do not count — `plan-live-disk-sync.mdc`), include **Plan disk file**, **Final code review**, and **Post-implementation review** sections, add closing todos `code-cleanup`, then `git-hooks-pre-close`, then `post-implementation-review`, and for bug/hotfix/regression plans fill **Root Cause Analysis** (Problem and facts) plus Approach subsections **Target File & Line Numbers**, **Minimally Invasive Fix**, **Fix compression sequence**, and **Compression metric block**. See `plan-template-enforcement.mdc`, `plan-completion-gate.mdc`, and `surgical-bug-fix-mandate.mdc`.
 
 **Do not mark implementation done** until the **close sequence** is complete (see `plan-completion-gate.mdc` → *Blocking close gate*): (1) **Agent rule dispatch** — list triggered `*.mdc` rules Read or N/A, (2) **code cleanup pass** — run the `awesome-code-cleanup` skill over the change's diff after its tests pass (touched hunks only, behavior-preserving), then re-run the tests (`code-cleanup`), (3) **all commit + push git hooks** green (`git-hooks-pre-close` — **required**), (4) senior final code review on the diff and affected workflows finds no unfixed gaps, and (5) structured chat self-review is delivered (**Why it works**, **Edge cases**, **Convention check**). This applies to **all non-trivial code changes**, not only plan-driven work. **When implementing a plan:** also sync plan YAML todos (`status: completed` for every finished step—status-only plan edits are allowed even when plan prose must not change) and complete `code-cleanup`, then `git-hooks-pre-close`, then `post-implementation-review`.
 
@@ -154,7 +154,7 @@ sequenceDiagram
 
 ### Fix compression sequence
 
-**Required** for bug/hotfix/regression plans (same N/A rule as Root Cause Analysis). Record this sequence **in the plan** before writing a diff (`grok-surgical-bug-fix-mandate.mdc`):
+**Required** for bug/hotfix/regression plans (same N/A rule as Root Cause Analysis). Record this sequence **in the plan** before writing a diff (`surgical-bug-fix-mandate.mdc`):
 
 1. **Expansion Fix (mental draft):** the raw, naive patch (extra nested `if`, wrapper, or branch). **Do not ship this draft.**
 2. **Compression Refactor:** how the Target File block absorbs that fix while **netting negative (or zero) lines** — flatten nests, merge conditions, early returns, native utilities. Delete redundant blocks in the same range. This is the patch of the failing block, not unrelated adjacent cleanup.
@@ -217,7 +217,7 @@ cd HPCPerfStats && ../.venv/bin/python3 -m pytest -q path/to/tests …
 3. Append results to `test_runs/test_run_log_YYYY-MM-DD.md` (command, exit code, blockers) — not `docs/`.
 4. Record residual risks if anything was skipped.
 
-**Bugfix / perf / reliability** — also follow `bugfix-and-perf-change-playbook.mdc`, `exhaustive-error-path-analysis.mdc`, and `grok-surgical-bug-fix-mandate.mdc` when chasing a specific failure signature.
+**Bugfix / perf / reliability** — also follow `bugfix-and-perf-change-playbook.mdc`, `exhaustive-error-path-analysis.mdc`, and `surgical-bug-fix-mandate.mdc` when chasing a specific failure signature.
 
 **Git hooks before plan done (required)** — per `plan-creation-contract.mdc`. Do **not** mark the plan complete until both stages are green (does **not** require creating a commit or pushing):
 
@@ -367,7 +367,7 @@ A plan that also changes container code adds the container sections it needs fro
 
 - Affected layers: monitor C, emit/schema, RabbitMQ, consumer `listend.py` contract (read-only), packaging/spec.
 - Best practices to cite: test pyramid (unit `make check` before the full static bundle), bounded hot-path work for HPC daemons (`monitor-c-testing-standards.mdc`, `monitor-jitter-and-fidelity-priority.mdc`).
-- Bug plans follow `traceback-fix-discipline.mdc` and `grok-surgical-bug-fix-mandate.mdc` (monitor copies); the fix-compression audit keeps bounds checks, error handling and hot-path performance.
+- Bug plans follow `traceback-fix-discipline.mdc` and `surgical-bug-fix-mandate.mdc` (monitor copies); the fix-compression audit keeps bounds checks, error handling and hot-path performance.
 
 Optional architecture diagram:
 

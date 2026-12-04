@@ -20,7 +20,7 @@ When refactoring or removing duplication (Python under `hpcperfstats/`, React/JS
 
 ## Bug-fix Boy Scout (root-cause block only)
 
-When the task is a **bug/hotfix** (`grok-surgical-bug-fix-mandate.mdc`), apply priorities 1–2 **inside the failing block** (~30 surrounding lines): absorb the fix by flattening nests and deleting redundant branches so net lines go down (or stay zero). Do **not** append nested conditionals. Do **not** restyle or rewrite unrelated neighbors. Record projected net line impact on bug plans (`PLAN_TEMPLATE.md` → **Compression metric block**).
+When the task is a **bug/hotfix** (`surgical-bug-fix-mandate.mdc`), apply priorities 1–2 **inside the failing block** (~30 surrounding lines): absorb the fix by flattening nests and deleting redundant branches so net lines go down (or stay zero). Do **not** append nested conditionals. Do **not** restyle or rewrite unrelated neighbors. Record projected net line impact on bug plans (`PLAN_TEMPLATE.md` → **Compression metric block**).
 
 ## Heuristics
 
@@ -37,4 +37,4 @@ When the task is a **bug/hotfix** (`grok-surgical-bug-fix-mandate.mdc`), apply p
 ## Overlap
 
 - Complements `duplicate-threshold-helper-mandate.mdc` (when extraction is mandatory), `react-js-cursor-rule.mdc` (React style and tests on touch), and `django-python-cursor-rules.mdc` (Django patterns). This rule is the **decision order** for refactors; those rules still govern style, security, and framework usage.
-- **`grok-surgical-bug-fix-mandate.mdc`** — bug patches compress the failing block per this order; they do not become whole-file cleanups.
+- **`surgical-bug-fix-mandate.mdc`** — bug patches compress the failing block per this order; they do not become whole-file cleanups.

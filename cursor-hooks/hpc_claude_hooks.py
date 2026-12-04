@@ -48,7 +48,7 @@ BUG_RULES = (
   "bugfix-and-perf-change-playbook.mdc",
   "exhaustive-error-path-analysis.mdc",
   "logic-change-checklist.mdc",
-  "grok-surgical-bug-fix-mandate.mdc",
+  "surgical-bug-fix-mandate.mdc",
   "refactor-dedup-priorities.mdc",
   "no-silent-utility-removal.mdc",
 )
@@ -67,7 +67,7 @@ PRODUCT_PREFIXES = ("hpcperfstats/", "scripts/", "services-conf/")
 MONITOR_BUG_RULES = (
   "traceback-fix-discipline.mdc",
   "logic-change-checklist.mdc",
-  "grok-surgical-bug-fix-mandate.mdc",
+  "surgical-bug-fix-mandate.mdc",
   "refactor-dedup-priorities.mdc",
 )
 

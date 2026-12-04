@@ -21,7 +21,7 @@ When refactoring or removing duplication (C under `HPCPerfStats/monitor/src/` an
 
 ## Bug-fix Boy Scout (root-cause block only)
 
-When the task is a **bug/hotfix** (`grok-surgical-bug-fix-mandate.mdc`), apply priorities 1–2 **inside the failing block** (~30 surrounding lines): absorb the fix by flattening nests and deleting redundant branches so net lines go down (or stay zero). Do **not** append nested conditionals. Do **not** restyle or rewrite unrelated neighbors. Record projected net line impact on bug plans (`PLAN_TEMPLATE.md` → **Compression metric block**).
+When the task is a **bug/hotfix** (`surgical-bug-fix-mandate.mdc`), apply priorities 1–2 **inside the failing block** (~30 surrounding lines): absorb the fix by flattening nests and deleting redundant branches so net lines go down (or stay zero). Do **not** append nested conditionals. Do **not** restyle or rewrite unrelated neighbors. Record projected net line impact on bug plans (`PLAN_TEMPLATE.md` → **Compression metric block**).
 
 ## Heuristics
 
@@ -39,4 +39,4 @@ When the task is a **bug/hotfix** (`grok-surgical-bug-fix-mandate.mdc`), apply p
 ## Overlap
 
 - Complements `monitor-c-refactor-standards.mdc` (C style and safety on touched code) and `monitor-c-new-function-unittests.mdc` (new helpers need tests). This rule is the **decision order** for refactors; those rules still govern style, safety, and verification.
-- **`grok-surgical-bug-fix-mandate.mdc`** — bug patches compress the failing block per this order; they do not become whole-file cleanups.
+- **`surgical-bug-fix-mandate.mdc`** — bug patches compress the failing block per this order; they do not become whole-file cleanups.

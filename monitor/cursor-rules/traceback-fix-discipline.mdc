@@ -18,6 +18,6 @@ globs: HPCPerfStats/monitor/src/**,HPCPerfStats/monitor/tests/**
 
 ## Overlap
 
-- **`grok-surgical-bug-fix-mandate.mdc`** — zero-expansion: compress the root-cause block; chat RCA + compression metrics before the first product-code edit; no unrelated adjacent cleanup.
+- **`surgical-bug-fix-mandate.mdc`** — zero-expansion: compress the root-cause block; chat RCA + compression metrics before the first product-code edit; no unrelated adjacent cleanup.
 - **`refactor-dedup-priorities.mdc`** — less code first inside the failing block; no golf.
 - **`every-error-regression-test.mdc`** — every fix needs a regression test before close.

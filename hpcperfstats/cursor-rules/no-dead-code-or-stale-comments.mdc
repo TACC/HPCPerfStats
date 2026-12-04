@@ -8,7 +8,7 @@ alwaysApply: false
 
 **Activation:** `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
 
-Every pattern below was removed by hand in the 2026-11 repo-wide cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact <CHUNK>"). Do not reintroduce them. Applies to code you add **and** to code your change orphans (a removed caller, a renamed file, a changed constant). It is not a licence for unrelated cleanup inside a bug patch (`grok-surgical-bug-fix-mandate.mdc`). Monitor C has its own copy: `monitor/cursor-rules/monitor-no-dead-code-or-stale-comments.mdc`.
+Every pattern below was removed by hand in the 2026-11 repo-wide cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact <CHUNK>"). Do not reintroduce them. Applies to code you add **and** to code your change orphans (a removed caller, a renamed file, a changed constant). It is not a licence for unrelated cleanup inside a bug patch (`surgical-bug-fix-mandate.mdc`). Monitor C has its own copy: `monitor/cursor-rules/monitor-no-dead-code-or-stale-comments.mdc`.
 
 ## Code
 
@@ -54,4 +54,4 @@ Every pattern below was removed by hand in the 2026-11 repo-wide cleanup (`git l
 - **`refactor-dedup-priorities.mdc`** / **`duplicate-threshold-helper-mandate.mdc`** - how and when to dedupe; this rule names the dead-code and comment patterns.
 - **`python-docstring-and-typing-contract.mdc`** - docstring shape and inventory gate (rows 12 and 14).
 - **`feature-removal-doc-sweep.mdc`** - doc sweep when a user-visible feature goes away.
-- **`grok-surgical-bug-fix-mandate.mdc`** - bug patches stay inside the root-cause block.
+- **`surgical-bug-fix-mandate.mdc`** - bug patches stay inside the root-cause block.

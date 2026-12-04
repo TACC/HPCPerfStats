@@ -12,7 +12,7 @@ alwaysApply: false
 
 **Activation:** `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
 
-Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact C-<CHUNK>"). Do not reintroduce them, and clean up what your own change orphans. Bug patches still stay inside the root-cause block (`grok-surgical-bug-fix-mandate.mdc`). Container counterpart (Python/TS/shell): `hpcperfstats/cursor-rules/no-dead-code-or-stale-comments.mdc`; it also governs Python under `monitor/measurement/` and `monitor/scripts/` (removed there: `collector_matrix._point`, `schedule.FIT_ORDER`, `probe_uptime_seconds`, `is_stampede3_profile`).
+Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact C-<CHUNK>"). Do not reintroduce them, and clean up what your own change orphans. Bug patches still stay inside the root-cause block (`surgical-bug-fix-mandate.mdc`). Container counterpart (Python/TS/shell): `hpcperfstats/cursor-rules/no-dead-code-or-stale-comments.mdc`; it also governs Python under `monitor/measurement/` and `monitor/scripts/` (removed there: `collector_matrix._point`, `schedule.FIT_ORDER`, `probe_uptime_seconds`, `is_stampede3_profile`).
 
 ## Code
 
