@@ -121,7 +121,11 @@ static int nvidia_gpu_maybe_warmup(dcgmHandle_t dcgm_handle, int watch_profile)
 
 void nvidia_gpu_runtime_reset_groups(void)
 {
+  /* A field group outlives the loop in nvidia_gpu_runtime_watch only once its watch was
+   * accepted; the kept engine holds that watch until it is unwatched. */
   if (g_nvidia_gpu_runtime_field_group != (dcgmFieldGrp_t)NULL) {
+    (void)dcgmUnwatchFields(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_group,
+                            g_nvidia_gpu_runtime_field_group);
     (void)dcgmFieldGroupDestroy(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_field_group);
     g_nvidia_gpu_runtime_field_group = (dcgmFieldGrp_t)NULL;
   }
@@ -250,6 +254,9 @@ static int nvidia_gpu_runtime_watch(int *fail_stage)
         else
           TRACE("DCGM watch fields failed for %s (will retry fallback): %s\n", profile_name,
                 nvidia_gpu_dcgm_err(rc));
+        /* A rejected profile can leave its non-PROF fields watched. */
+        (void)dcgmUnwatchFields(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_group,
+                                g_nvidia_gpu_runtime_field_group);
         (void)dcgmFieldGroupDestroy(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_field_group);
         g_nvidia_gpu_runtime_field_group = (dcgmFieldGrp_t)NULL;
         continue;

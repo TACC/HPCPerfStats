@@ -19,6 +19,7 @@
 #define dcgmFieldGroupCreate dcgm_gpu_dyn_dcgmFieldGroupCreate
 #define dcgmFieldGroupDestroy dcgm_gpu_dyn_dcgmFieldGroupDestroy
 #define dcgmWatchFields dcgm_gpu_dyn_dcgmWatchFields
+#define dcgmUnwatchFields dcgm_gpu_dyn_dcgmUnwatchFields
 #define dcgmUpdateAllFields dcgm_gpu_dyn_dcgmUpdateAllFields
 #define dcgmGetLatestValues dcgm_gpu_dyn_dcgmGetLatestValues
 #define errorString dcgm_gpu_dyn_errorString

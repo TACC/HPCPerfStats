@@ -1,9 +1,12 @@
 /* nvidia_gpu DCGM path over fake libdcgm hooks: a fetch, group or watch failure drops only the
  * groups and keeps the embedded engine (refcount 1, no Stop/Shutdown, no warmup rerun); prepare
  * retries on a 1, 2, 4, 8, 16, 20 sample backoff while every GPU row carries a sentinel; an
- * attach failure releases the engine; st_end releases it and clears the backoff. */
+ * attach failure releases the engine; st_end releases it and clears the backoff. Every watch the
+ * fake engine accepted (also the partial watch a rejected profile leaves) is unwatched before its
+ * field group goes. */
 #include <assert.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,6 +20,7 @@
 #include "nvidia_gpu_dcgm_watch.h"
 
 #define NGPU 2
+#define FG_SLOTS 64
 
 extern struct stats_type nvidia_gpu_stats_type;
 struct stats_type *const stats_type_table[] = {&nvidia_gpu_stats_type};
@@ -25,6 +29,10 @@ const size_t stats_type_nr = sizeof(stats_type_table) / sizeof(stats_type_table[
 static int g_init_calls, g_shutdown_calls, g_start_calls, g_stop_calls;
 static int g_group_creates, g_group_destroys, g_fg_creates, g_fg_destroys;
 static int g_warmups, g_fetches;
+static int g_fg_next = 9;
+static int g_watch_rejects;          /* next N watch calls fail after a partial watch */
+static int g_watch_active[FG_SLOTS]; /* active watches per field group handle */
+static int g_watch_peak;             /* most watches active at once */
 static dcgmReturn_t g_init_rc = DCGM_ST_OK;
 static dcgmReturn_t g_fetch_rc = DCGM_ST_OK;
 
@@ -98,7 +106,8 @@ static dcgmReturn_t fake_fg_create(dcgmHandle_t h, int n, unsigned short *ids, c
   (void)ids;
   (void)name;
   g_fg_creates++;
-  *fg = (dcgmFieldGrp_t)9;
+  *fg = (dcgmFieldGrp_t)(uintptr_t)g_fg_next;
+  g_fg_next = g_fg_next % (FG_SLOTS - 1) + 1;
   return DCGM_ST_OK;
 }
 
@@ -110,15 +119,42 @@ static dcgmReturn_t fake_fg_destroy(dcgmHandle_t h, dcgmFieldGrp_t fg)
   return DCGM_ST_OK;
 }
 
+static int active_watches(void)
+{
+  int total = 0;
+
+  for (int i = 0; i < FG_SLOTS; i++)
+    total += g_watch_active[i];
+  return total;
+}
+
+/* Like DCGM 3.1 rejecting full-prof: a rejected call still leaves the non-PROF fields watched. */
 static dcgmReturn_t fake_watch(dcgmHandle_t h, dcgmGpuGrp_t g, dcgmFieldGrp_t fg, long long f,
                                double age, int n)
 {
   (void)h;
   (void)g;
-  (void)fg;
   (void)f;
   (void)age;
   (void)n;
+  g_watch_active[(uintptr_t)fg % FG_SLOTS]++;
+  if (active_watches() > g_watch_peak)
+    g_watch_peak = active_watches();
+  if (g_watch_rejects > 0) {
+    g_watch_rejects--;
+    return DCGM_ST_NOT_SUPPORTED;
+  }
+  return DCGM_ST_OK;
+}
+
+static dcgmReturn_t fake_unwatch(dcgmHandle_t h, dcgmGpuGrp_t g, dcgmFieldGrp_t fg)
+{
+  int *active = &g_watch_active[(uintptr_t)fg % FG_SLOTS];
+
+  (void)h;
+  (void)g;
+  if (*active > 0)
+    (*active)--;
   return DCGM_ST_OK;
 }
 
@@ -164,6 +200,7 @@ static struct dcgm_gpu_dyn_test_hooks g_hooks = {
     .dcgmFieldGroupCreate = fake_fg_create,
     .dcgmFieldGroupDestroy = fake_fg_destroy,
     .dcgmWatchFields = fake_watch,
+    .dcgmUnwatchFields = fake_unwatch,
     .dcgmUpdateAllFields = fake_update,
     .dcgmGetLatestValues = fake_latest,
 };
@@ -203,6 +240,8 @@ static void reset_world(void)
   g_init_calls = g_shutdown_calls = g_start_calls = g_stop_calls = 0;
   g_group_creates = g_group_destroys = g_fg_creates = g_fg_destroys = 0;
   g_warmups = g_fetches = 0;
+  g_watch_rejects = g_watch_peak = 0;
+  memset(g_watch_active, 0, sizeof(g_watch_active));
   g_init_rc = DCGM_ST_OK;
   g_fetch_rc = DCGM_ST_OK;
 }
@@ -325,6 +364,31 @@ static void test_st_end_releases_and_resets_backoff(void)
   assert_rows(STATS_SENTINEL_OK);
 }
 
+/* Regression: reset_groups and the rejected-profile fallback destroyed the field group without
+ * dcgmUnwatchFields, so every fault recovery left watches in the kept engine's cache manager
+ * (RssAnon grew ~130 KiB per recovery on an A100 under DCGM 3.1). */
+static void test_fault_cycles_unwatch_before_destroy(void)
+{
+  reset_world();
+  for (int cycle = 0; cycle < 8; cycle++) {
+    g_watch_rejects = 1; /* the first profile tried is rejected, the next one is accepted */
+    tick();
+    assert_rows(STATS_SENTINEL_OK);
+    assert(active_watches() == 1);
+    g_fetch_rc = DCGM_ST_GENERIC_ERROR;
+    tick(); /* fetch fails: groups reset, engine kept */
+    assert_rows(STATS_SENTINEL_BACKEND_ERROR);
+    assert(active_watches() == 0);
+    g_fetch_rc = DCGM_ST_OK;
+  }
+  tick();
+  assert(active_watches() == 1);
+  nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+  assert(active_watches() == 0);
+  assert(g_watch_peak == 1); /* a rejected partial watch is gone before the next profile */
+  assert(g_start_calls == 1 && g_stop_calls == 1);
+}
+
 int main(void)
 {
   dcgm_gpu_dyn_test_set_hooks(&g_hooks);
@@ -338,6 +402,7 @@ int main(void)
   test_fetch_failure_backoff_sentinel_rows();
   test_attach_failure_releases_and_backs_off();
   test_st_end_releases_and_resets_backoff();
+  test_fault_cycles_unwatch_before_destroy();
 
   nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
   stats_type_destroy(&nvidia_gpu_stats_type);

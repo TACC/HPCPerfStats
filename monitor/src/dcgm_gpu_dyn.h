@@ -41,6 +41,8 @@ struct dcgm_gpu_dyn_test_hooks {
   dcgmReturn_t (*dcgmWatchFields)(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
                                   dcgmFieldGrp_t fieldGroupId, long long updateFreq,
                                   double maxKeepAge, int maxKeepSamples);
+  dcgmReturn_t (*dcgmUnwatchFields)(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
+                                    dcgmFieldGrp_t fieldGroupId);
   dcgmReturn_t (*dcgmUpdateAllFields)(dcgmHandle_t pDcgmHandle, int waitForUpdate);
   dcgmReturn_t (*dcgmGetLatestValues)(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
                                       dcgmFieldGrp_t fieldGroupId,
@@ -80,6 +82,8 @@ dcgmReturn_t dcgm_gpu_dyn_dcgmFieldGroupDestroy(dcgmHandle_t dcgmHandle,
 dcgmReturn_t dcgm_gpu_dyn_dcgmWatchFields(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
                                           dcgmFieldGrp_t fieldGroupId, long long updateFreq,
                                           double maxKeepAge, int maxKeepSamples);
+dcgmReturn_t dcgm_gpu_dyn_dcgmUnwatchFields(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
+                                            dcgmFieldGrp_t fieldGroupId);
 dcgmReturn_t dcgm_gpu_dyn_dcgmUpdateAllFields(dcgmHandle_t pDcgmHandle, int waitForUpdate);
 dcgmReturn_t dcgm_gpu_dyn_dcgmGetLatestValues(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
                                               dcgmFieldGrp_t fieldGroupId,

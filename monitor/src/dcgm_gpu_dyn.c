@@ -26,6 +26,7 @@
   X(dcgmFieldGroupCreate)                                                                          \
   X(dcgmFieldGroupDestroy)                                                                         \
   X(dcgmWatchFields)                                                                               \
+  X(dcgmUnwatchFields)                                                                             \
   X(dcgmUpdateAllFields)                                                                           \
   X(dcgmGetLatestValues)                                                                           \
   X(errorString)
@@ -264,6 +265,12 @@ dcgmReturn_t dcgm_gpu_dyn_dcgmWatchFields(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t
 {
   return DCGM_GPU_DYN_CALL(dcgmWatchFields, pDcgmHandle, groupId, fieldGroupId, updateFreq,
                            maxKeepAge, maxKeepSamples);
+}
+
+dcgmReturn_t dcgm_gpu_dyn_dcgmUnwatchFields(dcgmHandle_t pDcgmHandle, dcgmGpuGrp_t groupId,
+                                            dcgmFieldGrp_t fieldGroupId)
+{
+  return DCGM_GPU_DYN_CALL(dcgmUnwatchFields, pDcgmHandle, groupId, fieldGroupId);
 }
 
 dcgmReturn_t dcgm_gpu_dyn_dcgmUpdateAllFields(dcgmHandle_t pDcgmHandle, int waitForUpdate)

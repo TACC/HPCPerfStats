@@ -14,6 +14,15 @@ static dcgmReturn_t fake_dcgmInit(void)
   return DCGM_ST_OK;
 }
 
+static int g_fake_unwatch_calls;
+
+static dcgmReturn_t fake_dcgmUnwatchFields(dcgmHandle_t h, dcgmGpuGrp_t g, dcgmFieldGrp_t fg)
+{
+  assert(h == (dcgmHandle_t)1 && g == (dcgmGpuGrp_t)2 && fg == (dcgmFieldGrp_t)3);
+  g_fake_unwatch_calls++;
+  return DCGM_ST_OK;
+}
+
 static const char *fake_errorString(dcgmReturn_t result)
 {
   (void)result;
@@ -79,6 +88,25 @@ static void test_unload_clears_injected_hooks(void)
   assert(memcmp(&g_test_hooks_storage, &zero, sizeof(zero)) == 0);
 }
 
+/* dcgmUnwatchFields goes through the table like dcgmWatchFields: the hook when injected, and
+ * DCGM_ST_UNINITIALIZED (no call) when nothing is loaded. */
+static void test_unwatch_fields_routing(void)
+{
+  struct dcgm_gpu_dyn_test_hooks hooks;
+
+  dcgm_gpu_dyn_unload();
+  assert(dcgm_gpu_dyn_dcgmUnwatchFields((dcgmHandle_t)1, (dcgmGpuGrp_t)2, (dcgmFieldGrp_t)3) ==
+         DCGM_ST_UNINITIALIZED);
+  memset(&hooks, 0, sizeof(hooks));
+  hooks.dcgmUnwatchFields = fake_dcgmUnwatchFields;
+  dcgm_gpu_dyn_test_set_hooks(&hooks);
+  g_fake_unwatch_calls = 0;
+  assert(dcgm_gpu_dyn_dcgmUnwatchFields((dcgmHandle_t)1, (dcgmGpuGrp_t)2, (dcgmFieldGrp_t)3) ==
+         DCGM_ST_OK);
+  assert(g_fake_unwatch_calls == 1);
+  dcgm_gpu_dyn_test_set_hooks(NULL);
+}
+
 static void test_idempotent_load_failure(void)
 {
   dcgm_gpu_dyn_unload();
@@ -95,6 +123,7 @@ int main(void)
   test_injected_hooks();
   test_unload_clears_injected_hooks();
   test_idempotent_load_failure();
+  test_unwatch_fields_routing();
   printf("test_dcgm_gpu_dyn passed\n");
   return 0;
 }

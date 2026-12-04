@@ -33,8 +33,8 @@ extern struct dcgm_retry_backoff g_nvidia_gpu_prepare_backoff;
 /* 0 when the groups are watched and ready to fetch; -1 with *fail_stage set otherwise (also
  * NVIDIA_GPU_FAIL_BACKOFF for a sample the retry backoff skips). Keeps the session it holds. */
 int nvidia_gpu_runtime_prepare(int *fail_stage);
-/* Destroy the field group and GPU group only. The session, GPU ids and warmup state stay, so the
- * next prepare reuses the engine. */
+/* Unwatch and destroy the field group, then destroy the GPU group. The session, GPU ids and warmup
+ * state stay, so the next prepare reuses the engine. */
 void nvidia_gpu_runtime_reset_groups(void);
 /* Reset the groups, release the session (last release stops the engine) and forget the GPUs. */
 void nvidia_gpu_runtime_release(void);
