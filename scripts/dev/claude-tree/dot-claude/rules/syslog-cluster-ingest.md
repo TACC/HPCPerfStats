@@ -17,7 +17,7 @@ paths:
 
 Cluster syslog ingest (syslog-ng, ini allowlist, daily seal, logs under data_dir)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 - Single data volume: cluster syslog lives only under `data_dir/logs/` (`current/` for live files, `log_archive/` for sealed `YYYY-MM-DD-syslog.tar.gz`). Do not reintroduce a separate compose volume for `/hpcperfstatslog/`.
 - Not supervised: `syslog-ng` and `seal_syslog_daily` are not supervisord programs. Pipeline `[supervisord] user=hpcperfstats` cannot bind privileged port 514. Compose still publishes 514; enable syslog manually as root when a site needs it.

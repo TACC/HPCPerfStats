@@ -15,7 +15,7 @@ paths:
 
 Keep docs/explanation/architecture.md and docs/reference/compose-services.md aligned with the system architecture (compose services, image pins, pipeline processes, data design, Valkey roles, web/API layers, monitor contract)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `docs/explanation/architecture.md` describes the system as it is built today: data flow, deployment, components, runtime image, pipeline processes, archive layout, database and metrics, the `host_data.type` contract, Valkey roles, web/API layers, and security/config. Per-service facts (images, limits, mounts, commands) live in `docs/reference/compose-services.md`. When a change would make any statement there wrong, update the doc in the same task. Write it per `docs-current-state-only.mdc` (current behaviour only, no changelog text).
 

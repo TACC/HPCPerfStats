@@ -45,7 +45,7 @@ paths:
 
 Intel / AMD x86 direct perf_event readers (x86_core_perf, x86_uncore_perf, x86_rapl) - no LIKWID, no MSR, scaled reads, never pinned, verified event rows only, sentinels, D6 sharing keys
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Since 3.1 Phases 2+3 (cpu-precision plan, D5 / D19 / D20) the monitor links no LIKWID on any
 architecture. x86 core, uncore and RAPL counters are read by direct `perf_event_open` on the

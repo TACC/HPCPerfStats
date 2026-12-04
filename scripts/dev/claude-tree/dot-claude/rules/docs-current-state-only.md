@@ -17,7 +17,7 @@ paths:
 
 Evergreen docs (READMEs, docs/index.md, tutorials, how-to, reference, explanation, monitor/docs quadrants) describe current code only; no changelog, history, or old-version text; ASCII plus the degree sign, micro sign and accented proper names; every claim is checked against code when edited
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Scope
 

@@ -13,7 +13,7 @@ paths:
 
 Keep GPU job-detail metrics aligned with monitor host_data source precedence
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 GPU-derived job-detail fields (including `gpu_count`, utilization summaries, and Resources inventory) must follow monitor-emitted `host_data.type` contracts and a deterministic source precedence.
 

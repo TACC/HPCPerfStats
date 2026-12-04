@@ -7,7 +7,7 @@ paths:
 
 Root-cause workflow for traceback-driven bug fixes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 - When a traceback or runtime error log is provided, identify the first frame in project-owned code (any language) and fix the root cause there. Plans must fill Root Cause Analysis in Problem and facts, plus Approach subsections Target File & Line Numbers, Fix compression sequence, Minimally Invasive Fix, and Compression metric block in `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md`: one-sentence RCA; target block (~30 surrounding lines); Expansion Fix mental draft (do not ship); compressed rewrite that nets negative or zero lines; metric block (deletions, mechanism, projected net lines). Prefer the exact 1-5 lines when that patch is already zero-expansion.
 - Do not implement symptom-only patches in downstream code paths when the upstream cause is actionable.

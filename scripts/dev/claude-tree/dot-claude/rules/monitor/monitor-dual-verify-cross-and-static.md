@@ -14,7 +14,7 @@ paths:
 
 After monitor changes, require static bundle + make check; foreign cross only for portable/multi-arch diffs
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 After any substantive change under `HPCPerfStats/monitor/` (C sources, `configure.ac`, `Makefile.am`, `tests/`, `scripts/build_static_bundle.sh`, `scripts/cross_compile_test.sh`, packaging/spec tied to the monitor build-not typo-only comments with zero behavioral impact), do not treat the task as complete until the native static path for every CPU family that compiles the changed code succeeds. Foreign `cross_compile_test.sh` is not automatic for every C change.
 

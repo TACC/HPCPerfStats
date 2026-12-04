@@ -16,7 +16,7 @@ paths:
 
 Grace / aarch64 direct perf_event readers (perf_util, arm_core_perf, arm_imc SCF) - scaled reads, never pinned, sysfs names first, D1 keys and widths; perf_util is shared with the x86 readers
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Since 3.1 (cpu-precision Phase 1) aarch64 builds no LIKWID (and since Phases 2+3 no
 architecture does; x86 readers: `monitor-x86-direct-perf.mdc`, which applies laws 1-4 and 9-11

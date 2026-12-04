@@ -14,7 +14,7 @@ paths:
 
 Forbid internal sync_timedb wall soft-kills; require progress kinds + idle kill/yield
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Scope: `sync_timedb` ingest/archive/discover/pool paths only. Do not unify with metrics `metrics_run_stall_timeout_s` in this rule.
 

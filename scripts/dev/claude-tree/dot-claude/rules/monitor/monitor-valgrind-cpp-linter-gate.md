@@ -20,7 +20,7 @@ paths:
 
 Plan-close gate - Valgrind Memcheck make check and full-tree clang-format/clang-tidy (no git hooks)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Law
 

@@ -9,7 +9,7 @@ paths:
 
 Keep the testing docs (run-tests, test-layout, sync_timedb benchmarks, update_metrics diagnosis) synced with testing changes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 When test behavior, test scope, or test execution workflow changes, update
 the testing docs in the same task:

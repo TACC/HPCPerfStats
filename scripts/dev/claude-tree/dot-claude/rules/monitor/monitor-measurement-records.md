@@ -6,7 +6,7 @@ paths:
 
 Every monitor measurement the paper or a plan cites is committed under docs/measurements in the same task, in the README layout, and kept consistent with the plans when numbers or interpretations change
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `HPCPerfStats/docs/measurements/` is the committed record of every monitor measurement that a paper,
 report or plan cites. The raw data stays outside git (campaign archives under

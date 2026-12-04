@@ -98,20 +98,25 @@ DESTINATIONS = {
   "hook",
   "permission",
   "docs-history",
+  # The text stays in a tracked doc of its own (PLAN_TEMPLATE.md, CLAUDE.md).
+  "doc",
   "dropped",
 }
-FILE_DESTINATIONS = {"rule", "skill", "docs-history"}
+FILE_DESTINATIONS = {"rule", "skill", "docs-history", "doc"}
 _STAGED_CLAUDE = _REPO / "scripts/dev/claude-tree/dot-claude"
 
 
 def _dest_path(dest_ref: str) -> Path:
   """Return the file a ``dest_ref`` names today.
 
-  A ``.claude/...`` ref is the final path; until the cut-over that file only
-  exists in the staged tree, so it resolves there while the tree exists.
+  A ``.claude/...`` ref or ``CLAUDE.md`` is the final path; until the
+  cut-over that file only exists in the staged tree, so it resolves there
+  while the tree exists.
   """
   if dest_ref.startswith(".claude/") and _STAGED_CLAUDE.is_dir():
     return _STAGED_CLAUDE / dest_ref.removeprefix(".claude/")
+  if dest_ref == "CLAUDE.md" and _STAGED_CLAUDE.is_dir():
+    return _STAGED_CLAUDE.parent / "CLAUDE.md.staged"
   return _REPO / dest_ref
 
 

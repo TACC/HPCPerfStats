@@ -14,7 +14,7 @@ paths:
 
 How static bundle configure flags map to collectors (IB sysfs vs MAD, GPU, Stampede3/LS6/Horizon fleet)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 - Canonical build: `HPCPerfStats/monitor/scripts/build_static_bundle.sh` probes the host and may pass `--disable-infiniband`, `--disable-gpu`, `--disable-amd-gpu`, etc., when matching devel stacks are missing. See monitor-static-build-verification for verification steps.
 - Infiniband:

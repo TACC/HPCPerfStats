@@ -39,7 +39,7 @@ paths:
 
 Keep README installation/operator setup aligned with deploy and compose changes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Operator-facing setup lives in `docs/tutorials/install-hpcperfstats.md` (the fresh-install path) and `docs/reference/compose-services.md` (Compose stack, nginx, data volumes, cluster syslog, supervisor/rsync, per-service facts); `hpcperfstats.ini` keys are in `docs/reference/pipeline-configuration.md`. The root `README.md` is the landing page and links the tutorial from its Install section. When a change would leave those pages wrong, incomplete, or unsafe to follow on a fresh deploy, update them in the same task, before considering the change complete. Do not land code or compose edits that alter the setup story without updating them.
 

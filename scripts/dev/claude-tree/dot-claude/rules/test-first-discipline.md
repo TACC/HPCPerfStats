@@ -21,7 +21,7 @@ paths:
 
 Enforce test-first discipline for all code changes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Treat every non-trivial change as test-first work.
 

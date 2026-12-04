@@ -21,7 +21,7 @@ paths:
 
 Ingest hot path wins over day_close fnctl locks; defer, yield, and daily tar restore exception
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Law: ingest/populate/append is the hot path; day_close seal/dedupe/delete/tar-drop is the cold path. Cold-path work defers before write and cooperatively yields mid-mutation when ingest signals need the same daily tar after a cold-path-first lock - except daily tar restore from sealed (missing or corrupt `.tar`), where restore runs to completion under an exclusive owner-token lease (store compare-and-clear) and populate waits on `daily_tar_restore`. Non-owner clears are forbidden. Day-close is single-flight per tar (orchestrator leases). A day_close worker that loses the restore race defers (`reason=daily_tar_restore`) instead of blocking a slot for the full decompress. Append dispatch must skip restore-blocked calendar days so other days drain; restore ownership stays on the decompress owner.
 

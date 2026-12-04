@@ -16,7 +16,7 @@ paths:
 
 Daemon memory stays bounded - RAM window plus disk spool, no uncapped inserts, no per-sample vendor engine setup, no per-pid entries in long-lived lists, st_end for every st_begin resource, the unit memory cap, and run_memory_soak.sh behind every memory claim
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `hpcperfstatsd` runs for months on every compute node; any growth that tracks uptime, outage length, pid churn or SIGHUP count ends in an OOM kill of the unit.
 Every change on the trigger paths keeps these bounds.

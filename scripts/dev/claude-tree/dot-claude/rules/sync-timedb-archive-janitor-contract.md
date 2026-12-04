@@ -12,7 +12,7 @@ paths:
 
 Day-close / cold-path worker contracts for sync_timedb (A invariants; B tick coordinator retired)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Production coordinator is `run_sync_timedb_queue_orchestrator` (`sync-timedb-queue-orchestrator-contract.mdc`). The B `ArchiveJanitor` tick / debt / handoff / chunk-gate coordinator is retired - do not restore it, dual-run it, or treat two-queue thread prose as law.
 

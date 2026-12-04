@@ -19,7 +19,7 @@ paths:
 
 sync_timedb parsing multi-dev metric collapse must use native agg or shared vectorized helpers, never groupby.apply
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Multi-`dev` metric collapse in ingest parse (`_collapse_stats_with_deltas` and helpers) must use the fastest available vectorized path. Per-group `groupby.apply` is a known ~50x regression on GPU ingest workloads. The same hot-path discipline applies to counter/arc carry state and streaming resume.
 

@@ -15,7 +15,7 @@ paths:
 
 Always test changes and resolve issues before proceeding
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Do not assume something is working; run appropriate verification after implementing a feature, fixing issues, or making adjustments. If verification fails, stop and fix the issue before treating the work as done.
 

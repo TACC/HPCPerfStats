@@ -31,7 +31,7 @@ paths:
 
 Keep the web UI tutorial and metrics reference synchronized with the job list, search, navigation and Job Detail metrics/plots/tabs, and include explicit user value rationale for every data surface
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 When anything a researcher sees on the website changes (job list, search, navigation, Job Detail), update in the same task:
 

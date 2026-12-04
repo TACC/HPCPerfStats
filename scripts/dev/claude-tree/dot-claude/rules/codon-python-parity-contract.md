@@ -35,7 +35,7 @@ paths:
 
 Codon is canonical for sync_timedb/listend parse and update_metrics reductions; every behaviour lands on the Codon and CPython/NumPy twin in the same task with a registry row and a parity test
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Canonical path
 

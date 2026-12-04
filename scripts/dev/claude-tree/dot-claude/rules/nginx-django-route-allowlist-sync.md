@@ -13,7 +13,7 @@ paths:
 
 Keep nginx Gunicorn allowlist synced with Django root URLconf (proxy-only paths)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Production `proxy` nginx answers `/static/`, `/media/`, SPA shells under `/machine/` and `/pub/`, and `/favicon.ico` without involving Gunicorn. Every other request either matches an explicit Gunicorn allowlist in `services-conf/nginx-static-files.conf` (plus generated `nginx-api-route-allowlist.inc` for nested `/api/`) or nginx returns 404 immediately.
 

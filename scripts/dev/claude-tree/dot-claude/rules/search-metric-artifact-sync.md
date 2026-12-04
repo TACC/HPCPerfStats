@@ -15,7 +15,7 @@ paths:
 
 Keep Extended Search aligned with metrics, artifacts, and database-backed search contracts
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 When changing any job search parameter, derived metric, prewarmed artifact/table, or database-backed filter that users can search on, update the full Extended Search contract in the same task.
 

@@ -8,7 +8,7 @@ paths:
 
 Enforce correct Django migration numbering and dependencies
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 - Before creating a new migration file, inspect existing migration filenames in that app and find the highest numeric prefix.
 - Name the new migration with the next integer prefix (zero-padded to 4 digits), never by guessing.

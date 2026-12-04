@@ -14,7 +14,7 @@ paths:
 
 After monitor compile/test/dist verification, run make distclean in the build directory used
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 After you successfully run monitor Autotools verification in a directory that has a generated `Makefile` from `./configure`, run `make distclean` in that same directory before treating the work as done-unless the user explicitly asked to keep the configured tree or you still need that tree in the same turn for a follow-up step.
 

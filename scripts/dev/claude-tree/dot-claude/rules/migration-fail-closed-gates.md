@@ -8,7 +8,7 @@ paths:
 
 Migrations never NOTICE-and-skip required work; unmet gates raise so the migration stays unapplied and retries
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Django records a migration as applied as soon as its operations return without an error. A migration that hits an unmet precondition, prints a NOTICE and returns is recorded as done with its work missing, and no later `migrate` ever retries it.
 

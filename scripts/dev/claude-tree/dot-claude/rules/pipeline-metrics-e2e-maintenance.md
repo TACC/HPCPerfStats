@@ -7,7 +7,7 @@ paths:
 
 Keep pipeline metrics E2E aligned with metrics and ingest changes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 When changing metrics behavior, metric catalog entries, or ingest payload/typing
 that can affect derived metrics, update:

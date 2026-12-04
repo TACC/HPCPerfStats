@@ -26,7 +26,7 @@ paths:
 
 host_data is not a user-facing request-time source; use artifacts; exceptions for admin_monitor and host_plot
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `host_data` is a raw telemetry source. Treat it as a script/monitor/admin data source, not a user-facing request-time source.
 

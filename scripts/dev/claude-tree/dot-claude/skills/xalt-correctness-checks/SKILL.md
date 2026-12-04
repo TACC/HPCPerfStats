@@ -6,7 +6,7 @@ description: "Verify XALT facts against upstream sources"
 
 Verify XALT facts against upstream sources
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 - Whenever the assistant deals with `XALT` (setup, configuration, environment variables, linker wrapping, tracking behavior, CLI/config keys, or troubleshooting), verify correctness against:
   - https://github.com/xalt/
   - https://xalt.readthedocs.org/

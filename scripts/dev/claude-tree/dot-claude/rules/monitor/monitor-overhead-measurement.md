@@ -8,7 +8,7 @@ paths:
 
 Whole-machine overhead profile of the release RPM - headline numbers, leg design, collector sets, NOT_MEASURED, provenance
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
 `prepare_rpmbuild_dirs.sh --measure-overhead` path.

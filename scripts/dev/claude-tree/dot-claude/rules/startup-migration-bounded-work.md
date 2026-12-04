@@ -8,7 +8,7 @@ paths:
 
 Production django_startup migrate must be bounded; never run makemigrations in production
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `services-conf/django_startup.sh` runs under Compose `restart: always`. Anything that can exceed `statement_timeout` (or run for hours) crash-loops `web`.
 

@@ -8,7 +8,7 @@ paths:
 
 sync_timedb startup runs no archive snapshot; the queue orchestrator boot discover is the only startup archive walk
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Production coordinator is `run_sync_timedb_queue_orchestrator` (`sync-timedb-queue-orchestrator-contract.mdc`). Dual CLI `backlog`/`current`, a janitor startup heavy pass, and a MainThread boot snapshot before ingest do not exist. Empty job-store sidecars ≠ caught up - reconstruct from disk + Timescale + marks, then stream `fdfind`/`fd -X` GNU `stat` into ingest `ZADD` (`sync_timedb_job_discover` / `sync_timedb_job_reconstruct`). No GNU `find -printf` fallback.
 

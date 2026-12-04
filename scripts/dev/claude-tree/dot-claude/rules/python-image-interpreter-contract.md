@@ -41,7 +41,7 @@ paths:
 
 Dual ABI - GIL /opt/python3.14 (+ /usr/local) for web; baked /opt/python3.14t for pipeline; jemalloc both ways; no INI ABI switch
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Laws
 

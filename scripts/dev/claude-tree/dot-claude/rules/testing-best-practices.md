@@ -9,7 +9,7 @@ paths:
 
 Canonical testing pyramid, patterns, and pre-merge verification for HPCPerfStats
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Canonical testing guidance for backend (pytest), frontend (Vitest/RTL), and E2E (Playwright/compose). Complements `test-first-discipline.mdc`, `every-error-regression-test.mdc`, and layer-specific rules below.
 
