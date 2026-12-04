@@ -11,6 +11,7 @@ developer's isolated-commit.lockmodule cannot leak into the tests.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -191,6 +192,44 @@ class IsolatedCommitTest(Base):
     self.assertIn(
       "commit (isolated): change a", self.git("reflog", "-1", "HEAD").stdout
     )
+
+  def test_tracked_dir_replaced_by_nested_repo_becomes_gitlink(self):
+    """Regression: a copied tree swapped for a submodule stayed a tree.
+
+    With identical file contents ``git add -A`` saw no change, so the
+    commit kept the old tree instead of the submodule pointer.
+    """
+    os.makedirs(os.path.join(self.r, "sub"))
+    self.write("sub/f.txt", "same\n")
+    self.git("add", "sub")
+    self.git("commit", "-qm", "copied tree")
+    shutil.rmtree(os.path.join(self.r, "sub"))
+    sub = os.path.join(self.r, "sub")
+    sh("git", "init", "-q", sub, cwd=self.r, env=self.env)
+    self.write("sub/f.txt", "same\n")
+    sh("git", "add", "f.txt", cwd=sub, env=self.env)
+    sh(
+      "git",
+      "-c",
+      "user.email=t@x",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-qm",
+      "s",
+      cwd=sub,
+      env=self.env,
+    )
+    sub_head = sh(
+      "git", "rev-parse", "HEAD", cwd=sub, env=self.env
+    ).stdout.strip()
+    self.write(
+      ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n'
+    )
+    r = self.ic("-m", "submodule", "--", "sub", ".gitmodules")
+    self.assertEqual(r.returncode, 0, r.stderr)
+    entry = self.git("ls-tree", "HEAD", "sub").stdout.split()
+    self.assertEqual(entry[:3], ["160000", "commit", sub_head])
 
   def test_slot_is_sibling_worktree_and_reused(self):
     self.write("a.py", "a = 1\n")

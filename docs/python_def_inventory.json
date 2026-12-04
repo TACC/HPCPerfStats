@@ -63038,7 +63038,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 619,
+      "lineno": 634,
       "name": "commit_in_slot",
       "path": "scripts/dev/isolated_commit.py",
       "qualname": "commit_in_slot",
@@ -63053,7 +63053,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 713,
+      "lineno": 728,
       "name": "replay",
       "path": "scripts/dev/isolated_commit.py",
       "qualname": "replay",
@@ -63068,7 +63068,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 770,
+      "lineno": 785,
       "name": "publish",
       "path": "scripts/dev/isolated_commit.py",
       "qualname": "publish",
@@ -63083,7 +63083,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 882,
+      "lineno": 897,
       "name": "run",
       "path": "scripts/dev/isolated_commit.py",
       "qualname": "run",
@@ -63098,7 +63098,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 982,
+      "lineno": 997,
       "name": "main",
       "path": "scripts/dev/isolated_commit.py",
       "qualname": "main",
@@ -70763,7 +70763,7 @@
     "django_migrations": 100,
     "docs_scratch": 22,
     "monitor_read_only": 835,
-    "test_module": 13572,
+    "test_module": 13573,
     "test_tree": 1164,
     "vendored_third_party": 33
   },
@@ -70772,7 +70772,7 @@
     "/data/HPCPerfStats/HPCPerfStats/hpcperfstats-tools"
   ],
   "summary": {
-    "excluded": 16220,
+    "excluded": 16221,
     "excluded_by_reason": {
       "claude_config_staging": 133,
       "codon_compile_unit": 144,
@@ -70780,14 +70780,14 @@
       "django_migrations": 100,
       "docs_scratch": 22,
       "monitor_read_only": 835,
-      "test_module": 13572,
+      "test_module": 13573,
       "test_tree": 1164,
       "vendored_third_party": 33
     },
     "in_scope": 4717,
     "in_scope_failed": 0,
     "in_scope_ok": 4717,
-    "total_defs": 20937
+    "total_defs": 20938
   },
   "version": 1
 }
