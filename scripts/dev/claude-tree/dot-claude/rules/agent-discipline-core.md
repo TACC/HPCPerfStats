@@ -70,7 +70,7 @@ When your task matches a row, Read the rules it names before editing.
 | Test runners | `testing-doc-sync.md`, `compose-operator-terminal-commands.md` |
 | SPA views `JobDetail`/`JobList`/`Search`/`HostDetail`/`TypeDetail`, `JobListHeaderFilters`/`LayoutPub`/`NavLink` | `researcher-job-detail-doc-sync.md` |
 | Python ABI / pipeline interpreter | `python-image-interpreter-contract.md`, `immutable-image-ini-policy.md`, `process-title-and-pool-labels.md` |
-| Frontend test/prod build boundary changes | `frontend-prod-test-build-boundary.md`, `dockerignore-test-artifacts-sync.md`, `python-image-interpreter-contract.md` |
+| Frontend test/prod build boundary changes | `frontend-prod-test-build-boundary.md` |
 
 Hooks (same close discipline as implementation): writing a live plan counts as closeable work. The Stop hook enforces the chat close headings, the PLAN_TEMPLATE and operator-discovery command shape in the live disk plan file, and load proof for listed rules. The edit gate denies an edit until the rules its path triggers are loaded.
 
