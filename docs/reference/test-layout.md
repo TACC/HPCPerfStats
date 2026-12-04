@@ -60,6 +60,7 @@ Opt-in gates:
 | `tests/podman_compose_teardown.sh`             | Project-scoped `down -v --remove-orphans`; never a global prune                                              |
 | `tests/verify_podman_project_isolation.sh`     | Positive-control regression proving teardown does not remove unrelated Podman assets                         |
 | `tests/run_podman_development_stack_verify.sh` | Starts and verifies the isolated `hpcperfstats-dev` stack on unprivileged ports                              |
+| `tests/run_podman_container_acceptance.sh`     | Full container acceptance: the compose matrix, then the dev stack, then the isolation check, in sequence     |
 | `tests/pip_compose_test_extras_fallback.sh`    | Installs the Django, pytest, pytest-django and pytest-cov test floors when the editable install fails        |
 
 ## Test modules

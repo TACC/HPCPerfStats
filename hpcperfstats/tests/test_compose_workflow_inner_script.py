@@ -361,21 +361,29 @@ def test_db_inner_isolates_migrated_bytecode_and_bootstraps_test_tools():
 
 
 def test_container_gate_does_not_run_shared_compose_project_concurrently():
-  gate = _read(
-    ".unlazy/linux-rootless-podman-migration/gates/leaf-6-container-e2e.md"
-  )
+  """The acceptance runner chains its three steps; none runs in the background.
 
-  assert gate.count("CHECK:") == 1
-  assert gate.count("tests/run_all_compose_workflows.sh") == 1
+  Regression: this contract used to be asserted on a gitignored unlazy gate
+  ledger, so the test failed in every clean checkout once that ledger left the
+  tree. It now lives in a tracked runner.
+  """
+  runner = _read("tests/run_podman_container_acceptance.sh")
+  code = "\n".join(
+    line for line in runner.splitlines() if not line.lstrip().startswith("#")
+  )
+  chain = " ".join(code.split())
+
+  assert code.count("tests/run_all_compose_workflows.sh") == 1
   assert (
     "tests/run_all_compose_workflows.sh test_runs/linux_podman_all_compose.md && "
     "tests/run_podman_development_stack_verify.sh && "
     "tests/verify_podman_project_isolation.sh"
-  ) in gate
-  assert (
-    "tests/run_podman_development_stack_verify.sh && "
-    "tests/verify_podman_project_isolation.sh"
-  ) in gate
+  ) in chain
+  assert re.search(r"&\s*$|&\s*\n|\bwait\b", code.replace("&&", "")) is None
+  assert "set -euo pipefail" in code
+  assert os.access(
+    _REPO_ROOT / "tests/run_podman_container_acceptance.sh", os.X_OK
+  )
 
 
 @pytest.mark.parametrize("workflow_rel", _WORKFLOWS)
