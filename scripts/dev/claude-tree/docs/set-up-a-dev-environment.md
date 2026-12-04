@@ -121,7 +121,7 @@ Expected output: the three paths, with no error; `make -C .build-static check` a
 Development and test stacks run under rootless Podman, with every storage, cache and temporary path below `/data`.
 The Podman setup has root steps; they are the same as for a site install.
 
-**Do:**
+**Do:** set up rootless Podman, then the local Compose file and INI:
 
 1. Set up rootless Podman as in [Install rootless Podman](../../tutorials/install-hpcperfstats.md#step-1-install-rootless-podman), [Keep Podman storage under `/data`](../../tutorials/install-hpcperfstats.md#step-2-keep-podman-storage-under-data) and [Allocate subordinate IDs](../../tutorials/install-hpcperfstats.md#step-3-allocate-subordinate-ids-and-enable-linger), for your login account.
 
@@ -205,7 +205,7 @@ The hooks in `.claude/settings.json` run as your account on every prompt, edit, 
 > Read `.claude/settings.json` and every script under `.claude/hooks/` before you accept the trust dialog, and again after a pull that changes them.
 > Project settings and hooks run code on your host.
 
-**Do:**
+**Do:** install and configure Claude Code for the checkout:
 
 1. Install Claude Code 2.1.295 or later (tested with 2.1.335); 2.1.295 is the first release with the hook `onFailure` setting, and it includes the 2.1.84 fix for project settings that took effect before the trust dialog.
 
@@ -234,7 +234,7 @@ The hooks in `.claude/settings.json` run as your account on every prompt, edit, 
 The permission rules in `.claude/settings.json` (ask before a plain `git commit` or `--no-verify`, deny `git add -A`) are not a security boundary: they match command text, so forms such as `git -C <DIR> commit` or `sh -c '...'` pass them.
 The project PreToolUse Bash hook is the real commit check: it denies a plain `git commit` whenever `pre-commit` would stash other work.
 
-**Verify:**
+**Verify:** run these checks from the checkout:
 
 ```bash
 claude --version
