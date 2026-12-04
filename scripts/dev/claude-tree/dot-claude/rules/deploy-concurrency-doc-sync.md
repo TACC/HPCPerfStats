@@ -14,9 +14,9 @@ paths:
 
 Keep docs/reference/pipeline-configuration.md and docs/explanation/pipeline-concurrency.md aligned with INI pool/thread/NUMA/archive defaults, compose DB and memory limits, and pipeline concurrency code
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
-`docs/reference/pipeline-configuration.md` (every INI key and default, environment overrides, the PostgreSQL slot budget) and `docs/explanation/pipeline-concurrency.md` (how many threads, processes, connections and zstd workers each service runs, why the defaults are set there, and how archive seal / day-close work is sized and recovered) are the operator pages for pipeline sizing. Compose limits, GUCs and stop grace periods live in `docs/reference/compose-services.md`. When a change would make any statement on those pages wrong, update them **in the same task**. Write it per `docs-current-state-only.mdc` (current behaviour only, no changelog text).
+`docs/reference/pipeline-configuration.md` (every INI key and default, environment overrides, the PostgreSQL slot budget) and `docs/explanation/pipeline-concurrency.md` (how many threads, processes, connections and zstd workers each service runs, why the defaults are set there, and how archive seal / day-close work is sized and recovered) are the operator pages for pipeline sizing. Compose limits, GUCs and stop grace periods live in `docs/reference/compose-services.md`. When a change would make any statement on those pages wrong, update them in the same task. Write it per `docs-current-state-only.mdc` (current behaviour only, no changelog text).
 
 ## Trigger conditions
 
@@ -37,6 +37,6 @@ Keep docs/reference/pipeline-configuration.md and docs/explanation/pipeline-conc
 
 ## Overlap
 
-- `docs-current-state-only.mdc` — writing style for this doc.
-- `deploy-ini-with-code-no-phase-zero.mdc`, `immutable-image-ini-policy.mdc`, `hpcperfstats-ini-format.mdc` — INI deployment policy.
-- `readme-installation-sync.mdc` — the install tutorial links here for pool sizing and carries only the fresh-install minimum.
+- `docs-current-state-only.mdc` - writing style for this doc.
+- `deploy-ini-with-code-no-phase-zero.mdc`, `immutable-image-ini-policy.mdc`, `hpcperfstats-ini-format.mdc` - INI deployment policy.
+- `readme-installation-sync.mdc` - the install tutorial links here for pool sizing and carries only the fresh-install minimum.

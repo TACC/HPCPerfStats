@@ -11,17 +11,17 @@ paths:
 
 When adding or changing data/features, wire all affected layers and tests together
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 For any new metric, counter, summary field, route behavior, or user-visible plot/table value, treat implementation as a multi-layer contract change, not a single-file patch.
 
 ## Required wiring path
 
-- Update **source/contract layer** first (monitor payload assumptions, ingest typing, DB shape, route contract, or existing API schema).
-- Update **backend assembly layer** next (analysis aggregation, API serializers/builders, caching/invalidation hooks).
-- Update **frontend render layer** (React consumer, labels/tooltips, no-data surfaces, formatting policy).
-- Update **frontend stack wiring** per **`frontend-stack-wiring-contract.mdc`** when the change adds routes, hooks, or Orval-backed API usage.
-- Update **test coverage** in the same task:
+- Update source/contract layer first (monitor payload assumptions, ingest typing, DB shape, route contract, or existing API schema).
+- Update backend assembly layer next (analysis aggregation, API serializers/builders, caching/invalidation hooks).
+- Update frontend render layer (React consumer, labels/tooltips, no-data surfaces, formatting policy).
+- Update frontend stack wiring per `frontend-stack-wiring-contract.mdc` when the change adds routes, hooks, or Orval-backed API usage.
+- Update test coverage in the same task:
  - unit tests for transformation/priority logic,
  - API tests for response shape and fallback behavior,
  - required E2E suites when web behavior changes.
@@ -44,5 +44,5 @@ For any new metric, counter, summary field, route behavior, or user-visible plot
 ## Overlap
 
 - Complements `monitor-analysis-architecture-sync.mdc`, `variable-metadata-*.mdc`, `job-plot-artifacts-caching.mdc`, `web-pages-e2e-test-maintenance.mdc`, and pipeline E2E maintenance rules.
-- Complements **`frontend-stack-wiring-contract.mdc`** for SPA route, hook, and registry connections.
-- Complements **`update-metrics-job-listing-new-data-type.mdc`** when the feature adds `update_metrics`-driven work that must also update job candidate selection.
+- Complements `frontend-stack-wiring-contract.mdc` for SPA route, hook, and registry connections.
+- Complements `update-metrics-job-listing-new-data-type.mdc` when the feature adds `update_metrics`-driven work that must also update job candidate selection.

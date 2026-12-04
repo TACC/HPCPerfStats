@@ -16,6 +16,10 @@ paths:
   - "hpcperfstats-tools/**/README.md"
   - "hpcperfstats/**/README.md"
   - "hpcperfstats/tests/test_core_docs_drift_guard.py"
+  - "monitor/docs/explanation/**"
+  - "monitor/docs/how-to/**"
+  - "monitor/docs/reference/**"
+  - "monitor/docs/{how-to,explanation,reference}/**"
   - "scripts/**/README.md"
   - "services-conf/**/README.md"
   - "test_runs/**/README.md"
@@ -25,14 +29,14 @@ paths:
 
 Evergreen docs (READMEs, docs/index.md, tutorials, how-to, reference, explanation, monitor/docs quadrants) describe current code only; no changelog, history, or old-version text; ASCII plus the degree sign, micro sign and accented proper names; every claim is checked against code when edited
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 ## Scope
 
 Evergreen pages are reference documentation for the code as it is at `HEAD`:
 
 | Path | Notes |
-|------|-------|
+| --- | --- |
 | `README.md` | Landing page; content trigger `readme-installation-sync.mdc` |
 | `docs/index.md` | Docs map |
 | `docs/tutorials/**`, `docs/how-to/**`, `docs/reference/**`, `docs/explanation/**` | Every quadrant page |
@@ -42,18 +46,18 @@ Evergreen pages are reference documentation for the code as it is at `HEAD`:
 Exempt:
 
 - Records: `docs/history/**`, `docs/measurements/**`, `docs/plans/**` and the paper kits describe what was true at a date and are never rewritten to match new code (`docs-structure-and-style.mdc`).
-- `docs/reference/release-notes.md` is evergreen and append-only: exempt **only** from the current-state wording rows below (it records one-time cutovers); the character, paste-safety and verified-claim rules still apply.
+- `docs/reference/release-notes.md` is evergreen and append-only: exempt only from the current-state wording rows below (it records one-time cutovers); the character, paste-safety and verified-claim rules still apply.
 
-This rule governs **how** evergreen pages are written. Placement and moves: `docs-structure-and-style.mdc`. The sync rules govern **when** a code change must update a page.
+This rule governs how evergreen pages are written. Placement and moves: `docs-structure-and-style.mdc`. The sync rules govern when a code change must update a page.
 
 ## Don't / Do
 
 | Don't | Do |
-|-------|----|
+| --- | --- |
 | "Document history" / changelog tables, dated change rows | Nothing; `git log -- <file>` is the history |
-| "Previously X, now Y", "no longer", "used to", "was changed to", "since 2026-11-02 X runs …" | "X runs …" (state the current behaviour) |
+| "Previously X, now Y", "no longer", "used to", "was changed to", "since 2026-11-02 X runs ..." | "X runs ..." (state the current behaviour) |
 | Old defaults, removed options, removed tests, removed scripts or pages | Delete them; a one-time operator cutover goes in `docs/reference/release-notes.md` |
-| "After the fix …", "this change makes …", commit or plan IDs explaining why text changed | Describe how the system behaves; put rationale in the commit message |
+| "After the fix ...", "this change makes ...", commit or plan IDs explaining why text changed | Describe how the system behaves; put rationale in the commit message |
 | Version numbers copied from memory | Versions read from the pin that sets them (Dockerfile `ARG`, `pyproject.toml`, `package.json`, `docker-compose.defaults.yaml`) |
 | INI keys, defaults, script flags, test paths, log markers, service names written from memory | The exact spelling and value from code (`hpcperfstats/dbload/lib/conf_parser.py` `INI_OPTION_DEFAULTS`, `hpcperfstats.ini.example`, argparse/usage, `grep` for the log string) |
 | Guessing when code is unclear | Leave the claim and ask the user |
@@ -70,7 +74,7 @@ Code that still reads an older on-disk format (for example legacy `.tar.gz` arch
 
 ## Overlap
 
-- `docs-structure-and-style.mdc` (and `monitor-docs-structure-and-style.mdc` in the monitor tree) — placement, records vs evergreen, templates, moves.
-- `no-dead-code-or-stale-comments.mdc` — same principle for code comments.
-- `feature-removal-doc-sweep.mdc` — removing a user-visible feature sweeps these docs in the same task.
-- `readme-installation-sync.mdc`, `researcher-job-detail-doc-sync.mdc`, `deploy-concurrency-doc-sync.mdc`, `design-document-sync.mdc`, `testing-doc-sync.mdc` — per-doc content triggers.
+- `docs-structure-and-style.mdc` (and `monitor-docs-structure-and-style.mdc` in the monitor tree) - placement, records vs evergreen, templates, moves.
+- `no-dead-code-or-stale-comments.mdc` - same principle for code comments.
+- `feature-removal-doc-sweep.mdc` - removing a user-visible feature sweeps these docs in the same task.
+- `readme-installation-sync.mdc`, `researcher-job-detail-doc-sync.mdc`, `deploy-concurrency-doc-sync.mdc`, `design-document-sync.mdc`, `testing-doc-sync.mdc` - per-doc content triggers.

@@ -20,21 +20,21 @@ paths:
 
 Contract between monitor host_data events and frontend variable metadata
 
-`host_data.event` strings are defined by the HPCPerfStats **monitor** (`HPCPerfStats/monitor/src/*.c` / `*.h` schema `KEYS` macros) and optional ingest renaming (for example AMD DF channels as `MBW_CHANNEL_*` in `hpcperfstats/dbload/lib/sync_timedb_parsing.py`).
+`host_data.event` strings are defined by the HPCPerfStats monitor (`HPCPerfStats/monitor/src/*.c` / `*.h` schema `KEYS` macros) and optional ingest renaming (for example AMD DF channels as `MBW_CHANNEL_*` in `hpcperfstats/dbload/lib/sync_timedb_parsing.py`).
 
 ## Canonical UI map
 
-- **Generated module:** `hpcperfstats/site/frontend/src/utils/variableMetadataMonitorEvents.ts`  
-  Export: `MONITOR_EVENT_METADATA` — each key is an event name; each value is `{ description: string }`.
-- **Generator:** `hpcperfstats/site/frontend/src/utils/generate-variable-metadata-monitor-events.py`  
-  Run from repo root:  
+- Generated module: `hpcperfstats/site/frontend/src/utils/variableMetadataMonitorEvents.ts`
+  Export: `MONITOR_EVENT_METADATA` - each key is an event name; each value is `{ description: string }`.
+- Generator: `hpcperfstats/site/frontend/src/utils/generate-variable-metadata-monitor-events.py`
+  Run from repo root:
   `python3 hpcperfstats/site/frontend/src/utils/generate-variable-metadata-monitor-events.py`
-- **Merged export:** `hpcperfstats/site/frontend/src/utils/variableMetadata.ts`  
+- Merged export: `hpcperfstats/site/frontend/src/utils/variableMetadata.ts`
   Merges `MONITOR_EVENT_METADATA` with job accounting and derived-metric entries (later keys override monitor text when both exist).
 
 ## Required actions when changing the monitor
 
-**Do not edit** `HPCPerfStats/monitor/` under normal workspace guardrails. When monitor changes **are** approved and merged:
+Do not edit `HPCPerfStats/monitor/` under normal workspace guardrails. When monitor changes are approved and merged:
 
 1. If new `KEYS` / `ARM_IMC_KEYS` / `CPU_COUNTER_METRICS_KEYS` / NFS `EVENT_KEYS` / `BYTE_KEYS` / `XPRT_KEYS` event names are added, or ingest maps new counter aliases into `host_data.event`, update the generator if needed (extra names, or `DESC` entries in the script for clarity).
 2. Regenerate `variableMetadataMonitorEvents.ts` with the command above.
@@ -45,6 +45,6 @@ Contract between monitor host_data events and frontend variable metadata
 
 ## Overlap
 
-- Complements `monitor-analysis-architecture-sync.mdc` (analysis must follow monitor typenames). This rule is the **UI/tooltip contract** for raw and renamed **event** names.
-- **`variable-metadata-cross-source-sync.mdc`** — full matrix (summary metrics, derived metrics, docs).
+- Complements `monitor-analysis-architecture-sync.mdc` (analysis must follow monitor typenames). This rule is the UI/tooltip contract for raw and renamed event names.
+- `variable-metadata-cross-source-sync.mdc` - full matrix (summary metrics, derived metrics, docs).
 - Workspace guardrails: monitor sources remain read-only unless the user explicitly allows edits.

@@ -46,14 +46,30 @@ Attributes:
   RELOCATIONS (tuple[tuple[str, str, str], ...]): ``(tree, old_prefix,
     new_prefix)`` path relocations, first match wins; tree ``*`` applies
     to both trees.
+  _SENTINEL_PATHS (tuple[str, ...]): Sentinel-handling files the
+    agent-discipline-core ingest table routed to codon parity.
+  _API (str): Machine API module path shared by two table-only triggers.
+  _DOCKERIGNORE_TEST (str): Dockerignore drift test shared by two triggers.
+  _DEPLOY_DOCS (str): Deploy doc glob shared by three INI rules.
+  TABLE_ONLY_TRIGGERS (dict[str, tuple[str, ...]]): Rule -> paths that
+    only the agent-discipline-core path tables named (no ``.mdc`` glob, no
+    router entry); merged into the router index so those rules keep
+    loading on them after the tables are removed.
   RULE_DIR_TARGET (str): Relocated prefix that holds rule files (``.mdc``
     becomes ``.md`` there).
+  MIGRATION_MAP (str): Checkout-relative clause map whose reviewed rows
+    mark triaged outputs (see :func:`triaged_outputs`).
+  _spec (ModuleSpec): Import spec of ``semantic_reduce.py``.
+  semantic_reduce (ModuleType): ``semantic_reduce.py`` beside this script;
+    its ``reduce`` is applied to every written file.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import functools
+import importlib.util
 import itertools
 import json
 import re
@@ -93,7 +109,63 @@ RELOCATIONS = (
   ("*", "cursor-rules/", ".claude/rules/**/"),
   ("*", ".cursor/", ".claude/"),
 )
+_SENTINEL_PATHS = (
+  "hpcperfstats/lib/monitor_sentinel.py",
+  "hpcperfstats/dbload/lib/sync_timedb_parsing.py",
+  "hpcperfstats/dbload/codon/feed_collapse.py",
+  "hpcperfstats/dbload/codon/feed_collapse_capi.py",
+  "hpcperfstats/dbload/codon/pyext_ft_init.c",
+  "hpcperfstats/dbload/lib/monitor_mark_side_ingest.py",
+  "hpcperfstats/dbload/lib/ingest_coverage.py",
+  "hpcperfstats/dbload/lib/host_data_jstamp_delta_repair.py",
+  "hpcperfstats/analysis/metrics/lib/columnar/jobframe.py",
+  "hpcperfstats/analysis/metrics/lib/sentinel_*.py",
+  "hpcperfstats/analysis/metrics/lib/metrics.py",
+  "hpcperfstats/site/lib/machine/admin_monitor_telemetry_health.py",
+  "hpcperfstats/tests/test_host_data_value_reader_sentinel_gate.py",
+  "hpcperfstats/tests/test_sentinel_parse_delta.py",
+)
+_API = "hpcperfstats/site/lib/machine/api.py"
+_DOCKERIGNORE_TEST = "hpcperfstats/tests/test_dockerignore_test_artifacts.py"
+_DEPLOY_DOCS = "docs/DEPLOY*.md"
+TABLE_ONLY_TRIGGERS: dict[str, tuple[str, ...]] = {
+  "codon-python-parity-contract.mdc": _SENTINEL_PATHS,
+  "api-breaking-change-contract.mdc": (_API,),
+  "openapi-spa-wire-validation-contract.mdc": (_API,),
+  "no-cdn-in-production.mdc": (
+    "hpcperfstats/analysis/metrics/tests/test_bokeh*.py",
+  ),
+  "python-image-interpreter-contract.mdc": (_DOCKERIGNORE_TEST,),
+  "frontend-prod-test-build-boundary.mdc": (_DOCKERIGNORE_TEST,),
+  "dockerignore-test-artifacts-sync.mdc": (
+    "hpcperfstats/tests/test_dockerfile_jemalloc_cpython.py",
+    "hpcperfstats/tests/test_dockerfile_python_deps_cache.py",
+    "hpcperfstats/tests/test_dockerfile_mkl_source_stack.py",
+  ),
+  "no-production-env-for-ini-config.mdc": ("docker-compose.yaml.example",),
+  "immutable-image-ini-policy.mdc": (
+    "docker-compose.yaml.example",
+    _DEPLOY_DOCS,
+  ),
+  "docker-compose-settings-example-sync.mdc": (
+    "services-conf/resolve_proxy_ssl_certs_dir.py",
+  ),
+  "docs-current-state-only.mdc": (
+    "monitor/docs/{how-to,explanation,reference}/**",
+  ),
+  "deploy-ini-with-code-no-phase-zero.mdc": (_DEPLOY_DOCS,),
+  "hpcperfstats-ini-format.mdc": (_DEPLOY_DOCS,),
+}
 RULE_DIR_TARGET = ".claude/rules/"
+MIGRATION_MAP = "docs/history/cursor-rule-migration-map.tsv"
+_spec = importlib.util.spec_from_file_location(
+  "semantic_reduce", Path(__file__).resolve().parent / "semantic_reduce.py"
+)
+semantic_reduce = sys.modules.setdefault(
+  "semantic_reduce", importlib.util.module_from_spec(_spec)
+)
+if not hasattr(semantic_reduce, "reduce"):
+  _spec.loader.exec_module(semantic_reduce)
 
 
 @dataclass
@@ -614,6 +686,14 @@ def load_router(checkout: Path) -> dict[str, dict[str, list[str]]]:
           ("docs", entry.get("docs") or []),
         ):
           slot[key] += [v for v in values if v not in slot[key]]
+  for rule, globs in TABLE_ONLY_TRIGGERS.items():
+    slot = index.setdefault(
+      rule,
+      {"patterns": [], "exact": [], "monitor_patterns": [], "docs": []},
+    )
+    for glob in globs:
+      key = "patterns" if any(c in glob for c in "*?[{") else "exact"
+      slot[key] += [] if glob in slot[key] else [glob]
   return index
 
 
@@ -623,10 +703,13 @@ def restrict(
   monitor_world: bool,
   files: list[str],
   dirs: list[str],
+  keep_monitor: bool = False,
 ) -> tuple[list[str], str]:
   """Keep a Claude glob on its tree's side of the container/monitor split.
 
-  Container: globs under ``monitor/`` are dropped; a ``**/x`` glob that
+  Container: globs under ``monitor/`` are dropped unless ``keep_monitor``
+  (the monitor tree has no same-named rule, so the old dual-workspace hook
+  fell back to the container copy there); a ``**/x`` glob that
   matches a tracked ``monitor/`` file is rewritten to explicit top-level
   dirs. Monitor: globs under ``monitor/`` (or the monitor rule dir) stay;
   ``**`` becomes ``monitor/**`` and ``**/x`` becomes ``monitor/**/x``; a
@@ -642,6 +725,8 @@ def restrict(
       monitor-relative).
     files (list[str]): Tracked checkout-relative paths.
     dirs (list[str]): Top-level dirs for the container rewrite.
+    keep_monitor (bool): Container rule with no monitor copy; its explicit
+      ``monitor/`` globs stay.
 
   Returns:
     tuple[list[str], str]: Resulting globs and a change tag (``""`` when
@@ -650,12 +735,14 @@ def restrict(
   Examples:
     >>> restrict("monitor/src/**", "container", False, [], [])
     ([], 'monitor-excluded')
+    >>> restrict("monitor/docs/**", "container", False, [], [], True)
+    (['monitor/docs/**'], '')
     >>> restrict("**/x.c", "monitor", True, [], [])
     (['monitor/**/x.c'], 'restricted-to-monitor')
   """
   if tree == CONTAINER:
     if glob.startswith("monitor/"):
-      return [], "monitor-excluded"
+      return ([glob], "") if keep_monitor else ([], "monitor-excluded")
     if glob.startswith("**/") and any(
       glob_match(glob, f) for f in files if f.startswith("monitor/")
     ):
@@ -716,6 +803,7 @@ def convert_paths(
   slot: dict[str, list[str]],
   files: list[str],
   dirs: list[str],
+  keep_monitor: bool = False,
 ) -> tuple[list[str], list[str], list[str], list[str]]:
   """Compute a rule's Claude ``paths:`` from its globs and router patterns.
 
@@ -729,6 +817,7 @@ def convert_paths(
       (empty dict when unrouted).
     files (list[str]): Tracked checkout-relative paths.
     dirs (list[str]): Top-level dirs for the container rewrite.
+    keep_monitor (bool): Passed to :func:`restrict`.
 
   Returns:
     tuple[list[str], list[str], list[str], list[str]]: Sorted paths, the
@@ -777,7 +866,7 @@ def convert_paths(
     )
     out: list[str] = []
     for g in widened:
-      kept, tag = restrict(g, src.tree, world, files, dirs)
+      kept, tag = restrict(g, src.tree, world, files, dirs, keep_monitor)
       out += kept
       ptags |= {tag} - {""}
     paths.update(out)
@@ -806,11 +895,13 @@ def import_lines(docs: list[str], dest: str) -> list[str]:
   return sorted("@" + "../" * (dest.count("/") + 1) + d for d in docs)
 
 
-def render(conv: Converted) -> str:
+def render(conv: Converted, reduced: bool = True) -> str:
   """Render a converted rule or skill file.
 
   Args:
     conv (Converted): Conversion result.
+    reduced (bool): Apply ``semantic_reduce.reduce`` (presentation-only
+      token reduction) to the text; false gives the plain conversion.
 
   Returns:
     str: File text (frontmatter, ``# Title``, description paragraph, body,
@@ -830,6 +921,9 @@ def render(conv: Converted) -> str:
     ... )
     >>> render(Converted(s, "rule", "rules/a-b.md", paths=["x/**"]))
     '---\\npaths:\\n  - "x/**"\\n---\\n# A B\\n\\nDesc.\\n\\nBody\\n'
+    >>> s.body = "**Body**\\n"
+    >>> render(Converted(s, "skill", "skills/a-b/SKILL.md"))[-5:]
+    'Body\\n'
   """
   src = conv.source
   head = ""
@@ -849,7 +943,8 @@ def render(conv: Converted) -> str:
     parts.append(body + "\n")
   if conv.imports:
     parts.append("".join(f"{line}\n" for line in conv.imports))
-  return head + "\n".join(parts)
+  text = head + "\n".join(parts)
+  return semantic_reduce.reduce(text) if reduced else text
 
 
 def convert(checkout: Path, files: list[str] | None = None) -> list[Converted]:
@@ -906,7 +1001,8 @@ def convert(checkout: Path, files: list[str] | None = None) -> list[Converted]:
         conv = Converted(src, "skill", f"skills/{skill}/SKILL.md")
         conv.tags = ["skill"]
       else:
-        paths, raw, tags, notes = convert_paths(src, slot, files, dirs)
+        keep = not (checkout / MONITOR_SRC / mdc.name).is_file()
+        paths, raw, tags, notes = convert_paths(src, slot, files, dirs, keep)
         if not paths:
           paths = [MONITOR_SCOPE] if tree == MONITOR else [*PRODUCT_FALLBACK]
           tags = sorted({*tags, "fallback-scope"})
@@ -920,15 +1016,24 @@ def convert(checkout: Path, files: list[str] | None = None) -> list[Converted]:
   return results
 
 
-def write_tree(results: list[Converted], out: Path) -> None:
+def write_tree(
+  results: list[Converted],
+  out: Path,
+  skip: frozenset[str] = frozenset(),
+  reduced: bool = True,
+) -> None:
   """Write rule and skill files, removing stale converter output first.
 
   Removes every ``rules/**/*.md`` except ``README.md`` and each skill dir
-  this run writes, so reruns are exact.
+  this run writes, so reruns are exact. Paths in ``skip`` (relative to
+  ``out``) are neither removed nor written, so triaged files survive.
 
   Args:
     results (list[Converted]): Output of :func:`convert`.
     out (Path): Staged ``.claude`` directory (``dot-claude``).
+    skip (frozenset[str]): Output paths to leave untouched
+      (:func:`triaged_outputs`).
+    reduced (bool): Write reduced text (see :func:`render`).
 
   Returns:
     None
@@ -943,14 +1048,54 @@ def write_tree(results: list[Converted], out: Path) -> None:
   rules = out / "rules"
   if rules.is_dir():
     for f in rules.rglob("*.md"):
-      if f.name != "README.md":
+      if f.name != "README.md" and str(f.relative_to(out)) not in skip:
         f.unlink()
   for conv in results:
+    if conv.dest in skip:
+      continue
     path = out / conv.dest
     if conv.kind == "skill" and path.parent.is_dir():
       shutil.rmtree(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(conv), encoding="utf-8")
+    path.write_text(render(conv, reduced), encoding="utf-8")
+
+
+def triaged_outputs(checkout: Path) -> frozenset[str]:
+  """Staged files whose source has a reviewed destination in the clause map.
+
+  Triage rewrites (or merges away) those files on purpose, so only the
+  untriaged rest must still equal a fresh conversion. Triage may also
+  create a file with no converter source of its own (a ``dest_ref``).
+
+  Args:
+    checkout (Path): Git checkout root.
+
+  Returns:
+    frozenset[str]: Paths relative to the staged ``.claude`` dir.
+
+  Examples:
+    >>> "rules/agent-discipline-core.md" in triaged_outputs(CHECKOUT)
+    True
+  """
+  with (checkout / MIGRATION_MAP).open(newline="", encoding="utf-8") as fh:
+    rows = list(csv.DictReader(fh, delimiter="\t"))
+  sources = {r["source"] for r in rows if r["destination"] != "pending"}
+  out = {
+    r["dest_ref"].split("#", 1)[0].removeprefix(".claude/")
+    for r in rows
+    if r["destination"] in {"rule", "skill"}
+    and r["dest_ref"].startswith(".claude/")
+  }
+  for src in sources:
+    stem = src.rsplit("/", 1)[-1].removesuffix(".mdc")
+    if src.startswith(f"{CONTAINER_SRC}/"):
+      out |= {f"rules/{stem}.md", f"skills/{stem}/SKILL.md"}
+    elif src.startswith(f"{MONITOR_SRC}/"):
+      out |= {
+        f"rules/monitor/{stem}.md",
+        f"skills/{SKILL_COLLISION_PREFIX}{stem}/SKILL.md",
+      }
+  return frozenset(out)
 
 
 def changed(results: list[Converted]) -> list[Converted]:
@@ -1068,7 +1213,8 @@ def main(argv: list[str] | None = None) -> int:
   """Run the converter: write the staged tree and the report.
 
   Args:
-    argv (list[str] | None): CLI arguments (``--out``, ``--report``);
+    argv (list[str] | None): CLI arguments (``--out``, ``--report``,
+      ``--skip-triaged`` to leave :func:`triaged_outputs` untouched);
       ``None`` reads ``sys.argv``.
 
   Returns:
@@ -1087,9 +1233,11 @@ def main(argv: list[str] | None = None) -> int:
   ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
   ap.add_argument("--report", type=Path, default=DEFAULT_REPORT)
+  ap.add_argument("--skip-triaged", action="store_true")
   args = ap.parse_args(argv)
   results = convert(CHECKOUT)
-  write_tree(results, args.out)
+  skip = triaged_outputs(CHECKOUT) if args.skip_triaged else frozenset()
+  write_tree(results, args.out, skip)
   args.report.parent.mkdir(parents=True, exist_ok=True)
   args.report.write_text(report(results), encoding="utf-8")
   diff = changed(results)

@@ -7,15 +7,15 @@ paths:
 
 Pointer to agent-discipline-core and implementation-review-workflow (do not duplicate close gate)
 
-**Activation:** `alwaysApply: false` — superseded for close discipline by **`agent-discipline-core.mdc`** and **`plan-completion-gate.mdc`**. Read **`implementation-review-workflow.mdc`** when implementing. This file is a **Related rules index** only.
+Activation: `alwaysApply: false` - superseded for close discipline by `agent-discipline-core.mdc` and `plan-completion-gate.mdc`. Read `implementation-review-workflow.mdc` when implementing. This file is a Related rules index only.
 
 ## Related rules (cross-links)
 
-Use these during **plan**, **implement**, **self-review**, and **verification** — do not restate their full text here.
+Use these during plan, implement, self-review, and verification - do not restate their full text here.
 
 | Rule | When to consult |
-|------|-----------------|
-| [agent-discipline-core.mdc](agent-discipline-core.mdc) | **Always-on control plane** — task router, pre-close checklist, dual registration |
+| --- | --- |
+| [agent-discipline-core.mdc](agent-discipline-core.mdc) | Always-on control plane - task router, pre-close checklist, dual registration |
 | [plan-completion-gate.mdc](plan-completion-gate.mdc) | Close sequence before "done" (all non-trivial code changes) |
 | [plan-creation-contract.mdc](plan-creation-contract.mdc) | Plan authoring structure and completion bar |
 | [plan-template-enforcement.mdc](plan-template-enforcement.mdc) | PLAN_TEMPLATE alignment |
@@ -56,7 +56,7 @@ Use these during **plan**, **implement**, **self-review**, and **verification** 
 | [monitor-xpum-integration.mdc](monitor-xpum-integration.mdc) | Intel PVC / XPU Manager (`intel_gpu`) |
 | [monitor-arm-direct-perf.mdc](monitor-arm-direct-perf.mdc) | Grace / aarch64 direct perf readers: scaled reads, never pinned, D1 keys and widths |
 | [monitor-x86-direct-perf.mdc](monitor-x86-direct-perf.mdc) | Intel / AMD x86 direct perf readers (core, IMC / HBM / DF, RAPL): no PMU library, no MSR, never pinned, verified event rows, sentinels, D6 sharing keys |
-| [monitor-cursor-rules-sync.mdc](monitor-cursor-rules-sync.mdc) | Edit both `.cursor/rules/` and `monitor/cursor-rules/`; **`cp` hooks.json** after hook/rule registration |
+| [monitor-cursor-rules-sync.mdc](monitor-cursor-rules-sync.mdc) | Edit both `.cursor/rules/` and `monitor/cursor-rules/`; `cp` hooks.json after hook/rule registration |
 | [python-venv-enforcement.mdc](python-venv-enforcement.mdc) | Python tooling: repo `.venv` |
 | [workspace-single-cursor-directory.mdc](workspace-single-cursor-directory.mdc) | Single `<workspace_root>/.cursor/`; real-file `hooks.json` (not symlink) |
 | [monitor-overhead-measurement.mdc](monitor-overhead-measurement.mdc) | Overhead profile harness (`measurement/`, `--measure-overhead`): release RPM only, paired blocks, NOT_MEASURED |
@@ -68,10 +68,10 @@ Use these during **plan**, **implement**, **self-review**, and **verification** 
 
 ## Workflow summary
 
-1. **Clarify** — ask when ambiguous; read owning code first.
-2. **Plan** — per **`plan-creation-contract.mdc`** / **`PLAN_TEMPLATE.md`** for non-trivial work.
-3. **Implement** — match conventions; Read triggered domain rules before editing.
-4. **Verify** — per **`global-testing-discipline.mdc`** and monitor dual-verify rules.
-5. **Close** — per **`plan-completion-gate.mdc`** (Agent rule dispatch → Code cleanup pass with the `awesome-code-cleanup` skill → Final code review → Post-implementation review).
+1. Clarify - ask when ambiguous; read owning code first.
+2. Plan - per `plan-creation-contract.mdc` / `PLAN_TEMPLATE.md` for non-trivial work.
+3. Implement - match conventions; Read triggered domain rules before editing.
+4. Verify - per `global-testing-discipline.mdc` and monitor dual-verify rules.
+5. Close - per `plan-completion-gate.mdc` (Agent rule dispatch -> Code cleanup pass with the `awesome-code-cleanup` skill -> Final code review -> Post-implementation review).
 
-If the monitor plan implies consumer changes, add **Consumer follow-up plan** per **monitor-consumer-side-plan** (even when implementing monitor-only in this session).
+If the monitor plan implies consumer changes, add Consumer follow-up plan per monitor-consumer-side-plan (even when implementing monitor-only in this session).

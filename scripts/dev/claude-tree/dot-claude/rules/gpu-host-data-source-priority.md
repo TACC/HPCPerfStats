@@ -13,28 +13,28 @@ paths:
 
 Keep GPU job-detail metrics aligned with monitor host_data source precedence
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 GPU-derived job-detail fields (including `gpu_count`, utilization summaries, and Resources inventory) must follow monitor-emitted `host_data.type` contracts and a deterministic source precedence.
 
 ## Source precedence contract
 
 - Prefer `nvidia_gpu` when present; otherwise `amd_gpu`; otherwise `intel_gpu` (monitor PVC/XPUM path) for equivalent GPU summary fields.
-- Do **not** merge NVIDIA, AMD, and Intel streams into a mixed synthetic GPU type for a single field unless a feature explicitly requires mixed-vendor aggregation and tests are added.
+- Do not merge NVIDIA, AMD, and Intel streams into a mixed synthetic GPU type for a single field unless a feature explicitly requires mixed-vendor aggregation and tests are added.
 - For newly added GPU summary statistics from monitor payloads, wire the same precedence into analysis (`gpu_job_detail_summary.py`, metrics classes), API assembly, and UI rendering in the same task.
 
 ## Per-device identity (`host_data.dev`)
 
-- GPU ingest must **retain** monitor `dev` through collapse and Timescale insert (`unique_together` includes `dev`; empty → `''`, never NULL for uniqueness).
-- Analysis and Job Detail inventory group by `(host, dev)`. Summary / node-level plots sum across `dev` per sample (`ColumnarJobTable.get_aggregate`). **Exception:** GPU roofline scatter uses `ColumnarJobTable.get_aggregate(..., group_by_dev=True)` so each point is one `(host, dev, time)` sample (not a host-wide sum of devices). CPU roofline stays host×time. The navy roof curve remains host-level (`host_roofline_peak`).
-- `gpu_count` is a **node** count: collapse uses **MAX** across duplicate emits (never SUM of per-device copies of N → N²).
-- Legacy rows with empty `dev` are node aggregates — UI must not claim one row per GPU. On GPU roofline, empty `dev` is still one scatter bucket (`''`). On a host that also has per-device rows of the same events, the GPU stats (`FrameIndex.gpu_group_stats`, `reduce_gpu_agg_to_util_stats`) drop the `''` rows, so they never count as one more GPU.
+- GPU ingest must retain monitor `dev` through collapse and Timescale insert (`unique_together` includes `dev`; empty -> `''`, never NULL for uniqueness).
+- Analysis and Job Detail inventory group by `(host, dev)`. Summary / node-level plots sum across `dev` per sample (`ColumnarJobTable.get_aggregate`). Exception: GPU roofline scatter uses `ColumnarJobTable.get_aggregate(..., group_by_dev=True)` so each point is one `(host, dev, time)` sample (not a host-wide sum of devices). CPU roofline stays hostxtime. The navy roof curve remains host-level (`host_roofline_peak`).
+- `gpu_count` is a node count: collapse uses MAX across duplicate emits (never SUM of per-device copies of N -> N²).
+- Legacy rows with empty `dev` are node aggregates - UI must not claim one row per GPU. On GPU roofline, empty `dev` is still one scatter bucket (`''`). On a host that also has per-device rows of the same events, the GPU stats (`FrameIndex.gpu_group_stats`, `reduce_gpu_agg_to_util_stats`) drop the `''` rows, so they never count as one more GPU.
 - Per-host GPU count: `ColumnarJobTable.gpu_count_by_host` (affinity `gpu_list`, else `max(gpu_count, util devices)`) is the one rule; `gpu_count_total` sums it, and the Summary GPU util y-axis top is its largest host x 100.
 - `max_gpu_power` is the peak of one GPU (`gpu_group_stats` vmax), not the peak of a host's device mean.
 
 ## DCGM blank-family sentinels
 
-- NVIDIA DCGM blank-family values (`DCGM_FP64_BLANK` / `DCGM_INT64_BLANK` and offsets; see `hpcperfstats/lib/dcgm_blank.py` mirroring `dcgm_structs.h`) are **missing telemetry**, not real watts/%/bitmasks.
+- NVIDIA DCGM blank-family values (`DCGM_FP64_BLANK` / `DCGM_INT64_BLANK` and offsets; see `hpcperfstats/lib/dcgm_blank.py` mirroring `dcgm_structs.h`) are missing telemetry, not real watts/%/bitmasks.
 - Reject blanks before sum/mean/max/OR in analysis, job-detail, plots, and nvidia ingest collapse. Soft clamps without blank semantics are forbidden. Columnar GPU readers share one per-row gate, `FrameIndex._gpu_usable` (no blank, affinity device), applied before the device mean in `_pivot_rows` (pivot and cluster grids), in `raw_rows` (`job_value_mean`) and in `gpu_group_stats`; `get_aggregate` applies blank and affinity filters to GPU types at both grains. GPU `job_value_mean` callers pass `reject_dcgm_blank=True`. Regression: `test_gpu_reader_gates.py`.
 - Clock-throttle decode must not print `unknown (0x…)` for blank or no-known-bit garbage masks.
 
@@ -58,5 +58,5 @@ GPU-derived job-detail fields (including `gpu_count`, utilization summaries, and
 
 ## Overlap
 
-- `host-data-value-sentinel-contract.mdc` — monitor value sentinels (`value < 0`) are a separate, catalog-wide convention from the DCGM blank-family sentinels above; GPU readers apply both.
+- `host-data-value-sentinel-contract.mdc` - monitor value sentinels (`value < 0`) are a separate, catalog-wide convention from the DCGM blank-family sentinels above; GPU readers apply both.
 - Complements `monitor-analysis-architecture-sync.mdc` (host_data type contracts) and `variable-metadata-monitor-contract.mdc` (counter/event naming contract).

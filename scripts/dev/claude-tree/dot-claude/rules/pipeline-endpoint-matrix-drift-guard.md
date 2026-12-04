@@ -10,7 +10,7 @@ paths:
 
 Keep pipeline endpoint Playwright matrix synced with Django routes
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 When changing Django URL routes, API endpoint behavior, or route-level auth/status
 contracts used by pipeline endpoint smoke tests, update:
@@ -48,4 +48,4 @@ in the same task.
 
 ## Overlap
 
-- **`nginx-django-route-allowlist-sync.mdc`** — when root **`urlpatterns`** change, production **`proxy`** nginx allowlisted **`location`** blocks must stay aligned ( **`services-conf/nginx-static-files.conf`** ); pipeline matrix alone does not update nginx.
+- `nginx-django-route-allowlist-sync.mdc` - when root `urlpatterns` change, production `proxy` nginx allowlisted `location` blocks must stay aligned ( `services-conf/nginx-static-files.conf` ); pipeline matrix alone does not update nginx.

@@ -13,13 +13,13 @@ paths:
 
 LAW - never fix a problem by turning off, bypassing, downgrading or removing working functionality without asking the user first (AskUserQuestion); fix the root cause
 
-**Activation:** `alwaysApply: false` - routed for every bug / stall / crash / fix prompt and every product-code edit (`agent-discipline-core.mdc` task router and Implementation habits, `hook_task_router.py` `surgical_bug_fix`, `hpc_claude_hooks.py` `BUG_RULES`). Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - routed for every bug / stall / crash / fix prompt and every product-code edit (`agent-discipline-core.mdc` task router and Implementation habits, `hook_task_router.py` `surgical_bug_fix`, `hpc_claude_hooks.py` `BUG_RULES`). Triggered rules are mandatory, not optional.
 
 ## Law
 
 A fix restores or keeps what the system does. It never makes the system do less to avoid a problem.
 
-Before any change that **removes utility**, stop and ask the user with **AskUserQuestion**. Put in the question:
+Before any change that removes utility, stop and ask the user with AskUserQuestion. Put in the question:
 
 - the root cause, as far as it is known, and whether it was reproduced;
 - the utility that would be lost;
@@ -30,7 +30,7 @@ Do not commit or push such a change until the user answers. A user decision reco
 ## What counts as removing utility
 
 | Don't (without asking) | Do |
-|------------------------|----|
+| --- | --- |
 | A guard that sends a component down its disabled / fallback / reference path when a condition is detected (e.g. a Codon bridge reporting `status=disabled` because another runtime is loaded) | Remove the condition: fix the build, loading, packaging or code that creates it |
 | Catch-and-fallback to a slower or reference implementation (CPython / NumPy twin, no-cache, serial) on a production path | Make the fast path correct; the twin stays the parity reference, not a crash shield |
 | Setting a feature flag, env var or INI default to off; lowering a pool size, limit or timeout to dodge a failure | Find why the full setting fails and fix that |

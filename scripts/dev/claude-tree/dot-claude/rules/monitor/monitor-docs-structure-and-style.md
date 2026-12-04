@@ -10,20 +10,20 @@ paths:
 
 Where a new or moved monitor doc goes (monitor/docs quadrant directories, evergreen vs record), which template it starts from, and the pins (EXTRA_DIST, make check, router, inbound links) a monitor doc move must update in the same commit
 
-**Activation:** `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 The standards (prose P1-P14, visual V1-V18, positioning S1-S12, character allowlist, lint toolchain) live in `HPCPerfStats/docs/reference/documentation-style.md`. This rule says where a monitor page goes and what a change to the monitor docs tree must touch; it does not restate the style guide.
 
 ## Placement
 
 | Reader is | Directory | File name |
-|-----------|-----------|-----------|
+| --- | --- | --- |
 | Solving one task (build, deploy, profile, cross-compile, run a campaign) | `monitor/docs/how-to/` | starts with a verb (`build-the-rpm.md`) |
 | Understanding design, trade-offs, why | `monitor/docs/explanation/` | reads after "About" (`design.md`) |
 | Looking up modules, formats, keys | `monitor/docs/reference/` | noun (`source-modules.md`, `legacy-formats.md`) |
 | Reading a measurement record | `monitor/measurement/`, `HPCPerfStats/docs/measurements/` | records (`monitor-measurement-records.mdc`) |
 
-- `monitor/README.md` is the landing page: what the package is, then **Install the RPM** as the first section (what most readers need), then the developer build and test, and links into `monitor/docs/` (`monitor-readme-maintenance.mdc` has the section order).
+- `monitor/README.md` is the landing page: what the package is, then Install the RPM as the first section (what most readers need), then the developer build and test, and links into `monitor/docs/` (`monitor-readme-maintenance.mdc` has the section order).
 - `monitor/docs/RAW_DATA_FORMAT.md`, `monitor/docs/METRICS_REFERENCE.md` and `monitor/docs/C_REFACTOR_CHECKLIST.md` stay at their paths (tarball, `make check`, sibling links, rule links).
 - Fixture READMEs under `monitor/tests/fixtures/` stay next to their fixtures.
 - Names are lowercase kebab-case. No `README.md` under `monitor/docs/`.
@@ -58,7 +58,7 @@ Each fact (a key, a build flag, a path default, a command) lives on one page und
 
 ## Moving, renaming or deleting a monitor doc
 
-Update every pin in the **same commit**:
+Update every pin in the same commit:
 
 1. `git grep -n '<OLD_PATH_OR_BASENAME>'` across `monitor/` (sources, scripts, tests, `Makefile.am` files, `hpcperfstats.spec`), `monitor/cursor-rules/`, `hpcperfstats/cursor-rules/`, `cursor-hooks/`, `HPCPerfStats/README.md` and `HPCPerfStats/docs/`.
 2. `EXTRA_DIST`: every page under `monitor/docs/**` ships in the tarball, so add the new path and drop the old one: quadrant pages and `C_REFACTOR_CHECKLIST.md` in `monitor/Makefile.am`, `RAW_DATA_FORMAT.md` / `METRICS_REFERENCE.md` / `metric_descriptions.tsv` in `monitor/tests/Makefile.am` (as `$(top_srcdir)/docs/...`). `make dist` fails on a listed file that is missing, and `tests/test_make_dist_extra_dist_prereqs.sh` fails on a `docs/` page no `Makefile.am` lists.
@@ -74,8 +74,8 @@ Update every pin in the **same commit**:
 
 ## Overlap
 
-- **`HPCPerfStats/hpcperfstats/cursor-rules/docs-structure-and-style.mdc`** (container tree) - same content for the container docs tree. Its `**/README.md` glob also matches `monitor/README.md`; for monitor paths this monitor rule governs (dual-workspace contract).
-- **`monitor-readme-maintenance.mdc`** - when code changes force `monitor/README.md` or `tests/README.md` updates.
-- **`monitor-raw-data-format-docs.mdc`** - output changes update `RAW_DATA_FORMAT.md`, the reader, the TSV and the generated reference.
-- **`monitor-measurement-records.mdc`** - committed measurement records.
-- **`monitor-no-dead-code-or-stale-comments.mdc`** - pointers to renamed or deleted files.
+- `HPCPerfStats/hpcperfstats/cursor-rules/docs-structure-and-style.mdc` (container tree) - same content for the container docs tree. Its `**/README.md` glob also matches `monitor/README.md`; for monitor paths this monitor rule governs (dual-workspace contract).
+- `monitor-readme-maintenance.mdc` - when code changes force `monitor/README.md` or `tests/README.md` updates.
+- `monitor-raw-data-format-docs.mdc` - output changes update `RAW_DATA_FORMAT.md`, the reader, the TSV and the generated reference.
+- `monitor-measurement-records.mdc` - committed measurement records.
+- `monitor-no-dead-code-or-stale-comments.mdc` - pointers to renamed or deleted files.

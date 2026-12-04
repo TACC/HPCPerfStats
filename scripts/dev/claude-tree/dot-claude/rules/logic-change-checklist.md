@@ -8,7 +8,7 @@ paths:
 
 Checklist for correctness and completeness changes that affect runtime logic
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 Use this checklist for every correctness/completeness change that affects runtime logic.
 
@@ -44,5 +44,5 @@ Use this checklist for every correctness/completeness change that affects runtim
 
 ## Overlap
 
-- **`implementation-review-workflow.mdc`** — general plan-before-code and post-implementation self-review; use this checklist when runtime logic changes.
+- `implementation-review-workflow.mdc` - general plan-before-code and post-implementation self-review; use this checklist when runtime logic changes.
 - Complements `runtime-resource-and-metrics-safety.mdc`, `bugfix-and-perf-change-playbook.mdc`, and test-maintenance rules.

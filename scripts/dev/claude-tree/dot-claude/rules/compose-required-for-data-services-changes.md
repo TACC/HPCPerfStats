@@ -13,7 +13,7 @@ paths:
 
 Require compose-backed workflows for DB/Valkey/RabbitMQ-affecting changes
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 When a task changes behavior or configuration that touches PostgreSQL/Timescale,
 Valkey, RabbitMQ, or compose-network hostnames, validation must run through the

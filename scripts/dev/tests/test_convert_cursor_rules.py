@@ -7,7 +7,6 @@ tracked files plus synthetic paths for untracked targets.
 
 from __future__ import annotations
 
-import csv
 import importlib.util
 import re
 import sys
@@ -215,19 +214,64 @@ def test_skill_fallback(results, written):
 
 def test_no_double_monitor_prefix_and_tree_split(results, files):
   monitor_files = [f for f in files if f.startswith("monitor/")]
+  monitor_names = {
+    r.source.name for r in results if r.source.tree == ccr.MONITOR
+  }
   for r in results:
+    shadowed = r.source.name in monitor_names
     for p in r.paths:
       assert not p.startswith("monitor/monitor/"), (r.dest, p)
       assert "HPCPerfStats/" not in p, (r.dest, p)
       if r.source.tree == ccr.MONITOR:
         assert p.startswith(ccr.MONITOR_PREFIXES), (r.dest, p)
-      else:
+      elif shadowed:
         assert not p.startswith("monitor/"), (r.dest, p)
     if r.source.tree == ccr.CONTAINER and r.paths:
+      broad = [g for g in r.paths if not g.startswith("monitor/")]
       hit = [
-        f for f in monitor_files if any(ccr.glob_match(g, f) for g in r.paths)
+        f for f in monitor_files if any(ccr.glob_match(g, f) for g in broad)
       ]
       assert not hit, (r.dest, hit[:3])
+
+
+def test_unshadowed_container_rule_keeps_explicit_monitor_globs(results):
+  """Regression: docs-current-state-only lost its monitor/docs globs.
+
+  The old dual-workspace hook fell back to the container copy for a
+  monitor path when the monitor tree had no same-named rule, so explicit
+  ``monitor/`` globs of such a rule must survive the tree split.
+  """
+  conv = next(
+    r for r in results if r.dest == "rules/docs-current-state-only.md"
+  )
+  assert "monitor/docs/how-to/**" in conv.paths
+  assert ccr.glob_match(
+    next(g for g in conv.paths if g.startswith("monitor/docs/reference")),
+    "monitor/docs/reference/x.md",
+  )
+
+
+@pytest.mark.parametrize(
+  ("rule", "path"),
+  [
+    (
+      rule,
+      glob.replace("*", "x").replace(
+        "{how-to,explanation,reference}", "how-to"
+      ),
+    )
+    for rule, globs in ccr.TABLE_ONLY_TRIGGERS.items()
+    for glob in globs
+  ],
+)
+def test_table_only_triggers_load_rule(results, rule, path):
+  """Regression: paths named only in agent-discipline-core path tables.
+
+  Removing those tables (scope-changes row 16) left these rules without a
+  trigger on these paths; each pair must still match the rule's ``paths:``.
+  """
+  conv = next(r for r in results if r.dest == f"rules/{rule[:-4]}.md")
+  assert any(ccr.glob_match(g, path) for g in conv.paths), (rule, path)
   dests = {r.dest for r in results}
   assert "rules/plan-completion-gate.md" in dests
   assert "rules/monitor/plan-completion-gate.md" in dests
@@ -271,7 +315,8 @@ def test_frontmatter_yaml_parses(results, written):
     assert set(fm) == {"paths"}, r.dest
     assert fm["paths"] == sorted(set(fm["paths"])) == r.paths
     body = text.split("---\n", 2)[2]
-    assert body.startswith(f"# {r.source.title}\n\n"), r.dest
+    head = ccr.semantic_reduce.reduce(f"# {r.source.title}\n\n")
+    assert body.startswith(head), r.dest
 
 
 def test_body_layout_keeps_text(results, written):
@@ -281,8 +326,12 @@ def test_body_layout_keeps_text(results, written):
   assert body.startswith(
     "# Surgical Bug-Fix Mandate\n\nApply when fixing bugs, refactoring"
   )
-  assert "**Activation:**" in body
+  # Emphasis markers are dropped by semantic_reduce; the words stay.
+  assert "Activation:" in body and "**Activation:**" not in body
   assert body.count("# Surgical Bug-Fix Mandate") == 1
+  plain = ccr.render(r, reduced=False)
+  assert "**Activation:**" in plain
+  assert ccr.semantic_reduce.equivalent(plain, text)
 
 
 def test_parse_mdc_variants():
@@ -346,37 +395,11 @@ def test_rerun_is_deterministic(results, written, tmp_path):
   assert first == second
 
 
-def _triaged_outputs() -> set[str]:
-  """Staged files whose source has a reviewed destination in the clause map.
-
-  Triage rewrites (or merges away) those files on purpose, so only the
-  untriaged rest must still equal a fresh conversion.
-  """
-  map_tsv = CHECKOUT / "docs/history/cursor-rule-migration-map.tsv"
-  with map_tsv.open(newline="", encoding="utf-8") as fh:
-    rows = list(csv.DictReader(fh, delimiter="\t"))
-  sources = {r["source"] for r in rows if r["destination"] != "pending"}
-  # Triage may also create a file with no converter source of its own.
-  out = {
-    r["dest_ref"].split("#", 1)[0].removeprefix(".claude/")
-    for r in rows
-    if r["destination"] in {"rule", "skill"}
-    and r["dest_ref"].startswith(".claude/")
-  }
-  for src in sources:
-    stem = src.rsplit("/", 1)[-1].removesuffix(".mdc")
-    if src.startswith("hpcperfstats/cursor-rules/"):
-      out |= {f"rules/{stem}.md", f"skills/{stem}/SKILL.md"}
-    elif src.startswith("monitor/cursor-rules/"):
-      out |= {f"rules/monitor/{stem}.md", f"skills/monitor-{stem}/SKILL.md"}
-  return out
-
-
 def test_staged_tree_is_current(written):
   """Every untriaged staged file equals a fresh conversion."""
   if not (STAGED / "rules").is_dir():
     pytest.skip("staged tree not generated yet")
-  triaged = _triaged_outputs()
+  triaged = ccr.triaged_outputs(CHECKOUT)
   fresh = {
     str(p.relative_to(written)): p.read_bytes()
     for p in written.rglob("*.md")
@@ -390,6 +413,32 @@ def test_staged_tree_is_current(written):
     if p.name != "README.md"
   }
   assert staged_rules - triaged == {k for k in fresh if k.startswith("rules/")}
+
+
+def test_write_tree_skip_leaves_triaged_files(results, tmp_path):
+  """``skip`` paths are neither deleted nor rewritten; the rest is fresh."""
+  kept = "rules/agent-discipline-core.md"
+  extra = "rules/claude-config-layout.md"
+  for rel, body in ((kept, "hand-triaged\n"), (extra, "hand-made\n")):
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / rel).write_text(body, encoding="utf-8")
+  stale = tmp_path / "rules/stale.md"
+  stale.write_text("old\n", encoding="utf-8")
+  ccr.write_tree(results, tmp_path, skip=frozenset({kept, extra}))
+  assert (tmp_path / kept).read_text(encoding="utf-8") == "hand-triaged\n"
+  assert (tmp_path / extra).read_text(encoding="utf-8") == "hand-made\n"
+  assert not stale.exists()
+  assert (tmp_path / "rules/plan-completion-gate.md").is_file()
+  assert {kept, extra} <= ccr.triaged_outputs(CHECKOUT)
+
+
+def test_written_text_is_reduced(results, written):
+  """Every converter output is a fixed point of semantic_reduce."""
+  sr = ccr.semantic_reduce
+  for r in results:
+    text = (written / r.dest).read_text(encoding="utf-8")
+    assert sr.reduce(text) == text, r.dest
+    assert sr.equivalent(ccr.render(r, reduced=False), text), r.dest
 
 
 def test_converter_rejects_long_skill_description(tmp_path):

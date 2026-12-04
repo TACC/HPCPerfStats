@@ -9,7 +9,7 @@ paths:
 
 Unlazy scope lifecycle - when an `.unlazy/<scope>/` pipeline is finished, abandoned or stale, retire it to `.unlazy-retired/` or delete it; keep only live scopes under `.unlazy/`
 
-**Activation:** `alwaysApply: false` - Read this file when you create, close or clean up an unlazy scope (the `unlazy` skill, `/unlazy`, `GATES.md` ledgers), or when the Stop hook names a scope you do not own. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - Read this file when you create, close or clean up an unlazy scope (the `unlazy` skill, `/unlazy`, `GATES.md` ledgers), or when the Stop hook names a scope you do not own. Triggered rules are mandatory, not optional.
 
 The unlazy Stop hook (`.claude/hooks/unlazy_stop_gate.py` wrapping the skill's `stop-hook.mjs`) reads every scope directory under `<root>/.unlazy/`, where `<root>` is the session cwd (the workspace root or the `HPCPerfStats/` checkout). A session's bound scope (`session` file) blocks the turn while it has unmet gates. When a root holds exactly one scope, the hook applies it to every session whose cwd is that root, bound or not; with several scopes and none bound, the hook prints an "N pipelines ... not blocking" message on every stop. Finished and stale scopes left there are noise at best and a wrong block at worst. `.unlazy/` should hold only live work.
 
@@ -23,12 +23,12 @@ At the close of an unlazy task, in the same turn:
 ## Keep, retire or delete
 
 | Scope state | Action |
-|-------------|--------|
-| Bound to a live session, or referenced by a `.cursor/plans/*.plan.md` that still has `pending` / `in_progress` todos beyond the scope's abandoned handoffs, or a sibling of such a scope in an active campaign | **Keep** in `.unlazy/` |
-| Every gate `met` or `ABANDON:`, and the plan's open todos are only those abandoned handoffs (user or operator steps the plan already records) | **Retire**: the handoffs live on in the plan, and a lone scope under a root otherwise prints `HANDOFF REQUIRED` on every stop of every session there |
-| Unmet or invalid gates and nobody is working on it (unfinished work someone may resume) | **Retire** |
-| Closed, but a plan or doc links its `GATES.md` / files as evidence, or it holds notes meant for later (`RESUME.md`, findings) | **Retire** |
-| Closed (all met / abandoned), unreferenced; one-off verifier scripts; empty scopes; stale `locks/*.lease` whose `pid` is dead; nested `.unlazy/` debris; empty `.unlazy/` dirs outside the two roots | **Delete** |
+| --- | --- |
+| Bound to a live session, or referenced by a `.cursor/plans/*.plan.md` that still has `pending` / `in_progress` todos beyond the scope's abandoned handoffs, or a sibling of such a scope in an active campaign | Keep in `.unlazy/` |
+| Every gate `met` or `ABANDON:`, and the plan's open todos are only those abandoned handoffs (user or operator steps the plan already records) | Retire: the handoffs live on in the plan, and a lone scope under a root otherwise prints `HANDOFF REQUIRED` on every stop of every session there |
+| Unmet or invalid gates and nobody is working on it (unfinished work someone may resume) | Retire |
+| Closed, but a plan or doc links its `GATES.md` / files as evidence, or it holds notes meant for later (`RESUME.md`, findings) | Retire |
+| Closed (all met / abandoned), unreferenced; one-off verifier scripts; empty scopes; stale `locks/*.lease` whose `pid` is dead; nested `.unlazy/` debris; empty `.unlazy/` dirs outside the two roots | Delete |
 
 When unsure between retire and delete, retire.
 
@@ -36,7 +36,7 @@ When unsure between retire and delete, retire.
 
 ## Retiring
 
-- One directory for both roots: **`<workspace_root>/.unlazy-retired/<scope>/`** (outside git; the hook never reads it). Keep the scope name, so a plan link `.unlazy/<scope>/GATES.md` maps to `.unlazy-retired/<scope>/GATES.md`.
+- One directory for both roots: `<workspace_root>/.unlazy-retired/<scope>/` (outside git; the hook never reads it). Keep the scope name, so a plan link `.unlazy/<scope>/GATES.md` maps to `.unlazy-retired/<scope>/GATES.md`.
 - On move, drop the runtime files: `session`, `hook-state.json`, any nested `.unlazy/`.
 - Add a row to `.unlazy-retired/README.md`: scope, origin root, date, why, gate counts.
 - To resume: `mv .unlazy-retired/<scope> <root>/.unlazy/` and bind it again.
@@ -49,5 +49,5 @@ When unsure between retire and delete, retire.
 
 ## Overlap
 
-- **`test-runs-output-directory.mdc`** - gate-check logs go under `test_runs/`; delete them with the scope they belong to.
-- **`plan-live-disk-sync.mdc`** - plans stay the record of what was done; scope ledgers are working state.
+- `test-runs-output-directory.mdc` - gate-check logs go under `test_runs/`; delete them with the scope they belong to.
+- `plan-live-disk-sync.mdc` - plans stay the record of what was done; scope ledgers are working state.

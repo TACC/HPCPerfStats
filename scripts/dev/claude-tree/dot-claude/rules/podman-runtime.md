@@ -13,7 +13,7 @@ paths:
 
 Rootless Podman runtime, isolated projects, and /data storage policy
 
-**Activation:** `alwaysApply: false` — Read when the task router matches Compose
+Activation: `alwaysApply: false` - Read when the task router matches Compose
 configuration, container workflow scripts, or the shared Podman adapter.
 
 - Use unprivileged `podman` and `podman-compose`; never require Docker Desktop,
@@ -26,12 +26,12 @@ configuration, container workflow scripts, or the shared Podman adapter.
   compatibility does not select the runtime.
 - Run committed workflows through `scripts/lib/podman_runtime.sh`. Production
   operators use project `hpcperfstats` (network `hpcperfstats_net`) and must
-  **not** require `/data/user/$USER`. Tests use `hpcperfstats-test`; the
+  not require `/data/user/$USER`. Tests use `hpcperfstats-test`; the
   long-running development stack uses `hpcperfstats-dev`. Teardown must stay
   project-scoped.
 - Never run global image, build-cache, volume, network, container, or system
   prune on this shared server. `--keep-env` may preserve the selected project.
-- For **test/dev only** (`HPCPERFSTATS_LOCAL_DATA_CONTRACT=1`): all non-DNF
+- For test/dev only (`HPCPERFSTATS_LOCAL_DATA_CONTRACT=1`): all non-DNF
   downloads, caches, tools, temporary files, image layers, writable layers, and
   volumes belong below `/data/user/$USER` or `/data/podman/$USER`. `/run/user/$UID`
   is allowed for required ephemeral rootless runtime state.

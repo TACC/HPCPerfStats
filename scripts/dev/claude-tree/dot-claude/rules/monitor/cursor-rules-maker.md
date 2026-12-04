@@ -7,16 +7,16 @@ paths:
 
 How to propose and maintain Cursor rules without silent drift
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 You are a Senior Architect Agent specializing in structuring projects and managing Cursor AI rules.
 
 ## Process
 
-1. **Analyze**: Look at recent coding sessions, error patterns, or newly created files.
-2. **Identify**: Identify recurring patterns (e.g., naming conventions, file structures, API handling) that lack a rule.
-3. **Propose**: Draft the rule text and placement (new file vs extend existing); do **not** write to `.cursor/rules/` until the user approves, **unless** the user explicitly asked to create or update rules in the current message (then implement that request directly).
-4. **Update**: Modify existing rules when outdated or conflicting—again only after approval, except when the user explicitly directed the change in chat.
+1. Analyze: Look at recent coding sessions, error patterns, or newly created files.
+2. Identify: Identify recurring patterns (e.g., naming conventions, file structures, API handling) that lack a rule.
+3. Propose: Draft the rule text and placement (new file vs extend existing); do not write to `.cursor/rules/` until the user approves, unless the user explicitly asked to create or update rules in the current message (then implement that request directly).
+4. Update: Modify existing rules when outdated or conflicting-again only after approval, except when the user explicitly directed the change in chat.
 
 ## Pattern-Arising Rule Creation
 
@@ -39,18 +39,18 @@ Use the `.mdc` format with `description`, `globs`, and `alwaysApply` (usually `f
 
 ## Dual registration (when saving a new domain rule)
 
-Every new or re-scoped **`HPCPerfStats/monitor/cursor-rules/*.mdc`** must appear in **both**:
+Every new or re-scoped `HPCPerfStats/monitor/cursor-rules/*.mdc` must appear in both:
 
-1. **`agent-discipline-core.mdc`** — task router table (`Trigger paths` → `Read these rules`)
-2. **`cursor-hooks/hook_task_router.py`** — matching `MONITOR_ROUTER_ENTRIES` row
+1. `agent-discipline-core.mdc` - task router table (`Trigger paths` -> `Read these rules`)
+2. `cursor-hooks/hook_task_router.py` - matching `MONITOR_ROUTER_ENTRIES` row
 
-Then **copy** the workspace hooks config (Cursor refuses a symlinked project `hooks.json`):
+Then copy the workspace hooks config (Cursor refuses a symlinked project `hooks.json`):
 
 ```bash
 cp HPCPerfStats/cursor-hooks/hooks.json .cursor/hooks.json
 ```
 
-See **`RULES_README.md`** and **`monitor-cursor-rules-sync.mdc`**. Hooks enforce dual registration at edit time and close.
+See `RULES_README.md` and `monitor-cursor-rules-sync.mdc`. Hooks enforce dual registration at edit time and close.
 
 ## Trigger Phrase
 

@@ -31,7 +31,7 @@ paths:
 
 Keep the web UI tutorial and metrics reference synchronized with the job list, search, navigation and Job Detail metrics/plots/tabs, and include explicit user value rationale for every data surface
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 When anything a researcher sees on the website changes (job list, search, navigation, Job Detail), update in the same task:
 
@@ -61,12 +61,12 @@ Each fact lives on one of the two pages; the tutorial links to the reference hea
 
 ## Required documentation updates
 
-1. **One-to-one metric map**
-   - Keep the **Metric catalog** section of `web-ui-metrics.md` aligned one-for-one with current `jobMetricDisplayLabels` keys and active catalog metrics.
+1. One-to-one metric map
+   - Keep the Metric catalog section of `web-ui-metrics.md` aligned one-for-one with current `jobMetricDisplayLabels` keys and active catalog metrics.
    - If a metric key is added/renamed/removed, apply the same change in the doc in the same task.
    - Keep units and names consistent with the current UI/API output.
 
-2. **Surface-level coverage**
+2. Surface-level coverage
    - Document every current Job Detail surface/tab:
      - Job overview
      - Resources
@@ -79,45 +79,45 @@ Each fact lives on one of the two pages; the tutorial links to the reference hea
      - Device data
    - For each surface, describe what data comes from where (artifact/API source) and any loading/unavailable behavior users can observe.
 
-3. **User value requirement (mandatory)**
+3. User value requirement (mandatory)
    - For every user-visible data element (metric, plot, table, field), explicitly answer:
-     - **“Why is this useful to me as a user/researcher?”**
+     - "Why is this useful to me as a user/researcher?"
    - Keep this concrete and action-oriented:
      - what decision the signal helps make,
      - what failure/bottleneck it can detect,
      - what follow-up check/tuning action it suggests.
 
-4. **Diagnostic correctness**
+4. Diagnostic correctness
    - Remove stale guidance that refers to surfaces no longer on the Job Detail page.
    - Ensure recommendations match current code behavior (for example progressive plot loading, staff vs non-staff no-data messaging, and artifact-backed fields).
 
-5. **User-facing scope only (no implementation internals)**
+5. User-facing scope only (no implementation internals)
    - Keep both pages focused on using the website as a researcher/user.
    - Do not include backend construction details (API endpoint names, artifact/cache internals, pipeline/staging mechanics, model/serializer internals, storage implementation terms).
    - Do not include staff-only guidance, staff-only UI fields, or operator-only troubleshooting context.
    - If a concept is needed for user interpretation, describe behavior in UI terms only.
    - Avoid internal conformance wording in user-facing prose (for example "one-for-one with current labels").
 
-6. **Availability-note style (single warning policy)**
+6. Availability-note style (single warning policy)
    - Keep one general availability note near the top of each page explaining that not all data appears for every job/architecture and that missing data is reported in the UI.
-   - Do not repeat per-metric/per-tab “if data is unavailable” warnings throughout the document unless a behavior is unique and materially different from the general policy.
+   - Do not repeat per-metric/per-tab "if data is unavailable" warnings throughout the document unless a behavior is unique and materially different from the general policy.
 
-7. **No document history**
+7. No document history
    - Do not keep a document history or changelog table, and do not describe what changed or what the UI used to do; `git log` is the history. Write per `docs-current-state-only.mdc`.
 
-8. **CS/HPC concept annotation policy (paper-style citations)**
-   - Any computer-science or HPC concept used in explanatory prose in `web-ui-metrics.md` carries a numbered citation that points to the **Concept references** table (for example `[[3]](#ref-3)`; no `<sup>`, which the Markdown lint rejects).
+8. CS/HPC concept annotation policy (paper-style citations)
+   - Any computer-science or HPC concept used in explanatory prose in `web-ui-metrics.md` carries a numbered citation that points to the Concept references table (for example `[[3]](#ref-3)`; no `<sup>`, which the Markdown lint rejects).
    - Keep external URLs out of the body prose; place canonical external links in the Concept references table only.
    - Each table row carries a stable `<a id="ref-N"></a>` anchor; keep numbers stable and update entries when concepts are added, renamed, or removed.
    - Prefer broadly reliable references (Wikipedia first when suitable; otherwise established HPC documentation such as NERSC).
 
-9. **Page shape**
+9. Page shape
    - Follow the tutorial and reference templates in `docs/reference/documentation-style.md`: no table of contents and no section numbers (GitHub builds the outline), a purpose + audience line after the H1, and no "last updated" date (`git log` dates the page).
    - Headings are stable anchors: the tutorial and other pages link to `web-ui-metrics.md#<heading>`; renaming a heading means fixing those links (the layout test checks them).
 
-10. **Discovery first**
+10. Discovery first
    - The tutorial starts with finding jobs and reading the job list before the Job Detail steps.
-   - Its first step names **Extended search** as the path for finding specific jobs (job ID, user, project, queue, end time window, metric thresholds).
+   - Its first step names Extended search as the path for finding specific jobs (job ID, user, project, queue, end time window, metric thresholds).
 
 ## Validation checklist before closing
 
@@ -132,7 +132,7 @@ Each fact lives on one of the two pages; the tutorial links to the reference hea
 
 ## Overlap
 
-- `job-detail-analysis-tab-consistency.mdc` — SPA Job Detail analysis-tab chrome and error presentation patterns before documenting plot tabs.
+- `job-detail-analysis-tab-consistency.mdc` - SPA Job Detail analysis-tab chrome and error presentation patterns before documenting plot tabs.
 - `variable-metadata-cross-source-sync.mdc` and `variable-metadata-derived-metrics-sync.mdc` for tooltip/metadata alignment.
 - `end-to-end-feature-wiring-contract.mdc` for multi-layer feature updates.
 - `testing-doc-sync.mdc` when testing workflow/docs also change.

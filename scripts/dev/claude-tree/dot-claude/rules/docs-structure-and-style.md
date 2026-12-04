@@ -22,7 +22,7 @@ paths:
 
 Where a new or moved doc goes (Diataxis quadrant, evergreen vs record), which template it starts from, and the pins and checks a doc move must update in the same commit
 
-**Activation:** `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 The standards themselves (prose P1-P14, visual V1-V18, positioning S1-S12, character allowlist, lint toolchain) live in `docs/reference/documentation-style.md`. This rule says where a page goes and what a change to the docs tree must touch; it does not restate the style guide.
 
@@ -31,7 +31,7 @@ The standards themselves (prose P1-P14, visual V1-V18, positioning S1-S12, chara
 Pick the directory from what the reader is doing:
 
 | Reader is | Directory | File name |
-|-----------|-----------|-----------|
+| --- | --- | --- |
 | Learning by doing one reliable path | `docs/tutorials/` | outcome, kebab-case (`install-hpcperfstats.md`) |
 | Solving one operator task on a running site | `docs/how-to/operate/` | starts with a verb (`upgrade-the-stack.md`) |
 | Solving one developer task in the checkout | `docs/how-to/develop/` | starts with a verb (`run-tests.md`) |
@@ -40,7 +40,7 @@ Pick the directory from what the reader is doing:
 | Reading what was true at a date | `docs/history/` (records) | topic + date when useful |
 | Monitor pages (any quadrant) | `monitor/docs/{how-to,explanation,reference}/` | governed by `monitor-docs-structure-and-style.mdc` |
 
-- The docs map is **`docs/index.md`**. Never create `docs/README.md` or any `README.md` under `docs/`: `is_workspace_root_readme` in `cursor-hooks/hook_task_router.py` treats it as the operator README and pulls in the install rules, and the layout test fails on it.
+- The docs map is `docs/index.md`. Never create `docs/README.md` or any `README.md` under `docs/`: `is_workspace_root_readme` in `cursor-hooks/hook_task_router.py` treats it as the operator README and pulls in the install rules, and the layout test fails on it.
 - `docs/plans/` holds `PLAN_TEMPLATE.md` only; live plans go to `<workspace_root>/.cursor/plans/`.
 - `docs/measurements/` stays where it is (records; `monitor-measurement-records.mdc`).
 - Package READMEs stay next to their code and say what the directory is, how to run its one command, and link into `docs/` (S9).
@@ -49,7 +49,7 @@ Pick the directory from what the reader is doing:
 ## Evergreen pages and records
 
 | Kind | Paths | Rules |
-|------|-------|-------|
+| --- | --- | --- |
 | Evergreen | `README.md`, `docs/index.md`, `docs/{tutorials,how-to,reference,explanation}/**`, package READMEs | Describe `HEAD`; `docs-current-state-only.mdc`; prose lint, naming and anatomy checks; links must resolve |
 | Record | `docs/history/**`, `docs/measurements/**`, `docs/plans/**`, paper kits (`monitor/measurement/`, `tests/site_measurement/`) | Line after the H1: `Historical record, <DATE>. Not maintained.`; exempt from current-state wording, prose lint, naming and anatomy; never edited to match new code |
 | Release notes | `docs/reference/release-notes.md` | Evergreen and append-only; exempt only from current-state wording; no history banner |
@@ -93,7 +93,7 @@ Each fact (an INI key and default, a version pin, a service limit, a command) li
 
 ## Moving, renaming or deleting a doc
 
-Update every pin in the **same commit** (plan pin table: tests, router, rule globs, `EXTRA_DIST`, allowlists, generator paths, `.dockerignore`, inbound links):
+Update every pin in the same commit (plan pin table: tests, router, rule globs, `EXTRA_DIST`, allowlists, generator paths, `.dockerignore`, inbound links):
 
 1. `git grep -n '<OLD_PATH_OR_BASENAME>'` across the checkout, `hpcperfstats/cursor-rules/`, `monitor/cursor-rules/`, `cursor-hooks/`, tests, `scripts/`, `pyproject.toml`, `.dockerignore`, `monitor/Makefile.am`, `monitor/tests/Makefile.am`, migrations and operator messages.
 2. Test targets: a test that pins a path, heading or phrase follows the fact to its new page; never weaken the assertion.
@@ -112,8 +112,8 @@ Update every pin in the **same commit** (plan pin table: tests, router, rule glo
 
 ## Overlap
 
-- **`monitor-docs-structure-and-style.mdc`** (monitor tree) - same content for `monitor/**/*.md` plus `EXTRA_DIST` and `make check`. The `**/README.md` glob here also matches `monitor/README.md`; for monitor paths the monitor rule governs (dual-workspace contract).
-- **`docs-current-state-only.mdc`** - how evergreen pages are worded (current state only, character policy).
-- **`no-dead-code-or-stale-comments.mdc`** - row 13: pointers to renamed or deleted files.
-- **`feature-removal-doc-sweep.mdc`** - removing a feature sweeps the docs in the same task.
-- **`readme-installation-sync.mdc`**, **`testing-doc-sync.mdc`**, **`deploy-concurrency-doc-sync.mdc`**, **`design-document-sync.mdc`**, **`researcher-job-detail-doc-sync.mdc`** - per-doc content triggers from code.
+- `monitor-docs-structure-and-style.mdc` (monitor tree) - same content for `monitor/**/*.md` plus `EXTRA_DIST` and `make check`. The `**/README.md` glob here also matches `monitor/README.md`; for monitor paths the monitor rule governs (dual-workspace contract).
+- `docs-current-state-only.mdc` - how evergreen pages are worded (current state only, character policy).
+- `no-dead-code-or-stale-comments.mdc` - row 13: pointers to renamed or deleted files.
+- `feature-removal-doc-sweep.mdc` - removing a feature sweeps the docs in the same task.
+- `readme-installation-sync.mdc`, `testing-doc-sync.mdc`, `deploy-concurrency-doc-sync.mdc`, `design-document-sync.mdc`, `researcher-job-detail-doc-sync.mdc` - per-doc content triggers from code.

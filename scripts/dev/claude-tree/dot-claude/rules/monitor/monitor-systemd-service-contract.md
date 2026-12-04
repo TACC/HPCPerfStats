@@ -11,7 +11,7 @@ paths:
 
 Keep the privileged monitor systemd sandbox, device access, packaging, docs, and tests coherent
 
-**Activation:** Read this rule before editing a matched unit, package, or service-contract test.
+Activation: Read this rule before editing a matched unit, package, or service-contract test.
 
 `hpcperfstatsd` remains root-by-design for perf_event (core, uncore, power PMUs), IB/OPA MAD, and GPU access. Limit its blast radius in the shipped unit without hiding required devices.
 
@@ -22,7 +22,7 @@ Keep the privileged monitor systemd sandbox, device access, packaging, docs, and
   `NoNewPrivileges=true`.
 - Keep `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
 - Keep writable paths explicit with `ReadWritePaths=/var/lib/hpcperfstats /run`.
-- Do **not** add `PrivateDevices=true`: collectors require IB, GPU, and perf devices.
+- Do not add `PrivateDevices=true`: collectors require IB, GPU, and perf devices.
 - Preserve the DCGM `lshw` `BindReadOnlyPaths` mappings and stub-first `PATH`.
 - Do not claim privilege dropping or add `User=` / `CapabilityBoundingSet=` without a
   dedicated, fleet-validated design.
@@ -44,6 +44,6 @@ Keep the privileged monitor systemd sandbox, device access, packaging, docs, and
   `systemd-analyze verify` when available, then leave fleet restart/collector smoke
   as an explicit operator handoff when it cannot run locally.
 
-Cross-links: **monitor-security-hardening**, **monitor-dcgm-integration**,
-**monitor-runtime-path-coherence**, **monitor-version-and-packaging**,
-**monitor-memory-bounds**.
+Cross-links: monitor-security-hardening, monitor-dcgm-integration,
+monitor-runtime-path-coherence, monitor-version-and-packaging,
+monitor-memory-bounds.

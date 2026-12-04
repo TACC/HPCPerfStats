@@ -13,7 +13,7 @@ paths:
 
 Run full tests with rootless Podman db and valkey
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 When asked to run "full tests" for this workspace, use the rootless Podman
 Compose networked workflow so `db` and `valkey` resolve correctly.
@@ -24,7 +24,7 @@ Compose networked workflow so `db` and `valkey` resolve correctly.
    storage configuration.
 2. From `HPCPerfStats/`, let the selected workflow reset only its isolated
    `hpcperfstats-test` project:
-   - Prefer **`tests/run_db_pytest_workflow.sh`** or another **`tests/run_*_workflow.sh`** runner rather than ad-hoc compose commands.
+   - Prefer `tests/run_db_pytest_workflow.sh` or another `tests/run_*_workflow.sh` runner rather than ad-hoc compose commands.
 3. Rebuild runtime image and start dependencies:
    - use the workflow's `compose_test build web`
    - use the workflow's `compose_test up -d db valkey`
@@ -35,7 +35,7 @@ Compose networked workflow so `db` and `valkey` resolve correctly.
  - use `tests/run_db_pytest_workflow.sh` for the full Python/browser suite.
  - for web/browser E2E workflow specifically, use: `tests/run_web_e2e_workflow.sh`
 7. Always clean up after the test run (pass or fail). Workflow scripts call
-   **`podman_compose_teardown`** for the selected project unless `--keep-env`.
+   `podman_compose_teardown` for the selected project unless `--keep-env`.
    Never run global prune.
 
 ## `run_all_compose_workflows.sh` scope

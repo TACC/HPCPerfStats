@@ -14,21 +14,21 @@ paths:
 
 Hot wait/poll/retry/defer INFO must be rate-limited with suppressed_n= (never bare log_print in loops)
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 ## Law
 
-INFO/WARN on **hot wait / poll / retry / defer** paths that can fire **per worker** or **per poll** must use **rate-limiting** and append **`suppressed_n=`** when prior emissions were suppressed. **Never** bare `log_print` / `logger.info` inside those loops.
+INFO/WARN on hot wait / poll / retry / defer paths that can fire per worker or per poll must use rate-limiting and append `suppressed_n=` when prior emissions were suppressed. Never bare `log_print` / `logger.info` inside those loops.
 
-Prefer a **shared in-process limiter** when N threads (ingest-pool / populate waiters / main) share the same calendar day — process-local intervals in each thread still emit ~N lines per window.
+Prefer a shared in-process limiter when N threads (ingest-pool / populate waiters / main) share the same calendar day - process-local intervals in each thread still emit ~N lines per window.
 
-Canonical helper: `_rate_limited_day_info_log` (+ day-specific wrappers) in `sync_timedb_archive_members_coord.py`. Claiming a day_close job logs nothing; its one line is the vacate (`queue_orchestrator day_close vacate day= identity= outcome= held_s=`, `held_s` = seconds from claim to vacate), and a cooperative ``yielded`` vacate uses the same helper via `_day_close_log_vacate_if_allowed` in `sync_timedb_queue_orchestrator.py` (`DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S`). Do not restore a per-claim INFO line.
+Canonical helper: `_rate_limited_day_info_log` (+ day-specific wrappers) in `sync_timedb_archive_members_coord.py`. Claiming a day_close job logs nothing; its one line is the vacate (`queue_orchestrator day_close vacate day= identity= outcome= held_s=`, `held_s` = seconds from claim to vacate), and a cooperative `yielded` vacate uses the same helper via `_day_close_log_vacate_if_allowed` in `sync_timedb_queue_orchestrator.py` (`DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S`). Do not restore a per-claim INFO line.
 
-**Deliberate INFO (not spam):** `reconstruct-coordinator` **600s** `queue_orchestrator progress day=` / `status` rollup (`sync_timedb_progress_report.py`) and single-line `archive_job_done` are intentional operator surfaces — do not rate-limit those. Do **not** restore per-batch `Archive/delete gate: skipped`, per-job `handoff_to_ingest … reason=gate_skip`, or undated `queue_orchestrator idle reconstruct work=` INFO (day-line `gate_skip=` / `ingest_handoff=` / `reconstruct_enq=` / `incomplete_seen=` own that visibility). Unbroken multi-minute streams of `day_close vacate … outcome=yielded` with small `held_s=` are a **fail** signature (yield reclaim busy-wait) — after the yield-spin fix expect rate-limited lines + `yielded=` on 600s progress.
+Deliberate INFO (not spam): `reconstruct-coordinator` 600s `queue_orchestrator progress day=` / `status` rollup (`sync_timedb_progress_report.py`) and single-line `archive_job_done` are intentional operator surfaces - do not rate-limit those. Do not restore per-batch `Archive/delete gate: skipped`, per-job `handoff_to_ingest … reason=gate_skip`, or undated `queue_orchestrator idle reconstruct work=` INFO (day-line `gate_skip=` / `ingest_handoff=` / `reconstruct_enq=` / `incomplete_seen=` own that visibility). Unbroken multi-minute streams of `day_close vacate … outcome=yielded` with small `held_s=` are a fail signature (yield reclaim busy-wait) - after the yield-spin fix expect rate-limited lines + `yielded=` on 600s progress.
 
-**Deliberate once-per lines (not spam):** `queue_orchestrator boot_ready` (once per process, after `boot discover submitted`), `queue_orchestrator thread_start role=` (once per role per process, `sync_timedb_liveness.note_thread_start` under a lock) and the `ACTION_REQUIRED kind=` prefix (`action_required_tag`; it tags the four operator-action lines and keeps their existing rate limits) are INFO by design: the deploy smoke reads them. Do not rate-limit them further, and do not add a second per-thread or per-boot line beside them.
+Deliberate once-per lines (not spam): `queue_orchestrator boot_ready` (once per process, after `boot discover submitted`), `queue_orchestrator thread_start role=` (once per role per process, `sync_timedb_liveness.note_thread_start` under a lock) and the `ACTION_REQUIRED kind=` prefix (`action_required_tag`; it tags the four operator-action lines and keeps their existing rate limits) are INFO by design: the deploy smoke reads them. Do not rate-limit them further, and do not add a second per-thread or per-boot line beside them.
 
-**Write-behind failures:** `ERROR: write-behind write failed name= fail_n= err=` logs at most once per writer per `interval_s` through the shared `_log_once_per_key` (next line carries `suppressed_n=`), and the retry waits `interval_s * 2**min(fail_n, MAX_BACKOFF_EXP)` (`sync_timedb_write_behind.py`); a failing write never retries in a tight loop. Tests: `test_failing_write_retries_at_backoff_cadence_not_spinning`, `test_failing_write_logs_one_error_per_interval_with_suppressed_n` (`test_sync_timedb_write_behind.py`).
+Write-behind failures: `ERROR: write-behind write failed name= fail_n= err=` logs at most once per writer per `interval_s` through the shared `_log_once_per_key` (next line carries `suppressed_n=`), and the retry waits `interval_s * 2**min(fail_n, MAX_BACKOFF_EXP)` (`sync_timedb_write_behind.py`); a failing write never retries in a tight loop. Tests: `test_failing_write_retries_at_backoff_cadence_not_spinning`, `test_failing_write_logs_one_error_per_interval_with_suppressed_n` (`test_sync_timedb_write_behind.py`).
 
 ## Log-noise keep rule
 
@@ -49,6 +49,6 @@ When adding or changing a rate-limited hot-path line, add a test that drives man
 
 ## Overlap
 
-- `sync-timedb-ingest-pool-io-coordination.mdc` — populate wait / append-inflight defer contracts; required-test list.
-- `duplicate-threshold-helper-mandate.mdc` — three+ copy rate-limit blocks → shared `_rate_limited_day_info_log`.
-- `compose-operator-terminal-commands.mdc` — do not ask operators for unfiltered pipeline firehose; rate-limited signatures keep greps usable.
+- `sync-timedb-ingest-pool-io-coordination.mdc` - populate wait / append-inflight defer contracts; required-test list.
+- `duplicate-threshold-helper-mandate.mdc` - three+ copy rate-limit blocks -> shared `_rate_limited_day_info_log`.
+- `compose-operator-terminal-commands.mdc` - do not ask operators for unfiltered pipeline firehose; rate-limited signatures keep greps usable.

@@ -368,6 +368,14 @@ KNOWN_GLOBS: dict[str, str] = {
   ".claude/rules/wcag-aa-mobile-web.md :: hpcperfstats/site/frontend/src/index.css": "no tracked file matches (stale source glob)",
   ".claude/rules/web-pages-e2e-test-maintenance.md :: hpcperfstats/site/lib/machine/tests/test_web_pages*/**/*.py": "converter dir variant of a file glob; no such directory",
   ".claude/rules/web-pages-full-e2e-completion-gate.md :: hpcperfstats/site/lib/machine/tests/test_web_pages*/**/*.py": "converter dir variant of a file glob; no such directory",
+  ".claude/rules/codon-python-parity-contract.md :: hpcperfstats/analysis/metrics/lib/sentinel_*/**/*.py": "converter dir variant of a file glob; no such directory",
+  ".claude/rules/no-cdn-in-production.md :: hpcperfstats/analysis/metrics/tests/test_bokeh*/**/*.py": "converter dir variant of a file glob; no such directory",
+  ".claude/rules/deploy-ini-with-code-no-phase-zero.md :: docs/DEPLOY*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
+  ".claude/rules/deploy-ini-with-code-no-phase-zero.md :: docs/DEPLOY*/**/*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
+  ".claude/rules/hpcperfstats-ini-format.md :: docs/DEPLOY*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
+  ".claude/rules/hpcperfstats-ini-format.md :: docs/DEPLOY*/**/*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
+  ".claude/rules/immutable-image-ini-policy.md :: docs/DEPLOY*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
+  ".claude/rules/immutable-image-ini-policy.md :: docs/DEPLOY*/**/*.md": "no docs/DEPLOY*.md exists; restored agent-discipline-core table trigger (scope-changes row 16)",
 }
 
 KNOWN_REFERENCES: dict[str, str] = {

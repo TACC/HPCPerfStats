@@ -14,28 +14,28 @@ paths:
 
 Forbid internal sync_timedb wall soft-kills; require progress kinds + idle kill/yield
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
-**Scope:** `sync_timedb` ingest/archive/discover/pool paths only. Do **not** unify with metrics `metrics_run_stall_timeout_s` in this rule.
+Scope: `sync_timedb` ingest/archive/discover/pool paths only. Do not unify with metrics `metrics_run_stall_timeout_s` in this rule.
 
 ## Law
 
-1. **No internal wall soft-kill** of own work — not even as INI-rearmable fallbacks. Forbidden: per-file SIGALRM wall budgets, monotonic deadline soft-kill from size-proportional timeouts, pool imap exit-124 driven by poll-count × timeout_max, `subprocess.run(..., timeout=N)` as the **sole** guard on long tar/zstd/pax/find work, absolute `populate_max` kill of waiting populate.
-2. **Progress + idle kill/yield required** for long I/O and subprocesses. Semantic progress only:
-   - **byte/size** — tar append, zstd compress/decompress out
-   - **unit** — lines parsed, rows flushed, members sealed, find lines
-   - **Liveness alone** (PID alive) **never** resets the idle clock
-3. **No timers, so nothing to suspend** — no `SIGALRM`, `setitimer` or `signal.alarm` is armed anywhere in production (pinned by `test_sync_timedb_ingest_file_timeout.py::test_no_timer_or_idle_suspend_helper_exists` and the `_run_ingest_timed` no-`setitimer` tests). The ingest idle check (`sync_ingest_stall_idle_s`) runs at progress checkpoints, not on a clock: `record_ingest_progress(units)` (`sync_timedb_ingest_progress.py`) restarts the window when the counter advanced and raises `idle_stall` when it did not and the window has passed. The stats-file read checkpoint (`_maybe_raise_ingest_read_deadline`) passes bytes read; each DB write batch calls `_note_ingest_write_progress` (progress, never a check). Never touch progress and then check in the same checkpoint: that measures zero idle time and the check can never fire (pinned by `test_sync_timedb_ingest_idle_stall.py`). Because only an advancing checkpoint or a write batch resets the window, a long single write or a wait is never charged as idle, and each wait carries its own bound:
-   - **flock wait** — `file_write_lock` / `file_read_lock_wait` `timeout_seconds` (`READ_WAIT_TIMEOUT_SECONDS`, 60 s); tar populate uses `sync_archive_members_populate_max_seconds` when above 0, else `sync_archive_members_fnctl_read_lock_timeout_seconds`; day_close takes `try_file_write_lock` (non-blocking) and defers.
-   - **members-store populate wait** — `SyncTimedbArchiveMembersStore.wait_for_complete` (`populate_max_seconds`, else `populate_wait_max_seconds`, else 30 s) returns `None`; the caller raises `ArchiveMembersStoreUnavailableError` and the drain requeues through `_requeue_bounded_without_attempt_bump`.
-   - **restore lease wait** — `wait_for_daily_tar_restore_before_populate` polls to a `_populate_max_seconds()` deadline (30 s default) and WARNs; append dispatch soft-requeues a restore-held day.
-   - **day_close yield** — cooperative `yielded` return plus `JanitorDeferTracker` backoff (`WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S`), never a blocking wait.
-   - **subprocesses** — `run_subprocess_with_progress` idle kill (law 4).
+1. No internal wall soft-kill of own work - not even as INI-rearmable fallbacks. Forbidden: per-file SIGALRM wall budgets, monotonic deadline soft-kill from size-proportional timeouts, pool imap exit-124 driven by poll-count x timeout_max, `subprocess.run(..., timeout=N)` as the sole guard on long tar/zstd/pax/find work, absolute `populate_max` kill of waiting populate.
+2. Progress + idle kill/yield required for long I/O and subprocesses. Semantic progress only:
+   - byte/size - tar append, zstd compress/decompress out
+   - unit - lines parsed, rows flushed, members sealed, find lines
+   - Liveness alone (PID alive) never resets the idle clock
+3. No timers, so nothing to suspend - no `SIGALRM`, `setitimer` or `signal.alarm` is armed anywhere in production (pinned by `test_sync_timedb_ingest_file_timeout.py::test_no_timer_or_idle_suspend_helper_exists` and the `_run_ingest_timed` no-`setitimer` tests). The ingest idle check (`sync_ingest_stall_idle_s`) runs at progress checkpoints, not on a clock: `record_ingest_progress(units)` (`sync_timedb_ingest_progress.py`) restarts the window when the counter advanced and raises `idle_stall` when it did not and the window has passed. The stats-file read checkpoint (`_maybe_raise_ingest_read_deadline`) passes bytes read; each DB write batch calls `_note_ingest_write_progress` (progress, never a check). Never touch progress and then check in the same checkpoint: that measures zero idle time and the check can never fire (pinned by `test_sync_timedb_ingest_idle_stall.py`). Because only an advancing checkpoint or a write batch resets the window, a long single write or a wait is never charged as idle, and each wait carries its own bound:
+   - flock wait - `file_write_lock` / `file_read_lock_wait` `timeout_seconds` (`READ_WAIT_TIMEOUT_SECONDS`, 60 s); tar populate uses `sync_archive_members_populate_max_seconds` when above 0, else `sync_archive_members_fnctl_read_lock_timeout_seconds`; day_close takes `try_file_write_lock` (non-blocking) and defers.
+   - members-store populate wait - `SyncTimedbArchiveMembersStore.wait_for_complete` (`populate_max_seconds`, else `populate_wait_max_seconds`, else 30 s) returns `None`; the caller raises `ArchiveMembersStoreUnavailableError` and the drain requeues through `_requeue_bounded_without_attempt_bump`.
+   - restore lease wait - `wait_for_daily_tar_restore_before_populate` polls to a `_populate_max_seconds()` deadline (30 s default) and WARNs; append dispatch soft-requeues a restore-held day.
+   - day_close yield - cooperative `yielded` return plus `JanitorDeferTracker` backoff (`WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S`), never a blocking wait.
+   - subprocesses - `run_subprocess_with_progress` idle kill (law 4).
 
    A new wait class states its own bound here; it never adds a timer.
-4. **Subprocess kill contract** — `start_new_session` / process group → SIGTERM → grace → SIGKILL → reap; never leave exclusive flock held across kill without `finally`. Prefer `run_subprocess_with_progress` in `sync_timedb_progress_io.py`.
-5. **Pool reclaim** — dead worker / packed `idle_stall` / registry no-progress only. Do not restore `stall_abort_polls_for_paths` max_s fallback walls.
-6. **External timeouts OK** — Postgres `statement_timeout`, job-store lease deadline, contention wait budgets, shutdown drain.
+4. Subprocess kill contract - `start_new_session` / process group -> SIGTERM -> grace -> SIGKILL -> reap; never leave exclusive flock held across kill without `finally`. Prefer `run_subprocess_with_progress` in `sync_timedb_progress_io.py`.
+5. Pool reclaim - dead worker / packed `idle_stall` / registry no-progress only. Do not restore `stall_abort_polls_for_paths` max_s fallback walls.
+6. External timeouts OK - Postgres `statement_timeout`, job-store lease deadline, contention wait budgets, shutdown drain.
 
 ## Progress log SOP
 
@@ -53,10 +53,10 @@ The census `dc_stage=<day>:<stage>:<age_s>:<idle_s>` comes from `sync_timedb_liv
 
 ## Allowed non-blocking timeouts
 
-`async_result.get(timeout=0)`, short join/reap waits, poll intervals — these are not work soft-kill walls.
+`async_result.get(timeout=0)`, short join/reap waits, poll intervals - these are not work soft-kill walls.
 
 ## Overlap
 
-- **`sync-timedb-queue-orchestrator-contract.mdc`** — idle stall soft-kill; submit-age abandon retired
-- **`runtime-resource-and-metrics-safety.mdc`** — rewrite stale SIGALRM / stall-abort wall prose when touching that rule
-- **`sync-timedb-change-regression-gate.mdc`** — battery required
+- `sync-timedb-queue-orchestrator-contract.mdc` - idle stall soft-kill; submit-age abandon retired
+- `runtime-resource-and-metrics-safety.mdc` - rewrite stale SIGALRM / stall-abort wall prose when touching that rule
+- `sync-timedb-change-regression-gate.mdc` - battery required

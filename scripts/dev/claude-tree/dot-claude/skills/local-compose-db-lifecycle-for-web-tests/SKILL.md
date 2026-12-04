@@ -6,7 +6,7 @@ description: "Keep local compose DB lifecycle ready for web tests"
 
 Keep local compose DB lifecycle ready for web tests
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
 When changing compose, config, startup, or migration behavior that affects local
 web/DB availability, keep local runtime and data lifecycle consistent for UI tests.
@@ -18,7 +18,7 @@ web/DB availability, keep local runtime and data lifecycle consistent for UI tes
 
 ## Required actions
 
-- Before each web E2E test, use **`tests/run_web_e2e_workflow.sh`**. It
+- Before each web E2E test, use `tests/run_web_e2e_workflow.sh`. It
   verifies rootless Podman, resets only `hpcperfstats-test`, builds `web`, and
   starts `db`, `valkey`, and `web`.
 - Ensure local services are reachable:
@@ -32,4 +32,4 @@ web/DB availability, keep local runtime and data lifecycle consistent for UI tes
   - `tests/run_web_e2e_workflow.sh`
   - or `tests/run_web_e2e_workflow.sh --seed-cmd "<seed command>"` when data recreation is required
 - After a workflow starts containers, tear down via
-  **`podman_compose_teardown`** unless `--keep-env`; never globally prune.
+  `podman_compose_teardown` unless `--keep-env`; never globally prune.

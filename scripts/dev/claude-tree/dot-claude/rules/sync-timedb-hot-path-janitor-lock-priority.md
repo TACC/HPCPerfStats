@@ -21,19 +21,19 @@ paths:
 
 Ingest hot path wins over day_close fnctl locks; defer, yield, and daily tar restore exception
 
-**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional.
+Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
 
-**Law:** ingest/populate/append is the **hot path**; day_close seal/dedupe/delete/tar-drop is the **cold path**. Cold-path work **defers before write** and **cooperatively yields mid-mutation** when ingest signals need the same daily tar after a cold-path-first lock — **except daily tar restore from sealed** (missing or corrupt `.tar`), where restore runs to completion under an **exclusive owner-token lease** (store compare-and-clear) and populate **waits** on `daily_tar_restore`. **Non-owner clears are forbidden**. Day-close is **single-flight per tar** (orchestrator leases). A day_close worker that loses the restore race **defers** (`reason=daily_tar_restore`) instead of blocking a slot for the full decompress. Append dispatch must **skip** restore-blocked calendar days so other days drain; restore ownership stays on the decompress owner.
+Law: ingest/populate/append is the hot path; day_close seal/dedupe/delete/tar-drop is the cold path. Cold-path work defers before write and cooperatively yields mid-mutation when ingest signals need the same daily tar after a cold-path-first lock - except daily tar restore from sealed (missing or corrupt `.tar`), where restore runs to completion under an exclusive owner-token lease (store compare-and-clear) and populate waits on `daily_tar_restore`. Non-owner clears are forbidden. Day-close is single-flight per tar (orchestrator leases). A day_close worker that loses the restore race defers (`reason=daily_tar_restore`) instead of blocking a slot for the full decompress. Append dispatch must skip restore-blocked calendar days so other days drain; restore ownership stays on the decompress owner.
 
-**Operator signature of the dual-write bug:** two concurrent `zstd -d -o …/{day}.tar.decomp.tmp` processes (materialize-to-tar). That is **not** members-store populate — populate uses `zstd -d -c` (stdout pipe) under the populate lock.
+Operator signature of the dual-write bug: two concurrent `zstd -d -o …/{day}.tar.decomp.tmp` processes (materialize-to-tar). That is not members-store populate - populate uses `zstd -d -c` (stdout pipe) under the populate lock.
 
 ## Required patterns
 
 | Mechanism | Module |
-|-----------|--------|
+| --- | --- |
 | `daily_tar_janitor_mutation_should_defer` | `sync_timedb_day_close_cooperation.py`; its caller is the day_close `migrate_legacy_gz` stage (`_day_close_migrate_legacy_gz`, `phase="migrate_legacy_gz"`) |
-| `day_close_yield_requested` + `DayCloseYieldError` | `sync_timedb_day_close_cooperation.py`; orchestrator `_run_day_close_job` returns ``yielded`` and requeues |
-| `try_file_write_lock` (**context manager**, non-blocking; contended → `TimeoutError`) | `file_locking.py` |
+| `day_close_yield_requested` + `DayCloseYieldError` | `sync_timedb_day_close_cooperation.py`; orchestrator `_run_day_close_job` returns `yielded` and requeues |
+| `try_file_write_lock` (context manager, non-blocking; contended -> `TimeoutError`) | `file_locking.py` |
 | Sticky yield reclaim backoff (`JanitorDeferTracker`, orchestrator `_DAY_CLOSE_YIELD_BACKOFF`) | `sync_timedb_day_close_cooperation.py` |
 | `ingest_tar_hot` occupancy | `sync_timedb_archive_members_store.py` |
 | `try_acquire_daily_tar_restore` / owner-token `clear_daily_tar_restore_in_progress` | `sync_timedb_archive_members_coord.py` |
@@ -51,25 +51,25 @@ Only these lines are emitted; grep for them, not for other `defer` / `wait` phra
 - `queue_orchestrator day_close vacate day=… identity=… outcome=yielded held_s=…`, rate-limited per day (`DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S`, `suppressed_n=`); the claim itself logs nothing
 - `queue_orchestrator day_close wait_on_ingest skip_yield day=… reason=phase_done_sealed|append_idle` when the job continues instead of yielding
 - `janitor: day_close pre_seal_verify tar_restore begin|done day=…`
-- `archive: daily_tar_restore begin day=… reason=… caller=…` and `archive: daily_tar_restore end day=… ok=yes|no reason=…` (`sync_timedb_archive_members_coord.py`; reason `missing_tar` by default) — at most **one** begin per day until matching owner `end`
+- `archive: daily_tar_restore begin day=… reason=… caller=…` and `archive: daily_tar_restore end day=… ok=yes|no reason=…` (`sync_timedb_archive_members_coord.py`; reason `missing_tar` by default) - at most one begin per day until matching owner `end`
 - `INFO: archive_job soft_skip day=… reason=daily_tar_restore`
-- Classify zstd: `zstd -d -c` = populate (expected multi-day parallelism across days); `zstd -d -o …decomp.tmp` = restore (**at most one** process site-wide per calendar day)
+- Classify zstd: `zstd -d -c` = populate (expected multi-day parallelism across days); `zstd -d -o …decomp.tmp` = restore (at most one process site-wide per calendar day)
 
 ## Starvation
 
 There is no defer cap: day_close never proceeds while the hot path holds its tar.
 Starvation is bounded because day_close runs only for a day past `sync_day_close_min_age_hours` and every holder it yields to is itself bounded:
 
-- **Job entry and `wait_on_ingest`** (`_day_close_append_or_hot_active`): yield only for this day's append remainder, `archive_append_inflight`, a populate owner (`archive_members_populate_owner_active_for_day`), or ingest jobs that resolve to the day. A leftover `ingest_tar_hot` or a complete members map is not a holder (H20a, H20d).
-- **Mid-mutation poll** (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. There is no sticky yield signal: a poll yields only while one of those holders is live.
-- **Reclaim backoff:** a `yielded` outcome requeues without an attempt bump; `JanitorDeferTracker.record_yield_backoff` holds the identity off for `WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S` so claim/vacate cannot busy-wait, and `clear_tar` resets it on `complete`.
+- Job entry and `wait_on_ingest` (`_day_close_append_or_hot_active`): yield only for this day's append remainder, `archive_append_inflight`, a populate owner (`archive_members_populate_owner_active_for_day`), or ingest jobs that resolve to the day. A leftover `ingest_tar_hot` or a complete members map is not a holder (H20a, H20d).
+- Mid-mutation poll (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. There is no sticky yield signal: a poll yields only while one of those holders is live.
+- Reclaim backoff: a `yielded` outcome requeues without an attempt bump; `JanitorDeferTracker.record_yield_backoff` holds the identity off for `WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S` so claim/vacate cannot busy-wait, and `clear_tar` resets it on `complete`.
 
-Ingest stall defer still treats a complete map as stall-safe via ``shows_progress``.
+Ingest stall defer still treats a complete map as stall-safe via `shows_progress`.
 Tests: `test_sync_timedb_day_close_cooperation.py::test_day_close_yield_ends_when_populate_waiter_times_out`, `test_sync_timedb_day_close_cooperation.py::test_janitor_yield_backoff_schedule_and_clear`, `test_sync_timedb_queue_orchestrator.py::test_day_close_stale_ingest_tar_hot_does_not_forever_yield`, `test_sync_timedb_queue_orchestrator.py::test_day_close_kick_set_ingest_tar_hot_does_not_forever_yield`.
 
 ## Overlap
 
-- Coordinator: **`sync-timedb-queue-orchestrator-contract.mdc`**
-- Cold-path A laws: **`sync-timedb-archive-janitor-contract.mdc`** (day-close workers; B tick retired)
-- Populate: **`sync-timedb-ingest-pool-io-coordination.mdc`**
-- Locks / unseal: **`sync-timedb-lock-and-archive-contract.mdc`**
+- Coordinator: `sync-timedb-queue-orchestrator-contract.mdc`
+- Cold-path A laws: `sync-timedb-archive-janitor-contract.mdc` (day-close workers; B tick retired)
+- Populate: `sync-timedb-ingest-pool-io-coordination.mdc`
+- Locks / unseal: `sync-timedb-lock-and-archive-contract.mdc`
