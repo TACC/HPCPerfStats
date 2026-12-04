@@ -171,10 +171,26 @@ def test_writer_exec_scope_records_wall_cpu_runq(monkeypatch):
   reads = iter([(0, 0), (2_000_000_000, 1_000_000_000)])
   monkeypatch.setattr(wt, "read_thread_schedstat", lambda: next(reads))
   clock = iter([53.0, 58.0])
-  monkeypatch.setattr(wt.time, "monotonic", lambda: next(clock))
+  # wt.time is the global time module: threads other tests leave running call
+  # time.monotonic too, so the fake clock answers only this thread.
+  real_monotonic, me = wt.time.monotonic, threading.get_ident()
+  monkeypatch.setattr(
+    wt.time,
+    "monotonic",
+    lambda: next(clock) if threading.get_ident() == me else real_monotonic(),
+  )
+  stop = threading.Event()
+  other = threading.Thread(
+    target=lambda: [wt.time.monotonic() for _ in iter(stop.is_set, True)]
+  )
+  other.start()
   payload = SimpleNamespace(wait={"enq_mono": 50.0})
-  with wt.writer_exec_scope(payload):
-    pass
+  try:
+    with wt.writer_exec_scope(payload):
+      pass
+  finally:
+    stop.set()
+    other.join()
   assert payload.wait["deq_mono"] == 53.0
   assert payload.wait["exec_s"] == pytest.approx(5.0)
   assert payload.wait["cpu_s"] == pytest.approx(2.0)
