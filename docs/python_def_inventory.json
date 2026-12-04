@@ -62168,7 +62168,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 1105,
+      "lineno": 1112,
       "name": "changed",
       "path": "scripts/dev/convert_cursor_rules.py",
       "qualname": "changed",
@@ -62183,7 +62183,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 1126,
+      "lineno": 1133,
       "name": "report",
       "path": "scripts/dev/convert_cursor_rules.py",
       "qualname": "report",
@@ -62198,7 +62198,7 @@
       "is_trivial_dunder": false,
       "issues": [],
       "kind": "function",
-      "lineno": 1216,
+      "lineno": 1223,
       "name": "main",
       "path": "scripts/dev/convert_cursor_rules.py",
       "qualname": "main",
@@ -70742,13 +70742,13 @@
     }
   ],
   "excluded_summary": {
-    "claude_config_staging": 131,
+    "claude_config_staging": 133,
     "codon_compile_unit": 144,
     "cursor_hooks": 217,
     "django_migrations": 100,
     "docs_scratch": 22,
     "monitor_read_only": 835,
-    "test_module": 13556,
+    "test_module": 13559,
     "test_tree": 1164
   },
   "roots": [
@@ -70756,21 +70756,21 @@
     "/data/HPCPerfStats/HPCPerfStats/hpcperfstats-tools"
   ],
   "summary": {
-    "excluded": 16169,
+    "excluded": 16174,
     "excluded_by_reason": {
-      "claude_config_staging": 131,
+      "claude_config_staging": 133,
       "codon_compile_unit": 144,
       "cursor_hooks": 217,
       "django_migrations": 100,
       "docs_scratch": 22,
       "monitor_read_only": 835,
-      "test_module": 13556,
+      "test_module": 13559,
       "test_tree": 1164
     },
     "in_scope": 4716,
     "in_scope_failed": 0,
     "in_scope_ok": 4716,
-    "total_defs": 20885
+    "total_defs": 20890
   },
   "version": 1
 }

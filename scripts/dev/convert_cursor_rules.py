@@ -1078,8 +1078,15 @@ def triaged_outputs(checkout: Path) -> frozenset[str]:
     frozenset[str]: Paths relative to the staged ``.claude`` dir.
 
   Examples:
-    >>> "rules/agent-discipline-core.md" in triaged_outputs(CHECKOUT)
-    True
+    >>> import tempfile
+    >>> root = Path(tempfile.mkdtemp())
+    >>> (root / MIGRATION_MAP).parent.mkdir(parents=True)
+    >>> _ = (root / MIGRATION_MAP).write_text(
+    ...   "source\\tdestination\\tdest_ref\\n"
+    ...   f"{CONTAINER_SRC}/x.mdc\\trule\\t.claude/rules/y.md\\n"
+    ... )
+    >>> sorted(triaged_outputs(root))
+    ['rules/x.md', 'rules/y.md', 'skills/x/SKILL.md']
   """
   with (checkout / MIGRATION_MAP).open(newline="", encoding="utf-8") as fh:
     rows = list(csv.DictReader(fh, delimiter="\t"))
