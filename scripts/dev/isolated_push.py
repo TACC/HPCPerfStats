@@ -6,8 +6,8 @@ checkout while its hooks run (monitor builds, vulture, frontend typecheck:
 minutes) and restores them afterwards. In a checkout shared by several
 sessions/editors an edit saved in that window can be rolled back, and if the
 push is killed (tool timeout, Ctrl-C, SIGKILL) the restore never happens: the
-work is left only in ~/.cache/pre-commit/patch*. That lost GB200/Genoa edits
-on 2026-11-23 20:50.
+work is left only in ~/.cache/pre-commit/patch*, and other sessions' edits
+are lost from the checkout.
 
 How: `install` puts this wrapper at .git/hooks/pre-push and keeps pre-commit's
 generated stub as pre-push.stock. On push, for every ref being pushed, the
