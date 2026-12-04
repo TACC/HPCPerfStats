@@ -392,18 +392,58 @@ def _compile_glob(pattern: str) -> re.Pattern | None:
   return re.compile(r"\A" + "".join(parts) + r"\Z", re.S)
 
 
+def _expand_braces(pattern: str) -> list:
+  """Expand ``{a,b}`` sets (nested allowed); ``\\{`` stays literal."""
+  depth, start, i = 0, -1, 0
+  while i < len(pattern):
+    ch = pattern[i]
+    if ch == "\\":
+      i += 2
+      continue
+    if ch == "{":
+      if depth == 0:
+        start = i
+      depth += 1
+    elif ch == "}" and depth:
+      depth -= 1
+      if depth == 0:
+        inner, parts, level, last, j = pattern[start + 1 : i], [], 0, 0, 0
+        while j < len(inner):
+          c = inner[j]
+          if c == "\\":
+            j += 2
+            continue
+          if c == "{":
+            level += 1
+          elif c == "}":
+            level -= 1
+          elif c == "," and level == 0:
+            parts.append(inner[last:j])
+            last = j + 1
+          j += 1
+        parts.append(inner[last:])
+        head, tail = pattern[:start], pattern[i + 1 :]
+        out = []
+        for part in parts:
+          out.extend(_expand_braces(head + part + tail))
+        return out
+    i += 1
+  return [pattern]
+
+
 def glob_match(pattern: str, rel_path: str) -> bool:
   """True when a checkout-relative path matches a Claude ``paths:`` glob.
 
   Gitignore-like, anchored at the checkout root: ``*`` never crosses ``/``,
   ``**`` as a whole segment matches zero or more segments, ``?`` one
-  character, ``[...]`` a class (``!``/``^`` negates); an unterminated ``[``
-  makes the pattern match nothing; a trailing ``/`` means everything below.
+  character, ``[...]`` a class (``!``/``^`` negates), ``{a,b}`` either
+  alternative (nested sets expand too); an unterminated ``[`` makes the
+  pattern match nothing; a trailing ``/`` means everything below.
   """
   if pattern not in _GLOB_CACHE:
-    _GLOB_CACHE[pattern] = _compile_glob(pattern)
-  rx = _GLOB_CACHE[pattern]
-  return bool(rx and rx.match(rel_path.lstrip("/")))
+    _GLOB_CACHE[pattern] = [_compile_glob(p) for p in _expand_braces(pattern)]
+  path = rel_path.lstrip("/")
+  return any(rx and rx.match(path) for rx in _GLOB_CACHE[pattern])
 
 
 def matches_any(patterns, rel_path: str) -> bool:

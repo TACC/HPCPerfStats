@@ -612,6 +612,18 @@ GLOB_CASES = (
   ("a.b", "axb", False),
   ("a\\*b", "a*b", True),
   ("a\\*b", "axb", False),
+  # Brace sets, which Claude's paths: expands (regression: the gate treated
+  # them literally, so a rule Claude loaded was never required).
+  ("services-conf/**/*.{py,yaml,yml,conf}", "services-conf/a/b.yaml", True),
+  ("services-conf/**/*.{py,yaml,yml,conf}", "services-conf/x.conf", True),
+  ("services-conf/**/*.{py,yaml,yml,conf}", "services-conf/x.txt", False),
+  ("*.{py,md}", "README.md", True),
+  ("*.{py,md}", "a/README.md", False),
+  ("a.{b,{c,d}}", "a.d", True),
+  ("a.{b,{c,d}}", "a.e", False),
+  ("{docs,tests}/**", "tests/x/y.py", True),
+  ("x.{py}", "x.py", True),
+  ("a\\{b,c\\}", "a{b,c}", True),
 )
 
 
