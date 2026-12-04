@@ -59,6 +59,13 @@ Hooks enforce disk sync, operator-discovery command shape (`compose-operator-ter
    - anything else a senior reviewer would block on merge
    Fix anything found and re-run relevant tests. Do not deliver structured chat self-review or mark todos complete while open review items remain. Execution detail: `plan-completion-gate.mdc` close-sequence step 2 (after the step 1 code cleanup pass).
 
+## Implement with unlazy (required)
+
+Implement every plan with the `unlazy` skill (operator 2026-12-04).
+Before the first implementation edit, write the plan's scope ledger (`.unlazy/<plan-name>/GATES.md`): one gate per acceptance criterion, runnable with `CHECK:` and `EXPECT:` wherever a command can decide it, and a leaf ledger per agent when the work is split.
+Do not mark an implementation todo completed, or report the plan done, until `gate-check.mjs` shows every gate met with evidence or an `ABANDON:` handoff the operator accepted.
+Retire or delete the scope when the plan closes (`unlazy-scope-lifecycle.mdc`).
+
 ## Plan YAML todos (required shape)
 
 Include these closing todos (order fixed: `code-cleanup` -> `git-hooks-pre-close` -> `post-implementation-review`; agent cannot skip):
@@ -125,6 +132,7 @@ The implementing agent writes the three narrative sections (Why it works, Edge c
 A plan - and the work it describes - is not complete until:
 
 - tests are added or extended and executed (or blockers documented per `test-first-discipline.mdc`),
+- the plan's `unlazy` gates are all met with evidence, or each unmet one is an `ABANDON:` handoff the operator accepted,
 - the Cursor rules step is done (rule added/updated, or explicit no-rule rationale),
 - plan YAML todos are synced (`status: completed` per `plan-completion-gate.mdc` -> *Plan YAML todo sync*),
 - the code cleanup pass ran the `awesome-code-cleanup` skill on the plan's diff and the tests were re-run (`code-cleanup`),
