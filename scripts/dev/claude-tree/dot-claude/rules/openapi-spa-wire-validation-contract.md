@@ -46,7 +46,7 @@ When adding or changing JSON fields on an endpoint registered in `response-schem
    - Build a representative dict copied from real API output (not invented from OpenAPI).
    - Assert `SomeResponseSerializer(data=wire).is_valid()` with a clear failure message.
    - Canonical example: `test_job_list_openapi_wire_contract.py` + `JOB_LIST_WIRE_EXAMPLE`.
-3. Regenerate OpenAPI + Orval per `openapi-orval-sync.mdc` (`openapi.yaml`, `npm run generate:api`).
+3. Regenerate OpenAPI + Orval per `openapi-orval-sync.md` (`openapi.yaml`, `npm run generate:api`).
 4. Frontend regression - add or update a case in `parse-api-response.test.ts` for routes in `response-schema-registry.ts` using the same wire example.
 5. Run `pytest hpcperfstats/site/lib/machine/tests/test_openapi_schema_drift.py` and the new wire contract test; run affected Vitest (`parse-api-response.test.ts` minimum).
 
@@ -104,7 +104,7 @@ Wire tests: `JOB_MONITOR_GPU_BATCH_WIRE` in `test_openapi_wire_contracts.py`; ba
 
 ## Overlap
 
-- `openapi-orval-sync.mdc` - regen commands and drift test
-- `frontend-stack-wiring-contract.mdc` - thin hook + view + registry wiring for registry routes
-- `api-breaking-change-contract.mdc` - intentional HTTP/route/status contract changes
-- `every-error-regression-test.mdc` - every fixed validation failure needs a wire or parse-api-response test
+- `openapi-orval-sync.md` - regen commands and drift test
+- `frontend-stack-wiring-contract.md` - thin hook + view + registry wiring for registry routes
+- `api-breaking-change-contract.md` - intentional HTTP/route/status contract changes
+- `every-error-regression-test.md` - every fixed validation failure needs a wire or parse-api-response test

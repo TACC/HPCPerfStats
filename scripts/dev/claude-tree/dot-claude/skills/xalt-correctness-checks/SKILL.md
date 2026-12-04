@@ -6,7 +6,7 @@ description: "Verify XALT facts against upstream sources"
 
 Verify XALT facts against upstream sources
 
-Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
+Use this skill when the task matches its description or a rule names it; a skill a rule requires is mandatory.
 - Whenever the assistant deals with `XALT` (setup, configuration, environment variables, linker wrapping, tracking behavior, CLI/config keys, or troubleshooting), verify correctness against:
   - https://github.com/xalt/
   - https://xalt.readthedocs.org/

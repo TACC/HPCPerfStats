@@ -27,3 +27,13 @@ on that host.
 
 The operator runs commands on the production host as root, against the podman containers
 `hpcperfstats_db_1` and `hpcperfstats_pipeline_1`.
+
+## Live workspace (example)
+
+The checkout you develop in:
+`<LIVE_WORKSPACE_PATH>`
+
+## Backup mirror (example)
+
+Backup mirror of this workspace (backup only; do not develop, install or run tests there):
+`<BACKUP_MIRROR_PATH>`

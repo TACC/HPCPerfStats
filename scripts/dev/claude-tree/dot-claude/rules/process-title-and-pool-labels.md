@@ -23,7 +23,7 @@ paths:
 
 Process and thread titles for supervisor daemons and pool workers; never overwrite gunicorn titles
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Supervisor/batch daemons (`sync_timedb`, `update_metrics`, `listend`, etc.) must label main, process-pool worker, and helper thread roles in `top`/`ps` without clobbering gunicorn worker titles. `update_metrics` uses threads for metrics compute and forkserver worker processes for the Bokeh prewarm (`[worker:prewarm-pool]`).
 
@@ -90,5 +90,4 @@ Use a distinct, stable role per pool type in the same script (e.g. `ingest-pool`
 
 ## Overlap
 
-- [`runtime-resource-and-metrics-safety.mdc`](runtime-resource-and-metrics-safety.mdc) - pool worker health and OOM debugging.
-- [`django-python-cursor-rules.mdc`](django-python-cursor-rules.mdc) - supervisor daemons vs web workers.
+- [`runtime-resource-and-metrics-safety.md`](runtime-resource-and-metrics-safety.md) - pool worker health and OOM debugging.

@@ -18,7 +18,7 @@ paths:
 
 Full Google/Napoleon docstring surface plus signature type hints; inventory gate must stay green
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Applies to in-scope Python in the HPCPerfStats checkout and the in-tree `hpcperfstats-tools` package (same standard; tools lives at `HPCPerfStats/hpcperfstats-tools/` inside the git checkout).
 
@@ -33,7 +33,7 @@ Applies to in-scope Python in the HPCPerfStats checkout and the in-tree `hpcperf
 
 ## Out of scope (inventory must list with `excluded_reason`)
 
-`monitor/**`, tests, migrations, `cursor-hooks/**`, `test_runs/**`, packaging metadata, `docs/**` scratch, and any path segment `codon/` (`codon_compile_unit`, e.g. `hpcperfstats/dbload/codon/**`) - never silently skip.
+`monitor/**`, tests, migrations, `.claude/**`, `test_runs/**`, packaging metadata, `docs/**` scratch, and any path segment `codon/` (`codon_compile_unit`, e.g. `hpcperfstats/dbload/codon/**`) - never silently skip.
 
 ## Required shape
 
@@ -87,7 +87,7 @@ Do not weaken the checker to make a PR green.
 
 ## Overlap
 
-- `django-python-cursor-rules.mdc` - general Django/Python style; this rule owns docstring/hint coverage.
-- `test-first-discipline.mdc` / `testing-best-practices.mdc` - gate tests for the inventory.
-- `cursor-hooks/README.md` (Maintainer tooling) - keep the gate commands there aligned with this rule.
-- `workspace-layout-and-python-env.mdc` - host `.venv` interpreter; in-tree tools path under the checkout.
+- `test-first-discipline.md` / `testing-best-practices.md` - gate tests for the inventory.
+- `workspace-layout-and-python-env.md` - host `.venv` interpreter; in-tree tools path under the checkout.
+
+Dated history: `docs/history/python-docstring-and-typing-contract-incidents.md`.

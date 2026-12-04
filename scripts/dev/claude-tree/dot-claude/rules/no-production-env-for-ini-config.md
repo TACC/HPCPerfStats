@@ -34,7 +34,7 @@ paths:
 
 Production must not require .env or shell env flags for site config already in hpcperfstats.ini
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Law (non-negotiable)
 
@@ -51,7 +51,7 @@ Operator law (hpcperfstats04 2026-09-26): production operators do not use enviro
 | Parse-stage and write/COPY shares on `ingest file` lines | `[PIPELINE] sync_ingest_telemetry` (default no) - one knob for both token families | Dual INI keys; `HPCPERFSTATS_SYNC_INGEST_TELEMETRY` (or retired PARSE/WRITE env names) for overnight/prod enable |
 | Memory attribution lines (`sync_timedb_mem_telemetry:`) | `[PIPELINE] sync_timedb_mem_telemetry` (default no) | New env-only memory telem |
 
-Ship INI keys + `conf_parser` getters + commented `# key = no` in `hpcperfstats.ini.example` in the same task as the telem feature (`hpcperfstats-ini-format.mdc`, `deploy-ini-with-code-no-phase-zero.mdc`). Overnight enable = bake `sync_ingest_telemetry = yes` into site INI on the same redeploy as the CODE that needs it - not compose `environment:`. Test/CI may set `HPCPERFSTATS_SYNC_INGEST_TELEMETRY=1` to override INI default-off.
+Ship INI keys + `conf_parser` getters + commented `# key = no` in `hpcperfstats.ini.example` in the same task as the telem feature (`hpcperfstats-ini-format.md`, `deploy-ini-with-code-no-phase-zero.md`). Overnight enable = bake `sync_ingest_telemetry = yes` into site INI on the same redeploy as the CODE that needs it - not compose `environment:`. Test/CI may set `HPCPERFSTATS_SYNC_INGEST_TELEMETRY=1` to override INI default-off.
 
 Incident - overnight decision soak (04, 2026-09-26): write telem was documented as env-only while parse used a separate INI key; operator left env empty; parse stages appeared while write phases were absent. Do not ship multiple outcome-line telem toggles or env as the production enable path.
 
@@ -77,13 +77,12 @@ Incident - overnight decision soak (04, 2026-09-26): write telem was documented 
 
 - When adding Compose interpolation for site identity/paths, prefer settings + INI over new `HPCPERFSTATS_*` production env contracts.
 - When adding opt-in telemetry / soak / closed-book toggles for pipeline daemons, add `[PIPELINE]` INI + getter first; document enable as INI `= yes` on redeploy.
-- Update `docs/tutorials/install-hpcperfstats.md` in the same task when install steps change (`readme-installation-sync.mdc`).
-- Dual-register this rule when triggers change (`agent-discipline-core.mdc` + `hook_task_router.py`).
+- Update `docs/tutorials/install-hpcperfstats.md` in the same task when install steps change (`readme-installation-sync.md`).
 
 ## Overlap
 
-- `immutable-image-ini-policy.mdc` - bake INI into images; no runtime INI bind; TLS via settings volume + entrypoint.
-- `hpcperfstats-ini-format.mdc` - INI is the site config surface (TLS path is not in INI).
-- `minimal-compose-install-footprint.mdc` - keep operator compose edits minimal.
-- `deploy-ini-with-code-no-phase-zero.mdc` - INI change ships with CODE redeploy; no env workaround.
-- `compose-operator-terminal-commands.mdc` - Pending soak commands must ask for INI telem keys, not pipeline env.
+- `immutable-image-ini-policy.md` - bake INI into images; no runtime INI bind; TLS via settings volume + entrypoint.
+- `hpcperfstats-ini-format.md` - INI is the site config surface (TLS path is not in INI).
+- `minimal-compose-install-footprint.md` - keep operator compose edits minimal.
+- `deploy-ini-with-code-no-phase-zero.md` - INI change ships with CODE redeploy; no env workaround.
+- `compose-operator-terminal-commands.md` - Pending soak commands must ask for INI telem keys, not pipeline env.

@@ -12,7 +12,7 @@ paths:
 
 Synchronize monitor runtime path defaults across CLI, security, systemd, RPM, docs, and tests
 
-Activation: Read this rule before changing a matched runtime default, package
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it before changing a matched runtime default, package
 path, writable-path allowlist, or path contract test.
 
 A persistent path is a cross-layer contract. A default change is incomplete until
@@ -41,7 +41,7 @@ For a default dump, pid, config, or other persistent/runtime path, inspect and u
   make one path work.
 - Run the targeted CLI and service shell contracts plus
   `rpmspec -P hpcperfstats.spec`; packaging/build verification remains governed by
-  `monitor-static-build-verification.mdc`.
+  `monitor-static-build-verification.md`.
 
 Cross-links: monitor-security-hardening, monitor-systemd-service-contract,
 monitor-static-build-verification, monitor-version-and-packaging.

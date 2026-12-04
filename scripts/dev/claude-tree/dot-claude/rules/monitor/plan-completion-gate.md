@@ -6,7 +6,7 @@ paths:
 
 Hard gate - no task close without senior final code review and structured post-code self-review (all non-trivial code changes, not only plans)
 
-Part of the always-on set in `agent-discipline-core.mdc` (pre-close checklist items 1-2 and 10). Applies to every non-trivial code change-bugfixes, hotfixes, refactors, and plan-driven work-not only when the user asks to implement a plan. Treat the close sequence as a deliverable, not optional prose after tests pass.
+Part of the always-on set in `agent-discipline-core.md` (pre-close checklist items 1-2 and 10). Applies to every non-trivial code change-bugfixes, hotfixes, refactors, and plan-driven work-not only when the user asks to implement a plan. Treat the close sequence as a deliverable, not optional prose after tests pass.
 
 Hard gate: Do not mark the task, plan, or any todo done until:
 
@@ -15,13 +15,13 @@ Hard gate: Do not mark the task, plan, or any todo done until:
 3. Structured chat self-review (step 3 below) is written in the same final turn, and
 4. When implementing a plan: plan YAML todos synced (`status: completed` for every finished step; see Plan YAML todo sync below), the `code-cleanup` todo is complete, and the `post-implementation-review` todo is complete.
 
-See `plan-template-enforcement.mdc` for request phrasing and PLAN_TEMPLATE alignment.
+See `plan-template-enforcement.md` for request phrasing and PLAN_TEMPLATE alignment.
 
 ## Blocking close gate (required chat headings)
 
 Before any final message that reports work done, fixed, ready, or complete, the agent must include these sections in order:
 
-1. `## Agent rule dispatch` - Pre-close checklist #5 in `agent-discipline-core.mdc`: list every triggered `HPCPerfStats/monitor/cursor-rules/*.mdc` file you Read (tool) before the first edit in the turn, or `N/A` only when edited paths did not trigger domain rules. The Cursor `stop` hook auto-detects triggered rules from edited paths (via `hook_task_router.py`), rejects invalid `N/A`, requires dispatch listing, verifies Read tool calls (always-on rules exempt), and requires >=3 edge-case bullets.
+1. `## Agent rule dispatch` - Pre-close checklist #5 in `agent-discipline-core.md`: list every triggered `.claude/rules/monitor/*.md` file that was loaded (auto-loaded, or Read with the Read tool) before the first edit of the ledger epoch, or `N/A` only when edited paths did not trigger domain rules. The Stop hook (`.claude/hooks/hook_stop.py`) auto-detects triggered rules from edited paths (via each rule's `paths:`), rejects invalid `N/A`, requires dispatch listing, verifies the listed rules were loaded (always-on rules exempt), and requires >=3 edge-case bullets.
 2. `## Final code review (senior engineer pass)` - Senior Software Engineer review of the full diff and every workflow touched; checklist-style findings, including a `Code cleanup pass:` line (close-sequence step 1); fix gaps before close.
 3. `## Post-implementation review` with subsections `### Why it works`, `### Edge cases` (>=3 realistic failure modes), `### Convention check`.
 
@@ -29,13 +29,13 @@ Forbidden without all sections above: marking todos completed; phrases like "don
 
 User enforcement: if the user replies `Close gate incomplete`, redo the full close sequence without argument.
 
-Cursor hook: project `stop` hook `.cursor/hooks/check-close-gate.py` auto-submits the same follow-up when a code-changing turn ends without required headings (`loop_limit: 3`). See `cursor-hooks/README.md`.
+Hook: the Stop hook `.claude/hooks/hook_stop.py` blocks the stop with the same follow-up when a code-changing turn ends without required headings (`MAX_STOP_BLOCKS = 3`).
 
 Narrow exceptions: answer-only questions with no code; trivial typo/comment-only edits with no behavioral contract.
 
 ## Plan YAML todo sync (during implementation)
 
-The plan file frontmatter (for example `.cursor/plans/*.plan.md`) is what the Plan UI shows. Session `TodoWrite` alone does not update that UI.
+The plan file frontmatter (for example `.plans/*.plan.md`) is the record of todo status. Session `TodoWrite` alone does not update it.
 
 When implementing a plan:
 
@@ -50,16 +50,16 @@ Same content as Blocking close gate above, expanded. Run all steps in the same f
 
 ### 0. Agent rule dispatch
 
-Per `agent-discipline-core.mdc` task router: for each triggered domain rule, confirm you Read it before editing. In chat, under `## Agent rule dispatch`, list basenames (for example `monitor-c-conventions.mdc`) or state `N/A` when the diff touched no router trigger paths. The Cursor `stop` hook rejects an empty dispatch section and emits `Rule not read: <name>` when a listed domain rule has no Read tool call on that `.mdc` in the transcript for this turn.
+Per `agent-discipline-core.md` task index: for each triggered domain rule, confirm it was loaded before editing. In chat, under `## Agent rule dispatch`, list rule names (for example `monitor/monitor-c-conventions.md`) or state `N/A` when the diff touched no path a rule's `paths:` match. The Stop hook rejects an empty dispatch section and names every listed domain rule that was not loaded in the ledger epoch.
 
 ### 1. Code cleanup pass
 
-After the implementation and its tests pass (`make check` and the arch-scoped verify), and before the senior review, run the `awesome-code-cleanup` skill over the change's diff (Claude Code: `Skill` tool, skill `awesome-code-cleanup`; Cursor: follow `.cursor/skills/awesome-code-cleanup/SKILL.md`). Required for every non-trivial code change, plan-driven or not.
+After the implementation and its tests pass (`make check` and the arch-scoped verify), and before the senior review, run the `awesome-code-cleanup` skill over the change's diff (`Skill` tool, skill `awesome-code-cleanup`). Required for every non-trivial code change, plan-driven or not.
 
 - Scope: only the files and hunks this change touched, not a whole-repo sweep. Files that were already dirty before the change stay out.
 - Behavior-preserving only: an edit that changes behavior (including emitted keys, schema text, or log strings a consumer or test parses) is a failed pass; revert it.
-- Bug fixes: stay inside the root-cause block; the pass must not expand the patch (`surgical-bug-fix-mandate.mdc` wins over the skill).
-- Leave untouched: vendored `third_party/**` headers and text that contract tests grep (*Keep* list in `monitor-no-dead-code-or-stale-comments.mdc`).
+- Bug fixes: stay inside the root-cause block; the pass must not expand the patch (`surgical-bug-fix-mandate.md` wins over the skill).
+- Leave untouched: vendored `third_party/**` headers and text that contract tests grep (*Keep* list in `monitor-no-dead-code-or-stale-comments.md`).
 - Re-test: re-run the change's tests (`make check` in the build tree used) after the cleanup edits.
 - Report: a `Code cleanup pass:` line in `## Final code review (senior engineer pass)` naming what was removed or condensed, or `no findings`.
 
@@ -67,7 +67,7 @@ The Narrow exceptions below (answer-only, typo/comment-only) skip this step.
 
 ### 2. Final code review (senior engineer pass)
 
-Act as a Senior Software Engineer. Review the full diff and every workflow the change touches-callers, tests, static bundle + arch-scoped cross-compile verification (`monitor-dual-verify-cross-and-static.mdc`), consumer contract (`listend.py`), config and docs sync-not only the files edited.
+Act as a Senior Software Engineer. Review the full diff and every workflow the change touches-callers, tests, static bundle + arch-scoped cross-compile verification (`monitor-dual-verify-cross-and-static.md`), consumer contract (`listend.py`), config and docs sync-not only the files edited.
 
 Look for:
 
@@ -75,16 +75,16 @@ Look for:
 - performance regressions (jitter, hot-path work)
 - missing components (tests, docs, contract tests, packaging/spec sync)
 - edge cases not covered by tests
-- new or re-triggered domain rules dual-registered in the same task - every `HPCPerfStats/monitor/cursor-rules/*.mdc` you added or whose triggers changed must appear in both `agent-discipline-core.mdc` (task router table) and `cursor-hooks/hook_task_router.py` (`MONITOR_ROUTER_ENTRIES`); then `cp HPCPerfStats/cursor-hooks/hooks.json .cursor/hooks.json`; a rule in only one file is orphaned and hooks will not dispatch it (see `agent-discipline-core.mdc` -> *Creating or changing domain rules*)
+- new or re-triggered domain rules: a rule is a file with `paths:`; tests prove it loads (`claude-config-layout.md`)
 - anything else a senior reviewer would block on merge
 
 Fix anything found and re-run relevant tests. Do not proceed to step 3 or mark todos complete while open review items remain.
 
-Aligns with `plan-creation-contract.mdc` step 6 and `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` -> *Final code review*. When a plan has N distinct changes, that template requires N Approach groups (one Target File / compression / minimally invasive block per change).
+Aligns with `plan-creation-contract.md` step 6 and `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` -> *Final code review*. When a plan has N distinct changes, that template requires N Approach groups (one Target File / compression / minimally invasive block per change).
 
 ### 3. Structured chat self-review
 
-After the senior pass is clean, write these three headings in chat (per `implementation-review-workflow.mdc`):
+After the senior pass is clean, write these three headings in chat (per `implementation-review-workflow.md`):
 
 1. Why it works - one short paragraph tying the diff to the plan and upstream contracts (RabbitMQ payload, listend host token, static build, tests).
 2. Edge cases - at least three realistic failure modes still possible (collector stall, schema drift, cross-compile gap, consumer mis-parse, operator misconfig).
@@ -109,13 +109,13 @@ Do not mark `code-cleanup` completed until close-sequence step 1 is done and the
 
 ## Runtime logic changes
 
-When behavior changes, also run `logic-change-checklist.mdc` mentally and confirm in Convention check: invariants, failure modes, regression tests, and monitor verify tier match the change.
+When behavior changes, also run `logic-change-checklist.md` mentally and confirm in Convention check: invariants, failure modes, regression tests, and monitor verify tier match the change.
 
 ## Test and artifact bar
 
-- Executed tests reported with pass/fail; blockers documented per `test-first-discipline.mdc`.
-- Run artifacts under `test_runs/`, not `docs/`, per `test-runs-output-directory.mdc`.
-- When closing a plan that touched monitor C/tests/scripts: `run_valgrind_check.sh` and `run_cpp_linter.sh` per `monitor-valgrind-cpp-linter-gate.mdc` (additive to arch-scoped dual-verify; no git hooks).
+- Executed tests reported with pass/fail; blockers documented per `test-first-discipline.md`.
+- Run artifacts under `test_runs/`, not `docs/`, per the `monitor-test-runs-output-directory` skill.
+- When closing a plan that touched monitor C/tests/scripts: `run_valgrind_check.sh` and `run_cpp_linter.sh` per `monitor-valgrind-cpp-linter-gate.md` (additive to arch-scoped dual-verify; no git hooks).
 - Plan frontmatter: all implementation todos `status: completed` (or explicit deferral documented) before reporting done.
 
 ## Narrow exceptions
@@ -125,9 +125,9 @@ When behavior changes, also run `logic-change-checklist.mdc` mentally and confir
 
 ## Overlap
 
-- `plan-template-enforcement.mdc` - plan-only reminder: PLAN_TEMPLATE shape, request phrasing, no close before `post-implementation-review`.
-- `plan-creation-contract.mdc` - plan authoring structure and `PLAN_TEMPLATE.md`; step 6 *Final code review* is implemented here as close-sequence step 2.
-- `implementation-review-workflow.mdc` - pre-code plan + post-code review content; close-sequence step 3 matches its three chat sections.
-- `monitor-no-dead-code-or-stale-comments.mdc` - patterns to avoid while writing; close-sequence step 1 runs the `awesome-code-cleanup` skill to catch what slipped into the diff.
-- `every-error-regression-test.mdc` - fixes require a regression test before close.
-- `surgical-bug-fix-mandate.mdc` - bug plans: zero-expansion compression of the failing block; metric block on `PLAN_TEMPLATE.md`.
+- `plan-template-enforcement.md` - plan-only reminder: PLAN_TEMPLATE shape, request phrasing, no close before `post-implementation-review`.
+- `plan-creation-contract.md` - plan authoring structure and `PLAN_TEMPLATE.md`; step 6 *Final code review* is implemented here as close-sequence step 2.
+- `implementation-review-workflow.md` - pre-code plan + post-code review content; close-sequence step 3 matches its three chat sections.
+- `monitor-no-dead-code-or-stale-comments.md` - patterns to avoid while writing; close-sequence step 1 runs the `awesome-code-cleanup` skill to catch what slipped into the diff.
+- `every-error-regression-test.md` - fixes require a regression test before close.
+- `surgical-bug-fix-mandate.md` - bug plans: zero-expansion compression of the failing block; metric block on `PLAN_TEMPLATE.md`.

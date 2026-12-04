@@ -13,8 +13,8 @@ paths:
 
 Rootless Podman runtime, isolated projects, and /data storage policy
 
-Activation: `alwaysApply: false` - Read when the task router matches Compose
-configuration, container workflow scripts, or the shared Podman adapter.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Its `paths:` cover Compose
+configuration, container workflow scripts, and the shared Podman adapter.
 
 - Use unprivileged `podman` and `podman-compose`; never require Docker Desktop,
   Colima, `docker`, `docker compose`, `docker-compose`, `DOCKER_HOST`, or a
@@ -47,6 +47,6 @@ configuration, container workflow scripts, or the shared Podman adapter.
 
 ## Overlap
 
-- `docker-compose-non-unit-testing.mdc` and
-  `full-test-with-db-valkey.mdc` define which committed workflow to run.
-- `workspace-layout-and-python-env.mdc` defines the host Python environment.
+- `docker-compose-non-unit-testing.md` and
+  `full-test-with-db-valkey.md` define which committed workflow to run.
+- `workspace-layout-and-python-env.md` defines the host Python environment.

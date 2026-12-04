@@ -24,7 +24,7 @@ paths:
 
 `--enable-debug` vs compiler `-g` / symbol tables; release vs DEBUG logging
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Debug macro vs symbols
 

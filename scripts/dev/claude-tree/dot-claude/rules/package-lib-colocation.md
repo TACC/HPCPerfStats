@@ -7,7 +7,7 @@ paths:
 
 Library modules live in flat parent/lib/ next to entry scripts; entry paths never move; git must track lib trees
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Layout
 
@@ -35,7 +35,7 @@ When adding or moving any library module (not an entry script):
 2. Imports - use the `hpcperfstats.{parent}.lib.{module}` prefix in product code, tests, and monkeypatch strings (`patch("hpcperfstats.dbload.lib.conf_parser…")`). Entry scripts stay `hpcperfstats.dbload.sync_timedb`, etc.
 3. Git - after creating files under a new or existing lib tree, run `git add` on those paths and confirm `git check-ignore -v <path>` exits non-zero (see Git tracking below). A staged commit must show `A` or `R`, not delete-only for moved content.
 4. Tests - add or extend tests under `analysis/metrics/tests/` only (not beside lib modules); extend drift guards (`test_package_layout_shims.py`, `test_package_layout_deprecated_paths.py`); add a `git check-ignore` sample if you introduce a new lib root.
-5. Docs / router - update cursor-rules, `docs/reference/test-layout.md`, `docs/how-to/develop/run-tests.md`, and compose runner paths when they cite old filesystem locations.
+5. Docs / rules - update `.claude/rules/`, `docs/reference/test-layout.md`, `docs/how-to/develop/run-tests.md`, and compose runner paths when they cite old filesystem locations.
 
 ## New `{parent}/lib/` root (rare)
 
@@ -112,6 +112,5 @@ All pytest modules for `analysis/metrics/` (core metrics, plot, gen, Bokeh embed
 
 ## Overlap
 
-- `agent-discipline-core.mdc` - task router registration for `hpcperfstats/**/lib/**` and `.gitignore` lib negation.
-- `testing-best-practices.mdc` - metrics tests under `analysis/metrics/tests/`; general Python test placement elsewhere.
-- `django-migration-numbering.mdc` - new migrations under `site/lib/machine/migrations/`.
+- `testing-best-practices.md` - metrics tests under `analysis/metrics/tests/`; general Python test placement elsewhere.
+- `django-migration-numbering.md` - new migrations under `site/lib/machine/migrations/`.

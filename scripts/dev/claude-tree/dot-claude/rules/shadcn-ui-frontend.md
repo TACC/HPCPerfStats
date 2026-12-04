@@ -37,6 +37,5 @@ Update `components.json` only via Shadcn CLI; keep `@/` aliases aligned with `ts
 
 ## Overlap
 
-- `react-next-ts-cursor-rule.mdc` - Next.js, Orval, RHF, test layout.
-- `no-cdn-in-production.mdc` - self-hosted fonts/icons only.
-- `frontend-a11y-regression.mdc` - jest-axe + Playwright on page shells after markup changes.
+- `no-cdn-in-production.md` - self-hosted fonts/icons only.
+- `frontend-a11y-regression.md` - jest-axe + Playwright on page shells after markup changes.

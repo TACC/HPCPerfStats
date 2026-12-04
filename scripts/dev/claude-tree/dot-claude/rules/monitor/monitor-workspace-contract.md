@@ -12,11 +12,11 @@ paths:
 
 Workspace guardrails for monitor-only code changes and RabbitMQ contract
 
-- Do not apply `HPCPerfStats/hpcperfstats/cursor-rules/` for default monitor-only work. When the user explicitly authorizes edits outside `HPCPerfStats/monitor/`, follow out-of-monitor-hpcperfstats-rules (those `.mdc` files become mandatory for that work).
+- Do not apply the container rules (`.claude/rules/`, outside `.claude/rules/monitor/`) for default monitor-only work. When the user explicitly authorizes edits outside `HPCPerfStats/monitor/`, follow `workspace-guardrails.md` (those container rule files become mandatory for that work).
 - Make code changes only under `HPCPerfStats/monitor/` (primarily `HPCPerfStats/monitor/src/` for C sources).
 - You may analyze files outside `HPCPerfStats/monitor/` when needed to understand interfaces, behavior, or integration points.
 - Do not modify non-monitor code unless the user explicitly overrides this rule in the current chat.
-- Dual workspace exception: when `<workspace_root>/.cursor/workspace-profile` exists and its first word is `dual`, the workspace is set up for both container and monitor work, so the edit-scope bullets above apply only to edits under `HPCPerfStats/monitor/`. Non-monitor edits need no per-chat override and follow `HPCPerfStats/hpcperfstats/cursor-rules/` (the workspace `.cursor/rules`) per out-of-monitor-hpcperfstats-rules. The integration context, message contract, and change-validation sections below still apply to every monitor emit change, including when the same task also edits `listend.py`.
+- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual` (`.claude/settings.local.json` `env`), the workspace is set up for both container and monitor work, so the edit-scope bullets above apply only to edits under `HPCPerfStats/monitor/`. Non-monitor edits need no per-chat override and follow `.claude/rules/` (the container rules) per `workspace-guardrails.md`. The integration context, message contract, and change-validation sections below still apply to every monitor emit change, including when the same task also edits `listend.py`.
 
 ## Integration Context
 
@@ -43,4 +43,4 @@ Workspace guardrails for monitor-only code changes and RabbitMQ contract
 ## Precedence and overrides
 
 - This rule does not grant permission to edit `HPCPerfStats/hpcperfstats/listend.py` or other non-monitor code; those edits still require an explicit user override in the current chat (see first bullet list above).
-- If the user explicitly authorizes a given path or repo area in the current message, follow that authorization for that turn and apply out-of-monitor-hpcperfstats-rules for implementation and verification in those areas.
+- If the user explicitly authorizes a given path or repo area in the current message, follow that authorization for that turn and apply `workspace-guardrails.md` for implementation and verification in those areas.

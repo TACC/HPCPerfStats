@@ -299,6 +299,40 @@ def test_missing_patch_text_is_reported_not_fatal(tmp_path: Path) -> None:
   assert len(rep.skipped_patches) == 2
 
 
+def test_rule_alias_can_target_a_renamed_rule(repo: Path) -> None:
+  """Regression: aliases resolved only to skills.
+
+  The old React rule was kept under a new rule name (operator 2026-12-04),
+  so its references must resolve to ``.claude/rules/react-nextjs-frontend.md``.
+  """
+  _write(repo, {f"{STAGE}/dot-claude/rules/react-nextjs-frontend.md": "# R\n"})
+  _git(repo, "add", "-A")
+  _git(repo, "commit", "-q", "-m", "renamed rule")
+  cutover.step_rename(repo, cutover.Report())
+  table = cutover.build_rule_table(repo)
+  old = f"react-next-ts-{cutover.OLD_NAME}-rule"
+  assert old in cutover.RULE_ALIASES
+  assert table.container[old] == ".claude/rules/react-nextjs-frontend.md"
+
+
+def test_template_patches_match_the_real_template(tmp_path: Path) -> None:
+  """Regression: PLAN_TEMPLATE kept old rule-tree and tool wording.
+
+  Every template patch must match the checkout's template exactly as often
+  as it expects, or commit 4 would leave that wording behind silently.
+  """
+  tpl = "docs/plans/PLAN_TEMPLATE.md"
+  _write(tmp_path, {tpl: (CHECKOUT / tpl).read_text()})
+  table = cutover.build_rule_table(CHECKOUT)
+  patches = [p for p in cutover.group_f_patches(table) if p.path == tpl]
+  rep = cutover.Report()
+  assert cutover.apply_patches(tmp_path, patches, rep) == len(patches)
+  assert not rep.skipped_patches, rep.skipped_patches
+  text = (tmp_path / tpl).read_text()
+  for gone in ("StrReplace", "isProject", "MONITOR_ROUTER_ENTRIES"):
+    assert gone not in text
+
+
 def test_module_has_no_guard_hits() -> None:
   text = (CHECKOUT / "scripts/dev/cutover.py").read_text()
   assert not re.search(cutover._RULE_REF_RE.pattern, text)

@@ -10,9 +10,9 @@ paths:
 
 Monitor C - no dead statics/macros, wrapper or alias macros, unused includes/params, write-only state, duplicate conditions, stale or value-copying comments, planning IDs, or non-ASCII comment glyphs
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
-Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact C-<CHUNK>"). Do not reintroduce them, and clean up what your own change orphans. Bug patches still stay inside the root-cause block (`surgical-bug-fix-mandate.mdc`). Container counterpart (Python/TS/shell): `hpcperfstats/cursor-rules/no-dead-code-or-stale-comments.mdc`; it also governs Python under `monitor/measurement/` and `monitor/scripts/` (removed there: `collector_matrix._point`, `schedule.FIT_ORDER`, `probe_uptime_seconds`, `is_stampede3_profile`).
+Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffbf..`, commits "chore(cleanup): compact C-<CHUNK>"). Do not reintroduce them, and clean up what your own change orphans. Bug patches still stay inside the root-cause block (`surgical-bug-fix-mandate.md`). Container counterpart (Python/TS/shell): `.claude/rules/no-dead-code-or-stale-comments.md`; it also governs Python under `monitor/measurement/` and `monitor/scripts/` (removed there: `collector_matrix._point`, `schedule.FIT_ORDER`, `probe_uptime_seconds`, `is_stampede3_profile`).
 
 ## Code
 
@@ -23,7 +23,7 @@ Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffb
 | 3 | Leave an `#include` whose symbols the file does not use, or one its own module header already supplies | Include what the file uses; drop an include when its last use goes | `<stdint.h>` + `"trace.h"` in `arm_imc.c`; `<sys/stat.h>`, `<unistd.h>` across `job_*.c`; `limits.h` / `errno.h` / `fileio.h` in `stats_buffer.c` |
 | 4 | Unused params of static functions, write-only statics/locals, flags that mirror a pointer, always-zero `rc`, NULL-guarded `free()`, re-zeroing already-zeroed fields | Remove them | `socket_out` of `rmq_open_tcp_and_login`; `flops` of `detect_gpu_peaks_from_sysfs`; `g_nvidia_gpu_runtime_watch_profile`; `*_test_hooks_active` (always `hooks != NULL`) in `ib_mad_dyn.c` / `opa_mad_dyn.c`; `rc` in `stats_buffer_open/close` |
 | 5 | Duplicate operands, identical if/else arms, guards that are always true, duplicate early returns | Collapse to the one real condition | `strcmp` of true/yes/on twice in `hwdetect` `env_truthy` and the former core PMC adapter; `s++` in both arms of `path_has_dotdot`; always-true `gpu_flops <= 0` guards in `roofline_hw_peak_detect.c`; duplicated `has_throttle` branches |
-| 6 | Paste a block a 3rd time | One `static` helper (`refactor-dedup-priorities.mdc`) | 9 stderr-restore blocks in the former uncore adapter; max-CPU scan in `job_sched_affinity.c` -> `cpulist_max_index`; identical DFC/UMC key tables in the former uncore profiles (the former adapters: `docs/history/likwid-migration.md`) |
+| 6 | Paste a block a 3rd time | One `static` helper (`refactor-dedup-priorities.md`) | 9 stderr-restore blocks in the former uncore adapter; max-CPU scan in `job_sched_affinity.c` -> `cpulist_max_index`; identical DFC/UMC key tables in the former uncore profiles (the former adapters: `docs/history/likwid-migration.md`) |
 | 7 | Commented-out code (`// printf(...)`) | Delete; git keeps history | two commented `printf` lines in `cpuid.c` |
 
 ## Comments
@@ -39,18 +39,18 @@ Every pattern below was removed by hand in the 2026-11 cleanup (`git log dbf1ffb
 ## Proving something is dead
 
 - `grep -rnw <name> monitor/src monitor/tests monitor/scripts monitor/measurement docs` (plus `hpcperfstats/` for names the consumer might parse). A declaration in a public `.h` that tests use stays (`lustre_parse_kv_ull`).
-- Build with the warning gate (`monitor/scripts/run_warning_gate.sh`, `-Wall -Wextra -Werror`) and `run_cpp_linter.sh`; then `make check` per `monitor-static-build-verification.mdc`. Code under `#if MONITOR_WITH_OPA` etc. that the bundle does not compile needs a manual `-D...` syntax check.
+- Build with the warning gate (`monitor/scripts/run_warning_gate.sh`, `-Wall -Wextra -Werror`) and `run_cpp_linter.sh`; then `make check` per `monitor-static-build-verification.md`. Code under `#if MONITOR_WITH_OPA` etc. that the bundle does not compile needs a manual `-D...` syntax check.
 
 ## Keep (load-bearing, verified in the cleanup)
 
 - Text a contract test greps: `passive=1` in `stats_buffer_rmq.c` (`test_stats_buffer_rmq_reconnect_contract.sh`).
-- `KEYS` macros, KEYS aliases and the per-test `#undef <X>_KEYS` pattern (`monitor-schema-keys-headers.mdc`); emitted `st_name` / event names (`monitor-emitted-variable-naming.mdc`).
-- Design labels that a rule or `tests/README.md` defines (`D1`, `D6`, `O11`-`O17` in `monitor-arm-direct-perf.mdc`).
+- `KEYS` macros, KEYS aliases and the per-test `#undef <X>_KEYS` pattern (`monitor-schema-keys-headers.md`); emitted `st_name` / event names (`monitor-emitted-variable-naming.md`).
+- Design labels that a rule or `tests/README.md` defines (`D1`, `D6`, `O11`-`O17` in `monitor-arm-direct-perf.md`).
 - Vendored third-party headers (`third_party/**`: `mad.h`, `xpum_*`, `dcgm_*`, `nvml.h`).
 - Behavior changes disguised as cleanup (e.g. enabling the never-defined `GCC_VERSION` sentinel in `collect.h`): flag, do not change.
 
 ## Overlap
 
-- `monitor-c-refactor-standards.mdc` / `monitor-c-conventions.mdc` - safety, structure and style; this rule names the dead-code and comment patterns.
-- `refactor-dedup-priorities.mdc` - how to dedupe (monitor copy).
-- `monitor-valgrind-cpp-linter-gate.mdc` - linter/valgrind gate at plan close.
+- `monitor-c-refactor-standards.md` / `monitor-c-conventions.md` - safety, structure and style; this rule names the dead-code and comment patterns.
+- `refactor-dedup-priorities.md` - how to dedupe (monitor copy).
+- `monitor-valgrind-cpp-linter-gate.md` - linter/valgrind gate at plan close.

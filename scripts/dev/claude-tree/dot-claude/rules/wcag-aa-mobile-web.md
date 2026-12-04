@@ -51,8 +51,8 @@ Any edit to a page, route-level layout, or component that affects layout must pr
 
 ## Overlap
 
-- Complements `react-js-cursor-rule.mdc` (component style and tests on touch).
-- Complements `web-pages-e2e-test-maintenance.mdc` when routes or visible behavior changes.
-- Complements `no-scientific-notation-web.mdc` for numeric display; accessibility rules do not override it.
-- Complements `frontend-a11y-regression.mdc` for jest-axe / Playwright smoke requirements.
+- Complements `web-pages-e2e-test-maintenance.md` when routes or visible behavior changes.
+- Complements `no-scientific-notation-web.md` for numeric display; accessibility rules do not override it.
+- Complements `frontend-a11y-regression.md` for jest-axe / Playwright smoke requirements.
 - Django admin HTML: keep keyboard behavior and upstream admin patterns intact; add minimal chrome (e.g. back link) without breaking admin templates.
+- `react-nextjs-frontend.md` - component style, the mobile-view requirement and tests for touched SPA files.

@@ -51,7 +51,7 @@ After copying `out/` -> `hpcperfstats_site/static/frontend/`, `copy-next-export.
 - `nginx-csp-pub.inc` - hash-based CSP + justified Bokeh `unsafe-eval` (pub dashboard embeds Bokeh)
 - `nginx-csp-machine-report-only.inc`, `nginx-csp-pub-report-only.inc` - the same policies as `Content-Security-Policy-Report-Only` (the proxy writes its own copies under `/etc/nginx` and includes these in the SPA locations)
 
-Neither include may contain `script-src 'unsafe-inline'`. Machine/pub includes do use path-justified `style-src 'self' 'unsafe-inline'` for BokehJS runtime styles (omit style hashes when that flag is on - CSP3). Machine and pub may retain path-justified Bokeh `unsafe-eval` on script-src. Document CSP (required): `copy-next-export` / SPA heal embed `<meta http-equiv="Content-Security-Policy">` per HTML file. Private `edge_nginx/` artifacts are optional. Nginx SPA locations must not send an enforcing CSP header; they send only the Report-Only header (`frontend-static-prod-serve-only.mdc`). Do not write `.br`/`.gz` sidecars here - Python `compress_static_sidecars` runs after collectstatic/heal. Extend `copy-next-export.production.test.ts` whenever hash extraction, Bokeh style-inline flag, or include naming changes.
+Neither include may contain `script-src 'unsafe-inline'`. Machine/pub includes do use path-justified `style-src 'self' 'unsafe-inline'` for BokehJS runtime styles (omit style hashes when that flag is on - CSP3). Machine and pub may retain path-justified Bokeh `unsafe-eval` on script-src. Document CSP (required): `copy-next-export` / SPA heal embed `<meta http-equiv="Content-Security-Policy">` per HTML file. Private `edge_nginx/` artifacts are optional. Nginx SPA locations must not send an enforcing CSP header; they send only the Report-Only header (`frontend-static-prod-serve-only.md`). Do not write `.br`/`.gz` sidecars here - Python `compress_static_sidecars` runs after collectstatic/heal. Extend `copy-next-export.production.test.ts` whenever hash extraction, Bokeh style-inline flag, or include naming changes.
 
 ## `frontend/test/` layout
 
@@ -80,16 +80,16 @@ Fixtures live under `test/fixtures/` (not `src/test-fixtures/`).
 When touching this boundary:
 
 1. Keep `build:prod` on `pipeline_web.Dockerfile` `frontend-builder` and `rebuild_frontend.sh`.
-2. Update `test_dockerignore_test_artifacts.py` if `frontend/test/` layout or dockerignore patterns change (`dockerignore-test-artifacts-sync.mdc`).
+2. Update `test_dockerignore_test_artifacts.py` if `frontend/test/` layout or dockerignore patterns change (`dockerignore-test-artifacts-sync.md`).
 3. Run `copy-next-export.production.test.ts` and `npm run typecheck:all`.
-4. Document `build` vs `build:prod` in `docs/how-to/develop/run-tests.md` (Build the static export) when commands change (`testing-doc-sync.mdc`).
-5. Remember compose `staticfiles_data` is disk staging that masks image `STATIC_ROOT`: from-scratch rebuilds land SPA via `spa_static_root_heal` fingerprint sync in `django_startup.sh`, then `staticfiles_ram_publish` onto tmpfs nginx serves (`nginx-static-url-prefix.mdc`); `rebuild_frontend.sh` remains an optional SPA-only hot path (copy + static ram publish).
+4. Document `build` vs `build:prod` in `docs/how-to/develop/run-tests.md` (Build the static export) when commands change (`testing-doc-sync.md`).
+5. Remember compose `staticfiles_data` is disk staging that masks image `STATIC_ROOT`: from-scratch rebuilds land SPA via `spa_static_root_heal` fingerprint sync in `django_startup.sh`, then `staticfiles_ram_publish` onto tmpfs nginx serves (`nginx-static-url-prefix.md`); `rebuild_frontend.sh` remains an optional SPA-only hot path (copy + static ram publish).
 
 ## Overlap
 
-- `dockerignore-test-artifacts-sync.mdc` - docker context exclusions for `frontend/test/`
-- `frontend-static-prod-serve-only.mdc` - strip/deny non-web leftovers on the public static volume before nginx serves
-- `frontend-stack-wiring-contract.mdc` - test mock layers; test-utils path under `test/vitest/test-utils/`
-- `bokeh-version-and-vendor-patch-upgrade.mdc` - full `build` before Playwright; Bokeh fixture regen
-- `web-pages-e2e-test-maintenance.mdc` - fixture paths under `test/fixtures/`
-- `testing-doc-sync.mdc` - `docs/how-to/develop/run-tests.md` build command sync
+- `dockerignore-test-artifacts-sync.md` - docker context exclusions for `frontend/test/`
+- `frontend-static-prod-serve-only.md` - strip/deny non-web leftovers on the public static volume before nginx serves
+- `frontend-stack-wiring-contract.md` - test mock layers; test-utils path under `test/vitest/test-utils/`
+- `bokeh-version-and-vendor-patch-upgrade.md` - full `build` before Playwright; Bokeh fixture regen
+- `web-pages-e2e-test-maintenance.md` - fixture paths under `test/fixtures/`
+- `testing-doc-sync.md` - `docs/how-to/develop/run-tests.md` build command sync

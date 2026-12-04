@@ -22,7 +22,7 @@ paths:
 
 Mandatory regression battery and long-horizon stall guards for sync_timedb changes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Long-horizon ingest stalls (6h+ on backlog catch-up) are not caught by a 15-minute post-deploy smoke. This rule enforces pre-deploy regression and process gates so queue-orchestrator / reconstruct / day_close regressions fail in CI/agent close before production.
 
@@ -30,7 +30,7 @@ Long-horizon ingest stalls (6h+ on backlog catch-up) are not caught by a 15-minu
 
 When the task touches ingest stall, day-close, the in-process job store, or archive finalize:
 
-1. Read `sync-timedb-queue-orchestrator-contract.mdc` and the live plan [sync-timedb-queue-redesign](.cursor/plans/sync-timedb-queue-redesign.plan.md) Execution slices (do not re-litigate A vs B).
+1. Read `sync-timedb-queue-orchestrator-contract.md` and the live plan [sync-timedb-queue-redesign](.plans/sync-timedb-queue-redesign.plan.md) Execution slices (do not re-litigate A vs B).
 2. Read [`docs/how-to/operate/verify-sync-timedb.md`](../../docs/how-to/operate/verify-sync-timedb.md) T0/T1/T2 (not T0-only on backlog sites) and the signatures in [`docs/reference/sync-timedb-stall-signatures.md`](../../docs/reference/sync-timedb-stall-signatures.md).
 
 ## Mandatory regression battery
@@ -43,7 +43,7 @@ cd HPCPerfStats && tests/run_sync_timedb_regression_battery.sh
 
 - Exit code must be 0.
 - Log path under `test_runs/day-close-loop-regression-battery-*.log` must appear in the closing chat turn.
-- Cursor `stop` hook enforces battery citation when `sync_timedb` paths change (`hpc_hook_lib.py` -> `sync_timedb_regression_battery_issues`).
+- The Stop hook enforces the battery run when `sync_timedb` paths change (`hook_stop.py` -> `sync_timedb_battery_issues`).
 
 Equivalent manual command: day-close plan Phase 1b pytest line in [`tests/run_sync_timedb_regression_battery.sh`](../../tests/run_sync_timedb_regression_battery.sh).
 
@@ -73,12 +73,12 @@ Ship and keep enabled on catch-up deployments:
 
 ## Plan authoring (sync_timedb plans)
 
-Per `plan-creation-contract.mdc`, every live plan touching `sync_timedb` YAML must include todos:
+Per `plan-creation-contract.md`, every live plan touching `sync_timedb` YAML must include todos:
 
 - `run-full-battery` (or `regression-battery-script`) - run Phase 1b battery pre/post fix; log to `test_runs/`
 - `operator-stall-verify-doc` (or equivalent) - T1/T2 verify on backlog sites; cite `docs/how-to/operate/verify-sync-timedb.md`
 
-Hooks validate plan disk YAML when `CreatePlan` triggers sync_timedb paths (`sync_timedb_plan_todo_issues`).
+Hooks validate plan disk YAML when a live plan write touches sync_timedb paths (`hook_plan_checks.py` -> `sync_timedb_plan_todo_issues`).
 
 ## Write-path connection reset (bulk_create -> single-insert)
 
@@ -96,7 +96,7 @@ Post-deploy T0: see `docs/how-to/operate/verify-sync-timedb.md` (Troubleshooting
 
 Changing `sync_ingest_pool_processes` (or recommending a new production ingest width) requires:
 
-1. A scaling artifact under `test_runs/sync_timedb_bench/` from `tests/run_sync_timedb_benchmark_workflow.sh` (rootless Podman per `podman-runtime.mdc`), or an explicit operator handoff when the Podman/`/data` runtime prerequisite fails closed.
+1. A scaling artifact under `test_runs/sync_timedb_bench/` from `tests/run_sync_timedb_benchmark_workflow.sh` (rootless Podman per `podman-runtime.md`), or an explicit operator handoff when the Podman/`/data` runtime prerequisite fails closed.
 2. Durable-throughput and lock-wait evidence summarized in the commit message (earlier campaign record: `docs/history/sync-timedb-throughput-campaign.md`).
 3. Host-safe harness green: `tests/sync_timedb_benchmark` (and the compose benchmark workflow above for free-threaded long studies).
 
@@ -113,9 +113,9 @@ Paired A/B retain meter = hypothesis under test: do not default every campaign t
 
 ## Overlap
 
-- `sync-timedb-archive-janitor-contract.mdc` - two-queue model; cites battery script
-- `listend-live-db-ingest-contract.mdc` - listend reuses `sync_timedb_sample_ingest` + `sync_timedb_ingest_write_stage`; any change to shared sample ingest or the write stage must update listend wiring (`listend_db_ingest.py`) and that contract in the same task
-- `every-error-regression-test.mdc` - failing-first tests for each fixed RC
-- `bugfix-and-perf-change-playbook.mdc` - smallest root-cause patch after battery baseline
-- `compose-operator-terminal-commands.mdc` - operator greps for T1/T2 verify; no `--tail` before grep on pipeline logs
-- `plan-completion-gate.mdc` - close sequence cites battery log in checklist row 4
+- `sync-timedb-archive-janitor-contract.md` - two-queue model; cites battery script
+- `listend-live-db-ingest-contract.md` - listend reuses `sync_timedb_sample_ingest` + `sync_timedb_ingest_write_stage`; any change to shared sample ingest or the write stage must update listend wiring (`listend_db_ingest.py`) and that contract in the same task
+- `every-error-regression-test.md` - failing-first tests for each fixed RC
+- `bugfix-and-perf-change-playbook.md` - smallest root-cause patch after battery baseline
+- `compose-operator-terminal-commands.md` - operator greps for T1/T2 verify; no `--tail` before grep on pipeline logs
+- `plan-completion-gate.md` - close sequence cites battery log in checklist row 4

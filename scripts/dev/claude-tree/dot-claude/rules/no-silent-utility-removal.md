@@ -13,7 +13,7 @@ paths:
 
 LAW - never fix a problem by turning off, bypassing, downgrading or removing working functionality without asking the user first (AskUserQuestion); fix the root cause
 
-Activation: `alwaysApply: false` - routed for every bug / stall / crash / fix prompt and every product-code edit (`agent-discipline-core.mdc` task router and Implementation habits, `hook_task_router.py` `surgical_bug_fix`, `hpc_claude_hooks.py` `BUG_RULES`). Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it for every bug / stall / crash / fix prompt and every product-code edit (`agent-discipline-core.md` task index and Implementation habits, `hook_rules.py` `BUG_RULES`).
 
 ## Law
 
@@ -53,6 +53,6 @@ Under `## Final code review (senior engineer pass)`, add one line: `Utility remo
 
 ## Overlap
 
-- `surgical-bug-fix-mandate.mdc` - surgical repair of the root-cause block; switching the block off is not a repair.
-- `bugfix-and-perf-change-playbook.mdc`, `exhaustive-error-path-analysis.mdc` - find and reproduce the root cause before patching.
-- `no-dead-code-or-stale-comments.mdc` - dead-code removal; code a person can reach is utility here.
+- `surgical-bug-fix-mandate.md` - surgical repair of the root-cause block; switching the block off is not a repair.
+- `bugfix-and-perf-change-playbook.md`, skill `exhaustive-error-path-analysis` - find and reproduce the root cause before patching.
+- `no-dead-code-or-stale-comments.md` - dead-code removal; code a person can reach is utility here.

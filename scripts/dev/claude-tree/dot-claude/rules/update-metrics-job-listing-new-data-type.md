@@ -7,7 +7,7 @@ paths:
 
 New update_metrics-derived data types must gate the starting job candidate list
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## When this applies
 
@@ -36,6 +36,6 @@ Whenever you add extra persisted or prewarmed computation for a job that runs in
 
 ## Overlap
 
-- Complements `end-to-end-feature-wiring-contract.mdc` (multi-layer wiring) and `job-plot-artifacts-caching.mdc` / `runtime-resource-and-metrics-safety.mdc` (artifacts, invalidation, metrics safety).
-- Complements `update-metrics-batch-resilience.mdc` - listing/staleness gate is separate from the hostxtime chunk + timeout-split law for every new `host_data` ORM path on the compute worker.
-- Complements `every-error-regression-test.mdc` and `test-first-discipline.mdc` for selector + fingerprint tests.
+- Complements `end-to-end-feature-wiring-contract.md` (multi-layer wiring) and `job-plot-artifacts-caching.md` / `runtime-resource-and-metrics-safety.md` (artifacts, invalidation, metrics safety).
+- Complements `update-metrics-batch-resilience.md` - listing/staleness gate is separate from the hostxtime chunk + timeout-split law for every new `host_data` ORM path on the compute worker.
+- Complements `every-error-regression-test.md` and `test-first-discipline.md` for selector + fingerprint tests.

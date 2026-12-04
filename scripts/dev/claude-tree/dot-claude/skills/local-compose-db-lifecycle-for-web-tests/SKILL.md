@@ -6,7 +6,7 @@ description: "Keep local compose DB lifecycle ready for web tests"
 
 Keep local compose DB lifecycle ready for web tests
 
-Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
+Use this skill when the task matches its description or a rule names it; a skill a rule requires is mandatory.
 
 When changing compose, config, startup, or migration behavior that affects local
 web/DB availability, keep local runtime and data lifecycle consistent for UI tests.

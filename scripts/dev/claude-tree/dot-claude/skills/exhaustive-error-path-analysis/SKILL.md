@@ -1,10 +1,10 @@
 ---
 name: exhaustive-error-path-analysis
-description: "**Activation:** `alwaysApply: false` — when triggers in `agent-discipline-core.mdc` match, **Read this file before editing**. Triggered rules are mandatory, not optional."
+description: "Before fixing a specific error signature (traceback, assertion, log message, incorrect output), search and review every code path that can produce it. Use when the task is a bug form, traceback, stall or timeout (task index in agent-discipline-core.md)."
 ---
 # Exhaustive Error-Path Analysis Before Fixes
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Load this skill when the task index in `agent-discipline-core.md` names it (bug form, traceback, stall, timeout). A triggered skill is mandatory.
 
 When investigating a specific error signature (traceback, assertion, log message, incorrect output), do not patch only the first matching location.
 
@@ -25,6 +25,6 @@ When investigating a specific error signature (traceback, assertion, log message
 
 ## Overlap
 
-- Complements `bugfix-and-perf-change-playbook.mdc` (root-cause-first fixes).
-- Complements `logic-change-checklist.mdc` (failure-mode and invariant review).
-- Complements `every-error-regression-test.mdc` and `test-first-discipline.mdc` (required regression coverage).
+- Complements `bugfix-and-perf-change-playbook.md` (root-cause-first fixes).
+- Complements `logic-change-checklist.md` (failure-mode and invariant review).
+- Complements `every-error-regression-test.md` and `test-first-discipline.md` (required regression coverage).

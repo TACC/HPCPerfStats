@@ -22,18 +22,18 @@ This is non-negotiable project law for monitor work: no fix or behavior change t
 1. Identify the failure signature (stack line, failing assertion, bad output line).
 2. Add or update the smallest test in `tests/test_*.c` that reproduces it or asserts the corrected contract (prefer failing first when feasible).
 3. Apply the fix; keep the test green.
-4. Run `make check` in `.build-static` (or targeted test binary) per `global-testing-discipline.mdc` and `monitor-static-build-verification.mdc`.
+4. Run `make check` in `.build-static` (or targeted test binary) per `global-testing-discipline.md` and `monitor-static-build-verification.md`.
 
 ## Regression examples (monitor)
 
 - Schema contract: `tests/test_*_schema_contract.c` - golden lines for `$` schema and sample rows; host token position stable for `listend.py`.
-- IB port state parser: `tests/test_*_ib*.c` - inactive/active substring traps per `monitor-ib-sysfs-parsing.mdc`.
+- IB port state parser: `tests/test_*_ib*.c` - inactive/active substring traps per `monitor-ib-sysfs-parsing.md`.
 - Tier gating: contract tests for `@fast`/`@full` and `,R=S` when `enable_slow_tier` is on.
 - Configure/build: when fixing `configure.ac` probe logic, add or extend tests under `tests/` that lock the intended `configure` outcome where feasible.
 
 ## Narrow exceptions (not excuses to skip tests)
 
-- Pure documentation, comments only, or cursor-rules-only changes with no behavior change: no new test required.
+- Pure documentation, comments only, or rules-only changes with no behavior change: no new test required.
 - External dependency or environment outage with no code defect: no product regression test; if you add retry/timeout/guard code, that code does need tests.
 
 ## If blocked (build tree, cross toolchain)
@@ -42,5 +42,5 @@ Document the blocker in the task, then add the regression test in the same PR/ta
 
 ## Overlap
 
-- Strengthens `traceback-fix-discipline.mdc` and `test-first-discipline.mdc`; when they conflict on wording, this rule wins on the requirement that every addressed error has a regression test.
-- Aligns with `monitor-c-new-function-unittests.mdc` for new C functions.
+- Strengthens `traceback-fix-discipline.md` and `test-first-discipline.md`; when they conflict on wording, this rule wins on the requirement that every addressed error has a regression test.
+- Aligns with `monitor-c-new-function-unittests.md` for new C functions.

@@ -44,6 +44,8 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 - After service config changes, verify startup and basic health behavior end-to-end.
 - At minimum, verify config syntax/parsing and confirm services reach a healthy/running state before considering the change complete.
 - When runtime tuning changes behavior, add or update tests that validate correctness and guard against regressions.
+- Check for memory leaks whenever code is changed.
+- Optimize memory usage and run time for all large modules.
 - Background daemon threads that touch the ORM (for example `sync_timedb` day_close worker threads) must call `close_old_connections()` at entry and in their `finally` so they never reuse a stale or cross-thread connection. See `sync-timedb-archive-janitor-contract.md` (day-close A laws) and `sync-timedb-queue-orchestrator-contract.md`.
 - Pipeline page cache (Linux): file I/O hints live in `hpcperfstats/dbload/lib/zstd_cli.py` (`drop_page_cache_for_paths`, `advise_sequential_read_for_paths`, `drop_page_cache_for_fd`). When `sync_pipeline_drop_page_cache=yes` (default), apply `POSIX_FADV_SEQUENTIAL` before large reads and `POSIX_FADV_DONTNEED` after one-shot paths and streaming read batches. The hints are a no-op off Linux and when the INI value is `no`. Post-ingest stats paths still drop in `add_stats_file_to_db`. Do not use `O_DIRECT`. See `docs/explanation/pipeline-concurrency.md` (Page cache).
 - `sync_timedb` ingest memory: ingest parse, write, append and populate run as `SyncTimedbThreadPool` threads inside the supervisor process, so no worker process is retired to reclaim memory and there is no supervisor cooperative recycle or per-chunk worker batch summary. Memory is bounded by:

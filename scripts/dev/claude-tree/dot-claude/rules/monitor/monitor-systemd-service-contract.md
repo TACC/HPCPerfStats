@@ -11,7 +11,7 @@ paths:
 
 Keep the privileged monitor systemd sandbox, device access, packaging, docs, and tests coherent
 
-Activation: Read this rule before editing a matched unit, package, or service-contract test.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 `hpcperfstatsd` remains root-by-design for perf_event (core, uncore, power PMUs), IB/OPA MAD, and GPU access. Limit its blast radius in the shipped unit without hiding required devices.
 
@@ -29,14 +29,14 @@ Activation: Read this rule before editing a matched unit, package, or service-co
 - Keep the memory cap: `MemoryAccounting=yes`, `MemoryHigh=256M` (reclaim pressure) and
   `MemoryMax=512M` (OOM kill, then `Restart=always` restarts the daemon). Page cache
   charged to the unit, including the disk spool under `/var/lib/hpcperfstats/dump`,
-  counts against both (`monitor-memory-bounds.mdc`). On cgroup v1 hosts (RHEL/Rocky 8
+  counts against both (`monitor-memory-bounds.md`). On cgroup v1 hosts (RHEL/Rocky 8
   default) systemd maps only `MemoryMax` (to `memory.limit_in_bytes`) and ignores
   `MemoryHigh`, so the 512M OOM cap is the only limit in effect there.
 
 ## Coupled updates
 
 - If writable paths change, update the RPM-owned directories, runtime defaults,
-  privilege model in `docs/explanation/design.md`, and `monitor-runtime-path-coherence.mdc`.
+  privilege model in `docs/explanation/design.md`, and `monitor-runtime-path-coherence.md`.
 - Keep `tests/test_hpcperfstats_service_sandbox.sh`,
   `tests/test_service_unit_lshw.sh` and `tests/test_service_unit_contract.sh` (memory
   cap and `Restart=always`) registered in `tests/Makefile.am`.

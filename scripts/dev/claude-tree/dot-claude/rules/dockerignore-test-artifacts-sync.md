@@ -20,7 +20,7 @@ paths:
 
 Keep .dockerignore aligned with test and dev-only paths so Docker build context stays lean
 
-Activation: triggered when editing `.dockerignore`, `services-conf/pipeline_web.Dockerfile` build-context scope, or introducing new test-only / dev-only path conventions (see below).
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it when you change the `services-conf/pipeline_web.Dockerfile` build-context scope or introduce new test-only / dev-only path conventions (see below).
 
 Docker image builds use the git checkout as context (`COPY` in `services-conf/pipeline_web.Dockerfile` with context `./`). Test sources, agent rules, compose manifests, docs, and local scratch must not ship in that context - they inflate uploads, bust layer cache, and are never needed at runtime.
 
@@ -36,7 +36,7 @@ Keep these patterns in `.dockerignore` unless a deliberate runtime contract requ
 | Shell regression scripts | `scripts/test_*.sh` (not `scripts/rebuild_*.sh`) |
 | Frontend Vitest / a11y | `**/__tests__/`, `**/*.test.ts`, `**/*.test.tsx`, `**/test-utils/`, `hpcperfstats/site/frontend/test/` |
 | Frontend test-only files | `vitest.config.ts`, `setupTests.ts` under `frontend/test/vitest/`, `axe-test-utils.ts`, playwright smoke assets |
-| Cursor / agent rules | `hpcperfstats/cursor-rules/`, `**/*.mdc`, `.cursor/` |
+| Agent rules and Claude config | `.claude/`, `CLAUDE*.md`, `CLAUDE*.md.example` |
 | Docs (not runtime) | `docs/` |
 | External API client | `hpcperfstats-tools/` (host/CLI package; not installed in web/pipeline images) |
 | Compose / CI / staging | `docker-compose*.yaml`, `docker-compose*.yaml.example`, `.github/`, `.build/` (with `!.build/pipeline-rebuild-frontend/` + `/**` so `hpcperfstats-pipeline-refresh` COPY works) |
@@ -68,13 +68,13 @@ Read this file in the same task when you:
 - Add a new test directory name outside `tests/` (for example a new `**/__e2e__/` tree).
 - Add colocated `test_*.py` outside existing `tests/` packages.
 - Add frontend files matching new test suffixes (for example `*.spec.ts` if adopted).
-- Add cursor rules, docs, or other host-only trees that should not enter `COPY . .`.
+- Add agent rules, docs, or other host-only trees that should not enter `COPY . .`.
 - Narrow `pipeline_web.Dockerfile` `COPY` scope and discover non-runtime paths still enter the context.
 
 ## Do not exclude
 
 - Runtime Python under `hpcperfstats/` (non-test modules).
-- Frontend production sources consumed by `npm run build` / `npm run build:prod` (`src/`, `app/`, `scripts/write-site-identity.mjs`, etc.). Test tree `frontend/test/` is excluded - see `frontend-prod-test-build-boundary.mdc`.
+- Frontend production sources consumed by `npm run build` / `npm run build:prod` (`src/`, `app/`, `scripts/write-site-identity.mjs`, etc.). Test tree `frontend/test/` is excluded - see `frontend-prod-test-build-boundary.md`.
 - Committed OpenAPI at `hpcperfstats/site/openapi/openapi.yaml` (Orval in `frontend-builder`).
 - Deploy scripts: `scripts/rebuild_frontend.sh`, `scripts/rebuild_pipeline.sh`, `services-conf/`.
 - Root `README.md` (referenced by `pyproject.toml` for `pip install`).
@@ -83,8 +83,8 @@ Read this file in the same task when you:
 
 ## Overlap
 
-- `testing-best-practices.mdc` - where tests live; new layouts may require dockerignore sync.
-- `every-error-regression-test.mdc` - guard test failures when patterns drift.
-- `test-runs-output-directory.mdc` - `test_runs/` belongs in dockerignore and stays gitignored locally.
-- `frontend-prod-test-build-boundary.mdc` - prod vs test build commands and static export exclusions
-- `docker-compose-settings-example-sync.mdc` - compose build `target:` is separate from context exclusions.
+- `testing-best-practices.md` - where tests live; new layouts may require dockerignore sync.
+- `every-error-regression-test.md` - guard test failures when patterns drift.
+- skill `test-runs-output-directory` - `test_runs/` belongs in dockerignore and stays gitignored locally.
+- `frontend-prod-test-build-boundary.md` - prod vs test build commands and static export exclusions
+- `docker-compose-settings-example-sync.md` - compose build `target:` is separate from context exclusions.

@@ -12,7 +12,7 @@ paths:
 
 Where a new or moved doc goes (Diataxis quadrant, evergreen vs record), which template it starts from, and the pins and checks a doc move must update in the same commit
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 The standards themselves (prose P1-P14, visual V1-V18, positioning S1-S12, character allowlist, lint toolchain) live in `docs/reference/documentation-style.md`. This rule says where a page goes and what a change to the docs tree must touch; it does not restate the style guide.
 
@@ -28,11 +28,11 @@ Pick the directory from what the reader is doing:
 | Looking up code, config or contract facts | `docs/reference/` | noun (`pipeline-configuration.md`) |
 | Understanding design, trade-offs, why | `docs/explanation/` | reads after "About" (`pipeline-concurrency.md`) |
 | Reading what was true at a date | `docs/history/` (records) | topic + date when useful |
-| Monitor pages (any quadrant) | `monitor/docs/{how-to,explanation,reference}/` | governed by `monitor-docs-structure-and-style.mdc` |
+| Monitor pages (any quadrant) | `monitor/docs/{how-to,explanation,reference}/` | governed by `monitor-docs-structure-and-style.md` |
 
-- The docs map is `docs/index.md`. Never create `docs/README.md` or any `README.md` under `docs/`: `is_workspace_root_readme` in `cursor-hooks/hook_task_router.py` treats it as the operator README and pulls in the install rules, and the layout test fails on it.
-- `docs/plans/` holds `PLAN_TEMPLATE.md` only; live plans go to `<workspace_root>/.cursor/plans/`.
-- `docs/measurements/` stays where it is (records; `monitor-measurement-records.mdc`).
+- The docs map is `docs/index.md`. Never create `docs/README.md` or any `README.md` under `docs/`: the `**/README.md` entry in the `paths:` of `readme-installation-sync.md` treats it as the operator README and pulls in the install rules, and the layout test fails on it.
+- `docs/plans/` holds `PLAN_TEMPLATE.md` only; live plans go to `.plans/`.
+- `docs/measurements/` stays where it is (records; `monitor-measurement-records.md`).
 - Package READMEs stay next to their code and say what the directory is, how to run its one command, and link into `docs/` (S9).
 - A page that mixes quadrants, covers 2 or more independent tasks, or passes about 10 steps is split (S4).
 
@@ -40,13 +40,13 @@ Pick the directory from what the reader is doing:
 
 | Kind | Paths | Rules |
 | --- | --- | --- |
-| Evergreen | `README.md`, `docs/index.md`, `docs/{tutorials,how-to,reference,explanation}/**`, package READMEs | Describe `HEAD`; `docs-current-state-only.mdc`; prose lint, naming and anatomy checks; links must resolve |
+| Evergreen | `README.md`, `docs/index.md`, `docs/{tutorials,how-to,reference,explanation}/**`, package READMEs | Describe `HEAD`; `docs-current-state-only.md`; prose lint, naming and anatomy checks; links must resolve |
 | Record | `docs/history/**`, `docs/measurements/**`, `docs/plans/**`, paper kits (`monitor/measurement/`, `tests/site_measurement/`) | Line after the H1: `Historical record, <DATE>. Not maintained.`; exempt from current-state wording, prose lint, naming and anatomy; never edited to match new code |
 | Release notes | `docs/reference/release-notes.md` | Evergreen and append-only; exempt only from current-state wording; no history banner |
 
 Evergreen pages link to records only as evidence.
 
-The rule-tree indexes `hpcperfstats/cursor-rules/RULES_README.md` and `monitor/cursor-rules/RULES_README.md` are not package READMEs: they index `.mdc` rules for agents, carry no command and no `docs/` links (S9), and are maintained with the rule trees (`cursor-rules-maker.mdc`, dual registration) like the `.mdc` files beside them. They stay out of the package-README drift-guard scope and the `md_lint_files` pattern; only the character check (`RULE_INDEXES` in `test_core_docs_drift_guard.py`) covers them.
+The rule-tree index `.claude/rules/README.md` is not a package README: it indexes the rules, carries no command and no `docs/` links (S9), and is maintained with the rule tree (`claude-config-layout.md`) like the `.md` rules beside it. It stays out of the package-README drift-guard scope and the `md_lint_files` pattern.
 
 ## Page templates
 
@@ -61,7 +61,7 @@ No YAML front matter and no table of contents (S3, S7).
 
 ## Writing rules agents miss most
 
-- Operator commands are `podman-compose -p hpcperfstats ...`: never `docker compose`, no `-f`, no host `cd` (`compose-operator-terminal-commands.mdc`).
+- Operator commands are `podman-compose -p hpcperfstats ...`: never `docker compose`, no `-f`, no host `cd` (`compose-operator-terminal-commands.md`).
 - The cache is Valkey; `Redis` is a banned term outside the allowlisted records in `hpcperfstats/tests/test_valkey_rename_drift.py`.
 - `bash`/`sh` fence lines 68 characters or fewer, no heredocs, no `$` prompts; every fence has a language tag.
 - Placeholders are `<UPPER_SNAKE>` inside a code span or fence (bare `<name>` is dropped as HTML).
@@ -83,11 +83,11 @@ Each fact (an INI key and default, a version pin, a service limit, a command) li
 
 ## Moving, renaming or deleting a doc
 
-Update every pin in the same commit (plan pin table: tests, router, rule globs, `EXTRA_DIST`, allowlists, generator paths, `.dockerignore`, inbound links):
+Update every pin in the same commit (plan pin table: tests, rule `paths:`, `EXTRA_DIST`, allowlists, generator paths, `.dockerignore`, inbound links):
 
-1. `git grep -n '<OLD_PATH_OR_BASENAME>'` across the checkout, `hpcperfstats/cursor-rules/`, `monitor/cursor-rules/`, `cursor-hooks/`, tests, `scripts/`, `pyproject.toml`, `.dockerignore`, `monitor/Makefile.am`, `monitor/tests/Makefile.am`, migrations and operator messages.
+1. `git grep -n '<OLD_PATH_OR_BASENAME>'` across the checkout, `.claude/rules/`, `.claude/rules/monitor/`, `.claude/hooks/`, tests, `scripts/`, `pyproject.toml`, `.dockerignore`, `monitor/Makefile.am`, `monitor/tests/Makefile.am`, migrations and operator messages.
 2. Test targets: a test that pins a path, heading or phrase follows the fact to its new page; never weaken the assertion.
-3. Router and rule globs: `hook_task_router.py` patterns and `exact_paths`, the matching `agent-discipline-core.mdc` row, and every rule `globs:` that names the old path; then run `.claude/scripts/sync-cursor-rules.py`.
+3. Rule paths: every rule `paths:` that names the old path; a rule is a file with `paths:`; tests prove it loads.
 4. Allowlists: `test_valkey_rename_drift.py` `_ALLOWED_PATHS`, drift-guard and layout-test scopes, the lint hook `files:` patterns in `.pre-commit-config.yaml`.
 5. Generators: output paths and sibling links in the generator scripts.
 6. Packaging: `pyproject.toml` readme fields, `.dockerignore`, `EXTRA_DIST`.
@@ -102,8 +102,8 @@ Update every pin in the same commit (plan pin table: tests, router, rule globs, 
 
 ## Overlap
 
-- `monitor-docs-structure-and-style.mdc` (monitor tree) - same content for `monitor/**/*.md` plus `EXTRA_DIST` and `make check`. The `**/README.md` glob here also matches `monitor/README.md`; for monitor paths the monitor rule governs (dual-workspace contract).
-- `docs-current-state-only.mdc` - how evergreen pages are worded (current state only, character policy).
-- `no-dead-code-or-stale-comments.mdc` - row 13: pointers to renamed or deleted files.
-- `feature-removal-doc-sweep.mdc` - removing a feature sweeps the docs in the same task.
-- `readme-installation-sync.mdc`, `testing-doc-sync.mdc`, `deploy-concurrency-doc-sync.mdc`, `design-document-sync.mdc`, `researcher-job-detail-doc-sync.mdc` - per-doc content triggers from code.
+- `monitor-docs-structure-and-style.md` (monitor tree) - same content for `monitor/**/*.md` plus `EXTRA_DIST` and `make check`. The `**/README.md` glob here also matches `monitor/README.md`; for monitor paths the monitor rule governs (dual-workspace contract).
+- `docs-current-state-only.md` - how evergreen pages are worded (current state only, character policy).
+- `no-dead-code-or-stale-comments.md` - row 13: pointers to renamed or deleted files.
+- `feature-removal-doc-sweep` skill - removing a feature sweeps the docs in the same task.
+- `readme-installation-sync.md`, `testing-doc-sync.md`, `deploy-concurrency-doc-sync.md`, `design-document-sync.md`, `researcher-job-detail-doc-sync.md` - per-doc content triggers from code.

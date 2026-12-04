@@ -6,7 +6,7 @@ description: "Removing user-visible features requires doc and artifact sweep in 
 
 Removing user-visible features requires doc and artifact sweep in the same task
 
-Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
+Use this skill when the task matches its description or a rule names it; a skill a rule requires is mandatory.
 
 When removing a plot module, API field, SPA tab, or analysis surface that users or operators could discover in docs, sweep related prose in the same task.
 

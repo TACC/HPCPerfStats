@@ -14,7 +14,7 @@ paths:
 
 Bokeh JS/Python version sync and bump checklist for `@bokeh/bokehjs` (no patch-package)
 
-The SPA bundles stock `@bokeh/bokehjs` from npm (no `patch-package` vendor overrides). Embed timing mitigations live in app code: `patch-resize-observer-for-bokeh.js`, `BokehEmbed` viewport gating, and post-`Document.idle` settle (see `bokeh-layout-surface-split.mdc`).
+The SPA bundles stock `@bokeh/bokehjs` from npm (no `patch-package` vendor overrides). Embed timing mitigations live in app code: `patch-resize-observer-for-bokeh.js`, `BokehEmbed` viewport gating, and post-`Document.idle` settle (see `bokeh-layout-surface-split.md`).
 
 Load path (3.10+): do not `import("@bokeh/bokehjs")` (package `main` = `build/js/lib/bokeh.js`). That entry uses bare internal imports (`main`, `api/main`, `models/.../main`) instead of relative `./…` paths used through 3.9.x; Next/Turbopack cannot resolve them.
 
@@ -50,7 +50,7 @@ On every `bokeh==` bump, in the same task:
 | `pyproject.toml` | `bokeh==X.Y.Z` (Python `json_item` / figures must match JS embed major.minor.patch policy) |
 | `hpcperfstats/site/lib/machine/job_plot_artifacts.py` | Fingerprint includes `bokeh.__version__` - expect artifact churn / cache behavior on bump |
 | `hpcperfstats/site/lib/machine/tests/test_bokeh_job_list_embed_browser_e2e.py` | `_BOKEH_CDN_JS` jsDelivr pin for `@bokeh/bokehjs@X.Y.Z` |
-| `hpcperfstats/site/frontend/test/fixtures/bokeh-*.json` | Regenerate if serialized `json_item` / doc schema changes (per `web-pages-e2e-test-maintenance.mdc`) |
+| `hpcperfstats/site/frontend/test/fixtures/bokeh-*.json` | Regenerate if serialized `json_item` / doc schema changes (per `web-pages-e2e-test-maintenance.md`) |
 | `hpcperfstats/site/frontend/src/bokehjs-bundle.ts` | `loadBokehRuntime()` -> UMD script `/static/frontend/vendor/${BOKEH_VENDOR_FILE}` (do not import `build/js/lib/**` or `bokeh.esm.min.js` under Turbopack) |
 | `hpcperfstats/site/frontend/scripts/sync-bokeh-vendor.mjs` | Copy `@bokeh/bokehjs` `bokeh.min.js` -> `public/vendor/bokeh.<content hash>.min.js` and write `src/config/bokeh-vendor.ts` (wired from `write-site-identity.mjs`) |
 | `hpcperfstats/site/frontend/src/bokehInit.ts` / `patch-resize-observer-for-bokeh.ts` | Load via `loadBokehRuntime()`; re-validate embed + ResizeObserver after upgrades |
@@ -60,10 +60,10 @@ On every `bokeh==` bump, in the same task:
 1. Bump `@bokeh/bokehjs` and `bokeh==…` together per the table above (exact npm pin).
 2. `cd hpcperfstats/site/frontend && npm ci` (or `npm install`). Confirm lockfile: `slickgrid` 5.x present, no `@bokeh/slickgrid`, `npm audit` clean or documented.
 3. Prefer `sync-bokeh-vendor` + `loadBokehRuntime()` (UMD script tag). Do not reintroduce `import("@bokeh/bokehjs")`, `export *` from `build/js/lib/**`, or Turbopack imports of `bokeh.esm.min.js` in app/smoke - duplicate `base` / missing model registration.
-4. `npm run build` (full export; syncs vendor via `write-site-identity`) -> fix load-path breaks (includes `app/bokeh-playwright-smoke/` for Playwright regression). Production Docker/redeploy uses `npm run build:prod` (`frontend-prod-test-build-boundary.mdc`). Confirm `out/vendor/bokeh.<content hash>.min.js` (then static copy) exists and is the only Bokeh file there.
+4. `npm run build` (full export; syncs vendor via `write-site-identity`) -> fix load-path breaks (includes `app/bokeh-playwright-smoke/` for Playwright regression). Production Docker/redeploy uses `npm run build:prod` (`frontend-prod-test-build-boundary.md`). Confirm `out/vendor/bokeh.<content hash>.min.js` (then static copy) exists and is the only Bokeh file there.
 5. `npm test -- --run` (Vitest), including `bokehjs-bundle-entry` (UMD vendor assert) + Bokeh embed tests.
 6. `pytest hpcperfstats/site/lib/machine/tests/test_bokeh_job_list_embed_browser_e2e.py` (Playwright + CDN Bokeh; see below). For the third (Next-bundle) test, run `npm run build` first or that test skips. Confirm `_FAILURE_SUBSTRINGS` still includes `could not resolve type`.
-7. Regenerate `test/fixtures/bokeh-*.json` if schema changes; update `docs/how-to/develop/run-tests.md` if workflow or commands change (`testing-doc-sync.mdc`).
+7. Regenerate `test/fixtures/bokeh-*.json` if schema changes; update `docs/how-to/develop/run-tests.md` if workflow or commands change (`testing-doc-sync.md`).
 8. Re-verify the Python-side runtime shim (section above): grep the new Bokeh for `_should_validate` / `is_unstable` sites, run `test_bokeh_validation_patch.py`, and confirm `Property` keeps its type version tag in the FT image.
 ## Playwright vs production bundle
 
@@ -71,9 +71,9 @@ On every `bokeh==` bump, in the same task:
 
 ## Overlap
 
-- `job-plot-artifacts-caching.mdc` - fingerprints and artifact invalidation on Bokeh version changes.
-- `no-cdn-in-production.mdc` - CDN only where explicitly test-only; production uses the bundled library.
-- `web-pages-e2e-test-maintenance.mdc` - fixtures, `_BOKEH_CDN_JS`, and regeneration steps.
-- `bokeh-layout-surface-split.mdc` - embed layout, `BokehEmbed`, ResizeObserver patch.
-- `frontend-prod-test-build-boundary.mdc` - full `build` vs `build:prod` for smoke route.
-- `testing-doc-sync.mdc` - keep `docs/how-to/develop/run-tests.md` aligned with npm commands.
+- `job-plot-artifacts-caching.md` - fingerprints and artifact invalidation on Bokeh version changes.
+- `no-cdn-in-production.md` - CDN only where explicitly test-only; production uses the bundled library.
+- `web-pages-e2e-test-maintenance.md` - fixtures, `_BOKEH_CDN_JS`, and regeneration steps.
+- `bokeh-layout-surface-split.md` - embed layout, `BokehEmbed`, ResizeObserver patch.
+- `frontend-prod-test-build-boundary.md` - full `build` vs `build:prod` for smoke route.
+- `testing-doc-sync.md` - keep `docs/how-to/develop/run-tests.md` aligned with npm commands.

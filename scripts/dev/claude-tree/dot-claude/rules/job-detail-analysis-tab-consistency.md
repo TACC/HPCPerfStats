@@ -55,16 +55,16 @@ Job Detail Print uses the browser print dialog (`window.print` -> Save as PDF). 
 - Prep: set `data-job-detail-print="1"` on the page wrapper; force-load multiprecision + plots; `keepMounted` + mount in-scope **`PlotPanel`**s even when the active tab differs; open GPU inventory collapsibles and Metrics not computed collapsibles; disable Bokeh viewport defer during prep so embeds can measure; pass `previewMode` + `printCaptureLayout` + staggered embeds (one-shot maximize/`window.resize` for stretch_width grids and pie label paint; no continuous resize listener); freeze settled plot payloads; wait until mounted targets have non-zero shadow canvases (`waitForPrintBokehCanvases` / `collectBokehCanvases`) before snapshot; prefer Bokeh `view.export("png")` (force-paints dual-renderer legend text) for print data URLs, with shadow-canvas composite fallback; strip in-plot help `Label(text="?")` / hit HoverTools on print embeds (`stripHelpMarkers`); capture -> React-state `<img>` then dispose only captured Bokeh targets before `window.print`; omit unavailable/error plot blocks from print; if a plot has data but capture yields no snapshot, keep the live `PlotPanel` (never silently hide). Clearing print layout must drop `previewMode`/`printCaptureLayout` so a zero-size print failure cannot stick on the interactive Summary tab.
 - CSS: screen + `@media print` rules in `globals.css` keyed off `[data-job-detail-print]` (override Base UI `[hidden]` on in-scope panels with `display: block !important`; hide chrome, tablist, Print button, out-of-scope panels, VariableInfoLabel `?` / tooltips, `.bokeh-plot-unavailable`). Print also omits the Bokeh canvas help `?` via embed strip (CSS cannot hide that glyph).
 - Cleanup: `afterprint` (plus a safety timeout) clears print layout so normal tab lazy-mount resumes.
-- Tests: `JobDetail.test.tsx` + `job-detail-print.ts` helpers; researcher doc per `researcher-job-detail-doc-sync.mdc`.
+- Tests: `JobDetail.test.tsx` + `job-detail-print.ts` helpers; researcher doc per `researcher-job-detail-doc-sync.md`.
 
 ## Documentation
 
-When user-visible plot-tab behavior or semantics change, update `docs/reference/web-ui-metrics.md` (and `docs/tutorials/explore-jobs-in-the-web-ui.md` when a step changes) per `researcher-job-detail-doc-sync.mdc`.
+When user-visible plot-tab behavior or semantics change, update `docs/reference/web-ui-metrics.md` (and `docs/tutorials/explore-jobs-in-the-web-ui.md` when a step changes) per `researcher-job-detail-doc-sync.md`.
 
 ## Overlap
 
-- `researcher-job-detail-doc-sync.mdc` - researcher-facing Job Detail docs when surfaces change.
-- `bokeh-layout-surface-split.mdc` - `BokehEmbed` contract and layout defaults.
-- `react-next-ts-cursor-rule.mdc` - SPA patterns for touched frontend files.
-- `web-pages-e2e-test-maintenance.mdc` - Playwright/static HTML behavior updates.
-- `no-cdn-in-production.mdc` - Print must stay browser-native (no CDN PDF stacks).
+- `researcher-job-detail-doc-sync.md` - researcher-facing Job Detail docs when surfaces change.
+- `bokeh-layout-surface-split.md` - `BokehEmbed` contract and layout defaults.
+- `web-pages-e2e-test-maintenance.md` - Playwright/static HTML behavior updates.
+- `no-cdn-in-production.md` - Print must stay browser-native (no CDN PDF stacks).
+- `react-nextjs-frontend.md` - SPA component style, `BokehEmbed` usage and tests for touched frontend files.

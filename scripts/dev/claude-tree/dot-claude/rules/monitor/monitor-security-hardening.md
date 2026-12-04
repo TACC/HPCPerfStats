@@ -25,7 +25,7 @@ paths:
 
 Privileged FS/exec/dlopen hardening for hpcperfstatsd (dump, shm, paths)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file (`monitor-security-hardening.mdc`) before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Root-privileged daemon paths must not trust world-writable directories, PATH lookups, or unrestricted env `dlopen`.
 
@@ -33,7 +33,7 @@ Root-privileged daemon paths must not trust world-writable directories, PATH loo
 
 | Area | Law |
 | --- | --- |
-| Dump / stats dirs | Sensitive directories use `ensure_private_dir(..., 0700)`; default-path synchronization is governed by `monitor-runtime-path-coherence.mdc` |
+| Dump / stats dirs | Sensitive directories use `ensure_private_dir(..., 0700)`; default-path synchronization is governed by `monitor-runtime-path-coherence.md` |
 | Append / create | `O_NOFOLLOW` (+ `O_CLOEXEC`); create mode `0600` (or tighter) - never `0666` |
 | Daemon umask | Prefer restrictive `umask(0077)` after fork; do not rely on umask alone |
 | Dumpfile list | Single-pass growable list with authoritative `out_n`; no precount/`calloc(n)` TOCTOU |

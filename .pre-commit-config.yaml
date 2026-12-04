@@ -139,7 +139,9 @@ repos:
   # directories); the anchors keep the four hooks on one scope. Records
   # (docs/history/, docs/measurements/ and the paper kits), generated docs
   # (lint their generator instead), node_modules and test_runs (except its
-  # tracked README.md) are excluded. RULES_README.md files do not match.
+  # tracked README.md) are excluded. The rule-tree index
+  # .claude/rules/README.md is a rule file with paths: frontmatter, not a
+  # package README, so it is excluded too.
   - repo: local
     hooks:
       - id: mdformat
@@ -147,7 +149,7 @@ repos:
         entry: bash -c '../.venv/bin/mdformat "$@"' --
         language: system
         files: &md_lint_files ^(docs/index\.md|docs/(tutorials|how-to|reference|explanation)/.+\.md|monitor/docs/(how-to|explanation|reference)/.+\.md|(.+/)?README[A-Z_]*\.md)$
-        exclude: &md_lint_exclude ^(docs/history/|docs/measurements/|monitor/measurement/|tests/site_measurement/|test_runs/(?!README\.md$)|docs/reference/monitor-(naming-tables|variables-consumer-map)\.md$|monitor/docs/METRICS_REFERENCE\.md$)|(^|/)node_modules/|(^|/)(\.claude|dot-claude)/skills/unlazy/
+        exclude: &md_lint_exclude ^(docs/history/|docs/measurements/|monitor/measurement/|tests/site_measurement/|test_runs/(?!README\.md$)|docs/reference/monitor-(naming-tables|variables-consumer-map)\.md$|monitor/docs/METRICS_REFERENCE\.md$)|(^|/)node_modules/|(^|/)(\.claude|dot-claude)/skills/unlazy/|(^|/)(\.claude|dot-claude)/rules/README\.md$
         pass_filenames: true
       - id: pymarkdown
         name: pymarkdown scan (staged Markdown, .pymarkdown.json)

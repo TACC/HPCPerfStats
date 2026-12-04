@@ -28,7 +28,7 @@ paths:
 
 Any change to what the monitor prints updates RAW_DATA_FORMAT.md, the hpcperfstats_raw reader, metric_descriptions.tsv and the generated METRICS_REFERENCE.md in the same change
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional. The globs cover the emit path; any other collector `.c` that adds, removes, renames or reorders a key, or changes a device format, triggers this rule too (its `KEYS` usually live in a `src/*.h`, which is globbed).
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. The `paths:` cover the emit path; any other collector `.c` that adds, removes, renames or reorders a key, or changes a device format, triggers this rule too (its `KEYS` usually live in a `src/*.h`, which `paths:` covers).
 
 ## What must stay in sync
 
@@ -53,8 +53,8 @@ A failing `test_raw_data_reader` is fixed by updating the docs / reader / TSV, n
 
 ## Not a substitute for
 
-- `monitor-consumer-schema-migration.mdc` - breaking renames still need the rename map and consumer rollout.
-- `monitor-value-sentinel-contract.mdc` - sentinel codes stay append-only; this rule adds the doc table and `wire.py` to its list.
-- `monitor-schema-keys-headers.mdc` - KEYS headers and contract tests.
+- `monitor-consumer-schema-migration.md` - breaking renames still need the rename map and consumer rollout.
+- `monitor-value-sentinel-contract.md` - sentinel codes stay append-only; this rule adds the doc table and `wire.py` to its list.
+- `monitor-schema-keys-headers.md` - KEYS headers and contract tests.
 
 Cross-links: monitor-readme-maintenance, monitor-emitted-variable-naming, shared-node-affinity-monitor-contract, monitor-collect-tier-gating.

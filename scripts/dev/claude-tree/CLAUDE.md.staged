@@ -50,11 +50,9 @@ If they conflict, follow the stricter requirement.
 
 | Skill | Use when |
 | --- | --- |
-| `chat-analysis-for-rules` | On-demand analysis of chat transcripts to propose or refine project rules; use only when the user asks to analyze chats for patterns or rule ideas. |
 | `duplicate-threshold-helper-mandate` | LAW: three or more copies of the same logic require a shared helper in the same task. |
 | `exhaustive-error-path-analysis` | Exhaustive error-path analysis before fixes. |
 | `feature-removal-doc-sweep` | Removing user-visible features requires doc and artifact sweep in the same task. |
-| `homebrew-missing-components` | Install missing components with Homebrew. |
 | `local-compose-db-lifecycle-for-web-tests` | Keep local compose DB lifecycle ready for web tests. |
 | `pipeline-endpoint-required-query-params` | A pipeline endpoint matrix route that needs query parameters must list them in its endpoint spec. |
 | `test-runs-output-directory` | Local test run logs and runtime artifacts go under test_runs/ (gitignored). |

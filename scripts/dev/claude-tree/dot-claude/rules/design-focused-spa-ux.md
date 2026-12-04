@@ -32,12 +32,12 @@ HPCPerfStats serves researchers and operators who expect clear hierarchy, honest
 
 ## Loading vs unavailable vs error
 
-- Deployment cluster identity (`host_name_ext`, short `machine` from image ini) is build-time via [`site-identity.ts`](hpcperfstats/site/frontend/src/config/site-identity.ts) (`write-site-identity.mjs`); SPA header chrome must not wait on `/api/session/` for cluster name. `/api/home/` `machine_name` is redundant for SPA (retained for `hpcperfstats-tools` CLI). See `immutable-image-ini-policy.mdc`.
+- Deployment cluster identity (`host_name_ext`, short `machine` from image ini) is build-time via [`site-identity.ts`](hpcperfstats/site/frontend/src/config/site-identity.ts) (`write-site-identity.mjs`); SPA header chrome must not wait on `/api/session/` for cluster name. `/api/home/` `machine_name` is redundant for SPA (retained for `hpcperfstats-tools` CLI). See `immutable-image-ini-policy.md`.
 - `/machine/**` session gate: do not mount route `children` until `useSessionRetrieve` resolves; show `LoadingMessage` for session load and redirect shell when unauthenticated ([`app/machine/layout.tsx`](hpcperfstats/site/frontend/app/machine/layout.tsx)). Prevents authenticated API queries from firing before session is known.
-- Interactive-ready law: see `interactive-ready-controls.mdc` - hide or skeleton until ready; shown controls must accept clicks immediately; no `pointer-events-none` on table/pagination parents during `tableBusy`.
+- Interactive-ready law: see `interactive-ready-controls.md` - hide or skeleton until ready; shown controls must accept clicks immediately; no `pointer-events-none` on table/pagination parents during `tableBusy`.
 - Do not show Bokeh Unavailable while a section is still loading; pass `isLoading` / `detailsLoading` into `BokehEmbed`.
 - Distinguish no data (`unavailableReason`), loading (`LoadingMessage` / skeleton), and transient failure (warning + Retry when async fetch fails).
-- Unavailable Bokeh plots: generic public `Unavailable — Data not available.` status; staff expandable API reason - `job-detail-analysis-tab-consistency.mdc`.
+- Unavailable Bokeh plots: generic public `Unavailable — Data not available.` status; staff expandable API reason - `job-detail-analysis-tab-consistency.md`.
 - Job list pagination: avoid full-page skeleton when only `page` or `order_by` changes; use `tableBusy` overlay.
 
 ## Overlays (extended search)
@@ -46,7 +46,7 @@ HPCPerfStats serves researchers and operators who expect clear hierarchy, honest
 - Backdrop wrapper uses `pointer-events-none` so main content (job table links) stays clickable; panel uses `pointer-events-auto`. Outside clicks close via document `pointerdown` capture (excluding panel and toggle).
 - Call `onClose` after successful navigate from extended search.
 - Collapse mobile `navOpen` / `extendedSearchOpen` on route change (pathname or query-string navigation).
-- Job list distributions collapsible defaults open on all breakpoints; histogram fetch runs on JobList mount (optional Collapsible collapse after). See `interactive-ready-controls.mdc` / `frontend-stack-wiring-contract.mdc`.
+- Job list distributions collapsible defaults open on all breakpoints; histogram fetch runs on JobList mount (optional Collapsible collapse after). See `interactive-ready-controls.md` / `frontend-stack-wiring-contract.md`.
 
 ## Wayfinding
 
@@ -103,4 +103,7 @@ HPCPerfStats serves researchers and operators who expect clear hierarchy, honest
 
 ## Overlap
 
-- `react-js-cursor-rule.mdc`, `wcag-aa-mobile-web.mdc`, `interactive-ready-controls.mdc`, `search-metric-artifact-sync.mdc`, `researcher-job-detail-doc-sync.mdc` when user-visible copy changes - including job-list filter summary, empty results (200 + in-table message), Modify search, job-detail breadcrumbs, shareable `?tab=` URLs, and partial-load retry affordances (update `docs/tutorials/explore-jobs-in-the-web-ui.md` and `docs/reference/web-ui-metrics.md` in the same task).
+- `wcag-aa-mobile-web.md`, `interactive-ready-controls.md`, `search-metric-artifact-sync.md`, `researcher-job-detail-doc-sync.md` when user-visible copy changes - including job-list filter summary, empty results (200 + in-table message), Modify search, job-detail breadcrumbs, shareable `?tab=` URLs, and partial-load retry affordances (update `docs/tutorials/explore-jobs-in-the-web-ui.md` and `docs/reference/web-ui-metrics.md` in the same task).
+- `react-nextjs-frontend.md` - component style, naming and tests for touched SPA files.
+
+Mentions removed from this rule in the migration: [design-focused-spa-ux-incidents](../../docs/history/design-focused-spa-ux-incidents.md).

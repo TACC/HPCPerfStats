@@ -14,9 +14,9 @@ paths:
 
 When monitor output changes need consumer work, produce a secondary consumer plan (what + why)
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
-When a monitor change would require updates outside `HPCPerfStats/monitor/` (ingest, dbload, analysis, dashboards), produce a secondary consumer plan in the same turn - before or alongside monitor implementation. Do not implement consumer code unless the user explicitly authorizes that path (monitor-workspace-contract, out-of-monitor-hpcperfstats-rules).
+When a monitor change would require updates outside `HPCPerfStats/monitor/` (ingest, dbload, analysis, dashboards), produce a secondary consumer plan in the same turn - before or alongside monitor implementation. Do not implement consumer code unless the user explicitly authorizes that path (monitor-workspace-contract, workspace-guardrails).
 
 ## Trigger (any of these)
 
@@ -43,6 +43,6 @@ Keep the plan actionable for a separate session or authorized consumer edit; it 
 
 In the monitor implementation summary, state explicitly: consumer plan attached or no consumer changes required, with one sentence of rationale.
 
-`$` rotation changes (`MONITOR_DAEMON_SCHEMA_ROTATE_SEC`, startup / config-reload / job-end rotation in `monitor_daemon.c` / `monitor.c`): the consumer derives `host_data` freshness from listend's `ingest_rotation:v1` record, so the consumer plan must cover `HPCPerfStats/hpcperfstats/cursor-rules/raw-segment-rotation-freshness-contract.mdc` (freshness derivation and its tests).
+`$` rotation changes (`MONITOR_DAEMON_SCHEMA_ROTATE_SEC`, startup / config-reload / job-end rotation in `monitor_daemon.c` / `monitor.c`): the consumer derives `host_data` freshness from listend's `ingest_rotation:v1` record, so the consumer plan must cover `.claude/rules/raw-segment-rotation-freshness-contract.md` (freshness derivation and its tests).
 
-Cross-links: monitor-workspace-contract, monitor-consumer-schema-migration, implementation-workflow-discipline, plan-creation-contract (testing + senior final code review on diff and affected consumer workflows as last plan step; `plan-completion-gate.mdc` at implementation close).
+Cross-links: monitor-workspace-contract, monitor-consumer-schema-migration, implementation-workflow-discipline, plan-creation-contract (testing + senior final code review on diff and affected consumer workflows as last plan step; `plan-completion-gate.md` at implementation close).

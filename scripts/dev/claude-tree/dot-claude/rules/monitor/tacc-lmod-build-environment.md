@@ -14,7 +14,7 @@ paths:
 
 On TACC HPC (SSH), use Lmod modules for toolchain/deps - never assume OS packages alone
 
-Activation: `alwaysApply: false` - Read this file before any Shell build/verify on a TACC host (`*.tacc.utexas.edu`, or `$TACC_SYSTEM` set), and when editing monitor build scripts / Autotools / packaging that agents will run on TACC. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it before any shell build/verify on a TACC host (`*.tacc.utexas.edu`, or `$TACC_SYSTEM` set).
 
 TACC manages compilers and third-party tools with [Lmod](https://tacc.utexas.edu/research/tacc-research/lmod/). Catalog: [Software List](https://tacc.utexas.edu/use-tacc/software-list/). Stampede3 build guidance: [Building Software](https://docs.tacc.utexas.edu/hpc/stampede3/#building).
 
@@ -30,7 +30,7 @@ Do not treat "command not found" for `cmake`, recent `gcc`, `intel`, `impi`, etc
 
 ## Fix broken agent MODULEPATH first
 
-Cursor/agent shells often inherit a non-TACC `MODULEPATH` (e.g. `/usr/share/Modules/modulefiles`, `/etc/scl/modulefiles`). TACC's `/etc/profile.d/z01_lmod.sh` only prepends `/opt/apps/modulefiles` when `MODULEPATH` is unset, so a polluted path hides all TACC modules (`module avail cmake` -> empty).
+Agent shells often inherit a non-TACC `MODULEPATH` (e.g. `/usr/share/Modules/modulefiles`, `/etc/scl/modulefiles`). TACC's `/etc/profile.d/z01_lmod.sh` only prepends `/opt/apps/modulefiles` when `MODULEPATH` is unset, so a polluted path hides all TACC modules (`module avail cmake` -> empty).
 
 Before `module load` on TACC:
 
@@ -82,7 +82,7 @@ From [Stampede3 Building Software](https://docs.tacc.utexas.edu/hpc/stampede3/#b
 
 - Canonical verify remains `scripts/build_static_bundle.sh` / `prepare_rpmbuild_stampede3.sh` (monitor-static-build-verification, monitor-static-bundle-feature-matrix).
 - Host prep for deps on Stampede3: ensure `cmake` (and any other missing Autotools helpers) are module-loaded in the same Shell that runs the script.
-- Log verify output under `test_runs/` (test-runs-output-directory).
+- Log verify output under `test_runs/` (`monitor-test-runs-output-directory` skill).
 - Do not add `BuildRequires: cmake` workarounds that assume rpmbuild hosts lack Lmod - document operator `module load` instead when the failure is agent/login env.
 
 ## Overlap

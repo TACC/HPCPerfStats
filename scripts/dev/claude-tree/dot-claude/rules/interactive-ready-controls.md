@@ -8,7 +8,7 @@ paths:
 
 Show controls only when ready; shown controls must be immediately interactive
 
-Activation: when adding or changing SPA views, loading states, overlays, or thin-hook fetch shapes.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it when adding or changing SPA views, loading states, overlays, or thin-hook fetch shapes.
 
 ## Law
 
@@ -26,7 +26,7 @@ Activation: when adding or changing SPA views, loading states, overlays, or thin
 2. Refetch with prior data - `keepPreviousData` + `tableBusy` / `sectionBusy`: dim + `aria-busy`, never `pointer-events-none` on containers holding links ([`JobList.tsx`](hpcperfstats/site/frontend/src/views/JobList.tsx) test contract).
 3. Secondary sections - hide, collapse, or skeleton until ready where appropriate; JobList filter options may defer until first paint, but distributions default open and fetch on JobList mount (optional Collapsible collapse after).
 4. User-initiated in-flight action - `disabled` on the same button the user clicked (`rotating` on PageApiKey) is allowed.
-5. Bokeh - defer embed until section visible (`deferEmbedUntilVisible` default); no Unavailable while `isLoading` ([`design-focused-spa-ux.mdc`](design-focused-spa-ux.mdc), [`job-plot-artifacts-caching.mdc`](job-plot-artifacts-caching.mdc)).
+5. Bokeh - defer embed until section visible (`deferEmbedUntilVisible` default); no Unavailable while `isLoading` ([`design-focused-spa-ux.md`](design-focused-spa-ux.md), [`job-plot-artifacts-caching.md`](job-plot-artifacts-caching.md)).
 6. Bokeh list/dashboard preview - Job-list (and same-pattern) thumbnail/grid embeds must use `previewMode` on [`BokehEmbed`](hpcperfstats/site/frontend/src/components/BokehEmbed.tsx): `pointer-events-none` on the plot root only (`.bokeh-embed`), skip global `scheduleBokehLayoutReflow` / continuous maximize-on-`resize`. Enlarge / full interactive embeds must not set `previewMode`.
 7. Job Detail plot gate - Summary / Roofline / Multiprecision Mix wait for `performance.sort_rank === 0` before plot fetch or multiprecision defer clear; `useJobPlotsQuery` must report `plotsLoading === false` when disabled; plot loading/unavailable/gate messages stay inside those tabs only (never Metrics).
 
@@ -107,7 +107,7 @@ Reference hooks: [`use-job-list.ts`](hpcperfstats/site/frontend/src/hooks/use-jo
 
 ## Overlap
 
-- [`design-focused-spa-ux.mdc`](design-focused-spa-ux.mdc) - labels, Bokeh loading vs unavailable, job-list pagination; Extended Search overlay chrome.
-- [`frontend-stack-wiring-contract.mdc`](frontend-stack-wiring-contract.mdc) - view -> hook -> API map and hook test layer; URL scoped updates apply to every refetching view in the map.
-- [`wcag-aa-mobile-web.mdc`](wcag-aa-mobile-web.mdc) - keyboard reachability; focus trap scope.
-- [`job-plot-artifacts-caching.mdc`](job-plot-artifacts-caching.mdc) - Bokeh defer policy on list/dashboard surfaces.
+- [`design-focused-spa-ux.md`](design-focused-spa-ux.md) - labels, Bokeh loading vs unavailable, job-list pagination; Extended Search overlay chrome.
+- [`frontend-stack-wiring-contract.md`](frontend-stack-wiring-contract.md) - view -> hook -> API map and hook test layer; URL scoped updates apply to every refetching view in the map.
+- [`wcag-aa-mobile-web.md`](wcag-aa-mobile-web.md) - keyboard reachability; focus trap scope.
+- [`job-plot-artifacts-caching.md`](job-plot-artifacts-caching.md) - Bokeh defer policy on list/dashboard surfaces.

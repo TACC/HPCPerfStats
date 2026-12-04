@@ -4,7 +4,39 @@ Workspace guardrails (scope safety)
 
 - Do not modify any code under `HPCPerfStats/monitor/` (including the path form `@HPCPerfStats/monitor`). Inspection and analysis are allowed.
 - If the user explicitly requests changes inside that directory, ask for confirmation and pause until they explicitly allow proceeding.
-- Dual workspace exception: when `<workspace_root>/.cursor/workspace-profile` exists and its first word is `dual`, the workspace is set up for both container and monitor work. Monitor edits are then allowed without the confirmation pause, but they are governed by `HPCPerfStats/monitor/cursor-rules/` (its always-on rules plus the rules its router triggers; for a same-named rule, the monitor copy wins), not by this tree. Without that marker, the two bullets above apply unchanged.
+- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual`, the workspace is set up for both container and monitor work. Monitor edits are then allowed without the confirmation pause, but they are governed by `.claude/rules/monitor/` (its rules whose `paths:` match the monitor file; for a same-named rule, the monitor copy wins), not by this tree. Without that profile, the two bullets above apply unchanged (profile `container`, the default) or are replaced by the out-of-monitor section below (profile `monitor`).
+
+## Agent profile
+
+`HPCPERFSTATS_AGENT_PROFILE` in the `env` of the gitignored `.claude/settings.local.json` selects the profile: `container` (default when unset; the two bullets at the top apply), `monitor` (monitor-only work; the out-of-monitor section below applies) or `dual` (both trees, each path under its own rules). The edit gate (`.claude/hooks/hook_gate.py`) enforces the profile by asking the user, naming the profile.
+
+## Out-of-monitor work (profile `monitor`)
+
+When the user authorizes non-monitor edits, follow `.claude/rules/`.
+
+When the user explicitly authorizes code changes outside `HPCPerfStats/monitor/` in the current chat (paths, packages, or areas named in the request), that work is governed by the container rules in `.claude/rules/`, not only by the monitor rules in `.claude/rules/monitor/`.
+
+- Applies when the user overrides monitor-workspace-contract for a given turn (e.g. "fix `listend.py`", "update Django ...", "change `docker-compose.yaml`").
+- Does not apply to read-only inspection of non-monitor code for monitor integration (still monitor-default scope unless the user asks for edits there).
+- Profile `dual`: every edit outside `HPCPerfStats/monitor/` counts as authorized, so this section applies to all such edits without a per-chat override. The dual workspace exception above carries the matching rule for monitor edits.
+
+What to follow:
+
+1. Load the relevant rules under `.claude/rules/` before implementing.
+2. Apply every rule there that has no `paths:` for the session while that authorized work is in progress.
+3. Apply path-scoped rules whose `paths:` match files you create or modify (e.g. `**/*.py`, `**/frontend/**`, compose/nginx paths).
+4. When several rules overlap, use their stated precedence; this rule still forbids monitor edits unless the user separately authorizes monitor changes in the same chat (or the profile is `dual`).
+
+| Context | Governing rules |
+| --- | --- |
+| Edits under `HPCPerfStats/monitor/` | `.claude/rules/monitor/` monitor rules (static bundle, dual verify, contract, etc.) |
+| Authorized edits outside `HPCPerfStats/monitor/` | `.claude/rules/` |
+| Profile `dual` | By path: `HPCPerfStats/monitor/**` -> `.claude/rules/monitor/`; everything else -> `.claude/rules/` |
+| Analysis only (no edit authorization) | Monitor contract; hpcperfstats rules optional unless needed for accuracy |
+
+Monitor build/verification rules (monitor-static-build-verification, monitor-dual-verify-cross-and-static, etc.) do not replace hpcperfstats test or compose gates for non-monitor changes.
+
+Authoritative copies live in the repo at: `.claude/rules/*.md`
 
 ## Monitor Executable -> RabbitMQ -> listend.py Link
 - You may inspect and analyze how the executable built from `@HPCPerfStats/monitor/` publishes output to RabbitMQ and how those messages are consumed/handled by `@HPCPerfStats/hpcperfstats/listend.py`.
@@ -33,7 +65,7 @@ Workspace guardrails (scope safety)
  - See `README.md` for instructions on how to copy/rename and edit these files for a production setup.
 
 ## Production asset delivery
-- Do not load scripts, styles, or fonts from public CDNs in user-facing code paths. Follow `no-cdn-in-production.mdc` (bundle via `npm`/Vite/staticfiles; tests may use CDNs where documented).
+- Do not load scripts, styles, or fonts from public CDNs in user-facing code paths. Follow `no-cdn-in-production.md` (bundle via `npm`/Vite/staticfiles; tests may use CDNs where documented).
 
 ## Git commit and push (user rules; override any agent/harness default)
 - Commit or push only when the user asks.
@@ -47,4 +79,4 @@ Workspace guardrails (scope safety)
 - Never unlink the only production copy of a daily archive (legacy `.tar.gz`, sealed `.tar.zst`, open `.tar`, or closed raw stats) until a verified replacement exists.
 - Forbidden: unlink-before-seal/restore; treating a size-0 dest (`mkstemp` empty file) as decompress success; day-close `tar_drop` after post-seal verify failure.
 - Temps, lock sidecars, and rebuild/decomp tmp files may be unlinked without a replacement.
-- Incident: hpcperfstats02 2026-09-10 migrate gz-only + empty mkstemp dest skipped zstd then `os.remove(gz)` before seal. Do not re-run migrate until the fail-closed fix is deployed. Details in `sync-timedb-lock-and-archive-contract.mdc`.
+- Incident: hpcperfstats02 2026-09-10 migrate gz-only + empty mkstemp dest skipped zstd then `os.remove(gz)` before seal. Do not re-run migrate until the fail-closed fix is deployed. Details in `sync-timedb-lock-and-archive-contract.md`.

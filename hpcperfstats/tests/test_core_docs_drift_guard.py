@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from hpcperfstats.dbload.lib import conf_parser as cfg
 
@@ -78,6 +79,7 @@ def _is_package_readme(rel: str) -> bool:
     and not rel.startswith(_RECORD_PREFIXES)
     and "node_modules/" not in rel
     and "/skills/unlazy/" not in f"/{rel}"
+    and not re.search(r"(^|/)(\.claude|dot-claude)/rules/README\.md$", rel)
   )
 
 
@@ -275,6 +277,27 @@ def test_vendored_unlazy_skill_readme_is_not_a_package_readme():
   for root in ("scripts/dev/claude-tree/dot-claude", ".claude"):
     assert not _is_package_readme(f"{root}/skills/unlazy/README.md")
   assert _is_package_readme("hpcperfstats-tools/README.md")
+
+
+def test_rule_tree_index_is_not_a_package_readme():
+  """Regression: .claude/rules/README.md was linted as a package README.
+
+  The rule-tree index is a rule file with ``paths:`` frontmatter; mdformat,
+  PyMarkdown (MD041) and this guard rejected it. Both the guard and the
+  pre-commit Markdown lint scope leave it out, at its staged and final path.
+  """
+  config = yaml.safe_load((_REPO / ".pre-commit-config.yaml").read_text())
+  md = next(
+    h
+    for repo in config["repos"]
+    for h in repo.get("hooks", [])
+    if h.get("id") == "mdformat"
+  )
+  for root in ("scripts/dev/claude-tree/dot-claude", ".claude"):
+    rel = f"{root}/rules/README.md"
+    assert not _is_package_readme(rel)
+    assert re.search(md["files"], rel) and re.search(md["exclude"], rel)
+  assert not re.search(md["exclude"], "hpcperfstats-tools/README.md")
 
 
 @pytest.mark.parametrize("rel", EVERGREEN_DOCS)

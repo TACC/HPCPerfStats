@@ -15,7 +15,7 @@ paths:
 
 Scoped renames for legacy SPA filenames to Page* components (incremental only)
 
-Apply this rule only when the current change already edits one of the paths above (or its post-rename equivalent). General `Page*` / `Button*` conventions and component/file naming live in `react-js-cursor-rule.mdc`.
+Apply this rule only when the current change already edits one of the paths above (or its post-rename equivalent).
 
 ## Rename targets (local scope only)
 
@@ -36,4 +36,4 @@ Apply this rule only when the current change already edits one of the paths abov
 
 ## Overlap
 
-- `react-js-cursor-rule.mdc` - Naming Conventions, incremental adoption pointer, and Bokeh/CSP expectations for touched frontend files.
+- `react-nextjs-frontend.md` - general component and file naming (PascalCase components, kebab-case non-components, type-prefixed names) for touched frontend files.

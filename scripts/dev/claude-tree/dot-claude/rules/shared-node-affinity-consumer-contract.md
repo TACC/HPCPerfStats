@@ -11,9 +11,9 @@ paths:
 
 Shared-node %jobs/%affinity ingest, job_affinity, host_mem_job, and dev=j:<jid> stamp
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
-How (discovery, GPU index, ingest order): `.cursor/plans/shared-node-affinity-wiring.plan.md`. Per-job cgroup memory consumer: `.cursor/plans/shared-node-per-job-mem-consumer.plan.md`. This rule is the consumer invariant.
+How (discovery, GPU index, ingest order): `.plans/shared-node-affinity-wiring.plan.md`. Per-job cgroup memory consumer: `.plans/shared-node-per-job-mem-consumer.plan.md`. This rule is the consumer invariant.
 
 ## Wire
 
@@ -46,7 +46,7 @@ Monitor CPU coverage (`%affinity cpus=`) is the extern-step `slurmstepd` affinit
 
 After a shared sample header whose jid is not `-`, non-GPU rows get `dev=j:<jid>` before collapse and collapse keeps that token in the group key. GPU types keep hardware `dev`. Exclusive payloads and sole full-resource payloads (no `%jobs`) still collapse to `dev=''` except `host_mem_job` and the non-GPU keep-`dev` types below.
 
-Stamping keys on the canonical `GPU_STATS_TYPES` only (`monitor_naming/canonical.py`; Codon mirror `feed_collapse.GPU_TYPES`), never on `KEEP_DEV_COLLAPSE_TYPES`. Read `sync-timedb-parsing-collapse-vectorization.mdc` -> *Keep-`dev` type sets* before touching `_shared_row_dev` / `shared_dev_for_row`.
+Stamping keys on the canonical `GPU_STATS_TYPES` only (`monitor_naming/canonical.py`; Codon mirror `feed_collapse.GPU_TYPES`), never on `KEEP_DEV_COLLAPSE_TYPES`. Read `sync-timedb-parsing-collapse-vectorization.md` -> *Keep-`dev` type sets* before touching `_shared_row_dev` / `shared_dev_for_row`.
 
 `host_power_socket` is node-wide (D38, monitor round 2): per-socket power (`dev` = socket id) travels only in the node-wide `-` payload on a marked shared-node tick (the monitor's `job_emit_row_filter` sends every type that is not proc / GPU / CPU / `host_mem_job` there), is never split into jid payloads and never `j:` stamped; `_shared_row_dev` leaves `dev` alone for jid `-`, and collapse keeps the socket `dev` (keep-`dev` set). It is a residual type on read: Job Detail / metrics read it host-wide and attribute node power by host and time. Regression: `test_node_wide_dash_payload_keeps_socket_dev_without_job_stamp` (CPython + Codon).
 

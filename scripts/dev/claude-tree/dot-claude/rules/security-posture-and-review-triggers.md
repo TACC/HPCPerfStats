@@ -26,7 +26,7 @@ When editing files that affect authentication, authorization, browser security h
 - Public or unusual HTTP methods: `csrf_exempt` (justify and bound abuse: size limits, rate limits where appropriate), `/csp-report/` (browsers do not send Django CSRF tokens).
 - nginx / compose: `client_max_body_size`, TLS versions, proxy headers, secrets in env (no committed credentials).
 - OCSP stapling checklist: `ssl_stapling on`, `ssl_stapling_verify on`, `ssl_trusted_certificate` (CA bundle), runtime `resolver` include from `/etc/resolv.conf`, and operator merge of those directives into gitignored `services-conf/nginx.conf`. Leaf certificates without an AIA OCSP URL will not staple - that must not fail closed at TLS handshake time.
-- Static-export CSP hash contract: Embed per-document CSP via HTML `<meta http-equiv="Content-Security-Policy">` at export/heal (`spa_csp_meta.py` / `copy-next-export`). Nginx `/machine/` and `/pub/` must not send an enforcing `Content-Security-Policy` header (stale header ∩ document policy blocks Next inline scripts); they must send `Content-Security-Policy-Report-Only` with `report-uri /csp-report/` from `nginx-csp-{machine,pub}-report-only.inc` (same builder and hashes as the meta; written by `proxy_entrypoint.sh` under `/etc/nginx`), included beside `nginx-edge-security-headers.inc` so the location keeps the edge headers. Never write `nginx-csp-*.inc` under `/srv/static`. `script-src` must not contain `unsafe-inline` (hashes + path-justified `unsafe-eval` for Bokeh on machine and pub SPA). `style-src` on machine/pub SPA may use path-justified `'unsafe-inline'` for BokehJS runtime `<style>` tags and must omit style hashes when that exception is on (CSP3 ignores `unsafe-inline` if hashes are present). HTTP must not serve `*.inc` (`frontend-static-prod-serve-only.mdc`).
+- Static-export CSP hash contract: Embed per-document CSP via HTML `<meta http-equiv="Content-Security-Policy">` at export/heal (`spa_csp_meta.py` / `copy-next-export`). Nginx `/machine/` and `/pub/` must not send an enforcing `Content-Security-Policy` header (stale header ∩ document policy blocks Next inline scripts); they must send `Content-Security-Policy-Report-Only` with `report-uri /csp-report/` from `nginx-csp-{machine,pub}-report-only.inc` (same builder and hashes as the meta; written by `proxy_entrypoint.sh` under `/etc/nginx`), included beside `nginx-edge-security-headers.inc` so the location keeps the edge headers. Never write `nginx-csp-*.inc` under `/srv/static`. `script-src` must not contain `unsafe-inline` (hashes + path-justified `unsafe-eval` for Bokeh on machine and pub SPA). `style-src` on machine/pub SPA may use path-justified `'unsafe-inline'` for BokehJS runtime `<style>` tags and must omit style hashes when that exception is on (CSP3 ignores `unsafe-inline` if hashes are present). HTTP must not serve `*.inc` (`frontend-static-prod-serve-only.md`).
 - Dependencies: `pyproject.toml`, `package.json` / lockfiles - run or schedule `pip-audit` and `npm audit`; document upgrades that fix CVEs.
 - `subprocess`, `cursor.execute`: confirm no user-controlled strings in commands or SQL text; keep worker/thread limits configuration-driven per project rules.
 
@@ -47,12 +47,12 @@ When editing files that affect authentication, authorization, browser security h
 
 ## Overlap (do not duplicate)
 
-- [`react-js-cursor-rule.mdc`](react-js-cursor-rule.mdc) - SPA CSP `connect-src`, minimal third-party use.
-- [`no-cdn-in-production.mdc`](no-cdn-in-production.mdc) - no production asset CDNs.
-- [`pipeline-endpoint-matrix-drift-guard.mdc`](pipeline-endpoint-matrix-drift-guard.mdc) - route catalog and endpoint smoke matrix when URLs change.
-- [`logic-change-checklist.mdc`](logic-change-checklist.mdc) - invariants, failure modes, regression tests.
+- [`no-cdn-in-production.md`](no-cdn-in-production.md) - no production asset CDNs.
+- [`pipeline-endpoint-matrix-drift-guard.md`](pipeline-endpoint-matrix-drift-guard.md) - route catalog and endpoint smoke matrix when URLs change.
+- [`logic-change-checklist.md`](logic-change-checklist.md) - invariants, failure modes, regression tests.
+- [`react-nextjs-frontend.md`](react-nextjs-frontend.md) - SPA CSP: minimal `connect-src` and third-party origins when frontend code adds a network dependency.
 
 ## Documentation
 
 - Substantive security findings or process changes: update [`docs/reference/security-posture.md`](docs/reference/security-posture.md) (open items, F1-F12 status, controls, scan methods) in the same task when behavior or recommended practices change.
-- That page is current state only (`docs-current-state-only.mdc`): edit the item, status or control in place; never add dated "fixed X" rows, a History table or links into `test_runs/`. The commit message and Dependabot/CodeQL records hold the history.
+- That page is current state only (`docs-current-state-only.md`): edit the item, status or control in place; never add dated "fixed X" rows, a History table or links into `test_runs/`. The commit message and Dependabot/CodeQL records hold the history.

@@ -35,11 +35,11 @@ Activation: when SPA-facing API routes, serializers, or frontend API client chan
    cd hpcperfstats/site/frontend && npm run generate:api
    ```
 4. Run drift test: `pytest hpcperfstats/site/lib/machine/tests/test_openapi_schema_drift.py`
-5. Wire contract: per `openapi-spa-wire-validation-contract.mdc` - representative `test_*_openapi_wire_contract.py` + `parse-api-response.test.ts` for registry routes
+5. Wire contract: per `openapi-spa-wire-validation-contract.md` - representative `test_*_openapi_wire_contract.py` + `parse-api-response.test.ts` for registry routes
 6. Run frontend tests touching API mocks after hook signature changes.
 7. Parse registry: when adding endpoints, register Zod response schemas in `src/api/response-schema-registry.ts` (or regenerate if codegen adds a registry).
 8. `orval.config.ts`: keep `override.zod.version: 4` and `override.zod.dateTimeOptions: { local: true, offset: true }` for DRF datetimes. Orval 8 emits PascalCase Zod schema exports - register those names in `response-schema-registry.ts`.
-9. Stack wiring: per `frontend-stack-wiring-contract.mdc` - thin hook, view, registry, and audit script updated together.
+9. Stack wiring: per `frontend-stack-wiring-contract.md` - thin hook, view, registry, and audit script updated together.
 
 ## High-risk wire shapes (2026-07 remediation)
 
@@ -51,11 +51,10 @@ When touching these routes, run wire contract + `parse-api-response` + `audit-wi
 | `GET /api/pub/cluster-dashboard/?section=…&period=…` | Must document lazy `block` + `period_key` |
 | `GET /api/job_monitor/gpu/` (batch) | Must document optional top-level `results[]` wrapper for multi-user requests |
 
-See drift trap tables in `openapi-spa-wire-validation-contract.mdc`.
+See drift trap tables in `openapi-spa-wire-validation-contract.md`.
 
 ## Overlap
 
-- `openapi-spa-wire-validation-contract.mdc` - wire JSON must match OpenAPI serializers; runtime Zod validation tests
-- `frontend-stack-wiring-contract.mdc` - routing, thin hooks, registry, and test mock layers stay connected
-- `api-breaking-change-contract.mdc` - HTTP/status/route semantics + `hpcperfstats-tools`.
-- `react-next-ts-cursor-rule.mdc` - frontend consumption patterns.
+- `openapi-spa-wire-validation-contract.md` - wire JSON must match OpenAPI serializers; runtime Zod validation tests
+- `frontend-stack-wiring-contract.md` - routing, thin hooks, registry, and test mock layers stay connected
+- `api-breaking-change-contract.md` - HTTP/status/route semantics + `hpcperfstats-tools`.

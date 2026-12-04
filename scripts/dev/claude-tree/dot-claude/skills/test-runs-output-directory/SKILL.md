@@ -6,7 +6,7 @@ description: "Local test run logs and runtime artifacts go under test_runs/ (git
 
 Local test run logs and runtime artifacts go under test_runs/ (gitignored)
 
-Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
+Use this skill when the task matches its description or a rule names it; a skill a rule requires is mandatory.
 
 Ephemeral test execution artifacts and runtime verification notes belong under `HPCPerfStats/test_runs/` (git checkout root with `pyproject.toml`). Do not add new run logs or local-only runtime reports under `docs/`.
 

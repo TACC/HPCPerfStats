@@ -10,7 +10,7 @@ paths:
 
 Forbid scientific notation in all user-visible website text and Bokeh plots
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Scientific notation (e.g. `1.2e+10`, `1.2E-7`, `10³` / `1e10` style axis labels, `%e` / `{:e}` formatting) must not appear anywhere users see: React UI, Django-rendered HTML, Bokeh axis labels, hover tooltips, color-bar ticks, table cells, or plot titles.
 
@@ -27,4 +27,7 @@ Scientific notation (e.g. `1.2e+10`, `1.2E-7`, `10³` / `1e10` style axis labels
 
 ## Overlap
 
-- Complements `react-js-cursor-rule.mdc` (UI code) and Django plotting under `hpcperfstats/site/` / `hpcperfstats/analysis/metrics/lib/plot/`. This rule is the hard ban on scientific notation for display; other rules do not relax it.
+- Complements the Django plotting under `hpcperfstats/site/` / `hpcperfstats/analysis/metrics/lib/plot/`. This rule is the hard ban on scientific notation for display; other rules do not relax it.
+- `react-nextjs-frontend.md` - UI code conventions and tests for the SPA; it does not relax this ban.
+
+Dated history: `docs/history/no-scientific-notation-web-incidents.md`.

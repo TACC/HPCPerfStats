@@ -25,7 +25,7 @@ paths:
 
 Shared-node multi-jid emit contract (%jobs/%affinity, full-resource fast path)
 
-Activation: `alwaysApply: false` - Read before editing matched paths.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Compile flag
 

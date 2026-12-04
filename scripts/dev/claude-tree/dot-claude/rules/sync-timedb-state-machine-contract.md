@@ -15,7 +15,7 @@ paths:
 
 Read docs/reference/sync-timedb-state-machine.md before changing any sync_timedb state, flag, outcome, gate, or destructive path; keep the doc and drift guard in sync
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 Why: the sync_timedb state machine spans five stores (job store, members store
 shards, day-removal manifests, dead letters, quarantine) plus sealed member maps. Past
@@ -27,16 +27,16 @@ function does not show these; the doc does.
 ## Read first (hook-enforced)
 
 Before the first edit to a trigger path, Read `docs/reference/sync-timedb-state-machine.md`
-(checkout-relative; the doc itself, not only this rule). The Cursor and Claude Code hooks
-flag or deny edits until it was Read this turn (`RouterEntry["docs"]` in
-`cursor-hooks/hook_task_router.py`). Minimum sections for the change you are making:
+(checkout-relative; the doc itself, not only this rule). The edit gate (`hook_gate.py`)
+denies edits until it was loaded for the ledger epoch (the `@` import at the end of this
+rule). Minimum sections for the change you are making:
 
 | Change | Sections |
 | --- | --- |
 | Any flag, status, phase, outcome, job kind, payload counter | Section 2 Flag catalog, section 3 Gate catalog, section 6 Gate-closure table |
 | Requeue / retry / dead-letter / quarantine path | Section 5 Dead-end matrix, section 6, `SYNC_TIMEDB_NEGATIVE_STATE_EXITS` |
-| Seal, delete, tar drop, salvage, restore (destructive) | Section 1 Storage model, section 4 Lifecycles, INV-COPY in `sync-timedb-lock-and-archive-contract.mdc` |
-| New sidecar / persisted store | Section 1, `sync-timedb-persistence-contract.mdc` |
+| Seal, delete, tar drop, salvage, restore (destructive) | Section 1 Storage model, section 4 Lifecycles, INV-COPY in `sync-timedb-lock-and-archive-contract.md` |
+| New sidecar / persisted store | Section 1, `sync-timedb-persistence-contract.md` |
 
 ## Change protocol (all mandatory)
 
@@ -63,17 +63,17 @@ flag or deny edits until it was Read this turn (`RouterEntry["docs"]` in
    Never edit between the `<!-- BEGIN GENERATED: dynamic producers -->` markers by hand, and
    never weaken the inventory script or the guard to make it pass.
 5. Regression test per exit - each new branch gets a test that drives it to its success
-   clear, its bounded-retry exhaustion, and its terminal exit (`every-error-regression-test.mdc`).
+   clear, its bounded-retry exhaustion, and its terminal exit (`every-error-regression-test.md`).
 6. Removal - deleting a state, flag, or store deletes its row (unused registry kinds stay in section 8 Unused registry kinds) and removes it from the exit table; restarts must tolerate the
-   old value on disk (`sync-timedb-persistence-contract.mdc`).
+   old value on disk (`sync-timedb-persistence-contract.md`).
 
 ## Overlap
 
-- `sync-timedb-queue-orchestrator-contract.mdc` - INV-NEG row, dead letters, per-day remainder, seal-with-raw rule.
-- `sync-timedb-lock-and-archive-contract.mdc` - INV-COPY and check-cost tiers.
-- `sync-timedb-db-before-archive-contract.mdc` - DB proof before append or raw removal.
-- `sync-timedb-persistence-contract.mdc` - sidecar registry and versioning.
-- `sync-timedb-change-regression-gate.mdc` - regression battery for every sync_timedb change.
+- `sync-timedb-queue-orchestrator-contract.md` - INV-NEG row, dead letters, per-day remainder, seal-with-raw rule.
+- `sync-timedb-lock-and-archive-contract.md` - INV-COPY and check-cost tiers.
+- `sync-timedb-db-before-archive-contract.md` - DB proof before append or raw removal.
+- `sync-timedb-persistence-contract.md` - sidecar registry and versioning.
+- `sync-timedb-change-regression-gate.md` - regression battery for every sync_timedb change.
 - `docs/how-to/operate/verify-sync-timedb.md` - operator-side dead-end verification.
 
 @../../docs/reference/sync-timedb-state-machine.md

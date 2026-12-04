@@ -36,5 +36,5 @@ Keep robots Allow paths aligned with anonymous `/pub/` SPA routes
 
 ## Overlap
 
-- [`web-pages-e2e-test-maintenance.mdc`](hpcperfstats/cursor-rules/web-pages-e2e-test-maintenance.mdc) - robots and SPA shell expectations for web E2E modules.
-- [`security-posture-and-review-triggers.mdc`](hpcperfstats/cursor-rules/security-posture-and-review-triggers.mdc) - review when crawler or anonymous HTTP surface changes.
+- [`web-pages-e2e-test-maintenance.md`](.claude/rules/web-pages-e2e-test-maintenance.md) - robots and SPA shell expectations for web E2E modules.
+- [`security-posture-and-review-triggers.md`](.claude/rules/security-posture-and-review-triggers.md) - review when crawler or anonymous HTTP surface changes.

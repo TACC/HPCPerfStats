@@ -49,7 +49,8 @@ Attributes:
   PODMAN_TEST_NEW (str): Where step 3 moves that test.
   DELETE_PATHS (tuple[str, ...]): Paths step 3 deletes when present.
   REWRITE_SKIP_PREFIXES (tuple[str, ...]): Paths step 2 never rewrites.
-  RULE_ALIASES (dict[str, str]): Old rule names that now live in a skill.
+  RULE_ALIASES (dict[str, str]): Old rule names that now live in a skill
+    or in a renamed rule (old name -> new skill or rule name).
   PROTECTED_DEFAULTS (tuple[str, ...]): Checkouts refused without
     ``--apply-here`` besides the one this script lives in.
   GUARD_TEST (str): The IDE-reference guard test module.
@@ -123,6 +124,7 @@ REWRITE_SKIP_PREFIXES: tuple[str, ...] = (
 RULE_ALIASES: dict[str, str] = {
   "compose-operator-terminal-commands": "operator-commands",
   "operator-command-lessons-learned": "operator-commands",
+  f"react-next-ts-{OLD_NAME}-rule": "react-nextjs-frontend",
 }
 PROTECTED_DEFAULTS: tuple[str, ...] = ("/data/HPCPerfStats/HPCPerfStats",)
 GUARD_TEST = f"hpcperfstats/tests/test_no_{OLD_NAME}_ide_refs.py"
@@ -488,7 +490,7 @@ def build_rule_table(root: Path) -> RuleTable:
   ``.claude/rules/monitor/*.md``, skills from ``.claude/skills/<x>/``: a
   skill named ``monitor-<x>`` is the monitor rule ``<x>`` when a container
   skill ``<x>`` also exists. ``RULE_ALIASES`` names fill in rules that were
-  folded into a skill and have no rule file of their own.
+  folded into a skill or renamed and have no rule file under the old name.
 
   Args:
     root (Path): Checkout root after step 1.
@@ -518,9 +520,9 @@ def build_rule_table(root: Path) -> RuleTable:
       table.monitor.setdefault(stem, rel)
     else:
       table.container.setdefault(name, rel)
-  for old, skill in RULE_ALIASES.items():
-    if old not in table.container and skill in names:
-      table.container[old] = f".claude/skills/{skill}/SKILL.md"
+  for old, new in RULE_ALIASES.items():
+    if old not in table.container and new in table.container:
+      table.container[old] = table.container[new]
   return table
 
 
@@ -998,6 +1000,73 @@ def group_f_patches(table: RuleTable) -> list[Patch]:
       "### Implementation, rules, docs sync",
     ),
     Patch(tpl, f"- {cap} rules step done", "- Rules step done"),
+    # Template lines that name the old rule trees, dual registration or the
+    # old IDE's tool names.
+    Patch(
+      tpl,
+      f"- [ ] New or re-triggered `{cr}/*{sfx}` files dual-registered in"
+      f" **both** `agent-discipline-core{sfx}` (task router) and"
+      f" `{OLD_HOOKS}/hook_task_router.py` (`ROUTER_ENTRIES`)\n",
+      "",
+    ),
+    Patch(
+      tpl,
+      f"- A recurring monitor pattern goes in a focused"
+      f" `HPCPerfStats/{MONITOR_OLD}/*{sfx}`, dual-registered in that"
+      f" tree's `agent-discipline-core{sfx}` and in"
+      f" `{OLD_HOOKS}/hook_task_router.py` (`MONITOR_ROUTER_ENTRIES`).",
+      "- A recurring monitor pattern goes in a focused"
+      " `.claude/rules/monitor/*.md` rule (a rule is a file with `paths:`;"
+      " tests prove it loads).",
+    ),
+    Patch(
+      tpl,
+      f"(`monitor-dual-verify-cross-and-static{sfx}`), and"
+      " `MONITOR_ROUTER_ENTRIES` dual registration.",
+      f"(`monitor-dual-verify-cross-and-static{sfx}`).",
+    ),
+    Patch(
+      tpl,
+      f"a focused `{CONTAINER_OLD}/*{sfx}` when",
+      "a focused `.claude/rules/*.md` rule when",
+    ),
+    Patch(
+      tpl,
+      f"Monitor-only patterns → `{MONITOR_OLD}/` when",
+      "Monitor-only patterns → `.claude/rules/monitor/` when",
+    ),
+    Patch(
+      tpl,
+      f"The monitor rule tree `HPCPerfStats/{MONITOR_OLD}/` governs it (its"
+      f" `plan-creation-contract{sfx}`, `plan-template-enforcement{sfx}`,"
+      f" `plan-completion-gate{sfx}` and `plan-live-disk-sync{sfx}`).",
+      "The monitor rule tree `.claude/rules/monitor/` governs it (its"
+      " `.claude/rules/monitor/plan-creation-contract.md`,"
+      " `.claude/rules/monitor/plan-template-enforcement.md`,"
+      " `.claude/rules/monitor/plan-completion-gate.md` and"
+      " `.claude/rules/monitor/plan-live-disk-sync.md`).",
+    ),
+    Patch(
+      tpl,
+      f"`traceback-fix-discipline{sfx}` and `surgical-bug-fix-mandate{sfx}`"
+      " (monitor copies)",
+      "`.claude/rules/monitor/traceback-fix-discipline.md` and"
+      " `.claude/rules/monitor/surgical-bug-fix-mandate.md`",
+    ),
+    Patch(
+      tpl,
+      f"list triggered `*{sfx}` rules Read or N/A",
+      "list triggered `.claude/rules/*.md` rules loaded or N/A",
+    ),
+    Patch(
+      tpl, f"layer-specific `*{sfx}`", "layer-specific `.claude/rules/*.md`"
+    ),
+    Patch(
+      tpl,
+      "Only Write/StrReplace to the live path",
+      "Only Write/Edit to the live path",
+    ),
+    Patch(tpl, "isProject: false\n", ""),
   ]
 
 

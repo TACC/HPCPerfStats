@@ -1,10 +1,12 @@
 # Workspace layout, rules location, and Python environment
 
-Where workspace rules live, repo layout vs Cursor root, and the single canonical .venv for host Python
+Where workspace rules live, repo layout vs workspace root, and the single canonical .venv for host Python
 
-## Cursor workspace root vs git checkout
+This rule has no `paths:`, so it loads in every session.
 
-- Cursor workspace root is the directory that contains both:
+## Workspace root vs git checkout
+
+- The workspace root is the directory that contains both:
   - `.venv/` - the only local virtualenv agents must use for host-side Python on this machine.
   - `HPCPerfStats/` - the git checkout (Django app, `docker-compose.yaml`, `pyproject.toml`, `hpcperfstats/` package).
 
@@ -13,18 +15,16 @@ Example shape:
 ```text
 <workspace_root>/
   .venv/                 ← use THIS for python3/pip3 on the host
-  .cursor/
-    rules/               ← symlink → HPCPerfStats/hpcperfstats/cursor-rules
-    hooks/               ← symlink → HPCPerfStats/cursor-hooks
-    hooks.json           ← real file copy of HPCPerfStats/cursor-hooks/hooks.json
-                           (Cursor refuses a symlinked project hooks.json)
-    plans/               ← live Cursor Plan files (*.plan.md); outside git
   HPCPerfStats/          ← cd here for compose, pip install -e, pytest paths in docs
-    cursor-hooks/        ← authoritative hook scripts + hooks.json (edit here; checked in)
+    CLAUDE.md            ← project instructions (checked in)
+    .claude/
+      rules/             ← authoritative rule *.md files (edit here; checked in)
+      hooks/             ← authoritative hook scripts (edit here; checked in)
+      settings.json      ← hook wiring (checked in)
+    .plans/              ← live plan files (*.plan.md); outside git
     pyproject.toml
     docker-compose.yaml
     hpcperfstats/
-      cursor-rules/      ← authoritative rule *.mdc files (edit here; checked in)
     hpcperfstats-tools/  ← external API client (separate pyproject; pip install -e ./hpcperfstats-tools)
     docs/plans/          ← PLAN_TEMPLATE + committed design baselines only
 ```
@@ -35,8 +35,8 @@ Do not treat `HPCPerfStats/HPCPerfStats/` alone as "project root" for `.venv`; t
 
 On this machine the Proton Drive mirror is backup only (not live):
 
-- Live: `/Users/sharrell/cursor-projects/HPCPerfStats/` - see `CANONICAL_WORKSPACE.md` at that workspace root.
-- Backup: `/Users/sharrell/Library/CloudStorage/ProtonDrive-stephen@teknikal.org-folder/UT/Cursor-Projects/HPCPerfStats/` - see `BACKUP_ONLY.md`.
+- Live: develop in the checkout you started Claude in (`<workspace_root>/HPCPerfStats/`), never in a backup copy; your own path is in your `CLAUDE.local.md`.
+- Backup: do not develop in the backup mirror; its path is in your `CLAUDE.local.md`.
 
 Some machines keep a cloud-sync mirror under `Library/CloudStorage/` (for example Proton Drive). That tree is backup only - do not use it for:
 
@@ -44,7 +44,7 @@ Some machines keep a cloud-sync mirror under `Library/CloudStorage/` (for exampl
 - Host `pytest`, scripts, or agent edits
 - Resolving "which checkout is canonical" when paths disagree
 
-Always use the Cursor workspace root checkout: `<workspace_root>/HPCPerfStats/`. If editable install or shebangs point at a mirror path, reinstall from the workspace root (see *Host Python and pip* below) rather than copying files into the mirror.
+Always use the workspace root checkout: `<workspace_root>/HPCPerfStats/`. If editable install or shebangs point at a mirror path, reinstall from the workspace root (see *Host Python and pip* below) rather than copying files into the mirror.
 
 ## Single `.venv` policy (mandatory)
 
@@ -52,14 +52,13 @@ Always use the Cursor workspace root checkout: `<workspace_root>/HPCPerfStats/`.
 - Any additional `.venv` directories under the workspace (for example `HPCPerfStats/.venv`) are non-canonical and must be removed.
 - If an agent finds multiple `.venv` directories, it must use the root `.venv` and remove the others unless the user explicitly asks to keep them.
 
-## Where to edit Cursor rules, plans, and hooks
+## Where to edit rules, plans, and hooks
 
-- Authoritative rules directory: `HPCPerfStats/hpcperfstats/cursor-rules/*.mdc` (inside the git repo).
-- Workspace `.cursor/rules` should point at that directory (symlink), so Cursor loads the same files.
-- Live Cursor plans: write `*.plan.md` under `<workspace_root>/.cursor/plans/` only - outside git. `docs/plans/` is for committed design baselines and `PLAN_TEMPLATE.md`, not live task plans.
-- Hooks: authoritative scripts and `hooks.json` live in `HPCPerfStats/cursor-hooks/` (checked in). Workspace `.cursor/hooks` symlinks to that directory. Workspace `.cursor/hooks.json` must be a real file copy of `HPCPerfStats/cursor-hooks/hooks.json` (Cursor refuses loading project hooks via symlink); hook `command` entries must invoke `<workspace_root>/.venv/bin/python3` (not shebang `python3` on `PATH`). After editing the checked-in JSON, `cp` it to `.cursor/hooks.json`.
-- No nested `.cursor/`: do not create `HPCPerfStats/.cursor/`; the only `.cursor/` directory is at workspace root.
-- New or changed domain rules: register in both `agent-discipline-core.mdc` (task router) and `cursor-hooks/hook_task_router.py` in the same task, then `cp HPCPerfStats/cursor-hooks/hooks.json .cursor/hooks.json` - see `agent-discipline-core.mdc` -> *Creating or changing domain rules*.
+- Authoritative rules directory: `HPCPerfStats/.claude/rules/*.md` (inside the git repo).
+- Live plans: write `*.plan.md` under `HPCPerfStats/.plans/` only - outside git (gitignored). `docs/plans/` is for committed design baselines and `PLAN_TEMPLATE.md`, not live task plans.
+- Hooks: authoritative scripts live in `HPCPerfStats/.claude/hooks/` and are wired in `HPCPerfStats/.claude/settings.json` (both checked in); hook `command` entries run the system `python3` on purpose (the hooks are stdlib only and support Python 3.9), not `<workspace_root>/.venv/bin/python3`.
+- No nested `.claude/`: do not create a workspace-root `.claude/` or `CLAUDE.md`; the only `.claude/` directory is at the checkout root (`HPCPerfStats/.claude/`).
+- New or changed domain rules: a rule is a file with `paths:`; tests prove it loads - see `claude-config-layout.md` -> *Creating or changing domain rules*.
 
 ## Host Python and pip (agents)
 
@@ -81,14 +80,15 @@ If `<workspace_root>/.venv` is missing or `python3` cannot be restored, ask whet
 
 ## Podman vs host venv
 
-- Container workflows use rootless Podman + `podman-compose` through the committed adapter and runners; see `podman-runtime.mdc`. Do not substitute an alternate or privileged runtime.
+- Container workflows use rootless Podman + `podman-compose` through the committed adapter and runners; see `podman-runtime.md`. Do not substitute an alternate or privileged runtime.
 - Compose-backed workflows use the image's Python - separate from `.venv` and required for DB hostname `db`, Valkey `valkey`, Timescale, and many integration tests.
 - Host caches, downloads, tools, and temporary files belong below `/data/user/$USER`; rootless container storage belongs below `/data/podman/$USER`. The adapter fails closed when effective storage escapes those roots.
-- Image `debian:trixie` / `debian:trixie-slim` bake GIL `/opt/python3.14` (symlinked at `/usr/local/bin/python3`) for web/gunicorn/helpers and free-threaded `/opt/python3.14t/bin/python` for pipeline daemons (`listend`, `sync_timedb`, `update_metrics`), with jemalloc link + preload - see `python-image-interpreter-contract.mdc`. Host `.venv` stays GIL 3.14 (not 3.14t).
-- Host `.venv` is for quick scripts, linters, and pytest only when tests do not need the compose network (see `docker-compose-non-unit-testing.mdc` and `full-test-with-db-valkey.mdc`).
+- Image `debian:trixie` / `debian:trixie-slim` bake GIL `/opt/python3.14` (symlinked at `/usr/local/bin/python3`) for web/gunicorn/helpers and free-threaded `/opt/python3.14t/bin/python` for pipeline daemons (`listend`, `sync_timedb`, `update_metrics`), with jemalloc link + preload - see `python-image-interpreter-contract.md`. Host `.venv` stays GIL 3.14 (not 3.14t).
+- Host `.venv` is for quick scripts, linters, and pytest only when tests do not need the compose network (see `docker-compose-non-unit-testing.md` and `full-test-with-db-valkey.md`).
 
 ## Overlap
 
-- Complements `django-python-cursor-rules.mdc` (Python/Django style - venv sentence there defers here for paths).
-- Complements `docker-compose-non-unit-testing.mdc` and `full-test-with-db-valkey.mdc` for when to use compose instead of host pytest.
-- Complements `python-image-interpreter-contract.mdc` for dual ABI (GIL web + baked pipeline 3.14t).
+- Complements `docker-compose-non-unit-testing.md` and `full-test-with-db-valkey.md` for when to use compose instead of host pytest.
+- Complements `python-image-interpreter-contract.md` for dual ABI (GIL web + baked pipeline 3.14t).
+
+Dated history: `docs/history/workspace-layout-and-python-env-incidents.md`.

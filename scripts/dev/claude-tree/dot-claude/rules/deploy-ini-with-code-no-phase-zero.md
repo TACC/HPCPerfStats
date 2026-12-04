@@ -12,13 +12,13 @@ paths:
 
 No pre-code INI redeploy; proactively ask for read-only operator data (exec/logs) to improve plans
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Applies to plan authoring, `hpcperfstats.ini.example`, and operator deploy docs (`docs/reference/pipeline-configuration.md`, `docs/explanation/pipeline-concurrency.md`).
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Applies to plan authoring, `hpcperfstats.ini.example`, and operator deploy docs (`docs/reference/pipeline-configuration.md`, `docs/explanation/pipeline-concurrency.md`).
 
 ## Two different operator actions
 
 | Action | Redeploy? | In plans |
 | --- | --- | --- |
-| Read-only data gathering - `podman-compose -p hpcperfstats exec`, `logs`, `ps`, `grep` ini, `stat` paths, `psql`, `valkey-cli` | No | Encouraged - resolve paths from INI first (`compose-operator-terminal-commands.mdc`); filtered service-specific logs, not raw pipeline firehose |
+| Read-only data gathering - `podman-compose -p hpcperfstats exec`, `logs`, `ps`, `grep` ini, `stat` paths, `psql`, `valkey-cli` | No | Encouraged - resolve paths from INI first (`compose-operator-terminal-commands.md`); filtered service-specific logs, not raw pipeline firehose |
 | INI edit + pipeline/container restart | Yes - same work as shipping new code | Forbidden as a pre-code step - bundle with the code release |
 
 Changing production `hpcperfstats.ini` and recreating the pipeline container is a redeploy, not a lightweight workaround. Do not ask the operator to redeploy (INI or image) before gathering data or before code that needs that INI is available.
@@ -32,9 +32,9 @@ On this project, redeploying with a new INI vs new code is the same amount of wo
 ## Required plan shape
 
 1. Single deploy wave - code changes + new `conf_parser` fallbacks + documented `hpcperfstats.ini.example` lines ship together (not prose-only recommendations outside the example).
-2. `hpcperfstats.ini.example` - document every new/changed knob in the correct section in the same task as getters and behavior (`hpcperfstats-ini-format.mdc`, `immutable-image-ini-policy.mdc`). When the example value equals the registry / getter `fallback=` default, use a commented `# key = <default>` line (Example cleanliness in `hpcperfstats-ini-format.mdc`). Keep the key uncommented only for required keys (`default is None`) or intentional non-default overrides.
+2. `hpcperfstats.ini.example` - document every new/changed knob in the correct section in the same task as getters and behavior (`hpcperfstats-ini-format.md`, `immutable-image-ini-policy.md`). When the example value equals the registry / getter `fallback=` default, use a commented `# key = <default>` line (Example cleanliness in `hpcperfstats-ini-format.md`). Keep the key uncommented only for required keys (`default is None`) or intentional non-default overrides.
 3. `docs/reference/pipeline-configuration.md` / `docs/tutorials/install-hpcperfstats.md` (when install steps change) - keys to set on next pipeline redeploy after pulling the release.
-4. Operator commands (copy/paste) - use `compose-operator-terminal-commands.mdc`:
+4. Operator commands (copy/paste) - use `compose-operator-terminal-commands.md`:
    - During planning / investigation - request read-only pastes (logs, RSS, cgroup, file `stat`, DB counts) without asking for redeploy; do not guess when paste would improve the plan.
    - After release redeploy - verify cgroup headroom, RSS, logs.
    - When blocked on missing facts mid-implementation.
@@ -54,8 +54,8 @@ On this project, redeploying with a new INI vs new code is the same amount of wo
 
 ## Overlap
 
-- `immutable-image-ini-policy.mdc` - production ini is baked in the image, not bind-mounted.
-- `compose-operator-terminal-commands.mdc` - copy/paste blocks; INI path resolution; proactive planning data gathering + post-deploy verification.
-- `operator-command-lessons-learned.mdc` - when gather commands fail, update operator-command rules in the same task.
-- `plan-creation-contract.mdc` - plan structure and grounding; ask, do not guess.
-- `readme-installation-sync.mdc` - operator install/redeploy steps when wiring changes.
+- `immutable-image-ini-policy.md` - production ini is baked in the image, not bind-mounted.
+- `compose-operator-terminal-commands.md` - copy/paste blocks; INI path resolution; proactive planning data gathering + post-deploy verification.
+- The lessons-learned law in `compose-operator-terminal-commands.md` - when gather commands fail, update operator-command rules in the same task.
+- `plan-creation-contract.md` - plan structure and grounding; ask, do not guess.
+- `readme-installation-sync.md` - operator install/redeploy steps when wiring changes.

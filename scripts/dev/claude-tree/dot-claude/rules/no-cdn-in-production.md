@@ -13,7 +13,7 @@ paths:
 
 No third-party asset CDNs in production; CDNs allowed only in tests
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing. Triggered rules are mandatory, not optional.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Policy
 
@@ -26,11 +26,11 @@ Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` 
 - Django middleware (CSP headers), views, and templates served to users.
 - React/Vite application source under `hpcperfstats/site/frontend/src/` and production `index.html` (built output under `static/frontend/`).
 - Nginx/site configs that inject or proxy external script/style/font URLs to clients.
-- Not production: unit/integration E2E tests, Cursor rules, `docs/how-to/develop/run-tests.md` examples, pipeline fixtures.
+- Not production: unit/integration E2E tests, rules, `docs/how-to/develop/run-tests.md` examples, pipeline fixtures.
 
 ## CSP relationship
 
-- Do not add new `script-src`, `style-src`, or `font-src` entries for arbitrary CDNs to ship a feature. If an API needs a new host, use `connect-src` (or document server-side-only calls) per `react-js-cursor-rule.mdc`, not asset CDNs.
+- Do not add new `script-src`, `style-src`, or `font-src` entries for arbitrary CDNs to ship a feature. If an API needs a new host, use `connect-src` (or document server-side-only calls), not asset CDNs.
 - Tightening CSP by removing unused CDN origins is encouraged when the underlying `@import` / `<link>` is removed.
 
 ## Repository scan (inventory)
@@ -50,5 +50,6 @@ Prebuilt `bootswatch/dist/*/bootstrap.min.css` files include a Google Fonts `@im
 
 ## Overlap
 
-- Complements `react-js-cursor-rule.mdc` (CSP and third-party network use): asset loads from CDNs are disallowed in production; API `connect-src` changes remain minimal and explicit.
-- Complements `web-pages-e2e-test-maintenance.mdc` (Bokeh fixtures may use jsDelivr only in the Playwright test module).
+- Asset loads from CDNs are disallowed in production; API `connect-src` changes remain minimal and explicit.
+- Complements `web-pages-e2e-test-maintenance.md` (Bokeh fixtures may use jsDelivr only in the Playwright test module).
+- `react-nextjs-frontend.md` - CSP-minimal rules for the SPA: a new API host goes in `connect-src` by the smallest directive, never an asset CDN.

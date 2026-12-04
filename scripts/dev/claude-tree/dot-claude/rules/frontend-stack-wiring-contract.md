@@ -66,11 +66,11 @@ Shared chrome (layout, session, extended search) also uses `useHomeOptions`, ses
 ## Law
 
 1. Views consume thin hooks only - do not call `@/api/generated/**` directly from `src/views/**` except through a colocated thin hook in `src/hooks/`. API requests go through the Orval client only, whose mutator is `customFetch` in `src/api/fetch-mutator.ts`.
-2. Thin hooks wrap Orval - map generated hook results to view-friendly `{ data, error, loading }` shapes; keep TanStack Query options in the hook, not the view. Loading flags must follow `interactive-ready-controls.mdc`: `initialLoading` (first paint), `tableBusy` / `sectionBusy` (stale-data refetch), scoped `optionsLoading` for secondary panels.
+2. Thin hooks wrap Orval - map generated hook results to view-friendly `{ data, error, loading }` shapes; keep TanStack Query options in the hook, not the view. Loading flags must follow `interactive-ready-controls.md`: `initialLoading` (first paint), `tableBusy` / `sectionBusy` (stale-data refetch), scoped `optionsLoading` for secondary panels.
 3. Routing is canonical - `/machine/**` views read `useMachineRouteParams().flatParams` and `view`; every new `MachineRouteView` needs `parseMachineSlug`, `matchMachineView` in `machine-route-client.tsx`, and a pathname test in `machine-route-client.test.tsx`.
 4. Validation registry is mandatory - any JSON validated by `customFetch` must resolve in `response-schema-registry.ts` (exact key or dynamic matcher). Unregistered routes skip Zod and hide wire drift.
 5. Tests mock at the same layer the view uses - view tests mock thin hooks (`@/hooks/use-*`); hook unit tests mock `@/api/generated/**`. Do not mock `fetch` or `customFetch` in view tests when a thin hook exists.
-6. Shared test infra - use `renderWithProviders` and `configureNextNavigationFromPath` from `test/vitest/test-utils/` for route-aware views; use `bokeh-fixtures.ts` for Bokeh surfaces. Prod/test build boundaries - `frontend-prod-test-build-boundary.mdc`.
+6. Shared test infra - use `renderWithProviders` and `configureNextNavigationFromPath` from `test/vitest/test-utils/` for route-aware views; use `bokeh-fixtures.ts` for Bokeh surfaces. Prod/test build boundaries - `frontend-prod-test-build-boundary.md`.
 
 ## Required actions (same task)
 
@@ -80,14 +80,14 @@ Shared chrome (layout, session, extended search) also uses `useHomeOptions`, ses
 2. Add case to `matchMachineView` + import view in `machine-route-client.tsx`.
 3. Add pathname case to `machine-route-client.test.tsx` (and `machine-route-params.test.ts` when slug parsing changes).
 4. Wire thin hook(s) + view; add `src/views/__tests__/<View>.test.tsx` mocking hooks.
-5. If the view fetches new JSON, complete `openapi-spa-wire-validation-contract.mdc` (OpenAPI, registry, wire tests).
+5. If the view fetches new JSON, complete `openapi-spa-wire-validation-contract.md` (OpenAPI, registry, wire tests).
 
 ### New or changed API consumed by SPA
 
-1. `openapi-orval-sync.mdc` - regenerate `openapi.yaml` + `npm run generate:api`.
+1. `openapi-orval-sync.md` - regenerate `openapi.yaml` + `npm run generate:api`.
 2. Register Zod in `response-schema-registry.ts` (exact or dynamic matcher aligned with Orval schema import).
 3. Add or extend thin hook; migrate view to the hook if it called generated client directly.
-4. `openapi-spa-wire-validation-contract.mdc` - Python wire contract + `parse-api-response.test.ts` case.
+4. `openapi-spa-wire-validation-contract.md` - Python wire contract + `parse-api-response.test.ts` case.
 5. Add or update row in `scripts/audit-wire-drift.mts` for the same route + wire example.
 6. Run `npx tsx scripts/audit-wire-drift.mts` (expect all aligned) and affected Vitest.
 7. If adding tests under `app/**`, ensure `vitest.config.ts` `test.include` covers them.
@@ -134,10 +134,9 @@ Keep `audit-wire-drift.mts` case list in sync with `EXACT_RESPONSE_SCHEMAS` and 
 
 ## Overlap
 
-- `end-to-end-feature-wiring-contract.mdc` - multi-layer backend + frontend feature changes.
-- `openapi-orval-sync.mdc` - OpenAPI commit and Orval regen workflow.
-- `openapi-spa-wire-validation-contract.mdc` - wire JSON vs OpenAPI vs Zod validation.
-- `react-next-ts-cursor-rule.mdc` - stack conventions and parse boundary.
-- `testing-best-practices.mdc` - RTL, mock layers, pre-merge matrix.
-- `interactive-ready-controls.mdc` - hide/skeleton until ready; shown controls immediately interactive; URL scoped updates (filter identity vs presentation keys; every refetching view in the map must use `*Busy` / keepPreviousData and must not clear secondary UI on sort/page/tab).
-- `web-pages-e2e-test-maintenance.mdc` - Playwright when user-visible flows change.
+- `end-to-end-feature-wiring-contract.md` - multi-layer backend + frontend feature changes.
+- `openapi-orval-sync.md` - OpenAPI commit and Orval regen workflow.
+- `openapi-spa-wire-validation-contract.md` - wire JSON vs OpenAPI vs Zod validation.
+- `testing-best-practices.md` - RTL, mock layers, pre-merge matrix.
+- `interactive-ready-controls.md` - hide/skeleton until ready; shown controls immediately interactive; URL scoped updates (filter identity vs presentation keys; every refetching view in the map must use `*Busy` / keepPreviousData and must not clear secondary UI on sort/page/tab).
+- `web-pages-e2e-test-maintenance.md` - Playwright when user-visible flows change.

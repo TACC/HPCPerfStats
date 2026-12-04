@@ -9,7 +9,7 @@ paths:
 
 host_roofline_peak detection - NVML/smi, DRM/EDAC gaps, allowlisted identity peaks
 
-Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` match, Read this file before editing.
+Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
 ## Lessons (Horizon GB200 / Vista GH200 / Grace / Stampede3 / Lonestar6)
 
@@ -30,4 +30,4 @@ Activation: `alwaysApply: false` - when triggers in `agent-discipline-core.mdc` 
 ## Related
 
 - Emit: `roofline_hw_peak.c`; detect: `roofline_hw_peak_detect.c`; tables/parsers: `roofline_hw_peak_identity.c`
-- Consumer contract: `monitor-workspace-contract.mdc` (KEYS unchanged -> no listend change)
+- Consumer contract: `monitor-workspace-contract.md` (KEYS unchanged -> no listend change)
