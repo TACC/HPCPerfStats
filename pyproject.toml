@@ -96,7 +96,7 @@ image-build = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["hpcperfstats"]
+testpaths = ["hpcperfstats", "scripts/dev/tests"]
 python_files = ["test_*.py", "*_test.py"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
@@ -164,6 +164,9 @@ extend-exclude = [
   # Byte copies of the workspace isolated-commit helper and rule-stub sync
   # script, also run by the system python3; same reason.
   "cursor-hooks/agent-workspace",
+  # Staged Claude Code hooks (renamed to .claude/hooks/ at the cut-over);
+  # run by the system python3 3.9, same reason.
+  "scripts/dev/claude-tree",
 ]
 
 [tool.ruff.lint]

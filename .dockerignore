@@ -65,6 +65,15 @@ hpcperfstats/cursor-rules/
 cursor-hooks/
 **/*.mdc
 
+# Claude Code config, live plans and unlazy scopes; dev helpers, setup checker
+# and the staged .claude tree under scripts/dev/
+.claude/
+CLAUDE*.md
+.plans/
+.unlazy/
+.unlazy-retired/
+scripts/dev/
+
 # Operator / design docs (root README.md kept for setuptools metadata)
 docs/
 

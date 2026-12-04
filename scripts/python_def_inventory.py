@@ -50,6 +50,7 @@ EXCLUSION_RULES: tuple[tuple[str, str], ...] = (
   ("monitor", "monitor_read_only"),
   ("migrations", "django_migrations"),
   ("cursor-hooks", "cursor_hooks"),
+  ("claude-tree", "claude_config_staging"),
   ("tests", "test_tree"),
   ("docs", "docs_scratch"),
   # Codon compile units (``@export`` / ``Ptr`` dialect); not CPython API surface.

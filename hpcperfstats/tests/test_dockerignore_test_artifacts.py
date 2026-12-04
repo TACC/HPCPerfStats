@@ -101,8 +101,17 @@ def _is_excluded(rel_path: str, patterns: list[str]) -> bool:
   return excluded
 
 
+def _normalized(rel_path: str) -> str:
+  """Return ``rel_path`` with ``/`` separators and no leading ``./``.
+
+  ``str.lstrip("./")`` would also strip the dot of ``.github/`` or
+  ``.claude/``, so only the exact ``./`` prefix is removed.
+  """
+  return rel_path.replace("\\", "/").removeprefix("./")
+
+
 def _is_under_excluded_tree(rel_path: str) -> bool:
-  rel = rel_path.replace("\\", "/").lstrip("./")
+  rel = _normalized(rel_path)
   prefixes = (
     "node_modules/",
     ".venv/",
@@ -118,7 +127,7 @@ def _is_under_excluded_tree(rel_path: str) -> bool:
 
 
 def _looks_like_non_runtime_dev_artifact(rel_path: str) -> bool:
-  rel = rel_path.replace("\\", "/").lstrip("./")
+  rel = _normalized(rel_path)
   if _is_under_excluded_tree(rel):
     return False
   if rel.startswith(
@@ -129,8 +138,15 @@ def _looks_like_non_runtime_dev_artifact(rel_path: str) -> bool:
       ".github/",
       "staticfiles/",
       "hpcperfstats-tools/",
+      ".claude/",
+      ".plans/",
+      ".unlazy/",
+      ".unlazy-retired/",
+      "scripts/dev/",
     )
   ):
+    return True
+  if rel.startswith("CLAUDE") and rel.endswith((".md", ".md.example")):
     return True
   if rel.endswith(".mdc"):
     return True
@@ -145,7 +161,7 @@ def _looks_like_non_runtime_dev_artifact(rel_path: str) -> bool:
 
 
 def _looks_like_test_artifact(rel_path: str) -> bool:
-  rel = rel_path.replace("\\", "/").lstrip("./")
+  rel = _normalized(rel_path)
   if _is_under_excluded_tree(rel):
     return False
   if rel == "hpcperfstats/site/lib/machine/test_login.py":
@@ -205,9 +221,28 @@ def test_dockerignore_lists_required_dev_patterns():
     ".github/",
     "hpcperfstats/site/frontend/README.md",
     "hpcperfstats-tools/",
+    ".claude/",
+    "CLAUDE*.md",
+    ".plans/",
+    ".unlazy/",
+    ".unlazy-retired/",
+    "scripts/dev/",
   )
   for pattern in required:
     assert pattern in content, f"missing .dockerignore pattern: {pattern}"
+
+
+def test_dot_dir_paths_keep_their_leading_dot():
+  """Regression: ``lstrip("./")`` turned ``.github/x`` into ``github/x``.
+
+  The dev-artifact scan then never matched a dot-directory prefix, so a
+  ``.github/`` or ``.claude/`` file missing from .dockerignore went unseen.
+  """
+  assert _normalized("./.github/workflows/a.yaml") == ".github/workflows/a.yaml"
+  assert _looks_like_non_runtime_dev_artifact(".github/workflows/a.yaml")
+  assert _looks_like_non_runtime_dev_artifact(".claude/settings.json")
+  assert _looks_like_non_runtime_dev_artifact("CLAUDE.md")
+  assert not _looks_like_non_runtime_dev_artifact("hpcperfstats/listend.py")
 
 
 def test_recursive_patterns_cover_root_paths_without_duplicates():
