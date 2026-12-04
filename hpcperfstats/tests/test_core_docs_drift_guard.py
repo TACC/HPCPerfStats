@@ -69,7 +69,7 @@ def _tracked_paths() -> list[str]:
 
 
 def _is_package_readme(rel: str) -> bool:
-  """Tracked README*.md below the root, outside records and node_modules."""
+  """Tracked README*.md below the root, outside records and vendored trees."""
   name = rel.rsplit("/", 1)[-1]
   return (
     "/" in rel
@@ -77,6 +77,7 @@ def _is_package_readme(rel: str) -> bool:
     and name.endswith(".md")
     and not rel.startswith(_RECORD_PREFIXES)
     and "node_modules/" not in rel
+    and "/skills/unlazy/" not in f"/{rel}"
   )
 
 
@@ -263,6 +264,17 @@ def _bold_heading_lines(text: str) -> list[int]:
     if not before and not after:
       hits.append(n)
   return hits
+
+
+def test_vendored_unlazy_skill_readme_is_not_a_package_readme():
+  """Regression: the vendored unlazy skill README was scanned as our own doc.
+
+  It is third-party text under MIT, excluded from Markdown lint the same way,
+  at its staged and its final path; our own package READMEs stay in scope.
+  """
+  for root in ("scripts/dev/claude-tree/dot-claude", ".claude"):
+    assert not _is_package_readme(f"{root}/skills/unlazy/README.md")
+  assert _is_package_readme("hpcperfstats-tools/README.md")
 
 
 @pytest.mark.parametrize("rel", EVERGREEN_DOCS)

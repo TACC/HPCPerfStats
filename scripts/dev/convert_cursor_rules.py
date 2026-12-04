@@ -513,6 +513,10 @@ def glob_match(pattern: str, rel_path: str) -> bool:
 def tracked_files(checkout: Path) -> list[str]:
   """List tracked files of the checkout (``git ls-files``).
 
+  Files under ``scripts/dev/claude-tree/`` are left out: that is this
+  converter's own staged output and must not feed back into the path sets
+  it is built from.
+
   Args:
     checkout (Path): Git checkout root.
 
@@ -532,7 +536,8 @@ def tracked_files(checkout: Path) -> list[str]:
     capture_output=True,
     text=True,
   ).stdout
-  return sorted(line for line in out.splitlines() if line)
+  staged = "scripts/dev/claude-tree/"
+  return sorted(p for p in out.splitlines() if p and not p.startswith(staged))
 
 
 def top_dirs(files: list[str]) -> list[str]:

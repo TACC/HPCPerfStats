@@ -97,6 +97,16 @@ def _frontmatter(text: str):
   return yaml.safe_load(text.split("---\n", 2)[1])
 
 
+def test_tracked_files_leave_out_staged_output(files):
+  """Regression: once the staged tree was committed, its own files fed back.
+
+  The router's ``*/docs/*.md`` then matched the staged setup doc, and the
+  coverage proof failed on a path that only exists until the cut-over.
+  """
+  assert files
+  assert not [f for f in files if f.startswith("scripts/dev/claude-tree/")]
+
+
 def test_converter_paths_cover_router(results, files, router):
   universe = sorted(set(files) | set(SYNTHETIC))
   entries = router.HPCPERFSTATS_ROUTER_ENTRIES + router.MONITOR_ROUTER_ENTRIES
