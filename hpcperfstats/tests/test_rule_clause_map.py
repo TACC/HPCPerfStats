@@ -101,6 +101,20 @@ DESTINATIONS = {
   "dropped",
 }
 FILE_DESTINATIONS = {"rule", "skill", "docs-history"}
+_STAGED_CLAUDE = _REPO / "scripts/dev/claude-tree/dot-claude"
+
+
+def _dest_path(dest_ref: str) -> Path:
+  """Return the file a ``dest_ref`` names today.
+
+  A ``.claude/...`` ref is the final path; until the cut-over that file only
+  exists in the staged tree, so it resolves there while the tree exists.
+  """
+  if dest_ref.startswith(".claude/") and _STAGED_CLAUDE.is_dir():
+    return _STAGED_CLAUDE / dest_ref.removeprefix(".claude/")
+  return _REPO / dest_ref
+
+
 KINDS = {
   "cursor-plumbing",
   "narrative",
@@ -289,7 +303,7 @@ def test_rule_clause_destinations_valid():
         f"{r['unit_id']}: dropped needs kind cursor-plumbing, not {r['kind']!r}"
       )
     elif dest in FILE_DESTINATIONS and not (
-      r["dest_ref"] and (_REPO / r["dest_ref"]).is_file()
+      r["dest_ref"] and _dest_path(r["dest_ref"]).is_file()
     ):
       issues.append(f"{r['unit_id']}: dest_ref {r['dest_ref']!r} is not a file")
     elif dest in {"hook", "permission"} and not r["dest_ref"]:

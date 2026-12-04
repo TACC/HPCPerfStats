@@ -55,6 +55,9 @@ _ALLOWED_PATHS = {
   # docs rule and the clause map, which quotes an excerpt of every rule unit.
   "scripts/dev/claude-tree/dot-claude/rules/docs-structure-and-style.md",
   "docs/history/cursor-rule-migration-map.tsv",
+  # The rewordings and scope-change ledgers quote the same rule text.
+  "docs/history/cursor-rule-migration-rewordings.tsv",
+  "docs/history/cursor-rule-migration-scope-changes.tsv",
 }
 # Separate distributions / trees with their own history.
 _EXCLUDED_PREFIXES = ("monitor/",)

@@ -11,7 +11,9 @@ ignored), so a new file is covered before it is committed:
   lowercase ``cursor`` never matches, and capitalized DB-cursor phrases are
   exempt. ``docs/history/**`` is exempt (records keep their text), and so is
   the staged tree ``scripts/dev/claude-tree/**`` (verbatim rule text that the
-  cut-over commit rewrites when it renames the tree into place). Files that
+  cut-over commit rewrites when it renames the tree into place), together
+  with ``dev_setup_layout_known.py``, which quotes that tree's current
+  references as known layout issues. Files that
   still hit are listed in ``cursor_ide_refs_allowlist.txt``; that list may
   only shrink (no new entry versus ``HEAD``, no entry for a file that is
   already clean) and ends empty when the migration finishes.
@@ -93,7 +95,11 @@ def ide_ref_files() -> frozenset[str]:
   Returns:
     frozenset[str]: Repository-relative POSIX paths with at least one hit.
   """
-  records = (":!docs/history/**", ":!scripts/dev/claude-tree/**")
+  records = (
+    ":!docs/history/**",
+    ":!scripts/dev/claude-tree/**",
+    ":!hpcperfstats/tests/dev_setup_layout_known.py",
+  )
   pathspecs = (".", *records, *_EXEMPT_PATHSPECS)
   hits = set(_git_grep("-l", "-E", "-e", IDE_REF_RE, "--", *pathspecs))
   md_specs = ("*.md", *records, *_EXEMPT_PATHSPECS)
