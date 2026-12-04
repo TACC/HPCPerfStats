@@ -242,6 +242,42 @@ def test_full_run_then_second_run_is_noop(repo: Path, tmp_path: Path) -> None:
   assert _git(repo, "status", "--porcelain") == ""
 
 
+def test_rename_moves_submodule_and_repoints_skill_link(repo: Path) -> None:
+  """Regression: step 1 listed regular files only.
+
+  The unlazy skill is a submodule (gitlink) and awesome-code-cleanup a
+  relative symlink into the vendor submodule; both were skipped and then
+  deleted with the staging dir.
+  """
+  sub = f"{STAGE}/dot-claude/skills/unlazy"
+  (repo / sub).mkdir(parents=True)
+  sha = _git(repo, "rev-parse", "HEAD").strip()
+  _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sha},{sub}")
+  _write(
+    repo,
+    {
+      ".gitmodules": (
+        f'[submodule "unlazy"]\n\tpath = {sub}\n'
+        "\turl = https://example.invalid/unlazy.git\n"
+      ),
+      "vendor/v/skills/clean/SKILL.md": "# clean\n",
+    },
+  )
+  link = repo / STAGE / "dot-claude/skills/clean"
+  link.symlink_to("../../../../../vendor/v/skills/clean")
+  assert (link / "SKILL.md").is_file()
+  _git(repo, "add", "-A")
+  _git(repo, "commit", "-q", "-m", "links")
+  cutover.step_rename(repo, cutover.Report())
+  new_link = repo / ".claude/skills/clean"
+  assert new_link.is_symlink()
+  assert (new_link / "SKILL.md").read_text() == "# clean\n"
+  assert not link.is_symlink()
+  staged = _git(repo, "ls-files", "-s", "--", ".claude/skills/unlazy")
+  assert staged.startswith("160000 ")
+  assert "path = .claude/skills/unlazy" in (repo / ".gitmodules").read_text()
+
+
 def test_no_commit_leaves_changes_unstaged(repo: Path) -> None:
   head = _git(repo, "rev-parse", "HEAD")
   cutover.run(repo, commit=False)

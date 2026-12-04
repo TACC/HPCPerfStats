@@ -56,21 +56,26 @@ crb                 Rocky Linux 9 - CRB
 
 ## 2. Workspace layout
 
-**Do:** from `<WORKSPACE_ROOT>`, clone the repository as `HPCPerfStats` and create the virtualenv next to it:
+**Do:** from `<WORKSPACE_ROOT>`, clone the repository with its submodules as `HPCPerfStats` and create the virtualenv next to it:
 
 ```bash
-git clone https://github.com/TACC/hpcperfstats.git HPCPerfStats
+git clone --recurse-submodules \
+  https://github.com/TACC/hpcperfstats.git HPCPerfStats
 python3.14 -m venv .venv
 ```
+
+The submodules are the vendored agent skills (see [Skills](#skills)).
+In a clone made without `--recurse-submodules`, run `git -C HPCPerfStats submodule update --init`.
 
 **Verify:** from `<WORKSPACE_ROOT>`:
 
 ```bash
 .venv/bin/python3 --version
 git -C HPCPerfStats rev-parse --show-toplevel
+git -C HPCPerfStats submodule status
 ```
 
-Expected output: `Python 3.14.8` (or later), then `<WORKSPACE_ROOT>/HPCPerfStats`.
+Expected output: `Python 3.14.8` (or later), then `<WORKSPACE_ROOT>/HPCPerfStats`, then one line per submodule that starts with a space (a leading `-` means it was not checked out).
 
 ## 3. Dev tools and git hooks
 
@@ -246,6 +251,36 @@ In the Claude Code session:
 1. `/hooks` lists the project hooks, which run scripts under `.claude/hooks/`.
 2. `/context` lists `CLAUDE.md` and the always-on rules from `.claude/rules/`.
 3. Ask for an edit to `README.md` without loading any rule: the edit is denied and the message names the rules to read first.
+
+### Skills
+
+The checkout installs the skills the project works with: each is a directory under `.claude/skills/`, and Claude Code loads project skills from there with no install step and no personal copy.
+Two of them come from upstream repositories as git submodules pinned to a commit, which the `--recurse-submodules` clone in step 2 checks out:
+
+- `unlazy` is the submodule `.claude/skills/unlazy` (`https://github.com/Leonxlnx/unlazy`).
+- `awesome-code-cleanup` lives in a repository of many skills, the submodule `vendor/awesome-agent-skills` (`https://github.com/khasky/awesome-agent-skills`); `.claude/skills/awesome-code-cleanup` is a relative symlink to its `skills/awesome-code-cleanup/`, because Claude Code loads only `.claude/skills/<name>/SKILL.md`.
+
+| Skill                  | Use                                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `unlazy`               | Gates before work and verified evidence before a done report; required to implement every plan.       |
+| `awesome-code-cleanup` | The behavior-preserving code cleanup pass that every non-trivial change runs before its close review. |
+| `operator-commands`    | Copy/paste command shapes for operator diagnostics on the site hosts and compute nodes.               |
+| `close`, `todo`        | The close sequence (`/close`) and the workspace backlog (`/todo`).                                    |
+
+The `unlazy` scripts run with the Node.js from step 1, and the project Stop hook (`.claude/hooks/unlazy_stop_gate.py`) runs its stop check, so the skill's own `install-hooks.mjs` is not used.
+To update a submodule skill, check out the new upstream commit inside the submodule and commit the changed submodule pointer on its own; the other skills are plain files in the checkout.
+
+**Verify:** from the checkout:
+
+```bash
+ls .claude/skills/unlazy/SKILL.md \
+  .claude/skills/awesome-code-cleanup/SKILL.md
+node .claude/skills/unlazy/scripts/gate-check.mjs --help \
+  | head -n 1
+```
+
+Expected output: both `SKILL.md` paths, then the first usage line of `gate-check.mjs`.
+In the Claude Code session, `/skills` lists `unlazy` and `awesome-code-cleanup` as project skills.
 
 ## 8. Tests
 

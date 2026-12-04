@@ -5,7 +5,8 @@ One scripted commit, reviewed as this script plus ``git diff -M --stat``:
 
 1. Rename the staged tree under ``scripts/dev/claude-tree/`` into place
    (``CLAUDE.md``, ``CLAUDE.local.md.example``, ``.claude/``, the dev setup
-   how-to) and delete the old agent-workspace how-to.
+   how-to) and delete the old agent-workspace how-to; submodules move with
+   ``git mv`` and symlinks are re-pointed from their new location.
 2. Build the rule reference table (old rule file -> ``.claude/rules/<x>.md``,
    ``.claude/rules/monitor/<x>.md`` or a skill) from the renamed tree, then
    rewrite references in tracked docs, tests and config: the generated
@@ -64,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -365,7 +367,39 @@ def tracked_files(root: Path, *pathspecs: str) -> list[str]:
     "--",
     *pathspecs,
   )
-  return sorted({p for p in out.split("\0") if p and (root / p).is_file()})
+  return sorted(
+    {
+      p
+      for p in out.split("\0")
+      if p and (root / p).is_file() and not (root / p).is_symlink()
+    }
+  )
+
+
+def staged_links(root: Path) -> tuple[list[str], list[str]]:
+  """Return the submodules (gitlinks) and symlinks tracked under ``STAGING``.
+
+  :func:`tracked_files` lists neither: a submodule is a directory and a
+  vendored skill link points at one.
+
+  Args:
+    root (Path): Checkout root.
+
+  Returns:
+    tuple[list[str], list[str]]: Sorted gitlink paths and symlink paths.
+
+  Examples:
+    >>> staged_links(Path("."))  # doctest: +SKIP
+    (['scripts/dev/claude-tree/dot-claude/skills/unlazy'], [...])
+  """
+  entries = _git(root, "ls-files", "-s", "-z", "--", STAGING).split("\0")
+  by_mode: dict[str, list[str]] = {"160000": [], "120000": []}
+  for entry in entries:
+    meta, _, path = entry.partition("\t")
+    mode = meta.split(" ", 1)[0]
+    if path and mode in by_mode:
+      by_mode[mode].append(path)
+  return sorted(by_mode["160000"]), sorted(by_mode["120000"])
 
 
 def staged_destination(rel: str) -> str:
@@ -417,6 +451,9 @@ def step_rename(root: Path, report: Report) -> None:
   moves = [
     (rel, staged_destination(rel)) for rel in tracked_files(root, STAGING)
   ]
+  gitlinks, symlinks = staged_links(root)
+  submodule_moves = [(rel, staged_destination(rel)) for rel in gitlinks]
+  link_moves = [(rel, staged_destination(rel)) for rel in symlinks]
   replaced = 0
   for rel, dst in moves:
     target = root / dst
@@ -425,9 +462,20 @@ def step_rename(root: Path, report: Report) -> None:
       target.unlink()
     target.parent.mkdir(parents=True, exist_ok=True)
     (root / rel).rename(target)
+  for rel, dst in submodule_moves:
+    (root / dst).parent.mkdir(parents=True, exist_ok=True)
+    _git(root, "mv", rel, dst)
+  for rel, dst in link_moves:
+    old, target = root / rel, root / dst
+    aim = os.path.normpath(os.path.join(old.parent, os.readlink(old)))
+    _remove(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.symlink_to(os.path.relpath(aim, target.parent))
+    old.unlink()
   report.log(
     f"step 1: moved {len(moves)} staged files into place"
-    f" ({replaced} replaced an existing file)"
+    f" ({replaced} replaced an existing file), {len(submodule_moves)}"
+    f" submodule(s) with git mv, {len(link_moves)} symlink(s) re-pointed"
   )
   if _remove(root / OLD_SETUP_DOC):
     report.log(f"step 1: deleted {OLD_SETUP_DOC}")

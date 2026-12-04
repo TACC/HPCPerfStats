@@ -104,6 +104,17 @@ def test_inventory_lists_nested_and_exclusions(inv, tmp_path: Path):
   assert "django_migrations" in reasons
 
 
+def test_vendored_submodule_path_excluded(inv):
+  """Regression: the vendor/ skill submodule's scripts failed the gate.
+
+  ``vendor/awesome-agent-skills`` is third-party code pinned as a submodule.
+  """
+  reason = inv.exclusion_reason_for_path(
+    Path("vendor/awesome-agent-skills/scripts/install-hooks.py")
+  )
+  assert reason == "vendored_third_party"
+
+
 def test_codon_compile_unit_path_excluded(inv):
   """Path segment ``codon/`` is out of scope (Codon dialect, not CPython API)."""
   reason = inv.exclusion_reason_for_path(

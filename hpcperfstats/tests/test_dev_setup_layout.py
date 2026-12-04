@@ -25,7 +25,7 @@ import sys
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -439,13 +439,38 @@ def import_issues(root: ConfigRoot) -> dict[str, str]:
   return out
 
 
+def submodule_dirs(checkout: Path) -> list[Path]:
+  """Absolute paths of the submodules listed in ``.gitmodules``."""
+  proc = subprocess.run(
+    ("git", "config", "-f", ".gitmodules", "--get-regexp", r"\.path$"),
+    cwd=checkout,
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  return [
+    checkout / line.split(None, 1)[1] for line in proc.stdout.splitlines()
+  ]
+
+
+def _inside(path: Path, dirs: list[Path]) -> bool:
+  return any(path == d or d in path.parents for d in dirs)
+
+
 def symlink_issues(root: ConfigRoot) -> list[str]:
-  """Symlinks at or under the config directory."""
+  """Symlinks at or under the config directory, except links into a submodule.
+
+  A vendored skill whose upstream repo holds many skills is a submodule
+  outside the config dir plus a relative link to its skill folder (Claude
+  Code loads only ``.claude/skills/<name>/SKILL.md``).
+  """
+  subs = submodule_dirs(root.checkout)
   out = [str(root.claude_dir)] if root.claude_dir.is_symlink() else []
   for dirpath, dirnames, filenames in os.walk(root.claude_dir):
     for name in dirnames + filenames:
-      if os.path.islink(os.path.join(dirpath, name)):
-        out.append(os.path.join(dirpath, name))
+      p = Path(dirpath, name)
+      if p.is_symlink() and not _inside(p.resolve(), subs):
+        out.append(str(p))
   return sorted(out)
 
 
@@ -632,6 +657,26 @@ def test_no_symlinks_under_claude(root: ConfigRoot) -> None:
   assert not symlink_issues(root)
 
 
+def test_symlink_allowed_only_into_submodule(tmp_path: Path) -> None:
+  """Regression: vendored multi-skill repos are a submodule plus a skill link.
+
+  A link into a ``.gitmodules`` path is allowed; any other link under the
+  config dir is still reported.
+  """
+  subprocess.run(("git", "init", "-q"), cwd=tmp_path, check=True)
+  (tmp_path / ".gitmodules").write_text(
+    '[submodule "v"]\n\tpath = vendor/v\n\turl = https://example.invalid/v\n'
+  )
+  (tmp_path / "vendor/v/skills/s").mkdir(parents=True)
+  (tmp_path / "elsewhere").mkdir()
+  skills = tmp_path / ".claude/skills"
+  skills.mkdir(parents=True)
+  (skills / "s").symlink_to("../../vendor/v/skills/s")
+  (skills / "bad").symlink_to("../../elsewhere")
+  fake = SimpleNamespace(checkout=tmp_path, claude_dir=tmp_path / ".claude")
+  assert symlink_issues(fake) == [str(skills / "bad")]
+
+
 def test_config_files_not_gitignored(root: ConfigRoot) -> None:
   """Every config file on disk is committable (no ``.gitignore`` hit).
 
@@ -639,10 +684,13 @@ def test_config_files_not_gitignored(root: ConfigRoot) -> None:
   unlazy skill's ``scripts/lib/*.mjs`` from the commit, so every clone got
   the skill without its library.
   """
+  subs = submodule_dirs(root.checkout)
   files = [
     p.relative_to(root.checkout).as_posix()
     for p in root.claude_dir.rglob("*")
-    if p.is_file() and not {"__pycache__", ".ruff_cache"} & set(p.parts)
+    if p.is_file()
+    and not {"__pycache__", ".ruff_cache"} & set(p.parts)
+    and not _inside(p, subs)
   ]
   proc = subprocess.run(
     ["git", "check-ignore", "--no-index", "--stdin"],

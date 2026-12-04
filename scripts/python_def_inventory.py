@@ -51,6 +51,8 @@ EXCLUSION_RULES: tuple[tuple[str, str], ...] = (
   ("migrations", "django_migrations"),
   ("cursor-hooks", "cursor_hooks"),
   ("claude-tree", "claude_config_staging"),
+  # Third-party git submodules (vendored agent skills), not our code.
+  ("vendor", "vendored_third_party"),
   ("tests", "test_tree"),
   ("docs", "docs_scratch"),
   # Codon compile units (``@export`` / ``Ptr`` dialect); not CPython API surface.
