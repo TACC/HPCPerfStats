@@ -51,6 +51,10 @@ _ALLOWED_PATHS = {
   "hpcperfstats/cursor-rules/operator-command-lessons-learned.mdc",
   "hpcperfstats/cursor-rules/compose-operator-terminal-commands.mdc",
   "hpcperfstats/cursor-rules/python-image-interpreter-contract.mdc",
+  # Copies of that rule text made by the Claude Code migration: the staged
+  # docs rule and the clause map, which quotes an excerpt of every rule unit.
+  "scripts/dev/claude-tree/dot-claude/rules/docs-structure-and-style.md",
+  "docs/history/cursor-rule-migration-map.tsv",
 }
 # Separate distributions / trees with their own history.
 _EXCLUDED_PREFIXES = ("monitor/",)
