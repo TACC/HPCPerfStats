@@ -53,7 +53,7 @@
 # skipped, behind the same bold banner. Set HPC_WARN_GATE_REQUIRE=1 to make any missing
 # prerequisite fail instead.
 #
-# Clean-workspace policy (monitor-build-clean-workspace.mdc): this script keeps its
+# Clean-workspace policy (.claude/rules/monitor/monitor-build-clean-workspace.md): this script keeps its
 # trees between runs on purpose (incremental builds keep the hook fast). A variant
 # tree is removed and reconfigured whenever its fingerprint changes (configure.ac,
 # any Makefile.am, configure flags, compiler, compiler flags, this script, the prefix

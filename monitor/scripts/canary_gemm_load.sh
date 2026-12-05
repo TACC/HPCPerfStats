@@ -8,7 +8,7 @@
 # FP_HP_SPEC on Grace, so each binary exercises one CPU pie slice.
 #
 # This is a load generator, not a monitor build: it compiles only its own benchmark into
-# --prefix, so it does not use monitor_tree_clean.sh (monitor-build-clean-workspace.mdc).
+# --prefix, so it does not use monitor_tree_clean.sh (.claude/rules/monitor/monitor-build-clean-workspace.md).
 #
 # Usage:
 #   ./scripts/canary_gemm_load.sh install [--prefix DIR] [--cc CC] [--cflags "FLAGS"]

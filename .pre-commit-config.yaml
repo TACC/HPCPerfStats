@@ -12,18 +12,16 @@ repos:
         files: ^(hpcperfstats/|scripts/|services-conf/).*\.py$
         pass_filenames: false
 
-  # cursor-hooks/hpc_claude_hooks.py and cursor-hooks/agent-workspace/*.py are
-  # byte copies of workspace files run by the system python3; py314 ruff fixes
-  # would break them there. scripts/dev/claude-tree/ holds the staged Claude
-  # Code hooks, also run by the system python3.
+  # .claude/hooks/*.py are run by the system python3 3.9; py314 ruff fixes
+  # would break them there.
   - repo: local
     hooks:
       - id: ruff-check
         name: ruff check (staged Python, pyproject policy)
         entry: bash -c '../.venv/bin/ruff check --fix "$@"' --
         language: system
-        files: ^(hpcperfstats/|cursor-hooks/|scripts/|services-conf/|hpcperfstats-tools/).*\.py$
-        exclude: (^|/)migrations/|^cursor-hooks/hpc_claude_hooks\.py$|^cursor-hooks/agent-workspace/|^scripts/dev/claude-tree/
+        files: ^(hpcperfstats/|scripts/|services-conf/|hpcperfstats-tools/).*\.py$
+        exclude: (^|/)migrations/|^\.claude/hooks/
         pass_filenames: true
 
   - repo: local
@@ -32,8 +30,8 @@ repos:
         name: ruff format (staged Python)
         entry: bash -c '../.venv/bin/ruff format "$@"' --
         language: system
-        files: ^(hpcperfstats/|cursor-hooks/|scripts/|services-conf/|hpcperfstats-tools/).*\.py$
-        exclude: (^|/)migrations/|^cursor-hooks/hpc_claude_hooks\.py$|^cursor-hooks/agent-workspace/|^scripts/dev/claude-tree/
+        files: ^(hpcperfstats/|scripts/|services-conf/|hpcperfstats-tools/).*\.py$
+        exclude: (^|/)migrations/|^\.claude/hooks/
         pass_filenames: true
 
   # Shell scripts (by extension or shebang); policy in .shellcheckrc. The
@@ -100,7 +98,7 @@ repos:
         pass_filenames: false
         verbose: true
       # A failed read in a collector must emit a value sentinel, not 0 or a silent skip
-      # (monitor/cursor-rules/monitor-value-sentinel-contract.mdc).
+      # (.claude/rules/monitor/monitor-value-sentinel-contract.md).
       - id: monitor-sentinel-error-paths
         name: monitor collector failed reads emit value sentinels
         entry: bash -c 'exec "$(cd .. && pwd -P)/.venv/bin/python3" -I monitor/scripts/check_sentinel_error_paths.py monitor/src'

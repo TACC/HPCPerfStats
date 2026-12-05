@@ -94,7 +94,7 @@ For a GPU node, run a DEBUG build with `--sighup-every SEC` (periodic conf reloa
 ## Build and test
 
 This section is for monitor developers.
-The consumer contract is `HPCPerfStats/hpcperfstats/listend.py`: it expects a stable host field and `$`-prefixed rotation lines (`monitor-workspace-contract.mdc`).
+The consumer contract is `HPCPerfStats/hpcperfstats/listend.py`: it expects a stable host field and `$`-prefixed rotation lines (`.claude/rules/monitor/monitor-workspace-contract.md`).
 Run these from `HPCPerfStats/monitor/`.
 
 To build and test:
@@ -115,7 +115,7 @@ To build and test:
 
 3. Optional: after a successful pass, run `make distclean` in the same build tree (`make -C .build-static distclean`).
 
-Foreign `scripts/cross_compile_test.sh` runs only for portable or multi-arch diffs, such as DCGM GPU code or shared `perf_util` ([cross-compile](docs/how-to/cross-compile.md)); the rules `monitor-static-build-verification.mdc`, `monitor-dual-verify-cross-and-static.mdc` and `monitor-valgrind-cpp-linter-gate.mdc` in `cursor-rules/` set which families a change needs.
+Foreign `scripts/cross_compile_test.sh` runs only for portable or multi-arch diffs, such as DCGM GPU code or shared `perf_util` ([cross-compile](docs/how-to/cross-compile.md)); the rules `.claude/rules/monitor/monitor-static-build-verification.md`, `.claude/rules/monitor/monitor-dual-verify-cross-and-static.md` and `.claude/rules/monitor/monitor-valgrind-cpp-linter-gate.md` in `cursor-rules/` set which families a change needs.
 
 ### Build accelerators
 
@@ -186,10 +186,10 @@ The test is `tests/test_run_warning_gate.sh`.
 
 ## Add code and tests
 
-New or extracted C helpers need `make check` coverage: register the driver in `tests/Makefile.am` and keep `monitor_unit_cppflags` there aligned with the `src/Makefile.am` `hpcperfstatsd_CPPFLAGS` defines (`monitor-c-new-function-unittests.mdc`).
+New or extracted C helpers need `make check` coverage: register the driver in `tests/Makefile.am` and keep `monitor_unit_cppflags` there aligned with the `src/Makefile.am` `hpcperfstatsd_CPPFLAGS` defines (`.claude/rules/monitor/monitor-c-new-function-unittests.md`).
 
-When a change moves the layout, the build or test steps, a major module or consumer-visible output, update this page or the matching page below in the same change; a test-only change updates `tests/README.md` (`monitor-readme-maintenance.mdc`).
-When a change alters what the daemon prints (a line kind, banner property, mark, tier token, schema option, sentinel code, or any type, key or device format), update [docs/RAW_DATA_FORMAT.md](docs/RAW_DATA_FORMAT.md), the reader in `python/hpcperfstats_raw/`, `docs/metric_descriptions.tsv` and the generated [docs/METRICS_REFERENCE.md](docs/METRICS_REFERENCE.md) (`scripts/gen_metrics_reference.py`) together; `make check` (`tests/test_raw_data_reader.sh`) fails when they drift (`monitor-raw-data-format-docs.mdc`).
+When a change moves the layout, the build or test steps, a major module or consumer-visible output, update this page or the matching page below in the same change; a test-only change updates `tests/README.md` (`.claude/rules/monitor/monitor-readme-maintenance.md`).
+When a change alters what the daemon prints (a line kind, banner property, mark, tier token, schema option, sentinel code, or any type, key or device format), update [docs/RAW_DATA_FORMAT.md](docs/RAW_DATA_FORMAT.md), the reader in `python/hpcperfstats_raw/`, `docs/metric_descriptions.tsv` and the generated [docs/METRICS_REFERENCE.md](docs/METRICS_REFERENCE.md) (`scripts/gen_metrics_reference.py`) together; `make check` (`tests/test_raw_data_reader.sh`) fails when they drift (`.claude/rules/monitor/monitor-raw-data-format-docs.md`).
 
 ## Documentation
 

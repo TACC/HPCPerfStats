@@ -9,7 +9,7 @@ Measurement records that a paper or report cites. Raw run logs stay under `test_
 | `monitor_overhead_campaign_v31_2026-11-26.md` | Campaign summary: monitor 3.1 overhead profiles on 12 node types (daemon CPU, CPU counter rotation, counterfactual checks, other perf-counter users), with limits and citation wording. |
 | `overhead_profile/` | One directory per node of that campaign, the cross-node tables (`profiles.md` / `.csv` / `.tex`) and the comparability report (`campaign_v31_compare.md`). |
 
-Kept current by `monitor/cursor-rules/monitor-measurement-records.mdc`: every new or rerun
+Kept current by `.claude/rules/monitor/monitor-measurement-records.md`: every new or rerun
 measurement, counterfactual check, or harness change that alters a reported number lands here in
 the same task.
 

@@ -85,7 +85,7 @@ Environment:
   HPCPERFSTATS_SYNC_TIMEDB_LOADED48_WIDTH  Optional fixed width for --loaded48
 
 Runtime:
-  Rootless Podman + podman-compose via tests/compose_test_cmd.sh (podman-runtime.mdc).
+  Rootless Podman + podman-compose via tests/compose_test_cmd.sh (.claude/rules/podman-runtime.md).
 
 Inside the pipeline container this workflow runs:
   /opt/python3.14t/bin/python -m pytest tests/sync_timedb_benchmark -q --tb=short

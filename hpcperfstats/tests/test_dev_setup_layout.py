@@ -1,8 +1,8 @@
 """Layout and safety guards for the Claude Code config tree (plan Group I).
 
 The checks run against one config root, picked by ``config_root``: the
-staged tree ``scripts/dev/claude-tree/dot-claude`` (with
-``scripts/dev/claude-tree/CLAUDE.md.staged``) while that staging directory
+staged tree ``.claude`` (with
+``CLAUDE.md``) while that staging directory
 exists, else ``.claude/`` and ``CLAUDE.md`` at the checkout root. Paths in
 messages and in ``dev_setup_layout_known.py`` are final checkout-relative
 locations (``.claude/rules/<name>.md``), so the same tests and known sets
@@ -111,7 +111,7 @@ def config_root(checkout: Path = _CHECKOUT) -> ConfigRoot:
   staged = checkout / STAGED_REL
   if staged.is_dir():
     return ConfigRoot(
-      checkout, staged / "dot-claude", staged / "CLAUDE.md.staged", staged
+      checkout, staged / "dot-claude", staged / "CLAUDE.md", staged
     )
   return ConfigRoot(
     checkout, checkout / ".claude", checkout / "CLAUDE.md", None

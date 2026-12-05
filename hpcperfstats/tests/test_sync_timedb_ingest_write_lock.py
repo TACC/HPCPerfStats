@@ -155,17 +155,16 @@ def test_operator_docs_have_no_writer_shard_tokens():
     assert "db_shard_lock_s" not in deploy, rel
   ini = (_CHECKOUT / "hpcperfstats.ini.example").read_text(encoding="utf-8")
   assert "sync_write_lock_shards" not in ini
-  no_timers = (
-    _CHECKOUT / "hpcperfstats/cursor-rules/sync-timedb-no-timers.mdc"
-  ).read_text(encoding="utf-8")
+  no_timers = (_CHECKOUT / ".claude/rules/sync-timedb-no-timers.md").read_text(
+    encoding="utf-8"
+  )
   assert "DB writer shard" not in no_timers
   assert "Manager shard" not in no_timers
 
 
 def test_regression_gate_drops_hold_write_lock_bullet():
   gate = (
-    _CHECKOUT
-    / "hpcperfstats/cursor-rules/sync-timedb-change-regression-gate.mdc"
+    _CHECKOUT / ".claude/rules/sync-timedb-change-regression-gate.md"
   ).read_text(encoding="utf-8")
   assert "Hold ``write_lock`` for the entire individual-insert pass" not in gate
   assert "In-process DB writer shards" not in gate

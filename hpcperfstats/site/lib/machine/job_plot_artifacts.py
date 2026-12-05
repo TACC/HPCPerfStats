@@ -198,7 +198,7 @@ JOB_PLOT_LAYOUT_NORMAL = "normal"
 JOB_PLOT_LAYOUT_ZOOM_V3 = "zoom_v3"
 
 # Bump when plot artifact semantics change (independent of Bokeh version).
-# See hpcperfstats/cursor-rules/job-plot-artifacts-caching.mdc and machine/tests/test_job_plot_artifacts.py.
+# See .claude/rules/job-plot-artifacts-caching.md and machine/tests/test_job_plot_artifacts.py.
 # 23 (2026-11-05): Summary node power estimate reads host_power_socket (D35).
 # 24 (2026-11-17): sentinel samples are gaps, not 0; an all-sentinel
 # host_mem_job falls back to host_mem.

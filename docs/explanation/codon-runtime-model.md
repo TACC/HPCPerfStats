@@ -7,7 +7,7 @@ Codon compiles only the numeric hot loops; the daemons stay on free-threaded `/o
 `sync_timedb` diverts each file's feed -> counter deltas -> collapse -> arc path (`feed_delta_collapse_arc`) into Codon worker processes.
 `update_metrics` calls single-threaded Codon kernels from its metrics threads.
 Django ORM, COPY I/O, the queue orchestrator, archives and Bokeh stay in CPython.
-The CPython and NumPy twins are the reference oracle; parity rules are in `codon-python-parity-contract.mdc`.
+The CPython and NumPy twins are the reference oracle; parity rules are in `.claude/rules/codon-python-parity-contract.md`.
 
 ## sync_timedb parse kernels
 
@@ -64,7 +64,7 @@ A thread registers with the bundled `libcodonrt` collector on its outermost kern
 
 On the pipeline interpreter the kernel is required: without it the scheduler refuses to start, and with it a kernel failure fails the job, with no NumPy fallback.
 Host `.venv` runs use the NumPy reference.
-The full contract is `update-metrics-columnar-codon-contract.mdc`.
+The full contract is `.claude/rules/update-metrics-columnar-codon-contract.md`.
 
 ## Alternatives and trade-offs
 

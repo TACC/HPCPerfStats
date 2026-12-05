@@ -1,7 +1,7 @@
 """Layout, page anatomy and offline link checks for the docs tree.
 
 Placement and anatomy follow docs/reference/documentation-style.md and
-docs-structure-and-style.mdc:
+.claude/rules/docs-structure-and-style.md:
 
 - Files under docs/ and monitor/docs/ live in a quadrant directory
   (docs/{tutorials,how-to/operate,how-to/develop,reference,explanation}/,
@@ -161,7 +161,7 @@ def _placement_error(rel: str) -> str | None:
       if "/" in rel[len(prefix) :]:
         return "nested directory inside a quadrant directory"
       return None
-  return "not in a quadrant or record directory (docs-structure-and-style.mdc)"
+  return "not in a quadrant or record directory (.claude/rules/docs-structure-and-style.md)"
 
 
 @cache
@@ -274,8 +274,8 @@ def _target_error(page: str, target: str) -> str | None:
   except ValueError:
     return f"{target}: points outside the repository"
   parts = rel.split("/")
-  if parts[0] == "test_runs" or ".cursor" in parts:
-    return f"{target}: links into test_runs/ or .cursor/ are not allowed"
+  if parts[0] == "test_runs" or ".plans" in parts:
+    return f"{target}: links into test_runs/ or .plans/ are not allowed"
   if not resolved.exists():
     return f"{target}: {rel} does not exist"
   if fragment and resolved.is_file() and resolved.suffix == ".md":
@@ -411,7 +411,7 @@ def test_target_errors_cover_missing_files_anchors_and_banned_dirs():
   assert _target_error(page, "#no-such-heading")
   assert _target_error(page, "../no-such-file.md")
   assert _target_error(page, "../../test_runs/x.md")
-  assert _target_error(page, "../../../.cursor/plans/x.md")
+  assert _target_error(page, "../../.plans/x.md")
   assert _target_error(page, "https://example.org/x") is None
 
 

@@ -75,7 +75,7 @@ def _removed_hits(removed: tuple[str, ...], root: Path) -> list[str]:
   """Return ``<path>: <literal>`` for removed lines still in docs or rules."""
   files = [
     *root.glob("docs/**/*.md"),
-    *root.glob("hpcperfstats/cursor-rules/*.mdc"),
+    *root.glob(".claude/rules/**/*.md"),
   ]
   return [
     f"{p.relative_to(root)}: {lit}"
@@ -177,9 +177,9 @@ def test_removed_lines_left_code_docs_rules_and_table() -> None:
 
 def test_removed_hits_finds_doc_and_rule_greps(tmp_path: Path) -> None:
   (tmp_path / "docs" / "how-to").mkdir(parents=True)
-  (tmp_path / "hpcperfstats" / "cursor-rules").mkdir(parents=True)
+  (tmp_path / ".claude" / "rules").mkdir(parents=True)
   (tmp_path / "docs" / "how-to" / "a.md").write_text("grep 'old line x'\n")
-  (tmp_path / "hpcperfstats" / "cursor-rules" / "r.mdc").write_text("old\n")
+  (tmp_path / ".claude" / "rules" / "r.md").write_text("old\n")
   assert _removed_hits(("old line x", "absent"), tmp_path) == [
     "docs/how-to/a.md: old line x"
   ]

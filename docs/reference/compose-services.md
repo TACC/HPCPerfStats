@@ -16,7 +16,7 @@ The stack is defined by three files:
 
 `podman-compose -p hpcperfstats` discovers `docker-compose.yaml` automatically, so commands pass no `-f`.
 Named volume `device:` paths live only in the local `docker-compose.yaml`; `docker-compose.defaults.yaml` mounts them by name and must not declare empty volume stubs, because podman-compose cannot merge null stubs with operator dicts.
-Every new bind volume or optional knob goes into `docker-compose.yaml.example` too (`hpcperfstats/cursor-rules/docker-compose-settings-example-sync.mdc`), so the next clone gets it.
+Every new bind volume or optional knob goes into `docker-compose.yaml.example` too (`.claude/rules/docker-compose-settings-example-sync.md`), so the next clone gets it.
 
 The services:
 
@@ -571,7 +571,7 @@ It needs Python 3.14+ (the project venv) if host `python3` is older.
 `<ARCHIVE_DIR>`: `[PIPELINE] archive_dir` as resolved from the INI.
 
 The first form is a dry run (no sidecar unlink, no restart); the second invalidates one day and restarts `pipeline`; the third needs `--yes` for all days, and `--no-restart` leaves pipeline L1 warm.
-`sync-timedb-ingest-pool-io-coordination.mdc` item 32 has the contract.
+`.claude/rules/sync-timedb-ingest-pool-io-coordination.md` item 32 has the contract.
 
 ### populate-pool after a deploy
 

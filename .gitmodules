@@ -1,5 +1,5 @@
 [submodule "unlazy"]
-	path = scripts/dev/claude-tree/dot-claude/skills/unlazy
+	path = .claude/skills/unlazy
 	url = https://github.com/Leonxlnx/unlazy.git
 [submodule "awesome-agent-skills"]
 	path = vendor/awesome-agent-skills

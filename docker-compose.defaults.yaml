@@ -271,7 +271,7 @@ services:
       - -c
       - timescaledb.max_tuples_decompressed_per_dml_transaction=1000000
       # PG18 asynchronous I/O through a pool of I/O worker processes (the PG18
-      # default); why no other method: postgres-custom-image-and-migrate-contract.mdc.
+      # default); why no other method: .claude/rules/postgres-custom-image-and-migrate-contract.md.
       - -c
       - io_method=worker
       - -c

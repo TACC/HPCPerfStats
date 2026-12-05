@@ -49,5 +49,5 @@ Makefile.in
 /scripts/fleet/stampede3.force
 /scripts/fleet/ls6.force
 /scripts/fleet/horizon.force
-# ignore scripts from the unlazy skill in cursor
+# ignore scripts from the unlazy skill
 /scripts/unlazy*

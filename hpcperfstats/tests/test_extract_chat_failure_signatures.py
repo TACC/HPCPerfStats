@@ -23,7 +23,7 @@ def test_default_output_is_under_test_runs(monkeypatch):
   """Regression: the default ``--output`` was
   ``docs/chat_failure_registry.json``, a generated run artifact inside
   ``docs/`` that the docs layout check rejects; run artifacts go under
-  ``test_runs/`` (``test-runs-output-directory.mdc``)."""
+  ``test_runs/`` (``.claude/skills/test-runs-output-directory/SKILL.md``)."""
   mod = _load()
   monkeypatch.setattr(sys, "argv", ["x", "--transcripts-dir", "/t"])
   args = mod._parse_args()

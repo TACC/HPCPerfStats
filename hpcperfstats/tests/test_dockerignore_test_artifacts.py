@@ -1,6 +1,6 @@
 """Regression: test-only paths must stay out of the Docker build context.
 
-See dockerignore-test-artifacts-sync.mdc - update this module when adding new
+See .claude/rules/dockerignore-test-artifacts-sync.md - update this module when adding new
 test-only path conventions or .dockerignore baseline patterns.
 """
 
@@ -116,7 +116,6 @@ def _is_under_excluded_tree(rel_path: str) -> bool:
     "node_modules/",
     ".venv/",
     ".pytest_cache/",
-    ".cursor/",
     "test_runs/",
     "monitor/",
     "hpcperfstats-tools/",
@@ -132,7 +131,6 @@ def _looks_like_non_runtime_dev_artifact(rel_path: str) -> bool:
     return False
   if rel.startswith(
     (
-      "hpcperfstats/cursor-rules/",
       "docs/",
       ".build/",
       ".github/",
@@ -147,8 +145,6 @@ def _looks_like_non_runtime_dev_artifact(rel_path: str) -> bool:
   ):
     return True
   if rel.startswith("CLAUDE") and rel.endswith((".md", ".md.example")):
-    return True
-  if rel.endswith(".mdc"):
     return True
   if rel == "hpcperfstats/site/frontend/README.md":
     return True
@@ -213,8 +209,6 @@ def test_dockerignore_lists_required_test_patterns():
 def test_dockerignore_lists_required_dev_patterns():
   content = (_repo_root() / ".dockerignore").read_text()
   required = (
-    "hpcperfstats/cursor-rules/",
-    "**/*.mdc",
     "docs/",
     "docker-compose*.yaml",
     ".build/",

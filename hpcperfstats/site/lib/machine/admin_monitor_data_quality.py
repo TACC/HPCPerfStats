@@ -13,7 +13,7 @@ Every query is a bounded, index-backed probe (``LIMIT 1`` backward scans on
 the ``host_data`` time index and the ``job_data.end_time`` index, or
 ``end_time`` range counts) run under ``SET LOCAL statement_timeout``. The
 direct ``host_data`` read is the staff monitor exception of
-``host-data-read-boundary.mdc``; ``admin_monitor`` gates it behind
+``.claude/rules/host-data-read-boundary.md``; ``admin_monitor`` gates it behind
 ``_require_staff``. Results are cached for ``DATA_QUALITY_CACHE_SECONDS``.
 A failed query marks only its own check ``unknown``.
 

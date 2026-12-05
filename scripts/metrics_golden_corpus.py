@@ -944,7 +944,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
   Capture golden fixtures for every corpus job and write ``manifest.json``.
 
   Captures run the columnar path. The corpus is the pandas-path oracle
-  (``update-metrics-columnar-codon-contract.mdc`` law 7), so a corpus that
+  (``.claude/rules/update-metrics-columnar-codon-contract.md`` law 7), so a corpus that
   already holds captures is only overwritten with
   ``--allow-columnar-overwrite``; every capture records
   ``capture_path`` = ``CAPTURE_PATH``.
@@ -973,7 +973,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
     print(
       f"capture: refused, {corpus_dir} already holds {len(existing)} "
       f"capture file(s) (first: {existing[0]}); the golden corpus is the "
-      "pandas-path oracle (update-metrics-columnar-codon-contract.mdc law 7) "
+      "pandas-path oracle (.claude/rules/update-metrics-columnar-codon-contract.md law 7) "
       "and capture runs the columnar path; pass --allow-columnar-overwrite "
       "to re-baseline it",
       file=sys.stderr,

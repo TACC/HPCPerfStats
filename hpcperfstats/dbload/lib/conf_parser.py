@@ -4271,7 +4271,7 @@ def ingest_telemetry_enabled_from_env() -> bool:
   Return whether ingest outcome-line telemetry is forced on via test env.
 
   Production enable path is INI ``sync_ingest_telemetry`` - not env
-  (``no-production-env-for-ini-config.mdc``). Env is test/CI override only.
+  (``.claude/rules/no-production-env-for-ini-config.md``). Env is test/CI override only.
 
   Returns:
     bool: True when ``HPCPERFSTATS_SYNC_INGEST_TELEMETRY`` is truthy.

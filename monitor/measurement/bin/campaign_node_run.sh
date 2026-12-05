@@ -6,7 +6,7 @@
 # Replaces the long operator paste: a paste over 4 KB loses lines while a command runs
 # (c313-031 2026-11-23: the tty buffer dropped the allocation check). Every gate runs before
 # the build where it can; any STOP means nothing was installed or launched. Campaign settings
-# are fixed here (monitor-overhead-measurement.mdc law 16); only the broker keys are per site.
+# are fixed here (.claude/rules/monitor/monitor-overhead-measurement.md law 16); only the broker keys are per site.
 # HPCS_ETC_CONF / HPCS_SYSCONFIG / HPCS_DROPIN_DIR override system paths for the tests.
 set -u
 

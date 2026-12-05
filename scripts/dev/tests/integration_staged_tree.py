@@ -5,7 +5,7 @@ every check passes:
 
 1. Every hook command in ``dot-claude/settings.json`` names a script that
    exists in ``dot-claude/hooks/``.
-2. The skill index in ``CLAUDE.md.staged`` names exactly the staged skills
+2. The skill index in ``CLAUDE.md`` names exactly the staged skills
    (plus ``operator-commands``, which is not staged in this tree).
 3. End to end through the real entry script under the system python3: in a
    temp project holding a copy of ``dot-claude/`` as ``.claude/``, an Edit of
@@ -26,8 +26,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-_TREE = Path(__file__).resolve().parents[1] / "claude-tree"
-_DOT = _TREE / "dot-claude"
+_TREE = Path(__file__).resolve().parents[3]
+_DOT = _TREE / ".claude"
 _SYSTEM_PY = "/usr/bin/python3"
 _TARGET = "docs/plans/PLAN_TEMPLATE.md"
 
@@ -53,16 +53,16 @@ def check_settings_scripts_exist() -> list[str]:
 
 
 def check_skill_index() -> list[str]:
-  """Return problems when CLAUDE.md.staged and the skills dir disagree."""
+  """Return problems when CLAUDE.md and the skills dir disagree."""
   staged = {p.parent.name for p in (_DOT / "skills").glob("*/SKILL.md")}
   staged.add("operator-commands")
-  text = (_TREE / "CLAUDE.md.staged").read_text()
+  text = (_TREE / "CLAUDE.md").read_text()
   missing = sorted(n for n in staged if f"`{n}`" not in text)
   named = set(re.findall(r"`([a-z0-9-]+)`", text))
   unknown_dirs = sorted(
     n for n in named - staged if (_DOT / "skills" / n).exists()
   )
-  problems = [f"CLAUDE.md.staged does not index skill {n}" for n in missing]
+  problems = [f"CLAUDE.md does not index skill {n}" for n in missing]
   problems += [
     f"index names a skill dir without SKILL.md: {n}" for n in unknown_dirs
   ]

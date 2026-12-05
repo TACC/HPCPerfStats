@@ -158,15 +158,9 @@ extend-exclude = [
   ".ruff*",
   ".tools",
   "build",
-  # Byte copy of the workspace Claude hook; must stay parseable by the
-  # system python3 3.9, which py314 ruff fixes would break.
-  "cursor-hooks/hpc_claude_hooks.py",
-  # Byte copies of the workspace isolated-commit helper and rule-stub sync
-  # script, also run by the system python3; same reason.
-  "cursor-hooks/agent-workspace",
-  # Staged Claude Code hooks (renamed to .claude/hooks/ at the cut-over);
-  # run by the system python3 3.9, same reason.
-  "scripts/dev/claude-tree",
+  # Claude Code project hooks: run by the system python3 3.9, which py314
+  # ruff fixes would break.
+  ".claude/hooks",
 ]
 
 [tool.ruff.lint]
@@ -266,9 +260,7 @@ combine-as-imports = true
 "hpcperfstats/site/lib/machine/tests/test_jid_table.py" = ["E402"]
 "hpcperfstats-tools/hpcperfstats_tools/config.py" = ["E402"]
 "hpcperfstats-tools/tests/**" = ["S101", "S105", "S106"]
-"cursor-hooks/**" = ["E402", "S101"]
 "hpcperfstats/analysis/metrics/lib/gen/utils.py" = ["E402"]
-"hpcperfstats/tests/test_cursor_hooks.py" = ["E402"]
 "hpcperfstats/site/lib/machine/models.py" = ["RUF012"]
 "hpcperfstats/site/lib/machine/serializers.py" = ["RUF012"]
 "hpcperfstats/site/lib/machine/public_api.py" = ["RUF012"]

@@ -3,7 +3,7 @@
 This page lists every thread pool, executor, worker process and subprocess `sync_timedb` runs, what each owns, and the APIs that coordinate them.
 It is for `sync_timedb` developers and for operators tuning pool widths or reading `ps` titles.
 
-The production coordinator is `run_sync_timedb_queue_orchestrator` (`sync-timedb-queue-orchestrator-contract.mdc`).
+The production coordinator is `run_sync_timedb_queue_orchestrator` (`.claude/rules/sync-timedb-queue-orchestrator-contract.md`).
 Why the pools are sized as they are is in [Pipeline concurrency](../explanation/pipeline-concurrency.md); the INI keys and defaults are in [Pipeline configuration](pipeline-configuration.md).
 
 ## Categories
@@ -166,7 +166,7 @@ The registry entries are in [Section 8 Unused registry kinds](sync-timedb-state-
 - Defer split: the day_close yield poll inside a dedupe rewrite, union rebuild or seal compress (`check_day_close_yield_or_continue`) yields on `ingest_tar_hot` or a live populate owner.
   The day_close job-entry and `wait_on_ingest` gates (`_day_close_append_or_hot_active`) ignore `ingest_tar_hot` and yield only for this day's append work, `archive_append_inflight`, a populate owner or ingest jobs for the day.
   Populate-pool tar scans also defer on `archive_append_inflight` (the append worker holds the day until merge).
-  Both keys are intentional (`sync-timedb-ingest-pool-io-coordination.mdc` items 19 and 29).
+  Both keys are intentional (`.claude/rules/sync-timedb-ingest-pool-io-coordination.md` items 19 and 29).
 
 ## Stall signals
 

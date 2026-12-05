@@ -1,4 +1,4 @@
-"""Drift guards for the evergreen docs governed by docs-current-state-only.mdc.
+"""Drift guards for the evergreen docs governed by .claude/rules/docs-current-state-only.md.
 
 Evergreen docs describe the code at HEAD: the root README.md, docs/index.md,
 every Markdown page under docs/{tutorials,how-to,reference,explanation}/ and
@@ -102,12 +102,6 @@ STYLE_GUIDE = "docs/reference/documentation-style.md"
 RELEASE_NOTES = "docs/reference/release-notes.md"
 CURRENT_STATE_DOCS = tuple(d for d in EVERGREEN_DOCS if d != RELEASE_NOTES)
 PHRASING_DOCS = tuple(d for d in CURRENT_STATE_DOCS if d != STYLE_GUIDE)
-# Rule-tree indexes are not package READMEs (docs-structure-and-style.mdc,
-# "Evergreen pages and records"); only the character check covers them.
-RULE_INDEXES = (
-  "hpcperfstats/cursor-rules/RULES_README.md",
-  "monitor/cursor-rules/RULES_README.md",
-)
 
 _HISTORY_HEADING_RE = re.compile(
   r"^#+\s*(document history|change ?log|revision history)\b",
@@ -235,7 +229,7 @@ def _disallowed_chars(line: str) -> list[str]:
   ]
 
 
-@pytest.mark.parametrize("rel", EVERGREEN_DOCS + RULE_INDEXES)
+@pytest.mark.parametrize("rel", EVERGREEN_DOCS)
 def test_core_doc_chars_in_allowlist(rel):
   bad = []
   for n, line in enumerate(_doc_text(rel).splitlines(), 1):
@@ -274,7 +268,7 @@ def test_vendored_unlazy_skill_readme_is_not_a_package_readme():
   It is third-party text under MIT, excluded from Markdown lint the same way,
   at its staged and its final path; our own package READMEs stay in scope.
   """
-  for root in ("scripts/dev/claude-tree/dot-claude", ".claude"):
+  for root in (".claude", ".claude"):
     assert not _is_package_readme(f"{root}/skills/unlazy/README.md")
   assert _is_package_readme("hpcperfstats-tools/README.md")
 
@@ -293,7 +287,7 @@ def test_rule_tree_index_is_not_a_package_readme():
     for h in repo.get("hooks", [])
     if h.get("id") == "mdformat"
   )
-  for root in ("scripts/dev/claude-tree/dot-claude", ".claude"):
+  for root in (".claude", ".claude"):
     rel = f"{root}/rules/README.md"
     assert not _is_package_readme(rel)
     assert re.search(md["files"], rel) and re.search(md["exclude"], rel)
@@ -427,7 +421,6 @@ def test_bold_heading_check_flags_standalone_bold_only():
 
 
 def test_package_readmes_in_scope_records_out():
-  assert "cursor-hooks/README.md" in EVERGREEN_DOCS
   assert "monitor/tests/README.md" in EVERGREEN_DOCS
   assert "test_runs/README.md" in EVERGREEN_DOCS
   assert "hpcperfstats/analysis/README_ARCH_AGNOSTIC.md" in EVERGREEN_DOCS
@@ -435,7 +428,6 @@ def test_package_readmes_in_scope_records_out():
     "docs/measurements/README.md",
     "monitor/measurement/README.md",
     "tests/site_measurement/README.md",
-    "hpcperfstats/cursor-rules/RULES_README.md",
     "hpcperfstats/site/frontend/node_modules/x/README.md",
   ):
     assert not _is_package_readme(rel), rel

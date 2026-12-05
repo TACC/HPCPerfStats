@@ -4,7 +4,7 @@
  * Mirrors ``SHARED_HOST_WIDE_HELP_FOOTER`` /
  * ``is_job_scoped_host_data_type`` in
  * ``hpcperfstats/analysis/metrics/lib/job_host_data_scope.py`` (same prose /
- * allowlist intent) per ``variable-metadata-cross-source-sync.mdc``.
+ * allowlist intent) per ``.claude/rules/variable-metadata-cross-source-sync.md``.
  * Appended by ``VariableInfoLabel`` only when the job is shared **and** the
  * variable is not on the job-scoped allowlist.
  */

@@ -9,4 +9,4 @@ The Dockerfile stage `codon-build` bakes them into `/opt/hpcperfstats/codon_pars
 
 - [Build Codon kernels](../../../docs/how-to/develop/build-codon-kernels.md): bake, smoke gates, verify.
 - [Codon runtime model](../../../docs/explanation/codon-runtime-model.md#sync_timedb-parse-kernels): what each file does and how the workers run.
-- Contract: `hpcperfstats/cursor-rules/codon-sync-timedb-parse-contract.mdc`.
+- Contract: `.claude/rules/codon-sync-timedb-parse-contract.md`.

@@ -54,8 +54,8 @@ A consumer-visible change to a type or key therefore adds a map entry in the sam
 ## Where the rules are enforced
 
 - `monitor/scripts/check_emitted_variable_names.py` runs in `make check` and fails on legacy type names, register-shaped keys and keys that are not lowercase snake case.
-- `monitor/cursor-rules/monitor-emitted-variable-naming.mdc` lists the steps for a new collector: shared `KEYS` header, matching `stats_set` literals, `stats_registry.c`, a schema contract test, the rename map entry and the lint run.
-- `monitor/cursor-rules/monitor-consumer-schema-migration.mdc` covers breaking output changes and the coordinated consumer rollout.
+- `.claude/rules/monitor/monitor-emitted-variable-naming.md` lists the steps for a new collector: shared `KEYS` header, matching `stats_set` literals, `stats_registry.c`, a schema contract test, the rename map entry and the lint run.
+- `.claude/rules/monitor/monitor-consumer-schema-migration.md` covers breaking output changes and the coordinated consumer rollout.
 
 ## Alternatives and trade-offs
 

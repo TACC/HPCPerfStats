@@ -257,7 +257,7 @@ Project rules: `monitor-c-new-function-unittests`, `monitor-c-testing-standards`
 
 ## Writing unit tests
 
-Follow `monitor-c-testing-standards` (`.cursor/rules/monitor-c-testing-standards.mdc`):
+Follow `monitor-c-testing-standards` (`.claude/rules/monitor/monitor-c-testing-standards.md`):
 
 - **Default to unit tests** - one concern per `test_<module>.c`, link production `.c` from `src/`.
 - **F.I.R.S.T.** - fast, independent, repeatable, self-validating (`assert` + non-zero exit), timely (same change as production).

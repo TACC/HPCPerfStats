@@ -49,8 +49,7 @@ SKIP_DIR_NAMES = frozenset(
 EXCLUSION_RULES: tuple[tuple[str, str], ...] = (
   ("monitor", "monitor_read_only"),
   ("migrations", "django_migrations"),
-  ("cursor-hooks", "cursor_hooks"),
-  ("claude-tree", "claude_config_staging"),
+  (".claude", "claude_config"),
   # Third-party git submodules (vendored agent skills), not our code.
   ("vendor", "vendored_third_party"),
   ("tests", "test_tree"),

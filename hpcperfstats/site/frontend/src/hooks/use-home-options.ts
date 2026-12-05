@@ -12,7 +12,7 @@ export function useHomeOptions() {
     options: options ?? null,
     error: error ? getErrorMessage(error, "Request failed") : null,
     initialLoading,
-    /** @deprecated Prefer initialLoading per interactive-ready-controls.mdc */
+    /** @deprecated Prefer initialLoading per .claude/rules/interactive-ready-controls.md */
     loading: initialLoading,
   };
 }

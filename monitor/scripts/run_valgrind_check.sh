@@ -55,7 +55,7 @@ die() {
 
 valgrind_preflight() {
   if ! command -v valgrind >/dev/null 2>&1; then
-    die "valgrind not found on PATH. On TACC: fix MODULEPATH then module load valgrind (see tacc-lmod-build-environment.mdc / monitor-valgrind-cpp-linter-gate.mdc)."
+    die "valgrind not found on PATH. On TACC: fix MODULEPATH then module load valgrind (see .claude/rules/monitor/tacc-lmod-build-environment.md / .claude/rules/monitor/monitor-valgrind-cpp-linter-gate.md)."
   fi
   log "valgrind: $(command -v valgrind) ($(valgrind --version 2>/dev/null | head -1))"
   test -f "${SUPP_FILE}" || die "missing suppressions file: ${SUPP_FILE}"

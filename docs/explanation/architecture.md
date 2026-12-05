@@ -210,8 +210,8 @@ Accounting (job-level) ingest is not a supervisord program:
 
 `listend.py` appends monitor payloads under the configured archive directory, per host, using a `current` file and `$`-prefixed rotation.
 Epoch-named files and hardlink relationships are coordinated so `sync_timedb` can avoid racing active writes (`hpcperfstats/dbload/lib/sync_timedb_archive_helpers.py` and the listend tests).
-This is the transport and archive contract in `monitor/cursor-rules/monitor-workspace-contract.mdc`.
-A per-host duplicate-sample guard keeps a redelivered or re-sent sample (same header line) from being appended twice, and an archive item whose consume channel already went away is left for the broker to redeliver instead of being archived (`hpcperfstats/cursor-rules/listend-live-db-ingest-contract.mdc`).
+This is the transport and archive contract in `.claude/rules/monitor/monitor-workspace-contract.md`.
+A per-host duplicate-sample guard keeps a redelivered or re-sent sample (same header line) from being appended twice, and an archive item whose consume channel already went away is left for the broker to redeliver instead of being archived (`.claude/rules/listend-live-db-ingest-contract.md`).
 
 Cluster syslog lives under the same `data_dir` bind mount: `logs/current/` holds live per-host syslog files (date in the filename), and `logs/log_archive/` holds sealed daily `*.tar.gz` bundles.
 In operator terms that mirrors the archive's `current` workflow and `daily_archive` cold storage, though the on-disk mechanics differ.
@@ -233,7 +233,7 @@ Durable plot and detail embeds live in PostgreSQL as `job_plot_artifact` and `jo
 The monitor publishes `host_data.type` strings (from C `stats_type.st_name` and the schema), and analysis code treats those names as the contract.
 Intel IMC ordering, PMC priority, AMD (per-family `amd_x86_uncore_df_{rome,milan,genoa,turin}`, `amd_x86_rapl`; core counters in `host_cpu_hw`), ARM and Grace paths, and roofline nominal peaks must stay aligned with what the monitor can emit.
 
-The canonical Python references (`hpcperfstats/cursor-rules/monitor-analysis-architecture-sync.mdc`, [Analysis architectures](../reference/analysis-architectures.md)):
+The canonical Python references (`.claude/rules/monitor-analysis-architecture-sync.md`, [Analysis architectures](../reference/analysis-architectures.md)):
 
 - `hpcperfstats/dbload/lib/monitor_naming/canonical.py`: `INTEL_IMC_STATS_TYPES` and related type name sets; `monitor_naming/legacy.py` holds the legacy alias names that ingest and analysis read from older `host_data` rows and archives.
 - `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py`: peak tables and inference.

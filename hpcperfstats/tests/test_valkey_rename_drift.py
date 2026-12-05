@@ -47,13 +47,11 @@ _ALLOWED_PATHS = {
   # Vale vocabulary: the substitution rule that rewrites Redis to Valkey.
   ".vale/styles/HPC/Terms.yml",
   # Docs rule names Redis as a banned term in docs (use Valkey).
-  "hpcperfstats/cursor-rules/docs-structure-and-style.mdc",
-  "hpcperfstats/cursor-rules/operator-command-lessons-learned.mdc",
-  "hpcperfstats/cursor-rules/compose-operator-terminal-commands.mdc",
-  "hpcperfstats/cursor-rules/python-image-interpreter-contract.mdc",
-  # Copies of that rule text made by the Claude Code migration: the staged
-  # docs rule and the clause map, which quotes an excerpt of every rule unit.
-  "scripts/dev/claude-tree/dot-claude/rules/docs-structure-and-style.md",
+  ".claude/rules/docs-structure-and-style.md",
+  ".claude/skills/operator-commands/SKILL.md",
+  ".claude/rules/compose-operator-terminal-commands.md",
+  ".claude/rules/python-image-interpreter-contract.md",
+  # The clause map quotes an excerpt of every rule unit.
   "docs/history/cursor-rule-migration-map.tsv",
   # The rewordings and scope-change ledgers quote the same rule text.
   "docs/history/cursor-rule-migration-rewordings.tsv",
@@ -61,9 +59,9 @@ _ALLOWED_PATHS = {
   # The two allowlisted operator rules above were split by the migration into
   # the operator-commands skill references and a docs/history incidents record;
   # they keep the same historical anti-pattern names.
-  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/pipeline-python.md",
-  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/podman-compose.md",
-  "scripts/dev/claude-tree/dot-claude/skills/operator-commands/reference/valkey-rabbitmq.md",
+  ".claude/skills/operator-commands/reference/pipeline-python.md",
+  ".claude/skills/operator-commands/reference/podman-compose.md",
+  ".claude/skills/operator-commands/reference/valkey-rabbitmq.md",
   "docs/history/operator-command-incidents.md",
 }
 # Separate distributions / trees with their own history.

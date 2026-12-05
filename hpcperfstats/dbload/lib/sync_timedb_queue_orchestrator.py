@@ -5159,7 +5159,7 @@ def _rss_pressure_log(
   Emit one ``queue_orchestrator <kind>`` INFO, at most once per interval.
 
   Suppressed emissions are counted and reported as ``suppressed_n=`` on the
-  next line of the same kind (``sync-timedb-anti-log-spam.mdc``).
+  next line of the same kind (``.claude/rules/sync-timedb-anti-log-spam.md``).
 
   Args:
     kind (str): Token such as ``rss_hold`` or ``rss_release``.

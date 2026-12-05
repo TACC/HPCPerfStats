@@ -22,7 +22,7 @@ per ``ingest_coverage_sweep_interval_s``. A sweep:
 
 Per-host freshness comes from listend's ``ingest_rotation:v1:{fqdn}`` record
 (:func:`derive_host_status`), never from a fixed hours setting
-(``raw-segment-rotation-freshness-contract.mdc``). The web payload
+(``.claude/rules/raw-segment-rotation-freshness-contract.md``). The web payload
 (``admin_monitor_ingest_coverage``) reads only these Valkey keys.
 
 The heartbeat ``ingest_coverage:v1:sweep`` is written at sweep start, every

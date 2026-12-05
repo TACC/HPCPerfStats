@@ -26,7 +26,7 @@ series, and folds the job value with the sentinel rules:
 The row reductions (per-sample states, the per-host bucket fold and the
 interior fill) run in the baked Codon kernels when ``codon_metrics
 status=enabled``; the ``_np_*`` functions here are their NumPy twins (host
-``.venv`` and parity tests, ``codon-python-parity-contract.mdc``).
+``.venv`` and parity tests, ``.claude/rules/codon-python-parity-contract.md``).
 
 Per-sample sums outside the fold (plots, Type Detail, peaks, the
 ``avg_cpuusage`` busy/idle sums) use the same sample states through

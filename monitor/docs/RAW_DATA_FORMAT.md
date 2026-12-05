@@ -7,7 +7,7 @@ What each individual metric means is in the companion
 
 The format is defined by the C code, not by this page. The sources that print it are listed in
 [Where the format is defined](#where-the-format-is-defined); the rule
-`monitor/cursor-rules/monitor-raw-data-format-docs.mdc` requires this page, the reader and the
+`.claude/rules/monitor/monitor-raw-data-format-docs.md` requires this page, the reader and the
 metrics reference to change in the same commit as any of them.
 
 ## Contents

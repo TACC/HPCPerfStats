@@ -72,4 +72,4 @@ Deep links fall back to the segment `index.html` (`services-conf/nginx-static-fi
 
 The Playwright Next-bundle check (third test in `test_bokeh_job_list_embed_browser_e2e.py`) needs `npm run build`, not `build:prod`, so `bokeh-playwright-smoke/index.html` is copied to `../hpcperfstats_site/static/frontend/`.
 The smoke route is a Next App Router page used only for regression testing.
-It is not linked from the production UI and is excluded from production deploy (`frontend-prod-test-build-boundary.mdc`).
+It is not linked from the production UI and is excluded from production deploy (`.claude/rules/frontend-prod-test-build-boundary.md`).

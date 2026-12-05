@@ -10,4 +10,4 @@ Rebuild with:
 
 - [Build Codon kernels](../../../../docs/how-to/develop/build-codon-kernels.md): bake, smoke gates, verify.
 - [Codon runtime model](../../../../docs/explanation/codon-runtime-model.md#update_metrics-kernels): what each kernel does and how threads call them.
-- Contract: `hpcperfstats/cursor-rules/update-metrics-columnar-codon-contract.mdc`.
+- Contract: `.claude/rules/update-metrics-columnar-codon-contract.md`.

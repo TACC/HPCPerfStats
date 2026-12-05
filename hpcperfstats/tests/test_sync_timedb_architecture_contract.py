@@ -557,12 +557,12 @@ def _prose_outside_backticks(text: str) -> str:
 
 
 def test_arch_sync_timedb_rules_have_no_redis_as_law():
-  """sync-timedb-*.mdc prose must not treat Redis as the live members/job bus."""
+  """sync-timedb-*.md prose must not treat Redis as the live members/job bus."""
   from pathlib import Path
 
-  rules_dir = Path(__file__).resolve().parents[1] / "cursor-rules"
+  rules_dir = Path(__file__).resolve().parents[2] / ".claude" / "rules"
   failures: list[str] = []
-  for path in sorted(rules_dir.glob("sync-timedb-*.mdc")):
+  for path in sorted(rules_dir.glob("sync-timedb-*.md")):
     prose = _prose_outside_backticks(path.read_text(encoding="utf-8")).lower()
     for phrase in _REDIS_AS_LAW_PHRASES:
       if phrase not in prose:

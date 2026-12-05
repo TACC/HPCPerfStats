@@ -49,7 +49,7 @@ The most used pages:
 
 ## Contributing
 
-Set up the checkout and the Cursor or Claude Code workspace with [Set up the agent workspace](docs/how-to/develop/set-up-the-agent-workspace.md).
+Set up the checkout and the Cursor or Claude Code workspace with [Set up the agent workspace](docs/how-to/develop/set-up-a-dev-environment.md).
 Follow [Run tests](docs/how-to/develop/run-tests.md) for the test workflows and [Documentation style](docs/reference/documentation-style.md) for docs.
 
 Developers and maintainers:

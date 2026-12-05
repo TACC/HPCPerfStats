@@ -32,7 +32,8 @@ _PRODUCT_GLOBS = (
   "services-conf/*.yaml",
   "scripts/*.sh",
   "scripts/lib/*.sh",
-  "hpcperfstats/cursor-rules/*.mdc",
+  ".claude/rules/*.md",
+  ".claude/skills/*/SKILL.md",
 )
 
 

@@ -48,7 +48,7 @@ export function useAdminMonitorSectionQuery<T>({
     error: error ? getErrorMessage(error, "Request failed") : null,
     initialLoading,
     sectionBusy,
-    /** @deprecated Prefer initialLoading / sectionBusy per interactive-ready-controls.mdc */
+    /** @deprecated Prefer initialLoading / sectionBusy per .claude/rules/interactive-ready-controls.md */
     loading: initialLoading || sectionBusy,
     refetch,
   };

@@ -1146,7 +1146,7 @@ def test_docker_compose_web_build_uses_hpcperfstats_full_target():
 
 
 # Operator-facing bind devices that must stay in docker-compose.yaml.example
-# (see docker-compose-settings-example-sync.mdc).
+# (see .claude/rules/docker-compose-settings-example-sync.md).
 _OPERATOR_SETTINGS_SHARED_BIND_DEVICES = (
   "device: /data/hpcperfstats_data/site_data",
   "device: /data/hpcperfstats_site/staticfiles",

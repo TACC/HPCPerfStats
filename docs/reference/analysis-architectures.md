@@ -4,7 +4,7 @@ This page describes how `hpcperfstats/analysis` metrics and plots handle each CP
 It is for analysis developers and for anyone checking why a metric is empty on one architecture.
 
 To add support for a new CPU, follow [Add a CPU type](../how-to/develop/add-a-cpu-type.md).
-The matching rule is `hpcperfstats/cursor-rules/monitor-analysis-architecture-sync.mdc`.
+The matching rule is `.claude/rules/monitor-analysis-architecture-sync.md`.
 
 ## Naming
 

@@ -144,7 +144,7 @@ def apply_golden_prose_updates(node: Any) -> Any:
 
 
 # Roofline log axes label ticks as plain decimals
-# (``new_plain_log_tick_formatter``, no-scientific-notation-web.mdc); the
+# (``new_plain_log_tick_formatter``, .claude/rules/no-scientific-notation-web.md); the
 # capture used Bokeh's default ``LogTickFormatter``. Only that exact
 # formatter object is mapped back; every other value is still compared.
 GOLDEN_LOG_TICK_FORMATTER = {"type": "object", "name": "LogTickFormatter"}

@@ -95,7 +95,7 @@ The package is `hpcperfstatsd` and the systemd unit is `hpcperfstats.service`.
 ### Set a one-off Release
 
 The spec line is `Release: %{?hpc_release}%{!?hpc_release:1}%{?dist}`.
-The committed number is the fleet release for every cluster; it changes only for a user-approved production release (`cursor-rules/monitor-version-and-packaging.mdc`).
+The committed number is the fleet release for every cluster; it changes only for a user-approved production release (`.claude/rules/monitor/monitor-version-and-packaging.md`).
 
 For a one-off build (debug, canary, a node that needs a higher release), use one of:
 

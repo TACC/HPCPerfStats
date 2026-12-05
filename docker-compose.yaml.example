@@ -2,7 +2,7 @@
 #
 # Operators: cp this file to docker-compose.yaml (gitignored).
 # Any operator-facing change must update this .example in the same task —
-# see hpcperfstats/cursor-rules/docker-compose-settings-example-sync.mdc.
+# see .claude/rules/docker-compose-settings-example-sync.md.
 #
 # Entry point: include docker-compose.defaults.yaml. podman-compose loads this
 # file first and the included files after it: list keys here (ports, volumes)

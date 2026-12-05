@@ -13,7 +13,7 @@ Cutover deletes the include line, and `db` becomes PG18 under the same name, ali
 
 ## Prerequisites
 
-- The image and service facts in [Compose services](../../reference/compose-services.md#db-image) and the contract rule `hpcperfstats/cursor-rules/postgres-custom-image-and-migrate-contract.mdc`.
+- The image and service facts in [Compose services](../../reference/compose-services.md#db-image) and the contract rule `.claude/rules/postgres-custom-image-and-migrate-contract.md`.
 - A root shell in the checkout that holds `docker-compose.yaml`.
   Every block runs there, with `podman-compose -p hpcperfstats` and no `-f`.
 - A `web` image built from code whose `0001_initial` and model declare `host_data.value`, `delta` and `arc` as `double precision`: Phase B migrates from that image.
@@ -596,4 +596,4 @@ You can delete the state file `/hpcperfstats/pg18_migrate/state.json` after cuto
 - [Compose services: db image](../../reference/compose-services.md#db-image)
 - [Upgrade the stack](upgrade-the-stack.md#upgrade-the-timescale-catalog-on-postgresql-15)
 - `docker-compose.pg15-primary.yaml`, `scripts/pg18_host_data_chunk_copy.py`, `scripts/pg18_relational_copy.sh`, `scripts/pg18_write_primary_marker.sh`, `scripts/rebuild_full_site.sh`
-- `hpcperfstats/cursor-rules/postgres-custom-image-and-migrate-contract.mdc`
+- `.claude/rules/postgres-custom-image-and-migrate-contract.md`

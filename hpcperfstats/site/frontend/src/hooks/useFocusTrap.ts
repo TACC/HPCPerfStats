@@ -21,7 +21,7 @@ function listFocusable(container: HTMLElement | null): HTMLElement[] {
 
 /**
  * Keeps Tab / Shift+Tab focus inside `containerRef` while `active` is true.
- * Only traps when focus is already inside the panel (interactive-ready-controls.mdc).
+ * Only traps when focus is already inside the panel (.claude/rules/interactive-ready-controls.md).
  */
 export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,

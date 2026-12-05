@@ -63,7 +63,7 @@ from pathlib import Path
 from types import ModuleType
 
 CHECKOUT = Path(__file__).resolve().parents[2]
-STAGED = CHECKOUT / "scripts" / "dev" / "claude-tree" / "dot-claude"
+STAGED = CHECKOUT / ".claude"
 PRE_DIR = (
   CHECKOUT / "test_runs" / "claude-only-dev-install" / "reduction" / "pre"
 )

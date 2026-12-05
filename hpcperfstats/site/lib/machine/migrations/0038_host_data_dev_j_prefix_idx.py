@@ -2,7 +2,7 @@
 
 Large hypertables: create the index with ``statement_timeout = 0`` (this
 migration) via a one-shot ``migrate`` with ``web`` stopped when startup migrate
-would exceed restart budgets (see ``startup-migration-bounded-work.mdc``).
+would exceed restart budgets (see ``.claude/rules/startup-migration-bounded-work.md``).
 """
 
 from django.db import migrations, models

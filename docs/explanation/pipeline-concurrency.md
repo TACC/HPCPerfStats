@@ -370,7 +370,7 @@ The store prevents that:
 - Stalls and timeouts raise `ArchiveMembersPopulateStalledError`.
 
 When populate cannot read a sealed archive, the winner classifies the failure once (`zstd -t` vs tar stream) and sets store `archive_day_ingest_skip`, and all workers skip tar-append duplicate-check for that day, with no parallel per-worker point lookups.
-Ingest never runs local sealed scans (`sync-timedb-ingest-pool-io-coordination.mdc`).
+Ingest never runs local sealed scans (`.claude/rules/sync-timedb-ingest-pool-io-coordination.md`).
 `populate_degraded` without a day skip raises `ArchiveMembersStoreUnavailableError`, with no local zstd fallthrough.
 The ingest lookup path has no zstd decompress timeout, and `sync_timedb` hard-fails mid-ingest duplicate-check on a non-transient populate contract failure (`sys.exit(1)`, so supervisord restarts it).
 Ingest member scans, seal and decompress all run plain zstd (no `nice`/`ionice`).

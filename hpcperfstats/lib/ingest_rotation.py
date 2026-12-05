@@ -12,7 +12,7 @@ rotation to ``ingest_rotation:v1:{fqdn}`` and keeps the newest
 line (``read_stats_file_tail_identity``), the same clock as ``host_data.time``.
 The ingest coverage sweeper compares it with the host's newest ``host_data``
 sample to tell "everything closed is ingested" from a real ingest backlog
-(``raw-segment-rotation-freshness-contract.mdc``).
+(``.claude/rules/raw-segment-rotation-freshness-contract.md``).
 
 Attributes:
   INGEST_ROTATION_KEY_PREFIX: Valkey list key prefix before the FQDN.

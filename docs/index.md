@@ -28,7 +28,7 @@ Solve one task on a running site or in the checkout.
 
 ### Develop in the checkout
 
-- [Set up the agent workspace](how-to/develop/set-up-the-agent-workspace.md)
+- [Set up the agent workspace](how-to/develop/set-up-a-dev-environment.md)
 - [Run tests](how-to/develop/run-tests.md)
 - [Run `sync_timedb` benchmarks](how-to/develop/run-sync-timedb-benchmarks.md)
 - [Diagnose `update_metrics`](how-to/develop/diagnose-update-metrics.md)

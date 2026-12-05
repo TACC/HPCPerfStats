@@ -213,7 +213,7 @@ def format_log_prefix() -> str:
   Return ``[script:role]``, defaulting unset role to ``main``.
 
   Always includes a role segment so operators never see a bare ``[script]``
-  prefix from ``log_print`` (``process-title-and-pool-labels.mdc``).
+  prefix from ``log_print`` (``.claude/rules/process-title-and-pool-labels.md``).
 
   Returns:
     str: Bracketed ``[script_name:role]`` prefix for the current context.

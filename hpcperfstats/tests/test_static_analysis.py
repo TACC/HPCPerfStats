@@ -15,7 +15,6 @@ _RUFF = _VENV_BIN / "ruff"
 _VULTURE = _VENV_BIN / "vulture"
 _RUFF_FORMAT_PATHS = [
   "hpcperfstats",
-  "cursor-hooks",
   "scripts",
   "services-conf",
   "hpcperfstats-tools",

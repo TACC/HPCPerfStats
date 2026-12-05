@@ -95,4 +95,4 @@ To capture one dump for debugging:
 
 - [Compose services: rabbitmq](../../reference/compose-services.md#rabbitmq)
 - [Upgrade the stack](upgrade-the-stack.md#recreate-the-broker-after-a-config-change)
-- `hpcperfstats/cursor-rules/rabbitmq-memory-cgroup-contract.mdc`
+- `.claude/rules/rabbitmq-memory-cgroup-contract.md`

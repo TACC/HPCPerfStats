@@ -2,7 +2,6 @@
 # resolve SITE_GIT_COMMIT via git rev-parse. hpcperfstats-base strips .git after
 # COPY . . so the runtime image does not retain history.
 .gitignore
-.cursor
 .venv
 venv
 __pycache__/
@@ -38,7 +37,7 @@ hpcperfstats-tools/
 # Pytest trees (hpcperfstats/tests, site/lib/machine/tests, tests/pipeline_e2e, …)
 **/tests/
 
-# Local agent/CI test run logs and scratch (see test-runs-output-directory.mdc)
+# Local agent/CI test run logs and scratch (see .claude/skills/test-runs-output-directory/SKILL.md)
 test_runs/
 
 # Pytest entrypoints outside tests/ directories
@@ -60,15 +59,11 @@ hpcperfstats/site/frontend/README.md
 # Agent, docs, and local dev-only files (not runtime in container image).
 # ---------------------------------------------------------------------------
 
-# Cursor agent rules (.cursor/ excluded above)
-hpcperfstats/cursor-rules/
-cursor-hooks/
-**/*.mdc
-
 # Claude Code config, live plans and unlazy scopes; dev helpers, setup checker
 # and the staged .claude tree under scripts/dev/
 .claude/
 CLAUDE*.md
+CLAUDE*.md.example
 .plans/
 .unlazy/
 .unlazy-retired/

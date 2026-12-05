@@ -22,7 +22,7 @@ export function useJobMonitorQuery(days?: number) {
     error: error ? getErrorMessage(error, "Unable to load job monitor data.") : null,
     initialLoading,
     tableBusy,
-    /** @deprecated Prefer initialLoading / tableBusy per interactive-ready-controls.mdc */
+    /** @deprecated Prefer initialLoading / tableBusy per .claude/rules/interactive-ready-controls.md */
     loading: initialLoading,
     fetching: isFetching,
     refetch,

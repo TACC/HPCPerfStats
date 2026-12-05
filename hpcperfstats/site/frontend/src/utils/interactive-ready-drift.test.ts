@@ -147,7 +147,7 @@ describe("interactive-ready drift guard", () => {
     expect(globalsCss).toMatch(/bokeh-plot-unavailable/);
     expect(globalsCss).toMatch(/display:\s*none\s*!important/);
     const designRule = readFileSync(
-      join(SRC_ROOT, "../../../cursor-rules/design-focused-spa-ux.mdc"),
+      join(SRC_ROOT, "../../../../.claude/rules/design-focused-spa-ux.md"),
       "utf8",
     );
     expect(designRule).toMatch(/previewMode/);
@@ -177,7 +177,7 @@ describe("interactive-ready drift guard", () => {
     const rule = readFileSync(
       join(
         SRC_ROOT,
-        "../../../cursor-rules/interactive-ready-controls.mdc",
+        "../../../../.claude/rules/interactive-ready-controls.md",
       ),
       "utf8",
     );

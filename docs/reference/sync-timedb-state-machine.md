@@ -7,8 +7,8 @@ It is for `sync_timedb` developers and for operators doing root-cause analysis o
 
 The state machine keeps two invariants:
 
-- INV-NEG (`sync-timedb-queue-orchestrator-contract.mdc`): every negative flag has a clear on the success path, a bounded retry that does not depend on the gated action, and a terminal resolution that lets the day close.
-- INV-COPY (`sync-timedb-lock-and-archive-contract.mdc`): at every instant every byte of every closed raw file exists in the raw file, in a sealed member proven by the sealed member map, or in an unchanged open tar.
+- INV-NEG (`.claude/rules/sync-timedb-queue-orchestrator-contract.md`): every negative flag has a clear on the success path, a bounded retry that does not depend on the gated action, and a terminal resolution that lets the day close.
+- INV-COPY (`.claude/rules/sync-timedb-lock-and-archive-contract.md`): at every instant every byte of every closed raw file exists in the raw file, in a sealed member proven by the sealed member map, or in an unchanged open tar.
 
 `hpcperfstats/tests/test_sync_timedb_state_doc_registry.py` keeps this page honest.
 It runs `scripts/sync_timedb_state_inventory.py` (an AST walk of `hpcperfstats/dbload/**`) and fails when a registry kind, shard field, job kind, inventoried value or gate site is missing from this page.

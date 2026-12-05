@@ -1,6 +1,6 @@
 """Registry of Codon / CPython twin implementations and the tests that compare them.
 
-Rule: ``codon-python-parity-contract.mdc``. Codon is canonical on the 3.14t
+Rule: ``.claude/rules/codon-python-parity-contract.md``. Codon is canonical on the 3.14t
 pipeline; the CPython / NumPy twin is the reference oracle. Every behaviour has
 a row here naming both sides and at least one test that runs both on the same
 input. The guards below fail when a Codon export, a NumPy reference, or a new
@@ -304,7 +304,7 @@ _ABI_EXPORT = re.compile(
 
 # Production modules allowed to call the CPython parse path directly: the
 # boot-disabled (no baked .so) branch of a Codon-first caller, or a listed
-# exception in codon-python-parity-contract.mdc.
+# exception in .claude/rules/codon-python-parity-contract.md.
 CPYTHON_PARSE_CALLERS = {
   "hpcperfstats/dbload/lib/sync_timedb_parsing.py",
   "hpcperfstats/dbload/lib/sync_timedb_sample_ingest.py",
@@ -392,7 +392,7 @@ def test_cpython_parse_callers_are_allowlisted() -> None:
         found.add(rel)
   assert found <= CPYTHON_PARSE_CALLERS, (
     "New CPython parse call sites must go Codon-first (or be added as an "
-    f"exception in codon-python-parity-contract.mdc): {found - CPYTHON_PARSE_CALLERS}"
+    f"exception in .claude/rules/codon-python-parity-contract.md): {found - CPYTHON_PARSE_CALLERS}"
   )
 
 

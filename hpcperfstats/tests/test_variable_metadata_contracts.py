@@ -99,7 +99,7 @@ def test_generated_monitor_metadata_header_references_authoritative_rule_path():
   )
   gen_text = _read_text(gen_path)
   out_text = _read_text(out_path)
-  expected = "HPCPerfStats/hpcperfstats/cursor-rules/variable-metadata-monitor-contract.mdc"
+  expected = ".claude/rules/variable-metadata-monitor-contract.md"
   assert expected in gen_text
   assert expected in out_text
 

@@ -12,7 +12,7 @@ mkdir -p "$TEST_RUNS"
 
 if [[ ! -x "$PYTHON" ]]; then
   echo "Missing venv interpreter: $PYTHON" >&2
-  echo "Create/repair per workspace-layout-and-python-env.mdc" >&2
+  echo "Create/repair per .claude/rules/workspace-layout-and-python-env.md" >&2
   exit 1
 fi
 
@@ -36,7 +36,7 @@ Usage:
 
 Logs to: <checkout>/test_runs/day-close-loop-regression-battery-<timestamp>.log
 
-Mandatory before closing any sync_timedb ingest/archive stall fix (sync-timedb-change-regression-gate.mdc).
+Mandatory before closing any sync_timedb ingest/archive stall fix (.claude/rules/sync-timedb-change-regression-gate.md).
 Slice 4+: queue orchestrator + job:v1 + B-09 predicate architecture (supervisor/janitor B
 tests removed from this battery).
 EOF

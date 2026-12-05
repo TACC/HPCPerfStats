@@ -1,6 +1,6 @@
 /**
  * Maps normalized request path + HTTP method to Orval-generated Zod response schemas.
- * Update when OpenAPI adds endpoints (see openapi-orval-sync.mdc).
+ * Update when OpenAPI adds endpoints (see .claude/rules/openapi-orval-sync.md).
  */
 import type { z } from "zod";
 import {
@@ -77,7 +77,7 @@ const EXACT_RESPONSE_SCHEMAS: Record<string, ZodSchema> = {
   "GET /api/pub/cluster-dashboard/": PubClusterDashboardRetrieveResponse,
 };
 
-/** Exposed for wiring drift tests (frontend-stack-wiring-contract.mdc). */
+/** Exposed for wiring drift tests (.claude/rules/frontend-stack-wiring-contract.md). */
 export const EXACT_RESPONSE_SCHEMA_ROUTES = Object.keys(EXACT_RESPONSE_SCHEMAS);
 
 export function resolveResponseSchema(method: string, url: string): ZodSchema | null {

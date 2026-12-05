@@ -1,6 +1,6 @@
 """Tests for the staged Claude Stop gate, plan-write checks and unlazy Stop gate.
 
-Modules under test live in ``scripts/dev/claude-tree/dot-claude/hooks/`` (installed as
+Modules under test live in ``.claude/hooks/`` (installed as
 ``.claude/hooks/``): ``hook_stop.run_stop``, ``hook_plan_checks.plan_write_issues``
 and ``unlazy_stop_gate.py``, plus ``dot-claude/scripts/unlazy_scopes.mjs``. Every test builds a
 throwaway project (rules, skills, ledger JSONL rows written directly in the documented format)
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 CHECKOUT = Path(__file__).resolve().parents[2]
-STAGED = CHECKOUT / "scripts" / "dev" / "claude-tree" / "dot-claude"
+STAGED = CHECKOUT / ".claude"
 HOOKS = STAGED / "hooks"
 sys.path.insert(0, str(HOOKS))
 

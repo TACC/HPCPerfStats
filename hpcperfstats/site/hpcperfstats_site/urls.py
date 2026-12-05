@@ -12,7 +12,7 @@ published tmpfs copy at ``/srv/static`` (not the disk staging volume).
 Production **proxy** nginx forwards only an explicit allowlist of URL prefixes
 to Gunicorn (same file). When adding a new **top-level** path here, extend that
 allowlist or browsers will see **404** from nginx before Django runs. Project
-rule: ``hpcperfstats/cursor-rules/nginx-django-route-allowlist-sync.mdc``.
+rule: ``.claude/rules/nginx-django-route-allowlist-sync.md``.
 
 Attributes:
   urlpatterns: Root routes (API include, auth, CSP reports, health).

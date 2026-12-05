@@ -1,4 +1,4 @@
-"""Tests for the staged Claude Code project hooks (claude-tree/dot-claude/hooks).
+"""Tests for the staged Claude Code project hooks (.claude/hooks).
 
 Each hook test builds a throwaway project (``.claude/rules``, a monitor rule,
 skills, the hook modules copied into ``.claude/hooks``) and runs the entry
@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 CHECKOUT = Path(__file__).resolve().parents[2]
-STAGED = CHECKOUT / "scripts" / "dev" / "claude-tree" / "dot-claude"
+STAGED = CHECKOUT / ".claude"
 HOOKS_SRC = STAGED / "hooks"
 C1_MODULES = ("hpc_claude_hooks", "hook_rules", "hook_ledger", "hook_gate")
 SYSTEM_PY = "/usr/bin/python3"

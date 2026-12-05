@@ -3606,7 +3606,7 @@ def _sealed_archive_members_via_store_or_scan(
   members the sealed archive does not have. When a sibling tar exists, read
   the sealed archive directly so the comparison sees real sealed bytes. The
   ingest hot path does not call this helper, so the single-flight guarantee
-  in ``sync-timedb-ingest-pool-io-coordination.mdc`` is unaffected.
+  in ``.claude/rules/sync-timedb-ingest-pool-io-coordination.md`` is unaffected.
 
   Args:
     sealed_path (str): String for sealed path.
@@ -5433,7 +5433,7 @@ def build_remaining_raw_stats_by_daily_gz(
     by
   DB head-ingest readiness: not-yet-ingested closed segments still block
     ``.tar``
-  removal (see ``sync-timedb-db-before-archive-contract.mdc``).
+  removal (see ``.claude/rules/sync-timedb-db-before-archive-contract.md``).
 
   Files with no parseable first timestamp are omitted from the mapping and do
     not
@@ -10563,7 +10563,7 @@ def _seal_stage_heartbeat(tar_path: str, zst_path: str) -> Iterator[None]:
   grew since its last look: the temp ``.zst`` size, or the read+write byte
   counters (``/proc`` ``rchar`` + ``wchar``) of this thread or of a child
   process it started. It never kills, yields or times out anything
-  (``sync-timedb-no-timers.mdc``: a progress checkpoint, not a timer).
+  (``.claude/rules/sync-timedb-no-timers.md``: a progress checkpoint, not a timer).
   Without ``/proc`` only the temp ``.zst`` size counts.
 
   Args:

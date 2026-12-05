@@ -103,7 +103,7 @@ DESTINATIONS = {
   "dropped",
 }
 FILE_DESTINATIONS = {"rule", "skill", "docs-history", "doc"}
-_STAGED_CLAUDE = _REPO / "scripts/dev/claude-tree/dot-claude"
+_STAGED_CLAUDE = _REPO / ".claude"
 
 
 def _dest_path(dest_ref: str) -> Path:
@@ -116,7 +116,7 @@ def _dest_path(dest_ref: str) -> Path:
   if dest_ref.startswith(".claude/") and _STAGED_CLAUDE.is_dir():
     return _STAGED_CLAUDE / dest_ref.removeprefix(".claude/")
   if dest_ref == "CLAUDE.md" and _STAGED_CLAUDE.is_dir():
-    return _STAGED_CLAUDE.parent / "CLAUDE.md.staged"
+    return _STAGED_CLAUDE.parent / "CLAUDE.md"
   return _REPO / dest_ref
 
 

@@ -785,7 +785,7 @@ def test_0045_drops_duplicate_indexes_retrying_lock_then_raising():
   )
 
 
-# Guard patterns for migration-fail-closed-gates.mdc. NOTICE messages often
+# Guard patterns for .claude/rules/migration-fail-closed-gates.md. NOTICE messages often
 # contain ';' themselves, so the first pattern skips quoted strings.
 _NOTICE_THEN_RETURN = re.compile(
   r"RAISE\s+NOTICE(?:'[^']*'|[^;'])*;\s*RETURN\s*;", re.IGNORECASE
@@ -833,7 +833,7 @@ def test_notice_then_return_has_no_exponential_backtracking():
 
 
 def test_no_migration_soft_skips_required_work():
-  """Guard for migration-fail-closed-gates.mdc: a NOTICE followed by RETURN,
+  """Guard for .claude/rules/migration-fail-closed-gates.md: a NOTICE followed by RETURN,
   or an exception handler that only prints a NOTICE, lets Django record the
   migration applied with its work missing (hpcperfstats03 0032). Unmet gates
   must RAISE EXCEPTION so the migration stays unapplied and retries."""

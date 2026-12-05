@@ -12,7 +12,7 @@
  * ``scripts/sync-bokeh-vendor.mjs``, which also writes ``BOKEH_VENDOR_FILE``). That
  * matches the CDN Playwright path and keeps a single registered model graph.
  *
- * See ``bokeh-version-and-vendor-patch-upgrade.mdc``.
+ * See ``.claude/rules/bokeh-version-and-vendor-patch-upgrade.md``.
  */
 
 import { BOKEH_VENDOR_FILE } from "@/config/bokeh-vendor";

@@ -3,7 +3,7 @@
 This page shows monitor developers how to compile and test `hpcperfstatsd` for another CPU family with `scripts/cross_compile_test.sh`, using qemu-user and no root.
 Use it when a change compiles on a CPU family the build host is not.
 
-Run a foreign family only when it builds the changed code (policy: `monitor-dual-verify-cross-and-static.mdc`):
+Run a foreign family only when it builds the changed code (policy: `.claude/rules/monitor/monitor-dual-verify-cross-and-static.md`):
 
 - Skip aarch64 for x86-backend-only work, and skip x86_64 for `arm` CPU-backend-only work.
 - DCGM GPU code is multi-architecture, so a DCGM GPU diff still needs a foreign family.
