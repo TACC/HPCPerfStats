@@ -263,7 +263,7 @@ Entry fields: `kind`, `identity`, `attempt`, `reason`, `recorded_at`, `first_rec
 
 - Entries are upserted per kind and identity, with `readmit_at = now + backoff[cycle-1]` from `sync_dead_letter_readmit_backoff_s`; environment errors use `sync_dead_letter_env_backoff_s`.
 - Past the last cooldown the entry is `terminal=true`, and ingest or append raw is quarantined (`failure_class` `exhausted`, `code_fault` or `env_<type>`); a day_close terminal is an ERROR kept in the census.
-- A success ACK removes the entry.
+- A success ACK removes the entry; for `day_close`, a pass that ends `yielded`, `incomplete_raw` or `deferred_age` removes it too.
 - Legacy entries normalize to cycle 1.
 - Fill-skip reasons (`skip_cgroup_headroom`, `skip_budget_bytes`, `skip_file_cache_pressure`, `skip_fp`, `fp_refresh`) re-admit immediately (DE-21).
 - Cap: past `max_entries` (5000) only terminal entries are trimmed; live entries are kept and `WARN: queue dead letter over cap` is logged at most every 300 s.
