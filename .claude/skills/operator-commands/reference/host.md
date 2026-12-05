@@ -45,6 +45,14 @@ A detached placement ran `podman exec -d ... sh -c "$P >/tmp/place.log 2>&1"` wi
 | --- | --- |
 | Group the whole list before redirecting: `sh -c "{ $P; } >/tmp/x.log 2>&1"`, and end the list with an explicit `echo OK` / `echo FAIL` so the log always gets a verdict line; test that the success path writes the log | Append `>log` after `a && b || c`, or test only the failure branch of a detached block |
 
+## Anti-pattern - generated watch script with a continued `$( ... )` (hpcperfstats01 2026-12-04)
+
+A block wrote `/tmp/rv/merge_watch.sh` with `printf '%s\n' '...' >"$F"`, one argument per script line, and two of those lines were `'C=$(podman ps --format "{{.Names}}" \'` and `'  | grep -E "(^|[_-])pipeline([_-][0-9]+)?$" | head -n 1)'`. The same text passed `bash -n` and ran on the dev host, but on 01 `watch bash /tmp/rv/merge_watch.sh` printed `line 10: syntax error near unexpected token ')'`: the generated script's line continuation did not survive the paste.
+
+| Do | Don't |
+| --- | --- |
+| Resolve values such as the container name in the pasted block and write them into the generated script as a plain assignment (`"C=$C"`); give the generated script one complete command per line (short variables such as `L=`, `R=`, `P=` keep each line short), and run `bash -n "$F"` before `watch` starts it | Put a backslash continuation, a multi-line `$( ... )` or a regex ending in `$"` inside a `printf`-generated script |
+
 ## Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map)
 
 Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map):
