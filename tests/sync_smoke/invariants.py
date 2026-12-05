@@ -56,8 +56,9 @@ class InvariantContext:
     busy_kinds (frozenset[str] | None): Job kinds in the newest census
       ``busy=`` token (empty when the census showed none), or None when
       the log had no census line.
-    queues_changing (bool | None): Whether census queue counts changed over
-      the tier window, or None when unknown.
+    queues_changing (bool | None): Whether census queue counts changed after
+      the job store snapshot was written (over the whole tier window when
+      the facts have no snapshot mtime), or None when unknown.
   """
 
   prev_facts: dict | None = None

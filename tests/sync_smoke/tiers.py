@@ -366,6 +366,30 @@ class TierContext:
     first, last = self.census[0].tokens, self.census[-1].tokens
     return any(first.get(k) != last.get(k) for k in C.JOB_KINDS)
 
+  def queues_changed_after(self, since: float) -> bool | None:
+    """Return whether census queue counts changed after ``since``.
+
+    Args:
+      since (float): Epoch seconds, such as a snapshot's mtime.
+
+    Returns:
+      bool | None: True when two consecutive census lines newer than
+      ``since`` differ in any job kind's ``I/Q``; None with fewer than two
+      census lines in the window.
+
+    Examples:
+      >>> ctx(records=[]).queues_changed_after(0.0) is None  # doctest: +SKIP
+      True
+    """
+    if len(self.census) < 2:
+      return None
+    after = [r.tokens for r in self.census if r.ts.timestamp() > since]
+    return any(
+      a.get(k) != b.get(k)
+      for a, b in zip(after, after[1:], strict=False)
+      for k in C.JOB_KINDS
+    )
+
   @cached_property
   def busy_kinds(self) -> frozenset[str] | None:
     """Return the job kinds in the newest census ``busy=`` token.
@@ -2747,12 +2771,15 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
   Examples:
     >>> check_invariant_set(ctx(records=[], facts=None))  # doctest: +SKIP
   """
+  mtime = ((ctx.facts or {}).get("job_store") or {}).get("mtime")
   return check_invariants(
     ctx.facts or {},
     InvariantContext(
       prev_facts=None if ctx.restarted else ctx.prev_facts,
       busy_kinds=ctx.busy_kinds,
-      queues_changing=ctx.queues_changing,
+      queues_changing=ctx.queues_changing
+      if mtime is None
+      else ctx.queues_changed_after(float(mtime)),
     ),
   )
 

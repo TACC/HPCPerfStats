@@ -969,6 +969,18 @@ def test_invariants_get_previous_facts_and_census_context():
   assert busy == {"append", "discover"}
 
 
+def test_job_store_stale_judges_queue_change_after_the_snapshot():
+  stale = "SYNC-INVARIANT-JOB-STORE-STALE"
+  lines = [census(1), census(61, discover="1/0")]
+  lines += [census(t, discover="1/0") for t in (121, 181, 241)]
+  facts = {"job_store": {"present": True, "mtime": BASE + 66, "age_s": 237.0}}
+  quiet = run("SYNC-INVARIANT", make_ctx(lines, facts=facts))
+  assert sev(quiet, stale) == {"info"}
+  moved = lines[:3] + [census(t, discover="2/0") for t in (181, 241)]
+  out = run("SYNC-INVARIANT", make_ctx(moved, facts=facts))
+  assert sev(out, stale) == {"fail"}
+
+
 def test_indicators_absent():
   cid = "SYNC-INDICATORS-ABSENT"
   out = run(cid, make_ctx([census(1)]))
