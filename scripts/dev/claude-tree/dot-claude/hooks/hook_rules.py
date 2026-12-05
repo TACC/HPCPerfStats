@@ -61,7 +61,6 @@ PLAN_RULES = (
   "plan-template-enforcement",
   "compose-operator-terminal-commands",
   "deploy-ini-with-code-no-phase-zero",
-  "operator-command-lessons-learned",
   OPERATOR_SKILL,
 )
 OPERATOR_RE = re.compile(
@@ -71,7 +70,6 @@ OPERATOR_RE = re.compile(
 )
 OPERATOR_RULES = (
   "compose-operator-terminal-commands",
-  "operator-command-lessons-learned",
   OPERATOR_SKILL,
 )
 

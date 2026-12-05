@@ -45,11 +45,17 @@ def test_operator_census_uses_disk_sidecars_and_thread_titles():
   assert "[thread:populate-pool]" in stall
   assert "job:v1:queue:ingest" not in stall
   assert "redis-cli -n 1 ZCARD" not in stall
+  # The census guidance lives in the operator skill, not an always-read rule.
   rules_path = (
     root
-    / "hpcperfstats"
-    / "cursor-rules"
-    / "compose-operator-terminal-commands.mdc"
+    / "scripts"
+    / "dev"
+    / "claude-tree"
+    / "dot-claude"
+    / "skills"
+    / "operator-commands"
+    / "reference"
+    / "pipeline-python.md"
   )
   rules = rules_path.read_text()
   assert ".sync_timedb_job_store.json" in rules

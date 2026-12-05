@@ -759,24 +759,16 @@ def test_hook_frontmatter_parser_matches_yaml_staged_tree() -> None:
 
 
 def test_keyword_tables_name_real_rules() -> None:
-  bases = (
-    CHECKOUT / "hpcperfstats" / "cursor-rules",
-    CHECKOUT / ".claude" / "rules",
-    STAGED / "rules",
-  )
+  # Only the Claude tree counts: the cut-over deletes the .mdc trees, so a
+  # name that survives only there is a dead trigger.
   for row in hook_rules.KEYWORD_ROWS:
     for name in row.rules:
       if name == hook_rules.OPERATOR_SKILL:
         continue
-      stem = name.split("/")[-1]
-      if name.startswith("monitor/"):
-        cands = [CHECKOUT / "monitor" / "cursor-rules" / (stem + ".mdc")]
-        cands += [STAGED / "rules" / (name + ".md")]
-      else:
-        cands = [b / (stem + ".mdc") for b in bases] + [
-          b / (stem + ".md") for b in bases
-        ]
-      cands += [STAGED / "skills" / stem / "SKILL.md"]
+      cands = [
+        STAGED / "rules" / (name + ".md"),
+        STAGED / "skills" / name.split("/")[-1] / "SKILL.md",
+      ]
       assert any(c.is_file() for c in cands), (row.key, name)
 
 
