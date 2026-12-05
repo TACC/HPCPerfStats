@@ -2,6 +2,14 @@
 
 Reference for the `operator-commands` skill: Root shells on Vista / LS6 / Horizon nodes: unit and package names, build tools, debug shm, pasted Python and shell shapes, per-thread CPU. Read this file in full while a plan's `## Operator discovery` is `in progress`. Blocks keep their original command text: before pasting one, re-wrap any line over 68 characters and switch a `docker compose` form to `podman-compose -p hpcperfstats` (the rule `compose-operator-terminal-commands.md` is authoritative).
 
+## Anti-pattern - `!` inside double quotes in a pasted block (c317-016 2026-12-05)
+
+A per-reload RssAnon table built its awk program in double-quoted pieces such as `A="$A if (!b && s[i] >= r[k] - 5) b = v[i];"`. The operator's root shell is interactive, so bash history expansion replaced `!b`, `!a` and `!c` with the last commands starting with those letters (`beegfs-eventlistener.service disabled`, `alias python3=python3.9`, `cd hpcperfstats/monitor/`), and awk stopped with `syntax error`. The stub test missed it because a non-interactive `bash` has history expansion off.
+
+| Do | Don't |
+| --- | --- |
+| Keep `!` out of double-quoted text: write `b == 0` for `!b` and `x != y` only inside single quotes; test a block with `bash -i` (or `set -o history; set -H`) as well as with `sed 's/^/  /'` | `"... !b ..."`, `"... !=..."` or any `!word` inside `"..."` in a block a person pastes |
+
 ## Anti-pattern - multi-line `if … then … else … fi` in a long node block (c122-018 2026-11-21)
 
 A monitor correctness block wrapped prep and verify in `if timeout … $PREP …; then … else echo STOP …; fi`. After the copy and paste, bash reported `syntax error near unexpected token 'else'` and then `'fi'`, so nothing ran. The `else` branch's `echo "STOP prep failed rc=$?"` then ran on its own and printed the syntax error's status. The block also printed the `prep.log` tail and the newest fault report from an earlier run, which made the paste look like a real failed run. A compound statement fails as a whole when one of its lines is lost or altered in the copy. Artifact pickups by "newest file" read stale results.
