@@ -228,9 +228,16 @@ link_ok() {
 }
 
 check_isolated_commit() {
-  local entries entry lockmodule
+  local entries entry lockmodule hook
   link_ok git-isolated-commit isolated_commit.py || return 1
   link_ok git-isolated-push isolated_push.py || return 1
+  hook="$(git -C "$CHECKOUT" rev-parse --git-path hooks/pre-push \
+    2>/dev/null || true)"
+  [[ "$hook" == /* ]] || hook="${CHECKOUT}/${hook}"
+  if [[ -f "$hook" ]] && ! grep -q 'isolated_push.py' "$hook"; then
+    DETAIL="pre-push wrapper not installed: run git isolated-push install"
+    return 1
+  fi
   entries="$(git -C "$CHECKOUT" config --get-all isolated-commit.link \
     2>/dev/null || true)"
   for entry in "${LINK_ENTRIES[@]}"; do

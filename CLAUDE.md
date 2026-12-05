@@ -169,7 +169,9 @@ These override Claude Code defaults.
   snapshot. If HEAD moved and the paths overlap, it aborts without publishing. `--dry-run`
   runs the hooks without publishing. Ignored local files that hooks need are symlinked into
   slots via `git config --add isolated-commit.link <path>` (for example `hpcperfstats.ini`,
-  `hpcperfstats/site/frontend/node_modules`). Push with `git isolated-push`.
+  `hpcperfstats/site/frontend/node_modules`). Push with plain `git push`: `git isolated-push
+  install` makes the `pre-push` hook run the push hooks in a slot (redo it after `pre-commit
+  install`, which overwrites it).
 - The project Bash hook denies a plain `git commit` whenever pre-commit would stash;
   `ISOLATED_COMMIT_BYPASS=1` only when the user asks.
 

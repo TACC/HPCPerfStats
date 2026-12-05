@@ -157,9 +157,10 @@ Expected output: `true /data/podman/<USER>/storage /data/podman/<USER>/volumes`,
 ## 6. Commit helpers
 
 `pre-commit` stashes every unstaged change in the checkout while its hooks run, so an edit another agent or editor saves in that window can be lost.
-`git isolated-commit` runs the commit and its hooks in a worktree slot next to the checkout (`<WORKSPACE_ROOT>/.HPCPerfStats-commit-<N>`) and touches only the paths you name; `git isolated-push` is its push counterpart.
+`git isolated-commit` runs the commit and its hooks in a worktree slot next to the checkout (`<WORKSPACE_ROOT>/.HPCPerfStats-commit-<N>`) and touches only the paths you name.
+`git isolated-push install` replaces the `pre-push` hook with a wrapper that runs the pre-push hooks the same way, in a slot checked out at the pushed commit; you then push with plain `git push`.
 
-**Do:** from the checkout, link both helpers into `~/.local/bin` (which must be on `PATH`), and add the ignored files that hooks need inside a slot:
+**Do:** from the checkout, link both helpers into `~/.local/bin` (which must be on `PATH`), add the ignored files that hooks need inside a slot, and install the pre-push wrapper (after step 3, because `pre-commit install` overwrites it):
 
 ```bash
 mkdir -p ~/.local/bin
@@ -170,6 +171,7 @@ ln -s "$PWD/scripts/dev/isolated_push.py" \
 git config --add isolated-commit.link hpcperfstats.ini
 git config --add isolated-commit.link \
   hpcperfstats/site/frontend/node_modules
+git isolated-push install
 ```
 
 Point the helpers at the module that provides the session git lock, so concurrent sessions wait for each other (`check_dev_env.sh` stage 6 fails while it is unset on a host where `~/.claude/hooks/session_presence.py` is installed):
@@ -197,9 +199,11 @@ readlink -f ~/.local/bin/git-isolated-commit
 readlink -f ~/.local/bin/git-isolated-push
 command -v git-isolated-commit git-isolated-push
 git config --get-all isolated-commit.link
+git isolated-push status
 ```
 
-Expected output: `<WORKSPACE_ROOT>/HPCPerfStats/scripts/dev/isolated_commit.py` and `.../isolated_push.py`, then the two `~/.local/bin` paths, then a list that contains `hpcperfstats.ini` and `hpcperfstats/site/frontend/node_modules`.
+Expected output: `<WORKSPACE_ROOT>/HPCPerfStats/scripts/dev/isolated_commit.py` and `.../isolated_push.py`, then the two `~/.local/bin` paths, then a list that contains `hpcperfstats.ini` and `hpcperfstats/site/frontend/node_modules`, then `installed`.
+`stock` means a later `pre-commit install` replaced the wrapper; run `git isolated-push install` again.
 
 ## 7. Claude Code
 
