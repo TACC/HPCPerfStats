@@ -42,6 +42,8 @@ SKIP_DIR_NAMES = frozenset(
     "hpcperfstats.egg-info",
     "hpcperfstats_tools.egg-info",
     "test_runs",
+    ".unlazy",
+    ".unlazy-retired",
   }
 )
 

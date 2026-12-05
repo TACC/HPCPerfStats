@@ -753,15 +753,18 @@ def test_config_files_not_gitignored(root: ConfigRoot) -> None:
 
   Regression: the repo-wide ``lib/`` ignore silently dropped the vendored
   unlazy skill's ``scripts/lib/*.mjs`` from the commit, so every clone got
-  the skill without its library.
+  the skill without its library. The per-developer settings and the hook
+  ledger (``.claude/state/``) are gitignored on purpose and stay out.
   """
   subs = submodule_dirs(root.checkout)
+  local = (root.claude_dir / "settings.local.json", root.claude_dir / "state")
   files = [
     p.relative_to(root.checkout).as_posix()
     for p in root.claude_dir.rglob("*")
     if p.is_file()
     and not {"__pycache__", ".ruff_cache"} & set(p.parts)
     and not _inside(p, subs)
+    and not any(p.is_relative_to(q) for q in local)
   ]
   proc = subprocess.run(
     ["git", "check-ignore", "--no-index", "--stdin"],

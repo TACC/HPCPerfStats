@@ -143,6 +143,21 @@ def test_iter_python_files_skips_setuptools_build_copies(inv, tmp_path: Path):
   assert found == [Path("pkg/mod.py")]
 
 
+def test_iter_python_files_skips_unlazy_scopes(inv, tmp_path: Path):
+  """Regression: gitignored unlazy scope helpers failed the inventory gate.
+
+  Scope scripts under ``.unlazy/`` and ``.unlazy-retired/`` in the checkout
+  are local files, not repo code.
+  """
+  (tmp_path / "pkg").mkdir()
+  (tmp_path / "pkg" / "mod.py").write_text("x = 1\n")
+  for scope in (".unlazy/s/bin", ".unlazy-retired/s"):
+    (tmp_path / scope).mkdir(parents=True)
+    (tmp_path / scope / "check_source.py").write_text("def f(a): pass\n")
+  found = [p.relative_to(tmp_path) for p in inv.iter_python_files(tmp_path)]
+  assert found == [Path("pkg/mod.py")]
+
+
 def test_checker_fails_on_missing_args_or_hints(inv, tmp_path: Path):
   """Deliberately incomplete def fails signature and docstring checks."""
   pkg = tmp_path / "hpcperfstats" / "lib"
