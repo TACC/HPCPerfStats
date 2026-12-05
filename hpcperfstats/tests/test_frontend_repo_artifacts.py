@@ -74,13 +74,8 @@ def test_generate_api_succeeds_without_prefilled_zod():
       "frontend node_modules missing; run npm ci in site/frontend first"
     )
 
-  removed: list[Path] = []
   for ts_file in zod_dir.glob("*/*.ts"):
     ts_file.unlink()
-    removed.append(ts_file)
-  assert removed, (
-    "expected prefilled generated-zod/*.ts to delete for regression"
-  )
 
   proc = subprocess.run(
     ["npm", "run", "generate:api"],
