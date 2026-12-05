@@ -2204,6 +2204,48 @@ def test_day_close_clean_pass_clears_its_terminal_dead_letter(
   assert blocked is not cleared
 
 
+def test_day_close_clean_pass_keeps_a_live_dead_letter_cycle(
+  tmp_path, monkeypatch
+):
+  """A clean pass leaves a non-terminal day_close dead letter in place.
+
+  A day that errors on and off must keep climbing its cooldown cycles to
+  terminal so the deploy smoke flags it; only a stale terminal entry is
+  cleared by a cooperative outcome.
+  """
+  monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
+  root = str(tmp_path)
+  tar = str(tmp_path / "2026-10-19.tar")
+  jq.upsert_queue_dead_letter(
+    root, kind="day_close", identity=tar, attempt=5, reason="error"
+  )
+  assert not jq.terminal_dead_letters(root)
+  client = SyncTimedbJobStore("")
+  jq.reset_job_queue_script_cache_for_tests()
+  jq.enqueue_list_job(client, kind="day_close", identity=tar)
+  claim = jq.claim_list_job(
+    client, kind="day_close", owner_token="n:h:b:1", ttl_s=60, now_s=1000.0
+  )
+
+  class _Done:
+    def done(self):
+      return True
+
+    def result(self):
+      return "yielded"
+
+  qo._drain_day_close_ready(
+    client,
+    inflight={tar: _Done()},
+    leases={tar: claim},
+    archive_data_dir=root,
+  )
+  entry = jq.upsert_queue_dead_letter(
+    root, kind="day_close", identity=tar, attempt=5, reason="error"
+  )
+  assert entry is not None and int(entry["cycle"]) == 2
+
+
 def test_day_close_verify_failed_bumps_attempt(tmp_path, monkeypatch):
   """P0-7: verify_failed is a real error and must increment attempts."""
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
