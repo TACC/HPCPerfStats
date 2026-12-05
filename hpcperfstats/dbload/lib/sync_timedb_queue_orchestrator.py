@@ -7553,6 +7553,10 @@ def _drain_day_close_ready(
         tracker.record_yield_backoff(identity)
       else:
         saw_cooperative = True
+      # A clean pass shows the failure that dead-lettered the day is gone.
+      jq.remove_queue_dead_letter(
+        archive_data_dir, kind=jq.JOB_KIND_DAY_CLOSE, identity=identity
+      )
       _requeue_claimed_job_without_attempt_bump(
         client,
         claim=claim,

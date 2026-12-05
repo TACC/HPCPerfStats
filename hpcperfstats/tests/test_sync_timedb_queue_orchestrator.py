@@ -2153,6 +2153,57 @@ def test_day_close_failure_requeues(tmp_path, monkeypatch):
   )
 
 
+@pytest.mark.parametrize(
+  ("outcome", "cleared"),
+  [
+    ("yielded", True),
+    ("incomplete_raw", True),
+    ("deferred_age", True),
+    ("error", False),
+  ],
+)
+def test_day_close_clean_pass_clears_its_terminal_dead_letter(
+  tmp_path, monkeypatch, outcome, cleared
+):
+  """A clean cooperative pass drops a stale terminal day_close dead letter.
+
+  hpcperfstats02 2026-12-04: 2026-10-19.tar held a terminal entry (cycle 13,
+  reason error, recorded 2026-11-23) while its day close ran every 5 min and
+  yielded cleanly (discover and the append drain re-enqueue it), so the
+  deploy smoke failed SYNC-INVARIANT-DEAD-LETTER-TERMINAL on every run.
+  """
+  monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
+  root = str(tmp_path)
+  tar = str(tmp_path / "2026-10-19.tar")
+  for _ in range(20):
+    jq.upsert_queue_dead_letter(
+      root, kind="day_close", identity=tar, attempt=5, reason="error"
+    )
+  assert jq.dead_letter_blocked(root, kind="day_close", identity=tar)
+  client = SyncTimedbJobStore("")
+  jq.reset_job_queue_script_cache_for_tests()
+  jq.enqueue_list_job(client, kind="day_close", identity=tar)
+  claim = jq.claim_list_job(
+    client, kind="day_close", owner_token="n:h:b:1", ttl_s=60, now_s=1000.0
+  )
+
+  class _Done:
+    def done(self):
+      return True
+
+    def result(self):
+      return outcome
+
+  qo._drain_day_close_ready(
+    client,
+    inflight={tar: _Done()},
+    leases={tar: claim},
+    archive_data_dir=root,
+  )
+  blocked = jq.dead_letter_blocked(root, kind="day_close", identity=tar)
+  assert blocked is not cleared
+
+
 def test_day_close_verify_failed_bumps_attempt(tmp_path, monkeypatch):
   """P0-7: verify_failed is a real error and must increment attempts."""
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
