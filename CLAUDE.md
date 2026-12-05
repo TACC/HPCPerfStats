@@ -75,6 +75,10 @@ If they conflict, follow the stricter requirement.
   todos, verification, docs); waiting on a notification is not a reason to stop.
 - End a turn only when every remaining step is blocked on the user (a decision, an operator
   step, a commit) or on running work, and say which is which.
+- Ask, never list: every decision, choice, approval or fact you need from the user goes into
+  an AskUserQuestion call in the same turn, never into prose or a `## Waiting on` bullet.
+  A `## Waiting on` section lists only commands or deploys the user must run
+  (`- you: run <what>`) and work still running (`- running: <what>`).
 - For `/unlazy` work the Stop hook (`.claude/hooks/unlazy_stop_gate.py`, wrapping the unlazy
   skill's hook) blocks ending a turn while the session's bound scope has unmet gates or open
   dispatch waves, unless the final message shows the rest is not yours: it ends with a
