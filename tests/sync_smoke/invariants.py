@@ -212,6 +212,81 @@ def check_manifest_done_raw(
   return [_finding(name, "info", f"{checked} phase=done day(s) clean{extra}")]
 
 
+def check_verified_raw_stuck(
+  facts: dict, ctx: InvariantContext
+) -> list[Finding]:
+  """Fail when an age-eligible day's verified raw is not being deleted.
+
+  A day whose raw removal manifest lists verified entries not yet deleted
+  should delete them on its next day_close pass. The same or a larger
+  count at the previous tier means the day is stuck (hpcperfstats02
+  2026-10-19: 1507 verified raw files kept while the day lost every seal
+  slot). Fails when the oldest such day is stuck, since seal slots go to
+  the oldest waiting day first; warns when only newer days are, as they
+  can wait behind it.
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Supplies ``prev_facts``.
+
+  Returns:
+    list[Finding]: One ``VERIFIED-RAW-STUCK`` finding.
+
+  Examples:
+    >>> check_verified_raw_stuck({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "VERIFIED-RAW-STUCK"
+  sec, why = _section(facts, "manifests")
+  if sec is None:
+    return [_finding(name, "skipped", why)]
+  now = float(facts.get("collected_at") or 0.0)
+  min_age = _min_age_h(facts)
+  pending = {
+    r["day"]: r["verified_pending"]
+    for r in sec.get("not_done") or []
+    if r.get("verified_pending") and _day_age_eligible(r["day"], now, min_age)
+  }
+  if not pending:
+    return [_finding(name, "info", "no age-eligible day holds verified raw")]
+  if ctx.prev_facts is None:
+    return [
+      _finding(
+        name,
+        "n/a",
+        f"{len(pending)} day(s) hold verified raw; no previous tier",
+      )
+    ]
+  prev, why = _section(ctx.prev_facts, "manifests")
+  if prev is None:
+    return [_finding(name, "skipped", f"previous tier {why}")]
+  before = {
+    r["day"]: r.get("verified_pending") for r in prev.get("not_done") or []
+  }
+  stuck = {
+    d: n
+    for d, n in pending.items()
+    if isinstance(before.get(d), int) and n >= before[d]
+  }
+  if stuck:
+    days = sorted(stuck)[:SAMPLE_MAX]
+    return [
+      _finding(
+        name,
+        "fail" if min(pending) in stuck else "warn",
+        f"{len(stuck)} age-eligible day(s) kept their verified raw since "
+        f"the previous tier: {', '.join(f'{d} ({stuck[d]})' for d in days)}",
+        expected="verified raw deleted by the next day_close pass",
+        actual={d: {"now": stuck[d], "before": before[d]} for d in days},
+      )
+    ]
+  return [
+    _finding(
+      name, "info", f"{len(pending)} day(s) with verified raw, all shrinking"
+    )
+  ]
+
+
 def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
   """Warn when an age-eligible done day keeps both ``.tar`` and ``.tar.zst``.
 
@@ -728,6 +803,7 @@ INVARIANTS: tuple[
   tuple[str, Callable[[dict, InvariantContext], list[Finding]]], ...
 ] = (
   ("MANIFEST-DONE-RAW", check_manifest_done_raw),
+  ("VERIFIED-RAW-STUCK", check_verified_raw_stuck),
   ("TAR-ZST-DUAL", check_tar_zst_dual),
   ("APPEND-JOURNAL-STALE", check_append_journal_stale),
   ("SALVAGE-STALE", check_salvage_stale),

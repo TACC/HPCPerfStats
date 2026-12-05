@@ -512,7 +512,7 @@ REGISTRY: tuple[Component, ...] = (
   _role(
     "day-raw-removal",
     _STUCK,
-    _STUCK,
+    (*_STUCK, "SYNC-INVARIANT-VERIFIED-RAW-STUCK"),
     (ERR, "SYNC-INVARIANT-MANIFEST-DONE-RAW"),
   ),
   _role(

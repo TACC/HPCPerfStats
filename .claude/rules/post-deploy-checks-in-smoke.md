@@ -10,6 +10,7 @@ paths:
 # Post-deploy checks go in the deploy smoke
 
 Any check a change needs after commit, on deploy (log lines to watch, counters that must move, an outcome on a site), goes into the deploy smoke in the same change, or the change states why it cannot.
+The goal: the operator deploys hundreds of changes and reads one smoke report; no change leaves a step to remember and re-check by hand.
 
 Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory.
 
@@ -19,14 +20,15 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
    - pipeline log or state: a check in `tests/sync_smoke/tiers.py` (`CheckSpec`, a `tests/sync_smoke/components.py` entry, and `tests/sync_smoke/signatures.py` rows for any new line or token), graded at T0/T1/T2 by `tests/run_deploy_smoke.sh`;
    - web, API or SPA: a check in `tests/site_smoke/` (`tests/run_site_smoke.sh`).
 2. Each new check has a regression test with a failing case (`hpcperfstats/tests/test_sync_smoke_tiers.py`, or the site smoke tests).
-3. If it cannot be a smoke check, write `Smoke: not automatable - <REASON>` beside the manual step. Valid reasons: a one-off fact about one site's data (a named day, a file count) that no generic rule decides; the check needs write access or an operator action; the data is out of the smoke's reach (compute nodes, hosts outside the stack). "The operator can grep" is not a reason.
-4. A manual step that a smoke check covers names the check id instead of repeating the grep.
+3. A site-specific outcome (a named day, host, job or file count on one site) becomes the generic check that would catch the same failure on any site and on any day: "2026-10-19's 1507 raw files are deleted on hpcperfstats02" becomes "no age-eligible day keeps its verified raw from one tier to the next" (`SYNC-INVARIANT-VERIFIED-RAW-STUCK`). If the smoke does not capture the facts the check needs, extend the collector (`tests/sync_smoke/collect_facts.py`, `facts_schema.json`) in the same change.
+4. Only when no generic check can decide it, write `Smoke: not automatable - <REASON>` beside the manual step. Valid reasons: the check needs write access or an operator action; the data is out of the smoke's reach (compute nodes, hosts outside the stack). "One site's data", "the operator can grep" and "it is a one-off" are not reasons.
+5. A manual step that a smoke check covers is deleted; the plan todo names the check id instead.
 
 ## In plans
 
 The post-deploy todo (`operator-stall-verify-doc`, or another post-deploy verify todo) names its smoke check ids, or carries the `Smoke: not automatable` line.
 
-Example: the seal-slot order change adds `SYNC-STALL-SEAL-SLOT-ORDER` (fails when a newer day seals while an older day waits for a slot); the hpcperfstats02 outcome for one named day stays manual with `Smoke: not automatable - one site's named day`.
+Example: the seal-slot order change adds `SYNC-STALL-SEAL-SLOT-ORDER` (fails when a newer day seals while an older day waits for a slot) and `SYNC-INVARIANT-VERIFIED-RAW-STUCK` (fails when the oldest age-eligible day keeps its verified raw across tiers), which replaces the hand check of hpcperfstats02 2026-10-19.
 
 ## Overlap
 

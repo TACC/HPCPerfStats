@@ -737,7 +737,8 @@ def collect_manifests(archive_dir: str | None) -> dict:
 
   Returns:
     dict: ``present``, ``count``, ``by_phase``, ``not_done`` (day, phase,
-    mtime; capped), ``done_days`` (every phase=done day),
+    mtime, ``verified_pending`` or None past the parse budget; capped),
+    ``done_days`` (every phase=done day),
     ``done_checked``, ``done_unchecked``,
     ``done_raw_on_disk`` (day, raw_on_disk, verified_pending, sample;
     capped), ``budget_exhausted``; or ``skipped``.
@@ -796,8 +797,29 @@ def collect_manifests(archive_dir: str | None) -> dict:
     out["by_phase"][key] = out["by_phase"].get(key, 0) + 1
     if phase == "done":
       done.append((day, path, size, doc))
-    else:
-      not_done.append({"day": day, "phase": key, "mtime": mtime})
+      continue
+    if doc is None and size <= min(parse_left, MANIFEST_FULL_PARSE_MAX_BYTES):
+      parse_left -= size
+      doc, _reason = _load_json_capped(path, MANIFEST_FULL_PARSE_MAX_BYTES)
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    not_done.append(
+      {
+        "day": day,
+        "phase": key,
+        "mtime": mtime,
+        "verified_pending": (
+          sum(
+            1
+            for e in entries.values()
+            if isinstance(e, dict)
+            and e.get("status") == "verified"
+            and e.get("deleted") is not True
+          )
+          if isinstance(entries, dict)
+          else None
+        ),
+      }
+    )
   out["not_done"], out["not_done_truncated"] = _capped(not_done)
   out["done_days"] = sorted(d for d, _p, _s, _doc in done)
   stat_left = MANIFEST_STAT_BUDGET

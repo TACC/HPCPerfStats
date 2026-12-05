@@ -192,7 +192,8 @@
                 "properties": {
                   "day": {"$ref": "#/$defs/day"},
                   "phase": {"type": "string"},
-                  "mtime": {"type": "number"}
+                  "mtime": {"type": "number"},
+                  "verified_pending": {"type": ["integer", "null"], "description": "verified raw entries not yet deleted; null past the parse budget"}
                 }
               }
             },

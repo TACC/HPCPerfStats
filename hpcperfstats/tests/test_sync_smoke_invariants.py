@@ -115,6 +115,19 @@ def _fire_manifest_done_raw(root):
   return {}, "fail"
 
 
+def _fire_verified_raw_stuck(root):
+  """hpcperfstats02 2026-10-19: verified raw kept across tiers."""
+  raw = touch(root / "archive" / "h1.cluster" / "1767225601")
+  write_json(
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
+    {
+      "phase": "verification_complete",
+      "entries": {str(raw): {"path": str(raw), "status": "verified"}},
+    },
+  )
+  return {"prev": "same"}, "fail"
+
+
 def _fire_tar_zst_dual(root):
   touch(root / "daily" / "2026-01-01.tar")
   return {}, "warn"
@@ -193,6 +206,7 @@ def _fire_persistence_reset(root):
 
 FIRE = {
   "MANIFEST-DONE-RAW": _fire_manifest_done_raw,
+  "VERIFIED-RAW-STUCK": _fire_verified_raw_stuck,
   "TAR-ZST-DUAL": _fire_tar_zst_dual,
   "APPEND-JOURNAL-STALE": _fire_append_journal_stale,
   "SALVAGE-STALE": _fire_salvage_stale,
@@ -231,6 +245,45 @@ def test_invariant_fires_on_crafted_tree(healthy, name):
     if f.id != PREFIX + name and f.severity in ("warn", "fail")
   ]
   assert others == []
+
+
+def _verified_manifest(root, n):
+  entries = {
+    f"/r/{i}": {"path": f"/r/{i}", "status": "verified"} for i in range(n)
+  }
+  write_json(
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
+    {"phase": "verification_complete", "entries": entries},
+  )
+
+
+def test_verified_raw_stuck_passes_when_the_count_falls(healthy):
+  _verified_manifest(healthy, 3)
+  prev = collect_tree(healthy)
+  _verified_manifest(healthy, 1)
+  facts = collect_tree(healthy)
+  ctx = inv.InvariantContext(prev_facts=prev)
+  assert _severity(inv.check_invariants(facts, ctx), "VERIFIED-RAW-STUCK") == (
+    "info"
+  )
+  assert _severity(inv.check_invariants(facts), "VERIFIED-RAW-STUCK") == "n/a"
+
+
+def test_verified_raw_stuck_warns_when_only_a_newer_day_waits(healthy):
+  _verified_manifest(healthy, 3)
+  newer = healthy / "archive" / ".sync_timedb_day_raw_removal"
+  write_json(
+    newer / "2026-01-02.json",
+    {
+      "phase": "verification_complete",
+      "entries": {"/r/x": {"path": "/r/x", "status": "verified"}},
+    },
+  )
+  prev = collect_tree(healthy)
+  _verified_manifest(healthy, 1)
+  ctx = inv.InvariantContext(prev_facts=prev)
+  findings = inv.check_invariants(collect_tree(healthy), ctx)
+  assert _severity(findings, "VERIFIED-RAW-STUCK") == "warn"
 
 
 def test_tar_zst_dual_not_applicable_when_tars_are_kept(healthy):
