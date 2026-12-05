@@ -39,6 +39,7 @@ When editing files that affect authentication, authorization, browser security h
 5. Injection: ORM preferred; parameterized SQL only; template/HTML from user input avoided or escaped.
 6. Rate / size: Large bodies and expensive queries need limits (nginx + app where applicable).
 7. Tests: Add or extend assertions for status codes, auth failures, and security-sensitive headers when behavior changes.
+8. Django: Apply Django's security best practices (e.g., CSRF protection, SQL injection protection, XSS prevention).
 
 ## Invariants (never break without a security review)
 

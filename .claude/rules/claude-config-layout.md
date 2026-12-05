@@ -34,17 +34,31 @@ The workspace root is the directory that contains both `.venv/` and `HPCPerfStat
 
 ## Rule changes without silent drift
 
+Container rules (`.claude/rules/*.md`):
+
+- Analyze chats, transcripts, or conversation history for rule candidates only when the user explicitly asks. Do not run this process on any schedule, on Mondays, or without a direct user request.
+- Do not create or edit any rule file until the user explicitly approves the specific text and target path.
+- Prefer evidence from multiple chats in the chosen scope when claiming a recurring pattern (three is a strong bar; one-off issues are usually not worth a rule).
+- For high-impact rules (safety, data loss, destructive commands), require either multiple incidents with material risk, or one severe incident with a clear preventive rule.
+- If adding a new rule, include a one-line reason an update was insufficient.
+- Prefer safety and correctness over style-only guidance.
+
+Monitor rules (`.claude/rules/monitor/*.md`):
+
 - To find rule candidates, look at recent coding sessions, error patterns, or newly created files, and identify recurring patterns (e.g., naming conventions, file structures, API handling) that lack a rule.
-- Propose before writing: draft the rule text and placement (new file vs extend existing); do not write to `.claude/rules/` until the user approves, unless the user explicitly asked to create or update rules in the current message (then implement that request directly).
+- Propose before writing: draft the rule text and placement (new file vs extend existing); do not write to `.claude/rules/monitor/` until the user approves, unless the user explicitly asked to create or update rules in the current message (then implement that request directly).
 - Modify existing rules when outdated or conflicting, again only after approval, except when the user explicitly directed the change in chat.
 - Proactively identify rule candidates when a pattern clearly emerges from chats, even if the user does not explicitly ask to "Make a rule".
-- Treat a pattern as actionable when the same class of issue/request appears in at least 3 recent chats or repeatedly causes rework.
-- Prefer narrow, single-purpose rules over broad catch-all rules.
-- Before creating a new rule, check for overlap with existing rules and extend or refine current rules when possible.
+- Favor rules when the same issue appears at least 3 times or causes rework (failed CI, wrong flag, contract risk).
 - Ask for explicit user approval before creating any new rule (waived when the user clearly instructs creation in the current turn).
 - Ask for explicit user approval before modifying any existing rule (waived when the user clearly instructs updates in the current turn).
-- After proposing a rule from chat patterns, summarize what pattern triggered it and what behavior the rule enforces.
 - When the user says "Make a rule", analyze the previous chat context and generate a rule, then ask the user to save it.
+
+Both trees:
+
+- Prefer narrow, single-purpose rules over broad catch-all rules.
+- Before creating a new rule, check for overlap with existing rules and extend or refine current rules when possible.
+- After proposing a rule from chat patterns, summarize what pattern triggered it and what behavior the rule enforces.
 
 ## Rule precedence
 

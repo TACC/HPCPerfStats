@@ -140,3 +140,4 @@ Keep `audit-wire-drift.mts` case list in sync with `EXACT_RESPONSE_SCHEMAS` and 
 - `testing-best-practices.md` - RTL, mock layers, pre-merge matrix.
 - `interactive-ready-controls.md` - hide/skeleton until ready; shown controls immediately interactive; URL scoped updates (filter identity vs presentation keys; every refetching view in the map must use `*Busy` / keepPreviousData and must not clear secondary UI on sort/page/tab).
 - `web-pages-e2e-test-maintenance.md` - Playwright when user-visible flows change.
+- `react-nextjs-frontend.md` - stack conventions and parse boundary.

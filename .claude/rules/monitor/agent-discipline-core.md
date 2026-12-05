@@ -7,7 +7,7 @@ paths:
 
 MASTER - non-negotiable discipline + task router; Read triggered domain rules before editing (do not skip)
 
-Why this file exists: The monitor workspace has 30+ domain rules. Loading all of them every turn causes attention collapse-agents skip steps you marked important. This file is the always-on control plane. Domain rules are binding when triggered; you must Read them (tool), not guess.
+Why this file exists: The monitor workspace has 30+ domain rules. Loading all of them every turn causes attention collapse-agents skip steps you marked important. This file is the monitor control plane (it loads on monitor work). Domain rules are binding when triggered; you must Read them (tool), not guess.
 
 User-level `~/.claude/CLAUDE.md` and `~/.claude/rules/` count equally with project rules. If they conflict, follow the stricter requirement.
 

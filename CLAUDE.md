@@ -41,8 +41,9 @@ If they conflict, follow the stricter requirement.
   PreToolUse hook denies an edit until every rule whose `paths:` match the file, its `@` doc
   imports and any skill it requires are loaded for your agent (since the last compaction).
   When it denies, Read the files it names, then retry. Subagents load their own rules.
-- Bug, stall, timeout, plan and operator-command prompts pull in extra rules; the prompt hook
-  names them.
+- Bug, stall, timeout, plan and operator-command prompts, and edits to `.plans/*.plan.md`
+  (plan-authoring rules), add rules that the edit gate also requires; the prompt hook names
+  them.
 - Monitor paths (`monitor/**`) follow `.claude/rules/monitor/`. For a rule name in both trees,
   the monitor copy governs monitor paths; reading the other copy does not count.
 - The skills below have no file trigger. Load one (`Skill` tool) when its description fits the

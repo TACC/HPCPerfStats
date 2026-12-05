@@ -39,3 +39,4 @@ Update `components.json` only via Shadcn CLI; keep `@/` aliases aligned with `ts
 
 - `no-cdn-in-production.md` - self-hosted fonts/icons only.
 - `frontend-a11y-regression.md` - jest-axe + Playwright on page shells after markup changes.
+- `react-nextjs-frontend.md` - Next.js, Orval, RHF, test layout.

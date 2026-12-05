@@ -58,3 +58,4 @@ See drift trap tables in `openapi-spa-wire-validation-contract.md`.
 - `openapi-spa-wire-validation-contract.md` - wire JSON must match OpenAPI serializers; runtime Zod validation tests
 - `frontend-stack-wiring-contract.md` - routing, thin hooks, registry, and test mock layers stay connected
 - `api-breaking-change-contract.md` - HTTP/status/route semantics + `hpcperfstats-tools`.
+- `react-nextjs-frontend.md` - frontend consumption patterns.
