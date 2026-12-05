@@ -28,8 +28,8 @@ function does not show these; the doc does.
 
 Before the first edit to a trigger path, Read `docs/reference/sync-timedb-state-machine.md`
 (checkout-relative; the doc itself, not only this rule). The edit gate (`hook_gate.py`)
-denies edits until it was loaded for the ledger epoch (the `@` import at the end of this
-rule). Minimum sections for the change you are making:
+denies edits until it was loaded for the ledger epoch (the `required-reading` marker at the end
+of this rule). Minimum sections for the change you are making:
 
 | Change | Sections |
 | --- | --- |
@@ -76,4 +76,4 @@ rule). Minimum sections for the change you are making:
 - `sync-timedb-change-regression-gate.md` - regression battery for every sync_timedb change.
 - `docs/how-to/operate/verify-sync-timedb.md` - operator-side dead-end verification.
 
-@../../docs/reference/sync-timedb-state-machine.md
+<!-- required-reading: docs/reference/sync-timedb-state-machine.md -->

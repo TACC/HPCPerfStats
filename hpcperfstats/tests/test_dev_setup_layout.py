@@ -16,6 +16,7 @@ run it on a planted temp tree. Items that fail today are listed in
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import json
 import os
@@ -181,7 +182,26 @@ def final_exists(root: ConfigRoot, rel: str, finals: dict[str, Path]) -> bool:
     rel in (".claude", "CLAUDE.md") or rel.startswith(".claude/")
   ):
     return False
-  return (root.checkout / rel).exists()
+  tracked = _tracked_paths(root.checkout)
+  return rel in tracked or any(p.startswith(rel + "/") for p in tracked)
+
+
+@functools.cache
+def _tracked_paths(checkout: Path) -> frozenset[str]:
+  """Paths git tracks in the checkout (untracked leftovers do not count).
+
+  A reference must resolve the same way in every clone, so a file that
+  only exists in one working tree (an empty build dir, a local scratch
+  file) is not evidence that the path exists.
+  """
+  out = subprocess.run(
+    ("git", "ls-files"),
+    cwd=checkout,
+    capture_output=True,
+    text=True,
+    check=False,
+  ).stdout
+  return frozenset(out.splitlines())  # outside a git repo: nothing is tracked
 
 
 def rule_files(root: ConfigRoot) -> list[Path]:
@@ -404,17 +424,53 @@ def reference_issues(root: ConfigRoot) -> dict[str, str]:
     dict[str, str]: ``"<file> :: <ref>"`` -> problem.
   """
   finals = final_files(root)
-  out = {}
+  missing: dict[str, list[str]] = {}
   for path in _doc_files(root):
     rel = final_rel(root, path)
     _raw, body = split_frontmatter(path.read_text(encoding="utf-8"))
     bases = ("", os.path.dirname(rel), *REFERENCE_BASES)
     for ref in reference_candidates(body):
       local = ref.removeprefix("HPCPerfStats/")
-      tries = (os.path.normpath(os.path.join(b, local)) for b in bases)
+      tries = [os.path.normpath(os.path.join(b, local)) for b in bases]
       if not any(final_exists(root, t, finals) for t in tries):
-        out[f"{rel} :: {ref}"] = "referenced path does not exist"
-  return out
+        missing[f"{rel} :: {ref}"] = tries
+  # A gitignored path (build output, per-developer file) may be absent,
+  # as it is in every fresh clone.
+  ignored = _gitignored(
+    root.checkout, {t for ts in missing.values() for t in ts}
+  )
+  return {
+    key: "referenced path does not exist"
+    for key, tries in missing.items()
+    if not ignored & set(tries)
+  }
+
+
+def _gitignored(checkout: Path, rels: set[str]) -> set[str]:
+  """The subset of ``rels`` that the checkout's ignore rules match.
+
+  Each path is also asked with a trailing ``/``: a directory pattern such
+  as ``out/`` only matches a path git knows is a directory, and an absent
+  build directory is exactly what is being asked about.
+  """
+  if not rels:
+    return set()
+  proc = subprocess.run(
+    (
+      "git",
+      "-c",
+      "core.ignorecase=false",
+      "check-ignore",
+      "--no-index",
+      "--stdin",
+    ),
+    cwd=checkout,
+    input="\n".join(sorted(rels | {r + "/" for r in rels})),
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  return {p.rstrip("/") for p in proc.stdout.split()} & rels
 
 
 def import_issues(root: ConfigRoot) -> dict[str, str]:
@@ -657,6 +713,21 @@ def test_no_symlinks_under_claude(root: ConfigRoot) -> None:
   assert not symlink_issues(root)
 
 
+def test_gitignored_reference_may_be_absent(tmp_path: Path) -> None:
+  """Regression: rule references to build outputs failed in a fresh clone.
+
+  ``out/``, the static frontend build and per-developer files exist only
+  after a build or local setup; a gitignored path counts as resolvable,
+  a tracked-but-missing path still does not.
+  """
+  subprocess.run(("git", "init", "-q"), cwd=tmp_path, check=True)
+  (tmp_path / ".gitignore").write_text("out/\n.claude/settings.local.json\n")
+  got = _gitignored(
+    tmp_path, {"out", "out/x.js", ".claude/settings.local.json", "src/a.ts"}
+  )
+  assert got == {"out", "out/x.js", ".claude/settings.local.json"}
+
+
 def test_symlink_allowed_only_into_submodule(tmp_path: Path) -> None:
   """Regression: vendored multi-skill repos are a submodule plus a skill link.
 
@@ -783,6 +854,8 @@ def test_layout_negative_control(tmp_path: Path) -> None:
   (tmp_path / "src").mkdir()
   (tmp_path / "src" / "a.py").write_text("")
   (tmp_path / "CLAUDE.md").write_text("# Planted\n")
+  subprocess.run(("git", "init", "-q"), cwd=tmp_path, check=True)
+  subprocess.run(("git", "add", "src/a.py"), cwd=tmp_path, check=True)
   planted = ConfigRoot(tmp_path, claude, tmp_path / "CLAUDE.md", None)
 
   bad_front = frontmatter_issues(planted)

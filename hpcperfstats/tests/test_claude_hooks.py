@@ -230,6 +230,25 @@ def test_pre_edit_requires_skill(project: Path) -> None:
   assert edit(project, "docs/how-to/operate/run.md") is None
 
 
+def test_required_reading_marker_gates_the_doc(project: Path) -> None:
+  """Regression: an `@` import in a path rule loaded a 143 KB doc into
+  every session at startup (Group K probe P2).
+
+  The rule names the doc in a ``required-reading`` marker instead: Claude
+  does not load it, the gate denies the edit until the doc was Read.
+  """
+  _write(
+    project / ".claude" / "rules" / "doc-rule.md",
+    _rule(["services-conf/x/**"], "<!-- required-reading: docs/ref.md -->\n"),
+  )
+  read(project, ".claude/rules/doc-rule.md")
+  out = edit(project, "services-conf/x/a.py")
+  assert decision(out) == "deny"
+  assert str(project / "docs/ref.md") in reason(out)
+  read(project, "docs/ref.md")
+  assert edit(project, "services-conf/x/a.py") is None
+
+
 PLAN_IN_PROGRESS = (
   "# P\n\n## Operator discovery\n\n**Status:** `in progress`\n\n"
   "### Pending commands\n\n#### db\n\n```bash\n"

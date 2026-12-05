@@ -479,6 +479,7 @@ def is_monitor_path(rel: str) -> bool:
 _IMPORT_RE = re.compile(r"(?<![\w`@])@((?:\.{1,2}/|/)?[\w.-]+(?:/[\w.-]+)*)")
 _FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+_REQUIRED_RE = re.compile(r"<!--\s*required-reading:\s*([\w./-]+)\s*-->")
 MAX_IMPORT_HOPS = 4
 
 
@@ -495,6 +496,12 @@ def _import_targets(project_dir: Path, rel_file: str, text: str) -> list:
     norm = os.path.normpath(joined).replace(os.sep, "/")
     if norm == ".." or norm.startswith("../"):
       continue
+    if (project_dir / norm).is_file() and norm not in out:
+      out.append(norm)
+  # A doc the gate requires without Claude loading it into every session
+  # (an `@` import in a path rule loads at session start).
+  for m in _REQUIRED_RE.finditer(text):
+    norm = os.path.normpath(m.group(1)).replace(os.sep, "/")
     if (project_dir / norm).is_file() and norm not in out:
       out.append(norm)
   return out

@@ -422,7 +422,9 @@ def test_compose_helpers_preserve_oci_filenames_and_explicit_argv():
 def test_pipeline_browser_navigation_phase_runs_by_default():
   pipeline = _read("tests/run_pipeline_e2e_workflow.sh")
   browser_context = _read("tests/pipeline_e2e/browser_context.py")
-  overlay = _read("tests/docker-compose.test-overlay.yaml")
+  # The committed template: the gitignored overlay is copied from it on the
+  # first compose run, so a fresh clone does not have it yet.
+  overlay = _read("tests/docker-compose.test-overlay.yaml.example")
   assert "WITH_BROWSER=1" in pipeline
   assert "--skip-browser" in pipeline
   assert "test_spa_navigation_overlays_browser.py" in pipeline

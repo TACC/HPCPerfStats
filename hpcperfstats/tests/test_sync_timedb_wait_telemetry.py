@@ -171,17 +171,15 @@ def test_writer_exec_scope_records_wall_cpu_runq(monkeypatch):
   reads = iter([(0, 0), (2_000_000_000, 1_000_000_000)])
   monkeypatch.setattr(wt, "read_thread_schedstat", lambda: next(reads))
   clock = iter([53.0, 58.0])
-  # wt.time is the global time module: threads other tests leave running call
-  # time.monotonic too, so the fake clock answers only this thread.
-  real_monotonic, me = wt.time.monotonic, threading.get_ident()
+  # Replace the module's own ``time`` name, never the global time module:
+  # anything else in the process (other threads, this thread's libraries)
+  # that calls time.monotonic must not drain the two fake readings.
   monkeypatch.setattr(
-    wt.time,
-    "monotonic",
-    lambda: next(clock) if threading.get_ident() == me else real_monotonic(),
+    wt, "time", SimpleNamespace(monotonic=lambda: next(clock))
   )
   stop = threading.Event()
   other = threading.Thread(
-    target=lambda: [wt.time.monotonic() for _ in iter(stop.is_set, True)]
+    target=lambda: [time.monotonic() for _ in iter(stop.is_set, True)]
   )
   other.start()
   payload = SimpleNamespace(wait={"enq_mono": 50.0})
