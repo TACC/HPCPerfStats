@@ -73,7 +73,7 @@ Pass criteria (verdict.txt line 1 is SOAK_PASS or SOAK_FAIL):
     shm_fault_fired  when a --conf-line holds debug_fault_inject: at least one interval had
                      all-sentinel NAME rows (without one the count is only reported)
     dcgm_v2_starts   lines matching '${DCGM_V2_START_RE}' in OUT/daemon.log
-                     >= sighups_sent + 1 (the start plus one per reload)
+                     == 1 (one engine for the run: a reload keeps it, a restart leaks in libdcgm)
     dcgm_attach_failures  lines matching '${DCGM_ATTACH_FAIL_RE}' == 0
     (both dcgm_* report n/a when daemon.log has neither line, e.g. the type is disabled)
 The slope uses only samples after --baseline (reload spikes included); the maxima use all.
@@ -240,8 +240,7 @@ evaluate() {
         if (dlog && v2 + attach == 0) {
           lines = lines "dcgm_v2_starts n/a (no DCGM start or attach lines in daemon.log)\n"
         } else if (dlog) {
-          want = (sighups ~ /^[0-9]+$/ ? sighups : 0) + 1
-          verdict("dcgm_v2_starts", v2 >= want, sprintf("%d (limit >= sighups_sent + 1 = %d)", v2, want))
+          verdict("dcgm_v2_starts", v2 == 1, sprintf("%d (limit 1)", v2))
           verdict("dcgm_attach_failures", attach == 0, sprintf("%d (limit 0)", attach))
         }
       }

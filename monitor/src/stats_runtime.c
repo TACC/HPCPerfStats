@@ -169,9 +169,10 @@ void stats_runtime_daemon_prepare_types(void)
 
   i = 0;
   while ((type = stats_type_for_each(&i)) != NULL) {
-    if (!type->st_enabled)
-      continue;
-    stats_runtime_init_one_type(type);
+    if (type->st_enabled)
+      stats_runtime_init_one_type(type);
+    else if (type->st_disable != NULL)
+      (*type->st_disable)(type);
   }
   stats_runtime_begin_enabled_types();
   g_daemon_types_ready = 1;

@@ -186,6 +186,7 @@ static int nvidia_gpu_begin(struct stats_type *type)
   (void)nvidia_gpu_nvml_probe_shapes();
   if (nvidia_gpu_nvml_prepare() == 0) {
     g_gpu_nvml_active = 1;
+    nvidia_gpu_runtime_release(); /* a DCGM engine kept from before the reload has no user now */
     monitor_log_info("nvidia_gpu: source NVML+GPM (%d GPUs)\n", nvidia_gpu_nvml_ndev());
   } else {
     monitor_log_info("nvidia_gpu: source DCGM (NVML+GPM unavailable: %s)\n",
@@ -323,13 +324,21 @@ out:
   }
 }
 
-/* SIGHUP and shutdown: stop the DCGM engine and start the next prepare without backoff. The
- * NVML+GPM source keeps its own state across a reload. */
+/* SIGHUP and shutdown: drop the DCGM groups and start the next prepare without backoff. The engine
+ * stays until process exit (nvidia_gpu_runtime_release via atexit). The NVML+GPM source keeps its
+ * own state across a reload. */
 static void nvidia_gpu_end(struct stats_type *type)
 {
   (void)type;
-  nvidia_gpu_runtime_release();
+  nvidia_gpu_runtime_reset_groups();
   g_nvidia_gpu_prepare_backoff = (struct dcgm_retry_backoff){0};
+}
+
+/* A reload left nvidia_gpu disabled: stop the DCGM engine st_end kept. */
+static void nvidia_gpu_disable(struct stats_type *type)
+{
+  (void)type;
+  nvidia_gpu_runtime_release();
 }
 
 struct stats_type nvidia_gpu_stats_type = {
@@ -337,6 +346,7 @@ struct stats_type nvidia_gpu_stats_type = {
     .st_begin = &nvidia_gpu_begin,
     .st_collect = &nvidia_gpu_collect,
     .st_end = &nvidia_gpu_end,
+    .st_disable = &nvidia_gpu_disable,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(KEYS),
 #undef X

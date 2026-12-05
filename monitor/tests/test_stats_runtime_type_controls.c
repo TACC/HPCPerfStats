@@ -10,6 +10,7 @@
 static struct stats_type g_types[2];
 static int g_init_calls[2];
 static int g_destroy_calls[2];
+static int g_disable_calls[2];
 
 static int find_type_index(struct stats_type *type)
 {
@@ -75,6 +76,11 @@ void stats_type_destroy(struct stats_type *type)
   g_destroy_calls[idx]++;
 }
 
+static void count_disable(struct stats_type *type)
+{
+  g_disable_calls[find_type_index(type)]++;
+}
+
 struct stats_type *stats_type_for_each(size_t *i)
 {
   if (*i >= 2)
@@ -97,8 +103,11 @@ static void reset_state(void)
   memset(g_types, 0, sizeof(g_types));
   memset(g_init_calls, 0, sizeof(g_init_calls));
   memset(g_destroy_calls, 0, sizeof(g_destroy_calls));
+  memset(g_disable_calls, 0, sizeof(g_disable_calls));
   snprintf(g_types[0].st_name, sizeof(g_types[0].st_name), "%s", "host_proc");
   snprintf(g_types[1].st_name, sizeof(g_types[1].st_name), "%s", "host_net");
+  g_types[0].st_disable = count_disable;
+  g_types[1].st_disable = count_disable;
   unsetenv("HPCPERFSTATS_DISABLE_TYPES");
   stats_runtime_daemon_set_type_controls("default", NULL);
   stats_runtime_daemon_reset_types();
@@ -125,6 +134,10 @@ static void test_disable_csv_disables_named_type(void)
   assert(g_types[1].st_enabled == 0);
   assert(g_init_calls[0] == 1);
   assert(g_init_calls[1] == 0);
+  /* Regression: a reload that disabled nvidia_gpu left its kept DCGM engine running; only the
+   * type the pass leaves disabled gets st_disable. */
+  assert(g_disable_calls[0] == 0);
+  assert(g_disable_calls[1] == 1);
   stats_runtime_daemon_reset_types();
 }
 

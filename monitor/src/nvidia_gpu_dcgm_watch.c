@@ -149,9 +149,11 @@ void nvidia_gpu_runtime_release(void)
   g_nvidia_gpu_warmup_profile = -1;
 }
 
-/* Hold the session (acquired once, then reused) and list the GPUs. A failure releases it. */
+/* Hold the session (acquired once, then kept across SIGHUP until process exit) and list the GPUs.
+ * A failure releases it. */
 static int nvidia_gpu_runtime_attach(int *fail_stage)
 {
+  static int exit_release_registered;
   dcgmReturn_t rc;
 
   if (!g_nvidia_gpu_session_held) {
@@ -170,6 +172,9 @@ static int nvidia_gpu_runtime_attach(int *fail_stage)
       return -1;
     }
     g_nvidia_gpu_session_held = 1;
+    /* libdcgm keeps ~200 KiB per embedded stop/start, so only process exit stops the engine. */
+    if (!exit_release_registered && atexit(nvidia_gpu_runtime_release) == 0)
+      exit_release_registered = 1;
   }
   rc = nvidia_gpu_discover_gpu_ids(g_nvidia_gpu_runtime_handle, g_nvidia_gpu_runtime_gpu_ids,
                                    &g_nvidia_gpu_runtime_ndev);

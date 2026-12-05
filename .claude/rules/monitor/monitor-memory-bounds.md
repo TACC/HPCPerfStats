@@ -40,6 +40,7 @@ Every change on the trigger paths keeps these bounds.
 5. Every `st_begin` resource has an `st_end`.
    A type that opens fds, maps memory, starts an engine or allocates per-device state in `st_begin` releases it in `st_end`.
    SIGHUP runs `st_end` then `st_begin`, so repeated reloads hold no more than one begin's resources (`tests/test_stats_runtime_st_end.c`).
+   Exception: a vendor engine whose stop/start itself leaks (embedded DCGM, ~200 KiB per cycle) is kept across `st_end` and released at process exit (`atexit`) and by `st_disable` when the enable pass leaves the type disabled (`tests/test_stats_runtime_type_controls.c`, `tests/test_nvidia_gpu_dcgm_reset.c`).
 6. The unit keeps its memory cap.
    `src/hpcperfstats.service` keeps `MemoryAccounting=yes`, `MemoryHigh=256M` and `MemoryMax=512M` (`tests/test_service_unit_contract.sh`; `.claude/rules/monitor/monitor-systemd-service-contract.md`).
    On cgroup v1 (RHEL/Rocky 8 default; `stat -fc %T /sys/fs/cgroup` is `tmpfs`, v2 is `cgroup2fs`) only `MemoryMax` applies (`memory.limit_in_bytes`): the 512M OOM cap holds, `MemoryHigh` adds no reclaim pressure and the cgroup has no `memory.events`.

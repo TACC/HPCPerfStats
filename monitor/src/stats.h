@@ -33,6 +33,10 @@ struct stats_type {
   /* Optional: releases what st_begin acquired (fds, mappings, heap). Called by
    * stats_type_destroy for an enabled type; must be safe when st_begin never ran or failed. */
   void (*st_end)(struct stats_type *type);
+  /* Optional: releases what the type keeps for the process lifetime across st_end/st_begin (an
+   * engine kept across SIGHUP) when the enable pass leaves the type disabled, at startup or on a
+   * reload. Must be safe when nothing is held. */
+  void (*st_disable)(struct stats_type *type);
   char *st_schema_def;
   struct schema st_schema;
   struct dict st_current_dict;

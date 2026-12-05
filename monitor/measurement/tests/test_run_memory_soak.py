@@ -265,15 +265,16 @@ def _clean_shm_run(d: Path, meta: dict[str, str] | None = None) -> Path:
 
 
 def test_dcgm_log_criteria_pass(tmp_path):
-    d = _with_log(_clean_shm_run(tmp_path / "run"), 4)
+    d = _with_log(_clean_shm_run(tmp_path / "run"), 1)
     assert _run("--evaluate", str(d)).returncode == 0
-    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 4 (limit >= sighups_sent + 1 = 4) PASS"
+    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 1 (limit 1) PASS"
     assert _line(d, "dcgm_attach_failures") == "dcgm_attach_failures 0 (limit 0) PASS"
 
 
 @pytest.mark.parametrize("starts, failures, name", [
-    (3, 0, "dcgm_v2_starts"),
-    (4, 1, "dcgm_attach_failures"),
+    # Regression: a reload that restarts the embedded engine leaks ~200 KiB inside libdcgm.
+    (4, 0, "dcgm_v2_starts"),
+    (1, 1, "dcgm_attach_failures"),
     (0, 2, "dcgm_v2_starts"),
 ])
 def test_dcgm_log_criteria_fail(tmp_path, starts, failures, name):
@@ -290,11 +291,11 @@ def test_dcgm_log_na_without_dcgm_lines_or_log(tmp_path):
     d = _clean_shm_run(tmp_path / "nolog")
     assert _run("--evaluate", str(d)).returncode == 0
     assert not [x for x in _verdict(d) if x.startswith("dcgm_")]
-    # Without --sighup-every one start (the daemon's own) is enough.
+    # Without --sighup-every the daemon's own start is the one.
     d = _with_log(_clean_shm_run(tmp_path / "noreload", {"sighup_every_s": None,
                                                          "sighups_sent": None}), 1)
     assert _run("--evaluate", str(d)).returncode == 0
-    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 1 (limit >= sighups_sent + 1 = 1) PASS"
+    assert _line(d, "dcgm_v2_starts") == "dcgm_v2_starts 1 (limit 1) PASS"
 
 
 def _exe(path: Path, body: str) -> Path:
@@ -364,7 +365,6 @@ V2 = 'DCGM embedded engine started (v2, 12 unused modules denied)'
 def hup(*_):
     with open(hups, 'a') as f:
         f.write('hup\\n')
-    print(V2, flush=True)
 signal.signal(signal.SIGHUP, hup)
 signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
 print(V2, flush=True)
@@ -418,8 +418,7 @@ def test_short_run_with_reloads_conf_lines_and_shm(tmp_path):
     assert samples[-1][8:] == ["2", "1", "-3,-9"]
     v = _verdict(out)
     assert _line(out, "sighups_sent") == f"sighups_sent {sent} (limit >= 1) PASS"
-    assert _line(out, "dcgm_v2_starts") == \
-        f"dcgm_v2_starts {sent + 1} (limit >= sighups_sent + 1 = {sent + 1}) PASS"
+    assert _line(out, "dcgm_v2_starts") == "dcgm_v2_starts 1 (limit 1) PASS"
     assert _line(out, "dcgm_attach_failures").endswith(" PASS")
     assert _line(out, "shm_fault_fired").endswith(" PASS")
     # The stub never recovers, and runs outside a capped cgroup.

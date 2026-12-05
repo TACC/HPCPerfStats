@@ -1,7 +1,8 @@
 /* nvidia_gpu DCGM path over fake libdcgm hooks: a fetch, group or watch failure drops only the
  * groups and keeps the embedded engine (refcount 1, no Stop/Shutdown, no warmup rerun); prepare
  * retries on a 1, 2, 4, 8, 16, 20 sample backoff while every GPU row carries a sentinel; an
- * attach failure releases the engine; st_end releases it and clears the backoff. Every watch the
+ * attach failure releases the engine; st_end (SIGHUP, shutdown) drops the groups, keeps the engine
+ * and clears the backoff, and only nvidia_gpu_runtime_release (process exit) stops it. Every watch the
  * fake engine accepted (also the partial watch a rejected profile leaves) is unwatched before its
  * field group goes. */
 #include <assert.h>
@@ -232,10 +233,11 @@ static void assert_rows(enum stats_sentinel code)
   }
 }
 
-/* Fresh engine state: st_end releases everything, counters and faults cleared. */
+/* Fresh engine state: the exit-time release stops the engine, counters and faults cleared. */
 static void reset_world(void)
 {
   nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+  nvidia_gpu_runtime_release();
   assert(monitor_dcgm_session_test_refcount() == 0);
   g_init_calls = g_shutdown_calls = g_start_calls = g_stop_calls = 0;
   g_group_creates = g_group_destroys = g_fg_creates = g_fg_destroys = 0;
@@ -344,24 +346,46 @@ static void test_attach_failure_releases_and_backs_off(void)
   assert_rows(STATS_SENTINEL_OK);
 }
 
-/* st_end (SIGHUP, shutdown) stops the engine and clears the backoff, so the reloaded type
- * prepares on its first sample. */
-static void test_st_end_releases_and_resets_backoff(void)
+/* Regression: st_end stopped and shut down the embedded engine on every SIGHUP and the next begin
+ * started a new one; libdcgm keeps ~200 KiB per stop/start (A100, DCGM 3.1: 16 reloads, RssAnon
+ * slope 3.06 MiB/h). st_end now drops only the groups and clears the backoff, so the reloaded type
+ * prepares on its first sample on the same engine without a new warmup. */
+static void test_st_end_keeps_engine_and_resets_backoff(void)
 {
   reset_world();
   g_fetch_rc = DCGM_ST_GENERIC_ERROR;
   for (int i = 0; i < 4; i++) /* attempts at 0, 1, 3: the next wait is 4 samples */
     tick();
   assert(g_fetches == 3);
-  nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+  g_fetch_rc = DCGM_ST_OK;
+  for (int reload = 0; reload < 5; reload++) {
+    nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+    assert(g_stop_calls == 0 && g_shutdown_calls == 0);
+    assert(monitor_dcgm_session_test_refcount() == 1);
+    assert(active_watches() == 0);
+    tick();
+    assert_rows(STATS_SENTINEL_OK);
+    assert(g_fetches == 4 + reload && active_watches() == 1);
+  }
+  assert(g_start_calls == 1 && g_init_calls == 1 && g_warmups == 1);
+
+  nvidia_gpu_runtime_release(); /* process exit */
   assert(g_stop_calls == 1 && g_shutdown_calls == 1);
   assert(monitor_dcgm_session_test_refcount() == 0);
+}
 
-  g_fetch_rc = DCGM_ST_OK;
+/* A reload that disables nvidia_gpu runs st_end then st_disable: the kept engine stops. */
+static void test_st_disable_stops_kept_engine(void)
+{
+  reset_world();
   tick();
-  assert(g_fetches == 4 && g_start_calls == 2);
-  assert(g_warmups == 2); /* a new engine warms up again */
-  assert_rows(STATS_SENTINEL_OK);
+  nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+  assert(g_stop_calls == 0 && monitor_dcgm_session_test_refcount() == 1);
+  nvidia_gpu_stats_type.st_disable(&nvidia_gpu_stats_type);
+  assert(g_stop_calls == 1 && g_shutdown_calls == 1);
+  assert(monitor_dcgm_session_test_refcount() == 0);
+  nvidia_gpu_stats_type.st_disable(&nvidia_gpu_stats_type); /* nothing held: no-op */
+  assert(g_stop_calls == 1);
 }
 
 /* Regression: reset_groups and the rejected-profile fallback destroyed the field group without
@@ -386,7 +410,7 @@ static void test_fault_cycles_unwatch_before_destroy(void)
   nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
   assert(active_watches() == 0);
   assert(g_watch_peak == 1); /* a rejected partial watch is gone before the next profile */
-  assert(g_start_calls == 1 && g_stop_calls == 1);
+  assert(g_start_calls == 1 && g_stop_calls == 0);
 }
 
 int main(void)
@@ -401,10 +425,12 @@ int main(void)
   test_fetch_failure_keeps_session_refcount_one();
   test_fetch_failure_backoff_sentinel_rows();
   test_attach_failure_releases_and_backs_off();
-  test_st_end_releases_and_resets_backoff();
+  test_st_end_keeps_engine_and_resets_backoff();
+  test_st_disable_stops_kept_engine();
   test_fault_cycles_unwatch_before_destroy();
 
   nvidia_gpu_stats_type.st_end(&nvidia_gpu_stats_type);
+  nvidia_gpu_runtime_release();
   stats_type_destroy(&nvidia_gpu_stats_type);
   dcgm_gpu_dyn_test_set_hooks(NULL);
   printf("test_nvidia_gpu_dcgm_reset passed\n");

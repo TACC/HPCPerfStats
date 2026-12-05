@@ -36,7 +36,9 @@ int nvidia_gpu_runtime_prepare(int *fail_stage);
 /* Unwatch and destroy the field group, then destroy the GPU group. The session, GPU ids and warmup
  * state stay, so the next prepare reuses the engine. */
 void nvidia_gpu_runtime_reset_groups(void);
-/* Reset the groups, release the session (last release stops the engine) and forget the GPUs. */
+/* Reset the groups, release the session (last release stops the engine) and forget the GPUs. Runs
+ * at process exit (atexit), on an attach or discovery failure and when nvidia_gpu stops using DCGM
+ * (st_disable, NVML+GPM source after a reload); st_end keeps the engine. */
 void nvidia_gpu_runtime_release(void);
 
 #endif
