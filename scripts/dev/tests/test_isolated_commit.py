@@ -515,5 +515,27 @@ class LockModuleTest(Base):
     self.assertEqual(self.head(), theirs)
 
 
+class TestHelpersAreExecutable(unittest.TestCase):
+  """Regression: git found no isolated-commit subcommand after the cut-over.
+
+  The dev setup doc links both helpers into ~/.local/bin as git
+  subcommands; git runs only executable files, and the index held 100644.
+  """
+
+  def test_helpers_tracked_executable(self) -> None:
+    out = subprocess.run(
+      ["git", "ls-files", "-s", "isolated_commit.py", "isolated_push.py"],
+      cwd=os.path.dirname(HERE),
+      capture_output=True,
+      text=True,
+      check=True,
+    ).stdout.split("\n")
+    modes = {line.split("\t")[1]: line.split()[0] for line in out if line}
+    self.assertEqual(
+      modes,
+      {"isolated_commit.py": "100755", "isolated_push.py": "100755"},
+    )
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=1)
