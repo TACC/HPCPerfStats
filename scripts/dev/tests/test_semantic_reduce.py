@@ -7,6 +7,7 @@ changed word, digit, path or code span must break equivalence.
 
 from __future__ import annotations
 
+import doctest
 import importlib.util
 import sys
 from pathlib import Path
@@ -198,6 +199,12 @@ def test_apply_keeps_first_pre_copy(tmp_path):
   assert sr.apply([f], staged, pre) == 0
   assert (pre / "rules/a.md").read_text(encoding="utf-8") == "**x** \u2014 y\n"
   assert f.read_text(encoding="utf-8") == "x - y\n"
+
+
+def test_module_doctests_pass():
+  """The pre-push doctest stage runs these; a dead import fails them there."""
+  result = doctest.testmod(sr)
+  assert result.attempted and not result.failed, result
 
 
 def test_staged_tree_is_reduced():

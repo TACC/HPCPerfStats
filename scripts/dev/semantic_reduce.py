@@ -23,14 +23,12 @@ for every ``t`` while any change to a word, number, path or code span
 shows. :func:`equivalent` adds an independent witness: the alphanumeric
 token sequence and the code contents must match too.
 
-``--verify-tree`` proves the staged tree: each staged rule/skill file is
-compared with its source (a fresh, unreduced converter run for untriaged
-files; the pre-reduction copy under :data:`PRE_DIR` for triaged and
-hand-made files). ``--apply`` saves pre-copies and reduces files in place.
+``--apply`` saves a pre-reduction copy under :data:`PRE_DIR` and reduces
+files in place.
 
 Attributes:
   CHECKOUT (Path): Git checkout root (two levels above this script).
-  STAGED (Path): Staged ``.claude`` tree (``claude-tree/dot-claude``).
+  STAGED (Path): The checkout ``.claude`` tree.
   PRE_DIR (Path): Pre-reduction copies of triaged and hand-made files.
   VENDORED (frozenset[str]): Skill dirs copied verbatim from upstream;
     never reduced and not verified here.
@@ -54,13 +52,9 @@ Attributes:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import re
 import shutil
-import sys
-import tempfile
 from pathlib import Path
-from types import ModuleType
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 STAGED = CHECKOUT / ".claude"
@@ -590,26 +584,6 @@ def equivalent(source: str, reduced: str) -> bool:
   return same_words and canonical(source) == canonical(reduced)
 
 
-def _load_converter() -> ModuleType:
-  """Import ``convert_cursor_rules.py`` from this script's directory.
-
-  Returns:
-    ModuleType: The converter module (reused when already imported).
-
-  Examples:
-    >>> _load_converter().CONTAINER
-    'container'
-  """
-  if "convert_cursor_rules" in sys.modules:
-    return sys.modules["convert_cursor_rules"]
-  path = Path(__file__).resolve().parent / "convert_cursor_rules.py"
-  spec = importlib.util.spec_from_file_location("convert_cursor_rules", path)
-  mod = importlib.util.module_from_spec(spec)
-  sys.modules["convert_cursor_rules"] = mod
-  spec.loader.exec_module(mod)
-  return mod
-
-
 def staged_files(staged: Path = STAGED) -> list[str]:
   """List staged rule and skill Markdown files (vendored skills left out).
 
@@ -633,56 +607,6 @@ def staged_files(staged: Path = STAGED) -> list[str]:
   return sorted(out)
 
 
-def verify_tree(staged: Path = STAGED, pre_dir: Path = PRE_DIR) -> int:
-  """Prove every staged file is a reduction of its source; print sizes.
-
-  Untriaged converter outputs are compared with a fresh unreduced
-  conversion; triaged and hand-made files with their pre-reduction copy.
-  A file must also be fully reduced (``reduce(f) == f``).
-
-  Args:
-    staged (Path): Staged ``.claude`` directory.
-    pre_dir (Path): Directory of pre-reduction copies.
-
-  Returns:
-    int: 0 when every file is equivalent and reduced, 1 otherwise.
-
-  Examples:
-    >>> # ../.venv/bin/python3 scripts/dev/semantic_reduce.py --verify-tree
-    >>> verify_tree()  # doctest: +SKIP
-    0
-  """
-  ccr = _load_converter()
-  triaged = ccr.triaged_outputs(ccr.CHECKOUT)
-  bad = total_before = total_after = 0
-  with tempfile.TemporaryDirectory() as tmp:
-    fresh = Path(tmp)
-    ccr.write_tree(ccr.convert(ccr.CHECKOUT), fresh, reduced=False)
-    for rel in staged_files(staged):
-      cur = (staged / rel).read_text(encoding="utf-8")
-      origin, src_path = "pre", pre_dir / rel
-      if rel not in triaged and (fresh / rel).is_file():
-        origin, src_path = "converter", fresh / rel
-      if not src_path.is_file():
-        print(f"FAIL {rel}: no {origin} source")
-        bad += 1
-        continue
-      src = src_path.read_text(encoding="utf-8")
-      before, after = len(src.encode()), len(cur.encode())
-      total_before += before
-      total_after += after
-      status = "ok"
-      if not equivalent(src, cur):
-        status = "FAIL not-equivalent"
-      elif reduce(cur) != cur:
-        status = "FAIL not-reduced"
-      bad += status != "ok"
-      print(f"{status} {origin} {rel} {before} -> {after}")
-  saved = total_before - total_after
-  print(f"TOTAL {total_before} -> {total_after} bytes (saved {saved})")
-  return 1 if bad else 0
-
-
 def apply(
   paths: list[Path], staged: Path = STAGED, pre_dir: Path = PRE_DIR
 ) -> int:
@@ -699,6 +623,7 @@ def apply(
     int: Number of files whose text changed.
 
   Examples:
+    >>> import tempfile
     >>> d = Path(tempfile.mkdtemp())
     >>> (d / "s").mkdir()
     >>> _ = (d / "s" / "a.md").write_text("**x**\\n")
@@ -722,7 +647,7 @@ def apply(
 
 
 def main(argv: list[str] | None = None) -> int:
-  """Run the CLI: ``--verify-tree`` or ``--apply FILE...``.
+  """Run the CLI: ``--apply FILE...``.
 
   Args:
     argv (list[str] | None): CLI arguments; ``None`` reads ``sys.argv``.
@@ -731,20 +656,17 @@ def main(argv: list[str] | None = None) -> int:
     int: Process exit code (2 when no action was given).
 
   Examples:
-    >>> # ../.venv/bin/python3 scripts/dev/semantic_reduce.py --verify-tree
-    >>> main(["--verify-tree"])  # doctest: +SKIP
+    >>> # ../.venv/bin/python3 scripts/dev/semantic_reduce.py --apply F.md
+    >>> main(["--apply", ".claude/rules/README.md"])  # doctest: +SKIP
     0
   """
   ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-  ap.add_argument("--verify-tree", action="store_true")
   ap.add_argument("--apply", nargs="+", type=Path, metavar="FILE")
   args = ap.parse_args(argv)
   if args.apply:
     n = apply(args.apply)
     print(f"reduced {n} of {len(args.apply)} file(s); pre-copies: {PRE_DIR}")
     return 0
-  if args.verify_tree:
-    return verify_tree()
   ap.print_help()
   return 2
 
