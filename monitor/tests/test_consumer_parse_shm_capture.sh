@@ -1,5 +1,5 @@
 #!/bin/sh
-# scripts/consumer_parse_check.py on a sent1 capture built from the synthetic fixture: sentinel
+# scripts/consumer_parse_check.py on a sent2 capture built from the synthetic fixture: sentinel
 # rows parse as -n with no delta, no negative delta. SKIP (77) without the repo .venv.
 set -eu
 
@@ -15,7 +15,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
 # shellcheck disable=SC2016 # literal $ in sed script
-sed 's/^\$uptime 1000$/&\n$build synthetic_debug_tier1\n$sentinels 1/' "${SYN}/schema" >"${WORK}/schema"
+sed 's/^\$uptime 1000$/&\n$build synthetic_debug_tier1\n$sentinels 2\n$cpu_counter_mode fit auto/' "${SYN}/schema" >"${WORK}/schema"
 sed 's/^host_net eth0 @full 10 11 12$/host_net eth0 @full 10 -3 12/' "${SYN}/full" >"${WORK}/t0"
 sed -e 's/^1234567890\.000000/1234567950.000000/' \
   -e 's/^host_net eth0 @full 10 11 12$/host_net eth0 @full 15 -10 14/' "${SYN}/full" >"${WORK}/t1"

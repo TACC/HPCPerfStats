@@ -7,39 +7,39 @@ Build flags and fleet configure matrices are in [build the RPM](../how-to/build-
 
 The daemon splits into small, testable units along these lines (not exhaustive; all paths under `src/`).
 
-| Area                                                    | Files                                                                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Stats type registry                                     | `stats_registry.c`, `stats_registry.h`                                                                       |
-| Shared direct perf helpers                              | `perf_util.c`, `perf_util.h`                                                                                 |
-| Grace core counters                                     | `arm_core_perf.c`, `arm_core_perf.h`, `cpu_counter_metrics_arm_publish.c`                                    |
-| Grace DRAM CAS (`arm_aarch64_imc`)                      | `arm_imc.c`, `arm_imc_scf.c`, `arm_imc_scf.h`                                                                |
-| `host_cpu_hw` on aarch64 (`arm` backend)                | `cpu_counter_metrics.c`, `cpu_counter_metrics_arm_{publish,util}.{c,h}`, `cpu_counter_metrics_arm_state.h`   |
-| `host_power_socket`                                     | `arm_power_hwmon.{c,h}`, `arm_power_socket.{c,h}`                                                            |
-| `nvidia_gpu` NVML and GPM path                          | `nvidia_gpu_nvml.{c,h}`, `nvidia_gpu_nvml_convert.{c,h}`, `third_party/nvidia-nvml/nvml.h`                   |
-| `nvidia_gpu` DCGM path                                  | `nvidia_gpu_dcgm_watch.c`, `dcgm_gpu_dyn.c`, `dcgm_session.c`, `nvidia_gpu_dcgm_profiles.c`                  |
-| DCGM watch cadence                                      | `dcgm_watch_policy.c`, `dcgm_watch_policy.h`                                                                 |
-| GPU FLOP estimate                                       | `nvidia_gpu_estimate.c`                                                                                      |
-| Collect cycles and sinks                                | `stats_runtime.c`, `stats_runtime.h`, `stats_sink.h`                                                         |
-| Archive and buffer row text, schema suffixes, `%` marks | `stats_text_format.c`, `stats_text_format.h`                                                                 |
-| Options and argv parsing                                | `monitor_options.c`, `monitor_options.h`, `monitor_cli.c`, `monitor_cli.h`                                   |
-| Daemon loop, RabbitMQ send, ring buffer                 | `monitor_daemon.c`, `monitor_daemon.h`, `monitor_release_log.c`, `monitor_timing.c`                          |
-| Schema text                                             | `schema_entry_parse.c` (`parse_schema_entry`), `schema.c`                                                    |
-| RabbitMQ payloads                                       | `stats_buffer.c`, `stats_buffer_data_append.c`                                                               |
-| Disk spool of unsent samples                            | `stats_spool.c`, `stats_spool.h`                                                                             |
-| DEBUG shm mirror                                        | `stats_buffer_debug_shm.c`, `stats_buffer_debug_shm.h`                                                       |
-| Private dirs, privileged `dlopen` path gate             | `secure_path.c` (`ensure_private_dir`), `dyn_lib_path.c` (`dyn_lib_path_allowed`)                            |
-| Intel CPUID and generation gating                       | `cpuid.c`, `intel_cpuid_match.c`, `intel_processor.c`                                                        |
-| AMD EPYC CPUID                                          | `amd_cpuid_match.c`, `amd_processor.c`                                                                       |
-| x86 core counters (`x86` backend)                       | `x86_core_perf.c`, `x86_core_perf.h`, `cpu_counter_metrics_x86_publish.{c,h}` (`publish_x86_measured_stats`) |
-| x86 uncore DRAM counters                                | `x86_uncore_perf.c`, `x86_uncore_perf.h`, `intel_{skx,icx,spr,emr,gnr,srf}_imc.c`, `amd_x86_uncore_df.c`     |
-| x86 RAPL energy                                         | `x86_rapl.c`, `x86_rapl.h`, `rapl_powercap.c`, `intel_rapl.c`, `amd64_rapl.c`                                |
-| Omni-Path and Cornelis HFI (`host_opa`)                 | `opa.c`, `opa_sysfs.c`, `opa_mad_backoff.c`, `opa_mad_dyn.c`, `host_opa.h`                                   |
-| NFS client (`host_nfs`)                                 | `nfs.c`, `host_nfs.h`                                                                                        |
-| BeeGFS client (`beegfs_client`)                         | `beegfs.c`, `beegfs_client.h`, `beegfs_mount.c`, `beegfs_tcp.c`                                              |
-| Intel Data Center GPU (`intel_gpu`)                     | `intel_gpu.c`, `intel_gpu.h`, `intel_gpu_xpumcli.c`, `xpum_gpu_dyn.c`, `intel_gpu_pci.c`                     |
-| InfiniBand MAD `dlopen`                                 | `ib_mad.c`, `ib_mad_dyn.c`, `ib_mad_api.h`, `third_party/ibmad-shim/`                                        |
-| InfiniBand versus HFI routing                           | `ib_common.c` (`ib_hca_is_opa_hfi`), `ib_family.c`                                                           |
-| GPU PCI detection                                       | `gpu_pci_detect.c`, `hwdetect.c`                                                                             |
+| Area                                                    | Files                                                                                                                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stats type registry                                     | `stats_registry.c`, `stats_registry.h`                                                                                                                              |
+| Shared direct perf helpers                              | `perf_util.c`, `perf_util.h`                                                                                                                                        |
+| Grace core counters                                     | `arm_core_perf.c`, `arm_core_perf.h`, `cpu_counter_metrics_arm_publish.c`                                                                                           |
+| Grace DRAM CAS (`arm_aarch64_imc`)                      | `arm_imc.c`, `arm_imc_scf.c`, `arm_imc_scf.h`                                                                                                                       |
+| `host_cpu_hw` on aarch64 (`arm` backend)                | `cpu_counter_metrics.c`, `cpu_counter_metrics_arm_{publish,util}.{c,h}`, `cpu_counter_metrics_arm_state.h`                                                          |
+| `host_power_socket`                                     | `arm_power_hwmon.{c,h}`, `arm_power_socket.{c,h}`                                                                                                                   |
+| `nvidia_gpu` NVML and GPM path                          | `nvidia_gpu_nvml.{c,h}`, `nvidia_gpu_nvml_convert.{c,h}`, `third_party/nvidia-nvml/nvml.h`                                                                          |
+| `nvidia_gpu` DCGM path                                  | `nvidia_gpu_dcgm_watch.c`, `dcgm_gpu_dyn.c`, `dcgm_session.c`, `nvidia_gpu_dcgm_profiles.c`                                                                         |
+| DCGM watch cadence                                      | `dcgm_watch_policy.c`, `dcgm_watch_policy.h`                                                                                                                        |
+| GPU FLOP estimate                                       | `nvidia_gpu_estimate.c`                                                                                                                                             |
+| Collect cycles and sinks                                | `stats_runtime.c`, `stats_runtime.h`, `stats_sink.h`                                                                                                                |
+| Archive and buffer row text, schema suffixes, `%` marks | `stats_text_format.c`, `stats_text_format.h`                                                                                                                        |
+| Options and argv parsing                                | `monitor_options.c`, `monitor_options.h`, `monitor_cli.c`, `monitor_cli.h`                                                                                          |
+| Daemon loop, RabbitMQ send, ring buffer                 | `monitor_daemon.c`, `monitor_daemon.h`, `monitor_release_log.c`, `monitor_timing.c`                                                                                 |
+| Schema text                                             | `schema_entry_parse.c` (`parse_schema_entry`), `schema.c`                                                                                                           |
+| RabbitMQ payloads                                       | `stats_buffer.c`, `stats_buffer_data_append.c`                                                                                                                      |
+| Disk spool of unsent samples                            | `stats_spool.c`, `stats_spool.h`                                                                                                                                    |
+| DEBUG shm mirror                                        | `stats_buffer_debug_shm.c`, `stats_buffer_debug_shm.h`                                                                                                              |
+| Private dirs, privileged `dlopen` path gate             | `secure_path.c` (`ensure_private_dir`), `dyn_lib_path.c` (`dyn_lib_path_allowed`)                                                                                   |
+| Intel CPUID and generation gating                       | `cpuid.c`, `intel_cpuid_match.c`, `intel_processor.c`                                                                                                               |
+| AMD EPYC CPUID                                          | `amd_cpuid_match.c`, `amd_processor.c`                                                                                                                              |
+| x86 core counters (`x86` backend)                       | `x86_core_perf.c`, `x86_core_perf.h`, `cpu_counter_metrics_x86_publish.{c,h}` (`publish_x86_measured_stats`), `cpu_counter_mode.h` (`cpu_counter_mode` conf values) |
+| x86 uncore DRAM counters                                | `x86_uncore_perf.c`, `x86_uncore_perf.h`, `intel_{skx,icx,spr,emr,gnr,srf}_imc.c`, `amd_x86_uncore_df.c`                                                            |
+| x86 RAPL energy                                         | `x86_rapl.c`, `x86_rapl.h`, `rapl_powercap.c`, `intel_rapl.c`, `amd64_rapl.c`                                                                                       |
+| Omni-Path and Cornelis HFI (`host_opa`)                 | `opa.c`, `opa_sysfs.c`, `opa_mad_backoff.c`, `opa_mad_dyn.c`, `host_opa.h`                                                                                          |
+| NFS client (`host_nfs`)                                 | `nfs.c`, `host_nfs.h`                                                                                                                                               |
+| BeeGFS client (`beegfs_client`)                         | `beegfs.c`, `beegfs_client.h`, `beegfs_mount.c`, `beegfs_tcp.c`                                                                                                     |
+| Intel Data Center GPU (`intel_gpu`)                     | `intel_gpu.c`, `intel_gpu.h`, `intel_gpu_xpumcli.c`, `xpum_gpu_dyn.c`, `intel_gpu_pci.c`                                                                            |
+| InfiniBand MAD `dlopen`                                 | `ib_mad.c`, `ib_mad_dyn.c`, `ib_mad_api.h`, `third_party/ibmad-shim/`                                                                                               |
+| InfiniBand versus HFI routing                           | `ib_common.c` (`ib_hca_is_opa_hfi`), `ib_family.c`                                                                                                                  |
+| GPU PCI detection                                       | `gpu_pci_detect.c`, `hwdetect.c`                                                                                                                                    |
 
 ## Module notes
 
@@ -79,7 +79,10 @@ DCGM watch cadence
 : `dcgmWatchFields` refresh equals the collect interval (`sample_freq`, set on conf load and SIGHUP), and history is 2 refreshes; with no recorded interval each caller's fallback refresh applies.
 `dcgm_session.c` starts the embedded engine with every module no `nvidia_gpu` field needs denied (NvSwitch, VGPU, Introspect, Health, Policy, Config, Diag; Core and Profiling stay) and logs which start path ran.
 `dcgm_watch_policy.c` also holds the prepare retry backoff: 1, 2, 4, 8, 16, then every 20 samples.
-A fetch, group or watch failure drops only the DCGM groups and keeps the engine; an attach or discovery failure, shutdown and SIGHUP (`st_end`) release it.
+A fetch, group or watch failure drops only the DCGM groups and keeps the engine.
+SIGHUP and shutdown (`st_end`) also drop only the groups: the embedded engine runs until the process exits (`atexit`), because each embedded stop and start leaves about 200 KiB inside libdcgm.
+An attach or discovery failure, a reload that leaves `nvidia_gpu` disabled (`st_disable`) and a reload that switches the source to NVML+GPM release it.
+A reload therefore does not reset a DCGM engine in a bad state; `systemctl restart hpcperfstats` does.
 
 Daemon loop
 : `monitor_release_log.c` gives release builds a compact startup block, an hourly status line and first-fail RabbitMQ errors; DEBUG builds keep verbose tick status and resend chatter.

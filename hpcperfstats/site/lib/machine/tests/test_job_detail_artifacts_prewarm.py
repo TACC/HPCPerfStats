@@ -409,6 +409,7 @@ def _patch_detail_without_db(monkeypatch, *, stored_detail_fp=None):
   """Stub every DB / host_data touch of the job-detail prewarm."""
   upserts = []
   monkeypatch.setattr(jda, "_metric_value_map", lambda job: {})
+  monkeypatch.setattr(jda, "_metric_no_data_map", lambda job: {})
   monkeypatch.setattr(jda, "_fsio_from_metric_values", lambda *_a: ({}, False))
   monkeypatch.setattr(
     jda, "extend_fsio_payload_lists_with_peaks", lambda fsio, jt: None

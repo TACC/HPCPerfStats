@@ -19,7 +19,7 @@ from lib import counter_accuracy as ca  # noqa: E402
 LIB = MONITOR / "scripts" / "lib" / "counter_accuracy.py"
 
 
-def snap(rows, widths=None, ts=100.0, powercap=None):
+def snap(rows, widths=None, ts=100.0, powercap=None, mode=None):
     """Snapshot dict in read_snapshot() shape; widths default to 48 for every key."""
     if widths is None:
         widths = {}
@@ -27,7 +27,7 @@ def snap(rows, widths=None, ts=100.0, powercap=None):
             for vals in devs.values():
                 for k in vals:
                     widths.setdefault(t, {})[k] = 48
-    return {"ts": ts, "wall": ts, "rows": rows, "widths": widths, "powercap": powercap}
+    return {"ts": ts, "wall": ts, "rows": rows, "widths": widths, "powercap": powercap, "mode": mode}
 
 
 def by_name(results):
@@ -102,6 +102,9 @@ class Parsing(unittest.TestCase):
             got = ca.read_snapshot(d)
             self.assertEqual(got["ts"], 5.0)
             self.assertEqual(got["widths"]["intel_x86_rapl"]["pkg_energy"], 32)
+            self.assertIsNone(got["mode"])
+            Path(d, "schema").write_text("$sentinels 2\n$cpu_counter_mode fit auto\n" + self.SCHEMA)
+            self.assertEqual(ca.read_snapshot(d)["mode"], "fit")
             self.assertIsNone(ca.read_snapshot(os.path.join(d, "missing")))
 
 
@@ -261,6 +264,44 @@ class Flops(unittest.TestCase):
         bad = dict(keys, fp_arith_inst_retired_scalar_double=-2)
         r = ca.check_flops(snap(cpus(**keys)), snap(cpus(**bad)), "dp", 100, "intel")
         self.assertEqual(r["status"], "NOT_RUN")
+
+    INTEL_FP = list(ca.INTEL_FP_WEIGHTS["dp"]) + list(ca.INTEL_FP_WEIGHTS["sp"])
+
+    def test_intel_fit_uses_the_weighted_total(self):
+        dis = {k: -ca.DISABLED for k in self.INTEL_FP}
+        a = snap(cpus(fp_ops_retired=0, **dis), mode="fit")
+        b = snap(cpus(fp_ops_retired=4100, **dis), mode="fit")
+        r = ca.check_flops(a, b, "dp", 8200, "intel")
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertIn("fp_ops_retired weighted total", r["reason"])
+        self.assertEqual(ca.check_flops(a, b, "dp", 8200 * 1.25, "intel")["status"], "FAIL")
+
+    def test_intel_full_cross_checks_the_lane_sum(self):
+        zero = {k: 0 for k in self.INTEL_FP}
+        a = snap(cpus(fp_ops_retired=0, **zero), mode="full")
+        lanes = dict(zero, fp_arith_inst_retired_256b_packed_double=1000,
+                     fp_arith_inst_retired_scalar_double=100)
+        b = snap(cpus(fp_ops_retired=4100, **lanes), mode="full")
+        r = ca.check_flops(a, b, "dp", 8200, "intel")
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertIn("lane sum", r["reason"])
+        off = snap(cpus(fp_ops_retired=6000, **lanes), mode="full")
+        r = ca.check_flops(a, off, "dp", 12000, "intel")
+        self.assertEqual(r["status"], "FAIL", r)
+        self.assertIn("lane sum", r["reason"])
+
+    def test_intel_busy_total_is_not_run(self):
+        zero = {k: 0 for k in self.INTEL_FP}
+        a = snap(cpus(fp_ops_retired=-5, **zero), mode="full")
+        b = snap(cpus(fp_ops_retired=-5, **zero), mode="full")
+        self.assertEqual(ca.check_flops(a, b, "dp", 100, "intel")["status"], "NOT_RUN")
+
+    def test_amd_fit_total_names_the_mode(self):
+        a = snap(cpus(fp_ops_retired=0, amd_fp_dp_ops=-ca.DISABLED), mode="fit")
+        b = snap(cpus(fp_ops_retired=5000, amd_fp_dp_ops=-ca.DISABLED), mode="fit")
+        r = ca.check_flops(a, b, "dp", 10000, "amd")
+        self.assertEqual(r["status"], "PASS")
+        self.assertIn("cpu_counter_mode fit", r["reason"])
 
     def test_amd_zen5_split(self):
         widths = {"host_cpu_hw": {"fp_ops_retired": 64, "amd_fp_dp_ops": 64}}

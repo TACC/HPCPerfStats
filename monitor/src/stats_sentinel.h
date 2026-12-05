@@ -14,7 +14,7 @@
 #include <stddef.h>
 
 /* Printed in the "$sentinels <version>" banner; bump when entries are appended. */
-#define STATS_SENTINEL_CATALOG_VERSION 1
+#define STATS_SENTINEL_CATALOG_VERSION 2
 
 #define STATS_SENTINEL_CATALOG                                                                     \
   X(1, NOT_UPDATED, "not updated this cycle")                                                      \
@@ -27,7 +27,8 @@
   X(8, INVALID_VALUE, "invalid value")                                                             \
   X(9, BACKOFF, "source in failure backoff")                                                       \
   X(10, NOT_BUILT, "not built into this monitor")                                                  \
-  X(11, COUNTER_RESET, "counter reset")
+  X(11, COUNTER_RESET, "counter reset")                                                            \
+  X(12, DISABLED, "disabled by configuration")
 
 enum stats_sentinel {
   STATS_SENTINEL_OK = 0,

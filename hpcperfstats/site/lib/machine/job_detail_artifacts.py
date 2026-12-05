@@ -79,6 +79,8 @@ from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions i
   description_for_job_detail_bokeh_plot,
   researcher_use_for_job_detail_bokeh_plot,
 )
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import researcher_reason
+from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE
 from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   ArtifactBuildFailedError,
   _utc_iso_for_plot_fingerprint,
@@ -122,7 +124,10 @@ _GPU_MULTIPRECISION_MIX_IDLE_REASON = (
 # no gpu_count sample (slow-tier key), so the util sum no longer covers a host
 # the count left out; cached GPU Information rebuilds from recomputed metrics.
 # A legacy empty-dev GPU row beside per-device rows is no extra GPU.
-APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 18
+# 19 (2026-12-05): a blank CPU pie whose inputs were DISABLED (-12,
+# cpu_counter_mode fit) shows the researcher no-data reason (metrics
+# contract 19).
+APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 19
 
 _FSIO_FINGERPRINT_METRIC_NAMES = tuple(
   sorted(name for name, _t, _u in fsio_job_detail_catalog())
@@ -429,6 +434,30 @@ def _metric_value_map(job: job_data) -> dict[str, float | None]:
   for row in job.metrics_data_set.all():
     out[row.metric] = None if row.value is None else float(row.value)
   return out
+
+
+def _metric_no_data_map(
+  job: job_data,
+) -> dict[str, tuple[str | None, dict[str, Any] | None]]:
+  """
+  Map each valueless metric row of ``job`` to its reason and codes.
+
+  Args:
+    job (job_data): Job.
+
+  Returns:
+    dict[str, tuple[str | None, dict[str, Any] | None]]: Metric name to
+    ``(no_data_reason, no_data_codes)`` for rows stored without a value.
+
+  Examples:
+    >>> _metric_no_data_map(job)  # doctest: +SKIP
+    {'avg_fp64_instr': ('not collected ...', {'codes': {'-12': 2}})}
+  """
+  return {
+    row.metric: (row.no_data_reason, row.no_data_codes)
+    for row in job.metrics_data_set.all()
+    if row.value is None
+  }
 
 
 def _load_detail_fingerprints(jid: str) -> dict[tuple[str, str], str]:
@@ -818,14 +847,22 @@ def _multiprecision_mix_payload(
   metric_values: dict[str, float | None],
   *,
   is_shared_node: bool = False,
+  no_data: dict[str, tuple[str | None, dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
   """
   Internal helper to handle multiprecision mix payload.
+
+  A CPU input stored DISABLED (-12, ``cpu_counter_mode fit``) makes a blank
+  CPU pie show that row's researcher no-data reason instead of the missing
+  or idle text.
 
   Args:
     metric_values (Dict[str, Optional[float]]): Mapping for metric values.
     is_shared_node (bool): When True, both pies' Bokeh ``?`` help hovers
       append the shared-node help footer (job-scoped CPU/GPU/mem note).
+    no_data (dict[str, tuple[str | None, dict[str, Any] | None]] | None):
+      Valueless metric name to ``(no_data_reason, no_data_codes)``
+      (``_metric_no_data_map``); None reads as no reasons.
 
   Returns:
     Dict[str, Any]: Dict[str, Any] produced by this call.
@@ -837,13 +874,23 @@ def _multiprecision_mix_payload(
     metric_values, _CPU_PRECISION_METRIC_TO_LABEL
   )
   gpu_mix = _gpu_precision_mix_from_metric_values(metric_values)
+  disabled = [
+    reason
+    for name in _CPU_PRECISION_METRIC_TO_LABEL
+    for reason, codes in [(no_data or {}).get(name, (None, None))]
+    if reason and str(DISABLED_CODE) in (codes or {}).get("codes", {})
+  ]
   cpu_plot_item, cpu_reason = _pie_item_from_precision_mix(
     precision_mix=cpu_mix,
-    empty_reason=_blank_pie_reason(
-      metric_values,
-      _CPU_PRECISION_METRIC_TO_LABEL,
-      missing_reason=_CPU_MULTIPRECISION_MIX_UNAVAILABLE_REASON,
-      idle_reason=_CPU_MULTIPRECISION_MIX_IDLE_REASON,
+    empty_reason=(
+      researcher_reason(disabled[0])
+      if disabled
+      else _blank_pie_reason(
+        metric_values,
+        _CPU_PRECISION_METRIC_TO_LABEL,
+        missing_reason=_CPU_MULTIPRECISION_MIX_UNAVAILABLE_REASON,
+        idle_reason=_CPU_MULTIPRECISION_MIX_IDLE_REASON,
+      )
     ),
     help_plot_key="jobDetailPlot_multiprecision_cpu",
     label_order=_CPU_PRECISION_LABEL_ORDER,
@@ -1037,6 +1084,7 @@ def _persist_job_detail_and_mix(
       # Multiprecision pies are CPU/GPU job-scoped — never residual footer.
       metric_values,
       is_shared_node=False,
+      no_data=_metric_no_data_map(job),
     ),
   )
   return retry_parts

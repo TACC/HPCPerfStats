@@ -12,9 +12,11 @@ load. Checks per window (``WINDOW_CHECKS``):
   Zen4 / Zen5 split) or the
   Grace SCF ``dram_cas_*`` (64 B), summed over every row; on Grace the ``scf0`` share of a
   socket-0 pinned read (x86 rows sum every socket, so there is no per-socket row);
-- FLOPs: GEMM exact FLOPs vs Intel ``fp_arith_inst_retired_*`` lane-weighted, AMD
-  ``fp_ops_retired`` (Zen5 ``amd_fp_dp_ops`` DP split) or the Grace ``arm_fp_*_spec`` operation
-  count (flops per op must not exceed the 128-bit SVE FMA ceiling);
+- FLOPs: GEMM exact FLOPs vs the weighted total ``fp_ops_retired`` (Intel and AMD; with
+  ``$cpu_counter_mode full`` the Intel ``fp_arith_inst_retired_*`` lane-weighted sum must agree
+  with it, and a daemon without an Intel total falls back to the lanes; Zen5 full splits DP with
+  ``amd_fp_dp_ops``) or the Grace ``arm_fp_*_spec`` operation count (flops per op must not
+  exceed the 128-bit SVE FMA ceiling);
 - instructions: ``instr_retired`` (``instr_retired_any``) vs ``perf stat -a instructions`` over
   the window;
 - energy (x86): ``pkg_energy`` / ``dram_energy`` (mJ, mod 2^32) vs powercap ``energy_uj``
@@ -65,7 +67,7 @@ INTEL_FP_WEIGHTS = {
 }
 
 # (type prefix, {"read": ((key, bytes per count), ...), "write": ...}). Rows whose key carries a
-# structural code (NOT_BUILT / NOT_PRESENT) in both snapshots are left out of the sum.
+# STRUCTURAL code in both snapshots are left out of the sum.
 MEMORY_SOURCES = (
     ("intel_x86_uncore_imc_", {"read": (("dram_cas_reads", 64), ("hbm_cas_reads", 32)),
                                "write": (("dram_cas_writes", 64), ("hbm_cas_writes", 32))}),
@@ -76,6 +78,8 @@ MEMORY_SOURCES = (
 RAPL_TYPES = ("intel_x86_rapl", "amd_x86_rapl")
 NOT_BUILT = 10
 NOT_PRESENT = 2
+DISABLED = 12
+STRUCTURAL = {NOT_BUILT: "NOT_BUILT", NOT_PRESENT: "NOT_PRESENT", DISABLED: "DISABLED"}
 
 COUNTER_CHECKS = ("mem_read", "mem_write", "mem_socket0", "flops_dp", "flops_sp",
                   "instructions", "energy_pkg", "energy_dram")
@@ -183,6 +187,8 @@ def read_snapshot(shm_dir, powercap_root=None):
     schema_text = _read(os.path.join(shm_dir, "schema"))
     if fast is None or schema_text is None:
         return None
+    mode = next((ln.split()[1] for ln in schema_text.splitlines()
+                 if len(ln.split()) == 3 and ln.split()[0] == "$cpu_counter_mode"), None)
     schema = parse_schema(schema_text)
     ts, rows = parse_sample(fast, schema)
     if ts is None:
@@ -193,6 +199,7 @@ def read_snapshot(shm_dir, powercap_root=None):
         "rows": rows,
         "widths": {t: {k: w for k, w, _ in keys} for t, keys in schema.items()},
         "powercap": read_powercap(powercap_root) if powercap_root else None,
+        "mode": mode,
     }
 
 
@@ -262,7 +269,7 @@ def sum_delta(a, b, type_name, key, skip=()):
 def _memory_bytes(a, b, types, kernel):
     """(bytes, notes, None) over every matching row and key, or (None, None, problem)."""
     total, notes, used = 0, [], 0
-    structural = (-NOT_BUILT, -NOT_PRESENT)
+    structural = tuple(-c for c in STRUCTURAL)
     for t, src in types:
         rows_a, rows_b = a["rows"].get(t, {}), b["rows"][t]
         for key, scale in src[kernel]:
@@ -271,7 +278,7 @@ def _memory_bytes(a, b, types, kernel):
             skip = {d for d, r in rows_b.items()
                     if r.get(key) in structural and rows_a.get(d, {}).get(key) in structural}
             if skip:
-                code = "NOT_BUILT" if any(rows_b[d][key] == -NOT_BUILT for d in skip) else "NOT_PRESENT"
+                code = "/".join(sorted({STRUCTURAL[-rows_b[d][key]] for d in skip}))
                 if len(skip) == len(rows_b):
                     notes.append("%s %s %s, excluded" % (t, key, code))
                     continue
@@ -347,6 +354,38 @@ def _weighted(a, b, weights):
     return total, None
 
 
+def _intel_flops(a, b, name, precision, oracle_flops):
+    """fp_ops_retired (FLOPs of every width and precision) vs the GEMM. Outside cpu_counter_mode
+    fit the lane-weighted sum of the per-width keys must match that total; a daemon that has no
+    Intel total (key absent, NOT_PRESENT or NOT_BUILT) is judged on the lanes alone."""
+    rows = b["rows"].get("host_cpu_hw", {}).values()
+    if all(r.get("fp_ops_retired") in (None, -NOT_PRESENT, -NOT_BUILT) for r in rows):
+        flops, problem = _weighted(a, b, INTEL_FP_WEIGHTS[precision])
+        if problem:
+            return result(name, "NOT_RUN", reason=problem)
+        how = "fp_arith_inst_retired_*_%s lane-weighted" % ("double" if precision == "dp" else "single")
+        return _ratio_result(name, "flops", flops, oracle_flops,
+                             "daemon %.4g FLOPs (%s) / GEMM %.4g" % (flops, how, oracle_flops))
+    total, problem = sum_delta(a, b, "host_cpu_hw", "fp_ops_retired")
+    if problem:
+        return result(name, "NOT_RUN", reason=problem)
+    r = _ratio_result(name, "flops", total, oracle_flops,
+                      "daemon %.4g FLOPs (fp_ops_retired weighted total) / GEMM %.4g"
+                      % (total, oracle_flops))
+    if b.get("mode") == "fit" or not total:
+        return r
+    lanes, lane_problem = _weighted(a, b, dict(INTEL_FP_WEIGHTS["dp"], **INTEL_FP_WEIGHTS["sp"]))
+    if lane_problem:
+        r["reason"] += "; lane sum not checked: %s" % lane_problem
+        return r
+    agree = float(lanes) / total
+    r["reason"] += "; lane sum %.4g / total, ratio %.4f" % (lanes, agree)
+    if not within("flops", agree):
+        r["status"] = "FAIL"
+        r["reason"] += " outside %s" % _limit("flops")
+    return r
+
+
 def check_flops(a, b, precision, oracle_flops, arch_class):
     name = "flops_" + precision
     if arch_class not in ("intel", "amd", "grace"):
@@ -368,19 +407,18 @@ def check_flops(a, b, precision, oracle_flops, arch_class):
                       "ceiling %d (above it the count reads low)"
                       % (oracle_flops, key, ops, fpo, ceil))
     if arch_class == "intel":
-        flops, problem = _weighted(a, b, INTEL_FP_WEIGHTS[precision])
-        how = "fp_arith_inst_retired_*_%s lane-weighted" % (
-            "double" if precision == "dp" else "single")
+        return _intel_flops(a, b, name, precision, oracle_flops)
+    total, problem = sum_delta(a, b, "host_cpu_hw", "fp_ops_retired")
+    dp, dp_problem = sum_delta(a, b, "host_cpu_hw", "amd_fp_dp_ops")
+    if dp_problem:
+        why = ("amd_fp_dp_ops DISABLED by cpu_counter_mode fit" if b.get("mode") == "fit"
+               else "no precision split before Zen5")
+        flops, how = total, "fp_ops_retired total (%s)" % why
+    elif precision == "dp":
+        flops, how = dp, "amd_fp_dp_ops"
     else:
-        total, problem = sum_delta(a, b, "host_cpu_hw", "fp_ops_retired")
-        dp, dp_problem = sum_delta(a, b, "host_cpu_hw", "amd_fp_dp_ops")
-        if dp_problem:
-            flops, how = total, "fp_ops_retired total (no precision split before Zen5)"
-        elif precision == "dp":
-            flops, how = dp, "amd_fp_dp_ops"
-        else:
-            flops = None if total is None else total - dp
-            how = "fp_ops_retired - amd_fp_dp_ops"
+        flops = None if total is None else total - dp
+        how = "fp_ops_retired - amd_fp_dp_ops"
     if problem:
         return result(name, "NOT_RUN", reason=problem)
     return _ratio_result(name, "flops", flops, oracle_flops,

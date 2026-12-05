@@ -259,8 +259,8 @@ def infer_cpu_roofline_peak_flops_and_bw_gbps(
   amd_pmc, amd_df = amd_pmc_type_names(), amd_df_types_probe_order()
   hw = host_cpu_hw_type_names()
   has_df = any(t in keys for t in amd_df)
-  has_amd_flops = any(t in keys for t in amd_pmc) or any(t in keys for t in hw)
-  if has_df and has_amd_flops:
+  has_x86_flops = any(t in keys for t in amd_pmc) or any(t in keys for t in hw)
+  if has_df and has_x86_flops:
     return ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS["amd64_epyc_2s_default"]
 
   for arm_typ in arm_imc_types_probe_order():

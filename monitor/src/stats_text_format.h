@@ -22,9 +22,9 @@ enum stats_row_tier {
   STATS_ROW_FULL = 2,
 };
 
-/* Config `emit_value_sentinels` (default 1). At 0 every row prints s_val
- * unchanged and the banner has no `$sentinels` line. */
-void stats_format_set_value_sentinels(int enabled);
+/* Values for the `$cpu_counter_mode <effective> <requested>` banner line; effective is "n/a"
+ * until a CPU counter backend resolves a mode. Strings are copied (bounded). */
+void stats_format_set_cpu_counter_mode(const char *effective, const char *requested);
 
 /* Code a row prints as "-<code>" for schema index `k`, or 0 to print s_val[k]. */
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k);

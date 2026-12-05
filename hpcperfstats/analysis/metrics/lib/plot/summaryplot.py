@@ -571,10 +571,11 @@ _SUMMARY_TENSOR_SPLIT_METRICS = (
 # First typename with full host/time coverage wins (same column name).
 # Weighted tries list ``(event, weight)`` pairs: lowercase Intel FP_ARITH
 # instruction counts times lanes, and Zen5 single precision as total FLOPs
-# minus double-precision FLOPs.
+# minus double-precision FLOPs, which requires a measured ``amd_fp_dp_ops``
+# (Zen3 / Zen4 never program it and ``cpu_counter_mode fit`` disables it).
 _SUMMARY_FIRST_WIN_SPECS = (
   {
-    "name": "amd_flops",
+    "name": "cpu_flops",
     "val_col": "arc",
     "label": "CPU FLOPS32b+64b[GF]",
     "tries": [(t, [FP_OPS_RETIRED], 1e-9) for t in amd_flop_type_names()],
@@ -601,6 +602,7 @@ _SUMMARY_FIRST_WIN_SPECS = (
         HOST_CPU_HW_TYPE,
         [(FP_OPS_RETIRED, 1.0), (AMD_FP_DP_OPS, -1.0)],
         1e-9,
+        [AMD_FP_DP_OPS],
       ),
       *_grace_fp_scalar_tries(grace_fp_scalar_single_event_names(), 1e-9),
     ],
@@ -695,7 +697,7 @@ def _summary_plot_order_key(metric_name: Any) -> Any:
     "numa_remote_refs": 210,
     "mbw": 220,
     "amd_mbw": 230,
-    "amd_flops": 300,
+    "cpu_flops": 300,
     "flops64b": 310,
     "flops32b": 320,
     "instr": 330,

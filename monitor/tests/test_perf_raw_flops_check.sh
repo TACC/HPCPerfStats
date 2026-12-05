@@ -85,24 +85,23 @@ run() {
 }
 has() { grep -qF -- "$1" <<<"${out}" || fail "$2: missing '$1' in: ${out}"; }
 
-# Intel defaults: dp FLOPs on the 256b event (weight 4), sp on 256b single (weight 8); the 512b
-# events are not in the table, so perf reports <not supported> and they are skipped.
+# Intel defaults: the five cpu_counter_mode fit codes (event 0xc7). FLOPs land on umask 0x18
+# (128b single + 256b double, weight 4) in dp and 0x60 (256b single + 512b double, weight 8) in
+# sp; 0x04 (128b double) is not in the table, so perf reports <not supported> and it is skipped.
 I="${T}/intel.tab"
 {
-  echo "fp_arith_inst_retired.scalar_double 0 0"
-  echo "fp_arith_inst_retired.scalar_single 0 0"
-  echo "fp_arith_inst_retired.128b_packed_double 0 0"
-  echo "fp_arith_inst_retired.128b_packed_single 0 0"
-  echo "fp_arith_inst_retired.256b_packed_double 250000 0 50.00"
-  echo "fp_arith_inst_retired.256b_packed_single 0 125000"
+  echo "cpu/event=0xc7,umask=0x03/ 0 0"
+  echo "cpu/event=0xc7,umask=0x18/ 250000 0 50.00"
+  echo "cpu/event=0xc7,umask=0x60/ 0 125000"
+  echo "cpu/event=0xc7,umask=0x80/ 0 0"
 } >"${I}"
 run intel "${I}"
 [ "${rc}" -eq 0 ] || fail "intel pass exit ${rc}: ${out}"
-has "event dp-512b_packed (fp_arith_inst_retired.512b_packed_double): not usable" "512b skipped"
-has "skipped; perf: <not supported>;;fp_arith_inst_retired.512b_packed_double" "skip shows perf reason"
+has "event dp-128b (cpu/event=0xc7,umask=0x04/): not usable" "128b dp skipped"
+has "skipped; perf: <not supported>;;cpu/event=0xc7,umask=0x04/" "skip shows perf reason"
 has "gemm extra cflags: none" "no extra cflags by default"
-has "events: 6" "six usable events"
-has "event dp-256b_packed   weight  4  count 2.5e+05  running 50.00%  FLOPs/GEMM 1.0000" "dp 256b line"
+has "events: 4" "four usable events"
+has "event all-128s256d     weight  4  count 2.5e+05  running 50.00%  FLOPs/GEMM 1.0000" "0x18 line"
 has "dp ratio 1.000 PASS" "dp ratio"
 has "dp leak 0.000 PASS" "dp leak"
 has "sp ratio 1.000 PASS" "sp ratio"
@@ -120,8 +119,8 @@ has "gemm extra cflags: -mprefer-vector-width=512 -mfoo" "cflags echoed"
 grep -qx -- "--prefix ${T}/prefix --cflags -mprefer-vector-width=512 -mfoo" "${T}/install.args" ||
   fail "install args: $(cat "${T}/install.args")"
 
-# Precision leak: a dp run that also shows 5% sp FLOPs fails.
-sed 's/^fp_arith_inst_retired.scalar_single 0 0/fp_arith_inst_retired.scalar_single 50000 0/' "${I}" >"${T}/leak.tab"
+# Precision leak: a dp run that also shows 5% sp FLOPs (512b single, weight 16) fails.
+sed 's|^cpu/event=0xc7,umask=0x80/ 0 0|cpu/event=0xc7,umask=0x80/ 3125 0|' "${I}" >"${T}/leak.tab"
 run intel "${T}/leak.tab" --precisions dp
 [ "${rc}" -eq 1 ] || fail "leak exit ${rc}: ${out}"
 has "leak  0.050  FAIL" "leak line"

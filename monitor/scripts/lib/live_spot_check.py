@@ -19,6 +19,7 @@ from .host_live_probes import (
 from .message_parse import schema_key_name
 from .papi_shm_validate import check_x86_host_cpu_hw_key_sets
 from .payload_parse import metric_value_at_key, row_key_names, rows_by_type, sample_header_timestamp
+from .sentinel_catalog import cpu_counter_mode_banner
 from .shm_snapshot import read_shm_sample, wait_for_timestamp_advance
 
 
@@ -39,6 +40,16 @@ def fresh_power_sample(shm_dir: Path, kind: str, timeout_sec: float) -> tuple[st
     return body, probe_power_socket_watts()
 
 
+def _cpu_counter_mode(shm_dir: Path | None) -> str | None:
+    """Effective mode from the ``$cpu_counter_mode`` line of the shm schema, None without one."""
+    try:
+        body = (shm_dir / "schema").read_text(encoding="utf-8") if shm_dir is not None else None
+    except OSError:
+        return None
+    mode = cpu_counter_mode_banner(body)
+    return mode[0] if mode else None
+
+
 def run_live_spot_checks(
     manifest: dict,
     schema_by_type: dict[str, list[str]],
@@ -51,7 +62,8 @@ def run_live_spot_checks(
 ) -> tuple[list[str], list[str], list[str]]:
     """Notes, warnings and errors (strict). host_power_socket is compared on a fresh sample read
     from ``shm_dir`` (``fast`` with the slow tier, else ``full``), waiting at most
-    ``fresh_timeout_sec`` for it."""
+    ``fresh_timeout_sec`` for it; host_cpu_hw key sets follow the ``$cpu_counter_mode`` of the
+    ``shm_dir`` schema."""
     notes: list[str] = []
     warnings: list[str] = []
     errors: list[str] = []
@@ -182,9 +194,10 @@ def run_live_spot_checks(
 
     if "host_cpu_hw" in full_rows:
         vendor = probe_x86_cpu_vendor()
+        mode = _cpu_counter_mode(shm_dir)
         names, rows = _rows_with_keys("host_cpu_hw")
         for row in rows:
-            for msg in check_x86_host_cpu_hw_key_sets(vendor, row.values, names, dev=row.dev):
+            for msg in check_x86_host_cpu_hw_key_sets(vendor, row.values, names, dev=row.dev, mode=mode):
                 warn(msg)
 
     if "nvidia_gpu" in full_rows:

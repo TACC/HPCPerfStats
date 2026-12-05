@@ -54,6 +54,15 @@ HISTORICAL_EVENT_NAMES = frozenset(
     "port_unicast_rcv_pkts",
     "port_multicast_xmit_pkts",
     "port_multicast_rcv_pkts",
+    # host_cpu_hw 3.1 keys retired with cpu_counter_mode
+    # (removed_legacy_events.host_cpu_hw).
+    "mem_load_uops_retired_l1_hit",
+    "mem_load_uops_retired_l2_hit",
+    "mem_load_uops_retired_llc_hit",
+    "l1d_replacement",
+    "retired_branch_instr",
+    "retired_misp_branch_instr",
+    "ls_dispatch",
   }
 )
 # Consumer-known events listed even before a monitor tree with their KEYS is
@@ -619,61 +628,63 @@ DESC: dict[str, str] = {
   ),
   # x86 host_cpu_hw by direct perf (x86_core_perf.c, monitor 3.1 Phases 2+3).
   "fp_ops_retired": (
-    "AMD host_cpu_hw: retired SSE/AVX floating-point operations of all "
-    "precisions (FLOPs) on Zen3, Zen4 and Zen5, scaled for counter sharing; "
-    "feeds avg_flops."
+    "x86 host_cpu_hw: retired SSE/AVX floating-point operations of all "
+    "precisions (FLOPs), scaled for counter sharing: AMD Zen3, Zen4 and Zen5, "
+    "and Intel on monitors with cpu_counter_mode (the lane-weighted "
+    "FP_ARITH sum); feeds avg_flops."
   ),
   "amd_fp_dp_ops": (
     "AMD Zen5 host_cpu_hw: retired double-precision FLOPs (packed + scalar); "
     "single precision is fp_ops_retired minus this key (bf16 lands there). "
-    "Other CPU classes store a sentinel."
+    "Other CPU classes store a sentinel; cpu_counter_mode fit stores "
+    "DISABLED (-12)."
   ),
   "fp_arith_inst_retired_scalar_double": (
     "Intel host_cpu_hw: retired scalar double-precision FP arithmetic "
-    "instructions (1 FLOP each; real counts since monitor 3.1). Always 0 on "
+    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit. Always 0 on "
     "Grace rows."
   ),
   "fp_arith_inst_retired_128b_packed_double": (
     "Intel host_cpu_hw: retired 128-bit packed double-precision FP arithmetic "
-    "instructions (2 FLOPs each; real counts since monitor 3.1)."
+    "instructions (2 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "fp_arith_inst_retired_256b_packed_double": (
     "Intel host_cpu_hw: retired 256-bit packed double-precision FP arithmetic "
-    "instructions (4 FLOPs each; real counts since monitor 3.1)."
+    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "fp_arith_inst_retired_512b_packed_double": (
     "Intel host_cpu_hw: retired 512-bit packed double-precision FP arithmetic "
-    "instructions (8 FLOPs each; real counts since monitor 3.1)."
+    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "fp_arith_inst_retired_scalar_single": (
     "Intel host_cpu_hw: retired scalar single-precision FP arithmetic "
-    "instructions (1 FLOP each; real counts since monitor 3.1). Always 0 on "
+    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit. Always 0 on "
     "Grace rows."
   ),
   "fp_arith_inst_retired_128b_packed_single": (
     "Intel host_cpu_hw: retired 128-bit packed single-precision FP arithmetic "
-    "instructions (4 FLOPs each; real counts since monitor 3.1)."
+    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "fp_arith_inst_retired_256b_packed_single": (
     "Intel host_cpu_hw: retired 256-bit packed single-precision FP arithmetic "
-    "instructions (8 FLOPs each; real counts since monitor 3.1)."
+    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "fp_arith_inst_retired_512b_packed_single": (
     "Intel host_cpu_hw: retired 512-bit packed single-precision FP arithmetic "
-    "instructions (16 FLOPs each; real counts since monitor 3.1)."
+    "instructions (16 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
   ),
   "mem_load_uops_retired_l1_hit": (
-    "Intel host_cpu_hw: retired loads that hit L1 on every Intel class since "
-    "monitor 3.1; older ICX / SPR / EMR / GNR rows counted all loads, so do "
-    "not compare across that upgrade."
+    "Intel host_cpu_hw (archived rows only; no longer emitted): retired loads "
+    "that hit L1 on every Intel class since monitor 3.1; older ICX / SPR / "
+    "EMR / GNR rows counted all loads, so do not compare across that upgrade."
   ),
   "mem_load_uops_retired_l2_hit": (
-    "Intel host_cpu_hw: retired loads that hit L2 (ICX and newer: filled "
-    "since monitor 3.1)."
+    "Intel host_cpu_hw (archived rows only; no longer emitted): retired loads "
+    "that hit L2 (ICX and newer: filled since monitor 3.1)."
   ),
   "mem_load_uops_retired_llc_hit": (
-    "Intel host_cpu_hw: retired loads that hit the last-level cache (ICX and "
-    "newer: filled since monitor 3.1)."
+    "Intel host_cpu_hw (archived rows only; no longer emitted): retired loads "
+    "that hit the last-level cache (ICX and newer: filled since monitor 3.1)."
   ),
   # Intel IMC HBM CAS (x86_uncore_perf.c); DDR CAS remain dram_cas_*.
   "hbm_cas_reads": (

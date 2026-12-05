@@ -23,8 +23,13 @@ class Header:
             and kernel release); the whole line stays in ``properties["uname"]``.
         build: ``$build`` capability slug (``x86_64-ver3.1-hw-ib-...``), or None
             from builds older than the slug.
-        sentinels_version: ``$sentinels`` catalog version, or None when the daemon
-            runs with ``emit_value_sentinels 0`` (then no ``-<n>`` tokens appear).
+        sentinels_version: ``$sentinels`` catalog version, or None for an archive
+            from before sentinels (then no ``-<n>`` tokens appear).
+        cpu_counter_mode: Effective x86 core counter mode from
+            ``$cpu_counter_mode <effective> <requested>`` (``fit``, ``full``, or ``n/a``
+            when no x86 reader resolved one), or None for older archives.
+        cpu_counter_mode_requested: The configured ``cpu_counter_mode`` (``auto``,
+            ``fit`` or ``full``), or None for older archives.
         properties: Every ``$`` line as ``name -> rest of line``, including any
             property this library does not interpret.
         schemas: ``type -> TypeSchema`` from the ``!`` lines, in emit order.
@@ -39,6 +44,8 @@ class Header:
         self.release: Optional[str] = None
         self.build: Optional[str] = None
         self.sentinels_version: Optional[int] = None
+        self.cpu_counter_mode: Optional[str] = None
+        self.cpu_counter_mode_requested: Optional[str] = None
         self.properties: Dict[str, str] = {}
         self.schemas: Dict[str, TypeSchema] = {}
         self.line_no: Optional[int] = None

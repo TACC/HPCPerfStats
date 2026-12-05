@@ -210,7 +210,11 @@ JOB_PLOT_LAYOUT_ZOOM_V3 = "zoom_v3"
 # devices (util, power, node power estimate), and the GPU util y-axis top
 # is the largest host's GPU count x 100.
 # 28 (2026-11-29): Roofline log axes use plain-decimal tick labels.
-APP_PLOT_ARTIFACT_SCHEMA_VERSION = 28
+# 29 (2026-12-05): Summary amd_flops is cpu_flops (Intel fp_ops_retired too),
+# flops32b needs a measured amd_fp_dp_ops, and the Intel CPU roofline reads
+# a positive host_cpu_hw fp_ops_retired before the FP_ARITH lanes (metrics
+# contract 19).
+APP_PLOT_ARTIFACT_SCHEMA_VERSION = 29
 
 JOB_PLOT_JSON_KEYS: dict[str, tuple[str, str]] = {
   kind: (spec.json_item_key, spec.unavailable_reason_key)

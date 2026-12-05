@@ -7,42 +7,42 @@
 /* Shared W=48 keys carry the software lifetime modulo 2^48 (O11), so the consumer's 48-bit wrap
  * handling stays correct; W=64 keys carry the full lifetime. */
 #define X86_W48_MASK ((1ULL << 48) - 1ULL)
-#define X86_W64_MASK (~0ULL)
 
 struct x86_key_map {
   int event;
   const char *key;
-  unsigned long long mask;
   int intel_only; /* Intel fixed-counter name: NOT_PRESENT on AMD even when the event is open */
+  int full_only;  /* per-width key: DISABLED in fit, even when its event is open there */
 };
 
-/* One row per key; an event may feed several keys. */
+/* One W=48 row per key; an event may feed several keys. */
 static const struct x86_key_map g_x86_keys[] = {
-    {X86_CORE_INSTRUCTIONS, "instr_retired_any", X86_W48_MASK, 1},
-    {X86_CORE_INSTRUCTIONS, "instr_retired", X86_W48_MASK, 0},
-    {X86_CORE_CYCLES, "cycles_unhalted_core", X86_W48_MASK, 1},
-    {X86_CORE_CYCLES, "aperf", X86_W48_MASK, 0},
-    {X86_CORE_REF_CYCLES, "cycles_unhalted_ref", X86_W48_MASK, 1},
-    {X86_CORE_REF_CYCLES, "mperf", X86_W48_MASK, 1},
-    {X86_CORE_L1D_REPLACEMENT, "l1d_replacement", X86_W48_MASK, 0},
-    {X86_CORE_L1_HIT, "mem_load_uops_retired_l1_hit", X86_W48_MASK, 0},
-    {X86_CORE_L2_HIT, "mem_load_uops_retired_l2_hit", X86_W48_MASK, 0},
-    {X86_CORE_L3_HIT, "mem_load_uops_retired_llc_hit", X86_W48_MASK, 0},
-    {X86_CORE_FP_SCALAR_DOUBLE, "fp_arith_inst_retired_scalar_double", X86_W48_MASK, 0},
-    {X86_CORE_FP_SCALAR_SINGLE, "fp_arith_inst_retired_scalar_single", X86_W48_MASK, 0},
-    {X86_CORE_FP_128B_DOUBLE, "fp_arith_inst_retired_128b_packed_double", X86_W48_MASK, 0},
-    {X86_CORE_FP_128B_SINGLE, "fp_arith_inst_retired_128b_packed_single", X86_W48_MASK, 0},
-    {X86_CORE_FP_256B_DOUBLE, "fp_arith_inst_retired_256b_packed_double", X86_W48_MASK, 0},
-    {X86_CORE_FP_256B_SINGLE, "fp_arith_inst_retired_256b_packed_single", X86_W48_MASK, 0},
-    {X86_CORE_FP_512B_DOUBLE, "fp_arith_inst_retired_512b_packed_double", X86_W48_MASK, 0},
-    {X86_CORE_FP_512B_SINGLE, "fp_arith_inst_retired_512b_packed_single", X86_W48_MASK, 0},
-    {X86_CORE_AMD_RET_INSTR, "retired_instructions", X86_W48_MASK, 0},
-    {X86_CORE_AMD_RET_BRN, "retired_branch_instr", X86_W48_MASK, 0},
-    {X86_CORE_AMD_RET_BRN_MISP, "retired_misp_branch_instr", X86_W48_MASK, 0},
-    {X86_CORE_AMD_LS_DISPATCH, "ls_dispatch", X86_W48_MASK, 0},
-    {X86_CORE_AMD_FLOPS, "fp_ops_retired", X86_W64_MASK, 0},
+    {X86_CORE_INSTRUCTIONS, "instr_retired_any", 1, 0},
+    {X86_CORE_INSTRUCTIONS, "instr_retired", 0, 0},
+    {X86_CORE_CYCLES, "cycles_unhalted_core", 1, 0},
+    {X86_CORE_CYCLES, "aperf", 0, 0},
+    {X86_CORE_REF_CYCLES, "cycles_unhalted_ref", 1, 0},
+    {X86_CORE_REF_CYCLES, "mperf", 1, 0},
+    {X86_CORE_FP_SCALAR_DOUBLE, "fp_arith_inst_retired_scalar_double", 0, 1},
+    {X86_CORE_FP_SCALAR_SINGLE, "fp_arith_inst_retired_scalar_single", 0, 1},
+    {X86_CORE_FP_128B_DOUBLE, "fp_arith_inst_retired_128b_packed_double", 0, 1},
+    {X86_CORE_FP_128B_SINGLE, "fp_arith_inst_retired_128b_packed_single", 0, 1},
+    {X86_CORE_FP_256B_DOUBLE, "fp_arith_inst_retired_256b_packed_double", 0, 1},
+    {X86_CORE_FP_256B_SINGLE, "fp_arith_inst_retired_256b_packed_single", 0, 1},
+    {X86_CORE_FP_512B_DOUBLE, "fp_arith_inst_retired_512b_packed_double", 0, 1},
+    {X86_CORE_FP_512B_SINGLE, "fp_arith_inst_retired_512b_packed_single", 0, 1},
+    {X86_CORE_AMD_RET_INSTR, "retired_instructions", 0, 0},
 };
 #define X86_NKEYS (sizeof(g_x86_keys) / sizeof(g_x86_keys[0]))
+
+/* FLOPs per count of each event that feeds fp_ops_retired: Intel FP_ARITH counts an FMA twice
+ * and a packed op once per lane; AMD event 0x03 already counts FLOPs. 0 = not a FLOP event. */
+static const unsigned char g_flop_weight[X86_CORE_NEVENTS] = {
+    [X86_CORE_FP_SCALAR_DOUBLE] = 1, [X86_CORE_FP_SCALAR_SINGLE] = 1, [X86_CORE_FP_128B_DOUBLE] = 2,
+    [X86_CORE_FP_128B_SINGLE] = 4,   [X86_CORE_FP_256B_DOUBLE] = 4,   [X86_CORE_FP_256B_SINGLE] = 8,
+    [X86_CORE_FP_512B_DOUBLE] = 8,   [X86_CORE_FP_512B_SINGLE] = 16,  [X86_CORE_FP_1_FLOP] = 1,
+    [X86_CORE_FP_4_FLOPS] = 4,       [X86_CORE_FP_8_FLOPS] = 8,       [X86_CORE_AMD_FLOPS] = 1,
+};
 
 /* STATS_SENTINEL_OK when event @p e was read this interval, else why not (an event that is not
  * open and carries no code is NOT_PRESENT). */
@@ -64,6 +64,25 @@ static void publish_value(struct stats *stats, const char *key, enum stats_senti
     stats_set_missing(stats, key, code);
 }
 
+/* fp_ops_retired: the FLOP-weighted sum over the selected events, or the first selected event's
+ * code when any did not measure (never a partial sum). NOT_PRESENT without a selected one. */
+static void publish_fp_ops_retired(struct stats *stats, const struct x86_core_counts *c)
+{
+  enum stats_sentinel code = STATS_SENTINEL_NOT_PRESENT;
+  unsigned long long sum = 0;
+  int e;
+
+  for (e = 0; e < X86_CORE_NEVENTS; e++) {
+    if (g_flop_weight[e] == 0 || !c->selected[e])
+      continue;
+    code = event_code(c, e);
+    if (code != STATS_SENTINEL_OK)
+      break;
+    sum += g_flop_weight[e] * c->life[e];
+  }
+  publish_value(stats, "fp_ops_retired", code, sum);
+}
+
 void publish_x86_measured_stats(struct stats *stats, const struct x86_core_counts *c, int is_amd)
 {
   enum stats_sentinel pd, sd;
@@ -76,8 +95,13 @@ void publish_x86_measured_stats(struct stats *stats, const struct x86_core_count
 
     if (is_amd && m->intel_only)
       continue;
-    publish_value(stats, m->key, event_code(c, m->event), c->life[m->event] & m->mask);
+    publish_value(stats, m->key,
+                  (m->full_only && c->mode != CPU_COUNTER_MODE_FULL && c->selected[m->event])
+                      ? STATS_SENTINEL_DISABLED
+                      : event_code(c, m->event),
+                  c->life[m->event] & X86_W48_MASK);
   }
+  publish_fp_ops_retired(stats, c);
   /* Zen5 double-precision FLOPs = packed + scalar, only when both measured this interval. */
   pd = event_code(c, X86_CORE_AMD_FLOPS_DP_PD);
   sd = event_code(c, X86_CORE_AMD_FLOPS_DP_SD);

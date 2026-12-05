@@ -9,10 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <ev.h>
 
 #include "collect_tier.h"
 #include "monitor_daemon.h"
+#include "monitor_log.h"
 #include "stats.h"
 #include "stats_buffer.h"
 #include "stats_runtime.h"
@@ -166,6 +168,7 @@ static void jobid_change(const char *value)
 static void assert_full_schema_payload(void)
 {
   assert(g_payload != NULL && g_payload[0] == '$');
+  assert(strstr(g_payload, "\n$sentinels 2\n$cpu_counter_mode n/a auto\n") != NULL);
   assert(strstr(g_payload, "\n!host_tt a,E b,E,R=S") != NULL);
   assert(strstr(g_payload, "host_tt dev0 @full 11 22") != NULL);
   assert(strstr(g_payload, "@fast") == NULL);
@@ -292,6 +295,64 @@ static void test_outage_rotation_sends_ring_then_spool(void)
   stats_buffer_collect_fixture_teardown(&g_fx);
 }
 
+static void write_conf(const char *path, const char *text)
+{
+  FILE *f = fopen(path, "w");
+
+  assert(f != NULL);
+  assert(fputs(text, f) >= 0);
+  assert(fclose(f) == 0);
+}
+
+/* read_conf_file sets cpu_counter_mode from the conf, returns it to auto when the line is
+ * removed (SIGHUP), and keeps the running mode when the conf cannot be opened. */
+static void test_conf_reload_cpu_counter_mode(void)
+{
+  const char *tmp = getenv("TMPDIR");
+  char path[PATH_MAX];
+  int fd;
+  int saved_buffer = max_buffer_size;
+
+  snprintf(path, sizeof(path), "%s/hpcperfstats_conf_XXXXXX",
+           tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
+  fd = mkstemp(path);
+  assert(fd >= 0);
+  close(fd);
+  conf_file_name = path;
+
+  write_conf(path, "cpu_counter_mode fit\n");
+  assert(read_conf_file() == 0);
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_FIT);
+
+  write_conf(path, "# cpu_counter_mode removed\n");
+  assert(read_conf_file() == 0);
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
+
+  write_conf(path, "cpu_counter_mode full\n");
+  assert(read_conf_file() == 0);
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
+
+  /* The unreadable-conf info line ends in a newline, so the next log line starts on its own. */
+  char *log_buf = NULL;
+  size_t log_len = 0;
+  FILE *log = open_memstream(&log_buf, &log_len);
+  FILE *saved_log = monitor_log_get_stream();
+  assert(log != NULL);
+  monitor_log_set_stream(log);
+  assert(unlink(path) == 0);
+  assert(read_conf_file() == -1);
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
+  monitor_log_set_stream(saved_log);
+  assert(fclose(log) == 0);
+  assert(strncmp(log_buf, "Can not open config file: ", 26) == 0);
+  assert(log_len > 0 && log_buf[log_len - 1] == '\n');
+  free(log_buf);
+
+  conf_file_name = NULL;
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  max_buffer_size = saved_buffer;
+}
+
 int main(void)
 {
   server = "127.0.0.1";
@@ -301,6 +362,7 @@ int main(void)
   test_job_begin_keeps_fast_phase();
   test_job_end_forces_full_collect();
   test_outage_rotation_sends_ring_then_spool();
+  test_conf_reload_cpu_counter_mode();
   ev_timer_stop(EV_DEFAULT, &sample_timer);
   free(g_payload);
   printf("test_monitor_daemon_write_hdr passed\n");

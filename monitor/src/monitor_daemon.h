@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <ev.h>
+#include "cpu_counter_mode.h"
 #include "stats_buffer.h"
 
 /* Periodic `$`/schema rotation interval (seconds); shared by daemon init and libev rotate_timer. */
@@ -29,7 +30,7 @@ extern double sample_freq_slow;
 extern double send_freq;
 extern double buffer_hours;
 extern int enable_slow_tier;
-extern int emit_value_sentinels;
+extern enum cpu_counter_mode cpu_counter_mode;
 extern char *collection_profile;
 extern char *disable_types;
 extern char *intel_gpu_backend;

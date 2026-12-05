@@ -47,7 +47,7 @@ class Sentinel(NamedTuple):
         return "-%d(%s)" % (self.code, self.slug)
 
 
-SENTINEL_CATALOG_VERSION = 1
+SENTINEL_CATALOG_VERSION = 2
 
 SENTINELS: Dict[int, Sentinel] = {
     s.code: s
@@ -63,6 +63,7 @@ SENTINELS: Dict[int, Sentinel] = {
         Sentinel(9, "BACKOFF", "source in failure backoff", True),
         Sentinel(10, "NOT_BUILT", "not built into this monitor", False),
         Sentinel(11, "COUNTER_RESET", "counter reset", False),
+        Sentinel(12, "DISABLED", "disabled by configuration", False),
     )
 }
 

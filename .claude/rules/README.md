@@ -47,7 +47,7 @@ Loaded whenever a file under `monitor/**` is edited. Keep these short; do not ad
 
 The single `.claude/` directory law lives in `claude-config-layout.md`; out-of-monitor work (profile `monitor`) lives in `workspace-guardrails.md`.
 
-## Adding a new domain rule
+## Adding a new domain rule (same task, non-optional)
 
 Follow `claude-config-layout.md`. In short:
 
@@ -73,7 +73,7 @@ See the filename in `.claude/rules/`:
 - `deploy-ini-with-code-no-phase-zero.md` - no pre-code INI redeploy; proactive read-only operator data gathering for plans.
 - `sync-timedb-change-regression-gate.md` - mandatory `tests/run_sync_timedb_regression_battery.sh` before sync_timedb stall PR close; T0/T1/T2 operator verify (`docs/how-to/operate/verify-sync-timedb.md`); the Stop hook requires the battery run before close.
 - `sync-timedb-queue-orchestrator-contract.md` - greenfield `job:v1` orchestrator (exclusive flock, streaming submit, sliding-window pools, B-09 predicates).
-- `sync-timedb-state-machine-contract.md` - before editing sync_timedb state-bearing code, load the rule and `docs/reference/sync-timedb-state-machine.md`; INV-NEG / INV-COPY change protocol, exit table, `--write-doc` + drift guard. The rule imports that doc, so the edit gate requires it loaded like a rule.
+- `sync-timedb-state-machine-contract.md` - before editing sync_timedb state-bearing code, load the rule and `docs/reference/sync-timedb-state-machine.md`; INV-NEG / INV-COPY change protocol, exit table, `--write-doc` + drift guard. The rule's required-reading marker makes the edit gate require that doc loaded like a rule.
 - `sync-timedb-no-timers.md` - no internal wall soft-kills; progress kinds + idle kill/yield.
 - `update-metrics-batch-resilience.md` - update_metrics uses bounded titled 3.14t threads only; parent persistence, DB statement-timeout boundaries, partial stall recovery, lazy Future release, and no process-pool/SIGALRM fallback.
 - `sync-timedb-anti-log-spam.md` - hot wait/poll/retry/defer INFO must rate-limit with `suppressed_n=` (process-local limiter); never bare `log_print` in those loops.
@@ -119,7 +119,7 @@ See the filename in `.claude/rules/monitor/`:
 - `monitor-roofline-peak-detect.md` - `host_roofline_peak` NVML/smi/DRM/EDAC gaps + allowlisted GB200/Grace identity
 - `monitor-xpum-integration.md` - Intel PVC / XPU Manager (`intel_gpu`, vendored headers, libxpum dlopen)
 - `monitor-arm-direct-perf.md` - Grace / aarch64 `host_cpu_hw` and `arm_aarch64_imc` by direct perf (3.1+, no PMU library) and the shared `perf_util` helper: enabled/running scaling, never pinned, sysfs names then MIDR table, D1 keys, W=48 modulo emit
-- `monitor-x86-direct-perf.md` - Intel / AMD `host_cpu_hw`, IMC / HBM / DF uncore and RAPL by direct perf (3.1 Phases 2+3, no PMU library, no MSR): verified event rows, D18 load hits, sentinels, D6 sharing keys on x86, all-socket uncore sums, RAPL running totals
+- `monitor-x86-direct-perf.md` - Intel / AMD `host_cpu_hw`, IMC / HBM / DF uncore and RAPL by direct perf (3.1 Phases 2+3, no PMU library, no MSR): verified event rows per `cpu_counter_mode` (`fit` / `full`, keys outside the mode `DISABLED`), weighted `fp_ops_retired` on Intel and AMD, sentinels, D6 sharing keys and the watchdog-aware begin verdict on x86, all-socket uncore sums, RAPL running totals
 - `monitor-debug-vs-symbols.md` - `--enable-debug` vs `-g`; release quiet logging (startup + hourly + first-fail RMQ)
 - `plan-creation-contract.md` / `plan-template-enforcement.md` - plan authoring; template at `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` (bug plans: RCA + Target File + Fix compression sequence + Minimally Invasive Fix + Compression metric block)
 - `surgical-bug-fix-mandate.md` - bug-fix / ticket / error-refactor patches are zero-expansion repairs of the root-cause block (compress that block; do not append nested conditionals; no unrelated adjacent cleanup; no new helpers unless 3+ copies or the user asks); RCA + compression metrics in chat (or PLAN_TEMPLATE metric block) before the first product-code edit; not always-on (it loads by `paths:` and on bug prompts)

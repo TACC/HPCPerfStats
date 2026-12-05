@@ -22,6 +22,9 @@ from hpcperfstats.dbload.lib.host_data_jstamp_delta_repair import (
   node_delta,
   plan_series,
 )
+from hpcperfstats.dbload.lib.monitor_naming.load_map import (
+  load_monitor_rename_map,
+)
 
 MONITOR_SRC = Path(__file__).resolve().parents[2] / "monitor" / "src"
 
@@ -174,7 +177,13 @@ def test_tables_match_the_monitor_schema_declarations():
     m = re.search(r"(?:^|,)W=(32|48)(?:,|$)", o)
     if m:
       widths[event] = int(m.group(1))
-  assert widths == WRAP_BITS
+  # Keys retired from emit keep their repair width for archived rows.
+  retired = set(
+    load_monitor_rename_map()["removed_legacy_events"]["host_cpu_hw"]
+  )
+  assert set(WRAP_BITS) - set(widths) == retired
+  assert {e: WRAP_BITS[e] for e in widths} == widths
+  assert {WRAP_BITS[e] for e in retired} == {48}
   numeric_units = {}
   for event, o in opts.items():
     m = re.search(r"(?:^|,)U=(\d+)[A-Za-z]", o)

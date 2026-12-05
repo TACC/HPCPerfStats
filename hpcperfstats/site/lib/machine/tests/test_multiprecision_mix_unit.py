@@ -235,7 +235,7 @@ def test_multiprecision_cpu_pie_includes_grace_int_wedges():
     "INT16",
     "INT8",
   )
-  assert jda.APP_DETAIL_ARTIFACT_SCHEMA_VERSION == 18
+  assert jda.APP_DETAIL_ARTIFACT_SCHEMA_VERSION == 19
 
 
 def test_multiprecision_mix_payload_appends_shared_node_footer_to_both_pies():
@@ -290,3 +290,37 @@ def test_multiprecision_cpu_pie_omits_zero_int_wedges():
   )
   assert mix == {"FP64": 40.0, "FP32": 60.0}
   assert "INT8" not in mix
+
+
+def test_cpu_pie_reason_is_disabled_reason_for_fit_jobs():
+  """cpu_counter_mode fit: the blank CPU pie names the monitor setting."""
+  from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
+    DISABLED_REASON,
+    DISABLED_STAFF_NOTE,
+  )
+
+  staff = f"{DISABLED_REASON}{DISABLED_STAFF_NOTE}: 2/2 hosts not collected"
+  no_data = {
+    "avg_fp64_instr": (staff, {"codes": {"-12": 2}}),
+    "avg_fp32_instr": (staff, {"codes": {"-12": 2}}),
+    "avg_fp16_instr": (
+      "host_cpu_hw: counter not present",
+      {"codes": {"-2": 2}},
+    ),
+  }
+  payload = jda._multiprecision_mix_payload(
+    {"avg_fp16_instr": 0.0}, no_data=no_data
+  )
+  assert payload["cpu_plot_item"] is None
+  assert payload["cpu_unavailable_reason"] == (
+    f"{DISABLED_REASON}: 2/2 hosts not collected"
+  )
+
+
+def test_cpu_pie_reason_without_disabled_codes_keeps_todays_text():
+  """Backward compat: -2 reasons keep the missing-metrics text."""
+  no_data = {"avg_fp64_instr": ("x", {"codes": {"-2": 1}})}
+  payload = jda._multiprecision_mix_payload({}, no_data=no_data)
+  assert payload["cpu_unavailable_reason"] == (
+    jda._CPU_MULTIPRECISION_MIX_UNAVAILABLE_REASON
+  )

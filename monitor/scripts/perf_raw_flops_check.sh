@@ -33,9 +33,11 @@
 #             --gemm-cflags "-mprefer-vector-width=512".
 # Defaults: --precisions "dp sp", --seconds 20, --size 1024, --threads = online CPUs,
 # --tolerance 10, --prefix ${HPCPERFSTATS_GEMM_PREFIX:-$HOME/hpcperfstats-gemm-load}.
-# Default events by vendor (perf names; ones this perf does not know are reported and skipped):
-#   GenuineIntel  fp_arith_inst_retired.{scalar,128b_packed,256b_packed,512b_packed}_{double,
-#                 single}, weights 1/2/4/8 (dp) and 1/4/8/16 (sp); FMA counts twice in these
+# Default events by vendor (ones this perf cannot open are reported and skipped):
+#   GenuineIntel  the cpu_counter_mode fit set, raw event 0xc7 (FMA counts twice in these):
+#                 umask 0x03 scalar d+s (all, 1), 0x04 128b double (dp, 2), 0x18 128b single
+#                 + 256b double (all, 4), 0x60 256b single + 512b double (all, 8), 0x80 512b
+#                 single (sp, 16); per-width names (full mode) go in with --event
 #   AuthenticAMD  fp_ret_sse_avx_ops.all, weight 1 (counts FLOPs, total only: Zen3 has no
 #                 precision split, D10); add Zen4/Zen5 events with --event after --list
 # Exit 0 only on RESULT: PASS; 1 on FAIL; 2 on bad options or missing tools.
@@ -132,10 +134,8 @@ done
 if [ "${#EVENTS[@]}" -eq 0 ]; then
   case "${VENDOR}" in
   GenuineIntel)
-    for w in scalar:1:1 128b_packed:2:4 256b_packed:4:8 512b_packed:8:16; do
-      IFS=: read -r width wd ws <<<"${w}"
-      EVENTS+=("dp-${width}:${wd}:fp_arith_inst_retired.${width}_double")
-      EVENTS+=("sp-${width}:${ws}:fp_arith_inst_retired.${width}_single")
+    for e in all-scalar:1:03 dp-128b:2:04 all-128s256d:4:18 all-256s512d:8:60 sp-512b:16:80; do
+      EVENTS+=("${e%:*}:cpu/event=0xc7,umask=0x${e##*:}/")
     done
     ;;
   AuthenticAMD) EVENTS+=("all-flops:1:fp_ret_sse_avx_ops.all") ;;

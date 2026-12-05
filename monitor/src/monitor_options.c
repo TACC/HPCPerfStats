@@ -203,10 +203,36 @@ void monitor_options_apply_daemon_conf_kv(const char *key, const char *value_lin
     monitor_log_debug("%s: Setting enable_slow_tier to %d based on file %s\n", app_name,
                       enable_slow_tier, conf_file_name);
   }
+  if (strcmp(key, "cpu_counter_mode") == 0) {
+    enum cpu_counter_mode mode = CPU_COUNTER_MODE_FULL;
+
+    while (mode > CPU_COUNTER_MODE_AUTO && strcmp(value_line, cpu_counter_mode_name(mode)) != 0)
+      mode--;
+    if (mode == CPU_COUNTER_MODE_AUTO && strcmp(value_line, "auto") != 0)
+      monitor_log_warn("%s: invalid cpu_counter_mode `%s` in file %s (auto, fit or full); "
+                       "using auto\n",
+                       app_name, value_line, conf_file_name);
+    cpu_counter_mode = mode;
+    monitor_log_debug("%s: Setting cpu_counter_mode to %s based on file %s\n", app_name,
+                      cpu_counter_mode_name(mode), conf_file_name);
+  }
+  /* Value sentinels are always on, so the retired key only logs, once per kind per process. */
   if (strcmp(key, "emit_value_sentinels") == 0) {
-    emit_value_sentinels = (atoi(value_line) != 0) ? 1 : 0;
-    monitor_log_debug("%s: Setting emit_value_sentinels to %d based on file %s\n", app_name,
-                      emit_value_sentinels, conf_file_name);
+    static int logged_info;
+    static int logged_warn;
+    int off = atoi(value_line) == 0;
+
+    if (off && !logged_warn) {
+      logged_warn = 1;
+      monitor_log_warn("%s: emit_value_sentinels 0 in file %s is no longer supported: value "
+                       "sentinels are always on (unread values print -<code>)\n",
+                       app_name, conf_file_name);
+    } else if (!off && !logged_info) {
+      logged_info = 1;
+      monitor_log_info("%s: emit_value_sentinels in file %s is retired and ignored (value "
+                       "sentinels are always on); remove the line\n",
+                       app_name, conf_file_name);
+    }
   }
 #ifdef DEBUG
   /* DEBUG only: release builds do not parse it. */

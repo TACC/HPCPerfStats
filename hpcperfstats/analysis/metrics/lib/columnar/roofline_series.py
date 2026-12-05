@@ -44,6 +44,7 @@ from hpcperfstats.analysis.metrics.lib.gen.imc_cas_bw import (
 )
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   AMD_DF_STATS_TYPES,
+  FP_OPS_RETIRED,
   HOST_CPU_HW_TYPE,
   INTEL_FP_ARITH_ALL_EVENTS,
   INTEL_LEGACY_SSE_FLOP_EVENTS,
@@ -348,6 +349,32 @@ def _intel_fp_arith_flops(jt: Any, attempts: list[str]) -> AggTable | None:
   return None
 
 
+def _host_cpu_hw_total_flops(jt: Any, attempts: list[str]) -> AggTable | None:
+  """
+  ``host_cpu_hw`` ``fp_ops_retired`` (total FLOPs) when some sample is
+  positive: Intel rows of monitors with ``cpu_counter_mode`` (the weighted
+  total in fit and full), read before the Intel lane path. Older Intel rows
+  carry no positive total and keep the lanes.
+
+  Args:
+    jt (Any): ColumnarJobTable.
+    attempts (list[str]): Attempt log.
+
+  Returns:
+    AggTable | None: FLOPS table, or None without a positive sample.
+
+  Examples:
+    >>> _host_cpu_hw_total_flops(jt, [])  # doctest: +SKIP
+  """
+  cand, src = _agg_arc(jt, HOST_CPU_HW_TYPE, [FP_OPS_RETIRED], 1e-9)
+  attempts.append(
+    f"fp_ops_retired:{HOST_CPU_HW_TYPE} rows(flops={len(cand)}) src={src}"
+  )
+  if np.nan_to_num(cand.sum_val, nan=0.0).any():
+    return cand
+  return None
+
+
 def _intel_legacy_sse_flops(jt: Any, attempts: list[str]) -> AggTable | None:
   """
   ``roofline._intel_legacy_sse_flops_gf``.
@@ -511,10 +538,13 @@ def cpu_roofline_points(jt: Any) -> tuple[RooflinePoints | None, str | None]:
     if flops is not None and bw is not None:
       break
   if flops is None or bw is None:
-    if flops is None:
-      flops = _intel_fp_arith_flops(jt, attempts)
-    if flops is None:
-      flops = _intel_legacy_sse_flops(jt, attempts)
+    for reader in (
+      _host_cpu_hw_total_flops,
+      _intel_fp_arith_flops,
+      _intel_legacy_sse_flops,
+    ):
+      if flops is None:
+        flops = reader(jt, attempts)
     if bw is None:
       bw = _intel_imc_bw(jt, attempts)
     if bw is None:

@@ -1,11 +1,15 @@
 /* x86_core_perf sentinel bridge: a key's lifetime bridges a READ_FAILED gap exactly (the next
- * good delta spans the gap), a re-seed or an unscheduled interval adds nothing, and the reader's
- * lifetime never drops or wraps (W=48 masking is the publisher's job). */
+ * good delta spans the gap), a re-seed or an unscheduled interval adds nothing, the reader's
+ * lifetime never drops or wraps (W=48 masking is the publisher's job), and the published
+ * weighted fp_ops_retired bridges a gap like its events. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "cpu_counter_metrics_x86_publish.h"
 #include "test_fake_perf.h"
+#include "test_stats_missing_stub.h"
+#include "test_stats_stub.h"
 #include "x86_core_perf.h"
 
 #define CPU_TYPE 4
@@ -13,6 +17,13 @@
 
 static char g_root[512];
 static char g_dev[600];
+static char g_wd[600];
+static struct stats g_dummy_stats;
+
+void stats_set(struct stats *stats, const char *key, unsigned long long val)
+{
+  test_stats_set_stub(stats, key, val);
+}
 
 /* AMD Genoa tree, one CPU; returns the fake call index of the cycles counter (raw 0x76). */
 static int begin_genoa(void)
@@ -23,14 +34,20 @@ static int begin_genoa(void)
   fake_sysfs_rm(g_root);
   fake_sysfs_init(g_root, sizeof(g_root));
   snprintf(g_dev, sizeof(g_dev), "%s/devices", g_root);
+  snprintf(g_wd, sizeof(g_wd), "%s/nmi_watchdog", g_root);
   fake_sysfs_write(g_root, "devices/cpu/type", "4\n");
   fake_sysfs_write(g_root, "devices/cpu/format/event", "config:0-7,32-35\n");
   fake_sysfs_write(g_root, "devices/cpu/format/umask", "config:8-15\n");
   fake_sysfs_write(g_root, "devices/cpu/events/instructions", "event=0xc0\n");
   fake_sysfs_write(g_root, "devices/cpu/events/cpu-cycles", "event=0x76\n");
+  fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "1\n");
+  fake_sysfs_write(g_root, "nmi_watchdog", "1\n");
   memset(&c, 0, sizeof(c));
   c.devices_dir = g_dev;
   c.open_fn = fake_perf_open;
+  c.mode = CPU_COUNTER_MODE_FULL;
+  c.nmi_watchdog_path = g_wd;
+  c.tick_ns = 1000000LL;
   fake_perf_reset();
   assert(x86_core_perf_begin(1, AMD_GENOA, &c) == 0);
   cyc = fake_perf_find(CPU_TYPE, 0x76, 0);
@@ -127,6 +144,78 @@ static void test_life_grows_past_2_pow_48(void)
   fake_perf_reset();
 }
 
+/* Publishes CPU 0 of the open reader; returns fp_ops_retired (0 when unset) and its code. */
+static unsigned long long publish_fp_ops(unsigned int *code)
+{
+  struct test_stats_stub stub;
+  struct x86_core_counts m;
+  unsigned long long val = 0;
+
+  x86_core_perf_collect_cpu(0, &m);
+  test_stats_stub_reset(&stub);
+  test_stats_stub_bind(&stub);
+  test_stats_missing_reset();
+  publish_x86_measured_stats(&g_dummy_stats, &m, 0);
+  test_stats_stub_unbind();
+  test_stats_stub_find(&stub, "fp_ops_retired", &val);
+  *code = test_stats_missing_code("fp_ops_retired");
+  return val;
+}
+
+/* Intel fit: one FLOP event fails three reads; fp_ops_retired emits READ_FAILED meanwhile and the
+ * next good read adds the whole gap's weighted FLOPs (no partial sums, no loss). */
+static void test_weighted_total_bridges_gap(void)
+{
+  static const uint64_t flop_cfg[5] = {0x03c7, 0x04c7, 0x18c7, 0x60c7, 0x80c7};
+  struct x86_core_perf_cfg c;
+  unsigned long long before, after;
+  unsigned int code;
+  int idx[5], k, i;
+
+  fake_sysfs_rm(g_root);
+  fake_sysfs_init(g_root, sizeof(g_root));
+  snprintf(g_dev, sizeof(g_dev), "%s/devices", g_root);
+  snprintf(g_wd, sizeof(g_wd), "%s/nmi_watchdog", g_root);
+  fake_sysfs_write(g_root, "devices/cpu/type", "4\n");
+  fake_sysfs_write(g_root, "devices/cpu/format/event", "config:0-7,32-35\n");
+  fake_sysfs_write(g_root, "devices/cpu/format/umask", "config:8-15\n");
+  fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "1\n");
+  fake_sysfs_write(g_root, "nmi_watchdog", "1\n");
+  memset(&c, 0, sizeof(c));
+  c.devices_dir = g_dev;
+  c.open_fn = fake_perf_open;
+  c.mode = CPU_COUNTER_MODE_FIT;
+  c.nmi_watchdog_path = g_wd;
+  c.tick_ns = 1000000LL;
+  fake_perf_reset();
+  assert(x86_core_perf_begin(1, SAPPHIRE_RAPIDS, &c) == 0);
+  for (k = 0; k < 5; k++) {
+    idx[k] = fake_perf_find(CPU_TYPE, flop_cfg[k], 0);
+    assert(idx[k] >= 0);
+  }
+  for (i = 0; i < g_fake_perf_n; i++)
+    fake_perf_push(i, 0, 0, 0);
+  (void)publish_fp_ops(&code); /* seed */
+  for (k = 0; k < 5; k++)
+    fake_perf_push(idx[k], 100, 1000, 1000);
+  before = publish_fp_ops(&code);
+  assert(code == 0 && before == 100ULL * (1 + 2 + 4 + 8 + 16));
+  for (i = 0; i < 3; i++) { /* 0x18c7 fails three reads, the others keep counting */
+    for (k = 0; k < 5; k++) {
+      if (k != 2)
+        fake_perf_push(idx[k], 100ULL * (i + 2), 1000ULL * (i + 2), 1000ULL * (i + 2));
+    }
+    assert(publish_fp_ops(&code) == 0 && code == STATS_SENTINEL_READ_FAILED);
+  }
+  for (k = 0; k < 5; k++)
+    fake_perf_push(idx[k], 500, 5000, 5000);
+  after = publish_fp_ops(&code);
+  assert(code == 0);
+  assert(after == before + 400ULL * (1 + 2 + 4 + 8 + 16)); /* 4 intervals of 100 per event */
+  x86_core_perf_cleanup();
+  fake_perf_reset();
+}
+
 int main(void)
 {
   fake_sysfs_init(g_root, sizeof(g_root));
@@ -134,6 +223,7 @@ int main(void)
   test_reseed_adds_zero();
   test_not_scheduled_adds_zero();
   test_life_grows_past_2_pow_48();
+  test_weighted_total_bridges_gap();
   fake_sysfs_rm(g_root);
   printf("test_x86_core_perf_bridge passed\n");
   return 0;

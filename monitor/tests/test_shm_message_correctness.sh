@@ -33,39 +33,39 @@ run_validate() {
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
-# The committed fixture has no $sentinels banner (emit_value_sentinels 0): sentinel layers SKIP.
+# The committed fixture has no $sentinels banner (a pre-sentinel archive): sentinel layers SKIP.
 run_validate \
   "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
   "${SYNTHETIC_DIR}/expectations_synthetic_debug_tier1.json" \
   "${SYNTHETIC_DIR}" \
-  "synthetic_fixture" | tee "${WORK}/knob0.txt"
-grep -q '^SKIP sentinel layers' "${WORK}/knob0.txt"
-if grep -q '^PASS sentinel' "${WORK}/knob0.txt"; then
-  echo "FAIL: knob-0 capture reported a sentinel PASS" >&2
+  "synthetic_fixture" | tee "${WORK}/nobanner.txt"
+grep -q '^SKIP sentinel layers' "${WORK}/nobanner.txt"
+if grep -q '^PASS sentinel' "${WORK}/nobanner.txt"; then
+  echo "FAIL: banner-less capture reported a sentinel PASS" >&2
   exit 1
 fi
 
 # Sentinel-on variant: banner plus catalog tokens validate and are counted per code.
-mkdir "${WORK}/sent1"
-cp "${SYNTHETIC_DIR}"/fast "${WORK}/sent1/"
+mkdir "${WORK}/sent2"
+cp "${SYNTHETIC_DIR}"/fast "${WORK}/sent2/"
 # shellcheck disable=SC2016 # literal $ in sed script
-sed 's/^\$uptime 1000$/&\n$sentinels 1/' "${SYNTHETIC_DIR}/schema" >"${WORK}/sent1/schema"
+sed 's/^\$uptime 1000$/&\n$sentinels 2\n$cpu_counter_mode n\/a auto/' "${SYNTHETIC_DIR}/schema" >"${WORK}/sent2/schema"
 sed 's/^host_net eth0 @full 10 11 12$/host_net eth0 @full 10 -3 -10/' "${SYNTHETIC_DIR}/full" \
-  >"${WORK}/sent1/full"
+  >"${WORK}/sent2/full"
 run_validate \
   "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
   "${SYNTHETIC_DIR}/expectations_synthetic_debug_tier1.json" \
-  "${WORK}/sent1" \
-  "synthetic_fixture sent1" | tee "${WORK}/sent1.txt"
-grep -q '^PASS sentinel banner v1' "${WORK}/sent1.txt"
-grep -q '^NOTE sentinel full: NOT_BUILT=1 READ_FAILED=1' "${WORK}/sent1.txt"
+  "${WORK}/sent2" \
+  "synthetic_fixture sent2" | tee "${WORK}/sent2.txt"
+grep -q '^PASS sentinel banner v2' "${WORK}/sent2.txt"
+grep -q '^NOTE sentinel full: NOT_BUILT=1 READ_FAILED=1' "${WORK}/sent2.txt"
 
 # An out-of-catalog negative value must fail row validation.
-sed 's/ -10$/ -99/' "${WORK}/sent1/full" >"${WORK}/sent1/full.bad" && mv "${WORK}/sent1/full.bad" "${WORK}/sent1/full"
+sed 's/ -10$/ -99/' "${WORK}/sent2/full" >"${WORK}/sent2/full.bad" && mv "${WORK}/sent2/full.bad" "${WORK}/sent2/full"
 if run_validate \
   "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
   "${SYNTHETIC_DIR}/expectations_synthetic_debug_tier1.json" \
-  "${WORK}/sent1" \
+  "${WORK}/sent2" \
   "synthetic_fixture -99" >"${WORK}/bad.txt" 2>&1; then
   echo "FAIL: -99 accepted" >&2
   exit 1
@@ -84,4 +84,4 @@ echo "=== validate_shm_messages (cross_sample_fixture) ==="
   --no-live-spot-check \
   --no-freshness | tee "${WORK}/cross.txt"
 grep -Eq '^(PASS|SKIP) consumer_parse' "${WORK}/cross.txt"
-echo "test_shm_message_correctness.sh: OK (synthetic, sent1, cross_sample)"
+echo "test_shm_message_correctness.sh: OK (synthetic, sent2, cross_sample)"

@@ -117,6 +117,7 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   no_data_reason as sentinel_no_data_reason,
   quality_codes,
   quality_note,
+  researcher_reason,
   researcher_visible,
 )
 from hpcperfstats.dbload.lib.db_unavailable import DatabaseUnavailableExit
@@ -177,6 +178,7 @@ from hpcperfstats.lib.dcgm_blank import (
   is_dcgm_numeric_blank,
   nan_out_dcgm_numeric_blanks,
 )
+from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE
 from hpcperfstats.site.lib.machine.models import (
   host_data,
   job_data,
@@ -811,7 +813,13 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # gauges reject blanks. max_gpu_power is the peak of one GPU (the catalog
 # definition), not the peak of a host's device mean. A legacy empty-dev GPU
 # row beside per-device rows on one host no longer counts as another GPU.
-METRICS_CONTRACT_VERSION = 18
+# 19 (2026-12-05): x86 cpu_counter_mode. Intel host_cpu_hw fp_ops_retired
+# feeds avg_flops, Summary cpu_flops (was amd_flops) and the Intel roofline;
+# a DISABLED (-12) precision key makes avg_flops64b / avg_flops32b /
+# avg_fp64_instr / avg_fp32_instr None with the researcher-visible "not
+# collected" reason. Bumped with plot schema 29 and detail schema 19 so the
+# backfill lane rebuilds jobs outside the fresh window.
+METRICS_CONTRACT_VERSION = 19
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
 # stamped with the current version so the sweep does not spin on it.
@@ -858,10 +866,11 @@ def _metric_reason_fields(
 
   A row without a value is explained by the schema-absence text or by its
   sentinel evidence: the job's ``host_sentinel_summary`` runs plus the hosts
-  the fold excluded as static (``jt.sentinel_sink``), else the coverage note
-  of a fold under the floor; jobs without either keep ``legacy_reason`` and
-  no codes. A valued row the sentinel rules touched carries the staff
-  quality note and its codes; other valued rows carry neither.
+  the fold excluded as static or found DISABLED (``jt.sentinel_sink``), else
+  the coverage note of a fold under the floor; jobs without either keep
+  ``legacy_reason`` and no codes. A valued row the sentinel rules touched
+  carries the staff quality note and its codes; other valued rows carry
+  neither (a DISABLED fold of a probe that did not win touches nothing).
 
   Args:
     jt (Any): ``ColumnarJobTable`` of the job.
@@ -903,6 +912,7 @@ def _metric_reason_fields(
   """
   records = [q for q in jt.sentinel_sink if not q.clean]
   if value is not None:
+    records = [q for q in records if not q.disabled]
     if not records:
       return {"no_data_reason": None, "no_data_codes": None}
     return {
@@ -911,7 +921,8 @@ def _metric_reason_fields(
     }
   frame_histogram: dict[int, set[str]] = {}
   for q in records:
-    for host, code in q.excluded.items():
+    host_codes = {**q.excluded, **dict.fromkeys(q.disabled, DISABLED_CODE)}
+    for host, code in host_codes.items():
       frame_histogram.setdefault(code, set()).add(host)
   reason, codes = sentinel_no_data_reason(
     schema=getattr(jt, "schema", None),
@@ -4313,7 +4324,7 @@ class Metrics:
       for metric_name, metric_obj in self.simple_metrics_list.items():
         # Metrics that read only their own type(s) report a type missing from
         # the schema as "collector not found"; vendor cascades do not.
-        reason_types = None
+        reason_types = reason_events = None
         check_schema = False
         jt.sentinel_sink.clear()
         if metric_name == "avg_cpuusage":
@@ -4331,26 +4342,36 @@ class Metrics:
             rows_cache=host_data_rows_cache,
           )
           row_type = flops_typename or metric_obj["typename"]
-        elif metric_name == "avg_flops64b":
+        elif metric_name in ("avg_flops64b", "avg_flops32b"):
+          fp64 = metric_name == "avg_flops64b"
           value, flops_typename = self._job_arc_avg_flops_precision(
             jt,
-            list(INTEL_FP_ARITH_DOUBLE_EVENTS),
+            metric_obj["events"],
             cache=simple_metric_cache,
             rows_cache=host_data_rows_cache,
-            grace_scalar_events=grace_fp_scalar_double_event_names(),
-            fp64=True,
+            grace_scalar_events=(
+              grace_fp_scalar_double_event_names()
+              if fp64
+              else grace_fp_scalar_single_event_names()
+            ),
+            fp64=fp64,
           )
           row_type = flops_typename or metric_obj["typename"]
-        elif metric_name == "avg_flops32b":
-          value, flops_typename = self._job_arc_avg_flops_precision(
-            jt,
-            list(INTEL_FP_ARITH_SINGLE_EVENTS),
-            cache=simple_metric_cache,
-            rows_cache=host_data_rows_cache,
-            grace_scalar_events=grace_fp_scalar_single_event_names(),
-            fp64=False,
-          )
-          row_type = flops_typename or metric_obj["typename"]
+          # The host_cpu_hw keys the precision probes read explain a gap too.
+          reason_types = [*type_probe_names(row_type), HOST_CPU_HW_TYPE]
+          reason_events = [
+            *metric_obj["events"],
+            *(
+              ev
+              for ev, _lanes in (
+                INTEL_FP_ARITH_DOUBLE_LANES
+                if fp64
+                else INTEL_FP_ARITH_SINGLE_LANES
+              )
+            ),
+            AMD_FP_DP_OPS,
+            FP_OPS_RETIRED,
+          ]
         elif metric_name == "avg_mbw":
           value, mbw_typename = self._job_arc_avg_mbw(
             jt,
@@ -4514,7 +4535,8 @@ class Metrics:
               jt,
               value,
               reason_types or type_probe_names(row_type),
-              _flatten_event_names_for_host_data_query(
+              reason_events
+              or _flatten_event_names_for_host_data_query(
                 metric_obj["events"], typ=row_type
               ),
               NO_SIMPLE_SAMPLES_MSG,
@@ -4751,7 +4773,8 @@ def filter_staff_only_job_metrics(
   ``no_data_reason`` (sentinel causes, ``-1`` and "estimated" notes
   included). Researchers lose the ``STAFF_ONLY_JOB_METRICS`` rows, and a
   reason is kept only when its ``no_data_codes`` are researcher-visible
-  (counter not present, collector not found); every other reason becomes
+  (counter not present, disabled by configuration, collector not found),
+  without the staff note on the monitor setting; every other reason becomes
   None, which the SPA shows as "Data not available.". The internal
   ``no_data_codes`` never leave this function, and the input rows are not
   modified, so nothing collapsed is cached or persisted.
@@ -4785,12 +4808,12 @@ def filter_staff_only_job_metrics(
     if not is_staff and r.get("metric") in STAFF_ONLY_JOB_METRICS:
       continue
     row = {k: v for k, v in r.items() if k != "no_data_codes"}
-    if (
-      not is_staff
-      and row.get("no_data_reason") is not None
-      and not researcher_visible(r.get("no_data_codes"))
-    ):
-      row["no_data_reason"] = None
+    if not is_staff and row.get("no_data_reason") is not None:
+      row["no_data_reason"] = (
+        researcher_reason(row["no_data_reason"])
+        if researcher_visible(r.get("no_data_codes"))
+        else None
+      )
     out.append(row)
   return out
 

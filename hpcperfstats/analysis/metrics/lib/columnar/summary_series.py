@@ -349,8 +349,11 @@ def _merge_first_full_coverage(
     jt (Any): ColumnarJobTable.
     name (str): Column name.
     val_col (str): Column.
-    tries (Sequence[Any]): ``(typ, events, conv)`` rows; ``events`` of
-      ``(event, weight)`` pairs go through ``weighted_event_sum``.
+    tries (Sequence[Any]): ``(typ, events, conv[, required])`` rows;
+      ``events`` of ``(event, weight)`` pairs go through
+      ``weighted_event_sum``; a try is skipped unless every ``required``
+      event of ``typ`` covers every sample (``weighted_event_sum`` drops an
+      all-sentinel event, so a difference would silently lose its term).
 
   Returns:
     None
@@ -360,7 +363,14 @@ def _merge_first_full_coverage(
     ...   frame, jt, "flops64b", "arc", []
     ... )  # doctest: +SKIP
   """
-  for typ, events, conv in tries:
+  for typ, events, conv, *required in tries:
+    if any(
+      np.isnan(
+        frame.join_values(agg_if_feasible(jt, typ, val_col, [ev], 1.0))
+      ).any()
+      for ev in (required[0] if required else ())
+    ):
+      continue
     if events and isinstance(events[0], tuple):
       agg = weighted_event_sum(jt, typ, val_col, events, conv)
     else:

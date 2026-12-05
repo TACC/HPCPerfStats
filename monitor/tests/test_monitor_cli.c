@@ -170,6 +170,18 @@ static void test_conf_enable_slow_tier(void)
   assert(enable_slow_tier == 0);
 }
 
+static void test_conf_cpu_counter_mode(void)
+{
+  next_cli_test();
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "full");
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "Fit");
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit");
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_FIT);
+}
+
 static void test_usage_contains_sentinel_strings(void)
 {
   FILE *tmp = tmpfile();
@@ -217,6 +229,7 @@ int main(void)
   test_tier_defaults();
   test_conf_sample_freq_slow();
   test_conf_enable_slow_tier();
+  test_conf_cpu_counter_mode();
   test_usage_contains_sentinel_strings();
   test_conf_freq_alias_maps_to_sample_freq();
   test_monitor_cli_reset_globals();

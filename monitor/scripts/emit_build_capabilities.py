@@ -116,7 +116,7 @@ def _normalize_arch(host_cpu: str) -> str:
 
 
 def sentinel_catalog_version(src_dir: Path = MONITOR / "src") -> int:
-    """STATS_SENTINEL_CATALOG_VERSION from src/stats_sentinel.h; the slug token is sent<N> (sent1)."""
+    """STATS_SENTINEL_CATALOG_VERSION from src/stats_sentinel.h; the slug token is sent<N> (sent2)."""
     m = _RE_SENTINEL_CATALOG_VERSION.search(_read_text(src_dir / "stats_sentinel.h"))
     if m is None:
         raise SystemExit("emit_build_capabilities: STATS_SENTINEL_CATALOG_VERSION not found")

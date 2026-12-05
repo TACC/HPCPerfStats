@@ -16,7 +16,7 @@ Version: 3.1
 # Committed Release is the fleet release (agent-owned; bumped only for a user-approved
 # production release, with a %%changelog entry). One-off builds: --define "hpc_release N"
 # (prepare / rpm_debug_shm_verify.sh pass HPCS_RELEASE through); never edit this line on a node.
-Release: %{?hpc_release}%{!?hpc_release:1}%{?dist}
+Release: %{?hpc_release}%{!?hpc_release:3}%{?dist}
 License: GPL
 Vendor: Texas Advanced Computing Center
 Group: System Environment/Base
@@ -171,6 +171,19 @@ fi
 %systemd_postun_with_restart hpcperfstats.service
 
 %changelog
+* Sat Dec 05 2026 sharrell@tacc.utexas.edu - 3.1-3
+- x86 counter mode: conf key cpu_counter_mode auto|fit|full (default auto)
+  picks the Intel / AMD core PMU event set; fit opens only the events that fit the free general
+  counters (no kernel rotation), full adds the FP64 / FP32 split (Intel per-width fp_arith_*,
+  Zen5 amd_fp_dp_ops), auto is full only when perf_event_mux_interval_ms is above the kernel
+  default. Keys a mode leaves out emit the new sentinel -12 DISABLED (catalog version 2, slug
+  sent2); the header adds $cpu_counter_mode <effective> <requested>. Intel fp_ops_retired is
+  the FLOP-weighted FP_ARITH total in both modes. Begin logs one verdict line (slots needed,
+  counters, nmi_watchdog, fits / will rotate); the solo baseline counts the NMI watchdog.
+  Retired: l1d_replacement, mem_load_uops_retired_{l1,l2,llc}_hit, retired_branch_instr,
+  retired_misp_branch_instr, ls_dispatch; the emit_value_sentinels conf key (sentinels are
+  always on; a leftover line logs once and is ignored).
+
 * Fri Nov 13 2026 sharrell@tacc.utexas.edu - 3.1-1
 - packaging (added 2026-11-22): broker server / queue / port / user / password come from the
   untracked per-checkout site/hpcperfstats.site.conf, which dist-hook embeds and %%build lays

@@ -1,10 +1,11 @@
 """
 Per-host monitor signature persisted in Valkey on ``$`` schema rotation.
 
-listend parses ``$hpcperfstats`` / ``$uname`` / optional ``$build`` and ``!``
-schema type names from the monitor banner, then SETs
-``monitor_identity:{fqdn}``. Admin Monitor telemetry health joins those keys
-for sampled hosts. Missing ``$build`` (old RPMs) is tolerated.
+listend parses ``$hpcperfstats`` / ``$uname`` / optional ``$build`` /
+optional ``$cpu_counter_mode <effective> <requested>`` and ``!`` schema type
+names from the monitor banner, then SETs ``monitor_identity:{fqdn}``. Admin
+Monitor telemetry health joins those keys for sampled hosts. Missing
+``$build`` or ``$cpu_counter_mode`` (old RPMs) is tolerated.
 
 Attributes:
   MONITOR_IDENTITY_KEY_PREFIX: Valkey key prefix before the FQDN.
@@ -49,8 +50,9 @@ def parse_monitor_identity_from_dollar_message(
 
   Expects the listend ``$`` shape: first line starts with ``$``, second line
   is ``1 <fqdn>``, then property lines (``$hpcperfstats``, ``$uname``,
-  optional ``$build``) and ``!type ...`` schema lines. Old RPMs without
-  ``$build`` still yield version / uname / schema_types.
+  optional ``$build`` and ``$cpu_counter_mode``) and ``!type ...`` schema
+  lines. Old RPMs without ``$build`` still yield version / uname /
+  schema_types; without ``$cpu_counter_mode`` both modes are None.
 
   Args:
     message (str): Full ``$`` rotation payload text.
@@ -58,7 +60,9 @@ def parse_monitor_identity_from_dollar_message(
 
   Returns:
     dict[str, Any] | None: Identity document with ``fqdn``,
-    ``package_version``, ``uname``, ``capability_slug`` (str or None),
+    ``package_version``, ``uname``, ``capability_slug``,
+    ``cpu_counter_mode_effective`` and ``cpu_counter_mode_requested`` (str or
+    None; ``n/a`` effective on Grace or before the x86 reader resolved),
     ``schema_types``, and ``updated_at``; or ``None`` when the payload is
     not a parseable ``$`` message with an FQDN host.
 
@@ -68,6 +72,7 @@ def parse_monitor_identity_from_dollar_message(
     ...   "$hpcperfstats 3.0\\n"
     ...   "$uname Linux aarch64 6.1.0 #1\\n"
     ...   "$build arch_aarch64_ver_3.0\\n"
+    ...   "$cpu_counter_mode n/a auto\\n"
     ...   "!host_cpu user,E system,E\\n"
     ... )
     >>> ident = parse_monitor_identity_from_dollar_message(
@@ -81,6 +86,8 @@ def parse_monitor_identity_from_dollar_message(
     'arch_aarch64_ver_3.0'
     >>> ident["schema_types"]
     ['host_cpu']
+    >>> ident["cpu_counter_mode_effective"], ident["cpu_counter_mode_requested"]
+    ('n/a', 'auto')
   """
   if not message or message[0] != "$":
     return None
@@ -97,6 +104,8 @@ def parse_monitor_identity_from_dollar_message(
   package_version: str | None = None
   uname: str | None = None
   capability_slug: str | None = None
+  mode_effective: str | None = None
+  mode_requested: str | None = None
   schema_types: list[str] = []
   seen_types: set[str] = set()
 
@@ -119,6 +128,9 @@ def parse_monitor_identity_from_dollar_message(
       if len(parts) >= 2:
         capability_slug = parts[1].strip() or None
       continue
+    if line.startswith("$cpu_counter_mode"):
+      mode_effective, mode_requested = [*line.split()[1:3], None, None][:2]
+      continue
     if line.startswith("!"):
       fields = line[1:].split()
       if not fields:
@@ -138,6 +150,8 @@ def parse_monitor_identity_from_dollar_message(
     "package_version": package_version,
     "uname": uname,
     "capability_slug": capability_slug,
+    "cpu_counter_mode_effective": mode_effective,
+    "cpu_counter_mode_requested": mode_requested,
     "schema_types": schema_types,
     "updated_at": when,
   }
@@ -192,6 +206,8 @@ def set_monitor_identity(
     "package_version": identity.get("package_version"),
     "uname": identity.get("uname"),
     "capability_slug": identity.get("capability_slug"),
+    "cpu_counter_mode_effective": identity.get("cpu_counter_mode_effective"),
+    "cpu_counter_mode_requested": identity.get("cpu_counter_mode_requested"),
     "schema_types": list(identity.get("schema_types") or []),
     "updated_at": int(identity.get("updated_at") or time.time()),
   }

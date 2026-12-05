@@ -22,6 +22,10 @@ series, and folds the job value with the sentinel rules:
 * **Hosts.** Mean folds use the remaining hosts; a host-summed fold with a
   static host is None unless ``scale_partial_sums``; no host left, or job
   coverage under the floor, is None.
+* **Disabled.** A DISABLED (-12) sample on any host (a ``cpu_counter_mode
+  fit`` node, or a mode switch mid-job) makes the fold None
+  (``disabled_hosts``): never filled, never transient, and never the mean of
+  the hosts that did collect, because their value would stand for the job.
 
 The row reductions (per-sample states, the per-host bucket fold and the
 interior fill) run in the baked Codon kernels when ``codon_metrics
@@ -61,7 +65,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.segments import (
   TIME_BITS,
 )
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
-from hpcperfstats.lib.monitor_sentinel import lookup
+from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE, lookup
 
 CLEAN = "clean"
 TRANSIENT = "transient"
@@ -319,8 +323,10 @@ class FoldQuality:
     partial_devices (dict[int, list[int]]): ``code -> [max unreadable
       devices, total devices]`` over scaled samples.
     hosts_scaled (bool): A host-summed value was scaled for static hosts.
-    none_reason (str | None): ``all_static``, ``sum_static`` or
-      ``under_floor`` when the fold returned None.
+    disabled (dict[str, int]): Host -> DISABLED (-12) samples; any entry
+      makes the fold None.
+    none_reason (str | None): ``all_static``, ``sum_static``,
+      ``under_floor`` or ``disabled_hosts`` when the fold returned None.
 
   Examples:
     >>> FoldQuality("host_ib", 2).clean
@@ -338,6 +344,7 @@ class FoldQuality:
   buckets: int = 0
   partial_devices: dict[int, list[int]] = field(default_factory=dict)
   hosts_scaled: bool = False
+  disabled: dict[str, int] = field(default_factory=dict)
   none_reason: str | None = None
 
   @property
@@ -400,7 +407,8 @@ def sentinel_fold(
   Same bucketing as ``segments.bucket_host_means`` (5-minute bucket means of
   covered samples, first-bucket drop, per-host mean, then mean or sum of
   hosts, ``conv`` on bucket means), plus host classification, interior gap
-  fill and the static-host rules described in the module docstring.
+  fill and the static-host rules described in the module docstring. A
+  DISABLED sample returns None before any of that runs.
 
   Args:
     host (np.ndarray): Host id per sample.
@@ -438,6 +446,15 @@ def sentinel_fold(
   values = np.asarray(values, dtype=np.float64)
   status = np.asarray(status, dtype=np.int64)
   codes = np.asarray(codes, dtype=np.int64)
+  disabled_hosts, n_disabled = np.unique(
+    host[codes == DISABLED_CODE], return_counts=True
+  )
+  if disabled_hosts.size:
+    q = FoldQuality(typename, int(np.unique(host).size))
+    for h, n in zip(disabled_hosts.tolist(), n_disabled.tolist(), strict=True):
+      q.disabled[host_names[h] if host_names is not None else str(h)] = n
+    q.none_reason = "disabled_hosts"
+    return None, q
   bucket = np.asarray(time_us, dtype=np.int64) // FIVE_MIN_US
   max_gap_buckets = int(cfg.fill_max_gap_s // (FIVE_MIN_US / 1_000_000))
   fold = (

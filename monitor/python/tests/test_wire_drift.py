@@ -32,7 +32,9 @@ MARK_SITES = {
   "job_shared_emit.c": {"jobs", "affinity"},
 }
 # Banner properties the reader interprets (the first banner line is `$<program> <version>`).
-BANNER_PROPERTIES = {"hostname", "uname", "uptime", "build", "sentinels"}
+BANNER_PROPERTIES = {
+  "hostname", "uname", "uptime", "build", "sentinels", "cpu_counter_mode",
+}
 SCHEMA_OPTIONS = {"C", "E", "U", "W", "R"}
 
 
@@ -111,11 +113,19 @@ class HeaderDrift(unittest.TestCase):
     doc = _doc()
     for n in names:
       self.assertIn("`$%s" % n, doc)
-    h = reader.iter_records(["$x 1", "$build b", "$sentinels 2", "!t a"])
+    h = reader.iter_records(
+      ["$x 1", "$build b", "$sentinels 2", "$cpu_counter_mode fit auto", "!t a"]
+    )
     hdr = next(h)
     self.assertEqual(
       (hdr.program, hdr.build, hdr.sentinels_version), ("x", "b", 2)
     )
+    self.assertEqual(
+      (hdr.cpu_counter_mode, hdr.cpu_counter_mode_requested), ("fit", "auto")
+    )
+    old = next(reader.iter_records(["$x 1", "$sentinels 1", "!t a"]))
+    self.assertIsNone(old.cpu_counter_mode)
+    self.assertEqual(old.properties.get("cpu_counter_mode"), None)
 
   def test_schema_options(self):
     cases = set(re.findall(r"case '(\w)':", _src("schema_entry_parse.c")))

@@ -32,8 +32,9 @@ Attributes:
   DCGM_CPU_POWER_UTIL_W: Attribute.
   DRAM_CAS_READS: Attribute.
   DRAM_CAS_WRITES: Attribute.
-  FP_OPS_RETIRED: AMD ``host_cpu_hw`` total FLOP lifetime (Zen3, Zen4 and
-    Zen5; ``E,W=64,U=FLOP``).
+  FP_OPS_RETIRED: x86 ``host_cpu_hw`` total FLOP lifetime (AMD Zen3, Zen4
+    and Zen5; Intel as a lane-weighted FP_ARITH sum on monitors with
+    ``cpu_counter_mode``; ``E,W=64,U=FLOP``).
   GRACE_FP_ARITH_SCALAR_DOUBLE: Attribute.
   GPU_STATS_TYPES: GPU ``host_data.type`` names (keep hardware ``dev``;
     shared-node stamping skips them).

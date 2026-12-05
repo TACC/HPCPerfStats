@@ -13,13 +13,17 @@ The ``bridge`` and ``kind`` attributes are consumer-only:
   it, so a delta may span the gap. Otherwise the next valid sample starts a new
   chain (delta NaN).
 - ``kind``: ``static`` codes mean the metric is unavailable on this host;
-  ``transient`` codes are coverage gaps.
+  ``transient`` codes are coverage gaps. ``DISABLED`` (-12) is static: the
+  site's monitor configuration (x86 ``cpu_counter_mode fit``) never opened
+  the counter.
 
 Attributes:
   CATALOG_VERSION (int): Matches ``STATS_SENTINEL_CATALOG_VERSION``.
   CATALOG (dict[int, SentinelCode]): Known codes keyed by negative wire code.
   RESEARCHER_VISIBLE_CODES (frozenset[int]): Codes whose reason non-staff
     users see on Job Detail.
+  DISABLED_CODE (int): ``DISABLED`` wire code (counter not opened by the
+    site's monitor configuration).
   _LIKWID_UNPROVEN_BRIDGE_TYPES (frozenset[str]): Types whose bridge is not
     proven on a monitor 3.0 LIKWID build (``likwid`` slug without
     ``x86perf``); 3.1 x86 builds carry ``x86perf`` and bridge.
@@ -31,7 +35,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -79,10 +83,13 @@ CATALOG: dict[int, SentinelCode] = {
       -10, "NOT_BUILT", "not built into this monitor", False, "static"
     ),
     SentinelCode(-11, "COUNTER_RESET", "counter reset", False, "transient"),
+    SentinelCode(-12, "DISABLED", "disabled by configuration", False, "static"),
   )
 }
 
-RESEARCHER_VISIBLE_CODES: frozenset[int] = frozenset({-2})
+DISABLED_CODE = -12
+
+RESEARCHER_VISIBLE_CODES: frozenset[int] = frozenset({-2, DISABLED_CODE})
 
 _LIKWID_UNPROVEN_BRIDGE_TYPES = frozenset({"host_cpu_hw"})
 

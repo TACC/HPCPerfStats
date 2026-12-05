@@ -10,10 +10,14 @@ lanes in the schema ``U=`` token, which ingest already multiplied in, so those
 arcs are FLOP rates. The lowercase scalar names also exist on Grace
 ``host_cpu_hw`` rows, where they never carry data.
 
-AMD ``host_cpu_hw`` keys (``E,W=64,U=FLOP``): ``fp_ops_retired`` is total
-FLOPs on Zen3, Zen4 and Zen5; ``amd_fp_dp_ops`` is double-precision FLOPs on
-Zen5 only, and single precision is the difference (bf16 lands there). A CPU
-class that does not program a key stores a static sentinel for it.
+x86 ``host_cpu_hw`` FLOP keys (``E,W=64,U=FLOP``): ``fp_ops_retired`` is
+total FLOPs on AMD Zen3, Zen4 and Zen5 and, on monitors with
+``cpu_counter_mode``, on Intel too (the lane-weighted FP_ARITH sum);
+``amd_fp_dp_ops`` is double-precision FLOPs on Zen5 only, and single
+precision is the difference (bf16 lands there). A CPU class that does not
+program a key stores a static sentinel for it; ``cpu_counter_mode fit``
+stores DISABLED (-12) for the precision keys (Intel per-width keys, Zen5
+``amd_fp_dp_ops``), so a fit job has total FLOPs and no precision split.
 
 ``AMD_FP_DP_OPS`` and the lowercase Intel keys (``INTEL_FP_ARITH_KEYS``)
 come from ``monitor_naming.canonical``.
@@ -56,10 +60,11 @@ INTEL_FP_ARITH_ALL_LANES = (
 
 def amd_flop_type_names() -> tuple[str, ...]:
   """
-  Type names that may carry AMD ``fp_ops_retired``, oldest collector first.
+  Type names that may carry ``fp_ops_retired``, oldest collector first.
 
   The historical ``amd_x86_pmc`` family comes before ``host_cpu_hw``, where
-  the direct-perf monitor publishes the key.
+  the direct-perf monitor publishes the key (AMD, and Intel on monitors with
+  ``cpu_counter_mode``).
 
   Returns:
     tuple[str, ...]: AMD PMC type names, then ``host_cpu_hw`` names.

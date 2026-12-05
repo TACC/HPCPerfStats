@@ -9,14 +9,18 @@ names keep the historical "papi" prefix so callers and reports stay stable.
 
 On x86 both vendors read the core PMU by direct perf: one event may feed two keys (instructions
 -> instr_retired_any + instr_retired, cycles -> cycles_unhalted_core + aperf, ref-cycles ->
-cycles_unhalted_ref + mperf), the W=48 keys carry the software lifetime modulo 2^48 (O11), and a
-key the CPU class has no event for is NOT_PRESENT, never NOT_BUILT.
+cycles_unhalted_ref + mperf), the W=48 keys carry the software lifetime modulo 2^48 (O11), a key
+the CPU class has no event for is NOT_PRESENT, never NOT_BUILT, and fp_ops_retired is the
+weighted FLOP total on both vendors. Under the banner's effective ``$cpu_counter_mode fit`` the
+Intel per-width FP_ARITH keys and the Zen5 amd_fp_dp_ops are DISABLED; no other key ever is.
 """
 from __future__ import annotations
 
 from .message_parse import schema_key_name
 from .payload_parse import metric_sentinel_at_key, metric_value_at_key
-from .sentinel_catalog import sentinel_slug
+from .sentinel_catalog import SENTINEL_SLUGS, sentinel_slug
+
+STATS_DISABLED = next(n for n, slug in SENTINEL_SLUGS.items() if slug == "DISABLED")
 
 # Keys every host_cpu_hw schema must emit (x86 direct perf and aarch64 arm backend).
 HOST_CPU_HW_PAPI_REQUIRED_KEYS: frozenset[str] = frozenset(
@@ -42,34 +46,26 @@ HOST_CPU_HW_ARM_REQUIRED_KEYS: frozenset[str] = HOST_CPU_HW_PAPI_REQUIRED_KEYS |
     {"arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec"}
 )
 
+X86_INTEL_FP_WIDTH_KEYS: tuple[str, ...] = tuple(
+    f"fp_arith_inst_retired_{w}_{p}"
+    for p in ("double", "single")
+    for w in ("scalar", "128b_packed", "256b_packed", "512b_packed")
+)
 # x86 keys only one vendor's event table fills; the other vendor never emits a value there.
 # ref-cycles (cycles_unhalted_ref, mperf) does not exist on AMD.
-X86_INTEL_ONLY_KEYS: tuple[str, ...] = (
-    "cycles_unhalted_ref",
-    "mperf",
-    "l1d_replacement",
-    "mem_load_uops_retired_l1_hit",
-    "mem_load_uops_retired_l2_hit",
-    "mem_load_uops_retired_llc_hit",
-    "fp_arith_inst_retired_scalar_double",
-    "fp_arith_inst_retired_scalar_single",
-    "fp_arith_inst_retired_128b_packed_double",
-    "fp_arith_inst_retired_128b_packed_single",
-    "fp_arith_inst_retired_256b_packed_double",
-    "fp_arith_inst_retired_256b_packed_single",
-    "fp_arith_inst_retired_512b_packed_double",
-    "fp_arith_inst_retired_512b_packed_single",
+X86_INTEL_ONLY_KEYS: tuple[str, ...] = ("cycles_unhalted_ref", "mperf") + X86_INTEL_FP_WIDTH_KEYS
+X86_AMD_ONLY_KEYS: tuple[str, ...] = ("retired_instructions", "amd_fp_dp_ops")
+# Keys of the generic perf events (sysfs instructions / cycles) both vendors program, and the
+# weighted FLOP total both vendors publish.
+X86_GENERIC_KEYS: tuple[str, ...] = (
+    "instr_retired", "instr_retired_any", "aperf", "cycles_unhalted_core", "fp_ops_retired"
 )
-X86_AMD_ONLY_KEYS: tuple[str, ...] = (
-    "retired_instructions",
-    "retired_branch_instr",
-    "retired_misp_branch_instr",
-    "ls_dispatch",
-    "fp_ops_retired",
-    "amd_fp_dp_ops",
-)
-# Keys of the generic perf events (sysfs instructions / cycles) both vendors program.
-X86_GENERIC_KEYS: tuple[str, ...] = ("instr_retired", "instr_retired_any", "aperf", "cycles_unhalted_core")
+# Keys a cpu_counter_mode fit host emits as DISABLED, per vendor; no other key is ever DISABLED.
+X86_FIT_DISABLED_KEYS: dict[str, tuple[str, ...]] = {
+    "intel": X86_INTEL_FP_WIDTH_KEYS,
+    "amd": ("amd_fp_dp_ops",),
+}
+X86_MODE_KEYS: tuple[str, ...] = X86_INTEL_FP_WIDTH_KEYS + X86_FIT_DISABLED_KEYS["amd"]
 
 # Key pairs one x86 event feeds; both carry the same lifetime modulo 2^48.
 X86_SAME_EVENT_PAIRS: tuple[tuple[str, str], ...] = (
@@ -256,14 +252,17 @@ def check_x86_host_cpu_hw_key_sets(
     key_names: list[str],
     *,
     dev: str,
+    mode: str | None = None,
 ) -> list[str]:
     """Vendor key-set problems on one x86 host_cpu_hw row (``vendor`` "intel" / "amd" from the
     live /proc/cpuinfo; any other vendor returns no message).
 
     - The other vendor's keys (and mperf on AMD, which has no ref-cycles) never carry a value.
-    - This vendor's keys and the generic instructions / cycles keys are never NOT_BUILT: direct
-      perf programs every event the class table names and emits NOT_PRESENT for the rest
-      (amd_fp_dp_ops before Zen5, FP_ARITH on an unknown Intel model).
+    - This vendor's keys and the generic keys are never NOT_BUILT: direct perf programs every
+      event the class table names and emits NOT_PRESENT for the rest (amd_fp_dp_ops before Zen5,
+      FP_ARITH on an unknown Intel model).
+    - With ``mode`` (the effective ``$cpu_counter_mode``), the keys the mode disables follow
+      check_cpu_counter_mode_keys.
     """
     if vendor == "intel":
         foreign, own = X86_AMD_ONLY_KEYS, X86_INTEL_ONLY_KEYS + X86_GENERIC_KEYS
@@ -281,4 +280,58 @@ def check_x86_host_cpu_hw_key_sets(
         code = metric_sentinel_at_key(row_values, key_names, key)
         if code is not None and sentinel_slug(code) == "NOT_BUILT":
             out.append(f"host_cpu_hw/{dev} {key} is NOT_BUILT on an {label} CPU (direct perf reads it)")
+    return out + check_cpu_counter_mode_keys(mode, vendor, row_values, key_names, dev=dev)
+
+
+def x86_row_vendor(row_values: list[str], key_names: list[str]) -> str | None:
+    """"intel" / "amd" from the vendor-only keys that carry a value (ref-cycles exists only on
+    Intel, the raw retired-instructions event only on AMD); None when neither does."""
+    if any(metric_value_at_key(row_values, key_names, k) is not None
+           for k in ("cycles_unhalted_ref", "mperf")):
+        return "intel"
+    if metric_value_at_key(row_values, key_names, "retired_instructions") is not None:
+        return "amd"
+    return None
+
+
+def check_cpu_counter_mode_keys(
+    mode: str | None,
+    vendor: str | None,
+    row_values: list[str],
+    key_names: list[str],
+    *,
+    dev: str,
+) -> list[str]:
+    """Problems on one x86 host_cpu_hw row under the effective cpu_counter_mode ``mode``
+    (``fit`` / ``full``; any other value, ``n/a`` included, checks nothing).
+
+    - DISABLED is allowed only on the keys the mode disables (none in full).
+    - In fit, those keys never carry a value and are DISABLED; the Zen3 / Zen4 amd_fp_dp_ops has
+      no event in either mode, so NOT_PRESENT is accepted there.
+    ``vendor`` None takes the vendor from the row (x86_row_vendor); a row of unknown vendor
+    allows DISABLED on every mode key and requires none.
+    """
+    if mode not in ("fit", "full"):
+        return []
+    vendor = vendor or x86_row_vendor(row_values, key_names)
+    if mode == "full":
+        disabled: tuple[str, ...] = ()
+    else:
+        disabled = X86_FIT_DISABLED_KEYS.get(vendor, X86_MODE_KEYS)
+    out: list[str] = []
+    for key in key_names:
+        if metric_sentinel_at_key(row_values, key_names, key) == STATS_DISABLED and key not in disabled:
+            out.append(f"host_cpu_hw/{dev} {key} is DISABLED under cpu_counter_mode {mode} "
+                       "(only the keys the mode disables may be)")
+    if vendor not in X86_FIT_DISABLED_KEYS:
+        return out
+    for key in disabled:
+        if key not in key_names:
+            continue
+        code = metric_sentinel_at_key(row_values, key_names, key)
+        if code == STATS_DISABLED or (key == "amd_fp_dp_ops" and sentinel_slug(code) == "NOT_PRESENT"):
+            continue
+        tok = row_values[key_names.index(key)] if key_names.index(key) < len(row_values) else "missing"
+        out.append(f"host_cpu_hw/{dev} {key}={tok} under cpu_counter_mode {mode} "
+                   "(a key the mode disables must be DISABLED)")
     return out

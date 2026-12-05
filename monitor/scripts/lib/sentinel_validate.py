@@ -1,8 +1,10 @@
 """Value sentinel layers of the shm validator (tokens ``-n`` in place of a value).
 
-Every layer reports SKIP, never PASS, on a capture without the ``$sentinels`` banner: the daemon
-then runs with ``emit_value_sentinels 0`` (or predates sentinels), so a passing sentinel check
-would be vacuous. A sentinel token in such a capture is a FAIL.
+Every layer reports SKIP, never PASS, on a capture without the ``$sentinels`` banner: the capture
+comes from a daemon that predates sentinels, so a passing sentinel check would be vacuous. A sentinel token in such a capture is a FAIL.
+
+DISABLED is legal only on the x86 host_cpu_hw keys a ``cpu_counter_mode`` may leave out; the
+banner layer checks the keys of the effective mode (``$cpu_counter_mode``) row by row.
 """
 from __future__ import annotations
 
@@ -11,11 +13,13 @@ from pathlib import Path
 
 from .host_live_probes import probe_power_socket_watts
 from .independent_read import opa_counter_files
+from .papi_shm_validate import X86_MODE_KEYS, check_cpu_counter_mode_keys
 from .payload_parse import iter_metric_rows, row_key_names
 from .row_validate import token_sentinel_code
 from .sentinel_catalog import (
     CATALOG_VERSION,
     SENTINEL_SLUGS,
+    cpu_counter_mode_banner,
     sentinel_slug,
     sentinels_banner_version,
 )
@@ -45,7 +49,8 @@ def check_sentinel_banner(
     sample_bodies: dict[str, tuple[str, bool, str | None]],
     schema_by_type: dict[str, list[str]],
 ) -> tuple[list[str], list[str], list[str], int | None]:
-    """Banner layer: per-code NOTE counts with the banner, SKIP (or FAIL on tokens) without.
+    """Banner layer: per-code NOTE counts with the banner, SKIP (or FAIL on tokens) without, and
+    the cpu_counter_mode key sets of every host_cpu_hw row (check_cpu_counter_mode_keys).
 
     ``sample_bodies`` maps a payload kind to (body, require_tier, allowed_tier).
     Returns notes, warnings, errors and the banner version (None without a banner).
@@ -71,7 +76,7 @@ def check_sentinel_banner(
                     + " ".join(f"{slug}={n}" for slug, n in sorted(counts.items()))
                 )
         if not errors:
-            notes.append("SKIP sentinel layers (emit_value_sentinels 0: no $sentinels banner)")
+            notes.append("SKIP sentinel layers (no $sentinels banner: a daemon before sentinels)")
         return notes, warnings, errors, None
     if banner > CATALOG_VERSION:
         warnings.append(
@@ -84,7 +89,25 @@ def check_sentinel_banner(
                 f"NOTE sentinel {kind}: "
                 + " ".join(f"{slug}={n}" for slug, n in sorted(counts.items()))
             )
+    _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors)
     return notes, warnings, errors, banner
+
+
+def _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors) -> None:
+    mode = cpu_counter_mode_banner(schema_body)
+    if mode is None or mode[0] not in ("fit", "full"):
+        why = "no $cpu_counter_mode banner" if mode is None else f"effective {mode[0]}"
+        notes.append(f"SKIP cpu_counter_mode key sets ({why})")
+        return
+    before = len(errors)
+    for kind, (body, req, tier) in sorted(sample_bodies.items()):
+        for row in iter_metric_rows(body, schema_by_type, require_tier=req, allowed_tier=tier):
+            if row.type_name == "host_cpu_hw":
+                names = row_key_names(row, schema_by_type)
+                errors.extend(f"FAIL sentinel {kind} {e}" for e in check_cpu_counter_mode_keys(
+                    mode[0], None, row.values, names, dev=row.dev))
+    if len(errors) == before:
+        notes.append(f"PASS cpu_counter_mode {mode[0]} (requested {mode[1]}) key sets")
 
 
 def _code(slug: str) -> int:
@@ -94,6 +117,7 @@ def _code(slug: str) -> int:
 NOT_UPDATED = _code("NOT_UPDATED")
 NOT_PRESENT = _code("NOT_PRESENT")
 NOT_BUILT = _code("NOT_BUILT")
+DISABLED = _code("DISABLED")
 
 # Keys of types whose static codes depend on the build; patterns ending in "*" match a prefix.
 _UNCORE_NOT_BUILT_PREFIXES = ("intel_x86_uncore_imc", "amd_x86_uncore_df")
@@ -110,7 +134,8 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     programmed eventset leaves a key unread: arm host_cpu_hw keys (dram_chan*), x86 uncore keys
     without a verified encoding, Intel GPU xpumcli link keys, IB / OPA MAD keys on a build without
     MAD, and every amd_gpu key (no reader). x86 host_cpu_hw (``x86perf``) programs every key it
-    publishes, so a NOT_BUILT there fails.
+    publishes, so a NOT_BUILT there fails; DISABLED is allowed only on the keys a cpu_counter_mode
+    may leave out (X86_MODE_KEYS), and the banner layer checks which ones the effective mode does.
     """
     tokens = set(slug.split("-"))
     nb_types = _UNCORE_NOT_BUILT_PREFIXES if "x86perf" in tokens else _NOT_BUILT_TYPE_PREFIXES
@@ -120,7 +145,9 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     expect_nb: dict[str, list[str]] = {}
     for t in sorted(type_names):
         rules = {"*": base}
-        if t.startswith(nb_types):
+        if t == "host_cpu_hw" and "x86perf" in tokens:
+            rules.update({k: base + [DISABLED] for k in X86_MODE_KEYS})
+        elif t.startswith(nb_types):
             rules["*"] = with_nb
         elif t == "intel_gpu":
             rules.update({k: with_nb for k in _INTEL_GPU_NOT_BUILT})

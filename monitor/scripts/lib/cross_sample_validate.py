@@ -207,7 +207,7 @@ def _check_monotonic_pair(
                 + ", ".join(f"{slug}={n}" for slug, n in sorted(sentinels.items()))
             )
         else:
-            notes.append(f"SKIP cross_sample {pair.kind} sentinel bridge (emit_value_sentinels 0)")
+            notes.append(f"SKIP cross_sample {pair.kind} sentinel bridge (no $sentinels banner)")
     elif sentinels:
         notes.append(
             f"NOTE sentinel cross_sample {pair.kind}: "
@@ -351,9 +351,8 @@ def run_cross_sample_checks(
 ) -> tuple[list[str], list[str], list[str]]:
     """Cadence and E-counter checks over the fast/full snapshot pairs.
 
-    ``sentinel_banner`` is the ``$sentinels`` version from the schema (None: the daemon runs with
-    emit_value_sentinels 0, so the sentinel bridge layer reports SKIP and any sentinel token
-    FAILs). Chain-breaking sentinel gaps skip the monotonic check; across a bridgeable gap the
+    ``sentinel_banner`` is the ``$sentinels`` version from the schema (None: a daemon before
+    sentinels, so the sentinel bridge layer reports SKIP and any sentinel token FAILs). Chain-breaking sentinel gaps skip the monotonic check; across a bridgeable gap the
     next valid value must not be below the last one (mod 2^W), else FAIL.
     """
     notes: list[str] = []

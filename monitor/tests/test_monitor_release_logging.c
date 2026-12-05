@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "monitor_release_log.h"
+#include "stats_sentinel.h"
 
 static void test_should_emit_always_when_not_first_only(void)
 {
@@ -131,6 +132,10 @@ static void test_sentinel_summary_counts_per_code(void)
   monitor_release_sentinel_note(5);
   monitor_release_sentinel_summary(line, sizeof(line));
   assert(strcmp(line, "sentinels: PMU_BUSY=1") == 0);
+
+  monitor_release_sentinel_note(STATS_SENTINEL_DISABLED);
+  monitor_release_sentinel_summary(line, sizeof(line));
+  assert(strcmp(line, "sentinels: none") == 0);
 
   monitor_release_sentinel_note(1);
   assert(monitor_release_sentinel_summary(tiny, sizeof(tiny)) > (int)sizeof(tiny));

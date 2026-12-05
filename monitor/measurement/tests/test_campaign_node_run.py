@@ -96,9 +96,9 @@ def _run(node: Path, cluster: str = "ls6", **env: str) -> subprocess.CompletedPr
                           env=full, timeout=60, check=False)
 
 
-def _log(node: Path, wait: float = 5.0) -> str:
+def _log(node: Path, wait: float = 5.0, campaign: str = "v31") -> str:
     """The fake harness's log. It runs detached, so a launch may still be writing it."""
-    path = node / "w" / "test_runs" / "overhead" / "v31_c313-031.log"
+    path = node / "w" / "test_runs" / "overhead" / f"{campaign}_c313-031.log"
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline and not (path.exists() and path.read_text()):
         time.sleep(0.05)
@@ -114,7 +114,7 @@ def test_success_builds_and_launches_with_the_campaign_conf(node: Path) -> None:
     assert conf == ["server stats.ls6.example", "queue ls6", "port 5672", "user guest",
                     "password secret", "buffer_hours 6", "sample_freq 30",
                     "sample_freq_slow 600", "send_freq 300", "enable_slow_tier 1",
-                    "emit_value_sentinels 1"]
+                    "cpu_counter_mode fit"]
     harness = _log(node)
     for arg in ("--leg-seconds 1800", "--settle-seconds 60", "--fwq-seconds 300",
                 "--blocks 3", "--max-hours 20", "--governors performance",
@@ -185,6 +185,19 @@ def test_sysconfig_leftover_stops_but_comments_pass(node: Path) -> None:
     sc.write_text("# comment\nHPCPERFSTATS_DISABLE_TYPES=host_ib\n")
     res = _run(node)
     assert "has settings" in res.stdout and res.returncode == 1
+
+
+def test_campaign_name_prefixes_the_run_dir_and_log(node: Path) -> None:
+    res = _run(node, HPCS_CAMPAIGN="pcm1")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "launched out=measurement/results/pcm1_c313-031_" in res.stdout
+    assert "--out measurement/results/pcm1_c313-031_" in _log(node, campaign="pcm1")
+
+
+def test_bad_campaign_name_is_a_usage_error(node: Path) -> None:
+    res = _run(node, HPCS_CAMPAIGN="../x")
+    assert res.returncode == 2 and "HPCS_CAMPAIGN" in res.stderr
+    assert not (node / "w" / "test_runs" / "overhead" / "c313-031_31_prepare.log").exists()
 
 
 def test_unknown_cluster_is_a_usage_error(node: Path) -> None:

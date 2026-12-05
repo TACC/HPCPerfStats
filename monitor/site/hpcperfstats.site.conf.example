@@ -22,3 +22,4 @@ password MONITOR_PASSWORD
 # Any other hpcperfstats.conf key may be overridden the same way, for example:
 # jobid_file /var/run/stats_jobid
 # buffer_hours 48
+# cpu_counter_mode fit

@@ -44,6 +44,7 @@ from hpcperfstats.analysis.metrics.tests.columnar_testing import (
 from hpcperfstats.analysis.metrics.tests.test_columnar_golden import (
   GOLDEN_GPU_AFFINITY_JIDS,
   GOLDEN_GPU_UTIL_Y_TOP_JIDS,
+  GOLDEN_SUMMARY_COLUMN_RENAMES,
   _affinity_filtered_table,
   _gpu_util_y_top_oracle,
   capture_golden_scales,
@@ -76,7 +77,15 @@ VOLATILE_DOC_KEYS = frozenset({"version", "target_id", "root_id"})
 # The sentinel gap sentence was appended to every per-sample plot's help.
 # The CPU FLOP and RAPL summary help names the x86 direct-perf sources.
 # nv_tensor_dfma_active is the FP64 FMA pipe, not a tensor pipe.
+# cpu_flops (golden amd_flops) also reads Intel fp_ops_retired.
 GOLDEN_PROSE_UPDATES = {
+  (
+    "Computational intensity over time for x86 CPU paths; compare with "
+    "fabric and I/O subplots."
+  ): (
+    "Computational intensity over time for AMD CPU paths; compare with fabric "
+    "and I/O subplots."
+  ),
   (
     "FP64 FMA pipe busy percentage from DCGM (DFMA), same as FP64 on "
     "Hopper/Blackwell; it is not a tensor pipe."
@@ -89,8 +98,8 @@ GOLDEN_PROSE_UPDATES = {
     "kernels."
   ),
   (
-    "Floating-point operation rate from the AMD retired FLOPs counter "
-    "(fp_ops_retired, all precisions), in GFLOP/s."
+    "Floating-point operation rate from the retired FLOPs counter "
+    "(fp_ops_retired, all precisions; AMD and Intel x86), in GFLOP/s."
   ): (
     "Floating-point operation rate from AMD PMC FLOPS events "
     "(32b + 64b), in GFLOP/s."
@@ -131,13 +140,18 @@ GOLDEN_PROSE_UPDATES = {
 
 
 def apply_golden_prose_updates(node: Any) -> Any:
-  """Map intentionally updated help prose back to the golden wording."""
+  """Map updated help prose and renamed Summary columns back to the golden."""
   if isinstance(node, str):
     for new, old in GOLDEN_PROSE_UPDATES.items():
       node = node.replace(new, old)
+    for old, new in GOLDEN_SUMMARY_COLUMN_RENAMES.items():
+      node = node.replace(new, old)
     return node
   if isinstance(node, dict):
-    return {k: apply_golden_prose_updates(v) for k, v in node.items()}
+    return {
+      apply_golden_prose_updates(k): apply_golden_prose_updates(v)
+      for k, v in node.items()
+    }
   if isinstance(node, list):
     return [apply_golden_prose_updates(v) for v in node]
   return node
@@ -782,13 +796,17 @@ def compare_summary_grid(
     )
   golden_summary = golden["series"]["summary"]
   golden_cols = {
-    c
+    GOLDEN_SUMMARY_COLUMN_RENAMES.get(c, c)
     for c in (golden_summary.get("columns") or {})
     if c not in ("index", "host", "time")
   }
   got_panels = grid_panels(got, [name for name, _l, _t in summary.render_specs])
   want_panels = grid_panels(
-    want, [str(spec[0]) for spec in golden_summary["render_specs"]]
+    want,
+    [
+      GOLDEN_SUMMARY_COLUMN_RENAMES.get(str(spec[0]), str(spec[0]))
+      for spec in golden_summary["render_specs"]
+    ],
   )
   coalesce = d36_coalesce_metrics(summary, golden_summary)
   if d36_ibbw_source_switched(jt, summary, golden_summary):

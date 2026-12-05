@@ -187,26 +187,28 @@ static void test_sentinel_state_prints_code_not_stale_value(void)
   teardown_type();
 }
 
-/* emit_value_sentinels 0: every key prints s_val, byte-identical to the pre-sentinel row. */
-static void test_knob_off_prints_legacy_values(void)
+/* A key the configuration leaves out prints -12 on every row shape, and the hourly release
+ * line does not count it (static configuration, not a read failure). */
+static void test_disabled_key_prints_code_not_counted(void)
 {
   struct stats_buffer sf;
   struct stats *s;
+  char line[256];
 
   setup_type();
   s = first_stats();
-  for (size_t k = 0; k < g_type.st_schema.sc_len; k++)
-    s->s_val_state[k] = STATS_SENTINEL_NOT_UPDATED;
-  stats_format_set_value_sentinels(0);
+  s->s_val_state[2] = STATS_SENTINEL_DISABLED;
 
+  monitor_release_fail_reset_for_test();
   append_rows(&sf, STATS_ROW_FULL);
-  assert(strcmp(sf.sf_data, "host_tt dev0 @full 10 20 30 40\n") == 0);
+  assert(strcmp(sf.sf_data, "host_tt dev0 @full 10 20 -12 40\n") == 0);
   free(sf.sf_data);
   append_rows(&sf, STATS_ROW_LEGACY);
-  assert(strcmp(sf.sf_data, "host_tt dev0 10 20 30 40\n") == 0);
+  assert(strcmp(sf.sf_data, "host_tt dev0 10 20 -12 40\n") == 0);
   free(sf.sf_data);
 
-  stats_format_set_value_sentinels(1);
+  assert(monitor_release_sentinel_summary(line, sizeof(line)) > 0);
+  assert(strcmp(line, "sentinels: none") == 0);
   teardown_type();
 }
 
@@ -228,7 +230,7 @@ int main(void)
   test_append_full_tier_rows();
   test_skips_disabled_type();
   test_sentinel_state_prints_code_not_stale_value();
-  test_knob_off_prints_legacy_values();
+  test_disabled_key_prints_code_not_counted();
   printf("test_stats_buffer_rows passed\n");
   return 0;
 }

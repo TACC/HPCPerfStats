@@ -33,9 +33,10 @@
 # one window between two fast samples (scripts/lib/counter_accuracy.py holds the parsing, the
 # tolerance table and the verdicts). Memory: the read and write kernels pinned (taskset) to the
 # socket-0 CPUs vs dram_cas_* / hbm_cas_* / DF beats summed over every memory-controller row
-# (Grace: plus the scf0 share). FLOPs: dp and sp GEMMs with exact FLOP totals vs Intel
-# fp_arith_inst_retired_* lane-weighted, AMD fp_ops_retired (Zen5 amd_fp_dp_ops split) or the
-# Grace arm_fp_*_spec flops-per-op ceiling above. Instructions: instr_retired vs `perf stat -a
+# (Grace: plus the scf0 share). FLOPs: dp and sp GEMMs with exact FLOP totals vs the weighted
+# total fp_ops_retired (Intel and AMD; under cpu_counter_mode full the Intel
+# fp_arith_inst_retired_* lane sum must agree with it, Zen5 full splits DP with amd_fp_dp_ops)
+# or the Grace arm_fp_*_spec flops-per-op ceiling above. Instructions: instr_retired vs `perf stat -a
 # instructions` over the dp window. Energy (x86): pkg_energy / dram_energy vs powercap
 # energy_uj (package-N and dram zones) over the dp window. A missing source is NOT_RUN, never
 # PASS; RESULT: FAIL only on a measured mismatch or a daemon that stopped publishing.

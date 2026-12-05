@@ -30,7 +30,7 @@ double sample_freq_slow = 600;
 double send_freq = 300;
 double buffer_hours = 6.0;
 int enable_slow_tier = 1;
-int emit_value_sentinels = 1;
+enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 char *collection_profile = NULL;
 char *disable_types = NULL;
 char *intel_gpu_backend = NULL;
@@ -83,7 +83,7 @@ void test_monitor_cli_reset_globals(void)
   send_freq = 300;
   buffer_hours = 6.0;
   enable_slow_tier = 1;
-  emit_value_sentinels = 1;
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
   collection_profile = NULL;
   disable_types = NULL;
   max_buffer_size = 0;

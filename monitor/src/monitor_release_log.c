@@ -95,7 +95,8 @@ void monitor_release_fail_reset_for_test(void)
 
 void monitor_release_sentinel_note(unsigned int code)
 {
-  if (code >= 1 && code <= STATS_SENTINEL_COUNT)
+  /* DISABLED marks a key the configuration leaves out, so the summary never counts it. */
+  if (code >= 1 && code <= STATS_SENTINEL_COUNT && code != STATS_SENTINEL_DISABLED)
     g_rel_sentinel_counts[code]++;
 }
 

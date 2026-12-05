@@ -302,3 +302,4 @@ They stay out of the flat list above, so a schema that carries them keeps the cu
 | Type | Retired keys |
 | --- | --- |
 | `host_ib` | `port_select`, `counter_select`, `port_xmit_pkts`, `port_rcv_pkts`, `port_unicast_xmit_pkts`, `port_unicast_rcv_pkts`, `port_multicast_xmit_pkts`, `port_multicast_rcv_pkts` |
+| `host_cpu_hw` | `mem_load_uops_retired_l1_hit`, `mem_load_uops_retired_l2_hit`, `mem_load_uops_retired_llc_hit`, `l1d_replacement`, `retired_branch_instr`, `retired_misp_branch_instr`, `ls_dispatch` |

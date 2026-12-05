@@ -44,7 +44,7 @@ const JOB_SCOPED_VARIABLE_NAMES = new Set([
   "gpu_count",
   "nv_gpu_util",
   "nv_mem_used_mb",
-  "amd_flops",
+  "cpu_flops",
   "amd_instr",
 ]);
 

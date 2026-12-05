@@ -41,6 +41,14 @@ A monitor soak started its RSS logger with `nohup sh rsslog.sh "$P" >rss.log 2>&
 | --- | --- |
 | Start background loggers with `</dev/null` (`nohup sh x.sh "$P" </dev/null >log 2>&1 &`), and have every reader take only lines whose first field is the timestamp: `A='$1 ~ /^[0-9]+$/ {if (!n++) {t=$1; a=$6}; e=$1; b=$6}'`, printing the sample count `n` with the rate | Take `NR==1` as the first sample, or compute a rate from a log that another process's notices can also write to |
 
+## Anti-pattern - a Slurm job guard in a node block (SPR c512-122 2026-12-05)
+
+A FLOP-weight node block guarded with `pgrep -x slurmstepd >/dev/null && { ok=0; echo "STOP: job"; }`. The operator ran it on a node held by their own allocation, so `slurmstepd` was present, the guard stopped every step and the four GEMM runs never started (`scalar rc=1` ... `z512 rc=1`, `list.log: No such file`). The node needed a second round trip. User 2026-12-05: the operator is responsible for reservations and node choice, not the block.
+
+| Do | Don't |
+| --- | --- |
+| Guard only on what the block itself needs (checkout path, `gcc`, the script); state "idle or drained node" in the prose | `pgrep slurmstepd` / `squeue` guards, or an override variable the operator must set to get past one |
+
 ## Anti-pattern - per-thread CPU snapshot `join` with comm in both files (monitor node c122-018, 2026-11-05)
 
 Anti-pattern - per-thread CPU snapshot `join` with comm in both files (monitor node c122-018, 2026-11-05): two `tid comm utime stime run_ns` snapshots joined on tid give `tid comm0 u0 s0 r0 comm1 u1 s1 r1`; the awk used `$6-$3` / `$7-$4` / `$8-$5` (comm minus utime, ...), so every rate was negative, the "hot" list was the idlest threads, and gdb/perf/strace targeted idle tids. `perf report … 2>/dev/null` then printed nothing with no reason shown. Same class applies to any host root shell or container. Corrected: keep comm out of the joined files (it may also contain spaces), read utime/stime after the `) ` of `stat` (fields 12/13 there), add comm after the join, and keep perf stderr:

@@ -14,3 +14,6 @@ PIPELINE_E2E_X86_JOBS = {
     "intel": ("pipeline_e2e_x86_intel", "node001i"),
     "amd": ("pipeline_e2e_x86_amd", "node001a"),
 }
+
+# x86 host in cpu_counter_mode fit (its own job): (jid, host short name).
+PIPELINE_E2E_X86_FIT_JOB = ("pipeline_e2e_x86_intel_fit", "node001f")

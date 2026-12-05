@@ -109,6 +109,10 @@ def _apply_property(header: Header, line: str) -> None:
         header.build = rest or None
     elif name == "sentinels":
         header.sentinels_version = int(rest) if rest.isdigit() else None
+    elif name == "cpu_counter_mode":
+        parts = rest.split()
+        if len(parts) == 2:
+            header.cpu_counter_mode, header.cpu_counter_mode_requested = parts
     elif header.program is None and name != "uptime":
         # The first banner line is `$<program> <version>`; `$uptime` lives only in properties.
         header.program, header.version = name, rest

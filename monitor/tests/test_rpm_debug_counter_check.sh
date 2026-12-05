@@ -58,6 +58,7 @@ rd=0; wr=0; hr=0; s1=0; fd=0; fs=0; f2=0; f5=0; ins=0; pkg=4294960000; dram=4294
 pcp=262143000000; pcd=262143300000
 tr_read=0; tr_write=0; tr_dp=0; tr_sp=0; tr_instr=0
 pct=${FAKE_PC_PCT:-100}
+banner='$build fake'
 case $A in
 intel)
   hw='!host_cpu_hw instr_retired_any,E,W=48 instr_retired,E,W=48 cpu_util_total_accum_us,E,W=64,R=S'
@@ -67,6 +68,9 @@ intel)
   for w in scalar 128b_packed 256b_packed 512b_packed; do
     hw="$hw fp_arith_inst_retired_${w}_single,E,W=48"
   done
+  # cpu_counter_mode (FAKE_CPU_MODE, default full): fit leaves the per-width keys DISABLED (-12).
+  hw="$hw fp_ops_retired,E,W=64,U=FLOP"
+  banner="\$cpu_counter_mode ${FAKE_CPU_MODE:-full} auto"
   mem='!intel_x86_uncore_imc_spr dram_cas_reads,E,W=48 dram_cas_writes,E,W=48 hbm_cas_reads,E,W=48 hbm_cas_writes,E,W=48'
   rapl='!intel_x86_rapl pkg_energy,E,W=32,U=mJ pp0_energy,E,W=32,U=mJ pp1_energy,E,W=32,U=mJ dram_energy,E,W=32,U=mJ' ;;
 amd)
@@ -78,7 +82,7 @@ grace)
   mem='!arm_aarch64_imc dram_cas_reads,E,W=48 dram_cas_writes,E,W=48'
   rapl='' ;;
 esac
-printf '$x\n%s\n%s\n%s\n' "$hw" "$mem" "$rapl" >"$D/schema.tmp" && mv "$D/schema.tmp" "$D/schema"
+printf '$x\n%s\n%s\n%s\n%s\n' "$banner" "$hw" "$mem" "$rapl" >"$D/schema.tmp" && mv "$D/schema.tmp" "$D/schema"
 zone() { # zone NAME LABEL UJ
   mkdir -p "$T/pc/$1"
   echo "$2" >"$T/pc/$1/name"
@@ -125,9 +129,11 @@ while :; do
       case $A in
       intel)
         if [ "${FAKE_NO_PMU:-0}" = 1 ]; then
-          echo "host_cpu_hw $c @fast -2 -2 -2 -2 -2 -2 -2 -2 -2 -2"
+          echo "host_cpu_hw $c @fast -2 -2 -2 -2 -2 -2 -2 -2 -2 -2 -2"
+        elif [ "${FAKE_CPU_MODE:-full}" = fit ]; then
+          echo "host_cpu_hw $c @fast $ins $ins -12 -12 -12 -12 -12 -12 -12 -12 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
         else
-          echo "host_cpu_hw $c @fast $ins $ins $f2 0 $fd 0 0 0 $fs $f5"
+          echo "host_cpu_hw $c @fast $ins $ins $f2 0 $fd 0 0 0 $fs $f5 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
         fi ;;
       amd) echo "host_cpu_hw $c @fast $ins $((fd * 6 + fs * 6)) $((fd * 6))" ;;
       grace) echo "host_cpu_hw $c @fast $ins $fd $fs 0" ;;
@@ -262,6 +268,13 @@ assert checks["flops_dp"]["status"] == "PASS" and abs(checks["flops_dp"]["ratio"
 assert checks["golden"]["status"] == "SKIP", checks["golden"]
 PY
 rm -f "${json}"
+
+# --- Intel cpu_counter_mode fit: per-width keys DISABLED, the FLOPs come from fp_ops_retired ---
+stop_writer
+FAKE_CPU_MODE=fit start_writer intel
+accuracy intel-fit
+for c in flops_dp flops_sp; do want "${c}" PASS; done
+grep -q 'fp_ops_retired weighted total' "${RES}" || fail "intel-fit: FLOPs not from the total: $(cat "${RES}")"
 
 # --- Intel FAIL: memory 2.5x low, FLOPs 0.8, instructions 0.83, energy 0.91 ---
 stop_writer

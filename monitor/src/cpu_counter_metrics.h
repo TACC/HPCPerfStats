@@ -3,8 +3,8 @@
 
 #define CPU_COUNTER_METRICS_ST_NAME "host_cpu_hw"
 
-/* Direct-perf FLOP and PMU-sharing keys on every backend: fp_ops_retired (AMD total FLOPs,
- * D10 / D12), amd_fp_dp_ops (Zen5 double-precision FLOPs, D12), and the D6 sharing lifetimes
+/* Direct-perf FLOP and PMU-sharing keys on every backend: fp_ops_retired (x86 total FLOPs, the
+ * FLOP-weighted sum of the Intel FP_ARITH or AMD event 0x03 counts), amd_fp_dp_ops (Zen5 double-precision FLOPs, D12), and the D6 sharing lifetimes
  * in ns summed over the CPU's open core events (enabled, running on a counter, solo-expected). */
 
 /* Grace measured FP instruction counts (D1, arm_core_perf): scaled software lifetimes, so W=64
@@ -22,11 +22,7 @@
       X(cpu_util_sys_accum_us, "E,W=64", ""), X(cpu_util_irq_accum_us, "E,W=64", ""),              \
       X(cpu_util_nice_accum_us, "E,W=64", ""), X(cpu_clock_est_cycles, "E,W=64", ""),              \
       X(instr_retired_any, "E,W=48", ""), X(cycles_unhalted_core, "E,W=48", ""),                   \
-      X(cycles_unhalted_ref, "E,W=48", ""), X(mem_load_uops_retired_l1_hit, "E,W=48", ""),         \
-      X(mem_load_uops_retired_l2_hit, "E,W=48", ""),                                               \
-      X(mem_load_uops_retired_llc_hit, "E,W=48", ""), X(l1d_replacement, "E,W=48", ""),            \
-      X(retired_instructions, "E,W=48", ""), X(retired_branch_instr, "E,W=48", ""),                \
-      X(retired_misp_branch_instr, "E,W=48", ""), X(ls_dispatch, "E,W=48", ""),                    \
+      X(cycles_unhalted_ref, "E,W=48", ""), X(retired_instructions, "E,W=48", ""),                 \
       X(instr_retired, "E,W=48", ""), X(aperf, "E,W=48", ""), X(mperf, "E,W=48", ""),              \
       X(dram_chan0_bytes, "E,W=48", ""), X(dram_chan1_bytes, "E,W=48", ""),                        \
       X(dram_chan2_bytes, "E,W=48", ""), X(dram_chan3_bytes, "E,W=48", ""),                        \

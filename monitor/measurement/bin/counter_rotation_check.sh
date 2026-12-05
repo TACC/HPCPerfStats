@@ -2,18 +2,57 @@
 # After a node's campaign run: what holds perf counters, and what CPU counter rotation costs
 # without the daemon (the counterfactual for the campaign's counter_rotation numbers).
 #
-#   measurement/bin/counter_rotation_check.sh        (root, after the run finished)
+#   measurement/bin/counter_rotation_check.sh [--daemon-rows] [--out DIR]   (root, after the run)
 #
-# Records every process holding perf_event fds and nmi_watchdog, then measures node interrupts
-# and interrupt time for HPCS_CHECK_SECONDS (default 60) each: no events; a core event set that
-# fits the CPU class's general counters; the monitor's own set, which needs more counters than
-# that (c573-002 2026-11-24: rotation 1,000/s per CPU at 3.0 us each). Read-only: perf stat only.
-# HPCS_CPUINFO / HPCS_PROC_STAT override /proc paths for the tests.
+# Records the processes holding perf_event fds (eBPF perf attachments from `bpftool perf list`
+# listed apart: they hold no counter), nmi_watchdog and perf_event_mux_interval_ms, then measures
+# node interrupts and interrupt time for HPCS_CHECK_SECONDS (default 60) each: no events; the
+# cpu_counter_mode fit core event set, which fits the CPU class's general counters; on x86 the
+# full set, which may need more (c573-002 2026-11-24: rotation 1,000/s per CPU at 3.0 us each);
+# on Grace the monitor's set. perf stat only.
+#
+# --daemon-rows (x86): then runs the daemon with cpu_counter_mode fit, full and auto (auto with
+# perf_event_mux_interval_ms raised to HPCS_RAISED_MUX_MS, default 10) in the unit's conf
+# (HPCS_DAEMON_CONF, default /etc/hpcperfstats/hpcperfstats.conf), measures each after
+# HPCS_DAEMON_SETTLE seconds (default 60) and prints the daemon's cpu_counter_mode log line.
+# Every exit path restores the conf, the mux interval and the unit state.
+# --out DIR: write the report there (default measurement/results), as
+# counter_rotation_<host>_<UTC>.txt.
+# HPCS_CPUINFO / HPCS_PROC_STAT / HPCS_MUX override the /proc and /sys paths for the tests.
 set -u
 SECS="${HPCS_CHECK_SECONDS:-60}"
 CPUINFO="${HPCS_CPUINFO:-/proc/cpuinfo}"
 STAT="${HPCS_PROC_STAT:-/proc/stat}"
+MUX="${HPCS_MUX:-/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms}"
+CONF="${HPCS_DAEMON_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
+SETTLE="${HPCS_DAEMON_SETTLE:-60}"
+RAISED_MUX="${HPCS_RAISED_MUX_MS:-10}"
+UNIT=hpcperfstats
 RESULTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/results"
+DAEMON_ROWS=0
+
+while test $# -gt 0; do
+  case "$1" in
+    --daemon-rows) DAEMON_ROWS=1 ;;
+    --out)
+      test $# -ge 2 || {
+        echo "STOP: --out needs a directory"
+        exit 2
+      }
+      RESULTS="$2"
+      shift
+      ;;
+    -h | --help)
+      sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "STOP: unknown option $1 (see --help)"
+      exit 2
+      ;;
+  esac
+  shift
+done
 OUT="${RESULTS}/counter_rotation_$(hostname -s)_$(date -u +%Y%m%dT%H%MZ).txt"
 
 command -v perf >/dev/null || {
@@ -30,42 +69,76 @@ field() { awk -F': *' -v k="$1" '$1 ~ "^"k"[ \t]*$" {print $2; exit}' "${CPUINFO
 VENDOR="$(field vendor_id)"
 FAMILY="$(field 'cpu family')"
 PART="$(field 'CPU part')"
-# FIT fits the general counters with nothing else holding one; MONITOR is the monitor's set
-# (x86_core_perf.c / arm_core_perf.c tables). AMD event 0x03 takes a merged counter pair.
+# x86: FIT and FULL are the cpu_counter_mode core event sets of x86_core_perf.c (instructions,
+# cycles and the FLOP events; AMD event 0x03 takes a merged counter pair). Grace: FIT fits the
+# general counters and FULL is the arm_core_perf.c set, reported as "monitor".
+ROWS="fit full"
 case "${VENDOR}/${FAMILY}/${PART}" in
   AuthenticAMD/25/*)
     CLASS="AMD Zen3/Zen4, 6 general counters"
-    FIT="cycles,instructions,r00c2,r00c3,rff03"
-    MONITOR="${FIT},r0729"
-    SLOTS="fit 6 slots, monitor 7"
+    FIT="cycles,instructions,rff03"
+    FULL="${FIT}"
+    SLOTS="fit and full 4 slots"
     ;;
   AuthenticAMD/26/*)
     CLASS="AMD Zen5, 6 general counters"
-    FIT="cycles,instructions,r00c2,r00c3,r0f03"
-    MONITOR="cycles,instructions,r00c2,r00c3,r0729,r0f03,raf03,r8f03"
-    SLOTS="fit 6 slots, monitor 11"
+    FIT="cycles,instructions,r0f03"
+    FULL="${FIT},raf03,r8f03"
+    SLOTS="fit 4 slots, full 8"
     ;;
   GenuineIntel/6/*)
     CLASS="Intel server, fixed instructions/cycles/ref-cycles + 8 general counters (HT off)"
-    FIT="instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
-    MONITOR="${FIT},r0151,r01d1,r02d1,r04d1"
-    SLOTS="fit 8 general slots, monitor 12"
+    FIT="instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
+    FULL="instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
+    SLOTS="fit 5 general slots, full 8"
     ;;
   */*/0xd4f)
     CLASS="Grace Neoverse V2, cycle counter + 6 general counters"
     FIT="cycles,r08,r801c,r8018,r8014,r80c1,r80c0"
-    MONITOR="${FIT},r80e3,r80e7"
+    FULL="${FIT},r80e3,r80e7"
     SLOTS="fit 6 general slots, monitor 8"
+    ROWS="fit monitor"
     ;;
   *)
     echo "STOP: no event sets for vendor '${VENDOR}' family '${FAMILY}' part '${PART}'"
     exit 1
     ;;
 esac
+if test "${DAEMON_ROWS}" = 1 && test "${ROWS}" != "fit full"; then
+  echo "STOP: --daemon-rows needs an x86 CPU (cpu_counter_mode is x86 only)"
+  exit 1
+fi
 
-mkdir -p "${RESULTS}"
-TMP="$(mktemp)"
-trap 'rm -f "${TMP}"' EXIT
+mkdir -p "${RESULTS}" || exit 1
+TMP="$(mktemp -d)"
+MUX_ORIG="$(cat "${MUX}" 2>/dev/null || echo unknown)"
+UNIT_WAS=""
+CONF_SAVED=0
+
+# Undo --daemon-rows: conf, mux interval, then the unit back to its state before the run. The
+# conf copy stays in TMP (named in the warning) when it cannot be written back.
+# shellcheck disable=SC2317,SC2329  # invoked via trap
+restore() {
+  local keep=0
+  if test "${CONF_SAVED}" = 1; then
+    cat "${TMP}/conf" >"${CONF}" || {
+      echo "WARN: could not restore ${CONF}; the original is ${TMP}/conf"
+      keep=1
+    }
+    if test "${MUX_ORIG}" != unknown && test "$(cat "${MUX}" 2>/dev/null)" != "${MUX_ORIG}"; then
+      echo "${MUX_ORIG}" >"${MUX}" || echo "WARN: could not restore ${MUX} to ${MUX_ORIG}"
+    fi
+    if test "${UNIT_WAS}" = active; then
+      systemctl restart "${UNIT}"
+    else
+      systemctl stop "${UNIT}"
+    fi
+  fi
+  test "${keep}" = 1 || rm -rf "${TMP}"
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # intr total and irq+softirq jiffies from /proc/stat.
 snap() { awk '/^intr /{i=$2} /^cpu /{j=$7+$8} END{print i, j}' "${STAT}"; }
@@ -76,30 +149,78 @@ measure() { # measure <label> <events or "none">
   if test "$2" = none; then
     sleep "${SECS}"
   else
-    : >"${TMP}"
-    perf stat -a -x, -e "$2" -o "${TMP}" -- sleep "${SECS}" >/dev/null 2>&1
+    : >"${TMP}/perf"
+    perf stat -a -x, -e "$2" -o "${TMP}/perf" -- sleep "${SECS}" >/dev/null 2>&1
   fi
   read -r -a b <<<"$(snap)"
   awk -v l="$1" -v i=$((b[0] - a[0])) -v j=$((b[1] - a[1])) -v s="${SECS}" -v n="$(nproc)" \
-    'BEGIN { printf "%-8s interrupts/s %10.0f  per CPU %7.1f  irq cores %.4f\n",
+    'BEGIN { printf "%-12s interrupts/s %10.0f  per CPU %7.1f  irq cores %.4f\n",
              l, i / s, i / s / n, j / 100 / s }'
   if test "$2" != none; then
-    awk -F, 'NF > 4 && $1 !~ /^#/ { printf "         %-14s running %s%%\n", $3, $5 }' "${TMP}"
+    awk -F, 'NF > 4 && $1 !~ /^#/ { printf "             %-14s running %s%%\n", $3, $5 }' \
+      "${TMP}/perf"
   fi
 }
 
-{
+holders() {
+  local p n b
+  bpftool perf list 2>/dev/null | awk '$1 == "pid" { print $2 }' >"${TMP}/bpf"
+  echo "possible counter holders (perf_event fds not attached to an eBPF program):"
+  for p in /proc/[0-9]*; do
+    n=$(find "$p/fd" -maxdepth 1 -lname 'anon_inode:\[perf_event\]' 2>/dev/null | wc -l)
+    b=$(grep -cx "${p#/proc/}" "${TMP}/bpf")
+    test $((n - b)) -gt 0 && echo "  $(cat "$p/comm" 2>/dev/null) $((n - b))"
+  done | sort
+  echo "eBPF perf attachments (bpftool perf list; they hold no counter):"
+  if command -v bpftool >/dev/null; then
+    bpftool perf list 2>/dev/null | sed 's/^/  /'
+  else
+    echo "  bpftool not installed"
+  fi
+}
+
+daemon_row() { # daemon_row <cpu_counter_mode> <perf_event_mux_interval_ms>
+  local since
+  {
+    grep -v '^[[:space:]]*cpu_counter_mode[[:space:]]' "${TMP}/conf"
+    echo "cpu_counter_mode $1"
+  } >"${CONF}" || return 1
+  if test "${MUX_ORIG}" != unknown; then
+    echo "$2" >"${MUX}" || return 1
+  fi
+  since="$(date +%s)"
+  systemctl restart "${UNIT}" || {
+    echo "daemon-$1 FAIL: systemctl restart ${UNIT}"
+    return 1
+  }
+  sleep "${SETTLE}"
+  echo "daemon-$1 log: $(journalctl -u "${UNIT}" --since "@${since}" -o cat 2>/dev/null |
+    grep -m1 cpu_counter_mode || echo 'no cpu_counter_mode line')"
+  measure "daemon-$1" none
+}
+
+report() {
   echo "host $(hostname -s)  $(date -u +%FT%TZ)  kernel $(uname -r)  CPUs $(nproc)"
   echo "class: ${CLASS} (${SLOTS})"
   echo "nmi_watchdog=$(cat /proc/sys/kernel/nmi_watchdog 2>/dev/null || echo unknown)"
-  echo "other perf_event holders (process fds):"
-  for p in /proc/[0-9]*; do
-    n=$(find "$p/fd" -maxdepth 1 -lname 'anon_inode:\[perf_event\]' 2>/dev/null | wc -l)
-    test "$n" -gt 0 && echo "  $(cat "$p/comm" 2>/dev/null) $n"
-  done | sort
+  echo "perf_event_mux_interval_ms=${MUX_ORIG}"
+  holders
   echo "governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo none)"
   measure none none
-  measure fit "${FIT}"
-  measure monitor "${MONITOR}"
-} | tee "${OUT}"
+  measure "${ROWS% *}" "${FIT}"
+  measure "${ROWS#* }" "${FULL}"
+  test "${DAEMON_ROWS}" = 1 || return 0
+  UNIT_WAS="$(systemctl is-active "${UNIT}" 2>/dev/null)"
+  cp -p "${CONF}" "${TMP}/conf" || {
+    echo "daemon rows FAIL: cannot read ${CONF}"
+    return 1
+  }
+  CONF_SAVED=1
+  daemon_row fit "${MUX_ORIG}" && daemon_row full "${MUX_ORIG}" && daemon_row auto "${RAISED_MUX}"
+}
+
+# Not a pipe: report runs in this shell, so its CONF_SAVED / UNIT_WAS reach the EXIT trap.
+report > >(tee "${OUT}")
+rc=$?
 echo "saved ${OUT}"
+exit "${rc}"

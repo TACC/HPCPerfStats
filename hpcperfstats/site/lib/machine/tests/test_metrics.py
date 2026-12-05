@@ -2133,7 +2133,7 @@ def test_researcher_visible_codes_constant_is_shared():
   )
   from hpcperfstats.lib.monitor_sentinel import RESEARCHER_VISIBLE_CODES
 
-  assert frozenset({-2}) == RESEARCHER_VISIBLE_CODES
+  assert frozenset({-2, -12}) == RESEARCHER_VISIBLE_CODES
   assert researcher_visible({"codes": {"-2": 1}, "transient": {}})
   assert not researcher_visible({"codes": {"-2": 1}, "bridged": 2})
   assert not researcher_visible({"codes": {}, "transient": {"-3": 4}})

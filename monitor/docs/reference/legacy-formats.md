@@ -80,17 +80,14 @@ Deploy the analysis release with `METRICS_CONTRACT_VERSION` 12 together with the
 
 ### Core counters
 
-| Key or event                                                      | 3.0 archives                                   | Current                                                                      |
-| ----------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| `mem_load_uops_retired_l1_hit` on ICX / SPR / EMR / GNR           | all loads (`MEM_INST_RETIRED.ALL_LOADS` alias) | L1 hits (`0xd1/0x01`), as on SKX / CLX                                       |
-| `mem_load_uops_retired_l2_hit`, `_llc_hit` on ICX and later       | `NOT_BUILT`                                    | L2 / L3 hits (`0xd1/0x02`, `0x04`)                                           |
-| Intel `fp_arith_inst_retired_*`                                   | `NOT_BUILT` (zeros before sentinels)           | real counts (`0xc7`, umasks `0x01`-`0x80`)                                   |
-| AMD `instr_retired`, `aperf`                                      | `NOT_BUILT`                                    | generic instructions / cycles                                                |
-| `fp_ops_retired` (`E,W=64,U=FLOP`), Milan / Genoa / Turin         | absent                                         | total retired SSE/AVX FLOPs                                                  |
-| `amd_fp_dp_ops` (`E,W=64,U=FLOP`), Turin                          | absent                                         | DP FLOPs; single = `fp_ops_retired` - `amd_fp_dp_ops` (bf16 lands in single) |
-| `pmu_enabled_time` / `pmu_running_time` / `pmu_solo_running_time` | absent                                         | sharing keys, same arithmetic as Grace                                       |
+| Key or event                                                      | 3.0 archives                         | Current                                                                      |
+| ----------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------- |
+| Intel `fp_arith_inst_retired_*`                                   | `NOT_BUILT` (zeros before sentinels) | real counts (`0xc7`, umasks `0x01`-`0x80`) in `full`; `DISABLED` in `fit`    |
+| AMD `instr_retired`, `aperf`                                      | `NOT_BUILT`                          | generic instructions / cycles                                                |
+| `fp_ops_retired` (`E,W=64,U=FLOP`), Milan / Genoa / Turin         | absent                               | total retired SSE/AVX FLOPs                                                  |
+| `amd_fp_dp_ops` (`E,W=64,U=FLOP`), Turin                          | absent                               | DP FLOPs; single = `fp_ops_retired` - `amd_fp_dp_ops` (bf16 lands in single) |
+| `pmu_enabled_time` / `pmu_running_time` / `pmu_solo_running_time` | absent                               | sharing keys, same arithmetic as Grace                                       |
 
-- Do not compare `mem_load_uops_retired_l1_hit` across the upgrade: current values are lower (hits only).
 - On AMD, `instr_retired_any`, `cycles_unhalted_core`, `cycles_unhalted_ref` and `mperf` are `NOT_PRESENT` in both.
 - 3.0 core counters were unscaled and re-armed every tick, so another PMU holder could zero or steal them and values read low under contention; current values are scaled estimates, never re-armed, and no fleet-wide factor is measured.
 
@@ -123,10 +120,63 @@ Current core and uncore data for those CPUs is in `host_cpu_hw` and the family-n
 
 ### Build markers
 
-- 3.0 capability slugs carry the token `likwid` and the flags `likwid_overlay` / `papi_hybrid`; current x86 builds carry `x86perf` with `configure.cpu_backend: "x86"` (for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent1-slowtier1`).
+- 3.0 capability slugs carry the token `likwid` and the flags `likwid_overlay` / `papi_hybrid`; current x86 builds carry `x86perf` with `configure.cpu_backend: "x86"` (for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent2-slowtier1`).
 - Consumers treat x86 `host_cpu_hw` chains as bridgeable only with `x86perf`.
 - In the overhead harness, build-info `cpu_backend` `likwid` (3.0 x86) resolves like `x86` and `dcgm` (older aarch64) like `arm` (`measurement/lib/driver_map.py`).
 - The 3.0 LIKWID collectors themselves are recorded in [LIKWID migration](../../../docs/history/likwid-migration.md).
+
+## x86 core counter modes and catalog 2
+
+Current daemons open the x86 core events of one `cpu_counter_mode` (`fit` or `full`, [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes)) and print `$cpu_counter_mode <effective> <requested>` after `$sentinels`.
+Archives without that line come from daemons that opened every row event: the `full` set plus the retired events below.
+
+### Retired core keys
+
+These `host_cpu_hw` keys are in older archives only; no metric, plot or roofline read them, and the rename map lists them under `removed_legacy_events`:
+
+| Key                                                 | Event                     |
+| --------------------------------------------------- | ------------------------- |
+| `l1d_replacement`                                   | Intel `0x51/0x01`         |
+| `mem_load_uops_retired_l1_hit`                      | Intel `0xd1/0x01`         |
+| `mem_load_uops_retired_l2_hit`, `_llc_hit`          | Intel `0xd1/0x02`, `0x04` |
+| `retired_branch_instr`, `retired_misp_branch_instr` | AMD `0xc2`, `0xc3`        |
+| `ls_dispatch`                                       | AMD `0x29/0x07`           |
+
+- 3.1 archives without `$cpu_counter_mode` hold counts of these events on the Intel and AMD classes whose row had them.
+- On ICX, SPR, EMR and GNR, 3.0 archives hold all loads (the `MEM_INST_RETIRED.ALL_LOADS` alias) in `mem_load_uops_retired_l1_hit` and `NOT_BUILT` in `_l2_hit` / `_llc_hit`; do not compare `_l1_hit` between 3.0 and 3.1 archives there (3.1 counts hits only).
+
+### Intel `fp_ops_retired`
+
+Intel archives without `$cpu_counter_mode` carry `fp_ops_retired` as `NOT_PRESENT` (`-2`, or 0 without `$sentinels`); only AMD filled it.
+Current Intel daemons publish it in both modes as the FLOP-weighted `FP_ARITH_INST_RETIRED` total.
+The consumer takes Intel FLOPs from `fp_ops_retired` when it has positive samples and from the lane-weighted `fp_arith_inst_retired_*` keys otherwise, so older Intel jobs keep their values; a job that mixes older and current Intel hosts takes FLOPs from the current hosts only.
+
+### `DISABLED` and the precision keys
+
+In `fit` the Intel `fp_arith_inst_retired_*` keys and Turin `amd_fp_dp_ops` carry `-12` (`DISABLED`); archives without `$cpu_counter_mode` hold real counts there.
+The consumer reports the FP64 / FP32 precision metrics of a job with any `fit` host as not collected, and never interpolates `-12` samples.
+
+### Zen3 / Zen4 FP32 summary line
+
+Zen3 and Zen4 have no double-precision event, so `amd_fp_dp_ops` is never measured on them.
+The summary plot draws FP32 (total minus double) only when `amd_fp_dp_ops` is measured; job summaries rendered by older consumers showed the total FLOP rate as FP32 on Zen3 / Zen4 hosts.
+
+## Value sentinels
+
+### Archives without `$sentinels`
+
+Archives from before value sentinels, and from daemons run with the retired conf key `emit_value_sentinels 0`, have no `$sentinels` header line and no negative values: an unreadable key carries its last value or 0.
+Readers treat a header without `$sentinels` that way.
+Current daemons always print sentinels; a leftover `emit_value_sentinels` line logs one info line per process (one warning when its value is 0) and is otherwise ignored.
+
+### Catalog versions
+
+| Header         | Slug token | Codes                                   |
+| -------------- | ---------- | --------------------------------------- |
+| `$sentinels 1` | `sent1`    | 1-11 (`NOT_UPDATED` .. `COUNTER_RESET`) |
+| `$sentinels 2` | `sent2`    | 1-12, adds `DISABLED`                   |
+
+The catalog is append-only, so the current catalog decodes both versions; a version 1 archive never carries `-12`.
 
 ## GPU FLOP and peak keys
 

@@ -118,11 +118,13 @@ events:
   # instruction counts (consumers multiply by lanes per width); the pmu_*
   # sharing times also appear on x86 host_cpu_hw rows and pmu_enabled_time /
   # pmu_running_time on intel_x86_uncore_imc_* / amd_x86_uncore_df_* rows;
-  # mem_load_uops_retired_l1_hit is L1 hits on every Intel class (was all
-  # loads on ICX+); Zen4 / Zen5 dram_chanN_bytes count read + write beats;
-  # Intel IMC / HBM rows sum all sockets (each HBM CAS is 32 B); RAPL *_energy
-  # keys are running mJ totals modulo 2^32. No backfill; older rows keep the
-  # old values.
+  # Zen4 / Zen5 dram_chanN_bytes count read + write beats; Intel IMC / HBM
+  # rows sum all sockets (each HBM CAS is 32 B); RAPL *_energy keys are
+  # running mJ totals modulo 2^32. No backfill; older rows keep the old
+  # values. With cpu_counter_mode (x86 conf key) Intel host_cpu_hw also
+  # carries fp_ops_retired, the lane-weighted FP_ARITH total, and fit mode
+  # stores DISABLED (-12) for the precision keys (Intel per-width
+  # fp_arith_inst_retired_*, Zen5 amd_fp_dp_ops).
   fp_ops_retired: fp_ops_retired
   amd_fp_dp_ops: amd_fp_dp_ops
   # Additive identity (monitor 1a60efb3): amd_x86_uncore_df_{rome,milan,
@@ -372,3 +374,13 @@ removed_legacy_events:
   - port_unicast_rcv_pkts
   - port_multicast_xmit_pkts
   - port_multicast_rcv_pkts
+  # Monitor 3.1 core keys retired with cpu_counter_mode (catalog-only events
+  # no consumer reads); history keeps them, jstamp repair keeps their widths.
+  host_cpu_hw:
+  - mem_load_uops_retired_l1_hit
+  - mem_load_uops_retired_l2_hit
+  - mem_load_uops_retired_llc_hit
+  - l1d_replacement
+  - retired_branch_instr
+  - retired_misp_branch_instr
+  - ls_dispatch

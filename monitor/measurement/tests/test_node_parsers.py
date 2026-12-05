@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lib import nodesample, perfstat, rapl, tcpinfo
+from lib import nodesample, perfstat, provenance, rapl, tcpinfo
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -111,3 +111,18 @@ def test_rapl_absent_and_hwmon_fallback(tmp_path):
     got = rapl.read_energy(powercap_root=tmp_path / "no", hwmon_root=tmp_path / "hwmon")
     assert got["source"] == "hwmon"
     assert got["zones"]["hwmon3/Module Power Socket 0"]["energy_uj"] == 5_000_000
+
+
+def test_host_info_records_the_perf_mux_interval(monkeypatch):
+    """The core PMU's perf_event_mux_interval_ms sets how often an over-subscribed event set
+    rotates (cpu_counter_mode full), so provenance carries it next to nmi_watchdog."""
+    files = {"/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms": "4\n",
+             "/proc/sys/kernel/nmi_watchdog": "0\n"}
+    monkeypatch.setattr(provenance, "_read", files.get)
+    monkeypatch.setattr(provenance, "run", lambda cmd, timeout=20.0: {"ok": False, "stdout": ""})
+    monkeypatch.setattr(provenance, "pmu_sharers", dict)
+    monkeypatch.setattr(provenance, "perf_event_holders", dict)
+    host = provenance.host_info()
+    assert (host["perf_event_mux_interval_ms"], host["nmi_watchdog"]) == ("4", "0")
+    files.clear()
+    assert provenance.host_info()["perf_event_mux_interval_ms"] is None

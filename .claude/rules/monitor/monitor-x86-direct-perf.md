@@ -58,8 +58,8 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
 
 | Module | Role |
 | --- | --- |
-| `x86_core_perf.{c,h}` | `host_cpu_hw` core events: one fd per event per CPU on the sysfs `cpu` PMU (no groups). Class from `processor_t`; generic `instructions` / `cpu-cycles` / `ref-cycles` from sysfs (else `PERF_TYPE_HARDWARE`), every other event from a per-class raw row (`config = umask << 8 \| event`). Software lifetimes that only grow; D6 time sums. |
-| `cpu_counter_metrics_x86_publish.{c,h}` | `publish_x86_measured_stats`: lifetime -> key table (one event may feed two keys), Zen5 `amd_fp_dp_ops` = packed + scalar double, D6 `pmu_*` keys. |
+| `x86_core_perf.{c,h}` | `host_cpu_hw` core events: one fd per event per CPU on the sysfs `cpu` PMU (no groups). Class from `processor_t`; generic `instructions` / `cpu-cycles` / `ref-cycles` from sysfs (else `PERF_TYPE_HARDWARE`), every other event from a per-class raw row (`config = umask << 8 \| event`); `x86_core_perf_resolve_mode` turns `auto` into `fit` or `full`, and only the mode's row events open. Software lifetimes that only grow; D6 time sums. |
+| `cpu_counter_metrics_x86_publish.{c,h}` | `publish_x86_measured_stats`: lifetime -> key table (one event may feed two keys; `full_only` keys `DISABLED` in `fit`), weighted `fp_ops_retired`, Zen5 `amd_fp_dp_ops` = packed + scalar double, D6 `pmu_*` keys. |
 | `cpu_counter_metrics.c` (x86 branch) | begin = `x86_core_perf_begin` (startup / SIGHUP), collect = `x86_core_perf_collect_cpu` + publish, then `stats_set_missing_all(NOT_PRESENT)`. |
 | `x86_uncore_perf.{c,h}` | Intel IMC (`uncore_imc_<N>` -> `mbox<N>`, ICX `mdev<N>`), SPR / EMR HBM (`uncore_hbm_<N>` -> `hbm<N>`), AMD DF (`amd_df` -> `df`). Per-generation profiles; sysfs `events/` names first, else verified raw `event` / `umask` placed through the PMU's `format/` files (multi-range fields included). One fd per (event, cpumask CPU); the row sums every cpumask CPU. |
 | `intel_{skx,icx,spr,emr,gnr,srf}_imc.c`, `amd_x86_uncore_df.c` | Thin collectors: `x86_uncore_perf_begin` with the CPUID match, `x86_uncore_perf_collect`. |
@@ -84,15 +84,19 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
    `perf` against the kernel's named event (FLOP codes also against an exact GEMM FLOP total,
    `scripts/perf_raw_flops_check.sh`) on that class. Never guess codes; SRF and Rome have no core
    row and fall under "unknown class" (generic events only, one log line, other keys
-   `NOT_PRESENT`). Current rows:
-   - Intel SKX / CLX / ICX / SPR / EMR / GNR: `0x51/0x01` `l1d_replacement`; D18 `0xd1/0x01`,
-     `0x02`, `0x04` -> `mem_load_uops_retired_l1_hit` / `_l2_hit` / `_llc_hit` on every class
-     (the LIKWID alias that put all loads into `_l1_hit` on ICX+ is gone); the eight
-     `0xc7` `fp_arith_inst_retired_*` umasks `0x01`-`0x80`.
-   - AMD Milan / Genoa (Zen3 / Zen4): `0xc0`, `0xc2`, `0xc3`, `0x29/0x07` (`ls_dispatch`),
-     `0x03/0xff` -> `fp_ops_retired` (D10). Turin (Zen5): same plus `0x03/0x0f` ->
-     `fp_ops_retired`, `0x03/0xaf` + `0x03/0x8f` -> `amd_fp_dp_ops` (D12). Event `0x03` is a
-     merged counter pair (`pair_event`, counts two general slots).
+   `NOT_PRESENT`). A core event enters a row only when a metric, plot or roofline reads its
+   key, and each row event is marked `fit`, `full` or both (`modes[]`; `cpu_counter_mode`,
+   `src/cpu_counter_mode.h`). The `fit` set must fit the row's general counters minus the NMI
+   watchdog without rotation. Current rows:
+   - Intel SKX / CLX / ICX / SPR / EMR / GNR: `0xc7` `FP_ARITH_INST_RETIRED` only. `full`: the
+     eight per-width umasks `0x01`-`0x80`. `fit`: `0x04`, `0x80` and the combined umasks
+     `0x03` (1 FLOP), `0x18` (4), `0x60` (8); with `cycles` on a general slot that is 6 of 8.
+     Written exceptions: EMR / GNR use the `fit` row without hardware evidence on those classes
+     (begin logs `, unverified on this class`); CLX shares the SKX evidence (same core).
+   - AMD Milan / Genoa (Zen3 / Zen4): `0xc0` and `0x03/0xff` -> `fp_ops_retired` (D10), same in
+     both modes. Turin (Zen5): `0xc0`, `0x03/0x0f` -> `fp_ops_retired`; `full` adds `0x03/0xaf`
+     + `0x03/0x8f` -> `amd_fp_dp_ops` (D12). Event `0x03` is a merged counter pair
+     (`pair_event`, counts two general slots).
    - Uncore: Intel CAS per generation (SKX `0x04/0x03,0x0c`; ICX `0x04/0x0f,0x30`; SPR / EMR / GNR /
      SRF `0x05/0xcf,0xf0`, GNR / SRF scheduler 0 only); SPR HBM CAS (32-byte accesses, D21);
      AMD DF Zen2 / Zen3 `dram_channel_data_controller_N` (Milan channels 0-7, checked against
@@ -112,6 +116,12 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
    `cycles_unhalted_ref` + `mperf`. On AMD (`is_amd`) the Intel fixed names
    (`instr_retired_any`, `cycles_unhalted_core`, `cycles_unhalted_ref`) and `mperf` are left
    unset (`NOT_PRESENT`; Genoa has no `ref-cycles`), while `instr_retired` / `aperf` are filled.
+   `fp_ops_retired` (`U=FLOP`) is published on Intel and AMD in both modes: the sum of
+   `g_flop_weight[e]` x lifetime over the selected FLOP events (Intel weight = FLOPs per
+   instruction of the umask's width, AMD `0x03` weight 1), or the first selected event's code
+   when any did not measure, never a partial sum. The eight Intel `fp_arith_inst_retired_*` keys
+   are `full` only (`full_only` in the key map): in `fit` they emit `DISABLED`, including the two
+   whose events `fit` opens for the total.
    Uncore counted keys are CAS / data-beat counts modulo 2^48; RAPL keys are `W=32` running totals
    in mJ since begin, published modulo 2^32 (never a per-read window).
 6. Bridge-safe accumulators. Same shape as `arm_core_perf`: `life += (delta + 0.5)` only when
@@ -123,7 +133,9 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
    `ENOENT`/`EINVAL`/`EOPNOTSUPP` or no row -> `NOT_PRESENT`, `EBUSY` -> `PMU_BUSY`); a failed read
    is `READ_FAILED`, `Δrunning == 0` with `Δenabled > 0` is `NOT_SCHEDULED`, a re-seed is
    `COUNTER_RESET`. An uncore key summed over several fds emits its sentinel rather than a
-   partial sum. A key no event of the row feeds is `NOT_PRESENT`, or `NOT_BUILT` when the
+   partial sum. A key whose event is in the class row but outside the resolved mode emits
+   `DISABLED` (code 12), never `NOT_PRESENT`; an event of the mode that fails to open keeps its
+   own errno sentinel. A key no event of the row feeds is `NOT_PRESENT`, or `NOT_BUILT` when the
    profile lists it in `not_built` (SKX `dram_act_count` / `dram_pre_count_miss`) or another row
    of the class feeds it (DF rows of Rome channels 2-7). One log
    line per event (not per CPU). Every failure site goes through
@@ -131,11 +143,16 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
 8. D6 sharing keys on x86. `host_cpu_hw` publishes `pmu_enabled_time`, `pmu_running_time`
    and (with a class row) `pmu_solo_running_time`; every IMC / HBM / DF row publishes
    `pmu_enabled_time` / `pmu_running_time` (`E,W=64,U=ns`, summed over the row's fds; no solo for
-   uncore). Solo: fixed-counter events (Intel generic events) run all the time; general events get
-   min(1, `gp_counters` ÷ open general slots). Intel `gp_counters` = 8 assumes HT off (true on
-   every measured node; with HT on there are 4 and solo is overstated). The kernel NMI watchdog
-   holds Intel's fixed cycles counter, so `cycles` multiplexes and shows as outside sharing on
-   nodes with `nmi_watchdog=1`; do not "fix" that by pinning.
+   uncore). Begin reads `/proc/sys/kernel/nmi_watchdog` (unreadable = on, logged `unknown`);
+   the verdict and the solo baseline use the same numbers. Counters = the row's `gp_counters`
+   (Intel 8, AMD 6), lowered to cfg `gp_counters` (CPUID `n_pmcs`; 0 = the row's) when smaller.
+   With the watchdog on, Intel `cycles` costs one general slot (the watchdog holds its fixed
+   counter) and AMD has one counter fewer free. Solo: fixed-counter events run all the time;
+   general slots get min(1, free counters ÷ open general slots). Begin logs one line,
+   `x86_core_perf: cpu_counter_mode=<eff> (requested <req>, interval <N> ms, default <D> ms),
+   <S> general slots needed, <C> counters, nmi_watchdog=<0|1|unknown>: fits|will rotate`
+   (the joint campaign parses it), and one WARN when `fit` rotates because the CPU has
+   fewer counters than its row (HT on, VM). Do not "fix" rotation by pinning.
 9. Uncore socket coverage. A row sums every CPU of its PMU's `cpumask` (one per socket or
    die), so Intel IMC rows count all sockets (about 2x the per-socket LIKWID history on
    2-socket nodes). When a cpumask names fewer CPUs than the node has sockets (el8 `amd_df`
@@ -159,8 +176,9 @@ shared `perf_util` helper, the same model as Grace (`.claude/rules/monitor/monit
 
 Unit `active`, shm age &lt; 300 s; `@full` has `host_cpu_hw`, the node's IMC or DF type and a
 non-flat RAPL type. Judge `host_cpu_hw` under load on `instr_retired` / `aperf` (both vendors),
-`retired_instructions` / `ls_dispatch` (AMD) or `cycles_unhalted_core` (Intel); idle CPUs may stay
-flat. `pmu_running_time` ÷ `pmu_enabled_time` well below the solo share means another PMU user.
+`retired_instructions` (AMD) or `cycles_unhalted_core` (Intel); idle CPUs may stay flat. The
+journal's `x86_core_perf: cpu_counter_mode=` line says `fits` on a node in `fit` (else the
+low-counter WARN follows it). `pmu_running_time` ÷ `pmu_enabled_time` well below the solo share means another PMU user.
 
 ## Overlap
 

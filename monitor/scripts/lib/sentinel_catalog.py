@@ -44,9 +44,19 @@ def is_bridgeable(code: int) -> bool:
 
 
 def sentinels_banner_version(schema_body: str | None) -> int | None:
-    """Version from the ``$sentinels <v>`` banner line, or None (knob 0 or an older daemon)."""
+    """Version from the ``$sentinels <v>`` banner line, or None (a daemon that predates sentinels)."""
     for line in (schema_body or "").splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[0] == "$sentinels" and parts[1].isdigit():
             return int(parts[1])
+    return None
+
+
+def cpu_counter_mode_banner(schema_body: str | None) -> tuple[str, str] | None:
+    """(effective, requested) from the ``$cpu_counter_mode <effective> <requested>`` banner line
+    (effective ``n/a`` when the x86 reader resolved no mode), or None (an older daemon)."""
+    for line in (schema_body or "").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "$cpu_counter_mode":
+            return parts[1], parts[2]
     return None

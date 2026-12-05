@@ -35,7 +35,6 @@
 #include "monitor_release_log.h"
 #include "stats_sink.h"
 #include "stats_spool.h"
-#include "stats_text_format.h"
 #include "stats_runtime.h"
 #ifdef MONITOR_SHARED_NODE_MULTI_JID
 #include "job_shared_emit.h"
@@ -56,7 +55,7 @@ double sample_freq_slow = 600;
 double send_freq = 300;
 double buffer_hours = 48.0;
 int enable_slow_tier = 1;
-int emit_value_sentinels = 1;
+enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 char *collection_profile = NULL;
 char *disable_types = NULL;
 char *intel_gpu_backend = NULL;
@@ -326,7 +325,6 @@ void monitor_daemon_finalize_runtime_settings(void)
   stats_runtime_daemon_set_type_controls(collection_profile, disable_types);
   dcgm_watch_policy_set_interval(sample_freq); /* before types prepare: start and SIGHUP */
   collect_tier_set_enabled(enable_slow_tier);
-  stats_format_set_value_sentinels(emit_value_sentinels);
   monitor_daemon_apply_dynamic_buffer_size_if_needed();
 }
 
@@ -341,9 +339,12 @@ int read_conf_file(void)
 
   conf_file_fd = file_fopen_read(conf_file_name);
   if (conf_file_fd == NULL) {
-    monitor_log_info("Can not open config file: %s, error: %s", conf_file_name, strerror(errno));
+    monitor_log_info("Can not open config file: %s, error: %s\n", conf_file_name, strerror(errno));
     return -1;
   }
+  /* Only an opened conf resets it, so a removed line means auto and an unreadable conf on
+   * SIGHUP keeps the running mode. */
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 
   char *line_buf = NULL;
   size_t line_buf_size = 0;

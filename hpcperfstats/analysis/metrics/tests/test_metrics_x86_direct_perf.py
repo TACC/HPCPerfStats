@@ -373,7 +373,7 @@ def test_summary_series_x86_flop_columns():
   frame = build_summary_series(
     table_from_records(_records(_amd(3.0e12, 1.0e12)))
   ).frame
-  assert np.allclose(frame.columns["amd_flops"], 3000.0)
+  assert np.allclose(frame.columns["cpu_flops"], 3000.0)
   assert np.allclose(frame.columns["flops64b"], 1000.0)
   assert np.allclose(frame.columns["flops32b"], 2000.0)
 
@@ -382,7 +382,7 @@ def test_summary_series_x86_flop_columns():
   ).frame
   assert np.allclose(intel.columns["flops64b"], 15.0)
   assert np.allclose(intel.columns["flops32b"], 29.0)
-  assert "amd_flops" not in intel.columns
+  assert "cpu_flops" not in intel.columns
 
 
 def test_amd_roofline_reads_host_cpu_hw_fp_ops_retired():

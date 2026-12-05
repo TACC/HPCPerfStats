@@ -632,11 +632,11 @@ const SUMMARY_PLOT_METRIC_METADATA = {
     researcherUse:
       "Socket DRAM bandwidth for CPU memory-bound kernels on AMD hosts.",
   },
-  amd_flops: {
+  cpu_flops: {
     description:
-      "Floating-point operation rate from the AMD retired FLOPs counter (fp_ops_retired, all precisions), in GFLOP/s.",
+      "Floating-point operation rate from the retired FLOPs counter (fp_ops_retired, all precisions; AMD and Intel x86), in GFLOP/s.",
     researcherUse:
-      "Computational intensity over time for AMD CPU paths; compare with fabric and I/O subplots.",
+      "Computational intensity over time for x86 CPU paths; compare with fabric and I/O subplots.",
   },
   flops64b: {
     description:

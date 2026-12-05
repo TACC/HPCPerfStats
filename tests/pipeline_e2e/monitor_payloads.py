@@ -337,6 +337,7 @@ def pipeline_e2e_publish_bodies_multihost(
 # class does not program carries the NOT_PRESENT sentinel, as the monitor
 # emits it.
 X86_E2E_NOT_PRESENT = -2
+X86_E2E_DISABLED = -12
 X86_E2E_CPUS = ("0", "1")
 X86_E2E_HBM_ROWS = ("hbm0", "hbm1")
 X86_E2E_SOCKETS = ("0", "1")
@@ -380,6 +381,17 @@ _X86_INTEL_CPU_RATES = {
     "fp_arith_inst_retired_256b_packed_single": 0.0,
     "fp_arith_inst_retired_512b_packed_single": 5.0e7,
     **_X86_PMU_RATES,
+}
+# Intel in ``cpu_counter_mode fit``: the per-width keys store DISABLED and
+# ``fp_ops_retired`` carries the lane-weighted total of the same lane rates.
+_X86_INTEL_FIT_CPU_RATES = {
+    **_X86_INTEL_CPU_RATES,
+    **dict.fromkeys(
+        (key for key, _lanes in X86_E2E_INTEL_FP_LANES), X86_E2E_DISABLED
+    ),
+    "fp_ops_retired": sum(
+        _X86_INTEL_CPU_RATES[key] * lanes for key, lanes in X86_E2E_INTEL_FP_LANES
+    ),
 }
 _X86_AMD_CPU_RATES = {
     "instr_retired": 2.0e9,
@@ -427,6 +439,12 @@ X86_E2E_INTEL_EXPECTED = {
     "avg_pmu_outside_pct": PMU_SHARING_E2E_OUTSIDE_PCT,
     "max_node_power_est_w": X86_E2E_PKG_W_PER_SOCKET * len(X86_E2E_SOCKETS),
 }
+# The fit host measures the same FLOP total; precision has no value.
+X86_E2E_INTEL_FIT_EXPECTED = {
+    "avg_flops": X86_E2E_INTEL_EXPECTED["avg_flops"],
+    "avg_pmu_running_pct": PMU_SHARING_E2E_RUNNING_PCT,
+    "avg_pmu_outside_pct": PMU_SHARING_E2E_OUTSIDE_PCT,
+}
 _AMD_TOTAL = _x86_cpu_total(_X86_AMD_CPU_RATES, "fp_ops_retired") * 1e-9
 _AMD_DP = _x86_cpu_total(_X86_AMD_CPU_RATES, "amd_fp_dp_ops") * 1e-9
 X86_E2E_AMD_EXPECTED = {
@@ -440,8 +458,12 @@ X86_E2E_AMD_EXPECTED = {
 }
 
 
-def x86_schema_header(fqdn: str, vendor: str) -> str:
-  """``$`` block of a direct-perf x86 host (``vendor`` is intel or amd)."""
+def x86_schema_header(fqdn: str, vendor: str, mode: str | None = None) -> str:
+  """``$`` block of a direct-perf x86 host (``vendor`` is intel or amd).
+
+  A ``mode`` adds the ``$sentinels`` and ``$cpu_counter_mode`` banner lines a
+  current daemon prints (``mode`` resolved from ``auto``).
+  """
   cpu_hw = " ".join(f"{key},{flags}" for key, flags in _X86_HOST_CPU_HW_SCHEMA)
   if vendor == "intel":
     typed = (
@@ -452,25 +474,45 @@ def x86_schema_header(fqdn: str, vendor: str) -> str:
     )
   else:
     typed = "!amd_x86_rapl pkg_energy,E,W=32,U=mJ\n"
+  banner = (
+      "$build x86_64-ver3.1-hw-ib-x86perf-sent2-full\n$sentinels 2\n"
+      f"$cpu_counter_mode {mode} auto\n"
+      if mode
+      else "$build x86_64-ver3.1-hw-ib-x86perf-full\n"
+  )
   return (
       f"$hpcperfstats 3.1\n$hostname {fqdn}\n$uname Linux x86_64 5.14.0 test\n"
-      "$uptime 1\n$build x86_64-ver3.1-hw-ib-x86perf-full\n"
-      f"!host_cpu_hw {cpu_hw}\n{typed}"
+      f"$uptime 1\n{banner}!host_cpu_hw {cpu_hw}\n{typed}"
   )
 
 
-def _counter(rate: float | None, seconds: float) -> int:
-  """Lifetime counter value, or the NOT_PRESENT code when ``rate`` is None."""
+def _counter(rate: float | int | None, seconds: float) -> int:
+  """Lifetime counter at ``rate``; an int ``rate`` is a sentinel code.
+
+  None is the NOT_PRESENT code.
+  """
   if rate is None:
     return X86_E2E_NOT_PRESENT
+  if isinstance(rate, int):
+    return rate
   return round(rate * seconds)
 
 
 def x86_stats_snapshot(
-    epoch: float, seconds: float, jid: str, fqdn: str, vendor: str
+    epoch: float,
+    seconds: float,
+    jid: str,
+    fqdn: str,
+    vendor: str,
+    mode: str | None = None,
 ) -> str:
   """One sample of an x86 host ``seconds`` after its first sample."""
-  cpu_rates = _X86_INTEL_CPU_RATES if vendor == "intel" else _X86_AMD_CPU_RATES
+  if vendor != "intel":
+    cpu_rates = _X86_AMD_CPU_RATES
+  elif mode == "fit":
+    cpu_rates = _X86_INTEL_FIT_CPU_RATES
+  else:
+    cpu_rates = _X86_INTEL_CPU_RATES
   lines = [f"{epoch:.6f} {jid} {fqdn}\n"]
   for cpu in X86_E2E_CPUS:
     vals = (
@@ -498,15 +540,24 @@ def x86_stats_snapshot(
 
 
 def pipeline_e2e_x86_publish_bodies(
-    *, fqdn: str, jid: str, vendor: str, epoch_samples: list[float]
+    *,
+    fqdn: str,
+    jid: str,
+    vendor: str,
+    epoch_samples: list[float],
+    mode: str | None = None,
 ) -> list[str]:
-  """Schema, samples and rotate ``$`` block of one x86 host in its own job."""
-  header = x86_schema_header(fqdn, vendor)
+  """Schema, samples and rotate ``$`` block of one x86 host in its own job.
+
+  ``mode`` is the resolved ``cpu_counter_mode`` (``fit`` / ``full``) of a
+  current daemon; None keeps the pre-counter-mode banner.
+  """
+  header = x86_schema_header(fqdn, vendor, mode)
   t0 = epoch_samples[0]
   return [
       header,
       *(
-          x86_stats_snapshot(ep, ep - t0, jid, fqdn, vendor)
+          x86_stats_snapshot(ep, ep - t0, jid, fqdn, vendor, mode)
           for ep in epoch_samples
       ),
       header,

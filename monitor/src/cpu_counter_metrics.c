@@ -7,6 +7,8 @@
 #include "stats.h"
 #include "trace.h"
 #include "cpuid.h"
+#include "monitor_daemon.h"
+#include "stats_text_format.h"
 #ifdef MONITOR_CPU_BACKEND_ARM
 #include "cpu_counter_metrics_arm_state.h"
 #include "cpu_counter_metrics_arm_publish.h"
@@ -221,17 +223,39 @@ static void x86_collect_cpu(struct stats *stats, int i, int is_amd)
 }
 #endif
 
+/* Hands the stats header banner the effective cpu_counter_mode (n/a unless the x86 reader
+ * resolved one) and the configured one. */
+static void set_banner_mode(void)
+{
+  enum cpu_counter_mode eff = CPU_COUNTER_MODE_AUTO;
+
+#ifndef MONITOR_CPU_BACKEND_ARM
+  eff = x86_core_perf_mode();
+#endif
+  stats_format_set_cpu_counter_mode(eff == CPU_COUNTER_MODE_AUTO ? "n/a"
+                                                                 : cpu_counter_mode_name(eff),
+                                    cpu_counter_mode_name(cpu_counter_mode));
+}
+
 static int cpu_counter_metrics_begin(struct stats_type *type)
 {
+  int rc = 0;
+
 #ifdef MONITOR_CPU_BACKEND_ARM
-  return arm_backend_begin(type);
+  rc = arm_backend_begin(type);
 #else
+  struct x86_core_perf_cfg cfg = {
+      .mode = cpu_counter_mode,
+      .gp_counters = n_pmcs > 0 ? (unsigned int)n_pmcs : 0,
+  };
+
   (void)type;
   x86_core_perf_cleanup();
-  if (x86_core_perf_begin(nr_cpus, processor, NULL) != 0)
+  if (x86_core_perf_begin(nr_cpus, processor, &cfg) != 0)
     TRACE("x86 core perf unavailable; host_cpu_hw keys emit NOT_PRESENT\n");
-  return 0;
 #endif
+  set_banner_mode();
+  return rc;
 }
 
 static void cpu_counter_metrics_collect(struct stats_type *type)
@@ -286,6 +310,7 @@ static void cpu_counter_metrics_end(struct stats_type *type)
 #else
   x86_core_perf_cleanup();
 #endif
+  set_banner_mode();
 }
 
 struct stats_type cpu_counter_metrics_stats_type = {

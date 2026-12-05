@@ -2,7 +2,7 @@
 # Packaging contract for the site override file and the fleet release:
 #   - %files keeps the installed conf with %config(noreplace) (mode 0600 in %install), so an
 #     upgrade never overwrites a node's edited /etc/hpcperfstats/hpcperfstats.conf;
-#   - Release is %{?hpc_release}%{!?hpc_release:1}%{?dist} (committed baseline 1, one-off
+#   - Release is %{?hpc_release}%{!?hpc_release:3}%{?dist} (committed baseline 3, one-off
 #     builds use --define "hpc_release N");
 #   - %build lays site/hpcperfstats.site.conf over src/hpcperfstats.conf (scripts/site_conf.sh);
 #   - dist-hook embeds the site file only when present; the script and example are distributed;
@@ -29,8 +29,8 @@ fi
 grep -qE '^install -m 0600 src/hpcperfstats.conf %\{buildroot\}%\{_sysconfdir\}/hpcperfstats/hpcperfstats.conf$' "${SPEC}" \
   || fail "spec %install must install the conf with mode 0600"
 
-grep -qxF 'Release: %{?hpc_release}%{!?hpc_release:1}%{?dist}' "${SPEC}" \
-  || fail "spec Release must be %{?hpc_release}%{!?hpc_release:1}%{?dist}"
+grep -qxF 'Release: %{?hpc_release}%{!?hpc_release:3}%{?dist}' "${SPEC}" \
+  || fail "spec Release must be %{?hpc_release}%{!?hpc_release:3}%{?dist}"
 
 grep -qF './scripts/site_conf.sh overlay src/hpcperfstats.conf site/hpcperfstats.site.conf src/hpcperfstats.conf' "${SPEC}" \
   || fail "spec %build must apply the site overlay to src/hpcperfstats.conf"
@@ -84,7 +84,7 @@ fi
 # rpmspec resolves both Release forms (skipped where rpm-build is absent).
 if command -v rpmspec >/dev/null 2>&1; then
   rel="$(rpmspec -q --srpm --queryformat '%{release}\n' --define 'dist %{nil}' "${SPEC}")"
-  test "${rel}" = "1" || fail "default Release resolved to '${rel}', want 1"
+  test "${rel}" = "3" || fail "default Release resolved to '${rel}', want 3"
   rel="$(rpmspec -q --srpm --queryformat '%{release}\n' --define 'dist %{nil}' \
     --define 'hpc_release 7' "${SPEC}")"
   test "${rel}" = "7" || fail "hpc_release 7 resolved to '${rel}', want 7"

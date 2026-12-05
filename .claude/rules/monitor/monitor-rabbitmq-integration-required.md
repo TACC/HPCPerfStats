@@ -14,7 +14,7 @@ Require rootless RabbitMQ integration verification for monitor RMQ send-path edi
 
 When changes under these globs can alter monitor -> RabbitMQ behavior, do not stop at unit tests alone.
 
-- Run `make -C HPCPerfStats/monitor/.build-static check-rabbitmq-integration` after the canonical static build path is ready.
+- Run `make -C HPCPerfStats/monitor/.build-static/tests check-rabbitmq-integration` after the canonical static build path is ready (the target lives in `tests/Makefile.am`; the top-level build dir has no such rule, and `make check` runs it only with `RUN_RMQ_INTEGRATION=1`).
 - If `.build-static` is not configured yet, run `HPCPerfStats/monitor/scripts/build_static_bundle.sh` first, then run the integration target.
 - Treat this as additive to `monitor-dual-verify-cross-and-static`: this rule adds RabbitMQ message contract verification; it does not replace static bundle or arch-scoped cross-compile verification.
 - Consider edits substantive when they can affect connection/login settings, queue declare/bind behavior, payload body formatting, AMQP publish properties, or send/retry orchestration.

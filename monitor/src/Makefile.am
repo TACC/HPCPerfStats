@@ -105,6 +105,7 @@ hpcperfstatsd_SOURCES = \
 	schema_entry_parse.c \
 	stats.h \
 	stats_sentinel.h \
+	cpu_counter_mode.h \
 	stats.c \
 	stats_registry.h \
 	stats_registry.c \

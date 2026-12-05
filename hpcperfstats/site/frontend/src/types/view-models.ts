@@ -45,6 +45,8 @@ export type AdminMonitorTelemetryIdentity = {
   package_version?: string | null;
   uname?: string | null;
   capability_slug?: string | null;
+  cpu_counter_mode_effective?: string | null;
+  cpu_counter_mode_requested?: string | null;
   schema_types?: string[];
   updated_at?: number;
 };

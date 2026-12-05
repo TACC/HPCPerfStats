@@ -22,6 +22,11 @@ directory latch holds it until the restart, so it starts after every other host_
 been checked for resume. mad_query plans the switch keys (the only MAD query); a node whose switch
 MAD open is refused never reaches the point (NOTE).
 
+An x86 node whose banner names an effective cpu_counter_mode (fit / full) also fails one event
+fp_ops_retired sums (Intel 128b packed double, AMD the retired-FLOPs event): the total is PMU_BUSY
+in every sample of the run, never a partial sum of the events that did open; in full the per-width
+key of that event goes PMU_BUSY too.
+
 nvidia_gpu gets both GPU fault points, since only the run shows which source serves the node:
 nvml_fetch first (a failed GPM sample hands the GPUs to the DCGM path for the rest of the run),
 then dcgm_fetch after the nvml_fetch resume check, so on an NVML+GPM node it fires on that
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import statistics
@@ -49,11 +55,19 @@ sys.path.insert(0, str(MONITOR / "scripts"))
 
 from lib.cross_sample_validate import check_sentinel_bridges  # noqa: E402
 from lib.fault_ci_files import CI_COVERED_FILES  # noqa: E402
-from lib.host_live_probes import _hca_is_opa_hfi, _ib_port_link_layer_is_infiniband  # noqa: E402
+from lib.host_live_probes import (  # noqa: E402
+    _hca_is_opa_hfi,
+    _ib_port_link_layer_is_infiniband,
+    probe_x86_cpu_vendor,
+)
 from lib.message_parse import parse_schema_counts, schema_key_name  # noqa: E402
 from lib.payload_parse import iter_metric_rows, row_key_names, sample_header_timestamp  # noqa: E402
 from lib.row_validate import token_is_uint, token_sentinel_code  # noqa: E402
-from lib.sentinel_catalog import SENTINEL_SLUGS, sentinels_banner_version  # noqa: E402
+from lib.sentinel_catalog import (  # noqa: E402
+    SENTINEL_SLUGS,
+    cpu_counter_mode_banner,
+    sentinels_banner_version,
+)
 from lib.sentinel_validate import sentinel_keys  # noqa: E402
 from lib.shm_snapshot import SnapshotPair, read_shm_sample  # noqa: E402
 
@@ -82,6 +96,11 @@ _NOT_REACHED_HINT = {"dcgm_fetch": "NVML+GPM serves the GPUs and DCGM never fetc
 
 # A mad_query fault reaches the switch query's keys (ib_mad.c), the only MAD query on host_ib.
 _IB_MAD_KEYS = ["sw_rx_bytes", "sw_rx_packets", "sw_tx_bytes", "sw_tx_packets"]
+
+# x86_core_perf event whose open failure must turn fp_ops_retired PMU_BUSY, and the per-width key
+# the same event feeds in full.
+_X86_FLOP_FAULT = {"intel": ("fp_128b_double", "fp_arith_inst_retired_128b_packed_double"),
+                   "amd": ("amd_flops", None)}
 
 # Collector types whose failure sites live in each source file (the site registry names files).
 _FILE_TYPES = {
@@ -116,8 +135,11 @@ def _schema(manifest: dict) -> dict[str, list[str]]:
     return {t: info.get("schema_keys", []) for t, info in manifest.get("types", {}).items()}
 
 
-def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path) -> list[dict]:
-    """Fault points present on this node, each with its spec entry, type, keys and codes."""
+def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor: str | None = None,
+               mode: str | None = None) -> list[dict]:
+    """Fault points present on this node, each with its spec entry, type, keys and codes.
+    ``vendor`` (intel / amd) and the effective cpu_counter_mode ``mode`` select the x86 FLOP
+    point; without both it is not planned."""
     schema = _schema(manifest)
     tokens = set(str(caps.get("capability_slug", "")).split("-"))
     backend = (caps.get("configure") or {}).get("cpu_backend")
@@ -129,13 +151,15 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path) -> lis
 
     def add(point: str, type_name: str, keys: list[str], codes: list[int], resume: bool, *,
             delay: int | None = ARM_DELAY, n: int = ticks, also: tuple[int, ...] = (),
-            fallback: bool = False) -> None:
+            fallback: bool = False, every: tuple[str, ...] = ()) -> None:
         """delay None: active from begin until the restart (perf_open). `also`: codes the
         fault's aftermath may leave on its keys besides the forced ones. `fallback`: the
-        release is judged by fallback_check (another source takes over) instead of resume."""
+        release is judged by fallback_check (another source takes over) instead of resume.
+        `every`: keys that must carry a forced code in every sample of the window."""
         spec = point if delay is None else f"{point}@{delay}+{n}" if delay else f"{point}@{n}"
         plan.append({"spec": spec, "type": type_name, "keys": keys, "codes": codes, "resume": resume,
-                     "delay": delay, "ticks": n, "also": list(also), "fallback": fallback})
+                     "delay": delay, "ticks": n, "also": list(also), "fallback": fallback,
+                     "every": list(every)})
 
     def after_resume(type_name: str) -> int:
         """Delay whose window opens past every planned `type_name` resume check and its slack."""
@@ -166,6 +190,11 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path) -> lis
         add(f"perf_open:instructions!{EBUSY}", "host_cpu_hw",
             ["instr_retired", "instr_retired_any", "retired_instructions"], [PMU_BUSY], False,
             delay=None)
+        if vendor in _X86_FLOP_FAULT and mode in ("fit", "full"):
+            event, width_key = _X86_FLOP_FAULT[vendor]
+            keys = ["fp_ops_retired"] + ([width_key] if width_key and mode == "full" else [])
+            add(f"perf_open:{event}!{EBUSY}", "host_cpu_hw", keys, [PMU_BUSY], False, delay=None,
+                every=("fp_ops_retired",))
     if "host_ib" in schema and has_ib:
         # The failed walk marks every host_ib key; the directory latch then answers ENOENT
         # (NOT_PRESENT) until the restart, so the fault needs one cycle and has no resume check.
@@ -358,6 +387,22 @@ def _samples(cap_dir: Path) -> list[tuple[int, float, str, str]]:
     return [(cycle_of[ts], ts, kind, body) for ts, kind, body in got]
 
 
+def _partial_sums(entry: dict, samples: list[tuple], schema: dict[str, list[str]]) -> list[str]:
+    """FAIL each (dev, key) of entry["every"] that read a value inside the fault window: a sum
+    with one source failed must carry the code, never the sum of the sources that did read."""
+    lo, hi = fault_window(entry)
+    seen: dict[tuple[str, str], str] = {}
+    for c_, _, kind, body, _ in samples:
+        if c_ < lo or (hi is not None and c_ >= hi):
+            continue
+        for dev, toks in _type_rows(body, kind, schema, entry["type"]).items():
+            for key in entry.get("every", []):
+                if token_is_uint(toks.get(key, "")):
+                    seen.setdefault((dev, key), toks[key])
+    return [f"FAIL fault_inject {entry['spec']}: {entry['type']}/{d} {k} carried a value ({v}) "
+            "while the fault held (a partial sum)" for (d, k), v in sorted(seen.items())]
+
+
 def check(plan: list[dict], manifest: dict, cap_dir: Path, *, sample_freq: float) -> tuple[list[str], list[str]]:
     """Notes and errors for one captured run."""
     notes: list[str] = []
@@ -401,6 +446,7 @@ def check(plan: list[dict], manifest: dict, cap_dir: Path, *, sample_freq: float
                           + "/".join(SENTINEL_SLUGS[c] for c in entry["codes"]))
         else:
             notes.append(f"PASS fault_inject {entry['spec']}: {len(hit)} key(s)")
+        errors.extend(_partial_sums(entry, samples, schema))
         if entry.get("fallback"):
             f_notes, f_errors = fallback_check(entry, plan, samples, schema)
             notes.extend(f_notes)
@@ -471,6 +517,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ticks", type=int, default=3)
     p.add_argument("--sys-root", type=Path, default=Path("/sys"))
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--shm-dir", type=Path, default=os.environ.get("SHM_DIR"),
+                   help="live DEBUG shm dir whose schema names the cpu_counter_mode (default $SHM_DIR)")
+    p.add_argument("--cpuinfo", default="/proc/cpuinfo")
     c = sub.add_parser("capture")
     c.add_argument("--shm-dir", type=Path, required=True)
     c.add_argument("--out-dir", type=Path, required=True)
@@ -489,7 +538,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "plan":
         caps = json.loads(args.capabilities.read_text(encoding="utf-8"))
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        plan = build_plan(caps, manifest, ticks=args.ticks, sys_root=args.sys_root)
+        mode = None
+        if args.shm_dir is not None and (args.shm_dir / "schema").is_file():
+            banner = cpu_counter_mode_banner((args.shm_dir / "schema").read_text(encoding="utf-8"))
+            mode = banner[0] if banner else None
+        plan = build_plan(caps, manifest, ticks=args.ticks, sys_root=args.sys_root,
+                          vendor=probe_x86_cpu_vendor(args.cpuinfo), mode=mode)
         args.out.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
         print(",".join(e["spec"] for e in plan))
         return 0

@@ -4392,9 +4392,10 @@ def test_update_metrics_scheduler_runs_real_detail_prewarm_with_jid_table_stub(
   )
   monkeypatch.setattr(jda, "upsert_job_detail_artifact", lambda **kwargs: None)
   monkeypatch.setattr(jda, "_metric_value_map", lambda job: {})
+  monkeypatch.setattr(jda, "_metric_no_data_map", lambda job: {})
   monkeypatch.setattr(jda, "_gpu_detail_from_jid_table", lambda jt: {})
   monkeypatch.setattr(
-    jda, "_multiprecision_mix_payload", lambda metric_values: {}
+    jda, "_multiprecision_mix_payload", lambda metric_values, **_k: {}
   )
   monkeypatch.setattr(
     jda, "extend_fsio_payload_lists_with_peaks", lambda fsio, jt: None

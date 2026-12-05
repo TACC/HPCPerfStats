@@ -23,7 +23,7 @@ SCHEDULE_KEYS = ("leg_seconds", "settle_seconds", "fwq_seconds", "blocks", "gove
 INTENDED_BUILD = ("rpm_nvra", "capability_slug", "fleet", "shared_node_multi_jid",
                   "ib_mad_dlopen", "git_commit", "git_dirty")
 INTENDED_HOST = ("kernel", "os", "nproc_online", "numa_nodes", "mem_gib", "gpus", "pmu_sharers",
-                 "cpufreq", "other_perf_holders", "nmi_watchdog")
+                 "cpufreq", "other_perf_holders", "nmi_watchdog", "perf_event_mux_interval_ms")
 
 
 def parse_conf(text: str | None) -> dict[str, str]:
@@ -85,7 +85,8 @@ def load_run(run_dir: Path) -> dict[str, Any]:
                  "other_perf_holders": None if host.get("perf_event_holders") is None else (
                      ",".join(f"{c}={n}" for c, n in sorted(host["perf_event_holders"].items())
                               if c != "hpcperfstatsd") or "none"),
-                 "nmi_watchdog": host.get("nmi_watchdog")},
+                 "nmi_watchdog": host.get("nmi_watchdog"),
+                 "perf_event_mux_interval_ms": host.get("perf_event_mux_interval_ms")},
         "groups": sorted(sched.get("groups") or []),
         "variants": sorted(sched.get("variants") or []),
         "legs": legs,

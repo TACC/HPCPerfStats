@@ -9,7 +9,7 @@
 static const char *const golden_slugs[] = {
     "NOT_UPDATED", "NOT_PRESENT",   "READ_FAILED",   "PERMISSION_DENIED",
     "PMU_BUSY",    "NOT_SCHEDULED", "BACKEND_ERROR", "INVALID_VALUE",
-    "BACKOFF",     "NOT_BUILT",     "COUNTER_RESET",
+    "BACKOFF",     "NOT_BUILT",     "COUNTER_RESET", "DISABLED",
 };
 
 static void test_catalog_codes_contiguous_and_fit_state_byte(void)
@@ -45,6 +45,8 @@ static void test_catalog_enum_names_match_codes(void)
   assert(STATS_SENTINEL_NOT_UPDATED == 1);
   assert(STATS_SENTINEL_NOT_PRESENT == 2);
   assert(STATS_SENTINEL_COUNTER_RESET == 11);
+  assert(STATS_SENTINEL_DISABLED == 12);
+  assert(STATS_SENTINEL_CATALOG_VERSION == 2);
 }
 
 static void test_catalog_slug_unknown_codes_null(void)

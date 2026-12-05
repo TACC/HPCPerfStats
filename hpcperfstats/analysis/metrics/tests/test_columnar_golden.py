@@ -60,6 +60,10 @@ GOLDEN_SCALE_DEFECTS = {
 # value is checked against an independent pandas oracle of the documented
 # formula instead (``_avg_cpuusage_oracle``), never skipped.
 GOLDEN_NULL_DEFECTS = frozenset({"avg_cpuusage"})
+# Summary columns renamed after the capture (APP_PLOT_ARTIFACT_SCHEMA_VERSION
+# 29, when the column took Intel ``fp_ops_retired`` too): golden name ->
+# current name. Names only; values are compared as captured.
+GOLDEN_SUMMARY_COLUMN_RENAMES = {"amd_flops": "cpu_flops"}
 
 # Catalog rows added after the capture (METRICS_CONTRACT_VERSION 8,
 # cpu-precision Phase 1 O10): metric -> host_cpu_hw event. The golden has no
@@ -642,7 +646,9 @@ def test_summary_series_matches_golden(jid, golden_jobs, monkeypatch):
   assert gs["reason"] is None, (
     f"pandas failed ({gs['reason']}) but columnar built a frame"
   )
-  gcols = gs["columns"]
+  gcols = {
+    GOLDEN_SUMMARY_COLUMN_RENAMES.get(c, c): v for c, v in gs["columns"].items()
+  }
   metric_cols_g = sorted(c for c in gcols if c not in ("index", "host", "time"))
   built_cols = sorted(built.frame.columns)
   missing = sorted(set(metric_cols_g) - set(built_cols))
@@ -738,7 +744,10 @@ def test_summary_series_matches_golden(jid, golden_jobs, monkeypatch):
         continue
     _record_deviation("summary", col, rel)
     assert rel <= SQL_SUM_RTOL, f"jid={jid} column {col} rel dev {rel:.3e}"
-  g_specs = [tuple(r) for r in gs["render_specs"]]
+  g_specs = [
+    (GOLDEN_SUMMARY_COLUMN_RENAMES.get(r[0], r[0]), *r[1:])
+    for r in gs["render_specs"]
+  ]
   # Subplots of D36 extra / explained-missing columns follow from the
   # deterministic aggregate rule; compare the render list on common columns.
   common = set(built_cols) & set(metric_cols_g)

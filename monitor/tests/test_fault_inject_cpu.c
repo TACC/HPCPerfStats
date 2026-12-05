@@ -2,13 +2,15 @@
  * compiles one site: whatever the backend did not set this cycle is NOT_PRESENT. On x86 that is
  * every key when no core counter opened, else every key the publish left unset; on the aarch64 arm
  * backend every measured key without a core PMU. The backend reader and publish are stubbed so the
- * collect path runs without a core PMU. */
+ * collect path runs without a core PMU. Begin also hands the banner the effective / requested
+ * cpu_counter_mode (n/a unless the x86 reader resolved a mode) and end resets it to n/a. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "collect_tier.h"
 #include "cpu_counter_metrics.h"
+#include "cpu_counter_mode.h"
 #include "schema.h"
 #include "stats.h"
 #include "stats_registry.h"
@@ -18,7 +20,24 @@ extern struct stats_type cpu_counter_metrics_stats_type;
 struct stats_type *const stats_type_table[] = {&cpu_counter_metrics_stats_type};
 const size_t stats_type_nr = 1;
 int nr_cpus = 2;
+int n_pmcs;
 processor_t processor;
+enum cpu_counter_mode cpu_counter_mode;
+
+static char g_banner_eff[16];
+static char g_banner_req[16];
+
+void stats_format_set_cpu_counter_mode(const char *effective, const char *requested)
+{
+  snprintf(g_banner_eff, sizeof(g_banner_eff), "%s", effective);
+  snprintf(g_banner_req, sizeof(g_banner_req), "%s", requested);
+}
+
+static void assert_banner(const char *eff, const char *req)
+{
+  assert(strcmp(g_banner_eff, eff) == 0);
+  assert(strcmp(g_banner_req, req) == 0);
+}
 
 #ifdef MONITOR_CPU_BACKEND_ARM
 #include "arm_core_perf.h"
@@ -67,7 +86,10 @@ static void test_backend_marks_unset_keys(void)
 {
   struct stats *cpu0;
 
+  cpu_counter_mode = CPU_COUNTER_MODE_FULL;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
+  assert_banner("n/a", "full"); /* aarch64 ignores the mode */
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
   stats_type_mark_not_updated(&cpu_counter_metrics_stats_type);
   cpu_counter_metrics_stats_type.st_collect(&cpu_counter_metrics_stats_type);
   cpu0 = get_current_stats(&cpu_counter_metrics_stats_type, "0");
@@ -80,13 +102,17 @@ static void test_backend_marks_unset_keys(void)
 #include "cpu_counter_metrics_x86_publish.h"
 #include "x86_core_perf.h"
 
-static int g_x86_ready;
+static int g_x86_ready; /* begin succeeds */
+static int g_x86_open;  /* begin succeeded and no cleanup since */
+static enum cpu_counter_mode g_x86_mode;
+static struct x86_core_perf_cfg g_x86_cfg;
 
 int x86_core_perf_begin(int ncpus, processor_t proc, const struct x86_core_perf_cfg *cfg)
 {
   (void)ncpus;
   (void)proc;
-  (void)cfg;
+  g_x86_cfg = *cfg;
+  g_x86_open = g_x86_ready;
   return g_x86_ready ? 0 : -1;
 }
 
@@ -95,13 +121,21 @@ int x86_core_perf_ready(void)
   return g_x86_ready;
 }
 
+enum cpu_counter_mode x86_core_perf_mode(void)
+{
+  return g_x86_open ? g_x86_mode : CPU_COUNTER_MODE_AUTO;
+}
+
 void x86_core_perf_collect_cpu(int cpu, struct x86_core_counts *out)
 {
   (void)cpu;
   memset(out, 0, sizeof(*out));
 }
 
-void x86_core_perf_cleanup(void) {}
+void x86_core_perf_cleanup(void)
+{
+  g_x86_open = 0;
+}
 
 void publish_x86_measured_stats(struct stats *stats, const struct x86_core_counts *c, int is_amd)
 {
@@ -128,21 +162,34 @@ static void test_backend_marks_unset_keys(void)
 {
   struct stats *cpu1;
 
-  /* No core counter opened: every key of every CPU row is NOT_PRESENT. */
+  /* No core counter opened: every key of every CPU row is NOT_PRESENT; the banner says n/a. */
   g_x86_ready = 0;
+  cpu_counter_mode = CPU_COUNTER_MODE_FIT;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
+  assert_banner("n/a", "fit");
   collect_cycle();
   cpu1 = get_current_stats(&cpu_counter_metrics_stats_type, "1");
   for (size_t k = 0; k < cpu1->s_type->st_schema.sc_len; k++)
     assert(cpu1->s_val_state[k] == STATS_SENTINEL_NOT_PRESENT);
 
-  /* Counters open: the published key keeps its value, the rest are NOT_PRESENT. */
+  /* Counters open: the reader gets the requested mode and n_pmcs, the banner the resolved mode;
+   * the published key keeps its value, the rest are NOT_PRESENT. */
   g_x86_ready = 1;
+  g_x86_mode = CPU_COUNTER_MODE_FULL;
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  n_pmcs = 4;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
+  assert(g_x86_cfg.mode == CPU_COUNTER_MODE_AUTO && g_x86_cfg.gp_counters == 4);
+  assert_banner("full", "auto");
   collect_cycle();
   assert(state_of(cpu1, "instr_retired") == STATS_SENTINEL_OK);
   assert(state_of(cpu1, "aperf") == STATS_SENTINEL_NOT_PRESENT);
   assert(state_of(cpu1, "cpu_util_user_accum_us") == STATS_SENTINEL_NOT_PRESENT);
+
+  /* Teardown (SIGHUP, or host_cpu_hw disabled on reload): no effective mode any more. */
+  cpu_counter_metrics_stats_type.st_end(&cpu_counter_metrics_stats_type);
+  assert_banner("n/a", "auto");
+  g_x86_ready = 0;
 }
 #endif
 

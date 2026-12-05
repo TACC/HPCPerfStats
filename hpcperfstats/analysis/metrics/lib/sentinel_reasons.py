@@ -13,11 +13,18 @@ The machine-readable twin of each reason is the ``no_data_codes`` JSON
 (``{"codes": {"-2": n_hosts}, "schema_absent": True, ...}``); the Job Detail
 audience split reads it and never parses the text.
 
+A metric with DISABLED (-12) evidence explains itself by that code alone:
+``"not collected by this node's monitor configuration: k/N hosts not
+collected"``. The staff text adds the ``host_cpu_hw`` mode that disables
+counters (``(cpu_counter_mode fit)``); :func:`researcher_reason` strips it.
+
 Attributes:
   REASON_MAX_CHARS (int): ``metrics_data.no_data_reason`` column width.
   REASON_ELLIPSIS (str): Suffix that marks a truncated reason.
   REASON_JOIN (str): Separator between the parts of one reason.
   SENTINEL_RUN_HOST_BATCH (int): Hosts per ``host_sentinel_summary`` read.
+  DISABLED_REASON (str): Researcher text of a DISABLED (-12) reason.
+  DISABLED_STAFF_NOTE (str): Staff suffix naming the monitor setting.
 """
 
 from __future__ import annotations
@@ -26,12 +33,19 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from hpcperfstats.lib.monitor_sentinel import RESEARCHER_VISIBLE_CODES, lookup
+from hpcperfstats.dbload.lib.monitor_naming.canonical import HOST_CPU_HW_TYPE
+from hpcperfstats.lib.monitor_sentinel import (
+  DISABLED_CODE,
+  RESEARCHER_VISIBLE_CODES,
+  lookup,
+)
 
 REASON_MAX_CHARS = 512
 REASON_ELLIPSIS = "…"
 REASON_JOIN = "; "
 SENTINEL_RUN_HOST_BATCH = 16
+DISABLED_REASON = "not collected by this node's monitor configuration"
+DISABLED_STAFF_NOTE = " (cpu_counter_mode fit)"
 
 
 class SentinelRun(NamedTuple):
@@ -277,6 +291,45 @@ def format_histogram_reason(
   return cap_reason(REASON_JOIN.join(parts))
 
 
+def disabled_reason(n_disabled: int, n_hosts: int, *, staff_note: bool) -> str:
+  """
+  Reason for a metric some hosts never collected (DISABLED, -12).
+
+  Args:
+    n_disabled (int): Hosts with DISABLED evidence.
+    n_hosts (int): Hosts in the job; never below ``n_disabled``.
+    staff_note (bool): Append :data:`DISABLED_STAFF_NOTE` (the metric reads
+      ``host_cpu_hw``, the only type ``cpu_counter_mode`` disables).
+
+  Returns:
+    str: ``"<DISABLED_REASON>[note]: k/N hosts not collected"``.
+
+  Examples:
+    >>> disabled_reason(1, 2, staff_note=True)[-46:]
+    'cpu_counter_mode fit): 1/2 hosts not collected'
+  """
+  note = DISABLED_STAFF_NOTE if staff_note else ""
+  total = max(int(n_hosts), int(n_disabled))
+  return f"{DISABLED_REASON}{note}: {n_disabled}/{total} hosts not collected"
+
+
+def researcher_reason(reason: str) -> str:
+  """
+  Researcher form of a stored reason: the DISABLED staff note removed.
+
+  Args:
+    reason (str): Stored ``no_data_reason`` (staff form).
+
+  Returns:
+    str: ``reason`` without :data:`DISABLED_STAFF_NOTE`.
+
+  Examples:
+    >>> researcher_reason("x (cpu_counter_mode fit): 1/1 hosts not collected")
+    'x: 1/1 hosts not collected'
+  """
+  return reason.replace(DISABLED_STAFF_NOTE, "")
+
+
 def schema_absence_reason(typename: str) -> str:
   """
   Reason for a metric whose type the job's monitor schema never carried.
@@ -334,7 +387,8 @@ def no_data_reason(
 
   Precedence: schema absence (when ``check_schema`` and a schema is known
   and none of ``types`` is in it), then the sentinel host histogram over
-  ``types`` / ``events``, then ``legacy_reason`` with no codes.
+  ``types`` / ``events`` (DISABLED alone when any host carries it), then
+  ``legacy_reason`` with no codes.
 
   Args:
     schema (Mapping[str, Any] | None): ``jt.schema`` (type -> events).
@@ -373,6 +427,11 @@ def no_data_reason(
     histogram.setdefault(code, set()).update(hosts)
   if not histogram:
     return legacy_reason, None
+  if DISABLED_CODE in histogram:
+    disabled = histogram[DISABLED_CODE]
+    return disabled_reason(
+      len(disabled), n_hosts, staff_note=HOST_CPU_HW_TYPE in types
+    ), histogram_codes_json({DISABLED_CODE: disabled})
   return (
     format_histogram_reason(types[0], histogram, n_hosts),
     histogram_codes_json(histogram),
@@ -544,6 +603,8 @@ def researcher_visible(no_data_codes: Mapping[str, Any] | None) -> bool:
     True
     >>> researcher_visible({"codes": {"-2": 1, "-7": 1}})
     False
+    >>> researcher_visible({"codes": {"-12": 2}})
+    True
     >>> researcher_visible(None)
     False
   """

@@ -44,6 +44,23 @@ static void assert_d1_keys(const char *schema)
 #endif
 }
 
+/* Catalog-only core events retired with cpu_counter_mode: no backend declares their keys. */
+static void assert_retired_core_keys_absent(const char *schema)
+{
+  static const char *const retired[] = {" mem_load_uops_retired_l1_hit,",
+                                        " mem_load_uops_retired_l2_hit,",
+                                        " mem_load_uops_retired_llc_hit,",
+                                        " l1d_replacement,",
+                                        " retired_branch_instr,",
+                                        " retired_misp_branch_instr,",
+                                        " ls_dispatch,"};
+  size_t k;
+
+  for (k = 0; k < sizeof(retired) / sizeof(retired[0]); k++)
+    assert(strstr(schema, retired[k]) == NULL);
+  assert(strstr(schema, " retired_instructions,E,W=48") != NULL);
+}
+
 /* Direct-perf keys on every backend: D6 PMU sharing lifetimes (ns) and the W=64 FLOP totals. */
 static void assert_direct_perf_keys(const char *schema)
 {
@@ -67,6 +84,7 @@ int main(void)
   assert_shared_key_widths(cpu_counter_schema_def);
   assert_d1_keys(cpu_counter_schema_def);
   assert_direct_perf_keys(cpu_counter_schema_def);
+  assert_retired_core_keys_absent(cpu_counter_schema_def);
   printf("test_cpu_counter_metrics_schema passed\n");
   return 0;
 }

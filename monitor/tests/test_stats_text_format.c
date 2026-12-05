@@ -80,8 +80,8 @@ static void test_snprintf_stats_row_sparse_tiers(void)
   schema_destroy(&type.st_schema);
 }
 
-/* Sentinel codes replace s_val in the row; the knob off restores the raw values, and a
- * truncated buffer still reports the full length needed. */
+/* Sentinel codes (DISABLED included) replace s_val in the row, and a truncated buffer still
+ * reports the full length needed. */
 static void test_snprintf_stats_row_sentinels(void)
 {
   struct stats_type type;
@@ -104,11 +104,9 @@ static void test_snprintf_stats_row_sentinels(void)
   assert(stats_format_snprintf_stats_row_tier(tiny, sizeof(tiny), &type, s, STATS_ROW_LEGACY) >=
          (int)sizeof(tiny));
 
-  stats_format_set_value_sentinels(0);
-  assert(stats_format_value_sentinel(s, 0) == 0);
-  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_LEGACY) > 0);
-  assert(strcmp(buf, "host_tt dev0 7 8 9") == 0);
-  stats_format_set_value_sentinels(1);
+  s->s_val_state[1] = STATS_SENTINEL_DISABLED;
+  assert(stats_format_snprintf_stats_row_tier(buf, sizeof(buf), &type, s, STATS_ROW_FULL) > 0);
+  assert(strcmp(buf, "host_tt dev0 @full -11 -12 -2") == 0);
 
   free_test_stats(s);
   schema_destroy(&type.st_schema);

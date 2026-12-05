@@ -38,8 +38,8 @@ Metrics pivot missing `(time, event)` pairs with NaN, so slow-tier sparsity does
 - Intel core metrics try `intel_x86_pmc_gpr8`, then `intel_x86_pmc_gpr4`, then `host_cpu_hw`.
 - Measured memory bandwidth `mbw` walks `imc_types_probe_order()` with `dram_cas_read_write_pairs()` and, on SPR, also `hbm_cas_read_write_pairs()`, summing both when present.
   Bytes per CAS are `DDR_CAS_BYTES` and `HBM_CAS_BYTES` in `gen/imc_cas_bw.py`; an HBM2e CAS moves half a DDR CAS.
-- `amd_flops` reads `fp_ops_retired` from `amd_x86_pmc` or `host_cpu_hw`.
-- `flops64b` / `flops32b` also take lane-weighted lowercase Intel FP_ARITH and AMD Zen5 `amd_fp_dp_ops` (FP32 = total - FP64).
+- `cpu_flops` reads `fp_ops_retired` from `amd_x86_pmc` or `host_cpu_hw` (AMD, and Intel on monitors with `cpu_counter_mode`).
+- `flops64b` / `flops32b` also take lane-weighted lowercase Intel FP_ARITH and AMD Zen5 `amd_fp_dp_ops` (FP32 = total - FP64, only where `amd_fp_dp_ops` is measured: no FP32 line on Zen3 / Zen4 or `cpu_counter_mode fit`).
 - Intel CHA (optional): when `intel_x86_uncore_cha_skx` is in the job schema, the summary grid may include combined CHA `arc` rates.
   New ingest excludes CHA typenames from `host_data`.
 
@@ -138,7 +138,10 @@ Aggregate AMD `fp_ops_retired` does not decompose by width.
 
 x86 direct perf:
 
-- `avg_flops` reads `host_cpu_hw` AMD `fp_ops_retired` (Zen3 / Zen4 / Zen5), lane-weighted lowercase Intel FP_ARITH, or Grace `arm_est_flops` (a positive rate wins over another family's 0).
+- `avg_flops` reads `host_cpu_hw` `fp_ops_retired` (AMD Zen3 / Zen4 / Zen5, and Intel on monitors with `cpu_counter_mode`, where it is the lane-weighted FP_ARITH sum), lane-weighted lowercase Intel FP_ARITH, or Grace `arm_est_flops` (a positive rate wins over another family's 0).
+- `cpu_counter_mode fit` stores DISABLED (-12) for the precision keys (Intel per-width FP_ARITH keys, Zen5 `amd_fp_dp_ops`): `avg_flops` still has the total, while `avg_flops64b` / `avg_flops32b` / `avg_fp64_instr` / `avg_fp32_instr` and the CPU pie have no value and read "not collected by this node's monitor configuration: k/N hosts not collected".
+  A job that mixes fit and full hosts (or switches mode mid-job) gets the same reason, never the mean of the full hosts.
+  The Intel CPU roofline reads a positive `host_cpu_hw` `fp_ops_retired` before the lane path.
 - The CPU pie inputs `avg_fp64_instr` / `avg_fp32_instr` take Grace FP instructions, Intel FP_ARITH instruction counts (direct-perf rows only: positive `pmu_enabled_time`), or Zen5 FLOPs by precision (`amd_fp_dp_ops`, FP32 = total - FP64, bf16 in FP32).
   Zen3 / Zen4 have no split and show no CPU pie.
 - `flops_node_imbalance` / `dram_bw_node_imbalance` resolve the same family as `avg_flops` / `avg_mbw` (shared family tables; the Intel lanes' PMU gate applies per host).

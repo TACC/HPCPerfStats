@@ -38,9 +38,9 @@ SUMMARY_METRIC_DESCRIPTIONS: dict[str, str] = {
     "DRAM bandwidth summed across AMD Data Fabric memory channels "
     "(MBW_CHANNEL_*), in GB/s."
   ),
-  "amd_flops": (
-    "Floating-point operation rate from the AMD retired FLOPs counter "
-    "(fp_ops_retired, all precisions), in GFLOP/s."
+  "cpu_flops": (
+    "Floating-point operation rate from the retired FLOPs counter "
+    "(fp_ops_retired, all precisions; AMD and Intel x86), in GFLOP/s."
   ),
   "flops64b": (
     "Double-precision floating-point operation rate from Intel FP_ARITH "
@@ -196,9 +196,9 @@ SUMMARY_METRIC_RESEARCHER_USE: dict[str, str] = {
     "with the CPU roofline memory roof."
   ),
   "amd_mbw": "Socket DRAM bandwidth for CPU memory-bound kernels on AMD hosts.",
-  "amd_flops": (
-    "Computational intensity over time for AMD CPU paths; compare with fabric "
-    "and I/O subplots."
+  "cpu_flops": (
+    "Computational intensity over time for x86 CPU paths; compare with "
+    "fabric and I/O subplots."
   ),
   "flops64b": (
     "Computational intensity for FP64-heavy HPC codes versus memory and "

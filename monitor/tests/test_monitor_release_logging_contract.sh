@@ -19,8 +19,12 @@ grep -q 'stats_buffer_rmq_get_failure_counts' src/stats_buffer.h \
   || { echo "stats_buffer.h must export RMQ failure counters" >&2; exit 1; }
 grep -q 'monitor_log_debug' src/monitor_options.c \
   || { echo "monitor_options.c must demote conf echoes to monitor_log_debug" >&2; exit 1; }
-# Conf apply path should not use monitor_log_info for routine key echoes.
-if grep -n 'monitor_log_info' src/monitor_options.c >/dev/null 2>&1; then
+# Conf apply must not echo keys with monitor_log_info. The single allowed line is the one-shot
+# per-process notice for the retired emit_value_sentinels key.
+retired_notice='monitor_log_info("%s: emit_value_sentinels in file %s is retired and ignored'
+info_lines=$(grep -c 'monitor_log_info' src/monitor_options.c || true)
+notice_lines=$(grep -cF "${retired_notice}" src/monitor_options.c || true)
+if test "${info_lines}" -ne 1 || test "${notice_lines}" -ne 1; then
   echo "monitor_options.c must not use monitor_log_info for conf echoes" >&2
   exit 1
 fi

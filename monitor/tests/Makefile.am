@@ -301,6 +301,9 @@ test_x86_core_perf_bridge_SOURCES = \
 	test_x86_core_perf_bridge.c \
 	test_fake_perf.c \
 	test_fake_perf.h \
+	test_stats_stub.c \
+	test_stats_missing_stub.c \
+	$(top_srcdir)/src/cpu_counter_metrics_x86_publish.c \
 	$(top_srcdir)/src/x86_core_perf.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/monitor_log.c
@@ -427,7 +430,6 @@ test_monitor_release_logging_SOURCES = \
 test_monitor_options_kv_SOURCES = \
 	test_monitor_options_kv.c \
 	$(top_srcdir)/src/monitor_options.c \
-	$(top_srcdir)/src/monitor_log.c \
 	$(top_srcdir)/src/monitor_cli.c
 
 test_pscanf_SOURCES = \

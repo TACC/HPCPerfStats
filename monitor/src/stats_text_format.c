@@ -10,16 +10,20 @@
 #include "stats.h"
 #include "stats_sentinel.h"
 
-static int g_value_sentinels = 1;
+static char g_cpu_mode_effective[8] = "n/a";
+static char g_cpu_mode_requested[8] = "auto";
 
-void stats_format_set_value_sentinels(int enabled)
+void stats_format_set_cpu_counter_mode(const char *effective, const char *requested)
 {
-  g_value_sentinels = enabled ? 1 : 0;
+  snprintf(g_cpu_mode_effective, sizeof g_cpu_mode_effective, "%s",
+           effective != NULL ? effective : "n/a");
+  snprintf(g_cpu_mode_requested, sizeof g_cpu_mode_requested, "%s",
+           requested != NULL ? requested : "auto");
 }
 
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k)
 {
-  return g_value_sentinels ? stats->s_val_state[k] : 0;
+  return stats->s_val_state[k];
 }
 
 static void stats_format_append_type_flag(char **p, char *end, int is_control)
@@ -102,8 +106,8 @@ void stats_format_emit_property_banner(stats_format_emit_fn emit, void *opaque, 
   emit(opaque, "%cuptime %llu\n", prop_char, (unsigned long long)uptime);
   if (capability_slug != NULL && capability_slug[0] != '\0')
     emit(opaque, "%cbuild %s\n", prop_char, capability_slug);
-  if (g_value_sentinels)
-    emit(opaque, "%csentinels %d\n", prop_char, STATS_SENTINEL_CATALOG_VERSION);
+  emit(opaque, "%csentinels %d\n", prop_char, STATS_SENTINEL_CATALOG_VERSION);
+  emit(opaque, "%ccpu_counter_mode %s %s\n", prop_char, g_cpu_mode_effective, g_cpu_mode_requested);
 }
 
 static void stats_format_emit_one_schema_entry(stats_format_emit_fn emit, void *opaque,

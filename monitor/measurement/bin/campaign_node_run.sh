@@ -7,6 +7,8 @@
 # (c313-031 2026-11-23: the tty buffer dropped the allocation check). Every gate runs before
 # the build where it can; any STOP means nothing was installed or launched. Campaign settings
 # are fixed here (.claude/rules/monitor/monitor-overhead-measurement.md law 16); only the broker keys are per site.
+# HPCS_CAMPAIGN (default v31; letters, digits, . _ -) names the run: measurement/results/
+# <campaign>_<host>_<UTC> and test_runs/overhead/<campaign>_<host>.log.
 # HPCS_ETC_CONF / HPCS_SYSCONFIG / HPCS_DROPIN_DIR override system paths for the tests.
 set -u
 
@@ -16,6 +18,13 @@ case "${CLUSTER}" in
   vista) PREP="prepare_rpmbuild_dirs.sh" ;;
   *)
     echo "usage: $0 stampede3|ls6|vista|horizon" >&2
+    exit 2
+    ;;
+esac
+CAMPAIGN="${HPCS_CAMPAIGN:-v31}"
+case "${CAMPAIGN}" in
+  "" | *[!A-Za-z0-9._-]* | .*)
+    echo "HPCS_CAMPAIGN '${CAMPAIGN}' must be letters, digits, '.', '_' or '-'" >&2
     exit 2
     ;;
 esac
@@ -185,19 +194,19 @@ if test "${OK}" = 1; then
     umask 077
     printf '%s %s\n' server "${B[server]}" queue "${B[queue]}" port 5672 \
       user "${B[user]}" password "${B[password]}" buffer_hours 6 sample_freq 30 \
-      sample_freq_slow 600 send_freq 300 enable_slow_tier 1 emit_value_sentinels 1 >"${C}"
+      sample_freq_slow 600 send_freq 300 enable_slow_tier 1 cpu_counter_mode fit >"${C}"
   )
   sed 's/^password .*/password REDACTED/' "${C}"
-  OUT="measurement/results/v31_${N}_$(date -u +%Y%m%dT%H%MZ)"
+  OUT="measurement/results/${CAMPAIGN}_${N}_$(date -u +%Y%m%dT%H%MZ)"
   setsid nohup timeout --signal=TERM $((SECS - 1800)) ./measurement/bin/run_overhead_profile.sh \
     --governors "${GOV}" --profile-collectors --leg-seconds 1800 --settle-seconds 60 \
     --fwq-seconds 300 --blocks 3 --max-hours 20 --cadence-sweep 60 \
     --allocation-user sharrell --conf "${C}" --rpm "${RPM}" \
-    --build-info rpmbuild/build-info --out "${OUT}" >"${L}/v31_${N}.log" 2>&1 </dev/null 9>&- &
-  echo "launched out=${OUT} log=${L}/v31_${N}.log; stops by $((SECS - 1800)) s"
+    --build-info rpmbuild/build-info --out "${OUT}" >"${L}/${CAMPAIGN}_${N}.log" 2>&1 </dev/null 9>&- &
+  echo "launched out=${OUT} log=${L}/${CAMPAIGN}_${N}.log; stops by $((SECS - 1800)) s"
   sleep 90
   pgrep -af overhead_profile | head -2
-  tail -4 "${L}/v31_${N}.log" | cut -c1-150
+  tail -4 "${L}/${CAMPAIGN}_${N}.log" | cut -c1-150
 else
   echo "NOT launched"
   exit 1

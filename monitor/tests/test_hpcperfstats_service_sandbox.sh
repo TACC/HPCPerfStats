@@ -57,4 +57,18 @@ if grep -qE '^PrivateDevices=' "${UNIT}"; then
   exit 1
 fi
 
+# cpu_counter_mode auto reads perf_event_mux_interval_ms under /sys and the NMI watchdog under
+# /proc/sys, and the perf readers walk /proc/<pid>: hiding /proc or those trees breaks them.
+forbidden=(
+  '^ProtectProc='
+  '^ProcSubset='
+  '^InaccessiblePaths=.*(/sys|/proc/sys)'
+)
+for pat in "${forbidden[@]}"; do
+  if grep -qE "${pat}" "${UNIT}"; then
+    echo "unit directive matching ${pat} must stay unset (cpu_counter_mode reads /sys, /proc/sys)" >&2
+    exit 1
+  fi
+done
+
 echo "test_hpcperfstats_service_sandbox.sh passed"

@@ -60,7 +60,8 @@ void monitor_release_fail_get_counts(unsigned long *ring_resend, unsigned long *
 /*! Reset counters and latches (unit tests only). */
 void monitor_release_fail_reset_for_test(void);
 
-/*! Count one emitted value sentinel token `-code` (catalog code; 0 and unknown are ignored). */
+/*! Count one emitted value sentinel token `-code` (catalog code; 0, unknown and DISABLED are
+ *  ignored). */
 void monitor_release_sentinel_note(unsigned int code);
 
 /*! Format the per-code sentinel tokens emitted since the previous call as

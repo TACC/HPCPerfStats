@@ -105,6 +105,8 @@ def host_info() -> dict[str, Any]:
         "gpus": gpus, "nvidia_smi": smi, "pmu_sharers": pmu_sharers(),
         "perf_event_holders": perf_event_holders(),
         "nmi_watchdog": (_read("/proc/sys/kernel/nmi_watchdog") or "").strip() or None,
+        "perf_event_mux_interval_ms": (_read(
+            "/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms") or "").strip() or None,
     }
 
 

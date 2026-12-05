@@ -15,36 +15,38 @@ Configure selects the CPU counter backend with `--with-cpu-counter-backend={auto
 The CPU vendor (Intel or AMD) is read at runtime; no compile-time vendor switch exists.
 The x86 backend defines `MONITOR_CPU_BACKEND_X86` (Automake conditional `CPU_BACKEND_X86`).
 Every type begins in plain registry order, `host_cpu_hw` included, because each direct perf reader opens its own fds (`test_stats_runtime_begin_order`).
-The capability slug carries `x86perf` for the x86 backend, for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent1-slowtier1`.
+The capability slug carries `x86perf` for the x86 backend, for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent2-slowtier1`.
 
 ## Read model
 
 - One fd per event, no groups, opened at startup or SIGHUP only and read each tick with `time_enabled` / `time_running` scaling.
 - Fail soft: a missing PMU or a failed open leaves `host_cpu_hw` and the uncore and RAPL types enabled.
   Each key without a counter emits its value sentinel (`NOT_PRESENT`, `PERMISSION_DENIED`, `PMU_BUSY`, `READ_FAILED`, `NOT_SCHEDULED`, `COUNTER_RESET`), and one journal line names the event.
+- A key the counter mode leaves out emits `DISABLED` (`-12`), static for the run and never a failure.
 - Shared counter keys are `W=48` (lifetime modulo 2^48); `fp_ops_retired`, `amd_fp_dp_ops` and the `pmu_*` times are `W=64`.
 
 ## Core events
 
-`x86_core_perf.c` opens one fd per event per CPU on the sysfs `cpu` PMU and takes `instructions`, `cpu-cycles` and `ref-cycles` from sysfs and every other event from a per-class raw row verified on that class.
+`x86_core_perf.c` opens one fd per event per CPU on the sysfs `cpu` PMU.
+It takes `instructions`, `cpu-cycles` and `ref-cycles` from sysfs (else the generic `PERF_TYPE_HARDWARE` ids) and every other event from a per-class raw row verified on that class.
+Each row event belongs to the `fit` set, the `full` set or both, and the conf key `cpu_counter_mode` picks the set.
 
-| Class                               | Keys filled                       |
-| ----------------------------------- | --------------------------------- |
-| Intel SKX, CLX, ICX, SPR, EMR, GNR  | Intel core set (below)            |
-| AMD Milan, Genoa (Zen3, Zen4)       | AMD core set (below)              |
-| AMD Turin (Zen5)                    | AMD core set plus `amd_fp_dp_ops` |
-| Other x86 (SRF, Rome, client parts) | Generic events only               |
+| Class                               | Keys filled                                  |
+| ----------------------------------- | -------------------------------------------- |
+| Intel SKX, CLX, ICX, SPR, EMR, GNR  | Intel core set (below)                       |
+| AMD Milan, Genoa (Zen3, Zen4)       | AMD core set (below)                         |
+| AMD Turin (Zen5)                    | AMD core set, plus `amd_fp_dp_ops` in `full` |
+| Other x86 (SRF, Rome, client parts) | Generic events only, in every mode           |
 
 The Intel core set is:
 
-- `instr_retired_any` and `instr_retired` (instructions).
-- `cycles_unhalted_core` and `aperf` (cycles); `cycles_unhalted_ref` and `mperf` (ref-cycles).
-- `l1d_replacement`.
-- `mem_load_uops_retired_{l1,l2,llc}_hit` (`0xd1/0x01,0x02,0x04`).
-- The eight `fp_arith_inst_retired_*` widths.
+- `instr_retired_any` and `instr_retired` (instructions), on a fixed counter.
+- `cycles_unhalted_core` and `aperf` (cycles); `cycles_unhalted_ref` and `mperf` (ref-cycles), on fixed counters.
+- `fp_ops_retired` (`E,W=64,U=FLOP`), total FLOPs, in both modes.
+- The eight `fp_arith_inst_retired_*` widths, in `full` only.
 
-The AMD core set is `retired_instructions`, `retired_branch_instr`, `retired_misp_branch_instr`, `ls_dispatch` and `fp_ops_retired` (total FLOPs), plus `instr_retired` and `aperf` from the generic events.
-On Turin `amd_fp_dp_ops` counts packed and scalar double-precision FLOPs, so single precision is total minus double.
+The AMD core set is `retired_instructions` and `fp_ops_retired` (total FLOPs, event `0x03`), plus `instr_retired` and `aperf` from the generic events.
+On Turin in `full`, `amd_fp_dp_ops` counts packed and scalar double-precision FLOPs, so single precision is total minus double.
 
 On other x86 classes only the generic events report (Intel: the instructions, cycles and ref-cycles key pairs; AMD: `instr_retired` and `aperf`), one journal line says so, every other key is `NOT_PRESENT`, and `pmu_solo_running_time` is not published.
 
@@ -54,12 +56,72 @@ Util, clock, `arm_*` and `dram_chan*` keys emit `NOT_PRESENT` on x86 rows: Grace
 Idle CPUs may show flat rows, so judge counter health under load, for example `taskset -c <CPU> bash -c 'while true; do :; done'`.
 With `@full` tier tokens a census awk reads the CPU as `$2` and the Intel fixed counters as `$10 $11 $12`.
 
+### Counter modes
+
+`cpu_counter_mode` (`src/hpcperfstats.conf`, read at start and on SIGHUP) takes `auto`, `fit` or `full`; any other value logs one warning and means `auto`, and so does a missing line.
+
+- `fit` opens only the events that fit the CPU's free general counters, so the kernel never rotates (multiplexes) them and every count is exact.
+- `full` opens every event of the row, including the FP64 / FP32 split; on Intel with the NMI watchdog on and on Zen5 that is more events than counters, so the kernel rotates them at the `cpu` PMU's mux interval and the counts are scaled estimates.
+- `auto` resolves at begin: `full` when `/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms` is above the kernel default (one timer tick from `clock_getres(CLOCK_MONOTONIC_COARSE)`, at least 1 ms), else `fit`.
+  An unreadable or invalid interval or tick gives `fit` and one warning.
+
+The pros and cons for a site are in [build the RPM](../how-to/build-the-rpm.md#choose-the-cpu-counter-mode).
+The header line `$cpu_counter_mode <effective> <requested>` records both values ([raw data format](../RAW_DATA_FORMAT.md)); the effective mode is `n/a` when the x86 reader did not start (no `cpu` PMU, no core counter opened, or `host_cpu_hw` disabled).
+
+| Class            | Events in both modes                                             | `fit` only                  | `full` only                                         | General slots `fit` / `full` (watchdog on) | Counters |
+| ---------------- | ---------------------------------------------------------------- | --------------------------- | --------------------------------------------------- | ------------------------------------------ | -------- |
+| Intel SKX .. GNR | fixed instructions, cycles, ref-cycles; `0xc7/0x04`, `0xc7/0x80` | `0xc7/0x03`, `0x18`, `0x60` | `0xc7/0x01`, `0x02`, `0x08`, `0x10`, `0x20`, `0x40` | 6 / 9                                      | 8        |
+| AMD Milan, Genoa | instructions (`0xc0`), cycles, `0x03/0xff` pair                  | none                        | none                                                | 4 / 4                                      | 6        |
+| AMD Turin        | instructions (`0xc0`), cycles, `0x03/0x0f` pair                  | none                        | `0x03/0xaf` and `0x03/0x8f` pairs                   | 4 / 8                                      | 6        |
+
+- The keys a mode leaves out emit `DISABLED` (`-12`): in `fit`, all eight Intel `fp_arith_inst_retired_*` keys (also the two whose events `fit` opens for the total) and Turin `amd_fp_dp_ops`.
+- An event that fails to open keeps its own sentinel (`PMU_BUSY`, `PERMISSION_DENIED`, ...), never `DISABLED`.
+- Zen3 / Zen4 have no FP64 / FP32 split, so `full` equals `fit` there; uncore and RAPL types do not depend on the mode.
+- The `fit` combined umasks have no hardware check on EMR and GNR, so begin adds `unverified on this class` there.
+
+### Total FLOPs (`fp_ops_retired`)
+
+`fp_ops_retired` is the FLOP-weighted sum over the open FLOP events of the resolved mode, on Intel and AMD.
+Intel `FP_ARITH_INST_RETIRED` counts instructions (an FMA counts twice), so each count is weighted by the FLOPs per instruction of its width:
+
+| Intel umask    | Width                                   | Weight |
+| -------------- | --------------------------------------- | ------ |
+| `0x01`, `0x02` | scalar double, scalar single            | 1      |
+| `0x04`         | 128-bit double                          | 2      |
+| `0x08`, `0x10` | 128-bit single, 256-bit double          | 4      |
+| `0x20`, `0x40` | 256-bit single, 512-bit double          | 8      |
+| `0x80`         | 512-bit single                          | 16     |
+| `0x03`         | scalar single + double (`fit`)          | 1      |
+| `0x18`         | 128-bit single + 256-bit double (`fit`) | 4      |
+| `0x60`         | 256-bit single + 512-bit double (`fit`) | 8      |
+
+AMD event `0x03` already counts FLOPs (weight 1).
+When any of the summed events did not measure this interval, `fp_ops_retired` carries that event's sentinel, never a partial sum.
+
+### Begin verdict
+
+Begin logs one journal line that says whether the opened events fit the counters, for example (wrapped here):
+
+```text
+x86_core_perf: cpu_counter_mode=fit (requested auto, interval 1 ms,
+default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits
+```
+
+- `interval` and `default` are the `cpu` PMU mux interval and the kernel default in ms (`unknown` when unreadable).
+- General slots: 0 for an Intel fixed-counter event, 2 for the AMD paired event `0x03`, else 1.
+  The NMI watchdog holds Intel's fixed cycles counter, so with the watchdog on Intel `cycles` takes a general slot.
+- Counters: the row's general counters (Intel 8, AMD 6), lowered to the CPU's CPUID count when that is smaller (Intel SKX / CLX with Hyper-Threading on, some VMs).
+  On AMD the watchdog takes one general counter, so the free counters are one fewer.
+- `nmi_watchdog` is read from `/proc/sys/kernel/nmi_watchdog`; when it cannot be read it is `unknown` and counted as on.
+- The line ends `fits` when the slots fit the free counters, else `will rotate`; a `fit` row on EMR or GNR adds `, unverified on this class`.
+- When `fit` still rotates because the CPU has fewer counters than its row, one warning follows: `x86_core_perf: <N> general counters per CPU (row expects <R>: hyperthreading on or a VM): cpu_counter_mode fit needs <M>; the kernel will rotate counters and the node spends extra CPU on interrupts`.
+
 ### PMU sharing on x86
 
 `host_cpu_hw` rows carry `pmu_enabled_time`, `pmu_running_time` and, on a class with an event row, `pmu_solo_running_time`.
-Intel fixed-counter events count as always running.
-General events share 8 counters per CPU on Intel, which assumes Hyper-Threading is off (true on every measured node; with HT on only 4 are free and the solo share is overstated), and 6 on AMD, where event `0x03` FLOPs use a merged pair (two slots).
-The kernel NMI watchdog holds Intel's fixed cycles counter, so on nodes with `nmi_watchdog=1` the cycles event multiplexes and shows up as outside sharing; that is expected.
+The solo baseline uses the same slots and free counters as the begin verdict: events on a fixed counter count as always running, and each general slot gets `min(1, free counters / open general slots)`.
+With the watchdog on, Intel `cycles` therefore gets the general share, and the watchdog's AMD counter is not counted as free, so neither shows up as outside sharing.
+Because the counter count follows CPUID, an Intel node with Hyper-Threading on (4 general counters per thread) gets a lower solo share instead of an overstated one.
 
 ## Uncore DRAM counters
 
@@ -193,5 +255,3 @@ GROUP BY 1 ORDER BY 1;
 - [Metrics reference](../METRICS_REFERENCE.md)
 - [Legacy formats](../reference/legacy-formats.md)
 - [Run a correctness campaign](../how-to/run-correctness-campaign.md)
-  </content>
-  </invoke>

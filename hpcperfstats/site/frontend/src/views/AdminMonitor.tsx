@@ -1840,6 +1840,17 @@ export default function AdminMonitor() {
                           <code>{ident.fqdn}</code> — version{" "}
                           <code>{ident.package_version ?? "unknown"}</code>,
                           build <code>{slug}</code>
+                          {ident.cpu_counter_mode_effective ? (
+                            <>
+                              , CPU counter mode{" "}
+                              <code>{ident.cpu_counter_mode_effective}</code>{" "}
+                              (requested{" "}
+                              <code>
+                                {ident.cpu_counter_mode_requested ?? "unknown"}
+                              </code>
+                              )
+                            </>
+                          ) : null}
                           {ident.uname ? (
                             <>
                               , uname <code>{ident.uname}</code>

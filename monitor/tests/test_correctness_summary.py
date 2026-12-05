@@ -41,7 +41,7 @@ class Fixture(object):
     def __init__(self, d):
         self.d = Path(d)
         self.caps = self.d / "caps.json"
-        self.caps.write_text(json.dumps({"capability_slug": "x86_64-ver3.1-x86perf-sent1",
+        self.caps.write_text(json.dumps({"capability_slug": "x86_64-ver3.1-x86perf-sent2",
                                          "configure": {"debug": True}}))
         self.cpuinfo = self.d / "cpuinfo"
         self.cpuinfo.write_text("vendor_id : GenuineIntel\ncpu family : 6\nmodel : 143\n")
@@ -78,7 +78,7 @@ class Schema(unittest.TestCase):
         self.assertEqual(s["schema_version"], 1)
         self.assertEqual(set(s["arch"]), ARCH_KEYS)
         self.assertEqual(s["arch"]["class"], "intel")
-        self.assertEqual(s["capability_slug"], "x86_64-ver3.1-x86perf-sent1")
+        self.assertEqual(s["capability_slug"], "x86_64-ver3.1-x86perf-sent2")
         self.assertIs(s["debug_build"], True)
         self.assertEqual(s["host"], "c001-001")
         self.assertRegex(s["generated_utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
