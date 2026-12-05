@@ -211,7 +211,6 @@ hpcperfstats/tests/test_sync_smoke_signatures.py
 hpcperfstats/tests/test_sync_timedb_architecture_contract.py
 hpcperfstats/tests/test_sync_timedb_archive.py
 hpcperfstats/tests/test_sync_timedb_ingest_write_lock.py
-hpcperfstats/tests/test_sync_timedb_job_queue.py
 hpcperfstats/tests/test_valkey_rename_drift.py
 hpcperfstats/tests/test_variable_metadata_contracts.py
 monitor/README.md
