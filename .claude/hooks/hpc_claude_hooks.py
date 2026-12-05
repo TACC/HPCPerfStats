@@ -11,6 +11,8 @@ Events (Claude Code hook in parentheses):
                                            git add -A / .
   post-tool            (PostToolUse)       ledger rows for Read, Skill, Bash
                                            and edits
+  (pre-edit and post-tool first carry the Read/Skill calls the last
+  compaction kept in context into the new epoch: carry_preserved_reads)
   instructions-loaded  (InstructionsLoaded) ledger ``loaded`` row (``compact``
                                            also starts a new epoch)
   session-start        (SessionStart)      ``compact`` starts a new epoch
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -123,7 +126,93 @@ def cmd_prompt(payload: dict, project_dir: Path) -> None:
   })
 
 
+def _transcript_lines_newest_first(path: str):
+  with open(path, "rb") as fh:
+    fh.seek(0, 2)
+    pos, rest = fh.tell(), b""
+    while pos > 0:
+      step = min(1 << 20, pos)
+      pos -= step
+      fh.seek(pos)
+      parts = (fh.read(step) + rest).split(b"\n")
+      rest = parts.pop(0)
+      for line in reversed(parts):
+        if line.strip():
+          yield line
+    if rest.strip():
+      yield rest
+
+
+def _iso_ts(value) -> float:
+  try:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+  except ValueError:
+    return 0.0
+
+
+def carry_preserved_reads(payload: dict, project_dir: Path) -> None:
+  """Re-record the Read and Skill calls a compaction kept verbatim in context.
+
+  A compaction keeps its last messages verbatim (``compactMetadata``
+  ``preservedMessages`` on the transcript's ``compact_boundary`` row), so a
+  rule Read there is still loaded although the new epoch dropped its ledger
+  row. The boundary row is written after the epoch starts, so this runs from
+  the first pre-edit or post-tool call that finds it, once per epoch (a
+  ``carried`` row marks it done). Only calls whose tool_use and tool_result
+  were both kept count. Main agent only: the transcript is the main session's.
+  """
+  sid, agent = session_of(payload), hook_ledger.agent_of(payload)
+  path = str(payload.get("transcript_path") or "")
+  if agent != hook_ledger.MAIN_AGENT or not os.path.isfile(path):
+    return
+  all_rows = hook_ledger.rows(project_dir, sid, agent, since_epoch=False)
+  epochs = [i for i, r in enumerate(all_rows) if r.get("kind") == "epoch"]
+  if not epochs or any(r.get("kind") == "carried" for r in all_rows[epochs[-1]:]):
+    return
+  epoch_ts = float(all_rows[epochs[-1]].get("ts") or 0.0)
+  boundary, want, kept = None, set(), []
+  for raw in _transcript_lines_newest_first(path):
+    if boundary is None:
+      if b'"compact_boundary"' not in raw:
+        continue
+      boundary = json.loads(raw)
+      if _iso_ts(boundary.get("timestamp")) < epoch_ts - hook_ledger.EPOCH_COALESCE_S:
+        return
+      meta = (boundary.get("compactMetadata") or {}).get("preservedMessages") or {}
+      want = set(meta.get("uuids") or [])
+    elif len(kept) == len(want):
+      break
+    elif b'"uuid"' in raw:
+      try:
+        msg = json.loads(raw)
+      except ValueError:
+        continue
+      if isinstance(msg, dict) and msg.get("uuid") in want:
+        kept.append(msg)
+  if boundary is None:
+    return
+  uses, results = [], set()
+  for msg in kept:
+    content = (msg.get("message") or {}).get("content")
+    for block in content if isinstance(content, list) else []:
+      if block.get("type") == "tool_use" and block.get("name") in ("Read", "Skill"):
+        uses.append((block, str(msg.get("cwd") or "")))
+      elif block.get("type") == "tool_result":
+        results.add(block.get("tool_use_id"))
+  for block, cwd in uses:
+    if block.get("id") in results:
+      row = ledger_row_for_tool(
+        {"tool_name": block["name"], "tool_input": block.get("input") or {}, "cwd": cwd},
+        project_dir,
+      )
+      hook_ledger.append(project_dir, sid, agent, dict(row, carried=True))
+  hook_ledger.append(
+    project_dir, sid, agent, {"kind": "carried", "boundary": str(boundary.get("uuid") or "")}
+  )
+
+
 def cmd_pre_edit(payload: dict, project_dir: Path) -> None:
+  carry_preserved_reads(payload, project_dir)
   emit(hook_gate.pre_edit(payload, project_dir))
 
 
@@ -159,6 +248,7 @@ def ledger_row_for_tool(payload: dict, project_dir: Path):
 
 
 def cmd_post_tool(payload: dict, project_dir: Path) -> None:
+  carry_preserved_reads(payload, project_dir)
   row = ledger_row_for_tool(payload, project_dir)
   if row:
     hook_ledger.append(

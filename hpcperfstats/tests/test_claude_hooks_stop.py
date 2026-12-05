@@ -471,7 +471,7 @@ GOOD_LOGS = (
     (".plans/p.plan.md", "", "plan is empty"),
     (
       ".plans/p.plan.md",
-      plan(rules_h="## 5. Cursor rules / docs sync"),
+      plan(rules_h="## 5. Rule and docs sync"),
       "## 5. Rules / docs sync",
     ),
     (
@@ -519,6 +519,14 @@ GOOD_LOGS = (
         extra="**Target File & Line Numbers:** `hpcperfstats/x/day_close.py:10-20`\n"
       ),
       "run-full-battery",
+    ),
+    (
+      ".plans/p.plan.md",
+      plan(
+        impl="Battery green: "
+        "`test_runs/day-close-loop-regression-battery-1.log`"
+      ),
+      None,
     ),
     (".plans/p.plan.md", plan(discovery="no status line\n"), "**Status:**"),
     (

@@ -15,6 +15,8 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -392,6 +394,122 @@ def test_compact_instructions_loaded_starts_epoch(project: Path) -> None:
   assert f"Read {project / '.claude/rules/py-rule.md'} [" not in reason(out)
 
 
+def _transcript(tmp_path: Path, project: Path, kept: dict, when: float) -> Path:
+  """A transcript whose last compaction kept the Read calls in ``kept``.
+
+  ``kept`` maps a checkout-relative path to whether its tool_result was kept.
+  """
+  rows, uuids = [], []
+  for i, (rel, with_result) in enumerate(kept.items()):
+    use = {
+      "uuid": f"use{i}",
+      "cwd": str(project),
+      "message": {
+        "content": [
+          {
+            "type": "tool_use",
+            "id": f"t{i}",
+            "name": "Read",
+            "input": {"file_path": str(project / rel)},
+          }
+        ]
+      },
+    }
+    res = {
+      "uuid": f"res{i}",
+      "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}"}]},
+    }
+    rows += [use, res]
+    uuids += [use["uuid"]] + ([res["uuid"]] if with_result else [])
+  stamp = datetime.fromtimestamp(when, UTC).isoformat()
+  rows.append(
+    {
+      "type": "system",
+      "subtype": "compact_boundary",
+      "uuid": "b1",
+      "timestamp": stamp.replace("+00:00", "Z"),
+      "compactMetadata": {"preservedMessages": {"uuids": uuids}},
+    }
+  )
+  path = tmp_path / "t.jsonl"
+  path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+  return path
+
+
+def _edit_with_transcript(
+  project: Path, transcript: Path, agent: str | None = None
+) -> dict | None:
+  payload = {
+    "session_id": SID,
+    "cwd": str(project),
+    "transcript_path": str(transcript),
+    "tool_name": "Edit",
+    "tool_input": {"file_path": str(project / "hpcperfstats/x.py")},
+  }
+  if agent:
+    payload["agent_id"] = agent
+  return run_hook(project, "pre-edit", payload)
+
+
+BOTH_KEPT = {".claude/rules/py-rule.md": True, "docs/ref.md": True}
+
+
+def test_compaction_keeps_reads_it_preserved(
+  project: Path, tmp_path: Path
+) -> None:
+  """Regression: the gate asked again for rules a compaction kept in context.
+
+  A compaction keeps its last messages verbatim, Read results included, but
+  the new epoch dropped their ledger rows (2026-12-05: four rules read at
+  09:11 were still in context after the 09:12:53 compaction). The boundary
+  row lands after the epoch starts, so the next hook call carries them, once.
+  """
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+  run_hook(project, "session-start", {"session_id": SID, "source": "compact"})
+  transcript = _transcript(tmp_path, project, BOTH_KEPT, time.time())
+  assert _edit_with_transcript(project, transcript) is None
+  carried = {r["path"] for r in ledger(project) if r.get("carried")}
+  assert carried == set(BOTH_KEPT)
+  assert _edit_with_transcript(project, transcript) is None
+  assert [r["kind"] for r in ledger(project)].count("carried") == 1
+
+
+def test_compaction_carry_needs_the_kept_result(
+  project: Path, tmp_path: Path
+) -> None:
+  run_hook(project, "session-start", {"session_id": SID, "source": "compact"})
+  kept = {".claude/rules/py-rule.md": True, "docs/ref.md": False}
+  out = _edit_with_transcript(
+    project, _transcript(tmp_path, project, kept, time.time())
+  )
+  assert str(project / "docs/ref.md") in reason(out)
+  assert f"Read {project / '.claude/rules/py-rule.md'} [" not in reason(out)
+
+
+def test_compaction_carry_waits_for_this_epochs_boundary(
+  project: Path, tmp_path: Path
+) -> None:
+  """An earlier compaction's boundary is not this epoch's: nothing carries."""
+  run_hook(project, "session-start", {"session_id": SID, "source": "compact"})
+  old = _transcript(tmp_path, project, BOTH_KEPT, time.time() - 3600)
+  assert decision(_edit_with_transcript(project, old)) == "deny"
+  assert "carried" not in [r["kind"] for r in ledger(project)]
+
+
+def test_compaction_carry_is_main_agent_only(
+  project: Path, tmp_path: Path
+) -> None:
+  run_hook(
+    project,
+    "session-start",
+    {"session_id": SID, "source": "compact", "agent_id": "sub1"},
+  )
+  transcript = _transcript(tmp_path, project, BOTH_KEPT, time.time())
+  out = _edit_with_transcript(project, transcript, "sub1")
+  assert decision(out) == "deny"
+
+
 def test_gate_uses_ledger_not_transcript(project: Path, tmp_path: Path) -> None:
   transcript = tmp_path / "t.jsonl"
   row = {
@@ -759,8 +877,8 @@ def test_hook_frontmatter_parser_matches_yaml_staged_tree() -> None:
 
 
 def test_keyword_tables_name_real_rules() -> None:
-  # Only the Claude tree counts: the cut-over deletes the .mdc trees, so a
-  # name that survives only there is a dead trigger.
+  # Only .claude/ counts: a name with no rule or skill file there is a dead
+  # trigger.
   for row in hook_rules.KEYWORD_ROWS:
     for name in row.rules:
       if name == hook_rules.OPERATOR_SKILL:

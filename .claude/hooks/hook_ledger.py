@@ -5,8 +5,10 @@ One JSON object per line at
 payload ``agent_id`` or ``main``). Every row has ``kind`` and ``ts``:
 ``prompt`` (with ``keywords`` and ``rules`` from the keyword tables),
 ``read`` (``path``, ``offset``, ``limit``), ``loaded`` (``path``, ``reason``),
-``skill`` (``name``), ``bash`` (``command``), ``edit`` (``path``) and
-``epoch`` (compaction: earlier rows stop counting). Stdlib only (python 3.9).
+``skill`` (``name``), ``bash`` (``command``), ``edit`` (``path``),
+``epoch`` (compaction: earlier rows stop counting) and ``carried`` (the
+compaction's kept Read/Skill calls were re-recorded as rows with
+``carried: true``). Stdlib only (python 3.9).
 """
 
 from __future__ import annotations

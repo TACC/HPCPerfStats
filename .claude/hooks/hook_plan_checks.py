@@ -135,10 +135,10 @@ def closing_todo_order_issues(text: str) -> list:
 
 
 def planned_paths(text: str) -> list:
-  """Path tokens in the Implementation section and on ``Target File`` lines."""
+  """Path tokens in the Implementation section and on ``Target File`` lines, minus ``test_runs/`` run artifacts."""
   scope = h2_section(text, r"(?:\d+\.\s*)?Implementation")
   scope += "\n" + "\n".join(line for line in (text or "").splitlines() if re.search(r"Target File", line, re.I))
-  return PATH_TOKEN_RE.findall(scope)
+  return [p for p in PATH_TOKEN_RE.findall(scope) if "test_runs/" not in p]
 
 
 def plan_touches_sync_timedb(text: str) -> bool:
