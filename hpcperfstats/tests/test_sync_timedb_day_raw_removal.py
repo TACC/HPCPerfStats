@@ -2497,6 +2497,91 @@ def test_unreadable_zst_reseals_from_tar(tmp_path):
   )
 
 
+def test_zstd_valid_zst_holding_a_truncated_tar_reseals_from_tar(tmp_path):
+  """DE-9, hpcperfstats02 2026-12-04 (2026-08-29): ``zstd -t`` passed on a
+  zst whose tar was cut short (tar: Unexpected EOF), so the seal called it
+  transient after every multi-hour compress and never resealed."""
+  import subprocess
+
+  day = datetime(2026, 8, 29)
+  seg_a, seg_b = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, seg_a, day)
+  _append_member(tar_path, seg_b)
+  cut = tmp_path / "cut.tar"
+  cut.write_bytes(open(tar_path, "rb").read())
+  _cut_inside(str(cut), get_tar_member_name(str(seg_b)), keep=10)
+  subprocess.run(["zstd", "-q", "-f", "-o", zst, str(cut)], check=True)
+  subprocess.run(["zstd", "-q", "-t", zst], check=True)
+
+  assert (
+    atomic_seal_tar_to_zst(
+      tar_path,
+      zst,
+      num_threads=1,
+      compress_level=3,
+      keep_uncompressed_tar=True,
+      log_fn=None,
+    )
+    is not None
+  )
+  assert validate_sealed_daily_archive_for_raw_removal(zst, log_fn=None)[0]
+  corrupt = [
+    p for p in os.listdir(os.path.dirname(zst)) if ".zst.corrupt." in p
+  ]
+  assert len(corrupt) == 1, "the truncated sealed file is kept aside"
+
+
+def test_transient_zst_probe_aborts_the_seal_before_compressing(
+  tmp_path, monkeypatch
+):
+  """A signalled probe child never judged the stream: no rename, and the
+  seal aborts before it spends a seal slot on a whole-tar compress."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  day = datetime(2026, 8, 28)
+  seg_a, seg_b = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, seg_a, day)
+  _append_member(tar_path, seg_b)
+  monkeypatch.setattr(
+    ah, "_scan_compressed_archive_members_and_readable", lambda p: (False, {})
+  )
+  monkeypatch.setattr(ah, "zstd_compressed_archive_pipe_rc", lambda p, t: -9)
+  compressed: list[str] = []
+  monkeypatch.setattr(
+    ah, "zstd_compress_tar_to_file", lambda *a, **k: compressed.append(a[0])
+  )
+  before = open(zst, "rb").read()
+
+  with pytest.raises(RuntimeError, match="transient"):
+    atomic_seal_tar_to_zst(
+      tar_path,
+      zst,
+      num_threads=1,
+      compress_level=3,
+      keep_uncompressed_tar=True,
+      log_fn=None,
+      skip_result=(False, None),
+    )
+  assert compressed == []
+  assert open(zst, "rb").read() == before
+  assert not [p for p in os.listdir(tmp_path) if ".corrupt." in p]
+
+
+@pytest.mark.parametrize(
+  ("rc", "state"), [(0, "readable"), (1, "corrupt"), (-9, "transient")]
+)
+def test_sealed_probe_maps_the_pipe_code_to_a_state(
+  tmp_path, monkeypatch, rc, state
+):
+  """DE-29: a signalled child is transient for sealed files too."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  zst = tmp_path / "2026-08-27.tar.zst"
+  zst.write_bytes(b"\x28\xb5\x2f\xfd")
+  monkeypatch.setattr(ah, "zstd_compressed_archive_pipe_rc", lambda p, t: rc)
+  assert ah.probe_tar_archive_readability(str(zst)) == state
+
+
 def test_phase_done_divergence_reopens(tmp_path):
   """DE-10: a done day whose tar gained members reopens and then closes."""
   day = datetime(2026, 8, 30)

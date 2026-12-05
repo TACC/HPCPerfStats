@@ -67,7 +67,7 @@ def test_pax_convert_path_is_gone():
 
 def test_decompress_stderr_is_devnull_to_avoid_pipe_deadlock():
   """F11/A5: zstd|tar pipe must not leave stderr=PIPE undrained (deadlock)."""
-  pipe_src = inspect.getsource(zstd_cli._tar_readable_via_decompress_tar_pipe)
+  pipe_src = inspect.getsource(zstd_cli._decompress_tar_pipe_rc)
   assert "stderr=subprocess.DEVNULL" in pipe_src
   # Prefer DEVNULL over undrained PIPE on the decompress leg.
   assert pipe_src.count("stderr=subprocess.PIPE") == 0

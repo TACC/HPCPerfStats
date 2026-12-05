@@ -150,7 +150,7 @@ from hpcperfstats.dbload.lib.zstd_cli import (
   decompress_compressed_to_tar,
   drop_page_cache_for_paths,
   zstd_compress_tar_to_file,
-  zstd_compressed_archive_pipe_readable,
+  zstd_compressed_archive_pipe_rc,
   zstd_executable,
   zstd_gzip_supported,
   zstd_test,
@@ -1988,11 +1988,10 @@ def probe_tar_archive_readability(
       'readable'
     """
     if detect_compressed_format(tar_path) in ("zst", "gz"):
-      ok = zstd_compressed_archive_pipe_readable(
-        tar_path,
-        get_archive_zstd_thread_count(),
+      rc = zstd_compressed_archive_pipe_rc(
+        tar_path, get_archive_zstd_thread_count()
       )
-      return READABLE if ok else CORRUPT
+      return READABLE if rc == 0 else TRANSIENT if rc < 0 else CORRUPT
     proc = subprocess.run(
       [tar_bin, "tf", tar_path],
       capture_output=True,
@@ -10411,6 +10410,17 @@ def atomic_seal_tar_to_zst(
           )
           if not existing_ok:
             existing_members = None
+        if existing_members is None:
+          # DE-9: a zstd-valid file can hold a truncated tar (zstd -t passes,
+          # tar hits EOF), so the listing decides; anything but a judged-bad
+          # stream is transient and aborts before the compress.
+          zst_state = probe_tar_archive_readability(zst_path)
+          if zst_state != CORRUPT:
+            raise RuntimeError(
+              f"seal aborted: sealed archive read failed but probe says "
+              f"{zst_state} (transient) {zst_path}"
+            )
+          corrupt_identity = archive_identity(zst_path)
         if existing_members is not None:
           tar_keys = members_by_key(tar_members)
           missing = sorted(
@@ -10455,24 +10465,19 @@ def atomic_seal_tar_to_zst(
       zstd_test(tmp_zst, num_threads)
       with file_write_lock(zst_path):
         if os.path.isfile(zst_path) and existing_members is None:
-          # DE-9 / INV-COPY: never overwrite a sealed file we could not read.
-          # Confirm with ``zstd -t`` (T2 is allowed at seal); a pass means
-          # the earlier read failure was transient, so abort instead.
-          try:
-            zstd_test(zst_path, num_threads)
-          except OSError, subprocess.CalledProcessError, RuntimeError:
-            corrupt_copy = f"{zst_path}.corrupt.{int(time.time())}"
-            os.replace(zst_path, corrupt_copy)
-            if log_fn:
-              log_fn(
-                f"ERROR: sealed archive unreadable; kept as {corrupt_copy} "
-                f"and resealing from tar {tar_path}",
-                flush=True,
-              )
-          else:
+          # DE-9 / INV-COPY: never overwrite a sealed file we could not read;
+          # keep the one the probe judged corrupt, unless it changed since.
+          if archive_identity(zst_path) != corrupt_identity:
             raise RuntimeError(
-              f"seal aborted: sealed archive read failed but zstd -t passes "
-              f"(transient) {zst_path}"
+              f"seal aborted: sealed archive changed during seal {zst_path}"
+            )
+          corrupt_copy = f"{zst_path}.corrupt.{int(time.time())}"
+          os.replace(zst_path, corrupt_copy)
+          if log_fn:
+            log_fn(
+              f"ERROR: sealed archive unreadable; kept as {corrupt_copy} "
+              f"and resealing from tar {tar_path}",
+              flush=True,
             )
         os.replace(tmp_zst, zst_path)
         write_sealed_member_map(zst_path, dict(tar_members), source="seal")

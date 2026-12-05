@@ -286,12 +286,12 @@ def _gnu_tvf_pipeline_rc(tar_rc: int, decomp_rc: int | None) -> int:
   return 0 if tar_rc == 0 and decomp in (0, -signal.SIGPIPE) else 1
 
 
-def _tar_readable_via_decompress_tar_pipe(
+def _decompress_tar_pipe_rc(
   decompress_cmd: list[str],
   tar_bin: str,
   *,
   input_path: str | None = None,
-) -> bool:
+) -> int:
   """
   Full list scan: ``decompress -c | tar tf -`` folded by
   ``_gnu_tvf_pipeline_rc`` (a decompressor SIGPIPE after a clean tar is a
@@ -303,14 +303,15 @@ def _tar_readable_via_decompress_tar_pipe(
     input_path (str | None): One of ``str``, ``None``.
 
   Returns:
-    bool: True or False for this check.
+    int: ``0`` readable, ``1`` a stream judged bad, negative (the signal) an
+    inconclusive check.
 
   Raises:
-    Exception: Raised when ``_tar_readable_via_decompress_tar_pipe`` hits a
-    ``Exception`` failure path.
+    Exception: Raised when ``_decompress_tar_pipe_rc`` hits a ``Exception``
+    failure path.
 
   Examples:
-    >>> _tar_readable_via_decompress_tar_pipe([], "x", None)  # doctest: +SKIP
+    >>> _decompress_tar_pipe_rc([], "x", None)  # doctest: +SKIP
   """
   if input_path:
     _advise_sequential_read(input_path)
@@ -335,10 +336,10 @@ def _tar_readable_via_decompress_tar_pipe(
   if p_decomp.stdout is not None:
     p_decomp.stdout.close()
   p_tar.communicate()
-  ok = _gnu_tvf_pipeline_rc(p_tar.returncode, p_decomp.wait()) == 0
-  if input_path and ok:
+  rc = _gnu_tvf_pipeline_rc(p_tar.returncode, p_decomp.wait())
+  if input_path and rc == 0:
     _advise_drop_cache(input_path)
-  return ok
+  return rc
 
 
 def zstd_compressed_archive_pipe_readable(
@@ -359,8 +360,33 @@ def zstd_compressed_archive_pipe_readable(
   Examples:
     >>> zstd_compressed_archive_pipe_readable("x", 0)  # doctest: +SKIP
   """
+  return zstd_compressed_archive_pipe_rc(compressed_path, thread_count) == 0
+
+
+def zstd_compressed_archive_pipe_rc(
+  compressed_path: str,
+  thread_count: int,
+) -> int:
+  """
+  Run ``zstd -d -c | tar tf -`` over a sealed daily archive.
+
+  A negative code (a signalled child) never judged the stream, so readers
+  that must tell corrupt from transient (DE-29) use this, not the bool.
+
+  Args:
+    compressed_path (str): Sealed ``.tar.zst`` or legacy ``.tar.gz`` path.
+    thread_count (int): zstd ``-T`` thread count.
+
+  Returns:
+    int: ``0`` readable, ``1`` unreadable (also: missing file or no reader),
+    negative (the signal) inconclusive.
+
+  Examples:
+    >>> zstd_compressed_archive_pipe_rc("/nonexistent.tar.zst", 1)
+    1
+  """
   if not os.path.isfile(compressed_path):
-    return False
+    return 1
   tar_bin = _tar_list_executable()
   if compressed_path.endswith(DAILY_ARCHIVE_ZST_SUFFIX) and shutil.which(
     "zstd"
@@ -373,7 +399,7 @@ def zstd_compressed_archive_pipe_readable(
       "-q",
       compressed_path,
     ]
-    return _tar_readable_via_decompress_tar_pipe(
+    return _decompress_tar_pipe_rc(
       cmd,
       tar_bin,
       input_path=compressed_path,
@@ -390,12 +416,12 @@ def zstd_compressed_archive_pipe_readable(
       "-q",
       compressed_path,
     ]
-    return _tar_readable_via_decompress_tar_pipe(
+    return _decompress_tar_pipe_rc(
       cmd,
       tar_bin,
       input_path=compressed_path,
     )
-  return False
+  return 1
 
 
 def _run_zstd(

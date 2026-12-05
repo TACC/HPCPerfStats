@@ -3,7 +3,7 @@
 GNU ``tar tf -`` exits 0 once it parses the end-of-archive marker and closes
 the pipe, so ``zstd -d -c``, still writing a tail larger than the pipe
 buffer, dies of SIGPIPE (``PIPESTATUS 141 0``).
-``_tar_readable_via_decompress_tar_pipe`` required zstd rc 0, so
+``_decompress_tar_pipe_rc`` required zstd rc 0, so
 ``verify_tar_archive_readable`` called such an archive unreadable (corrupt).
 The integrity sweep had the same defect in ``_gnu_tvf_pipeline_rc``.
 """
