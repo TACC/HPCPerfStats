@@ -172,13 +172,13 @@ git config --add isolated-commit.link \
   hpcperfstats/site/frontend/node_modules
 ```
 
-Optional: point the helpers at the module that provides the session git lock, so concurrent sessions wait for each other:
+Point the helpers at the module that provides the session git lock, so concurrent sessions wait for each other (`check_dev_env.sh` stage 6 fails while it is unset):
 
 ```bash
 git config isolated-commit.lockmodule <LOCK_MODULE>
 ```
 
-`<LOCK_MODULE>`: the path of the lock module's `.py` file.
+`<LOCK_MODULE>`: the path of the lock module's `.py` file (absolute, `~/`, or relative to the checkout).
 The environment variable `HPC_ISOLATED_COMMIT_LOCKMODULE` sets the same path.
 Without a lock module the helpers print a warning and still advance the branch by compare-and-swap, so a moved `HEAD` aborts the commit instead of overwriting it.
 

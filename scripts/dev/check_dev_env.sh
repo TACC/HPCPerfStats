@@ -228,7 +228,7 @@ link_ok() {
 }
 
 check_isolated_commit() {
-  local entries entry lockmodule lockdetail
+  local entries entry lockmodule
   link_ok git-isolated-commit isolated_commit.py || return 1
   link_ok git-isolated-push isolated_push.py || return 1
   entries="$(git -C "$CHECKOUT" config --get-all isolated-commit.link \
@@ -245,14 +245,16 @@ check_isolated_commit() {
       2>/dev/null || true)"
   fi
   if [[ -z "$lockmodule" ]]; then
-    lockdetail="lockmodule unset (warning; compare-and-swap only)"
-  elif [[ -f "$lockmodule" ]]; then
-    lockdetail="lockmodule=${lockmodule}"
-  else
+    DETAIL="lockmodule unset: the session git lock is off"
+    return 1
+  fi
+  [[ "$lockmodule" == \~/* ]] && lockmodule="${HOME}/${lockmodule#\~/}"
+  [[ "$lockmodule" == /* ]] || lockmodule="${CHECKOUT}/${lockmodule}"
+  if [[ ! -f "$lockmodule" ]]; then
     DETAIL="lock module ${lockmodule} does not exist"
     return 1
   fi
-  DETAIL="links and isolated-commit.link entries set, ${lockdetail}"
+  DETAIL="links and isolated-commit.link entries set, lockmodule=${lockmodule}"
 }
 
 # Reads the checkout's .claude/settings.json and settings.local.json; prints

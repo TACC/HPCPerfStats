@@ -161,6 +161,10 @@ class Layout:
       "hpcperfstats/site/frontend/node_modules",
     ):
       self.git("config", "--add", "isolated-commit.link", entry)
+    _touch(self.home / "locks/session_presence.py")
+    self.git(
+      "config", "isolated-commit.lockmodule", "~/locks/session_presence.py"
+    )
     _touch(co / "monitor/.build-static/Makefile")
     _exe(co / "monitor/.build-static/src/hpcperfstatsd", "exit 0")
 
@@ -242,7 +246,7 @@ def test_all_stages_pass_on_complete_layout(layout: Layout) -> None:
   assert [line.split()[1] for line in lines] == list(SLUGS)
   assert all(line.startswith("PASS ") for line in lines), lines
   assert proc.stderr == ""
-  assert "lockmodule unset" in lines[5]
+  assert f"lockmodule={layout.home}/locks/session_presence.py" in lines[5]
   assert "profile=dual" in lines[6]
   assert "5 tests collected" in lines[7]
 
@@ -283,6 +287,10 @@ def _break_link_entry(lay: Layout) -> None:
   lay.git("config", "--add", "isolated-commit.link", "hpcperfstats.ini")
 
 
+def _break_lock_module(lay: Layout) -> None:
+  lay.git("config", "--unset", "isolated-commit.lockmodule")
+
+
 def _break_profile(lay: Layout) -> None:
   lay.set_profile("bogus")
 
@@ -304,6 +312,7 @@ def _break_collection(lay: Layout) -> None:
     (_break_monitor, "4-monitor-deps", "librabbitmq.a"),
     (_break_compose, "5-compose", "not rootless"),
     (_break_link_entry, "6-isolated-commit", "node_modules"),
+    (_break_lock_module, "6-isolated-commit", "lockmodule unset"),
     (_break_profile, "7-claude-code", "'bogus'"),
     (_break_collection, "8-tests", "exit 2"),
   ],
@@ -350,6 +359,11 @@ def test_lock_module_setting(layout: Layout, tmp_path: Path) -> None:
   ok = layout.run()
   assert ok.returncode == 0, ok.stdout
   assert f"lockmodule={lock}" in ok.stdout
+  _touch(layout.checkout / "tools/locks.py")
+  layout.git("config", "isolated-commit.lockmodule", "tools/locks.py")
+  rel = layout.run()
+  assert rel.returncode == 0, rel.stdout
+  assert f"lockmodule={layout.checkout}/tools/locks.py" in rel.stdout
 
 
 def test_link_must_point_into_checkout(layout: Layout) -> None:
