@@ -19,6 +19,7 @@ To install it on a node:
    `<VERSION>-<RELEASE>.<ARCH>` is the file name the build printed, for example `3.1-1.el9.x86_64`.
 
 2. Unless the RPM was built with your site conf, set `server`, `queue`, `port`, `user` and `password` in `/etc/hpcperfstats/hpcperfstats.conf` (mode `0600`; [the keys](docs/how-to/build-the-rpm.md#set-the-site-conf)).
+   On x86 nodes `cpu_counter_mode` (default `auto`) picks the core PMU event set; [choose the CPU counter mode](docs/how-to/build-the-rpm.md#choose-the-cpu-counter-mode) weighs `fit` against `full`.
 
 3. Restart the service so it reads the conf:
 
@@ -115,7 +116,7 @@ To build and test:
 
 3. Optional: after a successful pass, run `make distclean` in the same build tree (`make -C .build-static distclean`).
 
-Foreign `scripts/cross_compile_test.sh` runs only for portable or multi-arch diffs, such as DCGM GPU code or shared `perf_util` ([cross-compile](docs/how-to/cross-compile.md)); the rules `.claude/rules/monitor/monitor-static-build-verification.md`, `.claude/rules/monitor/monitor-dual-verify-cross-and-static.md` and `.claude/rules/monitor/monitor-valgrind-cpp-linter-gate.md` in `cursor-rules/` set which families a change needs.
+Foreign `scripts/cross_compile_test.sh` runs only for portable or multi-arch diffs, such as DCGM GPU code or shared `perf_util` ([cross-compile](docs/how-to/cross-compile.md)); the rules `.claude/rules/monitor/monitor-static-build-verification.md`, `.claude/rules/monitor/monitor-dual-verify-cross-and-static.md` and `.claude/rules/monitor/monitor-valgrind-cpp-linter-gate.md` set which families a change needs.
 
 ### Build accelerators
 
