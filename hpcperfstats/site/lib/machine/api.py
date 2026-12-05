@@ -3320,7 +3320,10 @@ def job_list(request: Any) -> Any:
       logger.exception("job_list: queue wait aggregate failed")
 
   page_num = request.GET.get("page", 1)
-  paginator = Paginator(job_list_qs, min(100, nj))
+  # Page over primary keys only: PostgreSQL evaluates the SELECT list for every
+  # row an OFFSET skips, and the artifact fingerprint annotations run a
+  # metrics_data subquery per row. Only the page's rows get annotated.
+  paginator = Paginator(job_list_qs.values_list("pk", flat=True), min(100, nj))
   try:
     page = paginator.page(page_num)
   except PageNotAnInteger:
@@ -3332,8 +3335,12 @@ def job_list(request: Any) -> Any:
     request.get_full_path() if "?" in request.get_full_path() else None
   )
 
+  page_rows = job_list_qs.order_by().in_bulk(list(page.object_list))
   serialized_jobs = _without_staff_sample_count(
-    request, JobListSerializer(page.object_list, many=True).data
+    request,
+    JobListSerializer(
+      [page_rows[pk] for pk in page.object_list if pk in page_rows], many=True
+    ).data,
   )
 
   return Response(
