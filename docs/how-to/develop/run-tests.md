@@ -534,7 +534,7 @@ Install the dev extras and register the hooks once:
 
 The commit stage runs on staged files:
 
-- `ruff check --fix` and `ruff format` on Python under `hpcperfstats/`, `cursor-hooks/`, `scripts/`, `services-conf/` and `hpcperfstats-tools/`, with the `pyproject.toml` policy: isort `I`, whitespace `W291`/`W292`/`W293`, plus `E`/`F`/`B`/`UP`/`SIM`/`RUF`/`C4`/`PIE`/`PGH`/`S` (Bandit).
+- `ruff check --fix` and `ruff format` on Python under `hpcperfstats/`, `scripts/`, `services-conf/` and `hpcperfstats-tools/`, with the `pyproject.toml` policy: isort `I`, whitespace `W291`/`W292`/`W293`, plus `E`/`F`/`B`/`UP`/`SIM`/`RUF`/`C4`/`PIE`/`PGH`/`S` (Bandit).
   The linter ignores `E501`; `ruff format --check` enforces `line-length = 80`.
 - ESLint on staged `hpcperfstats/site/frontend` TypeScript, the python def inventory `--check`, and the memray gate ([Profile memory](#profile-memory)).
 - The Markdown hooks (mdformat, PyMarkdown, Vale, codespell) on the pages listed in [Documentation style](../../reference/documentation-style.md#scope-of-the-hooks).
@@ -555,18 +555,18 @@ Manual equivalents:
 ```bash
 # Python lint + format (2-space indent, line-length 80 - main repo +
 # hpcperfstats-tools)
-../.venv/bin/ruff check hpcperfstats cursor-hooks scripts \
+../.venv/bin/ruff check hpcperfstats scripts \
   services-conf hpcperfstats-tools
-../.venv/bin/ruff check hpcperfstats cursor-hooks scripts \
+../.venv/bin/ruff check hpcperfstats scripts \
   services-conf hpcperfstats-tools --fix
-../.venv/bin/ruff format hpcperfstats cursor-hooks scripts \
+../.venv/bin/ruff format hpcperfstats scripts \
   services-conf hpcperfstats-tools
-../.venv/bin/ruff format --check hpcperfstats cursor-hooks scripts \
+../.venv/bin/ruff format --check hpcperfstats scripts \
   services-conf hpcperfstats-tools
 
 # Narrow unused-import check (subset of F rules; full tree uses
 # pyproject select above)
-../.venv/bin/ruff check hpcperfstats cursor-hooks scripts \
+../.venv/bin/ruff check hpcperfstats scripts \
   services-conf hpcperfstats-tools --select F401,F841,F811
 
 # Python dead symbols (high confidence)

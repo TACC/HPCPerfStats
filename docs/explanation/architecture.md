@@ -124,7 +124,7 @@ It publishes them to RabbitMQ as UTF-8 text messages; one message can carry seve
 It builds with Autotools, and production packaging is the static bundle plus RPM spec under `monitor/` ([Build the monitor RPM](../tutorials/install-hpcperfstats.md#build-the-monitor-rpm)).
 The shipped config samples fast-tier keys every `sample_freq` (30 s) and takes a full sample every `sample_freq_slow` (600 s), plus a sample at job start and end.
 
-Monitor C code has its own agent rule tree, `monitor/cursor-rules/`, and application Python work treats `monitor/` as read-only unless the change is approved; a dual workspace (`.cursor/workspace-profile` first word `dual`) follows the monitor tree for monitor edits.
+Monitor C code has its own agent rule tree, `.claude/rules/monitor/`, and application Python work treats `monitor/` as read-only unless the change is approved; the `dual` agent profile (`HPCPERFSTATS_AGENT_PROFILE` in `.claude/settings.local.json`) follows the monitor tree for monitor edits.
 
 ### Python packages
 

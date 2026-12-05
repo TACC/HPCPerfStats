@@ -2,8 +2,8 @@
 Canonical section placement contract for hpcperfstats.ini options.
 
 Used by drift tests to ensure INI_OPTION_REGISTRY and hpcperfstats.ini.example
-stay aligned with the section taxonomy documented in hpcperfstats-ini-
-format.mdc.
+stay aligned with the section taxonomy documented in
+.claude/rules/hpcperfstats-ini-format.md.
 
 Attributes:
   CACHE_OPTIONS: Attribute.

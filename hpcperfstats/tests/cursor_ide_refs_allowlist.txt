@@ -1,15 +1,4 @@
 # Files that still reference the Cursor IDE (test_no_cursor_ide_refs.py).
 # This list may only shrink: delete a line when its file is clean; never add.
 # It is empty when the Cursor -> Claude Code migration (TODO item 3) is done.
-README.md
-docs/explanation/architecture.md
-docs/how-to/develop/run-tests.md
-hpcperfstats/dbload/lib/ini_section_placement.py
-hpcperfstats/site/lib/machine/admin_monitor_telemetry_health.py
-hpcperfstats/tests/test_claude_hooks.py
-hpcperfstats/tests/test_claude_hooks_stop.py
-hpcperfstats/tests/test_docs_layout.py
-hpcperfstats/tests/test_rule_clause_map.py
 monitor/README.md
-monitor/measurement/README.md
-tests/site_measurement/README.md

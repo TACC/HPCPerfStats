@@ -16,7 +16,7 @@ Placement and anatomy follow docs/reference/documentation-style.md and
 - Every evergreen page, the root README.md and docs/plans/PLAN_TEMPLATE.md
   have resolving relative links (including into records), #fragment anchors
   that match a GitHub heading slug in the target, defined reference-style
-  links, and no links into test_runs/ or .cursor/. Links inside records are
+  links, and no links into test_runs/ or .plans/. Links inside records are
   not checked.
 
 The file list comes from one ``git ls-files`` call (tracked plus untracked,

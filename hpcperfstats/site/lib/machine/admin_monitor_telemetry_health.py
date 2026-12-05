@@ -3,7 +3,7 @@ Staff Admin Monitor telemetry-health scan over recent host_data.
 
 Reports severity-classified findings (actionable core missing/all-zero vs
 informational idle zeros), joins Valkey ``monitor_identity`` for sampled hosts,
-and authors ``monitor_handoff_markdown`` for monitor-focused Cursor handoffs.
+and authors ``monitor_handoff_markdown`` for monitor-focused agent handoffs.
 Scoped to a Valkey ``recent_host`` sample (not a site-wide hypertable GROUP BY).
 Excludes names containing ``error`` (case-insensitive). Soft-fails on
 PostgreSQL statement timeout or an empty Valkey inventory.

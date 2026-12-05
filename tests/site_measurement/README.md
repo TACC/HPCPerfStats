@@ -19,7 +19,7 @@ From this directory:
 ./bin/run_local_checks.sh
 ```
 
-Or from the Cursor workspace root:
+Or from the workspace root (the directory that holds `.venv/` and `HPCPerfStats/`):
 
 ```bash
 .venv/bin/python3 -m pytest HPCPerfStats/tests/site_measurement/tests/ -q
