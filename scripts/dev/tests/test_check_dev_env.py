@@ -289,6 +289,7 @@ def _break_link_entry(lay: Layout) -> None:
 
 def _break_lock_module(lay: Layout) -> None:
   lay.git("config", "--unset", "isolated-commit.lockmodule")
+  _touch(lay.home / ".claude/hooks/session_presence.py")
 
 
 def _break_profile(lay: Layout) -> None:
@@ -364,6 +365,16 @@ def test_lock_module_setting(layout: Layout, tmp_path: Path) -> None:
   rel = layout.run()
   assert rel.returncode == 0, rel.stdout
   assert f"lockmodule={layout.checkout}/tools/locks.py" in rel.stdout
+
+
+def test_unset_lock_module_passes_where_none_is_installed(
+  layout: Layout,
+) -> None:
+  layout.git("config", "--unset", "isolated-commit.lockmodule")
+  proc = layout.run()
+  assert proc.returncode == 0, proc.stdout
+  assert "PASS 6-isolated-commit" in proc.stdout
+  assert "session git lock off" in proc.stdout
 
 
 def test_link_must_point_into_checkout(layout: Layout) -> None:

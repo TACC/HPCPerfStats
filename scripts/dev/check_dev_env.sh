@@ -245,7 +245,9 @@ check_isolated_commit() {
       2>/dev/null || true)"
   fi
   if [[ -z "$lockmodule" ]]; then
-    DETAIL="lockmodule unset: the session git lock is off"
+    DETAIL="lockmodule unset, session git lock off"
+    [[ -f "$HOME/.claude/hooks/session_presence.py" ]] || return 0
+    DETAIL="${DETAIL}; ~/.claude/hooks/session_presence.py is installed"
     return 1
   fi
   [[ "$lockmodule" == \~/* ]] && lockmodule="${HOME}/${lockmodule#\~/}"

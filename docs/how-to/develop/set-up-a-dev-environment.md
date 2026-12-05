@@ -172,7 +172,7 @@ git config --add isolated-commit.link \
   hpcperfstats/site/frontend/node_modules
 ```
 
-Point the helpers at the module that provides the session git lock, so concurrent sessions wait for each other (`check_dev_env.sh` stage 6 fails while it is unset):
+Point the helpers at the module that provides the session git lock, so concurrent sessions wait for each other (`check_dev_env.sh` stage 6 fails while it is unset on a host where `~/.claude/hooks/session_presence.py` is installed):
 
 ```bash
 git config isolated-commit.lockmodule <LOCK_MODULE>
