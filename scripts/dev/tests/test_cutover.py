@@ -338,3 +338,39 @@ def test_module_has_no_guard_hits() -> None:
   assert not re.search(cutover._RULE_REF_RE.pattern, text)
   for token in (cutover.OLD_RULE_DIR, cutover.OLD_HOOKS, cutover.OLD_SUFFIX):
     assert token not in text
+
+
+def test_staged_paths_in_python_survive_the_rename() -> None:
+  """Regression: a staged path split into ``/ "claude-tree"`` segments.
+
+  The formatter put each segment of a test's staged-skill path on its own
+  line, the rename table no longer matched, and the test read a deleted
+  path after commit 4. After the renames, no staging-tree segment may be
+  left in tracked Python outside the cut-over itself, a fixture that
+  builds its own temp tree, and the inventory exclusion a Group F patch
+  rewrites.
+  """
+  skip = {
+    "scripts/dev/cutover.py",
+    "hpcperfstats/tests/test_dev_setup_layout.py",
+    "scripts/python_def_inventory.py",
+  }
+  files = subprocess.run(
+    ["git", "ls-files", "*.py"],
+    cwd=CHECKOUT,
+    capture_output=True,
+    text=True,
+    check=True,
+  ).stdout.split()
+  renames = cutover.path_renames(CHECKOUT)
+  left = [
+    f
+    for f in files
+    if f not in skip
+    and not f.startswith("scripts/dev/tests/")
+    and re.search(
+      r'"(claude-tree|dot-claude)"',
+      cutover.apply_renames((CHECKOUT / f).read_text(), renames),
+    )
+  ]
+  assert left == [], left
