@@ -325,6 +325,16 @@ SIGNATURES: tuple[Signature, ...] = (
     tiers=_T12,
   ),
   _line(
+    "SEAL-SLOT-RESERVED",
+    "other",
+    "seal_slot reserved_for=",
+    _DAY_CLOSE,
+    regex=rf"seal_slot reserved_for={_DAY} refused=(?P<key>\S+)",
+    tiers=_T12,
+    example="INFO: seal_slot reserved_for=2026-10-19"
+    " refused=/d/2026-11-12.tar waiters=2",
+  ),
+  _line(
     "STALL-CONFIRMED",
     "other",
     "stall_confirmed",
@@ -597,6 +607,8 @@ SIGNATURES: tuple[Signature, ...] = (
       "populate_q",
       "populate_deferred_append",
       "integrity",
+      "seal_slot_waiters",
+      "seal_slot_oldest_waiter",
     ),
     _SUMMARY,
   ),

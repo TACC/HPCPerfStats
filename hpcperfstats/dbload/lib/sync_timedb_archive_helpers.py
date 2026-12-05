@@ -63,6 +63,10 @@ Attributes:
   _SEALING_TARS_LOCK: Guards ``_SEALING_TARS``.
   _SEAL_SLOTS_HELD: Normalized daily ``.tar`` paths holding one of the
     ``archive_seal_parallel_workers`` process-wide seal slots.
+  _SEAL_SLOT_WAITERS: Seal slot keys refused while every slot was held, by
+    key: ``day`` (sort key), ``refused_at`` (monotonic time of the last
+    refusal) and ``logged_for`` (reserved day already logged for this key).
+  _SEAL_SLOT_KEY_DAY_RE: Leading ``YYYY-MM-DD`` of a seal slot key basename.
   _FNCTL_POPULATE_RETRY_DELAYS_S: Attribute.
   _INGEST_SKIPPED_CALENDAR_DAYS: Attribute.
   _INGEST_SKIPPED_CALENDAR_DAYS_MAX: Attribute.
@@ -160,6 +164,8 @@ _SEALING_TARS: set[str] = set()
 _MEMBER_KEY_COLLISION_WARNED: set[str] = set()
 _SEALING_TARS_LOCK = threading.Lock()
 _SEAL_SLOTS_HELD: set[str] = set()
+_SEAL_SLOT_WAITERS: dict[str, dict[str, Any]] = {}
+_SEAL_SLOT_KEY_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 @contextlib.contextmanager
@@ -196,6 +202,49 @@ def tar_sealing(tar_path: str) -> Iterator[None]:
       _SEALING_TARS.discard(key)
 
 
+def _seal_slot_waiter_order(key: str) -> tuple[str, str]:
+  """
+  Sort key of a seal slot waiter: its day, then its key for a stable order.
+
+  Args:
+    key (str): Waiter key in ``_SEAL_SLOT_WAITERS``.
+
+  Returns:
+    tuple[str, str]: ``(day, key)``.
+
+  Examples:
+    >>> _SEAL_SLOT_WAITERS["/d/2026-07-30.tar"] = {"day": "2026-07-30"}
+    >>> _seal_slot_waiter_order("/d/2026-07-30.tar")
+    ('2026-07-30', '/d/2026-07-30.tar')
+    >>> del _SEAL_SLOT_WAITERS["/d/2026-07-30.tar"]
+  """
+  return _SEAL_SLOT_WAITERS[key]["day"], key
+
+
+def _oldest_seal_slot_waiter_locked() -> str | None:
+  """
+  Return the key of the oldest waiter whose archive is still on disk.
+
+  Caller holds ``_SEALING_TARS_LOCK``. A waiter whose files are all gone
+  (no ``.tar``, ``.tar.gz`` or ``.tar.zst``; the part of a DL-3 prefix key
+  before ``#``) is dropped here, so a day that will never seal cannot keep
+  a slot reserved. Ties on the day break by key.
+
+  Returns:
+    str | None: Oldest live waiter key, or None when there is none.
+
+  Examples:
+    >>> _oldest_seal_slot_waiter_locked() is None
+    True
+  """
+  for key in sorted(_SEAL_SLOT_WAITERS, key=_seal_slot_waiter_order):
+    path = key.split("#", 1)[0]
+    if any(os.path.exists(p) for p in (path, path + ".gz", path + ".zst")):
+      return key
+    del _SEAL_SLOT_WAITERS[key]
+  return None
+
+
 def try_claim_seal_slot(tar_path: str) -> bool:
   """
   Take one of the ``archive_seal_parallel_workers`` process-wide seal slots.
@@ -207,8 +256,17 @@ def try_claim_seal_slot(tar_path: str) -> bool:
   yields its slot instead of waiting. A tar already holding a slot gets it
   again (no second slot).
 
+  A refused claim records the key as a waiter (day from the basename), and
+  a free slot goes only to the oldest live waiter, or to a claimant older
+  than every waiter, so a yielded day in its backoff cannot lose every
+  release to newer days (hpcperfstats02 2026-10-19, refused 46 times). A
+  newer claim refused for an older waiter logs one line per reserved day.
+  Waiters leave on a claim, on ``drop_seal_slot_waiter`` or when their
+  files are gone; never on age.
+
   Args:
-    tar_path (str): Daily ``.tar`` path about to be sealed.
+    tar_path (str): Daily ``.tar`` path about to be sealed, or another slot
+      key that starts with the archive path (``<zst>#dl3_prefix``).
 
   Returns:
     bool: True when the tar holds a slot; release with ``release_seal_slot``.
@@ -218,12 +276,34 @@ def try_claim_seal_slot(tar_path: str) -> bool:
     True
   """
   key = os.path.normpath(str(tar_path or ""))
+  match = _SEAL_SLOT_KEY_DAY_RE.match(os.path.basename(key))
+  day = match.group(0) if match else "9999-12-31"
   cap = max(1, int(cfg.get_archive_seal_parallel_workers()))
   with _SEALING_TARS_LOCK:
-    if key not in _SEAL_SLOTS_HELD and len(_SEAL_SLOTS_HELD) >= cap:
-      return False
-    _SEAL_SLOTS_HELD.add(key)
-    return True
+    if key in _SEAL_SLOTS_HELD:
+      return True
+    free = len(_SEAL_SLOTS_HELD) < cap
+    oldest = _oldest_seal_slot_waiter_locked() if free else None
+    reserved = None if oldest is None else _SEAL_SLOT_WAITERS[oldest]["day"]
+    if free and (
+      oldest in (None, key) or (day, key) < _seal_slot_waiter_order(oldest)
+    ):
+      _SEAL_SLOTS_HELD.add(key)
+      _SEAL_SLOT_WAITERS.pop(key, None)
+      return True
+    waiter = _SEAL_SLOT_WAITERS.setdefault(key, {"day": day, "logged_for": ""})
+    waiter["refused_at"] = time.monotonic()
+    log_reserved = free and waiter["logged_for"] != reserved
+    if log_reserved:
+      waiter["logged_for"] = reserved
+    waiters = len(_SEAL_SLOT_WAITERS)
+  if log_reserved:
+    log_print(
+      f"INFO: seal_slot reserved_for={reserved} refused={key} "
+      f"waiters={waiters}",
+      flush=True,
+    )
+  return False
 
 
 def release_seal_slot(tar_path: str) -> None:
@@ -241,6 +321,82 @@ def release_seal_slot(tar_path: str) -> None:
   """
   with _SEALING_TARS_LOCK:
     _SEAL_SLOTS_HELD.discard(os.path.normpath(str(tar_path or "")))
+
+
+def drop_seal_slot_waiter(
+  tar_path: str, *, refused_before: float | None = None
+) -> None:
+  """
+  Remove a seal slot waiter whose day_close claim ended without a refusal.
+
+  The day_close drain calls this for every finished claim with the claim's
+  monotonic start time: a waiter refused during that claim keeps its place
+  (it yielded ``seal_slot_busy``), any other end (complete, error, dead
+  letter, a yield at another stage) removes it, so a day that is not
+  waiting for a slot never reserves one.
+
+  Args:
+    tar_path (str): Daily ``.tar`` path (day_close identity).
+    refused_before (float | None): Claim start (``time.monotonic``); None
+      removes the waiter unconditionally.
+
+  Returns:
+    None
+
+  Examples:
+    >>> drop_seal_slot_waiter("/d/2026-07-30.tar")
+  """
+  key = os.path.normpath(str(tar_path or ""))
+  with _SEALING_TARS_LOCK:
+    waiter = _SEAL_SLOT_WAITERS.get(key)
+    if waiter and (
+      refused_before is None or waiter["refused_at"] < refused_before
+    ):
+      del _SEAL_SLOT_WAITERS[key]
+
+
+def seal_slot_reserved_for(tar_path: str) -> bool:
+  """
+  Return True when a slot is free and ``tar_path`` is the oldest waiter.
+
+  The day_close fill claims such a day through its yield backoff, so a
+  reserved slot does not stay idle for the length of the yield backoff.
+
+  Args:
+    tar_path (str): Daily ``.tar`` path (day_close identity).
+
+  Returns:
+    bool: Whether the next free seal slot is held for this day.
+
+  Examples:
+    >>> seal_slot_reserved_for("/d/2026-07-30.tar")
+    False
+  """
+  key = os.path.normpath(str(tar_path or ""))
+  cap = max(1, int(cfg.get_archive_seal_parallel_workers()))
+  with _SEALING_TARS_LOCK:
+    if key not in _SEAL_SLOT_WAITERS or len(_SEAL_SLOTS_HELD) >= cap:
+      return False
+    return _oldest_seal_slot_waiter_locked() == key
+
+
+def seal_slot_census_token() -> str:
+  """
+  Return the census tokens for days waiting on a seal slot.
+
+  Returns:
+    str: ``seal_slot_waiters=<N> seal_slot_oldest_waiter=<DAY|->``.
+
+  Examples:
+    >>> seal_slot_census_token().split()[0].split("=")[0]
+    'seal_slot_waiters'
+  """
+  with _SEALING_TARS_LOCK:
+    days = [w["day"] for w in _SEAL_SLOT_WAITERS.values()]
+  return (
+    f"seal_slot_waiters={len(days)} "
+    f"seal_slot_oldest_waiter={min(days, default='-')}"
+  )
 
 
 def tar_seal_in_progress(tar_path: str) -> bool:

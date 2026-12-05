@@ -2509,6 +2509,82 @@ def stall_day_close_pre_stage(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", "day_close stages run")]
 
 
+def stall_seal_slot_order(ctx: TierContext) -> list[Finding]:
+  """``SYNC-STALL-SEAL-SLOT-ORDER``: a free seal slot goes to the oldest day.
+
+  A day refused ``seal_slot_busy`` waits for a slot; while it waits, a newer
+  day must not take one (``try_claim_seal_slot`` grants the oldest waiter
+  first). Waiting runs from one refusal to the day's next refusal when no
+  other ``stage_exit`` of that day and no ``boot_ready`` came between them
+  (another exit or a restart ends the wait). A newer day takes a slot when
+  its ``seal`` stage starts inside that span and exits ``ok`` (not
+  ``deferred_raw_not_in_tar``) or ``fail``.
+
+  Args:
+    ctx (TierContext): Tier inputs (``stage_enter`` / ``stage_exit`` lines,
+      ``boot_ready``).
+
+  Returns:
+    list[Finding]: Fail per newer day that sealed while an older day
+    waited; else one pass, or ``n/a`` with no ``seal_slot_busy`` yield.
+
+  Examples:
+    >>> stall_seal_slot_order(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-STALL-SEAL-SLOT-ORDER"
+  exits: dict[str, list[Record]] = defaultdict(list)
+  for r in ctx.of_kind("stage_exit"):
+    exits[r.tokens.get("day", "")].append(r)
+  boots = [ts(r) for r in ctx.of_kind("boot_ready")]
+  waits: list[tuple[str, Record, Record]] = []
+  for day, rows in exits.items():
+    for a, b in itertools.pairwise(rows):
+      if a.tokens.get("reason") == b.tokens.get(
+        "reason"
+      ) == "seal_slot_busy" and not any(ts(a) < t < ts(b) for t in boots):
+        waits.append((day, a, b))
+  if not waits:
+    return [finding(cid, "n/a", "no day waited on a seal slot")]
+  enters = [
+    r for r in ctx.of_kind("stage_enter") if r.tokens.get("stage") == "seal"
+  ]
+  bad: list[Finding] = []
+  for e in enters:
+    day = e.tokens.get("day", "")
+    done = next(
+      (
+        r
+        for r in exits.get(day, ())
+        if ts(r) >= ts(e) and r.tokens.get("stage") == "seal"
+      ),
+      None,
+    )
+    if done is None or not (
+      done.tokens.get("result") == "fail"
+      or (
+        done.tokens.get("result") == "ok"
+        and done.tokens.get("reason") != "deferred_raw_not_in_tar"
+      )
+    ):
+      continue
+    older = [w for w in waits if w[0] < day and ts(w[1]) < ts(e) < ts(w[2])]
+    if older:
+      wday, a, b = min(older, key=lambda w: w[0])
+      bad.append(
+        finding(
+          f"{cid}-{day}",
+          "fail",
+          f"{day} took a seal slot while older {wday} waited",
+          expected=f"{wday} seals first",
+          actual={"sealed": day, "waiting": wday},
+          evidence=[a, e, b, done],
+        )
+      )
+  if bad:
+    return bad
+  return [finding(cid, "info", f"{len(waits)} seal slot waits, none overtaken")]
+
+
 def stall_discover(ctx: TierContext) -> list[Finding]:
   """``SYNC-STALL-DISCOVER``: discover busy with no pass result.
 
@@ -2997,6 +3073,7 @@ CHECKS: tuple[CheckSpec, ...] = (
   CheckSpec(
     "SYNC-STALL-DAY-CLOSE-PRE-STAGE", ALL_TIERS, stall_day_close_pre_stage
   ),
+  CheckSpec("SYNC-STALL-SEAL-SLOT-ORDER", ALL_TIERS, stall_seal_slot_order),
   CheckSpec("SYNC-STALL-DISCOVER", ALL_TIERS, stall_discover),
   CheckSpec("SYNC-STALL-RSS-HOLD", ALL_TIERS, stall_rss_hold),
   CheckSpec("SYNC-STALL-CODON-SLOTS", ALL_TIERS, stall_codon_slots),

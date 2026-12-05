@@ -164,9 +164,14 @@ Each flag lists when it is set, what clears it, its bounded retry and its termin
   The `reconcile_merge` stage does the same before a DE-9 `zst_unreadable_reseal` or `missing_zst` seal: `reconcile_open_tar_with_sealed_zst` raises `DayCloseYieldError(reason=seal_slot_busy)` and the stage logs `stage_exit reconcile_merge result=yielded reason=seal_slot_busy`.
   The day-close tar drop (`remove_verified_uncompressed_daily_tars`) never seals (`allow_auto_seal=False`); a tar with no sealed copy waits for the post-delete reseal.
 - Clear: a slot is released in the `finally` around `seal_dirty_daily_archives` or the reconcile `atomic_seal_tar_to_zst`, success or failure.
+- Order: a refused claim records its key in `_SEAL_SLOT_WAITERS` (day from the basename; the DL-3 prefix worker's `<zst>#dl3_prefix` key and the `migrate_legacy_gz` stage wait the same way).
+  A free slot goes only to the oldest live waiter, or to a claimant older than every waiter; a newer claim is refused and logs `seal_slot reserved_for=<DAY> refused=<KEY> waiters=<N>` once per reserved day.
+  The day_close fill claims the day a free slot is reserved for through its yield backoff (`seal_slot_reserved_for`), so the slot is idle at most one fill tick.
+- Waiter exit: the waiter's claim; the end of a day_close claim in which it was not refused (`drop_seal_slot_waiter` in `_drain_day_close_ready`: complete, error, dead letter, or a yield at another stage); its `.tar`, `.tar.gz` and `.tar.zst` all gone; a restart (memory only); never age.
 - Bound: yield backoff 30-300 s, no attempt bump.
-- Terminal: the running seals finish (each bounded as `_SEALING_TARS` Clear states) and the day takes a slot.
-- Rationale: concurrent multi-TB seals on a saturated shared volume free nothing for hours.
+- Terminal: the running seals finish (each bounded as `_SEALING_TARS` Clear states) and the oldest waiting day takes the next slot.
+- Census: `seal_slot_waiters=`, `seal_slot_oldest_waiter=`.
+- Rationale: concurrent multi-TB seals on a saturated shared volume free nothing for hours, and a day in its yield backoff lost every release to newer days.
 
 #### day_close seal guard `seal_guard_merge`
 

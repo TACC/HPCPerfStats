@@ -478,7 +478,7 @@ REGISTRY: tuple[Component, ...] = (
   _role(
     "archive-seal",
     _STUCK,
-    (*_STUCK, "SYNC-STALL-PROGRESS"),
+    (*_STUCK, "SYNC-STALL-PROGRESS", "SYNC-STALL-SEAL-SLOT-ORDER"),
     (ERR, "SYNC-INVARIANT-TAR-ZST-DUAL"),
     fail=(r"Seal failed",),
   ),

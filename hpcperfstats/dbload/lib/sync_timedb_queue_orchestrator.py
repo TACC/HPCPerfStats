@@ -176,10 +176,13 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   _log_once_per_key,
   calendar_date_from_daily_tar_path,
   daily_tar_path_for_stats_path,
+  drop_seal_slot_waiter,
   get_tar_member_name,
   release_seal_slot,
   restore_restorable_quarantines,
   seal_guard_missing_members,
+  seal_slot_census_token,
+  seal_slot_reserved_for,
   tar_seal_in_progress,
   try_claim_seal_slot,
 )
@@ -7299,7 +7302,9 @@ def _fill_day_close_slots(
   Pop day_close LIST jobs into the day_close thread pool.
 
   Identities under sticky yield reclaim backoff are requeued silently
-  without submit or claim INFO. Before claiming, the LIST is reordered
+  without submit or claim INFO, except the day a free seal slot is
+  reserved for (``seal_slot_reserved_for``). Before claiming, the LIST is
+  reordered
   oldest-calendar-first so frozen age-eligible days are not starved by
   newer growing giants under ``sync_day_close_max_inflight`` (H18).
 
@@ -7369,8 +7374,9 @@ def _fill_day_close_slots(
     )
     if claim is None:
       break
-    if tracker.yield_backoff_active(
-      claim.identity
+    if (
+      tracker.yield_backoff_active(claim.identity)
+      and not seal_slot_reserved_for(claim.identity)
     ) or _day_close_held_for_discover(claim.identity):
       _requeue_claimed_job_without_attempt_bump(
         client,
@@ -7483,6 +7489,7 @@ def _drain_day_close_ready(
       )
     day_tok = progress.day_token_from_day_close_identity(identity)
     claimed_at = _DAY_CLOSE_CLAIMED_AT.pop(identity, None)
+    drop_seal_slot_waiter(identity, refused_before=claimed_at)
     _day_close_log_vacate_if_allowed(
       day_tok,
       identity,
@@ -8661,7 +8668,8 @@ def _census_health_tokens(directory: str) -> str:
     str: ``uptime_s= census_gap_s= total_day_complete= total_tar_delete=
     total_dead_letter= total_gate_skip= total_ingest_handoff= coord_idle_s=
     dc_stage= dead_letter= persist= codon_respawn_n= sealed_map_q=
-    populate_q= populate_deferred_append= integrity=``;
+    populate_q= populate_deferred_append= integrity= seal_slot_waiters=
+    seal_slot_oldest_waiter=``;
     ``populate_deferred_append`` counts populate polls deferred by an
     in-flight append since the previous census line.
 
@@ -8697,6 +8705,7 @@ def _census_health_tokens(directory: str) -> str:
       populate_queue_census_token(),
       f"populate_deferred_append={take_append_inflight_defer_count()}",
       integrity_census_token(),
+      seal_slot_census_token(),
     )
   )
 

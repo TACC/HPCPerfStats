@@ -165,16 +165,17 @@ Do not grep `ingest_hot` alone as a stall probe.
 - `total_day_complete=`, `total_tar_delete=`, `total_dead_letter=`, `total_gate_skip=`, `total_ingest_handoff=`: process-lifetime totals of the matching day counters, dated or undated; window resets never clear them.
 - The health tokens below, and `populate_deferred_append=` (populate polls deferred by an append in flight since the previous census line).
 
-| Token                                              | Meaning                                                                                                                                                       |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `coord_idle_s=ingest:<S>,append:<S>,day_close:<S>` | Seconds since each coordinator loop last iterated; a value that only grows is a hung coordinator                                                              |
-| `dc_stage=<DAY>:<STAGE>:<AGE_S>:<IDLE_S>`          | Oldest running day_close stage: its age and the seconds since its last heartbeat; `-` when no stage runs                                                      |
-| `dead_letter=<LIVE>/<TERMINAL>`                    | Dead letters in the job store, live and out of cycles                                                                                                         |
-| `persist=<NAME>:<AGE_S>[:<ERR>],...`               | Per write-behind writer: seconds a write has been owed (`0` while clean) and the error type of a failing write; `persist=-` with no writer                    |
-| `codon_respawn_n=`                                 | Codon worker respawns since boot                                                                                                                              |
-| `sealed_map_q=`                                    | Sealed member map rebuild items queued or running                                                                                                             |
-| `populate_q=<PENDING>/<RUNNING>`                   | Members-store populate requests                                                                                                                               |
-| `integrity=<OK>/<FAILED>/<UNCHECKED>/<OLDEST_S>`   | Sealed archives by integrity result at the last sweep call, and the age of the oldest current check (`-` with none); `integrity=-` until the first sweep call |
+| Token                                                 | Meaning                                                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coord_idle_s=ingest:<S>,append:<S>,day_close:<S>`    | Seconds since each coordinator loop last iterated; a value that only grows is a hung coordinator                                                              |
+| `dc_stage=<DAY>:<STAGE>:<AGE_S>:<IDLE_S>`             | Oldest running day_close stage: its age and the seconds since its last heartbeat; `-` when no stage runs                                                      |
+| `dead_letter=<LIVE>/<TERMINAL>`                       | Dead letters in the job store, live and out of cycles                                                                                                         |
+| `persist=<NAME>:<AGE_S>[:<ERR>],...`                  | Per write-behind writer: seconds a write has been owed (`0` while clean) and the error type of a failing write; `persist=-` with no writer                    |
+| `codon_respawn_n=`                                    | Codon worker respawns since boot                                                                                                                              |
+| `sealed_map_q=`                                       | Sealed member map rebuild items queued or running                                                                                                             |
+| `populate_q=<PENDING>/<RUNNING>`                      | Members-store populate requests                                                                                                                               |
+| `integrity=<OK>/<FAILED>/<UNCHECKED>/<OLDEST_S>`      | Sealed archives by integrity result at the last sweep call, and the age of the oldest current check (`-` with none); `integrity=-` until the first sweep call |
+| `seal_slot_waiters=<N> seal_slot_oldest_waiter=<DAY>` | Days refused a seal slot and still waiting, and the oldest of them (`-` with none); the next free slot goes to that day                                       |
 
 Each day_close stage enters through one stage mark, and long stage loops (seal, dedupe, merge and migrate yield polls, day raw removal verify and delete) heartbeat it; the worker's entry is cleared when its job ends, also on error.
 A seal of the `seal` stage or the post-delete reseal also beats its day from a watcher thread whenever its I/O grew since the last look: the temp `.zst` size, or the read and write bytes of the seal thread or of a `zstd` or `tar` child process it started.
@@ -266,6 +267,7 @@ A job skips stages that do not apply to its day, and a yield ends the claim at t
 | `sync_timedb_archive: skipped preserved copies day=... n=... archive=...`                                                                          | The sealed-archive ingest left `.vN` preservation copies out (their samples are the raw's, already in the DB); once per day, then `suppressed_n=`                                                                         |
 | `WARN: dl3 prefix read failed archive=... err=...`                                                                                                 | The prefix pass could not read the archive; its raw files count as not covered (kept, appended again) until the archive changes                                                                                           |
 | manifest `delete_deferred=dl3_prefix_pending`                                                                                                      | The raw's sealed copy is larger and its prefix is not proven yet; the raw stays and the next delete pass checks again                                                                                                     |
+| `INFO: seal_slot reserved_for=<DAY> refused=<KEY> waiters=<N>`                                                                                     | A seal slot is free but held for the older waiting `<DAY>`, so the newer `<KEY>` yields `seal_slot_busy`; once per reserved day per key                                                                                   |
 
 `<REASON>`: one of the listed yield reasons.
 
@@ -344,20 +346,21 @@ These lines mark a regression:
 
 Read 2 or 3 consecutive status and census lines before you call a stall:
 
-| Pattern                                                                                                                   | Diagnosis                               |
-| ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Queues non-zero, queued delta near 0, no day ACKs                                                                         | Stall                                   |
-| Inflight without `busy=`                                                                                                  | Orphan inflight                         |
-| `gate_skip=` without `ingest_handoff=`                                                                                    | ACK thrash                              |
-| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                            | False done                              |
-| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                     | Completion-rate stall                   |
-| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                           | Hot-band starvation                     |
-| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed` | Alone-progress admit missing            |
-| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                               | day_close hang before its first stage   |
-| One `coord_idle_s=` value growing across census lines                                                                     | Hung coordinator loop                   |
-| `dc_stage=` with `<IDLE_S>` growing across census lines                                                                   | Hung day_close stage                    |
-| `census_gap_s=` well above 60 or census lines missing                                                                     | Reconstruct coordinator delayed or hung |
-| One `persist=` writer age growing, with `:<ERR>`                                                                          | Sidecar writes failing                  |
+| Pattern                                                                                                                    | Diagnosis                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Queues non-zero, queued delta near 0, no day ACKs                                                                          | Stall                                                                                           |
+| Inflight without `busy=`                                                                                                   | Orphan inflight                                                                                 |
+| `gate_skip=` without `ingest_handoff=`                                                                                     | ACK thrash                                                                                      |
+| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                             | False done                                                                                      |
+| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                      | Completion-rate stall                                                                           |
+| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                            | Hot-band starvation                                                                             |
+| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed`  | Alone-progress admit missing                                                                    |
+| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                                | day_close hang before its first stage                                                           |
+| One `coord_idle_s=` value growing across census lines                                                                      | Hung coordinator loop                                                                           |
+| `dc_stage=` with `<IDLE_S>` growing across census lines                                                                    | Hung day_close stage                                                                            |
+| `census_gap_s=` well above 60 or census lines missing                                                                      | Reconstruct coordinator delayed or hung                                                         |
+| One `persist=` writer age growing, with `:<ERR>`                                                                           | Sidecar writes failing                                                                          |
+| One day yielding `seal_slot_busy` on every claim while newer days seal, `seal_slot_oldest_waiter=` absent or newer than it | Seal slots not going to the oldest waiting day (bug; deploy smoke `SYNC-STALL-SEAL-SLOT-ORDER`) |
 
 For a completion-rate stall, compare `parse_elapsed_s=` with `postgres_s=`, check thread `wchan` (`futex_do_wait` across most threads means lock contention), and confirm `readlink /proc/<PID>/exe` is `/opt/python3.14t/bin/python3.14t`.
 `<PID>`: the `sync_timedb.py [main]` process ID.

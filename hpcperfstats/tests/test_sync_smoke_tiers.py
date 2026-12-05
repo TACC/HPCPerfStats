@@ -856,6 +856,59 @@ def test_stall_day_close_pre_stage_reads_census_day_close():
   assert sev(run(cid, make_ctx(short, end=LONG))) == {"skipped"}
 
 
+def _dc(t: float, msg: str) -> str:
+  return line(t, "day-close", f"queue_orchestrator day_close {msg}")
+
+
+def _busy(t: float, day: str) -> str:
+  return _dc(
+    t,
+    f"stage_exit day={day} stage=seal result=yielded reason=seal_slot_busy",
+  )
+
+
+def _seal(t: float, day: str, reason: str = "") -> list[str]:
+  return [
+    _dc(t, f"stage_enter day={day} stage=seal"),
+    _dc(t + 5, f"stage_exit day={day} stage=seal result=ok reason={reason}"),
+  ]
+
+
+def test_stall_seal_slot_order():
+  """hpcperfstats02 2026-12-04: 2026-10-19 was refused a seal slot 46 times
+  while newer days sealed; a newer day that seals while an older day waits
+  fails."""
+  cid = "SYNC-STALL-SEAL-SLOT-ORDER"
+  old, new = "2026-10-19", "2026-11-12"
+  overtaken = [boot(), _busy(10, old), *_seal(20, new), _busy(400, old)]
+  out = run(cid, make_ctx(overtaken))
+  assert sev(out) == {"fail"}
+  assert out[0].id == f"{cid}-{new}"
+  in_order = [boot(), _busy(10, new), *_seal(20, old), _busy(400, new)]
+  assert sev(run(cid, make_ctx(in_order))) == {"info"}
+  deferred = [
+    boot(),
+    _busy(10, old),
+    *_seal(20, new, reason="deferred_raw_not_in_tar"),
+    _busy(400, old),
+  ]
+  assert sev(run(cid, make_ctx(deferred))) == {"info"}
+  other_exit = _dc(
+    15, f"stage_exit day={old} stage=wait_on_ingest result=yielded"
+  )
+  ended = [boot(), _busy(10, old), other_exit, *_seal(20, new), _busy(400, old)]
+  assert sev(run(cid, make_ctx(ended))) == {"n/a"}
+  restarted = [
+    boot(),
+    _busy(10, old),
+    boot(15),
+    *_seal(20, new),
+    _busy(400, old),
+  ]
+  assert sev(run(cid, make_ctx(restarted))) == {"n/a"}
+  assert sev(run(cid, make_ctx([boot(), *_seal(20, new)]))) == {"n/a"}
+
+
 def test_stall_discover():
   cid = "SYNC-STALL-DISCOVER"
   busy = census(1, busy="discover")
