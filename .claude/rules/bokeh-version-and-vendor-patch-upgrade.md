@@ -57,7 +57,7 @@ On every `bokeh==` bump, in the same task:
 
 ## Workflow (bump checklist)
 
-1. Bump `@bokeh/bokehjs` and `bokeh==…` together per the table above (exact npm pin).
+1. Bump `@bokeh/bokehjs` and `bokeh==…` together per the table above (exact npm pin), and bump `METRICS_CONTRACT_VERSION` with the pin in `test_metrics_contract_artifact_pins.py` so jobs outside the fresh window get rebuilt plots (`job-plot-artifacts-caching.md` -> Contract bump law).
 2. `cd hpcperfstats/site/frontend && npm ci` (or `npm install`). Confirm lockfile: `slickgrid` 5.x present, no `@bokeh/slickgrid`, `npm audit` clean or documented.
 3. Prefer `sync-bokeh-vendor` + `loadBokehRuntime()` (UMD script tag). Do not reintroduce `import("@bokeh/bokehjs")`, `export *` from `build/js/lib/**`, or Turbopack imports of `bokeh.esm.min.js` in app/smoke - duplicate `base` / missing model registration.
 4. `npm run build` (full export; syncs vendor via `write-site-identity`) -> fix load-path breaks (includes `app/bokeh-playwright-smoke/` for Playwright regression). Production Docker/redeploy uses `npm run build:prod` (`frontend-prod-test-build-boundary.md`). Confirm `out/vendor/bokeh.<content hash>.min.js` (then static copy) exists and is the only Bokeh file there.
