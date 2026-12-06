@@ -65,9 +65,10 @@ Tests: `tests/test_campaign_verify_node.py`.
 `measurement/bin/campaign_joint_node.sh <CLUSTER>` (root, any cwd; `stampede3`, `ls6`, `vista` or `horizon`) reserves each node type once for both campaigns:
 
 1. Relaunches itself under `setsid nohup` and prints the `tail -f` line for `../test_runs/joint/<host>/joint.log`, so a dropped session does not stop the visit.
-2. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node, and an allocation below 18 h (x86_64) or 21 h (aarch64).
-3. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the allocation still covers the overhead run, and with `HPCS_COMMIT=<SHA>` set it stops before the build unless the pulled `HEAD` matches.
-4. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
+2. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_RELEASE` (default `2.v31fit`) sets the Release of both RPMs.
+3. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node, and an allocation below 18 h (x86_64) or 21 h (aarch64).
+4. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the allocation still covers the overhead run, and with `HPCS_COMMIT=<SHA>` set it stops before the build unless the pulled `HEAD` matches.
+5. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
 
 After the overhead run, `measurement/bin/campaign_post_node.sh` (root) runs `counter_rotation_check.sh` with the daemon stopped (`--daemon-rows` on x86_64 when the script offers it), then packs the run directory, the rotation report, the joint logs and this visit's correctness reports into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
 It prints the `scp` command; copy the archive as your own user.
