@@ -60,7 +60,10 @@ TREE_SCRIPTS = {
         'if [ -n "${SKIP_INSTALL:-}" ] && [ -n "${KILL_FULL:-}" ]; then kill -TERM "$PPID"; fi; '
         'if [ -n "${SKIP_INSTALL:-}" ]; then exit "${FULL_RC:-0}"; fi; '
         'if [ -n "${WRITE_JSON:-}" ]; then mkdir -p "$REPORT_DIR"; '
-        'printf \'%s\' "$WRITE_JSON" >"$REPORT_DIR/correctness_c317-001_x.json"; fi; '
+        'printf \'%s\' "$WRITE_JSON" >"$REPORT_DIR/correctness_c317-001_x.json"; '
+        # Whole-second mtime: a report written in the same second as the start marker
+        # (i618-141 make check 2026-12-06) must still be picked up.
+        'touch -d "@$(date +%s)" "$REPORT_DIR/correctness_c317-001_x.json"; fi; '
         'exit "${VERIFY_RC:-0}"'),
     "canary_gemm_load.sh": "true",
 }

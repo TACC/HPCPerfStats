@@ -114,7 +114,8 @@ verify_run() {
   R=$PWD/../test_runs/monitor
   mkdir -p "$L"
   rm -f "$L/prep.log" "$L/verify.log"
-  touch "$L/start"
+  # One second back: find -newer is strict, so a report from the same second still counts.
+  touch -d "@$(($(date +%s) - 1))" "$L/start"
   echo "== 2. verify start $(date -u +%FT%TZ)"
   timeout 1800 "./scripts/${prep}" --debug-build >"$L/prep.log" 2>&1
   PRC=$?
