@@ -52,6 +52,48 @@ RUN /bin/bash -o pipefail -c "\
     mkdir -p /tmp/frontend-static && \
     cp -a hpcperfstats/site/hpcperfstats_site/static/frontend/. /tmp/frontend-static/"
 
+# Dependency slices of pyproject.toml, copied into python-build.
+FROM debian:trixie-20261123-slim AS python-requirements
+RUN /bin/bash -o pipefail -c "apt-get update -y \
+  && apt-get install -y --no-install-recommends python3 \
+  && rm -rf /var/lib/apt/lists/*"
+WORKDIR /home/hpcperfstats
+COPY pyproject.toml ./
+
+# 1) Requirements slices from pyproject (no pip).
+# Split mkl-src: numpy first, then numexpr (VML via site.cfg), then pandas.
+# Under --no-build-isolation, numexpr setup.py imports numpy during metadata.
+RUN /bin/bash -o pipefail -c '\
+  set -euo pipefail; \
+  python3 -c "import re, tomllib; from pathlib import Path; \
+    n = lambda d: re.split(r\"[=<>~;!@[ ]\", d, maxsplit=1)[0].strip().lower(); \
+    proj = tomllib.loads(Path(\"pyproject.toml\").read_text())[\"project\"]; \
+    deps = proj[\"dependencies\"]; \
+    build = proj[\"optional-dependencies\"][\"image-build\"]; \
+    build_names = {n(d) for d in build}; \
+    assert {\"mkl\", \"mkl-devel\", \"meson-python\", \"meson\", \"ninja\", \"cython\", \"setuptools\", \"versioneer\"} <= build_names, build_names; \
+    src_names = {\"numpy\", \"numexpr\", \"pandas\", \"brotli\"}; \
+    src = [d for d in deps if n(d) in src_names]; \
+    assert src_names <= {n(d) for d in src}, src_names - {n(d) for d in src}; \
+    rest = [d for d in deps if n(d) not in src_names]; \
+    numpy_reqs = [d for d in src if n(d) == \"numpy\"]; \
+    numexpr_reqs = [d for d in src if n(d) == \"numexpr\"]; \
+    pandas_reqs = [d for d in src if n(d) == \"pandas\"]; \
+    brotli_reqs = [d for d in src if n(d) == \"brotli\"]; \
+    assert brotli_reqs, \"brotli missing from project.dependencies\"; \
+    after_numpy = numexpr_reqs + pandas_reqs; \
+    assert numpy_reqs and numexpr_reqs and pandas_reqs, (numpy_reqs, numexpr_reqs, pandas_reqs); \
+    Path(\"/tmp/requirements.txt\").write_text(\"\\n\".join(deps) + \"\\n\"); \
+    Path(\"/tmp/requirements-rest.txt\").write_text(\"\\n\".join(rest) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-src.txt\").write_text(\"\\n\".join(src) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-numpy.txt\").write_text(\"\\n\".join(numpy_reqs) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-numexpr.txt\").write_text(\"\\n\".join(numexpr_reqs) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-pandas.txt\").write_text(\"\\n\".join(pandas_reqs) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-brotli.txt\").write_text(\"\\n\".join(brotli_reqs) + \"\\n\"); \
+    Path(\"/tmp/requirements-mkl-after-numpy.txt\").write_text(\"\\n\".join(after_numpy) + \"\\n\"); \
+    Path(\"/tmp/requirements-build.txt\").write_text(\"\\n\".join(build) + \"\\n\"); \
+    Path(\"/tmp/requirements-backend.txt\").write_text(\"\\n\".join(tomllib.loads(Path(\"pyproject.toml\").read_text())[\"build-system\"][\"requires\"]) + \"\\n\")"'
+
 # Build both CPython 3.14.10 ABIs + jemalloc + native libmpdec/libffi on Debian trixie.
 # -march=native: build on the prod host that runs the image (same as MKL stack).
 # GIL: --without-mimalloc so jemalloc owns process + object-arena malloc.
@@ -404,41 +446,9 @@ WORKDIR /home/hpcperfstats
 
 # Dual-ABI pip/MKL stack (moved from runtime): image-build -> MKL source
 # numpy/numexpr/pandas -> rest wheels. Source builds also force-link jemalloc.
-COPY pyproject.toml ./
-
-# 1) Requirements slices from pyproject (no pip).
-# Split mkl-src: numpy first, then numexpr (VML via site.cfg), then pandas.
-# Under --no-build-isolation, numexpr setup.py imports numpy during metadata.
-RUN /bin/bash -o pipefail -c '\
-  set -euo pipefail; \
-  python3 -c "import re, tomllib; from pathlib import Path; \
-    n = lambda d: re.split(r\"[=<>~;!@[ ]\", d, maxsplit=1)[0].strip().lower(); \
-    proj = tomllib.loads(Path(\"pyproject.toml\").read_text())[\"project\"]; \
-    deps = proj[\"dependencies\"]; \
-    build = proj[\"optional-dependencies\"][\"image-build\"]; \
-    build_names = {n(d) for d in build}; \
-    assert {\"mkl\", \"mkl-devel\", \"meson-python\", \"meson\", \"ninja\", \"cython\", \"setuptools\", \"versioneer\"} <= build_names, build_names; \
-    src_names = {\"numpy\", \"numexpr\", \"pandas\", \"brotli\"}; \
-    src = [d for d in deps if n(d) in src_names]; \
-    assert src_names <= {n(d) for d in src}, src_names - {n(d) for d in src}; \
-    rest = [d for d in deps if n(d) not in src_names]; \
-    numpy_reqs = [d for d in src if n(d) == \"numpy\"]; \
-    numexpr_reqs = [d for d in src if n(d) == \"numexpr\"]; \
-    pandas_reqs = [d for d in src if n(d) == \"pandas\"]; \
-    brotli_reqs = [d for d in src if n(d) == \"brotli\"]; \
-    assert brotli_reqs, \"brotli missing from project.dependencies\"; \
-    after_numpy = numexpr_reqs + pandas_reqs; \
-    assert numpy_reqs and numexpr_reqs and pandas_reqs, (numpy_reqs, numexpr_reqs, pandas_reqs); \
-    Path(\"/tmp/requirements.txt\").write_text(\"\\n\".join(deps) + \"\\n\"); \
-    Path(\"/tmp/requirements-rest.txt\").write_text(\"\\n\".join(rest) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-src.txt\").write_text(\"\\n\".join(src) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-numpy.txt\").write_text(\"\\n\".join(numpy_reqs) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-numexpr.txt\").write_text(\"\\n\".join(numexpr_reqs) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-pandas.txt\").write_text(\"\\n\".join(pandas_reqs) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-brotli.txt\").write_text(\"\\n\".join(brotli_reqs) + \"\\n\"); \
-    Path(\"/tmp/requirements-mkl-after-numpy.txt\").write_text(\"\\n\".join(after_numpy) + \"\\n\"); \
-    Path(\"/tmp/requirements-build.txt\").write_text(\"\\n\".join(build) + \"\\n\"); \
-    Path(\"/tmp/requirements-backend.txt\").write_text(\"\\n\".join(tomllib.loads(Path(\"pyproject.toml\").read_text())[\"build-system\"][\"requires\"]) + \"\\n\")"'
+# Buildah keys COPY --from on content, so pyproject.toml edits outside the
+# dependency tables (ruff, pytest, packaging) keep every layer below cached.
+COPY --from=python-requirements /tmp/requirements*.txt /tmp/
 
 # 2) GIL image-build wheels only (MKL + toolchain).
 RUN /bin/bash -o pipefail -c '\

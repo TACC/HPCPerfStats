@@ -391,7 +391,7 @@ def test_writer_run_payload_executes_against_real_pyproject(
   """Extract and exec the tomllib writer so quoting regressions fail on host."""
   base = _stage_body(
     (_repo_root() / "services-conf" / "pipeline_web.Dockerfile").read_text(),
-    "python-build",
+    "python-requirements",
   )
   runs = _run_instructions(base)
   writer = next(

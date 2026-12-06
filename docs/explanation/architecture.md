@@ -170,7 +170,8 @@ The rebuild scripts call `podman build` and then `podman-compose up --no-build`,
 - Linking is Clang ThinLTO with `lld` and the LLVM binutils; the flags are dropped for `./configure` probes only.
 - CPython is built twice (GIL and free-threaded) with `--enable-optimizations` and `--with-lto`, and jemalloc is force-linked.
 - Build stages keep compilers out of the runtime images: `python-build` and `codon-build` compile under `/opt`, `hpcperfstats-base` copies only those prefixes onto `debian:trixie-slim`, and `proxy` and `hpcperfstats-db` copy their prefixes from a build stage onto a bare Alpine image.
-- Layers run from slowest to fastest changing: native libraries, then CPython, then the pip layers keyed on `pyproject.toml`, and the full source copy last, installed with `pip install --no-deps .`.
+- Layers run from slowest to fastest changing: native libraries, then CPython, then the pip layers, and the full source copy last, installed with `pip install --no-deps .`.
+  The pip layers are keyed on the dependency lists the `python-requirements` stage extracts from `pyproject.toml`, not on the whole file, so ruff, pytest or packaging edits there do not rebuild them.
   The `frontend-builder` stage copies `package.json` and `package-lock.json` and runs `npm ci` before it copies the frontend source.
 - Each native build strips its ELF files, and the image build removes build-only Python packages, static archives and the Rust toolchain, failing when unstripped files remain.
 - `./scripts/rebuild_pipeline.sh` builds the `hpcperfstats-pipeline-refresh` stage, which reuses the live SPA export instead of running npm.

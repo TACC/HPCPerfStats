@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -33,8 +34,7 @@ def test_python_build_layers_python_deps_on_pyproject():
   ).read_text()
   build = _stage_body(dockerfile, "python-build")
 
-  assert re.search(r"COPY pyproject\.toml \./", build)
-  assert "tomllib" in build
+  assert "COPY --from=python-requirements /tmp/requirements" in build
   assert "-r /tmp/requirements-build.txt" in build
   assert "--constraint /tmp/requirements-mkl-src.txt" in build
   assert "-r /tmp/requirements-mkl-numpy.txt" in build
@@ -43,9 +43,68 @@ def test_python_build_layers_python_deps_on_pyproject():
   assert "-r /tmp/requirements-rest.txt" in build
   assert "shlex.quote" not in build
 
-  pyproject_copy_pos = build.index("pyproject.toml")
+  slices_copy_pos = build.index("COPY --from=python-requirements")
   build_install_pos = build.index("-r /tmp/requirements-build.txt")
-  assert pyproject_copy_pos < build_install_pos
+  assert slices_copy_pos < build_install_pos
+
+
+def _requirements_writer_payload() -> str:
+  """Return the python3 -c payload of the python-requirements writer RUN."""
+  stage = _stage_body(
+    (_repo_root() / "services-conf" / "pipeline_web.Dockerfile").read_text(),
+    "python-requirements",
+  )
+  match = re.search(r'python3 -c "(.*?)"\'$', stage, flags=re.DOTALL | re.M)
+  assert match, "writer python3 -c payload not found"
+  return match.group(1).encode("utf-8").decode("unicode_escape")
+
+
+def _run_writer(payload: str, pyproject: str, workdir: Path) -> dict[str, str]:
+  workdir.mkdir()
+  (workdir / "pyproject.toml").write_text(pyproject)
+  out = workdir / "out"
+  out.mkdir()
+  payload = payload.replace("/tmp/requirements", str(out / "requirements"))
+  cwd = Path.cwd()
+  os.chdir(workdir)
+  try:
+    exec(compile(payload, "<dockerfile-writer>", "exec"), {})
+  finally:
+    os.chdir(cwd)
+  return {p.name: p.read_text() for p in sorted(out.iterdir())}
+
+
+def test_pyproject_tool_edits_do_not_bust_python_build_cache(tmp_path):
+  """Lint, pytest or packaging edits to pyproject.toml keep python-build cached.
+
+  Regression: python-build ran ``COPY pyproject.toml`` before the dual-ABI
+  MKL source build, so every ruff/pytest/setuptools table edit rebuilt both
+  pip stacks. The file is now sliced in python-requirements and python-build
+  copies only the slices, which Buildah keys on content: python-requirements
+  copies pyproject.toml and nothing else, python-build never copies it, and
+  the slices stay byte-identical when only a [tool.*] table changes.
+  """
+  dockerfile = (
+    _repo_root() / "services-conf" / "pipeline_web.Dockerfile"
+  ).read_text()
+  slices = _stage_body(dockerfile, "python-requirements")
+  assert re.findall(r"^COPY .*$", slices, flags=re.MULTILINE) == [
+    "COPY pyproject.toml ./"
+  ]
+  assert "pyproject.toml" not in re.sub(
+    r"^\s*#.*$", "", _stage_body(dockerfile, "python-build"), flags=re.M
+  )
+
+  payload = _requirements_writer_payload()
+  pyproject = (_repo_root() / "pyproject.toml").read_text()
+  baseline = _run_writer(payload, pyproject, tmp_path / "baseline")
+  tool_edit = _run_writer(
+    payload,
+    pyproject + '\n[tool.hps-cache-probe]\nexclude = ["x"]\n',
+    tmp_path / "tool_edit",
+  )
+  assert "requirements-build.txt" in baseline
+  assert tool_edit == baseline
 
 
 def test_python_build_gil_pip_invokes_via_python3_m():
@@ -170,7 +229,7 @@ def test_python_build_cython_path_matches_abi_prefix():
     "python-build",
   )
   gil = build[
-    build.index("COPY pyproject.toml") : build.index(
+    build.index("COPY --from=python-requirements") : build.index(
       "/opt/python3.14t/bin/python3.14t -m pip install --no-cache-dir --upgrade pip"
     )
   ]
