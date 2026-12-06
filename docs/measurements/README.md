@@ -7,6 +7,7 @@ Measurement records that a paper or report cites. Raw run logs stay under `test_
 | `monitor_overhead_stampede3_spr_2026-08-14.md` | Historical record: pidstat 10 s × 60 on one Stampede3 SPR node (CPU only). Kept as-is; superseded for new numbers by the overhead profile below. |
 | `hpcperfstatsd_pidstat_c512-122_stampede3_spr_2026-08-14.txt` | Raw pidstat output for that record. |
 | `monitor_overhead_campaign_v31_2026-11-26.md` | Campaign summary: monitor 3.1 overhead profiles on 12 node types (daemon CPU, CPU counter rotation, counterfactual checks, other perf-counter users), with limits and citation wording. |
+| `flop_weight_check_intel_2026-12-05.md` | Correctness record: the Intel `cpu_counter_mode fit` FLOP-weight events match a reference GEMM (ratio 1.000) on one SKX, ICX and SPR node, scalar through AVX-512. |
 | `overhead_profile/` | One directory per node of that campaign, the cross-node tables (`profiles.md` / `.csv` / `.tex`) and the comparability report (`campaign_v31_compare.md`). |
 
 Kept current by `.claude/rules/monitor/monitor-measurement-records.md`: every new or rerun
