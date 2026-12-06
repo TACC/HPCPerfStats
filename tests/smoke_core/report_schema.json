@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hpcperfstats.invalid/sync_smoke/report.schema.json",
-  "title": "sync_smoke tier report",
+  "$id": "https://hpcperfstats.invalid/smoke_core/report.schema.json",
+  "title": "pipeline daemon smoke tier report (sync, listend, metrics)",
   "type": "object",
   "required": ["schema_version", "meta", "summary", "findings", "components"],
   "additionalProperties": false,
@@ -12,11 +12,13 @@
       "required": [
         "tier", "deploy_id", "deploy_kind", "deploy_kind_tiers", "started_at",
         "capture_end", "analyzed_at", "now_flag", "web_build", "pipeline_build",
-        "tier_dir", "prev_tier_dir", "log_lines", "sync_lines",
-        "unparsed_lines", "log_first", "log_last", "indicators", "group_e",
-        "restarted", "checks_run"
+        "tier_dir", "prev_tier_dir", "log_lines", "unparsed_lines",
+        "log_first", "log_last", "restarted", "checks_run"
       ],
       "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z]+_lines$": {"type": "integer", "minimum": 0}
+      },
       "properties": {
         "tier": {"enum": ["t0", "t1", "t2"]},
         "deploy_id": {"type": "string"},
@@ -30,9 +32,6 @@
         "pipeline_build": {"type": ["string", "null"]},
         "tier_dir": {"type": "string"},
         "prev_tier_dir": {"type": ["string", "null"]},
-        "log_lines": {"type": "integer", "minimum": 0},
-        "sync_lines": {"type": "integer", "minimum": 0},
-        "unparsed_lines": {"type": "integer", "minimum": 0},
         "log_first": {"oneOf": [{"$ref": "#/$defs/iso"}, {"type": "null"}]},
         "log_last": {"oneOf": [{"$ref": "#/$defs/iso"}, {"type": "null"}]},
         "indicators": {
@@ -67,6 +66,12 @@
             "covered": {"type": "integer", "minimum": 0},
             "missing": {"type": "array", "items": {"type": "string"}}
           }
+        },
+        "trend": {
+          "description": "Optional. Flat name -> number or string: fail and warn counts, failing_new / failing_resolved / failing_persisting (space-joined finding ids against the previous tier's report), previous_tier (t0, t1 or none), restarts, previous_exit and the daemon's census *_total counters (plus DaemonAnalyzer.trend_tokens). The digest (tests/check_deploy_smoke.sh) prints it T0 -> T1 -> T2.",
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+          "additionalProperties": {"type": ["number", "string"]}
         }
       }
     },
@@ -82,7 +87,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {"type": "string"},
-          "kind": {"enum": ["role", "external_role", "job_kind", "stage", "subsystem"]},
+          "kind": {"type": "string", "pattern": "^[a-z_]+$"},
           "findings": {"type": "integer", "minimum": 0},
           "worst": {"enum": ["fail", "warn", "info", "skipped", "n/a", null]}
         }

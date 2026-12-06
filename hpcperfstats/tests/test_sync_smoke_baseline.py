@@ -21,8 +21,9 @@ from hpcperfstats.tests.test_sync_smoke_tiers import BASE, census, make_ctx
 
 # isort: off
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
-from sync_smoke import baseline as B
+from smoke_core import baseline as B
 from sync_smoke import suite as S
+from sync_smoke.profile import PROFILE
 # isort: on
 
 DEPLOY_ID = "20261130T062431Z-90722294517c"
@@ -52,7 +53,7 @@ def tier_dir(root: Path, deploy_id: str = DEPLOY_ID) -> Path:
 )
 def test_deploy_id_shape(tmp_path, deploy_id, ok):
   d = tier_dir(tmp_path)
-  out = B.check_deploy_id(deploy_id, d)
+  out = B.check_deploy_id(deploy_id, d, PROFILE)
   assert (out == []) is ok
   if not ok:
     assert out[0].severity == "fail" and out[0].layer == "harness"
@@ -61,7 +62,7 @@ def test_deploy_id_shape(tmp_path, deploy_id, ok):
 
 def test_deploy_id_must_name_the_deploy_dir(tmp_path):
   d = tier_dir(tmp_path, "20261201T000000Z-aaaaaaaaaaaa")
-  (f,) = B.check_deploy_id(DEPLOY_ID, d)
+  (f,) = B.check_deploy_id(DEPLOY_ID, d, PROFILE)
   assert f.severity == "warn"
 
 
@@ -70,7 +71,7 @@ def test_modes_ok(tmp_path):
   for name in (B.LOG_NAME, B.FACTS_NAME):
     (d / name).write_text("x")
     os.chmod(d / name, 0o600)
-  (f,) = B.check_modes(d)
+  (f,) = B.check_modes(d, PROFILE)
   assert (f.severity, f.tags) == ("info", [])
   assert "0700" in f.message
 
@@ -80,7 +81,7 @@ def test_modes_tighten_wrapper_files(tmp_path):
   for name in (B.LOG_NAME, B.FACTS_NAME, B.CAPTURE_END_NAME):
     (d / name).write_text("1")
     os.chmod(d / name, 0o644)
-  (f,) = B.check_modes(d)
+  (f,) = B.check_modes(d, PROFILE)
   assert f.severity == "info" and "facts.json=0o644" in f.message
   assert {mode(d / n) for n in (B.LOG_NAME, B.FACTS_NAME)} == {0o600}
 
@@ -88,18 +89,18 @@ def test_modes_tighten_wrapper_files(tmp_path):
 def test_modes_loose_dir_warns_and_is_fixed(tmp_path):
   d = tier_dir(tmp_path)
   os.chmod(d.parent, 0o755)
-  (f,) = B.check_modes(d)
+  (f,) = B.check_modes(d, PROFILE)
   assert f.severity == "warn"
   assert mode(d.parent) == 0o700 and mode(d) == 0o700
 
 
 def test_modes_missing_dir_or_symlink_fails(tmp_path):
-  (f,) = B.check_modes(tmp_path / "nope" / "sync_t0")
+  (f,) = B.check_modes(tmp_path / "nope" / "sync_t0", PROFILE)
   assert (f.severity, f.layer) == ("fail", "harness")
   d = tier_dir(tmp_path)
   (tmp_path / "real.log").write_text("x")
   (d / B.LOG_NAME).symlink_to(tmp_path / "real.log")
-  (f,) = B.check_modes(d)
+  (f,) = B.check_modes(d, PROFILE)
   assert f.severity == "fail" and "symlink" in f.message
 
 
@@ -168,6 +169,7 @@ def test_detect_restart(kw, want):
     "uptimes": [1000.0, 1060.0],
     "boot_ready_seen": False,
     "slack_s": 2.0,
+    "daemon": "sync_timedb",
   }
   args.update(kw)
   got = B.detect_restart(**args)
@@ -181,6 +183,7 @@ def test_detect_restart_t0_and_no_previous():
     "uptimes": [1.0],
     "boot_ready_seen": True,
     "slack_s": 2.0,
+    "daemon": "sync_timedb",
   }
   assert (
     B.detect_restart(tier="t0", prev_summary=summary_at(), **common) is None
@@ -205,7 +208,11 @@ def test_rebaseline_on_restart_uses_this_window():
 def test_main_start_unix():
   row = {"role": "main", "jid_run": False, "start_unix": 5.0}
   jid = {"role": "main", "jid_run": True, "start_unix": 9.0}
-  assert B.main_start_unix({"processes": {"sync_timedb": [row, jid]}}) == 5.0
-  assert B.main_start_unix({"processes": {"sync_timedb": [row, row]}}) is None
-  assert B.main_start_unix({"processes": {"skipped": "x"}}) is None
-  assert B.main_start_unix(None) is None
+
+  def start(facts: dict | None) -> float | None:
+    return B.main_start_unix(facts, PROFILE)
+
+  assert start({"processes": {"sync_timedb": [row, jid]}}) == 5.0
+  assert start({"processes": {"sync_timedb": [row, row]}}) is None
+  assert start({"processes": {"skipped": "x"}}) is None
+  assert start(None) is None

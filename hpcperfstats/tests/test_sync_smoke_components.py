@@ -24,7 +24,10 @@ from hpcperfstats.tests.test_sync_smoke_tiers import make_ctx
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
 from site_smoke.finding import Finding
 from site_smoke.report import compute_exit
+from smoke_core import registry as R
+from smoke_core.checks import CheckSpec, select_checks, selected_ids
 from sync_smoke import components as C
+from sync_smoke.profile import PROFILE
 from sync_smoke import tiers as T
 from sync_smoke.invariants import INVARIANT_IDS
 from sync_smoke.signatures import SIGNATURES
@@ -77,14 +80,14 @@ def test_every_component_has_checks_or_na_reasons(comp):
   for field in ("progress", "stall", "incorrect"):
     value = getattr(comp, field)
     if isinstance(value, str):
-      assert value.startswith(C.NA_PREFIX) and len(value) > len(C.NA_PREFIX)
+      assert value.startswith(R.NA_PREFIX) and len(value) > len(R.NA_PREFIX)
     else:
       assert value, f"{comp.name}.{field} is empty"
       assert set(value) <= known, f"{comp.name}: no check function {value}"
   assert comp.check_ids
 
 
-def _spec_for(check_id: str) -> T.CheckSpec:
+def _spec_for(check_id: str) -> CheckSpec:
   if check_id in INVARIANT_IDS:
     return next(s for s in T.CHECKS if s.id == "SYNC-INVARIANT")
   return next(s for s in T.CHECKS if s.id == check_id)
@@ -95,7 +98,7 @@ def test_every_component_check_evaluates_it_on_empty_input(comp):
   for check_id in comp.check_ids:
     spec = _spec_for(check_id)
     findings = spec.fn(make_ctx(tier=spec.tiers[0]))
-    C.attach_covers(findings)
+    R.attach_covers(findings, PROFILE)
     assert any(comp.name in f.covers for f in findings), (comp.name, check_id)
 
 
@@ -105,10 +108,15 @@ def test_signature_stalls_and_forbidden_lines_have_checks():
       assert f"SYNC-{sig.id}" in T.CHECK_IDS
 
 
+def _required(tier: str) -> list[str]:
+  ids = selected_ids(select_checks(T.CHECKS, tier))
+  return R.required_components(ids, PROFILE)
+
+
 def test_coverage_gate_silent_component_is_exit_3():
-  required = C.required_components(T.selected_ids(T.select_checks("t0")))
+  required = _required("t0")
   assert "role:main" in required and "kind:append" in required
-  gaps = C.coverage_findings([], required)
+  gaps = R.coverage_findings([], required, PROFILE)
   assert {f.id for f in gaps} >= {"SYNC-COVERAGE-ROLE-MAIN"}
   assert all(f.layer == "harness" and f.severity == "fail" for f in gaps)
   assert compute_exit(gaps, harness_error=bool(gaps)) == 3
@@ -117,13 +125,14 @@ def test_coverage_gate_silent_component_is_exit_3():
 def test_coverage_gate_counts_na_and_skipped():
   na = Finding("SYNC-X", "n/a", "data", "real-data", covers=["role:main"])
   sk = Finding("SYNC-Y", "skipped", "data", "real-data", covers=["stage:seal"])
-  assert C.coverage_findings([na, sk], ["role:main", "stage:seal"]) == []
+  required = ["role:main", "stage:seal"]
+  assert R.coverage_findings([na, sk], required, PROFILE) == []
   assert compute_exit([na], harness_error=False) == 0
 
 
 def test_required_components_follow_the_tier_selection():
-  t0 = set(C.required_components(T.selected_ids(T.select_checks("t0"))))
-  t1 = set(C.required_components(T.selected_ids(T.select_checks("t1"))))
+  t0 = set(_required("t0"))
+  t1 = set(_required("t1"))
   assert "subsystem:shutdown-drain" in t0
   assert "subsystem:shutdown-drain" not in t1
   assert "subsystem:quarantine" in t1
@@ -140,15 +149,16 @@ def test_known_issue_downgrades_until_expiry():
     "real-data",
     message="codon parse_file failed x3",
   )
-  (before,) = C.apply_known_issues([f], date(2027, 1, 31))
-  assert before.severity == "info" and C.KNOWN_ISSUE_TAG in before.tags
-  (after,) = C.apply_known_issues([f], date(2027, 2, 1))
-  assert after.severity == "warn" and C.KNOWN_ISSUE_EXPIRED_TAG in after.tags
+  (before,) = R.apply_known_issues([f], date(2027, 1, 31), C.KNOWN_ISSUES)
+  assert before.severity == "info" and R.KNOWN_ISSUE_TAG in before.tags
+  (after,) = R.apply_known_issues([f], date(2027, 2, 1), C.KNOWN_ISSUES)
+  assert after.severity == "warn" and R.KNOWN_ISSUE_EXPIRED_TAG in after.tags
   other = Finding("SYNC-CODON", "warn", "data", "real-data", message="respawn")
-  assert C.apply_known_issues([other], date(2026, 12, 1)) == [other]
+  day = date(2026, 12, 1)
+  assert R.apply_known_issues([other], day, C.KNOWN_ISSUES) == [other]
 
 
-def _ack(**kw: object) -> C.Acknowledgement:
+def _ack(**kw: object) -> R.Acknowledgement:
   base = {
     "host": "hpcperfstats01",
     "finding_id": "SYNC-INTEGRITY",
@@ -156,7 +166,7 @@ def _ack(**kw: object) -> C.Acknowledgement:
     "reason": "no copy left",
     "expires": date(2027, 1, 31),
   }
-  return C.Acknowledgement(**{**base, **kw})
+  return R.Acknowledgement(**{**base, **kw})
 
 
 def _integrity(days: list[str]) -> Finding:
@@ -173,20 +183,36 @@ def _integrity(days: list[str]) -> Finding:
 def test_acknowledged_items_only_downgrade_until_expiry():
   acks = (_ack(), _ack(item="2026-07-21"))
   f = _integrity(["2026-07-06", "2026-07-21"])
-  (g,) = C.apply_acknowledged([f], "hpcperfstats01", date(2027, 1, 31), acks)
-  assert g.severity == "info" and C.ACKNOWLEDGED_TAG in g.tags
+  (g,) = R.apply_acknowledged([f], "hpcperfstats01", date(2027, 1, 31), acks)
+  assert g.severity == "info" and R.ACKNOWLEDGED_TAG in g.tags
   assert "2026-07-06 until 2027-01-31: no copy left" in g.message
-  (h,) = C.apply_acknowledged([f], "hpcperfstats01", date(2027, 2, 1), acks)
-  assert h.severity == "fail" and C.ACKNOWLEDGED_EXPIRED_TAG in h.tags
+  (h,) = R.apply_acknowledged([f], "hpcperfstats01", date(2027, 2, 1), acks)
+  assert h.severity == "fail" and R.ACKNOWLEDGED_EXPIRED_TAG in h.tags
   assert h.actual == ["2026-07-06", "2026-07-21"]
 
 
 def test_unacknowledged_item_keeps_the_finding_failing():
   f = _integrity(["2026-07-06", "2026-09-01"])
   day = date(2026, 12, 2)
-  (g,) = C.apply_acknowledged([f], "hpcperfstats01", day, (_ack(),))
+  (g,) = R.apply_acknowledged([f], "hpcperfstats01", day, (_ack(),))
   assert g.severity == "fail" and g.actual == ["2026-09-01"]
   assert "acknowledged: 2026-07-06" in g.message
+
+
+def test_partly_expired_acknowledgement_keeps_the_expired_tag():
+  acks = (_ack(), _ack(item="2026-07-21", expires=date(2026, 12, 1)))
+  f = _integrity(["2026-07-06", "2026-07-21"])
+  (g,) = R.apply_acknowledged([f], "hpcperfstats01", date(2026, 12, 2), acks)
+  assert g.severity == "fail" and g.actual == ["2026-07-21"]
+  assert R.ACKNOWLEDGED_EXPIRED_TAG in g.tags
+
+
+def test_live_acknowledgement_of_an_absent_item_does_not_mask_expiry():
+  acks = (_ack(), _ack(item="2026-07-21", expires=date(2026, 12, 1)))
+  f = _integrity(["2026-07-21"])
+  (g,) = R.apply_acknowledged([f], "hpcperfstats01", date(2026, 12, 2), acks)
+  assert g.severity == "fail" and g.message == f.message
+  assert R.ACKNOWLEDGED_EXPIRED_TAG in g.tags
 
 
 @pytest.mark.parametrize(
@@ -199,7 +225,7 @@ def test_unacknowledged_item_keeps_the_finding_failing():
 )
 def test_acknowledgement_needs_its_host_and_finding(host, fid):
   f = replace(_integrity(["2026-07-06"]), id=fid)
-  assert C.apply_acknowledged([f], host, date(2026, 12, 2), (_ack(),)) == [f]
+  assert R.apply_acknowledged([f], host, date(2026, 12, 2), (_ack(),)) == [f]
 
 
 def test_acknowledgement_matches_shard_rows_by_day_and_fqdn_host():
@@ -218,12 +244,12 @@ def test_acknowledgement_matches_shard_rows_by_day_and_fqdn_host():
     item="2023-05-08",
   )
   host = "hpcperfstats02.tacc.utexas.edu"
-  (g,) = C.apply_acknowledged([f], host, date(2026, 12, 2), (ack,))
+  (g,) = R.apply_acknowledged([f], host, date(2026, 12, 2), (ack,))
   assert g.severity == "info"
 
 
 def test_committed_acknowledged_file_loads_and_is_sorted():
-  acks = C.load_acknowledged()
+  acks = R.load_acknowledged(C.ACKNOWLEDGED_PATH)
   assert acks, "seeded with the pre-existing operator-action items"
   keys = [(a.host, a.finding_id, a.item) for a in acks]
   assert keys == sorted(set(keys))
@@ -245,7 +271,7 @@ def test_malformed_acknowledged_file_raises(tmp_path, doc):
   path = tmp_path / "acknowledged.json"
   path.write_text(doc)
   with pytest.raises(ValueError, match="acknowledged"):
-    C.load_acknowledged(path)
+    R.load_acknowledged(path)
 
 
 def test_known_issue_matches_excerpt_of_codon_lines():
@@ -256,7 +282,7 @@ def test_known_issue_matches_excerpt_of_codon_lines():
   ctx = make_ctx(lines)
   (f,) = T.check_codon(ctx)
   assert f.severity == "warn"
-  (g,) = C.apply_known_issues([f], date(2026, 12, 1))
+  (g,) = R.apply_known_issues([f], date(2026, 12, 1), C.KNOWN_ISSUES)
   assert g.severity == "info"
 
 
@@ -288,13 +314,9 @@ def test_normalize_id_matches_finding_pattern():
 
 DOCTEST_MODULES = (
   "components",
-  "logparse",
   "signatures",
   "tiers",
-  "report",
-  "baseline",
   "invariants",
-  "collect_facts",
   "suite",
   "analyze",
 )

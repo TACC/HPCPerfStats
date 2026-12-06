@@ -1,8 +1,9 @@
-"""Make the ``sync_smoke`` harness importable from host tests.
+"""Make the smoke harness packages importable from host tests.
 
-The harness lives in ``tests/sync_smoke/`` (bind-mounted read-only into the
-analyzer container); host tests import this module first so that
-``import sync_smoke`` resolves to the checkout copy.
+The harness lives in ``tests/sync_smoke/`` and the shared core in
+``tests/smoke_core/`` (both bind-mounted read-only into the analyzer
+container); host tests import this module first so that ``import
+sync_smoke`` and ``import smoke_core`` resolve to the checkout copies.
 
 Attributes:
   CHECKOUT_ROOT (Path): Git checkout root.

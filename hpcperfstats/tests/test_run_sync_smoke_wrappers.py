@@ -1,23 +1,37 @@
 """Host tests for ``tests/run_sync_timedb_smoke.sh`` and ``tests/run_deploy_smoke.sh``.
 
-Each test copies both wrappers and the real ``tests/sync_smoke/suite.py``
-into a throwaway checkout and runs them with a fake ``bin`` directory first
-on ``PATH`` (``podman``, ``systemd-run``, ``systemctl``, ``flock``,
-``sleep``, ``getenforce``, ``id``) and a fake ``tests/run_site_smoke.sh``.
-The ``podman`` stub answers ``ps`` / ``inspect`` / ``logs`` / ``exec`` and,
-for ``podman run``, maps the ``-v`` bind mounts back to host paths: the
-analyzer is faked (it writes a report and prints the contract exit line),
-while ``python3 -m sync_smoke suite`` runs the real ``suite.py`` on the host
+Each test copies the three part wrappers (``run_sync_timedb_smoke.sh``,
+``run_daemon_smoke.sh``, ``run_deploy_smoke.sh``), their shared
+``tests/lib/`` and the real ``tests/sync_smoke/suite.py`` into a throwaway
+checkout and runs them with a fake ``bin`` directory first on ``PATH``
+(``podman``, ``podman-compose``, ``timeout``, ``systemd-run``,
+``systemctl``, ``flock``, ``sleep``, ``getenforce``, ``id``) and a fake
+``tests/run_site_smoke.sh``. The ``podman`` stub answers ``ps`` /
+``inspect`` / ``logs`` / ``exec`` and, for ``podman run``, maps the ``-v``
+bind mounts back to host paths: the sync, listend and metrics analyzers are
+faked (each writes a report and prints its contract exit line), while
+``python3 -m sync_smoke suite`` runs the real ``suite.py`` on the host
 Python. Every stub appends to ``STUB_STATE/order`` so tests can check what
-happened before what (no lock during the T0 wait).
+happened before what (no lock during the T0 wait). The daemon wrapper's own
+tests (``test_run_daemon_smoke.py``) reuse this rig.
 
 Attributes:
   CHECKOUT (Path): Git checkout root.
   IMAGE (str): Pipeline image ID the ``podman inspect`` stub reports.
   WEB_COMMIT (str): Commit in the web container's ``build_identity.json``.
+  DAEMON_PARTS (tuple[str, ...]): Parts after the site part, in run order.
+  LOG_LINES (tuple[str, ...]): Lines the ``podman logs`` stub prints.
+  QUEUE_ROWS (str): ``rabbitmqctl list_queues`` output of the
+    ``podman-compose`` stub.
   _PODMAN_STUB (str): Python source of the ``podman`` stub.
+  _COMPOSE_STUB (str): Python source of the ``podman-compose`` stub.
+  _TIMEOUT_STUB (str): ``/bin/sh`` body of the ``timeout`` stub (fakes a
+    timed-out ``rabbitmqctl`` when asked, else runs the real one).
   _SH_STUBS (dict[str, str]): Other stub command names to ``/bin/sh`` body.
   _SITE_STUB (str): ``/bin/sh`` body of the fake ``run_site_smoke.sh``.
+  _DIGEST_STUB (str): ``/bin/sh`` body of the fake
+    ``check_deploy_smoke.sh`` (writes ``digest.md`` unless
+    ``STUB_DIGEST_FAIL`` is set).
 """
 
 from __future__ import annotations
@@ -38,6 +52,12 @@ import pytest
 CHECKOUT = Path(__file__).resolve().parents[2]
 IMAGE = "0123456789ab" + "d" * 52
 WEB_COMMIT = "c0ffee1234567"
+DAEMON_PARTS = ("sync", "listend", "metrics")
+LOG_LINES = (
+  "2026-11-30T12:00:01.000000000Z [sync_timedb:thread:main] boot",
+  "2026-11-30T12:00:02.000000000Z [rabbitmq-watcher] memory band=ok",
+)
+QUEUE_ROWS = "stats\tquorum\t0\t2\t16\nstats_measure\tquorum\t5\t0\t0\n"
 
 _PODMAN_STUB = r"""
 import json, os, subprocess, sys
@@ -57,12 +77,18 @@ if cmd == "ps":
 elif cmd == "inspect":
   print(os.environ["STUB_STARTED"], os.environ["STUB_IMAGE"])
 elif cmd == "logs":
-  print("2026-11-30T12:00:01.000000000Z [sync_timedb:thread:main] boot")
+  if os.environ.get("STUB_LOGS_RC"):
+    sys.exit(int(os.environ["STUB_LOGS_RC"]))
+  sys.stdout.write(os.environ["STUB_LOG_TEXT"])
 elif cmd == "exec":
   if "cat" in args:
     print('{"commit": "%s", "built_at": "x"}' % os.environ["STUB_WEB_COMMIT"])
   else:
-    sys.stdin.read()
+    stdin = sys.stdin.read()
+    with open(os.path.join(S, "exec_stdin"), "w") as fh:
+      fh.write(stdin)
+    with open(os.path.join(S, "exec_stdins"), "a") as fh:
+      fh.write(json.dumps(stdin) + "\n")
     if os.environ.get("STUB_FACTS_RC", "0") != "0":
       sys.exit(int(os.environ["STUB_FACTS_RC"]))
     print('{"schema_version": 1}')
@@ -85,17 +111,20 @@ elif cmd == "run":
         return src + path[len(dst):]
     return path
   mod = rest.index("-m")
-  sub = rest[mod + 2]
-  tail = [host(a) for a in rest[mod + 3:]]
-  if sub == "analyze":
+  module = rest[mod + 1]
+  if module.endswith("_smoke.analyze") or rest[mod + 2] == "analyze":
+    tag = module.split("_smoke")[0]
+    tail = [host(a) for a in rest[mod + 2:]]
     tier_dir = tail[tail.index("--tier-dir") + 1]
-    if not os.environ.get("STUB_ANALYZE_NO_LINE"):
+    env = lambda k: os.environ.get(f"{k}_{tag.upper()}", os.environ.get(k))
+    if not env("STUB_ANALYZE_NO_LINE"):
       with open(os.path.join(tier_dir, "report.json"), "w") as fh:
         fh.write("{}\n")
-      code = os.environ.get("STUB_ANALYZE_EXIT", "0")
+      code = env("STUB_ANALYZE_EXIT") or "0"
       cdir = rest[rest.index("--tier-dir") + 1]
-      print(f"sync-smoke: exit={code} report={cdir}/report.json")
+      print(f"{tag}-smoke: exit={code} report={cdir}/report.json")
   else:
+    tail = [host(a) for a in rest[mod + 3:]]
     harness = dict((d, s) for d, s in mounts)["/srv/sync_smoke_harness/sync_smoke"]
     code = (
       "import sys; sys.path.insert(0, sys.argv[1]);"
@@ -107,7 +136,31 @@ elif cmd == "run":
     sys.exit(rc)
 """
 
+_COMPOSE_STUB = r"""
+import json, os, sys
+S = os.environ["STUB_STATE"]
+with open(os.path.join(S, "order"), "a") as fh:
+  fh.write("podman-compose\n")
+with open(os.path.join(S, "compose_calls"), "a") as fh:
+  fh.write(json.dumps(sys.argv[1:]) + "\n")
+sys.stdout.write(os.environ["STUB_QUEUE_ROWS"])
+sys.exit(int(os.environ.get("STUB_RMQ_RC", "0")))
+"""
+
+_TIMEOUT_STUB = r"""printf '%s\n' "$*" >>"$STUB_STATE/timeout_calls"
+case " $* " in
+  *" podman-compose "*)
+    if [ -n "${STUB_RMQ_TIMEOUT_RC:-}" ]; then
+      printf 'stats\tquorum\t0\t1\t16\n'
+      exit "$STUB_RMQ_TIMEOUT_RC"
+    fi
+    ;;
+esac
+exec /usr/bin/timeout "$@"
+"""
+
 _SH_STUBS = {
+  "timeout": _TIMEOUT_STUB,
   "id": 'echo "${STUB_UID:-0}"\n',
   "getenforce": 'echo "${STUB_SELINUX:-Disabled}"\n',
   "sleep": 'echo "sleep $*" >>"$STUB_STATE/order"\n',
@@ -131,12 +184,23 @@ _SH_STUBS = {
   ),
 }
 
+_DIGEST_STUB = r"""S="$STUB_STATE"
+echo "digest $*" >>"$S/order"
+printf '%s\n' "$*" >>"$S/digest_calls"
+echo "renderer WARN noise" >&2
+if [ -n "${STUB_DIGEST_FAIL:-}" ]; then exit 3; fi
+echo '# digest' >"test_runs/deploy_smoke/$2/digest.md"
+echo "deploy-smoke-digest: exit=1 deploy_id=$2 digest=test_runs/deploy_smoke/$2/digest.md"
+exit 1
+"""
+
 _SITE_STUB = r"""S="$STUB_STATE"
 echo "site $*" >>"$S/order"
 printf '%s\n' "$*" >>"$S/site_calls"
 if [ -n "${STUB_SITE_NO_LINE:-}" ]; then exit 3; fi
 ts=20261130T121500Z
-mkdir -p "test_runs/site_smoke/$ts"
+mkdir -p "test_runs/site_smoke/$ts/logs"
+echo excerpt >"test_runs/site_smoke/$ts/logs/check.log"
 echo '{"site": true}' >"test_runs/site_smoke/$ts/report.json"
 echo '# site' >"test_runs/site_smoke/$ts/report.md"
 echo "Report: $PWD/test_runs/site_smoke/$ts/report.md"
@@ -183,24 +247,42 @@ class Rig:
     self.root = tmp_path / "checkout"
     tests = self.root / "tests"
     (tests / "sync_smoke").mkdir(parents=True)
-    (tests / "site_smoke").mkdir()
-    for name in ("run_sync_timedb_smoke.sh", "run_deploy_smoke.sh"):
+    for name in ("site_smoke", "smoke_core", "listend_smoke", "metrics_smoke"):
+      (tests / name).mkdir()
+    for name in (
+      "run_sync_timedb_smoke.sh",
+      "run_daemon_smoke.sh",
+      "run_deploy_smoke.sh",
+    ):
       shutil.copy2(CHECKOUT / "tests" / name, tests / name)
+    shutil.copytree(CHECKOUT / "tests" / "lib", tests / "lib")
     for name in ("suite.py", "suite_schema.json"):
       shutil.copy2(
         CHECKOUT / "tests" / "sync_smoke" / name, tests / "sync_smoke"
       )
     for name in ("__init__.py", "__main__.py", "collect_facts.py"):
       (tests / "sync_smoke" / name).write_text("# stub\n")
-    (tests / "site_smoke" / "__init__.py").write_text("# stub\n")
+    for name in ("site_smoke", "smoke_core", "listend_smoke", "metrics_smoke"):
+      (tests / name / "__init__.py").write_text("# stub\n")
+    (tests / "smoke_core" / "collector_base.py").write_text("# base\n")
+    (tests / "smoke_core" / "readonly_db.py").write_text("# readonly\n")
+    for name in ("listend", "metrics"):
+      (tests / f"{name}_smoke" / "analyze.py").write_text("# stub\n")
+      (tests / f"{name}_smoke" / "collect_facts.py").write_text(
+        f"# {name} facts\n"
+      )
     site = tests / "run_site_smoke.sh"
     site.write_text(f"#!/bin/sh\n{_SITE_STUB}")
     site.chmod(0o755)
+    digest = tests / "check_deploy_smoke.sh"
+    digest.write_text(f"#!/bin/sh\n{_DIGEST_STUB}")
+    digest.chmod(0o755)
     self.bin = tmp_path / "bin"
     self.bin.mkdir()
     for name, body in _SH_STUBS.items():
       self._stub(name, f"#!/bin/sh\n{body}")
     self._stub("podman", f"#!{sys.executable}\n{_PODMAN_STUB}")
+    self._stub("podman-compose", f"#!{sys.executable}\n{_COMPOSE_STUB}")
     self.state = tmp_path / "state"
     self.state.mkdir()
     self.keys = tmp_path / "keys"
@@ -214,6 +296,8 @@ class Rig:
       "STUB_IMAGE": IMAGE,
       "STUB_WEB_COMMIT": WEB_COMMIT,
       "STUB_PYTHON": sys.executable,
+      "STUB_LOG_TEXT": "".join(f"{line}\n" for line in LOG_LINES),
+      "STUB_QUEUE_ROWS": QUEUE_ROWS,
       "HPC_SITE_SMOKE_KEY_DIR": str(self.keys),
       "HPC_SITE_SMOKE_LOCK": str(tmp_path / "smoke.lock"),
     }
@@ -335,13 +419,29 @@ class Rig:
     calls = [json.loads(line) for line in self.lines("podman_calls")]
     return [c for c in calls if c[0] == cmd]
 
-  def analyze_argv(self) -> list[str]:
-    """Return the argv of the single analyzer ``podman run``.
+  def analyzer_runs(self, part: str = "sync") -> list[list[str]]:
+    """Return the argv of every analyzer ``podman run`` of one part.
+
+    Args:
+      part (str): ``sync``, ``listend`` or ``metrics``.
+
+    Returns:
+      list[list[str]]: Arguments after ``podman``, in call order.
+    """
+    if part == "sync":
+      return [c for c in self.podman_calls("run") if "analyze" in c]
+    return [c for c in self.podman_calls("run") if f"{part}_smoke.analyze" in c]
+
+  def analyze_argv(self, part: str = "sync") -> list[str]:
+    """Return the argv of the single analyzer ``podman run`` of one part.
+
+    Args:
+      part (str): ``sync``, ``listend`` or ``metrics``.
 
     Returns:
       list[str]: Arguments after ``podman``.
     """
-    runs = [c for c in self.podman_calls("run") if "analyze" in c]
+    runs = self.analyzer_runs(part)
     assert len(runs) == 1, runs
     return runs[0]
 
@@ -443,6 +543,7 @@ def test_sync_capture_and_analyzer_argv(rig: Rig, tmp_path: Path) -> None:
   assert execs == [
     ["exec", "-i", "-u", "hpcperfstats", "p_pipeline_1", "python3", "-I", "-"]
   ]
+  assert (rig.state / "exec_stdin").read_text() == "# base\n# stub\n"
   mount = f"/srv/deploy_smoke/{rig.deploy_id}"
   tests = rig.root.resolve() / "tests"
   assert rig.analyze_argv() == [
@@ -462,6 +563,12 @@ def test_sync_capture_and_analyzer_argv(rig: Rig, tmp_path: Path) -> None:
     f"{tests}/sync_smoke:/srv/sync_smoke_harness/sync_smoke:ro,rbind",
     "-v",
     f"{tests}/site_smoke:/srv/sync_smoke_harness/site_smoke:ro,rbind",
+    "-v",
+    f"{tests}/smoke_core:/srv/sync_smoke_harness/smoke_core:ro,rbind",
+    "-v",
+    f"{tests}/listend_smoke:/srv/sync_smoke_harness/listend_smoke:ro,rbind",
+    "-v",
+    f"{tests}/metrics_smoke:/srv/sync_smoke_harness/metrics_smoke:ro,rbind",
     "-v",
     f"{deploy}:{mount}:rbind",
     IMAGE,
@@ -502,8 +609,7 @@ def test_sync_selinux_enforcing_relabels_binds(
   assert result.returncode == 0, result.stderr
   mounts = [a for a in rig.analyze_argv() if a.startswith("/")]
   assert [m.rsplit(":", 1)[1] for m in mounts if ":" in m] == [
-    "ro,z",
-    "ro,z",
+    *["ro,z"] * 5,
     "z",
   ]
 
@@ -654,13 +760,21 @@ def test_sync_without_pipeline_is_harness_error(
   assert "HARNESS-NO-PIPELINE" in result.stderr
 
 
+@pytest.mark.parametrize(
+  "missing",
+  [
+    "sync_smoke/collect_facts.py",
+    "smoke_core/collector_base.py",
+    "smoke_core/__init__.py",
+  ],
+)
 def test_sync_missing_harness_is_harness_error(
-  rig: Rig, tmp_path: Path
+  rig: Rig, tmp_path: Path, missing: str
 ) -> None:
-  (rig.root / "tests" / "sync_smoke" / "collect_facts.py").unlink()
+  (rig.root / "tests" / missing).unlink()
   result = rig.sync("--tier", "t0", "--deploy-dir", str(tmp_path / "d"))
   assert result.returncode == 3
-  assert "HARNESS-NO-HARNESS" in result.stderr
+  assert f"HARNESS-NO-HARNESS: tests/{missing} missing" in result.stderr
 
 
 # run_deploy_smoke.sh
@@ -697,10 +811,28 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
     "site": True
   }
   assert (deploy / "site_t0" / "report.md").is_file()
+  assert (deploy / "site_t0" / "logs" / "check.log").read_text() == "excerpt\n"
   doc = rig.state_doc()
+  assert doc["schema_version"] == 2
   assert doc["t0"]["status"] == "done"
-  assert doc["t0"]["site"]["report_dir"] == "site_t0"
-  assert doc["t0"]["sync"] == {"exit": 0, "report_dir": "sync_t0"}
+  parts = doc["t0"]["parts"]
+  assert list(parts) == ["site", *DAEMON_PARTS]
+  assert parts["site"] == {
+    "exit": 0,
+    "report_dir": "site_t0",
+    "skipped_reason": None,
+    "source_dir": "test_runs/site_smoke/20261130T121500Z",
+  }
+  for name in DAEMON_PARTS:
+    assert parts[name] == {
+      "exit": 0,
+      "report_dir": f"{name}_t0",
+      "skipped_reason": None,
+      "source_dir": None,
+    }
+    assert (deploy / f"{name}_t0" / "report.json").is_file()
+  md = (deploy / "suite.md").read_text()
+  assert "site=exit=0 sync=exit=0 listend=exit=0 metrics=exit=0" in md
   assert doc["t1"]["status"] == doc["t2"]["status"] == "scheduled"
   assert doc["t1"]["unit"] == f"hpcperfstats-deploy-smoke-{rig.deploy_id}-t1"
   assert f"# Deploy smoke {rig.deploy_id}" in result.stderr
@@ -773,10 +905,12 @@ def test_missing_key_skips_site_part(rig: Rig) -> None:
   result = rig.suite("--from-rebuild", "--now")
   assert result.returncode == 1, result.stderr
   assert not rig.lines("site_calls")
-  doc = rig.state_doc()
-  assert "--mint-only" in doc["t0"]["site"]["skipped_reason"]
-  assert doc["t0"]["sync"]["exit"] == 0
-  rig.analyze_argv()
+  parts = rig.state_doc()["t0"]["parts"]
+  assert "--mint-only" in parts["site"]["skipped_reason"]
+  assert parts["site"]["exit"] is None
+  for name in DAEMON_PARTS:
+    assert parts[name]["exit"] == 0
+    rig.analyze_argv(name)
 
 
 def test_manual_t0_passes_operator_site_options(rig: Rig) -> None:
@@ -785,12 +919,25 @@ def test_manual_t0_passes_operator_site_options(rig: Rig) -> None:
   assert rig.lines("site_calls") == ["--tier deep --profile full --keep 48"]
 
 
-def test_exit_is_max_of_site_and_sync(rig: Rig) -> None:
+@pytest.mark.parametrize(
+  ("exits", "worst"),
+  [
+    ({"SITE": "1", "SYNC": "2", "LISTEND": "0", "METRICS": "0"}, 2),
+    ({"SITE": "0", "SYNC": "0", "LISTEND": "2", "METRICS": "1"}, 2),
+    ({"SITE": "0", "SYNC": "0", "LISTEND": "0", "METRICS": "1"}, 1),
+  ],
+)
+def test_exit_is_worst_part(
+  rig: Rig, exits: dict[str, str], worst: int
+) -> None:
   rig.write_key()
-  result = rig.suite("--now", STUB_SITE_EXIT="1", STUB_ANALYZE_EXIT="2")
-  assert result.returncode == 2
+  env = {f"STUB_ANALYZE_EXIT_{k}": v for k, v in exits.items() if k != "SITE"}
+  result = rig.suite("--now", STUB_SITE_EXIT=exits["SITE"], **env)
+  assert result.returncode == worst
   doc = rig.state_doc()
-  assert (doc["t0"]["site"]["exit"], doc["t0"]["sync"]["exit"]) == (1, 2)
+  got = {k.upper(): str(p["exit"]) for k, p in doc["t0"]["parts"].items()}
+  assert got == exits
+  assert doc["t0"]["exit"] == doc["exit"] == worst
 
 
 def test_site_without_exit_line_is_harness_error(rig: Rig) -> None:
@@ -798,7 +945,89 @@ def test_site_without_exit_line_is_harness_error(rig: Rig) -> None:
   result = rig.suite("--now", STUB_SITE_NO_LINE="1")
   assert result.returncode == 3
   assert "HARNESS-SITE-NO-EXIT" in result.stderr
-  assert rig.state_doc()["t0"]["site"]["exit"] == 3
+  site = rig.state_doc()["t0"]["parts"]["site"]
+  assert (site["exit"], site["report_dir"]) == (3, None)
+
+
+@pytest.mark.parametrize("part", ["listend", "metrics"])
+def test_daemon_part_without_exit_line_is_harness_error_alone(
+  rig: Rig, part: str
+) -> None:
+  rig.write_key()
+  result = rig.suite("--now", **{f"STUB_ANALYZE_NO_LINE_{part.upper()}": "1"})
+  assert result.returncode == 3
+  assert f"{part.upper()}-HARNESS-NO-EXIT" in result.stderr
+  parts = rig.state_doc()["t0"]["parts"]
+  assert parts[part]["exit"] == 3
+  others = [n for n in ("site", *DAEMON_PARTS) if n != part]
+  assert [parts[n]["exit"] for n in others] == [0, 0, 0]
+  for name in DAEMON_PARTS:
+    rig.analyze_argv(name)
+
+
+def test_tier_captures_the_pipeline_log_once_for_every_part(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now")
+  assert result.returncode == 0, result.stderr
+  deploy = (rig.suite_root / rig.deploy_id).resolve()
+  assert rig.podman_calls("logs") == [
+    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"]
+  ]
+  tier_log = deploy / "pipeline_t0.log"
+  assert tier_log.stat().st_mode & 0o777 == 0o600
+  end = (deploy / "pipeline_t0.log_capture_end").read_text()
+  for name in DAEMON_PARTS:
+    tier = deploy / f"{name}_t0"
+    assert (tier / "pipeline.log").read_text() == tier_log.read_text()
+    assert (tier / "log_capture_end").read_text() == end
+  assert (
+    "[rabbitmq-watcher]" in (deploy / "listend_t0" / "pipeline.log").read_text()
+  )
+  stdins = [json.loads(line) for line in rig.lines("exec_stdins")]
+  assert stdins == [
+    "# base\n# stub\n",
+    "# base\n# listend facts\n",
+    "# base\n# readonly\n# metrics facts\n",
+  ]
+  assert len(rig.lines("compose_calls")) == 1
+
+
+def test_t1_tier_log_starts_at_t0_capture_end(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  deploy = rig.suite_root / rig.deploy_id
+  (deploy / "pipeline_t0.log_capture_end").write_text("1795850000\n")
+  assert rig.suite("--tier", "t1", "--deploy-id", rig.deploy_id).returncode == 0
+  assert _value(rig.podman_calls("logs")[-1], "--since") == "1795850000"
+  assert (deploy / "pipeline_t1.log").is_file()
+  for name in DAEMON_PARTS:
+    argv = rig.analyzer_runs(name)[-1]
+    assert _value(argv, "--prev-tier-dir").endswith(f"/{name}_t0")
+
+
+def test_t1_after_an_old_checkout_t0_reads_sync_capture_end(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  deploy = rig.suite_root / rig.deploy_id
+  (deploy / "pipeline_t0.log_capture_end").unlink()
+  (deploy / "sync_t0" / "log_capture_end").write_text("1795860000\n")
+  assert rig.suite("--tier", "t1", "--deploy-id", rig.deploy_id).returncode == 0
+  assert _value(rig.podman_calls("logs")[-1], "--since") == "1795860000"
+
+
+def test_failed_tier_capture_lets_each_part_capture(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now", STUB_LOGS_RC="1")
+  assert "HARNESS-LOG-CAPTURE" in result.stderr
+  assert len(rig.podman_calls("logs")) == 4
+  assert not (rig.suite_root / rig.deploy_id / "pipeline_t0.log").exists()
+  parts = rig.state_doc()["t0"]["parts"]
+  assert [parts[n]["exit"] for n in DAEMON_PARTS] == [3, 3, 3]
+  assert parts["site"]["exit"] == 0
+  for name in ("LISTEND", "METRICS"):
+    assert f"{name}-HARNESS-LOG-CAPTURE" in result.stderr
+  for name in ("SYNC", "LISTEND", "METRICS"):
+    assert f"HARNESS-{name}-NO-EXIT" in result.stderr
 
 
 def test_t1_runs_non_interactive_site_and_sync_tier(rig: Rig) -> None:
@@ -953,6 +1182,82 @@ def test_status_with_no_runs(rig: Rig) -> None:
   assert result.stdout.splitlines()[-1] == (
     "deploy-smoke: exit=0 tier=status deploy_id=none"
   )
+
+
+def test_digest_renders_only_once_no_tier_is_open(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  digest = rig.suite_root / rig.deploy_id / "digest.md"
+  for tier in ("t1", "t2"):
+    assert not rig.lines("digest_calls"), tier
+    assert not digest.exists()
+    result = rig.suite("--tier", tier, "--deploy-id", rig.deploy_id)
+    assert result.returncode == 0, result.stderr
+  assert rig.lines("digest_calls") == [f"--deploy-id {rig.deploy_id}"]
+  assert digest.read_text() == "# digest\n"
+  # The digest exit (1 from the stub) does not change the tier exit.
+  assert result.stdout.splitlines()[-1].startswith("deploy-smoke: exit=0 ")
+  assert f"digest test_runs/deploy_smoke/{rig.deploy_id}/digest.md" in (
+    result.stderr
+  )
+  log = rig.suite_root / rig.deploy_id / "digest.log"
+  assert "renderer WARN noise" in log.read_text()
+  assert "WARN" not in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["interpreter", "project"])
+def test_digest_renders_after_t0_when_nothing_is_scheduled(
+  rig: Rig, kind: str
+) -> None:
+  rig.write_key()
+  if kind == "project":
+    args = ("--now", "--project", "hpcperfstats-test")
+    result = rig.suite(*args, STUB_UID="1000")
+    expected = f"--deploy-id {rig.deploy_id} --project hpcperfstats-test"
+  else:
+    result = rig.suite("--now", "--deploy-kind", kind)
+    expected = f"--deploy-id {rig.deploy_id}"
+  assert result.returncode == 0, result.stderr
+  assert rig.lines("digest_calls") == [expected]
+  order = rig.lines("order")
+  assert order[-1].startswith("digest ")
+
+
+@pytest.mark.parametrize("env", [{"STUB_DIGEST_FAIL": "1"}, {"missing": ""}])
+def test_failed_digest_keeps_tier_exit_and_warns_once(
+  rig: Rig, env: dict[str, str]
+) -> None:
+  rig.write_key()
+  if "missing" in env:
+    (rig.root / "tests" / "check_deploy_smoke.sh").unlink()
+    env = {}
+  result = rig.suite(
+    "--now", "--deploy-kind", "interpreter", STUB_ANALYZE_EXIT="2", **env
+  )
+  assert result.returncode == 2, result.stderr
+  assert result.stdout.splitlines()[-1].startswith("deploy-smoke: exit=2 ")
+  warns = [line for line in result.stderr.splitlines() if "WARN" in line]
+  assert len(warns) == 1, warns
+  assert "HARNESS-DIGEST" in warns[0]
+  assert f"test_runs/deploy_smoke/{rig.deploy_id}/digest.log" in warns[0]
+  assert not (rig.suite_root / rig.deploy_id / "digest.md").exists()
+
+
+def test_status_prints_the_digest_path(rig: Rig) -> None:
+  rig.write_key()
+  assert rig.suite("--now").returncode == 0
+  before = rig.suite("--status")
+  assert (
+    f"Digest: none yet (tests/check_deploy_smoke.sh --deploy-id {rig.deploy_id})"
+    in before.stdout
+  )
+  (rig.suite_root / rig.deploy_id / "digest.md").write_text("# digest\n")
+  after = rig.suite("--status")
+  assert (
+    f"Digest: test_runs/deploy_smoke/{rig.deploy_id}/digest.md"
+    in after.stdout.splitlines()
+  )
+  assert after.stdout.splitlines()[-1].startswith("deploy-smoke: exit=")
 
 
 def test_suite_keeps_newest_twenty_deploy_dirs(rig: Rig) -> None:

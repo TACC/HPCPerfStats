@@ -5,7 +5,9 @@ until every rule whose ``paths:`` match the file, its ``@`` imports, prompt
 keyword extras and required skills are in the calling agent's ledger for the
 current epoch. ``bash_check`` (PreToolUse Bash) denies a plain ``git commit``
 that would let pre-commit stash other files' unstaged work, ``--no-verify``
-and ``git add -A`` / ``git add .``. Stdlib only (python 3.9).
+and ``git add -A`` / ``git add .``, and applies the same read-before-edit gate
+to the files a command writes (``bash_write_targets``); a Bash write to a live
+plan is always denied so the plan checks run. Stdlib only (python 3.9).
 """
 
 from __future__ import annotations
@@ -509,13 +511,38 @@ def _strip_wrappers(seg: list, env: dict) -> list:
   return seg[i:]
 
 
-def command_issues(cmd: str, cwd: str, env: dict | None = None, depth: int = 0) -> list:
-  """Reasons to deny a Bash command (empty list = allow)."""
+_REDIRECT = re.compile(r"^(?:\d*|&)(>>?\|?|<<<|<>|<)(.*)$")
+
+
+def _split_redirects(seg: list) -> tuple:
+  """``(words, write_targets)``: a segment's words without its redirections,
+  and the files its ``>`` / ``>>`` / ``&>`` redirections write."""
+  words, targets, i = [], [], 0
+  while i < len(seg):
+    m = _REDIRECT.match(seg[i])
+    if not m:
+      words.append(seg[i])
+      i += 1
+      continue
+    target = m.group(2)
+    if not target and i + 1 < len(seg):
+      i += 1
+      target = seg[i]
+    if ">" in m.group(1) and target and not target.startswith("&"):
+      targets.append(target)
+    i += 1
+  return words, targets
+
+
+def _simple_commands(cmd: str, cwd: str, env: dict | None = None, depth: int = 0):
+  """Yield ``(argv, redirect_targets, env, cwd)`` per simple command, following
+  ``cd``, ``export``, ``sh -c`` and ``eval``."""
   state_env = dict(env or {})
-  issues = []
   for seg in segments(cmd):
+    words, redirects = _split_redirects(seg)
     seg_env = dict(state_env)
-    argv = _strip_wrappers(seg, seg_env)
+    argv = _strip_wrappers(words, seg_env)
+    yield argv, redirects, seg_env, cwd
     if not argv:
       state_env.update(seg_env)
       continue
@@ -531,12 +558,193 @@ def command_issues(cmd: str, cwd: str, env: dict | None = None, depth: int = 0) 
     elif exe in ("bash", "sh", "zsh", "dash") and "-c" in args and depth < 3:
       j = args.index("-c")
       if j + 1 < len(args):
-        issues += command_issues(args[j + 1], cwd, seg_env, depth + 1)
+        yield from _simple_commands(args[j + 1], cwd, seg_env, depth + 1)
     elif exe == "eval" and depth < 3:
-      issues += command_issues(" ".join(args), cwd, seg_env, depth + 1)
-    elif exe == "git":
-      issues += _git_issues(args, seg_env, cwd)
+      yield from _simple_commands(" ".join(args), cwd, seg_env, depth + 1)
+
+
+def command_issues(cmd: str, cwd: str, env: dict | None = None) -> list:
+  """Reasons to deny a Bash command (empty list = allow)."""
+  issues = []
+  for argv, _, seg_env, seg_cwd in _simple_commands(cmd, cwd, env):
+    if argv and os.path.basename(argv[0]) == "git":
+      issues += _git_issues(argv[1:], seg_env, seg_cwd)
   return issues
+
+
+def _positionals(args: list, arg_opts: str) -> tuple:
+  """``(positionals, option_values)`` of ``args``. A short option in
+  ``arg_opts`` takes the rest of its word or else the next word; ``--name=v``
+  is stored under ``name``; flags map to ``""``."""
+  pos, values, i = [], {}, 0
+  while i < len(args):
+    a = args[i]
+    if a == "--":
+      return pos + args[i + 1 :], values
+    if a.startswith("--"):
+      name, _, val = a[2:].partition("=")
+      values[name] = val
+    elif a.startswith("-") and len(a) > 1:
+      for k, ch in enumerate(a[1:], 1):
+        if ch in arg_opts:
+          val = a[k + 1 :]
+          if not val and i + 1 < len(args):
+            i += 1
+            val = args[i]
+          values[ch] = val
+          break
+        values[ch] = ""
+    else:
+      pos.append(a)
+    i += 1
+  return pos, values
+
+
+def _inplace_files(args: list, script_opts: str) -> list:
+  """Files a ``sed -i`` / ``perl -i`` edits in place (empty without ``-i``).
+  The ``-i`` backup suffix is attached; without ``-e``/``-f`` the first
+  positional is the script."""
+  inplace = scripts = False
+  pos, i = [], 0
+  while i < len(args):
+    a = args[i]
+    if a.startswith("--in-place"):
+      inplace = True
+    elif a.startswith(("--expression", "--file")):
+      scripts = True
+      i += "=" not in a
+    elif a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+      for k, ch in enumerate(a[1:], 1):
+        if ch == "i":
+          inplace = True
+          break
+        if ch in script_opts:
+          scripts = True
+          i += k == len(a) - 1
+          break
+    elif not a.startswith("--"):
+      pos.append(a)
+    i += 1
+  if not inplace:
+    return []
+  return pos if scripts else pos[1:]
+
+
+_COPY_ARG_OPTS = {"cp": "St", "mv": "St", "ln": "St", "install": "mogSt"}
+
+
+def _argv_write_targets(argv: list, cwd: str) -> list:
+  """Files one simple command writes, judged by its program and options."""
+  exe, args = os.path.basename(argv[0]), argv[1:]
+  if exe == "tee":
+    return _positionals(args, "")[0]
+  if exe == "sed":
+    return _inplace_files(args, "ef")
+  if exe == "perl":
+    return _inplace_files(args, "eE")
+  if exe == "dd":
+    return [a[3:] for a in args if a.startswith("of=")]
+  if exe == "truncate":
+    return _positionals(args, "sr")[0]
+  if exe in _COPY_ARG_OPTS:
+    pos, values = _positionals(args, _COPY_ARG_OPTS[exe])
+    target_dir = values.get("t") or values.get("target-directory") or None
+    if target_dir is None:
+      if len(pos) < 2:
+        return []
+      dest, pos = pos[-1], pos[:-1]
+      if not (dest.endswith("/") or os.path.isdir(_abspath(dest, cwd))):
+        return [dest]
+      target_dir = dest
+    return [os.path.join(target_dir, os.path.basename(src.rstrip("/"))) for src in pos]
+  return []
+
+
+_INTERPRETER = re.compile(r"^(python[\d.]*t?|node|ruby|perl)$")
+_LIT = r"(['\"])([^'\"\n]+)\{q}"
+_WRITE_MODE = r"\s*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]"
+_LITERAL_WRITES = tuple(
+  re.compile(p.format(lit=_LIT.format(q=n), n=n))
+  for p, n in (
+    (r"\bopen\(\s*{lit}" + _WRITE_MODE, 1),
+    (r"Path\(\s*{lit}\s*\)\s*\.\s*write_(?:text|bytes)\(", 1),
+    (r"\b(?:replace|rename|copy|copy2|copyfile|move|symlink|link)\([^,()]+,\s*{lit}", 1),
+    (r"\b(?:write|append)File(?:Sync)?\(\s*{lit}", 1),
+  )
+)
+_ASSIGNED_LITERAL = re.compile(r"\b(\w+)\s*=\s*(?:[\w.]*Path\(\s*)?" + _LIT.format(q=2))
+
+
+def _interpreter_write_targets(code: str) -> list:
+  """String-literal paths a Python / Node / Ruby / Perl script writes:
+  ``open(LIT, 'w')``, ``Path(LIT).write_text``, ``os.replace(x, LIT)``,
+  ``writeFileSync(LIT)``, and a literal bound to a name that one of those
+  write forms uses."""
+  out = [m.group(2) for rx in _LITERAL_WRITES for m in rx.finditer(code)]
+  for m in _ASSIGNED_LITERAL.finditer(code):
+    name = re.escape(m.group(1))
+    if re.search(
+      r"\bopen\(\s*" + name + _WRITE_MODE + "|\\b" + name + r"\s*\.\s*write_(?:text|bytes)\(",
+      code,
+    ):
+      out.append(m.group(3))
+  return out
+
+
+def bash_write_targets(cmd: str, cwd: str) -> list:
+  """Absolute paths a Bash command writes (redirections, ``tee``, in-place
+  ``sed``/``perl``, ``cp``/``mv``/``install``/``ln``, ``dd of=``,
+  ``truncate``, and literal paths an inline interpreter script writes).
+  Paths a program computes at runtime are not seen."""
+  out = []
+  for argv, redirects, _, seg_cwd in _simple_commands(cmd, cwd):
+    found = list(redirects)
+    if argv:
+      found += _argv_write_targets(argv, seg_cwd)
+      if _INTERPRETER.match(os.path.basename(argv[0])):
+        found += _interpreter_write_targets(cmd)
+    for p in found:
+      path = _abspath(p, seg_cwd)
+      if not path.startswith("/dev/") and path not in out:
+        out.append(path)
+  return out
+
+
+PLAN_BASH_REASON = (
+  "BLOCKED by the project edit gate: this Bash command writes the live plan "
+  "`{rel}`. Edit live plans with the Edit or Write tool so the plan checks run."
+)
+
+
+def _bash_write_gate(payload: dict, project_dir: Path, cmd: str, cwd: str) -> dict | None:
+  """The edit gate for files a Bash command writes (None = allow)."""
+  session_id = str(payload.get("session_id") or "unknown")
+  agent = hook_ledger.agent_of(payload)
+  blocked, prof = [], None
+  for target in bash_write_targets(cmd, cwd):
+    rel = hook_rules.rel_path(project_dir, target, cwd)
+    if rel is None or hook_rules.is_excluded(rel):
+      continue
+    if hook_rules.glob_match(hook_rules.PLAN_FILE_GLOB, rel):
+      return deny(PLAN_BASH_REASON.format(rel=rel))
+    decision = profile_decision(rel)
+    if decision is not None and decision["hookSpecificOutput"]["permissionDecision"] == "deny":
+      return decision
+    prof = prof or decision
+    gaps = missing_with_retry(
+      project_dir, session_id, agent, requirements(project_dir, rel, session_id)
+    )
+    if gaps:
+      blocked.append(f"`{rel}`:\n{_missing_text(project_dir, gaps)}")
+  if not blocked:
+    return prof
+  return deny(
+    "BLOCKED by the project edit gate: this Bash command writes gated files. "
+    f"Load these first (agent `{agent}`, since the last compaction):\n"
+    + "\n".join(blocked)
+    + "\nPrefer the Edit or Write tool for gated files; then list the rules "
+    "under `## Agent rule dispatch` and retry."
+  )
 
 
 def bash_check(payload: dict, project_dir: Path) -> dict | None:
@@ -544,6 +752,8 @@ def bash_check(payload: dict, project_dir: Path) -> dict | None:
   cmd = str((payload.get("tool_input") or {}).get("command") or "")
   cwd = str(payload.get("cwd") or project_dir)
   issues = command_issues(cmd, cwd)
-  if not issues:
-    return None
-  return deny("BLOCKED by the project Bash hook:\n" + "\n".join("- " + i for i in issues))
+  if issues:
+    return deny(
+      "BLOCKED by the project Bash hook:\n" + "\n".join("- " + i for i in issues)
+    )
+  return _bash_write_gate(payload, project_dir, cmd, cwd)

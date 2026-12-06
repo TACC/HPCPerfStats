@@ -11,11 +11,13 @@ from hpcperfstats.tests.sync_smoke_import import FIXTURES_DIR, fixture_lines
 
 # isort: off
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
-from sync_smoke import logparse
-from sync_smoke.logparse import KIND_PRECEDENCE, parse_line, parse_lines
-from sync_smoke.signatures import LINE_KINDS
+from smoke_core import logparse
+from smoke_core.logparse import KIND_PRECEDENCE, parse_line, parse_lines
+from smoke_core.signature import LINE_KINDS
+from sync_smoke.profile import PROFILE
 # isort: on
 
+_SIGS = PROFILE.line_signatures
 _CST = timezone(timedelta(hours=-6))
 _REAL = "hpcperfstats02_window.log"
 _SYNTH = "synthetic_indicators.log"
@@ -37,7 +39,7 @@ def test_real_census_line_typed_with_role_and_nanosecond_timestamp() -> None:
     "total_ingested=13148 total_completed=13148 busy=ingest,append "
     "free=14.6T\n"
   )
-  rec = parse_line(line)
+  rec = parse_line(line, _SIGS)
   assert rec is not None
   assert rec.ts == datetime(2026, 11, 30, 13, 30, 38, 354668, tzinfo=_CST)
   assert rec.ts.tzinfo is not None
@@ -55,15 +57,15 @@ def test_real_census_line_typed_with_role_and_nanosecond_timestamp() -> None:
 
 def test_tokens_are_order_free() -> None:
   head = "2026-11-30T13:30:38Z [sync_timedb:main] queue_orchestrator census "
-  a = parse_line(head + "ingest=1/0 total_completed=9 busy=ingest")
-  b = parse_line(head + "busy=ingest total_completed=9 ingest=1/0")
+  a = parse_line(head + "ingest=1/0 total_completed=9 busy=ingest", _SIGS)
+  b = parse_line(head + "busy=ingest total_completed=9 ingest=1/0", _SIGS)
   assert a is not None and b is not None
   assert a.tokens == b.tokens
   assert a.kind == b.kind == "census"
 
 
 def test_first_occurrence_of_a_repeated_key_wins() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   rec = next(r for r in recs if "reason=duplicate" in r.message)
   assert rec.kind == "stage_exit"
   assert rec.tokens["reason"] == "seal_slot_busy"
@@ -94,32 +96,32 @@ def test_first_occurrence_of_a_repeated_key_wins() -> None:
   ],
 )
 def test_timestamp_forms(stamp: str, expected: datetime) -> None:
-  rec = parse_line(f"{stamp} [sync_timedb:main] hello")
+  rec = parse_line(f"{stamp} [sync_timedb:main] hello", _SIGS)
   assert rec is not None
   assert rec.ts == expected
   assert rec.ts.utcoffset() == expected.utcoffset()
 
 
 def test_crlf_line_ending_is_stripped() -> None:
-  rec = parse_line("2026-12-01T08:00:00Z [sync_timedb:main] x=1\r\n")
+  rec = parse_line("2026-12-01T08:00:00Z [sync_timedb:main] x=1\r\n", _SIGS)
   assert rec is not None
   assert rec.raw == "2026-12-01T08:00:00Z [sync_timedb:main] x=1"
   assert rec.tokens == {"x": "1"}
 
 
 def test_timestamp_glued_to_text_is_not_a_timestamp() -> None:
-  assert parse_line("2026-12-01T08:00:00Zgarbage") is None
+  assert parse_line("2026-12-01T08:00:00Zgarbage", _SIGS) is None
 
 
 def test_lines_without_timestamp_are_collected_not_dropped() -> None:
   unparsed: list[str] = []
-  recs = parse_lines(fixture_lines(_SYNTH), unparsed=unparsed)
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS, unparsed=unparsed)
   assert unparsed == ["this line has no timestamp"]
   assert len(recs) == len(fixture_lines(_SYNTH)) - 1
 
 
 def test_role_prefix_forms() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   roles = {(r.script, r.role) for r in recs}
   assert ("sync_timedb", "main") in roles
   assert ("sync_timedb", "populate-pool") in roles
@@ -132,7 +134,7 @@ def test_role_prefix_forms() -> None:
 
 
 def test_synthetic_group_e_lines_typed() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   boot = _by_sig(recs, "BOOT-READY")
   assert boot.kind == "boot_ready"
   assert boot.tokens["flock"] == "held"
@@ -158,7 +160,7 @@ def test_synthetic_group_e_lines_typed() -> None:
 
 
 def test_action_required_prefix_kind_and_level() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   actions = [r for r in recs if r.kind == "action_required"]
   assert [r.tokens["action_required"] for r in actions] == [
     "dead_letter_terminal",
@@ -175,7 +177,7 @@ def test_action_required_prefix_kind_and_level() -> None:
 
 
 def test_error_warn_and_signature_kinds() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   reverify = _by_sig(recs, "REVERIFY-EXHAUSTED")
   assert (reverify.kind, reverify.level) == ("error", "error")
   kept = _by_sig(recs, "LEGACY-GZ-KEPT")
@@ -191,7 +193,7 @@ def test_error_warn_and_signature_kinds() -> None:
 
 
 def test_forbidden_lines_win_over_their_base_kind() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   forbidden = [r for r in recs if r.kind == "forbidden"]
   assert [r.sig_ids[0] for r in forbidden] == [
     "FORBIDDEN-DEAD-LETTER-MEMBERS-STORE",
@@ -204,7 +206,7 @@ def test_forbidden_lines_win_over_their_base_kind() -> None:
 
 
 def test_info_progress_stage_stays_other() -> None:
-  recs = parse_lines(fixture_lines(_SYNTH))
+  recs = parse_lines(fixture_lines(_SYNTH), _SIGS)
   stage = _by_sig(recs, "PROGRESS-STAGE")
   assert stage.kind == "other"
   assert stage.tokens["advancing"] == "false"
@@ -213,7 +215,7 @@ def test_info_progress_stage_stays_other() -> None:
 
 def test_real_fixture_window() -> None:
   unparsed: list[str] = []
-  recs = parse_lines(fixture_lines(_REAL), unparsed=unparsed)
+  recs = parse_lines(fixture_lines(_REAL), _SIGS, unparsed=unparsed)
   assert unparsed == []
   assert len(recs) == len(fixture_lines(_REAL))
   kinds = Counter(r.kind for r in recs)
@@ -251,6 +253,6 @@ def test_parse_file_replaces_undecodable_bytes(tmp_path) -> None:
   path.write_bytes(
     b"2026-12-01T08:00:00Z [sync_timedb:main] comm=\xff\xfe x=1\n"
   )
-  (rec,) = logparse.parse_file(path)
+  (rec,) = logparse.parse_file(path, _SIGS)
   assert rec.tokens["x"] == "1"
   assert "�" in rec.message

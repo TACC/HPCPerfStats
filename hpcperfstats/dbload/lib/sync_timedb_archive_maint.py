@@ -367,7 +367,7 @@ def _read_head_metadata_one(
   Examples:
     >>> _read_head_metadata_one("x")  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
+  from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 
   set_thread_role("archive-discovery")
   try:
@@ -397,7 +397,7 @@ def _read_tail_metadata_one(
   Examples:
     >>> _read_tail_metadata_one("x")  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
+  from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 
   set_thread_role("archive-discovery")
   try:

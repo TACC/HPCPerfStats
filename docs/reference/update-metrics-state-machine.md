@@ -312,7 +312,7 @@ The third failed build of the same inputs stores the real fingerprint (terminal 
 
 ## Section 7 Operator census
 
-The `metrics census` line (every `CENSUS_LOG_INTERVAL_S`, `_format_metrics_census`) carries one `group=key:value,...` token per concern:
+The `metrics census` line (every `CENSUS_LOG_INTERVAL_S`) comes from the process census thread (`_ProcessCensus`, role `census`) in continuous mode, between passes too; one-shot and explicit-date runs print it from the per-pass `_CompletionReporter`. While a pass runs the line carries the pass groups below (`_format_metrics_census`), one `group=key:value,...` token per concern:
 
 | Group                                                                               | Meaning                                                                                                                                                                                      |
 | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -333,22 +333,99 @@ The `metrics census` line (every `CENSUS_LOG_INTERVAL_S`, `_format_metrics_censu
 
 `census_error=<Type>` means the stats getter raised; the reporter's own counts still print.
 
+The process census then appends, on every line:
+
+| Token                                                                                                   | Meaning                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `uptime_s=` `census_gap_s=`                                                                             | process age; seconds since the previous census line (`-` on the first)                                                                  |
+| `contract=`                                                                                             | `METRICS_CONTRACT_VERSION`                                                                                                              |
+| `pass=n:,age_s:,state:,listing:`                                                                        | passes begun, age of the running pass, `running` or `idle`, and `open` / `done` for the running pass's day listing (`-` between passes) |
+| `idle_s=producer:,rescan:,pub_ef:`                                                                      | seconds since each loop last iterated (`-` before its first)                                                                            |
+| `phaseb=days_due:,last_age_s:,listed:`                                                                  | days whose Phase B scan is due again, age of the newest scan, jobs Phase B listed (process lifetime)                                    |
+| `brake=on` / `brake=off`                                                                                | the backfill hourly rate brake (holds the lane's slots at 0 by design)                                                                  |
+| `ready_oldest_s=`                                                                                       | age of the oldest ready ref, counted from the first census that saw it                                                                  |
+| `pub_ef_age_s=`                                                                                         | seconds since the last finished `/pub/` EF refresh                                                                                      |
+| `totals=done:,failed:,prewarm_failed:,gate_failed:,partial_final:,stall_exit:,prewarm_worker_replaced:` | process-lifetime sums of the finished passes plus the running one; a restart resets them                                                |
+
 Other log lines:
 
-- `metrics backfill status: version= window_start= remaining_dirty= remaining_stale= awaiting_ingest= partial_final= cursor_end_time= slots= enabled= quiescence_days=` (`--backfill-status`).
+- `metrics backfill status: version= window_start= remaining_dirty= remaining_stale= awaiting_ingest= partial_final= cursor_end_time= min_slots= fresh_reserve= pool= enabled= quiescence_days=` (`--backfill-status`).
 - `metrics backfill: jid= failed_final version= last_error=`; `metrics scheduler: fresh window relisted while the backfill lane keeps the pass open`.
 - `metrics_deferred_coverage jid= start_ok= end_ok= ... hosts_covered=N/M` (once per jid per pass).
 - `metrics scheduler: listing done; leaving N not-ready jid(s) to the next pass`.
-- `metrics scheduler: pass N done; next pass in Ss public_ef_last={...} performance_rank={filled, reconciled, poison, laps}`.
+- `metrics scheduler: pass N done; next pass in Ss pass_s= done= public_ef_last={...} performance_rank={filled, reconciled, poison, laps}`.
 - `performance rank: filling filled_total= poison=` (hourly), `performance rank: fill done filled_total= poison= elapsed_s=`, `performance rank: reconcile lap N done rewritten_total= poison=`, `performance rank: jid=X rank refresh failed, skipped: ...` (once per jid), `performance rank: listing failed: ...`.
-- `metrics scheduler: jid=X failed N times; retrying daily (last=...)`.
-- `metrics scheduler: WARNING /pub/ EF refresh degraded consecutive= degraded_total= stats=`.
+- `metrics scheduler: jid=X failed N times; retrying daily (last=...)`, prefixed `ACTION_REQUIRED kind=backfill_failed_final` for a backfill job that is then closed out.
+- `ACTION_REQUIRED kind=pub_ef_degraded metrics scheduler: WARNING /pub/ EF refresh degraded consecutive= degraded_total= stats=` (the blocking path's `/pub/ EF artifacts degraded` line carries the same prefix).
+- `ACTION_REQUIRED kind=stall_exit metrics scheduler: stall exit triggered (stall_reason=...); exiting for supervisor restart.`
+- `update_metrics boot_ready pid= process_id= build= abi= gil= mode=continuous contract= codon= codon_required= pool= workers= days= backfill= memory_budget_gib= previous_exit= exit_code= exit_reason= drain_s= stall_reason=` once per continuous boot, after the background threads start; the previous exit is read from `{archive_dir}/.update_metrics_last_exit.json` (`UPDATE_METRICS_LAST_EXIT`).
+- `update_metrics thread_start role=<role>` once per role per process (`UPDATE_METRICS_THREAD_ROLES`).
 - `metrics scheduler: candidate rescan failed day= errors_total=` (at most once per 300 s).
 - `Finished metrics scheduler ... processed= failed= metrics_ok_total= prewarm_failed_total= ... deferred_meta_size= ...`.
 - `plot prewarm failed jid= kind=`, `type_detail artifact prewarm failed jid= type=` (Django logger, warning level).
-- `codon_metrics status=enabled module=hpcperfstats_codon_metrics gil=off dir=/opt/hpcperfstats/codon_metrics required=1` at boot (or `status=disabled reason=... required=0|1`; `required=1` exits).
+- `codon_metrics status=enabled module=hpcperfstats_codon_metrics gil=off dir=/opt/hpcperfstats/codon_metrics required=1` at boot (or `status=disabled reason=... required=0|1`; `required=1` exits with `ACTION_REQUIRED kind=codon_unavailable update_metrics refusing to start: ...`).
+- `Metrics absolute pool effective_cores= metrics_pool_processes=` and `metrics scheduler: memory budget bytes= base= pct= headroom_mib=` at boot.
+- `Candidate iterators ready for N day(s); first keyset/readiness ...` when a pass has listed its days.
+- `metrics scheduler: listing query failed day=<DAY>; cooling down Ns: <ERROR>`; the day is listed again after the cooldown.
+- `metrics scheduler: no progress for Ss; exiting producer (attempted_total= candidate_jids= deferred_not_ready= rescan_backlog=).`
+- `metrics scheduler: window_rollover today= old_end= new_end=` once per local day; `metrics scheduler: window_rollover census failed <TYPE>`.
+- `jid=X compute complete total= metrics= ...` per finished job.
+- `prewarm process pool: ready processes= max_tasks_per_child= stall_timeout_s=` and `prewarm process pool: worker replaced reason= rebuilds=`.
+- `plot artifact prewarm failed: <ERROR>`; for a stalled prewarm worker the error is `prewarm worker exceeded Ns jid=X; killed`.
+- `metrics scheduler: /pub/ EF refresh failed: <ERROR>`.
+- `<CONTEXT>: database unavailable, exiting: <ERROR>` from `run_with_db_retry` and the other database-availability paths (exit 2).
 
 Exit codes: 0 normal or shutdown, 1 stall exit or `--jid` failure, 2 database unavailable, 143 SIGTERM.
+
+### Section 7.1 Deploy smoke checks
+
+The deploy smoke grades each tier's update_metrics log and database facts with the checks in `tests/metrics_smoke/checks.py` and writes `metrics_t<N>/report.json` (`python3 -m metrics_smoke.analyze`).
+The line and token table is `tests/metrics_smoke/signatures.py`; the component registry and the thresholds named below are in `tests/metrics_smoke/components.py`.
+A check that cannot read its input is `skipped`, never a pass; a continuous-only check is `n/a` for a `strict_date` run; a T0 that ends before the first census is `skipped` with the `too-early` tag.
+
+| Check                                     | Tiers  | Fails (or warns) on                                                                                                                                                   |
+| ----------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `METRICS-T0-BOOT-READY`                   | T0     | no `boot_ready` within `BOOT_READY_FAIL_S` of the container start, or a Codon refusal                                                                                 |
+| `METRICS-T0-PREVIOUS-EXIT`                | T0     | the process before the deploy `crashed`, or exited on a stall or database loss (warn: `drain_killed`)                                                                 |
+| `METRICS-T0-BOOT-CONFIG`                  | T0     | `boot_ready` lacks pool tokens, its `pool=` differs from `metrics_pool_processes=`, or its `contract=` differs from the installed code (warn: memory budget mismatch) |
+| `METRICS-T0-ROLES`                        | T0     | a required role logs no `thread_start`, a role logs twice, an unknown role, or a pool role missing after its pool had work                                            |
+| `METRICS-CODON`                           | all    | Codon kernel required but refused or disabled (warn: disabled, not required)                                                                                          |
+| `METRICS-RESTART`                         | all    | a `boot_ready` after the deploy's own whose previous exit is not a clean shutdown, or a restart with no `boot_ready` (warn: restart after a clean shutdown)           |
+| `METRICS-LAST-EXIT-RECORD`                | all    | `.update_metrics_last_exit.json` missing, invalid or not `running` (warn: another `process_id`)                                                                       |
+| `METRICS-CENSUS-ALIVE`                    | all    | a census gap above `CENSUS_GAP_FAIL_S`                                                                                                                                |
+| `METRICS-TOTALS-RESET`                    | all    | a `totals=` key or `uptime_s` falls with no `boot_ready` between the two census lines                                                                                 |
+| `METRICS-CENSUS-ERROR`                    | all    | warn: `census_error=` on a census line                                                                                                                                |
+| `METRICS-PASS-CADENCE`                    | all    | no pass began, or `pass=state:idle` longer than `PASS_IDLE_FAIL_S`                                                                                                    |
+| `METRICS-LISTING-PROGRESS`                | T0, T1 | no listing line and no running pass                                                                                                                                   |
+| `METRICS-LISTING-STALL`                   | all    | `listing:open` with no finished job for `LISTING_OPEN_FAIL_S`                                                                                                         |
+| `METRICS-LISTING-FAILED`                  | all    | one day's listing query failed `LISTING_FAILS_PER_DAY_FAIL` times (warn: fewer)                                                                                       |
+| `METRICS-RESCAN`, `METRICS-PRODUCER`      | all    | `idle_s=rescan:` or `idle_s=producer:` above `STALL_EXIT_AFTER_S` in a running pass, or the producer's `no progress` exit                                             |
+| `METRICS-RESCAN-FAILED`                   | all    | warn: `candidate rescan failed` lines                                                                                                                                 |
+| `METRICS-READINESS-DEGRADED`              | all    | warn: deferred `quar` rising on `QUARANTINE_RISING_LINES` census lines in a row, or strict `timeouts` rising                                                          |
+| `METRICS-ADMISSION`                       | all    | jobs ready with nothing in flight for `STALL_EXIT_AFTER_S`                                                                                                            |
+| `METRICS-COMPUTE`                         | all    | `batch idle_s` above `STALL_EXIT_AFTER_S` with jobs in flight, or no finished job across `COMPLETED_WINDOW` census lines with jobs ready                              |
+| `METRICS-COMPLETIONS`                     | all    | `totals done` rose in the last hour while `jobs done_1h` reads 0                                                                                                      |
+| `METRICS-FAILING`                         | all    | newest census `fail=failing:` at least `FAILING_FAIL`                                                                                                                 |
+| `METRICS-DB-UNAVAILABLE`                  | all    | any `database unavailable, exiting` line                                                                                                                              |
+| `METRICS-STALL-EXIT`                      | all    | any stall-exit line, or `totals stall_exit` above 0                                                                                                                   |
+| `METRICS-FRESH-COVERAGE`                  | T1, T2 | jobs ended 2-26 h ago with `metrics_version` below `Q2_FAIL_PCT` (warn: below `Q2_WARN_PCT`), or stamped above the contract                                           |
+| `METRICS-PREWARM`                         | all    | `prewarm=oldest_s:` above `PREWARM_OLDEST_FAIL_S`                                                                                                                     |
+| `METRICS-PREWARM-KILLED`                  | all    | `PREWARM_KILL_FAIL` or more prewarm workers killed or replaced                                                                                                        |
+| `METRICS-ARTIFACTS`                       | T1, T2 | done jobs of 2-26 h ago with plot and detail artifacts below `ARTIFACT_FAIL_PCT` (warn: below `ARTIFACT_WARN_PCT`)                                                    |
+| `METRICS-PHASE-B`                         | T1, T2 | days due with the newest Phase B scan older than `PHASE_B_AGE_FAIL_S` (warn at T2: `listed` flat since T1 with days due)                                              |
+| `METRICS-BACKFILL-PROGRESS`               | T1, T2 | NULL plus below-contract jobs did not fall since the previous tier while lane slots were free and the brake off; capped counts compare by the planner estimate        |
+| `METRICS-BACKFILL-SLOTS`                  | T1, T2 | 0 slots in flight on every census with stale jobs left and the brake off                                                                                              |
+| `METRICS-BACKFILL-CURSOR`                 | T1, T2 | the `backfill_cursor` row unchanged since the previous tier while jobs remain                                                                                         |
+| `METRICS-BACKFILL-FAILED-FINAL`           | all    | `ACTION_REQUIRED kind=backfill_failed_final` (warn: failed_final rows on jobs ended 2-26 h ago)                                                                       |
+| `METRICS-PARTIAL-FINAL`                   | T2     | a backfill job ended after the quiescence cutoff stored `partial_final`                                                                                               |
+| `METRICS-DIRTY-STALE`                     | T1, T2 | oldest `metrics_dirty_at` older than `DIRTY_OLDEST_FAIL_S`                                                                                                            |
+| `METRICS-PUB-EF`                          | all    | `pub_ef_age_s` above `PUB_EF_AGE_FAIL_S`, or no refresh in that much uptime                                                                                           |
+| `METRICS-PUB-EF-DEGRADED`                 | all    | `/pub/ EF` degraded or refresh-failed lines                                                                                                                           |
+| `METRICS-ROLLOVER`                        | T2     | two rollovers for one day, or none after the deploy crossed a local midnight                                                                                          |
+| `METRICS-GC-MEMORY`                       | all    | warn: GC pauses above `GC_PAUSE_SHARE_WARN` of uptime, or `rss` above the budget                                                                                      |
+| `METRICS-PERF-RANK`                       | all    | warn: performance rank listing or per-job failures                                                                                                                    |
+| `METRICS-ERRORS`                          | all    | warn: ERROR or WARN lines no other check grades, counted per class                                                                                                    |
+| `METRICS-LOG-WINDOW`, `METRICS-TELEMETRY` | all    | warn: the capture starts late, or the image logs no update_metrics telemetry                                                                                          |
 
 ## Section 8 Knobs and constants
 

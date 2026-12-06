@@ -700,6 +700,85 @@ def test_unlazy_stop_gate_project_dir(proj, tmp_path, message, allowed):
     assert "## Waiting on" in out["reason"]
 
 
+NO_UNLAZY_BLOCK = "#!/usr/bin/env python3\nprint('{}')\n"
+
+
+def _plan_text(*statuses):
+  todos = "".join(
+    f"  - id: step-{i}\n    content: step\n    status: {s}\n"
+    for i, s in enumerate(statuses)
+  )
+  return f"---\nname: p\ntodos:\n{todos}---\n# P\n\nstatus: pending\n"
+
+
+def _run_gate(proj, tmp_path, message, plan_edited=True, active=False):
+  fake = tmp_path / "no_unlazy.py"
+  fake.write_text(NO_UNLAZY_BLOCK)
+  fake.chmod(0o755)
+  plan_path = proj / ".plans" / "p.plan.md"
+  edit = {
+    "type": "tool_use",
+    "name": "Edit",
+    "input": {
+      "file_path": str(plan_path),
+      "old_string": "a",
+      "new_string": "b",
+    },
+  }
+  rows = [{"type": "assistant", "message": {"content": [edit]}}]
+  transcript = tmp_path / "t.jsonl"
+  transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
+  payload = {
+    "session_id": SID,
+    "cwd": str(proj),
+    "transcript_path": str(transcript) if plan_edited else "",
+    "last_assistant_message": message,
+    "stop_hook_active": active,
+  }
+  env = dict(
+    os.environ, CLAUDE_PROJECT_DIR=str(proj), UNLAZY_STOP_HOOK=str(fake)
+  )
+  res = subprocess.run(
+    [sys.executable, str(HOOKS / "unlazy_stop_gate.py")],
+    input=json.dumps(payload),
+    capture_output=True,
+    text=True,
+    env=env,
+    timeout=30,
+  )
+  return json.loads(res.stdout.strip() or "{}")
+
+
+@pytest.mark.parametrize(
+  ("statuses", "message", "kwargs", "blocked"),
+  [
+    (("completed", "in_progress", "pending"), "Recorded.", {}, True),
+    (("completed", "completed"), "Recorded.", {}, False),
+    (("pending",), "Which step next?", {}, False),
+    (
+      ("pending",),
+      "Done.\n\n## Waiting on\n\n- you: run the smoke\n",
+      {},
+      False,
+    ),
+    (("pending",), "Recorded.", {"plan_edited": False}, False),
+    (("pending",), "Recorded.", {"active": True}, False),
+  ],
+)
+def test_stop_gate_blocks_on_open_todos_of_a_plan_this_session_edited(
+  proj, tmp_path, statuses, message, kwargs, blocked
+):
+  (proj / ".plans").mkdir()
+  (proj / ".plans" / "p.plan.md").write_text(_plan_text(*statuses))
+  out = _run_gate(proj, tmp_path, message, **kwargs)
+  if blocked:
+    assert out["decision"] == "block"
+    assert "step-1, step-2" in out["reason"]
+    assert "## Waiting on" in out["reason"]
+  else:
+    assert out.get("decision") != "block"
+
+
 def test_unlazy_scopes_lists_project_scopes(tmp_path):
   lib = STAGED / "skills" / "unlazy" / "scripts" / "lib"
   node = shutil.which("node")

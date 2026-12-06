@@ -12,6 +12,8 @@ Attributes:
   IMAGE (str): Pipeline image ID used by the tests.
   STARTED (int): Pipeline ``StartedAt`` (unix) used by the tests.
   DEPLOY_ID (str): Deploy id matching ``STARTED`` and ``IMAGE``.
+  PARTS (tuple[str, ...]): Parts ``tests/run_deploy_smoke.sh`` records per
+    tier, in order.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ SCHEMA = json.loads(
 IMAGE = "0123456789ab" + "c" * 52
 STARTED = int(datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC).timestamp())
 DEPLOY_ID = "20261130T120000Z-0123456789ab"
+PARTS = ("site", "sync", "listend", "metrics")
 
 
 def _begin(deploy_dir: Path, tier: str = "t0", *extra: str) -> int:
@@ -102,14 +105,10 @@ def _record_ok(deploy_dir: Path, tier: str, sync_exit: str = "0") -> int:
   return _record(
     deploy_dir,
     tier,
-    "--site-exit",
-    "0",
-    "--site-report-dir",
-    site.name,
-    "--sync-exit",
-    sync_exit,
-    "--sync-report-dir",
-    f"sync_{tier}",
+    "--part",
+    f"site=0,{site.name}",
+    "--part",
+    f"sync={sync_exit}",
   )
 
 
@@ -203,12 +202,10 @@ def test_exit_is_max_of_parts_and_tiers(deploy_dir: Path) -> None:
   assert doc["t0"]["status"] == "done"
   assert doc["t0"]["exit"] == 2
   assert doc["exit"] == 2
-  assert doc["t0"]["site"] == {
-    "exit": 0,
-    "report_dir": "site_t0",
-    "skipped_reason": None,
+  assert doc["t0"]["parts"] == {
+    "site": suite.part_entry(0, "site_t0"),
+    "sync": suite.part_entry(2),
   }
-  assert doc["t0"]["sync"] == {"exit": 2, "report_dir": "sync_t0"}
 
 
 def test_reentry_merges_tiers(deploy_dir: Path) -> None:
@@ -223,8 +220,9 @@ def test_reentry_merges_tiers(deploy_dir: Path) -> None:
   assert doc["t2"]["status"] == "scheduled"
   assert doc["exit"] == 1
   md = (deploy_dir / "suite.md").read_text()
-  assert f"test_runs/deploy_smoke/{DEPLOY_ID}/sync_t1/report.md" in md
+  assert f"test_runs/deploy_smoke/{DEPLOY_ID}/site_t1/report.md" in md
   assert f"test_runs/deploy_smoke/{DEPLOY_ID}/site_t0/report.md" in md
+  assert "sync_t1/report.md" not in md
   assert "- Overall exit: 1" in md
 
 
@@ -242,54 +240,28 @@ def test_begin_rejects_another_deploy_in_the_dir(
 def test_site_report_copy_missing_is_harness_error(deploy_dir: Path) -> None:
   _begin(deploy_dir)
   (deploy_dir / "site_t0").mkdir()
-  _record(
-    deploy_dir,
-    "t0",
-    "--site-exit",
-    "0",
-    "--site-report-dir",
-    "site_t0",
-    "--sync-exit",
-    "0",
-    "--sync-report-dir",
-    "sync_t0",
-  )
+  _record(deploy_dir, "t0", "--part", "site=0,site_t0", "--part", "sync=0")
   doc = _state(deploy_dir)
-  assert doc["t0"]["site"]["exit"] == 3
+  assert doc["t0"]["parts"]["site"]["exit"] == 3
+  assert doc["t0"]["parts"]["sync"]["exit"] == 0
   assert doc["exit"] == 3
   assert any("site report.json missing" in n for n in doc["notes"])
 
 
-def test_missing_site_and_sync_exits_are_harness_errors(
-  deploy_dir: Path,
-) -> None:
+def test_tier_without_parts_is_harness_error(deploy_dir: Path) -> None:
   _begin(deploy_dir)
-  _record(deploy_dir, "t0", "--site-exit", "0", "--sync-report-dir", "sync_t0")
-  assert _state(deploy_dir)["t0"]["exit"] == 3
-  _begin(deploy_dir, "t1")
-  _record(deploy_dir, "t1", "--sync-exit", "0")
-  assert _state(deploy_dir)["t1"]["exit"] == 3
+  _record(deploy_dir, "t0")
+  doc = _state(deploy_dir)
+  assert doc["t0"]["parts"] == {}
+  assert doc["t0"]["exit"] == 3
 
 
 def test_missing_key_skips_site_part_as_warn(deploy_dir: Path) -> None:
   _begin(deploy_dir, "t1")
   reason = "no stored non-staff key; run tests/run_site_smoke.sh --mint-only"
-  _record(
-    deploy_dir,
-    "t1",
-    "--site-skipped-reason",
-    reason,
-    "--sync-exit",
-    "0",
-    "--sync-report-dir",
-    "sync_t1",
-  )
+  _record(deploy_dir, "t1", "--part", f"site=skip:{reason}", "--part", "sync=0")
   doc = _state(deploy_dir)
-  assert doc["t1"]["site"] == {
-    "exit": None,
-    "report_dir": None,
-    "skipped_reason": reason,
-  }
+  assert doc["t1"]["parts"]["site"] == suite.part_entry(None, None, reason)
   assert doc["t1"]["exit"] == 1
   assert f"site=skipped ({reason})" in (deploy_dir / "suite.md").read_text()
 
@@ -402,12 +374,12 @@ def test_begin_records_restart_note(deploy_dir: Path) -> None:
 def test_record_without_begin_fails(
   deploy_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-  assert _record(deploy_dir, "t0", "--sync-exit", "0") == 3
+  assert _record(deploy_dir, "t0", "--part", "sync=0") == 3
   assert "run begin first" in capsys.readouterr().out
 
 
 def test_missing_deploy_dir_fails(tmp_path: Path) -> None:
-  assert _record(tmp_path / "absent", "t0", "--sync-exit", "0") == 3
+  assert _record(tmp_path / "absent", "t0", "--part", "sync=0") == 3
 
 
 def test_corrupt_state_fails(
@@ -415,14 +387,20 @@ def test_corrupt_state_fails(
 ) -> None:
   (deploy_dir / "suite.json").write_text('{"schema_version": 9}\n')
   assert _status(deploy_dir) == 3
-  assert "not a schema_version 1" in capsys.readouterr().out
+  assert "not a schema_version 1 or 2" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
   "args",
   [
-    ["--site-report-dir", "../../etc"],
-    ["--sync-exit", "4"],
+    ["--part", "site=0,../../etc"],
+    ["--part", "site=0,sync_t0"],
+    ["--part", "sync=4"],
+    ["--part", "Sync=0"],
+    ["--part", "sync"],
+    ["--part", "site=skip:"],
+    ["--source-dir", "site=/etc"],
+    ["--source-dir", "site=test_runs/../etc"],
   ],
 )
 def test_bad_options_are_usage_errors(deploy_dir: Path, args: list) -> None:
@@ -496,9 +474,7 @@ def _concurrent_rounds(deploy_dir: str, tier: str) -> int:
     worst = max(worst, _begin(path, tier))
     worst = max(
       worst,
-      _record(
-        path, tier, "--sync-exit", "0", "--sync-report-dir", f"sync_{tier}"
-      ),
+      _record(path, tier, "--part", "sync=0"),
     )
   return worst
 
@@ -530,3 +506,199 @@ def test_schema_enums_match_module() -> None:
   assert set(SCHEMA["properties"]["deploy_kind"]["enum"]) == set(
     suite.DEPLOY_KIND_TIERS
   )
+
+
+def _report_dir(deploy_dir: Path, name: str) -> str:
+  """Create ``<deploy dir>/<name>/report.json`` and return the dir name.
+
+  Args:
+    deploy_dir (Path): Deploy dir.
+    name (str): Part dir name (``<part>_t<N>``).
+
+  Returns:
+    str: ``name``.
+  """
+  (deploy_dir / name).mkdir()
+  (deploy_dir / name / "report.json").write_text("{}\n")
+  return name
+
+
+def test_all_four_parts_are_recorded_and_listed(deploy_dir: Path) -> None:
+  _begin(deploy_dir)
+  dirs = {p: _report_dir(deploy_dir, f"{p}_t0") for p in PARTS}
+  assert (
+    _record(
+      deploy_dir,
+      "t0",
+      "--part",
+      f"site=0,{dirs['site']}",
+      "--part",
+      f"sync=1,{dirs['sync']}",
+      "--part",
+      f"listend=2,{dirs['listend']}",
+      "--part",
+      f"metrics=0,{dirs['metrics']}",
+      "--source-dir",
+      "site=test_runs/site_smoke/20261130T121500Z",
+    )
+    == 0
+  )
+  doc = _state(deploy_dir)
+  parts = doc["t0"]["parts"]
+  assert list(parts) == list(PARTS)
+  assert parts["listend"] == suite.part_entry(2, "listend_t0")
+  assert parts["site"]["source_dir"] == "test_runs/site_smoke/20261130T121500Z"
+  assert doc["t0"]["exit"] == doc["exit"] == 2
+  md = (deploy_dir / "suite.md").read_text()
+  assert "site=exit=0 sync=exit=1 listend=exit=2 metrics=exit=0" in md
+  for name in PARTS:
+    assert f"  - {name}: test_runs/deploy_smoke/{DEPLOY_ID}/{name}_t0/" in md
+
+
+def test_unknown_part_needs_no_suite_change(deploy_dir: Path) -> None:
+  _begin(deploy_dir)
+  _record(deploy_dir, "t0", "--part", "valkey=1")
+  doc = _state(deploy_dir)
+  assert doc["t0"]["parts"] == {"valkey": suite.part_entry(1)}
+  assert "valkey=exit=1" in (deploy_dir / "suite.md").read_text()
+
+
+def test_skipped_daemon_part_counts_as_warn(deploy_dir: Path) -> None:
+  _begin(deploy_dir)
+  _record(deploy_dir, "t0", "--part", "metrics=skip:no pipeline log")
+  assert _state(deploy_dir)["t0"]["exit"] == 1
+
+
+def test_daemon_report_missing_is_harness_error(deploy_dir: Path) -> None:
+  _begin(deploy_dir)
+  (deploy_dir / "listend_t0").mkdir()
+  _record(deploy_dir, "t0", "--part", "listend=0,listend_t0")
+  doc = _state(deploy_dir)
+  assert doc["t0"]["parts"]["listend"]["exit"] == 3
+  assert "t0: listend report.json missing in listend_t0" in doc["notes"]
+
+
+@pytest.mark.parametrize(
+  "args",
+  [
+    ["--part", "sync=0", "--part", "sync=1"],
+    ["--part", "sync=0,sync_t1"],
+    ["--part", "sync=0", "--source-dir", "site=test_runs/site_smoke/x"],
+  ],
+)
+def test_inconsistent_parts_are_refused(
+  deploy_dir: Path, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+  _begin(deploy_dir)
+  capsys.readouterr()
+  assert _record(deploy_dir, "t0", *args) == 3
+  assert capsys.readouterr().out.startswith("suite: ")
+  assert _state(deploy_dir)["t0"]["status"] == "running"
+
+
+def test_begin_records_checkout_commit(deploy_dir: Path) -> None:
+  _begin(deploy_dir, "t0", "--checkout-commit", "c0ffee1")
+  assert _state(deploy_dir)["checkout_commit"] == "c0ffee1"
+  _begin(deploy_dir, "t1")
+  assert _state(deploy_dir)["checkout_commit"] == "c0ffee1"
+  _begin(deploy_dir, "t2", "--checkout-commit", "abcdef0123")
+  assert _state(deploy_dir)["checkout_commit"] == "abcdef0123"
+  assert (
+    "- Checkout commit: abcdef0123" in (deploy_dir / "suite.md").read_text()
+  )
+
+
+@pytest.mark.parametrize(
+  ("kind", "note"),
+  [
+    ("pool", "pool deploys skip t2"),
+    ("interpreter", "interpreter deploys skip t1, t2"),
+    ("full", None),
+  ],
+)
+def test_suite_md_notes_tiers_a_kind_does_not_schedule(
+  deploy_dir: Path, kind: str, note: str | None
+) -> None:
+  _begin(deploy_dir, "t0", "--deploy-kind", kind)
+  md = (deploy_dir / "suite.md").read_text()
+  if note is None:
+    assert "- Not scheduled:" not in md
+  else:
+    assert f"- Not scheduled: {note}; checks" in md
+    assert "reported not scheduled (info)" in md
+
+
+def _schema1_doc() -> dict:
+  """Return a schema 1 ``suite.json`` an older checkout wrote after T0.
+
+  Returns:
+    dict: Document with T0 done (site skipped, sync exit 1) and T1 / T2
+    scheduled.
+  """
+  idle_site = {"exit": None, "report_dir": None, "skipped_reason": None}
+  idle_sync = {"exit": None, "report_dir": None}
+  doc = {
+    "schema_version": 1,
+    "deploy_id": DEPLOY_ID,
+    "pipeline_image": IMAGE,
+    "started_at": "2026-11-30T12:00:00Z",
+    "deploy_kind": "full",
+    "created_at": "2026-11-30T12:00:05Z",
+    "exit": 1,
+    "notes": [],
+  }
+  for tier, due in (
+    ("t1", "2026-11-30T16:00:00Z"),
+    ("t2", "2026-12-01T12:00:00Z"),
+  ):
+    doc[tier] = {
+      "status": "scheduled",
+      "due_at": due,
+      "started_at": None,
+      "finished_at": None,
+      "unit": None,
+      "site": dict(idle_site),
+      "sync": dict(idle_sync),
+      "exit": None,
+    }
+  doc["t0"] = {
+    "status": "done",
+    "due_at": "2026-11-30T12:15:00Z",
+    "started_at": "2026-11-30T12:00:05Z",
+    "finished_at": "2026-11-30T12:16:00Z",
+    "unit": None,
+    "site": {"exit": None, "report_dir": None, "skipped_reason": "no key"},
+    "sync": {"exit": 1, "report_dir": "sync_t0"},
+    "exit": 1,
+  }
+  return doc
+
+
+def test_schema1_state_loads_and_is_saved_as_schema2(deploy_dir: Path) -> None:
+  (deploy_dir / "suite.json").write_text(json.dumps(_schema1_doc()))
+  assert _begin(deploy_dir, "t1", "--checkout-commit", "c0ffee1") == 0
+  _report_dir(deploy_dir, "listend_t1")
+  _record(
+    deploy_dir, "t1", "--part", "sync=0", "--part", "listend=0,listend_t1"
+  )
+  doc = _state(deploy_dir)
+  assert doc["schema_version"] == 2
+  assert doc["checkout_commit"] == "c0ffee1"
+  assert doc["t0"]["parts"] == {
+    "site": suite.part_entry(None, None, "no key"),
+    "sync": suite.part_entry(1, "sync_t0"),
+  }
+  assert doc["t1"]["parts"]["listend"]["exit"] == 0
+  assert doc["t2"]["parts"] == {}
+  assert doc["exit"] == 1
+
+
+def test_schema1_state_status_renders(
+  deploy_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+  (deploy_dir / "suite.json").write_text(json.dumps(_schema1_doc()))
+  assert _status(deploy_dir) == 0
+  out = capsys.readouterr().out
+  assert "site=skipped (no key) sync=exit=1" in out
+  assert "- Checkout commit: -" in out
+  assert _state(deploy_dir)["schema_version"] == 2

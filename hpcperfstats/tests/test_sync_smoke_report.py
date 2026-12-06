@@ -1,6 +1,6 @@
-"""sync_smoke report.py: schema, exit mapping, Markdown, log excerpts.
+"""smoke_core report.py with the sync profile: schema, exit, Markdown, logs.
 
-``report.json`` validates against ``tests/sync_smoke/report_schema.json``
+``report.json`` validates against ``tests/smoke_core/report_schema.json``
 (whose finding definition is site_smoke's); the exit code always equals
 ``site_smoke.report.compute_exit`` with ``harness_error`` set by a harness
 fail; paste blocks fit ``PASTE_WIDTH`` and use no heredoc; fail and warn
@@ -22,10 +22,13 @@ from hpcperfstats.tests.test_sync_smoke_tiers import BASE, census, line
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
 from site_smoke.finding import SEVERITIES, Finding
 from site_smoke.report import PASTE_WIDTH, compute_exit
-from sync_smoke import report as R
-from sync_smoke import tiers as T
-from sync_smoke.logparse import parse_lines
+from smoke_core import report as R
+from smoke_core.checks import finding
+from smoke_core.logparse import daemon_records, parse_lines
+from sync_smoke.profile import PROFILE
 # isort: on
+
+_SIGS = PROFILE.line_signatures
 
 
 def meta(**kw: object) -> dict:
@@ -63,8 +66,8 @@ def meta(**kw: object) -> dict:
 
 
 def evidence_finding(severity: str = "fail") -> Finding:
-  recs = parse_lines([census(0), census(900)])
-  return T.finding(
+  recs = parse_lines([census(0), census(900)], _SIGS)
+  return finding(
     "SYNC-CENSUS-ALIVE",
     severity,
     "census gap 900s > 300s",
@@ -76,10 +79,10 @@ def evidence_finding(severity: str = "fail") -> Finding:
 def test_report_validates_against_schema():
   findings = [
     evidence_finding(),
-    T.finding("SYNC-T0-ABI", "info", "ok", covers=["role:main"]),
+    finding("SYNC-T0-ABI", "info", "ok", covers=["role:main"]),
     Finding("SYNC-HARNESS-FACTS", "fail", "harness", "real-data", message="x"),
   ]
-  doc = R.build_report(findings, meta(), ["role:main", "stage:seal"])
+  doc = R.build_report(findings, meta(), ["role:main", "stage:seal"], PROFILE)
   assert R.validate_report(doc) == []
   assert doc["summary"]["exit_code"] == 3
   assert doc["summary"]["coverage"] == {
@@ -97,7 +100,7 @@ def test_report_validates_against_schema():
 
 
 def test_schema_rejects_bad_documents():
-  doc = R.build_report([evidence_finding()], meta(), [])
+  doc = R.build_report([evidence_finding()], meta(), [], PROFILE)
   bad = json.loads(json.dumps(doc))
   bad["findings"][0]["severity"] = "pass"
   assert R.validate_report(bad)
@@ -121,16 +124,17 @@ def test_exit_mapping_equals_compute_exit(severities, harness):
   findings = [Finding("SYNC-X", s, layer, "real-data") for s in severities]
   want = compute_exit(findings, harness_error=harness and "fail" in severities)
   assert R.exit_code(findings) == want
-  assert R.build_report(findings, meta(), [])["summary"]["exit_code"] == want
+  doc = R.build_report(findings, meta(), [], PROFILE)
+  assert doc["summary"]["exit_code"] == want
 
 
 def test_paste_block_fits_and_has_no_heredoc():
-  doc = R.build_report([evidence_finding()], meta(), [])
+  doc = R.build_report([evidence_finding()], meta(), [], PROFILE)
   block = doc["findings"][0]["paste_block"]
   assert block and "<<" not in block
   assert all(len(x) <= PASTE_WIDTH for x in block.splitlines())
   assert "--since 2026-" in block and "podman logs --timestamps" in block
-  info = R.build_report([evidence_finding("info")], meta(), [])
+  info = R.build_report([evidence_finding("info")], meta(), [], PROFILE)
   assert info["findings"][0]["paste_block"] is None
 
 
@@ -144,8 +148,8 @@ def test_write_report_excerpts_and_modes(tmp_path):
     census(5000),
   ]
   f = evidence_finding()
-  records = T.sync_records(parse_lines(log))
-  path, code = R.write_report(tier, [f], meta(), [], records)
+  records = daemon_records(parse_lines(log, _SIGS), PROFILE.name)
+  path, code = R.write_report(tier, [f], meta(), [], PROFILE, records)
   assert code == 2 and path == tier / "report.json"
   assert f.log_excerpts == ["logs/1-pipeline.log"]
   excerpt = (tier / "logs/1-pipeline.log").read_text().splitlines()
@@ -161,9 +165,9 @@ def test_write_report_excerpts_and_modes(tmp_path):
 def test_markdown_sections():
   findings = [
     evidence_finding(),
-    T.finding("SYNC-T0-ABI", "info", "ok", covers=[]),
-    T.finding("SYNC-T0-DEADEND", "n/a", "none", covers=[]),
-    T.finding(
+    finding("SYNC-T0-ABI", "info", "ok", covers=[]),
+    finding("SYNC-T0-DEADEND", "n/a", "none", covers=[]),
+    finding(
       "SYNC-INDICATORS-ABSENT",
       "info",
       "absent: E3",
@@ -171,7 +175,8 @@ def test_markdown_sections():
       note=True,
     ),
   ]
-  md = R.render_markdown(R.build_report(findings, meta(restarted="moved"), []))
+  doc = R.build_report(findings, meta(restarted="moved"), [], PROFILE)
+  md = R.render_markdown(doc, PROFILE)
   assert md.startswith("# sync_timedb smoke t0 (deploy 20261130T062431Z-")
   assert "## Fail (1)" in md and "### SYNC-CENSUS-ALIVE" in md
   assert "```bash" in md and "## Pass (1)" in md and "## n/a (1)" in md

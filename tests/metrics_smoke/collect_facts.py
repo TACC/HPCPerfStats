@@ -1,0 +1,785 @@
+"""Read-only update_metrics DB facts collector, streamed into the pipeline.
+
+The metrics wrapper concatenates the shared collector base, the shared
+read-only session module and this file into one program
+(``facts_bundle metrics`` in ``tests/lib/deploy_smoke_common.sh``) and
+pipes it into the running pipeline container, so nothing is written into
+the container::
+
+  facts_bundle metrics | podman exec -i -u hpcperfstats <pipeline> python3 -I -
+
+``-I`` drops ``PYTHONPATH`` and the script directory from ``sys.path``; the
+only project code reachable is the installed ``hpcperfstats`` package.
+Django is set up the way the pipeline daemons do it
+(``django_bootstrap.ensure_django``, which runs ``django.setup()``) before
+the first query. ``METRICS_CONTRACT_VERSION`` and
+``METRICS_FAILED_FINAL_REASON`` are imported from
+``hpcperfstats.analysis.metrics.lib.metrics``, the module the
+``update_metrics boot_ready`` line reads ``contract=`` from (Django-safe
+after setup; it pulls numpy and the columnar package, about a second).
+
+Concatenation contract (``collector_base.py`` and ``readonly_db.py``
+docstrings): no ``from __future__`` import, and no top-level name that
+either module defines, except re-imports of the same object (``json``,
+``os``, ``Any``, ``datetime``). Names that only the concatenated program
+defines (``_Collector``, ``_skipped``, ``SectionSkipped``,
+``read_capped_json``, ``ReadOnlySession``, ``ReadOnlyError``,
+``QueryError``) carry ``noqa: F821``.
+
+Bounds: one DB connection for the run (counted in the pipeline's pg slot
+budget; closed at exit), autocommit, every statement under
+``STATEMENT_TIMEOUT_MS`` on a session ``ReadOnlySession`` set and proved
+read-only. Every template is index-backed (each section's docstring names
+the index and the worst-case cost); a count that could otherwise read
+millions of rows is capped at ``BACKFILL_COUNT_CAP`` and paired with the
+planner's estimate. The last-exit record is read up to
+``LAST_EXIT_MAX_BYTES``. It writes nothing and signals nothing.
+
+Output: one JSON document on stdout, shaped as ``facts_schema.json``. Any
+section may be ``{"skipped": "<reason>"}``; per-section failures go to
+``errors`` and never abort the run. ``queries`` is the session's record of
+every template run (name, SQL, params, ms, row count or error).
+
+``archive_dir``: ``HPC_METRICS_SMOKE_ARCHIVE_DIR`` (tests), else the
+``conf_parser`` getter.
+
+Attributes:
+  SCHEMA_VERSION (int): ``schema_version`` of the emitted document.
+  STATEMENT_TIMEOUT_MS (int): Session ``statement_timeout``; above
+    ``admin_monitor_data_quality.STATEMENT_TIMEOUT_MS`` (the Admin Monitor
+    bound on the same ``job_data`` window counts) for the capped counts.
+  COVERAGE_WINDOW_START_H (int): Fresh coverage window start, hours before
+    now (``admin_monitor_data_quality.Q2_WINDOW_START``).
+  COVERAGE_WINDOW_END_H (int): Fresh coverage window end, hours before now
+    (``Q2_WINDOW_END``).
+  FRESH_WINDOW_DAYS (int): update_metrics fresh listing window in local
+    days (``update_metrics.DEFAULT_METRICS_RANGE_DAYS``); partial coverage
+    inside it is legitimate.
+  BACKFILL_COUNT_CAP (int): Cap of the NULL / below-contract counts.
+    Production sites hold 47.6 k to 3.08 M NULL and 59 k to 644 k rows of
+    the previous contract: small sites count exactly, large ones report
+    ``capped`` plus the planner estimate.
+  LAST_EXIT_MAX_BYTES (int): Byte cap of the last-exit record.
+  LAST_EXIT_BASENAME (str): update_metrics last-exit record under
+    ``archive_dir`` (``UPDATE_METRICS_LAST_EXIT``).
+  SCHEDULER_CURSOR_KEY (str): ``metrics_scheduler_state`` key of the
+    backfill cursor (``update_metrics.BACKFILL_CURSOR_KEY``).
+  ENV_ARCHIVE_DIR (str): Environment override for ``archive_dir``.
+  FRESH_COVERAGE_SQL (str): Template ``fresh_coverage``.
+  BACKFILL_NULL_SQL (str): Template ``backfill_null``.
+  BACKFILL_BELOW_CONTRACT_SQL (str): Template ``backfill_below_contract``.
+  BACKFILL_DIRTY_SQL (str): Template ``backfill_dirty``.
+  JOB_DATA_ESTIMATE_SQL (str): Template ``job_data_estimate``.
+  FAILED_FINAL_SQL (str): Template ``failed_final``.
+  PARTIAL_FINAL_SQL (str): Template ``partial_final``.
+  ARTIFACTS_SQL (str): Template ``artifacts``.
+  BACKFILL_CURSOR_SQL (str): Template ``backfill_cursor``.
+  TEMPLATES (dict[str, tuple[str, str | None]]): Template name to
+    ``(sql, index)``; ``index`` names the index the plan must use, None
+    for the catalog estimate. The compose EXPLAIN test reads this table.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+from typing import Any
+
+SCHEMA_VERSION = 1
+STATEMENT_TIMEOUT_MS = 15_000
+COVERAGE_WINDOW_START_H = 26
+COVERAGE_WINDOW_END_H = 2
+FRESH_WINDOW_DAYS = 7
+BACKFILL_COUNT_CAP = 100_000
+LAST_EXIT_MAX_BYTES = 4096
+LAST_EXIT_BASENAME = ".update_metrics_last_exit.json"
+SCHEDULER_CURSOR_KEY = "backfill_cursor"
+ENV_ARCHIVE_DIR = "HPC_METRICS_SMOKE_ARCHIVE_DIR"
+
+FRESH_COVERAGE_SQL = (
+  "SELECT count(*) AS jobs, count(metrics_version) AS with_version, "
+  "count(*) FILTER (WHERE metrics_version = %(contract)s) AS at_contract, "
+  "count(*) FILTER (WHERE metrics_version > %(contract)s) "
+  "AS above_contract, "
+  "min(metrics_version) AS min_version, max(metrics_version) AS max_version "
+  "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s"
+)
+BACKFILL_NULL_SQL = (
+  "SELECT count(*) AS n FROM (SELECT 1 FROM job_data "
+  "WHERE metrics_version IS NULL LIMIT %(cap)s) AS capped"
+)
+BACKFILL_BELOW_CONTRACT_SQL = (
+  "SELECT count(*) AS n FROM (SELECT 1 FROM job_data "
+  "WHERE metrics_version < %(contract)s LIMIT %(cap)s) AS capped"
+)
+BACKFILL_DIRTY_SQL = (
+  "SELECT count(*) AS n, min(metrics_dirty_at) AS oldest FROM job_data "
+  "WHERE metrics_dirty_at IS NOT NULL"
+)
+JOB_DATA_ESTIMATE_SQL = (
+  "SELECT c.reltuples::bigint AS reltuples, s.null_frac AS null_frac, "
+  "s.most_common_vals::text AS most_common_vals, "
+  "s.most_common_freqs AS most_common_freqs "
+  "FROM pg_class c LEFT JOIN pg_stats s ON s.schemaname = current_schema() "
+  "AND s.tablename = 'job_data' AND s.attname = 'metrics_version' "
+  "WHERE c.oid = 'job_data'::regclass"
+)
+FAILED_FINAL_SQL = (
+  "SELECT count(*) AS n_rows, count(DISTINCT md.jid) AS n_jobs "
+  "FROM metrics_data md WHERE md.jid IN (SELECT j.jid FROM job_data j "
+  "WHERE j.end_time >= %(start)s AND j.end_time < %(end)s) "
+  "AND md.no_data_reason = %(reason)s"
+)
+PARTIAL_FINAL_SQL = (
+  "SELECT count(*) FILTER (WHERE end_time >= %(fresh_start)s) "
+  "AS fresh_window, "
+  "count(*) FILTER (WHERE end_time < %(fresh_start)s) "
+  "AS backfill_before_quiescence "
+  "FROM job_data WHERE end_time >= %(cutoff)s AND end_time < %(now)s "
+  "AND metrics_version = %(contract)s AND metrics_coverage < 1 "
+  "AND metrics_skipped_since IS NULL"
+)
+ARTIFACTS_SQL = (
+  "SELECT count(*) AS jobs, "
+  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL) AS done, "
+  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL AND EXISTS "
+  "(SELECT 1 FROM job_plot_artifact p WHERE p.jid = j.jid)) "
+  "AS done_with_plot, "
+  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL AND EXISTS "
+  "(SELECT 1 FROM job_detail_artifact d WHERE d.jid = j.jid)) "
+  "AS done_with_detail "
+  "FROM job_data j WHERE j.end_time >= %(start)s AND j.end_time < %(end)s"
+)
+BACKFILL_CURSOR_SQL = (
+  "SELECT value::text AS value, updated_at FROM metrics_scheduler_state "
+  "WHERE key = %(key)s"
+)
+TEMPLATES: dict[str, tuple[str, str | None]] = {
+  "fresh_coverage": (FRESH_COVERAGE_SQL, "job_data end_time"),
+  "backfill_null": (BACKFILL_NULL_SQL, "job_data_metrics_version_idx"),
+  "backfill_below_contract": (
+    BACKFILL_BELOW_CONTRACT_SQL,
+    "job_data_metrics_version_idx",
+  ),
+  "backfill_dirty": (BACKFILL_DIRTY_SQL, "job_data_metrics_dirty_idx"),
+  "job_data_estimate": (JOB_DATA_ESTIMATE_SQL, None),
+  "failed_final": (FAILED_FINAL_SQL, "metrics_data jid, job_data end_time"),
+  "partial_final": (PARTIAL_FINAL_SQL, "job_data end_time"),
+  "artifacts": (
+    ARTIFACTS_SQL,
+    "job_data end_time, job_plot_artifact / job_detail_artifact jid",
+  ),
+  "backfill_cursor": (BACKFILL_CURSOR_SQL, "metrics_scheduler_state_pkey"),
+}
+
+
+def compute_windows(
+  now: datetime, today_start: datetime, quiescence_days: float | None
+) -> dict[str, datetime | None]:
+  """Return the time bounds every template uses.
+
+  Args:
+    now (datetime): Aware collection time.
+    today_start (datetime): Aware local midnight of today (the
+      update_metrics window end day).
+    quiescence_days (float | None): ``metrics_backfill_quiescence_days``,
+      or None when the getter failed.
+
+  Returns:
+    dict[str, datetime | None]: ``now``, ``coverage_start`` /
+    ``coverage_end`` (Admin Monitor Q2 window), ``fresh_start`` (first day
+    of the update_metrics listing window) and ``quiescence_cutoff`` (None
+    without ``quiescence_days``).
+
+  Examples:
+    >>> from datetime import timezone as tz
+    >>> t = datetime(2026, 12, 5, 12, tzinfo=tz.utc)
+    >>> w = compute_windows(t, t.replace(hour=0), 7)
+    >>> w["coverage_start"].isoformat(), w["fresh_start"].day
+    ('2026-12-04T10:00:00+00:00', 29)
+  """
+  return {
+    "now": now,
+    "coverage_start": now - timedelta(hours=COVERAGE_WINDOW_START_H),
+    "coverage_end": now - timedelta(hours=COVERAGE_WINDOW_END_H),
+    "fresh_start": today_start - timedelta(days=FRESH_WINDOW_DAYS - 1),
+    "quiescence_cutoff": None
+    if quiescence_days is None
+    else now - timedelta(days=float(quiescence_days)),
+  }
+
+
+class DbRun:
+  """The read-only session of one run and whether the DB is usable.
+
+  Attributes:
+    col (_Collector): Error sink of the run.
+    session (Any): ``ReadOnlySession`` (or a test double with ``run`` and
+      ``executed``).
+    db_down (str | None): Why the DB is unusable (no Django, or the
+      session could not be made read-only); later DB sections are skipped
+      with it.
+  """
+
+  def __init__(self, col: _Collector, session: Any) -> None:  # noqa: F821
+    """Bind the error sink and the session; no SQL runs yet.
+
+    Args:
+      col (_Collector): Error sink of the run.
+      session (Any): Session whose ``run(label, sql, params)`` returns rows.
+
+    Returns:
+      None
+
+    Examples:
+      >>> DbRun(_Collector(), None).db_down is None
+      True
+    """
+    self.col = col
+    self.session = session
+    self.db_down: str | None = None
+
+  def query(
+    self, section: str, name: str, params: dict[str, Any]
+  ) -> list[dict]:
+    """Run one named template on the read-only session.
+
+    Args:
+      section (str): Facts section the template belongs to.
+      name (str): ``TEMPLATES`` key.
+      params (dict[str, Any]): Template parameters.
+
+    Returns:
+      list[dict]: Result rows.
+
+    Raises:
+      SectionSkipped: When the DB is down, the session cannot be proved
+        read-only, or the query fails or times out (the failure is noted).
+
+    Examples:
+      >>> DbRun(_Collector(), None).query("x", "backfill_dirty", {})
+      ... # doctest: +SKIP
+    """
+    if self.db_down:
+      raise SectionSkipped(self.db_down)  # noqa: F821
+    try:
+      return self.session.run(name, TEMPLATES[name][0], params)
+    except ReadOnlyError as exc:  # noqa: F821
+      self.db_down = f"db {exc.kind}"
+      self.col.note(section, f"{exc.kind}: {exc}")
+      raise SectionSkipped(self.db_down) from exc  # noqa: F821
+    except QueryError as exc:  # noqa: F821
+      self.col.note(section, str(exc))
+      raise SectionSkipped("timeout" if exc.timeout else "query error") from exc  # noqa: F821
+
+
+def _int(value: Any) -> int | None:
+  """Return ``value`` as int, or None.
+
+  Args:
+    value (Any): Driver value (int, Decimal, None).
+
+  Returns:
+    int | None: Integer value, or None for None.
+
+  Examples:
+    >>> _int(None), _int(3)
+    (None, 3)
+  """
+  return None if value is None else int(value)
+
+
+def _iso(value: Any) -> str | None:
+  """Return a datetime as ISO text, or None.
+
+  Args:
+    value (Any): Datetime or None.
+
+  Returns:
+    str | None: ``isoformat()`` or None.
+
+  Examples:
+    >>> _iso(None) is None
+    True
+  """
+  return None if value is None else value.isoformat()
+
+
+def collect_fresh_coverage(
+  db: DbRun, windows: dict, contract: int | None
+) -> dict:
+  """Coverage-window jobs and their version stamp.
+
+  Index: the ``job_data.end_time`` index (range scan). Worst case: the
+  heap rows of one day of ended jobs (about 3 k on production sites).
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``, None if unknown.
+
+  Returns:
+    dict: ``jobs``, ``with_version``, ``at_contract``, ``above_contract``
+    (None when the contract is unknown), ``min_version``, ``max_version``.
+
+  Examples:
+    >>> collect_fresh_coverage(db, windows, 19)  # doctest: +SKIP
+  """
+  params = {
+    "contract": contract,
+    "start": windows["coverage_start"],
+    "end": windows["coverage_end"],
+  }
+  row = db.query("fresh_coverage", "fresh_coverage", params)[0]
+  out = {k: _int(row.get(k)) for k in ("jobs", "with_version")}
+  for key in ("at_contract", "above_contract"):
+    out[key] = None if contract is None else _int(row.get(key))
+  for key in ("min_version", "max_version"):
+    out[key] = _int(row.get(key))
+  return out
+
+
+def _capped_count(
+  db: DbRun, name: str, params: dict[str, Any]
+) -> dict[str, Any]:
+  """Run a ``LIMIT``-capped count template.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    name (str): Template name (``backfill_null`` /
+      ``backfill_below_contract``).
+    params (dict[str, Any]): Template parameters without ``cap``.
+
+  Returns:
+    dict[str, Any]: ``n`` (at most ``BACKFILL_COUNT_CAP``) and ``capped``.
+
+  Examples:
+    >>> _capped_count(db, "backfill_null", {})  # doctest: +SKIP
+  """
+  rows = db.query("backfill", name, dict(params, cap=BACKFILL_COUNT_CAP))
+  n = _int(rows[0].get("n")) or 0
+  return {"n": n, "capped": n >= BACKFILL_COUNT_CAP}
+
+
+def collect_backfill(db: DbRun, contract: int | None) -> dict:
+  """Backfill census: NULL, below-contract and dirty jobs, plus estimates.
+
+  Indexes and worst case: ``backfill_null`` / ``backfill_below_contract``
+  read ``job_data_metrics_version_idx`` and stop at ``BACKFILL_COUNT_CAP``
+  rows (when NULL rows are most of the table the planner may scan the heap
+  instead; ``LIMIT`` still stops it at the cap). ``backfill_dirty`` reads
+  the partial ``job_data_metrics_dirty_idx`` (dirty rows only: hundreds
+  on production sites). ``job_data_estimate`` reads two catalog rows; its
+  ``null_frac`` x ``reltuples`` is the planner's NULL estimate for counts
+  over the cap (as fresh as the last ANALYZE).
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``, None if unknown.
+
+  Returns:
+    dict: ``cap``, ``null``, ``below_contract`` (``{"skipped"}`` without a
+    contract), ``dirty`` (``n``, ``oldest``), ``estimate``.
+
+  Examples:
+    >>> collect_backfill(db, 19)  # doctest: +SKIP
+  """
+  out: dict[str, Any] = {
+    "cap": BACKFILL_COUNT_CAP,
+    "null": _capped_count(db, "backfill_null", {}),
+  }
+  out["below_contract"] = (
+    {"skipped": "contract unknown"}
+    if contract is None
+    else _capped_count(db, "backfill_below_contract", {"contract": contract})
+  )
+  dirty = db.query("backfill", "backfill_dirty", {})[0]
+  out["dirty"] = {"n": _int(dirty.get("n")), "oldest": _iso(dirty["oldest"])}
+  rows = db.query("backfill", "job_data_estimate", {})
+  est = rows[0] if rows else {}
+  freqs, null_frac = est.get("most_common_freqs"), est.get("null_frac")
+  out["estimate"] = {
+    "reltuples": _int(est.get("reltuples")),
+    "null_frac": None if null_frac is None else float(null_frac),
+    "most_common_vals": est.get("most_common_vals"),
+    "most_common_freqs": None if freqs is None else [float(f) for f in freqs],
+  }
+  return out
+
+
+def collect_failed_final(db: DbRun, windows: dict, reason: str | None) -> dict:
+  """failed_final rows of the jobs in the fresh coverage window.
+
+  ``metrics_data.no_data_reason`` has no index, so the rows are reached
+  through the window's jids: ``job_data.end_time`` range, then the
+  ``metrics_data`` jid-leading indexes. Worst case: the catalog rows of
+  one day of jobs (about 3 k jobs x the catalog size). Older jobs are
+  graded from the census ``failed_final=`` token instead.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result.
+    reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
+
+  Returns:
+    dict: ``n_rows``, ``n_jobs``; ``skipped`` without the reason text.
+
+  Raises:
+    SectionSkipped: When the marker text is unknown.
+
+  Examples:
+    >>> collect_failed_final(db, windows, "x")  # doctest: +SKIP
+  """
+  if reason is None:
+    raise SectionSkipped("failed_final marker unknown")  # noqa: F821
+  params = {
+    "start": windows["coverage_start"],
+    "end": windows["coverage_end"],
+    "reason": reason,
+  }
+  row = db.query("failed_final", "failed_final", params)[0]
+  return {k: _int(row.get(k)) for k in ("n_rows", "n_jobs")}
+
+
+def collect_partial_final(
+  db: DbRun, windows: dict, contract: int | None
+) -> dict:
+  """partial_final jobs (current contract, coverage < 1) by end_time.
+
+  A job that ended after the quiescence cutoff cannot have waited out
+  quiescence, so outside the fresh listing window its partial result is
+  wrong (``backfill_before_quiescence``); inside the window partial
+  coverage is legitimate (``fresh_window``). Index: ``job_data.end_time``
+  range (or ``job_data_metrics_version_idx`` on ``(version, end_time)``).
+  Worst case: the jobs ended since the cutoff (quiescence days of jobs).
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``.
+
+  Returns:
+    dict: ``fresh_window``, ``backfill_before_quiescence``.
+
+  Raises:
+    SectionSkipped: Without the contract or the quiescence cutoff.
+
+  Examples:
+    >>> collect_partial_final(db, windows, 19)  # doctest: +SKIP
+  """
+  if contract is None or windows["quiescence_cutoff"] is None:
+    raise SectionSkipped("contract or quiescence cutoff unknown")  # noqa: F821
+  params = {
+    "fresh_start": windows["fresh_start"],
+    "cutoff": windows["quiescence_cutoff"],
+    "now": windows["now"],
+    "contract": contract,
+  }
+  row = db.query("partial_final", "partial_final", params)[0]
+  return {
+    k: _int(row.get(k)) for k in ("fresh_window", "backfill_before_quiescence")
+  }
+
+
+def collect_artifacts(db: DbRun, windows: dict) -> dict:
+  """Plot and detail artifacts of the fresh coverage window's done jobs.
+
+  The artifact tables have no ``updated_at`` index; each job is probed
+  through the ``jid``-leading unique indexes
+  (``job_plot_artifact_jid_kind_layout_uniq``,
+  ``job_detail_artifact_jid_kind_scope_uniq``). Worst case: two index
+  probes per job of one day (about 3 k jobs).
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result.
+
+  Returns:
+    dict: ``jobs``, ``done`` (metrics persisted), ``done_with_plot``,
+    ``done_with_detail``.
+
+  Examples:
+    >>> collect_artifacts(db, windows)  # doctest: +SKIP
+  """
+  params = {"start": windows["coverage_start"], "end": windows["coverage_end"]}
+  row = db.query("artifacts", "artifacts", params)[0]
+  return {
+    k: _int(row.get(k))
+    for k in ("jobs", "done", "done_with_plot", "done_with_detail")
+  }
+
+
+def collect_backfill_cursor(db: DbRun) -> dict:
+  """The backfill lane's keyset cursor row (primary key lookup, one row).
+
+  Args:
+    db (DbRun): Read-only session of the run.
+
+  Returns:
+    dict: ``present``, ``value`` (decoded JSON, or the text when it does
+    not parse) and ``updated_at``.
+
+  Examples:
+    >>> collect_backfill_cursor(db)  # doctest: +SKIP
+  """
+  rows = db.query(
+    "backfill_cursor", "backfill_cursor", {"key": SCHEDULER_CURSOR_KEY}
+  )
+  if not rows:
+    return {"present": False, "value": None, "updated_at": None}
+  text = rows[0].get("value")
+  try:
+    value = None if text is None else json.loads(text)
+  except ValueError:
+    value = text
+  return {
+    "present": True,
+    "value": value,
+    "updated_at": _iso(rows[0].get("updated_at")),
+  }
+
+
+def collect_last_exit(archive_dir: str | None) -> dict:
+  """Read ``{archive_dir}/.update_metrics_last_exit.json`` (byte-capped).
+
+  Args:
+    archive_dir (str | None): Archive directory.
+
+  Returns:
+    dict: ``present``, ``mtime``, ``size``, ``record`` (the JSON object or
+    None) and ``invalid`` (reason or None); or ``skipped``.
+
+  Examples:
+    >>> collect_last_exit(None)
+    {'skipped': 'archive_dir unknown'}
+  """
+  if not archive_dir:
+    return {"skipped": "archive_dir unknown"}
+  return read_capped_json(  # noqa: F821
+    os.path.join(archive_dir, LAST_EXIT_BASENAME), LAST_EXIT_MAX_BYTES
+  )
+
+
+def collect_db(
+  db: DbRun,
+  windows: dict,
+  contract: int | None,
+  reason: str | None,
+) -> dict:
+  """Run every DB section in order on one read-only session.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``.
+    reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
+
+  Returns:
+    dict: The DB sections keyed by name.
+
+  Examples:
+    >>> collect_db(db, windows, 19, "x")  # doctest: +SKIP
+  """
+  guard = db.col.guard
+  return {
+    "fresh_coverage": guard(
+      "fresh_coverage", collect_fresh_coverage, db, windows, contract
+    ),
+    "backfill": guard("backfill", collect_backfill, db, contract),
+    "failed_final": guard(
+      "failed_final", collect_failed_final, db, windows, reason
+    ),
+    "partial_final": guard(
+      "partial_final", collect_partial_final, db, windows, contract
+    ),
+    "artifacts": guard("artifacts", collect_artifacts, db, windows),
+    "backfill_cursor": guard("backfill_cursor", collect_backfill_cursor, db),
+  }
+
+
+def build_document(
+  db: DbRun,
+  *,
+  windows: dict,
+  contract: int | None,
+  reason: str | None,
+  quiescence_days: float | None,
+  archive_dir: str | None,
+  collected_at: float,
+) -> dict:
+  """Assemble the facts document (header, DB sections, last exit, queries).
+
+  Args:
+    db (DbRun): Read-only session of the run (its ``db_down`` may
+      already be set).
+    windows (dict): ``compute_windows`` result.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``.
+    reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
+    quiescence_days (float | None): ``metrics_backfill_quiescence_days``.
+    archive_dir (str | None): Archive directory.
+    collected_at (float): Unix time of the collection.
+
+  Returns:
+    dict: The document ``facts_schema.json`` describes.
+
+  Examples:
+    >>> build_document(
+    ...   db,
+    ...   windows=w,
+    ...   contract=19,
+    ...   reason="x",
+    ...   quiescence_days=7,
+    ...   archive_dir="/a",
+    ...   collected_at=0.0,
+    ... )  # doctest: +SKIP
+  """
+  doc: dict[str, Any] = {
+    "schema_version": SCHEMA_VERSION,
+    "collected_at": collected_at,
+    "collector_pid": os.getpid(),
+    "archive_dir": archive_dir,
+    "config": {
+      "contract_version": contract,
+      "failed_final_reason": reason,
+      "quiescence_days": quiescence_days,
+      "fresh_window_days": FRESH_WINDOW_DAYS,
+      "coverage_window_h": [COVERAGE_WINDOW_START_H, COVERAGE_WINDOW_END_H],
+      "backfill_count_cap": BACKFILL_COUNT_CAP,
+      "statement_timeout_ms": STATEMENT_TIMEOUT_MS,
+    },
+    "windows": {k: _iso(v) for k, v in windows.items()},
+  }
+  doc.update(collect_db(db, windows, contract, reason))
+  doc["last_exit"] = db.col.guard("last_exit", collect_last_exit, archive_dir)
+  doc["queries"] = list(getattr(db.session, "executed", []))
+  doc["errors"] = db.col.errors
+  return doc
+
+
+def _resolve_archive_dir(col: _Collector) -> str | None:  # noqa: F821
+  """Return ``archive_dir`` from the environment override or conf_parser.
+
+  Args:
+    col (_Collector): Error sink (a getter failure is noted).
+
+  Returns:
+    str | None: The directory, or None when it cannot be resolved.
+
+  Examples:
+    >>> _resolve_archive_dir(_Collector())  # doctest: +SKIP
+  """
+  override = os.environ.get(ENV_ARCHIVE_DIR, "").strip()
+  if override:
+    return override
+  try:
+    from hpcperfstats.dbload.lib import conf_parser
+
+    return conf_parser.get_archive_dir_path() or None
+  except Exception as exc:
+    col.note("config", f"archive_dir: {type(exc).__name__}: {exc}")
+    return None
+
+
+def _quiescence_days(col: _Collector) -> float | None:  # noqa: F821
+  """Return ``metrics_backfill_quiescence_days`` via conf_parser, or None.
+
+  Args:
+    col (_Collector): Error sink (a getter failure is noted).
+
+  Returns:
+    float | None: Days, or None when the getter failed.
+
+  Examples:
+    >>> _quiescence_days(_Collector())  # doctest: +SKIP
+  """
+  try:
+    from hpcperfstats.dbload.lib import conf_parser
+
+    return float(conf_parser.get_metrics_backfill_quiescence_days())
+  except Exception as exc:
+    col.note("config", f"quiescence_days: {type(exc).__name__}: {exc}")
+    return None
+
+
+def _metrics_constants(
+  col: _Collector,  # noqa: F821
+) -> tuple[int | None, str | None]:
+  """Import the contract version and failed_final marker after setup.
+
+  Args:
+    col (_Collector): Error sink (an import failure is noted).
+
+  Returns:
+    tuple[int | None, str | None]: ``(METRICS_CONTRACT_VERSION,
+    METRICS_FAILED_FINAL_REASON)``, or Nones when the import failed.
+
+  Examples:
+    >>> _metrics_constants(_Collector())  # doctest: +SKIP
+  """
+  try:
+    from hpcperfstats.analysis.metrics.lib import metrics
+
+    return (
+      int(metrics.METRICS_CONTRACT_VERSION),
+      str(metrics.METRICS_FAILED_FINAL_REASON),
+    )
+  except Exception as exc:
+    col.note("config", f"metrics constants: {type(exc).__name__}: {exc}")
+    return None, None
+
+
+def main() -> int:
+  """Set up Django like the pipeline, collect, print one JSON document.
+
+  Returns:
+    int: 0 (failures are reported in the document, never as the exit).
+
+  Examples:
+    >>> main()  # doctest: +SKIP
+    0
+  """
+  col = _Collector()  # noqa: F821
+  db = DbRun(col, None)
+  archive_dir = _resolve_archive_dir(col)
+  quiescence = _quiescence_days(col)
+  collected_at = datetime.now().timestamp()
+  connection = None
+  contract = reason = None
+  try:
+    from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
+
+    ensure_django()
+    from django.db import connection
+    from django.utils import timezone
+
+    contract, reason = _metrics_constants(col)
+    now = timezone.now()
+    today_start = timezone.localtime(now).replace(
+      hour=0, minute=0, second=0, microsecond=0
+    )
+    db.session = ReadOnlySession(connection, STATEMENT_TIMEOUT_MS)  # noqa: F821
+  except Exception as exc:
+    col.note("django", exc)
+    db.db_down = f"django setup failed: {type(exc).__name__}"
+    now = datetime.now().astimezone()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+  windows = compute_windows(now, today_start, quiescence)
+  try:
+    doc = build_document(
+      db,
+      windows=windows,
+      contract=contract,
+      reason=reason,
+      quiescence_days=quiescence,
+      archive_dir=archive_dir,
+      collected_at=collected_at,
+    )
+  finally:
+    if connection is not None:
+      connection.close()
+  sys.stdout.write(json.dumps(doc, sort_keys=True, default=str) + "\n")
+  return 0
+
+
+if __name__ == "__main__":
+  sys.exit(main())

@@ -70,6 +70,31 @@ Attributes:
   _amqp_sessions: ``_AmqpConsumeSession`` list matching consume threads.
   _archive_inflight: Items popped from archive queues not yet acked.
   _archive_inflight_lock: Guard for ``_archive_inflight``.
+  LISTEND_LAST_EXIT: listend last-exit record
+    (``{archive_dir}/.listend_last_exit.json``) and its exit reasons.
+  LISTEND_THREAD_ROLES: Thread role families that log ``listend
+    thread_start role=`` once per process (``daemon_telemetry.role_family``
+    maps ``archive-3`` to ``archive-N``); ``listend-db-N`` and
+    ``ingest-write-pool`` start only when live DB ingest is on.
+  BOOT_READY_WAIT_S: Longest wait for every consumer to start consuming
+    before ``boot_ready`` logs anyway; above the 541 reconnect backoff cap
+    and below the deploy smoke's 120 s boot stall limit.
+  _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
+    ``listend census`` line (each logs as ``<name>_total``).
+  _DUP_EVENT_TOTALS: ``_listend_dup_stats`` key -> lifetime total it also
+    adds to.
+  _listend_totals: Process-lifetime event totals; never reset.
+  _listend_last_mono: Total name -> monotonic time it last rose.
+  _archive_done_by_worker: Items each archive thread finished; slot ``i``
+    is written only by ``archive-i``.
+  _census_progress: Census-thread memory of the last count seen per busy
+    family and when it last moved.
+  LISTEND_ACTION_REQUIRED_KINDS: ``kind=`` values of the ``ACTION_REQUIRED``
+    prefix on listend lines that need an operator.
+  ARCHIVE_OPERATOR_ERRNOS: Archive write errnos (disk full, quota,
+    permission, read-only) that retries cannot clear.
+  action_required_tag: ``ACTION_REQUIRED kind=<kind> `` prefix; raises
+    ``ValueError`` outside ``LISTEND_ACTION_REQUIRED_KINDS``.
 """
 
 from __future__ import annotations
@@ -102,6 +127,17 @@ from pika.exceptions import (
 )
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.dbload.lib.daemon_last_exit import (
+  LastExitRecorder,
+  LastExitSidecar,
+  format_previous_exit_tokens,
+)
+from hpcperfstats.dbload.lib.daemon_telemetry import (
+  LISTEND_SCRIPT,
+  census_clock_tokens,
+  make_action_required_tag,
+  set_thread_role,
+)
 from hpcperfstats.dbload.lib.file_locking import (
   POLL_INTERVAL_SECONDS,
   READ_WAIT_TIMEOUT_SECONDS,
@@ -122,7 +158,9 @@ from hpcperfstats.lib.monitor_identity import (
 from hpcperfstats.lib.rmq_quorum_queue import (
   AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS,
   AMQP_RECONNECT_STABLE_CONSUME_SECONDS,
+  QuorumQueuePreconditionError,
   declare_durable_quorum_queue,
+  is_amqp_not_found_error,
   is_amqp_peer_reset_reconnect_error,
   is_quorum_consume_setup_error,
   listend_amqp_connection_parameters,
@@ -163,6 +201,203 @@ _LISTEND_DUP_STAT_KEYS = (
 _listend_dup_stats: dict[str, int] = dict.fromkeys(_LISTEND_DUP_STAT_KEYS, 0)
 _listend_dup_hosts: set[str] = set()
 _listend_dup_stats_lock = Lock()
+_LISTEND_TOTAL_KEYS = (
+  "consumed",
+  "archived",
+  "acked",
+  "nack_error",
+  "nack_backpressure",
+  "dup_skipped",
+  "stale_unarchived",
+  "rotate",
+  "archive_err",
+  "valkey_write",
+  "valkey_drop",
+  "db_submit",
+  "reconnect",
+)
+_DUP_EVENT_TOTALS = {
+  "skipped": "dup_skipped",
+  "stale_unarchived": "stale_unarchived",
+  "backpressure_nacks": "nack_backpressure",
+  "error_nacks": "nack_error",
+}
+_listend_totals: dict[str, int] = dict.fromkeys(_LISTEND_TOTAL_KEYS, 0)
+_listend_last_mono: dict[str, float] = {}
+_archive_done_by_worker: list[int] = []
+_census_progress: dict[str, tuple[int, float]] = {}
+LISTEND_ACTION_REQUIRED_KINDS = (
+  "archive_write_failed",
+  "queue_declare_rejected",
+  "db_pool_start_failed",
+  "archive_pool_start_failed",
+)
+ARCHIVE_OPERATOR_ERRNOS = frozenset(
+  {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EPERM, errno.EROFS}
+)
+action_required_tag = make_action_required_tag(LISTEND_ACTION_REQUIRED_KINDS)
+
+
+def _error_line(text: str, exc: BaseException, kind: str | None = None) -> str:
+  """
+  Return ``<text>: <exc> error_type=<class>``, tagged when ``kind`` is set.
+
+  Args:
+    text (str): The line's fixed text, which greps and docs match.
+    exc (BaseException): The failure being logged.
+    kind (str | None): ``LISTEND_ACTION_REQUIRED_KINDS`` entry when an
+      operator must act, else ``None``.
+
+  Returns:
+    str: The log line.
+
+  Raises:
+    ValueError: When ``kind`` is not a listend kind.
+
+  Examples:
+    >>> _error_line("Failed", OSError("x"))
+    'Failed: x error_type=OSError'
+    >>> _error_line("Failed", OSError("x"), "db_pool_start_failed")[:42]
+    'ACTION_REQUIRED kind=db_pool_start_failed '
+  """
+  prefix = action_required_tag(kind) if kind else ""
+  return f"{prefix}{text}: {exc} error_type={type(exc).__name__}"
+
+
+def _archive_error_kind(exc: BaseException) -> str | None:
+  """
+  Return ``archive_write_failed`` for an archive errno only an operator fixes.
+
+  Args:
+    exc (BaseException): Exception from the archive append or ack.
+
+  Returns:
+    str | None: The kind, or ``None`` for a transient or non-I/O error.
+
+  Examples:
+    >>> import errno
+    >>> _archive_error_kind(OSError(errno.ENOSPC, "full"))
+    'archive_write_failed'
+    >>> _archive_error_kind(OSError(errno.EAGAIN, "busy")) is None
+    True
+  """
+  if isinstance(exc, OSError) and exc.errno in ARCHIVE_OPERATOR_ERRNOS:
+    return "archive_write_failed"
+  return None
+
+
+LISTEND_THREAD_ROLES = (
+  "amqp-consumer-N",
+  "archive-N",
+  "listend-db-N",
+  "idle-monitor",
+  "recent-host-worker",
+  "ingest-write-pool",
+)
+LISTEND_LAST_EXIT = LastExitSidecar(
+  daemon="listend",
+  log_prefix="listend",
+  reasons=("shutdown", "interrupted", "error"),
+)
+
+
+def _listend_exit_code(
+  exc: BaseException | None, sigterm_received: bool
+) -> tuple[int, str]:
+  """
+  Map how ``main`` ended to the exit code and last-exit reason.
+
+  Args:
+    exc (BaseException | None): Exception leaving ``main``, or None.
+    sigterm_received (bool): Whether SIGTERM set the shutdown flag.
+
+  Returns:
+    tuple[int, str]: ``(1, "error")`` for an exception other than
+      ``SystemExit``, ``(143, "shutdown")`` after SIGTERM, else
+      ``(0, "interrupted")`` (KeyboardInterrupt).
+
+  Examples:
+    >>> _listend_exit_code(None, True)
+    (143, 'shutdown')
+    >>> _listend_exit_code(ValueError("x"), True)
+    (1, 'error')
+    >>> _listend_exit_code(None, False)
+    (0, 'interrupted')
+  """
+  if exc is not None and not isinstance(exc, SystemExit):
+    return (1, "error")
+  return (143, "shutdown") if sigterm_received else (0, "interrupted")
+
+
+BOOT_READY_WAIT_S = 90.0
+
+
+def _valkey_boot_probe() -> str:
+  """
+  Ping Valkey once on a short-lived client with 2 s timeouts.
+
+  The recent-host writer's cached client has no socket timeout, so the
+  probe uses its own client and cannot block ``main``'s wait loop.
+
+  Returns:
+    str: ``ok`` when the ping succeeds, else ``err``.
+
+  Examples:
+    >>> _valkey_boot_probe() in ("ok", "err")  # doctest: +SKIP
+    True
+  """
+  try:
+    client = valkey.from_url(
+      cfg.get_valkey_location(), socket_timeout=2, socket_connect_timeout=2
+    )
+    try:
+      client.ping()
+    finally:
+      client.close()
+  except Exception:
+    return "err"
+  return "ok"
+
+
+def _format_listend_boot_ready_line(
+  last_exit: LastExitRecorder, consuming: int, consumers: int
+) -> str:
+  """
+  Build the once-per-process ``listend boot_ready`` line.
+
+  Args:
+    last_exit (LastExitRecorder): This process's last-exit recorder; gives
+      ``process_id`` and the graded previous exit.
+    consuming (int): Consumers that have started consuming.
+    consumers (int): Configured AMQP consumer threads.
+
+  Returns:
+    str: The full log message (tokens are ``key=value`` with no spaces).
+
+  Examples:
+    >>> line = _format_listend_boot_ready_line(
+    ...   LastExitRecorder("/a", LISTEND_LAST_EXIT), 1, 2
+    ... )  # doctest: +SKIP
+    >>> line.split()[:2]  # doctest: +SKIP
+    ['listend', 'boot_ready']
+  """
+  from hpcperfstats.dbload.lib.daemon_telemetry import runtime_identity_tokens
+
+  db_pool = _live_db_ingest_pool_active()
+  return (
+    f"listend boot_ready pid={os.getpid()} "
+    f"process_id={last_exit.process_id or '-'} "
+    f"{runtime_identity_tokens()} "
+    f"queue={cfg.get_rmq_queue()} consumers={consumers} "
+    f"consuming={consuming}/{consumers} "
+    f"prefetch={_listend_qos_prefetch_count()} "
+    f"archive_threads={_archive_pool_n} "
+    f"db_ingest={'off' if db_pool is None else 'on'} "
+    f"db_workers={0 if db_pool is None else db_pool.pool_processes} "
+    f"backpressure={cfg.get_listend_db_ingest_backpressure()} "
+    f"valkey={_valkey_boot_probe()} "
+    f"{format_previous_exit_tokens(last_exit.previous)}"
+  )
 
 
 class ArchiveAppendResult(NamedTuple):
@@ -677,11 +912,31 @@ def _enqueue_recent_host_update(host: Any) -> None:
   """
   if not host or "." not in host:
     return
+  _queue_valkey_item(host, "update", host)
+
+
+def _queue_valkey_item(item: Any, what: str, fqdn: Any) -> None:
+  """
+  Put one item on the Valkey writer queue; a full queue drops and counts it.
+
+  Args:
+    item (Any): FQDN ``str``, identity ``dict`` or ``_RotationRecord``.
+    what (str): Item kind for the ``DEBUG`` drop line.
+    fqdn (Any): Host the item is for, for the ``DEBUG`` drop line.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _queue_valkey_item("a.example.com", "update", "a.example.com")
+    ... # doctest: +SKIP
+  """
   try:
-    _recent_host_queue.put_nowait(host)
+    _recent_host_queue.put_nowait(item)
   except queue.Full:
+    _count_listend(valkey_drop=1)
     if DEBUG:
-      log_print(f"Recent-host Valkey queue is full; dropping update for {host}")
+      log_print(f"Recent-host Valkey queue is full; dropping {what} for {fqdn}")
 
 
 def _enqueue_monitor_identity_update(identity: Any) -> None:
@@ -707,13 +962,7 @@ def _enqueue_monitor_identity_update(identity: Any) -> None:
   fqdn = identity.get("fqdn")
   if not fqdn or "." not in str(fqdn):
     return
-  try:
-    _recent_host_queue.put_nowait(identity)
-  except queue.Full:
-    if DEBUG:
-      log_print(
-        f"Recent-host Valkey queue is full; dropping monitor_identity for {fqdn}"
-      )
+  _queue_valkey_item(identity, "monitor_identity", fqdn)
 
 
 def _enqueue_rotation_record(record: _RotationRecord) -> None:
@@ -736,13 +985,7 @@ def _enqueue_rotation_record(record: _RotationRecord) -> None:
   """
   if not record.fqdn or "." not in record.fqdn:
     return
-  try:
-    _recent_host_queue.put_nowait(record)
-  except queue.Full:
-    if DEBUG:
-      log_print(
-        f"Recent-host Valkey queue is full; dropping rotation for {record.fqdn}"
-      )
+  _queue_valkey_item(record, "rotation", record.fqdn)
 
 
 def _write_rotation_record(valkey_client: Any, record: _RotationRecord) -> None:
@@ -801,11 +1044,7 @@ def _recent_host_worker() -> None:
   Examples:
     >>> _recent_host_worker()  # doctest: +SKIP
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
-
-  set_daemon_thread_title(
-    "", script_name="listend.py", role="recent-host-worker"
-  )
+  set_thread_role("recent-host-worker", script_name=LISTEND_SCRIPT)
   while not _recent_host_worker_stop_event.is_set():
     try:
       item = _recent_host_queue.get(timeout=1.0)
@@ -814,18 +1053,22 @@ def _recent_host_worker() -> None:
 
     try:
       valkey_client = _get_recent_host_valkey_client()
+      if valkey_client is None:
+        _count_listend(valkey_drop=1)
+      elif isinstance(item, _RotationRecord):
+        _write_rotation_record(valkey_client, item)
+      elif isinstance(item, dict):
+        set_monitor_identity(
+          valkey_client,
+          item,
+          ttl_seconds=RECENT_HOST_TTL_SECONDS,
+        )
+      else:
+        _set_recent_host_timestamp(valkey_client, item)
       if valkey_client is not None:
-        if isinstance(item, _RotationRecord):
-          _write_rotation_record(valkey_client, item)
-        elif isinstance(item, dict):
-          set_monitor_identity(
-            valkey_client,
-            item,
-            ttl_seconds=RECENT_HOST_TTL_SECONDS,
-          )
-        else:
-          _set_recent_host_timestamp(valkey_client, item)
+        _count_listend(valkey_write=1)
     except Exception as e:
+      _count_listend(valkey_drop=1)
       if DEBUG:
         label = (
           item.fqdn
@@ -1039,7 +1282,8 @@ def _note_listend_dup_event(host: str = "", **counts: int) -> None:
 
   Called only on rare paths (duplicate found, stale ack, nack), never per
   normal message. ``_emit_listend_dup_summary`` logs and resets the
-  counters once per idle-monitor window.
+  counters once per idle-monitor window; the ``_DUP_EVENT_TOTALS`` keys
+  also add to the census lifetime totals, which never reset.
 
   Args:
     host (str): Host to add to the window's duplicate-host set, or empty.
@@ -1051,11 +1295,35 @@ def _note_listend_dup_event(host: str = "", **counts: int) -> None:
   Examples:
     >>> _note_listend_dup_event(error_nacks=0)
   """
+  totals = {
+    _DUP_EVENT_TOTALS[k]: n for k, n in counts.items() if k in _DUP_EVENT_TOTALS
+  }
   with _listend_dup_stats_lock:
     for name, count in counts.items():
       _listend_dup_stats[name] += count
     if host:
       _listend_dup_hosts.add(host)
+  _count_listend(**totals)
+
+
+def _count_listend(**counts: int) -> None:
+  """Add to the census lifetime totals and stamp each total that rose.
+
+  Args:
+    **counts (int): Amount to add per ``_LISTEND_TOTAL_KEYS`` name.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _count_listend(valkey_drop=0)
+  """
+  now = time.monotonic()
+  with _listend_dup_stats_lock:
+    for name, count in counts.items():
+      if count:
+        _listend_totals[name] += count
+        _listend_last_mono[name] = now
 
 
 def _emit_listend_dup_summary() -> None:
@@ -1418,6 +1686,7 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
       _message_timestamps.popleft()
     while _unlink_events and _unlink_events[0][0] < cutoff_window:
       _unlink_events.popleft()
+  _count_listend(archived=1, rotate=int(rotation is not None))
 
   return ArchiveAppendResult(
     host=host,
@@ -1655,7 +1924,16 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   if is_amqp_peer_reset_reconnect_error(exc):
     log_print(f"AMQP peer reset / stream lost / handshake timeout: {exc}")
     return "peer_reset"
-  log_print(f"Error establishing RabbitMQ connection: {exc}")
+  rejected = isinstance(exc, QuorumQueuePreconditionError) or (
+    is_amqp_not_found_error(exc)
+  )
+  log_print(
+    _error_line(
+      "Error establishing RabbitMQ connection",
+      exc,
+      "queue_declare_rejected" if rejected else None,
+    )
+  )
   return "connection"
 
 
@@ -2022,6 +2300,7 @@ def _request_amqp_full_reconnect(
     sess.reconnect_requested = True
     if already:
       return
+    _count_listend(reconnect=1)
     log_print(f"AMQP reconnect requested (channel/connection dead): {reason}")
     if _is_amqp_io_thread(sess):
       conn = (
@@ -2042,6 +2321,7 @@ def _request_amqp_full_reconnect(
   _amqp_reconnect_requested = True
   if already:
     return
+  _count_listend(reconnect=1)
   log_print(f"AMQP reconnect requested (channel/connection dead): {reason}")
   if _is_amqp_io_thread():
     conn = getattr(channel, "connection", None) if channel is not None else None
@@ -2403,6 +2683,7 @@ def _threadsafe_basic_ack(
       return
     try:
       ch.basic_ack(delivery_tag=delivery_tag)
+      _count_listend(acked=1)
     except Exception as exc:
       if _is_amqp_channel_or_connection_dead(exc, ch):
         _request_amqp_full_reconnect(ch, str(exc), session=session)
@@ -2519,13 +2800,14 @@ def _after_archive_ack(result: ArchiveAppendResult, redelivered: bool) -> None:
       submit_listend_db_ingest,
     )
 
-    submit_listend_db_ingest(
+    submitted = submit_listend_db_ingest(
       result.host,
       "",
       archive_path=result.path,
       offset=result.offset,
       length=result.length,
     )
+    _count_listend(db_submit=int(bool(submitted)))
   except Exception as submit_err:
     if DEBUG:
       log_print(f"listend db ingest submit error: {submit_err}")
@@ -2575,6 +2857,7 @@ def _archive_and_submit_then_ack(
   if ack_generation and (live_gen != ack_generation or reconnect):
     _note_listend_dup_event(stale_unarchived=1)
     return
+  result = None
   try:
     result = append_monitor_payload_to_archive(message)
     _threadsafe_basic_ack(
@@ -2585,7 +2868,12 @@ def _archive_and_submit_then_ack(
     if _is_amqp_channel_or_connection_dead(e, ack_channel):
       _request_amqp_full_reconnect(ack_channel, str(e), session=session)
       return
-    log_print(f"Error processing message; leaving on server: {e}")
+    log_print(
+      _error_line(
+        "Error processing message; leaving on server", e, _archive_error_kind(e)
+      )
+    )
+    _count_listend(archive_err=int(result is None))
     _note_listend_dup_event(error_nacks=1)
     _threadsafe_basic_nack(
       delivery_tag,
@@ -2640,13 +2928,7 @@ def _archive_worker_main(worker_idx: int, work_queue: queue.Queue) -> None:
     >>> callable(_archive_worker_main)
     True
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
-
-  set_daemon_thread_title(
-    "",
-    script_name="listend.py",
-    role=f"archive-{int(worker_idx)}",
-  )
+  set_thread_role(f"archive-{int(worker_idx)}", script_name=LISTEND_SCRIPT)
   recv_seq = itertools.count()
   heaps: dict[str, list] = {}
 
@@ -2674,6 +2956,8 @@ def _archive_worker_main(worker_idx: int, work_queue: queue.Queue) -> None:
       )
     finally:
       _archive_inflight_add(-1)
+      with contextlib.suppress(IndexError):
+        _archive_done_by_worker[worker_idx] += 1
 
   def _drain_host(host: str, *, force: bool = False) -> None:
     """
@@ -2802,6 +3086,7 @@ def start_listend_archive_pool(n_threads: int | None = None) -> int:
     _archive_pool_stop.clear()
     _archive_queues.clear()
     _archive_threads.clear()
+    _archive_done_by_worker[:] = [0] * n
     for i in range(n):
       q: queue.Queue = queue.Queue()
       t = Thread(
@@ -2944,6 +3229,8 @@ def on_message(
   """
   delivery_tag = getattr(method_frame, "delivery_tag", None)
   redelivered = bool(getattr(method_frame, "redelivered", False))
+  _count_listend(consumed=1)
+  result = None
   try:
     payload = (
       body
@@ -2986,13 +3273,19 @@ def on_message(
     # Sync path (tests / pool not started): archive -> ack -> submit.
     result = append_monitor_payload_to_archive(payload)
     channel.basic_ack(delivery_tag=delivery_tag)
+    _count_listend(acked=1)
     _after_archive_ack(result, redelivered)
   except Exception as e:
     # Never ack on failure. A dead channel cannot nack; reconnect instead.
     if _is_amqp_channel_or_connection_dead(e, channel):
       _request_amqp_full_reconnect(channel, str(e))
       return
-    log_print(f"Error processing message; leaving on server: {e}")
+    log_print(
+      _error_line(
+        "Error processing message; leaving on server", e, _archive_error_kind(e)
+      )
+    )
+    _count_listend(archive_err=int(result is None))
     _note_listend_dup_event(error_nacks=1)
     try:
       if hasattr(channel, "basic_nack") and delivery_tag is not None:
@@ -3094,12 +3387,128 @@ def _emit_idle_monitor_report(now: float) -> None:
   _last_idle_report_time = now
 
 
+def _busy_idle_s(family: str, done: int, busy: bool, now: float) -> int:
+  """
+  Return seconds a family's done count has not moved while it had work.
+
+  The census thread is the only caller; it keeps the last count and the
+  time it moved per family in ``_census_progress``. A family with no work
+  reads 0.
+
+  Args:
+    family (str): Key such as ``archive-3`` or ``db``.
+    done (int): The family's completed-work count now.
+    busy (bool): Whether the family has queued work now.
+    now (float): Monotonic now.
+
+  Returns:
+    int: Whole seconds since the count last moved while busy.
+
+  Examples:
+    >>> _busy_idle_s("doctest", 1, True, 10.0)
+    0
+    >>> _busy_idle_s("doctest", 1, True, 70.0)
+    60
+  """
+  last_done, since = _census_progress.get(family, (done, now))
+  if done != last_done or not busy:
+    since = now
+  _census_progress[family] = (done, since)
+  return int(now - since)
+
+
+def _listend_census_line(now: float | None = None) -> str:
+  """
+  Return the 60 s ``listend census`` line; reads state, changes none.
+
+  Never calls ``format_idle_monitor_suffix`` (that resets the flush window
+  and respawns DB threads).
+
+  Args:
+    now (float | None): Monotonic now (tests inject).
+
+  Returns:
+    str: ``listend census uptime_s= census_gap_s=`` then the totals since
+      boot (``<name>_total=``), ``consuming=k/n``,
+      ``alive=consume:k/n,archive:k/n,db:k/n``,
+      ``busy_idle_s=consume:s,archive:s,db:s`` and the ages
+      ``recent_host_idle_s= last_msg_age_s= last_rotate_age_s=`` (``-``
+      before the first event).
+
+  Examples:
+    >>> _listend_census_line().startswith("listend census uptime_s=")
+    True
+  """
+  now = time.monotonic() if now is None else float(now)
+  with _listend_dup_stats_lock:
+    totals = dict(_listend_totals)
+    last = dict(_listend_last_mono)
+  pool = _live_db_ingest_pool_active()
+  db = pool.snapshot_counters() if pool is not None else {}
+  db_threads = list(getattr(pool, "_workers", ())) if pool is not None else []
+  db_n = int(pool.pool_processes) if pool is not None else 0
+  sessions = list(_amqp_sessions)
+  consuming = sum(s.attach_monotonic is not None for s in sessions)
+  archive_alive = sum(t.is_alive() for t in list(_archive_threads))
+  archive_n = int(_archive_pool_n) if _archive_pool_started else 0
+  archive_idle = max(
+    (
+      _busy_idle_s(f"archive-{i}", done, q.qsize() > 0, now)
+      for i, (done, q) in enumerate(
+        zip(list(_archive_done_by_worker), list(_archive_queues), strict=False)
+      )
+    ),
+    default=0,
+  )
+  consume_idle = _busy_idle_s("consume", totals["consumed"], consuming > 0, now)
+  db_idle = _busy_idle_s(
+    "db",
+    int(db.get("db_ok", 0)) + int(db.get("db_err", 0)),
+    int(db.get("db_queue_depth", 0)) > 0,
+    now,
+  )
+
+  def _age(name: str) -> str:
+    """
+    Return whole seconds since total ``name`` last rose, or ``-``.
+
+    Args:
+      name (str): A ``_LISTEND_TOTAL_KEYS`` name.
+
+    Returns:
+      str: Age in seconds, or ``-`` before the first event.
+
+    Examples:
+      >>> callable(_age)
+      True
+    """
+    return str(int(now - last[name])) if name in last else "-"
+
+  counts = " ".join(f"{k}_total={totals[k]}" for k in _LISTEND_TOTAL_KEYS)
+  return (
+    f"listend census {census_clock_tokens(now)} {counts}"
+    f" db_ok_total={int(db.get('db_ok', 0))}"
+    f" db_err_total={int(db.get('db_err', 0))}"
+    f" db_drop_total={int(db.get('queue_drops', 0))}"
+    f" consuming={consuming}/{len(sessions)}"
+    f" alive=consume:{alive_amqp_consumer_count()}/"
+    f"{len(_amqp_consumer_threads)},archive:{archive_alive}/{archive_n},"
+    f"db:{sum(t.is_alive() for t in db_threads)}/{db_n}"
+    f" busy_idle_s=consume:{consume_idle},archive:{archive_idle},db:{db_idle}"
+    f" recent_host_idle_s={_age('valkey_write')}"
+    f" last_msg_age_s={_age('consumed')}"
+    f" last_rotate_age_s={_age('rotate')}"
+  )
+
+
 def _idle_monitor() -> None:
   """
-  Periodically report messages consumed in the last 10 minutes and queue depth.
+  Log the 60 s census and the 10-minute consume and queue-depth line.
 
-  Runs every IDLE_CHECK_INTERVAL seconds, but only logs once per
-  MESSAGE_WINDOW_SECONDS window.
+  Wakes every IDLE_CHECK_INTERVAL seconds and logs one ``listend census``
+  line per wake; the consume line logs once per MESSAGE_WINDOW_SECONDS
+  window. The census goes first, so a slow broker probe in the 10-minute
+  line shows as ``census_gap_s`` on the next census.
 
   Returns:
     None
@@ -3108,13 +3517,15 @@ def _idle_monitor() -> None:
     >>> callable(_idle_monitor)
     True
   """
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
-
-  set_daemon_thread_title("", script_name="listend.py", role="idle-monitor")
+  set_thread_role("idle-monitor", script_name=LISTEND_SCRIPT)
   while not _idle_monitor_stop_event.is_set():
     time.sleep(IDLE_CHECK_INTERVAL)
     if _idle_monitor_stop_event.is_set():
       break
+    try:
+      log_print(_listend_census_line(), flush=True)
+    except Exception as exc:
+      log_print(f"listend census census_error={type(exc).__name__}")
     _emit_idle_monitor_report(time.time())
 
 
@@ -3191,12 +3602,8 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
   global _amqp_applied_prefetch
   global _amqp_reconnect_requested
   global _consume_attach_monotonic
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
-
-  set_daemon_thread_title(
-    "",
-    script_name="listend.py",
-    role=f"amqp-consumer-{int(session.index)}",
+  set_thread_role(
+    f"amqp-consumer-{int(session.index)}", script_name=LISTEND_SCRIPT
   )
   session.io_thread_ident = current_thread().ident
   _amqp_tls.session = session
@@ -3335,11 +3742,17 @@ def main() -> None:
   """
   Run this module's command-line entrypoint.
 
+  Once the single-instance flock is held, ``LISTEND_LAST_EXIT`` records
+  ``running``, ``stopping`` when teardown starts after SIGTERM, and
+  ``exited`` with the code and reason after teardown. A process that exits
+  on ``listend is already running`` writes no record.
+
   Returns:
     None
 
   Raises:
     Exception: Raised when ``main`` hits a ``Exception`` failure path.
+    SystemExit: Code 143 after the teardown when SIGTERM was received.
 
   Examples:
     >>> main()  # doctest: +SKIP
@@ -3367,7 +3780,10 @@ def main() -> None:
 
   def _sigterm_handler(signum: Any, frame: Any) -> None:
     """
-    Record SIGTERM, stop the idle monitor and consumers, and exit 143.
+    Record SIGTERM and stop the idle monitor; ``main`` exits 143 after teardown.
+
+    Flag-only: raising here would let the main loop swallow the exit and a
+    second SIGTERM abort the ``finally`` teardown.
 
     Args:
       signum (Any): Signal number (``signal.signal`` handler contract).
@@ -3376,18 +3792,16 @@ def main() -> None:
     Returns:
       None
 
-    Raises:
-      SystemExit: Always, with code 143.
-
     Examples:
       >>> _sigterm_handler(None, None)  # doctest: +SKIP
     """
     sigterm_received["value"] = True
     _idle_monitor_stop_event.set()
-    raise SystemExit(143)
 
   previous_sigterm_handler = signal.getsignal(signal.SIGTERM)
   signal.signal(signal.SIGTERM, _sigterm_handler)
+  last_exit: LastExitRecorder | None = None
+  exit_exc: BaseException | None = None
   try:
     lock_path = os.path.join(
       os.path.dirname(os.path.realpath(__file__)), "listend_lock"
@@ -3398,6 +3812,10 @@ def main() -> None:
       except OSError:
         log_print("listend is already running")
         sys.exit()
+      last_exit = LastExitRecorder(
+        cfg.get_archive_dir_path(), LISTEND_LAST_EXIT
+      )
+      last_exit.begin()
 
       if not _idle_thread_started:
         idle_thread = Thread(target=_idle_monitor, daemon=True)
@@ -3415,12 +3833,28 @@ def main() -> None:
 
         start_listend_db_ingest_pool()
       except Exception as pool_err:
-        log_print(f"Failed to start listend db ingest pool: {pool_err}")
+        log_print(
+          _error_line(
+            "Failed to start listend db ingest pool",
+            pool_err,
+            "db_pool_start_failed",
+          )
+        )
+      if sigterm_received["value"]:
+        return
 
       try:
         start_listend_archive_pool()
       except Exception as arch_err:
-        log_print(f"Failed to start listend archive pool: {arch_err}")
+        log_print(
+          _error_line(
+            "Failed to start listend archive pool",
+            arch_err,
+            "archive_pool_start_failed",
+          )
+        )
+      if sigterm_received["value"]:
+        return
 
       n = max(1, int(cfg.get_listend_amqp_consumer_count()))
       _amqp_consumer_count = n
@@ -3438,14 +3872,29 @@ def main() -> None:
         )
         _amqp_consumer_threads.append(t)
         t.start()
+      boot_ready_deadline = time.monotonic() + BOOT_READY_WAIT_S
       try:
-        while not _idle_monitor_stop_event.is_set():
-          if sigterm_received["value"]:
-            break
-          time.sleep(0.5)
-      except KeyboardInterrupt, SystemExit:
-        log_print("Shutting down listend daemon on user request")
+        while not _idle_monitor_stop_event.wait(0.5):
+          if boot_ready_deadline is None:
+            continue
+          consuming = sum(
+            s.attach_monotonic is not None for s in _amqp_sessions
+          )
+          if consuming >= n or time.monotonic() >= boot_ready_deadline:
+            log_print(
+              _format_listend_boot_ready_line(last_exit, consuming, n),
+              flush=True,
+            )
+            boot_ready_deadline = None
+      except KeyboardInterrupt:
+        pass
+      log_print("Shutting down listend daemon on user request")
+  except BaseException as exc:
+    exit_exc = exc
+    raise
   finally:
+    if last_exit is not None and sigterm_received["value"]:
+      last_exit.mark_stopping("SIGTERM")
     _idle_monitor_stop_event.set()
     _recent_host_worker_stop_event.set()
     with contextlib.suppress(Exception):
@@ -3464,6 +3913,16 @@ def main() -> None:
     if sigterm_received["value"]:
       send_sigchld_to_parent()
     signal.signal(signal.SIGTERM, previous_sigterm_handler)
+    if last_exit is not None:
+      code, reason = _listend_exit_code(exit_exc, sigterm_received["value"])
+      last_exit.mark_exited(
+        code,
+        reason,
+        error_type=type(exit_exc).__name__ if code == 1 else None,
+      )
+      last_exit.close()
+    if sigterm_received["value"]:
+      raise SystemExit(143)
 
 
 if __name__ == "__main__":

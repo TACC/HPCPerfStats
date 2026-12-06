@@ -1401,13 +1401,13 @@ def test_worker_uses_thread_title_not_process_pool_title():
   from hpcperfstats.dbload.lib import listend_db_ingest as ldi
 
   src = inspect.getsource(ldi._worker_main)
-  assert "set_daemon_thread_title" in src
+  assert "set_thread_role" in src
   assert "listend-db-" in src and "worker_idx" in src
   assert "listend-db-pool" not in src
   assert "set_daemon_process_title" not in src
 
 
-def test_idle_empty_flushes_without_parse_conn_recycle():
+def test_idle_empty_flushes_without_parse_side_session_recycle():
   """Parse Empty must flush frames; DB session recycle lives on write stage."""
   import inspect
 
@@ -1771,3 +1771,13 @@ def test_payload_byte_size_accepts_bytes_without_encode():
   raw = b"1710000001.0 1 host.example.edu \xff\n"
   assert _payload_byte_size(raw) == len(raw)
   assert _payload_byte_size(raw.decode("utf-8", errors="replace")) != len(raw)
+
+
+def test_idle_monitor_suffix_has_no_conn_recycle_token():
+  """conn_recycle had no producer; the 600 s line must not print it."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+
+  assert "conn_recycle" not in ldi._COUNTER_NAMES
+  assert "conn_recycle" not in inspect.getsource(ldi)

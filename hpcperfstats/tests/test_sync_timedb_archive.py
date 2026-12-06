@@ -10055,7 +10055,7 @@ def test_f2_row5_append_inflight_defers_count_on_census(monkeypatch, capsys):
     keys, lambda _cb: (True, False)
   ) == {"host/x": 1}
   assert "populate deferred" not in capsys.readouterr().out
-  monkeypatch.setattr(qo.live, "census_clock_tokens", lambda: "uptime_s=1")
+  monkeypatch.setattr(qo.tel, "census_clock_tokens", lambda: "uptime_s=1")
   tokens = qo._census_health_tokens("/nonexistent").split()
   assert "populate_deferred_append=5" in tokens
   assert coord_mod.take_append_inflight_defer_count() == 0

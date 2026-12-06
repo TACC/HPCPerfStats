@@ -209,11 +209,9 @@ class PerformanceRankRefresher:
     Examples:
       >>> PerformanceRankRefresher(script_name="x")._run()  # doctest: +SKIP
     """
-    from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
+    from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 
-    set_daemon_thread_title(
-      "", script_name=self._script_name, role="performance-rank"
-    )
+    set_thread_role("performance-rank", script_name=self._script_name)
     fill_started = last_progress = time.monotonic()
     filling = True
     try:

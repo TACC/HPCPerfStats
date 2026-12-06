@@ -12,17 +12,16 @@ from hpcperfstats.tests.sync_smoke_import import CHECKOUT_ROOT
 
 # isort: off
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
-from sync_smoke import logparse
-from sync_smoke.signatures import (
+from smoke_core import logparse
+from smoke_core.signature import (
   LINE_KINDS,
   ORIGINS,
-  PLANNED_ITEMS,
-  REMOVED_LINES,
   SIGNATURE_KINDS,
-  SIGNATURES,
   TIERS,
   TRIGGERS,
 )
+from sync_smoke.profile import PROFILE
+from sync_smoke.signatures import PLANNED_ITEMS, REMOVED_LINES, SIGNATURES
 # isort: on
 
 _ID = re.compile(r"[A-Z0-9][A-Z0-9-]*")
@@ -34,7 +33,11 @@ _TOKENS = [s for s in SIGNATURES if s.kind == "token"]
 
 def _sync_timedb_modules() -> list[Path]:
   return sorted(
-    [*_DBLOAD.glob("sync_timedb*.py"), *_DBLOAD.glob("lib/sync_timedb*.py")]
+    [
+      *_DBLOAD.glob("sync_timedb*.py"),
+      *_DBLOAD.glob("lib/sync_timedb*.py"),
+      *_DBLOAD.glob("lib/daemon_*.py"),
+    ]
   )
 
 
@@ -129,7 +132,8 @@ def test_token_parent_is_a_line(sig) -> None:
 )
 def test_parser_classifies_example(sig) -> None:
   rec = logparse.parse_line(
-    f"2026-12-01T08:00:00Z [sync_timedb:main] {sig.example}"
+    f"2026-12-01T08:00:00Z [sync_timedb:main] {sig.example}",
+    PROFILE.line_signatures,
   )
   assert rec is not None
   assert sig.id in rec.sig_ids

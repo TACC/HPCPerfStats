@@ -1,0 +1,301 @@
+"""listend SIGTERM exit contract: flag-only handler, exit 143 after teardown."""
+
+import os
+import signal
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import hpcperfstats.listend as listend
+from hpcperfstats.dbload.lib import (
+  listend_db_ingest,
+  pg_slot_budget,
+  process_title,
+  python_abi_startup_log,
+)
+
+TEARDOWN = ["sessions_stop", "archive_stop", "db_stop", "clear_amqp", "sigchld"]
+
+
+@pytest.fixture
+def harness(monkeypatch, tmp_path):
+  """Patch listend.main's collaborators; record the call order."""
+  calls: list[str] = []
+  logs: list[str] = []
+  hooks: dict = {}
+  release = threading.Event()
+
+  def _step(name):
+    def _run(*_a, **_k):
+      calls.append(name)
+      if name in hooks:
+        hooks[name]()
+
+    return _run
+
+  def _consumer(session):
+    calls.append("consume")
+    session.attach_monotonic = time.monotonic()
+    hooks.get("consume", _sigterm_self)()
+    release.wait(5)
+
+  m = monkeypatch.setattr
+  m(listend.os.path, "realpath", lambda _p: str(tmp_path / "listend.py"))
+  m(process_title, "set_daemon_process_title", lambda **_k: None)
+  m(python_abi_startup_log, "log_python_abi_startup", lambda: None)
+  m(pg_slot_budget, "log_pg_slot_budget_if_needed", lambda **_k: None)
+  m(listend, "log_print", lambda msg, **_k: logs.append(str(msg)))
+  m(listend, "_idle_thread_started", True)
+  m(listend, "_recent_host_worker_thread_started", True)
+  m(listend_db_ingest, "start_listend_db_ingest_pool", _step("db_start"))
+  m(listend_db_ingest, "stop_listend_db_ingest_pool", _step("db_stop"))
+  m(listend, "start_listend_archive_pool", _step("archive_start"))
+  m(listend, "stop_listend_archive_pool", _step("archive_stop"))
+  m(listend, "_stop_amqp_consumer_sessions", _step("sessions_stop"))
+  m(listend, "clear_amqp_connection", _step("clear_amqp"))
+  m(listend, "send_sigchld_to_parent", _step("sigchld"))
+  m(listend.cfg, "get_listend_amqp_consumer_count", lambda: 1)
+  m(listend.cfg, "get_archive_dir_path", lambda: str(tmp_path))
+  m(
+    listend,
+    "_AmqpConsumeSession",
+    lambda index: SimpleNamespace(index=index, attach_monotonic=None),
+  )
+  m(listend, "_valkey_boot_probe", lambda: "ok")
+  m(listend, "_listend_qos_prefetch_count", lambda: 32)
+  m(listend, "_amqp_consumer_main", _consumer)
+  previous = signal.getsignal(signal.SIGTERM)
+  listend._idle_monitor_stop_event.clear()
+  yield calls, logs, hooks
+  release.set()
+  listend._idle_monitor_stop_event.clear()
+  signal.signal(signal.SIGTERM, previous)
+
+
+def _sigterm_self():
+  os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _run_main_until_consumer_sigterm():
+  with pytest.raises(SystemExit) as exc:
+    listend.main()
+  return exc.value.code
+
+
+def test_sigterm_in_main_loop_exits_143_after_full_teardown(harness):
+  calls, logs, _hooks = harness
+  assert _run_main_until_consumer_sigterm() == 143
+  assert "Shutting down listend daemon on user request" in logs
+  assert "consume" in calls
+  assert [c for c in calls if c in TEARDOWN] == TEARDOWN
+
+
+def test_second_sigterm_during_teardown_does_not_abort_it(harness):
+  calls, _logs, hooks = harness
+  hooks["archive_stop"] = _sigterm_self
+  assert _run_main_until_consumer_sigterm() == 143
+  assert [c for c in calls if c in TEARDOWN] == TEARDOWN
+
+
+def test_sigterm_during_startup_exits_143_before_consumers(harness):
+  calls, _logs, hooks = harness
+  hooks["db_start"] = _sigterm_self
+  with pytest.raises(SystemExit) as exc:
+    listend.main()
+  assert exc.value.code == 143
+  assert "archive_start" not in calls
+  assert "consume" not in calls
+  assert [c for c in calls if c in TEARDOWN] == TEARDOWN
+
+
+def test_already_running_exits_without_teardown_signal(harness, tmp_path):
+  calls, logs, _hooks = harness
+  from fcntl import LOCK_EX, LOCK_NB, flock
+
+  with open(tmp_path / "listend_lock", "w") as held:
+    flock(held, LOCK_EX | LOCK_NB)
+    with pytest.raises(SystemExit) as exc:
+      listend.main()
+  assert exc.value.code in (None, 0)
+  assert "listend is already running" in logs
+  assert "db_start" not in calls
+  assert "sigchld" not in calls
+
+
+def _last_exit(tmp_path):
+  return listend.LISTEND_LAST_EXIT.read(str(tmp_path))
+
+
+def test_sigterm_records_stopping_then_exited_143(harness, tmp_path):
+  _calls, _logs, hooks = harness
+  seen = {}
+  hooks["sessions_stop"] = lambda: seen.update(_last_exit(tmp_path))
+  assert _run_main_until_consumer_sigterm() == 143
+  assert seen["state"] == "stopping"
+  assert seen["signal"] == "SIGTERM"
+  record = _last_exit(tmp_path)
+  assert record["state"] == "exited"
+  assert (record["code"], record["reason"]) == (143, "shutdown")
+  assert record["error_type"] is None
+  assert record["drain_s"] is not None
+  assert listend.LISTEND_LAST_EXIT.classify(record)[0] == "clean"
+
+
+def test_sigterm_during_startup_records_shutdown(harness, tmp_path):
+  _calls, _logs, hooks = harness
+  hooks["db_start"] = _sigterm_self
+  with pytest.raises(SystemExit):
+    listend.main()
+  record = _last_exit(tmp_path)
+  assert (record["state"], record["code"]) == ("exited", 143)
+  assert record["reason"] == "shutdown"
+
+
+def test_exception_records_exit_1_with_error_type(
+  harness, tmp_path, monkeypatch
+):
+  def _boom(_index):
+    raise RuntimeError("consumer setup failed")
+
+  monkeypatch.setattr(listend, "_AmqpConsumeSession", _boom)
+  with pytest.raises(RuntimeError):
+    listend.main()
+  record = _last_exit(tmp_path)
+  assert (record["code"], record["reason"]) == (1, "error")
+  assert record["error_type"] == "RuntimeError"
+
+
+def test_already_running_writes_no_last_exit_record(harness, tmp_path):
+  from fcntl import LOCK_EX, LOCK_NB, flock
+
+  with open(tmp_path / "listend_lock", "w") as held:
+    flock(held, LOCK_EX | LOCK_NB)
+    with pytest.raises(SystemExit):
+      listend.main()
+  assert _last_exit(tmp_path) is None
+  assert not (tmp_path / ".listend_last_exit.lock").exists()
+
+
+BOOT_READY_TOKENS = (
+  "pid",
+  "process_id",
+  "build",
+  "abi",
+  "gil",
+  "queue",
+  "consumers",
+  "consuming",
+  "prefetch",
+  "archive_threads",
+  "db_ingest",
+  "db_workers",
+  "backpressure",
+  "valkey",
+  "previous_exit",
+  "exit_code",
+  "exit_reason",
+  "drain_s",
+)
+
+
+def _boot_ready_lines(logs):
+  return [m for m in logs if m.startswith("listend boot_ready ")]
+
+
+def _run_until_boot_ready(logs, hooks):
+  """Run main; SIGTERM once a boot_ready line is logged (or after 5 s)."""
+  hooks["consume"] = lambda: None
+
+  def _watch():
+    deadline = time.monotonic() + 5
+    while not _boot_ready_lines(logs) and time.monotonic() < deadline:
+      time.sleep(0.05)
+    _sigterm_self()
+
+  watcher = threading.Thread(target=_watch, daemon=True)
+  watcher.start()
+  with pytest.raises(SystemExit):
+    listend.main()
+  watcher.join(5)
+  return _boot_ready_lines(logs)
+
+
+@pytest.fixture
+def boot_cfg(monkeypatch):
+  monkeypatch.setattr(listend.cfg, "get_rmq_queue", lambda: "stats")
+  monkeypatch.setattr(
+    listend.cfg, "get_listend_db_ingest_backpressure", lambda: "drop"
+  )
+
+
+@pytest.mark.usefixtures("boot_cfg")
+def test_boot_ready_logged_once_with_every_token(harness):
+  _calls, logs, hooks = harness
+  lines = _run_until_boot_ready(logs, hooks)
+  assert len(lines) == 1
+  tokens = dict(t.split("=", 1) for t in lines[0].split()[2:])
+  assert tuple(tokens) == BOOT_READY_TOKENS
+  assert tokens["pid"] == str(os.getpid())
+  assert tokens["queue"] == "stats"
+  assert (tokens["consumers"], tokens["consuming"]) == ("1", "1/1")
+  assert tokens["prefetch"] == "32"
+  assert (tokens["db_ingest"], tokens["db_workers"]) == ("off", "0")
+  assert (tokens["backpressure"], tokens["valkey"]) == ("drop", "ok")
+  assert tokens["previous_exit"] == "none"
+
+
+@pytest.mark.usefixtures("boot_cfg")
+def test_boot_ready_after_bounded_wait_reports_partial_consuming(
+  harness, monkeypatch
+):
+  _calls, logs, hooks = harness
+  release = threading.Event()
+  monkeypatch.setattr(listend, "BOOT_READY_WAIT_S", 0.0)
+  monkeypatch.setattr(
+    listend, "_amqp_consumer_main", lambda _session: release.wait(5)
+  )
+  try:
+    lines = _run_until_boot_ready(logs, hooks)
+  finally:
+    release.set()
+  assert len(lines) == 1
+  assert " consuming=0/1 " in lines[0]
+
+
+@pytest.mark.usefixtures("boot_cfg")
+def test_boot_ready_reports_previous_clean_exit(harness):
+  _calls, logs, hooks = harness
+  _run_until_boot_ready(logs, hooks)
+  logs.clear()
+  listend._idle_monitor_stop_event.clear()
+  lines = _run_until_boot_ready(logs, hooks)
+  assert len(lines) == 1
+  assert "previous_exit=clean exit_code=143 exit_reason=shutdown" in lines[0]
+
+
+def test_boot_ready_wait_sits_between_reconnect_cap_and_stall_limit():
+  assert 60 < listend.BOOT_READY_WAIT_S < 120
+
+
+def test_pool_start_failures_log_action_required_and_error_type(harness):
+  _calls, logs, hooks = harness
+
+  def _fail_db():
+    raise RuntimeError("django bootstrap failed")
+
+  def _fail_archive():
+    raise PermissionError(13, "denied")
+
+  hooks["db_start"] = _fail_db
+  hooks["archive_start"] = _fail_archive
+  assert _run_main_until_consumer_sigterm() == 143
+  assert (
+    "ACTION_REQUIRED kind=db_pool_start_failed Failed to start listend db "
+    "ingest pool: django bootstrap failed error_type=RuntimeError"
+  ) in logs
+  assert (
+    "ACTION_REQUIRED kind=archive_pool_start_failed Failed to start listend "
+    "archive pool: [Errno 13] denied error_type=PermissionError"
+  ) in logs

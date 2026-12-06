@@ -12,7 +12,13 @@ when the final assistant message shows the remaining work does not depend on the
   ``- running: <what>``, and each ``running:`` claim is backed by a background task or agent
   that the transcript shows as launched and not yet finished.
 
-Otherwise the block stands, with guidance appended. stdlib only (system python3), like
+Otherwise the block stands, with guidance appended.
+
+When the unlazy hook does not block, the wrapper blocks on its own while a live plan
+(``.plans/*.plan.md``) that this session edited (Edit / Write in the transcript) still has a
+frontmatter todo at ``pending`` or ``in_progress``, under the same two exceptions. It blocks once
+per stop (not while ``stop_hook_active``), so a plan waiting on the user cannot loop the agent.
+stdlib only (system python3), like
 ``hpc_claude_hooks.py``. ``UNLAZY_STOP_HOOK`` overrides the unlazy hook path (tests).
 
 ``.unlazy/`` is resolved from the project dir (``CLAUDE_PROJECT_DIR``, else the checkout root
@@ -42,6 +48,11 @@ NOTIFY = re.compile(
 )
 HANDBACK = re.compile(r'<agent-message from="([A-Za-z0-9_-]+)">')
 STILL_WORKING = "waiting on its own background work"
+PLAN_FILE = re.compile(r"(^|/)\.plans/[^/]+\.plan\.md$")
+TODO_ID = re.compile(r"^\s*-\s+id:\s*(\S+)")
+TODO_STATUS = re.compile(r"^\s+status:\s*(\S+)")
+OPEN_STATUSES = ("pending", "in_progress")
+PLAN_EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
 GUIDANCE = (
   " Keep going on anything you can still do yourself. If every remaining item needs the user"
   " (a decision, an operator step, a commit) or running background work, end the final message"
@@ -157,6 +168,50 @@ def verdict(text: str, running: set) -> tuple:
   return False, ""
 
 
+def edited_plans(rows: list) -> list:
+  """Live plan files this session edited with Edit / Write, in first-edit order."""
+  seen = []
+  for row in rows:
+    if row.get("type") != "assistant":
+      continue
+    for b in (row.get("message") or {}).get("content") or []:
+      if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in PLAN_EDIT_TOOLS:
+        path = str((b.get("input") or {}).get("file_path") or "")
+        if PLAN_FILE.search(path) and path not in seen:
+          seen.append(path)
+  return seen
+
+
+def open_todos(path: str) -> list:
+  """Frontmatter todo ids still ``pending`` / ``in_progress``; none when unreadable."""
+  try:
+    text = Path(path).read_text(encoding="utf-8")
+  except OSError:
+    return []
+  if not text.startswith("---"):
+    return []
+  out, todo = [], None
+  for line in text[3:].split("\n---", 1)[0].splitlines():
+    m = TODO_ID.match(line)
+    if m:
+      todo = m.group(1)
+    elif todo and (m := TODO_STATUS.match(line)):
+      if m.group(1) in OPEN_STATUSES:
+        out.append(todo)
+      todo = None
+  return out
+
+
+def plan_block_reason(rows: list) -> str:
+  """Why to keep going on this session's plans, or empty when none has open todos."""
+  parts = [
+    f"{Path(p).name}: {', '.join(ids)}" for p in edited_plans(rows) if (ids := open_todos(p))
+  ]
+  if not parts:
+    return ""
+  return "Plan todos still open (" + "; ".join(parts) + ")."
+
+
 def project_dir() -> Path:
   """Checkout root: ``CLAUDE_PROJECT_DIR``, else two levels above this hooks dir."""
   env = os.environ.get("CLAUDE_PROJECT_DIR")
@@ -189,11 +244,17 @@ def main() -> int:
     payload = {}
   payload["cwd"] = str(project_dir())
   out = run_unlazy(json.dumps(payload))
+  rows = read_rows(str(payload.get("transcript_path") or ""))
   if out.get("decision") != "block":
+    reason = "" if payload.get("stop_hook_active") else plan_block_reason(rows)
+    if reason:
+      allow, note = verdict(final_message(payload, rows), running_tasks(rows))
+      if not allow:
+        print(json.dumps({"decision": "block", "reason": reason + note + GUIDANCE}))
+        return 0
     if out:
       print(json.dumps(out))
     return 0
-  rows = read_rows(str(payload.get("transcript_path") or ""))
   allow, note = verdict(final_message(payload, rows), running_tasks(rows))
   if allow:
     print(json.dumps({"systemMessage": "unlazy gates still open; stop allowed, " + note}))

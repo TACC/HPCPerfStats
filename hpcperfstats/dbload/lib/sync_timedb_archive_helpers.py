@@ -9759,9 +9759,7 @@ def _archive_member_stream(
         >>> None is None
         True
       """
-      from hpcperfstats.dbload.lib.sync_timedb_liveness import (
-        note_thread_start,
-      )
+      from hpcperfstats.dbload.lib.daemon_telemetry import note_thread_start
 
       note_thread_start("gz-gate-stream-watch")
       last, last_mono = reader.nbytes, time.monotonic()
@@ -10870,7 +10868,7 @@ def _seal_one_daily_tar(
     (True, True, True)
     >>> shutil.rmtree(d)
   """
-  from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
+  from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 
   set_thread_role("archive-seal")
   try:

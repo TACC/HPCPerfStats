@@ -432,6 +432,7 @@ Mounts:
 | Source                                                                                    | Target                           | Mode                            |
 | ----------------------------------------------------------------------------------------- | -------------------------------- | ------------------------------- |
 | `./tests/site_smoke`                                                                      | `/srv/site_smoke/site_smoke`     | read-only                       |
+| `./tests/smoke_core`                                                                      | `/srv/site_smoke/smoke_core`     | read-only                       |
 | `./hpcperfstats/tests/urlconf_route_catalog.py`, `playwright_axe.py`, `fixtures/axe-core` | `/srv/site_smoke/smoke_helpers/` | read-only                       |
 | `./test_runs/site_smoke`                                                                  | `/srv/site_smoke_reports`        | read-write (report directories) |
 | `HPC_SITE_SMOKE_KEY_DIR` (default `/root/.config/hpcperfstats-site-smoke`)                | `/srv/site_smoke_keys`           | read-only                       |

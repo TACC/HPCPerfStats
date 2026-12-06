@@ -91,6 +91,7 @@ def test_harness_and_helpers_are_mounted_read_only() -> None:
   mounts = _mounts()
   expected = {
     "/srv/site_smoke/site_smoke": "./tests/site_smoke",
+    "/srv/site_smoke/smoke_core": "./tests/smoke_core",
     "/srv/site_smoke/smoke_helpers/urlconf_route_catalog.py": (
       "./hpcperfstats/tests/urlconf_route_catalog.py"
     ),

@@ -8,7 +8,9 @@ container. It exercises the real ``tests/run_sync_timedb_smoke.sh`` and
 so no systemd: T1 and T2 are recorded skipped), the ``podman logs`` /
 ``podman exec`` capture, ``collect_facts.py`` in the pipeline container, and
 ``python3 -m sync_smoke analyze`` / ``suite`` in one-shot containers on the
-pipeline image.
+pipeline image. The deploy suite run also drives the listend and metrics
+parts (``tests/run_daemon_smoke.sh``) and records all four parts in
+``suite.json`` schema 2.
 
 The seeded pipeline is minutes old and nearly idle, so warn and skipped
 findings are expected; the self-test fails on a harness error (exit 3), a
@@ -176,10 +178,14 @@ def test_deploy_smoke_suite_against_test_pipeline(
   t0 = doc["t0"]
   assert t0["status"] == "done", t0
   assert t0["unit"] is None
-  assert t0["site"]["exit"] is None
-  assert "no stored non-staff key" in (t0["site"]["skipped_reason"] or "")
-  assert t0["sync"]["report_dir"] == "sync_t0"
-  assert t0["sync"]["exit"] is not None and t0["sync"]["exit"] < 3, t0
+  assert doc["schema_version"] == 2
+  parts = t0["parts"]
+  assert list(parts) == ["site", "sync", "listend", "metrics"], parts
+  assert parts["site"]["exit"] is None
+  assert "no stored non-staff key" in (parts["site"]["skipped_reason"] or "")
+  for name in ("sync", "listend", "metrics"):
+    assert parts[name]["report_dir"] == f"{name}_t0"
+    assert parts[name]["exit"] is not None and parts[name]["exit"] < 3, t0
   for tier in ("t1", "t2"):
     assert doc[tier]["status"] == "skipped", doc[tier]
     assert doc[tier]["unit"] is None

@@ -250,9 +250,18 @@ def ledger_row_for_tool(payload: dict, project_dir: Path):
 def cmd_post_tool(payload: dict, project_dir: Path) -> None:
   carry_preserved_reads(payload, project_dir)
   row = ledger_row_for_tool(payload, project_dir)
-  if row:
+  if not row:
+    return
+  rows = [row]
+  if row["kind"] == "bash":
+    cwd = str(payload.get("cwd") or project_dir)
+    for target in hook_gate.bash_write_targets(row["command"], cwd):
+      rel = hook_rules.rel_path(project_dir, target, cwd)
+      if rel is not None and not hook_rules.is_excluded(rel):
+        rows.append({"kind": "edit", "path": rel})
+  for r in rows:
     hook_ledger.append(
-      project_dir, session_of(payload), hook_ledger.agent_of(payload), row
+      project_dir, session_of(payload), hook_ledger.agent_of(payload), r
     )
 
 

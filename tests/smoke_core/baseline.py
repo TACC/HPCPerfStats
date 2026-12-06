@@ -1,15 +1,15 @@
-"""Deploy smoke tier state: dir modes, deploy id, census summary, restarts.
+"""Deploy smoke tier state: dir modes, deploy id, summary, restarts.
 
-Layout (created by ``tests/run_sync_timedb_smoke.sh``):
-``test_runs/deploy_smoke/<deploy_id>/sync_<tier>/`` holding ``pipeline.log``,
-``facts.json`` and ``log_capture_end`` (unix seconds the log capture ran
-to). The analyzer adds ``summary.json`` (the census baseline the next tier
-diffs against), ``report.json`` and ``report.md``. The deploy and tier dirs
-must be 0700 and every file 0600: files the wrapper wrote with a looser
-umask are tightened here, a loose directory is also reported.
+Layout (created by the daemon's tier wrapper):
+``test_runs/deploy_smoke/<deploy_id>/<part>_<tier>/`` holding
+``pipeline.log``, ``facts.json`` and ``log_capture_end`` (unix seconds the
+log capture ran to). The analyzer adds ``summary.json`` (the baseline the
+next tier diffs against), ``report.json`` and ``report.md``. The deploy and
+tier dirs must be 0700 and every file 0600: files the wrapper wrote with a
+looser umask are tightened here, a loose directory is also reported.
 
-A tier whose pipeline restarted since the previous tier (StartedAt changed,
-the main process start time moved, E3 ``uptime_s`` fell, or a
+A tier whose daemon restarted since the previous tier (StartedAt changed,
+the main process start time moved, census ``uptime_s`` fell, or a
 ``boot_ready`` line appears in a T1/T2 window) is rebaselined: diffs of
 in-memory counters start from the first census line of its own window.
 
@@ -20,7 +20,7 @@ Attributes:
     id 12 hex>``.
   DIR_MODE (int): Required mode of the deploy and tier dirs.
   FILE_MODE (int): Required mode of every tier file.
-  SUMMARY_NAME (str): Census summary file name.
+  SUMMARY_NAME (str): Summary file name.
   CAPTURE_END_NAME (str): Log capture end file name (wrapper-written).
   LOG_NAME (str): Captured pipeline log file name.
   FACTS_NAME (str): Facts document file name.
@@ -37,9 +37,12 @@ import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from site_smoke.finding import Finding
+
+if TYPE_CHECKING:
+  from smoke_core.profile import DaemonProfile
 
 DEPLOY_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$")
 DIR_MODE = 0o700
@@ -77,7 +80,7 @@ def harness_finding(
   """Build a harness-layer finding (a ``fail`` makes the run exit 3).
 
   Args:
-    fid (str): ``SYNC-HARNESS-...`` or ``SYNC-BASELINE-...`` id.
+    fid (str): ``<PREFIX>-HARNESS-...`` or ``<PREFIX>-BASELINE-...`` id.
     severity (str): ``fail``, ``warn``, ``info`` or ``n/a``.
     message (str): Human summary.
     **extra (Any): Other ``Finding`` fields (``expected``, ``actual``).
@@ -94,28 +97,34 @@ def harness_finding(
   return f
 
 
-def check_deploy_id(deploy_id: str, tier_dir: Path) -> list[Finding]:
+def check_deploy_id(
+  deploy_id: str, tier_dir: Path, profile: DaemonProfile
+) -> list[Finding]:
   """Validate the deploy id shape and that it names the deploy dir.
 
   Args:
     deploy_id (str): ``--deploy-id`` value.
-    tier_dir (Path): ``<deploy dir>/sync_<tier>``.
+    tier_dir (Path): ``<deploy dir>/<part>_<tier>``.
+    profile (DaemonProfile): Daemon (finding id prefix).
 
   Returns:
-    list[Finding]: ``SYNC-HARNESS-DEPLOY-ID`` fail on a bad shape, warn when
-    the deploy dir has another name; empty when both hold.
+    list[Finding]: ``<PREFIX>-HARNESS-DEPLOY-ID`` fail on a bad shape, warn
+    when the deploy dir has another name; empty when both hold.
 
   Examples:
+    >>> from types import SimpleNamespace as NS
     >>> check_deploy_id(
     ...   "20261130T062431Z-90722294517c",
     ...   Path("/x/20261130T062431Z-90722294517c/sync_t0"),
+    ...   NS(harness_id=lambda s: f"SYNC-HARNESS-{s}"),
     ... )
     []
   """
+  fid = profile.harness_id("DEPLOY-ID")
   if not DEPLOY_ID_RE.match(deploy_id):
     return [
       harness_finding(
-        "SYNC-HARNESS-DEPLOY-ID",
+        fid,
         "fail",
         f"deploy id {deploy_id!r} is not <YYYYMMDDTHHMMSSZ>-<12 hex>",
         expected=DEPLOY_ID_RE.pattern,
@@ -125,7 +134,7 @@ def check_deploy_id(deploy_id: str, tier_dir: Path) -> list[Finding]:
   if tier_dir.parent.name != deploy_id:
     return [
       harness_finding(
-        "SYNC-HARNESS-DEPLOY-ID",
+        fid,
         "warn",
         f"deploy dir {tier_dir.parent.name} is not named after {deploy_id}",
         expected=deploy_id,
@@ -135,7 +144,7 @@ def check_deploy_id(deploy_id: str, tier_dir: Path) -> list[Finding]:
   return []
 
 
-def check_modes(tier_dir: Path) -> list[Finding]:
+def check_modes(tier_dir: Path, profile: DaemonProfile) -> list[Finding]:
   """Require 0700 deploy/tier dirs and 0600 tier files, tightening them.
 
   A file the wrapper wrote with a looser umask sits inside a 0700 dir, so
@@ -143,13 +152,17 @@ def check_modes(tier_dir: Path) -> list[Finding]:
   data and is a warn after tightening; a mode that cannot be fixed fails.
 
   Args:
-    tier_dir (Path): ``<deploy dir>/sync_<tier>``.
+    tier_dir (Path): ``<deploy dir>/<part>_<tier>``.
+    profile (DaemonProfile): Daemon (finding id prefix).
 
   Returns:
-    list[Finding]: One ``SYNC-BASELINE-MODE`` finding.
+    list[Finding]: One ``<PREFIX>-BASELINE-MODE`` finding.
 
   Examples:
-    >>> check_modes(Path("/nonexistent/x/sync_t0"))[0].severity
+    >>> from types import SimpleNamespace as NS
+    >>> check_modes(Path("/nonexistent/x/sync_t0"), NS(id_prefix="SYNC"))[
+    ...   0
+    ... ].severity
     'fail'
   """
   loose_dirs: list[str] = []
@@ -179,7 +192,7 @@ def check_modes(tier_dir: Path) -> list[Finding]:
       os.chmod(path, mode)
     except OSError as exc:
       errors.append(f"chmod {path}: {exc}")
-  fid = "SYNC-BASELINE-MODE"
+  fid = f"{profile.id_prefix}-BASELINE-MODE"
   if errors:
     return [harness_finding(fid, "fail", "; ".join(errors))]
   if loose_dirs:
@@ -294,17 +307,21 @@ def load_previous(prev_dir: Path | None) -> Previous:
   return prev
 
 
-def main_start_unix(facts: dict | None) -> float | None:
-  """Return the start time of the single sync_timedb main in the facts.
+def main_start_unix(facts: dict | None, profile: DaemonProfile) -> float | None:
+  """Return the start time of the daemon's single main in the facts.
 
   Args:
-    facts (dict | None): Facts document.
+    facts (dict | None): Facts document; its ``processes[<name>]`` rows
+      carry ``role``, ``jid_run`` and ``start_unix``.
+    profile (DaemonProfile): Daemon (``name`` keys the process rows).
 
   Returns:
-    float | None: ``start_unix`` of the non-``--jid`` main, or None when
-    the census is missing or does not show exactly one.
+    float | None: ``start_unix`` of the non-``--jid`` main (role ``main``
+    or ``untitled``), or None when the census is missing or does not show
+    exactly one.
 
   Examples:
+    >>> from types import SimpleNamespace as NS
     >>> main_start_unix(
     ...   {
     ...     "processes": {
@@ -312,7 +329,8 @@ def main_start_unix(facts: dict | None) -> float | None:
     ...         {"role": "main", "jid_run": False, "start_unix": 5.0}
     ...       ]
     ...     }
-    ...   }
+    ...   },
+    ...   NS(name="sync_timedb"),
     ... )
     5.0
   """
@@ -321,7 +339,7 @@ def main_start_unix(facts: dict | None) -> float | None:
     return None
   starts = [
     p.get("start_unix")
-    for p in procs.get("sync_timedb") or []
+    for p in procs.get(profile.name) or []
     if p.get("role") in ("main", "untitled") and not p.get("jid_run")
   ]
   return starts[0] if len(starts) == 1 else None
@@ -336,18 +354,20 @@ def detect_restart(
   uptimes: list[float],
   boot_ready_seen: bool,
   slack_s: float,
+  daemon: str,
 ) -> str | None:
-  """Say why the pipeline restarted since the previous tier, if it did.
+  """Say why the daemon restarted since the previous tier, if it did.
 
   Args:
     tier (str): ``t0``, ``t1`` or ``t2`` (T0 never rebaselines).
     prev_summary (dict | None): Previous tier ``summary.json``.
     started_at (float): Container StartedAt (unix) of this tier.
     main_start (float | None): ``main_start_unix`` of this tier's facts.
-    uptimes (list[float]): E3 ``uptime_s`` of this window's census lines,
-      in order.
+    uptimes (list[float]): Census ``uptime_s`` of this window's census
+      lines, in order.
     boot_ready_seen (bool): A ``boot_ready`` line is in this window.
     slack_s (float): Allowed drift of the main start time.
+    daemon (str): Daemon name in the main-start reason.
 
   Returns:
     str | None: The first reason found, or None.
@@ -361,6 +381,7 @@ def detect_restart(
     ...   uptimes=[],
     ...   boot_ready_seen=False,
     ...   slack_s=2.0,
+    ...   daemon="listend",
     ... )
     'pipeline StartedAt changed 1 -> 2'
   """
@@ -375,7 +396,7 @@ def detect_restart(
     and main_start is not None
     and abs(prev_main - main_start) > slack_s
   ):
-    return f"sync_timedb main start moved {prev_main:g} -> {main_start:g}"
+    return f"{daemon} main start moved {prev_main:g} -> {main_start:g}"
   last_up = (prev_summary.get("last_census") or {}).get("tokens", {})
   prev_up = _float(last_up.get("uptime_s"))
   chain = ([prev_up] if prev_up is not None else []) + uptimes
@@ -413,17 +434,12 @@ def build_summary(
   started_at: float,
   capture_end: float,
   main_start: float | None,
-  first_census: dict | None,
-  last_census: dict | None,
-  last_status: dict | None,
-  boot: dict | None,
-  group_e: bool,
-  counts: dict[str, float],
   restarted: str | None,
   log_first: float | None,
   log_last: float | None,
+  **snapshot: Any,
 ) -> dict:
-  """Build the ``summary.json`` census baseline of one tier.
+  """Build the ``summary.json`` baseline of one tier.
 
   Args:
     tier (str): Tier name.
@@ -431,16 +447,15 @@ def build_summary(
     started_at (float): Container StartedAt (unix).
     capture_end (float): Log capture end (unix).
     main_start (float | None): Main process start (unix).
-    first_census (dict | None): ``{"ts", "tokens"}`` of the first census.
-    last_census (dict | None): Same for the newest census.
-    last_status (dict | None): Same for the newest status line.
-    boot (dict | None): E1 ``boot_ready`` tokens (carried from the previous
-      tier when this window has none).
-    group_e (bool): Group E indicators were seen (here or before).
-    counts (dict[str, float]): Window counts the next tier compares.
     restarted (str | None): Restart reason when this tier rebaselined.
     log_first (float | None): First log timestamp (unix).
     log_last (float | None): Last log timestamp (unix).
+    **snapshot (Any): The daemon's baseline fields, stored as given. The
+      driver passes ``first_census``, ``last_census``, ``last_status``
+      (``{"ts", "tokens"}`` or None) and ``boot`` (``boot_ready`` tokens
+      or None); ``last_census.tokens.uptime_s`` feeds the next tier's
+      restart detection. Daemons add their own (sync: ``group_e``,
+      ``counts``).
 
   Returns:
     dict: JSON-ready summary.
@@ -452,17 +467,12 @@ def build_summary(
     ...   started_at=1.0,
     ...   capture_end=2.0,
     ...   main_start=None,
-    ...   first_census=None,
-    ...   last_census=None,
-    ...   last_status=None,
-    ...   boot=None,
-    ...   group_e=False,
-    ...   counts={},
     ...   restarted=None,
     ...   log_first=None,
     ...   log_last=None,
-    ... )["tier"]
-    't0'
+    ...   counts={},
+    ... )["counts"]
+    {}
   """
   return {
     "schema_version": SUMMARY_SCHEMA_VERSION,
@@ -473,12 +483,7 @@ def build_summary(
     "main_start_unix": main_start,
     "log_first": log_first,
     "log_last": log_last,
-    "first_census": first_census,
-    "last_census": last_census,
-    "last_status": last_status,
-    "boot": boot,
-    "group_e": group_e,
-    "counts": counts,
+    **snapshot,
     "rebaselined": restarted is not None,
     "restarted": restarted,
   }

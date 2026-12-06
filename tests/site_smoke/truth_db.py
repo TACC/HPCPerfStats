@@ -3,10 +3,11 @@
 ``open_truth`` turns the Django ``connection`` (settings
 ``site_smoke.smoke_settings``) into a read-only session, proves that a write
 fails, and stores a ``TruthDB`` on the run context. ``TruthDB`` executes only
-the named, parameterized templates in ``TEMPLATES``, records every query it
-runs (into the caller's ``db_queries`` list and its own log), maps a
-statement timeout to ``TruthError(timeout=True)`` and re-applies plus
-re-verifies the read-only session whenever Django reconnected.
+the named, parameterized templates in ``TEMPLATES``; the read-only session
+itself (setup, write probe, ``statement_timeout``, re-verify after a
+reconnect, query records in the caller's ``db_queries`` list and its own
+log, ``TruthError(timeout=True)`` on a statement timeout) is the shared
+``smoke_core.readonly_db.ReadOnlySession``.
 
 Every template reads ``job_data`` through its primary key or the
 ``end_time`` / ``username`` indexes, ``host_data`` through the
@@ -15,10 +16,6 @@ tables through their ``jid`` / ``period_key`` indexes.
 
 Attributes:
   STATEMENT_TIMEOUT_MS (int): Session ``statement_timeout`` in ms.
-  READ_ONLY_SQLSTATE (str): SQLSTATE of a write in a read-only transaction.
-  TIMEOUT_SQLSTATE (str): SQLSTATE of a statement cancelled by the timeout.
-  PROBE_SQL (str): Write that must fail once the session is read-only.
-  RECORDED_ROWS_MAX (int): Result rows copied into each query record.
   FAILED_STATES (tuple[str, ...]): Job states sampled as "failed" jobs.
   _LOCAL_DAYS (str): SQL predicate: ``end_time`` within the site-local days
     ``lo`` .. ``hi`` (inclusive), index friendly.
@@ -30,10 +27,11 @@ from __future__ import annotations
 
 import os
 import re
-import time
 from collections.abc import Iterable
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
+
+from smoke_core.readonly_db import QueryError, ReadOnlyError, ReadOnlySession
 
 from site_smoke.finding import HarnessError
 
@@ -41,10 +39,6 @@ if TYPE_CHECKING:
   from site_smoke.config import RunContext
 
 STATEMENT_TIMEOUT_MS = 30000
-READ_ONLY_SQLSTATE = "25006"
-TIMEOUT_SQLSTATE = "57014"
-PROBE_SQL = "CREATE TEMP TABLE site_smoke_write_probe (x integer)"
-RECORDED_ROWS_MAX = 20
 FAILED_STATES = ("FAILED", "OUT_OF_MEMORY", "TIMEOUT", "NODE_FAIL")
 _LOCAL_DAYS = (
   "end_time >= (%(lo)s::date)::timestamp AT TIME ZONE %(tz)s "
@@ -184,70 +178,17 @@ TEMPLATES: dict[str, str] = {
 }
 
 
-class TruthError(Exception):
+class TruthError(QueryError):
   """A truth query failed (timeout or lost connection); the check is skipped.
 
-  Subclasses ``Exception``; checks turn it into a ``skipped`` finding.
-
-  Attributes:
-    template (str): Template name that failed.
-    timeout (bool): True when ``statement_timeout`` cancelled the query.
-  """
-
-  def __init__(self, template: str, message: str, *, timeout: bool) -> None:
-    """Store the failing template and whether it was a timeout.
-
-    Args:
-      template (str): Template name.
-      message (str): Database error text.
-      timeout (bool): Statement timeout (SQLSTATE ``TIMEOUT_SQLSTATE``).
-
-    Returns:
-      None
-
-    Examples:
-      >>> TruthError("T2_YEARS", "canceled", timeout=True).timeout
-      True
-    """
-    super().__init__(f"{template}: {message}")
-    self.template = template
-    self.timeout = timeout
-
-
-def sqlstate(exc: BaseException) -> str | None:
-  """Return the SQLSTATE of a database error or of its wrapped cause.
-
-  Django wraps driver errors (``django.db.utils.*``) and keeps the psycopg
-  error as ``__cause__``; psycopg 3 exposes ``sqlstate``, psycopg 2
-  ``pgcode``.
-
-  Args:
-    exc (BaseException): Raised error.
-
-  Returns:
-    str | None: Five-character SQLSTATE, or None when unknown.
+  Subclasses ``smoke_core.readonly_db.QueryError`` (``label``, ``timeout``);
+  ``TruthDB`` raises this type so checks catch it and turn it into a
+  ``skipped`` finding.
 
   Examples:
-    >>> class E(Exception):
-    ...   sqlstate = "25006"
-    >>> sqlstate(RuntimeError("x"))
-    >>> try:
-    ...   raise RuntimeError("wrapped") from E()
-    ... except RuntimeError as err:
-    ...   sqlstate(err)
-    '25006'
+    >>> TruthError("T2_YEARS", "canceled", timeout=True).timeout
+    True
   """
-  seen = 0
-  current: BaseException | None = exc
-  while current is not None and seen < 5:
-    code = getattr(current, "sqlstate", None) or getattr(
-      current, "pgcode", None
-    )
-    if code:
-      return str(code)
-    current = current.__cause__
-    seen += 1
-  return None
 
 
 def template_params(name: str) -> frozenset[str]:
@@ -269,48 +210,28 @@ def template_params(name: str) -> frozenset[str]:
   return frozenset(_PLACEHOLDER.findall(TEMPLATES[name]))
 
 
-def _jsonable_param(value: Any) -> Any:
-  """Convert one query parameter for the JSON report.
-
-  Args:
-    value (Any): Parameter value (str, int, date, datetime, list, ...).
-
-  Returns:
-    Any: ISO string for dates and datetimes, list for sequences, else the
-    value or its ``str``.
-
-  Examples:
-    >>> _jsonable_param(date(2026, 11, 30))
-    '2026-11-30'
-    >>> _jsonable_param(("a", 1))
-    ['a', 1]
-  """
-  if isinstance(value, (date, datetime)):
-    return value.isoformat()
-  if isinstance(value, (list, tuple)):
-    return [_jsonable_param(v) for v in value]
-  if value is None or isinstance(value, (str, int, float, bool)):
-    return value
-  return str(value)
-
-
-class TruthDB:
+class TruthDB(ReadOnlySession):
   """Executor of the whitelisted truth templates on one read-only connection.
 
+  Subclasses ``smoke_core.readonly_db.ReadOnlySession``, which makes and
+  proves the session read-only (again after any reconnect), bounds every
+  query by ``statement_timeout`` and records it in ``executed``; this class
+  adds the template whitelist, the site time zone and the ``TRUTH-DB-*``
+  harness errors.
+
   Attributes:
-    connection (Any): Django ``DatabaseWrapper`` (``django.db.connection``
-      in the container; a dedicated wrapper in compose tests).
+    query_error (type[TruthError]): Raised by ``run`` on a failed query.
     tz (str): Site ``TIME_ZONE``; every day boundary uses it.
-    executed (list[dict]): Record of every query run (or attempted).
-    _raw (Any): Driver connection the read-only session was verified on;
-      a different object means Django reconnected.
   """
+
+  query_error = TruthError
 
   def __init__(self, connection: Any, tz: str) -> None:
     """Bind the connection and site time zone; no query runs yet.
 
     Args:
-      connection (Any): Django ``DatabaseWrapper``.
+      connection (Any): Django ``DatabaseWrapper`` (``django.db.connection``
+        in the container; a dedicated wrapper in compose tests).
       tz (str): Site ``TIME_ZONE`` name.
 
     Returns:
@@ -320,18 +241,15 @@ class TruthDB:
       >>> TruthDB(None, "UTC").tz
       'UTC'
     """
-    self.connection = connection
+    super().__init__(connection, STATEMENT_TIMEOUT_MS)
     self.tz = tz
-    self.executed: list[dict] = []
-    self._raw: Any = None
 
   def ensure_read_only(self) -> None:
     """(Re)apply and verify the read-only session when the link is new.
 
-    Runs ``SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`` and
-    ``SET statement_timeout``, then requires ``transaction_read_only`` to
-    be ``on`` and ``PROBE_SQL`` to fail with ``READ_ONLY_SQLSTATE``. Skipped
-    while the verified driver connection is still the current one.
+    Overrides ``ReadOnlySession.ensure_read_only`` (session setup, flag
+    check, failing probe write) and turns its ``ReadOnlyError`` into the
+    blocking harness error of the same kind.
 
     Returns:
       None
@@ -344,42 +262,10 @@ class TruthDB:
     Examples:
       >>> TruthDB(connection, "UTC").ensure_read_only()  # doctest: +SKIP
     """
-    from django.db import DatabaseError
-
     try:
-      self.connection.ensure_connection()
-    except DatabaseError as exc:
-      raise HarnessError(
-        "TRUTH-DB-UNREACHABLE", f"cannot connect to the DB: {exc}"
-      ) from exc
-    raw = self.connection.connection
-    if raw is not None and raw is self._raw:
-      return
-    with self.connection.cursor() as cur:
-      cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-      cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
-      cur.execute("SHOW transaction_read_only")
-      row = cur.fetchone()
-      if not row or str(row[0]).lower() != "on":
-        self.connection.close()
-        raise HarnessError(
-          "TRUTH-DB-WRITABLE", "transaction_read_only is not on"
-        )
-      try:
-        cur.execute(PROBE_SQL)
-      except DatabaseError as exc:
-        if sqlstate(exc) != READ_ONLY_SQLSTATE:
-          self.connection.close()
-          raise HarnessError(
-            "TRUTH-DB-WRITABLE",
-            f"probe write failed for another reason ({sqlstate(exc)}): {exc}",
-          ) from exc
-      else:
-        self.connection.close()
-        raise HarnessError(
-          "TRUTH-DB-WRITABLE", "probe CREATE TEMP TABLE succeeded"
-        )
-    self._raw = self.connection.connection
+      super().ensure_read_only()
+    except ReadOnlyError as exc:
+      raise HarnessError(f"TRUTH-DB-{exc.kind.upper()}", str(exc)) from exc
 
   def query(
     self, name: str, params: dict[str, Any], record: list[dict] | None = None
@@ -407,45 +293,14 @@ class TruthDB:
       ... )  # doctest: +SKIP
       [{'n': 12}]
     """
-    from django.db import DatabaseError
-
     if name not in TEMPLATES:
       raise KeyError(f"SQL template {name!r} is not whitelisted")
-    sql = TEMPLATES[name]
     wanted = template_params(name)
     if set(params) != wanted:
       raise ValueError(
         f"{name}: params {sorted(params)} do not match {sorted(wanted)}"
       )
-    entry: dict[str, Any] = {
-      "template": name,
-      "sql": sql,
-      "params": {k: _jsonable_param(v) for k, v in params.items()},
-    }
-    self.executed.append(entry)
-    if record is not None:
-      record.append(entry)
-    self.ensure_read_only()
-    started = time.perf_counter()
-    try:
-      with self.connection.cursor() as cur:
-        cur.execute(sql, params)
-        columns = [col[0] for col in cur.description or ()]
-        rows = [
-          dict(zip(columns, values, strict=True)) for values in cur.fetchall()
-        ]
-    except DatabaseError as exc:
-      timed_out = sqlstate(exc) == TIMEOUT_SQLSTATE
-      entry["error"] = "timeout" if timed_out else str(exc)
-      entry["ms"] = round((time.perf_counter() - started) * 1000, 1)
-      raise TruthError(name, str(exc), timeout=timed_out) from exc
-    entry["ms"] = round((time.perf_counter() - started) * 1000, 1)
-    entry["row_count"] = len(rows)
-    entry["rows"] = [
-      {k: _jsonable_param(v) for k, v in row.items()}
-      for row in rows[:RECORDED_ROWS_MAX]
-    ]
-    return rows
+    return self.run(name, TEMPLATES[name], params, record)
 
   def _days(self, lo: date, hi: date) -> dict[str, Any]:
     """Return the ``_LOCAL_DAYS`` parameters for site-local days lo..hi.

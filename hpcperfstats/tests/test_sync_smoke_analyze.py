@@ -26,7 +26,7 @@ from hpcperfstats.tests.test_sync_smoke_collect_facts import (
 # isort: off
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
 import sync_smoke.__main__ as entry
-from sync_smoke import report as R
+from smoke_core import report as R
 # isort: on
 
 DEPLOY_ID = "20261130T192431Z-90722294517c"
@@ -142,6 +142,21 @@ def test_synthetic_indicators_take_the_e_paths(tmp_path):
   assert fails and all(f["log_excerpts"] for f in fails)
   md = (d / "report.md").read_text()
   assert "```bash" in md
+
+
+def test_report_trend_carries_the_census_totals_and_restarts(tmp_path):
+  d = tier_dir(tmp_path, "t0", "synthetic_indicators.log", 1796140000)
+  trend = report_of(analyze(d, "--now"), d)["summary"]["trend"]
+  assert {k: v for k, v in trend.items() if k.startswith("total_")} == {
+    "total_ingested": 13148,
+    "total_completed": 13148,
+    "total_day_complete": 0,
+    "total_tar_delete": 0,
+    "total_dead_letter": 0,
+    "total_gate_skip": 4,
+    "total_ingest_handoff": 2,
+  }
+  assert (trend["restarts"], trend["previous_exit"]) == (0, "clean")
 
 
 def test_t1_rebaselines_after_restart(tmp_path):

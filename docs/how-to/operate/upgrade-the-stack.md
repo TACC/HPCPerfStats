@@ -86,7 +86,7 @@ When the package image itself lacks the shells, `web` fail-closes: rebuild targe
 
 ### Deploy smoke
 
-`./scripts/rebuild_pipeline.sh` and `./scripts/rebuild_full_site.sh` run the deploy smoke suite `tests/run_deploy_smoke.sh` by default: the [deployed-site smoke](run-deployed-site-smoke.md) and the `sync_timedb` smoke, at T0, T1 (+4 h) and T2 (+24 h).
+`./scripts/rebuild_pipeline.sh` and `./scripts/rebuild_full_site.sh` run the deploy smoke suite `tests/run_deploy_smoke.sh` by default: the [deployed-site smoke](run-deployed-site-smoke.md) and the `sync_timedb`, listend and `update_metrics` smokes, at T0, T1 (+4 h) and T2 (+24 h).
 
 - `--no-tests` skips it; `--build-only` and `--no-start` never run it; `--dry-run` prints its commands.
 - It needs root and `systemd-run`, `journalctl` and `setsid`; otherwise the rebuild prints one `WARN: deploy smoke skipped` line and continues.
@@ -112,15 +112,22 @@ tests/run_deploy_smoke.sh --status --deploy-id <DEPLOY_ID>
 
 Each deploy writes `test_runs/deploy_smoke/<DEPLOY_ID>/` (mode 0700); the suite keeps the newest 20 deploy directories:
 
-| Path                     | Content                                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `suite.json`, `suite.md` | Suite state and summary per tier; `--status` prints `suite.md` with overdue tiers marked                                      |
-| `site_t<N>/`             | `report.json` and `report.md` copied from the site smoke run                                                                  |
-| `sync_t<N>/`             | `pipeline.log`, `facts.json`, `log_capture_end`, `summary.json`, `report.json`, `report.md`, and `logs/` excerpts per finding |
-| `SUPERSEDED`             | Present when a newer deploy replaced this one; it closes the open tiers                                                       |
+| Path                                         | Content                                                                                                                       |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `suite.json`, `suite.md`                     | Suite state and summary per tier; `--status` prints `suite.md` with overdue tiers marked                                      |
+| `pipeline_t<N>.log`                          | The pipeline log captured once per tier and handed to the `sync_timedb`, listend and `update_metrics` parts                   |
+| `site_t<N>/`                                 | `report.json`, `report.md` and the `logs/` excerpts copied from the site smoke run                                            |
+| `sync_t<N>/`                                 | `pipeline.log`, `facts.json`, `log_capture_end`, `summary.json`, `report.json`, `report.md`, and `logs/` excerpts per finding |
+| `listend_t<N>/`                              | The same files for listend, plus the broker queue table `rabbitmq_queues.txt`                                                 |
+| `metrics_t<N>/`                              | The same files for `update_metrics`                                                                                           |
+| `digest.md`, `digest.log`, `digest_host.txt` | The operator digest, the output of its automatic render, and the host facts it read                                           |
+| `SUPERSEDED`                                 | Present when a newer deploy replaced this one; it closes the open tiers                                                       |
 
 Exit codes of a tier and of the suite: 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
-To find what a `sync_timedb` finding id means, see [Run the scripted smoke](verify-sync-timedb.md#run-the-scripted-smoke).
+A tier's exit is its worst part's.
+To find what a finding id means, see [Run the scripted smoke](verify-sync-timedb.md#run-the-scripted-smoke) for `sync_timedb`, [Verify listend after a deploy](verify-listend.md) and [Verify update_metrics after a deploy](verify-update-metrics.md).
+
+After T2 (or at any time), run `tests/check_deploy_smoke.sh` as root and paste its output into Claude; the suite also renders `digest.md` by itself once no tier is open ([Check the deploy smoke and get help from Claude](run-deployed-site-smoke.md#check-the-deploy-smoke-and-get-help-from-claude)).
 
 ## Change pipeline limits
 

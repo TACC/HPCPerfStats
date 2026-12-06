@@ -12,6 +12,9 @@ Attributes:
   REPORTS_MOUNT_NAME (str): Directory name the wrapper uses on the host
     (``test_runs/site_smoke``) for the Hand-to-Claude line.
   WINDOW_SEVERITIES (tuple[str, ...]): Severities that get log windows.
+  DOC_ANCHOR (str): Doc section that explains site smoke findings; every
+    finding row leads its tags with ``doc:<DOC_ANCHOR>`` (the deploy smoke
+    digest prints it, as it does the pipeline parts' ``doc:`` tags).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ PASTE_WIDTH = 68
 LOG_TAIL_LINES = 200
 REPORTS_MOUNT_NAME = "test_runs/site_smoke"
 WINDOW_SEVERITIES = ("fail", "warn")
+DOC_ANCHOR = "docs/how-to/operate/run-deployed-site-smoke.md#read-the-report"
 
 
 def compute_exit(findings: Iterable[Finding], *, harness_error: bool) -> int:
@@ -312,6 +316,8 @@ def build_report(
         finding.log_window, finding.request_id, cfg.containers
       )
     entry = _jsonable(finding.to_dict())
+    if not any(t.startswith("doc:") for t in entry["tags"]):
+      entry["tags"] = [f"doc:{DOC_ANCHOR}", *entry["tags"]]
     entry["paste_block"] = block
     findings.append(entry)
   by_severity = Counter(f.severity for f in ctx.findings)

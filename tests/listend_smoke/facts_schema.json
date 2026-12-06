@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.invalid/listend_smoke/facts.schema.json",
+  "title": "listend_smoke facts (collect_facts.py stdout)",
+  "description": "Read-only listend facts from inside the pipeline container. Any section except the scalar header keys may be {\"skipped\": reason}. Times are unix seconds (float), ages seconds, sizes bytes.",
+  "type": "object",
+  "required": [
+    "schema_version", "collected_at", "archive_dir", "config", "archive",
+    "last_exit", "valkey", "current_vs_recent_host", "errors"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "collected_at": {"type": "number"},
+    "archive_dir": {"type": ["string", "null"]},
+    "config": {
+      "type": "object",
+      "required": ["source", "valkey_scheme"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"enum": ["cli_or_env", "conf_parser"], "description": "where archive_dir and valkey_location came from"},
+        "valkey_scheme": {"type": "string", "description": "URL scheme of [CACHE] valkey_location (the location itself is never emitted: it may hold a password)"}
+      }
+    },
+    "archive": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "census of {archive_dir}/<host>/current (lstat only)",
+          "required": [
+            "hosts", "hosts_truncated", "stat_calls", "stat_truncated",
+            "time_truncated", "short_name_hosts", "current_present",
+            "current_absent", "current_not_regular", "stat_errors", "zero_size",
+            "size_total_bytes", "size_max_bytes", "newest_mtime", "oldest_mtime",
+            "age_histogram", "newest_hosts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hosts": {"type": "integer", "description": "host directories visited"},
+            "hosts_truncated": {"type": "boolean", "description": "ARCHIVE_HOST_BUDGET reached with host directories left"},
+            "stat_calls": {"type": "integer"},
+            "stat_truncated": {"type": "boolean", "description": "ARCHIVE_STAT_BUDGET reached"},
+            "time_truncated": {"type": "boolean", "description": "ARCHIVE_TIME_BUDGET_S reached"},
+            "short_name_hosts": {"type": "integer", "description": "visited host directories without a dot (listend writes no recent_host for them)"},
+            "current_present": {"type": "integer"},
+            "current_absent": {"type": "integer"},
+            "current_not_regular": {"type": "integer"},
+            "stat_errors": {"type": "integer"},
+            "zero_size": {"type": "integer"},
+            "size_total_bytes": {"type": "integer"},
+            "size_max_bytes": {"type": "integer"},
+            "newest_mtime": {"type": ["number", "null"]},
+            "oldest_mtime": {"type": ["number", "null"]},
+            "age_histogram": {"$ref": "#/$defs/age_histogram"},
+            "newest_hosts": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": ["host", "current_age_s", "size", "digit_segments", "segments_truncated"],
+                "additionalProperties": false,
+                "properties": {
+                  "host": {"type": "string"},
+                  "current_age_s": {"type": "number"},
+                  "size": {"type": "integer"},
+                  "digit_segments": {"type": "integer", "description": "digit-named (rotated) segments in the host directory"},
+                  "segments_truncated": {"type": "boolean"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "last_exit": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["present", "mtime", "size", "record", "invalid", "previous_exit", "exit_code", "exit_reason", "drain_s"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "mtime": {"type": ["number", "null"]},
+            "size": {"type": ["integer", "null"]},
+            "record": {"type": ["object", "null"], "description": ".listend_last_exit.json as written (schema_version, state, process_id, pid, boot_id, started_at, stopping_at, signal, code, reason, error_type, drain_s, exited_at, ...)"},
+            "invalid": {"type": ["string", "null"], "description": "why a present file gave no record"},
+            "previous_exit": {"enum": ["clean", "drain_killed", "crashed", "none"], "description": "LastExitSidecar.classify grade"},
+            "exit_code": {"type": ["integer", "null"]},
+            "exit_reason": {"enum": ["shutdown", "interrupted", "error", null]},
+            "drain_s": {"type": ["number", "null"]}
+          }
+        }
+      ]
+    },
+    "valkey": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["socket", "db", "prefixes"],
+          "additionalProperties": false,
+          "properties": {
+            "socket": {"type": "string"},
+            "db": {"type": "integer"},
+            "prefixes": {
+              "type": "object",
+              "required": ["recent_host", "ingest_rotation", "monitor_identity"],
+              "additionalProperties": false,
+              "properties": {
+                "recent_host": {"$ref": "#/$defs/prefix"},
+                "ingest_rotation": {"$ref": "#/$defs/prefix"},
+                "monitor_identity": {"$ref": "#/$defs/prefix"}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "current_vs_recent_host": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "dotted hosts whose current is fresh (JOIN_FRESH_CURRENT_S) with recent_host missing or older by more than JOIN_SLACK_S",
+          "required": ["fresh_hosts", "missing", "lagging", "samples", "samples_truncated"],
+          "additionalProperties": false,
+          "properties": {
+            "fresh_hosts": {"type": "integer"},
+            "missing": {"type": "integer"},
+            "lagging": {"type": "integer"},
+            "samples": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "required": ["host", "current_age_s", "recent_host_age_s"],
+                "additionalProperties": false,
+                "properties": {
+                  "host": {"type": "string"},
+                  "current_age_s": {"type": "number"},
+                  "recent_host_age_s": {"type": ["number", "null"]}
+                }
+              }
+            },
+            "samples_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["section", "error"],
+        "additionalProperties": false,
+        "properties": {
+          "section": {"type": "string"},
+          "error": {"type": "string", "maxLength": 500}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "skipped": {
+      "type": "object",
+      "required": ["skipped"],
+      "additionalProperties": false,
+      "properties": {"skipped": {"type": "string"}}
+    },
+    "age_histogram": {
+      "type": "object",
+      "required": ["n", "min_s", "max_s", "future", "buckets"],
+      "additionalProperties": false,
+      "properties": {
+        "n": {"type": "integer"},
+        "min_s": {"type": ["number", "null"]},
+        "max_s": {"type": ["number", "null"]},
+        "future": {"type": "integer", "description": "negative ages (clock skew)"},
+        "buckets": {
+          "type": "object",
+          "description": "le_<s> per AGE_BUCKETS_S bound plus gt_<last>",
+          "required": ["le_120", "le_600", "le_1800", "le_3600", "le_21600", "le_86400", "le_604800", "gt_604800"],
+          "additionalProperties": false,
+          "patternProperties": {"^(le|gt)_[0-9]+$": {"type": "integer"}}
+        }
+      }
+    },
+    "prefix": {
+      "type": "object",
+      "required": ["prefix", "count", "truncated", "scan_calls", "age_source", "age_unknown", "age_histogram"],
+      "additionalProperties": false,
+      "properties": {
+        "prefix": {"enum": ["recent_host:", "ingest_rotation:v1:", "monitor_identity:"]},
+        "count": {"type": "integer", "description": "keys seen (at most VALKEY_KEY_BUDGET)"},
+        "truncated": {"type": "boolean", "description": "key, SCAN call or time budget reached before the cursor returned to 0"},
+        "scan_calls": {"type": "integer"},
+        "age_source": {"enum": ["value", "ttl"], "description": "value: now - stored epoch; ttl: RECENT_HOST_TTL_SECONDS - TTL"},
+        "age_unknown": {"type": "integer", "description": "keys with no usable age (vanished, no TTL, no epoch)"},
+        "age_histogram": {"$ref": "#/$defs/age_histogram"}
+      }
+    }
+  }
+}

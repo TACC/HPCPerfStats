@@ -6,10 +6,11 @@ Each input line looks like
 coordinator] queue_orchestrator census ingest=3/0 ...``. Lines from stdlib
 ``logging`` or traceback continuations carry no ``[script:role]`` prefix.
 
-The record ``kind`` comes from ``signatures.SIGNATURES``: the matching line
-signature with the highest ``KIND_PRECEDENCE`` wins; a line no signature
-claims is ``error`` or ``warn`` by its leading severity word, else
-``other``. Tokens are every ``key=value`` in the message, order-free
+The record ``kind`` comes from the caller's line signatures
+(``line_signatures`` of a daemon's table, computed once per profile): the
+matching signature with the highest ``KIND_PRECEDENCE`` wins; a line no
+signature claims is ``error`` or ``warn`` by its leading severity word,
+else ``other``. Tokens are every ``key=value`` in the message, order-free
 (the first occurrence of a key wins).
 
 Stdlib only: the analyzer runs it in the pipeline image.
@@ -23,8 +24,6 @@ Attributes:
   _LEVEL_RE (re.Pattern[str]): Leading body facet and severity word.
   _LEVELS (dict[str, str]): Severity word to ``Record.level``.
   _TOKEN_RE (re.Pattern[str]): One ``key=value`` token.
-  _LINE_SIGNATURES (tuple[Signature, ...]): Signatures that classify log
-    lines, in ``KIND_PRECEDENCE`` order.
 """
 
 from __future__ import annotations
@@ -35,12 +34,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
-from sync_smoke.signatures import (
-  BODY_FACET,
-  LINE_KINDS,
-  SIGNATURES,
-  Signature,
-)
+from smoke_core.signature import BODY_FACET, LINE_KINDS, Signature
 
 KIND_PRECEDENCE = (
   "forbidden",
@@ -78,12 +72,6 @@ _LEVELS = {
   "DEBUG": "debug",
 }
 _TOKEN_RE = re.compile(r"(?:^|(?<=\s))(?P<key>[A-Za-z_][\w.-]*)=(?P<val>\S*)")
-_LINE_SIGNATURES: tuple[Signature, ...] = tuple(
-  sorted(
-    (s for s in SIGNATURES if s.kind in LINE_KINDS and s.origin != "facts"),
-    key=lambda s: KIND_PRECEDENCE.index(s.kind),
-  )
-)
 
 
 @dataclass(slots=True)
@@ -119,6 +107,38 @@ class Record:
   sig_ids: tuple[str, ...] = field(default=())
 
 
+def line_signatures(signatures: Iterable[Signature]) -> tuple[Signature, ...]:
+  """Return a table's log-line signatures in ``KIND_PRECEDENCE`` order.
+
+  Token, stall and ``origin="facts"`` rows classify no log line and are
+  dropped. Call it once per table (``DaemonProfile.line_signatures``), not
+  per line.
+
+  Args:
+    signatures (Iterable[Signature]): A daemon's signature table.
+
+  Returns:
+    tuple[Signature, ...]: Line rows, most specific kind first (stable
+    within a kind).
+
+  Examples:
+    >>> from smoke_core.signature import line
+    >>> [
+    ...   s.id
+    ...   for s in line_signatures(
+    ...     [line("A", "other", "a", "#x"), line("B", "census", "b", "#x")]
+    ...   )
+    ... ]
+    ['B', 'A']
+  """
+  return tuple(
+    sorted(
+      (s for s in signatures if s.kind in LINE_KINDS and s.origin != "facts"),
+      key=lambda s: KIND_PRECEDENCE.index(s.kind),
+    )
+  )
+
+
 def parse_timestamp(
   date: str, time: str, frac: str | None, tz: str
 ) -> datetime:
@@ -152,20 +172,25 @@ def parse_timestamp(
   return datetime(y, mo, d, h, mi, s, micro, tzinfo=tzinfo)
 
 
-def parse_line(line: str) -> Record | None:
+def parse_line(line: str, signatures: tuple[Signature, ...]) -> Record | None:
   """Parse one ``--timestamps`` line; None when it has no timestamp.
 
   Args:
     line (str): One log line, with or without its line ending.
+    signatures (tuple[Signature, ...]): ``line_signatures`` of the
+      daemon's table; they set ``kind`` and ``sig_ids``.
 
   Returns:
     Record | None: The record, or None for a line without a leading
     RFC 3339 timestamp.
 
   Examples:
+    >>> from smoke_core.signature import line as row
+    >>> sigs = line_signatures([row("SE", "stage_enter", "stage_enter", "#")])
     >>> r = parse_line(
     ...   "2026-11-30T13:30:38.35-06:00 [sync_timedb:thread:day-close] "
-    ...   "queue_orchestrator day_close stage_enter day=2026-11-27 stage=seal"
+    ...   "queue_orchestrator day_close stage_enter day=2026-11-27 stage=seal",
+    ...   sigs,
     ... )
     >>> (r.role, r.kind, r.tokens["stage"])
     ('day-close', 'stage_enter', 'seal')
@@ -196,7 +221,7 @@ def parse_line(line: str) -> Record | None:
     tokens["action_required"] = action["kind"]
   sig_ids: list[str] = []
   kind = None
-  for sig in _LINE_SIGNATURES:
+  for sig in signatures:
     if sig.literal in message and sig.pattern.search(message):
       sig_ids.append(sig.id)
       kind = kind or sig.kind
@@ -216,12 +241,17 @@ def parse_line(line: str) -> Record | None:
 
 
 def parse_lines(
-  lines: Iterable[str], *, unparsed: list[str] | None = None
+  lines: Iterable[str],
+  signatures: tuple[Signature, ...],
+  *,
+  unparsed: list[str] | None = None,
 ) -> list[Record]:
   """Parse ``podman logs --timestamps`` lines into records, in input order.
 
   Args:
     lines (Iterable[str]): Log lines (a file object works).
+    signatures (tuple[Signature, ...]): ``line_signatures`` of the
+      daemon's table.
     unparsed (list[str] | None): When given, every line without a leading
       timestamp is appended here (stripped of its line ending) instead of
       being dropped silently; blank lines are ignored.
@@ -235,28 +265,34 @@ def parse_lines(
     ...     "2026-11-30T13:30:38Z [sync_timedb:main] queue_orchestrator "
     ...     "census ingest=0/0 total_completed=5",
     ...     "no timestamp here",
-    ...   ]
+    ...   ],
+    ...   (),
     ... )
     >>> [(r.kind, r.tokens["total_completed"]) for r in rs]
-    [('census', '5')]
+    [('other', '5')]
   """
   out: list[Record] = []
-  for line in lines:
-    rec = parse_line(line)
+  for raw in lines:
+    rec = parse_line(raw, signatures)
     if rec is not None:
       out.append(rec)
-    elif unparsed is not None and line.strip():
-      unparsed.append(line.rstrip("\r\n"))
+    elif unparsed is not None and raw.strip():
+      unparsed.append(raw.rstrip("\r\n"))
   return out
 
 
 def parse_file(
-  path: str | Path, *, unparsed: list[str] | None = None
+  path: str | Path,
+  signatures: tuple[Signature, ...],
+  *,
+  unparsed: list[str] | None = None,
 ) -> list[Record]:
   """Parse a captured log file; undecodable bytes become U+FFFD.
 
   Args:
     path (str | Path): Log file (``<tier>/pipeline.log``).
+    signatures (tuple[Signature, ...]): ``line_signatures`` of the
+      daemon's table.
     unparsed (list[str] | None): Collects lines without a timestamp, as in
       ``parse_lines``.
 
@@ -264,8 +300,42 @@ def parse_file(
     list[Record]: Parsed records.
 
   Examples:
-    >>> parse_file("/dev/null")
+    >>> parse_file("/dev/null", ())
     []
   """
   with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-    return parse_lines(fh, unparsed=unparsed)
+    return parse_lines(fh, signatures, unparsed=unparsed)
+
+
+def daemon_records(records: Iterable[Record], script: str) -> list[Record]:
+  """Keep one daemon's lines: its prefix, or a prefix-less line naming it.
+
+  Other daemons in the pipeline container log with their own
+  ``[script:role]`` prefix; stdlib ``logging`` lines carry the module path
+  (``ERROR:hpcperfstats.dbload.lib.sync_timedb_codon_bridge:...``);
+  traceback continuation lines name no module and are dropped.
+
+  Args:
+    records (Iterable[Record]): Parsed log records.
+    script (str): Log script prefix (``DaemonProfile.name``).
+
+  Returns:
+    list[Record]: Records of ``[<script>:...]`` lines and prefix-less lines
+    that mention ``script``.
+
+  Examples:
+    >>> rs = parse_lines(
+    ...   [
+    ...     "2026-11-30T13:30:38Z [listend:main] a",
+    ...     "2026-11-30T13:30:39Z [sync_timedb:main] b",
+    ...   ],
+    ...   (),
+    ... )
+    >>> [r.message for r in daemon_records(rs, "listend")]
+    ['a']
+  """
+  return [
+    r
+    for r in records
+    if r.script == script or (r.script is None and script in r.message)
+  ]

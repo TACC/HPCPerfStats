@@ -72,6 +72,12 @@ lib/
 !hpcperfstats/lib/**
 !hpcperfstats/site/frontend/src/lib/
 !hpcperfstats/site/frontend/src/lib/**
+!scripts/lib/
+!scripts/lib/**
+!monitor/scripts/lib/
+!monitor/scripts/lib/**
+!tests/lib/
+!tests/lib/**
 # Re-ignore bytecode after lib/ negation (negation un-ignores __pycache__/*.pyc).
 **/__pycache__/
 **/*.pyc

@@ -54,7 +54,6 @@ _COUNTER_NAMES = (
   "schema_miss",
   "db_ok",
   "db_err",
-  "conn_recycle",
   "batch_flush",
 )
 
@@ -975,8 +974,11 @@ def _worker_main(
 
   configure_blas_thread_env()
 
+  from hpcperfstats.dbload.lib.daemon_telemetry import (
+    LISTEND_SCRIPT,
+    set_thread_role,
+  )
   from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
-  from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
   from hpcperfstats.dbload.lib.sync_timedb_parsing import (
     DeltaCarryState,
     _decode_stats_readline,
@@ -986,11 +988,7 @@ def _worker_main(
     ingest_monitor_sample_text,
   )
 
-  set_daemon_thread_title(
-    "",
-    script_name="listend.py",
-    role=f"listend-db-{int(worker_idx)}",
-  )
+  set_thread_role(f"listend-db-{int(worker_idx)}", script_name=LISTEND_SCRIPT)
   # Side-mark flush may touch Django; host/proc COPY stays on write stage.
   ensure_django()
 
@@ -1897,7 +1895,7 @@ class ListendDbIngestPool:
         flush_elapsed_avg_s,
         flush_elapsed_max_s,
       ) = self._flush_window.take()
-    return f"db_ingest queue_drops={d.get('queue_drops', 0)} pause_enters={d.get('pause_enters', 0)} pause_s={d.get('pause_s', 0)} paused={d.get('paused', 0)} schema_miss={d.get('schema_miss', 0)} db_ok={d.get('db_ok', 0)} db_err={d.get('db_err', 0)} conn_recycle={d.get('conn_recycle', 0)} db_queue_depth={d.get('db_queue_depth', 0)} db_queued_bytes={d.get('db_queued_bytes', 0)} batch_flush={d.get('batch_flush', 0)} alive_db_threads={alive} max_shard_qsize={max_shard_qsize} max_shard_bytes={max_shard_bytes} flush_rows_avg={flush_rows_avg:.1f} flush_rows_max={flush_rows_max} flush_elapsed_avg_s={flush_elapsed_avg_s:.3f} flush_elapsed_max_s={flush_elapsed_max_s:.3f}"
+    return f"db_ingest queue_drops={d.get('queue_drops', 0)} pause_enters={d.get('pause_enters', 0)} pause_s={d.get('pause_s', 0)} paused={d.get('paused', 0)} schema_miss={d.get('schema_miss', 0)} db_ok={d.get('db_ok', 0)} db_err={d.get('db_err', 0)} db_queue_depth={d.get('db_queue_depth', 0)} db_queued_bytes={d.get('db_queued_bytes', 0)} batch_flush={d.get('batch_flush', 0)} alive_db_threads={alive} max_shard_qsize={max_shard_qsize} max_shard_bytes={max_shard_bytes} flush_rows_avg={flush_rows_avg:.1f} flush_rows_max={flush_rows_max} flush_elapsed_avg_s={flush_elapsed_avg_s:.3f} flush_elapsed_max_s={flush_elapsed_max_s:.3f}"
 
 
 # Process-global pool for listend main (set by start_listend_db_ingest_pool).

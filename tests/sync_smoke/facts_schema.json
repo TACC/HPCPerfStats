@@ -70,7 +70,7 @@
             "mtime": {"type": ["number", "null"]},
             "record": {
               "type": ["object", "null"],
-              "description": "E5 .sync_timedb_last_exit.json as written (schema_version, state, process_id, pid, boot_id, started_at, stopping_at, signal, code, reason, drain_s, exited_at); not validated here, classify_previous grades it"
+              "description": "E5 .sync_timedb_last_exit.json as written (schema_version, state, process_id, pid, boot_id, started_at, stopping_at, signal, code, reason, error_type, drain_s, exited_at); not validated here, LastExitSidecar.classify grades it"
             },
             "invalid": {"type": ["string", "null"], "description": "why a present file gave no record"}
           }

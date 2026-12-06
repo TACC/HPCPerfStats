@@ -3,7 +3,7 @@
 Both rebuild scripts run end to end in a temp checkout with fake tools first
 on ``PATH`` (``podman``, ``podman-compose``, ``systemd-run``, ``journalctl``,
 ``systemctl``, ``id``, ``sleep``). The checkout holds the real
-``tests/run_deploy_smoke.sh``, so ``--pre-deploy`` and ``--print-deploy-id``
+``tests/run_deploy_smoke.sh`` and its ``tests/lib/``, so ``--pre-deploy`` and ``--print-deploy-id``
 run for real against the fake podman, plus a fake ``tests/run_site_smoke.sh``
 that records ``--mint-only`` and stores a key. ``systemd-run`` never starts
 anything: it records its argv and session and exits with a chosen status.
@@ -251,6 +251,7 @@ def _common_checkout(tmp_path: Path, root: Path, bindir: Path) -> Rebuild:
   (root / "tests").mkdir(exist_ok=True)
   shutil.copy(REPO / "tests" / "run_deploy_smoke.sh", root / "tests")
   (root / "tests" / "run_deploy_smoke.sh").chmod(0o755)
+  shutil.copytree(REPO / "tests" / "lib", root / "tests" / "lib")
   _write(root / "tests" / "run_site_smoke.sh", _SITE_STUB)
   _write(bindir / "systemd-run", _py_stub(_SYSTEMD_RUN))
   _write(bindir / "journalctl", _py_stub(_JOURNALCTL))
@@ -564,3 +565,38 @@ def test_rebuild_deploy_smoke_help_lists_no_tests(rebuild: Rebuild) -> None:
     assert "--pipeline-stop-timeout S Timeout for compose stop pipeline " in out
     assert "(default 480)" in out
     assert "(default 30)\n  Env HPCPERFSTATS_WEB" not in out
+
+
+def test_rebuild_pre_deploy_supersedes_open_schema1_and_schema2_suites(
+  rebuild: Rebuild,
+) -> None:
+  """--pre-deploy closes open tiers whatever the suite.json schema."""
+  root = rebuild.root / "test_runs" / "deploy_smoke"
+  parts = {
+    "site": {"exit": 0, "report_dir": "site_t0", "skipped_reason": None},
+    "listend": {"exit": 1, "report_dir": "listend_t0", "skipped_reason": None},
+  }
+  docs = {
+    "20261101T000000Z-0123456789ab": {
+      "schema_version": 1,
+      "t0": {"status": "done", "site": {}, "sync": {}},
+      "t1": {"status": "scheduled", "site": {}, "sync": {}},
+    },
+    "20261102T000000Z-0123456789ab": {
+      "schema_version": 2,
+      "t0": {"status": "done", "parts": parts},
+      "t1": {"status": "running", "parts": {}},
+    },
+    "20261103T000000Z-0123456789ab": {
+      "schema_version": 2,
+      "t0": {"status": "done", "parts": parts},
+      "t1": {"status": "skipped", "parts": {}},
+    },
+  }
+  for deploy_id, doc in docs.items():
+    (root / deploy_id).mkdir(parents=True)
+    (root / deploy_id / "suite.json").write_text(json.dumps(doc, indent=2))
+  rc, out, _log = rebuild.run()
+  assert rc == 0, out
+  marked = {d for d in docs if (root / d / "SUPERSEDED").is_file()}
+  assert marked == set(list(docs)[:2])

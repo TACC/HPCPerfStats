@@ -7,8 +7,10 @@
 #
 # The T0 start delay runs without the lock; the shared smoke lock covers
 # capture and analysis only. A tier's pipeline.log starts at the previous
-# tier's log_capture_end (pipeline StartedAt at T0). Non-root runs need the
-# hidden --project (rootless self-test).
+# tier's log_capture_end (pipeline StartedAt at T0), or is the tier-level
+# capture tests/run_deploy_smoke.sh made once for every part
+# (--pipeline-log). Non-root runs need the hidden --project (rootless
+# self-test).
 #
 # Last stdout line: sync-smoke: exit=<n> tier=<t> report=<tier dir>/report.json
 # Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error.
@@ -17,18 +19,17 @@
 # HPC_SYNC_SMOKE_T0_WAIT_SEC.
 set -euo pipefail
 umask 077
+# shellcheck source=lib/deploy_smoke_common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy_smoke_common.sh"
 
-readonly LOCK_WAIT_SEC=600
 readonly FACTS_TIMEOUT_SEC=600
 readonly ANALYZE_TIMEOUT_SEC=1800
-readonly HARNESS_MOUNT=/srv/sync_smoke_harness
-readonly DEPLOY_MOUNT=/srv/deploy_smoke
-readonly BUILD_IDENTITY=/home/hpcperfstats/hpcperfstats/site/build_identity.json
 T0_WAIT_SEC="${HPC_SYNC_SMOKE_T0_WAIT_SEC:-900}"
 
 TIER=""
 DEPLOY_DIR=""
 PREV_TIER_DIR=""
+PIPELINE_LOG=""
 DEPLOY_KIND=full
 NOW=0
 PROJECT=""
@@ -47,6 +48,9 @@ Options:
   --prev-tier-dir DIR        previous sync tier dir inside the deploy dir
                              (default: sync_t1 or sync_t0 when present)
   --deploy-kind KIND         full (default), interpreter or pool
+  --pipeline-log FILE        tier-level pipeline log capture in the deploy
+                             dir (FILE_capture_end beside it) to use
+                             instead of capturing here
   --now                      do not wait for the T0 start delay
   -h, --help                 show this help
 
@@ -92,6 +96,11 @@ parse_args() {
         PREV_TIER_DIR="$2"
         shift
         ;;
+      --pipeline-log)
+        need_value "$@"
+        PIPELINE_LOG="$2"
+        shift
+        ;;
       --deploy-kind)
         need_value "$@"
         [[ "$2" =~ ^(full|interpreter|pool)$ ]] ||
@@ -123,48 +132,6 @@ parse_args() {
   [[ -n "$DEPLOY_DIR" ]] || die USAGE "--deploy-dir is required"
 }
 
-discover_containers() {
-  local listing name service
-  listing="$(podman ps \
-    --filter "label=com.docker.compose.project=${PROJECT}" \
-    --format '{{.Names}} {{index .Labels "com.docker.compose.service"}}')" ||
-    die PODMAN-PS "podman ps failed"
-  pipeline=""
-  web=""
-  while read -r name service; do
-    case "$service" in
-      pipeline) [[ -n "$pipeline" ]] || pipeline="$name" ;;
-      web) [[ -n "$web" ]] || web="$name" ;;
-    esac
-  done <<<"$listing"
-  [[ -n "$pipeline" ]] ||
-    die NO-PIPELINE "no running pipeline container in project ${PROJECT}"
-}
-
-# Commit recorded in the web image's build_identity.json, or empty.
-web_build() {
-  [[ -n "$web" ]] || return 0
-  podman exec "$web" cat "$BUILD_IDENTITY" 2>/dev/null |
-    sed -n 's/.*"commit": *"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n 1 || true
-}
-
-# Previous sync tier dir when --prev-tier-dir is not given: sync_t0 for t1,
-# sync_t1 (else sync_t0) for t2.
-default_prev_tier_dir() {
-  local name
-  case "$TIER" in
-    t1) set -- sync_t0 ;;
-    t2) set -- sync_t1 sync_t0 ;;
-    *) return 0 ;;
-  esac
-  for name in "$@"; do
-    if [[ -d "${DEPLOY_DIR}/${name}" ]]; then
-      PREV_TIER_DIR="${DEPLOY_DIR}/${name}"
-      return 0
-    fi
-  done
-}
-
 main() {
   parse_args "$@"
 
@@ -178,19 +145,22 @@ main() {
   PROJECT="${PROJECT:-hpcperfstats}"
   cd "$checkout"
   local f
-  for f in tests/sync_smoke/__main__.py tests/sync_smoke/collect_facts.py \
-    tests/site_smoke/__init__.py; do
+  facts_bundle_files sync
+  local -a harness=(tests/sync_smoke/__main__.py "${FACTS_BUNDLE[@]}")
+  for f in "${HARNESS_DIRS[@]}"; do
+    harness+=("tests/${f}/__init__.py")
+  done
+  for f in "${harness[@]}"; do
     [[ -f "$f" ]] || die NO-HARNESS "${f} missing in ${checkout}"
   done
-  [[ ! -L "$DEPLOY_DIR" ]] || die DEPLOY-DIR "${DEPLOY_DIR} is a symlink"
-  mkdir -p -- "$DEPLOY_DIR"
-  DEPLOY_DIR="$(cd "$DEPLOY_DIR" && pwd -P)"
-  [[ "$(stat -c '%u' -- "$DEPLOY_DIR")" == "$EUID" ]] ||
-    die DEPLOY-DIR "${DEPLOY_DIR} is not owned by uid ${EUID}"
-  chmod 700 "$DEPLOY_DIR"
+  local rc=0
+  own_private_dir "$DEPLOY_DIR" || rc=$?
+  ((rc != 1)) || die DEPLOY-DIR "${DEPLOY_DIR} is a symlink or cannot be created"
+  ((rc != 2)) || die DEPLOY-DIR "${DEPLOY_DIR} is not owned by uid ${EUID}"
+  DEPLOY_DIR="$OWNED_DIR"
   local deploy_id="${DEPLOY_DIR##*/}"
   local tier_dir="${DEPLOY_DIR}/sync_${TIER}"
-  [[ -n "$PREV_TIER_DIR" ]] || default_prev_tier_dir
+  [[ -n "$PREV_TIER_DIR" ]] || default_prev_tier_dir sync
   local prev_name=""
   if [[ -n "$PREV_TIER_DIR" ]]; then
     [[ -d "$PREV_TIER_DIR" ]] || die USAGE "--prev-tier-dir ${PREV_TIER_DIR} not found"
@@ -200,90 +170,72 @@ main() {
     prev_name="${PREV_TIER_DIR##*/}"
   fi
 
-  discover_containers
-  local inspect started image
-  inspect="$(podman inspect -f '{{.State.StartedAt.Unix}} {{.Image}}' \
-    "$pipeline" 2>/dev/null)" || true
-  read -r started image <<<"$inspect" || true
-  [[ "$started" =~ ^[0-9]{9,11}$ ]] ||
-    die PIPELINE-INSPECT "cannot read StartedAt of ${pipeline}"
-  [[ "$image" =~ ^[0-9a-f]{64}$ ]] ||
-    die PIPELINE-INSPECT "cannot read the image ID of ${pipeline}"
+  compose_containers "$PROJECT" || die PODMAN-PS "podman ps failed"
+  [[ -n "$PIPELINE" ]] ||
+    die NO-PIPELINE "no running pipeline container in project ${PROJECT}"
+  rc=0
+  container_started_image "$PIPELINE" || rc=$?
+  ((rc != 1)) || die PIPELINE-INSPECT "cannot read StartedAt of ${PIPELINE}"
+  ((rc != 2)) || die PIPELINE-INSPECT "cannot read the image ID of ${PIPELINE}"
 
   # T0 start delay, before the lock so a manual site smoke can run meanwhile.
   if [[ "$TIER" == t0 ]] && ((!NOW)); then
-    local remaining=$((started + T0_WAIT_SEC - $(date +%s)))
+    local remaining=$((STARTED + T0_WAIT_SEC - $(date +%s)))
     if ((remaining > 0)); then
       log "waiting ${remaining}s until pipeline StartedAt + ${T0_WAIT_SEC}s (--now skips)"
       sleep "$remaining"
     fi
   fi
 
-  local lock
-  if [[ "$uid" == 0 ]]; then
-    lock="${HPC_SITE_SMOKE_LOCK:-/run/hpcperfstats-site-smoke.lock}"
-  else
-    lock="${HPC_SITE_SMOKE_LOCK:-${XDG_RUNTIME_DIR:-/run/user/${uid}}/hpcperfstats-site-smoke.lock}"
-  fi
-  exec 9>>"$lock" || die LOCK "cannot open ${lock}"
-  if ! flock -n 9; then
-    log "another smoke run holds ${lock}; waiting up to $((LOCK_WAIT_SEC / 60)) min"
-    flock -w "$LOCK_WAIT_SEC" 9 ||
-      die BUSY "another smoke run still holds ${lock} after $((LOCK_WAIT_SEC / 60)) min"
-  fi
+  rc=0
+  take_smoke_lock "$uid" || rc=$?
+  ((rc != 1)) || die LOCK "cannot open ${LOCK_PATH}"
+  ((rc != 2)) ||
+    die BUSY "another smoke run still holds ${LOCK_PATH} after $((LOCK_WAIT_SEC / 60)) min"
 
   [[ ! -L "$tier_dir" ]] || die DEPLOY-DIR "${tier_dir} is a symlink"
   [[ -d "$tier_dir" ]] || mkdir -m 700 -- "$tier_dir"
-  local since="$started" prev_end=""
-  if [[ -n "$PREV_TIER_DIR" && -f "${PREV_TIER_DIR}/log_capture_end" ]]; then
-    IFS= read -r prev_end <"${PREV_TIER_DIR}/log_capture_end" || true
-    if [[ "$prev_end" =~ ^[0-9]{9,11}$ ]]; then
-      since="$prev_end"
-    else
-      log "WARN ${prev_name}/log_capture_end unreadable; log since StartedAt"
+  if [[ -n "$PIPELINE_LOG" ]]; then
+    use_tier_capture "$PIPELINE_LOG" "$DEPLOY_DIR" "$tier_dir" ||
+      die LOG-CAPTURE "--pipeline-log ${PIPELINE_LOG} is not a tier capture in ${DEPLOY_DIR}"
+  else
+    local since="$STARTED"
+    if [[ -n "$PREV_TIER_DIR" && -f "${PREV_TIER_DIR}/log_capture_end" ]]; then
+      if read_capture_end "${PREV_TIER_DIR}/log_capture_end"; then
+        since="$CAPTURE_END"
+      else
+        log "WARN ${prev_name}/log_capture_end unreadable; log since StartedAt"
+      fi
     fi
+    log "capturing ${PIPELINE} log since ${since} into ${tier_dir}/pipeline.log"
+    capture_pipeline_log "$PIPELINE" "$since" "${tier_dir}/pipeline.log" \
+      "${tier_dir}/log_capture_end" ||
+      die LOG-CAPTURE "podman logs ${PIPELINE} failed"
   fi
-  local capture_end
-  capture_end="$(date +%s)"
-  log "capturing ${pipeline} log since ${since} into ${tier_dir}/pipeline.log"
-  podman logs --timestamps --since "$since" "$pipeline" \
-    >"${tier_dir}/pipeline.log" 2>&1 ||
-    die LOG-CAPTURE "podman logs ${pipeline} failed"
-  chmod 600 "${tier_dir}/pipeline.log"
-  printf '%s\n' "$capture_end" >"${tier_dir}/log_capture_end"
   rm -f -- "${tier_dir}/facts.json"
-  if timeout "$FACTS_TIMEOUT_SEC" podman exec -i -u hpcperfstats "$pipeline" \
-    python3 -I - <tests/sync_smoke/collect_facts.py \
+  if timeout "$FACTS_TIMEOUT_SEC" podman exec -i -u hpcperfstats "$PIPELINE" \
+    python3 -I - < <(facts_bundle sync) \
     >"${tier_dir}/facts.json.tmp"; then
     mv -f -- "${tier_dir}/facts.json.tmp" "${tier_dir}/facts.json"
   else
     rm -f -- "${tier_dir}/facts.json.tmp"
-    log "WARN facts collection in ${pipeline} failed; the analyzer reports it"
+    log "WARN facts collection in ${PIPELINE} failed; the analyzer reports it"
   fi
 
-  local selinux=Disabled bind_opt=rbind
-  if command -v getenforce >/dev/null 2>&1; then
-    selinux="$(getenforce 2>/dev/null)" || selinux=unknown
-  fi
-  case "$selinux" in
-    Enforcing | Permissive) bind_opt=z ;;
-  esac
+  selinux_bind_opt
   local mount_dir="${DEPLOY_MOUNT}/${deploy_id}"
-  local -a argv=(podman run --rm --network none --entrypoint python3 --user 0
-    -e "PYTHONPATH=${HARNESS_MOUNT}" -e PYTHONDONTWRITEBYTECODE=1
-    -v "${checkout}/tests/sync_smoke:${HARNESS_MOUNT}/sync_smoke:ro,${bind_opt}"
-    -v "${checkout}/tests/site_smoke:${HARNESS_MOUNT}/site_smoke:ro,${bind_opt}"
-    -v "${DEPLOY_DIR}:${mount_dir}:${bind_opt}"
-    "$image" -m sync_smoke analyze
+  harness_run_argv "$checkout" "$BIND_OPT" "$DEPLOY_DIR" "$mount_dir"
+  local -a argv=("${HARNESS_ARGV[@]}"
+    "$IMAGE" -m sync_smoke analyze
     --tier "$TIER" --tier-dir "${mount_dir}/sync_${TIER}"
-    --deploy-id "$deploy_id" --started-at "$started"
+    --deploy-id "$deploy_id" --started-at "$STARTED"
     --deploy-kind "$DEPLOY_KIND" --host "${HOSTNAME%%.*}")
   [[ -z "$prev_name" ]] || argv+=(--prev-tier-dir "${mount_dir}/${prev_name}")
   local build
   build="$(web_build)"
   [[ -z "$build" ]] || argv+=(--web-build "$build")
   ((!NOW)) || argv+=(--now)
-  log "analyzing ${TIER} on image ${image:0:12} (SELinux ${selinux})"
+  log "analyzing ${TIER} on image ${IMAGE:0:12} (SELinux ${SELINUX_MODE})"
   local out rc=0
   out="$(timeout "$ANALYZE_TIMEOUT_SEC" "${argv[@]}")" || rc=$?
   [[ -z "$out" ]] || printf '%s\n' "$out" >&2

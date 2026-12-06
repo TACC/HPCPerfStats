@@ -49,6 +49,8 @@ tests/run_deploy_smoke.sh --status --deploy-id <DEPLOY_ID>
 
 `--status` prints `suite.md` of the newest deploy (or of `<DEPLOY_ID>`): one line per tier with its exit and report paths.
 Open `test_runs/deploy_smoke/<DEPLOY_ID>/sync_t<N>/report.md` for the findings; each fail or warn finding carries a log excerpt under `logs/` and a `podman logs` block to paste.
+The listend and `update_metrics` parts of the same tiers are in `listend_t<N>/` and `metrics_t<N>/` ([Verify listend after a deploy](verify-listend.md), [Verify update_metrics after a deploy](verify-update-metrics.md)).
+To hand every part of every tier to Claude at once, run `tests/check_deploy_smoke.sh` ([Check the deploy smoke and get help from Claude](run-deployed-site-smoke.md#check-the-deploy-smoke-and-get-help-from-claude)).
 
 To run a tier by hand (root, from the checkout):
 
@@ -59,7 +61,7 @@ tests/run_sync_timedb_smoke.sh --tier t0 --now \
   --deploy-dir test_runs/deploy_smoke/<DEPLOY_ID>
 ```
 
-The first line runs a full T0 (site and `sync_timedb` parts) without the 15-minute wait and schedules T1 and T2; the second runs a scheduled tier now; the third runs only the `sync_timedb` part into an existing deploy directory.
+The first line runs a full T0 (site, `sync_timedb`, listend and `update_metrics` parts) without the 15-minute wait and schedules T1 and T2; the second runs a scheduled tier now; the third runs only the `sync_timedb` part into an existing deploy directory.
 `--deploy-kind interpreter` schedules T0 only and `--deploy-kind pool` T0 and T1 (default `full`: all three), as in [Choose the tiers](#choose-the-tiers).
 Both wrappers wait for the shared smoke lock `/run/hpcperfstats-site-smoke.lock` only while they capture and analyze; a lock still held after the wait is `HARNESS-BUSY`.
 
@@ -90,7 +92,7 @@ The main finding ids:
 | `SYNC-QUARANTINE-GROWTH`, `SYNC-REAPED-GROWTH`                                      | Terminal quarantines, lease reaps per hour                                                                                                                                                 | Warn when they appear or rise between tiers                                                                                          |
 | `SYNC-COMPONENT-ERROR-<COMPONENT>`                                                  | ERROR and WARN lines per thread role or stage                                                                                                                                              | Warn, or fail for lines the component marks fatal                                                                                    |
 | `SYNC-STALL-<PATTERN>`, `SYNC-FORBIDDEN-<LINE>`                                     | [Stall patterns](../../reference/sync-timedb-stall-signatures.md#stall-patterns), [lines that must not appear](../../reference/sync-timedb-stall-signatures.md#lines-that-must-not-appear) | Fail                                                                                                                                 |
-| `SYNC-INVARIANT-<NAME>`                                                             | State snapshot (manifests, tars, journals, job store)                                                                                                                                      | Fail or warn per invariant                                                                                                           |
+| `SYNC-INVARIANT-<NAME>`                                                             | [State snapshot invariants](../../reference/sync-timedb-stall-signatures.md#state-snapshot-invariants) (manifests, tars, journals, job store)                                              | Fail or warn per invariant                                                                                                           |
 | `SYNC-RESTARTED-BETWEEN-TIERS`, `SYNC-LOG-WINDOW-SHORT`                             | `uptime_s=` drop, StartedAt, log start                                                                                                                                                     | Warn; the tier rebaselines or skips the checks that need the missing hours                                                           |
 | `SYNC-INDICATORS-ABSENT`, `SYNC-DEPLOY-KIND-TIER`                                   | No census health tokens; a tier the deploy kind skips                                                                                                                                      | Info or n/a                                                                                                                          |
 | `SUITE-TIER-OVERDUE`                                                                | `suite.json` due times                                                                                                                                                                     | Warn on a tier past due by more than an hour (a timer lost to a reboot)                                                              |
@@ -491,6 +493,8 @@ Ignore `decision_next=write_timescale_path` when `pg_stat_activity` shows idle `
 ## Related
 
 - [sync_timedb stall signatures](../../reference/sync-timedb-stall-signatures.md)
+- [Verify listend after a deploy](verify-listend.md)
+- [Verify update_metrics after a deploy](verify-update-metrics.md)
 - [sync_timedb regression battery](../develop/run-tests.md#sync_timedb-regression-battery)
 - [Compose services: pipeline diagnostics](../../reference/compose-services.md#pipeline-diagnostics)
 - [Pipeline concurrency](../../explanation/pipeline-concurrency.md)

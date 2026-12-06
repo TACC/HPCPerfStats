@@ -651,7 +651,7 @@ restart_db_pg18_if_it_was_running() {
 }
 
 # Deploy smoke (tests/run_deploy_smoke.sh). Only that script is called; it
-# runs the site smoke and the sync_timedb smoke itself.
+# runs the site, sync_timedb, listend and update_metrics parts itself.
 DEPLOY_SMOKE="${REPO_ROOT}/tests/run_deploy_smoke.sh"
 DEPLOY_SMOKE_ID_RE='^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$'
 # Lets journald hand the unit's last lines to the follower before it is killed.

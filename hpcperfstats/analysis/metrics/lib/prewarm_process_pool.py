@@ -539,6 +539,21 @@ def get_prewarm_process_pool(
     return _POOL
 
 
+def prewarm_worker_replacements() -> int:
+  """
+  Workers the process pool replaced since it started (census ``totals=``).
+
+  Returns:
+    int: ``PrewarmProcessPool.rebuilds``; 0 when the pool never started.
+
+  Examples:
+    >>> prewarm_worker_replacements() >= 0
+    True
+  """
+  with _POOL_LOCK:
+    return int(getattr(_POOL, "rebuilds", 0))
+
+
 def shutdown_prewarm_process_pool() -> None:
   """
   Stop prewarm workers at daemon exit; no-op when the pool never started.

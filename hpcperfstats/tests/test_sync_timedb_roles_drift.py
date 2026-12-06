@@ -35,8 +35,8 @@ _QO = _LIB / "sync_timedb_queue_orchestrator.py"
 # and writer classes pass the role their constructor got (the constructor
 # call sites are scanned), and the helpers forward their argument.
 _DYNAMIC_ROLE_SITES = {
-  ("sync_timedb_liveness.py", "set_thread_role"),
-  ("sync_timedb_liveness.py", "note_thread_start"),
+  ("daemon_telemetry.py", "set_thread_role"),
+  ("daemon_telemetry.py", "note_thread_start"),
   ("sync_timedb_queue_orchestrator.py", "_spawn"),
   ("sync_timedb_session_executor.py", "__init__"),
   ("sync_timedb_session_executor.py", "_run_task"),
@@ -73,6 +73,7 @@ class RoleSite:
 def _sync_timedb_paths() -> list[Path]:
   paths = sorted(_DBLOAD.glob("sync_timedb*.py"))
   paths += sorted(_LIB.glob("sync_timedb*.py"))
+  paths += sorted(_LIB.glob("daemon_*.py"))
   return [p for p in paths if p.name != "sync_timedb_roles.py"]
 
 
@@ -204,7 +205,7 @@ def test_shared_libraries_do_not_import_the_roles_module():
 def test_sync_timedb_threads_take_their_role_through_set_thread_role():
   """No sync_timedb module titles a thread itself, so every role logs E2."""
   for path in _sync_timedb_paths():
-    if path.name == "sync_timedb_liveness.py":
+    if path.name == "daemon_telemetry.py":
       continue
     tree = ast.parse(path.read_text(encoding="utf-8"))
     calls = [

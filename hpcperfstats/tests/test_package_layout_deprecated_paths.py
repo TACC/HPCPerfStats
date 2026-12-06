@@ -78,10 +78,13 @@ def test_package_lib_paths_not_gitignored():
     "hpcperfstats/dbload/lib/conf_parser.py",
     "hpcperfstats/analysis/metrics/lib/metrics.py",
     "hpcperfstats/lib/monitor_identity.py",
+    "tests/lib/deploy_smoke_common.sh",
   ]
   for rel in samples:
+    # Without -v: -v reports an untracked path matched by a "!" negation
+    # with exit 0, as if it were ignored.
     proc = subprocess.run(
-      ["git", "check-ignore", "-v", rel],
+      ["git", "check-ignore", rel],
       cwd=REPO_ROOT,
       capture_output=True,
       text=True,

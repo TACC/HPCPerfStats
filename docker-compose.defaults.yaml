@@ -391,6 +391,12 @@ services:
         bind:
           selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
       - type: bind
+        source: ./tests/smoke_core
+        target: /srv/site_smoke/smoke_core
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      - type: bind
         source: ./hpcperfstats/tests/urlconf_route_catalog.py
         target: /srv/site_smoke/smoke_helpers/urlconf_route_catalog.py
         read_only: true

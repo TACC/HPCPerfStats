@@ -40,9 +40,9 @@ import weakref
 from collections.abc import Callable
 from typing import Any
 
+from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 from hpcperfstats.dbload.lib.file_locking import file_write_lock
 from hpcperfstats.dbload.lib.print_utils import log_print
-from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   load_persistence_document,
   save_persistence_document,

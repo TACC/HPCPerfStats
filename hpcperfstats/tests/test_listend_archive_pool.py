@@ -297,7 +297,7 @@ def test_archive_thread_title_role(monkeypatch):
     return "ok"
 
   monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.process_title.set_daemon_thread_title",
+    "hpcperfstats.dbload.lib.daemon_telemetry.set_daemon_thread_title",
     capture_title,
   )
   listend.stop_listend_archive_pool()

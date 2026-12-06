@@ -29,6 +29,9 @@ Attributes:
   SYNC_TIMEDB_NEGATIVE_STATE_EXITS: G2 table, domain -> value -> exit edge.
   ACTION_REQUIRED_KINDS: ``kind=`` values of the ``ACTION_REQUIRED`` prefix
     on terminal lines that need an operator.
+  action_required_tag: ``ACTION_REQUIRED kind=<kind> `` prefix for an
+    operator line; raises ``ValueError`` outside ``ACTION_REQUIRED_KINDS``
+    (``daemon_telemetry.make_action_required_tag``).
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ from __future__ import annotations
 import errno
 import os
 from typing import Any
+
+from hpcperfstats.dbload.lib.daemon_telemetry import make_action_required_tag
 
 ENVIRONMENT_ERRNOS = frozenset(
   {
@@ -382,30 +387,4 @@ ACTION_REQUIRED_KINDS = (
   "operator_restore_needed",
   "legacy_gz_kept",
 )
-
-
-def action_required_tag(kind: str) -> str:
-  """
-  Return the ``ACTION_REQUIRED kind=<kind> `` prefix for an operator line.
-
-  Prefixed lines are the terminal negative states sync_timedb cannot resolve
-  on its own; the tag lets operators and the deploy smoke find them with one
-  grep. The prefix goes in front of the existing message, which keeps its
-  text and rate limit.
-
-  Args:
-    kind (str): One of ``ACTION_REQUIRED_KINDS``.
-
-  Returns:
-    str: ``ACTION_REQUIRED kind=<kind> `` (trailing space included).
-
-  Raises:
-    ValueError: When ``kind`` is not in ``ACTION_REQUIRED_KINDS``.
-
-  Examples:
-    >>> action_required_tag("legacy_gz_kept")
-    'ACTION_REQUIRED kind=legacy_gz_kept '
-  """
-  if kind not in ACTION_REQUIRED_KINDS:
-    raise ValueError(f"unknown ACTION_REQUIRED kind: {kind!r}")
-  return f"ACTION_REQUIRED kind={kind} "
+action_required_tag = make_action_required_tag(ACTION_REQUIRED_KINDS)

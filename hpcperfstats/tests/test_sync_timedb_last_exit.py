@@ -1,4 +1,4 @@
-"""E5 last-exit record: module contract and orchestrator lifecycle."""
+"""E5 last-exit record: sync_timedb wiring and orchestrator lifecycle."""
 
 from __future__ import annotations
 
@@ -14,12 +14,15 @@ from typing import Any
 import pytest
 
 from hpcperfstats.dbload.lib import (
+  daemon_last_exit as dl,
   sync_timedb_last_exit as le,
   sync_timedb_queue_orchestrator as qo,
 )
 from hpcperfstats.dbload.lib.db_unavailable import DatabaseUnavailableExit
 
 _DBLOAD_DIR = Path(qo.__file__).resolve().parent.parent
+_SIDE = le.SYNC_TIMEDB_LAST_EXIT
+_FILENAME = ".sync_timedb_last_exit.json"
 
 
 class _FakePool:
@@ -149,7 +152,12 @@ def _run(archive: Path, *, run_once: bool = False) -> None:
 
 def _record(archive: Path) -> dict[str, Any]:
   """Load the record file as written (no validation)."""
-  return json.loads((archive / le.LAST_EXIT_FILENAME).read_text())
+  return json.loads((archive / _FILENAME).read_text())
+
+
+def _recorder(tmp_path: Path, **kw: Any) -> dl.LastExitRecorder:
+  """A sync_timedb recorder on ``tmp_path``."""
+  return dl.LastExitRecorder(str(tmp_path), _SIDE, **kw)
 
 
 @pytest.fixture(autouse=True)
@@ -160,33 +168,41 @@ def _clear_shutdown_flag():
   qo.reset_shutdown_for_tests()
 
 
+def test_last_exit_sidecar_keeps_its_file_name_and_log_prefix(tmp_path):
+  """The shared recorder keeps the sync_timedb file and log names."""
+  assert _SIDE.path(str(tmp_path)) == str(tmp_path / _FILENAME)
+  assert _SIDE.log_prefix == "queue_orchestrator"
+  assert set(_SIDE.reasons) == set(le.LAST_EXIT_REASONS)
+
+
 def test_last_exit_shutdown_writes_stopping_then_exited_143(
   monkeypatch, tmp_path
 ):
   """SIGTERM path: main loop writes stopping before the drain, then 143."""
   archive = stub_orchestrator_boot(monkeypatch, tmp_path)
   states: list[str] = []
-  real_write = le.write_last_exit
+  real_write = dl.LastExitSidecar.write
 
-  def _spy(d: str, record: dict[str, Any]) -> None:
+  def _spy(self: Any, d: str, record: dict[str, Any]) -> None:
     states.append(record["state"])
     if record["state"] == "stopping":
       assert threading.current_thread() is threading.main_thread()
       assert record["signal"] is None
       assert record["stopping_at"] is not None
-    real_write(d, record)
+    real_write(self, d, record)
 
-  monkeypatch.setattr(le, "write_last_exit", _spy)
+  monkeypatch.setattr(dl.LastExitSidecar, "write", _spy)
   _run(archive)
   assert states == ["running", "stopping", "exited"]
   rec = _record(archive)
-  assert rec["schema_version"] == 1
+  assert rec["schema_version"] == dl.LAST_EXIT_SCHEMA_VERSION
   assert rec["code"] == 143 and rec["reason"] == "shutdown"
+  assert rec["error_type"] is None
   assert rec["pid"] == os.getpid()
   assert len(rec["process_id"]) == 32
   assert isinstance(rec["drain_s"], float) and rec["drain_s"] >= 0.0
   assert rec["exited_at"] >= rec["stopping_at"] >= rec["started_at"]
-  assert le.classify_previous(rec) == ("clean", 143, "shutdown", rec["drain_s"])
+  assert _SIDE.classify(rec) == ("clean", 143, "shutdown", rec["drain_s"])
 
 
 def test_last_exit_run_once_exits_0_without_stopping(monkeypatch, tmp_path):
@@ -200,15 +216,20 @@ def test_last_exit_run_once_exits_0_without_stopping(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-  ("exc", "code", "reason"),
+  ("exc", "code", "reason", "error_type"),
   [
-    (SystemExit(143), 143, "boot_interrupted"),
-    (DatabaseUnavailableExit("db down"), 2, "db_unavailable"),
-    (RuntimeError("boom"), 1, "error"),
+    (SystemExit(143), 143, "boot_interrupted", None),
+    (
+      DatabaseUnavailableExit("db down"),
+      2,
+      "db_unavailable",
+      "DatabaseUnavailableExit",
+    ),
+    (RuntimeError("boom"), 1, "error", "RuntimeError"),
   ],
 )
 def test_last_exit_boot_exceptions_record_code_and_reraise(
-  monkeypatch, tmp_path, exc, code, reason
+  monkeypatch, tmp_path, exc, code, reason, error_type
 ):
   """A raise inside the flock is recorded and re-raised unchanged."""
   archive = stub_orchestrator_boot(monkeypatch, tmp_path)
@@ -222,6 +243,7 @@ def test_last_exit_boot_exceptions_record_code_and_reraise(
   assert info.value is exc
   rec = _record(archive)
   assert (rec["state"], rec["code"], rec["reason"]) == ("exited", code, reason)
+  assert rec["error_type"] == error_type
 
 
 def test_last_exit_system_exit_after_handlers_is_shutdown(
@@ -246,7 +268,7 @@ def test_last_exit_pre_flock_exit_leaves_record_untouched(
   archive = tmp_path / "archive"
   archive.mkdir()
   prior = {"schema_version": 1, "state": "exited", "code": 0}
-  le.write_last_exit(str(archive), prior)
+  _SIDE.write(str(archive), prior)
 
   def _no_flock(*_a: Any, **_k: Any) -> Any:
     raise OSError("flock held elsewhere")
@@ -274,9 +296,9 @@ def test_last_exit_only_the_orchestrator_writes_the_record():
 
 def test_last_exit_signal_handler_does_no_io(monkeypatch, tmp_path):
   """The cooperative handler only sets flags; the record is unchanged."""
-  rec = le.LastExitRecorder(str(tmp_path))
+  rec = _recorder(tmp_path)
   rec.begin()
-  before = (tmp_path / le.LAST_EXIT_FILENAME).read_bytes()
+  before = (tmp_path / _FILENAME).read_bytes()
   old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
   try:
     assert qo.install_cooperative_shutdown_handlers() is True
@@ -285,31 +307,39 @@ def test_last_exit_signal_handler_does_no_io(monkeypatch, tmp_path):
     for s, h in old.items():
       signal.signal(s, h)
   monkeypatch.setattr(
-    le, "write_last_exit", lambda *a: pytest.fail("handler wrote the record")
+    dl.LastExitSidecar,
+    "write",
+    lambda *a: pytest.fail("handler wrote the record"),
   )
   handler(signal.SIGTERM, None)
   assert qo.shutdown_requested()
   assert qo._shutdown_signal_name() == "SIGTERM"
-  assert (tmp_path / le.LAST_EXIT_FILENAME).read_bytes() == before
+  assert (tmp_path / _FILENAME).read_bytes() == before
+  rec.close()
 
 
 def test_last_exit_leftover_stopping_is_drain_killed(tmp_path):
   """A process killed after stopping grades as drain_killed."""
-  first = le.LastExitRecorder(str(tmp_path))
+  first = _recorder(tmp_path)
   first.begin()
   first.mark_stopping("SIGTERM")
-  second = le.LastExitRecorder(str(tmp_path))
+  first.close()
+  second = _recorder(tmp_path)
   second.begin()
   assert second.previous == ("drain_killed", None, None, None)
+  second.close()
 
 
 def test_last_exit_leftover_running_is_crashed(tmp_path):
   """A process killed with no shutdown flag grades as crashed."""
-  le.LastExitRecorder(str(tmp_path)).begin()
-  second = le.LastExitRecorder(str(tmp_path))
+  first = _recorder(tmp_path)
+  first.begin()
+  first.close()
+  second = _recorder(tmp_path)
   second.begin()
   assert second.previous == ("crashed", None, None, None)
-  assert le.read_last_exit(str(tmp_path))["state"] == "running"
+  assert _SIDE.read(str(tmp_path))["state"] == "running"
+  second.close()
 
 
 @pytest.mark.parametrize(
@@ -317,20 +347,22 @@ def test_last_exit_leftover_running_is_crashed(tmp_path):
   [
     (None, "none"),
     ("not json", "none"),
-    (json.dumps({"schema_version": 2, "state": "exited"}), "none"),
+    (json.dumps({"schema_version": 4, "state": "exited"}), "none"),
     (json.dumps({"schema_version": 1, "state": "bogus"}), "none"),
     (json.dumps([1, 2]), "none"),
+    (json.dumps({"schema_version": 1, "state": "running"}), "crashed"),
   ],
 )
 def test_last_exit_missing_or_invalid_record_is_none(
   tmp_path, content, expected
 ):
-  """No file, bad JSON, wrong schema or state all read as none."""
+  """No file, bad JSON, unknown schema or state read as none; v1 reads."""
   if content is not None:
-    (tmp_path / le.LAST_EXIT_FILENAME).write_text(content)
-  rec = le.LastExitRecorder(str(tmp_path))
+    (tmp_path / _FILENAME).write_text(content)
+  rec = _recorder(tmp_path)
   rec.begin()
   assert rec.previous[0] == expected
+  rec.close()
 
 
 @pytest.mark.parametrize(
@@ -369,7 +401,7 @@ def test_last_exit_missing_or_invalid_record_is_none(
 )
 def test_last_exit_classify_previous_mapping(record, expected):
   """Each record state and code maps to its previous_exit grade."""
-  assert le.classify_previous({"schema_version": 1, **record}) == expected
+  assert _SIDE.classify({"schema_version": 1, **record}) == expected
 
 
 @pytest.mark.parametrize(
@@ -396,11 +428,11 @@ def test_last_exit_exit_code_for(exc, installed, flag, expected):
 def test_last_exit_failed_write_warns_once_and_never_raises(tmp_path):
   """Every write failing logs one WARN in total and raises nothing."""
   lines: list[str] = []
-  missing = tmp_path / "gone"
-  rec = le.LastExitRecorder(str(missing), log_fn=lambda m, **k: lines.append(m))
+  rec = _recorder(tmp_path / "gone", log_fn=lambda m, **k: lines.append(m))
   rec.begin()
   rec.mark_stopping("SIGTERM")
   rec.mark_exited(143, "shutdown")
+  rec.close()
   assert len(lines) == 1
   assert lines[0].startswith("WARN: queue_orchestrator last_exit write failed")
   assert "err=FileNotFoundError" in lines[0]
@@ -413,12 +445,15 @@ def test_last_exit_failed_write_does_not_mask_the_exit(monkeypatch, tmp_path):
   def _fail(*_a: Any) -> None:
     raise OSError("disk full")
 
-  monkeypatch.setattr(le, "write_last_exit", _fail)
+  monkeypatch.setattr(dl.LastExitSidecar, "write", _fail)
   exc = DatabaseUnavailableExit("db")
   with pytest.raises(DatabaseUnavailableExit) as info:
-    with le.track_last_exit(
+    with dl.track_last_exit(
       str(tmp_path),
-      shutdown_requested_fn=lambda: False,
+      _SIDE,
+      exit_code_fn=lambda e, r: le.exit_code_for(
+        e, handlers_installed=r.handlers_installed, shutdown_requested=False
+      ),
       log_fn=lambda m, **k: lines.append(m),
     ):
       raise exc
@@ -428,24 +463,25 @@ def test_last_exit_failed_write_does_not_mask_the_exit(monkeypatch, tmp_path):
 
 def test_last_exit_write_is_atomic_and_leaves_no_temp(monkeypatch, tmp_path):
   """A failed replace keeps the old record and removes the temp file."""
-  le.write_last_exit(str(tmp_path), {"schema_version": 1, "state": "running"})
+  _SIDE.write(str(tmp_path), {"schema_version": 1, "state": "running"})
 
   def _fail_replace(*_a: Any) -> None:
     raise OSError("rename failed")
 
-  monkeypatch.setattr(le.os, "replace", _fail_replace)
+  monkeypatch.setattr(dl.os, "replace", _fail_replace)
   with pytest.raises(OSError):
-    le.write_last_exit(str(tmp_path), {"schema_version": 1, "state": "exited"})
-  assert sorted(p.name for p in tmp_path.iterdir()) == [le.LAST_EXIT_FILENAME]
-  assert le.read_last_exit(str(tmp_path))["state"] == "running"
+    _SIDE.write(str(tmp_path), {"schema_version": 1, "state": "exited"})
+  assert sorted(p.name for p in tmp_path.iterdir()) == [_FILENAME]
+  assert _SIDE.read(str(tmp_path))["state"] == "running"
 
 
 def test_last_exit_stopping_is_written_once(tmp_path):
   """Repeated shutdown sightings keep the first stopping time."""
-  rec = le.LastExitRecorder(str(tmp_path))
+  rec = _recorder(tmp_path)
   rec.begin()
   rec.mark_stopping("SIGTERM")
-  first = le.read_last_exit(str(tmp_path))["stopping_at"]
+  first = _SIDE.read(str(tmp_path))["stopping_at"]
   rec.mark_stopping("SIGINT")
-  again = le.read_last_exit(str(tmp_path))
+  again = _SIDE.read(str(tmp_path))
   assert again["stopping_at"] == first and again["signal"] == "SIGTERM"
+  rec.close()

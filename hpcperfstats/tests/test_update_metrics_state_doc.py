@@ -69,3 +69,18 @@ def test_state_doc_knob_defaults_match_conf_parser(doc):
       and cells[0] == f"`{key}`"
     )
     assert cells[1] == default, (key, cells)
+
+
+def test_documented_backfill_status_tokens_are_the_printed_ones(doc):
+  """Every ``--backfill-status`` token the doc lists is the one printed."""
+  import inspect
+  import re
+
+  from hpcperfstats.analysis.metrics import update_metrics as um
+
+  line = re.search(r"`metrics backfill status: ([^`]*)`", doc).group(1)
+  documented = re.findall(r"(\w+)=", line)
+  src = inspect.getsource(um)
+  start = src.index('"metrics backfill status: "')
+  printed = re.findall(r"(\w+)=\{", src[start : src.index("flush=True", start)])
+  assert documented == printed

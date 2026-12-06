@@ -1,7 +1,8 @@
 """sync_smoke collect_facts.py: temp-tree counts, schema, no Django, census.
 
 The collector runs the way the sync wrapper streams it into the pipeline:
-``python3 -I -`` with the script on stdin and the archive paths from an
+``python3 -I -`` with the ``facts_bundle sync`` program (collector_base.py
++ collect_facts.py) on stdin and the archive paths from an
 ``HPCPERFSTATS_INI`` file (the ``conf_parser`` getters) or the CLI. The
 process census reads a fake ``/proc`` tree (``--proc-root``) except in the
 live-process test, which spawns real processes.
@@ -22,13 +23,13 @@ import jsonschema
 import pytest
 
 from hpcperfstats.tests.sync_smoke_import import HARNESS_PARENT
+from hpcperfstats.tests.test_smoke_collector_base import (
+  bundle_source,
+  load_bundle,
+)
 
-# isort: off
-# sync_smoke resolves only after sync_smoke_import put it on sys.path.
-from sync_smoke import collect_facts as cf
-# isort: on
-
-SCRIPT = HARNESS_PARENT / "sync_smoke" / "collect_facts.py"
+BUNDLE = bundle_source("sync")
+cf = load_bundle("sync")
 SCHEMA = json.loads(
   (HARNESS_PARENT / "sync_smoke" / "facts_schema.json").read_text()
 )
@@ -202,7 +203,7 @@ def run_collector(
   proc: Path | None = None,
   now: float | None = NOW,
 ) -> dict:
-  """Run collect_facts.py as ``python3 -I -`` and return its document."""
+  """Run the sync bundle as ``python3 -I -`` and return its document."""
   env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(root)}
   if ini is not None:
     env["HPCPERFSTATS_INI"] = str(ini)
@@ -213,7 +214,7 @@ def run_collector(
     argv += ["--now", str(now)]
   res = subprocess.run(
     argv,
-    input=SCRIPT.read_bytes(),
+    input=BUNDLE,
     capture_output=True,
     cwd=root,
     env=env,
@@ -401,7 +402,7 @@ def test_env_overrides_paths(tmp_path):
   }
   res = subprocess.run(
     [sys.executable, "-I", "-", "--proc-root", str(fake_proc(tmp_path, []))],
-    input=SCRIPT.read_bytes(),
+    input=BUNDLE,
     capture_output=True,
     cwd=tmp_path,
     env=env,
@@ -416,9 +417,11 @@ def test_env_overrides_paths(tmp_path):
 def test_collector_imports_no_django(tmp_path):
   archive, daily = healthy_tree(tmp_path)
   ini = write_ini(tmp_path, archive, daily)
+  script = tmp_path / "bundle.py"
+  script.write_bytes(BUNDLE)
   probe = (
     "import json, runpy, sys\n"
-    f"ns = runpy.run_path({str(SCRIPT)!r}, run_name='probe')\n"
+    f"ns = runpy.run_path({str(script)!r}, run_name='probe')\n"
     "doc = ns['collect']([])\n"
     "mods = sorted(m for m in sys.modules\n"
     "  if m.split('.')[0] in ('django', 'hpcperfstats', 'pandas'))\n"

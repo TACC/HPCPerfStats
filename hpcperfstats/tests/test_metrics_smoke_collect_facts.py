@@ -1,0 +1,405 @@
+"""metrics_smoke collect_facts.py: template shaping, skips, bundle contract.
+
+The collector only runs concatenated after ``tests/smoke_core/collector_base.py``
+and ``tests/smoke_core/readonly_db.py`` (``facts_bundle metrics``: one stdin
+program for ``python3 -I -`` in the pipeline container), so these tests
+compile that same bundle and drive its section builders with a fake
+session that answers per template name. The last-exit section reads a temp
+directory; the transport test pipes the bundle into ``python3 -I -`` with a
+Django settings module that cannot load, so every DB section must come back
+``skipped`` and the document must still validate.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+
+from hpcperfstats.tests.sync_smoke_import import CHECKOUT_ROOT, HARNESS_PARENT
+from hpcperfstats.tests.test_smoke_collector_base import bundle_source
+
+COLLECTOR_PATH = HARNESS_PARENT / "metrics_smoke" / "collect_facts.py"
+SCHEMA = json.loads(
+  (HARNESS_PARENT / "metrics_smoke" / "facts_schema.json").read_text()
+)
+PKG = CHECKOUT_ROOT / "hpcperfstats"
+UPDATE_METRICS = PKG / "analysis" / "metrics" / "update_metrics.py"
+METRICS_LIB = PKG / "analysis" / "metrics" / "lib" / "metrics.py"
+MACHINE = PKG / "site" / "lib" / "machine"
+ADMIN_Q = MACHINE / "admin_monitor_data_quality.py"
+MODELS = MACHINE / "models.py"
+NOW = datetime(2026, 12, 5, 18, 0, tzinfo=UTC)
+TODAY = NOW.replace(hour=0)
+DB_SECTIONS = (
+  "fresh_coverage",
+  "backfill",
+  "failed_final",
+  "partial_final",
+  "artifacts",
+  "backfill_cursor",
+)
+
+
+def _bundle_source() -> str:
+  """Return the program the wrapper pipes into the pipeline container."""
+  return bundle_source("metrics").decode("utf-8")
+
+
+@pytest.fixture(scope="module")
+def ns() -> dict[str, Any]:
+  """Namespace of the compiled bundle (``__main__`` guard not taken)."""
+  namespace: dict[str, Any] = {"__name__": "metrics_facts_bundle"}
+  code = compile(_bundle_source(), "metrics_facts_bundle", "exec")
+  exec(code, namespace)
+  return namespace
+
+
+def _rows() -> dict[str, list[dict]]:
+  """Healthy result rows per template (calibration-sized values)."""
+  return {
+    "fresh_coverage": [
+      {
+        "jobs": 2922,
+        "with_version": 1875,
+        "at_contract": 1875,
+        "above_contract": 0,
+        "min_version": 19,
+        "max_version": 19,
+      }
+    ],
+    "backfill_null": [{"n": 100_000}],
+    "backfill_below_contract": [{"n": 4321}],
+    "backfill_dirty": [
+      {"n": 510, "oldest": datetime(2026, 10, 31, 3, tzinfo=UTC)}
+    ],
+    "job_data_estimate": [
+      {
+        "reltuples": 3_300_000,
+        "null_frac": 0.93,
+        "most_common_vals": "{18,19}",
+        "most_common_freqs": [0.05, 0.01],
+      }
+    ],
+    "failed_final": [{"n_rows": 4, "n_jobs": 1}],
+    "partial_final": [{"fresh_window": 12, "backfill_before_quiescence": 0}],
+    "artifacts": [
+      {
+        "jobs": 2922,
+        "done": 1875,
+        "done_with_plot": 1800,
+        "done_with_detail": 1870,
+      }
+    ],
+    "backfill_cursor": [
+      {
+        "value": '{"end_time": "2026-08-01T00:00:00+00:00", "jid": "9"}',
+        "updated_at": datetime(2026, 12, 3, 11, 1, tzinfo=UTC),
+      }
+    ],
+  }
+
+
+class FakeSession:
+  """Answers each template from a table; records runs like the real one."""
+
+  def __init__(
+    self, rows: dict[str, list[dict]], raises: dict[str, Exception] | None
+  ) -> None:
+    self.rows = rows
+    self.raises = raises or {}
+    self.executed: list[dict] = []
+
+  def run(self, label: str, sql: str, params: dict[str, Any]) -> list[dict]:
+    self.executed.append({"template": label, "sql": sql, "params": params})
+    if label in self.raises:
+      raise self.raises[label]
+    return self.rows[label]
+
+
+def _document(
+  ns: dict[str, Any],
+  *,
+  rows: dict[str, list[dict]] | None = None,
+  raises: dict[str, Exception] | None = None,
+  contract: int | None = 19,
+  reason: str | None = "Metrics computation failed repeatedly",
+  quiescence: float | None = 7.0,
+  archive_dir: str | None = None,
+  db_down: str | None = None,
+) -> tuple[dict, FakeSession]:
+  """Build one facts document with a fake session; JSON round-trip it."""
+  session = FakeSession(rows if rows is not None else _rows(), raises)
+  db = ns["DbRun"](ns["_Collector"](), session)
+  db.db_down = db_down
+  doc = ns["build_document"](
+    db,
+    windows=ns["compute_windows"](NOW, TODAY, quiescence),
+    contract=contract,
+    reason=reason,
+    quiescence_days=quiescence,
+    archive_dir=archive_dir,
+    collected_at=NOW.timestamp(),
+  )
+  return json.loads(json.dumps(doc, default=str)), session
+
+
+def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
+  doc, session = _document(ns)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["fresh_coverage"] == _rows()["fresh_coverage"][0]
+  assert doc["backfill"]["null"] == {"n": 100_000, "capped": True}
+  assert doc["backfill"]["below_contract"] == {"n": 4321, "capped": False}
+  assert doc["backfill"]["dirty"] == {
+    "n": 510,
+    "oldest": "2026-10-31T03:00:00+00:00",
+  }
+  assert doc["backfill"]["estimate"]["most_common_freqs"] == [0.05, 0.01]
+  assert doc["failed_final"] == {"n_rows": 4, "n_jobs": 1}
+  assert doc["partial_final"]["backfill_before_quiescence"] == 0
+  assert doc["artifacts"]["done_with_plot"] == 1800
+  assert doc["backfill_cursor"]["value"]["jid"] == "9"
+  assert doc["errors"] == []
+  assert [q["template"] for q in doc["queries"]] == [
+    "fresh_coverage",
+    "backfill_null",
+    "backfill_below_contract",
+    "backfill_dirty",
+    "job_data_estimate",
+    "failed_final",
+    "partial_final",
+    "artifacts",
+    "backfill_cursor",
+  ]
+  assert len(session.executed) == len(ns["TEMPLATES"])
+
+
+def test_template_params_carry_windows_contract_cap_and_marker(ns) -> None:
+  _doc, session = _document(ns)
+  params = {q["template"]: q["params"] for q in session.executed}
+  windows = ns["compute_windows"](NOW, TODAY, 7.0)
+  assert params["fresh_coverage"] == {
+    "contract": 19,
+    "start": windows["coverage_start"],
+    "end": windows["coverage_end"],
+  }
+  assert params["backfill_null"] == {"cap": ns["BACKFILL_COUNT_CAP"]}
+  assert params["failed_final"]["reason"] == (
+    "Metrics computation failed repeatedly"
+  )
+  assert params["partial_final"]["cutoff"] == windows["quiescence_cutoff"]
+  assert params["backfill_cursor"] == {"key": "backfill_cursor"}
+
+
+def test_compute_windows_bounds(ns) -> None:
+  w = ns["compute_windows"](NOW, TODAY, 7)
+  assert w["coverage_start"] == datetime(2026, 12, 4, 16, tzinfo=UTC)
+  assert w["coverage_end"] == datetime(2026, 12, 5, 16, tzinfo=UTC)
+  assert w["fresh_start"] == datetime(2026, 11, 29, tzinfo=UTC)
+  assert w["quiescence_cutoff"] == datetime(2026, 11, 28, 18, tzinfo=UTC)
+  assert ns["compute_windows"](NOW, TODAY, None)["quiescence_cutoff"] is None
+
+
+def test_unknown_contract_skips_contract_sections(ns) -> None:
+  doc, session = _document(ns, contract=None, reason=None)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["fresh_coverage"]["at_contract"] is None
+  assert doc["fresh_coverage"]["above_contract"] is None
+  assert doc["backfill"]["below_contract"] == {"skipped": "contract unknown"}
+  assert "skipped" in doc["failed_final"]
+  assert "skipped" in doc["partial_final"]
+  ran = {q["template"] for q in session.executed}
+  assert not ran & {"backfill_below_contract", "failed_final", "partial_final"}
+
+
+def test_unknown_quiescence_skips_partial_final_only(ns) -> None:
+  doc, _ = _document(ns, quiescence=None)
+  jsonschema.validate(doc, SCHEMA)
+  assert "skipped" in doc["partial_final"]
+  assert "skipped" not in doc["failed_final"]
+
+
+def test_query_timeout_skips_one_section_and_records_error(ns) -> None:
+  err = ns["QueryError"]("failed_final", "canceling statement", timeout=True)
+  doc, _ = _document(ns, raises={"failed_final": err})
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["failed_final"] == {"skipped": "timeout"}
+  assert doc["errors"] == [
+    {"section": "failed_final", "error": "failed_final: canceling statement"}
+  ]
+  assert doc["artifacts"]["jobs"] == 2922
+
+
+def test_query_error_is_query_error_reason(ns) -> None:
+  err = ns["QueryError"]("artifacts", "relation missing", timeout=False)
+  doc, _ = _document(ns, raises={"artifacts": err})
+  assert doc["artifacts"] == {"skipped": "query error"}
+
+
+def test_writable_session_stops_every_later_query(ns) -> None:
+  err = ns["ReadOnlyError"]("writable", "probe CREATE TEMP TABLE succeeded")
+  doc, session = _document(ns, raises={"fresh_coverage": err})
+  jsonschema.validate(doc, SCHEMA)
+  assert len(session.executed) == 1
+  for name in DB_SECTIONS:
+    assert doc[name] == {"skipped": "db writable"}, name
+  assert doc["errors"][0]["section"] == "fresh_coverage"
+
+
+def test_db_down_before_first_query_runs_nothing(ns, tmp_path) -> None:
+  doc, session = _document(
+    ns, db_down="django setup failed: ImportError", archive_dir=str(tmp_path)
+  )
+  jsonschema.validate(doc, SCHEMA)
+  assert session.executed == []
+  for name in DB_SECTIONS:
+    assert doc[name] == {"skipped": "django setup failed: ImportError"}
+  assert doc["last_exit"]["present"] is False
+
+
+def test_builder_exception_becomes_error_skip(ns) -> None:
+  rows = _rows()
+  rows["backfill_dirty"] = [{"n": 1}]
+  doc, _ = _document(ns, rows=rows)
+  assert doc["backfill"] == {"skipped": "error: KeyError"}
+  assert doc["errors"][0]["section"] == "backfill"
+
+
+def test_backfill_cursor_absent_and_unparsable(ns) -> None:
+  rows = _rows()
+  rows["backfill_cursor"] = []
+  doc, _ = _document(ns, rows=rows)
+  assert doc["backfill_cursor"] == {
+    "present": False,
+    "value": None,
+    "updated_at": None,
+  }
+  rows["backfill_cursor"] = [{"value": "not json", "updated_at": None}]
+  doc, _ = _document(ns, rows=rows)
+  assert doc["backfill_cursor"]["value"] == "not json"
+  jsonschema.validate(doc, SCHEMA)
+
+
+def test_last_exit_section_against_temp_dir(ns, tmp_path) -> None:
+  collect = ns["collect_last_exit"]
+  path = tmp_path / ns["LAST_EXIT_BASENAME"]
+  assert collect(None) == {"skipped": "archive_dir unknown"}
+  assert collect(str(tmp_path))["present"] is False
+  record = {"schema_version": 3, "state": "exited", "code": 143}
+  path.write_text(json.dumps(record))
+  got = collect(str(tmp_path))
+  assert got["present"] is True
+  assert got["record"] == record
+  assert got["invalid"] is None
+  path.write_text("[1]")
+  assert collect(str(tmp_path))["invalid"] == "not_an_object"
+  path.write_text("{")
+  assert collect(str(tmp_path))["invalid"] == "unreadable: JSONDecodeError"
+  path.write_text(" " * (ns["LAST_EXIT_MAX_BYTES"] + 1))
+  over = collect(str(tmp_path))
+  assert over["invalid"].startswith("over_cap ")
+  assert over["record"] is None
+  doc, _ = _document(ns, archive_dir=str(tmp_path))
+  jsonschema.validate(doc, SCHEMA)
+
+
+def test_main_sets_up_django_before_the_session() -> None:
+  """ensure_django (django.setup) runs before ReadOnlySession is built."""
+  tree = ast.parse(COLLECTOR_PATH.read_text())
+  main = next(
+    n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"
+  )
+  calls = [
+    ast.unparse(n.func)
+    for n in ast.walk(main)
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+  ]
+  assert calls.index("ensure_django") < calls.index("ReadOnlySession")
+
+
+def test_templates_are_single_select_statements(ns) -> None:
+  for name, (sql, _index) in ns["TEMPLATES"].items():
+    assert sql.startswith("SELECT "), name
+    assert ";" not in sql, name
+    for word in ("INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER"):
+      assert f" {word} " not in f" {sql.upper()} ", (name, word)
+
+
+def test_named_indexes_exist_in_models(ns) -> None:
+  models = MODELS.read_text()
+  for _sql, index in ns["TEMPLATES"].values():
+    for token in (index or "").replace(",", " ").split():
+      if token.endswith(("_idx", "_uniq")):
+        assert f'"{token}"' in models, token
+
+
+def _module_constant(path: Path, name: str) -> Any:
+  """Return a literal top-level constant of a module without importing it."""
+  for node in ast.parse(path.read_text()).body:
+    if (
+      isinstance(node, ast.Assign)
+      and isinstance(node.targets[0], ast.Name)
+      and node.targets[0].id == name
+    ):
+      return ast.literal_eval(node.value)
+  raise AssertionError(f"{name} not in {path}")
+
+
+def test_constants_match_their_daemon_sources(ns) -> None:
+  assert ns["FRESH_WINDOW_DAYS"] == _module_constant(
+    UPDATE_METRICS, "DEFAULT_METRICS_RANGE_DAYS"
+  )
+  assert ns["SCHEDULER_CURSOR_KEY"] == _module_constant(
+    UPDATE_METRICS, "BACKFILL_CURSOR_KEY"
+  )
+  contract = _module_constant(METRICS_LIB, "METRICS_CONTRACT_VERSION")
+  assert isinstance(contract, int)
+  daemon = UPDATE_METRICS.read_text()
+  assert "UPDATE_METRICS_LAST_EXIT = LastExitSidecar(" in daemon
+  assert 'daemon="update_metrics"' in daemon
+  assert ns["LAST_EXIT_BASENAME"] == ".update_metrics_last_exit.json"
+  admin = ADMIN_Q.read_text()
+  start, end = ns["COVERAGE_WINDOW_START_H"], ns["COVERAGE_WINDOW_END_H"]
+  assert f"Q2_WINDOW_START = timedelta(hours={start})" in admin
+  assert f"Q2_WINDOW_END = timedelta(hours={end})" in admin
+
+
+def test_bundle_runs_under_isolated_stdin_without_django(tmp_path) -> None:
+  """The real transport: one document, every DB section skipped, exit 0."""
+  (tmp_path / ".update_metrics_last_exit.json").write_text(
+    json.dumps({"schema_version": 3, "state": "running"})
+  )
+  env = dict(
+    os.environ,
+    DJANGO_SETTINGS_MODULE="metrics_smoke_no_such_settings",
+    HPC_METRICS_SMOKE_ARCHIVE_DIR=str(tmp_path),
+  )
+  proc = subprocess.run(
+    [sys.executable, "-I", "-"],
+    input=_bundle_source(),
+    capture_output=True,
+    text=True,
+    cwd=tmp_path,
+    env=env,
+    timeout=120,
+    check=False,
+  )
+  assert proc.returncode == 0, proc.stderr
+  lines = proc.stdout.strip().splitlines()
+  assert len(lines) == 1, proc.stdout
+  doc = json.loads(lines[0])
+  jsonschema.validate(doc, SCHEMA)
+  assert all("skipped" in doc[name] for name in DB_SECTIONS)
+  assert doc["backfill"]["skipped"].startswith("django setup failed")
+  assert doc["config"]["contract_version"] is None
+  assert doc["queries"] == []
+  assert doc["last_exit"]["record"]["state"] == "running"
+  assert any(e["section"] == "django" for e in doc["errors"])

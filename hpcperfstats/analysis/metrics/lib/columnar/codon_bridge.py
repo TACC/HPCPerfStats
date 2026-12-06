@@ -407,7 +407,13 @@ def require_codon_metrics(log: Callable[[str], Any]) -> None:
   line = format_startup_line()
   log(line)
   if codon_metrics_required() and kernels() is None:
+    from hpcperfstats.dbload.lib.daemon_telemetry import (
+      make_action_required_tag,
+    )
+
+    tag = make_action_required_tag(("codon_unavailable",))
     raise SystemExit(
+      f"{tag('codon_unavailable')}"
       "update_metrics refusing to start: Codon metrics kernel required but "
       f"unavailable ({_state.reason}); rebuild the image (codon-build stage)"
     )

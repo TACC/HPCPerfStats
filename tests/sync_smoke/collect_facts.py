@@ -1,10 +1,14 @@
 """Read-only sync_timedb state facts collector, streamed into the pipeline.
 
-The sync wrapper runs this file as a stdin script inside the running
-pipeline container (it needs the container's PID namespace and the
-``hpcperfstats`` data volume)::
+The sync wrapper runs this file, after ``tests/smoke_core/collector_base.py``
+(``facts_bundle sync`` in ``tests/lib/deploy_smoke_common.sh``), as one
+stdin program inside the running pipeline container (it needs the
+container's PID namespace and the ``hpcperfstats`` data volume)::
 
-  podman exec -i -u hpcperfstats <pipeline> python3 -I - < collect_facts.py
+  facts_bundle sync | podman exec -i -u hpcperfstats <pipeline> python3 -I -
+
+``_Collector`` and ``_skipped`` come from ``collector_base.py``, whose
+docstring states the concatenation contract this file obeys.
 
 ``-I`` drops ``PYTHONPATH`` and the script directory from ``sys.path``, so
 the only project code reachable is the installed ``hpcperfstats`` package,
@@ -69,8 +73,6 @@ Attributes:
   QUARANTINE_TERMINAL_STATUSES (frozenset[str]): Manifest entry statuses
     whose raw may stay on disk under phase=done.
 """
-
-from __future__ import annotations
 
 import argparse
 import json
@@ -143,84 +145,6 @@ QUARANTINE_TERMINAL_STATUSES = frozenset(
 _PHASE_RE = re.compile(rb'"phase"\s*:\s*"([a-z_]+)"')
 _DEGRADED_RE = re.compile(rb'"degraded"\s*:\s*(true|false)')
 _DAY_SKIP_RE = re.compile(rb'"day_skip"\s*:\s*(null|\{[^{}]*\})')
-
-
-class _Collector:
-  """Accumulates per-section errors while the sections are built.
-
-  Attributes:
-    errors (list[dict]): ``{"section", "error"}`` items, in order.
-  """
-
-  def __init__(self) -> None:
-    """Start with no errors.
-
-    Returns:
-      None
-
-    Examples:
-      >>> _Collector().errors
-      []
-    """
-    self.errors: list[dict] = []
-
-  def note(self, section: str, exc: BaseException | str) -> None:
-    """Record one section failure (an identical one only once).
-
-    Args:
-      section (str): Facts section name.
-      exc (BaseException | str): The failure.
-
-    Returns:
-      None
-
-    Examples:
-      >>> c = _Collector()
-      >>> c.note("x", "boom")
-      >>> c.errors[0]["error"]
-      'boom'
-    """
-    text = exc if isinstance(exc, str) else f"{type(exc).__name__}: {exc}"
-    item = {"section": section, "error": text[:500]}
-    if item not in self.errors:
-      self.errors.append(item)
-
-  def guard(self, section: str, fn: Any, *args: Any) -> Any:
-    """Run one section builder; a raised exception becomes ``skipped``.
-
-    Args:
-      section (str): Facts section name.
-      fn (Any): Builder callable.
-      *args (Any): Builder arguments.
-
-    Returns:
-      Any: The builder's result, or ``{"skipped": "error: ..."}``.
-
-    Examples:
-      >>> _Collector().guard("x", lambda: 1)
-      1
-    """
-    try:
-      return fn(*args)
-    except Exception as exc:
-      self.note(section, exc)
-      return {"skipped": f"error: {type(exc).__name__}"}
-
-
-def _skipped(reason: str) -> dict:
-  """Return the shared ``{"skipped": reason}`` section shape.
-
-  Args:
-    reason (str): Why the section has no data.
-
-  Returns:
-    dict: ``{"skipped": reason}``.
-
-  Examples:
-    >>> _skipped("absent")
-    {'skipped': 'absent'}
-  """
-  return {"skipped": reason}
 
 
 def _stat_entry(path: str) -> dict:
@@ -397,7 +321,7 @@ def _day_of(name: str) -> str | None:
   return m.group(1) if m else None
 
 
-def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:
+def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F821
   """Resolve archive paths and the two day-close settings.
 
   Args:
@@ -500,7 +424,7 @@ def collect_last_exit(archive_dir: str | None) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   path = os.path.join(archive_dir, LAST_EXIT_BASENAME)
   st = _stat_entry(path)
   out = {"present": st["present"], "mtime": st["mtime"], "record": None}
@@ -532,7 +456,7 @@ def collect_persistence(archive_dir: str | None) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   path = os.path.join(archive_dir, PERSISTENCE_BASENAME)
   st = _stat_entry(path)
   out = {
@@ -545,7 +469,7 @@ def collect_persistence(archive_dir: str | None) -> dict:
     return out
   doc, reason = _load_json_capped(path, SMALL_SIDECAR_MAX_BYTES)
   if reason or not isinstance(doc, dict):
-    return _skipped(reason or "not_an_object")
+    return _skipped(reason or "not_an_object")  # noqa: F821
   out["contract_version"] = _int_or_none(doc.get("contract_version"))
   out["written_at"] = _float_or_none(doc.get("written_at"))
   return out
@@ -571,7 +495,7 @@ def collect_job_store(archive_dir: str | None, cap: int, now: float) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   path = os.path.join(archive_dir, JOB_STORE_BASENAME)
   st = _stat_entry(path)
   if not st["present"]:
@@ -590,9 +514,9 @@ def collect_job_store(archive_dir: str | None, cap: int, now: float) -> dict:
     }
   doc, reason = _load_json_capped(path, cap)
   if reason:
-    return _skipped(f"job store {reason}")
+    return _skipped(f"job store {reason}")  # noqa: F821
   if not isinstance(doc, dict):
-    return _skipped("job store not_an_object")
+    return _skipped("job store not_an_object")  # noqa: F821
   lists = doc.get("lists") or {}
   pending = doc.get("pending") or {}
   ingest = doc.get("ingest") or {}
@@ -636,7 +560,7 @@ def collect_dead_letters(archive_dir: str | None) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   path = os.path.join(archive_dir, QUEUE_DEAD_LETTER_BASENAME)
   empty = {
     "present": False,
@@ -652,10 +576,10 @@ def collect_dead_letters(archive_dir: str | None) -> dict:
     return empty
   doc, reason = _load_json_capped(path, SIDECAR_MAX_BYTES)
   if reason:
-    return _skipped(f"queue dead letter {reason}")
+    return _skipped(f"queue dead letter {reason}")  # noqa: F821
   entries = doc.get("entries") if isinstance(doc, dict) else doc
   if not isinstance(entries, list):
-    return _skipped("queue dead letter has no entries list")
+    return _skipped("queue dead letter has no entries list")  # noqa: F821
   out = dict(empty, present=True)
   terminal_items = []
   by_kind: dict = {}
@@ -748,7 +672,7 @@ def collect_manifests(archive_dir: str | None) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   folder = os.path.join(archive_dir, MANIFEST_SUBDIR)
   out: dict = {
     "present": os.path.isdir(folder),
@@ -934,7 +858,7 @@ def collect_members_shards(archive_dir: str | None) -> dict:
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
-    return _skipped("archive_dir unknown")
+    return _skipped("archive_dir unknown")  # noqa: F821
   folder = os.path.join(archive_dir, MEMBERS_SUBDIR)
   out: dict = {
     "present": os.path.isdir(folder),
@@ -994,7 +918,7 @@ def collect_integrity(daily_dir: str | None, zst_days: list[str]) -> dict:
     {'skipped': 'daily_archive_dir unknown'}
   """
   if not daily_dir:
-    return _skipped("daily_archive_dir unknown")
+    return _skipped("daily_archive_dir unknown")  # noqa: F821
   path = os.path.join(daily_dir, INTEGRITY_BASENAME)
   out: dict = {
     "present": os.path.isfile(path),
@@ -1011,9 +935,9 @@ def collect_integrity(daily_dir: str | None, zst_days: list[str]) -> dict:
   if out["present"]:
     doc, reason = _load_json_capped(path, SIDECAR_MAX_BYTES)
     if reason:
-      return _skipped(f"integrity {reason}")
+      return _skipped(f"integrity {reason}")  # noqa: F821
     if not isinstance(doc, dict):
-      return _skipped("integrity not_an_object")
+      return _skipped("integrity not_an_object")  # noqa: F821
   checked = []
   restore = []
   reseal = []
@@ -1087,7 +1011,7 @@ def collect_daily_archive(daily_dir: str | None) -> dict:
     {'skipped': 'daily_archive_dir unknown'}
   """
   if not daily_dir:
-    return _skipped("daily_archive_dir unknown")
+    return _skipped("daily_archive_dir unknown")  # noqa: F821
   out: dict = {"present": os.path.isdir(daily_dir), "entries": 0}
   tars: set[str] = set()
   zsts: set[str] = set()
@@ -1159,12 +1083,12 @@ def collect_statvfs(paths: dict[str, str | None]) -> dict:
   out: dict = {}
   for label, path in paths.items():
     if not path:
-      out[label] = _skipped("path unknown")
+      out[label] = _skipped("path unknown")  # noqa: F821
       continue
     try:
       sv = os.statvfs(path)
     except OSError as exc:
-      out[label] = _skipped(f"statvfs failed: {type(exc).__name__}")
+      out[label] = _skipped(f"statvfs failed: {type(exc).__name__}")  # noqa: F821
       continue
     total = sv.f_blocks * sv.f_frsize
     avail = sv.f_bavail * sv.f_frsize
@@ -1551,7 +1475,7 @@ def collect(argv: list[str] | None = None) -> dict:
   """
   args = build_parser().parse_args(argv)
   now = args.now if args.now is not None else time.time()
-  col = _Collector()
+  col = _Collector()  # noqa: F821
   paths = resolve_paths(args, col)
   archive = paths["archive_dir"]
   daily = paths["daily_archive_dir"]

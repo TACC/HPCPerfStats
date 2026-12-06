@@ -19,7 +19,8 @@ from hpcperfstats.tests.site_smoke_import import make_ctx
 # site_smoke resolves only after site_smoke_import put it on sys.path.
 from site_smoke import truth_db
 from site_smoke.finding import HarnessError
-from site_smoke.truth_db import TruthDB, sqlstate
+from site_smoke.truth_db import TruthDB
+from smoke_core.readonly_db import PROBE_SQL, READ_ONLY_SQLSTATE, sqlstate
 # isort: on
 
 pytestmark = [
@@ -31,7 +32,7 @@ pytestmark = [
 ]
 
 WRITES = (
-  truth_db.PROBE_SQL,
+  PROBE_SQL,
   "UPDATE job_data SET state = state WHERE false",
 )
 
@@ -63,7 +64,7 @@ def _assert_writes_refused(wrapper) -> None:
   for sql in WRITES:
     with wrapper.cursor() as cur, pytest.raises(DatabaseError) as info:
       cur.execute(sql)
-    assert sqlstate(info.value) == truth_db.READ_ONLY_SQLSTATE, sql
+    assert sqlstate(info.value) == READ_ONLY_SQLSTATE, sql
 
 
 def test_write_fails_after_setup(ro_connection) -> None:

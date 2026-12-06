@@ -1,0 +1,748 @@
+"""listend_smoke checks: a pass and a fail per check, calibration faults.
+
+Logs are built line by line in the ``[listend:<role>]`` shape the pipeline
+writes. The calibration regressions feed the log shapes pasted from the
+2026-12-05 calibration capture (hpcperfstats01-04) and expect a ``fail``:
+every listend fault those pastes showed must fail the smoke.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+import hpcperfstats.tests.sync_smoke_import  # noqa: F401
+
+# isort: off
+# listend_smoke resolves only after sync_smoke_import put it on sys.path.
+from smoke_core.checks import run_checks, select_checks
+from smoke_core.logparse import parse_lines
+from smoke_core.registry import TOO_EARLY_TAG
+from listend_smoke import checks as K, components as C
+from listend_smoke.profile import PROFILE
+# isort: on
+
+BASE = datetime(2026, 12, 4, 18, 7, tzinfo=UTC).timestamp()
+HOUR = 3600.0
+QUEUE = "stats"
+BOOT_OK = (
+  "listend boot_ready pid=7 process_id=a build=v1 abi=cp314t gil=0"
+  f" queue={QUEUE} consumers=16 consuming=16/16 prefetch=32"
+  " archive_threads=32 db_ingest=off db_workers=0 backpressure=drop"
+  " valkey=ok previous_exit=clean exit_code=143 exit_reason=shutdown"
+  " drain_s=1.0"
+)
+
+
+def iso(sec: float) -> str:
+  return datetime.fromtimestamp(BASE + sec, tz=UTC).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+  )
+
+
+def ln(sec: float, msg: str, role: str = "main", script: str = "listend"):
+  return f"{iso(sec)} [{script}:{role}] {msg}"
+
+
+def census(sec: float, **kw: object) -> str:
+  tokens: dict[str, object] = {
+    "uptime_s": int(sec) + 60,
+    "census_gap_s": 60.0,
+    **dict.fromkeys(K.TOTAL_KEYS, 0),
+    "consuming": "16/16",
+    "alive": "consume:16/16,archive:32/32,db:0/0",
+    "busy_idle_s": "consume:0,archive:0,db:0",
+    "recent_host_idle_s": 3,
+    "last_msg_age_s": 1,
+    "last_rotate_age_s": 120,
+  }
+  tokens.update(kw)
+  body = " ".join(f"{k}={v}" for k, v in tokens.items())
+  return ln(sec, f"listend census {body}", "idle-monitor")
+
+
+def status(
+  sec: float,
+  consumed: int = 2000,
+  waiting: int | str = 0,
+  unlinks: int = 5,
+  depth: int = 0,
+  extra: str = "",
+) -> str:
+  return ln(
+    sec,
+    f"Messages consumed in the last 10 minutes: {consumed}; messages"
+    f" waiting to be consumed: {waiting}; current file unlinks (last 10"
+    f" minutes): {unlinks}; unlink_bytes_last_10=100 average unlink file"
+    f" size: 20 bytes{extra}; archive_q_depth={depth} inflight=3;"
+    " amqp_consumers=16 prefetch=32",
+    "idle-monitor",
+  )
+
+
+def queue(name=QUEUE, ready=0, unacked=5, consumers=16, kind="quorum"):
+  return {
+    "name": name,
+    "type": kind,
+    "messages_ready": ready,
+    "messages_unacknowledged": unacked,
+    "consumers": consumers,
+  }
+
+
+def rabbit(*rows: dict) -> dict:
+  return {
+    "status": "ok",
+    "reason": None,
+    "queues": list(rows),
+    "ready_without_consumers": [
+      q["name"] for q in rows if q["messages_ready"] and not q["consumers"]
+    ],
+  }
+
+
+def ctx(
+  lines: list[str],
+  *,
+  tier: str = "t0",
+  facts: dict | None = None,
+  end: float = HOUR,
+  rabbitmq: dict | None = None,
+  watcher: list[str] | None = None,
+  **kw: object,
+) -> K.ListendContext:
+  records = parse_lines(lines, PROFILE.line_signatures)
+  kw.setdefault("log_first", records[0].ts.timestamp() if records else None)
+  c = K.ListendContext(tier, records, facts, BASE, BASE + end, **kw)
+  c.__dict__["rabbitmq"] = rabbitmq or rabbit(queue())
+  c.__dict__["watcher"] = parse_lines(watcher or [], PROFILE.line_signatures)
+  return c
+
+
+def sev(c: K.ListendContext, fn) -> str:
+  return fn(c)[0].severity
+
+
+def healthy(n: int = 60, **last: object) -> list[str]:
+  """Boot plus ``n`` census minutes of a steady listend."""
+  lines = [ln(0, "python_abi executable=/opt/python3.14t/bin/python")]
+  lines += [ln(0.01, "listend amqp consumers=16")]
+  lines += [
+    ln(1, f"listend amqp consumer={i} prefetch=32 frame_max=131072 queue=q")
+    for i in range(16)
+  ]
+  lines += [ln(1, "listend archive pool started threads=32")]
+  lines += [ln(1, "listend db ingest disabled; skipping live DB pool")]
+  lines += [
+    ln(2, f"listend thread_start role={r}", r) for r in C.REQUIRED_ROLES
+  ]
+  lines.append(ln(8, BOOT_OK))
+  for m in range(1, n + 1):
+    t = 60.0 * m
+    k = m * 200
+    kw: dict[str, object] = {
+      "consumed_total": k,
+      "archived_total": k,
+      "acked_total": k,
+      "rotate_total": m,
+      "valkey_write_total": k,
+    }
+    if m == n:
+      kw.update(last)
+    lines.append(census(t, **kw))
+    if m % 10 == 0:
+      lines.append(status(t + 1))
+  return sorted(lines)
+
+
+def test_healthy_window_passes_every_check():
+  facts = {
+    "last_exit": {"present": True, "record": {"state": "running", "pid": 7}},
+    "archive": {
+      "newest_hosts": [
+        {"host": "c1", "digit_segments": 2, "segments_truncated": False}
+      ]
+    },
+  }
+  for tier in ("t0", "t1", "t2"):
+    c = ctx(
+      healthy(),
+      tier=tier,
+      facts=facts,
+      end=3700.0,
+      watcher=[
+        ln(300 * i, "[rabbitmq-watcher] mem_used_gib=1.0", "", "rw")
+        for i in range(13)
+      ],
+    )
+    for spec in select_checks(K.CHECKS, tier):
+      got = spec.fn(c)
+      bad = [f for f in got if f.severity in ("fail", "warn")]
+      assert bad == [], (tier, spec.id, [f.message for f in bad])
+
+
+# Calibration regressions, named by capture row; every fault must fail.
+
+
+def test_row_6_8_partial_boot_ready_fails_with_connect_errors():
+  """Vista: 448 connect errors, consumers 140 s late, boot_ready partial."""
+  lines = [ln(0, "listend amqp consumers=16")]
+  lines += [
+    ln(1 + i * 0.2, "Error establishing RabbitMQ connection: [Errno 111]")
+    for i in range(448)
+  ]
+  lines.append(ln(90, BOOT_OK.replace("consuming=16/16", "consuming=3/16")))
+  (f,) = K.check_boot_ready(ctx(lines))
+  assert f.severity == "fail"
+  assert f.actual == {"consuming": "3/16", "connect_errors": 448}
+
+
+def test_row_6_partial_consuming_across_census_fails():
+  lines = healthy(10)
+  lines += [census(600 + 60 * i, consuming="3/16") for i in range(1, 4)]
+  lines += [ln(601, "Error establishing RabbitMQ connection: refused")]
+  (f,) = K.check_consuming(ctx(sorted(lines)))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 1
+
+
+def test_row_8_consume_error_rate_fails():
+  """ls6: 7284 'Error while consuming' in about 25 h."""
+  lines = [
+    ln(i * 12.36, "Error while consuming from RabbitMQ: (320, 320)")
+    for i in range(7284)
+  ]
+  (f,) = K.check_amqp_errors(ctx(lines, end=25 * HOUR))
+  assert f.severity == "fail" and f.actual["consume_errors"] == 7284
+
+
+def test_row_8_connect_errors_at_boot_fail():
+  """stampede3: 64 connect errors in the boot window."""
+  lines = [
+    ln(i, "Error establishing RabbitMQ connection: x") for i in range(64)
+  ]
+  assert sev(ctx(lines), K.check_amqp_errors) == "fail"
+
+
+def test_row_8_consumer_rebinds_fail():
+  """ls6: 46 re-attach after boot with 16 consumers."""
+  lines = healthy(5)
+  lines += [
+    ln(400 + i, f"listend amqp consumer={i % 16} prefetch=32 frame_max=131072")
+    for i in range(46)
+  ]
+  (f,) = K.check_rebind(ctx(sorted(lines)))
+  assert f.severity == "fail" and f.actual["rebinds"] == 46
+
+
+def test_row_2_log_volume_over_steady_band_fails():
+  """ls6: 1290-1830 listend lines per hour from consumer churn."""
+  lines = [
+    ln(i * (HOUR / 1290), "Error while consuming from RabbitMQ: (1, 1)")
+    for i in range(1290 * 3)
+  ]
+  (f,) = K.check_log_volume(ctx(lines, end=3 * HOUR))
+  assert f.severity == "fail" and f.actual["per_hour"] >= 1290
+
+
+def test_row_2_steady_six_lines_per_hour_passes():
+  """stampede3/vista/horizon: 6 lines an hour (600 s line) plus census."""
+  assert sev(ctx(healthy(180), end=3 * HOUR), K.check_log_volume) == "info"
+
+
+def test_row_5_dup_samples_ratio_fails_from_lines():
+  """ls6: skipped 1-36 and stale_unarchived 12-77 per 1203-1595 consumed."""
+  lines = []
+  for w in range(6):
+    t = 600.0 * (w + 1)
+    lines.append(status(t, consumed=1595))
+    lines.append(
+      ln(
+        t,
+        "listend dup_samples skipped=1 redelivered=1 fresh=0 trimmed_msgs=0"
+        " skipped_bytes=9 hosts=1 stale_unarchived=0 stale_acks=1"
+        " backpressure_nacks=0 error_nacks=0",
+      )
+    )
+  (f,) = K.check_dup_ratio(ctx(lines))
+  assert f.severity == "fail"
+  assert f.actual == {"consumed": 9570, "skipped": 6, "stale": 0}
+
+
+def test_row_5_dup_ratio_fails_from_census():
+  lines = healthy(20, dup_skipped_total=12, stale_unarchived_total=77)
+  assert sev(ctx(lines), K.check_dup_ratio) == "fail"
+
+
+def test_dup_ratio_records_its_threshold_margin_without_regrading():
+  c = ctx(healthy(20, dup_skipped_total=12, stale_unarchived_total=77))
+  spec = next(s for s in K.CHECKS if s.id == "LISTEND-DUP-RATIO")
+  graded, margin = run_checks(c, [spec], PROFILE)
+  assert (graded.id, graded.severity) == ("LISTEND-DUP-RATIO", "fail")
+  assert margin.id == "LISTEND-DUP-RATIO-MARGIN-DUP-RATIO-FAIL"
+  assert margin.severity == "info" and margin.tags == ["threshold-margin"]
+  assert margin.expected == C.DUP_RATIO_FAIL
+  ratio = 77 / graded.actual["consumed"]
+  assert margin.actual == pytest.approx(ratio, rel=1e-3)
+  assert margin.actual > C.DUP_RATIO_FAIL
+
+
+def test_row_4_broker_backlog_and_archive_depth_fail():
+  """stampede3: waiting 9-426, archive_q_depth up to 497."""
+  lines = [status(600, waiting=9, depth=40), status(1200, waiting=426)]
+  assert sev(ctx(lines), K.check_broker_backlog) == "fail"
+  lines = [status(600, depth=497), status(1200, depth=300)]
+  assert sev(ctx(lines), K.check_broker_backlog) == "fail"
+
+
+def test_row_4_single_backlog_line_passes():
+  """ls6's one 'waiting 4' line is not a backlog."""
+  lines = [status(600, waiting=4), status(1200), status(1800)]
+  assert sev(ctx(lines), K.check_broker_backlog) == "info"
+
+
+def test_row_11_measure_queue_without_consumer_fails(tmp_path: Path):
+  """ls6/vista/horizon: <queue>_measure quorum, 363-991 ready, 0 consumers."""
+  (tmp_path / "rabbitmq_queues.txt").write_text(
+    f"{QUEUE}\tquorum\t0\t12\t16\n{QUEUE}_measure\tquorum\t991\t0\t0\n"
+  )
+  (tmp_path / "rabbitmq_queues.rc").write_text("0\n")
+  cls = K.context_for(tmp_path)
+  c = cls("t0", [], None, BASE, BASE + HOUR)
+  (f,) = K.check_broker_unconsumed(c)
+  assert f.severity == "fail" and f.actual == [f"{QUEUE}_measure"]
+
+
+def _valkey(rh: int, rot: int, ident: int) -> dict:
+  def p(n: int) -> dict:
+    return {"count": n, "truncated": False, "age_histogram": {}}
+
+  return {
+    "valkey": {
+      "prefixes": {
+        "recent_host": p(rh),
+        "ingest_rotation": p(rot),
+        "monitor_identity": p(ident),
+      }
+    }
+  }
+
+
+def test_row_12_valkey_key_deficit_fails():
+  """stampede3: 1521 / 1522 against 2128 recent_host (28 % short)."""
+  (f,) = K.check_valkey_facts(ctx([], facts=_valkey(2128, 1521, 1522)))
+  assert f.severity == "fail"
+  assert f.actual["ingest_rotation"] == 1521
+
+
+def test_row_12_valkey_within_22_keys_passes():
+  """ls6: 666 recent_host, other families within 22."""
+  assert sev(ctx([], facts=_valkey(666, 644, 650)), K.check_valkey_facts) == (
+    "info"
+  )
+
+
+# One pass and one fail per remaining check.
+
+
+def test_log_window_short():
+  assert sev(ctx(healthy(5)), K.check_log_window) == "info"
+  c = ctx(healthy(5), log_first=BASE + 900)
+  assert sev(c, K.check_log_window) == "warn"
+
+
+def test_restarted_needs_clean_previous_exit():
+  prev = {"boot": {}, "last_census": None}
+  c = ctx(healthy(5), tier="t1", prev_summary=prev, restarted="uptime_s fell")
+  assert sev(c, K.check_restarted) == "warn"
+  bad = [
+    x.replace("previous_exit=clean", "previous_exit=crashed")
+    for x in healthy(5)
+  ]
+  c = ctx(bad, tier="t1", prev_summary=prev, restarted="uptime_s fell")
+  assert sev(c, K.check_restarted) == "fail"
+  assert sev(ctx([], tier="t1", prev_summary=prev), K.check_restarted) == "info"
+
+
+def test_boot_ready_missing_after_limit_fails_and_early_skips():
+  lines = [census(60), census(120), census(180)]
+  assert sev(ctx(lines), K.check_boot_ready) == "fail"
+  (f,) = K.check_boot_ready(ctx([], end=30.0))
+  assert f.severity == "skipped" and TOO_EARLY_TAG in f.tags
+
+
+def test_one_instance():
+  assert sev(ctx(healthy(2)), K.check_one_instance) == "info"
+  lines = [ln(i, "listend is already running") for i in range(2)]
+  assert sev(ctx(lines), K.check_one_instance) == "fail"
+
+
+@pytest.mark.parametrize(
+  ("prev", "code", "reason", "want"),
+  [
+    ("clean", "143", "shutdown", "info"),
+    ("crashed", "-", "-", "fail"),
+    ("clean", "1", "error", "fail"),
+    ("drain_killed", "-", "-", "warn"),
+    ("none", "-", "-", "n/a"),
+  ],
+)
+def test_previous_exit(prev, code, reason, want):
+  line = (
+    BOOT_OK.replace("previous_exit=clean", f"previous_exit={prev}")
+    .replace("exit_code=143", f"exit_code={code}")
+    .replace("exit_reason=shutdown", f"exit_reason={reason}")
+  )
+  assert sev(ctx([ln(5, line)]), K.check_previous_exit) == want
+
+
+def test_last_exit_record():
+  ok = {
+    "last_exit": {"present": True, "record": {"state": "running", "pid": 7}}
+  }
+  assert sev(ctx(healthy(2), facts=ok), K.check_last_exit_record) == "info"
+  stop = {"last_exit": {"present": True, "record": {"state": "exited"}}}
+  assert sev(ctx(healthy(2), facts=stop), K.check_last_exit_record) == "fail"
+  gone = {"last_exit": {"present": False}}
+  assert sev(ctx(healthy(2), facts=gone), K.check_last_exit_record) == "fail"
+
+
+def test_roles():
+  assert sev(ctx(healthy(2)), K.check_roles) == "info"
+  lines = [x for x in healthy(2) if "role=archive-N" not in x]
+  assert sev(ctx(lines), K.check_roles) == "fail"
+  lines = [*healthy(2), ln(3, "listend thread_start role=idle-monitor")]
+  assert sev(ctx(sorted(lines)), K.check_roles) == "fail"
+
+
+def test_config():
+  assert sev(ctx(healthy(2)), K.check_config) == "info"
+  lines = [
+    *healthy(2),
+    ln(1, "listend amqp consumer=0 prefetch=32 frame_max=8"),
+  ]
+  assert sev(ctx(sorted(lines)), K.check_config) == "fail"
+  lines = [*healthy(2), ln(1, "WARN: estimated Django PG slot peak 900")]
+  assert sev(ctx(sorted(lines)), K.check_config) == "warn"
+
+
+def test_archive_pool():
+  assert sev(ctx(healthy(2)), K.check_archive_pool) == "info"
+  lines = healthy(2, alive="consume:16/16,archive:31/32,db:0/0")
+  assert sev(ctx(lines), K.check_archive_pool) == "fail"
+  lines = [ln(0, "listend amqp consumers=16")]
+  lines.append(ln(1, "listend archive pool started threads=16"))
+  assert sev(ctx(lines), K.check_archive_pool) == "fail"
+
+
+def test_db_pool():
+  assert sev(ctx(healthy(2)), K.check_db_pool) == "info"
+  lines = [*healthy(2), ln(1, "listend db ingest pool started workers=32")]
+  assert sev(ctx(sorted(lines)), K.check_db_pool) == "fail"
+
+
+def test_queue_declare():
+  assert sev(ctx(healthy(2)), K.check_queue_declare) == "info"
+  c = ctx(healthy(2), rabbitmq=rabbit(queue(kind="classic")))
+  assert sev(c, K.check_queue_declare) == "fail"
+  lines = [
+    ln(
+      1,
+      "ACTION_REQUIRED kind=queue_declare_rejected Error establishing"
+      " RabbitMQ connection: 406",
+    )
+  ]
+  assert sev(ctx(lines), K.check_queue_declare) == "fail"
+
+
+def test_broker_consumers():
+  assert sev(ctx(healthy(2)), K.check_broker_consumers) == "info"
+  c = ctx(healthy(2), rabbitmq=rabbit(queue(consumers=12)))
+  assert sev(c, K.check_broker_consumers) == "fail"
+
+
+def test_broker_unconsumed_passes_when_all_consumed():
+  assert sev(ctx([]), K.check_broker_unconsumed) == "info"
+
+
+def test_consume_progress():
+  assert sev(ctx(healthy(5)), K.check_consume_progress) == "info"
+  lines = [ln(5, BOOT_OK), census(60), census(120)]
+  c = ctx(lines, rabbitmq=rabbit(queue(ready=50)))
+  assert sev(c, K.check_consume_progress) == "fail"
+  assert sev(ctx(lines), K.check_consume_progress) == "n/a"
+
+
+def test_consume_stall():
+  assert sev(ctx(healthy(2)), K.check_consume_stall) == "info"
+  lines = healthy(2, busy_idle_s="consume:900,archive:0,db:0")
+  assert sev(ctx(lines), K.check_consume_stall) == "fail"
+  c = ctx(healthy(2, last_msg_age_s=900), rabbitmq=rabbit(queue(ready=9)))
+  assert sev(c, K.check_consume_stall) == "fail"
+
+
+def test_broker_ready_growth_across_tiers_fails():
+  prev = {"rabbitmq": {"ready": 10, "pinned": False}}
+  c = ctx(
+    healthy(30),
+    tier="t1",
+    prev_summary=prev,
+    rabbitmq=rabbit(queue(ready=500)),
+  )
+  assert sev(c, K.check_broker_backlog) == "fail"
+
+
+def test_archive_stall():
+  assert sev(ctx(healthy(2)), K.check_archive_stall) == "info"
+  lines = healthy(2, busy_idle_s="consume:0,archive:400,db:0")
+  assert sev(ctx(lines), K.check_archive_stall) == "fail"
+
+
+def test_archive_progress():
+  assert sev(ctx(healthy(3)), K.check_archive_progress) == "info"
+  assert sev(
+    ctx(healthy(3, archive_err_total=1)), K.check_archive_progress
+  ) == ("fail")
+  assert sev(ctx(healthy(3, archived_total=0)), K.check_archive_progress) == (
+    "fail"
+  )
+
+
+def test_ack():
+  assert sev(ctx(healthy(3)), K.check_ack) == "info"
+  assert sev(ctx(healthy(3, acked_total=10**6)), K.check_ack) == "fail"
+  lines = [
+    *healthy(3),
+    ln(50, "threadsafe basic_ack failed: (406, 'unknown delivery tag 9')"),
+  ]
+  assert sev(ctx(sorted(lines)), K.check_ack) == "fail"
+
+
+def test_unacked_pinned():
+  assert sev(ctx(healthy(2)), K.check_unacked_pinned) == "info"
+  c = ctx(healthy(2), rabbitmq=rabbit(queue(unacked=512)))
+  assert sev(c, K.check_unacked_pinned) == "warn"
+  prev = {"rabbitmq": {"ready": 0, "pinned": True}}
+  c = ctx(
+    healthy(2),
+    tier="t1",
+    prev_summary=prev,
+    rabbitmq=rabbit(queue(unacked=512)),
+  )
+  assert sev(c, K.check_unacked_pinned) == "fail"
+
+
+def test_nack():
+  assert sev(ctx(healthy(3)), K.check_nack) == "info"
+  assert sev(ctx(healthy(3, nack_error_total=2)), K.check_nack) == "fail"
+  lines = [
+    ln(
+      5,
+      "ACTION_REQUIRED kind=archive_write_failed Error processing"
+      " message; leaving on server: [Errno 28]",
+    )
+  ]
+  assert sev(ctx(lines), K.check_nack) == "fail"
+
+
+def test_rotation():
+  assert sev(ctx(healthy(3), tier="t1"), K.check_rotation) == "info"
+  lines = healthy(3, last_rotate_age_s=30000)
+  assert sev(ctx(lines, tier="t1"), K.check_rotation) == "fail"
+  flat = [census(60, consumed_total=1), census(120, consumed_total=900)]
+  assert sev(ctx(flat, tier="t1"), K.check_rotation) == "fail"
+
+
+def test_rotation_segments():
+  good = {
+    "archive": {
+      "newest_hosts": [
+        {"host": "c1", "digit_segments": 3, "segments_truncated": False}
+      ]
+    }
+  }
+  c = ctx(healthy(3), tier="t2", facts=good)
+  assert sev(c, K.check_rotation_segments) == "info"
+  bad = {
+    "archive": {
+      "newest_hosts": [
+        {"host": "c1", "digit_segments": 0, "segments_truncated": False}
+      ]
+    }
+  }
+  c = ctx(healthy(3), tier="t2", facts=bad)
+  assert sev(c, K.check_rotation_segments) == "fail"
+
+
+def test_valkey():
+  assert sev(ctx(healthy(3)), K.check_valkey) == "info"
+  assert sev(ctx(healthy(3, valkey_drop_total=1)), K.check_valkey) == "fail"
+  assert sev(ctx(healthy(3, recent_host_idle_s=900)), K.check_valkey) == "fail"
+  err = [ln(5, BOOT_OK.replace("valkey=ok", "valkey=err"))]
+  assert sev(ctx(err), K.check_valkey) == "fail"
+
+
+def test_valkey_facts_join_lag_fails():
+  facts = {
+    "current_vs_recent_host": {"fresh_hosts": 100, "missing": 5, "lagging": 0}
+  }
+  assert sev(ctx([], facts=facts), K.check_valkey_facts) == "fail"
+  facts["current_vs_recent_host"]["missing"] = 1
+  assert sev(ctx([], facts=facts), K.check_valkey_facts) == "warn"
+
+
+def _db_on(n: int = 3, **last: object) -> list[str]:
+  lines = [
+    x.replace("db_ingest=off", "db_ingest=on")
+    for x in healthy(n, **last)
+    if "db ingest disabled" not in x
+  ]
+  return sorted([*lines, ln(1, "listend db ingest pool started workers=32")])
+
+
+def test_live_db_off_is_na():
+  for fn in (
+    K.check_live_db_submit,
+    K.check_live_db_write,
+    K.check_live_db_backpressure,
+  ):
+    assert sev(ctx(healthy(3), tier="t1"), fn) == "n/a"
+
+
+def test_live_db_submit():
+  lines = _db_on(3, db_submit_total=600, db_ok_total=600)
+  assert sev(ctx(lines), K.check_live_db_submit) == "info"
+  lines = _db_on(3, db_submit_total=600, db_drop_total=60)
+  assert sev(ctx(lines), K.check_live_db_submit) == "fail"
+  assert sev(ctx(_db_on(3)), K.check_live_db_submit) == "fail"
+
+
+def test_live_db_write():
+  lines = _db_on(3, db_submit_total=600, db_ok_total=600)
+  assert sev(ctx(lines), K.check_live_db_write) == "info"
+  lines = _db_on(3, db_submit_total=600, db_ok_total=500, db_err_total=3)
+  assert sev(ctx(lines), K.check_live_db_write) == "fail"
+  lines = _db_on(3) + [
+    ln(9 + i, "ERROR: listend db ingest worker dead; respawning index=1")
+    for i in range(2)
+  ]
+  assert sev(ctx(sorted(lines)), K.check_live_db_write) == "fail"
+
+
+def test_live_db_backpressure():
+  lines = _db_on(30)
+  assert sev(ctx(lines, tier="t1"), K.check_live_db_backpressure) == "info"
+  paused = "; db_ingest queue_drops=0 pause_enters=1 pause_s=600 paused=1"
+  lines = [status(600 * i, extra=paused) for i in (1, 2)]
+  lines = sorted(_db_on(30) + lines)
+  assert sev(ctx(lines, tier="t1"), K.check_live_db_backpressure) == "fail"
+
+
+def test_census_alive():
+  assert sev(ctx(healthy(10), end=601.0), K.check_census_alive) == "info"
+  lines = [census(60), census(500)]
+  assert sev(ctx(lines, end=560.0), K.check_census_alive) == "fail"
+  lines = [*healthy(2), ln(100, "listend census census_error=KeyError")]
+  assert sev(ctx(sorted(lines), end=130.0), K.check_census_alive) == "fail"
+
+
+def test_census_status_gap_fails():
+  lines = [census(60 * m) for m in range(1, 41)]
+  lines += [status(60), status(2000)]
+  assert sev(ctx(sorted(lines), end=2400.0), K.check_census_alive) == "fail"
+
+
+def test_census_totals():
+  assert sev(ctx(healthy(3)), K.check_census_totals) == "info"
+  lines = [census(60, consumed_total=900), census(120, consumed_total=10)]
+  assert sev(ctx(lines), K.check_census_totals) == "fail"
+
+
+def test_queue_probe():
+  rows = [status(600 * i) for i in range(1, 4)]
+  assert sev(ctx(rows), K.check_queue_probe) == "info"
+  rows = [status(600 * i, waiting="n/a") for i in range(1, 4)]
+  assert sev(ctx(rows), K.check_queue_probe) == "fail"
+
+
+def test_reconnect_rising():
+  assert sev(ctx(healthy(8)), K.check_reconnect_rising) == "info"
+  lines = [census(60 * i, reconnect_total=i) for i in range(1, 8)]
+  assert sev(ctx(lines), K.check_reconnect_rising) == "fail"
+
+
+def test_watcher():
+  ok = [
+    ln(300 * i, "[rabbitmq-watcher] mem_used_gib=1.0", "", "rw")
+    for i in range(13)
+  ]
+  assert sev(ctx([], watcher=ok), K.check_watcher) == "info"
+  band = [
+    *ok,
+    ln(
+      100, "[rabbitmq-watcher] ERROR threshold_gib=40 mem_used_gib=41", "", "rw"
+    ),
+  ]
+  assert sev(ctx([], watcher=sorted(band)), K.check_watcher) == "fail"
+  assert sev(ctx([], watcher=ok[:2]), K.check_watcher) == "fail"
+
+
+def test_watcher_lines_come_from_the_tier_log(tmp_path: Path):
+  (tmp_path / "pipeline.log").write_text(
+    ln(10, "[rabbitmq-watcher] mem_used_gib=1.0", "main", "rabbitmq_watcher")
+    + "\n"
+    + ln(20, "Error while consuming from RabbitMQ: (1, 1)")
+    + "\n"
+  )
+  c = K.context_for(tmp_path)("t0", [], None, BASE, BASE + 60)
+  (rec,) = c.watcher
+  assert "WATCHER-LINE" in rec.sig_ids
+
+
+def test_component_errors():
+  assert sev(ctx(healthy(2)), K.check_component_errors) == "info"
+  lines = [
+    *healthy(2),
+    ln(9, "ERROR: unexpected KeyError in archive 12"),
+    ln(10, "ERROR: unexpected KeyError in archive 13"),
+  ]
+  (f,) = K.check_component_errors(ctx(sorted(lines)))
+  assert f.severity == "fail" and f.actual == {"lines": 2}
+
+
+# Images without the listend telemetry lines.
+
+
+def test_old_image_log_skips_every_census_dependent_check():
+  """An image that logs only the 600 s line and boot lines grades nothing."""
+  lines = [
+    ln(0, "listend amqp consumers=16"),
+    ln(1, "listend archive pool started threads=32"),
+    ln(2, "Beginning Consume from queue: stats", "amqp-consumer-0"),
+  ] + [status(600 * i) for i in range(1, 6)]
+  facts = {"last_exit": {"present": False}}
+  c = ctx(lines, end=3300.0, facts=facts)
+  for spec in K.CHECKS:
+    if spec.id not in K.CENSUS_DEPENDENT:
+      continue
+    (f,) = spec.fn(c)
+    assert f.severity == "skipped", (spec.id, f.severity, f.message)
+
+
+def test_too_early_marks_every_component():
+  c = ctx([], end=60.0)
+  assert set(K.too_early(c)) == {x.name for x in C.REGISTRY}
+  assert K.too_early(ctx(healthy(3))) == {}
+
+
+def test_summary_extra_records_ready_and_pinned():
+  c = ctx(healthy(2), rabbitmq=rabbit(queue(ready=3, unacked=512)))
+  assert K.summary_extra(c) == {"rabbitmq": {"ready": 3, "pinned": True}}
+
+
+def test_context_reads_capture_from_the_tier_dir(tmp_path: Path):
+  c = K.context_for(tmp_path)("t0", [], None, BASE, BASE + 1)
+  assert c.rabbitmq["status"] == "missing"
+  assert os.fspath(c.tier_dir) == os.fspath(tmp_path)

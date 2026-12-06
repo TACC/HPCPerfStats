@@ -17,8 +17,23 @@ which needs no container for it) turns every tier that is still
 the state is loaded; ``begin`` removes it, since the wrapper calls ``begin``
 only for the deploy that is running now.
 
+Each tier holds its smoke parts (``site``, ``sync``, ``listend``,
+``metrics`` or any later part) in a ``parts`` dict keyed by part name,
+recorded with ``record --part NAME=EXIT[,DIR]`` or
+``--part NAME=skip:REASON``, so a new part needs no change here. A schema 1
+document (``site`` / ``sync`` keys per tier, written by an older checkout)
+loads as schema 2 and is saved as schema 2. Rolling the harness back to a
+checkout that only reads schema 1 needs the schema 2 deploy dirs pruned (or
+left to expire): that checkout rejects them.
+
 Attributes:
   SCHEMA_VERSION (int): ``suite.json`` ``schema_version``.
+  LEGACY_SCHEMA_VERSION (int): Older ``schema_version`` that ``load``
+    upgrades.
+  LEGACY_PARTS (tuple[str, ...]): Per-tier part keys of a legacy document.
+  PART_NAME_RE (re.Pattern[str]): Part name (``site``, ``listend``...).
+  SOURCE_DIR_RE (re.Pattern[str]): Checkout-relative ``source_dir`` of a
+    part (its run dir outside the deploy dir).
   TIERS (tuple[str, ...]): Tier keys in run order.
   TIER_STATUSES (tuple[str, ...]): Allowed tier ``status`` values.
   OPEN_STATUSES (frozenset[str]): Statuses a superseded deploy ends.
@@ -54,7 +69,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1
+LEGACY_PARTS = ("site", "sync")
+PART_NAME_RE = re.compile(r"[a-z][a-z0-9]{0,31}")
+SOURCE_DIR_RE = re.compile(r"test_runs(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")
 TIERS = ("t0", "t1", "t2")
 TIER_STATUSES = (
   "scheduled",
@@ -124,8 +143,8 @@ def empty_tier(status: str, due_at: str | None) -> dict[str, Any]:
     dict[str, Any]: Tier entry in the ``suite_schema.json`` shape.
 
   Examples:
-    >>> empty_tier("skipped", None)["site"]
-    {'exit': None, 'report_dir': None, 'skipped_reason': None}
+    >>> empty_tier("skipped", None)["parts"]
+    {}
   """
   return {
     "status": status,
@@ -133,9 +152,38 @@ def empty_tier(status: str, due_at: str | None) -> dict[str, Any]:
     "started_at": None,
     "finished_at": None,
     "unit": None,
-    "site": {"exit": None, "report_dir": None, "skipped_reason": None},
-    "sync": {"exit": None, "report_dir": None},
+    "parts": {},
     "exit": None,
+  }
+
+
+def part_entry(
+  exit_code: int | None,
+  report_dir: str | None = None,
+  skipped_reason: str | None = None,
+  source_dir: str | None = None,
+) -> dict[str, Any]:
+  """Build one part entry of a tier's ``parts`` dict.
+
+  Args:
+    exit_code (int | None): Part exit (0-3); None when skipped.
+    report_dir (str | None): Part dir relative to the deploy dir.
+    skipped_reason (str | None): Why the part did not run.
+    source_dir (str | None): Checkout-relative run dir the report was
+      copied from (the site part).
+
+  Returns:
+    dict[str, Any]: Part entry in the ``suite_schema.json`` shape.
+
+  Examples:
+    >>> part_entry(0, "sync_t0")["report_dir"]
+    'sync_t0'
+  """
+  return {
+    "exit": exit_code,
+    "report_dir": report_dir,
+    "skipped_reason": skipped_reason,
+    "source_dir": source_dir,
   }
 
 
@@ -145,6 +193,7 @@ def new_suite(
   started_at: float,
   deploy_kind: str,
   now: float,
+  checkout_commit: str | None = None,
 ) -> dict[str, Any]:
   """Build the initial state of a deploy.
 
@@ -157,6 +206,7 @@ def new_suite(
     started_at (float): Pipeline container ``StartedAt`` (unix).
     deploy_kind (str): Key of ``DEPLOY_KIND_TIERS``.
     now (float): Creation time (unix).
+    checkout_commit (str | None): Harness checkout commit, when known.
 
   Returns:
     dict[str, Any]: New ``suite.json`` document.
@@ -173,6 +223,7 @@ def new_suite(
     "started_at": iso_z(started_at),
     "deploy_kind": deploy_kind,
     "created_at": iso_z(now),
+    "checkout_commit": checkout_commit,
   }
   for tier in TIERS:
     if tier in DEPLOY_KIND_TIERS[deploy_kind]:
@@ -269,10 +320,10 @@ def report_path(suite: dict[str, Any], rel_dir: str | None) -> str:
 
 
 def _part_text(part: dict[str, Any]) -> str:
-  """Describe one part (site or sync) of a tier for ``suite.md``.
+  """Describe one part of a tier for ``suite.md``.
 
   Args:
-    part (dict[str, Any]): ``site`` or ``sync`` entry.
+    part (dict[str, Any]): Entry of the tier's ``parts`` dict.
 
   Returns:
     str: ``exit=<n>``, ``skipped (<reason>)`` or ``-``.
@@ -291,7 +342,10 @@ def _part_text(part: dict[str, Any]) -> str:
 
 
 def render_markdown(suite: dict[str, Any]) -> str:
-  """Render ``suite.md``: one line per tier plus its report paths.
+  """Render ``suite.md``: one line per tier plus its parts' report paths.
+
+  A deploy kind that skips tiers gets a note: checks that run only at a
+  skipped tier are reported ``not scheduled`` (info) by each part.
 
   Args:
     suite (dict[str, Any]): Refreshed state.
@@ -300,39 +354,46 @@ def render_markdown(suite: dict[str, Any]) -> str:
     str: Markdown text ending in a newline.
 
   Examples:
-    >>> s = new_suite("20261130T120000Z-" + "a" * 12, "a" * 64, 0, "full", 0)
-    >>> "- t1: scheduled" in render_markdown(s)
-    True
+    >>> s = new_suite("20261130T120000Z-" + "a" * 12, "a" * 64, 0, "pool", 0)
+    >>> md = render_markdown(s)
+    >>> "- t1: scheduled" in md, "pool deploys skip t2" in md
+    (True, True)
   """
+  kind = suite["deploy_kind"]
   lines = [
     f"# Deploy smoke {suite['deploy_id']}",
     "",
     f"- Pipeline image: {suite['pipeline_image'][:12]}",
     f"- Pipeline started: {suite['started_at']}",
-    f"- Deploy kind: {suite['deploy_kind']}",
+    f"- Deploy kind: {kind}",
+    f"- Checkout commit: {suite['checkout_commit'] or '-'}",
     f"- Overall exit: {suite['exit']}",
-    "",
-    "## Tiers",
-    "",
   ]
+  skipped = [t for t in TIERS if t not in DEPLOY_KIND_TIERS[kind]]
+  if skipped:
+    lines.append(
+      f"- Not scheduled: {kind} deploys skip {', '.join(skipped)}; checks"
+      " that run only there are reported not scheduled (info)"
+    )
+  lines += ["", "## Tiers", ""]
   for tier in TIERS:
     entry = suite[tier]
     exit_text = "-" if entry["exit"] is None else entry["exit"]
+    parts = "".join(
+      f" {name}={_part_text(part)}" for name, part in entry["parts"].items()
+    )
     lines.append(
       f"- {tier}: {entry['status']} due={entry['due_at'] or '-'}"
-      f" finished={entry['finished_at'] or '-'} exit={exit_text}"
-      f" site={_part_text(entry['site'])}"
-      f" sync={_part_text(entry['sync'])}"
+      f" finished={entry['finished_at'] or '-'} exit={exit_text}{parts}"
     )
     if entry["status"] == "overdue":
       lines.append(
         f"  - SUITE-TIER-OVERDUE: {tier} was due {entry['due_at']} and never"
         " ran (timer lost, e.g. to a reboot)"
       )
-    for name in ("site", "sync"):
-      rel_dir = entry[name]["report_dir"]
-      if rel_dir is not None:
-        lines.append(f"  - {name}: {report_path(suite, rel_dir)}")
+    for name, part in entry["parts"].items():
+      if part["report_dir"] is not None:
+        lines.append(f"  - {name}: {report_path(suite, part['report_dir'])}")
   if suite["notes"]:
     lines += ["", "## Notes", ""]
     lines += [f"- {note}" for note in suite["notes"]]
@@ -387,8 +448,47 @@ def locked(deploy_dir: Path) -> Iterator[None]:
       fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def upgrade_legacy(suite: dict[str, Any]) -> None:
+  """Turn a schema 1 document into schema 2 in place.
+
+  Each tier's ``site`` / ``sync`` entries move into ``parts``; a part
+  that never ran (no exit, report dir or skip reason) is dropped.
+
+  Args:
+    suite (dict[str, Any]): Schema 1 state.
+
+  Returns:
+    None
+
+  Examples:
+    >>> s = {"schema_version": 1}
+    >>> for t in TIERS:
+    ...   s[t] = {
+    ...     "site": {"exit": None, "report_dir": None, "skipped_reason": None},
+    ...     "sync": {"exit": 0, "report_dir": "x"},
+    ...   }
+    >>> upgrade_legacy(s)
+    >>> list(s["t0"]["parts"]), s["schema_version"]
+    (['sync'], 2)
+  """
+  for tier in TIERS:
+    entry = suite[tier]
+    entry["parts"] = {}
+    for name in LEGACY_PARTS:
+      old = entry.pop(name)
+      reason = old.get("skipped_reason")
+      if old["exit"] is None and old["report_dir"] is None and not reason:
+        continue
+      entry["parts"][name] = part_entry(old["exit"], old["report_dir"], reason)
+  suite["schema_version"] = SCHEMA_VERSION
+  suite["checkout_commit"] = None
+
+
 def load(deploy_dir: Path) -> dict[str, Any] | None:
   """Read ``suite.json`` and apply a ``SUPERSEDED`` marker.
+
+  A schema 1 document is upgraded to schema 2 (``upgrade_legacy``); the
+  next ``save`` writes it as schema 2.
 
   Args:
     deploy_dir (Path): Deploy dir.
@@ -397,7 +497,7 @@ def load(deploy_dir: Path) -> dict[str, Any] | None:
     dict[str, Any] | None: State, or None when there is no ``suite.json``.
 
   Raises:
-    ValueError: ``suite.json`` is not a schema version 1 object.
+    ValueError: ``suite.json`` is not a schema version 1 or 2 object.
 
   Examples:
     >>> import tempfile
@@ -408,8 +508,11 @@ def load(deploy_dir: Path) -> dict[str, Any] | None:
   if not path.is_file():
     return None
   suite = json.loads(path.read_text(encoding="utf-8"))
-  if not isinstance(suite, dict) or suite.get("schema_version") != 1:
-    raise ValueError(f"{path}: not a schema_version 1 suite document")
+  version = suite.get("schema_version") if isinstance(suite, dict) else None
+  if version == LEGACY_SCHEMA_VERSION:
+    upgrade_legacy(suite)
+  elif version != SCHEMA_VERSION:
+    raise ValueError(f"{path}: not a schema_version 1 or 2 suite document")
   marker = deploy_dir / SUPERSEDED_MARKER
   if marker.is_file():
     reason = marker.read_text(encoding="utf-8").strip() or "newer deploy"
@@ -467,7 +570,9 @@ def cmd_begin(args: argparse.Namespace, now: float) -> dict[str, Any]:
   """Create the state if needed and mark a tier ``running``.
 
   Removes a stale ``SUPERSEDED`` marker first: the wrapper calls ``begin``
-  only for the deploy whose pipeline is running now.
+  only for the deploy whose pipeline is running now. A given
+  ``--checkout-commit`` replaces the recorded one (the harness that ran the
+  latest tier).
 
   Args:
     args (argparse.Namespace): ``begin`` options.
@@ -490,6 +595,7 @@ def cmd_begin(args: argparse.Namespace, now: float) -> dict[str, Any]:
     ...   deploy_kind="full",
     ...   unit=None,
     ...   note=[],
+    ...   checkout_commit="c0ffee1",
     ... )
     >>> cmd_begin(ns, 1000)["t0"]["status"]
     'running'
@@ -509,34 +615,41 @@ def cmd_begin(args: argparse.Namespace, now: float) -> dict[str, Any]:
     raise ValueError(
       f"{deploy_dir}: holds deploy {suite['deploy_id']}, not {args.deploy_id}"
     )
-  entry = suite[args.tier]
-  entry.update(
+  if args.checkout_commit:
+    suite["checkout_commit"] = args.checkout_commit
+  suite[args.tier].update(
     status="running",
     started_at=iso_z(now),
     finished_at=None,
     unit=args.unit,
+    parts={},
     exit=None,
   )
-  entry["site"] = {"exit": None, "report_dir": None, "skipped_reason": None}
-  entry["sync"] = {"exit": None, "report_dir": None}
   suite["notes"] += [f"{args.tier}: {note}" for note in args.note]
   save(deploy_dir, suite, now)
   return suite
 
 
 def cmd_record(args: argparse.Namespace, now: float) -> dict[str, Any]:
-  """Record a finished tier's site and sync results.
+  """Record a finished tier's part results.
 
-  A site report dir without ``report.json`` (the copy failed) counts as a
-  harness error (exit 3). A skipped site part counts as exit 1, like a
-  ``skipped`` finding.
+  Every part counts alike: its exit, 1 for a skipped part (like a
+  ``skipped`` finding), and 3 when its report dir holds no ``report.json``
+  (the run or the copy failed). The tier exit is the worst part's; a tier
+  with no part recorded is a harness error (3).
 
   Args:
-    args (argparse.Namespace): ``record`` options.
+    args (argparse.Namespace): ``record`` options (``part``: list of
+      ``(name, exit, report_dir, skipped_reason)``; ``source_dir``: list of
+      ``(name, path)``).
     now (float): Current unix time.
 
   Returns:
     dict[str, Any]: Saved state.
+
+  Raises:
+    ValueError: A part is given twice, a report dir belongs to another part
+      or tier, or a source dir names no recorded part.
 
   Examples:
     >>> import tempfile
@@ -550,16 +663,17 @@ def cmd_record(args: argparse.Namespace, now: float) -> dict[str, Any]:
     ...   deploy_kind="full",
     ...   unit=None,
     ...   note=[],
+    ...   checkout_commit=None,
     ... )
     >>> _ = cmd_begin(ns, 1000)
+    >>> (d / "sync_t0").mkdir()
+    >>> (d / "sync_t0" / "report.json").write_text("{}")
+    2
     >>> rec = argparse.Namespace(
     ...   deploy_dir=d,
     ...   tier="t0",
-    ...   site_exit=None,
-    ...   site_report_dir=None,
-    ...   site_skipped_reason="no key",
-    ...   sync_exit=0,
-    ...   sync_report_dir="sync_t0",
+    ...   part=[("site", None, None, "no key"), ("sync", 0, "sync_t0", None)],
+    ...   source_dir=[],
     ... )
     >>> cmd_record(rec, 2000)["t0"]["exit"]
     1
@@ -567,31 +681,35 @@ def cmd_record(args: argparse.Namespace, now: float) -> dict[str, Any]:
   deploy_dir: Path = args.deploy_dir
   suite = _require(load(deploy_dir), deploy_dir)
   entry = suite[args.tier]
-  site_exit = args.site_exit
-  if args.site_skipped_reason:
-    site_exit = None
-    part_exits = [1]
-  else:
+  parts: dict[str, dict[str, Any]] = {}
+  for name, code, rel_dir, reason in args.part:
+    if name in parts:
+      raise ValueError(f"part {name} given twice")
+    if rel_dir is not None and rel_dir != f"{name}_{args.tier}":
+      raise ValueError(f"part {name} of {args.tier} cannot use {rel_dir}")
     if (
-      args.site_report_dir is not None
-      and not (deploy_dir / args.site_report_dir / "report.json").is_file()
+      code is not None
+      and code < 3
+      and rel_dir is not None
+      and not (deploy_dir / rel_dir / "report.json").is_file()
     ):
       suite["notes"].append(
-        f"{args.tier}: site report.json missing in {args.site_report_dir}"
+        f"{args.tier}: {name} report.json missing in {rel_dir}"
       )
-      site_exit = 3
-    part_exits = [3 if site_exit is None else site_exit]
-  part_exits.append(3 if args.sync_exit is None else args.sync_exit)
-  entry["site"] = {
-    "exit": site_exit,
-    "report_dir": args.site_report_dir,
-    "skipped_reason": args.site_skipped_reason,
-  }
-  entry["sync"] = {"exit": args.sync_exit, "report_dir": args.sync_report_dir}
+      code = 3
+    parts[name] = part_entry(code, rel_dir, reason)
+  for name, path in args.source_dir:
+    if name not in parts:
+      raise ValueError(f"source dir for unrecorded part {name}")
+    parts[name]["source_dir"] = path
   if entry["status"] != "superseded":
     entry["status"] = "done"
+  entry["parts"] = parts
   entry["finished_at"] = iso_z(now)
-  entry["exit"] = max(part_exits)
+  entry["exit"] = max(
+    (1 if p["skipped_reason"] else p["exit"] for p in parts.values()),
+    default=3,
+  )
   save(deploy_dir, suite, now)
   return suite
 
@@ -620,6 +738,7 @@ def cmd_schedule(args: argparse.Namespace, now: float) -> dict[str, Any]:
     ...   deploy_kind="full",
     ...   unit=None,
     ...   note=[],
+    ...   checkout_commit=None,
     ... )
     >>> _ = cmd_begin(ns, 100)
     >>> sch = argparse.Namespace(
@@ -666,6 +785,7 @@ def cmd_status(args: argparse.Namespace, now: float) -> dict[str, Any]:
     ...   deploy_kind="interpreter",
     ...   unit=None,
     ...   note=[],
+    ...   checkout_commit=None,
     ... )
     >>> _ = cmd_begin(ns, 100)
     >>> cmd_status(argparse.Namespace(deploy_dir=d), 200)["exit"]
@@ -761,25 +881,102 @@ def _exit_code(text: str) -> int:
   return int(text)
 
 
-def _rel_dir(text: str) -> str:
-  """Parse a part dir name (``site_t<N>`` / ``sync_t<N>``).
+def _part_name(text: str) -> str:
+  """Parse a part name.
 
   Args:
-    text (str): Option value.
+    text (str): Name (``PART_NAME_RE``).
 
   Returns:
     str: The name.
 
   Raises:
-    argparse.ArgumentTypeError: Any other shape (no paths outside the
-      deploy dir).
+    argparse.ArgumentTypeError: Not ``PART_NAME_RE``.
 
   Examples:
-    >>> _rel_dir("site_t1")
-    'site_t1'
+    >>> _part_name("listend")
+    'listend'
   """
-  if not re.fullmatch(r"(site|sync)_t[012]", text):
-    raise argparse.ArgumentTypeError(f"bad part dir {text!r}")
+  if not PART_NAME_RE.fullmatch(text):
+    raise argparse.ArgumentTypeError(f"bad part name {text!r}")
+  return text
+
+
+def _part_spec(text: str) -> tuple[str, int | None, str | None, str | None]:
+  """Parse a ``--part NAME=EXIT[,DIR]`` or ``NAME=skip:REASON`` value.
+
+  ``DIR`` must be ``<NAME>_t<N>`` (a dir inside the deploy dir; ``record``
+  checks the tier).
+
+  Args:
+    text (str): Option value.
+
+  Returns:
+    tuple[str, int | None, str | None, str | None]: Name, exit (None when
+    skipped), report dir and skip reason.
+
+  Raises:
+    argparse.ArgumentTypeError: Any other shape.
+
+  Examples:
+    >>> _part_spec("sync=2,sync_t0")
+    ('sync', 2, 'sync_t0', None)
+    >>> _part_spec("site=skip:no key, mint one")
+    ('site', None, None, 'no key, mint one')
+  """
+  name, sep, value = text.partition("=")
+  if not sep:
+    raise argparse.ArgumentTypeError(f"--part needs NAME=..., got {text!r}")
+  name = _part_name(name)
+  if value.startswith("skip:") and value[5:].strip():
+    return name, None, None, value[5:].strip()
+  code, _, rel_dir = value.partition(",")
+  if rel_dir and not re.fullmatch(rf"{name}_t[012]", rel_dir):
+    raise argparse.ArgumentTypeError(f"bad part dir {rel_dir!r} for {name}")
+  return name, _exit_code(code), rel_dir or None, None
+
+
+def _source_spec(text: str) -> tuple[str, str]:
+  """Parse a ``--source-dir NAME=PATH`` value.
+
+  Args:
+    text (str): Option value; ``PATH`` is checkout-relative under
+      ``test_runs/`` (``SOURCE_DIR_RE``).
+
+  Returns:
+    tuple[str, str]: Part name and path.
+
+  Raises:
+    argparse.ArgumentTypeError: Any other shape.
+
+  Examples:
+    >>> _source_spec("site=test_runs/site_smoke/20261130T121500Z")
+    ('site', 'test_runs/site_smoke/20261130T121500Z')
+  """
+  name, _, path = text.partition("=")
+  if not SOURCE_DIR_RE.fullmatch(path):
+    raise argparse.ArgumentTypeError(f"bad source dir {text!r}")
+  return _part_name(name), path
+
+
+def _commit(text: str) -> str:
+  """Parse a git commit option (7-40 lowercase hex).
+
+  Args:
+    text (str): Option value.
+
+  Returns:
+    str: The commit.
+
+  Raises:
+    argparse.ArgumentTypeError: Not 7-40 lowercase hex characters.
+
+  Examples:
+    >>> _commit("c0ffee1")
+    'c0ffee1'
+  """
+  if not re.fullmatch(r"[0-9a-f]{7,40}", text):
+    raise argparse.ArgumentTypeError(f"bad commit {text!r}")
   return text
 
 
@@ -849,13 +1046,23 @@ def build_parser() -> argparse.ArgumentParser:
   )
   begin.add_argument("--unit")
   begin.add_argument("--note", action="append", default=[])
+  begin.add_argument("--checkout-commit", type=_commit)
 
   record = sub.add_parser("record", help="record a finished tier")
-  record.add_argument("--site-exit", type=_exit_code)
-  record.add_argument("--site-report-dir", type=_rel_dir)
-  record.add_argument("--site-skipped-reason")
-  record.add_argument("--sync-exit", type=_exit_code)
-  record.add_argument("--sync-report-dir", type=_rel_dir)
+  record.add_argument(
+    "--part",
+    type=_part_spec,
+    action="append",
+    default=[],
+    metavar="NAME=EXIT[,DIR]|NAME=skip:REASON",
+  )
+  record.add_argument(
+    "--source-dir",
+    type=_source_spec,
+    action="append",
+    default=[],
+    metavar="NAME=PATH",
+  )
 
   schedule = sub.add_parser("schedule", help="record a later tier's timer")
   schedule.add_argument("--due-at", type=int)

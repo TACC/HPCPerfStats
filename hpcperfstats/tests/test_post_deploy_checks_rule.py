@@ -30,6 +30,12 @@ RULE = "post-deploy-checks-in-smoke"
     "services-conf/pipeline.Dockerfile",
     "tests/sync_smoke/tiers.py",
     "tests/site_smoke/client.py",
+    "tests/smoke_core/logparse.py",
+    "tests/listend_smoke/checks.py",
+    "tests/metrics_smoke/checks.py",
+    "tests/run_daemon_smoke.sh",
+    "tests/check_deploy_smoke.sh",
+    "hpcperfstats/tests/test_listend_smoke_checks.py",
   ],
 )
 def test_rule_loads_for_governed_paths(path: str) -> None:

@@ -18,7 +18,7 @@ An index of the rule tree for people: what lives where, how a rule loads, and ho
 
 - A rule without `paths:` loads in every session.
 - Mandatory when triggered, not optional. A rule loads when an edited file matches its `paths:`; the edit gate denies the edit until every matching rule is loaded.
-- `hook_gate.py` (PreToolUse) denies an edit until every rule whose `paths:` match the file is loaded.
+- `hook_gate.py` (PreToolUse) denies an edit until every rule whose `paths:` match the file is loaded. It gates Bash writes the same way (redirections, `tee`, `sed -i` / `perl -i`, `cp` / `mv` / `install` / `ln`, `dd of=`, `truncate`, literal paths an inline interpreter script writes), and the post-tool hook records those files as edits for the Stop hook. Paths a program computes at runtime are not seen, so edit gated files with Edit or Write.
 - `hook_stop.py` (Stop) checks the close-gate headings, the rule dispatch list, the plan template sections and the sync_timedb regression battery before a turn ends.
 
 ## Always-on container rules (no `paths:`)
@@ -72,6 +72,7 @@ See the filename in `.claude/rules/`:
 - `package-lib-colocation.md` - new library modules under flat `{parent}/lib/`; import prefixes; `.gitignore` negation so lib trees are committed; Django migrations stay under `site/lib/machine/`.
 - `deploy-ini-with-code-no-phase-zero.md` - no pre-code INI redeploy; proactive read-only operator data gathering for plans.
 - `sync-timedb-change-regression-gate.md` - mandatory `tests/run_sync_timedb_regression_battery.sh` before sync_timedb stall PR close; T0/T1/T2 operator verify (`docs/how-to/operate/verify-sync-timedb.md`); the Stop hook requires the battery run before close.
+- `pipeline-daemon-smoke-signatures.md` - listend and update_metrics log lines and tokens the deploy smoke reads change only with their signatures row, doc anchor and drift test; the shared smoke core `tests/smoke_core/` holds the one parser, report, baseline and coverage gate.
 - `sync-timedb-queue-orchestrator-contract.md` - greenfield `job:v1` orchestrator (exclusive flock, streaming submit, sliding-window pools, B-09 predicates).
 - `sync-timedb-state-machine-contract.md` - before editing sync_timedb state-bearing code, load the rule and `docs/reference/sync-timedb-state-machine.md`; INV-NEG / INV-COPY change protocol, exit table, `--write-doc` + drift guard. The rule's required-reading marker makes the edit gate require that doc loaded like a rule.
 - `sync-timedb-no-timers.md` - no internal wall soft-kills; progress kinds + idle kill/yield.

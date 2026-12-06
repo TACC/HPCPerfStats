@@ -75,6 +75,18 @@ Attributes:
   LISTING_QUERY_COOLDOWN_SECONDS: Attribute.
   TELEMETRY_SAMPLE_LIMIT: Attribute.
   UPDATE_METRICS_PROCESS_TITLE: Attribute.
+  UPDATE_METRICS_THREAD_ROLES: Thread roles that log one ``update_metrics
+    thread_start role=`` line per process.
+  UPDATE_METRICS_ACTION_REQUIRED_KINDS: ``ACTION_REQUIRED kind=`` values:
+    terminal states the daemon cannot resolve on its own.
+  action_required_tag: Prefix builder for those kinds
+    (``make_action_required_tag``).
+  UPDATE_METRICS_LAST_EXIT: Last-exit record of the continuous scheduler
+    (``{archive_dir}/.update_metrics_last_exit.json``).
+  _CENSUS_TOTAL_FIELDS: ``totals=`` name -> the per-pass census fields it
+    sums.
+  _PROCESS_CENSUS: The continuous scheduler's ``_ProcessCensus`` while it
+    runs, else None (per-pass reporters then print their own line).
   _COVERAGE_DEFER_LOGGED: Attribute.
   _COVERAGE_DEFER_LOGGED_CAP: Attribute.
   _COVERAGE_MARGIN_WARN_CAP_SECONDS: Attribute.
@@ -105,7 +117,13 @@ Attributes:
     monotonic time, read by the census.
   _ADMISSION_SNAPSHOT_LOCK: Guards ``_ADMISSION_SNAPSHOT``.
   _ARTIFACT_CATCHUP_LAST_SCAN: Day -> monotonic time of its last Phase B scan.
-  _ARTIFACT_CATCHUP_LOCK: Guards ``_ARTIFACT_CATCHUP_LAST_SCAN``.
+  _ARTIFACT_CATCHUP_LOCK: Guards ``_ARTIFACT_CATCHUP_LAST_SCAN`` and
+    ``_PHASEB_LISTED``.
+  _PHASEB_LISTED: Jobs Phase B listed for artifact catch-up (process
+    lifetime; the census ``phaseb=listed:`` value).
+  _LOOP_BEATS: Loop name -> monotonic time of its last iteration (census
+    ``idle_s=``).
+  _LOOP_BEATS_LOCK: Guards ``_LOOP_BEATS``.
   ARTIFACT_CATCHUP_INTERVAL_S: Minimum seconds between a day's Phase B scans.
 """
 
@@ -151,6 +169,7 @@ from hpcperfstats.analysis.metrics.lib.metrics_sliding_session import (
 )
 from hpcperfstats.analysis.metrics.lib.prewarm_process_pool import (
   get_prewarm_process_pool,
+  prewarm_worker_replacements,
   shutdown_prewarm_process_pool,
 )
 from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
@@ -198,6 +217,19 @@ from hpcperfstats.analysis.metrics.lib.performance_rank_refresher import (
   PerformanceRankRefresher,
 )
 from hpcperfstats.dbload.lib import process_memory
+from hpcperfstats.dbload.lib.daemon_last_exit import (
+  LastExitRecorder,
+  LastExitSidecar,
+  format_previous_exit_tokens,
+  track_last_exit,
+)
+from hpcperfstats.dbload.lib.daemon_telemetry import (
+  census_clock_tokens,
+  make_action_required_tag,
+  note_thread_start,
+  runtime_identity_tokens,
+  set_thread_role,
+)
 from hpcperfstats.dbload.lib.date_utils import (
   log_date_range,
   parse_start_end_dates,
@@ -423,6 +455,89 @@ class MetricsSchedulerStallExit(BaseException):
     super().__init__(f"metrics scheduler stalled ({self.stall_reason})")
 
 
+UPDATE_METRICS_THREAD_ROLES = (
+  "main",
+  "census",
+  "readiness-producer",
+  "candidate-rescan",
+  "completion-reporter",
+  "metrics-pool",
+  "public-ef-refresh",
+  "public-ef-pool",
+  "performance-rank",
+)
+UPDATE_METRICS_ACTION_REQUIRED_KINDS = (
+  "stall_exit",
+  "codon_unavailable",
+  "backfill_failed_final",
+  "pub_ef_degraded",
+)
+action_required_tag = make_action_required_tag(
+  UPDATE_METRICS_ACTION_REQUIRED_KINDS
+)
+UPDATE_METRICS_LAST_EXIT = LastExitSidecar(
+  daemon="update_metrics",
+  log_prefix="update_metrics",
+  reasons=("shutdown", "stall_exit", "db_unavailable", "error", "normal"),
+)
+
+
+def _stall_exit_line(stall_reason: str | None) -> str:
+  """
+  The tagged line logged when a pass ends in a scheduler stall exit.
+
+  Args:
+    stall_reason (str | None): The pass's ``stall_reason``.
+
+  Returns:
+    str: ``ACTION_REQUIRED kind=stall_exit metrics scheduler: stall exit
+      triggered (stall_reason=<reason>); ...``.
+
+  Examples:
+    >>> _stall_exit_line(None).split("(")[1].split(")")[0]
+    'stall_reason=unknown'
+  """
+  return (
+    f"{action_required_tag('stall_exit')}metrics scheduler: stall exit "
+    f"triggered (stall_reason={stall_reason or 'unknown'}); exiting for "
+    "supervisor restart."
+  )
+
+
+def _update_metrics_exit_code(
+  exc: BaseException | None, _recorder: LastExitRecorder | None
+) -> tuple[int, str]:
+  """
+  Map how the continuous scheduler ended to its exit code and reason.
+
+  The codes match what ``__main__`` exits with for the same ending.
+
+  Args:
+    exc (BaseException | None): Exception leaving the scheduler, or None.
+    _recorder (LastExitRecorder | None): Unused; ``track_last_exit`` passes
+      its recorder.
+
+  Returns:
+    tuple[int, str]: ``(exit_code, "stall_exit")`` for a scheduler stall,
+      ``(2, "db_unavailable")``, ``(1, "error")`` for any other exception
+      but ``SystemExit``, else ``(143, "shutdown")`` when shutdown was
+      requested and ``(0, "normal")`` when it was not.
+
+  Examples:
+    >>> _update_metrics_exit_code(RuntimeError("x"), None)
+    (1, 'error')
+    >>> _update_metrics_exit_code(MetricsSchedulerStallExit(), None)
+    (1, 'stall_exit')
+  """
+  if isinstance(exc, MetricsSchedulerStallExit):
+    return (exc.exit_code, "stall_exit")
+  if isinstance(exc, DatabaseUnavailableExit):
+    return (2, "db_unavailable")
+  if exc is not None and not isinstance(exc, SystemExit):
+    return (1, "error")
+  return (143, "shutdown") if shutdown_requested[0] else (0, "normal")
+
+
 def _consumer_progress_total(stats: Any) -> int:
   """
   Return jobs whose metrics persisted this pass (consumer liveness signal).
@@ -513,15 +628,19 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
     while len(_JOB_FAILURE_MEMORY) > _JOB_FAILURE_MEMORY_MAX:
       _JOB_FAILURE_MEMORY.pop(next(iter(_JOB_FAILURE_MEMORY)))
   if attempts == len(JOB_FAILURE_BACKOFF_S):
-    log_print(
-      f"metrics scheduler: jid={jid} failed {attempts} times; retrying daily "
-      f"(last={kind} {entry['error'][:200]})",
-      flush=True,
-    )
     # A backfill job whose metrics keep failing is stamped with the current
     # version (missing rows get a failure reason) so the sweep moves on; a
     # prewarm-only failure keeps its good metrics and stays on daily retry.
-    if outcome.get("lane") == BACKFILL_LANE and kind != "prewarm_failed":
+    close_out = (
+      outcome.get("lane") == BACKFILL_LANE and kind != "prewarm_failed"
+    )
+    tag = action_required_tag("backfill_failed_final") if close_out else ""
+    log_print(
+      f"{tag}metrics scheduler: jid={jid} failed {attempts} times; retrying "
+      f"daily (last={kind} {entry['error'][:200]})",
+      flush=True,
+    )
+    if close_out:
       try:
         if persist_metrics_failed_final(jid, entry["error"]):
           with _BACKFILL_LOCK:
@@ -2344,7 +2463,9 @@ class _CompletionReporter:
   Every ``report_interval_s`` it formats the completion and readiness-error
   counts it keeps (last-hour window plus totals) together with the extra
   scheduler stats from ``set_extra_stats_getter`` via
-  ``_format_metrics_census``.
+  ``_format_metrics_census``. When a ``_ProcessCensus`` runs (continuous
+  mode), ``start`` attaches to it instead of starting a thread, so the
+  pass's groups ride the process census line.
 
   Attributes:
     _completed_events: Attribute.
@@ -2354,6 +2475,7 @@ class _CompletionReporter:
     _lock: Attribute.
     _readiness_error_events: Attribute.
     _readiness_error_total: Attribute.
+    _census: The process census this reporter is attached to, or None.
     _report_interval_s: Attribute.
     _stop: Attribute.
     _thread: Attribute.
@@ -2388,6 +2510,7 @@ class _CompletionReporter:
     self._readiness_error_total = 0
     self._stop = threading.Event()
     self._thread = None
+    self._census = None
     self._extra_stats_getter = None
 
   def start(self) -> None:
@@ -2400,7 +2523,11 @@ class _CompletionReporter:
     Examples:
       >>> _CompletionReporter().start()  # doctest: +SKIP
     """
-    if self._thread is not None:
+    if self._thread is not None or self._census is not None:
+      return
+    self._census = _PROCESS_CENSUS
+    if self._census is not None:
+      self._census.attach(self)
       return
     self._thread = threading.Thread(
       target=self._run,
@@ -2420,6 +2547,9 @@ class _CompletionReporter:
       >>> _CompletionReporter().stop()  # doctest: +SKIP
     """
     self._stop.set()
+    census, self._census = self._census, None
+    if census is not None:
+      census.detach(self)
     if self._thread is not None:
       self._thread.join(timeout=self._report_interval_s + 1)
 
@@ -2562,28 +2692,36 @@ class _CompletionReporter:
     Examples:
       >>> _CompletionReporter()._run()  # doctest: +SKIP
     """
-    from hpcperfstats.dbload.lib.process_title import (
-      set_daemon_thread_title,
-    )
-
-    set_daemon_thread_title(
-      "",
-      script_name=UPDATE_METRICS_PROCESS_TITLE,
-      role="completion-reporter",
+    set_thread_role(
+      "completion-reporter", script_name=UPDATE_METRICS_PROCESS_TITLE
     )
     while not self._stop.wait(self._report_interval_s):
-      census: dict[str, Any] = {
-        "completed_last_hour": self.completed_in_window(),
-        "processed_total": self.completed_total(),
-        "readiness_error_chunks_last_hour": self.readiness_errors_in_window(),
-        "readiness_error_chunks_total": self.readiness_errors_total(),
-      }
-      if callable(self._extra_stats_getter):
-        try:
-          census.update(self._extra_stats_getter() or {})
-        except Exception as exc:
-          census["census_error"] = type(exc).__name__
-      log_print(_format_metrics_census(census), flush=True)
+      log_print(_format_metrics_census(self.census_snapshot()), flush=True)
+
+  def census_snapshot(self) -> dict[str, Any]:
+    """
+    Collect this pass's census fields: own counts plus the extra stats.
+
+    Returns:
+      dict[str, Any]: Fields as ``_format_metrics_census`` reads them;
+        ``census_error`` names an exception raised by the stats getter.
+
+    Examples:
+      >>> _CompletionReporter().census_snapshot()["processed_total"]
+      0
+    """
+    census: dict[str, Any] = {
+      "completed_last_hour": self.completed_in_window(),
+      "processed_total": self.completed_total(),
+      "readiness_error_chunks_last_hour": self.readiness_errors_in_window(),
+      "readiness_error_chunks_total": self.readiness_errors_total(),
+    }
+    if callable(self._extra_stats_getter):
+      try:
+        census.update(self._extra_stats_getter() or {})
+      except Exception as exc:
+        census["census_error"] = type(exc).__name__
+    return census
 
   def set_extra_stats_getter(self, getter: Any) -> None:
     """
@@ -2599,6 +2737,354 @@ class _CompletionReporter:
       >>> _CompletionReporter().set_extra_stats_getter(None)  # doctest: +SKIP
     """
     self._extra_stats_getter = getter
+
+
+_CENSUS_TOTAL_FIELDS = (
+  ("done", ("processed_total",)),
+  ("failed", ("worker_failed_outcomes_total", "parent_persist_failures_total")),
+  ("prewarm_failed", ("prewarm_failed_total",)),
+  ("gate_failed", ("gate_failure_persisted_jids",)),
+  ("partial_final", ("backfill_partial_total",)),
+  ("stall_exit", ("stall_exit_triggered",)),
+)
+_LOOP_BEATS: dict[str, float] = {}
+_LOOP_BEATS_LOCK = threading.Lock()
+
+
+def _loop_beat(name: str) -> None:
+  """
+  Record one iteration of a scheduler loop for the census ``idle_s=``.
+
+  Args:
+    name (str): ``producer``, ``rescan`` or ``pub_ef``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _loop_beat("producer")
+    >>> "producer" in _LOOP_BEATS
+    True
+  """
+  with _LOOP_BEATS_LOCK:
+    _LOOP_BEATS[name] = time.monotonic()
+
+
+def _age_s(since: float | None, now: float) -> str:
+  """
+  Format whole seconds since a monotonic time, ``-`` when unknown.
+
+  Args:
+    since (float | None): Monotonic time, or None.
+    now (float): Monotonic now.
+
+  Returns:
+    str: The age, or ``-``.
+
+  Examples:
+    >>> _age_s(None, 5.0), _age_s(2.0, 5.4)
+    ('-', '3')
+  """
+  return "-" if since is None else f"{max(0.0, now - since):.0f}"
+
+
+def _ready_oldest_s(queue: Any, now: float | None = None) -> str:
+  """
+  Age of the oldest ready ref, counted from the first census that saw it.
+
+  Each ref without a ``census_seen_at`` stamp gets one, so the age is
+  accurate to one census interval without touching the enqueue sites.
+
+  Args:
+    queue (Any): The ready deque (copied before reading).
+    now (float | None): Monotonic now (tests inject).
+
+  Returns:
+    str: Whole seconds, or ``-`` for an empty queue or a racing copy.
+
+  Examples:
+    >>> _ready_oldest_s([])
+    '-'
+  """
+  t = time.monotonic() if now is None else now
+  try:
+    refs = tuple(queue)
+  except RuntimeError:
+    return "-"
+  oldest = None
+  for ref in refs:
+    seen = getattr(ref, "census_seen_at", None)
+    if seen is None:
+      seen = ref.census_seen_at = t
+    oldest = seen if oldest is None else min(oldest, seen)
+  return _age_s(oldest, t)
+
+
+def _census_pass_totals(snapshot: dict[str, Any] | None) -> dict[str, int]:
+  """
+  Sum one pass's census fields into the ``totals=`` names.
+
+  Args:
+    snapshot (dict[str, Any] | None): A reporter's ``census_snapshot``, or
+      None between passes.
+
+  Returns:
+    dict[str, int]: Each ``_CENSUS_TOTAL_FIELDS`` name -> its pass count.
+
+  Examples:
+    >>> _census_pass_totals({"processed_total": 2})["done"]
+    2
+    >>> _census_pass_totals(None)["failed"]
+    0
+  """
+  snap = snapshot or {}
+  return {
+    name: sum(int(snap.get(key, 0) or 0) for key in keys)
+    for name, keys in _CENSUS_TOTAL_FIELDS
+  }
+
+
+class _ProcessCensus:
+  """
+  Process-lifetime ``metrics census`` thread of the continuous scheduler.
+
+  Every ``interval_s`` it logs one line for the whole process, also between
+  passes: the running pass's groups (from the attached
+  ``_CompletionReporter``) when a pass runs, then ``uptime_s=``
+  ``census_gap_s=`` ``contract=`` ``pass=n:,age_s:,state:running|idle``
+  and ``totals=`` (finished passes plus the live pass; reset by restart).
+
+  Attributes:
+    passes: Passes begun by this process.
+    last_pass_done: Jobs the last finished pass completed.
+    _interval_s: Seconds between census lines.
+    _lock: Guards the reporter, totals and pass fields.
+    _reporter: The running pass's reporter, or None.
+    _totals: Finished passes' sums per ``_CENSUS_TOTAL_FIELDS`` name.
+    _pass_started: Monotonic start of the running pass, or None.
+    _stop: Set by ``stop``.
+    _thread: The census thread, or None.
+  """
+
+  def __init__(self, interval_s: float = CENSUS_LOG_INTERVAL_S) -> None:
+    """
+    Create an idle census with zero totals.
+
+    Args:
+      interval_s (float): Seconds between census lines.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60).passes
+      0
+    """
+    self._interval_s = max(1.0, float(interval_s))
+    self._lock = threading.Lock()
+    self._reporter: _CompletionReporter | None = None
+    self._totals = _census_pass_totals(None)
+    self.passes = 0
+    self.last_pass_done = 0
+    self._pass_started: float | None = None
+    self._stop = threading.Event()
+    self._thread: threading.Thread | None = None
+
+  def start(self) -> None:
+    """
+    Start the census thread.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60).start()  # doctest: +SKIP
+    """
+    self._thread = threading.Thread(
+      target=self._run, name="metrics-census", daemon=True
+    )
+    self._thread.start()
+
+  def stop(self) -> None:
+    """
+    Stop the census thread and wait for it.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60).stop()
+    """
+    self._stop.set()
+    if self._thread is not None:
+      self._thread.join(timeout=self._interval_s + 1)
+
+  def _run(self) -> None:
+    """
+    Log one census line every interval until ``stop``.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60)._run()  # doctest: +SKIP
+    """
+    set_thread_role("census", script_name=UPDATE_METRICS_PROCESS_TITLE)
+    while not self._stop.wait(self._interval_s):
+      log_print(self.line(), flush=True)
+
+  def begin_pass(self) -> None:
+    """
+    Mark a pass as running.
+
+    Returns:
+      None
+
+    Examples:
+      >>> c = _ProcessCensus(60)
+      >>> c.begin_pass()
+      >>> c.passes
+      1
+    """
+    with self._lock:
+      self.passes += 1
+      self._pass_started = time.monotonic()
+
+  def end_pass(self) -> float:
+    """
+    Mark the running pass finished.
+
+    Returns:
+      float: The pass's wall seconds (0.0 when no pass was running).
+
+    Examples:
+      >>> _ProcessCensus(60).end_pass()
+      0.0
+    """
+    with self._lock:
+      started, self._pass_started = self._pass_started, None
+    return 0.0 if started is None else time.monotonic() - started
+
+  def attach(self, reporter: _CompletionReporter) -> None:
+    """
+    Take a pass's reporter; its groups print on the census line.
+
+    Args:
+      reporter (_CompletionReporter): The running pass's reporter.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60).attach(_CompletionReporter())
+    """
+    with self._lock:
+      self._reporter = reporter
+
+  def detach(self, reporter: _CompletionReporter) -> None:
+    """
+    Fold a finished pass's counts into the totals and drop its reporter.
+
+    Args:
+      reporter (_CompletionReporter): The reporter ``attach`` took.
+
+    Returns:
+      None
+
+    Examples:
+      >>> c = _ProcessCensus(60)
+      >>> r = _CompletionReporter()
+      >>> c.attach(r)
+      >>> c.detach(r)
+      >>> c.last_pass_done
+      0
+    """
+    final = _census_pass_totals(reporter.census_snapshot())
+    with self._lock:
+      if self._reporter is reporter:
+        self._reporter = None
+      for name, value in final.items():
+        self._totals[name] += value
+      self.last_pass_done = final["done"]
+
+  def line(self) -> str:
+    """
+    Build the census line and start the next ``census_gap_s`` window.
+
+    Returns:
+      str: ``metrics census`` with the pass groups and process tokens.
+
+    Examples:
+      >>> _ProcessCensus(60).line().startswith("metrics census uptime_s=")
+      True
+    """
+    with self._lock:
+      reporter, totals = self._reporter, dict(self._totals)
+      passes, started = self.passes, self._pass_started
+    snapshot = reporter.census_snapshot() if reporter is not None else None
+    live = _census_pass_totals(snapshot)
+    snap = snapshot or {}
+    now = time.monotonic()
+    head = (
+      _format_metrics_census(snapshot)
+      if snapshot is not None
+      else "metrics census"
+    )
+    listing = "-"
+    if "days_pending" in snap:
+      listing = "open" if int(snap["days_pending"] or 0) else "done"
+    with _LOOP_BEATS_LOCK:
+      beats = dict(_LOOP_BEATS)
+    with _ARTIFACT_CATCHUP_LOCK:
+      scans = list(_ARTIFACT_CATCHUP_LAST_SCAN.values())
+      phaseb_listed = _PHASEB_LISTED["total"]
+    with _PUBLIC_EF_STATUS_LOCK:
+      pub_ef_at = _PUBLIC_EF_STATUS.get("last_mono")
+    return " ".join(
+      (
+        head,
+        census_clock_tokens(now),
+        f"contract={METRICS_CONTRACT_VERSION}",
+        _census_group(
+          "pass",
+          [
+            ("n", passes),
+            ("age_s", _age_s(started, now)),
+            ("state", "idle" if started is None else "running"),
+            ("listing", listing),
+          ],
+        ),
+        _census_group(
+          "idle_s",
+          [
+            (k, _age_s(beats.get(k), now))
+            for k in ("producer", "rescan", "pub_ef")
+          ],
+        ),
+        _census_group(
+          "phaseb",
+          [
+            (
+              "days_due",
+              sum(1 for t in scans if now - t >= ARTIFACT_CATCHUP_INTERVAL_S),
+            ),
+            ("last_age_s", _age_s(max(scans, default=None), now)),
+            ("listed", phaseb_listed),
+          ],
+        ),
+        f"brake={'on' if _backfill_rate_brake_blocked() else 'off'}",
+        f"ready_oldest_s={snap.get('ready_oldest_s', '-')}",
+        f"pub_ef_age_s={_age_s(pub_ef_at, now)}",
+        _census_group(
+          "totals",
+          [(name, totals[name] + live[name]) for name in totals]
+          + [("prewarm_worker_replaced", prewarm_worker_replacements())],
+        ),
+      )
+    )
+
+
+_PROCESS_CENSUS: _ProcessCensus | None = None
 
 
 @contextlib.contextmanager
@@ -3594,6 +4080,7 @@ def _iter_chunked_pks_artifact_catchup(
 # Calendar day -> monotonic time of its last Phase B (artifact catch-up) scan.
 _ARTIFACT_CATCHUP_LAST_SCAN: dict[Any, float] = {}
 _ARTIFACT_CATCHUP_LOCK = threading.Lock()
+_PHASEB_LISTED: dict[str, int] = {"total": 0}
 # Phase B re-scans a day at most this often; fresh jobs are prewarmed by the
 # compute path and failures retried on the failure backoff, so Phase B only
 # catches schema/fingerprint drift and retry-fingerprint rows.
@@ -3674,6 +4161,8 @@ def _iter_date_listing_pks(
     _jobs_queryset_artifact_catchup(date, min_time), chunk_size
   ):
     total += len(chunk)
+    with _ARTIFACT_CATCHUP_LOCK:
+      _PHASEB_LISTED["total"] += len(chunk)
     yield chunk, total
 
 
@@ -6313,14 +6802,8 @@ def _start_candidate_rescan_thread(
     Examples:
       >>> _rescan_loop()  # doctest: +SKIP
     """
-    from hpcperfstats.dbload.lib.process_title import (
-      set_daemon_thread_title,
-    )
-
-    set_daemon_thread_title(
-      "",
-      script_name=UPDATE_METRICS_PROCESS_TITLE,
-      role="candidate-rescan",
+    set_thread_role(
+      "candidate-rescan", script_name=UPDATE_METRICS_PROCESS_TITLE
     )
     close_old_connections()
     idle_rounds = 0
@@ -6328,6 +6811,7 @@ def _start_candidate_rescan_thread(
     last_error_log_at = None
     try:
       while not shutdown_requested[0] and not stop_event.is_set():
+        _loop_beat("rescan")
         added_any = False
         # New jobs end today (or yesterday around midnight); the producer's
         # day iterators already page the older days.
@@ -6478,6 +6962,7 @@ def _run_public_ef_artifacts_parallel_phase(
     pub_stats = {}
   if _public_ef_is_degraded(pub_stats):
     log_print(
+      f"{action_required_tag('pub_ef_degraded')}"
       f"metrics scheduler: /pub/ EF artifacts degraded {pub_stats}",
       flush=True,
     )
@@ -6598,6 +7083,7 @@ def _record_public_ef_refresh(pub_stats: Any) -> dict[str, Any]:
   with _PUBLIC_EF_STATUS_LOCK:
     _PUBLIC_EF_STATUS["refreshes"] += 1
     _PUBLIC_EF_STATUS["last"] = dict(pub_stats or {})
+    _PUBLIC_EF_STATUS["last_mono"] = time.monotonic()
     if degraded:
       _PUBLIC_EF_STATUS["degraded_refreshes"] += 1
       _PUBLIC_EF_STATUS["consecutive_degraded"] += 1
@@ -6606,6 +7092,7 @@ def _record_public_ef_refresh(pub_stats: Any) -> dict[str, Any]:
     status = dict(_PUBLIC_EF_STATUS)
   if degraded:
     log_print(
+      f"{action_required_tag('pub_ef_degraded')}"
       "metrics scheduler: WARNING /pub/ EF refresh degraded "
       f"consecutive={status['consecutive_degraded']} "
       f"degraded_total={status['degraded_refreshes']} stats={pub_stats}",
@@ -6829,14 +7316,8 @@ def _start_readiness_producer(
     Examples:
       >>> _producer_loop()  # doctest: +SKIP
     """
-    from hpcperfstats.dbload.lib.process_title import (
-      set_daemon_thread_title,
-    )
-
-    set_daemon_thread_title(
-      "",
-      script_name=UPDATE_METRICS_PROCESS_TITLE,
-      role="readiness-producer",
+    set_thread_role(
+      "readiness-producer", script_name=UPDATE_METRICS_PROCESS_TITLE
     )
     close_old_connections()
     rr_cursor = {"idx": 0}
@@ -6931,6 +7412,7 @@ def _start_readiness_producer(
 
     try:
       while not shutdown_requested[0]:
+        _loop_beat("producer")
         if _apply_default_metrics_window_rollover(
           dates,
           date_states,
@@ -8573,12 +9055,11 @@ class _PublicEfRefresher:
     Examples:
       >>> _PublicEfRefresher(60.0)._run()  # doctest: +SKIP
     """
-    from hpcperfstats.dbload.lib.process_title import set_daemon_thread_title
-
-    set_daemon_thread_title(
-      "", script_name=UPDATE_METRICS_PROCESS_TITLE, role="public-ef-refresh"
+    set_thread_role(
+      "public-ef-refresh", script_name=UPDATE_METRICS_PROCESS_TITLE
     )
     while not self._stop.is_set() and not shutdown_requested[0]:
+      _loop_beat("pub_ef")
       self.refresh_once()
       self._stop.wait(self._interval_s)
 
@@ -8750,6 +9231,8 @@ def update_metrics_for_dates(
             **backfill_fields,
             **_admission_census_fields(),
             "ready_queue_len": ready_queue_len,
+            "ready_oldest_s": _ready_oldest_s(ready_queue),
+            "stall_exit_triggered": stats["stall_exit_triggered"],
             "days_pending": days_pending,
             "candidate_jids": stats["candidate_jids"],
             "skipped_not_ready": stats["skipped_not_ready"],
@@ -9529,10 +10012,7 @@ def update_metrics_for_dates(
         }
 
       if snap.get("stall_exit_triggered"):
-        log_print(
-          f"metrics scheduler: stall exit triggered (stall_reason={snap.get('stall_reason') or 'unknown'}); exiting for supervisor restart.",
-          flush=True,
-        )
+        log_print(_stall_exit_line(snap.get("stall_reason")), flush=True)
         scheduled_stall_exit = MetricsSchedulerStallExit(
           stall_reason=snap.get("stall_reason"),
         )
@@ -9877,23 +10357,89 @@ def _main_one_jid(jid: Any) -> Any:
   return 0 if ok else 1
 
 
+def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
+  """
+  Build the once-per-process ``update_metrics boot_ready`` line.
+
+  Args:
+    last_exit (LastExitRecorder): This process's last-exit recorder; gives
+      ``process_id``, the graded previous exit and its stall reason.
+
+  Returns:
+    str: The full log message (tokens are ``key=value`` with no spaces);
+      ``pool=`` is the metrics thread count, ``workers=`` the Bokeh prewarm
+      process setting and ``memory_budget_gib=`` the sliding-session budget.
+
+  Examples:
+    >>> line = _format_update_metrics_boot_ready_line(
+    ...   LastExitRecorder("/a", UPDATE_METRICS_LAST_EXIT)
+    ... )  # doctest: +SKIP
+    >>> line.split()[:2]  # doctest: +SKIP
+    ['update_metrics', 'boot_ready']
+  """
+  budget = process_memory.memory_admit_base_bytes() * float(
+    cfg.get_metrics_memory_budget_pct()
+  )
+  return (
+    f"update_metrics boot_ready pid={os.getpid()} "
+    f"process_id={last_exit.process_id or '-'} "
+    f"{runtime_identity_tokens()} mode=continuous "
+    f"contract={METRICS_CONTRACT_VERSION} "
+    f"codon={'disabled' if codon_bridge.kernels() is None else 'enabled'} "
+    f"codon_required={int(codon_bridge.codon_metrics_required())} "
+    f"pool={cfg.get_metrics_pool_processes()} "
+    f"workers={cfg.get_metrics_prewarm_processes()} "
+    f"days={DEFAULT_METRICS_RANGE_DAYS} "
+    f"backfill={'on' if cfg.get_metrics_backfill_enabled() else 'off'} "
+    f"memory_budget_gib={budget / 100.0 / 2**30:.1f} "
+    f"{format_previous_exit_tokens(last_exit.previous)} "
+    f"stall_reason={last_exit.previous_stall_reason or '-'}"
+  )
+
+
 def _run_continuous_scheduler() -> int:
   """
   Run scheduler passes over the default window until shutdown.
 
-  ``PerformanceRankRefresher`` fills and reconciles the stored job-list
-  Performance rank on its own thread for the life of the loop. Each pass
-  rebuilds the trailing window, runs ``update_metrics_for_dates``
-  with ``public_ef="background"``, closes DB connections and idles
-  ``metrics_scheduler_pass_interval_s``. ``MetricsSchedulerStallExit`` and
-  ``DatabaseUnavailableExit`` still propagate so supervisord restarts the
-  process.
+  ``UPDATE_METRICS_LAST_EXIT`` records the run in ``archive_dir``
+  (``running``, ``stopping`` once the loop sees shutdown, ``exited`` with
+  ``_update_metrics_exit_code``), and one ``update_metrics boot_ready`` line
+  logs before the first pass. ``PerformanceRankRefresher`` fills and
+  reconciles the stored job-list Performance rank on its own thread for the
+  life of the loop. Each pass rebuilds the trailing window, runs
+  ``update_metrics_for_dates`` with ``public_ef="background"``, closes DB
+  connections and idles ``metrics_scheduler_pass_interval_s``.
+  ``MetricsSchedulerStallExit`` and ``DatabaseUnavailableExit`` still
+  propagate so supervisord restarts the process.
 
   Returns:
     int: 0 after shutdown.
 
   Examples:
     >>> _run_continuous_scheduler()  # doctest: +SKIP
+    0
+  """
+  with track_last_exit(
+    cfg.get_archive_dir_path(),
+    UPDATE_METRICS_LAST_EXIT,
+    exit_code_fn=_update_metrics_exit_code,
+  ) as last_exit:
+    return _run_continuous_scheduler_passes(last_exit)
+
+
+def _run_continuous_scheduler_passes(last_exit: LastExitRecorder) -> int:
+  """
+  Run the scheduler passes inside ``_run_continuous_scheduler``'s record.
+
+  Args:
+    last_exit (LastExitRecorder): This process's recorder; marked
+      ``stopping`` when the loop ends on the shutdown flag.
+
+  Returns:
+    int: 0 after shutdown.
+
+  Examples:
+    >>> _run_continuous_scheduler_passes(None)  # doctest: +SKIP
     0
   """
   refresher = _PublicEfRefresher(cfg.get_metrics_public_ef_interval_s())
@@ -9903,29 +10449,38 @@ def _run_continuous_scheduler() -> int:
     should_stop=lambda: bool(shutdown_requested[0]),
   )
   rank_refresher.start()
-  passes = 0
+  log_print(_format_update_metrics_boot_ready_line(last_exit), flush=True)
+  global _PROCESS_CENSUS
+  census = _PROCESS_CENSUS = _ProcessCensus()
+  census.start()
   try:
     while not shutdown_requested[0]:
       start, end = _default_metrics_date_range()
+      census.begin_pass()
       update_metrics_for_dates(
         _newest_first_metrics_dates(start, end),
         allow_rollover=True,
         public_ef="background",
       )
-      passes += 1
+      pass_s = census.end_pass()
       if shutdown_requested[0]:
         break
       close_old_connections()
       connections.close_all()
       idle_s = float(cfg.get_metrics_scheduler_pass_interval_s())
       log_print(
-        f"metrics scheduler: pass {passes} done; next pass in {idle_s:.0f}s "
+        f"metrics scheduler: pass {census.passes} done; next pass in "
+        f"{idle_s:.0f}s pass_s={pass_s:.1f} done={census.last_pass_done} "
         f"public_ef_last={refresher.snapshot()} "
         f"performance_rank={rank_refresher.snapshot()}",
         flush=True,
       )
       sleep_until_shutdown(idle_s)
   finally:
+    if shutdown_requested[0]:
+      last_exit.mark_stopping("SIGTERM")
+    _PROCESS_CENSUS = None
+    census.stop()
     refresher.stop()
     rank_refresher.stop()
   return 0
@@ -9970,6 +10525,7 @@ def main(argv: Any | None = None, sleep_after: Any | None = None) -> Any:
   )
 
   set_daemon_process_title(name=UPDATE_METRICS_PROCESS_TITLE, role="main")
+  note_thread_start("main")
   log_python_abi_startup()
   # Baked Codon kernels are mandatory on the pipeline interpreter: a missing
   # .so refuses start instead of silently computing on the NumPy reference.

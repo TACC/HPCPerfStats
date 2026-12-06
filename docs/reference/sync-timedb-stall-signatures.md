@@ -30,8 +30,8 @@ The sweep checks a failed day again once its `checked_at` is older than `SEALED_
 
 ### Last-exit record
 
-`.sync_timedb_last_exit.json` is a JSON object with `schema_version` (1), `state`, `process_id` (uuid4 hex), `pid`, `boot_id`, `started_at`, `stopping_at`, `signal`, `code`, `reason`, `drain_s` and `exited_at`.
-Only the orchestrator writes it, inside its `archive_dir` flock, through a temp file and `os.replace`:
+`.sync_timedb_last_exit.json` is a JSON object with `schema_version` (3; records with 1 or 2 are still read), `state`, `process_id` (uuid4 hex), `pid`, `boot_id`, `started_at`, `stopping_at`, `signal`, `code`, `reason`, `error_type` (the exception class name of an `error` exit, else null), `stall_reason` (the reason a stall watchdog gave for the exit, else null), `drain_s` and `exited_at`.
+Only the orchestrator writes it, inside its `archive_dir` flock, through a temp file and `os.replace`, while it holds the single-writer lock `.sync_timedb_last_exit.lock`; a process that finds the lock busy writes nothing and logs `WARN: queue_orchestrator last_exit lock busy path= action=not_recording` once:
 
 | `state`    | Written when                                                                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,7 +39,7 @@ Only the orchestrator writes it, inside its `archive_dir` flock, through a temp 
 | `stopping` | The main loop first sees the shutdown flag, before the drain                                                                                  |
 | `exited`   | The orchestrator returns or raises; `code`/`reason` are `143 shutdown`, `143 boot_interrupted`, `2 db_unavailable`, `1 error` or `0 run_once` |
 
-The next boot grades the record it finds (`classify_previous` in `hpcperfstats/dbload/lib/sync_timedb_last_exit.py`) and prints the grade on its `boot_ready` line:
+The next boot grades the record it finds (`LastExitSidecar.classify` in `hpcperfstats/dbload/lib/daemon_last_exit.py`, with the sync_timedb reasons in `sync_timedb_last_exit.py`) and prints the grade on its `boot_ready` line:
 
 | `previous_exit=` | Record found                                                                                                             |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -332,13 +332,13 @@ A smaller `[PIPELINE] sync_timedb_tar_append_batch_size` (default `256`) shorten
 
 These lines mark a regression:
 
-| Line                                                                                     | Means                                                                                |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `DB lock wait`                                                                           | An in-process lock around ORM writes; it must not appear on the ingest write path    |
-| `canceling statement due to statement timeout` on `host_data_ingest_stage`               | A write-stage session without its ingest statement timeout                           |
-| Dozens of `another command is already in progress` per file                              | The write path did not roll back and reset its connection after a failed bulk insert |
-| Two `zstd -d -o .../<DAY>.tar.decomp.tmp` processes for one day                          | Two concurrent restores of one daily tar                                             |
-| `dead_letter kind=ingest ... ArchiveMembersStoreUnavailableError` growing during appends | Owner park not applied: an append-inflight defer escalated through `env_defer`       |
+| Line                                                                                     | Means                                                                                | Deploy smoke check                             |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `DB lock wait`                                                                           | An in-process lock around ORM writes; it must not appear on the ingest write path    | `SYNC-FORBIDDEN-DB-LOCK-WAIT`                  |
+| `canceling statement due to statement timeout` on `host_data_ingest_stage`               | A write-stage session without its ingest statement timeout                           | `SYNC-FORBIDDEN-WRITE-STAGE-STATEMENT-TIMEOUT` |
+| Dozens of `another command is already in progress` per file                              | The write path did not roll back and reset its connection after a failed bulk insert | `SYNC-FORBIDDEN-ALREADY-IN-PROGRESS`           |
+| Two `zstd -d -o .../<DAY>.tar.decomp.tmp` processes for one day                          | Two concurrent restores of one daily tar                                             | `SYNC-FORBIDDEN-DUAL-ZSTD-RESTORE`             |
+| `dead_letter kind=ingest ... ArchiveMembersStoreUnavailableError` growing during appends | Owner park not applied: an append-inflight defer escalated through `env_defer`       | `SYNC-FORBIDDEN-DEAD-LETTER-MEMBERS-STORE`     |
 
 `DB lock wait` is not a Postgres lock: uniqueness comes from Postgres unique indexes with `ON CONFLICT`, and `postgres_s=` is the ORM write time.
 
@@ -346,23 +346,49 @@ These lines mark a regression:
 
 Read 2 or 3 consecutive status and census lines before you call a stall:
 
-| Pattern                                                                                                                    | Diagnosis                                                                                       |
-| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Queues non-zero, queued delta near 0, no day ACKs                                                                          | Stall                                                                                           |
-| Inflight without `busy=`                                                                                                   | Orphan inflight                                                                                 |
-| `gate_skip=` without `ingest_handoff=`                                                                                     | ACK thrash                                                                                      |
-| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                             | False done                                                                                      |
-| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                      | Completion-rate stall                                                                           |
-| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                            | Hot-band starvation                                                                             |
-| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed`  | Alone-progress admit missing                                                                    |
-| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                                | day_close hang before its first stage                                                           |
-| One `coord_idle_s=` value growing across census lines                                                                      | Hung coordinator loop                                                                           |
-| `dc_stage=` with `<IDLE_S>` growing across census lines                                                                    | Hung day_close stage                                                                            |
-| `census_gap_s=` well above 60 or census lines missing                                                                      | Reconstruct coordinator delayed or hung                                                         |
-| One `persist=` writer age growing, with `:<ERR>`                                                                           | Sidecar writes failing                                                                          |
-| One day yielding `seal_slot_busy` on every claim while newer days seal, `seal_slot_oldest_waiter=` absent or newer than it | Seal slots not going to the oldest waiting day (bug; deploy smoke `SYNC-STALL-SEAL-SLOT-ORDER`) |
+| Pattern                                                                                                                    | Diagnosis                                            | Deploy smoke check               |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------- |
+| Queues non-zero, queued delta near 0, no day ACKs                                                                          | Stall                                                | `SYNC-STALL-QUEUE-NO-ACK-<KIND>` |
+| Inflight without `busy=`                                                                                                   | Orphan inflight                                      | `SYNC-STALL-ORPHAN-INFLIGHT`     |
+| `gate_skip=` without `ingest_handoff=`                                                                                     | ACK thrash                                           | `SYNC-STALL-ACK-THRASH`          |
+| Empty queues and no `reconstruct_enq=` or `incomplete_seen=` on a backlog site                                             | False done                                           | `SYNC-STALL-FALSE-DONE`          |
+| Census `ingest=` at the full pool, deep map, frozen `total_completed`                                                      | Completion-rate stall                                | `SYNC-STALL-COMPLETION-RATE`     |
+| `ingest_catchup` inflight above `catchup_cap` while `ingest_hot` is queued deep                                            | Hot-band starvation                                  | `SYNC-STALL-HOT-BAND-STARVATION` |
+| `ingest fill empty deep_queue ... local_inflight=0 ... fill_block=skip_file_cache_pressure` with frozen `total_completed`  | Alone-progress admit missing                         | `SYNC-STALL-ALONE-PROGRESS`      |
+| `day_close=` sticky at `[PIPELINE] sync_day_close_max_inflight` with no `stage_enter` lines                                | day_close hang before its first stage                | `SYNC-STALL-DAY-CLOSE-PRE-STAGE` |
+| One `coord_idle_s=` value growing across census lines                                                                      | Hung coordinator loop                                | `SYNC-COORD-IDLE-<ROLE>`         |
+| `dc_stage=` with `<IDLE_S>` growing across census lines                                                                    | Hung day_close stage                                 | `SYNC-STAGE-STUCK-<STAGE>`       |
+| `census_gap_s=` well above 60 or census lines missing                                                                      | Reconstruct coordinator delayed or hung              | `SYNC-CENSUS-ALIVE`              |
+| One `persist=` writer age growing, with `:<ERR>`                                                                           | Sidecar writes failing                               | `SYNC-PERSIST-<NAME>`            |
+| One day yielding `seal_slot_busy` on every claim while newer days seal, `seal_slot_oldest_waiter=` absent or newer than it | Seal slots not going to the oldest waiting day (bug) | `SYNC-STALL-SEAL-SLOT-ORDER`     |
+| Census `busy=discover` with no `discover seen=` line for `DISCOVER_STALL_S`                                                | Discover pass hung                                   | `SYNC-STALL-DISCOVER`            |
+| `rss_hold ... inflight=0` lines spanning `RSS_HOLD_STALL_S`                                                                | Memory admission holds an idle pool (gate bug)       | `SYNC-STALL-RSS-HOLD`            |
+| `codon_slot_occ=<N>/<N>` on every census for `CODON_STALL_S` with frozen `total_completed`                                 | Codon parse slots stay full                          | `SYNC-STALL-CODON-SLOTS`         |
+| The newest `progress stage=` line of a path has `advancing=false` and `idle_s=` at least `PROGRESS_IDLE_FAIL_S`            | A tar restore, seal or append copy stopped           | `SYNC-STALL-PROGRESS-<STAGE>`    |
+
+The deploy smoke thresholds are the named constants in `tests/sync_smoke/components.py`; `<KIND>`, `<ROLE>`, `<STAGE>` and `<NAME>` are the queue kind, coordinator role, stage and writer the finding names.
 
 For a completion-rate stall, compare `parse_elapsed_s=` with `postgres_s=`, check thread `wchan` (`futex_do_wait` across most threads means lock contention), and confirm `readlink /proc/<PID>/exe` is `/opt/python3.14t/bin/python3.14t`.
 `<PID>`: the `sync_timedb.py [main]` process ID.
 
 Do not fix a stall by raising `[PIPELINE] sync_day_close_max_inflight` or `[PIPELINE] sync_ingest_queue_max_size`, by capping ingest fill below `[PIPELINE] sync_ingest_pool_processes`, or by wiping persistence.
+
+## State snapshot invariants
+
+The deploy smoke reads a read-only snapshot of the archive state (`tests/sync_smoke/collect_facts.py`) and grades it with these invariants (`tests/sync_smoke/invariants.py`, which also holds the named stale ages).
+
+| Deploy smoke check                     | Fails (or warns) on                                                                                                               |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `SYNC-INVARIANT-MANIFEST-DONE-RAW`     | a `phase=done` raw removal manifest whose raw files are still on disk or not deleted                                              |
+| `SYNC-INVARIANT-VERIFIED-RAW-STUCK`    | the oldest age-eligible day keeps as many or more verified, undeleted raw files as at the previous tier (warn: only newer days)   |
+| `SYNC-INVARIANT-TAR-ZST-DUAL`          | warn: an age-eligible done day keeps both `.tar` and `.tar.zst` while `[PIPELINE] archive_keep_uncompressed_tar` is `no`          |
+| `SYNC-INVARIANT-APPEND-JOURNAL-STALE`  | warn: a `<DAY>.tar.append_journal` survives from the previous tier                                                                |
+| `SYNC-INVARIANT-SALVAGE-STALE`         | warn: a `.sync_timedb_tar_salvage/` entry survives from the previous tier                                                         |
+| `SYNC-INVARIANT-PENDING-NOT-BUSY`      | warn: the job store holds queued work while the census shows no busy kind                                                         |
+| `SYNC-INVARIANT-DEAD-LETTER-TERMINAL`  | terminal entries in the queue dead-letter sidecar                                                                                 |
+| `SYNC-INVARIANT-MEMBERS-SHARD-FLAGGED` | warn: a members-store shard is populate-degraded or carries a day skip                                                            |
+| `SYNC-INVARIANT-JOB-STORE-STALE`       | the job store snapshot is older than `JOB_STORE_STALE_S` while the census queues change                                           |
+| `SYNC-INVARIANT-DECOMP-TMP-STALE`      | warn: a `*.tar.decomp.tmp` older than `DECOMP_TMP_STALE_S` that no zstd restore writes                                            |
+| `SYNC-INVARIANT-PRE-RESTORE-STALE`     | warn: a `*.tar.pre-restore.*` copy of an age-eligible day older than `PRE_RESTORE_STALE_S`                                        |
+| `SYNC-INVARIANT-TWO-RESTORES`          | two `zstd -d -o ...tar.decomp.tmp` restores running for one day                                                                   |
+| `SYNC-INVARIANT-PERSISTENCE-RESET`     | warn: the persistence contract was written after the running main started (this boot wiped the job store, dead letters and marks) |

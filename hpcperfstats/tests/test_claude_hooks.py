@@ -766,6 +766,102 @@ def test_stash_guard_bash_hook(project: Path, tmp_path: Path) -> None:
   assert bash(project, "git commit -m 'no n here'", repo) is None
 
 
+BASH_WRITES_TO_GATED_FILE = (
+  "echo x > hpcperfstats/x.py",
+  "echo x >>hpcperfstats/x.py",
+  "echo x &> hpcperfstats/x.py",
+  "sed -i 's/a/b/' hpcperfstats/x.py",
+  "sed -i.bak -e s/a/b/ -e s/c/d/ hpcperfstats/x.py",
+  "sed --in-place s/a/b/ hpcperfstats/x.py",
+  "perl -pi -e 's/a/b/' hpcperfstats/x.py",
+  "printf x | tee -a hpcperfstats/x.py",
+  "cp /tmp/a hpcperfstats/x.py",
+  "mv -f /tmp/x.py hpcperfstats",
+  "install -m 644 /tmp/a hpcperfstats/x.py",
+  "dd if=/tmp/a of=hpcperfstats/x.py",
+  "truncate -s 0 hpcperfstats/x.py",
+  "cd hpcperfstats && sed -i s/a/b/ x.py",
+  "bash -c 'echo x > hpcperfstats/x.py'",
+  "sudo tee hpcperfstats/x.py < /tmp/a",
+  "python3 -c \"open('hpcperfstats/x.py', 'w').write('x')\"",
+  'python3 -c "import pathlib; '
+  "pathlib.Path('hpcperfstats/x.py').write_text('x')\"",
+  "python3 - <<'EOF'\np = 'hpcperfstats/x.py'\nopen(p, 'a').write('x')\nEOF",
+  "python3 -c \"import os; os.replace('/tmp/a', 'hpcperfstats/x.py')\"",
+  "node -e \"require('fs').writeFileSync('hpcperfstats/x.py', 'x')\"",
+)
+
+
+def _load_py_rule(project: Path) -> None:
+  read(project, ".claude/rules/py-rule.md")
+  read(project, "docs/ref.md")
+
+
+@pytest.mark.parametrize("command", BASH_WRITES_TO_GATED_FILE)
+def test_bash_write_to_gated_file_needs_its_rules(
+  project: Path, command: str
+) -> None:
+  (project / "hpcperfstats").mkdir()
+  out = bash(project, command, project)
+  assert decision(out) == "deny", command
+  assert "hpcperfstats/x.py" in reason(out)
+  assert str(project / ".claude/rules/py-rule.md") in reason(out)
+  _load_py_rule(project)
+  assert bash(project, command, project) is None, command
+
+
+@pytest.mark.parametrize(
+  "command",
+  (
+    "echo x > /tmp/y",
+    "ls > /dev/null 2>&1",
+    "sed -n 1p hpcperfstats/x.py",
+    "sed 's/a/b/' hpcperfstats/x.py > /tmp/y",
+    "cat hpcperfstats/x.py | tee /tmp/y",
+    "cp hpcperfstats/x.py /tmp/y",
+    "make check 2>&1 | tail -n 5",
+    "echo x > README.md",
+    "pytest -q 2>&1 | tee test_runs/x.log",
+    "python3 -c \"print(open('hpcperfstats/x.py').read())\"",
+    "python3 -c \"open('/tmp/y', 'w').write(open('hpcperfstats/x.py').read())\"",
+    "grep -E 'a|>' hpcperfstats/x.py",
+    "cat <<EOF\necho x > hpcperfstats/x.py\nEOF",
+  ),
+)
+def test_bash_reads_and_ungated_writes_pass(
+  project: Path, command: str
+) -> None:
+  assert bash(project, command, project) is None, command
+
+
+def test_bash_write_to_live_plan_is_refused_even_with_rules_loaded(
+  project: Path,
+) -> None:
+  _load_plan_rules(project)
+  out = bash(project, "sed -i s/a/b/ .plans/a.plan.md", project)
+  assert decision(out) == "deny"
+  assert "Edit or Write" in reason(out)
+
+
+def test_post_tool_records_bash_write_targets_as_edits(project: Path) -> None:
+  command = "cd hpcperfstats && sed -i s/a/b/ x.py > /tmp/log"
+  run_hook(
+    project,
+    "post-tool",
+    {
+      "session_id": SID,
+      "cwd": str(project),
+      "tool_name": "Bash",
+      "tool_input": {"command": command},
+    },
+  )
+  rows = [{k: v for k, v in r.items() if k != "ts"} for r in ledger(project)]
+  assert rows == [
+    {"kind": "bash", "command": command},
+    {"kind": "edit", "path": "hpcperfstats/x.py"},
+  ]
+
+
 GLOB_CASES = (
   ("hpcperfstats/*.py", "hpcperfstats/a.py", True),
   ("hpcperfstats/*.py", "hpcperfstats/sub/a.py", False),

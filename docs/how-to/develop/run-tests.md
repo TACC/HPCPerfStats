@@ -273,12 +273,18 @@ It runs rootless under the hidden `--project` flag; the live run on the deploy h
 
 ### sync_timedb live smoke harness
 
-The host tests of the sync smoke harness (`tests/sync_smoke/`), its fixtures under `tests/sync_smoke/fixtures/` and the wrappers `tests/run_sync_timedb_smoke.sh` and `tests/run_deploy_smoke.sh` are in the default `hpcperfstats` collection; to run only them:
+The host tests of the sync smoke harness (`tests/sync_smoke/`), its fixtures under `tests/sync_smoke/fixtures/`, the shared smoke core (`tests/smoke_core/`), the listend and `update_metrics` harnesses (`tests/listend_smoke/`, `tests/metrics_smoke/`), the shared wrapper library `tests/lib/deploy_smoke_common.sh` and the wrappers `tests/run_sync_timedb_smoke.sh`, `tests/run_daemon_smoke.sh` and `tests/run_deploy_smoke.sh`, and the digest `tests/check_deploy_smoke.sh`, are in the default `hpcperfstats` collection; to run only them:
 
 ```bash
 ../.venv/bin/python3 -m pytest -q -p no:cacheprovider \
   hpcperfstats/tests/test_sync_smoke_*.py \
+  hpcperfstats/tests/test_listend_smoke_*.py \
+  hpcperfstats/tests/test_metrics_smoke_*.py \
+  hpcperfstats/tests/test_smoke_*.py \
   hpcperfstats/tests/test_run_sync_smoke_wrappers.py \
+  hpcperfstats/tests/test_run_daemon_smoke.py \
+  hpcperfstats/tests/test_deploy_smoke_common_sh.py \
+  hpcperfstats/tests/test_check_deploy_smoke.py \
   hpcperfstats/tests/test_rebuild_deploy_smoke.py \
   hpcperfstats/tests/test_sync_timedb_roles.py \
   hpcperfstats/tests/test_sync_timedb_roles_drift.py

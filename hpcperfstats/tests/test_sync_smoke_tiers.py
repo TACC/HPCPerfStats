@@ -20,9 +20,16 @@ from hpcperfstats.tests.sync_smoke_import import fixture_lines
 
 # isort: off
 # sync_smoke resolves only after sync_smoke_import put it on sys.path.
+from smoke_core.checks import (
+  CheckSpec,
+  deploy_kind_tiers,
+  run_checks,
+  select_checks,
+)
+from smoke_core.logparse import daemon_records, parse_lines
 from sync_smoke import components as C
 from sync_smoke import tiers as T
-from sync_smoke.logparse import parse_lines
+from sync_smoke.profile import PROFILE
 # isort: on
 
 BASE = 1796100000.0
@@ -94,7 +101,9 @@ def make_ctx(
   **kw: object,
 ) -> T.TierContext:
   """A TierContext over ``lines`` (window starts at ``started_at``)."""
-  records = T.sync_records(parse_lines(lines))
+  records = daemon_records(
+    parse_lines(lines, PROFILE.line_signatures), PROFILE.name
+  )
   last = records[-1].ts.timestamp() if records else BASE
   return T.TierContext(
     tier=tier,
@@ -159,12 +168,12 @@ def test_every_check_id_is_tested():
 
 
 def test_deploy_kind_tier_selection():
-  assert T.deploy_kind_tiers("full") == ("t0", "t1", "t2")
-  assert T.deploy_kind_tiers("interpreter") == ("t0",)
-  assert T.deploy_kind_tiers("pool") == ("t0", "t1")
-  t0 = {s.id for s in T.select_checks("t0")}
-  t1 = {s.id for s in T.select_checks("t1")}
-  t2 = {s.id for s in T.select_checks("t2")}
+  assert deploy_kind_tiers("full") == ("t0", "t1", "t2")
+  assert deploy_kind_tiers("interpreter") == ("t0",)
+  assert deploy_kind_tiers("pool") == ("t0", "t1")
+  t0 = {s.id for s in select_checks(T.CHECKS, "t0")}
+  t1 = {s.id for s in select_checks(T.CHECKS, "t1")}
+  t2 = {s.id for s in select_checks(T.CHECKS, "t2")}
   assert "SYNC-T0-BOOT-READY" in t0 and "SYNC-T0-BOOT-READY" not in t2
   assert "SYNC-T2-ADVANCE" in t2 and "SYNC-T2-ADVANCE" not in t0
   assert "SYNC-T1-HOT-BAND" in t1 and "SYNC-T1-HOT-BAND" not in t2
@@ -172,8 +181,8 @@ def test_deploy_kind_tier_selection():
 
 
 def test_check_that_raises_is_a_harness_fail():
-  spec = T.CheckSpec("SYNC-T0-ABI", ("t0",), lambda ctx: 1 / 0)
-  out = T.run_checks(make_ctx(), [spec])
+  spec = CheckSpec("SYNC-T0-ABI", ("t0",), lambda ctx: 1 / 0)
+  out = run_checks(make_ctx(), [spec], PROFILE)
   assert [(f.id, f.layer, f.severity) for f in out] == [
     ("SYNC-HARNESS-CHECK-T0-ABI", "harness", "fail")
   ]
@@ -918,6 +927,20 @@ def test_stall_discover():
   other = make_ctx([census(1, busy="append")], end=BASE + 7200)
   assert sev(run(cid, other)) == {"info"}
   assert sev(run(cid, make_ctx([]))) == {"skipped"}
+
+
+def test_stall_discover_records_its_threshold_margin_without_regrading():
+  busy = census(1, busy="discover")
+  seen = line(2, "discover-bg", "queue_orchestrator discover seen=5 ingest=1")
+  spec = next(s for s in T.CHECKS if s.id == "SYNC-STALL-DISCOVER")
+  for end, want in ((None, "info"), (BASE + 7200, "fail")):
+    c = make_ctx([busy, seen], end=end)
+    graded, margin = run_checks(c, [spec], PROFILE)
+    assert (graded.id, graded.severity) == ("SYNC-STALL-DISCOVER", want)
+    assert margin.id == "SYNC-STALL-DISCOVER-MARGIN-DISCOVER-STALL-S"
+    assert margin.tags == ["threshold-margin"]
+    assert margin.expected == C.DISCOVER_STALL_S
+    assert margin.actual == c.end - (BASE + 2)
 
 
 def test_stall_rss_hold():

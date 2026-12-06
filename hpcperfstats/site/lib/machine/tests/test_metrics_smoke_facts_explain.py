@@ -1,0 +1,114 @@
+"""Compose-backed: every metrics_smoke fact template has an index path.
+
+The deploy smoke runs ``tests/metrics_smoke/collect_facts.py`` read-only on
+production ``job_data`` / ``metrics_data``. Each template that names an index
+in ``TEMPLATES`` must read every table through an Index Scan, Index Only Scan
+or Bitmap Heap Scan (the table node of a bitmap index path), so a missing or
+renamed index fails here instead of turning into a sequential scan under the
+collector's statement_timeout.
+``enable_seqscan = off`` makes the planner show the index path it has even on
+the near-empty test database (it cannot invent one that does not exist).
+"""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+CHECKOUT = Path(__file__).resolve().parents[5]
+BUNDLE_LIB = CHECKOUT / "tests" / "lib" / "deploy_smoke_common.sh"
+INDEX_NODES = {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}
+TABLES = {
+  "job_data",
+  "metrics_data",
+  "job_plot_artifact",
+  "job_detail_artifact",
+  "metrics_scheduler_state",
+}
+
+
+def _compose_network() -> bool:
+  return os.environ.get("HPCPERFSTATS_COMPOSE_NETWORK", "").strip().lower() in (
+    "1",
+    "yes",
+    "true",
+  )
+
+
+def _bundle() -> dict[str, Any]:
+  """Exec the ``facts_bundle metrics`` program the wrapper streams."""
+  if not BUNDLE_LIB.is_file():
+    pytest.skip(f"metrics_smoke harness not in this tree: {BUNDLE_LIB}")
+  from hpcperfstats.tests.test_smoke_collector_base import load_bundle
+
+  return vars(load_bundle("metrics"))
+
+
+def _nodes(plan: dict):
+  """Yield every node of an EXPLAIN (FORMAT JSON) plan tree."""
+  yield plan
+  for child in plan.get("Plans", []):
+    yield from _nodes(child)
+
+
+def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
+  """Bind each template with the keys its section builder passes."""
+  from django.utils import timezone
+
+  now = timezone.now()
+  today = timezone.localtime(now).replace(hour=0, minute=0, second=0)
+  w = ns["compute_windows"](now, today, 7.0)
+  window = {"start": w["coverage_start"], "end": w["coverage_end"]}
+  cap = ns["BACKFILL_COUNT_CAP"]
+  return {
+    "fresh_coverage": {"contract": 19, **window},
+    "backfill_null": {"cap": cap},
+    "backfill_below_contract": {"contract": 19, "cap": cap},
+    "backfill_dirty": {},
+    "failed_final": {"reason": "x", **window},
+    "partial_final": {
+      "contract": 19,
+      "cutoff": w["quiescence_cutoff"],
+      "fresh_start": w["fresh_start"],
+      "now": w["now"],
+    },
+    "artifacts": window,
+    "backfill_cursor": {"key": ns["SCHEDULER_CURSOR_KEY"]},
+  }
+
+
+@pytest.mark.skipif(
+  not _compose_network(),
+  reason=(
+    "Requires Docker Compose network (PostgreSQL at host 'db'). "
+    "Run: tests/run_db_pytest_workflow.sh"
+  ),
+)
+@pytest.mark.django_db
+def test_every_indexed_template_plans_index_scans_only() -> None:
+  from django.db import connection
+
+  ns = _bundle()
+  params = _template_params(ns)
+  indexed = {n: t for n, t in ns["TEMPLATES"].items() if t[1] is not None}
+  assert set(indexed) <= set(params), set(indexed) - set(params)
+  failures: list[str] = []
+  with connection.cursor() as cur:
+    cur.execute("SET LOCAL enable_seqscan = off")
+    for name, (sql, index) in indexed.items():
+      cur.execute(f"EXPLAIN (FORMAT JSON) {sql}", params[name])
+      raw = cur.fetchone()[0]
+      plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+      read: dict[str, set[str]] = {}
+      for node in _nodes(plan):
+        rel = node.get("Relation Name")
+        if rel in TABLES:
+          read.setdefault(rel, set()).add(node["Node Type"])
+      if not read:
+        failures.append(f"{name}: reads none of {sorted(TABLES)}")
+      for rel, kinds in read.items():
+        if not kinds <= INDEX_NODES:
+          failures.append(f"{name} ({index}): {rel} via {sorted(kinds)}")
+  assert not failures, "\n".join(failures)

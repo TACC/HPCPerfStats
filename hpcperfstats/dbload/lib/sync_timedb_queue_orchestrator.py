@@ -125,7 +125,6 @@ import contextlib
 import os
 import re
 import signal
-import sys
 import threading
 import time
 import traceback
@@ -139,6 +138,7 @@ from typing import Any
 
 from hpcperfstats.dbload.lib import (
   conf_parser as cfg,
+  daemon_telemetry as tel,
   shutdown_utils as _shutdown_utils,
   sync_timedb_job_discover as jd,
   sync_timedb_job_reconstruct as jr,
@@ -152,6 +152,11 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_worker_memory as worker_memory,
 )
 from hpcperfstats.dbload.lib.archive_compress import compressed_sibling_paths
+from hpcperfstats.dbload.lib.daemon_last_exit import (
+  LastExitRecorder,
+  format_previous_exit_tokens,
+  track_last_exit,
+)
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.process_memory import (
   cgroup_admit_file_cache_ok,
@@ -205,9 +210,8 @@ from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
 from hpcperfstats.dbload.lib.sync_timedb_last_exit import (
-  LastExitRecorder,
-  format_previous_exit_tokens,
-  track_last_exit,
+  SYNC_TIMEDB_LAST_EXIT,
+  exit_code_for,
 )
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   action_required_tag,
@@ -1457,7 +1461,7 @@ def _run_background_discover(
     >>> callable(_run_background_discover)
     True
   """
-  live.note_thread_start("discover-bg")
+  tel.note_thread_start("discover-bg")
   try:
     claim = jq.claim_list_job(
       client,
@@ -1950,7 +1954,7 @@ def _run_integrity_sweep(
   Examples:
     >>> _run_integrity_sweep("/nonexistent", None)
   """
-  live.set_thread_role("integrity-sweep")
+  tel.set_thread_role("integrity-sweep")
   try:
     sealed_integrity_sweep_once(tgz_archive_dir, log_fn=log_fn)
   except Exception as exc:
@@ -3201,7 +3205,7 @@ def _run_day_close_job(
       os.path.join(tgz_archive_dir, f"{day_token}.tar")
     )
   with contextlib.suppress(Exception):
-    live.set_thread_role("day-close")
+    tel.set_thread_role("day-close")
   if _day_close_live_ingest_or_populate(
     job_store,
     tar_path,
@@ -8125,7 +8129,7 @@ def _ingest_coordinator_loop(
     >>> callable(_ingest_coordinator_loop)
     True
   """
-  live.set_thread_role("ingest-coordinator")
+  tel.set_thread_role("ingest-coordinator")
   role = "ingest-coordinator"
   last_reap = time.monotonic()
   last_fill_empty_log = 0.0
@@ -8399,7 +8403,7 @@ def _append_coordinator_loop(
     >>> callable(_append_coordinator_loop)
     True
   """
-  live.set_thread_role("append-coordinator")
+  tel.set_thread_role("append-coordinator")
   role = "append-coordinator"
   last_reap = time.monotonic()
   try:
@@ -8500,7 +8504,7 @@ def _day_close_coordinator_loop(
     >>> callable(_day_close_coordinator_loop)
     True
   """
-  live.set_thread_role("day-close-coordinator")
+  tel.set_thread_role("day-close-coordinator")
   role = "day-close-coordinator"
   last_reap = time.monotonic()
   try:
@@ -8694,7 +8698,7 @@ def _census_health_tokens(directory: str) -> str:
 
   return " ".join(
     (
-      live.census_clock_tokens(),
+      tel.census_clock_tokens(),
       progress.get_progress_state().totals_token(),
       live.coord_idle_token(),
       live.dc_stage_token(),
@@ -8754,7 +8758,7 @@ def _reconstruct_coordinator_loop(
     >>> callable(_reconstruct_coordinator_loop)
     True
   """
-  live.set_thread_role("reconstruct-coordinator")
+  tel.set_thread_role("reconstruct-coordinator")
   role = "reconstruct-coordinator"
   last_census = 0.0
   last_reap = time.monotonic()
@@ -8970,22 +8974,13 @@ def _boot_runtime_tokens() -> str:
     >>> _boot_runtime_tokens().startswith("build=")
     True
   """
-  from hpcperfstats.dbload.lib.python_abi_startup_log import (
-    gil_enabled_runtime,
-  )
+  from hpcperfstats.dbload.lib.daemon_telemetry import runtime_identity_tokens
   from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
     codon_ingest_parse_enabled,
   )
-  from hpcperfstats.site.build_identity import (
-    BUILD_IDENTITY_PATH,
-    read_build_identity,
-  )
 
-  build = read_build_identity(BUILD_IDENTITY_PATH)["commit"] or "unknown"
-  abi = f"cp{sys.version_info.major}{sys.version_info.minor}{sys.abiflags}"
-  gil = gil_enabled_runtime()
   return (
-    f"build={build} abi={abi} gil={'-' if gil is None else int(gil)} "
+    f"{runtime_identity_tokens()} "
     f"codon={'enabled' if codon_ingest_parse_enabled() else 'disabled'}"
   )
 
@@ -9030,7 +9025,7 @@ def _format_boot_ready_line(
   Examples:
     >>> line = _format_boot_ready_line(
     ...   "/a",
-    ...   last_exit=LastExitRecorder("/a"),
+    ...   last_exit=LastExitRecorder("/a", SYNC_TIMEDB_LAST_EXIT),
     ...   pool=3,
     ...   hot_cap=2,
     ...   catchup_cap=1,
@@ -9080,8 +9075,8 @@ def run_sync_timedb_queue_orchestrator(
   poll uses ``sync_pool_poll_timeout_s``. Never calls
   ``run_sync_timedb_supervisor_loop`` or starts ``ArchiveJanitor``. Inside
   the flock it keeps ``.sync_timedb_last_exit.json``
-  (``sync_timedb_last_exit``): ``running`` at boot, ``stopping`` when the
-  main loop first sees the shutdown flag, ``exited`` with code and reason on
+  (``daemon_last_exit`` with ``SYNC_TIMEDB_LAST_EXIT``): ``running`` at
+  boot, ``stopping`` when the main loop first sees the shutdown flag, ``exited`` with code and reason on
   any exit; boot logs one ``boot_ready`` line after boot discover.
 
   Args:
@@ -9118,7 +9113,14 @@ def run_sync_timedb_queue_orchestrator(
   with (
     exclusive_archive_dir_flock(directory, blocking=True),
     track_last_exit(
-      directory, shutdown_requested_fn=shutdown_requested, log_fn=log_fn
+      directory,
+      SYNC_TIMEDB_LAST_EXIT,
+      exit_code_fn=lambda exc, rec: exit_code_for(
+        exc,
+        handlers_installed=rec.handlers_installed,
+        shutdown_requested=shutdown_requested(),
+      ),
+      log_fn=log_fn,
     ) as last_exit,
   ):
     persistence_reset = ensure_persistence_contract(

@@ -1,0 +1,842 @@
+"""metrics_smoke checks: a pass and a fail per check, calibration faults.
+
+Logs are built line by line in the ``[update_metrics:<role>]`` shape the
+pipeline writes, census lines in the ``_ProcessCensus`` group format. The
+calibration regressions feed the shapes pasted from the hpcperfstats01-04
+capture (2026-12-05); every update_metrics fault those pastes showed must
+fail the smoke.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+
+import hpcperfstats.tests.sync_smoke_import  # noqa: F401
+
+# isort: off
+# metrics_smoke resolves only after sync_smoke_import put it on sys.path.
+from smoke_core.checks import run_checks
+from smoke_core.logparse import parse_lines
+from smoke_core.registry import TOO_EARLY_TAG
+from metrics_smoke import checks as K, components as C
+from metrics_smoke.profile import PROFILE
+# isort: on
+
+BASE = datetime(2026, 12, 4, 18, 7, tzinfo=UTC).timestamp()
+HOUR = 3600.0
+BOOT_AT = 90.0
+CONTRACT = 19
+BOOT = (
+  "update_metrics boot_ready pid=7 process_id=ab build=v1 abi=cp314t gil=0"
+  f" mode=continuous contract={CONTRACT} codon=enabled codon_required=1"
+  " pool=32 workers=32 days=7 backfill=on memory_budget_gib=60.0"
+  " previous_exit=clean exit_code=143 exit_reason=shutdown drain_s=1.000"
+  " stall_reason=-"
+)
+CRASHED = BOOT.replace("previous_exit=clean", "previous_exit=crashed")
+ROLES = (*C.REQUIRED_ROLES, *C.POOL_ROLES)
+FAIL_ROW = (
+  "batch_exc:0,per_jid:0,worker:31,persist:0,prewarm:0,failing:31,"
+  "daily:0,backoff_skips:0"
+)
+
+
+def iso(sec: float) -> str:
+  return datetime.fromtimestamp(BASE + sec, tz=UTC).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+  )
+
+
+def ln(sec: float, msg: str, role: str = "main") -> str:
+  return f"{iso(sec)} [update_metrics:{role}] {msg}"
+
+
+def census(sec: float, done: int = 0, **kw: object) -> str:
+  """One census line ``sec`` after BASE; ``kw`` replaces (None drops) tokens."""
+  tokens: dict[str, object] = {
+    "jobs": f"done_1h:10,done:{done},ok:{done},attempted:{done}",
+    "queue": "ready:2,enq:50,deq:48,inflight:4",
+    "strict": "batch:8,calls:10,timeouts:0,avg_ms:3.00",
+    "deferred": "q:0,due:0,quar:0",
+    "batch": "phase:compute,done:3/8,age_s:30.0,idle_s:5.0,total:4",
+    "fail": FAIL_ROW.replace(":31", ":0"),
+    "prewarm": "backlog:0,oldest_s:10.0,backpressure:0,inline:0",
+    "pub_ef": "degraded:0,exc:0,watchdog:0,pending:0",
+    "mem_gib": "handoff:1.0,rss:20.0,est:5.0,meas:4.0,budget:60.0",
+    "gc": "n:100,pause_s:1.00",
+    "backfill": (
+      "v:19,slots:2/6,queued:3,done:100,skipped:0,partial:0,failed_final:0"
+    ),
+    "backfill_db(hourly)": (
+      "dirty:5,stale:1000,awaiting:0,partial_final:0,cursor:2026-08-01"
+    ),
+    "uptime_s": int(sec - BOOT_AT),
+    "census_gap_s": "60.0",
+    "contract": CONTRACT,
+    "pass": "n:3,age_s:100,state:running,listing:open",
+    "idle_s": "producer:5,rescan:10,pub_ef:100",
+    "phaseb": "days_due:0,last_age_s:300,listed:10",
+    "brake": "off",
+    "ready_oldest_s": 5,
+    "pub_ef_age_s": 300,
+    "totals": (
+      f"done:{done},failed:0,prewarm_failed:0,gate_failed:0,"
+      "partial_final:0,stall_exit:0,prewarm_worker_replaced:0"
+    ),
+  }
+  tokens.update(kw)
+  body = " ".join(f"{k}={v}" for k, v in tokens.items() if v is not None)
+  return ln(sec, f"metrics census {body}", "census")
+
+
+def censuses(start: float, end: float, done0: int = 0, **kw) -> list[str]:
+  """Census lines every interval with ``done`` rising by 5 per line."""
+  out, sec, done = [], start, done0
+  while sec < end:
+    out.append(census(sec, done, **kw))
+    sec, done = sec + C.CENSUS_INTERVAL_S, done + 5
+  return out
+
+
+def boot_lines(at: float = BOOT_AT, boot: str = BOOT) -> list[str]:
+  return [
+    ln(at, "update_metrics thread_start role=main"),
+    ln(
+      at, "Metrics absolute pool effective_cores=64 metrics_pool_processes=32"
+    ),
+    ln(at, boot),
+    ln(at, f"metrics scheduler: memory budget bytes={60 * 2**30} base=1 pct=1"),
+    *(
+      ln(at + 1, f"update_metrics thread_start role={r}", r)
+      for r in ROLES
+      if r != "main"
+    ),
+    ln(at + 2, "Candidate iterators ready for 7 day(s); first keyset"),
+    ln(at + 3, "performance rank: reconcile lap 2 done rewritten_total=9"),
+  ]
+
+
+def healthy_t0() -> list[str]:
+  return [*boot_lines(), *censuses(150.0, HOUR)]
+
+
+def facts(
+  *,
+  now: float = HOUR,
+  null: int = 500,
+  cursor_at: str = "2026-12-04T19:00:00+00:00",
+  **sections: object,
+) -> dict:
+  """A collector document with healthy sections; ``sections`` replace."""
+  doc = {
+    "schema_version": 1,
+    "collected_at": BASE + now,
+    "config": {"contract_version": CONTRACT},
+    "fresh_coverage": {
+      "jobs": 100,
+      "with_version": 98,
+      "at_contract": 98,
+      "above_contract": 0,
+      "min_version": CONTRACT,
+      "max_version": CONTRACT,
+    },
+    "backfill": {
+      "cap": 100000,
+      "null": {"n": null, "capped": False},
+      "below_contract": {"n": 100, "capped": False},
+      "dirty": {"n": 5, "oldest": iso(now - HOUR).replace("Z", "+00:00")},
+      "estimate": {
+        "reltuples": 1000000,
+        "null_frac": null / 1e6,
+        "most_common_vals": None,
+        "most_common_freqs": None,
+      },
+    },
+    "failed_final": {"n_rows": 0, "n_jobs": 0},
+    "partial_final": {"fresh_window": 2, "backfill_before_quiescence": 0},
+    "artifacts": {
+      "jobs": 100,
+      "done": 98,
+      "done_with_plot": 98,
+      "done_with_detail": 98,
+    },
+    "backfill_cursor": {
+      "present": True,
+      "value": {"end_time": "2026-08-01", "jid": "1", "version": CONTRACT},
+      "updated_at": cursor_at,
+    },
+    "last_exit": {
+      "present": True,
+      "mtime": BASE,
+      "size": 100,
+      "record": {"state": "running", "process_id": "ab", "pid": 7},
+      "invalid": None,
+    },
+    "errors": [],
+  }
+  doc.update(sections)
+  return doc
+
+
+def ctx(
+  lines: list[str],
+  *,
+  tier: str = "t0",
+  end: float = HOUR,
+  facts_doc: dict | None = None,
+  **kw: object,
+) -> K.TierContext:
+  records = parse_lines(lines, PROFILE.line_signatures)
+  kw.setdefault("log_first", records[0].ts.timestamp() if records else None)
+  return K.TierContext(
+    tier, records, facts_doc or facts(now=end), BASE, BASE + end, **kw
+  )
+
+
+def later(lines: list[str], tier: str = "t1", **kw: object) -> K.TierContext:
+  """A T1/T2 window HOUR..2*HOUR after a healthy T0 (no restart)."""
+  prev_tokens = ctx([census(HOUR - 30, 600)]).census[-1].tokens
+  kw.setdefault(
+    "prev_summary",
+    {
+      "boot": ctx([ln(BOOT_AT, BOOT)]).boot,
+      "telemetry": True,
+      "mode": "continuous",
+      "last_census": {"ts": BASE + HOUR - 30, "tokens": prev_tokens},
+      "rollovers": [],
+    },
+  )
+  kw.setdefault("prev_facts", facts(null=700, cursor_at="2026-12-04T18:30Z"))
+  kw.setdefault("prev_capture_end", BASE + HOUR)
+  kw.setdefault("facts_doc", facts(now=2 * HOUR))
+  return ctx(lines, tier=tier, end=2 * HOUR, **kw)
+
+
+def healthy_later(tier: str = "t1") -> K.TierContext:
+  return later(
+    [
+      *censuses(HOUR + 30, 2 * HOUR, 605),
+      ln(HOUR + 40, "performance rank: reconcile lap 3 done rewritten_total=9"),
+    ],
+    tier,
+  )
+
+
+def dirty_facts(days: int) -> dict:
+  doc = facts(now=2 * HOUR)
+  oldest = datetime.fromtimestamp(BASE + 2 * HOUR - days * 86400, tz=UTC)
+  doc["backfill"]["dirty"] = {"n": 510, "oldest": oldest.isoformat()}
+  return doc
+
+
+def coverage(with_version: int, jobs: int, above: int | None = 0) -> dict:
+  return facts(
+    fresh_coverage={
+      "jobs": jobs,
+      "with_version": with_version,
+      "at_contract": with_version,
+      "above_contract": above,
+      "min_version": 18,
+      "max_version": 18,
+    }
+  )
+
+
+def run(check_id: str, c: K.TierContext):
+  spec = next(s for s in K.CHECKS if s.id == check_id)
+  findings = spec.fn(c)
+  assert [f.id for f in findings] == [check_id]
+  return findings[0]
+
+
+def sev(check_id: str, c: K.TierContext) -> str:
+  return run(check_id, c).severity
+
+
+@pytest.mark.parametrize("spec", K.CHECKS, ids=lambda s: s.id)
+def test_healthy_run_passes_every_check(spec):
+  c = ctx(healthy_t0()) if "t0" in spec.tiers else healthy_later(spec.tiers[-1])
+  f = run(spec.id, c)
+  assert f.severity in ("info", "n/a"), (f.severity, f.message)
+
+
+def test_healthy_t0_grades_every_t0_check_as_a_pass():
+  c0 = ctx(healthy_t0())
+  na = [s.id for s in K.CHECKS if "t0" in s.tiers and sev(s.id, c0) != "info"]
+  assert na == []
+
+
+# One failing (or, for degraded-not-broken signals, warning) window per check.
+CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
+  "METRICS-LOG-WINDOW": ("warn", lambda: ctx([census(1000, 1)])),
+  "METRICS-TELEMETRY": (
+    "warn",
+    lambda: ctx([census(150, 1, uptime_s=None, totals=None)] * 2),
+  ),
+  "METRICS-T0-BOOT-READY": ("fail", lambda: ctx(censuses(150.0, HOUR))),
+  "METRICS-T0-PREVIOUS-EXIT": ("fail", lambda: ctx(boot_lines(boot=CRASHED))),
+  "METRICS-T0-BOOT-CONFIG": (
+    "fail",
+    lambda: ctx(boot_lines(boot=BOOT.replace("pool=32", "pool=8"))),
+  ),
+  "METRICS-T0-ROLES": (
+    "fail",
+    lambda: ctx(
+      [x for x in healthy_t0() if "role=readiness-producer" not in x]
+    ),
+  ),
+  "METRICS-CODON": (
+    "fail",
+    lambda: ctx([ln(10, "codon_metrics status=disabled reason=x required=1")]),
+  ),
+  "METRICS-RESTART": ("fail", lambda: later([ln(HOUR + 10, CRASHED)])),
+  "METRICS-LAST-EXIT-RECORD": (
+    "fail",
+    lambda: ctx(
+      healthy_t0(),
+      facts_doc=facts(
+        last_exit={
+          "present": True,
+          "mtime": BASE,
+          "size": 1,
+          "record": {"state": "exited", "process_id": "ab"},
+          "invalid": None,
+        }
+      ),
+    ),
+  ),
+  "METRICS-CENSUS-ALIVE": (
+    "fail",
+    lambda: ctx([*boot_lines(), census(150, 1), census(900, 2)]),
+  ),
+  "METRICS-TOTALS-RESET": (
+    "fail",
+    lambda: later([census(HOUR + 60, 0, uptime_s=4000)]),
+  ),
+  "METRICS-CENSUS-ERROR": (
+    "warn",
+    lambda: ctx([census(150, 1, census_error="OperationalError:timeout")]),
+  ),
+  "METRICS-PASS-CADENCE": (
+    "fail",
+    lambda: ctx(
+      [
+        *boot_lines(),
+        *censuses(150, HOUR, **{"pass": "n:3,age_s:1,state:idle,listing:-"}),
+      ]
+    ),
+  ),
+  "METRICS-LISTING-PROGRESS": (
+    "fail",
+    lambda: ctx(
+      censuses(150, HOUR, **{"pass": "n:0,age_s:-,state:idle,listing:-"})
+    ),
+  ),
+  "METRICS-LISTING-STALL": (
+    "fail",
+    lambda: ctx(
+      [
+        census(60.0 * i, 600)
+        for i in range(int(C.LISTING_OPEN_FAIL_S / 60) + 5)
+      ],
+      end=C.LISTING_OPEN_FAIL_S + 600,
+    ),
+  ),
+  "METRICS-LISTING-FAILED": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100 + i,
+          "metrics scheduler: listing query failed day=2026-12-01; cooling"
+          " down 60s: canceling statement due to statement timeout",
+        )
+        for i in range(C.LISTING_FAILS_PER_DAY_FAIL)
+      ]
+    ),
+  ),
+  "METRICS-RESCAN": (
+    "fail",
+    lambda: ctx([census(150, 1, idle_s="producer:5,rescan:1200,pub_ef:1")]),
+  ),
+  "METRICS-RESCAN-FAILED": (
+    "warn",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "metrics scheduler: candidate rescan failed day=2026-12-01"
+          " errors_total=3 OperationalError: x",
+        )
+      ]
+    ),
+  ),
+  "METRICS-PRODUCER": (
+    "fail",
+    lambda: ctx([census(150, 1, idle_s="producer:1200,rescan:1,pub_ef:1")]),
+  ),
+  "METRICS-READINESS-DEGRADED": (
+    "warn",
+    lambda: ctx(
+      [
+        census(150 + 60 * i, i, deferred=f"q:{i},due:0,quar:{i}")
+        for i in range(C.QUARANTINE_RISING_LINES + 1)
+      ]
+    ),
+  ),
+  "METRICS-ADMISSION": (
+    "fail",
+    lambda: ctx(censuses(150, HOUR, queue="ready:9,enq:9,deq:0,inflight:0")),
+  ),
+  "METRICS-COMPUTE": (
+    "fail",
+    lambda: ctx([census(150 + 60 * i, 7) for i in range(C.COMPLETED_WINDOW)]),
+  ),
+  "METRICS-FAILING": ("fail", lambda: ctx([census(150, 0, fail=FAIL_ROW)])),
+  "METRICS-DB-UNAVAILABLE": (
+    "fail",
+    lambda: ctx(
+      [ln(100, "run_with_db_retry: database unavailable, exiting: x")]
+    ),
+  ),
+  "METRICS-STALL-EXIT": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "metrics scheduler: stall exit triggered (stall_reason=x);"
+          " exiting for supervisor restart.",
+        )
+      ]
+    ),
+  ),
+  "METRICS-FRESH-COVERAGE": (
+    "fail",
+    lambda: later([], facts_doc=coverage(1, 10)),
+  ),
+  "METRICS-PREWARM": (
+    "fail",
+    lambda: ctx(
+      [census(150, 1, prewarm="backlog:3,oldest_s:1200.0,backpressure:0")]
+    ),
+  ),
+  "METRICS-PREWARM-KILLED": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "plot artifact prewarm failed: prewarm worker exceeded 900s"
+          " jid=123; killed",
+          "metrics-pool",
+        )
+      ]
+    ),
+  ),
+  "METRICS-ARTIFACTS": (
+    "fail",
+    lambda: later(
+      [],
+      facts_doc=facts(
+        artifacts={
+          "jobs": 100,
+          "done": 100,
+          "done_with_plot": 50,
+          "done_with_detail": 100,
+        }
+      ),
+    ),
+  ),
+  "METRICS-COMPLETIONS": (
+    "fail",
+    lambda: ctx(censuses(150, HOUR, jobs="done_1h:0,done:0,ok:0,attempted:0")),
+  ),
+  "METRICS-PHASE-B": (
+    "fail",
+    lambda: later(
+      [census(HOUR + 60, 600, phaseb="days_due:3,last_age_s:9000,listed:10")]
+    ),
+  ),
+  "METRICS-BACKFILL-PROGRESS": (
+    "fail",
+    lambda: later(
+      censuses(HOUR + 30, 2 * HOUR, 605),
+      facts_doc=facts(null=700, now=2 * HOUR),
+    ),
+  ),
+  "METRICS-BACKFILL-SLOTS": (
+    "fail",
+    lambda: later(
+      censuses(
+        HOUR + 30,
+        2 * HOUR,
+        605,
+        backfill="v:19,slots:0/6,queued:0,done:0",
+      )
+    ),
+  ),
+  "METRICS-BACKFILL-CURSOR": (
+    "fail",
+    lambda: later(
+      [], prev_facts=facts(null=700), facts_doc=facts(null=600, now=2 * HOUR)
+    ),
+  ),
+  "METRICS-BACKFILL-FAILED-FINAL": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "ACTION_REQUIRED kind=backfill_failed_final metrics scheduler:"
+          " jid=42 failed 5 times; retrying daily (last=worker x)",
+        )
+      ]
+    ),
+  ),
+  "METRICS-PARTIAL-FINAL": (
+    "fail",
+    lambda: later(
+      [],
+      tier="t2",
+      facts_doc=facts(
+        partial_final={"fresh_window": 2, "backfill_before_quiescence": 4}
+      ),
+    ),
+  ),
+  "METRICS-DIRTY-STALE": ("fail", lambda: later([], facts_doc=dirty_facts(2))),
+  "METRICS-PUB-EF": (
+    "fail",
+    lambda: ctx([*boot_lines(), census(150, 1, pub_ef_age_s=9000)]),
+  ),
+  "METRICS-PUB-EF-DEGRADED": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "ACTION_REQUIRED kind=pub_ef_degraded metrics scheduler: WARNING"
+          " /pub/ EF refresh degraded consecutive=2 degraded_total=2 stats={}",
+          "public-ef-refresh",
+        )
+      ]
+    ),
+  ),
+  "METRICS-ROLLOVER": (
+    "fail",
+    lambda: later(
+      [
+        ln(HOUR + 10, "metrics scheduler: window_rollover today=2026-12-05"),
+        ln(HOUR + 20, "metrics scheduler: window_rollover today=2026-12-05"),
+      ],
+      tier="t2",
+    ),
+  ),
+  "METRICS-GC-MEMORY": (
+    "warn",
+    lambda: ctx([census(1000, 1, gc="n:9,pause_s:200.00")]),
+  ),
+  "METRICS-PERF-RANK": (
+    "warn",
+    lambda: ctx(
+      [ln(200, "performance rank: jid=42 rank refresh failed, skipped: x")]
+    ),
+  ),
+  "METRICS-ERRORS": (
+    "warn",
+    lambda: ctx([ln(100, "ERROR something unexpected 42 happened")]),
+  ),
+}
+
+
+def test_every_check_has_a_failing_case():
+  assert set(CASES) == set(K.CHECK_IDS)
+
+
+@pytest.mark.parametrize("check_id", sorted(CASES))
+def test_failing_case(check_id):
+  want, build = CASES[check_id]
+  f = run(check_id, build())
+  assert f.severity == want, f.message
+
+
+def test_gc_memory_warns_on_rss_over_budget():
+  rss = "handoff:1.0,rss:90.0,est:5.0,meas:4.0,budget:60.0"
+  assert sev("METRICS-GC-MEMORY", ctx([census(1000, 1, mem_gib=rss)])) == "warn"
+
+
+def test_errors_folds_digits_into_one_class():
+  c = ctx(
+    [ln(100 + i, f"ERROR something unexpected {i} happened") for i in (1, 2)]
+  )
+  f = run("METRICS-ERRORS", c)
+  assert list(f.actual.values()) == [2]
+
+
+def test_errors_ignores_lines_another_check_grades():
+  c = ctx(
+    [ln(100, "ERROR run_with_db_retry: database unavailable, exiting: x")]
+  )
+  assert sev("METRICS-ERRORS", c) == "info"
+
+
+def test_old_image_without_telemetry_skips_its_checks_but_grades_faults():
+  c = ctx([census(150, 1, uptime_s=None, totals=None, fail=FAIL_ROW)] * 3)
+  assert sev("METRICS-TELEMETRY", c) == "warn"
+  assert sev("METRICS-T0-ROLES", c) == "skipped"
+  assert sev("METRICS-TOTALS-RESET", c) == "skipped"
+  assert sev("METRICS-FAILING", c) == "fail"
+
+
+def test_too_early_t0_is_skipped_tagged_too_early():
+  f = run("METRICS-CENSUS-ALIVE", ctx([], end=60.0))
+  assert f.severity == "skipped" and TOO_EARLY_TAG in f.tags
+
+
+def test_strict_date_mode_makes_continuous_checks_na():
+  c = ctx([ln(100, "Finished metrics scheduler mode=strict_date: processed=3")])
+  assert c.mode == "strict_date"
+  f = run("METRICS-PASS-CADENCE", c)
+  assert f.severity == "n/a" and "strict_date" in f.message
+
+
+def test_skipped_facts_section_is_skipped_with_its_reason():
+  c = later([], facts_doc=facts(fresh_coverage={"skipped": "db down"}))
+  f = run("METRICS-FRESH-COVERAGE", c)
+  assert f.severity == "skipped" and "db down" in f.message
+
+
+@pytest.mark.parametrize(
+  "check_id",
+  [
+    "METRICS-FRESH-COVERAGE",
+    "METRICS-ARTIFACTS",
+    "METRICS-BACKFILL-PROGRESS",
+    "METRICS-DIRTY-STALE",
+    "METRICS-BACKFILL-CURSOR",
+    "METRICS-PARTIAL-FINAL",
+    "METRICS-LAST-EXIT-RECORD",
+  ],
+)
+def test_missing_facts_are_skipped_never_pass(check_id):
+  records = parse_lines([census(HOUR + 60, 600)], PROFILE.line_signatures)
+  c = K.TierContext(
+    "t2",
+    records,
+    None,
+    BASE,
+    BASE + 2 * HOUR,
+    prev_summary={"boot": ctx([ln(BOOT_AT, BOOT)]).boot, "telemetry": True},
+  )
+  assert sev(check_id, c) == "skipped"
+
+
+def _capped(null_frac: float, now: float) -> dict:
+  doc = facts(now=now, null=100000)
+  doc["backfill"]["null"]["capped"] = True
+  doc["backfill"]["estimate"]["null_frac"] = null_frac
+  return doc
+
+
+def test_backfill_progress_compares_capped_counts_by_planner_estimate():
+  lines = censuses(HOUR + 30, 2 * HOUR, 605)
+  c = later(
+    lines, facts_doc=_capped(0.29, 2 * HOUR), prev_facts=_capped(0.30, HOUR)
+  )
+  f = run("METRICS-BACKFILL-PROGRESS", c)
+  assert f.severity == "info" and "planner estimate" in f.message
+  c = later(
+    lines, facts_doc=_capped(0.29, 2 * HOUR), prev_facts=_capped(0.29, HOUR)
+  )
+  assert sev("METRICS-BACKFILL-PROGRESS", c) == "fail"
+
+
+def test_backfill_progress_flat_with_full_slots_is_not_a_fail():
+  full = "v:19,slots:6/6,queued:9,done:1"
+  c = later(
+    censuses(HOUR + 30, 2 * HOUR, 605, backfill=full),
+    facts_doc=facts(null=700, now=2 * HOUR),
+  )
+  assert sev("METRICS-BACKFILL-PROGRESS", c) == "info"
+
+
+def test_backfill_cursor_absent_in_both_tiers_is_na():
+  gone = {"present": False, "value": None, "updated_at": None}
+  c = later(
+    [],
+    prev_facts=facts(backfill_cursor=gone),
+    facts_doc=facts(now=2 * HOUR, backfill_cursor=gone),
+  )
+  assert sev("METRICS-BACKFILL-CURSOR", c) == "n/a"
+
+
+def test_restart_after_clean_shutdown_only_warns():
+  assert sev("METRICS-RESTART", later([ln(HOUR + 10, BOOT)])) == "warn"
+
+
+def test_totals_fall_with_a_boot_ready_between_is_a_restart_not_a_reset():
+  c = later([ln(HOUR + 10, BOOT), census(HOUR + 60, 0, uptime_s=10)])
+  assert sev("METRICS-TOTALS-RESET", c) == "info"
+
+
+def test_fresh_coverage_between_bands_warns():
+  assert sev(
+    "METRICS-FRESH-COVERAGE", later([], facts_doc=coverage(90, 100))
+  ) == ("warn")
+
+
+def test_fresh_coverage_records_both_band_margins_without_regrading():
+  c = later([], facts_doc=coverage(90, 100))
+  spec = next(s for s in K.CHECKS if s.id == "METRICS-FRESH-COVERAGE")
+  graded, *margins = run_checks(c, [spec], PROFILE)
+  assert (graded.id, graded.severity) == ("METRICS-FRESH-COVERAGE", "warn")
+  got = {f.id: (f.actual, f.expected, f.tags) for f in margins}
+  tag = ["threshold-margin"]
+  assert got == {
+    "METRICS-FRESH-COVERAGE-MARGIN-Q2-WARN-PCT": (90.0, C.Q2_WARN_PCT, tag),
+    "METRICS-FRESH-COVERAGE-MARGIN-Q2-FAIL-PCT": (90.0, C.Q2_FAIL_PCT, tag),
+  }
+
+
+def test_fresh_coverage_above_contract_fails():
+  c = later([], facts_doc=coverage(10, 10, above=1))
+  assert sev("METRICS-FRESH-COVERAGE", c) == "fail"
+
+
+def test_calibration_row8_db_unavailable_storm_fails():
+  lines = [
+    ln(
+      100 + i,
+      "run_with_db_retry: database unavailable, exiting: server closed the"
+      " connection unexpectedly",
+      "metrics-pool",
+    )
+    for i in range(234)
+  ]
+  f = run("METRICS-DB-UNAVAILABLE", ctx(lines))
+  assert f.severity == "fail" and f.actual == {"count": 234}
+
+
+@pytest.mark.parametrize("prefix", ["", "ACTION_REQUIRED kind=stall_exit "])
+def test_calibration_row8_stall_exit_fails(prefix):
+  lines = [
+    ln(
+      100 + i,
+      f"{prefix}metrics scheduler: stall exit triggered"
+      " (stall_reason=compute_all_failed); exiting for supervisor restart.",
+    )
+    for i in range(3)
+  ]
+  f = run("METRICS-STALL-EXIT", ctx(lines))
+  assert f.severity == "fail" and f.actual == {"compute_all_failed": 3}
+
+
+def test_calibration_census_stall_exit_total_fails_without_the_line():
+  totals = (
+    "done:0,failed:0,prewarm_failed:0,gate_failed:0,partial_final:0,"
+    "stall_exit:1,prewarm_worker_replaced:0"
+  )
+  c = ctx([census(150, 0, totals=totals)])
+  assert sev("METRICS-STALL-EXIT", c) == "fail"
+
+
+def test_calibration_row8_failing_31_with_done_0_fails():
+  f = run("METRICS-FAILING", ctx([census(150, 0, fail=FAIL_ROW)]))
+  assert f.severity == "fail" and "31" in f.message
+
+
+@pytest.mark.parametrize(
+  ("boot", "want"),
+  [
+    (CRASHED, "fail"),
+    (
+      BOOT.replace(
+        "exit_code=143 exit_reason=shutdown",
+        "exit_code=1 exit_reason=stall_exit",
+      ),
+      "fail",
+    ),
+    (
+      BOOT.replace(
+        "exit_code=143 exit_reason=shutdown",
+        "exit_code=2 exit_reason=db_unavailable",
+      ),
+      "fail",
+    ),
+    (BOOT.replace("previous_exit=clean", "previous_exit=drain_killed"), "warn"),
+  ],
+)
+def test_calibration_row8_unclean_restart_between_tiers_is_flagged(boot, want):
+  assert sev("METRICS-RESTART", later([ln(HOUR + 10, boot)])) == want
+
+
+def test_calibration_restart_without_boot_ready_fails():
+  c = later([census(HOUR + 60, 0)], restarted="census uptime_s fell")
+  assert sev("METRICS-RESTART", c) == "fail"
+
+
+def test_calibration_row7_census_totals_reset_without_boot_fails():
+  lines = [census(HOUR + 60, 700), census(HOUR + 120, 0, uptime_s=30)]
+  assert sev("METRICS-TOTALS-RESET", later(lines)) == "fail"
+
+
+def test_calibration_row8_prewarm_kills_fail():
+  lines = [
+    ln(
+      100 + i,
+      "plot artifact prewarm failed: prewarm worker exceeded 900s"
+      f" jid={1000 + i}; killed",
+      "metrics-pool",
+    )
+    for i in range(33)
+  ]
+  f = run("METRICS-PREWARM-KILLED", ctx(lines))
+  assert f.severity == "fail" and f.actual["killed_jobs"] == 33
+
+
+@pytest.mark.parametrize(
+  ("with_version", "jobs"),
+  [(1875, 2922), (1230, 1894), (1087, 2013), (1103, 1752)],
+)
+def test_calibration_row13_fresh_coverage_fails_on_every_site(
+  with_version, jobs
+):
+  c = later([], facts_doc=coverage(with_version, jobs, above=None))
+  assert sev("METRICS-FRESH-COVERAGE", c) == "fail"
+
+
+@pytest.mark.parametrize("days", [28, 30, 35])
+def test_calibration_row15_month_old_dirty_fails(days):
+  c = later([], facts_doc=dirty_facts(days))
+  assert sev("METRICS-DIRTY-STALE", c) == "fail"
+
+
+def test_calibration_row16_cursor_not_advancing_fails():
+  stuck = {
+    "present": True,
+    "value": {"end_time": "2026-08-01", "jid": "9", "version": 18},
+    "updated_at": "2026-12-03T11:01:00+00:00",
+  }
+  c = later(
+    censuses(HOUR + 30, 2 * HOUR, 605),
+    prev_facts=facts(backfill_cursor=stuck),
+    facts_doc=facts(now=2 * HOUR, backfill_cursor=stuck),
+  )
+  assert sev("METRICS-BACKFILL-CURSOR", c) == "fail"
+
+
+def test_calibration_row14_null_not_falling_with_free_slots_fails():
+  slots = "v:19,slots:3/6,queued:0,done:0"
+  c = later(
+    censuses(HOUR + 30, 2 * HOUR, 605, backfill=slots),
+    prev_facts=facts(null=3080000),
+    facts_doc=facts(now=2 * HOUR, null=3080000),
+  )
+  assert sev("METRICS-BACKFILL-PROGRESS", c) == "fail"
+
+
+def test_no_known_issue_absorbs_a_calibration_fault():
+  assert C.KNOWN_ISSUES == ()

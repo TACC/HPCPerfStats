@@ -149,6 +149,55 @@ Wrapper exit codes:
 | 2    | Any `fail`                                                                                                     |
 | 3    | Harness error: refusal, lock busy, image build, preflight, login, coverage gate, database unreachable, timeout |
 
+## Check the deploy smoke and get help from Claude
+
+`tests/check_deploy_smoke.sh` turns every part (site, sync, listend, metrics) of every tier of one deploy smoke into one bounded text that you paste into Claude.
+Run it after T2, or at any time to see the state so far.
+
+To get the digest:
+
+1. As root, from the checkout base directory, run:
+
+   ```bash
+   tests/check_deploy_smoke.sh
+   ```
+
+2. Paste the whole output into Claude and ask it to diagnose the deploy.
+
+3. Send Claude the files the `Send Claude next` section lists when it asks for them.
+
+The digest covers the newest deploy under `test_runs/deploy_smoke/`; `--deploy-id <DEPLOY_ID>` picks another.
+It writes `test_runs/deploy_smoke/<DEPLOY_ID>/digest.md` (mode 0600, always complete) and prints it cut at 400 lines or 40 KB; `--full` prints all of it.
+`--report-dir <DIR>` digests one `<part>_t<N>` report directory on its own and writes nothing.
+
+The digest holds, in order:
+
+1. A header: deploy id, image, deploy kind, pipeline `StartedAt`, checkout commit, digest time, suite exit and digest exit, then `Harness problems` when a report is missing or unreadable.
+2. `Tiers`: each tier's status (done, scheduled, running, running-stale, overdue, superseded, skipped), its due time and each part's exit or skip reason.
+3. `Scheduler`: the timers and the filtered journal of the tier units, for tiers not done.
+4. `Findings`: every fail, warn and skipped finding of every part, worst first, grouped by part and id across tiers, with its message, actual and expected values, components, `doc:` section and a log excerpt; info findings only as counts, except threshold margins within 20 % of their limit.
+5. `Coverage`, then `Trends` (T0 -> T1 -> T2 of each part).
+6. `Containers now`: state, start time and restart count of the stack containers.
+7. `Send Claude next`: the report and excerpt paths, and the paste blocks from the reports.
+
+The renderer runs in a one-shot container with no network on the running pipeline image, else on the deploy's recorded pipeline image.
+When neither runs, the digest falls back to `suite.md`, the head of each part's `report.md` and the host facts under a `renderer unavailable` header, and exits 3.
+
+The last line is `deploy-smoke-digest: exit=<N> deploy_id=<DEPLOY_ID> digest=<PATH>`:
+
+| Code | Meaning                                                          |
+| ---- | ---------------------------------------------------------------- |
+| 0    | Pass, or no deploy smoke runs yet (`deploy_id=none`)             |
+| 1    | Any warn or skipped finding, or an overdue or running-stale tier |
+| 2    | Any fail                                                         |
+| 3    | Harness error, an unreadable report, or the renderer unavailable |
+
+With `--report-dir` the exit is that report's exit code.
+
+The deploy suite also renders `digest.md` by itself: after a tier, when no tier of the deploy is still scheduled or running (after T2 for the default deploy kind), `tests/run_deploy_smoke.sh` runs `tests/check_deploy_smoke.sh` and keeps its output in `digest.log` beside it.
+A failed render logs one `WARN HARNESS-DIGEST` line and leaves the tier exit unchanged.
+`tests/run_deploy_smoke.sh --status` prints the digest path last, or the command to render it when none exists yet.
+
 ## Verify the result
 
 ```bash
@@ -177,3 +226,6 @@ Expect a last wrapper line with `exit=0` (or `exit=1` with documented warns) and
 - [Security posture](../../reference/security-posture.md)
 - [Test layout](../../reference/test-layout.md#deployed-site-smoke)
 - [Upgrade the stack](upgrade-the-stack.md)
+- [Verify sync_timedb after a deploy](verify-sync-timedb.md)
+- [Verify listend after a deploy](verify-listend.md)
+- [Verify update_metrics after a deploy](verify-update-metrics.md)

@@ -30,10 +30,10 @@ from django.db import close_old_connections, connections
 from django.db.backends.signals import connection_created
 from django.db.utils import OperationalError
 
+from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 from hpcperfstats.dbload.lib.process_title import (
   current_libpq_application_name,
 )
-from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
 
 T = TypeVar("T")
 R = TypeVar("R")

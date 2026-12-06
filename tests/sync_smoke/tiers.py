@@ -8,20 +8,17 @@ severity ``info`` tagged ``pass``. Multi-item checks
 (``SYNC-COORD-IDLE-<role>``, ``SYNC-STAGE-STUCK-<stage>``, ...) emit one
 finding per bad item plus one aggregate finding whose ``covers`` lists the
 components they evaluated; findings left without ``covers`` get the
-registry's components for their id (``components.attach_covers``).
+registry's components for their id (``smoke_core.registry.attach_covers``).
 
-``CHECKS`` lists every check with the tiers that run it; ``select_checks``
-picks a tier's checks and ``deploy_kind_tiers`` the tiers a deploy kind
-schedules (``DEPLOY_KINDS``; interpreter-only and pool redeploys run fewer).
+``CHECKS`` lists every check with the tiers that run it; the shared driver
+(``smoke_core.checks.select_checks``) picks a tier's checks. The
+``TierContext`` here extends ``smoke_core.checks.TierContext`` with the
+sync_timedb views (Group E indicators, queues, age-eligible days).
 
 Stdlib only: the analyzer runs it in the pipeline image.
 
 Attributes:
-  PASS_TAG (str): Tag that marks a passing ``info`` finding.
-  ALL_TIERS (tuple[str, ...]): Every tier.
   T12 (tuple[str, ...]): T1 and T2.
-  DEPLOY_KINDS (dict[str, tuple[str, ...]]): Deploy kind to tiers run.
-  EVIDENCE_LINES (int): Log lines kept in a finding's ``body_excerpt``.
   SUPERVISOR_STOPWAITSECS (int): supervisord ``stopwaitsecs`` for
     sync_timedb (named in a ``drain_killed`` finding).
   PODMAN_STOP_TIMEOUT_S (int): Container stop timeout of a plain
@@ -52,12 +49,26 @@ import itertools
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from typing import Any
 
-from site_smoke.finding import Finding, log_window_around
+from site_smoke.finding import Finding
+from smoke_core import checks as core
+from smoke_core.checks import (
+  CheckSpec,
+  finding,
+  kv_list,
+  num,
+  pair,
+  section,
+  section_why,
+  too_few,
+  ts,
+)
+from smoke_core.logparse import Record
+from smoke_core.registry import components_for_check, normalize_id
+from smoke_core.signature import TIERS
 
 from sync_smoke import components as C
 from sync_smoke.invariants import (
@@ -65,18 +76,10 @@ from sync_smoke.invariants import (
   InvariantContext,
   check_invariants,
 )
-from sync_smoke.logparse import Record
-from sync_smoke.signatures import SIGNATURES, Signature
+from sync_smoke.profile import PROFILE
+from sync_smoke.signatures import SD, SIGNATURES, VD, Signature
 
-PASS_TAG = "pass"
-ALL_TIERS = ("t0", "t1", "t2")
 T12 = ("t1", "t2")
-DEPLOY_KINDS = {
-  "full": ALL_TIERS,
-  "interpreter": ("t0",),
-  "pool": ("t0", "t1"),
-}
-EVIDENCE_LINES = 8
 SUPERVISOR_STOPWAITSECS = 130
 PODMAN_STOP_TIMEOUT_S = 10
 PY314T_RE = re.compile(r"3\.?14t")
@@ -120,151 +123,14 @@ REAPED_RE = re.compile(r"queue_orchestrator reaped kind=\S+ count=(\d+)")
 SIG: dict[str, Signature] = {s.id: s for s in SIGNATURES}
 
 
-@dataclass(frozen=True)
-class CheckSpec:
-  """One Group C check and the tiers that run it.
+class TierContext(core.TierContext):
+  """``smoke_core.checks.TierContext`` plus the sync_timedb window views.
 
-  Attributes:
-    id (str): Check id (finding ids start with it).
-    tiers (tuple[str, ...]): Tiers that run it.
-    fn (Callable[[TierContext], list[Finding]]): The check.
+  The shared base holds the tier inputs and the record views (by kind, by
+  signature, census, status, ``boot_ready`` tokens, window start, census
+  baseline); this class adds the Group E indicators, the log gap at the
+  window start, queue movement, busy job kinds and age-eligible days.
   """
-
-  id: str
-  tiers: tuple[str, ...]
-  fn: Callable[[TierContext], list[Finding]]
-
-
-@dataclass
-class TierContext:
-  """Everything one tier's checks read.
-
-  Attributes:
-    tier (str): ``t0``, ``t1`` or ``t2``.
-    records (list[Record]): Parsed sync_timedb lines of the window, in
-      order (other daemons' lines removed).
-    facts (dict | None): Facts document, or None when collection failed.
-    started_at (float): Pipeline container StartedAt (unix).
-    end (float): Log capture end (unix); "now" for idle measurements.
-    deploy_kind (str): ``full``, ``interpreter`` or ``pool``.
-    deploy_id (str): Deploy id.
-    now_flag (bool): ``--now`` skipped the T0 start delay.
-    web_build (str | None): Commit from the web ``build_identity.json``.
-    prev_summary (dict | None): Previous tier ``summary.json``.
-    prev_facts (dict | None): Previous tier facts.
-    prev_capture_end (float | None): Previous tier log capture end.
-    restarted (str | None): Why the pipeline restarted since the previous
-      tier (the tier rebaselines), else None.
-    log_first (float | None): First timestamp of the whole captured log.
-  """
-
-  tier: str
-  records: list[Record]
-  facts: dict | None
-  started_at: float
-  end: float
-  deploy_kind: str = "full"
-  deploy_id: str = ""
-  now_flag: bool = False
-  web_build: str | None = None
-  prev_summary: dict | None = None
-  prev_facts: dict | None = None
-  prev_capture_end: float | None = None
-  restarted: str | None = None
-  log_first: float | None = None
-  _cache: dict = field(default_factory=dict, repr=False)
-
-  def of_kind(self, kind: str) -> list[Record]:
-    """Return the window's records of one ``Record.kind``.
-
-    Args:
-      kind (str): Record kind (``census``, ``status``, ...).
-
-    Returns:
-      list[Record]: Matching records in log order.
-
-    Examples:
-      >>> ctx(records=[]).of_kind("census")  # doctest: +SKIP
-      []
-    """
-    if kind not in self._cache:
-      self._cache[kind] = [r for r in self.records if r.kind == kind]
-    return self._cache[kind]
-
-  def with_sig(self, sig_id: str) -> list[Record]:
-    """Return the window's records that matched one signature.
-
-    Args:
-      sig_id (str): ``signatures`` id.
-
-    Returns:
-      list[Record]: Matching records in log order.
-
-    Examples:
-      >>> ctx(records=[]).with_sig("CENSUS")  # doctest: +SKIP
-      []
-    """
-    key = f"sig:{sig_id}"
-    if key not in self._cache:
-      self._cache[key] = [r for r in self.records if sig_id in r.sig_ids]
-    return self._cache[key]
-
-  @property
-  def census(self) -> list[Record]:
-    """Return the window's census lines.
-
-    Returns:
-      list[Record]: Census records in order.
-
-    Examples:
-      >>> ctx(records=[]).census  # doctest: +SKIP
-      []
-    """
-    return self.of_kind("census")
-
-  @property
-  def status(self) -> list[Record]:
-    """Return the window's ``STATUS_INTERVAL_S`` status lines.
-
-    Returns:
-      list[Record]: Status records in order.
-
-    Examples:
-      >>> ctx(records=[]).status  # doctest: +SKIP
-      []
-    """
-    return self.of_kind("status")
-
-  @cached_property
-  def boot_record(self) -> Record | None:
-    """Return the newest E1 ``boot_ready`` line of the window.
-
-    Returns:
-      Record | None: The record, or None.
-
-    Examples:
-      >>> ctx(records=[]).boot_record is None  # doctest: +SKIP
-      True
-    """
-    boots = self.of_kind("boot_ready")
-    return boots[-1] if boots else None
-
-  @cached_property
-  def boot(self) -> dict[str, str]:
-    """Return E1 tokens from this window, else from the previous tier.
-
-    Returns:
-      dict[str, str]: ``boot_ready`` tokens; empty when unknown.
-
-    Examples:
-      >>> ctx(records=[]).boot  # doctest: +SKIP
-      {}
-    """
-    if self.boot_record is not None:
-      return dict(self.boot_record.tokens)
-    if self.prev_summary and not self.restarted:
-      return dict(self.prev_summary.get("boot") or {})
-    return {}
 
   @cached_property
   def indicators(self) -> dict[str, bool]:
@@ -300,21 +166,6 @@ class TierContext:
     return any(self.indicators.values()) or prev
 
   @cached_property
-  def window_start(self) -> float:
-    """Return the unix time the window's log capture starts at.
-
-    Returns:
-      float: Previous tier capture end (T1/T2), else StartedAt.
-
-    Examples:
-      >>> ctx(records=[], started_at=5.0).window_start  # doctest: +SKIP
-      5.0
-    """
-    if self.tier != "t0" and self.prev_capture_end is not None:
-      return self.prev_capture_end
-    return self.started_at
-
-  @cached_property
   def window_gap_s(self) -> float | None:
     """Return how much log is missing at the window start, if any.
 
@@ -329,25 +180,6 @@ class TierContext:
       return None
     gap = self.log_first - self.window_start
     return gap if gap > C.LOG_WINDOW_SLACK_S else None
-
-  @cached_property
-  def baseline_census(self) -> dict[str, str] | None:
-    """Return the census tokens that in-memory counters diff against.
-
-    Returns:
-      dict[str, str] | None: The previous tier's newest census unless the
-      pipeline restarted (then this window's first census, when the window
-      has a later one to compare), or None.
-
-    Examples:
-      >>> ctx(records=[]).baseline_census is None  # doctest: +SKIP
-      True
-    """
-    if self.prev_summary and not self.restarted:
-      last = self.prev_summary.get("last_census")
-      if last:
-        return dict(last.get("tokens") or {})
-    return dict(self.census[0].tokens) if len(self.census) >= 2 else None
 
   @cached_property
   def queues_changing(self) -> bool | None:
@@ -386,7 +218,7 @@ class TierContext:
     after = [r.tokens for r in self.census if r.ts.timestamp() > since]
     return any(
       a.get(k) != b.get(k)
-      for a, b in zip(after, after[1:], strict=False)
+      for a, b in itertools.pairwise(after)
       for k in C.JOB_KINDS
     )
 
@@ -437,134 +269,6 @@ class TierContext:
     return None, "no E4 days_age_eligible and no facts daily_archive"
 
 
-def sync_records(records: Iterable[Record]) -> list[Record]:
-  """Keep sync_timedb lines: its prefix, or a prefix-less module logger line.
-
-  Other daemons in the pipeline container (``listend``, ``update_metrics``)
-  log with their own prefix; traceback continuation lines name no module.
-
-  Args:
-    records (Iterable[Record]): Parsed log records.
-
-  Returns:
-    list[Record]: Records of ``[sync_timedb:...]`` lines and prefix-less
-    lines that mention ``sync_timedb`` (``ERROR:hpcperfstats.dbload.lib.
-    sync_timedb_codon_bridge:...``).
-
-  Examples:
-    >>> sync_records([])
-    []
-  """
-  return [
-    r
-    for r in records
-    if r.script == "sync_timedb"
-    or (r.script is None and "sync_timedb" in r.message)
-  ]
-
-
-def num(value: Any) -> float | None:
-  """Parse a token value as a number; None for ``-``, empty or junk.
-
-  Args:
-    value (Any): Token value.
-
-  Returns:
-    float | None: Parsed number.
-
-  Examples:
-    >>> (num("12"), num("-"), num(None))
-    (12.0, None, None)
-  """
-  try:
-    return float(value)
-  except TypeError, ValueError:
-    return None
-
-
-def pair(value: str | None) -> tuple[int, int] | None:
-  """Parse an ``<inflight>/<queued>`` token.
-
-  Args:
-    value (str | None): Token value such as ``3/0``.
-
-  Returns:
-    tuple[int, int] | None: ``(inflight, queued)``, or None.
-
-  Examples:
-    >>> pair("1711/323"), pair("x")
-    ((1711, 323), None)
-  """
-  try:
-    a, b = (value or "").split("/")[:2]
-    return int(a), int(b)
-  except ValueError:
-    return None
-
-
-def kv_list(value: str | None) -> dict[str, str]:
-  """Parse ``a:1,b:2`` into ``{"a": "1", "b": "2"}``.
-
-  Args:
-    value (str | None): Token value.
-
-  Returns:
-    dict[str, str]: Parsed pairs (items without ``:`` are skipped).
-
-  Examples:
-    >>> kv_list("ingest:1,append:0")
-    {'ingest': '1', 'append': '0'}
-  """
-  out: dict[str, str] = {}
-  for item in (value or "").split(","):
-    key, sep, val = item.partition(":")
-    if sep:
-      out[key] = val
-  return out
-
-
-def section(facts: dict | None, key: str) -> dict | None:
-  """Return a usable facts section (not missing, not skipped).
-
-  Args:
-    facts (dict | None): Facts document.
-    key (str): Section name.
-
-  Returns:
-    dict | None: The section, or None.
-
-  Examples:
-    >>> section({"x": {"skipped": "y"}}, "x") is None
-    True
-  """
-  sec = (facts or {}).get(key)
-  if not isinstance(sec, dict) or "skipped" in sec:
-    return None
-  return sec
-
-
-def section_why(facts: dict | None, key: str) -> str:
-  """Explain why a facts section is unusable.
-
-  Args:
-    facts (dict | None): Facts document.
-    key (str): Section name.
-
-  Returns:
-    str: Human reason.
-
-  Examples:
-    >>> section_why(None, "processes")
-    'no facts.json'
-  """
-  if facts is None:
-    return "no facts.json"
-  sec = facts.get(key)
-  if isinstance(sec, dict) and "skipped" in sec:
-    return f"facts {key} skipped: {sec['skipped']}"
-  return f"facts {key} missing"
-
-
 def _day_age_h(day: str, now: float) -> float:
   """Return hours since the end of a UTC day (``-1`` when unparsable).
 
@@ -584,87 +288,6 @@ def _day_age_h(day: str, now: float) -> float:
   except ValueError:
     return -1.0
   return (now - (end + timedelta(days=1)).timestamp()) / 3600.0
-
-
-def ts(r: Record) -> float:
-  """Return a record's unix timestamp.
-
-  Args:
-    r (Record): Parsed record.
-
-  Returns:
-    float: Seconds since the epoch.
-
-  Examples:
-    >>> ts(rec)  # doctest: +SKIP
-    1796000000.0
-  """
-  return r.ts.timestamp()
-
-
-def finding(
-  fid: str,
-  severity: str,
-  message: str,
-  *,
-  covers: Iterable[str] | None = None,
-  layer: str = "data",
-  why_live: str = "real-data",
-  expected: Any = None,
-  actual: Any = None,
-  evidence: Iterable[Record] = (),
-  tags: Iterable[str] = (),
-  note: bool = False,
-) -> Finding:
-  """Build one validated check finding (``info`` means a pass).
-
-  Args:
-    fid (str): Finding id.
-    severity (str): ``fail``, ``warn``, ``info``, ``skipped`` or ``n/a``.
-    message (str): Human summary.
-    covers (Iterable[str] | None): Components evaluated; the registry's
-      components for ``fid`` when None.
-    layer (str): ``data`` or ``deploy``.
-    why_live (str): ``real-data`` or ``deploy-skew``.
-    expected (Any): Expected state.
-    actual (Any): Observed state.
-    evidence (Iterable[Record]): Log records behind the finding; their raw
-      lines (first ``EVIDENCE_LINES``) become ``body_excerpt`` and their
-      time span the ``log_window``.
-    tags (Iterable[str]): Extra tags; ``pass`` is added to ``info``.
-    note (bool): An ``info`` finding that reports a fact, not a pass (no
-      ``pass`` tag).
-
-  Returns:
-    Finding: Validated finding.
-
-  Examples:
-    >>> finding("SYNC-X", "info", "ok", covers=[]).tags
-    ['pass']
-  """
-  ev = list(evidence)
-  all_tags = list(tags)
-  if severity == "info" and not note and PASS_TAG not in all_tags:
-    all_tags.insert(0, PASS_TAG)
-  f = Finding(
-    fid,
-    severity,
-    layer,
-    why_live,
-    message=message,
-    expected=expected,
-    actual=actual,
-    body_excerpt="\n".join(r.raw for r in ev[:EVIDENCE_LINES]) or None,
-    log_window=(
-      log_window_around(min(r.ts for r in ev), max(r.ts for r in ev))
-      if ev
-      else None
-    ),
-    tags=all_tags,
-    covers=list(covers) if covers is not None else [],
-  )
-  f.validate()
-  return f
 
 
 def aggregate(
@@ -692,48 +315,8 @@ def aggregate(
     ['role:append-coordinator', 'role:day-close-coordinator']
   """
   skip = set(bad)
-  covers = [c for c in C.components_for_check(cid) if c not in skip]
+  covers = [c for c in components_for_check(cid, PROFILE) if c not in skip]
   return finding(cid, severity, message, covers=covers, **kw)
-
-
-def too_few(
-  ctx: TierContext,
-  cid: str,
-  need: int,
-  interval: float,
-  what: str,
-  skipped: str,
-) -> Finding:
-  """Grade a window that holds fewer periodic lines than a check needs.
-
-  A window shorter than ``need`` intervals of a line's cadence cannot hold
-  ``need`` such lines (T0 captures about 15 min after StartedAt, so one
-  ``status`` line is normal there): ``n/a``. A longer window that still
-  lacks them is a real gap: ``skipped``.
-
-  Args:
-    ctx (TierContext): Tier inputs (window start and end).
-    cid (str): Check id.
-    need (int): Lines the check needs.
-    interval (float): Cadence of those lines in seconds
-      (``C.STATUS_INTERVAL_S`` or ``C.CENSUS_INTERVAL_S``).
-    what (str): Line kind for the n/a reason (``status``, ``census``).
-    skipped (str): Message of the ``skipped`` finding.
-
-  Returns:
-    Finding: ``n/a`` or ``skipped``.
-
-  Examples:
-    >>> too_few(ctx(records=[]), "X", 2, 600.0, "status", "")  # doctest: +SKIP
-  """
-  span = ctx.end - ctx.window_start
-  if span >= need * interval:
-    return finding(cid, "skipped", skipped)
-  word = {1: "one", 2: "two"}.get(need, str(need))
-  unit = "interval" if need == 1 else "intervals"
-  return finding(
-    cid, "n/a", f"window {span:.0f}s shorter than {word} {what} {unit}"
-  )
 
 
 def check_one_orchestrator(ctx: TierContext) -> list[Finding]:
@@ -838,6 +421,7 @@ def check_boot_ready(ctx: TierContext) -> list[Finding]:
     ]
   last = ts(ctx.records[-1]) if ctx.records else ctx.started_at
   idle = ctx.end - last
+  ctx.margin(cid, "BOOT_IDLE_FAIL_S", idle, C.BOOT_IDLE_FAIL_S)
   if idle >= C.BOOT_IDLE_FAIL_S:
     return [
       finding(
@@ -1525,6 +1109,7 @@ def check_t2_advance(ctx: TierContext) -> list[Finding]:
     )
   space = (section(ctx.facts, "statvfs") or {}).get("archive_dir") or {}
   pct = num(space.get("avail_pct"))
+  ctx.margin(cid, "FREE_SPACE_WARN_PCT", pct, C.FREE_SPACE_WARN_PCT, below=True)
   if pct is not None and pct < C.FREE_SPACE_WARN_PCT:
     out.append(
       finding(
@@ -1616,6 +1201,7 @@ def check_census_alive(ctx: TierContext) -> list[Finding]:
     gap = num(r.tokens.get("census_gap_s"))
     if gap is not None and gap > worst:
       worst, where = gap, [r]
+  ctx.margin(cid, "CENSUS_ALIVE_FAIL_S", worst, limit)
   if worst > limit:
     return [
       finding(
@@ -1653,7 +1239,8 @@ def check_coord_idle(ctx: TierContext) -> list[Finding]:
     ]
     latest = values[-1][1]
     over = [r for r, v in values if v is not None and v > C.COORD_IDLE_FAIL_S]
-    fid = f"{cid}-{C.normalize_id(comp.removeprefix('role:'))}"
+    fid = f"{cid}-{normalize_id(comp.removeprefix('role:'))}"
+    ctx.margin(fid, "COORD_IDLE_FAIL_S", latest, C.COORD_IDLE_FAIL_S)
     if latest is not None and latest > C.COORD_IDLE_FAIL_S:
       out.append(
         finding(
@@ -1725,8 +1312,10 @@ def check_stage_stuck(ctx: TierContext) -> list[Finding]:
     source = "E7 dc_stage"
     if parsed is not None:
       day, stage, age, idle = parsed
-      fid = f"{cid}-{C.normalize_id(stage)}"
+      fid = f"{cid}-{normalize_id(stage)}"
       kw = {"covers": [f"stage:{stage}"], "evidence": rows[-1:]}
+      ctx.margin(fid, "STAGE_IDLE_FAIL_S", idle, C.STAGE_IDLE_FAIL_S)
+      ctx.margin(fid, "STAGE_AGE_WARN_S", age, C.STAGE_AGE_WARN_S)
       if idle > C.STAGE_IDLE_FAIL_S:
         out.append(
           finding(fid, "fail", f"{stage} day={day} idle {idle:g}s", **kw)
@@ -1750,7 +1339,7 @@ def check_stage_stuck(ctx: TierContext) -> list[Finding]:
       if stage not in ENTER_ONLY_STAGES and age > C.STAGE_AGE_WARN_S:
         out.append(
           finding(
-            f"{cid}-{C.normalize_id(stage)}",
+            f"{cid}-{normalize_id(stage)}",
             "warn",
             f"{stage} day={day} entered {age:.0f}s ago with no exit",
             covers=[f"stage:{stage}"],
@@ -1805,7 +1394,7 @@ def check_queue_not_draining(ctx: TierContext) -> list[Finding]:
   out: list[Finding] = []
   newest = ctx.census[-1].tokens if ctx.census else None
   for q, comp in QUEUE_COMPONENTS.items():
-    fid = f"{cid}-{C.normalize_id(q)}"
+    fid = f"{cid}-{normalize_id(q)}"
     cur = _e7_queue(newest, q)
     prev = _e7_queue(ctx.baseline_census, q)
     source = "E7 census"
@@ -1896,7 +1485,7 @@ def check_persist(ctx: TierContext) -> list[Finding]:
   for name in dict.fromkeys(n for _r, n in errors):
     rows = [r for r, n in errors if n == name]
     bad[name] = finding(
-      f"{cid}-{C.normalize_id(name)}",
+      f"{cid}-{normalize_id(name)}",
       "fail",
       f"write-behind {name} failed x{len(rows)}",
       covers=[_persist_component(name), "subsystem:write-behind"],
@@ -1913,7 +1502,9 @@ def check_persist(ctx: TierContext) -> list[Finding]:
         "covers": [_persist_component(name), "subsystem:write-behind"],
         "evidence": rows[-1:],
       }
-      fid = f"{cid}-{C.normalize_id(name)}"
+      fid = f"{cid}-{normalize_id(name)}"
+      if ctx.queues_changing:
+        ctx.margin(fid, "PERSIST_STALL_S", age, C.PERSIST_STALL_S)
       if len(parts) > 2:
         bad[name] = finding(fid, "fail", f"{name} last write failed", **kw)
       elif age is not None and age > C.PERSIST_STALL_S and ctx.queues_changing:
@@ -1995,6 +1586,13 @@ def check_integrity(ctx: TierContext) -> list[Finding]:
       unchecked = num(parts[2])
     if oldest_age is None and len(parts) == 4:
       oldest_age = num(parts[3])
+  if unchecked:
+    ctx.margin(
+      cid,
+      "INTEGRITY_OLDEST_CHECK_WARN_S",
+      oldest_age,
+      C.INTEGRITY_OLDEST_CHECK_WARN_S,
+    )
   if unchecked and (
     oldest_age is None or oldest_age > C.INTEGRITY_OLDEST_CHECK_WARN_S
   ):
@@ -2206,6 +1804,13 @@ def stall_queue_no_ack(ctx: TierContext) -> list[Finding]:
       for r in ctx.of_kind("progress_day")
       if start <= ts(r) <= stop
     )
+    if not acked:
+      ctx.margin(
+        f"{cid}-{normalize_id(kind)}",
+        "QUEUE_STALL_S",
+        stop - start,
+        C.QUEUE_STALL_S,
+      )
     if (
       stop - start >= C.QUEUE_STALL_S
       and not acked
@@ -2213,7 +1818,7 @@ def stall_queue_no_ack(ctx: TierContext) -> list[Finding]:
     ):
       out.append(
         finding(
-          f"{cid}-{C.normalize_id(kind)}",
+          f"{cid}-{normalize_id(kind)}",
           "fail",
           f"{kind}={run[-1].tokens[kind]} unchanged {stop - start:.0f}s"
           " with no day ACK",
@@ -2606,6 +2211,7 @@ def stall_discover(ctx: TierContext) -> list[Finding]:
   seen = [r for r in ctx.records if DISCOVER_SEEN_RE.search(r.message)]
   since = ts(seen[-1]) if seen else ctx.window_start
   idle = ctx.end - since
+  ctx.margin(cid, "DISCOVER_STALL_S", idle, C.DISCOVER_STALL_S)
   if idle >= C.DISCOVER_STALL_S:
     return [
       finding(
@@ -2656,6 +2262,7 @@ def stall_rss_hold(ctx: TierContext) -> list[Finding]:
   run = _runs(rows, idle_hold)
   if run and idle_hold(run[-1]):
     span = ts(run[-1]) - ts(run[0])
+    ctx.margin(cid, "RSS_HOLD_STALL_S", span, C.RSS_HOLD_STALL_S)
     if span >= C.RSS_HOLD_STALL_S:
       return [
         finding(
@@ -2705,6 +2312,7 @@ def stall_codon_slots(ctx: TierContext) -> list[Finding]:
   run = _runs(rows, full)
   if run and full(run[-1]):
     start, stop = ts(run[0]), ts(run[-1])
+    ctx.margin(cid, "CODON_STALL_S", stop - start, C.CODON_STALL_S)
     if stop - start >= C.CODON_STALL_S and _completed_frozen(ctx, start, stop):
       return [
         finding(
@@ -2742,15 +2350,15 @@ def stall_progress(ctx: TierContext) -> list[Finding]:
   stuck: dict[str, list[Record]] = defaultdict(list)
   for (stage, _path), r in newest.items():
     idle = num(r.tokens.get("idle_s"))
-    if (
-      r.tokens.get("advancing") == "false"
-      and idle is not None
-      and idle >= C.PROGRESS_IDLE_FAIL_S
-    ):
+    if r.tokens.get("advancing") != "false" or idle is None:
+      continue
+    fid = f"{cid}-{normalize_id(stage)}"
+    ctx.margin(fid, "PROGRESS_IDLE_FAIL_S", idle, C.PROGRESS_IDLE_FAIL_S)
+    if idle >= C.PROGRESS_IDLE_FAIL_S:
       stuck[stage].append(r)
   out = [
     finding(
-      f"{cid}-{C.normalize_id(stage)}",
+      f"{cid}-{normalize_id(stage)}",
       "fail",
       f"{stage} not advancing on {len(rows)} paths",
       covers=[PROGRESS_STAGE_COMPONENTS[stage]]
@@ -2815,6 +2423,9 @@ def _forbidden_check(sig: Signature) -> Callable[[TierContext], list[Finding]]:
     rows = ctx.with_sig(sig.id)
     n = len(rows)
     if sig.trigger == "dozens":
+      ctx.margin(
+        cid, "ALREADY_IN_PROGRESS_DOZENS", n, C.ALREADY_IN_PROGRESS_DOZENS
+      )
       if n >= C.ALREADY_IN_PROGRESS_DOZENS:
         return [finding(cid, "fail", f"{sig.literal} x{n}", evidence=rows)]
       if n:
@@ -3033,139 +2644,73 @@ def window_counts(ctx: TierContext) -> dict[str, float]:
 
 
 CHECKS: tuple[CheckSpec, ...] = (
-  CheckSpec("SYNC-LOG-WINDOW-SHORT", ALL_TIERS, check_log_window),
-  CheckSpec("SYNC-INDICATORS-ABSENT", ALL_TIERS, check_indicators),
-  CheckSpec("SYNC-RESTARTED-BETWEEN-TIERS", T12, check_restarted),
-  CheckSpec("SYNC-T0-ONE-ORCHESTRATOR", ("t0",), check_one_orchestrator),
-  CheckSpec("SYNC-T0-BOOT-READY", ("t0",), check_boot_ready),
-  CheckSpec("SYNC-T0-ABI", ("t0",), check_abi),
-  CheckSpec("SYNC-T0-JOB-STORE", ("t0",), check_job_store),
-  CheckSpec("SYNC-T0-ROLES", ("t0",), check_roles),
-  CheckSpec("SYNC-T0-COMPLETED-RISING", ("t0",), check_completed_rising),
-  CheckSpec("SYNC-T0-DEADEND", ("t0",), check_deadend),
-  CheckSpec("SYNC-T0-PREVIOUS-EXIT", ("t0",), check_previous_exit),
-  CheckSpec("SYNC-DEPLOY-SKEW", ("t0",), check_deploy_skew),
-  CheckSpec("SYNC-T1-DAYCLOSE-CADENCE", T12, check_dayclose_cadence),
-  CheckSpec("SYNC-T1-HOT-BAND", ("t1",), check_hot_band),
-  CheckSpec("SYNC-ARCHIVE-DRAIN", T12, check_archive_drain),
-  CheckSpec("SYNC-GATE-DRAIN", T12, check_gate_drain),
-  CheckSpec("SYNC-T2-ADVANCE", ("t2",), check_t2_advance),
-  CheckSpec("SYNC-OPERATOR-ACTION", T12, check_operator_action),
-  CheckSpec("SYNC-CENSUS-ALIVE", ALL_TIERS, check_census_alive),
-  CheckSpec("SYNC-COORD-IDLE", ALL_TIERS, check_coord_idle),
-  CheckSpec("SYNC-STAGE-STUCK", ALL_TIERS, check_stage_stuck),
-  CheckSpec("SYNC-QUEUE-NOT-DRAINING", T12, check_queue_not_draining),
-  CheckSpec("SYNC-PERSIST", ALL_TIERS, check_persist),
-  CheckSpec("SYNC-INTEGRITY", T12, check_integrity),
-  CheckSpec("SYNC-CODON", ALL_TIERS, check_codon),
-  CheckSpec(C.ERR, ALL_TIERS, check_component_errors),
-  CheckSpec("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
-  CheckSpec("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
-  CheckSpec("SYNC-STALL-QUEUE-NO-ACK", ALL_TIERS, stall_queue_no_ack),
-  CheckSpec("SYNC-STALL-ORPHAN-INFLIGHT", ALL_TIERS, stall_orphan_inflight),
-  CheckSpec("SYNC-STALL-ACK-THRASH", ALL_TIERS, stall_ack_thrash),
-  CheckSpec("SYNC-STALL-FALSE-DONE", ALL_TIERS, stall_false_done),
-  CheckSpec("SYNC-STALL-COMPLETION-RATE", ALL_TIERS, stall_completion_rate),
-  CheckSpec(
-    "SYNC-STALL-HOT-BAND-STARVATION", ALL_TIERS, stall_hot_band_starvation
-  ),
-  CheckSpec("SYNC-STALL-ALONE-PROGRESS", ALL_TIERS, stall_alone_progress),
-  CheckSpec(
-    "SYNC-STALL-DAY-CLOSE-PRE-STAGE", ALL_TIERS, stall_day_close_pre_stage
-  ),
-  CheckSpec("SYNC-STALL-SEAL-SLOT-ORDER", ALL_TIERS, stall_seal_slot_order),
-  CheckSpec("SYNC-STALL-DISCOVER", ALL_TIERS, stall_discover),
-  CheckSpec("SYNC-STALL-RSS-HOLD", ALL_TIERS, stall_rss_hold),
-  CheckSpec("SYNC-STALL-CODON-SLOTS", ALL_TIERS, stall_codon_slots),
-  CheckSpec("SYNC-STALL-PROGRESS", ALL_TIERS, stall_progress),
   *(
-    CheckSpec(f"SYNC-{s.id}", ALL_TIERS, _forbidden_check(s))
+    CheckSpec(cid, tiers, fn, doc_anchor=f"{VD}#run-the-scripted-smoke")
+    for cid, tiers, fn in (
+      ("SYNC-LOG-WINDOW-SHORT", TIERS, check_log_window),
+      ("SYNC-INDICATORS-ABSENT", TIERS, check_indicators),
+      ("SYNC-RESTARTED-BETWEEN-TIERS", T12, check_restarted),
+      ("SYNC-T0-ONE-ORCHESTRATOR", ("t0",), check_one_orchestrator),
+      ("SYNC-T0-BOOT-READY", ("t0",), check_boot_ready),
+      ("SYNC-T0-ABI", ("t0",), check_abi),
+      ("SYNC-T0-JOB-STORE", ("t0",), check_job_store),
+      ("SYNC-T0-ROLES", ("t0",), check_roles),
+      ("SYNC-T0-COMPLETED-RISING", ("t0",), check_completed_rising),
+      ("SYNC-T0-DEADEND", ("t0",), check_deadend),
+      ("SYNC-T0-PREVIOUS-EXIT", ("t0",), check_previous_exit),
+      ("SYNC-DEPLOY-SKEW", ("t0",), check_deploy_skew),
+      ("SYNC-T1-DAYCLOSE-CADENCE", T12, check_dayclose_cadence),
+      ("SYNC-T1-HOT-BAND", ("t1",), check_hot_band),
+      ("SYNC-ARCHIVE-DRAIN", T12, check_archive_drain),
+      ("SYNC-GATE-DRAIN", T12, check_gate_drain),
+      ("SYNC-T2-ADVANCE", ("t2",), check_t2_advance),
+      ("SYNC-OPERATOR-ACTION", T12, check_operator_action),
+      ("SYNC-CENSUS-ALIVE", TIERS, check_census_alive),
+      ("SYNC-COORD-IDLE", TIERS, check_coord_idle),
+      ("SYNC-STAGE-STUCK", TIERS, check_stage_stuck),
+      ("SYNC-QUEUE-NOT-DRAINING", T12, check_queue_not_draining),
+      ("SYNC-PERSIST", TIERS, check_persist),
+      ("SYNC-INTEGRITY", T12, check_integrity),
+      ("SYNC-CODON", TIERS, check_codon),
+      (C.ERR, TIERS, check_component_errors),
+      ("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
+      ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
+    )
+  ),
+  *(
+    CheckSpec(cid, TIERS, fn, doc_anchor=f"{SD}#stall-patterns")
+    for cid, fn in (
+      ("SYNC-STALL-QUEUE-NO-ACK", stall_queue_no_ack),
+      ("SYNC-STALL-ORPHAN-INFLIGHT", stall_orphan_inflight),
+      ("SYNC-STALL-ACK-THRASH", stall_ack_thrash),
+      ("SYNC-STALL-FALSE-DONE", stall_false_done),
+      ("SYNC-STALL-COMPLETION-RATE", stall_completion_rate),
+      ("SYNC-STALL-HOT-BAND-STARVATION", stall_hot_band_starvation),
+      ("SYNC-STALL-ALONE-PROGRESS", stall_alone_progress),
+      ("SYNC-STALL-DAY-CLOSE-PRE-STAGE", stall_day_close_pre_stage),
+      ("SYNC-STALL-SEAL-SLOT-ORDER", stall_seal_slot_order),
+      ("SYNC-STALL-DISCOVER", stall_discover),
+      ("SYNC-STALL-RSS-HOLD", stall_rss_hold),
+      ("SYNC-STALL-CODON-SLOTS", stall_codon_slots),
+      ("SYNC-STALL-PROGRESS", stall_progress),
+    )
+  ),
+  *(
+    CheckSpec(
+      f"SYNC-{s.id}",
+      TIERS,
+      _forbidden_check(s),
+      doc_anchor=f"{SD}#lines-that-must-not-appear",
+    )
     for s in SIGNATURES
     if s.kind == "forbidden"
   ),
-  CheckSpec("SYNC-INVARIANT", ALL_TIERS, check_invariant_set),
+  CheckSpec(
+    "SYNC-INVARIANT",
+    TIERS,
+    check_invariant_set,
+    INVARIANT_IDS,
+    f"{SD}#state-snapshot-invariants",
+  ),
 )
 CHECK_IDS: tuple[str, ...] = tuple(spec.id for spec in CHECKS)
-
-
-def deploy_kind_tiers(kind: str) -> tuple[str, ...]:
-  """Return the tiers a deploy kind schedules.
-
-  Args:
-    kind (str): ``full``, ``interpreter`` or ``pool``.
-
-  Returns:
-    tuple[str, ...]: Tiers (``full`` for an unknown kind).
-
-  Examples:
-    >>> deploy_kind_tiers("pool")
-    ('t0', 't1')
-  """
-  return DEPLOY_KINDS.get(kind, ALL_TIERS)
-
-
-def select_checks(tier: str) -> list[CheckSpec]:
-  """Return the checks a tier runs, in report order.
-
-  Args:
-    tier (str): ``t0``, ``t1`` or ``t2``.
-
-  Returns:
-    list[CheckSpec]: Selected checks.
-
-  Examples:
-    >>> "SYNC-T0-ABI" in [s.id for s in select_checks("t0")]
-    True
-  """
-  return [spec for spec in CHECKS if tier in spec.tiers]
-
-
-def selected_ids(specs: Iterable[CheckSpec]) -> list[str]:
-  """Return the check ids a run evaluates, invariant ids expanded.
-
-  Args:
-    specs (Iterable[CheckSpec]): Selected checks.
-
-  Returns:
-    list[str]: Ids for ``components.required_components``.
-
-  Examples:
-    >>> "SYNC-INVARIANT-TWO-RESTORES" in selected_ids(CHECKS)
-    True
-  """
-  out: list[str] = []
-  for spec in specs:
-    out.extend(INVARIANT_IDS if spec.id == "SYNC-INVARIANT" else [spec.id])
-  return out
-
-
-def run_checks(ctx: TierContext, specs: Iterable[CheckSpec]) -> list[Finding]:
-  """Run checks; a check that raises becomes a harness fail finding.
-
-  Args:
-    ctx (TierContext): Tier inputs.
-    specs (Iterable[CheckSpec]): Checks to run.
-
-  Returns:
-    list[Finding]: Every finding, in check order.
-
-  Examples:
-    >>> run_checks(ctx(records=[]), [])  # doctest: +SKIP
-    []
-  """
-  out: list[Finding] = []
-  for spec in specs:
-    try:
-      out.extend(spec.fn(ctx))
-    except Exception as exc:
-      out.append(
-        Finding(
-          f"SYNC-HARNESS-CHECK-{spec.id.removeprefix('SYNC-')}",
-          "fail",
-          "harness",
-          "real-data",
-          message=f"check {spec.id} raised {type(exc).__name__}: {exc}",
-          covers=C.components_for_check(spec.id),
-        )
-      )
-  return out

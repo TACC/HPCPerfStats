@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hpcperfstats.invalid/metrics_smoke/facts.schema.json",
+  "title": "metrics_smoke facts (readonly_db.py + collect_facts.py stdout)",
+  "description": "Read-only update_metrics DB facts and the last-exit record from inside the pipeline container. Every DB and last-exit section may be {\"skipped\": reason}. Datetimes are ISO 8601 text; collected_at is unix seconds.",
+  "type": "object",
+  "required": [
+    "schema_version", "collected_at", "collector_pid", "archive_dir",
+    "config", "windows", "fresh_coverage", "backfill", "failed_final",
+    "partial_final", "artifacts", "backfill_cursor", "last_exit", "queries",
+    "errors"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "collected_at": {"type": "number"},
+    "collector_pid": {"type": "integer"},
+    "archive_dir": {"type": ["string", "null"]},
+    "config": {
+      "type": "object",
+      "required": [
+        "contract_version", "failed_final_reason", "quiescence_days",
+        "fresh_window_days", "coverage_window_h", "backfill_count_cap",
+        "statement_timeout_ms"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {"type": ["integer", "null"], "description": "METRICS_CONTRACT_VERSION (null when lib.metrics did not import)"},
+        "failed_final_reason": {"type": ["string", "null"], "description": "METRICS_FAILED_FINAL_REASON"},
+        "quiescence_days": {"type": ["number", "null"], "description": "metrics_backfill_quiescence_days (conf_parser)"},
+        "fresh_window_days": {"type": "integer"},
+        "coverage_window_h": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "[start, end] hours before now"},
+        "backfill_count_cap": {"type": "integer"},
+        "statement_timeout_ms": {"type": "integer"}
+      }
+    },
+    "windows": {
+      "type": "object",
+      "required": ["now", "coverage_start", "coverage_end", "fresh_start", "quiescence_cutoff"],
+      "additionalProperties": false,
+      "properties": {
+        "now": {"type": "string"},
+        "coverage_start": {"type": "string"},
+        "coverage_end": {"type": "string"},
+        "fresh_start": {"type": "string"},
+        "quiescence_cutoff": {"type": ["string", "null"]}
+      }
+    },
+    "fresh_coverage": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["jobs", "with_version", "at_contract", "above_contract", "min_version", "max_version"],
+          "additionalProperties": false,
+          "properties": {
+            "jobs": {"$ref": "#/$defs/count"},
+            "with_version": {"$ref": "#/$defs/count"},
+            "at_contract": {"$ref": "#/$defs/count_or_null"},
+            "above_contract": {"$ref": "#/$defs/count_or_null"},
+            "min_version": {"type": ["integer", "null"]},
+            "max_version": {"type": ["integer", "null"]}
+          }
+        }
+      ]
+    },
+    "backfill": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["cap", "null", "below_contract", "dirty", "estimate"],
+          "additionalProperties": false,
+          "properties": {
+            "cap": {"type": "integer"},
+            "null": {"$ref": "#/$defs/capped_count"},
+            "below_contract": {"oneOf": [{"$ref": "#/$defs/skipped"}, {"$ref": "#/$defs/capped_count"}]},
+            "dirty": {
+              "type": "object",
+              "required": ["n", "oldest"],
+              "additionalProperties": false,
+              "properties": {
+                "n": {"$ref": "#/$defs/count"},
+                "oldest": {"type": ["string", "null"]}
+              }
+            },
+            "estimate": {
+              "type": "object",
+              "required": ["reltuples", "null_frac", "most_common_vals", "most_common_freqs"],
+              "additionalProperties": false,
+              "description": "planner statistics of job_data.metrics_version (pg_class, pg_stats)",
+              "properties": {
+                "reltuples": {"type": ["integer", "null"], "description": "-1 when never analyzed"},
+                "null_frac": {"type": ["number", "null"]},
+                "most_common_vals": {"type": ["string", "null"], "description": "PostgreSQL array text, e.g. {18,19}"},
+                "most_common_freqs": {"type": ["array", "null"], "items": {"type": "number"}}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "failed_final": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["n_rows", "n_jobs"],
+          "additionalProperties": false,
+          "properties": {
+            "n_rows": {"$ref": "#/$defs/count"},
+            "n_jobs": {"$ref": "#/$defs/count"}
+          }
+        }
+      ]
+    },
+    "partial_final": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["fresh_window", "backfill_before_quiescence"],
+          "additionalProperties": false,
+          "properties": {
+            "fresh_window": {"$ref": "#/$defs/count"},
+            "backfill_before_quiescence": {"$ref": "#/$defs/count"}
+          }
+        }
+      ]
+    },
+    "artifacts": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["jobs", "done", "done_with_plot", "done_with_detail"],
+          "additionalProperties": false,
+          "properties": {
+            "jobs": {"$ref": "#/$defs/count"},
+            "done": {"$ref": "#/$defs/count"},
+            "done_with_plot": {"$ref": "#/$defs/count"},
+            "done_with_detail": {"$ref": "#/$defs/count"}
+          }
+        }
+      ]
+    },
+    "backfill_cursor": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["present", "value", "updated_at"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "value": {"description": "decoded metrics_scheduler_state.value (end_time, jid, version), or its text"},
+            "updated_at": {"type": ["string", "null"]}
+          }
+        }
+      ]
+    },
+    "last_exit": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["present", "mtime", "size", "record", "invalid"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "mtime": {"type": ["number", "null"]},
+            "size": {"type": ["integer", "null"]},
+            "record": {"type": ["object", "null"], "description": ".update_metrics_last_exit.json verbatim"},
+            "invalid": {"type": ["string", "null"]}
+          }
+        }
+      ]
+    },
+    "queries": {
+      "type": "array",
+      "description": "ReadOnlySession.executed: one record per template run",
+      "items": {
+        "type": "object",
+        "required": ["template", "sql", "params"],
+        "properties": {
+          "template": {"type": "string"},
+          "sql": {"type": "string"},
+          "params": {"type": "object"},
+          "ms": {"type": "number"},
+          "row_count": {"type": "integer"},
+          "rows": {"type": "array"},
+          "error": {"type": "string"}
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["section", "error"],
+        "additionalProperties": false,
+        "properties": {
+          "section": {"type": "string"},
+          "error": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "skipped": {
+      "type": "object",
+      "required": ["skipped"],
+      "additionalProperties": false,
+      "properties": {"skipped": {"type": "string"}}
+    },
+    "count": {"type": "integer", "minimum": 0},
+    "count_or_null": {"type": ["integer", "null"], "minimum": 0},
+    "capped_count": {
+      "type": "object",
+      "required": ["n", "capped"],
+      "additionalProperties": false,
+      "properties": {
+        "n": {"type": "integer", "minimum": 0},
+        "capped": {"type": "boolean", "description": "n reached backfill_count_cap; read the planner estimate"}
+      }
+    }
+  }
+}

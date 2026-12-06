@@ -1,11 +1,9 @@
 """
 Liveness indicators of the sync_timedb queue orchestrator.
 
-Signals the live smoke reads from the log without touching production:
+Signals the live smoke reads from the log without touching production
+(``thread_start`` and the census clock tokens are in ``daemon_telemetry``):
 
-* ``queue_orchestrator thread_start role=<role>``: one INFO line the first
-  time a thread of each role starts in this process (``note_thread_start``).
-  Every sync_timedb thread entry sets its role through ``set_thread_role``.
 * ``coord_idle_s=ingest:<s>,append:<s>,day_close:<s>`` on the census: seconds
   since each coordinator loop last iterated (``coord_beat``).
 * ``dc_stage=<day>:<stage>:<age_s>:<idle_s>`` on the census: the oldest
@@ -13,25 +11,16 @@ Signals the live smoke reads from the log without touching production:
   worker entered, stage work loops call ``stage_heartbeat`` (also from
   helper threads, by day), and ``stage_clear`` drops the worker's entry when
   its job ends.
-* ``uptime_s=`` and ``census_gap_s=`` (seconds since the previous census
-  line) from ``census_clock_tokens``.
 
 Every structure is guarded by its own lock: the pipeline runs free-threaded.
 
 Attributes:
-  SYNC_TIMEDB_SCRIPT: Script name whose process and threads log
-    ``thread_start``.
   COORDINATORS: ``coord_idle_s`` keys in census order.
-  _PROCESS_START_MONO: Monotonic time this module was imported (boot).
-  _THREAD_START_LOCK: Guards ``_STARTED_ROLES``.
-  _STARTED_ROLES: Roles that already logged ``thread_start``.
   _COORD_LOCK: Guards ``_COORD_BEAT``.
   _COORD_BEAT: Coordinator key -> monotonic time of its last loop iteration.
   _STAGE_LOCK: Guards ``_STAGES``.
   _STAGES: Day-close worker thread ident -> ``[day, stage, entered_mono,
     beat_mono]``.
-  _CENSUS_LOCK: Guards ``_LAST_CENSUS_MONO``.
-  _LAST_CENSUS_MONO: Monotonic time of the previous census line, or None.
 """
 
 from __future__ import annotations
@@ -42,88 +31,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from hpcperfstats.dbload.lib.print_utils import log_print
-from hpcperfstats.dbload.lib.process_title import (
-  resolve_script_process_title_name,
-  set_daemon_thread_title,
-)
 from hpcperfstats.dbload.lib.sync_timedb_roles import DAY_CLOSE_STAGES
 
-SYNC_TIMEDB_SCRIPT = "sync_timedb.py"
 COORDINATORS = ("ingest", "append", "day_close")
 
-_PROCESS_START_MONO = time.monotonic()
-_THREAD_START_LOCK = threading.Lock()
-_STARTED_ROLES: set[str] = set()
 _COORD_LOCK = threading.Lock()
 _COORD_BEAT: dict[str, float] = {}
 _STAGE_LOCK = threading.Lock()
 _STAGES: dict[int, list] = {}
-_CENSUS_LOCK = threading.Lock()
-_LAST_CENSUS_MONO: float | None = None
-
-
-def note_thread_start(role: str) -> None:
-  """
-  Log ``queue_orchestrator thread_start role=<role>`` once per process.
-
-  Only a process whose script resolves to ``sync_timedb.py`` logs; other
-  importers (tests, doctests, ``sync_timedb_archive.py``) stay silent.
-
-  Args:
-    role (str): Thread role (``SYNC_TIMEDB_THREAD_ROLES`` entry).
-
-  Returns:
-    None
-
-  Examples:
-    >>> _STARTED_ROLES.add("doctest-role")
-    >>> note_thread_start("doctest-role")
-  """
-  if resolve_script_process_title_name() != SYNC_TIMEDB_SCRIPT:
-    return
-  with _THREAD_START_LOCK:
-    if role in _STARTED_ROLES:
-      return
-    _STARTED_ROLES.add(role)
-  log_print(f"queue_orchestrator thread_start role={role}", flush=True)
-
-
-def set_thread_role(
-  role: str,
-  *,
-  title: str = "",
-  script_name: str | None = SYNC_TIMEDB_SCRIPT,
-) -> None:
-  """
-  Title the current thread with its role and note the role's first start.
-
-  Shared pools also run in ``listend.py`` and ``update_metrics.py``; only a
-  ``sync_timedb.py`` thread of the ``sync_timedb.py`` process logs
-  ``thread_start``.
-
-  Args:
-    role (str): Thread role (``SYNC_TIMEDB_THREAD_ROLES`` entry).
-    title (str): Thread title used when no script name resolves.
-    script_name (str | None): Script name for the title; None resolves it.
-
-  Returns:
-    None
-
-  Examples:
-    >>> t = threading.Thread(
-    ...   target=set_thread_role,
-    ...   args=("metrics-pool",),
-    ...   kwargs={"script_name": "update_metrics.py"},
-    ... )
-    >>> t.start()
-    >>> t.join()
-    >>> "metrics-pool" in _STARTED_ROLES
-    False
-  """
-  set_daemon_thread_title(title, script_name=script_name, role=role)
-  if script_name == SYNC_TIMEDB_SCRIPT:
-    note_thread_start(role)
 
 
 def coord_beat(name: str) -> None:
@@ -314,27 +229,3 @@ def dc_stage_token(now: float | None = None) -> str:
   age = int(max(0.0, t - entered))
   idle = int(max(0.0, t - beat))
   return f"dc_stage={day}:{stage}:{age}:{idle}"
-
-
-def census_clock_tokens(now: float | None = None) -> str:
-  """
-  Return ``uptime_s=<int> census_gap_s=<float>|-`` and start the next gap.
-
-  Call once per census line: the gap is the time since the previous call.
-
-  Args:
-    now (float | None): Monotonic now (tests inject).
-
-  Returns:
-    str: Both tokens, space separated.
-
-  Examples:
-    >>> census_clock_tokens().startswith("uptime_s=")
-    True
-  """
-  global _LAST_CENSUS_MONO
-  t = time.monotonic() if now is None else float(now)
-  with _CENSUS_LOCK:
-    last, _LAST_CENSUS_MONO = _LAST_CENSUS_MONO, t
-  gap = "-" if last is None else f"{max(0.0, t - last):.1f}"
-  return f"uptime_s={int(max(0.0, t - _PROCESS_START_MONO))} census_gap_s={gap}"

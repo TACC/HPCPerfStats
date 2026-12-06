@@ -70,6 +70,7 @@ Dated incident evidence behind these contracts: `docs/history/update-metrics-bat
 - Prewarm stall recovery: on `MetricsPrewarmStallError`, keep partial prewarm results, soft-fail unfinished jids via `record_pool_result(False)`, and call `reset_pool_hard()` then `ensure_pool` before returning. Do not wipe results to `[]` or reuse a poisoned pool for the next batch.
 - Schema-gated simple metrics: `job_arc` / `job_value_mean` / avg CPU usage host_data probes must call `_metric_type_events_feasible(jt.schema, …)` (SummaryPlot pattern) so cascading `_job_arc_avg_flops` / `_job_arc_avg_mbw` vendor probes do not scan impossible types.
 - `DatabaseUnavailableExit`: still re-raise for shutdown.
+- Process census: `_ProcessCensus` (role `census`) prints the `metrics census` line every `CENSUS_LOG_INTERVAL_S` for the whole continuous process, between passes too, with process-lifetime `totals=` (a restart resets them); the per-pass `_CompletionReporter` attaches to it and runs its own thread only in one-shot runs. Continuous mode logs one `update_metrics boot_ready` line and keeps `{archive_dir}/.update_metrics_last_exit.json` (`UPDATE_METRICS_LAST_EXIT`); stall exit, Codon refusal, backfill close-out and /pub/ EF degraded lines carry `ACTION_REQUIRED kind=` (`UPDATE_METRICS_ACTION_REQUIRED_KINDS`).
 
 ## New host_data metric / ORM path (law)
 

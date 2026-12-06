@@ -73,7 +73,17 @@ To recreate `rabbitmq` and confirm that `listend` consumes again:
      | tail -80
    ```
 
-3. Follow the memory trajectory; the watcher logs `mem_used` every 5 minutes and prints `ERROR` at 40 GiB and every +10 GiB above it:
+3. Read the newest `listend census` lines; they print once a minute:
+
+   ```bash
+   podman-compose -p hpcperfstats logs pipeline 2>&1 \
+     | grep -F 'listend census' | tail -n 5
+   ```
+
+   Expect `consuming=k/n` with `k` equal to `n`, and `consumed_total=` and `archived_total=` rising between lines while monitors send.
+   `reconnect_total=` rising on every line means the consumers keep reconnecting ([listend census](../../reference/listend-state-machine.md#section-4-listend-census)).
+
+4. Follow the memory trajectory; the watcher logs `mem_used` every 5 minutes and prints `ERROR` at 40 GiB and every +10 GiB above it:
 
    ```bash
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
@@ -95,4 +105,5 @@ To capture one dump for debugging:
 
 - [Compose services: rabbitmq](../../reference/compose-services.md#rabbitmq)
 - [Upgrade the stack](upgrade-the-stack.md#recreate-the-broker-after-a-config-change)
+- [Verify listend after a deploy](verify-listend.md)
 - `.claude/rules/rabbitmq-memory-cgroup-contract.md`

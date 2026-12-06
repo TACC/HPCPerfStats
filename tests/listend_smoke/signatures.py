@@ -1,0 +1,429 @@
+"""Every listend log line and token the listend smoke checks read.
+
+One row per line or token: ``id``, a regex with named groups, the doc anchor
+in ``docs/reference/listend-state-machine.md`` that explains it, the tiers
+that use it and the record kind it gives a parsed line. ``logparse``
+classifies lines from this table, so renaming a log line is a one-row edit
+here; a line or token removed from the code moves its literal to
+``REMOVED_LINES`` so the drift test proves no doc or rule still greps it.
+
+Drift rules (``hpcperfstats/tests/test_listend_smoke_signatures.py``):
+
+- ``origin="code"``: ``literal`` appears in ``hpcperfstats/listend.py``,
+  ``hpcperfstats/dbload/lib/listend_db_ingest.py``, a
+  ``hpcperfstats/dbload/lib/daemon_*.py`` module or a module named in
+  ``modules``.
+- ``origin="external"``: text from the broker or pika; ``note`` says which.
+- ``literal`` is a substring of every line ``regex`` matches (the parser
+  tests it before running the regex), and ``example`` matches ``regex``.
+
+The row type and the ``line`` / ``tokens`` builders are
+``smoke_core.signature``'s. Checks read a line's named groups by running the
+row's ``pattern`` on the record message (``group``).
+
+Stdlib only: the analyzer runs it in the pipeline image.
+
+Attributes:
+  LD (str): listend state machine reference, checkout-relative.
+  WATCHER_MARK (str): Text every rabbitmq-watcher line carries (the
+    watcher logs under its own script prefix, so the driver's listend
+    record filter drops it; ``checks`` reads those lines separately).
+  SIGNATURES (tuple[Signature, ...]): The table.
+  SIG (dict[str, Signature]): ``SIGNATURES`` by id.
+  REMOVED_LINES (tuple[str, ...]): Literals of lines or tokens taken out of
+    the code; no doc, rule or signature may contain them.
+"""
+
+from __future__ import annotations
+
+import re
+
+from smoke_core.logparse import Record
+from smoke_core.signature import Signature, line, tokens
+
+LD = "docs/reference/listend-state-machine.md"
+WATCHER_MARK = "[rabbitmq-watcher]"
+
+_STEPS = f"{LD}#section-1-message-steps"
+_BOOT = f"{LD}#section-2-boot-and-exit"
+_LINES = f"{LD}#section-3-operator-log-lines"
+_CENSUS = f"{LD}#section-4-listend-census"
+_ERRORS = f"{LD}#section-5-error-and-broker-lines"
+_INGEST = "hpcperfstats/dbload/lib/listend_db_ingest.py"
+_QUORUM = "hpcperfstats/lib/rmq_quorum_queue.py"
+_WATCHER = "hpcperfstats/rabbitmq_watcher.py"
+
+SIGNATURES: tuple[Signature, ...] = (
+  line(
+    "BOOT-READY",
+    "boot_ready",
+    "listend boot_ready ",
+    _LINES,
+    example="listend boot_ready pid=7 process_id=a build=x abi=cp314t gil=0"
+    " queue=stats consumers=16 consuming=16/16 prefetch=32"
+    " archive_threads=32 db_ingest=off db_workers=0 backpressure=drop"
+    " valkey=ok previous_exit=clean exit_code=143 exit_reason=shutdown"
+    " drain_s=4.200",
+  ),
+  *tokens(
+    "BOOT-READY",
+    (
+      "pid",
+      "build",
+      "queue",
+      "consumers",
+      "consuming",
+      "prefetch",
+      "archive_threads",
+      "db_ingest",
+      "backpressure",
+      "valkey",
+      "previous_exit",
+      "exit_code",
+      "exit_reason",
+    ),
+    _LINES,
+  ),
+  line(
+    "PYTHON-ABI",
+    "other",
+    "python_abi executable=",
+    _BOOT,
+    example="python_abi executable=/opt/python3.14t/bin/python"
+    " Py_GIL_DISABLED=1",
+    modules=("hpcperfstats/dbload/lib/python_abi_startup_log.py",),
+  ),
+  line(
+    "THREAD-START",
+    "thread_start",
+    "listend thread_start role=",
+    _LINES,
+    example="listend thread_start role=archive-N",
+  ),
+  *tokens("THREAD-START", ("role",), _LINES),
+  line(
+    "CENSUS",
+    "census",
+    "listend census uptime_s=",
+    _CENSUS,
+    example="listend census uptime_s=120 census_gap_s=60.0 consumed_total=9",
+  ),
+  *tokens(
+    "CENSUS",
+    (
+      "uptime_s",
+      "census_gap_s",
+      "consumed_total",
+      "archived_total",
+      "acked_total",
+      "nack_error_total",
+      "dup_skipped_total",
+      "stale_unarchived_total",
+      "rotate_total",
+      "archive_err_total",
+      "valkey_write_total",
+      "valkey_drop_total",
+      "db_submit_total",
+      "reconnect_total",
+      "db_ok_total",
+      "db_err_total",
+      "db_drop_total",
+      "consuming",
+      "alive",
+      "busy_idle_s",
+      "recent_host_idle_s",
+      "last_msg_age_s",
+      "last_rotate_age_s",
+    ),
+    _CENSUS,
+  ),
+  line(
+    "CENSUS-ERROR",
+    "error",
+    "listend census census_error=",
+    _LINES,
+    example="listend census census_error=KeyError",
+  ),
+  line(
+    "STATUS",
+    "status",
+    "Messages consumed in the last 10 minutes: ",
+    _LINES,
+    regex=(
+      r"Messages consumed in the last 10 minutes: (?P<consumed>\d+);"
+      r" messages waiting to be consumed: (?P<waiting>\d+|n/a);"
+      r" current file unlinks \(last 10 minutes\): (?P<unlinks>\d+)"
+    ),
+    example="Messages consumed in the last 10 minutes: 4063; messages"
+    " waiting to be consumed: 426; current file unlinks (last 10 minutes):"
+    " 3; unlink_bytes_last_10=9 average unlink file size: 3 bytes;"
+    " archive_q_depth=497 inflight=179; amqp_consumers=16 prefetch=32",
+  ),
+  *tokens(
+    "STATUS",
+    (
+      "archive_q_depth",
+      "inflight",
+      "queue_drops",
+      "pause_enters",
+      "pause_s",
+      "paused",
+      "schema_miss",
+      "db_err",
+      "flush_elapsed_max_s",
+    ),
+    _LINES,
+  ),
+  line(
+    "DUP-SAMPLES",
+    "other",
+    "listend dup_samples ",
+    _LINES,
+    example="listend dup_samples skipped=36 redelivered=36 fresh=0"
+    " trimmed_msgs=0 skipped_bytes=1 hosts=3 stale_unarchived=77"
+    " stale_acks=12 backpressure_nacks=0 error_nacks=0",
+  ),
+  *tokens("DUP-SAMPLES", ("skipped", "stale_unarchived"), _LINES),
+  line(
+    "DB-DISABLED",
+    "other",
+    "listend db ingest disabled; skipping live DB pool",
+    _STEPS,
+    modules=(_INGEST,),
+  ),
+  line(
+    "DB-POOL-STARTED",
+    "other",
+    "listend db ingest pool started workers=",
+    _STEPS,
+    example="listend db ingest pool started workers=32",
+  ),
+  line(
+    "DB-QUEUE-CLIPPED",
+    "warn",
+    "listend db ingest queue_max_gb clipped to 8.0 GiB",
+    _ERRORS,
+  ),
+  line(
+    "ARCHIVE-POOL-STARTED",
+    "other",
+    "listend archive pool started threads=",
+    _STEPS,
+    regex=r"listend archive pool started threads=(?P<threads>\d+)",
+    example="listend archive pool started threads=32",
+  ),
+  line(
+    "AMQP-CONSUMERS",
+    "other",
+    "listend amqp consumers=",
+    _STEPS,
+    regex=r"listend amqp consumers=(?P<n>\d+)",
+    example="listend amqp consumers=16",
+  ),
+  line(
+    "AMQP-CONSUMER",
+    "other",
+    "listend amqp consumer=",
+    _STEPS,
+    regex=r"listend amqp consumer=(?P<index>\d+)",
+    example="listend amqp consumer=3 prefetch=32 frame_max=131072 queue=q",
+  ),
+  *tokens("AMQP-CONSUMER", ("frame_max",), _STEPS),
+  line("STARTING-CONNECTION", "other", "Starting Connection", _STEPS),
+  line(
+    "BEGIN-CONSUME",
+    "other",
+    "ing Consume from queue: ",
+    _STEPS,
+    regex=r"Begin+ing Consume from queue: ",
+    example="Beginning Consume from queue: stats",
+    note="images built before 2026-11-27 log Begining (one n)",
+  ),
+  line(
+    "ALREADY-RUNNING",
+    "other",
+    "listend is already running",
+    _BOOT,
+  ),
+  line(
+    "CONNECT-ERROR",
+    "error",
+    "Error establishing RabbitMQ connection",
+    _ERRORS,
+    example="Error establishing RabbitMQ connection: x error_type=AMQPError",
+  ),
+  *tokens("CONNECT-ERROR", ("error_type",), _ERRORS),
+  line(
+    "CONSUME-ERROR",
+    "error",
+    "Error while consuming from RabbitMQ: ",
+    _ERRORS,
+    example="Error while consuming from RabbitMQ: (320, 'CONNECTION_FORCED')",
+  ),
+  line(
+    "QUORUM-541",
+    "other",
+    "AMQP quorum consume-setup timeout (541): ",
+    _ERRORS,
+  ),
+  line(
+    "PEER-RESET",
+    "other",
+    "AMQP peer reset / stream lost",
+    _ERRORS,
+    example="AMQP peer reset / stream lost during consume: reset",
+  ),
+  line(
+    "RECONNECT-REQUESTED",
+    "other",
+    "AMQP reconnect requested (channel/connection dead): ",
+    _ERRORS,
+  ),
+  line(
+    "PROCESSING-ERROR",
+    "error",
+    "Error processing message; leaving on server",
+    _ERRORS,
+    example="Error processing message; leaving on server: full"
+    " error_type=OSError",
+  ),
+  line(
+    "UNKNOWN-DELIVERY-TAG",
+    "error",
+    "unknown delivery tag",
+    _ERRORS,
+    example="threadsafe basic_ack failed: (406, 'PRECONDITION_FAILED -"
+    " unknown delivery tag 9')",
+    note="broker 406 reply text; listend.py also names it",
+  ),
+  line(
+    "ACK-SCHEDULE-FAILED",
+    "error",
+    "ack failed: ",
+    _ERRORS,
+    regex=r"(?:threadsafe basic_|add_callback_threadsafe )n?ack failed: ",
+    example="add_callback_threadsafe nack failed: closed",
+  ),
+  line(
+    "NACK-AFTER-ERROR-FAILED",
+    "error",
+    "Failed to nack message after processing error: ",
+    _ERRORS,
+  ),
+  line(
+    "QUEUE-DEPTH-FAILED",
+    "warn",
+    "Failed to get queue depth",
+    _ERRORS,
+    example="Failed to get queue depth via management API: timeout",
+  ),
+  line(
+    "DB-WORKER-RESPAWN",
+    "error",
+    "listend db ingest worker dead; respawning index=",
+    _ERRORS,
+    example="ERROR: listend db ingest worker dead; respawning index=3",
+  ),
+  line(
+    "DB-SUBMIT-FAILED",
+    "error",
+    "listend db ingest submit failed host=",
+    _ERRORS,
+    example="ERROR: listend db ingest submit failed host=c1.x: boom",
+  ),
+  line(
+    "DB-POOL-START-FAILED",
+    "error",
+    "Failed to start listend db ingest pool",
+    _ERRORS,
+  ),
+  line(
+    "ARCHIVE-POOL-START-FAILED",
+    "error",
+    "Failed to start listend archive pool",
+    _ERRORS,
+  ),
+  line(
+    "ACTION-REQUIRED",
+    "action_required",
+    "ACTION_REQUIRED kind=",
+    _LINES,
+    regex=r"ACTION_REQUIRED kind=(?P<kind>\S+)",
+    example="ACTION_REQUIRED kind=archive_write_failed Error processing"
+    " message; leaving on server: full error_type=OSError",
+  ),
+  line(
+    "SHUTDOWN",
+    "other",
+    "Shutting down listend daemon on user request",
+    _BOOT,
+  ),
+  line(
+    "PG-SLOT-WARN",
+    "warn",
+    "WARN: estimated Django PG slot peak ",
+    _ERRORS,
+    modules=("hpcperfstats/dbload/lib/pg_slot_budget.py",),
+  ),
+  line(
+    "WATCHER-LINE",
+    "other",
+    "mem_used_gib=",
+    _ERRORS,
+    regex=r"\[rabbitmq-watcher\] (?:ERROR threshold_gib=\d+ )?mem_used_gib=",
+    example="[rabbitmq-watcher] mem_used_gib=5.20 mem_used_bytes=1"
+    " connections=2143",
+    modules=(_WATCHER,),
+  ),
+  line(
+    "WATCHER-ERROR",
+    "error",
+    "threshold_gib=",
+    _ERRORS,
+    regex=r"\[rabbitmq-watcher\] ERROR threshold_gib=(?P<band>\d+)",
+    example="[rabbitmq-watcher] ERROR threshold_gib=40 mem_used_gib=41.00",
+    modules=(_WATCHER,),
+  ),
+  line(
+    "WATCHER-FETCH-FAILED",
+    "warn",
+    " fetch_failed reason=",
+    _ERRORS,
+    regex=r"\[rabbitmq-watcher\] fetch_failed reason=",
+    example="[rabbitmq-watcher] fetch_failed reason=timeout",
+    modules=(_WATCHER,),
+  ),
+  line(
+    "QUEUE-ATTACHED",
+    "other",
+    "AMQP attached to existing queue ",
+    _STEPS,
+    modules=(_QUORUM,),
+  ),
+)
+SIG: dict[str, Signature] = {s.id: s for s in SIGNATURES}
+
+REMOVED_LINES: tuple[str, ...] = ("conn_recycle=",)
+
+
+def group(record: Record, sid: str, name: str) -> str | None:
+  """Return one named group of signature ``sid`` in a record's message.
+
+  Args:
+    record (Record): Parsed record.
+    sid (str): Signature id whose ``pattern`` has the group.
+    name (str): Group name.
+
+  Returns:
+    str | None: The group text, or None when the line does not match.
+
+  Examples:
+    >>> from smoke_core.logparse import parse_line
+    >>> r = parse_line(
+    ...   "2026-12-04T18:00:00Z [listend:main] listend amqp consumers=16", ()
+    ... )
+    >>> group(r, "AMQP-CONSUMERS", "n")
+    '16'
+  """
+  m: re.Match[str] | None = SIG[sid].pattern.search(record.message)
+  return m.group(name) if m is not None else None

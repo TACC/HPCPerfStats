@@ -5,6 +5,12 @@ paths:
   - "services-conf/**"
   - "tests/sync_smoke/**"
   - "tests/site_smoke/**"
+  - "tests/smoke_core/**"
+  - "tests/listend_smoke/**"
+  - "tests/metrics_smoke/**"
+  - "tests/run_*smoke*.sh"
+  - "tests/check_deploy_smoke.sh"
+  - "hpcperfstats/tests/test_*smoke*.py"
 ---
 
 # Post-deploy checks go in the deploy smoke
@@ -17,12 +23,13 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 ## Law
 
 1. A plan todo, close message or doc that asks for verification after deploy (T0/T1/T2, "watch for", "confirm on `<HOST>`") adds a smoke check in the same commit:
-   - pipeline log or state: a check in `tests/sync_smoke/tiers.py` (`CheckSpec`, a `tests/sync_smoke/components.py` entry, and `tests/sync_smoke/signatures.py` rows for any new line or token), graded at T0/T1/T2 by `tests/run_deploy_smoke.sh`;
+   - pipeline log or state: a check in the daemon's module set (`tests/sync_smoke/tiers.py`, `tests/listend_smoke/checks.py`, `tests/metrics_smoke/checks.py`) with its `components.py` entry and `signatures.py` rows for any new line or token, graded at T0/T1/T2 by `tests/run_deploy_smoke.sh`;
    - web, API or SPA: a check in `tests/site_smoke/` (`tests/run_site_smoke.sh`).
-2. Each new check has a regression test with a failing case (`hpcperfstats/tests/test_sync_smoke_tiers.py`, or the site smoke tests).
+2. Each new check has a regression test with a failing case (`hpcperfstats/tests/test_sync_smoke_tiers.py`, `test_listend_smoke_*.py`, `test_metrics_smoke_*.py`, or the site smoke tests).
 3. A site-specific outcome (a named day, host, job or file count on one site) becomes the generic check that would catch the same failure on any site and on any day: "2026-10-19's 1507 raw files are deleted on hpcperfstats02" becomes "no age-eligible day keeps its verified raw from one tier to the next" (`SYNC-INVARIANT-VERIFIED-RAW-STUCK`). If the smoke does not capture the facts the check needs, extend the collector (`tests/sync_smoke/collect_facts.py`, `facts_schema.json`) in the same change.
 4. Only when no generic check can decide it, write `Smoke: not automatable - <REASON>` beside the manual step. Valid reasons: the check needs write access or an operator action; the data is out of the smoke's reach (compute nodes, hosts outside the stack). "One site's data", "the operator can grep" and "it is a one-off" are not reasons.
 5. A manual step that a smoke check covers is deleted; the plan todo names the check id instead.
+6. Every smoke part writes `<part>_t<N>/report.json` in the shared finding schema, with a `doc:` anchor tag per finding and an optional `summary.trend`, so `tests/check_deploy_smoke.sh` (the operator digest) renders it with no per-part code.
 
 ## In plans
 

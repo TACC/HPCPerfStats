@@ -22,6 +22,7 @@ from site_smoke.fault_layer import (
 )
 from site_smoke.finding import FAULT_LAYERS, HarnessError
 from site_smoke.truth_db import TEMPLATES, TruthDB, TruthError
+from smoke_core import readonly_db
 # isort: on
 
 
@@ -140,7 +141,7 @@ class _Cursor:
 
   def execute(self, sql: str, params: object = None) -> None:
     self.conn.executed.append((sql, params))
-    if sql == truth_db.PROBE_SQL:
+    if sql == readonly_db.PROBE_SQL:
       if self.conn.probe_error is not None:
         raise self.conn.probe_error
       return
@@ -167,7 +168,9 @@ class _Conn:
   def __init__(self) -> None:
     self.executed: list[tuple] = []
     self.connection: object | None = None
-    self.probe_error: Exception | None = _db_error(truth_db.READ_ONLY_SQLSTATE)
+    self.probe_error: Exception | None = _db_error(
+      readonly_db.READ_ONLY_SQLSTATE
+    )
     self.query_error: Exception | None = None
     self.read_only = "on"
     self.unreachable = False
@@ -192,7 +195,7 @@ def _setup_sql(conn: _Conn) -> list[str]:
   return [
     sql
     for sql, _ in conn.executed
-    if sql.startswith(("SET ", "SHOW ")) or sql == truth_db.PROBE_SQL
+    if sql.startswith(("SET ", "SHOW ")) or sql == readonly_db.PROBE_SQL
   ]
 
 
@@ -239,7 +242,7 @@ def test_every_template_is_one_parameterized_select() -> None:
 def test_query_timeout_maps_to_truth_error_timeout() -> None:
   """SQLSTATE 57014 becomes TruthError(timeout=True), recorded as timeout."""
   conn = _Conn()
-  conn.query_error = _db_error(truth_db.TIMEOUT_SQLSTATE)
+  conn.query_error = _db_error(readonly_db.TIMEOUT_SQLSTATE)
   truth = TruthDB(conn, "UTC")
   record: list[dict] = []
   with pytest.raises(TruthError) as info:
@@ -267,7 +270,7 @@ def test_ensure_read_only_sets_session_and_requires_probe_failure() -> None:
     "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
     f"SET statement_timeout = {truth_db.STATEMENT_TIMEOUT_MS}",
     "SHOW transaction_read_only",
-    truth_db.PROBE_SQL,
+    readonly_db.PROBE_SQL,
   ]
 
 
@@ -313,7 +316,7 @@ def test_reconnect_reapplies_and_reverifies_read_only() -> None:
   truth.query("DD_USER_COUNT", {"value": "a"})
   conn.close()
   truth.query("DD_USER_COUNT", {"value": "a"})
-  assert _setup_sql(conn).count(truth_db.PROBE_SQL) == 2
+  assert _setup_sql(conn).count(readonly_db.PROBE_SQL) == 2
 
 
 def test_reconnect_to_a_writable_session_is_a_harness_error() -> None:
@@ -349,4 +352,4 @@ def test_open_truth_sets_ctx_truth_with_site_tz(tmp_path, settings) -> None:
   truth_db.open_truth(ctx, conn)
   assert isinstance(ctx.truth, TruthDB)
   assert ctx.truth.tz == "America/Chicago"
-  assert truth_db.PROBE_SQL in _setup_sql(conn)
+  assert readonly_db.PROBE_SQL in _setup_sql(conn)

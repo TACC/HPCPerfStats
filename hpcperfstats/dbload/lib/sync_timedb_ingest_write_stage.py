@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hpcperfstats.dbload.lib import sync_timedb_wait_telemetry as wait_telem
-from hpcperfstats.dbload.lib.sync_timedb_liveness import set_thread_role
+from hpcperfstats.dbload.lib.daemon_telemetry import set_thread_role
 
 _PUT_BLOCK_EPS_S = 0.001
 _PUT_BLOCK_LOCK = threading.Lock()

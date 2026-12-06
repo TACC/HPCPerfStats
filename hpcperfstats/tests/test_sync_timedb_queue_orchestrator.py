@@ -5961,7 +5961,7 @@ def test_day_close_coordinator_sleeps_poll_on_yield_only_churn(monkeypatch):
   monkeypatch.setattr(qo, "_fill_day_close_slots", _fill)
   monkeypatch.setattr(qo, "_drain_day_close_ready", _drain)
   monkeypatch.setattr(qo, "shutdown_requested", lambda: False)
-  monkeypatch.setattr(qo.live, "set_thread_role", lambda *a, **k: None)
+  monkeypatch.setattr(qo.tel, "set_thread_role", lambda *a, **k: None)
   monkeypatch.setattr(qo, "_reap_stale_inflight", lambda *a, **k: 0)
 
   with contextlib.suppress(StopIteration):
@@ -7494,15 +7494,15 @@ def test_action_required_tag_rejects_unknown_kind():
 @pytest.fixture
 def thread_start_lines(monkeypatch):
   """Fresh once-per-process role set; collect ``thread_start`` lines."""
-  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib import daemon_telemetry as tel
 
   lines: list[str] = []
-  monkeypatch.setattr(live, "_STARTED_ROLES", set())
+  monkeypatch.setattr(tel, "_STARTED_ROLES", set())
   monkeypatch.setattr(
-    live, "resolve_script_process_title_name", lambda: "sync_timedb.py"
+    tel, "resolve_script_process_title_name", lambda: "sync_timedb.py"
   )
   monkeypatch.setattr(
-    live, "log_print", lambda msg, *a, **k: lines.append(str(msg))
+    tel, "log_print", lambda msg, *a, **k: lines.append(str(msg))
   )
   return lines
 
@@ -7515,23 +7515,23 @@ def test_thread_start_only_in_sync_timedb_process(
   Regression: the doctest runner printed thread_start because the default
   ``script_name`` argument was ``sync_timedb.py`` in every process.
   """
-  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib import daemon_telemetry as tel
 
   def _start(role: str) -> None:
-    t = threading.Thread(target=live.set_thread_role, args=(role,))
+    t = threading.Thread(target=tel.set_thread_role, args=(role,))
     t.start()
     t.join()
 
   monkeypatch.setattr(
-    live, "resolve_script_process_title_name", lambda: "run_tests.py"
+    tel, "resolve_script_process_title_name", lambda: "run_tests.py"
   )
   _start("archive-seal")
-  live.note_thread_start("discover-bg")
+  tel.note_thread_start("discover-bg")
   assert thread_start_lines == []
-  assert set() == live._STARTED_ROLES
+  assert set() == tel._STARTED_ROLES
 
   monkeypatch.setattr(
-    live, "resolve_script_process_title_name", lambda: "sync_timedb.py"
+    tel, "resolve_script_process_title_name", lambda: "sync_timedb.py"
   )
   _start("archive-seal")
   _start("archive-seal")
@@ -7542,7 +7542,7 @@ def test_thread_start_only_in_sync_timedb_process(
 
 def test_thread_start_once_per_role_across_threads(thread_start_lines):
   """E2: many threads of each role race; every role logs exactly once."""
-  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib import daemon_telemetry as tel
   from hpcperfstats.dbload.lib.sync_timedb_roles import (
     SYNC_TIMEDB_THREAD_ROLES,
   )
@@ -7552,7 +7552,7 @@ def test_thread_start_once_per_role_across_threads(thread_start_lines):
   def _worker() -> None:
     start.wait()
     for role in SYNC_TIMEDB_THREAD_ROLES:
-      live.note_thread_start(role)
+      tel.note_thread_start(role)
 
   threads = [threading.Thread(target=_worker) for _ in range(16)]
   for t in threads:
@@ -7740,23 +7740,23 @@ def test_census_totals_concurrent_records_are_not_lost():
 
 def test_census_totals_clock_tokens_uptime_and_gap(monkeypatch):
   """E3: uptime_s from process start; census_gap_s since the last line."""
-  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib import daemon_telemetry as tel
 
-  monkeypatch.setattr(live, "_PROCESS_START_MONO", 1000.0)
-  monkeypatch.setattr(live, "_LAST_CENSUS_MONO", None)
-  assert live.census_clock_tokens(now=1100.0) == ("uptime_s=100 census_gap_s=-")
-  assert live.census_clock_tokens(now=1160.5) == (
+  monkeypatch.setattr(tel, "_PROCESS_START_MONO", 1000.0)
+  monkeypatch.setattr(tel, "_LAST_CENSUS_MONO", None)
+  assert tel.census_clock_tokens(now=1100.0) == ("uptime_s=100 census_gap_s=-")
+  assert tel.census_clock_tokens(now=1160.5) == (
     "uptime_s=160 census_gap_s=60.5"
   )
 
 
 def test_census_totals_on_the_real_census_line(monkeypatch, tmp_path):
   """E3: the reconstruct-coordinator census line carries every E3 token."""
-  from hpcperfstats.dbload.lib import sync_timedb_liveness as live
+  from hpcperfstats.dbload.lib import daemon_telemetry as tel
 
   lines: list[str] = []
   barrier = qo.SubsystemShutdownBarrier(["reconstruct-coordinator"])
-  monkeypatch.setattr(live, "_LAST_CENSUS_MONO", None)
+  monkeypatch.setattr(tel, "_LAST_CENSUS_MONO", None)
   monkeypatch.setattr(
     qo, "_idle_reconstruct_pass", lambda *a, **k: barrier.draining.set()
   )
