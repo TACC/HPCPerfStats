@@ -17,9 +17,9 @@ units at the same time. Stay strictly inside the paths in your `owns-<unit>.txt`
 - The plan `<checkout>/.plans/dead-code-<scope>.plan.md`: standing decisions, defaults, your
   unit's row.
 - Skill `remove-dead-code` (`.claude/skills/remove-dead-code/SKILL.md`; monitor leaves also
-  `reference/monitor.md`): definitions, proof, roots, keep list, classes.
+  `.claude/skills/remove-dead-code/reference/monitor.md`): definitions, proof, roots, keep list, classes.
 - `CLAUDE.md`, the always-on rules, `no-dead-code-or-stale-comments.md` (monitor:
-  `monitor/monitor-no-dead-code-or-stale-comments.md`), `refactor-dedup-priorities.md`, and
+  `.claude/rules/monitor/monitor-no-dead-code-or-stale-comments.md`), `refactor-dedup-priorities.md`, and
   every rule the edit gate names for your paths. Read it, then retry.
 - Edit only with Edit/Write inside your worktree (no `sed -i`, scripts or `cp` for source edits),
   so the rule hook sees every edit.
@@ -44,7 +44,7 @@ questions.
   `node_modules`, `src/api/generated*`) are symlinked in. Python is `<workspace_root>/.venv/bin/python3`.
 - Run your unit's tests and `scripts/run_tests.py --no-django -q <paths>` (serial and `-n 16`,
   never more: other agents share the host) before and after. Monitor C leaves run the
-  `reference/monitor.md` runner.
+  `.claude/skills/remove-dead-code/reference/monitor.md` runner.
 - Do not run compose workflows unless your unit row says so; name them for the driver.
 - Logs go to `<scratchpad>/<unit>/` (subagents cannot write under `test_runs/`).
 

@@ -1,7 +1,7 @@
 # Container semantic units (2026-11 campaign map)
 
 Each unit was one fixpoint run with one commit. Paths are the 2026-11-28 layout, updated for
-later moves (`cursor-hooks/` is now `.claude/hooks/`; `columnar/testing.py` is now
+later moves (hooks in `.claude/hooks/`, the columnar test helper in
 `analysis/metrics/tests/columnar_testing.py`). Re-check paths with `git ls-files` before reusing a
 row. Paths are relative to `hpcperfstats/` unless they start with a top-level directory.
 
@@ -13,7 +13,7 @@ Order: consumers before providers, by wave. Paths another session is changing go
 | --- | --- | --- | --- |
 | U22 frontend | `site/frontend/{src,app,scripts,test}` and its config (`knip.json`, `next.config.ts`, `orval.config.ts`, `vitest.config.ts`, `eslint.config.js`, `package.json` deps); not `src/api/generated*`, `src/components/ui/*` | Next `app/**` and `knip.json` entries; knip treats tests as entries; `variableMetadata*` are generated | `npm run lint:dead`, `tsc --noUnusedLocals --noUnusedParameters`, Vitest, `tests/run_web_e2e_workflow.sh` |
 | U25 hooks | `.claude/hooks/` | Entry points wired in `.claude/settings.json`; rules cite names; test in a copy first (live hooks) | `pytest -q hpcperfstats/tests/test_claude_hooks*.py` |
-| U23 scripts | `scripts/` minus `retired/` and the scripts that import sync_timedb, archive or `conf_parser` modules (those go with L1/L2) | Scripts docs tell operators to run, `scripts/lib` sourced libs, pre-commit `entry:` lines | each script's `test_*`, `scripts/test_*.sh` |
+| U23 scripts | `scripts/` minus `scripts/retired/` and the scripts that import sync_timedb, archive or `conf_parser` modules (those go with L1/L2) | Scripts docs tell operators to run, `scripts/lib` sourced libs, pre-commit `entry:` lines | each script's `test_*`, `scripts/test_*.sh` |
 | U26 test harnesses | `tests/` minus the sync_timedb benchmark/soak harnesses and `run_sync_timedb_*` (L1) and codon experiments (L3) | A harness helper is a root only when a `run_*_workflow.sh` reaches it | the matching `tests/run_*_workflow.sh` |
 | U01 hpcperfstats-tools | `hpcperfstats-tools/` | Separate distribution: its pyproject entry points and public API are roots | `hpcperfstats-tools/tests` |
 | U02 xalt | `site/xalt/`, `site/lib/machine/update_xalt.py` | Django models and router; vulture hits are model fields | `test_xalt_models.py` |
@@ -31,7 +31,7 @@ Order: consumers before providers, by wave. Paths another session is changing go
 | U19 artifacts | `site/lib/machine/{job_detail_artifacts,job_plot_artifacts,public_metrics_*,staff_artifact_contract,artifact_readiness_expressions,bokeh_*}.py` | Operator fingerprint blocks read `LIVE_DISTINCT_*` as source text | machine tests, `tests/run_db_pytest_workflow.sh` |
 | U20 admin monitor + cache | `site/lib/machine/{admin_monitor_telemetry_health,host_data_latest,compression_schedule,cache_utils,cache_middleware,query_utils}.py` | Cache key formats shared with listend (`recent_host:*`); middleware named in settings; explicit `None` kwargs differ from omitted | machine tests, `tests/run_valkey_cache_pytest_workflow.sh` |
 | U07 host_data repair + mgmt | `dbload/lib/host_data_*.py`, `site/lib/machine/management/` | Commands are roots by file name; keep `handle(*args, **options)` and every operator flag | `test_host_data_*`, `test_collapse_percore_*` |
-| U16 models (last) | `site/lib/machine/{models,apps}.py`; `migrations/` read-only | Migrations import model helpers; fields are not dead code; unmanaged models; `apps.ready()` | `tests/run_db_pytest_workflow.sh`, `test_migrations.py` |
+| U16 models (last) | `site/lib/machine/{models,apps}.py`; `site/lib/machine/migrations/` read-only | Migrations import model helpers; fields are not dead code; unmanaged models; `apps.ready()` | `tests/run_db_pytest_workflow.sh`, `test_migrations.py` |
 
 ## Wave 3: analysis (update_metrics)
 
@@ -49,7 +49,7 @@ Order: consumers before providers, by wave. Paths another session is changing go
 | --- | --- | --- | --- |
 | U04 listend consumer | `listend.py`, `listend_drain.py`, `rabbitmq_watcher.py`, `dbload/lib/{listend_db_ingest,monitor_mark_side_ingest}.py` | Monitor message contract (`$` rotation, host token); operator rules grep thread titles | `test_listend_*`, `tests/run_pipeline_e2e_workflow.sh` |
 | U08 ingest coverage | `dbload/lib/ingest_coverage.py`, `dbload/ingest_coverage_sweeper.py`, `site/lib/machine/admin_monitor_ingest_coverage.py` | `-m` supervisor root | `test_ingest_coverage_sweeper.py` |
-| U09 accounting | `dbload/sync_acct.py` | `machine/api.py` `sync_acct_from_content`, script-files, operator command in `docs/reference/compose-services.md` | `test_sync_acct.py` |
+| U09 accounting | `dbload/sync_acct.py` | `site/lib/machine/api.py` `sync_acct_from_content`, script-files, operator command in `docs/reference/compose-services.md` | `test_sync_acct.py` |
 | U03 shared lib | `lib/` | Consumers across analysis, site, dbload, listend, `scripts/docs`; `CATALOG_VERSION` mirrors C | `test_monitor_identity.py`, `test_dcgm_blank.py` |
 | U06 dbload runtime utils | `dbload/lib/{date_utils,io_helpers,print_utils,process_title,process_memory,shutdown_utils,file_locking,dbwait,valkeywait,db_unavailable,django_bootstrap,blas_thread_env,python_abi_startup_log,pg_slot_budget}.py` | A helper only sync_timedb uses is live; operator rules cite `ensure_django` | each module's test |
 | U27 pool health | `dbload/lib/{multiprocessing_pool_health,sync_timedb_worker_memory,sync_timedb_ingest_progress}.py` | Rule `runtime-resource-and-metrics-safety.md` describes parts of it | `test_multiprocessing_pool_health.py`, sync_timedb battery before and after |

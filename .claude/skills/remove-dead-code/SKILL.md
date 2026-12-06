@@ -35,14 +35,14 @@ and verify runner: read `reference/monitor.md` in full before a monitor unit. It
 
 ## Definitions
 
-- **Dead:** a def, class, constant, module, INI getter or key, CLI flag, shell function,
+- Dead: a def, class, constant, module, INI getter or key, CLI flag, shell function,
   config entry or test helper with no production caller. A use inside another dead def does not
   count.
-- **Production:** any file outside `tests/`, `test_*.py`, `conftest.py`,
+- Production: any file outside `tests/`, `test_*.py`, `conftest.py`,
   `docs/python_def_inventory.json`, `docs/` and `.claude/rules/`. Tests count as callers only
   for test helpers, which is why test-only functions look alive: this was the largest hidden
   class (63 of the 66 level-0 names were referenced only by tests).
-- **Fixpoint:** dead code that calls dead code never shows zero references. Delete, rescan the
+- Fixpoint: dead code that calls dead code never shows zero references. Delete, rescan the
   whole checkout, repeat until a full pass finds no new name. Most units needed 2-3 passes.
 
 ## Proof of deadness
@@ -124,7 +124,7 @@ A name reachable from one of these is live:
 Also report: checks that can never fire, values computed and never read (write-only attributes
 and globals), waits whose result nothing uses, unused params of private functions, duplicate
 config entries, and helpers that exist only for tests (move them into the test tree, for example
-`columnar/testing.py` -> `analysis/metrics/tests/columnar_testing.py`). Real bugs found on the
+`analysis/metrics/tests/columnar_testing.py`). Real bugs found on the
 way (the `sync_acct` `jobs_in_db` prefilter that never matched numeric JobIDs) are reported, not
 silently fixed.
 

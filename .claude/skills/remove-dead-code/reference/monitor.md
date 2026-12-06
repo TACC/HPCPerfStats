@@ -1,6 +1,6 @@
 # Monitor (`monitor/**`) dead-code units
 
-The monitor half of the 2026-11 campaign (`archive/cursor-era/plans/dead-code-monitor-units.plan.md`,
+The monitor half of the 2026-11 campaign (`<workspace_root>/archive/cursor-era/plans/dead-code-monitor-units.plan.md`,
 closed 2026-11-29: 17 commits, 63/63 gates). Monitor paths follow `.claude/rules/monitor/`:
 `monitor-no-dead-code-or-stale-comments.md`, `monitor-static-build-verification.md`,
 `monitor-dual-verify-cross-and-static.md`, `monitor-valgrind-cpp-linter-gate.md` and whatever
@@ -23,7 +23,7 @@ container `no-dead-code-or-stale-comments.md`.
 - Roots: `main()` in `src/monitor.c`; collector function-pointer and type tables; `dlsym`
   symbol-name strings (DCGM, XPUM, MAD); `KEYS` macros; `--enable-*` / `--with-*` configure
   options; `src/hpcperfstats.service`; scripts the RUNBOOK and README tell operators to run;
-  `prepare_rpmbuild_*`, the gate scripts, `fleet/` and `*.allowlist` (roots or data).
+  `prepare_rpmbuild_*`, the gate scripts, `scripts/fleet/` and `*.allowlist` (roots or data).
 - A function only ARM, DEBUG or shared-node code calls is live (gate semantics);
   shared-node multi-jid code is live via `--enable-shared-node-multi-jid`.
 - Code under guards the static bundle does not compile (`MONITOR_WITH_OPA`, DCGM, XPUM, ARM)
