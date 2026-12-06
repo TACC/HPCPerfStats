@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -48,7 +49,6 @@ else
 fi
 """
 STUBS = {
-  "python3.14": 'echo "Python 3.14.8"',
   "podman-compose": 'echo "podman version 5.8.2"\necho "podman-compose version 1.5.0"',
   "node": "echo v24.22.3",
   "clang": 'echo "clang version 21.1.8"',
@@ -77,6 +77,9 @@ PRESENT_ONLY = (
   "pkg-config",
   "autoreconf",
   "npm",
+  "zstd",
+  "rsync",
+  "fd",
 )
 
 
@@ -186,6 +189,12 @@ class Layout:
       (self.local_bin / link).symlink_to(co / "scripts/dev" / target)
 
     _exe(self.stubs / "podman", PODMAN)
+    self.py_include = self.root / "include/python3.14"
+    _touch(self.py_include / "Python.h")
+    _exe(
+      self.stubs / "python3.14",
+      f'[ "$1" = -c ] && echo "{self.py_include}" || echo "Python 3.14.8"',
+    )
     for name, body in STUBS.items():
       _exe(self.stubs / name, body)
     for name in PRESENT_ONLY:
@@ -269,6 +278,25 @@ def _break_host_python(lay: Layout) -> None:
   lay.stub("python3.14", 'echo "Python 3.13.1"')
 
 
+def _break_zstd(lay: Layout) -> None:
+  (lay.stubs / "zstd").unlink()
+
+
+def _break_fd(lay: Layout) -> None:
+  (lay.stubs / "fd").unlink()
+
+
+def _break_python_headers(lay: Layout) -> None:
+  (lay.py_include / "Python.h").unlink()
+
+
+def _break_pkg_config_module(module: str) -> Callable[[Layout], None]:
+  def breaker(lay: Layout) -> None:
+    lay.stub("pkg-config", f'[ "$2" = {module} ] && exit 1; exit 0')
+
+  return breaker
+
+
 def _break_layout(lay: Layout) -> None:
   (lay.checkout / "pyproject.toml").unlink()
 
@@ -317,6 +345,19 @@ def _break_collection(lay: Layout) -> None:
   ("breaker", "slug", "needle"),
   [
     (_break_host_python, "1-host-packages", "older than 3.14 (3.13.1)"),
+    (_break_zstd, "1-host-packages", "missing: zstd"),
+    (_break_fd, "1-host-packages", "fd-find"),
+    (_break_python_headers, "1-host-packages", "python3.14-devel"),
+    (
+      _break_pkg_config_module("libmariadb"),
+      "1-host-packages",
+      "mariadb-connector-c-devel",
+    ),
+    (
+      _break_pkg_config_module("libibmad"),
+      "1-host-packages",
+      "rdma-core-devel",
+    ),
     (_break_layout, "2-layout", "pyproject.toml missing"),
     (_break_git_hooks, "3-git-hooks", "git-hook:pre-push"),
     (_break_monitor, "4-monitor-deps", "librabbitmq.a"),

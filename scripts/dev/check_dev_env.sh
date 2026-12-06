@@ -91,7 +91,7 @@ fail_missing() {
 }
 
 check_host_packages() {
-  local v missing=() found=() tool repos
+  local v missing=() found=() tool repos inc
   v="$(tool_version python3.14 --version)"
   if [[ -z "$v" ]] || ! ver_ge "$v" 3.14; then
     DETAIL="python3.14 missing or older than 3.14 (${v:-none})"
@@ -118,9 +118,18 @@ check_host_packages() {
       found+=("${tool}=${v}")
     fi
   done
-  for tool in git gcc g++ make cmake pkg-config autoreconf npm; do
+  for tool in git gcc g++ make cmake pkg-config autoreconf npm zstd rsync; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
+  command -v fd >/dev/null 2>&1 || command -v fdfind >/dev/null 2>&1 ||
+    missing+=("fd-find")
+  inc="$(python3.14 -c \
+    'import sysconfig; print(sysconfig.get_paths()["include"])' 2>/dev/null ||
+    true)"
+  [[ -n "$inc" && -f "${inc}/Python.h" ]] || missing+=("python3.14-devel")
+  pkg-config --exists libmariadb 2>/dev/null ||
+    missing+=("mariadb-connector-c-devel")
+  pkg-config --exists libibmad 2>/dev/null || missing+=("rdma-core-devel")
   fail_missing "${missing[@]}" || return 1
   repos="$(dnf -C -q repolist --enabled 2>/dev/null || true)"
   if ! grep -qiE '^(crb|codeready)' <<<"$repos"; then

@@ -65,20 +65,34 @@ To set up the storage roots:
 
    `<SERVICE_USER>`: the deployment account.
 
-2. Add these login exports for the deployment account, with `<SERVICE_USER>` replaced:
+2. As the deployment account, add the login exports that keep caches, temporary files and npm tools under `/data/user`, then open a new login shell:
 
-   | Variable                   | Value                                           |
-   | -------------------------- | ----------------------------------------------- |
-   | `XDG_CACHE_HOME`           | `/data/user/<SERVICE_USER>/cache`               |
-   | `TMPDIR`                   | `/data/user/<SERVICE_USER>/tmp`                 |
-   | `PIP_CACHE_DIR`            | `/data/user/<SERVICE_USER>/cache/pip`           |
-   | `npm_config_cache`         | `/data/user/<SERVICE_USER>/cache/npm`           |
-   | `npm_config_prefix`        | `/data/user/<SERVICE_USER>/tools/npm`           |
-   | `PLAYWRIGHT_BROWSERS_PATH` | `/data/user/<SERVICE_USER>/cache/ms-playwright` |
+   ```bash
+   D=/data/user/$USER
+   printf 'export %s\n' "XDG_CACHE_HOME=$D/cache" \
+     "TMPDIR=$D/tmp" "PIP_CACHE_DIR=$D/cache/pip" \
+     "npm_config_cache=$D/cache/npm" \
+     "npm_config_prefix=$D/tools/npm" \
+     "PLAYWRIGHT_BROWSERS_PATH=$D/cache/ms-playwright" \
+     >> ~/.bashrc
+   ```
 
-3. In the rootless `storage.conf`, set `graphroot=/data/podman/<SERVICE_USER>/storage` and `imagestore=/data/podman/<SERVICE_USER>/images`.
+3. As the deployment account, create the rootless `storage.conf` and `containers.conf`, then migrate Podman.
+   `noclobber` makes a write fail on a file that already exists; then add the same keys under its `[storage]` or `[engine]` section by hand instead.
 
-4. In `containers.conf`, set `volume_path=/data/podman/<SERVICE_USER>/volumes` and `image_copy_tmp_dir=/data/podman/<SERVICE_USER>/tmp`.
+   ```bash
+   P=/data/podman/$USER
+   C=~/.config/containers
+   mkdir -p "$C"
+   set -o noclobber
+   printf '%s\n' '[storage]' 'driver = "overlay"' \
+     "graphroot = \"$P/storage\"" \
+     "imagestore = \"$P/images\"" > "$C/storage.conf"
+   printf '%s\n' '[engine]' "volume_path = \"$P/volumes\"" \
+     "image_copy_tmp_dir = \"$P/tmp\"" > "$C/containers.conf"
+   set +o noclobber
+   podman system migrate
+   ```
 
 Small config files may stay under `~/.config`, and `/run/user/$UID` stays as required ephemeral state.
 

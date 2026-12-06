@@ -5,15 +5,27 @@ Use it when you set up a new development host or a fresh clone, and `scripts/dev
 
 ## Prerequisites
 
-- An Enterprise Linux 9 host (tested on Rocky Linux 9.8) with root access through `sudo` for stage 1 and the Podman setup in stage 5.
-- A login account for development; every stage except stage 1 and the Podman root steps runs as that account.
+- An Enterprise Linux 9 host (tested on Rocky Linux 9.8) with root access through `sudo` for stage 1.
+- A login account for development; every stage except the `sudo` commands of stage 1 runs as that account.
 - A directory you choose as the workspace root, written `<WORKSPACE_ROOT>` below. The checkout is `<WORKSPACE_ROOT>/HPCPerfStats` and the virtualenv is `<WORKSPACE_ROOT>/.venv`; scripts and hooks find the virtualenv as `../.venv` from the checkout, so keep both names.
+- Outbound HTTPS to GitHub, PyPI, the npm registry and `dist.schmorp.de` (the monitor build downloads its pinned libraries).
+- A git identity for commits: `git config --global user.name` and `user.email` set for your account.
 
 The versions below are the ones this page was tested with.
 
+## Run the setup with an agent
+
+A Claude Code session started in an empty directory can run this page when you give it the page URL, `https://github.com/TACC/hpcperfstats/blob/master/docs/how-to/develop/set-up-a-dev-environment.md`; that directory becomes `<WORKSPACE_ROOT>`.
+The agent follows these rules:
+
+- It cannot answer a `sudo` password prompt. It hands you every `sudo` command of stage 1, including those of the tutorial steps stage 1 links, as one paste block, waits until you have run them in another terminal, then runs the stage 1 Verify block itself.
+- It runs every other stage as your account and runs each Verify block before it starts the next stage.
+- The project `CLAUDE.md`, rules and hooks load only in a session started in the checkout. After stage 6 it stops and asks you to do stage 7 (review `.claude/`, start `claude` in `<WORKSPACE_ROOT>/HPCPerfStats`, accept the trust dialog); the new session runs stage 8 and [Verify the result](#verify-the-result).
+- Done means `scripts/dev/check_dev_env.sh` exits 0 and the stage 8 test runs pass.
+
 ## 1. Host packages
 
-This stage runs as root.
+The `sudo` commands of this stage need root; the rest runs as your login account.
 
 **Do:** enable EPEL and CRB, enable the Node.js 24 module stream, then install the toolchain:
 
@@ -23,11 +35,21 @@ sudo dnf config-manager --set-enabled crb
 sudo dnf module enable -y nodejs:24
 sudo dnf install -y git-core gcc gcc-c++ make cmake \
   pkgconf-pkg-config autoconf automake libtool clang \
-  python3.14 python3 podman podman-compose nodejs npm
+  python3.14 python3 python3.14-devel \
+  mariadb-connector-c-devel rdma-core-devel \
+  zstd fd-find rsync e2fsprogs podman podman-compose nodejs npm
+sudo dnf install -y nss nspr atk at-spi2-atk at-spi2-core \
+  libX11 libXcomposite libXdamage libXext libXfixes libXrandr \
+  libxcb libxkbcommon mesa-libgbm alsa-lib dejavu-sans-fonts
 ```
 
-`podman-compose` comes from EPEL.
+`podman-compose` and `fd-find` come from EPEL.
+`python3.14-devel` and `mariadb-connector-c-devel` let pip build `mysqlclient` from source in stage 3; `rdma-core-devel` provides the `libibmad` headers and library that the monitor `configure` needs in stage 4.
+The host tests call `zstd`, `fd`, `rsync` and `filefrag` (from `e2fsprogs`), and the second `dnf` line holds the system libraries and a font for the Playwright Chromium that stage 3 downloads; without a font, Chromium renders empty text and the browser tests fail.
 The system `python3` (3.9 or later) runs the Claude Code hooks and the `git isolated-commit` helpers; Python 3.14 runs everything else.
+
+Then set up rootless Podman for your login account (written `<SERVICE_USER>` there) as in [Install rootless Podman](../../tutorials/install-hpcperfstats.md#step-1-install-rootless-podman), [Keep Podman storage under `/data`](../../tutorials/install-hpcperfstats.md#step-2-keep-podman-storage-under-data) and [Allocate subordinate IDs](../../tutorials/install-hpcperfstats.md#step-3-allocate-subordinate-ids-and-enable-linger): the `sudo` commands, then the commands those steps run as the account.
+Do it before stage 3, so the pip and npm caches of stage 3 land under `/data/user/<USER>`.
 
 **Verify:** each tool prints its version and `crb` is enabled:
 
@@ -79,11 +101,12 @@ Expected output: `Python 3.14.8` (or later), then `<WORKSPACE_ROOT>/HPCPerfStats
 
 ## 3. Dev tools and git hooks
 
-**Do:** from the checkout, install the dev extras, the pre-commit and pre-push hooks and the frontend packages (`npm ci`), then the test extras:
+**Do:** from the checkout, install the dev extras, the pre-commit and pre-push hooks and the frontend packages (`npm ci`), then the test extras and the Playwright Chromium:
 
 ```bash
 ./scripts/install-git-hooks.sh
 ../.venv/bin/pip install -e ".[test]"
+../.venv/bin/python3 -m playwright install chromium
 ```
 
 `install-git-hooks.sh` stops with `workspace venv missing` when `../.venv/bin/python3` does not exist.
@@ -96,9 +119,10 @@ Expected output: `Python 3.14.8` (or later), then `<WORKSPACE_ROOT>/HPCPerfStats
 ../.venv/bin/pytest --version
 grep -l pre-commit .git/hooks/pre-commit .git/hooks/pre-push
 ls -d hpcperfstats/site/frontend/node_modules
+ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium_headless_shell-*
 ```
 
-Expected output: the `pre-commit` and `pytest` versions, both hook paths and the `node_modules` path, with no error.
+Expected output: the `pre-commit` and `pytest` versions, both hook paths, the `node_modules` path and one Chromium directory, with no error.
 
 ## 4. Monitor build
 
@@ -123,21 +147,18 @@ Expected output: the three paths, with no error; `make -C .build-static check` a
 
 ## 5. Dev compose stack
 
-Development and test stacks run under rootless Podman, with every storage, cache and temporary path below `/data`.
-The Podman setup has root steps; they are the same as for a site install.
+Development and test stacks run under rootless Podman, with every storage, cache and temporary path below `/data` (set up in stage 1).
 
-**Do:** set up rootless Podman, then the local Compose file and INI:
+**Do:** with rootless Podman set up in stage 1, create the local Compose file and INI and start the development stack:
 
-1. Set up rootless Podman as in [Install rootless Podman](../../tutorials/install-hpcperfstats.md#step-1-install-rootless-podman), [Keep Podman storage under `/data`](../../tutorials/install-hpcperfstats.md#step-2-keep-podman-storage-under-data) and [Allocate subordinate IDs](../../tutorials/install-hpcperfstats.md#step-3-allocate-subordinate-ids-and-enable-linger), for your login account.
-
-2. From the checkout, create the local Compose file and INI from their templates:
+1. From the checkout, create the local Compose file and INI from their templates:
 
    ```bash
    cp docker-compose.yaml.example docker-compose.yaml
    cp hpcperfstats.ini.example hpcperfstats.ini
    ```
 
-3. Start the development project `hpcperfstats-dev` on unprivileged ports:
+2. Start the development project `hpcperfstats-dev` on unprivileged ports:
 
    ```bash
    tests/run_podman_development_stack_verify.sh
@@ -297,6 +318,7 @@ In the Claude Code session, `/skills` lists `unlazy` and `awesome-code-cleanup` 
 tests/run_db_pytest_workflow.sh
 ```
 
+The archive tests clone files with reflinks, so `TMPDIR` (under `/data/user/<USER>` from stage 1) must be on a filesystem with reflink support, such as XFS made with `reflink=1` (the EL9 default); `xfs_info /data | grep -o reflink=1` shows it.
 `--no-django` deselects the tests that need the default database; `tests/run_db_pytest_workflow.sh` runs them in the test compose project `hpcperfstats-test`.
 [Run tests](run-tests.md) covers the complete check and every workflow.
 
@@ -319,8 +341,10 @@ The interactive checks of stage 7 (`/hooks`, `/context`, the denied edit) and th
 ## Troubleshooting
 
 - `FAIL 1-host-packages CRB repository not enabled`: run `sudo dnf config-manager --set-enabled crb`; the checker reads the cached repository list (`dnf -C`), so run `sudo dnf makecache` once after enabling it.
+- `FAIL 1-host-packages missing: python3.14-devel`, `mariadb-connector-c-devel` or `rdma-core-devel`; `pip install` in stage 3 stops at `mysqlclient` with `Can not find valid pkg-config name`; or `make check` in stage 4 stops with `configure: error: Unable to find libibmad!`: install the missing package from stage 1.
+- Stage 8 tests fail with `zstd executable not found on PATH`, `fd/fdfind not found on PATH`, `cannot reflink`, a Chromium launch error that names a missing `.so` file, or browser tests that read empty page text: install the stage 1 packages (the font included), run the Playwright install of stage 3, and keep `TMPDIR` on the reflink filesystem from stage 1.
 - `install-git-hooks.sh` fails with `workspace venv missing`: create `<WORKSPACE_ROOT>/.venv` (stage 2) first.
-- `FAIL 5-compose podman storage not under /data`: the rootless `storage.conf` or `containers.conf` still uses the default paths; redo the `/data` storage step in stage 5 and run `podman system migrate`.
+- `FAIL 5-compose podman storage not under /data`: the rootless `storage.conf` or `containers.conf` still uses the default paths; redo the `/data` storage step of stage 1 (it runs `podman system migrate`).
 - `git: 'isolated-commit' is not a git command`: `~/.local/bin` is not on `PATH`.
 - `FAIL 6-isolated-commit ... want ...`: `~/.local/bin/git-isolated-commit` points at another copy of the helper; replace the link as in stage 6.
 - Claude Code edits files without asking for rules, or `/hooks` lists no project hook: the session was started outside the checkout, or the trust dialog was declined; restart `claude` in the checkout.
