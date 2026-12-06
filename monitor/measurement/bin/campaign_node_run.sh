@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # One campaign node run: gates, fleet release RPM build, harness-built conf, detached launch.
 #
-#   measurement/bin/campaign_node_run.sh stampede3|ls6|vista|horizon     (root, any cwd)
+#   measurement/bin/campaign_node_run.sh [--check] stampede3|ls6|vista|horizon  (root, any cwd)
+#
+# --check runs every gate before the build and exits: last line `CHECK OK` and rc 0, or STOP
+# lines and rc 1. It stops no harness and builds, installs and launches nothing, so a caller
+# can gate a step that removes our package (law 19) before running it.
 #
 # Replaces the long operator paste: a paste over 4 KB loses lines while a command runs
 # (c313-031 2026-11-23: the tty buffer dropped the allocation check). Every gate runs before
@@ -12,12 +16,17 @@
 # HPCS_ETC_CONF / HPCS_SYSCONFIG / HPCS_DROPIN_DIR override system paths for the tests.
 set -u
 
+CHECK=0
+if test "${1:-}" = --check; then
+  CHECK=1
+  shift
+fi
 CLUSTER="${1:-}"
 case "${CLUSTER}" in
   stampede3 | ls6 | horizon) PREP="prepare_rpmbuild_${CLUSTER}.sh" ;;
   vista) PREP="prepare_rpmbuild_dirs.sh" ;;
   *)
-    echo "usage: $0 stampede3|ls6|vista|horizon" >&2
+    echo "usage: $0 [--check] stampede3|ls6|vista|horizon" >&2
     exit 2
     ;;
 esac
@@ -59,8 +68,10 @@ if ! flock -n 9; then
   exit 1
 fi
 
-pkill -TERM -f overhead_profile.py
-while pgrep -f overhead_profile.py >/dev/null; do sleep 5; done
+if test "${CHECK}" = 0; then
+  pkill -TERM -f overhead_profile.py
+  while pgrep -f overhead_profile.py >/dev/null; do sleep 5; done
+fi
 unset HPCS_BUNDLE_FLEET LIBS CPPFLAGS LDFLAGS CFLAGS CC
 
 case "$(uname -m)" in
@@ -127,10 +138,15 @@ FREE="$(df -Pk . | awk 'NR==2{print int($4/1048576)}')"
 test "${FREE}" -ge 20 || stop "${FREE} GB free here, need 20"
 
 # Cluster manager pushes its RPM over an older or missing one (law 19): build above it.
+# Without HPCS_RELEASE the build takes the spec's Release, the fleet's current one.
 INST="$(rpm -q --qf "${QF}" hpcperfstatsd 2>/dev/null)" || INST=""
-EXP="3.1-${HPCS_RELEASE:-1}$(rpm --eval '%{?dist}')"
-echo "installed=${INST:-none} will build=${EXP}"
-if test -n "${INST}" \
+REL_DEF=()
+test -z "${HPCS_RELEASE:-}" || REL_DEF=(--define "hpc_release ${HPCS_RELEASE}")
+EXP="$(rpmspec -q ${REL_DEF[@]+"${REL_DEF[@]}"} --qf "${QF}\n" hpcperfstats.spec 2>/dev/null \
+  | head -1)"
+test -n "${EXP}" || stop "cannot read Version-Release from hpcperfstats.spec (rpmspec)"
+echo "installed=${INST:-none} will build=${EXP:-unknown}"
+if test -n "${INST}" && test -n "${EXP}" \
   && test "$(printf '%s\n%s\n' "${EXP}" "${INST}" | sort -V | tail -1)" = "${INST}"; then
   stop "installed ${INST} sorts >= ${EXP}: rerun with HPCS_RELEASE=<higher>"
 fi
@@ -143,6 +159,12 @@ SECS="$(echo "${LEFT}" | awk -F'[-:]' '{split("1 60 3600 86400", m, " ")
   for (i = NF; i >= 1 && NF - i < 4; i--) s += $i * m[NF - i + 1]} END {print s + 0}')"
 echo "allocation left: ${LEFT:-unknown} (${SECS} s)"
 test "${SECS}" -ge $((MIN_HOURS * 3600)) || stop "need >= ${MIN_HOURS} h left"
+
+if test "${CHECK}" = 1; then
+  test "${OK}" = 1 || exit 1
+  echo "CHECK OK"
+  exit 0
+fi
 
 if test "${OK}" = 1; then
   rm -f scripts/fleet/*.force
@@ -172,8 +194,8 @@ if test "${OK}" = 1; then
   rm -rf rpmbuild
   # The harness installs its own conf, so the packaged localhost broker is irrelevant.
   if HPCS_ALLOW_DEFAULT_BROKER=1 "./scripts/${PREP}" >"${L}/${N}_31_prepare.log" 2>&1 9>&-; then
-    rpmbuild -ba --define "_topdir ${PWD}/rpmbuild" "${PWD}/rpmbuild/SPECS/hpcperfstats.spec" \
-      >"${L}/${N}_31_rpmbuild.log" 2>&1 9>&-
+    rpmbuild -ba --define "_topdir ${PWD}/rpmbuild" ${REL_DEF[@]+"${REL_DEF[@]}"} \
+      "${PWD}/rpmbuild/SPECS/hpcperfstats.spec" >"${L}/${N}_31_rpmbuild.log" 2>&1 9>&-
     echo "rpmbuild rc=$?"
   else
     stop "${PREP} failed (${L}/${N}_31_prepare.log)"

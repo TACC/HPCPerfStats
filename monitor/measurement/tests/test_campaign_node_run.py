@@ -27,9 +27,13 @@ STUBS = {
     "make": ('case "$*" in *check*) echo "# TOTAL: 152"; '
              '[ -z "${LEAK:-}" ] || (setsid /bin/sleep 31 >/dev/null 2>&1 &); '
              '[ -z "${CF:-}" ] || { echo "FAIL: test_x"; exit 2; };; esac'),
-    "rpmbuild": ("mkdir -p rpmbuild/RPMS/x86_64; cd rpmbuild/RPMS/x86_64; "
+    "rpmbuild": ('echo "$*" > rpmbuild.args; mkdir -p rpmbuild/RPMS/x86_64; '
+                 "cd rpmbuild/RPMS/x86_64; "
                  "touch hpcperfstatsd-3.1-1.el8.x86_64.rpm "
                  "hpcperfstatsd-debuginfo-3.1-1.el8.x86_64.rpm"),
+    "rpmspec": ('[ -z "${NOSPEC:-}" ] || exit 1; rel=3; prev=; for a; do '
+                '[ "$prev" = --define ] && case "$a" in "hpc_release "*) rel=${a#hpc_release };; '
+                'esac; prev=$a; done; echo "3.1-$rel.el8"'),
     "rpm": ('case "$1" in --eval) echo .el8;; -qp) echo 3.1-1.el8;; *) '
             '[ -n "${INSTV:-}" ] && echo "$INSTV" && exit 0; '
             'echo "package hpcperfstatsd is not installed"; exit 1;; esac'),
@@ -85,14 +89,16 @@ def node(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(node: Path, cluster: str = "ls6", **env: str) -> subprocess.CompletedProcess:
+def _run(node: Path, cluster: str = "ls6", *, check: bool = False,
+         **env: str) -> subprocess.CompletedProcess:
     full = {"PATH": f"{node / 'stubs'}:/usr/bin:/bin", "HOME": str(node / "home"),
             "HPCS_ETC_CONF": str(node / "etc" / "hpcperfstats.conf"),
             "HPCS_SYSCONFIG": str(node / "etc" / "sysconfig"),
             "HPCS_DROPIN_DIR": str(node / "etc" / "dropins"),
             "HPCS_CPUFREQ": str(node / "etc" / "scaling_governor"), **env}
     script = node / "w" / "monitor" / "measurement" / "bin" / SCRIPT.name
-    return subprocess.run(["bash", str(script), cluster], capture_output=True, text=True,
+    args = ["bash", str(script), *(["--check"] if check else []), cluster]
+    return subprocess.run(args, capture_output=True, text=True,
                           env=full, timeout=60, check=False)
 
 
@@ -128,7 +134,8 @@ def test_success_builds_and_launches_with_the_campaign_conf(node: Path) -> None:
 
 @pytest.mark.parametrize("env, reason", [
     ({"CF": "1"}, "make check failed"),
-    ({"INSTV": "3.1-1.el8"}, "sorts >= 3.1-1.el8"),
+    ({"INSTV": "3.1-3.el8"}, "sorts >= 3.1-3.el8"),
+    ({"NOSPEC": "1"}, "cannot read Version-Release from hpcperfstats.spec"),
     ({"SQ": "10:00:00"}, "need >= 16 h left"),
     ({"SQ": ""}, "need >= 16 h left"),
     ({"XPUM": "active"}, "xpum.service active"),
@@ -169,6 +176,48 @@ def test_failed_check_never_builds_the_rpm(node: Path) -> None:
 
 def test_older_installed_package_is_fine(node: Path) -> None:
     assert _run(node, INSTV="3.0-15").returncode == 0
+
+
+def test_default_build_is_the_spec_release_above_the_previous_fleet(node: Path) -> None:
+    """Without HPCS_RELEASE the gate expects the spec Release, so a node on the previous
+    fleet release passes and the release rpmbuild gets no define."""
+    res = _run(node, INSTV="3.1-2.el8")
+    assert res.returncode == 0, res.stdout
+    assert "will build=3.1-3.el8" in res.stdout
+    assert "hpc_release" not in (node / "w" / "monitor" / "rpmbuild.args").read_text()
+
+
+def test_hpcs_release_reaches_the_gate_and_the_release_rpmbuild(node: Path) -> None:
+    res = _run(node, INSTV="3.1-2.el8", HPCS_RELEASE="2.v31fit")
+    assert res.returncode == 0, res.stdout
+    assert "will build=3.1-2.v31fit.el8" in res.stdout
+    assert "--define hpc_release 2.v31fit" in (
+        node / "w" / "monitor" / "rpmbuild.args").read_text()
+
+
+def test_check_mode_passes_and_changes_nothing(node: Path) -> None:
+    pk = node / "stubs" / "pkill"
+    _exe(pk, f'#!/bin/bash\ntouch {node / "pkill.called"}\nexit 1\n')
+    res = _run(node, check=True)
+    assert res.returncode == 0, res.stdout
+    assert res.stdout.splitlines()[-1] == "CHECK OK"
+    assert "bundle rc=" not in res.stdout and "NOT launched" not in res.stdout
+    assert not (node / "pkill.called").exists()
+    assert not (node / "w" / "monitor" / "rpmbuild").exists()
+    assert (node / "w" / "monitor" / "scripts" / "fleet" / "ls6.force").exists()
+    assert _log(node, wait=0.5) == ""
+
+
+@pytest.mark.parametrize("env, reason", [
+    ({"SQ": "10:00:00"}, "need >= 16 h left"),
+    ({"INSTV": "3.1-3.el8"}, "sorts >= 3.1-3.el8"),
+    ({"XPUM": "active"}, "xpum.service active"),
+])
+def test_check_mode_fails_on_any_gate(node: Path, env: dict, reason: str) -> None:
+    res = _run(node, check=True, **env)
+    assert res.returncode == 1
+    assert "STOP: " in res.stdout and reason in res.stdout, res.stdout
+    assert "CHECK OK" not in res.stdout and "bundle rc=" not in res.stdout
 
 
 def test_localhost_everywhere_stops(node: Path) -> None:
