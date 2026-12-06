@@ -193,7 +193,7 @@ JOB_LIST_SCHEMA = extend_schema(
       name="performance_sort_rank",
       type=str,
       location=OpenApiParameter.QUERY,
-      description="Comma-separated performance status ranks 0-5 (OR).",
+      description="Comma-separated performance status ranks 0-6 (OR); unranked jobs match none.",
     ),
     OpenApiParameter(name="host", type=str, location=OpenApiParameter.QUERY),
     OpenApiParameter(
@@ -249,7 +249,7 @@ JOB_LIST_FILTER_OPTIONS_SCHEMA = extend_schema(
       name="performance_sort_rank",
       type=str,
       location=OpenApiParameter.QUERY,
-      description="Comma-separated performance status ranks 0-5 (OR).",
+      description="Comma-separated performance status ranks 0-6 (OR); unranked jobs match none.",
     ),
     OpenApiParameter(name="host", type=str, location=OpenApiParameter.QUERY),
     OpenApiParameter(

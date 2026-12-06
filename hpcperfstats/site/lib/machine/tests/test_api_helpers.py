@@ -623,12 +623,9 @@ class TestBuildJobListQuerysetFromRequest:
         "partition_job_list_acct_filters",
         return_value=({"username": "alice"}, None),
       ),
-      patch.object(
-        api, "annotate_job_list_performance_fields", return_value=chain
-      ),
     ):
       qs, _fields, cur_metrics, order_by = (
-        api._build_job_list_queryset_from_request(request, annotate_all=True)
+        api._build_job_list_queryset_from_request(request)
       )
     assert order_by == "-end_time"
     assert "runtime__gte" in cur_metrics

@@ -9,7 +9,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from .job_list_performance import summarize_performance
+from .job_list_performance import mark_unranked, summarize_performance
 from .models import job_data
 
 
@@ -56,6 +56,10 @@ class JobListSerializer(serializers.ModelSerializer):
 
       job_list_performance).
 
+    A job whose stored ``performance_sort_rank`` is still NULL reads
+    "Unranked" (it sorts last until update_metrics ranks it); other jobs get
+    the live classification.
+
     Args:
       obj (Any): Value to inspect (typically a numeric scalar).
 
@@ -74,13 +78,16 @@ class JobListSerializer(serializers.ModelSerializer):
     plots_ready = getattr(obj, "plots_artifacts_ready", None)
     if plots_ready is None:
       plots_ready = False
-    return summarize_performance(
+    summary = summarize_performance(
       has_metrics_row=bool(has_row),
       metrics_value_count=int(mcount),
       distinct_time_count=obj.metrics_distinct_time_count,
       runtime=obj.runtime,
       plots_artifacts_ready=bool(plots_ready),
     )
+    if obj.performance_sort_rank is None:
+      return mark_unranked(summary)
+    return summary
 
   def get_color(self, obj: Any) -> Any:
     """

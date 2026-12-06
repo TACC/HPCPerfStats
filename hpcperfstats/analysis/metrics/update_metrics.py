@@ -194,6 +194,9 @@ from hpcperfstats.analysis.metrics.lib.metrics import (
 from hpcperfstats.analysis.metrics.lib.metrics_sliding_session import (
   is_backfill_ref,
 )
+from hpcperfstats.analysis.metrics.lib.performance_rank_refresher import (
+  PerformanceRankRefresher,
+)
 from hpcperfstats.dbload.lib import process_memory
 from hpcperfstats.dbload.lib.date_utils import (
   log_date_range,
@@ -223,6 +226,9 @@ from hpcperfstats.site.lib.machine.job_detail_artifacts import (
   ARTIFACT_KIND_MULTIPRECISION_MIX,
   ARTIFACT_KIND_TYPE_DETAIL,
   persist_job_detail_artifacts_for_jid,
+)
+from hpcperfstats.site.lib.machine.job_list_performance import (
+  refresh_job_performance_rank_on_commit,
 )
 from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   JOB_PLOT_KINDS,
@@ -1798,6 +1804,9 @@ class _PrewarmPipeline:
     Run job-detail then job-plot persistence; return wall times ``(detail_s,
     plots_s)``.
 
+    The job's stored Performance rank is refreshed once after both persists
+    (``refresh_job_performance_rank_on_commit``).
+
     Args:
       jid (Any): Jid passed to this helper.
       shared_context (Any): Shared context passed to this helper.
@@ -1810,6 +1819,29 @@ class _PrewarmPipeline:
       >>> detail_s, plots_s = pipeline._persist_detail_plot_elapsed(
       ...   "1234567", None
       ... )  # doctest: +SKIP
+    """
+    detail_s, plots_s = self._persist_artifacts(jid, shared_context)
+    refresh_job_performance_rank_on_commit([jid])
+    return detail_s, plots_s
+
+  def _persist_artifacts(self, jid: Any, shared_context: Any) -> Any:
+    """
+    Persist job-detail then job-plot artifacts in a prewarm worker process
+    when the pool exists, else on this thread.
+
+    Args:
+      jid (Any): Job id to prewarm.
+      shared_context (Any): Prewarm context from the metrics compute, or None
+        to read the job's rows again.
+
+    Returns:
+      Any: Wall times ``(detail_s, plots_s)``.
+
+    Examples:
+      >>> _PrewarmPipeline()._persist_artifacts(
+      ...   "1234567", None
+      ... )  # doctest: +SKIP
+      (1.2, 3.4)
     """
     pool = get_prewarm_process_pool(log_fn=log_print)
     if pool is not None:
@@ -9849,7 +9881,9 @@ def _run_continuous_scheduler() -> int:
   """
   Run scheduler passes over the default window until shutdown.
 
-  Each pass rebuilds the trailing window, runs ``update_metrics_for_dates``
+  ``PerformanceRankRefresher`` fills and reconciles the stored job-list
+  Performance rank on its own thread for the life of the loop. Each pass
+  rebuilds the trailing window, runs ``update_metrics_for_dates``
   with ``public_ef="background"``, closes DB connections and idles
   ``metrics_scheduler_pass_interval_s``. ``MetricsSchedulerStallExit`` and
   ``DatabaseUnavailableExit`` still propagate so supervisord restarts the
@@ -9864,6 +9898,11 @@ def _run_continuous_scheduler() -> int:
   """
   refresher = _PublicEfRefresher(cfg.get_metrics_public_ef_interval_s())
   refresher.start()
+  rank_refresher = PerformanceRankRefresher(
+    script_name=UPDATE_METRICS_PROCESS_TITLE,
+    should_stop=lambda: bool(shutdown_requested[0]),
+  )
+  rank_refresher.start()
   passes = 0
   try:
     while not shutdown_requested[0]:
@@ -9881,12 +9920,14 @@ def _run_continuous_scheduler() -> int:
       idle_s = float(cfg.get_metrics_scheduler_pass_interval_s())
       log_print(
         f"metrics scheduler: pass {passes} done; next pass in {idle_s:.0f}s "
-        f"public_ef_last={refresher.snapshot()}",
+        f"public_ef_last={refresher.snapshot()} "
+        f"performance_rank={rank_refresher.snapshot()}",
         flush=True,
       )
       sleep_until_shutdown(idle_s)
   finally:
     refresher.stop()
+    rank_refresher.stop()
   return 0
 
 

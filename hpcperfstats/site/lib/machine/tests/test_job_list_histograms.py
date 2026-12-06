@@ -146,8 +146,9 @@ def test_metric_group_null_plot_items_when_job_hist_returns_none():
   )
 
 
-def test_build_histogram_queryset_matches_job_list_annotate_all():
-  """Histograms must use the same queryset annotations as job_list (visibility + performance)."""
+def test_build_histogram_queryset_uses_the_job_list_builder():
+  """Histograms filter through the job_list builder (visibility, stored
+  Performance rank) and skip the user sort."""
   from hpcperfstats.site.lib.machine import api as api_module
   from hpcperfstats.site.lib.machine.api import _build_histogram_queryset
 
@@ -164,7 +165,10 @@ def test_build_histogram_queryset_matches_job_list_annotate_all():
     _build_histogram_queryset(request)
 
   _args, kwargs = mock_build.call_args
-  assert kwargs.get("annotate_all") is True
+  assert kwargs == {
+    "extra_excluded_fields": api_module._JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
+    "ignore_order_by": True,
+  }
 
 
 def test_metric_group_calls_build_histogram_dataframe_when_jobs_present():
@@ -496,9 +500,6 @@ def test_histogram_queryset_nj_matches_job_list_with_batch_metrics_param():
       api,
       "partition_job_list_acct_filters",
       return_value=({"username": "parity-user"}, None),
-    ),
-    patch.object(
-      api, "annotate_job_list_performance_fields", return_value=chain
     ),
     patch.object(
       api,

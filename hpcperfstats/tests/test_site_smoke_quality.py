@@ -78,6 +78,9 @@ class FakeTruth:
       "Q4_ACCOUNTING_FRESHNESS": [
         {"now": NOW, "newest": NOW - timedelta(hours=1)}
       ],
+      "PERF_RANK_COVERAGE": [
+        {"total": 200, "ranked": 199, "oldest_unranked": NOW}
+      ],
     }[name]
 
 
@@ -219,3 +222,38 @@ def test_makemigrations_check_maps_system_exit(monkeypatch) -> None:
 
   monkeypatch.setattr(management, "call_command", fake)
   assert deploy.makemigrations_check() == (1, "Migrations for 'machine':\n")
+
+
+def test_perf_rank_coverage_grades_unranked_recent_jobs() -> None:
+  """Every recently ended job must carry a stored Performance rank."""
+  assert quality.perf_rank_coverage(100, 100, None).severity == "info"
+  assert quality.perf_rank_coverage(0, 0, None).value is None
+  assert quality.perf_rank_coverage(1000, 995, NOW).severity == "warn"
+  stuck = quality.perf_rank_coverage(100, 50, NOW)
+  assert (stuck.severity, stuck.value) == ("fail", 50.0)
+  assert NOW.isoformat() in stuck.detail
+
+
+def test_perf_rank_check_fails_for_real_and_names_the_thread(tmp_path) -> None:
+  """Not record-only: an unranked recent job is a real finding."""
+  ctx = make_ctx(tmp_path)
+
+  class _Truth(FakeTruth):
+    def query(self, name, params, record=None):
+      if name == "PERF_RANK_COVERAGE":
+        if record is not None:
+          record.append({"template": name})
+        return [{"total": 10, "ranked": 2, "oldest_unranked": NOW}]
+      return super().query(name, params, record)
+
+  ctx.truth = _Truth()
+  (f,) = quality.check_perf_rank_coverage(ctx)
+  assert (f.id, f.severity, f.tags) == ("PERF-RANK-COVERAGE", "fail", [])
+  assert f.db_queries == [{"template": "PERF_RANK_COVERAGE"}]
+  assert any("performance_rank_refresher" in p for p in f.suspect_files)
+  ctx.truth = FakeTruth(fail=True)
+  assert [
+    (f.id, f.severity) for f in quality.check_perf_rank_coverage(ctx)
+  ] == [("PERF-RANK-COVERAGE", "skipped")]
+  chk = registry.REGISTRY["PERF-RANK-COVERAGE"]
+  assert not chk.needs_roles and not chk.staff_only

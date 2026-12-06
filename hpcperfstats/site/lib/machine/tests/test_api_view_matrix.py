@@ -394,6 +394,7 @@ class TestJobListView:
       patch.object(api, "Paginator", return_value=paginator),
       patch.object(api, "aggregate_queue_wait_seconds_stats", return_value={}),
       patch.object(api, "JobListSerializer", return_value=ser),
+      patch.object(api, "annotate_job_list_performance_fields"),
     ):
       response = api.job_list(request)
     assert response.status_code == 200
@@ -2050,6 +2051,7 @@ class TestJobListCoverageClosure:
       ),
       patch.object(api, "Paginator") as mock_pag,
       patch.object(api, "JobListSerializer") as mock_ser,
+      patch.object(api, "annotate_job_list_performance_fields"),
     ):
       pag = MagicMock()
       last_page = MagicMock()

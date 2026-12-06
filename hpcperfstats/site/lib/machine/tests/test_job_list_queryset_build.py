@@ -48,7 +48,6 @@ def test_job_list_queryset_host_param_with_order_by_no_fielderror():
   qs, _fields, _cur_metrics, order_by = _build_job_list_queryset_from_request(
     request,
     extra_excluded_fields=("group", "metric", "_histogram_embed_v"),
-    annotate_all=True,
   )
   assert order_by == "-username"
   assert qs.count() >= 1
@@ -87,7 +86,6 @@ def test_job_list_queryset_stray_get_key_does_not_break_count():
   qs, _fields, _cur_metrics, _order = _build_job_list_queryset_from_request(
     request,
     extra_excluded_fields=("group", "metric", "_histogram_embed_v"),
-    annotate_all=True,
   )
   assert qs.count() >= 1
 
@@ -146,7 +144,6 @@ def test_job_list_queryset_sample_count_desc_sorts_nulls_last():
   qs, _fields, _cur_metrics, order_by = _build_job_list_queryset_from_request(
     request,
     extra_excluded_fields=("group", "metric", "_histogram_embed_v"),
-    annotate_all=True,
   )
   assert order_by == "-metrics_distinct_time_count"
   values = list(qs.values_list("metrics_distinct_time_count", flat=True))
@@ -454,15 +451,11 @@ def test_bare_metrics_batch_param_does_not_break_queryset_build():
     patch.object(
       api, "partition_job_list_acct_filters", return_value=({}, None)
     ),
-    patch.object(
-      api, "annotate_job_list_performance_fields", return_value=chain
-    ),
   ):
     qs, _fields, cur_metrics, _order = (
       api._build_job_list_queryset_from_request(
         request,
         extra_excluded_fields=_JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
-        annotate_all=True,
       )
     )
     _hist_qs, nj, _fields2, cur_metrics2 = api._build_histogram_queryset(

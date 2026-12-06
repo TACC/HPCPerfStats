@@ -548,7 +548,8 @@ paths:
         name: performance_sort_rank
         schema:
           type: string
-        description: Comma-separated performance status ranks 0-5 (OR).
+        description: Comma-separated performance status ranks 0-6 (OR); unranked jobs
+          match none.
       - in: query
         name: queue
         schema:
@@ -932,7 +933,8 @@ paths:
         name: performance_sort_rank
         schema:
           type: string
-        description: Comma-separated performance status ranks 0-5 (OR).
+        description: Comma-separated performance status ranks 0-6 (OR); unranked jobs
+          match none.
       - in: query
         name: queue
         schema:

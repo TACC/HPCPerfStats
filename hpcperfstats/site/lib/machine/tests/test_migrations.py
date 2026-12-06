@@ -697,6 +697,41 @@ def test_0044_concurrent_index_lifts_timeout_and_drops_invalid_leftover():
   assert "DROP INDEX CONCURRENTLY IF EXISTS" in run_sql.reverse_sql[1]
 
 
+def test_0048_adds_rank_and_indexes_without_a_data_update():
+  """0048: nullable stored Performance rank (metadata-only AddField), the
+  filter index, one sort index per direction (unranked last both ways) and
+  the partial index the rank thread fills through; no RunSQL / RunPython, so
+  no table rewrite at startup."""
+  from hpcperfstats.site.lib.machine.models import job_data
+
+  mod = _migration_module("0048_job_data_performance_sort_rank")
+  assert mod.Migration.dependencies == [
+    ("machine", "0047_host_sentinel_summary_no_data_codes")
+  ]
+  add_field, *add_indexes = mod.Migration.operations
+  assert isinstance(add_field, migrations.AddField)
+  assert add_field.name == "performance_sort_rank"
+  assert isinstance(add_field.field, models.SmallIntegerField)
+  assert add_field.field.null is True
+  assert all(isinstance(op, migrations.AddIndex) for op in add_indexes)
+  by_name = {op.index.name: op.index for op in add_indexes}
+  model_indexes = {i.name: i for i in job_data._meta.indexes}
+  assert set(by_name) == {
+    "job_data_perf_rank_idx",
+    "job_data_perf_group_asc_idx",
+    "job_data_perf_group_desc_idx",
+    "job_data_perf_unranked_idx",
+  }
+  for name, index in by_name.items():
+    assert index.deconstruct() == model_indexes[name].deconstruct(), name
+  asc = by_name["job_data_perf_group_asc_idx"].expressions[0]
+  desc = by_name["job_data_perf_group_desc_idx"].expressions[0]
+  assert asc.nulls_last and desc.nulls_first
+  assert by_name["job_data_perf_unranked_idx"].condition == models.Q(
+    performance_sort_rank__isnull=True
+  )
+
+
 def test_0032_fails_closed_without_null_dev_backfill_marker():
   """Regression: with the UPDATE gone, 0032 must not build the 5-col UNIQUE
   over leftover NULL dev rows. The backfill script's column-comment marker

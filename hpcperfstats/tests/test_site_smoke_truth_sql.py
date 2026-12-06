@@ -2,7 +2,8 @@
 
 Compose only (``HPCPERFSTATS_COMPOSE_NETWORK=1``, run through
 ``tests/run_db_pytest_workflow.sh``): seeds a few rows through the ORM, then
-runs the T, sampler, drill-down, access and Q1-Q4 templates through a
+runs the T, sampler, drill-down, access, Q1-Q4 and Performance rank
+templates through a
 read-only smoke session within the statement timeout and checks their
 answers, including site time zone day boundaries.
 """
@@ -203,6 +204,16 @@ def test_every_template_runs_read_only_within_timeout(
   assert 55 <= values["Q1"].value <= 65
   assert values["Q2"].value == 100.0
   assert values["Q4"].value == pytest.approx(5.0, abs=0.1)
+  (rank,) = truth.query(
+    "PERF_RANK_COVERAGE",
+    {
+      "start_hours": quality.Q2_WINDOW_START_HOURS,
+      "end_hours": quality.Q2_WINDOW_END_HOURS,
+    },
+    rec,
+  )
+  assert (rank["total"], rank["ranked"]) == (1, 0)
+  assert rank["oldest_unranked"] == seeded["now"] - timedelta(hours=5)
 
   ran = {entry["template"] for entry in truth.executed}
   assert ran == set(TEMPLATES)

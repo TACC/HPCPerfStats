@@ -194,3 +194,10 @@ This corrects the 2026-11-04 entry: drop `JOB_PLOT_VALKEY_MAX_BYTES`, or a `JOB_
 `GET /api/jobs/` and `GET /api/jobs/filter_options/` return `filter_options.truncated` with `usernames`, `accounts` and `queues` only.
 The removed `states` flag was always `false`: state options are the fixed `MAJOR_JOB_STATE_GROUPS`, never capped.
 A script that reads `truncated["states"]` must treat the missing key as `false`.
+
+## 2026-12-05: Stored job-list Performance rank
+
+Migration `0048_job_data_performance_sort_rank` adds `job_data.performance_sort_rank` and four indexes; it runs at `web` startup and writes no rows.
+After the upgrade every job shows **Unranked** in the job list until `update_metrics` ranks it, newest jobs first, and unranked jobs sort last under the Performance sort.
+No operator step is needed.
+The deployed-site smoke check `PERF-RANK-COVERAGE` fails while a recently ended job is still unranked.

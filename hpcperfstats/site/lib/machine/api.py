@@ -163,7 +163,13 @@ from .job_plot_artifacts import (
   compute_plot_input_fingerprint,
   load_cached_job_plot_entry,
 )
-from .models import ApiKey, TestLoginUser, job_data, metrics_data
+from .models import (
+  ApiKey,
+  TestLoginUser,
+  job_data,
+  metrics_data,
+  performance_sort_group_expression,
+)
 from .oauth2 import check_for_tokens
 from .openapi_schema import (
   ADMIN_MONITOR_SCHEMA,
@@ -923,10 +929,10 @@ def _apply_job_list_performance_sort_rank_filter(
   fields: Any,
 ) -> Any:
   """
-  Filter annotated queryset by comma-separated performance_sort_rank values.
+  Filter by comma-separated performance_sort_rank values (stored column).
 
   Shared-label ranks 2-4 (Too few samples to complete) expand so selecting
-  any one matches all three designations.
+  any one matches all three designations. Unranked jobs (NULL) match no rank.
 
   Args:
     queryset (Any): Queryset passed to this helper.
@@ -983,7 +989,6 @@ def _apply_job_list_major_state_filter(queryset: Any, fields: Any) -> Any:
 def _build_job_list_queryset_from_request(
   request: Any,
   extra_excluded_fields: tuple[Any, ...] = (),
-  annotate_all: bool = False,
   exclude_header_dimension: Any | None = None,
   ignore_order_by: bool = False,
 ) -> Any:
@@ -996,7 +1001,6 @@ def _build_job_list_queryset_from_request(
     request (Any): Request passed to this helper.
     extra_excluded_fields (tuple[Any, ...]): Sequence for extra excluded
     fields.
-    annotate_all (bool): Boolean flag for annotate all.
     exclude_header_dimension (Any | None): One of ``Any``, ``None``.
     ignore_order_by (bool): When True, skip applying the user ``order_by``
     (histogram bins are order-invariant; callers re-order cheaply).
@@ -1049,10 +1053,6 @@ def _build_job_list_queryset_from_request(
   if host_val:
     queryset = queryset.filter(host_list__contains=[host_val])
   queryset = _apply_non_staff_job_visibility(queryset, request)
-  if annotate_all or (
-    not ignore_order_by and order_by.lstrip("-") == "performance_sort_rank"
-  ):
-    queryset = annotate_job_list_performance_fields(queryset)
   queryset = _apply_job_list_performance_sort_rank_filter(queryset, fields)
   queryset = _apply_job_list_major_state_filter(queryset, fields)
   cur_metrics = {
@@ -1079,14 +1079,14 @@ def _build_job_list_queryset_from_request(
     )
     queryset = queryset.order_by(sample_count_order)
   elif order_by.lstrip("-") == "performance_sort_rank":
-    # Designation ranks 1 and 4 share performance_sort_group; jid is a stable
-    # secondary so they intermix as one bucket rather than sub-group by rank.
-    group_order = (
-      F("performance_sort_group").desc()
+    # Stored-rank group (ranks 2-4 share one) then jid, unranked last in both
+    # directions; the two job_data_perf_group_* indexes serve these orders.
+    group = performance_sort_group_expression()
+    queryset = (
+      queryset.order_by(group.desc(nulls_last=True), "-jid")
       if order_by.startswith("-")
-      else F("performance_sort_group").asc()
+      else queryset.order_by(group.asc(nulls_last=True), "jid")
     )
-    queryset = queryset.order_by(group_order, "jid")
   else:
     queryset = queryset.order_by(order_by)
   return queryset, fields, cur_metrics, order_by
@@ -2504,7 +2504,6 @@ def _build_histogram_queryset(request: Any) -> Any:
     job_list_qs, fields, cur_metrics, _ = _build_job_list_queryset_from_request(
       request,
       extra_excluded_fields=_JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
-      annotate_all=True,
       ignore_order_by=True,
     )
     # Histogram bins are order-invariant; skip user order_by (expensive metric sorts).
@@ -3181,7 +3180,6 @@ def _job_list_filter_options_builder() -> Any:
     return _build_job_list_queryset_from_request(
       req,
       extra_excluded_fields=_JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
-      annotate_all=True,
       exclude_header_dimension=exclude_header_dimension,
     )
 
@@ -3260,7 +3258,6 @@ def job_list(request: Any) -> Any:
     _build_job_list_queryset_from_request(
       request,
       extra_excluded_fields=_JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
-      annotate_all=True,
     )
   )
 
@@ -3321,8 +3318,8 @@ def job_list(request: Any) -> Any:
 
   page_num = request.GET.get("page", 1)
   # Page over primary keys only: PostgreSQL evaluates the SELECT list for every
-  # row an OFFSET skips, and the artifact fingerprint annotations run a
-  # metrics_data subquery per row. Only the page's rows get annotated.
+  # row an OFFSET skips. Only the page's rows get the live performance
+  # annotation (artifact fingerprints, a metrics_data subquery per row).
   paginator = Paginator(job_list_qs.values_list("pk", flat=True), min(100, nj))
   try:
     page = paginator.page(page_num)
@@ -3335,7 +3332,9 @@ def job_list(request: Any) -> Any:
     request.get_full_path() if "?" in request.get_full_path() else None
   )
 
-  page_rows = job_list_qs.order_by().in_bulk(list(page.object_list))
+  page_rows = annotate_job_list_performance_fields(
+    job_data.objects.filter(pk__in=list(page.object_list))
+  ).in_bulk()
   serialized_jobs = _without_staff_sample_count(
     request,
     JobListSerializer(

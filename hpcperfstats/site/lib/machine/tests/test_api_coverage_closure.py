@@ -121,9 +121,6 @@ class TestJobListQuerysetClosure:
       patch.object(
         api, "partition_job_list_acct_filters", return_value=({}, None)
       ),
-      patch.object(
-        api, "annotate_job_list_performance_fields", return_value=chain
-      ),
     ):
       api._build_job_list_queryset_from_request(request)
     assert any("Ignoring" in r.message for r in caplog.records)
@@ -163,11 +160,8 @@ class TestJobListQuerysetClosure:
         "partition_job_list_acct_filters",
         return_value=({}, "n1.example.com"),
       ),
-      patch.object(
-        api, "annotate_job_list_performance_fields", return_value=chain
-      ),
     ):
-      api._build_job_list_queryset_from_request(request, annotate_all=True)
+      api._build_job_list_queryset_from_request(request)
     chain.filter.assert_any_call(host_list__contains=["n1.example.com"])
     chain.order_by.assert_called()
 

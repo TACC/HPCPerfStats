@@ -142,6 +142,7 @@ The benchmark-path modules are in [Run sync_timedb benchmarks](../how-to/develop
 
 - `hpcperfstats/site/lib/machine/tests/test_update_metrics.py`: Two-phase listing SQL (`test_jobs_queryset_listing_sql_omits_live_distinct_and_sha256`, `test_jobs_queryset_selects_jobs_dirtied_by_late_host_data`, `test_iter_date_listing_pks_runs_phase_a_then_phase_b`, `test_jobs_queryset_still_lists_artifact_only_via_phase_b`, `test_census_listed_avoids_live_distinct_and_fingerprint_sql`, `test_sliding_supplements_invoke_on_supplements_taken`); the backfill lane `test_backfill_*` (listing SQL, cursor, slot cap + fresh priority, skip/quiescence, failed-final, CLI + census); `test_main_sleep_after_runs_passes_in_process`, `test_main_default_runs_continuous_scheduler`, `test_public_ef_refresher_refreshes_and_records_stats`; one-shot `test_main_jid_*` / `test_parse_jid_cli_arg_forms`
 - `hpcperfstats/analysis/metrics/tests/test_metrics_persist_provenance.py`: Version and coverage stamps, skip recorder, failed-final persist
+- `hpcperfstats/analysis/metrics/tests/test_performance_rank_refresher.py`: The update_metrics Performance rank thread: the fill ranks every job newest first through `job_data`-only SQL, the reconcile lap rewrites only drifted rows, a failing jid is bisected out and logged once, the artifact persist refreshes the rank once, and the continuous scheduler starts and stops the thread
 - `test_metrics_sample_persist.py`: `test_mark_jids_metrics_dirty_stamps_never_processed_jobs_outside_window`
 - `hpcperfstats/site/lib/machine/tests/test_migrations.py`: `test_0043_*` migration checks (run through `tests/run_db_pytest_workflow.sh`)
 - `hpcperfstats/tests/test_update_metrics_state_doc.py`: Drift guard for `docs/reference/update-metrics-state-machine.md`
@@ -180,6 +181,7 @@ The columnar parity tests are in [Diagnose update_metrics](../how-to/develop/dia
 - `test_public_api.py`: Anonymous `GET/POST /api/pub/cluster-dashboard/` with `django_db(databases=[])` and mocks
 - `test_public_metrics_artifacts.py`: EF formula checks under `machine_unit_mock`; refresh and invalidate rows need Postgres (`HPCPERFSTATS_COMPOSE_NETWORK=1`)
 - `test_job_list_performance_summary.py`: Job list `performance` labels and `sort_rank`, and ORM `performance_sort_rank` ordering vs `summarize_performance()`
+- `test_job_list_performance_rank_column.py`: Postgres: the stored `job_data.performance_sort_rank` equals the live rank for ranks 0-6, metrics persist / failed-final / window-gate writers refresh it on commit, sort and filter SQL carries no fingerprint, unranked jobs sort last both ways and match no filter, `EXPLAIN` uses `job_data_perf_group_asc_idx` / `job_data_perf_group_desc_idx`, and the Unranked badge
 - `test_query_utils.py`: The `get_job_list_order_by` allowlist (`performance_sort_rank`; `has_metrics` is rejected); `/api/jobs/` entries expose `performance`, sorted with `order_by=performance_sort_rank` or `-performance_sort_rank`
 - `hpcperfstats/site/lib/machine/tests/test_job_detail_staff_sample_count.py`: Staff-only `staff_metrics_distinct_time_count` and `job_data.sample_count` on `job_detail` JSON (mocked ORM)
 - `hpcperfstats/site/lib/machine/tests/test_job_data_jid_length.py`: `machine_unit_mock`: `job_data.jid` `max_length` is 512 and the logged heterogeneous JobIDs are longer than 32; compose: Postgres `bulk_create` of the logged 36-character jid
@@ -236,8 +238,8 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers
 - `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
 - `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps
-- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `DEPLOY-MIGRATIONS`
-- `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down and Q1-Q4 SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
+- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
+- `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
 - `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)
 - `test_run_site_smoke_wrapper.py`: `tests/run_site_smoke.sh` with stubbed podman tools: refusals, flock, image rebuild on label mismatch, secrets on stdin only, minted key 0600, SELinux bind option, log merge, timeout, exit code
 - `test_compose_site_smoke_profile.py`: `site_smoke` only under profile `smoke`, no ports, `depends_on` or `build`, read-only harness and key dir, Dockerfile `FROM` the `WEB_IMAGE` arg

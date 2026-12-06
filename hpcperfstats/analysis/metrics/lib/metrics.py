@@ -179,6 +179,9 @@ from hpcperfstats.lib.dcgm_blank import (
   nan_out_dcgm_numeric_blanks,
 )
 from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE
+from hpcperfstats.site.lib.machine.job_list_performance import (
+  refresh_job_performance_rank_on_commit,
+)
 from hpcperfstats.site.lib.machine.models import (
   host_data,
   job_data,
@@ -2158,7 +2161,8 @@ def persist_metrics_failed_final(jid: Any, error_text: Any = "") -> bool:
   ``METRICS_FAILED_FINAL_REASON`` (existing rows, including real values, are
   kept) and stamps the current contract version so the backfill sweep stops
   listing it. A later ``metrics_dirty_at`` stamp (new host_data) lists it
-  again and a successful compute overwrites these rows.
+  again and a successful compute overwrites these rows. The job's stored
+  Performance rank is refreshed once the stamp commits.
 
   Args:
     jid (Any): Job id.
@@ -2197,6 +2201,7 @@ def persist_metrics_failed_final(jid: Any, error_text: Any = "") -> bool:
     job_data.objects.filter(pk=jid, metrics_dirty_at__lte=now).update(
       metrics_dirty_at=None
     )
+    refresh_job_performance_rank_on_commit([jid])
   log_print(
     f"metrics backfill: jid={jid} failed_final version="
     f"{METRICS_CONTRACT_VERSION} last_error={str(error_text)[:200]!r}",
@@ -2226,7 +2231,8 @@ def _persist_metrics_batch(
   ON CONFLICT does not hit the same row twice.
   Called in main process only. Every persist stamps
   ``job_data.metrics_version = METRICS_CONTRACT_VERSION`` and clears
-  ``metrics_skipped_since`` (the provenance the backfill lane sweeps on).
+  ``metrics_skipped_since`` (the provenance the backfill lane sweeps on), and
+  refreshes the jobs' stored Performance rank once the transaction commits.
 
   Args:
     job_results (Any): Job results passed to this helper.
@@ -2350,6 +2356,7 @@ def _persist_metrics_batch(
       job_data.objects.filter(
         pk__in=jids, metrics_dirty_at__lte=compute_started_at
       ).update(metrics_dirty_at=None)
+    refresh_job_performance_rank_on_commit(jids, using=using)
 
   if wrote_metrics:
     try:

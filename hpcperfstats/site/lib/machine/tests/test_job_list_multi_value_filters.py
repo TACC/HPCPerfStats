@@ -74,11 +74,8 @@ def test_build_job_list_queryset_applies_major_state_filter():
     ),
     patch.object(api, "expand_month_date_to_range", side_effect=lambda f: f),
     patch.object(api, "get_job_list_order_by", return_value="-end_time"),
-    patch.object(
-      api, "annotate_job_list_performance_fields", return_value=chain
-    ),
   ):
-    api._build_job_list_queryset_from_request(request, annotate_all=True)
+    api._build_job_list_queryset_from_request(request)
 
   mock_filter.assert_called_once()
   assert chain.filter.called
@@ -108,11 +105,8 @@ def test_build_job_list_queryset_applies_timeout_state_filter():
     ),
     patch.object(api, "expand_month_date_to_range", side_effect=lambda f: f),
     patch.object(api, "get_job_list_order_by", return_value="-end_time"),
-    patch.object(
-      api, "annotate_job_list_performance_fields", return_value=chain
-    ),
   ):
-    api._build_job_list_queryset_from_request(request, annotate_all=True)
+    api._build_job_list_queryset_from_request(request)
 
   assert chain.filter.called
   assert "TIMEOUT" in str(chain.filter.call_args)
@@ -143,11 +137,8 @@ def test_build_job_list_queryset_applies_multi_username_filter():
     ),
     patch.object(api, "expand_month_date_to_range", side_effect=lambda f: f),
     patch.object(api, "get_job_list_order_by", return_value="-end_time"),
-    patch.object(
-      api, "annotate_job_list_performance_fields", return_value=chain
-    ),
   ):
-    api._build_job_list_queryset_from_request(request, annotate_all=True)
+    api._build_job_list_queryset_from_request(request)
 
   mock_filter.assert_called_once()
   assert mock_filter.call_args.kwargs == {

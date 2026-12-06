@@ -17,6 +17,7 @@ from hpcperfstats.site.lib.machine.job_list_performance import (
   annotate_job_list_performance_fields,
   expand_performance_sort_ranks_for_filter,
   performance_status_label,
+  refresh_job_performance_rank,
   summarize_performance,
 )
 from hpcperfstats.site.lib.machine.models import job_data, metrics_data
@@ -265,13 +266,13 @@ class TestAnnotateJobListPerformanceFields:
         runtime=job.runtime,
         plots_artifacts_ready=bool(job.plots_artifacts_ready),
       )
-      assert job.performance_sort_rank == summary["sort_rank"], jid
+      assert job.live_performance_sort_rank == summary["sort_rank"], jid
 
-    assert rows["perf0"].performance_sort_rank == 1
-    assert rows["perf1"].performance_sort_rank == 2
-    assert rows["perf2"].performance_sort_rank == 3
-    assert rows["perf3"].performance_sort_rank == 4
-    assert rows["perf4"].performance_sort_rank == 6
+    assert rows["perf0"].live_performance_sort_rank == 1
+    assert rows["perf1"].live_performance_sort_rank == 2
+    assert rows["perf2"].live_performance_sort_rank == 3
+    assert rows["perf3"].live_performance_sort_rank == 4
+    assert rows["perf4"].live_performance_sort_rank == 6
 
   def test_order_by_performance_sort_rank_ascending(self):
     j0 = self._create_job("ord0", dtc=10)
@@ -286,7 +287,7 @@ class TestAnnotateJobListPerformanceFields:
 
     qs = annotate_job_list_performance_fields(
       job_data.objects.filter(jid__in=["ord0", "ord6", "ord2"])
-    ).order_by("performance_sort_group", "jid")
+    ).order_by("live_performance_sort_group", "jid")
     assert [j.jid for j in qs] == ["ord0", "ord2", "ord6"]
 
   def test_ranks_2_3_4_share_performance_sort_group(self):
@@ -307,12 +308,12 @@ class TestAnnotateJobListPerformanceFields:
       job_data.objects.filter(jid__in=["grp2", "grp3", "grp4"])
     )
     rows = {j.jid: j for j in qs}
-    assert rows["grp2"].performance_sort_rank == 2
-    assert rows["grp3"].performance_sort_rank == 3
-    assert rows["grp4"].performance_sort_rank == 4
-    assert rows["grp2"].performance_sort_group == 2
-    assert rows["grp3"].performance_sort_group == 2
-    assert rows["grp4"].performance_sort_group == 2
+    assert rows["grp2"].live_performance_sort_rank == 2
+    assert rows["grp3"].live_performance_sort_rank == 3
+    assert rows["grp4"].live_performance_sort_rank == 4
+    assert rows["grp2"].live_performance_sort_group == 2
+    assert rows["grp3"].live_performance_sort_group == 2
+    assert rows["grp4"].live_performance_sort_group == 2
 
   def test_order_by_performance_sort_rank_full_product_sequence(self):
     """Ascending group: metrics-available, too-few bucket, too-short, not-yet."""
@@ -343,7 +344,7 @@ class TestAnnotateJobListPerformanceFields:
       job_data.objects.filter(
         jid__in=["full1", "full2", "full3", "full4", "full5", "full6"]
       )
-    ).order_by("performance_sort_group", "jid")
+    ).order_by("live_performance_sort_group", "jid")
     assert [j.jid for j in qs] == [
       "full1",
       "full2",
@@ -368,6 +369,7 @@ def test_job_list_serializer_exposes_metrics_available_without_artifacts():
     metrics_distinct_time_count=10,
   )
   metrics_data.objects.create(jid=j, type="t", metric="m", units="u", value=2.0)
+  refresh_job_performance_rank(["srlz1"])
   j = annotate_job_list_performance_fields(
     job_data.objects.filter(jid="srlz1")
   ).first()
@@ -381,7 +383,7 @@ def test_job_list_serializer_exposes_metrics_available_without_artifacts():
 
 @pytest.mark.django_db
 def test_build_job_list_orders_too_few_as_one_bucket():
-  """Public order_by=performance_sort_rank uses performance_sort_group + jid."""
+  """Public order_by=performance_sort_rank sorts the stored group, then jid."""
   from django.test import RequestFactory
 
   from hpcperfstats.site.lib.machine.api import (
@@ -416,14 +418,13 @@ def test_build_job_list_orders_too_few_as_one_bucket():
     jid=j2, type="t", metric="m2", units="u", value=None
   )
 
+  refresh_job_performance_rank(["api1", "api2", "api4", "api6"])
   factory = RequestFactory()
   request = factory.get(
     "/api/jobs/",
     {"order_by": "performance_sort_rank", "username": "u"},
   )
   request.session = {"username": "admin", "is_staff": True}
-  qs, _fields, _cur, order_by = _build_job_list_queryset_from_request(
-    request, annotate_all=True
-  )
+  qs, _fields, _cur, order_by = _build_job_list_queryset_from_request(request)
   assert order_by == "performance_sort_rank"
   assert [j.jid for j in qs] == ["api1", "api2", "api4", "api6"]

@@ -44,6 +44,7 @@ Supervisor/batch daemons (`sync_timedb`, `update_metrics`, `listend`, etc.) must
 | Pool worker | `sync_timedb.py [worker:ingest-pool]` / `[thread:ingest-write-pool]` |
 | Metrics compute thread | `update_metrics.py [thread:metrics-pool]` |
 | Public EF thread | `update_metrics.py [thread:public-ef-pool]` |
+| Performance rank thread | `update_metrics.py [thread:performance-rank]` (`PerformanceRankRefresher`) |
 | Bokeh prewarm worker process | `update_metrics.py [worker:prewarm-pool]` (`prewarm_process_pool.py`, forkserver; initializer `apply_pool_worker_process_title`) |
 | listend live-DB parse thread | `listend.py [thread:listend-db-N]` (not `[worker:listend-db-pool]`) |
 | listend / sync ingest write thread | `listend.py` / `sync_timedb.py` `[thread:ingest-write-pool]` (`sync_timedb_ingest_write_stage`) |

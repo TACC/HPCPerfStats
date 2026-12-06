@@ -54,6 +54,10 @@ The **Performance data** column says how far each job got:
 | **Too short to complete**             | The job ran too briefly to compute metrics.                |
 | **Too few samples to complete**       | The monitor recorded too few samples to compute metrics.   |
 | **Metrics & Plots not yet completed** | Metrics and plots have not been computed for this job yet. |
+| **Unranked**                          | The job's status has not been recorded for sorting yet.    |
+
+Sorting or filtering by **Performance data** uses each job's recorded status.
+**Unranked** jobs sort last in both directions and match no status filter until their status is recorded, usually within minutes.
 
 Pick a row marked **Metrics & Plots available** for the rest of this tutorial, and open it by its **Job ID**.
 

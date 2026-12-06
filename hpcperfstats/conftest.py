@@ -109,6 +109,28 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def _no_rank_refresh_without_a_database(request, monkeypatch):
+  """Metrics and artifact persists register the stored-rank refresh on
+  commit; a test without the default database (ORM mocks) runs it right away
+  and would open a connection, so it gets a no-op. Tests with a database keep
+  the real refresh."""
+  item = request.node
+  if not item.get_closest_marker(
+    "machine_unit_mock"
+  ) and _django_db_needs_default_database(item):
+    return
+  for name in (
+    "hpcperfstats.analysis.metrics.lib.metrics",
+    "hpcperfstats.analysis.metrics.update_metrics",
+  ):
+    module = sys.modules.get(name)
+    if module is not None:
+      monkeypatch.setattr(
+        module, "refresh_job_performance_rank_on_commit", lambda *a, **k: None
+      )
+
+
+@pytest.fixture(autouse=True)
 def _archive_members_store_test_policy(tmp_path_factory):
   """Install a process-wide members store for sync_timedb unit tests."""
   from hpcperfstats.dbload.lib.sync_timedb_archive_members_store import (

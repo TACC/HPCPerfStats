@@ -170,6 +170,13 @@ TEMPLATES: dict[str, str] = {
     "::timestamp AT TIME ZONE %(tz)s "
     "GROUP BY w.k ORDER BY w.k"
   ),
+  "PERF_RANK_COVERAGE": (
+    "SELECT count(*) AS total, count(performance_sort_rank) AS ranked, "
+    "min(end_time) FILTER (WHERE performance_sort_rank IS NULL) "
+    "AS oldest_unranked FROM job_data "
+    "WHERE end_time >= now() - make_interval(hours => %(start_hours)s) "
+    "AND end_time < now() - make_interval(hours => %(end_hours)s)"
+  ),
   "Q4_ACCOUNTING_FRESHNESS": (
     "SELECT now() AS now, (SELECT end_time FROM job_data "
     "WHERE end_time <= now() ORDER BY end_time DESC LIMIT 1) AS newest"

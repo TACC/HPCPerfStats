@@ -6,6 +6,8 @@ Attributes:
   PAYLOAD_ENCODING_GZIP_JSON: ``payload_encoding`` value of the
     ``job_plot_artifact``, ``job_detail_artifact`` and
     ``public_metrics_artifact`` rows: gzip-compressed UTF-8 JSON.
+  TOO_FEW_SAMPLES_SORT_RANKS: Performance ranks that share one label (Too few
+    samples to complete) and one sort group.
 """
 
 from __future__ import annotations
@@ -18,9 +20,40 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
-from django.db.models import Q
+from django.db.models import Case, F, IntegerField, Q, Value, When
 
 PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
+TOO_FEW_SAMPLES_SORT_RANKS = (2, 3, 4)
+
+
+def performance_sort_group_expression(
+  rank_field: str = "performance_sort_rank",
+) -> Case:
+  """
+  Collapse the Too-few ranks (``TOO_FEW_SAMPLES_SORT_RANKS``) into group 2.
+
+  Over the stored column (the default) this is the expression the
+  ``job_data`` Performance sort indexes are built on, so ``order_by`` on it is
+  an index scan; NULL (unranked) stays NULL.
+
+  Args:
+    rank_field (str): Field or annotation holding the rank.
+
+  Returns:
+    Case: The group expression.
+
+  Examples:
+    >>> performance_sort_group_expression().default.name
+    'performance_sort_rank'
+  """
+  return Case(
+    When(
+      **{f"{rank_field}__in": list(TOO_FEW_SAMPLES_SORT_RANKS)},
+      then=Value(2),
+    ),
+    default=F(rank_field),
+    output_field=IntegerField(),
+  )
 
 
 class job_data(models.Model):
@@ -68,6 +101,10 @@ class job_data(models.Model):
   # skipped it; after metrics_backfill_quiescence_days without new data the
   # job is computed with the hosts that reported. Cleared by persist.
   metrics_skipped_since = models.DateTimeField(blank=True, null=True)
+  # Job-list Performance rank (0-6, job_list_performance.py), stored so the
+  # list sorts and filters through an index. NULL until update_metrics ranks
+  # the job; written only from the live annotation.
+  performance_sort_rank = models.SmallIntegerField(blank=True, null=True)
 
   class Meta:
     """
@@ -101,6 +138,28 @@ class job_data(models.Model):
       models.Index(
         fields=["metrics_version", "end_time"],
         name="job_data_metrics_version_idx",
+      ),
+      models.Index(
+        fields=["performance_sort_rank"], name="job_data_perf_rank_idx"
+      ),
+      # Ascending Performance sort (unranked last), forward scan.
+      models.Index(
+        performance_sort_group_expression().asc(nulls_last=True),
+        F("jid"),
+        name="job_data_perf_group_asc_idx",
+      ),
+      # Descending Performance sort (unranked last), backward scan.
+      models.Index(
+        performance_sort_group_expression().asc(nulls_first=True),
+        F("jid"),
+        name="job_data_perf_group_desc_idx",
+      ),
+      # The update_metrics rank thread fills unranked jobs newest first.
+      models.Index(
+        F("end_time").desc(),
+        F("jid").desc(),
+        name="job_data_perf_unranked_idx",
+        condition=models.Q(performance_sort_rank__isnull=True),
       ),
     ]
 

@@ -102,7 +102,6 @@ def test_build_histogram_queryset_orders_by_jid_not_user_order_by():
 
   mock_build.assert_called_once()
   assert mock_build.call_args.kwargs.get("ignore_order_by") is True
-  assert mock_build.call_args.kwargs.get("annotate_all") is True
   mock_qs.order_by.assert_called_with("jid")
   assert job_list_qs is ordered
   assert nj == 3
@@ -132,10 +131,6 @@ def test_build_job_list_queryset_ignore_order_by_skips_user_sort():
       side_effect=lambda qs, _req: qs,
     ),
     patch(
-      "hpcperfstats.site.lib.machine.api.annotate_job_list_performance_fields",
-      side_effect=lambda qs: qs,
-    ),
-    patch(
       "hpcperfstats.site.lib.machine.api._apply_job_list_performance_sort_rank_filter",
       side_effect=lambda qs, _fields: qs,
     ),
@@ -150,7 +145,6 @@ def test_build_job_list_queryset_ignore_order_by_skips_user_sort():
   ):
     _qs, _fields, _cur, order_by = _build_job_list_queryset_from_request(
       request,
-      annotate_all=True,
       ignore_order_by=True,
     )
 

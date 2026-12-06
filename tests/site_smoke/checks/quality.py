@@ -10,6 +10,12 @@ tagged ``record-only``. ``H8-AGREE`` asserts that the deployed section's
 values match the harness's own (time-based values shifted by the section's
 ``computed_at`` age); without the section it reports ``H8-ABSENT``.
 
+``PERF-RANK-COVERAGE`` is graded for real (not record-only): every job that
+ended in the Q2 window must carry a stored job-list Performance rank
+(``job_data.performance_sort_rank``). The update_metrics rank thread fills
+unranked jobs newest first, so a recent unranked job means the thread is not
+running or its refresh keeps failing.
+
 Attributes:
   Q1_WARN_MINUTES (float): Q1 warn above this age.
   Q1_FAIL_MINUTES (float): Q1 fail above this age.
@@ -22,6 +28,8 @@ Attributes:
   Q3_BASELINE_WEEKS (int): Prior same-weekday days in the median.
   Q4_WARN_HOURS (float): Q4 warn above this age.
   H8_TOLERANCE (dict[str, float]): Allowed absolute difference per Q id.
+  PERF_RANK_WARN_PCT (float): PERF-RANK-COVERAGE warn below this share.
+  PERF_RANK_FAIL_PCT (float): PERF-RANK-COVERAGE fail below this share.
   R_ADMIN (str): Route template of the Admin Monitor API.
   _MEMO (weakref.WeakKeyDictionary): Per-run cache of computed Q values.
 """
@@ -54,6 +62,8 @@ Q3_WARN_PCT = 30.0
 Q3_BASELINE_WEEKS = 8
 Q4_WARN_HOURS = 24.0
 H8_TOLERANCE = {"Q1": 2.0, "Q2": 2.0, "Q3": 1.0, "Q4": 0.05}
+PERF_RANK_WARN_PCT = 100.0
+PERF_RANK_FAIL_PCT = 99.0
 R_ADMIN = "api/admin_monitor/"
 _MEMO: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
@@ -542,6 +552,88 @@ def h8_findings(
       ),
     )
   ]
+
+
+def perf_rank_coverage(
+  total: int, ranked: int, oldest_unranked: datetime | None
+) -> QValue:
+  """PERF-RANK-COVERAGE: percent of recently ended jobs with a stored rank.
+
+  Args:
+    total (int): Jobs that ended in the Q2 window.
+    ranked (int): Of those, jobs whose ``performance_sort_rank`` is set.
+    oldest_unranked (datetime | None): Oldest end time of an unranked one.
+
+  Returns:
+    QValue: Unknown (``info``) when no job ended in the window.
+
+  Examples:
+    >>> perf_rank_coverage(100, 100, None).severity
+    'info'
+    >>> perf_rank_coverage(100, 95, datetime(2026, 1, 1)).severity
+    'fail'
+  """
+  pct = round(100.0 * ranked / total, 2) if total else None
+  detail = (
+    f"{ranked} of {total} jobs that ended {Q2_WINDOW_START_HOURS}h to "
+    f"{Q2_WINDOW_END_HOURS}h ago have a stored Performance rank"
+  )
+  if oldest_unranked is not None:
+    detail += f"; oldest unranked ended {oldest_unranked.isoformat()}"
+  return QValue(
+    "PERF-RANK-COVERAGE",
+    pct,
+    "%",
+    PERF_RANK_WARN_PCT,
+    PERF_RANK_FAIL_PCT,
+    grade(pct, PERF_RANK_WARN_PCT, PERF_RANK_FAIL_PCT, higher_is_worse=False),
+    detail,
+  )
+
+
+@check("PERF-RANK-COVERAGE", layer="quality", why_live="data-quality", order=75)
+def check_perf_rank_coverage(ctx: RunContext) -> list[Finding]:
+  """Recently ended jobs carry a stored Performance rank (graded).
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One finding; ``skipped`` when the query fails.
+
+  Examples:
+    >>> check_perf_rank_coverage(ctx)  # doctest: +SKIP
+  """
+  queries: list[dict] = []
+  try:
+    row = ctx.truth.query(
+      "PERF_RANK_COVERAGE",
+      {"start_hours": Q2_WINDOW_START_HOURS, "end_hours": Q2_WINDOW_END_HOURS},
+      queries,
+    )[0]
+  except TruthError as exc:
+    return [
+      Finding(
+        id="PERF-RANK-COVERAGE",
+        severity="skipped",
+        layer="quality",
+        why_live="data-quality",
+        message=f"performance rank query failed: {exc}",
+      )
+    ]
+  finding = quality_finding(
+    perf_rank_coverage(
+      int(row["total"]), int(row["ranked"]), row["oldest_unranked"]
+    ),
+    False,
+  )
+  if finding.severity != "info":
+    finding.suspect_files = [
+      "hpcperfstats/analysis/metrics/lib/performance_rank_refresher.py",
+      "hpcperfstats/site/lib/machine/job_list_performance.py",
+    ]
+  finding.db_queries = queries
+  return [finding]
 
 
 @check(

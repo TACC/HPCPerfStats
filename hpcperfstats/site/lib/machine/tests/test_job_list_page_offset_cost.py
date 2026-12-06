@@ -13,6 +13,9 @@ from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext
 
 from hpcperfstats.site.lib.machine import api
+from hpcperfstats.site.lib.machine.job_list_performance import (
+  refresh_job_performance_rank,
+)
 
 N_JOBS = 350
 
@@ -64,6 +67,8 @@ def test_job_list_page_matches_the_annotated_queryset_order(
   monkeypatch, order_by
 ):
   _seed_jobs()
+  # Half the jobs ranked, half still unranked (NULL sorts last both ways).
+  refresh_job_performance_rank([str(g) for g in range(1, N_JOBS // 2)])
   monkeypatch.setattr(api, "_require_auth", lambda request: None)
   params = {"page": "2", "include_filter_options": "0", "order_by": order_by}
   request = RequestFactory().get("/api/jobs/", params)
@@ -71,7 +76,6 @@ def test_job_list_page_matches_the_annotated_queryset_order(
   qs = api._build_job_list_queryset_from_request(
     request,
     extra_excluded_fields=api._JOB_LIST_QUERY_FIELD_EXCLUDES_HISTOGRAM,
-    annotate_all=True,
   )[0]
   expected = [str(j) for j in qs.values_list("pk", flat=True)[100:200]]
 
