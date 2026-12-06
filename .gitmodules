@@ -4,6 +4,3 @@
 [submodule "awesome-agent-skills"]
 	path = vendor/awesome-agent-skills
 	url = https://github.com/khasky/awesome-agent-skills.git
-[submodule "icm-architect"]
-	path = .claude/skills/icm-architect
-	url = https://github.com/RinDig/icm-architect.git
