@@ -16,7 +16,13 @@ Events (Claude Code hook in parentheses):
   instructions-loaded  (InstructionsLoaded) ledger ``loaded`` row (``compact``
                                            also starts a new epoch)
   session-start        (SessionStart)      ``compact`` starts a new epoch
-  stop                 (Stop)              ``hook_stop.run_stop``; fails open
+  stop                 (Stop)              ``hook_stop.run_stop``, then, when it
+                                           allows the stop, ``hook_compact.advice``
+                                           (suggest /compact at a task boundary);
+                                           fails open
+  pre-compact          (PreCompact)        ``hook_compact.summary_instructions``
+                                           as plain stdout (summary instructions);
+                                           fails open
 
 Stdlib only; runs on the system python3 (3.9). The project dir is
 ``CLAUDE_PROJECT_DIR``, else the payload ``cwd``.
@@ -34,6 +40,7 @@ HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
 if HOOK_DIR not in sys.path:
   sys.path.insert(0, HOOK_DIR)
 
+import hook_compact  # noqa: E402
 import hook_gate  # noqa: E402
 import hook_ledger  # noqa: E402
 import hook_rules  # noqa: E402
@@ -126,23 +133,6 @@ def cmd_prompt(payload: dict, project_dir: Path) -> None:
   })
 
 
-def _transcript_lines_newest_first(path: str):
-  with open(path, "rb") as fh:
-    fh.seek(0, 2)
-    pos, rest = fh.tell(), b""
-    while pos > 0:
-      step = min(1 << 20, pos)
-      pos -= step
-      fh.seek(pos)
-      parts = (fh.read(step) + rest).split(b"\n")
-      rest = parts.pop(0)
-      for line in reversed(parts):
-        if line.strip():
-          yield line
-    if rest.strip():
-      yield rest
-
-
 def _iso_ts(value) -> float:
   try:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
@@ -171,7 +161,7 @@ def carry_preserved_reads(payload: dict, project_dir: Path) -> None:
     return
   epoch_ts = float(all_rows[epochs[-1]].get("ts") or 0.0)
   boundary, want, kept = None, set(), []
-  for raw in _transcript_lines_newest_first(path):
+  for raw in hook_compact.transcript_lines_newest_first(path):
     if boundary is None:
       if b'"compact_boundary"' not in raw:
         continue
@@ -284,7 +274,11 @@ def cmd_session_start(payload: dict, project_dir: Path) -> None:
 def cmd_stop(payload: dict, project_dir: Path) -> None:
   import hook_stop
 
-  emit(hook_stop.run_stop(payload, project_dir))
+  emit(hook_stop.run_stop(payload, project_dir) or hook_compact.advice(payload, project_dir))
+
+
+def cmd_pre_compact(payload: dict, project_dir: Path) -> None:
+  sys.stdout.write(hook_compact.summary_instructions(payload, project_dir))
 
 
 COMMANDS = {
@@ -295,6 +289,7 @@ COMMANDS = {
   "instructions-loaded": cmd_instructions_loaded,
   "session-start": cmd_session_start,
   "stop": cmd_stop,
+  "pre-compact": cmd_pre_compact,
 }
 
 

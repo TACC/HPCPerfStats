@@ -25,7 +25,13 @@ import yaml
 CHECKOUT = Path(__file__).resolve().parents[2]
 STAGED = CHECKOUT / ".claude"
 HOOKS_SRC = STAGED / "hooks"
-C1_MODULES = ("hpc_claude_hooks", "hook_rules", "hook_ledger", "hook_gate")
+C1_MODULES = (
+  "hpc_claude_hooks",
+  "hook_rules",
+  "hook_ledger",
+  "hook_gate",
+  "hook_compact",
+)
 SYSTEM_PY = "/usr/bin/python3"
 HOOK_PY = SYSTEM_PY if os.path.exists(SYSTEM_PY) else sys.executable
 SID = "sess-1"

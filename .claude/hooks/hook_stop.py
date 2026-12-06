@@ -106,10 +106,10 @@ def _run_stop(payload: dict, project_dir: Path) -> dict | None:
   text = str(payload.get("last_assistant_message") or "")
   state = _load_state(project_dir, sid)
   since = hook_ledger.last_prompt_ts(project_dir, sid)
-  edits = _gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, since, "edit"), project_dir)
+  edits = gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, since, "edit"), project_dir)
   if not edits and COMPLETION_RE.search(text):
     earlier_ts = float(state.get("last_close_ts", 0.0))
-    edits = _gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, earlier_ts, "edit"), project_dir)
+    edits = gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, earlier_ts, "edit"), project_dir)
   edited = sorted({row["path"] for row in edits})
 
   issues = []
@@ -348,7 +348,8 @@ def is_gated(rel: str) -> bool:
   return not hook_rules.is_excluded(rel)
 
 
-def _gated_edit_rows(rows: list, project_dir: Path) -> list:
+def gated_edit_rows(rows: list, project_dir: Path) -> list:
+  """Edit rows on gated paths, each ``path`` made checkout-relative."""
   out = []
   for row in rows:
     path = _norm(row.get("path") or "")
@@ -372,6 +373,11 @@ def _load_state(project_dir: Path, sid: str) -> dict:
     return data if isinstance(data, dict) else {}
   except (OSError, ValueError):
     return {}
+
+
+def last_close_ts(project_dir: Path, sid: str) -> float:
+  """When a stop last passed the close gate for edits (0.0 if never)."""
+  return float(_load_state(project_dir, sid).get("last_close_ts", 0.0))
 
 
 def _save_state(project_dir: Path, sid: str, state: dict) -> None:
