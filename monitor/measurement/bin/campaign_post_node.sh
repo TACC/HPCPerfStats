@@ -6,7 +6,9 @@
 # Refuses while the harness runs. Prints the package history (a foreign install during the run
 # invalidates legs), stops the daemon if it is active, runs measurement/bin/counter_rotation_check.sh
 # (with --daemon-rows on x86_64 when the script offers it), starts the daemon again only if it was
-# active, then packs into /tmp/<campaign>_<host>.tar.zst (mode 644, nothing removed):
+# active, saves the daemon's cpu_counter_mode and general-counter journal lines from the check
+# window to /tmp/hps-cc-<host>/pmu_mode_journal.txt, then packs into
+# /tmp/<campaign>_<host>.tar.zst (mode 644, nothing removed):
 #   the newest measurement/results/<campaign>_<host>_*/ run directory and
 #   counter_rotation_<host>_*.txt, test_runs/joint/<host>/, every test_runs/monitor report for this
 #   host written after this visit's correctness start (auto in monitor/, full in
@@ -23,7 +25,7 @@ newest() {
 }
 
 main() {
-  local mon top n tmpd res chk run rot start out w crc camp
+  local mon top n tmpd res chk run rot start out w crc camp t0 jl
   local -a rows=() files=() logs=()
   mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   top="$(cd "${mon}/.." && pwd)"
@@ -49,10 +51,16 @@ main() {
   test "$(uname -m)" = x86_64 && grep -q -- '--daemon-rows' "${chk}" && rows=(--daemon-rows)
   w="$(systemctl is-active hpcperfstats)"
   test "${w}" = active && systemctl stop hpcperfstats
+  t0="$(date +%s)"
   "${chk}" "${rows[@]}"
   crc=$?
   test "${w}" = active && systemctl start hpcperfstats
   echo "== rotation check rc=${crc} ${rows[*]}"
+  mkdir -p "${tmpd}/hps-cc-${n}"
+  jl="${tmpd}/hps-cc-${n}/pmu_mode_journal.txt"
+  journalctl -u hpcperfstats --since "@${t0}" --no-pager 2>&1 \
+    | grep -E 'cpu_counter_mode=|general counters per CPU' | tail -n 40 >"${jl}"
+  echo "== counter-mode journal lines: $(grep -c . "${jl}") (${jl})"
   rot="$(newest f "counter_rotation_${n}_*.txt")"
 
   files=("${run#"${top}"/}")

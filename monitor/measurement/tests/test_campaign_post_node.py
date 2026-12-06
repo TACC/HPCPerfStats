@@ -22,6 +22,10 @@ STUBS = {
     "uname": 'echo "${UNAME_M:-x86_64}"',
     "pgrep": 'exit "${PGREP_RC:-1}"',
     "rpm": "echo hpcperfstatsd-3.1-9.el9.x86_64",
+    "journalctl": ('echo "journalctl $*" >>"$CALLS.j"; '
+                   'echo "x hpcperfstatsd: cpu_counter_mode=full requested=auto mux_ms=10"; '
+                   'echo "x hpcperfstatsd: unrelated line"; '
+                   'echo "x hpcperfstatsd: WARN 4 general counters per CPU, row needs 6"'),
     "systemctl": ('echo "systemctl $*" >>"$CALLS"; '
                   '[ "$1" = is-active ] && echo "${UNIT_STATE:-active}"; true'),
 }
@@ -93,6 +97,20 @@ def members(tree):
                                                                            + ".tar.zst"))],
                          stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
     return out.split()
+
+
+def test_pmu_mode_journal_lines_of_the_check_window_are_packed(tree):
+    # R12 (counter-mode hardware verify) reads the mode and low-counter lines the daemon logged
+    # while the rotation check ran its rows; they travel with the rotation txt.
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    tmp, _ = tree
+    assert "journalctl -u hpcperfstats --since @" in (tmp / "calls.j").read_text()
+    got = (tmp / "tmp" / ("hps-cc-" + HOST) / "pmu_mode_journal.txt").read_text()
+    assert "cpu_counter_mode=full requested=auto" in got
+    assert "general counters per CPU" in got
+    assert "unrelated" not in got
+    assert "hps-cc-" + HOST + "/pmu_mode_journal.txt" in members(tree)
 
 
 def test_refuses_while_the_harness_runs(tree):
