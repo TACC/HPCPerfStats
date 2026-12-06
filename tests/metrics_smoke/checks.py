@@ -33,6 +33,10 @@ Attributes:
   _SEVERITY_RANK (dict[str, int]): Severity order for the worst of several.
   _DIGITS_RE (re.Pattern): Digit runs folded out of ``METRICS-ERRORS``
     line classes.
+  _PUB_EF_ERROR_RE (re.Pattern): Worker exceptions or an ``error`` key in
+    a degraded /pub/ EF stats dict.
+  _PUB_EF_WATCHDOG_RE (re.Pattern): A no-progress watchdog timeout in a
+    degraded /pub/ EF stats dict.
 """
 
 from __future__ import annotations
@@ -76,6 +80,8 @@ CLEAN_EXITS = {
 }
 _SEVERITY_RANK = {"info": 0, "n/a": 0, "skipped": 1, "warn": 2, "fail": 3}
 _DIGITS_RE = re.compile(r"\d+")
+_PUB_EF_ERROR_RE = re.compile(r"'worker_exceptions': [1-9]|'error': ")
+_PUB_EF_WATCHDOG_RE = re.compile(r"'watchdog_timeouts': [1-9]")
 
 
 class TierContext(core.TierContext):
@@ -1964,6 +1970,82 @@ def check_pub_ef(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", f"/pub/ EF refreshed {age:.0f}s ago")]
 
 
+def check_pub_ef_degraded(ctx: TierContext) -> list[Finding]:
+  """``METRICS-PUB-EF-DEGRADED``: /pub/ EF refreshes finish cleanly.
+
+  A background refresh that degrades logs two lines (the phase's
+  ``artifacts degraded`` and the refresher's ``refresh degraded
+  consecutive=``); a blocking one logs only the first. Both count as one
+  event. Missing or old artifacts are ``METRICS-PUB-EF``'s to grade.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail on a ``refresh failed`` line, ``consecutive=`` at
+    ``PUB_EF_CONSECUTIVE_FAIL`` or more, worker exceptions or an error in
+    the stats, more than one degraded event, or a degraded event without a
+    watchdog timeout; warn on one watchdog-only event; else a pass.
+
+  Examples:
+    >>> c = TierContext("t1", [], {}, 0.0, 60.0)
+    >>> check_pub_ef_degraded(c)[0].severity
+    'info'
+  """
+  cid = "METRICS-PUB-EF-DEGRADED"
+  failed = ctx.with_sig("PUB-EF-FAILED")
+  records = ctx.with_sig("PUB-EF-DEGRADED")
+  phases = ctx.with_sig("PUB-EF-ARTIFACTS-DEGRADED")
+  degraded = records + phases
+  rows = sorted(failed + degraded, key=ts)
+  if not rows:
+    return [finding(cid, "info", "no /pub/ EF degraded or failed line")]
+  events = max(len(records), len(phases))
+  consecutive = max(
+    (
+      int(m[1])
+      for r in records
+      if (m := re.search(r"consecutive=(\d+)", r.message))
+    ),
+    default=0,
+  )
+  problems = [
+    text
+    for bad, text in (
+      (failed, f"{len(failed)} refresh failed line(s)"),
+      (
+        consecutive >= C.PUB_EF_CONSECUTIVE_FAIL,
+        f"consecutive={consecutive} degraded refreshes",
+      ),
+      (
+        any(_PUB_EF_ERROR_RE.search(r.message) for r in degraded),
+        "worker exceptions or an error in the stats",
+      ),
+      (events > 1, f"{events} degraded refreshes"),
+      (
+        not all(_PUB_EF_WATCHDOG_RE.search(r.message) for r in degraded),
+        "degraded without a watchdog timeout",
+      ),
+    )
+    if bad
+  ]
+  actual = {"events": events, "consecutive": consecutive, "lines": len(rows)}
+  if problems:
+    return [
+      finding(cid, "fail", "; ".join(problems), actual=actual, evidence=rows)
+    ]
+  return [
+    finding(
+      cid,
+      "warn",
+      "one /pub/ EF refresh hit the no-progress watchdog (its pending"
+      " periods still finish)",
+      actual=actual,
+      evidence=rows,
+    )
+  ]
+
+
 def _local_dates(ctx: TierContext, since: float) -> set[str]:
   """Return the local calendar dates between ``since`` and the window end.
 
@@ -2070,7 +2152,15 @@ def check_perf_rank(ctx: TierContext) -> list[Finding]:
 
   Returns:
     list[Finding]: Warn on listing or per-job failures; pass on fill or
-    reconcile lines; n/a at T1/T2 without lines (laps are long).
+    reconcile lines; n/a at T1/T2 without lines (laps are long). A T0
+    without lines is skipped, tagged ``too-early`` while its
+    ``thread_start role=performance-rank`` is younger than
+    ``RANK_PROGRESS_LOG_INTERVAL_S`` (a filling refresher logs nothing
+    sooner).
+
+  Examples:
+    >>> check_perf_rank(TierContext("t1", [], {}, 0.0, 60.0))[0].severity
+    'n/a'
   """
   cid = "METRICS-PERF-RANK"
   stop = _gate(ctx, cid, telemetry=False)
@@ -2094,6 +2184,23 @@ def check_perf_rank(ctx: TierContext) -> list[Finding]:
   if ok:
     return [finding(cid, "info", f"{len(ok)} performance rank line(s)")]
   if ctx.tier == "t0":
+    starts = [
+      ts(r)
+      for r in ctx.of_kind("thread_start")
+      if r.tokens.get("role") == "performance-rank"
+    ]
+    waited = ctx.end - starts[-1] if starts else None
+    if waited is not None and waited < C.RANK_PROGRESS_LOG_INTERVAL_S:
+      return [
+        finding(
+          cid,
+          "skipped",
+          f"no performance rank line {waited:.0f}s after its thread_start"
+          f" (a filling refresher logs every"
+          f" {C.RANK_PROGRESS_LOG_INTERVAL_S:g}s)",
+          tags=[TOO_EARLY_TAG],
+        )
+      ]
     return [finding(cid, "skipped", "no performance rank line since boot")]
   return [
     finding(cid, "n/a", "no performance rank line (reconcile laps are long)")
@@ -2193,15 +2300,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("METRICS-PARTIAL-FINAL", ("t2",), check_partial_final),
     CheckSpec("METRICS-DIRTY-STALE", T12, check_dirty_stale),
     CheckSpec("METRICS-PUB-EF", TIERS, check_pub_ef),
-    CheckSpec(
-      "METRICS-PUB-EF-DEGRADED",
-      TIERS,
-      _lines_check(
-        "METRICS-PUB-EF-DEGRADED",
-        ("PUB-EF-DEGRADED", "PUB-EF-ARTIFACTS-DEGRADED", "PUB-EF-FAILED"),
-        "/pub/ EF degraded or failed",
-      ),
-    ),
+    CheckSpec("METRICS-PUB-EF-DEGRADED", TIERS, check_pub_ef_degraded),
     CheckSpec("METRICS-ROLLOVER", ("t2",), check_rollover),
     CheckSpec("METRICS-GC-MEMORY", TIERS, check_gc_memory),
     CheckSpec("METRICS-PERF-RANK", TIERS, check_perf_rank),

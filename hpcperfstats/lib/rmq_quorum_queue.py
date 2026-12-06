@@ -13,6 +13,9 @@ Attributes:
   LISTEND_AMQP_BLOCKED_CONNECTION_TIMEOUT_SECONDS: Pika blocked-connection
     timeout.
   LISTEND_AMQP_FRAME_MAX: Client AMQP frame_max (RabbitMQ default 131072).
+  LISTEND_AMQP_MAX_MESSAGE_BYTES: Client inbound body cap; equals the broker
+    ``max_message_size`` in ``services-conf/rabbitmq_max_message_size.conf``
+    so no message the broker accepts can kill a consumer.
   AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS: First reconnect sleep after 541.
   AMQP_RECONNECT_BACKOFF_CAP_SECONDS: Max exponential reconnect sleep.
   AMQP_RECONNECT_STABLE_CONSUME_SECONDS: Consume duration before backoff reset.
@@ -31,6 +34,7 @@ QUORUM_QUEUE_TYPE = "quorum"
 LISTEND_AMQP_HEARTBEAT_SECONDS = 60
 LISTEND_AMQP_BLOCKED_CONNECTION_TIMEOUT_SECONDS = 300
 LISTEND_AMQP_FRAME_MAX = 131072
+LISTEND_AMQP_MAX_MESSAGE_BYTES = 134217728
 AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS = 5
 AMQP_RECONNECT_BACKOFF_CAP_SECONDS = 60
 AMQP_RECONNECT_STABLE_CONSUME_SECONDS = 30
@@ -246,8 +250,8 @@ def declare_durable_quorum_queue(channel: Any, queue_name: str) -> Any:
 
 def listend_amqp_connection_parameters(host: str) -> pika.ConnectionParameters:
   """
-  Build BlockingConnection parameters with heartbeat, blocked timeout, and
-  ``frame_max``.
+  Build BlockingConnection parameters with heartbeat, blocked timeout,
+  ``frame_max`` and the inbound body cap ``LISTEND_AMQP_MAX_MESSAGE_BYTES``.
 
   Bodies larger than ``frame_max`` split across content frames; do not raise
   ``pika.spec.FRAME_MAX_SIZE``.
@@ -272,6 +276,7 @@ def listend_amqp_connection_parameters(host: str) -> pika.ConnectionParameters:
     heartbeat=LISTEND_AMQP_HEARTBEAT_SECONDS,
     blocked_connection_timeout=LISTEND_AMQP_BLOCKED_CONNECTION_TIMEOUT_SECONDS,
     frame_max=LISTEND_AMQP_FRAME_MAX,
+    max_inbound_message_body_size=LISTEND_AMQP_MAX_MESSAGE_BYTES,
   )
 
 

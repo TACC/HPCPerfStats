@@ -512,13 +512,17 @@ def too_few(
 ) -> Finding:
   """Grade a window that holds fewer periodic lines than a check needs.
 
-  A window shorter than ``need`` intervals of a line's cadence cannot hold
+  The window is measured from its start or the window's ``boot_ready``
+  line, whichever is later: the first periodic line comes one interval
+  after the daemon's state starts, which is after migrations and the
+  startup work that precede ``boot_ready``. A window shorter than
+  ``need`` intervals plus one of slack cannot be relied on to hold
   ``need`` such lines (T0 captures shortly after StartedAt, so one
   ``status`` line is normal there): ``n/a``. A longer window that still
   lacks them is a real gap: ``skipped``.
 
   Args:
-    ctx (TierContext): Tier inputs (window start and end).
+    ctx (TierContext): Tier inputs (window start and end, ``boot_record``).
     cid (str): Check id.
     need (int): Lines the check needs.
     interval (float): Cadence of those lines in seconds (the daemon's
@@ -533,15 +537,21 @@ def too_few(
     >>> too_few(
     ...   TierContext("t0", [], None, 0.0, 60.0), "X", 2, 600.0, "status", ""
     ... ).message
-    'window 60s shorter than two status intervals'
+    'window 60s shorter than two status intervals plus one of slack'
   """
-  span = ctx.end - ctx.window_start
-  if span >= need * interval:
+  boot = ctx.boot_record
+  start = ctx.window_start if boot is None else max(ctx.window_start, ts(boot))
+  span = ctx.end - start
+  if span >= (need + 1) * interval:
     return finding(cid, "skipped", skipped)
+  since = " since boot_ready" if start > ctx.window_start else ""
   word = {1: "one", 2: "two"}.get(need, str(need))
   unit = "interval" if need == 1 else "intervals"
   return finding(
-    cid, "n/a", f"window {span:.0f}s shorter than {word} {what} {unit}"
+    cid,
+    "n/a",
+    f"window {span:.0f}s{since} shorter than {word} {what} {unit}"
+    " plus one of slack",
   )
 
 

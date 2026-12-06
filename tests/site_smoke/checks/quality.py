@@ -39,7 +39,7 @@ from __future__ import annotations
 import statistics
 import weakref
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from site_smoke.finding import Finding
@@ -294,58 +294,85 @@ def quality_finding(q: QValue, record_only_on: bool) -> Finding:
   )
 
 
-def compute_quality(truth: Any, record: list[dict]) -> tuple[datetime, dict]:
-  """Run the Q templates and return DB ``now()`` and the Q values.
+def compute_quality(
+  truth: Any, record: list[dict]
+) -> tuple[datetime, dict[str, QValue | TruthError]]:
+  """Measure Q1-Q4 independently and return DB ``now()`` and the values.
+
+  The Q1 ``host_data`` window is bound as literal timestamps around one
+  harness ``now``. A failed template leaves its ``TruthError`` as that Q's
+  value, so the other Qs are still measured.
 
   Args:
     truth (Any): ``TruthDB``.
     record (list[dict]): ``db_queries`` list to append to.
 
   Returns:
-    tuple[datetime, dict]: ``(now, {"Q1": QValue, ...})``.
-
-  Raises:
-    TruthError: On a timeout or database error.
+    tuple[datetime, dict[str, QValue | TruthError]]: DB ``now()`` from the
+    first answer that carries it (harness UTC time when none does) and
+    ``{"Q1": QValue | TruthError, ...}``.
 
   Examples:
     >>> compute_quality(truth, [])[1]["Q1"].unit  # doctest: +SKIP
     'minutes'
   """
-  fresh = truth.query(
-    "Q1_INGEST_FRESHNESS",
-    {"lookback_days": Q1_LOOKBACK_DAYS, "skew_minutes": Q1_SKEW_MINUTES},
-    record,
-  )[0]
-  done = truth.query(
-    "Q2_METRICS_COMPLETENESS",
-    {"start_hours": Q2_WINDOW_START_HOURS, "end_hours": Q2_WINDOW_END_HOURS},
-    record,
-  )[0]
-  weeks = truth.query(
-    "Q3_WEEKDAY_COUNTS", {"tz": truth.tz, "weeks": Q3_BASELINE_WEEKS}, record
+  now = datetime.now(UTC)
+  measures = (
+    (
+      "Q1",
+      "Q1_INGEST_FRESHNESS",
+      {
+        "lo": now - timedelta(days=Q1_LOOKBACK_DAYS),
+        "hi": now + timedelta(minutes=Q1_SKEW_MINUTES),
+      },
+      lambda rows: q1(rows[0]["now"], rows[0]["newest"]),
+    ),
+    (
+      "Q2",
+      "Q2_METRICS_COMPLETENESS",
+      {"start_hours": Q2_WINDOW_START_HOURS, "end_hours": Q2_WINDOW_END_HOURS},
+      lambda rows: q2(int(rows[0]["total"]), int(rows[0]["with_metrics"])),
+    ),
+    (
+      "Q3",
+      "Q3_WEEKDAY_COUNTS",
+      {"tz": truth.tz, "weeks": Q3_BASELINE_WEEKS},
+      lambda rows: q3(
+        int(rows[0]["n"]) if rows else 0, [int(r["n"]) for r in rows[1:]]
+      ),
+    ),
+    (
+      "Q4",
+      "Q4_ACCOUNTING_FRESHNESS",
+      {},
+      lambda rows: q4(rows[0]["now"], rows[0]["newest"]),
+    ),
   )
-  acct = truth.query("Q4_ACCOUNTING_FRESHNESS", {}, record)[0]
-  counts = [int(row["n"]) for row in weeks]
-  values = {
-    "Q1": q1(fresh["now"], fresh["newest"]),
-    "Q2": q2(int(done["total"]), int(done["with_metrics"])),
-    "Q3": q3(counts[0] if counts else 0, counts[1:]),
-    "Q4": q4(acct["now"], acct["newest"]),
-  }
-  return fresh["now"], values
+  db_now = None
+  values: dict[str, QValue | TruthError] = {}
+  for qid, name, params, measure in measures:
+    try:
+      rows = truth.query(name, params, record)
+    except TruthError as exc:
+      values[qid] = exc
+      continue
+    db_now = db_now or (rows[0].get("now") if rows else None)
+    values[qid] = measure(rows)
+  return db_now or now, values
 
 
 def _quality(ctx: RunContext) -> tuple[datetime, dict, list[dict]]:
-  """Return the run's Q values, computing them once per context.
+  """Return the run's Q values, measuring them once per context.
+
+  Failed templates are cached as their ``TruthError`` too, so a timeout
+  runs (and is reported) once per run, not once per check.
 
   Args:
     ctx (RunContext): Run context.
 
   Returns:
-    tuple[datetime, dict, list[dict]]: DB now, Q values, queries.
-
-  Raises:
-    TruthError: On a timeout or database error (not cached).
+    tuple[datetime, dict, list[dict]]: DB now, Q values (``QValue`` or
+    ``TruthError``), queries.
 
   Examples:
     >>> _quality(ctx)[1]["Q4"].id  # doctest: +SKIP
@@ -416,16 +443,16 @@ def _q_check(ctx: RunContext, qid: str) -> list[Finding]:
   Examples:
     >>> _q_check(ctx, "Q1")  # doctest: +SKIP
   """
-  try:
-    _now, values, queries = _quality(ctx)
-  except TruthError as exc:
+  _now, values, queries = _quality(ctx)
+  if isinstance(values[qid], TruthError):
     return [
       Finding(
         id=qid,
         severity="skipped",
         layer="quality",
         why_live="data-quality",
-        message=f"quality query failed: {exc}",
+        message=f"quality query failed: {values[qid]}",
+        db_queries=list(queries),
       )
     ]
   finding = quality_finding(
@@ -657,16 +684,17 @@ def check_h8(ctx: RunContext) -> list[Finding]:
   Examples:
     >>> check_h8(ctx)  # doctest: +SKIP
   """
-  try:
-    now, values, queries = _quality(ctx)
-  except TruthError as exc:
+  now, values, queries = _quality(ctx)
+  failed = [qid for qid, v in values.items() if isinstance(v, TruthError)]
+  if failed:
     return [
       Finding(
         id="H8-DATA-QUALITY",
         severity="skipped",
         layer="quality",
         why_live="cross-layer",
-        message=f"quality query failed: {exc}",
+        message=f"quality query failed for {', '.join(failed)}; not compared",
+        db_queries=list(queries),
       )
     ]
   resp = role_get(

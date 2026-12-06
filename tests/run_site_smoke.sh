@@ -436,15 +436,22 @@ merge_logs() {
 }
 
 check_deploy_skew() {
-  local json="${report_dir}/report.json" deployed=""
+  local json="${report_dir}/report.json" deployed="" reason=""
   if [[ -f "$json" ]]; then
     deployed="$(sed -n \
       's/^[[:space:]]*"deployed_commit": "\([0-9a-f]\{7,40\}\)",\{0,1\}$/\1/p' \
       "$json" | head -n 1)" || true
+    # The container's own DEPLOY-SKEW message says why the commit is unknown.
+    reason="$(awk '
+      /"id": "DEPLOY-SKEW"/ { found = 1 }
+      found && /"message": / {
+        sub(/^[[:space:]]*"message": "/, ""); sub(/",?$/, ""); print; exit
+      }' "$json" | tr -cd '[:print:]')" || true
   fi
   if [[ -z "$deployed" || "$checkout_commit" == unknown ]]; then
     deploy_skew=unknown
-    note "INFO DEPLOY-SKEW unknown: checkout ${checkout_commit}, deployed ${deployed:-not recorded}"
+    reason="${reason:-no DEPLOY-SKEW finding in report.json}"
+    note "INFO DEPLOY-SKEW unknown: checkout ${checkout_commit}, ${deployed:+deployed }${deployed:-$reason}, profile ${PROFILE}"
   elif [[ "$checkout_commit" == "$deployed"* || "$deployed" == "$checkout_commit"* ]]; then
     deploy_skew=ok
   else

@@ -1726,7 +1726,11 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
     list[Finding]: Fail when either key family falls short of
     ``recent_host`` by more than ``VALKEY_DEFICIT_FAIL_FRAC``, or when
     fresh ``current`` files lack a fresh ``recent_host`` above
-    ``RECENT_HOST_JOIN_FAIL_FRAC``; warn below that share.
+    ``RECENT_HOST_JOIN_FAIL_FRAC``; warn below that share. The key-family
+    deficit fails only once the pipeline has run ``ROTATE_AGE_FAIL_S``:
+    a Valkey restart empties both families and a host writes them again
+    only on its next ``$`` rotation, so a deficit in a younger window is
+    skipped as too early.
 
   Examples:
     >>> check_valkey_facts(ListendContext("t0", [], None, 0.0, 1.0))[0].severity
@@ -1739,7 +1743,9 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
     return [finding(cid, "skipped", section_why(ctx.facts, "valkey"))]
   bad: list[str] = []
   warn: list[str] = []
+  early: list[str] = []
   actual: dict[str, Any] = {}
+  young = ctx.end - ctx.started_at < C.ROTATE_AGE_FAIL_S
   if vk is not None:
     pre = vk["prefixes"]
     rh = pre["recent_host"]
@@ -1753,7 +1759,7 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
         cid, "VALKEY_DEFICIT_FAIL_FRAC", short, C.VALKEY_DEFICIT_FAIL_FRAC
       )
       if short > C.VALKEY_DEFICIT_FAIL_FRAC:
-        bad.append(
+        (early if young else bad).append(
           f"{key} {other['count']} keys vs recent_host {rh['count']}"
           f" ({short:.0%} short)"
         )
@@ -1780,6 +1786,18 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
         "fail" if bad else "warn",
         "; ".join(bad + warn),
         actual=actual,
+      )
+    ]
+  if early:
+    return [
+      finding(
+        cid,
+        "skipped",
+        "; ".join(early)
+        + f" {ctx.end - ctx.started_at:.0f}s after StartedAt, before one"
+        " monitor schema rotation",
+        actual=actual,
+        tags=[TOO_EARLY_TAG],
       )
     ]
   return [finding(cid, "info", "Valkey key counts agree", actual=actual)]

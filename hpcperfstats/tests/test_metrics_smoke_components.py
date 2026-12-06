@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -66,14 +67,14 @@ STEP_ROWS = (
 )
 
 
-def _code_assign(name: str) -> ast.expr:
-  tree = ast.parse(_UPDATE_METRICS.read_text(encoding="utf-8"))
+def _code_assign(name: str, path: Path = _UPDATE_METRICS) -> ast.expr:
+  tree = ast.parse(path.read_text(encoding="utf-8"))
   for node in tree.body:
     if isinstance(node, ast.Assign | ast.AnnAssign):
       targets = node.targets if isinstance(node, ast.Assign) else [node.target]
       if any(isinstance(t, ast.Name) and t.id == name for t in targets):
         return node.value
-  raise AssertionError(f"{name} not in update_metrics.py")
+  raise AssertionError(f"{name} not in {path.name}")
 
 
 def _required(tier: str) -> list[str]:
@@ -102,6 +103,11 @@ def test_role_call_sites_use_only_listed_roles():
 def test_action_required_kinds_mirror_update_metrics():
   node = _code_assign("UPDATE_METRICS_ACTION_REQUIRED_KINDS")
   assert tuple(ast.literal_eval(node)) == C.UPDATE_METRICS_ACTION_REQUIRED_KINDS
+
+
+def test_rank_progress_interval_mirrors_the_refresher():
+  node = _code_assign("PROGRESS_LOG_INTERVAL_S", _ROLE_MODULES[2])
+  assert ast.literal_eval(node) == C.RANK_PROGRESS_LOG_INTERVAL_S
 
 
 def test_census_total_keys_mirror_process_census():

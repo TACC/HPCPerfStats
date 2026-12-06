@@ -59,15 +59,16 @@ class FakeTruth:
 
   tz = "UTC"
 
-  def __init__(self, fail=False) -> None:
+  def __init__(self, fail=False, fail_only=()) -> None:
     self.fail = fail
+    self.fail_only = set(fail_only)
     self.names: list[str] = []
 
   def query(self, name, params, record=None):
     self.names.append(name)
     if record is not None:
       record.append({"template": name})
-    if self.fail:
+    if self.fail or name in self.fail_only:
       raise TruthError(name, "canceled", timeout=True)
     return {
       "Q1_INGEST_FRESHNESS": [
@@ -126,6 +127,53 @@ def test_q_check_timeout_is_skipped(tmp_path) -> None:
   assert [(f.id, f.severity) for f in quality.check_q2(ctx)] == [
     ("Q2", "skipped")
   ]
+
+
+def test_q1_timeout_leaves_q2_q4_measured_and_runs_q1_once(tmp_path) -> None:
+  """Q1's statement timeout skipped Q2-Q4 with Q1's message, and every
+  check (Q1-Q4, H8) reran the whole set from Q1."""
+  ctx = make_ctx(tmp_path, secrets=Secrets(operator_key="k" * 64))
+  ctx.truth = FakeTruth(fail_only={"Q1_INGEST_FRESHNESS"})
+  checks = (
+    quality.check_q1,
+    quality.check_q2,
+    quality.check_q3,
+    quality.check_q4,
+    quality.check_h8,
+  )
+  by_id = {f.id: f for fn in checks for f in fn(ctx)}
+  assert by_id["Q1"].severity == "skipped"
+  assert "Q1_INGEST_FRESHNESS" in by_id["Q1"].message
+  assert [by_id[q].actual for q in ("Q2", "Q3", "Q4")] == [75.0, 50.0, 1.0]
+  assert by_id["H8-DATA-QUALITY"].severity == "skipped"
+  assert "Q1" in by_id["H8-DATA-QUALITY"].message
+  assert ctx.truth.names.count("Q1_INGEST_FRESHNESS") == 1
+  assert ctx.truth.names.count("Q4_ACCOUNTING_FRESHNESS") == 1
+
+
+def test_host_data_templates_bind_literal_time_bounds() -> None:
+  """``now() - make_interval(...)`` on host_data defeats Timescale
+  plan-time chunk exclusion; Q1 timed out on two sites."""
+  from site_smoke.truth_db import TEMPLATES, template_params
+
+  for name in ("Q1_INGEST_FRESHNESS", "T4_NEWEST_HOST_DATA"):
+    sql = TEMPLATES[name]
+    assert "now() - make_interval" not in sql
+    assert "now() + make_interval" not in sql
+  assert template_params("Q1_INGEST_FRESHNESS") == {"lo", "hi"}
+  assert template_params("T4_NEWEST_HOST_DATA") == {"lo"}
+
+
+def test_q1_bounds_are_computed_once_around_now() -> None:
+  truth = FakeTruth()
+  seen: list[dict] = []
+  query = truth.query
+  truth.query = lambda n, p, r=None: (seen.append(p), query(n, p, r))[1]
+  quality.compute_quality(truth, [])
+  span = seen[0]["hi"] - seen[0]["lo"]
+  assert span == timedelta(
+    days=quality.Q1_LOOKBACK_DAYS, minutes=quality.Q1_SKEW_MINUTES
+  )
 
 
 def test_q_checks_registered_without_roles() -> None:

@@ -38,12 +38,16 @@ Attributes:
   INIT_SCRIPT (str): Init script collecting CSP violations and web vitals.
   READY_JS (str): Page function resolving the first ready signal.
   DONE_JS (str): Page function waiting for H7 states to finish.
-  REVEAL_PLOTS_MAX (int): Loading plots scrolled into view per settle.
+  REVEAL_ITEMS_MAX (int): Pending items one settle scrolls to and waits on.
   SECTIONS_JS (str): Page function mapping each ``data-section-state``
     section to its state.
   SECTIONS_DONE_JS (str): Page function that is true once no section is
     loading or still collapsed with an enabled trigger.
   SETTLE_JS (str): Page function that is true once nothing is loading.
+  PENDING_SELECTOR (str): Loading plots and ``Loading ...`` status
+    placeholders that ``settle`` scrolls to one at a time.
+  ITEM_DONE_JS (str): Page function true once one pending element has
+    rendered, errored or been replaced.
   OBSERVE_JS (str): Page function returning h1s, states and alerts.
   ARTIFACTS_DIR (str): Report-relative screenshot directory.
   TAB_SELECTOR (str): Enabled tabs inside ``main`` that ``iter_tabs``
@@ -86,7 +90,7 @@ REFUSED_RE = re.compile(
   r"^Refused to |violates the following Content Security Policy directive"
 )
 ARTIFACTS_DIR = "artifacts"
-REVEAL_PLOTS_MAX = 20
+REVEAL_ITEMS_MAX = 500
 TAB_SELECTOR = 'main [role=tab]:not([disabled]):not([aria-disabled="true"])'
 
 INIT_SCRIPT = """(() => {
@@ -166,6 +170,15 @@ SETTLE_JS = """() => {
     && !document.querySelector('[data-section-state=loading]')
     && !document.querySelector('[data-plot-state=loading]');
 }"""
+
+PENDING_SELECTOR = (
+  "[data-plot-state=loading], main [role=status]:text-matches('^\\\\s*Loading')"
+)
+
+ITEM_DONE_JS = """(e) => !e.isConnected || (
+  e.hasAttribute('data-plot-state')
+    ? e.getAttribute('data-plot-state') !== 'loading'
+    : !/^Loading/.test(e.innerText.trim()))"""
 
 OBSERVE_JS = """() => ({
   h1s: [...document.querySelectorAll('h1')].map((h) => h.innerText.trim()),
@@ -949,11 +962,14 @@ class PageRecorder:
   def settle(self, timeout_ms: int = SETTLE_TIMEOUT_MS) -> bool:
     """Wait until no loading status, page, section or plot state remains.
 
-    Bokeh embeds deferred until visible stay ``loading`` off screen, so each
-    loading plot (up to ``REVEAL_PLOTS_MAX``) is scrolled into view first.
+    Lazy cards and Bokeh embeds deferred until visible stay ``loading`` off
+    screen, so the first pending item (``PENDING_SELECTOR``) is scrolled
+    into view and waited on, then the next, up to ``REVEAL_ITEMS_MAX``
+    items: every card of a long lazy list is loaded and graded, and an item
+    that stays loading in view ends the walk.
 
     Args:
-      timeout_ms (int): Upper bound.
+      timeout_ms (int): Upper bound per item and for the final wait.
 
     Returns:
       bool: False when something was still loading at the timeout.
@@ -962,10 +978,18 @@ class PageRecorder:
       >>> rec.settle()  # doctest: +SKIP
       True
     """
-    loading = self.page.locator("[data-plot-state=loading]")
-    for index in range(min(loading.count(), REVEAL_PLOTS_MAX)):
-      with contextlib.suppress(Exception):  # plot replaced while scrolling
-        loading.nth(index).scroll_into_view_if_needed(timeout=5_000)
+    pending = self.page.locator(PENDING_SELECTOR)
+    for _ in range(REVEAL_ITEMS_MAX):
+      if not pending.count():
+        break
+      try:
+        item = pending.first.element_handle(timeout=1_000)
+      except Exception:  # replaced between the count and the lookup
+        continue
+      with contextlib.suppress(Exception):
+        item.scroll_into_view_if_needed(timeout=5_000)
+      if wait_js(self.page, ITEM_DONE_JS, item, timeout_ms) is None:
+        return False
     return wait_js(self.page, SETTLE_JS, None, timeout_ms) is not None
 
   def observe(self) -> dict:
@@ -1067,7 +1091,7 @@ def wait_js(page: Any, js: str, arg: Any, timeout_ms: int) -> Any:
   Args:
     page (Any): ``playwright.sync_api.Page``.
     js (str): Page function source.
-    arg (Any): JSON-serialisable argument.
+    arg (Any): JSON-serialisable argument or element handle.
     timeout_ms (int): Upper bound.
 
   Returns:

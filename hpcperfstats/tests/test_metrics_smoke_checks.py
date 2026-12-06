@@ -840,3 +840,101 @@ def test_calibration_row14_null_not_falling_with_free_slots_fails():
 
 def test_no_known_issue_absorbs_a_calibration_fault():
   assert C.KNOWN_ISSUES == ()
+
+
+def _no_rank_lines(lines: list[str]) -> list[str]:
+  return [x for x in lines if "performance rank:" not in x]
+
+
+def test_perf_rank_t0_thread_started_no_line_is_too_early():
+  f = run("METRICS-PERF-RANK", ctx(_no_rank_lines(healthy_t0())))
+  assert f.severity == "skipped" and TOO_EARLY_TAG in f.tags, f.message
+  late = ctx(_no_rank_lines(healthy_t0()), end=BOOT_AT + 2 * HOUR)
+  f = run("METRICS-PERF-RANK", late)
+  assert f.severity == "skipped" and TOO_EARLY_TAG not in f.tags
+
+
+def test_perf_rank_t0_no_thread_start_plain_skip():
+  lines = [
+    x for x in _no_rank_lines(healthy_t0()) if "role=performance-rank" not in x
+  ]
+  f = run("METRICS-PERF-RANK", ctx(lines))
+  assert f.severity == "skipped" and TOO_EARLY_TAG not in f.tags
+
+
+PUB_EF_STATS = (
+  "{'month_periods_total': 61, 'year_periods_total': 6, 'tasks_total': 67,"
+  " 'rebuilt_month_periods': 1, 'skipped_month_periods': 60,"
+  " 'watchdog_timeouts': 1, 'tasks_completed': 66, 'pending_tasks': 1,"
+  " 'degraded': 1}"
+)
+
+
+def pub_ef_degraded(
+  sec: float,
+  consecutive: int = 1,
+  stats: str = PUB_EF_STATS,
+  action: str = "ACTION_REQUIRED kind=pub_ef_degraded ",
+) -> list[str]:
+  """One background /pub/ EF refresh that degraded, as the daemon logs it."""
+  role = "public-ef-refresh"
+  tag = f"{action}metrics scheduler:"
+  return [
+    ln(
+      sec,
+      "metrics scheduler: waiting on /pub/ EF artifacts completed=66/67"
+      " pending=1 no_progress_s=120.0",
+      role,
+    ),
+    ln(sec + 1, f"{tag} /pub/ EF artifacts degraded {stats}", role),
+    ln(
+      sec + 1,
+      f"{tag} WARNING /pub/ EF refresh degraded consecutive={consecutive}"
+      f" degraded_total={consecutive} stats={stats}",
+      role,
+    ),
+  ]
+
+
+def test_pub_ef_single_watchdog_degraded_warns_not_fails():
+  c = ctx([*healthy_t0(), *pub_ef_degraded(600)])
+  f = run("METRICS-PUB-EF-DEGRADED", c)
+  assert f.severity == "warn", f.message
+  assert f.actual["events"] == 1
+  others = {
+    s.id: sev(s.id, c)
+    for s in K.CHECKS
+    if "t0" in s.tiers and s.id != "METRICS-PUB-EF-DEGRADED"
+  }
+  assert {k: v for k, v in others.items() if v != "info"} == {}
+
+
+def test_pub_ef_untagged_single_watchdog_event_warns():
+  c = ctx([*healthy_t0(), *pub_ef_degraded(600, action="")])
+  f = run("METRICS-PUB-EF-DEGRADED", c)
+  assert f.severity == "warn", f.message
+  assert f.actual == {"events": 1, "consecutive": 1, "lines": 2}
+
+
+def test_pub_ef_consecutive_two_fails():
+  lines = [*pub_ef_degraded(600), *pub_ef_degraded(600 + HOUR / 2, 2)]
+  f = run("METRICS-PUB-EF-DEGRADED", ctx([*healthy_t0(), *lines]))
+  assert f.severity == "fail", f.message
+
+
+def test_pub_ef_worker_exception_fails():
+  stats = PUB_EF_STATS.replace(
+    "'watchdog_timeouts': 1", "'worker_exceptions': 1"
+  )
+  c = ctx([*healthy_t0(), *pub_ef_degraded(600, stats=stats)])
+  assert sev("METRICS-PUB-EF-DEGRADED", c) == "fail"
+
+
+def test_pub_ef_refresh_failed_fails():
+  c = ctx(
+    [
+      *healthy_t0(),
+      ln(600, "metrics scheduler: /pub/ EF refresh failed: boom", "x"),
+    ]
+  )
+  assert sev("METRICS-PUB-EF-DEGRADED", c) == "fail"

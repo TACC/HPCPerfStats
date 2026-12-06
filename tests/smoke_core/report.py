@@ -349,8 +349,9 @@ def write_excerpts(
 ) -> None:
   """Write ``logs/<n>-pipeline.log`` for each fail/warn finding's window.
 
-  Each excerpt keeps the given daemon records inside the finding's
-  ``log_window``, at most ``EXCERPT_MAX_LINES``, and sets the finding's
+  An excerpt holds the finding's evidence lines (its ``body_excerpt``)
+  when it has them, else the given daemon records inside its
+  ``log_window``, at most ``EXCERPT_MAX_LINES``. Sets the finding's
   ``log_excerpts``.
 
   Args:
@@ -375,10 +376,14 @@ def write_excerpts(
   ]
   if not windows:
     return
-  chunks: list[list[str]] = [[] for _ in windows]
+  chunks = [(f.body_excerpt or "").splitlines() for f, _s, _u in windows]
   for rec in records:
-    for idx, (_f, since, until) in enumerate(windows):
-      if since <= rec.ts <= until and len(chunks[idx]) < EXCERPT_MAX_LINES:
+    for idx, (f, since, until) in enumerate(windows):
+      if (
+        not f.body_excerpt
+        and since <= rec.ts <= until
+        and len(chunks[idx]) < EXCERPT_MAX_LINES
+      ):
         chunks[idx].append(rec.raw)
   for n, ((f, _s, _u), lines) in enumerate(
     zip(windows, chunks, strict=True), start=1

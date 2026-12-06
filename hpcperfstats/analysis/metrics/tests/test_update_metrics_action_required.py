@@ -96,3 +96,45 @@ def test_blocking_pub_ef_degraded_line_is_tagged():
   src = inspect.getsource(um)
   i = src.index('"metrics scheduler: /pub/ EF artifacts degraded ')
   assert "action_required_tag('pub_ef_degraded')" in src[i - 120 : i]
+
+
+_WATCHDOG_ONLY = {"degraded": 1, "watchdog_timeouts": 1, "pending_tasks": 0}
+
+
+def test_single_watchdog_only_pub_ef_refresh_is_not_tagged(lines, monkeypatch):
+  """ls6 2026-12-06: one slow refresh that still completed was tagged twice."""
+  monkeypatch.setattr(um, "_PUBLIC_EF_STATUS", dict(um._PUBLIC_EF_STATUS))
+  monkeypatch.setitem(um._PUBLIC_EF_STATUS, "consecutive_degraded", 0)
+  um._record_public_ef_refresh(_WATCHDOG_ONLY)
+  assert lines[0].startswith(
+    "metrics scheduler: WARNING /pub/ EF refresh degraded consecutive=1"
+  )
+  lines.clear()
+  um._record_public_ef_refresh(_WATCHDOG_ONLY)
+  assert lines[0].startswith(
+    "ACTION_REQUIRED kind=pub_ef_degraded metrics scheduler: WARNING"
+  )
+  assert "consecutive=2" in lines[0]
+
+
+def test_first_pub_ef_worker_exception_is_tagged(lines, monkeypatch):
+  monkeypatch.setattr(um, "_PUBLIC_EF_STATUS", dict(um._PUBLIC_EF_STATUS))
+  monkeypatch.setitem(um._PUBLIC_EF_STATUS, "consecutive_degraded", 0)
+  um._record_public_ef_refresh({"degraded": 1, "worker_exceptions": 1})
+  assert lines[0].startswith("ACTION_REQUIRED kind=pub_ef_degraded ")
+
+
+@pytest.mark.parametrize("background, tagged", [(True, False), (False, True)])
+def test_background_pub_ef_phase_line_is_untagged(
+  lines, monkeypatch, background, tagged
+):
+  monkeypatch.setattr(
+    um,
+    "refresh_public_expansion_factor_artifacts_parallel",
+    lambda *_a, **_k: dict(_WATCHDOG_ONLY),
+  )
+  um._run_public_ef_artifacts_parallel_phase(
+    None, um._PhaseTimer(), background=background
+  )
+  (line,) = [x for x in lines if "/pub/ EF artifacts degraded" in x]
+  assert line.startswith("ACTION_REQUIRED") is tagged

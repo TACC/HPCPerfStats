@@ -625,6 +625,30 @@ def test_deploy_skew_ok_when_deployed_commit_is_head_prefix(rig: Rig) -> None:
   assert "deploy_skew=ok" in rig.run().stdout
 
 
+def test_deploy_skew_unknown_names_the_container_reason(rig: Rig) -> None:
+  """The wrapper printed "deployed not recorded", hiding why the container
+  had no deployed commit (no staff session vs build.commit absent)."""
+  (rig.state / "report.json").write_text(
+    '{\n  "meta": {\n    "deployed_commit": null,\n  },\n'
+    '  "findings": [\n    {\n      "id": "AUTH-OK",\n'
+    '      "message": "other"\n    },\n    {\n'
+    '      "id": "DEPLOY-SKEW",\n      "severity": "info",\n'
+    '      "message": "deployed commit unknown (no staff session)",\n'
+    '      "url": null\n    }\n  ]\n}\n'
+  )
+  result = rig.run()
+  assert "deploy_skew=unknown" in result.stdout
+  assert (
+    f"INFO DEPLOY-SKEW unknown: checkout {HEAD}, deployed commit unknown "
+    "(no staff session), profile full"
+  ) in result.stderr
+  assert "not recorded" not in result.stderr
+  (rig.state / "report.json").write_text('{\n  "meta": {}\n}\n')
+  assert "no DEPLOY-SKEW finding in report.json, profile full" in (
+    rig.run().stderr
+  )
+
+
 @pytest.mark.parametrize("name", ["operator.key", "staff.key", ".hidden"])
 def test_refuses_any_key_dir_file_besides_the_test_key(
   rig: Rig, name: str

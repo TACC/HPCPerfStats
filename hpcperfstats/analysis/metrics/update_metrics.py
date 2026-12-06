@@ -6913,6 +6913,7 @@ def _start_candidate_rescan_thread(
 def _run_public_ef_artifacts_parallel_phase(
   shared_pool: Any,
   phase_timer: Any,
+  background: bool = False,
 ) -> Any:
   """
   Build /pub EF artifacts on the metrics pool before any job compute.
@@ -6920,6 +6921,9 @@ def _run_public_ef_artifacts_parallel_phase(
   Args:
     shared_pool (Any): Shared pool passed to this helper.
     phase_timer (Any): Phase timer passed to this helper.
+    background (bool): Called by ``_PublicEfRefresher``, whose
+      ``_record_public_ef_refresh`` line carries the operator tag, so the
+      degraded line here stays untagged.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
@@ -6962,7 +6966,7 @@ def _run_public_ef_artifacts_parallel_phase(
     pub_stats = {}
   if _public_ef_is_degraded(pub_stats):
     log_print(
-      f"{action_required_tag('pub_ef_degraded')}"
+      f"{'' if background else action_required_tag('pub_ef_degraded')}"
       f"metrics scheduler: /pub/ EF artifacts degraded {pub_stats}",
       flush=True,
     )
@@ -7069,6 +7073,10 @@ def _record_public_ef_refresh(pub_stats: Any) -> dict[str, Any]:
   """
   Record one background /pub/ EF refresh and warn when it degraded.
 
+  The warning carries ``ACTION_REQUIRED`` only when the refresh raised, a
+  worker failed, or it is the second degraded refresh in a row: one slow
+  refresh that tripped the no-progress watchdog still writes its artifacts.
+
   Args:
     pub_stats (Any): Stats of the finished refresh.
 
@@ -7091,8 +7099,14 @@ def _record_public_ef_refresh(pub_stats: Any) -> dict[str, Any]:
       _PUBLIC_EF_STATUS["consecutive_degraded"] = 0
     status = dict(_PUBLIC_EF_STATUS)
   if degraded:
+    stats = pub_stats if isinstance(pub_stats, dict) else {}
+    operator = (
+      status["consecutive_degraded"] >= 2
+      or bool(stats.get("error"))
+      or int(stats.get("worker_exceptions", 0) or 0) > 0
+    )
     log_print(
-      f"{action_required_tag('pub_ef_degraded')}"
+      f"{action_required_tag('pub_ef_degraded') if operator else ''}"
       "metrics scheduler: WARNING /pub/ EF refresh degraded "
       f"consecutive={status['consecutive_degraded']} "
       f"degraded_total={status['degraded_refreshes']} stats={pub_stats}",
@@ -9029,7 +9043,9 @@ class _PublicEfRefresher:
       process_title=UPDATE_METRICS_PROCESS_TITLE,
     )
     try:
-      stats = _run_public_ef_artifacts_parallel_phase(pool, _PhaseTimer())
+      stats = _run_public_ef_artifacts_parallel_phase(
+        pool, _PhaseTimer(), background=True
+      )
     except Exception as exc:
       stats = {"error": f"{type(exc).__name__}: {exc}"}
       log_print(

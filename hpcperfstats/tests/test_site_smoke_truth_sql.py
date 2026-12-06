@@ -170,6 +170,7 @@ def test_every_template_runs_read_only_within_timeout(
     "multi-node": "1002",
     "gpu": "1002",
     "failed": "1003",
+    "with-metrics": "1002",
   }
   rows = truth.job_rows(["1002", "1001"], rec)
   assert rows["1002"]["schema_types"] == ["cpu", "nvidia_gpu"]

@@ -69,6 +69,8 @@ class SmokeResponse:
     retried (bool): True when this response came from the retry.
     cache (str | None): ``hit`` / ``miss`` from ``Server-Timing``.
     started_at (datetime | None): UTC start of the attempt (log windows).
+    first_attempt (str | None): Outcome of the discarded first attempt of a
+      retried request (``HTTP 503`` or the exception class name).
   """
 
   status: int
@@ -80,6 +82,7 @@ class SmokeResponse:
   retried: bool
   cache: str | None
   started_at: datetime | None = None
+  first_attempt: str | None = None
 
   def json(self) -> Any:
     """Decode the body as JSON.
@@ -592,7 +595,8 @@ class RoleClient:
 
     A network error (not a TLS error), 429 or 5xx on an idempotent method is
     retried once after the ``Retry-After`` delay (``RETRY_DEFAULT_S`` for a
-    network error); the second outcome is returned with ``retried=True``.
+    network error); the second outcome is returned with ``retried=True``
+    and the first one in ``first_attempt``.
     TLS errors are never retried.
 
     Args:
@@ -624,7 +628,7 @@ class RoleClient:
       send_headers[API_KEY_HEADER] = api_key
     url = self.url_for(path)
     may_retry = retry and method.upper() in RETRY_METHODS
-    attempt = 0
+    first_attempt = None
     charged = not urlsplit(url).path.startswith(UNCHARGED_PATH_PREFIX)
     while True:
       self.limiter.acquire(expensive=expensive, charged=charged)
@@ -645,8 +649,8 @@ class RoleClient:
         # TLS errors are fatal; SSLError subclasses ConnectionError.
         raise
       except (requests.ConnectionError, requests.Timeout) as exc:
-        if may_retry and attempt == 0:
-          attempt = 1
+        if may_retry and first_attempt is None:
+          first_attempt = type(exc).__name__
           self.limiter.backoff(RETRY_DEFAULT_S)
           continue
         note_failed_request(
@@ -662,10 +666,10 @@ class RoleClient:
         self.limiter.note_throttled()
       if (
         may_retry
-        and attempt == 0
+        and first_attempt is None
         and (resp.status_code == 429 or resp.status_code >= 500)
       ):
-        attempt = 1
+        first_attempt = f"HTTP {resp.status_code}"
         self.limiter.backoff(parse_retry_after(resp.headers.get("Retry-After")))
         continue
       resp_headers = CaseInsensitiveDict(resp.headers)
@@ -676,9 +680,10 @@ class RoleClient:
         url=resp.url or url,
         elapsed_ms=round(elapsed_ms, 1),
         request_id=resp_headers.get("X-Request-ID"),
-        retried=attempt == 1,
+        retried=first_attempt is not None,
         cache=parse_server_timing_cache(resp_headers.get("Server-Timing")),
         started_at=started_at,
+        first_attempt=first_attempt,
       )
 
   def get(self, path: str, **kw: Any) -> SmokeResponse:

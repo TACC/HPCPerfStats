@@ -12,7 +12,9 @@ log, ``TruthError(timeout=True)`` on a statement timeout) is the shared
 Every template reads ``job_data`` through its primary key or the
 ``end_time`` / ``username`` indexes, ``host_data`` through the
 ``(host, time)`` index or a bounded newest-first scan, and the artifact
-tables through their ``jid`` / ``period_key`` indexes.
+tables through their ``jid`` / ``period_key`` indexes. ``host_data`` time
+bounds are bound literal timestamps, never ``now() - interval``: Timescale
+excludes chunks at plan time only for constants.
 
 Attributes:
   STATEMENT_TIMEOUT_MS (int): Session ``statement_timeout`` in ms.
@@ -28,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from smoke_core.readonly_db import QueryError, ReadOnlyError, ReadOnlySession
@@ -70,7 +72,11 @@ TEMPLATES: dict[str, str] = {
     f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
     "AND host_data_schema_json ?| %(gpu_types)s ORDER BY jid LIMIT 1) AS gpu, "
     f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
-    "AND state = ANY(%(failed_states)s) ORDER BY jid LIMIT 1) AS failed"
+    "AND state = ANY(%(failed_states)s) ORDER BY jid LIMIT 1) AS failed, "
+    f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
+    "AND jsonb_typeof(host_data_schema_json) = 'object' "
+    "AND host_data_schema_json <> '{}'::jsonb ORDER BY jid LIMIT 1) "
+    "AS with_metrics"
   ),
   "T1_RANGE_COUNT": f"SELECT count(*) AS n FROM job_data WHERE {_LOCAL_DAYS}",
   "T1_RANGE_DAY_COUNTS": (
@@ -90,8 +96,7 @@ TEMPLATES: dict[str, str] = {
     "FROM job_data WHERE jid = ANY(%(jids)s) ORDER BY jid"
   ),
   "T4_NEWEST_HOST_DATA": (
-    "SELECT time, host FROM host_data "
-    "WHERE time > now() - make_interval(days => 7) "
+    "SELECT time, host FROM host_data WHERE time > %(lo)s "
     "ORDER BY time DESC LIMIT 1"
   ),
   "C9_USER_WINDOW_COUNT": (
@@ -143,8 +148,7 @@ TEMPLATES: dict[str, str] = {
   ),
   "Q1_INGEST_FRESHNESS": (
     "SELECT now() AS now, (SELECT time FROM host_data "
-    "WHERE time >= now() - make_interval(days => %(lookback_days)s) "
-    "AND time <= now() + make_interval(mins => %(skew_minutes)s) "
+    "WHERE time >= %(lo)s AND time <= %(hi)s "
     "ORDER BY time DESC LIMIT 1) AS newest"
   ),
   "Q2_METRICS_COMPLETENESS": (
@@ -452,7 +456,10 @@ class TruthDB(ReadOnlySession):
     gpu_types: Iterable[str],
     record: list[dict] | None = None,
   ) -> dict[str, str | None]:
-    """Return one multi-node, GPU and failed jid that ended on ``day``.
+    """Return one multi-node, GPU, failed and with-metrics jid of ``day``.
+
+    The with-metrics job is one whose ``host_data_schema_json`` names at
+    least one type (what typeDetail renders).
 
     Args:
       day (date): Site-local day.
@@ -460,14 +467,14 @@ class TruthDB(ReadOnlySession):
       record (list[dict] | None): ``db_queries`` list to append to.
 
     Returns:
-      dict[str, str | None]: ``{"multi-node", "gpu", "failed"}`` to a jid
-      or None when the day has no such job.
+      dict[str, str | None]: ``{"multi-node", "gpu", "failed",
+      "with-metrics"}`` to a jid or None when the day has no such job.
 
     Examples:
-      >>> truth.day_special_jobs(
-      ...   date(2026, 1, 2), ["nvidia_gpu"]
-      ... )  # doctest: +SKIP
-      {'multi-node': '1001', 'gpu': None, 'failed': '1003'}
+      >>> truth.day_special_jobs(date(2026, 1, 2), ["nvidia_gpu"])[
+      ...   "with-metrics"
+      ... ]  # doctest: +SKIP
+      '1001'
     """
     params = {
       **self._days(day, day),
@@ -480,6 +487,7 @@ class TruthDB(ReadOnlySession):
       "multi-node": row.get("multi_node"),
       "gpu": row.get("gpu"),
       "failed": row.get("failed"),
+      "with-metrics": row.get("with_metrics"),
     }
 
   def job_rows(
@@ -518,7 +526,8 @@ class TruthDB(ReadOnlySession):
       >>> truth.newest_host_data()  # doctest: +SKIP
       {'time': datetime.datetime(...), 'host': 'c1.example'}
     """
-    rows = self.query("T4_NEWEST_HOST_DATA", {}, record)
+    since = datetime.now(UTC) - timedelta(days=7)
+    rows = self.query("T4_NEWEST_HOST_DATA", {"lo": since}, record)
     return rows[0] if rows else None
 
   def user_window_count(

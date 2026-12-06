@@ -360,7 +360,10 @@ def plan_visits(
   """
   views = page_map["views"]
   deep = tier == "deep"
-  jobs = list(samples.jobs if samples else [])[: DEEP_MAX_JOBS if deep else 1]
+  sampled = list(samples.jobs if samples else [])
+  limit = DEEP_MAX_JOBS if deep else 1
+  jobs = sampled[:limit]
+  typed = [j for j in sampled if j.schema_types][:limit]
   visits: list[Visit] = []
   not_applicable: dict[str, str] = {}
 
@@ -423,15 +426,15 @@ def plan_visits(
       api_path=rf"/api/jobs/{jid_re}/",
       facts={"jid": job.jid},
     )
-    if job.schema_types:
-      type_name = job.schema_types[0]
-      add(
-        "typeDetail",
-        f"/machine/job/{job.jid}/{type_name}/",
-        expected_h1=f"Job {job.jid} / Type {type_name}",
-        api_path=rf"/api/jobs/{jid_re}/{re.escape(type_name)}/",
-        facts={"jid": job.jid, "type": type_name},
-      )
+  for job in typed:
+    type_name = job.schema_types[0]
+    add(
+      "typeDetail",
+      f"/machine/job/{job.jid}/{type_name}/",
+      expected_h1=f"Job {job.jid} / Type {type_name}",
+      api_path=rf"/api/jobs/{re.escape(job.jid)}/{re.escape(type_name)}/",
+      facts={"jid": job.jid, "type": type_name},
+    )
   if jobs and jobs[0].hosts:
     host = jobs[0].hosts[0]
     suffix = views["hostDetail"].get("expected_h1_suffix") or ""
@@ -1232,12 +1235,12 @@ def _plot_state(run: VisitRun, where: str) -> str:
     >>> _plot_state(run, "typeDetail")  # doctest: +SKIP
     'rendered'
   """
-  run.rec.settle()
+  settled = run.rec.settle()
   observed = run.rec.observe()
   state = smoke_browser.combine_plot_states(observed.get("plotStates") or [])
   if state == "error":
     run.add("BROWSER-PLOT-ERROR", "fail", f"{where}: a plot reported error")
-  elif state == "loading":
+  elif state == "loading" or not settled:
     run.add("BROWSER-PLOT-TIMEOUT", "warn", f"{where}: plot still loading")
   if "error" in (observed.get("pageStates") or []):
     run.add("BROWSER-PAGE-STATE", "fail", f"{where}: data-page-state=error")
@@ -1770,7 +1773,17 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     _gap(v, staff_gap if why == STAFF_VIEW_REASON else "n/a", why)
     for v, why in na.items()
   ]
-  gaps += [_gap(v, "skipped", "no sampled job to render") for v in nosample]
+  jids = ", ".join(j.jid for j in samples.jobs) if samples else ""
+  gaps += [
+    _gap(
+      v,
+      "skipped",
+      f"no sampled job has host_data schema types (jids {jids})"
+      if v == "typeDetail" and jids
+      else "no sampled job to render",
+    )
+    for v in nosample
+  ]
   return visits, gaps
 
 

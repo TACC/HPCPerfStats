@@ -10,9 +10,10 @@ the last ``SMOKE_DAY_WINDOW`` days plus the oldest day, both bounded by the
   ``config.max_days``;
 - random calendar days between the oldest day and today;
 - one random month and one random year with jobs;
-- per day up to ``config.max_jobs_per_day`` jobs: first and last of API
-  page 1 (DB page order when no staff session exists), multi-node, GPU and
-  failed jobs where present, and one random page-1 job;
+- per day up to ``config.max_jobs_per_day`` jobs: one with host_data
+  schema types first (so a 1-job run can render typeDetail), then first and
+  last of API page 1 (DB page order when no staff session exists),
+  multi-node, GPU and failed jobs where present, and one random page-1 job;
 - per job its schema types, host FQDNs, user, account and queue.
 
 Attributes:
@@ -39,7 +40,15 @@ if TYPE_CHECKING:
 
 PAGE_SIZE = 100
 SMOKE_DAY_WINDOW = 35
-JOB_KIND_ORDER = ("first", "last", "multi-node", "gpu", "failed", "random")
+JOB_KIND_ORDER = (
+  "with-metrics",
+  "first",
+  "last",
+  "multi-node",
+  "gpu",
+  "failed",
+  "random",
+)
 
 
 def role_get(

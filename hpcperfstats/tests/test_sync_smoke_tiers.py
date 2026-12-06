@@ -606,10 +606,12 @@ def test_persist():
   stale = [
     census(1, append="1/2", persist="job-store-persist:200"),
     census(61, append="1/3", persist="job-store-persist:260"),
+    census(121, append="1/4", persist="job-store-persist:320"),
+    census(181, append="1/5", persist="job-store-persist:380"),
   ]
   out = run(cid, make_ctx(stale))
   assert sev(out, "SYNC-PERSIST-") == {"warn"}
-  assert out[0].message == "job-store-persist write owed for 260s"
+  assert out[0].message == "job-store-persist write owed for 380s"
   # hpcperfstats01 T0: a clean writer reports 0 while queues move.
   idle = [
     census(1, append="1/2", persist="job-store-persist:0"),
@@ -627,6 +629,42 @@ def test_persist():
   ]
   assert sev(run(cid, make_ctx(e9)), "SYNC-PERSIST-") == {"fail"}
   assert sev(run(cid, make_ctx([census(1)]))) == {"n/a"}
+
+
+MARK = "sidecar-persist-file_complete_ingest_mark"
+MARK_ID = "SYNC-PERSIST-SIDECAR-PERSIST-FILE-COMPLETE-INGEST-MARK"
+
+
+def _persist_ages(*ages: float) -> list[str]:
+  return [
+    census(1 + 60 * i, append=f"1/{i}", persist=f"{MARK}:{age:g}")
+    for i, age in enumerate(ages)
+  ]
+
+
+def test_persist_sawtooth_age_above_threshold_is_not_stale():
+  """Regression: hpcperfstats01 T0 warned on "write owed for 176s".
+
+  Under continuous marking the owed age is a sawtooth that peaks near the
+  write-behind interval plus two write durations; slow but progressing
+  writes under boot I/O read above ``PERSIST_STALL_S`` right before each
+  reset, so one high reading after a reset is not a stall.
+  """
+  ctx = make_ctx(_persist_ages(115, 175, 117, 176))
+  out = run("SYNC-PERSIST", ctx)
+  assert sev(out) == {"info"}, [f.message for f in out]
+  assert ctx.margins[f"{MARK_ID}-MARGIN-PERSIST-STALL-S"].actual == 176
+
+
+def test_persist_monotonic_age_warns():
+  out = run("SYNC-PERSIST", make_ctx(_persist_ages(170, 10, 70, 130, 190)))
+  assert [(f.id, f.severity) for f in out if f.severity != "info"] == [
+    (MARK_ID, "warn")
+  ]
+  assert out[0].message == f"{MARK} write owed for 190s"
+  # The same rise inside PERSIST_STALL_S is not yet a stall.
+  short = run("SYNC-PERSIST", make_ctx(_persist_ages(170, 10, 70, 130)))
+  assert sev(short) == {"info"}
 
 
 def integrity_facts(**kw: object) -> dict:
@@ -1113,10 +1151,34 @@ def test_short_window_one_status_line_is_na(cid, tier):
   ]
   short = run(cid, make_ctx(one, tier=tier, end=BASE + 900))
   assert sev(short) == {"n/a"}
-  assert "window 900s shorter than two status intervals" in short[0].message
+  assert short[0].message == (
+    "window 895s since boot_ready shorter than two status intervals"
+    " plus one of slack"
+  )
   # A window that should hold two status lines but has one is a real gap.
   long = run(cid, make_ctx(one, tier=tier, end=LONG))
   assert sev(long) == {"skipped"}
+
+
+@pytest.mark.parametrize(("cid", "tier"), STATUS_CHECKS[:2])
+def test_too_few_measures_from_boot_ready_not_started_at(cid, tier):
+  """Regression: hpcperfstats02 T0 skipped with "1 status lines, need 2".
+
+  The first status line comes one ``STATUS_INTERVAL_S`` after the progress
+  state starts, which is after migrations, the startup scan and
+  ``boot_ready``; a window two intervals past StartedAt but short of that
+  past ``boot_ready`` cannot hold two lines.
+  """
+  lines = [
+    boot(t=400),
+    status(1000, ingest_hot="0/40", ingest_catchup="6/0", day_close="2/30"),
+  ]
+  out = run(cid, make_ctx(lines, tier=tier, end=BASE + 1300))
+  assert sev(out) == {"n/a"}
+  assert out[0].message.startswith("window 900s since boot_ready")
+  # Two intervals plus slack past boot_ready is a real gap.
+  late = run(cid, make_ctx(lines, tier=tier, end=BASE + 400 + 1800))
+  assert sev(late) == {"skipped"}
 
 
 def test_short_window_no_status_line_is_na():

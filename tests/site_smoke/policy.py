@@ -251,31 +251,41 @@ def budget_finding(
   )
 
 
-def apply_flake_policy(finding: Finding, retried: bool) -> Finding:
+def apply_flake_policy(
+  finding: Finding, retried: bool, first_attempt: str | None = None
+) -> Finding:
   """Apply the flake policy to a finding whose request was retried.
 
-  A check that passes only on retry becomes ``warn`` tagged ``flaky``; a
-  check that still fails keeps ``fail`` and is tagged ``retried``. Other
-  severities and non-retried findings are unchanged. Content checks call
-  the client with ``retry=False`` and never reach this path.
+  A check that passes only on retry becomes ``warn`` tagged ``flaky`` and
+  its message says so, naming the first attempt when known; a check that
+  still fails keeps ``fail`` and is tagged ``retried``. Other severities
+  and non-retried findings are unchanged. Content checks call the client
+  with ``retry=False`` and never reach this path.
 
   Args:
     finding (Finding): Finding to adjust in place.
     retried (bool): ``SmokeResponse.retried`` of the deciding response.
+    first_attempt (str | None): ``SmokeResponse.first_attempt`` (None when
+      unknown, e.g. several responses decided the finding).
 
   Returns:
     Finding: The same finding.
 
   Examples:
-    >>> f = apply_flake_policy(Finding("X", "info", "api", "edge"), True)
-    >>> (f.severity, f.tags)
-    ('warn', ['flaky'])
+    >>> f = apply_flake_policy(
+    ...   Finding("X", "info", "api", "edge", "ok"), True, "HTTP 503"
+    ... )
+    >>> (f.severity, f.tags, f.message)
+    ('warn', ['flaky'], 'ok; passed on retry; first attempt: HTTP 503')
   """
   if not retried:
     return finding
   if finding.severity == "info":
     finding.severity = "warn"
     finding.tags.append("flaky")
+    finding.message += "; passed on retry" + (
+      f"; first attempt: {first_attempt}" if first_attempt else ""
+    )
   elif finding.severity == "fail":
     finding.tags.append("retried")
   return finding

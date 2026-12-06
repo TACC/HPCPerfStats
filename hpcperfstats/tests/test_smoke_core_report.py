@@ -108,6 +108,35 @@ def test_written_report_validates_against_the_core_schema(tmp_path):
   assert "queue full depth=12" in excerpt and "listend" not in excerpt
 
 
+def test_write_excerpts_keeps_evidence_lines_not_window_noise(tmp_path):
+  """Regression: excerpts dumped the window's first records, not evidence.
+
+  ``SYNC-COMPONENT-ERROR-SUBSYSTEM-SPACE-ADMISSION`` counted WARNING lines
+  but its excerpt printed the routine lines that opened the window. A
+  finding without evidence lines still gets the window dump.
+  """
+  noise = [
+    f"2026-12-01T08:00:{s:02d}Z [fakedaemon:main] heartbeat done={s}\n"
+    for s in range(30)
+  ]
+  hits = [
+    "2026-12-01T08:00:20Z [fakedaemon:main] ERROR: queue full depth=3\n",
+    "2026-12-01T08:00:25Z [fakedaemon:main] ERROR: queue full depth=4\n",
+  ]
+  records = daemon_records(
+    parse_lines(sorted(noise + hits), FAKE.line_signatures), FAKE.name
+  )
+  bad = [r for r in records if r.kind == "forbidden"]
+  with_ev = finding("FAKE-QUEUE-FULL", "fail", "x2", evidence=bad, covers=[])
+  bare = replace(with_ev, id="FAKE-BARE", body_excerpt=None)
+  (tmp_path / "logs").mkdir()
+  R.write_excerpts(tmp_path, [with_ev, bare], records)
+  ev_lines = (tmp_path / with_ev.log_excerpts[0]).read_text().splitlines()
+  assert ev_lines == [h.rstrip("\n") for h in hits]
+  window = (tmp_path / bare.log_excerpts[0]).read_text()
+  assert "heartbeat done=0" in window and "depth=3" in window
+
+
 def test_schema_rejects_an_unknown_meta_key():
   doc = R.build_report([], meta(bogus=1), [], FAKE)
   assert R.validate_report(doc)

@@ -211,6 +211,25 @@ def test_pick_helpers_are_pure() -> None:
   assert span == ["2026-01-01", "2026-01-02", "2026-01-03"]
 
 
+def test_one_job_run_keeps_a_job_with_metrics(tmp_path) -> None:
+  """A 1-job day sampled only page 1's first job, which had no schema, so
+  BROWSER-PAGES skipped typeDetail on three sites."""
+  merged = sampler.merge_job_picks({"first": "a", "with-metrics": "b"}, 1)
+  assert merged == [("with-metrics", "b")]
+  assert sampler.merge_job_picks({"first": "a", "with-metrics": "a"}, 1) == [
+    ("with-metrics", "a")
+  ]
+  truth = FakeTruth()
+  special = truth.day_special_jobs
+  truth.day_special_jobs = lambda day, gpu, record=None: {
+    **special(day, gpu, record),
+    "with-metrics": f"{day:%m%d}-wm",
+  }
+  ctx = _db_ctx(tmp_path, truth=truth, max_days=1, max_jobs_per_day=1)
+  sampler.build_samples(ctx)
+  assert [j.kind for j in ctx.samples.jobs] == ["with-metrics"]
+
+
 def test_smoke_tier_reads_only_the_bounded_recent_window(tmp_path) -> None:
   """The smoke tier never asks for the whole-table day GROUP BY."""
   truth = FakeTruth()

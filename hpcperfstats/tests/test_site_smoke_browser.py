@@ -394,6 +394,33 @@ def test_plan_visits_without_sample_reports_job_bound_views():
   assert {v.view for v in visits}.isdisjoint(nosample)
 
 
+def test_type_detail_uses_the_first_sampled_job_with_a_schema():
+  """The one smoke job (first of page 1) had no host_data schema, so
+  typeDetail was skipped although a later sampled job had one."""
+  jobs = [_job("1", types=()), _job("2", types=("gpu",))]
+  visits, _, nosample = checks.plan_visits(
+    PAGE_MAP, _samples(jobs), tier="smoke", role="operator", staff=True
+  )
+  assert nosample == []
+  by_view = {v.view: v for v in visits}
+  assert by_view["jobDetail"].path == "/machine/job/1/"
+  assert by_view["typeDetail"].path == "/machine/job/2/gpu/"
+
+
+def test_type_detail_skip_names_the_sampled_jids(tmp_path, monkeypatch):
+  from site_smoke.config import Secrets
+
+  ctx = make_ctx(tmp_path, secrets=Secrets(operator_key="k" * 64))
+  ctx.samples = _samples([_job("7", types=()), _job("8", types=())])
+  monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
+  _, gaps = checks.visit_plan(ctx)
+  (gap,) = [g for g in gaps if g.covers == ["typeDetail"]]
+  assert gap.severity == "skipped"
+  assert gap.message == (
+    "typeDetail: no sampled job has host_data schema types (jids 7, 8)"
+  )
+
+
 @pytest.mark.parametrize(
   ("metric", "value", "klass"),
   [
@@ -1093,3 +1120,78 @@ def test_example_url_views_are_compared_with_their_api_response() -> None:
     r"/api/pub/cluster-dashboard/"
   )
   assert by_view["jobMonitor"].api_path == r"/api/job_monitor/"
+
+
+LAZY_JS = """<script>
+const io = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting || e.target.dataset.stuck) continue;
+    io.unobserve(e.target);
+    setTimeout(() => {
+      e.target.innerHTML = "<div data-plot-state='rendered'>plot</div>";
+    }, 50);
+  }
+}, {rootMargin: "120px 0px"});
+document.querySelectorAll(".card").forEach((c) => io.observe(c));
+</script>"""
+
+
+def _lazy_card(key: str, *, stuck: bool = False) -> str:
+  """A period card that shows ``Loading`` until scrolled into view."""
+  mark = " data-stuck='1'" if stuck else ""
+  return (
+    f"<div class='card'{mark} style='height:600px'>"
+    f"<div role='status'>Loading {key}...</div></div>"
+  )
+
+
+def _grade_lazy_monthly(tmp_path, cards: list[str]) -> tuple[list, int]:
+  """Grade a lazy Monthly list; return finding ids and cards still loading."""
+  import functools
+
+  body = (
+    "<!doctype html><html><body><main data-page-state='ready'>"
+    "<div id='pub-dashboard-monthly'><h3>Monthly</h3>"
+    + "".join(cards)
+    + "</div></main>"
+    + LAZY_JS
+    + "</body></html>"
+  )
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  visit = checks.Visit(view="pubClusterDashboard", path="/pub/", role="anon")
+  try:
+    with sess.open_page("anon", "pub") as rec:
+      rec.page.set_viewport_size({"width": 1280, "height": 720})
+      rec.page.route(
+        "**/*",
+        lambda route: route.fulfill(
+          status=200, headers={"Content-Type": "text/html"}, body=body
+        ),
+      )
+      rec.goto("/pub/")
+      rec.settle = functools.partial(type(rec).settle, rec, 1500)
+      run = checks.VisitRun(ctx, rec, visit)
+      checks._plot_state(run, "monthly period")
+      left = rec.page.evaluate(
+        "() => document.querySelectorAll('.card [role=status]').length"
+      )
+  finally:
+    sess.close()
+  return [f.id for f in run.findings], left
+
+
+def test_pub_monthly_walks_every_lazy_card(tmp_path):
+  """T0 2026-12-06: lazy Monthly cards below the fold were never scrolled
+  to, so the pub dashboard timed out on every site; every card is graded."""
+  cards = [_lazy_card(f"2026-{n:02d}") for n in range(1, 13)]
+  assert _grade_lazy_monthly(tmp_path, cards) == ([], 0)
+
+
+def test_pub_older_card_stuck_in_view_times_out(tmp_path):
+  """An older month that stays loading once scrolled into view is reported."""
+  cards = [_lazy_card(f"2026-{n:02d}") for n in range(1, 7)]
+  cards[4] = _lazy_card("2026-05", stuck=True)
+  ids, left = _grade_lazy_monthly(tmp_path, cards)
+  assert ids == ["BROWSER-PLOT-TIMEOUT"]
+  assert left >= 1

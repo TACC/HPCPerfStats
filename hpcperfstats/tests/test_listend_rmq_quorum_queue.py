@@ -80,6 +80,31 @@ def test_listend_amqp_connection_parameters_sets_frame_max():
   assert pika.spec.FRAME_MAX_SIZE >= LISTEND_AMQP_FRAME_MAX
 
 
+def test_listend_accepts_every_message_the_broker_accepts():
+  """ls6 2026-12-06: an 80695349-byte message was over pika's 64 MiB default.
+
+  The broker accepted it (max_message_size 128 MiB), every consumer that got
+  it died with ``Error while consuming from RabbitMQ: (80695349, 67108864)``
+  and the redelivery churned all 16 consumers. The client inbound cap must
+  equal the broker's max_message_size.
+  """
+  import re
+  from pathlib import Path
+
+  from hpcperfstats.lib.rmq_quorum_queue import (
+    listend_amqp_connection_parameters,
+  )
+
+  conf = Path(__file__).resolve().parents[2] / (
+    "services-conf/rabbitmq_max_message_size.conf"
+  )
+  m = re.search(r"^max_message_size\s*=\s*(\d+)", conf.read_text(), re.M)
+  assert m
+  p = listend_amqp_connection_parameters("rabbitmq")
+  assert p.max_inbound_message_body_size == int(m.group(1))
+  assert p.max_inbound_message_body_size > 80695349
+
+
 def test_bind_consume_skips_cancel_on_fresh_channel(monkeypatch):
   """Fresh channel must not cancel before the first basic_consume."""
   import hpcperfstats.listend as listend

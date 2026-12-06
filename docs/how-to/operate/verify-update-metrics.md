@@ -56,7 +56,7 @@ Each fail, warn and skipped finding in `report.md` has:
 - `expected` and `actual` values, for example a threshold and the observed value;
 - `covers`: the `update_metrics` components the check evaluated (thread roles, lanes, subsystems);
 - `doc`: the reference section that explains the check;
-- `log excerpt`: a file under `logs/` with the `update_metrics` lines of the finding's window (fail and warn only);
+- `log excerpt`: a file under `logs/` with the finding's evidence lines, or the `update_metrics` lines of its window when it has none (fail and warn only);
 - a `bash` paste block that re-reads the same window from the live container, with `podman logs --since ... --until ...`.
 
 Severities and what they mean:

@@ -1142,7 +1142,7 @@ class _Run:
       finding.repro = (
         f"curl -sS -H \"X-API-Key: $HPCPERFSTATS_API_KEY\" '{resp.url}'"
       )
-      apply_flake_policy(finding, resp.retried)
+      apply_flake_policy(finding, resp.retried, resp.first_attempt)
     self.findings.append(finding)
 
   def read_failed(self, message: str, result: ApiResult) -> None:

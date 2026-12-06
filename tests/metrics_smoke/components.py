@@ -11,8 +11,10 @@ not into ``METRICS-COVERAGE-<component>`` (harness layer, exit 3).
 
 ``UPDATE_METRICS_THREAD_ROLES`` and ``UPDATE_METRICS_ACTION_REQUIRED_KINDS``
 mirror the constants in ``hpcperfstats/analysis/metrics/update_metrics.py``
-(that module needs Django, too heavy for the analyzer); the drift tests in
-``hpcperfstats/tests/test_metrics_smoke_components.py`` compare them.
+(that module needs Django, too heavy for the analyzer), and
+``RANK_PROGRESS_LOG_INTERVAL_S`` mirrors ``performance_rank_refresher``;
+the drift tests in ``hpcperfstats/tests/test_metrics_smoke_components.py``
+compare them.
 
 Thresholds come from the calibration capture of hpcperfstats01-04
 (2026-12-05, about 25 h of pipeline log per site) or, where the capture had
@@ -45,9 +47,16 @@ Attributes:
   LISTING_FAILS_PER_DAY_FAIL (int): ``listing query failed`` lines for one
     day in one window that fail (each one is a ``LISTING_QUERY_COOLDOWN``
     of the same keyset page; a third is not a transient cancel).
+  RANK_PROGRESS_LOG_INTERVAL_S (float): Mirror of the Performance rank
+    refresher's ``PROGRESS_LOG_INTERVAL_S``: while it fills it logs its
+    first ``filling`` line one interval after its thread starts.
   PUB_EF_INTERVAL_S (float): ``metrics_public_ef_interval_s`` default.
   PUB_EF_AGE_FAIL_S (float): ``pub_ef_age_s`` above two refresh periods
     fails.
+  PUB_EF_CONSECUTIVE_FAIL (int): Degraded /pub/ EF refreshes in a row
+    (``consecutive=``) that fail. One no-progress watchdog under DB load
+    only warns: the pool join still waits for the slow period, so its
+    artifact is written.
   ARTIFACT_CATCHUP_INTERVAL_S (float): Mirror of the Phase B interval.
   PHASE_B_AGE_FAIL_S (float): ``phaseb last_age_s`` above two Phase B
     intervals with days due fails.
@@ -111,8 +120,10 @@ PASS_INTERVAL_S = 60.0
 PASS_IDLE_FAIL_S = 5 * PASS_INTERVAL_S
 LISTING_OPEN_FAIL_S = 21600.0
 LISTING_FAILS_PER_DAY_FAIL = 3
+RANK_PROGRESS_LOG_INTERVAL_S = 3600.0
 PUB_EF_INTERVAL_S = 3600.0
 PUB_EF_AGE_FAIL_S = 2 * PUB_EF_INTERVAL_S
+PUB_EF_CONSECUTIVE_FAIL = 2
 ARTIFACT_CATCHUP_INTERVAL_S = 3600.0
 PHASE_B_AGE_FAIL_S = 2 * ARTIFACT_CATCHUP_INTERVAL_S
 Q2_WARN_PCT = 95.0

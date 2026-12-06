@@ -249,6 +249,28 @@ def test_flake_policy_tags():
   assert (na.severity, na.tags) == ("n/a", [])
 
 
+def test_flaky_warn_names_the_first_attempt(tmp_path):
+  """A retried probe was a warn whose message still read "as expected"."""
+  client, _, _, _ = _client(tmp_path, [(502, {}, ""), (200, {}, "ok")])
+  resp = client.get("/api/home/")
+  assert (resp.retried, resp.first_attempt) == (True, "HTTP 502")
+  client, _, _, _ = _client(
+    tmp_path, [requests.ConnectionError("down"), (200, {}, "ok")]
+  )
+  assert client.get("/").first_attempt == "ConnectionError"
+  client, _, _, _ = _client(tmp_path, [(200, {}, "ok")])
+  assert client.get("/").first_attempt is None
+  finding = policy.apply_flake_policy(
+    Finding("API-NONSTAFF-MATRIX", "info", "api", "edge", "GET x: as expected"),
+    resp.retried,
+    resp.first_attempt,
+  )
+  assert finding.severity == "warn"
+  assert finding.message == (
+    "GET x: as expected; passed on retry; first attempt: HTTP 502"
+  )
+
+
 def _budgets(record_only: bool) -> dict:
   return {
     "record_only": record_only,

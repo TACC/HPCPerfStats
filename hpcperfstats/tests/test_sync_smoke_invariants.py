@@ -130,7 +130,7 @@ def _fire_verified_raw_stuck(root):
 
 def _fire_tar_zst_dual(root):
   touch(root / "daily" / "2026-01-01.tar")
-  return {}, "warn"
+  return {"prev": "same"}, "warn"
 
 
 def _fire_append_journal_stale(root):
@@ -298,6 +298,50 @@ def test_tar_zst_dual_quiet_for_young_or_open_day(healthy):
   facts = collect_tree(healthy)
   assert facts["daily_archive"]["dual_days"] == ["2026-11-29"]
   assert _severity(inv.check_invariants(facts), "TAR-ZST-DUAL") == "info"
+
+
+# hpcperfstats02 T0 after a full redeploy: done days that kept their .tar
+# while the re-enqueued day_close waited behind seal_slot_busy.
+DUAL_02 = [
+  "2026-08-29",
+  "2026-11-12",
+  "2026-11-16",
+  "2026-11-17",
+  "2026-11-19",
+  "2026-11-22",
+  "2026-11-24",
+  "2026-12-01",
+]
+
+
+def _dual_facts(dual: list[str]) -> dict:
+  return {
+    "collected_at": NOW + 3 * 86400,
+    "config": {"min_age_h": 24},
+    "daily_archive": {"dual_days": dual, "dual_tar_zst": len(dual)},
+    "manifests": {"present": True, "done_days": DUAL_02, "not_done": []},
+  }
+
+
+def test_tar_zst_dual_not_applicable_without_previous_tier():
+  """Regression: T0 warned on dual days the re-enqueued tar_drop removes.
+
+  The startup scan re-enqueues day_close for every dual done day; at T0
+  they wait behind ``seal_slot_busy``, so one reading is not a stuck day.
+  """
+  out = inv.check_tar_zst_dual(_dual_facts(DUAL_02), inv.InvariantContext())
+  assert [f.severity for f in out] == ["n/a"]
+  assert out[0].message == "8 dual day(s); no previous tier"
+
+
+def test_tar_zst_dual_warns_only_when_dual_persists_across_tiers():
+  facts = _dual_facts(DUAL_02[:3])
+  dropped = inv.InvariantContext(prev_facts=_dual_facts(DUAL_02[3:]))
+  assert inv.check_tar_zst_dual(facts, dropped)[0].severity == "info"
+  kept = inv.InvariantContext(prev_facts=_dual_facts(DUAL_02))
+  out = inv.check_tar_zst_dual(facts, kept)
+  assert out[0].severity == "warn"
+  assert out[0].actual == DUAL_02[:3]
 
 
 def test_surviving_scratch_needs_previous_tier_and_same_mtime(healthy):

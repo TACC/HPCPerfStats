@@ -1458,12 +1458,51 @@ def _persist_component(name: str) -> str:
   return "subsystem:write-behind"
 
 
+def _owed_since(rows: list[Record], name: str) -> float:
+  """Return when ``name``'s owed age last rose from a reset.
+
+  Walks the census lines back from the newest while ``name``'s E7 persist
+  age does not drop going forward; a drop is a completed write.
+
+  Args:
+    rows (list[Record]): Census lines with a ``persist`` token, in order.
+    name (str): Writer name.
+
+  Returns:
+    float: Timestamp of the oldest line of the trailing non-decreasing run.
+
+  Examples:
+    >>> from smoke_core.logparse import parse_line
+    >>> rows = [
+    ...   parse_line(f"1970-01-01T00:0{m}:00Z census persist=w:{a}", ())
+    ...   for m, a in ((1, 170), (2, 10), (3, 70))
+    ... ]
+    >>> _owed_since(rows, "w")
+    120.0
+  """
+  start, later = ts(rows[-1]), float("inf")
+  for r in reversed(rows):
+    ages = dict(
+      item.split(":")[:2]
+      for item in r.tokens["persist"].split(",")
+      if ":" in item
+    )
+    age = num(ages.get(name))
+    if age is None or age > later:
+      break
+    start, later = ts(r), age
+  return start
+
+
 def check_persist(ctx: TierContext) -> list[Finding]:
   """``SYNC-PERSIST-<name>``: write-behind writers keep succeeding.
 
   Source: E7 ``persist=<name>:<age_s>[:err]``, where ``age_s`` is how
-  long a write has been owed (fail on ``:err``, warn on age above
-  ``PERSIST_STALL_S`` while queues change) and the E9
+  long a write has been owed (fail on ``:err``; warn while queues change
+  when the age is above ``PERSIST_STALL_S`` and has risen without a reset
+  over census lines spanning more than ``PERSIST_STALL_S``, since the age
+  is a sawtooth that peaks near the write interval plus two write
+  durations under continuous marking) and the E9
   ``write-behind write failed name=`` ERROR (fail).
 
   Args:
@@ -1507,7 +1546,12 @@ def check_persist(ctx: TierContext) -> list[Finding]:
         ctx.margin(fid, "PERSIST_STALL_S", age, C.PERSIST_STALL_S)
       if len(parts) > 2:
         bad[name] = finding(fid, "fail", f"{name} last write failed", **kw)
-      elif age is not None and age > C.PERSIST_STALL_S and ctx.queues_changing:
+      elif (
+        age is not None
+        and age > C.PERSIST_STALL_S
+        and ctx.queues_changing
+        and ts(rows[-1]) - _owed_since(rows, name) > C.PERSIST_STALL_S
+      ):
         bad[name] = finding(
           fid, "warn", f"{name} write owed for {age:g}s", **kw
         )

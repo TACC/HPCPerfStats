@@ -332,15 +332,45 @@ def _valkey(rh: int, rot: int, ident: int) -> dict:
 
 def test_row_12_valkey_key_deficit_fails():
   """stampede3: 1521 / 1522 against 2128 recent_host (28 % short)."""
-  (f,) = K.check_valkey_facts(ctx([], facts=_valkey(2128, 1521, 1522)))
+  (f,) = K.check_valkey_facts(
+    ctx([], facts=_valkey(2128, 1521, 1522), end=25 * HOUR)
+  )
   assert f.severity == "fail"
   assert f.actual["ingest_rotation"] == 1521
 
 
 def test_row_12_valkey_within_22_keys_passes():
   """ls6: 666 recent_host, other families within 22."""
-  assert sev(ctx([], facts=_valkey(666, 644, 650)), K.check_valkey_facts) == (
-    "info"
+  c = ctx([], facts=_valkey(666, 644, 650), end=25 * HOUR)
+  assert sev(c, K.check_valkey_facts) == "info"
+
+
+def test_valkey_key_families_too_early_after_valkey_restart():
+  """horizon T0 2026-12-06: 72 of 984 keys 19 min after a full redeploy.
+
+  The redeploy restarted Valkey; hosts rewrite ingest_rotation and
+  monitor_identity only on their next ``$`` rotation, so the deficit is
+  too early before one rotation period and graded after it.
+  """
+  facts = _valkey(984, 72, 72)
+  (f,) = K.check_valkey_facts(ctx([], facts=facts, end=19 * 60.0))
+  assert f.severity == "skipped" and f.tags == [TOO_EARLY_TAG]
+  late = ctx([], tier="t2", facts=facts, end=24 * HOUR)
+  assert sev(late, K.check_valkey_facts) == "fail"
+
+
+def test_valkey_join_lag_fails_even_when_young():
+  """ls6 T0 2026-12-06: 289 of 664 fresh hosts lag recent_host."""
+  facts = {
+    **_valkey(664, 36, 37),
+    "current_vs_recent_host": {
+      "fresh_hosts": 664,
+      "missing": 0,
+      "lagging": 289,
+    },
+  }
+  assert sev(ctx([], facts=facts, end=19 * 60.0), K.check_valkey_facts) == (
+    "fail"
   )
 
 

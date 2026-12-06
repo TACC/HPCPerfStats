@@ -218,6 +218,7 @@ Expect a last wrapper line with `exit=0` (or `exit=1` with documented warns) and
 - `AUTH-NONSTAFF-KEY-EXISTS`: the operator already owns a non-staff key that is not in `nonstaff.key`; run `--mint-only` (or `--remint`) to rotate it into a stored key.
 - `HARNESS-MINT-NO-KEY` (exit 3): `--mint-only` finished without a stored `nonstaff.key`; the report names the failing auth step.
 - `DEPLOY-SKEW` in the wrapper notes: the checkout `HEAD` differs from the deployed commit; reports name suspect files from the checkout, so update the checkout first.
+  `DEPLOY-SKEW unknown` names the container's reason and the profile: `no staff session` (profile `non-staff`, or no operator key) or `H1 build.commit absent` (the staff `/api/session/` carries no build commit).
 - The container runs out of memory: its limit is `HPCPERFSTATS_SITE_SMOKE_MEM` (default `6g`); raise it on the command, for example `HPCPERFSTATS_SITE_SMOKE_MEM=8g tests/run_site_smoke.sh --tier deep`.
 
 ## Related

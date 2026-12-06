@@ -298,7 +298,7 @@ def http_finding(
       finding.log_window = log_window_around(resp.started_at)
     if resp.status >= 500:
       finding.fault_layer = "api_error"
-  return apply_flake_policy(finding, resp.retried)
+  return apply_flake_policy(finding, resp.retried, resp.first_attempt)
 
 
 def is_nginx_404(resp: SmokeResponse) -> bool:

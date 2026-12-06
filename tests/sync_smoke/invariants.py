@@ -288,14 +288,18 @@ def check_verified_raw_stuck(
 
 
 def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
-  """Warn when an age-eligible done day keeps both ``.tar`` and ``.tar.zst``.
+  """Warn when an age-eligible done day keeps ``.tar`` and ``.tar.zst``.
 
   ``tar_drop`` removes the ``.tar`` once the manifest is done, unless
-  ``archive_keep_uncompressed_tar`` keeps every tar.
+  ``archive_keep_uncompressed_tar`` keeps every tar. The startup scan
+  re-enqueues day_close for such days and they can wait behind a seal
+  slot, so a day warns only when it was dual in the previous tier too;
+  without a previous tier the finding is ``n/a``.
 
   Args:
     facts (dict): Facts document.
-    ctx (InvariantContext): Unused; every check takes it.
+    ctx (InvariantContext): ``prev_facts`` holds the previous tier's
+      ``daily_archive.dual_days``.
 
   Returns:
     list[Finding]: One ``TAR-ZST-DUAL`` finding.
@@ -325,14 +329,25 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
     for d in daily.get("dual_days") or []
     if d in done and _day_age_eligible(d, now, min_age)
   ]
+  if stuck and ctx.prev_facts is None:
+    return [
+      _finding(name, "n/a", f"{len(stuck)} dual day(s); no previous tier")
+    ]
+  if stuck:
+    prev, why = _section(ctx.prev_facts, "daily_archive")
+    if prev is None:
+      return [_finding(name, "skipped", f"previous tier {why}")]
+    before = set(prev.get("dual_days") or [])
+    stuck = [d for d in stuck if d in before]
   if stuck:
     return [
       _finding(
         name,
         "warn",
-        f"{len(stuck)} age-eligible day(s) with manifest done keep both "
-        f".tar and .tar.zst: {', '.join(stuck[:SAMPLE_MAX])}",
-        expected="tar_drop removed the .tar",
+        f"{len(stuck)} age-eligible day(s) with manifest done kept both "
+        f".tar and .tar.zst since the previous tier: "
+        f"{', '.join(stuck[:SAMPLE_MAX])}",
+        expected="tar_drop removed the .tar by the next tier",
         actual=stuck[:SAMPLE_MAX],
       )
     ]

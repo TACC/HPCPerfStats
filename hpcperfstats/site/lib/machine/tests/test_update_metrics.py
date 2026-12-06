@@ -7502,7 +7502,7 @@ def test_public_ef_refresher_refreshes_and_records_stats(monkeypatch):
   monkeypatch.setattr(
     update_metrics,
     "_run_public_ef_artifacts_parallel_phase",
-    lambda pool, timer: {"tasks_total": 3, "degraded": 0},
+    lambda pool, timer, background: {"tasks_total": 3, "degraded": 0},
   )
   ref = update_metrics._PublicEfRefresher(3600.0)
   assert ref.refresh_once() == {"tasks_total": 3, "degraded": 0}
