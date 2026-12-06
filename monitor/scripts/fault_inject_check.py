@@ -176,8 +176,9 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
         # an unread tick instead of the forced code (nvidia_gpu_estimate_counter_code).
         add("nvml_fetch", "nvidia_gpu", ["*"], [BACKEND_ERROR], True,
             also=(NOT_PRESENT, READ_FAILED, INVALID_VALUE, NOT_SCHEDULED), fallback=True)
+        # After a failed fetch prepare waits out its retry backoff, so later faulted ticks read BACKOFF.
         add("dcgm_fetch", "nvidia_gpu", ["*"], [BACKEND_ERROR], True, delay=after_resume("nvidia_gpu"),
-            also=(NOT_SCHEDULED,))
+            also=(NOT_SCHEDULED, BACKOFF))
     if "host_power_socket" in schema:
         add("hwmon_read", "host_power_socket", ["*"], [READ_FAILED], True)
     if "host_cpu_hw" in schema and backend == "arm":

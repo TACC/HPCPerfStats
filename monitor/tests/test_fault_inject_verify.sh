@@ -60,14 +60,15 @@ while test "$i" -lt 200; do
       lines="${lines}${e} ${fired}
 " ;;
     nvml_fetch@*)
-      if test "$mode" = gpm && test "$i" -ge "$d"; then
+      if test "${mode#gpm}" != "$mode" && test "$i" -ge "$d"; then
         if test "$i" -eq "$d"; then nfired=1; gpu=-7; else gpu=$((40 + i)); fi
       fi
       lines="${lines}${e} ${nfired}
 " ;;
     dcgm_fetch@*)
-      if test "$mode" = gpm && test "$i" -ge "$d" && test "$i" -lt $((d + n)); then
+      if test "${mode#gpm}" != "$mode" && test "$i" -ge "$d" && test "$i" -lt $((d + n)); then
         dfired=$((dfired + 1)); gpu=-7
+        test "$mode" = gpmbackoff && test "$i" -gt "$d" && gpu=-9
       fi
       lines="${lines}${e} ${dfired}
 " ;;
@@ -105,7 +106,7 @@ run_verify() {
   sh -c "$(restart_cmd "$1")"
   sleep 2
   CAPS="${2:-${WORK}/caps.json}" MANIFEST="${WORK}/manifest.json" SHM_DIR="${SHM}" PY="${PY}" \
-    FAULT_INJECT_CONF="${WORK}/conf" FAULT_INJECT_TICKS=1 FAULT_INJECT_SAMPLE_FREQ=1 \
+    FAULT_INJECT_CONF="${WORK}/conf" FAULT_INJECT_TICKS="${3:-1}" FAULT_INJECT_SAMPLE_FREQ=1 \
     FAULT_INJECT_SYS_ROOT="${WORK}/nosys" FAULT_INJECT_RESTART_CMD="$(restart_cmd "$1")" \
     "${ROOT}/scripts/fault_inject_verify.sh"
 }
@@ -137,6 +138,14 @@ grep -q '^PASS fault_inject nvml_fetch@1+1: 1 key(s)' "${WORK}/gpm.txt"
 grep -q '^PASS fault_inject nvml_fetch@1+1: 1 nvidia_gpu row(s) read values after the fallback$' "${WORK}/gpm.txt"
 grep -q '^PASS fault_inject dcgm_fetch@6+1: 1 key(s)' "${WORK}/gpm.txt"
 grep -q '^fault_inject: PASS' "${WORK}/gpm.txt"
+
+# After its first failed fetch the DCGM path skips prepare in its retry backoff, so the next
+# faulted ticks carry BACKOFF (LS6 c317-016 / Horizon c122-018 2026-12-06): part of the plan.
+run_verify gpmbackoff "" 2 >"${WORK}/gpmbackoff.txt" 2>&1 \
+  || { cat "${WORK}/gpmbackoff.txt" >&2; exit 1; }
+grep -q '^PASS fault_inject dcgm_fetch@[0-9]*+2: 1 key(s)' "${WORK}/gpmbackoff.txt"
+! grep -q 'changed to BACKOFF' "${WORK}/gpmbackoff.txt" \
+  || { echo "FAIL: dcgm_fetch BACKOFF reported out of plan" >&2; exit 1; }
 
 run_verify unreached >"${WORK}/unreached.txt" 2>&1 || { cat "${WORK}/unreached.txt" >&2; exit 1; }
 grep -q '^fault_inject: NOT_RUN' "${WORK}/unreached.txt"
