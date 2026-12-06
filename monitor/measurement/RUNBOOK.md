@@ -22,6 +22,7 @@ Make scripts executable (`chmod +x bin/*.sh bin/*.py`).
 Builds the **release** RPM, installs it, runs it as the real `hpcperfstats.service`, and
 writes a provenance-stamped metric suite. Run it on a node **reserved for this activity**,
 one node per CPU architecture (x86_64 Intel, x86_64 AMD, aarch64 CPU-only classes).
+A campaign visit runs `bin/campaign_joint_node.sh <CLUSTER>` instead: the correctness campaign first, then this profile through `bin/campaign_node_run.sh`, and `bin/campaign_post_node.sh` after it ends (`docs/how-to/run-correctness-campaign.md`, section "Run correctness and the overhead profile in one visit").
 
 From `HPCPerfStats/monitor/` on the reserved node (in `tmux` or under `nohup`; a full run
 is up to 12 h):

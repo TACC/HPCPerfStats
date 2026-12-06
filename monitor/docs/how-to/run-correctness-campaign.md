@@ -41,7 +41,8 @@ The debug RPM installs `sample_freq 30` and `sample_freq_slow 60` in `/etc/hpcpe
 
 ### Run it on a campaign node
 
-`scripts/campaign_verify_node.sh <PROFILE>` (root, any cwd) wraps the campaign for the two node profiles it defines, `ls6` (Lonestar6 x86 nodes) and `gb200` (Horizon GB200 nodes), so nobody pastes a multi-KB block: pastes over 4 KB lose lines on cluster nodes.
+`scripts/campaign_verify_node.sh <PROFILE>` (root, any cwd) wraps the campaign for the node profiles it defines, so nobody pastes a multi-KB block: pastes over 4 KB lose lines on cluster nodes.
+The profiles are examples of fleet builds: `ls6` (Lonestar6), `stampede3` (Stampede3), `vista` (Vista Grace nodes, no fleet build) and `gb200` (Horizon GB200 nodes).
 On another cluster, run `rpm_debug_shm_verify.sh` directly or add a profile to the script.
 
 It does these steps:
@@ -49,11 +50,28 @@ It does these steps:
 1. Writes `site/hpcperfstats.site.conf` from the packaged conf when missing (key names printed, never values).
 2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`.
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
+   On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
+   Any mode other than `fit auto` keeps the debug RPM: `auto` picks `fit` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
+4. With `CPU_COUNTER_MODE=full` on an x86_64 node, after a passing verify: appends `cpu_counter_mode full` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_full/`), then restores the conf on every exit path and restarts the daemon.
+5. Runs the GPU step the node has: four `dcgmproftester` loads when `nvidia-smi -L` lists a GPU, or an idle and a stressed `intel_gpu` snapshot around `xpumcli diag -d 0 --stress --stresstime 1` when `xpumcli discovery` lists a device.
 
-`ls6` adapts to the node: Genoa (`lscpu` `EPYC 9xxx`) adds the DF channel step and needs the Genoa DF commit, and the GPU field-response step (four `dcgmproftester` loads) runs only when `nvidia-smi -L` lists a GPU.
+On `ls6`, a Genoa node (`lscpu` `EPYC 9xxx`) adds the DF channel step and needs the Genoa DF commit.
 `gb200` needs the CC 10.0 peak row, turns the four standalone checks off, and runs one tensor load (1004).
 The debug RPM is erased only when every step returned 0; otherwise a `== KEEP debug RPM: ...` line names the step rc values.
 Tests: `tests/test_campaign_verify_node.py`.
+
+### Run correctness and the overhead profile in one visit
+
+`measurement/bin/campaign_joint_node.sh <CLUSTER>` (root, any cwd; `stampede3`, `ls6`, `vista` or `horizon`) reserves each node type once for both campaigns:
+
+1. Relaunches itself under `setsid nohup` and prints the `tail -f` line for `../test_runs/joint/<host>/joint.log`, so a dropped session does not stop the visit.
+2. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node, and an allocation below 18 h (x86_64) or 21 h (aarch64).
+3. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the allocation still covers the overhead run, and with `HPCS_COMMIT=<SHA>` set it stops before the build unless the pulled `HEAD` matches.
+4. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
+
+After the overhead run, `measurement/bin/campaign_post_node.sh` (root) runs `counter_rotation_check.sh` with the daemon stopped (`--daemon-rows` on x86_64 when the script offers it), then packs the run directory, the rotation report, the joint logs and this visit's correctness reports into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
+It prints the `scp` command; copy the archive as your own user.
+Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`.
 
 ## Validate the shm messages by hand
 
@@ -110,7 +128,7 @@ CI runs `tests/test_shm_message_correctness.sh`: the synthetic fixture always, l
 
 ### Sentinel layers
 
-These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); `emit_value_sentinels 1` (the default in `hpcperfstats.conf`) must be on.
+These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); the daemon always prints them, and its banner carries `$sentinels 2`.
 
 - The expectations manifest carries `allowed_sentinels` and `expect_not_built` per type and key: a code outside it FAILs, and a key the build cannot read that emits a value FAILs.
 - `NOT_PRESENT` is checked against `/proc/vmstat`, IB / OPA sysfs counters and the hwmon power meters; `nvidia_gpu` reports SKIP (no read-only DCGM field probe).
@@ -368,7 +386,8 @@ Each entry gives what the check proves, whether it is wired, and its opt-out swi
 
 ### Aggregate the campaign matrix
 
-On the dev host, `scripts/correctness_matrix.py test_runs/monitor/campaign` aggregates every node's JSON (directories are searched recursively for `correctness_*.json`; `--class-map HOST=milan-cpu` maps an operator-picked node) into one matrix.
+On the dev host, `scripts/correctness_matrix.py test_runs/monitor/campaign` aggregates every node's JSON (directories are searched recursively for `correctness_*.json`; `--class-map HOST=milan-cpu` or `HOST=ls6-h100` maps an operator-picked node) into one matrix.
+Both `cpu_counter_mode` passes write JSON with the same file name pattern, so aggregate each pass on its own: the `auto` pass over the files outside `cpu_counter_mode_full/`, and the full pass over `cpu_counter_mode_full/` directories with `--classes` naming the x86 classes (the table then holds only those classes; files of hosts in other classes are listed as ignored).
 Rows are campaign classes, columns the checks, cells `P 1.00` / `F 0.62` / `N` / `S`.
 Only files with `schema_version` 1 and `debug_build` true count, and the newest file per host wins.
 `scripts/lib/correctness_classes.tsv` maps hosts to classes (unmapped hosts print as `?<host>`); hosts of one class merge with the worst status winning (FAIL > NOT_RUN > SKIP > PASS).
@@ -378,7 +397,7 @@ Tests: `tests/test_correctness_matrix.py`.
 
 ## Troubleshooting
 
-- Sentinel layers report `SKIP`: the capture has no `$sentinels` banner because `emit_value_sentinels 0` is set; set it to 1.
+- Sentinel layers report `SKIP`: the capture has no `$sentinels` banner, so it came from a daemon that predates sentinels ([legacy formats](../reference/legacy-formats.md#value-sentinels)); capture again from the current build.
 - A check is `NOT_RUN`: read its `reason` in the JSON; it names the missing source (PMU, `perf`, powercap, `taskset`, load kernel) or the earlier failure that stopped the run.
 - `== KEEP debug RPM: ...` after `campaign_verify_node.sh`: a step returned non-zero; the line names each step rc, and the logs are in `/tmp/hps-cc-<host>/`.
 - The hourly release status line adds `sentinels: SLUG=n ...` (tokens emitted per code since the last hour, `sentinels: none` when there were none); a code that keeps rising on a release node points at the collector to check with a DEBUG run.

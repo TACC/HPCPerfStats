@@ -21,7 +21,8 @@ GB_ROW = "{10, 0, 128, {128, 256, 512, 8192, 128}}"
 
 STUBS = {
     "hostname": '[ "$1" = -f ] && echo c317-001.ls6.example || echo c317-001',
-    "git": 'echo "git $*" >>"$CALLS"',
+    "git": ('echo "git $*" >>"$CALLS"; '
+            '[ "$1" = rev-parse ] && echo "${HEAD_SHA:-abc1234def}"; true'),
     "lscpu": ('case "$1" in -p=*) printf "# CPU,SOCKET\\n0,0\\n1,0\\n2,1\\n";; '
               '*) printf "Model name:  %s\\nSocket(s): 2\\n" "$CPU_MODEL";; esac'),
     "nvidia-smi": ('if [ "$1" = -L ]; then i=0; while [ "$i" -lt "${NGPU:-0}" ]; do '
@@ -38,17 +39,26 @@ STUBS = {
     "dcgmi": 'echo "dcgmi $*"',
     "cmake": "true",
     "dcgmproftester13": 'echo "tester $*" >>"$CALLS"; exit "${TESTER_RC:-0}"',
+    "uname": 'echo "${UNAME_M:-x86_64}"',
 }
 TREE_SCRIPTS = {
     "site_conf.sh": 'echo "site_conf $*" >>"$CALLS"; exit "${GUARD_RC:-0}"',
     "prepare_rpmbuild_ls6.sh": ('echo "prep ls6 $* fleet=$HPCS_BUNDLE_FLEET '
                                 'allow=${HPCS_ALLOW_DEFAULT_BROKER:-}" >>"$CALLS"; '
                                 'exit "${PREP_RC:-0}"'),
+    "prepare_rpmbuild_stampede3.sh": ('echo "prep stampede3 $* fleet=$HPCS_BUNDLE_FLEET" '
+                                      '>>"$CALLS"; exit "${PREP_RC:-0}"'),
+    "prepare_rpmbuild_dirs.sh": ('echo "prep dirs $* fleet=${HPCS_BUNDLE_FLEET:-}" >>"$CALLS"; '
+                                 'exit "${PREP_RC:-0}"'),
     "prepare_rpmbuild_horizon.sh": ('echo "prep horizon $* fleet=$HPCS_BUNDLE_FLEET" >>"$CALLS"; '
                                     'exit "${PREP_RC:-0}"'),
     "rpm_debug_shm_verify.sh": (
         'echo "verify RPM_BUILD=$RPM_BUILD checks=${PERF_RAW_FLOPS_CHECK-on}'
-        '${SCF_PERF_CHECK-on}${PMU_SHARING_CHECK-on}${FP_SLICES_CHECK-on}" >>"$CALLS"; '
+        '${SCF_PERF_CHECK-on}${PMU_SHARING_CHECK-on}${FP_SLICES_CHECK-on} '
+        'skip=${SKIP_INSTALL:-0} rd=${REPORT_DIR##*/} '
+        'mode=$(grep -c "^cpu_counter_mode full" "$HPCS_ETC_CONF")" >>"$CALLS"; '
+        'if [ -n "${SKIP_INSTALL:-}" ] && [ -n "${KILL_FULL:-}" ]; then kill -TERM "$PPID"; fi; '
+        'if [ -n "${SKIP_INSTALL:-}" ]; then exit "${FULL_RC:-0}"; fi; '
         'if [ -n "${WRITE_JSON:-}" ]; then mkdir -p "$REPORT_DIR"; '
         'printf \'%s\' "$WRITE_JSON" >"$REPORT_DIR/correctness_c317-001_x.json"; fi; '
         'exit "${VERIFY_RC:-0}"'),
@@ -98,7 +108,11 @@ class CampaignVerifyNode(unittest.TestCase):
             os.symlink(shutil.which(tool), str(sysbin / tool))
         shm = self.tmp / "shm"
         shm.mkdir()
-        (shm / "schema").write_text("!nvidia_gpu sm_active,E fp64,E,R=S power,E\n")
+        (shm / "schema").write_text("$cpu_counter_mode fit auto\n"
+                                    "!nvidia_gpu sm_active,E fp64,E,R=S power,E\n")
+        (self.tmp / "pmu" / "cpu").mkdir(parents=True)
+        self.mux = self.tmp / "pmu" / "cpu" / "perf_event_mux_interval_ms"
+        self.mux.write_text("1\n")
         (shm / "fast").write_text("100.0 1 c317-001\nnvidia_gpu 0 @fast 5 9\n")
         (shm / "full").write_text("100.0 1 c317-001\nnvidia_gpu 0 @full 5 7 9\n")
         df = self.tmp / "amd_df"
@@ -108,6 +122,8 @@ class CampaignVerifyNode(unittest.TestCase):
         (df / "format" / "umask").write_text("config:8-15\n")
         for d in ("bak", "tmp"):
             (self.tmp / d).mkdir()
+        self.etc_conf = self.tmp / "hpcperfstats.conf"
+        self.etc_conf.write_text("sample_freq 30\nsample_freq_slow 60\n")
 
     def tearDown(self):
         shutil.rmtree(str(self.tmp))
@@ -118,7 +134,9 @@ class CampaignVerifyNode(unittest.TestCase):
                 "HPCS_CONF_BAK_DIR": str(self.tmp / "bak"), "HPCS_TMP": str(self.tmp / "tmp"),
                 "HPCS_DEBUG_SHM": str(self.tmp / "shm"),
                 "HPCS_AMD_DF": str(self.tmp / "amd_df"),
-                "HPCS_CMAKE_ROOT": str(self.tmp / "cmake")}
+                "HPCS_PMU_DEVICES": str(self.tmp / "pmu"),
+                "HPCS_CMAKE_ROOT": str(self.tmp / "cmake"),
+                "HPCS_ETC_CONF": str(self.tmp / "hpcperfstats.conf")}
         full.update(env)
         args = ["bash", str(self.mon / "scripts" / SCRIPT.name)] + ([node] if node else [])
         res = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -169,7 +187,7 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIn("verify RPM_BUILD=1 checks=onononon", self.calls)
         self.assertIn("== prep rc=0", out)
         self.assertIn("== verify rc=0", out)
-        self.assertIn("no NVIDIA GPU: GPU step skipped", out)
+        self.assertIn("no GPU: GPU step skipped", out)
         self.assertNotIn("tester ", self.calls)
         self.assert_erased(res)
         self.assertTrue((self.tmp / "tmp" / "hps-cc-c317-001" / "verify.log").exists())
@@ -305,6 +323,121 @@ class CampaignVerifyNode(unittest.TestCase):
         res = self.run_node(node="gb200", TESTER_RC="3")
         self.assertIn("tester rc=3", res.stdout)
         self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=3 (rerun needs it)")
+
+    def test_stampede3_profile_keeps_its_marker_and_skips_the_df_step_on_turin(self):
+        res = self.run_node(node="stampede3", cpu="AMD EPYC 9555 64-Core Processor")
+        out = res.stdout
+        fleet = self.mon / "scripts" / "fleet"
+        self.assertEqual(sorted(p.name for p in fleet.iterdir()), ["stampede3.force"])
+        self.assertIn("prep stampede3 --debug-build fleet=stampede3", self.calls)
+        self.assertNotIn("== 2a.", out)
+        self.assertNotIn("perf ", self.calls)
+        self.assertIn("no GPU: GPU step skipped", out)
+        self.assert_erased(res)
+
+    def test_vista_profile_removes_every_marker_and_uses_the_default_prepare(self):
+        res = self.run_node(node="vista", cpu="Neoverse-V2", UNAME_M="aarch64")
+        fleet = self.mon / "scripts" / "fleet"
+        self.assertEqual(list(fleet.iterdir()), [])
+        self.assertIn("prep dirs --debug-build fleet=\n", self.calls)
+        self.assert_erased(res)
+
+    def test_pvc_without_nvidia_runs_the_xpum_stress_step(self):
+        _exe(self.tmp / "stubs" / "xpumcli", 'echo "xpumcli $*" >>"$CALLS"; echo "Device ID: 0"')
+        (self.tmp / "shm" / "schema").write_text(
+            "$cpu_counter_mode fit auto\n"
+            "!intel_gpu gpu_util,E compute_engine_util,E,R=S power,E\n")
+        (self.tmp / "shm" / "fast").write_text("100.0 1 c317-001\nintel_gpu 0 @fast 7 9\n")
+        res = self.run_node(node="stampede3")
+        out = res.stdout
+        self.assertIn("== 3. PVC field response", out, out + res.stderr)
+        self.assertIn("xpumcli diag -d 0 --stress --stresstime 1", self.calls)
+        self.assertIn("dev 0 gpu_util=7", out)
+        self.assertIn("stress rc=0", out)
+        self.assert_erased(res)
+
+    def test_full_mode_pass_reverifies_with_the_conf_line_and_restores_it(self):
+        before = self.etc_conf.read_text()
+        res = self.run_node(CPU_COUNTER_MODE="full")
+        out = res.stdout
+        verifies = [ln for ln in self.calls.splitlines() if ln.startswith("verify ")]
+        self.assertEqual(len(verifies), 2, self.calls)
+        self.assertIn("skip=0 rd=monitor mode=0", verifies[0])
+        self.assertIn("skip=1 rd=cpu_counter_mode_full mode=1", verifies[1])
+        self.assertIn("== 2b. cpu_counter_mode full verify rc=0", out)
+        self.assertEqual(self.etc_conf.read_text(), before)
+        self.assertGreaterEqual(self.calls.count("systemctl restart hpcperfstats"), 2)
+        self.assert_erased(res)
+
+    def test_failed_full_mode_pass_keeps_the_rpm_and_restores_the_conf(self):
+        before = self.etc_conf.read_text()
+        res = self.run_node(CPU_COUNTER_MODE="full", FULL_RC="1")
+        self.assertEqual(self.etc_conf.read_text(), before)
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x df=0 full=1")
+
+    def test_full_mode_pass_is_x86_only(self):
+        res = self.run_node(node="vista", cpu="Neoverse-V2", UNAME_M="aarch64",
+                            CPU_COUNTER_MODE="full")
+        self.assertIn("cpu_counter_mode full: x86 only, skipped", res.stdout)
+        self.assertEqual(self.calls.count("verify "), 1)
+        self.assert_erased(res)
+
+    def test_auto_mode_resolving_to_fit_is_confirmed(self):
+        res = self.run_node()
+        self.assertIn("== auto mode: fit auto (mux 1 ms, tick ", res.stdout)
+        self.assert_erased(res)
+
+    def test_auto_mode_resolving_to_full_keeps_the_rpm(self):
+        # A raised mux interval makes auto pick full; the campaign needs fit on every node.
+        (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode full auto\n")
+        self.mux.write_text("16\n")
+        res = self.run_node()
+        self.assertIn("== auto mode: full auto (mux 16 ms", res.stdout)
+        self.assertIn("STOP auto did not pick fit", res.stdout)
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=0 df=0 full=0 auto=1")
+
+    def test_auto_mode_without_a_banner_keeps_the_rpm(self):
+        (self.tmp / "shm" / "schema").write_text("!nvidia_gpu sm_active,E\n")
+        res = self.run_node()
+        self.assertIn("== auto mode: none", res.stdout)
+        self.assert_kept(res, "auto=1")
+
+    def test_auto_mode_check_is_x86_only(self):
+        res = self.run_node(node="vista", cpu="Neoverse-V2", UNAME_M="aarch64")
+        self.assertNotIn("== auto mode", res.stdout)
+        self.assert_erased(res)
+
+    def test_full_mode_pass_is_skipped_after_a_failed_verify(self):
+        res = self.run_node(CPU_COUNTER_MODE="full", VERIFY_RC="1")
+        self.assertEqual(self.calls.count("verify "), 1, self.calls)
+        self.assertNotIn("== 2b.", res.stdout)
+        self.assert_kept(res, "== KEEP debug RPM: verify=1")
+
+    def test_full_mode_pass_killed_midway_restores_the_conf_and_restarts(self):
+        # A dropped session or a kill during the full pass must not leave the unit running
+        # with "cpu_counter_mode full" loaded.
+        before = self.etc_conf.read_text()
+        self.run_node(CPU_COUNTER_MODE="full", KILL_FULL="1")
+        self.assertEqual(self.etc_conf.read_text(), before)
+        tail = self.calls[self.calls.index("skip=1"):]
+        self.assertIn("systemctl restart hpcperfstats", tail, self.calls)
+
+    def test_commit_pin_mismatch_stops_before_the_build(self):
+        res = self.run_node(HPCS_COMMIT="fff9999")
+        self.assertIn("STOP: HEAD abc1234def is not HPCS_COMMIT fff9999", res.stdout)
+        self.assertNotIn("prep ", self.calls)
+        self.assert_kept(res, "== KEEP debug RPM: verify=x")
+
+    def test_commit_pin_prefix_match_runs(self):
+        res = self.run_node(HPCS_COMMIT="abc1234")
+        self.assertIn("== commit abc1234def", res.stdout)
+        self.assert_erased(res)
+
+    def test_passed_erase_deadline_keeps_the_rpm(self):
+        # The joint visit passes the last moment the erase still leaves time for the overhead run.
+        res = self.run_node(HPCS_ERASE_DEADLINE="1")
+        self.assertIn("STOP: allocation too short for the overhead run", res.stdout)
+        self.assert_kept(res, "== KEEP debug RPM: verify=0")
 
     def test_script_is_executable_and_parses(self):
         self.assertTrue(os.access(str(SCRIPT), os.X_OK))

@@ -2,26 +2,41 @@
 # Correctness-campaign node verify: site conf, pull, gates, debug RPM verify, GPU / DF steps,
 # then erase the debug RPM only when every step returned 0.
 #
-#   scripts/campaign_verify_node.sh ls6|gb200      (root, any cwd)
+#   scripts/campaign_verify_node.sh ls6|stampede3|vista|gb200      (root, any cwd)
 #
-#   ls6    adaptive LS6 node: Genoa (lscpu "EPYC 9xxx") adds the DF channel step and needs the
-#          Genoa DF commit; the GPU field-response step runs only when nvidia-smi lists a GPU.
-#   gb200  Horizon GB200: needs the CC 10.0 peak row, then a short verify (standalone checks
-#          off) and one tensor load (1004).
+#   ls6        Lonestar6: Genoa (lscpu "EPYC 9xxx") adds the DF channel step and needs the
+#              Genoa DF commit.
+#   stampede3  Stampede3 (SKX, ICX, SPR, PVC, H100, Turin).
+#   vista      Vista Grace nodes (no fleet build: every fleet marker is removed).
+#   gb200      Horizon GB200: needs the CC 10.0 peak row, then a short verify (standalone checks
+#              off) and one tensor load (1004).
+#
+# ls6, stampede3 and vista run the GPU step the node has: four dcgmproftester loads when
+# nvidia-smi lists a GPU, an xpumcli stress run when xpumcli lists a PVC device, else none.
+# CPU_COUNTER_MODE=full adds, on x86_64 after a passing verify, a second verify of the installed
+# build with "cpu_counter_mode full" appended to the installed conf (restored, and the unit
+# restarted, on every path); its reports go to test_runs/monitor/cpu_counter_mode_full/.
+# HPCS_COMMIT (sha or prefix) stops before the build unless HEAD after the pull matches it.
+# HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) keeps the
+# debug RPM when the erase would come too late to leave the overhead run its hours.
+# On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
+# resolve it to fit (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
+# the debug shm schema shows; any other mode keeps the debug RPM.
 #
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
-# cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). The output
-# lines are the ones the blocks printed. Everything runs inside main, which bash has parsed
-# before the `git pull` below can rewrite this file.
-# HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_AMD_DF / HPCS_CMAKE_ROOT override
-# system paths for the tests (defaults /root, /tmp, /dev/shm/hpcperfstatsd-debug,
-# /sys/bus/event_source/devices/amd_df, /opt/apps/cmake).
-
+# cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). Everything runs
+# inside main, which bash has parsed before the `git pull` below can rewrite this file.
+# HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_AMD_DF / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
+# HPCS_PMU_DEVICES override system paths for the tests (defaults /root, /tmp,
+# /dev/shm/hpcperfstatsd-debug, /sys/bus/event_source/devices/amd_df, /opt/apps/cmake,
+# /etc/hpcperfstats/hpcperfstats.conf, /sys/bus/event_source/devices).
 BAK="${HPCS_CONF_BAK_DIR:-/root}"
 TMPD="${HPCS_TMP:-/tmp}"
 D="${HPCS_DEBUG_SHM:-/dev/shm/hpcperfstatsd-debug}"
 A="${HPCS_AMD_DF:-/sys/bus/event_source/devices/amd_df}"
 CMR="${HPCS_CMAKE_ROOT:-/opt/apps/cmake}"
+ETC="${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
+PMU="${HPCS_PMU_DEVICES:-/sys/bus/event_source/devices}"
 TY=nvidia_gpu
 W='^(sm_active|fp64|fp32|fp16|tensor|integer|gpu_flops_rate)'
 
@@ -42,6 +57,13 @@ prepare_checkout() {
   rm -f "${@/#/scripts/fleet/}"
   git checkout -- src/hpcperfstats.conf hpcperfstats.spec
   git pull --ff-only 2>&1 | tail -n 3
+  PIN=1
+  H=$(git rev-parse HEAD)
+  echo "== commit $H"
+  case "$H" in
+    "${HPCS_COMMIT:-}"*) ;;
+    *) PIN=0 && echo "STOP: HEAD $H is not HPCS_COMMIT $HPCS_COMMIT" ;;
+  esac
 }
 
 broker_guard() {
@@ -103,7 +125,13 @@ verify_run() {
   test -n "$FR" && grep -E "$P" "$FR" | cut -c1-150
   test -n "$FR" && grep '^FAIL' "$FR" | cut -c1-110 | sort \
     | uniq -c | sort -rn | head -n 12
-  J=$(find "$R" -maxdepth 1 -newer "$L/start" \
+  show_json "$R"
+  return 0
+}
+
+# Prints the newest correctness JSON for this host in $1 written after $L/start.
+show_json() {
+  J=$(find "$1" -maxdepth 1 -newer "$L/start" \
     -name "correctness_${H}_*.json" 2>/dev/null | sort | tail -n 1)
   echo "json=$J"
   test -n "$J" && python3 -c 'import json, sys; d = json.load(
@@ -112,7 +140,48 @@ verify_run() {
       c["status"], c["name"], "-" if c["ratio"] is None
       else "%.3f" % c["ratio"], (c["reason"] or "")[:80])
       for c in d["checks"]))' "$J"
-  return 0
+}
+
+# x86: the mode the daemon resolved `auto` to, with the mux interval and timer tick it compared;
+# ARC 0 only for fit.
+auto_check() {
+  test "$(uname -m)" = x86_64 || return 0
+  AM=$(sed -n 's/^[$]cpu_counter_mode //p' "$D/schema" 2>/dev/null | head -n 1)
+  MX=$(cat "$PMU/cpu/perf_event_mux_interval_ms" 2>/dev/null)
+  TK=$(python3 -c 'import time; print(time.clock_getres(
+    time.CLOCK_MONOTONIC_COARSE) * 1000)' 2>/dev/null)
+  echo "== auto mode: ${AM:-none} (mux ${MX:-?} ms, tick ${TK:-?} ms)"
+  ARC=1
+  test "$AM" = "fit auto" && ARC=0
+  test "$ARC" = 0 || echo "STOP auto did not pick fit: mux interval must be the kernel default"
+}
+
+# Second verify of the installed build with cpu_counter_mode full (x86 only); FRC its rc.
+full_run() {
+  test "${CPU_COUNTER_MODE:-}" = full && test "$VRC" = 0 || return 0
+  test "$(uname -m)" = x86_64 || {
+    echo "cpu_counter_mode full: x86 only, skipped"
+    return 0
+  }
+  FRC=x
+  cp -p "$ETC" "$TMPD/hps-etc-conf.bak" || return 1
+  trap 'cp -p "$TMPD/hps-etc-conf.bak" "$ETC"; systemctl restart hpcperfstats' EXIT
+  echo "cpu_counter_mode full" >>"$ETC"
+  systemctl restart hpcperfstats
+  local i=0
+  while test ! -e "$D/full" && test "$i" -lt 300; do sleep 1; i=$((i + 1)); done
+  RF="$R/cpu_counter_mode_full"
+  mkdir -p "$RF"
+  SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 7200 \
+    ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify_full.log" 2>&1
+  FRC=$?
+  echo "== 2b. cpu_counter_mode full verify rc=$FRC"
+  tail -n 5 "$L/verify_full.log" | cut -c1-160
+  show_json "$RF"
+  cp -p "$TMPD/hps-etc-conf.bak" "$ETC"
+  trap - EXIT
+  systemctl restart hpcperfstats
+  test "$FRC" = 0
 }
 
 # One nvidia_gpu row set from the debug shm mirror ($1 fast|full), keys filtered by $W. A daemon
@@ -159,7 +228,7 @@ find_tester() {
 gpu_run() {
   echo "== 3. GPU field response $(date -u +%FT%TZ)"
   GN=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ')
-  test "$GN" -gt 0 || { echo "no NVIDIA GPU: GPU step skipped"; GRC=0; return 0; }
+  test "$GN" -gt 0 || { pvc_run; return; }
   find_tester
   echo "tester=$T gpus=$GN"
   test -n "$T" || { echo "STOP no dcgmproftester"; return 1; }
@@ -169,6 +238,27 @@ gpu_run() {
   echo "== idle"; snap fast; snap full
   one 1006; one 1007; one 1008; one 1004
   echo "== idle after"; sleep 65; snap fast; snap full
+  GRC=0
+}
+
+# Intel PVC: intel_gpu rows idle and under a one-minute xpumcli stress of device 0.
+pvc_run() {
+  local TY=intel_gpu W='^(gpu_util|compute_engine_util|sm_active)'
+  timeout 30 xpumcli discovery 2>/dev/null | grep -q 'Device ID' || {
+    echo "no GPU: GPU step skipped"
+    GRC=0
+    return 0
+  }
+  echo "== 3. PVC field response $(date -u +%FT%TZ)"
+  test -r "$D/schema" || { echo "STOP no debug shm"; return 1; }
+  echo "== idle"; snap fast; snap full
+  timeout 150 xpumcli diag -d 0 --stress --stresstime 1 \
+    >"${TMPD}/hps-xpum.log" 2>&1 &
+  BP=$!
+  sleep 45; snap fast; sleep 31; snap fast; snap full
+  wait "$BP"
+  echo "stress rc=$?"
+  tail -n 3 "${TMPD}/hps-xpum.log" | cut -c1-150
   GRC=0
 }
 
@@ -193,6 +283,12 @@ cleanup() {
   OK=0
   test "$VRC" = 0 && test "$S2" = 0 && OK=1
   test "$DRC" = 0 || OK=0
+  test "$FRC" = 0 || OK=0
+  test "${ARC:-0}" = 0 || OK=0
+  test "$(date +%s)" -le "${HPCS_ERASE_DEADLINE:-9999999999}" || {
+    echo "STOP: allocation too short for the overhead run"
+    OK=0
+  }
   M="$2"
   test "$OK" = 1 && M="== erasing debug RPM"
   echo "$M"
@@ -203,14 +299,18 @@ cleanup() {
   echo "== end $(date -u +%FT%TZ)"
 }
 
-run_ls6() {
-  prepare_checkout stampede3.force horizon.force
-  G=1
+# $1 profile ls6|stampede3|vista; $2 prepare script; $3 fleet ("" for none); the rest are the
+# fleet markers to remove.
+run_profile() {
+  local prof="$1" prep="$2" fleet="$3"
+  shift 3
+  prepare_checkout "$@"
+  G=$PIN
   grep -q job_gpu_assign_job_set src/job_shared_emit.c || G=0
   test -x scripts/site_conf.sh || G=0
   CPU=$(lscpu | sed -n 's/^Model name: *//p' | head -n 1)
   GEN=0
-  echo "$CPU" | grep -qE 'EPYC 9[0-9]{3}' && GEN=1
+  test "$prof" = ls6 && echo "$CPU" | grep -qE 'EPYC 9[0-9]{3}' && GEN=1
   echo "cpu=$CPU genoa=$GEN"
   test "$GEN" = 1 && { grep -q 'genoa.*df_zen5' src/amd_x86_uncore_df.c || G=0; }
   M="== STOP: checkout too old (Genoa needs its commit)"
@@ -225,20 +325,20 @@ run_ls6() {
   CM=$(compgen -G "$CMR/*/bin" | sort -V | tail -n 1)
   command -v cmake >/dev/null || export PATH="$PATH:$CM"
   echo "cmake=$(command -v cmake)"
-  broker_guard ls6
-  VRC=x GRC=x DRC=0
+  broker_guard "$fleet"
+  VRC=x GRC=x DRC=0 FRC=0 ARC=0
   test "$GEN" = 1 && DRC=x
   # The DF step runs whether or not the checkout gate passed.
   test "$GEN" = 1 && test -x scripts/canary_gemm_load.sh && df_run
-  test "$G" = 1 && verify_run prepare_rpmbuild_ls6.sh && gpu_run
+  test "$G" = 1 && verify_run "$prep" && auto_check && full_run && gpu_run
   S2=$GRC
-  cleanup "== 4. cleanup (only if verify, GPU and DF steps ok)" \
-    "== KEEP debug RPM: verify=$VRC gpu=$GRC df=$DRC"
+  cleanup "== 4. cleanup (only if verify, full, GPU and DF steps ok)" \
+    "== KEEP debug RPM: verify=$VRC gpu=$GRC df=$DRC full=$FRC auto=$ARC"
 }
 
 run_gb200() {
   prepare_checkout stampede3.force ls6.force
-  G=1
+  G=$PIN
   grep -q job_gpu_assign_job_set src/job_shared_emit.c || G=0
   grep -q '{10, 0, 128, {128, 256, 512, 8192, 128}}' \
     src/nvidia_gpu_estimate.c || G=0
@@ -247,7 +347,7 @@ run_gb200() {
   test "$G" = 1 && M="== checkout ok (GB200 peaks)"
   echo "$M"
   broker_guard horizon
-  VRC=x TRC=x DRC=0
+  VRC=x TRC=x DRC=0 FRC=0
   test "$G" = 1 && verify_run prepare_rpmbuild_horizon.sh PERF_RAW_FLOPS_CHECK=0 \
     SCF_PERF_CHECK=0 PMU_SHARING_CHECK=0 FP_SLICES_CHECK=0 && tensor_run
   S2=$TRC
@@ -257,14 +357,23 @@ run_gb200() {
 
 main() {
   case "${1:-}" in
-    ls6 | gb200) ;;
+    ls6 | stampede3 | vista | gb200) ;;
     *)
-      echo "usage: $0 ls6|gb200" >&2
+      echo "usage: $0 ls6|stampede3|vista|gb200" >&2
       return 2
       ;;
   esac
   cd "$(dirname "${BASH_SOURCE[0]}")/.." || return 1
-  if test "$1" = ls6; then run_ls6; else run_gb200; fi
+  case "$1" in
+    ls6) run_profile ls6 prepare_rpmbuild_ls6.sh ls6 stampede3.force horizon.force ;;
+    stampede3)
+      run_profile stampede3 prepare_rpmbuild_stampede3.sh stampede3 ls6.force horizon.force
+      ;;
+    vista)
+      run_profile vista prepare_rpmbuild_dirs.sh "" stampede3.force ls6.force horizon.force
+      ;;
+    gb200) run_gb200 ;;
+  esac
 }
 
 main "$@"; exit $?
