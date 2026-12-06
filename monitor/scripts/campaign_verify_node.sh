@@ -16,7 +16,8 @@
 # CPU_COUNTER_MODE=full adds, on x86_64 after a passing verify, a second verify of the installed
 # build with "cpu_counter_mode full" appended to the installed conf (restored, and the unit
 # restarted, on every path); its reports go to test_runs/monitor/cpu_counter_mode_full/.
-# HPCS_COMMIT (sha or prefix) stops before the build unless HEAD after the pull matches it.
+# HPCS_COMMIT (sha or prefix): fetch and check out that commit (detached) instead of pulling
+# master, and stop before the build unless HEAD then matches it.
 # HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) keeps the
 # debug RPM when the erase would come too late to leave the overhead run its hours.
 # On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
@@ -25,7 +26,7 @@
 #
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
 # cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). Everything runs
-# inside main, which bash has parsed before the `git pull` below can rewrite this file.
+# inside main, which bash has parsed before the pull or pin checkout below can rewrite this file.
 # HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_AMD_DF / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
 # HPCS_PMU_DEVICES override system paths for the tests (defaults /root, /tmp,
 # /dev/shm/hpcperfstatsd-debug, /sys/bus/event_source/devices/amd_df, /opt/apps/cmake,
@@ -56,7 +57,12 @@ prepare_checkout() {
   ls -l scripts/fleet/*.force 2>/dev/null || echo "no markers"
   rm -f "${@/#/scripts/fleet/}"
   git checkout -- src/hpcperfstats.conf hpcperfstats.spec
-  git pull --ff-only 2>&1 | tail -n 3
+  if test -n "${HPCS_COMMIT:-}"; then
+    git fetch -q origin 2>&1 | tail -n 3
+    git checkout -q --detach "$HPCS_COMMIT" 2>&1 | tail -n 3
+  else
+    git pull --ff-only 2>&1 | tail -n 3
+  fi
   PIN=1
   H=$(git rev-parse HEAD)
   echo "== commit $H"

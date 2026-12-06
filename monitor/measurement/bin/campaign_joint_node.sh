@@ -6,18 +6,51 @@
 # Runs scripts/campaign_verify_node.sh for the cluster (horizon -> gb200; on x86_64 with
 # CPU_COUNTER_MODE=full for the second, full-mode verify pass). Only when that run erased the
 # debug RPM does it exec measurement/bin/campaign_node_run.sh, which builds the release RPM and
-# launches the detached overhead run. The allocation must cover both phases, so the gate is two
-# hours above campaign_node_run.sh's own, and the verify erases the debug RPM only while that
-# gate still holds (HPCS_ERASE_DEADLINE). The first launch relaunches itself under setsid nohup
-# with its output in <log>/joint.log and prints the tail -f line, so a dropped session cannot
-# kill the visit. The child holds ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh
-# takes) until it execs the overhead run. Before anything is built it runs
+# launches the detached overhead run. The allocation must cover correctness, the overhead run and
+# the post-run, so the gate is three hours above campaign_node_run.sh's MIN_HOURS, and the verify
+# erases the debug RPM only while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE). The
+# first launch relaunches itself under setsid nohup with its output in <log>/joint.log and prints
+# the tail -f line, so a dropped session cannot kill the visit. The child holds
+# ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh takes) from after --check through
+# the verify; the node runner takes it again. Before anything is built it runs
 # campaign_node_run.sh --check (last line CHECK OK) and stops otherwise. HPCS_RELEASE (default
 # 2.v31fit) sets the Release of both RPMs; HPCS_COMMIT passes through to the verify's pin.
-# Everything runs inside main, which bash has parsed before the verify's `git pull` can rewrite
-# this file.
-# HPCS_ALLOC_LEFT (squeue %L form) when squeue on the node does not list the job; HPCS_LOG_DIR
-# overrides the log directory for the tests.
+# Everything runs inside main, called on the script's last line, which bash has read before the
+# verify's checkout can rewrite this file.
+# The allocation left comes from HPCS_ALLOC_LEFT (squeue %L form or seconds), else squeue, else
+# the end time of the one job scontrol lists on the node (exported as HPCS_ALLOC_LEFT for the
+# node runner). A node without a cpufreq interface gets HPCS_GOVERNORS=none (overhead law 12).
+# A Grace node with an unbound CoreSight PMU stops first (overhead law 17).
+# HPCS_LOG_DIR, HPCS_CPUFREQ and HPCS_PLATFORM_DEVICES are for the tests.
+
+CPUFREQ=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+
+# Seconds to the end time of the one job scontrol lists on this node (Horizon c122-018: squeue -w
+# does not list it), empty when there is not exactly one.
+scontrol_left() {
+  local jobs end
+  jobs="$(scontrol listpids 2>/dev/null | awk 'NR > 1 && $2 ~ /^[0-9]+$/ {print $2}' | sort -u)"
+  test "$(echo "${jobs}" | grep -c .)" = 1 || return 0
+  end="$(scontrol show job "${jobs}" 2>/dev/null | grep -o 'EndTime=[^ ]*' | cut -d= -f2)"
+  end="$(date -d "${end}" +%s 2>/dev/null)" || return 0
+  echo "allocation from scontrol job ${jobs} EndTime" >&2
+  echo $((end - $(date +%s)))
+}
+
+# Overhead law 17: a CoreSight PMU device without a driver drops a Grace collector, and the harness
+# refuses the node only after the debug RPM is gone, so the visit checks it before anything runs.
+unbound_cs_pmus() {
+  local d all=0 bad=()
+  for d in "${HPCS_PLATFORM_DEVICES:-/sys/bus/platform/devices}"/arm-cs-arch-pmu.*; do
+    test -e "${d}" || continue
+    all=$((all + 1))
+    test -e "${d}/driver" || bad+=("${d##*/}")
+  done
+  test "${#bad[@]}" = 0 && return 0
+  echo "STOP: ${#bad[@]} of ${all} CoreSight PMU devices have no driver (${bad[*]});" \
+    "check dmesg | grep arm-cs"
+  return 1
+}
 
 alloc_seconds() {
   echo "$1" | awk -F'[-:]' '{split("1 60 3600 86400", m, " ")
@@ -45,6 +78,29 @@ main() {
     echo "== detached; follow with: tail -f ${log}/joint.log"
     return 0
   fi
+  case "$(uname -m)" in
+    x86_64) need=19 full=full ;;
+    *) need=22 full="" ;;
+  esac
+  left="${HPCS_ALLOC_LEFT:-$(squeue -h -w "${n}" -o %L | head -n 1)}"
+  test -n "${left}" || {
+    left="$(scontrol_left)"
+    test -z "${left}" || export HPCS_ALLOC_LEFT="${left}"
+  }
+  secs="$(alloc_seconds "${left}")"
+  echo "== joint ${n} cluster=${cluster} profile=${prof} full=${full:-no}" \
+    "left=${left:-unknown} $(date -u +%FT%TZ)"
+  test "${secs}" -ge $((need * 3600)) || {
+    echo "STOP: need >= ${need} h left for correctness, the overhead run and the post-run" \
+      "(set HPCS_ALLOC_LEFT when Slurm cannot tell)"
+    return 1
+  }
+  unbound_cs_pmus || return 1
+  test -n "${HPCS_GOVERNORS:-}" || test -e "${HPCS_CPUFREQ:-${CPUFREQ}}" || {
+    echo "NOTE: no cpufreq interface; HPCS_GOVERNORS=none (overhead law 12)"
+    export HPCS_GOVERNORS=none
+  }
+
   # The node runner's own gates first, before its lock is taken here: --check takes it too.
   export HPCS_CAMPAIGN=v31fit HPCS_RELEASE="${HPCS_RELEASE:-2.v31fit}"
   "${mon}/measurement/bin/campaign_node_run.sh" --check "${cluster}" </dev/null \
@@ -61,20 +117,8 @@ main() {
     echo "STOP: another campaign script is running on this node (campaign.lock)"
     return 1
   }
-  case "$(uname -m)" in
-    x86_64) need=18 full=full ;;
-    *) need=21 full="" ;;
-  esac
-  left="${HPCS_ALLOC_LEFT:-$(squeue -h -w "${n}" -o %L | head -n 1)}"
-  secs="$(alloc_seconds "${left}")"
-  echo "== joint ${n} cluster=${cluster} profile=${prof} full=${full:-no}" \
-    "left=${left:-unknown} $(date -u +%FT%TZ)"
-  test "${secs}" -ge $((need * 3600)) || {
-    echo "STOP: need >= ${need} h left for correctness and the overhead run"
-    return 1
-  }
 
-  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - (need - 2) * 3600)) \
+  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - (need - 3) * 3600 - 1800)) \
     CPU_COUNTER_MODE="${full}" "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- \
     </dev/null >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"
@@ -92,5 +136,4 @@ main() {
   exec "${mon}/measurement/bin/campaign_node_run.sh" "${cluster}"
 }
 
-main "$@"
-exit $?
+main "$@"; exit $?

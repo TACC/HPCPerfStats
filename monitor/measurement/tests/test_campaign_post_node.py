@@ -56,6 +56,11 @@ def tree(tmp_path):
     (run / "profile.json").write_text("{}\n")
     (top / "test_runs" / "joint" / HOST).mkdir(parents=True)
     (top / "test_runs" / "joint" / HOST / "correctness.log").write_text("ok\n")
+    ov = top / "test_runs" / "overhead"
+    ov.mkdir(parents=True)
+    for name in ("v31fit_" + HOST + ".log", HOST + "_31_bundle.log", HOST + "_31_rpmbuild.log",
+                 "v31fit_c999-001.log"):
+        (ov / name).write_text("log\n")
     rep = top / "test_runs" / "monitor"
     (rep / "cpu_counter_mode_full").mkdir(parents=True)
     old = rep / ("correctness_" + HOST + "_old.json")
@@ -111,6 +116,17 @@ def test_pmu_mode_journal_lines_of_the_check_window_are_packed(tree):
     assert "general counters per CPU" in got
     assert "unrelated" not in got
     assert "hps-cc-" + HOST + "/pmu_mode_journal.txt" in members(tree)
+
+
+def test_overhead_launch_and_build_logs_are_packed(tree):
+    # joint.log holds only the harness's first 90 s; its own log and the release build logs
+    # explain a failed or short run.
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    got = members(tree)
+    for name in ("v31fit_" + HOST + ".log", HOST + "_31_bundle.log", HOST + "_31_rpmbuild.log"):
+        assert "test_runs/overhead/" + name in got
+    assert "test_runs/overhead/v31fit_c999-001.log" not in got
 
 
 def test_refuses_while_the_harness_runs(tree):

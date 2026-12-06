@@ -19,7 +19,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "campaign_joint_node.sh"
 STUBS = {
     "hostname": "echo c492-081",
     "uname": 'echo "${UNAME_M:-x86_64}"',
-    "squeue": 'echo "${SQUEUE_LEFT:-23:00:00}"',
+    "squeue": 'echo "${SQUEUE_LEFT-23:00:00}"',
+    "scontrol": ('case "$1" in listpids) printf "PID JOBID STEPID\\n%s\\n" "${PIDS_ROWS:-}";; '
+                 'show) echo "JobId=$3 EndTime=${END_TIME:-}";; esac'),
     "rpm": 'echo "rpm $*" >>"$CALLS"; exit "${RPM_Q_RC:-1}"',
     "setsid": 'echo "setsid $*" >>"$CALLS"',
 }
@@ -27,13 +29,14 @@ VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
           'echo "PASS     memory_bw        1.000"; '
           '[ -n "${ERASE-1}" ] && echo "== erasing debug RPM"; true')
-NODE_RUN = ('if [ "$1" = --check ]; then echo "check $2 rel=${HPCS_RELEASE:-}" >>"$CALLS"; '
+NODE_RUN = ('if [ "$1" = --check ]; then echo "check $2 rel=${HPCS_RELEASE:-} '
+            'gov=${HPCS_GOVERNORS:-} left=${HPCS_ALLOC_LEFT:-}" >>"$CALLS"; '
             '[ -n "${CHECK_FAIL:-}" ] && { echo "STOP: busy node"; exit 1; }; '
             '[ -n "${CHECK_NOOK:-}" ] && exit 0; echo "CHECK OK"; exit 0; fi; '
             'echo "node_run $1 campaign=${HPCS_CAMPAIGN:-} left=${HPCS_ALLOC_LEFT:-} '
             'rel=${HPCS_RELEASE:-}" >>"$CALLS"')
 BASE_TOOLS = ("bash", "awk", "cat", "cut", "date", "dirname", "env", "flock", "grep", "head",
-              "mkdir", "sleep", "tail")
+              "mkdir", "sleep", "sort", "tail")
 
 
 def _exe(path, body):
@@ -56,6 +59,7 @@ def tree(tmp_path):
     sysbin.mkdir()
     for tool in BASE_TOOLS:
         os.symlink(shutil.which(tool), str(sysbin / tool))
+    (tmp_path / "scaling_governor").write_text("performance\n")
     return tmp_path, mon
 
 
@@ -63,7 +67,8 @@ def run(tree, cluster="stampede3", **env):
     tmp, mon = tree
     full = {"PATH": "{}:{}".format(tmp / "stubs", tmp / "sysbin"), "HOME": str(tmp),
             "CALLS": str(tmp / "calls"), "HPCS_LOG_DIR": str(tmp / "log"),
-            "HPCS_JOINT_CHILD": "1"}
+            "HPCS_JOINT_CHILD": "1", "HPCS_CPUFREQ": str(tmp / "scaling_governor"),
+            "HPCS_PLATFORM_DEVICES": str(tmp / "platform")}
     full.update(env)
     args = ["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + ([cluster] if cluster else [])
     res = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -97,13 +102,15 @@ def test_horizon_maps_to_the_gb200_profile_without_the_full_pass(tree):
     assert "node_run horizon campaign=v31fit" in calls
 
 
-@pytest.mark.parametrize("arch,left,ok", [("x86_64", "17:59:00", False),
-                                          ("x86_64", "18:00:00", True),
-                                          ("aarch64", "20:59:00", False),
+@pytest.mark.parametrize("arch,left,ok", [("x86_64", "18:59:00", False),
+                                          ("x86_64", "19:00:00", True),
+                                          ("aarch64", "21:59:00", False),
                                           ("aarch64", "1-00:00:00", True)])
 def test_allocation_must_cover_both_phases(tree, arch, left, ok):
     res, calls = run(tree, UNAME_M=arch, SQUEUE_LEFT=left)
     assert ("verify " in calls) is ok, res.stdout
+    # The budget is checked before anything runs, --check included.
+    assert ("check " in calls) is ok, res.stdout
     if not ok:
         assert "STOP: need >= " in res.stdout
         assert res.returncode == 1
@@ -111,7 +118,7 @@ def test_allocation_must_cover_both_phases(tree, arch, left, ok):
 
 def test_given_allocation_is_passed_on_reduced_by_the_elapsed_time(tree):
     res, calls = run(tree, HPCS_ALLOC_LEFT="20:00:00")
-    left = int(calls.split("left=")[1].split()[0])
+    left = int(calls.split("node_run")[1].split("left=")[1].split()[0])
     assert 72000 - 5 <= left <= 72000, calls
 
 
@@ -180,10 +187,60 @@ def test_first_launch_detaches_and_prints_a_tail_line(tree):
 
 
 def test_erase_deadline_leaves_the_overhead_run_its_hours(tree):
-    # 23 h left on x86: the debug RPM may be erased only while >= 16 h remain.
+    # 23 h left on x86: the erase must leave the node runner's 16 h plus 30 min, because it
+    # re-reads the allocation minutes later and would stop with the node left packageless.
     res, calls = run(tree)
     by = int(calls.split("by=")[1].split()[0])
-    assert abs(by - (time.time() + 7 * 3600)) < 60, calls
+    assert abs(by - (time.time() + 6.5 * 3600)) < 60, calls
+
+
+def test_node_without_cpufreq_runs_with_governors_none(tree):
+    # LS6 c313-031: firmware-managed clock, no scaling_governor (overhead law 12).
+    (tree[0] / "scaling_governor").unlink()
+    res, calls = run(tree, cluster="ls6")
+    assert "NOTE: no cpufreq interface; HPCS_GOVERNORS=none" in res.stdout
+    assert "check ls6 rel=2.v31fit gov=none" in calls
+
+
+def test_cpufreq_node_keeps_the_default_governor(tree):
+    res, calls = run(tree)
+    assert "gov= " in calls.split("check ")[1]
+
+
+def test_squeue_without_the_job_reads_the_end_time_from_scontrol(tree):
+    # Horizon c122-018: squeue -w does not list the job; scontrol knows it from the node.
+    end = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 23 * 3600))
+    res, calls = run(tree, cluster="horizon", UNAME_M="aarch64", SQUEUE_LEFT="",
+                     PIDS_ROWS="123 4567 0", END_TIME=end)
+    assert "allocation from scontrol job 4567" in res.stdout + res.stderr
+    left = int(calls.split("check horizon")[1].split("left=")[1].split()[0])
+    assert abs(left - 23 * 3600) < 60, calls
+    assert "node_run horizon" in calls
+
+
+def test_unbound_coresight_pmu_stops_before_anything_runs(tree):
+    # Overhead law 17 (c642-041): the harness refuses such a node only after the debug RPM is
+    # erased and the release RPM built, which would leave the node without our package.
+    dev = tree[0] / "platform"
+    (dev / "arm-cs-arch-pmu.0" / "driver").mkdir(parents=True)
+    (dev / "arm-cs-arch-pmu.1").mkdir()
+    res, calls = run(tree, cluster="vista", UNAME_M="aarch64", SQUEUE_LEFT="1-00:00:00")
+    assert "STOP: 1 of 2 CoreSight PMU devices have no driver (arm-cs-arch-pmu.1)" in res.stdout
+    assert calls == ""
+    assert res.returncode == 1
+
+
+def test_bound_coresight_pmus_pass(tree):
+    (tree[0] / "platform" / "arm-cs-arch-pmu.0" / "driver").mkdir(parents=True)
+    res, calls = run(tree, cluster="vista", UNAME_M="aarch64", SQUEUE_LEFT="1-00:00:00")
+    assert "node_run vista" in calls, res.stdout
+
+
+def test_unknown_allocation_stops_before_anything_runs(tree):
+    res, calls = run(tree, SQUEUE_LEFT="")
+    assert "STOP: need >= 19 h" in res.stdout
+    assert "set HPCS_ALLOC_LEFT" in res.stdout
+    assert calls == ""
 
 
 def test_script_is_executable_and_parses():

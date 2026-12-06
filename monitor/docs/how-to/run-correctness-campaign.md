@@ -48,7 +48,7 @@ On another cluster, run `rpm_debug_shm_verify.sh` directly or add a profile to t
 It does these steps:
 
 1. Writes `site/hpcperfstats.site.conf` from the packaged conf when missing (key names printed, never values).
-2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`.
+2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`, or with `HPCS_COMMIT=<SHA>` fetches and checks out that commit (detached) and stops before the build unless `HEAD` then matches it.
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
    On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
    Any mode other than `fit auto` keeps the debug RPM: `auto` picks `fit` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
@@ -65,13 +65,17 @@ Tests: `tests/test_campaign_verify_node.py`.
 `measurement/bin/campaign_joint_node.sh <CLUSTER>` (root, any cwd; `stampede3`, `ls6`, `vista` or `horizon`) reserves each node type once for both campaigns:
 
 1. Relaunches itself under `setsid nohup` and prints the `tail -f` line for `../test_runs/joint/<host>/joint.log`, so a dropped session does not stop the visit.
-2. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_RELEASE` (default `2.v31fit`) sets the Release of both RPMs.
-3. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node, and an allocation below 18 h (x86_64) or 21 h (aarch64).
-4. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the allocation still covers the overhead run, and with `HPCS_COMMIT=<SHA>` set it stops before the build unless the pulled `HEAD` matches.
-5. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
+2. Refuses an allocation below 19 h (x86_64) or 22 h (aarch64), which covers correctness, the overhead run and the post-run.
+   The time left comes from `HPCS_ALLOC_LEFT`, else `squeue`, else the end time of the one job `scontrol listpids` shows on the node.
+   A node with a CoreSight PMU device (`arm-cs-arch-pmu.*`) that has no driver stops here; a node without a cpufreq interface runs with `HPCS_GOVERNORS=none`.
+3. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_RELEASE` (default `2.v31fit`) sets the Release of both RPMs.
+4. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node.
+5. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the overhead run's minimum plus 30 min remain, and `HPCS_COMMIT=<SHA>` pins the commit it builds.
+6. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
 
-After the overhead run, `measurement/bin/campaign_post_node.sh` (root) runs `counter_rotation_check.sh` with the daemon stopped (`--daemon-rows` on x86_64 when the script offers it), then packs the run directory, the rotation report, the joint logs and this visit's correctness reports into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
-It prints the `scp` command; copy the archive as your own user.
+After the overhead run, `measurement/bin/campaign_post_node.sh` (root) runs `counter_rotation_check.sh` with the daemon stopped (`--daemon-rows` on x86_64 when the script offers it), then packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs and this visit's correctness reports into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
+It prints the `scp` command (target `HPCS_SCP_DEST`, `host:dir`); copy the archive as your own user.
+To retry a visit that stopped with the debug RPM kept, or after the erase, remove the package with `rpm -e hpcperfstatsd` and run the joint script again: `--check` refuses an installed package that sorts at or above the one it builds.
 Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`.
 
 ## Validate the shm messages by hand

@@ -433,6 +433,12 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIn("== commit abc1234def", res.stdout)
         self.assert_erased(res)
 
+    def test_commit_pin_checks_out_the_pin_instead_of_pulling(self):
+        # Every node builds the pinned commit, whatever master moved to since.
+        self.run_node(HPCS_COMMIT="abc1234")
+        self.assertIn("git fetch -q origin\ngit checkout -q --detach abc1234\n", self.calls)
+        self.assertNotIn("git pull", self.calls)
+
     def test_passed_erase_deadline_keeps_the_rpm(self):
         # The joint visit passes the last moment the erase still leaves time for the overhead run.
         res = self.run_node(HPCS_ERASE_DEADLINE="1")

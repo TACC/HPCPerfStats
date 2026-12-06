@@ -10,8 +10,9 @@
 # window to /tmp/hps-cc-<host>/pmu_mode_journal.txt, then packs into
 # /tmp/<campaign>_<host>.tar.zst (mode 644, nothing removed):
 #   the newest measurement/results/<campaign>_<host>_*/ run directory and
-#   counter_rotation_<host>_*.txt, test_runs/joint/<host>/, every test_runs/monitor report for this
-#   host written after this visit's correctness start (auto in monitor/, full in
+#   counter_rotation_<host>_*.txt, test_runs/joint/<host>/, the overhead launch and release build
+#   logs (test_runs/overhead/<campaign>_<host>.log, <host>_31_*.log), every test_runs/monitor
+#   report for this host written after this visit's correctness start (auto in monitor/, full in
 #   monitor/cpu_counter_mode_full/), and the node-local verify logs in /tmp/hps-cc-<host>/.
 # Copy it as your own user, never as root: the last line prints the scp command, with HPCS_SCP_DEST
 # (host:dir) as the target when set.
@@ -66,6 +67,8 @@ main() {
   files=("${run#"${top}"/}")
   test -n "${rot}" && files+=("${rot#"${top}"/}")
   test -d "${top}/test_runs/joint/${n}" && files+=("test_runs/joint/${n}")
+  while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
+    -maxdepth 1 -type f \( -name "${camp}_${n}.log" -o -name "${n}_31_*.log" \) 2>/dev/null | sort)
   start="${tmpd}/hps-cc-${n}/start"
   if test -e "${start}"; then
     while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" \
