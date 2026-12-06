@@ -8,6 +8,8 @@ true count; the others are listed as ignored. The newest file per short host nam
 (``generated_utc``; on a tie, the later path). ``scripts/lib/correctness_classes.tsv`` maps
 each host to its campaign class (``--class-map HOST=CLASS`` adds or overrides a host); the
 hosts of one class merge and the worst status wins (FAIL > NOT_RUN > SKIP > PASS).
+``--classes`` limits the table to the named classes (a pass that runs on some classes only, such
+as the x86 ``cpu_counter_mode full`` pass); files of hosts in other classes are listed as ignored.
 
 Prints a matrix (rows = classes, columns = ``correctness_summary.CHECKS``; cells ``P 1.00`` /
 ``F 0.62`` / ``N`` / ``S``, ``!`` after a PASS whose ratio fails the re-check, ``-`` for a class
@@ -305,26 +307,43 @@ def main(argv=None):
     p.add_argument("--expected", default=EXPECTED_TSV,
                    help="class x check expectations (default: %(default)s)")
     p.add_argument("--class-map", action="append", default=[], metavar="HOST=CLASS",
-                   help="map a host to a class (repeatable; needed for milan-cpu)")
+                   help="map a host to a class (repeatable; needed for milan-cpu, ls6-h100)")
+    p.add_argument("--classes", metavar="CLASS[,CLASS...]",
+                   help="only these classes (for a pass that runs on some classes only)")
     args = p.parse_args(argv)
-    errors, docs = [], []
+    errors, docs, skipped = [], [], {}
     try:
         classes, hosts = load_classes(CLASSES_TSV, args.class_map)
         expected = load_expected(args.expected, classes)
+        if args.classes:
+            keep = args.classes.split(",")
+            unknown = [c for c in keep if c not in classes]
+            if unknown:
+                raise InputError("--classes: unknown %s" % ", ".join(unknown))
+            classes = collections.OrderedDict((c, i) for c, i in classes.items() if c in keep)
+            skipped = {h: c for h, c in hosts.items() if c not in classes}
         files = find_inputs(args.inputs)
     except InputError as exc:
         errors.append(str(exc))
         files = []
+    ignored = []
     for path in files:
         try:
-            docs.append((path, load_summary(path)))
+            doc = load_summary(path)
         except InputError as exc:
             errors.append(str(exc))
+            continue
+        cls = skipped.get(short_host(doc.get("host", "")))
+        if cls:
+            ignored.append({"path": path, "why": "class %s not selected" % cls})
+        else:
+            docs.append((path, doc))
     if errors:
         for e in errors:
             print("correctness_matrix: %s" % e, file=sys.stderr)
         return 2
     result = aggregate(docs, classes, hosts, expected)
+    result["ignored"] += ignored
     print(json.dumps(result, indent=1) if args.json else render_text(result))
     return result["exit"]
 

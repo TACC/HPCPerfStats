@@ -113,6 +113,16 @@ genoa	energy_dram	N	no AMD DRAM domain
 genoa	perf_raw_flops	P	
 genoa	scf_perf	N	not Grace
 genoa	fp_slices	N	not Grace
+ls6-h100	mem_read	P	
+ls6-h100	mem_write	N	DF beats combine read + write
+ls6-h100	mem_socket0	N	x86 uncore rows sum every socket
+ls6-h100	flops_dp	P	total
+ls6-h100	flops_sp	P	total
+ls6-h100	energy_pkg	P/N	powercap zone on AMD unverified
+ls6-h100	energy_dram	N	no AMD DRAM domain
+ls6-h100	perf_raw_flops	P	
+ls6-h100	scf_perf	N	not Grace
+ls6-h100	fp_slices	N	not Grace
 gh	mem_read	P/N	SCF unbound
 gh	mem_write	P/N	SCF unbound
 gh	mem_socket0	P/N	1 socket

@@ -26,8 +26,11 @@ CPUINFO = {
     "grace": "CPU implementer : 0x41\nCPU part : 0xd4f\n",
 }
 MILAN_CPU_HOST = "c317-001"
+LS6_H100_HOST = "c318-002"
 UNKNOWN_HOST = "c999-999"
-MAP_MILAN_CPU = ("--class-map", MILAN_CPU_HOST + "=milan-cpu")
+# Classes whose correctness_classes.tsv row has no fixed host ("-") get one on the command line.
+MAP_MILAN_CPU = ("--class-map", MILAN_CPU_HOST + "=milan-cpu",
+                 "--class-map", LS6_H100_HOST + "=ls6-h100")
 
 
 class Campaign(object):
@@ -38,7 +41,7 @@ class Campaign(object):
         self.out = self.d / "campaign"
         self.classes, self.hosts = cm.load_classes(cm.CLASSES_TSV)
         self.expected = cm.load_expected(cm.EXPECTED_TSV, self.classes)
-        self.host_of = {"milan-cpu": MILAN_CPU_HOST}
+        self.host_of = {"milan-cpu": MILAN_CPU_HOST, "ls6-h100": LS6_H100_HOST}
         for host, cls in sorted(self.hosts.items()):
             self.host_of.setdefault(cls, host)
 
@@ -256,7 +259,8 @@ class Matrix(unittest.TestCase):
         self.assertIn("debug_build", doc["ignored"][0]["why"])
         self.assertEqual({c["status"] for c in row(doc, "genoa")["cells"].values()}, {None})
         rc, doc = run_json(self.c.out)
-        self.assertEqual(sorted(d["class"] for d in doc["deviations"]), ["genoa", "milan-cpu"])
+        self.assertEqual(sorted(d["class"] for d in doc["deviations"]),
+                         ["genoa", "ls6-h100", "milan-cpu"])
         rc, out = run(self.c.out)
         self.assertIn("missing class", out)
 
@@ -294,6 +298,21 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(len(deviations(doc, "spr", "sentinels")[0]["reason"]), cm.REASON_MAX)
         self.assertEqual(cm.REASON_MAX, 100)
+
+    def test_classes_limits_the_matrix_to_the_named_classes(self):
+        # The cpu_counter_mode full pass runs on x86 only: its matrix must not report the Grace
+        # classes missing, and a JSON of an unselected class is listed as ignored.
+        for cls in ("skx", "icx", "gh"):
+            self.c.write_class(cls)
+        rc, doc = run_json(self.c.out, "--classes", "skx,icx")
+        self.assertEqual((rc, doc["deviations"]), (0, []))
+        self.assertEqual([r["class"] for r in doc["rows"]], ["skx", "icx"])
+        [ign] = doc["ignored"]
+        self.assertIn("class gh not selected", ign["why"])
+        rc, doc = run_json(self.c.out, "--classes", "skx,spr")
+        self.assertEqual([d["class"] for d in doc["deviations"]], ["spr"])
+        rc, _ = run(self.c.out, "--classes", "skx,nope")
+        self.assertEqual(rc, 2)
 
     def test_class_map_rejects_unknown_class(self):
         self.c.write_all()
