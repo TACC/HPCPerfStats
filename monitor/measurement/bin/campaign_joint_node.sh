@@ -11,7 +11,9 @@
 # gate still holds (HPCS_ERASE_DEADLINE). The first launch relaunches itself under setsid nohup
 # with its output in <log>/joint.log and prints the tail -f line, so a dropped session cannot
 # kill the visit. The child holds ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh
-# takes) until it execs the overhead run. HPCS_COMMIT passes through to the verify's pin.
+# takes) until it execs the overhead run. Before anything is built it runs
+# campaign_node_run.sh --check (last line CHECK OK) and stops otherwise. HPCS_RELEASE (default
+# 2.v31fit) sets the Release of both RPMs; HPCS_COMMIT passes through to the verify's pin.
 # Everything runs inside main, which bash has parsed before the verify's `git pull` can rewrite
 # this file.
 # HPCS_ALLOC_LEFT (squeue %L form) when squeue on the node does not list the job; HPCS_LOG_DIR
@@ -32,7 +34,7 @@ main() {
       return 2
       ;;
   esac
-  local mon n log left secs
+  local mon n log left secs crc
   mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   n="$(hostname -s)"
   log="${HPCS_LOG_DIR:-${mon}/../test_runs/joint/${n}}"
@@ -43,6 +45,17 @@ main() {
     echo "== detached; follow with: tail -f ${log}/joint.log"
     return 0
   fi
+  # The node runner's own gates first, before its lock is taken here: --check takes it too.
+  export HPCS_CAMPAIGN=v31fit HPCS_RELEASE="${HPCS_RELEASE:-2.v31fit}"
+  "${mon}/measurement/bin/campaign_node_run.sh" --check "${cluster}" </dev/null \
+    >"${log}/check.log" 2>&1
+  crc=$?
+  grep -E '^(STOP|CHECK OK)' "${log}/check.log" | cut -c1-120
+  test "$(tail -n 1 "${log}/check.log")" = "CHECK OK" || crc="${crc}, no CHECK OK"
+  test "${crc}" = 0 || {
+    echo "STOP: campaign_node_run.sh --check failed (rc=${crc}, ${log}/check.log)"
+    return 1
+  }
   exec 9>"${HOME}/hps_campaign/campaign.lock"
   flock -n 9 || {
     echo "STOP: another campaign script is running on this node (campaign.lock)"
@@ -76,7 +89,7 @@ main() {
   test -n "${HPCS_ALLOC_LEFT:-}" && export HPCS_ALLOC_LEFT=$((secs - SECONDS))
   echo "== overhead run $(date -u +%FT%TZ)"
   exec 9>&-
-  exec env HPCS_CAMPAIGN=v31fit "${mon}/measurement/bin/campaign_node_run.sh" "${cluster}"
+  exec "${mon}/measurement/bin/campaign_node_run.sh" "${cluster}"
 }
 
 main "$@"

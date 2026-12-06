@@ -27,10 +27,13 @@ VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
           'echo "PASS     memory_bw        1.000"; '
           '[ -n "${ERASE-1}" ] && echo "== erasing debug RPM"; true')
-NODE_RUN = ('echo "node_run $1 campaign=${HPCS_CAMPAIGN:-} left=${HPCS_ALLOC_LEFT:-}" '
-            '>>"$CALLS"')
+NODE_RUN = ('if [ "$1" = --check ]; then echo "check $2 rel=${HPCS_RELEASE:-}" >>"$CALLS"; '
+            '[ -n "${CHECK_FAIL:-}" ] && { echo "STOP: busy node"; exit 1; }; '
+            '[ -n "${CHECK_NOOK:-}" ] && exit 0; echo "CHECK OK"; exit 0; fi; '
+            'echo "node_run $1 campaign=${HPCS_CAMPAIGN:-} left=${HPCS_ALLOC_LEFT:-} '
+            'rel=${HPCS_RELEASE:-}" >>"$CALLS"')
 BASE_TOOLS = ("bash", "awk", "cat", "cut", "date", "dirname", "env", "flock", "grep", "head",
-              "mkdir", "sleep")
+              "mkdir", "sleep", "tail")
 
 
 def _exe(path, body):
@@ -81,7 +84,8 @@ def test_x86_runs_correctness_in_both_modes_then_execs_the_overhead_run(tree):
     res, calls = run(tree)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "verify stampede3 mode=full by=" in calls
-    assert "node_run stampede3 campaign=v31fit left=\n" in calls
+    assert "node_run stampede3 campaign=v31fit left= rel=2.v31fit\n" in calls
+    assert calls.index("check stampede3 rel=2.v31fit") < calls.index("verify ")
     assert calls.index("verify ") < calls.index("rpm -q hpcperfstatsd") < calls.index("node_run")
     assert "PASS     memory_bw" in res.stdout
     assert (tree[0] / "log" / "correctness.log").exists()
@@ -139,7 +143,24 @@ def test_second_copy_is_refused_by_the_lock(tree):
         holder.kill()
         holder.wait()
     assert "STOP: another campaign script is running on this node" in res.stdout
-    assert calls == ""
+    assert "verify " not in calls
+
+
+@pytest.mark.parametrize("env", [{"CHECK_FAIL": "1"}, {"CHECK_NOOK": "1"}])
+def test_failed_node_run_check_runs_no_verify(tree, env):
+    # The node runner's gates (busy node, governors, broker, Release) run before the debug RPM
+    # is built, so a node that cannot take the overhead run is not touched at all.
+    res, calls = run(tree, **env)
+    assert "STOP: campaign_node_run.sh --check failed" in res.stdout
+    assert "verify " not in calls
+    assert "node_run" not in calls
+    assert res.returncode == 1
+
+
+def test_given_release_is_kept(tree):
+    res, calls = run(tree, HPCS_RELEASE="2.v31fit2")
+    assert "check stampede3 rel=2.v31fit2" in calls
+    assert "rel=2.v31fit2\n" in calls.split("node_run")[1]
 
 
 def test_first_launch_detaches_and_prints_a_tail_line(tree):
