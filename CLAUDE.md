@@ -41,6 +41,8 @@ If they conflict, follow the stricter requirement.
   PreToolUse hook denies an edit until every rule whose `paths:` match the file, its `@` doc
   imports and any skill it requires are loaded for your agent (since the last compaction).
   When it denies, Read the files it names, then retry. Subagents load their own rules.
+  Bash commands that write a gated file (redirection, `tee`, `sed -i`, `cp`/`mv`, inline
+  scripts with literal paths) pass the same gate; edit gated files with Edit or Write.
 - Bug, stall, timeout, plan and operator-command prompts, and edits to `.plans/*.plan.md`
   (plan-authoring rules), add rules that the edit gate also requires; the prompt hook names
   them.
@@ -62,6 +64,7 @@ If they conflict, follow the stricter requirement.
 | `todo` | Show or update the backlog in `.plans/TODO.md`. |
 | `close` | Procedure for the close sequence below (order, section content, cleanup scope, plan todo sync). |
 | `awesome-code-cleanup` | Behavior-preserving cleanup of AI-like code noise; close-sequence step 1 on every non-trivial change. |
+| `remove-dead-code` | Find and remove dead code (a package, a unit or the whole tree, monitor included) by fixpoint from this repo's roots. |
 | `unlazy` | Completion discipline for long, multi-part or parallel work: gates before execution, verified evidence. |
 | `operator-commands` | Writing commands for the operator (plans, blocked diagnostics): format laws and per-area reference blocks. |
 
@@ -87,6 +90,9 @@ If they conflict, follow the stricter requirement.
   `- you: <what>` or `- running: <what>` (a `running:` item needs a background task or agent
   that is still running). Do not use it to dodge work you can do. Record a gate only the user
   can clear as an `ABANDON:` handoff with the reason instead of leaving it unmet.
+- The same Stop hook also blocks, once per stop and with the same two exceptions, while a
+  `.plans/*.plan.md` this session edited still has a frontmatter todo at `pending` or
+  `in_progress`, whether or not an unlazy scope is bound.
 - When an unlazy scope is finished or stale, retire it to `.unlazy-retired/` or delete it per
   the `unlazy-scope-lifecycle` rule (`node .claude/scripts/unlazy_scopes.mjs` suggests
   keep / retire / delete).
