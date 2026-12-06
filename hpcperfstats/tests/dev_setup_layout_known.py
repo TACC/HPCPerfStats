@@ -399,8 +399,6 @@ KNOWN_REFERENCES: dict[str, str] = {
   ".claude/rules/workspace-layout-and-python-env.md :: Library/CloudStorage/": "package-relative path not found under the known bases",
   ".claude/skills/duplicate-threshold-helper-mandate/SKILL.md :: monitor_naming/canonical.py": "package-relative path not found under the known bases",
   ".claude/skills/operator-commands/reference/pipeline-python.md :: .sync_timedb_unparsable_raw/": "package-relative path not found under the known bases",
-  ".claude/skills/unlazy/references/parallel.md :: src/shared/util.mjs": "package-relative path not found under the known bases",
-  ".claude/skills/unlazy/templates/PLAN.md :: references/dispatch.md": "package-relative path not found under the known bases",
 }
 
 KNOWN_IMPORTS: dict[str, str] = {}

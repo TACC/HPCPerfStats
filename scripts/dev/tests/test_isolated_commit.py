@@ -231,6 +231,46 @@ class IsolatedCommitTest(Base):
     entry = self.git("ls-tree", "HEAD", "sub").stdout.split()
     self.assertEqual(entry[:3], ["160000", "commit", sub_head])
 
+  def test_moved_submodule_with_link_at_old_path(self):
+    """Regression: a link into the moved submodule counted as a nested repo.
+
+    ``<link>/.git`` resolves through the link, so the snapshot ran
+    ``git rm --cached`` on the old gitlink and git refused it while
+    ``.gitmodules`` was unstaged (the ``.claude/vendor/unlazy`` move).
+    """
+    sub = os.path.join(self.r, "u")
+    sh("git", "init", "-q", sub, cwd=self.r, env=self.env)
+    with open(os.path.join(sub, "f.txt"), "w") as fh:
+      fh.write("x\n")
+    sh("git", "add", "f.txt", cwd=sub, env=self.env)
+    sh(
+      "git",
+      "-c",
+      "user.email=t@x",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-qm",
+      "s",
+      cwd=sub,
+      env=self.env,
+    )
+    self.write(".gitmodules", '[submodule "u"]\n\tpath = u\n\turl = ./u\n')
+    self.git("add", "u", ".gitmodules")
+    self.git("commit", "-qm", "submodule u")
+    os.makedirs(os.path.join(self.r, "vendor"))
+    self.git("mv", "u", "vendor/u")
+    self.git("reset", "-q")
+    os.symlink("vendor/u", os.path.join(self.r, "u"))
+    r = self.ic("-m", "move", "--", ".gitmodules", "u", "vendor/u")
+    self.assertEqual(r.returncode, 0, r.stderr)
+    self.assertEqual(
+      self.git("ls-tree", "HEAD", "u").stdout.split()[0], "120000"
+    )
+    self.assertEqual(
+      self.git("ls-tree", "HEAD", "vendor/u").stdout.split()[0], "160000"
+    )
+
   def test_slot_is_sibling_worktree_and_reused(self):
     self.write("a.py", "a = 1\n")
     self.assertEqual(self.ic("-m", "one", "--", "a.py").returncode, 0)

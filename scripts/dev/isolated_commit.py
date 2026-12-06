@@ -598,8 +598,14 @@ def snapshot(
   env = tmp_index_env(tmpdir, "snap.index")
   git("read-tree", base, cwd=top, env=env)
   # A tracked tree now replaced by a nested repo (a new submodule): drop the
-  # old files so ``add`` records a gitlink even when the contents match.
-  nested = [p for p in paths if os.path.exists(os.path.join(top, p, ".git"))]
+  # old files so ``add`` records a gitlink even when the contents match. A
+  # link into a submodule is not one: its ``.git`` resolves through the link.
+  nested = [
+    p
+    for p in paths
+    if not os.path.islink(os.path.join(top, p))
+    and os.path.exists(os.path.join(top, p, ".git"))
+  ]
   if nested:
     git(
       "rm",

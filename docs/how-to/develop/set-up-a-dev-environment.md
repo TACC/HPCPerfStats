@@ -280,10 +280,12 @@ In the Claude Code session:
 ### Skills
 
 The checkout installs the skills the project works with: each is a directory under `.claude/skills/`, and Claude Code loads project skills from there with no install step and no personal copy.
-Two of them come from upstream repositories as git submodules pinned to a commit, which the `--recurse-submodules` clone in step 2 checks out:
+Two of them come from upstream repositories as git submodules pinned to a commit, which the `--recurse-submodules` clone in step 2 checks out.
+Every dev-environment submodule lives under `.claude/vendor/`, outside `.claude/skills/`, and a relative symlink in `.claude/skills/` exposes only the skill folder the project uses:
 
-- `unlazy` is the submodule `.claude/skills/unlazy` (`https://github.com/Leonxlnx/unlazy`).
-- `awesome-code-cleanup` lives in a repository of many skills, the submodule `.claude/skills/awesome-agent-skills` (`https://github.com/khasky/awesome-agent-skills`); it has no `SKILL.md` at its root, so Claude Code does not load it as a skill, and `.claude/skills/awesome-code-cleanup` is a relative symlink to its `skills/awesome-code-cleanup/`, because Claude Code loads only `.claude/skills/<name>/SKILL.md`.
+- `unlazy` is the submodule `.claude/vendor/unlazy` (`https://github.com/Leonxlnx/unlazy`); `.claude/skills/unlazy` links to it.
+- `awesome-code-cleanup` lives in a repository of many skills, the submodule `.claude/vendor/awesome-agent-skills` (`https://github.com/khasky/awesome-agent-skills`); `.claude/skills/awesome-code-cleanup` links to its `skills/awesome-code-cleanup/`.
+  The repository ships a Claude Code plugin manifest (`.claude-plugin/plugin.json`), so under `.claude/skills/` Claude Code would load every one of its skills.
 
 | Skill                  | Use                                                                                                   |
 | ---------------------- | ----------------------------------------------------------------------------------------------------- |

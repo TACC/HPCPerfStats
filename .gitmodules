@@ -1,6 +1,6 @@
 [submodule "unlazy"]
-	path = .claude/skills/unlazy
+	path = .claude/vendor/unlazy
 	url = https://github.com/Leonxlnx/unlazy.git
 [submodule "awesome-agent-skills"]
-	path = .claude/skills/awesome-agent-skills
+	path = .claude/vendor/awesome-agent-skills
 	url = https://github.com/khasky/awesome-agent-skills.git

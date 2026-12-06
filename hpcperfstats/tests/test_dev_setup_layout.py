@@ -375,19 +375,8 @@ def glob_issues(root: ConfigRoot, files: Iterable[str]) -> dict[str, str]:
 
 
 def _doc_files(root: ConfigRoot) -> list[Path]:
-  """CLAUDE.md, rules and skill Markdown files.
-
-  A submodule with no root ``SKILL.md`` is a third-party repo of many
-  skills, not a skill; only the skill folders linked from it are ours.
-  """
-  repos = [
-    d for d in submodule_dirs(root.checkout) if not (d / "SKILL.md").is_file()
-  ]
-  skills = sorted(
-    p
-    for p in (root.claude_dir / "skills").rglob("*.md")
-    if not _inside(p, repos)
-  )
+  """CLAUDE.md, rules and skill Markdown files."""
+  skills = sorted((root.claude_dir / "skills").rglob("*.md"))
   docs = [root.claude_md] if root.claude_md.is_file() else []
   return docs + rule_files(root) + skills
 
@@ -527,9 +516,9 @@ def _inside(path: Path, dirs: list[Path]) -> bool:
 def symlink_issues(root: ConfigRoot) -> list[str]:
   """Symlinks at or under the config directory, except links into a submodule.
 
-  A vendored skill whose upstream repo holds many skills is a submodule
-  under ``.claude/skills/`` plus a relative link to its skill folder (Claude
-  Code loads only ``.claude/skills/<name>/SKILL.md``).
+  A vendored skill is a submodule under ``.claude/vendor/`` plus a relative
+  link from ``.claude/skills/<name>`` to its skill folder (Claude Code loads
+  only ``.claude/skills/<name>/SKILL.md``).
   """
   subs = submodule_dirs(root.checkout)
   out = [str(root.claude_dir)] if root.claude_dir.is_symlink() else []
@@ -759,28 +748,18 @@ def test_symlink_allowed_only_into_submodule(tmp_path: Path) -> None:
   assert symlink_issues(fake) == [str(skills / "bad")]
 
 
-def test_doc_files_skip_multi_skill_submodule(tmp_path: Path) -> None:
-  """Regression: the multi-skill submodule's upstream docs failed the scan.
+def test_submodules_live_under_claude_vendor(root: ConfigRoot) -> None:
+  """Regression: a submodule under ``.claude/skills/`` loaded as a plugin.
 
-  Moved under ``.claude/skills/``, ``awesome-agent-skills`` (no root
-  ``SKILL.md``) had its README and AGENTS.md reference-checked; a submodule
-  that is itself a skill (``unlazy``) stays scanned.
+  ``awesome-agent-skills`` ships ``.claude-plugin/plugin.json``; placed under
+  ``.claude/skills/`` it made Claude Code load all of its ~45 skills in every
+  session. Dev-environment submodules live in ``.claude/vendor/`` and reach
+  ``.claude/skills/<name>`` only through a link.
   """
-  subprocess.run(("git", "init", "-q"), cwd=tmp_path, check=True)
-  (tmp_path / ".gitmodules").write_text(
-    '[submodule "r"]\n\tpath = .claude/skills/r\n\turl = https://x.invalid\n'
-    '[submodule "u"]\n\tpath = .claude/skills/u\n\turl = https://x.invalid\n'
-  )
-  skills = tmp_path / ".claude/skills"
-  (skills / "r/skills/s").mkdir(parents=True)
-  (skills / "r/README.md").write_text("# r\n")
-  (skills / "r/skills/s/SKILL.md").write_text("# s\n")
-  (skills / "u").mkdir()
-  (skills / "u/SKILL.md").write_text("# u\n")
-  (tmp_path / ".claude/rules").mkdir()
-  claude_md = tmp_path / "CLAUDE.md"
-  fake = ConfigRoot(tmp_path, tmp_path / ".claude", claude_md, None)
-  assert _doc_files(fake) == [skills / "u/SKILL.md"]
+  vendor = root.checkout / ".claude" / "vendor"
+  subs = submodule_dirs(root.checkout)
+  assert subs
+  assert [d for d in subs if d.parent != vendor] == []
 
 
 def test_config_files_not_gitignored(root: ConfigRoot) -> None:

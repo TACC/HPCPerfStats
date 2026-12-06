@@ -147,7 +147,7 @@ repos:
         entry: bash -c '../.venv/bin/mdformat "$@"' --
         language: system
         files: &md_lint_files ^(docs/index\.md|docs/(tutorials|how-to|reference|explanation)/.+\.md|monitor/docs/(how-to|explanation|reference)/.+\.md|(.+/)?README[A-Z_]*\.md)$
-        exclude: &md_lint_exclude ^(docs/history/|docs/measurements/|monitor/measurement/|tests/site_measurement/|test_runs/(?!README\.md$)|docs/reference/monitor-(naming-tables|variables-consumer-map)\.md$|monitor/docs/METRICS_REFERENCE\.md$)|(^|/)node_modules/|(^|/)(\.claude|dot-claude)/skills/unlazy/|(^|/)(\.claude|dot-claude)/rules/README\.md$
+        exclude: &md_lint_exclude ^(docs/history/|docs/measurements/|monitor/measurement/|tests/site_measurement/|test_runs/(?!README\.md$)|docs/reference/monitor-(naming-tables|variables-consumer-map)\.md$|monitor/docs/METRICS_REFERENCE\.md$)|(^|/)node_modules/|(^|/)(\.claude|dot-claude)/vendor/|(^|/)(\.claude|dot-claude)/rules/README\.md$
         pass_filenames: true
       - id: pymarkdown
         name: pymarkdown scan (staged Markdown, .pymarkdown.json)

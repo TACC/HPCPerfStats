@@ -36,7 +36,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-UNLAZY_HOOK_REL = Path(".claude") / "skills" / "unlazy" / "scripts" / "stop-hook.mjs"
+UNLAZY_HOOK_REL = Path(".claude") / "vendor" / "unlazy" / "scripts" / "stop-hook.mjs"
 WAITING_HEADING = re.compile(r"^#{2,3}\s+Waiting on\s*$", re.IGNORECASE)
 WAITING_ITEM = re.compile(r"^\s*[-*]\s+(you|running)\s*:\s*\S", re.IGNORECASE)
 BULLET = re.compile(r"^\s*[-*]\s+\S")

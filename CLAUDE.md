@@ -15,7 +15,8 @@ production hosts (often the same person).
 | Always-on rules (no `paths:`) | `.claude/rules/*.md` |
 | Path rules (load when a matching file is read) | `.claude/rules/*.md` with `paths:` |
 | Monitor rules (`monitor/**`) | `.claude/rules/monitor/*.md` |
-| Skills (procedures, catalogs, task rules) | `.claude/skills/<name>/SKILL.md` (real dirs) |
+| Skills (procedures, catalogs, task rules) | `.claude/skills/<name>/SKILL.md` (real dirs, or links into `.claude/vendor/`) |
+| Vendored skill submodules (third-party) | `.claude/vendor/<repo>/` (never under `.claude/skills/`) |
 | Hooks and helper scripts | `.claude/hooks/`, `.claude/scripts/`, wired in `.claude/settings.json` |
 | Live plans (gitignored) | `.plans/<name>.plan.md` |
 | Backlog of planned, unstarted work | `.plans/TODO.md` (`/todo` shows it; `/todo <request>` edits it) |

@@ -107,11 +107,11 @@ def test_inventory_lists_nested_and_exclusions(inv, tmp_path: Path):
 def test_skill_submodule_path_excluded(inv):
   """Regression: the skill submodule's scripts failed the gate.
 
-  ``.claude/skills/awesome-agent-skills`` is third-party code pinned as a
+  ``.claude/vendor/awesome-agent-skills`` is third-party code pinned as a
   submodule.
   """
   reason = inv.exclusion_reason_for_path(
-    Path(".claude/skills/awesome-agent-skills/scripts/install-hooks.py")
+    Path(".claude/vendor/awesome-agent-skills/scripts/install-hooks.py")
   )
   assert reason == "claude_config"
 

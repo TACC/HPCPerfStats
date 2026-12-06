@@ -6,8 +6,8 @@
 //   node .claude/scripts/unlazy_scopes.mjs [--plans <dir>] [--days N] [--json] [<root>...]
 //
 // Default root: the project dir (CLAUDE_PROJECT_DIR, else the checkout that holds this
-// .claude/scripts/ dir). Default plans dir: <project>/.plans. The unlazy skill lib is the one
-// next to this script (.claude/skills/unlazy/scripts/lib); UNLAZY_LIB overrides it (tests).
+// .claude/scripts/ dir). Default plans dir: <project>/.plans. The unlazy skill lib is the vendored
+// submodule's (.claude/vendor/unlazy/scripts/lib); UNLAZY_LIB overrides it (tests).
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT = resolve(process.env.CLAUDE_PROJECT_DIR || join(HERE, "..", ".."));
-const LIB = process.env.UNLAZY_LIB || join(HERE, "..", "skills", "unlazy", "scripts", "lib");
+const LIB = process.env.UNLAZY_LIB || join(HERE, "..", "vendor", "unlazy", "scripts", "lib");
 const { listScopes, scopeFiles, scopeRoot, parseGates, gateState } =
   await import(pathToFileURL(join(LIB, "gates.mjs")).href);
 

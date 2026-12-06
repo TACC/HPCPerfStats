@@ -780,7 +780,7 @@ def test_stop_gate_blocks_on_open_todos_of_a_plan_this_session_edited(
 
 
 def test_unlazy_scopes_lists_project_scopes(tmp_path):
-  lib = STAGED / "skills" / "unlazy" / "scripts" / "lib"
+  lib = STAGED / "vendor" / "unlazy" / "scripts" / "lib"
   node = shutil.which("node")
   if not node or not (lib / "gates.mjs").is_file():
     pytest.skip("node or the staged unlazy skill lib is missing")

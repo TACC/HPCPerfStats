@@ -78,7 +78,7 @@ def _is_package_readme(rel: str) -> bool:
     and name.endswith(".md")
     and not rel.startswith(_RECORD_PREFIXES)
     and "node_modules/" not in rel
-    and "/skills/unlazy/" not in f"/{rel}"
+    and "/.claude/vendor/" not in f"/{rel}"
     and not re.search(r"(^|/)(\.claude|dot-claude)/rules/README\.md$", rel)
   )
 
@@ -265,11 +265,11 @@ def _bold_heading_lines(text: str) -> list[int]:
 def test_vendored_unlazy_skill_readme_is_not_a_package_readme():
   """Regression: the vendored unlazy skill README was scanned as our own doc.
 
-  It is third-party text under MIT, excluded from Markdown lint the same way,
-  at its staged and its final path; our own package READMEs stay in scope.
+  Third-party submodules under ``.claude/vendor/`` are excluded from Markdown
+  lint the same way; our own package READMEs stay in scope.
   """
-  for root in (".claude", ".claude"):
-    assert not _is_package_readme(f"{root}/skills/unlazy/README.md")
+  for sub in ("unlazy", "awesome-agent-skills"):
+    assert not _is_package_readme(f".claude/vendor/{sub}/README.md")
   assert _is_package_readme("hpcperfstats-tools/README.md")
 
 
