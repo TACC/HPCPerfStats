@@ -104,15 +104,16 @@ def test_inventory_lists_nested_and_exclusions(inv, tmp_path: Path):
   assert "django_migrations" in reasons
 
 
-def test_vendored_submodule_path_excluded(inv):
-  """Regression: the vendor/ skill submodule's scripts failed the gate.
+def test_skill_submodule_path_excluded(inv):
+  """Regression: the skill submodule's scripts failed the gate.
 
-  ``vendor/awesome-agent-skills`` is third-party code pinned as a submodule.
+  ``.claude/skills/awesome-agent-skills`` is third-party code pinned as a
+  submodule.
   """
   reason = inv.exclusion_reason_for_path(
-    Path("vendor/awesome-agent-skills/scripts/install-hooks.py")
+    Path(".claude/skills/awesome-agent-skills/scripts/install-hooks.py")
   )
-  assert reason == "vendored_third_party"
+  assert reason == "claude_config"
 
 
 def test_codon_compile_unit_path_excluded(inv):

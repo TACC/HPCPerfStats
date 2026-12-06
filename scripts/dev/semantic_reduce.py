@@ -61,7 +61,7 @@ STAGED = CHECKOUT / ".claude"
 PRE_DIR = (
   CHECKOUT / "test_runs" / "claude-only-dev-install" / "reduction" / "pre"
 )
-VENDORED = frozenset({"unlazy", "awesome-code-cleanup"})
+VENDORED = frozenset({"unlazy", "awesome-agent-skills", "awesome-code-cleanup"})
 GLYPHS = {
   "\u2014": "-",
   "\u2013": "-",

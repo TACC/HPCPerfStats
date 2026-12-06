@@ -283,7 +283,7 @@ The checkout installs the skills the project works with: each is a directory und
 Two of them come from upstream repositories as git submodules pinned to a commit, which the `--recurse-submodules` clone in step 2 checks out:
 
 - `unlazy` is the submodule `.claude/skills/unlazy` (`https://github.com/Leonxlnx/unlazy`).
-- `awesome-code-cleanup` lives in a repository of many skills, the submodule `vendor/awesome-agent-skills` (`https://github.com/khasky/awesome-agent-skills`); `.claude/skills/awesome-code-cleanup` is a relative symlink to its `skills/awesome-code-cleanup/`, because Claude Code loads only `.claude/skills/<name>/SKILL.md`.
+- `awesome-code-cleanup` lives in a repository of many skills, the submodule `.claude/skills/awesome-agent-skills` (`https://github.com/khasky/awesome-agent-skills`); it has no `SKILL.md` at its root, so Claude Code does not load it as a skill, and `.claude/skills/awesome-code-cleanup` is a relative symlink to its `skills/awesome-code-cleanup/`, because Claude Code loads only `.claude/skills/<name>/SKILL.md`.
 
 | Skill                  | Use                                                                                                   |
 | ---------------------- | ----------------------------------------------------------------------------------------------------- |

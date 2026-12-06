@@ -2,5 +2,5 @@
 	path = .claude/skills/unlazy
 	url = https://github.com/Leonxlnx/unlazy.git
 [submodule "awesome-agent-skills"]
-	path = vendor/awesome-agent-skills
+	path = .claude/skills/awesome-agent-skills
 	url = https://github.com/khasky/awesome-agent-skills.git
