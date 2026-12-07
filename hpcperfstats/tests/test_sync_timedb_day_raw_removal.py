@@ -2219,7 +2219,7 @@ def test_delete_refused_when_tar_identity_changed_since_verify(tmp_path):
 
   assert seg_a.is_file()
   entry = state._manifest["entries"][str(seg_a)]
-  assert entry.get("delete_deferred") == "sealed_copy_unproven"
+  assert entry.get("delete_deferred") == "reseal_pending"
   assert not entry.get("deleted")
 
 
@@ -3828,6 +3828,40 @@ def test_reset_of_raw_in_no_archive_is_persisted(tmp_path):
   entry = _disk_manifest(tmp_path, day)["entries"][str(lost_seg)]
   assert entry["status"] == "skipped_not_in_archive", entry
   assert not entry.get("delete_deferred")
+
+
+def test_unsealed_day_tags_open_tar_raw_reseal_pending_not_map_rebuild(
+  tmp_path, monkeypatch
+):
+  """DE-43 (02 2026-12-03, 2026-12-07): a deleting day that was never
+  sealed has no sealed copy to rebuild a map for, so its verified raw must
+  not be tagged ``sealed_copy_unproven`` (exit ``map_rebuild_retry``, which
+  never fires: no rebuild is queued); raw the open tar holds waits for the
+  first seal (``reseal_pending``), other raw is reset for the append."""
+  import hpcperfstats.dbload.lib.sync_timedb_sealed_member_map as smm
+
+  day = datetime(2026, 9, 8)
+  in_tar_seg, lost_seg = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, in_tar_seg, day)
+  os.remove(zst)  # never sealed: only the open tar exists
+  _deleting_day(
+    _make_coordinator(tmp_path), tar_path, zst, [in_tar_seg, lost_seg]
+  )
+  gc.collect()
+  rebuilds = []
+  monkeypatch.setattr(
+    smm, "request_sealed_member_map_rebuild", lambda p: rebuilds.append(p)
+  )
+
+  _make_coordinator(tmp_path).apply_batch_delete(tar_path)
+
+  assert in_tar_seg.is_file() and lost_seg.is_file()
+  entries = _disk_manifest(tmp_path, day)["entries"]
+  kept = entries[str(in_tar_seg)]
+  assert kept["status"] == "verified", kept
+  assert kept.get("delete_deferred") == "reseal_pending", kept
+  assert entries[str(lost_seg)]["status"] == "skipped_not_in_archive"
+  assert rebuilds == [], "no sealed copy: nothing to rebuild"
 
 
 def _disk_manifest(tmp_path, day):

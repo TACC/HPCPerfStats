@@ -3070,7 +3070,9 @@ class _DayRawRemovalState:
     # only when the sealed archive on disk now covers the raw file (same
     # size, or larger with a cached prefix proof), answered by the persisted
     # sealed member map (T0: stats + dict lookups; never a zst stream here).
-    sealed_members = sealed_path = open_tar_members = None
+    # A day with no sealed file covers nothing (DE-43); only an invalid map
+    # of an existing sealed file leaves ``None`` and queues its rebuild.
+    sealed_members, sealed_path, open_tar_members = {}, None, None
     for sealed in compressed_sibling_paths(self.tar_path):
       if os.path.isfile(sealed):
         sealed_members, sealed_path = sealed_members_lookup(sealed), sealed
