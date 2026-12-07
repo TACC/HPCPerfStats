@@ -3981,6 +3981,8 @@ class DayRawRemovalCoordinator:
 
     Returns:
       str: Kick outcome (``handoff``, ``delete_reopen``, ``noop``, ...).
+      The verification-complete / deleting and phase=done reclassify
+      ``delete_reopen`` kicks run ``apply_batch_delete`` before returning.
 
     Examples:
       A day whose only on-disk raw is quarantined is closed as terminal;
@@ -4046,13 +4048,13 @@ class DayRawRemovalCoordinator:
         if blocking and all(path in retryable for path in blocking):
           upgraded = state._reclassify_retryable_skips_on_disk()
           if upgraded:
-            if state.reopen_delete_phase_if_verified_on_disk():
-              return "delete_reopen"
-            state.begin_deleting()
+            if not state.reopen_delete_phase_if_verified_on_disk():
+              state.begin_deleting()
             if state.phase() == PHASE_DELETING:
+              deleted = self.apply_batch_delete(tar_path)
               if self.log_fn:
                 self.log_fn(
-                  f"Day raw removal closed-raw delete kick tar={tar_norm} reason={reason or ''} detail=reclassify_upgraded",
+                  f"Day raw removal closed-raw delete kick tar={tar_norm} reason={reason or ''} detail=reclassify_upgraded deleted={deleted}",
                   flush=True,
                 )
               return "delete_reopen"
@@ -4102,23 +4104,19 @@ class DayRawRemovalCoordinator:
           and not entry.get("deleted")
           for entry in entries.values()
         )
-      if pending_delete:
+      # A claim that yields at wait_on_ingest right after this kick must
+      # still delete or tag every verified entry (skip-only days: F15).
+      if pending_delete or state._reclassify_retryable_skips_on_disk():
         state.begin_deleting()
-        if state.phase() == PHASE_DELETING:
-          if self.log_fn:
-            self.log_fn(
-              f"Day raw removal closed-raw delete kick tar={tar_norm} reason={reason or ''} detail=verification_complete_pending",
-              flush=True,
-            )
-          return "delete_reopen"
-      # Skip-only deleting (F15): reclassify, else durable ingest handoff.
-      upgraded = state._reclassify_retryable_skips_on_disk()
-      if upgraded:
-        state.begin_deleting()
-        self.apply_batch_delete(tar_path)
+        deleted = self.apply_batch_delete(tar_path)
+        detail = (
+          "verification_complete_pending"
+          if pending_delete
+          else "reclassify_upgraded_deleting"
+        )
         if self.log_fn:
           self.log_fn(
-            f"Day raw removal closed-raw delete kick tar={tar_norm} reason={reason or ''} detail=reclassify_upgraded_deleting",
+            f"Day raw removal closed-raw delete kick tar={tar_norm} reason={reason or ''} detail={detail} deleted={deleted}",
             flush=True,
           )
         return "delete_reopen"
