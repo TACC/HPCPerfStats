@@ -56,7 +56,7 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -261,8 +261,9 @@ def recent_days(date_list: Iterable[Any], limit: int) -> list[str]:
 def derive_samples(ctx: RunContext, role: str) -> Samples | None:
   """Build a one-job sample through the API as ``role``.
 
-  Used when the sampler produced nothing and for the non-staff role (whose
-  visible jobs differ from the DB-wide sample). The newest ``DERIVE_DAYS``
+  Used when the sampler produced nothing or no sampled job has schema types,
+  and for the non-staff role (whose visible jobs differ from the DB-wide
+  sample). The newest ``DERIVE_DAYS``
   days are tried in turn: of each day's first ``DERIVE_DETAIL_MAX`` jobs
   the first with host_data schema types is taken (typeDetail needs one),
   and only when no tried day has one, the first job listed (the newest
@@ -1769,8 +1770,12 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
   samples = None
   if role == "operator":
     samples = ctx.samples if ctx.samples and ctx.samples.jobs else None
-  if samples is None:
-    samples = derive_samples(ctx, role)
+  if samples is None or not any(j.schema_types for j in samples.jobs):
+    derived = derive_samples(ctx, role)
+    if samples is None:
+      samples = derived
+    elif derived and derived.jobs[0].schema_types:
+      samples = replace(samples, jobs=[*samples.jobs, derived.jobs[0]])
   visits, na, nosample = plan_visits(
     ctx.page_map,
     samples,

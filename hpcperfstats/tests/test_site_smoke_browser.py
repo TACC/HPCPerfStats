@@ -489,10 +489,47 @@ def test_type_detail_uses_the_first_sampled_job_with_a_schema():
   assert by_view["typeDetail"].path == "/machine/job/2/gpu/"
 
 
+def test_visit_plan_adds_a_derived_typed_job_when_no_sampled_job_has_one(
+  tmp_path, monkeypatch
+):
+  """T0 2026-12-07 (hpcperfstats01/03): the smoke sampler keeps one job
+  (the first of page 1), which had no schema yet, so typeDetail was skipped
+  although the API listed jobs with one; derive_samples ran only when the
+  sampler produced nothing."""
+  from site_smoke.config import Secrets
+
+  home = {"date_list": [["2026-12", [["2026-12-06", "6"]]]]}
+  routes = {
+    "/api/home/": (200, {}, json.dumps(home)),
+    "/api/jobs/?end_time__date=2026-12-06": (
+      200,
+      {},
+      json.dumps({"job_list": [{"jid": 6, "username": "old"}]}),
+    ),
+    "/api/jobs/6/": (200, {}, json.dumps({"schema": {"cpu": {}}})),
+  }
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(operator_key="k" * 64),
+    adapter_factory=lambda: QueryAdapter(routes),
+  )
+  ctx.samples = _samples([_job("7", types=())])
+  monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
+  visits, gaps = checks.visit_plan(ctx)
+  by_view = {v.view: v for v in visits}
+  assert by_view["jobDetail"].path == "/machine/job/7/"
+  assert by_view["typeDetail"].path == "/machine/job/6/cpu/"
+  assert not [g for g in gaps if g.covers == ["typeDetail"]]
+
+
 def test_type_detail_skip_names_the_sampled_jids(tmp_path, monkeypatch):
   from site_smoke.config import Secrets
 
-  ctx = make_ctx(tmp_path, secrets=Secrets(operator_key="k" * 64))
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(operator_key="k" * 64),
+    adapter_factory=lambda: QueryAdapter({}),
+  )
   ctx.samples = _samples([_job("7", types=()), _job("8", types=())])
   monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
   _, gaps = checks.visit_plan(ctx)
