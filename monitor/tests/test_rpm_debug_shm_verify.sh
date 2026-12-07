@@ -10,8 +10,20 @@ prepare="${ROOT}/scripts/prepare_rpmbuild_dirs.sh"
 test -x "${verify}" \
   || { echo "rpm_debug_shm_verify.sh must be executable" >&2; exit 1; }
 
+tmpdir="$(mktemp -d /tmp/hps_rpm_debug_verify.XXXXXX)"
+cleanup() { rm -rf "${tmpdir}"; }
+trap cleanup EXIT
+
+# Whole-script runs write a correctness summary; a stand-in workspace that shares the real
+# venv keeps a missed REPORT_DIR out of the node's real test_runs/monitor.
+ws_stub="${tmpdir}/ws"
+mkdir -p "${ws_stub}"
+ln -s "$(bash -c '. "$1"; resolve_workspace_root "$2"' _ "${verify}" "${ROOT}")/.venv" \
+  "${ws_stub}/.venv"
+
 # Missing stash + missing BUILD → clear stash error (not sole BUILD-tree dependency).
 err="$(RPM_TOPDIR=/tmp/hps_missing_rpmbuild DIST_TOP=hpcperfstats-3.0 MONITOR_DIR="${ROOT}" \
+  WORKSPACE_ROOT="${ws_stub}" REPORT_DIR="${tmpdir}/reports" \
   SKIP_INSTALL=1 SKIP_SHM_LS=1 WAIT_FULL_SECONDS=0 bash "${verify}" 2>&1)" || true
 echo "${err}" | grep -Fe 'debug-verify stash missing' >/dev/null \
   || { echo "expected debug-verify stash missing error, got: ${err}" >&2; exit 1; }
@@ -19,14 +31,12 @@ echo "${err}" | grep -Fe 'RPM build tree missing' >/dev/null \
   && { echo "must not hard-require BUILD/.build-static: ${err}" >&2; exit 1; }
 
 # Present stash + absent BUILD → past capabilities gate (Using stashed ...); may fail later on shm.
-tmpdir="$(mktemp -d /tmp/hps_rpm_debug_verify.XXXXXX)"
-cleanup() { rm -rf "${tmpdir}"; }
-trap cleanup EXIT
 mkdir -p "${tmpdir}/debug-verify" "${tmpdir}/RPMS/aarch64"
 printf '%s\n' '{"capability_slug":"fixture-slug","tier":"slowtier1"}' \
   > "${tmpdir}/debug-verify/monitor-build-capabilities.json"
 touch "${tmpdir}/RPMS/aarch64/hpcperfstatsd-3.0-6.el10.aarch64.rpm"
 stash_out="$(RPM_TOPDIR="${tmpdir}" DIST_TOP=hpcperfstats-3.0 MONITOR_DIR="${ROOT}" \
+  WORKSPACE_ROOT="${ws_stub}" REPORT_DIR="${tmpdir}/reports" \
   SKIP_INSTALL=1 SKIP_SHM_LS=1 WAIT_FULL_SECONDS=0 bash "${verify}" 2>&1)" || true
 echo "${stash_out}" | grep -Fe 'Using stashed capabilities' >/dev/null \
   || { echo "expected Using stashed capabilities with present stash, got: ${stash_out}" >&2; exit 1; }
@@ -34,6 +44,12 @@ echo "${stash_out}" | grep -Fe 'RPM build tree missing' >/dev/null \
   && { echo "stash path must not require BUILD tree: ${stash_out}" >&2; exit 1; }
 echo "${stash_out}" | grep -Fe 'debug-verify stash missing' >/dev/null \
   && { echo "must not report stash missing when stash exists: ${stash_out}" >&2; exit 1; }
+ls "${ws_stub}"/test_runs/monitor/correctness_* >/dev/null 2>&1 \
+  && { echo "whole-script runs must not write summaries to the default report dir" >&2; exit 1; }
+ls "${tmpdir}"/reports/correctness_*_unknown_*.json >/dev/null 2>&1 \
+  || { echo "stash-missing run must write its summary to REPORT_DIR" >&2; exit 1; }
+ls "${tmpdir}"/reports/correctness_*_fixture-slug_*.json >/dev/null 2>&1 \
+  || { echo "stashed-caps run must write its summary to REPORT_DIR" >&2; exit 1; }
 
 grep -q 'debug-verify' "${verify}" \
   || { echo "rpm_debug_shm_verify.sh must reference debug-verify stash" >&2; exit 1; }
