@@ -121,7 +121,9 @@ def test_devplot_hover_uses_html_with_separators():
   assert "@_hover_time" in hover.tooltips
   assert "@MBW_CHANNEL_0_plain" in hover.tooltips
   assert hover.formatters == {}
-  assert len(hover.renderers) == 2
+  assert len(hover.renderers) == 1
+  hosts = hover.renderers[0].data_source.data["host"]
+  assert sorted(hosts) == ["h1", "h2"]
 
 
 def test_roofline_job_hover_uses_html_with_separators():

@@ -304,6 +304,7 @@ def test_counts_from_temp_tree(tmp_path):
       "day": "2026-01-02",
       "raw_on_disk": 1,
       "verified_pending": 1,
+      "raw_unchecked": 0,
       "sample": [str(raw)],
     }
   ]
@@ -584,6 +585,53 @@ def test_manifest_budget_counts_unchecked_days(tmp_path, monkeypatch):
   assert out["budget_exhausted"] == "bytes"
   assert (out["done_checked"], out["done_unchecked"]) == (1, 3)
   assert out["done_days"][-1] == "2026-02-03"
+
+
+def _open_day_with_verified(archive, kept: int, gone: int) -> list[Path]:
+  """Write an open 2026-02-04 manifest: verified raw kept on disk / gone."""
+  raw = [archive / "h1.cluster" / f"177016320{i}" for i in range(kept + gone)]
+  for path in raw[:kept]:
+    touch(path)
+  entries = {str(p): {"path": str(p), "status": "verified"} for p in raw}
+  entries["/r/deleted"] = {"status": "verified", "deleted": True}
+  write_json(
+    archive / ".sync_timedb_day_raw_removal" / "2026-02-04.json",
+    {"phase": "verification_complete", "entries": entries},
+  )
+  return raw
+
+
+def _not_done_row(out, day="2026-02-04"):
+  return next(r for r in out["not_done"] if r["day"] == day)
+
+
+def test_not_done_row_counts_verified_raw_still_on_disk(tmp_path):
+  """Stale verified entries whose raw is gone are not raw on disk.
+
+  Production 2026-12-06: day-raw-removal manifests on hpcperfstats01/02/04
+  held thousands of verified, not deleted entries whose raw was gone.
+  """
+  archive, _daily = healthy_tree(tmp_path)
+  _open_day_with_verified(archive, kept=1, gone=2)
+  out = cf.collect_manifests(str(archive))
+  row = _not_done_row(out)
+  assert (row["verified_pending"], row["verified_on_disk"]) == (3, 1)
+  assert out["budget_exhausted"] is None
+  assert _not_done_row(out, "2026-11-29")["verified_on_disk"] == 0
+  jsonschema.validate(collect_tree(tmp_path), SCHEMA)
+
+
+def test_not_done_verified_on_disk_is_none_past_the_stat_budget(
+  tmp_path, monkeypatch
+):
+  archive, _daily = healthy_tree(tmp_path)
+  _open_day_with_verified(archive, kept=2, gone=0)
+  monkeypatch.setattr(cf, "MANIFEST_STAT_BUDGET", 1)
+  out = cf.collect_manifests(str(archive))
+  row = _not_done_row(out)
+  assert row["verified_pending"] == 2
+  assert row["verified_on_disk"] is None
+  assert out["budget_exhausted"] == "stat"
 
 
 def test_zstd_row_parses_bundled_and_long_flags():

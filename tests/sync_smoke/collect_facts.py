@@ -630,6 +630,27 @@ def collect_dead_letters(archive_dir: str | None, now: float) -> dict:
   return out
 
 
+def _entry_raw_path(key: str, entry: dict, archive_dir: str) -> str:
+  """Return a manifest entry's raw path, relative paths under the archive.
+
+  Args:
+    key (str): Manifest ``entries`` key.
+    entry (dict): The entry; its ``path`` wins over the key.
+    archive_dir (str): Archive directory for relative paths.
+
+  Returns:
+    str: Absolute raw path.
+
+  Examples:
+    >>> _entry_raw_path("h1/1", {}, "/a")
+    '/a/h1/1'
+    >>> _entry_raw_path("x", {"path": "/r/1"}, "/a")
+    '/r/1'
+  """
+  raw = str(entry.get("path") or key)
+  return raw if os.path.isabs(raw) else os.path.join(archive_dir, raw)
+
+
 def _manifest_phase(path: str, size: int) -> tuple[str | None, Any]:
   """Return a manifest's top-level ``phase`` and, when small, its document.
 
@@ -673,18 +694,21 @@ def collect_manifests(archive_dir: str | None) -> dict:
   ``MANIFEST_TIME_BUDGET_S``; days past the budget are counted in
   ``done_unchecked``. An entry counts as raw on disk when its path still
   exists and its status is not quarantine-terminal; ``verified_pending``
-  counts verified entries not marked deleted.
+  counts verified entries not marked deleted. Open days are stat-checked
+  first, sharing the stat and time budgets: ``verified_on_disk`` counts
+  their verified, not deleted entries whose raw path still exists.
 
   Args:
     archive_dir (str | None): Archive directory.
 
   Returns:
     dict: ``present``, ``count``, ``by_phase``, ``not_done`` (day, phase,
-    mtime, ``verified_pending`` or None past the parse budget; capped),
+    mtime, ``verified_pending`` or None past the parse budget,
+    ``verified_on_disk`` or None past any budget; capped),
     ``done_days`` (every phase=done day),
     ``done_checked``, ``done_unchecked``,
-    ``done_raw_on_disk`` (day, raw_on_disk, verified_pending, sample;
-    capped), ``budget_exhausted``; or ``skipped``.
+    ``done_raw_on_disk`` (day, raw_on_disk, verified_pending,
+    raw_unchecked = entries past the stat budget, sample; capped), ``budget_exhausted``; or ``skipped``.
 
   Examples:
     >>> collect_manifests(None)
@@ -720,6 +744,8 @@ def collect_manifests(archive_dir: str | None) -> dict:
   done = []
   not_done = []
   parse_left = MANIFEST_PARSE_BUDGET_BYTES
+  stat_left = MANIFEST_STAT_BUDGET
+  deadline = time.monotonic() + MANIFEST_TIME_BUDGET_S
   for day, path, size, mtime in rows:
     out["count"] += 1
     try:
@@ -745,28 +771,38 @@ def collect_manifests(archive_dir: str | None) -> dict:
       parse_left -= size
       doc, _reason = _load_json_capped(path, MANIFEST_FULL_PARSE_MAX_BYTES)
     entries = doc.get("entries") if isinstance(doc, dict) else None
+    pending = on_disk = None
+    if isinstance(entries, dict):
+      pending = on_disk = 0
+      for raw_key, e in entries.items():
+        if not (
+          isinstance(e, dict)
+          and e.get("status") == "verified"
+          and e.get("deleted") is not True
+        ):
+          continue
+        pending += 1
+        if out["budget_exhausted"] is None:
+          if time.monotonic() > deadline:
+            out["budget_exhausted"] = "time"
+          elif stat_left <= 0:
+            out["budget_exhausted"] = "stat"
+        if out["budget_exhausted"] is not None:
+          on_disk = None
+        elif on_disk is not None:
+          stat_left -= 1
+          on_disk += os.path.lexists(_entry_raw_path(raw_key, e, archive_dir))
     not_done.append(
       {
         "day": day,
         "phase": key,
         "mtime": mtime,
-        "verified_pending": (
-          sum(
-            1
-            for e in entries.values()
-            if isinstance(e, dict)
-            and e.get("status") == "verified"
-            and e.get("deleted") is not True
-          )
-          if isinstance(entries, dict)
-          else None
-        ),
+        "verified_pending": pending,
+        "verified_on_disk": on_disk,
       }
     )
   out["not_done"], out["not_done_truncated"] = _capped(not_done)
   out["done_days"] = sorted(d for d, _p, _s, _doc in done)
-  stat_left = MANIFEST_STAT_BUDGET
-  deadline = time.monotonic() + MANIFEST_TIME_BUDGET_S
   flagged = []
   for day, path, size, doc in done:
     if out["budget_exhausted"] is None:
@@ -790,6 +826,7 @@ def collect_manifests(archive_dir: str | None) -> dict:
       continue
     raw_on_disk = 0
     pending = 0
+    unchecked = 0
     sample = []
     for key, entry in entries.items():
       if not isinstance(entry, dict):
@@ -797,11 +834,12 @@ def collect_manifests(archive_dir: str | None) -> dict:
       status = str(entry.get("status") or "")
       if status == "verified" and entry.get("deleted") is not True:
         pending += 1
-      if status in QUARANTINE_TERMINAL_STATUSES or stat_left <= 0:
+      if status in QUARANTINE_TERMINAL_STATUSES:
         continue
-      raw = str(entry.get("path") or key)
-      if not os.path.isabs(raw):
-        raw = os.path.join(archive_dir, raw)
+      if stat_left <= 0:
+        unchecked += 1
+        continue
+      raw = _entry_raw_path(key, entry, archive_dir)
       stat_left -= 1
       if os.path.lexists(raw):
         raw_on_disk += 1
@@ -814,6 +852,7 @@ def collect_manifests(archive_dir: str | None) -> dict:
           "day": day,
           "raw_on_disk": raw_on_disk,
           "verified_pending": pending,
+          "raw_unchecked": unchecked,
           "sample": sample,
         }
       )

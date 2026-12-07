@@ -329,6 +329,49 @@ def _entry_fingerprint(entry: dict[str, Any]) -> dict[str, int] | None:
   return {"mtime": int(entry["mtime"]), "size": int(entry["size"])}
 
 
+def mark_absent_verified_entries_deleted(entries: dict[str, Any]) -> int:
+  """
+  Record verified, not-deleted entries whose raw path is gone as deleted.
+
+  Bookkeeping for a day being finalized to ``phase=done`` (DE-24 close and
+  the tar-drop finish): the same ``already_absent`` marking as
+  ``apply_batch_delete``, keyed by the manifest path. An entry whose raw
+  still exists (``os.path.lexists``) is never touched, and nothing is
+  deleted from disk.
+
+  Args:
+    entries (dict[str, Any]): Manifest ``entries`` (raw path -> entry
+      dict), updated in place; non-dict entries are skipped.
+
+  Returns:
+    int: Number of entries newly marked deleted.
+
+  Examples:
+    >>> entries = {
+    ...   "/nonexistent/c001/1767355200": {"status": "verified"},
+    ...   "/": {"status": "verified"},
+    ... }
+    >>> mark_absent_verified_entries_deleted(entries)
+    1
+    >>> entries["/nonexistent/c001/1767355200"]["delete_reason"]
+    'already_absent'
+    >>> "deleted" in entries["/"]
+    False
+  """
+  marked = 0
+  for path, entry in entries.items():
+    if (
+      isinstance(entry, dict)
+      and entry.get("status") == "verified"
+      and not entry.get("deleted")
+      and not os.path.lexists(path)
+    ):
+      entry["deleted"] = True
+      entry["delete_reason"] = "already_absent"
+      marked += 1
+  return marked
+
+
 class _DayRawRemovalState:
   """
   Per-calendar-day verify/delete state backed by a JSON manifest.
@@ -941,6 +984,7 @@ class _DayRawRemovalState:
       if self._manifest.get("phase") != PHASE_DONE:
         self._manifest["phase"] = PHASE_DONE
         self._manifest["completed_at"] = time.time()
+      mark_absent_verified_entries_deleted(self._manifest.get("entries", {}))
       _manifest_snap = copy.deepcopy(self._manifest)
     _save_manifest(self._manifest_path, _manifest_snap)
     if self.log_fn:

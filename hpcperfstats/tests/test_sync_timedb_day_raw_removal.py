@@ -1561,6 +1561,45 @@ def test_try_finish_tar_drop_manifest_done_stale_accrual(tmp_path, monkeypatch):
   assert not os.path.isfile(tar_path)
 
 
+def test_try_finish_tar_drop_marks_absent_verified_raw_deleted(
+  tmp_path, monkeypatch
+):
+  """Tar drop to done: verified entries whose raw is gone become deleted.
+
+  Production 2026-12-06: done days kept thousands of verified, not deleted
+  entries tagged sealed_copy_unproven whose raw files were already gone.
+  """
+  day = datetime(2022, 5, 27)
+  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
+  tar_path, zst = _seal_day(tmp_path, seg, day)
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  with state._lock:
+    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+    state._manifest["entries"] = {
+      str(seg): {
+        "status": "verified",
+        "delete_deferred": "sealed_copy_unproven",
+      }
+    }
+    _save_manifest(state._manifest_path, state._manifest)
+  seg.unlink()
+  monkeypatch.setattr(
+    state,
+    "_build_remaining_raw_for_daily_tar",
+    lambda: {str(zst): [str(seg)]},
+  )
+  assert coord.try_finish_tar_drop_if_ready(tar_path)
+  assert not os.path.isfile(tar_path)
+  manifest_path = day_removal_manifest_path(str(tmp_path), day.date())
+  with open(manifest_path, encoding="utf-8") as fh:
+    saved = json.load(fh)
+  assert saved["phase"] == PHASE_DONE
+  entry = saved["entries"][str(seg)]
+  assert entry["deleted"] is True
+  assert entry["delete_reason"] == "already_absent"
+
+
 def test_done_manifest_with_verified_raw_on_disk_reopens_on_load(tmp_path):
   """A done manifest whose verified raw is still on disk reopens on load
   and the next delete pass removes the raw."""

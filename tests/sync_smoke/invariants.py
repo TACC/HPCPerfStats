@@ -175,6 +175,12 @@ def check_manifest_done_raw(
 ) -> list[Finding]:
   """Fail when a phase=done manifest still has raw on disk or undeleted.
 
+  A verified entry not marked deleted fails only while its raw may still
+  exist: the day has raw on disk, or entries past the collector's stat
+  budget (``raw_unchecked``; absent in older facts counts as unchecked).
+  Verified entries whose raw is proven gone are stale bookkeeping and
+  reported as info (``stale_entries``).
+
   Args:
     facts (dict): Facts document.
     ctx (InvariantContext): Unused; every check takes it.
@@ -190,7 +196,15 @@ def check_manifest_done_raw(
   sec, why = _section(facts, "manifests")
   if sec is None:
     return [_finding(name, "skipped", why)]
-  rows = sec.get("done_raw_on_disk") or []
+  flagged = sec.get("done_raw_on_disk") or []
+  rows = [
+    r
+    for r in flagged
+    if r.get("raw_on_disk")
+    or (r.get("verified_pending") and r.get("raw_unchecked", 1))
+  ]
+  stale = sum(r.get("verified_pending") or 0 for r in flagged if r not in rows)
+  note = f"; {stale} stale verified entries with raw gone" if stale else ""
   if rows:
     days = [r["day"] for r in rows][:SAMPLE_MAX]
     return [
@@ -198,7 +212,7 @@ def check_manifest_done_raw(
         name,
         "fail",
         f"{len(rows)} phase=done day(s) still have raw on disk or verified "
-        f"entries not deleted: {', '.join(days)}",
+        f"entries not proven gone: {', '.join(days)}{note}",
         expected="phase=done days hold no raw on disk",
         actual=rows[:SAMPLE_MAX],
       )
@@ -209,7 +223,14 @@ def check_manifest_done_raw(
     reason = "no phase=done manifest" if not unchecked else "budget exhausted"
     return [_finding(name, "n/a", f"nothing checked: {reason}")]
   extra = f"; {unchecked} older day(s) past the budget" if unchecked else ""
-  return [_finding(name, "info", f"{checked} phase=done day(s) clean{extra}")]
+  return [
+    _finding(
+      name,
+      "info",
+      f"{checked} phase=done day(s) clean{extra}{note}",
+      actual={"stale_entries": stale} if stale else None,
+    )
+  ]
 
 
 def check_verified_raw_stuck(
@@ -219,11 +240,14 @@ def check_verified_raw_stuck(
 
   A day whose raw removal manifest lists verified entries not yet deleted
   should delete them on its next day_close pass. The same or a larger
-  count at the previous tier means the day is stuck (hpcperfstats02
-  2026-10-19: 1507 verified raw files kept while the day lost every seal
-  slot). Fails when the oldest such day is stuck, since seal slots go to
-  the oldest waiting day first; warns when only newer days are, as they
-  can wait behind it.
+  count of that raw still on disk at the previous tier means the day is
+  stuck (hpcperfstats02 2026-10-19: 1507 verified raw files kept while
+  the day lost every seal slot). Fails when the oldest such day is stuck,
+  since seal slots go to the oldest waiting day first; warns when only
+  newer days are, as they can wait behind it. Raw on disk is
+  ``verified_on_disk``, or ``verified_pending`` when the collector's stat
+  budget ran out; entries whose raw is already gone are stale bookkeeping
+  and reported as info (``stale_entries``).
 
   Args:
     facts (dict): Facts document.
@@ -242,27 +266,40 @@ def check_verified_raw_stuck(
     return [_finding(name, "skipped", why)]
   now = float(facts.get("collected_at") or 0.0)
   min_age = _min_age_h(facts)
-  pending = {
-    r["day"]: r["verified_pending"]
+  rows = [
+    r
     for r in sec.get("not_done") or []
     if r.get("verified_pending") and _day_age_eligible(r["day"], now, min_age)
-  }
+  ]
+  pending = {r["day"]: _on_disk(r) for r in rows if _on_disk(r)}
+  stale = sum(
+    r["verified_pending"] - r["verified_on_disk"]
+    for r in rows
+    if r.get("verified_on_disk") is not None
+  )
+  note = f"; {stale} stale verified entries with raw gone" if stale else ""
+  stale_actual = {"stale_entries": stale} if stale else None
   if not pending:
-    return [_finding(name, "info", "no age-eligible day holds verified raw")]
+    return [
+      _finding(
+        name,
+        "info",
+        f"no age-eligible day holds verified raw on disk{note}",
+        actual=stale_actual,
+      )
+    ]
   if ctx.prev_facts is None:
     return [
       _finding(
         name,
         "n/a",
-        f"{len(pending)} day(s) hold verified raw; no previous tier",
+        f"{len(pending)} day(s) hold verified raw; no previous tier{note}",
       )
     ]
   prev, why = _section(ctx.prev_facts, "manifests")
   if prev is None:
     return [_finding(name, "skipped", f"previous tier {why}")]
-  before = {
-    r["day"]: r.get("verified_pending") for r in prev.get("not_done") or []
-  }
+  before = {r["day"]: _on_disk(r) for r in prev.get("not_done") or []}
   stuck = {
     d: n
     for d, n in pending.items()
@@ -275,16 +312,42 @@ def check_verified_raw_stuck(
         name,
         "fail" if min(pending) in stuck else "warn",
         f"{len(stuck)} age-eligible day(s) kept their verified raw since "
-        f"the previous tier: {', '.join(f'{d} ({stuck[d]})' for d in days)}",
+        f"the previous tier: {', '.join(f'{d} ({stuck[d]})' for d in days)}"
+        f"{note}",
         expected="verified raw deleted by the next day_close pass",
         actual={d: {"now": stuck[d], "before": before[d]} for d in days},
       )
     ]
   return [
     _finding(
-      name, "info", f"{len(pending)} day(s) with verified raw, all shrinking"
+      name,
+      "info",
+      f"{len(pending)} day(s) with verified raw, all shrinking{note}",
+      actual=stale_actual,
     )
   ]
+
+
+def _on_disk(row: dict) -> int | None:
+  """Return a not_done row's verified raw still on disk.
+
+  Falls back to the manifest count when the collector's stat budget ran
+  out (``verified_on_disk`` is None).
+
+  Args:
+    row (dict): One ``manifests.not_done`` row.
+
+  Returns:
+    int | None: Verified raw on disk, else ``verified_pending``.
+
+  Examples:
+    >>> _on_disk({"verified_pending": 3, "verified_on_disk": 1})
+    1
+    >>> _on_disk({"verified_pending": 3, "verified_on_disk": None})
+    3
+  """
+  n = row.get("verified_on_disk")
+  return row.get("verified_pending") if n is None else n
 
 
 def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:

@@ -3247,8 +3247,13 @@ def _run_day_close_job(
       f"{day_token}.json",
     )
     if archive_data_dir and _sealed_only_day_manifest_open(manifest):
+      from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+        mark_absent_verified_entries_deleted,
+      )
+
       doc = load_persistence_document(manifest, "day_raw_removal")
       doc.update(phase="done", completed_at=time.time())
+      mark_absent_verified_entries_deleted(doc.get("entries") or {})
       save_persistence_document(manifest, "day_raw_removal", doc)
       _log(
         f"queue_orchestrator day_close manifest closed day={day_token} "

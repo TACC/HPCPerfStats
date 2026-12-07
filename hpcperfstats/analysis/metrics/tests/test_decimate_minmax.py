@@ -217,16 +217,20 @@ def test_devplot_decimates_each_host_and_aligns_hover():
   dp = DevPlot(series, hosts)
   dp.hc = dict.fromkeys(hosts, "#000000")
   fig = dp.plot_metric("cpu", "%")
-  sources = {
-    id(r.data_source): r.data_source
+  sources = [
+    r.data_source
     for r in fig.renderers
     if isinstance(getattr(r, "data_source", None), ColumnDataSource)
-    and "cpu" in r.data_source.data
-  }
-  assert len(sources) == 2
-  for src in sources.values():
-    n = len(src.data["cpu"])
-    assert 0 < n <= PLOT_MAX_POINTS_PER_HOST
-    assert len(src.data["time"]) == n
-    assert len(src.data["cpu_plain"]) == n
-    assert len(set(src.data["host"])) == 1
+  ]
+  line = next(s for s in sources if "xs" in s.data)
+  scatter = next(s for s in sources if "cpu" in s.data)
+  assert len(line.data["ys"]) == 2
+  for xs, ys in zip(line.data["xs"], line.data["ys"], strict=True):
+    assert 0 < len(ys) <= PLOT_MAX_POINTS_PER_HOST
+    assert len(xs) == len(ys)
+  n = len(scatter.data["cpu"])
+  assert 0 < n <= 2 * PLOT_MAX_POINTS_PER_HOST
+  assert len(scatter.data["time"]) == n
+  assert len(scatter.data["cpu_plain"]) == n
+  for h in hosts:
+    assert 0 < list(scatter.data["host"]).count(h) <= PLOT_MAX_POINTS_PER_HOST

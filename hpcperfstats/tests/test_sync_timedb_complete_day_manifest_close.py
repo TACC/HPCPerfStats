@@ -198,3 +198,71 @@ def test_job_entry_completeness_check_logs_stage_enter_first(
   )
   monkeypatch.setattr(qo.jr, "day_close_is_complete", _check)
   assert _run(daily, tmp_path, day, lines) == "complete"
+
+
+def _close_complete_day(tmp_path, monkeypatch, day, entries):
+  daily, manifest = _zst_only_day_with_open_manifest(
+    tmp_path, day, "verification_complete"
+  )
+  doc = json.loads(manifest.read_text())
+  doc["entries"] = entries
+  manifest.write_text(json.dumps(doc))
+  monkeypatch.setattr(
+    qo, "_day_close_live_ingest_or_populate", lambda *a, **k: False
+  )
+  monkeypatch.setattr(qo.jr, "day_close_is_complete", lambda *a, **k: True)
+  assert _run(daily, tmp_path, day) == "complete"
+  assert _phase(manifest) == "done"
+  return json.loads(manifest.read_text())["entries"]
+
+
+def _unproven(*paths):
+  return {
+    str(p): {"status": "verified", "delete_deferred": "sealed_copy_unproven"}
+    for p in paths
+  }
+
+
+def _verified_pending(entries):
+  return sum(
+    1
+    for e in entries.values()
+    if e.get("status") == "verified" and not e.get("deleted")
+  )
+
+
+def test_complete_day_close_marks_absent_verified_raw_deleted(
+  tmp_path, monkeypatch
+):
+  """DE-24 close: verified entries whose raw is gone become deleted.
+
+  Production 2026-12-06: done zst-only days on hpcperfstats01/02/04 held
+  thousands of verified, not deleted entries tagged sealed_copy_unproven
+  whose raw files were all gone from disk.
+  """
+  gone = [tmp_path / "h" / f"158054{i}00" for i in range(3)]
+  after = _close_complete_day(
+    tmp_path, monkeypatch, "2020-02-04", _unproven(*gone)
+  )
+  assert _verified_pending(after) == 0
+  for path in gone:
+    assert after[str(path)]["deleted"] is True
+    assert after[str(path)]["delete_reason"] == "already_absent"
+
+
+def test_complete_day_close_leaves_verified_raw_on_disk_untouched(
+  tmp_path, monkeypatch
+):
+  """Bookkeeping only: an entry whose raw still exists stays verified."""
+  kept = tmp_path / "h" / "1580860800"
+  kept.parent.mkdir()
+  kept.write_text("raw")
+  gone = tmp_path / "h" / "1580864400"
+  after = _close_complete_day(
+    tmp_path, monkeypatch, "2020-02-05", _unproven(kept, gone)
+  )
+  assert kept.is_file()
+  assert "deleted" not in after[str(kept)]
+  assert after[str(kept)]["status"] == "verified"
+  assert after[str(gone)]["delete_reason"] == "already_absent"
+  assert _verified_pending(after) == 1

@@ -194,7 +194,8 @@
                   "day": {"$ref": "#/$defs/day"},
                   "phase": {"type": "string"},
                   "mtime": {"type": "number"},
-                  "verified_pending": {"type": ["integer", "null"], "description": "verified raw entries not yet deleted; null past the parse budget"}
+                  "verified_pending": {"type": ["integer", "null"], "description": "verified raw entries not yet deleted; null past the parse budget"},
+                  "verified_on_disk": {"type": ["integer", "null"], "description": "verified, not deleted entries whose raw path still exists; null past the parse, stat or time budget"}
                 }
               }
             },
@@ -206,12 +207,13 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["day", "raw_on_disk", "verified_pending", "sample"],
+                "required": ["day", "raw_on_disk", "verified_pending", "raw_unchecked", "sample"],
                 "additionalProperties": false,
                 "properties": {
                   "day": {"$ref": "#/$defs/day"},
                   "raw_on_disk": {"type": "integer", "description": "entry paths still on disk (quarantine and active-segment statuses excluded)"},
                   "verified_pending": {"type": "integer", "description": "verified entries not marked deleted"},
+                  "raw_unchecked": {"type": "integer", "description": "non-quarantine entries not stat-checked because the stat budget ran out"},
                   "sample": {"type": "array", "items": {"type": "string"}, "maxItems": 5}
                 }
               }

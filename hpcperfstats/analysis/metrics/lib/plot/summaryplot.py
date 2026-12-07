@@ -34,10 +34,9 @@ from typing import Any
 
 import numpy as np
 from bokeh.layouts import gridplot
-from bokeh.models import ColumnDataSource, HoverTool, Range1d
+from bokeh.models import Range1d
 from bokeh.palettes import d3
 from bokeh.plotting import figure
-from bokeh.transform import factor_cmap
 
 from hpcperfstats.analysis.metrics.lib.beegfs_metadata_iops_events import (
   BEEGFS_METADATA_IOPS_EVENTS,
@@ -56,12 +55,8 @@ from hpcperfstats.analysis.metrics.lib.gen.cpu_fp_events import (
 )
 from hpcperfstats.analysis.metrics.lib.gen.imc_cas_bw import DDR_CAS_GIB
 from hpcperfstats.analysis.metrics.lib.gen.utils import (
-  PLOT_MAX_POINTS_PER_HOST,
-  decimate_minmax,
-  hover_plain_columns,
   non_degenerate_y_range_for_series,
   set_linear_axes_plain_numeric,
-  timestamps_as_cluster_naive,
   tz_aware_bokeh_tick_formatter,
 )
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
@@ -74,8 +69,8 @@ from hpcperfstats.analysis.metrics.lib.plot import MSG_NO_METRIC_DATA
 from hpcperfstats.analysis.metrics.lib.plot.bokeh_job_detail_help_marker import (
   add_job_detail_bokeh_help_marker,
 )
-from hpcperfstats.analysis.metrics.lib.plot.hover_html import (
-  hover_tooltip_html_host_time_value,
+from hpcperfstats.analysis.metrics.lib.plot.host_series_glyphs import (
+  add_host_lines_and_scatter,
 )
 from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions import (
   SENTINEL_GAP_HELP,
@@ -929,11 +924,9 @@ class SummaryPlot:
     """
     Create one Bokeh figure with continuous per-host lines and scatter hits.
 
-    Uses one multi_line glyph plus one scatter (HoverTool on data) and a
-    separate HoverTool on a small "?" marker for metric documentation. Each
-    host series is decimated with ``decimate_minmax`` to at most
-    ``PLOT_MAX_POINTS_PER_HOST`` points before it reaches Bokeh, and hover
-    strings are built for kept points only.
+    Uses one multi_line glyph plus one scatter (HoverTool on data) from
+    ``add_host_lines_and_scatter`` and a separate HoverTool on a small "?"
+    marker for metric documentation.
 
     Args:
       frame (SeriesFrame): Series frame holding ``metric``.
@@ -951,11 +944,9 @@ class SummaryPlot:
     """
     s = time.time()
     with _profile_phase("plot_series"):
-      values = np.asarray(frame.columns[metric], dtype=np.float64)
-      host_names = np.array(frame.host_names(), dtype=object)
-      times_local = timestamps_as_cluster_naive(frame.time_us)
       y_range_start, y_range_end = non_degenerate_y_range_for_series(
-        values, y_range_end=y_range_end
+        np.asarray(frame.columns[metric], dtype=np.float64),
+        y_range_end=y_range_end,
       )
 
     label_text = (label or "").strip() or metric
@@ -978,77 +969,8 @@ class SummaryPlot:
     set_linear_axes_plain_numeric(plot)
     plot.xaxis.formatter = tz_aware_bokeh_tick_formatter()
 
-    # Kept NaN samples stay in the line so multi_line breaks at gaps; the
-    # scatter shows the same kept rows without NaN.
-    shown = np.zeros(values.size, dtype=bool)
-    kept_by_host: dict[str, np.ndarray] = {}
-    ids_by_host: dict[str, list[int]] = {}
-    for host_id, name in enumerate(frame.hosts):
-      ids_by_host.setdefault(str(name), []).append(host_id)
-    with _profile_phase("plot_series"):
-      for host_key, ids in ids_by_host.items():
-        sel = np.flatnonzero(np.isin(frame.host_id, ids))
-        if sel.size == 0:
-          continue
-        order = sel[np.argsort(frame.time_us[sel], kind="stable")]
-        kept = order[
-          decimate_minmax(
-            frame.time_us[order], values[order], PLOT_MAX_POINTS_PER_HOST
-          )
-        ]
-        kept_by_host[host_key] = kept
-        shown[kept] = True
-
-    xs_list = []
-    ys_list = []
-    colors_list = []
-    for h in self.host_list:
-      kept = kept_by_host.get(str(h))
-      xs_list.append([] if kept is None else times_local[kept])
-      ys_list.append([] if kept is None else values[kept])
-      colors_list.append(self.hc[h])
-
-    line_source = ColumnDataSource(
-      data={"xs": xs_list, "ys": ys_list, "line_color": colors_list}
-    )
-    plot.multi_line(
-      xs="xs",
-      ys="ys",
-      line_color="line_color",
-      source=line_source,
-      line_width=1.5,
-    )
-
-    with _profile_phase("plot_series"):
-      keep = shown & ~np.isnan(values)
-      order = np.lexsort((frame.time_us[keep], host_names[keep].astype(str)))
-      idx = np.nonzero(keep)[0][order]
-      scatter_data: dict[str, Any] = {
-        "host": host_names[idx],
-        "time": times_local[idx],
-        metric: values[idx],
-      }
-      scatter_data.update(
-        hover_plain_columns(times_local[idx], {metric: values[idx]})
-      )
-    scatter_source = ColumnDataSource(data=scatter_data)
-    factors = [str(h) for h in self.host_list]
-    palette = _cycled_d3_category20_palette(len(factors))
-    scatter = plot.scatter(
-      x="time",
-      y=metric,
-      source=scatter_source,
-      size=4,
-      marker="circle",
-      color=factor_cmap("host", palette=palette, factors=factors),
-      alpha=0.9,
-    )
-
-    plot.add_tools(
-      HoverTool(
-        tooltips=hover_tooltip_html_host_time_value(label_text, metric),
-        renderers=[scatter],
-      )
+    add_host_lines_and_scatter(
+      plot, frame, metric, self.host_list, self.hc, label_text
     )
     if variable_description is not None:
       doc_text = variable_description

@@ -28,6 +28,7 @@ from hpcperfstats.tests.test_sync_smoke_collect_facts import (
 # sync_smoke and site_smoke resolve only after sync_smoke_import (imported
 # by the collector test module) put tests/ on sys.path.
 from site_smoke.finding import ID_PATTERN
+from sync_smoke import collect_facts as cf
 from sync_smoke import invariants as inv
 # isort: on
 
@@ -254,10 +255,14 @@ def test_invariant_fires_on_crafted_tree(healthy, name):
   assert others == []
 
 
-def _verified_manifest(root, n):
-  entries = {
-    f"/r/{i}": {"path": f"/r/{i}", "status": "verified"} for i in range(n)
-  }
+def _verified_manifest(root, n, on_disk=True):
+  raw = [root / "archive" / "h1.cluster" / f"176722570{i}" for i in range(n)]
+  for path in raw:
+    if on_disk:
+      touch(path)
+    elif path.exists():
+      path.unlink()
+  entries = {str(p): {"path": str(p), "status": "verified"} for p in raw}
   write_json(
     root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
     {"phase": "verification_complete", "entries": entries},
@@ -279,11 +284,12 @@ def test_verified_raw_stuck_passes_when_the_count_falls(healthy):
 def test_verified_raw_stuck_warns_when_only_a_newer_day_waits(healthy):
   _verified_manifest(healthy, 3)
   newer = healthy / "archive" / ".sync_timedb_day_raw_removal"
+  raw = str(touch(healthy / "archive" / "h1.cluster" / "1767312000"))
   write_json(
     newer / "2026-01-02.json",
     {
       "phase": "verification_complete",
-      "entries": {"/r/x": {"path": "/r/x", "status": "verified"}},
+      "entries": {raw: {"path": raw, "status": "verified"}},
     },
   )
   prev = collect_tree(healthy)
@@ -291,6 +297,87 @@ def test_verified_raw_stuck_warns_when_only_a_newer_day_waits(healthy):
   ctx = inv.InvariantContext(prev_facts=prev)
   findings = inv.check_invariants(collect_tree(healthy), ctx)
   assert _severity(findings, "VERIFIED-RAW-STUCK") == "warn"
+
+
+def test_verified_raw_stuck_reports_stale_entries_with_raw_gone_as_info(
+  healthy,
+):
+  """Verified entries whose raw is gone are stale bookkeeping, not stuck.
+
+  Production 2026-12-06: manifests on hpcperfstats01/02/04 kept thousands
+  of verified, not deleted entries whose raw files were all gone.
+  """
+  _verified_manifest(healthy, 3, on_disk=False)
+  prev = collect_tree(healthy)
+  facts = collect_tree(healthy)
+  ctx = inv.InvariantContext(prev_facts=prev)
+  hits = _by_name(inv.check_invariants(facts, ctx))["VERIFIED-RAW-STUCK"]
+  assert [f.severity for f in hits] == ["info"]
+  assert "3 stale" in hits[0].message
+  assert hits[0].actual == {"stale_entries": 3}
+
+
+def test_verified_raw_stuck_falls_back_to_pending_past_the_budget(healthy):
+  """No on-disk count (stat budget ran out): grade the manifest count."""
+  _verified_manifest(healthy, 3, on_disk=False)
+  facts = collect_tree(healthy)
+  for row in facts["manifests"]["not_done"]:
+    row["verified_on_disk"] = None
+  prev = json.loads(json.dumps(facts))
+  ctx = inv.InvariantContext(prev_facts=prev)
+  findings = inv.check_invariants(facts, ctx)
+  assert _severity(findings, "VERIFIED-RAW-STUCK") == "fail"
+
+
+def _done_manifest_with_gone_raw(root, n):
+  entries = {
+    str(root / "archive" / "h1.cluster" / f"17672256{i:02d}"): {
+      "status": "verified"
+    }
+    for i in range(n)
+  }
+  write_json(
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
+    {"phase": "done", "entries": entries},
+  )
+
+
+def test_manifest_done_raw_reports_stale_entries_with_raw_gone_as_info(
+  healthy,
+):
+  """Done days whose verified raw is all gone are stale bookkeeping.
+
+  Production 2026-12-06: days closed before the already_absent marking
+  kept verified, not deleted entries with no raw on disk.
+  """
+  _done_manifest_with_gone_raw(healthy, 3)
+  hits = _by_name(inv.check_invariants(collect_tree(healthy)))[
+    "MANIFEST-DONE-RAW"
+  ]
+  assert [f.severity for f in hits] == ["info"]
+  assert "3 stale" in hits[0].message
+  assert hits[0].actual == {"stale_entries": 3}
+
+
+def test_manifest_done_raw_fails_when_entries_were_not_stat_checked(
+  healthy, monkeypatch
+):
+  """Entries past the stat budget may still be on disk: keep failing."""
+  _done_manifest_with_gone_raw(healthy, 3)
+  facts = collect_tree(healthy)
+  monkeypatch.setattr(cf, "MANIFEST_STAT_BUDGET", 1)
+  facts["manifests"] = cf.collect_manifests(str(healthy / "archive"))
+  assert facts["manifests"]["done_raw_on_disk"][0]["raw_unchecked"] == 2
+  assert _severity(inv.check_invariants(facts), "MANIFEST-DONE-RAW") == "fail"
+
+
+def test_manifest_done_raw_fails_on_facts_without_unchecked_count(healthy):
+  """Older facts have no raw_unchecked: treat pending entries as unproven."""
+  _done_manifest_with_gone_raw(healthy, 3)
+  facts = collect_tree(healthy)
+  for row in facts["manifests"]["done_raw_on_disk"]:
+    del row["raw_unchecked"]
+  assert _severity(inv.check_invariants(facts), "MANIFEST-DONE-RAW") == "fail"
 
 
 def test_tar_zst_dual_not_applicable_when_tars_are_kept(healthy):
