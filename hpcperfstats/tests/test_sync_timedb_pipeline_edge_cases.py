@@ -90,6 +90,45 @@ def test_parse_last_timestamp_streaming_empty_and_missing(tmp_path):
   )
 
 
+def test_parse_last_timestamp_streaming_reads_only_the_tail(
+  tmp_path, monkeypatch
+):
+  """listend's recent-host worker sat in this probe on 01/02 (2026-12-06):
+  it read every chunk of the closed segment before scanning for the last
+  sample line, so each rotation cost a whole-file read."""
+  stats = tmp_path / "1709123456"
+  body = b"cpu 0 1 2 3 4 5 6 7 8 9\n" * 200_000
+  stats.write_bytes(b"1709123456 job1 cn001\n" + body + b"1709123460 j2 cn2\n")
+  read_bytes = []
+  real_open = open
+
+  class Counting:
+    def __init__(self, fh):
+      self.fh = fh
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *exc):
+      self.fh.close()
+
+    def seek(self, pos):
+      return self.fh.seek(pos)
+
+    def read(self, n):
+      data = self.fh.read(n)
+      read_bytes.append(len(data))
+      return data
+
+  monkeypatch.setattr(
+    parsing, "open", lambda p, m="r": Counting(real_open(p, m)), raising=False
+  )
+  assert parsing.parse_last_timestamp_line_streaming(
+    str(stats), tail_read_bytes=4096
+  ) == ("1709123460", "j2", "cn2")
+  assert sum(read_bytes) <= 4096
+
+
 def test_find_processing_start_index_empty_and_malformed():
   start, need = parsing.find_processing_start_index([], set())
   assert start == -1

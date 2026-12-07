@@ -1918,39 +1918,25 @@ def parse_last_timestamp_line_streaming(
   if size <= 0:
     return (None, None, None)
   chunk_size = max(4096, int(tail_read_bytes))
-  pieces: list[tuple[int, bytes]] = []
-  try:
-    with _stats_file_read_lock(stats_file), open(stats_file, "rb") as fd:
-      offset = size
-      while offset > 0:
-        read_size = min(chunk_size, offset)
-        offset -= read_size
-        fd.seek(offset)
-        pieces.append((offset, fd.read(read_size)))
-  except FileNotFoundError:
-    return (None, None, None)
   carry = b""
-  for offset, raw_block in pieces:
-    block = raw_block + carry
-    parts = block.split(b"\n")
-    if offset > 0:
-      carry = parts[0]
-      parts = parts[1:]
-    else:
-      carry = b""
+  offset = size
+  while offset > 0:
+    read_size = min(chunk_size, offset)
+    offset -= read_size
+    try:
+      with _stats_file_read_lock(stats_file), open(stats_file, "rb") as fd:
+        fd.seek(offset)
+        block = fd.read(read_size)
+    except FileNotFoundError:
+      return (None, None, None)
+    parts = (block + carry).split(b"\n")
+    carry = parts.pop(0) if offset > 0 else b""
     for raw in reversed(parts):
-      if not raw:
-        continue
-      try:
-        line = raw.decode("utf-8", errors="replace")
-      except Exception:
-        continue
-      s = line.lstrip()
-      if not s or not s[0].isdigit():
-        continue
-      parsed = _digit_line_identity(s)
-      if parsed is not None:
-        return parsed
+      s = raw.decode("utf-8", errors="replace").lstrip()
+      if s and s[0].isdigit():
+        parsed = _digit_line_identity(s)
+        if parsed is not None:
+          return parsed
   return (None, None, None)
 
 
