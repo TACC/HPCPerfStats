@@ -1,6 +1,5 @@
 ---
 paths:
-  - "**/*.{py,yaml,yml,conf}"
   - "*.{py,yaml,yml,conf}"
   - ".claude/**/*.{py,yaml,yml,conf}"
   - ".github/**/*.{py,yaml,yml,conf}"

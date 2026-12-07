@@ -146,8 +146,13 @@ def run_hook(
 
 
 def edit(
-  project_dir: Path, rel: str, agent: str | None = None, **extra
+  project_dir: Path,
+  rel: str,
+  agent: str | None = None,
+  agent_type: str | None = None,
+  **extra,
 ) -> dict | None:
+  env = extra.pop("env", None)
   payload = {
     "session_id": SID,
     "cwd": str(project_dir),
@@ -156,7 +161,18 @@ def edit(
   }
   if agent:
     payload["agent_id"] = agent
-  return run_hook(project_dir, "pre-edit", payload, extra.pop("env", None))
+  if agent_type:
+    payload["agent_type"] = agent_type
+  return run_hook(project_dir, "pre-edit", payload, env)
+
+
+MON_AGENT = {"agent": "mon1", "agent_type": "monitor"}
+DUAL = {"HPCPERFSTATS_AGENT_PROFILE": "dual"}
+
+
+def mon_edit(project_dir: Path, rel: str, **extra) -> dict | None:
+  """An edit by the `monitor` agent `mon1`."""
+  return edit(project_dir, rel, **MON_AGENT, **extra)
 
 
 def read(project_dir: Path, rel: str, agent: str | None = None, **ti) -> None:
@@ -612,13 +628,15 @@ def test_excluded_paths_never_gated(project: Path) -> None:
 
 
 def test_profile_container_monitor_dual(project: Path) -> None:
-  read(project, ".claude/rules/monitor/mon-rule.md")
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
   read(project, ".claude/rules/py-rule.md")
   read(project, "docs/ref.md")
   mon, cont = "monitor/src/a.c", "hpcperfstats/x.py"
 
   def prof(value: str | None, rel: str) -> dict | None:
     env = {} if value is None else {"HPCPERFSTATS_AGENT_PROFILE": value}
+    if hook_rules.is_monitor_path(rel):
+      return mon_edit(project, rel, env=env)
     return edit(project, rel, env=env)
 
   out = prof(None, mon)
@@ -638,11 +656,128 @@ def test_profile_container_monitor_dual(project: Path) -> None:
 
 
 def test_monitor_rule_required_on_monitor_paths(project: Path) -> None:
-  out = edit(
-    project, "monitor/src/a.c", env={"HPCPERFSTATS_AGENT_PROFILE": "dual"}
-  )
+  out = mon_edit(project, "monitor/src/a.c", env=DUAL)
   assert ".claude/rules/monitor/mon-rule.md" in reason(out)
   assert "py-rule" not in reason(out)
+
+
+def test_only_the_monitor_agent_edits_monitor(project: Path) -> None:
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  _load_py_rule(project)
+  read(project, ".claude/rules/py-rule.md", agent="gp1")
+  read(project, "docs/ref.md", agent="gp1")
+  mon, cont = "monitor/src/a.c", "hpcperfstats/x.py"
+  for who in (
+    {},
+    {"agent": "gp1", "agent_type": "general-purpose"},
+    {"agent": "fk1", "agent_type": "fork"},
+  ):
+    out = edit(project, mon, env=DUAL, **who)
+    assert decision(out) == "deny", who
+    assert 'subagent_type "monitor"' in reason(out)
+  assert mon_edit(project, mon, env=DUAL) is None
+  out = mon_edit(project, cont, env=DUAL)
+  assert decision(out) == "deny"
+  assert "edits only monitor/" in reason(out)
+  assert edit(project, cont, env=DUAL) is None
+  assert edit(project, cont, env=DUAL, agent="gp1") is None
+
+
+def test_monitor_agent_type_falls_back_to_subagent_start_row(
+  project: Path,
+) -> None:
+  run_hook(
+    project,
+    "subagent-start",
+    {"session_id": SID, "agent_id": "mon1", "agent_type": "monitor"},
+  )
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  assert edit(project, "monitor/src/a.c", agent="mon1", env=DUAL) is None
+
+
+def test_neutral_paths_take_either_agent(project: Path) -> None:
+  for rel in (
+    ".plans/notes.md",
+    "CLAUDE.md",
+    ".unlazy/s/GATES.md",
+    "hpcperfstats/tests/test_claude_hooks.py",
+    "hpcperfstats/tests/test_dev_setup_layout.py",
+  ):
+    assert hook_rules.path_stack(rel) is None, rel
+  assert hook_rules.path_stack("hpcperfstats/tests/test_x.py") == "container"
+  assert hook_rules.path_stack("monitor/src/a.c") == "monitor"
+  read(project, ".claude/rules/hooks-rule.md", agent="mon1")
+  assert mon_edit(project, ".claude/hooks/x.py", env=DUAL) is None
+  read(project, ".claude/rules/hooks-rule.md")
+  assert edit(project, ".claude/hooks/x.py", env=DUAL) is None
+
+
+def test_other_stack_rule_load_locks_the_agent_out(project: Path) -> None:
+  _write(
+    project / ".claude/rules/claude-config-layout.md", _rule([".claude/**"])
+  )
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  read(project, ".claude/rules/claude-config-layout.md", agent="mon1")
+  assert mon_edit(project, "monitor/src/a.c", env=DUAL) is None
+  read(project, ".claude/rules/py-rule.md", agent="mon1")
+  out = mon_edit(project, "monitor/src/a.c", env=DUAL)
+  assert decision(out) == "deny"
+  assert ".claude/rules/py-rule.md" in reason(out)
+  assert "fresh monitor agent" in reason(out)
+  _load_py_rule(project)
+  assert edit(project, "hpcperfstats/x.py", env=DUAL) is None
+  run_hook(
+    project,
+    "instructions-loaded",
+    {
+      "session_id": SID,
+      "cwd": str(project),
+      "file_path": str(project / ".claude/rules/monitor/mon-rule.md"),
+      "load_reason": "path_glob_match",
+    },
+  )
+  out = edit(project, "hpcperfstats/x.py", env=DUAL)
+  assert decision(out) == "deny"
+  assert "loaded monitor rules" in reason(out)
+
+
+def test_claude_md_counts_as_a_container_rule(project: Path) -> None:
+  _write(project / "CLAUDE.md", "# Project\n")
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  read(project, "CLAUDE.md", agent="mon1")
+  out = mon_edit(project, "monitor/src/a.c", env=DUAL)
+  assert decision(out) == "deny"
+  assert "CLAUDE.md" in reason(out)
+
+
+def test_cross_stack_globs_do_not_require_other_stack_rules(
+  project: Path,
+) -> None:
+  _write(project / ".claude/rules/readme-rule.md", _rule(["**/README.md"]))
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  assert mon_edit(project, "monitor/README.md", env=DUAL) is None
+  out = edit(project, "README.md", env=DUAL)
+  assert ".claude/rules/readme-rule.md" in reason(out)
+
+
+def test_monitor_agent_needs_the_shared_always_on_rules(project: Path) -> None:
+  _write(project / ".claude/rules/shared/general.md", _rule(None))
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  out = mon_edit(project, "monitor/src/a.c", env=DUAL)
+  assert decision(out) == "deny"
+  assert ".claude/rules/shared/general.md" in reason(out)
+  read(project, ".claude/rules/shared/general.md", agent="mon1")
+  assert mon_edit(project, "monitor/src/a.c", env=DUAL) is None
+  _load_py_rule(project)
+  assert edit(project, "hpcperfstats/x.py", env=DUAL) is None
+
+
+def test_bash_writes_follow_the_stack_law(project: Path) -> None:
+  (project / "monitor").mkdir()
+  out = bash(project, "echo x > monitor/a.c", project)
+  assert decision(out) == "deny"
+  assert 'subagent_type "monitor"' in reason(out)
+  assert bash(project, 'echo x > "$S/old.md"', project) is None
 
 
 def test_prompt_keyword_extras(project: Path) -> None:
@@ -1018,6 +1153,61 @@ def test_keyword_tables_name_real_rules() -> None:
         STAGED / "skills" / name.split("/")[-1] / "SKILL.md",
       ]
       assert any(c.is_file() for c in cands), (row.key, name)
+
+
+def _tracked_files() -> list:
+  out = subprocess.run(
+    ["git", "-C", str(CHECKOUT), "ls-files"],
+    capture_output=True,
+    text=True,
+    check=True,
+  )
+  return out.stdout.split()
+
+
+def test_stack_rule_globs_stay_in_their_stack() -> None:
+  # One agent per stack: Claude auto-loads a rule whose paths: match a read
+  # file, so no rule glob may reach a tracked file of the other stack.
+  files = _tracked_files()
+  crossing = {}
+  for rule in hook_rules.load_rules(CHECKOUT):
+    stack = hook_rules.rule_stack(rule.rel_path)
+    if not rule.paths or stack is None:
+      continue
+    hits = [
+      f
+      for f in files
+      if hook_rules.path_stack(f) not in (None, stack)
+      and hook_rules.matches_any(rule.paths, f)
+    ]
+    if hits:
+      crossing[rule.rel_path] = hits[:3]
+  assert not crossing
+
+
+def test_shared_rules_are_always_on_and_stackless() -> None:
+  shared = sorted((STAGED / "rules" / "shared").glob("*.md"))
+  assert {f.stem for f in shared} >= {
+    "agent-conduct",
+    "engineering-laws",
+    "no-silent-utility-removal",
+    "operator-shell-blocks",
+  }
+  for f in shared:
+    assert hook_rules.parse_frontmatter_paths(f.read_text()) is None, f
+    rel = f.relative_to(CHECKOUT).as_posix()
+    assert hook_rules.rule_stack(rel) is None, rel
+  names = {r.rel_path for r in hook_rules.shared_always_on(CHECKOUT)}
+  assert names == {f.relative_to(CHECKOUT).as_posix() for f in shared}
+
+
+def test_monitor_agent_definition_starts_without_container_context() -> None:
+  text = (STAGED / "agents" / "monitor.md").read_text(encoding="utf-8")
+  head = yaml.safe_load(text.split("---")[1])
+  assert head["name"] == hook_gate.MONITOR_AGENT_TYPE
+  assert head["omitClaudeMd"] is True
+  assert ".claude/rules/shared/" in text
+  assert ".claude/rules/monitor/agent-discipline-core.md" in text
 
 
 def _hook_files() -> list:

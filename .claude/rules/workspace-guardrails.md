@@ -4,15 +4,34 @@ Workspace guardrails (scope safety)
 
 - Do not modify any code under `HPCPerfStats/monitor/` (including the path form `@HPCPerfStats/monitor`). Inspection and analysis are allowed.
 - If the user explicitly requests changes inside that directory, ask for confirmation and pause until they explicitly allow proceeding.
-- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual`, the workspace is set up for both container and monitor work. Monitor edits are then allowed without the confirmation pause, but they are governed by `.claude/rules/monitor/` (its rules whose `paths:` match the monitor file; for a same-named rule, the monitor copy wins), not by this tree. Without that profile, the two bullets above apply unchanged (profile `container`, the default) or are replaced by the out-of-monitor section below (profile `monitor`).
+- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual`, the workspace is set up for both container and monitor work. Monitor edits are then allowed without the confirmation pause, but only a monitor agent makes them (*One agent per stack* below), and they are governed by `.claude/rules/monitor/` (its rules whose `paths:` match the monitor file; for a same-named rule, the monitor copy wins), not by this tree. Without that profile, the two bullets above apply unchanged (profile `container`, the default) or are replaced by the out-of-monitor section below (profile `monitor`).
 
 ## Agent profile
 
 `HPCPERFSTATS_AGENT_PROFILE` in the `env` of the gitignored `.claude/settings.local.json` selects the profile: `container` (default when unset; the two bullets at the top apply), `monitor` (monitor-only work; the out-of-monitor section below applies) or `dual` (both trees, each path under its own rules). The edit gate (`.claude/hooks/hook_gate.py`) enforces the profile by asking the user, naming the profile.
 
+## One agent per stack
+
+The container stack (everything outside `monitor/`) and the monitor stack (`monitor/**`) each have their own rule set: container rules are `.claude/rules/*.md` plus `CLAUDE.md`, monitor rules are `.claude/rules/monitor/*.md`. General laws for both live once in `.claude/rules/shared/` and apply to every agent. One agent never works under both stack rule sets, so a rule from one stack cannot leak into work on the other. This holds in every profile; the profile only decides which stacks may be edited at all.
+
+- Monitor work runs only in the `monitor` agent: every monitor edit, build, test or verify run goes to a fresh agent with `subagent_type: "monitor"` (`.claude/agents/monitor.md`). It starts with `omitClaudeMd: true`, so neither `CLAUDE.md` nor any always-on rule enters its context; it Reads the shared rules and `.claude/rules/monitor/` only. The main session (it always loads `CLAUDE.md` and the container always-on rules), a fork (it inherits this context) and every other agent type never edit `monitor/`, not even a one-line change.
+- Container work runs in the main session or in a container subagent that has not loaded a monitor rule.
+- Monitor agent brief: the task, plus the container interface it needs (the RabbitMQ payload shape `listend.py` parses, KEYS and schema names, file paths) as facts, never as rules or as paths to container rules.
+- Both stacks in one task: split it, one agent per stack. When one side depends on the other (a monitor emit change and its consumer), run the agents in order and hand the first result to the second; independent parts may run in parallel.
+- Cross-stack findings come back, not across: an agent that finds a needed change on the other stack does not make it; it reports it (a monitor agent as the consumer plan in `monitor/monitor-consumer-side-plan.md`) and the session sends it to the other stack's agent.
+- Inspect the other stack's code read-only with Bash (`grep -n`, `sed -n`): a Read of a file auto-loads the rules whose `paths:` match it, and that counts as loading the other stack's rules. Container rule globs stop at `monitor/` and monitor rule globs stay inside it, so neither tree's rules match the other's files.
+- Close: each agent runs its own stack's close sequence (`plan-completion-gate.md` or `monitor/plan-completion-gate.md`) and reports its rule dispatch, tests and review. The session's final message lists the rules each agent loaded under `## Agent rule dispatch`, grouped by stack.
+
+Enforcement (`.claude/hooks/hook_gate.py` `stack_decision`, Edit/Write and Bash writes alike):
+
+- An edit under `monitor/` by any agent but the `monitor` agent is denied; a container edit by the `monitor` agent is denied.
+- An agent that loaded (Read or auto-load, since session start) a rule of the other stack, or `CLAUDE.md` for monitor work, may no longer edit its own stack: start a fresh agent.
+- The `monitor` agent's edits also need every always-on shared rule Read first.
+- Neutral paths belong to neither stack and take either agent: `.claude/**`, `CLAUDE.md`, `CLAUDE.local.md`, `.plans/**`, `.unlazy/**` and the hook tests. Rules that are about the rule tree or the unlazy workflow (`README.md`, `claude-config-layout.md`, `unlazy-scope-lifecycle.md`) and everything in `.claude/rules/shared/` count as neither stack's rules.
+
 ## Out-of-monitor work (profile `monitor`)
 
-When the user authorizes non-monitor edits, follow `.claude/rules/`.
+When the user authorizes non-monitor edits, a container agent does that work under `.claude/rules/` (*One agent per stack* above).
 
 When the user explicitly authorizes code changes outside `HPCPerfStats/monitor/` in the current chat (paths, packages, or areas named in the request), that work is governed by the container rules in `.claude/rules/`, not only by the monitor rules in `.claude/rules/monitor/`.
 
@@ -31,7 +50,7 @@ What to follow:
 | --- | --- |
 | Edits under `HPCPerfStats/monitor/` | `.claude/rules/monitor/` monitor rules (static bundle, dual verify, contract, etc.) |
 | Authorized edits outside `HPCPerfStats/monitor/` | `.claude/rules/` |
-| Profile `dual` | By path: `HPCPerfStats/monitor/**` -> `.claude/rules/monitor/`; everything else -> `.claude/rules/` |
+| Profile `dual` | By path, each stack in its own agent: `HPCPerfStats/monitor/**` -> monitor agent under `.claude/rules/monitor/`; everything else -> container agent under `.claude/rules/` |
 | Analysis only (no edit authorization) | Monitor contract; hpcperfstats rules optional unless needed for accuracy |
 
 Monitor build/verification rules (monitor-static-build-verification, monitor-dual-verify-cross-and-static, etc.) do not replace hpcperfstats test or compose gates for non-monitor changes.

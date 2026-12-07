@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/README.md"
+  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
   - "README.md"
   - "docs/explanation/**"
   - "docs/how-to/**"
@@ -8,10 +8,6 @@ paths:
   - "docs/reference/**"
   - "docs/tutorials/**"
   - "hpcperfstats/tests/test_core_docs_drift_guard.py"
-  - "monitor/docs/explanation/**"
-  - "monitor/docs/how-to/**"
-  - "monitor/docs/reference/**"
-  - "monitor/docs/{how-to,explanation,reference}/**"
 ---
 # Evergreen docs describe the current code only
 

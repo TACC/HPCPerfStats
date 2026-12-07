@@ -50,7 +50,7 @@ someone reading the paper later can check every number against. Layout and file 
    same values, taken from the committed files. When a later finding changes a number or its
    reading (a holder identified, a check rerun, a correction), update the summary record and the
    plan in the same task. State the current fact; history goes in the commit message, not in
-   planning IDs (`.claude/rules/no-dead-code-or-stale-comments.md`, row 9).
+   planning IDs (`monitor-no-dead-code-or-stale-comments.md`).
 6. No credentials. Before committing, check that every committed conf copy shows
    `user REDACTED` / `password REDACTED`
    (`grep -L "password REDACTED" docs/measurements/overhead_profile/*/profile.json` prints nothing).
@@ -73,4 +73,4 @@ someone reading the paper later can check every number against. Layout and file 
   the `compare_runs.py` report to be committed with the profiles.
 - `.claude/skills/monitor-test-runs-output-directory/SKILL.md` - trial and run logs stay under `test_runs/`; only records go
   under `docs/measurements/`.
-- `.claude/rules/no-dead-code-or-stale-comments.md` - doc prose rules for `docs/**/*.md` (ASCII, no planning IDs).
+- `monitor-no-dead-code-or-stale-comments.md` - no planning IDs or non-ASCII glyphs; `monitor-docs-current-state-only.md` - the character policy for prose.

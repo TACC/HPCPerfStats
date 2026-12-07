@@ -31,7 +31,7 @@ The standards (prose P1-P14, visual V1-V18, positioning S1-S12, character allowl
 
 ## Evergreen pages and records
 
-- Evergreen: `monitor/README.md`, `monitor/tests/README.md`, `monitor/docs/{how-to,explanation,reference}/**`, the three fixed reference pages above. They describe `HEAD` and follow `.claude/rules/docs-current-state-only.md` for wording (current state only, character policy).
+- Evergreen: `monitor/README.md`, `monitor/tests/README.md`, `monitor/docs/{how-to,explanation,reference}/**`, the three fixed reference pages above. They describe `HEAD` and follow `monitor-docs-current-state-only.md` for wording (current state only, character policy).
 - Records: `monitor/measurement/**` and the paper kits. Line after the H1: `Historical record, <DATE>. Not maintained.`; exempt from current-state wording, prose lint, naming and anatomy.
 
 Decoding older archive formats is current behaviour: it belongs in `monitor/docs/reference/legacy-formats.md`, not in a record.
@@ -74,7 +74,8 @@ Update every pin in the same commit:
 
 ## Overlap
 
-- `.claude/rules/docs-structure-and-style.md` (container tree) - same content for the container docs tree. Its `**/README.md` glob also matches `monitor/README.md`; for monitor paths this monitor rule governs (dual-workspace contract).
+- `docs-structure-and-style.md` (container tree) - same content for the container docs tree; its globs stop at `monitor/`, so a monitor agent never loads it.
+- `monitor-docs-current-state-only.md` - how evergreen monitor pages are worded.
 - `monitor-readme-maintenance.md` - when code changes force `monitor/README.md` or `tests/README.md` updates.
 - `monitor-raw-data-format-docs.md` - output changes update `RAW_DATA_FORMAT.md`, the reader, the TSV and the generated reference.
 - `monitor-measurement-records.md` - committed measurement records.

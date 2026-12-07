@@ -31,6 +31,30 @@ PLANS_GLOB = ".plans/**"
 
 PRODUCT_PREFIXES = ("hpcperfstats/", "scripts/", "services-conf/")
 MONITOR_PREFIX = "monitor/"
+MONITOR_RULES_PREFIX = RULES_DIR + "/monitor/"
+# General laws for both stacks; the monitor agent starts without always-on
+# rules, so the edit gate makes it Read the always-on ones here.
+SHARED_RULES_PREFIX = RULES_DIR + "/shared/"
+
+# One agent per stack (workspace-guardrails.md): config, plans and the tests
+# of the .claude/ tree belong to neither stack, so any agent may edit them.
+NEUTRAL_GLOBS = (
+  ".claude/**",
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  ".plans/**",
+  ".unlazy/**",
+  "hpcperfstats/tests/test_claude_hooks*.py",
+  "hpcperfstats/tests/test_dev_setup_layout.py",
+  "hpcperfstats/tests/dev_setup_layout_known.py",
+)
+# Container rules about the rule tree or the unlazy workflow, not about
+# container code: loading one does not tie an agent to the container stack.
+STACKLESS_RULES = (
+  RULES_DIR + "/README.md",
+  RULES_DIR + "/claude-config-layout.md",
+  RULES_DIR + "/unlazy-scope-lifecycle.md",
+)
 
 # agent-discipline-core "Bug form / traceback / stall / timeout" row.
 BUG_RE = re.compile(
@@ -45,7 +69,7 @@ BUG_RULES = (
   "logic-change-checklist",
   "surgical-bug-fix-mandate",
   "refactor-dedup-priorities",
-  "no-silent-utility-removal",
+  "shared/no-silent-utility-removal",
 )
 # Monitor agent-discipline-core "Traceback / runtime error / test failure fix".
 MONITOR_BUG_RULES = (
@@ -474,6 +498,30 @@ def is_monitor_path(rel: str) -> bool:
   return rel == "monitor" or rel.startswith(MONITOR_PREFIX)
 
 
+def path_stack(rel: str) -> str | None:
+  """``monitor``, ``container``, or None for a path of neither stack."""
+  if matches_any(NEUTRAL_GLOBS, rel):
+    return None
+  return "monitor" if is_monitor_path(rel) else "container"
+
+
+def rule_stack(rel: str) -> str | None:
+  """Stack whose rule set a loaded file belongs to (None: neither).
+
+  ``CLAUDE.md`` and every container rule count as container, always-on ones
+  included; ``.claude/rules/shared/`` and STACKLESS_RULES count as neither.
+  """
+  if rel.startswith(MONITOR_RULES_PREFIX):
+    return "monitor"
+  if rel == "CLAUDE.md" or (
+    rel.startswith(RULES_DIR + "/")
+    and not rel.startswith(SHARED_RULES_PREFIX)
+    and rel not in STACKLESS_RULES
+  ):
+    return "container"
+  return None
+
+
 _IMPORT_RE = re.compile(r"(?<![\w`@])@((?:\.{1,2}/|/)?[\w.-]+(?:/[\w.-]+)*)")
 _FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
@@ -559,15 +607,29 @@ def load_rules(project_dir: Path) -> list:
 
 
 def rules_for_path(project_dir: Path, rel: str) -> list:
-  """Rules and skills whose ``paths:`` match ``rel`` (always-on excluded)."""
+  """Rules and skills whose ``paths:`` match ``rel`` (always-on excluded).
+
+  A stack path never gets a rule of the other stack's tree, even if a glob
+  of that tree were to reach across (``test_stack_rule_globs_stay_in_their_stack``).
+  """
+  stack = path_stack(rel)
   return [
-    r for r in load_rules(project_dir) if r.paths and matches_any(r.paths, rel)
+    r for r in load_rules(project_dir)
+    if r.paths and matches_any(r.paths, rel)
+    and (stack is None or rule_stack(r.rel_path) in (None, stack))
   ]
 
 
 def always_on(project_dir: Path) -> list:
   """Rules without ``paths:`` (loaded every session)."""
   return [r for r in load_rules(project_dir) if r.kind == "rule" and not r.paths]
+
+
+def shared_always_on(project_dir: Path) -> list:
+  """Always-on rules of ``.claude/rules/shared/`` (both stacks)."""
+  return [
+    r for r in always_on(project_dir) if r.rel_path.startswith(SHARED_RULES_PREFIX)
+  ]
 
 
 def resolve_name(project_dir: Path, name: str) -> Rule | None:

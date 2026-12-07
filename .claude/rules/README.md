@@ -10,6 +10,8 @@ An index of the rule tree for people: what lives where, how a rule loads, and ho
 
 - `.claude/rules/<name>.md` - container rules (everything outside `monitor/`).
 - `.claude/rules/monitor/<name>.md` - monitor rules, with `paths:` under `monitor/**`.
+- `.claude/rules/shared/<name>.md` - general laws for both stacks, always-on; the `monitor` agent (`.claude/agents/monitor.md`, started without `CLAUDE.md` or any always-on rule) must Read them before its first edit.
+- Container rule globs stop at `monitor/` and monitor rule globs stay inside it: one agent per stack (`workspace-guardrails.md`), enforced by `hook_gate.py` `stack_decision`.
 - `.claude/skills/<name>/SKILL.md` - procedures and catalogs that load on demand.
 - Authoritative path: edit the rule files in `.claude/rules/` and `.claude/rules/monitor/` directly; each rule exists once.
 - Hooks live in `.claude/hooks/` and are wired in `.claude/settings.json`; both are read from the checkout, so there is no copy step.
@@ -30,8 +32,19 @@ Loaded in every session. Keep these short; do not add a rule without `paths:` wi
 | `agent-discipline-core.md` | Control plane - pre-close checklist, task index, when to load domain rules |
 | `plan-completion-gate.md` | Close sequence (awesome-code-cleanup pass + senior review + self-review) |
 | `every-error-regression-test.md` | Regression test law for fixes |
-| `workspace-guardrails.md` | `monitor/` read-only (unless `HPCPERFSTATS_AGENT_PROFILE` is `dual`), agent profiles, compose wiring, fail-closed unique-copy unlink |
+| `workspace-guardrails.md` | `monitor/` read-only (unless `HPCPERFSTATS_AGENT_PROFILE` is `dual`), agent profiles, one agent per stack, compose wiring, fail-closed unique-copy unlink |
 | `workspace-layout-and-python-env.md` | `.venv` path, rules directory |
+
+## Shared always-on rules (both stacks)
+
+Loaded in every container session; Read by the `monitor` agent before its first edit (the edit gate requires them). Keep these short.
+
+| File | Role |
+| --- | --- |
+| `shared/agent-conduct.md` | Working with the user, the shared checkout, agents and one agent per stack, host and public-repo hygiene |
+| `shared/engineering-laws.md` | Root cause first, hangs and failure, contracts between components, tests and guards, evidence, hygiene, security |
+| `shared/operator-shell-blocks.md` | Paste safety, block shape and shell idioms for every operator block |
+| `shared/no-silent-utility-removal.md` | LAW: never fix by removing utility without the user's answer |
 
 ## Monitor rules that load for every monitor file (`paths: monitor/**`)
 
@@ -42,7 +55,7 @@ Loaded whenever a file under `monitor/**` is edited. Keep these short; do not ad
 | `monitor/agent-discipline-core.md` | Control plane - pre-close checklist, task index, when to load domain rules |
 | `monitor/plan-completion-gate.md` | Close sequence (awesome-code-cleanup pass + senior review + self-review) |
 | `monitor/every-error-regression-test.md` | Regression test law for fixes |
-| `monitor/monitor-workspace-contract.md` | Monitor-only scope (container edits allowed when `HPCPERFSTATS_AGENT_PROFILE` is `dual`); RabbitMQ/listend message contract |
+| `monitor/monitor-workspace-contract.md` | Monitor-only scope (container edits allowed when `HPCPERFSTATS_AGENT_PROFILE` is `dual`); monitor agent under monitor rules only; RabbitMQ/listend message contract |
 | `monitor/python-venv-enforcement.md` | `.venv` path |
 
 The single `.claude/` directory law lives in `claude-config-layout.md`; out-of-monitor work (profile `monitor`) lives in `workspace-guardrails.md`.
@@ -88,7 +101,6 @@ See the filename in `.claude/rules/`:
 - `docs-current-state-only.md` - every evergreen page (`README.md`, `docs/index.md`, `docs/{tutorials,how-to,reference,explanation}/**`, `monitor/docs/{how-to,explanation,reference}/**`, and the core docs at their current paths) describes current code only (no changelog/history tables, no "previously"/"no longer", no old defaults); ASCII plus degree, micro and accented proper names; records exempt, release notes exempt only from current-state wording; paste-safe bash fences; drift guard `hpcperfstats/tests/test_core_docs_drift_guard.py`. Per-doc content triggers: `readme-installation-sync.md`, `researcher-job-detail-doc-sync.md`, `deploy-concurrency-doc-sync.md`, `design-document-sync.md`, `testing-doc-sync.md`.
 - `python-docstring-and-typing-contract.md` - Google-style Args/Returns + signature hints for every in-scope Python `def`; hard inventory gate via `scripts/python_def_inventory.py` / `docs/python_def_inventory.json`.
 - `surgical-bug-fix-mandate.md` - bug-fix / ticket / error-refactor patches are zero-expansion repairs of the root-cause block (compress that block; do not append nested conditionals; no unrelated adjacent cleanup; no new helpers unless 3+ copies or the user asks); RCA + compression metrics in chat (or PLAN_TEMPLATE metric block) before the first product-code edit; not always-on (it loads by `paths:` and on bug prompts).
-- `no-silent-utility-removal.md` - LAW: a fix never turns off, bypasses, downgrades to a fallback, makes mutually exclusive or deletes working functionality; fix the root cause, or ask the user with AskUserQuestion first. Loaded for bug prompts (`hook_rules.py` `BUG_RULES`) and by its `paths:`, plus pre-close checklist row 10 in `agent-discipline-core.md`.
 - `refactor-dedup-priorities.md` - less code first, no golf; bug-fix Boy Scout compresses the failing block only.
 - `no-dead-code-or-stale-comments.md` - patterns the 2026-11 repo-wide cleanup removed (back-compat dead defs, pass-through aliases, redundant branches, value-copying / stale / planning-ID comments, rulers, non-ASCII comment glyphs, `python_def_inventory.json` drift) with Don't / Do / example rows; monitor C counterpart `monitor/monitor-no-dead-code-or-stale-comments.md`.
 - `no-production-env-for-ini-config.md` - production must not require `.env` / shell env flags for site config in INI or settings (e.g. TLS `proxy_ssl_source` mount).

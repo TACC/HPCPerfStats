@@ -1,6 +1,7 @@
 ---
 paths:
-  - "**/.gitignore"
+  - ".gitignore"
+  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/.gitignore"
   - "hpcperfstats/**/lib/**"
 ---
 # Package Library Colocation

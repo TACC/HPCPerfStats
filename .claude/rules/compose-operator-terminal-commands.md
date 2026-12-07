@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/README.md"
+  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
   - ".claude/rules/compose-operator-terminal-commands.md"
   - ".claude/skills/operator-commands/**"
   - ".plans/**"
@@ -53,16 +53,11 @@ When a plan, an implementation or a diagnostic step needs more information from 
 
 ## Paste safety
 
-- Copying a code block out of the Claude Code TUI adds 2 leading spaces to every line, every time. The indent is not the operator's doing.
-- Do not put a heredoc in a chat or plan block. The indented terminator is not the terminator, the shell sits at `>`, the operator presses Ctrl-C, and nothing runs. `<<-` does not help (it strips tabs only).
-- Keep every pasted line at 68 characters or less. Copy/paste hard-wraps longer lines, so one long `-c "…"` line breaks the paste too. The Stop hook (`.claude/hooks/hook_stop.py`, `shell_block_issues`) rejects a final message whose `bash`/`sh` fence has a heredoc or a line over 68 characters (`PASTE_LINE_MAX`).
-- For SQL, use a single-quoted `Q='…'` variable over short lines and `psql -c "$Q"` (see `.claude/skills/operator-commands/reference/db.md`). A double-quoted `Q="…"` built over several short lines also works when the SQL needs shell variables: use `'…'` SQL literals inside it, never `$$` (bash expands it to the PID).
-- Incidents: `docs/history/operator-command-incidents.md`.
+The general laws (no heredoc, no line over 68 characters, the `python3 -c` form, `tail -n N`, no `&&` after a command that can match nothing, one labeled block per target, read-only and bounded, write failures back into the skill) are in `shared/operator-shell-blocks.md`. Compose-specific additions:
 
-- Multi-line `python3 -c '…'`: write the program as `;`-separated statements on the first line and put every continuation line inside an open bracket, where Python ignores indentation. No `if 1:` and no indented `if` / `for` block. Test the block as written and with `sed 's/^/  /'` applied (see `.claude/skills/operator-commands/reference/monitor-nodes.md`).
-- Spell a line count as `tail -n N`, never `tail -N` (with several files `tail -3 a b` fails: `tail: option used in invalid context -- 3`).
-- Do not chain `&&` after a command that can fail or match nothing: an empty `grep` exits 1 and short-circuits the rest. Use `|| true`, `grep -c`, or a separate block.
+- For SQL, use a single-quoted `Q='…'` variable over short lines and `psql -c "$Q"` (see `.claude/skills/operator-commands/reference/db.md`). A double-quoted `Q="…"` built over several short lines also works when the SQL needs shell variables: use `'…'` SQL literals inside it, never `$$` (bash expands it to the PID).
 - Do not nest `docker compose` / `podman-compose` inside `exec`: the images do not carry the host runtime CLI. Keep one host-side `exec` per command; host `logs` stay on the host.
+- Incidents: `docs/history/operator-command-incidents.md`.
 
 ## Resolve paths from INI first
 

@@ -25,6 +25,8 @@ import hook_rules
 PROFILE_ENV = "HPCPERFSTATS_AGENT_PROFILE"
 PROFILES = ("container", "monitor", "dual")
 DEFAULT_PROFILE = "container"
+MONITOR_AGENT_TYPE = "monitor"
+STACK_LAW = "BLOCKED by one agent per stack (workspace-guardrails.md)"
 # InstructionsLoaded is async: on a miss, re-read the ledger for this long.
 RETRY_WINDOW_S = 0.3
 RETRY_STEP_S = 0.05
@@ -151,14 +153,22 @@ def _add_rule(reqs: list, rule, why: str) -> None:
 
 
 def requirements(
-  project_dir: Path, rel: str, session_id: str, plan_text: str | None = None
+  project_dir: Path,
+  rel: str,
+  session_id: str,
+  plan_text: str | None = None,
+  monitor_agent: bool = False,
 ) -> list:
   """Everything an edit of ``rel`` needs loaded, as requirement dicts.
 
   Keys: ``kind`` (``file`` | ``skill`` | ``full``), ``name``, ``path``
-  (checkout-relative), ``why``.
+  (checkout-relative), ``why``. The monitor agent starts without always-on
+  rules, so its edits also need every always-on shared rule.
   """
   reqs = []
+  if monitor_agent:
+    for rule in hook_rules.shared_always_on(project_dir):
+      _add_rule(reqs, rule, "shared always-on rule (monitor agent)")
   for rule in hook_rules.rules_for_path(project_dir, rel):
     _add_rule(reqs, rule, "paths: match")
   names = []
@@ -265,6 +275,65 @@ def profile_decision(rel: str) -> dict | None:
   return None
 
 
+def is_monitor_agent(payload: dict, project_dir: Path, session_id: str, agent: str) -> bool:
+  """The payload's ``agent_type`` (else the agent's last SubagentStart row)
+  is MONITOR_AGENT_TYPE."""
+  given = str(payload.get("agent_type") or "")
+  if not given and agent != hook_ledger.MAIN_AGENT:
+    for r in reversed(hook_ledger.rows(project_dir, session_id, agent, since_epoch=False)):
+      if r.get("kind") == "subagent_start":
+        given = str(r.get("agent_type") or "")
+        break
+  return given == MONITOR_AGENT_TYPE
+
+
+def stack_decision(payload: dict, project_dir: Path, rel: str) -> dict | None:
+  """Deny an edit that would mix the container and monitor stacks.
+
+  Only an agent of type MONITOR_AGENT_TYPE edits ``monitor/``, and it edits
+  nothing of the container stack; an agent that ever loaded (Read or
+  auto-load, compactions included) a rule of the other stack, or
+  ``CLAUDE.md`` for a monitor edit, may not edit its own stack's files.
+  Neutral paths (``hook_rules.NEUTRAL_GLOBS``) pass.
+  """
+  stack = hook_rules.path_stack(rel)
+  if stack is None:
+    return None
+  session_id = str(payload.get("session_id") or "unknown")
+  agent = hook_ledger.agent_of(payload)
+  monitor_agent = is_monitor_agent(payload, project_dir, session_id, agent)
+  if stack == "monitor" and not monitor_agent:
+    return deny(
+      f"{STACK_LAW}: only a `{MONITOR_AGENT_TYPE}` agent edits monitor/. Hand the "
+      f"`{rel}` work to a fresh agent with subagent_type \"{MONITOR_AGENT_TYPE}\" "
+      "(.claude/agents/monitor.md); this agent, a fork and other agent types "
+      "never edit monitor/."
+    )
+  if stack == "container" and monitor_agent:
+    return deny(
+      f"{STACK_LAW}: the `{MONITOR_AGENT_TYPE}` agent edits only monitor/; "
+      f"`{rel}` is container code. Report the needed change back to the session "
+      "(the consumer plan in monitor-consumer-side-plan.md); a container agent "
+      "makes it."
+    )
+  other = "container" if stack == "monitor" else "monitor"
+  crossed = sorted({
+    str(r.get("path")) for r in hook_ledger.rows(
+      project_dir, session_id, agent, since_epoch=False
+    )
+    if r.get("kind") in ("read", "loaded")
+    and hook_rules.rule_stack(str(r.get("path") or "")) == other
+  })
+  if crossed:
+    return deny(
+      f"{STACK_LAW}: agent `{agent}` loaded {other} rules ({', '.join(crossed[:6])}"
+      f"{', ...' if len(crossed) > 6 else ''}), so it may not edit {stack} files "
+      f"such as `{rel}`. Start a fresh {stack} agent for this work; inspect the "
+      "other stack's code with Bash (grep, sed -n), which loads no rules."
+    )
+  return None
+
+
 def _missing_text(project_dir: Path, gaps: list) -> str:
   lines = []
   for req in gaps:
@@ -299,6 +368,9 @@ def pre_edit(payload: dict, project_dir: Path) -> dict | None:
   prof = profile_decision(rel)
   if prof is not None and prof["hookSpecificOutput"]["permissionDecision"] == "deny":
     return prof
+  stack = stack_decision(payload, project_dir, rel)
+  if stack is not None:
+    return stack
   session_id = str(payload.get("session_id") or "unknown")
   agent = hook_ledger.agent_of(payload)
   is_plan = hook_rules.glob_match(hook_rules.PLAN_FILE_GLOB, rel)
@@ -306,7 +378,10 @@ def pre_edit(payload: dict, project_dir: Path) -> dict | None:
     new_text_for(project_dir, rel, str(payload.get("tool_name") or ""), tool_input)
     if is_plan else None
   )
-  reqs = requirements(project_dir, rel, session_id, new_text)
+  reqs = requirements(
+    project_dir, rel, session_id, new_text,
+    is_monitor_agent(payload, project_dir, session_id, agent),
+  )
   gaps = missing_with_retry(project_dir, session_id, agent, reqs)
   issues = plan_issues(rel, new_text or "") if is_plan else []
   if gaps or issues:
@@ -730,9 +805,17 @@ def _bash_write_gate(payload: dict, project_dir: Path, cmd: str, cwd: str) -> di
     decision = profile_decision(rel)
     if decision is not None and decision["hookSpecificOutput"]["permissionDecision"] == "deny":
       return decision
+    # An unexpanded `$VAR` target is no knowable checkout path.
+    stack = None if "$" in target else stack_decision(payload, project_dir, rel)
+    if stack is not None:
+      return stack
     prof = prof or decision
     gaps = missing_with_retry(
-      project_dir, session_id, agent, requirements(project_dir, rel, session_id)
+      project_dir, session_id, agent,
+      requirements(
+        project_dir, rel, session_id, None,
+        is_monitor_agent(payload, project_dir, session_id, agent),
+      ),
     )
     if gaps:
       blocked.append(f"`{rel}`:\n{_missing_text(project_dir, gaps)}")

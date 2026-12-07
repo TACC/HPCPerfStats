@@ -32,7 +32,7 @@ Answer YES or N/A (one-line reason) for each row. If any row is NO, keep working
 | 7 | Plan YAML todos synced if implementing a plan (`plan-completion-gate.md`) |
 | 8 | New or re-triggered domain rules: a new rule is a file with `paths:`; tests prove it loads (`claude-config-layout.md`). Verify in Final code review when the diff touches `.claude/rules/**` |
 | 9 | Code cleanup pass: after tests pass and before git hooks / senior review, the `awesome-code-cleanup` skill ran over this change's diff (touched hunks only, behavior-preserving, bug fixes stay in the root-cause block), tests re-run, and a `Code cleanup pass:` line is in Final code review (`plan-completion-gate.md` close-sequence step 1) |
-| 10 | No silent utility removal - nothing was turned off, bypassed, downgraded to a fallback, made mutually exclusive or deleted as a fix without the user's AskUserQuestion answer; `Utility removed: none` (or the approved item) is in Final code review (`no-silent-utility-removal.md`) |
+| 10 | No silent utility removal - nothing was turned off, bypassed, downgraded to a fallback, made mutually exclusive or deleted as a fix without the user's AskUserQuestion answer; `Utility removed: none` (or the approved item) is in Final code review (`shared/no-silent-utility-removal.md`) |
 
 The user may reply `Close gate incomplete`. Then redo the full close sequence without argument.
 
@@ -50,7 +50,7 @@ When your task matches a row, Read the rules it names before editing.
 | --- | --- |
 | Startup archive scan | `sync-timedb-canonical-startup-archive-scan.md` |
 | Ingest pool + sealed archive / in-process members store | `sync-timedb-ingest-pool-io-coordination.md`, `sync-timedb-hot-path-janitor-lock-priority.md`, `sync-timedb-anti-log-spam.md` (`sync_timedb_populate_pool.py`, populate queue, `request_archive_members_populate_and_wait`, `test_sync_timedb_archive_members_store.py`, `test_sync_timedb_archive.py`) |
-| Bug form / traceback / stall / timeout | `bugfix-and-perf-change-playbook.md`, skill `exhaustive-error-path-analysis`, `logic-change-checklist.md`, `surgical-bug-fix-mandate.md`, `refactor-dedup-priorities.md`, `no-silent-utility-removal.md` |
+| Bug form / traceback / stall / timeout | `bugfix-and-perf-change-playbook.md`, skill `exhaustive-error-path-analysis`, `logic-change-checklist.md`, `surgical-bug-fix-mandate.md`, `refactor-dedup-priorities.md`, `shared/no-silent-utility-removal.md` |
 | API routes, status bands, auth | `api-breaking-change-contract.md`, `pipeline-endpoint-matrix-drift-guard.md` |
 | Migrations | `django-migration-numbering.md`, `startup-migration-bounded-work.md`, `migration-fail-closed-gates.md` |
 | Job Detail, Extended Search, metadata | `search-metric-artifact-sync.md`, `variable-metadata-cross-source-sync.md`, `variable-metadata-monitor-contract.md`, `researcher-job-detail-doc-sync.md`, `job-detail-analysis-tab-consistency.md`, `gpu-host-data-source-priority.md` |
@@ -78,7 +78,7 @@ Hooks (same close discipline as implementation): writing a live plan counts as c
 
 - Test-first for behavior changes: `test-first-discipline.md`, `testing-best-practices.md`
 - Surgical bug-fixes: zero-expansion repair of the root-cause block (compress, do not append nested conditionals; no unrelated adjacent cleanup). Read `surgical-bug-fix-mandate.md` and `refactor-dedup-priorities.md` before the first product-code patch
-- Do not remove utility as a fix - no disable guard, fallback switch, feature-off default, mutual exclusion, deleted flag/test: fix the root cause, or ask with AskUserQuestion first: `no-silent-utility-removal.md`
+- Do not remove utility as a fix - no disable guard, fallback switch, feature-off default, mutual exclusion, deleted flag/test: fix the root cause, or ask with AskUserQuestion first: `shared/no-silent-utility-removal.md`
 - 3+ duplicate logic -> shared helper: skill `duplicate-threshold-helper-mandate` (how: `refactor-dedup-priorities.md`)
 - No dead code or stale comments: delete what your change orphans; no alias wrappers, value-copying comments or planning IDs: `no-dead-code-or-stale-comments.md`
 - Code cleanup pass on every non-trivial change: run the `awesome-code-cleanup` skill over the diff before git hooks / senior review (pre-close checklist #9, `plan-completion-gate.md` close-sequence step 1)

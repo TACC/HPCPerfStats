@@ -20,7 +20,8 @@ User-level `~/.claude/CLAUDE.md` and `~/.claude/rules/` count equally with proje
 | `monitor-workspace-contract.md` | Monitor-only edits under `HPCPerfStats/monitor/`; consumer contract via `listend.py` |
 | `python-venv-enforcement.md` | Single `<workspace_root>/.venv/bin/python`; edit rules in `.claude/rules/monitor/` |
 | `claude-config-layout.md` | Exactly one `.claude/`, at the checkout root; no workspace-root `.claude/` or `CLAUDE.md`, and no other nested `.claude/` |
-| `workspace-guardrails.md` | When user authorizes non-monitor edits, load the container rules in `.claude/rules/` for that work |
+| `../shared/*.md` (agent conduct, engineering laws, operator shell blocks, no silent utility removal) | General laws for both stacks; the `monitor` agent Reads them first (edit gate) |
+| `monitor-workspace-contract.md` -> *One agent per stack* | Monitor work runs in the `monitor` agent (`.claude/agents/monitor.md`) under these rules only; authorized non-monitor edits go to a container agent, and the monitor agent never loads container rules |
 
 ## Pre-close checklist (verify before final message)
 
@@ -38,6 +39,7 @@ Answer YES or N/A (one-line reason) for each row. If any row is NO, keep working
 | 8 | Plan YAML todos synced if implementing a plan (`plan-completion-gate.md`) |
 | 9 | New/re-triggered domain rules: a rule is a file with `paths:`; tests prove it loads (`claude-config-layout.md`) - verify in Final code review when the diff touches `.claude/rules/monitor/*.md` |
 | 10 | Code cleanup pass - after tests pass and before the senior review, the `awesome-code-cleanup` skill ran over this change's diff (touched hunks only, behavior-preserving, bug fixes stay in the root-cause block), tests re-run, and a `Code cleanup pass:` line is in Final code review (`plan-completion-gate.md` close-sequence step 1) |
+| 11 | No silent utility removal - nothing was turned off, bypassed, downgraded to a fallback, made mutually exclusive or deleted as a fix without the user's answer; `Utility removed: none` (or the approved item) is in Final code review (`../shared/no-silent-utility-removal.md`) |
 
 User may reply `Close gate incomplete` - redo the full close sequence without argument.
 
@@ -102,7 +104,7 @@ When your diff touches the trigger paths, make sure each listed `.claude/rules/m
 | Trigger paths | Read these rules |
 | --- | --- |
 | `HPCPerfStats/monitor/README.md`, `tests/README.md`, `docs/{how-to,explanation,reference}/**` (legacy-formats holds migration tables) | `monitor-readme-maintenance.md` |
-| `HPCPerfStats/monitor/README.md`, `docs/**/*.md` (incl. `docs/how-to/**`, `docs/explanation/**`, `docs/reference/**`), `tests/**/README.md`, `measurement/**/*.md` | `monitor-docs-structure-and-style.md` (placement, templates, `EXTRA_DIST` + `make check` on moves); evergreen quadrant pages also follow `.claude/rules/docs-current-state-only.md` |
+| `HPCPerfStats/monitor/README.md`, `docs/**/*.md` (incl. `docs/how-to/**`, `docs/explanation/**`, `docs/reference/**`), `tests/**/README.md`, `measurement/**/*.md` | `monitor-docs-structure-and-style.md` (placement, templates, `EXTRA_DIST` + `make check` on moves); evergreen pages also follow `monitor-docs-current-state-only.md` |
 
 ### Rules (domain rule authoring)
 
@@ -123,7 +125,7 @@ When your diff touches the trigger paths, make sure each listed `.claude/rules/m
 
 | Trigger paths | Read these rules |
 | --- | --- |
-| `HPCPerfStats/hpcperfstats/**` (when user authorized) | `workspace-guardrails.md` - then Read rules from `.claude/rules/` per their `paths:` |
+| `HPCPerfStats/hpcperfstats/**` (when user authorized) | `workspace-guardrails.md` - hand the work to a container agent, which Reads rules from `.claude/rules/` per their `paths:` |
 
 Hooks (same close discipline as implementation): writing a live plan counts as closeable work. The Stop hook enforces chat close headings; the plan write check (`hook_plan_checks.py`) enforces `PLAN_TEMPLATE.md` sections inside the plan body of the live disk plan `.plans/*.plan.md` (`plan-live-disk-sync.md`); the edit gate denies the plan write until `plan-creation-contract.md` and `plan-live-disk-sync.md` are loaded. Load `PLAN_TEMPLATE.md` and the domain rules referenced in the plan before writing the plan.
 

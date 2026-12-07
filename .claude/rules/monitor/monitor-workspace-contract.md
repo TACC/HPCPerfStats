@@ -12,11 +12,20 @@ paths:
 
 Workspace guardrails for monitor-only code changes and RabbitMQ contract
 
-- Do not apply the container rules (`.claude/rules/`, outside `.claude/rules/monitor/`) for default monitor-only work. When the user explicitly authorizes edits outside `HPCPerfStats/monitor/`, follow `workspace-guardrails.md` (those container rule files become mandatory for that work).
+- Do not apply the container rules (`.claude/rules/`, outside `.claude/rules/monitor/`) for default monitor-only work. When the user explicitly authorizes edits outside `HPCPerfStats/monitor/`, a container agent makes them under the container rules (*One agent per stack* below); the monitor agent never loads those rules.
 - Make code changes only under `HPCPerfStats/monitor/` (primarily `HPCPerfStats/monitor/src/` for C sources).
 - You may analyze files outside `HPCPerfStats/monitor/` when needed to understand interfaces, behavior, or integration points.
 - Do not modify non-monitor code unless the user explicitly overrides this rule in the current chat.
-- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual` (`.claude/settings.local.json` `env`), the workspace is set up for both container and monitor work, so the edit-scope bullets above apply only to edits under `HPCPerfStats/monitor/`. Non-monitor edits need no per-chat override and follow `.claude/rules/` (the container rules) per `workspace-guardrails.md`. The integration context, message contract, and change-validation sections below still apply to every monitor emit change, including when the same task also edits `listend.py`.
+- Dual workspace exception: when `HPCPERFSTATS_AGENT_PROFILE` is `dual` (`.claude/settings.local.json` `env`), the workspace is set up for both container and monitor work, so the edit-scope bullets above apply only to edits under `HPCPerfStats/monitor/`. Non-monitor edits need no per-chat override and follow `.claude/rules/` (the container rules) per `workspace-guardrails.md`, made by a container agent, never by the monitor agent. The integration context, message contract, and change-validation sections below still apply to every monitor emit change, including when the same task also edits `listend.py`.
+
+## One agent per stack
+
+Monitor work runs only in the `monitor` agent (`.claude/agents/monitor.md`, `subagent_type: "monitor"`); the law, the briefs and the edit-gate enforcement are in `workspace-guardrails.md` -> *One agent per stack*. For the monitor agent:
+
+- It works under the shared rules (`.claude/rules/shared/`, general laws for both stacks, Read first) and `.claude/rules/monitor/`. It starts without `CLAUDE.md` and without any container rule, follows the monitor copies of the container laws (`agent-discipline-core.md`, `plan-completion-gate.md`, `every-error-regression-test.md` in this tree), and never Reads a container rule: loading one ends its monitor work (the edit gate then denies its monitor edits).
+- It edits nothing outside `HPCPerfStats/monitor/` (live plans and unlazy scopes excepted), in every profile. A needed consumer change goes back to the session as the consumer plan in `monitor-consumer-side-plan.md`, and a container agent implements it.
+- It inspects container code read-only with Bash (`grep -n`, `sed -n`), never with the Read tool, which would auto-load container rules; the consumer facts it needs from `listend.py` should come in its brief.
+- It closes with the monitor close sequence (`plan-completion-gate.md` in this tree) and reports the shared and monitor rules it loaded, its tests and its review to the session.
 
 ## Integration Context
 
@@ -43,4 +52,4 @@ Workspace guardrails for monitor-only code changes and RabbitMQ contract
 ## Precedence and overrides
 
 - This rule does not grant permission to edit `HPCPerfStats/hpcperfstats/listend.py` or other non-monitor code; those edits still require an explicit user override in the current chat (see first bullet list above).
-- If the user explicitly authorizes a given path or repo area in the current message, follow that authorization for that turn and apply `workspace-guardrails.md` for implementation and verification in those areas.
+- If the user explicitly authorizes a given path or repo area in the current message, a container agent does that work under the container rules; the monitor agent reports what it needs and stays in `monitor/`.

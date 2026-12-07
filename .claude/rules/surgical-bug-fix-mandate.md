@@ -2,7 +2,7 @@
 paths:
   - ".claude/rules/monitor/refactor-dedup-priorities.md"
   - ".claude/rules/monitor/surgical-bug-fix-mandate.md"
-  - ".claude/rules/no-silent-utility-removal.md"
+  - ".claude/rules/shared/no-silent-utility-removal.md"
   - ".claude/rules/refactor-dedup-priorities.md"
   - ".claude/rules/surgical-bug-fix-mandate.md"
   - "hpcperfstats/**/**/*.py"

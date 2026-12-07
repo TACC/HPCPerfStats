@@ -15,6 +15,8 @@ production hosts (often the same person).
 | Always-on rules (no `paths:`) | `.claude/rules/*.md` |
 | Path rules (load when a matching file is read) | `.claude/rules/*.md` with `paths:` |
 | Monitor rules (`monitor/**`) | `.claude/rules/monitor/*.md` |
+| Shared rules (both stacks, always-on) | `.claude/rules/shared/*.md` |
+| Monitor agent (the only agent that edits `monitor/**`) | `.claude/agents/monitor.md` |
 | Skills (procedures, catalogs, task rules) | `.claude/skills/<name>/SKILL.md` (real dirs, or links into `.claude/vendor/`) |
 | Vendored skill submodules (third-party) | `.claude/vendor/<repo>/` (never under `.claude/skills/`) |
 | Hooks and helper scripts | `.claude/hooks/`, `.claude/scripts/`, wired in `.claude/settings.json` |
@@ -28,12 +30,11 @@ Edit rules only in `.claude/rules/`; there is one copy of each rule and no gener
 Every `.claude/` directory is a real directory (no symlinks). Exactly one `CLAUDE.md` and one
 `.claude/` exist, at the checkout root.
 
-When the documentation and the existing code disagree, follow the existing code, and name each mismatch in the reply.
-
-## Precedence
-
-User-level `~/.claude/CLAUDE.md` and `~/.claude/rules/` count equally with these project rules.
-If they conflict, follow the stricter requirement.
+General laws for every agent and both stacks live in `.claude/rules/shared/`: conduct, the
+shared checkout, host hygiene and precedence (`agent-conduct.md`), engineering laws
+(`engineering-laws.md`), operator shell blocks (`operator-shell-blocks.md`) and
+`no-silent-utility-removal.md`. They load every session; the `monitor` agent, which starts
+without this file, must Read them before its first edit.
 
 ## Rules and skills
 
@@ -47,8 +48,9 @@ If they conflict, follow the stricter requirement.
 - Bug, stall, timeout, plan and operator-command prompts, and edits to `.plans/*.plan.md`
   (plan-authoring rules), add rules that the edit gate also requires; the prompt hook names
   them.
-- Monitor paths (`monitor/**`) follow `.claude/rules/monitor/`. For a rule name in both trees,
-  the monitor copy governs monitor paths; reading the other copy does not count.
+- Monitor paths (`monitor/**`) follow `.claude/rules/monitor/` and are edited only by the
+  `monitor` agent, which never loads a container rule (one agent per stack,
+  `workspace-guardrails.md`). The edit gate enforces both.
 - The skills below have no file trigger. Load one (`Skill` tool) when its description fits the
   task; once it applies it is mandatory, not optional.
 
@@ -69,19 +71,13 @@ If they conflict, follow the stricter requirement.
 | `unlazy` | Completion discipline for long, multi-part or parallel work: gates before execution, verified evidence. |
 | `operator-commands` | Writing commands for the operator (plans, blocked diagnostics): format laws and per-area reference blocks. |
 
-## Agents
-
-- Use agents for non-overlapping parts of any change, up to 10 at a time.
-
 ## Do not end a turn early
 
-- Never end a turn while any step of the current task can still proceed. While background
-  jobs or agents run, start the next unblocked step (cleanup on files they do not use, other
-  todos, verification, docs); waiting on a notification is not a reason to stop.
-- End a turn only when every remaining step is blocked on the user (a decision, an operator
-  step, a commit) or on running work, and say which is which.
-- Ask, never list: every decision, choice, approval or fact you need from the user goes into
-  an AskUserQuestion call in the same turn, never into prose or a `## Waiting on` bullet.
+- The laws (do not stop while a step can proceed; ask, never list) are in
+  `.claude/rules/shared/agent-conduct.md`. While background jobs or agents run, start
+  the next unblocked step (cleanup on files they do not use, other todos, verification,
+  docs).
+- Never put a question in a `## Waiting on` bullet.
   A `## Waiting on` section lists only commands or deploys the user must run
   (`- you: run <what>`) and work still running (`- running: <what>`).
 - For `/unlazy` work the Stop hook (`.claude/hooks/unlazy_stop_gate.py`, wrapping the unlazy
@@ -119,26 +115,13 @@ edits count once it has stopped):
 
 If the user replies `Close gate incomplete`, redo the full close sequence without argument.
 
-## Paste safety
+## Paste safety and operator commands
 
-Bash and sh fences in a final message must be paste-safe (the Stop hook checks every turn):
-
-- No heredoc. The terminal copy indents every line by 2 spaces, so the terminator never
-  matches.
-- No line over 68 characters (68 plus the 2-space copy indent); longer lines are hard-wrapped
-  on paste.
-
-## Operator commands
-
-- When the user or operator must run commands (for example on a production host as root, or
-  in its podman containers), give one large paste block with every command, not several
-  small ones. Read-only unless the user says otherwise; keep output bounded.
-- Commands for other hosts (production hosts, compute nodes) must not assume the tools of this
-  dev host: use base tools (`grep`, not `rg`; no `bc`/`parallel`/`pv`/`mlr`) unless verified
-  there. Host-specific tools are listed in `CLAUDE.local.md` (see `CLAUDE.local.md.example`).
-- Packages that need root (dnf) go to the user as a paste block; install pip packages
-  yourself into `<workspace_root>/.venv`.
-- Load the `operator-commands` skill before writing such a block.
+Bash and sh fences in a final message must be paste-safe (no heredoc, no line over 68
+characters; the Stop hook checks every turn). Those laws and the shape of operator blocks
+are in `.claude/rules/shared/operator-shell-blocks.md`. Install pip packages yourself into
+`<workspace_root>/.venv`; host-specific tools are listed in `CLAUDE.local.md` (see
+`CLAUDE.local.md.example`).
 
 ## Tests and lint
 
@@ -198,19 +181,20 @@ These override Claude Code defaults.
 user's confirmation; `monitor` makes every non-monitor edit need the user's authorization;
 `dual` allows both, each path under its own rules (container rules outside `monitor/`,
 `.claude/rules/monitor/` inside). The PreToolUse hook enforces both directions by asking the
-user, naming the profile, in every permission mode.
+user, naming the profile, in every permission mode. In every profile, monitor edits are made
+only by the `monitor` agent (`subagent_type: "monitor"`).
 
 ## Security
 
 - Review changes to `.claude/` (hooks, `settings.json`, skills) before trusting a fresh clone
   or a pulled branch: hooks run code on your machine.
-- No secrets, credentials, private hostnames or personal paths in rules, skills, `CLAUDE.md`
-  or the `.example` files; the repo is public.
+- No secrets, credentials, private hostnames or personal paths in committed config
+  (`.claude/rules/shared/agent-conduct.md` -> *Public repo hygiene*).
 - Permission rules in `settings.json` are not a security boundary; the project Bash hook is
   the real commit check.
 
 ## Maintenance
 
 - A code change that breaks a rule's path, symbol or command updates that rule in the same
-  commit.
+  commit (`.claude/rules/shared/agent-conduct.md`).
 - Run `/doctor` and audit `.claude/` (rule globs, skill sizes, hook wiring) each release.

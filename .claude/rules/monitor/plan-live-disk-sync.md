@@ -28,7 +28,7 @@ Every plan body must include `## Plan disk file` near the top with:
 When facts are missing and the operator must run commands (host `make check`, RabbitMQ/consumer diagnostics, or full-stack compose per `workspace-guardrails.md`):
 
 1. Add or keep `## Operator discovery` in the plan with Status: `not needed` | `in progress` | `complete`.
-2. Pending commands - under `### Pending commands`, group by environment (host monitor build, compose service, etc.); one copy/paste block per target. For HPCPerfStats compose, follow `compose-operator-terminal-commands.md` in `.claude/rules/` (one `bash` block per service).
+2. Pending commands - under `### Pending commands`, group by environment (host monitor build, compose service, etc.); one copy/paste block per target. HPCPerfStats compose blocks are container work: a container agent writes them under its own rules (one agent per stack, `monitor-workspace-contract.md`); the monitor agent names the facts it needs.
 3. Completed findings - table: `# | Target | Asked for | Found | Date`.
 4. When results arrive - append a Completed findings row, remove spent commands from Pending, update Problem and facts / Approach, set Status to `complete` when nothing pending.
 5. New commands - add under Pending commands in the same `## Operator discovery` section.

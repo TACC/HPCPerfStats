@@ -1,19 +1,8 @@
----
-paths:
-  - ".claude/rules/no-silent-utility-removal.md"
-  - ".claude/rules/refactor-dedup-priorities.md"
-  - ".claude/rules/surgical-bug-fix-mandate.md"
-  - "hpcperfstats/**/**/*.py"
-  - "hpcperfstats/**/*.py"
-  - "hpcperfstats/site/frontend/**"
-  - "scripts/**/**/*.py"
-  - "services-conf/**"
----
 # No silent utility removal
 
 LAW - never fix a problem by turning off, bypassing, downgrading or removing working functionality without asking the user first (AskUserQuestion); fix the root cause
 
-Read this rule before editing a file that matches its `paths:`; the edit gate denies the edit until the rule is loaded. A triggered rule is mandatory. Also read it for every bug / stall / crash / fix prompt and every product-code edit (`agent-discipline-core.md` task index and Implementation habits, `hook_rules.py` `BUG_RULES`).
+A shared rule for both stacks (container and monitor). Container sessions load it at start; the `monitor` agent Reads it before its first monitor edit (edit gate), and bug prompts name it too (`hook_rules.py` `BUG_RULES`). A subagent that cannot ask the user returns the question in its report and makes no utility-removing change.
 
 ## Law
 

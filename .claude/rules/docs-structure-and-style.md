@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/README.md"
+  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
   - ".claude/hooks/README.md"
   - "README.md"
   - "docs/**/*.md"

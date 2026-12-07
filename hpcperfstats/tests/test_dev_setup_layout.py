@@ -45,6 +45,10 @@ ALWAYS_ON_RULES = frozenset(
     "agent-discipline-core",
     "every-error-regression-test",
     "plan-completion-gate",
+    "shared/agent-conduct",
+    "shared/engineering-laws",
+    "shared/no-silent-utility-removal",
+    "shared/operator-shell-blocks",
     "workspace-guardrails",
     "workspace-layout-and-python-env",
   }

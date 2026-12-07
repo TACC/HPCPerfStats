@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/README.md"
+  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
   - "**/docker-compose.defaults.yaml"
   - "**/docker-compose.pg15-primary.yaml"
   - "**/docker-compose.yaml"
