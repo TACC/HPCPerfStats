@@ -1,10 +1,10 @@
 ---
 paths:
   - "**/hpcperfstats.ini.example"
-  - "README.md"
-  - "docker-compose.yaml*"
+  - "/README.md"
+  - "/docker-compose.yaml*"
   - "docs/reference/compose-services.md"
-  - "hpcperfstats.ini.example"
+  - "/hpcperfstats.ini.example"
   - "hpcperfstats/dbload/lib/conf_parser.py"
   - "hpcperfstats/render_syslog_ng_generated.py"
   - "hpcperfstats/seal_syslog_daily.py"

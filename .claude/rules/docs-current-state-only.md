@@ -1,7 +1,7 @@
 ---
 paths:
   - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
-  - "README.md"
+  - "/README.md"
   - "docs/explanation/**"
   - "docs/how-to/**"
   - "docs/index.md"

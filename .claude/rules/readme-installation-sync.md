@@ -6,7 +6,7 @@ paths:
   - "**/docker-compose.yaml"
   - "**/docker-compose.yaml.example"
   - "**/hpcperfstats.ini.example"
-  - "README.md"
+  - "/README.md"
   - "docs/how-to/operate/**/*.md"
   - "docs/how-to/operate/migrate-to-postgresql-18.md"
   - "docs/how-to/operate/recover-rabbitmq.md"

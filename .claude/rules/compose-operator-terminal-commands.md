@@ -4,7 +4,7 @@ paths:
   - ".claude/rules/compose-operator-terminal-commands.md"
   - ".claude/skills/operator-commands/**"
   - ".plans/**"
-  - "README.md"
+  - "/README.md"
   - "docs/how-to/develop/diagnose-update-metrics.md"
   - "docs/how-to/develop/run-sync-timedb-benchmarks.md"
   - "docs/how-to/develop/run-tests.md"

@@ -4,7 +4,7 @@ paths:
   - "**/hpcperfstats.ini*"
   - "**/hpcperfstats.ini.example"
   - "docker-compose*/**/*.yaml"
-  - "docker-compose.yaml.example"
+  - "/docker-compose.yaml.example"
   - "docs/DEPLOY*.md"
   - "docs/DEPLOY*/**/*.md"
   - "docs/explanation/pipeline-concurrency.md"

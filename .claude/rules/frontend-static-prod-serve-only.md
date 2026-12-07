@@ -1,6 +1,6 @@
 ---
 paths:
-  - ".dockerignore"
+  - "/.dockerignore"
   - "hpcperfstats/site/frontend/app/bokeh-playwright-smoke/**"
   - "hpcperfstats/site/frontend/next.config.ts"
   - "hpcperfstats/site/frontend/package.json"

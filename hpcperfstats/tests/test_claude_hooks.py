@@ -1261,6 +1261,21 @@ def test_no_rule_glob_reaches_another_stacks_rule_files() -> None:
   assert not crossing
 
 
+def test_container_rule_globs_are_anchored() -> None:
+  # Claude auto-loads rules with gitignore matching, where a glob with no slash
+  # matches at any depth: `README.md` caught monitor/README.md and
+  # `*.{py,yaml,yml,conf}` caught every monitor .py file, so a monitor agent
+  # that read one was locked out of monitor edits (2026-12-07). Root files are
+  # written `/README.md`.
+  loose = {}
+  for rule in hook_rules.load_rules(CHECKOUT):
+    if rule.paths and hook_rules.rule_stack(rule.rel_path) == "container":
+      bad = [p for p in rule.paths if "/" not in p.rstrip("/")]
+      if bad:
+        loose[rule.rel_path] = bad
+  assert not loose
+
+
 def test_shared_rules_are_always_on_and_stackless() -> None:
   shared = sorted((STAGED / "rules" / "shared").glob("*.md"))
   assert {f.stem for f in shared} >= {

@@ -1,6 +1,6 @@
 ---
 paths:
-  - ".dockerignore"
+  - "/.dockerignore"
   - "hpcperfstats/analysis/metrics/codon/**"
   - "hpcperfstats/analysis/metrics/lib/columnar/**"
   - "hpcperfstats/analysis/metrics/lib/gen/jid_table.py"

@@ -4,7 +4,7 @@ paths:
   - "**/docker-compose.defaults.yaml"
   - "**/docker-compose.yaml"
   - "**/docker-compose.yaml.example"
-  - "README.md"
+  - "/README.md"
   - "docs/how-to/operate/**/*.md"
   - "docs/reference/compose-services.md"
   - "docs/reference/release-notes.md"
