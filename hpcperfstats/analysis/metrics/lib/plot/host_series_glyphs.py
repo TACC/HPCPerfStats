@@ -16,8 +16,7 @@ from bokeh.transform import factor_cmap
 
 from hpcperfstats.analysis.metrics.lib.columnar.series_frame import SeriesFrame
 from hpcperfstats.analysis.metrics.lib.gen.utils import (
-  PLOT_MAX_POINTS_PER_HOST,
-  decimate_minmax,
+  figure_minmax_indices,
   hover_plain_columns,
   timestamps_as_cluster_naive,
 )
@@ -41,8 +40,8 @@ def add_host_lines_and_scatter(
   Draw every host's series of ``column`` on ``plot`` with a data hover.
 
   Rows are grouped by host name once (one sort by host then time), and each
-  host's series is decimated with ``decimate_minmax`` to at most
-  ``PLOT_MAX_POINTS_PER_HOST`` points. Kept NaN samples stay in the line so
+  host's series is min/max decimated under the figure point budget
+  (``figure_minmax_indices``). Kept NaN samples stay in the line so
   ``multi_line`` breaks at gaps; the scatter shows the same kept rows without
   NaN, with plain-decimal hover columns (``hover_plain_columns``).
 
@@ -71,23 +70,13 @@ def add_host_lines_and_scatter(
       return_inverse=True,
     )
     codes = name_code[np.asarray(frame.host_id, dtype=np.int64)]
-    order = np.lexsort((frame.time_us, codes))
-    bounds = np.concatenate(
-      ([0], np.cumsum(np.bincount(codes, minlength=names.size)))
-    )
-    shown = np.zeros(values.size, dtype=bool)
-    kept_by_host: dict[str, np.ndarray] = {}
-    for k, name in enumerate(names):
-      seg = order[bounds[k] : bounds[k + 1]]
-      if seg.size == 0:
-        continue
-      kept = seg[
-        decimate_minmax(
-          frame.time_us[seg], values[seg], PLOT_MAX_POINTS_PER_HOST
-        )
-      ]
-      kept_by_host[name] = kept
-      shown[kept] = True
+    kept_by_host = {
+      names[k]: kept
+      for k, kept in enumerate(
+        figure_minmax_indices(codes, frame.time_us, values)
+      )
+      if kept.size
+    }
 
   xs_list = []
   ys_list = []
@@ -107,7 +96,8 @@ def add_host_lines_and_scatter(
   )
 
   with _profile_phase("plot_series"):
-    idx = order[(shown & ~np.isnan(values))[order]]
+    idx = np.concatenate([np.empty(0, dtype=np.int64), *kept_by_host.values()])
+    idx = idx[~np.isnan(values[idx])]
     scatter_data: dict[str, Any] = {
       "host": names[codes[idx]],
       "time": times_local[idx],

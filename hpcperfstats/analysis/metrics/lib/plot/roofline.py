@@ -38,8 +38,11 @@ from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
   gpu_roofline_points,
 )
 from hpcperfstats.analysis.metrics.lib.gen.utils import (
+  FIGURE_POINT_BUDGET,
+  figure_minmax_indices,
   format_plain_decimal,
   new_plain_log_tick_formatter,
+  plain_decimal_strings,
 )
 from hpcperfstats.analysis.metrics.lib.phase_profile import (
   phase as _profile_phase,
@@ -259,17 +262,44 @@ def _build_roofline_figure_impl(
     keep = (
       ~numpy.isnan(ai_all) & ~numpy.isnan(flops) & (ai_all > 0) & (flops > 0)
     )
-    if not keep.any():
+    rows = numpy.flatnonzero(keep)
+    if rows.size == 0:
       return None
-    ai = ai_all[keep]
-    perf = flops[keep]
-    host = [h for h, k in zip(points.host_names(), keep, strict=True) if k]
-    time_vals = [
-      str(t)
-      for t, k in zip(_times_utc_text(points.time_us), keep, strict=True)
-      if k
-    ]
-    dev_vals = [d for d, k in zip(points.dev_names(), keep, strict=True) if k]
+    if rows.size > FIGURE_POINT_BUDGET:
+      dev_id = (
+        numpy.zeros_like(points.host_id)
+        if points.dev_id is None
+        else points.dev_id
+      )
+      _pairs, series = numpy.unique(
+        numpy.column_stack((points.host_id[rows], dev_id[rows])),
+        axis=0,
+        return_inverse=True,
+      )
+      rows = numpy.sort(
+        numpy.concatenate(
+          [
+            rows[k]
+            for k in figure_minmax_indices(
+              series.reshape(-1), points.time_us[rows], flops[rows]
+            )
+          ]
+        )
+      )
+    ai = ai_all[rows]
+    perf = flops[rows]
+    shown = RooflinePoints(
+      points.host_id[rows],
+      points.time_us[rows],
+      perf,
+      points.bw_gb[rows],
+      points.hosts,
+      None if points.dev_id is None else points.dev_id[rows],
+      points.devs,
+    )
+    host = shown.host_names()
+    time_vals = _times_utc_text(shown.time_us)
+    dev_vals = shown.dev_names()
     dev_display = [d if d else "-" for d in dev_vals]
 
   # Clamp AI for plot range (avoid log(0))
@@ -314,8 +344,8 @@ def _build_roofline_figure_impl(
       "time": time_vals,
       "dev": dev_vals,
       "dev_display": dev_display,
-      "ai_plain": [format_plain_decimal(v) for v in ai],
-      "perf_plain": [format_plain_decimal(v) for v in perf],
+      "ai_plain": plain_decimal_strings(ai),
+      "perf_plain": plain_decimal_strings(perf),
     },
   )
   roof_source = ColumnDataSource({"ai": ai_curve, "perf": perf_curve})
@@ -390,6 +420,8 @@ def _times_utc_text(time_us: Any) -> list[str]:
   """
   ``str(pandas.Timestamp)`` of UTC sample times (``YYYY-MM-DD HH:MM:SS[.ffffff]+00:00``).
 
+  Each distinct time is formatted once.
+
   Args:
     time_us (Any): int64 epoch microseconds.
 
@@ -402,14 +434,17 @@ def _times_utc_text(time_us: Any) -> list[str]:
   """
   from datetime import UTC, datetime
 
-  out = []
-  for t in numpy.asarray(time_us, dtype=numpy.int64).tolist():
+  uniq, inverse = numpy.unique(
+    numpy.asarray(time_us, dtype=numpy.int64), return_inverse=True
+  )
+  labels = []
+  for t in uniq.tolist():
     dt = datetime.fromtimestamp(t / 1_000_000.0, tz=UTC)
     text = dt.strftime("%Y-%m-%d %H:%M:%S")
     if dt.microsecond:
       text += f".{dt.microsecond:06d}"
-    out.append(text + "+00:00")
-  return out
+    labels.append(text + "+00:00")
+  return numpy.array(labels, dtype=object)[inverse].tolist()
 
 
 def plot_and_reason_roofline_from_jid_table(

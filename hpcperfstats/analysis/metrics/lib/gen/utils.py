@@ -9,10 +9,15 @@ Attributes:
     Summary or Type Detail plot; longer series go through
     :func:`decimate_minmax` before Bokeh. Independent of the fetch-side
     ``metrics_plot_aggregate_max_host_time_points`` budget.
+  FIGURE_POINT_BUDGET: Point budget of one wide figure (Summary panel, Type
+    Detail panel, Roofline scatter): above it each series keeps
+    ``FIGURE_POINT_BUDGET // n_series`` points (:func:`figure_minmax_indices`).
+  MIN_POINTS_PER_HOST: Fewest points a series keeps under the figure budget.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import warnings
 from datetime import UTC, datetime, timedelta
@@ -35,6 +40,10 @@ warnings.simplefilter(action="ignore", category=FutureWarning)
 local_timezone = cfg.get_timezone()
 
 PLOT_MAX_POINTS_PER_HOST = 2000
+
+FIGURE_POINT_BUDGET = 60_000
+
+MIN_POINTS_PER_HOST = 100
 
 # Canonical monitor typenames (see hpcperfstats.dbload.lib.monitor_naming); dual-read via resolve.
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
@@ -547,6 +556,50 @@ def decimate_minmax(times: Any, values: Any, max_points: int) -> np.ndarray:
   return np.unique(order[np.concatenate((starts, max_pos, nan_pos))])
 
 
+def figure_minmax_indices(
+  codes: Any, times: Any, values: Any
+) -> list[np.ndarray]:
+  """
+  Kept row indices per series of one figure, under the figure point budget.
+
+  Rows are grouped by ``codes`` (series ``0 .. codes.max()``) and sorted by
+  time within a series. A figure of at most ``FIGURE_POINT_BUDGET`` rows
+  decimates each series to ``PLOT_MAX_POINTS_PER_HOST`` points; a larger
+  one to ``FIGURE_POINT_BUDGET // n_series`` points (``n_series`` counts
+  series with rows), at least ``MIN_POINTS_PER_HOST`` and at most
+  ``PLOT_MAX_POINTS_PER_HOST``. Each series goes through
+  :func:`decimate_minmax`, so its peaks and NaN gaps stay visible.
+
+  Args:
+    codes (Any): Non-negative integer series code per row.
+    times (Any): Sample time per row (integers or ``datetime64``).
+    values (Any): Sample value per row (NaN marks a missing sample).
+
+  Returns:
+    list[np.ndarray]: One ``int64`` index array per code, in time order;
+    empty for a code without rows.
+
+  Examples:
+    >>> idx = figure_minmax_indices([1, 0, 1], [5, 3, 4], [1.0, 2.0, 3.0])
+    >>> [k.tolist() for k in idx]
+    [[1], [2, 0]]
+  """
+  codes = np.asarray(codes, dtype=np.int64).reshape(-1)
+  times = np.asarray(times).reshape(-1)
+  values = np.asarray(values, dtype=np.float64).reshape(-1)
+  if codes.size == 0:
+    return []
+  counts = np.bincount(codes)
+  bounds = np.concatenate(([0], np.cumsum(counts)))
+  cap = PLOT_MAX_POINTS_PER_HOST
+  if codes.size > FIGURE_POINT_BUDGET:
+    per_series = FIGURE_POINT_BUDGET // int(np.count_nonzero(counts))
+    cap = min(cap, max(MIN_POINTS_PER_HOST, per_series))
+  order = np.lexsort((times, codes))
+  segs = (order[a:b] for a, b in itertools.pairwise(bounds))
+  return [s[decimate_minmax(times[s], values[s], cap)] for s in segs]
+
+
 def hover_plain_columns(
   times: Any,
   numeric: dict[str, Any],
@@ -568,15 +621,81 @@ def hover_plain_columns(
   """
   out: dict[str, list[str]] = {}
   if times is not None:
-    out["_hover_time"] = [
-      format_cluster_hover_datetime(t) for t in np.asarray(times).tolist()
-    ]
+    out["_hover_time"] = _hover_time_strings(times)
   for name, values in numeric.items():
-    out[f"{name}_plain"] = [
-      format_plain_decimal(v)
-      for v in np.asarray(values, dtype=np.float64).tolist()
-    ]
+    out[f"{name}_plain"] = plain_decimal_strings(values)
   return out
+
+
+def plain_decimal_strings(values: Any) -> list[str]:
+  """
+  :func:`format_plain_decimal` of every value, formatting each distinct
+  float64 bit pattern once (so ``-0.0`` and ``0.0`` stay distinct).
+
+  Args:
+    values (Any): Numeric values (None becomes NaN).
+
+  Returns:
+    list[str]: One string per value, as ``format_plain_decimal`` gives it.
+
+  Examples:
+    >>> plain_decimal_strings([1.5, 1.5, -0.0, None])
+    ['1.50', '1.50', '-0.00', 'nan']
+  """
+  arr = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+  bits, inverse = np.unique(arr.view(np.int64), return_inverse=True)
+  labels = np.array(
+    [format_plain_decimal(v) for v in bits.view(np.float64).tolist()],
+    dtype=object,
+  )
+  return labels[inverse].tolist()
+
+
+def _hover_time_strings(times: Any) -> list[str]:
+  """
+  :func:`format_cluster_hover_datetime` of every time, formatting each
+  distinct minute once.
+
+  The hover text of a naive ``datetime`` is its ``H:MM AM`` wall clock, so
+  every sample of one minute shares it. Only ``datetime64[s|ms|us]``
+  arrays whose values ``tolist`` to ``datetime`` (years 1-9999) take the
+  per-minute path; anything else is formatted per element.
+
+  Args:
+    times (Any): Naive cluster-local times (``datetime64`` array or values
+      ``format_cluster_hover_datetime`` accepts).
+
+  Returns:
+    list[str]: One string per time.
+
+  Examples:
+    >>> _hover_time_strings(
+    ...   np.array(["2026-12-07T13:05:59", "NaT"], dtype="datetime64[s]")
+    ... )
+    ['1:05 PM', '']
+  """
+  arr = np.asarray(times)
+  per_minute = (
+    arr.ndim == 1
+    and arr.dtype.kind == "M"
+    and np.datetime_data(arr.dtype)[0] in ("s", "ms", "us")
+  )
+  nat = np.isnat(arr) if per_minute else None
+  valid = arr[~nat] if per_minute else np.empty(0)
+  if not valid.size or not all(
+    isinstance(v.tolist(), datetime) for v in (valid.min(), valid.max())
+  ):
+    return [format_cluster_hover_datetime(t) for t in arr.tolist()]
+  minutes = arr.astype("datetime64[us]").astype(np.int64) // 60_000_000
+  minutes[nat] = np.iinfo(np.int64).min
+  _keys, first, inverse = np.unique(
+    minutes, return_index=True, return_inverse=True
+  )
+  labels = np.array(
+    [format_cluster_hover_datetime(t) for t in arr[first].tolist()],
+    dtype=object,
+  )
+  return labels[inverse].tolist()
 
 
 def tz_aware_bokeh_tick_formatter() -> Any:
