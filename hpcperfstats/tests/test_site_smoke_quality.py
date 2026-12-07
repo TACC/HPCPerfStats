@@ -175,6 +175,20 @@ def test_with_metrics_pick_reads_no_jsonb_and_follows_end_time() -> None:
   assert "ORDER BY end_time" in pick
 
 
+def test_typed_job_pick_reads_jsonb_only_inside_a_bounded_scan() -> None:
+  """The typed-job pick must not detoast every schema of a day (the
+  2026-12-06 with-metrics timeout): the jsonb test runs on at most
+  TYPED_SCAN_ROWS rows taken in end_time index order."""
+  from site_smoke.truth_db import TEMPLATES, template_params
+
+  sql = TEMPLATES["S_DAY_TYPED_JOB"]
+  inner, outer = sql.split(") AS scanned ")
+  assert "ORDER BY end_time, jid LIMIT %(scan)s" in inner
+  assert "jsonb_typeof" not in inner and "<>" not in inner
+  assert "host_data_schema_json <> '{}'::jsonb" in outer
+  assert template_params("S_DAY_TYPED_JOB") == {"lo", "hi", "tz", "scan"}
+
+
 def test_q1_bounds_are_computed_once_around_now() -> None:
   truth = FakeTruth()
   seen: list[dict] = []

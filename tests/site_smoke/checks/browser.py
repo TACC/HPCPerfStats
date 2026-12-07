@@ -65,6 +65,7 @@ from site_smoke.finding import Finding, log_window_around
 from site_smoke.policy import budget_finding, record_only
 from site_smoke.registry import check
 from site_smoke.samples import JobSample, Samples
+from site_smoke.truth_db import TYPED_SCAN_ROWS
 
 if TYPE_CHECKING:
   from site_smoke.browser import BrowserSession, PageRecorder
@@ -258,7 +259,9 @@ def recent_days(date_list: Iterable[Any], limit: int) -> list[str]:
   return sorted(set(days), reverse=True)[:limit]
 
 
-def derive_samples(ctx: RunContext, role: str) -> Samples | None:
+def derive_samples(
+  ctx: RunContext, role: str, notes: list[str] | None = None
+) -> Samples | None:
   """Build a one-job sample through the API as ``role``.
 
   Used when the sampler produced nothing or no sampled job has schema types,
@@ -267,11 +270,15 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
   days are tried in turn: of each day's first ``DERIVE_DETAIL_MAX`` jobs
   the first with host_data schema types is taken (typeDetail needs one),
   and only when no tried day has one, the first job listed (the newest
-  day's jobs often have no schema yet).
+  day's jobs often have no schema yet). The job detail API serves a schema
+  only from a fingerprint-current detail artifact, so right after an
+  artifact contract bump it can find none while DB truth has some.
 
   Args:
     ctx (RunContext): Run context.
     role (str): Role whose client asks.
+    notes (list[str] | None): Gets one line saying what was read (days,
+      job detail statuses, whether a schema was found), for skip messages.
 
   Returns:
     Samples | None: One day and its first job, None without data.
@@ -281,17 +288,22 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
     '1234567'
   """
   client = ctx.client_for(role)
+  notes = [] if notes is None else notes
   home = client.get("/api/home/", expensive=True)
   if home.status != 200:
+    notes.append(f"API derive as {role}: /api/home/ HTTP {home.status}")
     return None
   picked = None
-  for listed_day in recent_days(home.json().get("date_list") or [], DERIVE_DAYS):
+  days = recent_days(home.json().get("date_list") or [], DERIVE_DAYS)
+  statuses: dict[int, int] = {}
+  for listed_day in days:
     listing = client.get(
       "/api/jobs/", params={"end_time__date": listed_day}, expensive=True
     )
     rows = listing.json().get("job_list") or [] if listing.status == 200 else []
     for row in rows[:DERIVE_DETAIL_MAX]:
       detail = client.get(f"/api/jobs/{row.get('jid')}/", expensive=True)
+      statuses[detail.status] = statuses.get(detail.status, 0) + 1
       body = detail.json() if detail.status == 200 else {}
       schema = body.get("schema")
       schema = schema if isinstance(schema, dict) else {}
@@ -301,6 +313,14 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
         break
     if picked and picked[3]:
       break
+  read = ", ".join(f"{code} x{n}" for code, n in sorted(statuses.items()))
+  found = "one" if picked and picked[3] else "none"
+  notes.append(
+    f"API derive as {role}: days {', '.join(days) or 'none'}, "
+    f"{sum(statuses.values())} job details"
+    + (f" (HTTP {read})" if read else "")
+    + f", {found} with schema types"
+  )
   if picked is None:
     return None
   day, row, body, schema = picked
@@ -1748,7 +1768,8 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     tuple[list[Visit], list[Finding]]: Visits, plus ``n/a`` / ``skipped``
     findings for views that will not be rendered. Without a usable key or
     session only the anonymous pub views are rendered; staff views are
-    ``n/a`` under profile non-staff and ``skipped`` otherwise.
+    ``n/a`` under profile non-staff and ``skipped`` otherwise. A typeDetail
+    skip names what was tried: the DB sample and the API derive.
 
   Examples:
     >>> visit_plan(ctx)  # doctest: +SKIP
@@ -1768,10 +1789,18 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     gaps = [_gap(v, "skipped", unusable) for v in sorted(set(views) - public)]
     return [v for v in visits if v.view in public], gaps
   samples = None
+  tried: list[str] = []
   if role == "operator":
     samples = ctx.samples if ctx.samples and ctx.samples.jobs else None
+  if samples is not None:
+    tried.append(
+      "DB sample "
+      + ", ".join(f"{j.jid} {j.kind}" for j in samples.jobs)
+      + f"; DB has no typed job among the first {TYPED_SCAN_ROWS} jobs with"
+      f" samples of {', '.join(samples.days)}"
+    )
   if samples is None or not any(j.schema_types for j in samples.jobs):
-    derived = derive_samples(ctx, role)
+    derived = derive_samples(ctx, role, tried)
     if samples is None:
       samples = derived
     elif derived and derived.jobs[0].schema_types:
@@ -1789,13 +1818,12 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     _gap(v, staff_gap if why == STAFF_VIEW_REASON else "n/a", why)
     for v, why in na.items()
   ]
-  jids = ", ".join(j.jid for j in samples.jobs) if samples else ""
   gaps += [
     _gap(
       v,
       "skipped",
-      f"no sampled job has host_data schema types (jids {jids})"
-      if v == "typeDetail" and jids
+      f"no sampled job has host_data schema types ({'; '.join(tried)})"
+      if v == "typeDetail" and samples
       else "no sampled job to render",
     )
     for v in nosample

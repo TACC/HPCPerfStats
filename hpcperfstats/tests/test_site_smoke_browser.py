@@ -29,6 +29,7 @@ from site_smoke.checks import a11y, browser as checks
 from site_smoke.config import load_page_map
 from site_smoke.finding import HarnessError
 from site_smoke.samples import JobSample, Samples
+from site_smoke.truth_db import TYPED_SCAN_ROWS
 # isort: on
 
 PAGE_MAP = load_page_map()
@@ -333,10 +334,16 @@ def test_derive_samples_keeps_row_zero_when_no_job_has_a_schema(tmp_path):
   }
   for n in range(1, 9):
     routes[f"/api/jobs/{n}/"] = (200, {}, json.dumps({"schema": {}}))
+  routes["/api/jobs/2/"] = (429, {}, "{}")
   ctx = make_ctx(tmp_path, adapter_factory=lambda: QueryAdapter(routes))
-  job = checks.derive_samples(ctx, "nonstaff").jobs[0]
+  notes: list[str] = []
+  job = checks.derive_samples(ctx, "nonstaff", notes=notes).jobs[0]
   assert (job.jid, job.schema_types) == ("1", [])
-  assert ctx.limiter.used == 2 + checks.DERIVE_DETAIL_MAX
+  assert ctx.limiter.used == 2 + checks.DERIVE_DETAIL_MAX + 1
+  assert notes == [
+    "API derive as nonstaff: days 2026-12-06, 6 job details "
+    "(HTTP 200 x5, 429 x1), none with schema types"
+  ]
 
 
 def test_derive_samples_tries_older_days_when_the_newest_has_no_schema(
@@ -536,7 +543,10 @@ def test_type_detail_skip_names_the_sampled_jids(tmp_path, monkeypatch):
   (gap,) = [g for g in gaps if g.covers == ["typeDetail"]]
   assert gap.severity == "skipped"
   assert gap.message == (
-    "typeDetail: no sampled job has host_data schema types (jids 7, 8)"
+    "typeDetail: no sampled job has host_data schema types (DB sample "
+    "7 first, 8 first; DB has no typed job among the first "
+    f"{TYPED_SCAN_ROWS} jobs with samples of 2026-11-29, 2026-11-28; "
+    "API derive as operator: /api/home/ HTTP 404)"
   )
 
 

@@ -174,6 +174,8 @@ def test_every_template_runs_read_only_within_timeout(
     "failed": "1003",
     "with-metrics": "1002",
   }
+  assert truth.day_typed_job(sat, rec) == "1002"
+  assert truth.day_typed_job(fri, rec) is None
   rows = truth.job_rows(["1002", "1001"], rec)
   assert rows["1002"]["schema_types"] == ["cpu", "nvidia_gpu"]
   assert rows["1002"]["host_list"] == ["c1", "c2"]

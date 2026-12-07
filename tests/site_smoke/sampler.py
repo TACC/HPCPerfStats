@@ -14,6 +14,10 @@ the last ``SMOKE_DAY_WINDOW`` days plus the oldest day, both bounded by the
   schema types first (so a 1-job run can render typeDetail), then first and
   last of API page 1 (DB page order when no staff session exists),
   multi-node, GPU and failed jobs where present, and one random page-1 job;
+  when none of a day's picks has schema types (the with-metrics job's
+  schema can be cleared by later ingest), one more job of that day that has
+  some (``TruthDB.day_typed_job``, kind ``with-schema``), so typeDetail
+  renders while jobDetail keeps the first pick;
 - per job its schema types, host FQDNs, user, account and queue.
 
 Attributes:
@@ -396,6 +400,12 @@ def build_samples(ctx: RunContext) -> None:
     rows = truth.job_rows(
       [jid for _, pairs in picks_by_day for _, jid in pairs], queries
     )
+    for day, pairs in picks_by_day:
+      if not any((rows.get(jid) or {}).get("schema_types") for _, jid in pairs):
+        typed = truth.day_typed_job(date.fromisoformat(day), queries)
+        if typed:
+          pairs.append(("with-schema", typed))
+          rows.update(truth.job_rows([typed], queries))
   except TruthError as exc:
     _skip(ctx, f"job sampling query failed: {exc}", queries)
     return

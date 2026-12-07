@@ -19,6 +19,8 @@ excludes chunks at plan time only for constants.
 Attributes:
   STATEMENT_TIMEOUT_MS (int): Session ``statement_timeout`` in ms.
   FAILED_STATES (tuple[str, ...]): Job states sampled as "failed" jobs.
+  TYPED_SCAN_ROWS (int): Jobs with samples of a day (oldest end first)
+    whose ``host_data_schema_json`` the typed-job pick reads at most.
   _LOCAL_DAYS (str): SQL predicate: ``end_time`` within the site-local days
     ``lo`` .. ``hi`` (inclusive), index friendly.
   _PLACEHOLDER (re.Pattern[str]): Named ``%(name)s`` placeholder.
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 
 STATEMENT_TIMEOUT_MS = 30000
 FAILED_STATES = ("FAILED", "OUT_OF_MEMORY", "TIMEOUT", "NODE_FAIL")
+TYPED_SCAN_ROWS = 200
 _LOCAL_DAYS = (
   "end_time >= (%(lo)s::date)::timestamp AT TIME ZONE %(tz)s "
   "AND end_time < (%(hi)s::date + 1)::timestamp AT TIME ZONE %(tz)s"
@@ -76,6 +79,13 @@ TEMPLATES: dict[str, str] = {
     f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
     "AND metrics_version IS NOT NULL AND metrics_distinct_time_count > 0 "
     "ORDER BY end_time, jid LIMIT 1) AS with_metrics"
+  ),
+  "S_DAY_TYPED_JOB": (
+    "SELECT jid FROM (SELECT jid, end_time, host_data_schema_json "
+    f"FROM job_data WHERE {_LOCAL_DAYS} AND metrics_distinct_time_count > 0 "
+    "ORDER BY end_time, jid LIMIT %(scan)s) AS scanned "
+    "WHERE jsonb_typeof(host_data_schema_json) = 'object' "
+    "AND host_data_schema_json <> '{}'::jsonb ORDER BY end_time, jid LIMIT 1"
   ),
   "T1_RANGE_COUNT": f"SELECT count(*) AS n FROM job_data WHERE {_LOCAL_DAYS}",
   "T1_RANGE_DAY_COUNTS": (
@@ -490,6 +500,30 @@ class TruthDB(ReadOnlySession):
       "failed": row.get("failed"),
       "with-metrics": row.get("with_metrics"),
     }
+
+  def day_typed_job(
+    self, day: date, record: list[dict] | None = None
+  ) -> str | None:
+    """Return a jid of ``day`` whose ``host_data_schema_json`` names a type.
+
+    Reads the schema of at most ``TYPED_SCAN_ROWS`` jobs with samples, in
+    ``end_time`` index order, so a day whose jobs have no schema stays a
+    bounded scan (detoasting the whole day's schemas timed out).
+
+    Args:
+      day (date): Site-local day.
+      record (list[dict] | None): ``db_queries`` list to append to.
+
+    Returns:
+      str | None: The jid, or None when no scanned job has a schema type.
+
+    Examples:
+      >>> truth.day_typed_job(date(2026, 1, 2))  # doctest: +SKIP
+      '1002'
+    """
+    params = {**self._days(day, day), "scan": TYPED_SCAN_ROWS}
+    rows = self.query("S_DAY_TYPED_JOB", params, record)
+    return rows[0]["jid"] if rows else None
 
   def job_rows(
     self, jids: Iterable[str], record: list[dict] | None = None

@@ -56,6 +56,12 @@ class FakeTruth:
       "failed": f"{day:%m%d}-1",
     }
 
+  typed_calls: list | None = None
+
+  def day_typed_job(self, day, record=None):
+    self.typed_calls = [*(self.typed_calls or []), day]
+    return None
+
   def job_rows(self, jids, record=None):
     return {
       jid: {
@@ -228,6 +234,46 @@ def test_one_job_run_keeps_a_job_with_metrics(tmp_path) -> None:
   ctx = _db_ctx(tmp_path, truth=truth, max_days=1, max_jobs_per_day=1)
   sampler.build_samples(ctx)
   assert [j.kind for j in ctx.samples.jobs] == ["with-metrics"]
+
+
+class _UntypedPicksTruth(FakeTruth):
+  """Day whose capped picks have no schema while other jobs have one."""
+
+  def day_typed_job(self, day, record=None):
+    super().day_typed_job(day, record)
+    return f"{day:%m%d}-typed"
+
+  def job_rows(self, jids, record=None):
+    rows = super().job_rows(jids, record)
+    for jid, row in rows.items():
+      row["schema_types"] = ["cpu"] if jid.endswith("-typed") else None
+    return rows
+
+
+def test_capped_pick_without_schema_adds_the_days_typed_job(tmp_path) -> None:
+  """hpcperfstats01/03 T1 2026-12-07: the one smoke job (jid 3798669 /
+  1197688) had no host_data schema while about half of the day's jobs had
+  one, so BROWSER-PAGES skipped typeDetail; the 638bf336 API derive found
+  none either (the API serves a schema only from a fingerprint-current
+  detail artifact)."""
+  truth = _UntypedPicksTruth()
+  ctx = _db_ctx(tmp_path, truth=truth, max_days=1, max_jobs_per_day=1)
+  sampler.build_samples(ctx)
+  day = DAYS[-1]
+  assert truth.typed_calls == [day]
+  assert [(j.jid, j.kind, j.schema_types) for j in ctx.samples.jobs] == [
+    (f"{day:%m%d}-0", "first", []),
+    (f"{day:%m%d}-typed", "with-schema", ["cpu"]),
+  ]
+
+
+def test_capped_pick_with_schema_asks_no_typed_job(tmp_path) -> None:
+  """The typed-job query runs only for a day whose capped picks lack one."""
+  truth = FakeTruth()
+  ctx = _db_ctx(tmp_path, truth=truth, max_days=1, max_jobs_per_day=1)
+  sampler.build_samples(ctx)
+  assert truth.typed_calls is None
+  assert [j.kind for j in ctx.samples.jobs] == ["first"]
 
 
 def test_smoke_tier_reads_only_the_bounded_recent_window(tmp_path) -> None:
