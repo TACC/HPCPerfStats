@@ -19,14 +19,15 @@
     "config": {
       "type": "object",
       "required": [
-        "contract_version", "failed_final_reason", "quiescence_days",
-        "fresh_window_days", "coverage_window_h", "backfill_count_cap",
+        "contract_version", "failed_final_reason", "gate_failed_reason",
+        "quiescence_days", "fresh_window_days", "coverage_window_h", "backfill_count_cap",
         "statement_timeout_ms"
       ],
       "additionalProperties": false,
       "properties": {
         "contract_version": {"type": ["integer", "null"], "description": "METRICS_CONTRACT_VERSION (null when lib.metrics did not import)"},
         "failed_final_reason": {"type": ["string", "null"], "description": "METRICS_FAILED_FINAL_REASON"},
+        "gate_failed_reason": {"type": ["string", "null"], "description": "INSUFFICIENT_DATA_FOR_METRICS_PROCESSING, the window-coverage gate-failure marker (null when lib.metrics did not import)"},
         "quiescence_days": {"type": ["number", "null"], "description": "metrics_backfill_quiescence_days (conf_parser)"},
         "fresh_window_days": {"type": "integer"},
         "coverage_window_h": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "[start, end] hours before now"},
@@ -51,11 +52,12 @@
         {"$ref": "#/$defs/skipped"},
         {
           "type": "object",
-          "required": ["jobs", "with_version", "at_contract", "above_contract", "min_version", "max_version"],
+          "required": ["jobs", "with_version", "gate_failed", "at_contract", "above_contract", "min_version", "max_version"],
           "additionalProperties": false,
           "properties": {
             "jobs": {"$ref": "#/$defs/count"},
-            "with_version": {"$ref": "#/$defs/count"},
+            "with_version": {"$ref": "#/$defs/count", "description": "computed jobs: metrics_version set and not a window-coverage gate failure"},
+            "gate_failed": {"$ref": "#/$defs/count_or_null", "description": "window-coverage gate failures (null when the marker is unknown)"},
             "at_contract": {"$ref": "#/$defs/count_or_null"},
             "above_contract": {"$ref": "#/$defs/count_or_null"},
             "min_version": {"type": ["integer", "null"]},
@@ -132,11 +134,12 @@
         {"$ref": "#/$defs/skipped"},
         {
           "type": "object",
-          "required": ["jobs", "done", "done_with_plot", "done_with_detail"],
+          "required": ["jobs", "gate_failed", "done", "done_with_plot", "done_with_detail"],
           "additionalProperties": false,
           "properties": {
             "jobs": {"$ref": "#/$defs/count"},
-            "done": {"$ref": "#/$defs/count"},
+            "gate_failed": {"$ref": "#/$defs/count_or_null", "description": "window-coverage gate failures, left out of done and both artifact counts (null when the marker is unknown)"},
+            "done": {"$ref": "#/$defs/count", "description": "computed jobs (gate failures left out)"},
             "done_with_plot": {"$ref": "#/$defs/count"},
             "done_with_detail": {"$ref": "#/$defs/count"}
           }

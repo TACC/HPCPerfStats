@@ -65,8 +65,13 @@ Attributes:
   Q2_FAIL_PCT (float): Admin Monitor Q2 fail band. Every calibration site
     read 54-65 % and must fail.
   ARTIFACT_WARN_PCT (float): Done jobs with plot and detail artifacts
-    below this warns (the Q2 warn band).
+    below this warns (the Q2 warn band). Window-coverage gate failures
+    are not done jobs: the gate deletes their artifacts on purpose.
   ARTIFACT_FAIL_PCT (float): Below this fails (the Q2 fail band).
+  GATE_FAILED_WARN_PCT (float): Share of coverage-window jobs that are
+    window-coverage gate failures above which ``METRICS-GATE-FAILED``
+    warns (operator decision 2026-12-07).
+  GATE_FAILED_FAIL_PCT (float): Share above which it fails.
   METRICS_MIN_RUNTIME_S (int): Mirror of the update_metrics runtime
     floor: a job with a known runtime below it is never computed, so its
     version stays NULL and its dirty stamp never clears; the collector
@@ -146,6 +151,8 @@ Q2_WARN_PCT = 95.0
 Q2_FAIL_PCT = 80.0
 ARTIFACT_WARN_PCT = Q2_WARN_PCT
 ARTIFACT_FAIL_PCT = Q2_FAIL_PCT
+GATE_FAILED_WARN_PCT = 5.0
+GATE_FAILED_FAIL_PCT = 20.0
 METRICS_MIN_RUNTIME_S = 300
 BACKFILL_DB_REFRESH_S = 3600.0
 DIRTY_OLDEST_FAIL_S = 86400.0
@@ -346,7 +353,7 @@ REGISTRY: tuple[Component, ...] = (
     "step",
     _m("PRODUCER"),
     _m("PRODUCER"),
-    _m("READINESS-DEGRADED"),
+    _m("READINESS-DEGRADED", "GATE-FAILED"),
   ),
   _c(
     "step:memory-admission",

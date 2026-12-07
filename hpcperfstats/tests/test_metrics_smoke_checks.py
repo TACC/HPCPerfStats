@@ -138,6 +138,7 @@ def facts(
     "fresh_coverage": {
       "jobs": 100,
       "with_version": 98,
+      "gate_failed": 1,
       "at_contract": 98,
       "above_contract": 0,
       "min_version": CONTRACT,
@@ -159,6 +160,7 @@ def facts(
     "partial_final": {"fresh_window": 2, "backfill_before_quiescence": 0},
     "artifacts": {
       "jobs": 100,
+      "gate_failed": 1,
       "done": 98,
       "done_with_plot": 98,
       "done_with_detail": 98,
@@ -232,11 +234,17 @@ def dirty_facts(days: int) -> dict:
   return doc
 
 
-def coverage(with_version: int, jobs: int, above: int | None = 0) -> dict:
+def coverage(
+  with_version: int,
+  jobs: int,
+  above: int | None = 0,
+  gate_failed: int | None = 0,
+) -> dict:
   return facts(
     fresh_coverage={
       "jobs": jobs,
       "with_version": with_version,
+      "gate_failed": gate_failed,
       "at_contract": with_version,
       "above_contract": above,
       "min_version": 18,
@@ -425,6 +433,10 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
   "METRICS-FRESH-COVERAGE": (
     "fail",
     lambda: later([], facts_doc=coverage(1, 10)),
+  ),
+  "METRICS-GATE-FAILED": (
+    "fail",
+    lambda: later([], facts_doc=coverage(70, 100, gate_failed=25)),
   ),
   "METRICS-PREWARM": (
     "fail",
@@ -628,6 +640,7 @@ def test_skipped_facts_section_is_skipped_with_its_reason():
   "check_id",
   [
     "METRICS-FRESH-COVERAGE",
+    "METRICS-GATE-FAILED",
     "METRICS-ARTIFACTS",
     "METRICS-BACKFILL-PROGRESS",
     "METRICS-DIRTY-STALE",
@@ -792,6 +805,85 @@ def test_fresh_coverage_records_both_band_margins_without_regrading():
 def test_fresh_coverage_above_contract_fails():
   c = later([], facts_doc=coverage(10, 10, above=1))
   assert sev("METRICS-FRESH-COVERAGE", c) == "fail"
+
+
+def test_fresh_coverage_reports_gate_failures_not_covered():
+  """Gate failures stay in the denominator and are named in the finding."""
+  f = run(
+    "METRICS-FRESH-COVERAGE",
+    later([], facts_doc=coverage(90, 100, gate_failed=10)),
+  )
+  assert f.severity == "warn"
+  assert f.actual["gate_failed"] == 10
+  assert "10 gate-failed" in f.message
+
+
+@pytest.mark.parametrize(
+  ("gate_failed", "severity"),
+  [
+    (0, "info"),
+    (4, "info"),
+    (5, "info"),
+    (6, "warn"),
+    (20, "warn"),
+    (21, "fail"),
+  ],
+)
+def test_gate_failed_bands(gate_failed, severity):
+  c = later(
+    [], facts_doc=coverage(100 - gate_failed, 100, gate_failed=gate_failed)
+  )
+  f = run("METRICS-GATE-FAILED", c)
+  assert f.severity == severity
+  assert f.actual["gate_failed"] == gate_failed
+  if severity != "info":
+    assert "metrics_readiness_host_wait_seconds" in f.message
+    assert "late" in f.message and "dirty" in f.message
+
+
+def test_gate_failed_records_both_band_margins():
+  c = later([], facts_doc=coverage(90, 100, gate_failed=10))
+  spec = next(s for s in K.CHECKS if s.id == "METRICS-GATE-FAILED")
+  graded, *margins = run_checks(c, [spec], PROFILE)
+  assert (graded.id, graded.severity) == ("METRICS-GATE-FAILED", "warn")
+  got = {f.id: (f.actual, f.expected) for f in margins}
+  assert got == {
+    "METRICS-GATE-FAILED-MARGIN-GATE-FAILED-WARN-PCT": (
+      10.0,
+      C.GATE_FAILED_WARN_PCT,
+    ),
+    "METRICS-GATE-FAILED-MARGIN-GATE-FAILED-FAIL-PCT": (
+      10.0,
+      C.GATE_FAILED_FAIL_PCT,
+    ),
+  }
+
+
+def test_gate_failed_without_the_count_or_jobs():
+  unknown = later([], facts_doc=coverage(90, 100, gate_failed=None))
+  assert sev("METRICS-GATE-FAILED", unknown) == "skipped"
+  empty = later([], facts_doc=coverage(0, 0))
+  assert sev("METRICS-GATE-FAILED", empty) == "n/a"
+
+
+def test_artifacts_name_the_gate_failures_left_out():
+  """hpcperfstats02 2026-12-07: gate failures are not prewarm gaps."""
+  c = later(
+    [],
+    facts_doc=facts(
+      artifacts={
+        "jobs": 1500,
+        "gate_failed": 436,
+        "done": 913,
+        "done_with_plot": 913,
+        "done_with_detail": 913,
+      }
+    ),
+  )
+  f = run("METRICS-ARTIFACTS", c)
+  assert f.severity == "info"
+  assert "436 gate-failed" in f.message
+  assert f.actual["gate_failed"] == 436
 
 
 def test_calibration_row8_db_unavailable_storm_fails():

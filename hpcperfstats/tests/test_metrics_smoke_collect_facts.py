@@ -15,6 +15,8 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -42,6 +44,7 @@ METRICS_LIB = PKG / "analysis" / "metrics" / "lib" / "metrics.py"
 MACHINE = PKG / "site" / "lib" / "machine"
 ADMIN_Q = MACHINE / "admin_monitor_data_quality.py"
 MODELS = MACHINE / "models.py"
+GATE_REASON = "Insufficient Data For Metrics Processing"
 NOW = datetime(2026, 12, 5, 18, 0, tzinfo=UTC)
 TODAY = NOW.replace(hour=0)
 DB_SECTIONS = (
@@ -75,6 +78,7 @@ def _rows() -> dict[str, list[dict]]:
       {
         "jobs": 2922,
         "with_version": 1875,
+        "gate_failed": 12,
         "at_contract": 1875,
         "above_contract": 0,
         "min_version": 19,
@@ -99,6 +103,7 @@ def _rows() -> dict[str, list[dict]]:
     "artifacts": [
       {
         "jobs": 2922,
+        "gate_failed": 12,
         "done": 1875,
         "done_with_plot": 1800,
         "done_with_detail": 1870,
@@ -137,6 +142,7 @@ def _document(
   raises: dict[str, Exception] | None = None,
   contract: int | None = 19,
   reason: str | None = "Metrics computation failed repeatedly",
+  gate_reason: str | None = GATE_REASON,
   quiescence: float | None = 7.0,
   archive_dir: str | None = None,
   db_down: str | None = None,
@@ -150,6 +156,7 @@ def _document(
     windows=ns["compute_windows"](NOW, TODAY, quiescence),
     contract=contract,
     reason=reason,
+    gate_reason=gate_reason,
     quiescence_days=quiescence,
     archive_dir=archive_dir,
     collected_at=NOW.timestamp(),
@@ -197,7 +204,9 @@ def test_template_params_carry_windows_contract_cap_and_marker(ns) -> None:
     "start": windows["coverage_start"],
     "end": windows["coverage_end"],
     "min_runtime": floor,
+    "gate_reason": GATE_REASON,
   }
+  assert params["artifacts"]["gate_reason"] == GATE_REASON
   assert params["backfill_null"] == {
     "cap": ns["BACKFILL_COUNT_CAP"],
     "min_runtime": floor,
@@ -221,8 +230,7 @@ MIN_RUNTIME_TEMPLATES = (
 
 def _params(ns) -> dict[str, dict[str, Any]]:
   """Template name to the params the healthy document bound it with."""
-  _doc, session = _document(ns)
-  return {q["template"]: q["params"] for q in session.executed}
+  return _params_of(_document(ns)[1])
 
 
 def test_fresh_coverage_sql_excludes_jobs_below_min_runtime(ns) -> None:
@@ -277,6 +285,121 @@ def test_failed_final_sql_is_driven_from_the_job_window(ns) -> None:
     " AND md.no_data_reason = %(reason)s)"
   ) in sql
   assert "n_rows" not in sql and " IN (" not in sql
+
+
+def _window_db() -> sqlite3.Connection:
+  """An in-memory copy of the four tables with one job of each kind.
+
+  All jobs ran ``MIN_RUNTIME_S`` or longer and ended in the coverage window
+  unless named otherwise: ``ok1`` / ``ok2`` computed with both artifacts,
+  ``noplot`` computed without artifacts (a prewarm gap), ``gate1`` /
+  ``gate2`` window-coverage gate failures (version stamped, catalog rows
+  with the gate reason, artifacts deleted), ``new`` not computed yet,
+  ``old`` a gate failure that ended before the window and ``short`` a gate
+  failure below the runtime floor.
+  """
+  con = sqlite3.connect(":memory:")
+  con.executescript(
+    "CREATE TABLE job_data (jid TEXT, end_time TEXT, runtime INTEGER,"
+    " metrics_version INTEGER);"
+    "CREATE TABLE metrics_data (jid TEXT, no_data_reason TEXT);"
+    "CREATE TABLE job_plot_artifact (jid TEXT);"
+    "CREATE TABLE job_detail_artifact (jid TEXT);"
+  )
+  inside = datetime(2026, 12, 5, 10, tzinfo=UTC).isoformat()
+  before = datetime(2026, 12, 4, 10, tzinfo=UTC).isoformat()
+  jobs = [
+    ("ok1", inside, 600, 19, None, True),
+    ("ok2", inside, 600, 19, None, True),
+    ("noplot", inside, 600, 19, None, False),
+    ("gate1", inside, 600, 19, GATE_REASON, False),
+    ("gate2", inside, None, 19, GATE_REASON, False),
+    ("new", inside, 600, None, None, False),
+    ("old", before, 600, 19, GATE_REASON, False),
+    ("short", inside, 100, 19, GATE_REASON, False),
+  ]
+  for jid, end, runtime, version, reason, artifacts in jobs:
+    con.execute(
+      "INSERT INTO job_data VALUES (?, ?, ?, ?)", (jid, end, runtime, version)
+    )
+    if version is not None:
+      con.executemany(
+        "INSERT INTO metrics_data VALUES (?, ?)", [(jid, reason)] * 3
+      )
+    if artifacts:
+      con.execute("INSERT INTO job_plot_artifact VALUES (?)", (jid,))
+      con.execute("INSERT INTO job_detail_artifact VALUES (?)", (jid,))
+  return con
+
+
+def _run_on_window_db(ns, name: str, gate_reason: str | None) -> dict:
+  """Run one template on ``_window_db`` with the collector's own params."""
+  _doc, session = _document(ns, gate_reason=gate_reason)
+  params = {
+    k: v.isoformat() if isinstance(v, datetime) else v
+    for k, v in _params_of(session)[name].items()
+  }
+  sql = re.sub(r"%\((\w+)\)s", r":\1", ns["TEMPLATES"][name][0])
+  con = _window_db()
+  con.row_factory = sqlite3.Row
+  return dict(con.execute(sql, params).fetchone())
+
+
+def _params_of(session) -> dict[str, dict[str, Any]]:
+  """Template name to the params a session ran it with."""
+  return {q["template"]: q["params"] for q in session.executed}
+
+
+def test_artifacts_sql_grades_only_computed_jobs(ns) -> None:
+  """Gate failures (artifacts deleted on purpose) leave every artifact count.
+
+  hpcperfstats02 2026-12-07: all done jobs without a plot in the window
+  were window-coverage gate failures, so METRICS-ARTIFACTS failed at 69.7 %.
+  """
+  row = _run_on_window_db(ns, "artifacts", GATE_REASON)
+  assert row == {
+    "jobs": 6,
+    "gate_failed": 2,
+    "done": 3,
+    "done_with_plot": 2,
+    "done_with_detail": 2,
+  }
+
+
+def test_fresh_coverage_sql_does_not_count_gate_failures_as_covered(
+  ns,
+) -> None:
+  row = _run_on_window_db(ns, "fresh_coverage", GATE_REASON)
+  assert row["jobs"] == 6
+  assert row["with_version"] == 3
+  assert row["gate_failed"] == 2
+  assert row["at_contract"] == 5
+  assert (row["min_version"], row["max_version"]) == (19, 19)
+
+
+def test_unknown_gate_reason_reports_no_gate_count(ns) -> None:
+  """Without the marker text nothing is left out and gate_failed is null."""
+  doc, _ = _document(ns, gate_reason=None)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["fresh_coverage"]["gate_failed"] is None
+  assert doc["artifacts"]["gate_failed"] is None
+  assert doc["artifacts"]["done"] == 1875
+  assert doc["config"]["gate_failed_reason"] is None
+
+
+def test_gate_reason_comes_from_the_product_constant(ns) -> None:
+  """The collector imports the marker the gate-failure persist writes."""
+  marker = "INSUFFICIENT_DATA_FOR_METRICS_PROCESSING"
+  assert _module_constant(METRICS_LIB, marker) == GATE_REASON
+  tree = ast.parse(COLLECTOR_PATH.read_text())
+  fn = next(
+    n
+    for n in tree.body
+    if isinstance(n, ast.FunctionDef) and n.name == "_metrics_constants"
+  )
+  assert "metrics.INSUFFICIENT_DATA_FOR_METRICS_PROCESSING" in ast.unparse(fn)
+  doc, _ = _document(ns)
+  assert doc["config"]["gate_failed_reason"] == GATE_REASON
 
 
 def test_compute_windows_bounds(ns) -> None:
@@ -505,6 +628,7 @@ def test_bundle_runs_under_isolated_stdin_without_django(tmp_path) -> None:
   assert all("skipped" in doc[name] for name in DB_SECTIONS)
   assert doc["backfill"]["skipped"].startswith("django setup failed")
   assert doc["config"]["contract_version"] is None
+  assert doc["config"]["gate_failed_reason"] is None
   assert doc["queries"] == []
   assert doc["last_exit"]["record"]["state"] == "running"
   assert any(e["section"] == "django" for e in doc["errors"])

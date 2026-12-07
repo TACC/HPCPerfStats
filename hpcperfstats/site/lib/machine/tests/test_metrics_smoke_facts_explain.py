@@ -63,8 +63,9 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
   window = {"start": w["coverage_start"], "end": w["coverage_end"]}
   cap = ns["BACKFILL_COUNT_CAP"]
   floor = {"min_runtime": ns["MIN_RUNTIME_S"]}
+  gate = {"gate_reason": "x"}
   return {
-    "fresh_coverage": {"contract": 19, **window, **floor},
+    "fresh_coverage": {"contract": 19, **window, **floor, **gate},
     "backfill_null": {"cap": cap, **floor},
     "backfill_below_contract": {"contract": 19, "cap": cap, **floor},
     "backfill_dirty": floor,
@@ -75,7 +76,7 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
       "fresh_start": w["fresh_start"],
       "now": w["now"],
     },
-    "artifacts": {**window, **floor},
+    "artifacts": {**window, **floor, **gate},
     "backfill_cursor": {"key": ns["SCHEDULER_CURSOR_KEY"]},
   }
 

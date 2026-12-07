@@ -1367,6 +1367,73 @@ def _band(pct: float, warn: float, fail: float) -> str:
   return "fail" if pct < fail else "warn" if pct < warn else "info"
 
 
+def _gate_note(sec: dict, how: str) -> str:
+  """Name a section's window-coverage gate failures for a message.
+
+  Args:
+    sec (dict): Facts section with an optional ``gate_failed`` count.
+    how (str): How the check treated them (``not covered``, ``left out``).
+
+  Returns:
+    str: ``"; N gate-failed job(s) <how>"``, or empty without any.
+
+  Examples:
+    >>> _gate_note({"gate_failed": 2}, "left out")
+    '; 2 gate-failed job(s) left out'
+  """
+  n = sec.get("gate_failed")
+  return f"; {n} gate-failed job(s) {how}" if n else ""
+
+
+def check_gate_failed(ctx: TierContext) -> list[Finding]:
+  """``METRICS-GATE-FAILED``: few window jobs are coverage gate failures.
+
+  A fresh-window job whose edge telemetry is still missing
+  ``metrics_readiness_host_wait_seconds`` after its end gets a gate-failure
+  catalog (``persist_window_coverage_gate_failure``) instead of metrics,
+  plots and detail. Late data heals it: ingest marks the job dirty and the
+  next pass computes it.
+
+  Args:
+    ctx (TierContext): Tier inputs (facts ``fresh_coverage``).
+
+  Returns:
+    list[Finding]: Share of coverage-window jobs that are gate failures:
+    fail above ``GATE_FAILED_FAIL_PCT``, warn above
+    ``GATE_FAILED_WARN_PCT``, info otherwise; skipped without the count.
+  """
+  cid = "METRICS-GATE-FAILED"
+  sec = section(ctx.facts, "fresh_coverage")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "fresh_coverage"))]
+  gate, jobs = sec.get("gate_failed"), sec["jobs"]
+  if gate is None:
+    return [finding(cid, "skipped", "gate-failure count not collected")]
+  if not jobs:
+    return [finding(cid, "n/a", "no job ended 2-26 h ago")]
+  pct = _pct(gate, jobs)
+  warn, fail = C.GATE_FAILED_WARN_PCT, C.GATE_FAILED_FAIL_PCT
+  ctx.margin(cid, "GATE_FAILED_WARN_PCT", pct, warn)
+  ctx.margin(cid, "GATE_FAILED_FAIL_PCT", pct, fail)
+  severity = "fail" if pct > fail else "warn" if pct > warn else "info"
+  message = f"{pct:.1f}% of jobs ended 2-26 h ago are gate failures"
+  if severity != "info":
+    message += (
+      " (window telemetry still missing metrics_readiness_host_wait_seconds"
+      " after the job ended: late data, not a compute failure; each job"
+      " heals when its late data lands and ingest marks it dirty)"
+    )
+  return [
+    finding(
+      cid,
+      severity,
+      f"{message} ({gate}/{jobs})",
+      actual={"pct": round(pct, 1), "gate_failed": gate, "jobs": jobs},
+      expected={"warn_above": warn, "fail_above": fail},
+    )
+  ]
+
+
 def check_fresh_coverage(ctx: TierContext) -> list[Finding]:
   """``METRICS-FRESH-COVERAGE``: jobs of the coverage window have metrics.
 
@@ -1375,7 +1442,8 @@ def check_fresh_coverage(ctx: TierContext) -> list[Finding]:
 
   Returns:
     list[Finding]: Graded on the Admin Monitor Q2 bands; fail on a
-    ``metrics_version`` above the contract.
+    ``metrics_version`` above the contract. Window-coverage gate failures
+    count as not covered (``with_version`` leaves them out).
   """
   cid = "METRICS-FRESH-COVERAGE"
   sec = section(ctx.facts, "fresh_coverage")
@@ -1400,7 +1468,8 @@ def check_fresh_coverage(ctx: TierContext) -> list[Finding]:
     finding(
       cid,
       _band(pct, C.Q2_WARN_PCT, C.Q2_FAIL_PCT),
-      f"fresh-window coverage {pct:.1f}% ({sec['with_version']}/{jobs})",
+      f"fresh-window coverage {pct:.1f}% ({sec['with_version']}/{jobs})"
+      + _gate_note(sec, "not covered"),
       actual={"pct": round(pct, 1), **sec},
       expected={"warn_below": C.Q2_WARN_PCT, "fail_below": C.Q2_FAIL_PCT},
     )
@@ -1491,7 +1560,10 @@ def check_artifacts(ctx: TierContext) -> list[Finding]:
     ctx (TierContext): Tier inputs (facts ``artifacts``).
 
   Returns:
-    list[Finding]: Graded on the artifact bands.
+    list[Finding]: Graded on the artifact bands over computed jobs only:
+    the collector leaves window-coverage gate failures, whose artifacts
+    the gate deletes on purpose, out of ``done`` and both artifact counts
+    (``METRICS-GATE-FAILED`` grades them).
   """
   cid = "METRICS-ARTIFACTS"
   sec = section(ctx.facts, "artifacts")
@@ -1507,7 +1579,8 @@ def check_artifacts(ctx: TierContext) -> list[Finding]:
     finding(
       cid,
       _band(pct, C.ARTIFACT_WARN_PCT, C.ARTIFACT_FAIL_PCT),
-      f"done jobs with plot and detail artifacts {pct:.1f}%",
+      f"done jobs with plot and detail artifacts {pct:.1f}%"
+      + _gate_note(sec, "left out"),
       actual=sec,
       expected={"warn_below": C.ARTIFACT_WARN_PCT},
     )
@@ -2408,6 +2481,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     ),
     CheckSpec("METRICS-STALL-EXIT", TIERS, check_stall_exit),
     CheckSpec("METRICS-FRESH-COVERAGE", T12, check_fresh_coverage),
+    CheckSpec("METRICS-GATE-FAILED", T12, check_gate_failed),
     CheckSpec("METRICS-PREWARM", TIERS, check_prewarm),
     CheckSpec("METRICS-PREWARM-KILLED", TIERS, check_prewarm_killed),
     CheckSpec("METRICS-ARTIFACTS", T12, check_artifacts),

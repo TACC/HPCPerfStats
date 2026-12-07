@@ -12,8 +12,9 @@ the container::
 only project code reachable is the installed ``hpcperfstats`` package.
 Django is set up the way the pipeline daemons do it
 (``django_bootstrap.ensure_django``, which runs ``django.setup()``) before
-the first query. ``METRICS_CONTRACT_VERSION`` and
-``METRICS_FAILED_FINAL_REASON`` are imported from
+the first query. ``METRICS_CONTRACT_VERSION``,
+``METRICS_FAILED_FINAL_REASON`` and the window-coverage gate-failure marker
+``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING`` are imported from
 ``hpcperfstats.analysis.metrics.lib.metrics``, the module the
 ``update_metrics boot_ready`` line reads ``contract=`` from (Django-safe
 after setup; it pulls numpy and the columnar package, about a second).
@@ -72,6 +73,13 @@ Attributes:
   ENV_ARCHIVE_DIR (str): Environment override for ``archive_dir``.
   _COMPUTED (str): The runtime-floor predicate update_metrics applies
     (``exclude(runtime__lt=min_time)`` keeps NULL runtimes).
+  _WINDOW_JOBS (str): ``FROM`` clause of the coverage-window jobs above
+    the runtime floor, each with ``gate``: a window-coverage gate failure
+    (``persist_window_coverage_gate_failure`` stamps the version and writes
+    every catalog row with ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``,
+    the ``gate_reason`` parameter). One ``EXISTS`` probe per stamped job,
+    like the product's Phase A gate-failure recheck.
+  _DONE (str): A job with computed metrics: stamped and not a gate failure.
   FRESH_COVERAGE_SQL (str): Template ``fresh_coverage``.
   BACKFILL_NULL_SQL (str): Template ``backfill_null``.
   BACKFILL_BELOW_CONTRACT_SQL (str): Template ``backfill_below_contract``.
@@ -104,15 +112,24 @@ LAST_EXIT_BASENAME = ".update_metrics_last_exit.json"
 SCHEDULER_CURSOR_KEY = "backfill_cursor"
 ENV_ARCHIVE_DIR = "HPC_METRICS_SMOKE_ARCHIVE_DIR"
 _COMPUTED = "(runtime IS NULL OR runtime >= %(min_runtime)s)"
+_WINDOW_JOBS = (
+  "FROM (SELECT jid, metrics_version, (metrics_version IS NOT NULL AND "
+  "EXISTS (SELECT 1 FROM metrics_data md WHERE md.jid = job_data.jid "
+  "AND md.no_data_reason = %(gate_reason)s)) AS gate "
+  "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s "
+  f"AND {_COMPUTED}) AS w"
+)
+_DONE = "w.metrics_version IS NOT NULL AND NOT w.gate"
 
 FRESH_COVERAGE_SQL = (
-  "SELECT count(*) AS jobs, count(metrics_version) AS with_version, "
-  "count(*) FILTER (WHERE metrics_version = %(contract)s) AS at_contract, "
-  "count(*) FILTER (WHERE metrics_version > %(contract)s) "
+  "SELECT count(*) AS jobs, "
+  f"count(*) FILTER (WHERE {_DONE}) AS with_version, "
+  "count(*) FILTER (WHERE w.gate) AS gate_failed, "
+  "count(*) FILTER (WHERE w.metrics_version = %(contract)s) AS at_contract, "
+  "count(*) FILTER (WHERE w.metrics_version > %(contract)s) "
   "AS above_contract, "
-  "min(metrics_version) AS min_version, max(metrics_version) AS max_version "
-  "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s "
-  f"AND {_COMPUTED}"
+  "min(w.metrics_version) AS min_version, "
+  f"max(w.metrics_version) AS max_version {_WINDOW_JOBS}"
 )
 BACKFILL_NULL_SQL = (
   "SELECT count(*) AS n FROM (SELECT 1 FROM job_data "
@@ -153,22 +170,24 @@ PARTIAL_FINAL_SQL = (
 )
 ARTIFACTS_SQL = (
   "SELECT count(*) AS jobs, "
-  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL) AS done, "
-  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL AND EXISTS "
-  "(SELECT 1 FROM job_plot_artifact p WHERE p.jid = j.jid)) "
+  "count(*) FILTER (WHERE w.gate) AS gate_failed, "
+  f"count(*) FILTER (WHERE {_DONE}) AS done, "
+  f"count(*) FILTER (WHERE {_DONE} AND EXISTS "
+  "(SELECT 1 FROM job_plot_artifact p WHERE p.jid = w.jid)) "
   "AS done_with_plot, "
-  "count(*) FILTER (WHERE j.metrics_version IS NOT NULL AND EXISTS "
-  "(SELECT 1 FROM job_detail_artifact d WHERE d.jid = j.jid)) "
-  "AS done_with_detail "
-  "FROM job_data j WHERE j.end_time >= %(start)s AND j.end_time < %(end)s "
-  f"AND {_COMPUTED.replace('runtime ', 'j.runtime ')}"
+  f"count(*) FILTER (WHERE {_DONE} AND EXISTS "
+  "(SELECT 1 FROM job_detail_artifact d WHERE d.jid = w.jid)) "
+  f"AS done_with_detail {_WINDOW_JOBS}"
 )
 BACKFILL_CURSOR_SQL = (
   "SELECT value::text AS value, updated_at FROM metrics_scheduler_state "
   "WHERE key = %(key)s"
 )
 TEMPLATES: dict[str, tuple[str, str | None]] = {
-  "fresh_coverage": (FRESH_COVERAGE_SQL, "job_data end_time"),
+  "fresh_coverage": (
+    FRESH_COVERAGE_SQL,
+    "job_data end_time, metrics_data jid",
+  ),
   "backfill_null": (BACKFILL_NULL_SQL, "job_data_metrics_version_idx"),
   "backfill_below_contract": (
     BACKFILL_BELOW_CONTRACT_SQL,
@@ -180,7 +199,8 @@ TEMPLATES: dict[str, tuple[str, str | None]] = {
   "partial_final": (PARTIAL_FINAL_SQL, "job_data end_time"),
   "artifacts": (
     ARTIFACTS_SQL,
-    "job_data end_time, job_plot_artifact / job_detail_artifact jid",
+    "job_data end_time, metrics_data / job_plot_artifact / "
+    "job_detail_artifact jid",
   ),
   "backfill_cursor": (BACKFILL_CURSOR_SQL, "metrics_scheduler_state_pkey"),
 }
@@ -318,34 +338,76 @@ def _iso(value: Any) -> str | None:
   return None if value is None else value.isoformat()
 
 
-def collect_fresh_coverage(
-  db: DbRun, windows: dict, contract: int | None
-) -> dict:
-  """Coverage-window jobs and their version stamp.
+def _window_params(windows: dict, gate_reason: str | None) -> dict:
+  """Parameters of the ``_WINDOW_JOBS`` clause.
 
-  Index: the ``job_data.end_time`` index (range scan). Worst case: the
-  heap rows of one day of ended jobs (about 3 k on production sites).
+  Args:
+    windows (dict): ``compute_windows`` result.
+    gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``;
+      None matches no row (``= NULL``), so no job counts as a gate failure.
+
+  Returns:
+    dict: ``start``, ``end``, ``min_runtime``, ``gate_reason``.
+
+  Examples:
+    >>> sorted(_window_params({"coverage_start": 1, "coverage_end": 2}, "x"))
+    ['end', 'gate_reason', 'min_runtime', 'start']
+  """
+  return {
+    "start": windows["coverage_start"],
+    "end": windows["coverage_end"],
+    "min_runtime": MIN_RUNTIME_S,
+    "gate_reason": gate_reason,
+  }
+
+
+def _gate_failed(row: dict, gate_reason: str | None) -> int | None:
+  """Return the row's gate-failure count, or None without the marker text.
+
+  Args:
+    row (dict): Result row with ``gate_failed``.
+    gate_reason (str | None): The gate-failure marker the query used.
+
+  Returns:
+    int | None: The count; None when the marker is unknown (the query then
+    counted no gate failure and left none out).
+
+  Examples:
+    >>> _gate_failed({"gate_failed": 3}, "x"), _gate_failed({}, None)
+    (3, None)
+  """
+  return None if gate_reason is None else _int(row.get("gate_failed"))
+
+
+def collect_fresh_coverage(
+  db: DbRun, windows: dict, contract: int | None, gate_reason: str | None
+) -> dict:
+  """Coverage-window jobs, their version stamp and their gate failures.
+
+  Index: the ``job_data.end_time`` index (range scan), then one
+  ``metrics_data`` jid-leading index probe per stamped job. Worst case:
+  the heap rows of one day of ended jobs (about 3 k on production sites).
 
   Args:
     db (DbRun): Read-only session of the run.
     windows (dict): ``compute_windows`` result.
     contract (int | None): ``METRICS_CONTRACT_VERSION``, None if unknown.
+    gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``,
+      None if unknown.
 
   Returns:
-    dict: ``jobs``, ``with_version``, ``at_contract``, ``above_contract``
-    (None when the contract is unknown), ``min_version``, ``max_version``.
+    dict: ``jobs``, ``with_version`` (computed: stamped and not a gate
+    failure), ``gate_failed`` (None without the marker), ``at_contract``,
+    ``above_contract`` (None when the contract is unknown),
+    ``min_version``, ``max_version``.
 
   Examples:
-    >>> collect_fresh_coverage(db, windows, 19)  # doctest: +SKIP
+    >>> collect_fresh_coverage(db, windows, 19, "x")  # doctest: +SKIP
   """
-  params = {
-    "contract": contract,
-    "start": windows["coverage_start"],
-    "end": windows["coverage_end"],
-    "min_runtime": MIN_RUNTIME_S,
-  }
+  params = {"contract": contract, **_window_params(windows, gate_reason)}
   row = db.query("fresh_coverage", "fresh_coverage", params)[0]
   out = {k: _int(row.get(k)) for k in ("jobs", "with_version")}
+  out["gate_failed"] = _gate_failed(row, gate_reason)
   for key in ("at_contract", "above_contract"):
     out[key] = None if contract is None else _int(row.get(key))
   for key in ("min_version", "max_version"):
@@ -512,36 +574,41 @@ def collect_partial_final(
   }
 
 
-def collect_artifacts(db: DbRun, windows: dict) -> dict:
+def collect_artifacts(
+  db: DbRun, windows: dict, gate_reason: str | None
+) -> dict:
   """Plot and detail artifacts of the fresh coverage window's done jobs.
 
-  The artifact tables have no ``updated_at`` index; each job is probed
+  A window-coverage gate failure deletes the job's artifacts on purpose,
+  so gate failures are left out of ``done`` and both artifact counts. The
+  artifact tables have no ``updated_at`` index; each job is probed
   through the ``jid``-leading unique indexes
   (``job_plot_artifact_jid_kind_layout_uniq``,
-  ``job_detail_artifact_jid_kind_scope_uniq``). Worst case: two index
-  probes per job of one day (about 3 k jobs).
+  ``job_detail_artifact_jid_kind_scope_uniq``) and the ``metrics_data``
+  jid-leading index. Worst case: three index probes per job of one day
+  (about 3 k jobs).
 
   Args:
     db (DbRun): Read-only session of the run.
     windows (dict): ``compute_windows`` result.
+    gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``,
+      None if unknown (then no job is left out).
 
   Returns:
-    dict: ``jobs``, ``done`` (metrics persisted), ``done_with_plot``,
-    ``done_with_detail``.
+    dict: ``jobs``, ``gate_failed`` (None without the marker), ``done``
+    (metrics computed), ``done_with_plot``, ``done_with_detail``.
 
   Examples:
-    >>> collect_artifacts(db, windows)  # doctest: +SKIP
+    >>> collect_artifacts(db, windows, "x")  # doctest: +SKIP
   """
-  params = {
-    "start": windows["coverage_start"],
-    "end": windows["coverage_end"],
-    "min_runtime": MIN_RUNTIME_S,
-  }
+  params = _window_params(windows, gate_reason)
   row = db.query("artifacts", "artifacts", params)[0]
-  return {
+  out = {
     k: _int(row.get(k))
     for k in ("jobs", "done", "done_with_plot", "done_with_detail")
   }
+  out["gate_failed"] = _gate_failed(row, gate_reason)
+  return out
 
 
 def collect_backfill_cursor(db: DbRun) -> dict:
@@ -600,6 +667,7 @@ def collect_db(
   windows: dict,
   contract: int | None,
   reason: str | None,
+  gate_reason: str | None,
 ) -> dict:
   """Run every DB section in order on one read-only session.
 
@@ -608,17 +676,23 @@ def collect_db(
     windows (dict): ``compute_windows`` result.
     contract (int | None): ``METRICS_CONTRACT_VERSION``.
     reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
+    gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``.
 
   Returns:
     dict: The DB sections keyed by name.
 
   Examples:
-    >>> collect_db(db, windows, 19, "x")  # doctest: +SKIP
+    >>> collect_db(db, windows, 19, "x", "y")  # doctest: +SKIP
   """
   guard = db.col.guard
   return {
     "fresh_coverage": guard(
-      "fresh_coverage", collect_fresh_coverage, db, windows, contract
+      "fresh_coverage",
+      collect_fresh_coverage,
+      db,
+      windows,
+      contract,
+      gate_reason,
     ),
     "backfill": guard("backfill", collect_backfill, db, contract),
     "failed_final": guard(
@@ -627,7 +701,9 @@ def collect_db(
     "partial_final": guard(
       "partial_final", collect_partial_final, db, windows, contract
     ),
-    "artifacts": guard("artifacts", collect_artifacts, db, windows),
+    "artifacts": guard(
+      "artifacts", collect_artifacts, db, windows, gate_reason
+    ),
     "backfill_cursor": guard("backfill_cursor", collect_backfill_cursor, db),
   }
 
@@ -638,6 +714,7 @@ def build_document(
   windows: dict,
   contract: int | None,
   reason: str | None,
+  gate_reason: str | None,
   quiescence_days: float | None,
   archive_dir: str | None,
   collected_at: float,
@@ -650,6 +727,7 @@ def build_document(
     windows (dict): ``compute_windows`` result.
     contract (int | None): ``METRICS_CONTRACT_VERSION``.
     reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
+    gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``.
     quiescence_days (float | None): ``metrics_backfill_quiescence_days``.
     archive_dir (str | None): Archive directory.
     collected_at (float): Unix time of the collection.
@@ -663,6 +741,7 @@ def build_document(
     ...   windows=w,
     ...   contract=19,
     ...   reason="x",
+    ...   gate_reason="y",
     ...   quiescence_days=7,
     ...   archive_dir="/a",
     ...   collected_at=0.0,
@@ -676,6 +755,7 @@ def build_document(
     "config": {
       "contract_version": contract,
       "failed_final_reason": reason,
+      "gate_failed_reason": gate_reason,
       "quiescence_days": quiescence_days,
       "fresh_window_days": FRESH_WINDOW_DAYS,
       "coverage_window_h": [COVERAGE_WINDOW_START_H, COVERAGE_WINDOW_END_H],
@@ -684,7 +764,7 @@ def build_document(
     },
     "windows": {k: _iso(v) for k, v in windows.items()},
   }
-  doc.update(collect_db(db, windows, contract, reason))
+  doc.update(collect_db(db, windows, contract, reason, gate_reason))
   doc["last_exit"] = db.col.guard("last_exit", collect_last_exit, archive_dir)
   doc["queries"] = list(getattr(db.session, "executed", []))
   doc["errors"] = db.col.errors
@@ -738,15 +818,17 @@ def _quiescence_days(col: _Collector) -> float | None:  # noqa: F821
 
 def _metrics_constants(
   col: _Collector,  # noqa: F821
-) -> tuple[int | None, str | None]:
-  """Import the contract version and failed_final marker after setup.
+) -> tuple[int | None, str | None, str | None]:
+  """Import the contract version and the no-data markers after setup.
 
   Args:
     col (_Collector): Error sink (an import failure is noted).
 
   Returns:
-    tuple[int | None, str | None]: ``(METRICS_CONTRACT_VERSION,
-    METRICS_FAILED_FINAL_REASON)``, or Nones when the import failed.
+    tuple[int | None, str | None, str | None]:
+    ``(METRICS_CONTRACT_VERSION, METRICS_FAILED_FINAL_REASON,
+    INSUFFICIENT_DATA_FOR_METRICS_PROCESSING)``, or Nones when the import
+    failed.
 
   Examples:
     >>> _metrics_constants(_Collector())  # doctest: +SKIP
@@ -757,10 +839,11 @@ def _metrics_constants(
     return (
       int(metrics.METRICS_CONTRACT_VERSION),
       str(metrics.METRICS_FAILED_FINAL_REASON),
+      str(metrics.INSUFFICIENT_DATA_FOR_METRICS_PROCESSING),
     )
   except Exception as exc:
     col.note("config", f"metrics constants: {type(exc).__name__}: {exc}")
-    return None, None
+    return None, None, None
 
 
 def main() -> int:
@@ -779,7 +862,7 @@ def main() -> int:
   quiescence = _quiescence_days(col)
   collected_at = datetime.now().timestamp()
   connection = None
-  contract = reason = None
+  contract = reason = gate_reason = None
   try:
     from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
 
@@ -787,7 +870,7 @@ def main() -> int:
     from django.db import connection
     from django.utils import timezone
 
-    contract, reason = _metrics_constants(col)
+    contract, reason, gate_reason = _metrics_constants(col)
     now = timezone.now()
     today_start = timezone.localtime(now).replace(
       hour=0, minute=0, second=0, microsecond=0
@@ -805,6 +888,7 @@ def main() -> int:
       windows=windows,
       contract=contract,
       reason=reason,
+      gate_reason=gate_reason,
       quiescence_days=quiescence,
       archive_dir=archive_dir,
       collected_at=collected_at,
