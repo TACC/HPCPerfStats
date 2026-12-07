@@ -313,6 +313,28 @@ def test_resumed_subagent_is_running_again(proj, led):
   assert stop(proj, "Waiting on the resumed agent.") is None
 
 
+def test_subagent_stopped_on_its_background_work_is_running(proj, led):
+  """A stop with background work of its own still live (``background``) is a
+  pause; the agent resumes when that work reports, and its final stop counts."""
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  led.add("subagent_stop", agent="agent-7", background=True)
+  assert stop(proj, "Waiting on the background agent.") is None
+  led.add("subagent_start", agent="agent-7")
+  led.add("subagent_stop", agent="agent-7")
+  assert "hpcperfstats/app/x.py" in reason(stop(proj, "Agent finished."))
+
+
+def test_stale_background_stop_blocks_main_stop(proj, led, monkeypatch):
+  import hook_ledger
+
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  led.add("subagent_stop", agent="agent-7", background=True)
+  monkeypatch.setattr(hook_ledger, "SUBAGENT_STALE_S", -1.0)
+  assert "hpcperfstats/app/x.py" in reason(stop(proj, "Waiting."))
+
+
 def test_main_edit_blocks_while_a_subagent_runs(proj, led):
   led.add("subagent_start", agent="agent-7")
   led.add("edit", agent="agent-7", path="hpcperfstats/app/y.py")

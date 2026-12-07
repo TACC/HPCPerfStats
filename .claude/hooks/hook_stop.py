@@ -7,9 +7,10 @@ system python3 3.9, and fails OPEN: any internal error allows the stop and print
 
 Which turns are gated: every edit row on a gated path since the last user prompt
 (``counted_edit_rows``) written by the main agent or by a finished subagent of the session. A
-subagent with a ``subagent_start`` row and no later ``subagent_stop`` row is still running: its
-edits do not count until it stops, and then every edit it made since the last allowed stop
-counts (also those from before the last prompt). An agent without lifecycle rows counts from
+subagent with a ``subagent_start`` row and no later ``subagent_stop`` row, or whose last stop
+row has ``background: true`` (it waits on background work it started), is still running: its
+edits do not count until it stops for good, and then every edit it made since the last allowed
+stop counts (also those from before the last prompt). An agent without lifecycle rows counts from
 the last prompt like the main agent (fail closed). Completion words ("done",
 "fixed", "complete", "ready") in a final message on a turn without edits add the gate back when
 earlier turns edited gated paths after the last passing close; they never remove a requirement.

@@ -18,9 +18,11 @@ Events (Claude Code hook in parentheses):
   session-start        (SessionStart)      ``compact`` starts a new epoch
   subagent-start       (SubagentStart)     ``subagent_start`` row in the
                                            subagent's ledger
-  subagent-stop        (SubagentStop)      ``subagent_stop`` row there (the
-                                           Stop gate counts a subagent's
-                                           edits only once it has stopped)
+  subagent-stop        (SubagentStop)      ``subagent_stop`` row there, with
+                                           ``background: true`` while work
+                                           it started still runs (the Stop
+                                           gate counts a subagent's edits
+                                           only once it has stopped for good)
   stop                 (Stop)              ``hook_stop.run_stop``, then, when it
                                            allows the stop, ``hook_compact.advice``
                                            (suggest /compact at a task boundary);
@@ -276,22 +278,62 @@ def cmd_session_start(payload: dict, project_dir: Path) -> None:
     hook_ledger.add_epoch(project_dir, session_of(payload), hook_ledger.agent_of(payload))
 
 
-def _record_subagent(payload: dict, project_dir: Path, kind: str) -> None:
+def _record_subagent(payload: dict, project_dir: Path, row: dict) -> None:
   """Lifecycle row in the subagent's own ledger; skipped without an agent_id."""
   agent = str(payload.get("agent_id") or "")
   if agent and agent != hook_ledger.MAIN_AGENT:
     hook_ledger.append(
       project_dir, session_of(payload), agent,
-      {"kind": kind, "agent_type": str(payload.get("agent_type") or "")},
+      {**row, "agent_type": str(payload.get("agent_type") or "")},
     )
 
 
+def _own_live_background(payload: dict) -> bool:
+  """True when live background work of the session was started by this agent.
+
+  SubagentStop ``background_tasks`` lists every in-flight background task of
+  the session (the agent's own task and its siblings' too) without an owner.
+  The agent's own launches are ids in its transcript's tool results:
+  ``backgroundTaskId`` (a Bash command run or moved to the background),
+  ``taskId`` (Monitor) and the ``agentId`` of an ``async_launched`` Agent
+  call. A missing field or transcript gives False: the stop counts as final.
+  """
+  live = {
+    str(t["id"]) for t in payload.get("background_tasks") or []
+    if isinstance(t, dict) and t.get("id")
+  }
+  path = str(payload.get("agent_transcript_path") or "")
+  if not live or not path:
+    return False
+  own = set()
+  try:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+      for line in fh:
+        if '"toolUseResult"' not in line:
+          continue
+        try:
+          res = json.loads(line).get("toolUseResult")
+        except (ValueError, AttributeError):
+          continue
+        if not isinstance(res, dict):
+          continue
+        own.update(str(res[k]) for k in ("backgroundTaskId", "taskId") if res.get(k))
+        if res.get("status") == "async_launched" and res.get("agentId"):
+          own.add(str(res["agentId"]))
+  except OSError:
+    return False
+  return not own.isdisjoint(live)
+
+
 def cmd_subagent_start(payload: dict, project_dir: Path) -> None:
-  _record_subagent(payload, project_dir, "subagent_start")
+  _record_subagent(payload, project_dir, {"kind": "subagent_start"})
 
 
 def cmd_subagent_stop(payload: dict, project_dir: Path) -> None:
-  _record_subagent(payload, project_dir, "subagent_stop")
+  row = {"kind": "subagent_stop"}
+  if _own_live_background(payload):
+    row["background"] = True
+  _record_subagent(payload, project_dir, row)
 
 
 def cmd_stop(payload: dict, project_dir: Path) -> None:

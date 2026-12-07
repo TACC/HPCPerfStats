@@ -845,6 +845,54 @@ def test_subagent_lifecycle_rows(project: Path) -> None:
   assert not (project / ".claude" / "state" / SID / "main.jsonl").exists()
 
 
+def _tool_result(**fields) -> str:
+  return json.dumps({"type": "user", "toolUseResult": fields}) + "\n"
+
+
+@pytest.mark.parametrize(
+  ("live_ids", "transcript", "background"),
+  [
+    # Its own backgrounded Bash (or Monitor, or async agent) is still live.
+    (["b-own"], _tool_result(backgroundTaskId="b-own"), True),
+    (["m-own"], _tool_result(taskId="m-own", persistent=False), True),
+    (
+      ["a-child"],
+      _tool_result(isAsync=True, status="async_launched", agentId="a-child"),
+      True,
+    ),
+    # Live work of the session that this agent did not start.
+    (["b-sibling", "a1"], _tool_result(backgroundTaskId="b-own"), False),
+    # Its own background work already ended.
+    ([], _tool_result(backgroundTaskId="b-own"), False),
+    # Unreadable transcript lines or no transcript: unknown, so finished.
+    (["b-own"], "not json\n", False),
+    (["b-own"], None, False),
+  ],
+)
+def test_subagent_stop_marks_live_own_background_work(
+  project: Path, tmp_path: Path, live_ids, transcript, background
+) -> None:
+  """SubagentStop ``background_tasks`` lists live work of the whole session;
+  the stop is a pause only when one of them was started by this agent (an id
+  in its own transcript's tool results)."""
+  payload = {
+    "session_id": SID,
+    "cwd": str(project),
+    "agent_id": "a1",
+    "agent_type": "general",
+    "background_tasks": [
+      {"id": i, "type": "shell", "status": "running"} for i in live_ids
+    ],
+  }
+  if transcript is not None:
+    path = tmp_path / "agent-a1.jsonl"
+    path.write_text(transcript)
+    payload["agent_transcript_path"] = str(path)
+  run_hook(project, "subagent-stop", payload)
+  (row,) = ledger(project, "a1")
+  assert row.get("background", False) is background
+
+
 def test_settings_wire_subagent_lifecycle() -> None:
   settings = json.loads((STAGED / "settings.json").read_text())
   for event, arg in (

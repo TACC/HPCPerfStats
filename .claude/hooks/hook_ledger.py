@@ -7,7 +7,9 @@ payload ``agent_id`` or ``main``). Every row has ``kind`` and ``ts``:
 ``read`` (``path``, ``offset``, ``limit``), ``loaded`` (``path``, ``reason``),
 ``skill`` (``name``), ``bash`` (``command``), ``edit`` (``path``),
 ``subagent_start`` / ``subagent_stop`` (``agent_type``; SubagentStart /
-SubagentStop events, in the subagent's own ledger), ``epoch`` (compaction:
+SubagentStop events, in the subagent's own ledger; a stop has
+``background: true`` when the agent only paused for background work it
+started that is still live), ``epoch`` (compaction:
 earlier rows stop counting) and ``carried`` (the compaction's kept
 Read/Skill calls were re-recorded as rows with ``carried: true``).
 Stdlib only (python 3.9).
@@ -133,11 +135,13 @@ def subagent_states(project_dir: Path, session_id: str) -> dict:
   """``{agent: "running" | "finished"}`` from each ledger's last lifecycle row.
 
   A subagent is running while its last ``subagent_start`` / ``subagent_stop``
-  row is a start (a resumed agent starts again), unless that start is more
-  than ``SUBAGENT_STALE_S`` older than the session's newest ledger row: an
-  agent that crashed or was killed without a stop event then counts as
-  finished, so its edits are checked. Agents without lifecycle rows (and the
-  main agent) are absent: their state is unknown.
+  row is a start (a resumed agent starts again) or a ``background`` stop (it
+  waits on its own background work and resumes when that reports), unless
+  that row is more than ``SUBAGENT_STALE_S`` older than the session's newest
+  ledger row: an agent that crashed or was killed without a stop event (or
+  never resumed) then counts as finished, so its edits are checked. Agents
+  without lifecycle rows (and the main agent) are absent: their state is
+  unknown.
   """
   out = {}
   d = session_dir(project_dir, session_id)
@@ -154,7 +158,8 @@ def subagent_states(project_dir: Path, session_id: str) -> dict:
     for r in reversed(agent_rows):
       if r.get("kind") in ("subagent_start", "subagent_stop"):
         fresh = newest - float(r.get("ts") or 0.0) <= SUBAGENT_STALE_S
-        running = r["kind"] == "subagent_start" and fresh
+        paused = r.get("background") is True
+        running = (r["kind"] == "subagent_start" or paused) and fresh
         out[agent] = "running" if running else "finished"
         break
   return out
