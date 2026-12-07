@@ -2202,7 +2202,8 @@ def test_raw_delete_requires_member_in_sealed_zst(tmp_path):
   assert tar_only_seg.is_file(), "only copy is the mutable open tar"
   entry = state._manifest["entries"][str(tar_only_seg)]
   assert not entry.get("deleted")
-  assert entry["status"] == "skipped_not_in_archive"
+  assert entry["status"] == "verified"
+  assert entry.get("delete_deferred") == "reseal_pending"
 
 
 def test_delete_refused_when_tar_identity_changed_since_verify(tmp_path):
@@ -3647,7 +3648,7 @@ def test_kick_on_deleting_day_deletes_covered_verified_raw(tmp_path):
 
 
 def test_kick_on_deleting_day_resolves_uncovered_verified_raw(tmp_path):
-  """An uncovered verified entry is reset, never left untagged."""
+  """An uncovered verified entry is tagged, never left untagged."""
   day = datetime(2026, 9, 2)
   sealed_seg, tar_only_seg = _two_segments(tmp_path, day)
   tar_path, zst = _seal_day(tmp_path, sealed_seg, day)
@@ -3663,7 +3664,7 @@ def test_kick_on_deleting_day_resolves_uncovered_verified_raw(tmp_path):
   assert tar_only_seg.is_file(), "only copy is the mutable open tar"
   entry = state._manifest["entries"][str(tar_only_seg)]
   assert not entry.get("deleted")
-  assert entry["status"] == "skipped_not_in_archive"
+  assert entry.get("delete_deferred") == "reseal_pending"
 
 
 def test_kick_on_deleting_day_tags_active_ingest_raw(tmp_path):
@@ -3732,6 +3733,101 @@ def test_day_close_yield_at_wait_on_ingest_still_deletes_verified_raw(
   assert any("reason=wait_on_ingest" in ln for ln in logs), logs
   assert not sealed_seg.is_file(), "yielding claim left verified raw"
   assert late_seg.is_file(), "unmanifested late raw is never deleted"
+
+
+def _tar_only_deleting_day(tmp_path, day):
+  """Deleting day whose verified raw is only in the open tar (02 DE-42)."""
+  archived_seg, tar_only_seg = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, archived_seg, day)
+  _append_member(tar_path, tar_only_seg)  # appended after the last seal
+  os.remove(archived_seg)  # deleted by an earlier pass
+  _deleting_day(_make_coordinator(tmp_path), tar_path, zst, [tar_only_seg])
+  gc.collect()
+  return tar_path, archived_seg, tar_only_seg
+
+
+def test_yielding_claims_keep_open_tar_raw_verified_until_reseal(
+  tmp_path,
+  monkeypatch,
+):
+  """DE-42 (02 2026-12-07): verified raw held only by the open tar (the
+  sealed copy predates its append) stays ``verified`` with
+  ``delete_deferred=reseal_pending`` on disk across yielding claims; it was
+  reset to a retryable skip in memory only, so every claim reloaded it,
+  reset it again and logged ``waiting_on_ingest (raw remains)``."""
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_ingest_readiness as rd,
+    sync_timedb_job_reconstruct as jr,
+    sync_timedb_queue_orchestrator as qo,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
+    note_day_remainder,
+    reset_day_remainder_for_tests,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_job_store import (
+    SyncTimedbJobStore,
+  )
+
+  day = datetime(2026, 9, 6)
+  tar_path, _archived, tar_only_seg = _tar_only_deleting_day(tmp_path, day)
+  monkeypatch.setattr(
+    cfg, "get_host_name_ext", lambda: "cluster.integration.test"
+  )
+  monkeypatch.setattr(rd, "stats_file_head_ingested_in_db", lambda _p: True)
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
+  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  reset_day_remainder_for_tests()
+  note_day_remainder("append", day.date().isoformat(), 1)
+  logs = []
+
+  def _claim():
+    outcome = qo._run_day_close_job(
+      tar_path,
+      tgz_archive_dir=str(tmp_path / "daily"),
+      archive_data_dir=str(tmp_path),
+      job_store=SyncTimedbJobStore(str(tmp_path)),
+      log_fn=lambda msg, **k: logs.append(str(msg)),
+    )
+    gc.collect()
+    return outcome, _disk_manifest(tmp_path, day)["entries"][str(tar_only_seg)]
+
+  try:
+    for _ in range(2):
+      outcome, entry = _claim()
+      assert outcome == "yielded"
+      assert entry["status"] == "verified", entry
+      assert entry.get("delete_deferred") == "reseal_pending", entry
+      assert not entry.get("deleted")
+    assert tar_only_seg.is_file(), "only copy is the mutable open tar"
+    assert not any("waiting_on_ingest (raw remains)" in ln for ln in logs)
+
+    reset_day_remainder_for_tests()  # the day's append backlog drains
+    _outcome, entry = _claim()
+  finally:
+    reset_day_remainder_for_tests()
+
+  assert not tar_only_seg.is_file(), logs
+  assert entry.get("deleted") is True, entry
+
+
+def test_reset_of_raw_in_no_archive_is_persisted(tmp_path):
+  """DE-42: a delete pass that resets every verified entry (raw in neither
+  the sealed copy nor the open tar) saves the reset, so the next claim does
+  not reload ``verified`` and repeat the pass."""
+  day = datetime(2026, 9, 7)
+  archived_seg, lost_seg = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, archived_seg, day)
+  os.remove(archived_seg)
+  _deleting_day(_make_coordinator(tmp_path), tar_path, zst, [lost_seg])
+  gc.collect()
+
+  _make_coordinator(tmp_path).apply_batch_delete(tar_path)
+
+  assert lost_seg.is_file()
+  entry = _disk_manifest(tmp_path, day)["entries"][str(lost_seg)]
+  assert entry["status"] == "skipped_not_in_archive", entry
+  assert not entry.get("delete_deferred")
 
 
 def _disk_manifest(tmp_path, day):

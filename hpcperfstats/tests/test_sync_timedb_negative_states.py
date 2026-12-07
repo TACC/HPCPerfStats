@@ -64,6 +64,11 @@ def test_delete_deferred_values_have_exit_entries():
     "prefix_worker_retry"
   )
   src = inspect.getsource(drr._DayRawRemovalState._apply_batch_delete_body)
-  for tag in ("active_ingest", "sealed_copy_unproven", "write_lock_contended"):
+  for tag in (
+    "active_ingest",
+    "sealed_copy_unproven",
+    "write_lock_contended",
+    "reseal_pending",
+  ):
     assert f'"{tag}"' in src and tag in table
   assert "DL3_PREFIX_PENDING" in src

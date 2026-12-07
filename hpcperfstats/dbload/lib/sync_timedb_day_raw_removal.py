@@ -59,6 +59,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   classify_removable_raw_paths_for_open_tar,
   ensure_daily_tar_restored_for_append,
   filter_remaining_raw_aligned_to_tar,
+  get_mutable_tar_authority_member_map,
   quarantine_dir_for_archive,
   remaining_raw_by_gz_has_paths_on_disk,
   remove_pre_restore_tar_copies,
@@ -3069,7 +3070,7 @@ class _DayRawRemovalState:
     # only when the sealed archive on disk now covers the raw file (same
     # size, or larger with a cached prefix proof), answered by the persisted
     # sealed member map (T0: stats + dict lookups; never a zst stream here).
-    sealed_members = sealed_path = None
+    sealed_members = sealed_path = open_tar_members = None
     for sealed in compressed_sibling_paths(self.tar_path):
       if os.path.isfile(sealed):
         sealed_members, sealed_path = sealed_members_lookup(sealed), sealed
@@ -3132,6 +3133,18 @@ class _DayRawRemovalState:
         else raw_coverage_in_members(path, sealed_members, sealed_path)
       )
       if coverage != COVERED:
+        # DE-42: raw the open tar holds was appended after the last seal; only
+        # a reseal covers it (a reset waits on an append that never runs).
+        if (
+          coverage not in (None, DL3_PREFIX_PENDING)
+          and open_tar_members is None
+        ):
+          try:
+            open_tar_members = get_mutable_tar_authority_member_map(
+              self.tar_path
+            )
+          except RuntimeError:
+            open_tar_members = {}
         with self._lock:
           entry = entries.get(path)
           if isinstance(entry, dict):
@@ -3139,6 +3152,10 @@ class _DayRawRemovalState:
               entry["delete_deferred"] = "sealed_copy_unproven"
             elif coverage == DL3_PREFIX_PENDING:
               entry["delete_deferred"] = DL3_PREFIX_PENDING
+            elif raw_path_in_sealed_members(
+              path, open_tar_members, self.tar_path
+            ):
+              entry["delete_deferred"] = "reseal_pending"
             else:
               entry["status"] = "skipped_not_in_archive"
               entry["reason"] = "not_in_sealed_archive_at_delete"
@@ -3185,21 +3202,20 @@ class _DayRawRemovalState:
     completion = self._batch_delete_completion_context(entries)
     if completion["raw_delete_complete"]:
       if not completion["all_closed_raw_terminal_or_gone"]:
+        # DE-42: every branch saves this pass's resets and tags.
         if (
           completion["only_waiting_on_ingest"]
           and completion["has_closed_raw_on_disk"]
         ):
           self._mark_done_waiting_on_ingest()
-          return deleted
-        if completion["unmanifested_paths"]:
+        elif completion["unmanifested_paths"]:
           with self._lock:
             self._manifest["phase"] = PHASE_VERIFYING
             # DE-26: late raw must be classified again before seal.
             self._manifest["verify_stage"] = VERIFY_STAGE_NONE
-          self._persist_manifest()
-          return deleted
-        with self._lock:
-          self._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+        else:
+          with self._lock:
+            self._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
         self._persist_manifest()
         return deleted
       remove_verified_uncompressed_daily_tars(

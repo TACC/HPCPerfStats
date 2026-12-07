@@ -334,6 +334,7 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "write_lock_contended": "cooperative_retry",
     "sealed_copy_unproven": "map_rebuild_retry",
     "dl3_prefix_pending": "prefix_worker_retry",
+    "reseal_pending": "repair_reseal",
   },
   # Parked queue dead letters (never terminal, no cycle): held, then
   # readmitted by ``_readmit_due_dead_letters``.
