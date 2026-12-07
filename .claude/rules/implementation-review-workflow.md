@@ -1,7 +1,6 @@
 ---
 paths:
-  - ".claude/rules/**/*.md"
-  - ".claude/rules/monitor/**/*.md"
+  - ".claude/rules/*.md"
 ---
 # Implementation Review Workflow
 

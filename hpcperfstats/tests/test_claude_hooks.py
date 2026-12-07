@@ -1233,6 +1233,34 @@ def test_stack_rule_globs_stay_in_their_stack() -> None:
   assert not crossing
 
 
+def test_no_rule_glob_reaches_another_stacks_rule_files() -> None:
+  # The monitor agent must Read the shared rules and its monitor rules; a
+  # container rule whose paths: match one of those files is auto-loaded with
+  # it and the stack gate then denies every monitor edit (2026-12-07: four
+  # container rules listed .claude/rules/monitor/** or shared/ files).
+  files = [
+    p.relative_to(CHECKOUT).as_posix()
+    for p in (CHECKOUT / ".claude" / "rules").rglob("*.md")
+  ]
+  crossing = {}
+  for rule in hook_rules.load_rules(CHECKOUT):
+    stack = hook_rules.rule_stack(rule.rel_path)
+    if not rule.paths or stack is None:
+      continue
+    hits = [
+      f
+      for f in files
+      if (
+        hook_rules.rule_stack(f) not in (None, stack)
+        or f.startswith(hook_rules.SHARED_RULES_PREFIX)
+      )
+      and hook_rules.matches_any(rule.paths, f)
+    ]
+    if hits:
+      crossing[rule.rel_path] = hits[:3]
+  assert not crossing
+
+
 def test_shared_rules_are_always_on_and_stackless() -> None:
   shared = sorted((STAGED / "rules" / "shared").glob("*.md"))
   assert {f.stem for f in shared} >= {
