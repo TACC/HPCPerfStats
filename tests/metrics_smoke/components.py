@@ -68,8 +68,9 @@ Attributes:
     below this warns (the Q2 warn band). Window-coverage gate failures
     are not done jobs: the gate deletes their artifacts on purpose.
   ARTIFACT_FAIL_PCT (float): Below this fails (the Q2 fail band).
-  GATE_FAILED_WARN_PCT (float): Share of coverage-window jobs that are
-    window-coverage gate failures above which ``METRICS-GATE-FAILED``
+  GATE_FAILED_WARN_PCT (float): Share of window-coverage gate failures
+    with some telemetry, among the coverage-window jobs that are not gate
+    failures with no telemetry at all, above which ``METRICS-GATE-FAILED``
     warns (operator decision 2026-12-07).
   GATE_FAILED_FAIL_PCT (float): Share above which it fails.
   METRICS_MIN_RUNTIME_S (int): Mirror of the update_metrics runtime

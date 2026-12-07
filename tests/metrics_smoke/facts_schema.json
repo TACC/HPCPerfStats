@@ -52,12 +52,13 @@
         {"$ref": "#/$defs/skipped"},
         {
           "type": "object",
-          "required": ["jobs", "with_version", "gate_failed", "at_contract", "above_contract", "min_version", "max_version"],
+          "required": ["jobs", "with_version", "gate_failed", "gate_no_telemetry", "at_contract", "above_contract", "min_version", "max_version"],
           "additionalProperties": false,
           "properties": {
             "jobs": {"$ref": "#/$defs/count"},
             "with_version": {"$ref": "#/$defs/count", "description": "computed jobs: metrics_version set and not a window-coverage gate failure"},
             "gate_failed": {"$ref": "#/$defs/count_or_null", "description": "window-coverage gate failures (null when the marker is unknown)"},
+            "gate_no_telemetry": {"$ref": "#/$defs/count_or_null", "description": "gate failures with no telemetry at all (job_data.telemetry_last_time null: nodes that never sent for the job; null when the marker is unknown)"},
             "at_contract": {"$ref": "#/$defs/count_or_null"},
             "above_contract": {"$ref": "#/$defs/count_or_null"},
             "min_version": {"type": ["integer", "null"]},

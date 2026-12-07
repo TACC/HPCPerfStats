@@ -79,6 +79,7 @@ def _rows() -> dict[str, list[dict]]:
         "jobs": 2922,
         "with_version": 1875,
         "gate_failed": 12,
+        "gate_no_telemetry": 9,
         "at_contract": 1875,
         "above_contract": 0,
         "min_version": 19,
@@ -300,15 +301,18 @@ def _window_db() -> sqlite3.Connection:
   All jobs ran ``MIN_RUNTIME_S`` or longer and ended in the coverage window
   unless named otherwise: ``ok1`` / ``ok2`` computed with both artifacts,
   ``noplot`` computed without artifacts (a prewarm gap), ``gate1`` /
-  ``gate2`` window-coverage gate failures (version stamped, catalog rows
-  with the gate reason, artifacts deleted), ``new`` not computed yet,
-  ``old`` a gate failure that ended before the window and ``short`` a gate
-  failure below the runtime floor.
+  ``gate2`` window-coverage gate failures with some telemetry (version
+  stamped, catalog rows with the gate reason, artifacts deleted),
+  ``notel`` a gate failure with no telemetry at all
+  (``telemetry_last_time`` NULL: a node that never sends), ``new`` not
+  computed yet, ``old`` a gate failure that ended before the window and
+  ``short`` a gate failure below the runtime floor. Every job but
+  ``notel`` and ``new`` has telemetry.
   """
   con = sqlite3.connect(":memory:")
   con.executescript(
     "CREATE TABLE job_data (jid TEXT, end_time TEXT, runtime INTEGER,"
-    " metrics_version INTEGER);"
+    " metrics_version INTEGER, telemetry_last_time TEXT);"
     "CREATE TABLE metrics_data (jid TEXT, no_data_reason TEXT);"
     "CREATE TABLE job_plot_artifact (jid TEXT);"
     "CREATE TABLE job_detail_artifact (jid TEXT);"
@@ -321,13 +325,16 @@ def _window_db() -> sqlite3.Connection:
     ("noplot", inside, 600, 19, None, False),
     ("gate1", inside, 600, 19, GATE_REASON, False),
     ("gate2", inside, None, 19, GATE_REASON, False),
+    ("notel", inside, 600, 19, GATE_REASON, False),
     ("new", inside, 600, None, None, False),
     ("old", before, 600, 19, GATE_REASON, False),
     ("short", inside, 100, 19, GATE_REASON, False),
   ]
   for jid, end, runtime, version, reason, artifacts in jobs:
+    telemetry = None if jid in ("notel", "new") else end
     con.execute(
-      "INSERT INTO job_data VALUES (?, ?, ?, ?)", (jid, end, runtime, version)
+      "INSERT INTO job_data VALUES (?, ?, ?, ?, ?)",
+      (jid, end, runtime, version, telemetry),
     )
     if version is not None:
       con.executemany(
@@ -365,8 +372,8 @@ def test_artifacts_sql_grades_only_computed_jobs(ns) -> None:
   """
   row = _run_on_window_db(ns, "artifacts", GATE_REASON)
   assert row == {
-    "jobs": 6,
-    "gate_failed": 2,
+    "jobs": 7,
+    "gate_failed": 3,
     "done": 3,
     "done_with_plot": 2,
     "done_with_detail": 2,
@@ -377,11 +384,29 @@ def test_fresh_coverage_sql_does_not_count_gate_failures_as_covered(
   ns,
 ) -> None:
   row = _run_on_window_db(ns, "fresh_coverage", GATE_REASON)
-  assert row["jobs"] == 6
+  assert row["jobs"] == 7
   assert row["with_version"] == 3
-  assert row["gate_failed"] == 2
-  assert row["at_contract"] == 5
+  assert row["gate_failed"] == 3
+  assert row["at_contract"] == 6
   assert (row["min_version"], row["max_version"]) == (19, 19)
+
+
+def test_fresh_coverage_sql_counts_gate_failures_without_telemetry(
+  ns,
+) -> None:
+  """hpcperfstats02 T1 2026-12-07: 333 of 378 gate failures had no telemetry.
+
+  Those jobs ran on nodes that never send; the facts count them apart
+  (``gate_no_telemetry``) so the checks can stop grading them as late data.
+  Only a gate failure with ``telemetry_last_time`` NULL counts: ``new``
+  has no telemetry either but is not a gate failure.
+  """
+  row = _run_on_window_db(ns, "fresh_coverage", GATE_REASON)
+  assert row["gate_no_telemetry"] == 1
+  assert _run_on_window_db(ns, "fresh_coverage", None)["gate_no_telemetry"] == 0
+  doc, _ = _document(ns)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["fresh_coverage"]["gate_no_telemetry"] == 9
 
 
 def test_unknown_gate_reason_reports_no_gate_count(ns) -> None:
@@ -389,6 +414,7 @@ def test_unknown_gate_reason_reports_no_gate_count(ns) -> None:
   doc, _ = _document(ns, gate_reason=None)
   jsonschema.validate(doc, SCHEMA)
   assert doc["fresh_coverage"]["gate_failed"] is None
+  assert doc["fresh_coverage"]["gate_no_telemetry"] is None
   assert doc["artifacts"]["gate_failed"] is None
   assert doc["artifacts"]["done"] == 1875
   assert doc["config"]["gate_failed_reason"] is None

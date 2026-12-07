@@ -77,9 +77,12 @@ Attributes:
     the runtime floor, each with ``gate``: a window-coverage gate failure
     (``persist_window_coverage_gate_failure`` stamps the version and writes
     every catalog row with ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``,
-    the ``gate_reason`` parameter). One ``EXISTS`` probe per stamped job,
-    like the product's Phase A gate-failure recheck.
+    the ``gate_reason`` parameter), and ``no_tel``: the job has no
+    telemetry at all (``telemetry_last_time`` NULL). One ``EXISTS`` probe
+    per stamped job, like the product's Phase A gate-failure recheck.
   _DONE (str): A job with computed metrics: stamped and not a gate failure.
+  _GATE_NO_TEL (str): A gate failure with no telemetry at all: its nodes
+    sent nothing for the job, so late data does not heal it.
   FRESH_COVERAGE_SQL (str): Template ``fresh_coverage``.
   BACKFILL_NULL_SQL (str): Template ``backfill_null``.
   BACKFILL_BELOW_CONTRACT_SQL (str): Template ``backfill_below_contract``.
@@ -115,16 +118,19 @@ _COMPUTED = "(runtime IS NULL OR runtime >= %(min_runtime)s)"
 _WINDOW_JOBS = (
   "FROM (SELECT jid, metrics_version, (metrics_version IS NOT NULL AND "
   "EXISTS (SELECT 1 FROM metrics_data md WHERE md.jid = job_data.jid "
-  "AND md.no_data_reason = %(gate_reason)s)) AS gate "
+  "AND md.no_data_reason = %(gate_reason)s)) AS gate, "
+  "telemetry_last_time IS NULL AS no_tel "
   "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s "
   f"AND {_COMPUTED}) AS w"
 )
 _DONE = "w.metrics_version IS NOT NULL AND NOT w.gate"
+_GATE_NO_TEL = "w.gate AND w.no_tel"
 
 FRESH_COVERAGE_SQL = (
   "SELECT count(*) AS jobs, "
   f"count(*) FILTER (WHERE {_DONE}) AS with_version, "
   "count(*) FILTER (WHERE w.gate) AS gate_failed, "
+  f"count(*) FILTER (WHERE {_GATE_NO_TEL}) AS gate_no_telemetry, "
   "count(*) FILTER (WHERE w.metrics_version = %(contract)s) AS at_contract, "
   "count(*) FILTER (WHERE w.metrics_version > %(contract)s) "
   "AS above_contract, "
@@ -360,12 +366,15 @@ def _window_params(windows: dict, gate_reason: str | None) -> dict:
   }
 
 
-def _gate_failed(row: dict, gate_reason: str | None) -> int | None:
-  """Return the row's gate-failure count, or None without the marker text.
+def _gate_failed(
+  row: dict, gate_reason: str | None, key: str = "gate_failed"
+) -> int | None:
+  """Return a gate-failure count of the row, or None without the marker text.
 
   Args:
-    row (dict): Result row with ``gate_failed``.
+    row (dict): Result row with the ``key`` count.
     gate_reason (str | None): The gate-failure marker the query used.
+    key (str): ``gate_failed`` or ``gate_no_telemetry``.
 
   Returns:
     int | None: The count; None when the marker is unknown (the query then
@@ -375,7 +384,7 @@ def _gate_failed(row: dict, gate_reason: str | None) -> int | None:
     >>> _gate_failed({"gate_failed": 3}, "x"), _gate_failed({}, None)
     (3, None)
   """
-  return None if gate_reason is None else _int(row.get("gate_failed"))
+  return None if gate_reason is None else _int(row.get(key))
 
 
 def collect_fresh_coverage(
@@ -396,7 +405,8 @@ def collect_fresh_coverage(
 
   Returns:
     dict: ``jobs``, ``with_version`` (computed: stamped and not a gate
-    failure), ``gate_failed`` (None without the marker), ``at_contract``,
+    failure), ``gate_failed`` and ``gate_no_telemetry`` (the gate failures
+    with no telemetry at all; both None without the marker), ``at_contract``,
     ``above_contract`` (None when the contract is unknown),
     ``min_version``, ``max_version``.
 
@@ -406,7 +416,8 @@ def collect_fresh_coverage(
   params = {"contract": contract, **_window_params(windows, gate_reason)}
   row = db.query("fresh_coverage", "fresh_coverage", params)[0]
   out = {k: _int(row.get(k)) for k in ("jobs", "with_version")}
-  out["gate_failed"] = _gate_failed(row, gate_reason)
+  for key in ("gate_failed", "gate_no_telemetry"):
+    out[key] = _gate_failed(row, gate_reason, key)
   for key in ("at_contract", "above_contract"):
     out[key] = None if contract is None else _int(row.get(key))
   for key in ("min_version", "max_version"):

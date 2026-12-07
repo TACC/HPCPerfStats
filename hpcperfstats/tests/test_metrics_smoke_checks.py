@@ -139,6 +139,7 @@ def facts(
       "jobs": 100,
       "with_version": 98,
       "gate_failed": 1,
+      "gate_no_telemetry": 0,
       "at_contract": 98,
       "above_contract": 0,
       "min_version": CONTRACT,
@@ -239,12 +240,14 @@ def coverage(
   jobs: int,
   above: int | None = 0,
   gate_failed: int | None = 0,
+  no_telemetry: int | None = 0,
 ) -> dict:
   return facts(
     fresh_coverage={
       "jobs": jobs,
       "with_version": with_version,
       "gate_failed": gate_failed,
+      "gate_no_telemetry": no_telemetry,
       "at_contract": with_version,
       "above_contract": above,
       "min_version": 18,
@@ -864,6 +867,73 @@ def test_gate_failed_without_the_count_or_jobs():
   assert sev("METRICS-GATE-FAILED", unknown) == "skipped"
   empty = later([], facts_doc=coverage(0, 0))
   assert sev("METRICS-GATE-FAILED", empty) == "n/a"
+
+
+def test_gate_failed_grades_only_gate_failures_with_telemetry():
+  """hpcperfstats02 T1 2026-12-07: 333 of 388 gate failures had no telemetry.
+
+  METRICS-GATE-FAILED failed at 26.7 % (388/1451) on jobs from nodes that
+  never send; late data cannot heal those. Only the 55 gate failures with
+  some telemetry are graded, of the 1118 jobs that are not no-telemetry
+  gate failures; the 333 are an info count.
+  """
+  c = later(
+    [],
+    facts_doc=coverage(945, 1451, gate_failed=388, no_telemetry=333),
+  )
+  f = run("METRICS-GATE-FAILED", c)
+  assert f.severity == "info"
+  assert f.actual == {
+    "pct": 4.9,
+    "gate_failed": 55,
+    "jobs": 1118,
+    "gate_no_telemetry": 333,
+  }
+  assert "(55/1118)" in f.message
+  assert "333 gate-failed job(s) with no telemetry" in f.message
+
+
+@pytest.mark.parametrize(
+  ("gate_failed", "no_telemetry", "severity"),
+  [(50, 50, "info"), (16, 10, "warn"), (40, 10, "fail")],
+)
+def test_no_telemetry_gate_failures_neither_warn_nor_fail(
+  gate_failed, no_telemetry, severity
+):
+  c = later(
+    [],
+    facts_doc=coverage(
+      100 - gate_failed, 100, gate_failed=gate_failed, no_telemetry=no_telemetry
+    ),
+  )
+  f = run("METRICS-GATE-FAILED", c)
+  assert f.severity == severity
+  assert f"{no_telemetry} gate-failed job(s) with no telemetry" in f.message
+  assert "late data does not heal" in f.message
+
+
+def test_only_no_telemetry_gate_failures_is_not_applicable():
+  c = later([], facts_doc=coverage(0, 10, gate_failed=10, no_telemetry=10))
+  for cid in ("METRICS-GATE-FAILED", "METRICS-FRESH-COVERAGE"):
+    f = run(cid, c)
+    assert f.severity == "n/a"
+    assert "10 gate-failed job(s) with no telemetry" in f.message
+
+
+def test_fresh_coverage_leaves_no_telemetry_gate_failures_out():
+  """No-telemetry gate failures leave the coverage denominator."""
+  f = run(
+    "METRICS-FRESH-COVERAGE",
+    later(
+      [],
+      facts_doc=coverage(88, 100, gate_failed=12, no_telemetry=10),
+    ),
+  )
+  assert f.severity == "info"
+  assert f.actual["pct"] == 97.8
+  assert "(88/90)" in f.message
+  assert "2 gate-failed job(s) not covered" in f.message
+  assert "10 gate-failed job(s) with no telemetry" in f.message
 
 
 def test_artifacts_name_the_gate_failures_left_out():
