@@ -60,6 +60,7 @@ ALLOWLIST = {
   (_H, "_merge_legacy_gz_into_zst", "os.replace", "zst_path"): "`<day>.tar.zst` replaced by the verified gz merge",
   (_H, "_quarantine_one_closed_raw_path", "shutil.move", "dest_path"): _RAW + " (quarantine destination)",
   (_H, "_quarantine_one_closed_raw_path", "shutil.move", "path_norm"): _RAW,
+  (_H, "_remove_orphan_salvage_tails", "os.remove", "tail"): "orphan salvage `.tail` (no `.json`: the cut never ran) under .sync_timedb_tar_salvage/",
   (_H, "_repair_truncated_daily_tar_via_extract_recreate", "os.replace", "new_tar"): _TMP,
   (_H, "_repair_truncated_daily_tar_via_extract_recreate", "os.replace", "tar_path"): _TAR,
   (_H, "_repair_truncated_daily_tar_via_extract_recreate", "shutil.rmtree", "work_root"): _STAGE,

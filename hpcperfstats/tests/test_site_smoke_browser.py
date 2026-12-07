@@ -339,6 +339,37 @@ def test_derive_samples_keeps_row_zero_when_no_job_has_a_schema(tmp_path):
   assert ctx.limiter.used == 2 + checks.DERIVE_DETAIL_MAX
 
 
+def test_derive_samples_tries_older_days_when_the_newest_has_no_schema(
+  tmp_path,
+):
+  """T0 2026-12-07: on hpcperfstats01/03 the newest day's first jobs had
+  no schema yet, so typeDetail was skipped although the day before had
+  jobs with one."""
+  home = {
+    "date_list": [["2026-12", [["2026-12-07", "7"], ["2026-12-06", "6"]]]]
+  }
+  routes = {
+    "/api/home/": (200, {}, json.dumps(home)),
+    "/api/jobs/?end_time__date=2026-12-07": (
+      200,
+      {},
+      json.dumps({"job_list": [{"jid": 7, "username": "new"}]}),
+    ),
+    "/api/jobs/?end_time__date=2026-12-06": (
+      200,
+      {},
+      json.dumps({"job_list": [{"jid": 6, "username": "old"}]}),
+    ),
+    "/api/jobs/7/": (200, {}, json.dumps({"schema": {}})),
+    "/api/jobs/6/": (200, {}, json.dumps({"schema": {"cpu": {}}})),
+  }
+  ctx = make_ctx(tmp_path, adapter_factory=lambda: QueryAdapter(routes))
+  samples = checks.derive_samples(ctx, "nonstaff")
+  job = samples.jobs[0]
+  assert (job.jid, job.user, job.schema_types) == ("6", "old", ["cpu"])
+  assert samples.days == ["2026-12-06"]
+
+
 def test_derive_samples_none_without_dates(tmp_path):
   adapter = QueryAdapter({"/api/home/": (200, {}, '{"date_list": []}')})
   ctx = make_ctx(tmp_path, adapter_factory=lambda: adapter)

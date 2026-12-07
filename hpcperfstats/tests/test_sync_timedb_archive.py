@@ -9210,6 +9210,81 @@ def test_remove_salvage_backups_keeps_failed_and_uncommitted(tmp_path):
     assert os.path.isfile(res.backup_path) and mpath.is_file()
 
 
+def test_idle_sweep_removes_orphan_tails_of_done_days_without_a_tar(
+  tmp_path,
+):
+  """hpcperfstats02 2026-12-07: orphan tails of done days never went away.
+
+  A day at ``phase=done`` is never post-seal verified again, so only the
+  daily-dir pass reaches its orphans; tails with a manifest stay.
+  """
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  folder = tmp_path / helpers.SALVAGE_DIRNAME
+  folder.mkdir()
+  orphans = [folder / "2026-09-13.537.tail", folder / "2026-09-17.531.tail"]
+  for tail in orphans:
+    tail.write_bytes(b"orphan")
+  kept_tail = folder / "2026-10-27.528.tail"
+  kept_tail.write_bytes(b"backup")
+  (folder / "2026-10-27.528.json").write_text('{"status": "restore_failed"}')
+  removed = helpers.remove_orphan_salvage_tails_in_daily_dir(
+    str(tmp_path), log_fn=None
+  )
+  assert removed == 2
+  assert not any(t.exists() for t in orphans)
+  assert kept_tail.is_file()
+  assert helpers.remove_orphan_salvage_tails_in_daily_dir("/nonexistent") == 0
+
+
+def test_idle_sweep_keeps_orphan_tail_while_the_tar_lock_is_held(tmp_path):
+  """A running salvage holds the tar lock; its tail is not touched then."""
+  import threading
+
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  folder = tmp_path / helpers.SALVAGE_DIRNAME
+  folder.mkdir()
+  tail = folder / "2026-09-13.537.tail"
+  tail.write_bytes(b"in flight")
+  tar_p = str(tmp_path / "2026-09-13.tar")
+  held, release = threading.Event(), threading.Event()
+
+  def holder():
+    with file_write_lock(tar_p):
+      held.set()
+      release.wait(10)
+
+  t = threading.Thread(target=holder)
+  t.start()
+  try:
+    assert held.wait(10)
+    assert (
+      helpers.remove_orphan_salvage_tails_in_daily_dir(
+        str(tmp_path), log_fn=None
+      )
+      == 0
+    )
+    assert tail.is_file()
+  finally:
+    release.set()
+    t.join(10)
+  assert (
+    helpers.remove_orphan_salvage_tails_in_daily_dir(str(tmp_path), log_fn=None)
+    == 1
+  )
+
+
+def test_idle_reconstruct_pass_removes_orphan_salvage_tails():
+  """The idle pass is the caller that reaches days already done."""
+  import inspect
+
+  import hpcperfstats.dbload.lib.sync_timedb_queue_orchestrator as qo
+
+  src = inspect.getsource(qo._idle_reconstruct_pass)
+  assert "remove_orphan_salvage_tails_in_daily_dir(tgz_archive_dir" in src
+
+
 def test_remove_salvage_backups_keeps_manifest_newer_than_verified_tar(
   tmp_path,
 ):

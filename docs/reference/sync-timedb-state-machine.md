@@ -261,6 +261,7 @@ A `verified` entry the delete gate cannot delete yet keeps its status and gets a
 A `verified` entry whose raw path is gone is marked `deleted` with `delete_reason=already_absent` by `apply_batch_delete` (`os.path.isfile` false) and, through `mark_absent_verified_entries_deleted` (`os.path.lexists` false), wherever a day is finalized to `done` (the DE-24 close and `try_finish_tar_drop_if_ready`); an entry whose raw exists is never touched there.
 
 Salvage manifest statuses: `backed_up`, `salvaged`, `restored`, `aborted_unchanged`, `restore_failed`.
+Post-seal parity removes a day's committed backups; a `.tail` with no `.json` is an orphan (the cut never ran), removed under a non-blocking tar write lock by post-seal parity and, for every day including days already `done`, by each idle reconstruct pass (`remove_orphan_salvage_tails_in_daily_dir`); `restore_failed` and `backed_up` backups are always kept.
 Other inventoried status values: `deferred`, `queued` (job-store and census tokens).
 
 ### Queue dead letter

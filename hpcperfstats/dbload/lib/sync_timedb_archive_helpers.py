@@ -7644,8 +7644,37 @@ def remove_salvage_backups_after_parity(
     if log_fn:
       log_fn(f"Removed tar salvage backup after parity: {name}", flush=True)
   tails = [n for n in names if n.startswith(day + ".") and n.endswith(".tail")]
+  return removed + _remove_orphan_salvage_tails(tar_path, tails, log_fn)
+
+
+def _remove_orphan_salvage_tails(
+  tar_path: str, tails: list[str], log_fn: Any
+) -> int:
+  """
+  Remove the day's salvage tails that have no ``.json`` manifest.
+
+  A tail without a manifest means the cut never ran, so the tar or its
+  sealed copy still holds every byte of it (see
+  ``remove_salvage_backups_after_parity``). Runs only under a non-blocking
+  tar write lock, after journal recovery; a contended lock keeps every
+  tail for the next call.
+
+  Args:
+    tar_path (str): Daily tar of the tails' day (it may be gone).
+    tails (list[str]): Tail file names in the day's salvage folder.
+    log_fn (Any): Logger callable.
+
+  Returns:
+    int: Orphan tails removed.
+
+  Examples:
+    >>> _remove_orphan_salvage_tails("/nonexistent/2026-01-01.tar", [], None)
+    0
+  """
   if not tails:
-    return removed
+    return 0
+  folder = os.path.join(os.path.dirname(tar_path) or ".", SALVAGE_DIRNAME)
+  removed = 0
   with contextlib.suppress(TimeoutError, OSError):
     with file_write_lock(tar_path, timeout_seconds=0):
       recover_interrupted_append(tar_path, log_fn=log_fn)
@@ -7657,6 +7686,43 @@ def remove_salvage_backups_after_parity(
           if log_fn:
             log_fn(f"Removed orphan tar salvage tail: {name}", flush=True)
   return removed
+
+
+def remove_orphan_salvage_tails_in_daily_dir(
+  tgz_archive_dir: str, log_fn: Any = log_print
+) -> int:
+  """
+  Remove orphan salvage tails of every day in the daily archive dir.
+
+  Post-seal parity removes a day's orphan tails, but a day already at
+  ``phase=done`` is never verified again; the idle reconstruct pass calls
+  this so every day's orphans are covered.
+
+  Args:
+    tgz_archive_dir (str): Daily archive directory.
+    log_fn (Any): Logger callable.
+
+  Returns:
+    int: Orphan tails removed.
+
+  Examples:
+    >>> remove_orphan_salvage_tails_in_daily_dir("/nonexistent")
+    0
+  """
+  try:
+    names = set(os.listdir(os.path.join(tgz_archive_dir, SALVAGE_DIRNAME)))
+  except OSError:
+    return 0
+  by_day: dict[str, list[str]] = {}
+  for name in sorted(names):
+    if name.endswith(".tail") and name[:-5] + ".json" not in names:
+      by_day.setdefault(name.split(".", 1)[0], []).append(name)
+  return sum(
+    _remove_orphan_salvage_tails(
+      os.path.join(tgz_archive_dir, f"{day}.tar"), tails, log_fn
+    )
+    for day, tails in by_day.items()
+  )
 
 
 def repair_truncated_daily_tar_in_place(

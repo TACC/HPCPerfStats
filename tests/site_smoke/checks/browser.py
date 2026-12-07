@@ -263,9 +263,10 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
 
   Used when the sampler produced nothing and for the non-staff role (whose
   visible jobs differ from the DB-wide sample). The newest ``DERIVE_DAYS``
-  days are tried in turn until one lists a job for ``role``; of that day's
-  first ``DERIVE_DETAIL_MAX`` jobs the first with host_data schema types is
-  taken (typeDetail needs one), else the first job.
+  days are tried in turn: of each day's first ``DERIVE_DETAIL_MAX`` jobs
+  the first with host_data schema types is taken (typeDetail needs one),
+  and only when no tried day has one, the first job listed (the newest
+  day's jobs often have no schema yet).
 
   Args:
     ctx (RunContext): Run context.
@@ -282,27 +283,26 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
   home = client.get("/api/home/", expensive=True)
   if home.status != 200:
     return None
-  rows: list[dict] = []
-  day = ""
-  for day in recent_days(home.json().get("date_list") or [], DERIVE_DAYS):
+  picked = None
+  for listed_day in recent_days(home.json().get("date_list") or [], DERIVE_DAYS):
     listing = client.get(
-      "/api/jobs/", params={"end_time__date": day}, expensive=True
+      "/api/jobs/", params={"end_time__date": listed_day}, expensive=True
     )
     rows = listing.json().get("job_list") or [] if listing.status == 200 else []
-    if rows:
+    for row in rows[:DERIVE_DETAIL_MAX]:
+      detail = client.get(f"/api/jobs/{row.get('jid')}/", expensive=True)
+      body = detail.json() if detail.status == 200 else {}
+      schema = body.get("schema")
+      schema = schema if isinstance(schema, dict) else {}
+      if picked is None or schema:
+        picked = (listed_day, row, body, schema)
+      if schema:
+        break
+    if picked and picked[3]:
       break
-  if not rows:
+  if picked is None:
     return None
-  picked = None
-  for row in rows[:DERIVE_DETAIL_MAX]:
-    detail = client.get(f"/api/jobs/{row.get('jid')}/", expensive=True)
-    body = detail.json() if detail.status == 200 else {}
-    schema = body.get("schema") if isinstance(body.get("schema"), dict) else {}
-    if picked is None or schema:
-      picked = (row, body, schema)
-    if schema:
-      break
-  row, body, schema = picked
+  day, row, body, schema = picked
   jid = str(row.get("jid"))
   job = JobSample(
     jid=jid,
