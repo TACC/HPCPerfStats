@@ -154,10 +154,9 @@ JOB_DATA_ESTIMATE_SQL = (
   "WHERE c.oid = 'job_data'::regclass"
 )
 FAILED_FINAL_SQL = (
-  "SELECT count(*) AS n_jobs FROM job_data j WHERE "
-  "j.end_time >= %(start)s AND j.end_time < %(end)s AND EXISTS "
-  "(SELECT 1 FROM metrics_data md WHERE md.jid = j.jid "
-  "AND md.no_data_reason = %(reason)s)"
+  "SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM metrics_data md "
+  "WHERE md.jid = j.jid AND md.no_data_reason = %(reason)s)) AS n_jobs "
+  "FROM job_data j WHERE j.end_time >= %(start)s AND j.end_time < %(end)s"
 )
 PARTIAL_FINAL_SQL = (
   "SELECT count(*) FILTER (WHERE end_time >= %(fresh_start)s) "
@@ -504,8 +503,9 @@ def collect_failed_final(db: DbRun, windows: dict, reason: str | None) -> dict:
 
   ``metrics_data.no_data_reason`` has no index, so the rows are reached
   through the window's jids: ``job_data.end_time`` range, then the
-  ``metrics_data`` jid-leading indexes, one ``EXISTS`` probe per job.
-  Worst case: one day of jobs (about 3 k), each probe stopping at its
+  ``metrics_data`` jid-leading indexes, one ``EXISTS`` probe per job. The
+  probe sits in the select list: in ``WHERE`` the planner turned it into a
+  semi join over all of ``job_data`` by primary key. Worst case: one day of jobs (about 3 k), each probe stopping at its
   first marker row. Older jobs are graded from the census
   ``failed_final=`` token instead.
 

@@ -276,14 +276,21 @@ def test_below_contract_sql_is_bounded_on_the_version_index(ns) -> None:
 
 
 def test_failed_final_sql_is_driven_from_the_job_window(ns) -> None:
-  """One EXISTS probe per window job, not a jid IN list over metrics_data."""
+  """One EXISTS probe per window job, not a jid IN list over metrics_data.
+
+  hpcperfstats02 T0 2026-12-07: with the EXISTS in WHERE the planner made a
+  parallel semi join that read all of job_data through job_data_pkey with
+  end_time as a filter and hit the statement_timeout; in the select list
+  the EXISTS stays a per-row SubPlan, so the end_time index drives it.
+  """
   sql = ns["FAILED_FINAL_SQL"]
-  assert sql.startswith("SELECT count(*) AS n_jobs FROM job_data j WHERE ")
-  assert "j.end_time >= %(start)s AND j.end_time < %(end)s" in sql
-  assert (
-    "EXISTS (SELECT 1 FROM metrics_data md WHERE md.jid = j.jid"
-    " AND md.no_data_reason = %(reason)s)"
-  ) in sql
+  select, where = sql.split(" WHERE j.end_time")
+  assert select == (
+    "SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM metrics_data md"
+    " WHERE md.jid = j.jid AND md.no_data_reason = %(reason)s))"
+    " AS n_jobs FROM job_data j"
+  )
+  assert where == " >= %(start)s AND j.end_time < %(end)s"
   assert "n_rows" not in sql and " IN (" not in sql
 
 
