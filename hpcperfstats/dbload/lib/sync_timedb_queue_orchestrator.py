@@ -184,6 +184,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   drop_seal_slot_waiter,
   get_tar_member_name,
   release_seal_slot,
+  remove_covered_restore_failed_salvage,
   remove_orphan_salvage_tails_in_daily_dir,
   restore_restorable_quarantines,
   seal_guard_missing_members,
@@ -1940,6 +1941,10 @@ def _idle_reconstruct_pass(
   # its orphan salvage tails.
   with contextlib.suppress(Exception):
     remove_orphan_salvage_tails_in_daily_dir(tgz_archive_dir, log_fn=log_fn)
+  with contextlib.suppress(Exception):
+    remove_covered_restore_failed_salvage(
+      tgz_archive_dir, archive_dir, log_fn=log_fn
+    )
   return work
 
 

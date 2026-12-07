@@ -9275,6 +9275,104 @@ def test_idle_sweep_keeps_orphan_tail_while_the_tar_lock_is_held(tmp_path):
   )
 
 
+def _restore_failed_pair(tmp_path, monkeypatch, *, zst_size, phase="done"):
+  """A done day whose cut-off member the sealed map holds at zst_size.
+
+  hpcperfstats04 2026-12-07 shape: tar gone, zst present, the tail holds
+  the first bytes of one dropped member whose header says 5000 bytes.
+  """
+  import io
+  import tarfile
+
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+    save_persistence_document,
+  )
+
+  daily, arch = tmp_path / "daily", tmp_path / "arch"
+  folder = daily / helpers.SALVAGE_DIRNAME
+  folder.mkdir(parents=True)
+  (daily / "2026-10-27.tar.zst").write_bytes(b"zst")
+  name = "hpcperfstats/archive/c118.x/1793100363"
+  buf = io.BytesIO()
+  with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+    info = tarfile.TarInfo(name)
+    info.size = 5000
+    tf.addfile(info, io.BytesIO(b"r" * 5000))
+  (folder / "2026-10-27.512.tail").write_bytes(buf.getvalue()[:3000])
+  (folder / "2026-10-27.512.json").write_text(
+    json.dumps({"status": "restore_failed", "dropped": [name]})
+  )
+  manifests = arch / ".sync_timedb_day_raw_removal"
+  manifests.mkdir(parents=True)
+  save_persistence_document(
+    str(manifests / "2026-10-27.json"),
+    "day_raw_removal",
+    {
+      "version": 1,
+      "tar_path": str(daily / "2026-10-27.tar"),
+      "phase": phase,
+      "entries": {},
+    },
+  )
+  monkeypatch.setattr(
+    helpers,
+    "sealed_members_lookup",
+    lambda path, request_rebuild=True: {"c118.x/1793100363": zst_size},
+  )
+  return helpers, daily, arch, folder
+
+
+def test_covered_restore_failed_salvage_is_removed(tmp_path, monkeypatch):
+  """The sealed copy holds the dropped member at its header size: the
+  pair goes."""
+  helpers, daily, arch, folder = _restore_failed_pair(
+    tmp_path, monkeypatch, zst_size=5000
+  )
+  removed = helpers.remove_covered_restore_failed_salvage(
+    str(daily), str(arch), log_fn=None
+  )
+  assert removed == 1
+  assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+  ("zst_size", "phase", "tar"),
+  [
+    (4999, "done", False),
+    (5001, "done", False),
+    (5000, "deleting", False),
+    (5000, "done", True),
+  ],
+  ids=[
+    "zst_copy_smaller",
+    "zst_copy_larger_unproven_prefix",
+    "day_not_done",
+    "tar_still_present",
+  ],
+)
+def test_uncovered_restore_failed_salvage_is_kept(
+  tmp_path, monkeypatch, zst_size, phase, tar
+):
+  """Any doubt keeps the operator's copy; a larger sealed copy is doubt
+  too, because its leading bytes may differ (DL-3 needs a prefix proof)."""
+  helpers, daily, arch, folder = _restore_failed_pair(
+    tmp_path, monkeypatch, zst_size=zst_size, phase=phase
+  )
+  if tar:
+    (daily / "2026-10-27.tar").write_bytes(b"tar")
+  assert (
+    helpers.remove_covered_restore_failed_salvage(
+      str(daily), str(arch), log_fn=None
+    )
+    == 0
+  )
+  assert sorted(p.name for p in folder.iterdir()) == [
+    "2026-10-27.512.json",
+    "2026-10-27.512.tail",
+  ]
+
+
 def test_idle_reconstruct_pass_removes_orphan_salvage_tails():
   """The idle pass is the caller that reaches days already done."""
   import inspect
@@ -9283,6 +9381,7 @@ def test_idle_reconstruct_pass_removes_orphan_salvage_tails():
 
   src = inspect.getsource(qo._idle_reconstruct_pass)
   assert "remove_orphan_salvage_tails_in_daily_dir(tgz_archive_dir" in src
+  assert "remove_covered_restore_failed_salvage(" in src
 
 
 def test_remove_salvage_backups_keeps_manifest_newer_than_verified_tar(

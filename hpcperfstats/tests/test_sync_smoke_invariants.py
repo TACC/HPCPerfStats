@@ -506,6 +506,47 @@ def test_salvage_stale_orphan_tail_on_done_day_warns_as_leak(healthy):
   assert f.severity == "warn" and "leak" in f.message
 
 
+def _restore_failed_rows(covered):
+  return {
+    "daily_archive": {
+      "salvage": [
+        {
+          "name": "2026-10-27.512.json",
+          "day": "2026-10-27",
+          "status": "restore_failed",
+          "covered": covered,
+        },
+        {
+          "name": "2026-10-27.512.tail",
+          "day": "2026-10-27",
+          "status": "restore_failed",
+        },
+      ]
+    },
+    "manifests": {"done_days": ["2026-10-27"]},
+  }
+
+
+def test_salvage_stale_covered_restore_failed_is_info():
+  """hpcperfstats04 2026-12-07: the zst holds the dropped member at full
+  size, the tar is gone and the day is done, so the pair is a redundant
+  fragment the idle pass removes; the operator advice cannot apply."""
+  (f,) = inv.check_salvage_stale(
+    _restore_failed_rows(True), inv.InvariantContext()
+  )
+  assert f.severity == "info"
+  assert "1 restore_failed pair(s) covered" in f.message
+  assert f.message.startswith("0 tar salvage file(s) in progress")
+
+
+@pytest.mark.parametrize("covered", [False, None])
+def test_salvage_stale_uncovered_restore_failed_still_warns(covered):
+  (f,) = inv.check_salvage_stale(
+    _restore_failed_rows(covered), inv.InvariantContext()
+  )
+  assert f.severity == "warn" and "operator" in f.message
+
+
 def test_salvage_stale_in_progress_salvage_is_info(healthy):
   _salvage(healthy, "2026-01-06", "backed_up")
   _salvage(healthy, "2026-01-07", "salvaged")

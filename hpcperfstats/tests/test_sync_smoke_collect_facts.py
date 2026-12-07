@@ -605,6 +605,32 @@ def _not_done_row(out, day="2026-02-04"):
   return next(r for r in out["not_done"] if r["day"] == day)
 
 
+def test_restore_failed_salvage_row_carries_product_coverage(
+  tmp_path, monkeypatch
+):
+  """The collector asks the product check for restore_failed manifests."""
+  daily = tmp_path / "daily"
+  folder = daily / cf.SALVAGE_DIRNAME
+  folder.mkdir(parents=True)
+  (folder / "2026-10-27.512.json").write_text('{"status": "restore_failed"}')
+  (folder / "2026-10-27.512.tail").write_bytes(b"t")
+  (folder / "2026-10-28.9.json").write_text('{"status": "salvaged"}')
+  assert cf._salvage_covered(str(daily), None, "x.json") is None
+  asked = []
+
+  def fake(daily_dir, archive_dir, name):
+    asked.append((archive_dir, name))
+    return True
+
+  monkeypatch.setattr(cf, "_salvage_covered", fake)
+  out = cf.collect_daily_archive(str(daily), "/arch")
+  rows = {r["name"]: r for r in out["salvage"]}
+  assert rows["2026-10-27.512.json"]["covered"] is True
+  assert "covered" not in rows["2026-10-27.512.tail"]
+  assert "covered" not in rows["2026-10-28.9.json"]
+  assert asked == [("/arch", "2026-10-27.512.json")]
+
+
 def test_not_done_row_counts_verified_raw_still_on_disk(tmp_path):
   """Stale verified entries whose raw is gone are not raw on disk.
 

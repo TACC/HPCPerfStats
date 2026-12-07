@@ -7725,6 +7725,135 @@ def remove_orphan_salvage_tails_in_daily_dir(
   )
 
 
+def restore_failed_salvage_is_covered(
+  tgz_archive_dir: str,
+  archive_data_dir: str,
+  manifest_name: str,
+  *,
+  request_rebuild: bool = True,
+) -> bool:
+  """
+  Tell whether a ``restore_failed`` salvage pair holds nothing unsealed.
+
+  True only when the day's ``.tar`` is gone, its day-removal manifest is
+  ``phase=done``, and the valid sealed member map holds every dropped
+  member at exactly the size its header in the ``.tail`` declares (the
+  tail holds a cut-off prefix of those members). Same-size only, as in
+  DL-3 raw coverage: a larger copy would need a prefix proof, so it keeps
+  the pair. Reads T0 state only: the sealed map, two small JSON files and
+  the tail's tar headers.
+
+  Args:
+    tgz_archive_dir (str): Daily archive directory.
+    archive_data_dir (str): Raw archive directory (day-removal manifests).
+    manifest_name (str): ``<day>.<cut>.json`` in the salvage folder.
+    request_rebuild (bool): Queue a sealed-map rebuild when the map is
+      invalid (``sealed_members_lookup``).
+
+  Returns:
+    bool: True when the sealed copy covers every dropped member.
+
+  Examples:
+    >>> restore_failed_salvage_is_covered("/no", "/no", "2026-01-01.1.json")
+    False
+  """
+  import json
+  import tarfile
+
+  from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+    load_persistence_document,
+  )
+
+  folder = os.path.join(tgz_archive_dir, SALVAGE_DIRNAME)
+  day = manifest_name.split(".", 1)[0]
+  try:
+    with open(os.path.join(folder, manifest_name), encoding="utf-8") as fh:
+      manifest = json.load(fh)
+  except OSError, ValueError:
+    return False
+  dropped = manifest.get("dropped") if isinstance(manifest, dict) else None
+  if (
+    not dropped
+    or manifest.get("status") != "restore_failed"
+    or os.path.exists(os.path.join(tgz_archive_dir, f"{day}.tar"))
+  ):
+    return False
+  day_doc = load_persistence_document(
+    os.path.join(
+      archive_data_dir, ".sync_timedb_day_raw_removal", f"{day}.json"
+    ),
+    "day_raw_removal",
+  )
+  if not isinstance(day_doc, dict) or day_doc.get("phase") != "done":
+    return False
+  members = sealed_members_lookup(
+    os.path.join(tgz_archive_dir, f"{day}.tar.zst"),
+    request_rebuild=request_rebuild,
+  )
+  if not members:
+    return False
+  header_sizes: dict[str, int] = {}
+  with contextlib.suppress(OSError, EOFError, tarfile.TarError):
+    tail = os.path.join(folder, manifest_name[:-5] + ".tail")
+    with tarfile.open(tail) as tf:
+      for member in tf:
+        header_sizes[get_tar_member_name(member.name)] = member.size
+  return all(
+    key in header_sizes and members.get(key) == header_sizes[key]
+    for key in map(get_tar_member_name, dropped)
+  )
+
+
+def remove_covered_restore_failed_salvage(
+  tgz_archive_dir: str, archive_data_dir: str, log_fn: Any = log_print
+) -> int:
+  """
+  Remove ``restore_failed`` salvage pairs the sealed copy fully covers.
+
+  A ``restore_failed`` pair is kept as the operator's copy, but once the
+  day is done, its tar dropped and its zst holds every dropped member at
+  the same size (``restore_failed_salvage_is_covered``), the tail is a
+  redundant fragment that nothing can write back. The idle reconstruct
+  pass calls this; every other ``restore_failed`` pair is kept.
+
+  Args:
+    tgz_archive_dir (str): Daily archive directory.
+    archive_data_dir (str): Raw archive directory (day-removal manifests).
+    log_fn (Any): Logger callable.
+
+  Returns:
+    int: Salvage pairs removed.
+
+  Examples:
+    >>> remove_covered_restore_failed_salvage("/nonexistent", "/nonexistent")
+    0
+  """
+  folder = os.path.join(tgz_archive_dir, SALVAGE_DIRNAME)
+  try:
+    names = sorted(os.listdir(folder))
+  except OSError:
+    return 0
+  removed = 0
+  for name in names:
+    if not name.endswith(".json") or not restore_failed_salvage_is_covered(
+      tgz_archive_dir, archive_data_dir, name
+    ):
+      continue
+    for path in (
+      os.path.join(folder, name[:-5] + ".tail"),
+      os.path.join(folder, name),
+    ):
+      with contextlib.suppress(OSError):
+        os.remove(path)
+    removed += 1
+    if log_fn:
+      log_fn(
+        f"Removed restore_failed tar salvage covered by the sealed copy: {name}",
+        flush=True,
+      )
+  return removed
+
+
 def repair_truncated_daily_tar_in_place(
   tar_path: str,
   *,

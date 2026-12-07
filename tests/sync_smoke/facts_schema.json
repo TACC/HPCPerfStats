@@ -463,6 +463,10 @@
           "status": {
             "description": "status of the <day>.<cut>.json salvage manifest; null when absent (orphan tail)",
             "oneOf": [{"type": "string"}, {"type": "null"}]
+          },
+          "covered": {
+            "description": "restore_failed manifest rows only: the sealed member map holds every dropped member at exactly its tail header size (day done, tar gone); null when the check could not run",
+            "oneOf": [{"type": "boolean"}, {"type": "null"}]
           }
         }
       }

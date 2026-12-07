@@ -1048,15 +1048,53 @@ def _file_row(entry: os.DirEntry) -> dict:
   }
 
 
-def collect_daily_archive(daily_dir: str | None) -> dict:
+def _salvage_covered(
+  daily_dir: str, archive_dir: str | None, manifest_name: str
+) -> bool | None:
+  """Run the product coverage check for one ``restore_failed`` manifest.
+
+  Args:
+    daily_dir (str): Daily archive directory.
+    archive_dir (str | None): Raw archive directory.
+    manifest_name (str): ``<day>.<cut>.json`` salvage manifest name.
+
+  Returns:
+    bool | None: The check's answer; None without ``archive_dir`` or when
+    the product module cannot be imported or raises.
+
+  Examples:
+    >>> _salvage_covered("/no", None, "2026-01-01.1.json") is None
+    True
+  """
+  if not archive_dir:
+    return None
+  try:
+    from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+      restore_failed_salvage_is_covered,
+    )
+
+    return restore_failed_salvage_is_covered(
+      daily_dir, archive_dir, manifest_name, request_rebuild=False
+    )
+  except Exception:
+    return None
+
+
+def collect_daily_archive(
+  daily_dir: str | None, archive_dir: str | None = None
+) -> dict:
   """Count daily archive files and list scratch / safety leftovers.
 
   One ``os.scandir`` of the daily directory plus one of its salvage
   directory (each salvage manifest is read, capped); member contents are
-  never read.
+  never read. A ``restore_failed`` salvage row adds ``covered``: whether
+  the product's ``restore_failed_salvage_is_covered`` finds every dropped
+  member in the day's sealed member map at exactly its tail header size
+  (None when the check cannot run).
 
   Args:
     daily_dir (str | None): Daily archive directory.
+    archive_dir (str | None): Raw archive directory (day manifests).
 
   Returns:
     dict: ``present``, ``entries``, ``tar``, ``tar_zst``, ``tar_gz``,
@@ -1113,6 +1151,8 @@ def collect_daily_archive(daily_dir: str | None) -> dict:
           os.path.join(salvage, stem + ".json"), SALVAGE_MANIFEST_MAX_BYTES
         )
         row["status"] = doc.get("status") if isinstance(doc, dict) else None
+        if row["status"] == "restore_failed" and row["name"].endswith(".json"):
+          row["covered"] = _salvage_covered(daily_dir, archive_dir, row["name"])
         lists["salvage"].append(row)
   dual = sorted(tars & zsts)
   out.update(
@@ -1546,7 +1586,9 @@ def collect(argv: list[str] | None = None) -> dict:
   paths = resolve_paths(args, col)
   archive = paths["archive_dir"]
   daily = paths["daily_archive_dir"]
-  daily_archive = col.guard("daily_archive", collect_daily_archive, daily)
+  daily_archive = col.guard(
+    "daily_archive", collect_daily_archive, daily, archive
+  )
   zst_days = daily_archive.get("zst_days") or []
   census = col.guard(
     "processes", collect_processes, args.proc_root, archive, os.getpid()

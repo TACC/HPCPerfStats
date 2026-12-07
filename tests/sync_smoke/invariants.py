@@ -491,7 +491,9 @@ def check_append_journal_stale(
 def check_salvage_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
   """Grade ``.sync_timedb_tar_salvage/`` leftovers by their manifest status.
 
-  ``restore_failed`` warns (the backup is the operator's copy to restore);
+  ``restore_failed`` warns (the backup is the operator's copy to restore)
+  unless the collector found the pair ``covered`` by the sealed copy (the
+  idle pass removes it), which is info;
   a leftover of a day whose day-removal manifest is ``done`` warns as a
   leak (post-seal parity should have removed it, orphan tails included);
   anything else is an in-progress salvage waiting for its day's parity.
@@ -517,7 +519,17 @@ def check_salvage_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
     return [_finding(name, "info", "no tar salvage files")]
   manifests, _why = _section(facts, "manifests")
   done = set((manifests or {}).get("done_days") or [])
-  failed = sorted({r["name"] for r in rows if r["status"] == "restore_failed"})
+  covered = {
+    r["name"].rsplit(".", 1)[0]
+    for r in rows
+    if r["status"] == "restore_failed" and r.get("covered") is True
+  }
+  failed = sorted(
+    r["name"]
+    for r in rows
+    if r["status"] == "restore_failed"
+    and r["name"].rsplit(".", 1)[0] not in covered
+  )
   leaked = sorted(
     r["name"]
     for r in rows
@@ -547,11 +559,18 @@ def check_salvage_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
         actual=leaked[:SAMPLE_MAX],
       )
     ]
+  note = (
+    f"; {len(covered)} restore_failed pair(s) covered by the sealed copy,"
+    " removed by the next idle pass"
+    if covered
+    else ""
+  )
   return [
     _finding(
       name,
       "info",
-      f"{len(rows)} tar salvage file(s) in progress (day not yet verified)",
+      f"{sum(r['name'].rsplit('.', 1)[0] not in covered for r in rows)}"
+      f" tar salvage file(s) in progress (day not yet verified){note}",
     )
   ]
 

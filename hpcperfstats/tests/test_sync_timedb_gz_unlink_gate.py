@@ -79,6 +79,7 @@ ALLOWLIST = {
   (_H, "rebuild_daily_tar_member_union_in_place", "os.replace", "tmp_path"): _TMP,
   (_H, "rebuild_daily_tar_member_union_in_place", "shutil.rmtree", "extract_dir"): _STAGE,
   (_H, "reconcile_open_tar_with_sealed_zst", "os.remove", "tar_path"): _TAR,
+  (_H, "remove_covered_restore_failed_salvage", "os.remove", "path"): "`restore_failed` salvage `.tail` / `.json` whose dropped members the sealed map holds at the same size (day done, tar gone)",
   (_H, "remove_pre_restore_tar_copies", "os.remove", "os.path.join(folder, name)"): "`<day>.tar.pre-restore.<ts>` (name filtered by PRE_RESTORE_INFIX)",
   (_H, "remove_salvage_backups_after_parity", "os.remove", "manifest.get('backup') or ''"): "salvage backup under .sync_timedb_tar_salvage/",
   (_H, "remove_salvage_backups_after_parity", "os.remove", "path"): "salvage manifest under .sync_timedb_tar_salvage/",
