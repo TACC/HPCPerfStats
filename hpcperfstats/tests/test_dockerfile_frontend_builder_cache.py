@@ -179,16 +179,18 @@ def test_nanoid_lock_copies_meet_dependabot_109_floor():
   )
 
 
-def test_minimatch_lock_copies_meet_dependabot_122_floor():
-  """Dependabot #122 / GHSA-g3hv-75wg-m249: minimatch 7.0.0-11.0.0 globParts DoS.
+def test_minimatch_lock_copies_meet_dependabot_122_133_floor():
+  """minimatch Dependabot #122 and #133, both fixed on the 11.x line only.
 
-  The fix is 11.x only. Every consumer now accepts 11.x, so there is no
+  #122 / GHSA-g3hv-75wg-m249: 7.0.0-11.0.0 globParts DoS. #133 /
+  GHSA-3924-r96c-gp9w: 11.0.6-11.0.9 proto key bypasses the shared matcher
+  cache weighting. Every consumer accepts ``^11.0``, so there is no
   override; any copy on an older line fails.
   """
   _assert_lock_copies_meet_floor(
     "minimatch",
-    {11: (11, 0, 1)},
-    reason="GHSA-g3hv-75wg-m249 / Dependabot #122",
+    {11: (11, 0, 10)},
+    reason="GHSA-g3hv-75wg-m249 / GHSA-3924-r96c-gp9w / Dependabot #122 #133",
   )
 
 
