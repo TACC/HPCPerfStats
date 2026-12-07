@@ -331,14 +331,33 @@ def probe_tmpfs_devices() -> list[str]:
     return []
 
 
-def probe_nvidia_gpu_devices() -> list[str]:
-    """GPU row indices 0..N-1 when /dev/nvidiaN exists (nvidia_gpu.c)."""
+def probe_nvidia_device_nodes() -> list[str]:
+    """Minors "0".."N-1" of the contiguous /dev/nvidiaN nodes: one per PCI GPU, including GPUs
+    the driver cannot use."""
     devs: list[str] = []
     i = 0
     while Path(f"/dev/nvidia{i}").exists():
         devs.append(str(i))
         i += 1
     return devs
+
+
+def probe_nvidia_gpu_devices(timeout_s: float = 10.0) -> list[str]:
+    """nvidia_gpu row indices "0".."N-1", N = GPUs NVML enumerates (nvidia_gpu.c: one row per
+    nvmlDeviceGetCount_v2 / dcgmGetAllSupportedDevices GPU), counted from the `GPU <n>:` lines of
+    `nvidia-smi -L`. A non-zero exit ("No devices were found") is no usable GPU; without
+    nvidia-smi (missing or timed out) the /dev/nvidiaN nodes are counted instead."""
+    import subprocess
+
+    try:
+        res = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True,
+                             timeout=timeout_s)
+    except (OSError, subprocess.TimeoutExpired):
+        return probe_nvidia_device_nodes()
+    if res.returncode != 0:
+        return []
+    return [str(i) for i in range(sum(1 for ln in res.stdout.splitlines()
+                                      if re.match(r"GPU \d+:", ln)))]
 
 
 _POWER_SOCKET_LABEL_RE = re.compile(r"^(CPU|Grace|SysIO|Module) Power Socket (\d+)\s*$")

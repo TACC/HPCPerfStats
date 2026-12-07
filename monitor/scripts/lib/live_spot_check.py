@@ -10,6 +10,7 @@ from .host_live_probes import (
     probe_loadavg_scaled,
     probe_net_stat,
     probe_numa_mem_kb,
+    probe_nvidia_device_nodes,
     probe_nvidia_gpu_devices,
     probe_nvidia_smi_mem_total_mib,
     probe_power_socket_devices,
@@ -144,11 +145,16 @@ def run_live_spot_checks(
     # (host_power_socket, D38) and unassigned GPUs only appear in the `-` payload.
     built_gpu = manifest.get("compile_capabilities", {}).get("configure", {}).get("gpu", True)
     node_wide = (full_body.lstrip().split("\n", 1)[0].split()[1:2] or [""])[0] == "-"
-    for type_name, probe, built in (
-        ("host_power_socket", probe_power_socket_devices, node_wide),
-        ("nvidia_gpu", probe_nvidia_gpu_devices, built_gpu and node_wide),
+    # GPUs the driver cannot use keep a /dev/nvidiaN node but get no row.
+    gpus = probe_nvidia_gpu_devices() if built_gpu and node_wide else []
+    gpu_nodes = len(probe_nvidia_device_nodes()) if built_gpu and node_wide else 0
+    if gpu_nodes > len(gpus):
+        notes.append(f"NOTE live_spot nvidia_gpu: {gpu_nodes} device nodes, "
+                     f"{len(gpus)} usable (driver)")
+    for type_name, devs in (
+        ("host_power_socket", probe_power_socket_devices() if node_wide else []),
+        ("nvidia_gpu", gpus),
     ):
-        devs = probe() if built else []
         if not devs:
             continue
         if type_name not in schema_by_type:

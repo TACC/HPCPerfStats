@@ -431,6 +431,38 @@ class HostLiveProbeTests(unittest.TestCase):
             inst.read_text.return_value = mounts
             self.assertEqual(probe_beegfs_mount_devices(), ["/data", "/scratch"])
 
+    def test_probe_nvidia_gpu_devices_counts_driver_usable_gpus(self) -> None:
+        """c571-002 2026-12-07: lspci and /dev show 8 GPUs, `nvidia-smi -L` lists 6 (2 broken).
+        nvidia_gpu.c emits one row per GPU NVML / DCGM enumerates, so the probe counts the
+        `nvidia-smi -L` GPU lines; the /dev/nvidiaN nodes count only without nvidia-smi."""
+        import subprocess
+
+        from lib import host_live_probes as hlp
+
+        cmd = ["nvidia-smi", "-L"]
+        smi = "".join(f"GPU {i}: NVIDIA RTX PRO 6000 (UUID: GPU-{i})\n" for i in range(6))
+        smi += "  MIG 1g.24gb     Device  0: (UUID: MIG-0)\n"
+        eight = [str(i) for i in range(8)]
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(8):
+                (Path(td) / f"nvidia{i}").touch()
+
+            def fake_path(p):
+                return Path(str(p).replace("/dev", td, 1))
+
+            with patch("lib.host_live_probes.Path", side_effect=fake_path):
+                self.assertEqual(hlp.probe_nvidia_device_nodes(), eight)
+                ok = subprocess.CompletedProcess(cmd, 0, smi, "")
+                with patch("subprocess.run", return_value=ok) as run:
+                    self.assertEqual(hlp.probe_nvidia_gpu_devices(), [str(i) for i in range(6)])
+                self.assertEqual(run.call_args.args[0], cmd)
+                for exc in (FileNotFoundError("nvidia-smi"), subprocess.TimeoutExpired(cmd, 10)):
+                    with patch("subprocess.run", side_effect=exc):
+                        self.assertEqual(hlp.probe_nvidia_gpu_devices(), eight, exc)
+                none = subprocess.CompletedProcess(cmd, 6, "No devices were found\n", "")
+                with patch("subprocess.run", return_value=none):
+                    self.assertEqual(hlp.probe_nvidia_gpu_devices(), [])
+
     def test_merge_device_lists_observed_over_singleton(self) -> None:
         from lib.host_live_probes import merge_device_lists
 
@@ -1319,8 +1351,10 @@ class Round2ShmChecksTests(unittest.TestCase):
         self.assertTrue(any("cpu_power_w=95" in e for e in errors), errors)
         self.assertTrue(any("retired key 'dcgm_cpu_power_util_w'" in e for e in errors), errors)
 
-    def _live(self, schema, body, *, sockets=("0",), watts=None, gpus=(), smi=None,
-              gpu_built=True):
+    def _live_run(self, schema, body, *, sockets=("0",), watts=None, gpus=(), gpu_nodes=None,
+                  smi=None, gpu_built=True, strict=False):
+        """(notes, warnings, errors) of live_spot with mocked probes; ``gpu_nodes`` (the
+        /dev/nvidiaN nodes) defaults to ``gpus``."""
         import time as _time
 
         from lib import live_spot_check as lsc
@@ -1329,17 +1363,21 @@ class Round2ShmChecksTests(unittest.TestCase):
             ("0", "cpu_power_w"): 44.0, ("0", "socket_power_w"): 88.0,
             ("0", "sysio_power_w"): 6.0}
         body = body.replace("NOW", f"{_time.time():.1f}")
+        nodes = list(gpus if gpu_nodes is None else gpu_nodes)
         with patch.object(lsc, "probe_power_socket_devices", return_value=list(sockets)), \
                 patch.object(lsc, "fresh_power_sample", return_value=(body, watts)), \
                 patch.object(lsc, "probe_nvidia_gpu_devices", return_value=list(gpus)), \
+                patch.object(lsc, "probe_nvidia_device_nodes", return_value=nodes), \
                 patch.object(lsc, "probe_nvidia_smi_mem_total_mib", return_value=smi or {}), \
                 patch.object(lsc, "probe_cpu_devices", return_value=[]), \
                 patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
                 patch.object(lsc, "probe_host_fqdn", return_value=""):
-            _, warnings, _ = lsc.run_live_spot_checks(
+            return lsc.run_live_spot_checks(
                 _round2_manifest(schema, gpu_built=gpu_built), schema, full_body=body,
-                max_age_sec=300, strict=False, shm_dir=Path("shm"))
-        return warnings
+                max_age_sec=300, strict=strict, shm_dir=Path("shm"))
+
+    def _live(self, schema, body, **kw):
+        return self._live_run(schema, body, **kw)[1]
 
     def test_live_power_socket_matches_hwmon(self) -> None:
         schema = {"host_power_socket": PSOCK_KEYS}
@@ -1371,6 +1409,7 @@ class Round2ShmChecksTests(unittest.TestCase):
             with patch.object(lsc, "probe_power_socket_devices", return_value=["0"]), \
                     patch.object(lsc, "fresh_power_sample", return_value=(body, watts)), \
                     patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
+                    patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
                     patch.object(lsc, "probe_nvidia_smi_mem_total_mib", return_value={}), \
                     patch.object(lsc, "probe_cpu_devices", return_value=[]), \
                     patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
@@ -1414,6 +1453,7 @@ class Round2ShmChecksTests(unittest.TestCase):
             with patch.object(lsc, "probe_power_socket_devices", return_value=["1"]), \
                     patch.object(lsc, "probe_power_socket_watts", side_effect=meters), \
                     patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
+                    patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
                     patch.object(lsc, "probe_cpu_devices", return_value=[]), \
                     patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
                     patch.object(lsc, "probe_host_fqdn", return_value=""), \
@@ -1495,6 +1535,23 @@ class Round2ShmChecksTests(unittest.TestCase):
         self.assertTrue(any("nvidia_gpu missing from schema" in w for w in absent), absent)
         self.assertEqual(self._live({}, "NOW - h\n", sockets=(), gpus=("0",),
                                     gpu_built=False), [])
+
+    def test_live_nvidia_gpu_broken_device_nodes_are_a_note_in_strict_mode(self) -> None:
+        """c571-002 2026-12-07 (amd-rtx, strict debug verify): 8 /dev/nvidiaN nodes, 6 GPUs the
+        driver can use, 6 nvidia_gpu rows; the broken GPUs are a NOTE, not a row mismatch."""
+        schema = {"nvidia_gpu": GPU_KEYS}
+        six = tuple(str(i) for i in range(6))
+        eight = tuple(str(i) for i in range(8))
+        body = "NOW - h\n" + "".join(f"nvidia_gpu {i} @full 0 24564 600 23964\n" for i in six)
+        notes, warnings, errors = self._live_run(schema, body, sockets=(), gpus=six,
+                                                 gpu_nodes=eight, strict=True)
+        self.assertEqual((warnings, errors), ([], []))
+        self.assertIn("NOTE live_spot nvidia_gpu: 8 device nodes, 6 usable (driver)", notes)
+        notes, warnings, errors = self._live_run(schema, body, sockets=(), gpus=eight,
+                                                 gpu_nodes=eight, strict=True)
+        self.assertEqual(errors, ["WARN live_spot nvidia_gpu rows ['0', '1', '2', '3', '4', '5'] "
+                                  "!= live devices ['0', '1', '2', '3', '4', '5', '6', '7']"])
+        self.assertFalse(any("device nodes" in n for n in notes), notes)
 
 
 class GoldenDiffTests(unittest.TestCase):
@@ -2657,6 +2714,7 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         with patch.object(lsc, "probe_x86_cpu_vendor", return_value="amd"), \
                 patch.object(lsc, "probe_power_socket_devices", return_value=[]), \
                 patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
+                patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
                 patch.object(lsc, "probe_cpu_devices", return_value=[]), \
                 patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
                 patch.object(lsc, "probe_host_fqdn", return_value=""):
@@ -2767,6 +2825,7 @@ class X86DirectPerfValidationTests(unittest.TestCase):
                 patch.object(lsc, "probe_x86_cpu_vendor", return_value="intel"), \
                 patch.object(lsc, "probe_power_socket_devices", return_value=[]), \
                 patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
+                patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
                 patch.object(lsc, "probe_cpu_devices", return_value=[]), \
                 patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
                 patch.object(lsc, "probe_host_fqdn", return_value=""):
