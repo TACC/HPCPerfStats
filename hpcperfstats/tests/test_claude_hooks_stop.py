@@ -247,6 +247,86 @@ def test_stop_counts_subagent_edits(proj):
   assert stop(proj, close_msg()) is None
 
 
+def test_running_subagent_edit_does_not_block_main_stop(proj, led):
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  assert stop(proj, "Waiting on the background agent.") is None
+
+
+def test_stale_running_subagent_edit_blocks_main_stop(proj, led, monkeypatch):
+  """A start with no stop past SUBAGENT_STALE_S (crash, TaskStop without a
+  stop event) counts as finished, so its edits are checked again."""
+  import hook_ledger
+
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  assert stop(proj, "Waiting on the background agent.") is None
+  monkeypatch.setattr(hook_ledger, "SUBAGENT_STALE_S", -1.0)
+  text = reason(stop(proj, "Waiting on the background agent."))
+  assert "hpcperfstats/app/x.py" in text
+
+
+def test_finished_subagent_edit_blocks_main_stop(proj):
+  led = Ledger(proj)
+  led.add("prompt")
+  led.add("subagent_start", agent="agent-7")
+  led.read(".claude/rules/py-style.md", "docs/ref.md", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  assert stop(proj, "Waiting on the background agent.") is None
+  # The agent finishes after the main turn ended; the next turn owns the
+  # edits it made while running, even those before that turn's prompt.
+  led.add("subagent_stop", agent="agent-7")
+  led.add("prompt")
+  text = reason(stop(proj, "Agent finished."))
+  assert "hpcperfstats/app/x.py" in text and "missing heading" in text
+  assert stop(proj, close_msg()) is None
+  led.add("prompt")
+  assert stop(proj, "Next question answered.") is None
+
+
+def test_finished_subagent_battery_run_covers_its_deferred_edit(proj):
+  led = Ledger(proj)
+  led.add("prompt")
+  led.add("subagent_start", agent="agent-7")
+  led.read(
+    ".claude/rules/py-style.md",
+    "docs/ref.md",
+    ".claude/rules/sync-gate.md",
+    agent="agent-7",
+  )
+  led.add("edit", agent="agent-7", path="hpcperfstats/dbload/sync_timedb_x.py")
+  led.add(
+    "bash",
+    agent="agent-7",
+    command="tests/run_sync_timedb_regression_battery.sh",
+  )
+  led.add("subagent_stop", agent="agent-7")
+  led.add("prompt")
+  assert stop(proj, close_msg(dispatch="- py-style.md\n- sync-gate.md")) is None
+
+
+def test_resumed_subagent_is_running_again(proj, led):
+  led.add("subagent_start", agent="agent-7")
+  led.add("subagent_stop", agent="agent-7")
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/x.py")
+  assert stop(proj, "Waiting on the resumed agent.") is None
+
+
+def test_main_edit_blocks_while_a_subagent_runs(proj, led):
+  led.add("subagent_start", agent="agent-7")
+  led.add("edit", agent="agent-7", path="hpcperfstats/app/y.py")
+  led.add("edit", path="hpcperfstats/app/x.py")
+  text = reason(stop(proj, "Waiting on the background agent."))
+  assert "hpcperfstats/app/x.py" in text
+  assert "hpcperfstats/app/y.py" not in text
+
+
+def test_subagent_edit_without_lifecycle_rows_still_blocks(proj, led):
+  led.add("edit", agent="agent-9", path="hpcperfstats/app/x.py")
+  assert "hpcperfstats/app/x.py" in reason(stop(proj, "Waiting."))
+
+
 @pytest.mark.parametrize(
   ("body", "needs_skill"),
   [

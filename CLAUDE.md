@@ -103,8 +103,9 @@ If they conflict, follow the stricter requirement.
 Every non-trivial code change (bug fix, refactor, plan work) ends with the close sequence in
 the same final turn, before any todo is marked done. The laws are in the always-on rules
 `plan-completion-gate` and `agent-discipline-core`; the `close` skill has the procedure.
-After any agent of the session edited a gated path, the Stop hook requires these six
-headings in the final message, in this order:
+After the main agent or any finished subagent of the session edited a gated path, the Stop
+hook requires these six headings in the final message, in this order (a background subagent's
+edits count once it has stopped):
 
 1. `## Agent rule dispatch` - every rule that applied to the edited paths, as `<name>.md`,
    each loaded before the first edit; `N/A` with a reason only when no rule matched.

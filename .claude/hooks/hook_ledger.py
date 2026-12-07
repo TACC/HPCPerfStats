@@ -6,9 +6,11 @@ payload ``agent_id`` or ``main``). Every row has ``kind`` and ``ts``:
 ``prompt`` (with ``keywords`` and ``rules`` from the keyword tables),
 ``read`` (``path``, ``offset``, ``limit``), ``loaded`` (``path``, ``reason``),
 ``skill`` (``name``), ``bash`` (``command``), ``edit`` (``path``),
-``epoch`` (compaction: earlier rows stop counting) and ``carried`` (the
-compaction's kept Read/Skill calls were re-recorded as rows with
-``carried: true``). Stdlib only (python 3.9).
+``subagent_start`` / ``subagent_stop`` (``agent_type``; SubagentStart /
+SubagentStop events, in the subagent's own ledger), ``epoch`` (compaction:
+earlier rows stop counting) and ``carried`` (the compaction's kept
+Read/Skill calls were re-recorded as rows with ``carried: true``).
+Stdlib only (python 3.9).
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from pathlib import Path
 
 STATE_DIR = ".claude/state"
 MAIN_AGENT = "main"
+# A subagent "running" longer than this with no stop row counts as finished.
+SUBAGENT_STALE_S = 7200.0
 # A compaction reloads several files; epoch rows this close together are one.
 EPOCH_COALESCE_S = 30.0
 
@@ -122,6 +126,37 @@ def skills_loaded(project_dir: Path, session_id: str, agent: str) -> set:
       name = str(r["name"]).lstrip("/")
       out.add(name)
       out.add(name.split(":")[-1])
+  return out
+
+
+def subagent_states(project_dir: Path, session_id: str) -> dict:
+  """``{agent: "running" | "finished"}`` from each ledger's last lifecycle row.
+
+  A subagent is running while its last ``subagent_start`` / ``subagent_stop``
+  row is a start (a resumed agent starts again), unless that start is more
+  than ``SUBAGENT_STALE_S`` older than the session's newest ledger row: an
+  agent that crashed or was killed without a stop event then counts as
+  finished, so its edits are checked. Agents without lifecycle rows (and the
+  main agent) are absent: their state is unknown.
+  """
+  out = {}
+  d = session_dir(project_dir, session_id)
+  if not d.is_dir():
+    return out
+  ledgers = {f.stem: _all_rows(f) for f in sorted(d.glob("*.jsonl"))}
+  newest = max(
+    (float(r.get("ts") or 0.0) for rs in ledgers.values() for r in rs),
+    default=0.0,
+  )
+  for agent, agent_rows in ledgers.items():
+    if agent == MAIN_AGENT:
+      continue
+    for r in reversed(agent_rows):
+      if r.get("kind") in ("subagent_start", "subagent_stop"):
+        fresh = newest - float(r.get("ts") or 0.0) <= SUBAGENT_STALE_S
+        running = r["kind"] == "subagent_start" and fresh
+        out[agent] = "running" if running else "finished"
+        break
   return out
 
 

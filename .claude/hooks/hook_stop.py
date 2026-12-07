@@ -5,8 +5,12 @@ JSON (``{"decision": "block", "reason": ...}``) or None to allow the stop. stdli
 system python3 3.9, and fails OPEN: any internal error allows the stop and prints one stderr line
 (Claude Code ignores ``onFailure`` on Stop, so a crash must never trap the session).
 
-Which turns are gated: every edit row written by ANY agent of the session since the last
-user prompt (``hook_ledger.session_rows_since``) on a gated path. Completion words ("done",
+Which turns are gated: every edit row on a gated path since the last user prompt
+(``counted_edit_rows``) written by the main agent or by a finished subagent of the session. A
+subagent with a ``subagent_start`` row and no later ``subagent_stop`` row is still running: its
+edits do not count until it stops, and then every edit it made since the last allowed stop
+counts (also those from before the last prompt). An agent without lifecycle rows counts from
+the last prompt like the main agent (fail closed). Completion words ("done",
 "fixed", "complete", "ready") in a final message on a turn without edits add the gate back when
 earlier turns edited gated paths after the last passing close; they never remove a requirement.
 
@@ -106,16 +110,27 @@ def _run_stop(payload: dict, project_dir: Path) -> dict | None:
   text = str(payload.get("last_assistant_message") or "")
   state = _load_state(project_dir, sid)
   since = hook_ledger.last_prompt_ts(project_dir, sid)
-  edits = gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, since, "edit"), project_dir)
+  lifecycle = hook_ledger.subagent_states(project_dir, sid)
+  charged = state.get("subagents_charged") or {}
+  finished_since = {
+    a: float(charged.get(a, 0.0)) for a, s in lifecycle.items() if s == "finished"
+  }
+  running = {a for a, s in lifecycle.items() if s == "running"}
+  edits = counted_edit_rows(project_dir, sid, since, running, finished_since)
   if not edits and COMPLETION_RE.search(text):
     earlier_ts = float(state.get("last_close_ts", 0.0))
-    edits = gated_edit_rows(hook_ledger.session_rows_since(project_dir, sid, earlier_ts, "edit"), project_dir)
+    edits = counted_edit_rows(project_dir, sid, earlier_ts, running, finished_since)
   edited = sorted({row["path"] for row in edits})
 
   issues = []
   if edited:
     issues += close_issues(text, edited, project_dir, sid)
-    bash_rows = hook_ledger.session_rows_since(project_dir, sid, since, "bash")
+    # A finished subagent's deferred edits may predate the prompt; a battery
+    # run after the first counted edit still covers them.
+    bash_since = min(
+      [since] + [float(r.get("ts") or 0.0) for r in edits if r["agent"] in finished_since]
+    )
+    bash_rows = hook_ledger.session_rows_since(project_dir, sid, bash_since, "bash")
     issues += sync_timedb_battery_issues(edited, [str(r.get("command") or "") for r in bash_rows])
   issues += shell_block_issues(text)
   if any(OPERATOR_CMD_RE.search(body) for body in shell_fences(text)):
@@ -126,8 +141,12 @@ def _run_stop(payload: dict, project_dir: Path) -> dict | None:
         "and check the block against it"
       )
 
+  # An allowed stop (passing close or block cap) settles the finished
+  # subagents' edits up to now, as it does for the main agent's turn.
+  settled = dict(charged, **{a: time.time() for a in finished_since})
   if not issues:
     state["blocks"] = 0
+    state["subagents_charged"] = settled
     if edited:
       state["last_close_ts"] = time.time()
     _save_state(project_dir, sid, state)
@@ -135,13 +154,15 @@ def _run_stop(payload: dict, project_dir: Path) -> dict | None:
   blocks = int(state.get("blocks", 0))
   if blocks >= MAX_STOP_BLOCKS:
     state["blocks"] = 0
+    state["subagents_charged"] = settled
     _save_state(project_dir, sid, state)
     print(f"[hook_stop] {MAX_STOP_BLOCKS}-block cap reached, stop allowed", file=sys.stderr)
     return None
   state["blocks"] = blocks + 1
   _save_state(project_dir, sid, state)
   head = (
-    "Close gate incomplete. Edited this turn (any agent): " + ", ".join(edited) + "."
+    "Close gate incomplete. Edited (main agent or finished subagents): "
+    + ", ".join(edited) + "."
     if edited
     else "Shell blocks in the final message are not paste-safe."
   )
@@ -346,6 +367,28 @@ def is_gated(rel: str) -> bool:
   if not rel or rel.startswith("../") or os.path.isabs(rel):
     return False
   return not hook_rules.is_excluded(rel)
+
+
+def counted_edit_rows(
+  project_dir: Path, sid: str, since: float, running: set, finished_since: dict
+) -> list:
+  """Gated edit rows from ``since`` that count against the main agent's Stop.
+
+  A running subagent's rows never count. A finished subagent's rows count from
+  ``finished_since[agent]`` (the last allowed stop while it was finished, 0.0
+  before one) when that is earlier, so edits it made while running count once it has
+  finished. Every other agent (main, or no lifecycle rows) counts from ``since``.
+  """
+  import hook_ledger
+
+  start = min([since] + list(finished_since.values()))
+  rows = [
+    r
+    for r in hook_ledger.session_rows_since(project_dir, sid, start, "edit")
+    if r["agent"] not in running
+    and float(r.get("ts") or 0.0) >= min(since, finished_since.get(r["agent"], since))
+  ]
+  return gated_edit_rows(rows, project_dir)
 
 
 def gated_edit_rows(rows: list, project_dir: Path) -> list:

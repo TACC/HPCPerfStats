@@ -695,6 +695,34 @@ def test_post_tool_ledger_rows(project: Path) -> None:
   ]
 
 
+def test_subagent_lifecycle_rows(project: Path) -> None:
+  base = {"session_id": SID, "cwd": str(project), "agent_type": "general"}
+  run_hook(project, "subagent-start", {**base, "agent_id": "a1"})
+  run_hook(project, "subagent-stop", {**base, "agent_id": "a1"})
+  run_hook(project, "subagent-stop", base)  # no agent_id: nothing recorded
+  rows = [
+    {k: v for k, v in r.items() if k != "ts"} for r in ledger(project, "a1")
+  ]
+  assert rows == [
+    {"kind": "subagent_start", "agent_type": "general"},
+    {"kind": "subagent_stop", "agent_type": "general"},
+  ]
+  assert not (project / ".claude" / "state" / SID / "main.jsonl").exists()
+
+
+def test_settings_wire_subagent_lifecycle() -> None:
+  settings = json.loads((STAGED / "settings.json").read_text())
+  for event, arg in (
+    ("SubagentStart", "subagent-start"),
+    ("SubagentStop", "subagent-stop"),
+  ):
+    args = [h["args"] for g in settings["hooks"][event] for h in g["hooks"]]
+    assert [
+      "${CLAUDE_PROJECT_DIR}/.claude/hooks/hpc_claude_hooks.py",
+      arg,
+    ] in args
+
+
 def _git(repo: Path, *args: str) -> None:
   subprocess.run(
     [

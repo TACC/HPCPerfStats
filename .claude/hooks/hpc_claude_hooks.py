@@ -16,6 +16,11 @@ Events (Claude Code hook in parentheses):
   instructions-loaded  (InstructionsLoaded) ledger ``loaded`` row (``compact``
                                            also starts a new epoch)
   session-start        (SessionStart)      ``compact`` starts a new epoch
+  subagent-start       (SubagentStart)     ``subagent_start`` row in the
+                                           subagent's ledger
+  subagent-stop        (SubagentStop)      ``subagent_stop`` row there (the
+                                           Stop gate counts a subagent's
+                                           edits only once it has stopped)
   stop                 (Stop)              ``hook_stop.run_stop``, then, when it
                                            allows the stop, ``hook_compact.advice``
                                            (suggest /compact at a task boundary);
@@ -271,6 +276,24 @@ def cmd_session_start(payload: dict, project_dir: Path) -> None:
     hook_ledger.add_epoch(project_dir, session_of(payload), hook_ledger.agent_of(payload))
 
 
+def _record_subagent(payload: dict, project_dir: Path, kind: str) -> None:
+  """Lifecycle row in the subagent's own ledger; skipped without an agent_id."""
+  agent = str(payload.get("agent_id") or "")
+  if agent and agent != hook_ledger.MAIN_AGENT:
+    hook_ledger.append(
+      project_dir, session_of(payload), agent,
+      {"kind": kind, "agent_type": str(payload.get("agent_type") or "")},
+    )
+
+
+def cmd_subagent_start(payload: dict, project_dir: Path) -> None:
+  _record_subagent(payload, project_dir, "subagent_start")
+
+
+def cmd_subagent_stop(payload: dict, project_dir: Path) -> None:
+  _record_subagent(payload, project_dir, "subagent_stop")
+
+
 def cmd_stop(payload: dict, project_dir: Path) -> None:
   import hook_stop
 
@@ -288,6 +311,8 @@ COMMANDS = {
   "post-tool": cmd_post_tool,
   "instructions-loaded": cmd_instructions_loaded,
   "session-start": cmd_session_start,
+  "subagent-start": cmd_subagent_start,
+  "subagent-stop": cmd_subagent_stop,
   "stop": cmd_stop,
   "pre-compact": cmd_pre_compact,
 }
