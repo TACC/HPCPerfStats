@@ -3562,9 +3562,13 @@ def _run_day_close_job(
         return early
 
       # skip_merge never skips the merge a seal-guard refusal asked for, or
-      # the seal would refuse on every claim.
-      force_merge = os.path.normpath(tar_path) in _SEAL_GUARD_MERGE_DUE
-      if skip_merge_remaining_raw and not force_merge:
+      # the seal would refuse on every claim. A restart empties the set but
+      # keeps the attempt count (DE-41), so the guard's own check asks too;
+      # None (no valid map) leaves the decision to the seal.
+      if skip_merge_remaining_raw and not (
+        os.path.normpath(tar_path) in _SEAL_GUARD_MERGE_DUE
+        or seal_guard_missing_members(tar_path)
+      ):
         _log(
           f"queue_orchestrator day_close skip_merge day={day_token} "
           "reason=append_idle_remaining_raw",

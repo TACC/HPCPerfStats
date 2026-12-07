@@ -7064,11 +7064,13 @@ def _job(daily, tmp_path, lines):
 def test_seal_guard_route_runs_merge_despite_skip_merge_remaining_raw(
   tmp_path, monkeypatch
 ):
-  """B3/R5: the refusal bumps; the next skip_merge claim still merges."""
+  """B3/R5: the refusal bumps; the next skip_merge claim still merges, from
+  ``_SEAL_GUARD_MERGE_DUE`` alone when the member check cannot tell."""
   from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as helpers
 
   qo._SEAL_GUARD_MERGE_DUE.clear()
   daily, tar, calls = _guard_day(tmp_path, monkeypatch)
+  monkeypatch.setattr(qo, "seal_guard_missing_members", lambda _t: None)
   zst = str(tar) + ".zst"
   before = helpers.stream_archive_member_digests(zst)
   lines = []
@@ -7089,7 +7091,6 @@ def test_seal_guard_trip_after_merge_dead_letters(tmp_path, monkeypatch):
   daily, tar, _calls = _guard_day(tmp_path, monkeypatch, merges=False)
   zst_before = (daily / "2020-01-03.tar.zst").read_bytes()
   lines = []
-  assert _job(daily, tmp_path, lines) == "seal_guard_merge"
   assert _job(daily, tmp_path, lines) == "seal_guard_after_merge", lines
   assert (daily / "2020-01-03.tar.zst").read_bytes() == zst_before
   assert tar.exists()
@@ -7111,27 +7112,39 @@ def test_seal_guard_invalid_map_decides_without_map(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
-def test_seal_guard_restart_forgets_merge_due_and_costs_one_refusal(
+def test_seal_guard_merge_survives_restart_without_another_refusal(
   tmp_path, monkeypatch
 ):
-  """R2-4 (owner, 2026-11-28): a restart empties ``_SEAL_GUARD_MERGE_DUE``;
-  the next skip_merge claim refuses the seal once more (one more attempt
-  bump), records the tar again, and the claim after it merges."""
-  qo._SEAL_GUARD_MERGE_DUE.clear()
+  """DE-41: a restart empties ``_SEAL_GUARD_MERGE_DUE`` but keeps the
+  job-store attempt count, so the first skip_merge claim of a fresh process
+  must merge from the guard's own check, not refuse the seal again."""
+  qo._SEAL_GUARD_MERGE_DUE.clear()  # fresh process
   daily, tar, calls = _guard_day(tmp_path, monkeypatch)
   lines = []
-  assert _job(daily, tmp_path, lines) == "seal_guard_merge"
-  assert os.path.normpath(str(tar)) in qo._SEAL_GUARD_MERGE_DUE
-  qo._SEAL_GUARD_MERGE_DUE.clear()  # process restart: in-memory record gone
-  assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
-  assert calls["reconcile"] == 0, "skip_merge honoured: nothing recorded"
-  assert os.path.normpath(str(tar)) in qo._SEAL_GUARD_MERGE_DUE
-  _job(daily, tmp_path, lines)
-  assert calls["reconcile"] == 1
+  assert _job(daily, tmp_path, lines) != "seal_guard_merge", lines
+  assert calls["reconcile"] == 1, lines
+  assert not any("skip_merge day=" in ln for ln in lines), lines
   digest = __import__(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers", fromlist=["x"]
   ).stream_archive_member_digests(str(tar) + ".zst")
   assert {m.key for m in digest.members} == {"h/a", "h/b", "h/z"}
+  assert os.path.normpath(str(tar)) not in qo._SEAL_GUARD_MERGE_DUE
+
+
+@pytest.mark.skipif(not __import__("shutil").which("zstd"), reason="no zstd")
+@pytest.mark.parametrize("missing", [[], None], ids=["guard_passes", "no_map"])
+def test_skip_merge_kept_when_guard_check_finds_nothing_missing(
+  tmp_path, monkeypatch, missing
+):
+  """DE-41: an empty member check (guard passes) or None (no valid map)
+  keeps the skip_merge skip; None leaves the decision to the seal."""
+  qo._SEAL_GUARD_MERGE_DUE.clear()
+  daily, _tar, calls = _guard_day(tmp_path, monkeypatch)
+  monkeypatch.setattr(qo, "seal_guard_missing_members", lambda _t: missing)
+  lines = []
+  assert _job(daily, tmp_path, lines) == "seal_guard_merge", lines
+  assert calls["reconcile"] == 0, lines
+  assert any("skip_merge day=" in ln for ln in lines), lines
 
 
 _BOOT_READY_TOKENS = (
