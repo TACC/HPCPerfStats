@@ -666,6 +666,32 @@ def test_valkey():
   assert sev(ctx(err), K.check_valkey) == "fail"
 
 
+def test_valkey_join_skips_hosts_silent_since_before_the_start():
+  """hpcperfstats02/03 T0 2026-12-07: 1 of 665 and 2 of 861 fresh hosts
+  had no recent_host. Each host's current file was older than the time
+  since StartedAt: written before the redeploy, whose Valkey restart
+  empties recent_host, and the host had not sent since."""
+  samples = [
+    {"host": "a.x", "current_age_s": 1357.8, "recent_host_age_s": None},
+    {"host": "b.x", "current_age_s": 1467.0, "recent_host_age_s": None},
+  ]
+  facts = {
+    "collected_at": BASE + 1200.0,
+    "current_vs_recent_host": {
+      "fresh_hosts": 861,
+      "missing": 2,
+      "lagging": 0,
+      "samples": samples,
+      "samples_truncated": 0,
+    },
+  }
+  (f,) = K.check_valkey_facts(ctx([], facts=facts, end=1200.0))
+  assert f.severity == "info"
+  assert f.actual["join"]["before_start"] == 2
+  samples[0]["current_age_s"] = 600.0
+  assert sev(ctx([], facts=facts, end=1200.0), K.check_valkey_facts) == ("warn")
+
+
 def test_valkey_facts_join_lag_fails():
   facts = {
     "current_vs_recent_host": {"fresh_hosts": 100, "missing": 5, "lagging": 0}

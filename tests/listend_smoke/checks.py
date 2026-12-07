@@ -1756,7 +1756,10 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
     list[Finding]: Fail when either key family falls short of
     ``recent_host`` by more than ``VALKEY_DEFICIT_FAIL_FRAC``, or when
     fresh ``current`` files lack a fresh ``recent_host`` above
-    ``RECENT_HOST_JOIN_FAIL_FRAC``; warn below that share. The key-family
+    ``RECENT_HOST_JOIN_FAIL_FRAC``; warn below that share. A sampled host
+    without ``recent_host`` whose ``current`` file is older than the time
+    since StartedAt is left out (``before_start``): the redeploy's Valkey
+    restart emptied its key and it has not sent since. The key-family
     deficit fails only once the pipeline has run ``ROTATE_AGE_FAIL_S``:
     a Valkey restart empties both families and a host writes them again
     only on its next ``$`` rotation, so a deficit in a younger window is
@@ -1795,9 +1798,16 @@ def check_valkey_facts(ctx: ListendContext) -> list[Finding]:
         )
     actual["recent_host"] = rh["count"]
   if join is not None and join["fresh_hosts"]:
-    lost = join["missing"] + join["lagging"]
+    up_s = (ctx.facts.get("collected_at") or ctx.end) - ctx.started_at
+    before_start = sum(
+      1
+      for s in join.get("samples") or []
+      if s["recent_host_age_s"] is None and s["current_age_s"] > up_s
+    )
+    lost = join["missing"] + join["lagging"] - before_start
     share = lost / join["fresh_hosts"]
     actual["join"] = {k: join[k] for k in ("fresh_hosts", "missing", "lagging")}
+    actual["join"]["before_start"] = before_start
     text = (
       f"{lost} of {join['fresh_hosts']} fresh hosts have a missing or"
       " lagging recent_host"
