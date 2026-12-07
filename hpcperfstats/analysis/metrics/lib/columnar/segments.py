@@ -13,7 +13,9 @@ one of these primitives:
 * :func:`bucket_host_means` - the 5-minute bucket mean, first-bucket drop
   and per-host mean behind ``job_arc`` / ``job_value_mean``;
 * :func:`composite_key` / :func:`join_keys` - the (host, time) joins behind
-  the plot merges.
+  the plot merges;
+* :func:`distinct_host_time_keys` - sorted distinct ``(host, time)`` keys
+  of selected rows (the plot base rows).
 
 Keys are int64 composites so the Codon port can keep the exact same shape
 with plain loops.
@@ -21,6 +23,8 @@ with plain loops.
 Attributes:
   FIVE_MIN_US: Microseconds in the five-minute ``job_arc`` bucket.
   TIME_BITS: Bits reserved for the time index in composite keys.
+  DENSE_KEY_CHUNK_ROWS: Rows marked per step in
+    :func:`distinct_host_time_keys` (bounds its int64 temporaries).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from hpcperfstats.analysis.metrics.lib.columnar import codon_bridge
 
 FIVE_MIN_US = 300 * 1_000_000
 TIME_BITS = 32
+DENSE_KEY_CHUNK_ROWS = 1 << 22
 
 
 def _np_group_reduce(
@@ -141,6 +146,64 @@ def composite_key(*parts: np.ndarray) -> np.ndarray:
     key |= arr << shift
     shift += width
   return key
+
+
+def distinct_host_time_keys(
+  host_id: np.ndarray,
+  time_index: np.ndarray,
+  n_hosts: int,
+  n_times: int,
+  rows: np.ndarray | None = None,
+) -> np.ndarray:
+  """
+  Sorted distinct ``composite_key(host, time_index)`` of the selected rows.
+
+  Equal to ``np.unique(composite_key(host_id[rows], time_index[rows]))``.
+  When the ``n_hosts x n_times`` grid holds at most four cells per selected
+  row, rows are marked on a boolean grid in chunks of
+  ``DENSE_KEY_CHUNK_ROWS`` and the keys read back in grid order (host, then
+  time), which avoids sorting or hashing every row; a sparser grid takes
+  the ``np.unique`` path.
+
+  Args:
+    host_id (np.ndarray): Host id per row (``0 <= id < n_hosts``).
+    time_index (np.ndarray): Time-axis position per row
+      (``0 <= index < n_times``).
+    n_hosts (int): Host count of the frame.
+    n_times (int): Length of the frame's time axis.
+    rows (np.ndarray | None): Row positions or a boolean row mask; None
+      selects every row.
+
+  Returns:
+    np.ndarray: Sorted unique int64 keys (``host << TIME_BITS | index``).
+
+  Examples:
+    >>> import numpy as np
+    >>> distinct_host_time_keys(
+    ...   np.array([1, 0, 1, 0]), np.array([2, 0, 2, 1]), 2, 3
+    ... ).tolist()
+    [0, 1, 4294967298]
+    >>> distinct_host_time_keys(
+    ...   np.array([1, 0]), np.array([2, 0]), 2, 3, np.array([True, False])
+    ... ).tolist()
+    [4294967298]
+  """
+  if rows is None:
+    rows = np.ones(host_id.shape[0], dtype=bool)
+  n_sel = int(np.count_nonzero(rows)) if rows.dtype == bool else rows.size
+  if n_sel == 0:
+    return np.empty(0, dtype=np.int64)
+  cells = int(n_hosts) * int(n_times)
+  if cells > 4 * n_sel:
+    return np.unique(composite_key(host_id[rows], time_index[rows]))
+  mark = np.zeros(cells, dtype=bool)
+  for start in range(0, rows.shape[0], DENSE_KEY_CHUNK_ROWS):
+    part = rows[start : start + DENSE_KEY_CHUNK_ROWS]
+    if part.dtype == bool:
+      part = np.flatnonzero(part) + start
+    mark[host_id[part].astype(np.int64) * n_times + time_index[part]] = True
+  flat = np.flatnonzero(mark)
+  return ((flat // n_times) << TIME_BITS) | (flat % n_times)
 
 
 def _finite_mask(

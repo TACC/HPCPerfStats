@@ -201,6 +201,7 @@ class FrameIndex:
     n_rows: Row count of the frame.
     _time_axis: Sorted distinct times of the frame (int64 us).
     _time_index: Position of each row's time on ``_time_axis``.
+    _host_time: Memo of :meth:`host_time_keys` (None until first use).
   """
 
   def __init__(
@@ -270,6 +271,7 @@ class FrameIndex:
     self.owned = frame.owned.astype(bool)
     self._time_axis = frame.time_axis()
     self._time_index = frame.time_index().astype(np.int64)
+    self._host_time: tuple[np.ndarray, np.ndarray] | None = None
 
   def series_ids(self, typ: str, events: Sequence[str] | None) -> list[int]:
     """
@@ -499,6 +501,10 @@ class FrameIndex:
     """
     Distinct ``(host, time)`` over job-owned rows, sorted.
 
+    Computed once per index (the frame does not change once indexed) and
+    returned read-only, since the Summary, Roofline and node power readers
+    all start from these base rows.
+
     Returns:
       tuple[np.ndarray, np.ndarray]: ``(host_id, time_us)`` arrays.
 
@@ -515,14 +521,20 @@ class FrameIndex:
       >>> h.tolist(), t.tolist()
       ([0, 0], [1, 2])
     """
-    rows = np.nonzero(self.owned)[0]
-    if rows.size == 0:
-      return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
-    key = sg.composite_key(self.frame.host_id[rows], self._time_index[rows])
-    uniq = np.unique(key)
-    hosts = uniq >> sg.TIME_BITS
-    times = self._time_axis[uniq & ((1 << sg.TIME_BITS) - 1)]
-    return hosts.astype(np.int64), times.astype(np.int64)
+    if self._host_time is None:
+      uniq = sg.distinct_host_time_keys(
+        self.frame.host_id,
+        self._time_index,
+        len(self.frame.hosts),
+        self._time_axis.shape[0],
+        self.owned,
+      )
+      hosts = (uniq >> sg.TIME_BITS).astype(np.int64)
+      times = self._time_axis[uniq & ((1 << sg.TIME_BITS) - 1)].astype(np.int64)
+      hosts.setflags(write=False)
+      times.setflags(write=False)
+      self._host_time = (hosts, times)
+    return self._host_time
 
   def distinct_time_count_per_host_sum(self) -> int:
     """

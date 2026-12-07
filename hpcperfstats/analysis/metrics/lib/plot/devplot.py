@@ -40,6 +40,7 @@ from hpcperfstats.analysis.metrics.lib.plot.bokeh_job_detail_help_marker import 
   add_job_detail_bokeh_help_marker,
 )
 from hpcperfstats.analysis.metrics.lib.plot.host_series_glyphs import (
+  HostAxis,
   add_host_lines_and_scatter,
 )
 from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions import (
@@ -59,6 +60,8 @@ class DevPlot:
     host_list: Accounting hosts (line order and colors).
     is_shared_node: Shared-node signal for the residual help footer.
     hc: Host -> color map, set by ``plot``.
+    _host_axis: Host axis of the series frame, built by the first figure
+      and reused by the others.
   """
 
   def __init__(
@@ -86,6 +89,7 @@ class DevPlot:
     self.host_list = list(host_list or [])
     self.is_shared_node = bool(is_shared_node)
     self.hc: dict[str, str] = {}
+    self._host_axis: HostAxis | None = None
 
   def plot_metric(self, event: Any, unit: Any | None = None) -> Any:
     """
@@ -130,8 +134,8 @@ class DevPlot:
     plot.yaxis.axis_label_text_font_size = "9pt"
     plot.xaxis.axis_label_text_font_size = "9pt"
 
-    add_host_lines_and_scatter(
-      plot, frame, event, self.host_list, self.hc, event
+    self._host_axis = add_host_lines_and_scatter(
+      plot, frame, event, self.host_list, self.hc, event, self._host_axis
     )
     help_key = "jobDetailPlot_type_detail_rates"
     add_job_detail_bokeh_help_marker(

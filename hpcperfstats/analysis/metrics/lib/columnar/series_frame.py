@@ -52,6 +52,8 @@ class SeriesFrame:
     hosts: Host names by id.
     columns: Column name to float64 array (insertion order kept).
     time_axis: Sorted distinct times used for join keys.
+    _base_keys: Memo of the base rows' join keys on ``time_axis`` with the
+      arrays they were built from (``join_values`` builds them once).
   """
 
   host_id: np.ndarray
@@ -60,6 +62,9 @@ class SeriesFrame:
   columns: dict[str, np.ndarray] = field(default_factory=dict)
   time_axis: np.ndarray = field(
     default_factory=lambda: np.empty(0, dtype=np.int64)
+  )
+  _base_keys: tuple | None = field(
+    default=None, init=False, repr=False, compare=False
   )
 
   @classmethod
@@ -197,14 +202,44 @@ class SeriesFrame:
     """
     if agg.empty:
       return np.full(len(self), np.nan, dtype=np.float64)
-    extra = np.setdiff1d(agg.time_us, self.time_axis)
-    axis = (
-      self.time_axis if extra.size == 0 else np.union1d(self.time_axis, extra)
-    )
-    base_keys = _key_of(self.host_id, self.time_us, axis)
-    agg_keys = _key_of(agg.host_id, agg.time_us, axis)
-    order = np.argsort(agg_keys, kind="stable")
-    return sg.lookup_keys(base_keys, agg_keys[order], agg.sum_val[order])
+    axis = self.time_axis
+    tix = np.searchsorted(axis, agg.time_us)
+    if (
+      axis.size and (axis[np.minimum(tix, axis.size - 1)] == agg.time_us).all()
+    ):
+      agg_keys = sg.composite_key(agg.host_id.astype(np.int64), tix)
+      base_keys = self._axis_keys()
+    else:
+      axis = np.union1d(axis, agg.time_us)
+      agg_keys = _key_of(agg.host_id, agg.time_us, axis)
+      base_keys = _key_of(self.host_id, self.time_us, axis)
+    vals = agg.sum_val
+    if (agg_keys[1:] < agg_keys[:-1]).any():
+      order = np.argsort(agg_keys, kind="stable")
+      agg_keys, vals = agg_keys[order], vals[order]
+    return sg.lookup_keys(base_keys, agg_keys, vals)
+
+  def _axis_keys(self) -> np.ndarray:
+    """
+    Join keys of the base rows on ``time_axis``, built once per frame.
+
+    Returns:
+      np.ndarray: int64 keys aligned with the base rows.
+
+    Examples:
+      >>> import numpy as np
+      >>> f = SeriesFrame.from_base(np.array([0]), np.array([7]), ["h"])
+      >>> f._axis_keys().tolist()
+      [0]
+    """
+    memo = self._base_keys
+    parts = (self.host_id, self.time_us, self.time_axis)
+    if memo is None or any(
+      a is not b for a, b in zip(memo[:3], parts, strict=True)
+    ):
+      memo = (*parts, _key_of(*parts))
+      self._base_keys = memo
+    return memo[3]
 
   def set(self, name: str, values: np.ndarray) -> None:
     """

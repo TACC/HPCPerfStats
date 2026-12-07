@@ -8,6 +8,7 @@ number of Bokeh models per figure does not grow with the host count.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -28,6 +29,74 @@ from hpcperfstats.analysis.metrics.lib.plot.hover_html import (
 )
 
 
+@dataclass(frozen=True, eq=False)
+class HostAxis:
+  """
+  Column-independent inputs of :func:`add_host_lines_and_scatter` for one
+  frame, built once and shared by every figure drawn from that frame.
+
+  Attributes:
+    frame: The frame these arrays were built from.
+    times_local: Naive cluster-local time per row
+      (``timestamps_as_cluster_naive``).
+    names: Sorted distinct host names.
+    codes: Index into ``names`` per row.
+  """
+
+  frame: SeriesFrame
+  times_local: np.ndarray
+  names: np.ndarray
+  codes: np.ndarray
+
+  @classmethod
+  def of(cls, frame: SeriesFrame) -> HostAxis:
+    """
+    Build the axis of ``frame``.
+
+    Args:
+      frame (SeriesFrame): Series frame.
+
+    Returns:
+      HostAxis: Local times and host-name codes of the frame's rows.
+
+    Examples:
+      >>> HostAxis.of(
+      ...   SeriesFrame.from_base(np.array([0]), np.array([0]), ["h"])
+      ... ).names.tolist()
+      ['h']
+    """
+    names, name_code = np.unique(
+      np.asarray([str(h) for h in frame.hosts], dtype=object),
+      return_inverse=True,
+    )
+    return cls(
+      frame,
+      timestamps_as_cluster_naive(frame.time_us),
+      names,
+      name_code[np.asarray(frame.host_id, dtype=np.int64)],
+    )
+
+  @classmethod
+  def reuse(cls, axis: HostAxis | None, frame: SeriesFrame) -> HostAxis:
+    """
+    ``axis`` when it was built from ``frame`` itself, else a new axis.
+
+    Args:
+      axis (HostAxis | None): Axis kept by the caller.
+      frame (SeriesFrame): Frame about to be drawn.
+
+    Returns:
+      HostAxis: An axis of ``frame``.
+
+    Examples:
+      >>> f = SeriesFrame.from_base(np.array([0]), np.array([0]), ["h"])
+      >>> a = HostAxis.of(f)
+      >>> HostAxis.reuse(a, f) is a
+      True
+    """
+    return axis if axis is not None and axis.frame is frame else cls.of(frame)
+
+
 def add_host_lines_and_scatter(
   plot: Any,
   frame: SeriesFrame,
@@ -35,7 +104,8 @@ def add_host_lines_and_scatter(
   host_list: list[Any],
   host_colors: dict[Any, str],
   hover_label: str,
-) -> None:
+  axis: HostAxis | None = None,
+) -> HostAxis:
   """
   Draw every host's series of ``column`` on ``plot`` with a data hover.
 
@@ -53,9 +123,11 @@ def add_host_lines_and_scatter(
       empty line.
     host_colors (dict[Any, str]): Color per entry of ``host_list``.
     hover_label (str): Value label in the data hover tooltip.
+    axis (HostAxis | None): Axis of ``frame`` from an earlier call on the
+      same frame; built here when None or from another frame.
 
   Returns:
-    None
+    HostAxis: The axis used, for the caller's next figure on ``frame``.
 
   Examples:
     >>> add_host_lines_and_scatter(
@@ -64,12 +136,8 @@ def add_host_lines_and_scatter(
   """
   with _profile_phase("plot_series"):
     values = np.asarray(frame.columns[column], dtype=np.float64)
-    times_local = timestamps_as_cluster_naive(frame.time_us)
-    names, name_code = np.unique(
-      np.asarray([str(h) for h in frame.hosts], dtype=object),
-      return_inverse=True,
-    )
-    codes = name_code[np.asarray(frame.host_id, dtype=np.int64)]
+    axis = HostAxis.reuse(axis, frame)
+    times_local, names, codes = axis.times_local, axis.names, axis.codes
     kept_by_host = {
       names[k]: kept
       for k, kept in enumerate(
@@ -123,3 +191,4 @@ def add_host_lines_and_scatter(
       renderers=[scatter],
     )
   )
+  return axis

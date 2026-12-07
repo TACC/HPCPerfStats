@@ -25,6 +25,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
+from bokeh.core.serialization import Serializer
 from bokeh.models import (
   BasicTickFormatter,
   DatetimeTickFormatter,
@@ -600,6 +601,41 @@ def figure_minmax_indices(
   return [s[decimate_minmax(times[s], values[s], cap)] for s in segs]
 
 
+class HoverStrings(list):
+  """
+  A ``list`` of hover strings that Bokeh serializes in one step.
+
+  Bokeh encodes a plain ``list`` element by element (reference lookup and
+  type dispatch per string). ``Serializer`` looks encoders up by exact type
+  first, so this subclass is registered with :func:`_encode_hover_strings`,
+  which returns the same JSON list in one step.
+  """
+
+
+def _encode_hover_strings(obj: HoverStrings, serializer: Serializer) -> Any:
+  """
+  Bokeh encoder for :class:`HoverStrings`: the list itself when every item
+  is a ``str`` (each would encode to itself), else Bokeh's per-item encode.
+
+  Args:
+    obj (HoverStrings): Hover strings.
+    serializer (Serializer): The running Bokeh serializer.
+
+  Returns:
+    Any: The JSON list Bokeh's ``list`` encoding gives.
+
+  Examples:
+    >>> _encode_hover_strings(HoverStrings(["1.50"]), Serializer())
+    ['1.50']
+  """
+  if all(type(item) is str for item in obj):
+    return list(obj)
+  return [serializer.encode(item) for item in obj]
+
+
+Serializer.register(HoverStrings, _encode_hover_strings)
+
+
 def hover_plain_columns(
   times: Any,
   numeric: dict[str, Any],
@@ -613,7 +649,7 @@ def hover_plain_columns(
 
   Returns:
     dict[str, list[str]]: ``_hover_time`` (when ``times`` is given) and one
-    ``<name>_plain`` list per numeric column.
+    ``<name>_plain`` :class:`HoverStrings` per numeric column.
 
   Examples:
     >>> hover_plain_columns(None, {"x": [1.5]})
@@ -621,9 +657,9 @@ def hover_plain_columns(
   """
   out: dict[str, list[str]] = {}
   if times is not None:
-    out["_hover_time"] = _hover_time_strings(times)
+    out["_hover_time"] = HoverStrings(_hover_time_strings(times))
   for name, values in numeric.items():
-    out[f"{name}_plain"] = plain_decimal_strings(values)
+    out[f"{name}_plain"] = HoverStrings(plain_decimal_strings(values))
   return out
 
 

@@ -70,6 +70,7 @@ from hpcperfstats.analysis.metrics.lib.plot.bokeh_job_detail_help_marker import 
   add_job_detail_bokeh_help_marker,
 )
 from hpcperfstats.analysis.metrics.lib.plot.host_series_glyphs import (
+  HostAxis,
   add_host_lines_and_scatter,
 )
 from hpcperfstats.analysis.metrics.lib.plot.job_detail_bokeh_plot_descriptions import (
@@ -890,6 +891,8 @@ class SummaryPlot:
     hc: Host -> line color map, set by ``plot``.
     last_series: ``SummarySeries`` of the last ``plot`` call (golden-corpus
       capture and tests), or None.
+    _host_axis: Host axis of the last drawn frame, reused while the next
+      panel draws from the same frame.
   """
 
   def __init__(self, jt: Any) -> None:
@@ -911,6 +914,7 @@ class SummaryPlot:
     self.host_list = list(getattr(jt, "host_list", []) or [])
     self.hc: dict[str, str] = {}
     self.last_series = None
+    self._host_axis: HostAxis | None = None
 
   def plot_metric(
     self,
@@ -969,8 +973,8 @@ class SummaryPlot:
     set_linear_axes_plain_numeric(plot)
     plot.xaxis.formatter = tz_aware_bokeh_tick_formatter()
 
-    add_host_lines_and_scatter(
-      plot, frame, metric, self.host_list, self.hc, label_text
+    self._host_axis = add_host_lines_and_scatter(
+      plot, frame, metric, self.host_list, self.hc, label_text, self._host_axis
     )
     if variable_description is not None:
       doc_text = variable_description
