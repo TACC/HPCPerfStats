@@ -1,8 +1,10 @@
 """Unit tests for per-day post-seal raw removal coordinator."""
 
+import gc
 import json
 import os
 import tarfile
+import threading
 import time
 from datetime import datetime
 from unittest.mock import MagicMock
@@ -3730,3 +3732,156 @@ def test_day_close_yield_at_wait_on_ingest_still_deletes_verified_raw(
   assert any("reason=wait_on_ingest" in ln for ln in logs), logs
   assert not sealed_seg.is_file(), "yielding claim left verified raw"
   assert late_seg.is_file(), "unmanifested late raw is never deleted"
+
+
+def _disk_manifest(tmp_path, day):
+  path = day_removal_manifest_path(str(tmp_path), day.date())
+  with open(path, encoding="utf-8") as handle:
+    return json.load(handle)
+
+
+def test_stale_claim_save_keeps_later_claim_delete_results(
+  tmp_path, monkeypatch
+):
+  """DE-40: claim N's coordinator saving after claim N+1's delete pass."""
+  day = datetime(2026, 9, 5)
+  sealed_seg, busy_seg = _two_segments(tmp_path, day)
+  tar_path, zst = _seal_day(tmp_path, sealed_seg, day)
+  monkeypatch.setattr(
+    cfg, "get_sync_day_close_raw_removal_max_deletes_per_pass", lambda: 0
+  )
+  callbacks = {"get_ingest_active_skip_paths": lambda: {str(busy_seg)}}
+  _deleting_day(
+    _make_coordinator(tmp_path, **callbacks),
+    tar_path,
+    zst,
+    [sealed_seg, busy_seg],
+  )
+  coord_a = _make_coordinator(tmp_path, **callbacks)
+  coord_a._get_or_create_day(tar_path)
+  coord_b = _make_coordinator(tmp_path, **callbacks)
+
+  assert coord_b.apply_batch_delete(tar_path) == 1
+  phase_after_delete = coord_b.phase(tar_path)
+  coord_a.update_reconcile_progress(tar_path, worker_stage="reconcile_merge")
+
+  doc = _disk_manifest(tmp_path, day)
+  assert not sealed_seg.is_file()
+  assert doc["entries"][str(sealed_seg)].get("deleted") is True
+  assert doc["entries"][str(busy_seg)].get("delete_deferred") == (
+    "active_ingest"
+  )
+  assert doc["phase"] == phase_after_delete
+  assert doc["worker_stage"] == "reconcile_merge"
+
+
+def test_async_verify_save_keeps_other_claim_manifest_changes(tmp_path):
+  """DE-40: claim N's async verify finishing after claim N+1 saved."""
+  day = datetime(2026, 1, 2)
+  tar_path = str(tmp_path / "daily" / "2026-01-02.tar")
+  entered, release = threading.Event(), threading.Event()
+
+  def quarantine_skip_paths():
+    if threading.current_thread() is not threading.main_thread():
+      entered.set()
+      release.wait(10.0)
+    return set()
+
+  callbacks = {"get_quarantine_skip_paths": quarantine_skip_paths}
+  coord_a = _make_coordinator(tmp_path, **callbacks)
+  coord_a.start_async_verify(tar_path)
+  assert entered.wait(10.0)
+  coord_b = _make_coordinator(tmp_path, **callbacks)
+  coord_b.update_reconcile_progress(
+    tar_path, worker_stage="reconcile_merge", members_done=5
+  )
+  release.set()
+  coord_a._get_or_create_day(tar_path)._pipeline_future.result(timeout=10.0)
+
+  doc = _disk_manifest(tmp_path, day)
+  assert doc["phase"] == PHASE_VERIFICATION_COMPLETE
+  assert doc["members_done"] == 5
+  assert doc["worker_stage"] == "reconcile_merge"
+
+
+def test_concurrent_saves_of_one_day_never_write_an_older_snapshot(
+  tmp_path, monkeypatch
+):
+  """DE-40: a snapshot taken first is never written after a newer one."""
+  from hpcperfstats.dbload.lib import sync_timedb_day_raw_removal as rd
+
+  day = datetime(2026, 1, 3)
+  tar_path = str(tmp_path / "daily" / "2026-01-03.tar")
+  state = _make_coordinator(tmp_path)._get_or_create_day(tar_path)
+  entered, release = threading.Event(), threading.Event()
+  real_save = rd._save_manifest
+
+  def slow_first_save(path, payload):
+    if threading.current_thread().name == "first-writer":
+      entered.set()
+      release.wait(10.0)
+    real_save(path, payload)
+
+  monkeypatch.setattr(rd, "_save_manifest", slow_first_save)
+  first = threading.Thread(
+    target=state.update_reconcile_progress,
+    kwargs={"worker_stage": "reconcile_merge"},
+    name="first-writer",
+  )
+  second = threading.Thread(
+    target=state.update_reconcile_progress, kwargs={"members_done": 7}
+  )
+  first.start()
+  assert entered.wait(10.0)
+  second.start()
+  second.join(timeout=0.5)
+  release.set()
+  first.join(timeout=10.0)
+  second.join(timeout=10.0)
+
+  doc = _disk_manifest(tmp_path, day)
+  assert doc["worker_stage"] == "reconcile_merge"
+  assert doc["members_done"] == 7
+
+
+def test_unused_day_state_is_reloaded_from_disk(tmp_path):
+  """DE-40: the shared day state lives only while a claim or thread uses it."""
+  day = datetime(2026, 1, 4)
+  tar_path = str(tmp_path / "daily" / "2026-01-04.tar")
+  coord = _make_coordinator(tmp_path)
+  coord.update_reconcile_progress(tar_path, members_done=1)
+  assert _disk_manifest(tmp_path, day)["members_done"] == 1
+  del coord
+  gc.collect()
+  doc = _disk_manifest(tmp_path, day)
+  doc["members_done"] = 42
+  _save_manifest(day_removal_manifest_path(str(tmp_path), day.date()), doc)
+
+  state = _make_coordinator(tmp_path)._get_or_create_day(tar_path)
+  assert state._manifest["members_done"] == 42
+
+
+def test_complete_day_close_through_a_live_day_state_stays_done(tmp_path):
+  """DE-40: the DE-24 close edits the live state; its next save keeps done."""
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    mark_day_removal_manifest_done,
+  )
+
+  day = datetime(2026, 1, 5)
+  tar_path = str(tmp_path / "daily" / "2026-01-05.tar")
+  gone = str(tmp_path / "n.cluster.integration.test" / "1767603600")
+  manifest = day_removal_manifest_path(str(tmp_path), day.date())
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  state._record_entry(gone, "", "verified", "verified")
+  with state._lock:
+    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+  _save_manifest(manifest, state._manifest)
+
+  mark_day_removal_manifest_done(manifest)
+  coord.update_reconcile_progress(tar_path, worker_stage="reconcile_merge")
+
+  doc = _disk_manifest(tmp_path, day)
+  assert doc["phase"] == PHASE_DONE
+  assert doc["entries"][gone]["delete_reason"] == "already_absent"
+  assert doc["worker_stage"] == "reconcile_merge"

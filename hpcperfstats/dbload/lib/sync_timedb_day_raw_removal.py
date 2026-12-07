@@ -13,6 +13,11 @@ Attributes:
   VERIFY_STAGE_NONE: Attribute.
   VERIFY_STAGE_POST_SEAL: Attribute.
   VERIFY_STAGE_PRE_SEAL: Attribute.
+  _LIVE_DAY_STATES: The one in-memory ``_DayRawRemovalState`` per manifest
+    path while any coordinator or background verify still holds it, so
+    every claim of a day reads and saves the same manifest (DE-40).
+  _LIVE_DAY_STATES_LOCK: Guards ``_LIVE_DAY_STATES`` and a direct manifest
+    edit of a day with no live state.
   _UNMANIFESTED_RAW_LOGGED: Last ``(adopted_sealed, adopted_unarchived)``
     logged per day, so a sealed-only day's unmanifested-raw line repeats
     only when its counts change.
@@ -30,6 +35,7 @@ import copy
 import os
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -129,6 +135,10 @@ REPAIR_REQUIRED_STATUSES = frozenset(
 _UNMANIFESTED_RAW_LOGGED: dict[str, tuple[int, int]] = {}
 _UNMANIFESTED_RAW_SCANS: dict[str, tuple[tuple[Any, Any], list[str]]] = {}
 _UNMANIFESTED_RAW_SCANS_LOCK = threading.Lock()
+_LIVE_DAY_STATES: weakref.WeakValueDictionary[str, _DayRawRemovalState] = (
+  weakref.WeakValueDictionary()
+)
+_LIVE_DAY_STATES_LOCK = threading.Lock()
 
 VERIFY_STAGE_NONE = "none"
 VERIFY_STAGE_PRE_SEAL = "pre_seal_complete"
@@ -372,6 +382,47 @@ def mark_absent_verified_entries_deleted(entries: dict[str, Any]) -> int:
   return marked
 
 
+def mark_day_removal_manifest_done(manifest_path: str) -> None:
+  """
+  Set a complete day's manifest to ``phase=done`` (the DE-24 close).
+
+  Also marks every verified entry whose raw is gone ``already_absent``.
+  When a claim or background verify still holds the day's live state, the
+  edit goes into that state and is saved from it, so its next save keeps
+  ``done`` (DE-40); otherwise the file is edited while no state can load it.
+
+  Args:
+    manifest_path (str): ``.sync_timedb_day_raw_removal/YYYY-MM-DD.json``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> import shutil, tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> path = day_removal_manifest_path(d, date(2026, 1, 2))
+    >>> doc = _new_manifest(os.path.join(d, "2026-01-02.tar"))
+    >>> doc["phase"] = "deleting"
+    >>> _save_manifest(path, doc)
+    >>> mark_day_removal_manifest_done(path)
+    >>> load_persistence_document(path, "day_raw_removal")["phase"]
+    'done'
+    >>> shutil.rmtree(d)
+  """
+  with _LIVE_DAY_STATES_LOCK:
+    state = _LIVE_DAY_STATES.get(os.path.normpath(manifest_path))
+    if state is None:
+      doc = load_persistence_document(manifest_path, "day_raw_removal")
+      doc.update(phase=PHASE_DONE, completed_at=time.time())
+      mark_absent_verified_entries_deleted(doc.get("entries") or {})
+      _save_manifest(manifest_path, doc)
+      return
+    with state._lock:
+      state._manifest.update(phase=PHASE_DONE, completed_at=time.time())
+      mark_absent_verified_entries_deleted(state._manifest.get("entries", {}))
+  state._persist_manifest()
+
+
 class _DayRawRemovalState:
   """
   Per-calendar-day verify/delete state backed by a JSON manifest.
@@ -383,6 +434,8 @@ class _DayRawRemovalState:
     _manifest: Attribute.
     _manifest_path: Attribute.
     _pipeline_future: Attribute.
+    _save_lock: Serializes manifest writes, so snapshots reach disk in the
+      order they were taken.
     _validation_cache: Attribute.
     _verify_sealed_members: Attribute.
     archive_data_dir: Attribute.
@@ -464,6 +517,7 @@ class _DayRawRemovalState:
     self.day_date = day_date
     self._manifest_path = day_removal_manifest_path(archive_data_dir, day_date)
     self._lock = threading.Lock()
+    self._save_lock = threading.Lock()
     self._manifest = _load_manifest(self._manifest_path, self.tar_path)
     self._validation_cache = {"hits": 0, "misses": 0}
     self._pipeline_future = None
@@ -472,6 +526,39 @@ class _DayRawRemovalState:
     # pass (soak: uncached rebuild logged hundreds of times per tick).
     self._closed_raw_pass_memo: dict[str, list[str]] | None = None
     self._closed_raw_pass_memo_active: bool = False
+
+  def _persist_manifest(self) -> None:
+    """
+    Write the current manifest to disk.
+
+    The snapshot is taken under ``_save_lock``, so a write never lands after
+    a write of a newer snapshot (DE-40). The manifest lock is held only for
+    the copy, never for the file write.
+
+    Returns:
+      None
+
+    Examples:
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._manifest["members_done"] = 4
+      >>> st._persist_manifest()
+      >>> _load_manifest(st._manifest_path, st.tar_path)["members_done"]
+      4
+      >>> shutil.rmtree(d)
+    """
+    with self._save_lock:
+      with self._lock:
+        snapshot = copy.deepcopy(self._manifest)
+      _save_manifest(self._manifest_path, snapshot)
 
   def phase(self) -> str:
     """
@@ -985,8 +1072,7 @@ class _DayRawRemovalState:
         self._manifest["phase"] = PHASE_DONE
         self._manifest["completed_at"] = time.time()
       mark_absent_verified_entries_deleted(self._manifest.get("entries", {}))
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal tar drop complete day={self.day_date.isoformat()}",
@@ -1084,9 +1170,8 @@ class _DayRawRemovalState:
     """
     with self._lock:
       self._manifest = _new_manifest(self.tar_path)
-      _manifest_snap = copy.deepcopy(self._manifest)
 
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
 
   def _all_closed_raw_terminal_or_gone(self) -> bool:
     """
@@ -1214,8 +1299,7 @@ class _DayRawRemovalState:
       self._manifest["reverify_cycles"] = (
         int(self._manifest.get("reverify_cycles") or 0) + 1
       )
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal reopen done day={self.day_date.isoformat()} "
@@ -1285,8 +1369,7 @@ class _DayRawRemovalState:
       # repair loop, so it does not count toward ``reverify_cycles``.
       self._manifest.pop("pre_seal_classify_index", None)
       self._manifest.pop("pre_seal_classify_paths", None)
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal reopen verify day={self.day_date.isoformat()} "
@@ -1334,8 +1417,7 @@ class _DayRawRemovalState:
       if self._manifest.get("verify_stage") != VERIFY_STAGE_POST_SEAL:
         return
       self._manifest["verify_stage"] = VERIFY_STAGE_PRE_SEAL
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
 
   def _unmanifested_closed_raw_paths(self) -> list[str]:
     """
@@ -1770,8 +1852,7 @@ class _DayRawRemovalState:
         return
       self._manifest["phase"] = PHASE_DONE
       self._manifest["completed_at"] = time.time()
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal quarantine-terminal done day={self.day_date.isoformat()} on_disk={len(self._manifest_entries_on_disk())}",
@@ -1799,8 +1880,7 @@ class _DayRawRemovalState:
           entry.pop("delete_failed", None)
           entry.pop("delete_reason", None)
       self._manifest["phase"] = PHASE_DELETING
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal ghost delete retry day={self.day_date.isoformat()} paths={len(ghosts)}",
@@ -1980,9 +2060,7 @@ class _DayRawRemovalState:
           self._record_entry(path, zst_path, status, reason)
           upgraded += 1
     if upgraded:
-      with self._lock:
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
       if self.log_fn:
         self.log_fn(
           f"Day raw removal reclassify retryable skips day={self.day_date.isoformat()} upgraded={upgraded} still_skipped={still_skipped}",
@@ -2209,8 +2287,7 @@ class _DayRawRemovalState:
     with self._lock:
       self._manifest["phase"] = PHASE_DONE
       self._manifest["completed_at"] = time.time()
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal deferring to done (waiting_on_ingest) day={self.day_date.isoformat()} retryable={retryable_count}",
@@ -2277,8 +2354,7 @@ class _DayRawRemovalState:
     pending_on_disk = self._verified_pending_paths_on_disk()
     with self._lock:
       self._manifest["phase"] = PHASE_DELETING
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     if self.log_fn:
       self.log_fn(
         f"Day raw removal pending delete reopen day={self.day_date.isoformat()} manifest_pending={pending_manifest_n} on_disk={len(pending_on_disk)}",
@@ -2304,10 +2380,9 @@ class _DayRawRemovalState:
         phase == PHASE_DONE and (pending_delete or blocking)
       ):
         self._manifest["phase"] = PHASE_DELETING
-        _manifest_snap = copy.deepcopy(self._manifest)
       else:
         return
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
 
   def _record_entry(
     self,
@@ -2445,9 +2520,10 @@ class _DayRawRemovalState:
       ):
         self._record_entry(path, zst_path, status, reason)
     with self._lock:
-      self._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+      # Another claim of the shared day state may have moved on (DE-40).
+      if self._manifest.get("phase") == PHASE_VERIFYING:
+        self._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+    self._persist_manifest()
     _log_day_raw_verify_complete(
       self.log_fn,
       label="",
@@ -2490,9 +2566,8 @@ class _DayRawRemovalState:
         self._manifest["members_total"] = int(members_total)
       if last_progress_ts is not None:
         self._manifest["last_progress_ts"] = float(last_progress_ts)
-      _manifest_snap = copy.deepcopy(self._manifest)
 
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
 
   def _pre_seal_seed_remaining_by_gz(self) -> dict[str, list[str]]:
     """
@@ -2723,8 +2798,7 @@ class _DayRawRemovalState:
         filtered.append(path)
       with self._lock:
         self._manifest["pre_seal_classify_paths"] = list(filtered)
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
     if cursor > len(filtered):
       cursor = 0
     gate_fn = (
@@ -2822,8 +2896,7 @@ class _DayRawRemovalState:
       batches_run += 1
       with self._lock:
         self._manifest["pre_seal_classify_index"] = cursor
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
       if self.log_fn:
         self.log_fn(
           f"janitor: day_close pre_seal_verify classify progress verified_n={cursor}/{len(filtered)} elapsed_s={time.time() - verify_started:.1f} day={self.day_date.isoformat()}",
@@ -2838,8 +2911,7 @@ class _DayRawRemovalState:
       self._manifest["verified_tar_identity"] = archive_identity(self.tar_path)
       self._manifest.pop("pre_seal_classify_index", None)
       self._manifest.pop("pre_seal_classify_paths", None)
-      _manifest_snap = copy.deepcopy(self._manifest)
-    _save_manifest(self._manifest_path, _manifest_snap)
+    self._persist_manifest()
     _log_day_raw_verify_complete(
       self.log_fn,
       label="pre-seal",
@@ -2880,8 +2952,7 @@ class _DayRawRemovalState:
       with self._lock:
         self._manifest["verify_stage"] = VERIFY_STAGE_POST_SEAL
         self._manifest["reverify_cycles"] = 0  # real progress
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
       if self.log_fn:
         self.log_fn(
           f"Day raw removal post-seal verify complete day={self.day_date.isoformat()}",
@@ -3125,13 +3196,11 @@ class _DayRawRemovalState:
             self._manifest["phase"] = PHASE_VERIFYING
             # DE-26: late raw must be classified again before seal.
             self._manifest["verify_stage"] = VERIFY_STAGE_NONE
-            _manifest_snap = copy.deepcopy(self._manifest)
-          _save_manifest(self._manifest_path, _manifest_snap)
+          self._persist_manifest()
           return deleted
         with self._lock:
           self._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
-          _manifest_snap = copy.deepcopy(self._manifest)
-        _save_manifest(self._manifest_path, _manifest_snap)
+        self._persist_manifest()
         return deleted
       remove_verified_uncompressed_daily_tars(
         self.tgz_archive_dir,
@@ -3143,17 +3212,14 @@ class _DayRawRemovalState:
       with self._lock:
         self._manifest["phase"] = PHASE_DONE
         self._manifest["completed_at"] = time.time()
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
       if self.log_fn:
         self.log_fn(
           f"Day raw removal delete complete day={self.day_date.isoformat()} deleted={int(self._manifest.get('deleted_count', 0))}",
           flush=True,
         )
     else:
-      with self._lock:
-        _manifest_snap = copy.deepcopy(self._manifest)
-      _save_manifest(self._manifest_path, _manifest_snap)
+      self._persist_manifest()
     return deleted
 
 
@@ -3376,23 +3442,33 @@ class DayRawRemovalCoordinator:
     if cached is not None:
       cached.reopen_verify_if_tar_grew_since_verify()
       return cached
+    day_date = calendar_date_from_daily_tar_path(tar_norm)
+    manifest_key = os.path.normpath(
+      day_removal_manifest_path(self.archive_data_dir, day_date)
+      if day_date
+      else tar_norm
+    )
     with self._days_lock:
       state = self._days.get(tar_norm)
       if state is not None:
         return state
-      state = _DayRawRemovalState(
-        tar_path=tar_norm,
-        archive_data_dir=self.archive_data_dir,
-        host_name_ext=self.host_name_ext,
-        tgz_archive_dir=self.tgz_archive_dir,
-        log_fn=self.log_fn,
-        get_quarantine_skip_paths=self.get_quarantine_skip_paths,
-        ingest_ready_fn=self.ingest_ready_fn,
-        get_maintenance_snapshot=self.get_maintenance_snapshot,
-        get_ingest_active_skip_paths=self.get_ingest_active_skip_paths,
-        classify_quarantine_skip_path=self.classify_quarantine_skip_path,
-        get_allow_day_scoped_closed_raw=self.get_allow_day_scoped_closed_raw,
-      )
+      # DE-40: claims build their own coordinator; they share the day's live
+      # state so no save overwrites another claim's manifest changes.
+      with _LIVE_DAY_STATES_LOCK:
+        state = _LIVE_DAY_STATES.get(manifest_key) or _DayRawRemovalState(
+          tar_path=tar_norm,
+          archive_data_dir=self.archive_data_dir,
+          host_name_ext=self.host_name_ext,
+          tgz_archive_dir=self.tgz_archive_dir,
+          log_fn=self.log_fn,
+          get_quarantine_skip_paths=self.get_quarantine_skip_paths,
+          ingest_ready_fn=self.ingest_ready_fn,
+          get_maintenance_snapshot=self.get_maintenance_snapshot,
+          get_ingest_active_skip_paths=self.get_ingest_active_skip_paths,
+          classify_quarantine_skip_path=self.classify_quarantine_skip_path,
+          get_allow_day_scoped_closed_raw=self.get_allow_day_scoped_closed_raw,
+        )
+        _LIVE_DAY_STATES[manifest_key] = state
       self._days[tar_norm] = state
     # DE-25: frozen done days (written by older releases) reopen once per
     # process when blocking raw is still on disk; DE-26: late raw appended

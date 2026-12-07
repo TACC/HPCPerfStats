@@ -227,7 +227,6 @@ from hpcperfstats.dbload.lib.sync_timedb_persistence import (
   artifact_path,
   ensure_persistence_contract,
   load_persistence_document,
-  save_persistence_document,
 )
 from hpcperfstats.dbload.lib.sync_timedb_populate_pool import (
   PopulatePoolController,
@@ -3258,13 +3257,10 @@ def _run_day_close_job(
     )
     if archive_data_dir and _sealed_only_day_manifest_open(manifest):
       from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
-        mark_absent_verified_entries_deleted,
+        mark_day_removal_manifest_done,
       )
 
-      doc = load_persistence_document(manifest, "day_raw_removal")
-      doc.update(phase="done", completed_at=time.time())
-      mark_absent_verified_entries_deleted(doc.get("entries") or {})
-      save_persistence_document(manifest, "day_raw_removal", doc)
+      mark_day_removal_manifest_done(manifest)
       _log(
         f"queue_orchestrator day_close manifest closed day={day_token} "
         "reason=already_complete",
