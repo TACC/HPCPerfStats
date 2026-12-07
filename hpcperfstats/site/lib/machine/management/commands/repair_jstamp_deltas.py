@@ -13,7 +13,8 @@ and the ``dev`` filter matches only that job's stamp. Planning is
 ``--census`` reports the scope from ``job_affinity`` / ``job_data`` only (no
 ``host_data`` read unless ``--sample`` asks for row counts). The default is
 a dry run; ``--apply`` writes, one transaction per unit slice, and marks each
-repaired job ``metrics_dirty_at`` so ``update_metrics`` recomputes it.
+repaired job ``metrics_dirty_at`` so ``update_metrics`` recomputes it (not
+jobs shorter than ``METRICS_MIN_RUNTIME_S``, which it never lists).
 Re-running is safe: rows that already hold the recomputed pair are skipped.
 
 Attributes:
@@ -357,16 +358,22 @@ class Command(BaseCommand):
           f"repair_jstamp unit jid={res.unit.jid} host={res.unit.host} "
           f"rows={res.rows} fixed={res.fixed} nulled={res.nulled}"
         )
+    marked = 0
     if apply and repaired:
+      from hpcperfstats.site.lib.machine.cache_utils import (
+        METRICS_MIN_RUNTIME_S,
+      )
       from hpcperfstats.site.lib.machine.models import job_data
 
-      job_data.objects.filter(jid__in=sorted(repaired)).update(
-        metrics_dirty_at=timezone.now()
+      marked = (
+        job_data.objects.filter(jid__in=sorted(repaired))
+        .exclude(runtime__lt=METRICS_MIN_RUNTIME_S)
+        .update(metrics_dirty_at=timezone.now())
       )
     self.stdout.write(
       "TOTAL "
       + " ".join(f"{k}={v}" for k, v in totals.items())
-      + f" jobs_marked_dirty={len(repaired) if apply else 0}"
+      + f" jobs_marked_dirty={marked}"
     )
 
   def _units(

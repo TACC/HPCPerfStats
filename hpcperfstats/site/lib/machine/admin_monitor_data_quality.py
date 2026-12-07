@@ -4,7 +4,8 @@ Staff Admin Monitor ``section=data_quality``: four data-quality checks.
 - Q1 ingest freshness: minutes since the newest ``host_data`` sample.
 - Q2 metrics completeness: share of jobs that ended in a recent window
   (old enough for ``update_metrics`` to have run) with persisted metrics
-  (``metrics_version`` set).
+  (``metrics_version`` set), counting only jobs ``update_metrics`` lists
+  (runtime at least ``METRICS_MIN_RUNTIME_S``, or unknown).
 - Q3 job volume: jobs that ended on the last complete site-local day, as a
   percent of the median for the same weekday over the previous weeks.
 - Q4 accounting freshness: hours since the newest ``job_data.end_time``.
@@ -51,6 +52,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from .admin_monitor_telemetry_health import _is_statement_timeout
+from .cache_utils import METRICS_MIN_RUNTIME_S
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +390,9 @@ def fetch_metrics_completeness(now: datetime) -> tuple[int, int]:
   """
   Count jobs that ended in the Q2 window, and those with metrics.
 
+  Jobs shorter than ``METRICS_MIN_RUNTIME_S`` are left out because
+  update_metrics never lists them; NULL runtime counts, as in the listing.
+
   Args:
     now (datetime): Evaluation time (aware).
 
@@ -400,8 +405,9 @@ def fetch_metrics_completeness(now: datetime) -> tuple[int, int]:
   """
   rows = _query(
     "SELECT count(*), count(metrics_version) FROM job_data "
-    "WHERE end_time >= %s AND end_time < %s",
-    [now - Q2_WINDOW_START, now - Q2_WINDOW_END],
+    "WHERE end_time >= %s AND end_time < %s "
+    "AND (runtime IS NULL OR runtime >= %s)",
+    [now - Q2_WINDOW_START, now - Q2_WINDOW_END, METRICS_MIN_RUNTIME_S],
   )
   total, with_metrics = rows[0] if rows else (0, 0)
   return int(total or 0), int(with_metrics or 0)

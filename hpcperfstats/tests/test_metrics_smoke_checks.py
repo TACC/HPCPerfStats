@@ -155,7 +155,7 @@ def facts(
         "most_common_freqs": None,
       },
     },
-    "failed_final": {"n_rows": 0, "n_jobs": 0},
+    "failed_final": {"n_jobs": 0},
     "partial_final": {"fresh_window": 2, "backfill_before_quiescence": 0},
     "artifacts": {
       "jobs": 100,
@@ -383,7 +383,7 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
     lambda: ctx(
       [
         census(150 + 60 * i, i, deferred=f"q:{i},due:0,quar:{i}")
-        for i in range(C.QUARANTINE_RISING_LINES + 1)
+        for i in range(C.DEFERRED_RISING_LINES + 1)
       ]
     ),
   ),
@@ -395,7 +395,15 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
     "fail",
     lambda: ctx([census(150 + 60 * i, 7) for i in range(C.COMPLETED_WINDOW)]),
   ),
-  "METRICS-FAILING": ("fail", lambda: ctx([census(150, 0, fail=FAIL_ROW)])),
+  "METRICS-FAILING": (
+    "fail",
+    lambda: ctx(
+      [
+        census(150 + 60 * i, 0, fail=FAIL_ROW)
+        for i in range(C.COMPLETED_WINDOW)
+      ]
+    ),
+  ),
   "METRICS-DB-UNAVAILABLE": (
     "fail",
     lambda: ctx(
@@ -426,16 +434,7 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
   ),
   "METRICS-PREWARM-KILLED": (
     "fail",
-    lambda: ctx(
-      [
-        ln(
-          100,
-          "plot artifact prewarm failed: prewarm worker exceeded 900s"
-          " jid=123; killed",
-          "metrics-pool",
-        )
-      ]
-    ),
+    lambda: ctx(_kills(*range(C.PREWARM_KILL_FAIL_JOBS))),
   ),
   "METRICS-ARTIFACTS": (
     "fail",
@@ -552,6 +551,19 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
 }
 
 
+def _kills(*jids: int) -> list[str]:
+  """One ``prewarm worker exceeded`` line per jid, a second apart."""
+  return [
+    ln(
+      100 + i,
+      "plot artifact prewarm failed: prewarm worker exceeded 900s"
+      f" jid={jid}; killed",
+      "metrics-pool",
+    )
+    for i, jid in enumerate(jids)
+  ]
+
+
 def test_every_check_has_a_failing_case():
   assert set(CASES) == set(K.CHECK_IDS)
 
@@ -584,7 +596,10 @@ def test_errors_ignores_lines_another_check_grades():
 
 
 def test_old_image_without_telemetry_skips_its_checks_but_grades_faults():
-  c = ctx([census(150, 1, uptime_s=None, totals=None, fail=FAIL_ROW)] * 3)
+  c = ctx(
+    [census(150, 1, uptime_s=None, totals=None, fail=FAIL_ROW)]
+    * C.COMPLETED_WINDOW
+  )
   assert sev("METRICS-TELEMETRY", c) == "warn"
   assert sev("METRICS-T0-ROLES", c) == "skipped"
   assert sev("METRICS-TOTALS-RESET", c) == "skipped"
@@ -648,10 +663,52 @@ def test_backfill_progress_compares_capped_counts_by_planner_estimate():
   )
   f = run("METRICS-BACKFILL-PROGRESS", c)
   assert f.severity == "info" and "planner estimate" in f.message
+
+
+def test_backfill_progress_skips_unchanged_planner_estimate():
+  """Without ANALYZE between tiers both estimates read the same value."""
   c = later(
-    lines, facts_doc=_capped(0.29, 2 * HOUR), prev_facts=_capped(0.29, HOUR)
+    censuses(HOUR + 30, 2 * HOUR, 605),
+    facts_doc=_capped(0.29, 2 * HOUR),
+    prev_facts=_capped(0.29, HOUR),
   )
-  assert sev("METRICS-BACKFILL-PROGRESS", c) == "fail"
+  f = run("METRICS-BACKFILL-PROGRESS", c)
+  assert f.severity == "skipped" and "planner estimate" in f.message
+
+
+def test_backfill_progress_passes_on_census_done_rise():
+  """Lifetime done/skipped/failed_final rising is progress, facts flat."""
+  lane = "v:19,slots:2/6,queued:3,done:150,skipped:4,partial:0,failed_final:0"
+  c = later(
+    censuses(HOUR + 30, 2 * HOUR, 605, backfill=lane),
+    facts_doc=facts(null=700, now=2 * HOUR),
+  )
+  f = run("METRICS-BACKFILL-PROGRESS", c)
+  assert f.severity == "info" and "54" in f.message
+
+
+def _db(stale: int) -> dict[str, str]:
+  value = f"dirty:5,stale:{stale},awaiting:0,partial_final:0,cursor:x"
+  return {"backfill_db(hourly)": value}
+
+
+def test_backfill_progress_reads_census_db_counts_under_estimates():
+  """Exact census ``backfill_db`` counts grade when facts are estimates."""
+  falling = [
+    census(HOUR + 30, 605, **_db(1000)),
+    census(2 * HOUR - 30, 610, **_db(900)),
+  ]
+  est = {
+    "facts_doc": _capped(0.29, 2 * HOUR),
+    "prev_facts": _capped(0.29, HOUR),
+  }
+  f = run("METRICS-BACKFILL-PROGRESS", later(falling, **est))
+  assert f.severity == "info" and "backfill_db" in f.message
+  span = C.BACKFILL_DB_REFRESH_S + 60
+  flat = [census(HOUR - 60, 605), census(HOUR - 60 + span, 610)]
+  assert sev("METRICS-BACKFILL-PROGRESS", later(flat, **est)) == "fail"
+  short = [census(HOUR + 30, 605), census(HOUR + 90, 610)]
+  assert sev("METRICS-BACKFILL-PROGRESS", later(short, **est)) == "skipped"
 
 
 def test_backfill_progress_flat_with_full_slots_is_not_a_fail():
@@ -744,8 +801,69 @@ def test_calibration_census_stall_exit_total_fails_without_the_line():
 
 
 def test_calibration_row8_failing_31_with_done_0_fails():
-  f = run("METRICS-FAILING", ctx([census(150, 0, fail=FAIL_ROW)]))
+  f = run("METRICS-FAILING", CASES["METRICS-FAILING"][1]())
   assert f.severity == "fail" and "31" in f.message
+
+
+def test_failing_in_backoff_briefly_only_warns():
+  """One prewarm kill puts its jid in backoff; that alone is not a fail."""
+  row = FAIL_ROW.replace("failing:31", "failing:1")
+  lines = [census(150 + 60 * i, i, fail=row) for i in range(2)]
+  assert sev("METRICS-FAILING", ctx(lines)) == "warn"
+  tail = [*lines, *censuses(270, 270 + 60 * C.COMPLETED_WINDOW)]
+  assert sev("METRICS-FAILING", ctx(tail)) == "info"
+
+
+def test_failing_on_daily_retry_fails():
+  row = FAIL_ROW.replace("failing:31", "failing:1").replace(
+    "daily:0", "daily:1"
+  )
+  f = run("METRICS-FAILING", ctx([census(150, 0, fail=row)]))
+  assert f.severity == "fail" and "daily" in f.message
+
+
+def test_readiness_degraded_ignores_monotonic_quar_with_flat_queue():
+  """``quar`` counts quarantines for the process life; the gauge is ``q``."""
+  lines = [
+    census(150 + 60 * i, i, deferred=f"q:3,due:0,quar:{i}")
+    for i in range(C.DEFERRED_RISING_LINES + 3)
+  ]
+  assert sev("METRICS-READINESS-DEGRADED", ctx(lines)) == "info"
+
+
+def test_readiness_degraded_warns_on_a_growing_deferred_queue():
+  lines = [
+    census(150 + 60 * i, i, deferred=f"q:{i},due:0,quar:0")
+    for i in range(C.DEFERRED_RISING_LINES + 1)
+  ]
+  f = run("METRICS-READINESS-DEGRADED", ctx(lines))
+  assert f.severity == "warn" and "deferred queue" in f.message
+
+
+@pytest.mark.parametrize(
+  ("jids", "want"),
+  [((1,), "warn"), ((1, 2), "warn"), ((1, 2, 3), "fail"), ((7, 7), "fail")],
+)
+def test_prewarm_killed_warns_on_few_and_fails_on_many_or_repeat(jids, want):
+  f = run("METRICS-PREWARM-KILLED", ctx(_kills(*jids)))
+  assert f.severity == want, f.message
+
+
+def test_pool_reset_abandoned_task_is_not_db_unavailable_or_an_error():
+  """The abandoned-thread line is classified, so no check grades it twice."""
+  c = ctx(
+    [
+      ln(
+        100,
+        "ERROR run_with_db_retry: abandoned task after pool reset, not"
+        " exiting: server closed the connection unexpectedly",
+        "metrics-pool",
+      )
+    ]
+  )
+  assert "POOL-RESET-ABANDONED" in c.records[0].sig_ids
+  assert sev("METRICS-DB-UNAVAILABLE", c) == "info"
+  assert sev("METRICS-ERRORS", c) == "info"
 
 
 @pytest.mark.parametrize(

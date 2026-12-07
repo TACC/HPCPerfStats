@@ -76,6 +76,17 @@ def test_action_required_kinds_mirror_listend():
   )
 
 
+def test_campaign_queue_suffix_mirrors_monitor_rmq_cleanup():
+  path = CHECKOUT_ROOT / "monitor/measurement/lib/rmq_cleanup.py"
+  for node in ast.parse(path.read_text()).body:
+    if isinstance(node, ast.Assign) and any(
+      getattr(t, "id", None) == "MEASURE_SUFFIX" for t in node.targets
+    ):
+      assert ast.literal_eval(node.value) == C.CAMPAIGN_QUEUE_SUFFIX
+      return
+  pytest.fail("MEASURE_SUFFIX not found in rmq_cleanup.py")
+
+
 def test_required_roles_exclude_live_db_roles_only():
   assert set(C.REQUIRED_ROLES) | set(C.DB_ROLES) == set(C.LISTEND_THREAD_ROLES)
   assert not set(C.REQUIRED_ROLES) & set(C.DB_ROLES)

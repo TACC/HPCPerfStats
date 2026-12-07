@@ -13,6 +13,8 @@ Attributes:
   DEEP_MAX_JOBS (int): Sampled jobs rendered per deep run.
   DEEP_MAX_DAYS (int): Sampled days rendered as job lists per deep run.
   DERIVE_DAYS (int): Newest days tried when deriving a sample via the API.
+  DERIVE_DETAIL_MAX (int): Job details read at most while looking for a
+    derived job with schema types.
   WEB_VITAL_THRESHOLDS (dict[str, tuple[float, float]]): ``(good,
     needs-improvement)`` upper bounds for LCP ms, CLS and long-task ms;
     above the second bound is poor.
@@ -84,6 +86,7 @@ BROWSER_VIEWS = (
 DEEP_MAX_JOBS = 3
 DEEP_MAX_DAYS = 3
 DERIVE_DAYS = 3
+DERIVE_DETAIL_MAX = 6
 WEB_VITAL_THRESHOLDS = {
   "lcp_ms": (2500.0, 4000.0),
   "cls": (0.1, 0.25),
@@ -260,7 +263,9 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
 
   Used when the sampler produced nothing and for the non-staff role (whose
   visible jobs differ from the DB-wide sample). The newest ``DERIVE_DAYS``
-  days are tried in turn until one lists a job for ``role``.
+  days are tried in turn until one lists a job for ``role``; of that day's
+  first ``DERIVE_DETAIL_MAX`` jobs the first with host_data schema types is
+  taken (typeDetail needs one), else the first job.
 
   Args:
     ctx (RunContext): Run context.
@@ -288,11 +293,17 @@ def derive_samples(ctx: RunContext, role: str) -> Samples | None:
       break
   if not rows:
     return None
-  row = rows[0]
+  picked = None
+  for row in rows[:DERIVE_DETAIL_MAX]:
+    detail = client.get(f"/api/jobs/{row.get('jid')}/", expensive=True)
+    body = detail.json() if detail.status == 200 else {}
+    schema = body.get("schema") if isinstance(body.get("schema"), dict) else {}
+    if picked is None or schema:
+      picked = (row, body, schema)
+    if schema:
+      break
+  row, body, schema = picked
   jid = str(row.get("jid"))
-  detail = client.get(f"/api/jobs/{jid}/", expensive=True)
-  body = detail.json() if detail.status == 200 else {}
-  schema = body.get("schema") if isinstance(body.get("schema"), dict) else {}
   job = JobSample(
     jid=jid,
     day=day,

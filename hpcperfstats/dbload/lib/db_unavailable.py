@@ -12,6 +12,7 @@ Attributes:
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from django.db.utils import DatabaseError, OperationalError
@@ -154,6 +155,12 @@ def log_and_raise_database_unavailable(
 
     subtree).
 
+  A task that ``SyncTimedbThreadPool.terminate`` abandoned (a pool reset
+  socket-shut its backend, so libpq reports "server closed the connection
+  unexpectedly") logs ``<context>: abandoned task after pool reset, not
+  exiting: <exc>`` instead: the raise only ends that task, the process
+  keeps running.
+
   Args:
     exc (BaseException): Exc.
     context (str): String for context.
@@ -169,10 +176,19 @@ def log_and_raise_database_unavailable(
   Examples:
     >>> log_and_raise_database_unavailable(None, "x")  # doctest: +SKIP
   """
-  log_print(
-    f"{context}: database unavailable, exiting: {exc}",
-    flush=True,
+  from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
+    _ABANDONED_LOCK,
+    _ABANDONED_THREAD_IDENTS,
   )
+
+  with _ABANDONED_LOCK:
+    abandoned = threading.get_ident() in _ABANDONED_THREAD_IDENTS
+  outcome = (
+    "abandoned task after pool reset, not exiting"
+    if abandoned
+    else "database unavailable, exiting"
+  )
+  log_print(f"{context}: {outcome}: {exc}", flush=True)
   raise DatabaseUnavailableExit(exc) from exc
 
 

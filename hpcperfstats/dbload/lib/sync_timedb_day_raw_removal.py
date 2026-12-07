@@ -2817,6 +2817,15 @@ class _DayRawRemovalState:
     """
     close_old_connections()
     if self.post_seal_verification_complete():
+      # Parity was proven on the tar state recorded at verify; a salvage
+      # written later is not covered (and reopens verify on the next lookup).
+      with self._lock:
+        verified = self._manifest.get("verified_tar_identity") or {}
+      remove_salvage_backups_after_parity(
+        self.tar_path,
+        log_fn=self.log_fn,
+        verified_tar_mtime_ns=int(verified.get("mtime_ns", 0)),
+      )
       return True
     ok = validate_post_seal_tar_zst_parity(
       self.tar_path,
@@ -3575,10 +3584,7 @@ class DayRawRemovalCoordinator:
     """
     if not self.enabled:
       return True
-    state = self._get_or_create_day(tar_path)
-    if state.post_seal_verification_complete():
-      return True
-    return state._post_seal_verify_body()
+    return self._get_or_create_day(tar_path)._post_seal_verify_body()
 
   def delete_phase_done(self, tar_path: str) -> bool:
     """

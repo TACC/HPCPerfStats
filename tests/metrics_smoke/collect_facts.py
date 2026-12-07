@@ -55,6 +55,11 @@ Attributes:
   FRESH_WINDOW_DAYS (int): update_metrics fresh listing window in local
     days (``update_metrics.DEFAULT_METRICS_RANGE_DAYS``); partial coverage
     inside it is legitimate.
+  MIN_RUNTIME_S (int): update_metrics runtime floor (mirror of
+    ``components.METRICS_MIN_RUNTIME_S``, which mirrors
+    ``cache_utils.METRICS_MIN_RUNTIME_S``): the fresh listing, the dirty
+    pass, the stale lane and Phase B leave out jobs with a known runtime
+    below it, so the coverage, backfill and artifact counts do too.
   BACKFILL_COUNT_CAP (int): Cap of the NULL / below-contract counts.
     Production sites hold 47.6 k to 3.08 M NULL and 59 k to 644 k rows of
     the previous contract: small sites count exactly, large ones report
@@ -65,6 +70,8 @@ Attributes:
   SCHEDULER_CURSOR_KEY (str): ``metrics_scheduler_state`` key of the
     backfill cursor (``update_metrics.BACKFILL_CURSOR_KEY``).
   ENV_ARCHIVE_DIR (str): Environment override for ``archive_dir``.
+  _COMPUTED (str): The runtime-floor predicate update_metrics applies
+    (``exclude(runtime__lt=min_time)`` keeps NULL runtimes).
   FRESH_COVERAGE_SQL (str): Template ``fresh_coverage``.
   BACKFILL_NULL_SQL (str): Template ``backfill_null``.
   BACKFILL_BELOW_CONTRACT_SQL (str): Template ``backfill_below_contract``.
@@ -90,11 +97,13 @@ STATEMENT_TIMEOUT_MS = 15_000
 COVERAGE_WINDOW_START_H = 26
 COVERAGE_WINDOW_END_H = 2
 FRESH_WINDOW_DAYS = 7
+MIN_RUNTIME_S = 300
 BACKFILL_COUNT_CAP = 100_000
 LAST_EXIT_MAX_BYTES = 4096
 LAST_EXIT_BASENAME = ".update_metrics_last_exit.json"
 SCHEDULER_CURSOR_KEY = "backfill_cursor"
 ENV_ARCHIVE_DIR = "HPC_METRICS_SMOKE_ARCHIVE_DIR"
+_COMPUTED = "(runtime IS NULL OR runtime >= %(min_runtime)s)"
 
 FRESH_COVERAGE_SQL = (
   "SELECT count(*) AS jobs, count(metrics_version) AS with_version, "
@@ -102,19 +111,22 @@ FRESH_COVERAGE_SQL = (
   "count(*) FILTER (WHERE metrics_version > %(contract)s) "
   "AS above_contract, "
   "min(metrics_version) AS min_version, max(metrics_version) AS max_version "
-  "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s"
+  "FROM job_data WHERE end_time >= %(start)s AND end_time < %(end)s "
+  f"AND {_COMPUTED}"
 )
 BACKFILL_NULL_SQL = (
   "SELECT count(*) AS n FROM (SELECT 1 FROM job_data "
-  "WHERE metrics_version IS NULL LIMIT %(cap)s) AS capped"
+  f"WHERE metrics_version IS NULL AND {_COMPUTED} LIMIT %(cap)s) AS capped"
 )
 BACKFILL_BELOW_CONTRACT_SQL = (
   "SELECT count(*) AS n FROM (SELECT 1 FROM job_data "
-  "WHERE metrics_version < %(contract)s LIMIT %(cap)s) AS capped"
+  "WHERE metrics_version IS NOT NULL AND metrics_version < %(contract)s "
+  f"AND {_COMPUTED} ORDER BY metrics_version, end_time LIMIT %(cap)s) "
+  "AS capped"
 )
 BACKFILL_DIRTY_SQL = (
   "SELECT count(*) AS n, min(metrics_dirty_at) AS oldest FROM job_data "
-  "WHERE metrics_dirty_at IS NOT NULL"
+  f"WHERE metrics_dirty_at IS NOT NULL AND {_COMPUTED}"
 )
 JOB_DATA_ESTIMATE_SQL = (
   "SELECT c.reltuples::bigint AS reltuples, s.null_frac AS null_frac, "
@@ -125,10 +137,10 @@ JOB_DATA_ESTIMATE_SQL = (
   "WHERE c.oid = 'job_data'::regclass"
 )
 FAILED_FINAL_SQL = (
-  "SELECT count(*) AS n_rows, count(DISTINCT md.jid) AS n_jobs "
-  "FROM metrics_data md WHERE md.jid IN (SELECT j.jid FROM job_data j "
-  "WHERE j.end_time >= %(start)s AND j.end_time < %(end)s) "
-  "AND md.no_data_reason = %(reason)s"
+  "SELECT count(*) AS n_jobs FROM job_data j WHERE "
+  "j.end_time >= %(start)s AND j.end_time < %(end)s AND EXISTS "
+  "(SELECT 1 FROM metrics_data md WHERE md.jid = j.jid "
+  "AND md.no_data_reason = %(reason)s)"
 )
 PARTIAL_FINAL_SQL = (
   "SELECT count(*) FILTER (WHERE end_time >= %(fresh_start)s) "
@@ -148,7 +160,8 @@ ARTIFACTS_SQL = (
   "count(*) FILTER (WHERE j.metrics_version IS NOT NULL AND EXISTS "
   "(SELECT 1 FROM job_detail_artifact d WHERE d.jid = j.jid)) "
   "AS done_with_detail "
-  "FROM job_data j WHERE j.end_time >= %(start)s AND j.end_time < %(end)s"
+  "FROM job_data j WHERE j.end_time >= %(start)s AND j.end_time < %(end)s "
+  f"AND {_COMPUTED.replace('runtime ', 'j.runtime ')}"
 )
 BACKFILL_CURSOR_SQL = (
   "SELECT value::text AS value, updated_at FROM metrics_scheduler_state "
@@ -329,6 +342,7 @@ def collect_fresh_coverage(
     "contract": contract,
     "start": windows["coverage_start"],
     "end": windows["coverage_end"],
+    "min_runtime": MIN_RUNTIME_S,
   }
   row = db.query("fresh_coverage", "fresh_coverage", params)[0]
   out = {k: _int(row.get(k)) for k in ("jobs", "with_version")}
@@ -348,7 +362,8 @@ def _capped_count(
     db (DbRun): Read-only session of the run.
     name (str): Template name (``backfill_null`` /
       ``backfill_below_contract``).
-    params (dict[str, Any]): Template parameters without ``cap``.
+    params (dict[str, Any]): Template parameters without ``cap`` and
+      ``min_runtime``.
 
   Returns:
     dict[str, Any]: ``n`` (at most ``BACKFILL_COUNT_CAP``) and ``capped``.
@@ -356,7 +371,11 @@ def _capped_count(
   Examples:
     >>> _capped_count(db, "backfill_null", {})  # doctest: +SKIP
   """
-  rows = db.query("backfill", name, dict(params, cap=BACKFILL_COUNT_CAP))
+  rows = db.query(
+    "backfill",
+    name,
+    dict(params, cap=BACKFILL_COUNT_CAP, min_runtime=MIN_RUNTIME_S),
+  )
   n = _int(rows[0].get("n")) or 0
   return {"n": n, "capped": n >= BACKFILL_COUNT_CAP}
 
@@ -367,7 +386,10 @@ def collect_backfill(db: DbRun, contract: int | None) -> dict:
   Indexes and worst case: ``backfill_null`` / ``backfill_below_contract``
   read ``job_data_metrics_version_idx`` and stop at ``BACKFILL_COUNT_CAP``
   rows (when NULL rows are most of the table the planner may scan the heap
-  instead; ``LIMIT`` still stops it at the cap). ``backfill_dirty`` reads
+  instead; ``LIMIT`` still stops it at the cap). ``backfill_below_contract``
+  is a non-NULL range ordered like the index, so the plan walks the index
+  instead of filtering NULL rows. Every count leaves out jobs below
+  ``MIN_RUNTIME_S`` (a heap filter on the same plan). ``backfill_dirty`` reads
   the partial ``job_data_metrics_dirty_idx`` (dirty rows only: hundreds
   on production sites). ``job_data_estimate`` reads two catalog rows; its
   ``null_frac`` x ``reltuples`` is the planner's NULL estimate for counts
@@ -393,7 +415,9 @@ def collect_backfill(db: DbRun, contract: int | None) -> dict:
     if contract is None
     else _capped_count(db, "backfill_below_contract", {"contract": contract})
   )
-  dirty = db.query("backfill", "backfill_dirty", {})[0]
+  dirty = db.query(
+    "backfill", "backfill_dirty", {"min_runtime": MIN_RUNTIME_S}
+  )[0]
   out["dirty"] = {"n": _int(dirty.get("n")), "oldest": _iso(dirty["oldest"])}
   rows = db.query("backfill", "job_data_estimate", {})
   est = rows[0] if rows else {}
@@ -412,9 +436,10 @@ def collect_failed_final(db: DbRun, windows: dict, reason: str | None) -> dict:
 
   ``metrics_data.no_data_reason`` has no index, so the rows are reached
   through the window's jids: ``job_data.end_time`` range, then the
-  ``metrics_data`` jid-leading indexes. Worst case: the catalog rows of
-  one day of jobs (about 3 k jobs x the catalog size). Older jobs are
-  graded from the census ``failed_final=`` token instead.
+  ``metrics_data`` jid-leading indexes, one ``EXISTS`` probe per job.
+  Worst case: one day of jobs (about 3 k), each probe stopping at its
+  first marker row. Older jobs are graded from the census
+  ``failed_final=`` token instead.
 
   Args:
     db (DbRun): Read-only session of the run.
@@ -422,7 +447,7 @@ def collect_failed_final(db: DbRun, windows: dict, reason: str | None) -> dict:
     reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
 
   Returns:
-    dict: ``n_rows``, ``n_jobs``; ``skipped`` without the reason text.
+    dict: ``n_jobs``; ``skipped`` without the reason text.
 
   Raises:
     SectionSkipped: When the marker text is unknown.
@@ -438,7 +463,7 @@ def collect_failed_final(db: DbRun, windows: dict, reason: str | None) -> dict:
     "reason": reason,
   }
   row = db.query("failed_final", "failed_final", params)[0]
-  return {k: _int(row.get(k)) for k in ("n_rows", "n_jobs")}
+  return {"n_jobs": _int(row.get("n_jobs"))}
 
 
 def collect_partial_final(
@@ -501,7 +526,11 @@ def collect_artifacts(db: DbRun, windows: dict) -> dict:
   Examples:
     >>> collect_artifacts(db, windows)  # doctest: +SKIP
   """
-  params = {"start": windows["coverage_start"], "end": windows["coverage_end"]}
+  params = {
+    "start": windows["coverage_start"],
+    "end": windows["coverage_end"],
+    "min_runtime": MIN_RUNTIME_S,
+  }
   row = db.query("artifacts", "artifacts", params)[0]
   return {
     k: _int(row.get(k))

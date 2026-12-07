@@ -138,9 +138,16 @@ def _fire_append_journal_stale(root):
   return {"prev": "same"}, "warn"
 
 
+def _salvage(root, day: str, status: str | None) -> None:
+  folder = root / "daily" / ".sync_timedb_tar_salvage"
+  touch(folder / f"{day}.512.tail")
+  if status is not None:
+    write_json(folder / f"{day}.512.json", {"status": status, "cut": 512})
+
+
 def _fire_salvage_stale(root):
-  touch(root / "daily" / ".sync_timedb_tar_salvage" / "2026-01-06.512.json")
-  return {"prev": "same"}, "warn"
+  _salvage(root, "2026-01-06", "restore_failed")
+  return {}, "warn"
 
 
 def _fire_pending_not_busy(_root):
@@ -384,3 +391,46 @@ def test_decomp_tmp_quiet_while_its_restore_runs(healthy):
 def test_persistence_reset_not_applicable_without_main(healthy):
   facts = collect_tree(healthy, procs=[])
   assert _severity(inv.check_invariants(facts), "PERSISTENCE-RESET") == "n/a"
+
+
+def _salvage_finding(root):
+  facts = collect_tree(root)
+  hits = _by_name(inv.check_invariants(facts))["SALVAGE-STALE"]
+  assert len(hits) == 1
+  return hits[0]
+
+
+def test_salvage_stale_restore_failed_warns_with_operator_action(healthy):
+  _salvage(healthy, "2026-01-06", "restore_failed")
+  f = _salvage_finding(healthy)
+  assert f.severity == "warn"
+  assert "restore_failed" in f.message and "operator" in f.message
+
+
+def test_salvage_stale_leftover_on_done_day_warns_as_leak(healthy):
+  _salvage(healthy, "2026-01-01", "salvaged")
+  f = _salvage_finding(healthy)
+  assert f.severity == "warn" and "leak" in f.message
+
+
+def test_salvage_stale_orphan_tail_on_done_day_warns_as_leak(healthy):
+  _salvage(healthy, "2026-01-01", None)
+  f = _salvage_finding(healthy)
+  assert f.severity == "warn" and "leak" in f.message
+
+
+def test_salvage_stale_in_progress_salvage_is_info(healthy):
+  _salvage(healthy, "2026-01-06", "backed_up")
+  _salvage(healthy, "2026-01-07", "salvaged")
+  assert _salvage_finding(healthy).severity == "info"
+
+
+def test_pending_not_busy_ignores_queued_discover():
+  """A queued discover is timer-claimed (SYNC-STALL-DISCOVER covers it)."""
+  store = {"present": True, "pending": {"discover": 1}, "ingest_queued": 0}
+  ctx = inv.InvariantContext(busy_kinds=frozenset())
+  out = inv.check_pending_not_busy({"job_store": store}, ctx)
+  assert out[0].severity == "info"
+  store["pending"]["append"] = 2
+  out = inv.check_pending_not_busy({"job_store": store}, ctx)
+  assert out[0].severity == "warn" and "discover" not in out[0].message

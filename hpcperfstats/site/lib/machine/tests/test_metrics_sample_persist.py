@@ -451,3 +451,65 @@ def test_cache_utils_fresh_window_days_matches_update_metrics_window():
     cache_utils.METRICS_FRESH_WINDOW_DAYS
     == update_metrics.DEFAULT_METRICS_RANGE_DAYS
   )
+
+
+@pytest.mark.django_db(databases=[])
+def test_mark_jids_metrics_dirty_skips_jobs_below_min_runtime():
+  """update_metrics never lists jobs shorter than METRICS_MIN_RUNTIME_S, so
+  a stamp on one is never consumed and Admin Monitor / the smoke saw it
+  forever. The stamp uses the same rule as the listing: runtime below the
+  minimum is excluded, NULL runtime is kept (``~Q(runtime__lt=...)``)."""
+  from django.db.models import Q
+
+  from hpcperfstats.site.lib.machine import cache_utils, models
+
+  qs = MagicMock()
+  qs.filter.return_value = qs
+  qs.update.return_value = 1
+  with patch.object(models.job_data.objects, "filter", return_value=qs) as f:
+    assert cache_utils.mark_jids_metrics_dirty(["a"]) == 1
+  assert ~Q(runtime__lt=cache_utils.METRICS_MIN_RUNTIME_S) in f.call_args.args
+
+
+@pytest.mark.django_db(databases=[])
+def test_mark_overlapping_jobs_metrics_dirty_skips_jobs_below_min_runtime():
+  """The overlap stamp (sacct ingest) skips short jobs like the listing."""
+  from hpcperfstats.site.lib.machine import cache_utils
+
+  cursor = MagicMock()
+  cursor.rowcount = 0
+  conn = MagicMock()
+  conn.ops.quote_name.side_effect = lambda n: f'"{n}"'
+  conn.cursor.return_value.__enter__.return_value = cursor
+  with patch("django.db.connection", conn):
+    cache_utils.mark_overlapping_jobs_metrics_dirty(["n1"])
+  sql, params = cursor.execute.call_args.args
+  assert "AND (o.runtime IS NULL OR o.runtime >= %s)" in sql
+  assert cache_utils.METRICS_MIN_RUNTIME_S in params
+
+
+@pytest.mark.django_db(databases=[])
+def test_update_metrics_listing_min_time_is_the_shared_constant():
+  """update_metrics' listing threshold is cache_utils.METRICS_MIN_RUNTIME_S
+  (one value for the listing, the dirty stamps and Admin Monitor Q2)."""
+  import inspect
+
+  from hpcperfstats.analysis.metrics import update_metrics as um
+  from hpcperfstats.site.lib.machine import cache_utils
+
+  assert cache_utils.METRICS_MIN_RUNTIME_S == 300
+  assert um.METRICS_MIN_RUNTIME_S is cache_utils.METRICS_MIN_RUNTIME_S
+  src = inspect.getsource(um)
+  assert "min_time = METRICS_MIN_RUNTIME_S" in src
+  for literal in ("min_time = 300", '"min_time", 300', "runtime__lt=300"):
+    assert literal not in src, literal
+  seen = []
+  with patch.object(
+    um,
+    "_iter_dirty_catchup_pks",
+    side_effect=lambda before, min_time, n: seen.append(min_time) or iter(()),
+  ):
+    um._rebuild_date_listing_iter(
+      {"date": None, "dirty_before": object()}, None
+    )
+  assert seen == [cache_utils.METRICS_MIN_RUNTIME_S]

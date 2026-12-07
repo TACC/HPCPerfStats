@@ -74,9 +74,8 @@ TEMPLATES: dict[str, str] = {
     f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
     "AND state = ANY(%(failed_states)s) ORDER BY jid LIMIT 1) AS failed, "
     f"(SELECT jid FROM job_data WHERE {_LOCAL_DAYS} "
-    "AND jsonb_typeof(host_data_schema_json) = 'object' "
-    "AND host_data_schema_json <> '{}'::jsonb ORDER BY jid LIMIT 1) "
-    "AS with_metrics"
+    "AND metrics_version IS NOT NULL AND metrics_distinct_time_count > 0 "
+    "ORDER BY end_time, jid LIMIT 1) AS with_metrics"
   ),
   "T1_RANGE_COUNT": f"SELECT count(*) AS n FROM job_data WHERE {_LOCAL_DAYS}",
   "T1_RANGE_DAY_COUNTS": (
@@ -155,7 +154,8 @@ TEMPLATES: dict[str, str] = {
     "SELECT count(*) AS total, count(metrics_version) AS with_metrics "
     "FROM job_data "
     "WHERE end_time >= now() - make_interval(hours => %(start_hours)s) "
-    "AND end_time < now() - make_interval(hours => %(end_hours)s)"
+    "AND end_time < now() - make_interval(hours => %(end_hours)s) "
+    "AND (runtime IS NULL OR runtime >= %(min_runtime)s)"
   ),
   "Q3_WEEKDAY_COUNTS": (
     "SELECT w.k AS week, "
@@ -458,8 +458,9 @@ class TruthDB(ReadOnlySession):
   ) -> dict[str, str | None]:
     """Return one multi-node, GPU, failed and with-metrics jid of ``day``.
 
-    The with-metrics job is one whose ``host_data_schema_json`` names at
-    least one type (what typeDetail renders).
+    The with-metrics job is one update_metrics persisted with samples
+    (narrow columns only: reading ``host_data_schema_json`` for every job
+    of a day timed out); its schema types come from ``job_rows``.
 
     Args:
       day (date): Site-local day.

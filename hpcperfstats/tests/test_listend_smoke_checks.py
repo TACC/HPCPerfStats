@@ -226,6 +226,34 @@ def test_row_8_connect_errors_at_boot_fail():
   assert sev(ctx(lines), K.check_amqp_errors) == "fail"
 
 
+def _boot_race(consuming: str, boot_at: float) -> list[str]:
+  """16 connect errors (one per consumer) and a boot_ready at ``boot_at``."""
+  lines = [
+    ln(1 + i * 0.1, "Error establishing RabbitMQ connection: [Errno 111]")
+    for i in range(16)
+  ]
+  boot = BOOT_OK.replace("consuming=16/16", f"consuming={consuming}")
+  return sorted([*lines, ln(boot_at, boot)])
+
+
+def test_amqp_connect_errors_before_full_boot_ready_are_info():
+  """hpcperfstats03: 16 boot-race errors, then boot_ready consuming=16/16."""
+  (f,) = K.check_amqp_errors(ctx(_boot_race("16/16", 30)))
+  assert f.severity == "info"
+  assert f.actual["boot_connect_errors"] == 16
+  assert f.actual["connect_errors"] == 0
+
+
+def test_amqp_connect_errors_after_boot_ready_fail():
+  (f,) = K.check_amqp_errors(ctx(_boot_race("16/16", 0.5)))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 16
+
+
+def test_amqp_connect_errors_with_partial_boot_ready_fail():
+  (f,) = K.check_amqp_errors(ctx(_boot_race("8/16", 30)))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 16
+
+
 def test_row_8_consumer_rebinds_fail():
   """ls6: 46 re-attach after boot with 16 consumers."""
   lines = healthy(5)
@@ -303,7 +331,7 @@ def test_row_4_single_backlog_line_passes():
   assert sev(ctx(lines), K.check_broker_backlog) == "info"
 
 
-def test_row_11_measure_queue_without_consumer_fails(tmp_path: Path):
+def test_row_11_measure_queue_leftover_warns(tmp_path: Path):
   """ls6/vista/horizon: <queue>_measure quorum, 363-991 ready, 0 consumers."""
   (tmp_path / "rabbitmq_queues.txt").write_text(
     f"{QUEUE}\tquorum\t0\t12\t16\n{QUEUE}_measure\tquorum\t991\t0\t0\n"
@@ -312,7 +340,31 @@ def test_row_11_measure_queue_without_consumer_fails(tmp_path: Path):
   cls = K.context_for(tmp_path)
   c = cls("t0", [], None, BASE, BASE + HOUR)
   (f,) = K.check_broker_unconsumed(c)
-  assert f.severity == "fail" and f.actual == [f"{QUEUE}_measure"]
+  assert f.severity == "warn" and f.actual == [f"{QUEUE}_measure"]
+
+
+MEASURE = "stampede3" + C.CAMPAIGN_QUEUE_SUFFIX
+
+
+def test_broker_unconsumed_fails_naming_only_the_non_campaign_queue():
+  rows = rabbit(queue(MEASURE, ready=9, consumers=0), queue("other", 5, 0, 0))
+  (f,) = K.check_broker_unconsumed(ctx([], rabbitmq=rows))
+  assert f.severity == "fail" and f.actual == ["other"]
+  assert MEASURE not in f.message
+
+
+def test_broker_unconsumed_campaign_queue_one_leg_is_info():
+  rows = rabbit(queue(), queue(MEASURE, ready=9, consumers=0))
+  (f,) = K.check_broker_unconsumed(ctx([], rabbitmq=rows))
+  assert f.severity == "info" and MEASURE in f.message
+
+
+def test_broker_unconsumed_campaign_queue_leftover_warns():
+  """ls6/vista/horizon killed-harness leftovers held 363-991 ready."""
+  rows = rabbit(queue(), queue(MEASURE, ready=991, consumers=0))
+  (f,) = K.check_broker_unconsumed(ctx([], rabbitmq=rows))
+  assert f.severity == "warn" and f.actual == [MEASURE]
+  assert C.CAMPAIGN_QUEUE_READY_WARN < 363
 
 
 def _valkey(rh: int, rot: int, ident: int) -> dict:

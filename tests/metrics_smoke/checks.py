@@ -15,8 +15,8 @@ check id (the registry fills its ``covers``). Missing input is ``skipped``
   ``skipped``.
 
 A facts section the collector skipped is ``skipped`` with its reason.
-Capped backfill counts compare through the planner estimate, never as
-exact counts.
+Capped backfill counts are never compared as exact counts: the census
+``backfill_db`` counts stand in, and a planner estimate can only pass.
 
 ``CHECKS`` lists every check with the tiers that run it; the shared driver
 (``smoke_core.checks.select_checks``) picks a tier's checks.
@@ -1112,9 +1112,10 @@ def check_readiness_degraded(ctx: TierContext) -> list[Finding]:
     ctx (TierContext): Tier inputs.
 
   Returns:
-    list[Finding]: Warn when deferred ``quar`` rises at
-    ``QUARANTINE_RISING_LINES`` census lines in a row, or strict
-    ``timeouts`` rise.
+    list[Finding]: Warn when the deferred queue gauge ``q`` rises at
+    ``DEFERRED_RISING_LINES`` census lines in a row, or strict
+    ``timeouts`` rise. ``quar`` counts quarantines for the process life,
+    so its rise alone is ingest lag, not a degraded producer.
   """
   cid = "METRICS-READINESS-DEGRADED"
   rows = [r for r in ctx.census if "deferred" in r.tokens]
@@ -1123,12 +1124,12 @@ def check_readiness_degraded(ctx: TierContext) -> list[Finding]:
   problems = []
   run = best = 0
   for a, b in itertools.pairwise(rows):
-    qa, qb = ctx.group(a, "deferred", "quar"), ctx.group(b, "deferred", "quar")
+    qa, qb = ctx.group(a, "deferred", "q"), ctx.group(b, "deferred", "q")
     run = run + 1 if qa is not None and qb is not None and qb > qa else 0
     best = max(best, run)
-  ctx.margin(cid, "QUARANTINE_RISING_LINES", best, C.QUARANTINE_RISING_LINES)
-  if best >= C.QUARANTINE_RISING_LINES:
-    problems.append(f"quarantined jobs rose at {best} census lines in a row")
+  ctx.margin(cid, "DEFERRED_RISING_LINES", best, C.DEFERRED_RISING_LINES)
+  if best >= C.DEFERRED_RISING_LINES:
+    problems.append(f"deferred queue grew at {best} census lines in a row")
   rises = sum(
     1
     for a, b in itertools.pairwise(rows)
@@ -1139,7 +1140,7 @@ def check_readiness_degraded(ctx: TierContext) -> list[Finding]:
     problems.append(f"strict readiness timeouts rose {rises}x")
   if problems:
     return [finding(cid, "warn", "; ".join(problems), evidence=rows[-1:])]
-  return [finding(cid, "info", "quarantine and strict timeouts steady")]
+  return [finding(cid, "info", "deferred queue and strict timeouts steady")]
 
 
 def _run_over(
@@ -1251,30 +1252,56 @@ def check_compute(ctx: TierContext) -> list[Finding]:
 
 
 def check_failing(ctx: TierContext) -> list[Finding]:
-  """``METRICS-FAILING``: no job sits in the failure backoff.
+  """``METRICS-FAILING``: no job stays in the failure backoff.
+
+  ``failing`` counts every jid in the backoff, a single prewarm kill
+  included, so a brief backoff only warns.
 
   Args:
-    ctx (TierContext): Tier inputs (the newest census ``fail=`` group).
+    ctx (TierContext): Tier inputs (census ``fail=`` groups).
 
   Returns:
-    list[Finding]: Fail when ``failing`` is at least ``FAILING_FAIL``.
+    list[Finding]: Fail when the newest ``daily`` is at least
+    ``FAILING_DAILY_FAIL`` or ``failing`` stayed above 0 on the last
+    ``COMPLETED_WINDOW`` census lines; warn when the newest ``failing``
+    is above 0.
   """
   cid = "METRICS-FAILING"
-  r = ctx.last_census_with("fail")
-  if r is None:
+  rows = [r for r in ctx.census if "fail" in r.tokens]
+  if not rows:
     return [finding(cid, "n/a", "no census fail= in the window")]
-  fail = kv_list(r.tokens["fail"])
+  fail = kv_list(rows[-1].tokens["fail"])
   failing = num(fail.get("failing")) or 0
-  ctx.margin(cid, "FAILING_FAIL", failing, C.FAILING_FAIL)
-  if failing >= C.FAILING_FAIL:
+  daily = num(fail.get("daily")) or 0
+  tail = rows[-C.COMPLETED_WINDOW :]
+  stuck = len(tail) == C.COMPLETED_WINDOW and all(
+    ctx.group(r, "fail", "failing") for r in tail
+  )
+  ctx.margin(cid, "FAILING_DAILY_FAIL", daily, C.FAILING_DAILY_FAIL)
+  if daily >= C.FAILING_DAILY_FAIL or stuck:
+    where = (
+      f"{daily:g} on the daily retry"
+      if daily
+      else f"failing on {C.COMPLETED_WINDOW} census lines in a row"
+    )
     return [
       finding(
         cid,
         "fail",
-        f"{failing:g} job(s) failing",
+        f"{failing:g} job(s) failing, {where}",
         actual=fail,
-        expected={"failing": 0},
-        evidence=[r],
+        expected={"failing": 0, "daily": 0},
+        evidence=[tail[0], rows[-1]],
+      )
+    ]
+  if failing:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"{failing:g} job(s) in the failure backoff",
+        actual=fail,
+        evidence=rows[-1:],
       )
     ]
   return [finding(cid, "info", "no failing job", actual=fail)]
@@ -1425,24 +1452,30 @@ def check_prewarm_killed(ctx: TierContext) -> list[Finding]:
     ctx (TierContext): Tier inputs.
 
   Returns:
-    list[Finding]: Fail when ``PREWARM_KILL_FAIL`` or more workers were
-    killed (distinct jobs of ``prewarm worker exceeded``, or the
-    ``worker replaced`` count when larger).
+    list[Finding]: Fail when ``PREWARM_KILL_FAIL_JOBS`` or more workers
+    were killed (distinct jobs of ``prewarm worker exceeded``, or the
+    ``worker replaced`` count when larger) or one job was killed twice;
+    warn on fewer kills.
   """
   cid = "METRICS-PREWARM-KILLED"
   rows = ctx.with_sig("PREWARM-KILLED")
-  jids = {
+  jids = Counter(
     m[1] for r in rows if (m := re.search(r"jid=([^;\s]+); killed", r.message))
-  }
+  )
   replaced = ctx.with_sig("PREWARM-WORKER-REPLACED")
   kills = max(len(jids), len(replaced))
-  ctx.margin(cid, "PREWARM_KILL_FAIL", kills, C.PREWARM_KILL_FAIL)
-  if kills >= C.PREWARM_KILL_FAIL:
+  repeated = sorted(j for j, n in jids.items() if n > 1)
+  ctx.margin(cid, "PREWARM_KILL_FAIL_JOBS", kills, C.PREWARM_KILL_FAIL_JOBS)
+  if kills:
+    severity = (
+      "fail" if kills >= C.PREWARM_KILL_FAIL_JOBS or repeated else "warn"
+    )
     return [
       finding(
         cid,
-        "fail",
-        f"{kills} prewarm worker(s) killed or replaced",
+        severity,
+        f"{kills} prewarm worker(s) killed or replaced"
+        + (f"; killed again: jid {', '.join(repeated)}" if repeated else ""),
         actual={"killed_jobs": len(jids), "replaced": len(replaced)},
         expected=0,
         evidence=sorted(rows + replaced, key=ts),
@@ -1663,20 +1696,94 @@ def _free_slots(ctx: TierContext) -> bool | None:
   return False
 
 
+def _census_lane_closed(ctx: TierContext) -> float:
+  """Return the jobs the backfill lane closed since the previous tier.
+
+  Args:
+    ctx (TierContext): Tier inputs (the previous tier's last census and
+      this window's census ``backfill`` groups).
+
+  Returns:
+    float: Sum of the rises of ``done + skipped + failed_final`` (lifetime
+    counters) between consecutive census lines; a fall (a restart) counts
+    as no step, a group without ``done`` is left out.
+  """
+  last = ((ctx.prev_summary or {}).get("last_census") or {}).get("tokens")
+  groups = [(last or {}).get("backfill")]
+  groups += [r.tokens.get("backfill") for r in ctx.census]
+  vals = []
+  for group in groups:
+    lane = kv_list(group)
+    vals.append(
+      sum(num(lane.get(k)) or 0 for k in ("done", "skipped", "failed_final"))
+      if num(lane.get("done")) is not None
+      else None
+    )
+  return sum(
+    b - a
+    for a, b in itertools.pairwise(vals)
+    if a is not None and b is not None and b > a
+  )
+
+
+def _census_db_remaining(ctx: TierContext) -> tuple[float, float] | None:
+  """Return exact remaining jobs from the window's ``backfill_db`` counts.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    tuple[float, float] | None: ``(first, last)`` of ``dirty + stale +
+    awaiting`` on the window's census lines, when they fell or span at
+    least ``BACKFILL_DB_REFRESH_S`` (the counts repeat between refreshes);
+    else None.
+  """
+  vals = []
+  for r in ctx.census:
+    m = re.search(r"backfill_db\(hourly\)=(\S*)", r.message)
+    db = kv_list(m[1] if m else None)
+    parts = [num(db.get(k)) for k in ("dirty", "stale", "awaiting")]
+    if None not in parts:
+      vals.append((ts(r), sum(parts)))
+  if len(vals) < 2:
+    return None
+  (t0, first), (t1, last) = vals[0], vals[-1]
+  if last < first or t1 - t0 >= C.BACKFILL_DB_REFRESH_S:
+    return first, last
+  return None
+
+
 def check_backfill_progress(ctx: TierContext) -> list[Finding]:
   """``METRICS-BACKFILL-PROGRESS``: stale jobs fall between tiers.
 
+  The census grades first: lifetime ``backfill`` done, skipped and
+  failed_final counters that rose are progress. Otherwise the remaining
+  count compares exact facts counts, else the census ``backfill_db``
+  counts, else the planner estimate, which only passes (it is the same
+  value on both tiers until an ANALYZE runs).
+
   Args:
-    ctx (TierContext): Tier inputs (facts ``backfill`` of this and the
-      previous tier).
+    ctx (TierContext): Tier inputs (census ``backfill`` groups, facts
+      ``backfill`` of this and the previous tier).
 
   Returns:
-    list[Finding]: Fail when the remaining count did not fall while the
-    lane had free slots with the brake off.
+    list[Finding]: Fail when an exact remaining count did not fall while
+    the lane had free slots with the brake off; skipped when only planner
+    estimates that did not fall are left.
   """
   cid = "METRICS-BACKFILL-PROGRESS"
   if ctx.boot.get("backfill") == "off":
     return [finding(cid, "n/a", "boot_ready backfill=off")]
+  closed = _census_lane_closed(ctx)
+  if closed:
+    return [
+      finding(
+        cid,
+        "info",
+        f"backfill lane closed {closed:g} job(s) (census backfill done,"
+        " skipped, failed_final)",
+      )
+    ]
   sec = section(ctx.facts, "backfill")
   if sec is None:
     return [finding(cid, "skipped", section_why(ctx.facts, "backfill"))]
@@ -1687,14 +1794,26 @@ def check_backfill_progress(ctx: TierContext) -> list[Finding]:
   if prev_sec is None:
     return [finding(cid, "skipped", "no previous tier backfill facts")]
   before, how_before = _remaining(prev_sec)
-  if how != how_before:
-    how = "planner estimate"
-    now, _ = _remaining({**sec, "null": {**sec["null"], "capped": True}})
-    before, _ = _remaining(
-      {**prev_sec, "null": {**prev_sec["null"], "capped": True}}
-    )
-  if now is None or before is None:
-    return [finding(cid, "skipped", f"remaining count unknown ({how})")]
+  if how != "exact" or how_before != "exact":
+    if (db := _census_db_remaining(ctx)) is not None:
+      (before, now), how = db, "census backfill_db(hourly)"
+    else:
+      how = "planner estimate"
+      now, _ = _remaining({**sec, "null": {**sec["null"], "capped": True}})
+      before, _ = _remaining(
+        {**prev_sec, "null": {**prev_sec["null"], "capped": True}}
+      )
+      if now is None or before is None:
+        return [finding(cid, "skipped", f"remaining count unknown ({how})")]
+      if now >= before:
+        return [
+          finding(
+            cid,
+            "skipped",
+            f"planner estimate {before:.0f} -> {now:.0f} is no exact count"
+            " (unchanged until an ANALYZE)",
+          )
+        ]
   actual = {"before": before, "now": now, "counted": how}
   if now < before:
     return [

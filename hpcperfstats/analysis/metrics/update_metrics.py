@@ -109,6 +109,8 @@ Attributes:
   _BACKFILL_FAILED_FINAL: Count of backfill jobs closed out as failed_final.
   _BACKFILL_LOCK: Guards the two backfill process-global structures above.
   CENSUS_LOG_INTERVAL_S: Seconds between ``metrics census`` log lines.
+  SHUTDOWN_POLL_S: Seconds between the census thread's checks of the
+    SIGTERM flag (it records ``stopping`` within one poll of the signal).
   BACKFILL_CENSUS_INTERVAL_S: Minimum seconds between the ``job_data`` counts
     behind the census ``backfill_db(hourly)`` token.
   _BACKFILL_CENSUS_CACHE: Last ``_backfill_census`` result and its monotonic
@@ -134,7 +136,7 @@ import functools
 import gc
 import inspect
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from hpcperfstats.dbload.lib.blas_thread_env import configure_blas_thread_env
@@ -250,6 +252,7 @@ from hpcperfstats.site.lib.machine.artifact_readiness_expressions import (
   HostDataSchemaKeyCount,
   PlotArtifactInputFingerprintHex,
 )
+from hpcperfstats.site.lib.machine.cache_utils import METRICS_MIN_RUNTIME_S
 from hpcperfstats.site.lib.machine.host_data_latest import (
   latest_sample_time_by_host as _latest_sample_time_by_host,
 )
@@ -584,6 +587,7 @@ _BACKFILL_FAILED_FINAL: dict[str, int] = {"count": 0}
 # Monotonic admit times of backfill candidates for the hourly rate brake.
 _BACKFILL_ADMIT_TIMES: deque[float] = deque()
 CENSUS_LOG_INTERVAL_S = 60
+SHUTDOWN_POLL_S = 1.0
 # The backfill counts scan job_data; the census reuses them between refreshes.
 BACKFILL_CENSUS_INTERVAL_S = 3600.0
 _BACKFILL_CENSUS_CACHE: dict[str, Any] = {"at": None, "census": {}}
@@ -1719,7 +1723,7 @@ def _rebuild_date_listing_iter(state: Any, phase_timer: Any) -> None:
   if sched_date is None:
     state["listing_needs_rebuild"] = False
     before = state.get("dirty_before")
-    min_time = state.get("min_time", 300)
+    min_time = state.get("min_time", METRICS_MIN_RUNTIME_S)
     if before is None:
       state["iter"] = iter(())
     elif state.get("lane") == BACKFILL_LANE:
@@ -1729,7 +1733,7 @@ def _rebuild_date_listing_iter(state: Any, phase_timer: Any) -> None:
       state["iter"] = _iter_dirty_catchup_pks(before, min_time, CHUNK_SIZE)
     state["pending_tail"] = None
     return
-  min_time = state.get("min_time", 300)
+  min_time = state.get("min_time", METRICS_MIN_RUNTIME_S)
   rerun = bool(state.get("rerun", False))
   with phase_timer.phase("candidate_sql_s"):
     # Touch Phase A SQL timing; iterator builds both phases lazily.
@@ -2853,6 +2857,10 @@ class _ProcessCensus:
   ``_CompletionReporter``) when a pass runs, then ``uptime_s=``
   ``census_gap_s=`` ``contract=`` ``pass=n:,age_s:,state:running|idle``
   and ``totals=`` (finished passes plus the live pass; reset by restart).
+  Every ``SHUTDOWN_POLL_S`` it also checks the SIGTERM flag and calls
+  ``on_shutdown`` once when it is set, so the signal handler itself only
+  sets a flag (async-signal-safe) while ``stopping`` is still recorded
+  during the drain, not after the pass returns.
 
   Attributes:
     passes: Passes begun by this process.
@@ -2864,14 +2872,22 @@ class _ProcessCensus:
     _pass_started: Monotonic start of the running pass, or None.
     _stop: Set by ``stop``.
     _thread: The census thread, or None.
+    _on_shutdown: Called once from the census thread when the shutdown flag
+      is first seen, or None (already called, or nothing to call).
   """
 
-  def __init__(self, interval_s: float = CENSUS_LOG_INTERVAL_S) -> None:
+  def __init__(
+    self,
+    interval_s: float = CENSUS_LOG_INTERVAL_S,
+    on_shutdown: Callable[[], None] | None = None,
+  ) -> None:
     """
     Create an idle census with zero totals.
 
     Args:
       interval_s (float): Seconds between census lines.
+      on_shutdown (Callable[[], None] | None): Called once on the census
+        thread when ``shutdown_requested`` is first seen, or None.
 
     Returns:
       None
@@ -2889,6 +2905,7 @@ class _ProcessCensus:
     self._pass_started: float | None = None
     self._stop = threading.Event()
     self._thread: threading.Thread | None = None
+    self._on_shutdown = on_shutdown
 
   def start(self) -> None:
     """
@@ -2921,7 +2938,7 @@ class _ProcessCensus:
 
   def _run(self) -> None:
     """
-    Log one census line every interval until ``stop``.
+    Log one census line every interval and act on shutdown until ``stop``.
 
     Returns:
       None
@@ -2930,8 +2947,16 @@ class _ProcessCensus:
       >>> _ProcessCensus(60)._run()  # doctest: +SKIP
     """
     set_thread_role("census", script_name=UPDATE_METRICS_PROCESS_TITLE)
-    while not self._stop.wait(self._interval_s):
-      log_print(self.line(), flush=True)
+    next_line = time.monotonic() + self._interval_s
+    while not self._stop.wait(
+      min(SHUTDOWN_POLL_S, max(0.0, next_line - time.monotonic()))
+    ):
+      if shutdown_requested[0] and self._on_shutdown is not None:
+        on_shutdown, self._on_shutdown = self._on_shutdown, None
+        on_shutdown()
+      if time.monotonic() >= next_line:
+        log_print(self.line(), flush=True)
+        next_line += self._interval_s
 
   def begin_pass(self) -> None:
     """
@@ -6059,7 +6084,9 @@ def _maybe_relist_fresh_date_states(
   return True
 
 
-def _backfill_census(before: Any, min_time: Any = 300) -> dict[str, Any]:
+def _backfill_census(
+  before: Any, min_time: Any = METRICS_MIN_RUNTIME_S
+) -> dict[str, Any]:
   """
   Count what the backfill lane still has to do (cheap ``job_data`` counts).
 
@@ -6108,7 +6135,7 @@ def _backfill_census(before: Any, min_time: Any = 300) -> dict[str, Any]:
 
 def _backfill_progress_fields(
   before: Any,
-  min_time: Any = 300,
+  min_time: Any = METRICS_MIN_RUNTIME_S,
   slot_cap: int | None = None,
 ) -> dict[str, Any]:
   """
@@ -9161,7 +9188,7 @@ def update_metrics_for_dates(
   close_old_connections()
   reset_metrics_coverage_defer_log_session()
   dates = list(dates)
-  min_time = 300
+  min_time = METRICS_MIN_RUNTIME_S
   phase_timer = _PhaseTimer()
   scheduler_mode = cfg.get_metrics_scheduler_mode()
   prefetch_target = cfg.get_metrics_scheduler_ready_queue_target()
@@ -10179,7 +10206,7 @@ def _main_backfill_status() -> int:
   """
   start, _end = _default_metrics_date_range()
   before = _end_time_calendar_day_half_open_bounds(start)[0]
-  census = _backfill_census(before, 300)
+  census = _backfill_census(before, METRICS_MIN_RUNTIME_S)
   log_print(
     "metrics backfill status: "
     f"version={census['version']} window_start={before.isoformat()} "
@@ -10228,7 +10255,7 @@ def _main_backfill_finalize_partials(before: Any | None) -> int:
     job_data.objects.filter(
       end_time__lt=before, metrics_skipped_since__isnull=False
     )
-    .exclude(runtime__lt=300)
+    .exclude(runtime__lt=METRICS_MIN_RUNTIME_S)
     .order_by("-end_time", "-jid")
     .values("jid", "start_time", "end_time", "host_list")
   )
@@ -10448,8 +10475,10 @@ def _run_continuous_scheduler_passes(last_exit: LastExitRecorder) -> int:
   Run the scheduler passes inside ``_run_continuous_scheduler``'s record.
 
   Args:
-    last_exit (LastExitRecorder): This process's recorder; marked
-      ``stopping`` when the loop ends on the shutdown flag.
+    last_exit (LastExitRecorder): This process's recorder; the census
+      thread marks it ``stopping`` within ``SHUTDOWN_POLL_S`` of SIGTERM,
+      during the drain (a SIGKILL after ``stopwaitsecs`` then grades as
+      ``drain_killed``), and the loop's exit marks it if the census did not.
 
   Returns:
     int: 0 after shutdown.
@@ -10467,7 +10496,9 @@ def _run_continuous_scheduler_passes(last_exit: LastExitRecorder) -> int:
   rank_refresher.start()
   log_print(_format_update_metrics_boot_ready_line(last_exit), flush=True)
   global _PROCESS_CENSUS
-  census = _PROCESS_CENSUS = _ProcessCensus()
+  census = _PROCESS_CENSUS = _ProcessCensus(
+    on_shutdown=lambda: last_exit.mark_stopping("SIGTERM")
+  )
   census.start()
   try:
     while not shutdown_requested[0]:
@@ -10493,10 +10524,11 @@ def _run_continuous_scheduler_passes(last_exit: LastExitRecorder) -> int:
       )
       sleep_until_shutdown(idle_s)
   finally:
+    _PROCESS_CENSUS = None
+    # Join the census first: it may be writing the same stopping record.
+    census.stop()
     if shutdown_requested[0]:
       last_exit.mark_stopping("SIGTERM")
-    _PROCESS_CENSUS = None
-    census.stop()
     refresher.stop()
     rank_refresher.stop()
   return 0

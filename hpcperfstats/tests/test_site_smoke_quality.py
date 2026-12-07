@@ -164,6 +164,17 @@ def test_host_data_templates_bind_literal_time_bounds() -> None:
   assert template_params("T4_NEWEST_HOST_DATA") == {"lo"}
 
 
+def test_with_metrics_pick_reads_no_jsonb_and_follows_end_time() -> None:
+  """T0 2026-12-06 (01): the with-metrics pick detoasted
+  host_data_schema_json for every job of the day and timed out."""
+  from site_smoke.truth_db import TEMPLATES
+
+  pick = TEMPLATES["S_DAY_SPECIAL_JOBS"].split("AS failed, ")[1]
+  assert "host_data_schema_json" not in pick
+  assert "metrics_version IS NOT NULL" in pick
+  assert "ORDER BY end_time" in pick
+
+
 def test_q1_bounds_are_computed_once_around_now() -> None:
   truth = FakeTruth()
   seen: list[dict] = []
@@ -305,3 +316,31 @@ def test_perf_rank_check_fails_for_real_and_names_the_thread(tmp_path) -> None:
   ] == [("PERF-RANK-COVERAGE", "skipped")]
   chk = registry.REGISTRY["PERF-RANK-COVERAGE"]
   assert not chk.needs_roles and not chk.staff_only
+
+
+def test_q2_counts_only_jobs_update_metrics_lists() -> None:
+  """Admin Monitor Q2 leaves out jobs shorter than METRICS_MIN_RUNTIME_S
+  (update_metrics never lists them); the harness Q2 must match it for H8."""
+  import re
+  from pathlib import Path
+
+  from site_smoke.truth_db import TEMPLATES, template_params
+
+  src = (
+    Path(__file__).resolve().parents[1] / "site/lib/machine/cache_utils.py"
+  ).read_text()
+  m = re.search(r"^METRICS_MIN_RUNTIME_S\s*=\s*(\d+)", src, re.M)
+  assert m and int(m.group(1)) == quality.Q2_MIN_RUNTIME_S
+  sql = TEMPLATES["Q2_METRICS_COMPLETENESS"]
+  assert "runtime IS NULL OR runtime >= %(min_runtime)s" in sql
+  assert "min_runtime" in template_params("Q2_METRICS_COMPLETENESS")
+  seen: dict[str, dict] = {}
+
+  class Recording(FakeTruth):
+    def query(self, name, params, record=None):
+      seen[name] = params
+      return super().query(name, params, record)
+
+  quality.compute_quality(Recording(), [])
+  q2 = seen["Q2_METRICS_COMPLETENESS"]
+  assert q2["min_runtime"] == quality.Q2_MIN_RUNTIME_S

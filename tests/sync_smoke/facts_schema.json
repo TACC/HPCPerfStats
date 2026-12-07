@@ -128,8 +128,8 @@
           "type": "object",
           "description": "{archive_dir}/.sync_timedb_queue_dead_letter.json",
           "required": [
-            "present", "total", "live", "terminal", "space", "by_kind",
-            "terminal_entries", "terminal_truncated"
+            "present", "total", "live", "terminal", "space", "overdue",
+            "by_kind", "terminal_entries", "terminal_truncated"
           ],
           "additionalProperties": false,
           "properties": {
@@ -138,6 +138,7 @@
             "live": {"type": "integer"},
             "terminal": {"type": "integer"},
             "space": {"type": "integer"},
+            "overdue": {"type": "integer", "description": "live entries past readmit_at, not parked, not readmitted since"},
             "by_kind": {
               "type": "object",
               "additionalProperties": {
@@ -313,7 +314,7 @@
             "pre_restore_truncated": {"type": "integer"},
             "append_journals": {"$ref": "#/$defs/file_rows"},
             "append_journals_truncated": {"type": "integer"},
-            "salvage": {"$ref": "#/$defs/file_rows"},
+            "salvage": {"$ref": "#/$defs/salvage_rows"},
             "salvage_truncated": {"type": "integer"}
           }
         }
@@ -443,6 +444,24 @@
           "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]},
           "size": {"type": "integer"},
           "mtime": {"type": "number"}
+        }
+      }
+    },
+    "salvage_rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "day", "size", "mtime", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]},
+          "size": {"type": "integer"},
+          "mtime": {"type": "number"},
+          "status": {
+            "description": "status of the <day>.<cut>.json salvage manifest; null when absent (orphan tail)",
+            "oneOf": [{"type": "string"}, {"type": "null"}]
+          }
         }
       }
     },

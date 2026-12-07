@@ -1076,14 +1076,18 @@ def check_broker_consumers(ctx: ListendContext) -> list[Finding]:
 def check_broker_unconsumed(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-BROKER-UNCONSUMED``: no queue fills with nobody consuming.
 
-  Every calibrated site but one had ``<queue>_measure`` quorum queues with
-  363-991 ready messages and no consumer.
+  The monitor measurement harness publishes to ``CAMPAIGN_QUEUE_SUFFIX``
+  queues during a leg and drains them after it, so one leg's messages
+  are expected there; every calibrated site but one had such queues left
+  by killed harness runs with 363-991 ready messages and no consumer.
 
   Args:
     ctx (ListendContext): Tier inputs.
 
   Returns:
-    list[Finding]: Fail on any queue with ready > 0 and 0 consumers.
+    list[Finding]: Fail on any other queue with ready > 0 and 0
+    consumers; else warn when a campaign queue holds more than
+    ``CAMPAIGN_QUEUE_READY_WARN`` ready, info at or below it.
 
   Examples:
     >>> check_broker_unconsumed(ListendContext("t0", [], None, 0.0, 1.0))[
@@ -1101,9 +1105,11 @@ def check_broker_unconsumed(ctx: ListendContext) -> list[Finding]:
         f"rabbitmq list_queues {status}: {ctx.rabbitmq.get('reason')}",
       )
     ]
-  names = ctx.rabbitmq.get("ready_without_consumers") or []
+  rows = {q["name"]: q["messages_ready"] for q in ctx.rabbitmq["queues"]}
+  campaign, names = [], []
+  for n in ctx.rabbitmq.get("ready_without_consumers") or []:
+    (campaign if n.endswith(C.CAMPAIGN_QUEUE_SUFFIX) else names).append(n)
   if names:
-    rows = {q["name"]: q["messages_ready"] for q in ctx.rabbitmq["queues"]}
     return [
       finding(
         cid,
@@ -1111,10 +1117,34 @@ def check_broker_unconsumed(ctx: ListendContext) -> list[Finding]:
         f"{len(names)} queues hold ready messages with no consumer: "
         + ", ".join(f"{n} ready={rows.get(n, '?')}" for n in names[:10]),
         expected="every queue with ready messages has a consumer",
-        actual=list(names),
+        actual=names,
       )
     ]
-  return [finding(cid, "info", "every queue with ready messages is consumed")]
+  if not campaign:
+    return [finding(cid, "info", "every queue with ready messages is consumed")]
+  ready = ", ".join(f"{n} ready={rows.get(n, '?')}" for n in campaign[:10])
+  over = [n for n in campaign if rows.get(n, 0) > C.CAMPAIGN_QUEUE_READY_WARN]
+  if over:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"{len(over)} measurement campaign queues hold more than"
+        f" {C.CAMPAIGN_QUEUE_READY_WARN} ready messages (a killed harness"
+        f" run leaves them undrained): {ready}",
+        expected=f"<= {C.CAMPAIGN_QUEUE_READY_WARN} ready per campaign queue",
+        actual=over,
+      )
+    ]
+  return [
+    finding(
+      cid,
+      "info",
+      f"only measurement campaign queues are unconsumed (the harness drains"
+      f" them after each leg): {ready}",
+      actual=campaign,
+    )
+  ]
 
 
 def check_consume_progress(ctx: ListendContext) -> list[Finding]:
@@ -2189,14 +2219,19 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-AMQP-ERRORS``: broker connect and consume errors.
 
   The capture saw 448 and 64 connect errors in two boot windows and 7284
-  ``Error while consuming`` lines in 25 h at one site; the others none.
+  ``Error while consuming`` lines in 25 h at one site. hpcperfstats03
+  logged one connect error per consumer (16) while the broker was not yet
+  accepting, then ``boot_ready consuming=16/16``: that boot race is
+  reported as ``boot_connect_errors`` and does not fail; a partial
+  ``consuming=`` is ``LISTEND-BOOT-READY``'s fail and keeps failing here.
 
   Args:
     ctx (ListendContext): Tier inputs.
 
   Returns:
     list[Finding]: Fail on any ``Error establishing RabbitMQ connection``
-    or on consume / 541 / peer-reset lines above
+    except those at or before a ``boot_ready`` with every consumer
+    consuming, or on consume / 541 / peer-reset lines above
     ``CONSUME_ERRORS_FAIL_PER_H``; warn on fewer.
 
   Examples:
@@ -2205,6 +2240,11 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   """
   cid = "LISTEND-AMQP-ERRORS"
   connect = ctx.with_sig("CONNECT-ERROR")
+  boot = ctx.boot_record
+  consuming = boot.tokens.get("consuming") if boot else None
+  have, _, want = (consuming or "").partition("/")
+  boot_race = [r for r in connect if have and have == want and r.ts <= boot.ts]
+  connect = [r for r in connect if r.ts > boot.ts] if boot_race else connect
   consume = [
     *ctx.with_sig("CONSUME-ERROR"),
     *ctx.with_sig("QUORUM-541"),
@@ -2213,6 +2253,7 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   rate = len(consume) / _hours(ctx)
   actual = {
     "connect_errors": len(connect),
+    "boot_connect_errors": len(boot_race),
     "consume_errors": len(consume),
     "consume_per_h": round(rate, 2),
   }
@@ -2236,6 +2277,17 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
     ]
   if consume:
     return [finding(cid, "warn", msg, actual=actual, evidence=consume)]
+  if boot_race:
+    return [
+      finding(
+        cid,
+        "info",
+        f"{len(boot_race)} 'Error establishing RabbitMQ connection' before"
+        f" boot_ready consuming={have}/{want} (boot race), none after",
+        actual=actual,
+        evidence=[*boot_race[:3], boot],
+      )
+    ]
   return [finding(cid, "info", "no AMQP connect or consume errors")]
 
 

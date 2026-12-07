@@ -199,3 +199,33 @@ def test_mark_jids_metrics_dirty_widened_against_real_rows():
     assert stamped == {"bf-old-never", "bf-young-done"}
   finally:
     job_data.objects.filter(jid__startswith="bf-").delete()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_mark_jids_metrics_dirty_skips_short_jobs_against_real_rows():
+  """PostgreSQL: runtime below METRICS_MIN_RUNTIME_S is never stamped (the
+  listing never consumes it); NULL runtime and the minimum itself are."""
+  from hpcperfstats.site.lib.machine import cache_utils
+  from hpcperfstats.site.lib.machine.models import job_data
+
+  old = timezone.now() - timedelta(days=20)
+  floor = float(cache_utils.METRICS_MIN_RUNTIME_S)
+  short = _job("bf-short", old)
+  at_floor = _job("bf-floor", old)
+  no_rt = _job("bf-nort", old)
+  job_data.objects.filter(jid=short.jid).update(runtime=floor - 1)
+  job_data.objects.filter(jid=at_floor.jid).update(runtime=floor)
+  job_data.objects.filter(jid=no_rt.jid).update(runtime=None)
+  try:
+    assert (
+      cache_utils.mark_jids_metrics_dirty([short.jid, at_floor.jid, no_rt.jid])
+      == 2
+    )
+    stamped = set(
+      job_data.objects.filter(
+        jid__startswith="bf-", metrics_dirty_at__isnull=False
+      ).values_list("jid", flat=True)
+    )
+    assert stamped == {"bf-floor", "bf-nort"}
+  finally:
+    job_data.objects.filter(jid__startswith="bf-").delete()

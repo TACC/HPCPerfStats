@@ -7578,16 +7578,32 @@ def salvage_truncated_tar_prefix(
 def remove_salvage_backups_after_parity(
   tar_path: str,
   log_fn: Any = log_print,
+  *,
+  verified_tar_mtime_ns: int | None = None,
 ) -> int:
   """
   Delete committed salvage backups once the day's zst passed parity.
 
+  A ``<day>.<cut>.tail`` with no ``.json`` is an orphan and is removed too:
+  ``salvage_truncated_tar_prefix`` writes the manifest (fsync + replace)
+  before it cuts the tar, and the cleanup below removes a tail before its
+  manifest, so a tail without a manifest means the cut never ran and the tar
+  (or the parity-proven zst) still holds every byte of it. It is removed only
+  under a non-blocking tar write lock, which a running salvage holds from the
+  backup copy through the manifest commit; a contended lock keeps it for the
+  next call.
+
   Args:
     tar_path (str): Daily tar.
     log_fn (Any): Logger callable.
+    verified_tar_mtime_ns (int | None): Tar ``mtime_ns`` recorded at the
+      verify that parity later proved. When set, a manifest written after it
+      is kept: that salvage changed the tar after the proof. None means
+      parity was just proven on the current tar.
 
   Returns:
-    int: Backups removed (``restore_failed`` ones are always kept).
+    int: Backups removed, orphan tails included (``restore_failed`` and
+    uncommitted ``backed_up`` ones are always kept).
 
   Examples:
     >>> remove_salvage_backups_after_parity("/nonexistent/2026-01-01.tar")
@@ -7615,6 +7631,9 @@ def remove_salvage_backups_after_parity(
       "salvaged",
       "restored",
       "aborted_unchanged",
+    ) or (
+      verified_tar_mtime_ns is not None
+      and float(manifest.get("written_at") or 0) * 1e9 > verified_tar_mtime_ns
     ):
       continue
     with contextlib.suppress(OSError):
@@ -7624,6 +7643,19 @@ def remove_salvage_backups_after_parity(
     removed += 1
     if log_fn:
       log_fn(f"Removed tar salvage backup after parity: {name}", flush=True)
+  tails = [n for n in names if n.startswith(day + ".") and n.endswith(".tail")]
+  if not tails:
+    return removed
+  with contextlib.suppress(TimeoutError, OSError):
+    with file_write_lock(tar_path, timeout_seconds=0):
+      recover_interrupted_append(tar_path, log_fn=log_fn)
+      for name in tails:
+        tail = os.path.join(folder, name)
+        if os.path.exists(tail) and not os.path.exists(tail[:-5] + ".json"):
+          os.remove(tail)
+          removed += 1
+          if log_fn:
+            log_fn(f"Removed orphan tar salvage tail: {name}", flush=True)
   return removed
 
 

@@ -237,6 +237,20 @@ SIGNATURES: tuple[Signature, ...] = (
     " err=TimeoutError: 'lock' (no census row; retried)",
   ),
   line(
+    "SEAL-GUARD-MERGE",
+    "other",
+    "seal guard: tar lacks existing zst members",
+    f"{SD}#seal-guard-merge",
+    regex=(
+      r"seal guard: tar lacks existing zst members"
+      r" missing_members=(?P<missing>\d+) .*zst=\S*/"
+      rf"{_DAY}\.tar\.zst -> reconcile_merge"
+    ),
+    example="WARNING seal guard: tar lacks existing zst members"
+    " missing_members=3 sample=h1/1767225600 zst=/d/2026-11-01.tar.zst"
+    " -> reconcile_merge",
+  ),
+  line(
     "LEGACY-GZ-KEPT",
     "error",
     "legacy gz kept gz=",

@@ -27,6 +27,11 @@ import pytest
 from hpcperfstats.tests.sync_smoke_import import CHECKOUT_ROOT, HARNESS_PARENT
 from hpcperfstats.tests.test_smoke_collector_base import bundle_source
 
+# isort: off
+# metrics_smoke resolves only after sync_smoke_import put it on sys.path.
+from metrics_smoke import components as C
+# isort: on
+
 COLLECTOR_PATH = HARNESS_PARENT / "metrics_smoke" / "collect_facts.py"
 SCHEMA = json.loads(
   (HARNESS_PARENT / "metrics_smoke" / "facts_schema.json").read_text()
@@ -89,7 +94,7 @@ def _rows() -> dict[str, list[dict]]:
         "most_common_freqs": [0.05, 0.01],
       }
     ],
-    "failed_final": [{"n_rows": 4, "n_jobs": 1}],
+    "failed_final": [{"n_jobs": 1}],
     "partial_final": [{"fresh_window": 12, "backfill_before_quiescence": 0}],
     "artifacts": [
       {
@@ -163,7 +168,7 @@ def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
     "oldest": "2026-10-31T03:00:00+00:00",
   }
   assert doc["backfill"]["estimate"]["most_common_freqs"] == [0.05, 0.01]
-  assert doc["failed_final"] == {"n_rows": 4, "n_jobs": 1}
+  assert doc["failed_final"] == {"n_jobs": 1}
   assert doc["partial_final"]["backfill_before_quiescence"] == 0
   assert doc["artifacts"]["done_with_plot"] == 1800
   assert doc["backfill_cursor"]["value"]["jid"] == "9"
@@ -186,17 +191,92 @@ def test_template_params_carry_windows_contract_cap_and_marker(ns) -> None:
   _doc, session = _document(ns)
   params = {q["template"]: q["params"] for q in session.executed}
   windows = ns["compute_windows"](NOW, TODAY, 7.0)
+  floor = ns["MIN_RUNTIME_S"]
   assert params["fresh_coverage"] == {
     "contract": 19,
     "start": windows["coverage_start"],
     "end": windows["coverage_end"],
+    "min_runtime": floor,
   }
-  assert params["backfill_null"] == {"cap": ns["BACKFILL_COUNT_CAP"]}
+  assert params["backfill_null"] == {
+    "cap": ns["BACKFILL_COUNT_CAP"],
+    "min_runtime": floor,
+  }
   assert params["failed_final"]["reason"] == (
     "Metrics computation failed repeatedly"
   )
   assert params["partial_final"]["cutoff"] == windows["quiescence_cutoff"]
   assert params["backfill_cursor"] == {"key": "backfill_cursor"}
+
+
+MIN_RUNTIME_SQL = "(runtime IS NULL OR runtime >= %(min_runtime)s)"
+MIN_RUNTIME_TEMPLATES = (
+  "fresh_coverage",
+  "backfill_null",
+  "backfill_below_contract",
+  "backfill_dirty",
+  "artifacts",
+)
+
+
+def _params(ns) -> dict[str, dict[str, Any]]:
+  """Template name to the params the healthy document bound it with."""
+  _doc, session = _document(ns)
+  return {q["template"]: q["params"] for q in session.executed}
+
+
+def test_fresh_coverage_sql_excludes_jobs_below_min_runtime(ns) -> None:
+  """update_metrics never computes a job shorter than the runtime floor."""
+  assert f"AND {MIN_RUNTIME_SQL}" in ns["FRESH_COVERAGE_SQL"]
+  assert _params(ns)["fresh_coverage"]["min_runtime"] == ns["MIN_RUNTIME_S"]
+
+
+@pytest.mark.parametrize("name", MIN_RUNTIME_TEMPLATES[1:])
+def test_backfill_and_artifact_sql_exclude_jobs_below_min_runtime(
+  ns, name
+) -> None:
+  """Each count the product filters by runtime filters the same way."""
+  sql = ns["TEMPLATES"][name][0]
+  aliased = MIN_RUNTIME_SQL.replace("runtime ", "j.runtime ")
+  assert MIN_RUNTIME_SQL in sql or aliased in sql, sql
+  assert _params(ns)[name]["min_runtime"] == ns["MIN_RUNTIME_S"]
+
+
+def test_templates_without_the_runtime_floor_take_no_floor_param(ns) -> None:
+  _doc, session = _document(ns)
+  for q in session.executed:
+    if q["template"] not in MIN_RUNTIME_TEMPLATES:
+      assert "min_runtime" not in q["params"], q["template"]
+      assert "%(min_runtime)s" not in q["sql"], q["template"]
+
+
+def test_min_runtime_mirrors_the_components_constant(ns) -> None:
+  assert ns["MIN_RUNTIME_S"] == C.METRICS_MIN_RUNTIME_S
+
+
+def test_below_contract_sql_is_bounded_on_the_version_index(ns) -> None:
+  """The ordered, non-NULL range keeps the plan on the version index."""
+  sql = ns["BACKFILL_BELOW_CONTRACT_SQL"]
+  assert (
+    "WHERE metrics_version IS NOT NULL AND metrics_version < %(contract)s"
+    in sql
+  )
+  assert "ORDER BY metrics_version, end_time LIMIT %(cap)s) AS capped" in sql
+  assert ns["TEMPLATES"]["backfill_below_contract"][1] == (
+    "job_data_metrics_version_idx"
+  )
+
+
+def test_failed_final_sql_is_driven_from_the_job_window(ns) -> None:
+  """One EXISTS probe per window job, not a jid IN list over metrics_data."""
+  sql = ns["FAILED_FINAL_SQL"]
+  assert sql.startswith("SELECT count(*) AS n_jobs FROM job_data j WHERE ")
+  assert "j.end_time >= %(start)s AND j.end_time < %(end)s" in sql
+  assert (
+    "EXISTS (SELECT 1 FROM metrics_data md WHERE md.jid = j.jid"
+    " AND md.no_data_reason = %(reason)s)"
+  ) in sql
+  assert "n_rows" not in sql and " IN (" not in sql
 
 
 def test_compute_windows_bounds(ns) -> None:

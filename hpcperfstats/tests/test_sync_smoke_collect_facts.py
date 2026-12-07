@@ -325,6 +325,7 @@ def test_counts_from_temp_tree(tmp_path):
   assert da["pre_restore"][0]["day"] == "2026-01-05"
   assert da["append_journals"][0]["name"] == "2026-11-29.tar.append_journal"
   assert da["salvage"][0]["name"] == "2026-01-06.512.tail"
+  assert da["salvage"][0]["status"] is None  # no manifest: orphan tail
   integ = facts["integrity"]
   assert (integ["rows"], integ["ok"], integ["failed"]) == (2, 1, 1)
   assert integ["operator_restore_needed"] == ["2025-12-31"]
@@ -360,6 +361,33 @@ def test_schema_validates_empty_and_unknown_dirs(tmp_path):
   assert no_ini["archive_dir"] is None
   assert no_ini["job_store"] == {"skipped": "archive_dir unknown"}
   assert no_ini["errors"][0]["section"] == "config"
+
+
+def test_dead_letters_count_only_overdue_live_entries(tmp_path):
+  """Cooldown, parked, readmitted and terminal entries are not overdue."""
+  archive, _daily = healthy_tree(tmp_path)
+  base = {"kind": "ingest", "reason": "x", "recorded_at": NOW - 900}
+  rows = [
+    {"identity": "/r/overdue", "readmit_at": NOW - 60},
+    {"identity": "/r/cooldown", "readmit_at": NOW + 600},
+    {
+      "identity": "/r/readmitted",
+      "readmit_at": NOW - 60,
+      "readmitted_at": NOW - 30,
+    },
+    {"identity": "/r/space", "readmit_at": NOW - 60, "space": True},
+    {"identity": "/r/owner", "readmit_at": NOW - 60, "owner_day": "d"},
+    {"identity": "/r/terminal", "readmit_at": NOW - 60, "terminal": True},
+    {"identity": "/r/legacy"},
+  ]
+  write_json(
+    archive / ".sync_timedb_queue_dead_letter.json",
+    {"entries": [dict(base, **r) for r in rows]},
+  )
+  facts = collect_tree(tmp_path)
+  jsonschema.validate(facts, SCHEMA)
+  dl = facts["dead_letters"]
+  assert (dl["live"], dl["terminal"], dl["overdue"]) == (6, 1, 1)
 
 
 def test_schema_validates_corrupt_sidecars(tmp_path):

@@ -65,6 +65,7 @@ Attributes:
   MEMBERS_SUBDIR (str): Archive members store directory.
   INTEGRITY_BASENAME (str): Sealed integrity census basename.
   SALVAGE_DIRNAME (str): Tar salvage backup directory (daily dir).
+  SALVAGE_MANIFEST_MAX_BYTES (int): Byte cap for one salvage manifest read.
   JOURNAL_SUFFIX (str): Clone-append journal suffix.
   DECOMP_TMP_SUFFIX (str): Restore temp suffix (``<day>.tar.decomp.tmp``).
   PRE_RESTORE_INFIX (str): Corrupt-tar safety copy infix.
@@ -110,6 +111,7 @@ MANIFEST_SUBDIR = ".sync_timedb_day_raw_removal"
 MEMBERS_SUBDIR = ".sync_timedb_archive_members"
 INTEGRITY_BASENAME = ".sync_timedb_sealed_integrity.json"
 SALVAGE_DIRNAME = ".sync_timedb_tar_salvage"
+SALVAGE_MANIFEST_MAX_BYTES = 64 * 1024
 JOURNAL_SUFFIX = ".append_journal"
 DECOMP_TMP_SUFFIX = ".decomp.tmp"
 PRE_RESTORE_INFIX = ".pre-restore."
@@ -543,20 +545,27 @@ def collect_job_store(archive_dir: str | None, cap: int, now: float) -> dict:
   }
 
 
-def collect_dead_letters(archive_dir: str | None) -> dict:
+def collect_dead_letters(archive_dir: str | None, now: float) -> dict:
   """Count queue dead letters by kind, live versus terminal.
+
+  ``overdue`` counts live entries the readmit pass owes now: not terminal,
+  not parked (``space`` or ``owner_day``), ``readmit_at <= now`` and not
+  readmitted since (``readmitted_at < readmit_at``); an entry with no
+  ``readmit_at`` (legacy) is not counted.
 
   Args:
     archive_dir (str | None): Archive directory.
+    now (float): Collection time (Unix seconds).
 
   Returns:
     dict: ``present``, ``total``, ``live``, ``terminal``, ``space``,
-    ``by_kind`` (kind to ``{"live", "terminal"}``), ``terminal_entries``
+    ``overdue``, ``by_kind`` (kind to ``{"live", "terminal"}``),
+    ``terminal_entries``
     (first ``LIST_CAP``: kind, identity, reason, recorded_at, cycle),
     ``terminal_truncated``; or ``skipped``.
 
   Examples:
-    >>> collect_dead_letters(None)
+    >>> collect_dead_letters(None, 0.0)
     {'skipped': 'archive_dir unknown'}
   """
   if not archive_dir:
@@ -568,6 +577,7 @@ def collect_dead_letters(archive_dir: str | None) -> dict:
     "live": 0,
     "terminal": 0,
     "space": 0,
+    "overdue": 0,
     "by_kind": {},
     "terminal_entries": [],
     "terminal_truncated": 0,
@@ -606,6 +616,15 @@ def collect_dead_letters(archive_dir: str | None) -> dict:
     else:
       out["live"] += 1
       bucket["live"] += 1
+      readmit_at = _float_or_none(e.get("readmit_at"))
+      if (
+        readmit_at is not None
+        and readmit_at <= now
+        and not e.get("space")
+        and not e.get("owner_day")
+        and (_float_or_none(e.get("readmitted_at")) or 0.0) < readmit_at
+      ):
+        out["overdue"] += 1
   out["by_kind"] = by_kind
   out["terminal_entries"], out["terminal_truncated"] = _capped(terminal_items)
   return out
@@ -994,7 +1013,8 @@ def collect_daily_archive(daily_dir: str | None) -> dict:
   """Count daily archive files and list scratch / safety leftovers.
 
   One ``os.scandir`` of the daily directory plus one of its salvage
-  directory; member contents are never read.
+  directory (each salvage manifest is read, capped); member contents are
+  never read.
 
   Args:
     daily_dir (str | None): Daily archive directory.
@@ -1004,7 +1024,9 @@ def collect_daily_archive(daily_dir: str | None) -> dict:
     ``open_tar`` (tar without zst), ``dual_tar_zst``, and the uncapped day
     lists ``dual_days``, ``zst_days`` and ``days_open``; ``decomp_tmp``,
     ``pre_restore``, ``append_journals``, ``salvage`` (file rows, capped,
-    each with a ``*_truncated`` count); or ``skipped``.
+    each with a ``*_truncated`` count; a salvage row adds ``status``, the
+    ``status`` of its ``<day>.<cut>.json`` manifest, None when absent); or
+    ``skipped``.
 
   Examples:
     >>> collect_daily_archive(None)
@@ -1045,8 +1067,14 @@ def collect_daily_archive(daily_dir: str | None) -> dict:
     salvage = os.path.join(daily_dir, SALVAGE_DIRNAME)
     if os.path.isdir(salvage):
       with os.scandir(salvage) as it:
-        for entry in it:
-          lists["salvage"].append(_file_row(entry))
+        rows = [_file_row(entry) for entry in it]
+      for row in rows:
+        stem = row["name"].rsplit(".", 1)[0]
+        doc, _reason = _load_json_capped(
+          os.path.join(salvage, stem + ".json"), SALVAGE_MANIFEST_MAX_BYTES
+        )
+        row["status"] = doc.get("status") if isinstance(doc, dict) else None
+        lists["salvage"].append(row)
   dual = sorted(tars & zsts)
   out.update(
     {
@@ -1501,7 +1529,9 @@ def collect(argv: list[str] | None = None) -> dict:
     "job_store": col.guard(
       "job_store", collect_job_store, archive, args.job_store_max_bytes, now
     ),
-    "dead_letters": col.guard("dead_letters", collect_dead_letters, archive),
+    "dead_letters": col.guard(
+      "dead_letters", collect_dead_letters, archive, now
+    ),
     "manifests": col.guard("manifests", collect_manifests, archive),
     "members_shards": col.guard(
       "members_shards", collect_members_shards, archive

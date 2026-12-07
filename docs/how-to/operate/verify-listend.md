@@ -130,6 +130,7 @@ Expect one `listend census` line a minute with `consuming=k/n` where `k` equals 
 
 - `LISTEND-HARNESS-FACTS` (exit 3): the facts collection in `pipeline` failed or timed out; the wrapper's `WARN facts collection` line names it.
 - `LISTEND-BROKER-*` findings `skipped` with `rabbitmq list_queues error`: `rabbitmqctl list_queues` failed (`rabbitmq_queues.rc` holds its exit status); check the broker ([Recover RabbitMQ](recover-rabbitmq.md)).
+- `LISTEND-BROKER-UNCONSUMED` warn on a `<QUEUE>_measure` queue: a monitor measurement harness run published to it and stopped before it drained and deleted the queue; rerun the harness restore step or delete the queue.
 - `LISTEND-VALKEY-FACTS` skipped with `valkey location is not a unix socket`: the collector reads Valkey only over its unix socket.
 - `LISTEND-RESTARTED-BETWEEN-TIERS`: the pipeline restarted between tiers; a restart after a clean exit is a warn, any other restart fails.
 - `LISTEND-HARNESS-BUSY` (exit 3): another smoke run still held the shared smoke lock after the wait; let it finish and rerun the tier.

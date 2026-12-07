@@ -9181,6 +9181,55 @@ def test_salvage_backup_kept_until_post_seal_parity(tmp_path):
   assert not os.path.isfile(res.backup_path)
 
 
+def test_remove_salvage_backups_drops_orphan_tail_without_manifest(tmp_path):
+  """A crash before the manifest write leaves a ``.tail`` no cleanup read."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_p, _ = _truncated_day(tmp_path)
+  res = helpers.salvage_truncated_tar_prefix(tar_p, log_fn=None)
+  os.remove(res.backup_path[:-5] + ".json")
+  other_day = Path(res.backup_path).with_name("2026-10-15.512.tail")
+  other_day.write_bytes(b"other day")
+  assert helpers.remove_salvage_backups_after_parity(tar_p, log_fn=None) == 1
+  assert not os.path.isfile(res.backup_path)
+  assert other_day.is_file()
+
+
+def test_remove_salvage_backups_keeps_failed_and_uncommitted(tmp_path):
+  """``restore_failed`` and ``backed_up`` backups may be the only copy."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_p, _ = _truncated_day(tmp_path)
+  res = helpers.salvage_truncated_tar_prefix(tar_p, log_fn=None)
+  mpath = Path(res.backup_path[:-5] + ".json")
+  for status in ("restore_failed", "backed_up"):
+    manifest = json.loads(mpath.read_text())
+    manifest["status"] = status
+    mpath.write_text(json.dumps(manifest))
+    assert helpers.remove_salvage_backups_after_parity(tar_p, log_fn=None) == 0
+    assert os.path.isfile(res.backup_path) and mpath.is_file()
+
+
+def test_remove_salvage_backups_keeps_manifest_newer_than_verified_tar(
+  tmp_path,
+):
+  """A salvage committed after the verified tar state is not covered."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_p, _ = _truncated_day(tmp_path)
+  res = helpers.salvage_truncated_tar_prefix(tar_p, log_fn=None)
+  mpath = Path(res.backup_path[:-5] + ".json")
+  written_ns = int(json.loads(mpath.read_text())["written_at"] * 1e9)
+  kept = helpers.remove_salvage_backups_after_parity(
+    tar_p, log_fn=None, verified_tar_mtime_ns=written_ns - 1
+  )
+  assert kept == 0 and os.path.isfile(res.backup_path)
+  removed = helpers.remove_salvage_backups_after_parity(
+    tar_p, log_fn=None, verified_tar_mtime_ns=written_ns + 10**9
+  )
+  assert removed == 1 and not os.path.isfile(res.backup_path)
+
+
 def test_boot_repair_salvages_truncated_tail(tmp_path):
   """DE-23: a crash after the cut is committed (or undone) on the next touch."""
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers

@@ -358,16 +358,33 @@ def test_hot_band():
 
 def test_archive_drain():
   cid = "SYNC-ARCHIVE-DRAIN"
-  prev = prev_summary(last_status={"tokens": {"open_tar": "10"}})
+  prev = prev_summary(last_status={"tokens": {"days_age_eligible": "10"}})
   kw = {"tier": "t1", "prev_summary": prev}
-  assert sev(run(cid, make_ctx([status(1, open_tar=7)], **kw))) == {"info"}
-  assert sev(run(cid, make_ctx([status(1, open_tar=12)], **kw))) == {"warn"}
-  assert sev(run(cid, make_ctx([status(1, open_tar=0)], **kw))) == {"n/a"}
-  # Falls back to facts daily_archive open_tar vs the previous tier's facts.
-  flat = make_ctx(tier="t1", facts=daily(5), prev_facts=daily(5))
+  down = [status(1, open_tar=20, days_age_eligible=7)]
+  assert sev(run(cid, make_ctx(down, **kw))) == {"info"}
+  up = [status(1, open_tar=20, days_age_eligible=12)]
+  assert sev(run(cid, make_ctx(up, **kw))) == {"warn"}
+  # Falls back to facts days_open past min_age_h vs the previous facts.
+  old = ["2026-10-01", "2026-10-02"]
+  flat = make_ctx(tier="t1", facts=daily(2, old), prev_facts=daily(2, old))
   assert sev(run(cid, flat)) == {"warn"}
-  assert sev(run(cid, make_ctx(tier="t1", facts=daily(5)))) == {"skipped"}
+  fell = make_ctx(tier="t1", facts=daily(1, old[1:]), prev_facts=daily(2, old))
+  assert sev(run(cid, fell)) == {"info"}
+  only_now = make_ctx(tier="t1", facts=daily(2, old))
+  assert sev(run(cid, only_now)) == {"skipped"}
   assert sev(run(cid, make_ctx(tier="t1"))) == {"skipped"}
+
+
+def test_archive_drain_ignores_days_younger_than_min_age():
+  """Open tars of days younger than min_age_h cannot close yet: n/a."""
+  cid = "SYNC-ARCHIVE-DRAIN"
+  prev = prev_summary(last_status={"tokens": {"open_tar": "3"}})
+  young = [status(1, open_tar=5, days_age_eligible=0)]
+  ctx = make_ctx(young, tier="t1", prev_summary=prev)
+  assert sev(run(cid, ctx)) == {"n/a"}
+  today = ["2026-12-01"]
+  facts = make_ctx(tier="t1", facts=daily(1, today), prev_facts=daily(0, []))
+  assert sev(run(cid, facts)) == {"n/a"}
 
 
 def test_gate_drain():
@@ -558,25 +575,28 @@ def test_queue_not_draining():
     "prev_summary": prev_summary(last_census={"tokens": tokens}),
   }
   falling = [census(1, populate_q="2/1", sealed_map_q=0, dead_letter="1/0")]
-  assert sev(run(cid, make_ctx(falling, **kw))) == {"info"}
+  out = run(cid, make_ctx(falling, **kw))
+  assert sev(out, "SYNC-QUEUE-NOT-DRAINING-POPULATE") == {"info"}
+  assert sev(out, "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP") == {"info"}
+  # Without facts the census dead_letter= live count is not graded.
+  assert sev(out, "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER") == {"n/a"}
   rising = [census(1, populate_q="12/1", sealed_map_q=4, dead_letter="5/0")]
   out = run(cid, make_ctx(rising, **kw))
   assert {f.id for f in out if f.severity == "warn"} == {
     "SYNC-QUEUE-NOT-DRAINING-POPULATE",
     "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP",
-    "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER",
   }
   # Skipped with one census and no previous tier.
   only = make_ctx([census(1, populate_q="2/0")], tier="t1")
   assert sev(run(cid, only), "SYNC-QUEUE-NOT-DRAINING-POPULATE") == {"skipped"}
-  # Falls back to facts for dead_letters; populate and sealed map n/a.
+  # Dead letters grade on the facts overdue count; populate and sealed n/a.
   out = run(
     cid,
     make_ctx(
       [census(1)],
       tier="t1",
-      facts={"dead_letters": {"live": 4}},
-      prev_facts={"dead_letters": {"live": 4}},
+      facts={"dead_letters": {"live": 4, "overdue": 4}},
+      prev_facts={"dead_letters": {"live": 4, "overdue": 4}},
     ),
   )
   assert {f.id: f.severity for f in out} == {
@@ -584,10 +604,36 @@ def test_queue_not_draining():
     "SYNC-QUEUE-NOT-DRAINING-SEALED-MAP": "n/a",
     "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER": "warn",
   }
-  out = run(
-    cid, make_ctx([census(1)], tier="t1", facts={"dead_letters": {"live": 4}})
-  )
+  facts = {"dead_letters": {"live": 4, "overdue": 4}}
+  out = run(cid, make_ctx([census(1)], tier="t1", facts=facts))
   assert sev(out, "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER") == {"skipped"}
+
+
+def test_queue_not_draining_dead_letter_in_cooldown_is_info():
+  """Live entries waiting out readmit_at (or parked) are not a stall."""
+  cid = "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER"
+  cooling = {"dead_letters": {"live": 40, "overdue": 0}}
+  ctx = make_ctx(
+    [census(1, dead_letter="40/2")],
+    tier="t1",
+    facts=cooling,
+    prev_facts={"dead_letters": {"live": 30, "overdue": 0}},
+    prev_summary=prev_summary(last_census={"tokens": {"dead_letter": "30/2"}}),
+  )
+  assert sev(run("SYNC-QUEUE-NOT-DRAINING", ctx), cid) == {"info"}
+
+
+def test_queue_not_draining_dead_letter_overdue_warns_until_falling():
+  cid = "SYNC-QUEUE-NOT-DRAINING-DEAD-LETTER"
+  prev = {"dead_letters": {"live": 9, "overdue": 3}}
+  for overdue, expected in ((3, "warn"), (5, "warn"), (1, "info")):
+    ctx = make_ctx(
+      [census(1, dead_letter="9/0")],
+      tier="t1",
+      facts={"dead_letters": {"live": 9, "overdue": overdue}},
+      prev_facts=prev,
+    )
+    assert sev(run("SYNC-QUEUE-NOT-DRAINING", ctx), cid) == {expected}
 
 
 def test_persist():
@@ -1204,3 +1250,48 @@ def test_status_and_census_intervals_mirror_the_code():
 
   assert progress.PROGRESS_REPORT_INTERVAL_S == C.STATUS_INTERVAL_S
   assert qo.CENSUS_LOG_INTERVAL_S == C.CENSUS_INTERVAL_S
+
+
+SEAL_GUARD = (
+  "WARNING seal guard: tar lacks existing zst members missing_members=3"
+  " sample=h1/1767225600 zst=/d/2026-11-01.tar.zst -> reconcile_merge"
+)
+
+
+def test_seal_guard_merge_followed_by_reconcile_ok_is_info():
+  cid = "SYNC-SEAL-GUARD-MERGE"
+  ok = [
+    line(1, "day-close", SEAL_GUARD),
+    line(
+      60,
+      "day-close",
+      "queue_orchestrator day_close stage_exit day=2026-11-01"
+      " stage=reconcile_merge result=ok",
+    ),
+  ]
+  out = run(cid, make_ctx(ok, tier="t1"))
+  assert sev(out) == {"info"}
+  # The guard line is graded here, not as a component WARN.
+  assert not [
+    f for f in run("SYNC-COMPONENT-ERROR", make_ctx(ok)) if f.severity != "info"
+  ]
+
+
+def test_seal_guard_merge_without_reconcile_ok_warns():
+  cid = "SYNC-SEAL-GUARD-MERGE"
+  other_day = line(
+    60,
+    "day-close",
+    "queue_orchestrator day_close stage_exit day=2026-11-02"
+    " stage=reconcile_merge result=ok",
+  )
+  yielded = line(
+    61,
+    "day-close",
+    "queue_orchestrator day_close stage_exit day=2026-11-01"
+    " stage=reconcile_merge result=yielded reason=seal_slot_busy",
+  )
+  bad = [line(1, "day-close", SEAL_GUARD), other_day, yielded]
+  out = run(cid, make_ctx(bad, tier="t1"))
+  assert sev(out) == {"warn"} and "2026-11-01" in out[0].message
+  assert sev(run(cid, make_ctx([census(1)], tier="t1"))) == {"n/a"}

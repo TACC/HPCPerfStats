@@ -9,11 +9,12 @@ their ``covers`` (``smoke_core.registry.attach_covers``); the coverage gate
 turns a component a run's selected checks should have evaluated but did
 not into ``METRICS-COVERAGE-<component>`` (harness layer, exit 3).
 
-``UPDATE_METRICS_THREAD_ROLES`` and ``UPDATE_METRICS_ACTION_REQUIRED_KINDS``
-mirror the constants in ``hpcperfstats/analysis/metrics/update_metrics.py``
-(that module needs Django, too heavy for the analyzer), and
-``RANK_PROGRESS_LOG_INTERVAL_S`` mirrors ``performance_rank_refresher``;
-the drift tests in ``hpcperfstats/tests/test_metrics_smoke_components.py``
+``UPDATE_METRICS_THREAD_ROLES``, ``UPDATE_METRICS_ACTION_REQUIRED_KINDS``
+and ``BACKFILL_DB_REFRESH_S`` mirror the constants in
+``hpcperfstats/analysis/metrics/update_metrics.py`` (that module needs
+Django, too heavy for the analyzer), ``RANK_PROGRESS_LOG_INTERVAL_S``
+mirrors ``performance_rank_refresher`` and ``METRICS_MIN_RUNTIME_S``
+mirrors ``site/lib/machine/cache_utils.py``; the drift tests in ``hpcperfstats/tests/test_metrics_smoke_components.py``
 compare them.
 
 Thresholds come from the calibration capture of hpcperfstats01-04
@@ -66,18 +67,33 @@ Attributes:
   ARTIFACT_WARN_PCT (float): Done jobs with plot and detail artifacts
     below this warns (the Q2 warn band).
   ARTIFACT_FAIL_PCT (float): Below this fails (the Q2 fail band).
+  METRICS_MIN_RUNTIME_S (int): Mirror of the update_metrics runtime
+    floor: a job with a known runtime below it is never computed, so its
+    version stays NULL and its dirty stamp never clears; the collector
+    leaves such jobs out of every count the product filters the same way.
+  BACKFILL_DB_REFRESH_S (float): Mirror of
+    ``update_metrics.BACKFILL_CENSUS_INTERVAL_S``: census
+    ``backfill_db(hourly)`` counts repeat between refreshes, so equal
+    counts are flat only across at least this span.
   DIRTY_OLDEST_FAIL_S (float): Oldest ``metrics_dirty_at`` stamp that
-    fails. The dirty pass runs first in every lane fill, so a stamp is
-    consumed within hours; the calibration sites held stamps 28-35 days
-    old (one day leaves no doubt).
+    fails. A stamp on a job update_metrics computes is consumed by the
+    fresh-window listing or by the backfill lane's dirty pass, which runs
+    first in every lane fill, so it clears within hours. Stamps on jobs
+    below ``METRICS_MIN_RUNTIME_S`` never clear and the collector does not
+    count them; the calibration sites held stamps 28-35 days old counted
+    with those short jobs included (one day leaves no doubt).
   COMPLETED_WINDOW (int): Census lines ``done`` must rise across while
-    jobs are ready.
-  QUARANTINE_RISING_LINES (int): Census lines in a row whose deferred
-    ``quar`` rises at each one before the readiness check warns.
-  PREWARM_KILL_FAIL (int): Killed prewarm workers in one window that fail
-    (any: hpcperfstats04 killed 33 in 25 h, none were expected).
-  FAILING_FAIL (int): Census ``fail=...failing:`` value that fails (any:
-    hpcperfstats04 held 31 failing jobs).
+    jobs are ready; also the census lines ``failing`` must stay above 0
+    for ``METRICS-FAILING`` to fail.
+  DEFERRED_RISING_LINES (int): Census lines in a row whose deferred queue
+    gauge ``q`` rises at each one before the readiness check warns
+    (``quar`` counts quarantines for the process life, so it only rises).
+  PREWARM_KILL_FAIL_JOBS (int): Distinct jobs with a killed prewarm worker
+    in one window that fail; fewer warn, and one job killed twice fails
+    (hpcperfstats04 killed 33 in 25 h).
+  FAILING_DAILY_FAIL (int): Census ``fail=...daily:`` value that fails: a
+    job that exhausted the backoff and retries daily (hpcperfstats04 held
+    31 failing jobs).
   GC_PAUSE_SHARE_WARN (float): Share of wall time in GC pauses that warns.
     The calibration pastes held no ``gc=`` values; 5 % is the share at
     which GC pauses alone cost a metrics thread one job in twenty.
@@ -130,11 +146,13 @@ Q2_WARN_PCT = 95.0
 Q2_FAIL_PCT = 80.0
 ARTIFACT_WARN_PCT = Q2_WARN_PCT
 ARTIFACT_FAIL_PCT = Q2_FAIL_PCT
+METRICS_MIN_RUNTIME_S = 300
+BACKFILL_DB_REFRESH_S = 3600.0
 DIRTY_OLDEST_FAIL_S = 86400.0
 COMPLETED_WINDOW = 5
-QUARANTINE_RISING_LINES = 5
-PREWARM_KILL_FAIL = 1
-FAILING_FAIL = 1
+DEFERRED_RISING_LINES = 5
+PREWARM_KILL_FAIL_JOBS = 3
+FAILING_DAILY_FAIL = 1
 GC_PAUSE_SHARE_WARN = 0.05
 RESTART_START_SLACK_S = 2.0
 

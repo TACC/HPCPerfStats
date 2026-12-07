@@ -36,6 +36,8 @@ Attributes:
   SITE_FRESHNESS_WINDOW_DAYS: Attribute.
   METRICS_FRESH_WINDOW_DAYS: update_metrics trailing window (days) used by
     the ingest dirty stamp; equals ``DEFAULT_METRICS_RANGE_DAYS``.
+  METRICS_MIN_RUNTIME_S: Shortest job runtime (seconds) update_metrics
+    lists; the dirty stamps and Admin Monitor Q2 use the same rule.
   SITE_NEWEST_END_META_TTL_SECONDS: Attribute.
   TIMEOUT_ADMIN_STATS: Attribute.
   TIMEOUT_ADMIN_INGEST_COVERAGE: Cache seconds for the ingest coverage
@@ -475,6 +477,10 @@ def warm_job_cache_entries(job_instances: Any, timeout: int) -> None:
 # ``update_metrics.DEFAULT_METRICS_RANGE_DAYS``; a drift test pins it).
 METRICS_FRESH_WINDOW_DAYS = 7
 
+# Shortest job runtime (seconds) update_metrics lists; shorter jobs are never
+# computed, so the dirty stamps and Admin Monitor Q2 skip them too.
+METRICS_MIN_RUNTIME_S = 300
+
 
 def mark_jids_metrics_dirty(jids: Any) -> int:
   """
@@ -486,9 +492,11 @@ def mark_jids_metrics_dirty(jids: Any) -> int:
   were persisted) because Phase A lists never-processed jobs there anyway.
   Older than the window every ended job is stamped, processed or not, so
   the archive backlog reaching a job that was never computed hands it to
-  the backfill lane's dirty pass. Running jobs are left alone and an
-  existing stamp is kept, so repeated chunks write once. update_metrics
-  clears the stamp when it persists metrics computed after it.
+  the backfill lane's dirty pass. Running jobs, jobs shorter than
+  ``METRICS_MIN_RUNTIME_S`` (never listed, so the stamp would never be
+  consumed; NULL runtime is stamped, as the listing keeps it) are left alone
+  and an existing stamp is kept, so repeated chunks write once.
+  update_metrics clears the stamp when it persists metrics computed after it.
 
   Args:
     jids (Any): Iterable of job ids from an ingest payload.
@@ -512,6 +520,7 @@ def mark_jids_metrics_dirty(jids: Any) -> int:
   window_start = now - timedelta(days=METRICS_FRESH_WINDOW_DAYS)
   return (
     _job_data_model.objects.filter(
+      ~Q(runtime__lt=METRICS_MIN_RUNTIME_S),
       jid__in=ids,
       end_time__lt=now,
       metrics_dirty_at__isnull=True,
@@ -536,7 +545,8 @@ def mark_overlapping_jobs_metrics_dirty(jids: Any) -> int:
   strictly overlap a newly ingested job back to update_metrics, which then
   recomputes it with that host strict. One ``UPDATE`` per 500 new jobs,
   driven from the new rows (primary key, then the ``host_list`` GIN index),
-  no ``host_data`` reads. An existing stamp is kept.
+  no ``host_data`` reads. An existing stamp is kept, and jobs shorter than
+  ``METRICS_MIN_RUNTIME_S`` are skipped (update_metrics never lists them).
 
   Args:
     jids (Any): Iterable of job ids inserted by accounting ingest.
@@ -569,6 +579,7 @@ def mark_overlapping_jobs_metrics_dirty(jids: Any) -> int:
     " WHERE n.jid = ANY(%s) AND o2.jid <> ALL(%s))"
     " AND o.metrics_distinct_time_count IS NOT NULL"
     " AND o.metrics_dirty_at IS NULL"
+    " AND (o.runtime IS NULL OR o.runtime >= %s)"
     f" AND NOT EXISTS (SELECT 1 FROM {at} AS a WHERE a.jid = o.jid)"
   )
   now = _tz.now()
@@ -576,7 +587,7 @@ def mark_overlapping_jobs_metrics_dirty(jids: Any) -> int:
   with connection.cursor() as cur:
     for i in range(0, len(ids), 500):
       batch = ids[i : i + 500]
-      cur.execute(sql, [now, batch, batch])
+      cur.execute(sql, [now, batch, batch, METRICS_MIN_RUNTIME_S])
       stamped += max(0, cur.rowcount)
   return stamped
 

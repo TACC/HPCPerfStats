@@ -905,3 +905,24 @@ def test_host_data_value_columns_are_double_precision():
     field = host_data._meta.get_field(name)
     assert type(field) is models.FloatField, name
     assert field.db_type(connection) == "double precision", name
+
+
+def test_0049_clears_dirty_stamps_on_jobs_below_min_runtime():
+  """0049: update_metrics never lists jobs shorter than
+  METRICS_MIN_RUNTIME_S, so their metrics_dirty_at stamps were never
+  consumed. One bounded UPDATE over the partial metrics_dirty index (only
+  stamped rows), NULL runtime kept, no-op reverse."""
+  from hpcperfstats.site.lib.machine.cache_utils import METRICS_MIN_RUNTIME_S
+
+  mod = _migration_module("0049_clear_short_job_metrics_dirty")
+  assert mod.Migration.dependencies == [
+    ("machine", "0048_job_data_performance_sort_rank")
+  ]
+  (op,) = mod.Migration.operations
+  assert isinstance(op, migrations.RunSQL)
+  assert op.sql == (
+    "UPDATE job_data SET metrics_dirty_at = NULL"
+    " WHERE metrics_dirty_at IS NOT NULL"
+    f" AND runtime < {METRICS_MIN_RUNTIME_S}"
+  )
+  assert op.reverse_sql == migrations.RunSQL.noop

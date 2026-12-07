@@ -24,6 +24,9 @@ Attributes:
   Q2_WARN_PCT (float): Q2 warn below this share.
   Q2_WINDOW_START_HOURS (int): Oldest job end age Q2 counts.
   Q2_WINDOW_END_HOURS (int): Youngest job end age Q2 counts.
+  Q2_MIN_RUNTIME_S (int): Shortest job runtime Q2 counts; mirrors
+    ``cache_utils.METRICS_MIN_RUNTIME_S`` (update_metrics never lists
+    shorter jobs, and the Admin Monitor Q2 leaves them out).
   Q3_WARN_PCT (float): Q3 warn below this share of the weekday median.
   Q3_BASELINE_WEEKS (int): Prior same-weekday days in the median.
   Q4_WARN_HOURS (float): Q4 warn above this age.
@@ -58,6 +61,7 @@ Q1_SKEW_MINUTES = 5
 Q2_WARN_PCT = 95.0
 Q2_WINDOW_START_HOURS = 26
 Q2_WINDOW_END_HOURS = 2
+Q2_MIN_RUNTIME_S = 300
 Q3_WARN_PCT = 30.0
 Q3_BASELINE_WEEKS = 8
 Q4_WARN_HOURS = 24.0
@@ -330,7 +334,11 @@ def compute_quality(
     (
       "Q2",
       "Q2_METRICS_COMPLETENESS",
-      {"start_hours": Q2_WINDOW_START_HOURS, "end_hours": Q2_WINDOW_END_HOURS},
+      {
+        "start_hours": Q2_WINDOW_START_HOURS,
+        "end_hours": Q2_WINDOW_END_HOURS,
+        "min_runtime": Q2_MIN_RUNTIME_S,
+      },
       lambda rows: q2(int(rows[0]["total"]), int(rows[0]["with_metrics"])),
     ),
     (

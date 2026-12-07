@@ -135,6 +135,9 @@ The once-a-minute `metrics census` line prints them grouped (`queue=`, `readines
 - The process exits with code 1 and supervisord restarts it: a stall exit fired (`stall_exit_triggered=1`); read `stall_reason` in the stall summary.
   Without a stall, the supervised default (no CLI dates) runs passes back to back in one process (`_run_continuous_scheduler`; idle `metrics_scheduler_pass_interval_s`, default 60 s) and refreshes `/pub/` EF artifacts on a background `_PublicEfRefresher` thread every `metrics_public_ef_interval_s` (default 3600 s).
   Explicit-date runs keep the single blocking pass followed by the 600 s sleep.
+- `run_with_db_retry: abandoned task after pool reset, not exiting: server closed the connection unexpectedly` after a stall reset: the reset socket-shut the backend of a task it abandoned, and only that task ended.
+  A real database outage logs `database unavailable, exiting` and exits with code 2.
+- `boot_ready ... previous_exit=drain_killed`: the previous process got SIGTERM, recorded `stopping` within `SHUTDOWN_POLL_S`, and supervisord killed it before the drain finished; `crashed` means it died without a SIGTERM (for example the OOM killer).
 
 ### Stall reasons
 

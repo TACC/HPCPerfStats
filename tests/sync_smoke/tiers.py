@@ -110,6 +110,7 @@ HANDLED_ELSEWHERE = frozenset(
   {
     "CODON-PARSE-FAILED",
     "ACTION-REQUIRED",
+    "SEAL-GUARD-MERGE",
     *ACTION_SOURCES,
     *(s.id for s in SIGNATURES if s.kind == "forbidden"),
   }
@@ -939,73 +940,65 @@ def check_hot_band(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", "hot band fills while queued")]
 
 
-def _drain_values(
-  ctx: TierContext, e_key: str, facts_key: str
-) -> tuple[float | None, float | None, str]:
-  """Return (current, previous, source) of an on-disk backlog counter.
-
-  Disk state survives restarts, so the previous tier is used even after a
-  rebaseline.
-
-  Args:
-    ctx (TierContext): Tier inputs.
-    e_key (str): E4 status token.
-    facts_key (str): ``daily_archive`` facts key.
-
-  Returns:
-    tuple[float | None, float | None, str]: Values and their source.
-
-  Examples:
-    >>> _drain_values(ctx(records=[]), "open_tar", "open_tar")  # doctest: +SKIP
-  """
-  cur = next(
-    (num(r.tokens[e_key]) for r in reversed(ctx.status) if e_key in r.tokens),
-    None,
-  )
-  if cur is not None:
-    last = ((ctx.prev_summary or {}).get("last_status") or {}).get("tokens")
-    return cur, num((last or {}).get(e_key)), f"E4 {e_key}"
-  daily = section(ctx.facts, "daily_archive")
-  if daily is None:
-    return None, None, section_why(ctx.facts, "daily_archive")
-  prev = section(ctx.prev_facts, "daily_archive")
-  return (
-    num(daily.get(facts_key)),
-    num(prev.get(facts_key)) if prev else None,
-    f"facts {facts_key} (fallback)",
-  )
-
-
 def check_archive_drain(ctx: TierContext) -> list[Finding]:
-  """``SYNC-ARCHIVE-DRAIN``: open daily tars fall between tiers.
+  """``SYNC-ARCHIVE-DRAIN``: age-eligible open daily tars fall between tiers.
+
+  Only days past ``sync_day_close_min_age_hours`` can close, so younger
+  open tars are not counted (E4 ``days_age_eligible``, else the facts
+  ``days_open`` older than ``config.min_age_h``; the previous facts are
+  aged to this tier's end).
 
   Args:
     ctx (TierContext): Tier inputs.
 
   Returns:
-    list[Finding]: Warn when not falling; n/a when nothing is open.
+    list[Finding]: Warn when not falling; n/a when no open day is
+    age-eligible.
 
   Examples:
     >>> check_archive_drain(ctx(records=[]))  # doctest: +SKIP
   """
   cid = "SYNC-ARCHIVE-DRAIN"
-  cur, prev, source = _drain_values(ctx, "open_tar", "open_tar")
+  cur, source = ctx.age_eligible_days
   if cur is None:
     return [finding(cid, "skipped", source)]
   if cur == 0:
-    return [finding(cid, "n/a", f"no open daily tar ({source})")]
+    return [finding(cid, "n/a", f"no age-eligible open daily tar ({source})")]
+  if source.startswith("E4"):
+    last = ((ctx.prev_summary or {}).get("last_status") or {}).get("tokens")
+    prev = num((last or {}).get("days_age_eligible"))
+  else:
+    before = section(ctx.prev_facts, "daily_archive")
+    min_age_h = num((ctx.facts or {}).get("config", {}).get("min_age_h"))
+    min_age_h = C.SYNC_DAY_CLOSE_MIN_AGE_H if min_age_h is None else min_age_h
+    prev = (
+      len(
+        [
+          d
+          for d in before.get("days_open") or []
+          if _day_age_h(d, ctx.end) >= min_age_h
+        ]
+      )
+      if before
+      else None
+    )
   if prev is None:
     return [finding(cid, "skipped", f"no previous tier value ({source})")]
   actual = {"previous": prev, "current": cur}
   if cur < prev:
     return [
-      finding(cid, "info", f"open tars {prev:g} -> {cur:g}", actual=actual)
+      finding(
+        cid,
+        "info",
+        f"age-eligible open tars {prev:g} -> {cur:g}",
+        actual=actual,
+      )
     ]
   return [
     finding(
       cid,
       "warn",
-      f"open tars not falling: {prev:g} -> {cur:g} ({source})",
+      f"age-eligible open tars not falling: {prev:g} -> {cur:g} ({source})",
       actual=actual,
     )
   ]
@@ -1355,11 +1348,10 @@ def _e7_queue(tokens: dict[str, str] | None, q: str) -> float | None:
 
   Args:
     tokens (dict[str, str] | None): Census tokens.
-    q (str): ``populate``, ``sealed_map`` or ``dead_letter``.
+    q (str): ``populate`` or ``sealed_map``.
 
   Returns:
-    float | None: Pending populate jobs, sealed map queue, or live dead
-    letters.
+    float | None: Pending populate jobs or the sealed map queue.
 
   Examples:
     >>> _e7_queue({"populate_q": "1/2"}, "populate")
@@ -1369,17 +1361,17 @@ def _e7_queue(tokens: dict[str, str] | None, q: str) -> float | None:
     return None
   if q == "populate":
     return num((tokens.get("populate_q") or "").split("/")[0])
-  if q == "sealed_map":
-    return num(tokens.get("sealed_map_q"))
-  return num((tokens.get("dead_letter") or "").split("/")[0])
+  return num(tokens.get("sealed_map_q"))
 
 
 def check_queue_not_draining(ctx: TierContext) -> list[Finding]:
   """``SYNC-QUEUE-NOT-DRAINING-<queue>``: work queues fall between tiers.
 
-  Source: E7 ``populate_q`` pending, ``sealed_map_q`` and ``dead_letter``
-  live, newest census vs the baseline census; fallback for dead letters the
-  facts ``dead_letters.live`` vs the previous tier's facts.
+  Source: E7 ``populate_q`` pending and ``sealed_map_q``, newest census vs
+  the baseline census. Dead letters grade the facts ``dead_letters.overdue``
+  (live entries past ``readmit_at``, not parked, not readmitted since) vs
+  the previous tier's facts: entries in cooldown or parked are waiting by
+  design, and terminal ones belong to ``DEAD-LETTER-TERMINAL``.
 
   Args:
     ctx (TierContext): Tier inputs.
@@ -1395,21 +1387,22 @@ def check_queue_not_draining(ctx: TierContext) -> list[Finding]:
   newest = ctx.census[-1].tokens if ctx.census else None
   for q, comp in QUEUE_COMPONENTS.items():
     fid = f"{cid}-{normalize_id(q)}"
-    cur = _e7_queue(newest, q)
-    prev = _e7_queue(ctx.baseline_census, q)
-    source = "E7 census"
-    if cur is None and q == "dead_letter":
-      now_dl = section(ctx.facts, "dead_letters")
+    if q == "dead_letter":
       prev_dl = (
         None if ctx.restarted else section(ctx.prev_facts, "dead_letters")
       )
-      cur = num((now_dl or {}).get("live"))
-      prev = num((prev_dl or {}).get("live"))
-      source = "facts dead_letters (fallback)"
+      cur = num((section(ctx.facts, "dead_letters") or {}).get("overdue"))
+      prev = num((prev_dl or {}).get("overdue"))
+      source = "facts dead_letters overdue"
+    else:
+      cur = _e7_queue(newest, q)
+      prev = _e7_queue(ctx.baseline_census, q)
+      source = "E7 census"
     if cur is None:
-      out.append(finding(fid, "n/a", f"no E7 {q} depth", covers=[comp]))
+      out.append(finding(fid, "n/a", f"no {source} for {q}", covers=[comp]))
     elif cur == 0:
-      out.append(finding(fid, "info", f"{q} queue empty", covers=[comp]))
+      empty = "no overdue entry" if q == "dead_letter" else "queue empty"
+      out.append(finding(fid, "info", f"{q} {empty}", covers=[comp]))
     elif prev is None:
       out.append(
         finding(fid, "skipped", f"no baseline {q} depth", covers=[comp])
@@ -2234,6 +2227,60 @@ def stall_seal_slot_order(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", f"{len(waits)} seal slot waits, none overtaken")]
 
 
+def check_seal_guard_merge(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SEAL-GUARD-MERGE``: a seal-guard refusal heals by its merge.
+
+  ``WARNING seal guard: tar lacks existing zst members ... ->
+  reconcile_merge`` routes the day to the union merge, so it is info when
+  the same day later logs ``stage_exit ... stage=reconcile_merge
+  result=ok`` in the window and warn otherwise.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: One finding; n/a without a seal-guard line.
+
+  Examples:
+    >>> check_seal_guard_merge(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SEAL-GUARD-MERGE"
+  guards = ctx.with_sig("SEAL-GUARD-MERGE")
+  if not guards:
+    return [finding(cid, "n/a", "no seal guard refusal")]
+  merged = [
+    r
+    for r in ctx.of_kind("stage_exit")
+    if r.tokens.get("stage") == "reconcile_merge"
+    and r.tokens.get("result") == "ok"
+  ]
+  open_days = sorted(
+    {
+      day
+      for g in guards
+      if (day := g.tokens.get("zst", "").rsplit("/", 1)[-1].split(".")[0])
+      and not any(
+        m.tokens.get("day") == day and ts(m) >= ts(g) for m in merged
+      )
+    }
+  )
+  if open_days:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"seal guard refused {len(open_days)} day(s) with no later"
+        f" reconcile_merge result=ok: {', '.join(open_days[:5])}",
+        evidence=guards[-1:],
+      )
+    ]
+  return [
+    finding(
+      cid, "info", f"{len(guards)} seal guard refusal(s) healed by the merge"
+    )
+  ]
+
+
 def stall_discover(ctx: TierContext) -> list[Finding]:
   """``SYNC-STALL-DISCOVER``: discover busy with no pass result.
 
@@ -2717,6 +2764,7 @@ CHECKS: tuple[CheckSpec, ...] = (
       ("SYNC-INTEGRITY", T12, check_integrity),
       ("SYNC-CODON", TIERS, check_codon),
       (C.ERR, TIERS, check_component_errors),
+      ("SYNC-SEAL-GUARD-MERGE", TIERS, check_seal_guard_merge),
       ("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
       ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
     )

@@ -2,6 +2,14 @@
 
 Reference for the `operator-commands` skill: Root shells on Vista / LS6 / Horizon nodes: unit and package names, build tools, debug shm, pasted Python and shell shapes, per-thread CPU. Read this file in full while a plan's `## Operator discovery` is `in progress`. Blocks keep their original command text: before pasting one, re-wrap any line over 68 characters and switch a `docker compose` form to `podman-compose -p hpcperfstats` (the rule `compose-operator-terminal-commands.md` is authoritative).
 
+## Anti-pattern - a fixed checkout path in a node block (Vista i618-141 2026-12-06)
+
+A joint-campaign visit block set `M=/root/taccstatstesting/HPCPerfStats/monitor` because an LS6 node had its checkout there (2026-11-23). On i618-141 the operator's freshly pulled checkout lived elsewhere, so the guard printed `grep: ...: No such file or directory` and `STOP: stale`, and the visit needed a second round trip. The checkout path differs per node and per operator.
+
+| Do | Don't |
+| --- | --- |
+| Start the block with `M=$PWD` and say in the prose to paste it from the checkout's `monitor/` directory; keep the guard on a symbol of the needed commit (`grep -q <SYMBOL> $F && $F ... \|\| echo STOP: stale`) | Hard-code one node's checkout path (`/root/taccstatstesting/...`, `~/hpcperfstats/...`) into a block meant for every node of a type |
+
 ## Anti-pattern - `!` inside double quotes in a pasted block (c317-016 2026-12-05)
 
 A per-reload RssAnon table built its awk program in double-quoted pieces such as `A="$A if (!b && s[i] >= r[k] - 5) b = v[i];"`. The operator's root shell is interactive, so bash history expansion replaced `!b`, `!a` and `!c` with the last commands starting with those letters (`beegfs-eventlistener.service disabled`, `alias python3=python3.9`, `cd hpcperfstats/monitor/`), and awk stopped with `syntax error`. The stub test missed it because a non-interactive `bash` has history expansion off.

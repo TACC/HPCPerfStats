@@ -234,12 +234,24 @@ SIGNATURES: tuple[Signature, ...] = (
   line(
     "DB-UNAVAILABLE",
     "error",
-    ": database unavailable, exiting: ",
+    "database unavailable, exiting",
     _PROCESS,
     regex=r"(?P<context>\S+): database unavailable, exiting: ",
     modules=(_DB_UNAVAILABLE,),
     example="run_with_db_retry: database unavailable, exiting: server closed"
     " the connection unexpectedly",
+  ),
+  line(
+    "POOL-RESET-ABANDONED",
+    "other",
+    "abandoned task after pool reset, not exiting",
+    _PROCESS,
+    regex=r"(?P<context>\S+): abandoned task after pool reset, not exiting",
+    modules=(_DB_UNAVAILABLE,),
+    example="run_with_db_retry: abandoned task after pool reset, not"
+    " exiting: server closed the connection unexpectedly",
+    note="a thread a pool reset abandoned; the process lives on, so neither"
+    " METRICS-DB-UNAVAILABLE nor METRICS-ERRORS grades it",
   ),
   line(
     "PREWARM-KILLED",

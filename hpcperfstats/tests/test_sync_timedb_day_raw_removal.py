@@ -2750,6 +2750,32 @@ def test_salvage_resets_entries_at_or_after_cut(tmp_path):
   )
 
 
+def test_post_seal_complete_day_removes_salvage_backups(tmp_path):
+  """A day already past post-seal verify still drops its salvage backups."""
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    archive_identity,
+  )
+
+  day = datetime(2026, 10, 16)
+  seg_a, seg_b = _two_segments(tmp_path, day)
+  tar_path, _zst = _seal_day(tmp_path, seg_a, day)
+  _append_member(tar_path, seg_b)
+  _cut_inside(tar_path, get_tar_member_name(str(seg_b)))
+  res = ah.salvage_truncated_tar_prefix(tar_path, log_fn=None)
+  assert res.status == "salvaged"
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  with state._lock:
+    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+    state._manifest["verify_stage"] = VERIFY_STAGE_POST_SEAL
+    state._manifest["verified_tar_identity"] = archive_identity(tar_path)
+    _save_manifest(state._manifest_path, state._manifest)
+  assert coord.run_post_seal_verify_sync(tar_path)
+  assert not os.path.exists(res.backup_path)
+  assert not os.path.exists(res.backup_path[:-5] + ".json")
+
+
 # --- DE-13: reclassify decoupled from verified-pending; stable fp handoff ---
 
 

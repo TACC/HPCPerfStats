@@ -195,11 +195,14 @@ def test_calibration_faults_exit_2(tmp_path):
       " connection unexpectedly",
       "metrics-pool",
     ),
-    ln(
-      700,
-      "plot artifact prewarm failed: prewarm worker exceeded 900s jid=7;"
-      " killed",
-      "metrics-pool",
+    *(
+      ln(
+        at,
+        "plot artifact prewarm failed: prewarm worker exceeded 900s jid=7;"
+        " killed",
+        "metrics-pool",
+      )
+      for at in (700, 1700)
     ),
   ]
   d = tier_dir(tmp_path, "t0", lines, facts(), HOUR)

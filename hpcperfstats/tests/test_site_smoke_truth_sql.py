@@ -98,6 +98,8 @@ def seeded():
     nhosts=2,
     host_list=["c1", "c2"],
     host_data_schema_json={"nvidia_gpu": ["util"], "cpu": ["user"]},
+    metrics_version=1,
+    metrics_distinct_time_count=60,
   )
   job("1003", noon_utc + timedelta(minutes=1), state="FAILED")
   job(

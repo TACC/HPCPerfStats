@@ -110,6 +110,18 @@ def test_rank_progress_interval_mirrors_the_refresher():
   assert ast.literal_eval(node) == C.RANK_PROGRESS_LOG_INTERVAL_S
 
 
+def test_min_runtime_mirrors_cache_utils():
+  """update_metrics skips jobs below the floor; the smoke counts the same."""
+  cache_utils = CHECKOUT_ROOT / "hpcperfstats/site/lib/machine/cache_utils.py"
+  node = _code_assign("METRICS_MIN_RUNTIME_S", cache_utils)
+  assert ast.literal_eval(node) == C.METRICS_MIN_RUNTIME_S
+
+
+def test_backfill_db_refresh_mirrors_update_metrics():
+  node = _code_assign("BACKFILL_CENSUS_INTERVAL_S")
+  assert ast.literal_eval(node) == C.BACKFILL_DB_REFRESH_S
+
+
 def test_census_total_keys_mirror_process_census():
   fields = ast.literal_eval(_code_assign("_CENSUS_TOTAL_FIELDS"))
   names = [name for name, _ in fields]

@@ -114,6 +114,17 @@ def test_apply_recomputes_from_values_and_marks_job_dirty(seeded):
   assert "fixed=0" in _run(apply=True)
 
 
+def test_apply_does_not_mark_jobs_below_min_runtime_dirty(seeded):
+  """update_metrics never lists jobs shorter than METRICS_MIN_RUNTIME_S, so
+  a dirty stamp on one is never consumed (month-old stamps, 2026-12-06)."""
+  _exec("UPDATE job_data SET runtime = 180 WHERE jid = %s", [JID])
+  out = _run(apply=True)
+  assert "jobs_marked_dirty=0" in out
+  with connection.cursor() as cur:
+    cur.execute("SELECT metrics_dirty_at FROM job_data WHERE jid = %s", [JID])
+    assert cur.fetchone()[0] is None
+
+
 def test_rows_at_or_after_the_cutoff_are_never_touched(seeded):
   """Post-rebuild rows already hold exact deltas: --before must protect them."""
   cutoff = (T0 + dt.timedelta(minutes=2)).isoformat()

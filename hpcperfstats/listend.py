@@ -36,6 +36,10 @@ Attributes:
   _archive_pool_n: Number of archive worker threads.
   _archive_pool_lock: Guard for start/stop of the archive pool.
   _recent_host_queue: Bounded queue feeding the Valkey writer thread.
+  _recent_host_pending: Newest message unix second per host whose
+    ``recent_host`` item is on ``_recent_host_queue``; at most one item per
+    host is queued.
+  _recent_host_pending_lock: Guard for ``_recent_host_pending``.
   _recent_host_valkey_client: Lazily created Valkey client, or None.
   _recent_host_worker_stop_event: Set on shutdown to stop the Valkey writer.
   _recent_host_worker_thread_started: Whether the Valkey writer was started.
@@ -512,6 +516,8 @@ _idle_monitor_stop_event = Event()
 _recent_host_worker_thread_started = False
 _recent_host_worker_stop_event = Event()
 _recent_host_queue = queue.Queue(maxsize=100000)
+_recent_host_pending: dict[str, int] = {}
+_recent_host_pending_lock = Lock()
 
 
 class _RotationRecord(NamedTuple):
@@ -874,32 +880,41 @@ def _get_recent_host_valkey_client() -> Any:
   return _recent_host_valkey_client
 
 
-def _set_recent_host_timestamp(valkey_client: Any, host: Any) -> None:
+def _set_recent_host_timestamp(
+  valkey_client: Any, host: Any, stamp: int
+) -> None:
   """
-  Set ``recent_host:<fqdn>`` to current epoch seconds (non-FQDN skipped).
+  Set ``recent_host:<fqdn>`` to ``stamp`` (non-FQDN skipped).
 
   Args:
     valkey_client (Any): valkey-py client.
     host (Any): Host FQDN string.
+    stamp (int): Unix seconds of the host's newest archived message.
 
   Returns:
     None
 
   Examples:
-    >>> _set_recent_host_timestamp(None, None)  # doctest: +SKIP
+    >>> _set_recent_host_timestamp(None, None, 0)
   """
   if not host or "." not in host:
     return
   valkey_client.set(
     f"recent_host:{host}",
-    str(int(time.time())),
+    str(stamp),
     ex=RECENT_HOST_TTL_SECONDS,
   )
 
 
 def _enqueue_recent_host_update(host: Any) -> None:
   """
-  Queue a best-effort Valkey host timestamp update.
+  Queue a best-effort Valkey host timestamp update, coalesced per host.
+
+  Records the current unix second as the host's newest pending timestamp
+  and queues the host only when no item for it is already queued; the
+  writer SETs whatever timestamp is newest when it gets to the host. A
+  dropped item (``queue.Full``) clears the host's pending entry so the
+  next message queues it again.
 
   Args:
     host (Any): Host FQDN string (must contain ``.``).
@@ -912,10 +927,15 @@ def _enqueue_recent_host_update(host: Any) -> None:
   """
   if not host or "." not in host:
     return
-  _queue_valkey_item(host, "update", host)
+  with _recent_host_pending_lock:
+    queued = host in _recent_host_pending
+    _recent_host_pending[host] = int(time.time())
+  if not queued and not _queue_valkey_item(host, "update", host):
+    with _recent_host_pending_lock:
+      _recent_host_pending.pop(host, None)
 
 
-def _queue_valkey_item(item: Any, what: str, fqdn: Any) -> None:
+def _queue_valkey_item(item: Any, what: str, fqdn: Any) -> bool:
   """
   Put one item on the Valkey writer queue; a full queue drops and counts it.
 
@@ -925,7 +945,7 @@ def _queue_valkey_item(item: Any, what: str, fqdn: Any) -> None:
     fqdn (Any): Host the item is for, for the ``DEBUG`` drop line.
 
   Returns:
-    None
+    bool: True when queued, False when dropped.
 
   Examples:
     >>> _queue_valkey_item("a.example.com", "update", "a.example.com")
@@ -937,6 +957,8 @@ def _queue_valkey_item(item: Any, what: str, fqdn: Any) -> None:
     _count_listend(valkey_drop=1)
     if DEBUG:
       log_print(f"Recent-host Valkey queue is full; dropping {what} for {fqdn}")
+    return False
+  return True
 
 
 def _enqueue_monitor_identity_update(identity: Any) -> None:
@@ -1033,7 +1055,8 @@ def _recent_host_worker() -> None:
   """
   Background worker that writes recent-host and monitor-identity keys to Valkey.
 
-  Queue items are an FQDN ``str`` (``recent_host`` timestamp), an identity
+  Queue items are an FQDN ``str`` (``recent_host`` SET of the host's newest
+  pending timestamp, popped from ``_recent_host_pending``), an identity
   ``dict`` (``monitor_identity`` JSON) or a ``_RotationRecord``
   (``ingest_rotation:v1`` LPUSH after a tail read of the closed segment). Valkey-only; no DB writes,
   pause/ack, or archive-gate changes.
@@ -1050,6 +1073,9 @@ def _recent_host_worker() -> None:
       item = _recent_host_queue.get(timeout=1.0)
     except queue.Empty:
       continue
+    if isinstance(item, str):
+      with _recent_host_pending_lock:
+        stamp = _recent_host_pending.pop(item, None) or int(time.time())
 
     try:
       valkey_client = _get_recent_host_valkey_client()
@@ -1064,7 +1090,7 @@ def _recent_host_worker() -> None:
           ttl_seconds=RECENT_HOST_TTL_SECONDS,
         )
       else:
-        _set_recent_host_timestamp(valkey_client, item)
+        _set_recent_host_timestamp(valkey_client, item, stamp)
       if valkey_client is not None:
         _count_listend(valkey_write=1)
     except Exception as e:

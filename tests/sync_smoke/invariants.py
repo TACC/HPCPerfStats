@@ -426,11 +426,16 @@ def check_append_journal_stale(
 
 
 def check_salvage_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
-  """Warn when a ``.sync_timedb_tar_salvage/`` entry survives a tier window.
+  """Grade ``.sync_timedb_tar_salvage/`` leftovers by their manifest status.
+
+  ``restore_failed`` warns (the backup is the operator's copy to restore);
+  a leftover of a day whose day-removal manifest is ``done`` warns as a
+  leak (post-seal parity should have removed it, orphan tails included);
+  anything else is an in-progress salvage waiting for its day's parity.
 
   Args:
     facts (dict): Facts document.
-    ctx (InvariantContext): Supplies ``prev_facts``.
+    ctx (InvariantContext): Unused; the grading needs no previous tier.
 
   Returns:
     list[Finding]: One ``SALVAGE-STALE`` finding.
@@ -439,9 +444,53 @@ def check_salvage_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
     >>> check_salvage_stale({}, InvariantContext())[0].severity
     'skipped'
   """
-  return _surviving(
-    facts, ctx, "salvage", "SALVAGE-STALE", "tar salvage file(s)"
+  del ctx
+  name = "SALVAGE-STALE"
+  daily, why = _section(facts, "daily_archive")
+  if daily is None:
+    return [_finding(name, "skipped", why)]
+  rows = daily.get("salvage") or []
+  if not rows:
+    return [_finding(name, "info", "no tar salvage files")]
+  manifests, _why = _section(facts, "manifests")
+  done = set((manifests or {}).get("done_days") or [])
+  failed = sorted({r["name"] for r in rows if r["status"] == "restore_failed"})
+  leaked = sorted(
+    r["name"]
+    for r in rows
+    if r["day"] in done and r["status"] != "restore_failed"
   )
+  if failed:
+    return [
+      _finding(
+        name,
+        "warn",
+        f"{len(failed)} tar salvage file(s) with status restore_failed: "
+        f"{', '.join(failed[:SAMPLE_MAX])}; operator: write the .tail back "
+        "at the manifest backup_start of the day's tar (the tar is not "
+        "byte-identical to before the salvage), then remove the pair",
+        expected="no restore_failed salvage",
+        actual=failed[:SAMPLE_MAX],
+      )
+    ]
+  if leaked:
+    return [
+      _finding(
+        name,
+        "warn",
+        f"{len(leaked)} tar salvage file(s) leak on day(s) whose manifest "
+        f"is done: {', '.join(leaked[:SAMPLE_MAX])}",
+        expected="post-seal parity removed the day's salvage backups",
+        actual=leaked[:SAMPLE_MAX],
+      )
+    ]
+  return [
+    _finding(
+      name,
+      "info",
+      f"{len(rows)} tar salvage file(s) in progress (day not yet verified)",
+    )
+  ]
 
 
 def check_pending_not_busy(facts: dict, ctx: InvariantContext) -> list[Finding]:
@@ -464,7 +513,13 @@ def check_pending_not_busy(facts: dict, ctx: InvariantContext) -> list[Finding]:
     return [_finding(name, "skipped", why)]
   if not store.get("present"):
     return [_finding(name, "n/a", "no job store snapshot")]
-  pending = {k: int(v) for k, v in (store.get("pending") or {}).items() if v}
+  # A queued discover waits for its timer-driven claim, not for a busy
+  # kind; SYNC-STALL-DISCOVER grades a stuck one.
+  pending = {
+    k: int(v)
+    for k, v in (store.get("pending") or {}).items()
+    if v and k != "discover"
+  }
   if store.get("ingest_queued"):
     pending["ingest"] = int(store["ingest_queued"])
   if not pending:

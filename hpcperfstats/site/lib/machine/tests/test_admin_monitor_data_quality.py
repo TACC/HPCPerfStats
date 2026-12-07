@@ -85,6 +85,23 @@ def test_q2_completeness_percent():
   assert dq.q2_metrics_completeness(0, 0)["status"] == "unknown"
 
 
+def test_q2_counts_only_jobs_update_metrics_computes():
+  """Q2 counts what update_metrics lists: runtime >= METRICS_MIN_RUNTIME_S
+  or NULL (the listing's ``exclude(runtime__lt=...)``), so short jobs that
+  are never computed do not pull the share down."""
+  from hpcperfstats.site.lib.machine.cache_utils import METRICS_MIN_RUNTIME_S
+
+  conn, executed = _fake_cursor([[(10, 9)]])
+  with (
+    patch.object(dq, "connection", conn),
+    patch.object(dq.transaction, "atomic", MagicMock()),
+  ):
+    assert dq.fetch_metrics_completeness(_NOW) == (10, 9)
+  ((sql, params),) = [(s, p) for s, p in executed if "job_data" in s]
+  assert "(runtime IS NULL OR runtime >= %s)" in sql
+  assert params[-1] == METRICS_MIN_RUNTIME_S
+
+
 def test_q3_volume_against_weekday_median():
   check = dq.q3_volume_vs_baseline(50, [100, 90, 110, 100, 0, 100, 95, 105])
   assert check["value"] == 50.0
@@ -170,7 +187,11 @@ def test_compute_runs_bounded_sql_and_caches():
   assert "FROM host_data" in q1_sql and "LIMIT 1" in q1_sql
   assert q1_params == [_NOW - dq.Q1_LOOKBACK, _NOW + dq.Q1_FUTURE_SKEW]
   assert "count(metrics_version)" in data_sql[1][0]
-  assert data_sql[1][1] == [_NOW - dq.Q2_WINDOW_START, _NOW - dq.Q2_WINDOW_END]
+  assert data_sql[1][1] == [
+    _NOW - dq.Q2_WINDOW_START,
+    _NOW - dq.Q2_WINDOW_END,
+    dq.METRICS_MIN_RUNTIME_S,
+  ]
   assert "WITH ORDINALITY" in data_sql[2][0]
   assert "ORDER BY end_time DESC LIMIT 1" in data_sql[3][0]
   timeouts = [p for s, p in executed if "statement_timeout" in s]

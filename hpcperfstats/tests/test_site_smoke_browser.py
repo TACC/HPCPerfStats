@@ -288,6 +288,57 @@ def test_derive_samples_walks_recent_days_until_a_job_is_visible(tmp_path):
   assert ctx.limiter.used == 4
 
 
+def test_derive_samples_prefers_a_job_with_schema_types(tmp_path):
+  """T1 2026-12-06: the non-staff deploy smoke derives its one job from
+  the API and took row 0, which had no schema, so typeDetail was skipped
+  on three sites although later jobs of the day had one."""
+  home = {"date_list": [["2026-12", [["2026-12-06", "6"]]]]}
+  rows = [{"jid": 1, "username": "a"}, {"jid": 2, "username": "b"}]
+  adapter = QueryAdapter(
+    {
+      "/api/home/": (200, {}, json.dumps(home)),
+      "/api/jobs/?end_time__date=2026-12-06": (
+        200,
+        {},
+        json.dumps({"job_list": rows}),
+      ),
+      "/api/jobs/1/": (200, {}, json.dumps({"schema": {}})),
+      "/api/jobs/2/": (200, {}, json.dumps({"schema": {"cpu": {}}})),
+    }
+  )
+  ctx = make_ctx(tmp_path, adapter_factory=lambda: adapter)
+  job = checks.derive_samples(ctx, "nonstaff").jobs[0]
+  assert (job.jid, job.user, job.schema_types) == ("2", "b", ["cpu"])
+  visits, _, nosample = checks.plan_visits(
+    PAGE_MAP,
+    checks.derive_samples(ctx, "nonstaff"),
+    tier="smoke",
+    role="nonstaff",
+    staff=False,
+  )
+  assert "typeDetail" not in nosample
+  assert "/machine/job/2/cpu/" in {v.path for v in visits}
+
+
+def test_derive_samples_keeps_row_zero_when_no_job_has_a_schema(tmp_path):
+  home = {"date_list": [["2026-12", [["2026-12-06", "6"]]]]}
+  rows = [{"jid": n} for n in range(1, 9)]
+  routes = {
+    "/api/home/": (200, {}, json.dumps(home)),
+    "/api/jobs/?end_time__date=2026-12-06": (
+      200,
+      {},
+      json.dumps({"job_list": rows}),
+    ),
+  }
+  for n in range(1, 9):
+    routes[f"/api/jobs/{n}/"] = (200, {}, json.dumps({"schema": {}}))
+  ctx = make_ctx(tmp_path, adapter_factory=lambda: QueryAdapter(routes))
+  job = checks.derive_samples(ctx, "nonstaff").jobs[0]
+  assert (job.jid, job.schema_types) == ("1", [])
+  assert ctx.limiter.used == 2 + checks.DERIVE_DETAIL_MAX
+
+
 def test_derive_samples_none_without_dates(tmp_path):
   adapter = QueryAdapter({"/api/home/": (200, {}, '{"date_list": []}')})
   ctx = make_ctx(tmp_path, adapter_factory=lambda: adapter)

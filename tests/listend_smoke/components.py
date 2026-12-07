@@ -86,6 +86,16 @@ Attributes:
     that still counts as the same process.
   LOG_WINDOW_SLACK_S (float): Log start later than the window start by
     more than this is ``LISTEND-LOG-WINDOW-SHORT``.
+  CAMPAIGN_QUEUE_SUFFIX (str): Name suffix of the monitor measurement
+    harness's queues (mirror of ``MEASURE_SUFFIX`` in
+    ``monitor/measurement/lib/rmq_cleanup.py``). The harness publishes to
+    them during a leg and drains them after it; listend never consumes
+    them.
+  CAMPAIGN_QUEUE_READY_WARN (int): Ready messages on a campaign queue above
+    which ``LISTEND-BROKER-UNCONSUMED`` warns instead of informing. One
+    leg at the default leg length and a short CADENCE sample interval stays
+    below it; the killed-harness leftovers of the calibration capture held
+    363-991.
   LISTEND_THREAD_ROLES (tuple[str, ...]): Mirror of the code constant.
   LISTEND_ACTION_REQUIRED_KINDS (tuple[str, ...]): Mirror of the code
     constant.
@@ -139,6 +149,8 @@ PAUSE_SHARE_FAIL = 0.5
 FRAME_MAX = 131072
 RESTART_START_SLACK_S = 2.0
 LOG_WINDOW_SLACK_S = CENSUS_GAP_FAIL_S
+CAMPAIGN_QUEUE_SUFFIX = "_measure"
+CAMPAIGN_QUEUE_READY_WARN = 300
 
 LISTEND_THREAD_ROLES: tuple[str, ...] = (
   "amqp-consumer-N",

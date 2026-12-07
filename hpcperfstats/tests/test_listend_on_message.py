@@ -226,7 +226,7 @@ def test_on_message_acks_monitor_sample_with_leading_newline(
   assert (tmp_path / "c001.example.edu" / "current").exists()
 
 
-def test_set_recent_host_timestamp_writes_expected_valkey_key(monkeypatch):
+def test_set_recent_host_timestamp_writes_expected_valkey_key():
   import hpcperfstats.listend as listend
 
   class _FakeValkey:
@@ -236,10 +236,11 @@ def test_set_recent_host_timestamp_writes_expected_valkey_key(monkeypatch):
     def set(self, key, value, ex=None):
       self.writes.append((key, ex, value))
 
-  monkeypatch.setattr(listend.time, "time", lambda: 1710000000.9)
   fake_valkey = _FakeValkey()
 
-  listend._set_recent_host_timestamp(fake_valkey, "node1.example.com")
+  listend._set_recent_host_timestamp(
+    fake_valkey, "node1.example.com", 1710000000
+  )
 
   assert fake_valkey.writes == [
     (

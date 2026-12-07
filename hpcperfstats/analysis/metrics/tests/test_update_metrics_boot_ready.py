@@ -208,3 +208,46 @@ def test_second_continuous_instance_writes_no_record(scheduler_boot, capsys):
   (ready,) = _boot_ready_lines(scheduler_boot.lines)
   assert " process_id=- " in ready
   holder.close()
+
+
+def test_sigterm_records_stopping_before_the_pass_returns(
+  scheduler_boot, monkeypatch
+):
+  """A SIGTERM during a pass writes ``stopping`` while the pass still drains.
+
+  supervisord SIGKILLs after ``stopwaitsecs``; the record must already say
+  ``stopping`` then, so the next boot grades the kill ``drain_killed``, not
+  ``crashed``.
+  """
+  import os
+  import signal
+  import time
+
+  monkeypatch.setattr(update_metrics, "SHUTDOWN_POLL_S", 0.05)
+  seen: list[dict] = []
+
+  def _signalled_pass():
+    previous, _received, _ = update_metrics._install_sigterm_handler(0)
+    try:
+      os.kill(os.getpid(), signal.SIGTERM)
+      deadline = time.monotonic() + 5.0
+      while time.monotonic() < deadline:
+        rec = _record(scheduler_boot.archive)
+        if rec["state"] == "stopping":
+          seen.append(rec)
+          return
+        time.sleep(0.02)
+      seen.append(_record(scheduler_boot.archive))
+    finally:
+      signal.signal(signal.SIGTERM, previous)
+
+  scheduler_boot.passes = [_signalled_pass, None]
+  update_metrics._run_continuous_scheduler()
+  (during,) = seen
+  assert (during["state"], during["signal"]) == ("stopping", "SIGTERM")
+  # A SIGKILL here leaves exactly this record for the next boot.
+  side = update_metrics.UPDATE_METRICS_LAST_EXIT
+  assert side.classify(during)[0] == "drain_killed"
+  final = _record(scheduler_boot.archive)
+  assert (final["state"], final["code"]) == ("exited", 143)
+  assert final["drain_s"] is not None
