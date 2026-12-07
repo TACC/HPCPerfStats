@@ -5,6 +5,10 @@ machine. Claude Code loads it every session next to `CLAUDE.md`. Keep host-speci
 never in `CLAUDE.md` or `.claude/` (the repo is public). The list below is the example of one
 EL9 dev host; delete what your host lacks.
 
+## Local timezone (example)
+
+America/Chicago
+
 ## Host tools (this dev host only)
 
 Installed here; prefer them in your own Bash work over ad-hoc equivalents:

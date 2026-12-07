@@ -892,3 +892,19 @@ def test_layout_negative_control(tmp_path: Path) -> None:
   assert set(import_issues(planted)) == {
     ".claude/rules/no-match.md :: @../../gone.md"
   }
+
+
+def test_chat_times_rule_names_the_local_timezone_source() -> None:
+  """User directive 2026-12-07: chat times in the local timezone only.
+
+  The always-on rule names no zone (the repo is public); it points at the
+  ``## Local timezone`` section of the gitignored ``CLAUDE.local.md``,
+  which the tracked example shows.
+  """
+  checkout = Path(__file__).resolve().parents[2]
+  conduct = checkout / ".claude" / "rules" / "shared" / "agent-conduct.md"
+  text = conduct.read_text(encoding="utf-8")
+  assert "Times in chat are local" in text
+  assert "`## Local timezone`" in text
+  example = (checkout / "CLAUDE.local.md.example").read_text(encoding="utf-8")
+  assert "## Local timezone (example)" in example

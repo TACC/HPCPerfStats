@@ -6,6 +6,7 @@ How every agent in this checkout works with the user, the shared checkout and ot
 
 - Ask, do not guess: when a requirement, parameter, config key or acceptance criterion is undefined or ambiguous, ask before implementing.
 - Ask, never list: every decision, choice, approval or fact you need from the user goes into an AskUserQuestion call in the same turn, never into prose. A subagent that cannot ask returns the question, with what it found, in its report.
+- Times in chat are local: give every time in the user's timezone from `CLAUDE.local.md` (`## Local timezone`), converted with `TZ=<ZONE> date`, with the zone abbreviation (`16:24 CST`). Never give UTC alone; add the UTC value in parentheses only where the user must match it against a literal string (a file or directory name, a log line).
 - When the documentation and the existing code disagree, follow the existing code and name each mismatch in the reply.
 - Do not end a turn, or a subagent report, while a step of the task can still proceed. End only when every remaining step is blocked on the user or on running work, and say which is which.
 - User-level `~/.claude/CLAUDE.md` and `~/.claude/rules/` count equally with the project rules; on a conflict follow the stricter requirement.
