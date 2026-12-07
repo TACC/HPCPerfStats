@@ -2,6 +2,14 @@
 
 Reference for the `operator-commands` skill: Root shells on Vista / LS6 / Horizon nodes: unit and package names, build tools, debug shm, pasted Python and shell shapes, per-thread CPU. Read this file in full while a plan's `## Operator discovery` is `in progress`. Blocks keep their original command text: before pasting one, re-wrap any line over 68 characters and switch a `docker compose` form to `podman-compose -p hpcperfstats` (the rule `compose-operator-terminal-commands.md` is authoritative).
 
+## Anti-pattern - scp to a dev-host directory that does not exist (Horizon c122-018 2026-12-07)
+
+The campaign post-run printed `scp <archive> <host>:/data/HPCPerfStats/paper_data/campaign_v31fit/` before that directory existed. After the operator typed a password and a TACC token, scp failed with `dest open ".../campaign_v31fit/": Failure`, and the copy had to be repeated with another login.
+
+| Do | Don't |
+| --- | --- |
+| Create the destination directory on the dev host before giving the copy command (the agent runs on the dev host: `mkdir -p <DIR>`), or give one connection that creates it and writes the file: `ssh <USER>@<HOST> "mkdir -p <DIR> && cat > <DIR>/<FILE>" < <ARCHIVE>`. Always name the dev-host user in the target (`<USER>@<HOST>`, the account the agent runs as on the dev host): the copy runs from a root shell on the node, where a bare host means `root@` | Give an `scp` to a new directory and assume it exists, or a target without the user; every connection to the dev host costs a password and a token |
+
 ## Anti-pattern - a fixed checkout path in a node block (Vista i618-141 2026-12-06)
 
 A joint-campaign visit block set `M=/root/taccstatstesting/HPCPerfStats/monitor` because an LS6 node had its checkout there (2026-11-23). On i618-141 the operator's freshly pulled checkout lived elsewhere, so the guard printed `grep: ...: No such file or directory` and `STOP: stale`, and the visit needed a second round trip. The checkout path differs per node and per operator.

@@ -14,9 +14,11 @@
 # ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh takes) from after --check through
 # the verify; the node runner takes it again. Before anything is built it runs
 # campaign_node_run.sh --check (last line CHECK OK) and stops otherwise. HPCS_RELEASE (default
-# 2.v31fit) sets the Release of both RPMs; HPCS_COMMIT passes through to the verify's pin.
-# Everything runs inside main, called on the script's last line, which bash has read before the
-# verify's checkout can rewrite this file.
+# 2.v31fit) sets the Release of both RPMs. With HPCS_COMMIT set, the child first checks it out
+# (packaged conf and spec reset, fetch, detached checkout) and re-execs the pinned script, stopping
+# with STOP: cannot check out HPCS_COMMIT when HEAD cannot match; the verify pins again.
+# Everything runs inside main, called on the script's last line, which bash has read before a
+# checkout can rewrite this file.
 # The allocation left comes from HPCS_ALLOC_LEFT (squeue %L form or seconds), else squeue, else
 # the end time of the one job scontrol lists on the node (exported as HPCS_ALLOC_LEFT for the
 # node runner). A node without a cpufreq interface gets HPCS_GOVERNORS=none (overhead law 12).
@@ -57,6 +59,29 @@ alloc_seconds() {
     for (i = NF; i >= 1 && NF - i < 4; i--) s += $i * m[NF - i + 1]} END {print s + 0}'
 }
 
+# HPCS_COMMIT set and HEAD not at it: reset the packaged conf and spec (as campaign_verify_node.sh
+# does), fetch, check out the pin detached, and exec the pinned copy of this script
+# (HPCS_JOINT_CHILD stays set, so it does not relaunch). Returns 0 when HEAD already matches, 1
+# when it cannot be made to match.
+pin_checkout() {
+  local mon="$1" head
+  shift
+  head="$(git -C "${mon}" rev-parse HEAD 2>/dev/null)"
+  case "${head}" in "${HPCS_COMMIT}"*) return 0 ;; esac
+  git -C "${mon}" checkout -- src/hpcperfstats.conf hpcperfstats.spec \
+    && git -C "${mon}" fetch -q origin \
+    && git -C "${mon}" checkout -q --detach "${HPCS_COMMIT}" \
+    && head="$(git -C "${mon}" rev-parse HEAD 2>/dev/null)"
+  case "${head}" in
+    "${HPCS_COMMIT}"*) echo "== checked out pin ${head}" ;;
+    *)
+      echo "STOP: cannot check out HPCS_COMMIT ${HPCS_COMMIT}"
+      return 1
+      ;;
+  esac
+  exec bash "${mon}/measurement/bin/${0##*/}" "$@"
+}
+
 main() {
   local cluster="${1:-}" prof need full
   case "${cluster}" in
@@ -78,6 +103,7 @@ main() {
     echo "== detached; follow with: tail -f ${log}/joint.log"
     return 0
   fi
+  test -z "${HPCS_COMMIT:-}" || pin_checkout "${mon}" "${cluster}" || return 1
   case "$(uname -m)" in
     x86_64) need=19 full=full ;;
     *) need=22 full="" ;;

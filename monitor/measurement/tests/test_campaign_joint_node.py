@@ -24,6 +24,14 @@ STUBS = {
                  'show) echo "JobId=$3 EndTime=${END_TIME:-}";; esac'),
     "rpm": 'echo "rpm $*" >>"$CALLS"; exit "${RPM_Q_RC:-1}"',
     "setsid": 'echo "setsid $*" >>"$CALLS"',
+    # A detached checkout of the pin writes HEAD and puts a marker line into the tree's copy of
+    # the joint script, so a test sees whether the pinned copy was exec'd.
+    "git": ('[ "$1" = -C ] && shift 2; echo "git $*" >>"$CALLS"; case "$1" in '
+            'rev-parse) cat "$HEAD_FILE" 2>/dev/null || echo "${GIT_HEAD:-}";; '
+            'fetch) exit "${GIT_FETCH_RC:-0}";; '
+            'checkout) [ "$3" = --detach ] || exit 0; [ -n "${GIT_CHECKOUT_FAIL:-}" ] && exit 1; '
+            '[ -n "${GIT_CHECKOUT_NOOP:-}" ] && exit 0; echo "${4}${GIT_PIN_SUFFIX-deadbeef}" >"$HEAD_FILE"; '
+            'sed -i \'2i echo "pinned $*" >>"$CALLS"\' "$JOINT_SCRIPT";; esac'),
 }
 VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-}" >>"$CALLS"; '
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
@@ -36,7 +44,7 @@ NODE_RUN = ('if [ "$1" = --check ]; then echo "check $2 rel=${HPCS_RELEASE:-} '
             'echo "node_run $1 campaign=${HPCS_CAMPAIGN:-} left=${HPCS_ALLOC_LEFT:-} '
             'rel=${HPCS_RELEASE:-}" >>"$CALLS"')
 BASE_TOOLS = ("bash", "awk", "cat", "cut", "date", "dirname", "env", "flock", "grep", "head",
-              "mkdir", "sleep", "sort", "tail")
+              "mkdir", "sed", "sleep", "sort", "tail")
 
 
 def _exe(path, body):
@@ -68,7 +76,8 @@ def run(tree, cluster="stampede3", **env):
     full = {"PATH": "{}:{}".format(tmp / "stubs", tmp / "sysbin"), "HOME": str(tmp),
             "CALLS": str(tmp / "calls"), "HPCS_LOG_DIR": str(tmp / "log"),
             "HPCS_JOINT_CHILD": "1", "HPCS_CPUFREQ": str(tmp / "scaling_governor"),
-            "HPCS_PLATFORM_DEVICES": str(tmp / "platform")}
+            "HPCS_PLATFORM_DEVICES": str(tmp / "platform"), "HEAD_FILE": str(tmp / "head"),
+            "JOINT_SCRIPT": str(mon / "measurement" / "bin" / SCRIPT.name)}
     full.update(env)
     args = ["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + ([cluster] if cluster else [])
     res = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -241,6 +250,51 @@ def test_unknown_allocation_stops_before_anything_runs(tree):
     assert "STOP: need >= 19 h" in res.stdout
     assert "set HPCS_ALLOC_LEFT" in res.stdout
     assert calls == ""
+
+
+def test_commit_pin_is_checked_out_and_the_pinned_script_runs(tree):
+    # The node checkout often holds master; the joint script and --check must run from the pin.
+    res, calls = run(tree, HPCS_COMMIT="ee158ac0", GIT_HEAD="1111aaaa")
+    assert res.returncode == 0, res.stdout + res.stderr
+    order = ["git checkout -- src/hpcperfstats.conf hpcperfstats.spec", "git fetch -q origin",
+             "git checkout -q --detach ee158ac0", "pinned stampede3", "check stampede3"]
+    at = [calls.index(line) for line in order]
+    assert at == sorted(at), calls
+    assert calls.count("check ") == 1 and calls.count("verify ") == 1, calls
+    assert "node_run stampede3" in calls
+    assert "== checked out pin ee158ac0deadbeef" in res.stdout
+    assert res.stdout.count("== joint ") == 1, res.stdout
+
+
+def test_head_at_the_pin_runs_without_a_checkout(tree):
+    res, calls = run(tree, HPCS_COMMIT="ee158ac0", GIT_HEAD="ee158ac0ffff")
+    assert [line for line in calls.splitlines() if line.startswith("git ")] == ["git rev-parse HEAD"]
+    assert "pinned" not in calls
+    assert "node_run stampede3" in calls, res.stdout
+
+
+@pytest.mark.parametrize("env", [{"GIT_CHECKOUT_FAIL": "1"}, {"GIT_CHECKOUT_NOOP": "1"},
+                                 {"GIT_FETCH_RC": "1"}])
+def test_pin_that_cannot_be_checked_out_stops_before_anything_runs(tree, env):
+    res, calls = run(tree, HPCS_COMMIT="ee158ac0", GIT_HEAD="1111aaaa", **env)
+    assert "STOP: cannot check out HPCS_COMMIT ee158ac0" in res.stdout
+    assert res.returncode == 1
+    for word in ("check ", "verify ", "pinned"):
+        assert word not in calls, calls
+
+
+def test_full_sha_pin_is_accepted(tree):
+    # HEAD equal to a 40-character pin matches; only a different HEAD stops.
+    sha = "ee158ac0" + "0" * 32
+    res, calls = run(tree, HPCS_COMMIT=sha, GIT_HEAD="1111aaaa", GIT_PIN_SUFFIX="")
+    assert "== checked out pin " + sha + "\n" in res.stdout, res.stdout + res.stderr
+    assert "node_run stampede3" in calls, res.stdout
+
+
+def test_no_commit_pin_runs_no_git(tree):
+    res, calls = run(tree)
+    assert "git " not in calls
+    assert "node_run stampede3" in calls, res.stdout
 
 
 def test_script_is_executable_and_parses():
