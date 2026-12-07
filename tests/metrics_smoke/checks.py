@@ -1630,12 +1630,15 @@ def _remaining(sec: dict) -> tuple[float | None, str]:
 
   Returns:
     tuple[float | None, str]: Exact NULL plus below-contract count when
-    neither is capped, else the planner estimate of NULL rows
-    (``reltuples * null_frac``); None when the estimate is unknown.
+    neither is capped or ``failed`` (timed out), else the planner estimate
+    of NULL rows (``reltuples * null_frac``); None when the estimate is
+    unknown.
   """
   below = sec.get("below_contract") or {}
-  parts = [sec["null"], below] if "n" in below else [sec["null"]]
-  if not any(p.get("capped") for p in parts):
+  parts = [sec["null"]]
+  if "n" in below or "failed" in below:
+    parts.append(below)
+  if not any(p.get("capped") or "failed" in p for p in parts):
     return float(sum(p["n"] for p in parts)), "exact"
   est = sec.get("estimate") or {}
   rel, frac = est.get("reltuples"), est.get("null_frac")

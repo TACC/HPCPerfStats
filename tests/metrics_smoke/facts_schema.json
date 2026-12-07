@@ -73,8 +73,8 @@
           "additionalProperties": false,
           "properties": {
             "cap": {"type": "integer"},
-            "null": {"$ref": "#/$defs/capped_count"},
-            "below_contract": {"oneOf": [{"$ref": "#/$defs/skipped"}, {"$ref": "#/$defs/capped_count"}]},
+            "null": {"oneOf": [{"$ref": "#/$defs/failed_count"}, {"$ref": "#/$defs/capped_count"}]},
+            "below_contract": {"oneOf": [{"$ref": "#/$defs/skipped"}, {"$ref": "#/$defs/failed_count"}, {"$ref": "#/$defs/capped_count"}]},
             "dirty": {
               "type": "object",
               "required": ["n", "oldest"],
@@ -213,6 +213,12 @@
       "properties": {"skipped": {"type": "string"}}
     },
     "count": {"type": "integer", "minimum": 0},
+    "failed_count": {
+      "type": "object",
+      "required": ["failed"],
+      "additionalProperties": false,
+      "properties": {"failed": {"type": "string", "description": "the capped count timed out or failed (timeout, query error); read it like a capped count"}}
+    },
     "count_or_null": {"type": ["integer", "null"], "minimum": 0},
     "capped_count": {
       "type": "object",

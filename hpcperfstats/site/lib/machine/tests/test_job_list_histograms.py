@@ -584,3 +584,78 @@ class TestJobListNoHistogramsInResponse:
       )
       assert "job_list" in data
       assert "pagination" in data
+
+
+def _histogram_job_list_qs(jid_subquery):
+  """Mock job queryset: values("jid") is the subquery, other values() rows."""
+  from datetime import UTC, datetime
+
+  rows = [
+    {
+      "jid": jid,
+      "start_time": datetime(2024, 1, 1, 1, tzinfo=UTC),
+      "submit_time": datetime(2024, 1, 1, tzinfo=UTC),
+      "runtime": 7200,
+      "nhosts": nhosts,
+    }
+    for jid, nhosts in (("j1", 1), ("j2", 4))
+  ]
+  job_list_qs = MagicMock()
+  job_list_qs.values.side_effect = lambda *cols: (
+    jid_subquery if cols == ("jid",) else rows
+  )
+  return job_list_qs
+
+
+@pytest.mark.machine_unit_mock
+class TestBuildHistogramDataframeMetricsQuery:
+  """metrics_data is read only for filter metrics, with a jid subquery."""
+
+  def test_no_metric_filters_runs_no_metrics_data_query(self):
+    """runtime/nhosts/queue_wait histograms never touch metrics_data."""
+    from hpcperfstats.site.lib.machine import api
+
+    job_list_qs = _histogram_job_list_qs(MagicMock(name="jid_subquery"))
+    with patch.object(api, "metrics_data") as metrics_data:
+      df, hist_metrics, jids = api._build_histogram_dataframe(job_list_qs, {})
+
+    metrics_data.objects.filter.assert_not_called()
+    assert jids == ["j1", "j2"]
+    assert sorted(hist_metrics) == [
+      ("nhosts", "# nodes"),
+      ("queue_wait", "hours"),
+      ("runtime", "hours"),
+    ]
+    assert df["runtime"].tolist() == [2.0, 2.0]
+    assert df["nhosts"].tolist() == [1, 4]
+    assert df["queue_wait"].tolist() == [1.0, 1.0]
+
+  def test_metric_filter_fetches_only_needed_names_by_subquery(self):
+    """A metrics_* filter reads only its metric name, jids as a subquery."""
+    from hpcperfstats.site.lib.machine import api
+
+    jid_subquery = MagicMock(name="jid_subquery")
+    job_list_qs = _histogram_job_list_qs(jid_subquery)
+    with patch.object(api, "metrics_data") as metrics_data:
+      metrics_data.objects.filter.return_value.values.return_value = [
+        {"jid_id": "j2", "metric": "cpi", "units": "", "value": 0.5},
+      ]
+      df, hist_metrics, jids = api._build_histogram_dataframe(
+        job_list_qs, {"cpi__gte": "0.1", "cpi__lte": "9"}
+      )
+
+    metrics_data.objects.filter.assert_called_once_with(
+      jid_id__in=jid_subquery, metric__in=["cpi"]
+    )
+    metrics_data.objects.filter.return_value.values.assert_called_once_with(
+      "jid_id", "metric", "units", "value"
+    )
+    assert jids == ["j1", "j2"]
+    assert df["cpi"].tolist()[1] == 0.5
+    assert pd.isna(df["cpi"].tolist()[0])
+    assert sorted(hist_metrics) == [
+      ("cpi", ""),
+      ("nhosts", "# nodes"),
+      ("queue_wait", "hours"),
+      ("runtime", "hours"),
+    ]

@@ -366,16 +366,21 @@ def _capped_count(
       ``min_runtime``.
 
   Returns:
-    dict[str, Any]: ``n`` (at most ``BACKFILL_COUNT_CAP``) and ``capped``.
+    dict[str, Any]: ``n`` (at most ``BACKFILL_COUNT_CAP``) and ``capped``,
+    or ``{"failed": reason}`` when the query timed out or failed, so one
+    slow count does not drop the rest of the backfill section.
 
   Examples:
     >>> _capped_count(db, "backfill_null", {})  # doctest: +SKIP
   """
-  rows = db.query(
-    "backfill",
-    name,
-    dict(params, cap=BACKFILL_COUNT_CAP, min_runtime=MIN_RUNTIME_S),
-  )
+  try:
+    rows = db.query(
+      "backfill",
+      name,
+      dict(params, cap=BACKFILL_COUNT_CAP, min_runtime=MIN_RUNTIME_S),
+    )
+  except SectionSkipped as exc:  # noqa: F821
+    return {"failed": str(exc)}
   n = _int(rows[0].get("n")) or 0
   return {"n": n, "capped": n >= BACKFILL_COUNT_CAP}
 
@@ -401,7 +406,8 @@ def collect_backfill(db: DbRun, contract: int | None) -> dict:
 
   Returns:
     dict: ``cap``, ``null``, ``below_contract`` (``{"skipped"}`` without a
-    contract), ``dirty`` (``n``, ``oldest``), ``estimate``.
+    contract; either count is ``{"failed"}`` on its own timeout or error),
+    ``dirty`` (``n``, ``oldest``), ``estimate``.
 
   Examples:
     >>> collect_backfill(db, 19)  # doctest: +SKIP

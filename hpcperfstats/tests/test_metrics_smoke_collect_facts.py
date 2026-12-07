@@ -318,6 +318,31 @@ def test_query_timeout_skips_one_section_and_records_error(ns) -> None:
   assert doc["artifacts"]["jobs"] == 2922
 
 
+@pytest.mark.parametrize(
+  ("template", "part", "other"),
+  [
+    ("backfill_null", "null", "below_contract"),
+    ("backfill_below_contract", "below_contract", "null"),
+  ],
+)
+def test_one_capped_count_timeout_keeps_the_backfill_section(
+  ns, template, part, other
+) -> None:
+  """hpcperfstats01/03: a slow capped count no longer drops dirty."""
+  err = ns["QueryError"](template, "canceling statement", timeout=True)
+  doc, session = _document(ns, raises={template: err})
+  jsonschema.validate(doc, SCHEMA)
+  backfill = doc["backfill"]
+  assert backfill[part] == {"failed": "timeout"}
+  assert "n" in backfill[other]
+  assert backfill["dirty"]["n"] == 510
+  assert backfill["estimate"]["reltuples"] == 3_300_000
+  assert doc["errors"] == [
+    {"section": "backfill", "error": f"{template}: canceling statement"}
+  ]
+  assert len(session.executed) == len(ns["TEMPLATES"])
+
+
 def test_query_error_is_query_error_reason(ns) -> None:
   err = ns["QueryError"]("artifacts", "relation missing", timeout=False)
   doc, _ = _document(ns, raises={"artifacts": err})

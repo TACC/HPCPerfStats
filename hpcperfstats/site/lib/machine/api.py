@@ -2543,21 +2543,22 @@ def _build_histogram_dataframe(job_list_qs: Any, cur_metrics: Any) -> Any:
   jids_ordered = [r["jid"] for r in job_rows]
   job_df = DataFrame(job_rows).set_index("jid")
 
-  metrics_rows = list(
-    metrics_data.objects.filter(jid_id__in=jids_ordered).values(
-      "jid_id", "metric", "units", "value"
-    )
-  )
-  metric_dict = {}
-  hist_metrics_set = set()
-  for row in metrics_rows:
-    jid_id = row["jid_id"]
-    metric_dict.setdefault(row["metric"], []).append((jid_id, row["value"]))
-    hist_metrics_set.add((row["metric"], row["units"]))
-
+  # Only filter metrics become columns: fetch just those names, with the jid
+  # set as a subquery (a literal IN-list of every matching jid timed out).
   df_fields = list(
     {name for name, _ in (key.split("__") for key in cur_metrics)}
   )
+  metric_dict = {}
+  hist_metrics_set = set()
+  if df_fields:
+    for row in metrics_data.objects.filter(
+      jid_id__in=job_list_qs.values("jid"), metric__in=df_fields
+    ).values("jid_id", "metric", "units", "value"):
+      metric_dict.setdefault(row["metric"], []).append(
+        (row["jid_id"], row["value"])
+      )
+      hist_metrics_set.add((row["metric"], row["units"]))
+
   jid_dict = {"jid": jids_ordered}
   for name in df_fields:
     jid_to_val = dict(metric_dict.get(name, []))

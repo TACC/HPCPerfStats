@@ -720,6 +720,37 @@ def test_backfill_progress_flat_with_full_slots_is_not_a_fail():
   assert sev("METRICS-BACKFILL-PROGRESS", c) == "info"
 
 
+def _timed_out(part: str, null_frac: float, now: float) -> dict:
+  """Facts whose ``part`` count hit the statement timeout (month-old dirty)."""
+  doc = dirty_facts(30)
+  doc["collected_at"] = BASE + now
+  doc["backfill"][part] = {"failed": "timeout"}
+  doc["backfill"]["estimate"]["null_frac"] = null_frac
+  return doc
+
+
+@pytest.mark.parametrize("part", ["null", "below_contract"])
+def test_timed_out_backfill_count_reads_like_a_capped_one(part):
+  """hpcperfstats01/03: one capped count timed out at the 15 s bound."""
+  est = {
+    "facts_doc": _timed_out(part, 0.29, 2 * HOUR),
+    "prev_facts": _timed_out(part, 0.30, HOUR),
+  }
+  assert K._remaining(est["facts_doc"]["backfill"]) == (
+    pytest.approx(290000.0),
+    "planner estimate",
+  )
+  assert sev("METRICS-DIRTY-STALE", later([], **est)) == "fail"
+  f = run("METRICS-BACKFILL-PROGRESS", later([], **est))
+  assert f.severity == "info" and "planner estimate" in f.message
+  falling = [
+    census(HOUR + 30, 605, **_db(1000)),
+    census(2 * HOUR - 30, 610, **_db(900)),
+  ]
+  f = run("METRICS-BACKFILL-PROGRESS", later(falling, **est))
+  assert f.severity == "info" and "backfill_db" in f.message
+
+
 def test_backfill_cursor_absent_in_both_tiers_is_na():
   gone = {"present": False, "value": None, "updated_at": None}
   c = later(
