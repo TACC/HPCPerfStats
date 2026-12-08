@@ -10,6 +10,8 @@ Attributes:
     A row carries one family; the keys it lacks are sentinels.
   AMD_DF_BYTES_PER_BEAT: Bytes per ``AMD_DF_BEAT_EVENTS`` count; the keys
     hold DRAM data beats in every monitor era, never bytes.
+  OPA_DATA_BYTES_PER_COUNT: Bytes per ``host_opa`` ``port_xmit_data`` /
+    ``port_rcv_data`` count (4-byte words; the schema carries no ``U=``).
   AMD_DF_STATS_TYPES: Attribute.
   AMD_DF_TYPE: Attribute.
   AMD_FP_DP_OPS: AMD Zen5 ``host_cpu_hw`` double-precision FLOP lifetime
@@ -234,6 +236,10 @@ HOST_NUMA_TYPE = "host_numa"
 HOST_IB_TYPE = "host_ib"
 HOST_LNET_TYPE = "host_lnet"
 HOST_OPA_TYPE = "host_opa"
+# host_opa port_*_data (no U= in schema) count 4-byte words, not 8-byte
+# flits: per-packet data reaches 2534 counts, a full 10 KiB OPA packet only
+# at 4 bytes per count (Stampede3 spr, 685 hosts, 2026-12-07).
+OPA_DATA_BYTES_PER_COUNT = 4
 LUSTRE_LLITE_TYPE = "lustre_llite"
 
 # Nominal GHz for APERF/MPERF ratio in avg_freq when typename matches.

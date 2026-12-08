@@ -219,7 +219,7 @@ JOB_PLOT_LAYOUT_ZOOM_V3 = "zoom_v3"
 # for counter series, instead of summing the readable CPUs (contract 20).
 # Also 30: Summary FabricBW / OPA wait+cong / OPA ECN / OPA error panels read
 # the snake_case host_opa keys (absent on every Omni-Path job since
-# 2026-06-04).
+# 2026-06-04); FabricBW reads OPA data as 4-byte words in MiB/s.
 APP_PLOT_ARTIFACT_SCHEMA_VERSION = 30
 
 JOB_PLOT_JSON_KEYS: dict[str, tuple[str, str]] = {

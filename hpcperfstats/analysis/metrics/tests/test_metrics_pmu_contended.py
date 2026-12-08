@@ -25,6 +25,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.type_detail_series import (
 from hpcperfstats.analysis.metrics.lib.gen.cpu_fp_events import (
   INTEL_FP_ARITH_ALL_LANES,
 )
+from hpcperfstats.analysis.metrics.lib.gen.utils import utils as job_utils
 from hpcperfstats.analysis.metrics.lib.sentinel_profile import SentinelConfig
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   DISABLED_REASON,
@@ -402,3 +403,39 @@ def test_grace_contended_flops_reason_names_host_cpu_hw(monkeypatch):
   assert row["value"] is None
   assert row["no_data_reason"] == _CONTENDED_REASON
   assert row["no_data_codes"] == {"codes": {"-13": 1}}
+
+
+def _flops_imbalance(jt):
+  """``flops_node_imbalance`` of ``jt`` through its metrics view."""
+  return metrics.flops_node_imbalance().compute_metric(
+    job_utils(jt.metrics_view())
+  )
+
+
+def test_flops_node_imbalance_drops_contended_samples():
+  """A host's -13 sample and the next leave the imbalance comparison.
+
+  c2's readable CPUs kept a low arc at minutes 14 (the run) and 15 (the
+  chain break after it) while both hosts did the same work; comparing that
+  dip with c1 would flag the job imbalanced on a contended node.
+  """
+  low = 10.0e9
+  rows = _flop_rows(host="c1") + _flop_rows(
+    host="c2", stored={14: low, 15: low}
+  )
+  jt = _table(rows, runs=[_run((14, 14), host="c2")])
+  assert _flops_imbalance(jt) == (0.0, "host_cpu_hw", "%")
+
+
+def test_flops_node_imbalance_without_contended_runs_is_unchanged():
+  """A real dip, or a non-contended partial run, still counts."""
+  low = 10.0e9
+  rows = _flop_rows(host="c1") + _flop_rows(
+    host="c2", stored={14: low, 15: low}
+  )
+  plain, _typ, _units = _flops_imbalance(_table(rows))
+  other = _run((14, 14), host="c2", n=3)._replace(code=-3)
+  shared = _run((14, 14), host="c2", dev="j:8")
+  assert plain == pytest.approx(100 * 2 * (_RATE - low) / _RATE / _MINUTES)
+  for runs in ([other], [shared]):
+    assert _flops_imbalance(_table(rows, runs=runs))[0] == plain

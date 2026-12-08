@@ -145,7 +145,7 @@ x86 direct perf:
   A job that mixes reduced and full hosts (or switches mode mid-job) gets the same reason, never the mean of the full hosts.
 - In `reduced`, `fp_ops_retired` (x86) and `arm_est_flops` (Grace) read PMU_CONTENDED (-13) on each CPU whose FLOP counters another program holds: a transient gap, never bridged, never static, and never the DISABLED rule.
   An interval with any -13 among the job's own `host_cpu_hw` CPU rows on a host is missing from that host's FLOP total (the sample and the one after it, whose counter chains broke), never a sum of the other CPUs scaled up; a -13 on another job's CPUs of a shared node leaves this job's interval alone.
-  The Summary `cpu_flops` series, the CPU roofline points and Type Detail leave out the same samples rather than drawing the other CPUs' lower sum.
+  The Summary `cpu_flops` series, the CPU roofline points and Type Detail leave out the same samples rather than drawing the other CPUs' lower sum, and `flops_node_imbalance` leaves them out of that host's series, so a contended node never reads as a slow host.
   The usual coverage floor and gap fill apply, and staff see the reason "host_cpu_hw: PMU counters taken by another program" on x86 and Grace alike; when -13 left `avg_flops` without a value, that reason wins over the precision keys' DISABLED text.
   The Intel CPU roofline reads a positive `host_cpu_hw` `fp_ops_retired` before the lane path.
 - The CPU pie inputs `avg_fp64_instr` / `avg_fp32_instr` take Grace FP instructions, Intel FP_ARITH instruction counts (direct-perf rows only: positive `pmu_enabled_time`), or Zen5 FLOPs by precision (`amd_fp_dp_ops`, FP32 = total - FP64, bf16 in FP32).

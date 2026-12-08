@@ -16,7 +16,7 @@ Attributes:
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -1270,6 +1270,7 @@ class ColumnarJobTable:
       ]
       view.schemas[typename] = _Schema(events[typename])
     view.pivots = TypePivots(self.index, events)
+    view.sentinel_runs = self.sentinel_runs
     for hid in np.unique(self.frame.host_id[self.index.owned]).tolist():
       host = _Host()
       host.stats = HostPivotStats(view.pivots, hid)
@@ -1369,6 +1370,9 @@ class _ColumnarMetricsView:
     schemas: Type name to ``_Schema``.
     pivots: The job's ``kernels.TypePivots`` (None without host data);
       the cluster peak metrics bin its pairs.
+    sentinel_runs: Callable returning the job's ``host_sentinel_summary``
+      runs (``ColumnarJobTable.sentinel_runs``, read on first call; none
+      by default); the node imbalances drop PMU_CONTENDED gap samples.
     per_host_distinct_time_sum: Sample count for invalidation.
   """
 
@@ -1390,6 +1394,7 @@ class _ColumnarMetricsView:
     self.hosts: dict[str, Any] = {}
     self.schemas: dict[str, Any] = {}
     self.pivots: TypePivots | None = None
+    self.sentinel_runs: Callable[[], Sequence[SentinelRun]] = tuple
     self.per_host_distinct_time_sum = 0
 
 

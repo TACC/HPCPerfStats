@@ -47,6 +47,7 @@ from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   AMD_DF_STATS_TYPES,
   CHA_TYPENAME_PRIORITY,
+  OPA_DATA_BYTES_PER_COUNT,
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_bw_event_conv_tries,
@@ -562,7 +563,11 @@ def _merge_opa_fabric_if_no_ib(frame: SeriesFrame, jt: Any) -> None:
   if "ibbw" in frame.columns and frame.any_finite("ibbw"):
     return
   agg = agg_if_feasible(
-    jt, "host_opa", "arc", ["port_xmit_data", "port_rcv_data"], 1.0 / 125000.0
+    jt,
+    "host_opa",
+    "arc",
+    ["port_xmit_data", "port_rcv_data"],
+    OPA_DATA_BYTES_PER_COUNT / (1024 * 1024),
   )
   if agg.empty:
     return

@@ -113,6 +113,9 @@ from hpcperfstats.analysis.metrics.lib.job_detail_fsio import (
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
   LLITE_METADATA_IOPS_EVENTS,
 )
+from hpcperfstats.analysis.metrics.lib.sentinel_profile import (
+  pmu_contended_sample_times,
+)
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   no_data_reason as sentinel_no_data_reason,
   quality_codes,
@@ -142,6 +145,7 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   LUSTRE_LLITE_TYPE,
   NVIDIA_GPU_INTEGER_ACTIVE,
   NVIDIA_GPU_TENSOR_DMMA_ACTIVE,
+  OPA_DATA_BYTES_PER_COUNT,
 )
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   amd_df_bw_event_conv_tries,
@@ -830,11 +834,14 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # sum (the sample and the one after it are gaps), and a shared-node run of
 # another job's j:<jid> series no longer touches this job's samples. The
 # Summary / roofline / Type Detail per-sample sums gap the same samples
-# (plot schema 30, detail schema 20), and when -13 made avg_flops None its
+# (plot schema 30, detail schema 20), flops_node_imbalance leaves them out
+# of the host's series, and when -13 made avg_flops None its
 # reason names host_cpu_hw and wins over the precision lanes' -12 reason.
 # Same contract: host_opa metrics read the snake_case keys monitors emit
 # since 2026-06-04 as well as the older CamelCase names (they were None on
-# every newer Omni-Path job).
+# every newer Omni-Path job), and read port_*_data as 4-byte words in MiB
+# (OPA_DATA_BYTES_PER_COUNT; the 8-byte flit factor doubled OPA bandwidth
+# and packet size).
 METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
@@ -4190,7 +4197,7 @@ class Metrics:
       jt,
       typename=HOST_OPA_TYPE,
       events=["port_xmit_data", "port_rcv_data"],
-      conv=1.0 / 125000,
+      conv=OPA_DATA_BYTES_PER_COUNT / (1024 * 1024),
       units="MB/s",
       cache=cache,
       rows_cache=rows_cache,
@@ -5284,7 +5291,7 @@ class avg_packetsize:
         tx, rx, tb, rb = (
           _schema_event_index(schema, HOST_OPA_TYPE, ev) for ev in opa_events
         )
-        conv2mb = 125000
+        conv2mb = 1024 * 1024 / OPA_DATA_BYTES_PER_COUNT
       else:
         net_schema, net_stats, net_typename = resolve_get_type(u, ("net",))
         if net_schema is None or not _schema_has_events(
@@ -5361,7 +5368,7 @@ class max_fabricbw:
           _schema_event_index(schema, HOST_OPA_TYPE, ev)
           for ev in ("port_xmit_data", "port_rcv_data")
         )
-        conv2mb = 125000
+        conv2mb = 1024 * 1024 / OPA_DATA_BYTES_PER_COUNT
       else:
         schema, _stats, typename = resolve_get_type(u, ("net",))
         if schema is None or not _schema_has_events(
@@ -5770,7 +5777,11 @@ def _node_imbalance_percent_weighted(
   masking already applied at ingest), on the host's own sample times. The
   rates go to the bin of the interval's end sample and are compared per bin
   (:func:`_binned_imbalance_percent`, intervals weighted by their length);
-  one host is compared with itself, so the result is 0.0 there.
+  one host is compared with itself, so the result is 0.0 there. A sample
+  that a partial PMU_CONTENDED run of the job's own series gaps (the run
+  and the sample after it, ``pmu_contended_sample_times``) leaves its
+  host's series, since it holds only the readable CPUs' rate and would
+  read as a slow host.
 
   Args:
     u (Any): ``gen.utils.utils`` of the job's metrics view.
@@ -5795,18 +5806,31 @@ def _node_imbalance_percent_weighted(
     if not _schema_has_events_for_type(schema, typename, ev):
       return None
     idx_w.append((_schema_event_index(schema, typename, ev), float(w)))
-  series = [s for h, s in _stats.items() if hosts is None or h in hosts]
+  series = {h: s for h, s in _stats.items() if hosts is None or h in hosts}
+  pivots = getattr(u.job, "pivots", None)
+  runs = () if pivots is None else u.job.sentinel_runs()
+  gaps = (
+    pmu_contended_sample_times(
+      pivots.index,
+      u.resolve_type(typename),
+      [schema.events[j] for j, _w in idx_w],
+      runs,
+    )
+    if runs
+    else {}
+  )
   rates = []
-  for s in series:
+  for h, s in series.items():
     total = np.zeros(s.shape[0], dtype=np.float64)
     for j, w in idx_w:
       total = total + w * s.arc[:, j]
+    total[np.isin(s.t_us, gaps.get(h, ()))] = np.nan
     rates.append(total[1:])
   return _binned_imbalance_percent(
-    [s.t_us for s in series],
-    [s.t_us[1:] for s in series],
+    [s.t_us for s in series.values()],
+    [s.t_us[1:] for s in series.values()],
     rates,
-    [np.diff(s.t_us) / _US_PER_S for s in series],
+    [np.diff(s.t_us) / _US_PER_S for s in series.values()],
   )
 
 

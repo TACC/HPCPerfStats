@@ -754,6 +754,66 @@ def pmu_contended_rows(
   return out
 
 
+def pmu_contended_sample_times(
+  index: Any, typ: str, events: Sequence[str], runs: Iterable[SentinelRun]
+) -> dict[str, np.ndarray]:
+  """
+  Per host, the ``arc`` gap sample times of the job's own rows of ``typ`` /
+  ``events`` when a partial PMU_CONTENDED run covers some of them.
+
+  The gaps are those of :func:`sentinel_sample_mask` with the contended
+  rows of :func:`pmu_contended_rows`: the run's samples and the sample
+  after it (the contended devices' counter chains broke), like the fold
+  and the per-sample sums; the node imbalances drop them from the host's
+  series. Host-wide residual types and rows without such a run give ``{}``.
+
+  Args:
+    index (Any): ``FrameIndex`` of the job.
+    typ (str): Concrete type name.
+    events (Sequence[str]): Event names of the series.
+    runs (Iterable[SentinelRun]): Job ``host_sentinel_summary`` runs.
+
+  Returns:
+    dict[str, np.ndarray]: Hostname to sorted int64 us gap sample times.
+
+  Examples:
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.jobframe import (
+    ...   JobFrame,
+    ... )
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.kernels import (
+    ...   FrameIndex,
+    ... )
+    >>> f = JobFrame.from_records(
+    ...   "1",
+    ...   [(t, "h", "t", "e", None, 1, 1.0, 1.0, None) for t in (1, 2, 3)],
+    ... )
+    >>> run = SentinelRun("h", "t", "", "e", -13, 2, 2, 1, 8)
+    >>> got = pmu_contended_sample_times(FrameIndex(f), "t", ["e"], [run])
+    >>> {h: t.tolist() for h, t in got.items()}
+    {'h': [2, 3]}
+  """
+  if index.host_wide(typ):
+    return {}
+  rows = index.scoped_rows(
+    typ, index.rows_for_series(index._select(typ, list(events))), job_only=True
+  )
+  contended = pmu_contended_rows(index, typ, rows, runs)
+  if not contended.any():
+    return {}
+  f = index.frame
+  host = f.host_id[rows].astype(np.int64)
+  key = (host << 32) | index._time_index[rows].astype(np.int64)
+  vals = index.values_at("arc", rows)
+  _keep, _vals, _valid, gaps = sentinel_sample_mask(
+    index, rows, key, vals, ~np.isnan(vals), "arc", contended
+  )
+  gap = np.isin(key, gaps)
+  return {
+    f.hosts[h]: np.unique(f.time_us[rows[gap & (host == h)]].astype(np.int64))
+    for h in np.unique(host[gap]).tolist()
+  }
+
+
 def _static_code_rows(code: np.ndarray) -> np.ndarray:
   """
   Mark rows whose sentinel code is static-kind (counter not present, not

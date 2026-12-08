@@ -149,9 +149,24 @@ def test_opa_metrics_have_values(monkeypatch, era):
     k: r.get("no_data_reason") for k, r in rows.items() if r["value"] is None
   }
   assert missing == {}
-  # Flits to MB/s: 8 bytes per flit, 1e6 bytes per MB, summed xmit + rcv.
+
+
+def test_opa_data_counts_are_4_byte_words(monkeypatch):
+  """Bandwidth and packet size read port_*_data as 4-byte words in MiB.
+
+  Stampede3 spr 2026-12-07: per-packet data reached 2534 counts, a full
+  10 KiB packet only at 4 bytes per count; the old 8-byte flit factor
+  doubled every OPA bandwidth and packet size.
+  """
+  rows = _metric_rows(monkeypatch, _table("current"))
+  data = _RATES["port_xmit_data"] + _RATES["port_rcv_data"]
+  pkts = _RATES["port_xmit_pkts"] + _RATES["port_rcv_pkts"]
+  # Mean over hosts at 1x and 2x the base rates.
   assert rows["avg_ibbw"]["value"] == pytest.approx(
-    1.5 * (4.8e8 + 4.7e8) / 125000, rel=1e-6
+    1.5 * data * 4 / 1024**2, rel=1e-6
+  )
+  assert rows["avg_packetsize"]["value"] == pytest.approx(
+    data * 4 / (pkts * 1024**2), rel=1e-6
   )
 
 

@@ -387,8 +387,9 @@ def _per_host_axis_oracle(table, jid, key):
 
 _OPA_DATA = ("port_xmit_data", "port_rcv_data")
 _OPA_PKTS = ("port_xmit_pkts", "port_rcv_pkts")
-# OPA port data counts 8-byte flits.
-_OPA_FLITS_PER_MB = 125000
+# OPA port data counts 4-byte words (canonical.OPA_DATA_BYTES_PER_COUNT);
+# MiB/s like host_ib.
+_OPA_COUNTS_PER_MIB = per_host_axis.MIB / 4
 
 
 def _opa_snake_case_job(table):
@@ -400,11 +401,11 @@ def opa_snake_case_ibbw_explained(table, frame):
   """True when ``frame`` holds an ``ibbw`` column the capture lacked
   because it read only CamelCase OPA names (``GOLDEN_OPA_SNAKE_CASE_METRICS``):
   the job has snake_case ``host_opa`` rows and the column equals the OPA
-  data rate per sample (flits / 125000, NaN-equal) at ``rtol=1e-9``."""
+  data rate per sample (4-byte words in MiB/s, NaN-equal) at ``rtol=1e-9``."""
   if not _opa_snake_case_job(table) or "ibbw" not in frame.columns:
     return False
   opa = ss.agg_if_feasible(
-    table, "host_opa", "arc", list(_OPA_DATA), 1.0 / _OPA_FLITS_PER_MB
+    table, "host_opa", "arc", list(_OPA_DATA), 1.0 / _OPA_COUNTS_PER_MIB
   )
   if opa.empty:
     return False
@@ -426,18 +427,18 @@ def _opa_snake_case_oracle(table, metric, got):
     table,
     typename="host_opa",
     events=list(_OPA_DATA),
-    conv=1.0 / _OPA_FLITS_PER_MB,
+    conv=1.0 / _OPA_COUNTS_PER_MIB,
     nonnegative_rate=True,
   )
   if metric == "avg_ibbw":
     return ibbw
   if metric == "avg_packetsize":
     return per_host_axis.avg_packetsize_oracle(
-      table, "host_opa", _OPA_PKTS, _OPA_DATA, per_host_axis.MIB / 125000
+      table, "host_opa", _OPA_PKTS, _OPA_DATA, 4
     )
   if metric == "max_fabricbw":
     peak = per_host_axis.cluster_arc_peak_oracle(
-      table, "host_opa", list(_OPA_DATA), _OPA_FLITS_PER_MB
+      table, "host_opa", list(_OPA_DATA), _OPA_COUNTS_PER_MIB
     )
     return None if peak is not None and peak > 1e6 else peak
   if metric == "max_packetrate":
@@ -833,7 +834,8 @@ def test_summary_series_matches_golden(jid, golden_jobs, monkeypatch):
       continue
     if col == "ibbw" and rel > SQL_SUM_RTOL:
       # D36 cascade: pandas dropped the InfiniBand column (NaN at an
-      # all-NULL sample) and filled ``ibbw`` from Omni-Path instead.
+      # all-NULL sample) and filled ``ibbw`` from Omni-Path instead, at
+      # the capture's 8-byte flit factor.
       opa = ss.agg_if_feasible(
         table, "opa", "arc", ["PortXmitData", "PortRcvData"], 1.0 / 125000.0
       )
