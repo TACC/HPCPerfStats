@@ -288,6 +288,50 @@ static void test_cpumask_first(void)
   assert(perf_cpumask_first(NULL) == -1);
 }
 
+/* One non-negative decimal per file; anything else (or no file) is -1. */
+static void test_read_uint_file(void)
+{
+  static const struct {
+    const char *content;
+    long want;
+  } cases[] = {{"1\n", 1},    {"10", 10},      {"0\n", 0}, {"-5\n", -1},
+               {"abc\n", -1}, {"10 ms\n", -1}, {"", -1}};
+  char path[600];
+  size_t i;
+
+  snprintf(path, sizeof(path), "%s/u", g_root);
+  for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    fake_sysfs_write(g_root, "u", cases[i].content);
+    assert(perf_read_uint_file(path) == cases[i].want);
+  }
+  snprintf(path, sizeof(path), "%s/missing", g_root);
+  assert(perf_read_uint_file(path) == -1);
+  assert(perf_read_uint_file(NULL) == -1);
+}
+
+/* The PMU's mux interval (below 1 or unreadable = unknown) and the default from the tick. */
+static void test_read_mux(void)
+{
+  char pmu[600];
+  struct perf_mux m;
+
+  snprintf(pmu, sizeof(pmu), "%s/pmu", g_root);
+  fake_sysfs_write(g_root, "pmu/perf_event_mux_interval_ms", "4\n");
+  m = perf_read_mux(pmu, 1000000LL);
+  assert(m.interval_ms == 4 && m.default_ms == 1);
+  m = perf_read_mux(pmu, 3333333LL);
+  assert(m.default_ms == 3);
+  m = perf_read_mux(pmu, 100000LL); /* sub-ms tick: 1 ms */
+  assert(m.default_ms == 1);
+  m = perf_read_mux(pmu, -1LL);
+  assert(m.interval_ms == 4 && m.default_ms == -1);
+  fake_sysfs_write(g_root, "pmu/perf_event_mux_interval_ms", "0\n");
+  assert(perf_read_mux(pmu, 1000000LL).interval_ms == -1);
+  assert(perf_read_mux(NULL, 1000000LL).interval_ms == -1);
+  m = perf_read_mux(pmu, 0); /* the host tick: some positive default */
+  assert(m.default_ms >= 1);
+}
+
 static void test_open_cpu_rejects_bad_input(void)
 {
   struct perf_event_attr a;
@@ -351,6 +395,8 @@ int main(void)
   test_attr_from_sysfs_scf_encoding();
   test_pmu_type();
   test_cpumask_first();
+  test_read_uint_file();
+  test_read_mux();
   test_open_cpu_rejects_bad_input();
   test_fake_sysfs_rm_quoted_tmpdir();
   fake_sysfs_rm(g_root);

@@ -3,8 +3,10 @@
 Every layer reports SKIP, never PASS, on a capture without the ``$sentinels`` banner: the capture
 comes from a daemon that predates sentinels, so a passing sentinel check would be vacuous. A sentinel token in such a capture is a FAIL.
 
-DISABLED is legal only on the x86 host_cpu_hw keys a ``cpu_counter_mode`` may leave out; the
-banner layer checks the keys of the effective mode (``$cpu_counter_mode``) row by row.
+DISABLED is legal only on the host_cpu_hw keys a ``cpu_counter_mode`` may leave out, and
+PMU_CONTENDED only on the FLOP total (fp_ops_retired, Grace arm_est_flops); the slug layer
+(allowed_sentinels) lists those candidates, the banner layer checks them against the effective
+mode (``$cpu_counter_mode``) row by row.
 """
 from __future__ import annotations
 
@@ -13,7 +15,11 @@ from pathlib import Path
 
 from .host_live_probes import probe_power_socket_watts
 from .independent_read import opa_counter_files
-from .papi_shm_validate import X86_MODE_KEYS, check_cpu_counter_mode_keys
+from .papi_shm_validate import (
+    GRACE_REDUCED_DISABLED_KEYS,
+    X86_MODE_KEYS,
+    check_cpu_counter_mode_keys,
+)
 from .payload_parse import iter_metric_rows, row_key_names
 from .row_validate import token_sentinel_code
 from .sentinel_catalog import (
@@ -95,7 +101,7 @@ def check_sentinel_banner(
 
 def _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors) -> None:
     mode = cpu_counter_mode_banner(schema_body)
-    if mode is None or mode[0] not in ("fit", "full"):
+    if mode is None or mode[0] not in ("reduced", "full"):
         why = "no $cpu_counter_mode banner" if mode is None else f"effective {mode[0]}"
         notes.append(f"SKIP cpu_counter_mode key sets ({why})")
         return
@@ -118,6 +124,7 @@ NOT_UPDATED = _code("NOT_UPDATED")
 NOT_PRESENT = _code("NOT_PRESENT")
 NOT_BUILT = _code("NOT_BUILT")
 DISABLED = _code("DISABLED")
+PMU_CONTENDED = _code("PMU_CONTENDED")
 
 # Keys of types whose static codes depend on the build; patterns ending in "*" match a prefix.
 _UNCORE_NOT_BUILT_PREFIXES = ("intel_x86_uncore_imc", "amd_x86_uncore_df")
@@ -135,7 +142,9 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     without a verified encoding, Intel GPU xpumcli link keys, IB / OPA MAD keys on a build without
     MAD, and every amd_gpu key (no reader). x86 host_cpu_hw (``x86perf``) programs every key it
     publishes, so a NOT_BUILT there fails; DISABLED is allowed only on the keys a cpu_counter_mode
-    may leave out (X86_MODE_KEYS), and the banner layer checks which ones the effective mode does.
+    may leave out (X86_MODE_KEYS; on the ``arm`` backend GRACE_REDUCED_DISABLED_KEYS), and
+    PMU_CONTENDED only on the FLOP total (fp_ops_retired; arm_est_flops on ``arm``). These are
+    candidates: the banner layer checks which ones the effective mode allows.
     """
     tokens = set(slug.split("-"))
     nb_types = _UNCORE_NOT_BUILT_PREFIXES if "x86perf" in tokens else _NOT_BUILT_TYPE_PREFIXES
@@ -147,8 +156,12 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
         rules = {"*": base}
         if t == "host_cpu_hw" and "x86perf" in tokens:
             rules.update({k: base + [DISABLED] for k in X86_MODE_KEYS})
+            rules["fp_ops_retired"] = base + [PMU_CONTENDED]
         elif t.startswith(nb_types):
             rules["*"] = with_nb
+            if t == "host_cpu_hw" and "arm" in tokens:
+                rules.update({k: with_nb + [DISABLED] for k in GRACE_REDUCED_DISABLED_KEYS})
+                rules["arm_est_flops"] = with_nb + [PMU_CONTENDED]
         elif t == "intel_gpu":
             rules.update({k: with_nb for k in _INTEL_GPU_NOT_BUILT})
         elif t == "host_ib" and not tokens & {"ib", "ibdyn"}:

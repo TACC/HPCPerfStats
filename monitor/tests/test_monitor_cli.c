@@ -176,10 +176,12 @@ static void test_conf_cpu_counter_mode(void)
   assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
   monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "full");
   assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
-  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "Fit");
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "Reduced");
   assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
-  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit");
-  assert(cpu_counter_mode == CPU_COUNTER_MODE_FIT);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "reduced");
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit"); /* legacy-fit */
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
 }
 
 static void test_usage_contains_sentinel_strings(void)

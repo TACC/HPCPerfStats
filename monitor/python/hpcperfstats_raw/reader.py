@@ -29,7 +29,16 @@ from typing import IO, Iterable, Iterator, List, Optional, Tuple, Union
 
 from .records import Header, Mark, Row, Sample
 from .schema import TypeSchema, parse_schema_line
-from .wire import MARK_CHAR, PROPERTY_CHAR, SCHEMA_CHAR, TIER_FAST, TIER_TOKENS, FormatError, parse_value
+from .wire import (
+    CPU_COUNTER_MODE_ALIASES,
+    MARK_CHAR,
+    PROPERTY_CHAR,
+    SCHEMA_CHAR,
+    TIER_FAST,
+    TIER_TOKENS,
+    FormatError,
+    parse_value,
+)
 
 PathLike = Union[str, "os.PathLike[str]"]
 Source = Union[PathLike, IO[str], Iterable[str]]
@@ -112,7 +121,9 @@ def _apply_property(header: Header, line: str) -> None:
     elif name == "cpu_counter_mode":
         parts = rest.split()
         if len(parts) == 2:
-            header.cpu_counter_mode, header.cpu_counter_mode_requested = parts
+            header.cpu_counter_mode, header.cpu_counter_mode_requested = (
+                CPU_COUNTER_MODE_ALIASES.get(p, p) for p in parts
+            )
     elif header.program is None and name != "uptime":
         # The first banner line is `$<program> <version>`; `$uptime` lives only in properties.
         header.program, header.version = name, rest

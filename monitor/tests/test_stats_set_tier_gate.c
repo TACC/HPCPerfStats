@@ -115,12 +115,46 @@ static void test_tier_disabled_stores_all_keys(void)
   schema_destroy(&g_type.st_schema);
 }
 
+/* The FLOP keys are fast-tier: a contention-gated interval stores PMU_CONTENDED on every tick,
+ * @fast and @full alike, while the slow util key waits for the full phase. */
+static void test_contended_flop_keys_stored_every_tick(void)
+{
+  static unsigned long long vals[3];
+  static unsigned char state[3];
+  static char storage[sizeof(struct stats) + 16];
+  static struct stats_type type;
+  struct stats *st = (struct stats *)storage;
+  int phase;
+
+  memset(&type, 0, sizeof(type));
+  snprintf(type.st_name, sizeof(type.st_name), "%s", "host_cpu_hw");
+  assert(schema_init(&type.st_schema, "cpu_util_total_accum_us fp_ops_retired arm_est_flops") == 0);
+  collect_tier_set_enabled(1);
+  collect_tier_apply_to_type(&type);
+  memset(storage, 0, sizeof(storage));
+  st->s_type = &type;
+  st->s_val = vals;
+  st->s_val_state = state;
+  strcpy(st->s_dev, "0");
+  for (phase = 0; phase < 2; phase++) {
+    memset(state, STATS_SENTINEL_NOT_UPDATED, sizeof(state));
+    collect_tier_set_phase(phase == 0 ? COLLECT_FAST_ONLY : COLLECT_FULL);
+    stats_set(st, "cpu_util_total_accum_us", 7ULL);
+    stats_set_missing(st, "fp_ops_retired", STATS_SENTINEL_PMU_CONTENDED);
+    stats_set_missing(st, "arm_est_flops", STATS_SENTINEL_PMU_CONTENDED);
+    assert(state[1] == STATS_SENTINEL_PMU_CONTENDED && state[2] == STATS_SENTINEL_PMU_CONTENDED);
+    assert(state[0] == (phase == 0 ? STATS_SENTINEL_NOT_UPDATED : STATS_SENTINEL_OK));
+  }
+  schema_destroy(&type.st_schema);
+}
+
 int main(void)
 {
   test_stats_set_skips_slow_on_fast_phase();
   test_stats_accumulate_skips_slow_on_fast_phase();
   test_str_collect_key_list_uses_runtime_hook();
   test_tier_disabled_stores_all_keys();
+  test_contended_flop_keys_stored_every_tick();
   collect_tier_set_enabled(0);
   collect_tier_set_phase(COLLECT_FULL);
   printf("test_stats_set_tier_gate passed\n");

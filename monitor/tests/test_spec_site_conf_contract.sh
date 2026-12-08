@@ -7,6 +7,7 @@
 #   - %build lays site/hpcperfstats.site.conf over src/hpcperfstats.conf (scripts/site_conf.sh);
 #   - dist-hook embeds the site file only when present; the script and example are distributed;
 #   - prepare runs the fleet broker guard before any build step and passes HPCS_RELEASE through;
+#   - the aarch64 package sets cpu_counter_mode full before the overlay (x86 keeps auto);
 #   - the site file is gitignored.
 set -euo pipefail
 
@@ -39,6 +40,29 @@ overlay_line="$(grep -n 'scripts/site_conf.sh overlay' "${SPEC}" | head -1 | cut
 debug_sed_line="$(grep -n "s/^sample_freq " "${SPEC}" | head -1 | cut -d: -f1)"
 test "${overlay_line}" -lt "${debug_sed_line}" \
   || fail "spec site overlay must run before the debug sample_freq sed"
+
+# Grace packages ship cpu_counter_mode full: the sed sits in an %ifarch aarch64 block before the
+# site overlay (so a site line still wins). Match the sed expression, never the bare text
+# "cpu_counter_mode full", which a %changelog entry can contain.
+grace_sed='s/^cpu_counter_mode .*/cpu_counter_mode full/'
+awk -v e="${grace_sed}" '
+  /^%ifarch aarch64/ { in_arch = 1 }
+  /^%endif/ { in_arch = 0 }
+  index($0, e) { found = NR; ok = in_arch }
+  /site_conf.sh overlay/ { overlay = NR }
+  END { exit !(found && ok && overlay && found < overlay) }' "${SPEC}" \
+  || fail "spec must set cpu_counter_mode full inside %ifarch aarch64, before the site overlay"
+if command -v rpmspec >/dev/null 2>&1; then
+  parsed="$(rpmspec -P --target aarch64 "${SPEC}")"
+  grep -qF -- "${grace_sed}" <<<"${parsed}" \
+    || fail "rpmspec --target aarch64 must keep the cpu_counter_mode full sed"
+  parsed="$(rpmspec -P --target x86_64 "${SPEC}")"
+  if grep -qF -- "${grace_sed}" <<<"${parsed}"; then
+    fail "rpmspec --target x86_64 must not set cpu_counter_mode full (x86 keeps auto)"
+  fi
+fi
+grep -qx 'cpu_counter_mode auto' "${ROOT}/src/hpcperfstats.conf" \
+  || fail "src/hpcperfstats.conf must keep cpu_counter_mode auto (x86 default)"
 
 grep -qF 'site/hpcperfstats.site.conf' "${ROOT}/Makefile.am" \
   || fail "Makefile.am dist-hook must embed site/hpcperfstats.site.conf when present"

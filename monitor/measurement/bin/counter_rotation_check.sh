@@ -7,23 +7,24 @@
 # Records the processes holding perf_event fds (eBPF perf attachments from `bpftool perf list`
 # listed apart: they hold no counter), nmi_watchdog and perf_event_mux_interval_ms, then measures
 # node interrupts and interrupt time for HPCS_CHECK_SECONDS (default 60) each: no events; the
-# cpu_counter_mode fit core event set, which fits the CPU class's general counters; on x86 the
+# cpu_counter_mode reduced core event set, which fits the CPU class's general counters; on x86 the
 # full set, which may need more (c573-002 2026-11-24: rotation 1,000/s per CPU at 3.0 us each);
-# on Grace the monitor's set. perf stat only.
+# on Grace the 7-event fit7 set first and the monitor's full set last. perf stat only.
 #
-# --daemon-rows (x86): then runs the daemon with cpu_counter_mode fit, full and auto (auto with
+# --daemon-rows: then runs the daemon with cpu_counter_mode reduced, full and auto (auto with
 # perf_event_mux_interval_ms raised to HPCS_RAISED_MUX_MS, default 10) in the unit's conf
 # (HPCS_DAEMON_CONF, default /etc/hpcperfstats/hpcperfstats.conf), measures each after
 # HPCS_DAEMON_SETTLE seconds (default 60) and prints the daemon's cpu_counter_mode log line.
+# The interval is the core PMU's: devices/cpu on x86, the first devices/armv8_pmuv3_* on Grace.
 # Every exit path restores the conf, the mux interval and the unit state.
 # --out DIR: write the report there (default measurement/results), as
 # counter_rotation_<host>_<UTC>.txt.
-# HPCS_CPUINFO / HPCS_PROC_STAT / HPCS_MUX override the /proc and /sys paths for the tests.
+# HPCS_CPUINFO / HPCS_PROC_STAT / HPCS_PMU_DEVICES override the /proc and /sys paths for the tests.
 set -u
 SECS="${HPCS_CHECK_SECONDS:-60}"
 CPUINFO="${HPCS_CPUINFO:-/proc/cpuinfo}"
 STAT="${HPCS_PROC_STAT:-/proc/stat}"
-MUX="${HPCS_MUX:-/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms}"
+PMU_DEVICES="${HPCS_PMU_DEVICES:-/sys/bus/event_source/devices}"
 CONF="${HPCS_DAEMON_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
 SETTLE="${HPCS_DAEMON_SETTLE:-60}"
 RAISED_MUX="${HPCS_RAISED_MUX_MS:-10}"
@@ -43,7 +44,7 @@ while test $# -gt 0; do
       shift
       ;;
     -h | --help)
-      sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -69,45 +70,43 @@ field() { awk -F': *' -v k="$1" '$1 ~ "^"k"[ \t]*$" {print $2; exit}' "${CPUINFO
 VENDOR="$(field vendor_id)"
 FAMILY="$(field 'cpu family')"
 PART="$(field 'CPU part')"
-# x86: FIT and FULL are the cpu_counter_mode core event sets of x86_core_perf.c (instructions,
-# cycles and the FLOP events; AMD event 0x03 takes a merged counter pair). Grace: FIT fits the
-# general counters and FULL is the arm_core_perf.c set, reported as "monitor".
-ROWS="fit full"
+# SETS lists the measured rows as <label>=<events>, in order. On x86 reduced and full are the
+# cpu_counter_mode core event sets of x86_core_perf.c (instructions, cycles and the FLOP events;
+# AMD event 0x03 takes a merged counter pair). On Grace reduced is the arm_core_perf.c reduced
+# set, fit7 a 7-event set that still fits the general counters, and the arm_core_perf.c full set
+# is reported as "monitor".
+MUX="${PMU_DEVICES}/cpu/perf_event_mux_interval_ms"
 case "${VENDOR}/${FAMILY}/${PART}" in
   AuthenticAMD/25/*)
     CLASS="AMD Zen3/Zen4, 6 general counters"
-    FIT="cycles,instructions,rff03"
-    FULL="${FIT}"
-    SLOTS="fit and full 4 slots"
+    REDUCED="cycles,instructions,rff03"
+    SETS="reduced=${REDUCED} full=${REDUCED}"
+    SLOTS="reduced and full 4 slots"
     ;;
   AuthenticAMD/26/*)
     CLASS="AMD Zen5, 6 general counters"
-    FIT="cycles,instructions,r0f03"
-    FULL="${FIT},raf03,r8f03"
-    SLOTS="fit 4 slots, full 8"
+    REDUCED="cycles,instructions,r0f03"
+    SETS="reduced=${REDUCED} full=${REDUCED},raf03,r8f03"
+    SLOTS="reduced 4 slots, full 8"
     ;;
   GenuineIntel/6/*)
     CLASS="Intel server, fixed instructions/cycles/ref-cycles + 8 general counters (HT off)"
-    FIT="instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
-    FULL="instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
-    SLOTS="fit 5 general slots, full 8"
+    SETS="reduced=instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
+    SETS="${SETS} full=instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
+    SLOTS="reduced 5 general slots, full 8"
     ;;
   */*/0xd4f)
     CLASS="Grace Neoverse V2, cycle counter + 6 general counters"
-    FIT="cycles,r08,r801c,r8018,r8014,r80c1,r80c0"
-    FULL="${FIT},r80e3,r80e7"
-    SLOTS="fit 6 general slots, monitor 8"
-    ROWS="fit monitor"
+    FIT7="cycles,r08,r801c,r8018,r8014,r80c1,r80c0"
+    SETS="fit7=${FIT7} reduced=cycles,r08,r80c1,r80c0 monitor=${FIT7},r80e3,r80e7"
+    SLOTS="fit7 6 general slots, reduced 3, monitor 8"
+    for MUX in "${PMU_DEVICES}"/armv8_pmuv3*/perf_event_mux_interval_ms; do break; done
     ;;
   *)
     echo "STOP: no event sets for vendor '${VENDOR}' family '${FAMILY}' part '${PART}'"
     exit 1
     ;;
 esac
-if test "${DAEMON_ROWS}" = 1 && test "${ROWS}" != "fit full"; then
-  echo "STOP: --daemon-rows needs an x86 CPU (cpu_counter_mode is x86 only)"
-  exit 1
-fi
 
 mkdir -p "${RESULTS}" || exit 1
 TMP="$(mktemp -d)"
@@ -206,9 +205,9 @@ report() {
   echo "perf_event_mux_interval_ms=${MUX_ORIG}"
   holders
   echo "governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo none)"
+  local set
   measure none none
-  measure "${ROWS% *}" "${FIT}"
-  measure "${ROWS#* }" "${FULL}"
+  for set in ${SETS}; do measure "${set%%=*}" "${set#*=}"; done
   test "${DAEMON_ROWS}" = 1 || return 0
   UNIT_WAS="$(systemctl is-active "${UNIT}" 2>/dev/null)"
   cp -p "${CONF}" "${TMP}/conf" || {
@@ -216,7 +215,7 @@ report() {
     return 1
   }
   CONF_SAVED=1
-  daemon_row fit "${MUX_ORIG}" && daemon_row full "${MUX_ORIG}" && daemon_row auto "${RAISED_MUX}"
+  daemon_row reduced "${MUX_ORIG}" && daemon_row full "${MUX_ORIG}" && daemon_row auto "${RAISED_MUX}"
 }
 
 # Not a pipe: report runs in this shell, so its CONF_SAVED / UNIT_WAS reach the EXIT trap.

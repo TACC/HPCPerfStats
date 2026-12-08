@@ -51,7 +51,7 @@ It does these steps:
 2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`, or with `HPCS_COMMIT=<SHA>` fetches and checks out that commit (detached) and stops before the build unless `HEAD` then matches it.
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
    On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
-   Any mode other than `fit auto` keeps the debug RPM: `auto` picks `fit` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
+   Any mode other than `reduced auto` keeps the debug RPM: `auto` picks `reduced` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
 4. With `CPU_COUNTER_MODE=full` on an x86_64 node, after a passing verify: appends `cpu_counter_mode full` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_full/`), then restores the conf on every exit path and restarts the daemon.
 5. Runs the GPU step the node has: four `dcgmproftester` loads when `nvidia-smi -L` lists a GPU, or an idle and a stressed `intel_gpu` snapshot around `xpumcli diag -d 0 --stress --stresstime 1` when `xpumcli discovery` lists a device.
 
@@ -134,7 +134,7 @@ CI runs `tests/test_shm_message_correctness.sh`: the synthetic fixture always, l
 
 ### Sentinel layers
 
-These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); the daemon always prints them, and its banner carries `$sentinels 2`.
+These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); the daemon always prints them, and its banner carries `$sentinels 3`.
 
 - The expectations manifest carries `allowed_sentinels` and `expect_not_built` per type and key: a code outside it FAILs, and a key the build cannot read that emits a value FAILs.
 - `NOT_PRESENT` is checked against `/proc/vmstat`, IB / OPA sysfs counters and the hwmon power meters; `nvidia_gpu` reports SKIP (no read-only DCGM field probe).

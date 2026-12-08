@@ -101,6 +101,8 @@ static void test_perf_open(void)
   c.midr_path = midr;
   c.cpuinfo_path = cpuinfo;
   c.open_fn = fake_perf_open;
+  c.mode = CPU_COUNTER_MODE_FULL; /* every event opens, the two forced ones fail */
+  c.contention.proc_root = dev;   /* holder scan on the fake tree, never the host /proc */
 
   assert(stats_fault_inject_set("perf_open:fp_sp_spec!16,perf_open:fp_dp_spec!13") == 2);
   assert(arm_core_perf_begin(1, &c) == 0);

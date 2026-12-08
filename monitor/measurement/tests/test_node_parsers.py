@@ -126,3 +126,17 @@ def test_host_info_records_the_perf_mux_interval(monkeypatch):
     assert (host["perf_event_mux_interval_ms"], host["nmi_watchdog"]) == ("4", "0")
     files.clear()
     assert provenance.host_info()["perf_event_mux_interval_ms"] is None
+
+
+def test_mux_interval_of_the_grace_core_pmu(tmp_path):
+    """Grace has no devices/cpu: the core PMU is armv8_pmuv3_<n>, the one cpu_counter_mode auto reads."""
+    assert provenance.core_pmu_mux_interval_ms(str(tmp_path)) is None
+    arm = tmp_path / "armv8_pmuv3_0"
+    arm.mkdir()
+    (arm / "perf_event_mux_interval_ms").write_text("1\n")
+    (tmp_path / "nvidia_scf_pmu_0").mkdir()
+    (tmp_path / "nvidia_scf_pmu_0" / "perf_event_mux_interval_ms").write_text("9\n")
+    assert provenance.core_pmu_mux_interval_ms(str(tmp_path)) == "1"
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu" / "perf_event_mux_interval_ms").write_text("4\n")
+    assert provenance.core_pmu_mux_interval_ms(str(tmp_path)) == "4"

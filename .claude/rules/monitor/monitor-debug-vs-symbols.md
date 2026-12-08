@@ -41,8 +41,8 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 
 Release builds must stay quiet in the journal:
 
-1. Startup - compact block after types init: version, enabled `st_name`s, one conf/probe line (`monitor_log_release_startup_summary` in `monitor.c`). Conf key echoes use `monitor_log_debug` (no-op without `DEBUG`).
-2. Hourly rollup - `MONITOR_DAEMON_HOURLY_STATUS_SEC` (3600) `ev_timer` prints buffered/sent/resent, RMQ failure deltas, and named failure deltas (`ring_resend_fail`, `ib_mad_fail`, `nvidia_zero`, `opa_mad_fail`). Tick-based `print_buffer_status` is DEBUG-only.
+1. Startup - compact block after types init: version, enabled `st_name`s, one conf/probe line (`monitor_log_release_startup_summary` in `monitor.c`); the `Config:` line carries `pmu_contention=<window>/<threshold>/<hold>s`. Conf key echoes use `monitor_log_debug` (no-op without `DEBUG`).
+2. Hourly rollup - `MONITOR_RELEASE_HOURLY_SEC` (`monitor_release_log.h`) `ev_timer` prints buffered/sent/resent, RMQ failure deltas, and named failure deltas (`ring_resend_fail`, `ib_mad_fail`, `nvidia_zero`, `opa_mad_fail`, `pmu_contention_enter_delta`). Tick-based `print_buffer_status` is DEBUG-only. The PMU contention WARN / INFO (`perf_util_contention`) is time-bounded: at most one each per hour (the same `MONITOR_RELEASE_HOURLY_SEC` as the hourly status line), kept across SIGHUP. Suppressed enters count in `pmu_contention_enter_delta`. Unlike the first-fail latches of item 3, success does not clear it.
 3. Recurring failures (first-fail) - first failure of each class logs immediately; further attempts only increment counters until success clears latches (`monitor_release_log_*` / `monitor_release_fail_*`):
    - RMQ connect / queue / publish (`stats_buffer_rmq.c`)
    - Ring buffer resend `status != 0` (`monitor_daemon.c`)

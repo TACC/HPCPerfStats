@@ -49,7 +49,7 @@ PREPARE = """#!/bin/bash
 echo "ALLOW=$HPCS_ALLOW_DEFAULT_BROKER"
 mkdir -p rpmbuild/SOURCES rpmbuild/SPECS rpmbuild/build-info
 touch rpmbuild/SOURCES/hpcperfstats-3.1.tar.gz
-echo '{"configure":{"cpu_backend":"x86"}}' \
+echo '{"configure":{"cpu_backend":"'"${PREP_BACKEND:-x86}"'"}}' \
   > rpmbuild/build-info/monitor-build-capabilities.json
 """
 
@@ -120,7 +120,7 @@ def test_success_builds_and_launches_with_the_campaign_conf(node: Path) -> None:
     assert conf == ["server stats.ls6.example", "queue ls6", "port 5672", "user guest",
                     "password secret", "buffer_hours 6", "sample_freq 30",
                     "sample_freq_slow 600", "send_freq 300", "enable_slow_tier 1",
-                    "cpu_counter_mode fit"]
+                    "cpu_counter_mode reduced"]
     harness = _log(node)
     for arg in ("--leg-seconds 1800", "--settle-seconds 60", "--fwq-seconds 300",
                 "--blocks 3", "--max-hours 20", "--governors performance",
@@ -130,6 +130,17 @@ def test_success_builds_and_launches_with_the_campaign_conf(node: Path) -> None:
     assert not (node / "w" / "monitor" / "scripts" / "fleet" / "ls6.force").exists()
     prep = (node / "w" / "test_runs" / "overhead" / "c313-031_31_prepare.log").read_text()
     assert "ALLOW=1" in prep
+
+
+def test_grace_campaign_conf_keeps_the_full_event_set(node: Path) -> None:
+    """Grace campaign runs keep the 9-event full set; x86 runs the reduced set (one conf per arch)."""
+    res = _run(node, ARCH="aarch64", PREP_BACKEND="arm")
+    assert res.returncode == 0, res.stdout + res.stderr
+    conf = (node / "home" / "hps_campaign" / "measure.conf").read_text().splitlines()
+    assert conf[-1] == "cpu_counter_mode full"
+    assert conf[:-1] == ["server stats.ls6.example", "queue ls6", "port 5672", "user guest",
+                         "password secret", "buffer_hours 6", "sample_freq 30",
+                         "sample_freq_slow 600", "send_freq 300", "enable_slow_tier 1"]
 
 
 @pytest.mark.parametrize("env, reason", [
@@ -206,6 +217,17 @@ def test_check_mode_passes_and_changes_nothing(node: Path) -> None:
     assert not (node / "w" / "monitor" / "rpmbuild").exists()
     assert (node / "w" / "monitor" / "scripts" / "fleet" / "ls6.force").exists()
     assert _log(node, wait=0.5) == ""
+
+
+def test_grace_campaign_conf_keeps_the_full_event_set(node: Path) -> None:
+    """Grace campaign runs keep the 9-event full set; x86 runs the reduced set (one conf per arch)."""
+    res = _run(node, ARCH="aarch64", PREP_BACKEND="arm")
+    assert res.returncode == 0, res.stdout + res.stderr
+    conf = (node / "home" / "hps_campaign" / "measure.conf").read_text().splitlines()
+    assert conf[-1] == "cpu_counter_mode full"
+    assert conf[:-1] == ["server stats.ls6.example", "queue ls6", "port 5672", "user guest",
+                         "password secret", "buffer_hours 6", "sample_freq 30",
+                         "sample_freq_slow 600", "send_freq 300", "enable_slow_tier 1"]
 
 
 @pytest.mark.parametrize("env, reason", [

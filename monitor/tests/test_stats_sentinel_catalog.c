@@ -7,9 +7,9 @@
 
 /* Released slugs in code order. Append new codes here; never edit or reorder. */
 static const char *const golden_slugs[] = {
-    "NOT_UPDATED", "NOT_PRESENT",   "READ_FAILED",   "PERMISSION_DENIED",
-    "PMU_BUSY",    "NOT_SCHEDULED", "BACKEND_ERROR", "INVALID_VALUE",
-    "BACKOFF",     "NOT_BUILT",     "COUNTER_RESET", "DISABLED",
+    "NOT_UPDATED",   "NOT_PRESENT",   "READ_FAILED",   "PERMISSION_DENIED", "PMU_BUSY",
+    "NOT_SCHEDULED", "BACKEND_ERROR", "INVALID_VALUE", "BACKOFF",           "NOT_BUILT",
+    "COUNTER_RESET", "DISABLED",      "PMU_CONTENDED",
 };
 
 static void test_catalog_codes_contiguous_and_fit_state_byte(void)
@@ -46,7 +46,25 @@ static void test_catalog_enum_names_match_codes(void)
   assert(STATS_SENTINEL_NOT_PRESENT == 2);
   assert(STATS_SENTINEL_COUNTER_RESET == 11);
   assert(STATS_SENTINEL_DISABLED == 12);
-  assert(STATS_SENTINEL_CATALOG_VERSION == 2);
+  assert(STATS_SENTINEL_PMU_CONTENDED == 13);
+  assert(STATS_SENTINEL_CATALOG_VERSION == 3);
+}
+
+/* Any failure other than PMU_CONTENDED wins (first one first); PMU_CONTENDED only when nothing
+ * else failed; OK only when both are OK. */
+static void test_merge_precedence(void)
+{
+  const enum stats_sentinel OK = STATS_SENTINEL_OK, PC = STATS_SENTINEL_PMU_CONTENDED;
+
+  assert(stats_sentinel_merge(OK, OK) == OK);
+  assert(stats_sentinel_merge(OK, PC) == PC);
+  assert(stats_sentinel_merge(PC, OK) == PC);
+  assert(stats_sentinel_merge(PC, PC) == PC);
+  assert(stats_sentinel_merge(PC, STATS_SENTINEL_READ_FAILED) == STATS_SENTINEL_READ_FAILED);
+  assert(stats_sentinel_merge(STATS_SENTINEL_NOT_SCHEDULED, PC) == STATS_SENTINEL_NOT_SCHEDULED);
+  assert(stats_sentinel_merge(STATS_SENTINEL_NOT_SCHEDULED, STATS_SENTINEL_READ_FAILED) ==
+         STATS_SENTINEL_NOT_SCHEDULED);
+  assert(stats_sentinel_merge(OK, STATS_SENTINEL_COUNTER_RESET) == STATS_SENTINEL_COUNTER_RESET);
 }
 
 static void test_catalog_slug_unknown_codes_null(void)
@@ -62,5 +80,6 @@ int main(void)
   test_catalog_released_slugs_append_only();
   test_catalog_enum_names_match_codes();
   test_catalog_slug_unknown_codes_null();
+  test_merge_precedence();
   return 0;
 }

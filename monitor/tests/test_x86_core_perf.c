@@ -14,8 +14,8 @@
 
 #define CPU_TYPE 4
 #define SCALED_FORMAT (PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING)
-#define INTEL_FULL_EVENTS 11 /* 3 architectural + 8 per-width FP_ARITH */
-#define INTEL_FIT_EVENTS 8   /* 3 architectural + 0xc7 umasks 0x03, 0x04, 0x18, 0x60, 0x80 */
+#define INTEL_FULL_EVENTS 11   /* 3 architectural + 8 per-width FP_ARITH */
+#define INTEL_REDUCED_EVENTS 8 /* 3 architectural + 0xc7 umasks 0x03, 0x04, 0x18, 0x60, 0x80 */
 #define TICK_1MS 1000000LL
 #define V_PREFIX "x86_core_perf: cpu_counter_mode="
 #define V12_NEEDLE "general counters per CPU (row expects"
@@ -34,6 +34,7 @@ static struct x86_core_perf_cfg cfg_mode(enum cpu_counter_mode mode)
   c.mode = mode;
   c.nmi_watchdog_path = g_wd;
   c.tick_ns = TICK_1MS;
+  c.contention.proc_root = g_dev; /* holder scan on the fake tree, never the host /proc */
   return c;
 }
 
@@ -160,9 +161,9 @@ static void test_resolve_intel_server_rows(void)
     for (e = X86_CORE_AMD_RET_INSTR; e < X86_CORE_NEVENTS; e++)
       assert(ok[e] == X86_CORE_EV_ABSENT);
 
-    /* fit: 3 fixed + 0x03c7, 0x04c7, 0x18c7, 0x60c7, 0x80c7; the other six widths masked. */
-    c = cfg_mode(CPU_COUNTER_MODE_FIT);
-    assert(x86_core_perf_resolve(classes[k], &c, a, ok) == INTEL_FIT_EVENTS);
+    /* reduced: 3 fixed + 0x03c7, 0x04c7, 0x18c7, 0x60c7, 0x80c7; the other six widths masked. */
+    c = cfg_mode(CPU_COUNTER_MODE_REDUCED);
+    assert(x86_core_perf_resolve(classes[k], &c, a, ok) == INTEL_REDUCED_EVENTS);
     assert(ok[X86_CORE_INSTRUCTIONS] == X86_CORE_EV_SELECTED);
     assert(ok[X86_CORE_CYCLES] == X86_CORE_EV_SELECTED);
     assert(ok[X86_CORE_REF_CYCLES] == X86_CORE_EV_SELECTED);
@@ -196,16 +197,16 @@ static void test_resolve_amd_rows(void)
   assert_counting_attr(&a[X86_CORE_AMD_FLOPS_DP_SD], CPU_TYPE, 0x8f03);
   for (e = X86_CORE_FP_SCALAR_DOUBLE; e <= X86_CORE_FP_8_FLOPS; e++)
     assert(ok[e] == X86_CORE_EV_ABSENT);
-  /* Turin fit: the double-precision pair is masked. */
-  c = cfg_mode(CPU_COUNTER_MODE_FIT);
+  /* Turin reduced: the double-precision pair is masked. */
+  c = cfg_mode(CPU_COUNTER_MODE_REDUCED);
   assert(x86_core_perf_resolve(AMD_TURIN, &c, a, ok) == 4);
   assert(ok[X86_CORE_AMD_FLOPS] == X86_CORE_EV_SELECTED);
   assert(ok[X86_CORE_AMD_FLOPS_DP_PD] == X86_CORE_EV_MASKED);
   assert(ok[X86_CORE_AMD_FLOPS_DP_SD] == X86_CORE_EV_MASKED);
 
-  /* Milan / Genoa: total FLOPs with umask 0xff, no precision split; fit = full. */
+  /* Milan / Genoa: total FLOPs with umask 0xff, no precision split; reduced = full. */
   make_tree(1, 0);
-  for (mode = CPU_COUNTER_MODE_FIT; mode <= CPU_COUNTER_MODE_FULL; mode++) {
+  for (mode = CPU_COUNTER_MODE_REDUCED; mode <= CPU_COUNTER_MODE_FULL; mode++) {
     c = cfg_mode((enum cpu_counter_mode)mode);
     assert(x86_core_perf_resolve(AMD_MILAN, &c, a, ok) == 4);
     assert_counting_attr(&a[X86_CORE_AMD_FLOPS], CPU_TYPE, 0xff03);
@@ -229,7 +230,7 @@ static void test_resolve_generic_only_classes(void)
   int e;
 
   make_tree(0, 1);
-  c = cfg_mode(CPU_COUNTER_MODE_FIT);
+  c = cfg_mode(CPU_COUNTER_MODE_REDUCED);
   for (k = 0; k < sizeof(intel_like) / sizeof(intel_like[0]); k++) {
     assert(x86_core_perf_resolve(intel_like[k], &c, a, ok) == 3);
     assert(ok[X86_CORE_INSTRUCTIONS] && ok[X86_CORE_CYCLES] && ok[X86_CORE_REF_CYCLES]);
@@ -305,34 +306,34 @@ static void check_resolve_mode(const char *interval, long long tick_ns, enum cpu
 /* A1 / A2: auto = full only when the site raised the interval above one timer tick. */
 static void test_resolve_mode_auto(void)
 {
-  const enum cpu_counter_mode FIT = CPU_COUNTER_MODE_FIT, FULL = CPU_COUNTER_MODE_FULL;
+  const enum cpu_counter_mode RED = CPU_COUNTER_MODE_REDUCED, FULL = CPU_COUNTER_MODE_FULL;
   struct x86_core_perf_cfg c;
 
   make_tree(0, 1);
-  check_resolve_mode("1\n", TICK_1MS, FIT, 0);
+  check_resolve_mode("1\n", TICK_1MS, RED, 0);
   check_resolve_mode("4\n", TICK_1MS, FULL, 0);
   check_resolve_mode("10\n", TICK_1MS, FULL, 0);
   check_resolve_mode("1000\n", TICK_1MS, FULL, 0);
-  check_resolve_mode("4\n", 4 * TICK_1MS, FIT, 0);
-  check_resolve_mode("1\n", 4 * TICK_1MS, FIT, 0);
+  check_resolve_mode("4\n", 4 * TICK_1MS, RED, 0);
+  check_resolve_mode("1\n", 4 * TICK_1MS, RED, 0);
   check_resolve_mode("10\n", 4 * TICK_1MS, FULL, 0);
-  check_resolve_mode("10\n", 10 * TICK_1MS, FIT, 0);
+  check_resolve_mode("10\n", 10 * TICK_1MS, RED, 0);
   check_resolve_mode("100\n", 10 * TICK_1MS, FULL, 0);
-  check_resolve_mode("3\n", 3333333LL, FIT, 0); /* HZ=300: default 3 ms */
+  check_resolve_mode("3\n", 3333333LL, RED, 0); /* HZ=300: default 3 ms */
   check_resolve_mode("4\n", 3333333LL, FULL, 0);
   check_resolve_mode("2\n", 100000LL, FULL, 0); /* sub-ms tick: default 1 ms */
-  /* Unreadable, unparsable or < 1 interval, or no tick: fit and one warning. */
-  check_resolve_mode(NULL, TICK_1MS, FIT, 1);
-  check_resolve_mode("abc\n", TICK_1MS, FIT, 1);
-  check_resolve_mode("0\n", TICK_1MS, FIT, 1);
-  check_resolve_mode("-5\n", TICK_1MS, FIT, 1);
-  check_resolve_mode("", TICK_1MS, FIT, 1);
-  check_resolve_mode("10 ms\n", TICK_1MS, FIT, 1);
-  check_resolve_mode("10\n", -1LL, FIT, 1);
+  /* Unreadable, unparsable or < 1 interval, or no tick: reduced and one warning. */
+  check_resolve_mode(NULL, TICK_1MS, RED, 1);
+  check_resolve_mode("abc\n", TICK_1MS, RED, 1);
+  check_resolve_mode("0\n", TICK_1MS, RED, 1);
+  check_resolve_mode("-5\n", TICK_1MS, RED, 1);
+  check_resolve_mode("", TICK_1MS, RED, 1);
+  check_resolve_mode("10 ms\n", TICK_1MS, RED, 1);
+  check_resolve_mode("10\n", -1LL, RED, 1);
   /* Explicit modes come back unchanged without reading anything. */
   fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "1000\n");
-  c = cfg_mode(FIT);
-  assert(x86_core_perf_resolve_mode(&c) == FIT);
+  c = cfg_mode(RED);
+  assert(x86_core_perf_resolve_mode(&c) == RED);
   c = cfg_mode(FULL);
   c.tick_ns = -1;
   assert(x86_core_perf_resolve_mode(&c) == FULL);
@@ -360,7 +361,7 @@ static void test_begin_opens_per_cpu_never_pinned(void)
     assert(fake_perf_find(CPU_TYPE, 0x02c7, cpu) >= 0);
     assert(fake_perf_find(CPU_TYPE, 0x80c7, cpu) >= 0);
     assert(fake_perf_find(CPU_TYPE, 0x0300, cpu) >= 0);
-    assert(fake_perf_find(CPU_TYPE, 0x03c7, cpu) < 0); /* fit-only umask */
+    assert(fake_perf_find(CPU_TYPE, 0x03c7, cpu) < 0); /* reduced-only umask */
   }
   x86_core_perf_collect_cpu(1, &m);
   assert(m.have[X86_CORE_FP_SCALAR_SINGLE] && !m.have[X86_CORE_AMD_FLOPS]);
@@ -379,7 +380,7 @@ static void test_begin_opens_per_cpu_never_pinned(void)
 /* Per class and resolved mode: which events open, which are DISABLED, selected[] and mode. */
 static void test_begin_mode_rows(void)
 {
-  static const int intel_fit[] = {
+  static const int intel_reduced[] = {
       X86_CORE_INSTRUCTIONS,   X86_CORE_CYCLES,     X86_CORE_REF_CYCLES, X86_CORE_FP_1_FLOP,
       X86_CORE_FP_128B_DOUBLE, X86_CORE_FP_4_FLOPS, X86_CORE_FP_8_FLOPS, X86_CORE_FP_512B_SINGLE};
   struct x86_core_perf_cfg c;
@@ -387,20 +388,20 @@ static void test_begin_mode_rows(void)
   size_t k;
   int e, mode;
 
-  /* Intel fit: 8 events open per CPU, the six other widths DISABLED and not selected. */
+  /* Intel reduced: 8 events open per CPU, the six other widths DISABLED and not selected. */
   make_tree(0, 1);
   fake_perf_reset();
-  c = cfg_mode(CPU_COUNTER_MODE_FIT);
+  c = cfg_mode(CPU_COUNTER_MODE_REDUCED);
   assert(x86_core_perf_begin(2, ICELAKE_SERVER, &c) == 0);
-  assert(x86_core_perf_mode() == CPU_COUNTER_MODE_FIT);
-  assert(g_fake_perf_n == 2 * INTEL_FIT_EVENTS);
+  assert(x86_core_perf_mode() == CPU_COUNTER_MODE_REDUCED);
+  assert(g_fake_perf_n == 2 * INTEL_REDUCED_EVENTS);
   assert(fake_perf_find(CPU_TYPE, 0x03c7, 1) >= 0 && fake_perf_find(CPU_TYPE, 0x18c7, 1) >= 0);
   assert(fake_perf_find(CPU_TYPE, 0x60c7, 1) >= 0 && fake_perf_find(CPU_TYPE, 0x04c7, 1) >= 0);
   assert(fake_perf_find(CPU_TYPE, 0x01c7, 1) < 0 && fake_perf_find(CPU_TYPE, 0x40c7, 1) < 0);
   x86_core_perf_collect_cpu(1, &m);
-  assert(m.mode == CPU_COUNTER_MODE_FIT);
-  for (k = 0; k < sizeof(intel_fit) / sizeof(intel_fit[0]); k++)
-    assert(m.selected[intel_fit[k]] && m.have[intel_fit[k]]);
+  assert(m.mode == CPU_COUNTER_MODE_REDUCED);
+  for (k = 0; k < sizeof(intel_reduced) / sizeof(intel_reduced[0]); k++)
+    assert(m.selected[intel_reduced[k]] && m.have[intel_reduced[k]]);
   for (e = X86_CORE_FP_SCALAR_DOUBLE; e <= X86_CORE_FP_512B_SINGLE; e++) {
     if (e == X86_CORE_FP_128B_DOUBLE || e == X86_CORE_FP_512B_SINGLE)
       continue;
@@ -419,7 +420,7 @@ static void test_begin_mode_rows(void)
   assert(m.code[X86_CORE_FP_4_FLOPS] == STATS_SENTINEL_NOT_PRESENT);
   x86_core_perf_cleanup();
 
-  /* Zen5 fit: instructions, cycles, 0x0f03; the DP pair DISABLED. Full: + the pair. */
+  /* Zen5 reduced: instructions, cycles, 0x0f03; the DP pair DISABLED. Full: + the pair. */
   make_tree(1, 0);
   fake_perf_reset();
   assert(x86_core_perf_begin(1, AMD_TURIN, &c) == 0);
@@ -438,7 +439,7 @@ static void test_begin_mode_rows(void)
   x86_core_perf_cleanup();
 
   /* Zen3 / Zen4: instructions, cycles, 0xff03 in either mode. */
-  for (mode = CPU_COUNTER_MODE_FIT; mode <= CPU_COUNTER_MODE_FULL; mode++) {
+  for (mode = CPU_COUNTER_MODE_REDUCED; mode <= CPU_COUNTER_MODE_FULL; mode++) {
     fake_perf_reset();
     c = cfg_mode((enum cpu_counter_mode)mode);
     assert(x86_core_perf_begin(1, AMD_GENOA, &c) == 0);
@@ -446,12 +447,12 @@ static void test_begin_mode_rows(void)
     x86_core_perf_cleanup();
   }
 
-  /* auto: stock interval resolves to fit at begin, a raised one to full. */
+  /* auto: stock interval resolves to reduced at begin, a raised one to full. */
   make_tree(0, 1);
   fake_perf_reset();
   c = cfg_mode(CPU_COUNTER_MODE_AUTO);
   assert(x86_core_perf_begin(1, SAPPHIRE_RAPIDS, &c) == 0);
-  assert(x86_core_perf_mode() == CPU_COUNTER_MODE_FIT && g_fake_perf_n == INTEL_FIT_EVENTS);
+  assert(x86_core_perf_mode() == CPU_COUNTER_MODE_REDUCED && g_fake_perf_n == INTEL_REDUCED_EVENTS);
   x86_core_perf_cleanup();
   fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "10\n");
   fake_perf_reset();
@@ -501,11 +502,12 @@ static void expect_verdict(processor_t proc, int amd, enum cpu_counter_mode mode
  * and one AMD general counter; n_pmcs below the row's count lowers the counters (V12 WARN). */
 static void test_begin_verdict_intel(void)
 {
-  const enum cpu_counter_mode FIT = CPU_COUNTER_MODE_FIT, FULL = CPU_COUNTER_MODE_FULL;
+  const enum cpu_counter_mode RED = CPU_COUNTER_MODE_REDUCED, FULL = CPU_COUNTER_MODE_FULL;
 
-  expect_verdict(SAPPHIRE_RAPIDS, 0, FIT, "1\n", 0,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 8 counters, nmi_watchdog=1: fits",
+  expect_verdict(SAPPHIRE_RAPIDS, 0, RED, "1\n", 0,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 8 counters, nmi_watchdog=1: fits",
                  0);
   expect_verdict(SAPPHIRE_RAPIDS, 0, FULL, "1\n", 0,
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 9 general slots "
@@ -516,40 +518,46 @@ static void test_begin_verdict_intel(void)
                           "needed, 8 counters, nmi_watchdog=0: fits",
                  0);
   /* Unreadable or unparsable watchdog: assumed on, logged unknown. */
-  expect_verdict(ICELAKE_SERVER, 0, FIT, NULL, 0,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 8 counters, nmi_watchdog=unknown: fits",
+  expect_verdict(ICELAKE_SERVER, 0, RED, NULL, 0,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 8 counters, nmi_watchdog=unknown: fits",
                  0);
   expect_verdict(ICELAKE_SERVER, 0, FULL, "garbage\n", 0,
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 9 general slots "
                           "needed, 8 counters, nmi_watchdog=unknown: will rotate",
                  0);
-  /* SKX / CLX with HT on (4 counters): fit still rotates, one WARN; more counters than the row
+  /* SKX / CLX with HT on (4 counters): reduced still rotates, one WARN; more counters than the row
    * are capped at the row. */
-  expect_verdict(SKYLAKE_X, 0, FIT, "1\n", 4,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 4 counters, nmi_watchdog=1: will rotate",
+  expect_verdict(SKYLAKE_X, 0, RED, "1\n", 4,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 4 counters, nmi_watchdog=1: will rotate",
                  1);
-  expect_verdict(CASCADE_LAKE, 0, FIT, "0\n", 4,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 5 general slots "
-                          "needed, 4 counters, nmi_watchdog=0: will rotate",
+  expect_verdict(CASCADE_LAKE, 0, RED, "0\n", 4,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 5 general slots "
+                 "needed, 4 counters, nmi_watchdog=0: will rotate",
                  1);
   expect_verdict(SKYLAKE_X, 0, FULL, "1\n", 4,
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 9 general slots "
                           "needed, 4 counters, nmi_watchdog=1: will rotate",
                  0);
-  expect_verdict(SKYLAKE_X, 0, FIT, "1\n", 16,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 8 counters, nmi_watchdog=1: fits",
+  expect_verdict(SKYLAKE_X, 0, RED, "1\n", 16,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 8 counters, nmi_watchdog=1: fits",
                  0);
-  /* EMR / GNR fit rows are unverified on hardware; their full rows are verified. */
-  expect_verdict(EMERALD_RAPIDS, 0, FIT, "1\n", 8,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 8 counters, nmi_watchdog=1: fits, unverified on this class",
+  /* EMR / GNR reduced rows are unverified on hardware; their full rows are verified. */
+  expect_verdict(EMERALD_RAPIDS, 0, RED, "1\n", 8,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 8 counters, nmi_watchdog=1: fits, unverified on this class",
                  0);
-  expect_verdict(GRANITE_RAPIDS, 0, FIT, "1\n", 8,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 6 general slots "
-                          "needed, 8 counters, nmi_watchdog=1: fits, unverified on this class",
+  expect_verdict(GRANITE_RAPIDS, 0, RED, "1\n", 8,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 6 general slots "
+                 "needed, 8 counters, nmi_watchdog=1: fits, unverified on this class",
                  0);
   expect_verdict(EMERALD_RAPIDS, 0, FULL, "0\n", 8,
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 8 general slots "
@@ -560,7 +568,7 @@ static void test_begin_verdict_intel(void)
 /* AMD: every event is general, the FLOP event takes a pair, the watchdog holds one counter. */
 static void test_begin_verdict_amd(void)
 {
-  const enum cpu_counter_mode FIT = CPU_COUNTER_MODE_FIT, FULL = CPU_COUNTER_MODE_FULL;
+  const enum cpu_counter_mode RED = CPU_COUNTER_MODE_REDUCED, FULL = CPU_COUNTER_MODE_FULL;
 
   expect_verdict(AMD_TURIN, 1, FULL, "1\n", 6,
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 8 general slots "
@@ -570,18 +578,20 @@ static void test_begin_verdict_amd(void)
                  V_PREFIX "full (requested full, interval 1 ms, default 1 ms), 8 general slots "
                           "needed, 6 counters, nmi_watchdog=0: will rotate",
                  0);
-  expect_verdict(AMD_TURIN, 1, FIT, "1\n", 6,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 4 general slots "
-                          "needed, 6 counters, nmi_watchdog=1: fits",
+  expect_verdict(AMD_TURIN, 1, RED, "1\n", 6,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 4 general slots "
+                 "needed, 6 counters, nmi_watchdog=1: fits",
                  0);
   expect_verdict(AMD_GENOA, 1, CPU_COUNTER_MODE_AUTO, "1\n", 6,
-                 V_PREFIX "fit (requested auto, interval 1 ms, default 1 ms), 4 general slots "
+                 V_PREFIX "reduced (requested auto, interval 1 ms, default 1 ms), 4 general slots "
                           "needed, 6 counters, nmi_watchdog=1: fits",
                  0);
-  /* 5 counters with the watchdog: 4 slots on 4 free still fit. */
-  expect_verdict(AMD_MILAN, 1, FIT, "1\n", 5,
-                 V_PREFIX "fit (requested fit, interval 1 ms, default 1 ms), 4 general slots "
-                          "needed, 5 counters, nmi_watchdog=1: fits",
+  /* 5 counters with the watchdog: 4 slots on 4 free still reduced. */
+  expect_verdict(AMD_MILAN, 1, RED, "1\n", 5,
+                 V_PREFIX
+                 "reduced (requested reduced, interval 1 ms, default 1 ms), 4 general slots "
+                 "needed, 5 counters, nmi_watchdog=1: fits",
                  0);
 }
 
@@ -618,8 +628,9 @@ static void test_begin_line_interval(void)
   fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "abc\n");
   c.tick_ns = -1;
   begin_line(&c, line, sizeof(line));
-  assert(strcmp(line, V_PREFIX "fit (requested auto, interval unknown ms, default unknown ms), 5 "
-                               "general slots needed, 8 counters, nmi_watchdog=0: fits") == 0);
+  assert(strcmp(line,
+                V_PREFIX "reduced (requested auto, interval unknown ms, default unknown ms), 5 "
+                         "general slots needed, 8 counters, nmi_watchdog=0: fits") == 0);
 }
 
 /* AMD sysfs `instructions` is raw 0xc0, the same counter as amd_ret_instr: opened once, both
@@ -800,8 +811,8 @@ static void test_sharing_intel_fixed_and_general(void)
   assert(m.pmu_running_ns == 2000ULL + 9 * 889);
   assert(m.pmu_solo_ns == 2000ULL + 8000ULL); /* 2 x 1000 + 9 x 1000 x 8/9 */
   x86_core_perf_cleanup();
-  /* fit, watchdog on: 6 slots on 8 counters, share 1.0. */
-  sharing_tick(SAPPHIRE_RAPIDS, 0, CPU_COUNTER_MODE_FIT, "1\n", fixed2, 2, 1000, 1000, &m);
+  /* reduced, watchdog on: 6 slots on 8 counters, share 1.0. */
+  sharing_tick(SAPPHIRE_RAPIDS, 0, CPU_COUNTER_MODE_REDUCED, "1\n", fixed2, 2, 1000, 1000, &m);
   assert(m.pmu_enabled_ns == 8000ULL && m.pmu_solo_ns == 8000ULL);
   x86_core_perf_cleanup();
   fake_perf_reset();
@@ -824,14 +835,14 @@ static void test_sharing_amd_pairs_count_twice(void)
   sharing_tick(AMD_TURIN, 1, CPU_COUNTER_MODE_FULL, "0\n", NULL, 0, 0, 750, &m);
   assert(m.pmu_solo_ns == 3750ULL); /* 5000 x 6/8 */
   x86_core_perf_cleanup();
-  /* Turin fit and Milan: 4 slots on 5 free, share 1.0. */
-  sharing_tick(AMD_TURIN, 1, CPU_COUNTER_MODE_FIT, "1\n", NULL, 0, 0, 1000, &m);
+  /* Turin reduced and Milan: 4 slots on 5 free, share 1.0. */
+  sharing_tick(AMD_TURIN, 1, CPU_COUNTER_MODE_REDUCED, "1\n", NULL, 0, 0, 1000, &m);
   assert(m.pmu_enabled_ns == 3000ULL && m.pmu_solo_ns == 3000ULL);
   x86_core_perf_cleanup();
   sharing_tick(AMD_MILAN, 1, CPU_COUNTER_MODE_FULL, "1\n", NULL, 0, 0, 1000, &m);
   assert(m.pmu_enabled_ns == 3000ULL && m.pmu_solo_ns == 3000ULL);
   x86_core_perf_cleanup();
-  /* FLOP pair unavailable on every CPU: 2 single slots fit, solo share 1.0. */
+  /* FLOP pair unavailable on every CPU: 2 single slots reduced, solo share 1.0. */
   make_tree(1, 0);
   fake_perf_reset();
   fake_perf_fail_errno(0xff03, -1, EBUSY);
@@ -850,11 +861,184 @@ static void test_sharing_unknown_class_no_solo(void)
 {
   struct x86_core_counts m;
 
-  sharing_tick(SIERRA_FOREST, 0, CPU_COUNTER_MODE_FIT, "1\n", NULL, 0, 0, 400, &m);
+  sharing_tick(SIERRA_FOREST, 0, CPU_COUNTER_MODE_REDUCED, "1\n", NULL, 0, 0, 400, &m);
   assert(m.have_times && !m.have_solo);
   assert(m.pmu_enabled_ns == 3000ULL && m.pmu_running_ns == 1200ULL && m.pmu_solo_ns == 0);
   assert(m.code[X86_CORE_FP_1_FLOP] == STATS_SENTINEL_NOT_PRESENT && !m.have[X86_CORE_FP_1_FLOP]);
   assert(m.code[X86_CORE_FP_SCALAR_DOUBLE] == STATS_SENTINEL_NOT_PRESENT);
+  x86_core_perf_cleanup();
+  fake_perf_reset();
+}
+
+/* Contention: cumulative {value, enabled, running} per fake fd, advanced one collect at a time. */
+static uint64_t g_cum[FAKE_PERF_MAX][3];
+static long long g_now_ns;
+
+static long long fake_clock(void)
+{
+  return g_now_ns;
+}
+
+/* One collect: every fd gains 1000 ns enabled and 100 counts; events whose config is in @p fixed
+ * run the whole time, the others @p gen_run ns; @p unscheduled (config, 0 = none) runs 0 ns. */
+static void push_collect(const uint64_t *fixed, int nfixed, uint64_t gen_run, uint64_t unscheduled)
+{
+  int i, k;
+
+  for (i = 0; i < g_fake_perf_n; i++) {
+    uint64_t run = gen_run;
+
+    for (k = 0; k < nfixed; k++)
+      run = g_fake_perf_calls[i].config == fixed[k] ? 1000 : run;
+    if (unscheduled != 0 && g_fake_perf_calls[i].config == unscheduled)
+      run = 0;
+    g_cum[i][0] += 100;
+    g_cum[i][1] += 1000;
+    g_cum[i][2] += run;
+    fake_perf_push(i, g_cum[i][0], g_cum[i][1], g_cum[i][2]);
+  }
+}
+
+/* SPR, one CPU, watchdog on (instructions and ref-cycles on fixed counters), window 3, hold 60 s
+ * on the fake clock; the seeding read is pushed and collected. */
+static void begin_contention_keep_tree(enum cpu_counter_mode mode)
+{
+  struct x86_core_perf_cfg c = cfg_mode(mode);
+  struct x86_core_counts m;
+  int i;
+
+  fake_perf_reset();
+  memset(g_cum, 0, sizeof(g_cum));
+  g_now_ns = 0;
+  pmu_contention_rate_reset_for_test();
+  c.contention.window = 3;
+  c.contention.hold_s = 60.0;
+  c.contention.clock_ns = fake_clock;
+  assert(x86_core_perf_begin(1, SAPPHIRE_RAPIDS, &c) == 0);
+  for (i = 0; i < g_fake_perf_n; i++)
+    fake_perf_push(i, 0, 0, 0);
+  x86_core_perf_collect_cpu(0, &m);
+  assert(x86_core_perf_contention_tick() == PMU_CONTENTION_NONE); /* seeding read: unmeasured */
+}
+
+static void begin_contention(enum cpu_counter_mode mode)
+{
+  make_tree(0, 1);
+  set_watchdog("1\n");
+  begin_contention_keep_tree(mode);
+}
+
+static const uint64_t g_spr_fixed[2] = {0xc0, 0x0300};
+
+/* Codes of the reduced FLOP events and of instructions in @p m. */
+static int flop_codes_are(const struct x86_core_counts *m, unsigned char code)
+{
+  static const int flop[] = {X86_CORE_FP_1_FLOP, X86_CORE_FP_128B_DOUBLE, X86_CORE_FP_4_FLOPS,
+                             X86_CORE_FP_8_FLOPS, X86_CORE_FP_512B_SINGLE};
+  size_t k;
+
+  for (k = 0; k < sizeof(flop) / sizeof(flop[0]); k++)
+    if (m->code[flop[k]] != code)
+      return 0;
+  return 1;
+}
+
+/* Reduced: an outside holder (general events at 24% running) gates the FLOP events from the
+ * first measured collect (PMU_CONTENDED); instructions keep publishing; the lifetimes keep
+ * growing; recovery after the hold publishes again (one ENTER, one LEAVE); collect opens and
+ * closes nothing. */
+static void test_contention_reduced_gates_flop_events(void)
+{
+  struct x86_core_counts m;
+  unsigned long long last = 0;
+  int n_open, i;
+
+  begin_contention(CPU_COUNTER_MODE_REDUCED);
+  n_open = g_fake_perf_n;
+  push_collect(g_spr_fixed, 2, 240, 0);
+  x86_core_perf_collect_cpu(0, &m);
+  assert(flop_codes_are(&m, STATS_SENTINEL_PMU_CONTENDED));
+  assert(m.code[X86_CORE_INSTRUCTIONS] == STATS_SENTINEL_OK);
+  assert(m.code[X86_CORE_FP_SCALAR_DOUBLE] == STATS_SENTINEL_DISABLED);
+  assert(x86_core_perf_contention_tick() == PMU_CONTENTION_ENTER);
+  for (i = 0; i < 5; i++) {
+    push_collect(g_spr_fixed, 2, 240, 0);
+    x86_core_perf_collect_cpu(0, &m);
+    assert(flop_codes_are(&m, STATS_SENTINEL_PMU_CONTENDED));
+    assert(m.life[X86_CORE_FP_8_FLOPS] > last); /* the lifetime keeps the scaled estimate */
+    last = m.life[X86_CORE_FP_8_FLOPS];
+    assert(x86_core_perf_contention_tick() == PMU_CONTENTION_NONE);
+  }
+  /* A pinned holder: the event never ran this collect, so NOT_SCHEDULED, not PMU_CONTENDED. */
+  push_collect(g_spr_fixed, 2, 240, 0x60c7);
+  x86_core_perf_collect_cpu(0, &m);
+  assert(m.code[X86_CORE_FP_8_FLOPS] == STATS_SENTINEL_NOT_SCHEDULED);
+  assert(m.code[X86_CORE_FP_4_FLOPS] == STATS_SENTINEL_PMU_CONTENDED);
+  x86_core_perf_contention_tick();
+  /* Holder gone: still gated inside the hold, published again after it. */
+  push_collect(g_spr_fixed, 2, 1000, 0);
+  x86_core_perf_collect_cpu(0, &m);
+  assert(flop_codes_are(&m, STATS_SENTINEL_PMU_CONTENDED));
+  x86_core_perf_contention_tick();
+  g_now_ns = 61LL * 1000000000LL;
+  push_collect(g_spr_fixed, 2, 1000, 0);
+  x86_core_perf_collect_cpu(0, &m);
+  assert(flop_codes_are(&m, STATS_SENTINEL_OK));
+  assert(m.life[X86_CORE_FP_8_FLOPS] >= last);
+  assert(x86_core_perf_contention_tick() == PMU_CONTENTION_LEAVE);
+  assert(g_fake_perf_n == n_open);
+  for (i = 0; i < n_open; i++)
+    assert(!fake_perf_closed(i));
+  x86_core_perf_cleanup();
+  fake_perf_reset();
+}
+
+/* Full (explicit, and auto with a raised interval): the same holder WARNs (ENTER) but never
+ * gates. */
+static void test_contention_full_warns_without_gating(void)
+{
+  struct x86_core_counts m;
+  int i, e;
+
+  for (i = 0; i < 2; i++) {
+    begin_contention(i == 0 ? CPU_COUNTER_MODE_FULL : CPU_COUNTER_MODE_AUTO);
+    if (i == 1) { /* auto resolved reduced at the stock interval: redo with a raised one */
+      x86_core_perf_cleanup();
+      fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "10\n");
+      begin_contention_keep_tree(CPU_COUNTER_MODE_AUTO);
+    }
+    assert(x86_core_perf_mode() == CPU_COUNTER_MODE_FULL);
+    push_collect(g_spr_fixed, 2, 200, 0);
+    x86_core_perf_collect_cpu(0, &m);
+    for (e = X86_CORE_FP_SCALAR_DOUBLE; e <= X86_CORE_FP_512B_SINGLE; e++)
+      assert(m.code[e] == STATS_SENTINEL_OK);
+    assert(x86_core_perf_contention_tick() == PMU_CONTENTION_ENTER);
+    x86_core_perf_cleanup();
+  }
+  fake_perf_reset();
+}
+
+/* The monitor's own rotation (full: cycles + 8 general on 8 counters, share 8/9) is no contention:
+ * running at the solo share neither WARNs nor gates; reduced with no holder neither. */
+static void test_contention_self_rotation_is_not_contention(void)
+{
+  struct x86_core_counts m;
+  int i;
+
+  begin_contention(CPU_COUNTER_MODE_FULL);
+  for (i = 0; i < 20; i++) {
+    push_collect(g_spr_fixed, 2, 889, 0);
+    x86_core_perf_collect_cpu(0, &m);
+    assert(x86_core_perf_contention_tick() == PMU_CONTENTION_NONE);
+  }
+  x86_core_perf_cleanup();
+  begin_contention(CPU_COUNTER_MODE_REDUCED);
+  for (i = 0; i < 20; i++) {
+    push_collect(g_spr_fixed, 2, 1000, 0);
+    x86_core_perf_collect_cpu(0, &m);
+    assert(flop_codes_are(&m, STATS_SENTINEL_OK));
+    assert(x86_core_perf_contention_tick() == PMU_CONTENTION_NONE);
+  }
   x86_core_perf_cleanup();
   fake_perf_reset();
 }
@@ -922,6 +1106,9 @@ int main(void)
   test_sharing_intel_fixed_and_general();
   test_sharing_amd_pairs_count_twice();
   test_sharing_unknown_class_no_solo();
+  test_contention_reduced_gates_flop_events();
+  test_contention_full_warns_without_gating();
+  test_contention_self_rotation_is_not_contention();
   test_begin_fails_soft();
   test_event_names();
   fake_sysfs_rm(g_root);

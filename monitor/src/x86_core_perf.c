@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "monitor_log.h"
@@ -15,7 +14,6 @@
 #include "x86_core_perf.h"
 
 #define X86_NMI_WATCHDOG_PATH "/proc/sys/kernel/nmi_watchdog"
-#define X86_NS_PER_MS 1000000LL
 
 /* Log names, indexed by enum x86_core_event. */
 static const char *const g_event_names[X86_CORE_NEVENTS] = {
@@ -25,7 +23,7 @@ static const char *const g_event_names[X86_CORE_NEVENTS] = {
     "amd_flops",      "amd_flops_dp_pd", "amd_flops_dp_sd"};
 
 #define MODE_BIT(m) (1U << (m))
-#define IN_FIT MODE_BIT(CPU_COUNTER_MODE_FIT)
+#define IN_REDUCED MODE_BIT(CPU_COUNTER_MODE_REDUCED)
 #define IN_FULL MODE_BIT(CPU_COUNTER_MODE_FULL)
 
 /* Architectural events X86_CORE_INSTRUCTIONS .. X86_CORE_REF_CYCLES: the kernel's sysfs alias
@@ -42,10 +40,10 @@ static const struct {
 
 /* Raw codes, mode sets and D6 counter budget of one CPU class. A class without a row reads only
  * the architectural events and has no solo baseline; a new class needs codes verified on it. The
- * fit set must fit the general counters minus the NMI watchdog without rotation. */
+ * reduced set must fit the general counters minus the NMI watchdog without rotation. */
 struct x86_core_row {
   unsigned int code[X86_CORE_NEVENTS];   /* umask << 8 | event; 0 = the class has no such event */
-  unsigned char modes[X86_CORE_NEVENTS]; /* IN_FIT / IN_FULL; 0 = every mode */
+  unsigned char modes[X86_CORE_NEVENTS]; /* IN_REDUCED / IN_FULL; 0 = every mode */
   unsigned int gp_counters;              /* general-purpose counters per CPU */
   unsigned int pair_event;     /* event select the kernel schedules on an adjacent pair of general
                               counters; 0 = none */
@@ -55,7 +53,7 @@ struct x86_core_row {
 
 /* Skylake-SP through Granite Rapids: 8 general counters per CPU with HT off (every measured
  * node) plus fixed counters for instructions, cycles and ref-cycles. full: the 8 per-width
- * FP_ARITH umasks; fit: 0x04 and 0x80 plus the combined umasks 0x03 (1 FLOP), 0x18 (4) and
+ * FP_ARITH umasks; reduced: 0x04 and 0x80 plus the combined umasks 0x03 (1 FLOP), 0x18 (4) and
  * 0x60 (8), 5 general counters for the same FLOP total. */
 static const struct x86_core_row g_intel_server = {
     .code =
@@ -80,9 +78,9 @@ static const struct x86_core_row g_intel_server = {
             [X86_CORE_FP_256B_DOUBLE] = IN_FULL,
             [X86_CORE_FP_256B_SINGLE] = IN_FULL,
             [X86_CORE_FP_512B_DOUBLE] = IN_FULL,
-            [X86_CORE_FP_1_FLOP] = IN_FIT,
-            [X86_CORE_FP_4_FLOPS] = IN_FIT,
-            [X86_CORE_FP_8_FLOPS] = IN_FIT,
+            [X86_CORE_FP_1_FLOP] = IN_REDUCED,
+            [X86_CORE_FP_4_FLOPS] = IN_REDUCED,
+            [X86_CORE_FP_8_FLOPS] = IN_REDUCED,
         },
     .gp_counters = 8,
     .generic_fixed = 1,
@@ -164,6 +162,7 @@ static enum cpu_counter_mode g_mode;
  * counter event e shares instead of opening a second one; 0 = own fds. */
 static unsigned char g_alias_of[X86_CORE_NEVENTS];
 static int g_have_solo;
+static struct pmu_contention *g_contention; /* per-CPU verdict; NULL without a solo baseline */
 static int g_ncpus;
 static int g_ready;
 
@@ -240,71 +239,29 @@ static int cpu_pmu(const struct x86_core_perf_cfg *c, char *pmu_dir, size_t cap,
              : 0;
 }
 
-/* A sysfs / procfs file holding one non-negative decimal ("1\n"). @return it, or -1 when the file
- * is unreadable or holds anything else. */
-static long read_uint_file(const char *path)
+/* The `cpu` PMU mux interval and the kernel default, in ms (-1 unknown). */
+static struct perf_mux cpu_mux(const struct x86_core_perf_cfg *c)
 {
-  char buf[32], *end;
-  FILE *f = fopen(path, "re");
-  size_t n;
-  long v;
+  char pmu_dir[512];
+  int n = snprintf(pmu_dir, sizeof(pmu_dir), "%s/cpu", c->devices_dir);
 
-  if (f == NULL)
-    return -1;
-  n = fread(buf, 1, sizeof(buf) - 1, f);
-  fclose(f);
-  buf[n] = '\0';
-  if (buf[0] < '0' || buf[0] > '9')
-    return -1;
-  errno = 0;
-  v = strtol(buf, &end, 10);
-  return (errno == 0 && (*end == '\0' || strcmp(end, "\n") == 0)) ? v : -1;
-}
-
-/* The `cpu` PMU mux interval and the kernel default (one timer tick, at least 1 ms), in ms;
- * -1 when unknown. */
-struct x86_mux {
-  long interval_ms;
-  long default_ms;
-};
-
-static struct x86_mux read_mux(const struct x86_core_perf_cfg *c)
-{
-  struct x86_mux m = {-1, -1};
-  struct timespec res;
-  long long tick = c->tick_ns;
-  char path[512];
-
-  if (snprintf(path, sizeof(path), "%s/cpu/perf_event_mux_interval_ms", c->devices_dir) <
-      (int)sizeof(path))
-    m.interval_ms = read_uint_file(path);
-  if (m.interval_ms < 1)
-    m.interval_ms = -1;
-  if (tick == 0)
-    tick = clock_getres(CLOCK_MONOTONIC_COARSE, &res) == 0
-               ? (long long)res.tv_sec * 1000000000LL + res.tv_nsec
-               : -1;
-  if (tick > 0)
-    m.default_ms = tick < X86_NS_PER_MS ? 1 : (long)(tick / X86_NS_PER_MS);
-  return m;
+  return perf_read_mux(n < (int)sizeof(pmu_dir) ? pmu_dir : NULL, c->tick_ns);
 }
 
 enum cpu_counter_mode x86_core_perf_resolve_mode(const struct x86_core_perf_cfg *cfg)
 {
   struct x86_core_perf_cfg c;
-  struct x86_mux m;
+  struct perf_mux m;
 
   cfg_defaults(cfg, &c);
-  if (c.mode == CPU_COUNTER_MODE_FIT || c.mode == CPU_COUNTER_MODE_FULL)
+  if (c.mode == CPU_COUNTER_MODE_REDUCED || c.mode == CPU_COUNTER_MODE_FULL)
     return c.mode;
-  m = read_mux(&c);
-  if (m.interval_ms < 0 || m.default_ms < 0) {
+  m = cpu_mux(&c);
+  if (m.interval_ms < 0 || m.default_ms < 0)
     monitor_log_warn("x86_core_perf: cpu_counter_mode auto: cannot read "
-                     "%s/cpu/perf_event_mux_interval_ms or the timer tick; using fit\n",
+                     "%s/cpu/perf_event_mux_interval_ms or the timer tick; using reduced\n",
                      c.devices_dir);
-    return CPU_COUNTER_MODE_FIT;
-  }
-  return m.interval_ms > m.default_ms ? CPU_COUNTER_MODE_FULL : CPU_COUNTER_MODE_FIT;
+  return cpu_counter_mode_auto_resolve(m.interval_ms, m.default_ms);
 }
 
 int x86_core_perf_resolve(processor_t proc, const struct x86_core_perf_cfg *cfg,
@@ -351,8 +308,10 @@ void x86_core_perf_cleanup(void)
   }
   free(g_slots);
   free(g_times);
+  pmu_contention_free(g_contention);
   g_slots = NULL;
   g_times = NULL;
+  g_contention = NULL;
   g_have_solo = 0;
   g_mode = CPU_COUNTER_MODE_AUTO;
   memset(g_event_gp_slots, 0, sizeof(g_event_gp_slots));
@@ -448,7 +407,7 @@ static struct x86_budget open_selected(const struct x86_core_perf_cfg *c,
                                        const struct perf_event_attr attrs[X86_CORE_NEVENTS],
                                        const int ok[X86_CORE_NEVENTS])
 {
-  struct x86_budget b = {0, read_uint_file(c->nmi_watchdog_path), 0, 0, 0};
+  struct x86_budget b = {0, (int)perf_read_uint_file(c->nmi_watchdog_path), 0, 0, 0};
   int wd_on = b.watchdog != 0;
   int e, cpu;
 
@@ -472,19 +431,19 @@ static struct x86_budget open_selected(const struct x86_core_perf_cfg *c,
   return b;
 }
 
-/* The one begin verdict line, and the warning when fit still rotates on a CPU with fewer
+/* The one begin verdict line, and the warning when reduced still rotates on a CPU with fewer
  * counters than its row. */
 static void log_verdict(const struct x86_core_perf_cfg *c, processor_t proc,
-                        const struct x86_core_row *row, const struct x86_budget *b)
+                        const struct x86_core_row *row, const struct x86_budget *b,
+                        const struct perf_mux *m)
 {
-  struct x86_mux m = read_mux(c);
   char interval[24] = "unknown", dflt[24] = "unknown", wd[24] = "unknown";
   int fits = b->needed <= b->free;
 
-  if (m.interval_ms >= 0)
-    snprintf(interval, sizeof(interval), "%ld", m.interval_ms);
-  if (m.default_ms >= 0)
-    snprintf(dflt, sizeof(dflt), "%ld", m.default_ms);
+  if (m->interval_ms >= 0)
+    snprintf(interval, sizeof(interval), "%ld", m->interval_ms);
+  if (m->default_ms >= 0)
+    snprintf(dflt, sizeof(dflt), "%ld", m->default_ms);
   if (b->watchdog >= 0)
     snprintf(wd, sizeof(wd), "%d", b->watchdog != 0);
   monitor_log_info(
@@ -492,14 +451,28 @@ static void log_verdict(const struct x86_core_perf_cfg *c, processor_t proc,
       "ms), %u general slots needed, %u counters, nmi_watchdog=%s: %s%s\n",
       cpu_counter_mode_name(g_mode), cpu_counter_mode_name(c->mode), interval, dflt, b->needed,
       b->counters, wd, fits ? "fits" : "will rotate",
-      (g_mode == CPU_COUNTER_MODE_FIT && (proc == EMERALD_RAPIDS || proc == GRANITE_RAPIDS))
+      (g_mode == CPU_COUNTER_MODE_REDUCED && (proc == EMERALD_RAPIDS || proc == GRANITE_RAPIDS))
           ? ", unverified on this class"
           : "");
-  if (g_mode == CPU_COUNTER_MODE_FIT && !fits && row != NULL && b->counters < row->gp_counters)
+  if (g_mode == CPU_COUNTER_MODE_REDUCED && !fits && row != NULL && b->counters < row->gp_counters)
     monitor_log_warn("x86_core_perf: %u general counters per CPU (row expects %u: hyperthreading "
-                     "on or a VM): cpu_counter_mode fit needs %u; the kernel will rotate counters "
-                     "and the node spends extra CPU on interrupts\n",
+                     "on or a VM): cpu_counter_mode reduced needs %u; the kernel will rotate "
+                     "counters and the node spends extra CPU on interrupts\n",
                      b->counters, row->gp_counters, b->needed);
+}
+
+/* Per-CPU contention state for the resolved mode; none without a solo baseline. */
+static void contention_begin(const struct x86_core_perf_cfg *c, const struct perf_mux *m)
+{
+  struct pmu_contention_cfg cc = c->contention;
+  char note[256];
+
+  if (!g_have_solo)
+    return;
+  pmu_contention_mode_note(g_mode, c->mode, m, note, sizeof(note));
+  cc.gate = g_mode == CPU_COUNTER_MODE_REDUCED;
+  cc.mode_note = note;
+  g_contention = pmu_contention_new(g_ncpus, &cc);
 }
 
 int x86_core_perf_begin(int ncpus, processor_t proc, const struct x86_core_perf_cfg *cfg)
@@ -507,6 +480,7 @@ int x86_core_perf_begin(int ncpus, processor_t proc, const struct x86_core_perf_
   struct x86_core_perf_cfg c, resolved;
   struct perf_event_attr attrs[X86_CORE_NEVENTS];
   struct x86_budget b;
+  struct perf_mux mux;
   int ok[X86_CORE_NEVENTS];
   const struct x86_core_row *row = class_row(proc);
   uint32_t type = 0;
@@ -547,11 +521,13 @@ int x86_core_perf_begin(int ncpus, processor_t proc, const struct x86_core_perf_
   }
   g_mode = resolved.mode;
   init_solo_shares(row, b.free);
+  mux = cpu_mux(&c);
   monitor_log_info("x86_core_perf: %d core counters open on %d CPU(s), class %s (scaled by "
                    "enabled/running%s)\n",
                    b.n_events, ncpus, class_name(proc),
                    g_have_solo ? "" : "; unknown counter budget: no solo baseline");
-  log_verdict(&c, proc, row, &b);
+  log_verdict(&c, proc, row, &b, &mux);
+  contention_begin(&c, &mux);
   g_ready = 1;
   return 0;
 }
@@ -566,9 +542,22 @@ enum cpu_counter_mode x86_core_perf_mode(void)
   return g_ready ? g_mode : CPU_COUNTER_MODE_AUTO;
 }
 
+/* In reduced, a gated CPU's FLOP events that read OK publish PMU_CONTENDED; runs after the event
+ * loop so alias slots (copied from their source inside it) are covered too. */
+static void gate_flop_codes(struct x86_core_counts *out)
+{
+  int e;
+
+  for (e = 0; e < X86_CORE_NEVENTS; e++) {
+    if (x86_core_event_flop_weight(e) != 0 && out->have[e] && out->code[e] == STATS_SENTINEL_OK)
+      out->code[e] = STATS_SENTINEL_PMU_CONTENDED;
+  }
+}
+
 void x86_core_perf_collect_cpu(int cpu, struct x86_core_counts *out)
 {
   struct x86_core_cpu_times *t;
+  struct pmu_contention_sample cs = {0, 0, 0, 0, 0.0};
   int e;
 
   if (out == NULL)
@@ -608,9 +597,25 @@ void x86_core_perf_collect_cpu(int cpu, struct x86_core_counts *out)
     out->life[e] = s->life;
     out->have[e] = 1;
     out->have_times = 1;
+    if (g_event_gp_slots[e] > 0) { /* this collect's contention inputs: general-slot events */
+      cs.gp_enabled += dt.enabled;
+      cs.gp_running += dt.running;
+      if (x86_core_event_flop_weight(e) != 0) {
+        cs.flop_enabled += dt.enabled;
+        cs.flop_running += dt.running;
+      }
+    }
   }
+  cs.solo_share = t->gp_share;
+  if (pmu_contention_feed(g_contention, cpu, &cs))
+    gate_flop_codes(out);
   out->pmu_enabled_ns = t->enabled;
   out->pmu_running_ns = t->running;
   out->have_solo = (unsigned char)(out->have_times && g_have_solo);
   out->pmu_solo_ns = out->have_solo ? (unsigned long long)(t->solo + 0.5) : 0ULL;
+}
+
+enum pmu_contention_change x86_core_perf_contention_tick(void)
+{
+  return g_ready ? pmu_contention_tick(g_contention, "x86_core_perf") : PMU_CONTENTION_NONE;
 }

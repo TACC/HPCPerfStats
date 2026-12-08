@@ -85,7 +85,7 @@ run() {
 }
 has() { grep -qF -- "$1" <<<"${out}" || fail "$2: missing '$1' in: ${out}"; }
 
-# Intel defaults: the five cpu_counter_mode fit codes (event 0xc7). FLOPs land on umask 0x18
+# Intel defaults: the five cpu_counter_mode reduced codes (event 0xc7). FLOPs land on umask 0x18
 # (128b single + 256b double, weight 4) in dp and 0x60 (256b single + 512b double, weight 8) in
 # sp; 0x04 (128b double) is not in the table, so perf reports <not supported> and it is skipped.
 I="${T}/intel.tab"

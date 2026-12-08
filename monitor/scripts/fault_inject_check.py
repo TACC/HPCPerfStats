@@ -22,7 +22,7 @@ directory latch holds it until the restart, so it starts after every other host_
 been checked for resume. mad_query plans the switch keys (the only MAD query); a node whose switch
 MAD open is refused never reaches the point (NOTE).
 
-An x86 node whose banner names an effective cpu_counter_mode (fit / full) also fails one event
+An x86 node whose banner names an effective cpu_counter_mode (reduced / full) also fails one event
 fp_ops_retired sums (Intel 128b packed double, AMD the retired-FLOPs event): the total is PMU_BUSY
 in every sample of the run, never a partial sum of the events that did open; in full the per-width
 key of that event goes PMU_BUSY too.
@@ -136,7 +136,8 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
                mode: str | None = None) -> list[dict]:
     """Fault points present on this node, each with its spec entry, type, keys and codes.
     ``vendor`` (intel / amd) and the effective cpu_counter_mode ``mode`` select the x86 FLOP
-    point; without both it is not planned."""
+    point; without both it is not planned. On the arm backend ``mode`` reduced moves the forced
+    open to an event that mode opens."""
     schema = _schema(manifest)
     tokens = set(str(caps.get("capability_slug", "")).split("-"))
     backend = (caps.get("configure") or {}).get("cpu_backend")
@@ -178,15 +179,20 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
         add("hwmon_read", "host_power_socket", ["*"], [READ_FAILED], True)
     if "host_cpu_hw" in schema and backend == "arm":
         # Opens happen at begin / SIGHUP only, so the code holds until the restart that ends the run.
-        add(f"perf_open:fp_dp_spec!{EBUSY}", "host_cpu_hw", ["arm_fp_dp_spec"], [PMU_BUSY], False,
-            delay=None)
+        # Grace reduced never opens fp_dp_spec, so it fails the FIXED event arm_est_flops sums.
+        if mode == "reduced":
+            add(f"perf_open:fp_fixed_ops_spec!{EBUSY}", "host_cpu_hw", ["arm_est_flops"], [PMU_BUSY],
+                False, delay=None, every=("arm_est_flops",))
+        else:
+            add(f"perf_open:fp_dp_spec!{EBUSY}", "host_cpu_hw", ["arm_fp_dp_spec"], [PMU_BUSY], False,
+                delay=None)
     if "host_cpu_hw" in schema and backend == "x86":
         # x86_core_perf "instructions": instr_retired (+ instr_retired_any on Intel). On AMD the
         # sysfs alias resolves to the retired_instructions raw event, which inherits the failed open.
         add(f"perf_open:instructions!{EBUSY}", "host_cpu_hw",
             ["instr_retired", "instr_retired_any", "retired_instructions"], [PMU_BUSY], False,
             delay=None)
-        if vendor in _X86_FLOP_FAULT and mode in ("fit", "full"):
+        if vendor in _X86_FLOP_FAULT and mode in ("reduced", "full"):
             event, width_key = _X86_FLOP_FAULT[vendor]
             keys = ["fp_ops_retired"] + ([width_key] if width_key and mode == "full" else [])
             add(f"perf_open:{event}!{EBUSY}", "host_cpu_hw", keys, [PMU_BUSY], False, delay=None,

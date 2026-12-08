@@ -19,7 +19,7 @@ To install it on a node:
    `<VERSION>-<RELEASE>.<ARCH>` is the file name the build printed, for example `3.1-1.el9.x86_64`.
 
 2. Unless the RPM was built with your site conf, set `server`, `queue`, `port`, `user` and `password` in `/etc/hpcperfstats/hpcperfstats.conf` (mode `0600`; [the keys](docs/how-to/build-the-rpm.md#set-the-site-conf)).
-   On x86 nodes `cpu_counter_mode` (default `auto`) picks the core PMU event set; [choose the CPU counter mode](docs/how-to/build-the-rpm.md#choose-the-cpu-counter-mode) weighs `fit` against `full`.
+   `cpu_counter_mode` (default `auto`; the aarch64 RPM ships `full`) picks the core PMU event set on x86 and Grace; [choose the CPU counter mode](docs/how-to/build-the-rpm.md#choose-the-cpu-counter-mode) weighs `reduced` against `full`.
 
 3. Restart the service so it reads the conf:
 

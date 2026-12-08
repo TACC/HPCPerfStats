@@ -48,6 +48,7 @@ static int begin_genoa(void)
   c.mode = CPU_COUNTER_MODE_FULL;
   c.nmi_watchdog_path = g_wd;
   c.tick_ns = 1000000LL;
+  c.contention.proc_root = g_dev; /* holder scan on the fake tree, never the host /proc */
   fake_perf_reset();
   assert(x86_core_perf_begin(1, AMD_GENOA, &c) == 0);
   cyc = fake_perf_find(CPU_TYPE, 0x76, 0);
@@ -162,7 +163,7 @@ static unsigned long long publish_fp_ops(unsigned int *code)
   return val;
 }
 
-/* Intel fit: one FLOP event fails three reads; fp_ops_retired emits READ_FAILED meanwhile and the
+/* Intel reduced: one FLOP event fails three reads; fp_ops_retired emits READ_FAILED meanwhile and the
  * next good read adds the whole gap's weighted FLOPs (no partial sums, no loss). */
 static void test_weighted_total_bridges_gap(void)
 {
@@ -184,9 +185,10 @@ static void test_weighted_total_bridges_gap(void)
   memset(&c, 0, sizeof(c));
   c.devices_dir = g_dev;
   c.open_fn = fake_perf_open;
-  c.mode = CPU_COUNTER_MODE_FIT;
+  c.mode = CPU_COUNTER_MODE_REDUCED;
   c.nmi_watchdog_path = g_wd;
   c.tick_ns = 1000000LL;
+  c.contention.proc_root = g_dev; /* holder scan on the fake tree, never the host /proc */
   fake_perf_reset();
   assert(x86_core_perf_begin(1, SAPPHIRE_RAPIDS, &c) == 0);
   for (k = 0; k < 5; k++) {

@@ -18,7 +18,8 @@ CONF = ("server stats.{site}.tacc.utexas.edu\nqueue {site}\nport 5672\nuser REDA
 def _run(tmp: Path, name: str, site: str, leg_seconds: int = 1800, buf: int = 6,
          fit: list | None = None, shared: bool = False, groups=("arm_cpu", "filesystem"),
          version: str = "3.1", powerd: str = "inactive", governors=("performance",),
-         cpufreq: str | None = "performance") -> Path:
+         cpufreq: str | None = "performance", mode: str | None = None,
+         slug: str | None = "s") -> Path:
     raw = tmp / name / "raw"
     raw.mkdir(parents=True)
     legs = [{"kind": k, "leg_id": f"b1-{k}-"} for k in ("OFF", "NONE", "ALL")]
@@ -33,11 +34,12 @@ def _run(tmp: Path, name: str, site: str, leg_seconds: int = 1800, buf: int = 6,
         "host": {"short": name, "kernel": "k", "os_release": 'PRETTY_NAME="Rocky Linux 9.7"\n',
                  "nproc_online": 144, "numa_nodes": 2, "mem_total_kib": 2 ** 28, "gpus": [],
                  "pmu_sharers": {"nvidia-powerd": powerd}, "cpufreq_governor": cpufreq},
-        "build": {"conf_redacted": CONF.format(site=site, buf=buf),
+        "build": {"conf_redacted": CONF.format(site=site, buf=buf)
+                  + (f"cpu_counter_mode {mode}\n" if mode else ""),
                   "rpm_qip": {"stdout": f"Name        : hpcperfstatsd\nVersion     : {version}\n"
                                         "Release     : 1.el9\n"},
-                  "build_capabilities": {"capability_slug": "s", "configure": {
-                      "shared_node_multi_jid": shared}},
+                  "build_capabilities": None if slug is None else {
+                      "capability_slug": slug, "configure": {"shared_node_multi_jid": shared}},
                   "git": {"commit": "dabedea0fc986cb5", "dirty": False}}}))
     return tmp / name
 
@@ -153,3 +155,47 @@ def test_other_perf_holders_nmi_watchdog_and_mux_interval_are_listed(tmp_path):
     assert intended["host.nmi_watchdog"] == ["1", "0", None]
     assert intended["host.perf_event_mux_interval_ms"] == ["4", "1", None]
     assert result["ok"]
+
+
+X86 = "x86_64-ver3.1-hw-ib-x86perf-sent3-slowtier1"
+GRACE = "aarch64-ver3.1-hw-ib-nvgpu-arm-sent3-slowtier1"
+
+
+def test_cpu_counter_mode_must_match_within_an_arch(tmp_path):
+    runs = [run_compare.load_run(_run(tmp_path, "c492-081", "stampede3", mode="reduced", slug=X86)),
+            run_compare.load_run(_run(tmp_path, "c313-031", "ls6", mode="full", slug=X86))]
+    result = run_compare.compare(runs)
+    assert not result["ok"]
+    assert [r["key"] for r in result["must"] if not r["same"]] == ["conf.cpu_counter_mode"]
+    assert not any(r["key"].startswith("conf.cpu_counter_mode") for r in result["intended"])
+
+
+def test_cpu_counter_mode_is_intended_across_arches(tmp_path):
+    """Campaign conf: x86 runs the reduced set, Grace the full set (one value per arch)."""
+    runs = [run_compare.load_run(_run(tmp_path, "c492-081", "stampede3", mode="reduced", slug=X86)),
+            run_compare.load_run(_run(tmp_path, "c313-031", "ls6", mode="reduced", slug=X86)),
+            run_compare.load_run(_run(tmp_path, "c642-041", "vista", mode="full", slug=GRACE))]
+    result = run_compare.compare(runs)
+    assert result["ok"], [r for r in result["must"] if not r["same"]]
+    intended = {r["key"]: r["values"] for r in result["intended"]}
+    assert intended["conf.cpu_counter_mode across arches"] == ["reduced", "reduced", "full"]
+    md = run_compare.to_markdown(result)
+    assert "| conf.cpu_counter_mode | same | reduced | reduced | full |" in md
+    # a second value inside one arch still fails, and any other conf key still must match
+    runs[1] = run_compare.load_run(_run(tmp_path, "c313-032", "ls6", mode="full", slug=X86))
+    assert [r["key"] for r in run_compare.compare(runs)["must"] if not r["same"]] == [
+        "conf.cpu_counter_mode"]
+    runs[1] = run_compare.load_run(_run(tmp_path, "c313-033", "ls6", mode="reduced", slug=X86,
+                                        buf=48))
+    assert [r["key"] for r in run_compare.compare(runs)["must"] if not r["same"]] == [
+        "conf.buffer_hours"]
+
+
+def test_cpu_counter_mode_stays_must_match_without_capabilities(tmp_path):
+    """A run with no build capabilities has no known arch: the row stays must-match (fail closed)."""
+    runs = [run_compare.load_run(_run(tmp_path, "old", "vista", mode="full", slug=None)),
+            run_compare.load_run(_run(tmp_path, "c492-081", "stampede3", mode="reduced", slug=X86))]
+    result = run_compare.compare(runs)
+    assert not result["ok"]
+    assert [r["key"] for r in result["must"] if not r["same"]] == ["conf.cpu_counter_mode"]
+    assert not any(r["key"].startswith("conf.cpu_counter_mode") for r in result["intended"])

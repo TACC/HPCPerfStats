@@ -12,7 +12,7 @@ struct x86_key_map {
   int event;
   const char *key;
   int intel_only; /* Intel fixed-counter name: NOT_PRESENT on AMD even when the event is open */
-  int full_only;  /* per-width key: DISABLED in fit, even when its event is open there */
+  int full_only;  /* per-width key: DISABLED in reduced, even when its event is open there */
 };
 
 /* One W=48 row per key; an event may feed several keys. */
@@ -35,15 +35,6 @@ static const struct x86_key_map g_x86_keys[] = {
 };
 #define X86_NKEYS (sizeof(g_x86_keys) / sizeof(g_x86_keys[0]))
 
-/* FLOPs per count of each event that feeds fp_ops_retired: Intel FP_ARITH counts an FMA twice
- * and a packed op once per lane; AMD event 0x03 already counts FLOPs. 0 = not a FLOP event. */
-static const unsigned char g_flop_weight[X86_CORE_NEVENTS] = {
-    [X86_CORE_FP_SCALAR_DOUBLE] = 1, [X86_CORE_FP_SCALAR_SINGLE] = 1, [X86_CORE_FP_128B_DOUBLE] = 2,
-    [X86_CORE_FP_128B_SINGLE] = 4,   [X86_CORE_FP_256B_DOUBLE] = 4,   [X86_CORE_FP_256B_SINGLE] = 8,
-    [X86_CORE_FP_512B_DOUBLE] = 8,   [X86_CORE_FP_512B_SINGLE] = 16,  [X86_CORE_FP_1_FLOP] = 1,
-    [X86_CORE_FP_4_FLOPS] = 4,       [X86_CORE_FP_8_FLOPS] = 8,       [X86_CORE_AMD_FLOPS] = 1,
-};
-
 /* STATS_SENTINEL_OK when event @p e was read this interval, else why not (an event that is not
  * open and carries no code is NOT_PRESENT). */
 static enum stats_sentinel event_code(const struct x86_core_counts *c, int e)
@@ -64,23 +55,23 @@ static void publish_value(struct stats *stats, const char *key, enum stats_senti
     stats_set_missing(stats, key, code);
 }
 
-/* fp_ops_retired: the FLOP-weighted sum over the selected events, or the first selected event's
- * code when any did not measure (never a partial sum). NOT_PRESENT without a selected one. */
+/* fp_ops_retired: the FLOP-weighted sum over the selected events (x86_core_event_flop_weight),
+ * or a code when any did not measure (never a partial sum): the first failure other than
+ * PMU_CONTENDED, else PMU_CONTENDED (stats_sentinel_merge). NOT_PRESENT without a selected one. */
 static void publish_fp_ops_retired(struct stats *stats, const struct x86_core_counts *c)
 {
-  enum stats_sentinel code = STATS_SENTINEL_NOT_PRESENT;
+  enum stats_sentinel code = STATS_SENTINEL_OK;
   unsigned long long sum = 0;
-  int e;
+  int e, selected = 0;
 
   for (e = 0; e < X86_CORE_NEVENTS; e++) {
-    if (g_flop_weight[e] == 0 || !c->selected[e])
+    if (x86_core_event_flop_weight(e) == 0 || !c->selected[e])
       continue;
-    code = event_code(c, e);
-    if (code != STATS_SENTINEL_OK)
-      break;
-    sum += g_flop_weight[e] * c->life[e];
+    selected = 1;
+    code = stats_sentinel_merge(code, event_code(c, e));
+    sum += x86_core_event_flop_weight(e) * c->life[e];
   }
-  publish_value(stats, "fp_ops_retired", code, sum);
+  publish_value(stats, "fp_ops_retired", selected ? code : STATS_SENTINEL_NOT_PRESENT, sum);
 }
 
 void publish_x86_measured_stats(struct stats *stats, const struct x86_core_counts *c, int is_amd)

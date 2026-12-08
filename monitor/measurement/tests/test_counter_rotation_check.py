@@ -1,7 +1,9 @@
-"""bin/counter_rotation_check.sh: picks the cpu_counter_mode fit / full event sets for the CPU
-class, refuses to run beside the daemon (the counterfactual for the c573-002 counter rotation
-numbers, 2026-11-24), and with --daemon-rows runs the daemon per mode, restoring the conf, the
-mux interval and the unit state on every exit path."""
+"""bin/counter_rotation_check.sh: picks the cpu_counter_mode reduced / full event sets for the CPU
+class (Grace: the 7-event fit7 row, the daemon's reduced set and the monitor's set), reads the mux
+interval of the CPU's own core PMU (x86 cpu, Grace armv8_pmuv3_*), refuses to run beside the
+daemon (the counterfactual for the c573-002 counter rotation numbers, 2026-11-24), and with
+--daemon-rows runs the daemon per mode on both arches, restoring the conf, the mux interval and
+the unit state on every exit path."""
 
 from __future__ import annotations
 
@@ -48,53 +50,68 @@ def tree(tmp_path: Path) -> Path:
     _exe(stubs / "systemctl", 'echo "$*" >> "$SYSTEMCTL_LOG"; case "$1" in '
          'is-active) echo "${UNIT_ACTIVE:-inactive}"; [ "${UNIT_ACTIVE:-}" = active ];; '
          'restart) [ -z "${RESTART_FAIL:-}" ] || exit 1; '
-         '{ grep cpu_counter_mode "$HPCS_DAEMON_CONF"; cat "$HPCS_MUX"; } | tr "\\n" " " '
+         '{ grep cpu_counter_mode "$HPCS_DAEMON_CONF"; cat "$HPCS_PMU_DEVICES"/*/perf_event_mux_interval_ms; } '
+         '| tr "\\n" " " '
          '>> "$SYSTEMCTL_LOG"; echo >> "$SYSTEMCTL_LOG";; esac; exit 0')
-    _exe(stubs / "journalctl", "echo 'x86_core_perf: cpu_counter_mode=fit (requested fit, interval 1 ms, "
-         "default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits'")
+    _exe(stubs / "journalctl", "echo 'x86_core_perf: cpu_counter_mode=reduced (requested reduced, "
+         "interval 1 ms, default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits'")
     _exe(stubs / "bpftool", 'echo "pid 1  fd 3: prog_id 7  tracepoint  sched_switch"')
     (tmp_path / "stat").write_text(STAT)
     (tmp_path / "hpcperfstats.conf").write_text("server h\ncpu_counter_mode auto\nsample_freq 30\n")
-    (tmp_path / "mux").write_text("1\n")
     return tmp_path
+
+
+def _mux(tree: Path, cpu: str) -> Path:
+    """The fake perf_event_mux_interval_ms of the CPU's core PMU (Grace: armv8_pmuv3_0)."""
+    return tree / "devices" / ("armv8_pmuv3_0" if cpu == "grace" else "cpu") / "perf_event_mux_interval_ms"
 
 
 def _run(tree: Path, cpu: str, *args: str, **env: str) -> subprocess.CompletedProcess:
     (tree / "cpuinfo").write_text(CPUINFO[cpu])
+    _mux(tree, cpu).parent.mkdir(parents=True, exist_ok=True)
+    if not _mux(tree, cpu).exists():
+        _mux(tree, cpu).write_text("1\n")
     full = {"PATH": f"{tree / 'stubs'}:/usr/bin:/bin", "HPCS_CPUINFO": str(tree / "cpuinfo"),
             "HPCS_PROC_STAT": str(tree / "stat"), "HPCS_CHECK_SECONDS": "1",
             "PERF_LOG": str(tree / "perf.log"), "SYSTEMCTL_LOG": str(tree / "systemctl.log"),
-            "HPCS_DAEMON_CONF": str(tree / "hpcperfstats.conf"), "HPCS_MUX": str(tree / "mux"),
+            "HPCS_DAEMON_CONF": str(tree / "hpcperfstats.conf"), "HPCS_PMU_DEVICES": str(tree / "devices"),
             "HPCS_DAEMON_SETTLE": "0", **env}
     return subprocess.run(["bash", str(tree / "monitor" / "measurement" / "bin" / SCRIPT.name), *args],
                           capture_output=True, text=True, env=full, timeout=60, check=False)
 
 
-INTEL_FIT = "instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
+INTEL_REDUCED = "instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
 INTEL_FULL = "instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
 
 
-@pytest.mark.parametrize("cpu, rows, fit, second", [
-    ("milan", ("fit", "full"), "cycles,instructions,rff03", "cycles,instructions,rff03"),
-    ("turin", ("fit", "full"), "cycles,instructions,r0f03", "cycles,instructions,r0f03,raf03,r8f03"),
-    ("skx", ("fit", "full"), INTEL_FIT, INTEL_FULL),
-    ("grace", ("fit", "monitor"), "cycles,r08,r801c,r8018,r8014,r80c1,r80c0",
-     "cycles,r08,r801c,r8018,r8014,r80c1,r80c0,r80e3,r80e7"),
+GRACE_FIT7 = "cycles,r08,r801c,r8018,r8014,r80c1,r80c0"
+
+
+@pytest.mark.parametrize("cpu, rows, sets", [
+    ("milan", ("reduced", "full"), ("cycles,instructions,rff03", "cycles,instructions,rff03")),
+    ("turin", ("reduced", "full"),
+     ("cycles,instructions,r0f03", "cycles,instructions,r0f03,raf03,r8f03")),
+    ("skx", ("reduced", "full"), (INTEL_REDUCED, INTEL_FULL)),
+    ("grace", ("fit7", "reduced", "monitor"),
+     (GRACE_FIT7, "cycles,r08,r80c1,r80c0", GRACE_FIT7 + ",r80e3,r80e7")),
 ])
-def test_event_sets_follow_the_cpu_class(tree: Path, cpu: str, rows: tuple, fit: str, second: str) -> None:
+def test_event_sets_follow_the_cpu_class(tree: Path, cpu: str, rows: tuple, sets: tuple) -> None:
     res = _run(tree, cpu)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert (tree / "perf.log").read_text().splitlines() == [fit, second]
+    assert (tree / "perf.log").read_text().splitlines() == list(sets)
     for label in ("none",) + rows:
         assert f"\n{label} " in "\n" + res.stdout
+    # the mux interval comes from the CPU's own core PMU (armv8_pmuv3_0 on Grace)
     assert "nmi_watchdog=" in res.stdout and "perf_event_mux_interval_ms=1" in res.stdout
     assert "possible counter holders" in res.stdout
     assert "eBPF perf attachments" in res.stdout and "prog_id 7" in res.stdout
     saved = list((tree / "monitor" / "measurement" / "results").glob("counter_rotation_*.txt"))
-    assert len(saved) == 1 and f"{rows[1]} " in saved[0].read_text()
+    assert len(saved) == 1 and f"{rows[-1]} " in saved[0].read_text()
     # each run lists only its own events (the output file is emptied before every perf run)
-    block = res.stdout.split(f"\n{rows[1]} ")[1]
-    assert block.count("running") == len(second.split(","))
+    for label, events in zip(rows, sets):
+        after = res.stdout.split(f"\n{label} ")[1].split("\n")[1:]
+        running = [ln for ln in after[:len(events.split(",")) + 1] if ln.startswith(" ")]
+        assert len(running) == len(events.split(",")), (label, running)
     assert not (tree / "systemctl.log").exists() or "restart" not in (tree / "systemctl.log").read_text()
 
 
@@ -109,25 +126,25 @@ def test_daemon_rows_run_each_mode_and_restore(tree: Path) -> None:
     conf = (tree / "hpcperfstats.conf").read_text()
     res = _run(tree, "skx", "--daemon-rows", HPCS_RAISED_MUX_MS="10")
     assert res.returncode == 0, res.stdout + res.stderr
-    for label in ("daemon-fit", "daemon-full", "daemon-auto"):
+    for label in ("daemon-reduced", "daemon-full", "daemon-auto"):
         assert f"\n{label} " in "\n" + res.stdout, res.stdout
-    assert "daemon-fit log: x86_core_perf: cpu_counter_mode=fit (requested fit" in res.stdout
+    assert "daemon-reduced log: x86_core_perf: cpu_counter_mode=reduced (requested reduced" in res.stdout
     calls = (tree / "systemctl.log").read_text().splitlines()
     # the daemon saw one mode line per row, auto with the raised mux interval
     assert [c for c in calls if c.startswith("cpu_counter_mode")] == [
-        "cpu_counter_mode fit 1 ", "cpu_counter_mode full 1 ", "cpu_counter_mode auto 10 "]
+        "cpu_counter_mode reduced 1 ", "cpu_counter_mode full 1 ", "cpu_counter_mode auto 10 "]
     assert calls[-1] == "stop hpcperfstats"  # it was inactive before
     assert (tree / "hpcperfstats.conf").read_text() == conf
-    assert (tree / "mux").read_text().strip() == "1"
+    assert _mux(tree, "skx").read_text().strip() == "1"
 
 
 def test_daemon_rows_restore_after_a_failed_restart(tree: Path) -> None:
     conf = (tree / "hpcperfstats.conf").read_text()
     res = _run(tree, "milan", "--daemon-rows", RESTART_FAIL="1", UNIT_ACTIVE="active")
     assert res.returncode != 0
-    assert "daemon-fit FAIL: systemctl restart" in res.stdout
+    assert "daemon-reduced FAIL: systemctl restart" in res.stdout
     assert (tree / "hpcperfstats.conf").read_text() == conf
-    assert (tree / "mux").read_text().strip() == "1"
+    assert _mux(tree, "milan").read_text().strip() == "1"
     assert (tree / "systemctl.log").read_text().splitlines()[-1] == "restart hpcperfstats"
 
 
@@ -142,10 +159,33 @@ def test_daemon_rows_restore_on_sigterm(tree: Path) -> None:
     assert (tree / "systemctl.log").read_text().splitlines()[-1] == "stop hpcperfstats"
 
 
-def test_daemon_rows_need_x86(tree: Path) -> None:
-    res = _run(tree, "grace", "--daemon-rows")
-    assert res.returncode == 1 and "--daemon-rows needs an x86 CPU" in res.stdout
-    assert not (tree / "perf.log").exists()
+def test_daemon_rows_on_grace_raise_the_armv8_pmu_interval_and_restore(tree: Path) -> None:
+    conf = (tree / "hpcperfstats.conf").read_text()
+    _exe(tree / "stubs" / "journalctl", "echo 'arm_core_perf: cpu_counter_mode=reduced (requested "
+         "reduced, interval 1 ms, default 1 ms), 3 general events, 6 counters: fits'")
+    res = _run(tree, "grace", "--daemon-rows", HPCS_RAISED_MUX_MS="10", UNIT_ACTIVE="active")
+    assert res.returncode == 0, res.stdout + res.stderr
+    for label in ("daemon-reduced", "daemon-full", "daemon-auto"):
+        assert f"\n{label} " in "\n" + res.stdout, res.stdout
+    assert "daemon-reduced log: arm_core_perf: cpu_counter_mode=reduced" in res.stdout
+    calls = (tree / "systemctl.log").read_text().splitlines()
+    # the last restart is the restore: the original conf line and interval are back first
+    assert [c for c in calls if c.startswith("cpu_counter_mode")] == [
+        "cpu_counter_mode reduced 1 ", "cpu_counter_mode full 1 ", "cpu_counter_mode auto 10 ",
+        "cpu_counter_mode auto 1 "]
+    assert calls[-2] == "restart hpcperfstats"  # it was active before
+    assert (tree / "hpcperfstats.conf").read_text() == conf
+    assert _mux(tree, "grace").read_text().strip() == "1"
+
+
+def test_daemon_rows_on_grace_restore_after_a_failed_restart(tree: Path) -> None:
+    conf = (tree / "hpcperfstats.conf").read_text()
+    res = _run(tree, "grace", "--daemon-rows", RESTART_FAIL="1")
+    assert res.returncode != 0
+    assert "daemon-reduced FAIL: systemctl restart" in res.stdout
+    assert (tree / "hpcperfstats.conf").read_text() == conf
+    assert _mux(tree, "grace").read_text().strip() == "1"
+    assert (tree / "systemctl.log").read_text().splitlines()[-1] == "stop hpcperfstats"
 
 
 def test_unknown_option_exits_2(tree: Path) -> None:

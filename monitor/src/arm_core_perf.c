@@ -63,6 +63,8 @@ struct arm_core_cpu_times {
 static struct arm_core_slot *g_slots;      /* ncpus x ARM_CORE_NEVENTS */
 static struct arm_core_cpu_times *g_times; /* ncpus */
 static unsigned char g_on_cycle_counter[ARM_CORE_NEVENTS];
+static enum cpu_counter_mode g_mode;
+static struct pmu_contention *g_contention; /* per-CPU verdict; NULL without a solo baseline */
 static int g_have_solo;
 static int g_ncpus;
 static int g_ready;
@@ -225,8 +227,11 @@ void arm_core_perf_cleanup(void)
   }
   free(g_slots);
   free(g_times);
+  pmu_contention_free(g_contention);
   g_slots = NULL;
   g_times = NULL;
+  g_contention = NULL;
+  g_mode = CPU_COUNTER_MODE_AUTO;
   g_have_solo = 0;
   memset(g_on_cycle_counter, 0, sizeof(g_on_cycle_counter));
   g_ncpus = 0;
@@ -291,14 +296,100 @@ static void init_solo_shares(unsigned int gp_counters)
   }
 }
 
+/* The armv8_pmuv3 PMU's mux interval and the kernel default, in ms (-1 unknown). */
+static struct perf_mux core_mux(const struct arm_core_perf_cfg *c)
+{
+  char pmu_dir[512];
+
+  return perf_read_mux(
+      find_core_pmu(c->devices_dir, pmu_dir, sizeof(pmu_dir)) == 0 ? pmu_dir : NULL, c->tick_ns);
+}
+
+enum cpu_counter_mode arm_core_perf_resolve_mode(const struct arm_core_perf_cfg *cfg)
+{
+  struct arm_core_perf_cfg c;
+  struct perf_mux m;
+
+  cfg_defaults(cfg, &c);
+  if (c.mode == CPU_COUNTER_MODE_REDUCED || c.mode == CPU_COUNTER_MODE_FULL)
+    return c.mode;
+  m = core_mux(&c);
+  if (m.interval_ms < 0 || m.default_ms < 0)
+    monitor_log_warn("arm_core_perf: cpu_counter_mode auto: cannot read the " ARM_CORE_PMU_PREFIX
+                     " perf_event_mux_interval_ms under %s or the timer tick; using reduced\n",
+                     c.devices_dir);
+  return cpu_counter_mode_auto_resolve(m.interval_ms, m.default_ms);
+}
+
+/* Opens the mode's resolved events on every CPU; resolved events outside the mode read DISABLED
+ * (after log_unresolved, so they are not reported as unresolved). @return events open on any CPU;
+ * *n_gp gets the general events among them (the cycle event has its own counter). */
+static int open_mode_events(const struct arm_core_perf_cfg *c,
+                            const struct perf_event_attr attrs[ARM_CORE_NEVENTS],
+                            const int ok[ARM_CORE_NEVENTS], int *n_gp)
+{
+  int e, cpu, n_events = 0;
+
+  *n_gp = 0;
+  for (e = 0; e < ARM_CORE_NEVENTS; e++) {
+    g_on_cycle_counter[e] = ok[e] && attrs[e].config == ARM_CORE_CPU_CYCLES_EVENT;
+    if (ok[e] && g_mode == CPU_COUNTER_MODE_REDUCED && !arm_core_event_in_reduced(e)) {
+      for (cpu = 0; cpu < g_ncpus; cpu++)
+        g_slots[cpu * ARM_CORE_NEVENTS + e].open_code = STATS_SENTINEL_DISABLED;
+      continue;
+    }
+    if (ok[e] && open_event_all_cpus(c, e, &attrs[e]) > 0) {
+      n_events++;
+      *n_gp += !g_on_cycle_counter[e];
+    }
+  }
+  return n_events;
+}
+
+/* The one begin verdict line: mode, mux interval, general events against the core's counters. */
+static void log_verdict(const struct arm_core_perf_cfg *c, const struct perf_mux *m, int n_gp,
+                        unsigned int gp_counters)
+{
+  char interval[24] = "unknown", dflt[24] = "unknown", counters[24] = "unknown";
+
+  if (m->interval_ms >= 0)
+    snprintf(interval, sizeof(interval), "%ld", m->interval_ms);
+  if (m->default_ms >= 0)
+    snprintf(dflt, sizeof(dflt), "%ld", m->default_ms);
+  if (gp_counters > 0)
+    snprintf(counters, sizeof(counters), "%u", gp_counters);
+  monitor_log_info("arm_core_perf: cpu_counter_mode=%s (requested %s, interval %s ms, default %s "
+                   "ms), %d general events, %s counters: %s\n",
+                   cpu_counter_mode_name(g_mode), cpu_counter_mode_name(c->mode), interval, dflt,
+                   n_gp, counters,
+                   gp_counters == 0                    ? "unknown"
+                   : (unsigned int)n_gp <= gp_counters ? "fits"
+                                                       : "will rotate");
+}
+
+/* Per-CPU contention state for the resolved mode; none without a solo baseline. */
+static void contention_begin(const struct arm_core_perf_cfg *c, const struct perf_mux *m)
+{
+  struct pmu_contention_cfg cc = c->contention;
+  char note[256];
+
+  if (!g_have_solo)
+    return;
+  pmu_contention_mode_note(g_mode, c->mode, m, note, sizeof(note));
+  cc.gate = g_mode == CPU_COUNTER_MODE_REDUCED;
+  cc.mode_note = note;
+  g_contention = pmu_contention_new(g_ncpus, &cc);
+}
+
 int arm_core_perf_begin(int ncpus, const struct arm_core_perf_cfg *cfg)
 {
   struct arm_core_perf_cfg c;
   struct perf_event_attr attrs[ARM_CORE_NEVENTS];
+  struct perf_mux mux;
   int ok[ARM_CORE_NEVENTS];
   unsigned long long midr = 0;
   const struct arm_core_midr_row *row;
-  int e, i, n_events = 0;
+  int i, n_events, n_gp;
 
   arm_core_perf_cleanup();
   cfg_defaults(cfg, &c);
@@ -320,11 +411,8 @@ int arm_core_perf_begin(int ncpus, const struct arm_core_perf_cfg *cfg)
     g_slots[i].fd = -1;
     g_slots[i].open_code = STATS_SENTINEL_NOT_PRESENT; /* unnamed event (unknown MIDR) */
   }
-  for (e = 0; e < ARM_CORE_NEVENTS; e++) {
-    g_on_cycle_counter[e] = ok[e] && attrs[e].config == ARM_CORE_CPU_CYCLES_EVENT;
-    if (ok[e] && open_event_all_cpus(&c, e, &attrs[e]) > 0)
-      n_events++;
-  }
+  g_mode = arm_core_perf_resolve_mode(&c);
+  n_events = open_mode_events(&c, attrs, ok, &n_gp);
   if (n_events == 0) {
     arm_core_perf_cleanup();
     return -1;
@@ -335,6 +423,9 @@ int arm_core_perf_begin(int ncpus, const struct arm_core_perf_cfg *cfg)
                    "(scaled by enabled/running; %u general counters%s)\n",
                    n_events, ARM_CORE_NEVENTS, ncpus, midr, row != NULL ? row->gp_counters : 0,
                    g_have_solo ? "" : ", unknown: no solo baseline");
+  mux = core_mux(&c);
+  log_verdict(&c, &mux, n_gp, row != NULL ? row->gp_counters : 0);
+  contention_begin(&c, &mux);
   g_ready = 1;
   return 0;
 }
@@ -344,9 +435,15 @@ int arm_core_perf_ready(void)
   return g_ready;
 }
 
+enum cpu_counter_mode arm_core_perf_mode(void)
+{
+  return g_ready ? g_mode : CPU_COUNTER_MODE_AUTO;
+}
+
 void arm_core_perf_collect_cpu(int cpu, struct arm_core_counts *out)
 {
   struct arm_core_cpu_times *t;
+  struct pmu_contention_sample cs = {0, 0, 0, 0, 0.0};
   int e;
 
   if (out == NULL)
@@ -376,9 +473,28 @@ void arm_core_perf_collect_cpu(int cpu, struct arm_core_counts *out)
     out->life[e] = s->life;
     out->have[e] = 1;
     out->have_times = 1;
+    if (!g_on_cycle_counter[e]) { /* this collect's contention inputs: general events */
+      cs.gp_enabled += dt.enabled;
+      cs.gp_running += dt.running;
+      if (e == ARM_CORE_FP_FIXED || e == ARM_CORE_FP_SCALE) {
+        cs.flop_enabled += dt.enabled;
+        cs.flop_running += dt.running;
+      }
+    }
+  }
+  cs.solo_share = t->gp_share;
+  if (pmu_contention_feed(g_contention, cpu, &cs)) { /* reduced and gated: no FLOP estimate */
+    for (e = ARM_CORE_FP_FIXED; e <= ARM_CORE_FP_SCALE; e++)
+      if (out->have[e] && out->code[e] == STATS_SENTINEL_OK)
+        out->code[e] = STATS_SENTINEL_PMU_CONTENDED;
   }
   out->pmu_enabled_ns = t->enabled;
   out->pmu_running_ns = t->running;
   out->have_solo = (unsigned char)(out->have_times && g_have_solo);
   out->pmu_solo_ns = out->have_solo ? (unsigned long long)(t->solo + 0.5) : 0ULL;
+}
+
+enum pmu_contention_change arm_core_perf_contention_tick(void)
+{
+  return g_ready ? pmu_contention_tick(g_contention, "arm_core_perf") : PMU_CONTENTION_NONE;
 }

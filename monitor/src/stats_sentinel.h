@@ -14,7 +14,7 @@
 #include <stddef.h>
 
 /* Printed in the "$sentinels <version>" banner; bump when entries are appended. */
-#define STATS_SENTINEL_CATALOG_VERSION 2
+#define STATS_SENTINEL_CATALOG_VERSION 3
 
 #define STATS_SENTINEL_CATALOG                                                                     \
   X(1, NOT_UPDATED, "not updated this cycle")                                                      \
@@ -28,7 +28,8 @@
   X(9, BACKOFF, "source in failure backoff")                                                       \
   X(10, NOT_BUILT, "not built into this monitor")                                                  \
   X(11, COUNTER_RESET, "counter reset")                                                            \
-  X(12, DISABLED, "disabled by configuration")
+  X(12, DISABLED, "disabled by configuration")                                                     \
+  X(13, PMU_CONTENDED, "PMU counters taken by another program")
 
 enum stats_sentinel {
   STATS_SENTINEL_OK = 0,
@@ -56,6 +57,20 @@ static inline const char *stats_sentinel_slug(unsigned int code)
   default:
     return NULL;
   }
+}
+
+/* Code for a key computed from two sources: the first failure other than PMU_CONTENDED wins
+ * (it says more about the interval than contention does), PMU_CONTENDED only when nothing else
+ * failed, OK when both are OK. */
+static inline enum stats_sentinel stats_sentinel_merge(enum stats_sentinel a, enum stats_sentinel b)
+{
+  if (a != STATS_SENTINEL_OK && a != STATS_SENTINEL_PMU_CONTENDED)
+    return a;
+  if (b != STATS_SENTINEL_OK && b != STATS_SENTINEL_PMU_CONTENDED)
+    return b;
+  return (a == STATS_SENTINEL_PMU_CONTENDED || b == STATS_SENTINEL_PMU_CONTENDED)
+             ? STATS_SENTINEL_PMU_CONTENDED
+             : STATS_SENTINEL_OK;
 }
 
 #endif

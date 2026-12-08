@@ -15,6 +15,7 @@
 #include "collect_tier.h"
 #include "monitor_daemon.h"
 #include "monitor_log.h"
+#include "monitor_options.h"
 #include "stats.h"
 #include "stats_buffer.h"
 #include "stats_runtime.h"
@@ -168,7 +169,7 @@ static void jobid_change(const char *value)
 static void assert_full_schema_payload(void)
 {
   assert(g_payload != NULL && g_payload[0] == '$');
-  assert(strstr(g_payload, "\n$sentinels 2\n$cpu_counter_mode n/a auto\n") != NULL);
+  assert(strstr(g_payload, "\n$sentinels 3\n$cpu_counter_mode n/a auto\n") != NULL);
   assert(strstr(g_payload, "\n!host_tt a,E b,E,R=S") != NULL);
   assert(strstr(g_payload, "host_tt dev0 @full 11 22") != NULL);
   assert(strstr(g_payload, "@fast") == NULL);
@@ -304,8 +305,9 @@ static void write_conf(const char *path, const char *text)
   assert(fclose(f) == 0);
 }
 
-/* read_conf_file sets cpu_counter_mode from the conf, returns it to auto when the line is
- * removed (SIGHUP), and keeps the running mode when the conf cannot be opened. */
+/* read_conf_file sets cpu_counter_mode and the pmu_contention_* keys from the conf, returns them
+ * to their defaults when a line is removed or holds an invalid value (SIGHUP), keeps the running
+ * values when the conf cannot be opened, and applies the hold floor after the whole conf. */
 static void test_conf_reload_cpu_counter_mode(void)
 {
   const char *tmp = getenv("TMPDIR");
@@ -320,15 +322,38 @@ static void test_conf_reload_cpu_counter_mode(void)
   close(fd);
   conf_file_name = path;
 
-  write_conf(path, "cpu_counter_mode fit\n");
+  write_conf(path, "cpu_counter_mode reduced\n");
   assert(read_conf_file() == 0);
-  assert(cpu_counter_mode == CPU_COUNTER_MODE_FIT);
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
 
   write_conf(path, "# cpu_counter_mode removed\n");
   assert(read_conf_file() == 0);
   assert(cpu_counter_mode == CPU_COUNTER_MODE_AUTO);
 
-  write_conf(path, "cpu_counter_mode full\n");
+  /* Keys in any order: the hold floor reads sample_freq_slow after the whole conf. */
+  write_conf(path, "pmu_contention_hold 1200\npmu_contention_window 4\n"
+                   "pmu_contention_threshold 0.8\nsample_freq_slow 900\n");
+  assert(read_conf_file() == 0);
+  assert(pmu_contention_window == 4 && pmu_contention_threshold == 0.8);
+  assert(pmu_contention_hold == 1200.0 && pmu_contention_hold_effective == 1200.0);
+  write_conf(path, "pmu_contention_hold 300\nsample_freq_slow 900\n");
+  assert(read_conf_file() == 0);
+  assert(pmu_contention_hold == 300.0 && pmu_contention_hold_effective == 900.0);
+  /* Lines removed: every key back to its default; no hold line floors at max(600, slow). */
+  write_conf(path, "sample_freq_slow 60\n");
+  assert(read_conf_file() == 0);
+  assert(pmu_contention_window == PMU_CONTENTION_WINDOW_DEFAULT);
+  assert(pmu_contention_threshold == PMU_CONTENTION_THRESHOLD_DEFAULT);
+  assert(pmu_contention_hold == 0.0 && pmu_contention_hold_effective == 600.0);
+  /* An invalid value on reload gives the default, not the previous value. */
+  write_conf(path, "pmu_contention_window 4\npmu_contention_hold 1200\n");
+  assert(read_conf_file() == 0);
+  write_conf(path, "pmu_contention_window 0\npmu_contention_hold abc\n");
+  assert(read_conf_file() == 0);
+  assert(pmu_contention_window == PMU_CONTENTION_WINDOW_DEFAULT);
+  assert(pmu_contention_hold == 0.0 && pmu_contention_hold_effective == 600.0);
+
+  write_conf(path, "cpu_counter_mode full\npmu_contention_window 5\n");
   assert(read_conf_file() == 0);
   assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
 
@@ -342,6 +367,7 @@ static void test_conf_reload_cpu_counter_mode(void)
   assert(unlink(path) == 0);
   assert(read_conf_file() == -1);
   assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
+  assert(pmu_contention_window == 5);
   monitor_log_set_stream(saved_log);
   assert(fclose(log) == 0);
   assert(strncmp(log_buf, "Can not open config file: ", 26) == 0);
@@ -350,6 +376,8 @@ static void test_conf_reload_cpu_counter_mode(void)
 
   conf_file_name = NULL;
   cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  monitor_options_pmu_contention_conf_reset();
+  sample_freq_slow = 600;
   max_buffer_size = saved_buffer;
 }
 

@@ -9,12 +9,18 @@
  * third-party probes (libibmad ibwarn). Callers pass first_only=1 in release.
  */
 
-/*! Named recurring failure classes (ring resend, IB MAD, OPA MAD, nvidia zero-row). */
+/* Release hourly period in seconds: the hourly status line and the PMU contention WARN / INFO
+ * limit (perf_util_contention). */
+#define MONITOR_RELEASE_HOURLY_SEC 3600
+
+/*! Named recurring classes: ring resend, IB MAD, OPA MAD, nvidia zero-row, and
+ *  PMU contention enters the hourly WARN limit suppressed. */
 typedef enum {
   MONITOR_REL_FAIL_RING_RESEND = 0,
   MONITOR_REL_FAIL_IB_MAD,
   MONITOR_REL_FAIL_NVIDIA_ZERO,
   MONITOR_REL_FAIL_OPA_MAD,
+  MONITOR_REL_FAIL_PMU_CONTENTION,
   MONITOR_REL_FAIL_COUNT
 } monitor_rel_fail_id;
 

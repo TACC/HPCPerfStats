@@ -7,8 +7,10 @@ cd "${ROOT}"
 
 grep -q 'monitor_log_release_startup_summary' src/monitor.c \
   || { echo "monitor.c must emit release startup summary" >&2; exit 1; }
-grep -q 'MONITOR_DAEMON_HOURLY_STATUS_SEC' src/monitor_daemon.h \
-  || { echo "monitor_daemon.h must define hourly status interval" >&2; exit 1; }
+grep -q 'define MONITOR_RELEASE_HOURLY_SEC 3600' src/monitor_release_log.h \
+  || { echo "monitor_release_log.h must define the one-hour release period" >&2; exit 1; }
+grep -q '(double)MONITOR_RELEASE_HOURLY_SEC, (double)MONITOR_RELEASE_HOURLY_SEC' src/monitor.c \
+  || { echo "hourly_status_timer must run every MONITOR_RELEASE_HOURLY_SEC" >&2; exit 1; }
 grep -q 'monitor_daemon_hourly_status_cb' src/monitor_daemon.c \
   || { echo "monitor_daemon.c must implement hourly status callback" >&2; exit 1; }
 grep -q 'hourly_status_timer' src/monitor.c \
@@ -37,6 +39,21 @@ grep -q 'ib_mad_fail_delta' src/monitor_daemon.c \
   || { echo "hourly status must include ib_mad_fail_delta" >&2; exit 1; }
 grep -q 'opa_mad_fail_delta' src/monitor_daemon.c \
   || { echo "hourly status must include opa_mad_fail_delta" >&2; exit 1; }
+# Contention enters the hourly WARN limit suppressed count in the hourly line; the startup Config
+# line names the contention settings in force.
+grep -q 'pmu_contention_enter_delta=%lu' src/monitor_daemon.c \
+  || { echo "hourly status must include pmu_contention_enter_delta" >&2; exit 1; }
+grep -q 'MONITOR_REL_FAIL_PMU_CONTENTION' src/perf_util_contention.c \
+  || { echo "perf_util_contention.c must count suppressed contention enters" >&2; exit 1; }
+# One definition for both hourly periods: the contention WARN / INFO limit is the status period.
+grep -q 'MONITOR_RELEASE_HOURLY_SEC \* NS_PER_S' src/perf_util_contention.c \
+  || { echo "contention WARN / INFO limit must be MONITOR_RELEASE_HOURLY_SEC" >&2; exit 1; }
+if test "$(grep -rhE 'define [A-Z_]+ 3600$' src | wc -l)" -ne 1; then
+  echo "a second 3600 s period is defined in src (use MONITOR_RELEASE_HOURLY_SEC)" >&2
+  exit 1
+fi
+grep -q 'cpu_counter_mode=%s pmu_contention=%d/%.2f/%ds;' src/monitor.c \
+  || { echo "startup Config line must carry pmu_contention=<window>/<threshold>/<hold>s" >&2; exit 1; }
 grep -q 'MONITOR_REL_FAIL_OPA_MAD' src/opa.c \
   || { echo "opa.c must use OPA MAD first-fail counter" >&2; exit 1; }
 grep -q 'opa_mad_dyn_available' src/opa.c \

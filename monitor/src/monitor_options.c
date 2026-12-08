@@ -32,6 +32,51 @@ static int parse_double_arg(const char *raw, double *out)
   return 0;
 }
 
+/* cpu_counter_mode: auto | reduced | full; the renamed value fit logs one WARN per process and
+ * runs reduced; anything else logs a WARN and uses auto. */
+static void apply_cpu_counter_mode(const char *value)
+{
+  enum cpu_counter_mode mode = CPU_COUNTER_MODE_FULL;
+  static int fit_warned;
+
+  while (mode > CPU_COUNTER_MODE_AUTO && strcmp(value, cpu_counter_mode_name(mode)) != 0)
+    mode--;
+  if (strcmp(value, "fit") == 0) { /* legacy-fit */
+    mode = CPU_COUNTER_MODE_REDUCED;
+    if (!fit_warned) {
+      fit_warned = 1;
+      monitor_log_warn(
+          "%s: cpu_counter_mode fit in file %s was renamed reduced; using " /* legacy-fit */
+          "reduced\n",
+          app_name, conf_file_name);
+    }
+  } else if (mode == CPU_COUNTER_MODE_AUTO && strcmp(value, "auto") != 0) {
+    monitor_log_warn("%s: invalid cpu_counter_mode `%s` in file %s (auto, reduced or full); "
+                     "using auto\n",
+                     app_name, value, conf_file_name);
+  }
+  cpu_counter_mode = mode;
+  monitor_log_debug("%s: Setting cpu_counter_mode to %s based on file %s\n", app_name,
+                    cpu_counter_mode_name(mode), conf_file_name);
+}
+
+/* One WARN for an invalid pmu_contention_* value; @return @p dflt (the key takes its default,
+ * never the previous value). */
+static double warn_contention_default(const char *key, const char *value, const char *want,
+                                      double dflt)
+{
+  monitor_log_warn("%s: invalid %s `%s` in file %s (%s); using the default\n", app_name, key, value,
+                   conf_file_name, want);
+  return dflt;
+}
+
+void monitor_options_pmu_contention_conf_reset(void)
+{
+  pmu_contention_window = PMU_CONTENTION_WINDOW_DEFAULT;
+  pmu_contention_threshold = PMU_CONTENTION_THRESHOLD_DEFAULT;
+  pmu_contention_hold = 0.0;
+}
+
 void monitor_options_print_daemon_usage(FILE *stream)
 {
   if (stream == NULL)
@@ -203,18 +248,39 @@ void monitor_options_apply_daemon_conf_kv(const char *key, const char *value_lin
     monitor_log_debug("%s: Setting enable_slow_tier to %d based on file %s\n", app_name,
                       enable_slow_tier, conf_file_name);
   }
-  if (strcmp(key, "cpu_counter_mode") == 0) {
-    enum cpu_counter_mode mode = CPU_COUNTER_MODE_FULL;
+  if (strcmp(key, "cpu_counter_mode") == 0)
+    apply_cpu_counter_mode(value_line);
+  if (strcmp(key, "pmu_contention_window") == 0) {
+    double v;
 
-    while (mode > CPU_COUNTER_MODE_AUTO && strcmp(value_line, cpu_counter_mode_name(mode)) != 0)
-      mode--;
-    if (mode == CPU_COUNTER_MODE_AUTO && strcmp(value_line, "auto") != 0)
-      monitor_log_warn("%s: invalid cpu_counter_mode `%s` in file %s (auto, fit or full); "
-                       "using auto\n",
-                       app_name, value_line, conf_file_name);
-    cpu_counter_mode = mode;
-    monitor_log_debug("%s: Setting cpu_counter_mode to %s based on file %s\n", app_name,
-                      cpu_counter_mode_name(mode), conf_file_name);
+    pmu_contention_window = (parse_double_arg(value_line, &v) == 0 && v >= 1 &&
+                             v <= PMU_CONTENTION_WINDOW_MAX && v == (double)(int)v)
+                                ? (int)v
+                                : warn_contention_default(key, value_line, "1-1000 collects",
+                                                          PMU_CONTENTION_WINDOW_DEFAULT);
+    monitor_log_debug("%s: Setting pmu_contention_window to %d based on file %s\n", app_name,
+                      pmu_contention_window, conf_file_name);
+  }
+  if (strcmp(key, "pmu_contention_threshold") == 0) {
+    double v;
+
+    pmu_contention_threshold =
+        (parse_double_arg(value_line, &v) == 0 && v > 0.0 && v <= 1.0)
+            ? v
+            : warn_contention_default(key, value_line, "a fraction above 0 and at most 1",
+                                      PMU_CONTENTION_THRESHOLD_DEFAULT);
+    monitor_log_debug("%s: Setting pmu_contention_threshold to %.2f based on file %s\n", app_name,
+                      pmu_contention_threshold, conf_file_name);
+  }
+  if (strcmp(key, "pmu_contention_hold") == 0) {
+    double v;
+
+    /* 0 = no explicit hold: the effective hold is the default floor (finalize_runtime_settings). */
+    pmu_contention_hold = (parse_double_arg(value_line, &v) == 0 && v > 0.0)
+                              ? v
+                              : warn_contention_default(key, value_line, "seconds above 0", 0.0);
+    monitor_log_debug("%s: Setting pmu_contention_hold to %.0f based on file %s\n", app_name,
+                      pmu_contention_hold, conf_file_name);
   }
   /* Value sentinels are always on, so the retired key only logs, once per kind per process. */
   if (strcmp(key, "emit_value_sentinels") == 0) {

@@ -232,6 +232,10 @@ TYPES 	+= \
 	cpu_counter_metrics_x86_publish.h \
 	perf_util.c \
 	perf_util.h \
+	perf_util_contention.c \
+	perf_util_contention.h \
+	perf_util_holders.c \
+	perf_util_holders.h \
 	x86_core_perf.c \
 	x86_core_perf.h \
 	x86_uncore_perf.c \
@@ -270,6 +274,10 @@ TYPES += \
 	cpu_counter_metrics_arm_util.h \
 	perf_util.c \
 	perf_util.h \
+	perf_util_contention.c \
+	perf_util_contention.h \
+	perf_util_holders.c \
+	perf_util_holders.h \
 	arm_core_perf.c \
 	arm_core_perf.h
 if MONITOR_ARCH_ARM

@@ -102,14 +102,26 @@ below to Intel / AMD). The `arm` CPU backend
     3.2% outside on quiet Vista nodes (solo 77.8%; the residual is kernel counter rotation),
     and 20.5% / 73.6% on Horizon GB200 with `nvidia-powerd` (2026-11-14,
     `canary_counter_check.sh --sharing-only`). Only an outside share clearly above ~3% means
-    another PMU user. Tests: `test_sharing_*` in `test_arm_core_perf.c`,
-    `test_scale_sample_reports_times`, `test_scf_sharing_times`, `test_publish_sharing_keys`.
+    another PMU user. `reduced` fits 3 general events on 6 counters. Tests: `test_sharing_*` in
+    `test_arm_core_perf.c`, `test_scale_sample_reports_times`, `test_scf_sharing_times`,
+    `test_publish_sharing_keys`.
 10. Tests use the fake perf layer. `tests/test_fake_perf.{c,h}` (TMPDIR sysfs tree + pipe
     fds) drive `test_perf_util`, `test_arm_core_perf`, `test_arm_imc_scf` and
     `test_cpu_counter_arm_publish` on every host; aarch64 still needs the `arm` backend build
     (`.claude/rules/monitor/monitor-dual-verify-cross-and-static.md`). Validator key lists live in
     `scripts/lib/papi_shm_validate.py`; W=48 wrap is width-aware in
     `scripts/lib/cross_sample_validate.py`.
+12. Grace `cpu_counter_mode`. `reduced` opens `cpu_cycles`, `inst_retired`, `fp_fixed_ops_spec`,
+    `fp_scale_ops_spec`. The other five resolved events are not opened and get
+    `open_code = DISABLED` after `log_unresolved`, so they are never logged unresolved. `full`
+    opens all nine. `auto` uses the x86 rule on the `armv8_pmuv3_*` PMU's
+    `perf_event_mux_interval_ms`; unreadable gives `reduced` with one WARN. No conf line means
+    `auto`, which is `reduced` at the stock interval; only the packaged aarch64 file's explicit
+    `full` keeps nine events. The banner prints the resolved mode. Begin logs
+    `arm_core_perf: cpu_counter_mode=...`. The same contention verdict applies (`perf_util_contention`,
+    the `pmu_contention_*` conf keys; the cycle counter is excluded from the general ratio; the
+    FLOP set is FIXED + SCALE), and `arm_est_flops`
+    publishes `-13` while gated in `reduced`.
 
 ## Overlap
 

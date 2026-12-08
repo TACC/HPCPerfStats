@@ -21,7 +21,7 @@
 # HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) keeps the
 # debug RPM when the erase would come too late to leave the overhead run its hours.
 # On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
-# resolve it to fit (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
+# resolve it to reduced (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
 # the debug shm schema shows; any other mode keeps the debug RPM.
 #
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
@@ -150,7 +150,7 @@ show_json() {
 }
 
 # x86: the mode the daemon resolved `auto` to, with the mux interval and timer tick it compared;
-# ARC 0 only for fit.
+# ARC 0 only for reduced (a daemon built before the rename prints fit).
 auto_check() {
   test "$(uname -m)" = x86_64 || return 0
   AM=$(sed -n 's/^[$]cpu_counter_mode //p' "$D/schema" 2>/dev/null | head -n 1)
@@ -159,8 +159,8 @@ auto_check() {
     time.CLOCK_MONOTONIC_COARSE) * 1000)' 2>/dev/null)
   echo "== auto mode: ${AM:-none} (mux ${MX:-?} ms, tick ${TK:-?} ms)"
   ARC=1
-  test "$AM" = "fit auto" && ARC=0
-  test "$ARC" = 0 || echo "STOP auto did not pick fit: mux interval must be the kernel default"
+  case "$AM" in "reduced auto" | "fit auto") ARC=0 ;; esac # legacy-fit
+  test "$ARC" = 0 || echo "STOP auto did not pick reduced: mux interval must be the kernel default"
 }
 
 # Second verify of the installed build with cpu_counter_mode full (x86 only); FRC its rc.

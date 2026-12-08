@@ -113,8 +113,11 @@ On Neoverse V2 the PMU has 6 general counters, so the monitor's 8 general events
 
 On x86 the solo time counts the NMI watchdog like the begin verdict does: with the watchdog on, Intel's cycles event takes a general slot (the watchdog holds the fixed cycles counter), and on AMD the watchdog's general counter is not free.
 The x86 solo share per CPU is therefore `min(1, free general counters / open general slots)`, where the AMD FLOP event pair takes two slots and the general counters are the class row's, lowered to the CPUID count when that is smaller.
-Under `cpu_counter_mode fit` the slots fit the free counters on a CPU with the row's counter count, so the solo share is 1; under `full` on Intel with the watchdog on it is 8 / 9.
+Under `cpu_counter_mode reduced` the slots fit the free counters on a CPU with the row's counter count, so the solo share is 1; under `full` on Intel with the watchdog on it is 8 / 9.
 Details: [x86 counters and roofline peaks](x86-counters-and-roofline.md#pmu-sharing-on-x86).
+
+The same per-collect enabled / running deltas, relative to that solo share, drive the runtime contention verdict (`perf_util_contention`): one WARN naming possible holders when another program takes the counters, and in `reduced` the FLOP keys print `-13` (`PMU_CONTENDED`) instead of a multiplexed estimate.
+Details: [counter contention](x86-counters-and-roofline.md#counter-contention).
 
 The keys are counters, not a percent gauge, because ingest sums `host_cpu_hw` rows across a host's CPUs.
 The host's share is `delta(running) / delta(enabled)`, and the share lost to other programs is `1 - delta(running) / delta(solo)`.

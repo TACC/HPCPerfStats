@@ -103,8 +103,11 @@ class Parsing(unittest.TestCase):
             self.assertEqual(got["ts"], 5.0)
             self.assertEqual(got["widths"]["intel_x86_rapl"]["pkg_energy"], 32)
             self.assertIsNone(got["mode"])
-            Path(d, "schema").write_text("$sentinels 2\n$cpu_counter_mode fit auto\n" + self.SCHEMA)
-            self.assertEqual(ca.read_snapshot(d)["mode"], "fit")
+            Path(d, "schema").write_text("$sentinels 3\n$cpu_counter_mode reduced auto\n" + self.SCHEMA)
+            self.assertEqual(ca.read_snapshot(d)["mode"], "reduced")
+            # A capture from before the rename: its banner fit reads as reduced.
+            Path(d, "schema").write_text("$sentinels 2\n$cpu_counter_mode fit auto\n" + self.SCHEMA)  # legacy-fit
+            self.assertEqual(ca.read_snapshot(d)["mode"], "reduced")
             self.assertIsNone(ca.read_snapshot(os.path.join(d, "missing")))
 
 
@@ -267,10 +270,10 @@ class Flops(unittest.TestCase):
 
     INTEL_FP = list(ca.INTEL_FP_WEIGHTS["dp"]) + list(ca.INTEL_FP_WEIGHTS["sp"])
 
-    def test_intel_fit_uses_the_weighted_total(self):
+    def test_intel_reduced_uses_the_weighted_total(self):
         dis = {k: -ca.DISABLED for k in self.INTEL_FP}
-        a = snap(cpus(fp_ops_retired=0, **dis), mode="fit")
-        b = snap(cpus(fp_ops_retired=4100, **dis), mode="fit")
+        a = snap(cpus(fp_ops_retired=0, **dis), mode="reduced")
+        b = snap(cpus(fp_ops_retired=4100, **dis), mode="reduced")
         r = ca.check_flops(a, b, "dp", 8200, "intel")
         self.assertEqual(r["status"], "PASS", r)
         self.assertIn("fp_ops_retired weighted total", r["reason"])
@@ -296,12 +299,20 @@ class Flops(unittest.TestCase):
         b = snap(cpus(fp_ops_retired=-5, **zero), mode="full")
         self.assertEqual(ca.check_flops(a, b, "dp", 100, "intel")["status"], "NOT_RUN")
 
-    def test_amd_fit_total_names_the_mode(self):
-        a = snap(cpus(fp_ops_retired=0, amd_fp_dp_ops=-ca.DISABLED), mode="fit")
-        b = snap(cpus(fp_ops_retired=5000, amd_fp_dp_ops=-ca.DISABLED), mode="fit")
+    def test_amd_reduced_total_names_the_mode(self):
+        a = snap(cpus(fp_ops_retired=0, amd_fp_dp_ops=-ca.DISABLED), mode="reduced")
+        b = snap(cpus(fp_ops_retired=5000, amd_fp_dp_ops=-ca.DISABLED), mode="reduced")
         r = ca.check_flops(a, b, "dp", 10000, "amd")
         self.assertEqual(r["status"], "PASS")
-        self.assertIn("cpu_counter_mode fit", r["reason"])
+        self.assertIn("cpu_counter_mode reduced", r["reason"])
+
+    def test_contended_total_is_not_run(self):
+        """PMU_CONTENDED (-13) on fp_ops_retired: the interval has no exact count, so NOT_RUN."""
+        dis = {k: -ca.DISABLED for k in self.INTEL_FP}
+        a = snap(cpus(fp_ops_retired=0, **dis), mode="reduced")
+        b = snap(cpus(fp_ops_retired=-13, **dis), mode="reduced")
+        r = ca.check_flops(a, b, "dp", 100, "intel")
+        self.assertEqual(r["status"], "NOT_RUN", r)
 
     def test_amd_zen5_split(self):
         widths = {"host_cpu_hw": {"fp_ops_retired": 64, "amd_fp_dp_ops": 64}}

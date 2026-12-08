@@ -74,9 +74,10 @@ if test "${CHECK}" = 0; then
 fi
 unset HPCS_BUNDLE_FLEET LIBS CPPFLAGS LDFLAGS CFLAGS CC
 
+# CCM is the campaign conf's cpu_counter_mode line: the reduced set on x86, the full set on Grace.
 case "$(uname -m)" in
-  x86_64) BACKEND=x86 MIN_HOURS=16 ;;
-  aarch64) BACKEND=arm MIN_HOURS=19 ;;
+  x86_64) BACKEND=x86 MIN_HOURS=16 CCM="cpu_counter_mode reduced" ;;
+  aarch64) BACKEND=arm MIN_HOURS=19 CCM="cpu_counter_mode full" ;;
   *) stop "unsupported arch $(uname -m)" ;;
 esac
 
@@ -214,9 +215,10 @@ fi
 if test "${OK}" = 1; then
   (
     umask 077
+    # shellcheck disable=SC2086 # CCM is two words: key and value
     printf '%s %s\n' server "${B[server]}" queue "${B[queue]}" port 5672 \
       user "${B[user]}" password "${B[password]}" buffer_hours 6 sample_freq 30 \
-      sample_freq_slow 600 send_freq 300 enable_slow_tier 1 cpu_counter_mode fit >"${C}"
+      sample_freq_slow 600 send_freq 300 enable_slow_tier 1 ${CCM} >"${C}"
   )
   sed 's/^password .*/password REDACTED/' "${C}"
   OUT="measurement/results/${CAMPAIGN}_${N}_$(date -u +%Y%m%dT%H%MZ)"

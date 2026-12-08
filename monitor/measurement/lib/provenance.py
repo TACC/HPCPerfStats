@@ -105,9 +105,19 @@ def host_info() -> dict[str, Any]:
         "gpus": gpus, "nvidia_smi": smi, "pmu_sharers": pmu_sharers(),
         "perf_event_holders": perf_event_holders(),
         "nmi_watchdog": (_read("/proc/sys/kernel/nmi_watchdog") or "").strip() or None,
-        "perf_event_mux_interval_ms": (_read(
-            "/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms") or "").strip() or None,
+        "perf_event_mux_interval_ms": core_pmu_mux_interval_ms(),
     }
+
+
+def core_pmu_mux_interval_ms(devices: str = "/sys/bus/event_source/devices") -> str | None:
+    """perf_event_mux_interval_ms of the core PMU: ``cpu`` on x86, the first ``armv8_pmuv3_*`` on
+    Grace (no ``cpu`` PMU there); None when neither is readable."""
+    paths = [f"{devices}/cpu"] + sorted(str(p) for p in Path(devices).glob("armv8_pmuv3*"))
+    for path in paths:
+        value = (_read(f"{path}/perf_event_mux_interval_ms") or "").strip()
+        if value:
+            return value
+    return None
 
 
 PERF_EVENT_FD = "anon_inode:[perf_event]"

@@ -25,6 +25,9 @@ NO_JOB = "-"
 
 DEFAULT_COUNTER_WIDTH = 64
 
+# ``$cpu_counter_mode`` values older daemons printed, and the current name of each.
+CPU_COUNTER_MODE_ALIASES = {"fit": "reduced"}  # legacy-fit
+
 
 class Sentinel(NamedTuple):
     """A value the monitor could not read, emitted as ``-<code>`` instead of a number.
@@ -47,7 +50,7 @@ class Sentinel(NamedTuple):
         return "-%d(%s)" % (self.code, self.slug)
 
 
-SENTINEL_CATALOG_VERSION = 2
+SENTINEL_CATALOG_VERSION = 3
 
 SENTINELS: Dict[int, Sentinel] = {
     s.code: s
@@ -64,6 +67,7 @@ SENTINELS: Dict[int, Sentinel] = {
         Sentinel(10, "NOT_BUILT", "not built into this monitor", False),
         Sentinel(11, "COUNTER_RESET", "counter reset", False),
         Sentinel(12, "DISABLED", "disabled by configuration", False),
+        Sentinel(13, "PMU_CONTENDED", "PMU counters taken by another program", False),
     )
 }
 

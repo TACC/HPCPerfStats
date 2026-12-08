@@ -53,9 +53,9 @@ $hpcperfstats 3.1                                             <- header: daemon 
 $hostname c401-001.example.org                                <- header: node name
 $uname Linux x86_64 5.14.0-570.el9.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Jan 7 00:00:00 UTC 2026
 $uptime 86400                                                 <- header: seconds since boot
-$build x86_64-ver3.1-hw-ib-nvgpu-lustre-beegfs-x86perf-sent2-slowtier1
-$sentinels 2                                                  <- header: sentinel catalog v2
-$cpu_counter_mode fit auto                                    <- header: x86 core event set
+$build x86_64-ver3.1-hw-ib-nvgpu-lustre-beegfs-x86perf-sent3-slowtier1
+$sentinels 3                                                  <- header: sentinel catalog v3
+$cpu_counter_mode reduced auto                                <- header: core event set
 !host_cpu user,E,U=cs nice,E,U=cs system,E,U=cs idle,E,U=cs iowait,E,U=cs irq,E,U=cs softirq,E,U=cs
 !host_mem mem_total,U=KB mem_free,U=KB mem_used,U=KB dirty,U=KB,R=S
 !intel_x86_rapl pkg_energy,E,W=32,U=mJ
@@ -118,7 +118,7 @@ The `$` lines, in the order emitted:
 | `$uptime <seconds>` | Seconds since the node booted, when the header was written. |
 | `$build <slug>` | What this daemon binary was built with, as `-`-separated tokens: architecture, `ver<version>`, then features such as `debug` (DEBUG build), `hw` (hardware counters), `ib`/`ibdyn` (InfiniBand MAD), `opa`/`opadyn`, `nvgpu`, `amdgpu`, `intelgpu`, `lustre`, `beegfs`, the CPU counter backend (`x86perf` or `arm`; archives from 3.0 builds say `likwid`), `sent<N>` (sentinel support) and `slowtier0`/`slowtier1` (two-tier build default). Absent in files from builds older than the slug. |
 | `$sentinels <version>` | The daemon replaces unreadable values with sentinel codes from catalog version `<version>` (see [Sentinels](#sentinels-values-the-monitor-could-not-read)). Always present; absent only in archives from before sentinels ([legacy formats](reference/legacy-formats.md#value-sentinels)), where no value is ever negative. |
-| `$cpu_counter_mode <effective> <requested>` | Which x86 core PMU events `host_cpu_hw` opened. `<requested>` is the `cpu_counter_mode` conf value (`auto`, `fit` or `full`); `<effective>` is what the x86 reader resolved (`fit` or `full`), or `n/a` when none did (aarch64, `host_cpu_hw` disabled, no `cpu` PMU). In `fit` the keys the mode leaves out (FP64 / FP32 split, Intel vector widths) print `-12` (`DISABLED`). Absent in older archives. |
+| `$cpu_counter_mode <effective> <requested>` | Which core PMU events `host_cpu_hw` opened (x86 and Grace). `<requested>` is the `cpu_counter_mode` conf value (`auto`, `reduced` or `full`); `<effective>` is what the core reader resolved (`reduced` or `full`), or `n/a` when none did (`host_cpu_hw` disabled, no core PMU). In `reduced` the keys the mode leaves out (FP64 / FP32 split, Intel vector widths, Grace FP16 / INT8 / INT16) print `-12` (`DISABLED`), and on a CPU whose counters another program takes the FLOP keys print `-13` (`PMU_CONTENDED`). Older banner values: [legacy formats](reference/legacy-formats.md#cpu-counter-mode-banner). Absent in older archives. |
 
 Readers should keep any other `$` line they do not recognize instead of failing on it.
 
@@ -242,7 +242,8 @@ Catalog (`monitor/src/stats_sentinel.h`, append-only):
 | `-9` | `BACKOFF` | The source is paused after repeated failures. | bridgeable |
 | `-10` | `NOT_BUILT` | This daemon binary was built without support for the key. | breaks |
 | `-11` | `COUNTER_RESET` | The counter re-seeded; the activity of that interval is lost. | breaks |
-| `-12` | `DISABLED` | The node's configuration leaves the key out (for example `cpu_counter_mode fit`); static for the run, not a failure. Catalog version 2. | breaks |
+| `-12` | `DISABLED` | The node's configuration leaves the key out (for example `cpu_counter_mode reduced`); static for the run, not a failure. Catalog version 2. | breaks |
+| `-13` | `PMU_CONTENDED` | Another program takes the core PMU counters on this CPU, so the value would be a multiplexed estimate: the reduced FLOP keys (`fp_ops_retired`, `arm_est_flops`) withhold it while the contention lasts. Transient; a missing interval, not configuration. Catalog version 3. | breaks |
 
 "Bridgeable" means the underlying counter kept running while the daemon could not read it, so
 the next good reading can be subtracted from the last good one (the delta then covers the whole
@@ -259,6 +260,11 @@ How the daemon fills these codes:
   slug in `$build` carries `sent<N>`. `$cpu_counter_mode` follows `$sentinels`.
 - `DISABLED` (`-12`) is a configuration choice, so the release journal's hourly `sentinels:`
   line does not count it.
+- `PMU_CONTENDED` (`-13`) appears only under effective `cpu_counter_mode reduced`, only on
+  `fp_ops_retired` (x86) and `arm_est_flops` (Grace), one CPU row at a time. A FLOP event that
+  failed for another reason in the same interval wins: its code is printed instead.
+  The software lifetime keeps the scaled estimate while gated, so the first value after a `-13`
+  is not a delta from the last value before it; the code breaks the chain.
 - Each collect cycle first marks every key of the phase `NOT_UPDATED`; the stored reading
   (`s_val`) is kept, so `E` counter arithmetic (mod 2^W) is unaffected. Rows of transient entities
   (`host_proc` processes) are dropped after a cycle that touched none of their keys; rows of real

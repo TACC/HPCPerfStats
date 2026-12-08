@@ -308,6 +308,58 @@ static void test_measured_keys_and_widths(void)
   test_stats_stub_unbind();
 }
 
+/* Reduced (the reader masks five events with DISABLED) and contention gating (PMU_CONTENDED on
+ * FIXED / SCALE): the five keys publish -12, arm_est_flops -13 unless another failure of FIXED or
+ * SCALE wins (either order); instructions keep publishing. */
+static void test_reduced_and_contended_codes(void)
+{
+  static const struct {
+    int event;
+    const char *key;
+  } masked[] = {{ARM_CORE_FP_DP, "arm_fp_dp_spec"},
+                {ARM_CORE_FP_SP, "arm_fp_sp_spec"},
+                {ARM_CORE_FP_HP, "arm_fp_hp_spec"},
+                {ARM_CORE_SVE_INT8, "arm_int8_ops"},
+                {ARM_CORE_SVE_INT16, "arm_int16_ops"}};
+  struct test_stats_stub stub;
+  struct arm_core_counts m;
+  unsigned long long val;
+  size_t k;
+
+  memset(&m, 0, sizeof(m));
+  m.have[ARM_CORE_CYC] = m.have[ARM_CORE_INS] = 1;
+  m.have[ARM_CORE_FP_FIXED] = m.have[ARM_CORE_FP_SCALE] = 1;
+  m.life[ARM_CORE_INS] = 9ULL;
+  m.life[ARM_CORE_FP_FIXED] = 4ULL;
+  m.life[ARM_CORE_FP_SCALE] = 6ULL;
+  for (k = 0; k < sizeof(masked) / sizeof(masked[0]); k++)
+    m.code[masked[k].event] = STATS_SENTINEL_DISABLED;
+  test_stats_missing_reset();
+  publish_fail_soft_then(&m, &stub);
+  for (k = 0; k < sizeof(masked) / sizeof(masked[0]); k++)
+    assert(test_stats_missing_code(masked[k].key) == STATS_SENTINEL_DISABLED);
+  assert(test_stats_stub_find(&stub, "arm_est_flops", &val) && val == 10ULL);
+  assert(test_stats_stub_find(&stub, "instr_retired", &val) && val == 9ULL);
+
+  m.code[ARM_CORE_FP_FIXED] = m.code[ARM_CORE_FP_SCALE] = STATS_SENTINEL_PMU_CONTENDED;
+  test_stats_missing_reset();
+  publish_fail_soft_then(&m, &stub);
+  assert(!test_stats_stub_find(&stub, "arm_est_flops", &val));
+  assert(test_stats_missing_code("arm_est_flops") == STATS_SENTINEL_PMU_CONTENDED);
+  assert(test_stats_stub_find(&stub, "instr_retired", &val));
+  /* FIXED contended, SCALE read failed: READ_FAILED; and the other order. */
+  m.code[ARM_CORE_FP_SCALE] = STATS_SENTINEL_READ_FAILED;
+  test_stats_missing_reset();
+  publish_fail_soft_then(&m, &stub);
+  assert(test_stats_missing_code("arm_est_flops") == STATS_SENTINEL_READ_FAILED);
+  m.code[ARM_CORE_FP_FIXED] = STATS_SENTINEL_NOT_SCHEDULED;
+  m.code[ARM_CORE_FP_SCALE] = STATS_SENTINEL_PMU_CONTENDED;
+  test_stats_missing_reset();
+  publish_fail_soft_then(&m, &stub);
+  assert(test_stats_missing_code("arm_est_flops") == STATS_SENTINEL_NOT_SCHEDULED);
+  test_stats_stub_unbind();
+}
+
 /* D6 (Phase 1b): the PMU time lifetimes are W=64 counters published whenever the CPU has an
  * open event; the solo-expected time only when the core's counter count is known. A CPU with
  * nothing open publishes none of them. */
@@ -350,6 +402,7 @@ int main(void)
   test_publish_never_synthesizes_instr_or_flops();
   test_measured_cycles_overwrite_or_fail_soft();
   test_measured_keys_and_widths();
+  test_reduced_and_contended_codes();
   test_publish_sharing_keys();
   printf("test_cpu_counter_arm_publish passed\n");
   return 0;

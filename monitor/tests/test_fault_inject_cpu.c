@@ -3,7 +3,9 @@
  * every key when no core counter opened, else every key the publish left unset; on the aarch64 arm
  * backend every measured key without a core PMU. The backend reader and publish are stubbed so the
  * collect path runs without a core PMU. Begin also hands the banner the effective / requested
- * cpu_counter_mode (n/a unless the x86 reader resolved a mode) and end resets it to n/a. */
+ * cpu_counter_mode (n/a unless the core reader resolved a mode) and end resets it to n/a; begin
+ * passes the requested mode and the contention settings to the reader, and every collect calls
+ * the reader's contention node hook once after the CPU loop. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +25,11 @@ int nr_cpus = 2;
 int n_pmcs;
 processor_t processor;
 enum cpu_counter_mode cpu_counter_mode;
+int pmu_contention_window = 7;
+double pmu_contention_threshold = 0.8;
+double pmu_contention_hold = 0.0;
+double pmu_contention_hold_effective = 900.0;
+static int g_ticks; /* contention node hook calls */
 
 static char g_banner_eff[16];
 static char g_banner_req[16];
@@ -43,16 +50,33 @@ static void assert_banner(const char *eff, const char *req)
 #include "arm_core_perf.h"
 #include "cpu_counter_metrics_arm_publish.h"
 
+static int g_arm_ready; /* begin succeeds */
+static int g_arm_open;  /* begin succeeded and no cleanup since */
+static enum cpu_counter_mode g_arm_mode;
+static struct arm_core_perf_cfg g_arm_cfg;
+
 int arm_core_perf_begin(int ncpus, const struct arm_core_perf_cfg *cfg)
 {
   (void)ncpus;
-  (void)cfg;
-  return -1;
+  g_arm_cfg = *cfg;
+  g_arm_open = g_arm_ready;
+  return g_arm_ready ? 0 : -1;
 }
 
 int arm_core_perf_ready(void)
 {
-  return 0;
+  return g_arm_open;
+}
+
+enum cpu_counter_mode arm_core_perf_mode(void)
+{
+  return g_arm_open ? g_arm_mode : CPU_COUNTER_MODE_AUTO;
+}
+
+enum pmu_contention_change arm_core_perf_contention_tick(void)
+{
+  g_ticks++;
+  return PMU_CONTENTION_NONE;
 }
 
 void arm_core_perf_collect_cpu(int cpu, struct arm_core_counts *out)
@@ -61,7 +85,10 @@ void arm_core_perf_collect_cpu(int cpu, struct arm_core_counts *out)
   (void)out;
 }
 
-void arm_core_perf_cleanup(void) {}
+void arm_core_perf_cleanup(void)
+{
+  g_arm_open = 0;
+}
 
 void arm_accumulate_from_util_sample(int i, const struct arm_cpu_sample *sample, long long delta_us)
 {
@@ -86,17 +113,44 @@ static void test_backend_marks_unset_keys(void)
 {
   struct stats *cpu0;
 
+  /* No core PMU: the banner says n/a whatever the conf asks. */
+  g_arm_ready = 0;
   cpu_counter_mode = CPU_COUNTER_MODE_FULL;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
-  assert_banner("n/a", "full"); /* aarch64 ignores the mode */
-  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  assert_banner("n/a", "full");
+  assert(g_arm_cfg.mode == CPU_COUNTER_MODE_FULL);
   stats_type_mark_not_updated(&cpu_counter_metrics_stats_type);
+  g_ticks = 0;
   cpu_counter_metrics_stats_type.st_collect(&cpu_counter_metrics_stats_type);
+  assert(g_ticks == 1);
   cpu0 = get_current_stats(&cpu_counter_metrics_stats_type, "0");
   assert(cpu0->s_val_state[schema_ref(&cpu0->s_type->st_schema, "instr_retired")] ==
          STATS_SENTINEL_NOT_PRESENT);
   assert(cpu0->s_val_state[schema_ref(&cpu0->s_type->st_schema, "cpu_clock_est_cycles")] ==
          STATS_SENTINEL_OK);
+  cpu_counter_metrics_stats_type.st_end(&cpu_counter_metrics_stats_type);
+
+  /* Grace resolves a mode like x86: conf auto at the stock interval runs reduced, and the reader
+   * gets the requested mode and the contention settings in force. */
+  g_arm_ready = 1;
+  g_arm_mode = CPU_COUNTER_MODE_REDUCED;
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
+  assert_banner("reduced", "auto");
+  assert(g_arm_cfg.mode == CPU_COUNTER_MODE_AUTO);
+  assert(g_arm_cfg.contention.window == 7 && g_arm_cfg.contention.threshold == 0.8);
+  assert(g_arm_cfg.contention.hold_s == 900.0);
+  cpu_counter_metrics_stats_type.st_end(&cpu_counter_metrics_stats_type);
+  assert_banner("n/a", "auto");
+
+  /* The packaged aarch64 conf (cpu_counter_mode full): banner full full. */
+  g_arm_mode = CPU_COUNTER_MODE_FULL;
+  cpu_counter_mode = CPU_COUNTER_MODE_FULL;
+  assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
+  assert_banner("full", "full");
+  cpu_counter_metrics_stats_type.st_end(&cpu_counter_metrics_stats_type);
+  g_arm_ready = 0;
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 }
 #else
 #include "cpu_counter_metrics_x86_publish.h"
@@ -137,6 +191,12 @@ void x86_core_perf_cleanup(void)
   g_x86_open = 0;
 }
 
+enum pmu_contention_change x86_core_perf_contention_tick(void)
+{
+  g_ticks++;
+  return PMU_CONTENTION_NONE;
+}
+
 void publish_x86_measured_stats(struct stats *stats, const struct x86_core_counts *c, int is_amd)
 {
   (void)c;
@@ -164,10 +224,12 @@ static void test_backend_marks_unset_keys(void)
 
   /* No core counter opened: every key of every CPU row is NOT_PRESENT; the banner says n/a. */
   g_x86_ready = 0;
-  cpu_counter_mode = CPU_COUNTER_MODE_FIT;
+  cpu_counter_mode = CPU_COUNTER_MODE_REDUCED;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
-  assert_banner("n/a", "fit");
+  assert_banner("n/a", "reduced");
+  g_ticks = 0;
   collect_cycle();
+  assert(g_ticks == 1);
   cpu1 = get_current_stats(&cpu_counter_metrics_stats_type, "1");
   for (size_t k = 0; k < cpu1->s_type->st_schema.sc_len; k++)
     assert(cpu1->s_val_state[k] == STATS_SENTINEL_NOT_PRESENT);
@@ -180,6 +242,8 @@ static void test_backend_marks_unset_keys(void)
   n_pmcs = 4;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
   assert(g_x86_cfg.mode == CPU_COUNTER_MODE_AUTO && g_x86_cfg.gp_counters == 4);
+  assert(g_x86_cfg.contention.window == 7 && g_x86_cfg.contention.threshold == 0.8);
+  assert(g_x86_cfg.contention.hold_s == 900.0);
   assert_banner("full", "auto");
   collect_cycle();
   assert(state_of(cpu1, "instr_retired") == STATS_SENTINEL_OK);

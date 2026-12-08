@@ -15,7 +15,7 @@ Configure selects the CPU counter backend with `--with-cpu-counter-backend={auto
 The CPU vendor (Intel or AMD) is read at runtime; no compile-time vendor switch exists.
 The x86 backend defines `MONITOR_CPU_BACKEND_X86` (Automake conditional `CPU_BACKEND_X86`).
 Every type begins in plain registry order, `host_cpu_hw` included, because each direct perf reader opens its own fds (`test_stats_runtime_begin_order`).
-The capability slug carries `x86perf` for the x86 backend, for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent2-slowtier1`.
+The capability slug carries `x86perf` for the x86 backend, for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent3-slowtier1`.
 
 ## Read model
 
@@ -23,13 +23,14 @@ The capability slug carries `x86perf` for the x86 backend, for example `x86_64-v
 - Fail soft: a missing PMU or a failed open leaves `host_cpu_hw` and the uncore and RAPL types enabled.
   Each key without a counter emits its value sentinel (`NOT_PRESENT`, `PERMISSION_DENIED`, `PMU_BUSY`, `READ_FAILED`, `NOT_SCHEDULED`, `COUNTER_RESET`), and one journal line names the event.
 - A key the counter mode leaves out emits `DISABLED` (`-12`), static for the run and never a failure.
+- In `reduced`, a CPU whose counters another program takes emits `PMU_CONTENDED` (`-13`) on `fp_ops_retired` while the contention lasts ([counter contention](#counter-contention)).
 - Shared counter keys are `W=48` (lifetime modulo 2^48); `fp_ops_retired`, `amd_fp_dp_ops` and the `pmu_*` times are `W=64`.
 
 ## Core events
 
 `x86_core_perf.c` opens one fd per event per CPU on the sysfs `cpu` PMU.
 It takes `instructions`, `cpu-cycles` and `ref-cycles` from sysfs (else the generic `PERF_TYPE_HARDWARE` ids) and every other event from a per-class raw row verified on that class.
-Each row event belongs to the `fit` set, the `full` set or both, and the conf key `cpu_counter_mode` picks the set.
+Each row event belongs to the `reduced` set, the `full` set or both, and the conf key `cpu_counter_mode` picks the set.
 
 | Class                               | Keys filled                                  |
 | ----------------------------------- | -------------------------------------------- |
@@ -58,52 +59,66 @@ With `@full` tier tokens a census awk reads the CPU as `$2` and the Intel fixed 
 
 ### Counter modes
 
-`cpu_counter_mode` (`src/hpcperfstats.conf`, read at start and on SIGHUP) takes `auto`, `fit` or `full`; any other value logs one warning and means `auto`, and so does a missing line.
+`cpu_counter_mode` (`src/hpcperfstats.conf`, read at start and on SIGHUP) takes `auto`, `reduced` or `full`; any other value logs one warning and means `auto`, and so does a missing line.
+The value older releases used for `reduced` still runs `reduced`, with one warning ([legacy formats](../reference/legacy-formats.md#cpu-counter-mode-banner)).
 
-- `fit` opens only the events that fit the CPU's free general counters, so the kernel never rotates (multiplexes) them and every count is exact.
+- `reduced` opens only the events that fit the CPU's free general counters, so the kernel never rotates (multiplexes) them and every count is exact.
 - `full` opens every event of the row, including the FP64 / FP32 split; on Intel with the NMI watchdog on and on Zen5 that is more events than counters, so the kernel rotates them at the `cpu` PMU's mux interval and the counts are scaled estimates.
-- `auto` resolves at begin: `full` when `/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms` is above the kernel default (one timer tick from `clock_getres(CLOCK_MONOTONIC_COARSE)`, at least 1 ms), else `fit`.
-  An unreadable or invalid interval or tick gives `fit` and one warning.
+- `auto` resolves at begin: `full` when `/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms` is above the kernel default (one timer tick from `clock_getres(CLOCK_MONOTONIC_COARSE)`, at least 1 ms), else `reduced`.
+  An unreadable or invalid interval or tick gives `reduced` and one warning.
 
 The pros and cons for a site are in [build the RPM](../how-to/build-the-rpm.md#choose-the-cpu-counter-mode).
-The header line `$cpu_counter_mode <effective> <requested>` records both values ([raw data format](../RAW_DATA_FORMAT.md)); the effective mode is `n/a` when the x86 reader did not start (no `cpu` PMU, no core counter opened, or `host_cpu_hw` disabled).
+The header line `$cpu_counter_mode <effective> <requested>` records both values ([raw data format](../RAW_DATA_FORMAT.md)); the effective mode is `n/a` when the core reader did not start (no core PMU, no core counter opened, or `host_cpu_hw` disabled).
 
-| Class            | Events in both modes                                             | `fit` only                  | `full` only                                         | General slots `fit` / `full` (watchdog on) | Counters |
-| ---------------- | ---------------------------------------------------------------- | --------------------------- | --------------------------------------------------- | ------------------------------------------ | -------- |
-| Intel SKX .. GNR | fixed instructions, cycles, ref-cycles; `0xc7/0x04`, `0xc7/0x80` | `0xc7/0x03`, `0x18`, `0x60` | `0xc7/0x01`, `0x02`, `0x08`, `0x10`, `0x20`, `0x40` | 6 / 9                                      | 8        |
-| AMD Milan, Genoa | instructions (`0xc0`), cycles, `0x03/0xff` pair                  | none                        | none                                                | 4 / 4                                      | 6        |
-| AMD Turin        | instructions (`0xc0`), cycles, `0x03/0x0f` pair                  | none                        | `0x03/0xaf` and `0x03/0x8f` pairs                   | 4 / 8                                      | 6        |
+| Class            | Events in both modes                                             | `reduced` only              | `full` only                                         | General slots `reduced` / `full` (watchdog on) | Counters |
+| ---------------- | ---------------------------------------------------------------- | --------------------------- | --------------------------------------------------- | ---------------------------------------------- | -------- |
+| Intel SKX .. GNR | fixed instructions, cycles, ref-cycles; `0xc7/0x04`, `0xc7/0x80` | `0xc7/0x03`, `0x18`, `0x60` | `0xc7/0x01`, `0x02`, `0x08`, `0x10`, `0x20`, `0x40` | 6 / 9                                          | 8        |
+| AMD Milan, Genoa | instructions (`0xc0`), cycles, `0x03/0xff` pair                  | none                        | none                                                | 4 / 4                                          | 6        |
+| AMD Turin        | instructions (`0xc0`), cycles, `0x03/0x0f` pair                  | none                        | `0x03/0xaf` and `0x03/0x8f` pairs                   | 4 / 8                                          | 6        |
 
-- The keys a mode leaves out emit `DISABLED` (`-12`): in `fit`, all eight Intel `fp_arith_inst_retired_*` keys (also the two whose events `fit` opens for the total) and Turin `amd_fp_dp_ops`.
+- The keys a mode leaves out emit `DISABLED` (`-12`): in `reduced`, all eight Intel `fp_arith_inst_retired_*` keys (also the two whose events `reduced` opens for the total) and Turin `amd_fp_dp_ops`.
 - An event that fails to open keeps its own sentinel (`PMU_BUSY`, `PERMISSION_DENIED`, ...), never `DISABLED`.
-- Zen3 / Zen4 have no FP64 / FP32 split, so `full` equals `fit` there; uncore and RAPL types do not depend on the mode.
-- The `fit` combined umasks have no hardware check on EMR and GNR, so begin adds `unverified on this class` there.
+- Zen3 / Zen4 have no FP64 / FP32 split, so `full` equals `reduced` there; uncore and RAPL types do not depend on the mode.
+- The `reduced` combined umasks have no hardware check on EMR and GNR, so begin adds `unverified on this class` there.
+
+### Grace counter modes
+
+Grace (`arm_core_perf`, Neoverse V2 with 6 general counters plus the cycle counter) takes the same conf key and the same `auto` rule, read from its own `armv8_pmuv3_*/perf_event_mux_interval_ms`.
+
+| Mode      | Events opened                                                                          | Keys `DISABLED`                                                                       | General events / counters |
+| --------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
+| `reduced` | `cpu_cycles` (cycle counter), `inst_retired`, `fp_fixed_ops_spec`, `fp_scale_ops_spec` | `arm_fp_dp_spec`, `arm_fp_sp_spec`, `arm_fp_hp_spec`, `arm_int8_ops`, `arm_int16_ops` | 3 / 6                     |
+| `full`    | all nine core events                                                                   | none                                                                                  | 8 / 6 (rotates)           |
+
+`arm_est_flops` (FIXED + SCALE) is published in both modes.
+The aarch64 RPM installs the conf with `cpu_counter_mode full`; on aarch64 a conf without the line, or with `auto`, runs `reduced` at the stock interval.
+Begin logs one line in the x86 shape, for example `arm_core_perf: cpu_counter_mode=full (requested full, interval 1 ms, default 1 ms), 8 general events, 6 counters: will rotate`.
 
 ### Total FLOPs (`fp_ops_retired`)
 
 `fp_ops_retired` is the FLOP-weighted sum over the open FLOP events of the resolved mode, on Intel and AMD.
 Intel `FP_ARITH_INST_RETIRED` counts instructions (an FMA counts twice), so each count is weighted by the FLOPs per instruction of its width:
 
-| Intel umask    | Width                                   | Weight |
-| -------------- | --------------------------------------- | ------ |
-| `0x01`, `0x02` | scalar double, scalar single            | 1      |
-| `0x04`         | 128-bit double                          | 2      |
-| `0x08`, `0x10` | 128-bit single, 256-bit double          | 4      |
-| `0x20`, `0x40` | 256-bit single, 512-bit double          | 8      |
-| `0x80`         | 512-bit single                          | 16     |
-| `0x03`         | scalar single + double (`fit`)          | 1      |
-| `0x18`         | 128-bit single + 256-bit double (`fit`) | 4      |
-| `0x60`         | 256-bit single + 512-bit double (`fit`) | 8      |
+| Intel umask    | Width                                       | Weight |
+| -------------- | ------------------------------------------- | ------ |
+| `0x01`, `0x02` | scalar double, scalar single                | 1      |
+| `0x04`         | 128-bit double                              | 2      |
+| `0x08`, `0x10` | 128-bit single, 256-bit double              | 4      |
+| `0x20`, `0x40` | 256-bit single, 512-bit double              | 8      |
+| `0x80`         | 512-bit single                              | 16     |
+| `0x03`         | scalar single + double (`reduced`)          | 1      |
+| `0x18`         | 128-bit single + 256-bit double (`reduced`) | 4      |
+| `0x60`         | 256-bit single + 512-bit double (`reduced`) | 8      |
 
 AMD event `0x03` already counts FLOPs (weight 1).
-When any of the summed events did not measure this interval, `fp_ops_retired` carries that event's sentinel, never a partial sum.
+When any of the summed events did not measure this interval, `fp_ops_retired` carries that event's sentinel, never a partial sum; a failure other than `PMU_CONTENDED` wins over `PMU_CONTENDED`.
 
 ### Begin verdict
 
 Begin logs one journal line that says whether the opened events fit the counters, for example (wrapped here):
 
 ```text
-x86_core_perf: cpu_counter_mode=fit (requested auto, interval 1 ms,
+x86_core_perf: cpu_counter_mode=reduced (requested auto, interval 1 ms,
 default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits
 ```
 
@@ -113,8 +128,8 @@ default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits
 - Counters: the row's general counters (Intel 8, AMD 6), lowered to the CPU's CPUID count when that is smaller (Intel SKX / CLX with Hyper-Threading on, some VMs).
   On AMD the watchdog takes one general counter, so the free counters are one fewer.
 - `nmi_watchdog` is read from `/proc/sys/kernel/nmi_watchdog`; when it cannot be read it is `unknown` and counted as on.
-- The line ends `fits` when the slots fit the free counters, else `will rotate`; a `fit` row on EMR or GNR adds `, unverified on this class`.
-- When `fit` still rotates because the CPU has fewer counters than its row, one warning follows: `x86_core_perf: <N> general counters per CPU (row expects <R>: hyperthreading on or a VM): cpu_counter_mode fit needs <M>; the kernel will rotate counters and the node spends extra CPU on interrupts`.
+- The line ends `fits` when the slots fit the free counters, else `will rotate`; a `reduced` row on EMR or GNR adds `, unverified on this class`.
+- When `reduced` still rotates because the CPU has fewer counters than its row, one warning follows: `x86_core_perf: <N> general counters per CPU (row expects <R>: hyperthreading on or a VM): cpu_counter_mode reduced needs <M>; the kernel will rotate counters and the node spends extra CPU on interrupts`.
 
 ### PMU sharing on x86
 
@@ -122,6 +137,50 @@ default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits
 The solo baseline uses the same slots and free counters as the begin verdict: events on a fixed counter count as always running, and each general slot gets `min(1, free counters / open general slots)`.
 With the watchdog on, Intel `cycles` therefore gets the general share, and the watchdog's AMD counter is not counted as free, so neither shows up as outside sharing.
 Because the counter count follows CPUID, an Intel node with Hyper-Threading on (4 general counters per thread) gets a lower solo share instead of an overstated one.
+
+### Counter contention
+
+Another program that opens core events (`perf stat -a`, a profiler, `nvidia-powerd` on GB200) shares the counters with the monitor, and the kernel then multiplexes both.
+The monitor notices this from data it already reads: every collect, each core reader (`x86_core_perf`, `arm_core_perf`) passes each CPU's enabled and running time of this collect to `perf_util_contention`, with no extra system call.
+The ratio is running time divided by enabled time times the solo share, so the monitor's own rotation reads about 1 and only time lost to other programs lowers it.
+
+- Warn state (every mode): a CPU turns contended after `pmu_contention_window` consecutive collects whose general-event ratio is below `pmu_contention_threshold`, and clear again after `pmu_contention_hold` seconds at or above it.
+- Gate state (effective `reduced` only): the same rule, but a collect counts only when the ratio of the FLOP events (`fp_ops_retired` events on x86, `fp_fixed_ops_spec` / `fp_scale_ops_spec` on Grace) is below the threshold too; a gate clears with the warn state at the latest.
+  While gated, that CPU's FLOP key prints `-13` (`PMU_CONTENDED`) instead of a multiplexed estimate; the other keys keep their values.
+  `full` never gates: its counts are estimates anyway.
+- The first measured collect after a start or SIGHUP sets both states directly, so a node that starts contended logs its WARN, and in `reduced` gates, on that collect.
+- The counter fds stay open; nothing is reopened at runtime, and the lifetimes keep growing while gated.
+
+The node logs one WARN when the first CPU turns contended and one INFO when the last one clears, for example:
+
+```text
+x86_core_perf: PMU counters shared on 48 of 48 CPUs (running 24% of solo
+over 10 collects); possible holders: perf (412 perf fds);
+cpu_counter_mode reduced: FLOP keys publish PMU_CONTENDED on contended CPUs
+x86_core_perf: PMU counters free again (all CPUs at or above 90% of
+solo for 600 s); FLOP keys publish again
+```
+
+- `possible holders` comes from a bounded `/proc` scan for `anon_inode:[perf_event]` fds, run only when the WARN is logged: at most 4096 processes, 4096 fds per process and 20 ms.
+  A perf fd is not a counter, so the names are candidates, not proof.
+  When a cap stops the scan the text ends `scan truncated`; a holder with thousands of fds (`nvidia-powerd` on GB200 holds about 3168) can be missed then.
+- In `full` the WARN ends `cpu_counter_mode full: counters left as they are` (with `auto`: why `auto` chose `full`), and the INFO has no FLOP clause.
+- At most one WARN and one INFO per hour each, kept across SIGHUP; further enters inside the hour are counted as `pmu_contention_enter_delta` in the hourly status line, and the leave of such an episode logs nothing.
+- The startup `Config:` line prints the settings in force as `pmu_contention=<window>/<threshold>/<hold>s`.
+
+The three conf keys (`src/hpcperfstats.conf`) each have one default; an invalid value logs one warning and uses the default, and a removed line means the default after SIGHUP:
+
+| Key                        | Default | Meaning                                                                                   |
+| -------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `pmu_contention_window`    | `10`    | Consecutive collects below the threshold before a CPU turns contended (1-1000)            |
+| `pmu_contention_threshold` | `0.9`   | Fraction of the solo share below which a collect counts as contended (above 0, at most 1) |
+| `pmu_contention_hold`      | `600`   | Seconds at or above the threshold before a CPU clears; never below `sample_freq_slow`     |
+
+- The window counts collects, not seconds: job begin and end and the schema rotation flush add collects outside `sample_freq`, so 10 collects is 300 s at `sample_freq 30` only when none of those falls inside it.
+- The hold is in seconds on the monotonic clock. An explicit value below `sample_freq_slow` logs one warning and uses `max(600, sample_freq_slow)`; without a line the hold is `max(600, sample_freq_slow)`. So a gated episode always spans at least one `@full` row, and the FLOP keys are fast-tier, so every row of the episode carries `-13`.
+- On Intel nodes with Hyper-Threading on, and in VMs, the monitor's own rotation is not measured against an outside holder; a false WARN there, and in `reduced` a false gate, are possible.
+- A task-attached holder (`perf stat <cmd>`, a profiler inside a job) loses to the monitor's CPU-wide events in the kernel's scheduling order, so it usually starves itself and causes no WARN.
+- A class without a verified row has no solo share, so it has no verdict.
 
 ## Uncore DRAM counters
 

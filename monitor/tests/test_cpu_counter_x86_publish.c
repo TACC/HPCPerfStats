@@ -70,11 +70,11 @@ static const struct {
 };
 #define N_WEIGHTS (sizeof(g_weights) / sizeof(g_weights[0]))
 
-/* Intel fit row: the 3 fixed events and the five umasks that fit 8 counters. */
-static const int g_intel_fit[] = {
+/* Intel reduced row: the 3 fixed events and the five umasks that fit 8 counters. */
+static const int g_intel_reduced[] = {
     X86_CORE_INSTRUCTIONS,   X86_CORE_CYCLES,     X86_CORE_REF_CYCLES, X86_CORE_FP_1_FLOP,
     X86_CORE_FP_128B_DOUBLE, X86_CORE_FP_4_FLOPS, X86_CORE_FP_8_FLOPS, X86_CORE_FP_512B_SINGLE};
-#define N_INTEL_FIT (sizeof(g_intel_fit) / sizeof(g_intel_fit[0]))
+#define N_INTEL_REDUCED (sizeof(g_intel_reduced) / sizeof(g_intel_reduced[0]))
 
 /* Intel fixed-counter key names: never published on AMD, even with the generic event open. */
 static const char *const g_intel_fixed_keys[] = {"instr_retired_any", "cycles_unhalted_core",
@@ -140,14 +140,14 @@ static void all_open(struct x86_core_counts *c)
   }
 }
 
-/* Intel fit as the reader reports it: the fit row open, the six other widths DISABLED. */
-static void intel_fit(struct x86_core_counts *c)
+/* Intel reduced as the reader reports it: the reduced row open, the six other widths DISABLED. */
+static void intel_reduced(struct x86_core_counts *c)
 {
   size_t k;
   int e;
 
   all_open(c);
-  c->mode = CPU_COUNTER_MODE_FIT;
+  c->mode = CPU_COUNTER_MODE_REDUCED;
   for (e = 0; e < X86_CORE_NEVENTS; e++) {
     c->have[e] = 0;
     c->selected[e] = 0;
@@ -155,10 +155,10 @@ static void intel_fit(struct x86_core_counts *c)
   }
   for (e = X86_CORE_FP_SCALAR_DOUBLE; e <= X86_CORE_FP_8_FLOPS; e++)
     c->code[e] = STATS_SENTINEL_DISABLED;
-  for (k = 0; k < N_INTEL_FIT; k++) {
-    c->have[g_intel_fit[k]] = 1;
-    c->selected[g_intel_fit[k]] = 1;
-    c->code[g_intel_fit[k]] = STATS_SENTINEL_OK;
+  for (k = 0; k < N_INTEL_REDUCED; k++) {
+    c->have[g_intel_reduced[k]] = 1;
+    c->selected[g_intel_reduced[k]] = 1;
+    c->code[g_intel_reduced[k]] = STATS_SENTINEL_OK;
   }
 }
 
@@ -212,8 +212,8 @@ static void test_weighted_fp_ops_retired(void)
   assert(value(&stub, "fp_arith_inst_retired_512b_packed_single") == 10ULL);
   assert(test_stats_missing_count() == 0);
 
-  /* Intel fit: 0x03 x 1 + 0x04 x 2 + 0x18 x 4 + 0x60 x 8 + 0x80 x 16. */
-  intel_fit(&c);
+  /* Intel reduced: 0x03 x 1 + 0x04 x 2 + 0x18 x 4 + 0x60 x 8 + 0x80 x 16. */
+  intel_reduced(&c);
   c.life[X86_CORE_FP_1_FLOP] = 1ULL;
   c.life[X86_CORE_FP_128B_DOUBLE] = 10ULL;
   c.life[X86_CORE_FP_4_FLOPS] = 100ULL;
@@ -232,7 +232,7 @@ static void test_weighted_fp_ops_retired(void)
 
   /* AMD Zen3 / Zen4: the 0x03 event alone, 1 FLOP per count. */
   memset(&c, 0, sizeof(c));
-  c.mode = CPU_COUNTER_MODE_FIT;
+  c.mode = CPU_COUNTER_MODE_REDUCED;
   c.have[X86_CORE_AMD_FLOPS] = c.selected[X86_CORE_AMD_FLOPS] = 1;
   c.life[X86_CORE_AMD_FLOPS] = W48 + 5ULL;
   publish(&c, 1, &stub);
@@ -245,13 +245,65 @@ static void test_weighted_fp_ops_retired(void)
   assert(!has_key(&stub, "fp_ops_retired") && test_stats_missing_code("fp_ops_retired") == 0);
 }
 
+/* The publisher's weights are the reader's FLOP definition (x86_core_event_flop_weight). */
+static void test_flop_weights_match_table(void)
+{
+  size_t k;
+  int e, n = 0;
+
+  for (k = 0; k < N_WEIGHTS; k++)
+    assert(x86_core_event_flop_weight(g_weights[k].event) == g_weights[k].weight);
+  for (e = 0; e < X86_CORE_NEVENTS; e++)
+    n += x86_core_event_flop_weight(e) != 0;
+  assert((size_t)n == N_WEIGHTS);
+  assert(x86_core_event_flop_weight(-1) == 0 && x86_core_event_flop_weight(X86_CORE_NEVENTS) == 0);
+}
+
+/* A contention-gated CPU in reduced: fp_ops_retired publishes PMU_CONTENDED (never a sum), any
+ * other failure of a FLOP event wins over it in either order, and the per-width keys stay
+ * DISABLED; instructions keep publishing. */
+static void test_contended_flop_events_precedence(void)
+{
+  static const int flop[] = {X86_CORE_FP_1_FLOP, X86_CORE_FP_128B_DOUBLE, X86_CORE_FP_4_FLOPS,
+                             X86_CORE_FP_8_FLOPS, X86_CORE_FP_512B_SINGLE};
+  struct test_stats_stub stub;
+  struct x86_core_counts c;
+  size_t k;
+
+  intel_reduced(&c);
+  for (k = 0; k < sizeof(flop) / sizeof(flop[0]); k++)
+    c.code[flop[k]] = STATS_SENTINEL_PMU_CONTENDED;
+  publish(&c, 0, &stub);
+  assert(!has_key(&stub, "fp_ops_retired"));
+  assert(test_stats_missing_code("fp_ops_retired") == STATS_SENTINEL_PMU_CONTENDED);
+  assert(has_key(&stub, "instr_retired"));
+  assert(test_stats_missing_code("fp_arith_inst_retired_512b_packed_single") ==
+         STATS_SENTINEL_DISABLED);
+  /* First FLOP event contended, a later one not scheduled: NOT_SCHEDULED. */
+  c.code[X86_CORE_FP_8_FLOPS] = STATS_SENTINEL_NOT_SCHEDULED;
+  publish(&c, 0, &stub);
+  assert(test_stats_missing_code("fp_ops_retired") == STATS_SENTINEL_NOT_SCHEDULED);
+  /* First FLOP event failed, the later ones contended: the failure. */
+  intel_reduced(&c);
+  c.code[X86_CORE_FP_1_FLOP] = STATS_SENTINEL_READ_FAILED;
+  c.code[X86_CORE_FP_8_FLOPS] = STATS_SENTINEL_PMU_CONTENDED;
+  publish(&c, 0, &stub);
+  assert(test_stats_missing_code("fp_ops_retired") == STATS_SENTINEL_READ_FAILED);
+  /* One event contended, the rest OK: still no partial sum. */
+  intel_reduced(&c);
+  c.code[X86_CORE_FP_4_FLOPS] = STATS_SENTINEL_PMU_CONTENDED;
+  publish(&c, 0, &stub);
+  assert(!has_key(&stub, "fp_ops_retired"));
+  assert(test_stats_missing_code("fp_ops_retired") == STATS_SENTINEL_PMU_CONTENDED);
+}
+
 /* Any selected weighted event that did not measure: its code, never a partial sum. */
 static void test_weighted_total_first_sentinel(void)
 {
   struct test_stats_stub stub;
   struct x86_core_counts c;
 
-  intel_fit(&c);
+  intel_reduced(&c);
   c.code[X86_CORE_FP_8_FLOPS] = STATS_SENTINEL_NOT_SCHEDULED;
   publish(&c, 0, &stub);
   assert(!has_key(&stub, "fp_ops_retired"));
@@ -263,7 +315,7 @@ static void test_weighted_total_first_sentinel(void)
 
   /* A combined umask the kernel rejected (EINVAL -> NOT_PRESENT, not open): no partial sum,
    * the key is left to the caller's NOT_PRESENT. */
-  intel_fit(&c);
+  intel_reduced(&c);
   c.have[X86_CORE_FP_4_FLOPS] = 0;
   publish(&c, 0, &stub);
   assert(!has_key(&stub, "fp_ops_retired"));
@@ -274,14 +326,14 @@ static void test_weighted_total_first_sentinel(void)
   assert(test_stats_missing_code("fp_ops_retired") == STATS_SENTINEL_PMU_BUSY);
 }
 
-/* Intel fit: all 8 per-width keys are DISABLED, the two whose events are open included. */
-static void test_fit_disables_per_width_keys(void)
+/* Intel reduced: all 8 per-width keys are DISABLED, the two whose events are open included. */
+static void test_reduced_disables_per_width_keys(void)
 {
   struct test_stats_stub stub;
   struct x86_core_counts c;
   size_t k;
 
-  intel_fit(&c);
+  intel_reduced(&c);
   publish(&c, 0, &stub);
   for (k = 0; k < N_W48; k++) {
     if (g_w48_keys[k].event < X86_CORE_FP_SCALAR_DOUBLE ||
@@ -293,16 +345,16 @@ static void test_fit_disables_per_width_keys(void)
   assert(value(&stub, "instr_retired") == 100ULL + X86_CORE_INSTRUCTIONS);
   assert(has_key(&stub, "fp_ops_retired"));
   assert(test_stats_missing_count() == 8);
-  /* A per-width event that failed to open in fit is still DISABLED (configuration wins). */
+  /* A per-width event that failed to open in reduced is still DISABLED (configuration wins). */
   c.have[X86_CORE_FP_512B_SINGLE] = 0;
   c.code[X86_CORE_FP_512B_SINGLE] = STATS_SENTINEL_PMU_BUSY;
   publish(&c, 0, &stub);
   assert(test_stats_missing_code("fp_arith_inst_retired_512b_packed_single") ==
          STATS_SENTINEL_DISABLED);
 
-  /* Zen5 fit: the DP pair is DISABLED, so amd_fp_dp_ops is DISABLED. */
+  /* Zen5 reduced: the DP pair is DISABLED, so amd_fp_dp_ops is DISABLED. */
   memset(&c, 0, sizeof(c));
-  c.mode = CPU_COUNTER_MODE_FIT;
+  c.mode = CPU_COUNTER_MODE_REDUCED;
   c.have[X86_CORE_AMD_FLOPS] = c.selected[X86_CORE_AMD_FLOPS] = 1;
   c.code[X86_CORE_AMD_FLOPS_DP_PD] = STATS_SENTINEL_DISABLED;
   c.code[X86_CORE_AMD_FLOPS_DP_SD] = STATS_SENTINEL_DISABLED;
@@ -500,7 +552,9 @@ int main(void)
   test_mapping_and_widths();
   test_weighted_fp_ops_retired();
   test_weighted_total_first_sentinel();
-  test_fit_disables_per_width_keys();
+  test_flop_weights_match_table();
+  test_contended_flop_events_precedence();
+  test_reduced_disables_per_width_keys();
   test_unmeasured_event_publishes_its_code();
   test_dp_sum_needs_both_events();
   test_amd_row_leaves_intel_keys_to_caller();

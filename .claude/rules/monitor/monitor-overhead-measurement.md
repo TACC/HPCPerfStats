@@ -114,8 +114,10 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    (2026-11-09: c122-018's legs were auto-cut to 1200 s while Vista ran 1800 s). Each node gets
    a harness-built `--conf`, identical except `server`/`queue`/`user`/`password`
    (`buffer_hours 6`, `sample_freq 30`, `sample_freq_slow 600`, `send_freq 300`,
-   `enable_slow_tier 1`, `cpu_counter_mode fit`, no `jobid_file`); never a site conf (buffer
-   48 h / 4096 / 6 h and different `jobid_file` made the 2026-11-09 runs incomparable). Each
+   `enable_slow_tier 1`, `cpu_counter_mode reduced` on x86 and `cpu_counter_mode full` on
+   Grace (`compare_runs.py` treats it as must-match within an arch and lists it as intended
+   across arches; a run without capabilities keeps it must-match), no `jobid_file`); never a
+   site conf (buffer 48 h / 4096 / 6 h and different `jobid_file` made the 2026-11-09 runs incomparable). Each
    cluster keeps its own fleet build; that difference is intended and recorded. Every run in a
    campaign uses the same monitor Version (`compare_runs.py` must-match `build.version`):
    3.0 measured LIKWID and a timer that could collect twice per period, 3.1 is direct perf with
@@ -124,14 +126,16 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    sets `HPCS_ALLOW_DEFAULT_BROKER=1`, since the harness replaces the conf. Record PMU
    sharers (`provenance.host.pmu_sharers`, e.g. `nvidia-powerd` on GB200): a sharer changes the
    cost of every multiplexed 3.1 counter read. The campaign's x86 core event set is the
-   explicit `fit` (no rotation); `full` cost is measured only by the 60 s rows of
+   explicit `reduced` (no rotation); `full` cost is measured only by the 60 s rows of
    `measurement/bin/counter_rotation_check.sh`, which records `nmi_watchdog` and
    `perf_event_mux_interval_ms` and is read-only by default (it refuses while the daemon or the
-   harness runs). The one exception is opt-in `--daemon-rows` (x86 only): it rewrites the unit's
-   conf for `cpu_counter_mode` `fit`, `full` and `auto` (with the mux interval raised to
-   `HPCS_RAISED_MUX_MS`, default 10 ms), runs the unit for each and restores the conf, the
-   interval and the unit state on every exit path (`trap`); `--out DIR` names the report
-   directory.
+   harness runs). The one exception is opt-in `--daemon-rows`: it rewrites the unit's
+   conf for `cpu_counter_mode` `reduced`, `full` and `auto` (with the core PMU's mux interval
+   raised to `HPCS_RAISED_MUX_MS`, default 10 ms; `devices/cpu` on x86, the first
+   `devices/armv8_pmuv3_*` on Grace) on both arches, runs the unit for each and restores the
+   conf, the interval and the unit state on every exit path (`trap`); `campaign_post_node.sh`
+   passes it on both arches. Grace report rows are `fit7` (7-event set), `reduced` and
+   `monitor`. `--out DIR` names the report directory.
 17. Every Grace node has bound CoreSight PMUs before a run. Preflight refuses an
    `arm-cs-arch-pmu.*` device without a `driver` link (c642-041 2026-11-09: firmware APMT gave
    `No cpu associated with the PMU`, no `nvidia_scf_pmu_*`, so `arm_aarch64_imc` disabled

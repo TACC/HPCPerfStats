@@ -12,6 +12,7 @@
 #include "monitor_daemon.h"
 #include "monitor_jobid_watch.h"
 #include "monitor_log.h"
+#include "monitor_release_log.h"
 #include "secure_path.h"
 #include "stats_buffer.h"
 #include "stats_buffer_debug_shm.h"
@@ -126,7 +127,7 @@ static void monitor_start_timers_and_jobid_watcher(struct sf_ring_buffer *rb)
 #ifndef DEBUG
   hourly_status_timer.data = (void *)rb;
   ev_timer_init(&hourly_status_timer, monitor_daemon_hourly_status_cb,
-                (double)MONITOR_DAEMON_HOURLY_STATUS_SEC, (double)MONITOR_DAEMON_HOURLY_STATUS_SEC);
+                (double)MONITOR_RELEASE_HOURLY_SEC, (double)MONITOR_RELEASE_HOURLY_SEC);
   ev_timer_start(EV_DEFAULT, &hourly_status_timer);
 #endif
 
@@ -208,11 +209,12 @@ static void monitor_log_release_startup_summary(void)
   monitor_log_info("Disabled types: %s\n", types_buf[0] != '\0' ? types_buf : "(none)");
   monitor_log_info(
       "Config: server=%s port=%s sample_freq=%.1fs send_freq=%.1fs buffer=%d (%.2fh) "
-      "enable_slow_tier=%d sample_freq_slow=%.1fs cpu_counter_mode=%s; probe nvidia=%s amd=%s "
-      "intel=%s ib=%s opa=%s\n",
+      "enable_slow_tier=%d sample_freq_slow=%.1fs cpu_counter_mode=%s pmu_contention=%d/%.2f/%ds; "
+      "probe nvidia=%s amd=%s intel=%s ib=%s opa=%s\n",
       server != NULL ? server : "(null)", port != NULL ? port : "(null)", sample_freq, send_freq,
       max_buffer_size, buffer_hours, enable_slow_tier, sample_freq_slow,
-      cpu_counter_mode_name(cpu_counter_mode), has_nvidia_gpu ? "yes" : "no",
+      cpu_counter_mode_name(cpu_counter_mode), pmu_contention_window, pmu_contention_threshold,
+      (int)(pmu_contention_hold_effective + 0.5), has_nvidia_gpu ? "yes" : "no",
       has_amd_gpu ? "yes" : "no", has_intel_gpu ? "yes" : "no", has_ib ? "yes" : "no",
       has_opa ? "yes" : "no");
 }

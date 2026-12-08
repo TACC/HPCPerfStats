@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "perf_util.h"
@@ -16,6 +17,7 @@
 #endif
 
 #define PERF_READ_FORMAT (PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING)
+#define PERF_NS_PER_MS 1000000LL
 
 int perf_open_cpu(const struct perf_event_attr *attr, int cpu)
 {
@@ -157,6 +159,38 @@ int perf_cpumask_first(const char *path)
   if (end == buf || cpu < 0 || cpu > (1L << 20))
     return -1;
   return (int)cpu;
+}
+
+long perf_read_uint_file(const char *path)
+{
+  char buf[32], *end;
+  long v;
+
+  if (path == NULL || read_small_file(path, buf, sizeof(buf)) != 0 || buf[0] < '0' || buf[0] > '9')
+    return -1;
+  errno = 0;
+  v = strtol(buf, &end, 10);
+  return (errno == 0 && (*end == '\0' || strcmp(end, "\n") == 0)) ? v : -1;
+}
+
+struct perf_mux perf_read_mux(const char *pmu_dir, long long tick_ns)
+{
+  struct perf_mux m = {-1, -1};
+  struct timespec res;
+  char path[512];
+
+  if (pmu_dir != NULL &&
+      snprintf(path, sizeof(path), "%s/perf_event_mux_interval_ms", pmu_dir) < (int)sizeof(path))
+    m.interval_ms = perf_read_uint_file(path);
+  if (m.interval_ms < 1)
+    m.interval_ms = -1;
+  if (tick_ns == 0)
+    tick_ns = clock_getres(CLOCK_MONOTONIC_COARSE, &res) == 0
+                  ? (long long)res.tv_sec * 1000000000LL + res.tv_nsec
+                  : -1;
+  if (tick_ns > 0)
+    m.default_ms = tick_ns < PERF_NS_PER_MS ? 1 : (long)(tick_ns / PERF_NS_PER_MS);
+  return m;
 }
 
 enum stats_sentinel perf_open_sentinel(int err)

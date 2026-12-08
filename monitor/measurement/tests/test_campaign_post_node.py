@@ -3,7 +3,7 @@
 After a joint-campaign overhead run the script runs the counter rotation check and packs the
 visit (run directory, rotation txt, joint logs, this visit's correctness reports) into one
 archive the user copies. These tests lock the harness guard, the daemon stop / start around the
-check, --daemon-rows on x86 only, and the archive contents.
+check, --daemon-rows on both arches when the check script offers it, and the archive contents.
 """
 
 import os
@@ -25,7 +25,11 @@ STUBS = {
     "journalctl": ('echo "journalctl $*" >>"$CALLS.j"; '
                    'echo "x hpcperfstatsd: cpu_counter_mode=full requested=auto mux_ms=10"; '
                    'echo "x hpcperfstatsd: unrelated line"; '
-                   'echo "x hpcperfstatsd: WARN 4 general counters per CPU, row needs 6"'),
+                   'echo "x hpcperfstatsd: WARN 4 general counters per CPU, row needs 6"; '
+                   'echo "x hpcperfstatsd: x86_core_perf: PMU counters shared on 2 of 48 CPUs '
+                   '(running 24% of solo over 10 collects); possible holders: perf (412 perf fds)"; '
+                   'echo "x hpcperfstatsd: x86_core_perf: PMU counters free again (all CPUs '
+                   'at or above 90% of solo for 600 s); FLOP keys publish again"'),
     "systemctl": ('echo "systemctl $*" >>"$CALLS"; '
                   '[ "$1" = is-active ] && echo "${UNIT_STATE:-active}"; true'),
 }
@@ -71,7 +75,7 @@ def tree(tmp_path):
     start = tmpd / ("hps-cc-" + HOST) / "start"
     start.touch()
     os.utime(str(start), (1_500_000_000, 1_500_000_000))
-    (rep / ("correctness_" + HOST + "_fit.json")).write_text("{}\n")
+    (rep / ("correctness_" + HOST + "_reduced.json")).write_text("{}\n")
     (rep / "cpu_counter_mode_full" / ("correctness_" + HOST + "_full.json")).write_text("{}\n")
     (rep / "correctness_c999-001_other.json").write_text("{}\n")
     stubs = tmp_path / "stubs"
@@ -115,6 +119,17 @@ def test_pmu_mode_journal_lines_of_the_check_window_are_packed(tree):
     assert "cpu_counter_mode=full requested=auto" in got
     assert "general counters per CPU" in got
     assert "unrelated" not in got
+
+
+def test_pmu_contention_warn_and_info_are_packed(tree):
+    # The contention WARN (possible holders) and the INFO on leaving it go with the mode lines.
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    tmp, _ = tree
+    got = (tmp / "tmp" / ("hps-cc-" + HOST) / "pmu_mode_journal.txt").read_text()
+    assert "PMU counters shared on 2 of 48 CPUs" in got
+    assert "PMU counters free again" in got
+    assert "== counter-mode journal lines: 4 " in res.stdout
     assert "hps-cc-" + HOST + "/pmu_mode_journal.txt" in members(tree)
 
 
@@ -145,8 +160,19 @@ def test_x86_check_uses_daemon_rows_between_stop_and_start(tree):
     assert "== rotation check rc=0 --daemon-rows" in res.stdout
 
 
-def test_grace_runs_the_plain_check(tree):
+def test_grace_check_uses_daemon_rows(tree):
+    # The Grace daemon rows (reduced, full, auto) run on aarch64 too.
     res, calls = run(tree, UNAME_M="aarch64")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "check --daemon-rows\n" in calls
+    assert "== rotation check rc=0 --daemon-rows" in res.stdout
+
+
+def test_check_without_daemon_rows_runs_plain(tree):
+    tmp, mon = tree
+    _exe(mon / "measurement" / "bin" / "counter_rotation_check.sh", CHECK)
+    res, calls = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
     assert "check \n" in calls
 
 
@@ -166,7 +192,7 @@ def test_archive_holds_the_visit_and_only_this_visit(tree):
     assert ("monitor/measurement/results/counter_rotation_" + HOST + "_20261206T1200Z.txt"
             in names)
     assert "test_runs/joint/" + HOST + "/correctness.log" in names
-    assert "test_runs/monitor/correctness_" + HOST + "_fit.json" in names
+    assert "test_runs/monitor/correctness_" + HOST + "_reduced.json" in names
     assert ("test_runs/monitor/cpu_counter_mode_full/correctness_" + HOST + "_full.json"
             in names)
     assert not any("_old.json" in m or "c999-001" in m for m in names)

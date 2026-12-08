@@ -11,8 +11,11 @@ On x86 both vendors read the core PMU by direct perf: one event may feed two key
 -> instr_retired_any + instr_retired, cycles -> cycles_unhalted_core + aperf, ref-cycles ->
 cycles_unhalted_ref + mperf), the W=48 keys carry the software lifetime modulo 2^48 (O11), a key
 the CPU class has no event for is NOT_PRESENT, never NOT_BUILT, and fp_ops_retired is the
-weighted FLOP total on both vendors. Under the banner's effective ``$cpu_counter_mode fit`` the
-Intel per-width FP_ARITH keys and the Zen5 amd_fp_dp_ops are DISABLED; no other key ever is.
+weighted FLOP total on both vendors. Under the banner's effective ``$cpu_counter_mode reduced``
+the Intel per-width FP_ARITH keys, the Zen5 amd_fp_dp_ops and the five Grace precision / integer
+keys are DISABLED; no other key ever is. Under ``reduced`` the FLOP total (fp_ops_retired, Grace
+arm_est_flops) may also read PMU_CONTENDED while another program holds the core counters; no
+other key, and no key under ``full``, ever does.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from .payload_parse import metric_sentinel_at_key, metric_value_at_key
 from .sentinel_catalog import SENTINEL_SLUGS, sentinel_slug
 
 STATS_DISABLED = next(n for n, slug in SENTINEL_SLUGS.items() if slug == "DISABLED")
+STATS_PMU_CONTENDED = next(n for n, slug in SENTINEL_SLUGS.items() if slug == "PMU_CONTENDED")
 
 # Keys every host_cpu_hw schema must emit (x86 direct perf and aarch64 arm backend).
 HOST_CPU_HW_PAPI_REQUIRED_KEYS: frozenset[str] = frozenset(
@@ -60,12 +64,20 @@ X86_AMD_ONLY_KEYS: tuple[str, ...] = ("retired_instructions", "amd_fp_dp_ops")
 X86_GENERIC_KEYS: tuple[str, ...] = (
     "instr_retired", "instr_retired_any", "aperf", "cycles_unhalted_core", "fp_ops_retired"
 )
-# Keys a cpu_counter_mode fit host emits as DISABLED, per vendor; no other key is ever DISABLED.
-X86_FIT_DISABLED_KEYS: dict[str, tuple[str, ...]] = {
+# Grace keys whose events cpu_counter_mode reduced leaves unopened.
+GRACE_REDUCED_DISABLED_KEYS: tuple[str, ...] = (
+    "arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec", "arm_int8_ops", "arm_int16_ops"
+)
+# Keys a cpu_counter_mode reduced host emits as DISABLED, per vendor; no other key is ever DISABLED.
+REDUCED_DISABLED_KEYS: dict[str, tuple[str, ...]] = {
     "intel": X86_INTEL_FP_WIDTH_KEYS,
     "amd": ("amd_fp_dp_ops",),
+    "grace": GRACE_REDUCED_DISABLED_KEYS,
 }
-X86_MODE_KEYS: tuple[str, ...] = X86_INTEL_FP_WIDTH_KEYS + X86_FIT_DISABLED_KEYS["amd"]
+X86_MODE_KEYS: tuple[str, ...] = X86_INTEL_FP_WIDTH_KEYS + REDUCED_DISABLED_KEYS["amd"]
+# The one key per platform that may read PMU_CONTENDED under cpu_counter_mode reduced.
+REDUCED_FLOP_KEY: dict[str, str] = {"intel": "fp_ops_retired", "amd": "fp_ops_retired",
+                                    "grace": "arm_est_flops"}
 
 # Key pairs one x86 event feeds; both carry the same lifetime modulo 2^48.
 X86_SAME_EVENT_PAIRS: tuple[tuple[str, str], ...] = (
@@ -302,28 +314,33 @@ def check_cpu_counter_mode_keys(
     *,
     dev: str,
 ) -> list[str]:
-    """Problems on one x86 host_cpu_hw row under the effective cpu_counter_mode ``mode``
-    (``fit`` / ``full``; any other value, ``n/a`` included, checks nothing).
+    """Problems on one host_cpu_hw row under the effective cpu_counter_mode ``mode``
+    (``reduced`` / ``full``; any other value, ``n/a`` included, checks nothing).
 
     - DISABLED is allowed only on the keys the mode disables (none in full).
-    - In fit, those keys never carry a value and are DISABLED; the Zen3 / Zen4 amd_fp_dp_ops has
-      no event in either mode, so NOT_PRESENT is accepted there.
-    ``vendor`` None takes the vendor from the row (x86_row_vendor); a row of unknown vendor
-    allows DISABLED on every mode key and requires none.
+    - In reduced, those keys never carry a value and are DISABLED; the Zen3 / Zen4 amd_fp_dp_ops
+      has no event in either mode, so NOT_PRESENT is accepted there.
+    - PMU_CONTENDED is allowed only on the platform's FLOP total (REDUCED_FLOP_KEY) in reduced.
+    ``vendor`` None takes the vendor from the row: ``grace`` when the schema has the arm-backend
+    key arm_fp_dp_spec, else x86_row_vendor; an x86 row of unknown vendor allows DISABLED on every
+    x86 mode key and requires none.
     """
-    if mode not in ("fit", "full"):
+    if mode not in ("reduced", "full"):
         return []
-    vendor = vendor or x86_row_vendor(row_values, key_names)
-    if mode == "full":
-        disabled: tuple[str, ...] = ()
-    else:
-        disabled = X86_FIT_DISABLED_KEYS.get(vendor, X86_MODE_KEYS)
+    if vendor is None:
+        vendor = "grace" if "arm_fp_dp_spec" in key_names else x86_row_vendor(row_values, key_names)
+    disabled = () if mode == "full" else REDUCED_DISABLED_KEYS.get(vendor, X86_MODE_KEYS)
+    flop_key = REDUCED_FLOP_KEY.get(vendor, "fp_ops_retired")
     out: list[str] = []
     for key in key_names:
-        if metric_sentinel_at_key(row_values, key_names, key) == STATS_DISABLED and key not in disabled:
+        code = metric_sentinel_at_key(row_values, key_names, key)
+        if code == STATS_DISABLED and key not in disabled:
             out.append(f"host_cpu_hw/{dev} {key} is DISABLED under cpu_counter_mode {mode} "
                        "(only the keys the mode disables may be)")
-    if vendor not in X86_FIT_DISABLED_KEYS:
+        elif code == STATS_PMU_CONTENDED and (mode != "reduced" or key != flop_key):
+            out.append(f"host_cpu_hw/{dev} {key} is PMU_CONTENDED under cpu_counter_mode {mode} "
+                       f"(only {flop_key} under reduced may be)")
+    if vendor not in REDUCED_DISABLED_KEYS:
         return out
     for key in disabled:
         if key not in key_names:

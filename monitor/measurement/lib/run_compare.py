@@ -5,7 +5,10 @@ Campaign 2026-11-09 was not publishable: legs were 1200 s on one node and 1800 s
 ``jobid_file``). This module turns that manual diff into a check:
 
 * **must match** -- per-leg settings and the daemon conf (broker connection excepted). Any
-  difference, or any non-empty ``fit_steps``, makes the comparison invalid.
+  difference, or any non-empty ``fit_steps``, makes the comparison invalid. ``cpu_counter_mode``
+  must match among the runs of one architecture (the campaign conf runs x86 ``reduced`` and
+  Grace ``full``); its values across architectures are listed as intended. When any run has no
+  known architecture (no capability slug), it must match across every run.
 * **intended** -- fleet build, OS/toolchain, hardware and the collector groups/legs that follow
   from it. Listed, never a failure.
 """
@@ -22,6 +25,8 @@ SCHEDULE_KEYS = ("leg_seconds", "settle_seconds", "fwq_seconds", "blocks", "gove
                  "off_legs")
 INTENDED_BUILD = ("rpm_nvra", "capability_slug", "fleet", "shared_node_multi_jid",
                   "ib_mad_dlopen", "git_commit", "git_dirty")
+# Conf keys whose campaign value differs per architecture (first capability slug token).
+CONF_PER_ARCH = ("cpu_counter_mode",)
 INTENDED_HOST = ("kernel", "os", "nproc_online", "numa_nodes", "mem_gib", "gpus", "pmu_sharers",
                  "cpufreq", "other_perf_holders", "nmi_watchdog", "perf_event_mux_interval_ms")
 
@@ -98,9 +103,17 @@ def _rows(runs: list[dict[str, Any]], section: str, keys: list[str]) -> list[tup
     return [(k, [r[section].get(k) for r in runs]) for k in keys]
 
 
+def _arch(run: dict[str, Any]) -> str | None:
+    """Architecture from the capability slug (``x86_64-ver3.1-...``), None without a slug."""
+    slug = run["build"].get("capability_slug") or ""
+    return slug.split("-", 1)[0] if "-" in slug else None
+
+
 def compare(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Split facts into must-match rows (with ``same``) and intended rows."""
     conf_keys = sorted(set().union(*(r["conf"] for r in runs)))
+    arches = [_arch(r) for r in runs]
+    per_arch = None not in arches
     # One monitor version per campaign: 3.0 (LIKWID, double-collect timer) and 3.1 (direct perf)
     # differ in what a sample costs, so mixing them is never a per-leg comparison.
     must = [("build.version", [r["version"] for r in runs])]
@@ -115,6 +128,8 @@ def compare(runs: list[dict[str, Any]]) -> dict[str, Any]:
     for key, vals in must:
         kept = [v for v, skip in zip(vals, no_cpufreq) if not (skip and key == "schedule.governors")]
         same = len({json.dumps(v, sort_keys=True) for v in kept}) <= 1
+        if per_arch and key in {f"conf.{k}" for k in CONF_PER_ARCH}:
+            same = len({(a, json.dumps(v)) for a, v in zip(arches, vals)}) == len(set(arches))
         if key == "fit_steps":
             same = all(v == [] for v in vals)
         if key == "schedule.governors":
@@ -122,6 +137,9 @@ def compare(runs: list[dict[str, Any]]) -> dict[str, Any]:
         must_rows.append({"key": key, "values": vals, "same": same})
     intended = [(f"build.{k}", v) for k, v in _rows(runs, "build", list(INTENDED_BUILD))]
     intended += [(f"host.{k}", v) for k, v in _rows(runs, "host", list(INTENDED_HOST))]
+    if per_arch and len(set(arches)) > 1:
+        intended += [(f"conf.{k} across arches", v) for k, v in _rows(runs, "conf", list(CONF_PER_ARCH))
+                     if k in conf_keys]
     intended += [("groups", [",".join(r["groups"]) for r in runs]),
                  ("variants", [",".join(r["variants"]) or "-" for r in runs]),
                  ("legs", [" ".join(f"{k}x{n}" for k, n in sorted(r["legs"].items()))

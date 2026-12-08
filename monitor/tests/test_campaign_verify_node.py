@@ -111,7 +111,7 @@ class CampaignVerifyNode(unittest.TestCase):
             os.symlink(shutil.which(tool), str(sysbin / tool))
         shm = self.tmp / "shm"
         shm.mkdir()
-        (shm / "schema").write_text("$cpu_counter_mode fit auto\n"
+        (shm / "schema").write_text("$cpu_counter_mode reduced auto\n"
                                     "!nvidia_gpu sm_active,E fp64,E,R=S power,E\n")
         (self.tmp / "pmu" / "cpu").mkdir(parents=True)
         self.mux = self.tmp / "pmu" / "cpu" / "perf_event_mux_interval_ms"
@@ -348,7 +348,7 @@ class CampaignVerifyNode(unittest.TestCase):
     def test_pvc_without_nvidia_runs_the_xpum_stress_step(self):
         _exe(self.tmp / "stubs" / "xpumcli", 'echo "xpumcli $*" >>"$CALLS"; echo "Device ID: 0"')
         (self.tmp / "shm" / "schema").write_text(
-            "$cpu_counter_mode fit auto\n"
+            "$cpu_counter_mode reduced auto\n"
             "!intel_gpu gpu_util,E compute_engine_util,E,R=S power,E\n")
         (self.tmp / "shm" / "fast").write_text("100.0 1 c317-001\nintel_gpu 0 @fast 7 9\n")
         res = self.run_node(node="stampede3")
@@ -385,18 +385,24 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertEqual(self.calls.count("verify "), 1)
         self.assert_erased(res)
 
-    def test_auto_mode_resolving_to_fit_is_confirmed(self):
+    def test_auto_mode_resolving_to_reduced_is_confirmed(self):
         res = self.run_node()
-        self.assertIn("== auto mode: fit auto (mux 1 ms, tick ", res.stdout)
+        self.assertIn("== auto mode: reduced auto (mux 1 ms, tick ", res.stdout)
+        self.assert_erased(res)
+
+    def test_auto_mode_legacy_fit_banner_counts_as_reduced(self):
+        (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode fit auto\n")  # legacy-fit
+        res = self.run_node()
+        self.assertNotIn("STOP auto did not pick", res.stdout)
         self.assert_erased(res)
 
     def test_auto_mode_resolving_to_full_keeps_the_rpm(self):
-        # A raised mux interval makes auto pick full; the campaign needs fit on every node.
+        # A raised mux interval makes auto pick full; the campaign needs reduced on every node.
         (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode full auto\n")
         self.mux.write_text("16\n")
         res = self.run_node()
         self.assertIn("== auto mode: full auto (mux 16 ms", res.stdout)
-        self.assertIn("STOP auto did not pick fit", res.stdout)
+        self.assertIn("STOP auto did not pick reduced", res.stdout)
         self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=0 df=0 full=0 auto=1")
 
     def test_auto_mode_without_a_banner_keeps_the_rpm(self):

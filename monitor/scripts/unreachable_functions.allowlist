@@ -34,6 +34,9 @@ opa_mad_note_success
 opa_mad_test_reset_backoff
 opa_mad_test_set_fail_streak
 opa_sysfs_test_set_root
+pmu_contention_cpu_gated
+pmu_contention_cpu_warned
+pmu_contention_rate_reset_for_test
 stats_fault_inject_fired
 tmpfs_test_set_mounts_path
 x86_core_perf_event_name

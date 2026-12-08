@@ -34,7 +34,7 @@
 # Defaults: --precisions "dp sp", --seconds 20, --size 1024, --threads = online CPUs,
 # --tolerance 10, --prefix ${HPCPERFSTATS_GEMM_PREFIX:-$HOME/hpcperfstats-gemm-load}.
 # Default events by vendor (ones this perf cannot open are reported and skipped):
-#   GenuineIntel  the cpu_counter_mode fit set, raw event 0xc7 (FMA counts twice in these):
+#   GenuineIntel  the cpu_counter_mode reduced set, raw event 0xc7 (FMA counts twice in these):
 #                 umask 0x03 scalar d+s (all, 1), 0x04 128b double (dp, 2), 0x18 128b single
 #                 + 256b double (all, 4), 0x60 256b single + 512b double (all, 8), 0x80 512b
 #                 single (sp, 16); per-width names (full mode) go in with --event

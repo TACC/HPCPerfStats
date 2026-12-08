@@ -68,7 +68,7 @@ intel)
   for w in scalar 128b_packed 256b_packed 512b_packed; do
     hw="$hw fp_arith_inst_retired_${w}_single,E,W=48"
   done
-  # cpu_counter_mode (FAKE_CPU_MODE, default full): fit leaves the per-width keys DISABLED (-12).
+  # cpu_counter_mode (FAKE_CPU_MODE, default full): reduced leaves the per-width keys DISABLED (-12).
   hw="$hw fp_ops_retired,E,W=64,U=FLOP"
   banner="\$cpu_counter_mode ${FAKE_CPU_MODE:-full} auto"
   mem='!intel_x86_uncore_imc_spr dram_cas_reads,E,W=48 dram_cas_writes,E,W=48 hbm_cas_reads,E,W=48 hbm_cas_writes,E,W=48'
@@ -130,7 +130,7 @@ while :; do
       intel)
         if [ "${FAKE_NO_PMU:-0}" = 1 ]; then
           echo "host_cpu_hw $c @fast -2 -2 -2 -2 -2 -2 -2 -2 -2 -2 -2"
-        elif [ "${FAKE_CPU_MODE:-full}" = fit ]; then
+        elif [ "${FAKE_CPU_MODE:-full}" = reduced ]; then
           echo "host_cpu_hw $c @fast $ins $ins -12 -12 -12 -12 -12 -12 -12 -12 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
         else
           echo "host_cpu_hw $c @fast $ins $ins $f2 0 $fd 0 0 0 $fs $f5 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
@@ -269,12 +269,12 @@ assert checks["golden"]["status"] == "SKIP", checks["golden"]
 PY
 rm -f "${json}"
 
-# --- Intel cpu_counter_mode fit: per-width keys DISABLED, the FLOPs come from fp_ops_retired ---
+# --- Intel cpu_counter_mode reduced: per-width keys DISABLED, the FLOPs come from fp_ops_retired ---
 stop_writer
-FAKE_CPU_MODE=fit start_writer intel
-accuracy intel-fit
+FAKE_CPU_MODE=reduced start_writer intel
+accuracy intel-reduced
 for c in flops_dp flops_sp; do want "${c}" PASS; done
-grep -q 'fp_ops_retired weighted total' "${RES}" || fail "intel-fit: FLOPs not from the total: $(cat "${RES}")"
+grep -q 'fp_ops_retired weighted total' "${RES}" || fail "intel-reduced: FLOPs not from the total: $(cat "${RES}")"
 
 # --- Intel FAIL: memory 2.5x low, FLOPs 0.8, instructions 0.83, energy 0.91 ---
 stop_writer

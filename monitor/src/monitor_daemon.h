@@ -8,12 +8,11 @@
 #include <stdio.h>
 #include <ev.h>
 #include "cpu_counter_mode.h"
+#include "perf_util_contention.h"
 #include "stats_buffer.h"
 
 /* Periodic `$`/schema rotation interval (seconds); shared by daemon init and libev rotate_timer. */
 #define MONITOR_DAEMON_SCHEMA_ROTATE_SEC (6 * 3600)
-/* Release operational status rollup (buffer depth, sends, RMQ error deltas). */
-#define MONITOR_DAEMON_HOURLY_STATUS_SEC 3600
 
 extern char *app_name;
 extern char *conf_file_name;
@@ -31,6 +30,13 @@ extern double send_freq;
 extern double buffer_hours;
 extern int enable_slow_tier;
 extern enum cpu_counter_mode cpu_counter_mode;
+/* PMU contention conf keys (perf_util_contention.h defaults): window in collects, threshold as a
+ * fraction of solo, explicit hold in seconds (0 = no line) and the hold in force after
+ * monitor_daemon_finalize_runtime_settings (at least sample_freq_slow). */
+extern int pmu_contention_window;
+extern double pmu_contention_threshold;
+extern double pmu_contention_hold;
+extern double pmu_contention_hold_effective;
 extern char *collection_profile;
 extern char *disable_types;
 extern char *intel_gpu_backend;

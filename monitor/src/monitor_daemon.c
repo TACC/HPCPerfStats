@@ -56,6 +56,10 @@ double send_freq = 300;
 double buffer_hours = 48.0;
 int enable_slow_tier = 1;
 enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+int pmu_contention_window = PMU_CONTENTION_WINDOW_DEFAULT;
+double pmu_contention_threshold = PMU_CONTENTION_THRESHOLD_DEFAULT;
+double pmu_contention_hold = 0.0;
+double pmu_contention_hold_effective = PMU_CONTENTION_HOLD_DEFAULT_S;
 char *collection_profile = NULL;
 char *disable_types = NULL;
 char *intel_gpu_backend = NULL;
@@ -291,6 +295,8 @@ void monitor_daemon_reanchor_sample_timer(struct ev_loop *loop, double period)
 void monitor_daemon_finalize_runtime_settings(void)
 {
   const char *profile_env = getenv("HPCPERFSTATS_COLLECTION_PROFILE");
+  int hold_floored;
+
   if (!isfinite(sample_freq) || sample_freq <= 0.0)
     sample_freq = 1.0;
   if (sample_freq < 0.1)
@@ -326,6 +332,13 @@ void monitor_daemon_finalize_runtime_settings(void)
   dcgm_watch_policy_set_interval(sample_freq); /* before types prepare: start and SIGHUP */
   collect_tier_set_enabled(enable_slow_tier);
   monitor_daemon_apply_dynamic_buffer_size_if_needed();
+  /* After the whole conf: keys come in any order, and the hold floor needs sample_freq_slow. */
+  pmu_contention_hold_effective =
+      pmu_contention_effective_hold(pmu_contention_hold, sample_freq_slow, &hold_floored);
+  if (hold_floored)
+    monitor_log_warn("%s: pmu_contention_hold %.0f is below sample_freq_slow %.0f; using %.0f\n",
+                     app_name != NULL ? app_name : "hpcperfstatsd", pmu_contention_hold,
+                     sample_freq_slow, pmu_contention_hold_effective);
 }
 
 int read_conf_file(void)
@@ -342,9 +355,10 @@ int read_conf_file(void)
     monitor_log_info("Can not open config file: %s, error: %s\n", conf_file_name, strerror(errno));
     return -1;
   }
-  /* Only an opened conf resets it, so a removed line means auto and an unreadable conf on
-   * SIGHUP keeps the running mode. */
+  /* Only an opened conf resets them, so a removed line means the default (auto for
+   * cpu_counter_mode) and an unreadable conf on SIGHUP keeps the running values. */
   cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  monitor_options_pmu_contention_conf_reset();
 
   char *line_buf = NULL;
   size_t line_buf_size = 0;
@@ -514,10 +528,11 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
   unsigned long ring_c = 0, ib_c = 0, nv_c = 0, opa_c = 0;
   unsigned long d_ring = 0, d_ib = 0, d_nv = 0;
   unsigned long d_opa = 0;
+  unsigned long pmu_c = monitor_release_fail_count(MONITOR_REL_FAIL_PMU_CONTENTION), d_pmu;
   char sentinels[512];
   struct stats_spool_counters spool;
   static unsigned long prev_c, prev_q, prev_p;
-  static unsigned long prev_ring, prev_ib, prev_nv, prev_opa;
+  static unsigned long prev_ring, prev_ib, prev_nv, prev_opa, prev_pmu;
   static int have_prev;
 
   (void)loop;
@@ -533,6 +548,7 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
     monitor_release_log_failure_deltas(prev_ring, prev_ib, prev_nv, ring_c, ib_c, nv_c, &d_ring,
                                        &d_ib, &d_nv);
     d_opa = opa_c - prev_opa;
+    d_pmu = pmu_c - prev_pmu;
   } else {
     d_c = rmq_c;
     d_q = rmq_q;
@@ -541,6 +557,7 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
     d_ib = ib_c;
     d_nv = nv_c;
     d_opa = opa_c;
+    d_pmu = pmu_c;
   }
   prev_c = rmq_c;
   prev_q = rmq_q;
@@ -549,6 +566,7 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
   prev_ib = ib_c;
   prev_nv = nv_c;
   prev_opa = opa_c;
+  prev_pmu = pmu_c;
   have_prev = 1;
   stats_spool_get_counters(g_spool, &spool);
 
@@ -556,13 +574,15 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
                    "rmq_fail_delta connect=%lu queue=%lu publish=%lu "
                    "(total connect=%lu queue=%lu publish=%lu) "
                    "ring_resend_fail_delta=%lu ib_mad_fail_delta=%lu nvidia_zero_delta=%lu "
-                   "opa_mad_fail_delta=%lu "
-                   "(total ring_resend=%lu ib_mad=%lu nvidia_zero=%lu opa_mad=%lu) "
+                   "opa_mad_fail_delta=%lu pmu_contention_enter_delta=%lu "
+                   "(total ring_resend=%lu ib_mad=%lu nvidia_zero=%lu opa_mad=%lu "
+                   "pmu_contention_enter=%lu) "
                    "spooled=%lu spool_bytes=%llu spool_dropped=%lu spool_fallback=%d "
                    "spool_bad=%lu\n",
                    w->q_count, monitor_daemon_ram_window(), w->b_count, w->s_count, w->r_count, d_c,
-                   d_q, d_p, rmq_c, rmq_q, rmq_p, d_ring, d_ib, d_nv, d_opa, ring_c, ib_c, nv_c,
-                   opa_c, spool.spooled, spool.bytes, spool.dropped, spool.fallback, spool.bad);
+                   d_q, d_p, rmq_c, rmq_q, rmq_p, d_ring, d_ib, d_nv, d_opa, d_pmu, ring_c, ib_c,
+                   nv_c, opa_c, pmu_c, spool.spooled, spool.bytes, spool.dropped, spool.fallback,
+                   spool.bad);
   if (monitor_release_sentinel_summary(sentinels, sizeof(sentinels)) > 0)
     monitor_log_info("hourly %s\n", sentinels);
 }

@@ -98,6 +98,11 @@ export HPC_BUNDLE_RELEASE_BUILD=1
 # Third-party .a archives come from the tarball; only hpcperfstatsd is compiled here.
 ./scripts/build_static_bundle.sh
 sed -i 's/CONFIGFILE/\%{_sysconfdir}\/hpcperfstats\/hpcperfstats.conf/' src/hpcperfstats.service
+%ifarch aarch64
+# Grace packages keep the nine-event core set (cpu_counter_mode full); src/hpcperfstats.conf is
+# one file for both arches (auto). Before the site overlay, so a site conf line still wins.
+sed -i 's/^cpu_counter_mode .*/cpu_counter_mode full/' src/hpcperfstats.conf
+%endif
 # Site broker/credential overrides (untracked site/hpcperfstats.site.conf, embedded by dist-hook
 # when present) over the repo default; no site file leaves the default unchanged.
 ./scripts/site_conf.sh overlay src/hpcperfstats.conf site/hpcperfstats.site.conf src/hpcperfstats.conf
@@ -172,6 +177,19 @@ fi
 
 %changelog
 * Sat Dec 05 2026 sharrell@tacc.utexas.edu - 3.1-3
+- PMU contention: cpu_counter_mode fit is renamed reduced (auto|reduced|full; a conf that still
+  says fit logs one WARN and runs reduced) and applies to Grace too (reduced opens cycles,
+  inst_retired, fp_fixed_ops_spec, fp_scale_ops_spec; the five precision / int keys emit -12).
+  The aarch64 package ships cpu_counter_mode full (%%ifarch sed before the site overlay); x86
+  keeps auto. hpcperfstatsd checks every collect, from its own enabled / running deltas, whether
+  another program takes core PMU counters: one WARN with possible holders (bounded /proc scan)
+  on entering that state and one INFO on leaving it, at most one each per hour (kept across
+  SIGHUP; later enters counted as pmu_contention_enter_delta in the hourly status), in every
+  mode; in reduced the FLOP keys (fp_ops_retired, arm_est_flops) publish the new transient
+  sentinel -13 PMU_CONTENDED on contended CPUs (catalog version 3, slug sent3). New conf keys
+  pmu_contention_window (10 collects), pmu_contention_threshold (0.9 of solo) and
+  pmu_contention_hold (600 s, at least sample_freq_slow); the startup Config line prints
+  pmu_contention=<window>/<threshold>/<hold>s. Deploy the consumer that decodes -13 first.
 - x86 counter mode: conf key cpu_counter_mode auto|fit|full (default auto)
   picks the Intel / AMD core PMU event set; fit opens only the events that fit the free general
   counters (no kernel rotation), full adds the FP64 / FP32 split (Intel per-width fp_arith_*,

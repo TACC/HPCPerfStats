@@ -22,16 +22,16 @@ SHM="${WORK}/shm"
 mkdir "${SHM}"
 
 cat >"${WORK}/caps.json" <<'J'
-{"capability_slug": "x86_64-ver3.1-debug-hw-x86perf-sent2-slowtier1", "configure": {"debug": true, "cpu_backend": "x86"}}
+{"capability_slug": "x86_64-ver3.1-debug-hw-x86perf-sent3-slowtier1", "configure": {"debug": true, "cpu_backend": "x86"}}
 J
 sed 's/"debug": true/"debug": false/' "${WORK}/caps.json" >"${WORK}/caps_release.json"
 cat >"${WORK}/manifest.json" <<'J'
-{"capability_slug": "x86_64-ver3.1-debug-hw-x86perf-sent2-slowtier1", "enable_slow_tier": true,
+{"capability_slug": "x86_64-ver3.1-debug-hw-x86perf-sent3-slowtier1", "enable_slow_tier": true,
  "types": {"host_ps": {"schema_keys": ["ctxt,E", "processes,E,R=S", "load_1,", "load_5,", "load_15,", "nr_running,", "nr_threads,"]},
            "nvidia_gpu": {"schema_keys": ["gpu_util,"]}}}
 J
 # shellcheck disable=SC2016 # literal $ banner lines
-printf '%s\n' '$hpcperfstats 3.1' '$hostname h1' '$sentinels 2' \
+printf '%s\n' '$hpcperfstats 3.1' '$hostname h1' '$sentinels 3' \
   '!host_ps ctxt,E processes,E,R=S load_1, load_5, load_15, nr_running, nr_threads,' \
   '!nvidia_gpu gpu_util,' >"${SHM}/schema"
 

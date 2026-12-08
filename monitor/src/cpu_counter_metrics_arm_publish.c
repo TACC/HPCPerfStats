@@ -60,6 +60,7 @@ static void publish_event(struct stats *stats, const char *key, const struct arm
 void publish_arm_measured_stats(struct stats *stats, const struct arm_core_counts *m)
 {
   const unsigned long long *life;
+  enum stats_sentinel flops;
 
   if (stats == NULL || m == NULL)
     return;
@@ -74,11 +75,11 @@ void publish_arm_measured_stats(struct stats *stats, const struct arm_core_count
   publish_event(stats, "arm_fp_dp_spec", m, ARM_CORE_FP_DP, ~0ULL);
   publish_event(stats, "arm_fp_sp_spec", m, ARM_CORE_FP_SP, ~0ULL);
   publish_event(stats, "arm_fp_hp_spec", m, ARM_CORE_FP_HP, ~0ULL);
-  /* Measured FLOPs (D1): FP_FIXED_OPS_SPEC + FP_SCALE_OPS_SPEC, only when both measured. */
-  if (event_code(m, ARM_CORE_FP_FIXED) != STATS_SENTINEL_OK)
-    stats_set_missing(stats, "arm_est_flops", event_code(m, ARM_CORE_FP_FIXED));
-  else if (event_code(m, ARM_CORE_FP_SCALE) != STATS_SENTINEL_OK)
-    stats_set_missing(stats, "arm_est_flops", event_code(m, ARM_CORE_FP_SCALE));
+  /* Measured FLOPs (D1): FP_FIXED_OPS_SPEC + FP_SCALE_OPS_SPEC, only when both measured; else
+   * the first failure other than PMU_CONTENDED, else PMU_CONTENDED (stats_sentinel_merge). */
+  flops = stats_sentinel_merge(event_code(m, ARM_CORE_FP_FIXED), event_code(m, ARM_CORE_FP_SCALE));
+  if (flops != STATS_SENTINEL_OK)
+    stats_set_missing(stats, "arm_est_flops", flops);
   else
     stats_set(stats, "arm_est_flops", life[ARM_CORE_FP_FIXED] + life[ARM_CORE_FP_SCALE]);
   publish_event(stats, "arm_int8_ops", m, ARM_CORE_SVE_INT8, ARM_W48_MASK);

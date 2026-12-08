@@ -1,5 +1,6 @@
 /* monitor_options_apply_daemon_conf_kv: NULL, unknown and empty-value paths, the
- * cpu_counter_mode key and the retired emit_value_sentinels key. Log calls are recorded. */
+ * cpu_counter_mode key (incl. the renamed value fit), the pmu_contention_* keys and their hold
+ * floor, and the retired emit_value_sentinels key. Log calls are recorded. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -33,6 +34,10 @@ double send_freq = 300;
 double buffer_hours = 6.0;
 int enable_slow_tier = 1;
 enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+int pmu_contention_window = PMU_CONTENTION_WINDOW_DEFAULT;
+double pmu_contention_threshold = PMU_CONTENTION_THRESHOLD_DEFAULT;
+double pmu_contention_hold = 0.0;
+double pmu_contention_hold_effective = PMU_CONTENTION_HOLD_DEFAULT_S;
 char *collection_profile = NULL;
 char *disable_types = NULL;
 char *intel_gpu_backend = NULL;
@@ -100,6 +105,7 @@ static void reset_defaults(void)
   enable_slow_tier = 1;
   sample_freq = 30;
   cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  monitor_options_pmu_contention_conf_reset();
   g_infos = 0;
   g_warns = 0;
   g_last_log[0] = '\0';
@@ -148,15 +154,16 @@ static void test_empty_value_lines(void)
   assert(sample_freq == 30);
 }
 
-/* Exact lowercase auto | fit | full; anything else (case, trailing text, empty) is one warn
+/* Exact lowercase auto | reduced | full; anything else (case, trailing text, empty) is one warn
  * and auto. */
 static void test_cpu_counter_mode_values(void)
 {
-  static const char *const invalid[] = {"FULL", "fit # x", "fit full", "garbage", "", "fitt"};
+  static const char *const invalid[] = {"FULL", "reduced # x", "reduced full", "garbage",
+                                        "",     "reducedd",    "Reduced",      "fitt"};
 
   reset_defaults();
-  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit");
-  assert(cpu_counter_mode == CPU_COUNTER_MODE_FIT);
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "reduced");
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
   monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "full");
   assert(cpu_counter_mode == CPU_COUNTER_MODE_FULL);
   monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "auto");
@@ -172,6 +179,83 @@ static void test_cpu_counter_mode_values(void)
     assert(strstr(g_last_log, "cpu_counter_mode") != NULL);
     assert(strstr(g_last_log, "auto") != NULL);
   }
+}
+
+/* The renamed value runs reduced with one WARN per process, however often the conf says it. */
+static void renamed_fit_runs_reduced_with_one_warn(void)
+{
+  reset_defaults();
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit"); /* legacy-fit */
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
+  assert(g_warns == 1 && g_infos == 0);
+  assert(strstr(g_last_log, "was renamed reduced") != NULL);
+  cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
+  monitor_options_apply_daemon_conf_kv("cpu_counter_mode", "fit"); /* legacy-fit */
+  assert(cpu_counter_mode == CPU_COUNTER_MODE_REDUCED);
+  assert(g_warns == 1);
+}
+
+/* Valid values set the key; an invalid one logs one WARN naming the key and gives the default,
+ * never the previous value. */
+static void test_pmu_contention_keys(void)
+{
+  static const char *const bad_window[] = {"0", "1001", "2.5", "999.5", "-3", "ten", ""};
+  static const char *const bad_threshold[] = {"0", "1.5", "-0.1", "abc", ""};
+  static const char *const bad_hold[] = {"0", "-5", "abc", ""};
+  size_t i;
+
+  reset_defaults();
+  assert(pmu_contention_window == 10 && pmu_contention_threshold == 0.9);
+  assert(pmu_contention_hold == 0.0);
+  monitor_options_apply_daemon_conf_kv("pmu_contention_window", "1000");
+  monitor_options_apply_daemon_conf_kv("pmu_contention_threshold", "1");
+  monitor_options_apply_daemon_conf_kv("pmu_contention_hold", "1200");
+  assert(pmu_contention_window == 1000 && pmu_contention_threshold == 1.0);
+  assert(pmu_contention_hold == 1200.0 && g_warns == 0 && g_infos == 0);
+  monitor_options_apply_daemon_conf_kv("pmu_contention_window", "1");
+  monitor_options_apply_daemon_conf_kv("pmu_contention_threshold", "0.75");
+  assert(pmu_contention_window == 1 && pmu_contention_threshold == 0.75);
+  for (i = 0; i < sizeof bad_window / sizeof bad_window[0]; i++) {
+    pmu_contention_window = 33;
+    g_warns = 0;
+    monitor_options_apply_daemon_conf_kv("pmu_contention_window", bad_window[i]);
+    assert(pmu_contention_window == PMU_CONTENTION_WINDOW_DEFAULT && g_warns == 1);
+    assert(strstr(g_last_log, "pmu_contention_window") != NULL);
+  }
+  for (i = 0; i < sizeof bad_threshold / sizeof bad_threshold[0]; i++) {
+    pmu_contention_threshold = 0.5;
+    g_warns = 0;
+    monitor_options_apply_daemon_conf_kv("pmu_contention_threshold", bad_threshold[i]);
+    assert(pmu_contention_threshold == PMU_CONTENTION_THRESHOLD_DEFAULT && g_warns == 1);
+    assert(strstr(g_last_log, "pmu_contention_threshold") != NULL);
+  }
+  for (i = 0; i < sizeof bad_hold / sizeof bad_hold[0]; i++) {
+    pmu_contention_hold = 900.0;
+    g_warns = 0;
+    monitor_options_apply_daemon_conf_kv("pmu_contention_hold", bad_hold[i]);
+    assert(pmu_contention_hold == 0.0 && g_warns == 1); /* 0: no explicit hold */
+    assert(strstr(g_last_log, "pmu_contention_hold") != NULL);
+  }
+  assert(g_infos == 0);
+  monitor_options_pmu_contention_conf_reset();
+  assert(pmu_contention_window == 10 && pmu_contention_threshold == 0.9);
+  assert(pmu_contention_hold == 0.0);
+}
+
+/* Effective hold: no line -> max(600, sample_freq_slow), silently; an explicit value below
+ * sample_freq_slow -> the same floor, flagged for one WARN; an explicit value at or above
+ * sample_freq_slow as given. */
+static void test_pmu_contention_effective_hold(void)
+{
+  int floored = -1;
+
+  assert(pmu_contention_effective_hold(0.0, 60.0, &floored) == 600.0 && floored == 0);
+  assert(pmu_contention_effective_hold(0.0, 900.0, &floored) == 900.0 && floored == 0);
+  assert(pmu_contention_effective_hold(30.0, 60.0, &floored) == 600.0 && floored == 1);
+  assert(pmu_contention_effective_hold(300.0, 900.0, &floored) == 900.0 && floored == 1);
+  assert(pmu_contention_effective_hold(300.0, 60.0, &floored) == 300.0 && floored == 0);
+  assert(pmu_contention_effective_hold(60.0, 60.0, &floored) == 60.0 && floored == 0);
+  assert(pmu_contention_effective_hold(1200.0, 600.0, NULL) == 1200.0);
 }
 
 /* The retired key only logs: at most one info (non-zero value) and one WARN (value 0) per
@@ -222,6 +306,9 @@ int main(void)
   test_trimmed_key_values_apply();
   test_empty_value_lines();
   test_cpu_counter_mode_values();
+  run_in_child(renamed_fit_runs_reduced_with_one_warn);
+  test_pmu_contention_keys();
+  test_pmu_contention_effective_hold();
   run_in_child(legacy_sentinels_on_logs_one_info);
   run_in_child(legacy_sentinels_off_logs_one_warn);
   printf("test_monitor_options_kv passed\n");

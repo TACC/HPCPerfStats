@@ -80,13 +80,13 @@ Deploy the analysis release with `METRICS_CONTRACT_VERSION` 12 together with the
 
 ### Core counters
 
-| Key or event                                                      | 3.0 archives                         | Current                                                                      |
-| ----------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------- |
-| Intel `fp_arith_inst_retired_*`                                   | `NOT_BUILT` (zeros before sentinels) | real counts (`0xc7`, umasks `0x01`-`0x80`) in `full`; `DISABLED` in `fit`    |
-| AMD `instr_retired`, `aperf`                                      | `NOT_BUILT`                          | generic instructions / cycles                                                |
-| `fp_ops_retired` (`E,W=64,U=FLOP`), Milan / Genoa / Turin         | absent                               | total retired SSE/AVX FLOPs                                                  |
-| `amd_fp_dp_ops` (`E,W=64,U=FLOP`), Turin                          | absent                               | DP FLOPs; single = `fp_ops_retired` - `amd_fp_dp_ops` (bf16 lands in single) |
-| `pmu_enabled_time` / `pmu_running_time` / `pmu_solo_running_time` | absent                               | sharing keys, same arithmetic as Grace                                       |
+| Key or event                                                      | 3.0 archives                         | Current                                                                       |
+| ----------------------------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------- |
+| Intel `fp_arith_inst_retired_*`                                   | `NOT_BUILT` (zeros before sentinels) | real counts (`0xc7`, umasks `0x01`-`0x80`) in `full`; `DISABLED` in `reduced` |
+| AMD `instr_retired`, `aperf`                                      | `NOT_BUILT`                          | generic instructions / cycles                                                 |
+| `fp_ops_retired` (`E,W=64,U=FLOP`), Milan / Genoa / Turin         | absent                               | total retired SSE/AVX FLOPs                                                   |
+| `amd_fp_dp_ops` (`E,W=64,U=FLOP`), Turin                          | absent                               | DP FLOPs; single = `fp_ops_retired` - `amd_fp_dp_ops` (bf16 lands in single)  |
+| `pmu_enabled_time` / `pmu_running_time` / `pmu_solo_running_time` | absent                               | sharing keys, same arithmetic as Grace                                        |
 
 - On AMD, `instr_retired_any`, `cycles_unhalted_core`, `cycles_unhalted_ref` and `mperf` are `NOT_PRESENT` in both.
 - 3.0 core counters were unscaled and re-armed every tick, so another PMU holder could zero or steal them and values read low under contention; current values are scaled estimates, never re-armed, and no fleet-wide factor is measured.
@@ -120,15 +120,26 @@ Current core and uncore data for those CPUs is in `host_cpu_hw` and the family-n
 
 ### Build markers
 
-- 3.0 capability slugs carry the token `likwid` and the flags `likwid_overlay` / `papi_hybrid`; current x86 builds carry `x86perf` with `configure.cpu_backend: "x86"` (for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent2-slowtier1`).
+- 3.0 capability slugs carry the token `likwid` and the flags `likwid_overlay` / `papi_hybrid`; current x86 builds carry `x86perf` with `configure.cpu_backend: "x86"` (for example `x86_64-ver3.1-hw-ib-nvgpu-intelgpu-lustre-beegfs-x86perf-sent3-slowtier1`).
 - Consumers treat x86 `host_cpu_hw` chains as bridgeable only with `x86perf`.
 - In the overhead harness, build-info `cpu_backend` `likwid` (3.0 x86) resolves like `x86` and `dcgm` (older aarch64) like `arm` (`measurement/lib/driver_map.py`).
 - The 3.0 LIKWID collectors themselves are recorded in [LIKWID migration](../../../docs/history/likwid-migration.md).
 
-## x86 core counter modes and catalog 2
+## Core counter modes and catalog 2
 
-Current daemons open the x86 core events of one `cpu_counter_mode` (`fit` or `full`, [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes)) and print `$cpu_counter_mode <effective> <requested>` after `$sentinels`.
+Current daemons open the core events of one `cpu_counter_mode` (`reduced` or `full`, [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes)) on x86 and on Grace, and print `$cpu_counter_mode <effective> <requested>` after `$sentinels`.
 Archives without that line come from daemons that opened every row event: the `full` set plus the retired events below.
+
+### CPU counter mode banner
+
+| Archive banner                                 | Read as                                                                                              |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `$cpu_counter_mode fit <requested>`            | `reduced`: the same event set under its older name (`<requested>` `fit` also means `reduced`)        |
+| `$cpu_counter_mode n/a <requested>` on aarch64 | Grace built before it had a mode: all nine core events open, as `full` today, no `-12` on Grace keys |
+| no `$cpu_counter_mode` line                    | every row event open (`full` plus the retired events below)                                          |
+
+A conf that still says `cpu_counter_mode fit` runs `reduced` with one warning.
+On Grace, `reduced` leaves out `arm_fp_dp_spec`, `arm_fp_sp_spec`, `arm_fp_hp_spec`, `arm_int8_ops` and `arm_int16_ops` (`-12`); archives with effective `n/a` or `full` hold real counts there.
 
 ### Retired core keys
 
@@ -153,8 +164,8 @@ The consumer takes Intel FLOPs from `fp_ops_retired` when it has positive sample
 
 ### `DISABLED` and the precision keys
 
-In `fit` the Intel `fp_arith_inst_retired_*` keys and Turin `amd_fp_dp_ops` carry `-12` (`DISABLED`); archives without `$cpu_counter_mode` hold real counts there.
-The consumer reports the FP64 / FP32 precision metrics of a job with any `fit` host as not collected, and never interpolates `-12` samples.
+In `reduced` (banner `fit` in older archives) the Intel `fp_arith_inst_retired_*` keys and Turin `amd_fp_dp_ops` carry `-12` (`DISABLED`); archives without `$cpu_counter_mode` hold real counts there.
+The consumer reports the FP64 / FP32 precision metrics of a job with any `reduced` host as not collected, and never interpolates `-12` samples.
 
 ### Zen3 / Zen4 FP32 summary line
 
@@ -175,8 +186,9 @@ Current daemons always print sentinels; a leftover `emit_value_sentinels` line l
 | -------------- | ---------- | --------------------------------------- |
 | `$sentinels 1` | `sent1`    | 1-11 (`NOT_UPDATED` .. `COUNTER_RESET`) |
 | `$sentinels 2` | `sent2`    | 1-12, adds `DISABLED`                   |
+| `$sentinels 3` | `sent3`    | 1-13, adds `PMU_CONTENDED`              |
 
-The catalog is append-only, so the current catalog decodes both versions; a version 1 archive never carries `-12`.
+The catalog is append-only, so the current catalog decodes every version; a version 1 archive never carries `-12`, and a version 1 or 2 archive never carries `-13`.
 
 ## GPU FLOP and peak keys
 

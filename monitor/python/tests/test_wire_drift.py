@@ -114,15 +114,24 @@ class HeaderDrift(unittest.TestCase):
     for n in names:
       self.assertIn("`$%s" % n, doc)
     h = reader.iter_records(
-      ["$x 1", "$build b", "$sentinels 2", "$cpu_counter_mode fit auto", "!t a"]
+      ["$x 1", "$build b", "$sentinels 3", "$cpu_counter_mode reduced auto", "!t a"]
     )
     hdr = next(h)
     self.assertEqual(
-      (hdr.program, hdr.build, hdr.sentinels_version), ("x", "b", 2)
+      (hdr.program, hdr.build, hdr.sentinels_version), ("x", "b", 3)
     )
     self.assertEqual(
-      (hdr.cpu_counter_mode, hdr.cpu_counter_mode_requested), ("fit", "auto")
+      (hdr.cpu_counter_mode, hdr.cpu_counter_mode_requested),
+      ("reduced", "auto"),
     )
+    # An archive from before the rename says fit; it reads as reduced, the raw text stays.
+    legacy = ["$x 1", "$sentinels 2", "$cpu_counter_mode fit fit", "!t a"]  # legacy-fit
+    old_mode = next(reader.iter_records(legacy))
+    self.assertEqual(
+      (old_mode.cpu_counter_mode, old_mode.cpu_counter_mode_requested),
+      ("reduced", "reduced"),
+    )
+    self.assertEqual(old_mode.properties["cpu_counter_mode"], "fit fit")  # legacy-fit
     old = next(reader.iter_records(["$x 1", "$sentinels 1", "!t a"]))
     self.assertIsNone(old.cpu_counter_mode)
     self.assertEqual(old.properties.get("cpu_counter_mode"), None)

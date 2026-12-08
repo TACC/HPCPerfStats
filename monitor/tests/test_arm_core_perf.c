@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "arm_core_perf.h"
+#include "monitor_log.h"
 #include "test_fake_perf.h"
 
 #define CORE_TYPE 8
@@ -27,6 +28,9 @@ static struct arm_core_perf_cfg cfg(void)
   c.midr_path = g_midr;
   c.cpuinfo_path = g_cpuinfo;
   c.open_fn = fake_perf_open;
+  c.mode = CPU_COUNTER_MODE_FULL; /* the nine-event set unless a test picks a mode */
+  c.tick_ns = 1000000LL;
+  c.contention.proc_root = g_dev; /* holder scan on the fake tree, never the host /proc */
   return c;
 }
 
@@ -391,6 +395,227 @@ static void test_unknown_midr_counts_only_cyc_ins(void)
   fake_perf_reset();
 }
 
+/* Grace cpu_counter_mode: cumulative samples per fake fd, one collect at a time. */
+static uint64_t g_cum[FAKE_PERF_MAX][3];
+static long long g_now_ns;
+
+static long long fake_clock(void)
+{
+  return g_now_ns;
+}
+
+/* One collect: every fd gains 1000 ns enabled and 100 counts; the cycle event (0x11) runs the
+ * whole time, the int8 / int16 events (0x80E3 / 0x80E7) @p int_run ns, the others @p gen_run. */
+static void push_collect(uint64_t gen_run, uint64_t int_run)
+{
+  int i;
+
+  for (i = 0; i < g_fake_perf_n; i++) {
+    uint64_t cfg_i = g_fake_perf_calls[i].config;
+
+    g_cum[i][0] += 100;
+    g_cum[i][1] += 1000;
+    g_cum[i][2] += cfg_i == 0x11 ? 1000 : (cfg_i == 0x80E3 || cfg_i == 0x80E7) ? int_run : gen_run;
+    fake_perf_push(i, g_cum[i][0], g_cum[i][1], g_cum[i][2]);
+  }
+}
+
+/* Neoverse V2 tree with the mux interval file; begin in @p mode on @p ncpus CPUs with window 2,
+ * hold 60 s on the fake clock, logs captured in @p log (may be NULL). */
+static int begin_mode(enum cpu_counter_mode mode, int ncpus, const char *mux, FILE *log)
+{
+  struct arm_core_perf_cfg c = cfg();
+  int rc;
+
+  make_tree("0x00000000410fd4f0\n");
+  if (mux != NULL)
+    fake_sysfs_write(g_root, "devices/armv8_pmuv3_0/perf_event_mux_interval_ms", mux);
+  fake_perf_reset();
+  memset(g_cum, 0, sizeof(g_cum));
+  g_now_ns = 0;
+  pmu_contention_rate_reset_for_test();
+  c.mode = mode;
+  c.contention.window = 2;
+  c.contention.hold_s = 60.0;
+  c.contention.clock_ns = fake_clock;
+  monitor_log_set_stream(log);
+  rc = arm_core_perf_begin(ncpus, &c);
+  monitor_log_set_stream(NULL);
+  return rc;
+}
+
+/* Lines of @p f containing @p needle; the last one (newline stripped) goes to @p last. */
+static int count_lines(FILE *f, const char *needle, char *last, size_t cap)
+{
+  char line[512];
+  int n = 0;
+
+  fflush(f);
+  rewind(f);
+  if (last != NULL)
+    last[0] = '\0';
+  while (fgets(line, sizeof(line), f) != NULL) {
+    if (strstr(line, needle) == NULL)
+      continue;
+    n++;
+    if (last != NULL) {
+      line[strcspn(line, "\n")] = '\0';
+      snprintf(last, cap, "%s", line);
+    }
+  }
+  return n;
+}
+
+/* Reduced opens cycles, instructions, FP_FIXED and FP_SCALE; the other five resolved events are
+ * not opened, read DISABLED and are not reported as unresolved; full opens all nine. One verdict
+ * line per begin. */
+static void test_mode_reduced_and_full_sets(void)
+{
+  static const uint64_t reduced_cfg[4] = {0x11, 0x08, 0x80C1, 0x80C0};
+  struct arm_core_counts m;
+  char line[512];
+  FILE *f = tmpfile();
+  int cpu, k, e;
+
+  assert(f != NULL);
+  assert(begin_mode(CPU_COUNTER_MODE_REDUCED, 2, "1\n", f) == 0);
+  assert(arm_core_perf_mode() == CPU_COUNTER_MODE_REDUCED);
+  assert(g_fake_perf_n == 2 * 4);
+  for (cpu = 0; cpu < 2; cpu++)
+    for (k = 0; k < 4; k++)
+      assert(fake_perf_find(0, reduced_cfg[k], cpu) >= 0);
+  for (k = 0; k < g_fake_perf_n; k++)
+    fake_perf_push(k, 0, 0, 0);
+  arm_core_perf_collect_cpu(1, &m);
+  for (e = 0; e < ARM_CORE_NEVENTS; e++) {
+    if (arm_core_event_in_reduced(e))
+      assert(m.have[e] && m.code[e] == STATS_SENTINEL_OK);
+    else
+      assert(!m.have[e] && m.code[e] == STATS_SENTINEL_DISABLED);
+  }
+  assert(count_lines(f, "not named in sysfs", NULL, 0) == 0);
+  assert(count_lines(f, "arm_core_perf: cpu_counter_mode=", line, sizeof(line)) == 1);
+  assert(strcmp(line, "arm_core_perf: cpu_counter_mode=reduced (requested reduced, interval 1 ms, "
+                      "default 1 ms), 3 general events, 6 counters: fits") == 0);
+  arm_core_perf_cleanup();
+  assert(arm_core_perf_mode() == CPU_COUNTER_MODE_AUTO);
+  fclose(f);
+
+  f = tmpfile();
+  assert(f != NULL);
+  assert(begin_mode(CPU_COUNTER_MODE_FULL, 1, NULL, f) == 0);
+  assert(arm_core_perf_mode() == CPU_COUNTER_MODE_FULL && g_fake_perf_n == ARM_CORE_NEVENTS);
+  assert(count_lines(f, "arm_core_perf: cpu_counter_mode=", line, sizeof(line)) == 1);
+  assert(strcmp(line, "arm_core_perf: cpu_counter_mode=full (requested full, interval unknown "
+                      "ms, default 1 ms), 8 general events, 6 counters: will rotate") == 0);
+  arm_core_perf_cleanup();
+  fclose(f);
+  fake_perf_reset();
+}
+
+/* Auto by the x86 rule on the armv8_pmuv3 PMU's own interval: full only above the default;
+ * unreadable -> reduced. An unknown core in reduced keeps its unresolved events NOT_PRESENT. */
+static void test_mode_auto_rule_and_unknown_core(void)
+{
+  struct arm_core_perf_cfg c;
+  struct arm_core_counts m;
+
+  make_tree("0x00000000410fd4f0\n");
+  c = cfg();
+  c.mode = CPU_COUNTER_MODE_AUTO;
+  assert(arm_core_perf_resolve_mode(&c) == CPU_COUNTER_MODE_REDUCED); /* no file */
+  fake_sysfs_write(g_root, "devices/armv8_pmuv3_0/perf_event_mux_interval_ms", "1\n");
+  assert(arm_core_perf_resolve_mode(&c) == CPU_COUNTER_MODE_REDUCED);
+  fake_sysfs_write(g_root, "devices/armv8_pmuv3_0/perf_event_mux_interval_ms", "10\n");
+  assert(arm_core_perf_resolve_mode(&c) == CPU_COUNTER_MODE_FULL);
+  c.tick_ns = 10000000LL; /* 10 ms tick: 10 ms is the default, not above it */
+  assert(arm_core_perf_resolve_mode(&c) == CPU_COUNTER_MODE_REDUCED);
+  c.mode = CPU_COUNTER_MODE_FULL;
+  assert(arm_core_perf_resolve_mode(&c) == CPU_COUNTER_MODE_FULL);
+  assert(arm_core_perf_resolve_mode(NULL) == CPU_COUNTER_MODE_REDUCED ||
+         arm_core_perf_resolve_mode(NULL) == CPU_COUNTER_MODE_FULL);
+
+  make_tree("0x00000000410fd400\n"); /* no table row: only cycles and instructions resolve */
+  fake_perf_reset();
+  c = cfg();
+  c.mode = CPU_COUNTER_MODE_REDUCED;
+  assert(arm_core_perf_begin(1, &c) == 0);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_NOT_PRESENT);
+  assert(m.code[ARM_CORE_FP_DP] == STATS_SENTINEL_NOT_PRESENT);
+  arm_core_perf_cleanup();
+  fake_perf_reset();
+}
+
+/* Reduced with an outside holder (general events at 25%): FP_FIXED / FP_SCALE PMU_CONTENDED from
+ * the first measured collect, instructions keep OK; recovery after the hold. Full with the same
+ * holder only reports ENTER. */
+static void test_contention_gates_flop_events(void)
+{
+  struct arm_core_counts m;
+  int i;
+
+  assert(begin_mode(CPU_COUNTER_MODE_REDUCED, 1, "1\n", NULL) == 0);
+  for (i = 0; i < g_fake_perf_n; i++)
+    fake_perf_push(i, 0, 0, 0);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(arm_core_perf_contention_tick() == PMU_CONTENTION_NONE);
+  push_collect(250, 250);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_PMU_CONTENDED);
+  assert(m.code[ARM_CORE_FP_SCALE] == STATS_SENTINEL_PMU_CONTENDED);
+  assert(m.code[ARM_CORE_INS] == STATS_SENTINEL_OK && m.code[ARM_CORE_CYC] == STATS_SENTINEL_OK);
+  assert(arm_core_perf_contention_tick() == PMU_CONTENTION_ENTER);
+  push_collect(1000, 1000);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_PMU_CONTENDED); /* inside the hold */
+  arm_core_perf_contention_tick();
+  g_now_ns = 61LL * 1000000000LL;
+  push_collect(1000, 1000);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_OK);
+  assert(arm_core_perf_contention_tick() == PMU_CONTENTION_LEAVE);
+  arm_core_perf_cleanup();
+
+  assert(begin_mode(CPU_COUNTER_MODE_FULL, 1, "1\n", NULL) == 0);
+  for (i = 0; i < g_fake_perf_n; i++)
+    fake_perf_push(i, 0, 0, 0);
+  arm_core_perf_collect_cpu(0, &m);
+  push_collect(200, 200);
+  arm_core_perf_collect_cpu(0, &m);
+  assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_OK);
+  assert(arm_core_perf_contention_tick() == PMU_CONTENTION_ENTER);
+  arm_core_perf_cleanup();
+  fake_perf_reset();
+}
+
+/* Self-rotation on a quiet Vista node (full: two int events at 66%, six at 77%, solo 0.75) and
+ * reduced at 100% are no contention: no ENTER, no PMU_CONTENDED. */
+static void test_self_rotation_uneven_shares_no_warn(void)
+{
+  struct arm_core_counts m;
+  int i, round;
+
+  for (round = 0; round < 2; round++) {
+    assert(begin_mode(round == 0 ? CPU_COUNTER_MODE_FULL : CPU_COUNTER_MODE_REDUCED, 1, "1\n",
+                      NULL) == 0);
+    for (i = 0; i < g_fake_perf_n; i++)
+      fake_perf_push(i, 0, 0, 0);
+    arm_core_perf_collect_cpu(0, &m);
+    for (i = 0; i < 20; i++) {
+      if (round == 0)
+        push_collect(770, 660);
+      else
+        push_collect(1000, 1000);
+      arm_core_perf_collect_cpu(0, &m);
+      assert(m.code[ARM_CORE_FP_FIXED] == STATS_SENTINEL_OK);
+      assert(arm_core_perf_contention_tick() == PMU_CONTENTION_NONE);
+    }
+    arm_core_perf_cleanup();
+  }
+  fake_perf_reset();
+}
+
 static void test_begin_fails_soft(void)
 {
   struct arm_core_perf_cfg c;
@@ -434,6 +659,10 @@ int main(void)
   test_sharing_unknown_midr_no_solo();
   test_sharing_no_enabled_time_publishes_nothing();
   test_unknown_midr_counts_only_cyc_ins();
+  test_mode_reduced_and_full_sets();
+  test_mode_auto_rule_and_unknown_core();
+  test_contention_gates_flop_events();
+  test_self_rotation_uneven_shares_no_warn();
   test_begin_fails_soft();
   fake_sysfs_rm(g_root);
   printf("test_arm_core_perf passed\n");

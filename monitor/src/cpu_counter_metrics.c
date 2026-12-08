@@ -21,6 +21,18 @@
 #endif
 #include "cpu_counter_metrics.h"
 
+/* The contention settings in force (monitor_daemon conf keys, hold after its floor). */
+static struct pmu_contention_cfg contention_cfg(void)
+{
+  struct pmu_contention_cfg cc;
+
+  memset(&cc, 0, sizeof(cc));
+  cc.window = pmu_contention_window;
+  cc.threshold = pmu_contention_threshold;
+  cc.hold_s = pmu_contention_hold_effective;
+  return cc;
+}
+
 #ifdef MONITOR_CPU_BACKEND_ARM
 /*
  * `arm` backend (aarch64 / Grace): util from /proc/stat jiffies over the daemon's own collect
@@ -147,6 +159,8 @@ static int arm_backend_alloc(int ncpus)
 
 static int arm_backend_begin(struct stats_type *type)
 {
+  struct arm_core_perf_cfg cfg;
+
   if (g_arm_ready)
     return 0;
   arm_backend_cleanup();
@@ -157,7 +171,10 @@ static int arm_backend_begin(struct stats_type *type)
     return 0;
   }
   /* Fail-soft: without core counters the type keeps /proc/stat util and util x freq cycles. */
-  if (arm_core_perf_begin(nr_cpus, NULL) != 0)
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.mode = cpu_counter_mode;
+  cfg.contention = contention_cfg();
+  if (arm_core_perf_begin(nr_cpus, &cfg) != 0)
     TRACE("arm core perf unavailable; /proc/stat util only\n");
   g_arm_ready = 1;
   type->st_enabled = 1;
@@ -223,15 +240,16 @@ static void x86_collect_cpu(struct stats *stats, int i, int is_amd)
 }
 #endif
 
-/* Hands the stats header banner the effective cpu_counter_mode (n/a unless the x86 reader
+/* Hands the stats header banner the effective cpu_counter_mode (n/a unless the core reader
  * resolved one) and the configured one. */
 static void set_banner_mode(void)
 {
-  enum cpu_counter_mode eff = CPU_COUNTER_MODE_AUTO;
-
-#ifndef MONITOR_CPU_BACKEND_ARM
-  eff = x86_core_perf_mode();
+#ifdef MONITOR_CPU_BACKEND_ARM
+  enum cpu_counter_mode eff = arm_core_perf_mode();
+#else
+  enum cpu_counter_mode eff = x86_core_perf_mode();
 #endif
+
   stats_format_set_cpu_counter_mode(eff == CPU_COUNTER_MODE_AUTO ? "n/a"
                                                                  : cpu_counter_mode_name(eff),
                                     cpu_counter_mode_name(cpu_counter_mode));
@@ -247,6 +265,7 @@ static int cpu_counter_metrics_begin(struct stats_type *type)
   struct x86_core_perf_cfg cfg = {
       .mode = cpu_counter_mode,
       .gp_counters = n_pmcs > 0 ? (unsigned int)n_pmcs : 0,
+      .contention = contention_cfg(),
   };
 
   (void)type;
@@ -284,6 +303,7 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
     memcpy(g_arm_jifs_prev, g_arm_jifs_cur, (size_t)g_arm_ncpus * sizeof(*g_arm_jifs_prev));
     g_arm_stat_seeded = 1;
   }
+  arm_core_perf_contention_tick();
 #else
   int is_amd = amd_processor_is_epyc(processor);
 
@@ -297,6 +317,7 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
       continue;
     x86_collect_cpu(stats, i, is_amd);
   }
+  x86_core_perf_contention_tick();
 #endif
 }
 

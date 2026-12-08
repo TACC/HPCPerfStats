@@ -1,5 +1,6 @@
-/* Shared direct perf_event helpers for the aarch64 readers (arm_core_perf,
- * arm_imc SCF and dmc/imc). Portable C: builds and unit-tests on every host.
+/* Shared direct perf_event helpers for the core, uncore and RAPL readers of both backends
+ * (x86_core_perf, x86_uncore_perf, x86_rapl, arm_core_perf, arm_imc SCF and dmc/imc). Portable C:
+ * builds and unit-tests on every host.
  *
  * Every counter is opened with PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING
  * and read as {value, time_enabled, time_running}, so kernel multiplexing (Grace: nvidia-powerd
@@ -43,6 +44,21 @@ int perf_attr_from_sysfs(const char *pmu_dir, const char *event, struct perf_eve
 
 /** First CPU of a sysfs cpulist such as "72" or "0-3,8"; -1 when missing or unparsable. */
 int perf_cpumask_first(const char *path);
+
+/** A sysfs / procfs file holding one non-negative decimal ("1\n"): the value, or -1 when the file
+ * is unreadable or holds anything else. */
+long perf_read_uint_file(const char *path);
+
+/** A core PMU's counter rotation interval and the kernel default (one timer tick, at least 1 ms),
+ * in ms; -1 when unknown. */
+struct perf_mux {
+  long interval_ms;
+  long default_ms;
+};
+
+/** Reads `<pmu_dir>/perf_event_mux_interval_ms` (below 1 = unknown) and the timer tick: @p tick_ns
+ * 0 = clock_getres(CLOCK_MONOTONIC_COARSE), < 0 unknown, > 0 that tick (tests). */
+struct perf_mux perf_read_mux(const char *pmu_dir, long long tick_ns);
 
 /** Time deltas of one sample in ns (D6 sharing keys): how long the event was enabled and how
  * long it actually ran on a counter. Both 0 when the sample seeded or re-seeded. */

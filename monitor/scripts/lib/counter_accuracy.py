@@ -189,6 +189,7 @@ def read_snapshot(shm_dir, powercap_root=None):
         return None
     mode = next((ln.split()[1] for ln in schema_text.splitlines()
                  if len(ln.split()) == 3 and ln.split()[0] == "$cpu_counter_mode"), None)
+    mode = {"fit": "reduced"}.get(mode, mode)  # legacy-fit: archived banner value
     schema = parse_schema(schema_text)
     ts, rows = parse_sample(fast, schema)
     if ts is None:
@@ -356,7 +357,7 @@ def _weighted(a, b, weights):
 
 def _intel_flops(a, b, name, precision, oracle_flops):
     """fp_ops_retired (FLOPs of every width and precision) vs the GEMM. Outside cpu_counter_mode
-    fit the lane-weighted sum of the per-width keys must match that total; a daemon that has no
+    reduced the lane-weighted sum of the per-width keys must match that total; a daemon that has no
     Intel total (key absent, NOT_PRESENT or NOT_BUILT) is judged on the lanes alone."""
     rows = b["rows"].get("host_cpu_hw", {}).values()
     if all(r.get("fp_ops_retired") in (None, -NOT_PRESENT, -NOT_BUILT) for r in rows):
@@ -372,7 +373,7 @@ def _intel_flops(a, b, name, precision, oracle_flops):
     r = _ratio_result(name, "flops", total, oracle_flops,
                       "daemon %.4g FLOPs (fp_ops_retired weighted total) / GEMM %.4g"
                       % (total, oracle_flops))
-    if b.get("mode") == "fit" or not total:
+    if b.get("mode") == "reduced" or not total:
         return r
     lanes, lane_problem = _weighted(a, b, dict(INTEL_FP_WEIGHTS["dp"], **INTEL_FP_WEIGHTS["sp"]))
     if lane_problem:
@@ -411,7 +412,7 @@ def check_flops(a, b, precision, oracle_flops, arch_class):
     total, problem = sum_delta(a, b, "host_cpu_hw", "fp_ops_retired")
     dp, dp_problem = sum_delta(a, b, "host_cpu_hw", "amd_fp_dp_ops")
     if dp_problem:
-        why = ("amd_fp_dp_ops DISABLED by cpu_counter_mode fit" if b.get("mode") == "fit"
+        why = ("amd_fp_dp_ops DISABLED by cpu_counter_mode reduced" if b.get("mode") == "reduced"
                else "no precision split before Zen5")
         flops, how = total, "fp_ops_retired total (%s)" % why
     elif precision == "dp":

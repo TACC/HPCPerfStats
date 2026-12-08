@@ -58,15 +58,16 @@ Never edit the tracked `src/hpcperfstats.conf` or `hpcperfstats.spec` on a build
 
 The keys a site sets:
 
-| Key                               | Default                | Meaning                                                                 |
-| --------------------------------- | ---------------------- | ----------------------------------------------------------------------- |
-| `server`, `port`                  | `localhost`, `5672`    | RabbitMQ host and TCP port the daemon publishes to                      |
-| `queue`                           | `default`              | Queue name, one per cluster                                             |
-| `user`, `password`                | `guest`                | Broker account                                                          |
-| `sample_freq`, `sample_freq_slow` | `30`, `600`            | Fast-tier and full-sample intervals in seconds                          |
-| `send_freq`                       | `300`                  | Publish interval in seconds                                             |
-| `jobid_file`                      | `/var/run/stats_jobid` | Job id file the scheduler prolog writes (ignored by shared-node builds) |
-| `cpu_counter_mode`                | `auto`                 | x86 core PMU event set: `auto`, `fit` or `full` (see below)             |
+| Key                                                                        | Default                      | Meaning                                                                                                                                          |
+| -------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `server`, `port`                                                           | `localhost`, `5672`          | RabbitMQ host and TCP port the daemon publishes to                                                                                               |
+| `queue`                                                                    | `default`                    | Queue name, one per cluster                                                                                                                      |
+| `user`, `password`                                                         | `guest`                      | Broker account                                                                                                                                   |
+| `sample_freq`, `sample_freq_slow`                                          | `30`, `600`                  | Fast-tier and full-sample intervals in seconds                                                                                                   |
+| `send_freq`                                                                | `300`                        | Publish interval in seconds                                                                                                                      |
+| `jobid_file`                                                               | `/var/run/stats_jobid`       | Job id file the scheduler prolog writes (ignored by shared-node builds)                                                                          |
+| `cpu_counter_mode`                                                         | `auto` (aarch64 RPM: `full`) | Core PMU event set: `auto`, `reduced` or `full` (see below)                                                                                      |
+| `pmu_contention_window`, `pmu_contention_threshold`, `pmu_contention_hold` | `10`, `0.9`, `600`           | Counter contention verdict: collects, fraction of solo, seconds ([x86 counters](../explanation/x86-counters-and-roofline.md#counter-contention)) |
 
 `src/hpcperfstats.conf` lists every key the daemon reads, with a comment on each.
 
@@ -81,17 +82,21 @@ The script prints key names only, never values.
 
 ### Choose the CPU counter mode
 
-`cpu_counter_mode` decides which Intel / AMD core PMU events `host_cpu_hw` opens; Grace (aarch64) ignores it.
-The daemon reads it at start and on SIGHUP; a missing line or any value other than `auto`, `fit` or `full` means `auto` (an invalid value also logs one warning).
+`cpu_counter_mode` decides which core PMU events `host_cpu_hw` opens, on Intel / AMD and on Grace.
+The daemon reads it at start and on SIGHUP; a missing line or any value other than `auto`, `reduced` or `full` means `auto` (an invalid value also logs one warning).
 
-| Mode   | Pro                                                                                                                 | Con                                                                                                                                                                                                                                                          |
-| ------ | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fit`  | The events fit the CPU's free counters, so the kernel never rotates them: no rotation interrupts, every count exact | FP work is total FLOPs only (`fp_ops_retired`): no FP64 / FP32 split and no Intel vector-width counts. Those keys emit `-12` (`DISABLED`). CPUs with fewer counters still rotate, with a startup warning (Intel SKX / CLX with Hyper-Threading on, some VMs) |
-| `full` | Every event the monitor knows, including the FP64 / FP32 split for the CPU precision metrics                        | On Intel (NMI watchdog on, the default) and on Zen5 the events outnumber the counters. The kernel then rotates them on every CPU at the mux interval, and the counts become scaled estimates. Zen3 / Zen4 have no split, so `full` equals `fit` there        |
-| `auto` | No site decision needed                                                                                             | Picks `full` only when the site raised `/sys/bus/event_source/devices/cpu/perf_event_mux_interval_ms` above the kernel default (one timer tick, 1 ms on RHEL x86), else `fit`. A raised interval still rotates in `full`, only less often                    |
+| Mode      | Pro                                                                                                                 | Con                                                                                                                                                                                                                                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reduced` | The events fit the CPU's free counters, so the kernel never rotates them: no rotation interrupts, every count exact | FP work is total FLOPs only (`fp_ops_retired` on x86, `arm_est_flops` on Grace): no FP64 / FP32 split, no Intel vector-width counts and no Grace FP16 / INT8 / INT16 counts. Those keys emit `-12` (`DISABLED`). CPUs with fewer counters still rotate, with a startup warning (Intel with Hyper-Threading on, some VMs) |
+| `full`    | Every event the monitor knows, including the FP64 / FP32 split for the CPU precision metrics                        | On Intel (NMI watchdog on, the default), on Zen5 and on Grace the events outnumber the counters. The kernel then rotates them on every CPU at the mux interval, and the counts become scaled estimates. Zen3 / Zen4 have no split, so `full` equals `reduced` there                                                      |
+| `auto`    | No site decision needed                                                                                             | Picks `full` only when the site raised the core PMU's `perf_event_mux_interval_ms` (`/sys/bus/event_source/devices/cpu/` on x86, `armv8_pmuv3_*/` on Grace) above the kernel default (one timer tick, 1 ms on RHEL), else `reduced`. A raised interval still rotates in `full`, only less often                          |
+
+The aarch64 RPM installs the conf with `cpu_counter_mode full`, so Grace nodes keep all nine core events unless the site conf says otherwise.
+On aarch64 a removed line or `auto` runs `reduced` at the stock interval; only that explicit `full` line keeps the nine events.
+A site that wants the FLOP keys withheld while another program holds the counters (GB200 nodes with `nvidia-powerd`, for example) sets `cpu_counter_mode reduced` in its site conf.
 
 Rotation at the 1 ms default interval costs 0.4-1.6 cores of interrupt time per x86 node (`src/hpcperfstats.conf`).
-The journal line `x86_core_perf: cpu_counter_mode=...` at startup shows the resolved mode, the interval and whether the events fit; [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes) lists the events per mode.
+The journal line `x86_core_perf: cpu_counter_mode=...` (Grace: `arm_core_perf: cpu_counter_mode=...`) at startup shows the resolved mode, the interval and whether the events fit; [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes) lists the events per mode and explains the contention WARN.
 
 ### What the spec installs
 

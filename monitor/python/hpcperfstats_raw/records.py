@@ -25,11 +25,14 @@ class Header:
             from builds older than the slug.
         sentinels_version: ``$sentinels`` catalog version, or None for an archive
             from before sentinels (then no ``-<n>`` tokens appear).
-        cpu_counter_mode: Effective x86 core counter mode from
-            ``$cpu_counter_mode <effective> <requested>`` (``fit``, ``full``, or ``n/a``
-            when no x86 reader resolved one), or None for older archives.
+        cpu_counter_mode: Effective core counter mode from
+            ``$cpu_counter_mode <effective> <requested>`` (``reduced``, ``full``, or
+            ``n/a`` when no core reader resolved one), or None for older archives.
+            The legacy-fit value ``fit`` of older archives reads as ``reduced``
+            (``wire.CPU_COUNTER_MODE_ALIASES``).
         cpu_counter_mode_requested: The configured ``cpu_counter_mode`` (``auto``,
-            ``fit`` or ``full``), or None for older archives.
+            ``reduced`` or ``full``; legacy-fit ``fit`` reads as ``reduced``), or None for
+            older archives.
         properties: Every ``$`` line as ``name -> rest of line``, including any
             property this library does not interpret.
         schemas: ``type -> TypeSchema`` from the ``!`` lines, in emit order.
