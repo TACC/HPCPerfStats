@@ -1,7 +1,7 @@
 ---
 paths:
   - "hpcperfstats/**"
-  - "scripts/**"
+  - "/scripts/**"
   - "services-conf/**"
 ---
 # Logic Change Checklist

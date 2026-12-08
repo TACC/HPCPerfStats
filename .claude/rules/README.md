@@ -11,7 +11,7 @@ An index of the rule tree for people: what lives where, how a rule loads, and ho
 - `.claude/rules/<name>.md` - container rules (everything outside `monitor/`).
 - `.claude/rules/monitor/<name>.md` - monitor rules, with `paths:` under `monitor/**`.
 - `.claude/rules/shared/<name>.md` - general laws for both stacks, always-on; the `monitor` agent (`.claude/agents/monitor.md`, started without `CLAUDE.md` or any always-on rule) must Read them before its first edit.
-- Container rule globs stop at `monitor/` and monitor rule globs stay inside it: one agent per stack (`workspace-guardrails.md`), enforced by `hook_gate.py` `stack_decision`.
+- Container rule globs stop at `monitor/` and monitor rule globs stay inside it: one agent per stack (`workspace-guardrails.md`), enforced by `hook_gate.py` `stack_decision`. Claude Code matches a glob without a leading `/` at any depth, so a container glob whose first segment also exists under `monitor/` (`scripts/`, `tests/`, `docs/`, root files) starts with `/` (`/scripts/**`); the hook anchors every glob anyway. `hpcperfstats/tests/test_claude_hooks_rule_globs.py` fails when a rule glob reaches the other stack's files.
 - `.claude/skills/<name>/SKILL.md` - procedures and catalogs that load on demand.
 - Authoritative path: edit the rule files in `.claude/rules/` and `.claude/rules/monitor/` directly; each rule exists once.
 - Hooks live in `.claude/hooks/` and are wired in `.claude/settings.json`; both are read from the checkout, so there is no copy step.

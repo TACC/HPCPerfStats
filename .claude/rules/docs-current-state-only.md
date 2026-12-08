@@ -1,11 +1,11 @@
 ---
 paths:
-  - "{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
+  - "/{.claude,.github,.plans,.unlazy,.unlazy-retired,.vale,docs,hpcperfstats,hpcperfstats-tools,scripts,services-conf,test_runs,tests}/**/README.md"
   - "/README.md"
-  - "docs/explanation/**"
-  - "docs/how-to/**"
+  - "/docs/explanation/**"
+  - "/docs/how-to/**"
   - "docs/index.md"
-  - "docs/reference/**"
+  - "/docs/reference/**"
   - "docs/tutorials/**"
   - "hpcperfstats/tests/test_core_docs_drift_guard.py"
 ---

@@ -25,10 +25,10 @@ paths:
   - "hpcperfstats/listend.py"
   - "hpcperfstats/tests/test_listend_db_ingest.py"
   - "hpcperfstats/tests/test_sync_timedb_sample_ingest.py"
-  - "scripts/**/*.{py,yaml,yml,conf}"
+  - "/scripts/**/*.{py,yaml,yml,conf}"
   - "services-conf/**/*.{py,yaml,yml,conf}"
   - "test_runs/**/*.{py,yaml,yml,conf}"
-  - "tests/**/*.{py,yaml,yml,conf}"
+  - "/tests/**/*.{py,yaml,yml,conf}"
 ---
 
 # Runtime Resource And Metrics Safety

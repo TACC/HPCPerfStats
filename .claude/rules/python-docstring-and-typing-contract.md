@@ -9,8 +9,8 @@ paths:
   - "hpcperfstats/dbload/lib/sync_timedb_queue_orchestrator.py"
   - "hpcperfstats/tests/test_sync_timedb_architecture_contract.py"
   - "hpcperfstats/tests/test_sync_timedb_queue_orchestrator.py"
-  - "scripts/**/**/*.py"
-  - "scripts/**/*.py"
+  - "/scripts/**/**/*.py"
+  - "/scripts/**/*.py"
   - "services-conf/**/**/*.py"
   - "services-conf/**/*.py"
 ---

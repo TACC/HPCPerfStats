@@ -5,7 +5,7 @@ paths:
   - "hpcperfstats/**/**/*.py"
   - "hpcperfstats/**/*.py"
   - "hpcperfstats/site/frontend/**"
-  - "scripts/**/**/*.py"
+  - "/scripts/**/**/*.py"
   - "services-conf/**"
 ---
 # Refactor And Deduplication Priorities
