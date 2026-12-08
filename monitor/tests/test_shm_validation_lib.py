@@ -2909,7 +2909,7 @@ class FaultInjectSitesTests(unittest.TestCase):
             ("intel", "full"): ("perf_open:fp_128b_double!16",
                                 ["fp_ops_retired", "fp_arith_inst_retired_128b_packed_double"]),
             ("amd", "fit"): ("perf_open:amd_flops!16", ["fp_ops_retired"]),
-            ("amd", "full"): ("perf_open:amd_flops!16", ["fp_ops_retired"]),
+            ("amd", "full"): ("perf_open:amd_flops!16", ["fp_ops_retired", "amd_fp_dp_ops"]),
         }
         with tempfile.TemporaryDirectory() as td:
             for (vendor, mode), (spec, keys) in want.items():
@@ -2965,6 +2965,38 @@ class FaultInjectSitesTests(unittest.TestCase):
         errors = self._flop_check(["7 -5", "8 900", "9 -5", "10 -5"])
         self.assertEqual(errors, ["FAIL fault_inject perf_open:amd_flops!16: host_cpu_hw/0 fp_ops_retired "
                                   "carried a value (900) while the fault held (a partial sum)"])
+
+    def _amd_full_check(self, baseline: str, row: str) -> list[str]:
+        """check() errors for the AMD full plan over one host_cpu_hw row held for the whole run;
+        the host_ps loadavg point (READ_FAILED in cycles 1-3) gives the run its fault window."""
+        import fault_inject_check as fic
+
+        keys = ["cycles_unhalted_core,E", "instr_retired,E", "fp_ops_retired,E", "amd_fp_dp_ops,E"]
+        manifest = {"enable_slow_tier": False,
+                    "types": {"host_ps": {"schema_keys": ["load_1"]}, "host_cpu_hw": {"schema_keys": keys}}}
+        with tempfile.TemporaryDirectory() as td:
+            cap = Path(td)
+            plan = fic.build_plan({"configure": {"cpu_backend": "x86"}}, manifest, ticks=3,
+                                  sys_root=cap, vendor="amd", mode="full")
+            (cap / "schema").write_text("$sentinels 2\n$cpu_counter_mode full full\n$hostname h1\n"
+                                        f"!host_ps load_1\n!host_cpu_hw {' '.join(keys)}\n")
+            (cap / "baseline.full").write_text(f"1.0 j1 h1\nhost_ps - 1\nhost_cpu_hw 0 {baseline}\n")
+            for i in range(fic.capture_count(plan)):
+                load = f"-{fic.READ_FAILED}" if 1 <= i <= 3 else "1"
+                (cap / f"t{i}.full").write_text(f"{100 + 30 * i}.0 j1 h1\nhost_ps - {load}\n"
+                                                f"host_cpu_hw 0 {row}\n")
+            return fic.check(plan, manifest, cap, sample_freq=30.0)[1]
+
+    def test_amd_flop_fault_covers_the_dp_key_only_where_its_events_open(self) -> None:
+        """The daemon matches the amd_flops fault by substring, so on Zen5 full it also fails
+        amd_flops_dp_pd / _sd, and the PMU_BUSY on amd_fp_dp_ops belongs to the planned fault.
+        Zen3/4 full has no DP events (NOT_PRESENT throughout) and still passes; an unplanned key
+        going PMU_BUSY still fails."""
+        self.assertEqual(self._amd_full_check("5 6 7 8", "9 -5 -5 -5"), [])  # Zen5
+        self.assertEqual(self._amd_full_check("5 6 7 -2", "9 -5 -5 -2"), [])  # Zen3 / Zen4
+        self.assertEqual(self._amd_full_check("5 6 7 8", "-5 -5 -5 -5"),
+                         ["FAIL fault_inject: host_cpu_hw/0 cycles_unhalted_core changed to PMU_BUSY"
+                          " outside the injected points"] * 5)
 
     def test_ci_list_matches_makefile(self) -> None:
         import io

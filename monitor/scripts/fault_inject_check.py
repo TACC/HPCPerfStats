@@ -93,10 +93,11 @@ _NOT_REACHED_HINT = {"dcgm_fetch": "NVML+GPM serves the GPUs and DCGM never fetc
 # A mad_query fault reaches the switch query's keys (ib_mad.c), the only MAD query on host_ib.
 _IB_MAD_KEYS = ["sw_rx_bytes", "sw_rx_packets", "sw_tx_bytes", "sw_tx_packets"]
 
-# x86_core_perf event whose open failure must turn fp_ops_retired PMU_BUSY, and the per-width key
-# the same event feeds in full.
+# x86_core_perf event whose open failure must turn fp_ops_retired PMU_BUSY, and the key the fault
+# also reaches in full: Intel the event's per-width key; AMD amd_fp_dp_ops, since the fault matches
+# by substring and fails amd_flops_dp_pd / _sd too (Zen5 only; Zen3/4 read NOT_PRESENT there).
 _X86_FLOP_FAULT = {"intel": ("fp_128b_double", "fp_arith_inst_retired_128b_packed_double"),
-                   "amd": ("amd_flops", None)}
+                   "amd": ("amd_flops", "amd_fp_dp_ops")}
 
 # Collector types whose failure sites live in each source file (the site registry names files).
 _FILE_TYPES = {
