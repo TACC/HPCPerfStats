@@ -39,6 +39,8 @@ Attributes:
     gated ``sync_timedb_mem_telemetry`` census lines.
   APPEND_FILL_SKIP_BUDGET: Max impossible append claims (missing path /
     unresolved daily tar) ACK-dropped per fill tick before yielding.
+  APPEND_RESTORE_SLOTS: Max in-flight append batches whose daily tar must
+    be restored from its sealed copy (``restore_bytes_estimate > 0``).
   _APPEND_DAY_LISTS: Process-local calendar-day deques of claimed append
     jobs (coordinator only; job-store LIST remains durable SoT).
   SHUTDOWN_DRAIN_TIMEOUT_S: Bounded wall clock for the cooperative drain.
@@ -265,6 +267,8 @@ INGEST_FILL_BLOCK_LOG_INTERVAL_S = 60.0
 # Same bound for append fill: missing/unresolved identities are ACK-dropped
 # (not requeued) so a deep LIST of gone paths cannot livelock MainThread.
 APPEND_FILL_SKIP_BUDGET = 8
+# DE-44: parallel multi-TB sealed-day restores held every append writer.
+APPEND_RESTORE_SLOTS = 1
 _APPEND_DAY_LISTS = AppendDayClaimLists()
 _TOTAL_INGESTED = 0
 _TOTAL_COMPLETED = 0
@@ -5113,6 +5117,7 @@ _MEM_TELEM_RUNTIME: dict[str, Any] = {
   "append_inflight_n": 0,
   "append_writers_cap": 0,
   "append_parked_n": 0,
+  "append_restoring_n": 0,
   "day_close_inflight_n": 0,
   "hot_used": 0,
   "catch_used": 0,
@@ -5263,7 +5268,8 @@ def note_mem_telem_runtime(**kwargs: Any) -> None:
 
   Args:
     **kwargs: Keys among ``submitted``, ``append_inflight_n``,
-      ``append_writers_cap``, ``append_parked_n``, ``day_close_inflight_n``,
+      ``append_writers_cap``, ``append_parked_n``, ``append_restoring_n``,
+      ``day_close_inflight_n``,
       ``hot_used``, ``catch_used``, ``fill_block``, ``inflight_sizes``.
 
   Returns:
@@ -5380,22 +5386,29 @@ def format_append_writers_census_token() -> str:
   Return the census token for local append writers and parked claims.
 
   Returns:
-    str: ``append_writers=N/cap parked=M`` from the latest append-coordinator
-    snapshot (zeros until that loop publishes).
+    str: ``append_writers=N/cap parked=M restoring=R`` from the latest
+    append-coordinator snapshot (zeros until that loop publishes); ``R`` is
+    the in-flight batches whose daily tar still needs its sealed-day restore
+    (at most ``APPEND_RESTORE_SLOTS``).
 
   Examples:
     >>> note_mem_telem_runtime(
     ...   append_inflight_n=0,
     ...   append_writers_cap=0,
     ...   append_parked_n=0,
+    ...   append_restoring_n=0,
     ... )
     >>> format_append_writers_census_token()
-    'append_writers=0/0 parked=0'
+    'append_writers=0/0 parked=0 restoring=0'
   """
   writers_n = int(_MEM_TELEM_RUNTIME.get("append_inflight_n") or 0)
   writers_cap = int(_MEM_TELEM_RUNTIME.get("append_writers_cap") or 0)
   parked_n = int(_MEM_TELEM_RUNTIME.get("append_parked_n") or 0)
-  return f"append_writers={writers_n}/{writers_cap} parked={parked_n}"
+  restoring_n = int(_MEM_TELEM_RUNTIME.get("append_restoring_n") or 0)
+  return (
+    f"append_writers={writers_n}/{writers_cap} parked={parked_n}"
+    f" restoring={restoring_n}"
+  )
 
 
 def _release_ingest_inflight_size(
@@ -6695,7 +6708,11 @@ def _try_submit_pending_append_days(
   process is sealing stays parked until the seal ends, and a batch is
   submitted only when its new bytes plus any restore of a sealed day keep
   the hard reserve (a restore never runs under pressure); the rest stay
-  parked.
+  parked. Batches whose tar needs no sealed-day restore go first; a restore
+  batch submits only when every such batch of this pass got a writer and
+  fewer than ``APPEND_RESTORE_SLOTS`` in-flight batches need one (DE-44), so
+  a multi-day restore never holds every writer. A restore batch whose worker
+  then finds nothing to add still holds the slot until it drains.
 
   Args:
     client (Any): Job store used to requeue popped claims on submit fail.
@@ -6704,7 +6721,7 @@ def _try_submit_pending_append_days(
     claims (dict[str, Any]): Daily tar -> claim list for drain ACK.
     archive_pool (Any): Archive thread pool.
     tgz_archive_dir (str): Daily archive directory.
-    batch_size (int): Max paths per ``tar -T`` job.
+    batch_size (int): Max paths per clone-append job.
     allow_partial (bool): Submit leftover paths when the job-store LIST is
       empty. A short day also submits when its in-memory append remainder
       is at or under ``batch_size``, its ingest remainder is 0, parked
@@ -6736,9 +6753,8 @@ def _try_submit_pending_append_days(
   submitted = 0
   if allowed_day is _SELECT_APPEND_DAY_HERE:
     allowed_day = _select_append_day(tgz_archive_dir)
+  ready: list[tuple[bool, str, str, int]] = []
   for day in _APPEND_DAY_LISTS.day_keys():
-    if len(inflight) >= cap:
-      break
     pending_n = _APPEND_DAY_LISTS.peek_len(day)
     if pending_n <= 0 or not (
       allowed_day is space.ALL_DAYS
@@ -6757,15 +6773,25 @@ def _try_submit_pending_append_days(
     )
     if not allow_partial and pending_n < batch_size and not tail_ok:
       continue
-    first = _APPEND_DAY_LISTS.peek_first(day)
-    identity = getattr(first, "identity", "") if first is not None else ""
+    identity = getattr(_APPEND_DAY_LISTS.peek_first(day), "identity", "")
     tar_path = daily_tar_path_for_stats_path(identity, tgz_archive_dir)
     # A sealing tar holds its write lock for hours: the batch would wait the
     # 60 s read lock and soft-requeue on a loop, so it stays parked (lease
     # kept, no attempt bump) until the seal ends.
     if not tar_path or tar_path in inflight or tar_seal_in_progress(tar_path):
       continue
-    take = min(batch_size, pending_n)
+    restore = space.restore_bytes_estimate(tar_path) > 0
+    ready.append((restore, day, tar_path, min(batch_size, pending_n)))
+  # DE-44: batches that need no sealed-day restore go first (claim order kept
+  # within each group); a restore batch waits, parked, while one of them is
+  # still unsubmitted or a restore slot is taken.
+  restoring = sum(space.restore_bytes_estimate(t) > 0 for t in inflight)
+  plain_left = sum(not r[0] for r in ready)
+  for restore, day, tar_path, take in sorted(ready, key=lambda r: r[0]):
+    if len(inflight) >= cap:
+      break
+    if restore and (plain_left or restoring >= APPEND_RESTORE_SLOTS):
+      continue
     need = _append_batch_need(day, tar_path, take)
     if need is None:
       continue
@@ -6792,6 +6818,8 @@ def _try_submit_pending_append_days(
     inflight[tar_path] = async_res
     claims[tar_path] = batch_claims
     submitted += 1
+    restoring += restore
+    plain_left -= not restore
   return submitted
 
 
@@ -8452,6 +8480,9 @@ def _append_coordinator_loop(
         append_inflight_n=len(append_inflight),
         append_writers_cap=int(append_cap),
         append_parked_n=parked_n,
+        append_restoring_n=sum(
+          space.restore_bytes_estimate(t) > 0 for t in append_inflight
+        ),
       )
       now = time.monotonic()
       if now - last_reap >= max(poll_s, 5.0):

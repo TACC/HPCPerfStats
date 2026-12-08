@@ -4961,6 +4961,103 @@ def test_append_fill_holds_tail_while_discover_busy_or_ingest_remains(
   assert qo._APPEND_DAY_LISTS.peek_len("2026-06-03") == 1
 
 
+_SEALED_DAYS = ("2026-11-07", "2026-11-08", "2026-11-20", "2026-11-21")
+_OPEN_DAYS = ("2026-11-30", "2026-12-01", "2026-12-02")
+
+
+def _park_restore_and_open_days(monkeypatch, tmp_path):
+  """Park sealed-only days (no ``.tar``) first, then open-tar days (DE-44)."""
+  reset_append_day_lists()
+  for day in _SEALED_DAYS:
+    (tmp_path / f"{day}.tar.zst").write_bytes(b"z" * 64)
+  for day in _OPEN_DAYS:
+    (tmp_path / f"{day}.tar").write_bytes(b"t" * 10240)
+  for day in _SEALED_DAYS + _OPEN_DAYS:
+    qo._APPEND_DAY_LISTS.add(day, _append_fill_claim(f"/raw/{day}/a"))
+  monkeypatch.setattr(
+    qo,
+    "daily_tar_path_for_stats_path",
+    lambda p, d: f"{d}/{p.split('/')[2]}.tar",
+  )
+  monkeypatch.setattr(qo, "_discover_bg_is_busy", lambda: False)
+  monkeypatch.setattr(qo, "_append_batch_need", lambda *_a: 0)
+  submitted: list[str] = []
+
+  class _Pool:
+    def apply_async(self, _fn, args):
+      submitted.append(os.path.basename(args[0][0])[:10])
+      return object()
+
+  def submit(inflight, cap=4):
+    return qo._try_submit_pending_append_days(
+      client=SyncTimedbJobStore(""),
+      cap=cap,
+      inflight=inflight,
+      claims={},
+      archive_pool=_Pool(),
+      tgz_archive_dir=str(tmp_path),
+      batch_size=1,
+      allow_partial=True,
+      allowed_day=qo.space.ALL_DAYS,
+    )
+
+  return submit, submitted
+
+
+def test_append_dispatch_runs_one_sealed_day_restore_at_a_time(
+  monkeypatch, tmp_path
+):
+  """Four sealed-day restores never take every writer (DE-44).
+
+  hpcperfstats02 2026-12-07: four sealed-only days claimed first restored
+  ~3 TB each for 25 h on all four append writers; open-tar appends parked.
+  """
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  assert submit({}) == 4
+  assert submitted == [*_OPEN_DAYS, "2026-11-07"]
+  for day in _SEALED_DAYS[1:]:
+    assert qo._APPEND_DAY_LISTS.peek_len(day) == 1
+
+
+def test_append_dispatch_orders_no_restore_days_before_restore_days(
+  monkeypatch, tmp_path
+):
+  """With fewer writers than days, open-tar days go first, in claim order."""
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  assert submit({}, cap=2) == 2
+  assert submitted == list(_OPEN_DAYS[:2])
+
+
+def test_append_restore_waits_while_a_no_restore_batch_is_unsubmitted(
+  monkeypatch, tmp_path
+):
+  """A no-restore batch the space gate refused still wins the free writer."""
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  monkeypatch.setattr(
+    qo,
+    "_append_batch_need",
+    lambda day, *_a: None if day == "2026-12-02" else 0,
+  )
+  assert submit({}) == 2
+  assert submitted == list(_OPEN_DAYS[:2])
+  assert qo._APPEND_DAY_LISTS.peek_len("2026-11-07") == 1
+
+
+def test_append_restore_slot_frees_when_the_restore_batch_drains(
+  monkeypatch, tmp_path
+):
+  """A parked restore day submits once the running restore batch is gone."""
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  inflight: dict = {}
+  submit(inflight)
+  for day in _OPEN_DAYS:
+    inflight.pop(str(tmp_path / f"{day}.tar"))
+  assert submit(inflight) == 0  # 2026-11-07 still restoring
+  inflight.pop(str(tmp_path / "2026-11-07.tar"))
+  assert submit(inflight) == 1
+  assert submitted[-1] == "2026-11-08"
+
+
 def test_drain_append_soft_requeue_requeues_without_ack(monkeypatch):
   """Restore soft_requeue must requeue append without ACK."""
   from hpcperfstats.dbload.sync_timedb import ArchiveAppendOutcome
@@ -5659,20 +5756,23 @@ def test_append_census_includes_writers_and_parked():
     append_inflight_n=4,
     append_writers_cap=4,
     append_parked_n=26,
+    append_restoring_n=1,
   )
   try:
     token = qo.format_append_writers_census_token()
-    assert token == "append_writers=4/4 parked=26"
+    assert token == "append_writers=4/4 parked=26 restoring=1"
     census_src = inspect.getsource(qo._reconstruct_coordinator_loop)
     assert "format_append_writers_census_token()" in census_src
     append_src = inspect.getsource(qo._append_coordinator_loop)
     assert "append_parked_n=" in append_src
     assert "append_writers_cap=" in append_src
+    assert "append_restoring_n=" in append_src
   finally:
     qo.note_mem_telem_runtime(
       append_inflight_n=0,
       append_writers_cap=0,
       append_parked_n=0,
+      append_restoring_n=0,
     )
 
 

@@ -441,6 +441,7 @@ SIGNATURES: tuple[Signature, ...] = (
     ),
     _SUMMARY,
   ),
+  *tokens("CENSUS", ("append_writers", "parked", "restoring"), _SUMMARY),
   *tokens(
     "STATUS",
     ("ingest_hot", "ingest_catchup", "oldest_day", "oldest_age_s"),

@@ -87,6 +87,14 @@ hpcperfstats01 2026-11-26: 09-28, 09-30, 10-02..10-05, 10-17 and 10-24 each held
 
 `_repair_truncated_daily_tar_via_extract_recreate` recreated with `-C <dir> .`, which wrote every member as `./hpcperfstats/...`, a likely source of the DE-36 spelling.
 
+### DE-44
+
+- hpcperfstats02 2026-12-07 18:04 CST boot (image `30000d90`, `sync_archive_pool_processes` 4): append batches for the sealed-only days 11-07, 11-08, 11-20 and 11-21 began full `.tar.zst` restores at 18:07-18:08 (`daily_tar_restore begin reason=missing_tar caller=decompress_compressed_to_tar`) and were still running 25 h later, each output 750-790 GB of about 3 TB.
+- They held every writer (`append_writers=4/4 parked=754`); no open-tar append finished after the first hour, the append queue grew 4207 -> 6915, and open-tar days tagged `delete_deferred=reseal_pending` (DE-42) could not reseal.
+- The archive device nvme1n2 was 100% busy at about 270 MB/s read + 76 MB/s write with 30-74 ms per I/O, shared by the four restores (about 8.5 MB/s each, zstd mostly waiting) and two seals; the pipeline cgroup sat at `memory.max` (192 GiB, 30 GB dirty).
+- The boot scratch sweep at the previous restart removed the four partial `.tar.decomp.tmp` files (687-785 GB), so each restart began those restores again.
+- Operator decision 2026-12-08: at most one append batch restores at a time; batches with no restore go first; ingest first, space-freeing work next, appends after, sealed-day late-raw restores last.
+
 ## Phase 1 RCA notes and re-verification (2026-10-26, code at 40e9850b+)
 
 | Item | Finding | Status |
