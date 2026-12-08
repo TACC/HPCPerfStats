@@ -11,6 +11,7 @@ from datetime import timezone as dt_timezone
 from django.utils import timezone as django_timezone
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.analysis.metrics.lib.columnar.job_table import open_job_table
 from hpcperfstats.analysis.metrics.lib.metrics import (
     expected_job_metric_row_count,
     job_metrics_catalog_entries,
@@ -37,17 +38,25 @@ from .constants import (
     PIPELINE_E2E_HOST_SHORT,
     PIPELINE_E2E_JID,
     PIPELINE_E2E_USERNAME,
+    PIPELINE_E2E_GRACE_REDUCED_JOB,
     PIPELINE_E2E_X86_FIT_JOB,
     PIPELINE_E2E_X86_JOBS,
+    PIPELINE_E2E_X86_REDUCED_JOB,
 )
 from .monitor_payloads import (
+    GRACE_E2E_DISABLED_KEYS,
+    GRACE_E2E_NOT_COLLECTED,
+    GRACE_E2E_REDUCED_EXPECTED,
     PMU_SHARING_E2E_OUTSIDE_PCT,
     PMU_SHARING_E2E_RUNNING_PCT,
     X86_E2E_AMD_EXPECTED,
+    X86_E2E_CONTENDED,
     X86_E2E_DISABLED,
     X86_E2E_INTEL_EXPECTED,
     X86_E2E_INTEL_FIT_EXPECTED,
     X86_E2E_INTEL_FP_LANES,
+    X86_E2E_PMU_CONTENDED,
+    pipeline_e2e_grace_publish_bodies,
     pipeline_e2e_publish_bodies_multihost,
     pipeline_e2e_x86_publish_bodies,
 )
@@ -316,18 +325,14 @@ def test_sentinel_values_ingest_end_to_end():
   assert ("host_cpu", "user", -2, 2, 2) in runs
 
 
-@pytest.mark.django_db(transaction=True)
-def test_fit_mode_capture_stores_disabled_and_keeps_total_flops():
-  """An Intel ``cpu_counter_mode fit`` capture end to end.
+def _run_single_host_job(job, bodies_for):
+  """Publish one host's capture in its own job, ingest it and run metrics.
 
-  The banner carries ``$sentinels 2`` and ``$cpu_counter_mode fit auto``; the
-  eight per-width FP_ARITH keys are DISABLED (-12) and ``fp_ops_retired``
-  carries the lane-weighted total. host_data keeps -12 with no delta / arc on
-  every sample, the precision metrics are not collected (researcher reason,
-  -12 code), and ``avg_flops`` comes from ``fp_ops_retired``.
+  ``bodies_for(fqdn, jid, epoch_samples)`` returns the AMQP bodies. Returns
+  the host FQDN, the sample count and the job's metric rows by name.
   """
   _require_pipeline_e2e()
-  jid, short = PIPELINE_E2E_X86_FIT_JOB
+  jid, short = job
   fqdn = "{}.{}".format(short, cfg.get_host_name_ext().strip().lstrip("."))
   for model in (metrics_data, job_plot_artifact):
     model.objects.filter(jid_id=jid).delete()
@@ -351,42 +356,39 @@ def test_fit_mode_capture_stores_disabled_and_keeps_total_flops():
       nhosts=1,
       ncores=2,
   )
+  # Enough in-window samples that the contended sample and the one after it
+  # (gaps in a reduced capture) leave the fold above its coverage floor.
   epoch_samples = [
       (start_job + timedelta(minutes=m)).timestamp()
-      for m in (0, 40, 95, 115)
+      for m in (0, 20, 40, 60, 80, 95, 115)
   ] + [(end_job + timedelta(minutes=10)).timestamp()]
-  _publish_and_ingest(
-      pipeline_e2e_x86_publish_bodies(
-          fqdn=fqdn,
-          jid=jid,
-          vendor="intel",
-          epoch_samples=epoch_samples,
-          mode="fit",
-      )
-  )
+  _publish_and_ingest(bodies_for(fqdn, jid, epoch_samples))
   day = django_timezone.localtime(end_job).date().isoformat()
   update_metrics_main([sys.argv[0], day, day], sleep_after=False)
+  rows = {r.metric: r for r in metrics_data.objects.filter(jid_id=jid)}
+  return fqdn, len(epoch_samples), rows
 
-  lanes = [key for key, _lanes in X86_E2E_INTEL_FP_LANES]
-  lane_rows = list(
-      host_data.objects.filter(host=fqdn, type="host_cpu_hw", event__in=lanes)
+
+def _assert_disabled_keys(fqdn, events, n_samples):
+  """-12 with no delta / arc on every sample, and a -12 side run per key."""
+  rows = list(
+      host_data.objects.filter(host=fqdn, type="host_cpu_hw", event__in=events)
   )
-  assert len(lane_rows) == len(lanes) * len(epoch_samples)
+  assert len(rows) == len(events) * n_samples
   assert all(
       r.value == X86_E2E_DISABLED and r.delta is None and r.arc is None
-      for r in lane_rows
-  ), [(r.event, r.time, r.value, r.delta, r.arc) for r in lane_rows]
+      for r in rows
+  ), [(r.event, r.time, r.value, r.delta, r.arc) for r in rows]
   runs = {
       (r.event, r.code)
       for r in host_sentinel_summary.objects.filter(host=fqdn, type="host_cpu_hw")
   }
-  assert {(lane, X86_E2E_DISABLED) for lane in lanes} <= runs
-  assert host_data.objects.filter(
-      host=fqdn, type="host_cpu_hw", event="fp_ops_retired", value__gt=0,
-  ).exists()
+  assert {(ev, X86_E2E_DISABLED) for ev in events} <= runs
 
-  rows = {r.metric: r for r in metrics_data.objects.filter(jid_id=jid)}
-  for metric in ("avg_flops64b", "avg_flops32b"):
+
+def _assert_not_collected(rows, metrics):
+  """The researcher-visible -12 reason alone, with the staff mode note."""
+  for metric in metrics:
     row = rows[metric]
     assert row.value is None, (metric, row.value)
     assert row.no_data_reason == (
@@ -396,8 +398,116 @@ def test_fit_mode_capture_stores_disabled_and_keeps_total_flops():
         f"{DISABLED_REASON}: 1/1 hosts not collected"
     )
     assert row.no_data_codes == {"codes": {"-12": 1}}, row.no_data_codes
-  for metric, want in X86_E2E_INTEL_FIT_EXPECTED.items():
+
+
+def _assert_expected(jid, rows, expected):
+  """Each expected metric within 1 % of its synthetic value."""
+  for metric, want in expected.items():
     got = rows[metric].value
     assert got is not None and abs(float(got) - want) <= 0.01 * abs(want), (
         f"{jid} {metric}: expected ~{want:.3f}, got {got!r}"
     )
+
+
+def _assert_contended_run(fqdn, event):
+  """Ingest marked the PMU_CONTENDED run of one of the two CPUs."""
+  runs = {
+      (r.event, r.code, r.device_count, r.total_devices)
+      for r in host_sentinel_summary.objects.filter(host=fqdn, type="host_cpu_hw")
+  }
+  assert (event, X86_E2E_PMU_CONTENDED, 1, 2) in runs, runs
+
+
+def _assert_summary_flops_gap(jid, event):
+  """The Summary per-sample FLOP sum leaves out the contended samples.
+
+  Read from the job's table (host_data plus its host_sentinel_summary
+  runs): the sample under the -13 run and the one after it are missing,
+  never the other CPU's lower sum, and every measured sample reads the
+  same two-CPU rate.
+  """
+  table = open_job_table(jid)
+  agg = table.get_aggregate("host_cpu_hw", "arc", [event], fill=False)
+  start = job_data.objects.get(jid=jid).start_time
+  gaps = {
+      int((start + timedelta(minutes=m)).timestamp() * 1_000_000)
+      for m in (40, 60)
+  }
+  times = set(agg.time_us.tolist())
+  assert not gaps & times, sorted(times)
+  measured = [v for v in agg.sum_val.tolist() if v > 0]
+  assert measured and max(measured) <= 1.01 * min(measured), measured
+
+
+@pytest.mark.django_db(transaction=True)
+def test_fit_mode_capture_stores_disabled_and_keeps_total_flops():
+  """An archived Intel ``cpu_counter_mode fit`` capture end to end.
+
+  The banner carries ``$sentinels 2`` and ``$cpu_counter_mode fit auto`` (an
+  old monitor; ``fit`` is ``reduced``); the eight per-width FP_ARITH keys
+  are DISABLED (-12) and ``fp_ops_retired`` carries the lane-weighted total.
+  host_data keeps -12 with no delta / arc on every sample, the precision
+  metrics are not collected (researcher reason, -12 code), and ``avg_flops``
+  comes from ``fp_ops_retired``.
+  """
+  jid = PIPELINE_E2E_X86_FIT_JOB[0]
+  fqdn, n, rows = _run_single_host_job(
+      PIPELINE_E2E_X86_FIT_JOB,
+      lambda fqdn, jid, ep: pipeline_e2e_x86_publish_bodies(
+          fqdn=fqdn, jid=jid, vendor="intel", epoch_samples=ep, mode="fit"
+      ),
+  )
+  _assert_disabled_keys(fqdn, [key for key, _l in X86_E2E_INTEL_FP_LANES], n)
+  assert host_data.objects.filter(
+      host=fqdn, type="host_cpu_hw", event="fp_ops_retired", value__gt=0,
+  ).exists()
+  _assert_not_collected(rows, ("avg_flops64b", "avg_flops32b"))
+  _assert_expected(jid, rows, X86_E2E_INTEL_FIT_EXPECTED)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_reduced_mode_capture_with_contended_cpu_keeps_total_flops():
+  """An Intel ``cpu_counter_mode reduced`` capture with PMU_CONTENDED.
+
+  ``$sentinels 3``, ``$cpu_counter_mode reduced auto``; one of the two CPUs
+  publishes -13 for ``fp_ops_retired`` on one sample. Ingest keeps the
+  other CPU's rate in the collapsed row and marks the -13 run; the metric
+  fold treats that sample and the next as gaps, so ``avg_flops`` is the
+  full rate (no dip) and the precision metrics read the -12 reason.
+  """
+  jid = PIPELINE_E2E_X86_REDUCED_JOB[0]
+  fqdn, n, rows = _run_single_host_job(
+      PIPELINE_E2E_X86_REDUCED_JOB,
+      lambda fqdn, jid, ep: pipeline_e2e_x86_publish_bodies(
+          fqdn=fqdn, jid=jid, vendor="intel", epoch_samples=ep, mode="reduced"
+      ),
+  )
+  _assert_disabled_keys(fqdn, [key for key, _l in X86_E2E_INTEL_FP_LANES], n)
+  _assert_contended_run(fqdn, "fp_ops_retired")
+  _assert_not_collected(rows, ("avg_flops64b", "avg_flops32b"))
+  _assert_expected(jid, rows, X86_E2E_INTEL_FIT_EXPECTED)
+  _assert_summary_flops_gap(jid, "fp_ops_retired")
+  assert rows["avg_flops"].no_data_codes["transient"] == {
+      str(X86_E2E_PMU_CONTENDED): 2 * len(X86_E2E_CONTENDED)
+  }, rows["avg_flops"].no_data_codes
+
+
+@pytest.mark.django_db(transaction=True)
+def test_grace_reduced_capture_disables_precision_and_keeps_flops():
+  """A Grace ``cpu_counter_mode reduced`` capture end to end.
+
+  The five precision / int keys store -12 and read "not collected";
+  ``arm_est_flops`` is the FLOP source and a -13 CPU sample is a gap.
+  """
+  jid = PIPELINE_E2E_GRACE_REDUCED_JOB[0]
+  fqdn, n, rows = _run_single_host_job(
+      PIPELINE_E2E_GRACE_REDUCED_JOB,
+      lambda fqdn, jid, ep: pipeline_e2e_grace_publish_bodies(
+          fqdn=fqdn, jid=jid, epoch_samples=ep
+      ),
+  )
+  _assert_disabled_keys(fqdn, list(GRACE_E2E_DISABLED_KEYS), n)
+  _assert_contended_run(fqdn, "arm_est_flops")
+  _assert_not_collected(rows, GRACE_E2E_NOT_COLLECTED)
+  _assert_expected(jid, rows, GRACE_E2E_REDUCED_EXPECTED)
+  _assert_summary_flops_gap(jid, "arm_est_flops")

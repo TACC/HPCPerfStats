@@ -255,7 +255,7 @@ _SUMMARY_SINGLE_SPECS = [
   (
     "host_opa",
     "arc",
-    ["PortXmitWait", "SwPortCongestion"],
+    ["port_xmit_wait", "sw_port_congestion"],
     "opa_wait_cong",
     1.0,
     "OPA wait+cong [#/s]",
@@ -263,7 +263,7 @@ _SUMMARY_SINGLE_SPECS = [
   (
     "host_opa",
     "arc",
-    ["PortRcvFECN", "PortRcvBECN"],
+    ["port_rcv_fecn", "port_rcv_becn"],
     "opa_ecn",
     1.0,
     "OPA ECN [#/s]",
@@ -568,7 +568,8 @@ _SUMMARY_TENSOR_SPLIT_METRICS = (
 # Weighted tries list ``(event, weight)`` pairs: lowercase Intel FP_ARITH
 # instruction counts times lanes, and Zen5 single precision as total FLOPs
 # minus double-precision FLOPs, which requires a measured ``amd_fp_dp_ops``
-# (Zen3 / Zen4 never program it and ``cpu_counter_mode fit`` disables it).
+# (Zen3 / Zen4 never program it and ``cpu_counter_mode reduced`` disables
+# it).
 _SUMMARY_FIRST_WIN_SPECS = (
   {
     "name": "cpu_flops",
@@ -789,9 +790,9 @@ def _iter_hardware_error_event_specs() -> Iterator[tuple[str, str, str]]:
   for ev in _NET_SUMMARY_ERROR_EVENTS:
     yield ("net", ev, f"Eth {ev} [#/s]")
   yield (
-    "opa",
-    "PortErrorCounterSummary",
-    "OPA PortErrorCounterSummary [#/s]",
+    "host_opa",
+    "port_error_counter_summary",
+    "OPA port_error_counter_summary [#/s]",
   )
 
 

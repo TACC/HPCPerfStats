@@ -59,7 +59,7 @@ $uptime 1
 !lustre_llite {llite}
 !host_ib port_xmit_data,E port_rcv_data,E port_xmit_packets,E port_rcv_packets,E
 !host_lnet tx_bytes,E,U=B rx_bytes,E,U=B
-!host_opa PortXmitData,E PortRcvData,E PortXmitPkts,E PortRcvPkts,E PortXmitWait,E SwPortCongestion,E PortRcvFECN,E PortRcvBECN,E
+!host_opa port_xmit_data,E port_rcv_data,E port_xmit_pkts,E port_rcv_pkts,E port_xmit_wait,E sw_port_congestion,E port_rcv_fecn,E port_rcv_becn,E
 !host_nfs read_ops,E write_ops,E
 !nvidia_gpu gpu_util,E tensor_active,E tensor_imma_active,E tensor_hmma_active,E tensor_dfma_active,E fp16_active,E fp32_active,E fp64_active,E integer_active,E tensor_dmma_active,E gpu_mem_bw_bytes_rate,E power_usage,E gpu_io_link_total_bytes,E clocks_event_reasons,E gpu_count,E gpu_mem_util,E,R=S gpu_mem_used_mb,E,R=S
 !amd_gpu gpu_util,E tensor_active,E gpu_mem_bw_bytes_rate,E power_usage,E gpu_count,E
@@ -338,6 +338,10 @@ def pipeline_e2e_publish_bodies_multihost(
 # emits it.
 X86_E2E_NOT_PRESENT = -2
 X86_E2E_DISABLED = -12
+X86_E2E_PMU_CONTENDED = -13
+# ``reduced`` payloads: sample index -> CPUs whose FLOP key is PMU_CONTENDED
+# (another program held their counters for that interval).
+X86_E2E_CONTENDED = {2: ("1",)}
 X86_E2E_CPUS = ("0", "1")
 X86_E2E_HBM_ROWS = ("hbm0", "hbm1")
 X86_E2E_SOCKETS = ("0", "1")
@@ -382,8 +386,9 @@ _X86_INTEL_CPU_RATES = {
     "fp_arith_inst_retired_512b_packed_single": 5.0e7,
     **_X86_PMU_RATES,
 }
-# Intel in ``cpu_counter_mode fit``: the per-width keys store DISABLED and
-# ``fp_ops_retired`` carries the lane-weighted total of the same lane rates.
+# Intel in ``cpu_counter_mode reduced`` (archived banners say ``fit``): the
+# per-width keys store DISABLED and ``fp_ops_retired`` carries the
+# lane-weighted total of the same lane rates.
 _X86_INTEL_FIT_CPU_RATES = {
     **_X86_INTEL_CPU_RATES,
     **dict.fromkeys(
@@ -439,7 +444,9 @@ X86_E2E_INTEL_EXPECTED = {
     "avg_pmu_outside_pct": PMU_SHARING_E2E_OUTSIDE_PCT,
     "max_node_power_est_w": X86_E2E_PKG_W_PER_SOCKET * len(X86_E2E_SOCKETS),
 }
-# The fit host measures the same FLOP total; precision has no value.
+# The reduced host measures the same FLOP total; precision has no value. A
+# contended interval (and the one after it) is a gap, so with constant rates
+# the total is unchanged.
 X86_E2E_INTEL_FIT_EXPECTED = {
     "avg_flops": X86_E2E_INTEL_EXPECTED["avg_flops"],
     "avg_pmu_running_pct": PMU_SHARING_E2E_RUNNING_PCT,
@@ -462,7 +469,8 @@ def x86_schema_header(fqdn: str, vendor: str, mode: str | None = None) -> str:
   """``$`` block of a direct-perf x86 host (``vendor`` is intel or amd).
 
   A ``mode`` adds the ``$sentinels`` and ``$cpu_counter_mode`` banner lines a
-  current daemon prints (``mode`` resolved from ``auto``).
+  daemon prints (``mode`` resolved from ``auto``): ``reduced`` / ``full`` with
+  catalog 3, or ``fit`` with catalog 2 as an archived capture has it.
   """
   cpu_hw = " ".join(f"{key},{flags}" for key, flags in _X86_HOST_CPU_HW_SCHEMA)
   if vendor == "intel":
@@ -474,9 +482,10 @@ def x86_schema_header(fqdn: str, vendor: str, mode: str | None = None) -> str:
     )
   else:
     typed = "!amd_x86_rapl pkg_energy,E,W=32,U=mJ\n"
+  sent = 2 if mode == "fit" else 3
   banner = (
-      "$build x86_64-ver3.1-hw-ib-x86perf-sent2-full\n$sentinels 2\n"
-      f"$cpu_counter_mode {mode} auto\n"
+      f"$build x86_64-ver3.1-hw-ib-x86perf-sent{sent}-full\n"
+      f"$sentinels {sent}\n$cpu_counter_mode {mode} auto\n"
       if mode
       else "$build x86_64-ver3.1-hw-ib-x86perf-full\n"
   )
@@ -505,18 +514,27 @@ def x86_stats_snapshot(
     fqdn: str,
     vendor: str,
     mode: str | None = None,
+    contended_cpus: tuple[str, ...] = (),
 ) -> str:
-  """One sample of an x86 host ``seconds`` after its first sample."""
+  """One sample of an x86 host ``seconds`` after its first sample.
+
+  ``contended_cpus`` publish PMU_CONTENDED for ``fp_ops_retired``.
+  """
   if vendor != "intel":
     cpu_rates = _X86_AMD_CPU_RATES
-  elif mode == "fit":
+  elif mode in ("fit", "reduced"):
     cpu_rates = _X86_INTEL_FIT_CPU_RATES
   else:
     cpu_rates = _X86_INTEL_CPU_RATES
   lines = [f"{epoch:.6f} {jid} {fqdn}\n"]
   for cpu in X86_E2E_CPUS:
+    rates = (
+        {**cpu_rates, "fp_ops_retired": X86_E2E_PMU_CONTENDED}
+        if cpu in contended_cpus
+        else cpu_rates
+    )
     vals = (
-        _counter(cpu_rates.get(key), seconds)
+        _counter(rates.get(key), seconds)
         for key, _flags in _X86_HOST_CPU_HW_SCHEMA
     )
     lines.append(f"host_cpu_hw {cpu} {' '.join(map(str, vals))}\n")
@@ -549,16 +567,99 @@ def pipeline_e2e_x86_publish_bodies(
 ) -> list[str]:
   """Schema, samples and rotate ``$`` block of one x86 host in its own job.
 
-  ``mode`` is the resolved ``cpu_counter_mode`` (``fit`` / ``full``) of a
-  current daemon; None keeps the pre-counter-mode banner.
+  ``mode`` is the resolved ``cpu_counter_mode`` (``reduced`` / ``full``, or
+  an archived ``fit``) of a daemon; None keeps the pre-counter-mode banner.
+  ``reduced`` adds the PMU_CONTENDED samples of ``X86_E2E_CONTENDED``.
   """
   header = x86_schema_header(fqdn, vendor, mode)
+  contended = X86_E2E_CONTENDED if mode == "reduced" else {}
   t0 = epoch_samples[0]
   return [
       header,
       *(
-          x86_stats_snapshot(ep, ep - t0, jid, fqdn, vendor, mode)
-          for ep in epoch_samples
+          x86_stats_snapshot(
+              ep, ep - t0, jid, fqdn, vendor, mode, contended.get(i, ())
+          )
+          for i, ep in enumerate(epoch_samples)
       ),
       header,
   ]
+
+
+# Grace host in ``cpu_counter_mode reduced``: ``arm_est_flops`` is measured,
+# the five precision / int keys store DISABLED, and the CPUs of
+# ``X86_E2E_CONTENDED`` publish PMU_CONTENDED for ``arm_est_flops``.
+GRACE_E2E_CPUS = ("0", "1")
+GRACE_E2E_DISABLED_KEYS = (
+    "arm_fp_dp_spec",
+    "arm_fp_sp_spec",
+    "arm_fp_hp_spec",
+    "arm_int8_ops",
+    "arm_int16_ops",
+)
+_GRACE_HOST_CPU_HW_SCHEMA = (
+    ("arm_est_flops", "E,W=64,U=FLOP"),
+    ("arm_fp_dp_spec", "E,W=64"),
+    ("arm_fp_sp_spec", "E,W=64"),
+    ("arm_fp_hp_spec", "E,W=64"),
+    ("arm_int8_ops", "E,W=48"),
+    ("arm_int16_ops", "E,W=48"),
+    ("pmu_enabled_time", "E,W=64,U=ns"),
+    ("pmu_running_time", "E,W=64,U=ns"),
+    ("pmu_solo_running_time", "E,W=64,U=ns"),
+)
+_GRACE_REDUCED_CPU_RATES = {
+    "arm_est_flops": 3.0e9,
+    **dict.fromkeys(GRACE_E2E_DISABLED_KEYS, X86_E2E_DISABLED),
+    **_X86_PMU_RATES,
+}
+GRACE_E2E_REDUCED_EXPECTED = {
+    "avg_flops": _GRACE_REDUCED_CPU_RATES["arm_est_flops"]
+    * len(GRACE_E2E_CPUS)
+    * 1e-9,
+}
+GRACE_E2E_NOT_COLLECTED = (
+    "avg_fp64_instr",
+    "avg_fp32_instr",
+    "avg_fp16_instr",
+    "avg_arm_int8_ops",
+    "avg_arm_int16_ops",
+)
+
+
+def grace_schema_header(fqdn: str) -> str:
+  """``$`` block of a Grace host whose monitor runs ``reduced``."""
+  cpu_hw = " ".join(
+      f"{key},{flags}" for key, flags in _GRACE_HOST_CPU_HW_SCHEMA
+  )
+  return (
+      f"$hpcperfstats 3.1\n$hostname {fqdn}\n"
+      "$uname Linux aarch64 6.8.0 test\n$uptime 1\n"
+      "$build aarch64-ver3.1-hw-ib-sent3-full\n$sentinels 3\n"
+      f"$cpu_counter_mode reduced auto\n!host_cpu_hw {cpu_hw}\n"
+  )
+
+
+def pipeline_e2e_grace_publish_bodies(
+    *, fqdn: str, jid: str, epoch_samples: list[float]
+) -> list[str]:
+  """Schema, samples and rotate ``$`` block of one Grace ``reduced`` host."""
+  header = grace_schema_header(fqdn)
+  t0 = epoch_samples[0]
+  bodies = [header]
+  for i, ep in enumerate(epoch_samples):
+    lines = [f"{ep:.6f} {jid} {fqdn}\n"]
+    for cpu in GRACE_E2E_CPUS:
+      rates = (
+          {**_GRACE_REDUCED_CPU_RATES, "arm_est_flops": X86_E2E_PMU_CONTENDED}
+          if cpu in X86_E2E_CONTENDED.get(i, ())
+          else _GRACE_REDUCED_CPU_RATES
+      )
+      vals = (
+          _counter(rates.get(key), ep - t0)
+          for key, _flags in _GRACE_HOST_CPU_HW_SCHEMA
+      )
+      lines.append(f"host_cpu_hw {cpu} {' '.join(map(str, vals))}\n")
+    bodies.append("".join(lines))
+  bodies.append(header)
+  return bodies

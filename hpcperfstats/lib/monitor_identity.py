@@ -5,11 +5,15 @@ listend parses ``$hpcperfstats`` / ``$uname`` / optional ``$build`` /
 optional ``$cpu_counter_mode <effective> <requested>`` and ``!`` schema type
 names from the monitor banner, then SETs ``monitor_identity:{fqdn}``. Admin
 Monitor telemetry health joins those keys for sampled hosts. Missing
-``$build`` or ``$cpu_counter_mode`` (old RPMs) is tolerated.
+``$build`` or ``$cpu_counter_mode`` (old RPMs) is tolerated. Modes are
+``auto`` / ``reduced`` / ``full`` on x86 and Grace; archived banners (and
+documents stored before the rename) say ``fit``, read as ``reduced``, and
+older Grace monitors print an ``n/a`` effective mode.
 
 Attributes:
   MONITOR_IDENTITY_KEY_PREFIX: Valkey key prefix before the FQDN.
   SCHEMA_TYPES_CAP: Max ``!`` type names stored per identity document.
+  _LEGACY_CPU_COUNTER_MODES: Archived mode names -> current name.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from typing import Any
 
 MONITOR_IDENTITY_KEY_PREFIX = "monitor_identity:"
 SCHEMA_TYPES_CAP = 200
+_LEGACY_CPU_COUNTER_MODES = {"fit": "reduced"}
 
 
 def monitor_identity_valkey_key(fqdn: str) -> str:
@@ -38,6 +43,27 @@ def monitor_identity_valkey_key(fqdn: str) -> str:
     'monitor_identity:c101-001.cluster.example'
   """
   return f"{MONITOR_IDENTITY_KEY_PREFIX}{fqdn}"
+
+
+def cpu_counter_mode_name(mode: str | None) -> str | None:
+  """
+  Current name of a ``$cpu_counter_mode`` value (archived ``fit`` is
+  ``reduced``); other values, ``n/a`` and None pass through.
+
+  Args:
+    mode (str | None): Effective or requested mode from a banner or a
+      stored identity document.
+
+  Returns:
+    str | None: ``reduced`` for ``fit``, else ``mode`` unchanged.
+
+  Examples:
+    >>> cpu_counter_mode_name("fit"), cpu_counter_mode_name("full")
+    ('reduced', 'full')
+    >>> cpu_counter_mode_name(None) is None
+    True
+  """
+  return _LEGACY_CPU_COUNTER_MODES.get(mode, mode)
 
 
 def parse_monitor_identity_from_dollar_message(
@@ -62,7 +88,8 @@ def parse_monitor_identity_from_dollar_message(
     dict[str, Any] | None: Identity document with ``fqdn``,
     ``package_version``, ``uname``, ``capability_slug``,
     ``cpu_counter_mode_effective`` and ``cpu_counter_mode_requested`` (str or
-    None; ``n/a`` effective on Grace or before the x86 reader resolved),
+    None; ``auto`` / ``reduced`` / ``full``, archived ``fit`` read as
+    ``reduced``, ``n/a`` effective from older Grace monitors),
     ``schema_types``, and ``updated_at``; or ``None`` when the payload is
     not a parseable ``$`` message with an FQDN host.
 
@@ -72,7 +99,7 @@ def parse_monitor_identity_from_dollar_message(
     ...   "$hpcperfstats 3.0\\n"
     ...   "$uname Linux aarch64 6.1.0 #1\\n"
     ...   "$build arch_aarch64_ver_3.0\\n"
-    ...   "$cpu_counter_mode n/a auto\\n"
+    ...   "$cpu_counter_mode reduced auto\\n"
     ...   "!host_cpu user,E system,E\\n"
     ... )
     >>> ident = parse_monitor_identity_from_dollar_message(
@@ -87,7 +114,7 @@ def parse_monitor_identity_from_dollar_message(
     >>> ident["schema_types"]
     ['host_cpu']
     >>> ident["cpu_counter_mode_effective"], ident["cpu_counter_mode_requested"]
-    ('n/a', 'auto')
+    ('reduced', 'auto')
   """
   if not message or message[0] != "$":
     return None
@@ -129,7 +156,9 @@ def parse_monitor_identity_from_dollar_message(
         capability_slug = parts[1].strip() or None
       continue
     if line.startswith("$cpu_counter_mode"):
-      mode_effective, mode_requested = [*line.split()[1:3], None, None][:2]
+      mode_effective, mode_requested = (
+        cpu_counter_mode_name(m) for m in [*line.split()[1:3], None, None][:2]
+      )
       continue
     if line.startswith("!"):
       fields = line[1:].split()
@@ -226,7 +255,9 @@ def load_monitor_identities_for_hosts(
   Load Valkey ``monitor_identity:*`` JSON documents for the given FQDNs.
 
   Missing keys and malformed JSON are skipped (callers may emit
-  ``signature_absent`` findings for sampled hosts with no document).
+  ``signature_absent`` findings for sampled hosts with no document). The
+  mode fields come back under their current names (a document stored with
+  ``fit`` reads ``reduced``).
 
   Args:
     valkey_client (Any): valkey-py client supporting ``get``, or ``None``.
@@ -265,5 +296,8 @@ def load_monitor_identities_for_hosts(
     if not isinstance(doc, dict):
       continue
     doc.setdefault("fqdn", host)
+    for key in ("cpu_counter_mode_effective", "cpu_counter_mode_requested"):
+      if key in doc:
+        doc[key] = cpu_counter_mode_name(doc[key])
     out.append(doc)
   return out

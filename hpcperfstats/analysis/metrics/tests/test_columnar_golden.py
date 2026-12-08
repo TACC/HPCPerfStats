@@ -185,6 +185,23 @@ GOLDEN_NULL_IMBALANCE_FAMILIES = {
 # (host, device) per bin, several arcs of one (host, device) in a bin
 # weighted by their intervals, each host's first owned sample left out,
 # summed over the events, peak / divisor).
+#: Omni-Path rows of monitors since 98e260658 (2026-06-04) carry the
+#: snake_case ``host_opa`` keys; the capture asked for the CamelCase names,
+#: so on those jobs every fabric metric fell through to its Ethernet
+#: (``net``) or NULL catalog row and the Summary had no ``ibbw`` panel
+#: (metrics contract 20). Applies to every jid whose ``host_opa`` schema
+#: holds ``port_xmit_data``. The golden row must not be an OPA row (stale
+#: check); the new row, keyed by the OPA type, must equal
+#: ``_opa_snake_case_oracle`` at ``rtol=1e-9``.
+GOLDEN_OPA_SNAKE_CASE_METRICS = (
+  "avg_ibbw",
+  "avg_packetsize",
+  "max_fabricbw",
+  "max_packetrate",
+  "fabric_node_imbalance",
+  "avg_fabric_mb_per_gflops",
+  "avg_fabric_mb_per_avg_tensor",
+)
 GOLDEN_CLUSTER_LOOKUP_DEVIATIONS = {
   ("net", "max_fabricbw"): (("tx_bytes", "rx_bytes"), 1024 * 1024, None, 1e6),
   ("net", "max_packetrate"): (("tx_packets", "rx_packets"), 1, 1e10, None),
@@ -366,6 +383,87 @@ def _per_host_axis_oracle(table, jid, key):
   if key[1] in GOLDEN_IMBALANCE_ORACLE_METRICS:
     return _imbalance_oracle(table, *key)
   return False, None
+
+
+_OPA_DATA = ("port_xmit_data", "port_rcv_data")
+_OPA_PKTS = ("port_xmit_pkts", "port_rcv_pkts")
+# OPA port data counts 8-byte flits.
+_OPA_FLITS_PER_MB = 125000
+
+
+def _opa_snake_case_job(table):
+  """True when the job's ``host_opa`` rows use the snake_case keys."""
+  return _OPA_DATA[0] in (table.schema.get("host_opa") or ())
+
+
+def opa_snake_case_ibbw_explained(table, frame):
+  """True when ``frame`` holds an ``ibbw`` column the capture lacked
+  because it read only CamelCase OPA names (``GOLDEN_OPA_SNAKE_CASE_METRICS``):
+  the job has snake_case ``host_opa`` rows and the column equals the OPA
+  data rate per sample (flits / 125000, NaN-equal) at ``rtol=1e-9``."""
+  if not _opa_snake_case_job(table) or "ibbw" not in frame.columns:
+    return False
+  opa = ss.agg_if_feasible(
+    table, "host_opa", "arc", list(_OPA_DATA), 1.0 / _OPA_FLITS_PER_MB
+  )
+  if opa.empty:
+    return False
+  want = np.asarray(frame.join_values(opa), dtype=float)
+  got = np.asarray(frame.columns["ibbw"], dtype=float)
+  return bool(np.allclose(got, want, rtol=RTOL_EXACT, atol=0, equal_nan=True))
+
+
+def _opa_snake_case_oracle(table, metric, got):
+  """Independent value of a ``GOLDEN_OPA_SNAKE_CASE_METRICS`` row: the
+  fabric metric read from the snake_case ``host_opa`` keys (endpoint,
+  cluster-peak and imbalance oracles of ``per_host_axis``; the ratios use
+  the job's ``avg_flops`` row, compared to the golden elsewhere, and its
+  GPU tensor mean)."""
+  from hpcperfstats.analysis.metrics.lib import metrics as metrics_mod
+
+  m = metrics_mod.Metrics()
+  ibbw = m.job_arc(
+    table,
+    typename="host_opa",
+    events=list(_OPA_DATA),
+    conv=1.0 / _OPA_FLITS_PER_MB,
+    nonnegative_rate=True,
+  )
+  if metric == "avg_ibbw":
+    return ibbw
+  if metric == "avg_packetsize":
+    return per_host_axis.avg_packetsize_oracle(
+      table, "host_opa", _OPA_PKTS, _OPA_DATA, per_host_axis.MIB / 125000
+    )
+  if metric == "max_fabricbw":
+    peak = per_host_axis.cluster_arc_peak_oracle(
+      table, "host_opa", list(_OPA_DATA), _OPA_FLITS_PER_MB
+    )
+    return None if peak is not None and peak > 1e6 else peak
+  if metric == "max_packetrate":
+    return per_host_axis.cluster_arc_peak_oracle(
+      table, "host_opa", list(_OPA_PKTS), 1, 1e10
+    )
+  if metric == "fabric_node_imbalance":
+    return per_host_axis.rate_imbalance_oracle(
+      table, "host_opa", [(e, 1.0) for e in _OPA_DATA]
+    )
+  if metric == "avg_fabric_mb_per_gflops":
+    (gflops,) = [r["value"] for k, r in got.items() if k[1] == "avg_flops"]
+    ok = ibbw is not None and gflops is not None and gflops > 0
+    return ibbw / gflops if ok else None
+  tensor = None
+  for gpu_type in ("nvidia_gpu", "amd_gpu"):
+    if tensor is None:
+      tensor = m.job_value_mean(
+        table,
+        typename=gpu_type,
+        events=["tensor_active"],
+        conv=1.0,
+        reject_dcgm_blank=True,
+      )
+  ok = ibbw is not None and tensor is not None and tensor > 1e-6
+  return ibbw / tensor if ok else None
 
 
 def _imbalance_oracle(table, row_type, metric):
@@ -697,6 +795,9 @@ def test_summary_series_matches_golden(jid, golden_jobs, monkeypatch):
     b = built.frame.columns[col]
     # ``freq`` is derived from such columns and is all-NaN when the cycle
     # counters are zero (0 / 0); it is never rendered in that state.
+    if col == "ibbw" and opa_snake_case_ibbw_explained(table, built.frame):
+      _record_deviation("summary_opa_snake_case_keys", col, 1.0)
+      continue
     explained = bool((b == 0.0).any()) or (
       col == "freq" and ("acycles" not in gcols or "mcycles" not in gcols)
     )
@@ -858,6 +959,31 @@ def test_metrics_rows_match_golden(jid, golden_jobs, monkeypatch):
       f"jid={jid} {new_key}",
     )
     _record_deviation("metrics_null_imbalance_family_resolved", metric, 1.0)
+  if _opa_snake_case_job(table):
+    opa_types = set(type_probe_names("host_opa"))
+    for metric in GOLDEN_OPA_SNAKE_CASE_METRICS:
+      (old_key,) = [k for k in exp if k[1] == metric]
+      (new_key,) = [k for k in got if k[1] == metric]
+      where = f"jid={jid} {new_key}"
+      assert old_key[0] not in opa_types, f"stale: jid={jid} {old_key}"
+      exp.pop(old_key)
+      assert new_key[0] in opa_types, where
+      row = got.pop(new_key)
+      oracle = _opa_snake_case_oracle(table, metric, got)
+      if metric == "fabric_node_imbalance":
+        _assert_imbalance_row(
+          row,
+          oracle,
+          metrics_mod._COMPLEX_NO_DATA_REASONS[metric],
+          where,
+        )
+      elif oracle is None:
+        assert row["value"] is None, f"{where}: {row['value']!r}"
+      else:
+        assert row["value"] == pytest.approx(oracle, rel=RTOL_EXACT, abs=0), (
+          f"{where}: {row['value']!r} vs oracle {oracle!r}"
+        )
+      _record_deviation("metrics_opa_snake_case_keys", metric, 1.0)
   post_golden = sorted(set(got) - set(exp))
   assert {k[1] for k in post_golden} == set(POST_GOLDEN_METRIC_EVENTS) | set(
     POST_GOLDEN_SHARING_METRICS

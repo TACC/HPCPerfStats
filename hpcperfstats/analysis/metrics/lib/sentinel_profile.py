@@ -13,9 +13,14 @@ series, and folds the job value with the sentinel rules:
   sentinel row). One sentinel event therefore never leaves a partial
   multi-event sum: the whole sample is a gap (intersection mask).
 * **Partial devices.** Collapsed per-device rows store the sum of the
-  readable devices; ``host_sentinel_summary`` runs give the unreadable count
-  ``U`` of ``N``. Up to ``partial_device_max_frac`` the row is scaled by
-  ``N / (N - U)``; above it the sample is a gap.
+  readable devices; ``host_sentinel_summary`` runs of the job's own series
+  (host, collapsed dev, event) give the unreadable count ``U`` of ``N``. Up
+  to ``partial_device_max_frac`` the row is scaled by ``N / (N - U)``; above
+  it the sample is a gap. PMU_CONTENDED (-13) is never scaled: any
+  contended device makes the sample a gap, and so does the first sample
+  after the run (the contended devices' counter chains broke), so a FLOP
+  total is never a partial sum of the other CPUs. Another job's ``j:<jid>``
+  series on a shared node is not this job's, so its runs never apply.
 * **Classes.** :func:`classify_series` labels a host clean, transient (value
   computed from the covered samples, interior gap buckets interpolated by
   :func:`fill_interior_gaps`) or static (excluded from the metric).
@@ -23,9 +28,11 @@ series, and folds the job value with the sentinel rules:
   static host is None unless ``scale_partial_sums``; no host left, or job
   coverage under the floor, is None.
 * **Disabled.** A DISABLED (-12) sample on any host (a ``cpu_counter_mode
-  fit`` node, or a mode switch mid-job) makes the fold None
-  (``disabled_hosts``): never filled, never transient, and never the mean of
-  the hosts that did collect, because their value would stand for the job.
+  reduced`` node, x86 or Grace, or a mode switch mid-job) makes the fold
+  None (``disabled_hosts``): never filled, never transient, and never the
+  mean of the hosts that did collect, because their value would stand for
+  the job. PMU_CONTENDED (-13) is not DISABLED: it is a transient gap
+  sample like any other non-bridgeable code.
 
 The row reductions (per-sample states, the per-host bucket fold and the
 interior fill) run in the baked Codon kernels when ``codon_metrics
@@ -37,8 +44,9 @@ Per-sample sums outside the fold (plots, Type Detail, peaks, the
 :func:`sentinel_sample_mask`: a gap sample is missing, never a partial sum.
 Series readers interpolate its interior gaps with :func:`fill_sample_gaps`
 under the fold's fill limits; peaks are never filled, and nothing outside the
-fold is scaled by partial-device runs. Jobs without sentinel rows and without
-partial-device runs never reach this module (the legacy paths run
+fold is scaled by partial-device runs; a partial PMU_CONTENDED run gaps them
+like the fold (:func:`pmu_contended_rows`). Jobs without sentinel rows and
+without partial-device runs never reach this module (the legacy paths run
 unchanged).
 
 Attributes:
@@ -60,12 +68,17 @@ from typing import Any
 import numpy as np
 
 from hpcperfstats.analysis.metrics.lib.columnar import codon_bridge
+from hpcperfstats.analysis.metrics.lib.columnar.jobframe import JOB_DEV_PREFIX
 from hpcperfstats.analysis.metrics.lib.columnar.segments import (
   FIVE_MIN_US,
   TIME_BITS,
 )
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
-from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE, lookup
+from hpcperfstats.lib.monitor_sentinel import (
+  DISABLED_CODE,
+  PMU_CONTENDED_CODE,
+  lookup,
+)
 
 CLEAN = "clean"
 TRANSIENT = "transient"
@@ -346,6 +359,23 @@ class FoldQuality:
   hosts_scaled: bool = False
   disabled: dict[str, int] = field(default_factory=dict)
   none_reason: str | None = None
+
+  @property
+  def pmu_contended(self) -> bool:
+    """
+    True when PMU_CONTENDED (-13) gapped samples or excluded a host.
+
+    Returns:
+      bool: -13 among the transient codes or the excluded hosts' codes.
+
+    Examples:
+      >>> FoldQuality("t", 1, excluded={"h": PMU_CONTENDED_CODE}).pmu_contended
+      True
+    """
+    return PMU_CONTENDED_CODE in (
+      *self.transient_codes,
+      *self.excluded.values(),
+    )
 
   @property
   def clean(self) -> bool:
@@ -638,6 +668,92 @@ def _run_unreadable(
   return unread, total, per
 
 
+def _job_dev(run: SentinelRun) -> str:
+  """
+  The ``j:<jid>`` stamp a shared-node run belongs to, or ``''`` for a run
+  that covers the host's collapsed series whatever their device.
+
+  Args:
+    run (SentinelRun): Partial-device run.
+
+  Returns:
+    str: ``run.dev`` when it is a job stamp, else ``''``.
+
+  Examples:
+    >>> _job_dev(SentinelRun("h", "t", "j:7", "e", -13, 0, 1, 1, 2))
+    'j:7'
+    >>> _job_dev(SentinelRun("h", "t", "", "e", -13, 0, 1, 1, 2))
+    ''
+  """
+  return run.dev if run.dev.startswith(JOB_DEV_PREFIX) else ""
+
+
+def pmu_contended_rows(
+  index: Any, typ: str, rows: np.ndarray, runs: Iterable[SentinelRun]
+) -> np.ndarray:
+  """
+  Rows covered by a partial PMU_CONTENDED (-13) run of the job's own series.
+
+  Such a collapsed row stores only the readable devices' sum, so it is a
+  gap sample like a -13 row, in the fold and in every per-sample sum. A run
+  matches the row's host, event and time; a shared-node run carries its
+  job's ``j:<jid>`` stamp and matches only that device's rows, so another
+  job's run on the same host never applies.
+
+  Args:
+    index (Any): ``FrameIndex`` of the job.
+    typ (str): Concrete type of ``rows``.
+    rows (np.ndarray): Scoped frame rows.
+    runs (Iterable[SentinelRun]): Job ``host_sentinel_summary`` runs.
+
+  Returns:
+    np.ndarray: bool per row of ``rows``.
+
+  Examples:
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.jobframe import (
+    ...   JobFrame,
+    ... )
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.kernels import (
+    ...   FrameIndex,
+    ... )
+    >>> f = JobFrame.from_records(
+    ...   "1",
+    ...   [
+    ...     (1, "h", "t", "e", None, 1, 1.0, 1.0, None),
+    ...     (2, "h", "t", "e", None, 1, 2.0, 1.0, None),
+    ...   ],
+    ... )
+    >>> run = SentinelRun("h", "t", "", "e", -13, 2, 2, 1, 8)
+    >>> pmu_contended_rows(FrameIndex(f), "t", np.arange(2), [run]).tolist()
+    [False, True]
+  """
+  f = index.frame
+  out = np.zeros(rows.shape[0], dtype=bool)
+  t = f.time_us[rows]
+  for r in runs:
+    if (
+      r.code != PMU_CONTENDED_CODE
+      or r.type != typ
+      or r.full
+      or r.host not in f.hosts
+      or (_job_dev(r) and r.dev not in f.devs)
+    ):
+      continue
+    hit = (
+      (f.host_id[rows] == f.hosts.index(r.host))
+      & (t >= r.start_us)
+      & (t <= r.end_us)
+      & np.isin(
+        f.series_id[rows],
+        [s for s, (_t, ev) in enumerate(f.series) if ev == r.event],
+      )
+    )
+    if _job_dev(r):
+      hit &= np.abs(f.dev_id[rows]) == f.devs.index(r.dev)
+    out |= hit
+  return out
+
+
 def _static_code_rows(code: np.ndarray) -> np.ndarray:
   """
   Mark rows whose sentinel code is static-kind (counter not present, not
@@ -739,7 +855,20 @@ def sentinel_samples(
   ev_of = [f.series[s][1] for s in range(len(f.series))]
   if partial:
     keep_ev = {ev_of[s] for s in np.unique(f.series_id[rows]).tolist()}
-    partial = [r for r in partial if r.event in keep_ev]
+    # A shared-node run carries its job's ``j:<jid>`` stamp: it counts only
+    # for that job's series, never for another job's CPUs on the same host.
+    own_devs = {f.devs[d] for d in np.unique(np.abs(f.dev_id[rows])).tolist()}
+    partial = [
+      r
+      for r in partial
+      if r.event in keep_ev and (not _job_dev(r) or r.dev in own_devs)
+    ]
+    # Any contended device makes the sample a -13 gap, never a scaled sum;
+    # the chain break after the run (``_bridge_rows``) gaps the next sample.
+    code[pmu_contended_rows(index, typ, rows, partial) & (code == 0)] = (
+      PMU_CONTENDED_CODE
+    )
+    partial = [r for r in partial if r.code != PMU_CONTENDED_CODE]
   if not code.any() and not partial and not force:
     return None
   vals = index.values_at("arc" if col == "arc" else "value", rows)
@@ -758,30 +887,34 @@ def sentinel_samples(
   partial_devices: dict[int, list[int]] = {}
   if partial:
     t = f.time_us[rows].astype(np.int64)
-    for h_name in {r.host for r in partial}:
-      hid = host_names.index(h_name)
-      for ev in {r.event for r in partial if r.host == h_name}:
-        sel = np.flatnonzero(
-          (f.host_id[rows] == hid)
-          & np.isin(
-            f.series_id[rows], [s for s, e in enumerate(ev_of) if e == ev]
-          )
-          & (code == 0)
+    row_dev = np.abs(f.dev_id[rows].astype(np.int64))
+    for h_name, dev, ev in {(r.host, _job_dev(r), r.event) for r in partial}:
+      series = np.flatnonzero(
+        (f.host_id[rows] == host_names.index(h_name))
+        & np.isin(
+          f.series_id[rows], [s for s, e in enumerate(ev_of) if e == ev]
         )
-        hr = [r for r in partial if r.host == h_name and r.event == ev]
-        unread, total, per = _run_unreadable(hr, t[sel])
-        for k, i in enumerate(sel.tolist()):
-          if unread[k] == 0 or total[k] <= unread[k]:
-            continue
-          if unread[k] > cfg.partial_device_max_frac * total[k]:
-            valid[i] = False
-            code[i] = _most_common(per[k])
-            continue
-          eff[i] *= total[k] / (total[k] - unread[k])
-          for c, n in per[k].items():
-            pd = partial_devices.setdefault(c, [0, int(total[k])])
-            pd[0] = max(pd[0], n)
-            pd[1] = max(pd[1], int(total[k]))
+        & ((row_dev == f.devs.index(dev)) if dev else True)
+      )
+      sel = series[code[series] == 0]
+      hr = [
+        r
+        for r in partial
+        if (r.host, _job_dev(r), r.event) == (h_name, dev, ev)
+      ]
+      unread, total, per = _run_unreadable(hr, t[sel])
+      for k, i in enumerate(sel.tolist()):
+        if unread[k] == 0 or total[k] <= unread[k]:
+          continue
+        if unread[k] > cfg.partial_device_max_frac * total[k]:
+          valid[i] = False
+          code[i] = _most_common(per[k])
+          continue
+        eff[i] *= total[k] / (total[k] - unread[k])
+        for c, n in per[k].items():
+          pd = partial_devices.setdefault(c, [0, int(total[k])])
+          pd[0] = max(pd[0], n)
+          pd[1] = max(pd[1], int(total[k]))
   gap_row = (code != 0) & ~bridged
   host = f.host_id[rows].astype(np.int64)
   tus = f.time_us[rows].astype(np.int64)
@@ -894,6 +1027,7 @@ def sentinel_sample_mask(
   vals: np.ndarray,
   valid: np.ndarray,
   col: str,
+  contended: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
   """
   Row view of the fold's sample states for a per-sample sum.
@@ -904,7 +1038,8 @@ def sentinel_sample_mask(
   only: it takes the next valid rate of its chain) or makes its whole
   sample a gap, as does the valid row after a chain break, so one
   unreadable event never leaves a partial sum (intersection mask, the same
-  states as :func:`sentinel_samples`).
+  states as :func:`sentinel_samples`). A ``contended`` row
+  (:func:`pmu_contended_rows`) is a PMU_CONTENDED sentinel row here.
 
   Args:
     index (Any): ``FrameIndex`` of the job.
@@ -915,6 +1050,8 @@ def sentinel_sample_mask(
     valid (np.ndarray): Row contributes to its sample (NULL, ceiling and
       sign filters already applied).
     col (str): ``arc`` (bridges apply), ``value`` or ``delta``.
+    contended (np.ndarray | None): bool per row covered by a partial
+      PMU_CONTENDED run of the job's own series, or None.
 
   Returns:
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]: ``(keep, vals,
@@ -948,9 +1085,13 @@ def sentinel_sample_mask(
     ([False, False], [7])
   """
   code = index.frame.sentinel[rows].astype(np.int64)
+  ok = valid.copy()
+  if contended is not None:
+    code[contended & (code == 0)] = PMU_CONTENDED_CODE
+    ok &= ~contended
   live = np.flatnonzero(~_static_code_rows(code))
   key, code = sample_key[live], code[live]
-  vals_l, ok = vals[live], valid[live].copy()
+  vals_l, ok = vals[live], ok[live]
   eff = np.where(ok, vals_l, 0.0)
   bridged = (
     _bridge_rows(index.frame, rows[live], code, vals_l, ok, eff)

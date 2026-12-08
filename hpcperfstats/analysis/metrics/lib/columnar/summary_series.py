@@ -562,7 +562,7 @@ def _merge_opa_fabric_if_no_ib(frame: SeriesFrame, jt: Any) -> None:
   if "ibbw" in frame.columns and frame.any_finite("ibbw"):
     return
   agg = agg_if_feasible(
-    jt, "opa", "arc", ["PortXmitData", "PortRcvData"], 1.0 / 125000.0
+    jt, "host_opa", "arc", ["port_xmit_data", "port_rcv_data"], 1.0 / 125000.0
   )
   if agg.empty:
     return

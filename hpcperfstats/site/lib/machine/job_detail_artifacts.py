@@ -127,7 +127,10 @@ _GPU_MULTIPRECISION_MIX_IDLE_REASON = (
 # 19 (2026-12-05): a blank CPU pie whose inputs were DISABLED (-12,
 # cpu_counter_mode fit) shows the researcher no-data reason (metrics
 # contract 19).
-APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 19
+# 20 (2026-12-08): Type Detail gaps a sample under a partial PMU_CONTENDED
+# (-13) run of the job's own series, and the sample after it for counter
+# series, instead of plotting the readable CPUs' sum (metrics contract 20).
+APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 20
 
 _FSIO_FINGERPRINT_METRIC_NAMES = tuple(
   sorted(name for name, _t, _u in fsio_job_detail_catalog())
@@ -852,7 +855,7 @@ def _multiprecision_mix_payload(
   """
   Internal helper to handle multiprecision mix payload.
 
-  A CPU input stored DISABLED (-12, ``cpu_counter_mode fit``) makes a blank
+  A CPU input stored DISABLED (-12, ``cpu_counter_mode reduced``) makes a blank
   CPU pie show that row's researcher no-data reason instead of the missing
   or idle text.
 

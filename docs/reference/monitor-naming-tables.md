@@ -287,6 +287,27 @@ Renames that apply on one type only, because the legacy key collides with a key 
 | `mknod` | `vfs_mknod_ops` |
 | `rename` | `vfs_rename_ops` |
 
+### host_opa
+
+| Legacy key | Canonical name |
+| --- | --- |
+| `PortXmitData` | `port_xmit_data` |
+| `PortRcvData` | `port_rcv_data` |
+| `PortXmitPkts` | `port_xmit_pkts` |
+| `PortRcvPkts` | `port_rcv_pkts` |
+| `PortMulticastXmitPkts` | `port_multicast_xmit_pkts` |
+| `PortMulticastRcvPkts` | `port_multicast_rcv_pkts` |
+| `PortXmitWait` | `port_xmit_wait` |
+| `SwPortCongestion` | `sw_port_congestion` |
+| `PortRcvFECN` | `port_rcv_fecn` |
+| `PortRcvBECN` | `port_rcv_becn` |
+| `PortXmitTimeCong` | `port_xmit_time_cong` |
+| `PortXmitWastedBW` | `port_xmit_wasted_bw` |
+| `PortXmitWaitData` | `port_xmit_wait_data` |
+| `PortRcvBubble` | `port_rcv_bubble` |
+| `PortMarkFECN` | `port_mark_fecn` |
+| `PortErrorCounterSummary` | `port_error_counter_summary` |
+
 ## Removed legacy symbols
 
 The monitor never emits these symbols.

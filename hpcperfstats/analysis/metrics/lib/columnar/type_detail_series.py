@@ -26,6 +26,9 @@ from hpcperfstats.analysis.metrics.lib.columnar import (
 )
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import MODE_ORM
 from hpcperfstats.analysis.metrics.lib.columnar.series_frame import SeriesFrame
+from hpcperfstats.analysis.metrics.lib.sentinel_profile import (
+  pmu_contended_rows,
+)
 
 # ``DevPlot.plot`` switches from ``arc`` to ``value`` for these type names.
 _VALUE_METRIC_TYPES = ("mem", "nvidia_gpu", "amd_gpu")
@@ -164,9 +167,9 @@ def _base_event_reader(
   metric, mode=MODE_ORM)`` joined on ``frame`` gives for events without
   monitor value sentinels (no gap states, nothing to fill): NaN where the
   event has no scoped row, ``0`` where it has rows but no finite value, else
-  the row-order sum. It returns None for an event with sentinel rows, and
-  the whole reader is None for a host-wide residual type; those go through
-  ``sum_per_sample``.
+  the row-order sum. It returns None for an event with sentinel rows or rows
+  under a partial PMU_CONTENDED run, and the whole reader is None for a
+  host-wide residual type; those go through ``sum_per_sample``.
 
   Args:
     jt (Any): ColumnarJobTable.
@@ -199,10 +202,12 @@ def _base_event_reader(
     order = np.argsort(base_cells)
     sorted_cells = base_cells[order]
   time_index = f.time_index()
+  runs = jt.sentinel_runs()
 
   def read(event: str) -> np.ndarray | None:
     """
-    Base-aligned column of ``event``, or None when it has sentinel rows.
+    Base-aligned column of ``event``, or None when it has sentinel rows or
+    contended rows.
 
     Args:
       event (str): Event name.
@@ -219,7 +224,9 @@ def _base_event_reader(
     out = np.full(len(frame), np.nan)
     if rows.size == 0:
       return out
-    if f.sentinel[rows].any():
+    if f.sentinel[rows].any() or (
+      runs and pmu_contended_rows(idx, type_name, rows, runs).any()
+    ):
       return None
     cells = f.host_id[rows].astype(np.int64) * n_t + time_index[rows]
     base = (
@@ -287,6 +294,7 @@ def build_type_detail_series(
           metric,
           mode=MODE_ORM,
           fill=jt.sentinel_settings(),
+          runs=jt.sentinel_runs(),
         )
       vals = (
         frame.join_values(agg) if not agg.empty else np.full(len(frame), np.nan)

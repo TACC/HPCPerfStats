@@ -48,6 +48,7 @@ from hpcperfstats.analysis.metrics.tests.test_columnar_golden import (
   _affinity_filtered_table,
   _gpu_util_y_top_oracle,
   capture_golden_scales,
+  opa_snake_case_ibbw_explained,
 )
 from hpcperfstats.site.lib.machine.job_plot_artifacts import (
   compute_plot_item_for_kind,
@@ -813,6 +814,8 @@ def compare_summary_grid(
     coalesce.add("ibbw")
   problems: list[str] = []
   for metric in sorted(set(got_panels) - set(want_panels)):
+    if metric == "ibbw" and opa_snake_case_ibbw_explained(jt, summary.frame):
+      continue
     if not d36_extra_panel_explained(
       metric, summary.frame.columns, golden_cols
     ):

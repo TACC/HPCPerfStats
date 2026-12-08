@@ -489,5 +489,5 @@ Code constants:
 
 - `ARTIFACT_BUILD_RETRY_LIMIT = 3`, `JOB_FAILURE_BACKOFF_S`, `ARTIFACT_CATCHUP_INTERVAL_S = 3600`, `RESCAN_RECENT_DAYS = 2`, `PUBLIC_EF_POOL_THREADS = 4`, `STALL_EXIT_AFTER_SECONDS = 900`, `BACKFILL_RATE_WINDOW_S = 3600`, `SHUTDOWN_POLL_S = 1.0`.
 - `METRICS_MIN_RUNTIME_S = 300` (`site/lib/machine/cache_utils.py`): the shortest job runtime update_metrics lists; the dirty stamps and Admin Monitor Q2 count by the same rule.
-- `METRICS_CONTRACT_VERSION` (`lib/metrics.py`, value 19): bump it on any metric semantics change (catalog members, formulas, aggregation rules, units), and the lane recomputes every job, newest first.
+- `METRICS_CONTRACT_VERSION` (`lib/metrics.py`, value 20): bump it on any metric semantics change (catalog members, formulas, aggregation rules, units), and the lane recomputes every job, newest first.
   Untagged `host_data` rows on hosts a job holds alone count toward the job (`job_exclusive_hosts` in `lib/job_host_data_scope.py`).

@@ -290,6 +290,25 @@ type_events:
     rmdir: vfs_rmdir_ops
     mknod: vfs_mknod_ops
     rename: vfs_rename_ops
+  # Monitors before 98e260658 (2026-06-04) emitted the STL Performance MAD
+  # names; later monitors emit snake_case (monitor/src/host_opa.h KEYS).
+  host_opa:
+    PortXmitData: port_xmit_data
+    PortRcvData: port_rcv_data
+    PortXmitPkts: port_xmit_pkts
+    PortRcvPkts: port_rcv_pkts
+    PortMulticastXmitPkts: port_multicast_xmit_pkts
+    PortMulticastRcvPkts: port_multicast_rcv_pkts
+    PortXmitWait: port_xmit_wait
+    SwPortCongestion: sw_port_congestion
+    PortRcvFECN: port_rcv_fecn
+    PortRcvBECN: port_rcv_becn
+    PortXmitTimeCong: port_xmit_time_cong
+    PortXmitWastedBW: port_xmit_wasted_bw
+    PortXmitWaitData: port_xmit_wait_data
+    PortRcvBubble: port_rcv_bubble
+    PortMarkFECN: port_mark_fecn
+    PortErrorCounterSummary: port_error_counter_summary
 host_mem_aliases:
   MemTotal: mem_total
   MemFree: mem_free

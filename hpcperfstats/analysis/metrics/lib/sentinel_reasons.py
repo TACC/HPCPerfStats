@@ -16,7 +16,11 @@ audience split reads it and never parses the text.
 A metric with DISABLED (-12) evidence explains itself by that code alone:
 ``"not collected by this node's monitor configuration: k/N hosts not
 collected"``. The staff text adds the ``host_cpu_hw`` mode that disables
-counters (``(cpu_counter_mode fit)``); :func:`researcher_reason` strips it.
+counters (``(cpu_counter_mode reduced)``, x86 and Grace);
+:func:`researcher_reason` strips it, and the archived ``fit`` note too.
+PMU_CONTENDED (-13) explains itself through its catalog description
+(``"host_cpu_hw: PMU counters taken by another program (k/N hosts)"``) like
+any other transient code, and only staff see it.
 
 Attributes:
   REASON_MAX_CHARS (int): ``metrics_data.no_data_reason`` column width.
@@ -25,6 +29,8 @@ Attributes:
   SENTINEL_RUN_HOST_BATCH (int): Hosts per ``host_sentinel_summary`` read.
   DISABLED_REASON (str): Researcher text of a DISABLED (-12) reason.
   DISABLED_STAFF_NOTE (str): Staff suffix naming the monitor setting.
+  _LEGACY_DISABLED_STAFF_NOTE (str): Staff suffix stored before the mode was
+    renamed (``fit`` is ``reduced``); stripped for researchers too.
 """
 
 from __future__ import annotations
@@ -45,7 +51,8 @@ REASON_ELLIPSIS = "…"
 REASON_JOIN = "; "
 SENTINEL_RUN_HOST_BATCH = 16
 DISABLED_REASON = "not collected by this node's monitor configuration"
-DISABLED_STAFF_NOTE = " (cpu_counter_mode fit)"
+DISABLED_STAFF_NOTE = " (cpu_counter_mode reduced)"
+_LEGACY_DISABLED_STAFF_NOTE = " (cpu_counter_mode fit)"
 
 
 class SentinelRun(NamedTuple):
@@ -305,8 +312,8 @@ def disabled_reason(n_disabled: int, n_hosts: int, *, staff_note: bool) -> str:
     str: ``"<DISABLED_REASON>[note]: k/N hosts not collected"``.
 
   Examples:
-    >>> disabled_reason(1, 2, staff_note=True)[-46:]
-    'cpu_counter_mode fit): 1/2 hosts not collected'
+    >>> disabled_reason(1, 2, staff_note=True)[-50:]
+    'cpu_counter_mode reduced): 1/2 hosts not collected'
   """
   note = DISABLED_STAFF_NOTE if staff_note else ""
   total = max(int(n_hosts), int(n_disabled))
@@ -315,19 +322,26 @@ def disabled_reason(n_disabled: int, n_hosts: int, *, staff_note: bool) -> str:
 
 def researcher_reason(reason: str) -> str:
   """
-  Researcher form of a stored reason: the DISABLED staff note removed.
+  Researcher form of a stored reason: the DISABLED staff note removed,
+  current (``reduced``) or archived (``fit``, rows stored before the rename).
 
   Args:
     reason (str): Stored ``no_data_reason`` (staff form).
 
   Returns:
-    str: ``reason`` without :data:`DISABLED_STAFF_NOTE`.
+    str: ``reason`` without :data:`DISABLED_STAFF_NOTE` or the legacy note.
 
   Examples:
+    >>> researcher_reason(
+    ...   "x (cpu_counter_mode reduced): 1/1 hosts not collected"
+    ... )
+    'x: 1/1 hosts not collected'
     >>> researcher_reason("x (cpu_counter_mode fit): 1/1 hosts not collected")
     'x: 1/1 hosts not collected'
   """
-  return reason.replace(DISABLED_STAFF_NOTE, "")
+  return reason.replace(DISABLED_STAFF_NOTE, "").replace(
+    _LEGACY_DISABLED_STAFF_NOTE, ""
+  )
 
 
 def schema_absence_reason(typename: str) -> str:

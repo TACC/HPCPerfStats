@@ -39,7 +39,7 @@ Metrics pivot missing `(time, event)` pairs with NaN, so slow-tier sparsity does
 - Measured memory bandwidth `mbw` walks `imc_types_probe_order()` with `dram_cas_read_write_pairs()` and, on SPR, also `hbm_cas_read_write_pairs()`, summing both when present.
   Bytes per CAS are `DDR_CAS_BYTES` and `HBM_CAS_BYTES` in `gen/imc_cas_bw.py`; an HBM2e CAS moves half a DDR CAS.
 - `cpu_flops` reads `fp_ops_retired` from `amd_x86_pmc` or `host_cpu_hw` (AMD, and Intel on monitors with `cpu_counter_mode`).
-- `flops64b` / `flops32b` also take lane-weighted lowercase Intel FP_ARITH and AMD Zen5 `amd_fp_dp_ops` (FP32 = total - FP64, only where `amd_fp_dp_ops` is measured: no FP32 line on Zen3 / Zen4 or `cpu_counter_mode fit`).
+- `flops64b` / `flops32b` also take lane-weighted lowercase Intel FP_ARITH and AMD Zen5 `amd_fp_dp_ops` (FP32 = total - FP64, only where `amd_fp_dp_ops` is measured: no FP32 line on Zen3 / Zen4 or `cpu_counter_mode reduced`).
 - Intel CHA (optional): when `intel_x86_uncore_cha_skx` is in the job schema, the summary grid may include combined CHA `arc` rates.
   New ingest excludes CHA typenames from `host_data`.
 
@@ -75,6 +75,8 @@ Nominal peaks live in `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py`
 - `arm_est_flops` is measured FLOPs (FIXED + SCALE); integer ops are never folded into it, and a measured 0 is a real 0 (idle), not missing.
 - Precision split: `arm_fp_{dp,sp,hp}_spec` feed `avg_fp64_instr` / `avg_fp32_instr` / `avg_fp16_instr` (Ginstr/s, FP instructions of all widths); `arm_int8_ops` / `arm_int16_ops` feed `avg_arm_int*_ops`.
 - The CPU Multiprecision Mix pie is the share of those instruction rates; `avg_flops64b`/`32b` stay readable for history but are not in the pie.
+- `cpu_counter_mode` applies to Grace too (banner `$cpu_counter_mode reduced|full <REQUESTED>`; older Grace monitors print `n/a`).
+  `reduced` stores DISABLED (-12) for `arm_fp_{dp,sp,hp}_spec`, `arm_int8_ops` and `arm_int16_ops`, so the precision and int metrics and the CPU pie read "not collected" exactly like the x86 precision keys, while `arm_est_flops` stays the FLOP source.
 
 ### PMU sharing metrics
 
@@ -139,8 +141,12 @@ Aggregate AMD `fp_ops_retired` does not decompose by width.
 x86 direct perf:
 
 - `avg_flops` reads `host_cpu_hw` `fp_ops_retired` (AMD Zen3 / Zen4 / Zen5, and Intel on monitors with `cpu_counter_mode`, where it is the lane-weighted FP_ARITH sum), lane-weighted lowercase Intel FP_ARITH, or Grace `arm_est_flops` (a positive rate wins over another family's 0).
-- `cpu_counter_mode fit` stores DISABLED (-12) for the precision keys (Intel per-width FP_ARITH keys, Zen5 `amd_fp_dp_ops`): `avg_flops` still has the total, while `avg_flops64b` / `avg_flops32b` / `avg_fp64_instr` / `avg_fp32_instr` and the CPU pie have no value and read "not collected by this node's monitor configuration: k/N hosts not collected".
-  A job that mixes fit and full hosts (or switches mode mid-job) gets the same reason, never the mean of the full hosts.
+- `cpu_counter_mode reduced` (archived banners say `fit`, read as `reduced`) stores DISABLED (-12) for the precision keys (Intel per-width FP_ARITH keys, Zen5 `amd_fp_dp_ops`; the Grace keys in [ARM Grace-class](#arm-grace-class)): `avg_flops` still has the total, while `avg_flops64b` / `avg_flops32b` / `avg_fp64_instr` / `avg_fp32_instr` and the CPU pie have no value and read "not collected by this node's monitor configuration: k/N hosts not collected".
+  A job that mixes reduced and full hosts (or switches mode mid-job) gets the same reason, never the mean of the full hosts.
+- In `reduced`, `fp_ops_retired` (x86) and `arm_est_flops` (Grace) read PMU_CONTENDED (-13) on each CPU whose FLOP counters another program holds: a transient gap, never bridged, never static, and never the DISABLED rule.
+  An interval with any -13 among the job's own `host_cpu_hw` CPU rows on a host is missing from that host's FLOP total (the sample and the one after it, whose counter chains broke), never a sum of the other CPUs scaled up; a -13 on another job's CPUs of a shared node leaves this job's interval alone.
+  The Summary `cpu_flops` series, the CPU roofline points and Type Detail leave out the same samples rather than drawing the other CPUs' lower sum.
+  The usual coverage floor and gap fill apply, and staff see the reason "host_cpu_hw: PMU counters taken by another program" on x86 and Grace alike; when -13 left `avg_flops` without a value, that reason wins over the precision keys' DISABLED text.
   The Intel CPU roofline reads a positive `host_cpu_hw` `fp_ops_retired` before the lane path.
 - The CPU pie inputs `avg_fp64_instr` / `avg_fp32_instr` take Grace FP instructions, Intel FP_ARITH instruction counts (direct-perf rows only: positive `pmu_enabled_time`), or Zen5 FLOPs by precision (`amd_fp_dp_ops`, FP32 = total - FP64, bf16 in FP32).
   Zen3 / Zen4 have no split and show no CPU pie.

@@ -403,8 +403,8 @@ describe("AdminMonitor", () => {
               {
                 fqdn: "n002.example.com",
                 package_version: "3.1",
-                capability_slug: "x86_64-ver3.1-x86perf-sent2",
-                cpu_counter_mode_effective: "fit",
+                capability_slug: "x86_64-ver3.1-x86perf-sent3",
+                cpu_counter_mode_effective: "reduced",
                 cpu_counter_mode_requested: "auto",
                 schema_types: ["host_cpu_hw"],
               },
@@ -473,7 +473,7 @@ describe("AdminMonitor", () => {
     expect(screen.getAllByText(/n001\.example\.com/).length).toBeGreaterThan(0);
     expect(screen.getByText(/slug pending RPM/i)).toBeInTheDocument();
     expect(screen.getAllByText(/CPU counter mode/)).toHaveLength(1);
-    expect(screen.getByText("fit")).toBeInTheDocument();
+    expect(screen.getByText("reduced")).toBeInTheDocument();
     expect(screen.getByText("auto")).toBeInTheDocument();
     expect(screen.queryByText("port_xmit_data")).not.toBeInTheDocument();
     expect(

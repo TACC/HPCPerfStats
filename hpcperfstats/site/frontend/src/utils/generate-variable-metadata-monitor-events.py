@@ -389,6 +389,15 @@ DESC: dict[str, str] = {
   "PortRcvBubble": "OPA bubble / idle counter on receive path.",
   "PortMarkFECN": "OPA FECN marks applied.",
   "PortErrorCounterSummary": "OPA aggregated port error summary counter.",
+  "sw_port_congestion": "OPA switch congestion indicator.",
+  "port_rcv_fecn": "OPA forward explicit congestion notifications received.",
+  "port_rcv_becn": "OPA backward explicit congestion notifications received.",
+  "port_xmit_time_cong": "OPA time spent in congestion-related transmit delay.",
+  "port_xmit_wasted_bw": "OPA bandwidth lost to congestion or backpressure.",
+  "port_xmit_wait_data": "OPA data-volume related wait counter.",
+  "port_rcv_bubble": "OPA bubble / idle counter on receive path.",
+  "port_mark_fecn": "OPA FECN marks applied.",
+  "port_error_counter_summary": "OPA aggregated port error summary counter.",
   "msgs_alloc": "Lustre LNET: messages currently allocated.",
   "msgs_alloc_max": "LNET high-water mark of allocated messages.",
   "errors": "LNET error counter.",
@@ -588,27 +597,33 @@ DESC: dict[str, str] = {
   "arm_est_flops": (
     "Grace host_cpu_hw: measured floating-point operations (FP_FIXED_OPS_SPEC + "
     "FP_SCALE_OPS_SPEC) since monitor 3.1; older rows are 0. Does not include "
-    "arm_int8_ops / arm_int16_ops."
+    "arm_int8_ops / arm_int16_ops. Under cpu_counter_mode reduced a CPU "
+    "reads PMU_CONTENDED (-13) while another program holds its counters."
   ),
   "arm_int8_ops": (
     "Grace host_cpu_hw: INT8 SVE instructions from ASE_SVE_INT8_SPEC (real "
-    "counts since monitor 3.1; older rows are 0)."
+    "counts since monitor 3.1; older rows are 0); DISABLED (-12) under "
+    "cpu_counter_mode reduced."
   ),
   "arm_int16_ops": (
     "Grace host_cpu_hw: INT16 SVE instructions from ASE_SVE_INT16_SPEC (real "
-    "counts since monitor 3.1; older rows are 0)."
+    "counts since monitor 3.1; older rows are 0); DISABLED (-12) under "
+    "cpu_counter_mode reduced."
   ),
   "arm_fp_dp_spec": (
     "Grace host_cpu_hw: speculatively executed FP64 instructions (FP_DP_SPEC, "
-    "scaled for counter sharing; monitor 3.1)."
+    "scaled for counter sharing; monitor 3.1); DISABLED (-12) under "
+    "cpu_counter_mode reduced."
   ),
   "arm_fp_sp_spec": (
     "Grace host_cpu_hw: speculatively executed FP32 instructions (FP_SP_SPEC, "
-    "scaled for counter sharing; monitor 3.1)."
+    "scaled for counter sharing; monitor 3.1); DISABLED (-12) under "
+    "cpu_counter_mode reduced."
   ),
   "arm_fp_hp_spec": (
     "Grace host_cpu_hw: speculatively executed FP16 instructions (FP_HP_SPEC, "
-    "scaled for counter sharing; monitor 3.1)."
+    "scaled for counter sharing; monitor 3.1); DISABLED (-12) under "
+    "cpu_counter_mode reduced."
   ),
   "pmu_enabled_time": (
     "host_cpu_hw (Grace and x86) and the arm_aarch64_imc, "
@@ -631,47 +646,48 @@ DESC: dict[str, str] = {
     "x86 host_cpu_hw: retired SSE/AVX floating-point operations of all "
     "precisions (FLOPs), scaled for counter sharing: AMD Zen3, Zen4 and Zen5, "
     "and Intel on monitors with cpu_counter_mode (the lane-weighted "
-    "FP_ARITH sum); feeds avg_flops."
+    "FP_ARITH sum); feeds avg_flops. Under cpu_counter_mode reduced a CPU "
+    "reads PMU_CONTENDED (-13) while another program holds its counters."
   ),
   "amd_fp_dp_ops": (
     "AMD Zen5 host_cpu_hw: retired double-precision FLOPs (packed + scalar); "
     "single precision is fp_ops_retired minus this key (bf16 lands there). "
-    "Other CPU classes store a sentinel; cpu_counter_mode fit stores "
+    "Other CPU classes store a sentinel; cpu_counter_mode reduced stores "
     "DISABLED (-12)."
   ),
   "fp_arith_inst_retired_scalar_double": (
     "Intel host_cpu_hw: retired scalar double-precision FP arithmetic "
-    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit. Always 0 on "
+    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced. Always 0 on "
     "Grace rows."
   ),
   "fp_arith_inst_retired_128b_packed_double": (
     "Intel host_cpu_hw: retired 128-bit packed double-precision FP arithmetic "
-    "instructions (2 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (2 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "fp_arith_inst_retired_256b_packed_double": (
     "Intel host_cpu_hw: retired 256-bit packed double-precision FP arithmetic "
-    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "fp_arith_inst_retired_512b_packed_double": (
     "Intel host_cpu_hw: retired 512-bit packed double-precision FP arithmetic "
-    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "fp_arith_inst_retired_scalar_single": (
     "Intel host_cpu_hw: retired scalar single-precision FP arithmetic "
-    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit. Always 0 on "
+    "instructions (1 FLOP each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced. Always 0 on "
     "Grace rows."
   ),
   "fp_arith_inst_retired_128b_packed_single": (
     "Intel host_cpu_hw: retired 128-bit packed single-precision FP arithmetic "
-    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (4 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "fp_arith_inst_retired_256b_packed_single": (
     "Intel host_cpu_hw: retired 256-bit packed single-precision FP arithmetic "
-    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (8 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "fp_arith_inst_retired_512b_packed_single": (
     "Intel host_cpu_hw: retired 512-bit packed single-precision FP arithmetic "
-    "instructions (16 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode fit."
+    "instructions (16 FLOPs each; real counts since monitor 3.1); DISABLED (-12) under cpu_counter_mode reduced."
   ),
   "mem_load_uops_retired_l1_hit": (
     "Intel host_cpu_hw (archived rows only; no longer emitted): retired loads "

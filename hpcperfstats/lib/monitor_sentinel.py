@@ -14,8 +14,11 @@ The ``bridge`` and ``kind`` attributes are consumer-only:
   chain (delta NaN).
 - ``kind``: ``static`` codes mean the metric is unavailable on this host;
   ``transient`` codes are coverage gaps. ``DISABLED`` (-12) is static: the
-  site's monitor configuration (x86 ``cpu_counter_mode fit``) never opened
-  the counter.
+  site's monitor configuration (``cpu_counter_mode reduced``, x86 and Grace)
+  never opened the counter. ``PMU_CONTENDED`` (-13) is transient and never
+  bridged: in ``reduced`` mode the monitor withholds a FLOP key's interval
+  while another program holds the core PMU counters, because the value would
+  be a multiplexed estimate.
 
 Attributes:
   CATALOG_VERSION (int): Matches ``STATS_SENTINEL_CATALOG_VERSION``.
@@ -24,6 +27,8 @@ Attributes:
     users see on Job Detail.
   DISABLED_CODE (int): ``DISABLED`` wire code (counter not opened by the
     site's monitor configuration).
+  PMU_CONTENDED_CODE (int): ``PMU_CONTENDED`` wire code (FLOP interval
+    withheld while another program held the core PMU counters).
   _LIKWID_UNPROVEN_BRIDGE_TYPES (frozenset[str]): Types whose bridge is not
     proven on a monitor 3.0 LIKWID build (``likwid`` slug without
     ``x86perf``); 3.1 x86 builds carry ``x86perf`` and bridge.
@@ -35,7 +40,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-CATALOG_VERSION = 2
+CATALOG_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -84,10 +89,18 @@ CATALOG: dict[int, SentinelCode] = {
     ),
     SentinelCode(-11, "COUNTER_RESET", "counter reset", False, "transient"),
     SentinelCode(-12, "DISABLED", "disabled by configuration", False, "static"),
+    SentinelCode(
+      -13,
+      "PMU_CONTENDED",
+      "PMU counters taken by another program",
+      False,
+      "transient",
+    ),
   )
 }
 
 DISABLED_CODE = -12
+PMU_CONTENDED_CODE = -13
 
 RESEARCHER_VISIBLE_CODES: frozenset[int] = frozenset({-2, DISABLED_CODE})
 

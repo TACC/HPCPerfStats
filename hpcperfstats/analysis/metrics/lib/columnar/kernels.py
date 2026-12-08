@@ -59,8 +59,10 @@ from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
 from hpcperfstats.analysis.metrics.lib.sentinel_profile import (
   SentinelConfig,
   fill_sample_gaps,
+  pmu_contended_rows,
   sentinel_sample_mask,
 )
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.dbload.lib.monitor_naming.canonical import GPU_STATS_TYPES
 from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
 
@@ -567,6 +569,7 @@ class FrameIndex:
     limit: float | None = None,
     coalesce_zero: bool = True,
     fill: SentinelConfig | None = None,
+    runs: Sequence[SentinelRun] = (),
   ) -> AggTable:
     """
     Sum ``col`` over the selected events and devices per ``(host, time)``.
@@ -592,7 +595,11 @@ class FrameIndex:
     code makes the whole sample a gap (missing), never a partial sum. With
     ``fill`` the interior gap samples of each series are interpolated
     (``sentinel_profile.fill_sample_gaps``); peaks and metric folds pass
-    none. Frames without sentinel rows skip all of this.
+    none. A row under a partial PMU_CONTENDED run of the job's own series
+    (``runs``, ``sentinel_profile.pmu_contended_rows``; host-wide residual
+    types excepted, like the fold) is a -13 sentinel row, so its sample,
+    and for ``arc`` the sample after the run, is a gap too. Frames without
+    sentinel rows or contended runs skip all of this.
 
     Args:
       typ (str): Type name (already a concrete probe name).
@@ -611,6 +618,8 @@ class FrameIndex:
         sums to ``0`` (``Coalesce``); False keeps NaN (host plots).
       fill (SentinelConfig | None): Interpolate interior gap samples with
         these limits (series readers); None leaves gaps missing.
+      runs (Sequence[SentinelRun]): Job ``host_sentinel_summary`` runs;
+        only partial PMU_CONTENDED runs change the sums.
 
     Returns:
       AggTable: Sorted aggregate rows (``filled`` counts interpolated rows).
@@ -665,9 +674,14 @@ class FrameIndex:
     else:
       group_key = sg.composite_key(host, tix)
     gap_keys = None
-    if f.sentinel[rows].any():
+    contended = (
+      pmu_contended_rows(self, typ, rows, runs)
+      if runs and not self.host_wide(typ)
+      else None
+    )
+    if f.sentinel[rows].any() or (contended is not None and contended.any()):
       keep, vals, valid, gap_keys = sentinel_sample_mask(
-        self, rows, group_key, vals, valid, col
+        self, rows, group_key, vals, valid, col, contended
       )
       rows, vals, valid = rows[keep], vals[keep], valid[keep]
       host, tix, dev = host[keep], tix[keep], dev[keep]

@@ -822,7 +822,20 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # avg_fp64_instr / avg_fp32_instr None with the researcher-visible "not
 # collected" reason. Bumped with plot schema 29 and detail schema 19 so the
 # backfill lane rebuilds jobs outside the fresh window.
-METRICS_CONTRACT_VERSION = 19
+# 20 (2026-12-07): cpu_counter_mode fit is named reduced (the DISABLED staff
+# note says reduced) and Grace gets the mode too: a DISABLED (-12) Grace
+# arm_fp_*_spec / arm_int*_ops key makes avg_fp*_instr / avg_arm_int*_ops
+# None like the x86 precision keys. Sentinel PMU_CONTENDED (-13, catalog 3)
+# is a transient gap: a partial-device -13 run never scales the other CPUs'
+# sum (the sample and the one after it are gaps), and a shared-node run of
+# another job's j:<jid> series no longer touches this job's samples. The
+# Summary / roofline / Type Detail per-sample sums gap the same samples
+# (plot schema 30, detail schema 20), and when -13 made avg_flops None its
+# reason names host_cpu_hw and wins over the precision lanes' -12 reason.
+# Same contract: host_opa metrics read the snake_case keys monitors emit
+# since 2026-06-04 as well as the older CamelCase names (they were None on
+# every newer Omni-Path job).
+METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
 # stamped with the current version so the sweep does not spin on it.
@@ -4176,7 +4189,7 @@ class Metrics:
     v = self.job_arc(
       jt,
       typename=HOST_OPA_TYPE,
-      events=["PortXmitData", "PortRcvData"],
+      events=["port_xmit_data", "port_rcv_data"],
       conv=1.0 / 125000,
       units="MB/s",
       cache=cache,
@@ -4349,6 +4362,20 @@ class Metrics:
             rows_cache=host_data_rows_cache,
           )
           row_type = flops_typename or metric_obj["typename"]
+          contended = (
+            [q for q in jt.sentinel_sink if q.pmu_contended]
+            if value is None
+            else []
+          )
+          if contended:
+            # PMU_CONTENDED made the total None: its reason wins over the
+            # precision lanes' DISABLED folds (cpu_counter_mode reduced) and
+            # names the type that read it.
+            jt.sentinel_sink[:] = contended
+            reason_types = [
+              *dict.fromkeys(q.typename for q in contended),
+              *type_probe_names(row_type),
+            ]
         elif metric_name in ("avg_flops64b", "avg_flops32b"):
           fp64 = metric_name == "avg_flops64b"
           value, flops_typename = self._job_arc_avg_flops_precision(
@@ -5243,22 +5270,19 @@ class avg_packetsize:
       opa_schema, opa_stats, opa_typename = resolve_get_type(
         u, (HOST_OPA_TYPE,)
       )
-      if opa_schema is not None and _schema_has_events(
-        opa_schema,
-        "PortXmitPkts",
-        "PortRcvPkts",
-        "PortXmitData",
-        "PortRcvData",
+      opa_events = (
+        "port_xmit_pkts",
+        "port_rcv_pkts",
+        "port_xmit_data",
+        "port_rcv_data",
+      )
+      if opa_schema is not None and _schema_has_events_for_type(
+        opa_schema, HOST_OPA_TYPE, *opa_events
       ):
         typename = opa_typename or HOST_OPA_TYPE
         schema, _stats = opa_schema, opa_stats
-        tx, rx = (
-          schema["PortXmitPkts"].index,
-          schema["PortRcvPkts"].index,
-        )
-        tb, rb = (
-          schema["PortXmitData"].index,
-          schema["PortRcvData"].index,
+        tx, rx, tb, rb = (
+          _schema_event_index(schema, HOST_OPA_TYPE, ev) for ev in opa_events
         )
         conv2mb = 125000
       else:
@@ -5330,12 +5354,12 @@ class max_fabricbw:
       value_scale = _IB_DATA_BYTES_PER_WORD
     else:
       schema, _stats, typename = resolve_get_type(u, (HOST_OPA_TYPE,))
-      if schema is not None and _schema_has_events(
-        schema, "PortXmitData", "PortRcvData"
+      if schema is not None and _schema_has_events_for_type(
+        schema, HOST_OPA_TYPE, "port_xmit_data", "port_rcv_data"
       ):
         tx, rx = (
-          schema["PortXmitData"].index,
-          schema["PortRcvData"].index,
+          _schema_event_index(schema, HOST_OPA_TYPE, ev)
+          for ev in ("port_xmit_data", "port_rcv_data")
         )
         conv2mb = 125000
       else:
@@ -5502,14 +5526,14 @@ class max_packetrate:
       tx, rx = ib_pkts
     else:
       opa_schema, opa_stats = u.get_type("opa")
-      if opa_schema is not None and _schema_has_events(
-        opa_schema, "PortXmitPkts", "PortRcvPkts"
+      if opa_schema is not None and _schema_has_events_for_type(
+        opa_schema, HOST_OPA_TYPE, "port_xmit_pkts", "port_rcv_pkts"
       ):
         typename = "opa"
         schema, _stats = opa_schema, opa_stats
         tx, rx = (
-          schema["PortXmitPkts"].index,
-          schema["PortRcvPkts"].index,
+          _schema_event_index(schema, HOST_OPA_TYPE, ev)
+          for ev in ("port_xmit_pkts", "port_rcv_pkts")
         )
       else:
         net_schema, net_stats = u.get_type("net")
@@ -5768,9 +5792,9 @@ def _node_imbalance_percent_weighted(
     return None
   idx_w = []
   for ev, w in weighted_events:
-    if ev not in schema:
+    if not _schema_has_events_for_type(schema, typename, ev):
       return None
-    idx_w.append((schema[ev].index, float(w)))
+    idx_w.append((_schema_event_index(schema, typename, ev), float(w)))
   series = [s for h, s in _stats.items() if hosts is None or h in hosts]
   rates = []
   for s in series:
@@ -5809,12 +5833,16 @@ class max_opa_congestion_rate:
     if schema is None:
       return None, typename, "#/s"
     cands = (
-      "PortXmitWait",
-      "SwPortCongestion",
-      "PortRcvFECN",
-      "PortRcvBECN",
+      "port_xmit_wait",
+      "sw_port_congestion",
+      "port_rcv_fecn",
+      "port_rcv_becn",
     )
-    indices = [schema[ev].index for ev in cands if ev in schema]
+    indices = [
+      _schema_event_index(schema, typename, ev)
+      for ev in cands
+      if _schema_has_events_for_type(schema, typename, ev)
+    ]
     if not indices:
       return None, typename, "#/s"
     cluster_peak = _peak_interval_rate_from_cluster_mean(
@@ -6217,12 +6245,14 @@ class fabric_node_imbalance:
     """
     for typename, evw in (
       (HOST_IB_TYPE, [("port_xmit_data", 1.0), ("port_rcv_data", 1.0)]),
-      ("opa", [("PortXmitData", 1.0), ("PortRcvData", 1.0)]),
+      ("opa", [("port_xmit_data", 1.0), ("port_rcv_data", 1.0)]),
     ):
       schema, _stats = u.get_type(typename)
       if schema is None or not _stats:
         continue
-      if not all(e in schema for e, _ in evw):
+      if not _schema_has_events_for_type(
+        schema, typename, *(e for e, _ in evw)
+      ):
         continue
       v = _node_imbalance_percent_weighted(u, typename, evw)
       if v is not None:

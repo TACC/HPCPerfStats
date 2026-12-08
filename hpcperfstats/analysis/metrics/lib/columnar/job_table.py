@@ -660,9 +660,11 @@ class ColumnarJobTable:
     at both grains) and never apply the ceiling; ``group_by_dev`` keeps
     devices. Shared-node residual
     types collapse hardware / ``j:`` copies per event. A sample with an
-    unreadable summed event is a gap, never a partial sum; series readers
-    (``fill``) get interior gaps interpolated within the fold's
-    ``metrics_sentinel_fill_*`` limits, peak readers pass ``fill=False``.
+    unreadable summed event, or under a partial PMU_CONTENDED run of the
+    job's own series (:meth:`sentinel_runs`), is a gap, never a partial
+    sum; series readers (``fill``) get interior gaps interpolated within
+    the fold's ``metrics_sentinel_fill_*`` limits, peak readers pass
+    ``fill=False``.
 
     Args:
       typ (str): Type name or alias.
@@ -730,6 +732,7 @@ class ColumnarJobTable:
           limit=limit,
           coalesce_zero=self.coalesce_zero,
           fill=self.sentinel_settings() if fill else None,
+          runs=self.sentinel_runs(),
         )
         if not agg.empty:
           out = agg

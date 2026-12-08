@@ -13,9 +13,9 @@ from hpcperfstats.site.lib.machine import (
 # change to any code input of the artifact fingerprints below must bump the
 # contract, then this pin is updated to the new values.
 ARTIFACT_INPUTS_PINNED_TO_CONTRACT = {
-  "metrics_contract_version": 19,
-  "plot_artifact_schema_version": 29,
-  "detail_artifact_schema_version": 19,
+  "metrics_contract_version": 20,
+  "plot_artifact_schema_version": 30,
+  "detail_artifact_schema_version": 20,
   "bokeh_version": "3.10.2",
   "job_plot_kinds": ("summary_plot", "roofline", "gpu_roofline"),
   "fsio_fingerprint_metric_names": (

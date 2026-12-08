@@ -214,7 +214,13 @@ JOB_PLOT_LAYOUT_ZOOM_V3 = "zoom_v3"
 # flops32b needs a measured amd_fp_dp_ops, and the Intel CPU roofline reads
 # a positive host_cpu_hw fp_ops_retired before the FP_ARITH lanes (metrics
 # contract 19).
-APP_PLOT_ARTIFACT_SCHEMA_VERSION = 29
+# 30 (2026-12-08): Summary and roofline sums gap a sample under a partial
+# PMU_CONTENDED (-13) run of the job's own series, and the sample after it
+# for counter series, instead of summing the readable CPUs (contract 20).
+# Also 30: Summary FabricBW / OPA wait+cong / OPA ECN / OPA error panels read
+# the snake_case host_opa keys (absent on every Omni-Path job since
+# 2026-06-04).
+APP_PLOT_ARTIFACT_SCHEMA_VERSION = 30
 
 JOB_PLOT_JSON_KEYS: dict[str, tuple[str, str]] = {
   kind: (spec.json_item_key, spec.unavailable_reason_key)

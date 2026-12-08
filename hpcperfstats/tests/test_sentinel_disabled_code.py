@@ -1,10 +1,11 @@
-"""DISABLED (-12): x86 ``cpu_counter_mode fit`` keys the monitor never opened.
+"""DISABLED (-12): ``cpu_counter_mode reduced`` keys the monitor never opened.
 
 Code 12 is static and researcher-visible. A fold that sees it on any host
 returns None (``disabled_hosts``) with no gap fill and no transient count;
 the reason names only -12, with a staff note for the ``host_cpu_hw`` mode.
 Ingest breaks the counter chain at -12 in both engines, and the
-``$sentinels 2`` / ``$cpu_counter_mode`` banner lines are tolerated.
+``$sentinels`` / ``$cpu_counter_mode`` banner lines are tolerated (archived
+``fit`` banners read as ``reduced``).
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ _MIN_US = 60_000_000
 
 
 def test_catalog_code_12_disabled_is_static_and_researcher_visible():
-  """Catalog version 2 adds DISABLED; it never bridges."""
+  """DISABLED is in every catalog from version 2; it never bridges."""
   entry = monitor_sentinel.lookup(-12)
-  assert monitor_sentinel.CATALOG_VERSION == 2
+  assert monitor_sentinel.CATALOG_VERSION >= 2
   assert (entry.slug, entry.description) == (
     "DISABLED",
     "disabled by configuration",
@@ -205,8 +206,8 @@ def test_disabled_sample_breaks_the_counter_chain():
 _IDENTITY_BODY = (
   "$\n1 node1.example.com\n"
   "$hpcperfstats 3.1\n"
-  "$sentinels 2\n"
-  "$cpu_counter_mode fit auto\n"
+  "$sentinels 3\n"
+  "$cpu_counter_mode reduced auto\n"
   "!host_cpu_hw fp_ops_retired,E,W=64\n"
 )
 
@@ -216,7 +217,7 @@ def test_monitor_identity_stores_effective_and_requested_mode():
   ident = monitor_identity.parse_monitor_identity_from_dollar_message(
     _IDENTITY_BODY, updated_at=1
   )
-  assert ident["cpu_counter_mode_effective"] == "fit"
+  assert ident["cpu_counter_mode_effective"] == "reduced"
   assert ident["cpu_counter_mode_requested"] == "auto"
 
   class _Valkey:
@@ -225,8 +226,47 @@ def test_monitor_identity_stores_effective_and_requested_mode():
 
   store = _Valkey()
   monitor_identity.set_monitor_identity(store, ident, ttl_seconds=60)
-  assert '"cpu_counter_mode_effective":"fit"' in store.value
+  assert '"cpu_counter_mode_effective":"reduced"' in store.value
   assert '"cpu_counter_mode_requested":"auto"' in store.value
+
+
+@pytest.mark.parametrize(
+  ("banner", "effective", "requested"),
+  [
+    ("$cpu_counter_mode fit auto", "reduced", "auto"),
+    ("$cpu_counter_mode fit fit", "reduced", "reduced"),
+    ("$cpu_counter_mode full full", "full", "full"),
+    ("$cpu_counter_mode n/a auto", "n/a", "auto"),
+  ],
+)
+def test_monitor_identity_reads_archived_fit_and_grace_modes(
+  banner, effective, requested
+):
+  """Archived ``fit`` reads ``reduced``; Grace modes and old ``n/a`` pass."""
+  body = "$\n1 node1.example.com\n$hpcperfstats 3.1\n" + banner + "\n"
+  ident = monitor_identity.parse_monitor_identity_from_dollar_message(
+    body, updated_at=1
+  )
+  assert ident["cpu_counter_mode_effective"] == effective
+  assert ident["cpu_counter_mode_requested"] == requested
+
+
+def test_stored_identity_with_fit_loads_as_reduced():
+  """A Valkey document written before the rename shows ``reduced``."""
+  doc = (
+    '{"fqdn":"n1.example.com","cpu_counter_mode_effective":"fit",'
+    '"cpu_counter_mode_requested":"auto"}'
+  )
+
+  class _Valkey:
+    def get(self, name):
+      return doc.encode()
+
+  (ident,) = monitor_identity.load_monitor_identities_for_hosts(
+    _Valkey(), ["n1.example.com"]
+  )
+  assert ident["cpu_counter_mode_effective"] == "reduced"
+  assert ident["cpu_counter_mode_requested"] == "auto"
 
 
 def test_monitor_identity_without_mode_line_has_no_mode():
@@ -269,3 +309,20 @@ def test_admin_telemetry_is_quiet_on_fit_hosts():
   assert [
     f for f in payload["findings"] if f.get("type") == "host_cpu_hw"
   ] == []
+
+
+def test_admin_telemetry_is_quiet_on_contended_flop_keys():
+  """-13 on the FLOP keys (another program holds the PMU) is no finding."""
+  from hpcperfstats.site.lib.machine import admin_monitor_telemetry_health as th
+
+  shares = [
+    {
+      "fqdn": "c1.example.com",
+      "type": "host_cpu_hw",
+      "event": ev,
+      "code": -13,
+      "share": 1.0,
+    }
+    for ev in ("fp_ops_retired", "arm_est_flops")
+  ]
+  assert th.sentinel_run_findings(shares, not_updated_frac=0.5) == []

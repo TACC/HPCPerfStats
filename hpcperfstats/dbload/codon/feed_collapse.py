@@ -39,8 +39,8 @@ JOB_STAMP_DEV_SEP = "\x1f"
 # Value sentinels: literal mirrors of ``hpcperfstats.lib.monitor_sentinel``
 # (bridgeable codes) and of the reserved ``DeltaCarryState.raw`` keys in
 # ``sync_timedb_parsing``; locked by ``test_sentinel_codon_literals``.
-# Every code not listed here (static NOT_PRESENT, DISABLED and the rest)
-# breaks the counter chain.
+# Every code not listed here (static NOT_PRESENT, DISABLED, transient
+# PMU_CONTENDED and the rest) breaks the counter chain.
 SENTINEL_BRIDGEABLE_CODES = [-1.0, -3.0, -7.0, -8.0, -9.0]
 SENTINEL_BRIDGE_MAX_DEFAULT = 3
 CARRY_BUILD_KEY = "\0build\0"

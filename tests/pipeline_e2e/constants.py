@@ -15,5 +15,11 @@ PIPELINE_E2E_X86_JOBS = {
     "amd": ("pipeline_e2e_x86_amd", "node001a"),
 }
 
-# x86 host in cpu_counter_mode fit (its own job): (jid, host short name).
+# x86 host with an archived cpu_counter_mode fit banner (its own job):
+# (jid, host short name).
 PIPELINE_E2E_X86_FIT_JOB = ("pipeline_e2e_x86_intel_fit", "node001f")
+
+# x86 and Grace hosts in cpu_counter_mode reduced with PMU_CONTENDED samples
+# (one job each): (jid, host short name).
+PIPELINE_E2E_X86_REDUCED_JOB = ("pipeline_e2e_x86_intel_reduced", "node001r")
+PIPELINE_E2E_GRACE_REDUCED_JOB = ("pipeline_e2e_grace_reduced", "node001g")
