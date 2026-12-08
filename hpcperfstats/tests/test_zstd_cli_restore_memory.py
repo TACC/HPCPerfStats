@@ -117,9 +117,7 @@ def test_decompress_releases_db_connections_before_zstd_starts(
   idle.close.side_effect = lambda: events.append("close idle")
   in_txn = MagicMock(in_atomic_block=True)
   in_txn.close.side_effect = lambda: events.append("close in_txn")
-  monkeypatch.setattr(
-    connections, "all", lambda initialized_only=False: [idle, in_txn]
-  )
+  monkeypatch.setattr(connections, "all", lambda **_kw: [idle, in_txn])
 
   def _fake_run(cmd, **kwargs):
     del cmd, kwargs
