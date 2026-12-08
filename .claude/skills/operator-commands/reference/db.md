@@ -71,6 +71,33 @@ podman-compose -p hpcperfstats exec -T db psql -h localhost \
   -U hpcperfstats -P footer=off -c "$Q"
 ```
 
+## Anti-pattern - aggregating `host_data` over a LATERAL window whose bounds come from `job_data` (hpcperfstats01 2026-12-08)
+
+The block above survives only because each LATERAL stops at `LIMIT 6`. Switching it to a `GROUP BY type` / `count(*)` census of one job's host over its last 30 min (bounds `j.t0` / `j.end_time` from a `job_data` CTE) hit `canceling statement due to statement timeout` at 120 s on hpcperfstats01 (job 3798666, 4 hosts, 3.5 h). Bounds that arrive as runtime columns give Timescale no chunk exclusion at plan time, so the aggregate reads every chunk of the host's history. Same law as the per-host `GROUP BY` anti-pattern below: paste the `job_data` row first, then send literal time bounds.
+
+| Do | Don't |
+| --- | --- |
+| `time BETWEEN $$2026-12-07 03:37:05+00$$ AND $$…$$` literals from the pasted `job_data` row; the FQDN suffix in a scalar subquery bounded by the same literals | `h.time BETWEEN j.t0 AND j.end_time` with `j` a `job_data` CTE, under `GROUP BY` / `count` |
+
+Corrected (one job's first host, literal bounds from its `job_data` row):
+
+```bash
+A='$$2026-12-07 03:37:05+00$$'
+B='$$2026-12-07 04:07:05+00$$'
+W="SET statement_timeout = 120000;
+WITH x AS (
+  SELECT type, dev, event, value, arc FROM host_data
+  WHERE host = \$\$c511-031.\$\$ || (
+      SELECT substring(host from \$\$\.(.*)\$\$)
+      FROM host_data WHERE time BETWEEN $A AND $B LIMIT 1)
+    AND time BETWEEN $A AND $B)"
+T="$W"'
+SELECT type, count(DISTINCT dev) AS devs, count(*) AS n
+FROM x GROUP BY 1 ORDER BY 1 LIMIT 80;'
+podman-compose -p hpcperfstats exec -T db psql -h localhost \
+  -U hpcperfstats -P footer=off -c "$T"
+```
+
 ## Anti-pattern - `timescaledb_information.hypertable_compression_stats` is not a view
 
 Compression sizes are functions, not views: `hypertable_compression_stats('host_data')`, `chunk_compression_stats('host_data')`. Querying `timescaledb_information.hypertable_compression_stats` raises `relation … does not exist` on every fleet host (2026-07-31). The `timescaledb_information` schema exposes `hypertables`, `chunks`, `jobs`, `compression_settings` - not compression byte totals. Function name is valid across catalog 2.17.2-2.28.2 on this fleet (no `*_columnstore_stats` rename required for operator pastes).
