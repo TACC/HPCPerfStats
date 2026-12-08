@@ -179,6 +179,7 @@ def run_subprocess_with_progress(
   idle_s: float | None = None,
   poll_s: float = 1.0,
   progress_fn: Callable[[], int | float] | None = None,
+  on_progress: Callable[[int], None] | None = None,
   clock: Any = time.monotonic,
   **popen_kwargs: Any,
 ) -> subprocess.CompletedProcess:
@@ -196,6 +197,8 @@ def run_subprocess_with_progress(
     idle_s (float | None): Idle window; ``None`` uses ``sync_ingest_stall_idle_s``.
     poll_s (float): Poll interval seconds.
     progress_fn (Callable | None): Returns a monotonic progress counter.
+    on_progress (Callable | None): Called once per poll with the measured
+      counter while the child still runs (not after it exits).
     clock (Any): Monotonic clock (injectable for tests).
     **popen_kwargs (Any): Extra kwargs for ``Popen`` (stdout/stderr defaults).
 
@@ -264,6 +267,8 @@ def run_subprocess_with_progress(
         clock=clock,
       )
       first = False
+      if rc is None and on_progress is not None:
+        on_progress(int(cur))
       if rc is not None:
         stdout, stderr = proc.communicate()
         return subprocess.CompletedProcess(

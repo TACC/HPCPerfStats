@@ -92,6 +92,9 @@ To inspect an archive by hand, use `zstd -d -o YYYY-MM-DD.tar YYYY-MM-DD.tar.zst
 
 Large daily archives and parallel ingest raw reads fill the Linux page cache.
 With `sync_pipeline_drop_page_cache=yes`, `zstd_cli.py` issues `POSIX_FADV_SEQUENTIAL` before large scans and `POSIX_FADV_DONTNEED` after one-shot paths and streaming read batches; post-ingest raw `POSIX_FADV_DONTNEED` follows the same key.
+A sealed-day restore (`zstd -d -o <day>.tar.decomp.tmp`) writes back and drops its output while zstd runs: each progress poll `fdatasync`s the file and then advises `POSIX_FADV_DONTNEED` on the bytes written since the previous poll (`_RestoreOutputCacheTrim`), so a multi-TB restore does not fill the cgroup with dirty and cached pages that the ingest admission gates count.
+The bytes written during the last poll stay cached for the `tar tf` verify, which seeks from header to header.
+The restore also closes its thread's idle Django backends before zstd starts, so the append job's readiness-gate connection does not sit idle for the whole restore.
 It is a hint only (not `O_DIRECT`), a no-op on macOS dev hosts, and not a substitute for lowering ingest pool width.
 On a 192g pipeline cgroup at 60% file-cache admit, the effective cap is about 117965 MiB; tune `sync_cgroup_admit_max_file_cache_cgroup_pct` only as an admit tripwire.
 

@@ -3,6 +3,8 @@ Run zstd for daily archive compress/decompress (native .zst and --format=gzip).
 
 Attributes:
   _GZIP_FORMAT: zstd argv that selects legacy gzip input.
+  _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK: Most restore-output bytes one
+    progress poll writes back and drops from the page cache.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
 )
 
 _GZIP_FORMAT = ("--format=gzip",)
+_RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK = 4 << 30
 
 
 def _page_cache_hints_enabled() -> bool:
@@ -182,6 +185,113 @@ def drop_page_cache_for_fd(fd: Any, offset: int, length: int) -> None:
     os.posix_fadvise(fileno, int(offset), int(length), os.POSIX_FADV_DONTNEED)
   except OSError, AttributeError, TypeError, ValueError:
     pass
+
+
+class _RestoreOutputCacheTrim:
+  """
+  Write back and drop the written range of a restore output while zstd runs.
+
+  A multi-TB ``zstd -d -o`` otherwise leaves its output in the pipeline
+  cgroup's page cache as dirty and cached pages, which the ingest admission
+  gates count against ``memory.max``. Each call (one per progress poll)
+  ``fdatasync``s the file, then ``POSIX_FADV_DONTNEED``s the bytes written
+  since the last call, at most ``_RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK``
+  and never past ``size``. A no-op off Linux and with
+  ``sync_pipeline_drop_page_cache=no``.
+
+  Attributes:
+    path: Restore output path (``<day>.tar.decomp.tmp``).
+    _enabled: Page cache hints were on when the trim was built.
+    _fd: Read-only descriptor, opened on the first call that trims.
+    _dropped: Bytes from offset 0 already written back and dropped.
+  """
+
+  def __init__(self, path: str) -> None:
+    """
+    Remember the output path; the file need not exist yet.
+
+    Args:
+      path (str): Restore output path.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _RestoreOutputCacheTrim("/nonexistent/day.tar.decomp.tmp").path
+      '/nonexistent/day.tar.decomp.tmp'
+    """
+    self.path = path
+    self._enabled = _page_cache_hints_enabled()
+    self._fd: int | None = None
+    self._dropped = 0
+
+  def __call__(self, size: int) -> None:
+    """
+    Write back, then drop, the output bytes written since the last call.
+
+    Args:
+      size (int): Output size measured by this progress poll.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _RestoreOutputCacheTrim("/nonexistent/x.tmp")(4096)
+    """
+    end = min(int(size), self._dropped + _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK)
+    if not self._enabled or end <= self._dropped:
+      return
+    try:
+      if self._fd is None:
+        self._fd = os.open(self.path, os.O_RDONLY)
+      os.fdatasync(self._fd)
+    except OSError:
+      return
+    drop_page_cache_for_fd(self._fd, self._dropped, end - self._dropped)
+    self._dropped = end
+
+  def close(self) -> None:
+    """
+    Close the descriptor opened by a trim, if any.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _RestoreOutputCacheTrim("/nonexistent/x.tmp").close()
+    """
+    if self._fd is not None:
+      with contextlib.suppress(OSError):
+        os.close(self._fd)
+      self._fd = None
+
+
+def _release_thread_db_connections() -> None:
+  """
+  Close this thread's Django backends before a long non-DB restore.
+
+  The append job decompresses inside its DB task, so the backend its
+  readiness gate opened would stay idle for the whole restore; Django
+  reconnects on the next query. A backend inside an ``atomic`` block stays
+  open: closing it would mark the caller's transaction for rollback.
+  Nothing to close when Django settings are not configured.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _release_thread_db_connections()  # doctest: +SKIP
+  """
+  from django.conf import settings
+
+  if not settings.configured:
+    return
+  from django.db import connections
+
+  for conn in connections.all(initialized_only=True):
+    if not conn.in_atomic_block:
+      with contextlib.suppress(Exception):
+        conn.close()
 
 
 def zstd_executable() -> str:
@@ -555,17 +665,22 @@ def _decompress_to_path(
     run_subprocess_with_progress,
   )
 
-  # DE-8: output-byte progress + idle kill (process group SIGTERM, grace,
-  # SIGKILL, reap) so a hung restore cannot hold the restore token forever.
-  result = run_subprocess_with_progress(
-    cmd,
-    progress_path=output_path,
-    stage="zstd_decompress",
-    metric="bytes",
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.PIPE,
-    text=True,
-  )
+  # DE-45: no idle Postgres backend and no growing output page cache while
+  # the restore runs. DE-8: output-byte progress + idle kill (process group
+  # SIGTERM, grace, SIGKILL, reap) so a hung restore cannot hold the restore
+  # token forever.
+  _release_thread_db_connections()
+  with contextlib.closing(_RestoreOutputCacheTrim(output_path)) as trim:
+    result = run_subprocess_with_progress(
+      cmd,
+      progress_path=output_path,
+      stage="zstd_decompress",
+      metric="bytes",
+      on_progress=trim,
+      stdout=subprocess.DEVNULL,
+      stderr=subprocess.PIPE,
+      text=True,
+    )
   if result.returncode != 0:
     raise subprocess.CalledProcessError(
       result.returncode,
