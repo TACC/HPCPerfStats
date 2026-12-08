@@ -64,13 +64,13 @@ def probe_net_devices() -> list[str]:
     return devs
 
 
-def probe_ib_devices() -> list[str]:
-    """host_ib devices: collectible non-OPA HCAs (hfi1_* is host_opa).
+def probe_ib_devices(ib_dir: str = "/sys/class/infiniband") -> list[str]:
+    """host_ib devices: collectible non-OPA HCAs (hfi1_* is host_opa) under ``ib_dir``.
 
     Mirrors ib_foreach_hca_port + ib_port_collectible (ACTIVE/LinkUp and
     link_layer InfiniBand when the sysfs file is present).
     """
-    ib_base = Path("/sys/class/infiniband")
+    ib_base = Path(ib_dir)
     if not ib_base.is_dir():
         return []
     devs: list[str] = []

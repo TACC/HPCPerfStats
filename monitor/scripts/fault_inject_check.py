@@ -55,11 +55,7 @@ sys.path.insert(0, str(MONITOR / "scripts"))
 
 from lib.cross_sample_validate import check_sentinel_bridges  # noqa: E402
 from lib.fault_ci_files import CI_COVERED_FILES  # noqa: E402
-from lib.host_live_probes import (  # noqa: E402
-    _hca_is_opa_hfi,
-    _ib_port_link_layer_is_infiniband,
-    probe_x86_cpu_vendor,
-)
+from lib.host_live_probes import probe_ib_devices, probe_x86_cpu_vendor  # noqa: E402
 from lib.message_parse import parse_schema_counts, schema_key_name  # noqa: E402
 from lib.payload_parse import iter_metric_rows, row_key_names, sample_header_timestamp  # noqa: E402
 from lib.row_validate import token_is_uint, token_sentinel_code  # noqa: E402
@@ -143,10 +139,8 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
     schema = _schema(manifest)
     tokens = set(str(caps.get("capability_slug", "")).split("-"))
     backend = (caps.get("configure") or {}).get("cpu_backend")
-    # host_ib has rows only for non-OPA ports whose link_layer is InfiniBand or absent (ib_port_collectible).
-    has_ib = any(not _hca_is_opa_hfi(p.parent.parent.name) and (not (p / "link_layer").exists() or
-                 _ib_port_link_layer_is_infiniband((p / "link_layer").read_text(errors="replace")))
-                 for p in (sys_root / "class" / "infiniband").glob("*/ports/*"))
+    # host_ib has rows only for collectible non-OPA ports (ib_port_collectible).
+    has_ib = bool(probe_ib_devices(str(sys_root / "class" / "infiniband")))
     plan: list[dict] = []
 
     def add(point: str, type_name: str, keys: list[str], codes: list[int], resume: bool, *,

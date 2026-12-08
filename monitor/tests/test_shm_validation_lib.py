@@ -2987,12 +2987,15 @@ class FaultInjectScheduleTests(unittest.TestCase):
         manifest = {"types": {"host_ib": {"schema_keys": self.IB_SCHEMA},
                               "nvidia_gpu": {"schema_keys": ["gpu_util,"]}}}
         with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "class" / "infiniband" / "mlx5_0" / "ports" / "1").mkdir(parents=True)
+            port_dir = Path(td) / "class" / "infiniband" / "mlx5_0" / "ports" / "1"
+            port_dir.mkdir(parents=True)
+            (port_dir / "state").write_text("4: ACTIVE\n", encoding="utf-8")
             return fic.build_plan({"capability_slug": "x86_64-ver3.1-debug-hw-ib-x86perf"}, manifest,
                                   ticks=ticks, sys_root=Path(td))
 
-    def _ib_specs(self, link_layers: dict[str, str | None]) -> list[str]:
-        """host_ib specs planned for a sysfs tree of `hca/port` -> link_layer text (None: no file)."""
+    def _ib_specs(self, link_layers: dict[str, str | None], down: tuple[str, ...] = ()) -> list[str]:
+        """host_ib specs planned for a sysfs tree of `hca/port` -> link_layer text (None: no file);
+        ports in `down` are DOWN / Disabled, the others ACTIVE / LinkUp."""
         import fault_inject_check as fic
 
         manifest = {"types": {"host_ib": {"schema_keys": self.IB_SCHEMA}}}
@@ -3001,6 +3004,9 @@ class FaultInjectScheduleTests(unittest.TestCase):
                 hca, port = hca_port.split("/")
                 port_dir = Path(td) / "class" / "infiniband" / hca / "ports" / port
                 port_dir.mkdir(parents=True)
+                state, phys = ("1: DOWN", "3: Disabled") if hca_port in down else ("4: ACTIVE", "5: LinkUp")
+                (port_dir / "state").write_text(f"{state}\n", encoding="utf-8")
+                (port_dir / "phys_state").write_text(f"{phys}\n", encoding="utf-8")
                 if link is not None:
                     (port_dir / "link_layer").write_text(link, encoding="utf-8")
             plan = fic.build_plan({"capability_slug": "x86_64-ver3.1-debug-hw-ib-x86perf"}, manifest,
@@ -3012,6 +3018,14 @@ class FaultInjectScheduleTests(unittest.TestCase):
         # host_ib rows, yet mad_query / opendir were planned and opendir FAILed with no keys.
         self.assertEqual(self._ib_specs({"hfi1_0/1": "InfiniBand\n", "mlx5_0/1": "Ethernet\n",
                                          "mlx5_1/1": "Ethernet\n"}), [])
+
+    def test_down_infiniband_mlx5_port_plans_no_host_ib_points(self) -> None:
+        # Regression (Stampede3 amd-rtx c571-002 2026-12-08): the DOWN InfiniBand mlx5_2 port gives
+        # no host_ib row (ib_port_collectible needs ACTIVE / LinkUp), yet opendir was planned and
+        # FAILed "no host_ib key carried READ_FAILED".
+        self.assertEqual(self._ib_specs({"hfi1_0/1": "InfiniBand\n", "mlx5_0/1": "Ethernet\n",
+                                         "mlx5_1/1": "Ethernet\n", "mlx5_2/1": "InfiniBand\n"},
+                                        down=("mlx5_1/1", "mlx5_2/1")), [])
 
     def test_infiniband_mlx5_port_plans_both_host_ib_points(self) -> None:
         self.assertEqual(self._ib_specs({"mlx5_0/1": "Ethernet\n", "mlx5_1/1": " infiniband \n"}),
