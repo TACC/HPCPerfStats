@@ -198,8 +198,8 @@ def test_calibration_faults_exit_2(tmp_path):
     *(
       ln(
         at,
-        "plot artifact prewarm failed: prewarm worker exceeded 900s jid=7;"
-        " killed",
+        "plot artifact prewarm failed: prewarm worker exceeded 900s"
+        " without progress jid=7 last=none elapsed_s=900; killed",
         "metrics-pool",
       )
       for at in (700, 1700)

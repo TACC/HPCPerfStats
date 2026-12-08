@@ -150,7 +150,7 @@ The [package README](../../hpcperfstats-tools/README.md) covers install, configu
 `web` and `pipeline` share one image built on `debian:trixie`, not Hub `python:*`.
 Web, Gunicorn and helpers use the GIL interpreter `/opt/python3.14` through `/usr/local/bin/python3` and `gunicorn`.
 The pipeline daemons `listend`, `sync_timedb` and `update_metrics` are baked onto the free-threaded `/opt/python3.14t/bin/python`, with no INI toggle.
-`podman-compose -p hpcperfstats exec pipeline python3` stays GIL for operator one-liners; the greppable startup lines `python_abi executable=... Py_GIL_DISABLED=...` prove the live daemon ABI.
+`podman-compose -p hpcperfstats exec pipeline python3` stays GIL for operator one-liners; the greppable startup lines `python_abi executable=... Py_GIL_DISABLED=... psycopg_impl=...` prove the live daemon ABI and psycopg implementation.
 
 The native stack:
 
@@ -158,6 +158,7 @@ The native stack:
 - Stdlib `zlib` and other image-built natives link zlib-ng under `/opt/zlib-ng` (`ZLIB_COMPAT`; a direct rpath link, not apt `zlib1g`).
 - The image `zstd` CLI and CPython `_zstd` / `compression.zstd` use zstd 1.6.0 under `/opt/zstd` (CLI gzip and zlib support linked to zlib-ng; symlinked into `/usr/local/bin` and `/usr/bin`; not apt `zstd`).
 - Production images install Intel MKL from PyPI and source-compile numpy, numexpr and pandas against it for both ABIs (not a host `pip` step), so full image rebuilds take longer than wheel-only installs.
+- psycopg's C implementation, `psycopg-c` at the `pyproject.toml` `psycopg` version, is compiled against libpq for both ABIs (PyPI has no free-threaded `psycopg-binary` wheel); the build fails unless both interpreters report `psycopg.pq.__impl__ == "c"`, and the runtime stage carries only `libpq5`. The host `.venv` uses the `psycopg[binary]` wheel from the `test` extra.
 
 ### Image builds
 

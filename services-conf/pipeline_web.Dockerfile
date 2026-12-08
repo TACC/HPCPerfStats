@@ -646,6 +646,29 @@ RUN /bin/bash -o pipefail -c '\
     -r /tmp/requirements-rest.txt; \
   /opt/python3.14t/bin/python3.14t -c "import pandas as pd; assert pd.__version__"'
 
+# 8) psycopg C implementation for both ABIs. PyPI has no cp314t psycopg-binary
+# wheel, so plain psycopg ran its ctypes libpq wrapper on 3.14t. psycopg-c
+# (pin = the project psycopg pin) compiles from its sdist .c files, generated
+# with Cython freethreading_compatible (Py_MOD_GIL_NOT_USED). The build fails
+# unless each ABI loads impl c; libpq-dev stays in python-build (runtime libpq5).
+RUN /bin/bash -o pipefail -c '\
+  set -euo pipefail; \
+  apt-get update -y; \
+  apt-get install -y --no-install-recommends libpq-dev; \
+  grep -E "^psycopg==" /tmp/requirements-rest.txt \
+    | sed "s/^psycopg==/psycopg-c==/" > /tmp/psycopg-c-requirements.txt; \
+  test "$(wc -l < /tmp/psycopg-c-requirements.txt)" -eq 1; \
+  export CFLAGS="-O2 -march=native -mtune=native -g0"; \
+  python3 -m pip install --no-cache-dir --no-binary psycopg-c \
+    -r /tmp/psycopg-c-requirements.txt; \
+  /opt/python3.14t/bin/python3.14t -m pip install --no-cache-dir --no-binary psycopg-c \
+    -r /tmp/psycopg-c-requirements.txt; \
+  python3 -W error::RuntimeWarning -c "import psycopg; assert psycopg.pq.__impl__ == \"c\", psycopg.pq.__impl__; assert psycopg.pq.version() > 0"; \
+  /opt/python3.14t/bin/python3.14t -W error::RuntimeWarning -c "import sys, psycopg; assert psycopg.pq.__impl__ == \"c\", psycopg.pq.__impl__; assert psycopg.pq.version() > 0; assert sys._is_gil_enabled() is False"; \
+  rm -f /tmp/psycopg-c-requirements.txt; \
+  apt-get clean; \
+  rm -rf /var/lib/apt/lists/*'
+
 # Install pyinstrument into the GIL prefix (operator CPU profiler).
 RUN /bin/bash -o pipefail -c 'python3 -m pip install --no-cache-dir pyinstrument'
 
@@ -897,6 +920,12 @@ RUN test -f /opt/hpcperfstats/codon_parse/hpcperfstats_codon_parse.so \
   && test -f /opt/hpcperfstats/codon_runtime/libcodonrt.so \
   && chown -R hpcperfstats:hpcperfstats /opt/hpcperfstats/codon_parse \
     /opt/hpcperfstats/codon_metrics /opt/hpcperfstats/codon_runtime
+
+# psycopg-c (python-build step 8) must load against runtime libpq5 on both ABIs.
+RUN /bin/bash -o pipefail -c '\
+  set -euo pipefail; \
+  /usr/local/bin/python3 -W error::RuntimeWarning -c "import psycopg; assert psycopg.pq.__impl__ == \"c\", psycopg.pq.__impl__; assert psycopg.pq.version() > 0"; \
+  /opt/python3.14t/bin/python3.14t -W error::RuntimeWarning -c "import sys, psycopg; assert psycopg.pq.__impl__ == \"c\", psycopg.pq.__impl__; assert psycopg.pq.version() > 0; assert sys._is_gil_enabled() is False"'
 
 
 # Gunicorn stays GIL (/usr/local/bin/gunicorn). background_thread:false is fork-safe for prefork.

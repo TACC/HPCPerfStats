@@ -555,6 +555,51 @@ def too_few(
   )
 
 
+def psycopg_impl_finding(cid: str, abi: list[Record]) -> Finding:
+  """Grade the psycopg implementation a daemon's latest boot loaded.
+
+  The image builds psycopg-c for both interpreters; ``python`` is psycopg's
+  ctypes libpq wrapper, which slows every COPY row loop.
+
+  Args:
+    cid (str): Check id.
+    abi (list[Record]): The daemon's ``python_abi`` records, oldest first.
+
+  Returns:
+    Finding: Fail when a free-threaded process (``Py_GIL_DISABLED=1``)
+    loaded ``python`` or no psycopg (``absent``), warn for those on a GIL
+    process, pass for ``c`` / ``binary``; n/a without a ``python_abi``
+    line or when the line predates the ``psycopg_impl`` token.
+
+  Examples:
+    >>> psycopg_impl_finding("X", []).severity
+    'n/a'
+  """
+  if not abi:
+    return finding(cid, "n/a", "no python_abi line (logged once per boot)")
+  last = abi[-1]
+  impl = last.tokens.get("psycopg_impl")
+  if impl is None:
+    return finding(
+      cid,
+      "n/a",
+      "python_abi has no psycopg_impl= (older image)",
+      evidence=[last],
+    )
+  if impl in ("c", "binary"):
+    return finding(cid, "info", f"psycopg_impl={impl}", evidence=[last])
+  ft = last.tokens.get("Py_GIL_DISABLED") == "1"
+  return finding(
+    cid,
+    "fail" if ft else "warn",
+    f"psycopg_impl={impl} on {last.tokens.get('executable')}: the"
+    " psycopg C implementation is not loaded",
+    expected="c",
+    actual=impl,
+    evidence=[last],
+  )
+
+
 def deploy_kind_tiers(kind: str) -> tuple[str, ...]:
   """Return the tiers a deploy kind schedules.
 

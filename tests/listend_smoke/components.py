@@ -251,7 +251,11 @@ REGISTRY: tuple[Component, ...] = (
     "boot",
     ("LISTEND-BOOT-READY",),
     ("LISTEND-BOOT-READY",),
-    ("LISTEND-ONE-INSTANCE", "LISTEND-RESTARTED-BETWEEN-TIERS"),
+    (
+      "LISTEND-ONE-INSTANCE",
+      "LISTEND-RESTARTED-BETWEEN-TIERS",
+      "LISTEND-T0-PSYCOPG-IMPL",
+    ),
   ),
   _sub(
     "config",

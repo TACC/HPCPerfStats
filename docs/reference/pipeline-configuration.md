@@ -221,7 +221,7 @@ Enable `[PIPELINE] sync_ingest_telemetry = yes` in the site INI on the same code
 | `metrics_prewarm_processes`           | `auto`  | Bokeh prewarm worker processes; `auto` = one per metrics thread, `0` = in-thread |
 | `metrics_prewarm_max_tasks_per_child` | `100`   | Recycle a prewarm worker after this many tasks                                   |
 | `metrics_gc_threshold`                | `0`     | Passed to `gc.set_threshold` at scheduler start (`0` = interpreter default)      |
-| `metrics_run_stall_timeout_s`         | `900`   | Scheduler soft-fails pending JIDs after this long without progress               |
+| `metrics_run_stall_timeout_s`         | `900`   | Soft-fail pending JIDs / kill a prewarm worker after this long without progress  |
 | `metrics_scheduler_pass_interval_s`   | `60`    | Fresh-day relist interval                                                        |
 
 ### Metrics memory admission

@@ -541,6 +541,23 @@ def check_codon(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "n/a", "no codon_metrics line (logged once per boot)")]
 
 
+def check_psycopg_impl(ctx: TierContext) -> list[Finding]:
+  """``METRICS-T0-PSYCOPG-IMPL``: the 3.14t process loads psycopg-c.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: ``core.psycopg_impl_finding`` over the boot's
+    ``python_abi`` line.
+  """
+  return [
+    core.psycopg_impl_finding(
+      "METRICS-T0-PSYCOPG-IMPL", ctx.with_sig("PYTHON-ABI")
+    )
+  ]
+
+
 def check_boot_config(ctx: TierContext) -> list[Finding]:
   """``METRICS-T0-BOOT-CONFIG``: boot_ready pool, budget and contract.
 
@@ -1255,10 +1272,13 @@ def check_failing(ctx: TierContext) -> list[Finding]:
   """``METRICS-FAILING``: no job stays in the failure backoff.
 
   ``failing`` counts every jid in the backoff, a single prewarm kill
-  included, so a brief backoff only warns.
+  included, so a brief backoff only warns. The message names the newest
+  census ``fail_kinds`` and the evidence holds the ``first failure``
+  lines, so a kind that moves no ``fail=`` counter still shows.
 
   Args:
-    ctx (TierContext): Tier inputs (census ``fail=`` groups).
+    ctx (TierContext): Tier inputs (census ``fail=`` and ``fail_kinds=``
+      groups, ``FIRST-FAILURE`` lines).
 
   Returns:
     list[Finding]: Fail when the newest ``daily`` is at least
@@ -1273,6 +1293,10 @@ def check_failing(ctx: TierContext) -> list[Finding]:
   fail = kv_list(rows[-1].tokens["fail"])
   failing = num(fail.get("failing")) or 0
   daily = num(fail.get("daily")) or 0
+  kinds = rows[-1].tokens.get("fail_kinds")
+  named = f" (kinds {kinds})" if kinds else ""
+  # Room in the excerpt for the two census lines after the newest firsts.
+  firsts = ctx.with_sig("FIRST-FAILURE")[2 - core.EVIDENCE_LINES :]
   tail = rows[-C.COMPLETED_WINDOW :]
   stuck = len(tail) == C.COMPLETED_WINDOW and all(
     ctx.group(r, "fail", "failing") for r in tail
@@ -1288,10 +1312,10 @@ def check_failing(ctx: TierContext) -> list[Finding]:
       finding(
         cid,
         "fail",
-        f"{failing:g} job(s) failing, {where}",
+        f"{failing:g} job(s) failing{named}, {where}",
         actual=fail,
         expected={"failing": 0, "daily": 0},
-        evidence=[tail[0], rows[-1]],
+        evidence=[*firsts, tail[0], rows[-1]],
       )
     ]
   if failing:
@@ -1299,9 +1323,9 @@ def check_failing(ctx: TierContext) -> list[Finding]:
       finding(
         cid,
         "warn",
-        f"{failing:g} job(s) in the failure backoff",
+        f"{failing:g} job(s) in the failure backoff{named}",
         actual=fail,
-        evidence=rows[-1:],
+        evidence=[*firsts, rows[-1]],
       )
     ]
   return [finding(cid, "info", "no failing job", actual=fail)]
@@ -1574,7 +1598,8 @@ def check_prewarm(ctx: TierContext) -> list[Finding]:
 
 
 def check_prewarm_killed(ctx: TierContext) -> list[Finding]:
-  """``METRICS-PREWARM-KILLED``: no prewarm worker is killed on a stall.
+  """``METRICS-PREWARM-KILLED``: no prewarm worker is killed for going
+  ``metrics_run_stall_timeout_s`` without progress.
 
   Args:
     ctx (TierContext): Tier inputs.
@@ -1588,7 +1613,7 @@ def check_prewarm_killed(ctx: TierContext) -> list[Finding]:
   cid = "METRICS-PREWARM-KILLED"
   rows = ctx.with_sig("PREWARM-KILLED")
   jids = Counter(
-    m[1] for r in rows if (m := re.search(r"jid=([^;\s]+); killed", r.message))
+    m[1] for r in rows if (m := re.search(r"\bjid=([^;\s]+)", r.message))
   )
   replaced = ctx.with_sig("PREWARM-WORKER-REPLACED")
   kills = max(len(jids), len(replaced))
@@ -2498,6 +2523,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("METRICS-T0-BOOT-CONFIG", ("t0",), check_boot_config),
     CheckSpec("METRICS-T0-ROLES", ("t0",), check_roles),
     CheckSpec("METRICS-CODON", TIERS, check_codon),
+    CheckSpec("METRICS-T0-PSYCOPG-IMPL", ("t0",), check_psycopg_impl),
     CheckSpec("METRICS-RESTART", TIERS, check_restart),
     CheckSpec("METRICS-LAST-EXIT-RECORD", TIERS, check_last_exit_record),
     CheckSpec("METRICS-CENSUS-ALIVE", TIERS, check_census_alive),

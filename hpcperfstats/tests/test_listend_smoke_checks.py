@@ -126,9 +126,15 @@ def sev(c: K.ListendContext, fn) -> str:
   return fn(c)[0].severity
 
 
+PYTHON_ABI = (
+  "python_abi executable=/opt/python3.14t/bin/python Py_GIL_DISABLED=1"
+  " sys._is_gil_enabled=false psycopg_impl=c"
+)
+
+
 def healthy(n: int = 60, **last: object) -> list[str]:
   """Boot plus ``n`` census minutes of a steady listend."""
-  lines = [ln(0, "python_abi executable=/opt/python3.14t/bin/python")]
+  lines = [ln(0, PYTHON_ABI)]
   lines += [ln(0.01, "listend amqp consumers=16")]
   lines += [
     ln(1, f"listend amqp consumer={i} prefetch=32 frame_max=131072 queue=q")
@@ -508,6 +514,19 @@ def test_config():
   assert sev(ctx(sorted(lines)), K.check_config) == "fail"
   lines = [*healthy(2), ln(1, "WARN: estimated Django PG slot peak 900")]
   assert sev(ctx(sorted(lines)), K.check_config) == "warn"
+
+
+def test_psycopg_impl():
+  """hpcperfstats04 2026-12-08: the 3.14t pipeline loaded psycopg's ctypes
+  implementation; a free-threaded listend boot that reports
+  ``psycopg_impl=python`` fails, a GIL one warns."""
+  assert sev(ctx(healthy(2)), K.check_psycopg_impl) == "info"
+  slow = PYTHON_ABI.replace("impl=c", "impl=python")
+  assert sev(ctx([ln(0, slow)]), K.check_psycopg_impl) == "fail"
+  gil = slow.replace("Py_GIL_DISABLED=1", "Py_GIL_DISABLED=0")
+  assert sev(ctx([ln(0, gil)]), K.check_psycopg_impl) == "warn"
+  old = PYTHON_ABI.replace(" psycopg_impl=c", "")
+  assert sev(ctx([ln(0, old)]), K.check_psycopg_impl) == "n/a"
 
 
 def test_archive_pool():

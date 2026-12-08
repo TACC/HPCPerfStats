@@ -102,6 +102,11 @@ Attributes:
   _JOB_FAILURE_MEMORY_LOCK: Guards ``_JOB_FAILURE_MEMORY``.
   _JOB_FAILURE_MEMORY_MAX: Entry cap (oldest dropped first).
   JOB_FAILURE_BACKOFF_S: Backoff seconds per failure count (then daily).
+  FIRST_FAILURE_LOG_BURST: First-failure lines allowed per window.
+  FIRST_FAILURE_LOG_WINDOW_S: Window of the first-failure line limiter.
+  _FIRST_FAILURE_LOG: Limiter state (window start, lines logged, suppressed).
+  FAIL_KINDS_CENSUS_MAX: Kinds named in the census ``fail_kinds=`` group;
+    the rest sum into ``other``.
   BACKFILL_CURSOR_KEY: metrics_scheduler_state row key of the sweep cursor.
   BACKFILL_LANE: Lane tag on backfill candidate refs (``"backfill"``).
   BACKFILL_RATE_WINDOW_S: Sliding window of the hourly backfill rate brake.
@@ -148,7 +153,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -575,6 +580,17 @@ _JOB_FAILURE_MEMORY_MAX = 100_000
 # Seconds a failing jid waits before its next attempt, per failure count;
 # past the end it is retried once a day.
 JOB_FAILURE_BACKOFF_S = (300.0, 1800.0, 7200.0, 21600.0, 86400.0)
+# A burst (DB outage, pool reset) fails many jids at once; at most this many
+# first-failure lines per window, the rest counted as suppressed_n= on the
+# next line (the census fail_kinds= group still counts every jid).
+FIRST_FAILURE_LOG_BURST = 20
+FIRST_FAILURE_LOG_WINDOW_S = 60.0
+_FIRST_FAILURE_LOG: dict[str, Any] = {
+  "window_at": None,
+  "logged": 0,
+  "suppressed": 0,
+}
+FAIL_KINDS_CENSUS_MAX = 8
 # ``metrics_scheduler_state`` row holding the backfill lane's keyset cursor.
 BACKFILL_CURSOR_KEY = "backfill_cursor"
 # Sliding window for ``metrics_backfill_max_jobs_per_hour``.
@@ -599,8 +615,12 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
   """
   Remember a job failure (with backoff) or forget the job on success.
 
-  Shutdown interruptions are not failures. When a jid reaches the last
-  backoff step it is logged once with its last error and then retried daily.
+  Shutdown interruptions are not failures. A jid's first failure of a
+  backoff cycle (the cycle ends on success or when the entry is dropped)
+  logs one ``first failure`` line, at most ``FIRST_FAILURE_LOG_BURST`` per
+  ``FIRST_FAILURE_LOG_WINDOW_S`` with ``suppressed_n=`` on the next line.
+  When a jid reaches the last backoff step it is logged once with its last
+  error and then retried daily.
 
   Args:
     outcome (dict[str, Any]): Scheduler outcome (``jid``, ``ok``,
@@ -631,6 +651,29 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
     attempts = entry["attempts"]
     while len(_JOB_FAILURE_MEMORY) > _JOB_FAILURE_MEMORY_MAX:
       _JOB_FAILURE_MEMORY.pop(next(iter(_JOB_FAILURE_MEMORY)))
+    first_line = None
+    if attempts == 1:
+      now = time.monotonic()
+      if (
+        _FIRST_FAILURE_LOG["window_at"] is None
+        or now - _FIRST_FAILURE_LOG["window_at"] >= FIRST_FAILURE_LOG_WINDOW_S
+      ):
+        _FIRST_FAILURE_LOG["window_at"], _FIRST_FAILURE_LOG["logged"] = now, 0
+      if _FIRST_FAILURE_LOG["logged"] < FIRST_FAILURE_LOG_BURST:
+        _FIRST_FAILURE_LOG["logged"] += 1
+        suppressed = _FIRST_FAILURE_LOG["suppressed"]
+        _FIRST_FAILURE_LOG["suppressed"] = 0
+        first_line = (
+          f"metrics scheduler: jid={jid}"
+          f" first failure kind={kind or 'unknown'}"
+          f" lane={outcome.get('lane') or 'fresh'}"
+          + (f" suppressed_n={suppressed}" if suppressed else "")
+          + f" (last={entry['error'][:200]})"
+        )
+      else:
+        _FIRST_FAILURE_LOG["suppressed"] += 1
+  if first_line:
+    log_print(first_line, flush=True)
   if attempts == len(JOB_FAILURE_BACKOFF_S):
     # A backfill job whose metrics keep failing is stamped with the current
     # version (missing rows get a failure reason) so the sweep moves on; a
@@ -675,16 +718,18 @@ def _job_failure_backoff_active(jid: Any) -> bool:
     return entry is not None and entry["retry_at"] > time.monotonic()
 
 
-def _job_failure_census() -> dict[str, int]:
+def _job_failure_census() -> dict[str, Any]:
   """
-  Count remembered failing jids and those on the daily retry.
+  Count remembered failing jids, those on the daily retry, and each kind.
 
   Returns:
-    dict[str, int]: ``failing_jids`` and ``daily_retry_jids``.
+    dict[str, Any]: ``failing_jids`` and ``daily_retry_jids`` (int), and
+    ``failing_kinds`` (dict[str, int]): jids per last ``failure_kind``
+    (``unknown`` when empty), most frequent first.
 
   Examples:
     >>> sorted(_job_failure_census())
-    ['daily_retry_jids', 'failing_jids']
+    ['daily_retry_jids', 'failing_jids', 'failing_kinds']
   """
   with _JOB_FAILURE_MEMORY_LOCK:
     entries = list(_JOB_FAILURE_MEMORY.values())
@@ -692,6 +737,9 @@ def _job_failure_census() -> dict[str, int]:
     "failing_jids": len(entries),
     "daily_retry_jids": sum(
       1 for e in entries if e["attempts"] >= len(JOB_FAILURE_BACKOFF_S)
+    ),
+    "failing_kinds": dict(
+      Counter(e["kind"] or "unknown" for e in entries).most_common()
     ),
   }
 
@@ -2232,7 +2280,9 @@ def _format_metrics_census(census: dict[str, Any]) -> str:
 
   One ``group=key:value,...`` token per concern (jobs, ready queue, listing,
   readiness, deferral, compute batch, failures, prewarm, /pub/ EF, memory,
-  GC, backfill). Missing keys print as 0. The ``mem_gib`` group always has
+  GC, backfill). Missing keys print as 0. While any jid is in the failure
+  memory, ``fail_kinds`` follows ``fail`` with jids per kind (the first
+  ``FAIL_KINDS_CENSUS_MAX``, then ``other``). The ``mem_gib`` group always has
   the live HANDOFF and RSS sizes and adds admission's estimate and budget
   (plus an ``admit`` group) only while a sliding session reported in-flight
   work recently. ``backfill_db(hourly)`` holds ``job_data`` counts refreshed
@@ -2388,6 +2438,14 @@ def _format_metrics_census(census: dict[str, Any]) -> str:
         ("backoff_skips", n("failure_backoff_skips")),
       ],
     ),
+  ]
+  kinds = list((get("failing_kinds") or {}).items())
+  if kinds:
+    shown = kinds[:FAIL_KINDS_CENSUS_MAX]
+    if rest := sum(count for _, count in kinds[FAIL_KINDS_CENSUS_MAX:]):
+      shown.append(("other", rest))
+    groups.append(_census_group("fail_kinds", shown))
+  groups += [
     _census_group(
       "prewarm",
       [

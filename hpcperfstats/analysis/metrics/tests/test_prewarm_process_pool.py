@@ -12,8 +12,10 @@ scheduler's offload site, and the connection-budget term.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -423,3 +425,108 @@ def test_child_without_required_kernel_exits_instead_of_numpy(
       ppp._child_initializer("update_metrics.py", "prewarm-pool", "test_parent")
   finally:
     codon_bridge.reset_for_tests()
+
+
+class _AliveProc:
+  """Live process stand-in; records kills."""
+
+  def __init__(self):
+    self.killed = 0
+
+  def is_alive(self):
+    return True
+
+  def kill(self):
+    self.killed += 1
+
+  def join(self, timeout=None):
+    pass
+
+
+def _slot_with_child(child):
+  """A ``PrewarmWorker`` on a real pipe whose child end runs ``child``.
+
+  ``child(conn)`` runs on a thread once the job message arrives and stands
+  in for ``_worker_main``: it sends progress labels and maybe the result.
+  """
+  import multiprocessing
+
+  parent, child_end = multiprocessing.Pipe(duplex=True)
+  slot = ppp.PrewarmWorker(None)
+  slot._proc, slot._conn = _AliveProc(), parent
+
+  def serve():
+    child_end.recv()
+    with contextlib.suppress(OSError, EOFError):
+      child(child_end)
+
+  thread = threading.Thread(target=serve, daemon=True)
+  thread.start()
+  return slot, thread
+
+
+def test_child_reporting_progress_past_the_window_is_not_killed():
+  """Operator decision 2026-12-08 (hs04 113327 / 117529 / 120612): the
+  900 s wait was an absolute cap, so 256-host jobs that refetch ~2e8 rows
+  and then build ~15 artifacts were killed while making progress. A child
+  that keeps reporting progress outlives the window.
+  """
+
+  def child(conn):
+    for i in range(12):
+      conn.send(f"copy_chunk:{i}")
+      time.sleep(0.05)
+    conn.send({"ok": True, "detail_s": 0.0, "plots_s": 0.0})
+
+  slot, thread = _slot_with_child(child)
+  started = time.monotonic()
+  out = slot.run("5", [None], 0.25, None)
+  assert out["ok"] is True
+  assert time.monotonic() - started > 0.5  # twice the window
+  assert slot._proc is not None and slot._proc.killed == 0
+  thread.join(timeout=5)
+
+
+def test_child_that_stops_reporting_is_killed_after_the_window():
+  def child(conn):
+    conn.send("copy_chunk:1")
+    time.sleep(0.2)
+    conn.send("plot_series")
+    time.sleep(5)  # goes silent: hung COPY / deadlock
+
+  slot, _thread = _slot_with_child(child)
+  proc = slot._proc
+  started = time.monotonic()
+  with pytest.raises(ppp.PrewarmChildError) as err:
+    slot.run("6", [None], 0.3, None)
+  waited = time.monotonic() - started
+  assert 0.5 <= waited < 3.0  # last progress at ~0.2 s + the 0.3 s window
+  assert proc.killed == 1 and slot._proc is None
+  assert re.fullmatch(
+    r"prewarm worker exceeded 0s without progress jid=6"
+    r" last=plot_series elapsed_s=\d+; killed",
+    str(err.value),
+  )
+
+
+def test_silent_child_kill_line_names_no_progress_yet():
+  slot, _thread = _slot_with_child(lambda conn: time.sleep(5))
+  with pytest.raises(ppp.PrewarmChildError, match=r"last=none elapsed_s=0;"):
+    slot.run("8", [None], 0.1, None)
+
+
+def test_kill_line_matches_the_smoke_signature():
+  import hpcperfstats.tests.sync_smoke_import  # noqa: F401, I001
+
+  # metrics_smoke resolves only after sync_smoke_import put it on sys.path.
+  from metrics_smoke.signatures import SIGNATURES
+
+  sig = next(s for s in SIGNATURES if s.id == "PREWARM-KILLED")
+  slot, _thread = _slot_with_child(
+    lambda conn: (conn.send("bokeh"), time.sleep(5))
+  )
+  with pytest.raises(ppp.PrewarmChildError) as err:
+    slot.run("123", [None], 0.1, None)
+  m = sig.pattern.search(f"plot artifact prewarm failed: {err.value}")
+  assert m and m["jid"] == "123" and m["last"] == "bokeh"
+  assert m["elapsed"] == "0"

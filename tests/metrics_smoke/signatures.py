@@ -39,6 +39,8 @@ Attributes:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from smoke_core.signature import TIERS, Signature, line, tokens
 
 SM = "docs/reference/update-metrics-state-machine.md"
@@ -49,6 +51,7 @@ _NEG = f"{SM}#section-6-negative-state-exit-table"
 _LANE = f"{SM}#section-45-backfill-lane"
 _T12 = ("t1", "t2")
 _DB_UNAVAILABLE = "hpcperfstats/dbload/lib/db_unavailable.py"
+_PYTHON_ABI = "hpcperfstats/dbload/lib/python_abi_startup_log.py"
 
 CENSUS_TOKENS: tuple[str, ...] = (
   "uptime_s",
@@ -69,6 +72,7 @@ CENSUS_TOKENS: tuple[str, ...] = (
   "deferred",
   "batch",
   "fail",
+  "fail_kinds",
   "prewarm",
   "pub_ef",
   "mem_gib",
@@ -200,6 +204,19 @@ SIGNATURES: tuple[Signature, ...] = (
     " (last=prewarm_failed x)",
   ),
   line(
+    "FIRST-FAILURE",
+    "other",
+    " first failure kind=",
+    _CENSUS,
+    regex=r"jid=(?P<jid>\S+) first failure kind=(?P<kind>\S+)"
+    r" lane=(?P<lane>\S+)(?: suppressed_n=(?P<suppressed>\d+))?",
+    example="metrics scheduler: jid=42 first failure"
+    " kind=sliding_worker_exception lane=fresh (last=ValueError: x)",
+    note="once per jid per backoff cycle, at most FIRST_FAILURE_LOG_BURST"
+    " per FIRST_FAILURE_LOG_WINDOW_S; suppressed_n counts the lines held"
+    " back since the previous one",
+  ),
+  line(
     "PUB-EF-DEGRADED",
     "action_required",
     "/pub/ EF refresh degraded ",
@@ -232,6 +249,25 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
   *tokens("CODON-STATUS", ("status", "required"), _PROCESS, tiers=("t0",)),
   line(
+    "PYTHON-ABI",
+    "other",
+    "python_abi executable=",
+    _PROCESS,
+    tiers=("t0",),
+    modules=(_PYTHON_ABI,),
+    example="python_abi executable=/opt/python3.14t/bin/python"
+    " Py_GIL_DISABLED=1 sys._is_gil_enabled=false psycopg_impl=c",
+  ),
+  *(
+    replace(sig, modules=(_PYTHON_ABI,))
+    for sig in tokens(
+      "PYTHON-ABI",
+      ("Py_GIL_DISABLED", "psycopg_impl"),
+      _PROCESS,
+      tiers=("t0",),
+    )
+  ),
+  line(
     "DB-UNAVAILABLE",
     "error",
     "database unavailable, exiting",
@@ -258,9 +294,14 @@ SIGNATURES: tuple[Signature, ...] = (
     "error",
     "prewarm worker exceeded ",
     _NEG,
-    regex=r"prewarm worker exceeded (?P<s>\d+)s jid=(?P<jid>[^;\s]+); killed",
+    regex=r"prewarm worker exceeded (?P<s>\d+)s(?: without progress)?"
+    r" jid=(?P<jid>[^;\s]+)"
+    r"(?: last=(?P<last>\S+) elapsed_s=(?P<elapsed>\d+))?; killed",
     example="plot artifact prewarm failed: prewarm worker exceeded 900s"
-    " jid=123; killed",
+    " without progress jid=123 last=copy_chunk:812 elapsed_s=2400; killed",
+    note="s is the no-progress window, last the child's last progress"
+    " label; the optional groups also match the line of a process that"
+    " predates the stalled check (a tier window spanning the deploy)",
   ),
   line(
     "PREWARM-WORKER-REPLACED",

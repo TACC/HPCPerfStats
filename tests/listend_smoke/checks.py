@@ -808,6 +808,23 @@ def check_roles(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", f"thread_start for {', '.join(required)}")]
 
 
+def check_psycopg_impl(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-T0-PSYCOPG-IMPL``: the 3.14t process loads psycopg-c.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: ``core.psycopg_impl_finding`` over the boot's
+    ``python_abi`` line.
+  """
+  return [
+    core.psycopg_impl_finding(
+      "LISTEND-T0-PSYCOPG-IMPL", ctx.with_sig("PYTHON-ABI")
+    )
+  ]
+
+
 def check_config(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-CONFIG``: AMQP frame size, prefetch and budget warnings.
 
@@ -2504,6 +2521,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-LAST-EXIT-RECORD", TIERS, check_last_exit_record),
     CheckSpec("LISTEND-T0-ROLES", T0, check_roles),
     CheckSpec("LISTEND-CONFIG", T0, check_config),
+    CheckSpec("LISTEND-T0-PSYCOPG-IMPL", T0, check_psycopg_impl),
     CheckSpec("LISTEND-ARCHIVE-POOL", TIERS, check_archive_pool),
     CheckSpec("LISTEND-DB-POOL", T0, check_db_pool),
     CheckSpec("LISTEND-QUEUE-DECLARE", TIERS, check_queue_declare),

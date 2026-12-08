@@ -101,8 +101,15 @@ def censuses(start: float, end: float, done0: int = 0, **kw) -> list[str]:
   return out
 
 
+PYTHON_ABI = (
+  "python_abi executable=/opt/python3.14t/bin/python Py_GIL_DISABLED=1"
+  " sys._is_gil_enabled=false psycopg_impl=c"
+)
+
+
 def boot_lines(at: float = BOOT_AT, boot: str = BOOT) -> list[str]:
   return [
+    ln(at, PYTHON_ABI),
     ln(at, "update_metrics thread_start role=main"),
     ln(
       at, "Metrics absolute pool effective_cores=64 metrics_pool_processes=32"
@@ -302,6 +309,10 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
   "METRICS-CODON": (
     "fail",
     lambda: ctx([ln(10, "codon_metrics status=disabled reason=x required=1")]),
+  ),
+  "METRICS-T0-PSYCOPG-IMPL": (
+    "fail",
+    lambda: ctx([ln(10, PYTHON_ABI.replace("impl=c", "impl=python"))]),
   ),
   "METRICS-RESTART": ("fail", lambda: later([ln(HOUR + 10, CRASHED)])),
   "METRICS-LAST-EXIT-RECORD": (
@@ -572,7 +583,8 @@ def _kills(*jids: int) -> list[str]:
     ln(
       100 + i,
       "plot artifact prewarm failed: prewarm worker exceeded 900s"
-      f" jid={jid}; killed",
+      f" without progress jid={jid} last=copy_chunk:812 elapsed_s=2400;"
+      " killed",
       "metrics-pool",
     )
     for i, jid in enumerate(jids)
@@ -1007,6 +1019,38 @@ def test_failing_in_backoff_briefly_only_warns():
   assert sev("METRICS-FAILING", ctx(tail)) == "info"
 
 
+def test_failing_names_the_kinds_and_first_failure_lines():
+  """hpcperfstats01 T1 2026-12-08: ``failing:6`` with every counter 0; the
+  finding names the census ``fail_kinds`` and shows the first-failure
+  lines, so the failing jids are never invisible."""
+  row = FAIL_ROW.replace("worker:31", "worker:0").replace(
+    "failing:31", "failing:6"
+  )
+  first = ln(
+    120,
+    "metrics scheduler: jid=77 first failure kind=sliding_worker_exception"
+    " lane=fresh (last=ValueError: boom)",
+    "metrics-pool",
+  )
+  lines = [
+    first,
+    *(
+      census(
+        150 + 60 * i,
+        0,
+        fail=row,
+        fail_kinds="sliding_worker_exception:5,empty_rows:1",
+      )
+      for i in range(C.COMPLETED_WINDOW)
+    ),
+  ]
+  f = run("METRICS-FAILING", ctx(lines))
+  assert f.severity == "fail"
+  assert "sliding_worker_exception:5" in f.message
+  assert "empty_rows:1" in f.message
+  assert "jid=77 first failure" in (f.body_excerpt or "")
+
+
 def test_failing_on_daily_retry_fails():
   row = FAIL_ROW.replace("failing:31", "failing:1").replace(
     "daily:0", "daily:1"
@@ -1099,7 +1143,8 @@ def test_calibration_row8_prewarm_kills_fail():
     ln(
       100 + i,
       "plot artifact prewarm failed: prewarm worker exceeded 900s"
-      f" jid={1000 + i}; killed",
+      f" without progress jid={1000 + i} last=bokeh elapsed_s=1500;"
+      " killed",
       "metrics-pool",
     )
     for i in range(33)
@@ -1249,3 +1294,39 @@ def test_pub_ef_refresh_failed_fails():
     ]
   )
   assert sev("METRICS-PUB-EF-DEGRADED", c) == "fail"
+
+
+def test_prewarm_killed_counts_lines_of_the_previous_process():
+  """A tier window that spans the deploy holds kill lines of the previous
+  image, which had no ``without progress ... elapsed_s=`` part; they still
+  count as kills (operator decision 2026-12-08 changed the line)."""
+  old = ln(
+    100,
+    "plot artifact prewarm failed: prewarm worker exceeded 900s jid=5; killed",
+    "metrics-pool",
+  )
+  f = run("METRICS-PREWARM-KILLED", ctx([old, *_kills(6)]))
+  assert f.severity == "warn" and f.actual["killed_jobs"] == 2
+
+
+@pytest.mark.parametrize(
+  ("abi", "want"),
+  [
+    (PYTHON_ABI, "info"),
+    (PYTHON_ABI.replace("impl=c", "impl=binary"), "info"),
+    (PYTHON_ABI.replace("impl=c", "impl=python"), "fail"),
+    (PYTHON_ABI.replace("impl=c", "impl=absent"), "fail"),
+    (
+      PYTHON_ABI.replace("Py_GIL_DISABLED=1", "Py_GIL_DISABLED=0").replace(
+        "impl=c", "impl=python"
+      ),
+      "warn",
+    ),
+    (PYTHON_ABI.replace(" psycopg_impl=c", ""), "n/a"),
+  ],
+)
+def test_psycopg_impl_grades_the_boot_python_abi_line(abi, want):
+  """hpcperfstats04 2026-12-08: ``psycopg 3.3.9 impl python`` on the 3.14t
+  pipeline; a free-threaded boot that reports ``psycopg_impl=python`` fails
+  the deploy smoke."""
+  assert sev("METRICS-T0-PSYCOPG-IMPL", ctx([ln(10, abi)])) == want

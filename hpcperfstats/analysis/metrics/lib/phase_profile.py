@@ -34,6 +34,10 @@ from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
 
+from hpcperfstats.analysis.metrics.lib.prewarm_progress import (
+  report_prewarm_progress,
+)
+
 PHASES: tuple[str, ...] = (
   "db_fetch",
   "frame_build",
@@ -153,7 +157,9 @@ def phase(name: str) -> Iterator[None]:
   Time spent in nested ``phase`` blocks is subtracted from the enclosing
   phase, so each second is attributed exactly once. Unknown names are
   accepted (they appear as extra keys) so a new hook can be added without
-  touching ``PHASES``. A no-op when no job record is active.
+  touching ``PHASES``. A no-op when no job record is active, except that
+  entering a phase in a prewarm worker process reports progress to the
+  parent (``prewarm_progress``), whether or not profiling is on.
 
   Args:
     name (str): Phase name (normally one of ``PHASES``).
@@ -175,6 +181,7 @@ def phase(name: str) -> Iterator[None]:
     >>> _ = drain_records()
     >>> del os.environ[ENV_FLAG]
   """
+  report_prewarm_progress(name)
   record = _ACTIVE.get()
   if record is None:
     yield

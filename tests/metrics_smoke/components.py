@@ -319,7 +319,7 @@ REGISTRY: tuple[Component, ...] = (
     "step",
     _m("T0-BOOT-READY"),
     _m("T0-BOOT-READY"),
-    _m("CODON", "RESTART"),
+    _m("CODON", "RESTART", "T0-PSYCOPG-IMPL"),
   ),
   _c(
     "step:pool-budget",

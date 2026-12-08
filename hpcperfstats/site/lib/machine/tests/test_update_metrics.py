@@ -7569,6 +7569,7 @@ def test_failing_job_backs_off_then_is_forgotten_on_success(monkeypatch):
   assert update_metrics._job_failure_census() == {
     "failing_jids": 1,
     "daily_retry_jids": 1,
+    "failing_kinds": {"worker_compute_error": 1},
   }
   assert sum("retrying daily" in ln for ln in lines) == 1
   # Shutdown interruptions are not failures; success forgets the job.

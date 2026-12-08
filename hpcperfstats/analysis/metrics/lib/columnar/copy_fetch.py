@@ -37,6 +37,9 @@ from hpcperfstats.analysis.metrics.lib.columnar.k0_decode import (
   decode_copy_binary,
   empty_chunk,
 )
+from hpcperfstats.analysis.metrics.lib.prewarm_progress import (
+  report_prewarm_progress,
+)
 from hpcperfstats.dbload.lib.process_title import running_under_gunicorn
 
 COPY_SELECT_COLUMNS = (
@@ -216,9 +219,11 @@ def build_copy_sql(
   return sql, params
 
 
-def run_copy_to_bytes(sql: str, params: Sequence[Any]) -> bytes:
+def run_copy_to_bytes(sql: str, params: Sequence[Any]) -> bytearray:
   """
   Execute a COPY TO STDOUT through Django's psycopg connection.
+
+  Rows append into one ``bytearray``, which the K0 decoders take as is.
 
   Errors are wrapped into Django exceptions (``OperationalError`` for
   ``statement_timeout``) so the bisect helper can classify them. The COPY
@@ -233,7 +238,7 @@ def run_copy_to_bytes(sql: str, params: Sequence[Any]) -> bytes:
     params (Sequence[Any]): Query parameters.
 
   Returns:
-    bytes: Complete binary COPY stream.
+    bytearray: Complete binary COPY stream.
 
   Examples:
     >>> run_copy_to_bytes("COPY (SELECT 1) TO STDOUT (FORMAT BINARY)", [])
@@ -244,7 +249,7 @@ def run_copy_to_bytes(sql: str, params: Sequence[Any]) -> bytes:
   conn = connections["default"]
   conn.ensure_connection()
   raw = conn.connection
-  chunks: list[bytes] = []
+  stream = bytearray()
   with conn.wrap_database_errors, raw.transaction(), raw.cursor() as cur:
     if not running_under_gunicorn():
       cur.execute(
@@ -253,8 +258,8 @@ def run_copy_to_bytes(sql: str, params: Sequence[Any]) -> bytes:
       )
     with cur.copy(sql, list(params)) as copy:
       for data in copy:
-        chunks.append(bytes(data))
-  return b"".join(chunks)
+        stream += data
+  return stream
 
 
 def fetch_job_frame(
@@ -262,7 +267,7 @@ def fetch_job_frame(
   *,
   batch_size: int | None = None,
   slice_s: int | None = None,
-  copy_runner: Callable[[str, Sequence[Any]], bytes] | None = None,
+  copy_runner: Callable[[str, Sequence[Any]], bytes | bytearray] | None = None,
   job_scoped: bool = True,
 ) -> JobFrame:
   """
@@ -276,8 +281,8 @@ def fetch_job_frame(
     slice_s (int | None): Seconds per time slice (default INI
       ``metrics_plot_aggregate_time_slice_s`` capped at
       ``COPY_MAX_TIME_SLICE_S``).
-    copy_runner (Callable | None): ``(sql, params) -> bytes`` override for
-      tests; default ``run_copy_to_bytes``.
+    copy_runner (Callable | None): ``(sql, params) -> bytes | bytearray``
+      override for tests; default ``run_copy_to_bytes``.
     job_scoped (bool): False fetches every row of the hosts (single-host
       plots without a job).
 
@@ -374,6 +379,7 @@ def fetch_job_frame(
         empty=empty_chunk(),
       )
     )
+    report_prewarm_progress("copy_chunk", len(chunks))
   return _frame_from_chunks(jid, interner, chunks)
 
 

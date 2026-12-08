@@ -1,6 +1,7 @@
 """COPY fetch: scope SQL, chunking, and statement-timeout bisect parity."""
 
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from types import SimpleNamespace
 
 import numpy as np
@@ -256,16 +257,14 @@ def test_empty_hosts_or_window_gives_empty_frame():
   assert len(frame) == 0 and frame.jid == "77"
 
 
-def test_run_copy_raises_statement_timeout_for_the_copy_only(monkeypatch):
-  """hs04 2026-11-02: 4 hosts x 15 min alone took 268 s (26k reads at
-  ~10 ms); the 120 s worker timeout cancelled every slice, and each bisect
-  re-read the same rows. The COPY runs in its own transaction with a local
-  ``metrics_copy_statement_timeout_ms``; the session timeout is untouched."""
-  events = []
+def _patch_django_copy(monkeypatch, chunks, events):
+  """Point ``django.db.connections['default']`` at a fake psycopg connection
+  whose COPY yields ``chunks``; transaction, execute and copy calls land in
+  ``events``."""
 
   class _Copy:
     def __enter__(self):
-      return iter([b"ab", b"c"])
+      return iter(chunks)
 
     def __exit__(self, *exc):
       return False
@@ -302,8 +301,16 @@ def test_run_copy_raises_statement_timeout_for_the_copy_only(monkeypatch):
   monkeypatch.setattr(
     copy_fetch.cfg, "get_metrics_copy_statement_timeout_ms", lambda: 600000
   )
+
+
+def test_run_copy_raises_statement_timeout_for_the_copy_only(monkeypatch):
+  """hs04 2026-11-02: 4 hosts x 15 min alone took 268 s (26k reads at
+  ~10 ms); the 120 s worker timeout cancelled every slice, and each bisect
+  re-read the same rows. The COPY runs in its own transaction with a local
+  ``metrics_copy_statement_timeout_ms``; the session timeout is untouched."""
+  events = []
+  _patch_django_copy(monkeypatch, [b"ab", b"c"], events)
   monkeypatch.setattr(copy_fetch, "running_under_gunicorn", lambda: False)
-  events.clear()
   out = copy_fetch.run_copy_to_bytes("COPY (SELECT 1) TO STDOUT", ["p"])
   assert out == b"abc"
   # wrap_database_errors adds the outer begin/end pair.
@@ -324,6 +331,29 @@ def test_run_copy_raises_statement_timeout_for_the_copy_only(monkeypatch):
   events.clear()
   assert copy_fetch.run_copy_to_bytes("COPY x", []) == b"abc"
   assert not [e for e in events if e[0] == "execute"]
+
+
+def test_run_copy_appends_rows_into_one_buffer_without_per_row_bytes(
+  monkeypatch,
+):
+  """hpcperfstats04 2026-12-08: py-spy put about 77 % of the COPY loop on
+  ``bytes(data)`` per row plus ``b"".join`` (17,726 rows per host-hour).
+  Rows (memoryviews, as psycopg yields them) append into one bytearray: the
+  stream is byte-identical and no per-row ``bytes`` copy is made."""
+  hour = {"time__gte": T0, "time__lte": T0 + timedelta(hours=1)}
+  stream = encode_copy_binary(_rows_for(["h1", "h2"], hour))
+  cuts = [0, 19, 20, 57, len(stream) // 2, len(stream)]
+  chunks = [memoryview(stream)[a:b] for a, b in pairwise(cuts)]
+  _patch_django_copy(monkeypatch, chunks, [])
+  monkeypatch.setattr(copy_fetch, "running_under_gunicorn", lambda: True)
+
+  def _no_bytes(*_a, **_k):
+    raise AssertionError("per-row bytes() copy")
+
+  monkeypatch.setattr(copy_fetch, "bytes", _no_bytes, raising=False)
+  out = copy_fetch.run_copy_to_bytes("COPY x", [])
+  assert type(out) is bytearray
+  assert out == stream
 
 
 def test_fetch_default_copy_host_batch_is_eight(monkeypatch):

@@ -19,10 +19,14 @@ and fall back to ``open_job_table`` in the worker, as they do in-thread.
 The pool is a free-list of dedicated worker processes (one forkserver
 ``Process`` plus a ``Pipe`` each), not a shared task queue: a metrics thread
 checks a worker out, runs one job on it, and checks it back in. A worker that
-exceeds ``metrics_run_stall_timeout_s`` or dies is killed and replaced **on
-its own**; no other in-flight prewarm is affected. (A
+goes ``metrics_run_stall_timeout_s`` without progress or dies is killed and
+replaced **on its own**; no other in-flight prewarm is affected. (A
 ``ProcessPoolExecutor`` cannot do this: it does not expose which worker runs
 which future, and any worker death marks the whole executor broken.)
+
+Each progress label the child sends (``prewarm_progress``) restarts that
+window, so a large job that keeps fetching and building artifacts runs to
+completion while a child silent for the whole window is killed.
 
 Sizing: ``[PIPELINE] metrics_prewarm_processes`` (``auto`` = one per metrics
 thread; ``0`` keeps prewarm in-thread). Each worker holds one PostgreSQL
@@ -50,6 +54,7 @@ from typing import Any
 from django.db import DatabaseError
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.analysis.metrics.lib import prewarm_progress
 from hpcperfstats.dbload.lib.process_title import (
   apply_pool_worker_process_title,
 )
@@ -187,7 +192,9 @@ def _worker_main(
   """
   Worker process loop: initialise, then serve ``(jid, table)`` requests.
 
-  A ``None`` message or a closed pipe ends the loop.
+  A ``None`` message or a closed pipe ends the loop. The pipe is installed
+  for ``prewarm_progress`` so the job path can send progress labels on it
+  between the request and the result.
 
   Args:
     conn (Any): Child end of the ``multiprocessing.Pipe``.
@@ -204,6 +211,7 @@ def _worker_main(
     ... )  # doctest: +SKIP
   """
   _child_initializer(script_name, pool_kind, db_name)
+  prewarm_progress.install(conn)
   while True:
     try:
       message = conn.recv()
@@ -212,7 +220,7 @@ def _worker_main(
     if message is None:
       return
     jid, table = message
-    conn.send(run_prewarm_in_child(str(jid), table))
+    prewarm_progress.send_to_parent(run_prewarm_in_child(str(jid), table))
     del table
 
 
@@ -315,21 +323,24 @@ class PrewarmWorker:
 
     The table is taken out of ``box`` as it is sent, so once ``send``
     returns the caller holds no reference to the frame while the child
-    works on it.
+    works on it. Until the result dict arrives, every progress label the
+    child sends restarts the ``timeout_s`` window.
 
     Args:
       jid (str): Job id.
       box (list[Any]): One-slot list holding the handoff table (or None);
         emptied by the send.
-      timeout_s (float): Seconds to wait for the result; 0 waits forever.
+      timeout_s (float): Seconds without progress before the child is
+        killed; 0 waits forever.
       max_tasks (int | None): Recycle the process after this many jobs.
 
     Returns:
       dict[str, Any]: The child's result dict (see ``run_prewarm_in_child``).
 
     Raises:
-      PrewarmChildError: The process stalled past ``timeout_s`` or died; the
-        process has been killed and the slot will start a fresh one.
+      PrewarmChildError: The process sent no progress for ``timeout_s`` or
+        died; the process has been killed and the slot will start a fresh
+        one.
 
     Examples:
       >>> PrewarmWorker(ctx).run("1", [None], 900.0, 100)  # doctest: +SKIP
@@ -339,17 +350,30 @@ class PrewarmWorker:
     if self._proc is None or not self._proc.is_alive():
       self.kill()
       self._start()
+    result = None
+    last = "none"
     try:
       self._conn.send((jid, box.pop() if box else None))
-      # The child always answers with a dict, so None marks a timeout.
-      result = self._conn.recv() if self._conn.poll(timeout_s or None) else None
+      started = last_at = time.monotonic()
+      # The result is a dict; anything else is a progress label.
+      while result is None:
+        if timeout_s and not self._conn.poll(
+          max(0.0, last_at + timeout_s - time.monotonic())
+        ):
+          break
+        message = self._conn.recv()
+        if isinstance(message, dict):
+          result = message
+        else:
+          last, last_at = str(message), time.monotonic()
     except (EOFError, OSError) as exc:  # BrokenPipeError is an OSError
       self.kill()
       raise PrewarmChildError(f"prewarm worker died jid={jid}: {exc}") from exc
     if result is None:
       self.kill()
       raise PrewarmChildError(
-        f"prewarm worker exceeded {timeout_s:.0f}s jid={jid}; killed"
+        f"prewarm worker exceeded {timeout_s:.0f}s without progress jid={jid}"
+        f" last={last} elapsed_s={time.monotonic() - started:.0f}; killed"
       )
     self.tasks += 1
     return result
@@ -363,8 +387,8 @@ class PrewarmProcessPool:
     processes: Worker count (free-list size).
     max_tasks_per_child: Jobs before a worker process is recycled (None =
       never).
-    stall_timeout_s: Seconds a job may take in a worker before that worker is
-      killed (0 = wait forever).
+    stall_timeout_s: Seconds a worker may go without progress on a job
+      before it is killed (0 = wait forever).
     rebuilds: Workers killed for stall or death so far (telemetry).
     _free: Idle slots; a thread blocks here when every worker is busy.
     _slots: Every slot, for shutdown.
@@ -386,7 +410,8 @@ class PrewarmProcessPool:
     Args:
       processes (int): Worker count (at least 1).
       max_tasks_per_child (int | None): Recycle cadence; None disables.
-      stall_timeout_s (float): Per-job cap; 0 waits forever.
+      stall_timeout_s (float): No-progress window per job; 0 waits
+        forever.
       log_fn (Callable[[str], Any]): Line logger.
       worker_factory (Callable[[], Any] | None): Slot constructor (tests
         inject fakes); default builds forkserver ``PrewarmWorker`` slots.
@@ -458,7 +483,8 @@ class PrewarmProcessPool:
 
     Raises:
       DatabaseError: The child hit a database error (callers retry).
-      PrewarmChildError: The child failed, stalled past the cap, or died.
+      PrewarmChildError: The child failed, made no progress for the stall
+        window, or died.
 
     Examples:
       >>> PrewarmProcessPool(

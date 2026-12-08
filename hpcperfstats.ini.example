@@ -162,7 +162,7 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # imap_unordered poll timeout in Metrics.run seconds (default 5).
 # metrics_run_poll_timeout_s = 5
 
-# Max no-progress seconds in Metrics.run before abort (default 900).
+# Max no-progress seconds in Metrics.run or a prewarm worker job (default 900).
 # metrics_run_stall_timeout_s = 900
 
 # statement_timeout ms for metrics thread compute; 0 disables it (default 120000).

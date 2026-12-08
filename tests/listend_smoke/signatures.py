@@ -37,6 +37,7 @@ Attributes:
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from smoke_core.logparse import Record
 from smoke_core.signature import Signature, line, tokens
@@ -47,6 +48,7 @@ WATCHER_MARK = "[rabbitmq-watcher]"
 _STEPS = f"{LD}#section-1-message-steps"
 _BOOT = f"{LD}#section-2-boot-and-exit"
 _LINES = f"{LD}#section-3-operator-log-lines"
+_PYTHON_ABI = "hpcperfstats/dbload/lib/python_abi_startup_log.py"
 _CENSUS = f"{LD}#section-4-listend-census"
 _ERRORS = f"{LD}#section-5-error-and-broker-lines"
 _INGEST = "hpcperfstats/dbload/lib/listend_db_ingest.py"
@@ -90,8 +92,12 @@ SIGNATURES: tuple[Signature, ...] = (
     "python_abi executable=",
     _BOOT,
     example="python_abi executable=/opt/python3.14t/bin/python"
-    " Py_GIL_DISABLED=1",
-    modules=("hpcperfstats/dbload/lib/python_abi_startup_log.py",),
+    " Py_GIL_DISABLED=1 sys._is_gil_enabled=false psycopg_impl=c",
+    modules=(_PYTHON_ABI,),
+  ),
+  *(
+    replace(sig, modules=(_PYTHON_ABI,))
+    for sig in tokens("PYTHON-ABI", ("Py_GIL_DISABLED", "psycopg_impl"), _BOOT)
   ),
   line(
     "THREAD-START",
