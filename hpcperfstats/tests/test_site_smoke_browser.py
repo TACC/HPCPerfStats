@@ -551,6 +551,54 @@ def test_type_detail_skip_names_the_sampled_jids(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+  ("profile", "severity", "lead"),
+  [
+    (
+      "non-staff",
+      "n/a",
+      "covered by the operator pass; no job visible to nonstaff",
+    ),
+    ("full", "skipped", "no sampled job"),
+  ],
+)
+def test_type_detail_without_schema_is_na_only_under_profile_non_staff(
+  tmp_path, monkeypatch, profile, severity, lead
+):
+  """hpcperfstats01/03 deploy smoke 2026-12-08: the non-staff pass skipped
+  typeDetail because no job visible to the test account has schema types,
+  although the operator pass renders it; operator decision: n/a for the
+  non-staff profile, still skipped where no operator pass covers it."""
+  from site_smoke.config import Secrets
+
+  home = {"date_list": [["2026-12", [["2026-12-07", "7"]]]]}
+  routes = {
+    "/api/home/": (200, {}, json.dumps(home)),
+    "/api/jobs/?end_time__date=2026-12-07": (
+      200,
+      {},
+      json.dumps({"job_list": [{"jid": 7, "username": "u"}]}),
+    ),
+    "/api/jobs/7/": (200, {}, json.dumps({"schema": {}})),
+  }
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(test_key="k" * 64),
+    adapter_factory=lambda: QueryAdapter(routes),
+    profile=profile,
+  )
+  monkeypatch.setattr(smoke_browser, "session", lambda c: StubSession(True))
+  visits, gaps = checks.visit_plan(ctx)
+  assert "jobDetail" in {v.view for v in visits}
+  (gap,) = [g for g in gaps if g.covers == ["typeDetail"]]
+  assert (gap.severity, gap.message) == (
+    severity,
+    f"typeDetail: {lead} has host_data schema types (API derive as "
+    "nonstaff: days 2026-12-07, 1 job details (HTTP 200 x1), none with "
+    "schema types)",
+  )
+
+
+@pytest.mark.parametrize(
   ("metric", "value", "klass"),
   [
     ("lcp_ms", 2500.0, "good"),

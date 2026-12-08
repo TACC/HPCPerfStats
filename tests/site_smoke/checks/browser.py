@@ -1769,7 +1769,11 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     findings for views that will not be rendered. Without a usable key or
     session only the anonymous pub views are rendered; staff views are
     ``n/a`` under profile non-staff and ``skipped`` otherwise. A typeDetail
-    skip names what was tried: the DB sample and the API derive.
+    gap for sampled jobs without schema types names what was tried (the DB
+    sample and the API derive) and is graded like the staff views: ``n/a``
+    under profile non-staff, whose typeDetail coverage is the operator
+    pass, ``skipped`` otherwise. Views with no sample at all stay
+    ``skipped``.
 
   Examples:
     >>> visit_plan(ctx)  # doctest: +SKIP
@@ -1818,14 +1822,19 @@ def visit_plan(ctx: RunContext) -> tuple[list[Visit], list[Finding]]:
     _gap(v, staff_gap if why == STAFF_VIEW_REASON else "n/a", why)
     for v, why in na.items()
   ]
+  untyped = (
+    f"covered by the operator pass; no job visible to {role}"
+    if staff_gap == "n/a"
+    else "no sampled job"
+  )
   gaps += [
     _gap(
       v,
-      "skipped",
-      f"no sampled job has host_data schema types ({'; '.join(tried)})"
-      if v == "typeDetail" and samples
-      else "no sampled job to render",
+      staff_gap,
+      f"{untyped} has host_data schema types ({'; '.join(tried)})",
     )
+    if v == "typeDetail" and samples
+    else _gap(v, "skipped", "no sampled job to render")
     for v in nosample
   ]
   return visits, gaps
