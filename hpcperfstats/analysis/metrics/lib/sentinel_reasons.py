@@ -601,7 +601,8 @@ def researcher_visible(no_data_codes: Mapping[str, Any] | None) -> bool:
   """
   Whether a non-staff viewer may see the reason or note behind these codes.
 
-  True for schema absence, or when every contributing code (excluded hosts,
+  True for schema absence or a key the monitor build never measured
+  (``not_measured_by_monitor_build``), or when every contributing code (excluded hosts,
   transient samples, partial devices) is in ``RESEARCHER_VISIBLE_CODES`` and
   nothing was estimated (bridged, filled or host-scaled). Rows without codes
   (generic reasons) are staff-only.
@@ -624,7 +625,9 @@ def researcher_visible(no_data_codes: Mapping[str, Any] | None) -> bool:
   """
   if not isinstance(no_data_codes, Mapping):
     return False
-  if no_data_codes.get("schema_absent"):
+  if no_data_codes.get("schema_absent") or no_data_codes.get(
+    "not_measured_by_monitor_build"
+  ):
     return True
   contributing = {
     int(c)

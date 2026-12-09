@@ -31,6 +31,9 @@ import pytest
 from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
   ColumnarJobTable,
 )
+from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
+  cpu_roofline_points,
+)
 from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
 )
@@ -44,8 +47,10 @@ from hpcperfstats.analysis.metrics.tests.columnar_testing import (
 from hpcperfstats.analysis.metrics.tests.test_columnar_golden import (
   GOLDEN_GPU_AFFINITY_JIDS,
   GOLDEN_GPU_UTIL_Y_TOP_JIDS,
+  GOLDEN_HARD_ZERO_CPU_FLOP_JIDS,
   GOLDEN_SUMMARY_COLUMN_RENAMES,
   _affinity_filtered_table,
+  _frame_has_direct_perf_rows,
   _gpu_util_y_top_oracle,
   capture_golden_scales,
   opa_snake_case_ibbw_explained,
@@ -878,6 +883,17 @@ def test_plot_json_matches_golden_after_id_normalization(
   want_item = stored["item"].get("plot_item")
   want_reason = stored["item"].get("unavailable_reason")
   got_item, got_reason, _bw = compute_plot_item_for_kind(jt, kind, False)
+  if kind == "roofline" and jid in GOLDEN_HARD_ZERO_CPU_FLOP_JIDS:
+    # The capture filtered the 3.0 constant-0 Grace FLOP points out of the
+    # figure; the columnar path reads no points, so the reason is the
+    # points reader's (``GOLDEN_HARD_ZERO_CPU_FLOP_JIDS`` in
+    # test_columnar_golden.py, same frame oracle). A listed jid whose
+    # reason no longer differs from the capture is stale.
+    assert not _frame_has_direct_perf_rows(jt), f"stale: jid={jid}"
+    assert want_item is None and got_item is None, f"jid={jid} {kind}"
+    assert got_reason != want_reason, f"stale: jid={jid} {kind}"
+    assert got_reason == cpu_roofline_points(jt)[1], f"jid={jid} {kind}"
+    return
   assert (got_item is None) == (want_item is None), (got_reason, want_reason)
   assert got_reason == want_reason
   if want_item is None:

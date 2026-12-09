@@ -20,6 +20,9 @@ Attributes:
   NON_FINITE_RESULT_MSG: no_data_reason of a metric whose computed value
     was NaN or infinite (stored as None, never as NaN).
   NO_SIMPLE_SAMPLES_MSG: Attribute.
+  NOT_MEASURED_BY_MONITOR_BUILD_MSG: Researcher-visible no_data_reason of a
+    CPU FLOP / INT metric whose ``host_cpu_hw`` keys no host measured (no
+    direct-perf rows: the monitor 3.0 constant 0).
   NO_TIME_SERIES_MSG: Attribute.
   STAFF_ONLY_JOB_METRICS: Catalog metrics computed for every job but shown
     to staff sessions only (PMU sharing diagnostics).
@@ -27,6 +30,8 @@ Attributes:
     phases are spread over the bin period and the bin phase is 0.
   _COMPLEX_NO_DATA_REASONS: Attribute.
   _COMPLEX_PLACEHOLDER_TYPE_UNITS: Attribute.
+  _DIRECT_PERF_GATED_EVENTS: Metric to the ``host_cpu_hw`` keys only a
+    direct-perf reader measures; only ``direct_perf_hosts`` count for them.
   _GPU_JOB_DETAIL_CATALOG: Attribute.
   _GPU_PERCENT_GAUGE_SOURCES: GPU percent gauge metric to ``(event, vendor
     types tried in order)``; the job mean of the first type with samples.
@@ -89,7 +94,10 @@ from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
   max_node_power_est_w,
   mean_node_power_est_w,
 )
-from hpcperfstats.analysis.metrics.lib.columnar.job_table import open_job_table
+from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
+  direct_perf_hosts,
+  open_job_table,
+)
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import (
   bucketed_job_value,
 )
@@ -453,7 +461,9 @@ def _sanitize_metrics_compute_rows(rows: Any) -> Any:
   ``NON_FINITE_RESULT_MSG`` and ``{"codes": {}, "non_finite": True}``, so no
   metric can persist NaN or inf. A ``NoValue`` result is stored as None with
   its reason (``NoValue.ALL_HOSTS_ZERO``: ``ALL_HOSTS_ZERO_MSG`` and
-  ``{"codes": {}, "all_hosts_zero": True}``); both are staff-only codes.
+  ``{"codes": {}, "all_hosts_zero": True}``;
+  ``NoValue.NOT_MEASURED_BY_MONITOR_BUILD``: its message and
+  ``{"codes": {}, "not_measured_by_monitor_build": True}``).
 
   Args:
     rows (Any): Iterable of row dicts (others and rows without ``jid`` are
@@ -699,6 +709,15 @@ NO_TIME_SERIES_MSG = "No time-series telemetry for this job"
 NO_SIMPLE_SAMPLES_MSG = "No host_data samples for this metric in the job window"
 NON_FINITE_RESULT_MSG = "non-finite result"
 ALL_HOSTS_ZERO_MSG = "all hosts read zero"
+NOT_MEASURED_BY_MONITOR_BUILD_MSG = (
+  "Not measured by this monitor build "
+  "(monitor 3.0 reports this counter as a constant 0)"
+)
+_DIRECT_PERF_GATED_EVENTS = {
+  "avg_flops": arm_est_flops_event_names(),
+  "avg_arm_int8_ops": arm_int8_ops_event_names(),
+  "avg_arm_int16_ops": arm_int16_ops_event_names(),
+}
 
 
 class NoValue(enum.Enum):
@@ -713,6 +732,7 @@ class NoValue(enum.Enum):
   """
 
   ALL_HOSTS_ZERO = ALL_HOSTS_ZERO_MSG
+  NOT_MEASURED_BY_MONITOR_BUILD = NOT_MEASURED_BY_MONITOR_BUILD_MSG
 
 
 METRIC_NOT_COMPUTED_YET = "Metric not computed"
@@ -841,7 +861,13 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # since 2026-06-04 as well as the older CamelCase names (they were None on
 # every newer Omni-Path job), and read port_*_data as 4-byte words in MiB
 # (OPA_DATA_BYTES_PER_COUNT; the 8-byte flit factor doubled OPA bandwidth
-# and packet size).
+# and packet size). Same contract: host_cpu_hw arm_est_flops and
+# arm_int8_ops / arm_int16_ops count only on hosts with direct-perf rows
+# (pmu_enabled_time > 0); monitor 3.0 emits them as a never-measured constant
+# 0, so avg_flops (Grace family), avg_arm_int*_ops, flops_node_imbalance and
+# the Grace CPU roofline read no data there (NOT_MEASURED_BY_MONITOR_BUILD_MSG,
+# researcher-visible) and a mixed 3.0 / 3.1 job averages its 3.1 hosts only;
+# legacy cpu_counter_metrics rows are not gated.
 METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
@@ -2660,8 +2686,9 @@ class CpuFlopFamily(NamedTuple):
       (historical PMC types), ``"skip"`` probes on (SSE proxies),
       ``"fallback"`` keeps it in case no later family is positive
       (``host_cpu_hw``, the ``Metrics._pick_cpu_fp_source`` rule).
-    pmu_gated: Read only rows of a direct-perf reader (``pmu_enabled_time``
-      rate > 0), which alone programs the lowercase Intel FP_ARITH events.
+    pmu_gated: Read only hosts with direct-perf rows (``direct_perf_hosts``),
+      the only reader that measures the lowercase Intel FP_ARITH events and
+      Grace ``arm_est_flops``.
 
   Examples:
     >>> CpuFlopFamily(("host_cpu_hw",), (("fp_ops_retired", 1.0),), "skip")[2]
@@ -3146,6 +3173,7 @@ class Metrics:
     nonnegative_rate: bool = False,
     host_aggregate: str = "mean",
     align_events: Any | None = None,
+    hosts: Collection[str] | None = None,
   ) -> Any:
     """
     Aggregate ``arc`` by host and 5-minute bucket from the job's JobFrame.
@@ -3172,6 +3200,9 @@ class Metrics:
       host_aggregate (str): ``mean`` or ``sum`` across hosts.
       align_events (Any | None): Event names of the other side of a derived
         ratio; a sample that is a sentinel gap there is a gap here too.
+      hosts (Collection[str] | None): Host names whose canonical
+        ``host_cpu_hw`` samples count (legacy alias rows keep every host),
+        or None for every host.
 
     Returns:
       Any: Metric value, or None without samples.
@@ -3180,10 +3211,9 @@ class Metrics:
       >>> Metrics().job_arc(None)  # doctest: +SKIP
     """
     del name, units, rows_cache
-    if not getattr(jt, "_base_filter", None):
-      return None
-    hosts = jt._base_filter.get("host__in") or []
-    if not hosts:
+    if not getattr(jt, "_base_filter", None) or not jt._base_filter.get(
+      "host__in"
+    ):
       return None
     agg = "sum" if host_aggregate == "sum" else "mean"
     cache_key = None
@@ -3195,6 +3225,7 @@ class Metrics:
         bool(nonnegative_rate),
         agg,
         _hashable_metric_events_signature(align_events),
+        None if hosts is None else tuple(sorted(hosts)),
       )
       if cache_key in cache:
         jt.sentinel_sink.extend(cache[("q", *cache_key)])
@@ -3218,6 +3249,7 @@ class Metrics:
           )
           if align_events
           else None,
+          hosts=hosts if typ == HOST_CPU_HW_TYPE else None,
         )
         if value is not None:
           break
@@ -3536,7 +3568,9 @@ class Metrics:
       (HOST_CPU_HW_TYPE,), INTEL_FP_ARITH_ALL_LANES, "fallback", pmu_gated=True
     ),
     *(
-      CpuFlopFamily((HOST_CPU_HW_TYPE,), ((ev, 1.0),), "fallback")
+      CpuFlopFamily(
+        (HOST_CPU_HW_TYPE,), ((ev, 1.0),), "fallback", pmu_gated=True
+      )
       for ev in arm_est_flops_event_names()
     ),
   )
@@ -3634,34 +3668,27 @@ class Metrics:
       return None, None
     return float(winner[0]), winner[1]
 
-  def _has_direct_perf_cpu_rows(self, jt: Any, cache: Any | None) -> bool:
+  def _has_direct_perf_cpu_rows(self, jt: Any) -> bool:
     """
-    True when the job's ``host_cpu_hw`` rows come from a direct-perf reader.
+    True when any of the job's hosts has direct-perf ``host_cpu_hw`` rows.
 
     Only that reader publishes the PMU enabled-time lifetime, and only it
-    programs the Intel FP_ARITH events; older monitors left the lowercase
-    FP_ARITH keys at 0 (or, on Grace, at stale scalar values), so they are
-    not read without this marker.
+    measures the Intel FP_ARITH, Grace ``arm_est_flops`` and
+    ``arm_int*_ops`` events; older monitors left those keys at 0 (or, on
+    Grace, at stale scalar values), so they are not read without this
+    marker.
 
     Args:
       jt (Any): ``ColumnarJobTable`` of the job.
-      cache (Any | None): Per-job memo dict shared with ``job_arc``.
 
     Returns:
-      bool: ``pmu_enabled_time`` has a positive rate.
+      bool: ``direct_perf_hosts`` is not empty.
 
     Examples:
-      >>> Metrics()._has_direct_perf_cpu_rows(None, None)
+      >>> Metrics()._has_direct_perf_cpu_rows(None)
       False
     """
-    enabled = self.job_arc(
-      jt,
-      typename=HOST_CPU_HW_TYPE,
-      events=[pmu_sharing_event_names()[0]],
-      conv=1.0,
-      cache=cache,
-    )
-    return enabled is not None and float(enabled) > 0
+    return bool(direct_perf_hosts(jt))
 
   def _intel_fp_arith_rate(
     self, jt: Any, lanes: Any, cache: Any | None
@@ -3686,7 +3713,7 @@ class Metrics:
     Examples:
       >>> Metrics()._intel_fp_arith_rate(None, INTEL_FP_ARITH_ALL_LANES, None)
     """
-    if not self._has_direct_perf_cpu_rows(jt, cache):
+    if not self._has_direct_perf_cpu_rows(jt):
       return None
     events = [ev for ev, _weight in lanes]
     total = None
@@ -3913,8 +3940,9 @@ class Metrics:
       GFLOP/s of one ``CPU_FLOP_FAMILIES`` family on one type.
 
       Unweighted families are one ``job_arc`` call over all their events;
-      the weighted SSE proxies sum one call per event; the PMU-gated Intel
-      lanes go through ``_intel_fp_arith_rate``.
+      the weighted SSE proxies sum one call per event; the Intel FP_ARITH
+      lanes go through ``_intel_fp_arith_rate``; another PMU-gated family
+      reads only ``direct_perf_hosts``.
 
       Args:
         fam (CpuFlopFamily): Family to read.
@@ -3926,7 +3954,7 @@ class Metrics:
       Examples:
         >>> family_rate(fam, "amd_x86_pmc")  # doctest: +SKIP
       """
-      if fam.pmu_gated:
+      if fam.lanes is INTEL_FP_ARITH_ALL_LANES:
         return self._intel_fp_arith_rate(jt, fam.lanes, cache)
       parts = (
         [([ev for ev, _w in fam.lanes], 1.0)]
@@ -3942,6 +3970,7 @@ class Metrics:
           conv=1e-9 * weight,
           cache=cache,
           rows_cache=rows_cache,
+          hosts=direct_perf_hosts(jt) if fam.pmu_gated else None,
         )
         if part is not None:
           total = part if total is None else total + part
@@ -4560,10 +4589,21 @@ class Metrics:
             jt,
             cache=simple_metric_cache,
             rows_cache=host_data_rows_cache,
+            hosts=direct_perf_hosts(jt)
+            if metric_name in _DIRECT_PERF_GATED_EVENTS
+            else None,
             **metric_obj,
           )
           row_type = metric_obj["typename"]
           check_schema = True
+        if (
+          value is None
+          and metric_name in _DIRECT_PERF_GATED_EVENTS
+          and not direct_perf_hosts(jt)
+          and set(_DIRECT_PERF_GATED_EVENTS[metric_name])
+          & set((jt.schema or {}).get(HOST_CPU_HW_TYPE) or ())
+        ):
+          value = NoValue.NOT_MEASURED_BY_MONITOR_BUILD
 
         results.append(
           {
@@ -5675,7 +5715,9 @@ def _imbalance_family_probe(
     u (Any): ``gen.utils.utils`` of the job's metrics view.
     typename (str): Type name to probe.
     lanes (Any): ``(event, weight)`` pairs of the family.
-    hosts (Any | None): Hostnames to compare, or None for every host.
+    hosts (Any | None): Hostnames whose canonical ``host_cpu_hw`` series
+      are compared (legacy alias series keep every host), or None for every
+      host.
 
   Returns:
     tuple[str, list[tuple[str, float]], float] | None: Concrete type name,
@@ -5691,7 +5733,11 @@ def _imbalance_family_probe(
     if typ not in u.job.schemas:
       continue
     schema, stats = u.get_type(typ)
-    series = [s for h, s in stats.items() if hosts is None or h in hosts]
+    series = [
+      s
+      for h, s in stats.items()
+      if hosts is None or typ != HOST_CPU_HW_TYPE or h in hosts
+    ]
     found: dict[str, float] = {}
     for name, w in lanes:
       for ev in events_probe_names([name], typ=typ):
@@ -5722,9 +5768,11 @@ def _flops_weighted_events_for_imbalance(
   ``Metrics.CPU_FLOP_FAMILIES`` in order on the per-host arc series: a
   ``"stop"`` family wins with any samples, a positive family wins, and
   otherwise the first ``"fallback"`` family that read 0. The PMU gate of
-  the lowercase Intel lanes applies per host: a host whose
-  ``pmu_enabled_time`` rate is not positive is left out of the comparison
-  instead of counting as a rate of 0.
+  the lowercase Intel lanes and Grace ``arm_est_flops`` applies per host:
+  a host outside ``direct_perf_hosts`` is left out of the comparison
+  instead of counting as a rate of 0. The gate covers canonical
+  ``host_cpu_hw`` series only; a legacy ``cpu_counter_metrics`` family is
+  compared on every host.
 
   Args:
     u (Any): ``gen.utils.utils`` of the job's metrics view.
@@ -5737,29 +5785,19 @@ def _flops_weighted_events_for_imbalance(
   Examples:
     >>> _flops_weighted_events_for_imbalance(None)  # doctest: +SKIP
   """
-  enabled = ((pmu_sharing_event_names()[0], 1.0),)
   fallback = (None, None, None)
   for fam in Metrics.CPU_FLOP_FAMILIES:
-    hosts = None
-    if fam.pmu_gated:
-      # One resolve, then each host's own enabled-time rate, so the gate is
-      # linear in hosts.
-      on = _imbalance_family_probe(u, HOST_CPU_HW_TYPE, enabled)
-      schema, stats = u.get_type(on[0]) if on else (None, {})
-      hosts = {
-        h
-        for h, s in stats.items()
-        if np.nansum(s.arc[:, schema[on[1][0][0]].index]) > 0
-      }
+    hosts = u.job.direct_perf_hosts() if fam.pmu_gated else None
     for typ in fam.types:
       hit = _imbalance_family_probe(u, typ, fam.lanes, hosts)
       if hit is None:
         continue
       resolved, weighted, rate = hit
+      gate = hosts if resolved == HOST_CPU_HW_TYPE else None
       if rate > 0 or fam.on_zero == "stop":
-        return resolved, weighted, hosts
+        return resolved, weighted, gate
       if fam.on_zero == "fallback" and fallback[0] is None:
-        fallback = (resolved, weighted, hosts)
+        fallback = (resolved, weighted, gate)
   return fallback
 
 

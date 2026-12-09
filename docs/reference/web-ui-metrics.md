@@ -78,12 +78,15 @@ In each section, rows with a value come first and rows without one sit in a coll
 ### Metrics without a value
 
 A row without a value says **Data not available.** unless the page has something you can act on.
-Two messages are shown to every user:
+Three messages are shown to every user:
 
 - `<COLLECTOR> collector not found on this node's monitor` (for example `host_ib collector not found on this node's monitor`): the monitor on the job's nodes does not collect that family, such as a node without an InfiniBand adapter.
   The metric does not exist there; nothing went wrong with the job.
 - `<COLLECTOR>: counter not present (n/N hosts)`: the collector runs, but the hardware counter does not exist on n of the N nodes.
   Compare with jobs on other node types before reading anything into the gap.
+- `Not measured by this monitor build (monitor 3.0 reports this counter as a constant 0)`: on `avg_flops`, `avg_arm_int8_ops` and `avg_arm_int16_ops` when none of the job's nodes ran a monitor that measures these CPU counters.
+  The value is unknown, not 0, so the job was not idle; the CPU Multiprecision Mix pie and the Grace CPU roofline are unavailable for the same reason.
+  On a job where only some nodes run such a monitor, these metrics average those nodes.
 
 `<COLLECTOR>` is a monitor type name.
 Other causes (a failed read, counters busy with another tool, a monitor update in progress) are temporary site-side conditions shown as **Data not available.**; the site team sees the details.

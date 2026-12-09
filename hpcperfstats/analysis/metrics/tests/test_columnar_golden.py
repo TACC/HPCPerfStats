@@ -296,6 +296,52 @@ GOLDEN_GPU_UTIL_Y_TOP_JIDS = frozenset(
   {"11877", "23538", "5656", "6270", "6284", "6285", "9189"}
 )
 _GPU_TYPES = ("nvidia_gpu", "amd_gpu", "intel_gpu")
+# Monitor 3.0 jobs whose host_cpu_hw carries the never-measured constant-0
+# arm_est_flops / arm_int8_ops / arm_int16_ops keys and no direct-perf rows
+# (metrics contract 20). The capture stored avg_flops / avg_arm_int*_ops as
+# 0.0, resolved flops_node_imbalance to that 0 family and plotted the Grace
+# CPU roofline at 0 FLOP/s. Now the gated metrics are None with
+# NOT_MEASURED_BY_MONITOR_BUILD_MSG, the imbalance finds no FLOP family and
+# the Grace roofline reader yields no points. Oracle
+# ``_frame_has_direct_perf_rows`` (raw frame scan: no owned host_cpu_hw
+# pmu_enabled_time row has a positive arc) plus the capture itself: every
+# replaced metric value and every replaced roofline FLOP point is 0 (a
+# listed jid where either does not hold fails as stale).
+GOLDEN_HARD_ZERO_CPU_FLOP_JIDS = frozenset(
+  {
+    "11877",
+    "23538",
+    "3339983",
+    "3373492",
+    "3391066",
+    "3436068",
+    "3437751",
+    "3437797",
+    "3438814",
+    "3438818",
+    "3439147",
+    "3449555",
+    "3478520",
+    "5656",
+    "6270",
+    "6284",
+    "6285",
+    "9189",
+  }
+)
+
+
+def _frame_has_direct_perf_rows(table):
+  """True when an owned ``host_cpu_hw`` ``pmu_enabled_time`` row of the
+  frame has a positive ``arc`` (read from the frame arrays directly)."""
+  frame = table.frame
+  sids = [
+    sid
+    for typ in type_probe_names("host_cpu_hw")
+    if (sid := series_id_for(frame, typ, "pmu_enabled_time")) is not None
+  ]
+  rows = np.isin(frame.series_id, sids) & (frame.owned != 0)
+  return bool(np.any(frame.arc[rows] > 0))
 
 
 def _affinity_filtered_table(table, golden, *, drop=True):
@@ -949,7 +995,10 @@ def test_metrics_rows_match_golden(jid, golden_jobs, monkeypatch):
     (paired_key,) = [k for k in got if k[1] == paired]
     typ = new_key[0]
     assert exp.pop(old_key)["value"] is None, f"jid={jid} {old_key}"
-    assert typ in type_probe_names(paired_key[0]), f"jid={jid} {new_key}"
+    # A hard-zero 3.0 job resolves no FLOP family, so neither row has one.
+    assert typ in type_probe_names(paired_key[0]) or (
+      metric == "flops_node_imbalance" and jid in GOLDEN_HARD_ZERO_CPU_FLOP_JIDS
+    ), f"jid={jid} {new_key}"
     hosts = per_host_axis.host_series(table, typ, table.schema[typ])
     if len(hosts) > 1:
       assert jid == "edge_multihost", f"jid={jid} {new_key}: no oracle"
@@ -986,6 +1035,20 @@ def test_metrics_rows_match_golden(jid, golden_jobs, monkeypatch):
           f"{where}: {row['value']!r} vs oracle {oracle!r}"
         )
       _record_deviation("metrics_opa_snake_case_keys", metric, 1.0)
+  if jid in GOLDEN_HARD_ZERO_CPU_FLOP_JIDS:
+    assert not _frame_has_direct_perf_rows(table), f"stale: jid={jid}"
+    for metric in metrics_mod._DIRECT_PERF_GATED_EVENTS:
+      (old_key,) = [k for k in exp if k[1] == metric]
+      if exp[old_key]["value"] is None:
+        continue
+      (new_key,) = [k for k in got if k[1] == metric]
+      assert exp.pop(old_key)["value"] == 0.0, f"stale: jid={jid} {old_key}"
+      row = got.pop(new_key)
+      assert row["value"] is None, f"jid={jid} {new_key}: {row['value']!r}"
+      assert (
+        row["no_data_reason"] == metrics_mod.NOT_MEASURED_BY_MONITOR_BUILD_MSG
+      ), f"jid={jid} {new_key} reason"
+      _record_deviation("metrics_hard_zero_cpu_flop", metric, 1.0)
   post_golden = sorted(set(got) - set(exp))
   assert {k[1] for k in post_golden} == set(POST_GOLDEN_METRIC_EVENTS) | set(
     POST_GOLDEN_SHARING_METRICS
@@ -1411,6 +1474,14 @@ def test_roofline_points_match_golden(jid, golden_jobs):
       assert out[2] == g.get("bw_axis"), (
         f"jid={jid} gpu bw axis {out[2]} vs {g.get('bw_axis')}"
       )
+    if section == "roofline" and jid in GOLDEN_HARD_ZERO_CPU_FLOP_JIDS:
+      flops = _golden_roofline_rows(g["columns"]).values()
+      assert g["reason"] is None and flops, f"stale: jid={jid} {section}"
+      assert all(f == 0.0 for f, _bw in flops), f"stale: jid={jid} {section}"
+      assert not _frame_has_direct_perf_rows(table), f"stale: jid={jid}"
+      assert points is None and reason, f"jid={jid} {section}: {reason}"
+      _record_deviation(f"{section}_hard_zero_cpu_flop", "rows", 1.0)
+      continue
     if g["reason"] is not None:
       assert points is None, (
         f"jid={jid} {section}: pandas had no points ({g['reason']})"

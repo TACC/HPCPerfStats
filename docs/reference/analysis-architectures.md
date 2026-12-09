@@ -73,6 +73,10 @@ Nominal peaks live in `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py`
 - Monitor 3.1 and later measure the counters by direct perf, scaled for counter sharing.
   Instruction and cycle rates read higher than monitor 3.0: about 3.3x on GB200 with `nvidia-powerd`; GH200 and Grace-Grace are not measured, so do not assume no change.
 - `arm_est_flops` is measured FLOPs (FIXED + SCALE); integer ops are never folded into it, and a measured 0 is a real 0 (idle), not missing.
+- Only hosts with direct-perf rows (a positive `pmu_enabled_time` rate) count for `arm_est_flops`, `arm_int8_ops` and `arm_int16_ops`: monitor 3.0 emits them as a never-measured constant 0.
+  `avg_flops`, `avg_arm_int*_ops`, `flops_node_imbalance` and the Grace CPU roofline read only those hosts; with none, the metrics store no value with `NOT_MEASURED_BY_MONITOR_BUILD_MSG`.
+  The same gate applies to the 3.0 x86 `host_cpu_hw` rows that carry these keys.
+  Legacy `cpu_counter_metrics` rows (`ARM_EST_FLOPS`) are not gated and count on every host.
 - Precision split: `arm_fp_{dp,sp,hp}_spec` feed `avg_fp64_instr` / `avg_fp32_instr` / `avg_fp16_instr` (Ginstr/s, FP instructions of all widths); `arm_int8_ops` / `arm_int16_ops` feed `avg_arm_int*_ops`.
 - The CPU Multiprecision Mix pie is the share of those instruction rates; `avg_flops64b`/`32b` stay readable for history but are not in the pie.
 - `cpu_counter_mode` applies to Grace too (banner `$cpu_counter_mode reduced|full <REQUESTED>`; older Grace monitors print `n/a`).

@@ -46,6 +46,9 @@ _MINUTES = 30
 _RATE = 64.0e9
 _CONTENDED = -13
 _DISABLED = -12
+# Monitor 3.1 direct-perf rows carry the PMU enabled-time lifetime; the
+# Grace FLOP / INT keys count only on such hosts.
+_PMU_ENABLED = {"pmu_enabled_time": 72.0e9}
 _CONTENDED_REASON = (
   "host_cpu_hw: PMU counters taken by another program (1/1 hosts)"
 )
@@ -268,7 +271,7 @@ def test_contended_histogram_reason_text():
 
 def test_grace_reduced_flops_measured_precision_not_collected(monkeypatch):
   """Grace reduced: arm_est_flops is the total, the five keys are -12."""
-  extra = dict.fromkeys(_GRACE_DISABLED_KEYS, _DISABLED)
+  extra = dict.fromkeys(_GRACE_DISABLED_KEYS, _DISABLED) | _PMU_ENABLED
   rows = _flop_rows(event="arm_est_flops", extra=extra)
   names = {"avg_flops", *_GRACE_PRECISION}
   got = _metric_rows(monkeypatch, _table(rows), names)
@@ -285,7 +288,9 @@ def test_grace_reduced_flops_measured_precision_not_collected(monkeypatch):
 def test_grace_contended_arm_est_flops_is_a_gap(monkeypatch):
   """A partial -13 run on arm_est_flops is a gap like on x86."""
   low = 10.0e9
-  rows = _flop_rows(event="arm_est_flops", stored={14: low, 15: low})
+  rows = _flop_rows(
+    event="arm_est_flops", stored={14: low, 15: low}, extra=_PMU_ENABLED
+  )
   run = _run((14, 14), event="arm_est_flops", total=72)
   got = _metric_rows(monkeypatch, _table(rows, runs=[run]), {"avg_flops"})
   assert got["avg_flops"]["value"] == pytest.approx(_RATE * 1e-9)
@@ -395,7 +400,7 @@ def test_grace_contended_flops_reason_names_host_cpu_hw(monkeypatch):
   rows = _flop_rows(
     event="arm_est_flops",
     codes=dict.fromkeys(range(_MINUTES + 1), _CONTENDED),
-    extra=dict.fromkeys(_GRACE_DISABLED_KEYS, _DISABLED),
+    extra=dict.fromkeys(_GRACE_DISABLED_KEYS, _DISABLED) | _PMU_ENABLED,
   )
   run = _run((0, _MINUTES), event="arm_est_flops", n=72, total=72)
   table = _table(rows, runs=[run])

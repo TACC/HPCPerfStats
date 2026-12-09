@@ -44,13 +44,19 @@ _EVENT_FOR_METRIC = {
 }
 
 
-def _grace_records(rates_by_host, minutes=15):
-  """host_cpu_hw rows: one sample per minute, constant per-second ``arc``."""
+def _grace_records(rates_by_host, minutes=15, direct_perf=True):
+  """host_cpu_hw rows: one sample per minute, constant per-second ``arc``.
+
+  With ``direct_perf`` every host is a monitor 3.1 direct-perf host
+  (``pmu_enabled_time``), the only reader that measures the
+  ``arm_int*_ops`` keys; without it the rows are an older monitor's.
+  """
   rows = []
   for host, rates in rates_by_host.items():
     for i in range(minutes + 1):
       t = _T0 + timedelta(minutes=i)
-      for event, rate in rates.items():
+      pmu = {"pmu_enabled_time": 72.0e9} if direct_perf else {}
+      for event, rate in (rates | pmu).items():
         rows.append(
           (t, host, "host_cpu_hw", event, "-", rate * 60.0 * i, rate, None)
         )
@@ -173,7 +179,8 @@ def test_legacy_grace_scalar_keys_do_not_feed_fp_instr_metrics(monkeypatch):
           "fp_arith_inst_retired_scalar_double": 5.0e9,
           "fp_arith_inst_retired_scalar_single": 5.0e9,
         }
-      }
+      },
+      direct_perf=False,
     )
   )
 

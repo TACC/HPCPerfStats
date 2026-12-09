@@ -328,6 +328,11 @@ def test_roofline_succeeds_with_arm_dcgm_lowercase_dram_bw_only():
       return pd.DataFrame(
         [("n1.cluster", t0, 2.0)], columns=["host", "time", "sum_val"]
       )
+    # Monitor 3.1 direct-perf rows always carry the PMU enabled time.
+    if typ == "host_cpu_hw" and list(events) == ["pmu_enabled_time"]:
+      return pd.DataFrame(
+        [("n1.cluster", t0, 72.0e9)], columns=["host", "time", "sum_val"]
+      )
     return empty
 
   jt = MockJobTable()

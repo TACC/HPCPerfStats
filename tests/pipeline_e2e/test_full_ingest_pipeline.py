@@ -13,6 +13,7 @@ from django.utils import timezone as django_timezone
 import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.analysis.metrics.lib.columnar.job_table import open_job_table
 from hpcperfstats.analysis.metrics.lib.metrics import (
+    NOT_MEASURED_BY_MONITOR_BUILD_MSG,
     expected_job_metric_row_count,
     job_metrics_catalog_entries,
 )
@@ -44,6 +45,7 @@ from .constants import (
     PIPELINE_E2E_X86_REDUCED_JOB,
 )
 from .monitor_payloads import (
+    GRACE_3_0_E2E_NOT_MEASURED,
     GRACE_E2E_DISABLED_KEYS,
     GRACE_E2E_NOT_COLLECTED,
     GRACE_E2E_REDUCED_EXPECTED,
@@ -56,6 +58,8 @@ from .monitor_payloads import (
     X86_E2E_INTEL_FIT_EXPECTED,
     X86_E2E_INTEL_FP_LANES,
     X86_E2E_PMU_CONTENDED,
+    PIPELINE_E2E_GRACE_3_0_JOB,
+    pipeline_e2e_grace_3_0_publish_bodies,
     pipeline_e2e_grace_publish_bodies,
     pipeline_e2e_publish_bodies_multihost,
     pipeline_e2e_x86_publish_bodies,
@@ -511,3 +515,28 @@ def test_grace_reduced_capture_disables_precision_and_keeps_flops():
   _assert_not_collected(rows, GRACE_E2E_NOT_COLLECTED)
   _assert_expected(jid, rows, GRACE_E2E_REDUCED_EXPECTED)
   _assert_summary_flops_gap(jid, "arm_est_flops")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_grace_3_0_capture_reports_hard_zero_flop_keys_as_not_measured():
+  """A monitor 3.0 Grace capture end to end.
+
+  ``arm_est_flops`` / ``arm_int*_ops`` are a never-measured constant 0 and
+  no PMU sharing key exists, so ingest stores the zeros while the gated
+  metrics store no value with ``NOT_MEASURED_BY_MONITOR_BUILD_MSG``.
+  """
+  fqdn, _n, rows = _run_single_host_job(
+      PIPELINE_E2E_GRACE_3_0_JOB,
+      lambda fqdn, jid, ep: pipeline_e2e_grace_3_0_publish_bodies(
+          fqdn=fqdn, jid=jid, epoch_samples=ep
+      ),
+  )
+  assert host_data.objects.filter(
+      host=fqdn, type="host_cpu_hw", event="instr_retired", arc__gt=0,
+  ).exists()
+  for metric in GRACE_3_0_E2E_NOT_MEASURED:
+    row = rows[metric]
+    assert row.value is None, (metric, row.value)
+    assert row.no_data_reason == NOT_MEASURED_BY_MONITOR_BUILD_MSG, (
+        metric, row.no_data_reason,
+    )

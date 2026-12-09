@@ -16,7 +16,7 @@ Attributes:
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -52,10 +52,14 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   SentinelRun,
   load_sentinel_runs,
 )
-from hpcperfstats.dbload.lib.monitor_naming.canonical import GPU_STATS_TYPES
+from hpcperfstats.dbload.lib.monitor_naming.canonical import (
+  GPU_STATS_TYPES,
+  HOST_CPU_HW_TYPE,
+)
 from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   canonical_event_name_for_type,
   events_probe_names,
+  pmu_sharing_event_names,
   type_probe_names,
 )
 from hpcperfstats.lib.dcgm_blank import is_dcgm_numeric_blank
@@ -181,6 +185,38 @@ def _slot_delta_scale(base: dict[str, Any]) -> float:
   if len(slots) < 2 or not width:
     return 1.0
   return max(1.0, (slots[1] - slots[0]).total_seconds() / float(width))
+
+
+def direct_perf_hosts(jt: Any) -> frozenset[str]:
+  """
+  Hosts whose ``host_cpu_hw`` rows come from a direct-perf reader.
+
+  Only that reader (monitor 3.1+) publishes the PMU enabled-time lifetime
+  and measures the lowercase Intel FP_ARITH, Grace ``arm_est_flops`` and
+  ``arm_int*_ops`` keys; older monitors emit those keys as a constant 0
+  they never measured. A host qualifies when a ``pmu_enabled_time`` sample
+  has a positive ``arc`` rate; ``get_aggregate`` memoises the per-sample
+  sums.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` (or a test double with
+      ``get_aggregate`` and ``frame.hosts``), or None.
+
+  Returns:
+    frozenset[str]: Host names; empty without a table or such a sample.
+
+  Examples:
+    >>> direct_perf_hosts(None)
+    frozenset()
+  """
+  if not getattr(jt, "_base_filter", None):
+    return frozenset()
+  agg = jt.get_aggregate(
+    HOST_CPU_HW_TYPE, "arc", [pmu_sharing_event_names()[0]], fill=False
+  )
+  return frozenset(
+    str(jt.frame.hosts[h]) for h in np.unique(agg.host_id[agg.sum_val > 0])
+  )
 
 
 class ColumnarJobTable:
@@ -342,6 +378,7 @@ class ColumnarJobTable:
     nonnegative: bool = False,
     host_aggregate: str = "mean",
     align_events: Sequence[str] | None = None,
+    host_ids: np.ndarray | None = None,
   ) -> tuple[bool, float | None]:
     """
     Sentinel-aware 5-minute fold of one probe type, when sentinels apply.
@@ -363,6 +400,8 @@ class ColumnarJobTable:
       host_aggregate (str): ``mean`` or ``sum`` across hosts.
       align_events (Sequence[str] | None): Events of the other side of a
         derived ratio; their sentinel gaps are gaps here too.
+      host_ids (np.ndarray | None): Frame host ids the fold keeps, or None
+        for every host.
 
     Returns:
       tuple[bool, float | None]: ``(handled, value)``; ``handled`` False
@@ -410,6 +449,9 @@ class ColumnarJobTable:
     arrays, partial = got
     if other is not None:
       arrays = align_gaps(arrays, other[0])
+    if host_ids is not None:
+      keep = np.isin(arrays[0], host_ids)
+      arrays = tuple(a[keep] for a in arrays)
     host, time_us, values, status, codes = arrays
     value, quality = sentinel_fold(
       host,
@@ -749,6 +791,7 @@ class ColumnarJobTable:
     nonnegative: bool = False,
     host_aggregate: str = "mean",
     align_events: Sequence[str] | None = None,
+    hosts: Collection[str] | None = None,
   ) -> float | None:
     """
     ``Metrics.job_arc`` for one concrete probe type: ``MODE_SQL`` sample
@@ -763,6 +806,8 @@ class ColumnarJobTable:
       host_aggregate (str): ``mean`` or ``sum`` across hosts.
       align_events (Sequence[str] | None): Other side of a derived ratio
         (see :meth:`sentinel_fold_value`).
+      hosts (Collection[str] | None): Host names whose samples count (for
+        example :func:`direct_perf_hosts`), or None for every host.
 
     Returns:
       float | None: Metric value or None without samples.
@@ -779,7 +824,16 @@ class ColumnarJobTable:
       ... ).job_arc_value("host_cpu", ["user"], 0.01) is None
       True
     """
-    if not self._base_filter or not self.acct_host_list:
+    host_ids = (
+      None
+      if hosts is None
+      else np.flatnonzero(np.isin(np.asarray(self.frame.hosts), list(hosts)))
+    )
+    if (
+      not self._base_filter
+      or not self.acct_host_list
+      or (host_ids is not None and not host_ids.size)
+    ):
       return None
     handled, value = self.sentinel_fold_value(
       typ,
@@ -789,6 +843,7 @@ class ColumnarJobTable:
       nonnegative=nonnegative,
       host_aggregate=host_aggregate,
       align_events=align_events,
+      host_ids=host_ids,
     )
     if handled:
       return value
@@ -796,12 +851,13 @@ class ColumnarJobTable:
       agg = self.index.sum_per_sample(
         typ, list(events), "arc", mode=mode, nonnegative=nonnegative
       )
-      if agg.empty:
+      keep = slice(None) if host_ids is None else np.isin(agg.host_id, host_ids)
+      if not agg.host_id[keep].size:
         continue
       return bucketed_job_value(
-        agg.host_id,
-        agg.time_us,
-        agg.sum_val,
+        agg.host_id[keep],
+        agg.time_us[keep],
+        agg.sum_val[keep],
         conv,
         host_aggregate=host_aggregate,
       )
@@ -1271,6 +1327,7 @@ class ColumnarJobTable:
       view.schemas[typename] = _Schema(events[typename])
     view.pivots = TypePivots(self.index, events)
     view.sentinel_runs = self.sentinel_runs
+    view.direct_perf_hosts = lambda: direct_perf_hosts(self)
     for hid in np.unique(self.frame.host_id[self.index.owned]).tolist():
       host = _Host()
       host.stats = HostPivotStats(view.pivots, hid)
@@ -1373,6 +1430,9 @@ class _ColumnarMetricsView:
     sentinel_runs: Callable returning the job's ``host_sentinel_summary``
       runs (``ColumnarJobTable.sentinel_runs``, read on first call; none
       by default); the node imbalances drop PMU_CONTENDED gap samples.
+    direct_perf_hosts: Callable returning the job's
+      :func:`direct_perf_hosts` (none by default); ``flops_node_imbalance``
+      compares only those hosts on the PMU-gated FLOP families.
     per_host_distinct_time_sum: Sample count for invalidation.
   """
 
@@ -1395,6 +1455,7 @@ class _ColumnarMetricsView:
     self.schemas: dict[str, Any] = {}
     self.pivots: TypePivots | None = None
     self.sentinel_runs: Callable[[], Sequence[SentinelRun]] = tuple
+    self.direct_perf_hosts: Callable[[], frozenset[str]] = frozenset
     self.per_host_distinct_time_sum = 0
 
 

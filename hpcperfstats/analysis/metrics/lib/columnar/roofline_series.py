@@ -23,6 +23,9 @@ from typing import Any
 
 import numpy as np
 
+from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
+  direct_perf_hosts,
+)
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import AggTable
 from hpcperfstats.analysis.metrics.lib.columnar.series_frame import (
   SeriesFrame,
@@ -441,7 +444,11 @@ def _arm_dcgm_flops_bw(
   jt: Any, attempts: list[str]
 ) -> tuple[AggTable | None, AggTable | None]:
   """
-  ``roofline._arm_dcgm_flops_bw``.
+  ``roofline._arm_dcgm_flops_bw``: Grace ``arm_est_flops`` with
+  ``arm_dram_bw_bytes``. A job with canonical ``host_cpu_hw`` rows is read
+  only when a host has direct-perf rows (``direct_perf_hosts``; monitor 3.0
+  emits ``arm_est_flops`` as a never-measured constant 0); legacy
+  ``cpu_counter_metrics`` rows are read as they are.
 
   Args:
     jt (Any): ColumnarJobTable.
@@ -453,6 +460,8 @@ def _arm_dcgm_flops_bw(
   Examples:
     >>> _arm_dcgm_flops_bw(jt, [])  # doctest: +SKIP
   """
+  if HOST_CPU_HW_TYPE in (jt.schema or {}) and not direct_perf_hosts(jt):
+    return None, None
   for hw_typ in host_cpu_hw_type_names():
     for flop_ev in arm_est_flops_event_names():
       flops, fsrc = _agg_arc(jt, hw_typ, [flop_ev], 1e-9)

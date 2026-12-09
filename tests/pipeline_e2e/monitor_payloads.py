@@ -663,3 +663,53 @@ def pipeline_e2e_grace_publish_bodies(
     bodies.append("".join(lines))
   bodies.append(header)
   return bodies
+
+
+# Grace host on monitor 3.0 (its own job): ``host_cpu_hw`` carries
+# ``arm_est_flops`` / ``arm_int8_ops`` / ``arm_int16_ops`` as a constant 0
+# that build never measured, a real ``instr_retired`` and no PMU sharing
+# keys, so the gated CPU FLOP / INT metrics read "not measured".
+PIPELINE_E2E_GRACE_3_0_JOB = ("pipeline_e2e_grace_3_0", "node001z")
+GRACE_3_0_E2E_NOT_MEASURED = (
+    "avg_flops",
+    "avg_arm_int8_ops",
+    "avg_arm_int16_ops",
+)
+_GRACE_3_0_HOST_CPU_HW_SCHEMA = (
+    ("arm_est_flops", "E,W=64,U=FLOP"),
+    ("arm_int8_ops", "E,W=48"),
+    ("arm_int16_ops", "E,W=48"),
+    ("instr_retired", "E,W=48"),
+)
+_GRACE_3_0_CPU_RATES = {
+    "arm_est_flops": 0.0,
+    "arm_int8_ops": 0.0,
+    "arm_int16_ops": 0.0,
+    "instr_retired": 4.0e9,
+}
+
+
+def pipeline_e2e_grace_3_0_publish_bodies(
+    *, fqdn: str, jid: str, epoch_samples: list[float]
+) -> list[str]:
+  """Schema, samples and rotate ``$`` block of one monitor 3.0 Grace host."""
+  cpu_hw = " ".join(
+      f"{key},{flags}" for key, flags in _GRACE_3_0_HOST_CPU_HW_SCHEMA
+  )
+  header = (
+      f"$hpcperfstats 3.0\n$hostname {fqdn}\n"
+      f"$uname Linux aarch64 6.8.0 test\n$uptime 1\n!host_cpu_hw {cpu_hw}\n"
+  )
+  t0 = epoch_samples[0]
+  bodies = [header]
+  for ep in epoch_samples:
+    lines = [f"{ep:.6f} {jid} {fqdn}\n"]
+    for cpu in GRACE_E2E_CPUS:
+      vals = (
+          _counter(_GRACE_3_0_CPU_RATES[key], ep - t0)
+          for key, _flags in _GRACE_3_0_HOST_CPU_HW_SCHEMA
+      )
+      lines.append(f"host_cpu_hw {cpu} {' '.join(map(str, vals))}\n")
+    bodies.append("".join(lines))
+  bodies.append(header)
+  return bodies
