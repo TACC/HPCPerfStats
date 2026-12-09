@@ -1,0 +1,2 @@
+host,arch,cpu_model,not_idle,daemon_cpu_core_s_per_h,daemon_cpu_pct_node,daemon_cpu_1s_max_pct,daemon_uss_mib,daemon_rss_mib,daemon_rss_peak_mib,daemon_rss_slope_mib_per_h,broker_bytes_acked_per_h,node_busy_cores_delta,node_power_w_delta,fwq_mean_slowdown_pct,fwq_frac_above_off_p99,daemon_perf_event_fds
+c642-041,aarch64,Neoverse-V2,,0.8558988083701365,0.00033020787359958975,0.7814260923987706,23.57291591476957,29.63541591476957,29.75,0.1182913898781562,2363564.6050198083,0.002041525752634169,,-0.07171318953282611,0.010523230824470277,650.0

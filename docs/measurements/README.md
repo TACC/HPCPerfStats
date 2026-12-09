@@ -9,6 +9,7 @@ Measurement records that a paper or report cites. Raw run logs stay under `test_
 | `monitor_overhead_campaign_v31_2026-11-26.md` | Campaign summary: monitor 3.1 overhead profiles on 12 node types (daemon CPU, CPU counter rotation, counterfactual checks, other perf-counter users), with limits and citation wording. |
 | `flop_weight_check_intel_2026-12-05.md` | Correctness record: the Intel `cpu_counter_mode fit` FLOP-weight events match a reference GEMM (ratio 1.000) on one SKX, ICX and SPR node, scalar through AVX-512. |
 | `overhead_profile/` | One directory per node of that campaign, the cross-node tables (`profiles.md` / `.csv` / `.tex`) and the comparability report (`campaign_v31_compare.md`). |
+| `overhead_profile/v31fit/` | Joint campaign v31fit (monitor 3.1, `cpu_counter_mode fit`, Release `2.v31fit`): one directory per node (`profile.json`, `report.md`, `profile_row.csv`, and `counter_rotation_<host>_<UTC>.txt`, the post-run `counter_rotation_check.sh` output, with `--daemon-rows` rows on the nine x86 nodes); twelve node types; the LS6 H100 node, the cross-node tables and the campaign summary record are added when the campaign closes. Raw `raw/` trees stay in the run archives. |
 
 Kept current by `.claude/rules/monitor/monitor-measurement-records.md`: every new or rerun
 measurement, counterfactual check, or harness change that alters a reported number lands here in

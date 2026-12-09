@@ -1,0 +1,4578 @@
+{
+  "schema_version": 1,
+  "harness_version": "1.0.0",
+  "run_dir": "/root/taccstatsdtesting/hpcperfstats/monitor/measurement/results/v31fit_c317-016_20261206T2209Z",
+  "host": {
+    "hostname": "c317-016.ls6.tacc.utexas.edu",
+    "short": "c317-016",
+    "arch": "x86_64",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "cpu": {
+      "vendor_id": "AuthenticAMD",
+      "cpu family": "25",
+      "model": "1",
+      "model name": "AMD EPYC 7763 64-Core Processor",
+      "stepping": "1",
+      "microcode": "0xa0011de"
+    },
+    "lscpu": {
+      "cmd": [
+        "lscpu",
+        "-J"
+      ],
+      "ok": true,
+      "rc": 0,
+      "stdout": "{\n   \"lscpu\": [\n      {\"field\": \"Architecture:\", \"data\": \"x86_64\"},\n      {\"field\": \"CPU op-mode(s):\", \"data\": \"32-bit, 64-bit\"},\n      {\"field\": \"Byte Order:\", \"data\": \"Little Endian\"},\n      {\"field\": \"CPU(s):\", \"data\": \"128\"},\n      {\"field\": \"On-line CPU(s) list:\", \"data\": \"0-127\"},\n      {\"field\": \"Thread(s) per core:\", \"data\": \"1\"},\n      {\"field\": \"Core(s) per socket:\", \"data\": \"64\"},\n      {\"field\": \"Socket(s):\", \"data\": \"2\"},\n      {\"field\": \"NUMA node(s):\", \"data\": \"2\"},\n      {\"field\": \"Vendor ID:\", \"data\": \"AuthenticAMD\"},\n      {\"field\": \"BIOS Vendor ID:\", \"data\": \"AMD\"},\n      {\"field\": \"CPU family:\", \"data\": \"25\"},\n      {\"field\": \"Model:\", \"data\": \"1\"},\n      {\"field\": \"Model name:\", \"data\": \"AMD EPYC 7763 64-Core Processor\"},\n      {\"field\": \"BIOS Model name:\", \"data\": \"AMD EPYC 7763 64-Core Processor                \"},\n      {\"field\": \"Stepping:\", \"data\": \"1\"},\n      {\"field\": \"CPU MHz:\", \"data\": \"2450.000\"},\n      {\"field\": \"CPU max MHz:\", \"data\": \"3529.0520\"},\n      {\"field\": \"CPU min MHz:\", \"data\": \"1500.0000\"},\n      {\"field\": \"BogoMIPS:\", \"data\": \"4890.98\"},\n      {\"field\": \"Virtualization:\", \"data\": \"AMD-V\"},\n      {\"field\": \"L1d cache:\", \"data\": \"32K\"},\n      {\"field\": \"L1i cache:\", \"data\": \"32K\"},\n      {\"field\": \"L2 cache:\", \"data\": \"512K\"},\n      {\"field\": \"L3 cache:\", \"data\": \"32768K\"},\n      {\"field\": \"NUMA node0 CPU(s):\", \"data\": \"0-63\"},\n      {\"field\": \"NUMA node1 CPU(s):\", \"data\": \"64-127\"},\n      {\"field\": \"Flags:\", \"data\": \"fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid extd_apicid aperfmperf pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 invpcid_single hw_pstate ssbd mba ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 invpcid cqm rdt_a rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local clzero irperf xsaveerptr wbnoinvd amd_ppin brs arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload vgif v_spec_ctrl umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor smca\"}\n   ]\n}\n",
+      "stderr": ""
+    },
+    "nproc_online": 128,
+    "smt_active": "0",
+    "numa_nodes": 2,
+    "mem_total_kib": 263037932,
+    "kernel": "4.18.0-553.150.1.el8_10.x86_64",
+    "cmdline": "BOOT_IMAGE=(hd0,gpt2)/vmlinuz-4.18.0-553.150.1.el8_10.x86_64 root=/dev/mapper/rootvg01-lv01 ro crashkernel=auto rd.lvm.lv=rootvg01/lv01 console=ttyS0,115200n8 nomodeset biosdevname=0 console=tty1 console=ttyS0,115200n8",
+    "os_release": "NAME=\"Rocky Linux\"\nVERSION=\"8.10 (Green Obsidian)\"\nID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"8.10\"\nPLATFORM_ID=\"platform:el8\"\nPRETTY_NAME=\"Rocky Linux 8.10 (Green Obsidian)\"\nANSI_COLOR=\"0;32\"\nLOGO=\"fedora-logo-icon\"\nCPE_NAME=\"cpe:/o:rocky:rocky:8:GA\"\nHOME_URL=\"https://rockylinux.org/\"\nBUG_REPORT_URL=\"https://bugs.rockylinux.org/\"\nSUPPORT_END=\"2029-05-31\"\nROCKY_SUPPORT_PRODUCT=\"Rocky-Linux-8\"\nROCKY_SUPPORT_PRODUCT_VERSION=\"8.10\"\nREDHAT_SUPPORT_PRODUCT=\"Rocky Linux\"\nREDHAT_SUPPORT_PRODUCT_VERSION=\"8.10\"\n",
+    "cpufreq_governor": "performance",
+    "perf_event_paranoid": "0",
+    "gpus": [
+      "21:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)",
+      "62:00.0 VGA compatible controller: Matrox Electronics Systems Ltd. Integrated Matrox G200eW3 Graphics Controller (rev 04)",
+      "81:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)",
+      "e2:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)"
+    ],
+    "nvidia_smi": {
+      "cmd": [
+        "nvidia-smi",
+        "-L"
+      ],
+      "ok": true,
+      "rc": 0,
+      "stdout": "GPU 0: NVIDIA A100-PCIE-40GB (UUID: GPU-444109f8-4db4-887e-929e-c7ab2b68ef63)\nGPU 1: NVIDIA A100-PCIE-40GB (UUID: GPU-84008ced-0a4a-9f81-0537-75e5d1e39976)\nGPU 2: NVIDIA A100-PCIE-40GB (UUID: GPU-235dfdad-1d96-f5f8-2bf1-3f8a5796c466)\n",
+      "stderr": ""
+    },
+    "pmu_sharers": {
+      "nvidia-powerd": "inactive"
+    },
+    "perf_event_holders": {},
+    "nmi_watchdog": "1",
+    "perf_event_mux_interval_ms": "1"
+  },
+  "flags": {
+    "measure_queue_left": true,
+    "interrupted": false
+  },
+  "not_idle": null,
+  "run_complete": true,
+  "legs_missing": [],
+  "baseline_drift": {
+    "OFF": false,
+    "NONE": true,
+    "ALL": true
+  },
+  "metrics": {
+    "daemon_cpu_core_s_per_h": {
+      "value": 730.4649873995896,
+      "unit": "core-s/h",
+      "ci95": [
+        724.620281665327,
+        736.3096931338523
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_core_s_per_day": {
+      "value": 17531.159697590152,
+      "unit": "core-s/day",
+      "ci95": [
+        17390.88675996785,
+        17671.432635212455
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_pct_one_core": {
+      "value": 20.290694094433047,
+      "unit": "%",
+      "ci95": [
+        20.128341157370194,
+        20.4530470314959
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_pct_node": {
+      "value": 0.15852104761275818,
+      "unit": "%",
+      "ci95": [
+        0.15725266529195464,
+        0.1597894299335617
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_user_s_per_h": {
+      "value": 4.570254467873561,
+      "unit": "s/h",
+      "ci95": [
+        4.360564548066183,
+        4.779944387680938
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_system_s_per_h": {
+      "value": 725.8875694022469,
+      "unit": "s/h",
+      "ci95": [
+        720.0975242973802,
+        731.6776145071135
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "cost_ms_per_fast_sample": {
+      "value": 33.43124004056267,
+      "unit": "CPU-ms",
+      "ci95": [
+        31.64313297453652,
+        35.21934710658882
+      ],
+      "n": 4,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "cost_ms_per_full_sample": {
+      "value": 36.318442225335104,
+      "unit": "CPU-ms",
+      "ci95": [
+        32.708874742378114,
+        39.928009708292095
+      ],
+      "n": 4,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "cost_ms_per_send": {
+      "value": 38.81464429204973,
+      "unit": "CPU-ms",
+      "ci95": [
+        31.781475790817503,
+        45.84781279328195
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_mib": {
+      "value": 149.95965669751348,
+      "unit": "MiB",
+      "ci95": [
+        148.8841775825541,
+        151.03513581247287
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_pss_mib": {
+      "value": 141.02854564791872,
+      "unit": "MiB",
+      "ci95": [
+        139.93263564704557,
+        142.12445564879187
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_uss_mib": {
+      "value": 134.10315911291394,
+      "unit": "MiB",
+      "ci95": [
+        132.92033997439785,
+        135.28597825143004
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_vmhwm_mib": {
+      "value": 150.10807291666666,
+      "unit": "MiB",
+      "ci95": [
+        149.02408854166666,
+        151.19205729166666
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_anon_mib": {
+      "value": 127.58856294751348,
+      "unit": "MiB",
+      "ci95": [
+        126.42998396825956,
+        128.7471419267674
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_slope_mib_per_h": {
+      "value": 1.2586845008718233,
+      "unit": "MiB/h",
+      "ci95": [
+        1.028608508351804,
+        1.4887604933918426
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_threads": {
+      "value": 7.0,
+      "unit": "count",
+      "ci95": [
+        7.0,
+        7.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_fds": {
+      "value": 436.0,
+      "unit": "count",
+      "ci95": [
+        436.0,
+        436.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_perf_event_fds": {
+      "value": 394.0,
+      "unit": "count",
+      "ci95": [
+        394.0,
+        394.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_wakeups_per_s": {
+      "value": 12.730497700267412,
+      "unit": "/s",
+      "ci95": [
+        12.434048273210692,
+        13.026947127324132
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_minflt_per_s": {
+      "value": 4.911491364418053,
+      "unit": "/s",
+      "ci95": [
+        4.49847662207535,
+        5.324506106760756
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_majflt_per_s": {
+      "value": 0.0,
+      "unit": "/s",
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_read_bytes_per_h": {
+      "value": 0.0,
+      "unit": "bytes/h",
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_write_bytes_per_h": {
+      "value": 0.0,
+      "unit": "bytes/h",
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_syscalls_per_s": {
+      "value": 26.300142815750267,
+      "unit": "/s",
+      "ci95": [
+        26.285492891047756,
+        26.314792740452777
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "startup_wall_s": {
+      "value": 0.3514994780222575,
+      "unit": "s",
+      "ci95": [
+        -0.13727136452992755,
+        0.8402703205744426
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "startup_cpu_s": {
+      "value": 0.3247980231000544,
+      "unit": "CPU-s",
+      "ci95": [
+        0.2560580619569787,
+        0.3935379842431301
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "startup_peak_rss_mib": {
+      "value": 148.955078125,
+      "unit": "MiB",
+      "ci95": [
+        147.892578125,
+        150.017578125
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_core_s_per_h_under_load": {
+      "value": 726.2160095526659,
+      "unit": "core-s/h",
+      "ci95": [
+        706.1215924347584,
+        746.3104266705734
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_1s_p50_pct": {
+      "value": 20.010508199801517,
+      "unit": "% of one core",
+      "ci95": [
+        19.692318242091755,
+        20.32869815751128
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_1s_p95_pct": {
+      "value": 22.074497185713412,
+      "unit": "% of one core",
+      "ci95": [
+        21.969918015127348,
+        22.179076356299475
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_cpu_1s_max_pct": {
+      "value": 24.747222405081672,
+      "unit": "% of one core",
+      "ci95": [
+        24.049985092692943,
+        25.4444597174704
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_peak_mib": {
+      "value": 151.78125,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_run_growth_mib": {
+      "value": -0.33633530251645993,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "helper_rss_mib": {
+      "value": 132.39164739395306,
+      "unit": "MiB",
+      "ci95": [
+        132.08891301895306,
+        132.69438176895306
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "broker_bytes_acked_per_h": {
+      "value": 3960722.236010005,
+      "unit": "bytes/h",
+      "ci95": [
+        3953666.0563112106,
+        3967778.4157088
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "broker_bytes_received_per_h": {
+      "value": 947.4112046331211,
+      "unit": "bytes/h",
+      "ci95": [
+        939.492274304672,
+        955.3301349615701
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "broker_segs_out_per_h": {
+      "value": 2908.9562471649874,
+      "unit": "segments/h",
+      "ci95": [
+        2904.7596896888176,
+        2913.152804641157
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "broker_bytes_per_send": {
+      "value": 330060.1863341671,
+      "unit": "bytes",
+      "ci95": [
+        329472.17135926755,
+        330648.2013090666
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_ipc": {
+      "value": 0.16433023949257897,
+      "unit": "instructions/cycle",
+      "ci95": [
+        0.16211758065599596,
+        0.16654289832916197
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/perf.csv"
+    },
+    "daemon_cache_miss_ratio": {
+      "value": 0.0780536993680508,
+      "unit": "ratio",
+      "ci95": [
+        0.07559894363761392,
+        0.08050845509848768
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/perf.csv"
+    },
+    "node_busy_cores_delta": {
+      "value": 0.20147677002090303,
+      "unit": "cores",
+      "ci95": [
+        0.1917203737555228,
+        0.21123316628628325
+      ],
+      "n": null,
+      "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+    },
+    "node_irq_per_s_delta": {
+      "value": 1356.8952053097473,
+      "unit": "/s",
+      "ci95": [
+        1328.8623588412768,
+        1384.9280517782179
+      ],
+      "n": null,
+      "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+    },
+    "node_softirq_per_s_delta": {
+      "value": 276.20875072330637,
+      "unit": "/s",
+      "ci95": [
+        233.65176640084698,
+        318.7657350457657
+      ],
+      "n": null,
+      "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+    },
+    "node_ctxt_per_s_delta": {
+      "value": 83.66116351379526,
+      "unit": "/s",
+      "ci95": [
+        77.21364755699473,
+        90.10867947059579
+      ],
+      "n": null,
+      "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+    },
+    "node_mem_used_mib_delta": {
+      "value": 203.9008961663567,
+      "unit": "MiB",
+      "ci95": [
+        -811.8934767666001,
+        1219.6952690993135
+      ],
+      "n": null,
+      "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+    },
+    "node_psi_cpu_some_avg10_delta": {
+      "status": "NOT_MEASURED",
+      "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
+    },
+    "node_power_w_delta": {
+      "value": 2.700156434970227,
+      "unit": "W",
+      "ci95": [
+        2.3572460045849355,
+        3.043066865355519
+      ],
+      "n": null,
+      "source": "powercap/hwmon energy counters"
+    },
+    "harness_cpu_s_per_h": {
+      "value": 88.06955634367114,
+      "unit": "core-s/h",
+      "ci95": [
+        43.41960852382311,
+        132.71950416351916
+      ],
+      "n": 27,
+      "source": "sampler /proc/self/schedstat"
+    },
+    "fwq_mean_slowdown_pct": {
+      "value": -0.05752282607395335,
+      "unit": "%",
+      "ci95": [
+        -0.13833919664120267,
+        0.02329354449329598
+      ],
+      "n": 24,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "fwq_p99_ratio": {
+      "value": 0.9989281731159957,
+      "unit": "ratio",
+      "ci95": [
+        0.9987718662286624,
+        0.999084480003329
+      ],
+      "n": 24,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "fwq_p999_ratio": {
+      "value": 1.0004925913180764,
+      "unit": "ratio",
+      "ci95": [
+        0.9999447240133719,
+        1.001040458622781
+      ],
+      "n": 24,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "fwq_max_detour_us": {
+      "value": 71690.87616666667,
+      "unit": "\u00b5s",
+      "ci95": [
+        35708.29866666667,
+        107673.45366666667
+      ],
+      "n": 6,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "fwq_frac_above_off_p99": {
+      "value": 0.0059934817747807475,
+      "unit": "fraction",
+      "ci95": [
+        0.005324154479710628,
+        0.006662809069850867
+      ],
+      "n": 6,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "fwq_none_slowdown_pct": {
+      "value": 0.011859040189735973,
+      "unit": "%",
+      "ci95": [
+        -0.0039339669957523995,
+        0.027652047375224344
+      ],
+      "n": 12,
+      "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+    },
+    "gpu_interference": {
+      "status": "NOT_MEASURED",
+      "reason": "out of scope (CPU-only study)"
+    }
+  },
+  "metrics_governor": "performance",
+  "collector_matrix": {
+    "rows": [
+      {
+        "group": "dcgm_gpu",
+        "types": [
+          "nvidia_gpu"
+        ],
+        "notes": [],
+        "status": "ok",
+        "types_measured": [
+          "nvidia_gpu"
+        ],
+        "cpu_core_s_per_h": {
+          "mean": 739.0094227512201,
+          "lo": 733.4158498375581,
+          "hi": 744.6029956648821,
+          "n": 3,
+          "method": "replicates:max(pooled_within,half_range)",
+          "n_blocks": 3
+        },
+        "ms_per_fast_sample": null,
+        "ms_per_full_sample": null,
+        "uss_mib_delta": 131.45902362553474,
+        "rss_mib_delta": 145.168177610298,
+        "broker_bytes_per_h_delta": 46300.93946507465,
+        "wakeups_per_s_delta": 6.935700257302187,
+        "perf_event_fds_delta": 0.0,
+        "init_cpu_s_delta": 0.2042011138170888,
+        "irq_core_s_per_h_delta": 3.9517042998994163,
+        "helper_core_s_per_h_delta": -0.006634939706368174,
+        "helper_rss_mib_delta": 0.009098522393543362,
+        "share_of_all": 1.0117121650814669,
+        "node_core_s_per_h": 742.9544921114132
+      },
+      {
+        "group": "filesystem",
+        "types": [
+          "beegfs_client",
+          "host_block",
+          "host_cpu",
+          "host_mem",
+          "host_net",
+          "host_nfs",
+          "host_numa",
+          "host_proc",
+          "host_ps",
+          "host_roofline_peak",
+          "host_sysv_shm",
+          "host_tmpfs",
+          "host_vfs",
+          "host_vm",
+          "lustre_llite",
+          "lustre_mdc",
+          "lustre_osc"
+        ],
+        "notes": [],
+        "status": "ok",
+        "types_measured": [
+          "beegfs_client",
+          "host_block",
+          "host_cpu",
+          "host_mem",
+          "host_net",
+          "host_nfs",
+          "host_numa",
+          "host_proc",
+          "host_ps",
+          "host_roofline_peak",
+          "host_sysv_shm",
+          "host_tmpfs",
+          "host_vfs",
+          "host_vm",
+          "lustre_llite",
+          "lustre_mdc",
+          "lustre_osc"
+        ],
+        "cpu_core_s_per_h": {
+          "mean": 1.6958806455176205,
+          "lo": 1.5231638478743186,
+          "hi": 1.8685974431609225,
+          "n": 3,
+          "method": "replicates:max(pooled_within,half_range)",
+          "n_blocks": 3
+        },
+        "ms_per_fast_sample": null,
+        "ms_per_full_sample": null,
+        "uss_mib_delta": 0.38186465872141806,
+        "rss_mib_delta": 0.4935443216383469,
+        "broker_bytes_per_h_delta": 1358149.194367341,
+        "wakeups_per_s_delta": 0.3309181355560118,
+        "perf_event_fds_delta": 0.0,
+        "init_cpu_s_delta": 0.005768296482716745,
+        "irq_core_s_per_h_delta": 0.1698292109099242,
+        "helper_core_s_per_h_delta": -8.526389843238613e-05,
+        "helper_rss_mib_delta": 0.011702689060210028,
+        "share_of_all": 0.002321764453841961,
+        "node_core_s_per_h": 1.8656245925291124
+      },
+      {
+        "group": "x86_perf",
+        "types": [
+          "amd_x86_rapl",
+          "amd_x86_uncore_df_milan",
+          "host_cpu_hw"
+        ],
+        "notes": [],
+        "status": "ok",
+        "types_measured": [
+          "amd_x86_rapl",
+          "amd_x86_uncore_df_milan",
+          "host_cpu_hw"
+        ],
+        "cpu_core_s_per_h": {
+          "mean": 0.7210757221958191,
+          "lo": 0.6467824653282865,
+          "hi": 0.7953689790633516,
+          "n": 3,
+          "method": "replicates:max(pooled_within,half_range)",
+          "n_blocks": 3
+        },
+        "ms_per_fast_sample": null,
+        "ms_per_full_sample": null,
+        "uss_mib_delta": 0.44184572469846034,
+        "rss_mib_delta": 0.5102212418883094,
+        "broker_bytes_per_h_delta": 2535587.718490914,
+        "wakeups_per_s_delta": 0.06705430748347403,
+        "perf_event_fds_delta": 394.0,
+        "init_cpu_s_delta": 0.0,
+        "irq_core_s_per_h_delta": 28.49653853099373,
+        "helper_core_s_per_h_delta": -0.019735410676990434,
+        "helper_rss_mib_delta": 0.011702689060210028,
+        "share_of_all": 0.0009871598031304888,
+        "node_core_s_per_h": 29.19787884251256
+      },
+      {
+        "group": "ib_mad",
+        "types": [
+          "host_ib"
+        ],
+        "notes": [],
+        "status": "ok",
+        "types_measured": [
+          "host_ib"
+        ],
+        "cpu_core_s_per_h": {
+          "mean": 0.2675797505110878,
+          "lo": 0.2388999042743089,
+          "hi": 0.29625959674786667,
+          "n": 3,
+          "method": "replicates:max(pooled_within,half_range)",
+          "n_blocks": 3
+        },
+        "ms_per_fast_sample": null,
+        "ms_per_full_sample": null,
+        "uss_mib_delta": 0.18216468245875062,
+        "rss_mib_delta": 0.3741109122613803,
+        "broker_bytes_per_h_delta": 19313.29372750597,
+        "wakeups_per_s_delta": 4.763666998635143,
+        "perf_event_fds_delta": 0.0,
+        "init_cpu_s_delta": 0.0,
+        "irq_core_s_per_h_delta": 0.11323850950654328,
+        "helper_core_s_per_h_delta": -0.006533127617866489,
+        "helper_rss_mib_delta": 0.00953025372804935,
+        "share_of_all": 0.0003662053775276958,
+        "node_core_s_per_h": 0.3742851323997646
+      }
+    ],
+    "variants": [],
+    "framework": {
+      "status": "ok",
+      "cpu_core_s_per_h": {
+        "mean": 0.2532384964818459,
+        "lo": 0.22530281814559225,
+        "hi": 0.2811741748180995,
+        "n": 3,
+        "method": "replicates:max(pooled_within,half_range)"
+      }
+    },
+    "all": {
+      "cpu_core_s_per_h": {
+        "mean": 730.4649873995896,
+        "lo": 726.3113759274977,
+        "hi": 734.6185988716816,
+        "n": 3,
+        "method": "replicates:max(pooled_within,half_range)"
+      },
+      "types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ]
+    },
+    "residual": {
+      "cpu_core_s_per_h": {
+        "mean": -11.48220996633682,
+        "lo": -18.04931274011255,
+        "hi": -4.915107192561088,
+        "n": 3,
+        "method": "replicates:max(pooled_within,half_range)"
+      },
+      "large": false,
+      "note": null
+    },
+    "method": "SOLO\u2212NONE paired within block; replicates max(pooled, half-range)"
+  },
+  "counter_rotation": {
+    "status": "ok",
+    "group": "x86_perf",
+    "online_cpus": 128,
+    "solo": {
+      "n": 3,
+      "irq_cores": 0.007915705147498257,
+      "intr_per_s": 1005.8650331554078,
+      "intr_per_s_per_cpu": 7.858320571526623,
+      "us_per_interrupt": 7.870396526261195
+    },
+    "all": {
+      "n": 6,
+      "irq_cores": 0.010096867853651567,
+      "intr_per_s": 1349.8990131174437,
+      "intr_per_s_per_cpu": 10.546086039980029,
+      "us_per_interrupt": 7.480442944204655
+    },
+    "pairs": [
+      {
+        "leg_id": "performance-b1-SOLO-x86_perf",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.007927436430468587,
+        "intr_per_s": 1020.5269148954155,
+        "intr_per_s_per_cpu": 7.972866522620434,
+        "us_per_interrupt": 7.767983690347841
+      },
+      {
+        "leg_id": "performance-b2-SOLO-x86_perf",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.007868256850679937,
+        "intr_per_s": 1001.0021068135607,
+        "intr_per_s_per_cpu": 7.820328959480943,
+        "us_per_interrupt": 7.860379910414535
+      },
+      {
+        "leg_id": "performance-b3-SOLO-x86_perf",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.007951422161346249,
+        "intr_per_s": 996.0660777572475,
+        "intr_per_s_per_cpu": 7.781766232478496,
+        "us_per_interrupt": 7.982825978021208
+      },
+      {
+        "leg_id": "performance-b1-ALL-first",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.010279536463226536,
+        "intr_per_s": 1341.184949158125,
+        "intr_per_s_per_cpu": 10.478007415297851,
+        "us_per_interrupt": 7.664518208080923
+      },
+      {
+        "leg_id": "performance-b1-ALL-second",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.010099385854400289,
+        "intr_per_s": 1362.7899799659538,
+        "intr_per_s_per_cpu": 10.646796718484014,
+        "us_per_interrupt": 7.410816048598038
+      },
+      {
+        "leg_id": "performance-b2-ALL-first",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.009911422759781654,
+        "intr_per_s": 1335.072943021838,
+        "intr_per_s_per_cpu": 10.43025736735811,
+        "us_per_interrupt": 7.42388107824872
+      },
+      {
+        "leg_id": "performance-b2-ALL-second",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.010027970158432133,
+        "intr_per_s": 1354.5927250042578,
+        "intr_per_s_per_cpu": 10.582755664095764,
+        "us_per_interrupt": 7.40294110054416
+      },
+      {
+        "leg_id": "performance-b3-ALL-first",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.00998290515340751,
+        "intr_per_s": 1364.1436766453262,
+        "intr_per_s_per_cpu": 10.657372473791611,
+        "us_per_interrupt": 7.3180745725826055
+      },
+      {
+        "leg_id": "performance-b3-ALL-second",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.010279986732661277,
+        "intr_per_s": 1341.6098049091615,
+        "intr_per_s_per_cpu": 10.481326600852825,
+        "us_per_interrupt": 7.6624266571734845
+      }
+    ]
+  },
+  "governor_sets": [
+    {
+      "governor": "performance",
+      "headline": {
+        "wakeups_per_s": {
+          "value": 12.730497700267412,
+          "unit": "/s",
+          "ci95": [
+            12.434048273210692,
+            13.026947127324132
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl (per-thread status ctxt)"
+        },
+        "wakeups_scope": "all_threads",
+        "cpu_core_s_per_h": {
+          "value": 730.4649873995896,
+          "unit": "core-s/h",
+          "ci95": [
+            724.620281665327,
+            736.3096931338523
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "cur_freq_p50_mhz": {
+          "value": 1794.197875,
+          "unit": "MHz",
+          "ci95": [
+            1794.1126250000002,
+            1794.283125
+          ],
+          "n": 6,
+          "source": "sysfs scaling_cur_freq"
+        },
+        "off_busy_cores": {
+          "value": 0.06025417754219709,
+          "unit": "cores",
+          "ci95": [
+            0.05063909428052772,
+            0.06986926080386646
+          ],
+          "n": 4,
+          "source": "raw/legs/*OFF*/samples.jsonl"
+        }
+      },
+      "metrics": {
+        "daemon_cpu_core_s_per_h": {
+          "value": 730.4649873995896,
+          "unit": "core-s/h",
+          "ci95": [
+            724.620281665327,
+            736.3096931338523
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_core_s_per_day": {
+          "value": 17531.159697590152,
+          "unit": "core-s/day",
+          "ci95": [
+            17390.88675996785,
+            17671.432635212455
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_pct_one_core": {
+          "value": 20.290694094433047,
+          "unit": "%",
+          "ci95": [
+            20.128341157370194,
+            20.4530470314959
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_pct_node": {
+          "value": 0.15852104761275818,
+          "unit": "%",
+          "ci95": [
+            0.15725266529195464,
+            0.1597894299335617
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_user_s_per_h": {
+          "value": 4.570254467873561,
+          "unit": "s/h",
+          "ci95": [
+            4.360564548066183,
+            4.779944387680938
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_system_s_per_h": {
+          "value": 725.8875694022469,
+          "unit": "s/h",
+          "ci95": [
+            720.0975242973802,
+            731.6776145071135
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "cost_ms_per_fast_sample": {
+          "value": 33.43124004056267,
+          "unit": "CPU-ms",
+          "ci95": [
+            31.64313297453652,
+            35.21934710658882
+          ],
+          "n": 4,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "cost_ms_per_full_sample": {
+          "value": 36.318442225335104,
+          "unit": "CPU-ms",
+          "ci95": [
+            32.708874742378114,
+            39.928009708292095
+          ],
+          "n": 4,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "cost_ms_per_send": {
+          "value": 38.81464429204973,
+          "unit": "CPU-ms",
+          "ci95": [
+            31.781475790817503,
+            45.84781279328195
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_mib": {
+          "value": 149.95965669751348,
+          "unit": "MiB",
+          "ci95": [
+            148.8841775825541,
+            151.03513581247287
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_pss_mib": {
+          "value": 141.02854564791872,
+          "unit": "MiB",
+          "ci95": [
+            139.93263564704557,
+            142.12445564879187
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_uss_mib": {
+          "value": 134.10315911291394,
+          "unit": "MiB",
+          "ci95": [
+            132.92033997439785,
+            135.28597825143004
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_vmhwm_mib": {
+          "value": 150.10807291666666,
+          "unit": "MiB",
+          "ci95": [
+            149.02408854166666,
+            151.19205729166666
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_anon_mib": {
+          "value": 127.58856294751348,
+          "unit": "MiB",
+          "ci95": [
+            126.42998396825956,
+            128.7471419267674
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_slope_mib_per_h": {
+          "value": 1.2586845008718233,
+          "unit": "MiB/h",
+          "ci95": [
+            1.028608508351804,
+            1.4887604933918426
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_threads": {
+          "value": 7.0,
+          "unit": "count",
+          "ci95": [
+            7.0,
+            7.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_fds": {
+          "value": 436.0,
+          "unit": "count",
+          "ci95": [
+            436.0,
+            436.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_perf_event_fds": {
+          "value": 394.0,
+          "unit": "count",
+          "ci95": [
+            394.0,
+            394.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_wakeups_per_s": {
+          "value": 12.730497700267412,
+          "unit": "/s",
+          "ci95": [
+            12.434048273210692,
+            13.026947127324132
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_minflt_per_s": {
+          "value": 4.911491364418053,
+          "unit": "/s",
+          "ci95": [
+            4.49847662207535,
+            5.324506106760756
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_majflt_per_s": {
+          "value": 0.0,
+          "unit": "/s",
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_read_bytes_per_h": {
+          "value": 0.0,
+          "unit": "bytes/h",
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_write_bytes_per_h": {
+          "value": 0.0,
+          "unit": "bytes/h",
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_syscalls_per_s": {
+          "value": 26.300142815750267,
+          "unit": "/s",
+          "ci95": [
+            26.285492891047756,
+            26.314792740452777
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "startup_wall_s": {
+          "value": 0.3514994780222575,
+          "unit": "s",
+          "ci95": [
+            -0.13727136452992755,
+            0.8402703205744426
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "startup_cpu_s": {
+          "value": 0.3247980231000544,
+          "unit": "CPU-s",
+          "ci95": [
+            0.2560580619569787,
+            0.3935379842431301
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "startup_peak_rss_mib": {
+          "value": 148.955078125,
+          "unit": "MiB",
+          "ci95": [
+            147.892578125,
+            150.017578125
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_core_s_per_h_under_load": {
+          "value": 726.2160095526659,
+          "unit": "core-s/h",
+          "ci95": [
+            706.1215924347584,
+            746.3104266705734
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_1s_p50_pct": {
+          "value": 20.010508199801517,
+          "unit": "% of one core",
+          "ci95": [
+            19.692318242091755,
+            20.32869815751128
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_1s_p95_pct": {
+          "value": 22.074497185713412,
+          "unit": "% of one core",
+          "ci95": [
+            21.969918015127348,
+            22.179076356299475
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_cpu_1s_max_pct": {
+          "value": 24.747222405081672,
+          "unit": "% of one core",
+          "ci95": [
+            24.049985092692943,
+            25.4444597174704
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_peak_mib": {
+          "value": 151.78125,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_run_growth_mib": {
+          "value": -0.33633530251645993,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "helper_rss_mib": {
+          "value": 132.39164739395306,
+          "unit": "MiB",
+          "ci95": [
+            132.08891301895306,
+            132.69438176895306
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "broker_bytes_acked_per_h": {
+          "value": 3960722.236010005,
+          "unit": "bytes/h",
+          "ci95": [
+            3953666.0563112106,
+            3967778.4157088
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "broker_bytes_received_per_h": {
+          "value": 947.4112046331211,
+          "unit": "bytes/h",
+          "ci95": [
+            939.492274304672,
+            955.3301349615701
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "broker_segs_out_per_h": {
+          "value": 2908.9562471649874,
+          "unit": "segments/h",
+          "ci95": [
+            2904.7596896888176,
+            2913.152804641157
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "broker_bytes_per_send": {
+          "value": 330060.1863341671,
+          "unit": "bytes",
+          "ci95": [
+            329472.17135926755,
+            330648.2013090666
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_ipc": {
+          "value": 0.16433023949257897,
+          "unit": "instructions/cycle",
+          "ci95": [
+            0.16211758065599596,
+            0.16654289832916197
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/perf.csv"
+        },
+        "daemon_cache_miss_ratio": {
+          "value": 0.0780536993680508,
+          "unit": "ratio",
+          "ci95": [
+            0.07559894363761392,
+            0.08050845509848768
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/perf.csv"
+        },
+        "node_busy_cores_delta": {
+          "value": 0.20147677002090303,
+          "unit": "cores",
+          "ci95": [
+            0.1917203737555228,
+            0.21123316628628325
+          ],
+          "n": null,
+          "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+        },
+        "node_irq_per_s_delta": {
+          "value": 1356.8952053097473,
+          "unit": "/s",
+          "ci95": [
+            1328.8623588412768,
+            1384.9280517782179
+          ],
+          "n": null,
+          "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+        },
+        "node_softirq_per_s_delta": {
+          "value": 276.20875072330637,
+          "unit": "/s",
+          "ci95": [
+            233.65176640084698,
+            318.7657350457657
+          ],
+          "n": null,
+          "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+        },
+        "node_ctxt_per_s_delta": {
+          "value": 83.66116351379526,
+          "unit": "/s",
+          "ci95": [
+            77.21364755699473,
+            90.10867947059579
+          ],
+          "n": null,
+          "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+        },
+        "node_mem_used_mib_delta": {
+          "value": 203.9008961663567,
+          "unit": "MiB",
+          "ci95": [
+            -811.8934767666001,
+            1219.6952690993135
+          ],
+          "n": null,
+          "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
+        },
+        "node_psi_cpu_some_avg10_delta": {
+          "status": "NOT_MEASURED",
+          "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
+        },
+        "node_power_w_delta": {
+          "value": 2.700156434970227,
+          "unit": "W",
+          "ci95": [
+            2.3572460045849355,
+            3.043066865355519
+          ],
+          "n": null,
+          "source": "powercap/hwmon energy counters"
+        },
+        "harness_cpu_s_per_h": {
+          "value": 88.06955634367114,
+          "unit": "core-s/h",
+          "ci95": [
+            43.41960852382311,
+            132.71950416351916
+          ],
+          "n": 27,
+          "source": "sampler /proc/self/schedstat"
+        },
+        "fwq_mean_slowdown_pct": {
+          "value": -0.05752282607395335,
+          "unit": "%",
+          "ci95": [
+            -0.13833919664120267,
+            0.02329354449329598
+          ],
+          "n": 24,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "fwq_p99_ratio": {
+          "value": 0.9989281731159957,
+          "unit": "ratio",
+          "ci95": [
+            0.9987718662286624,
+            0.999084480003329
+          ],
+          "n": 24,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "fwq_p999_ratio": {
+          "value": 1.0004925913180764,
+          "unit": "ratio",
+          "ci95": [
+            0.9999447240133719,
+            1.001040458622781
+          ],
+          "n": 24,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "fwq_max_detour_us": {
+          "value": 71690.87616666667,
+          "unit": "\u00b5s",
+          "ci95": [
+            35708.29866666667,
+            107673.45366666667
+          ],
+          "n": 6,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "fwq_frac_above_off_p99": {
+          "value": 0.0059934817747807475,
+          "unit": "fraction",
+          "ci95": [
+            0.005324154479710628,
+            0.006662809069850867
+          ],
+          "n": 6,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "fwq_none_slowdown_pct": {
+          "value": 0.011859040189735973,
+          "unit": "%",
+          "ci95": [
+            -0.0039339669957523995,
+            0.027652047375224344
+          ],
+          "n": 12,
+          "source": "raw/legs/*/fwq/fwq_cpu*.bin"
+        },
+        "gpu_interference": {
+          "status": "NOT_MEASURED",
+          "reason": "out of scope (CPU-only study)"
+        }
+      },
+      "collector_matrix": {
+        "rows": [
+          {
+            "group": "dcgm_gpu",
+            "types": [
+              "nvidia_gpu"
+            ],
+            "notes": [],
+            "status": "ok",
+            "types_measured": [
+              "nvidia_gpu"
+            ],
+            "cpu_core_s_per_h": {
+              "mean": 739.0094227512201,
+              "lo": 733.4158498375581,
+              "hi": 744.6029956648821,
+              "n": 3,
+              "method": "replicates:max(pooled_within,half_range)",
+              "n_blocks": 3
+            },
+            "ms_per_fast_sample": null,
+            "ms_per_full_sample": null,
+            "uss_mib_delta": 131.45902362553474,
+            "rss_mib_delta": 145.168177610298,
+            "broker_bytes_per_h_delta": 46300.93946507465,
+            "wakeups_per_s_delta": 6.935700257302187,
+            "perf_event_fds_delta": 0.0,
+            "init_cpu_s_delta": 0.2042011138170888,
+            "irq_core_s_per_h_delta": 3.9517042998994163,
+            "helper_core_s_per_h_delta": -0.006634939706368174,
+            "helper_rss_mib_delta": 0.009098522393543362,
+            "share_of_all": 1.0117121650814669,
+            "node_core_s_per_h": 742.9544921114132
+          },
+          {
+            "group": "filesystem",
+            "types": [
+              "beegfs_client",
+              "host_block",
+              "host_cpu",
+              "host_mem",
+              "host_net",
+              "host_nfs",
+              "host_numa",
+              "host_proc",
+              "host_ps",
+              "host_roofline_peak",
+              "host_sysv_shm",
+              "host_tmpfs",
+              "host_vfs",
+              "host_vm",
+              "lustre_llite",
+              "lustre_mdc",
+              "lustre_osc"
+            ],
+            "notes": [],
+            "status": "ok",
+            "types_measured": [
+              "beegfs_client",
+              "host_block",
+              "host_cpu",
+              "host_mem",
+              "host_net",
+              "host_nfs",
+              "host_numa",
+              "host_proc",
+              "host_ps",
+              "host_roofline_peak",
+              "host_sysv_shm",
+              "host_tmpfs",
+              "host_vfs",
+              "host_vm",
+              "lustre_llite",
+              "lustre_mdc",
+              "lustre_osc"
+            ],
+            "cpu_core_s_per_h": {
+              "mean": 1.6958806455176205,
+              "lo": 1.5231638478743186,
+              "hi": 1.8685974431609225,
+              "n": 3,
+              "method": "replicates:max(pooled_within,half_range)",
+              "n_blocks": 3
+            },
+            "ms_per_fast_sample": null,
+            "ms_per_full_sample": null,
+            "uss_mib_delta": 0.38186465872141806,
+            "rss_mib_delta": 0.4935443216383469,
+            "broker_bytes_per_h_delta": 1358149.194367341,
+            "wakeups_per_s_delta": 0.3309181355560118,
+            "perf_event_fds_delta": 0.0,
+            "init_cpu_s_delta": 0.005768296482716745,
+            "irq_core_s_per_h_delta": 0.1698292109099242,
+            "helper_core_s_per_h_delta": -8.526389843238613e-05,
+            "helper_rss_mib_delta": 0.011702689060210028,
+            "share_of_all": 0.002321764453841961,
+            "node_core_s_per_h": 1.8656245925291124
+          },
+          {
+            "group": "x86_perf",
+            "types": [
+              "amd_x86_rapl",
+              "amd_x86_uncore_df_milan",
+              "host_cpu_hw"
+            ],
+            "notes": [],
+            "status": "ok",
+            "types_measured": [
+              "amd_x86_rapl",
+              "amd_x86_uncore_df_milan",
+              "host_cpu_hw"
+            ],
+            "cpu_core_s_per_h": {
+              "mean": 0.7210757221958191,
+              "lo": 0.6467824653282865,
+              "hi": 0.7953689790633516,
+              "n": 3,
+              "method": "replicates:max(pooled_within,half_range)",
+              "n_blocks": 3
+            },
+            "ms_per_fast_sample": null,
+            "ms_per_full_sample": null,
+            "uss_mib_delta": 0.44184572469846034,
+            "rss_mib_delta": 0.5102212418883094,
+            "broker_bytes_per_h_delta": 2535587.718490914,
+            "wakeups_per_s_delta": 0.06705430748347403,
+            "perf_event_fds_delta": 394.0,
+            "init_cpu_s_delta": 0.0,
+            "irq_core_s_per_h_delta": 28.49653853099373,
+            "helper_core_s_per_h_delta": -0.019735410676990434,
+            "helper_rss_mib_delta": 0.011702689060210028,
+            "share_of_all": 0.0009871598031304888,
+            "node_core_s_per_h": 29.19787884251256
+          },
+          {
+            "group": "ib_mad",
+            "types": [
+              "host_ib"
+            ],
+            "notes": [],
+            "status": "ok",
+            "types_measured": [
+              "host_ib"
+            ],
+            "cpu_core_s_per_h": {
+              "mean": 0.2675797505110878,
+              "lo": 0.2388999042743089,
+              "hi": 0.29625959674786667,
+              "n": 3,
+              "method": "replicates:max(pooled_within,half_range)",
+              "n_blocks": 3
+            },
+            "ms_per_fast_sample": null,
+            "ms_per_full_sample": null,
+            "uss_mib_delta": 0.18216468245875062,
+            "rss_mib_delta": 0.3741109122613803,
+            "broker_bytes_per_h_delta": 19313.29372750597,
+            "wakeups_per_s_delta": 4.763666998635143,
+            "perf_event_fds_delta": 0.0,
+            "init_cpu_s_delta": 0.0,
+            "irq_core_s_per_h_delta": 0.11323850950654328,
+            "helper_core_s_per_h_delta": -0.006533127617866489,
+            "helper_rss_mib_delta": 0.00953025372804935,
+            "share_of_all": 0.0003662053775276958,
+            "node_core_s_per_h": 0.3742851323997646
+          }
+        ],
+        "variants": [],
+        "framework": {
+          "status": "ok",
+          "cpu_core_s_per_h": {
+            "mean": 0.2532384964818459,
+            "lo": 0.22530281814559225,
+            "hi": 0.2811741748180995,
+            "n": 3,
+            "method": "replicates:max(pooled_within,half_range)"
+          }
+        },
+        "all": {
+          "cpu_core_s_per_h": {
+            "mean": 730.4649873995896,
+            "lo": 726.3113759274977,
+            "hi": 734.6185988716816,
+            "n": 3,
+            "method": "replicates:max(pooled_within,half_range)"
+          },
+          "types": [
+            "amd_x86_uncore_df_milan",
+            "amd_x86_rapl",
+            "beegfs_client",
+            "host_block",
+            "host_cpu",
+            "host_cpu_hw",
+            "host_ib",
+            "lustre_llite",
+            "lustre_mdc",
+            "lustre_osc",
+            "host_mem",
+            "host_net",
+            "host_nfs",
+            "host_numa",
+            "nvidia_gpu",
+            "host_proc",
+            "host_ps",
+            "host_roofline_peak",
+            "host_sysv_shm",
+            "host_tmpfs",
+            "host_vfs",
+            "host_vm"
+          ]
+        },
+        "residual": {
+          "cpu_core_s_per_h": {
+            "mean": -11.48220996633682,
+            "lo": -18.04931274011255,
+            "hi": -4.915107192561088,
+            "n": 3,
+            "method": "replicates:max(pooled_within,half_range)"
+          },
+          "large": false,
+          "note": null
+        },
+        "method": "SOLO\u2212NONE paired within block; replicates max(pooled, half-range)"
+      },
+      "baseline_drift": {
+        "OFF": false,
+        "NONE": true,
+        "ALL": true
+      }
+    }
+  ],
+  "schema_keys": {
+    "status": "NOT_MEASURED",
+    "reason": "no leg captured a schema message (harness before schema capture, or management API unreachable: see raw/legs/*/meta.json schema_capture)"
+  },
+  "collector_profile": {
+    "status": "ok",
+    "label": "instrumented build (--enable-metric-profiler), not production; ranks collector types for diagnosis only and never feeds a headline number",
+    "cycles": 63,
+    "cycles_reported": 63,
+    "types": {
+      "host_cpu_hw": {
+        "calls": 63,
+        "wall_ns": 807802396,
+        "cpu_ns": 800643805,
+        "wait_ns": 7158591,
+        "wall_ms_per_call": 12.822260253968254,
+        "cpu_ms_per_call": 12.708631825396825,
+        "wait_ms_per_call": 0.11362842857142856
+      },
+      "host_proc": {
+        "calls": 63,
+        "wall_ns": 479535540,
+        "cpu_ns": 473839888,
+        "wait_ns": 5695652,
+        "wall_ms_per_call": 7.611675238095238,
+        "cpu_ms_per_call": 7.521268063492063,
+        "wait_ms_per_call": 0.0904071746031746
+      },
+      "host_cpu": {
+        "calls": 63,
+        "wall_ns": 303886977,
+        "cpu_ns": 301180936,
+        "wait_ns": 2706041,
+        "wall_ms_per_call": 4.82360280952381,
+        "cpu_ms_per_call": 4.780649777777778,
+        "wait_ms_per_call": 0.042953031746031746
+      },
+      "nvidia_gpu": {
+        "calls": 63,
+        "wall_ns": 746359803,
+        "cpu_ns": 197617918,
+        "wait_ns": 548741885,
+        "wall_ms_per_call": 11.846981,
+        "cpu_ms_per_call": 3.1367923492063494,
+        "wait_ms_per_call": 8.71018865079365
+      },
+      "lustre_osc": {
+        "calls": 63,
+        "wall_ns": 168405129,
+        "cpu_ns": 166773297,
+        "wait_ns": 1631832,
+        "wall_ms_per_call": 2.673097285714286,
+        "cpu_ms_per_call": 2.6471951904761903,
+        "wait_ms_per_call": 0.025902095238095238
+      },
+      "host_ib": {
+        "calls": 63,
+        "wall_ns": 483060236,
+        "cpu_ns": 160445864,
+        "wait_ns": 322614372,
+        "wall_ms_per_call": 7.667622793650794,
+        "cpu_ms_per_call": 2.546759746031746,
+        "wait_ms_per_call": 5.120863047619047
+      },
+      "lustre_llite": {
+        "calls": 63,
+        "wall_ns": 209913182,
+        "cpu_ns": 140443471,
+        "wait_ns": 69469711,
+        "wall_ms_per_call": 3.33195526984127,
+        "cpu_ms_per_call": 2.2292614444444445,
+        "wait_ms_per_call": 1.1026938253968253
+      },
+      "beegfs_client": {
+        "calls": 63,
+        "wall_ns": 132044117,
+        "cpu_ns": 130004948,
+        "wait_ns": 2039169,
+        "wall_ms_per_call": 2.095938365079365,
+        "cpu_ms_per_call": 2.063570603174603,
+        "wait_ms_per_call": 0.032367761904761906
+      },
+      "host_net": {
+        "calls": 63,
+        "wall_ns": 111377789,
+        "cpu_ns": 110140714,
+        "wait_ns": 1237075,
+        "wall_ms_per_call": 1.7679014126984127,
+        "cpu_ms_per_call": 1.7482653015873015,
+        "wait_ms_per_call": 0.01963611111111111
+      },
+      "host_nfs": {
+        "calls": 63,
+        "wall_ns": 48898462,
+        "cpu_ns": 48421050,
+        "wait_ns": 479586,
+        "wall_ms_per_call": 0.7761660634920635,
+        "cpu_ms_per_call": 0.7685880952380952,
+        "wait_ms_per_call": 0.007612476190476191
+      },
+      "lustre_mdc": {
+        "calls": 63,
+        "wall_ns": 20555421,
+        "cpu_ns": 20282994,
+        "wait_ns": 274888,
+        "wall_ms_per_call": 0.32627652380952377,
+        "cpu_ms_per_call": 0.32195228571428575,
+        "wait_ms_per_call": 0.0043633015873015876
+      },
+      "host_block": {
+        "calls": 63,
+        "wall_ns": 16533971,
+        "cpu_ns": 16358717,
+        "wait_ns": 175760,
+        "wall_ms_per_call": 0.26244398412698416,
+        "cpu_ms_per_call": 0.2596621746031746,
+        "wait_ms_per_call": 0.00278984126984127
+      },
+      "host_numa": {
+        "calls": 63,
+        "wall_ns": 16083780,
+        "cpu_ns": 15877059,
+        "wait_ns": 209380,
+        "wall_ms_per_call": 0.2552980952380952,
+        "cpu_ms_per_call": 0.2520168095238095,
+        "wait_ms_per_call": 0.0033234920634920635
+      },
+      "host_ps": {
+        "calls": 63,
+        "wall_ns": 15981615,
+        "cpu_ns": 15869907,
+        "wait_ns": 123409,
+        "wall_ms_per_call": 0.2536764285714286,
+        "cpu_ms_per_call": 0.2519032857142857,
+        "wait_ms_per_call": 0.001958873015873016
+      },
+      "host_mem": {
+        "calls": 63,
+        "wall_ns": 15735515,
+        "cpu_ns": 15559885,
+        "wait_ns": 176873,
+        "wall_ms_per_call": 0.2497700793650794,
+        "cpu_ms_per_call": 0.24698230158730158,
+        "wait_ms_per_call": 0.002807507936507936
+      },
+      "host_vm": {
+        "calls": 63,
+        "wall_ns": 14252082,
+        "cpu_ns": 14084099,
+        "wait_ns": 168240,
+        "wall_ms_per_call": 0.22622352380952382,
+        "cpu_ms_per_call": 0.22355712698412697,
+        "wait_ms_per_call": 0.0026704761904761906
+      },
+      "host_roofline_peak": {
+        "calls": 63,
+        "wall_ns": 119669462,
+        "cpu_ns": 13298650,
+        "wait_ns": 106383411,
+        "wall_ms_per_call": 1.8995152698412698,
+        "cpu_ms_per_call": 0.21108968253968255,
+        "wait_ms_per_call": 1.6886255714285714
+      },
+      "host_tmpfs": {
+        "calls": 63,
+        "wall_ns": 8776299,
+        "cpu_ns": 8635326,
+        "wait_ns": 162716,
+        "wall_ms_per_call": 0.13930633333333334,
+        "cpu_ms_per_call": 0.13706866666666664,
+        "wait_ms_per_call": 0.0025827936507936506
+      },
+      "amd_x86_uncore_df_milan": {
+        "calls": 63,
+        "wall_ns": 8975516,
+        "cpu_ns": 8486874,
+        "wait_ns": 488642,
+        "wall_ms_per_call": 0.14246850793650792,
+        "cpu_ms_per_call": 0.1347122857142857,
+        "wait_ms_per_call": 0.0077562222222222225
+      },
+      "amd_x86_rapl": {
+        "calls": 63,
+        "wall_ns": 9643166,
+        "cpu_ns": 6225712,
+        "wait_ns": 3417454,
+        "wall_ms_per_call": 0.15306612698412697,
+        "cpu_ms_per_call": 0.09882082539682539,
+        "wait_ms_per_call": 0.05424530158730159
+      },
+      "host_vfs": {
+        "calls": 63,
+        "wall_ns": 3825086,
+        "cpu_ns": 3715983,
+        "wait_ns": 109548,
+        "wall_ms_per_call": 0.060715650793650794,
+        "cpu_ms_per_call": 0.05898385714285714,
+        "wait_ms_per_call": 0.001738857142857143
+      },
+      "host_sysv_shm": {
+        "calls": 63,
+        "wall_ns": 2658296,
+        "cpu_ns": 2621479,
+        "wait_ns": 51872,
+        "wall_ms_per_call": 0.0421951746031746,
+        "cpu_ms_per_call": 0.04161077777777778,
+        "wait_ms_per_call": 0.0008233650793650793
+      }
+    },
+    "groups": {
+      "filesystem": {
+        "types": [
+          "host_proc",
+          "host_cpu",
+          "lustre_osc",
+          "lustre_llite",
+          "beegfs_client",
+          "host_net",
+          "host_nfs",
+          "lustre_mdc",
+          "host_block",
+          "host_numa",
+          "host_ps",
+          "host_mem",
+          "host_vm",
+          "host_roofline_peak",
+          "host_tmpfs",
+          "host_vfs",
+          "host_sysv_shm"
+        ],
+        "cpu_ns": 1497108403,
+        "wall_ns": 1688132723,
+        "cpu_ms_per_cycle": 23.763625444444443,
+        "wall_ms_per_cycle": 26.795757507936507
+      },
+      "x86_perf": {
+        "types": [
+          "host_cpu_hw",
+          "amd_x86_uncore_df_milan",
+          "amd_x86_rapl"
+        ],
+        "cpu_ns": 815356391,
+        "wall_ns": 826421078,
+        "cpu_ms_per_cycle": 12.942164936507936,
+        "wall_ms_per_cycle": 13.117794888888888
+      },
+      "dcgm_gpu": {
+        "types": [
+          "nvidia_gpu"
+        ],
+        "cpu_ns": 197617918,
+        "wall_ns": 746359803,
+        "cpu_ms_per_cycle": 3.1367923492063494,
+        "wall_ms_per_cycle": 11.846981
+      },
+      "ib_mad": {
+        "types": [
+          "host_ib"
+        ],
+        "cpu_ns": 160445864,
+        "wall_ns": 483060236,
+        "cpu_ms_per_cycle": 2.546759746031746,
+        "wall_ms_per_cycle": 7.667622793650794
+      }
+    },
+    "metrics_top": [
+      {
+        "metric": "lustre_osc/work-clilov/ost_read",
+        "calls": 1512,
+        "wall_ns": 2293328,
+        "cpu_ns": 1062745,
+        "wait_ns": 1230583,
+        "wall_ms_per_call": 0.0015167513227513228,
+        "cpu_ms_per_call": 0.0007028736772486773,
+        "wait_ms_per_call": 0.0008138776455026454
+      },
+      {
+        "metric": "lustre_osc/work-clilov/wait",
+        "calls": 1512,
+        "wall_ns": 2284714,
+        "cpu_ns": 1068146,
+        "wait_ns": 1216568,
+        "wall_ms_per_call": 0.0015110542328042327,
+        "cpu_ms_per_call": 0.0007064457671957672,
+        "wait_ms_per_call": 0.0008046084656084656
+      },
+      {
+        "metric": "lustre_osc/work-clilov/ost_write",
+        "calls": 1512,
+        "wall_ns": 2282866,
+        "cpu_ns": 1063675,
+        "wait_ns": 1219191,
+        "wall_ms_per_call": 0.0015098320105820105,
+        "cpu_ms_per_call": 0.0007034887566137566,
+        "wait_ms_per_call": 0.0008063432539682539
+      },
+      {
+        "metric": "lustre_osc/work-clilov/ost_destroy",
+        "calls": 1512,
+        "wall_ns": 2274343,
+        "cpu_ns": 1075270,
+        "wait_ns": 1199073,
+        "wall_ms_per_call": 0.0015041951058201058,
+        "cpu_ms_per_call": 0.0007111574074074074,
+        "wait_ms_per_call": 0.0007930376984126985
+      },
+      {
+        "metric": "lustre_osc/work-clilov/reqs",
+        "calls": 1512,
+        "wall_ns": 2274144,
+        "cpu_ns": 1063437,
+        "wait_ns": 1210707,
+        "wall_ms_per_call": 0.001504063492063492,
+        "cpu_ms_per_call": 0.0007033313492063491,
+        "wait_ms_per_call": 0.0008007321428571429
+      },
+      {
+        "metric": "lustre_osc/work-clilov/ost_punch",
+        "calls": 1512,
+        "wall_ns": 2250558,
+        "cpu_ns": 1068163,
+        "wait_ns": 1182395,
+        "wall_ms_per_call": 0.0014884642857142859,
+        "cpu_ms_per_call": 0.0007064570105820105,
+        "wait_ms_per_call": 0.0007820072751322752
+      },
+      {
+        "metric": "lustre_osc/work-clilov/ost_setattr",
+        "calls": 1512,
+        "wall_ns": 2249826,
+        "cpu_ns": 1064374,
+        "wait_ns": 1185452,
+        "wall_ms_per_call": 0.0014879801587301589,
+        "cpu_ms_per_call": 0.0007039510582010582,
+        "wait_ms_per_call": 0.0007840291005291006
+      },
+      {
+        "metric": "lustre_osc/work-clilov/write_bytes",
+        "calls": 1512,
+        "wall_ns": 2244952,
+        "cpu_ns": 1059146,
+        "wait_ns": 1185806,
+        "wall_ms_per_call": 0.0014847566137566137,
+        "cpu_ms_per_call": 0.0007004933862433862,
+        "wait_ms_per_call": 0.0007842632275132275
+      },
+      {
+        "metric": "lustre_osc/work-clilov/ost_statfs",
+        "calls": 1512,
+        "wall_ns": 2243949,
+        "cpu_ns": 1057347,
+        "wait_ns": 1186602,
+        "wall_ms_per_call": 0.001484093253968254,
+        "cpu_ms_per_call": 0.0006993035714285714,
+        "wait_ms_per_call": 0.0007847896825396826
+      },
+      {
+        "metric": "lustre_osc/work-clilov/read_bytes",
+        "calls": 1512,
+        "wall_ns": 2168981,
+        "cpu_ns": 1047669,
+        "wait_ns": 1121312,
+        "wall_ms_per_call": 0.0014345112433862435,
+        "cpu_ms_per_call": 0.0006929027777777779,
+        "wait_ms_per_call": 0.0007416084656084657
+      },
+      {
+        "metric": "lustre_mdc/work-clilov/wait",
+        "calls": 252,
+        "wall_ns": 377926,
+        "cpu_ns": 179459,
+        "wait_ns": 198467,
+        "wall_ms_per_call": 0.0014997063492063491,
+        "cpu_ms_per_call": 0.0007121388888888889,
+        "wait_ms_per_call": 0.0007875674603174603
+      },
+      {
+        "metric": "lustre_mdc/work-clilov/reqs",
+        "calls": 252,
+        "wall_ns": 376326,
+        "cpu_ns": 183002,
+        "wait_ns": 193324,
+        "wall_ms_per_call": 0.0014933571428571428,
+        "cpu_ms_per_call": 0.0007261984126984126,
+        "wait_ms_per_call": 0.0007671587301587301
+      }
+    ],
+    "source": "raw/legs/performance-b3-PROFILE-/journal.txt"
+  },
+  "schedule": {
+    "legs": [
+      {
+        "kind": "OFF",
+        "block": 1,
+        "group": null,
+        "fwq": true,
+        "brackets": [
+          1
+        ],
+        "leg_id": "performance-b1-OFF-",
+        "governor": "performance"
+      },
+      {
+        "kind": "NONE",
+        "block": 1,
+        "group": null,
+        "fwq": true,
+        "leg_id": "performance-b1-NONE-",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 1,
+        "group": null,
+        "fwq": true,
+        "position": "first",
+        "leg_id": "performance-b1-ALL-first",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 1,
+        "group": "dcgm_gpu",
+        "fwq": false,
+        "leg_id": "performance-b1-SOLO-dcgm_gpu",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 1,
+        "group": "ib_mad",
+        "fwq": false,
+        "leg_id": "performance-b1-SOLO-ib_mad",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 1,
+        "group": "filesystem",
+        "fwq": false,
+        "leg_id": "performance-b1-SOLO-filesystem",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 1,
+        "group": "x86_perf",
+        "fwq": false,
+        "leg_id": "performance-b1-SOLO-x86_perf",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 1,
+        "group": null,
+        "fwq": true,
+        "position": "second",
+        "leg_id": "performance-b1-ALL-second",
+        "governor": "performance"
+      },
+      {
+        "kind": "OFF",
+        "block": 2,
+        "group": null,
+        "fwq": true,
+        "brackets": [
+          1,
+          2
+        ],
+        "leg_id": "performance-b2-OFF-",
+        "governor": "performance"
+      },
+      {
+        "kind": "NONE",
+        "block": 2,
+        "group": null,
+        "fwq": true,
+        "leg_id": "performance-b2-NONE-",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 2,
+        "group": null,
+        "fwq": true,
+        "position": "first",
+        "leg_id": "performance-b2-ALL-first",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 2,
+        "group": "filesystem",
+        "fwq": false,
+        "leg_id": "performance-b2-SOLO-filesystem",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 2,
+        "group": "ib_mad",
+        "fwq": false,
+        "leg_id": "performance-b2-SOLO-ib_mad",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 2,
+        "group": "dcgm_gpu",
+        "fwq": false,
+        "leg_id": "performance-b2-SOLO-dcgm_gpu",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 2,
+        "group": "x86_perf",
+        "fwq": false,
+        "leg_id": "performance-b2-SOLO-x86_perf",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 2,
+        "group": null,
+        "fwq": true,
+        "position": "second",
+        "leg_id": "performance-b2-ALL-second",
+        "governor": "performance"
+      },
+      {
+        "kind": "OFF",
+        "block": 3,
+        "group": null,
+        "fwq": true,
+        "brackets": [
+          2,
+          3
+        ],
+        "leg_id": "performance-b3-OFF-",
+        "governor": "performance"
+      },
+      {
+        "kind": "NONE",
+        "block": 3,
+        "group": null,
+        "fwq": true,
+        "leg_id": "performance-b3-NONE-",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 3,
+        "group": null,
+        "fwq": true,
+        "position": "first",
+        "leg_id": "performance-b3-ALL-first",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 3,
+        "group": "ib_mad",
+        "fwq": false,
+        "leg_id": "performance-b3-SOLO-ib_mad",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 3,
+        "group": "x86_perf",
+        "fwq": false,
+        "leg_id": "performance-b3-SOLO-x86_perf",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 3,
+        "group": "filesystem",
+        "fwq": false,
+        "leg_id": "performance-b3-SOLO-filesystem",
+        "governor": "performance"
+      },
+      {
+        "kind": "SOLO",
+        "block": 3,
+        "group": "dcgm_gpu",
+        "fwq": false,
+        "leg_id": "performance-b3-SOLO-dcgm_gpu",
+        "governor": "performance"
+      },
+      {
+        "kind": "ALL",
+        "block": 3,
+        "group": null,
+        "fwq": true,
+        "position": "second",
+        "leg_id": "performance-b3-ALL-second",
+        "governor": "performance"
+      },
+      {
+        "kind": "OFF",
+        "block": 3,
+        "group": null,
+        "fwq": true,
+        "brackets": [
+          3
+        ],
+        "leg_id": "performance-b3-OFF-end",
+        "governor": "performance"
+      },
+      {
+        "kind": "CADENCE",
+        "block": 3,
+        "group": null,
+        "fwq": false,
+        "sample_freq": 60.0,
+        "leg_id": "performance-b3-CADENCE-60.0",
+        "governor": "performance"
+      },
+      {
+        "kind": "PROFILE",
+        "block": 3,
+        "group": null,
+        "fwq": false,
+        "leg_id": "performance-b3-PROFILE-",
+        "governor": "performance"
+      }
+    ],
+    "seed": 594957,
+    "blocks": 3,
+    "groups": [
+      "x86_perf",
+      "filesystem",
+      "ib_mad",
+      "dcgm_gpu"
+    ],
+    "variants": [],
+    "leg_seconds": 1800,
+    "settle_seconds": 60,
+    "fwq_seconds": 300,
+    "setup_seconds": 2700,
+    "projected_seconds": 56820,
+    "max_hours": 20.0,
+    "fit_steps": [],
+    "off_legs": true,
+    "governors": [
+      "performance"
+    ],
+    "variant_specs": {}
+  },
+  "active_types": [
+    "amd_x86_uncore_df_milan",
+    "amd_x86_rapl",
+    "beegfs_client",
+    "host_block",
+    "host_cpu",
+    "host_cpu_hw",
+    "host_ib",
+    "lustre_llite",
+    "lustre_mdc",
+    "lustre_osc",
+    "host_mem",
+    "host_net",
+    "host_nfs",
+    "host_numa",
+    "nvidia_gpu",
+    "host_proc",
+    "host_ps",
+    "host_roofline_peak",
+    "host_sysv_shm",
+    "host_tmpfs",
+    "host_vfs",
+    "host_vm"
+  ],
+  "groups": {
+    "x86_perf": [
+      "amd_x86_rapl",
+      "amd_x86_uncore_df_milan",
+      "host_cpu_hw"
+    ],
+    "filesystem": [
+      "beegfs_client",
+      "host_block",
+      "host_cpu",
+      "host_mem",
+      "host_net",
+      "host_nfs",
+      "host_numa",
+      "host_proc",
+      "host_ps",
+      "host_roofline_peak",
+      "host_sysv_shm",
+      "host_tmpfs",
+      "host_vfs",
+      "host_vm",
+      "lustre_llite",
+      "lustre_mdc",
+      "lustre_osc"
+    ],
+    "ib_mad": [
+      "host_ib"
+    ],
+    "dcgm_gpu": [
+      "nvidia_gpu"
+    ]
+  },
+  "legs": [
+    {
+      "leg_id": "performance-b1-ALL-first",
+      "kind": "ALL",
+      "block": 1,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2623668209299742,
+      "cur_freq_mhz": {
+        "min": 1379.231,
+        "p50": 1794.2240000000002,
+        "max": 3519.14,
+        "n_samples": 1109
+      },
+      "wakeups_per_s": 12.498663626007628,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1836634",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 729.1421652903268,
+          "user_s_h": 4.461704459495275,
+          "system_s_h": 724.6768409099501,
+          "wakeups_s": 2.720483723122742,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1836622",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.9017368749731483,
+          "user_s_h": 0.24009171979346772,
+          "system_s_h": 2.6610165610442675,
+          "wakeups_s": 6.219042464094684,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1836633",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.2897156471168151,
+          "user_s_h": 0.04001528663224462,
+          "system_s_h": 0.26009936310959003,
+          "wakeups_s": 2.527076504400226,
+          "active_share": 0.16425992779783394
+        },
+        {
+          "tid": "1836632",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.22502698876776542,
+          "user_s_h": 0.02000764331612231,
+          "system_s_h": 0.1800687898451008,
+          "wakeups_s": 0.9998263979362232,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1836630",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005546454855636816,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016117268226876307,
+          "active_share": 0.026173285198555957
+        },
+        {
+          "tid": "1836631",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005407807889749082,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016117268226876307,
+          "active_share": 0.026173285198555957
+        },
+        {
+          "tid": "1836629",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-ALL-second",
+      "kind": "ALL",
+      "block": 1,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.263239371500245,
+      "cur_freq_mhz": {
+        "min": 1430.47,
+        "p50": 1794.2945,
+        "max": 3522.591,
+        "n_samples": 1106
+      },
+      "wakeups_per_s": 12.484539371824786,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1845962",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 733.9027614242233,
+          "user_s_h": 4.342931895297467,
+          "system_s_h": 729.5525178768597,
+          "wakeups_s": 2.7374035653411073,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1845952",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.9108200165119835,
+          "user_s_h": 0.2401621324588461,
+          "system_s_h": 2.661796968085545,
+          "wakeups_s": 6.213083315648297,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1845961",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.2944655384628568,
+          "user_s_h": 0.04002702207647435,
+          "system_s_h": 0.2401621324588461,
+          "wakeups_s": 2.5022448106418205,
+          "active_share": 0.16380090497737557
+        },
+        {
+          "tid": "1845960",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.23119962590787185,
+          "user_s_h": 0.0,
+          "system_s_h": 0.20013511038237178,
+          "wakeups_s": 0.9995636901875123,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1845958",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005799449184073943,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016121995003024393,
+          "active_share": 0.026244343891402715
+        },
+        {
+          "tid": "1845959",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.0038304279059813936,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016121995003024393,
+          "active_share": 0.026244343891402715
+        },
+        {
+          "tid": "1845957",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-NONE-",
+      "kind": "NONE",
+      "block": 1,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.04472363081173471,
+      "cur_freq_mhz": {
+        "min": 1431.179,
+        "p50": 1793.9205,
+        "max": 3519.706,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 1.0330306985701945,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1834371",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.2792635768453878,
+          "user_s_h": 0.04003132954631539,
+          "system_s_h": 0.22017231250473468,
+          "wakeups_s": 1.0330306985701945,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-OFF-",
+      "kind": "OFF",
+      "block": 1,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.06942466717228828,
+      "cur_freq_mhz": {
+        "min": 1428.744,
+        "p50": 1793.8075,
+        "max": 3516.898,
+        "n_samples": 1129
+      },
+      "wakeups_per_s": null,
+      "wakeups_scope": null,
+      "thread_top": null
+    },
+    {
+      "leg_id": "performance-b1-SOLO-dcgm_gpu",
+      "kind": "SOLO",
+      "block": 1,
+      "group": "dcgm_gpu",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "nvidia_gpu"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.25362086855713467,
+      "cur_freq_mhz": {
+        "min": 1428.791,
+        "p50": 1793.953,
+        "max": 3518.514,
+        "n_samples": 1129
+      },
+      "wakeups_per_s": 8.23572645790539,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1838743",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 742.399930583761,
+          "user_s_h": 4.501915529021033,
+          "system_s_h": 737.8739594632783,
+          "wakeups_s": 2.718378870671836,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1838742",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.37884040556005505,
+          "user_s_h": 0.0400170269246314,
+          "system_s_h": 0.3401447288593669,
+          "wakeups_s": 3.4509127802088386,
+          "active_share": 0.16312056737588654
+        },
+        {
+          "tid": "1838733",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.3670619399172073,
+          "user_s_h": 0.0600255403869471,
+          "system_s_h": 0.3001277019347355,
+          "wakeups_s": 1.033217403512358,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1838741",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.22205841207682364,
+          "user_s_h": 0.0400170269246314,
+          "system_s_h": 0.1600681076985256,
+          "wakeups_s": 0.9998698810751652,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1838739",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005626686109899725,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016673761218596417,
+          "active_share": 0.026595744680851064
+        },
+        {
+          "tid": "1838740",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.0053507547032949675,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016673761218596417,
+          "active_share": 0.026595744680851064
+        },
+        {
+          "tid": "1838738",
+          "comm": "cuda0000280000b",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-SOLO-filesystem",
+      "kind": "SOLO",
+      "block": 1,
+      "group": "filesystem",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.04592607872628201,
+      "cur_freq_mhz": {
+        "min": 1429.953,
+        "p50": 1793.922,
+        "max": 3517.302,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 1.3809781614612127,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1842284",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 1.958844065998214,
+          "user_s_h": 0.22006734484452323,
+          "system_s_h": 1.7405326364975928,
+          "wakeups_s": 1.3809781614612127,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-SOLO-ib_mad",
+      "kind": "SOLO",
+      "block": 1,
+      "group": "ib_mad",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "host_ib"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.044837867536448396,
+      "cur_freq_mhz": {
+        "min": 1430.077,
+        "p50": 1793.8975,
+        "max": 3517.346,
+        "n_samples": 1134
+      },
+      "wakeups_per_s": 5.799801861424545,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1840508",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.5636543880777367,
+          "user_s_h": 0.04005234356633102,
+          "system_s_h": 0.5407066381454687,
+          "wakeups_s": 5.799801861424545,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b1-SOLO-x86_perf",
+      "kind": "SOLO",
+      "block": 1,
+      "group": "x86_perf",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "host_cpu_hw"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.07541471278602904,
+      "cur_freq_mhz": {
+        "min": 1424.402,
+        "p50": 1794.177,
+        "max": 3518.931,
+        "n_samples": 1123
+      },
+      "wakeups_per_s": 1.1020382692436896,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1844160",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.9880787372867575,
+          "user_s_h": 0.12016166893318372,
+          "system_s_h": 0.8811855721766806,
+          "wakeups_s": 1.1020382692436896,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-ALL-first",
+      "kind": "ALL",
+      "block": 2,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.25993032815916256,
+      "cur_freq_mhz": {
+        "min": 1429.549,
+        "p50": 1794.124,
+        "max": 3518.828,
+        "n_samples": 1108
+      },
+      "wakeups_per_s": 12.791751290667547,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1851219",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 722.2936359141767,
+          "user_s_h": 4.24279208389286,
+          "system_s_h": 718.0525338584525,
+          "wakeups_s": 2.691771392847121,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1851206",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.8072772525969696,
+          "user_s_h": 0.22014487227745974,
+          "system_s_h": 2.5816989567083914,
+          "wakeups_s": 6.110132048488787,
+          "active_share": 0.985546522131888
+        },
+        {
+          "tid": "1851218",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.32010776555853854,
+          "user_s_h": 0.04002634041408359,
+          "system_s_h": 0.28018438289858516,
+          "wakeups_s": 2.958057740879705,
+          "active_share": 0.16711833785004518
+        },
+        {
+          "tid": "1851217",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.21697137787377807,
+          "user_s_h": 0.020013170207041794,
+          "system_s_h": 0.18011853186337615,
+          "wakeups_s": 0.9995466675628095,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1851216",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005142848390248192,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016121720444561446,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1851215",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004950968118254137,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016121720444561446,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1851214",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-ALL-second",
+      "kind": "ALL",
+      "block": 2,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2611325296651003,
+      "cur_freq_mhz": {
+        "min": 1420.6,
+        "p50": 1794.214,
+        "max": 3518.936,
+        "n_samples": 1108
+      },
+      "wakeups_per_s": 13.077438225938224,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1860555",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 724.301899835045,
+          "user_s_h": 4.123922349090354,
+          "system_s_h": 720.1649640105652,
+          "wakeups_s": 2.739272045795454,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1860544",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.8015303302897148,
+          "user_s_h": 0.2202094458252131,
+          "system_s_h": 2.582456228313863,
+          "wakeups_s": 6.146957611494711,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1860554",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.31602238752478234,
+          "user_s_h": 0.040038081059129656,
+          "system_s_h": 0.2802665674139076,
+          "wakeups_s": 3.158559727998006,
+          "active_share": 0.16711833785004518
+        },
+        {
+          "tid": "1860553",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.20341444374627796,
+          "user_s_h": 0.020019040529564828,
+          "system_s_h": 0.16015232423651862,
+          "wakeups_s": 1.0003959420190869,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1860552",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004764513628899953,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.01612644931548278,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1860551",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.0045746390351891885,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.01612644931548278,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1860550",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-NONE-",
+      "kind": "NONE",
+      "block": 2,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.04425210316200714,
+      "cur_freq_mhz": {
+        "min": 1431.371,
+        "p50": 1793.835,
+        "max": 3516.499,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 1.0374261792995532,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1848924",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.25705616602223597,
+          "user_s_h": 0.020014652976840255,
+          "system_s_h": 0.22016118274524282,
+          "wakeups_s": 1.0374261792995532,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-OFF-",
+      "kind": "OFF",
+      "block": 2,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.05019450064894954,
+      "cur_freq_mhz": {
+        "min": 1371.728,
+        "p50": 1793.9252500000002,
+        "max": 3518.102,
+        "n_samples": 1128
+      },
+      "wakeups_per_s": null,
+      "wakeups_scope": null,
+      "thread_top": null
+    },
+    {
+      "leg_id": "performance-b2-SOLO-dcgm_gpu",
+      "kind": "SOLO",
+      "block": 2,
+      "group": "dcgm_gpu",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "nvidia_gpu"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.25469792747890024,
+      "cur_freq_mhz": {
+        "min": 1429.874,
+        "p50": 1793.9470000000001,
+        "max": 3519.183,
+        "n_samples": 1129
+      },
+      "wakeups_per_s": 7.8021716202944225,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1856983",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 741.4626526647237,
+          "user_s_h": 4.625239463527831,
+          "system_s_h": 736.834685098806,
+          "wakeups_s": 2.7347646034351065,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1856982",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.30643254827813204,
+          "user_s_h": 0.040045363320587286,
+          "system_s_h": 0.26029486158381737,
+          "wakeups_s": 3.001733692239022,
+          "active_share": 0.16400709219858156
+        },
+        {
+          "tid": "1856973",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.30532086296286637,
+          "user_s_h": 0.10011340830146821,
+          "system_s_h": 0.20022681660293642,
+          "wakeups_s": 1.033392847911822,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1856981",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.18973503753315535,
+          "user_s_h": 0.040045363320587286,
+          "system_s_h": 0.1401587716220555,
+          "wakeups_s": 1.0000217118113324,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1856980",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004532654583530633,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016129382448569877,
+          "active_share": 0.025709219858156027
+        },
+        {
+          "tid": "1856979",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004335859654564272,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016129382448569877,
+          "active_share": 0.025709219858156027
+        },
+        {
+          "tid": "1856978",
+          "comm": "cuda0000280000b",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-SOLO-filesystem",
+      "kind": "SOLO",
+      "block": 2,
+      "group": "filesystem",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.06511259506961425,
+      "cur_freq_mhz": {
+        "min": 1432.047,
+        "p50": 1793.9595,
+        "max": 3517.358,
+        "n_samples": 1134
+      },
+      "wakeups_per_s": 1.351057006119797,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1853312",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 1.9596663066111417,
+          "user_s_h": 0.1801409341493063,
+          "system_s_h": 1.7613780227932168,
+          "wakeups_s": 1.351057006119797,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-SOLO-ib_mad",
+      "kind": "SOLO",
+      "block": 2,
+      "group": "ib_mad",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "host_ib"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.044727768260723354,
+      "cur_freq_mhz": {
+        "min": 1429.291,
+        "p50": 1793.942,
+        "max": 3517.806,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 5.794311463651769,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1855196",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.492533729866605,
+          "user_s_h": 0.04001059033115253,
+          "system_s_h": 0.4401164936426778,
+          "wakeups_s": 5.794311463651769,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b2-SOLO-x86_perf",
+      "kind": "SOLO",
+      "block": 2,
+      "group": "x86_perf",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "host_cpu_hw"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.055240589238013886,
+      "cur_freq_mhz": {
+        "min": 1431.934,
+        "p50": 1794.193,
+        "max": 3518.942,
+        "n_samples": 1125
+      },
+      "wakeups_per_s": 1.1020846730424088,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1858781",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.9541994861442978,
+          "user_s_h": 0.10013894050864895,
+          "system_s_h": 0.8611948883743809,
+          "wakeups_s": 1.1020846730424088,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-ALL-first",
+      "kind": "ALL",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2623761653713777,
+      "cur_freq_mhz": {
+        "min": 1428.943,
+        "p50": 1794.161,
+        "max": 3536.428,
+        "n_samples": 1109
+      },
+      "wakeups_per_s": 12.853865951145526,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1865882",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 726.2858860622543,
+          "user_s_h": 4.022252811904905,
+          "system_s_h": 722.2445198371734,
+          "wakeups_s": 2.7582115053444083,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1865872",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.930281450834167,
+          "user_s_h": 0.26014570425255606,
+          "system_s_h": 2.661490666583843,
+          "wakeups_s": 6.159005134868208,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1865881",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.31273278159609846,
+          "user_s_h": 0.04002241603885478,
+          "system_s_h": 0.28015691227198347,
+          "wakeups_s": 2.904960364153543,
+          "active_share": 0.16696750902527077
+        },
+        {
+          "tid": "1865880",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.15717238222344776,
+          "user_s_h": 0.02001120801942739,
+          "system_s_h": 0.12006724811656433,
+          "wakeups_s": 0.9994486671925124,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1865879",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004710780447350145,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016120139793427617,
+          "active_share": 0.026173285198555957
+        },
+        {
+          "tid": "1865878",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004556726163533385,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016120139793427617,
+          "active_share": 0.026173285198555957
+        },
+        {
+          "tid": "1865877",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-ALL-second",
+      "kind": "ALL",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.26134046975274083,
+      "cur_freq_mhz": {
+        "min": 1379.595,
+        "p50": 1794.16975,
+        "max": 3518.872,
+        "n_samples": 1108
+      },
+      "wakeups_per_s": 12.676727736020753,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1875252",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 726.4142933382319,
+          "user_s_h": 4.246347703709199,
+          "system_s_h": 722.1595288185447,
+          "wakeups_s": 2.8270037581952883,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1875239",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 2.899876006370242,
+          "user_s_h": 0.26038924598216784,
+          "system_s_h": 2.643952343818935,
+          "wakeups_s": 6.164214650077858,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1875251",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.2869205506205833,
+          "user_s_h": 0.04005988399725659,
+          "system_s_h": 0.24035930398353955,
+          "wakeups_s": 2.6534109275405093,
+          "active_share": 0.16711833785004518
+        },
+        {
+          "tid": "1875250",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.24333483599319217,
+          "user_s_h": 0.04005988399725659,
+          "system_s_h": 0.18026947798765466,
+          "wakeups_s": 0.9998279380981958,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1875248",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005432560928751964,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016135231054450572,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1875249",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005339678081715925,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016135231054450572,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1875247",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-CADENCE-60.0",
+      "kind": "CADENCE",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2783440970297739,
+      "cur_freq_mhz": {
+        "min": 1430.556,
+        "p50": 1794.20725,
+        "max": 3518.936,
+        "n_samples": 1108
+      },
+      "wakeups_per_s": 8.953866747504636,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1878320",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 723.2145513807321,
+          "user_s_h": 4.243148774725575,
+          "system_s_h": 718.9735390834534,
+          "wakeups_s": 2.6958894665414457,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1878310",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 1.5667563134974865,
+          "user_s_h": 0.16011882168775754,
+          "system_s_h": 1.421054542478848,
+          "wakeups_s": 3.623800276947235,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1878319",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.19753690306410296,
+          "user_s_h": 0.020014852710969692,
+          "system_s_h": 0.16011882168775754,
+          "wakeups_s": 1.602300153139296,
+          "active_share": 0.16440831074977416
+        },
+        {
+          "tid": "1878318",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.1959672482476715,
+          "user_s_h": 0.020014852710969692,
+          "system_s_h": 0.16011882168775754,
+          "wakeups_s": 0.9996306992867641,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1878316",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.0046260909501592866,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016123075794947806,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1878317",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.004527629883732943,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016123075794947806,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1878315",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-NONE-",
+      "kind": "NONE",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.044280276365636057,
+      "cur_freq_mhz": {
+        "min": 1431.632,
+        "p50": 1793.9180000000001,
+        "max": 3517.588,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 1.0333967473101615,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1863529",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.22339105765174685,
+          "user_s_h": 0.060035959499460695,
+          "system_s_h": 0.1600958919985619,
+          "wakeups_s": 1.0333967473101615,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-OFF-",
+      "kind": "OFF",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.06917211072893883,
+      "cur_freq_mhz": {
+        "min": 1429.25,
+        "p50": 1793.8755,
+        "max": 3518.028,
+        "n_samples": 1127
+      },
+      "wakeups_per_s": null,
+      "wakeups_scope": null,
+      "thread_top": null
+    },
+    {
+      "leg_id": "performance-b3-OFF-end",
+      "kind": "OFF",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.05222543161861171,
+      "cur_freq_mhz": {
+        "min": 1431.328,
+        "p50": 1793.9385,
+        "max": 3517.606,
+        "n_samples": 1127
+      },
+      "wakeups_per_s": null,
+      "wakeups_scope": null,
+      "thread_top": null
+    },
+    {
+      "leg_id": "performance-b3-PROFILE-",
+      "kind": "PROFILE",
+      "block": 3,
+      "group": null,
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "host_cpu_hw",
+        "host_ib",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "nvidia_gpu",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2620974650424706,
+      "cur_freq_mhz": {
+        "min": 1429.17,
+        "p50": 1794.1950000000002,
+        "max": 3518.973,
+        "n_samples": 1108
+      },
+      "wakeups_per_s": 12.475172464915643,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1880085",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 726.0951584920028,
+          "user_s_h": 4.186023173795892,
+          "system_s_h": 721.8987236991644,
+          "wakeups_s": 2.7339337953260254,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1880074",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 5.188356268150079,
+          "user_s_h": 2.2031700914715224,
+          "system_s_h": 2.9642652139798664,
+          "wakeups_s": 6.223399152323346,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1880084",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.2885781185090901,
+          "user_s_h": 0.04005763802675495,
+          "system_s_h": 0.2403458281605297,
+          "wakeups_s": 2.484129913742512,
+          "active_share": 0.16711833785004518
+        },
+        {
+          "tid": "1880083",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.19445191645195445,
+          "user_s_h": 0.020028819013377476,
+          "system_s_h": 0.1602305521070198,
+          "wakeups_s": 1.0014409506688737,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1880081",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005420593569134776,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016134326427442967,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1880082",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.0050193442205483775,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016134326427442967,
+          "active_share": 0.026196928635953028
+        },
+        {
+          "tid": "1880080",
+          "comm": "cuda00065800197",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-SOLO-dcgm_gpu",
+      "kind": "SOLO",
+      "block": 3,
+      "group": "dcgm_gpu",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "nvidia_gpu"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.2499495386951917,
+      "cur_freq_mhz": {
+        "min": 1430.749,
+        "p50": 1793.9344999999998,
+        "max": 3518.515,
+        "n_samples": 1129
+      },
+      "wakeups_per_s": 7.873056318886657,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1873465",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 731.2314297211888,
+          "user_s_h": 4.604061467644715,
+          "system_s_h": 726.6209878871109,
+          "wakeups_s": 2.7652171109416868,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1873453",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.3623158285005537,
+          "user_s_h": 0.06005297566493106,
+          "system_s_h": 0.30026487832465526,
+          "wakeups_s": 1.0336896459361744,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1873464",
+          "comm": "cache_mgr_main",
+          "core_s_per_h": 0.29814846132978395,
+          "user_s_h": 0.020017658554977023,
+          "system_s_h": 0.26022956121470125,
+          "wakeups_s": 3.0421280542855356,
+          "active_share": 0.16312056737588654
+        },
+        {
+          "tid": "1873463",
+          "comm": "cache_mgr_event",
+          "core_s_per_h": 0.2401056329139876,
+          "user_s_h": 0.04003531710995405,
+          "system_s_h": 0.1801589269947932,
+          "wakeups_s": 0.9997708356069078,
+          "active_share": 1.0
+        },
+        {
+          "tid": "1873462",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.00597388385492278,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016125336058175933,
+          "active_share": 0.025709219858156027
+        },
+        {
+          "tid": "1873461",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.005332101707523373,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.016125336058175933,
+          "active_share": 0.025709219858156027
+        },
+        {
+          "tid": "1873460",
+          "comm": "cuda0000280000b",
+          "core_s_per_h": 0.0,
+          "user_s_h": 0.0,
+          "system_s_h": 0.0,
+          "wakeups_s": 0.0,
+          "active_share": 0.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-SOLO-filesystem",
+      "kind": "SOLO",
+      "block": 3,
+      "group": "filesystem",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "beegfs_client",
+        "host_block",
+        "host_cpu",
+        "lustre_llite",
+        "lustre_mdc",
+        "lustre_osc",
+        "host_mem",
+        "host_net",
+        "host_nfs",
+        "host_numa",
+        "host_proc",
+        "host_ps",
+        "host_roofline_peak",
+        "host_sysv_shm",
+        "host_tmpfs",
+        "host_vfs",
+        "host_vm"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.04525211546048641,
+      "cur_freq_mhz": {
+        "min": 1351.232,
+        "p50": 1793.883,
+        "max": 3517.916,
+        "n_samples": 1135
+      },
+      "wakeups_per_s": 1.3645728642669348,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1871668",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 1.932139533195632,
+          "user_s_h": 0.18009026803359954,
+          "system_s_h": 1.7408725909914622,
+          "wakeups_s": 1.3645728642669348,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-SOLO-ib_mad",
+      "kind": "SOLO",
+      "block": 3,
+      "group": "ib_mad",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "host_ib"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.04443137102407063,
+      "cur_freq_mhz": {
+        "min": 1429.075,
+        "p50": 1793.8587499999999,
+        "max": 3517.762,
+        "n_samples": 1134
+      },
+      "wakeups_per_s": 5.800741296009026,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1868089",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.5061475628547821,
+          "user_s_h": 0.04006267369905514,
+          "system_s_h": 0.46072074753913406,
+          "wakeups_s": 5.800741296009026,
+          "active_share": 1.0
+        }
+      ]
+    },
+    {
+      "leg_id": "performance-b3-SOLO-x86_perf",
+      "kind": "SOLO",
+      "block": 3,
+      "group": "x86_perf",
+      "status": "ok",
+      "contaminated": false,
+      "verified_types": [
+        "amd_x86_uncore_df_milan",
+        "amd_x86_rapl",
+        "host_cpu_hw"
+      ],
+      "missing_types": [],
+      "base": null,
+      "env": null,
+      "marker_seen": null,
+      "governor": "performance",
+      "governor_observed": [
+        "performance"
+      ],
+      "busy_cores": 0.055376638609217835,
+      "cur_freq_mhz": {
+        "min": 1428.391,
+        "p50": 1794.0975,
+        "max": 3518.915,
+        "n_samples": 1126
+      },
+      "wakeups_per_s": 1.1008936053442329,
+      "wakeups_scope": "all_threads",
+      "thread_top": [
+        {
+          "tid": "1869880",
+          "comm": "hpcperfstatsd",
+          "core_s_per_h": 0.9800003551135098,
+          "user_s_h": 0.08010544677593205,
+          "system_s_h": 0.8811599145352524,
+          "wakeups_s": 1.1008936053442329,
+          "active_share": 1.0
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "host": {
+      "hostname": "c317-016.ls6.tacc.utexas.edu",
+      "short": "c317-016",
+      "arch": "x86_64",
+      "cpu_model": "AMD EPYC 7763 64-Core Processor",
+      "cpu": {
+        "vendor_id": "AuthenticAMD",
+        "cpu family": "25",
+        "model": "1",
+        "model name": "AMD EPYC 7763 64-Core Processor",
+        "stepping": "1",
+        "microcode": "0xa0011de"
+      },
+      "lscpu": {
+        "cmd": [
+          "lscpu",
+          "-J"
+        ],
+        "ok": true,
+        "rc": 0,
+        "stdout": "{\n   \"lscpu\": [\n      {\"field\": \"Architecture:\", \"data\": \"x86_64\"},\n      {\"field\": \"CPU op-mode(s):\", \"data\": \"32-bit, 64-bit\"},\n      {\"field\": \"Byte Order:\", \"data\": \"Little Endian\"},\n      {\"field\": \"CPU(s):\", \"data\": \"128\"},\n      {\"field\": \"On-line CPU(s) list:\", \"data\": \"0-127\"},\n      {\"field\": \"Thread(s) per core:\", \"data\": \"1\"},\n      {\"field\": \"Core(s) per socket:\", \"data\": \"64\"},\n      {\"field\": \"Socket(s):\", \"data\": \"2\"},\n      {\"field\": \"NUMA node(s):\", \"data\": \"2\"},\n      {\"field\": \"Vendor ID:\", \"data\": \"AuthenticAMD\"},\n      {\"field\": \"BIOS Vendor ID:\", \"data\": \"AMD\"},\n      {\"field\": \"CPU family:\", \"data\": \"25\"},\n      {\"field\": \"Model:\", \"data\": \"1\"},\n      {\"field\": \"Model name:\", \"data\": \"AMD EPYC 7763 64-Core Processor\"},\n      {\"field\": \"BIOS Model name:\", \"data\": \"AMD EPYC 7763 64-Core Processor                \"},\n      {\"field\": \"Stepping:\", \"data\": \"1\"},\n      {\"field\": \"CPU MHz:\", \"data\": \"2450.000\"},\n      {\"field\": \"CPU max MHz:\", \"data\": \"3529.0520\"},\n      {\"field\": \"CPU min MHz:\", \"data\": \"1500.0000\"},\n      {\"field\": \"BogoMIPS:\", \"data\": \"4890.98\"},\n      {\"field\": \"Virtualization:\", \"data\": \"AMD-V\"},\n      {\"field\": \"L1d cache:\", \"data\": \"32K\"},\n      {\"field\": \"L1i cache:\", \"data\": \"32K\"},\n      {\"field\": \"L2 cache:\", \"data\": \"512K\"},\n      {\"field\": \"L3 cache:\", \"data\": \"32768K\"},\n      {\"field\": \"NUMA node0 CPU(s):\", \"data\": \"0-63\"},\n      {\"field\": \"NUMA node1 CPU(s):\", \"data\": \"64-127\"},\n      {\"field\": \"Flags:\", \"data\": \"fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid extd_apicid aperfmperf pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 invpcid_single hw_pstate ssbd mba ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 invpcid cqm rdt_a rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local clzero irperf xsaveerptr wbnoinvd amd_ppin brs arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload vgif v_spec_ctrl umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor smca\"}\n   ]\n}\n",
+        "stderr": ""
+      },
+      "nproc_online": 128,
+      "smt_active": "0",
+      "numa_nodes": 2,
+      "mem_total_kib": 263037932,
+      "kernel": "4.18.0-553.150.1.el8_10.x86_64",
+      "cmdline": "BOOT_IMAGE=(hd0,gpt2)/vmlinuz-4.18.0-553.150.1.el8_10.x86_64 root=/dev/mapper/rootvg01-lv01 ro crashkernel=auto rd.lvm.lv=rootvg01/lv01 console=ttyS0,115200n8 nomodeset biosdevname=0 console=tty1 console=ttyS0,115200n8",
+      "os_release": "NAME=\"Rocky Linux\"\nVERSION=\"8.10 (Green Obsidian)\"\nID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"8.10\"\nPLATFORM_ID=\"platform:el8\"\nPRETTY_NAME=\"Rocky Linux 8.10 (Green Obsidian)\"\nANSI_COLOR=\"0;32\"\nLOGO=\"fedora-logo-icon\"\nCPE_NAME=\"cpe:/o:rocky:rocky:8:GA\"\nHOME_URL=\"https://rockylinux.org/\"\nBUG_REPORT_URL=\"https://bugs.rockylinux.org/\"\nSUPPORT_END=\"2029-05-31\"\nROCKY_SUPPORT_PRODUCT=\"Rocky-Linux-8\"\nROCKY_SUPPORT_PRODUCT_VERSION=\"8.10\"\nREDHAT_SUPPORT_PRODUCT=\"Rocky Linux\"\nREDHAT_SUPPORT_PRODUCT_VERSION=\"8.10\"\n",
+      "cpufreq_governor": "performance",
+      "perf_event_paranoid": "0",
+      "gpus": [
+        "21:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)",
+        "62:00.0 VGA compatible controller: Matrox Electronics Systems Ltd. Integrated Matrox G200eW3 Graphics Controller (rev 04)",
+        "81:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)",
+        "e2:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)"
+      ],
+      "nvidia_smi": {
+        "cmd": [
+          "nvidia-smi",
+          "-L"
+        ],
+        "ok": true,
+        "rc": 0,
+        "stdout": "GPU 0: NVIDIA A100-PCIE-40GB (UUID: GPU-444109f8-4db4-887e-929e-c7ab2b68ef63)\nGPU 1: NVIDIA A100-PCIE-40GB (UUID: GPU-84008ced-0a4a-9f81-0537-75e5d1e39976)\nGPU 2: NVIDIA A100-PCIE-40GB (UUID: GPU-235dfdad-1d96-f5f8-2bf1-3f8a5796c466)\n",
+        "stderr": ""
+      },
+      "pmu_sharers": {
+        "nvidia-powerd": "inactive"
+      },
+      "perf_event_holders": {},
+      "nmi_watchdog": "1",
+      "perf_event_mux_interval_ms": "1"
+    },
+    "build": {
+      "rpm_path": "/root/taccstatsdtesting/hpcperfstats/monitor/rpmbuild/RPMS/x86_64/hpcperfstatsd-3.1-2.v31fit.el8.x86_64.rpm",
+      "rpm_sha256": "78ba79f129dd0a3164d3b02788fd0ff84a054b91208a4b60a5db1f0dc33e8675",
+      "rpm_qip": {
+        "cmd": [
+          "rpm",
+          "-qip",
+          "/root/taccstatsdtesting/hpcperfstats/monitor/rpmbuild/RPMS/x86_64/hpcperfstatsd-3.1-2.v31fit.el8.x86_64.rpm"
+        ],
+        "ok": true,
+        "rc": 0,
+        "stdout": "Name        : hpcperfstatsd\nVersion     : 3.1\nRelease     : 2.v31fit.el8\nArchitecture: x86_64\nInstall Date: (not installed)\nGroup       : System Environment/Base\nSize        : 479055\nLicense     : GPL\nSignature   : (none)\nSource RPM  : hpcperfstatsd-3.1-2.v31fit.el8.src.rpm\nBuild Date  : Sun 06 Dec 2026 04:09:17 PM CST\nBuild Host  : c317-016.ls6.tacc.utexas.edu\nRelocations : (not relocatable)\nPackager    : TACC - sharrell@tacc.utexas.edu\nVendor      : Texas Advanced Computing Center\nSummary     : Job-level Monitoring Client\nDescription :\nThis package provides the hpcperfstatsd daemon, along with a systemd unit for\ncontrol. The daemon publishes job-level host statistics (CPU, memory, optional\nInfiniBand, Omni-Path/Cornelis HFI via host_opa, Lustre, BeeGFS client (beegfs_client), NVIDIA DCGM GPU, AMD\nGPU, etc.).\n\nThe binary is linked with pre-built static libev and rabbitmq-c archives that\nare included in the source tarball from prepare_rpmbuild_dirs.sh, so the RPM does not depend on those distro packages at\nruntime. Shared-only stacks (DCGM, optional IB, etc.) remain dynamic per\nconfigure flags.\n\nOptional features and branch highlights: CPU counters by direct perf_event on every\narch (x86: core, IMC/HBM/DF uncore and RAPL power counters with powercap fallback;\naarch64 arm backend: /proc/stat, cpufreq, core and Grace SCF counters), per-socket hwmon power\n(host_power_socket), NVIDIA GPUs through NVML+GPM with a DCGM fallback (both loaded at\nruntime), stats buffer/file handling, and RabbitMQ robustness.\n",
+        "stderr": ""
+      },
+      "prior_nvra": null,
+      "binary_sha256": "a95b5402be5c80653bf080d8ec6b435a5ad224bec6c134ee202526c072410624",
+      "git": {
+        "commit": "ee158ac05d153b951e4de43b4b9a7c6d7f6ad62d",
+        "dirty": false
+      },
+      "build_capabilities": {
+        "capability_slug": "x86_64-ver3.1-hw-ib-ibdyn-nvgpu-lustre-beegfs-x86perf-sent2-slowtier1",
+        "package_version": "3.1",
+        "host_cpu": "x86_64",
+        "arch": "x86_64",
+        "configure": {
+          "debug": false,
+          "hardware": true,
+          "infiniband": true,
+          "gpu": true,
+          "amd_gpu": false,
+          "lustre": true,
+          "beegfs": true,
+          "opa": false,
+          "intel_gpu": false,
+          "ib_mad_dlopen": true,
+          "opa_mad_dlopen": false,
+          "shared_node_multi_jid": false,
+          "cpu_backend": "x86",
+          "slow_tier": "slowtier1"
+        },
+        "sentinel_catalog_version": 2,
+        "compile_features": [
+          "BEEGFS",
+          "GPU",
+          "HARDWARE",
+          "INFINIBAND",
+          "LUSTRE"
+        ],
+        "build_dir": "/root/taccstatsdtesting/hpcperfstats/monitor/rpmbuild/BUILD/hpcperfstats-3.1/.build-static",
+        "generated_at": "2026-12-06T22:09:16.966620+00:00",
+        "fleet": "ls6"
+      },
+      "conf_redacted": "server stats.ls6.tacc.utexas.edu\nqueue ls6\nport 5672\nuser REDACTED\npassword REDACTED\nbuffer_hours 6\nsample_freq 30\nsample_freq_slow 600\nsend_freq 300\nenable_slow_tier 1\ncpu_counter_mode fit\n",
+      "cadence": {
+        "sample_freq": 30.0,
+        "sample_freq_slow": 600.0,
+        "send_freq": 300.0,
+        "enable_slow_tier": 1,
+        "raw": {
+          "sample_freq": "30",
+          "sample_freq_slow": "600",
+          "send_freq": "300",
+          "enable_slow_tier": "1"
+        },
+        "missing_keys": [],
+        "matches_upstream_defaults": true
+      },
+      "unit_properties": {
+        "Restart": "always",
+        "MainPID": "0",
+        "ExecStart": "{ path=/usr/sbin/hpcperfstatsd ; argv[]=/usr/sbin/hpcperfstatsd -c /etc/hpcperfstats/hpcperfstats.conf ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }",
+        "Environment": "PATH=/usr/libexec/hpcperfstats/stubs:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin",
+        "EnvironmentFiles": "/etc/sysconfig/hpcperfstatsd (ignore_errors=yes)",
+        "LimitNOFILE": "1048576",
+        "Nice": "10",
+        "IOSchedulingClass": "3",
+        "IOSchedulingPriority": "7",
+        "CPUAffinity": "",
+        "ProtectSystem": "strict",
+        "DropInPaths": ""
+      },
+      "tools": {
+        "python": "3.12.13",
+        "gcc": "gcc (GCC) 8.5.0 20210514 (Red Hat 8.5.0-28)",
+        "perf": "perf version 4.18.0-553.150.1.el8_10.x86_64",
+        "ss": "ss utility, iproute2-6.2.0",
+        "rpm": "RPM version 4.14.3",
+        "systemd": "systemd 239 (239-82.el8_10.17)"
+      }
+    },
+    "harness": {
+      "version": "1.0.0",
+      "schema": 1,
+      "argv": [
+        "--governors",
+        "performance",
+        "--profile-collectors",
+        "--leg-seconds",
+        "1800",
+        "--settle-seconds",
+        "60",
+        "--fwq-seconds",
+        "300",
+        "--blocks",
+        "3",
+        "--max-hours",
+        "20",
+        "--cadence-sweep",
+        "60",
+        "--allocation-user",
+        "sharrell",
+        "--conf",
+        "/root/hps_campaign/measure.conf",
+        "--rpm",
+        "rpmbuild/RPMS/x86_64/hpcperfstatsd-3.1-2.v31fit.el8.x86_64.rpm",
+        "--build-info",
+        "rpmbuild/build-info",
+        "--out",
+        "measurement/results/v31fit_c317-016_20261206T2209Z"
+      ],
+      "harness_cpu": 127,
+      "fwq_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126
+      ],
+      "perf_events": [
+        "task-clock",
+        "cycles",
+        "instructions",
+        "cache-references",
+        "cache-misses",
+        "context-switches",
+        "cpu-migrations",
+        "page-faults"
+      ]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+host c551-001  2026-12-09T04:36:00Z  kernel 5.14.0-611.24.1.el9_7.x86_64  CPUs 96
+class: Intel server, fixed instructions/cycles/ref-cycles + 8 general counters (HT off) (fit 5 general slots, full 8)
+nmi_watchdog=1
+perf_event_mux_interval_ms=1
+possible counter holders (perf_event fds not attached to an eBPF program):
+  vnfs-collector 148
+  xpumd 648
+eBPF perf attachments (bpftool perf list; they hold no counter):
+  bpftool not installed
+governor=performance
+none         interrupts/s       2755  per CPU    28.7  irq cores 0.0068
+fit          interrupts/s       2636  per CPU    27.5  irq cores 0.0063
+             instructions   running 100.00%
+             cycles         running 100.00%
+             ref-cycles     running 100.00%
+             r03c7          running 100.00%
+             r04c7          running 100.00%
+             r18c7          running 100.00%
+             r60c7          running 100.00%
+             r80c7          running 100.00%
+full         interrupts/s      96928  per CPU  1009.7  irq cores 0.5555
+             instructions   running 90.00%
+             cycles         running 81.00%
+             ref-cycles     running 90.00%
+             r01c7          running 90.00%
+             r02c7          running 90.00%
+             r04c7          running 90.00%
+             r08c7          running 90.00%
+             r10c7          running 90.00%
+             r20c7          running 90.00%
+             r40c7          running 90.00%
+             r80c7          running 81.00%
+daemon-fit log: x86_core_perf: cpu_counter_mode=fit (requested fit, interval 1 ms, default 1 ms), 6 general slots needed, 8 counters, nmi_watchdog=1: fits
+daemon-fit   interrupts/s       2814  per CPU    29.3  irq cores 0.0077
+daemon-full log: x86_core_perf: cpu_counter_mode=full (requested full, interval 1 ms, default 1 ms), 9 general slots needed, 8 counters, nmi_watchdog=1: will rotate
+daemon-full  interrupts/s      96900  per CPU  1009.4  irq cores 0.5665
+daemon-auto log: x86_core_perf: cpu_counter_mode=full (requested auto, interval 10 ms, default 1 ms), 9 general slots needed, 8 counters, nmi_watchdog=1: will rotate
+daemon-auto  interrupts/s      11853  per CPU   123.5  irq cores 0.0598

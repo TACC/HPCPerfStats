@@ -1,0 +1,23 @@
+host c318-005  2026-12-07T16:22:12Z  kernel 4.18.0-553.150.1.el8_10.x86_64  CPUs 96
+class: AMD Zen3/Zen4, 6 general counters (fit and full 4 slots)
+nmi_watchdog=1
+perf_event_mux_interval_ms=1
+possible counter holders (perf_event fds not attached to an eBPF program):
+eBPF perf attachments (bpftool perf list; they hold no counter):
+  bpftool not installed
+governor=performance
+none         interrupts/s        219  per CPU     2.3  irq cores 0.0025
+fit          interrupts/s        316  per CPU     3.3  irq cores 0.0027
+             cycles         running 100.00%
+             instructions   running 100.00%
+             rff03          running 100.00%
+full         interrupts/s        332  per CPU     3.5  irq cores 0.0032
+             cycles         running 100.00%
+             instructions   running 100.00%
+             rff03          running 100.00%
+daemon-fit log: x86_core_perf: cpu_counter_mode=fit (requested fit, interval 1 ms, default 1 ms), 4 general slots needed, 6 counters, nmi_watchdog=1: fits
+daemon-fit   interrupts/s       1245  per CPU    13.0  irq cores 0.0215
+daemon-full log: x86_core_perf: cpu_counter_mode=full (requested full, interval 1 ms, default 1 ms), 4 general slots needed, 6 counters, nmi_watchdog=1: fits
+daemon-full  interrupts/s       1231  per CPU    12.8  irq cores 0.0215
+daemon-auto log: x86_core_perf: cpu_counter_mode=full (requested auto, interval 10 ms, default 1 ms), 4 general slots needed, 6 counters, nmi_watchdog=1: fits
+daemon-auto  interrupts/s       1237  per CPU    12.9  irq cores 0.0213

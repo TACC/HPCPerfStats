@@ -1,0 +1,28 @@
+host c122-018  2026-12-07T16:22:18Z  kernel 6.12.0-211.61.1.el10_2.aarch64+64k  CPUs 144
+class: Grace Neoverse V2, cycle counter + 6 general counters (fit 6 general slots, monitor 8)
+nmi_watchdog=0
+perf_event_mux_interval_ms=unknown
+possible counter holders (perf_event fds not attached to an eBPF program):
+  nvidia-powerd 3168
+eBPF perf attachments (bpftool perf list; they hold no counter):
+  bpftool not installed
+governor=ondemand
+none         interrupts/s      15940  per CPU   110.7  irq cores 0.0015
+fit          interrupts/s      16090  per CPU   111.7  irq cores 0.0012
+             cycles         running 24.00%
+             r08            running 24.00%
+             r801c          running 24.00%
+             r8018          running 24.00%
+             r8014          running 24.00%
+             r80c1          running 24.00%
+             r80c0          running 23.00%
+monitor      interrupts/s      16515  per CPU   114.7  irq cores 0.0092
+             cycles         running 22.00%
+             r08            running 22.00%
+             r801c          running 22.00%
+             r8018          running 22.00%
+             r8014          running 22.00%
+             r80c1          running 22.00%
+             r80c0          running 22.00%
+             r80e3          running 19.00%
+             r80e7          running 19.00%
