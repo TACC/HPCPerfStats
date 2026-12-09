@@ -99,7 +99,7 @@ class CampaignVerifyNode(unittest.TestCase):
             "sample_freq 600\n")
         (self.mon / "hpcperfstats.spec").write_text("Name: hpcperfstats\n")
         (src / "job_shared_emit.c").write_text("void job_gpu_assign_job_set(void);\n")
-        (src / "amd_x86_uncore_df.c").write_text("/* genoa uses df_zen5 */\n")
+        (src / "amd_x86_uncore_df.c").write_text("/* genoa uses x86_uncore_profile_umc */\n")
         (src / "nvidia_gpu_estimate.c").write_text("  " + GB_ROW + ",\n")
         stubs = self.tmp / "stubs"
         stubs.mkdir()
@@ -199,11 +199,29 @@ class CampaignVerifyNode(unittest.TestCase):
         (self.mon / "src" / "amd_x86_uncore_df.c").write_text("/* zen3 only */\n")
         self.assert_erased(self.run_node())
 
-    def test_genoa_runs_the_df_step_and_erases(self):
+    def test_genoa_runs_the_umc_step_and_erases(self):
+        # The oracle is the daemon's Genoa / Turin source: CAS on every amd_umc_<N> PMU.
+        for n in range(12):
+            umc = self.tmp / "pmu" / "amd_umc_{}".format(n)
+            (umc / "format").mkdir(parents=True)
+            (umc / "cpumask").write_text("0\n")
+            (umc / "format" / "event").write_text("config:0-7\n")
+            (umc / "format" / "rdwrmask").write_text("config:8-9\n")
         res = self.run_node(cpu=GENOA)
         self.assertIn("genoa=1", res.stdout)
-        self.assertIn("== 2a. DF channels 0-11 under socket-0 read load", res.stdout)
+        self.assertIn("== 2a. DRAM read / write under socket-0 read load", res.stdout)
+        self.assertIn("amd_umc PMUs 12, cpumask 0", res.stdout)
         self.assertIn("socket0 cpus=2", res.stdout)
+        perf = [ln for ln in self.calls.splitlines() if ln.startswith("perf ")]
+        self.assertEqual(len(perf), 2)
+        self.assertEqual(perf[0].count("/event=0xa,rdwrmask=1/"), 12)
+        self.assertIn("-e amd_umc_11/event=0xa,rdwrmask=2/", perf[1])
+        self.assertNotIn("amd_df/", self.calls)
+        self.assert_erased(res)
+
+    def test_genoa_without_amd_umc_runs_the_df_channels(self):
+        res = self.run_node(cpu=GENOA)
+        self.assertIn("no amd_umc PMU: amd_df channels 0-11", res.stdout)
         perf = [ln for ln in self.calls.splitlines() if ln.startswith("perf ")]
         self.assertEqual(len(perf), 2)
         self.assertEqual(perf[0].count("-e amd_df/event="), 12)

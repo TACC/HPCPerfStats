@@ -187,6 +187,31 @@ class Memory(unittest.TestCase):
         self.assertEqual(w["mem_write"]["status"], "NOT_RUN")
         self.assertIn("dram_write_beats NOT_PRESENT", w["mem_write"]["reason"])
 
+    def test_amd_df_milan_all_disabled_is_not_run(self):
+        """Milan in reduced: the DF set does not fit its 4 counters, so every key is DISABLED
+        (-12); memory accuracy is NOT_RUN with the reason, never FAIL."""
+        def df():
+            return {"amd_x86_uncore_df_milan": {
+                "chan%d" % n: {"dram_data_beats": -12, "dram_read_beats": -12,
+                               "dram_write_beats": -12} for n in range(8)}}
+        for kernel in ("read", "write"):
+            r = by_name(ca.check_memory(snap(df()), snap(df()), kernel, 800 * 64))
+            self.assertEqual(r["mem_" + kernel]["status"], "NOT_RUN")
+            self.assertIn("DISABLED, excluded", r["mem_" + kernel]["reason"])
+
+    def test_amd_umc_turin_rows_are_summed(self):
+        """Turin: one chan<N> row per amd_umc_<N> (24), read / write CAS of 64 B each."""
+        def umc(rd, wr):
+            return {"amd_x86_uncore_df_turin": {
+                "chan%d" % n: {"dram_data_beats": -2, "dram_read_beats": rd,
+                               "dram_write_beats": wr} for n in range(24)}}
+        r = by_name(ca.check_memory(snap(umc(0, 0)), snap(umc(50, 3)), "read", 1200 * 64))
+        self.assertEqual(r["mem_read"]["status"], "PASS")
+        self.assertAlmostEqual(r["mem_read"]["ratio"], 1.0)
+        w = by_name(ca.check_memory(snap(umc(0, 0)), snap(umc(50, 10)), "write", 240 * 64))
+        self.assertEqual(w["mem_write"]["status"], "PASS")
+        self.assertAlmostEqual(w["mem_write"]["ratio"], 1.0)
+
     def test_not_built_rows_are_excluded(self):
         """Rome: channels 2-7 have no verified code; their rows emit NOT_BUILT."""
         def df(v):

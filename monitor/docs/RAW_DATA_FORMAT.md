@@ -259,7 +259,14 @@ How the daemon fills these codes:
 - `$sentinels <catalog version>` follows `$build` in the header (always), and the capability
   slug in `$build` carries `sent<N>`. `$cpu_counter_mode` follows `$sentinels`.
 - `DISABLED` (`-12`) is a configuration choice, so the release journal's hourly `sentinels:`
-  line does not count it.
+  line does not count it. On `host_cpu_hw` it marks the keys `cpu_counter_mode` leaves out. On
+  an AMD uncore type (`amd_x86_uncore_df_*`) whose event set does not fit its PMU counters
+  (Milan, or Genoa / Turin without `amd_umc` PMUs) it marks every key of every row, the
+  `pmu_*_time` keys included, while the set is not opened; a type is never partly `DISABLED`:
+
+  ```text
+  amd_x86_uncore_df_milan chan0 @full -12 -12 -12 -12 -12
+  ```
 - `PMU_CONTENDED` (`-13`) appears only under effective `cpu_counter_mode reduced`, only on
   `fp_ops_retired` (x86) and `arm_est_flops` (Grace), one CPU row at a time. A FLOP event that
   failed for another reason in the same interval wins: its code is printed instead.

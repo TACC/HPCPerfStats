@@ -493,6 +493,9 @@ _X86_UNCORE_ROWS = {
 # DRAM channels per part: x86_uncore_perf.c df_zen*_classes n_rows (one chan<N> row each).
 _AMD_DF_CHANNELS = {"amd_x86_uncore_df_rome": 8, "amd_x86_uncore_df_milan": 8,
                     "amd_x86_uncore_df_genoa": 12, "amd_x86_uncore_df_turin": 12}
+# Genoa / Turin count on the amd_umc_<N> PMUs (x86_uncore_profile_umc: chan<N> per PMU, N the
+# kernel's UMC index); the amd_df channel rows only when the kernel has no amd_umc PMU.
+_AMD_UMC_TYPES = ("amd_x86_uncore_df_genoa", "amd_x86_uncore_df_turin")
 
 
 def _perf_devices_dir() -> Path:
@@ -501,22 +504,32 @@ def _perf_devices_dir() -> Path:
 
 def probe_x86_uncore_devices(type_name: str) -> list[str]:
     """Rows of an x86_uncore_perf collector: <dev><N> per <pmu><N> PMU of each class (SPR / EMR:
-    uncore_imc_<N> -> mbox<N> and uncore_hbm_<N> -> hbm<N>; ICX rows are mdev<N>), or chan<N> per
-    DRAM channel of the part when the amd_df PMU exists. Ascending index per class, classes in
-    collector order."""
+    uncore_imc_<N> -> mbox<N> and uncore_hbm_<N> -> hbm<N>; ICX rows are mdev<N>; Genoa / Turin
+    amd_umc_<N> -> chan<N>), or chan<N> per DRAM channel of the part when the amd_df PMU exists
+    (Rome / Milan, and Genoa / Turin without an amd_umc PMU). Ascending index per class, classes
+    in collector order."""
     root = _perf_devices_dir()
     try:
         names = [p.name for p in root.iterdir()]
     except OSError:
         return []
+    if type_name in _AMD_UMC_TYPES:
+        umc = _indexed_rows(names, "amd_umc_", "chan")
+        if umc:
+            return umc
     if type_name in _AMD_DF_CHANNELS:
         return [f"chan{i}" for i in range(_AMD_DF_CHANNELS[type_name])] if "amd_df" in names else []
     rows: list[str] = []
     for prefix, dev in _X86_UNCORE_ROWS.get(type_name, ()):
-        pat = re.compile(re.escape(prefix) + r"([0-9]+)")
-        idx = sorted(int(m.group(1)) for m in map(pat.fullmatch, names) if m)
-        rows.extend(f"{dev}{i}" for i in idx if i < _X86_UNCORE_MAX_INDEX)
+        rows.extend(_indexed_rows(names, prefix, dev))
     return rows
+
+
+def _indexed_rows(names: list[str], prefix: str, dev: str) -> list[str]:
+    """<dev><N> for every PMU named <prefix><N> (decimal N below the collector's index cap)."""
+    pat = re.compile(re.escape(prefix) + r"([0-9]+)")
+    idx = sorted(int(m.group(1)) for m in map(pat.fullmatch, names) if m)
+    return [f"{dev}{i}" for i in idx if i < _X86_UNCORE_MAX_INDEX]
 
 
 def merge_device_lists(

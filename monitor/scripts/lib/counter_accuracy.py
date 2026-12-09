@@ -8,8 +8,9 @@ snapshot is the first sample written after the load ended, so the daemon delta c
 load. Checks per window (``WINDOW_CHECKS``):
 
 - memory: read / write kernel exact bytes vs ``dram_cas_*`` (64 B) + ``hbm_cas_*`` (32 B) on the
-  Intel IMC / HBM rows, AMD DF ``chan<N>`` row beats (64 B; Zen2 / Zen3 read + write combined,
-  Zen4 / Zen5 split) or the
+  Intel IMC / HBM rows, AMD ``chan<N>`` row counts (64 B; Rome / Milan DF beats, read + write
+  combined; Genoa / Turin UMC read / write CAS, or DF beats without amd_umc; a type DISABLED by
+  the AMD fit gate leaves no counted key, so the check is NOT_RUN) or the
   Grace SCF ``dram_cas_*`` (64 B), summed over every row; on Grace the ``scf0`` share of a
   socket-0 pinned read (x86 rows sum every socket, so there is no per-socket row);
 - FLOPs: GEMM exact FLOPs vs the weighted total ``fp_ops_retired`` (Intel and AMD; with

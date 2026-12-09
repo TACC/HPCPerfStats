@@ -5,7 +5,7 @@ It is for monitor developers and for analysis developers who interpret those key
 
 On x86 the monitor reads CPU performance counters, memory-controller uncore counters and RAPL energy with its own direct `perf_event` readers.
 No PMU library is built or linked on any architecture, and the monitor never reads or writes MSRs, not even as a fallback.
-`x86_core_perf` opens the core events per CPU for `host_cpu_hw` (published by `cpu_counter_metrics`), `x86_uncore_perf` reads the sysfs `uncore_imc_<N>`, `uncore_hbm_<N>` and `amd_df` PMUs, and `x86_rapl` reads the perf `power` PMU with a per-domain powercap (`energy_uj`) fallback.
+`x86_core_perf` opens the core events per CPU for `host_cpu_hw` (published by `cpu_counter_metrics`), `x86_uncore_perf` reads the sysfs `uncore_imc_<N>`, `uncore_hbm_<N>`, `amd_umc_<N>` and `amd_df` PMUs, and `x86_rapl` reads the perf `power` PMU with a per-domain powercap (`energy_uj`) fallback.
 The Grace readers use the same model; [the design page](design.md#scaled-counters-and-pmu-sharing) explains scaling and sharing.
 
 ## Backend selection
@@ -189,13 +189,79 @@ The three conf keys (`src/hpcperfstats.conf`) each have one default; an invalid 
 - `intel_x86_uncore_imc_{skx,icx,spr,emr,gnr,srf}` read CAS counts on every `uncore_imc_<N>` PMU (`mbox<N>` rows; ICX keeps `mdev<N>`).
 - SPR and EMR also read `hbm_cas_*` on every `uncore_hbm_<N>` (`hbm<N>` rows, up to 32); each HBM CAS is 32 bytes.
 - GNR and SRF read scheduler 0 (`CAS_COUNT_SCH0`).
-- `amd_x86_uncore_df_{rome,milan,genoa,turin}` read 64-byte DRAM data beats on `amd_df`, one `chan<N>` row per DRAM channel: 8 on Rome and Milan, 12 on Genoa and Turin.
-- Zen2 and Zen3 count read and write in one event (`dram_data_beats`); Zen4 and Zen5 split `dram_read_beats` and `dram_write_beats`.
+- `amd_x86_uncore_df_{rome,milan}` read 64-byte DRAM data beats on `amd_df`, one `chan<N>` row per DRAM channel (8), read and write in one event (`dram_data_beats`).
+- `amd_x86_uncore_df_{genoa,turin}` read DRAM CAS commands (64 bytes each) on every `amd_umc_<N>` memory-controller PMU: event `0x0a` with `rdwrmask` 1 for `dram_read_beats` and 2 for `dram_write_beats` (perf's `umc_cas_cmd.rd` / `.wr`).
+  Each `amd_umc_<N>` PMU is one `chan<N>` row, with N the kernel's UMC index (24 rows on Turin, 12 on el8 Genoa); N names a memory controller, not a physical channel, and rows follow the PMUs the kernel lists.
+- On a kernel without `amd_umc_<N>` PMUs, Genoa and Turin read the `amd_df` Zen4 / Zen5 set instead: read and write beats on 12 `chan<N>` channel rows, under the fit gate below; begin says `fallback`.
 
 Each row sums every CPU of its PMU's `cpumask` (one per socket or die), so a row covers all sockets, and each row carries `pmu_enabled_time` and `pmu_running_time`.
 SKX `dram_act_count` and `dram_pre_count_miss` and the DF rows of Rome channels 2-7 emit `NOT_BUILT`, because no hardware-verified encoding exists.
-Turin channels 0-11 are verified, and Genoa channels 0-11 are verified on c318-005 (ratio 0.982).
-On el8 kernels `amd_df` counts socket 0 only whatever CPU is named (LS6 Milan); begin logs that once.
+UMC CAS x 64 bytes matched the DF beats x 64 bytes of the same load within 1.3% (Turin c571-002, Genoa c318-005); the DF Zen4 / Zen5 channels 0-11 are verified on Turin and Genoa (ratio 0.982 on c318-005).
+On el8 kernels `amd_df` and every `amd_umc_<N>` sit on cpumask CPU 0 of a 2-socket node and count socket 0 only (LS6 Milan and Genoa); begin logs that once per PMU kind.
+
+### AMD uncore fit
+
+An AMD uncore set opens only when the kernel does not have to rotate it, unless the configuration says otherwise.
+At begin (start and SIGHUP) the collector compares the events one CPU opens on one PMU with that PMU's counters:
+
+| Part                           | Set                    | Events / counters | `reduced`  | `auto`, `amd_df` interval at the default | `auto`, `amd_df` interval raised | `full` |
+| ------------------------------ | ---------------------- | ----------------- | ---------- | ---------------------------------------- | -------------------------------- | ------ |
+| Rome                           | `amd_df` channels 0-1  | 2 / 4             | open       | open                                     | open                             | open   |
+| Milan                          | `amd_df` channels 0-7  | 8 / 4             | `DISABLED` | `DISABLED`                               | open                             | open   |
+| Genoa, Turin                   | `amd_umc_<N>` CAS      | 2 / 4 per PMU     | open       | open                                     | open                             | open   |
+| Genoa, Turin without `amd_umc` | `amd_df` channels 0-11 | 24 / 16           | `DISABLED` | `DISABLED`                               | open                             | open   |
+
+- A set that fits opens in every mode.
+- A set that does not fit opens in `full`, and in `auto` when `amd_df/perf_event_mux_interval_ms` is above the kernel default (the same one-tick rule as the core interval); the kernel then rotates it at that interval and the counts are scaled estimates.
+- Otherwise no fd opens and every key of the type, `pmu_enabled_time` and `pmu_running_time` included, emits `DISABLED` (`-12`) on every row.
+- `auto` reads the `amd_df` interval apart from the core PMU's: core `full` with Milan DF `DISABLED`, or core `reduced` with Milan DF open, are both valid; the `$cpu_counter_mode` banner describes the core only.
+- An unreadable `amd_df` interval or timer tick counts as the default, with one warning.
+- Intel IMC and HBM have no fit gate.
+
+The collector's begin INFO line ends with the verdict, for example (wrapped here):
+
+```text
+amd_x86_uncore_df_milan: 8 row(s), 0 counter fd(s) open via direct
+perf; amd_df 8 events per CPU, 4 counters, mode auto, amd_df
+interval 1 ms, default 1 ms: disabled
+```
+
+The verdict word is `fits`, `opened` or `disabled`, preceded by `fallback (no amd_umc PMU),` on the Genoa / Turin DF set; the interval and default appear only when `auto` read them.
+
+## Raise the amd_df rotation interval
+
+A Milan site (or a Genoa / Turin site on a kernel without `amd_umc` PMUs) that wants DRAM bandwidth under `cpu_counter_mode auto` raises the `amd_df` PMU's rotation interval above the kernel default (1 ms on RHEL), for example to 10 ms.
+The daemon never writes it; as root:
+
+```bash
+D=/sys/bus/event_source/devices/amd_df
+cat "$D/perf_event_mux_interval_ms"
+echo 10 >"$D/perf_event_mux_interval_ms"
+systemctl reload hpcperfstats
+```
+
+- The daemon reads the interval only at begin, so it takes effect at the next start or SIGHUP (`systemctl reload hpcperfstats`); the begin line then ends `opened`.
+- The sysfs value resets at boot. To keep it, write it from a oneshot unit that runs before the daemon, for example `/etc/systemd/system/amd-df-mux.service`:
+
+```ini
+[Unit]
+Description=Raise the amd_df perf rotation interval
+Before=hpcperfstats.service
+ConditionPathExists=/sys/bus/event_source/devices/amd_df
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo 10 >/sys/bus/event_source/devices/amd_df/perf_event_mux_interval_ms'
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable it with `systemctl enable amd-df-mux.service`; a udev rule on the `event_source` subsystem that sets the same attribute works too.
+
+- The interval belongs to the PMU, not to the monitor: every `amd_df` reader on the node (`perf stat`, a user's profiler) rotates at the new interval.
+  A longer interval means fewer rotation interrupts, and each event's time slices get longer, so scaled counts over windows of a few intervals become coarser.
+- The core PMU's interval (`devices/cpu`) is a separate file and a separate `auto` decision ([counter modes](#counter-modes)).
 
 Analysis roofline and memory-bandwidth metrics probe `dram_cas_*` only, so HBM-primary SPR nodes also need the `hbm_cas_*` pairs on the analysis side.
 
@@ -305,6 +371,8 @@ GROUP BY 1 ORDER BY 1;
 
 - A PMU library would give one event namespace across vendors, but it adds a link dependency and programs counters behind the monitor's back; direct perf keeps every event row verified per class.
 - MSR access would reach counters perf does not expose, but it needs raw device access and bypasses kernel multiplexing.
+- Opening an AMD DF set that does not fit its counters would publish rotated estimates at the cost of a 1 ms rotation timer on every cpumask CPU (the default interval); the fit gate publishes `DISABLED` instead unless the site chooses rotation (`full`, or a raised `amd_df` interval under `auto`).
+  Genoa and Turin avoid the trade-off by counting on the `amd_umc` PMUs, whose two events fit each PMU's four counters.
 - Allowlisted peak constants are exact for the listed parts and absent elsewhere; probing or guessing other parts would publish wrong ceilings.
 
 ## Related

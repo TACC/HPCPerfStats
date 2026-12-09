@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "collect.h"
+#include "cpu_counter_mode.h"
 #include "cpuid.h"
 #include "stats.h"
 #include "stats_runtime.h"
@@ -25,6 +26,7 @@ struct stats_type *const stats_type_table[N_TYPES] = {&g_types[0], &g_types[1], 
 const size_t stats_type_nr = N_TYPES;
 
 processor_t processor = PROCESSOR_UNKNOWN;
+enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 int nr_cpus = 1;
 char jobid[80] = "-";
 

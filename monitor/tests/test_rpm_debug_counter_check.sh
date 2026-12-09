@@ -97,14 +97,14 @@ while :; do
     rd=$((rd + 1000000)); hr=$((hr + 1000000)); s1=$((s1 + 1000000 * ${FAKE_SCF1:-0}))
     case $A in
     intel) tr_read=$((tr_read + 2 * 64000000 + 32000000)) ;;
-    amd) tr_read=$((tr_read + 4 * 64000000)) ;;
+    amd) tr_read=$((tr_read + 24 * 64000000)) ;;
     grace) tr_read=$((tr_read + 64000000 + 64000000 * ${FAKE_SCF1:-0})) ;;
     esac ;;
   write)
     wr=$((wr + 1000000))
     case $A in
     intel) tr_write=$((tr_write + 128000000)) ;;
-    amd) tr_write=$((tr_write + 4 * 64000000)) ;;
+    amd) tr_write=$((tr_write + 24 * 64000000)) ;;
     *) tr_write=$((tr_write + 64000000)) ;;
     esac ;;
   dp)
@@ -146,9 +146,9 @@ while :; do
       echo "intel_x86_uncore_imc_spr hbm0 @fast 0 0 $hr 0"
       for s in 0 1; do echo "intel_x86_rapl $s @fast $pkg 0 0 $dram"; done ;;
     amd)
-      # Turin: chan<N> rows split read / write beats; channels 4-11 have no verified code.
-      for n in 0 1 2 3; do echo "amd_x86_uncore_df_turin chan$n @fast -2 $rd $wr"; done
-      for n in 4 5 6 7 8 9 10 11; do echo "amd_x86_uncore_df_turin chan$n @fast -2 -10 -10"; done
+      # Turin: one chan<N> row per amd_umc_<N> (24), read / write CAS split.
+      n=0
+      while [ "$n" -lt 24 ]; do echo "amd_x86_uncore_df_turin chan$n @fast -2 $rd $wr"; n=$((n + 1)); done
       for s in 0 1; do echo "amd_x86_rapl $s @fast 0 $pkg"; done ;;
     grace)
       echo "arm_aarch64_imc scf0 @fast $rd $wr"
@@ -293,7 +293,7 @@ set -e
 [ "${src}" -eq 1 ] || fail "summary with FAILs exit ${src}, want 1: ${sout}"
 grep -q 'overall=FAIL' <<<"${sout}" || fail "summary did not say overall=FAIL: ${sout}"
 
-# --- AMD (Turin): DF chan<N> rows split read / write beats, both PASS; no DRAM RAPL ---
+# --- AMD (Turin): 24 UMC chan<N> rows split read / write CAS, both PASS; no DRAM RAPL ---
 start_writer amd
 accuracy amd-pass
 for c in mem_read mem_write flops_dp flops_sp instructions energy_pkg; do want "${c}" PASS; done

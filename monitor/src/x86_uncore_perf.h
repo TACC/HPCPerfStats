@@ -1,8 +1,9 @@
-/* x86_uncore_perf - Intel IMC / HBM and AMD DF DRAM counters by direct perf_event_open.
+/* x86_uncore_perf - Intel IMC / HBM, AMD UMC and AMD DF DRAM counters by direct perf_event_open.
  *
  * One device row per uncore PMU instance under the perf devices dir: `<prefix><N>` for indexed
- * PMUs (uncore_imc_<N> -> mbox<N> or mdev<N>, uncore_hbm_<N> -> hbm<N>; never a fixed box count)
- * or one row for an exact PMU name (amd_df -> df). Each attach reads the PMU's `type` and
+ * PMUs (uncore_imc_<N> -> mbox<N> or mdev<N>, uncore_hbm_<N> -> hbm<N>, amd_umc_<N> -> chan<N>;
+ * never a fixed box count) or rows of an exact PMU name (amd_df -> chan<N> per DRAM channel).
+ * Each attach reads the PMU's `type` and
  * `cpumask` and opens one counting fd per (event, cpumask CPU): an uncore cpumask names one CPU
  * per socket or die, and the row's value is the sum over them. An event resolves from sysfs
  * `events/<name>` first, else from its verified raw `event` / `umask` terms; every term is placed
@@ -35,13 +36,15 @@ struct stats_type;
   X(pmu_enabled_time, "E,W=64,U=ns", ""), X(pmu_running_time, "E,W=64,U=ns", "")
 
 /** One counted event: sysfs events/<sysfs_name> first, else the raw terms placed by
- * format/event and format/umask. Several events may add to one key. */
+ * format/event, format/umask (when umask is nonzero) and format/rdwrmask (when rdwrmask is
+ * nonzero; amd_umc read 1 / write 2). Several events may add to one key. */
 struct x86_uncore_event {
   int key; /* index into the profile's keys */
   const char *sysfs_name;
   uint64_t event;
   uint64_t umask;
   int row; /* rows-split classes: the row (DRAM channel) it feeds; events sorted by row */
+  uint64_t rdwrmask;
 };
 
 /** One kind of uncore PMU. indexed: every `<pmu><N>` is the row `<dev><N>`; else the PMU named
@@ -58,13 +61,16 @@ struct x86_uncore_class {
 };
 
 /** What one collector reads. A key no event of a row's class feeds emits NOT_PRESENT on that
- * row, or NOT_BUILT when its bit is in not_built (no verified encoding in this monitor). */
+ * row, or NOT_BUILT when its bit is in not_built (no verified encoding in this monitor).
+ * n_counters: hardware counters of one PMU instance (the kernel's amd_uncore count), the bound
+ * of the AMD fit gate (amd_uncore_fit); 0 = unknown (Intel), no gate. */
 struct x86_uncore_profile {
   const char *const *keys;
   int n_keys;
   unsigned int not_built;
   const struct x86_uncore_class *classes;
   int n_classes;
+  int n_counters;
 };
 
 struct x86_uncore_counter {
@@ -93,6 +99,9 @@ struct x86_uncore_perf {
   const char *devices_dir;
   const char *cpu_dir;  /* for the socket count */
   perf_open_fn open_fn; /* NULL: perf_open_cpu */
+  long long tick_ns;    /* timer tick for perf_read_mux: 0 = clock_getres (tests inject one) */
+  int disabled;         /* set before begin: every key emits DISABLED and no fd opens */
+  char fit_note[192];   /* set before begin: the fit verdict the begin line appends; "" = none */
   struct x86_uncore_dev dev[X86_UNCORE_MAX_DEVS];
   int n;
   int n_open;                                       /* fds open after the last attach */
@@ -111,6 +120,7 @@ extern const struct x86_uncore_profile x86_uncore_profile_imc_gnr; /* GNR and SR
 extern const struct x86_uncore_profile x86_uncore_profile_df_zen2;
 extern const struct x86_uncore_profile x86_uncore_profile_df_zen3;
 extern const struct x86_uncore_profile x86_uncore_profile_df_zen5; /* Zen4 and Zen5 */
+extern const struct x86_uncore_profile x86_uncore_profile_umc;     /* Zen4 and Zen5 */
 
 /** CPUs of a sysfs cpulist ("0", "0,64", "0-3,8") into @p cpus. @return the count, -1 when
  * unparsable, empty or longer than @p cap. */
@@ -126,6 +136,9 @@ int x86_uncore_perf_place_term(const char *pmu_dir, const char *term, uint64_t v
  * else the raw terms. @return 0, -1 when neither resolves. */
 int x86_uncore_perf_event_attr(const char *pmu_dir, uint32_t type,
                                const struct x86_uncore_event *ev, struct perf_event_attr *attr);
+
+/** 1 when a PMU of one of @p p's classes exists under @p u's devices dir, else 0. */
+int x86_uncore_perf_present(const struct x86_uncore_perf *u, const struct x86_uncore_profile *p);
 
 /** Distinct physical_package_id values under @p cpu_dir (cpu<N>/topology/); 0 when unknown. */
 int x86_uncore_perf_count_packages(const char *cpu_dir);
@@ -148,7 +161,8 @@ void x86_uncore_perf_close(struct x86_uncore_perf *u);
 void x86_uncore_perf_end(struct x86_uncore_perf *u);
 
 /** Collector begin: disables @p type when @p cpu_matches is 0 or no PMU of the profile exists,
- * else attaches. @return 0, -1 when disabled. */
+ * else attaches and logs one INFO line (rows, open fds, then fit_note when set).
+ * @return 0, -1 when disabled. */
 int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches);
 
 /** Collector collect: read, then publish. */

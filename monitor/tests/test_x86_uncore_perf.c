@@ -202,6 +202,50 @@ static void test_place_term_multi_range(void)
   printf("test_place_term_multi_range passed\n");
 }
 
+static void test_umc_terms(void)
+{
+  const struct x86_uncore_event rd = {1, NULL, 0x0a, 0, 0, 1};
+  const struct x86_uncore_event wr = {2, NULL, 0x0a, 0, 0, 2};
+  const struct x86_uncore_event with_umask = {1, NULL, 0x0a, 0x38, 0, 1};
+  struct perf_event_attr a;
+  char pmu_dir[700];
+
+  tree_init();
+  add_file("amd_umc_3", "type", "103\n");
+  add_file("amd_umc_3", "format/event", "config:0-7\n");
+  add_file("amd_umc_3", "format/rdwrmask", "config:8-9\n");
+  snprintf(pmu_dir, sizeof(pmu_dir), "%s/amd_umc_3", g_devs);
+  /* No umask term on amd_umc: a zero umask is not placed, rdwrmask lands in config 8-9. */
+  assert(x86_uncore_perf_event_attr(pmu_dir, 103, &rd, &a) == 0 && a.config == 0x10a);
+  assert(a.type == 103 && !a.pinned);
+  assert(x86_uncore_perf_event_attr(pmu_dir, 103, &wr, &a) == 0 && a.config == 0x20a);
+  /* A set umask the PMU has no term for does not resolve (never a silently wrong count). */
+  assert(x86_uncore_perf_event_attr(pmu_dir, 103, &with_umask, &a) == -1);
+  add_file("amd_umc_3", "format/rdwrmask", "config:8\n");
+  assert(x86_uncore_perf_event_attr(pmu_dir, 103, &wr, &a) == -1);
+  fake_sysfs_rm(g_root);
+  printf("test_umc_terms passed\n");
+}
+
+static void test_present(void)
+{
+  struct x86_uncore_perf u;
+
+  tree_init();
+  u = make_reader(&x86_uncore_profile_umc);
+  assert(x86_uncore_perf_present(&u, &x86_uncore_profile_umc) == 0);
+  add_pmu("amd_df", "11", "0\n");
+  add_pmu("amd_umc_", "12", "0\n");
+  assert(x86_uncore_perf_present(&u, &x86_uncore_profile_umc) == 0);
+  assert(x86_uncore_perf_present(&u, &x86_uncore_profile_df_zen5) == 1);
+  add_pmu("amd_umc_7", "13", "0\n");
+  assert(x86_uncore_perf_present(&u, &x86_uncore_profile_umc) == 1);
+  assert(x86_uncore_perf_present(NULL, &x86_uncore_profile_umc) == 0);
+  assert(x86_uncore_perf_present(&u, NULL) == 0);
+  fake_sysfs_rm(g_root);
+  printf("test_present passed\n");
+}
+
 static void test_discovery_by_prefix(void)
 {
   struct x86_uncore_perf u;
@@ -456,7 +500,7 @@ static void test_df_zen4_read_plus_write_beats(void)
   add_cpu(0, 0);
   add_cpu(64, 1);
   u = make_reader(&x86_uncore_profile_df_zen5);
-  /* Genoa / Turin: 12 channel rows, each with read and write codes. */
+  /* The Genoa / Turin set without amd_umc PMUs: 12 channel rows, each with read and write codes. */
   assert(x86_uncore_perf_attach(&u) == 12 && strcmp(u.dev[0].name, "chan0") == 0);
   assert(u.packages == 2 && u.n_open == 48);
   for (i = 0; i < g_fake_perf_n; i++)
@@ -484,7 +528,7 @@ static void test_df_zen4_read_plus_write_beats(void)
 
 static void test_df_zen5_twelve_channels(void)
 {
-  /* The Turin chan11 read event 0x2df puts bits 8-9 in config 32-37 and umask 0xffe bits 8-11
+  /* Zen5 fallback set. The Turin chan11 read event 0x2df puts bits 8-9 in config 32-37 and umask 0xffe bits 8-11
    * in config 24-27 (amd_df format on c573-002). */
   const uint64_t rd11 = 0xdf | (0xfeULL << 8) | (0xfULL << 24) | (0x2ULL << 32);
   const uint64_t wr4 = 0x1f | (0xffULL << 8) | (0xfULL << 24) | (0x1ULL << 32);
@@ -674,6 +718,7 @@ static void test_profiles_match_schema(void)
   assert_keys_in_schema(&x86_uncore_profile_df_zen2, df_schema);
   assert_keys_in_schema(&x86_uncore_profile_df_zen3, df_schema);
   assert_keys_in_schema(&x86_uncore_profile_df_zen5, df_schema);
+  assert_keys_in_schema(&x86_uncore_profile_umc, df_schema);
   printf("test_profiles_match_schema passed\n");
 }
 
@@ -681,6 +726,8 @@ int main(void)
 {
   test_parse_cpulist();
   test_place_term_multi_range();
+  test_umc_terms();
+  test_present();
   test_discovery_by_prefix();
   test_never_pinned_scaled_format();
   test_sysfs_named_before_raw();

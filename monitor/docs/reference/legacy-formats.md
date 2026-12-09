@@ -167,6 +167,18 @@ The consumer takes Intel FLOPs from `fp_ops_retired` when it has positive sample
 In `reduced` (banner `fit` in older archives) the Intel `fp_arith_inst_retired_*` keys and Turin `amd_fp_dp_ops` carry `-12` (`DISABLED`); archives without `$cpu_counter_mode` hold real counts there.
 The consumer reports the FP64 / FP32 precision metrics of a job with any `reduced` host as not collected, and never interpolates `-12` samples.
 
+### AMD DRAM rows: amd_umc and the fit gate
+
+| Type                                 | Older archives                                                       | Current                                                                                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `amd_x86_uncore_df_genoa` / `_turin` | 12 `chan<N>` DRAM channel rows of `amd_df` (read / write data beats) | one `chan<N>` row per `amd_umc_<N>` PMU (read / write CAS): 24 on Turin, 12 on el8 Genoa; the 12 `amd_df` rows only on a kernel without `amd_umc` |
+| `amd_x86_uncore_df_milan`            | DF beats in every `cpu_counter_mode` (rotated by the kernel)         | `-12` (`DISABLED`) on every key of every row unless `cpu_counter_mode full`, or `auto` with a raised `amd_df` interval, opens the set             |
+
+- Key and type names are unchanged; `chan<N>` on the `amd_umc` rows is the kernel's UMC index, not a DRAM channel number.
+- UMC CAS x 64 B read about 1% above the DF beats x 64 B of the same load (Turin c571-002 1.011 / 1.007, Genoa c318-005 1.013), within accuracy; consumers sum every `chan<N>` row with no fixed row count.
+- A Milan archive whose DF keys are all `-12` means memory bandwidth was not measured by configuration ([x86 counters](../explanation/x86-counters-and-roofline.md#raise-the-amd_df-rotation-interval)); older archives hold rotated estimates there.
+- Deploy the consumer that reads `-12` on these types before the monitor.
+
 ### Zen3 / Zen4 FP32 summary line
 
 Zen3 and Zen4 have no double-precision event, so `amd_fp_dp_ops` is never measured on them.

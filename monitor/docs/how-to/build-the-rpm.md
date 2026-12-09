@@ -95,6 +95,11 @@ The aarch64 RPM installs the conf with `cpu_counter_mode full`, so Grace nodes k
 On aarch64 a removed line or `auto` runs `reduced` at the stock interval; only that explicit `full` line keeps the nine events.
 A site that wants the FLOP keys withheld while another program holds the counters (GB200 nodes with `nvidia-powerd`, for example) sets `cpu_counter_mode reduced` in its site conf.
 
+On AMD the mode also decides the DRAM counters (`amd_x86_uncore_df_*`).
+Rome and Genoa / Turin (on the `amd_umc` PMUs) fit their counters and open in every mode.
+Milan's DF set, and the Genoa / Turin DF set on a kernel without `amd_umc` PMUs, does not fit: it opens in `full`, and in `auto` only when the site raised `amd_df`'s own `perf_event_mux_interval_ms` above the kernel default; otherwise every key of the type emits `-12` (`DISABLED`).
+`auto` reads the `amd_df` interval apart from the core PMU's, so the two can resolve differently; [x86 counters](../explanation/x86-counters-and-roofline.md#raise-the-amd_df-rotation-interval) shows how to raise it.
+
 Rotation at the 1 ms default interval costs 0.4-1.6 cores of interrupt time per x86 node (`src/hpcperfstats.conf`).
 The journal line `x86_core_perf: cpu_counter_mode=...` (Grace: `arm_core_perf: cpu_counter_mode=...`) at startup shows the resolved mode, the interval and whether the events fit; [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes) lists the events per mode and explains the contention WARN.
 

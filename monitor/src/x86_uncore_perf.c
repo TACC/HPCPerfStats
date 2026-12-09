@@ -1,4 +1,4 @@
-/* x86_uncore_perf - Intel IMC / HBM and AMD DF DRAM counters by direct perf (see the header).
+/* x86_uncore_perf - Intel IMC / HBM, AMD UMC and AMD DF DRAM counters by direct perf (header).
  * x86 hardware builds only; portable C, so it unit-tests on every host. */
 #include <dirent.h>
 #include <errno.h>
@@ -29,14 +29,14 @@ static const char *const skx_keys[] = {"dram_cas_reads", "dram_cas_writes", "dra
 static const char *const spr_keys[] = {"dram_cas_reads", "dram_cas_writes", "hbm_cas_reads",
                                        "hbm_cas_writes"};
 
-static const struct x86_uncore_event skx_cas[] = {{0, "cas_count_read", 0x04, 0x03, 0},
-                                                  {1, "cas_count_write", 0x04, 0x0c, 0}};
-static const struct x86_uncore_event icx_cas[] = {{0, "cas_count_read", 0x04, 0x0f, 0},
-                                                  {1, "cas_count_write", 0x04, 0x30, 0}};
-static const struct x86_uncore_event spr_cas[] = {{0, "cas_count_read", 0x05, 0xcf, 0},
-                                                  {1, "cas_count_write", 0x05, 0xf0, 0}};
-static const struct x86_uncore_event spr_hbm_cas[] = {{2, "cas_count_read", 0x05, 0xcf, 0},
-                                                      {3, "cas_count_write", 0x05, 0xf0, 0}};
+static const struct x86_uncore_event skx_cas[] = {{0, "cas_count_read", 0x04, 0x03, 0, 0},
+                                                  {1, "cas_count_write", 0x04, 0x0c, 0, 0}};
+static const struct x86_uncore_event icx_cas[] = {{0, "cas_count_read", 0x04, 0x0f, 0, 0},
+                                                  {1, "cas_count_write", 0x04, 0x30, 0, 0}};
+static const struct x86_uncore_event spr_cas[] = {{0, "cas_count_read", 0x05, 0xcf, 0, 0},
+                                                  {1, "cas_count_write", 0x05, 0xf0, 0, 0}};
+static const struct x86_uncore_event spr_hbm_cas[] = {{2, "cas_count_read", 0x05, 0xcf, 0, 0},
+                                                      {3, "cas_count_write", 0x05, 0xf0, 0, 0}};
 
 static const struct x86_uncore_class skx_classes[] = {
     {"uncore_imc_", 1, "mbox", skx_cas, ARRAY_LEN(skx_cas), 0}};
@@ -50,57 +50,58 @@ static const struct x86_uncore_class gnr_classes[] = {
     {"uncore_imc_", 1, "mbox", spr_cas, ARRAY_LEN(spr_cas), 0}};
 
 const struct x86_uncore_profile x86_uncore_profile_imc_skx = {
-    skx_keys, ARRAY_LEN(skx_keys), (1U << 2) | (1U << 3), skx_classes, ARRAY_LEN(skx_classes)};
-const struct x86_uncore_profile x86_uncore_profile_imc_icx = {imc_keys, ARRAY_LEN(imc_keys), 0,
-                                                              icx_classes, ARRAY_LEN(icx_classes)};
-const struct x86_uncore_profile x86_uncore_profile_imc_spr = {spr_keys, ARRAY_LEN(spr_keys), 0,
-                                                              spr_classes, ARRAY_LEN(spr_classes)};
-const struct x86_uncore_profile x86_uncore_profile_imc_gnr = {imc_keys, ARRAY_LEN(imc_keys), 0,
-                                                              gnr_classes, ARRAY_LEN(gnr_classes)};
+    skx_keys, ARRAY_LEN(skx_keys), (1U << 2) | (1U << 3), skx_classes, ARRAY_LEN(skx_classes), 0};
+const struct x86_uncore_profile x86_uncore_profile_imc_icx = {
+    imc_keys, ARRAY_LEN(imc_keys), 0, icx_classes, ARRAY_LEN(icx_classes), 0};
+const struct x86_uncore_profile x86_uncore_profile_imc_spr = {
+    spr_keys, ARRAY_LEN(spr_keys), 0, spr_classes, ARRAY_LEN(spr_classes), 0};
+const struct x86_uncore_profile x86_uncore_profile_imc_gnr = {
+    imc_keys, ARRAY_LEN(imc_keys), 0, gnr_classes, ARRAY_LEN(gnr_classes), 0};
 
 /* AMD DF DRAM data beats (64 bytes each), one row per DRAM channel, summed over the amd_df
  * cpumask CPUs. Zen2 / Zen3: event 0x07 + 0x40 x N, umask 0x38 (perf
  * dram_channel_data_controller_N), one combined read + write count (dram_data_beats); Milan
  * channels 0-7 verified, Rome channels 0-1 only. Zen4 / Zen5: read beats event 0x1f + 0x40 x N
- * umask 0xffe and write beats umask 0xfff (dram_read_beats / dram_write_beats), one profile for
- * Genoa and Turin. Turin channels 0-11 verified (c573-002: the 12 channels sum to 0.986 of a read
- * load's bytes); Genoa shares the encoding and its 12 DDR5 channels. */
+ * umask 0xffe and write beats umask 0xfff (dram_read_beats / dram_write_beats), the Genoa and
+ * Turin set when the kernel has no amd_umc PMU. Turin channels 0-11 verified (c573-002: the 12
+ * channels sum to 0.986 of a read load's bytes); Genoa shares the encoding and its 12 DDR5
+ * channels. n_counters is the kernel's amd_df counter count. */
 static const char *const df_keys[] = {"dram_data_beats", "dram_read_beats", "dram_write_beats"};
 
 static const struct x86_uncore_event df_zen3_beats[] = {
-    {0, "dram_channel_data_controller_0", 0x07, 0x38, 0},
-    {0, "dram_channel_data_controller_1", 0x47, 0x38, 1},
-    {0, "dram_channel_data_controller_2", 0x87, 0x38, 2},
-    {0, "dram_channel_data_controller_3", 0xc7, 0x38, 3},
-    {0, "dram_channel_data_controller_4", 0x107, 0x38, 4},
-    {0, "dram_channel_data_controller_5", 0x147, 0x38, 5},
-    {0, "dram_channel_data_controller_6", 0x187, 0x38, 6},
-    {0, "dram_channel_data_controller_7", 0x1c7, 0x38, 7}};
+    {0, "dram_channel_data_controller_0", 0x07, 0x38, 0, 0},
+    {0, "dram_channel_data_controller_1", 0x47, 0x38, 1, 0},
+    {0, "dram_channel_data_controller_2", 0x87, 0x38, 2, 0},
+    {0, "dram_channel_data_controller_3", 0xc7, 0x38, 3, 0},
+    {0, "dram_channel_data_controller_4", 0x107, 0x38, 4, 0},
+    {0, "dram_channel_data_controller_5", 0x147, 0x38, 5, 0},
+    {0, "dram_channel_data_controller_6", 0x187, 0x38, 6, 0},
+    {0, "dram_channel_data_controller_7", 0x1c7, 0x38, 7, 0}};
 static const struct x86_uncore_event df_zen5_beats[] = {
-    {1, "local_or_remote_socket_read_data_beats_dram_0", 0x1f, 0xffe, 0},
-    {2, "local_or_remote_socket_write_data_beats_dram_0", 0x1f, 0xfff, 0},
-    {1, "local_or_remote_socket_read_data_beats_dram_1", 0x5f, 0xffe, 1},
-    {2, "local_or_remote_socket_write_data_beats_dram_1", 0x5f, 0xfff, 1},
-    {1, "local_or_remote_socket_read_data_beats_dram_2", 0x9f, 0xffe, 2},
-    {2, "local_or_remote_socket_write_data_beats_dram_2", 0x9f, 0xfff, 2},
-    {1, "local_or_remote_socket_read_data_beats_dram_3", 0xdf, 0xffe, 3},
-    {2, "local_or_remote_socket_write_data_beats_dram_3", 0xdf, 0xfff, 3},
-    {1, "local_or_remote_socket_read_data_beats_dram_4", 0x11f, 0xffe, 4},
-    {2, "local_or_remote_socket_write_data_beats_dram_4", 0x11f, 0xfff, 4},
-    {1, "local_or_remote_socket_read_data_beats_dram_5", 0x15f, 0xffe, 5},
-    {2, "local_or_remote_socket_write_data_beats_dram_5", 0x15f, 0xfff, 5},
-    {1, "local_or_remote_socket_read_data_beats_dram_6", 0x19f, 0xffe, 6},
-    {2, "local_or_remote_socket_write_data_beats_dram_6", 0x19f, 0xfff, 6},
-    {1, "local_or_remote_socket_read_data_beats_dram_7", 0x1df, 0xffe, 7},
-    {2, "local_or_remote_socket_write_data_beats_dram_7", 0x1df, 0xfff, 7},
-    {1, "local_or_remote_socket_read_data_beats_dram_8", 0x21f, 0xffe, 8},
-    {2, "local_or_remote_socket_write_data_beats_dram_8", 0x21f, 0xfff, 8},
-    {1, "local_or_remote_socket_read_data_beats_dram_9", 0x25f, 0xffe, 9},
-    {2, "local_or_remote_socket_write_data_beats_dram_9", 0x25f, 0xfff, 9},
-    {1, "local_or_remote_socket_read_data_beats_dram_10", 0x29f, 0xffe, 10},
-    {2, "local_or_remote_socket_write_data_beats_dram_10", 0x29f, 0xfff, 10},
-    {1, "local_or_remote_socket_read_data_beats_dram_11", 0x2df, 0xffe, 11},
-    {2, "local_or_remote_socket_write_data_beats_dram_11", 0x2df, 0xfff, 11}};
+    {1, "local_or_remote_socket_read_data_beats_dram_0", 0x1f, 0xffe, 0, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_0", 0x1f, 0xfff, 0, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_1", 0x5f, 0xffe, 1, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_1", 0x5f, 0xfff, 1, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_2", 0x9f, 0xffe, 2, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_2", 0x9f, 0xfff, 2, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_3", 0xdf, 0xffe, 3, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_3", 0xdf, 0xfff, 3, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_4", 0x11f, 0xffe, 4, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_4", 0x11f, 0xfff, 4, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_5", 0x15f, 0xffe, 5, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_5", 0x15f, 0xfff, 5, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_6", 0x19f, 0xffe, 6, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_6", 0x19f, 0xfff, 6, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_7", 0x1df, 0xffe, 7, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_7", 0x1df, 0xfff, 7, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_8", 0x21f, 0xffe, 8, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_8", 0x21f, 0xfff, 8, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_9", 0x25f, 0xffe, 9, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_9", 0x25f, 0xfff, 9, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_10", 0x29f, 0xffe, 10, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_10", 0x29f, 0xfff, 10, 0},
+    {1, "local_or_remote_socket_read_data_beats_dram_11", 0x2df, 0xffe, 11, 0},
+    {2, "local_or_remote_socket_write_data_beats_dram_11", 0x2df, 0xfff, 11, 0}};
 
 static const struct x86_uncore_class df_zen2_classes[] = {
     {"amd_df", 0, "chan", df_zen3_beats, 2, 8}};
@@ -110,11 +111,24 @@ static const struct x86_uncore_class df_zen5_classes[] = {
     {"amd_df", 0, "chan", df_zen5_beats, ARRAY_LEN(df_zen5_beats), 12}};
 
 const struct x86_uncore_profile x86_uncore_profile_df_zen2 = {
-    df_keys, ARRAY_LEN(df_keys), 0, df_zen2_classes, ARRAY_LEN(df_zen2_classes)};
+    df_keys, ARRAY_LEN(df_keys), 0, df_zen2_classes, ARRAY_LEN(df_zen2_classes), 4};
 const struct x86_uncore_profile x86_uncore_profile_df_zen3 = {
-    df_keys, ARRAY_LEN(df_keys), 0, df_zen3_classes, ARRAY_LEN(df_zen3_classes)};
+    df_keys, ARRAY_LEN(df_keys), 0, df_zen3_classes, ARRAY_LEN(df_zen3_classes), 4};
 const struct x86_uncore_profile x86_uncore_profile_df_zen5 = {
-    df_keys, ARRAY_LEN(df_keys), 0, df_zen5_classes, ARRAY_LEN(df_zen5_classes)};
+    df_keys, ARRAY_LEN(df_keys), 0, df_zen5_classes, ARRAY_LEN(df_zen5_classes), 16};
+
+/* AMD Zen4 / Zen5 memory controllers: DRAM CAS commands (64 bytes each) on every amd_umc_<N> PMU,
+ * one chan<N> row per PMU with N the kernel's UMC index (not a physical channel number), summed
+ * over its cpumask CPUs. Event 0x0a with rdwrmask 1 (read) / 2 (write) is perf's
+ * umc_cas_cmd.rd / .wr; the PMU has no umask term and no sysfs events. Checked against the DF
+ * beats of a read + write load: Turin c571-002 24 UMCs 1.011 / 1.007, Genoa c318-005 12 UMCs
+ * 1.013 / 1.013. n_counters is the kernel's per-PMU amd_umc counter count. */
+static const struct x86_uncore_event umc_cas[] = {{1, NULL, 0x0a, 0, 0, 1},
+                                                  {2, NULL, 0x0a, 0, 0, 2}};
+static const struct x86_uncore_class umc_classes[] = {
+    {"amd_umc_", 1, "chan", umc_cas, ARRAY_LEN(umc_cas), 0}};
+const struct x86_uncore_profile x86_uncore_profile_umc = {df_keys,     ARRAY_LEN(df_keys),     0,
+                                                          umc_classes, ARRAY_LEN(umc_classes), 4};
 
 /* Reads a small sysfs file into @p buf (NUL-terminated); -1 when missing or empty. */
 static int read_small_file(const char *path, char *buf, size_t cap)
@@ -269,7 +283,9 @@ int x86_uncore_perf_event_attr(const char *pmu_dir, uint32_t type,
     return 0;
   perf_attr_raw(attr, type, 0);
   return (x86_uncore_perf_place_term(pmu_dir, "event", ev->event, attr) == 0 &&
-          x86_uncore_perf_place_term(pmu_dir, "umask", ev->umask, attr) == 0)
+          (ev->umask == 0 || x86_uncore_perf_place_term(pmu_dir, "umask", ev->umask, attr) == 0) &&
+          (ev->rdwrmask == 0 ||
+           x86_uncore_perf_place_term(pmu_dir, "rdwrmask", ev->rdwrmask, attr) == 0))
              ? 0
              : -1;
 }
@@ -422,8 +438,8 @@ static void setup_dev(struct x86_uncore_perf *u, struct x86_uncore_dev *d, int c
     else
       snprintf(d->name, sizeof(d->name), "%s", cls->dev);
   }
-  if (d->n_ev == 0)
-    return; /* no verified event for this row: its keys emit NOT_BUILT */
+  if (d->n_ev == 0 || u->disabled)
+    return; /* no verified event (keys emit NOT_BUILT), or the set is DISABLED: no fd */
   snprintf(pmu_dir, sizeof(pmu_dir), "%s/%s", u->devices_dir, pmu);
   snprintf(path, sizeof(path), "%s/cpumask", pmu_dir);
   if (perf_pmu_type(pmu_dir, &type) == 0 && read_small_file(path, mask, sizeof(mask)) == 0)
@@ -468,22 +484,39 @@ static int discover(const struct x86_uncore_perf *u, const struct x86_uncore_cla
   return n;
 }
 
-/* Rows whose cpumask names fewer CPUs than the node has sockets count those sockets only (an
- * el8 kernel counts amd_df on socket 0 whatever CPU is named); logged once per PMU kind. */
+int x86_uncore_perf_present(const struct x86_uncore_perf *u, const struct x86_uncore_profile *p)
+{
+  int idx[1], ci;
+
+  for (ci = 0; u != NULL && u->devices_dir != NULL && p != NULL && ci < p->n_classes; ci++)
+    if (discover(u, &p->classes[ci], idx, 1) > 0)
+      return 1;
+  return 0;
+}
+
+/* A PMU kind whose rows' cpumasks together name fewer CPUs than the node has sockets counts those
+ * sockets only (an el8 kernel puts amd_df and every amd_umc_<N> on CPU 0); logged once per kind.
+ * The union counts, so the Turin amd_umc_<N> PMUs on CPU 0 or 64 cover both sockets. */
 static void log_socket_coverage(const struct x86_uncore_perf *u)
 {
-  int i;
-  const struct x86_uncore_class *logged = NULL;
+  int ci, i, c, k;
 
-  for (i = 0; i < u->n; i++) {
-    const struct x86_uncore_dev *d = &u->dev[i];
+  for (ci = 0; ci < u->profile->n_classes && ci < X86_UNCORE_MAX_CLASSES; ci++) {
+    const struct x86_uncore_class *cls = &u->profile->classes[ci];
+    int seen[X86_UNCORE_MAX_PACKAGES], n_seen = 0;
 
-    if (d->cls == logged || d->n_cpus == 0 || d->n_cpus >= u->packages)
+    for (i = 0; i < u->n; i++)
+      for (c = 0; u->dev[i].cls == cls && c < u->dev[i].n_cpus; c++) {
+        for (k = 0; k < n_seen && seen[k] != u->dev[i].cpus[c]; k++)
+          ;
+        if (k == n_seen && n_seen < X86_UNCORE_MAX_PACKAGES)
+          seen[n_seen++] = u->dev[i].cpus[c];
+      }
+    if (n_seen == 0 || n_seen >= u->packages)
       continue;
-    logged = d->cls;
     monitor_log_warn("x86_uncore: %s%s cpumask names %d CPU(s) on a %d-socket node; its rows "
                      "count only those sockets\n",
-                     d->cls->pmu, d->cls->indexed ? "<N>" : "", d->n_cpus, u->packages);
+                     cls->pmu, cls->indexed ? "<N>" : "", n_seen, u->packages);
   }
 }
 
@@ -627,22 +660,22 @@ void x86_uncore_perf_publish(const struct x86_uncore_perf *u, struct stats_type 
     const struct x86_uncore_dev *d = &u->dev[i];
     unsigned int fed = fed_keys(d->ev, d->n_ev);
     unsigned int not_built = u->profile->not_built | fed_keys(d->cls->events, d->cls->n_events);
+    enum stats_sentinel times = u->disabled ? STATS_SENTINEL_DISABLED : d->time_status;
     struct stats *s = get_current_stats(type, d->name);
 
     if (s == NULL)
       continue;
     for (k = 0; k < u->profile->n_keys; k++) {
-      const char *key = u->profile->keys[k];
+      enum stats_sentinel st = d->status[k];
 
-      if (!(fed & (1U << k)))
-        stats_set_missing(s, key,
-                          (not_built & (1U << k)) ? STATS_SENTINEL_NOT_BUILT
-                                                  : STATS_SENTINEL_NOT_PRESENT);
-      else
-        publish_value(s, key, d->life[k] & X86_UNCORE_W48_MASK, d->status[k]);
+      if (u->disabled)
+        st = STATS_SENTINEL_DISABLED;
+      else if (!(fed & (1U << k)))
+        st = (not_built & (1U << k)) ? STATS_SENTINEL_NOT_BUILT : STATS_SENTINEL_NOT_PRESENT;
+      publish_value(s, u->profile->keys[k], d->life[k] & X86_UNCORE_W48_MASK, st);
     }
-    publish_value(s, "pmu_enabled_time", d->life_enabled_ns, d->time_status);
-    publish_value(s, "pmu_running_time", d->life_running_ns, d->time_status);
+    publish_value(s, "pmu_enabled_time", d->life_enabled_ns, times);
+    publish_value(s, "pmu_running_time", d->life_running_ns, times);
   }
 }
 
@@ -657,8 +690,8 @@ int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, in
     monitor_log_error("%s: no uncore PMU of this processor under %s; disabling type\n",
                       type->st_name, u->devices_dir);
   } else {
-    monitor_log_info("%s: %d row(s), %d counter fd(s) open via direct perf\n", type->st_name, u->n,
-                     u->n_open);
+    monitor_log_info("%s: %d row(s), %d counter fd(s) open via direct perf%s%s\n", type->st_name,
+                     u->n, u->n_open, u->fit_note[0] != '\0' ? "; " : "", u->fit_note);
     return 0;
   }
   type->st_enabled = 0;

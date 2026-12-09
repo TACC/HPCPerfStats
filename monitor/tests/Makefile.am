@@ -44,6 +44,7 @@ check_PROGRAMS += test_nvidia_gpu_nvml_convert test_nvidia_gpu_nvml
 check_PROGRAMS += test_cpu_counter_arm_util test_cpu_counter_arm_publish \
 	test_perf_util test_perf_util_contention test_perf_util_holders test_arm_core_perf \
 	test_cpu_counter_x86_publish test_x86_core_perf test_x86_core_perf_bridge test_x86_uncore_perf \
+	test_x86_uncore_fit \
 	test_x86_rapl test_arm_power_hwmon test_arm_power_socket
 check_PROGRAMS += test_monitor_cli test_ring_buffer test_stats_buffer_collect test_stats_buffer_debug_shm test_debug_shm_emit_golden test_debug_shm_schema_mirror test_monitor_timing test_monitor_daemon_write_hdr
 check_PROGRAMS += test_monitor_jobid_watch
@@ -324,6 +325,17 @@ test_x86_uncore_perf_SOURCES = \
 	$(top_srcdir)/src/x86_uncore_perf.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/monitor_log.c
+
+# The AMD uncore fit gate (amd_uncore_fit) on a fake sysfs; the test records the setters and the
+# log itself.
+test_x86_uncore_fit_SOURCES = \
+	test_x86_uncore_fit.c \
+	test_fake_perf.c \
+	test_fake_perf.h \
+	$(top_srcdir)/src/amd_x86_uncore_df.c \
+	$(top_srcdir)/src/amd_processor.c \
+	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/perf_util.c
 
 test_x86_rapl_SOURCES = \
 	test_x86_rapl.c \
@@ -1404,6 +1416,7 @@ test_cpu_counter_x86_publish_LDADD = $(LDADD)
 test_x86_core_perf_LDADD = $(LDADD)
 test_x86_core_perf_bridge_LDADD = $(LDADD)
 test_x86_uncore_perf_LDADD = $(LDADD)
+test_x86_uncore_fit_LDADD = $(LDADD)
 test_x86_rapl_LDADD = $(LDADD) -lm
 test_arm_power_hwmon_LDADD = $(LDADD)
 test_arm_power_socket_LDADD = $(LDADD)

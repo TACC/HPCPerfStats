@@ -4,8 +4,9 @@
 #
 #   scripts/campaign_verify_node.sh ls6|stampede3|vista|gb200      (root, any cwd)
 #
-#   ls6        Lonestar6: Genoa (lscpu "EPYC 9xxx") adds the DF channel step and needs the
-#              Genoa DF commit.
+#   ls6        Lonestar6: Genoa (lscpu "EPYC 9xxx") adds the DRAM step (perf on every
+#              amd_umc_<N> PMU, or the amd_df channels without one) and needs the Genoa
+#              amd_umc commit.
 #   stampede3  Stampede3 (SKX, ICX, SPR, PVC, H100, Turin).
 #   vista      Vista Grace nodes (no fleet build: every fleet marker is removed).
 #   gb200      Horizon GB200: needs the CC 10.0 peak row, then a short verify (standalone checks
@@ -81,14 +82,49 @@ broker_guard() {
 }
 
 df_run() {
-  echo "== 2a. DF channels 0-11 under socket-0 read load"
+  echo "== 2a. DRAM read / write under socket-0 read load"
   lscpu | grep -E '^(Model name|Socket|NUMA node)' | cut -c1-90
-  echo "cpumask $(cat "$A/cpumask")"
-  cat "$A/format/event" "$A/format/umask"
   C=$(lscpu -p=CPU,SOCKET | awk -F, '!/^#/ && $2==0 {print $1}' \
     | paste -sd, -)
   N=$(echo "$C" | tr ',' '\n' | wc -l)
   echo "socket0 cpus=$N"
+  set -- "$PMU"/amd_umc_*
+  if test -e "$1"; then
+    umc_oracle "$@"
+  else
+    df_oracle
+  fi
+  DRC=0
+}
+
+# perf stat -a of the event list $E around the socket-0 read load; $1 is the output filter.
+load_stat() {
+  # shellcheck disable=SC2086  # E is a word list of -e options
+  perf stat -a -x, $E -- taskset -c "$C" \
+    ./scripts/canary_gemm_load.sh run --kernel read --mib 8192 \
+    --threads "$N" --seconds 20 2>&1 \
+    | grep -E "$1|total_bytes" | cut -c1-120
+}
+
+# The daemon's Genoa / Turin source: CAS on every amd_umc_<N> PMU (64 B each).
+umc_oracle() {
+  echo "amd_umc PMUs $#, cpumask $(cat "$1/cpumask")"
+  cat "$1/format/event" "$1/format/rdwrmask"
+  for R in 1 2; do
+    E=""
+    for P in "$@"; do
+      E="$E -e ${P##*/}/event=0xa,rdwrmask=$R/"
+    done
+    echo "== rdwrmask $R (1 read CAS, 2 write CAS)"
+    load_stat amd_umc
+  done
+}
+
+# No amd_umc PMU: the daemon's amd_df fallback set, DF channels 0-11.
+df_oracle() {
+  echo "no amd_umc PMU: amd_df channels 0-11"
+  echo "cpumask $(cat "$A/cpumask")"
+  cat "$A/format/event" "$A/format/umask"
   for U in 0xffe 0xfff; do
     E=""
     for n in 0 1 2 3 4 5 6 7 8 9 10 11; do
@@ -96,13 +132,8 @@ df_run() {
       E="$E -e amd_df/event=$EV,umask=$U/"
     done
     echo "== umask $U (0xffe read beats, 0xfff write beats)"
-    # shellcheck disable=SC2086  # E is a word list of -e options
-    perf stat -a -x, $E -- taskset -c "$C" \
-      ./scripts/canary_gemm_load.sh run --kernel read --mib 8192 \
-      --threads "$N" --seconds 20 2>&1 \
-      | grep -E 'amd_df|total_bytes' | cut -c1-120
+    load_stat amd_df
   done
-  DRC=0
 }
 
 # $1 prepare script; the rest are extra environment assignments for rpm_debug_shm_verify.sh.
@@ -319,7 +350,7 @@ run_profile() {
   GEN=0
   test "$prof" = ls6 && echo "$CPU" | grep -qE 'EPYC 9[0-9]{3}' && GEN=1
   echo "cpu=$CPU genoa=$GEN"
-  test "$GEN" = 1 && { grep -q 'genoa.*df_zen5' src/amd_x86_uncore_df.c || G=0; }
+  test "$GEN" = 1 && { grep -q 'genoa.*profile_umc' src/amd_x86_uncore_df.c || G=0; }
   M="== STOP: checkout too old (Genoa needs its commit)"
   test "$G" = 1 && M="== checkout ok"
   echo "$M"

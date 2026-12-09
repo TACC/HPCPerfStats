@@ -1,21 +1,95 @@
 /*! \file amd_x86_uncore_df.c
- *  AMD EPYC Data Fabric DRAM channels via direct perf on the amd_df PMU (x86_uncore_perf.c),
- *  one stats type per family. No MSR fallback.
+ *  AMD EPYC DRAM traffic via direct perf (x86_uncore_perf.c), one stats type per family: the
+ *  amd_df Data Fabric PMU on Rome / Milan, the amd_umc_<N> memory-controller PMUs on Genoa /
+ *  Turin (the amd_df Zen4 / Zen5 set when the kernel has no amd_umc PMU). No MSR fallback.
  */
+
+#include <stdio.h>
 
 #include "stats.h"
 #include "JOIN.h"
 #include "amd_processor.h"
 #include "amd_x86_uncore_df.h"
+#include "monitor_daemon.h"
+#include "monitor_log.h"
 #include "x86_uncore_perf.h"
 
 #define KEYS AMD_X86_UNCORE_DF_KEYS
+
+/* Most events one CPU opens on one PMU instance of @p p: a class's events all open on each of its
+ * PMUs (amd_df: every channel row; amd_umc_<N>: its own two). */
+static int events_per_cpu(const struct x86_uncore_profile *p)
+{
+  int ci, n = 0;
+
+  for (ci = 0; ci < p->n_classes; ci++)
+    if (p->classes[ci].n_events > n)
+      n = p->classes[ci].n_events;
+  return n;
+}
+
+/* "<v>" or "unknown" (-1) into @p buf. */
+static const char *ms_text(char *buf, size_t cap, long v)
+{
+  if (v < 0)
+    snprintf(buf, cap, "unknown");
+  else
+    snprintf(buf, cap, "%ld", v);
+  return buf;
+}
+
+int amd_uncore_fit(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches,
+                   const struct x86_uncore_profile *profile,
+                   const struct x86_uncore_profile *fallback)
+{
+  const enum cpu_counter_mode mode = cpu_counter_mode;
+  struct perf_mux m = {-1, -1};
+  char pmu_dir[512], mux[96] = "", iv[24], dv[24];
+  const struct x86_uncore_class *cls;
+  int events, fits, open, fell_back = 0;
+
+  if (type == NULL || u == NULL || profile == NULL)
+    return -1;
+  u->profile = profile;
+  u->disabled = 0;
+  u->fit_note[0] = '\0';
+  if (!cpu_matches)
+    return x86_uncore_perf_begin(type, u, 0);
+  if (fallback != NULL && !x86_uncore_perf_present(u, profile)) {
+    u->profile = fallback;
+    fell_back = 1;
+  }
+  cls = u->profile->classes;
+  events = events_per_cpu(u->profile);
+  fits = events <= u->profile->n_counters;
+  if (!fits && mode == CPU_COUNTER_MODE_AUTO) {
+    snprintf(pmu_dir, sizeof(pmu_dir), "%s/amd_df", u->devices_dir);
+    m = perf_read_mux(pmu_dir, u->tick_ns);
+    if (m.interval_ms < 0 || m.default_ms < 0)
+      monitor_log_warn("%s: cannot read %s/perf_event_mux_interval_ms or the timer tick; auto "
+                       "treats it as the default\n",
+                       type->st_name, pmu_dir);
+    snprintf(mux, sizeof(mux), ", amd_df interval %s ms, default %s ms",
+             ms_text(iv, sizeof(iv), m.interval_ms), ms_text(dv, sizeof(dv), m.default_ms));
+  }
+  open = fits || mode == CPU_COUNTER_MODE_FULL ||
+         (mode == CPU_COUNTER_MODE_AUTO &&
+          cpu_counter_mode_auto_resolve(m.interval_ms, m.default_ms) == CPU_COUNTER_MODE_FULL);
+  u->disabled = !open;
+  snprintf(u->fit_note, sizeof(u->fit_note), "%s%s %d events per CPU, %d counters%s%s%s: %s%s",
+           cls->pmu, cls->indexed ? "<N>" : "", events, u->profile->n_counters,
+           fits ? "" : ", mode ", fits ? "" : cpu_counter_mode_name(mode), mux,
+           fell_back ? "fallback (no amd_umc PMU), " : "",
+           fits ? "fits" : (open ? "opened" : "disabled"));
+  return x86_uncore_perf_begin(type, u, 1);
+}
 
 static struct x86_uncore_perf g_amd_df_rome = X86_UNCORE_PERF_INIT(&x86_uncore_profile_df_zen2);
 
 static int amd_df_rome_begin(struct stats_type *type)
 {
-  return x86_uncore_perf_begin(type, &g_amd_df_rome, amd_processor_is_rome(processor));
+  return amd_uncore_fit(type, &g_amd_df_rome, amd_processor_is_rome(processor),
+                        &x86_uncore_profile_df_zen2, NULL);
 }
 
 static void amd_df_rome_collect(struct stats_type *type)
@@ -33,7 +107,8 @@ static struct x86_uncore_perf g_amd_df_milan = X86_UNCORE_PERF_INIT(&x86_uncore_
 
 static int amd_df_milan_begin(struct stats_type *type)
 {
-  return x86_uncore_perf_begin(type, &g_amd_df_milan, amd_processor_is_milan(processor));
+  return amd_uncore_fit(type, &g_amd_df_milan, amd_processor_is_milan(processor),
+                        &x86_uncore_profile_df_zen3, NULL);
 }
 
 static void amd_df_milan_collect(struct stats_type *type)
@@ -47,11 +122,12 @@ static void amd_df_milan_end(struct stats_type *type)
   x86_uncore_perf_end(&g_amd_df_milan);
 }
 
-static struct x86_uncore_perf g_amd_df_genoa = X86_UNCORE_PERF_INIT(&x86_uncore_profile_df_zen5);
+static struct x86_uncore_perf g_amd_df_genoa = X86_UNCORE_PERF_INIT(&x86_uncore_profile_umc);
 
 static int amd_df_genoa_begin(struct stats_type *type)
 {
-  return x86_uncore_perf_begin(type, &g_amd_df_genoa, amd_processor_is_genoa(processor));
+  return amd_uncore_fit(type, &g_amd_df_genoa, amd_processor_is_genoa(processor),
+                        &x86_uncore_profile_umc, &x86_uncore_profile_df_zen5);
 }
 
 static void amd_df_genoa_collect(struct stats_type *type)
@@ -65,11 +141,12 @@ static void amd_df_genoa_end(struct stats_type *type)
   x86_uncore_perf_end(&g_amd_df_genoa);
 }
 
-static struct x86_uncore_perf g_amd_df_turin = X86_UNCORE_PERF_INIT(&x86_uncore_profile_df_zen5);
+static struct x86_uncore_perf g_amd_df_turin = X86_UNCORE_PERF_INIT(&x86_uncore_profile_umc);
 
 static int amd_df_turin_begin(struct stats_type *type)
 {
-  return x86_uncore_perf_begin(type, &g_amd_df_turin, amd_processor_is_turin(processor));
+  return amd_uncore_fit(type, &g_amd_df_turin, amd_processor_is_turin(processor),
+                        &x86_uncore_profile_umc, &x86_uncore_profile_df_zen5);
 }
 
 static void amd_df_turin_collect(struct stats_type *type)

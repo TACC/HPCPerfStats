@@ -3,10 +3,12 @@
 Every layer reports SKIP, never PASS, on a capture without the ``$sentinels`` banner: the capture
 comes from a daemon that predates sentinels, so a passing sentinel check would be vacuous. A sentinel token in such a capture is a FAIL.
 
-DISABLED is legal only on the host_cpu_hw keys a ``cpu_counter_mode`` may leave out, and
+DISABLED is legal only on the host_cpu_hw keys a ``cpu_counter_mode`` may leave out and on an
+AMD uncore type (``amd_x86_uncore_df_*``) whose event set does not fit its counters, and
 PMU_CONTENDED only on the FLOP total (fp_ops_retired, Grace arm_est_flops); the slug layer
-(allowed_sentinels) lists those candidates, the banner layer checks them against the effective
-mode (``$cpu_counter_mode``) row by row.
+(allowed_sentinels) lists those candidates, the banner layer checks the host_cpu_hw ones against
+the effective mode (``$cpu_counter_mode``) row by row and requires an AMD uncore type to be
+DISABLED on every key of every row or on none.
 """
 from __future__ import annotations
 
@@ -96,7 +98,38 @@ def check_sentinel_banner(
                 + " ".join(f"{slug}={n}" for slug, n in sorted(counts.items()))
             )
     _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors)
+    errors.extend(check_amd_uncore_disabled(sample_bodies, schema_by_type))
     return notes, warnings, errors, banner
+
+
+AMD_UNCORE_PREFIX = "amd_x86_uncore_df_"
+
+
+def check_amd_uncore_disabled(
+    sample_bodies: dict[str, tuple[str, bool, str | None]],
+    schema_by_type: dict[str, list[str]],
+) -> list[str]:
+    """FAIL an ``amd_x86_uncore_df_*`` type that is DISABLED on some keys but not all.
+
+    The daemon's AMD fit gate disables a whole type (every key of every row, counter times
+    included) when its event set does not fit the PMU counters and neither ``cpu_counter_mode
+    full`` nor a raised amd_df interval opens it; a partly DISABLED type is a defect.
+    """
+    errors: list[str] = []
+    for kind, (body, req, tier) in sorted(sample_bodies.items()):
+        counts: dict[str, list[int]] = {}
+        for row in iter_metric_rows(body, schema_by_type, require_tier=req, allowed_tier=tier):
+            if row.type_name.startswith(AMD_UNCORE_PREFIX):
+                c = counts.setdefault(row.type_name, [0, 0])
+                c[0] += sum(token_sentinel_code(tok) == DISABLED for tok in row.values)
+                c[1] += len(row.values)
+        errors.extend(
+            f"FAIL sentinel {kind} {t}: {dis} of {total} values DISABLED (an AMD uncore type is "
+            "DISABLED on every key or on none)"
+            for t, (dis, total) in sorted(counts.items())
+            if 0 < dis < total
+        )
+    return errors
 
 
 def _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors) -> None:
@@ -142,7 +175,8 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     without a verified encoding, Intel GPU xpumcli link keys, IB / OPA MAD keys on a build without
     MAD, and every amd_gpu key (no reader). x86 host_cpu_hw (``x86perf``) programs every key it
     publishes, so a NOT_BUILT there fails; DISABLED is allowed only on the keys a cpu_counter_mode
-    may leave out (X86_MODE_KEYS; on the ``arm`` backend GRACE_REDUCED_DISABLED_KEYS), and
+    may leave out (X86_MODE_KEYS; on the ``arm`` backend GRACE_REDUCED_DISABLED_KEYS) and on every
+    key of an AMD uncore type (all or none, check_amd_uncore_disabled), and
     PMU_CONTENDED only on the FLOP total (fp_ops_retired; arm_est_flops on ``arm``). These are
     candidates: the banner layer checks which ones the effective mode allows.
     """
@@ -158,7 +192,7 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
             rules.update({k: base + [DISABLED] for k in X86_MODE_KEYS})
             rules["fp_ops_retired"] = base + [PMU_CONTENDED]
         elif t.startswith(nb_types):
-            rules["*"] = with_nb
+            rules["*"] = with_nb + ([DISABLED] if t.startswith(AMD_UNCORE_PREFIX) else [])
             if t == "host_cpu_hw" and "arm" in tokens:
                 rules.update({k: with_nb + [DISABLED] for k in GRACE_REDUCED_DISABLED_KEYS})
                 rules["arm_est_flops"] = with_nb + [PMU_CONTENDED]

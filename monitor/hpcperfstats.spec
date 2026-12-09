@@ -177,6 +177,14 @@ fi
 
 %changelog
 * Sat Dec 05 2026 sharrell@tacc.utexas.edu - 3.1-3
+- AMD DRAM counters: Genoa / Turin count read / write CAS on the amd_umc_<N> PMUs (event 0x0a,
+  rdwrmask 1 / 2; one chan<N> row per UMC, N the kernel index: 24 on Turin, 12 on el8 Genoa) and
+  use the amd_df Zen4 / Zen5 set only on a kernel without amd_umc. An AMD uncore set that does
+  not fit its counters (Milan 8 DF events on 4, the 24-event DF fallback on 16) opens only with
+  cpu_counter_mode full, or auto with a site-raised amd_df perf_event_mux_interval_ms; else every
+  key of the type emits -12 DISABLED and no fd opens. The daemon never writes sysfs; the begin
+  line names events per CPU, counters, the amd_df interval and fits / opened / disabled /
+  fallback. Deploy the consumer that reads DISABLED AMD DF rows first.
 - PMU contention: cpu_counter_mode fit is renamed reduced (auto|reduced|full; a conf that still
   says fit logs one WARN and runs reduced) and applies to Grace too (reduced opens cycles,
   inst_retired, fp_fixed_ops_spec, fp_scale_ops_spec; the five precision / int keys emit -12).

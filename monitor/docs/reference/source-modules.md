@@ -102,6 +102,8 @@ The soft merge cap `STATS_BUFFER_RMQ_SOFT_MAX_BYTES` (32 MiB) stops adding sampl
 
 x86 counters
 : [x86 counters and roofline peaks](../explanation/x86-counters-and-roofline.md) describes the event rows, uncore profiles and CPU classes.
+`x86_uncore_perf` holds the profiles: Intel IMC / HBM, AMD DF (`amd_df`, Rome / Milan, and the Genoa / Turin fallback) and AMD UMC (`amd_umc_<N>`, Genoa / Turin), each with its PMU counter count.
+`amd_x86_uncore_df` picks the profile per family and runs the AMD fit gate (`amd_uncore_fit`): a set that does not fit its counters opens only in `cpu_counter_mode full` or `auto` with a raised `amd_df` interval, else every key emits `DISABLED`; the begin line logs the verdict.
 
 NFS client
 : Reads `/proc/self/mountstats`, one row per `fstype nfs` or `nfs4` mount point; the positional `events:`, `xprt:` and per-op fields are read by kernel field index.

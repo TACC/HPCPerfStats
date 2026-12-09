@@ -109,23 +109,23 @@ Source: `src/amd64_rapl.c`.
 
 ## amd_x86_uncore_df_genoa
 
-AMD Genoa (Zen4) DRAM traffic from the Data Fabric amd_df uncore PMU via direct perf; x86 builds, enabled only when the runtime CPU is Genoa. One row per DRAM channel (12), each summing the PMU cpumask CPUs, so it covers all sockets (socket 0 only on el8 kernels). Read and write beats are counted separately.
+AMD Genoa (Zen4) DRAM traffic from the amd_umc_<N> memory-controller uncore PMUs via direct perf; x86 builds, enabled only when the runtime CPU is Genoa. One row per amd_umc_<N> PMU (12 on el8 kernels, where all sit on cpumask CPU 0 and count socket 0 only), each summing its cpumask CPUs; read and write CAS are counted separately. On a kernel without amd_umc PMUs the rows are the 12 DRAM channels of the amd_df PMU (read / write data beats) instead, and every key emits -12 DISABLED unless cpu_counter_mode is full, or auto with a raised amd_df perf_event_mux_interval_ms.
 
-**Device field:** chan<N>: DRAM channel row N of the amd_df PMU (chan0..chan11), summed over all sockets, e.g. chan0.
+**Device field:** chan<N>: the amd_umc_<N> memory controller, N = the kernel's UMC index (a controller index, not a physical channel number), e.g. chan0; chan0..chan11 amd_df channel rows on a kernel without amd_umc PMUs.
 
 Source: `src/amd_x86_uncore_df.c`.
 
 | Key | Kind | Unit | W | Tier | Build | Description |
 |-----|------|------|---|------|-------|-------------|
-| `dram_data_beats` | counter | - | 48 | fast |  | Not used on Genoa (Zen4): Zen4/Zen5 split traffic into dram_read_beats and dram_write_beats, so this key is always -2 NOT_PRESENT. |
-| `dram_read_beats` | counter | - | 48 | fast |  | 64-byte DRAM read data beats (local or remote socket) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
-| `dram_write_beats` | counter | - | 48 | fast |  | 64-byte DRAM write data beats (local or remote socket) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
-| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
-| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
+| `dram_data_beats` | counter | - | 48 | fast |  | Not used on Genoa (Zen4): read and write are split into dram_read_beats and dram_write_beats, so this key is -2 NOT_PRESENT, or -12 DISABLED when the amd_df fallback set is disabled. |
+| `dram_read_beats` | counter | - | 48 | fast |  | 64-byte DRAM read CAS commands on this memory controller (amd_umc event 0x0a, rdwrmask 1), modulo 2^48; on the amd_df fallback the channel's read data beats. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
+| `dram_write_beats` | counter | - | 48 | fast |  | 64-byte DRAM write CAS commands on this memory controller (amd_umc event 0x0a, rdwrmask 2), modulo 2^48; on the amd_df fallback the channel's write data beats. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
+| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this row's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the counts are scaled estimates. No solo key for uncore. |
+| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this row's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the counts are scaled estimates. No solo key for uncore. |
 
 ## amd_x86_uncore_df_milan
 
-AMD Milan (Zen3) DRAM traffic from the Data Fabric amd_df uncore PMU via direct perf; x86 builds, enabled only when the runtime CPU is Milan. One row per DRAM channel (8), each summing the PMU cpumask CPUs, so it covers all sockets (socket 0 only on el8 kernels). One combined read + write event per channel.
+AMD Milan (Zen3) DRAM traffic from the Data Fabric amd_df uncore PMU via direct perf; x86 builds, enabled only when the runtime CPU is Milan. One row per DRAM channel (8), each summing the PMU cpumask CPUs, so it covers all sockets (socket 0 only on el8 kernels). One combined read + write event per channel. Its 8 events do not fit the 4 amd_df counters: every key of the type emits -12 DISABLED (no counter opened) when cpu_counter_mode is reduced, or auto with amd_df perf_event_mux_interval_ms at the kernel default; cpu_counter_mode full, or auto with a raised amd_df interval, opens them (kernel rotation).
 
 **Device field:** chan<N>: DRAM channel row N of the amd_df PMU (chan0..chan7), summed over all sockets, e.g. chan0.
 
@@ -133,11 +133,11 @@ Source: `src/amd_x86_uncore_df.c`.
 
 | Key | Kind | Unit | W | Tier | Build | Description |
 |-----|------|------|---|------|-------|-------------|
-| `dram_data_beats` | counter | - | 48 | fast |  | 64-byte DRAM data beats (read + write combined) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
-| `dram_read_beats` | counter | - | 48 | fast |  | Not used on Milan (Zen3): Zen2/Zen3 count read and write together in dram_data_beats, so this key is always -2 NOT_PRESENT. |
-| `dram_write_beats` | counter | - | 48 | fast |  | Not used on Milan (Zen3): Zen2/Zen3 count read and write together in dram_data_beats, so this key is always -2 NOT_PRESENT. |
-| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
-| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
+| `dram_data_beats` | counter | - | 48 | fast |  | 64-byte DRAM data beats (read + write combined) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. -12 DISABLED when the DF set is not opened (cpu_counter_mode reduced, or auto at the default amd_df interval). |
+| `dram_read_beats` | counter | - | 48 | fast |  | Not used on Milan (Zen3): Zen2/Zen3 count read and write together in dram_data_beats, so this key is -2 NOT_PRESENT, or -12 DISABLED when the DF set is not opened (cpu_counter_mode reduced, or auto at the default amd_df interval). |
+| `dram_write_beats` | counter | - | 48 | fast |  | Not used on Milan (Zen3): Zen2/Zen3 count read and write together in dram_data_beats, so this key is -2 NOT_PRESENT, or -12 DISABLED when the DF set is not opened (cpu_counter_mode reduced, or auto at the default amd_df interval). |
+| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. -12 DISABLED when the DF set is not opened (cpu_counter_mode reduced, or auto at the default amd_df interval). |
+| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. -12 DISABLED when the DF set is not opened (cpu_counter_mode reduced, or auto at the default amd_df interval). |
 
 ## amd_x86_uncore_df_rome
 
@@ -157,19 +157,19 @@ Source: `src/amd_x86_uncore_df.c`.
 
 ## amd_x86_uncore_df_turin
 
-AMD Turin (Zen5) DRAM traffic from the Data Fabric amd_df uncore PMU via direct perf; x86 builds, enabled only when the runtime CPU is Turin. One row per DRAM channel (12), each summing the PMU cpumask CPUs, so it covers all sockets (socket 0 only on el8 kernels). Read and write beats are counted separately.
+AMD Turin (Zen5) DRAM traffic from the amd_umc_<N> memory-controller uncore PMUs via direct perf; x86 builds, enabled only when the runtime CPU is Turin. One row per amd_umc_<N> PMU (24 on Turin), each summing its cpumask CPUs; read and write CAS are counted separately. On a kernel without amd_umc PMUs the rows are the 12 DRAM channels of the amd_df PMU (read / write data beats) instead, and every key emits -12 DISABLED unless cpu_counter_mode is full, or auto with a raised amd_df perf_event_mux_interval_ms.
 
-**Device field:** chan<N>: DRAM channel row N of the amd_df PMU (chan0..chan11), summed over all sockets, e.g. chan0.
+**Device field:** chan<N>: the amd_umc_<N> memory controller, N = the kernel's UMC index (a controller index, not a physical channel number), e.g. chan0; chan0..chan11 amd_df channel rows on a kernel without amd_umc PMUs.
 
 Source: `src/amd_x86_uncore_df.c`.
 
 | Key | Kind | Unit | W | Tier | Build | Description |
 |-----|------|------|---|------|-------|-------------|
-| `dram_data_beats` | counter | - | 48 | fast |  | Not used on Turin (Zen5): Zen4/Zen5 split traffic into dram_read_beats and dram_write_beats, so this key is always -2 NOT_PRESENT. |
-| `dram_read_beats` | counter | - | 48 | fast |  | 64-byte DRAM read data beats (local or remote socket) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
-| `dram_write_beats` | counter | - | 48 | fast |  | 64-byte DRAM write data beats (local or remote socket) on this channel, modulo 2^48. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
-| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
-| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this channel's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the beat counts are scaled estimates. No solo key for uncore. |
+| `dram_data_beats` | counter | - | 48 | fast |  | Not used on Turin (Zen5): read and write are split into dram_read_beats and dram_write_beats, so this key is -2 NOT_PRESENT, or -12 DISABLED when the amd_df fallback set is disabled. |
+| `dram_read_beats` | counter | - | 48 | fast |  | 64-byte DRAM read CAS commands on this memory controller (amd_umc event 0x0a, rdwrmask 1), modulo 2^48; on the amd_df fallback the channel's read data beats. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
+| `dram_write_beats` | counter | - | 48 | fast |  | 64-byte DRAM write CAS commands on this memory controller (amd_umc event 0x0a, rdwrmask 2), modulo 2^48; on the amd_df fallback the channel's write data beats. Sum delta over all chan rows x 64 / elapsed s = node DRAM bytes/s. |
+| `pmu_enabled_time` | counter | ns | 64 | fast |  | Nanoseconds this row's events were enabled, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the counts are scaled estimates. No solo key for uncore. |
+| `pmu_running_time` | counter | ns | 64 | fast |  | Nanoseconds this row's events actually ran on a counter, summed over its events and cpumask CPUs, 64-bit. delta running / delta enabled = share of time the counters ran; below 1 the counts are scaled estimates. No solo key for uncore. |
 
 ## arm_aarch64_imc
 

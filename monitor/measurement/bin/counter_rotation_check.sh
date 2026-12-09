@@ -16,6 +16,8 @@
 # (HPCS_DAEMON_CONF, default /etc/hpcperfstats/hpcperfstats.conf), measures each after
 # HPCS_DAEMON_SETTLE seconds (default 60) and prints the daemon's cpu_counter_mode log line.
 # The interval is the core PMU's: devices/cpu on x86, the first devices/armv8_pmuv3_* on Grace.
+# Only that one is raised: on AMD the daemon's uncore fit gate reads the amd_df interval, left as
+# found, so a Milan auto row keeps its DF keys DISABLED unless the site raised amd_df.
 # Every exit path restores the conf, the mux interval and the unit state.
 # --out DIR: write the report there (default measurement/results), as
 # counter_rotation_<host>_<UTC>.txt.
@@ -44,7 +46,7 @@ while test $# -gt 0; do
       shift
       ;;
     -h | --help)
-      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)

@@ -515,6 +515,20 @@ class HostLiveProbeTests(unittest.TestCase):
         self.assertIsNone(self._uncore_devices(["cpu"], "intel_x86_uncore_imc_skx"))
         self.assertIsNone(self._uncore_devices(["cpu"], "amd_x86_uncore_df_milan"))
 
+    def test_genoa_turin_rows_follow_the_amd_umc_pmus(self) -> None:
+        # Genoa / Turin: one chan<N> row per amd_umc_<N> PMU, N the kernel's UMC index (Turin 24,
+        # el8 Genoa 12); the amd_df channel rows only without an amd_umc PMU (DF fallback).
+        turin = [f"amd_umc_{i}" for i in range(24)] + ["amd_df", "amd_umc_", "cpu"]
+        self.assertEqual(self._uncore_devices(turin, "amd_x86_uncore_df_turin"),
+                         [f"chan{i}" for i in range(24)])
+        genoa = [f"amd_umc_{i}" for i in (11, 0, 10, 2)] + ["amd_df"]
+        self.assertEqual(self._uncore_devices(genoa, "amd_x86_uncore_df_genoa"),
+                         ["chan0", "chan2", "chan10", "chan11"])
+        # Milan / Rome never read amd_umc: the DF channel rows stay.
+        self.assertEqual(self._uncore_devices(turin, "amd_x86_uncore_df_milan"),
+                         [f"chan{i}" for i in range(8)])
+        self.assertIsNone(self._uncore_devices(["amd_umc_x", "cpu"], "amd_x86_uncore_df_genoa"))
+
     def test_spr_imc_device_validate_hbm_only_manifest(self) -> None:
         schema_keys = [
             " dram_cas_reads,E,W=48",
@@ -2890,6 +2904,38 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         self.assertIn("PASS cpu_counter_mode reduced (requested auto) key sets", notes)
         _, _, errors, _ = layer("$cpu_counter_mode full full\n", self.DIS)
         self.assertEqual(len(errors), 6, errors)  # five DISABLED keys and the -13 under full
+
+    def test_amd_uncore_disabled_on_every_key_or_none(self) -> None:
+        """The AMD fit gate disables a whole type: all-DISABLED passes, a partly DISABLED type
+        FAILs, and DISABLED is an allowed code on every amd_x86_uncore_df_* key."""
+        from lib.sentinel_validate import (
+            allowed_sentinels,
+            check_sentinel_banner,
+        )
+
+        keys = ["dram_data_beats", "dram_read_beats", "dram_write_beats",
+                "pmu_enabled_time", "pmu_running_time"]
+        schema = {"amd_x86_uncore_df_milan": [f"{k},E,W=48" for k in keys]}
+
+        def layer(*rows: str):
+            body = "1000.0 - h\n" + "".join(f"amd_x86_uncore_df_milan {r}\n" for r in rows)
+            return check_sentinel_banner("$sentinels 3\n$cpu_counter_mode reduced auto\n",
+                                         {"full": (body, False, None)}, schema)
+
+        off = " ".join(["-12"] * 5)
+        _, _, errors, _ = layer(*(f"chan{i} {off}" for i in range(8)))
+        self.assertEqual(errors, [])
+        _, _, errors, _ = layer(*(f"chan{i} 5 -2 -2 9 9" for i in range(8)))
+        self.assertEqual(errors, [])
+        _, _, errors, _ = layer("chan0 " + off, "chan1 5 -2 -2 9 9")
+        self.assertEqual(errors, ["FAIL sentinel full amd_x86_uncore_df_milan: 5 of 10 values "
+                                  "DISABLED (an AMD uncore type is DISABLED on every key or on none)"])
+        _, _, errors, _ = layer("chan0 -12 -2 -2 -12 -12")
+        self.assertEqual(len(errors), 1, errors)
+        allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent3",
+                                       ["amd_x86_uncore_df_turin", "intel_x86_uncore_imc_spr"])
+        self.assertEqual(allowed["amd_x86_uncore_df_turin"]["*"], [1, 2, 10, 12])
+        self.assertEqual(allowed["intel_x86_uncore_imc_spr"]["*"], [1, 2, 10])
 
     def test_disabled_is_allowed_only_on_the_mode_keys(self) -> None:
         from lib.sentinel_validate import allowed_sentinels
