@@ -96,5 +96,4 @@ JOB_METRIC_SHORT_LABELS: dict[str, str] = {
   "gpu_thr_hw_power_brake_pct": "GPU samples in HW power brake",
   "gpu_pcie_replays": "GPU PCIe link replays",
   "cpu_flop_peak_pct": "CPU FLOP rate (all precisions) as % of FP64 peak",
-  "gpu_mem_bw_peak_pct": "GPU memory bandwidth share of peak (estimated)",
 }

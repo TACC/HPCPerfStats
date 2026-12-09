@@ -260,8 +260,6 @@ def test_full_rabbitmq_ingest_metrics_pipeline():
         [(r.no_data_reason) for r in rows if r.metric == metric],
     )
   assert 0.0 < float(by_metric["cpu_flop_peak_pct"]) < 100.0
-  assert by_metric["gpu_mem_bw_peak_pct"] is not None
-  assert float(by_metric["gpu_mem_bw_peak_pct"]) >= 0.0
   # x86 direct perf (monitor 3.1 Phases 2+3): Intel SPR Max FP_ARITH
   # instructions + HBM CAS + wrapping RAPL, AMD Zen5 FLOP lifetimes. The
   # same numbers are proven on the host by test_pipeline_e2e_x86_payloads.

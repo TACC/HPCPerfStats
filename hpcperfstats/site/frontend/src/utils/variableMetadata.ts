@@ -519,12 +519,6 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
     researcherUse:
       "How close the code gets to the node's compute peak; low values on a compute-bound code suggest missing vectorization or poor core usage.",
   },
-  gpu_mem_bw_peak_pct: {
-    description:
-      "The job's mean estimated memory bandwidth per GPU as a percent of one GPU's peak memory bandwidth (the node peak reported by the monitor divided by its GPU count). The bandwidth is the monitor's estimate from GPU memory utilization, so treat it as approximate.",
-    researcherUse:
-      "Indicates whether the GPU work is limited by memory bandwidth; compare with GPU utilization and FP64 pipe activity.",
-  },
   mem_hwm: {
     description:
       "Peak resident set size (high water mark) of sampled compute processes during the job, from /proc status fields (GiB when scaled in metrics).",

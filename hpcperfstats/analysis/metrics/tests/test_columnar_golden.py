@@ -109,7 +109,6 @@ POST_GOLDEN_POWER_EFFICIENCY_METRICS = frozenset(
     *POST_GOLDEN_THROTTLE_BITS,
     "gpu_pcie_replays",
     "cpu_flop_peak_pct",
-    "gpu_mem_bw_peak_pct",
   }
 )
 # The capture converted the RAPL ``pkg_energy`` arcs (mJ/s of a running mJ
@@ -727,19 +726,6 @@ def _power_efficiency_oracle(table, metric, rows_by_metric):
   if metric == "cpu_flop_peak_pct":
     peak = max_converted_sum_val(table, "cpu_peak_fp64_flops_per_s", 1e-9)
     return _pct(_rate("avg_flops"), peak)
-  if metric == "gpu_mem_bw_peak_pct":
-    rate = _rate("avg_gpu_mem_bw_gbps")
-    if rate[0] != "value":
-      return rate
-    counts = [
-      round(r["mv"])
-      for r in table.gpu_max_per_host("nvidia_gpu", "gpu_count")
-      if r["mv"] > 0
-    ] or list(table.gpu_count_by_host(("nvidia_gpu", "amd_gpu")).values())
-    if not counts or not max(counts):
-      return none
-    peak = max_converted_sum_val(table, "gpu_peak_mem_bw_bytes_per_s", 1e-9)
-    return _pct(rate, None if peak is None else peak / max(counts))
   frame = node_power_est_frame(table)
   cols = frame.columns
 

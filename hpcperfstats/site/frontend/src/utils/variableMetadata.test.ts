@@ -133,7 +133,6 @@ describe("getVariableTooltipContent description", () => {
       "gpu_thr_hw_power_brake_pct",
       "gpu_pcie_replays",
       "cpu_flop_peak_pct",
-      "gpu_mem_bw_peak_pct",
     ];
     for (const metric of metrics) {
       const content = getVariableTooltipContent(metric);

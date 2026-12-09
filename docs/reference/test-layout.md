@@ -162,7 +162,7 @@ Notable modules:
 - `test_job_for_metrics.py` and `test_summaryplot_no_data.py` cover metrics and summaryplot edge cases.
 - `test_job_metric_display_labels.py` and `test_metrics_add_arrays.py` cover the test copy of the Job detail short labels (`job_metric_short_labels.py` in the same directory; the SPA `jobMetricDisplayLabels.ts` owns the labels) and small `metrics.py` helpers.
 - `test_bokeh_job_embed.py` is a pure-Python unit test for `bokeh_job_embed.figure_embed_kw` (no Django).
-- `test_power_efficiency_metrics.py` covers the power and efficiency job metrics (`cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `gpu_clock_reasons_or`, the five `gpu_thr_*_pct`, `gpu_pcie_replays`, `cpu_flop_peak_pct`, `gpu_mem_bw_peak_pct`) on closed-form columnar fixtures.
+- `test_power_efficiency_metrics.py` covers the power and efficiency job metrics (`cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `gpu_clock_reasons_or`, the five `gpu_thr_*_pct`, `gpu_pcie_replays`, `cpu_flop_peak_pct`) on closed-form columnar fixtures.
 - `test_bitwise_or_reduce.py` checks the Codon `bitwise_or_reduce_c` against the NumPy twin and `FrameIndex.bitwise_or_by_event` (Codon cases need the baked kernel; run with `HPCPERFSTATS_CODON_METRICS_REQUIRED=1` in the dev container).
 - `test_power_efficiency_plot.py` builds the Power Usage and Efficiency figures from empty and full rows with plain-number axes and hovers.
 

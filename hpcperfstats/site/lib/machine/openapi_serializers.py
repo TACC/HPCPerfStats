@@ -863,7 +863,6 @@ class PowerEfficiencyEnergyRowSerializer(PowerEfficiencyBucketRowSerializer):
   gpu_util_pct = _nullable_float()
   gpu_fp64_active = _nullable_float()
   cpu_flop_peak_pct = _nullable_float()
-  gpu_mem_bw_peak_pct = _nullable_float()
 
 
 class PowerEfficiencyMachineUseRowSerializer(

@@ -90,7 +90,7 @@ These messages are shown to every user:
 - `module power: CPU/GPU energy not separable`: on `cpu_gflop_per_wh` and `gpu_gflop_per_wh` when the job's nodes report one combined CPU and GPU module power (NVIDIA GH200), so CPU and GPU energy cannot be told apart.
   Use `node_gflop_per_wh` on those nodes.
 - `device energy below 1 Wh: no FLOP per Wh ratio`: on the three GFLOP per watt-hour metrics when the energy they divide by is under 1 Wh, too little for a meaningful ratio (usually a very short job).
-- `No host_roofline_peak telemetry for the peak`: on `cpu_flop_peak_pct` and `gpu_mem_bw_peak_pct` when the job's nodes did not report their peak FLOP rate or memory bandwidth, so the percent has no reference value.
+- `No host_roofline_peak telemetry for the peak`: on `cpu_flop_peak_pct` when the job's nodes did not report their peak FLOP rate, so the percent has no reference value.
 
 `<COLLECTOR>` is a monitor type name.
 Other causes (a failed read, counters busy with another tool, a monitor update in progress) are temporary site-side conditions shown as **Data not available.**; the site team sees the details.
@@ -185,7 +185,6 @@ Each row names the metric key; the Metrics tab shows its short label.
 | `gpu_thr_hw_power_brake_pct`   | GPU samples in HW power brake                            | Percent of the job's NVIDIA GPU samples under the hardware power brake, which the node or rack power supply asserts                                                                                                              | The power supply limited the GPUs, not your code; report it to the site staff with the job ID.                                                                                                      |
 | `gpu_pcie_replays`             | GPU PCIe link replays                                    | Total PCIe [[7]](#ref-7) link-level packet retransmissions after link errors on the job's NVIDIA GPUs                                                                                                                            | Nonzero points to a degraded link that can slow host-to-GPU transfers; report repeated replays on one node to the site staff.                                                                       |
 | `cpu_flop_peak_pct`            | CPU FLOP rate (all precisions) as % of FP64 peak         | Mean CPU FLOP rate per node, all precisions as on the CPU roofline [[1]](#ref-1), as a percent of the node's FP64 peak (all logical CPUs at base clock); FP32 and FP16 work can exceed 100%                                      | How close the code gets to the node's compute peak; low values on a compute-bound code suggest missing vectorization [[5]](#ref-5) or poor core use.                                                |
-| `gpu_mem_bw_peak_pct`          | GPU memory bandwidth share of peak (estimated)           | Mean estimated memory bandwidth per GPU (from GPU memory utilization, approximate) as a percent of one GPU's peak memory bandwidth                                                                                               | Indicates whether GPU work is limited by memory bandwidth; compare with GPU utilization and FP64 pipe activity.                                                                                     |
 
 ## Plot surfaces
 

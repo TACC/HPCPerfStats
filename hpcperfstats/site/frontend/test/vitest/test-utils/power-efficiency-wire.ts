@@ -90,7 +90,6 @@ export const POWER_EFFICIENCY_WIRE: {
         gpu_util_pct: 30,
         gpu_fp64_active: 12,
         cpu_flop_peak_pct: null,
-        gpu_mem_bw_peak_pct: null,
       },
       {
         ...BUCKET_B,
@@ -104,7 +103,6 @@ export const POWER_EFFICIENCY_WIRE: {
         gpu_util_pct: 30,
         gpu_fp64_active: 12,
         cpu_flop_peak_pct: null,
-        gpu_mem_bw_peak_pct: null,
       },
     ],
   },

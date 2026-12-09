@@ -161,7 +161,6 @@ describe("ExtendedSearch", () => {
     ["gpu_thr_hw_power_brake_pct", "%", "1"],
     ["gpu_pcie_replays", "#", "1"],
     ["cpu_flop_peak_pct", "%", "20"],
-    ["gpu_mem_bw_peak_pct", "%", "50"],
   ])(
     "offers power and efficiency metric %s with help and a minimum filter",
     async (metric, units, minimum) => {

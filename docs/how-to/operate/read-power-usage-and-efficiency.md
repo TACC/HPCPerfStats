@@ -72,10 +72,10 @@ Energy and efficiency opens with the page; open the other sections to load them.
 
 ### Energy and efficiency
 
-Per bucket: energy, node-hours with energy data, mean node power, CPU GFLOP per Wh, GPU GFLOP per Wh (estimated), CPU allocation use, GPU utilization per GPU, GPU FP64 pipe active (`avg_fp64_active`), CPU FLOP rate (all precisions) as % of FP64 peak and GPU memory bandwidth % of peak.
+Per bucket: energy, node-hours with energy data, mean node power, CPU GFLOP per Wh, GPU GFLOP per Wh (estimated), CPU allocation use, GPU utilization per GPU, GPU FP64 pipe active (`avg_fp64_active`) and CPU FLOP rate (all precisions) as % of FP64 peak.
 
 GPU GFLOP per Wh is an estimate: GPU FLOP come from the duty cycles of the GPU pipes, not from a FLOP counter.
-The per-Wh and percent-of-peak values are the job metrics `cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `cpu_flop_peak_pct` and `gpu_mem_bw_peak_pct`, defined in the [job metrics reference](../../reference/web-ui-metrics.md).
+The per-Wh and percent-of-peak values are the job metrics `cpu_gflop_per_wh`, `gpu_gflop_per_wh` and `cpu_flop_peak_pct`, defined in the [job metrics reference](../../reference/web-ui-metrics.md).
 
 ### Machine use
 

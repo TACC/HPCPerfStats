@@ -121,7 +121,6 @@ _METRICS: dict[str, tuple[str, str | None]] = {
   "gpu_gflop_per_wh": ("gpu_gflop_per_wh", None),
   "node_gflop_per_wh": ("node_gflop_per_wh", None),
   "cpu_flop_peak_pct": ("cpu_flop_peak_pct", None),
-  "gpu_mem_bw_peak_pct": ("gpu_mem_bw_peak_pct", None),
   "cpu_fp64_instr": ("avg_fp64_instr", None),
   "cpu_fp32_instr": ("avg_fp32_instr", None),
   "cpu_fp16_instr": ("avg_fp16_instr", None),
@@ -151,7 +150,6 @@ _EFFICIENCY_ALIASES = (
   "gpu_gflop_per_wh",
   "node_gflop_per_wh",
   "cpu_flop_peak_pct",
-  "gpu_mem_bw_peak_pct",
   "gpu_fp64_active",
 )
 _PRECISION_ALIASES = (
@@ -249,7 +247,6 @@ _FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
       "CPU FLOP rate (all precisions) as % of FP64 peak",
       "%",
     ),
-    ("gpu_mem_bw_peak_pct", "GPU memory bandwidth % of peak", "%"),
   ),
   "machine_use": (
     ("distinct_hosts", "Distinct hosts seen", "hosts"),
@@ -353,7 +350,6 @@ _ROW_SQL: dict[str, dict[str, str]] = {
     "gpu_util_pct": _GPU_UTIL_SQL,
     "gpu_fp64_active": _wavg(_E, "jm.gpu_fp64_active"),
     "cpu_flop_peak_pct": _wavg(_E, "jm.cpu_flop_peak_pct"),
-    "gpu_mem_bw_peak_pct": _wavg(_E, "jm.gpu_mem_bw_peak_pct"),
   },
   "machine_use": {
     **_COMMON_SQL,

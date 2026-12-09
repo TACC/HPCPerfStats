@@ -698,7 +698,6 @@ _COMPLEX_PLACEHOLDER_TYPE_UNITS = {
   "gpu_thr_hw_power_brake_pct": ("nvidia_gpu", "%"),
   "gpu_pcie_replays": ("nvidia_gpu", "#"),
   "cpu_flop_peak_pct": ("job", "%"),
-  "gpu_mem_bw_peak_pct": ("job", "%"),
 }
 
 _COMPLEX_NO_DATA_REASONS = {
@@ -756,9 +755,6 @@ _COMPLEX_NO_DATA_REASONS = {
   "gpu_thr_hw_power_brake_pct": "No usable GPU clock event reason telemetry",
   "gpu_pcie_replays": "No usable GPU PCIe replay counter telemetry",
   "cpu_flop_peak_pct": "No usable CPU FLOP rate for percent of peak",
-  "gpu_mem_bw_peak_pct": (
-    "No usable GPU memory bandwidth rate or GPU count for percent of peak"
-  ),
 }
 
 NO_TIME_SERIES_MSG = "No time-series telemetry for this job"
@@ -791,7 +787,6 @@ _POWER_EFFICIENCY_METRICS = (
   *_GPU_THROTTLE_FLAG_METRICS,
   "gpu_pcie_replays",
   "cpu_flop_peak_pct",
-  "gpu_mem_bw_peak_pct",
 )
 
 
@@ -957,11 +952,10 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # power included; same energy floor), gpu_clock_reasons_or (OR of the
 # nvidia_gpu clocks_event_reasons samples without the GPU idle bit), five
 # gpu_thr_*_pct (percent of GPU samples with a DCGM throttle flag),
-# gpu_pcie_replays (gpu_pcie_replay_counter job total), cpu_flop_peak_pct
-# (avg_flops, all precisions, over the node cpu_peak_fp64_flops_per_s) and
-# gpu_mem_bw_peak_pct (per-GPU avg_gpu_mem_bw_gbps over the node
-# gpu_peak_mem_bw_bytes_per_s per GPU; both None with NO_ROOFLINE_PEAK_MSG
-# without host_roofline_peak). No existing metric changes.
+# gpu_pcie_replays (gpu_pcie_replay_counter job total) and cpu_flop_peak_pct
+# (avg_flops, all precisions, over the node cpu_peak_fp64_flops_per_s; None
+# with NO_ROOFLINE_PEAK_MSG without host_roofline_peak). No existing metric
+# changes.
 METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
@@ -6891,34 +6885,6 @@ def _gpu_clock_reasons_or(jt: Any) -> float | None:
   return None
 
 
-def _node_gpu_count(jt: Any) -> int | None:
-  """
-  GPUs per node for the per-GPU roofline peak: the largest positive
-  ``gpu_count`` (a node count, the GPUs the node peak sums) of the first
-  NVIDIA / AMD type that has one, else the largest
-  ``gpu_count_by_host`` count.
-
-  Args:
-    jt (Any): ``ColumnarJobTable`` of the job.
-
-  Returns:
-    int | None: GPU count, or None when no GPU is counted.
-
-  Examples:
-    >>> _node_gpu_count(jt)  # doctest: +SKIP
-  """
-  for typ in _NV_AMD_GPU_TYPES:
-    counts = [
-      round(r["mv"])
-      for r in jt.gpu_max_per_host(typ, "gpu_count")
-      if r["mv"] > 0 and not is_dcgm_numeric_blank(r["mv"])
-    ]
-    if counts:
-      return max(counts)
-  by_host = jt.gpu_count_by_host(_NV_AMD_GPU_TYPES)
-  return max(by_host.values()) if by_host and max(by_host.values()) else None
-
-
 def _power_efficiency_value(
   jt: Any,
   metric: str,
@@ -6946,18 +6912,15 @@ def _power_efficiency_value(
   - ``gpu_thr_*_pct``: :func:`_gpu_throttle_shares`.
   - ``gpu_pcie_replays``: :func:`_gpu_pcie_replays`.
   - ``cpu_flop_peak_pct``: ``avg_flops`` (all precisions) over the node
-    FP64 peak (``cpu_peak_fp64_flops_per_s``), both per node, x 100.
-  - ``gpu_mem_bw_peak_pct``: ``avg_gpu_mem_bw_gbps`` (per-GPU mean, GB/s)
-    over the node ``gpu_peak_mem_bw_bytes_per_s`` / GPUs per node (GB/s),
-    x 100.
-  - The peak percents are ``NoValue.NO_ROOFLINE_PEAK`` without a positive
-    ``host_roofline_peak`` value.
+    FP64 peak (``cpu_peak_fp64_flops_per_s``), both per node, x 100;
+    ``NoValue.NO_ROOFLINE_PEAK`` without a positive ``host_roofline_peak``
+    value.
 
   Args:
     jt (Any): ``ColumnarJobTable`` of the job.
     metric (str): Metric name.
     simple_values (Mapping[str, Any]): Simple metric values of the job by
-      name (``avg_flops``, ``avg_gpu_mem_bw_gbps``).
+      name (``avg_flops``).
     memo (dict[str, Any]): Per-job memo shared by these metrics (energy,
       throttle shares).
 
@@ -6981,15 +6944,6 @@ def _power_efficiency_value(
   if metric == "cpu_flop_peak_pct":
     return _percent_of_peak(
       avg_flops, max_converted_sum_val(jt, "cpu_peak_fp64_flops_per_s", 1e-9)
-    )
-  if metric == "gpu_mem_bw_peak_pct":
-    rate = _finite_or_no_value(simple_values.get("avg_gpu_mem_bw_gbps"))
-    n_gpus = _node_gpu_count(jt) if isinstance(rate, float) else None
-    if isinstance(rate, float) and n_gpus is None:
-      return None
-    peak = max_converted_sum_val(jt, "gpu_peak_mem_bw_bytes_per_s", 1e-9)
-    return _percent_of_peak(
-      rate, None if peak is None or n_gpus is None else peak / n_gpus
     )
   if "energy" not in memo:
     memo["energy"] = job_device_energy(jt)

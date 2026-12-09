@@ -2842,10 +2842,6 @@ components:
           type: number
           format: double
           nullable: true
-        gpu_mem_bw_peak_pct:
-          type: number
-          format: double
-          nullable: true
       required:
       - bucket_end
       - bucket_start
@@ -2856,7 +2852,6 @@ components:
       - energy_kwh
       - gpu_fp64_active
       - gpu_gflop_per_wh
-      - gpu_mem_bw_peak_pct
       - gpu_util_pct
       - hours
       - jobs

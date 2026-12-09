@@ -3,10 +3,10 @@
 ``cpu_gflop_per_wh`` / ``gpu_gflop_per_wh`` divide job GFLOP by the CPU /
 GPU term energy of the node power estimate; ``gpu_clock_reasons_or`` and the
 five ``gpu_thr_*_pct`` read ``nvidia_gpu`` ``clocks_event_reasons``;
-``gpu_pcie_replays`` totals ``gpu_pcie_replay_counter``; the two
-``*_peak_pct`` compare a measured rate with the ``host_roofline_peak`` peak
-of one node (one GPU). The fixtures are one-minute samples at constant
-rates, so every expected value is closed-form.
+``gpu_pcie_replays`` totals ``gpu_pcie_replay_counter``;
+``cpu_flop_peak_pct`` compares the CPU FLOP rate with the
+``host_roofline_peak`` peak of one node. The fixtures are one-minute samples
+at constant rates, so every expected value is closed-form.
 """
 
 from __future__ import annotations
@@ -34,14 +34,12 @@ _SPAN_S = _MINUTES * 60
 _HOST = "c1"
 _NEW = metrics._POWER_EFFICIENCY_METRICS
 # Node: two 100 W sockets, two 300 W GPUs, Grace 64 GFLOP/s, GPUs 1 TFLOP/s
-# each, 400 GB/s memory bandwidth per GPU.
+# each.
 _SOCKET_W = 100.0
 _GPU_W = 300.0
 _CPU_FLOPS = 64.0e9
 _GPU_FLOPS = 1.0e12
-_GPU_MEM_BW = 4.0e11
 _CPU_PEAK = 6.4e12
-_GPU_MEM_PEAK_NODE = 1.6e13
 
 
 def _counter(t, host, typ, event, dev, rate, i, first_delta=None):
@@ -68,8 +66,7 @@ def _node_rows(
 ):
   """
   Rows of one Grace + 2 GPU node: sockets, CPU FLOPs (direct perf), GPU
-  power / FLOPs / clock reasons / PCIe replays / memory bandwidth, and the
-  roofline peaks.
+  power / FLOPs / clock reasons / PCIe replays, and the CPU roofline peak.
   """
   rows = []
   for i in range(_MINUTES + 1):
@@ -90,9 +87,6 @@ def _node_rows(
     for dev in ("0", "1"):
       rows.append(_gauge(t, host, "nvidia_gpu", "power_usage", dev, gpu_w))
       rows.append(_gauge(t, host, "nvidia_gpu", "gpu_count", dev, 2.0))
-      rows.append(
-        _gauge(t, host, "nvidia_gpu", "gpu_mem_bw_bytes_rate", dev, _GPU_MEM_BW)
-      )
       if gpu_flops:
         rows.append(
           _gauge(t, host, "nvidia_gpu", "gpu_flops_rate", dev, _GPU_FLOPS)
@@ -120,16 +114,6 @@ def _node_rows(
           _CPU_PEAK,
         )
       )
-      rows.append(
-        _gauge(
-          t,
-          host,
-          "host_roofline_peak",
-          "gpu_peak_mem_bw_bytes_per_s",
-          "-",
-          _GPU_MEM_PEAK_NODE,
-        )
-      )
   return rows
 
 
@@ -147,9 +131,7 @@ def _rows_of(monkeypatch, table):
   )
   m = metrics.Metrics()
   m.simple_metrics_list = {
-    n: spec
-    for n, spec in m.simple_metrics_list.items()
-    if n in ("avg_flops", "avg_gpu_mem_bw_gbps")
+    n: spec for n, spec in m.simple_metrics_list.items() if n == "avg_flops"
   }
   m.complex_metrics_list = list(_NEW)
   job = SimpleNamespace(
@@ -178,7 +160,6 @@ def test_catalog_units_and_types():
     "gpu_thr_hw_power_brake_pct": ("nvidia_gpu", "%"),
     "gpu_pcie_replays": ("nvidia_gpu", "#"),
     "cpu_flop_peak_pct": ("job", "%"),
-    "gpu_mem_bw_peak_pct": ("job", "%"),
   }
   assert set(want) == set(_NEW)
   for name, (typ, units) in want.items():
@@ -283,15 +264,11 @@ def test_peak_pct_formulas_and_scope(monkeypatch):
   rows = _rows_of(monkeypatch, _table(_node_rows()))
   # Per node: 64 GFLOP/s of a 6400 GFLOP/s node FP64 peak.
   assert _value(rows, "cpu_flop_peak_pct") == pytest.approx(1.0)
-  # Per GPU: 400 GB/s of 16 TB/s / 2 GPUs (decimal GB on both sides).
-  assert _value(rows, "avg_gpu_mem_bw_gbps") == pytest.approx(400.0)
-  assert _value(rows, "gpu_mem_bw_peak_pct") == pytest.approx(5.0)
 
 
 def test_peak_pct_scope_is_one_node_on_multi_host_jobs(monkeypatch):
   rows = _rows_of(monkeypatch, _table(_node_rows("c1") + _node_rows("c2")))
   assert _value(rows, "cpu_flop_peak_pct") == pytest.approx(1.0)
-  assert _value(rows, "gpu_mem_bw_peak_pct") == pytest.approx(5.0)
   # Two nodes: twice the energy and twice the node-seconds.
   assert _value(rows, "cpu_gflop_per_wh") == pytest.approx(
     _CPU_FLOPS * 1e-9 * 3600 / (2 * _SOCKET_W)
@@ -300,13 +277,13 @@ def test_peak_pct_scope_is_one_node_on_multi_host_jobs(monkeypatch):
 
 def test_missing_roofline_peak_is_no_data_with_reason(monkeypatch):
   rows = _rows_of(monkeypatch, _table(_node_rows(peaks=False)))
-  for name in ("cpu_flop_peak_pct", "gpu_mem_bw_peak_pct"):
-    assert rows[name]["value"] is None
-    assert rows[name]["no_data_reason"] == metrics.NO_ROOFLINE_PEAK_MSG
-    assert rows[name]["no_data_codes"] == {
-      "codes": {},
-      "no_roofline_peak": True,
-    }
+  row = rows["cpu_flop_peak_pct"]
+  assert row["value"] is None
+  assert row["no_data_reason"] == metrics.NO_ROOFLINE_PEAK_MSG
+  assert row["no_data_codes"] == {
+    "codes": {},
+    "no_roofline_peak": True,
+  }
 
 
 def test_gpu_throttle_share_and_or_metrics(monkeypatch):

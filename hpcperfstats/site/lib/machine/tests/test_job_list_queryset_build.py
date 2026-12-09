@@ -332,7 +332,6 @@ def test_job_list_queryset_filters_derived_metrics_from_prewarmed_metrics_data()
     ("gpu_thr_hw_power_brake_pct", "nvidia_gpu", "%", 3.0, 0.0, "1"),
     ("gpu_pcie_replays", "nvidia_gpu", "#", 60.0, 0.0, "1"),
     ("cpu_flop_peak_pct", "job", "%", 42.0, 2.0, "10"),
-    ("gpu_mem_bw_peak_pct", "job", "%", 70.0, 5.0, "50"),
   ],
 )
 def test_job_list_queryset_filters_power_efficiency_metrics(
