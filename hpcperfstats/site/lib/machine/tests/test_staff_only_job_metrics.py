@@ -117,7 +117,7 @@ def test_job_detail_shows_staff_only_metrics_to_staff():
   assert set(_STAFF_ONLY) <= set(metrics)
 
 
-def _home_option_metrics(is_staff):
+def _home_option_metrics(is_staff, rows=None):
   from hpcperfstats.site.lib.machine import api
 
   request = RequestFactory().get("/api/home/")
@@ -144,7 +144,9 @@ def _home_option_metrics(is_staff):
     patch.object(api, "cached_orm", side_effect=lambda _k, _t, fn: fn()),
     patch.object(api, "job_data", mock_jd),
     patch.object(
-      api, "job_metrics_catalog_entries", return_value=_metric_rows()
+      api,
+      "job_metrics_catalog_entries",
+      return_value=_metric_rows() if rows is None else rows,
     ),
     patch.object(api.cfg, "get_host_name_ext", return_value="hpc"),
   ):
@@ -161,6 +163,21 @@ def test_home_options_hides_staff_only_metrics_from_non_staff():
 
 def test_home_options_shows_staff_only_metrics_to_staff():
   assert set(_STAFF_ONLY) <= set(_home_option_metrics(is_staff=True))
+
+
+def test_home_options_lists_power_efficiency_metrics_to_researchers():
+  from hpcperfstats.analysis.metrics.lib.metrics import (
+    _POWER_EFFICIENCY_METRICS,
+    job_metrics_catalog_entries,
+  )
+
+  catalog = [
+    dict(row, value=1.0, no_data_reason=None)
+    for row in job_metrics_catalog_entries()
+  ]
+  metrics = _home_option_metrics(is_staff=False, rows=catalog)
+  assert set(_POWER_EFFICIENCY_METRICS) <= set(metrics)
+  assert not set(_POWER_EFFICIENCY_METRICS) & STAFF_ONLY_JOB_METRICS
 
 
 def _job_list_metric_filters(session):

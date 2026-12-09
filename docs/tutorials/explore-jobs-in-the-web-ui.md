@@ -28,6 +28,8 @@ To reach a job:
    Active criteria combine with AND: a job must match all of them.
    The job end time fields filter on the scheduler end time, not on submit or start time.
    Derived metric choices match the **Metrics** tab and search prepared job-level metric summaries.
+   They include the energy-efficiency metrics (GFLOP per watt-hour of CPU, GPU or node energy, and percent of peak) and the GPU throttling and PCIe replay metrics, so you can find, for example, jobs whose GPUs spent more than 10% of their samples in hardware slowdown; the [Metric catalog](../reference/web-ui-metrics.md#metric-catalog) defines each one.
+   **GPU clock throttling reasons seen during job** filters on its number, where 0 means the GPU clocks were never limited.
 
 In **Extended search**, a job ID opens that one job.
 A host together with a start for the job end time window opens the [host plot](../reference/web-ui-metrics.md#host-plot) for that host instead of a job list.

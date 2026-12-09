@@ -470,6 +470,13 @@ REGISTRY: tuple[Component, ...] = (
     _m("ERRORS"),
   ),
   _c(
+    "subsystem:nvidia-gpu-host-data",
+    "subsystem",
+    f"{NA_PREFIX}ingest writes these rows; the census checks grade progress",
+    f"{NA_PREFIX}a row count per window, not a loop that can stall",
+    _m("GPU-FLOPS-ROWS"),
+  ),
+  _c(
     "subsystem:prewarm-process-pool",
     "subsystem",
     _m("PREWARM"),

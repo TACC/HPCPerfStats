@@ -26,6 +26,7 @@ const EXPECTED_EXACT_ROUTES = [
   "GET /api/admin_monitor/",
   "GET /api/job_monitor/gpu/",
   "GET /api/job_monitor/",
+  "GET /api/power_efficiency/",
   "GET /api/pub/cluster-dashboard/",
 ];
 

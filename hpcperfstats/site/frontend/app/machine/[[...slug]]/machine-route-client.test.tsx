@@ -25,6 +25,9 @@ vi.mock("@/views/AdminMonitor", () => ({
 vi.mock("@/views/JobMonitor", () => ({
   default: () => <div data-testid="view-job-monitor">JobMonitor</div>,
 }));
+vi.mock("@/views/PowerEfficiency", () => ({
+  default: () => <div data-testid="view-power-efficiency">PowerEfficiency</div>,
+}));
 vi.mock("@/views/PageApiKey", () => ({
   default: () => <div data-testid="view-api-key">PageApiKey</div>,
 }));
@@ -49,6 +52,12 @@ describe("MachineRouteClient", () => {
     expect(screen.queryByTestId("view-search")).not.toBeInTheDocument();
   });
 
+  it("renders PowerEfficiency for the staff power_efficiency pathname", async () => {
+    configureNextNavigationFromPath("/machine/power_efficiency/");
+    render(<MachineRouteClient />);
+    expect(await screen.findByTestId("view-power-efficiency")).toBeInTheDocument();
+  });
+
   it("renders JobDetail for job id pathname", async () => {
     configureNextNavigationFromPath("/machine/job/991/");
     render(<MachineRouteClient />);
@@ -64,6 +73,7 @@ const ROUTED_VIEWS: { view: MachineRouteView; testId: string }[] = [
   { view: "hostDetail", testId: "view-host-detail" },
   { view: "adminMonitor", testId: "view-admin-monitor" },
   { view: "jobMonitor", testId: "view-job-monitor" },
+  { view: "powerEfficiency", testId: "view-power-efficiency" },
   { view: "pageApiKey", testId: "view-api-key" },
   { view: "pageTestLogin", testId: "view-test-login" },
 ];

@@ -57,7 +57,7 @@ codon build -release --mcpu=native --linker-flags "-flto=thin" \
 
 for sym in copy_count_rows_c copy_decode_c group_reduce_c residual_collapse_c \
   grid_mean_c join_sorted_c sentinel_samples_c sentinel_fold_c \
-  fill_interior_gaps_c; do
+  fill_interior_gaps_c bitwise_or_reduce_c; do
   if ! nm -D "${KERNEL}" | awk '{print $3}' | grep -qx "${sym}"; then
     echo "missing_export ${sym}" >&2
     nm -D "${KERNEL}" | head -40 >&2
@@ -156,6 +156,13 @@ g = m.group_reduce(4, keys, vals, True, mask, scratch, ok, oc, osum, omax)
 assert g == 2, g
 assert ok[:2].tolist() == [1, 2] and oc[:2].tolist() == [1, 2], (ok, oc)
 assert osum[:2].tolist() == [2.0, 4.0] and omax[:2].tolist() == [2.0, 3.0]
+
+# bitwise_or_reduce: same keys and mask, int64 bitmasks -> 1:2, 2:1|4.
+bvals = np.array([1, 2, 4, 8], dtype=np.int64)
+bor = np.empty(4, dtype=np.int64)
+g = m.bitwise_or_reduce(4, keys, bvals, True, mask, scratch, ok, bor)
+assert g == 2 and ok[:2].tolist() == [1, 2], (g, ok)
+assert bor[:2].tolist() == [2, 5], bor
 
 # residual_collapse: key 1 has hardware rows (sum), key 2 only j: rows (max).
 rkeys = np.array([1, 2, 1, 2], dtype=np.int64)

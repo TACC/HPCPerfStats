@@ -61,7 +61,7 @@ $uptime 1
 !host_lnet tx_bytes,E,U=B rx_bytes,E,U=B
 !host_opa port_xmit_data,E port_rcv_data,E port_xmit_pkts,E port_rcv_pkts,E port_xmit_wait,E sw_port_congestion,E port_rcv_fecn,E port_rcv_becn,E
 !host_nfs read_ops,E write_ops,E
-!nvidia_gpu gpu_util,E tensor_active,E tensor_imma_active,E tensor_hmma_active,E tensor_dfma_active,E fp16_active,E fp32_active,E fp64_active,E integer_active,E tensor_dmma_active,E gpu_mem_bw_bytes_rate,E power_usage,E gpu_io_link_total_bytes,E clocks_event_reasons,E gpu_count,E gpu_mem_util,E,R=S gpu_mem_used_mb,E,R=S
+!nvidia_gpu gpu_util,E tensor_active,E tensor_imma_active,E tensor_hmma_active,E tensor_dfma_active,E fp16_active,E fp32_active,E fp64_active,E integer_active,E tensor_dmma_active,E gpu_mem_bw_bytes_rate,E power_usage,E gpu_io_link_total_bytes,E clocks_event_reasons,E gpu_count,E gpu_flops_rate,E gpu_pcie_replay_counter,E gpu_mem_util,E,R=S gpu_mem_used_mb,E,R=S
 !amd_gpu gpu_util,E tensor_active,E gpu_mem_bw_bytes_rate,E power_usage,E gpu_count,E
 !intel_x86_pmc_gpr8 {intel_pmc_schema}
 !intel_x86_uncore_imc_skx dram_cas_reads,E dram_cas_writes,E
@@ -71,6 +71,7 @@ $uptime 1
 !host_cpu_hw pmu_enabled_time,E,W=64,U=ns pmu_running_time,E,W=64,U=ns pmu_solo_running_time,E,W=64,U=ns
 !intel_x86_rapl pkg_energy,E,W=32,U=mJ
 !host_power_socket cpu_power_w,U=W socket_power_w,U=W sysio_power_w,U=W module_power_w,U=W
+!host_roofline_peak cpu_peak_fp64_flops_per_s gpu_peak_mem_bw_bytes_per_s
 """.format(
       fqdn=fqdn,
       llite=llite_schema,
@@ -148,11 +149,34 @@ def _nfs_line(scale: int) -> str:
   return "host_nfs nfs4 %d %d\n" % (3000 + scale * 20, 2800 + scale * 18)
 
 
+# Power / efficiency metric inputs (METRICS_CONTRACT_VERSION 20): the
+# estimated GPU FLOP rate (a gauge below the DCGM blank), the PCIe replay
+# counter (2 replays per sample step of 800) and the host_roofline_peak CPU
+# FP64 / GPU memory peaks.
+E2E_GPU_FLOPS_RATE = 2.0e12
+E2E_CPU_PEAK_FP64_FLOPS = 6.4e12
+E2E_GPU_PEAK_MEM_BW = 3.35e12
+
+
+def _nvidia_counter_values(scale: int) -> tuple[float, int]:
+  """``gpu_flops_rate`` (FLOP/s) and the monotonic ``gpu_pcie_replay_counter``."""
+  return E2E_GPU_FLOPS_RATE, 2 + scale // 400
+
+
+def _roofline_peak_line() -> str:
+  """One node-wide ``host_roofline_peak`` row (dev ``-``)."""
+  return "host_roofline_peak - %.0f %.0f\n" % (
+      E2E_CPU_PEAK_FP64_FLOPS,
+      E2E_GPU_PEAK_MEM_BW,
+  )
+
+
 def _nvidia_fast_line(scale: int) -> str:
   """Fast-tier GPU sample (slow mem counters omitted)."""
   return (
       "nvidia_gpu 0 @fast "
-      "%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.2f %.1f %.0f %d 1\n"
+      "%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.2f %.1f %.0f %d 1"
+      " %.0f %d\n"
       % (
           55.0 + (scale % 20),  # gpu_util
           12.0 + (scale % 5),  # tensor_active
@@ -168,6 +192,7 @@ def _nvidia_fast_line(scale: int) -> str:
           180.0 + scale,  # power_usage
           1e8 + scale * 1e6,  # gpu_io_link_total_bytes
           3 + (scale % 4),  # clocks_event_reasons
+          *_nvidia_counter_values(scale),
       )
   )
 
@@ -176,7 +201,8 @@ def _nvidia_full_line(scale: int) -> str:
   """Full-tier GPU sample including slow-tier memory counters."""
   return (
       "nvidia_gpu 0 @full "
-      "%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.2f %.1f %.0f %d 1 %.1f %.0f\n"
+      "%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.2f %.1f %.0f %d 1"
+      " %.0f %d %.1f %.0f\n"
       % (
           55.0 + (scale % 20),
           12.0 + (scale % 5),
@@ -192,6 +218,7 @@ def _nvidia_full_line(scale: int) -> str:
           180.0 + scale,
           1e8 + scale * 1e6,
           3 + (scale % 4),
+          *_nvidia_counter_values(scale),
           62.0 + (scale % 15),
           12000.0 + scale * 50,
       )
@@ -301,6 +328,7 @@ def full_stats_snapshot(epoch: float, jid: str, fqdn: str, scale: int) -> str:
       _grace_pmu_sharing_lines(scale),
       _intel_rapl_line(scale),
       _power_socket_lines(scale),
+      _roofline_peak_line(),
   ]
   return "".join(parts)
 

@@ -17,6 +17,8 @@ Attributes:
   JOB_MONITOR_GPU_SCHEMA: Attribute.
   JOB_MONITOR_SCHEMA: Attribute.
   JOB_PLOTS_SCHEMA: Attribute.
+  POWER_EFFICIENCY_SCHEMA: ``GET /api/power_efficiency/`` (staff page data,
+    one section per request, response discriminated by ``section``).
   PUBLIC_CLUSTER_DASHBOARD_SCHEMA: Attribute.
   SACCT_INGEST_SCHEMA: Attribute.
   SESSION_SCHEMA: Attribute.
@@ -33,6 +35,7 @@ from typing import Any
 from drf_spectacular.utils import (
   OpenApiParameter,
   OpenApiResponse,
+  PolymorphicProxySerializer,
   extend_schema,
 )
 
@@ -482,6 +485,65 @@ JOB_MONITOR_GPU_SCHEMA = extend_schema(
     OpenApiParameter(name="days", type=int, location=OpenApiParameter.QUERY),
   ],
   responses={200: os.JobMonitorGpuResponseSerializer, **_auth_responses()},
+)
+
+POWER_EFFICIENCY_SCHEMA = extend_schema(
+  tags=["monitor"],
+  description=(
+    "Staff-only data for the Power Usage and Efficiency of Computation "
+    "page: one section per request, bucketed by day, ISO week or calendar "
+    "month in the site time zone."
+  ),
+  parameters=[
+    OpenApiParameter(
+      name="section",
+      type=str,
+      location=OpenApiParameter.QUERY,
+      required=True,
+      enum=[
+        "summary",
+        "energy_efficiency",
+        "machine_use",
+        "precision",
+        "indicators",
+      ],
+    ),
+    OpenApiParameter(
+      name="bucket",
+      type=str,
+      location=OpenApiParameter.QUERY,
+      enum=["auto", "day", "week", "month"],
+      description="auto: day up to 60 days, else week",
+    ),
+    OpenApiParameter(
+      name="days",
+      type=int,
+      location=OpenApiParameter.QUERY,
+      description="Window in days, clamped to [1, 365] (default 30)",
+    ),
+  ],
+  responses={
+    200: PolymorphicProxySerializer(
+      component_name="PowerEfficiencyResponse",
+      serializers={
+        "summary": os.PowerEfficiencySummarySerializer,
+        "energy_efficiency": os.PowerEfficiencyEnergySerializer,
+        "machine_use": os.PowerEfficiencyMachineUseSerializer,
+        "precision": os.PowerEfficiencyPrecisionSerializer,
+        "indicators": os.PowerEfficiencyIndicatorsSerializer,
+      },
+      resource_type_field_name="section",
+    ),
+    400: OpenApiResponse(
+      response=os.PowerEfficiencyErrorSerializer,
+      description="Unknown section or bucket; allowed lists the values",
+    ),
+    503: OpenApiResponse(
+      response=os.PowerEfficiencyErrorSerializer,
+      description="Section query failed; retry",
+    ),
+    **_auth_responses(),
+  },
 )
 
 SACCT_INGEST_SCHEMA = extend_schema(

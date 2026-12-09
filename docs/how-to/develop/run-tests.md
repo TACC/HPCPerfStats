@@ -110,7 +110,7 @@ Monitor (C) tests are separate: see `monitor/README.md`.
 
 - `tests/run_db_pytest_workflow.sh`: Resets compose volumes, builds `web`, starts `db` and `valkey`, migrates the dev DB, installs Playwright/Chromium, runs `pytest -q hpcperfstats` (including `test_web_pages_browser_e2e.py`)
 - `tests/run_valkey_cache_pytest_workflow.sh`: `test_valkey_cache_live.py` against real Valkey (`HPCPERFSTATS_PYTEST_LIVE_VALKEY=1`)
-- `tests/run_web_e2e_workflow.sh`: `migrate`, then `test_web_pages_e2e.py`, `test_web_pages_browser_e2e.py` and `test_nginx_static_wsgi_contract.py` with `HPCPERFSTATS_COMPOSE_NETWORK=1`
+- `tests/run_web_e2e_workflow.sh`: `migrate`, then `test_web_pages_e2e.py`, `test_web_pages_browser_e2e.py` and `test_nginx_static_wsgi_contract.py` with `HPCPERFSTATS_COMPOSE_NETWORK=1`; the browser module's staff-menu test renders the real SPA from the full export, so run `npm run build` first ([Build the static export](#build-the-static-export)) or that test skips
 - `tests/run_pipeline_e2e_workflow.sh`: Opt-in full pipeline and browser run (`tests/pipeline_e2e/`): RabbitMQ ingest, `sync_timedb once`, `update_metrics`, then live `web` and the Playwright endpoint matrix, then the sync smoke self-test against the test `pipeline`
 - `tests/run_update_metrics_diagnosis_workflow.sh`: Mixed-scale `update_metrics` phase timings ([Diagnose update_metrics](diagnose-update-metrics.md))
 - `tests/run_stress_host_data_workflow.sh`: 400,000-row `host_data` orchestrator smoke (`tests/stress_host_data/`)
@@ -395,6 +395,29 @@ npm test -- --run src/components/PageBreadcrumbs.test.tsx
 npm test -- --run src/utils/extended-search-parameters.test.ts
 ```
 
+The staff Power Usage and Efficiency page has a view test, a hook test and a shared wire fixture (`test/vitest/test-utils/power-efficiency-wire.ts`) that the wire audit also reads:
+
+```bash
+cd hpcperfstats/site/frontend
+npm test -- --run \
+  src/views/__tests__/PowerEfficiency.test.tsx \
+  src/hooks/use-power-efficiency.test.ts
+npx tsx scripts/audit-wire-drift.mts
+```
+
+Its host tests run from the checkout; the aggregate tests in `test_api_power_efficiency.py` and the wire contract test `test_power_efficiency_openapi_wire_contract.py` need PostgreSQL and run in `tests/run_db_pytest_workflow.sh`:
+
+```bash
+M=hpcperfstats/site/lib/machine/tests
+T=hpcperfstats/analysis/metrics/tests
+../.venv/bin/python3 -m pytest -q \
+  "$M/test_api_power_efficiency.py" \
+  "$T/test_power_efficiency_plot.py" \
+  "$T/test_power_efficiency_metrics.py" \
+  "$T/test_bitwise_or_reduce.py" \
+  hpcperfstats/tests/test_gpu_clock_reasons_parity.py
+```
+
 `src/components/BokehEmbed.tsx` defaults to viewport-gated embedding and a short post-`Document.idle` settle in production builds; Vitest skips the deferral unless `deferEmbedUntilVisible` is set (see `src/utils/bokeh-embed-defaults.ts`):
 
 ```bash
@@ -513,7 +536,7 @@ To check accessibility before a release or a UI-heavy deploy:
    Use `text-foreground` on `bg-muted` surfaces.
 
 2. Run `tests/run_pipeline_e2e_workflow.sh` without `--skip-browser`.
-   Its browser phase runs `tests/pipeline_e2e/test_a11y_axe_browser.py` over `_AXE_SMOKE_PATHS` (`/machine/`, `/machine/jobs/`, `/machine/home/`, `/machine/api-key`, plus one job detail URL) and Extended Search open on the job list, and `tests/pipeline_e2e/test_job_detail_browser.py` runs axe on the live job detail SPA.
+   Its browser phase runs `tests/pipeline_e2e/test_a11y_axe_browser.py` over `_AXE_SMOKE_PATHS` (`/machine/`, `/machine/jobs/`, `/machine/job_monitor/`, `/machine/power_efficiency/`, `/machine/api-key`, plus one job detail URL) and Extended Search open on the job list, and `tests/pipeline_e2e/test_job_detail_browser.py` runs axe on the live job detail SPA.
 
 3. Check by keyboard only: Tab through the navbar, the Extended search dialog (Escape closes it and focus returns), Find Job, tables, pagination and the job detail Job data plot tabs.
 

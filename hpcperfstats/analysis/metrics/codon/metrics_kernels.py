@@ -21,6 +21,9 @@ Exports (C ABI, all ``int`` results are row/group counts or negative codes):
 * ``group_reduce_c`` — count / sum / max per int64 key over masked rows,
   groups sorted by key (stable LSD radix sort in caller scratch), summation
   in row order (``np.unique`` + ``np.add.at`` parity).
+* ``bitwise_or_reduce_c`` - bitwise OR of int64 values per int64 key over
+  masked rows, groups sorted by key (``segments._np_bitwise_or_reduce``
+  parity).
 * ``residual_collapse_c`` - shared-node residual collapse per int64 key:
   row-order SUM of hardware-device rows, else MAX of ``j:`` rows
   (``segments._np_residual_collapse`` parity).
@@ -439,6 +442,43 @@ def group_reduce_c(
       # np.maximum.at parity: NaN poisons the group maximum.
       if val != val or (mx == mx and val > mx):
         out_max[g] = val
+  return g + 1
+
+
+@export
+def bitwise_or_reduce_c(
+  n: int,
+  keys: Ptr[int],
+  values: Ptr[int],
+  has_mask: int,
+  mask: Ptr[u8],
+  scratch: Ptr[int],
+  out_keys: Ptr[int],
+  out_or: Ptr[int],
+) -> int:
+  """Bitwise OR of int64 values per key over rows with ``mask != 0``.
+
+  A masked-out row (a value sentinel, NULL or DCGM blank the caller
+  dropped) opens no group. Groups come out sorted by key. Output buffers
+  need ``n`` entries; ``scratch`` needs ``4 * n + RADIX_BUCKETS`` entries.
+  Returns the group count.
+  """
+  m, where = _sort_masked_rows(n, keys, has_mask, mask, scratch)
+  half = scratch + 2 * n * where
+  sk = Ptr[u64](half.as_byte())
+  sv = half + n
+  g = -1
+  cur = u64(0)
+  for j in range(m):
+    r = sv[j]
+    ku = sk[j]
+    if g < 0 or ku != cur:
+      g += 1
+      cur = ku
+      out_keys[g] = keys[r]
+      out_or[g] = values[r]
+    else:
+      out_or[g] = out_or[g] | values[r]
   return g + 1
 
 

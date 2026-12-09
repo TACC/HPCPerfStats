@@ -22,6 +22,7 @@ import { HostPlotRetrieveResponse } from "./generated-zod/hosts/hosts";
 import {
   JobMonitorGpuRetrieveResponse,
   JobMonitorRetrieveResponse,
+  PowerEfficiencyRetrieveResponse,
 } from "./generated-zod/monitor/monitor";
 import { PubClusterDashboardRetrieveResponse } from "./generated-zod/public/public";
 import {
@@ -74,6 +75,7 @@ const EXACT_RESPONSE_SCHEMAS: Record<string, ZodSchema> = {
   "GET /api/admin_monitor/": AdminMonitorRetrieveResponse,
   "GET /api/job_monitor/gpu/": JobMonitorGpuRetrieveResponse,
   "GET /api/job_monitor/": JobMonitorRetrieveResponse,
+  "GET /api/power_efficiency/": PowerEfficiencyRetrieveResponse,
   "GET /api/pub/cluster-dashboard/": PubClusterDashboardRetrieveResponse,
 };
 

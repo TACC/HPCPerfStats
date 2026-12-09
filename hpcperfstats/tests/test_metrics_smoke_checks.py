@@ -130,6 +130,25 @@ def healthy_t0() -> list[str]:
   return [*boot_lines(), *censuses(150.0, HOUR)]
 
 
+def gpu_rows(now: float, **kw: object) -> dict:
+  """``nvidia_gpu_flops_rows`` of a collection at ``now``: 8 GPUs, none short.
+
+  The window is the collector's: it ends 15 minutes before ``now`` and
+  spans the hour before that.
+  """
+  sec = {
+    "window_start": iso(now - 4500).replace("Z", "+00:00"),
+    "window_end": iso(now - 900).replace("Z", "+00:00"),
+    "devices": 8,
+    "with_flops": 8,
+    "short": 0,
+    "missing_rows": 0,
+    "examples": [],
+  }
+  sec.update(kw)
+  return sec
+
+
 def facts(
   *,
   now: float = HOUR,
@@ -178,6 +197,7 @@ def facts(
       "value": {"end_time": "2026-08-01", "jid": "1", "version": CONTRACT},
       "updated_at": cursor_at,
     },
+    "nvidia_gpu_flops_rows": gpu_rows(now),
     "last_exit": {
       "present": True,
       "mtime": BASE,
@@ -533,6 +553,18 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
     ),
   ),
   "METRICS-DIRTY-STALE": ("fail", lambda: later([], facts_doc=dirty_facts(2))),
+  "METRICS-GPU-FLOPS-ROWS": (
+    "fail",
+    lambda: later(
+      [],
+      facts_doc=facts(
+        now=2 * HOUR,
+        nvidia_gpu_flops_rows=gpu_rows(
+          2 * HOUR, short=2, missing_rows=7, examples=["c001 0", "c002 3"]
+        ),
+      ),
+    ),
+  ),
   "METRICS-PUB-EF": (
     "fail",
     lambda: ctx([*boot_lines(), census(150, 1, pub_ef_age_s=9000)]),
@@ -1330,3 +1362,45 @@ def test_psycopg_impl_grades_the_boot_python_abi_line(abi, want):
   pipeline; a free-threaded boot that reports ``psycopg_impl=python`` fails
   the deploy smoke."""
   assert sev("METRICS-T0-PSYCOPG-IMPL", ctx([ln(10, abi)])) == want
+
+
+def _gpu_ctx(now: float = 2 * HOUR, **kw: object) -> K.TierContext:
+  doc = facts(now=now, nvidia_gpu_flops_rows=gpu_rows(now, **kw))
+  return later([], facts_doc=doc)
+
+
+def test_gpu_flops_rows_fail_names_the_short_devices():
+  f = run(
+    "METRICS-GPU-FLOPS-ROWS",
+    _gpu_ctx(short=1, missing_rows=3, examples=["c001 0"]),
+  )
+  assert f.severity == "fail"
+  assert "1 of 8 NVIDIA GPU(s) lost 3 gpu_flops_rate" in f.message
+  assert "c001 0" in f.message
+
+
+def test_gpu_flops_rows_host_without_nvidia_gpus_passes():
+  f = run(
+    "METRICS-GPU-FLOPS-ROWS",
+    _gpu_ctx(devices=0, with_flops=0, examples=[]),
+  )
+  assert (f.severity, f.message) == ("info", "no nvidia_gpu rows in the window")
+
+
+def test_gpu_flops_rows_monitor_without_the_estimate_passes():
+  """No gpu_flops_rate row at all is a monitor without the FLOP estimate."""
+  f = run("METRICS-GPU-FLOPS-ROWS", _gpu_ctx(with_flops=0))
+  assert f.severity == "info"
+
+
+def test_gpu_flops_rows_window_before_the_pipeline_start_is_skipped():
+  """At 30 minutes the window still holds rows the old code ingested."""
+  doc = facts(now=1800, nvidia_gpu_flops_rows=gpu_rows(1800, short=4))
+  f = run("METRICS-GPU-FLOPS-ROWS", later([], facts_doc=doc))
+  assert f.severity == "skipped"
+
+
+def test_gpu_flops_rows_skipped_section_is_skipped():
+  doc = facts(now=2 * HOUR, nvidia_gpu_flops_rows={"skipped": "timeout"})
+  f = run("METRICS-GPU-FLOPS-ROWS", later([], facts_doc=doc))
+  assert f.severity == "skipped"

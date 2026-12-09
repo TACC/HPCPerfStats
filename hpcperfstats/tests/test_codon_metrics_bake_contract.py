@@ -35,6 +35,7 @@ _EXPORTS = (
   "sentinel_samples_c",
   "sentinel_fold_c",
   "fill_interior_gaps_c",
+  "bitwise_or_reduce_c",
 )
 
 

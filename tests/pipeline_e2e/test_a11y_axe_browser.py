@@ -36,6 +36,7 @@ _AXE_SMOKE_PATHS = (
     "/machine/",
     "/machine/jobs/",
     "/machine/job_monitor/",
+    "/machine/power_efficiency/",
     "/machine/api-key",
 )
 

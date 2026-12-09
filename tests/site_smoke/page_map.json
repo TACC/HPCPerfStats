@@ -116,6 +116,21 @@
         "hpcperfstats/site/lib/machine/api.py"
       ]
     },
+    "powerEfficiency": {
+      "router": "machine",
+      "url_patterns": ["/machine/power_efficiency/"],
+      "example": "/machine/power_efficiency/",
+      "auth": "user",
+      "staff_only": true,
+      "expect": "render",
+      "ready": {"fallback_selector": "main h1"},
+      "expected_h1": "Power Usage and Efficiency of Computation",
+      "suspect_files": [
+        "hpcperfstats/site/frontend/src/views/PowerEfficiency.tsx",
+        "hpcperfstats/site/frontend/src/hooks/use-power-efficiency.ts",
+        "hpcperfstats/site/lib/machine/api_power_efficiency.py"
+      ]
+    },
     "pageApiKey": {
       "router": "machine",
       "url_patterns": ["/machine/api-key/"],

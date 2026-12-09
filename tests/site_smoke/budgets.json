@@ -14,6 +14,7 @@
     "api/host_plot/": {"warn_ms": 5000, "fail_ms": 30000},
     "api/admin_monitor/": {"warn_ms": 5000, "fail_ms": 20000},
     "api/job_monitor/": {"warn_ms": 3000, "fail_ms": 15000},
+    "api/power_efficiency/": {"warn_ms": 3000, "fail_ms": 15000},
     "api/pub/cluster-dashboard/": {"warn_ms": 3000, "fail_ms": 15000}
   },
   "views": {
@@ -23,6 +24,7 @@
     "typeDetail": {"warn_ms": 8000, "fail_ms": 40000},
     "hostDetail": {"warn_ms": 8000, "fail_ms": 40000},
     "adminMonitor": {"warn_ms": 8000, "fail_ms": 40000},
+    "powerEfficiency": {"warn_ms": 6000, "fail_ms": 30000},
     "pubClusterDashboard": {"warn_ms": 5000, "fail_ms": 25000}
   }
 }

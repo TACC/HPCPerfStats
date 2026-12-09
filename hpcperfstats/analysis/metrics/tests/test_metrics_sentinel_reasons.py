@@ -24,6 +24,7 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   cap_reason,
   format_histogram_reason,
   no_data_reason,
+  researcher_visible,
   sentinel_host_histogram,
 )
 from hpcperfstats.analysis.metrics.tests.columnar_testing import (
@@ -237,3 +238,25 @@ def test_complex_metric_reason_ignores_earlier_fold_records(monkeypatch):
     == (metrics._COMPLEX_NO_DATA_REASONS["max_packetrate"])
   )
   assert out["max_packetrate"]["no_data_codes"] is None
+
+
+@pytest.mark.parametrize(
+  "no_value",
+  [
+    metrics.NoValue.MODULE_POWER,
+    metrics.NoValue.ENERGY_BELOW_MIN,
+    metrics.NoValue.NO_ROOFLINE_PEAK,
+  ],
+)
+def test_power_efficiency_no_data_reasons_are_researcher_visible(no_value):
+  """The module-power, energy-floor and roofline-peak reasons are shown to
+  researchers: the codes the persist writes for them pass
+  ``researcher_visible`` (an unrelated flag still does not)."""
+  row = metrics._sanitize_metrics_compute_rows(
+    [{"jid": "1", "metric": "node_gflop_per_wh", "value": no_value}]
+  )[0]
+  assert row["value"] is None
+  assert row["no_data_reason"] == no_value.value
+  assert row["no_data_codes"] == {"codes": {}, no_value.name.lower(): True}
+  assert researcher_visible(row["no_data_codes"])
+  assert not researcher_visible({"codes": {}, "all_hosts_zero": True})

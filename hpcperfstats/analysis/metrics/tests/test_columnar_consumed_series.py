@@ -207,6 +207,10 @@ _REDUCTIONS = {
     lambda ix: ix.has_owned_rows("host_cpu", ["nice", "missing"]),
     {("host_cpu", "nice")},
   ),
+  "bitwise_or_by_event": (
+    lambda ix: ix.bitwise_or_by_event("nvidia_gpu", ["gpu_util", "missing"]),
+    {("nvidia_gpu", "gpu_util")},
+  ),
 }
 
 

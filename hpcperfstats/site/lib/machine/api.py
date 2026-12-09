@@ -2198,9 +2198,10 @@ def invalidate_cache_for_page(request: Any) -> Any:
   For any ``/machine`` or ``/machine/...`` path, also targets ``/api/home/``
     and
   drops ``home_options`` ORM cache keys (dates, metrics list, queues, states,
-  site newest job end). Works without a raw Valkey client (LocMem): ORM +
-    Django
-  cache deletes still run.
+  site newest job end). For ``/machine/power_efficiency`` it also deletes
+  every ``POWER_EFFICIENCY`` section key of ``GET /api/power_efficiency/``
+  (``invalidate_power_efficiency_cache``). Works without a raw Valkey
+  client (LocMem): ORM + Django cache deletes still run.
 
   Args:
     request (Any): Request passed to this helper.
@@ -2240,6 +2241,12 @@ def invalidate_cache_for_page(request: Any) -> Any:
     path_variants.add("/api/home")
     path_variants.add("/api/home/")
     invalidate_home_options_query_cache()
+
+  if normalized_path.startswith("/machine/power_efficiency"):
+    # Local import: api_power_efficiency imports _require_staff from here.
+    from .api_power_efficiency import invalidate_power_efficiency_cache
+
+    invalidate_power_efficiency_cache()
 
   _expand_path_variants_for_job_list_api_cache(path_variants, normalized_path)
 

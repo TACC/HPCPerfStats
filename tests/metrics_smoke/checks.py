@@ -2161,6 +2161,60 @@ def check_partial_final(ctx: TierContext) -> list[Finding]:
   ]
 
 
+def check_gpu_flops_rows(ctx: TierContext) -> list[Finding]:
+  """``METRICS-GPU-FLOPS-ROWS``: NVIDIA FLOP-rate samples reach host_data.
+
+  The monitor writes ``gpu_flops_rate`` and ``gpu_util`` on every sample of
+  a device, so fewer ``gpu_flops_rate`` rows mean ingest dropped samples
+  (a DCGM blank test by magnitude drops GB200 rates above 2**47). The
+  window must start after the pipeline start, so every row in it was
+  ingested by the deployed code.
+
+  Args:
+    ctx (TierContext): Tier inputs (facts ``nvidia_gpu_flops_rows``).
+
+  Returns:
+    list[Finding]: Fail when a device has ``gpu_flops_rate`` rows but fewer
+    than its ``gpu_util`` rows; info without NVIDIA rows or without the
+    FLOP estimate.
+  """
+  cid = "METRICS-GPU-FLOPS-ROWS"
+  key = "nvidia_gpu_flops_rows"
+  sec = section(ctx.facts, key)
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, key))]
+  try:
+    start = datetime.fromisoformat(sec["window_start"]).timestamp()
+  except TypeError, ValueError:
+    return [finding(cid, "skipped", f"window {sec['window_start']!r}")]
+  if start < ctx.started_at:
+    return [
+      finding(cid, "skipped", "window starts before the pipeline started")
+    ]
+  if not sec["devices"]:
+    return [finding(cid, "info", "no nvidia_gpu rows in the window")]
+  if sec["short"]:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"{sec['short']} of {sec['devices']} NVIDIA GPU(s) lost"
+        f" {sec['missing_rows']} gpu_flops_rate sample(s) at ingest"
+        f" ({', '.join(sec['examples'])})",
+        actual=sec,
+        expected="gpu_flops_rate rows == gpu_util rows per device",
+      )
+    ]
+  return [
+    finding(
+      cid,
+      "info",
+      f"{sec['devices']} NVIDIA GPU(s), {sec['with_flops']} with"
+      " gpu_flops_rate rows, none short",
+    )
+  ]
+
+
 def check_dirty_stale(ctx: TierContext) -> list[Finding]:
   """``METRICS-DIRTY-STALE``: late-data stamps are consumed.
 
@@ -2580,6 +2634,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     ),
     CheckSpec("METRICS-PARTIAL-FINAL", ("t2",), check_partial_final),
     CheckSpec("METRICS-DIRTY-STALE", T12, check_dirty_stale),
+    CheckSpec("METRICS-GPU-FLOPS-ROWS", T12, check_gpu_flops_rows),
     CheckSpec("METRICS-PUB-EF", TIERS, check_pub_ef),
     CheckSpec("METRICS-PUB-EF-DEGRADED", TIERS, check_pub_ef_degraded),
     CheckSpec("METRICS-ROLLOVER", ("t2",), check_rollover),

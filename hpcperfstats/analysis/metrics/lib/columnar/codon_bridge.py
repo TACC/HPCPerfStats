@@ -68,6 +68,7 @@ _KERNEL_METHODS = (
   "copy_count_rows",
   "copy_decode",
   "group_reduce",
+  "bitwise_or_reduce",
   "residual_collapse",
   "grid_mean",
   "join_sorted",
@@ -478,8 +479,8 @@ _bank = threading.local()
 
 class _ScratchBank:
   """
-  Per-thread reusable buffers for ``group_reduce`` and
-  ``residual_collapse`` (grow-only).
+  Per-thread reusable buffers for ``group_reduce``, ``bitwise_or_reduce``
+  and ``residual_collapse`` (grow-only).
 
   Fresh 8 MB-class arrays on every call made eight metrics threads meet in
   the kernel's page-fault path; reusing one bank per thread keeps the
@@ -605,6 +606,48 @@ def _mask_u8(mask: np.ndarray) -> np.ndarray:
   """
   m = np.ascontiguousarray(mask)
   return m.view(np.uint8) if m.dtype == np.bool_ else _c(m, np.uint8)
+
+
+def bitwise_or_reduce(
+  keys: np.ndarray, values: np.ndarray, mask: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray]:
+  """
+  Codon ``bitwise_or_reduce``: ``(unique_keys, ors)`` by key.
+
+  Args:
+    keys (np.ndarray): int64 keys.
+    values (np.ndarray): int64 values (bitmasks).
+    mask (np.ndarray | None): Row mask; None keeps every row.
+
+  Returns:
+    tuple[np.ndarray, np.ndarray]: Sorted group keys and the OR of their
+    rows' values (fresh int64 arrays of the group count).
+
+  Examples:
+    >>> bitwise_or_reduce(
+    ...   np.array([1, 1]), np.array([1, 4]), None
+    ... )  # doctest: +SKIP
+  """
+  n = int(keys.shape[0])
+  bank = _thread_bank(n)
+  if mask is None:
+    has_mask, m = False, bank.empty_u8
+  else:
+    has_mask, m = True, _mask_u8(mask)
+  g = int(
+    call(
+      "bitwise_or_reduce",
+      n,
+      _c(keys, np.int64),
+      _c(values, np.int64),
+      has_mask,
+      m,
+      bank.scratch,
+      bank.out_i[0],
+      bank.out_i[1],
+    )
+  )
+  return bank.out_i[0, :g].copy(), bank.out_i[1, :g].copy()
 
 
 def residual_collapse(

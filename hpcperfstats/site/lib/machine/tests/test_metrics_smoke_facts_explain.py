@@ -8,6 +8,9 @@ renamed index fails here instead of turning into a sequential scan under the
 collector's statement_timeout.
 ``enable_seqscan = off`` makes the planner show the index path it has even on
 the near-empty test database (it cannot invent one that does not exist).
+``host_data`` is a hypertable whose plan reads its chunks, so the test puts
+one row in the ``nvidia_gpu_flops_rows`` window (rolled back with the test)
+and counts that chunk as ``host_data``.
 """
 
 import json
@@ -21,6 +24,7 @@ CHECKOUT = Path(__file__).resolve().parents[5]
 BUNDLE_LIB = CHECKOUT / "tests" / "lib" / "deploy_smoke_common.sh"
 INDEX_NODES = {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}
 TABLES = {
+  "host_data",
   "job_data",
   "metrics_data",
   "job_plot_artifact",
@@ -78,7 +82,39 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
     },
     "artifacts": {**window, **floor, **gate},
     "backfill_cursor": {"key": ns["SCHEDULER_CURSOR_KEY"]},
+    "nvidia_gpu_flops_rows": _gpu_window(ns, now),
   }
+
+
+def _gpu_window(ns: dict[str, Any], now: Any) -> dict[str, Any]:
+  """Params ``collect_nvidia_gpu_flops_rows`` binds at ``now``."""
+  from datetime import timedelta
+
+  end = now - timedelta(minutes=ns["GPU_FLOPS_LAG_MIN"])
+  return {
+    "start": end - timedelta(minutes=ns["GPU_FLOPS_WINDOW_MIN"]),
+    "end": end,
+    "flops_event": ns["GPU_FLOPS_EVENT"],
+    "ref_event": ns["GPU_FLOPS_REF_EVENT"],
+    "examples": ns["GPU_FLOPS_EXAMPLES"],
+  }
+
+
+def _seed_host_data_chunk(cur: Any, window: dict[str, Any]) -> set[str]:
+  """Put one ``nvidia_gpu`` row in the window and return the chunk names.
+
+  ``host_data`` is a hypertable: the plan reads its chunks, and with no chunk
+  in the window the planner excludes them all and reads no table. The row is
+  rolled back with the test transaction.
+  """
+  mid = window["start"] + (window["end"] - window["start"]) / 2
+  cur.execute(
+    "INSERT INTO host_data (time, host, type, event, dev, value)"
+    " VALUES (%s, 'explain-h', 'nvidia_gpu', %s, '0', 1.0)",
+    [mid, window["ref_event"]],
+  )
+  cur.execute("SELECT show_chunks('host_data')::text")
+  return {row[0].rsplit(".", 1)[-1] for row in cur.fetchall()}
 
 
 @pytest.mark.skipif(
@@ -98,6 +134,7 @@ def test_every_indexed_template_plans_index_scans_only() -> None:
   assert set(indexed) <= set(params), set(indexed) - set(params)
   failures: list[str] = []
   with connection.cursor() as cur:
+    chunks = _seed_host_data_chunk(cur, params["nvidia_gpu_flops_rows"])
     cur.execute("SET LOCAL enable_seqscan = off")
     for name, (sql, index) in indexed.items():
       cur.execute(f"EXPLAIN (FORMAT JSON) {sql}", params[name])
@@ -106,6 +143,7 @@ def test_every_indexed_template_plans_index_scans_only() -> None:
       read: dict[str, set[str]] = {}
       for node in _nodes(plan):
         rel = node.get("Relation Name")
+        rel = "host_data" if rel in chunks else rel
         if rel in TABLES:
           read.setdefault(rel, set()).add(node["Node Type"])
       if not read:

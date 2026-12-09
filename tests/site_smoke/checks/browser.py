@@ -38,6 +38,16 @@ Attributes:
     of exactly their session identity, so that GET finds the key.
   VIEW_API_PATHS (dict[str, str]): Example-URL views to the API path regex
     whose response the rendered page is compared with.
+  STAFF_DENIED_VIEWS (dict[str, str | None]): Staff views a non-staff
+    visit must show as denied, to the API path regex of a view that refuses
+    in the client (it sends no request, so no 403 is seen) or None when the
+    API's 403 is expected.
+  POWER_EFFICIENCY_SECTIONS (tuple[str, ...]): Power Usage and Efficiency
+    chart sections; each root is ``power-efficiency-<id>-section`` with
+    ``data-section-state``.
+  POWER_EFFICIENCY_CARDS (int): Summary cards the page renders.
+  POWER_EFFICIENCY_JS (str): Page function returning the summary card
+    count and the ``Jobs`` card text.
   STAFF_VIEW_REASON (str): Gap reason for a staff view under non-staff.
   MINT_KEY_REASON (str): Gap reason for a key-minting view without
     ``--allow-writes``.
@@ -59,6 +69,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlsplit
 
 from site_smoke import browser as smoke_browser
 from site_smoke.finding import Finding, log_window_around
@@ -79,6 +90,7 @@ BROWSER_VIEWS = (
   "hostDetail",
   "adminMonitor",
   "jobMonitor",
+  "powerEfficiency",
   "pageApiKey",
   "pageTestLogin",
   "notFound",
@@ -106,8 +118,21 @@ KEY_MINTING_VIEWS = ("pageApiKey",)
 KEY_IDENTITY_ROLES = ("operator", "nonstaff")
 VIEW_API_PATHS = {
   "jobMonitor": r"/api/job_monitor/",
+  "powerEfficiency": r"/api/power_efficiency/",
   "pubClusterDashboard": r"/api/pub/cluster-dashboard/",
 }
+STAFF_DENIED_VIEWS = {
+  "adminMonitor": None,
+  "jobMonitor": None,
+  "powerEfficiency": r"/api/power_efficiency/",
+}
+POWER_EFFICIENCY_SECTIONS = (
+  "energy_efficiency",
+  "machine_use",
+  "precision",
+  "indicators",
+)
+POWER_EFFICIENCY_CARDS = 9
 STAFF_VIEW_REASON = "staff view; browsing as non-staff"
 MINT_KEY_REASON = "would mint an API key; needs --allow-writes"
 BROWSER_SIDE_EFFECT = (
@@ -180,6 +205,16 @@ JOB_MONITOR_JS = """() => {
   const rows = main.querySelectorAll('[data-testid=job-monitor-row]').length;
   const empty = !!main.querySelector('[data-testid=job-monitor-empty]');
   return rows || empty ? {rows, empty} : null;
+}"""
+
+POWER_EFFICIENCY_JS = """() => {
+  const dl = document.querySelector(
+    '[data-testid=power-efficiency-summary-cards]');
+  if (!dl) return null;
+  const pairs = [...dl.querySelectorAll('dt')].map(
+    (dt) => [dt.innerText.trim(), dt.nextElementSibling?.innerText.trim()]);
+  const jobs = pairs.find((p) => p[0] === 'Jobs');
+  return {cards: pairs.length, jobs: jobs ? jobs[1] ?? null : null};
 }"""
 
 TEXT_JS = "(id) => document.getElementById(id)?.innerText ?? null"
@@ -384,7 +419,7 @@ def plan_visits(
     ...   load_page_map(), None, tier="smoke", role="nonstaff", staff=False
     ... )
     >>> sorted(na), "jobDetail" in nosample
-    (['adminMonitor', 'jobMonitor'], True)
+    (['adminMonitor', 'jobMonitor', 'powerEfficiency'], True)
     >>> "pageApiKey" in plan_visits(
     ...   load_page_map(), None, tier="smoke", role="oauth", staff=False
     ... )[1]
@@ -817,25 +852,38 @@ def login_redirect_ok(path: str, search: str, original: str) -> bool:
 
 
 def denied_visible(
-  observed: Mapping[str, Any], api_statuses: list[int]
+  observed: Mapping[str, Any],
+  api_statuses: list[int],
+  *,
+  client_gated: bool = False,
 ) -> bool:
   """Say whether a non-staff visit to a staff page shows a denied state.
 
   Args:
     observed (Mapping[str, Any]): ``PageRecorder.observe`` result.
-    api_statuses (list[int]): Statuses of the page's ``/api/`` responses.
+    api_statuses (list[int]): Statuses of the page's ``/api/`` responses
+      (for a client-gated page, only those of its own API path).
+    client_gated (bool): The page refuses non-staff in the client and
+      may send no request; then no 2xx answer counts as refused.
 
   Returns:
-    bool: True when the API refused (403) and the page shows it (H7
-    ``error`` state or a visible alert).
+    bool: True when the API refused (403, or no 2xx on a client-gated
+    page) and the page shows it (H7 ``error`` state or a visible alert).
 
   Examples:
     >>> denied_visible({"pageStates": ["error"], "alerts": []}, [200, 403])
     True
     >>> denied_visible({"pageStates": ["ready"], "alerts": []}, [200])
     False
+    >>> err = {"pageStates": ["error"], "alerts": []}
+    >>> denied_visible(err, [], client_gated=True)
+    True
+    >>> denied_visible(err, [200], client_gated=True)
+    False
   """
-  refused = 403 in api_statuses
+  refused = 403 in api_statuses or (
+    client_gated and not any(200 <= s < 300 for s in api_statuses)
+  )
   shown = "error" in (observed.get("pageStates") or []) or bool(
     observed.get("alerts")
   )
@@ -1371,15 +1419,37 @@ def admin_section_problems(
   if ADMIN_H8_SECTION in missing:
     missing.remove(ADMIN_H8_SECTION)
     out.append(("H8-ABSENT", "info", "no data-quality section"))
+  return out + section_state_problems("BROWSER-ADMIN-SECTIONS", missing, states)
+
+
+def section_state_problems(
+  fid: str, missing: list[str], states: Mapping[str, str]
+) -> list[tuple[str, str, str]]:
+  """Judge expanded ``data-section-state`` sections.
+
+  Args:
+    fid (str): Finding id for every problem.
+    missing (list[str]): Expected sections the page did not render.
+    states (Mapping[str, str]): Section ``data-testid`` to its
+      ``data-section-state``.
+
+  Returns:
+    list[tuple[str, str, str]]: ``(fid, severity, message)``: fail when
+    sections are missing, warn for a section in ``error`` or still
+    ``loading`` / ``collapsed``.
+
+  Examples:
+    >>> section_state_problems("X", [], {"a-section": "error"})
+    [('X', 'warn', 'a-section shows an error')]
+  """
+  out: list[tuple[str, str, str]] = []
   if missing:
-    out.append(
-      ("BROWSER-ADMIN-SECTIONS", "fail", f"sections missing: {missing}")
-    )
+    out.append((fid, "fail", f"sections missing: {missing}"))
   for testid, state in sorted(states.items()):
     if state == "error":
-      out.append(("BROWSER-ADMIN-SECTIONS", "warn", f"{testid} shows an error"))
+      out.append((fid, "warn", f"{testid} shows an error"))
     elif state != "ready":
-      out.append(("BROWSER-ADMIN-SECTIONS", "warn", f"{testid} still {state}"))
+      out.append((fid, "warn", f"{testid} still {state}"))
   return out
 
 
@@ -1458,6 +1528,95 @@ def _job_monitor(run: VisitRun) -> None:
     run.compare(compare_job_monitor(rendered, body), url)
 
 
+def compare_power_efficiency(
+  rendered: Mapping[str, Any] | None, api: Mapping[str, Any]
+) -> list[dict]:
+  """Compare the summary cards with ``/api/power_efficiency/`` summary.
+
+  Args:
+    rendered (Mapping[str, Any] | None): ``POWER_EFFICIENCY_JS`` result.
+    api (Mapping[str, Any]): Summary section JSON (``totals``).
+
+  Returns:
+    list[dict]: Card-count or ``Jobs`` mismatches.
+
+  Examples:
+    >>> compare_power_efficiency(
+    ...   {"cards": 9, "jobs": "1,204"}, {"totals": {"jobs": 1204}}
+    ... )
+    []
+    >>> compare_power_efficiency(
+    ...   {"cards": 9, "jobs": "12"}, {"totals": {"jobs": 1204}}
+    ... )[0]["field"]
+    'jobs'
+  """
+  jobs = (api.get("totals") or {}).get("jobs")
+  if rendered is None:
+    return [mismatch("rendered", None, {"jobs": jobs})]
+  out: list[dict] = []
+  if rendered.get("cards") != POWER_EFFICIENCY_CARDS:
+    out.append(mismatch("cards", rendered.get("cards"), POWER_EFFICIENCY_CARDS))
+  digits = re.sub(r"\D", "", str(rendered.get("jobs") or ""))
+  if (int(digits) if digits else None) != jobs:
+    out.append(mismatch("jobs", rendered.get("jobs"), jobs))
+  return out
+
+
+def power_efficiency_summary(rec: PageRecorder) -> tuple:
+  """Return ``(url, status, json)`` of the page's summary-section request.
+
+  Args:
+    rec (PageRecorder): Open page.
+
+  Returns:
+    tuple: Last ``/api/power_efficiency/?section=summary`` response, or
+    ``(None, None, None)``.
+
+  Examples:
+    >>> power_efficiency_summary(rec)  # doctest: +SKIP
+  """
+  for resp in reversed(rec.api_responses):
+    parts = urlsplit(resp.url)
+    if parts.path != "/api/power_efficiency/":
+      continue
+    if parse_qs(parts.query).get("section") != ["summary"]:
+      continue
+    try:
+      return resp.url, resp.status, resp.json()
+    except Exception:  # body gone or not JSON; the status still counts
+      return resp.url, resp.status, None
+  return None, None, None
+
+
+def _power_efficiency(run: VisitRun) -> None:
+  """Expand every chart section and compare the summary with the API.
+
+  Args:
+    run (VisitRun): Visit in progress.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _power_efficiency(run)  # doctest: +SKIP
+  """
+  states = smoke_browser.expand_sections(run.rec)
+  _plot_state(run, "sections")
+  missing = [
+    s
+    for s in POWER_EFFICIENCY_SECTIONS
+    if f"power-efficiency-{s}-section" not in states
+  ]
+  for fid, severity, message in section_state_problems(
+    "BROWSER-POWER-EFFICIENCY-SECTIONS", missing, states
+  ):
+    run.add(fid, severity, message, actual=states)
+  rendered = run.rec.page.evaluate(POWER_EFFICIENCY_JS)
+  url, status, body = power_efficiency_summary(run.rec)
+  if status == 200 and isinstance(body, dict):
+    run.compare(compare_power_efficiency(rendered, body), url)
+
+
 def _pub_dashboard(run: VisitRun) -> None:
   """Show one yearly and one monthly period and compare with the API.
 
@@ -1533,6 +1692,7 @@ VIEW_HANDLERS = {
   "hostDetail": _plot_view("plot_item", "plot_unavailable_reason"),
   "adminMonitor": _admin_monitor,
   "jobMonitor": _job_monitor,
+  "powerEfficiency": _power_efficiency,
   "pubClusterDashboard": _pub_dashboard,
   "pageTestLogin": _test_login,
 }
@@ -1909,8 +2069,7 @@ def browser_pages(ctx: RunContext) -> Iterator[Finding]:
   covers_views=(
     "search",
     "jobList",
-    "adminMonitor",
-    "jobMonitor",
+    *STAFF_DENIED_VIEWS,
     "pubClusterDashboard",
   ),
   order=310,
@@ -2023,7 +2182,7 @@ def access_page_matrix(ctx: RunContext) -> Iterator[Finding]:
       layer="access",
       why_live="real-auth",
       message="no non-staff test key; staff pages not checked as non-staff",
-      covers=["adminMonitor", "jobMonitor"],
+      covers=list(STAFF_DENIED_VIEWS),
     )
     return
   if not sess.has_session_cookie("nonstaff"):
@@ -2033,10 +2192,10 @@ def access_page_matrix(ctx: RunContext) -> Iterator[Finding]:
       layer="access",
       why_live="real-auth",
       message="non-staff jar has no session cookie",
-      covers=["adminMonitor", "jobMonitor"],
+      covers=list(STAFF_DENIED_VIEWS),
     )
     return
-  for view in ("adminMonitor", "jobMonitor"):
+  for view, gate_re in STAFF_DENIED_VIEWS.items():
     path = views[view]["example"]
     with sess.open_page("nonstaff", f"nonstaff-{view}") as rec:
       rec.goto(path)
@@ -2044,7 +2203,16 @@ def access_page_matrix(ctx: RunContext) -> Iterator[Finding]:
       rec.settle()
       seen = rec.observe()
       statuses = [r.status for r in rec.api_responses]
-      ok = denied_visible(seen, statuses)
+      gated = [
+        r.status
+        for r in rec.api_responses
+        if gate_re and re.fullmatch(gate_re, urlsplit(r.url).path)
+      ]
+      ok = (
+        denied_visible(seen, gated, client_gated=True)
+        if gate_re
+        else denied_visible(seen, statuses)
+      )
       shot = rec.screenshot("nonstaff", view, "denied")
     alerts = list(seen.get("alerts") or [])
     yield finding(

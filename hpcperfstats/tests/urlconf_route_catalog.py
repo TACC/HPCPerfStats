@@ -33,6 +33,7 @@ EXPECTED_ROUTE_TEMPLATES: frozenset[str] = frozenset(
     "api/jobs/filter_options/",
     "api/jobs/histograms/",
     "api/jobs/histograms/batch/",
+    "api/power_efficiency/",
     "api/pub/cluster-dashboard/",
     "api/sacct/ingest/",
     "api/schema/",
@@ -307,6 +308,18 @@ def build_pipeline_http_endpoint_specs(
       "api/job_monitor/gpu/",
       "GET",
       f"/api/job_monitor/gpu/?username={user_q}",
+      200,
+      299,
+      "application/json",
+      False,
+    )
+  )
+  # section is required (400 without it); the smallest valid query.
+  add(
+    PipelineHttpEndpointSpec(
+      "api/power_efficiency/",
+      "GET",
+      "/api/power_efficiency/?days=7&section=summary",
       200,
       299,
       "application/json",

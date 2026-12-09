@@ -52,6 +52,16 @@ extern long group_reduce_c(
   double *out_max
 );
 #define RADIX_BUCKETS 65536
+extern long bitwise_or_reduce_c(
+  long n,
+  const int64_t *keys,
+  const int64_t *values,
+  long has_mask,
+  const uint8_t *mask,
+  int64_t *scratch,
+  int64_t *out_keys,
+  int64_t *out_or
+);
 extern long residual_collapse_c(
   long n,
   const int64_t *keys,
@@ -320,6 +330,50 @@ group_reduce_py(PyObject *self, PyObject *args)
   }
   long rc = group_reduce_c(
     (long)n, keys, values, has_mask, mask, scratch, ok, oc, os, om
+  );
+  release_views(&vs);
+  return PyLong_FromLong(rc);
+}
+
+static PyObject *
+bitwise_or_reduce_py(PyObject *self, PyObject *args)
+{
+  PyObject *o_keys, *o_values, *o_mask, *o_scratch, *o_okeys, *o_oor;
+  Py_ssize_t n;
+  int has_mask;
+  if (!PyArg_ParseTuple(
+        args,
+        "nOOpOOOO:bitwise_or_reduce",
+        &n,
+        &o_keys,
+        &o_values,
+        &has_mask,
+        &o_mask,
+        &o_scratch,
+        &o_okeys,
+        &o_oor
+      )) {
+    return NULL;
+  }
+  if (n < 0) {
+    PyErr_SetString(PyExc_ValueError, "n must be >= 0");
+    return NULL;
+  }
+  views vs = {.n = 0};
+  const int64_t *keys = take_buffer(&vs, o_keys, 0, n * 8, "keys");
+  const int64_t *values = take_buffer(&vs, o_values, 0, n * 8, "values");
+  const uint8_t *mask =
+    take_buffer(&vs, o_mask, 0, has_mask ? n : 0, "mask");
+  int64_t *scratch =
+    take_buffer(&vs, o_scratch, 1, (4 * n + RADIX_BUCKETS) * 8, "scratch");
+  int64_t *ok = take_buffer(&vs, o_okeys, 1, n * 8, "out_keys");
+  int64_t *oo = take_buffer(&vs, o_oor, 1, n * 8, "out_or");
+  if (PyErr_Occurred()) {
+    release_views(&vs);
+    return NULL;
+  }
+  long rc = bitwise_or_reduce_c(
+    (long)n, keys, values, has_mask, mask, scratch, ok, oo
   );
   release_views(&vs);
   return PyLong_FromLong(rc);
@@ -613,6 +667,13 @@ static PyMethodDef metrics_methods[] = {
     METH_VARARGS,
     "group_reduce(n, keys, values, has_mask, mask, scratch, out_keys, "
     "out_cnt, out_sum, out_max) -> group count (scratch: 4*n + 65536 int64)",
+  },
+  {
+    "bitwise_or_reduce",
+    bitwise_or_reduce_py,
+    METH_VARARGS,
+    "bitwise_or_reduce(n, keys, values, has_mask, mask, scratch, out_keys, "
+    "out_or) -> group count (int64 values; scratch as group_reduce)",
   },
   {
     "residual_collapse",

@@ -62,6 +62,14 @@ describe("parseMachineSlug", () => {
     });
   });
 
+  it("maps power_efficiency to the staff power and efficiency page", () => {
+    expect(parseMachineSlug(["power_efficiency"])).toEqual({
+      slug: ["power_efficiency"],
+      flatParams: {},
+      view: "powerEfficiency",
+    });
+  });
+
   it("maps list routes by segment key", () => {
     expect(parseMachineSlug(["username", "alice"]).flatParams).toEqual({ username: "alice" });
     expect(parseMachineSlug(["account", "proj"]).flatParams).toEqual({ account: "proj" });

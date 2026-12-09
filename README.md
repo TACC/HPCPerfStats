@@ -26,6 +26,7 @@ The [campaign record](docs/measurements/monitor_overhead_campaign_v31_2026-11-26
 
 The `hpcperfstats` stack runs 6 services by default: `proxy` (nginx, TLS and the React web UI), `web` (Django and the REST API), `pipeline` (the RabbitMQ consumer, archive, ingest and metrics daemons), `db` (the PostgreSQL database), `valkey` (cache) and `rabbitmq` (the broker the nodes publish to).
 `hpcperfstats-tools` runs on a Slurm login node: `hpcperfstats-sacct-gen` loads `sacct` accounting into the site through the API, `hpcperfstats-jobstats` prints a job-efficiency summary, and `ApiClient` is the Python client.
+The REST API also backs the staff pages: `GET /api/power_efficiency/?section=<SECTION>&days=<DAYS>&bucket=<BUCKET>` returns one section of [Power Usage and Efficiency of Computation](docs/how-to/operate/read-power-usage-and-efficiency.md) to staff only (401 anonymous, 403 non-staff, 400 for an unknown `section` or `bucket`, 503 when the section query fails).
 [Architecture](docs/explanation/architecture.md) explains how the pieces fit together.
 
 ## Install

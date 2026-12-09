@@ -3,13 +3,23 @@
 WSGI does not render the React job list. Column order after Project
 (nodes, cores, then runtime as HH:MM:SS) is covered by
 ``hpcperfstats/site/frontend/src/views/__tests__/JobList.test.tsx``.
+
+The staff-menu test renders the real SPA: it serves the Next static export
+(``hpcperfstats_site/static/frontend/``, built by ``npm run build``) for
+``/machine/`` and ``/static/`` like nginx does, and sends ``/api/`` to the
+WSGI app with a real Django session.
 """
 
+import mimetypes
 import threading
 from contextlib import contextmanager
+from importlib import import_module
+from pathlib import Path
+from urllib.parse import urlsplit
 from wsgiref.simple_server import make_server
 
 import pytest
+from django.conf import settings
 from django.core.wsgi import get_wsgi_application
 
 from hpcperfstats.tests.playwright_axe import assert_no_serious_axe_violations
@@ -74,6 +84,7 @@ def test_browser_flow_for_web_pages():
         "/machine/host/node1/plot/",
         "/machine/admin_monitor/",
         "/machine/job_monitor/",
+        "/machine/power_efficiency/",
         "/machine/test-login/",
         "/machine/logout/",
         "/pub/",
@@ -114,3 +125,147 @@ def test_browser_flow_for_web_pages():
       assert_no_serious_axe_violations(page)
 
       browser.close()
+
+
+_SPA_EXPORT = Path(__file__).resolve().parents[3] / (
+  "hpcperfstats_site/static/frontend"
+)
+_POWER_PATH = "/machine/power_efficiency/"
+_POWER_TITLE = "Power Usage and Efficiency of Computation"
+_STAFF_REQUIRED = "Staff access required"
+_DESKTOP = {"width": 1280, "height": 900}
+_MOBILE = {"width": 390, "height": 844}
+_PAGE_SETTLED_JS = (
+  "() => { const e = document.querySelector('[data-page-state]');"
+  " return !!e && e.getAttribute('data-page-state') !== 'loading'; }"
+)
+_LAYOUT_PROBLEMS_JS = """(sel) => {
+  const box = (el) => el && el.getBoundingClientRect();
+  const logo = box(document.querySelector('.site-header-logo'));
+  const ctl = box(document.querySelector(sel));
+  const out = [];
+  const root = document.documentElement;
+  if (root.scrollWidth > window.innerWidth + 1)
+    out.push('page scrolls horizontally: ' + root.scrollWidth);
+  if (!logo || !ctl) return out.concat(['missing logo or ' + sel]);
+  const apart = ctl.left >= logo.right || ctl.top >= logo.bottom
+    || ctl.bottom <= logo.top || ctl.right <= logo.left;
+  if (!apart) out.push(sel + ' overlaps the logo');
+  if (ctl.right > window.innerWidth + 1) out.push(sel + ' off screen');
+  return out;
+}"""
+_IN_VIEWPORT_JS = """(el) => {
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.left >= 0 && r.right <= window.innerWidth + 1;
+}"""
+
+
+def _serve_export(route) -> None:
+  """Answer ``/machine/`` and ``/static/`` from the export like nginx.
+
+  ``/machine/<x>`` tries the file, then ``<x>/index.html``, then the SPA
+  shell ``/machine/index.html``; ``/static/frontend/<x>`` is the file or
+  404; everything else (``/api/``) goes on to the WSGI app.
+  """
+  path = urlsplit(route.request.url).path
+  if path.startswith("/machine/"):
+    rel = path[len("/machine/") :]
+    base = _SPA_EXPORT / "machine"
+    candidates = [base / rel, base / rel / "index.html", base / "index.html"]
+  elif path.startswith("/static/frontend/"):
+    candidates = [_SPA_EXPORT / path[len("/static/frontend/") :]]
+  elif path.startswith(("/static/", "/media/")):
+    candidates = []
+  else:
+    route.continue_()
+    return
+  hit = next((p for p in candidates if p.is_file()), None)
+  if hit is None:
+    route.fulfill(status=404, body="not found")
+    return
+  ctype = mimetypes.guess_type(hit.name)[0] or "text/html"
+  route.fulfill(status=200, body=hit.read_bytes(), content_type=ctype)
+
+
+def _session_cookie(base_url: str, is_staff: bool) -> dict:
+  """Create a signed-in Django session and return it as a browser cookie."""
+  store = import_module(settings.SESSION_ENGINE).SessionStore()
+  store["access_token"] = "token"
+  store["username"] = "staff-user" if is_staff else "plain-user"
+  store["is_staff"] = is_staff
+  store.save()
+  return {
+    "name": settings.SESSION_COOKIE_NAME,
+    "value": store.session_key,
+    "url": base_url,
+  }
+
+
+def _open_power_page(browser, base_url: str, viewport: dict, is_staff: bool):
+  """Open the Power Usage and Efficiency deep link as one role."""
+  context = browser.new_context(viewport=viewport)
+  context.add_cookies([_session_cookie(base_url, is_staff)])
+  page = context.new_page()
+  page.route("**/*", _serve_export)
+  response = page.goto(f"{base_url}{_POWER_PATH}")
+  assert response is not None and response.status == 200
+  page.wait_for_function(_PAGE_SETTLED_JS, timeout=60000)
+  return context, page
+
+
+@pytest.mark.django_db(transaction=True)
+def test_power_efficiency_page_and_staff_menu_entries():
+  """Deep link, staff vs non-staff menus on desktop and mobile, and a
+  topbar whose wider staff menu neither overlaps the logo nor leaves the
+  screen."""
+  if not (_SPA_EXPORT / "machine" / "power_efficiency").is_dir():
+    pytest.skip(
+      "SPA export lacks /machine/power_efficiency/: run `npm run build` "
+      "in hpcperfstats/site/frontend"
+    )
+  with _temporary_wsgi_server() as base_url, sync_playwright() as pw:
+    browser = pw.chromium.launch(headless=True)
+    for is_staff in (True, False):
+      context, page = _open_power_page(browser, base_url, _DESKTOP, is_staff)
+      main = page.locator("main")
+      assert main.locator("h1").inner_text() == _POWER_TITLE
+      state = page.locator("[data-page-state]").first.get_attribute(
+        "data-page-state"
+      )
+      staff_btn = page.locator("#staff-actions-menu-button")
+      if is_staff:
+        assert state in ("ready", "empty"), state
+        assert page.get_by_test_id("power-efficiency-summary-cards").count()
+        assert not page.evaluate(
+          _LAYOUT_PROBLEMS_JS, "#staff-actions-menu-button"
+        )
+        staff_btn.click()
+        item = page.get_by_role("menuitem", name=_POWER_TITLE)
+        item.wait_for()
+        assert item.evaluate(_IN_VIEWPORT_JS)
+        job_item = page.get_by_role("menuitem", name="Job Failure Monitor")
+        assert job_item.bounding_box()["y"] < item.bounding_box()["y"]
+      else:
+        assert state == "error", state
+        assert main.get_by_text(_STAFF_REQUIRED).count() == 1
+        assert staff_btn.count() == 0
+      context.close()
+
+      context, page = _open_power_page(browser, base_url, _MOBILE, is_staff)
+      toggle = '[aria-controls="navbar-main"]'
+      assert not page.evaluate(_LAYOUT_PROBLEMS_JS, toggle)
+      page.locator(toggle).click()
+      page.get_by_role("button", name="Account and tools").click()
+      group = page.get_by_role("group", name="Account and staff tools")
+      group.wait_for()
+      link = group.locator(f'a[href^="{_POWER_PATH.rstrip("/")}"]')
+      if is_staff:
+        assert link.count() == 1
+        assert _POWER_TITLE in link.inner_text()
+        assert link.evaluate(_IN_VIEWPORT_JS)
+        assert not page.evaluate(_LAYOUT_PROBLEMS_JS, toggle)
+      else:
+        assert link.count() == 0
+        assert group.get_by_text("Job Failure Monitor").count() == 0
+      context.close()
+    browser.close()

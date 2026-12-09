@@ -453,6 +453,78 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
     researcherUse:
       "Named flags identify why clocks were limited (power cap, thermal, sync boost, idle). Correlate with GPU power/temperature traces and workload bursts; nonzero search filters still use the numeric bitmask.",
   },
+  cpu_gflop_per_wh: {
+    description:
+      "CPU floating-point work per unit of CPU energy: the job's mean CPU FLOP rate per node times the node-time the CPU power was sampled, divided by the CPU share of the estimated node energy (RAPL or socket power, not GPU power). Not stored for jobs on nodes that report one combined CPU+GPU module power (GH200) or with less than 1 Wh of CPU energy.",
+    researcherUse:
+      "Compare the energy efficiency of CPU code versions or input sizes; a drop at the same FLOP rate means more power for the same work (higher clocks, idle cores still drawing power).",
+  },
+  gpu_gflop_per_wh: {
+    description:
+      "Estimated GPU floating-point work per unit of GPU energy: the monitor's estimated GPU FLOP count (from pipe duty cycles, not a measured FP64 count) divided by the GPU share of the estimated node energy. Not stored for combined CPU+GPU module power nodes (GH200) or below 1 Wh of GPU energy.",
+    researcherUse:
+      "Compare the energy efficiency of GPU runs, for example precision or batch-size choices; treat it as an estimate and compare like with like on one GPU model.",
+  },
+  node_gflop_per_wh: {
+    description:
+      "CPU plus estimated GPU floating-point work per unit of node energy: the job's mean CPU FLOP rate per node times the node-time sampled, plus the monitor's estimated GPU FLOP count, divided by the job's estimated node energy (the watt-hours of the node power estimate, including combined CPU+GPU module power on GH200). Not stored below 1 Wh of node energy or when neither a CPU nor a GPU FLOP rate was measured.",
+    researcherUse:
+      "One energy-efficiency number for the whole node, also on GH200 nodes where CPU and GPU energy cannot be split; compare runs on the same node type, and remember the GPU part is an estimate.",
+  },
+  gpu_clock_reasons_or: {
+    description:
+      "Every DCGM GPU clock event reason seen on any of the job's NVIDIA GPUs during the job (bitwise OR of all samples), without the GPU idle flag. 0 means the clocks were never limited. On Job Detail the Metrics cell shows the named flags instead of the raw integer; Extended Search and the API use the numeric value.",
+    researcherUse:
+      "Shows whether power caps, thermal slowdown or a power brake ever limited the GPUs; use the per-flag share metrics to see for how long.",
+  },
+  gpu_thr_sw_power_cap_pct: {
+    description:
+      "Percent of the job's NVIDIA GPU samples whose clocks were limited by the software power cap (DCGM flag SW power cap).",
+    researcherUse:
+      "A high share means the GPUs ran at their power limit; a lower power or precision workload may run at the same speed for less energy.",
+  },
+  gpu_thr_hw_slowdown_pct: {
+    description:
+      "Percent of the job's NVIDIA GPU samples in hardware slowdown (DCGM flag HW slowdown: temperature, power or P-state).",
+    researcherUse:
+      "Sustained hardware slowdown points to a node cooling or power delivery problem; report it to the site staff with the job ID.",
+  },
+  gpu_thr_sw_thermal_pct: {
+    description:
+      "Percent of the job's NVIDIA GPU samples in software thermal slowdown (DCGM flag SW thermal slowdown).",
+    researcherUse:
+      "GPUs running hot enough for the driver to lower clocks; compare across nodes to find a poorly cooled node.",
+  },
+  gpu_thr_hw_thermal_pct: {
+    description:
+      "Percent of the job's NVIDIA GPU samples in hardware thermal slowdown (DCGM flag HW thermal slowdown).",
+    researcherUse:
+      "Hardware thermal protection reduced clocks; performance varies with node temperature, so report repeated cases to site staff.",
+  },
+  gpu_thr_hw_power_brake_pct: {
+    description:
+      "Percent of the job's NVIDIA GPU samples under the hardware power brake (DCGM flag HW power brake, asserted by the system power supply).",
+    researcherUse:
+      "The node or rack power supply limited the GPUs; slowdowns here are not caused by your code.",
+  },
+  gpu_pcie_replays: {
+    description:
+      "Total PCIe link-level packet replays (retransmissions after link errors) on the job's NVIDIA GPUs during the job.",
+    researcherUse:
+      "A nonzero count points to a degraded PCIe link that can slow host-device transfers; report repeated replays on one node to site staff.",
+  },
+  cpu_flop_peak_pct: {
+    description:
+      "The job's mean CPU FLOP rate per node as a percent of the node's theoretical FP64 peak FLOP rate reported by the monitor (all logical CPUs at base clock). The FLOP rate counts all precisions, as the CPU roofline does.",
+    researcherUse:
+      "How close the code gets to the node's compute peak; low values on a compute-bound code suggest missing vectorization or poor core usage.",
+  },
+  gpu_mem_bw_peak_pct: {
+    description:
+      "The job's mean estimated memory bandwidth per GPU as a percent of one GPU's peak memory bandwidth (the node peak reported by the monitor divided by its GPU count). The bandwidth is the monitor's estimate from GPU memory utilization, so treat it as approximate.",
+    researcherUse:
+      "Indicates whether the GPU work is limited by memory bandwidth; compare with GPU utilization and FP64 pipe activity.",
+  },
   mem_hwm: {
     description:
       "Peak resident set size (high water mark) of sampled compute processes during the job, from /proc status fields (GiB when scaled in metrics).",

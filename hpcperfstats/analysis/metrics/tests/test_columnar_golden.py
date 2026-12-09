@@ -89,6 +89,29 @@ POST_GOLDEN_GPU_GAUGE_METRICS = {
   "avg_tensor_dmma_active": ("nvidia_gpu", "tensor_dmma_active"),
   "avg_compute_engine_util": ("intel_gpu", "compute_engine_util"),
 }
+# Power and efficiency rows added after the capture (contract 20, power
+# usage and efficiency page): DCGM clock event reason bits of the five
+# throttle time shares, written out here as an independent copy of the
+# table. Every computed row is checked against ``_power_efficiency_oracle``.
+POST_GOLDEN_THROTTLE_BITS = {
+  "gpu_thr_sw_power_cap_pct": 0x4,
+  "gpu_thr_hw_slowdown_pct": 0x8,
+  "gpu_thr_sw_thermal_pct": 0x20,
+  "gpu_thr_hw_thermal_pct": 0x40,
+  "gpu_thr_hw_power_brake_pct": 0x80,
+}
+POST_GOLDEN_POWER_EFFICIENCY_METRICS = frozenset(
+  {
+    "cpu_gflop_per_wh",
+    "gpu_gflop_per_wh",
+    "node_gflop_per_wh",
+    "gpu_clock_reasons_or",
+    *POST_GOLDEN_THROTTLE_BITS,
+    "gpu_pcie_replays",
+    "cpu_flop_peak_pct",
+    "gpu_mem_bw_peak_pct",
+  }
+)
 # The capture converted the RAPL ``pkg_energy`` arcs (mJ/s of a running mJ
 # total) to watts with a raw MSR energy unit (2^-16 J) instead of
 # ``RAPL_MJ_RATE_TO_W``. The corpus is compared at the capture factor
@@ -610,6 +633,177 @@ def _pmu_sharing_oracle(table, metric):
   return 100.0 * min(1.0, max(0.0, 1.0 - ratio))
 
 
+def _host_integral(frame, power):
+  """Per-host trapezoid Wh and covered seconds, summed (explicit loop)."""
+  wh = span = 0.0
+  seen = False
+  for h in np.unique(frame.host_id):
+    sel = (frame.host_id == h) & np.isfinite(power)
+    if sel.sum() < 2:
+      continue
+    order = np.argsort(frame.time_us[sel])
+    t = frame.time_us[sel][order] / 1e6
+    p = power[sel][order]
+    wh += float(np.sum((p[1:] + p[:-1]) / 2.0 * np.diff(t))) / 3600.0
+    span += float(t[-1] - t[0])
+    seen = True
+  return (wh, span) if seen else None
+
+
+def _gpu_counter_total_oracle(table, event, conv):
+  """
+  Job counter total from the raw frame rows: owned rows of the job's GPUs
+  (affinity mask), non-negative deltas summed per (host, time), each host's
+  first sample time of the series left out.
+  """
+  f = table.frame
+  sid = series_id_for(f, "nvidia_gpu", event)
+  if sid is None:
+    return None
+  rows = np.flatnonzero((f.series_id == sid) & (f.owned == 1))
+  rows = rows[table.index._dev_allowed_mask(rows)]
+  total, seen = 0.0, False
+  for h in np.unique(f.host_id[rows]):
+    hr = rows[f.host_id[rows] == h]
+    first = f.time_us[hr].min()
+    later = hr[f.time_us[hr] > first]
+    d = f.delta[later]
+    if later.size:
+      total += float(np.sum(d[np.isfinite(d) & (d >= 0)])) * conv
+      seen = True
+  return total if seen else None
+
+
+def _power_efficiency_oracle(table, metric, rows_by_metric):
+  """
+  Independent expectation of one power / efficiency row: ``("value", v)``,
+  ``("reason", text)`` (value None with that reason) or ``("none", None)``
+  (value None, any reason).
+  """
+  from hpcperfstats.analysis.metrics.lib import metrics as metrics_mod
+  from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
+    node_power_est_frame,
+  )
+  from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
+    max_converted_sum_val,
+  )
+  from hpcperfstats.lib.gpu_clock_reasons import CLOCK_REASON_BLANK_THRESHOLD
+
+  none = ("none", None)
+  if metric in POST_GOLDEN_THROTTLE_BITS or metric == "gpu_clock_reasons_or":
+    bits = np.empty(0, dtype=np.int64)
+    for typ in type_probe_names("nvidia_gpu"):
+      _h, _t, vals = table.raw_rows(typ, ["clocks_event_reasons"], "value")
+      ok = (vals >= 0) & (vals < CLOCK_REASON_BLANK_THRESHOLD)
+      bits = vals[ok].astype(np.int64)
+      if bits.size:
+        break
+    if not bits.size:
+      return none
+    if metric == "gpu_clock_reasons_or":
+      return ("value", float(np.bitwise_or.reduce(bits) & ~0x1))
+    flag = POST_GOLDEN_THROTTLE_BITS[metric]
+    return ("value", 100.0 * float(np.mean((bits & flag) != 0)))
+  if metric == "gpu_pcie_replays":
+    total = _gpu_counter_total_oracle(table, "gpu_pcie_replay_counter", 1.0)
+    return none if total is None else ("value", total)
+
+  def _rate(name):
+    row = rows_by_metric[name]
+    reason = row.get("no_data_reason")
+    if row["value"] is None:
+      if reason == metrics_mod.NOT_MEASURED_BY_MONITOR_BUILD_MSG:
+        return ("reason", reason)
+      return none
+    return ("value", float(row["value"]))
+
+  def _pct(rate, peak):
+    if rate[0] != "value":
+      return rate
+    if peak is None or not peak > 0:
+      return ("reason", metrics_mod.NO_ROOFLINE_PEAK_MSG)
+    return ("value", 100.0 * rate[1] / peak)
+
+  if metric == "cpu_flop_peak_pct":
+    peak = max_converted_sum_val(table, "cpu_peak_fp64_flops_per_s", 1e-9)
+    return _pct(_rate("avg_flops"), peak)
+  if metric == "gpu_mem_bw_peak_pct":
+    rate = _rate("avg_gpu_mem_bw_gbps")
+    if rate[0] != "value":
+      return rate
+    counts = [
+      round(r["mv"])
+      for r in table.gpu_max_per_host("nvidia_gpu", "gpu_count")
+      if r["mv"] > 0
+    ] or list(table.gpu_count_by_host(("nvidia_gpu", "amd_gpu")).values())
+    if not counts or not max(counts):
+      return none
+    peak = max_converted_sum_val(table, "gpu_peak_mem_bw_bytes_per_s", 1e-9)
+    return _pct(rate, None if peak is None else peak / max(counts))
+  frame = node_power_est_frame(table)
+  cols = frame.columns
+
+  def _gpu_gflop():
+    rate = table.get_aggregate(
+      "nvidia_gpu", "value", ["gpu_flops_rate"], 1e-9, fill=False
+    )
+    gflop = None
+    for h in np.unique(rate.host_id):
+      sel = rate.host_id == h
+      order = np.argsort(rate.time_us[sel])
+      t = rate.time_us[sel][order] / 1e6
+      v = rate.sum_val[sel][order]
+      ok = np.isfinite(v)
+      t, v = t[ok], v[ok]
+      if v.size >= 2:
+        part = float(np.sum((v[1:] + v[:-1]) / 2.0 * np.diff(t)))
+        gflop = part if gflop is None else gflop + part
+    return gflop
+
+  cpu = np.full(len(frame), np.nan)
+  for name in ("sock_power_w", "dcg_cpu_power_w", "watts", "amd_pkg_w"):
+    if name in cols:
+      cpu = np.where(np.isnan(cpu), cols[name], cpu)
+  gpu = cols.get("nv_power_w", np.full(len(frame), np.nan))
+  module = np.full(len(frame), np.nan)
+  for name in ("sock_module_power_w", "nv_module_power_w"):
+    if name in cols:
+      module = np.where(np.isnan(module) & (cols[name] > 0), cols[name], module)
+  if metric == "node_gflop_per_wh":
+    flops = _rate("avg_flops")
+    gpu_gflop = _gpu_gflop()
+    if flops[0] != "value" and gpu_gflop is None:
+      return flops
+    # Module reading alone, else the CPU + GPU sum (either may be missing).
+    both = np.where(np.isfinite(cpu), cpu, 0.0) + np.where(
+      np.isfinite(gpu), gpu, 0.0
+    )
+    summed = np.where(np.isfinite(cpu) | np.isfinite(gpu), both, np.nan)
+    node = np.where(np.isfinite(module), module, summed)
+    energy = None
+    if np.isfinite(cpu).any():
+      energy = _host_integral(frame, node)
+    gflop = gpu_gflop or 0.0
+    if flops[0] == "value" and energy is not None:
+      gflop += flops[1] * energy[1]
+  elif np.isfinite(module).any():
+    return ("reason", metrics_mod.MODULE_POWER_NOT_SEPARABLE_MSG)
+  elif metric == "cpu_gflop_per_wh":
+    flops = _rate("avg_flops")
+    if flops[0] != "value":
+      return flops
+    energy = _host_integral(frame, cpu)
+    gflop = None if energy is None else flops[1] * energy[1]
+  else:
+    energy = _host_integral(frame, gpu)
+    gflop = _gpu_gflop()
+  if energy is None or gflop is None:
+    return none
+  if energy[0] < metrics_mod.MIN_ENERGY_WH_FOR_RATIO:
+    return ("reason", metrics_mod.ENERGY_BELOW_MIN_FOR_RATIO_MSG)
+  return ("value", gflop / energy[0])
+
+
 def _schema_absence_reason_ok(table, row):
   """
   The generic no-sample reason of a metric whose type the job schema never
@@ -1052,11 +1246,26 @@ def test_metrics_rows_match_golden(jid, golden_jobs, monkeypatch):
   post_golden = sorted(set(got) - set(exp))
   assert {k[1] for k in post_golden} == set(POST_GOLDEN_METRIC_EVENTS) | set(
     POST_GOLDEN_SHARING_METRICS
-  ) | set(POST_GOLDEN_GPU_GAUGE_METRICS), (
+  ) | set(
+    POST_GOLDEN_GPU_GAUGE_METRICS
+  ) | POST_GOLDEN_POWER_EFFICIENCY_METRICS, (
     f"jid={jid} unexpected post-golden rows {post_golden}"
   )
+  rows_by_metric = {r["metric"]: r for r in rows}
   for key in post_golden:
     row = got.pop(key)
+    if key[1] in POST_GOLDEN_POWER_EFFICIENCY_METRICS:
+      kind, want = _power_efficiency_oracle(table, key[1], rows_by_metric)
+      where = f"jid={jid} {key}: {row!r} vs {kind} {want!r}"
+      if kind == "value":
+        assert row["value"] == pytest.approx(want, rel=RTOL_EXACT, abs=0), where
+        assert row["no_data_reason"] is None, where
+      else:
+        assert row["value"] is None, where
+        assert row["no_data_reason"], where
+        assert kind == "none" or row["no_data_reason"] == want, where
+      _record_deviation("metrics_post_golden_catalog", key[1], 1.0)
+      continue
     if key[1] in POST_GOLDEN_SHARING_METRICS:
       oracle = _pmu_sharing_oracle(table, key[1])
     elif key[1] in POST_GOLDEN_GPU_GAUGE_METRICS:

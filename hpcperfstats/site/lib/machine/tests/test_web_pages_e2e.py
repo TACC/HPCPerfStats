@@ -50,6 +50,7 @@ class TestWebPagesEndToEnd:
       "/machine/host/node1/plot/",
       "/machine/admin_monitor/",
       "/machine/job_monitor/",
+      "/machine/power_efficiency/",
       "/machine/test-login/",
       "/machine/logout/",
       "/pub/",
@@ -228,6 +229,45 @@ class TestWebPagesEndToEnd:
         **csrf_headers(),
       )
       assert non_staff_invalidate.status_code == 403
+
+  def test_power_efficiency_api_is_staff_only_with_status_bands(self):
+    """The Power Usage and Efficiency page API answers staff with a
+    section (400 for an unknown one) and refuses non-staff and anonymous
+    callers, which is what the SPA page and its Staff actions entry rely
+    on."""
+    client = Client()
+    url = "/api/power_efficiency/?days=7&section=summary"
+    with override_settings(
+      CACHES={
+        "default": {
+          "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+          "LOCATION": "power-efficiency-e2e",
+        }
+      }
+    ):
+      assert client.get(url).status_code == 401
+
+      session = client.session
+      session["access_token"] = "token"
+      session["username"] = "staff-user"
+      session["is_staff"] = True
+      session.save()
+      staff = client.get(url)
+      assert staff.status_code == 200
+      body = staff.json()
+      assert body["section"] == "summary"
+      assert body["days"] == 7
+      assert body["bucket"] == "day"
+      assert body["bucket_requested"] == "auto"
+      assert isinstance(body["totals"]["jobs"], int)
+      bad = client.get("/api/power_efficiency/?section=nope")
+      assert bad.status_code == 400
+      assert "summary" in bad.json()["allowed"]
+
+      non_staff_session = client.session
+      non_staff_session["is_staff"] = False
+      non_staff_session.save()
+      assert client.get(url).status_code == 403
 
   def test_session_staff_flag_drives_frontend_plot_error_visibility(self):
     """Session API should expose staff state used by frontend error-detail gating."""

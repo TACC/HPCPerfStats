@@ -10,6 +10,7 @@ one of these primitives:
 * :func:`collapse_residual_copies` - the shared-node "hardware SUM else
   ``j:`` MAX" collapse;
 * :func:`group_mean` / :func:`group_stats` - mean, count, max per key;
+* :func:`bitwise_or_reduce` - bitwise OR of int64 bitmasks per key;
 * :func:`bucket_host_means` - the 5-minute bucket mean, first-bucket drop
   and per-host mean behind ``job_arc`` / ``job_value_mean``;
 * :func:`composite_key` / :func:`join_keys` - the (host, time) joins behind
@@ -111,6 +112,72 @@ def group_reduce(
   if codon_bridge.kernels() is not None:
     return codon_bridge.group_reduce(keys, values, mask)
   return _np_group_reduce(keys, values, mask)
+
+
+def _np_bitwise_or_reduce(
+  keys: np.ndarray,
+  values: np.ndarray,
+  mask: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+  """
+  NumPy reference of the Codon ``bitwise_or_reduce`` kernel.
+
+  Args:
+    keys (np.ndarray): int64 keys (any order).
+    values (np.ndarray): int64 values (bitmasks).
+    mask (np.ndarray | None): Row mask (non-zero keeps the row, like the
+      kernel's uint8 mask); None keeps every row. A masked-out row opens no
+      group.
+
+  Returns:
+    tuple[np.ndarray, np.ndarray]: ``(unique_keys, ors)`` sorted by key;
+    empty int64 arrays without rows.
+
+  Examples:
+    >>> import numpy as np
+    >>> k, o = _np_bitwise_or_reduce(
+    ...   np.array([2, 1, 2]), np.array([1, 8, 4]), None
+    ... )
+    >>> k.tolist(), o.tolist()
+    ([1, 2], [8, 5])
+  """
+  keys = np.asarray(keys, dtype=np.int64)
+  values = np.asarray(values, dtype=np.int64)
+  if mask is not None:
+    keep = np.asarray(mask, dtype=bool)
+    keys = keys[keep]
+    values = values[keep]
+  if keys.size == 0:
+    return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+  order = np.argsort(keys, kind="stable")
+  uniq, starts = np.unique(keys[order], return_index=True)
+  return uniq, np.bitwise_or.reduceat(values[order], starts)
+
+
+def bitwise_or_reduce(
+  keys: np.ndarray,
+  values: np.ndarray,
+  mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+  """
+  Bitwise OR per key: the Codon kernel when baked, else NumPy.
+
+  Args:
+    keys (np.ndarray): int64 keys (any order).
+    values (np.ndarray): int64 values (bitmasks).
+    mask (np.ndarray | None): Row mask; None keeps every row.
+
+  Returns:
+    tuple[np.ndarray, np.ndarray]: ``(unique_keys, ors)`` sorted by key.
+
+  Examples:
+    >>> import numpy as np
+    >>> bitwise_or_reduce(np.array([0, 0]), np.array([4, 8]))[1].tolist()
+    [12]
+  """
+  if codon_bridge.kernels() is not None:
+    return codon_bridge.bitwise_or_reduce(keys, values, mask)
+  return _np_bitwise_or_reduce(keys, values, mask)
 
 
 def composite_key(*parts: np.ndarray) -> np.ndarray:

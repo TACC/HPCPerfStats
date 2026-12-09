@@ -120,6 +120,36 @@ def test_concrete_paths_use_sample_and_cheap_admin_section():
   assert "host=c001.example" in paths["api/host_plot/"]
   assert paths["api/admin_monitor/"] == "/api/admin_monitor/?section=cache"
   assert paths["api/job_monitor/gpu/"].endswith("username=alice")
+  assert paths["api/power_efficiency/"] == (
+    "/api/power_efficiency/?days=7&section=summary"
+  )
+
+
+def test_power_efficiency_is_a_throttled_staff_route():
+  """The staff page's API must be probed as staff-only (401 anonymous,
+  403 non-staff, 200 staff) under the expensive-read budget."""
+  paths = api.concrete_paths(api.PLACEHOLDER)
+  template = "api/power_efficiency/"
+  assert api.ROUTE_ACCESS[template] == "staff"
+  assert template in api.EXPENSIVE_TEMPLATES
+  anon = {p.template: p for p in api.anon_probes(paths)}
+  assert anon[template].expect == {401}
+  public_auth = frozenset({"public", "auth"})
+  nonstaff = {
+    p.template
+    for p in api.role_probes(paths, "nonstaff", api.PLACEHOLDER, public_auth)
+  }
+  assert template not in nonstaff
+  staff = {
+    p.template: p
+    for p in api.role_probes(
+      paths, "operator", api.PLACEHOLDER, public_auth | {"staff"}
+    )
+  }
+  assert staff[template].expect == {200}
+  assert staff[template].expensive
+  denied = {p.template: p for p in access.staff_route_probes(paths)}
+  assert denied[template].expect == {403}
 
 
 def test_to_json_schema_resolves_refs_and_nullable():

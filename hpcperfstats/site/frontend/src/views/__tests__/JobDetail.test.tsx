@@ -2086,6 +2086,31 @@ describe("JobDetail", () => {
     ).toBeInTheDocument();
   });
 
+  it("decodes gpu_clock_reasons_or into named throttle flags like the peak mask", async () => {
+    setJobDetailQueryMock({
+      data: {
+        ...minimalJobDetailResponse,
+        metrics_list: [
+          {
+            metric: "gpu_clock_reasons_or",
+            value: 0x4 | 0x40,
+            units: "#",
+            no_data_reason: null,
+          },
+        ],
+      },
+    });
+    renderJobDetail("12345");
+    await waitFor(() => {
+      expect(screen.getByText("SW power cap, HW thermal slowdown")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("68.00")).not.toBeInTheDocument();
+    expect(screen.queryByText("[#]")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("GPU clock throttling reasons seen during job"),
+    ).toBeInTheDocument();
+  });
+
   it("formats detail_gpu_util_mean as value out of gpu_count times 100", async () => {
     setJobDetailQueryMock({
       data: {

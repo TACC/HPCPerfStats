@@ -2,6 +2,7 @@
  * Realistic Django wire payloads shared by audit-wire-drift.mts and parse-api-response tests.
  * Keep in sync with hpcperfstats/site/lib/machine/tests/test_openapi_wire_contracts.py fixtures.
  */
+import { POWER_EFFICIENCY_WIRE } from "../vitest/test-utils/power-efficiency-wire";
 import { OPENAPI_BOKEH_JSON_ITEM } from "./bokeh-wire-fixtures";
 
 export type WireAuditCase = {
@@ -482,6 +483,14 @@ export const WIRE_AUDIT_CASES: WireAuditCase[] = [
       monthly_metrics: [{ title: "Jan", bokeh_histogram_json_item: OPENAPI_BOKEH_JSON_ITEM }],
     },
   },
+  ...Object.values(POWER_EFFICIENCY_WIRE).map(
+    (wire): WireAuditCase => ({
+      method: "GET",
+      path: "/api/power_efficiency/",
+      label: `section=${wire.section}`,
+      wire,
+    }),
+  ),
 ];
 
 /** Unique exact registry paths exercised by wire audit cases. */

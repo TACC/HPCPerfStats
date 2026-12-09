@@ -75,6 +75,12 @@ location = /api/jobs/histograms/batch/ {
     proxy_pass http://django_server;
 }
 
+location = /api/power_efficiency/ {
+    include /etc/nginx/nginx-django-proxy-common.inc;
+    include /etc/nginx/nginx-csp-no-active.inc;
+    proxy_pass http://django_server;
+}
+
 location = /api/pub/cluster-dashboard/ {
     include /etc/nginx/nginx-django-proxy-common.inc;
     include /etc/nginx/nginx-csp-no-active.inc;

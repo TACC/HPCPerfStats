@@ -87,6 +87,13 @@ describe("interactive-ready drift guard", () => {
     expect(hook).toMatch(/keepPreviousData/);
   });
 
+  it("PowerEfficiency section hook uses keepPreviousData and the view dims with sectionBusy", () => {
+    const hook = readFileSync(join(SRC_ROOT, "hooks/use-power-efficiency.ts"), "utf8");
+    expect(hook).toMatch(/keepPreviousData/);
+    const view = readFileSync(join(SRC_ROOT, "views/PowerEfficiency.tsx"), "utf8");
+    expect(view).toMatch(/aria-busy=\{sectionBusy\}/);
+  });
+
   it("HistogramThumbnails and FilterMultiCombobox reset on filter identity", () => {
     const thumbs = readFileSync(
       join(SRC_ROOT, "components/HistogramThumbnails.tsx"),
@@ -100,8 +107,13 @@ describe("interactive-ready drift guard", () => {
     expect(combo).toMatch(/filterIdentitySearchParamsKey/);
   });
 
-  it("forbids nested max-h list virtualizers on JobList / JobMonitor / AdminMonitor", () => {
-    for (const name of ["JobList.tsx", "JobMonitor.tsx", "AdminMonitor.tsx"] as const) {
+  it("forbids nested max-h list virtualizers on JobList / JobMonitor / AdminMonitor / PowerEfficiency", () => {
+    for (const name of [
+      "JobList.tsx",
+      "JobMonitor.tsx",
+      "AdminMonitor.tsx",
+      "PowerEfficiency.tsx",
+    ] as const) {
       const text = readFileSync(join(SRC_ROOT, "views", name), "utf8");
       expect(text).not.toMatch(/useVirtualizer/);
       expect(text).not.toMatch(/max-h-\[(?:70|60)vh\]\s+overflow-auto/);

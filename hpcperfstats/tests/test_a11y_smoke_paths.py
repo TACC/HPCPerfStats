@@ -66,6 +66,7 @@ def test_axe_smoke_paths_all_route_to_real_views() -> None:
 
   assert not bad, f"smoke paths render PageNotFound: {bad}"
   assert "/machine/job_monitor/" in _AXE_SMOKE_PATHS
+  assert "/machine/power_efficiency/" in _AXE_SMOKE_PATHS
 
 
 def test_route_predicate_rejects_unknown_view_slugs() -> None:

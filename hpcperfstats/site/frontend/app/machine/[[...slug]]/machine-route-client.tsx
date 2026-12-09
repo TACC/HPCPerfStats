@@ -19,6 +19,7 @@ const TypeDetail = lazy(() => import("@/views/TypeDetail"));
 const HostDetail = lazy(() => import("@/views/HostDetail"));
 const AdminMonitor = lazy(() => import("@/views/AdminMonitor"));
 const JobMonitor = lazy(() => import("@/views/JobMonitor"));
+const PowerEfficiency = lazy(() => import("@/views/PowerEfficiency"));
 const PageApiKey = lazy(() => import("@/views/PageApiKey"));
 const PageTestLogin = lazy(() => import("@/views/PageTestLogin"));
 const PageNotFound = lazy(() => import("@/views/PageNotFound"));
@@ -31,6 +32,7 @@ const VIEW_COMPONENTS: Record<MachineRouteView, ComponentType> = {
   hostDetail: HostDetail,
   adminMonitor: AdminMonitor,
   jobMonitor: JobMonitor,
+  powerEfficiency: PowerEfficiency,
   pageApiKey: PageApiKey,
   pageTestLogin: PageTestLogin,
   notFound: PageNotFound,

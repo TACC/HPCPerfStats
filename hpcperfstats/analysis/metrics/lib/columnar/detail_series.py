@@ -1,6 +1,7 @@
 """
 K2 Job Detail aggregates from a ColumnarJobTable: FSIO totals and peaks,
-GPU utilisation summary / inventory, and the node power estimate.
+GPU utilisation summary / inventory, the node power estimate and its
+CPU / GPU term energy (``job_device_energy``).
 
 Ports ``job_detail_fsio``, ``gpu_job_detail_summary`` and
 ``gen.node_power_est`` reads; the reduction rules (count > 2 devices,
@@ -15,12 +16,13 @@ Attributes:
   _NFS_WRITE_EVENTS: NFS client write byte counters.
   _NFS_IOPS_EVENTS: NFS op counters for peak IOPS.
   _BYTES_TO_MB: Bytes to MiB.
+  _S_PER_H: Seconds per hour (watt-seconds to watt-hours).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -38,6 +40,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   add_node_power_est_column,
   agg_if_feasible,
   dcgm_cpu_power_util_agg,
+  node_power_terms,
 )
 from hpcperfstats.analysis.metrics.lib.llite_metadata_iops_events import (
   LLITE_METADATA_IOPS_EVENTS,
@@ -52,6 +55,7 @@ _NFS_READ_EVENTS = ("normal_read", "direct_read", "server_read")
 _NFS_WRITE_EVENTS = ("normal_write", "direct_write", "server_write")
 _NFS_IOPS_EVENTS = ("READ_ops", "WRITE_ops")
 _BYTES_TO_MB = 1 / (1024 * 1024)
+_S_PER_H = 3600.0
 
 
 def _sum_by_time(agg: AggTable) -> tuple[np.ndarray, np.ndarray]:
@@ -509,7 +513,25 @@ def job_cpu_gpu_watt_hours(jt: Any) -> float | None:
   Examples:
     >>> job_cpu_gpu_watt_hours(jt)  # doctest: +SKIP
   """
-  frame = node_power_est_frame(jt)
+  energy = _node_energy(node_power_est_frame(jt))
+  return None if energy is None else energy[0]
+
+
+def _node_energy(frame: SeriesFrame) -> tuple[float, float] | None:
+  """
+  Trapezoid integral per host of ``node_power_est_w`` (Wh), summed, and the
+  node-seconds it covers; None without the column or a finite CPU-power
+  column (``NODE_POWER_CPU_COLUMNS``).
+
+  Args:
+    frame (SeriesFrame): :func:`node_power_est_frame` of the job.
+
+  Returns:
+    tuple[float, float] | None: ``(watt_hours, node_seconds)``, or None.
+
+  Examples:
+    >>> _node_energy(node_power_est_frame(jt))  # doctest: +SKIP
+  """
   col = frame.columns.get("node_power_est_w")
   if col is None:
     return None
@@ -519,22 +541,126 @@ def job_cpu_gpu_watt_hours(jt: Any) -> float | None:
   )
   if not cpu_ok:
     return None
-  total_wh = 0.0
+  return host_trapezoid_integral(frame.host_id, frame.time_us, col, _S_PER_H)
+
+
+class DeviceEnergy(NamedTuple):
+  """
+  Job energy of the node power estimate and of its CPU and NVIDIA GPU
+  terms.
+
+  Attributes:
+    cpu_wh: Sum over hosts of the CPU-term trapezoid integral (Wh), or None
+      without a host with two finite CPU-term samples.
+    cpu_node_s: Sum over those hosts of the span the CPU integral covers
+      (node-seconds).
+    gpu_wh: Same for the GPU term (``nv_power_w``), or None.
+    gpu_node_s: Node-seconds the GPU integral covers.
+    module_power: A sample of the job read module power (GH200
+      ``module_power_w``), so the CPU and GPU energy cannot be separated.
+    node_wh: Energy of the whole node power estimate, module power
+      included (:func:`job_cpu_gpu_watt_hours`), or None.
+    node_s: Node-seconds the node energy integral covers.
+  """
+
+  cpu_wh: float | None
+  cpu_node_s: float
+  gpu_wh: float | None
+  gpu_node_s: float
+  module_power: bool
+  node_wh: float | None
+  node_s: float
+
+
+def host_trapezoid_integral(
+  host_id: np.ndarray,
+  time_us: np.ndarray,
+  values: np.ndarray,
+  divisor: float = 1.0,
+) -> tuple[float, float] | None:
+  """
+  Trapezoid integral over time (seconds) of a per-sample column per host,
+  each host's integral divided by ``divisor``, summed over hosts.
+
+  Each host needs at least two non-NaN samples; a host whose integral is
+  non-finite or negative is left out.
+
+  Args:
+    host_id (np.ndarray): Host id per row.
+    time_us (np.ndarray): Sample time per row (int64 us).
+    values (np.ndarray): Rate per row (W, FLOP/s, ...), NaN when missing.
+    divisor (float): Unit divisor applied to each host's integral (3600 for
+      watt-seconds to watt-hours).
+
+  Returns:
+    tuple[float, float] | None: ``(integral, node_seconds)`` over the
+    integrated hosts, or None when no host was integrated.
+
+  Examples:
+    >>> import numpy as np
+    >>> host_trapezoid_integral(
+    ...   np.array([0, 0, 1]),
+    ...   np.array([0, 3_600_000_000, 0]),
+    ...   np.array([100.0, 100.0, 5.0]),
+    ...   3600.0,
+    ... )
+    (100.0, 3600.0)
+  """
+  total = 0.0
+  node_s = 0.0
   any_host = False
   trapz = getattr(np, "trapezoid", None) or np.trapz
-  for hid in np.unique(frame.host_id):
-    sel = (frame.host_id == hid) & ~np.isnan(col)
+  for hid in np.unique(host_id):
+    sel = (host_id == hid) & ~np.isnan(values)
     if int(sel.sum()) < 2:
       continue
-    order = np.argsort(frame.time_us[sel], kind="stable")
-    t = frame.time_us[sel][order].astype(np.float64) / 1_000_000.0
+    order = np.argsort(time_us[sel], kind="stable")
+    t = time_us[sel][order].astype(np.float64) / 1_000_000.0
     t_s = t - t[0]
-    p = col[sel][order]
-    if not np.isfinite(p).any():
+    v = values[sel][order]
+    if not np.isfinite(v).any():
       continue
-    joules = float(trapz(p, t_s))
-    if not np.isfinite(joules) or joules < 0:
+    integral = float(trapz(v, t_s))
+    if not np.isfinite(integral) or integral < 0:
       continue
-    total_wh += joules / 3600.0
+    total += integral / divisor
+    node_s += float(t_s[-1])
     any_host = True
-  return float(total_wh) if any_host else None
+  return (float(total), node_s) if any_host else None
+
+
+def job_device_energy(jt: Any) -> DeviceEnergy:
+  """
+  CPU and GPU energy of the job from the node power estimate's terms.
+
+  The terms are those :func:`summary_series.node_power_terms` feeds into
+  ``node_power_est_w`` (CPU: socket sum, retired DCGM CPU key, Intel RAPL,
+  AMD RAPL; GPU: the NVIDIA ``power_usage`` sum of the job's GPUs), each
+  integrated per host like :func:`job_cpu_gpu_watt_hours`, plus the node
+  estimate's own energy from the same samples.
+
+  Args:
+    jt (Any): ColumnarJobTable.
+
+  Returns:
+    DeviceEnergy: Per-term energy, covered node-seconds and the module flag.
+
+  Examples:
+    >>> job_device_energy(jt)  # doctest: +SKIP
+  """
+  frame = node_power_est_frame(jt)
+  if frame.empty:
+    return DeviceEnergy(None, 0.0, None, 0.0, False, None, 0.0)
+  module, cpu, gpu = node_power_terms(frame)
+  cpu_e = host_trapezoid_integral(frame.host_id, frame.time_us, cpu, _S_PER_H)
+  gpu_e = host_trapezoid_integral(frame.host_id, frame.time_us, gpu, _S_PER_H)
+  node_e = _node_energy(frame)
+  return DeviceEnergy(
+    None if cpu_e is None else cpu_e[0],
+    0.0 if cpu_e is None else cpu_e[1],
+    None if gpu_e is None else gpu_e[0],
+    0.0 if gpu_e is None else gpu_e[1],
+    bool((~np.isnan(module)).any()),
+    None if node_e is None else node_e[0],
+    0.0 if node_e is None else node_e[1],
+  )

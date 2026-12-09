@@ -9,7 +9,7 @@ from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
   MAX_SANE_COUNTER_RATE,
 )
 from hpcperfstats.analysis.metrics.lib.sentinel_profile import SentinelConfig
-from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
+from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK, dcgm_blank_mask
 
 US = 1_000_000
 
@@ -410,7 +410,7 @@ def test_gpu_group_stats_match_pandas_with_affinity():
   sub = df[
     (df.type == "nvidia_gpu") & (df.event == "gpu_util") & (df.dev == "0")
   ]
-  sub = sub[sub.value.notna() & (sub.value < DCGM_FP64_BLANK)]
+  sub = sub[sub.value.notna() & ~dcgm_blank_mask(sub.value)]
   exp = (
     sub.groupby(["host_id", "dev"])["value"]
     .agg(["count", "max", "mean"])
@@ -427,7 +427,7 @@ def test_gpu_group_stats_match_pandas_with_affinity():
   sub2 = df[
     (df.type == "nvidia_gpu") & (df.event == "gpu_count") & (df.dev == "0")
   ]
-  sub2 = sub2[sub2.value.notna() & (sub2.value < DCGM_FP64_BLANK)]
+  sub2 = sub2[sub2.value.notna() & ~dcgm_blank_mask(sub2.value)]
   exp2 = sub2.groupby("host_id")["value"].max()
   assert st2.host_id.tolist() == exp2.index.tolist()
   np.testing.assert_allclose(st2.vmax, exp2.to_numpy())

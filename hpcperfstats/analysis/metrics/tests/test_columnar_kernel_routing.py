@@ -30,7 +30,7 @@ from hpcperfstats.analysis.metrics.tests.test_columnar_kernels import (
   _data_records,
   _random_records,
 )
-from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
+from hpcperfstats.lib.dcgm_blank import dcgm_blank_mask
 
 US = 1_000_000
 RESIDUAL = ["host_mem", "nfs"]
@@ -80,7 +80,22 @@ def _legacy_sum_per_sample(
   if mode == kn.MODE_ORM:
     keep = f.sentinel[rows] == 0
     if reject_dcgm_blank:
-      keep &= ~np.isnan(vals) & (vals < DCGM_FP64_BLANK)
+      blank = dcgm_blank_mask(vals)
+      if col != "value":
+        for r in rows:
+          raw = [f.value[r]]
+          p = r - 1
+          if (
+            r > 0
+            and f.sentinel[p] == 0
+            and (f.series_id[p], f.host_id[p], f.dev_id[p])
+            == (f.series_id[r], f.host_id[r], f.dev_id[r])
+          ):
+            raw.append(f.value[p])
+          if any(np.isnan(v) or dcgm_blank_mask([v])[0] for v in raw):
+            blank[np.flatnonzero(rows == r)] = True
+        blank |= dcgm_blank_mask(idx.values_at("delta", rows))
+      keep &= ~np.isnan(vals) & ~blank
     if dev_filter:
       keep &= idx._dev_allowed_mask(rows)
     if not keep.any():
@@ -203,6 +218,12 @@ _CASES = [
       "coalesce_zero": False,
       "reject_dcgm_blank": True,
     },
+  ),
+  (
+    "nvidia_gpu",
+    ["gpu_util"],
+    "arc",
+    {"mode": kn.MODE_ORM, "reject_dcgm_blank": True, "dev_filter": True},
   ),
   (
     "host_cpu",

@@ -6,6 +6,7 @@ import { HomeRetrieveResponse } from "@/api/generated-zod/home/home";
 import { JobsRetrieveResponse } from "@/api/generated-zod/jobs/jobs";
 import { SessionRetrieveResponse } from "@/api/generated-zod/session/session";
 import * as isDevEnvironmentModule from "@/utils/is-dev-environment";
+import { POWER_EFFICIENCY_WIRE } from "@test/vitest/test-utils/power-efficiency-wire";
 
 const validHomePayload = {
   machine_name: "test-cluster",
@@ -62,6 +63,20 @@ describe("parse-api-response", () => {
       ],
     };
     expect(parseApiResponse("GET", "/api/job_monitor/", wire)).toEqual(wire);
+  });
+
+  it.each(Object.values(POWER_EFFICIENCY_WIRE))(
+    "accepts power efficiency $section section wire envelope",
+    (wire) => {
+      expect(parseApiResponse("GET", "/api/power_efficiency/?section=x", wire)).toEqual(wire);
+    },
+  );
+
+  it("rejects a power efficiency body whose section fields do not match", () => {
+    const { totals: _totals, ...withoutTotals } = POWER_EFFICIENCY_WIRE.summary;
+    expect(() => parseApiResponse("GET", "/api/power_efficiency/", withoutTotals)).toThrow(
+      /API response validation failed: GET \/api\/power_efficiency\//,
+    );
   });
 
   it("accepts job monitor gpu batch results envelope", () => {

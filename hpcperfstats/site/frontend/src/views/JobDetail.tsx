@@ -275,12 +275,18 @@ function formatJobMetricCell(
   return obj.no_data_reason ? `${value} (${obj.no_data_reason})` : value;
 }
 
+/** DCGM clock event reason bitmask metrics shown as named flags. */
+const GPU_CLOCK_REASON_METRICS = new Set([
+  "max_gpu_clock_event_reasons",
+  "gpu_clock_reasons_or",
+]);
+
 function formatJobMetricValue(
   obj: JobMetricCell & { metric?: string },
   ncores?: string | number | null,
   gpuCount?: string | number | null,
 ): string {
-  if (obj.metric === "max_gpu_clock_event_reasons") {
+  if (obj.metric && GPU_CLOCK_REASON_METRICS.has(obj.metric)) {
     const decoded = formatGpuClockThrottleReasons(Number(obj.value));
     if (decoded) return decoded;
   }
@@ -311,7 +317,8 @@ function showMetricUnitsSuffix(
   if (!obj.units) return false;
   // Decoded throttle flags are prose; hide the wire units [#].
   if (
-    obj.metric === "max_gpu_clock_event_reasons" &&
+    obj.metric &&
+    GPU_CLOCK_REASON_METRICS.has(obj.metric) &&
     obj.value != null &&
     obj.value !== "" &&
     formatGpuClockThrottleReasons(Number(obj.value))

@@ -8,6 +8,7 @@ export type MachineRouteView =
   | "hostDetail"
   | "adminMonitor"
   | "jobMonitor"
+  | "powerEfficiency"
   | "pageApiKey"
   | "pageTestLogin"
   | "notFound";
@@ -49,6 +50,7 @@ export function parseMachineSlug(slug: string[] | undefined): {
     if (head === "jobs") view = "jobList";
     else if (head === "admin_monitor") view = "adminMonitor";
     else if (head === "job_monitor") view = "jobMonitor";
+    else if (head === "power_efficiency") view = "powerEfficiency";
     else if (head === "api-key") view = "pageApiKey";
     else if (head === "test-login") view = "pageTestLogin";
   } else if (parts.length === 2) {

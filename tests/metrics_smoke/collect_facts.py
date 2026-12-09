@@ -92,6 +92,18 @@ Attributes:
   PARTIAL_FINAL_SQL (str): Template ``partial_final``.
   ARTIFACTS_SQL (str): Template ``artifacts``.
   BACKFILL_CURSOR_SQL (str): Template ``backfill_cursor``.
+  GPU_FLOPS_WINDOW_MIN (int): Length of the ``nvidia_gpu_flops_rows``
+    window, minutes (several monitor sample intervals).
+  GPU_FLOPS_LAG_MIN (int): The window ends this many minutes before
+    collection, so a sample whose rows are still being written is outside.
+  GPU_FLOPS_EXAMPLES (int): Short devices listed by name.
+  GPU_FLOPS_EVENT (str): ``nvidia_gpu`` event checked for lost rows.
+  GPU_FLOPS_REF_EVENT (str): Event the monitor writes on every sample of
+    the same device beside ``GPU_FLOPS_EVENT`` (``nvidia_gpu.c``
+    ``nvidia_gpu_collect_dev``; a value or a value sentinel, never absent).
+  _GPU_FLOPS_SHORT (str): A device with ``GPU_FLOPS_EVENT`` rows, but fewer
+    than ``GPU_FLOPS_REF_EVENT`` rows.
+  NVIDIA_GPU_FLOPS_ROWS_SQL (str): Template ``nvidia_gpu_flops_rows``.
   TEMPLATES (dict[str, tuple[str, str | None]]): Template name to
     ``(sql, index)``; ``index`` names the index the plan must use, None
     for the catalog estimate. The compose EXPLAIN test reads this table.
@@ -188,6 +200,27 @@ BACKFILL_CURSOR_SQL = (
   "SELECT value::text AS value, updated_at FROM metrics_scheduler_state "
   "WHERE key = %(key)s"
 )
+GPU_FLOPS_WINDOW_MIN = 60
+GPU_FLOPS_LAG_MIN = 15
+GPU_FLOPS_EXAMPLES = 5
+GPU_FLOPS_EVENT = "gpu_flops_rate"
+GPU_FLOPS_REF_EVENT = "gpu_util"
+_GPU_FLOPS_SHORT = "d.flops_n > 0 AND d.flops_n < d.ref_n"
+NVIDIA_GPU_FLOPS_ROWS_SQL = (
+  "SELECT count(*) AS devices, "
+  "count(*) FILTER (WHERE d.flops_n > 0) AS with_flops, "
+  f"count(*) FILTER (WHERE {_GPU_FLOPS_SHORT}) AS short, "
+  "COALESCE(sum(d.ref_n - d.flops_n) "
+  f"FILTER (WHERE {_GPU_FLOPS_SHORT}), 0) AS missing_rows, "
+  "(array_agg(d.host || ' ' || d.dev ORDER BY d.ref_n - d.flops_n DESC) "
+  f"FILTER (WHERE {_GPU_FLOPS_SHORT}))[1:%(examples)s] AS examples "
+  "FROM (SELECT host, COALESCE(dev, '') AS dev, "
+  "count(*) FILTER (WHERE event = %(flops_event)s) AS flops_n, "
+  "count(*) FILTER (WHERE event = %(ref_event)s) AS ref_n "
+  "FROM host_data WHERE time >= %(start)s AND time < %(end)s "
+  "AND type = 'nvidia_gpu' AND event IN (%(flops_event)s, %(ref_event)s) "
+  "GROUP BY host, COALESCE(dev, '')) AS d"
+)
 TEMPLATES: dict[str, tuple[str, str | None]] = {
   "fresh_coverage": (
     FRESH_COVERAGE_SQL,
@@ -208,6 +241,11 @@ TEMPLATES: dict[str, tuple[str, str | None]] = {
     "job_detail_artifact jid",
   ),
   "backfill_cursor": (BACKFILL_CURSOR_SQL, "metrics_scheduler_state_pkey"),
+  "nvidia_gpu_flops_rows": (
+    NVIDIA_GPU_FLOPS_ROWS_SQL,
+    "host_data unique key (time, host, type, event, dev): time range of"
+    " the last hypertable chunk",
+  ),
 }
 
 
@@ -652,6 +690,48 @@ def collect_backfill_cursor(db: DbRun) -> dict:
   }
 
 
+def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
+  """Per NVIDIA device, ``gpu_flops_rate`` rows against ``gpu_util`` rows.
+
+  The monitor writes both events on every sample of a device (a value or a
+  value sentinel), so a device with fewer ``gpu_flops_rate`` rows lost
+  samples at ingest: NVIDIA ingest once dropped every value at or above
+  2**47 as a DCGM blank, which GB200 FLOP rates exceed. A device with no
+  ``gpu_flops_rate`` row (a monitor without the estimate) is not short.
+
+  Index: the time-leading ``host_data`` unique key, a range of the last
+  ``GPU_FLOPS_WINDOW_MIN`` minutes (one hypertable chunk, never a full
+  scan); output is one row of counts plus ``GPU_FLOPS_EXAMPLES`` names.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    now (datetime): Aware collection time.
+
+  Returns:
+    dict: ``window_start`` / ``window_end`` (ISO), ``devices``,
+    ``with_flops``, ``short``, ``missing_rows`` and ``examples``
+    (``"<host> <dev>"`` of the shortest devices).
+
+  Examples:
+    >>> collect_nvidia_gpu_flops_rows(db, now)  # doctest: +SKIP
+  """
+  end = now - timedelta(minutes=GPU_FLOPS_LAG_MIN)
+  start = end - timedelta(minutes=GPU_FLOPS_WINDOW_MIN)
+  params = {
+    "start": start,
+    "end": end,
+    "flops_event": GPU_FLOPS_EVENT,
+    "ref_event": GPU_FLOPS_REF_EVENT,
+    "examples": GPU_FLOPS_EXAMPLES,
+  }
+  row = db.query("nvidia_gpu_flops_rows", "nvidia_gpu_flops_rows", params)[0]
+  out: dict[str, Any] = {"window_start": _iso(start), "window_end": _iso(end)}
+  for key in ("devices", "with_flops", "short", "missing_rows"):
+    out[key] = _int(row.get(key)) or 0
+  out["examples"] = [str(e) for e in (row.get("examples") or [])]
+  return out
+
+
 def collect_last_exit(archive_dir: str | None) -> dict:
   """Read ``{archive_dir}/.update_metrics_last_exit.json`` (byte-capped).
 
@@ -716,6 +796,12 @@ def collect_db(
       "artifacts", collect_artifacts, db, windows, gate_reason
     ),
     "backfill_cursor": guard("backfill_cursor", collect_backfill_cursor, db),
+    "nvidia_gpu_flops_rows": guard(
+      "nvidia_gpu_flops_rows",
+      collect_nvidia_gpu_flops_rows,
+      db,
+      windows["now"],
+    ),
   }
 
 

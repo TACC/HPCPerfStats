@@ -10,7 +10,7 @@ from __future__ import annotations
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView
 
-from . import api, client_error, health, public_api
+from . import api, api_power_efficiency, client_error, health, public_api
 
 urlpatterns = [
   path("schema/", SpectacularAPIView.as_view(), name="schema"),
@@ -32,6 +32,7 @@ urlpatterns = [
   path("admin_monitor/", api.admin_monitor),
   path("job_monitor/", api.job_monitor),
   path("job_monitor/gpu/", api.job_monitor_gpu_for_user),
+  path("power_efficiency/", api_power_efficiency.power_efficiency),
   path("sacct/ingest/", api.sacct_ingest),
   path("health/ready/", health.health_ready),
   path("client-error/", client_error.client_error_report),

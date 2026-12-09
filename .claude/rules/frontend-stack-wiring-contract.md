@@ -59,6 +59,7 @@ Update this table mentally when adding surfaces. Each row must have all columns 
 | `hostDetail` | `useHostPlotQuery` | `GET /api/host_plot/` |
 | `adminMonitor` | `useAdminMonitorSectionQuery` | `GET /api/admin_monitor/` |
 | `jobMonitor` | `useJobMonitorQuery` | `GET /api/job_monitor/`, `GET /api/job_monitor/gpu/` |
+| `powerEfficiency` | `usePowerEfficiencySection` | `GET /api/power_efficiency/` (`?section=` one of `summary`, `energy_efficiency`, `machine_use`, `precision`, `indicators`; `&days=`; `&bucket=auto\|day\|week\|month`), one request per section, chart sections fetched when opened |
 | `pageApiKey` | `useUserApiKey` | `GET /api/user-api-key/`, `POST /api/user-api-key/rotate/` |
 
 Shared chrome (layout, session, extended search) also uses `useHomeOptions`, session Orval hooks, and routes registered in `response-schema-registry.ts`.

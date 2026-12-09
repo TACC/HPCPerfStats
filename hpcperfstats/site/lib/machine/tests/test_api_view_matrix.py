@@ -1028,6 +1028,67 @@ class TestAdminMonitorView:
     assert response.data["host_stats"] == []
 
 
+class TestPowerEfficiencyView:
+  def _get(self, params):
+    request = RequestFactory().get("/api/power_efficiency/", params)
+    request.session = {"username": "ops", "is_staff": True}
+    return request
+
+  def test_requires_staff(self):
+    from hpcperfstats.site.lib.machine import api_power_efficiency as pe
+
+    denied = pe.Response({"error": "no"}, status=403)
+    with patch.object(pe, "_require_staff", return_value=denied):
+      response = pe.power_efficiency(self._get({"section": "summary"}))
+    assert response.status_code == 403
+
+  @pytest.mark.parametrize(
+    "params",
+    [{}, {"section": "bogus"}, {"section": "summary", "bucket": "hour"}],
+  )
+  def test_invalid_section_or_bucket_is_400_with_allowed_values(self, params):
+    from hpcperfstats.site.lib.machine import api_power_efficiency as pe
+
+    with patch.object(pe, "_require_staff", return_value=None):
+      response = pe.power_efficiency(self._get(params))
+    assert response.status_code == 400
+    assert response.data["allowed"] in (
+      list(pe.SECTIONS),
+      list(pe.BUCKET_CHOICES),
+    )
+
+  def test_days_clamped_and_cached_per_resolved_bucket(self):
+    from hpcperfstats.site.lib.machine import api_power_efficiency as pe
+
+    with (
+      patch.object(pe, "_require_staff", return_value=None),
+      patch.object(
+        pe, "cached_orm", return_value={"section": "precision", "days": 365}
+      ) as cached,
+    ):
+      response = pe.power_efficiency(
+        self._get({"section": "precision", "days": "100000"})
+      )
+    assert response.status_code == 200
+    assert cached.call_args.args[0] == "POWER_EFFICIENCY:precision:week:365"
+    assert response.data["bucket_requested"] == "auto"
+
+  def test_database_error_is_503_for_that_section(self):
+    from django.db import OperationalError
+
+    from hpcperfstats.site.lib.machine import api_power_efficiency as pe
+
+    with (
+      patch.object(pe, "_require_staff", return_value=None),
+      patch.object(
+        pe, "cached_orm", side_effect=OperationalError("statement timeout")
+      ),
+    ):
+      response = pe.power_efficiency(self._get({"section": "indicators"}))
+    assert response.status_code == 503
+    assert response.data["section"] == "indicators"
+
+
 def _submit_immediate_future(fn):
   from concurrent.futures import Future
 

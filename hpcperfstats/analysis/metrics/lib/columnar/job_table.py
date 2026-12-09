@@ -697,8 +697,8 @@ class ColumnarJobTable:
     ``delta`` samples at or above the sane ceiling) do not contribute, and a
     group without a contribution sums to ``0``. ``value`` is never
     ceiling-filtered (peak FLOP/s and cumulative byte counters exceed
-    1e13). GPU types drop ``val_col >=
-    DCGM_FP64_BLANK`` rows, keep only the GPU affinity devices (per host,
+    1e13). GPU types drop rows whose ``val_col`` is a DCGM blank
+    sentinel (``dcgm_blank_mask``), keep only the GPU affinity devices (per host,
     at both grains) and never apply the ceiling; ``group_by_dev`` keeps
     devices. Shared-node residual
     types collapse hardware / ``j:`` copies per event. A sample with an

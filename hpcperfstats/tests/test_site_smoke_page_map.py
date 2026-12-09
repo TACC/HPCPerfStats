@@ -85,6 +85,7 @@ def test_url_patterns_route_to_their_view_per_parser_rules():
     "jobs": "jobList",
     "admin_monitor": "adminMonitor",
     "job_monitor": "jobMonitor",
+    "power_efficiency": "powerEfficiency",
     "api-key": "pageApiKey",
     "test-login": "pageTestLogin",
   }
@@ -94,3 +95,7 @@ def test_url_patterns_route_to_their_view_per_parser_rules():
     assert f"/machine/{segment}/" in views[view]["url_patterns"]
   assert views["notFound"]["expected_h1"] == "Page not found"
   assert views["adminMonitor"]["staff_only"] is True
+  assert views["powerEfficiency"]["staff_only"] is True
+  assert views["powerEfficiency"]["expected_h1"] == (
+    "Power Usage and Efficiency of Computation"
+  )

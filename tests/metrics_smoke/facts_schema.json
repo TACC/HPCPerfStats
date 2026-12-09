@@ -7,8 +7,8 @@
   "required": [
     "schema_version", "collected_at", "collector_pid", "archive_dir",
     "config", "windows", "fresh_coverage", "backfill", "failed_final",
-    "partial_final", "artifacts", "backfill_cursor", "last_exit", "queries",
-    "errors"
+    "partial_final", "artifacts", "backfill_cursor", "nvidia_gpu_flops_rows",
+    "last_exit", "queries", "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -158,6 +158,25 @@
             "present": {"type": "boolean"},
             "value": {"description": "decoded metrics_scheduler_state.value (end_time, jid, version), or its text"},
             "updated_at": {"type": ["string", "null"]}
+          }
+        }
+      ]
+    },
+    "nvidia_gpu_flops_rows": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["window_start", "window_end", "devices", "with_flops", "short", "missing_rows", "examples"],
+          "additionalProperties": false,
+          "properties": {
+            "window_start": {"type": "string", "description": "host_data.time lower bound (ISO)"},
+            "window_end": {"type": "string", "description": "host_data.time upper bound (ISO), GPU_FLOPS_LAG_MIN before collection"},
+            "devices": {"$ref": "#/$defs/count", "description": "nvidia_gpu (host, dev) pairs with gpu_flops_rate or gpu_util rows in the window"},
+            "with_flops": {"$ref": "#/$defs/count", "description": "devices with at least one gpu_flops_rate row"},
+            "short": {"$ref": "#/$defs/count", "description": "devices with gpu_flops_rate rows but fewer than gpu_util rows (samples lost at ingest)"},
+            "missing_rows": {"$ref": "#/$defs/count", "description": "gpu_util rows minus gpu_flops_rate rows summed over the short devices"},
+            "examples": {"type": "array", "items": {"type": "string"}, "description": "'<host> <dev>' of the shortest devices, at most GPU_FLOPS_EXAMPLES"}
           }
         }
       ]

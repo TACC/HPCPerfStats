@@ -98,6 +98,35 @@ podman-compose -p hpcperfstats exec -T db psql -h localhost \
   -U hpcperfstats -P footer=off -c "$T"
 ```
 
+## Anti-pattern - correlated subquery on an outer column under `GROUP BY` (hpcperfstats04 2026-12-08)
+
+A per-day census that put `(SELECT count(DISTINCT h) FROM job_data j2, unnest(j2.host_list) h WHERE date_trunc(...j2.end_time) = date_trunc(...j.end_time))` in the select list of a query grouped by `date_trunc($$day$$, end_time)` failed with `ERROR: subquery uses ungrouped column "j.end_time" from outer query`. PostgreSQL does not match the subquery's expression on the outer column to the `GROUP BY` expression. Group each measure in its own subquery, then join on the bucket.
+
+| Do | Don't |
+| --- | --- |
+| Two grouped subqueries joined `USING (d)` | A correlated subquery in the select list that reads an outer column the query groups by an expression of |
+
+Corrected (jobs, node-hours and distinct hosts per day, tested on the dev DB):
+
+```bash
+J='SET statement_timeout = 120000;
+SELECT a.d, a.jobs, a.nh, b.hosts FROM (
+  SELECT date_trunc($$day$$, end_time) AS d, count(*) AS jobs,
+    round(sum(node_hrs)::numeric) AS nh
+  FROM job_data
+  WHERE end_time > now() - make_interval(days => 30)
+  GROUP BY 1) a
+LEFT JOIN (
+  SELECT date_trunc($$day$$, end_time) AS d,
+    count(DISTINCT h) AS hosts
+  FROM job_data, unnest(host_list) h
+  WHERE end_time > now() - make_interval(days => 30)
+  GROUP BY 1) b USING (d)
+ORDER BY 1;'
+podman-compose -p hpcperfstats exec -T db psql -h localhost \
+  -U hpcperfstats -P footer=off -c "$J"
+```
+
 ## Anti-pattern - `timescaledb_information.hypertable_compression_stats` is not a view
 
 Compression sizes are functions, not views: `hypertable_compression_stats('host_data')`, `chunk_compression_stats('host_data')`. Querying `timescaledb_information.hypertable_compression_stats` raises `relation … does not exist` on every fleet host (2026-07-31). The `timescaledb_information` schema exposes `hypertables`, `chunks`, `jobs`, `compression_settings` - not compression byte totals. Function name is valid across catalog 2.17.2-2.28.2 on this fleet (no `*_columnstore_stats` rename required for operator pastes).
@@ -248,6 +277,51 @@ Anti-pattern - no-artifact cohorts without metrics readiness: listing jobs with 
 ## Anti-pattern - `host_data` recent-window probe anchored on `now()` (hpcperfstats04 2026-11-05)
 
 Anti-pattern - `host_data` recent-window probe anchored on `now()` (hpcperfstats04 2026-11-05): `… WHERE time > now() - interval '5 minutes'` returned 0 hosts / 0 rows while Valkey listed 981 recent hosts. `host_data` was about 8 min behind real time (`now()` 21:28:55, newest sample 21:20:59), so the window was empty. An empty result there means the window is too short for the ingest lag, not "no data". Corrected: first print the lag with `SELECT now(), (SELECT time FROM host_data WHERE time > now() - interval '7 days' ORDER BY time DESC LIMIT 1)` (99 ms on 04), then anchor windows on that newest sample.
+
+## Anti-pattern - fleet-wide newest-sample probe `ORDER BY time DESC LIMIT 1` (hpcperfstats01 2026-12-08)
+
+The ingest-lag probe above (`SELECT time FROM host_data WHERE time > now() - make_interval(days => 7) ORDER BY time DESC LIMIT 1`, 99 ms on hpcperfstats04) hit `canceling statement due to statement timeout` at 120 s on hpcperfstats01 (F4 fleet MAD census, plan `monitor-opa-cn5000-traffic`), so the whole census aborted before its first per-host query. A fleet-wide probe with no `host` predicate is not reliably cheap on every site. Python's traceback through `exec("\n".join([...]))` shows the outer source line, not the inner one: count the inner list index to find the statement that failed.
+
+| Do | Don't |
+| --- | --- |
+| Anchor on a few Valkey hosts: `hl.latest_sample_time_by_host(f[:20], since=timezone.now() - timedelta(days=1))` (`host_data_latest`; one index probe per host), then `t1 = max(m.values())` | `ORDER BY time DESC LIMIT 1` over all of `host_data`, with any window |
+| Per-batch `try`/`except` with a short `statement_timeout` (30 s) so one slow batch prints instead of aborting the census | One 120 s timeout for the whole census |
+
+Corrected (pipeline; F4 MAD census, every line <= 68 chars, indent-safe because the program is one string per line):
+
+```bash
+podman-compose -p hpcperfstats exec -u hpcperfstats pipeline \
+  python3 -c 'exec("\n".join([
+  "from hpcperfstats.dbload.lib import django_bootstrap as b",
+  "b.ensure_django()",
+  "import datetime",
+  "from django.db import connection",
+  "from django.utils import timezone",
+  "import hpcperfstats.site.lib.machine.host_data_latest as hl",
+  "f = sorted(set(hl.list_recent_host_fqdns_from_valkey()))",
+  "d = datetime.timedelta",
+  "s = timezone.now() - d(days=1)",
+  "m = hl.latest_sample_time_by_host(f[:20], since=s)",
+  "t1 = max(m.values())",
+  "t0 = t1 - d(minutes=15)",
+  "c = connection.cursor()",
+  "c.execute(S)",
+  "c.execute(P)",
+  "r = []",
+  "for i in range(0, len(f), 50):",
+  "    try:",
+  "        c.execute(Q, [f[i:i + 50], t0, t1, T, E])",
+  "        r += c.fetchall()",
+  "    except Exception as e:",
+  "        print(i, type(e).__name__)",
+  "print(t0, t1, len(f), len(r))"]), dict(
+  S="SET statement_timeout = 30000",
+  P="SET max_parallel_workers_per_gather = 0",
+  Q=("SELECT host, min(value), max(value) FROM host_data"
+     " WHERE host = ANY(%s) AND time >= %s AND time <= %s"
+     " AND type = %s AND event = %s GROUP BY host"),
+  T="host_opa", E="port_rcv_fecn"))'
+```
 
 ## Anti-pattern - per-host `GROUP BY host, type, event` with hosts/bounds from a CTE (hpcperfstats04 2026-11-05)
 

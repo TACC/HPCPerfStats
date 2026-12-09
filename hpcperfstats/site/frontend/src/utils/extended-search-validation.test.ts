@@ -110,4 +110,23 @@ describe("validateExtendedSearchForm", () => {
     expect(reversed.invalidHtmlIds.has("ext-metric-0-gte")).toBe(true);
     expect(reversed.invalidHtmlIds.has("ext-metric-0-lte")).toBe(true);
   });
+
+  it("validates power and efficiency metric ranges like other derived metrics", () => {
+    const options = {
+      metrics: [{ metric: "cpu_gflop_per_wh" }, { metric: "gpu_thr_hw_thermal_pct" }],
+    };
+    const ok = validateExtendedSearchForm(
+      { metrics_cpu_gflop_per_wh__gte: "10.5", metrics_gpu_thr_hw_thermal_pct__lte: "25" },
+      options,
+    );
+    expect(ok.ok).toBe(true);
+
+    const reversed = validateExtendedSearchForm(
+      { metrics_gpu_thr_hw_thermal_pct__gte: "50", metrics_gpu_thr_hw_thermal_pct__lte: "10" },
+      options,
+    );
+    expect(reversed.ok).toBe(false);
+    expect(reversed.invalidHtmlIds.has("ext-metric-1-gte")).toBe(true);
+    expect(reversed.invalidHtmlIds.has("ext-metric-1-lte")).toBe(true);
+  });
 });

@@ -6,6 +6,7 @@ export function generateStaticParams() {
     { slug: ["jobs"] },
     { slug: ["admin_monitor"] },
     { slug: ["job_monitor"] },
+    { slug: ["power_efficiency"] },
     { slug: ["api-key"] },
   ];
 }

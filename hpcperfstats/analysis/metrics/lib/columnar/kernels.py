@@ -15,6 +15,8 @@ job-ownership scope rule, NULL handling and sane ceilings applied:
   (``Metrics.job_value_mean``);
 * :meth:`FrameIndex.delta_sum_by_event` - ``SUM(delta)`` per event (the
   llite / beegfs / nfs totals);
+* :meth:`FrameIndex.bitwise_or_by_event` - bitwise OR of integer ``value``
+  per event (GPU ``clocks_event_reasons`` bitmasks);
 * :meth:`FrameIndex.gpu_group_stats` - Count / Max / Avg of GPU ``value``
   per host, optionally per device and event (GPU util, count and power
   reads);
@@ -64,7 +66,8 @@ from hpcperfstats.analysis.metrics.lib.sentinel_profile import (
 )
 from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.dbload.lib.monitor_naming.canonical import GPU_STATS_TYPES
-from hpcperfstats.lib.dcgm_blank import DCGM_FP64_BLANK
+from hpcperfstats.lib.dcgm_blank import dcgm_blank_mask
+from hpcperfstats.lib.gpu_clock_reasons import CLOCK_REASON_BLANK_THRESHOLD
 
 MODE_SQL = "sql"
 MODE_ORM = "orm"
@@ -450,8 +453,10 @@ class FrameIndex:
 
   def _gpu_usable(self, rows: np.ndarray) -> np.ndarray:
     """
-    Mask of GPU rows a GPU reader may use: ``value`` below the DCGM blank
-    family (NULL kept; the reader decides) on a device of the GPU affinity.
+    Mask of GPU rows a GPU reader may use: ``value`` not a DCGM blank
+    (``dcgm_blank_mask``: exact sentinels, so a real value above 2**47 such
+    as a GB200 FLOP rate is kept; NULL kept, the reader decides) on a device
+    of the GPU affinity.
 
     Args:
       rows (np.ndarray): Row indices.
@@ -471,7 +476,7 @@ class FrameIndex:
       [False, True]
     """
     vals = self.values_at("value", rows)
-    return ~(vals >= DCGM_FP64_BLANK) & self._dev_allowed_mask(rows)
+    return ~dcgm_blank_mask(vals) & self._dev_allowed_mask(rows)
 
   def values_at(self, name: str, rows: np.ndarray) -> np.ndarray:
     """
@@ -576,7 +581,7 @@ class FrameIndex:
 
     A sample is *valid* when it is non-NULL, below the sane ceiling when one
     applies, non-negative when ``nonnegative`` is set, and (``orm`` only,
-    ``reject_dcgm_blank``) below ``DCGM_FP64_BLANK``. Shared-node residual
+    ``reject_dcgm_blank``) not a DCGM blank sentinel. Shared-node residual
     types collapse each ``(host, time, event)`` to the hardware-device SUM,
     else the ``j:`` MAX, before the per-sample total.
 
@@ -608,8 +613,9 @@ class FrameIndex:
       mode (str): ``MODE_SQL`` or ``MODE_ORM``.
       conv (float): Multiplier applied to each sum.
       nonnegative (bool): Count only non-negative samples as valid.
-      reject_dcgm_blank (bool): ``orm`` only: drop rows at or above the
-        DCGM blank.
+      reject_dcgm_blank (bool): ``orm`` only: drop DCGM blank sentinel
+        rows (for ``arc`` / ``delta`` also rows whose raw ``value`` is
+        one or NaN, or whose ``delta`` is one).
       by_dev (bool): ``orm`` only: group by device too.
       dev_filter (bool): ``orm`` only: apply the GPU affinity dev filter.
       limit (float | None): Sane ceiling; ``sql`` defaults to
@@ -656,12 +662,28 @@ class FrameIndex:
         MAX_SANE_COUNTER_DELTA if col == "delta" else MAX_SANE_COUNTER_RATE
       )
     if mode == MODE_ORM and (reject_dcgm_blank or dev_filter):
-      # Sentinel rows pass the blank filter; the sample states decide them.
-      keep = (
-        (f.sentinel[rows] != 0) | (~np.isnan(vals) & (vals < DCGM_FP64_BLANK))
-        if reject_dcgm_blank
-        else np.ones(rows.shape[0], dtype=bool)
-      )
+      keep = np.ones(rows.shape[0], dtype=bool)
+      if reject_dcgm_blank:
+        # Sentinel rows pass the blank filter; the sample states decide
+        # them. A rate or delta is a counter step: a blank or ingest-NaN'd
+        # raw reading (``value``) at either end of the step (the previous
+        # non-sentinel row of the same series, host and dev), or a blank
+        # ingest delta, makes it garbage too.
+        blank = dcgm_blank_mask(vals)
+        if col != "value":
+          prev = np.maximum(rows - 1, 0)
+          raw = self.values_at("value", np.concatenate([rows, prev]))
+          bad = np.isnan(raw) | dcgm_blank_mask(raw)
+          same = (
+            (rows > 0)
+            & (f.sentinel[prev] == 0)
+            & (f.series_id[prev] == f.series_id[rows])
+            & (f.host_id[prev] == f.host_id[rows])
+            & (f.dev_id[prev] == f.dev_id[rows])
+          )
+          blank |= bad[: rows.size] | (same & bad[rows.size :])
+          blank |= dcgm_blank_mask(self.values_at("delta", rows))
+        keep = (f.sentinel[rows] != 0) | (~np.isnan(vals) & ~blank)
       if dev_filter:
         keep &= self._dev_allowed_mask(rows)
       rows, vals = rows[keep], vals[keep]
@@ -873,6 +895,63 @@ class FrameIndex:
       for s, t in zip(sids.tolist(), totals.tolist(), strict=True)
     }
 
+  def bitwise_or_by_event(
+    self,
+    typ: str,
+    events: Sequence[str],
+  ) -> dict[str, int]:
+    """
+    Bitwise OR of the integer ``value`` per event over job-owned rows.
+
+    For bitmask events such as ``nvidia_gpu`` ``clocks_event_reasons``. The
+    frame stores ``value`` as float64, NaN for NULL and for monitor value
+    sentinels; a row takes part only when its value is in ``[0, 2**63)``
+    (so NULL and sentinel rows open no group), and on GPU types only when
+    :meth:`_gpu_usable` keeps it (not a DCGM blank, on a device of the GPU
+    affinity) and it is below ``CLOCK_REASON_BLANK_THRESHOLD`` (a DCGM
+    clock mask holds flag bits only). Those values are truncated to int64
+    and OR-ed per event (``segments.bitwise_or_reduce``: the Codon kernel
+    when baked, else the NumPy reference). Rows of a host-wide residual type are still read
+    job-owned only. Masking flag bits (the GPU idle bit) is the caller's
+    job.
+
+    Args:
+      typ (str): Type name.
+      events (Sequence[str]): Event names (probe-expanded by the caller).
+
+    Returns:
+      dict[str, int]: Event name to the OR of its usable values (events
+      without a usable row are absent).
+
+    Examples:
+      >>> f = JobFrame.from_records(
+      ...   "1",
+      ...   [
+      ...     (1, "h", "nvidia_gpu", "r", "0", 1, 4.0, None, None),
+      ...     (2, "h", "nvidia_gpu", "r", "0", 1, 8.0, None, None),
+      ...     (3, "h", "nvidia_gpu", "r", "0", 1, 2.0**47, None, None),
+      ...   ],
+      ... )
+      >>> FrameIndex(f).bitwise_or_by_event("nvidia_gpu", ["r", "other"])
+      {'r': 12}
+    """
+    f = self.frame
+    rows = self.scoped_rows(
+      typ, self.rows_for_series(self._select(typ, events)), job_only=True
+    )
+    vals = self.values_at("value", rows)
+    keep = (vals >= 0.0) & (vals < 2.0**63)
+    if typ in GPU_STATS_TYPES:
+      keep &= self._gpu_usable(rows) & (vals < CLOCK_REASON_BLANK_THRESHOLD)
+    bits = np.where(keep, vals, 0.0).astype(np.int64)
+    sids, ors = sg.bitwise_or_reduce(
+      f.series_id[rows].astype(np.int64), bits, keep
+    )
+    return {
+      f.series[s][1]: int(o)
+      for s, o in zip(sids.tolist(), ors.tolist(), strict=True)
+    }
+
   def gpu_group_stats(
     self,
     typ: str,
@@ -887,8 +966,8 @@ class FrameIndex:
     With ``group_dev`` or ``group_event`` False, devices or events fold
     into the host group.
 
-    Rows are job-owned, carry ``value < DCGM_FP64_BLANK`` (NULL excluded)
-    and pass the GPU affinity dev filter. A host with per-device rows drops
+    Rows are job-owned, carry a ``value`` that is not a DCGM blank (NULL
+    excluded) and pass the GPU affinity dev filter. A host with per-device rows drops
     its legacy empty-``dev`` node-aggregate rows, which would otherwise
     count as one more device.
 
@@ -1069,7 +1148,7 @@ class FrameIndex:
     """
     vals = self.values_at("value", rows)
     if typ in GPU_STATS_TYPES:
-      vals[vals >= DCGM_FP64_BLANK] = np.nan
+      vals[dcgm_blank_mask(vals)] = np.nan
     return vals
 
   def metrics_pivot(

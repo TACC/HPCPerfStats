@@ -47,6 +47,7 @@ class ParityFeature:
 _P = "hpcperfstats.dbload.lib.sync_timedb_parsing"
 _T = "hpcperfstats/tests"
 _MT = "hpcperfstats/analysis/metrics/tests/test_codon_kernels.py"
+_BOR = "hpcperfstats/analysis/metrics/tests/test_bitwise_or_reduce.py"
 _SEG = "hpcperfstats.analysis.metrics.lib.columnar.segments"
 _SP = "hpcperfstats.analysis.metrics.lib.sentinel_profile"
 
@@ -137,6 +138,16 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     ),
   ),
   ParityFeature(
+    "DCGM blank detection (exact sentinel families, not a 2**47 cutoff)",
+    "hpcperfstats.lib.dcgm_blank:dcgm_blank_mask",
+    ("_is_dcgm_blank", "_cluster_mean_reduceat", "collapse_full_cols"),
+    (
+      f"{_T}/test_codon_dcgm_blank_parity.py::test_codon_dcgm_blank_literals_match_cpython",
+      f"{_T}/test_codon_dcgm_blank_parity.py::test_codon_is_dcgm_blank_matches_numpy_mask",
+      f"{_T}/test_codon_dcgm_blank_parity.py::test_gpu_values_above_2_47_survive_and_blanks_drop_both_engines",
+    ),
+  ),
+  ParityFeature(
     "arc rates (carry, dropna)",
     f"{_P}:_apply_arc_and_finalize",
     ("apply_arc_cols",),
@@ -222,6 +233,16 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
       f"{_MT}::test_group_reduce_matches_numpy_reference",
       f"{_MT}::test_group_reduce_sums_in_row_order_bit_exact",
       f"{_MT}::test_group_reduce_negative_zero_and_all_nan_groups",
+    ),
+  ),
+  ParityFeature(
+    "metrics bitwise OR reduce (int64 bitmasks per key, masked rows)",
+    f"{_SEG}:_np_bitwise_or_reduce",
+    ("bitwise_or_reduce_c",),
+    (
+      f"{_BOR}::test_bitwise_or_reduce_codon_matches_numpy_twin",
+      f"{_BOR}::test_bitwise_or_reduce_codon_edge_cases_match_numpy_twin",
+      f"{_BOR}::test_frame_index_bitwise_or_codon_equals_numpy",
     ),
   ),
   ParityFeature(

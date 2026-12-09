@@ -27,6 +27,7 @@ Solve one task on a running site or in the checkout.
 - [Migrate to PostgreSQL 18](how-to/operate/migrate-to-postgresql-18.md)
 - [List XALT executables per job](how-to/operate/list-xalt-executables.md)
 - [Export GPU power by day](how-to/operate/export-gpu-power-by-day.md)
+- [Read Power Usage and Efficiency of Computation](how-to/operate/read-power-usage-and-efficiency.md)
 
 ### Develop in the checkout
 

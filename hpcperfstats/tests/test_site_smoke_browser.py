@@ -420,7 +420,12 @@ def test_visit_plan_non_staff_profile_marks_staff_views_na(
   visits, gaps = checks.visit_plan(ctx)
   assert {v.role for v in visits if v.view == "search"} == {"nonstaff"}
   by_view = {g.covers[0]: g.severity for g in gaps}
-  assert by_view["adminMonitor"] == by_view["jobMonitor"] == "n/a"
+  assert (
+    by_view["adminMonitor"]
+    == by_view["jobMonitor"]
+    == by_view["powerEfficiency"]
+    == "n/a"
+  )
   assert by_view["jobDetail"] == "skipped"  # home 404: no derived sample
 
 
@@ -464,7 +469,7 @@ def test_plan_visits_deep_fans_out_and_non_staff_drops_staff_views():
   visits, na, _ = checks.plan_visits(
     PAGE_MAP, _samples(jobs), tier="deep", role="nonstaff", staff=False
   )
-  assert sorted(na) == ["adminMonitor", "jobMonitor"]
+  assert sorted(na) == ["adminMonitor", "jobMonitor", "powerEfficiency"]
   paths = [v.path for v in visits if v.view == "jobList"]
   assert "/machine/date/2026-02-03/" in paths  # random calendar day
   assert "/machine/username/alice/" in paths
@@ -1236,6 +1241,69 @@ def test_admin_section_problems_and_job_monitor_compare():
   assert checks.compare_job_monitor(None, api)[0]["field"] == "rendered"
 
 
+def test_power_efficiency_sections_and_summary_compare():
+  """A missing or failed chart section and a summary card that disagrees
+  with the API are findings; a ready page with matching cards is clean."""
+  states = {
+    f"power-efficiency-{s}-section": "ready"
+    for s in checks.POWER_EFFICIENCY_SECTIONS
+  }
+  assert checks.section_state_problems("X", [], states) == []
+  states["power-efficiency-indicators-section"] = "error"
+  assert checks.section_state_problems("X", ["precision"], states) == [
+    ("X", "fail", "sections missing: ['precision']"),
+    ("X", "warn", "power-efficiency-indicators-section shows an error"),
+  ]
+  api = {"totals": {"jobs": 1204}}
+  ok = {"cards": checks.POWER_EFFICIENCY_CARDS, "jobs": "1,204"}
+  assert checks.compare_power_efficiency(ok, api) == []
+  assert [
+    m["field"]
+    for m in checks.compare_power_efficiency({"cards": 3, "jobs": "12"}, api)
+  ] == ["cards", "jobs"]
+  assert (
+    checks.compare_power_efficiency(
+      {"cards": checks.POWER_EFFICIENCY_CARDS, "jobs": "0"},
+      {"totals": {"jobs": 0}},
+    )
+    == []
+  )
+  assert checks.compare_power_efficiency(None, api)[0]["field"] == "rendered"
+
+
+def test_power_efficiency_summary_picks_the_summary_section_response():
+  rec = smoke_browser.PageRecorder(None, "operator", "pe", None)
+  base = "/api/power_efficiency/?days=30&bucket=auto"
+  rec.api_responses = [
+    _FakeResp(f"{base}&section=summary", {"totals": {"jobs": 1}}),
+    _FakeResp(f"{base}&section=energy_efficiency", {"rows": []}),
+  ]
+  url, status, body = checks.power_efficiency_summary(rec)
+  assert status == 200 and body == {"totals": {"jobs": 1}}
+  assert "section=summary" in url
+  rec.api_responses = [_FakeResp(f"{base}&section=machine_use", {})]
+  assert checks.power_efficiency_summary(rec) == (None, None, None)
+
+
+def test_client_gated_staff_page_counts_as_denied_without_a_request():
+  """Power efficiency refuses non-staff in the client and sends no API
+  request, so the 403-only rule would always fail it."""
+  err = {"pageStates": ["error"], "alerts": []}
+  assert checks.denied_visible(err, [], client_gated=True)
+  assert checks.denied_visible(err, [403], client_gated=True)
+  assert not checks.denied_visible(err, [200], client_gated=True)
+  assert not checks.denied_visible(err, [])
+  assert not checks.denied_visible(
+    {"pageStates": ["ready"], "alerts": []}, [], client_gated=True
+  )
+  assert checks.STAFF_DENIED_VIEWS["powerEfficiency"] == (
+    r"/api/power_efficiency/"
+  )
+  assert {
+    v for v, cfg in PAGE_MAP["views"].items() if cfg.get("staff_only")
+  } == set(checks.STAFF_DENIED_VIEWS)
+
+
 def _cdp(rid: str, url: str, **resp: object) -> dict:
   return {"requestId": rid, "response": {"url": url, **resp}}
 
@@ -1297,6 +1365,7 @@ def test_example_url_views_are_compared_with_their_api_response() -> None:
     r"/api/pub/cluster-dashboard/"
   )
   assert by_view["jobMonitor"].api_path == r"/api/job_monitor/"
+  assert by_view["powerEfficiency"].api_path == r"/api/power_efficiency/"
 
 
 LAZY_JS = """<script>

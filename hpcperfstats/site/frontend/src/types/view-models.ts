@@ -1,3 +1,6 @@
+import type { PowerEfficiencyResponse } from "@/api/generated/models/powerEfficiencyResponse";
+import type { PowerEfficiencyRetrieveBucket } from "@/api/generated/models/powerEfficiencyRetrieveBucket";
+import type { PowerEfficiencyRetrieveSection } from "@/api/generated/models/powerEfficiencyRetrieveSection";
 import type { BokehJsonItem } from "./bokeh";
 
 export type FreshnessBucket = "ok" | "gt_10min" | "gt_hour" | "gt_day" | "gt_week";
@@ -107,6 +110,25 @@ export type MetricHistStatusEntry = {
 export type MetricHistStatusMap = Record<string, MetricHistStatusEntry>;
 
 export type JobMonitorRow = Record<string, unknown>;
+
+/** `section` query value of `GET /api/power_efficiency/`. */
+export type PowerEfficiencySectionName = PowerEfficiencyRetrieveSection;
+
+/** `bucket` query value of `GET /api/power_efficiency/` (`auto` lets the server pick). */
+export type PowerEfficiencyBucketChoice = PowerEfficiencyRetrieveBucket;
+
+/** The 200 body of one `GET /api/power_efficiency/` section. */
+export type PowerEfficiencySectionData<S extends PowerEfficiencySectionName> = Extract<
+  PowerEfficiencyResponse,
+  { section: S }
+>;
+
+/** The chart sections (every section but `summary`). */
+export type PowerEfficiencyChartSectionName = Exclude<PowerEfficiencySectionName, "summary">;
+
+/** One per-bucket row of a chart section. */
+export type PowerEfficiencyBucketRow =
+  PowerEfficiencySectionData<PowerEfficiencyChartSectionName>["rows"][number];
 
 export type HostDetailData = Record<string, unknown>;
 

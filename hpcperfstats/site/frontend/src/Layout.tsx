@@ -269,7 +269,7 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
                     >
                       Staff actions
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56">
+                    <DropdownMenuContent align="end" className="w-72">
                       <DropdownMenuItem
                         onClick={() => {
                           setMoreMenuOpen(false);
@@ -277,6 +277,14 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
                         }}
                       >
                         Job Failure Monitor
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          router.push("/machine/power_efficiency/");
+                        }}
+                      >
+                        Power Usage and Efficiency of Computation
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onClick={() => {
@@ -362,6 +370,15 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
                         <NavLink to="/job_monitor" onClick={() => setMoreMenuOpen(false)}>
                           <Button variant="outline" size="sm" className="w-full justify-start">
                             Job Failure Monitor
+                          </Button>
+                        </NavLink>
+                        <NavLink to="/power_efficiency" onClick={() => setMoreMenuOpen(false)}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-auto w-full justify-start whitespace-normal text-left"
+                          >
+                            Power Usage and Efficiency of Computation
                           </Button>
                         </NavLink>
                         <NavLink to="/admin_monitor" onClick={() => setMoreMenuOpen(false)}>

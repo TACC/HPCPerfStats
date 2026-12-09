@@ -127,9 +127,10 @@ paths:
         For any ``/machine`` or ``/machine/...`` path, also targets ``/api/home/``
           and
         drops ``home_options`` ORM cache keys (dates, metrics list, queues, states,
-        site newest job end). Works without a raw Valkey client (LocMem): ORM +
-          Django
-        cache deletes still run.
+        site newest job end). For ``/machine/power_efficiency`` it also deletes
+        every ``POWER_EFFICIENCY`` section key of ``GET /api/power_efficiency/``
+        (``invalidate_power_efficiency_cache``). Works without a raw Valkey
+        client (LocMem): ORM + Django cache deletes still run.
 
         Args:
           request (Any): Request passed to this helper.
@@ -1201,6 +1202,75 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
           description: Server error
+  /api/power_efficiency/:
+    get:
+      operationId: power_efficiency_retrieve
+      description: 'Staff-only data for the Power Usage and Efficiency of Computation
+        page: one section per request, bucketed by day, ISO week or calendar month
+        in the site time zone.'
+      parameters:
+      - in: query
+        name: bucket
+        schema:
+          type: string
+          enum:
+          - auto
+          - day
+          - month
+          - week
+        description: 'auto: day up to 60 days, else week'
+      - in: query
+        name: days
+        schema:
+          type: integer
+        description: Window in days, clamped to [1, 365] (default 30)
+      - in: query
+        name: section
+        schema:
+          type: string
+          enum:
+          - energy_efficiency
+          - indicators
+          - machine_use
+          - precision
+          - summary
+        required: true
+      tags:
+      - monitor
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowerEfficiencyResponse'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowerEfficiencyError'
+          description: Unknown section or bucket; allowed lists the values
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowerEfficiencyError'
+          description: Section query failed; retry
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Authentication required
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: Forbidden
   /api/pub/cluster-dashboard/:
     get:
       operationId: pub_cluster_dashboard_retrieve
@@ -1737,6 +1807,28 @@ components:
           additionalProperties: {}
         data_quality:
           $ref: '#/components/schemas/AdminMonitorDataQuality'
+    BucketEnum:
+      enum:
+      - day
+      - week
+      - month
+      type: string
+      description: |-
+        * `day` - day
+        * `week` - week
+        * `month` - month
+    BucketRequestedEnum:
+      enum:
+      - auto
+      - day
+      - week
+      - month
+      type: string
+      description: |-
+        * `auto` - auto
+        * `day` - day
+        * `week` - week
+        * `month` - month
     ClientErrorReportRequest:
       type: object
       description: |-
@@ -2637,6 +2729,835 @@ components:
     NullEnum:
       enum:
       - null
+    PowerEfficiencyEnergy:
+      type: object
+      description: '``section=energy_efficiency``: per-bucket energy and efficiency
+        rows.'
+      properties:
+        days:
+          type: integer
+        bucket:
+          $ref: '#/components/schemas/BucketEnum'
+        bucket_requested:
+          $ref: '#/components/schemas/BucketRequestedEnum'
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencySeries'
+        plot:
+          nullable: true
+        notes:
+          type: array
+          items:
+            type: string
+        section:
+          $ref: '#/components/schemas/PowerEfficiencyEnergySectionEnum'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyEnergyRow'
+      required:
+      - bucket
+      - bucket_requested
+      - days
+      - notes
+      - plot
+      - rows
+      - section
+      - series
+      - timezone
+      - window_end
+      - window_start
+    PowerEfficiencyEnergyRow:
+      type: object
+      description: |-
+        ``energy_efficiency`` bucket row: energy, power and efficiency means.
+
+        Extends the bucket row with nullable energy-, node-hour- and GPU-hour
+        weighted means.
+      properties:
+        bucket_start:
+          type: string
+          format: date-time
+        bucket_end:
+          type: string
+          format: date-time
+        label:
+          type: string
+        partial:
+          type: boolean
+        hours:
+          type: number
+          format: double
+        jobs:
+          type: integer
+        node_hours:
+          type: number
+          format: double
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        energy_coverage_pct:
+          type: number
+          format: double
+          nullable: true
+        mean_node_power_w:
+          type: number
+          format: double
+          nullable: true
+        cpu_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        gpu_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        node_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        cpu_allocation_use_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_util_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_fp64_active:
+          type: number
+          format: double
+          nullable: true
+        cpu_flop_peak_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_mem_bw_peak_pct:
+          type: number
+          format: double
+          nullable: true
+      required:
+      - bucket_end
+      - bucket_start
+      - cpu_allocation_use_pct
+      - cpu_flop_peak_pct
+      - cpu_gflop_per_wh
+      - energy_coverage_pct
+      - energy_kwh
+      - gpu_fp64_active
+      - gpu_gflop_per_wh
+      - gpu_mem_bw_peak_pct
+      - gpu_util_pct
+      - hours
+      - jobs
+      - label
+      - mean_node_power_w
+      - node_gflop_per_wh
+      - node_hours
+      - partial
+    PowerEfficiencyEnergySectionEnum:
+      enum:
+      - energy_efficiency
+      type: string
+      description: '* `energy_efficiency` - energy_efficiency'
+    PowerEfficiencyError:
+      type: object
+      description: |-
+        Error body of ``GET /api/power_efficiency/``: the shared error keys plus
+        the allowed values (400) or the failed section (503).
+      properties:
+        detail:
+          type: string
+        error:
+          type: string
+        login_url:
+          type: string
+        allowed:
+          type: array
+          items:
+            type: string
+        section:
+          type: string
+    PowerEfficiencyFlagRow:
+      type: object
+      description: Jobs and energy for one decoded GPU clock event reason in one bucket.
+      properties:
+        bucket_start:
+          type: string
+          format: date-time
+        label:
+          type: string
+        flag:
+          type: integer
+        flag_label:
+          type: string
+        jobs:
+          type: integer
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        fallback_jobs:
+          type: integer
+      required:
+      - bucket_start
+      - energy_kwh
+      - fallback_jobs
+      - flag
+      - flag_label
+      - jobs
+      - label
+    PowerEfficiencyIndicatorRow:
+      type: object
+      description: |-
+        ``indicators`` bucket row: GPU throttle counts, time shares and replays.
+
+        Extends the bucket row with job counts per throttle source, the five
+        energy-weighted flag time shares and prorated PCIe replays.
+      properties:
+        bucket_start:
+          type: string
+          format: date-time
+        bucket_end:
+          type: string
+          format: date-time
+        label:
+          type: string
+        partial:
+          type: boolean
+        hours:
+          type: number
+          format: double
+        jobs:
+          type: integer
+        node_hours:
+          type: number
+          format: double
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        gpu_jobs:
+          type: integer
+        throttled_jobs:
+          type: integer
+        or_source_jobs:
+          type: integer
+        fallback_source_jobs:
+          type: integer
+        gpu_thr_sw_power_cap_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_thr_hw_slowdown_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_thr_sw_thermal_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_thr_hw_thermal_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_thr_hw_power_brake_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_pcie_replays:
+          type: number
+          format: double
+          nullable: true
+      required:
+      - bucket_end
+      - bucket_start
+      - energy_kwh
+      - fallback_source_jobs
+      - gpu_jobs
+      - gpu_pcie_replays
+      - gpu_thr_hw_power_brake_pct
+      - gpu_thr_hw_slowdown_pct
+      - gpu_thr_hw_thermal_pct
+      - gpu_thr_sw_power_cap_pct
+      - gpu_thr_sw_thermal_pct
+      - hours
+      - jobs
+      - label
+      - node_hours
+      - or_source_jobs
+      - partial
+      - throttled_jobs
+    PowerEfficiencyIndicators:
+      type: object
+      description: |-
+        ``section=indicators``: throttle rows plus flag, read-failure and
+        top-energy job tables.
+      properties:
+        days:
+          type: integer
+        bucket:
+          $ref: '#/components/schemas/BucketEnum'
+        bucket_requested:
+          $ref: '#/components/schemas/BucketRequestedEnum'
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencySeries'
+        plot:
+          nullable: true
+        notes:
+          type: array
+          items:
+            type: string
+        section:
+          $ref: '#/components/schemas/PowerEfficiencyIndicatorsSectionEnum'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyIndicatorRow'
+        flag_rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyFlagRow'
+        sentinel_rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencySentinelRow'
+        sentinel_host_count:
+          type: integer
+        top_jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyTopJob'
+      required:
+      - bucket
+      - bucket_requested
+      - days
+      - flag_rows
+      - notes
+      - plot
+      - rows
+      - section
+      - sentinel_host_count
+      - sentinel_rows
+      - series
+      - timezone
+      - top_jobs
+      - window_end
+      - window_start
+    PowerEfficiencyIndicatorsSectionEnum:
+      enum:
+      - indicators
+      type: string
+      description: '* `indicators` - indicators'
+    PowerEfficiencyMachineUse:
+      type: object
+      description: '``section=machine_use``: per-bucket capacity and machine use rows.'
+      properties:
+        days:
+          type: integer
+        bucket:
+          $ref: '#/components/schemas/BucketEnum'
+        bucket_requested:
+          $ref: '#/components/schemas/BucketRequestedEnum'
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencySeries'
+        plot:
+          nullable: true
+        notes:
+          type: array
+          items:
+            type: string
+        section:
+          $ref: '#/components/schemas/PowerEfficiencyMachineUseSectionEnum'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyMachineUseRow'
+      required:
+      - bucket
+      - bucket_requested
+      - days
+      - notes
+      - plot
+      - rows
+      - section
+      - series
+      - timezone
+      - window_end
+      - window_start
+    PowerEfficiencyMachineUseRow:
+      type: object
+      description: |-
+        ``machine_use`` bucket row: distinct hosts, capacity and machine use.
+
+        Extends the bucket row with the lower-bound capacity, the capped and raw
+        use percent and the over-capacity flag.
+      properties:
+        bucket_start:
+          type: string
+          format: date-time
+        bucket_end:
+          type: string
+          format: date-time
+        label:
+          type: string
+        partial:
+          type: boolean
+        hours:
+          type: number
+          format: double
+        jobs:
+          type: integer
+        node_hours:
+          type: number
+          format: double
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        energy_per_node_hour_wh:
+          type: number
+          format: double
+          nullable: true
+        distinct_hosts:
+          type: integer
+        capacity_node_hours:
+          type: number
+          format: double
+        machine_use_pct:
+          type: number
+          format: double
+          nullable: true
+        machine_use_raw_pct:
+          type: number
+          format: double
+          nullable: true
+        over_capacity:
+          type: boolean
+      required:
+      - bucket_end
+      - bucket_start
+      - capacity_node_hours
+      - distinct_hosts
+      - energy_kwh
+      - energy_per_node_hour_wh
+      - hours
+      - jobs
+      - label
+      - machine_use_pct
+      - machine_use_raw_pct
+      - node_hours
+      - over_capacity
+      - partial
+    PowerEfficiencyMachineUseSectionEnum:
+      enum:
+      - machine_use
+      type: string
+      description: '* `machine_use` - machine_use'
+    PowerEfficiencyPrecision:
+      type: object
+      description: '``section=precision``: per-bucket computation mix rows.'
+      properties:
+        days:
+          type: integer
+        bucket:
+          $ref: '#/components/schemas/BucketEnum'
+        bucket_requested:
+          $ref: '#/components/schemas/BucketRequestedEnum'
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencySeries'
+        plot:
+          nullable: true
+        notes:
+          type: array
+          items:
+            type: string
+        section:
+          $ref: '#/components/schemas/PowerEfficiencyPrecisionSectionEnum'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerEfficiencyPrecisionRow'
+      required:
+      - bucket
+      - bucket_requested
+      - days
+      - notes
+      - plot
+      - rows
+      - section
+      - series
+      - timezone
+      - window_end
+      - window_start
+    PowerEfficiencyPrecisionRow:
+      type: object
+      description: |-
+        ``precision`` bucket row: energy-weighted CPU and GPU computation mix.
+
+        Extends the bucket row with nullable instruction rates (Ginstr/s) and
+        GPU pipe activity percents.
+      properties:
+        bucket_start:
+          type: string
+          format: date-time
+        bucket_end:
+          type: string
+          format: date-time
+        label:
+          type: string
+        partial:
+          type: boolean
+        hours:
+          type: number
+          format: double
+        jobs:
+          type: integer
+        node_hours:
+          type: number
+          format: double
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        cpu_fp64_instr:
+          type: number
+          format: double
+          nullable: true
+        cpu_fp32_instr:
+          type: number
+          format: double
+          nullable: true
+        cpu_fp16_instr:
+          type: number
+          format: double
+          nullable: true
+        cpu_int8_ops:
+          type: number
+          format: double
+          nullable: true
+        cpu_int16_ops:
+          type: number
+          format: double
+          nullable: true
+        gpu_fp64_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_fp32_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_fp16_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_tensor_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_tensor_hmma_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_tensor_imma_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_tensor_dmma_active:
+          type: number
+          format: double
+          nullable: true
+        gpu_integer_active:
+          type: number
+          format: double
+          nullable: true
+      required:
+      - bucket_end
+      - bucket_start
+      - cpu_fp16_instr
+      - cpu_fp32_instr
+      - cpu_fp64_instr
+      - cpu_int16_ops
+      - cpu_int8_ops
+      - energy_kwh
+      - gpu_fp16_active
+      - gpu_fp32_active
+      - gpu_fp64_active
+      - gpu_integer_active
+      - gpu_tensor_active
+      - gpu_tensor_dmma_active
+      - gpu_tensor_hmma_active
+      - gpu_tensor_imma_active
+      - hours
+      - jobs
+      - label
+      - node_hours
+      - partial
+    PowerEfficiencyPrecisionSectionEnum:
+      enum:
+      - precision
+      type: string
+      description: '* `precision` - precision'
+    PowerEfficiencyResponse:
+      oneOf:
+      - $ref: '#/components/schemas/PowerEfficiencySummary'
+      - $ref: '#/components/schemas/PowerEfficiencyEnergy'
+      - $ref: '#/components/schemas/PowerEfficiencyMachineUse'
+      - $ref: '#/components/schemas/PowerEfficiencyPrecision'
+      - $ref: '#/components/schemas/PowerEfficiencyIndicators'
+      discriminator:
+        propertyName: section
+        mapping:
+          summary: '#/components/schemas/PowerEfficiencySummary'
+          energy_efficiency: '#/components/schemas/PowerEfficiencyEnergy'
+          machine_use: '#/components/schemas/PowerEfficiencyMachineUse'
+          precision: '#/components/schemas/PowerEfficiencyPrecision'
+          indicators: '#/components/schemas/PowerEfficiencyIndicators'
+    PowerEfficiencySentinelRow:
+      type: object
+      description: Monitor read-failure runs of one (type, sentinel code) in the window.
+      properties:
+        type:
+          type: string
+        code:
+          type: integer
+        code_name:
+          type: string
+        description:
+          type: string
+        runs:
+          type: integer
+        hosts:
+          type: integer
+        first_start:
+          type: string
+          format: date-time
+        last_end:
+          type: string
+          format: date-time
+      required:
+      - code
+      - code_name
+      - description
+      - first_start
+      - hosts
+      - last_end
+      - runs
+      - type
+    PowerEfficiencySeries:
+      type: object
+      description: One table series of a power efficiency section that holds a value.
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        units:
+          type: string
+      required:
+      - key
+      - label
+      - units
+    PowerEfficiencySummary:
+      type: object
+      description: '``section=summary``: the envelope plus window ``totals``.'
+      properties:
+        days:
+          type: integer
+        bucket:
+          $ref: '#/components/schemas/BucketEnum'
+        bucket_requested:
+          $ref: '#/components/schemas/BucketRequestedEnum'
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        section:
+          $ref: '#/components/schemas/PowerEfficiencySummarySectionEnum'
+        totals:
+          $ref: '#/components/schemas/PowerEfficiencyTotals'
+      required:
+      - bucket
+      - bucket_requested
+      - days
+      - section
+      - timezone
+      - totals
+      - window_end
+      - window_start
+    PowerEfficiencySummarySectionEnum:
+      enum:
+      - summary
+      type: string
+      description: '* `summary` - summary'
+    PowerEfficiencyTopJob:
+      type: object
+      description: One of the top-energy jobs of the window with efficiency and throttle.
+      properties:
+        jid:
+          type: string
+        username:
+          type: string
+        start_time:
+          type: string
+          format: date-time
+        end_time:
+          type: string
+          format: date-time
+        nhosts:
+          type: integer
+          nullable: true
+        node_hours:
+          type: number
+          format: double
+          nullable: true
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        mean_node_power_w:
+          type: number
+          format: double
+          nullable: true
+        cpu_allocation_use_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_util_pct:
+          type: number
+          format: double
+          nullable: true
+        cpu_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        gpu_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        node_gflop_per_wh:
+          type: number
+          format: double
+          nullable: true
+        throttle_mask:
+          type: integer
+          nullable: true
+        throttle_flags:
+          type: array
+          items:
+            type: string
+        throttle_source:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/ThrottleSourceEnum'
+          - $ref: '#/components/schemas/NullEnum'
+      required:
+      - cpu_allocation_use_pct
+      - cpu_gflop_per_wh
+      - end_time
+      - energy_kwh
+      - gpu_gflop_per_wh
+      - gpu_util_pct
+      - jid
+      - mean_node_power_w
+      - nhosts
+      - node_gflop_per_wh
+      - node_hours
+      - start_time
+      - throttle_flags
+      - throttle_mask
+      - throttle_source
+      - username
+    PowerEfficiencyTotals:
+      type: object
+      description: '``summary`` window totals.'
+      properties:
+        jobs:
+          type: integer
+        node_hours:
+          type: number
+          format: double
+        energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        energy_coverage_pct:
+          type: number
+          format: double
+          nullable: true
+        mean_node_power_w:
+          type: number
+          format: double
+          nullable: true
+        cpu_allocation_use_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_util_pct:
+          type: number
+          format: double
+          nullable: true
+        gpu_active_pct:
+          type: number
+          format: double
+          nullable: true
+        distinct_hosts:
+          type: integer
+      required:
+      - cpu_allocation_use_pct
+      - distinct_hosts
+      - energy_coverage_pct
+      - energy_kwh
+      - gpu_active_pct
+      - gpu_util_pct
+      - jobs
+      - mean_node_power_w
+      - node_hours
     ProcListEntry:
       type: object
       description: One proc_data row returned in job_detail proc_list (host_proc KEYS).
@@ -2943,6 +3864,14 @@ components:
       required:
       - password
       - username
+    ThrottleSourceEnum:
+      enum:
+      - or
+      - max_fallback
+      type: string
+      description: |-
+        * `or` - or
+        * `max_fallback` - max_fallback
     TypeDetailResponse:
       type: object
       description: |-

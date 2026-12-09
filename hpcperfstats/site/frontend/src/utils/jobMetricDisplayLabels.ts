@@ -80,6 +80,18 @@ const JOB_METRIC_SHORT_LABELS = {
   avg_vector_width_64b: "Effective vector width (double precision)",
   vecpercent_32b: "Single-precision vector FLOP share (%)",
   avg_vector_width_32b: "Effective vector width (single precision)",
+  cpu_gflop_per_wh: "CPU GFLOP per watt-hour of CPU energy",
+  gpu_gflop_per_wh: "GPU GFLOP per watt-hour of GPU energy (estimated)",
+  node_gflop_per_wh: "CPU + GPU GFLOP per watt-hour of node energy",
+  gpu_clock_reasons_or: "GPU clock throttling reasons seen during job",
+  gpu_thr_sw_power_cap_pct: "GPU samples throttled by SW power cap",
+  gpu_thr_hw_slowdown_pct: "GPU samples in HW slowdown",
+  gpu_thr_sw_thermal_pct: "GPU samples in SW thermal slowdown",
+  gpu_thr_hw_thermal_pct: "GPU samples in HW thermal slowdown",
+  gpu_thr_hw_power_brake_pct: "GPU samples in HW power brake",
+  gpu_pcie_replays: "GPU PCIe link replays",
+  cpu_flop_peak_pct: "CPU FLOP rate (all precisions) as % of FP64 peak",
+  gpu_mem_bw_peak_pct: "GPU memory bandwidth share of peak (estimated)",
 };
 
 /** True when job GPU count is a positive number (for watt-hours title wording). */

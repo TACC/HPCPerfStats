@@ -9,7 +9,15 @@ connections around each task; writes are done by the draining parent thread.
 Attributes:
   ALL_HOSTS_ZERO_MSG: no_data_reason of a node imbalance whose compared
     hosts all read 0 (no positive peak in any bin, so 0/0).
+  ENERGY_BELOW_MIN_FOR_RATIO_MSG: no_data_reason of a FLOP per Wh metric
+    whose device energy is below ``MIN_ENERGY_WH_FOR_RATIO``.
   INSUFFICIENT_DATA_FOR_METRICS_PROCESSING: Attribute.
+  MIN_ENERGY_WH_FOR_RATIO: Smallest device energy (Wh) a FLOP per Wh ratio
+    is stored for.
+  MODULE_POWER_NOT_SEPARABLE_MSG: no_data_reason of a FLOP per Wh metric on
+    a job whose node power came from module power (GH200).
+  NO_ROOFLINE_PEAK_MSG: no_data_reason of a percent-of-peak metric without
+    a positive ``host_roofline_peak`` value.
   METRICS_CONTRACT_VERSION: Metrics contract version stamped on job_data;
     bump on any metric semantics change (backfill lane recomputes).
   METRICS_FAILED_FINAL_REASON: no_data_reason for rows a backfill job never
@@ -35,6 +43,11 @@ Attributes:
   _GPU_JOB_DETAIL_CATALOG: Attribute.
   _GPU_PERCENT_GAUGE_SOURCES: GPU percent gauge metric to ``(event, vendor
     types tried in order)``; the job mean of the first type with samples.
+  _GPU_THROTTLE_FLAG_METRICS: Time-share metric to its DCGM clock event
+    reason bit (``gpu_clock_reasons.THROTTLE_SHARE_METRICS``).
+  _POWER_EFFICIENCY_METRICS: Complex metrics computed by
+    ``_power_efficiency_value`` (FLOP per Wh, GPU throttle reasons, PCIe
+    replays, percent of roofline peak).
   _GPU_VALUE_REASON_TYPES: GPU types the vendor-ordered GPU gauge metrics
     read; none in the schema means no GPU collector.
   _HOST_DATA_ROWS_MEMO_MAX_TIME_IN: Attribute.
@@ -90,7 +103,9 @@ from hpcperfstats.analysis.metrics.lib.columnar import (
 )
 from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
   gpu_summary_tuple,
+  host_trapezoid_integral,
   job_cpu_gpu_watt_hours,
+  job_device_energy,
   max_node_power_est_w,
   mean_node_power_est_w,
 )
@@ -99,7 +114,11 @@ from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
   open_job_table,
 )
 from hpcperfstats.analysis.metrics.lib.columnar.kernels import (
+  MODE_ORM,
   bucketed_job_value,
+)
+from hpcperfstats.analysis.metrics.lib.columnar.roofline_series import (
+  max_converted_sum_val,
 )
 from hpcperfstats.analysis.metrics.lib.db_retry import run_with_db_retry
 from hpcperfstats.analysis.metrics.lib.gen import jid_table
@@ -189,6 +208,11 @@ from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
 from hpcperfstats.lib.dcgm_blank import (
   is_dcgm_numeric_blank,
   nan_out_dcgm_numeric_blanks,
+)
+from hpcperfstats.lib.gpu_clock_reasons import (
+  CLOCK_REASON_BLANK_THRESHOLD,
+  GPU_IDLE,
+  THROTTLE_SHARE_METRICS,
 )
 from hpcperfstats.lib.monitor_sentinel import DISABLED_CODE
 from hpcperfstats.site.lib.machine.job_list_performance import (
@@ -663,6 +687,18 @@ _COMPLEX_PLACEHOLDER_TYPE_UNITS = {
   "avg_vector_width_64b": ("pmc", "#"),
   "vecpercent_32b": ("pmc", "%"),
   "avg_vector_width_32b": ("pmc", "#"),
+  "cpu_gflop_per_wh": ("job", "GF/Wh"),
+  "gpu_gflop_per_wh": ("job", "GF/Wh"),
+  "node_gflop_per_wh": ("job", "GF/Wh"),
+  "gpu_clock_reasons_or": ("nvidia_gpu", "#"),
+  "gpu_thr_sw_power_cap_pct": ("nvidia_gpu", "%"),
+  "gpu_thr_hw_slowdown_pct": ("nvidia_gpu", "%"),
+  "gpu_thr_sw_thermal_pct": ("nvidia_gpu", "%"),
+  "gpu_thr_hw_thermal_pct": ("nvidia_gpu", "%"),
+  "gpu_thr_hw_power_brake_pct": ("nvidia_gpu", "%"),
+  "gpu_pcie_replays": ("nvidia_gpu", "#"),
+  "cpu_flop_peak_pct": ("job", "%"),
+  "gpu_mem_bw_peak_pct": ("job", "%"),
 }
 
 _COMPLEX_NO_DATA_REASONS = {
@@ -703,6 +739,26 @@ _COMPLEX_NO_DATA_REASONS = {
   "avg_vector_width_64b": "No usable PMC telemetry for 64b vector width",
   "vecpercent_32b": "No usable PMC telemetry for 32b vector FLOP mix",
   "avg_vector_width_32b": "No usable PMC telemetry for 32b vector width",
+  "cpu_gflop_per_wh": (
+    "No usable CPU FLOP rate or CPU power telemetry for GFLOP per Wh"
+  ),
+  "gpu_gflop_per_wh": (
+    "No usable GPU FLOP rate (gpu_flops_rate) or GPU power for GFLOP per Wh"
+  ),
+  "node_gflop_per_wh": (
+    "No usable CPU or GPU FLOP rate or node power estimate for GFLOP per Wh"
+  ),
+  "gpu_clock_reasons_or": "No usable GPU clock event reason telemetry",
+  "gpu_thr_sw_power_cap_pct": "No usable GPU clock event reason telemetry",
+  "gpu_thr_hw_slowdown_pct": "No usable GPU clock event reason telemetry",
+  "gpu_thr_sw_thermal_pct": "No usable GPU clock event reason telemetry",
+  "gpu_thr_hw_thermal_pct": "No usable GPU clock event reason telemetry",
+  "gpu_thr_hw_power_brake_pct": "No usable GPU clock event reason telemetry",
+  "gpu_pcie_replays": "No usable GPU PCIe replay counter telemetry",
+  "cpu_flop_peak_pct": "No usable CPU FLOP rate for percent of peak",
+  "gpu_mem_bw_peak_pct": (
+    "No usable GPU memory bandwidth rate or GPU count for percent of peak"
+  ),
 }
 
 NO_TIME_SERIES_MSG = "No time-series telemetry for this job"
@@ -718,6 +774,25 @@ _DIRECT_PERF_GATED_EVENTS = {
   "avg_arm_int8_ops": arm_int8_ops_event_names(),
   "avg_arm_int16_ops": arm_int16_ops_event_names(),
 }
+# Device energy below which a FLOP per Wh ratio is not stored: a ratio
+# over a near-zero denominator is noise, not efficiency.
+MIN_ENERGY_WH_FOR_RATIO = 1.0
+MODULE_POWER_NOT_SEPARABLE_MSG = "module power: CPU/GPU energy not separable"
+ENERGY_BELOW_MIN_FOR_RATIO_MSG = (
+  f"device energy below {MIN_ENERGY_WH_FOR_RATIO:g} Wh: no FLOP per Wh ratio"
+)
+NO_ROOFLINE_PEAK_MSG = "No host_roofline_peak telemetry for the peak"
+_GPU_THROTTLE_FLAG_METRICS = {name: bit for bit, name in THROTTLE_SHARE_METRICS}
+_POWER_EFFICIENCY_METRICS = (
+  "cpu_gflop_per_wh",
+  "gpu_gflop_per_wh",
+  "node_gflop_per_wh",
+  "gpu_clock_reasons_or",
+  *_GPU_THROTTLE_FLAG_METRICS,
+  "gpu_pcie_replays",
+  "cpu_flop_peak_pct",
+  "gpu_mem_bw_peak_pct",
+)
 
 
 class NoValue(enum.Enum):
@@ -733,6 +808,9 @@ class NoValue(enum.Enum):
 
   ALL_HOSTS_ZERO = ALL_HOSTS_ZERO_MSG
   NOT_MEASURED_BY_MONITOR_BUILD = NOT_MEASURED_BY_MONITOR_BUILD_MSG
+  MODULE_POWER = MODULE_POWER_NOT_SEPARABLE_MSG
+  ENERGY_BELOW_MIN = ENERGY_BELOW_MIN_FOR_RATIO_MSG
+  NO_ROOFLINE_PEAK = NO_ROOFLINE_PEAK_MSG
 
 
 METRIC_NOT_COMPUTED_YET = "Metric not computed"
@@ -867,7 +945,23 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # 0, so avg_flops (Grace family), avg_arm_int*_ops, flops_node_imbalance and
 # the Grace CPU roofline read no data there (NOT_MEASURED_BY_MONITOR_BUILD_MSG,
 # researcher-visible) and a mixed 3.0 / 3.1 job averages its 3.1 hosts only;
-# legacy cpu_counter_metrics rows are not gated.
+# legacy cpu_counter_metrics rows are not gated. Same contract: power and
+# efficiency metrics (power-usage-efficiency page): cpu_gflop_per_wh /
+# gpu_gflop_per_wh (GF/Wh; avg_flops x the CPU-energy node-seconds, or the
+# estimated gpu_flops_rate integral, over the CPU / GPU term energy of the
+# node power estimate; None with MODULE_POWER_NOT_SEPARABLE_MSG on a job
+# that read module power and ENERGY_BELOW_MIN_FOR_RATIO_MSG below
+# MIN_ENERGY_WH_FOR_RATIO), node_gflop_per_wh (GF/Wh; avg_flops x the
+# node-energy node-seconds plus the estimated GPU GFLOP, over the
+# job_cpu_gpu_watt_hours energy of the whole node power estimate, module
+# power included; same energy floor), gpu_clock_reasons_or (OR of the
+# nvidia_gpu clocks_event_reasons samples without the GPU idle bit), five
+# gpu_thr_*_pct (percent of GPU samples with a DCGM throttle flag),
+# gpu_pcie_replays (gpu_pcie_replay_counter job total), cpu_flop_peak_pct
+# (avg_flops, all precisions, over the node cpu_peak_fp64_flops_per_s) and
+# gpu_mem_bw_peak_pct (per-GPU avg_gpu_mem_bw_gbps over the node
+# gpu_peak_mem_bw_bytes_per_s per GPU; both None with NO_ROOFLINE_PEAK_MSG
+# without host_roofline_peak). No existing metric changes.
 METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
@@ -2973,6 +3067,7 @@ class Metrics:
       "avg_vector_width_64b",
       "vecpercent_32b",
       "avg_vector_width_32b",
+      *_POWER_EFFICIENCY_METRICS,
     ]
     self._shared_pool = None
     self._shared_pool_kind = None
@@ -4692,10 +4787,17 @@ class Metrics:
       else:
         distinct_time_count = int(jt.distinct_time_count())
       u = utils(job_view) if job_view is not None else None
+      simple_values = {r["metric"]: r["value"] for r in results}
+      efficiency_memo: dict[str, Any] = {}
 
       for metric_name in self.complex_metrics_list:
         jt.sentinel_sink.clear()
-        if metric_name == "max_node_power_est_w":
+        if metric_name in _POWER_EFFICIENCY_METRICS:
+          value = _power_efficiency_value(
+            jt, metric_name, simple_values, efficiency_memo
+          )
+          typename, units = _COMPLEX_PLACEHOLDER_TYPE_UNITS[metric_name]
+        elif metric_name == "max_node_power_est_w":
           value = max_node_power_est_w(jt)
           typename, units = "job", "W"
         elif metric_name == "avg_node_power_est_w":
@@ -6533,3 +6635,378 @@ class avg_vector_width_32b:
       return None, typename, "#"
     value = float(mean(per_host))
     return value, typename, "#"
+
+
+def _finite_or_no_value(value: Any) -> float | NoValue | None:
+  """
+  A stored metric input as a finite float, its ``NoValue`` reason, or None.
+
+  Args:
+    value (Any): Raw ``compute_metrics`` row value (float, NumPy float,
+      None, NaN or a ``NoValue``).
+
+  Returns:
+    float | NoValue | None: The finite float, the ``NoValue`` unchanged, or
+    None for a missing or non-finite value.
+
+  Examples:
+    >>> _finite_or_no_value(2.5)
+    2.5
+    >>> _finite_or_no_value(float("nan")) is None
+    True
+    >>> _finite_or_no_value(NoValue.ALL_HOSTS_ZERO).name
+    'ALL_HOSTS_ZERO'
+  """
+  if isinstance(value, NoValue):
+    return value
+  if value is None or not np.isfinite(value):
+    return None
+  return float(value)
+
+
+def _gflop_per_wh(
+  gflop: float | None, energy_wh: float | None
+) -> float | NoValue | None:
+  """
+  GFLOP per watt-hour, or None / ``NoValue.ENERGY_BELOW_MIN``.
+
+  Args:
+    gflop (float | None): Job GFLOP over the integrated span.
+    energy_wh (float | None): Device energy over the same span (Wh).
+
+  Returns:
+    float | NoValue | None: The ratio; None when either input is missing;
+    ``NoValue.ENERGY_BELOW_MIN`` below ``MIN_ENERGY_WH_FOR_RATIO``.
+
+  Examples:
+    >>> _gflop_per_wh(500.0, 10.0)
+    50.0
+    >>> _gflop_per_wh(500.0, 0.5).name
+    'ENERGY_BELOW_MIN'
+    >>> _gflop_per_wh(None, 10.0) is None
+    True
+  """
+  if gflop is None or energy_wh is None:
+    return None
+  if energy_wh < MIN_ENERGY_WH_FOR_RATIO:
+    return NoValue.ENERGY_BELOW_MIN
+  return gflop / energy_wh
+
+
+def _percent_of_peak(
+  rate: float | NoValue | None, peak: float | None
+) -> float | NoValue | None:
+  """
+  ``100 x rate / peak`` with both in one unit and scope (one node or GPU).
+
+  Args:
+    rate (float | NoValue | None): Measured mean rate, or its reason.
+    peak (float | None): ``host_roofline_peak`` peak in the same unit.
+
+  Returns:
+    float | NoValue | None: The percent; ``rate`` unchanged when it is not
+    a float; ``NoValue.NO_ROOFLINE_PEAK`` without a positive finite peak.
+
+  Examples:
+    >>> _percent_of_peak(50.0, 200.0)
+    25.0
+    >>> _percent_of_peak(50.0, None).name
+    'NO_ROOFLINE_PEAK'
+    >>> _percent_of_peak(None, 200.0) is None
+    True
+  """
+  if not isinstance(rate, float):
+    return rate
+  if peak is None or not (np.isfinite(peak) and peak > 0):
+    return NoValue.NO_ROOFLINE_PEAK
+  return 100.0 * rate / peak
+
+
+def _gpu_pcie_replays(jt: Any) -> float | None:
+  """
+  Job total of the ``nvidia_gpu`` ``gpu_pcie_replay_counter`` deltas.
+
+  Per-sample sums of the non-negative ``delta`` of the job's GPUs
+  (``FrameIndex.sum_per_sample``: devices outside the GPU affinity dropped,
+  sentinel samples open no group, a step from or to a DCGM blank or
+  ingest-NaN'd counter reading dropped), each host's first sample left out
+  because its delta covers the interval before the job's first sample,
+  then summed.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    float | None: Replay count, or None without a finite delta after a
+    host's first sample.
+
+  Examples:
+    >>> _gpu_pcie_replays(jt)  # doctest: +SKIP
+  """
+  if not getattr(jt, "_base_filter", None) or not jt.acct_host_list:
+    return None
+  for typ in type_probe_names("nvidia_gpu"):
+    events = events_probe_names(["gpu_pcie_replay_counter"], typ=typ)
+    agg = jt.index.sum_per_sample(
+      typ,
+      events,
+      "delta",
+      mode=MODE_ORM,
+      nonnegative=True,
+      reject_dcgm_blank=True,
+      dev_filter=True,
+      coalesce_zero=False,
+      runs=jt.sentinel_runs(),
+    )
+    # The blank gate drops NULL-delta rows, so each host's first sample
+    # time comes from its stored rows, not from the first group left.
+    host_id, time_us, _ = jt.raw_rows(typ, events, "value")
+    if not len(agg) or not host_id.size:
+      continue
+    first = np.full(
+      max(host_id.max(), agg.host_id.max()) + 1, np.iinfo(np.int64).max
+    )
+    np.minimum.at(first, host_id, time_us)
+    deltas = agg.sum_val[agg.time_us > first[agg.host_id]]
+    if np.isfinite(deltas).any():
+      return float(np.nansum(deltas))
+  return None
+
+
+def _gpu_gflop_estimate(jt: Any) -> float | None:
+  """
+  Estimated GPU GFLOP of the job: the trapezoid integral over time, per
+  host, of the summed ``nvidia_gpu`` ``gpu_flops_rate`` of the job's GPUs
+  (``get_aggregate``: DCGM blanks and devices outside the GPU affinity
+  dropped), summed over hosts; the span matches the GPU energy integral.
+
+  The rate gauge, not the cumulative ``gpu_flops`` counter: host_data
+  ingested while NVIDIA ingest dropped every value at or above 2**47 as a
+  DCGM blank holds no counter sample past that point, which a counter
+  integrated since daemon start passes within minutes.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    float | None: GFLOP, or None without two samples on any host.
+
+  Examples:
+    >>> _gpu_gflop_estimate(jt)  # doctest: +SKIP
+  """
+  agg = jt.get_aggregate(
+    "nvidia_gpu", "value", ["gpu_flops_rate"], 1e-9, fill=False
+  )
+  if agg.empty:
+    return None
+  gflop = host_trapezoid_integral(agg.host_id, agg.time_us, agg.sum_val)
+  return None if gflop is None else gflop[0]
+
+
+def _gpu_clock_reason_rows(jt: Any) -> tuple[np.ndarray, np.ndarray] | None:
+  """
+  ``nvidia_gpu`` ``clocks_event_reasons`` samples as int64 bitmasks.
+
+  ``raw_rows`` already drops DCGM blanks and devices outside the GPU
+  affinity; NULL and monitor value sentinels (NaN in the frame) and masks
+  at or above ``CLOCK_REASON_BLANK_THRESHOLD`` (no DCGM flag; the same
+  window as the OR mask, and the int64 cast cannot overflow) are left out
+  here. Only NVIDIA rows carry the DCGM bit table.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    tuple[np.ndarray, np.ndarray] | None: ``(host_id, bits)`` per GPU sample
+    of the first ``nvidia_gpu`` probe type with one, or None.
+
+  Examples:
+    >>> _gpu_clock_reason_rows(jt)  # doctest: +SKIP
+  """
+  for typ in type_probe_names("nvidia_gpu"):
+    events = events_probe_names(["clocks_event_reasons"], typ=typ)
+    host, _time_us, vals = jt.raw_rows(typ, events, "value")
+    keep = (vals >= 0.0) & (vals < CLOCK_REASON_BLANK_THRESHOLD)
+    if keep.any():
+      return host[keep], vals[keep].astype(np.int64)
+  return None
+
+
+def _gpu_throttle_shares(jt: Any) -> dict[str, float] | None:
+  """
+  Percent of GPU samples with each actionable DCGM throttle flag set.
+
+  Each flag's per-sample 0/1 mask is summed per host with
+  ``segments.group_reduce``; the share is the flagged samples over all
+  usable samples of every GPU, so each GPU sample weighs the same.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    dict[str, float] | None: ``_GPU_THROTTLE_FLAG_METRICS`` metric to
+    percent, or None without a usable sample.
+
+  Examples:
+    >>> _gpu_throttle_shares(jt)  # doctest: +SKIP
+  """
+  rows = _gpu_clock_reason_rows(jt)
+  if rows is None:
+    return None
+  host, bits = rows
+  out = {}
+  for metric, bit in _GPU_THROTTLE_FLAG_METRICS.items():
+    flagged = ((bits & bit) != 0).astype(np.float64)
+    _keys, counts, sums, _maxima = _columnar_sg.group_reduce(host, flagged)
+    out[metric] = 100.0 * float(sums.sum()) / float(counts.sum())
+  return out
+
+
+def _gpu_clock_reasons_or(jt: Any) -> float | None:
+  """
+  OR of every usable ``nvidia_gpu`` ``clocks_event_reasons`` sample of the
+  job, without the GPU idle bit: which reasons ever happened.
+
+  Reads ``FrameIndex.bitwise_or_by_event`` (Codon ``bitwise_or_reduce_c``
+  when baked), which drops NULL, sentinel and DCGM blank rows and devices
+  outside the GPU affinity. A job whose GPUs reported only idle stores 0.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    float | None: The bitmask as a float, or None without a usable sample.
+
+  Examples:
+    >>> _gpu_clock_reasons_or(jt)  # doctest: +SKIP
+  """
+  for typ in type_probe_names("nvidia_gpu"):
+    events = events_probe_names(["clocks_event_reasons"], typ=typ)
+    ors = jt.index.bitwise_or_by_event(typ, events)
+    if ors:
+      mask = 0
+      for bits in ors.values():
+        mask |= bits
+      return float(mask & ~GPU_IDLE)
+  return None
+
+
+def _node_gpu_count(jt: Any) -> int | None:
+  """
+  GPUs per node for the per-GPU roofline peak: the largest positive
+  ``gpu_count`` (a node count, the GPUs the node peak sums) of the first
+  NVIDIA / AMD type that has one, else the largest
+  ``gpu_count_by_host`` count.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+
+  Returns:
+    int | None: GPU count, or None when no GPU is counted.
+
+  Examples:
+    >>> _node_gpu_count(jt)  # doctest: +SKIP
+  """
+  for typ in _NV_AMD_GPU_TYPES:
+    counts = [
+      round(r["mv"])
+      for r in jt.gpu_max_per_host(typ, "gpu_count")
+      if r["mv"] > 0 and not is_dcgm_numeric_blank(r["mv"])
+    ]
+    if counts:
+      return max(counts)
+  by_host = jt.gpu_count_by_host(_NV_AMD_GPU_TYPES)
+  return max(by_host.values()) if by_host and max(by_host.values()) else None
+
+
+def _power_efficiency_value(
+  jt: Any,
+  metric: str,
+  simple_values: Mapping[str, Any],
+  memo: dict[str, Any],
+) -> Any:
+  """
+  Value of one ``_POWER_EFFICIENCY_METRICS`` metric of the job.
+
+  - ``cpu_gflop_per_wh``: ``avg_flops`` (per-node mean GFLOP/s) x the
+    node-seconds of the CPU-term energy integral, over that CPU energy
+    (``job_device_energy``): GFLOP per Wh of CPU power.
+  - ``gpu_gflop_per_wh`` (estimated, the monitor's FLOP model):
+    :func:`_gpu_gflop_estimate` (GFLOP) over the GPU-term energy.
+  - Both are ``NoValue.MODULE_POWER`` when any sample read module power
+    (the CPU and GPU shares are not separable) and
+    ``NoValue.ENERGY_BELOW_MIN`` below ``MIN_ENERGY_WH_FOR_RATIO``.
+  - ``node_gflop_per_wh``: ``avg_flops`` x the node-seconds of the node
+    energy integral plus the estimated GPU GFLOP, over the energy of the
+    whole node power estimate (``job_cpu_gpu_watt_hours``, module power
+    included, so it has a value on module-power jobs). A missing source
+    adds nothing; with neither it is ``avg_flops``'s ``NoValue`` or None.
+    ``NoValue.ENERGY_BELOW_MIN`` below ``MIN_ENERGY_WH_FOR_RATIO``.
+  - ``gpu_clock_reasons_or``: :func:`_gpu_clock_reasons_or`.
+  - ``gpu_thr_*_pct``: :func:`_gpu_throttle_shares`.
+  - ``gpu_pcie_replays``: :func:`_gpu_pcie_replays`.
+  - ``cpu_flop_peak_pct``: ``avg_flops`` (all precisions) over the node
+    FP64 peak (``cpu_peak_fp64_flops_per_s``), both per node, x 100.
+  - ``gpu_mem_bw_peak_pct``: ``avg_gpu_mem_bw_gbps`` (per-GPU mean, GB/s)
+    over the node ``gpu_peak_mem_bw_bytes_per_s`` / GPUs per node (GB/s),
+    x 100.
+  - The peak percents are ``NoValue.NO_ROOFLINE_PEAK`` without a positive
+    ``host_roofline_peak`` value.
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job.
+    metric (str): Metric name.
+    simple_values (Mapping[str, Any]): Simple metric values of the job by
+      name (``avg_flops``, ``avg_gpu_mem_bw_gbps``).
+    memo (dict[str, Any]): Per-job memo shared by these metrics (energy,
+      throttle shares).
+
+  Returns:
+    Any: float, None (generic no-data reason) or a ``NoValue``.
+
+  Examples:
+    >>> _power_efficiency_value(
+    ...   jt, "gpu_pcie_replays", {}, {}
+    ... )  # doctest: +SKIP
+  """
+  if metric in _GPU_THROTTLE_FLAG_METRICS:
+    if "throttle" not in memo:
+      memo["throttle"] = _gpu_throttle_shares(jt)
+    return None if memo["throttle"] is None else memo["throttle"][metric]
+  if metric == "gpu_clock_reasons_or":
+    return _gpu_clock_reasons_or(jt)
+  if metric == "gpu_pcie_replays":
+    return _gpu_pcie_replays(jt)
+  avg_flops = _finite_or_no_value(simple_values.get("avg_flops"))
+  if metric == "cpu_flop_peak_pct":
+    return _percent_of_peak(
+      avg_flops, max_converted_sum_val(jt, "cpu_peak_fp64_flops_per_s", 1e-9)
+    )
+  if metric == "gpu_mem_bw_peak_pct":
+    rate = _finite_or_no_value(simple_values.get("avg_gpu_mem_bw_gbps"))
+    n_gpus = _node_gpu_count(jt) if isinstance(rate, float) else None
+    if isinstance(rate, float) and n_gpus is None:
+      return None
+    peak = max_converted_sum_val(jt, "gpu_peak_mem_bw_bytes_per_s", 1e-9)
+    return _percent_of_peak(
+      rate, None if peak is None or n_gpus is None else peak / n_gpus
+    )
+  if "energy" not in memo:
+    memo["energy"] = job_device_energy(jt)
+  energy = memo["energy"]
+  if "gpu_gflop" not in memo:
+    memo["gpu_gflop"] = _gpu_gflop_estimate(jt)
+  gpu_gflop = memo["gpu_gflop"]
+  if metric == "node_gflop_per_wh":
+    has_cpu = isinstance(avg_flops, float)
+    if not has_cpu and gpu_gflop is None:
+      return avg_flops
+    cpu_gflop = avg_flops * energy.node_s if has_cpu else 0.0
+    return _gflop_per_wh(cpu_gflop + (gpu_gflop or 0.0), energy.node_wh)
+  if energy.module_power:
+    return NoValue.MODULE_POWER
+  if metric == "cpu_gflop_per_wh":
+    if not isinstance(avg_flops, float):
+      return avg_flops
+    return _gflop_per_wh(avg_flops * energy.cpu_node_s, energy.cpu_wh)
+  return _gflop_per_wh(gpu_gflop, energy.gpu_wh)

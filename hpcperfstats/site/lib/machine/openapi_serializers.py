@@ -807,6 +807,286 @@ class JobMonitorGpuResponseSerializer(JobMonitorGpuRowSerializer):
   results = JobMonitorGpuRowSerializer(many=True, required=False)
 
 
+def _nullable_float() -> serializers.FloatField:
+  """
+  A required float field that may be JSON null (no data for the bucket).
+
+  Returns:
+    serializers.FloatField: New field instance.
+
+  Examples:
+    >>> _nullable_float().allow_null
+    True
+  """
+  return serializers.FloatField(allow_null=True)
+
+
+class PowerEfficiencySeriesSerializer(serializers.Serializer):
+  """
+  One table series of a power efficiency section that holds a value.
+  """
+
+  key = serializers.CharField()
+  label = serializers.CharField()
+  units = serializers.CharField()
+
+
+class PowerEfficiencyBucketRowSerializer(serializers.Serializer):
+  """
+  Bucket identity, job count and prorated node-hours shared by every row.
+  """
+
+  bucket_start = serializers.DateTimeField()
+  bucket_end = serializers.DateTimeField()
+  label = serializers.CharField()
+  partial = serializers.BooleanField()
+  hours = serializers.FloatField()
+  jobs = serializers.IntegerField()
+  node_hours = serializers.FloatField()
+
+
+class PowerEfficiencyEnergyRowSerializer(PowerEfficiencyBucketRowSerializer):
+  """
+  ``energy_efficiency`` bucket row: energy, power and efficiency means.
+
+  Extends the bucket row with nullable energy-, node-hour- and GPU-hour
+  weighted means.
+  """
+
+  energy_kwh = _nullable_float()
+  energy_coverage_pct = _nullable_float()
+  mean_node_power_w = _nullable_float()
+  cpu_gflop_per_wh = _nullable_float()
+  gpu_gflop_per_wh = _nullable_float()
+  node_gflop_per_wh = _nullable_float()
+  cpu_allocation_use_pct = _nullable_float()
+  gpu_util_pct = _nullable_float()
+  gpu_fp64_active = _nullable_float()
+  cpu_flop_peak_pct = _nullable_float()
+  gpu_mem_bw_peak_pct = _nullable_float()
+
+
+class PowerEfficiencyMachineUseRowSerializer(
+  PowerEfficiencyBucketRowSerializer
+):
+  """
+  ``machine_use`` bucket row: distinct hosts, capacity and machine use.
+
+  Extends the bucket row with the lower-bound capacity, the capped and raw
+  use percent and the over-capacity flag.
+  """
+
+  energy_kwh = _nullable_float()
+  energy_per_node_hour_wh = _nullable_float()
+  distinct_hosts = serializers.IntegerField()
+  capacity_node_hours = serializers.FloatField()
+  machine_use_pct = _nullable_float()
+  machine_use_raw_pct = _nullable_float()
+  over_capacity = serializers.BooleanField()
+
+
+class PowerEfficiencyPrecisionRowSerializer(PowerEfficiencyBucketRowSerializer):
+  """
+  ``precision`` bucket row: energy-weighted CPU and GPU computation mix.
+
+  Extends the bucket row with nullable instruction rates (Ginstr/s) and
+  GPU pipe activity percents.
+  """
+
+  energy_kwh = _nullable_float()
+  cpu_fp64_instr = _nullable_float()
+  cpu_fp32_instr = _nullable_float()
+  cpu_fp16_instr = _nullable_float()
+  cpu_int8_ops = _nullable_float()
+  cpu_int16_ops = _nullable_float()
+  gpu_fp64_active = _nullable_float()
+  gpu_fp32_active = _nullable_float()
+  gpu_fp16_active = _nullable_float()
+  gpu_tensor_active = _nullable_float()
+  gpu_tensor_hmma_active = _nullable_float()
+  gpu_tensor_imma_active = _nullable_float()
+  gpu_tensor_dmma_active = _nullable_float()
+  gpu_integer_active = _nullable_float()
+
+
+class PowerEfficiencyIndicatorRowSerializer(PowerEfficiencyBucketRowSerializer):
+  """
+  ``indicators`` bucket row: GPU throttle counts, time shares and replays.
+
+  Extends the bucket row with job counts per throttle source, the five
+  energy-weighted flag time shares and prorated PCIe replays.
+  """
+
+  energy_kwh = _nullable_float()
+  gpu_jobs = serializers.IntegerField()
+  throttled_jobs = serializers.IntegerField()
+  or_source_jobs = serializers.IntegerField()
+  fallback_source_jobs = serializers.IntegerField()
+  gpu_thr_sw_power_cap_pct = _nullable_float()
+  gpu_thr_hw_slowdown_pct = _nullable_float()
+  gpu_thr_sw_thermal_pct = _nullable_float()
+  gpu_thr_hw_thermal_pct = _nullable_float()
+  gpu_thr_hw_power_brake_pct = _nullable_float()
+  gpu_pcie_replays = _nullable_float()
+
+
+class PowerEfficiencyFlagRowSerializer(serializers.Serializer):
+  """
+  Jobs and energy for one decoded GPU clock event reason in one bucket.
+  """
+
+  bucket_start = serializers.DateTimeField()
+  label = serializers.CharField()
+  flag = serializers.IntegerField()
+  flag_label = serializers.CharField()
+  jobs = serializers.IntegerField()
+  energy_kwh = _nullable_float()
+  fallback_jobs = serializers.IntegerField()
+
+
+class PowerEfficiencySentinelRowSerializer(serializers.Serializer):
+  """
+  Monitor read-failure runs of one (type, sentinel code) in the window.
+  """
+
+  type = serializers.CharField()
+  code = serializers.IntegerField()
+  code_name = serializers.CharField()
+  description = serializers.CharField()
+  runs = serializers.IntegerField()
+  hosts = serializers.IntegerField()
+  first_start = serializers.DateTimeField()
+  last_end = serializers.DateTimeField()
+
+
+class PowerEfficiencyTopJobSerializer(serializers.Serializer):
+  """
+  One of the top-energy jobs of the window with efficiency and throttle.
+  """
+
+  jid = serializers.CharField()
+  username = serializers.CharField()
+  start_time = serializers.DateTimeField()
+  end_time = serializers.DateTimeField()
+  nhosts = serializers.IntegerField(allow_null=True)
+  node_hours = _nullable_float()
+  energy_kwh = _nullable_float()
+  mean_node_power_w = _nullable_float()
+  cpu_allocation_use_pct = _nullable_float()
+  gpu_util_pct = _nullable_float()
+  cpu_gflop_per_wh = _nullable_float()
+  gpu_gflop_per_wh = _nullable_float()
+  node_gflop_per_wh = _nullable_float()
+  throttle_mask = serializers.IntegerField(allow_null=True)
+  throttle_flags = serializers.ListField(child=serializers.CharField())
+  throttle_source = serializers.ChoiceField(
+    choices=["or", "max_fallback"], allow_null=True
+  )
+
+
+class PowerEfficiencyTotalsSerializer(serializers.Serializer):
+  """
+  ``summary`` window totals.
+  """
+
+  jobs = serializers.IntegerField()
+  node_hours = serializers.FloatField()
+  energy_kwh = _nullable_float()
+  energy_coverage_pct = _nullable_float()
+  mean_node_power_w = _nullable_float()
+  cpu_allocation_use_pct = _nullable_float()
+  gpu_util_pct = _nullable_float()
+  gpu_active_pct = _nullable_float()
+  distinct_hosts = serializers.IntegerField()
+
+
+class PowerEfficiencyEnvelopeSerializer(serializers.Serializer):
+  """
+  Fields every ``GET /api/power_efficiency/`` section response carries.
+  """
+
+  days = serializers.IntegerField()
+  bucket = serializers.ChoiceField(choices=["day", "week", "month"])
+  bucket_requested = serializers.ChoiceField(
+    choices=["auto", "day", "week", "month"]
+  )
+  window_start = serializers.DateTimeField()
+  window_end = serializers.DateTimeField()
+  timezone = serializers.CharField()
+
+
+class PowerEfficiencySummarySerializer(PowerEfficiencyEnvelopeSerializer):
+  """
+  ``section=summary``: the envelope plus window ``totals``.
+  """
+
+  section = serializers.ChoiceField(choices=["summary"])
+  totals = PowerEfficiencyTotalsSerializer()
+
+
+class _PowerEfficiencyChartSerializer(PowerEfficiencyEnvelopeSerializer):
+  """
+  Envelope plus the chart section fields: series, Bokeh plot and notes.
+
+  Subclasses add ``section`` and typed ``rows``.
+  """
+
+  series = PowerEfficiencySeriesSerializer(many=True)
+  plot = BokehJsonItemField(allow_null=True)
+  notes = serializers.ListField(child=serializers.CharField())
+
+
+class PowerEfficiencyEnergySerializer(_PowerEfficiencyChartSerializer):
+  """
+  ``section=energy_efficiency``: per-bucket energy and efficiency rows.
+  """
+
+  section = serializers.ChoiceField(choices=["energy_efficiency"])
+  rows = PowerEfficiencyEnergyRowSerializer(many=True)
+
+
+class PowerEfficiencyMachineUseSerializer(_PowerEfficiencyChartSerializer):
+  """
+  ``section=machine_use``: per-bucket capacity and machine use rows.
+  """
+
+  section = serializers.ChoiceField(choices=["machine_use"])
+  rows = PowerEfficiencyMachineUseRowSerializer(many=True)
+
+
+class PowerEfficiencyPrecisionSerializer(_PowerEfficiencyChartSerializer):
+  """
+  ``section=precision``: per-bucket computation mix rows.
+  """
+
+  section = serializers.ChoiceField(choices=["precision"])
+  rows = PowerEfficiencyPrecisionRowSerializer(many=True)
+
+
+class PowerEfficiencyIndicatorsSerializer(_PowerEfficiencyChartSerializer):
+  """
+  ``section=indicators``: throttle rows plus flag, read-failure and
+  top-energy job tables.
+  """
+
+  section = serializers.ChoiceField(choices=["indicators"])
+  rows = PowerEfficiencyIndicatorRowSerializer(many=True)
+  flag_rows = PowerEfficiencyFlagRowSerializer(many=True)
+  sentinel_rows = PowerEfficiencySentinelRowSerializer(many=True)
+  sentinel_host_count = serializers.IntegerField()
+  top_jobs = PowerEfficiencyTopJobSerializer(many=True)
+
+
+class PowerEfficiencyErrorSerializer(ErrorDetailSerializer):
+  """
+  Error body of ``GET /api/power_efficiency/``: the shared error keys plus
+  the allowed values (400) or the failed section (503).
+  """
+
+  allowed = serializers.ListField(child=serializers.CharField(), required=False)
+  section = serializers.CharField(required=False)
+
+
 class SacctIngestResponseSerializer(serializers.Serializer):
   """
   Hold SacctIngestResponseSerializer state and behavior.

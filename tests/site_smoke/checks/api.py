@@ -66,6 +66,7 @@ ROUTE_ACCESS = {
   "api/admin_monitor/": "staff",
   "api/job_monitor/": "staff",
   "api/job_monitor/gpu/": "staff",
+  "api/power_efficiency/": "staff",
   "api/health/ready/": "staff",
 }
 ROOT_REDIRECTS = {
@@ -101,6 +102,7 @@ EXPENSIVE_TEMPLATES = frozenset(
     "api/admin_monitor/",
     "api/job_monitor/",
     "api/job_monitor/gpu/",
+    "api/power_efficiency/",
   }
 )
 PATH_OVERRIDES = {"api/admin_monitor/": "/api/admin_monitor/?section=cache"}

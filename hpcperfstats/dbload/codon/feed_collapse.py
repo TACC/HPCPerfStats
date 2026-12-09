@@ -1160,7 +1160,12 @@ def collapse_plain_host_sum(
 # ``mult``.
 # ---------------------------------------------------------------------------
 
-DCGM_BLANK = 140737488355328.0  # 2**47; DCGM FP64 blank-family base.
+# DCGM blank families, literal mirror of ``hpcperfstats.lib.dcgm_blank``
+# (family base as float, family-sum cap, real residual cap, float tolerance).
+DCGM_BLANK_BASES = [140737488355328.0, 9223372036854775792.0]
+DCGM_BLANK_SUM_MAX_TERMS = 4096.0
+DCGM_BLANK_SUM_MAX_RESIDUAL = 1000000.0
+DCGM_BLANK_FLOAT_REL_TOL = 2.220446049250313e-16
 
 _CCM_TYPES = ["host_cpu_hw", "cpu_counter_metrics"]
 _CCM_POWER_EVENTS = [
@@ -1213,11 +1218,28 @@ def _dcg_delta_gap_threshold(dvals: list[float]) -> float:
   return d_gap
 
 
+def _is_dcgm_blank(v: float) -> bool:
+  """Port of ``dcgm_blank.dcgm_blank_mask`` for one float: k family bases
+  (1 <= k <= ``DCGM_BLANK_SUM_MAX_TERMS``) plus a residual in
+  [-tol, ``DCGM_BLANK_SUM_MAX_RESIDUAL``], never a magnitude cutoff."""
+  if not _is_finite_val(v):
+    return False
+  tol = abs(v) * DCGM_BLANK_FLOAT_REL_TOL
+  for base in DCGM_BLANK_BASES:
+    k = math.floor(v / base + 0.5)
+    r = v - k * base
+    in_range = -tol <= r <= DCGM_BLANK_SUM_MAX_RESIDUAL
+    if 1.0 <= k <= DCGM_BLANK_SUM_MAX_TERMS and in_range:
+      return True
+  return False
+
+
 def _nvidia_or_values(values: list[float]) -> float:
-  """Bitwise OR of finite non-blank values (``clocks_event_reasons``)."""
+  """Bitwise OR of finite ``clocks_event_reasons`` masks below the FP64 blank
+  base (DCGM flag bits only; anything larger is not a mask)."""
   acc: int = 0
   for v in values:
-    if _is_finite_val(v) and v < DCGM_BLANK:
+    if _is_finite_val(v) and v < DCGM_BLANK_BASES[0]:
       acc |= int(v)
   return float(acc)
 
@@ -1608,7 +1630,7 @@ def _cluster_mean_reduceat(values: list[float], gap: float) -> float:
   """Cluster-mean sum via ``np.add.reduceat`` after blank values are missing."""
   kept: list[float] = []
   for v in values:
-    if _is_finite_val(v) and v < DCGM_BLANK:
+    if _is_finite_val(v) and not _is_dcgm_blank(v):
       kept.append(v)
   if not kept:
     return float("nan")
@@ -1667,7 +1689,7 @@ def collapse_full_cols(
   Host-sum groups use ``sum(min_count=1)`` NaN semantics (all-NaN -> NaN).
   CCM power gauges (``host_cpu_hw``/``cpu_counter_metrics`` x DCGM CPU power
   events) use the cluster-mean-sum port. ``nvidia_gpu`` rows nan-out DCGM
-  blank values (``>= 2**47``) before per-event-class aggregation (max/mean/
+  blank values (``_is_dcgm_blank``) before per-event-class aggregation (max/mean/
   OR/sum); ``amd_gpu``/``intel_gpu`` sum with ``dev``. GPU sum groups take
   the max ``value`` (copies of one device reading) and sum ``delta``.
   ``jid`` is first-in-group. Output is sorted by ``(host, type, dev, event, time)``.
@@ -1708,7 +1730,7 @@ def collapse_full_cols(
   vals_work: list[float] = []
   for i in range(n):
     v = values[i]
-    if types[i] == "nvidia_gpu" and (not math.isnan(v)) and v >= DCGM_BLANK:
+    if types[i] == "nvidia_gpu" and _is_dcgm_blank(v):
       v = float("nan")
     vals_work.append(v)
   order, starts = _group_order(hosts, types, devs, events, units, times)

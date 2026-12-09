@@ -1,5 +1,5 @@
 import { useState, type MouseEvent } from "react";
-import { screen, waitFor, act } from "@testing-library/react";
+import { screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import { axeSeriousViolations } from "@test/vitest/axe-test-utils";
@@ -120,9 +120,10 @@ describe("Layout", () => {
     });
     await user.click(screen.getByRole("button", { name: "Staff actions" }));
     const items = await screen.findAllByRole("menuitem");
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
     expect(items.map((item) => item.textContent?.trim())).toEqual([
       "Job Failure Monitor",
+      "Power Usage and Efficiency of Computation",
       "HPCPerfStats Monitor",
       "Disable Staff Permissions",
       "Invalidate Cache For Page",
@@ -171,6 +172,40 @@ describe("Layout", () => {
     );
   });
 
+  it("routes the staff Power Usage and Efficiency item to its page", async () => {
+    const user = userEvent.setup();
+    renderLayout({ logged_in: true, username: "alice", is_staff: true });
+    await user.click(screen.getByRole("button", { name: "Staff actions" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Power Usage and Efficiency of Computation" }),
+    );
+    expect(nextNavigationMock.router.push).toHaveBeenCalledWith("/machine/power_efficiency/");
+  });
+
+  it("shows Power Usage and Efficiency in the mobile staff tools for staff only", async () => {
+    const user = userEvent.setup();
+    const staffRender = renderLayout({ logged_in: true, username: "alice", is_staff: true });
+    await user.click(screen.getByRole("button", { name: "Account and tools" }));
+    const tools = screen.getByRole("group", { name: "Account and staff tools" });
+    const link = within(tools).getByRole("link", {
+      name: "Power Usage and Efficiency of Computation",
+    });
+    expect(link.getAttribute("href")).toMatch(/^\/machine\/power_efficiency\/?$/);
+    const labels = within(tools)
+      .getAllByRole("link")
+      .map((el) => el.textContent?.trim());
+    expect(labels.indexOf("Power Usage and Efficiency of Computation")).toBe(
+      labels.indexOf("Job Failure Monitor") + 1,
+    );
+    staffRender.unmount();
+
+    renderLayout({ logged_in: true, username: "bob", is_staff: false });
+    await user.click(screen.getByRole("button", { name: "Account and tools" }));
+    expect(
+      screen.queryByText("Power Usage and Efficiency of Computation"),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows commit link in mobile staff section", async () => {
     const user = userEvent.setup();
     renderLayout({
@@ -199,7 +234,7 @@ describe("Layout", () => {
       });
       await user.click(screen.getByRole("button", { name: "Staff actions" }));
       const items = await screen.findAllByRole("menuitem");
-      expect(items).toHaveLength(4);
+      expect(items).toHaveLength(5);
       expect(screen.queryByRole("menuitem", { name: /Current github commit:/ })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "abcdef1" })).toBeNull();
     } finally {

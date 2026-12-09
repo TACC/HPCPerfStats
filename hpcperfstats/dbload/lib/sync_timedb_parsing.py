@@ -102,6 +102,7 @@ from hpcperfstats.dbload.lib.monitor_naming.resolve import (
 from hpcperfstats.lib import monitor_sentinel
 from hpcperfstats.lib.dcgm_blank import (
   DCGM_FP64_BLANK,
+  dcgm_blank_mask,
   nan_out_dcgm_numeric_blanks,
 )
 
@@ -1397,13 +1398,11 @@ def _nvidia_nan_out_dcgm_blanks(nv_df: Any) -> Any:
   if nv_df.empty or "value" not in nv_df.columns:
     return nv_df
   vals = nv_df["value"].to_numpy(dtype=np.float64, copy=False)
-  # FP64 blank base also excludes INT64 blank family (larger magnitude).
-  blank = np.isfinite(vals) & (vals >= DCGM_FP64_BLANK)
+  blank = dcgm_blank_mask(vals)
   if not blank.any():
     return nv_df
-  cleaned = nan_out_dcgm_numeric_blanks(vals)
   out = nv_df.copy()
-  out["value"] = cleaned
+  out["value"] = np.where(blank, np.nan, vals)
   return out
 
 

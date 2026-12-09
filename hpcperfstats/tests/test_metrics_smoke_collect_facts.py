@@ -54,6 +54,7 @@ DB_SECTIONS = (
   "partial_final",
   "artifacts",
   "backfill_cursor",
+  "nvidia_gpu_flops_rows",
 )
 
 
@@ -114,6 +115,15 @@ def _rows() -> dict[str, list[dict]]:
       {
         "value": '{"end_time": "2026-08-01T00:00:00+00:00", "jid": "9"}',
         "updated_at": datetime(2026, 12, 3, 11, 1, tzinfo=UTC),
+      }
+    ],
+    "nvidia_gpu_flops_rows": [
+      {
+        "devices": 32,
+        "with_flops": 32,
+        "short": 0,
+        "missing_rows": 0,
+        "examples": None,
       }
     ],
   }
@@ -191,7 +201,10 @@ def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
     "partial_final",
     "artifacts",
     "backfill_cursor",
+    "nvidia_gpu_flops_rows",
   ]
+  assert doc["nvidia_gpu_flops_rows"]["devices"] == 32
+  assert doc["nvidia_gpu_flops_rows"]["examples"] == []
   assert len(session.executed) == len(ns["TEMPLATES"])
 
 
@@ -665,3 +678,57 @@ def test_bundle_runs_under_isolated_stdin_without_django(tmp_path) -> None:
   assert doc["queries"] == []
   assert doc["last_exit"]["record"]["state"] == "running"
   assert any(e["section"] == "django" for e in doc["errors"])
+
+
+def test_gpu_flops_rows_window_ends_before_collection(ns) -> None:
+  """The window is the last hour ending GPU_FLOPS_LAG_MIN before now."""
+  doc, session = _document(ns)
+  params = _params_of(session)["nvidia_gpu_flops_rows"]
+  lag = ns["timedelta"](minutes=ns["GPU_FLOPS_LAG_MIN"])
+  span = ns["timedelta"](minutes=ns["GPU_FLOPS_WINDOW_MIN"])
+  assert params["end"] == NOW - lag
+  assert params["start"] == NOW - lag - span
+  assert params["flops_event"] == "gpu_flops_rate"
+  assert params["ref_event"] == "gpu_util"
+  sec = doc["nvidia_gpu_flops_rows"]
+  assert sec["window_start"] == (NOW - lag - span).isoformat()
+  assert sec["window_end"] == (NOW - lag).isoformat()
+
+
+def test_gpu_flops_rows_short_devices_reach_the_document(ns) -> None:
+  rows = _rows()
+  rows["nvidia_gpu_flops_rows"] = [
+    {
+      "devices": 8,
+      "with_flops": 8,
+      "short": 2,
+      "missing_rows": 7,
+      "examples": ["c001 0", "c002 3"],
+    }
+  ]
+  doc, _ = _document(ns, rows=rows)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["nvidia_gpu_flops_rows"]["short"] == 2
+  assert doc["nvidia_gpu_flops_rows"]["examples"] == ["c001 0", "c002 3"]
+
+
+def test_gpu_flops_rows_sql_is_bounded_to_the_window(ns) -> None:
+  """A time range on the time-leading host_data key, never a full scan."""
+  sql = ns["NVIDIA_GPU_FLOPS_ROWS_SQL"]
+  assert "WHERE time >= %(start)s AND time < %(end)s" in sql
+  assert "AND type = 'nvidia_gpu'" in sql
+  assert "event IN (%(flops_event)s, %(ref_event)s)" in sql
+  assert "[1:%(examples)s]" in sql
+  assert sql.count("FROM host_data") == 1
+
+
+def test_gpu_flops_rows_events_are_both_emitted_per_device_sample() -> None:
+  """The monitor sets both keys in the same per-device collect."""
+  path = CHECKOUT_ROOT / "monitor" / "src" / "nvidia_gpu.c"
+  if not path.is_file():
+    pytest.skip("monitor sources are not in this tree (image test run)")
+  src = path.read_text()
+  body = src.split("static int nvidia_gpu_collect_dev(", 1)[1]
+  body = body.split("\n}\n", 1)[0]
+  assert 'stats_set(stats, "gpu_util"' in body
+  assert 'stats_set(stats, "gpu_flops_rate"' in body

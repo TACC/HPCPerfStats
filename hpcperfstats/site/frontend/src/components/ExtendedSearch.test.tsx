@@ -149,6 +149,45 @@ describe("ExtendedSearch", () => {
     expect(url.searchParams.get("metrics_avg_freq__lte")).toBe("3.2");
   });
 
+  it.each([
+    ["cpu_gflop_per_wh", "GF/Wh", "100"],
+    ["gpu_gflop_per_wh", "GF/Wh", "2000"],
+    ["node_gflop_per_wh", "GF/Wh", "1500"],
+    ["gpu_clock_reasons_or", "#", "4"],
+    ["gpu_thr_sw_power_cap_pct", "%", "10"],
+    ["gpu_thr_hw_slowdown_pct", "%", "1"],
+    ["gpu_thr_sw_thermal_pct", "%", "5"],
+    ["gpu_thr_hw_thermal_pct", "%", "5"],
+    ["gpu_thr_hw_power_brake_pct", "%", "1"],
+    ["gpu_pcie_replays", "#", "1"],
+    ["cpu_flop_peak_pct", "%", "20"],
+    ["gpu_mem_bw_peak_pct", "%", "50"],
+  ])(
+    "offers power and efficiency metric %s with help and a minimum filter",
+    async (metric, units, minimum) => {
+      setHomeOptions({
+        metrics: [{ metric, units }],
+        queues: ["normal"],
+        states: ["COMPLETED"],
+      });
+      const user = userEvent.setup();
+      renderExtendedSearch(<ExtendedSearch onClose={vi.fn()} />);
+
+      expect(
+        screen.getByRole("button", { name: new RegExp(`help: ${metric}`, "i") }),
+      ).toBeInTheDocument();
+      await user.type(
+        screen.getByLabelText(new RegExp(`${metric} minimum`, "i")),
+        minimum,
+      );
+      await user.click(screen.getByRole("button", { name: /^search$/i }));
+
+      const url = parsedLocation();
+      expect(url.pathname).toBe("/machine/jobs/");
+      expect(url.searchParams.get(`metrics_${metric}__gte`)).toBe(minimum);
+    },
+  );
+
   it("has no serious axe violations inside dialog shell", async () => {
     const view = renderExtendedSearch(
       <div

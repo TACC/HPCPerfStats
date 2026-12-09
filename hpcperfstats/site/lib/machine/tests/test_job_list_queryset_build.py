@@ -318,6 +318,53 @@ def test_job_list_queryset_filters_derived_metrics_from_prewarmed_metrics_data()
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+  ("metric", "row_type", "units", "high", "low", "threshold"),
+  [
+    ("cpu_gflop_per_wh", "job", "GF/Wh", 1200.0, 40.0, "500"),
+    ("gpu_gflop_per_wh", "job", "GF/Wh", 9000.0, 100.0, "1000"),
+    ("node_gflop_per_wh", "job", "GF/Wh", 4000.0, 50.0, "1000"),
+    ("gpu_clock_reasons_or", "nvidia_gpu", "#", 68.0, 0.0, "1"),
+    ("gpu_thr_sw_power_cap_pct", "nvidia_gpu", "%", 35.0, 0.0, "10"),
+    ("gpu_thr_hw_slowdown_pct", "nvidia_gpu", "%", 12.0, 0.0, "5"),
+    ("gpu_thr_sw_thermal_pct", "nvidia_gpu", "%", 8.0, 0.5, "5"),
+    ("gpu_thr_hw_thermal_pct", "nvidia_gpu", "%", 20.0, 1.0, "5"),
+    ("gpu_thr_hw_power_brake_pct", "nvidia_gpu", "%", 3.0, 0.0, "1"),
+    ("gpu_pcie_replays", "nvidia_gpu", "#", 60.0, 0.0, "1"),
+    ("cpu_flop_peak_pct", "job", "%", 42.0, 2.0, "10"),
+    ("gpu_mem_bw_peak_pct", "job", "%", 70.0, 5.0, "50"),
+  ],
+)
+def test_job_list_queryset_filters_power_efficiency_metrics(
+  metric, row_type, units, high, low, threshold
+):
+  """Extended Search min / max filters on the power and efficiency metrics
+  read their persisted metrics_data rows like every catalog metric."""
+  if connection.vendor != "postgresql":
+    pytest.skip(
+      "job_data.host_list ArrayField is PostgreSQL-specific in this project"
+    )
+
+  _now, match, other = _create_extended_search_jobs()
+  for jid, value in ((match, high), (other, low)):
+    metrics_data.objects.create(
+      jid=jid, type=row_type, metric=metric, units=units, value=value
+    )
+  factory = RequestFactory()
+  for param, expected_jid in (
+    (f"metrics_{metric}__gte", match.jid),
+    (f"metrics_{metric}__lte", other.jid),
+  ):
+    request = factory.get("/api/jobs/", {param: threshold})
+    request.session = {"username": "admin", "is_staff": True}
+    qs, _fields, cur_metrics, _order = _build_job_list_queryset_from_request(
+      request
+    )
+    assert cur_metrics == {param.split("_", 1)[1]: threshold}
+    assert list(qs.values_list("jid", flat=True)) == [expected_jid], param
+
+
+@pytest.mark.django_db
 def test_job_list_queryset_multi_metric_filters_do_not_inflate_count():
   """Two metric filters must not duplicate rows (count equals distinct matching jids)."""
   if connection.vendor != "postgresql":

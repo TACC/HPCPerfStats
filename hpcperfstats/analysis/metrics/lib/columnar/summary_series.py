@@ -574,17 +574,57 @@ def _merge_opa_fabric_if_no_ib(frame: SeriesFrame, jt: Any) -> None:
   frame.set("ibbw", frame.join_values(agg))
 
 
+def node_power_terms(
+  frame: SeriesFrame,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  """
+  Per-row inputs of the node power estimate (D35): the module reading,
+  the CPU term and the NVIDIA GPU term.
+
+  Module: the first ``NODE_POWER_MODULE_COLUMNS`` column with a reading
+  > 0 on the row (``sock_module_power_w``, the sum of ``host_power_socket``
+  ``module_power_w`` on GH200, else the retired ``nv_module_power_w``),
+  NaN elsewhere. CPU: the first ``NODE_POWER_CPU_COLUMNS`` column present
+  on the row (``sock_power_w``, the retired ``dcg_cpu_power_w``, Intel RAPL
+  ``watts``, AMD RAPL ``amd_pkg_w``). GPU: ``nv_power_w`` (the sum of NVIDIA
+  ``power_usage``). Missing terms are NaN.
+
+  Args:
+    frame (SeriesFrame): Frame carrying the power component columns.
+
+  Returns:
+    tuple[np.ndarray, np.ndarray, np.ndarray]: ``(module, cpu, gpu)`` float64
+    arrays aligned with the frame rows.
+
+  Examples:
+    >>> import numpy as np
+    >>> f = SeriesFrame.from_base(np.array([0, 0]), np.array([1, 2]), ["h"])
+    >>> f.set("sock_module_power_w", np.array([0.0, 400.0]))
+    >>> f.set("watts", np.array([100.0, 90.0]))
+    >>> [a.tolist() for a in node_power_terms(f)]
+    [[nan, 400.0], [100.0, 90.0], [nan, nan]]
+  """
+  n = len(frame)
+  module = np.full(n, np.nan, dtype=np.float64)
+  for col_name in NODE_POWER_MODULE_COLUMNS:
+    mod = frame.columns.get(col_name)
+    if mod is not None:
+      module = np.where(np.isnan(module) & (mod > 0.0), mod, module)
+  cpu = np.full(n, np.nan, dtype=np.float64)
+  for col_name in NODE_POWER_CPU_COLUMNS:
+    col = frame.columns.get(col_name)
+    if col is not None:
+      cpu = np.where(np.isnan(cpu), col, cpu)
+  gv = frame.columns.get("nv_power_w")
+  gpu = np.full(n, np.nan, dtype=np.float64) if gv is None else gv.copy()
+  return module, cpu, gpu
+
+
 def add_node_power_est_column(frame: SeriesFrame) -> None:
   """
   ``_add_node_power_est_column``: per row, a module reading > 0 alone, else
-  CPU + GPU power (D35).
-
-  Module: ``sock_module_power_w`` (Σ ``host_power_socket``
-  ``module_power_w``, GH200), else the retired ``nv_module_power_w``
-  (history). CPU, first present per row: ``sock_power_w`` (Σ
-  ``socket_power_w`` over sockets: GB200, Grace/Grace, Vera), the retired
-  ``dcg_cpu_power_w`` (history), Intel RAPL ``watts``, AMD RAPL
-  ``amd_pkg_w``. GPU-less nodes get the CPU term alone.
+  CPU + GPU power (D35), from :func:`node_power_terms`. GPU-less nodes get
+  the CPU term alone.
 
   Args:
     frame (SeriesFrame): Target frame (adds ``node_power_est_w``).
@@ -606,34 +646,12 @@ def add_node_power_est_column(frame: SeriesFrame) -> None:
     >>> g.columns["node_power_est_w"].tolist()
     [90.0]
   """
-  n = len(frame)
-  out = np.full(n, np.nan, dtype=np.float64)
-  use_mod = np.zeros(n, dtype=bool)
-  for col_name in NODE_POWER_MODULE_COLUMNS:
-    mod = frame.columns.get(col_name)
-    if mod is None:
-      continue
-    take = (~np.isnan(mod)) & (mod > 0.0) & (~use_mod)
-    out = np.where(take, mod, out)
-    use_mod |= take
-  cpu = np.full(n, np.nan, dtype=np.float64)
-  filled = np.zeros(n, dtype=bool)
-  for col_name in NODE_POWER_CPU_COLUMNS:
-    col = frame.columns.get(col_name)
-    if col is None:
-      continue
-    take = (~np.isnan(col)) & (~filled)
-    cpu = np.where(take, col, cpu)
-    filled |= take
-  gpu = np.full(n, np.nan, dtype=np.float64)
-  gv = frame.columns.get("nv_power_w")
-  if gv is not None:
-    gpu = np.where(~np.isnan(gv), gv, gpu)
+  module, cpu, gpu = node_power_terms(frame)
   cpu_ok = np.isfinite(cpu)
   gpu_ok = np.isfinite(gpu)
   total = np.where(cpu_ok, cpu, 0.0) + np.where(gpu_ok, gpu, 0.0)
-  use_sum = (~use_mod) & (cpu_ok | gpu_ok)
-  frame.set("node_power_est_w", np.where(use_sum, total, out))
+  use_sum = np.isnan(module) & (cpu_ok | gpu_ok)
+  frame.set("node_power_est_w", np.where(use_sum, total, module))
 
 
 def _clamp_gpu_link_rates(frame: SeriesFrame) -> None:

@@ -31,6 +31,10 @@ Attributes:
   DISABLED_STAFF_NOTE (str): Staff suffix naming the monitor setting.
   _LEGACY_DISABLED_STAFF_NOTE (str): Staff suffix stored before the mode was
     renamed (``fit`` is ``reduced``); stripped for researchers too.
+  RESEARCHER_VISIBLE_FLAGS (tuple[str, ...]): ``no_data_codes`` flags whose
+    reason any viewer may see: schema absence, a key the monitor build never
+    measured, and the ``metrics.NoValue`` reasons of the power-efficiency
+    metrics (module power, energy below the ratio floor, no roofline peak).
 """
 
 from __future__ import annotations
@@ -53,6 +57,13 @@ SENTINEL_RUN_HOST_BATCH = 16
 DISABLED_REASON = "not collected by this node's monitor configuration"
 DISABLED_STAFF_NOTE = " (cpu_counter_mode reduced)"
 _LEGACY_DISABLED_STAFF_NOTE = " (cpu_counter_mode fit)"
+RESEARCHER_VISIBLE_FLAGS = (
+  "schema_absent",
+  "not_measured_by_monitor_build",
+  "module_power",
+  "energy_below_min",
+  "no_roofline_peak",
+)
 
 
 class SentinelRun(NamedTuple):
@@ -601,8 +612,9 @@ def researcher_visible(no_data_codes: Mapping[str, Any] | None) -> bool:
   """
   Whether a non-staff viewer may see the reason or note behind these codes.
 
-  True for schema absence or a key the monitor build never measured
-  (``not_measured_by_monitor_build``), or when every contributing code (excluded hosts,
+  True for a ``RESEARCHER_VISIBLE_FLAGS`` flag (schema absence, a key the
+  monitor build never measured, module power, energy below the ratio floor,
+  no roofline peak), or when every contributing code (excluded hosts,
   transient samples, partial devices) is in ``RESEARCHER_VISIBLE_CODES`` and
   nothing was estimated (bridged, filled or host-scaled). Rows without codes
   (generic reasons) are staff-only.
@@ -620,14 +632,14 @@ def researcher_visible(no_data_codes: Mapping[str, Any] | None) -> bool:
     False
     >>> researcher_visible({"codes": {"-12": 2}})
     True
+    >>> researcher_visible({"codes": {}, "module_power": True})
+    True
     >>> researcher_visible(None)
     False
   """
   if not isinstance(no_data_codes, Mapping):
     return False
-  if no_data_codes.get("schema_absent") or no_data_codes.get(
-    "not_measured_by_monitor_build"
-  ):
+  if any(no_data_codes.get(flag) for flag in RESEARCHER_VISIBLE_FLAGS):
     return True
   contributing = {
     int(c)

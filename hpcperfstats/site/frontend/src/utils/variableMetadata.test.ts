@@ -120,6 +120,40 @@ describe("getVariableTooltipContent description", () => {
     }
   });
 
+  it("documents the power and efficiency job metrics with researcher guidance", () => {
+    const metrics = [
+      "cpu_gflop_per_wh",
+      "gpu_gflop_per_wh",
+      "node_gflop_per_wh",
+      "gpu_clock_reasons_or",
+      "gpu_thr_sw_power_cap_pct",
+      "gpu_thr_hw_slowdown_pct",
+      "gpu_thr_sw_thermal_pct",
+      "gpu_thr_hw_thermal_pct",
+      "gpu_thr_hw_power_brake_pct",
+      "gpu_pcie_replays",
+      "cpu_flop_peak_pct",
+      "gpu_mem_bw_peak_pct",
+    ];
+    for (const metric of metrics) {
+      const content = getVariableTooltipContent(metric);
+      expect(VARIABLE_METADATA[metric], metric).toBeDefined();
+      expect(JOB_METRIC_SHORT_LABELS[metric], metric).toBeTruthy();
+      expect(content?.description, metric).toBeTruthy();
+      expect(content?.researcherUse, metric).toBeTruthy();
+      expect(content?.description, metric).not.toMatch(/\de[+-]?\d/i);
+    }
+    expect(getVariableTooltipContent("gpu_gflop_per_wh")?.description).toMatch(/estimated/i);
+    expect(getVariableTooltipContent("cpu_gflop_per_wh")?.description).toMatch(/GH200/);
+    expect(getVariableTooltipContent("node_gflop_per_wh")?.description).toMatch(
+      /including combined CPU\+GPU module power on GH200/,
+    );
+    expect(getVariableTooltipContent("cpu_flop_peak_pct")?.description).toMatch(/all precisions/);
+    expect(getVariableTooltipContent("gpu_clock_reasons_or")?.description).toMatch(
+      /without the GPU idle flag/i,
+    );
+  });
+
   it("returns a description for code-derived definitions", () => {
     expect(getVariableTooltipContent("utilization")?.description).toMatch(/GPU utilization/i);
     expect(getVariableTooltipContent("read_bytes")?.description).toMatch(/Bytes read/i);
