@@ -50,6 +50,12 @@
             "command": "python3",
             "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/hpc_claude_hooks.py", "pre-bash"],
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/hook_heavy_runs.py"],
+            "timeout": 10
           }
         ]
       }

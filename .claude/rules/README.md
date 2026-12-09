@@ -41,7 +41,7 @@ Loaded in every container session; Read by the `monitor` agent before its first 
 
 | File | Role |
 | --- | --- |
-| `shared/agent-conduct.md` | Working with the user, the shared checkout, agents and one agent per stack, host and public-repo hygiene |
+| `shared/agent-conduct.md` | Working with the user, the shared checkout, agents and one agent per stack, expensive verification (one full run per candidate tree; compose project lock; `hook_heavy_runs.py`), host and public-repo hygiene |
 | `shared/engineering-laws.md` | Root cause first, hangs and failure, contracts between components, tests and guards, evidence, hygiene, security |
 | `shared/operator-shell-blocks.md` | Paste safety, block shape and shell idioms for every operator block |
 | `shared/no-silent-utility-removal.md` | LAW: never fix by removing utility without the user's answer |

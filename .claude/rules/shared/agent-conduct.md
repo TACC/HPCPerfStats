@@ -23,6 +23,17 @@ How every agent in this checkout works with the user, the shared checkout and ot
 - Split a change into non-overlapping parts and run them as agents, up to 10 at a time, when the parts are independent.
 - One agent per stack: monitor work (`monitor/**`) runs only in the `monitor` agent (`.claude/agents/monitor.md`) under `.claude/rules/monitor/`; container work runs in a container agent under `.claude/rules/`. Shared rules (this directory) apply to both. The edit gate enforces the split (`workspace-guardrails.md` -> *One agent per stack* for the container side, `.claude/rules/monitor/monitor-workspace-contract.md` for the monitor side).
 
+## Expensive verification
+
+Full verification (the compose workflows, the full `scripts/run_tests.py` suite, a Codon bake) takes hours; run it once per candidate tree.
+
+- Batch first: before the first full run, ask every open user decision and resolve every review finding. An independent review comes before the full run, not after.
+- Run the full chain once per candidate tree. After a later fix, re-run only the gates that fix touches.
+- Compose workflows on one project run one at a time; `tests/lib/compose_project_lock.sh` makes a second one exit 75.
+- Subagents never run full-suite workflows or Codon bakes (`.claude/hooks/hook_heavy_runs.py` denies them); they report what must be run. Targeted compose runs with explicit test files after `--` are allowed.
+- One Codon bake, after the last Codon edit.
+- A second full run of the same workflow in a session needs a stated reason: `HPCPERFSTATS_RERUN_REASON='<why>'` on the command.
+
 ## Host hygiene
 
 - Host Python is only `<workspace_root>/.venv/bin/python3` (`<workspace_root>` is the parent of the checkout). No ad hoc virtualenvs (under `/tmp` or elsewhere), no `pip install --break-system-packages`, no bare `python`.

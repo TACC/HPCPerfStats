@@ -58,6 +58,7 @@ Opt-in gates:
 | `tests/run_dev_container_pytest.sh`            | Pytest in the dev container (`--ft` for the free-threaded interpreter, `--exec`, `--mount`)                  |
 | `scripts/lib/podman_runtime.sh`                | Canonical rootless runtime, `/data` cache and storage validation, project names, Podman health inspection    |
 | `tests/podman_compose_teardown.sh`             | Project-scoped `down -v --remove-orphans`; never a global prune                                              |
+| `tests/lib/compose_project_lock.sh`            | Exclusive per-project `flock` for a workflow's life; a second workflow on the project exits `75`             |
 | `tests/verify_podman_project_isolation.sh`     | Positive-control regression proving teardown does not remove unrelated Podman assets                         |
 | `tests/run_podman_development_stack_verify.sh` | Starts and verifies the isolated `hpcperfstats-dev` stack on unprivileged ports                              |
 | `tests/run_podman_container_acceptance.sh`     | Full container acceptance: the compose matrix, then the dev stack, then the isolation check, in sequence     |
@@ -217,6 +218,11 @@ Vitest picks up `*.test.{ts,tsx}` / `*.spec.{ts,tsx}` under `src/` and `app/`, p
 
 `hpcperfstats-tools/tests/` covers the client CLI and API helpers: `test_api_client.py`, `test_api_auth_headers.py`, `test_job_dataframe.py`, `test_sacct_gen_security.py` (redirects; the API key is cached only after an accepted ingest), `test_config.py` (INI `base_url`), `test_api_key_cache.py` (`~/.hpcperfstats-api` parsing) and `test_jobstats_cli.py` (`jobstats` formatting and `main()` exit codes).
 Run them from `hpcperfstats-tools` with `python -m pytest`.
+
+### Verification workflow guards
+
+- `hpcperfstats/tests/test_compose_project_lock.py`: `tests/lib/compose_project_lock.sh` makes a second workflow on the same project exit `75` naming the holder pid; other projects do not block; the lock releases when the holder exits; `HPCPERFSTATS_COMPOSE_LOCK_WAIT_S` waits and then acquires; a child of the holder reuses the lock; the production project `hpcperfstats` never locks
+- `hpcperfstats/tests/test_claude_hooks_heavy_runs.py`: `.claude/hooks/hook_heavy_runs.py` classifies full compose workflows, the full `scripts/run_tests.py` suite and the Codon bake as heavy (and `grep`, `cat`, `-m pytest` and test-file runs as light), denies heavy runs to subagents except targeted `run_db_pytest_workflow.sh` / `run_web_e2e_workflow.sh -- <TEST_FILES>`, denies a second full run of one class per session unless `HPCPERFSTATS_RERUN_REASON` is set, and is wired as a PreToolUse Bash hook in `.claude/settings.json`
 
 ### Deployed-site smoke
 

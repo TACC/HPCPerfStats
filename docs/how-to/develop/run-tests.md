@@ -183,6 +183,25 @@ E2E_SEED_CMD="python your_seed_script.py" \
 
 `tests/run_pipeline_e2e_workflow.sh` adds `--skip-playwright-install`, `--skip-browser` (skips the phase 2 browser, navigation and API matrix) and `--skip-sync-smoke` (skips the phase 3 sync smoke self-test); see `--help`.
 
+### Run one workflow per project at a time
+
+Each workflow resets its project with `down -v`, so two workflows on one project destroy each other's stacks.
+When a workflow sources `tests/compose_test_cmd.sh`, `tests/lib/compose_project_lock.sh` takes an exclusive `flock` on `/data/user/<USER>/tmp/compose-locks/<PROJECT>.lock` for the life of the workflow shell.
+The lock directory is per user, so every session and checkout of that user shares it.
+
+- A second workflow on the same project exits `75` and names the holder's pid, command, age and project.
+- Set `HPCPERFSTATS_COMPOSE_LOCK_WAIT_S` to wait up to that many seconds instead (default `0`); the workflow prints a progress line once a minute.
+- The lock releases when the workflow exits; workflows that `tests/run_all_compose_workflows.sh` starts reuse its lock.
+- `hpcperfstats-test` and `hpcperfstats-dev` lock separately; the production project `hpcperfstats` never locks.
+
+```bash
+HPCPERFSTATS_COMPOSE_LOCK_WAIT_S=1800 \
+  tests/run_db_pytest_workflow.sh --skip-build
+```
+
+In agent sessions, `.claude/hooks/hook_heavy_runs.py` denies full workflows, the full `scripts/run_tests.py` suite and Codon bakes to subagents.
+It also denies a second full run of the same workflow in one session unless the command sets `HPCPERFSTATS_RERUN_REASON`.
+
 ### Clean up a test project
 
 To remove a test project by hand:
@@ -678,6 +697,8 @@ Open items, finding status and the other scans are in [Security posture](../../r
 
 ## Troubleshooting
 
+- A workflow exits `75` with `compose_project_lock: project ... is in use`: another workflow holds the project; wait for it, or set `HPCPERFSTATS_COMPOSE_LOCK_WAIT_S` ([Run one workflow per project at a time](#run-one-workflow-per-project-at-a-time)).
+  When the message says the holder `exited`, a process it started still holds the lock file open; find it with `fuser -v` on the lock file.
 - A follow-up script cannot resolve `db`: run the project-scoped teardown in [Clean up a test project](#clean-up-a-test-project) and retry.
 - Host tests that use the Django DB fixtures (for example `test_sync_timedb_host_data_insert.py`, `test_sync_timedb_proc_data_insert.py`) error with `failed to resolve host 'db'`: run them through a compose workflow.
 - `test_sync_timedb_day_raw_removal.py` and the zstd archive tests fail or skip: put `zstd` on `PATH`; integration tests call the real CLI.

@@ -14,6 +14,9 @@ export HPCPERFSTATS_COMPOSE_PROJECT
 . "${_compose_test_repo_root}/scripts/lib/podman_runtime.sh"
 # shellcheck source=podman_compose_teardown.sh
 . "${_compose_test_repo_root}/tests/podman_compose_teardown.sh"
+# shellcheck source=lib/compose_project_lock.sh
+. "${_compose_test_repo_root}/tests/lib/compose_project_lock.sh"
+if (( ${#BASH_SOURCE[@]} > 1 )); then compose_project_lock_acquire || exit $?; fi
 
 COMPOSE_TEST=(
   "${PODMAN_COMPOSE[@]}"
