@@ -433,9 +433,9 @@ def _per_host_axis_oracle(table, jid, key):
 
 _OPA_DATA = ("port_xmit_data", "port_rcv_data")
 _OPA_PKTS = ("port_xmit_pkts", "port_rcv_pkts")
-# OPA port data counts 4-byte words (canonical.OPA_DATA_BYTES_PER_COUNT);
+# OPA port data counts 8-byte flits (canonical.OPA_DATA_BYTES_PER_COUNT);
 # MiB/s like host_ib.
-_OPA_COUNTS_PER_MIB = per_host_axis.MIB / 4
+_OPA_COUNTS_PER_MIB = per_host_axis.MIB / 8
 
 
 def _opa_snake_case_job(table):
@@ -447,7 +447,7 @@ def opa_snake_case_ibbw_explained(table, frame):
   """True when ``frame`` holds an ``ibbw`` column the capture lacked
   because it read only CamelCase OPA names (``GOLDEN_OPA_SNAKE_CASE_METRICS``):
   the job has snake_case ``host_opa`` rows and the column equals the OPA
-  data rate per sample (4-byte words in MiB/s, NaN-equal) at ``rtol=1e-9``."""
+  data rate per sample (8-byte flits in MiB/s, NaN-equal) at ``rtol=1e-9``."""
   if not _opa_snake_case_job(table) or "ibbw" not in frame.columns:
     return False
   opa = ss.agg_if_feasible(
@@ -480,7 +480,7 @@ def _opa_snake_case_oracle(table, metric, got):
     return ibbw
   if metric == "avg_packetsize":
     return per_host_axis.avg_packetsize_oracle(
-      table, "host_opa", _OPA_PKTS, _OPA_DATA, 4
+      table, "host_opa", _OPA_PKTS, _OPA_DATA, 8
     )
   if metric == "max_fabricbw":
     peak = per_host_axis.cluster_arc_peak_oracle(

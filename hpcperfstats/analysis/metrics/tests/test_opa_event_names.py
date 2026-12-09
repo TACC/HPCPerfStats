@@ -151,22 +151,23 @@ def test_opa_metrics_have_values(monkeypatch, era):
   assert missing == {}
 
 
-def test_opa_data_counts_are_4_byte_words(monkeypatch):
-  """Bandwidth and packet size read port_*_data as 4-byte words in MiB.
+def test_opa_data_counts_are_8_byte_flits(monkeypatch):
+  """Bandwidth and packet size read port_*_data as 8-byte flits in MiB.
 
-  Stampede3 spr 2026-12-07: per-packet data reached 2534 counts, a full
-  10 KiB packet only at 4 bytes per count; the old 8-byte flit factor
-  doubled every OPA bandwidth and packet size.
+  Stampede3 skx c492-081 2026-12-09: sysfs counters/port_xmit_data read
+  9072190150415 while opapmaquery reported 9072190150483 flits (72577521
+  MB), so a count is one 8-byte flit; a 4-byte factor halved every OPA
+  bandwidth and packet size.
   """
   rows = _metric_rows(monkeypatch, _table("current"))
   data = _RATES["port_xmit_data"] + _RATES["port_rcv_data"]
   pkts = _RATES["port_xmit_pkts"] + _RATES["port_rcv_pkts"]
   # Mean over hosts at 1x and 2x the base rates.
   assert rows["avg_ibbw"]["value"] == pytest.approx(
-    1.5 * data * 4 / 1024**2, rel=1e-6
+    1.5 * data * 8 / 1024**2, rel=1e-6
   )
   assert rows["avg_packetsize"]["value"] == pytest.approx(
-    data * 4 / (pkts * 1024**2), rel=1e-6
+    data * 8 / (pkts * 1024**2), rel=1e-6
   )
 
 

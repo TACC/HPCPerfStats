@@ -859,9 +859,9 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # reason names host_cpu_hw and wins over the precision lanes' -12 reason.
 # Same contract: host_opa metrics read the snake_case keys monitors emit
 # since 2026-06-04 as well as the older CamelCase names (they were None on
-# every newer Omni-Path job), and read port_*_data as 4-byte words in MiB
-# (OPA_DATA_BYTES_PER_COUNT; the 8-byte flit factor doubled OPA bandwidth
-# and packet size). Same contract: host_cpu_hw arm_est_flops and
+# every newer Omni-Path job), and convert port_*_data 8-byte flits to MiB
+# (OPA_DATA_BYTES_PER_COUNT) like host_ib instead of decimal MB. Same
+# contract: host_cpu_hw arm_est_flops and
 # arm_int8_ops / arm_int16_ops count only on hosts with direct-perf rows
 # (pmu_enabled_time > 0); monitor 3.0 emits them as a never-measured constant
 # 0, so avg_flops (Grace family), avg_arm_int*_ops, flops_node_imbalance and
