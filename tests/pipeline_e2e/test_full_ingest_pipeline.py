@@ -254,7 +254,13 @@ def test_full_rabbitmq_ingest_metrics_pipeline():
   ):
     assert by_metric[metric] == 0.0, metric
   assert float(by_metric["gpu_pcie_replays"]) >= 2.0
-  for metric in ("cpu_gflop_per_wh", "gpu_gflop_per_wh", "node_gflop_per_wh"):
+  for metric in (
+      "cpu_gflop_per_wh",
+      "gpu_gflop_per_wh",
+      "node_gflop_per_wh",
+      "cpu_energy_wh",
+      "gpu_energy_wh",
+  ):
     assert by_metric[metric] is not None and float(by_metric[metric]) > 0, (
         metric,
         [(r.no_data_reason) for r in rows if r.metric == metric],

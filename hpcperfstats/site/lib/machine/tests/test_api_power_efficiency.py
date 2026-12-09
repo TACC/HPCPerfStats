@@ -7,6 +7,7 @@ tests need PostgreSQL (``tests/run_db_pytest_workflow.sh``).
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -177,6 +178,100 @@ def test_power_efficiency_throttle_mask_sql_is_one_helper():
     assert sql.count("& %(bits)s") == 2
 
 
+def _energy_efficiency_aggregate(jm_rows):
+  """Evaluate the real ``energy_efficiency`` aggregate SQL over ``jm`` rows
+  in SQLite (same ``FILTER`` / ``NULLIF`` semantics as PostgreSQL)."""
+  cols = sorted({k for row in jm_rows for k in row})
+  db = sqlite3.connect(":memory:")
+  db.execute(f"CREATE TABLE jm ({', '.join(cols)})")
+  for row in jm_rows:
+    db.execute(
+      f"INSERT INTO jm VALUES ({', '.join('?' * len(cols))})",
+      [row.get(c) for c in cols],
+    )
+  names = list(pe._ROW_SQL["energy_efficiency"])
+  select = ", ".join(pe._ROW_SQL["energy_efficiency"][n] for n in names)
+  values = db.execute(f"SELECT {select} FROM jm").fetchone()
+  db.close()
+  return dict(zip(names, values, strict=True))
+
+
+@pytest.mark.machine_unit_mock
+def test_power_efficiency_fleet_gflop_per_wh_weights_by_device_energy():
+  """The fleet CPU / GPU GFLOP per Wh is total GFLOP over total CPU / GPU
+  energy (each job's ratio weighted by its own device energy, prorated by
+  overlap), not a node-energy-weighted mean of the job ratios."""
+  base = {
+    "frac": 1.0,
+    "wh": 2000.0,
+    "node_hrs": 1.0,
+    "rt_s": 3600.0,
+    "ncores": 64,
+    "npw": None,
+    "cpuusage": None,
+    "gpuutil": None,
+    "gpucount": None,
+    "node_gflop_per_wh": None,
+    "gpu_fp64_active": None,
+    "cpu_flop_peak_pct": None,
+  }
+  # Equal node energy, so node-energy weighting would give (100 + 1) / 2.
+  jobs = [
+    {
+      **base,
+      "cpu_energy_wh": 10.0,
+      "cpu_gflop_per_wh": 1000.0 / 10.0,
+      "gpu_energy_wh": 100.0,
+      "gpu_gflop_per_wh": 5000.0 / 100.0,
+    },
+    {
+      **base,
+      "cpu_energy_wh": 1000.0,
+      "cpu_gflop_per_wh": 1000.0 / 1000.0,
+      "gpu_energy_wh": None,
+      "gpu_gflop_per_wh": None,
+    },
+  ]
+  agg = _energy_efficiency_aggregate(jobs)
+  assert agg["cpu_gflop_per_wh"] == pytest.approx(2000.0 / 1010.0)
+  assert agg["gpu_gflop_per_wh"] == pytest.approx(50.0)
+  assert agg["cpu_energy_kwh"] == pytest.approx(1.01)
+  assert agg["gpu_energy_kwh"] == pytest.approx(0.1)
+  # Overlap proration scales GFLOP and device energy alike: half of job B
+  # in the bucket gives (1000 + 500) / (10 + 500).
+  jobs[1]["frac"] = 0.5
+  agg = _energy_efficiency_aggregate(jobs)
+  assert agg["cpu_gflop_per_wh"] == pytest.approx(1500.0 / 510.0)
+  # A ratio without its device energy is left out of the fleet ratio.
+  jobs[0]["cpu_energy_wh"] = None
+  agg = _energy_efficiency_aggregate(jobs)
+  assert agg["cpu_gflop_per_wh"] == pytest.approx(1.0)
+
+
+@pytest.mark.machine_unit_mock
+def test_power_efficiency_device_energy_columns_and_note():
+  """The energy_efficiency section pivots both device energy metrics, lists
+  their kWh series and states the device-energy weighting."""
+  assert {"cpu_energy_wh", "gpu_energy_wh"} <= set(pe._EFFICIENCY_ALIASES)
+  _sql, params = pe._metric_pivot_sql(pe._EFFICIENCY_ALIASES)
+  assert {"cpu_energy_wh", "gpu_energy_wh"} <= set(params["metric_names"])
+  agg = {"jobs": 1, "node_hours": 1.0, "cpu_energy_kwh": 0.5}
+  with (
+    patch.object(pe, "_aggregate_rows", return_value={1: agg}),
+    patch.object(pe.pep, "energy_efficiency_figure", return_value=None),
+  ):
+    body = pe._energy_efficiency(
+      {
+        "buckets": pe.build_buckets(_at(6), _at(7), "day", ZoneInfo("UTC")),
+        "params": {},
+      }
+    )
+  assert body["rows"][0]["cpu_energy_kwh"] == 0.5
+  assert body["rows"][0]["gpu_energy_kwh"] is None
+  assert "cpu_energy_kwh" in {s["key"] for s in body["series"]}
+  assert any("own CPU or GPU energy" in n for n in body["notes"])
+
+
 @pytest.mark.machine_unit_mock
 def test_power_efficiency_days_clamp():
   assert pe.clamp_days("9999") == pe.MAX_DAYS
@@ -242,6 +337,7 @@ def test_power_efficiency_weights_and_nulls():
       "avg_gpuutil": ("gpu", 150.0),
       "detail_gpu_count": ("gpu", 4.0),
       "cpu_gflop_per_wh": 5.0,
+      "cpu_energy_wh": 1800.0,
       "node_gflop_per_wh": 7.0,
     },
     ncores=128,
@@ -272,6 +368,9 @@ def test_power_efficiency_weights_and_nulls():
   # GPU-hour weighted per-GPU utilization: (12*150 + 12*90) / (12*4 + 12*1).
   assert day["gpu_util_pct"] == pytest.approx(48.0)
   assert day["cpu_gflop_per_wh"] == pytest.approx(5.0)
+  # Half of the 24 h job falls in this day: 900 Wh of its CPU energy.
+  assert day["cpu_energy_kwh"] == pytest.approx(0.9)
+  assert day["gpu_energy_kwh"] is None
   assert day["gpu_gflop_per_wh"] is None
   keys = {s["key"] for s in body["series"]}
   assert "cpu_gflop_per_wh" in keys and "gpu_gflop_per_wh" not in keys

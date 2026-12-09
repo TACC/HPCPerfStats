@@ -323,6 +323,8 @@ const TOP_JOB_COLUMNS: DataColumn<TopJob>[] = [
       ["nhosts", "Hosts", "hosts"],
       ["node_hours", "Node-hours", "node-hours"],
       ["energy_kwh", "Energy", "kWh"],
+      ["cpu_energy_kwh", "CPU energy", "kWh"],
+      ["gpu_energy_kwh", "GPU energy", "kWh"],
       ["mean_node_power_w", "Mean node power", "W"],
       ["cpu_allocation_use_pct", "CPU allocation use", "%"],
       ["gpu_util_pct", "GPU utilization per GPU", "%"],

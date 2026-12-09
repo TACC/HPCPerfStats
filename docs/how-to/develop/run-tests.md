@@ -270,6 +270,12 @@ The host tests of the smoke harness (`tests/site_smoke/`) and its wrapper are in
 The self-test `tests/pipeline_e2e/test_site_smoke_selftest.py` runs the real `tests/run_site_smoke.sh` (smoke image build, compose profile, mounts, stdin frames, minted key, log merge) against the seeded test project.
 Phase 2 of `tests/run_pipeline_e2e_workflow.sh` runs it from the host with `../.venv/bin/python3` after the browser tests, so `--skip-browser` skips it.
 It runs rootless under the hidden `--project` flag; the live run on the deploy host is in [Run the deployed-site smoke test](../operate/run-deployed-site-smoke.md).
+The phase 2 seed stores the Performance rank of its job with `refresh_job_performance_rank`, so the self-test grades `PERF-RANK-COVERAGE` on a stored rank before the pipeline starts; the host test of the seed needs no database:
+
+```bash
+../.venv/bin/python3 -m pytest -q -p no:cacheprovider \
+  hpcperfstats/tests/test_pipeline_e2e_workflow_seed.py
+```
 
 ### sync_timedb live smoke harness
 

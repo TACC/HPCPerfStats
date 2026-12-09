@@ -88,6 +88,8 @@ JOB_METRIC_SHORT_LABELS: dict[str, str] = {
   "cpu_gflop_per_wh": "CPU GFLOP per watt-hour of CPU energy",
   "gpu_gflop_per_wh": "GPU GFLOP per watt-hour of GPU energy (estimated)",
   "node_gflop_per_wh": "CPU + GPU GFLOP per watt-hour of node energy",
+  "cpu_energy_wh": "CPU energy (watt-hours)",
+  "gpu_energy_wh": "GPU energy (watt-hours)",
   "gpu_clock_reasons_or": "GPU clock throttling reasons seen during job",
   "gpu_thr_sw_power_cap_pct": "GPU samples throttled by SW power cap",
   "gpu_thr_hw_slowdown_pct": "GPU samples in HW slowdown",

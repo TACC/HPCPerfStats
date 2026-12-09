@@ -207,7 +207,7 @@ The deployed-site smoke check `PERF-RANK-COVERAGE` fails while a recently ended 
 Staff actions gains the page Power Usage and Efficiency of Computation at `/machine/power_efficiency/`, served by the staff-only `GET /api/power_efficiency/` ([Read Power Usage and Efficiency of Computation](../how-to/operate/read-power-usage-and-efficiency.md)).
 It reads stored job metrics only and needs no migration.
 
-`update_metrics` adds eleven job metrics under `METRICS_CONTRACT_VERSION` 20: `cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `node_gflop_per_wh`, `gpu_clock_reasons_or`, `gpu_thr_sw_power_cap_pct`, `gpu_thr_hw_slowdown_pct`, `gpu_thr_sw_thermal_pct`, `gpu_thr_hw_thermal_pct`, `gpu_thr_hw_power_brake_pct`, `gpu_pcie_replays` and `cpu_flop_peak_pct`.
+`update_metrics` adds thirteen job metrics under `METRICS_CONTRACT_VERSION` 20: `cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `node_gflop_per_wh`, `cpu_energy_wh`, `gpu_energy_wh`, `gpu_clock_reasons_or`, `gpu_thr_sw_power_cap_pct`, `gpu_thr_hw_slowdown_pct`, `gpu_thr_sw_thermal_pct`, `gpu_thr_hw_thermal_pct`, `gpu_thr_hw_power_brake_pct`, `gpu_pcie_replays` and `cpu_flop_peak_pct`.
 They ship in the same contract 20 as the other contract 20 changes, so the backfill lane recomputes every older job, newest first, behind the fresh window.
 Until the backfill reaches a job, the page counts it with no value for these metrics and takes its GPU clock event reasons from `max_gpu_clock_event_reasons`; a job whose raw telemetry was already removed keeps its older contract and shows no data for them.
 No operator step is needed.

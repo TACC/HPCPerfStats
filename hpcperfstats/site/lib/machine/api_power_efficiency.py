@@ -15,9 +15,11 @@ Every aggregate runs in PostgreSQL over ``job_data``, ``metrics_data`` and
 prorated over the buckets its ``[start_time, end_time]`` overlaps
 (uniform-power assumption); a job with no positive runtime counts in the job
 total of the bucket holding its end time and adds no prorated amount. Means
-are weighted: energy-weighted for per-Wh ratios, pipe and instruction mixes
-and throttle time shares, node-hour weighted for node power and CPU
-allocation use, GPU-hour weighted for per-GPU utilization. A metric missing
+are weighted: CPU / GPU GFLOP per Wh by each job's own CPU / GPU energy
+(``cpu_energy_wh`` / ``gpu_energy_wh``, so the fleet ratio is total GFLOP
+over total device energy), node GFLOP per Wh, pipe and instruction mixes
+and throttle time shares by node energy, node-hour weighted for node power
+and CPU allocation use, GPU-hour weighted for per-GPU utilization. A metric missing
 from ``metrics_data`` (for example one the pipeline does not compute yet)
 gives a null series, never an error.
 
@@ -37,6 +39,8 @@ Attributes:
   _METRICS: Pivot alias to ``(metrics_data.metric, required type or None)``.
   _SECTION_ALIASES: Metric aliases each section pivots.
   _E: SQL weight of a job-bucket row in energy (Wh).
+  _CPU_E: SQL weight of a job-bucket row in CPU-term energy (Wh).
+  _GPU_E: SQL weight of a job-bucket row in GPU-term energy (Wh).
   _NH: SQL weight of a job-bucket row in node-hours.
   _OVH: SQL weight of a job-bucket row in job hours.
   _BASE_CTE: Buckets, window jobs and job-bucket overlap rows.
@@ -120,6 +124,8 @@ _METRICS: dict[str, tuple[str, str | None]] = {
   "cpu_gflop_per_wh": ("cpu_gflop_per_wh", None),
   "gpu_gflop_per_wh": ("gpu_gflop_per_wh", None),
   "node_gflop_per_wh": ("node_gflop_per_wh", None),
+  "cpu_energy_wh": ("cpu_energy_wh", None),
+  "gpu_energy_wh": ("gpu_energy_wh", None),
   "cpu_flop_peak_pct": ("cpu_flop_peak_pct", None),
   "cpu_fp64_instr": ("avg_fp64_instr", None),
   "cpu_fp32_instr": ("avg_fp32_instr", None),
@@ -149,6 +155,8 @@ _EFFICIENCY_ALIASES = (
   "cpu_gflop_per_wh",
   "gpu_gflop_per_wh",
   "node_gflop_per_wh",
+  "cpu_energy_wh",
+  "gpu_energy_wh",
   "cpu_flop_peak_pct",
   "gpu_fp64_active",
 )
@@ -185,6 +193,8 @@ _SECTION_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 _E = "jm.frac * jm.wh"
+_CPU_E = "jm.frac * jm.cpu_energy_wh"
+_GPU_E = "jm.frac * jm.gpu_energy_wh"
 _NH = "jm.frac * jm.node_hrs"
 _OVH = "jm.frac * jm.rt_s / 3600.0"
 
@@ -232,6 +242,8 @@ _FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ("energy_kwh", "Energy", "kWh"),
     ("energy_coverage_pct", "Node-hours with energy data", "%"),
     ("mean_node_power_w", "Mean node power", "W"),
+    ("cpu_energy_kwh", "CPU energy", "kWh"),
+    ("gpu_energy_kwh", "GPU energy", "kWh"),
     ("cpu_gflop_per_wh", "CPU GFLOP per Wh", "GFLOP/Wh"),
     ("gpu_gflop_per_wh", "GPU GFLOP per Wh (estimated)", "GFLOP/Wh"),
     (
@@ -343,8 +355,10 @@ _ROW_SQL: dict[str, dict[str, str]] = {
     "energy_kwh": _ENERGY_SQL,
     "energy_coverage_pct": _COVERAGE_SQL,
     "mean_node_power_w": _wavg(_NH, "jm.npw"),
-    "cpu_gflop_per_wh": _wavg(_E, "jm.cpu_gflop_per_wh"),
-    "gpu_gflop_per_wh": _wavg(_E, "jm.gpu_gflop_per_wh"),
+    "cpu_energy_kwh": "SUM(" + _CPU_E + ") / 1000.0",
+    "gpu_energy_kwh": "SUM(" + _GPU_E + ") / 1000.0",
+    "cpu_gflop_per_wh": _wavg(_CPU_E, "jm.cpu_gflop_per_wh"),
+    "gpu_gflop_per_wh": _wavg(_GPU_E, "jm.gpu_gflop_per_wh"),
     "node_gflop_per_wh": _wavg(_E, "jm.node_gflop_per_wh"),
     "cpu_allocation_use_pct": _CPU_USE_SQL,
     "gpu_util_pct": _GPU_UTIL_SQL,
@@ -628,6 +642,23 @@ def _round(value: Any, digits: int = 4) -> float | None:
     (1.2346, None)
   """
   return None if value is None else round(float(value), digits)
+
+
+def _kwh(wh: float | None) -> float | None:
+  """
+  Watt-hours to rounded kilowatt-hours, keeping None.
+
+  Args:
+    wh (float | None): Energy in Wh.
+
+  Returns:
+    float | None: Energy in kWh, or None.
+
+  Examples:
+    >>> _kwh(1500.0), _kwh(None)
+    (1.5, None)
+  """
+  return None if wh is None else _round(wh / 1000.0)
 
 
 def _metric_pivot_sql(aliases: tuple[str, ...]) -> tuple[str, dict[str, Any]]:
@@ -1060,6 +1091,9 @@ def _energy_efficiency(ctx: dict[str, Any]) -> dict[str, Any]:
   notes = [
     _PRORATION_NOTE,
     "GPU GFLOP per Wh is estimated from GPU pipe duty cycles, not counted.",
+    "CPU and GPU GFLOP per Wh are total GFLOP over total CPU or GPU energy "
+    "(each job weighted by its own CPU or GPU energy); node GFLOP per Wh is "
+    "weighted by node energy.",
     "CPU and GPU GFLOP per Wh leave out jobs on nodes that report one "
     "combined CPU+GPU module power (GH200); node GFLOP per Wh (CPU plus "
     "estimated GPU GFLOP over the whole node energy) includes them.",
@@ -1230,6 +1264,8 @@ def _top_jobs(with_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     "cpu_gflop_per_wh",
     "gpu_gflop_per_wh",
     "node_gflop_per_wh",
+    "cpu_energy_wh",
+    "gpu_energy_wh",
   )
   pivot, pivot_params = _metric_pivot_sql(
     tuple(dict.fromkeys((*_INDICATOR_ALIASES, *extra)))
@@ -1255,6 +1291,8 @@ def _top_jobs(with_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         "nhosts": r["nhosts"],
         "node_hours": _round(r["node_hrs"]),
         "energy_kwh": _round(r["wh"] / 1000.0),
+        "cpu_energy_kwh": _kwh(r["cpu_energy_wh"]),
+        "gpu_energy_kwh": _kwh(r["gpu_energy_wh"]),
         "mean_node_power_w": _round(r["npw"]),
         "cpu_allocation_use_pct": _round(
           100.0 * r["cpuusage"] / ncores

@@ -324,6 +324,8 @@ def test_job_list_queryset_filters_derived_metrics_from_prewarmed_metrics_data()
     ("cpu_gflop_per_wh", "job", "GF/Wh", 1200.0, 40.0, "500"),
     ("gpu_gflop_per_wh", "job", "GF/Wh", 9000.0, 100.0, "1000"),
     ("node_gflop_per_wh", "job", "GF/Wh", 4000.0, 50.0, "1000"),
+    ("cpu_energy_wh", "job", "Wh", 3000.0, 0.0, "100"),
+    ("gpu_energy_wh", "job", "Wh", 9000.0, 20.0, "500"),
     ("gpu_clock_reasons_or", "nvidia_gpu", "#", 68.0, 0.0, "1"),
     ("gpu_thr_sw_power_cap_pct", "nvidia_gpu", "%", 35.0, 0.0, "10"),
     ("gpu_thr_hw_slowdown_pct", "nvidia_gpu", "%", 12.0, 0.0, "5"),

@@ -256,6 +256,7 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_proxy_ssl_fixture_san.py`: The compose proxy TLS fixture verifies strictly for the self-test hostname, and the test overlay example carries the alias
 - `test_site_smoke_hourly_removed.py`: No hourly site smoke systemd unit ships; the site smoke runs at deploy time and at the T1 and T2 follow-ups through `tests/run_deploy_smoke.sh`
 - `tests/pipeline_e2e/test_site_smoke_selftest.py`: Self-test: the real wrapper with the hidden `--project`, `--ca-file`, `--allow-foreign-host` and `--no-oauth` flags against the seeded compose test project, DB truth on; expects no fail and only documented warns; run on the host by phase 2 of `tests/run_pipeline_e2e_workflow.sh`
+- `test_pipeline_e2e_workflow_seed.py`: Host, no DB: runs the phase 2 seed Python of `tests/run_pipeline_e2e_workflow.sh` against recording fakes; the seeded job `pipeline_e2e_j01` ends inside the `PERF-RANK-COVERAGE` window and the seed stores its rank with `refresh_job_performance_rank` after writing the row, so the self-test grades that check on a stored rank
 
 ### sync_timedb live smoke
 

@@ -153,6 +153,8 @@ describe("ExtendedSearch", () => {
     ["cpu_gflop_per_wh", "GF/Wh", "100"],
     ["gpu_gflop_per_wh", "GF/Wh", "2000"],
     ["node_gflop_per_wh", "GF/Wh", "1500"],
+    ["cpu_energy_wh", "Wh", "250"],
+    ["gpu_energy_wh", "Wh", "800"],
     ["gpu_clock_reasons_or", "#", "4"],
     ["gpu_thr_sw_power_cap_pct", "%", "10"],
     ["gpu_thr_hw_slowdown_pct", "%", "1"],

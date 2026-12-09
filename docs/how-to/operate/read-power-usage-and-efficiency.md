@@ -40,11 +40,15 @@ A job with no positive run time counts in the job total of the bucket holding it
 
 Means are weighted so that large jobs count more than short single-node jobs:
 
-| Value                                                                                        | Weight                                            |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| GFLOP per Wh, percent of peak, GPU FP64 pipe, instruction and pipe mix, throttle time shares | Energy (Wh) of the job in the bucket              |
-| Mean node power, CPU allocation use                                                          | Node-hours of the job in the bucket               |
-| GPU utilization per GPU, GPUs active                                                         | Job hours in the bucket times the job's GPU count |
+| Value                                                                                             | Weight                                                                                |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| CPU GFLOP per Wh, GPU GFLOP per Wh                                                                | CPU energy (`cpu_energy_wh`) or GPU energy (`gpu_energy_wh`) of the job in the bucket |
+| Node GFLOP per Wh, percent of peak, GPU FP64 pipe, instruction and pipe mix, throttle time shares | Energy (Wh) of the job in the bucket                                                  |
+| Mean node power, CPU allocation use                                                               | Node-hours of the job in the bucket                                                   |
+| GPU utilization per GPU, GPUs active                                                              | Job hours in the bucket times the job's GPU count                                     |
+
+Weighting each job's CPU or GPU GFLOP per Wh by its own CPU or GPU energy makes the bucket value total GFLOP over total CPU or GPU energy: `SUM(share x ratio x device energy) / SUM(share x device energy)`, where share is the part of the job's run inside the bucket.
+A job with a ratio but no device energy value is left out of that ratio.
 
 ## Read the window summary
 
@@ -72,10 +76,11 @@ Energy and efficiency opens with the page; open the other sections to load them.
 
 ### Energy and efficiency
 
-Per bucket: energy, node-hours with energy data, mean node power, CPU GFLOP per Wh, GPU GFLOP per Wh (estimated), CPU allocation use, GPU utilization per GPU, GPU FP64 pipe active (`avg_fp64_active`) and CPU FLOP rate (all precisions) as % of FP64 peak.
+Per bucket: energy, node-hours with energy data, mean node power, CPU energy, GPU energy, CPU GFLOP per Wh, GPU GFLOP per Wh (estimated), node GFLOP per Wh, CPU allocation use, GPU utilization per GPU, GPU FP64 pipe active (`avg_fp64_active`) and CPU FLOP rate (all precisions) as % of FP64 peak.
 
 GPU GFLOP per Wh is an estimate: GPU FLOP come from the duty cycles of the GPU pipes, not from a FLOP counter.
-The per-Wh and percent-of-peak values are the job metrics `cpu_gflop_per_wh`, `gpu_gflop_per_wh` and `cpu_flop_peak_pct`, defined in the [job metrics reference](../../reference/web-ui-metrics.md).
+The per-Wh, device energy and percent-of-peak values are the job metrics `cpu_gflop_per_wh`, `gpu_gflop_per_wh`, `node_gflop_per_wh`, `cpu_energy_wh`, `gpu_energy_wh` and `cpu_flop_peak_pct`, defined in the [job metrics reference](../../reference/web-ui-metrics.md).
+CPU and GPU energy are prorated like the node energy and shown in kWh.
 
 ### Machine use
 
@@ -108,7 +113,7 @@ GPU idle is not counted, and only NVIDIA GPUs report these reasons.
   The column "Jobs decoded from the maximum reason value" and a section note count those jobs.
 - Monitor read-failure runs (collapsed) lists the monitor read-failure codes per type and code, with runs, hosts and the first and last time.
   It covers only hosts whose monitor build reports read-failure codes, and its title shows how many hosts reported.
-- The top-energy table lists the 50 jobs of the window that used the most energy (whole job, not prorated), with node-hours, mean node power, CPU allocation use, GPU utilization per GPU, GFLOP per Wh and GPU clock event reasons; each job links to its Job Detail page.
+- The top-energy table lists the 50 jobs of the window that used the most energy (whole job, not prorated), with node-hours, CPU and GPU energy, mean node power, CPU allocation use, GPU utilization per GPU, GFLOP per Wh and GPU clock event reasons; each job links to its Job Detail page.
 
 ## Refresh cached results
 

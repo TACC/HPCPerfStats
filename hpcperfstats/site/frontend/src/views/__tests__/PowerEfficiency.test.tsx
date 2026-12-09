@@ -104,6 +104,9 @@ describe("PowerEfficiency", () => {
       }),
     ).toBeInTheDocument();
     expect(within(table).getByText("850.25")).toBeInTheDocument();
+    // Device energy behind the fleet GFLOP per Wh weighting.
+    expect(within(table).getByRole("button", { name: /GPU energy \(kWh\)/ })).toBeInTheDocument();
+    expect(within(table).getByText("1.75")).toBeInTheDocument();
     expect(within(table).getByText("0.00")).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/\d[eE][+-]?\d/);
     expect(table.querySelector("caption")).toHaveTextContent("Energy and efficiency per day");
@@ -153,6 +156,7 @@ describe("PowerEfficiency", () => {
       }),
     ).toBeInTheDocument();
     expect(within(top).getByText("640.50")).toBeInTheDocument();
+    expect(within(top).getByRole("button", { name: /CPU energy \(kWh\)/ })).toBeInTheDocument();
 
     const sentinelToggle = screen.getByRole("button", {
       name: /Monitor read-failure runs \(1 rows from 1 reporting hosts\)/,

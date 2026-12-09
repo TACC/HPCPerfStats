@@ -2814,6 +2814,14 @@ components:
           type: number
           format: double
           nullable: true
+        cpu_energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        gpu_energy_kwh:
+          type: number
+          format: double
+          nullable: true
         cpu_gflop_per_wh:
           type: number
           format: double
@@ -2846,10 +2854,12 @@ components:
       - bucket_end
       - bucket_start
       - cpu_allocation_use_pct
+      - cpu_energy_kwh
       - cpu_flop_peak_pct
       - cpu_gflop_per_wh
       - energy_coverage_pct
       - energy_kwh
+      - gpu_energy_kwh
       - gpu_fp64_active
       - gpu_gflop_per_wh
       - gpu_util_pct
@@ -3455,6 +3465,14 @@ components:
           type: number
           format: double
           nullable: true
+        cpu_energy_kwh:
+          type: number
+          format: double
+          nullable: true
+        gpu_energy_kwh:
+          type: number
+          format: double
+          nullable: true
         mean_node_power_w:
           type: number
           format: double
@@ -3493,9 +3511,11 @@ components:
           - $ref: '#/components/schemas/NullEnum'
       required:
       - cpu_allocation_use_pct
+      - cpu_energy_kwh
       - cpu_gflop_per_wh
       - end_time
       - energy_kwh
+      - gpu_energy_kwh
       - gpu_gflop_per_wh
       - gpu_util_pct
       - jid

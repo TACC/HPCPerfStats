@@ -46,8 +46,8 @@ Attributes:
   _GPU_THROTTLE_FLAG_METRICS: Time-share metric to its DCGM clock event
     reason bit (``gpu_clock_reasons.THROTTLE_SHARE_METRICS``).
   _POWER_EFFICIENCY_METRICS: Complex metrics computed by
-    ``_power_efficiency_value`` (FLOP per Wh, GPU throttle reasons, PCIe
-    replays, percent of roofline peak).
+    ``_power_efficiency_value`` (FLOP per Wh, CPU / GPU energy, GPU
+    throttle reasons, PCIe replays, percent of roofline peak).
   _GPU_VALUE_REASON_TYPES: GPU types the vendor-ordered GPU gauge metrics
     read; none in the schema means no GPU collector.
   _HOST_DATA_ROWS_MEMO_MAX_TIME_IN: Attribute.
@@ -690,6 +690,8 @@ _COMPLEX_PLACEHOLDER_TYPE_UNITS = {
   "cpu_gflop_per_wh": ("job", "GF/Wh"),
   "gpu_gflop_per_wh": ("job", "GF/Wh"),
   "node_gflop_per_wh": ("job", "GF/Wh"),
+  "cpu_energy_wh": ("job", "Wh"),
+  "gpu_energy_wh": ("job", "Wh"),
   "gpu_clock_reasons_or": ("nvidia_gpu", "#"),
   "gpu_thr_sw_power_cap_pct": ("nvidia_gpu", "%"),
   "gpu_thr_hw_slowdown_pct": ("nvidia_gpu", "%"),
@@ -747,6 +749,8 @@ _COMPLEX_NO_DATA_REASONS = {
   "node_gflop_per_wh": (
     "No usable CPU or GPU FLOP rate or node power estimate for GFLOP per Wh"
   ),
+  "cpu_energy_wh": "No usable CPU power estimate for CPU energy (Wh)",
+  "gpu_energy_wh": "No usable GPU power telemetry for GPU energy (Wh)",
   "gpu_clock_reasons_or": "No usable GPU clock event reason telemetry",
   "gpu_thr_sw_power_cap_pct": "No usable GPU clock event reason telemetry",
   "gpu_thr_hw_slowdown_pct": "No usable GPU clock event reason telemetry",
@@ -783,6 +787,8 @@ _POWER_EFFICIENCY_METRICS = (
   "cpu_gflop_per_wh",
   "gpu_gflop_per_wh",
   "node_gflop_per_wh",
+  "cpu_energy_wh",
+  "gpu_energy_wh",
   "gpu_clock_reasons_or",
   *_GPU_THROTTLE_FLAG_METRICS,
   "gpu_pcie_replays",
@@ -954,8 +960,12 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # gpu_thr_*_pct (percent of GPU samples with a DCGM throttle flag),
 # gpu_pcie_replays (gpu_pcie_replay_counter job total) and cpu_flop_peak_pct
 # (avg_flops, all precisions, over the node cpu_peak_fp64_flops_per_s; None
-# with NO_ROOFLINE_PEAK_MSG without host_roofline_peak). No existing metric
-# changes.
+# with NO_ROOFLINE_PEAK_MSG without host_roofline_peak). Same contract:
+# cpu_energy_wh / gpu_energy_wh (Wh; the CPU / GPU term energy of the node
+# power estimate, the exact denominators of cpu_gflop_per_wh /
+# gpu_gflop_per_wh, so the page weights its fleet ratios by device energy;
+# None with MODULE_POWER_NOT_SEPARABLE_MSG on a job that read module power;
+# a measured 0 Wh is a value). No existing metric changes.
 METRICS_CONTRACT_VERSION = 20
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
@@ -6902,6 +6912,10 @@ def _power_efficiency_value(
   - Both are ``NoValue.MODULE_POWER`` when any sample read module power
     (the CPU and GPU shares are not separable) and
     ``NoValue.ENERGY_BELOW_MIN`` below ``MIN_ENERGY_WH_FOR_RATIO``.
+  - ``cpu_energy_wh`` / ``gpu_energy_wh``: those two denominators
+    (``DeviceEnergy.cpu_wh`` / ``gpu_wh``, Wh); ``NoValue.MODULE_POWER``
+    on a module-power job, None (generic reason) without samples of the
+    term; a measured 0 Wh is a value (no energy floor).
   - ``node_gflop_per_wh``: ``avg_flops`` x the node-seconds of the node
     energy integral plus the estimated GPU GFLOP, over the energy of the
     whole node power estimate (``job_cpu_gpu_watt_hours``, module power
@@ -6959,6 +6973,10 @@ def _power_efficiency_value(
     return _gflop_per_wh(cpu_gflop + (gpu_gflop or 0.0), energy.node_wh)
   if energy.module_power:
     return NoValue.MODULE_POWER
+  if metric == "cpu_energy_wh":
+    return energy.cpu_wh
+  if metric == "gpu_energy_wh":
+    return energy.gpu_wh
   if metric == "cpu_gflop_per_wh":
     if not isinstance(avg_flops, float):
       return avg_flops

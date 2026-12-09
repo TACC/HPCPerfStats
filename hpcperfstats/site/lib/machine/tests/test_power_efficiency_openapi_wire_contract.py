@@ -52,6 +52,8 @@ def _seed():
   )
   for typ, metric, value in (
     ("job", "job_cpu_gpu_watt_hours", 5600.0),
+    ("job", "cpu_energy_wh", 4000.0),
+    ("job", "gpu_energy_wh", 1600.0),
     ("job", "avg_node_power_est_w", 100.0),
     ("job", "avg_cpuusage", 64.0),
     ("gpu", "avg_gpuutil", 120.0),

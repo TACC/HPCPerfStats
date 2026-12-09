@@ -125,6 +125,8 @@ describe("getVariableTooltipContent description", () => {
       "cpu_gflop_per_wh",
       "gpu_gflop_per_wh",
       "node_gflop_per_wh",
+      "cpu_energy_wh",
+      "gpu_energy_wh",
       "gpu_clock_reasons_or",
       "gpu_thr_sw_power_cap_pct",
       "gpu_thr_hw_slowdown_pct",
@@ -148,6 +150,11 @@ describe("getVariableTooltipContent description", () => {
       /including combined CPU\+GPU module power on GH200/,
     );
     expect(getVariableTooltipContent("cpu_flop_peak_pct")?.description).toMatch(/all precisions/);
+    for (const metric of ["cpu_energy_wh", "gpu_energy_wh"]) {
+      expect(getVariableTooltipContent(metric)?.description, metric).toMatch(
+        /GFLOP per Wh divides by/,
+      );
+    }
     expect(getVariableTooltipContent("gpu_clock_reasons_or")?.description).toMatch(
       /without the GPU idle flag/i,
     );

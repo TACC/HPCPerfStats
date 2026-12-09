@@ -1,7 +1,8 @@
 """Power and efficiency job metrics (METRICS_CONTRACT_VERSION 20).
 
 ``cpu_gflop_per_wh`` / ``gpu_gflop_per_wh`` divide job GFLOP by the CPU /
-GPU term energy of the node power estimate; ``gpu_clock_reasons_or`` and the
+GPU term energy of the node power estimate, which ``cpu_energy_wh`` /
+``gpu_energy_wh`` store; ``gpu_clock_reasons_or`` and the
 five ``gpu_thr_*_pct`` read ``nvidia_gpu`` ``clocks_event_reasons``;
 ``gpu_pcie_replays`` totals ``gpu_pcie_replay_counter``;
 ``cpu_flop_peak_pct`` compares the CPU FLOP rate with the
@@ -152,6 +153,8 @@ def test_catalog_units_and_types():
     "cpu_gflop_per_wh": ("job", "GF/Wh"),
     "gpu_gflop_per_wh": ("job", "GF/Wh"),
     "node_gflop_per_wh": ("job", "GF/Wh"),
+    "cpu_energy_wh": ("job", "Wh"),
+    "gpu_energy_wh": ("job", "Wh"),
     "gpu_clock_reasons_or": ("nvidia_gpu", "#"),
     "gpu_thr_sw_power_cap_pct": ("nvidia_gpu", "%"),
     "gpu_thr_hw_slowdown_pct": ("nvidia_gpu", "%"),
@@ -198,7 +201,12 @@ def test_gflop_per_wh_formulas(monkeypatch):
 
 def test_gflop_per_wh_null_on_module_power(monkeypatch):
   rows = _rows_of(monkeypatch, _table(_node_rows(module_w=450.0)))
-  for name in ("cpu_gflop_per_wh", "gpu_gflop_per_wh"):
+  for name in (
+    "cpu_gflop_per_wh",
+    "gpu_gflop_per_wh",
+    "cpu_energy_wh",
+    "gpu_energy_wh",
+  ):
     assert rows[name]["value"] is None
     assert (
       rows[name]["no_data_reason"]
@@ -233,6 +241,42 @@ def test_zero_energy_is_below_min_not_infinite(monkeypatch):
     assert (
       rows[name]["no_data_reason"] == metrics.ENERGY_BELOW_MIN_FOR_RATIO_MSG
     )
+  # A measured 0 Wh is a device energy value, not no data.
+  assert _value(rows, "cpu_energy_wh") == 0.0
+  assert _value(rows, "gpu_energy_wh") == 0.0
+
+
+def test_device_energy_metrics_are_the_ratio_denominators(monkeypatch):
+  rows = _rows_of(monkeypatch, _table(_node_rows()))
+  cpu_wh = 2 * _SOCKET_W * _SPAN_S / 3600
+  gpu_wh = 2 * _GPU_W * _SPAN_S / 3600
+  assert _value(rows, "cpu_energy_wh") == pytest.approx(cpu_wh)
+  assert _value(rows, "gpu_energy_wh") == pytest.approx(gpu_wh)
+  # ratio x device energy gives back the job GFLOP, so a fleet sum of
+  # ratio x energy over a sum of energy is total GFLOP over total energy.
+  assert _value(rows, "cpu_gflop_per_wh") * _value(
+    rows, "cpu_energy_wh"
+  ) == pytest.approx(_CPU_FLOPS * 1e-9 * _SPAN_S)
+  assert _value(rows, "gpu_gflop_per_wh") * _value(
+    rows, "gpu_energy_wh"
+  ) == pytest.approx(2 * _GPU_FLOPS * 1e-9 * _SPAN_S)
+  # The 1 Wh ratio floor does not apply to the energy itself.
+  small = _rows_of(monkeypatch, _table(_node_rows(socket_w=0.5, gpu_w=0.5)))
+  assert _value(small, "cpu_energy_wh") == pytest.approx(0.5)
+  assert _value(small, "gpu_energy_wh") == pytest.approx(0.5)
+
+
+def test_gpu_energy_without_gpu_power_is_no_data(monkeypatch):
+  rows = [r for r in _node_rows() if r[3] != "power_usage"]
+  out = _rows_of(monkeypatch, _table(rows))
+  assert out["gpu_energy_wh"]["value"] is None
+  assert (
+    out["gpu_energy_wh"]["no_data_reason"]
+    == metrics._COMPLEX_NO_DATA_REASONS["gpu_energy_wh"]
+  )
+  assert _value(out, "cpu_energy_wh") == pytest.approx(
+    2 * _SOCKET_W * _SPAN_S / 3600
+  )
 
 
 def test_gpu_gflop_per_wh_without_gpu_flops_is_no_data(monkeypatch):

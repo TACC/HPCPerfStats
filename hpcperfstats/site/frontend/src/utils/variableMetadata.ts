@@ -471,6 +471,18 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
     researcherUse:
       "One energy-efficiency number for the whole node, also on GH200 nodes where CPU and GPU energy cannot be split; compare runs on the same node type, and remember the GPU part is an estimate.",
   },
+  cpu_energy_wh: {
+    description:
+      "CPU energy of the job in watt-hours: the CPU share of the node power estimate (socket or RAPL package power, not GPU power) integrated over time per host, then summed over hosts. It is the energy CPU GFLOP per Wh divides by. Not stored for jobs on nodes that report one combined CPU+GPU module power (GH200); a measured 0 is a value.",
+    researcherUse:
+      "How much of the job's energy the CPUs drew; compare it with the GPU energy to see which device dominates the job's energy, and with job_cpu_gpu_watt_hours for the whole node.",
+  },
+  gpu_energy_wh: {
+    description:
+      "GPU energy of the job in watt-hours: the NVIDIA GPU power of the job's GPUs integrated over time per host, then summed over hosts. It is the energy GPU GFLOP per Wh divides by. Not stored for jobs on nodes that report one combined CPU+GPU module power (GH200); a measured 0 is a value.",
+    researcherUse:
+      "How much of the job's energy the GPUs drew; a large GPU energy with low GPU utilization points to GPUs held but mostly idle, which is worth trimming from the allocation.",
+  },
   gpu_clock_reasons_or: {
     description:
       "Every DCGM GPU clock event reason seen on any of the job's NVIDIA GPUs during the job (bitwise OR of all samples), without the GPU idle flag. 0 means the clocks were never limited. On Job Detail the Metrics cell shows the named flags instead of the raw integer; Extended Search and the API use the numeric value.",

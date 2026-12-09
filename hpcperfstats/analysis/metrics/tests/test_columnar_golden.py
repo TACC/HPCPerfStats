@@ -105,6 +105,8 @@ POST_GOLDEN_POWER_EFFICIENCY_METRICS = frozenset(
     "cpu_gflop_per_wh",
     "gpu_gflop_per_wh",
     "node_gflop_per_wh",
+    "cpu_energy_wh",
+    "gpu_energy_wh",
     "gpu_clock_reasons_or",
     *POST_GOLDEN_THROTTLE_BITS,
     "gpu_pcie_replays",
@@ -774,6 +776,10 @@ def _power_efficiency_oracle(table, metric, rows_by_metric):
       gflop += flops[1] * energy[1]
   elif np.isfinite(module).any():
     return ("reason", metrics_mod.MODULE_POWER_NOT_SEPARABLE_MSG)
+  elif metric in ("cpu_energy_wh", "gpu_energy_wh"):
+    # The device energy itself: no ratio floor, a measured 0 Wh is a value.
+    energy = _host_integral(frame, cpu if metric == "cpu_energy_wh" else gpu)
+    return none if energy is None else ("value", energy[0])
   elif metric == "cpu_gflop_per_wh":
     flops = _rate("avg_flops")
     if flops[0] != "value":

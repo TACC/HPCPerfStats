@@ -129,4 +129,23 @@ describe("validateExtendedSearchForm", () => {
     expect(reversed.invalidHtmlIds.has("ext-metric-1-gte")).toBe(true);
     expect(reversed.invalidHtmlIds.has("ext-metric-1-lte")).toBe(true);
   });
+
+  it("validates CPU and GPU energy ranges, with 0 Wh a valid bound", () => {
+    const options = {
+      metrics: [{ metric: "cpu_energy_wh" }, { metric: "gpu_energy_wh" }],
+    };
+    const ok = validateExtendedSearchForm(
+      { metrics_cpu_energy_wh__gte: "0", metrics_gpu_energy_wh__lte: "1500" },
+      options,
+    );
+    expect(ok.ok).toBe(true);
+
+    const reversed = validateExtendedSearchForm(
+      { metrics_cpu_energy_wh__gte: "900", metrics_cpu_energy_wh__lte: "100" },
+      options,
+    );
+    expect(reversed.ok).toBe(false);
+    expect(reversed.invalidHtmlIds.has("ext-metric-0-gte")).toBe(true);
+    expect(reversed.invalidHtmlIds.has("ext-metric-0-lte")).toBe(true);
+  });
 });
