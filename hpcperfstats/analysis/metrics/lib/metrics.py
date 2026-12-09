@@ -4816,6 +4816,19 @@ class Metrics:
           )().compute_metric(u)
 
         if value is None:
+          reason_types = type_probe_names(typename)
+          if metric_name == "dram_bw_node_imbalance":
+            # The imbalance probes the avg_mbw families on the metrics view,
+            # which keeps no fold evidence, so the DISABLED folds of avg_mbw
+            # (an AMD DF set that does not fit its counters) explain it.
+            self._job_arc_avg_mbw(
+              jt, cache=simple_metric_cache, rows_cache=host_data_rows_cache
+            )
+            jt.sentinel_sink[:] = [q for q in jt.sentinel_sink if q.disabled]
+            reason_types = [
+              *dict.fromkeys(q.typename for q in jt.sentinel_sink),
+              *reason_types,
+            ]
           results.append(
             {
               "jid": job,
@@ -4826,7 +4839,7 @@ class Metrics:
               **_metric_reason_fields(
                 jt,
                 None,
-                type_probe_names(typename),
+                reason_types,
                 None,
                 _COMPLEX_NO_DATA_REASONS.get(
                   metric_name, "Insufficient data to compute this metric"

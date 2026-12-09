@@ -57,6 +57,8 @@ Inputs per vendor:
 - Intel measured bandwidth uses DDR CAS and/or SPR HBM CAS (summed when both are present).
 - AMD uses the family DF (`amd_x86_uncore_df_{rome,milan,genoa,turin}`), x 64 B per beat: `AMD_DF_BEAT_EVENTS` summed over every row, the per-channel `chan<N>` rows' `dram_data_beats` or `dram_read_beats` + `dram_write_beats`, and the single `df` row's `dram_chan*_bytes` of older monitors.
   Historical data uses `amd_x86_uncore_df`/`amd64_df` + `MBW_CHANNEL_*`; FLOPS come from `amd_x86_pmc` or `host_cpu_hw`.
+  On Genoa / Turin the `dram_read_beats` / `dram_write_beats` rows are memory-controller CAS counts from the `amd_umc` PMUs, one `chan<N>` row per memory controller (up to 24 on Turin), summed like the DF rows.
+  When an AMD DF event set does not fit its PMU counters the monitor stores DISABLED (-12) on every key of the type: `avg_mbw`, `dram_bw_node_imbalance` and the roofline bandwidth points have no value, the Summary `amd_mbw` series is not drawn, and the reason reads "memory bandwidth not measured on this node type"; staff also see the note to raise the `amd_df` `perf_event_mux_interval_ms` (`sentinel_reasons.AMD_DF_DISABLED_STAFF_NOTE`).
 - Historical Intel KNL jobs may still have legacy IMC typenames in `host_data`; `roofline_peaks.py` has no KNL-specific nominal peaks.
 
 Nominal peaks live in `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py` (`ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS`, `infer_cpu_roofline_peak_flops_and_bw_gbps(jt)`):

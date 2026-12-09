@@ -371,7 +371,9 @@ class MockJobTable:
     coalesce_zero: Aggregate rule flag (unused by the mock).
     _shared_node: Shared-node flag.
     _base_filter: Non-empty marker dict.
-    frame: Namespace with ``hosts`` and ``devs`` name tables.
+    frame: Namespace with ``hosts`` and ``devs`` name tables and the empty
+      row columns (``series``, ``series_id``, ``host_id``, ``sentinel``) of
+      a frame without rows, so sentinel scans see no sentinel.
   """
 
   def __init__(self, host_list: Sequence[str] | None = None) -> None:
@@ -404,7 +406,27 @@ class MockJobTable:
     self.coalesce_zero = True
     self._shared_node = False
     self._base_filter = {"host__in": list(self.host_list)}
-    self.frame = SimpleNamespace(hosts=[], devs=[""])
+    self.frame = SimpleNamespace(
+      hosts=[],
+      devs=[""],
+      series=[],
+      series_id=np.empty(0, dtype=np.int32),
+      host_id=np.empty(0, dtype=np.int32),
+      sentinel=np.empty(0, dtype=np.int16),
+    )
+
+  def sentinel_runs(self) -> list[Any]:
+    """
+    The mock has no ``host_sentinel_summary`` runs.
+
+    Returns:
+      list[Any]: Always empty.
+
+    Examples:
+      >>> MockJobTable().sentinel_runs()
+      []
+    """
+    return []
 
   def _host_id(self, name: Any) -> int:
     """

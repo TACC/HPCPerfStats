@@ -146,7 +146,7 @@ Paths are relative to `hpcperfstats/`.
 | `dram_chan1_bytes` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | `analysis/metrics/tests/test_per_interval_rate.py` |
 | `dram_chan2_bytes` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `dram_chan3_bytes` | `host_cpu_hw` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
-| `dram_data_beats` | `amd_x86_uncore_df_genoa`, `amd_x86_uncore_df_milan`, `amd_x86_uncore_df_rome`, `amd_x86_uncore_df_turin` | `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_amd_df_beat_bytes.py`; `analysis/metrics/tests/test_per_interval_rate.py` |
+| `dram_data_beats` | `amd_x86_uncore_df_genoa`, `amd_x86_uncore_df_milan`, `amd_x86_uncore_df_rome`, `amd_x86_uncore_df_turin` | `analysis/metrics/lib/sentinel_reasons.py`; `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_amd_df_beat_bytes.py`; `analysis/metrics/tests/test_per_interval_rate.py` |
 | `dram_energy` | `intel_x86_rapl` | `dbload/lib/host_data_jstamp_delta_repair.py` | None |
 | `dram_read_beats` | `amd_x86_uncore_df_genoa`, `amd_x86_uncore_df_milan`, `amd_x86_uncore_df_rome`, `amd_x86_uncore_df_turin` | `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_amd_df_beat_bytes.py` |
 | `dram_write_beats` | `amd_x86_uncore_df_genoa`, `amd_x86_uncore_df_milan`, `amd_x86_uncore_df_rome`, `amd_x86_uncore_df_turin` | `dbload/lib/monitor_naming/canonical.py` | `analysis/metrics/tests/test_amd_df_beat_bytes.py` |

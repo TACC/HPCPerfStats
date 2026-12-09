@@ -17,7 +17,12 @@ A metric with DISABLED (-12) evidence explains itself by that code alone:
 ``"not collected by this node's monitor configuration: k/N hosts not
 collected"``. The staff text adds the ``host_cpu_hw`` mode that disables
 counters (``(cpu_counter_mode reduced)``, x86 and Grace);
-:func:`researcher_reason` strips it, and the archived ``fit`` note too.
+:func:`researcher_reason` strips it, and the archived ``fit`` note too. An
+AMD DF memory bandwidth metric reads ``"memory bandwidth not measured on
+this node type: k/N hosts not collected"`` instead: the monitor disables
+every key of an ``amd_x86_uncore_df_*`` type whose events do not fit the
+PMU counters, and the staff note names the fix (raise ``amd_df``
+``perf_event_mux_interval_ms``), stripped for researchers too.
 PMU_CONTENDED (-13) explains itself through its catalog description
 (``"host_cpu_hw: PMU counters taken by another program (k/N hosts)"``) like
 any other transient code, and only staff see it.
@@ -31,6 +36,10 @@ Attributes:
   DISABLED_STAFF_NOTE (str): Staff suffix naming the monitor setting.
   _LEGACY_DISABLED_STAFF_NOTE (str): Staff suffix stored before the mode was
     renamed (``fit`` is ``reduced``); stripped for researchers too.
+  AMD_DF_DISABLED_REASON (str): Researcher text of a DISABLED reason on the
+    AMD DF memory bandwidth types.
+  AMD_DF_DISABLED_STAFF_NOTE (str): Staff suffix naming why the monitor
+    disabled the AMD DF events and the site setting that opens them.
   RESEARCHER_VISIBLE_FLAGS (tuple[str, ...]): ``no_data_codes`` flags whose
     reason any viewer may see: schema absence, a key the monitor build never
     measured, and the ``metrics.NoValue`` reasons of the power-efficiency
@@ -43,7 +52,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from hpcperfstats.dbload.lib.monitor_naming.canonical import HOST_CPU_HW_TYPE
+import numpy as np
+
+from hpcperfstats.dbload.lib.monitor_naming.canonical import (
+  AMD_DF_STATS_TYPES,
+  HOST_CPU_HW_TYPE,
+)
 from hpcperfstats.lib.monitor_sentinel import (
   DISABLED_CODE,
   RESEARCHER_VISIBLE_CODES,
@@ -57,6 +71,13 @@ SENTINEL_RUN_HOST_BATCH = 16
 DISABLED_REASON = "not collected by this node's monitor configuration"
 DISABLED_STAFF_NOTE = " (cpu_counter_mode reduced)"
 _LEGACY_DISABLED_STAFF_NOTE = " (cpu_counter_mode fit)"
+AMD_DF_DISABLED_REASON = "memory bandwidth not measured on this node type"
+AMD_DF_DISABLED_STAFF_NOTE = (
+  " (the AMD DF DRAM events do not fit the PMU counters, so the monitor"
+  " disabled them; the site can raise amd_df perf_event_mux_interval_ms,"
+  " monitor docs/explanation/x86-counters-and-roofline.md"
+  "#raise-the-amd_df-rotation-interval)"
+)
 RESEARCHER_VISIBLE_FLAGS = (
   "schema_absent",
   "not_measured_by_monitor_build",
@@ -309,38 +330,103 @@ def format_histogram_reason(
   return cap_reason(REASON_JOIN.join(parts))
 
 
-def disabled_reason(n_disabled: int, n_hosts: int, *, staff_note: bool) -> str:
+def disabled_reason(n_disabled: int, n_hosts: int, types: Iterable[str]) -> str:
   """
   Reason for a metric some hosts never collected (DISABLED, -12).
+
+  A metric reading ``host_cpu_hw`` (the type ``cpu_counter_mode`` disables)
+  gets :data:`DISABLED_STAFF_NOTE`; else one reading an AMD DF type (the
+  monitor disables a DF event set that does not fit its counters) gets
+  :data:`AMD_DF_DISABLED_REASON` and :data:`AMD_DF_DISABLED_STAFF_NOTE`;
+  any other metric gets :data:`DISABLED_REASON` alone.
 
   Args:
     n_disabled (int): Hosts with DISABLED evidence.
     n_hosts (int): Hosts in the job; never below ``n_disabled``.
-    staff_note (bool): Append :data:`DISABLED_STAFF_NOTE` (the metric reads
-      ``host_cpu_hw``, the only type ``cpu_counter_mode`` disables).
+    types (Iterable[str]): Type names the metric reads.
 
   Returns:
-    str: ``"<DISABLED_REASON>[note]: k/N hosts not collected"``.
+    str: ``"<reason>[note]: k/N hosts not collected"``.
 
   Examples:
-    >>> disabled_reason(1, 2, staff_note=True)[-50:]
+    >>> disabled_reason(1, 2, ["host_cpu_hw"])[-50:]
     'cpu_counter_mode reduced): 1/2 hosts not collected'
+    >>> disabled_reason(1, 1, ["amd_x86_uncore_df_milan"])[:47]
+    'memory bandwidth not measured on this node type'
   """
-  note = DISABLED_STAFF_NOTE if staff_note else ""
+  type_set = set(types)
+  reason, note = DISABLED_REASON, ""
+  if HOST_CPU_HW_TYPE in type_set:
+    note = DISABLED_STAFF_NOTE
+  elif type_set.intersection(AMD_DF_STATS_TYPES):
+    reason, note = AMD_DF_DISABLED_REASON, AMD_DF_DISABLED_STAFF_NOTE
   total = max(int(n_hosts), int(n_disabled))
-  return f"{DISABLED_REASON}{note}: {n_disabled}/{total} hosts not collected"
+  return f"{reason}{note}: {n_disabled}/{total} hosts not collected"
+
+
+def job_disabled_reason(jt: Any, types: Sequence[str]) -> str | None:
+  """
+  DISABLED reason of a job whose rows or runs of ``types`` carry the code,
+  for readers that aggregate without the sentinel fold (plots).
+
+  Args:
+    jt (Any): ``ColumnarJobTable`` of the job (``frame``, ``host_list``,
+      ``acct_host_list`` and ``sentinel_runs``).
+    types (Sequence[str]): Concrete type names to scan.
+
+  Returns:
+    str | None: :func:`disabled_reason` over the hosts with a DISABLED row
+    or full run of ``types``, or None when no host has one.
+
+  Examples:
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.job_table import (
+    ...   ColumnarJobTable,
+    ... )
+    >>> from hpcperfstats.analysis.metrics.lib.columnar.jobframe import (
+    ...   JobFrame,
+    ... )
+    >>> t = "amd_x86_uncore_df_milan"
+    >>> rows = [(1, "h", t, "dram_data_beats", "chan0", 1, -12, None, None)]
+    >>> frame = JobFrame.from_records("1", rows)
+    >>> jt = ColumnarJobTable(
+    ...   "1",
+    ...   frame,
+    ...   host_list=["h"],
+    ...   acct_host_list=["h"],
+    ...   schema={},
+    ...   start_time=None,
+    ...   end_time=None,
+    ... )
+    >>> job_disabled_reason(jt, [t])[-23:]
+    '1/1 hosts not collected'
+  """
+  frame = jt.frame
+  type_set = set(types)
+  sids = [i for i, (typ, _ev) in enumerate(frame.series) if typ in type_set]
+  rows = np.isin(frame.series_id, sids) & (frame.sentinel == DISABLED_CODE)
+  hosts = {frame.hosts[h] for h in np.unique(frame.host_id[rows]).tolist()}
+  hosts |= sentinel_host_histogram(
+    runs_for(jt.sentinel_runs(), type_set, None)
+  ).get(DISABLED_CODE, set())
+  if not hosts:
+    return None
+  return disabled_reason(
+    len(hosts), len(jt.acct_host_list or jt.host_list), type_set
+  )
 
 
 def researcher_reason(reason: str) -> str:
   """
   Researcher form of a stored reason: the DISABLED staff note removed,
-  current (``reduced``) or archived (``fit``, rows stored before the rename).
+  current (``reduced``), archived (``fit``, rows stored before the rename)
+  or the AMD DF note.
 
   Args:
     reason (str): Stored ``no_data_reason`` (staff form).
 
   Returns:
-    str: ``reason`` without :data:`DISABLED_STAFF_NOTE` or the legacy note.
+    str: ``reason`` without :data:`DISABLED_STAFF_NOTE`, the legacy note or
+    :data:`AMD_DF_DISABLED_STAFF_NOTE`.
 
   Examples:
     >>> researcher_reason(
@@ -350,9 +436,13 @@ def researcher_reason(reason: str) -> str:
     >>> researcher_reason("x (cpu_counter_mode fit): 1/1 hosts not collected")
     'x: 1/1 hosts not collected'
   """
-  return reason.replace(DISABLED_STAFF_NOTE, "").replace(
-    _LEGACY_DISABLED_STAFF_NOTE, ""
-  )
+  for note in (
+    DISABLED_STAFF_NOTE,
+    _LEGACY_DISABLED_STAFF_NOTE,
+    AMD_DF_DISABLED_STAFF_NOTE,
+  ):
+    reason = reason.replace(note, "")
+  return reason
 
 
 def schema_absence_reason(typename: str) -> str:
@@ -454,9 +544,9 @@ def no_data_reason(
     return legacy_reason, None
   if DISABLED_CODE in histogram:
     disabled = histogram[DISABLED_CODE]
-    return disabled_reason(
-      len(disabled), n_hosts, staff_note=HOST_CPU_HW_TYPE in types
-    ), histogram_codes_json({DISABLED_CODE: disabled})
+    return disabled_reason(len(disabled), n_hosts, types), histogram_codes_json(
+      {DISABLED_CODE: disabled}
+    )
   return (
     format_histogram_reason(types[0], histogram, n_hosts),
     histogram_codes_json(histogram),

@@ -128,11 +128,14 @@ events:
   fp_ops_retired: fp_ops_retired
   amd_fp_dp_ops: amd_fp_dp_ops
   # Additive identity (monitor 1a60efb3): amd_x86_uncore_df_{rome,milan,
-  # genoa,turin} emit one row per DRAM channel (dev chan0..chan7 Rome / Milan,
-  # chan0..chan11 Genoa / Turin) with dram_data_beats (Zen2 / Zen3, read +
-  # write) or dram_read_beats / dram_write_beats (Zen4 / Zen5), E,W=48, 64 B
-  # per beat; keys a row's arch lacks are NOT_PRESENT, rows without a verified
-  # event NOT_BUILT. They replace the single df row's dram_chan0_bytes ..
+  # genoa,turin} emit one chan<N> row per DRAM channel on Rome / Milan (DF,
+  # chan0..chan7, dram_data_beats: read + write) and one per amd_umc
+  # memory-controller PMU on Genoa / Turin (UMC CAS, N = the amd_umc_N
+  # index: up to chan0..chan23 on Turin, chan0..chan11 on el8 Genoa;
+  # dram_read_beats / dram_write_beats; the DF set only on kernels without
+  # amd_umc), E,W=48, 64 B per count; keys a row's arch lacks are
+  # NOT_PRESENT, rows without a verified event NOT_BUILT, and every key of a
+  # type whose event set does not fit its counters DISABLED. They replace the single df row's dram_chan0_bytes ..
   # dram_chan3_bytes (beats too; channels 0-3 only, so Milan read half).
   # Deliberately no dram_chanN_bytes -> beat-key alias: the dev changes too
   # (df -> chan<N>), the old keys map many-to-one (and to two keys on Zen4 /

@@ -45,6 +45,9 @@ from hpcperfstats.analysis.metrics.lib.gen.imc_cas_bw import (
   DDR_CAS_GIB,
   HBM_CAS_GIB,
 )
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
+  job_disabled_reason,
+)
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   AMD_DF_STATS_TYPES,
   FP_OPS_RETIRED,
@@ -564,6 +567,8 @@ def cpu_roofline_points(jt: Any) -> tuple[RooflinePoints | None, str | None]:
       flops = arm_flops
     if bw is None:
       bw = arm_bw
+  if bw is None and (disabled := job_disabled_reason(jt, AMD_DF_STATS_TYPES)):
+    return None, disabled
   if flops is None or bw is None:
     attempted = "; ".join(attempts)
     reason = (

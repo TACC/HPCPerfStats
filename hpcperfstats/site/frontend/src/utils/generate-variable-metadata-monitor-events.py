@@ -735,17 +735,19 @@ DESC: dict[str, str] = {
     "Intel intel_x86_rapl DRAM energy, a running total in mJ modulo 2^32 "
     "(its rate is watts)."
   ),
-  # AMD family DF (x86_uncore_perf.c): one chan<N> row per DRAM channel;
-  # older monitors emitted one df row of dram_chanN_bytes, historical
-  # archives MBW_CHANNEL_*.
+  # AMD uncore (x86_uncore_perf.c): Rome / Milan one DF chan<N> row per DRAM
+  # channel; Genoa / Turin one chan<N> row per amd_umc memory controller
+  # PMU (the DF set only on kernels without amd_umc); older monitors
+  # emitted one df row of dram_chanN_bytes, historical archives
+  # MBW_CHANNEL_*.
   "dram_data_beats": (
     "AMD DF 64-byte DRAM data beats (reads and writes) on one DRAM channel (one chan<N> row per channel) from amd_x86_uncore_df_rome / amd_x86_uncore_df_milan."
   ),
   "dram_read_beats": (
-    "AMD DF 64-byte DRAM read beats on one DRAM channel (one chan<N> row per channel) from amd_x86_uncore_df_genoa / amd_x86_uncore_df_turin."
+    "AMD 64-byte DRAM read CAS commands on one memory controller from the amd_umc PMUs (one chan<N> row per memory controller) in amd_x86_uncore_df_genoa / amd_x86_uncore_df_turin."
   ),
   "dram_write_beats": (
-    "AMD DF 64-byte DRAM write beats on one DRAM channel (one chan<N> row per channel) from amd_x86_uncore_df_genoa / amd_x86_uncore_df_turin."
+    "AMD 64-byte DRAM write CAS commands on one memory controller from the amd_umc PMUs (one chan<N> row per memory controller) in amd_x86_uncore_df_genoa / amd_x86_uncore_df_turin."
   ),
   "dram_chan0_bytes": (
     "AMD DF DRAM channel 0 data beats (64 bytes each, despite the name) on the single df row of amd_x86_uncore_df_{rome,milan,genoa,turin} from older monitors; now one chan<N> row per channel with dram_data_beats or dram_read_beats / dram_write_beats."
