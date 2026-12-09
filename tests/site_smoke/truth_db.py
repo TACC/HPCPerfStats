@@ -21,6 +21,8 @@ Attributes:
   FAILED_STATES (tuple[str, ...]): Job states sampled as "failed" jobs.
   TYPED_SCAN_ROWS (int): Jobs with samples of a day (oldest end first)
     whose ``host_data_schema_json`` the typed-job pick reads at most.
+  _DAY_LO (str): SQL instant: site-local midnight starting day ``lo``.
+  _DAY_HI (str): SQL instant: site-local midnight ending day ``hi``.
   _LOCAL_DAYS (str): SQL predicate: ``end_time`` within the site-local days
     ``lo`` .. ``hi`` (inclusive), index friendly.
   _PLACEHOLDER (re.Pattern[str]): Named ``%(name)s`` placeholder.
@@ -45,10 +47,9 @@ if TYPE_CHECKING:
 STATEMENT_TIMEOUT_MS = 30000
 FAILED_STATES = ("FAILED", "OUT_OF_MEMORY", "TIMEOUT", "NODE_FAIL")
 TYPED_SCAN_ROWS = 200
-_LOCAL_DAYS = (
-  "end_time >= (%(lo)s::date)::timestamp AT TIME ZONE %(tz)s "
-  "AND end_time < (%(hi)s::date + 1)::timestamp AT TIME ZONE %(tz)s"
-)
+_DAY_LO = "(%(lo)s::date)::timestamp AT TIME ZONE %(tz)s"
+_DAY_HI = "(%(hi)s::date + 1)::timestamp AT TIME ZONE %(tz)s"
+_LOCAL_DAYS = f"end_time >= {_DAY_LO} AND end_time < {_DAY_HI}"
 _PLACEHOLDER = re.compile(r"%\((\w+)\)s")
 
 TEMPLATES: dict[str, str] = {
@@ -107,6 +108,15 @@ TEMPLATES: dict[str, str] = {
   "T4_NEWEST_HOST_DATA": (
     "SELECT time, host FROM host_data WHERE time > %(lo)s "
     "ORDER BY time DESC LIMIT 1"
+  ),
+  "C15_POWER_DAY_BUCKET": (
+    "SELECT count(*) AS jobs, COALESCE(sum(COALESCE(node_hrs, 0) * "
+    "CASE WHEN end_time > start_time THEN EXTRACT(EPOCH FROM "
+    f"LEAST(end_time, {_DAY_HI}) - GREATEST(start_time, {_DAY_LO}))::float8 "
+    "/ EXTRACT(EPOCH FROM end_time - start_time)::float8 ELSE 0 END), 0) "
+    f"AS node_hours FROM job_data WHERE end_time > {_DAY_LO} "
+    "AND end_time <= %(cap)s AND CASE WHEN end_time > start_time "
+    f"THEN start_time < {_DAY_HI} ELSE end_time <= {_DAY_HI} END"
   ),
   "C9_USER_WINDOW_COUNT": (
     "SELECT count(*) AS n FROM job_data "
@@ -586,6 +596,38 @@ class TruthDB(ReadOnlySession):
       "C9_USER_WINDOW_COUNT", {"username": username, "since": since}, record
     )
     return int(rows[0]["n"]) if rows else 0
+
+  def power_day_bucket(
+    self, day: date, cap: datetime, record: list[dict] | None = None
+  ) -> dict[str, Any]:
+    """Return the job count and prorated node-hours of one site-local day.
+
+    A job counts when its run overlaps the day (a job with no positive
+    runtime when it ended within the day) and it ended at or before
+    ``cap``; its ``node_hrs`` is weighted by the share of its runtime that
+    falls within the day (C15). Only jobs that ended after the day began
+    are read, through the ``end_time`` index.
+
+    Args:
+      day (date): Site-local day.
+      cap (datetime): Latest ``end_time`` counted (the API window end, so
+        jobs ingested after the API computed its answer are left out).
+      record (list[dict] | None): ``db_queries`` list to append to.
+
+    Returns:
+      dict[str, Any]: ``{"jobs": int, "node_hours": float}``.
+
+    Examples:
+      >>> truth.power_day_bucket(date(2026, 12, 2), cap)  # doctest: +SKIP
+      {'jobs': 412, 'node_hours': 1873.25}
+    """
+    params = {**self._days(day, day), "cap": cap}
+    rows = self.query("C15_POWER_DAY_BUCKET", params, record)
+    row = rows[0] if rows else {}
+    return {
+      "jobs": int(row.get("jobs") or 0),
+      "node_hours": float(row.get("node_hours") or 0.0),
+    }
 
   def jid_outside_accounts(
     self, username: str, record: list[dict] | None = None

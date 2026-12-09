@@ -104,6 +104,21 @@ Attributes:
   _GPU_FLOPS_SHORT (str): A device with ``GPU_FLOPS_EVENT`` rows, but fewer
     than ``GPU_FLOPS_REF_EVENT`` rows.
   NVIDIA_GPU_FLOPS_ROWS_SQL (str): Template ``nvidia_gpu_flops_rows``.
+  POWER_METRICS_CONTRACT (int): ``METRICS_CONTRACT_VERSION`` that added
+    ``POWER_METRICS``; below it the ``power_metrics`` section is skipped.
+  POWER_METRICS_JOB_LIMIT (int): Newest jobs at the contract that the
+    ``power_metrics`` section reads.
+  POWER_METRICS (tuple[str, ...]): The per-job power and efficiency
+    metrics (mirror of ``metrics._POWER_EFFICIENCY_METRICS``).
+  POWER_MIN_ENERGY_WH (float): Mirror of ``metrics.MIN_ENERGY_WH_FOR_RATIO``
+    (no FLOP per Wh ratio below this energy).
+  POWER_MODULE_REASON (str): Mirror of
+    ``metrics.MODULE_POWER_NOT_SEPARABLE_MSG`` (the ``cpu_energy_wh``
+    reason of a module-power job).
+  _POWER_JOBS (str): ``FROM`` item ``r`` of the newest jobs at the contract.
+  POWER_METRICS_ROWS_SQL (str): Template ``power_metrics_rows``.
+  _NODE_EXPECTED (str): A job whose ``node_gflop_per_wh`` must be a value.
+  POWER_METRICS_JOBS_SQL (str): Template ``power_metrics_jobs``.
   TEMPLATES (dict[str, tuple[str, str | None]]): Template name to
     ``(sql, index)``; ``index`` names the index the plan must use, None
     for the catalog estimate. The compose EXPLAIN test reads this table.
@@ -221,6 +236,79 @@ NVIDIA_GPU_FLOPS_ROWS_SQL = (
   "AND type = 'nvidia_gpu' AND event IN (%(flops_event)s, %(ref_event)s) "
   "GROUP BY host, COALESCE(dev, '')) AS d"
 )
+POWER_METRICS_CONTRACT = 20
+POWER_METRICS_JOB_LIMIT = 500
+POWER_METRICS = (
+  "cpu_gflop_per_wh",
+  "gpu_gflop_per_wh",
+  "node_gflop_per_wh",
+  "cpu_energy_wh",
+  "gpu_energy_wh",
+  "gpu_clock_reasons_or",
+  "gpu_thr_sw_power_cap_pct",
+  "gpu_thr_hw_slowdown_pct",
+  "gpu_thr_sw_thermal_pct",
+  "gpu_thr_hw_thermal_pct",
+  "gpu_thr_hw_power_brake_pct",
+  "gpu_pcie_replays",
+  "cpu_flop_peak_pct",
+)
+POWER_MIN_ENERGY_WH = 1.0
+POWER_MODULE_REASON = "module power: CPU/GPU energy not separable"
+_POWER_JOBS = (
+  "(SELECT jid FROM job_data WHERE metrics_version = %(contract)s "
+  "ORDER BY end_time DESC LIMIT %(limit)s) AS r"
+)
+
+
+def _md_probe(metric: str, cond: str = "md.value IS NOT NULL") -> str:
+  """Return an ``EXISTS`` probe of one ``metrics_data`` row of job ``r``.
+
+  Args:
+    metric (str): Metric name (a literal of this module, never input).
+    cond (str): Extra predicate on the row.
+
+  Returns:
+    str: SQL boolean expression on the ``(jid, metric)`` index.
+
+  Examples:
+    >>> _md_probe("avg_flops")[:40]
+    'EXISTS (SELECT 1 FROM metrics_data md WH'
+  """
+  return (
+    "EXISTS (SELECT 1 FROM metrics_data md WHERE md.jid = r.jid "
+    f"AND md.metric = '{metric}' AND {cond})"
+  )
+
+
+POWER_METRICS_ROWS_SQL = (
+  "SELECT md.metric AS metric, "
+  "count(*) FILTER (WHERE md.value IS NOT NULL) AS with_value, "
+  "count(*) FILTER (WHERE md.value IS NULL AND md.no_data_reason <> '') "
+  f"AS with_reason FROM {_POWER_JOBS} "
+  "JOIN metrics_data md ON md.jid = r.jid AND md.metric IN ("
+  + ", ".join(f"'{m}'" for m in POWER_METRICS)
+  + ") GROUP BY md.metric"
+)
+_NODE_EXPECTED = "e.wh >= %(min_wh)s AND e.flops"
+POWER_METRICS_JOBS_SQL = (
+  "SELECT count(*) AS jobs, "
+  f"count(*) FILTER (WHERE {_NODE_EXPECTED}) AS node_expected, "
+  f"count(*) FILTER (WHERE {_NODE_EXPECTED} AND NOT e.node) "
+  "AS node_missing, "
+  f"min(e.jid) FILTER (WHERE {_NODE_EXPECTED} AND NOT e.node) "
+  "AS node_missing_example, "
+  "count(*) FILTER (WHERE e.wh IS NOT NULL AND NOT e.cpu_module) "
+  "AS cpu_expected, "
+  "count(*) FILTER (WHERE e.cpu) AS cpu_with_value "
+  "FROM (SELECT r.jid, (SELECT md.value FROM metrics_data md "
+  "WHERE md.jid = r.jid AND md.metric = 'job_cpu_gpu_watt_hours' LIMIT 1) "
+  f"AS wh, {_md_probe('avg_flops')} AS flops, "
+  f"{_md_probe('node_gflop_per_wh')} AS node, "
+  f"{_md_probe('cpu_energy_wh')} AS cpu, "
+  f"{_md_probe('cpu_energy_wh', 'md.no_data_reason = %(module_reason)s')} "
+  f"AS cpu_module FROM {_POWER_JOBS}) AS e"
+)
 TEMPLATES: dict[str, tuple[str, str | None]] = {
   "fresh_coverage": (
     FRESH_COVERAGE_SQL,
@@ -245,6 +333,14 @@ TEMPLATES: dict[str, tuple[str, str | None]] = {
     NVIDIA_GPU_FLOPS_ROWS_SQL,
     "host_data unique key (time, host, type, event, dev): time range of"
     " the last hypertable chunk",
+  ),
+  "power_metrics_rows": (
+    POWER_METRICS_ROWS_SQL,
+    "job_data_metrics_version_idx, metrics_data_jid_metric_idx",
+  ),
+  "power_metrics_jobs": (
+    POWER_METRICS_JOBS_SQL,
+    "job_data_metrics_version_idx, metrics_data_jid_metric_idx",
   ),
 }
 
@@ -732,6 +828,77 @@ def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
   return out
 
 
+def collect_power_metrics(db: DbRun, contract: int | None) -> dict:
+  """Power metric rows of the newest jobs stamped at the deployed contract.
+
+  Every persist writes a row (a value or a ``no_data_reason``) for each
+  catalog metric of the job: a compute, a window-coverage gate failure
+  and a failed_final close-out alike, so a job at the contract with
+  neither for a ``POWER_METRICS`` member lost it. ``node_gflop_per_wh`` is
+  a value whenever the job stored ``avg_flops`` and a
+  ``job_cpu_gpu_watt_hours`` of at least ``POWER_MIN_ENERGY_WH`` (the same
+  node energy is its denominator).
+
+  Index: ``job_data_metrics_version_idx`` (``metrics_version`` equality,
+  ``end_time`` descending, ``POWER_METRICS_JOB_LIMIT`` rows), then
+  ``metrics_data_jid_metric_idx`` probes per job: at most
+  ``POWER_METRICS_JOB_LIMIT`` x (``len(POWER_METRICS)`` + 5) probes.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    contract (int | None): ``METRICS_CONTRACT_VERSION``.
+
+  Returns:
+    dict: ``contract``, ``limit``, ``jobs``, ``metrics`` (name ->
+    ``with_value`` / ``with_reason`` / ``neither``), ``node_expected``,
+    ``node_missing``, ``node_missing_example``, ``cpu_expected`` and
+    ``cpu_with_value``.
+
+  Raises:
+    SectionSkipped: Without a contract, or below
+      ``POWER_METRICS_CONTRACT`` (the metrics do not exist yet).
+
+  Examples:
+    >>> collect_power_metrics(db, 20)  # doctest: +SKIP
+  """
+  if contract is None or contract < POWER_METRICS_CONTRACT:
+    raise SectionSkipped(  # noqa: F821
+      f"contract {contract} below {POWER_METRICS_CONTRACT}"
+    )
+  params = {"contract": contract, "limit": POWER_METRICS_JOB_LIMIT}
+  jobs = db.query(
+    "power_metrics",
+    "power_metrics_jobs",
+    dict(params, min_wh=POWER_MIN_ENERGY_WH, module_reason=POWER_MODULE_REASON),
+  )[0]
+  out: dict[str, Any] = {"contract": contract, "limit": params["limit"]}
+  for key in (
+    "jobs",
+    "node_expected",
+    "node_missing",
+    "cpu_expected",
+    "cpu_with_value",
+  ):
+    out[key] = _int(jobs.get(key)) or 0
+  example = jobs.get("node_missing_example")
+  out["node_missing_example"] = None if example is None else str(example)
+  rows = {
+    r["metric"]: r
+    for r in db.query("power_metrics", "power_metrics_rows", params)
+  }
+  out["metrics"] = {}
+  for name in POWER_METRICS:
+    row = rows.get(name, {})
+    value = _int(row.get("with_value")) or 0
+    reason = _int(row.get("with_reason")) or 0
+    out["metrics"][name] = {
+      "with_value": value,
+      "with_reason": reason,
+      "neither": out["jobs"] - value - reason,
+    }
+  return out
+
+
 def collect_last_exit(archive_dir: str | None) -> dict:
   """Read ``{archive_dir}/.update_metrics_last_exit.json`` (byte-capped).
 
@@ -801,6 +968,9 @@ def collect_db(
       collect_nvidia_gpu_flops_rows,
       db,
       windows["now"],
+    ),
+    "power_metrics": guard(
+      "power_metrics", collect_power_metrics, db, contract
     ),
   }
 

@@ -4,7 +4,8 @@ The smoke harness reads the page-cache identity header from
 ``cache_middleware`` (``fault_layer`` imports it; ``checks/access.py`` still
 keeps a literal), and the SPA ``REQUEST_ID_RE`` in
 ``frontend/src/utils/request-id.ts`` restates the backend
-``request_id_logging`` token rule. These tests fail when one side is renamed
+``request_id_logging`` token rule, and the harness lists the
+``/api/power_efficiency/`` sections it probes. These tests fail when one side is renamed
 or changed without the other.
 """
 
@@ -20,13 +21,13 @@ import pytest
 from hpcperfstats.site.hpcperfstats_site.request_id_logging import (
   sanitize_request_id,
 )
-from hpcperfstats.site.lib.machine import cache_middleware
+from hpcperfstats.site.lib.machine import api_power_efficiency, cache_middleware
 from hpcperfstats.tests.site_smoke_import import CHECKOUT_ROOT, HARNESS_PARENT
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
 from site_smoke import fault_layer
-from site_smoke.checks import access
+from site_smoke.checks import access, api
 
 # isort: on
 
@@ -51,6 +52,11 @@ def test_harness_cache_identity_header_matches_middleware() -> None:
     fault_layer.CACHE_IDENTITY_HEADER is cache_middleware.CACHE_IDENTITY_HEADER
   )
   assert access.CACHE_IDENTITY_HEADER == cache_middleware.CACHE_IDENTITY_HEADER
+
+
+def test_harness_power_efficiency_sections_match_endpoint() -> None:
+  """``API-POWER-EFFICIENCY-SECTIONS`` probes every section, none extra."""
+  assert api.POWER_EFFICIENCY_SECTIONS == api_power_efficiency.SECTIONS
 
 
 def test_fault_layer_import_reads_no_django_settings() -> None:

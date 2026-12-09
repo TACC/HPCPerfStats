@@ -149,6 +149,52 @@ def gpu_rows(now: float, **kw: object) -> dict:
   return sec
 
 
+POWER_METRICS = (
+  "cpu_gflop_per_wh",
+  "gpu_gflop_per_wh",
+  "node_gflop_per_wh",
+  "cpu_energy_wh",
+  "gpu_energy_wh",
+  "gpu_clock_reasons_or",
+  "gpu_thr_sw_power_cap_pct",
+  "gpu_thr_hw_slowdown_pct",
+  "gpu_thr_sw_thermal_pct",
+  "gpu_thr_hw_thermal_pct",
+  "gpu_thr_hw_power_brake_pct",
+  "gpu_pcie_replays",
+  "cpu_flop_peak_pct",
+)
+
+
+def power(jobs: int = 40, neither: dict | None = None, **kw: object) -> dict:
+  """``power_metrics`` facts: ``jobs`` jobs at contract 20, all stored.
+
+  Each metric has a value on 30 jobs and a reason on the rest, minus the
+  ``neither`` count named for it.
+  """
+  neither = neither or {}
+  sec = {
+    "contract": 20,
+    "limit": 500,
+    "jobs": jobs,
+    "metrics": {
+      m: {
+        "with_value": min(30, jobs),
+        "with_reason": max(0, jobs - 30) - neither.get(m, 0),
+        "neither": neither.get(m, 0),
+      }
+      for m in POWER_METRICS
+    },
+    "node_expected": min(30, jobs),
+    "node_missing": 0,
+    "node_missing_example": None,
+    "cpu_expected": min(35, jobs),
+    "cpu_with_value": min(30, jobs),
+  }
+  sec.update(kw)
+  return sec
+
+
 def facts(
   *,
   now: float = HOUR,
@@ -198,6 +244,7 @@ def facts(
       "updated_at": cursor_at,
     },
     "nvidia_gpu_flops_rows": gpu_rows(now),
+    "power_metrics": power(),
     "last_exit": {
       "present": True,
       "mtime": BASE,
@@ -565,6 +612,12 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
       ),
     ),
   ),
+  "METRICS-POWER-METRICS-STORED": (
+    "fail",
+    lambda: later(
+      [], facts_doc=facts(power_metrics=power(neither={"gpu_pcie_replays": 3}))
+    ),
+  ),
   "METRICS-PUB-EF": (
     "fail",
     lambda: ctx([*boot_lines(), census(150, 1, pub_ef_age_s=9000)]),
@@ -693,6 +746,7 @@ def test_skipped_facts_section_is_skipped_with_its_reason():
     "METRICS-DIRTY-STALE",
     "METRICS-BACKFILL-CURSOR",
     "METRICS-PARTIAL-FINAL",
+    "METRICS-POWER-METRICS-STORED",
     "METRICS-LAST-EXIT-RECORD",
   ],
 )
@@ -1404,3 +1458,64 @@ def test_gpu_flops_rows_skipped_section_is_skipped():
   doc = facts(now=2 * HOUR, nvidia_gpu_flops_rows={"skipped": "timeout"})
   f = run("METRICS-GPU-FLOPS-ROWS", later([], facts_doc=doc))
   assert f.severity == "skipped"
+
+
+def _power_finding(**kw: object) -> K.Finding:
+  return run(
+    "METRICS-POWER-METRICS-STORED",
+    later([], facts_doc=facts(power_metrics=power(**kw))),
+  )
+
+
+def test_power_metrics_stored_names_each_missing_metric():
+  f = _power_finding(neither={"gpu_pcie_replays": 3, "cpu_energy_wh": 1})
+  assert f.severity == "fail"
+  assert "cpu_energy_wh missing on 1 job(s)" in f.message
+  assert "gpu_pcie_replays missing on 3 job(s)" in f.message
+
+
+def test_power_metrics_stored_fails_on_a_job_without_node_ratio():
+  """FLOPs and node energy make node_gflop_per_wh a value on every job."""
+  f = _power_finding(node_missing=2, node_missing_example="4711")
+  assert f.severity == "fail"
+  assert "no value on 2 of 30 job(s)" in f.message
+  assert "jid 4711" in f.message
+
+
+def test_power_metrics_stored_fails_when_no_job_has_cpu_energy():
+  f = _power_finding(cpu_with_value=0)
+  assert f.severity == "fail"
+  assert "cpu_energy_wh has no value on any of 35 job(s)" in f.message
+
+
+def test_power_metrics_stored_passes_without_power_data():
+  """Jobs with reasons only (no node energy) are stored, not broken."""
+  sec = power(cpu_expected=0, cpu_with_value=0, node_expected=0)
+  for counts in sec["metrics"].values():
+    counts.update(with_value=0, with_reason=40)
+  f = run(
+    "METRICS-POWER-METRICS-STORED",
+    later([], facts_doc=facts(power_metrics=sec)),
+  )
+  assert f.severity == "info"
+  assert "values: none" in f.message
+
+
+def test_power_metrics_stored_info_reports_value_counts():
+  f = _power_finding()
+  assert f.severity == "info"
+  assert "newest 40 job(s) at contract 20" in f.message
+  assert "node_gflop_per_wh=30" in f.message
+
+
+def test_power_metrics_stored_skipped_without_a_job_at_the_contract():
+  f = _power_finding(jobs=0)
+  assert f.severity == "skipped"
+  assert "no job stamped at contract 20" in f.message
+
+
+def test_power_metrics_stored_skipped_section_is_skipped():
+  doc = facts(power_metrics={"skipped": "contract 19 below 20"})
+  f = run("METRICS-POWER-METRICS-STORED", later([], facts_doc=doc))
+  assert f.severity == "skipped"
+  assert "contract 19 below 20" in f.message

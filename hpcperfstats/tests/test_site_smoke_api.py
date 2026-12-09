@@ -401,3 +401,74 @@ def test_side_effects_with_allow_writes(tmp_path):
 def test_repro_curl_never_inlines_a_key():
   line = api.repro_curl("GET", "https://h/api/home/", "operator")
   assert "$HPCPERFSTATS_API_KEY" in line and TEST_KEY not in line
+
+
+def _power_findings(ctx):
+  findings = list(api.api_power_efficiency_sections(ctx))
+  main = [f for f in findings if f.id == "API-POWER-EFFICIENCY-SECTIONS"]
+  return findings, main
+
+
+def test_power_efficiency_check_registration():
+  chk = registry.REGISTRY["API-POWER-EFFICIENCY-SECTIONS"]
+  assert chk.covers_routes == (api.R_POWER,)
+  assert chk.staff_only and chk.needs_roles == {"operator"}
+  paths = [p.path for p in api.power_efficiency_probes()]
+  assert paths == [
+    f"/api/power_efficiency/?days=7&section={s}"
+    for s in api.POWER_EFFICIENCY_SECTIONS
+  ]
+  assert all(p.expensive for p in api.power_efficiency_probes())
+
+
+@pytest.mark.usefixtures("no_shapes")
+def test_power_efficiency_sections_pass_as_staff(tmp_path):
+  site, ctx = ready_ctx(tmp_path)
+  findings, main = _power_findings(ctx)
+  assert [f.severity for f in findings] == ["info"] * 5
+  sent_sections = [
+    req["query"]["section"][0]
+    for _, req in site.log
+    if req["path"] == "/api/power_efficiency/"
+  ]
+  assert sent_sections == list(api.POWER_EFFICIENCY_SECTIONS)
+  assert all(f.role == "operator" and f.covers == [api.R_POWER] for f in main)
+
+
+@pytest.mark.usefixtures("no_shapes")
+def test_power_efficiency_section_error_fails(tmp_path):
+  site, ctx = ready_ctx(tmp_path)
+  site.bodies[api.R_POWER] = lambda req, sess: (
+    (503, {"error": "Section query failed; retry"})
+    if req["query"]["section"] == ["precision"]
+    else {"ok": True}
+  )
+  _, main = _power_findings(ctx)
+  bad = [f for f in main if f.severity == "fail"]
+  assert len(bad) == 1 and "section=precision" in bad[0].url
+  assert bad[0].fault_layer == "api_error" and bad[0].http_status == 503
+
+
+def test_power_efficiency_body_off_schema_fails(tmp_path):
+  """Real OpenAPI document: a body without the section fields fails."""
+  _, ctx = ready_ctx(tmp_path)
+  _, main = _power_findings(ctx)
+  assert len(main) == 5
+  assert all(f.severity == "fail" for f in main)
+  assert all("shape:" in f.message for f in main)
+
+
+@pytest.mark.usefixtures("no_shapes")
+def test_power_efficiency_slow_section_reports_route_budget(tmp_path):
+  _, ctx = ready_ctx(tmp_path)
+  ctx.budgets = {
+    "record_only": False,
+    "default": {"warn_ms": 1e9, "fail_ms": 2e9},
+    "routes": {api.R_POWER: {"warn_ms": 0, "fail_ms": 1e9}},
+    "views": {},
+  }
+  findings, _ = _power_findings(ctx)
+  budget = [f for f in findings if f.id == "LOAD-BUDGET-ROUTE"]
+  assert len(budget) == 5
+  assert {f.severity for f in budget} == {"warn"}
+  assert all(f.covers == [api.R_POWER] for f in budget)

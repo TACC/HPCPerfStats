@@ -22,6 +22,9 @@ Attributes:
   R_MONITOR (str): Route template of the staff job monitor.
   R_PUB (str): Route template of the public dashboard.
   R_HOST_PLOT (str): Route template of the host plot.
+  POWER_BUCKET_SECTION (str): ``api/power_efficiency/`` section whose day
+    rows C15 reads (the cheapest section with per-bucket job counts and
+    node-hours).
   CACHED_ROUTES (frozenset[str]): Routes wrapped in ``dynamic_cache_page``.
   ROW_FIELDS (tuple[str, ...]): Job fields compared between list and
     detail (C6).
@@ -33,7 +36,10 @@ Attributes:
   BUDGET_RESERVE (float): Share of the request cap left for later checks;
     fan-out loops stop once fewer requests remain.
   HOST_WINDOW_MAX (timedelta): Longest host plot window (api.py limit).
-  NODE_HOURS_TOL (float): Absolute tolerance of the C5 node-hour sum.
+  NODE_HOURS_TOL (float): Absolute tolerance of the C5 node-hour sum and
+    the C15 floor.
+  POWER_NODE_HOURS_REL_TOL (float): Relative C15 node-hour tolerance (float
+    summation order on large days); the larger of the two applies.
   _MEMO (weakref.WeakKeyDictionary): Per-run cache of API results.
 """
 
@@ -46,6 +52,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from site_smoke.checks.api import POWER_EFFICIENCY_DAYS, R_POWER
 from site_smoke.fault_layer import (
   UNOBSERVED,
   ApiError,
@@ -73,6 +80,7 @@ R_PLOTS = "api/jobs/<str:pk>/plots/"
 R_MONITOR = "api/job_monitor/"
 R_PUB = "api/pub/cluster-dashboard/"
 R_HOST_PLOT = "api/host_plot/"
+POWER_BUCKET_SECTION = "machine_use"
 CACHED_ROUTES = frozenset(
   {R_HOME, R_JOBS, R_HIST, R_BATCH, R_TYPE, R_HOST_PLOT, R_MONITOR}
 )
@@ -110,6 +118,7 @@ PLOT_POLL_WAIT_MAX_S = 5.0
 BUDGET_RESERVE = 0.5
 HOST_WINDOW_MAX = timedelta(days=7)
 NODE_HOURS_TOL = 0.01
+POWER_NODE_HOURS_REL_TOL = 1e-6
 _MEMO: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -918,6 +927,93 @@ def c14_host_plot(
       severity="warn",
     )
   return None
+
+
+def c15_closed_bucket(body: Any) -> dict | None:
+  """C15: return the oldest full day bucket of a power_efficiency section.
+
+  The first and last buckets of a window are clipped (``partial``); every
+  other one is a whole site-local day that ended before the window end, so
+  jobs still running or ingested during the run touch it least.
+
+  Args:
+    body (Any): Section JSON (``bucket``, ``rows``).
+
+  Returns:
+    dict | None: The row, or None when the section is not bucketed by day
+    or has no full bucket.
+
+  Examples:
+    >>> c15_closed_bucket(
+    ...   {
+    ...     "bucket": "day",
+    ...     "rows": [
+    ...       {"label": "2026-12-01", "partial": True},
+    ...       {"label": "2026-12-02", "partial": False},
+    ...     ],
+    ...   }
+    ... )["label"]
+    '2026-12-02'
+    >>> c15_closed_bucket({"bucket": "week", "rows": []}) is None
+    True
+  """
+  if not isinstance(body, dict) or body.get("bucket") != "day":
+    return None
+  return next(
+    (
+      row
+      for row in body.get("rows") or []
+      if isinstance(row, dict) and row.get("partial") is False
+    ),
+    None,
+  )
+
+
+def c15_power_bucket(
+  label: str, db: Mapping[str, Any], row: Mapping[str, Any]
+) -> Finding | None:
+  """C15: a power_efficiency day's jobs and node-hours equal the DB's.
+
+  The job count must match exactly; node-hours within the larger of
+  ``NODE_HOURS_TOL`` and ``POWER_NODE_HOURS_REL_TOL`` x the DB value (the
+  API rounds to 4 decimals). A DB at or above the API on both values is a
+  ``warn``: a long job that ended before the API answered but was ingested
+  after it adds to the DB only. The API above the DB on either value is a
+  ``fail``.
+
+  Args:
+    label (str): Bucket label (``YYYY-MM-DD``).
+    db (Mapping[str, Any]): ``TruthDB.power_day_bucket`` result.
+    row (Mapping[str, Any]): API bucket row (``jobs``, ``node_hours``).
+
+  Returns:
+    Finding | None: ``C15`` warn or fail, or None when they agree.
+
+  Examples:
+    >>> db = {"jobs": 3, "node_hours": 12.0}
+    >>> c15_power_bucket("d", db, {"jobs": 3, "node_hours": 12.004}) is None
+    True
+    >>> c15_power_bucket("d", db, {"jobs": 4, "node_hours": 12.0}).severity
+    'fail'
+    >>> c15_power_bucket("d", db, {"jobs": 2, "node_hours": 9.0}).severity
+    'warn'
+  """
+  db_jobs, db_nh = int(db["jobs"]), float(db["node_hours"])
+  api_jobs, api_nh = row.get("jobs"), row.get("node_hours")
+  tol = max(NODE_HOURS_TOL, POWER_NODE_HOURS_REL_TOL * abs(db_nh))
+  numeric = isinstance(api_jobs, int) and isinstance(api_nh, int | float)
+  if numeric and api_jobs == db_jobs and abs(api_nh - db_nh) <= tol:
+    return None
+  db_ahead = numeric and api_jobs <= db_jobs and api_nh - db_nh <= tol
+  cause = "; likely late ingest of a long job" if db_ahead else ""
+  return mismatch(
+    "C15",
+    f"power_efficiency {label}: jobs / node-hours differ from the DB "
+    f"(node-hour tolerance {tol:g}){cause}",
+    db={"jobs": db_jobs, "node_hours": round(db_nh, 4)},
+    api={"jobs": api_jobs, "node_hours": api_nh},
+    severity="warn" if db_ahead else "fail",
+  )
 
 
 def t2_years(
@@ -2224,4 +2320,58 @@ def check_t4(ctx: RunContext) -> list[Finding]:
     queries,
     lambda q: ctx.truth.drill_host(newest["host"], lo, hi, q),
   )
+  return run.done()
+
+
+@check(
+  "C15",
+  layer="data",
+  why_live="cross-layer",
+  needs_roles=("operator",),
+  covers_routes=(R_POWER,),
+  order=65,
+)
+def check_c15(ctx: RunContext) -> list[Finding]:
+  """C15: one closed power_efficiency day equals a DB recomputation.
+
+  Reads the ``POWER_BUCKET_SECTION`` section over the last
+  ``POWER_EFFICIENCY_DAYS`` days, takes its oldest full day bucket and
+  recounts that site-local day's jobs and prorated node-hours from
+  ``job_data`` with SQL of its own (``C15_POWER_DAY_BUCKET``), capped at
+  the response's ``window_end`` so jobs that ended after the API computed
+  (or cached) its answer do not count.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: A mismatch or a summary, or one skip.
+
+  Examples:
+    >>> check_c15(ctx)  # doctest: +SKIP
+  """
+  run = _Run(ctx, "C15")
+  result = run.api(
+    R_POWER,
+    "/" + R_POWER,
+    {"section": POWER_BUCKET_SECTION, "days": str(POWER_EFFICIENCY_DAYS)},
+    expensive=True,
+  )
+  if result.error is not None:
+    run.read_failed(f"power_efficiency {POWER_BUCKET_SECTION} failed", result)
+    return run.done()
+  row = c15_closed_bucket(result.data)
+  cap = _parse_instant(result.data.get("window_end"))
+  if row is None or not isinstance(cap, datetime):
+    run.skip("power_efficiency answer has no full day bucket or window_end")
+    return run.done()
+  queries: list[dict] = []
+  try:
+    db = ctx.truth.power_day_bucket(
+      date.fromisoformat(row["label"]), cap, queries
+    )
+  except TruthError as exc:
+    run.skip(str(exc), queries)
+    return run.done()
+  run.report(c15_power_bucket(row["label"], db, row), result, queries)
   return run.done()

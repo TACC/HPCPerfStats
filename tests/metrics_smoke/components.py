@@ -375,7 +375,7 @@ REGISTRY: tuple[Component, ...] = (
     "step",
     _m("FRESH-COVERAGE"),
     f"{NA_PREFIX}persist runs on the compute thread; step:compute",
-    _m("FRESH-COVERAGE"),
+    _m("FRESH-COVERAGE", "POWER-METRICS-STORED"),
   ),
   _c(
     "step:prewarm-artifacts",

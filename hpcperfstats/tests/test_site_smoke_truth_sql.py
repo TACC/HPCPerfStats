@@ -2,8 +2,8 @@
 
 Compose only (``HPCPERFSTATS_COMPOSE_NETWORK=1``, run through
 ``tests/run_db_pytest_workflow.sh``): seeds a few rows through the ORM, then
-runs the T, sampler, drill-down, access, Q1-Q4 and Performance rank
-templates through a
+runs the T, sampler, drill-down, access, C15 power day bucket, Q1-Q4 and
+Performance rank templates through a
 read-only smoke session within the statement timeout and checks their
 answers, including site time zone day boundaries.
 """
@@ -102,6 +102,16 @@ def seeded():
     metrics_distinct_time_count=60,
   )
   job("1003", noon_utc + timedelta(minutes=1), state="FAILED")
+  # Runs 23:00-02:00 Chicago (CDT) across the 2025-10-15 midnight.
+  job(
+    "3001",
+    datetime(2025, 10, 15, 7, 0, tzinfo=UTC),
+    start_time=datetime(2025, 10, 15, 4, 0, tzinfo=UTC),
+    username="carol",
+    account="C",
+    queue="long",
+    node_hrs=3.0,
+  )
   job(
     "2001",
     now - timedelta(hours=5),
@@ -204,6 +214,21 @@ def test_every_template_runs_read_only_within_timeout(
   assert truth.drill_facet("account", "B", rec) == 1
   assert truth.drill_facet("queue", "normal", rec) == 4
   assert truth.drill_pub_period("2026-11", rec)[0]["rebuild_required"] is False
+
+  # node_hrs is weighted by the share of the run inside the local day.
+  late = seeded["now"]
+  assert truth.power_day_bucket(date(2025, 10, 15), late, rec) == {
+    "jobs": 1,
+    "node_hours": pytest.approx(2.0),
+  }
+  assert truth.power_day_bucket(date(2025, 10, 14), late, rec) == {
+    "jobs": 1,
+    "node_hours": pytest.approx(1.0),
+  }
+  assert truth.power_day_bucket(fri, late, rec)["jobs"] == 1
+  assert truth.power_day_bucket(sat, late, rec)["jobs"] == 2
+  cap = datetime(2025, 11, 29, 18, 0, 30, tzinfo=UTC)
+  assert truth.power_day_bucket(sat, cap, rec)["jobs"] == 1
 
   _now, values = quality.compute_quality(truth, rec)
   assert 55 <= values["Q1"].value <= 65

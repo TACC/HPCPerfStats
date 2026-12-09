@@ -242,17 +242,17 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_preflight.py`: Own host, public path and proxy fallback, OAuth callback, commit
 - `test_site_smoke_auth.py`: Role jars, non-staff mint order, `--remint`, session expiry; holds the `FakeSite` auth emulation the other auth-layer modules use
 - `test_site_smoke_checks_misc.py`: `AUTH-*` checks, anonymous matrix, proxy mapping, profiles
-- `test_site_smoke_api.py`: API role expectations, OpenAPI shapes, edge statuses
+- `test_site_smoke_api.py`: API role expectations, OpenAPI shapes, edge statuses, `API-POWER-EFFICIENCY-SECTIONS` (every section, shape, route budget)
 - `test_site_smoke_cache_cross_role.py`: `CACHE-CROSS-ROLE` nonce URL, request order, `Vary` identity detection
 - `test_site_smoke_access_scope.py`: `ACCESS-OBJECT-SCOPE` and `ACCESS-STAFF-403`
 - `test_site_smoke_edge.py`: Header, cookie, TLS, robots and SPA asset predicates, `/healthz` hidden
 - `test_site_smoke_browser.py`: Browser and a11y predicates, plus headless Chromium against fixtures under an enforced CSP
 - `test_site_smoke_sampler.py`: Seed determinism, ranges, page picks, empty data
-- `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers
+- `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers, including the `C15` Power Usage day bucket against the database
 - `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
-- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps
+- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps
 - `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
-- `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
+- `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, `C15` power day bucket, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
 - `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)
 - `test_run_site_smoke_wrapper.py`: `tests/run_site_smoke.sh` with stubbed podman tools: refusals, flock, image rebuild on label mismatch, secrets on stdin only, minted key 0600, SELinux bind option, log merge, timeout, exit code
 - `test_compose_site_smoke_profile.py`: `site_smoke` only under profile `smoke`, no ports, `depends_on` or `build`, read-only harness and key dir, Dockerfile `FROM` the `WEB_IMAGE` arg

@@ -55,7 +55,9 @@ DB_SECTIONS = (
   "artifacts",
   "backfill_cursor",
   "nvidia_gpu_flops_rows",
+  "power_metrics",
 )
+POWER_TEMPLATES = ("power_metrics_jobs", "power_metrics_rows")
 
 
 def _bundle_source() -> str:
@@ -126,6 +128,20 @@ def _rows() -> dict[str, list[dict]]:
         "examples": None,
       }
     ],
+    "power_metrics_jobs": [
+      {
+        "jobs": 40,
+        "node_expected": 30,
+        "node_missing": 0,
+        "node_missing_example": None,
+        "cpu_expected": 35,
+        "cpu_with_value": 33,
+      }
+    ],
+    "power_metrics_rows": [
+      {"metric": "node_gflop_per_wh", "with_value": 30, "with_reason": 10},
+      {"metric": "cpu_energy_wh", "with_value": 33, "with_reason": 7},
+    ],
   }
 
 
@@ -151,7 +167,7 @@ def _document(
   *,
   rows: dict[str, list[dict]] | None = None,
   raises: dict[str, Exception] | None = None,
-  contract: int | None = 19,
+  contract: int | None = 20,
   reason: str | None = "Metrics computation failed repeatedly",
   gate_reason: str | None = GATE_REASON,
   quiescence: float | None = 7.0,
@@ -202,9 +218,12 @@ def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
     "artifacts",
     "backfill_cursor",
     "nvidia_gpu_flops_rows",
+    "power_metrics_jobs",
+    "power_metrics_rows",
   ]
   assert doc["nvidia_gpu_flops_rows"]["devices"] == 32
   assert doc["nvidia_gpu_flops_rows"]["examples"] == []
+  assert doc["power_metrics"]["jobs"] == 40
   assert len(session.executed) == len(ns["TEMPLATES"])
 
 
@@ -214,7 +233,7 @@ def test_template_params_carry_windows_contract_cap_and_marker(ns) -> None:
   windows = ns["compute_windows"](NOW, TODAY, 7.0)
   floor = ns["MIN_RUNTIME_S"]
   assert params["fresh_coverage"] == {
-    "contract": 19,
+    "contract": 20,
     "start": windows["coverage_start"],
     "end": windows["coverage_end"],
     "min_runtime": floor,
@@ -361,7 +380,7 @@ def _window_db() -> sqlite3.Connection:
 
 def _run_on_window_db(ns, name: str, gate_reason: str | None) -> dict:
   """Run one template on ``_window_db`` with the collector's own params."""
-  _doc, session = _document(ns, gate_reason=gate_reason)
+  _doc, session = _document(ns, contract=19, gate_reason=gate_reason)
   params = {
     k: v.isoformat() if isinstance(v, datetime) else v
     for k, v in _params_of(session)[name].items()
@@ -732,3 +751,167 @@ def test_gpu_flops_rows_events_are_both_emitted_per_device_sample() -> None:
   body = body.split("\n}\n", 1)[0]
   assert 'stats_set(stats, "gpu_util"' in body
   assert 'stats_set(stats, "gpu_flops_rate"' in body
+
+
+def test_power_metrics_section_at_the_power_contract(ns) -> None:
+  """Contract 20 runs both templates; absent metrics count as neither."""
+  doc, session = _document(ns)
+  jsonschema.validate(doc, SCHEMA)
+  sec = doc["power_metrics"]
+  assert sec["jobs"] == 40
+  assert sec["node_expected"] == 30
+  assert sec["metrics"]["node_gflop_per_wh"] == {
+    "with_value": 30,
+    "with_reason": 10,
+    "neither": 0,
+  }
+  assert sec["metrics"]["gpu_pcie_replays"] == {
+    "with_value": 0,
+    "with_reason": 0,
+    "neither": 40,
+  }
+  assert set(sec["metrics"]) == set(ns["POWER_METRICS"])
+  params = _params_of(session)
+  assert params["power_metrics_rows"] == {
+    "contract": 20,
+    "limit": ns["POWER_METRICS_JOB_LIMIT"],
+  }
+  jobs = params["power_metrics_jobs"]
+  assert jobs["min_wh"] == ns["POWER_MIN_ENERGY_WH"]
+  assert jobs["module_reason"] == ns["POWER_MODULE_REASON"]
+
+
+@pytest.mark.parametrize("contract", [None, 19])
+def test_power_metrics_skipped_below_the_power_contract(ns, contract) -> None:
+  """Before contract 20 the metrics do not exist; nothing is queried."""
+  doc, session = _document(ns, contract=contract)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["power_metrics"] == {"skipped": f"contract {contract} below 20"}
+  assert not {q["template"] for q in session.executed} & set(POWER_TEMPLATES)
+
+
+def test_power_metrics_mirror_the_metrics_catalog(ns) -> None:
+  """The mirrored names and markers are the deployed code's."""
+  from hpcperfstats.analysis.metrics.lib import metrics
+
+  assert ns["POWER_METRICS"] == metrics._POWER_EFFICIENCY_METRICS
+  assert ns["POWER_MIN_ENERGY_WH"] == metrics.MIN_ENERGY_WH_FOR_RATIO
+  assert ns["POWER_MODULE_REASON"] == metrics.MODULE_POWER_NOT_SEPARABLE_MSG
+  assert ns["POWER_METRICS_CONTRACT"] <= metrics.METRICS_CONTRACT_VERSION
+  catalog = {e["metric"] for e in metrics.job_metrics_catalog_entries()}
+  assert {"avg_flops", "job_cpu_gpu_watt_hours"} <= catalog
+  assert set(ns["POWER_METRICS"]) <= catalog
+
+
+def _power_db() -> sqlite3.Connection:
+  """``job_data`` / ``metrics_data`` with one job of each power shape.
+
+  At contract 20: ``ok`` (FLOPs, 50 Wh, every power metric a value),
+  ``lost`` (FLOPs and 50 Wh but no ``node_gflop_per_wh`` row and no
+  ``cpu_energy_wh`` row), ``module`` (GH200 module power: the CPU energy
+  is the module-power reason), ``low`` (FLOPs, 0.5 Wh: the ratio is the
+  below-1-Wh reason) and ``blank`` (a ``cpu_energy_wh`` row with neither
+  a value nor a reason). ``old`` is at contract 19 and never read.
+  """
+  con = sqlite3.connect(":memory:")
+  con.executescript(
+    "CREATE TABLE job_data (jid TEXT, end_time TEXT, metrics_version"
+    " INTEGER);"
+    "CREATE TABLE metrics_data (jid TEXT, metric TEXT, value REAL,"
+    " no_data_reason TEXT);"
+  )
+  module = "module power: CPU/GPU energy not separable"
+  low = "device energy below 1 Wh: no FLOP per Wh ratio"
+  rows = {
+    "ok": {"avg_flops": 9.0, "job_cpu_gpu_watt_hours": 50.0},
+    "lost": {"avg_flops": 9.0, "job_cpu_gpu_watt_hours": 50.0},
+    "module": {"avg_flops": 9.0, "job_cpu_gpu_watt_hours": 50.0},
+    "low": {"avg_flops": 9.0, "job_cpu_gpu_watt_hours": 0.5},
+    "blank": {"avg_flops": None, "job_cpu_gpu_watt_hours": None},
+    "old": {"avg_flops": 9.0, "job_cpu_gpu_watt_hours": 50.0},
+  }
+  for n, (jid, base) in enumerate(rows.items()):
+    version = 19 if jid == "old" else 20
+    con.execute(
+      "INSERT INTO job_data VALUES (?, ?, ?)",
+      (jid, f"2026-12-05T{n:02d}:00:00", version),
+    )
+    for metric, value in base.items():
+      reason = None if value is not None else "No usable telemetry"
+      con.execute(
+        "INSERT INTO metrics_data VALUES (?, ?, ?, ?)",
+        (jid, metric, value, reason),
+      )
+  values = {
+    "ok": {"node_gflop_per_wh": (1.0, None), "cpu_energy_wh": (40.0, None)},
+    "lost": {},
+    "module": {
+      "node_gflop_per_wh": (2.0, None),
+      "cpu_energy_wh": (None, module),
+    },
+    "low": {"node_gflop_per_wh": (None, low), "cpu_energy_wh": (0.4, None)},
+    "blank": {
+      "node_gflop_per_wh": (None, "x"),
+      "cpu_energy_wh": (None, ""),
+    },
+    "old": {},
+  }
+  for jid, metrics in values.items():
+    for metric, (value, reason) in metrics.items():
+      con.execute(
+        "INSERT INTO metrics_data VALUES (?, ?, ?, ?)",
+        (jid, metric, value, reason),
+      )
+  return con
+
+
+def _run_power(ns, name: str) -> list[dict]:
+  """Run one power template on ``_power_db`` with the collector params."""
+  _doc, session = _document(ns)
+  sql = re.sub(r"%\((\w+)\)s", r":\1", ns["TEMPLATES"][name][0])
+  con = _power_db()
+  con.row_factory = sqlite3.Row
+  rows = con.execute(sql, _params_of(session)[name]).fetchall()
+  return [dict(r) for r in rows]
+
+
+def test_power_metrics_jobs_sql_grades_each_job_shape(ns) -> None:
+  """Only ``lost`` has FLOPs and node energy but no node ratio value."""
+  (row,) = _run_power(ns, "power_metrics_jobs")
+  assert row == {
+    "jobs": 5,
+    "node_expected": 3,
+    "node_missing": 1,
+    "node_missing_example": "lost",
+    "cpu_expected": 3,
+    "cpu_with_value": 2,
+  }
+
+
+def test_power_metrics_rows_sql_splits_value_reason_and_neither(ns) -> None:
+  """An empty reason is neither; a missing row is not counted at all."""
+  rows = {r["metric"]: r for r in _run_power(ns, "power_metrics_rows")}
+  assert rows["node_gflop_per_wh"] == {
+    "metric": "node_gflop_per_wh",
+    "with_value": 2,
+    "with_reason": 2,
+  }
+  assert rows["cpu_energy_wh"] == {
+    "metric": "cpu_energy_wh",
+    "with_value": 2,
+    "with_reason": 1,
+  }
+
+
+def test_power_metrics_sql_reads_the_newest_jobs_on_the_version_index(
+  ns,
+) -> None:
+  """Equality on metrics_version, end_time descending, capped."""
+  for name in POWER_TEMPLATES:
+    sql, index = ns["TEMPLATES"][name]
+    assert (
+      "(SELECT jid FROM job_data WHERE metrics_version = %(contract)s"
+      " ORDER BY end_time DESC LIMIT %(limit)s) AS r" in sql
+    )
+    assert index.startswith("job_data_metrics_version_idx")
+    assert sql.count("FROM job_data") == 1

@@ -8,7 +8,7 @@
     "schema_version", "collected_at", "collector_pid", "archive_dir",
     "config", "windows", "fresh_coverage", "backfill", "failed_final",
     "partial_final", "artifacts", "backfill_cursor", "nvidia_gpu_flops_rows",
-    "last_exit", "queries", "errors"
+    "power_metrics", "last_exit", "queries", "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -177,6 +177,40 @@
             "short": {"$ref": "#/$defs/count", "description": "devices with gpu_flops_rate rows but fewer than gpu_util rows (samples lost at ingest)"},
             "missing_rows": {"$ref": "#/$defs/count", "description": "gpu_util rows minus gpu_flops_rate rows summed over the short devices"},
             "examples": {"type": "array", "items": {"type": "string"}, "description": "'<host> <dev>' of the shortest devices, at most GPU_FLOPS_EXAMPLES"}
+          }
+        }
+      ]
+    },
+    "power_metrics": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["contract", "limit", "jobs", "metrics", "node_expected", "node_missing", "node_missing_example", "cpu_expected", "cpu_with_value"],
+          "additionalProperties": false,
+          "properties": {
+            "contract": {"type": "integer", "description": "METRICS_CONTRACT_VERSION the jobs are stamped at"},
+            "limit": {"$ref": "#/$defs/count", "description": "POWER_METRICS_JOB_LIMIT: newest jobs (end_time) at the contract read"},
+            "jobs": {"$ref": "#/$defs/count", "description": "jobs read (at most limit)"},
+            "metrics": {
+              "type": "object",
+              "description": "POWER_METRICS name to the jobs whose row carries a value, a no_data_reason, or neither (no row, or NULL value and empty reason)",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["with_value", "with_reason", "neither"],
+                "additionalProperties": false,
+                "properties": {
+                  "with_value": {"$ref": "#/$defs/count"},
+                  "with_reason": {"$ref": "#/$defs/count"},
+                  "neither": {"type": "integer", "description": "jobs minus with_value minus with_reason"}
+                }
+              }
+            },
+            "node_expected": {"$ref": "#/$defs/count", "description": "jobs with an avg_flops value and job_cpu_gpu_watt_hours >= POWER_MIN_ENERGY_WH, so node_gflop_per_wh must be a value"},
+            "node_missing": {"$ref": "#/$defs/count", "description": "node_expected jobs without a node_gflop_per_wh value"},
+            "node_missing_example": {"type": ["string", "null"], "description": "smallest jid of the node_missing jobs"},
+            "cpu_expected": {"$ref": "#/$defs/count", "description": "jobs with a job_cpu_gpu_watt_hours value whose cpu_energy_wh is not the module-power reason"},
+            "cpu_with_value": {"$ref": "#/$defs/count", "description": "jobs with a cpu_energy_wh value"}
           }
         }
       ]

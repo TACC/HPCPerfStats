@@ -25,6 +25,11 @@ Attributes:
     not contain.
   CLIENT_ERROR_REPORT (dict): Well-formed ``/api/client-error/`` body.
   MISSING_JID (str): Job id that cannot exist.
+  R_POWER (str): Route template of the staff Power Usage and Efficiency
+    of Computation endpoint.
+  POWER_EFFICIENCY_SECTIONS (tuple[str, ...]): Every ``section`` value
+    ``api_power_efficiency.SECTIONS`` accepts (parity test).
+  POWER_EFFICIENCY_DAYS (int): ``days`` window of the section probes.
   PLACEHOLDER (Target): Stand-in job for paths whose answer does not depend
     on the job (anonymous 401s).
   _CTX_CACHE (weakref.WeakKeyDictionary): Per-run memo (sampled target,
@@ -46,7 +51,7 @@ from site_smoke import auth, helpers
 from site_smoke.client import SmokeResponse
 from site_smoke.config import RunContext
 from site_smoke.finding import BODY_EXCERPT_MAX, Finding, log_window_around
-from site_smoke.policy import apply_flake_policy
+from site_smoke.policy import apply_flake_policy, budget_finding
 from site_smoke.registry import check
 
 ROUTE_ACCESS = {
@@ -115,6 +120,15 @@ CLIENT_ERROR_REPORT = {
   "request_id": None,
 }
 MISSING_JID = "site-smoke-missing-job"
+R_POWER = "api/power_efficiency/"
+POWER_EFFICIENCY_SECTIONS = (
+  "summary",
+  "energy_efficiency",
+  "machine_use",
+  "precision",
+  "indicators",
+)
+POWER_EFFICIENCY_DAYS = 7
 _CTX_CACHE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -1150,6 +1164,72 @@ def api_staff_matrix(ctx: RunContext) -> Iterator[Finding]:
   yield from signed_in_matrix(
     ctx, "API-STAFF-MATRIX", "operator", frozenset({"public", "auth", "staff"})
   )
+
+
+def power_efficiency_probes() -> list[Probe]:
+  """Build one staff GET per ``/api/power_efficiency/`` section.
+
+  Returns:
+    list[Probe]: ``POWER_EFFICIENCY_SECTIONS`` over the last
+    ``POWER_EFFICIENCY_DAYS`` days, each expecting 200 under the
+    expensive-read throttle.
+
+  Examples:
+    >>> power_efficiency_probes()[1].path
+    '/api/power_efficiency/?days=7&section=energy_efficiency'
+  """
+  return [
+    Probe(
+      R_POWER,
+      "GET",
+      f"/{R_POWER}?days={POWER_EFFICIENCY_DAYS}&section={section}",
+      frozenset({200}),
+      expensive=True,
+    )
+    for section in POWER_EFFICIENCY_SECTIONS
+  ]
+
+
+@check(
+  "API-POWER-EFFICIENCY-SECTIONS",
+  layer="api",
+  why_live="real-data",
+  needs_roles=("operator",),
+  staff_only=True,
+  covers_routes=(R_POWER,),
+  order=33,
+)
+def api_power_efficiency_sections(ctx: RunContext) -> Iterator[Finding]:
+  """Every Power Usage and Efficiency section as staff: 200, shape, budget.
+
+  Each section body is validated against the deployed OpenAPI schema; a
+  response slower than the ``api/power_efficiency/`` budget adds
+  ``LOAD-BUDGET-ROUTE``.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Yields:
+    Finding: One verdict per section plus budget findings.
+
+  Examples:
+    >>> list(api_power_efficiency_sections(ctx))  # doctest: +SKIP
+  """
+  check_id = "API-POWER-EFFICIENCY-SECTIONS"
+  probes = power_efficiency_probes()
+  for finding in run_matrix(ctx, check_id, "operator", probes):
+    yield finding
+    if finding.id == check_id and finding.timing_ms is not None:
+      budget = budget_finding(
+        ctx.budgets,
+        "routes",
+        R_POWER,
+        finding.timing_ms,
+        url=finding.url,
+        role="operator",
+      )
+      if budget is not None:
+        yield budget
 
 
 @check(

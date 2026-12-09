@@ -9,6 +9,7 @@ Those runs are non-interactive, so they need the stored non-staff test key; see 
 
 The test runs in a one-shot `site_smoke` container built from the running `web` image plus Playwright and Chromium.
 It signs in as the real roles, walks every API route and SPA view, compares what the site shows with the database, and checks the nginx edge.
+With the operator key it also reads every section of the staff Power Usage and Efficiency of Computation page against the OpenAPI schema (`API-POWER-EFFICIENCY-SECTIONS`) and recounts the jobs and prorated node-hours of the oldest full day in that page's 7-day window from the database (`C15`).
 Every finding carries a `why_live` reason (`edge`, `real-auth`, `real-data`, `deploy-skew`, `cross-layer`, `browser-runtime` or `data-quality`): checks a unit test can cover live in the unit suite instead.
 
 ## Prerequisites

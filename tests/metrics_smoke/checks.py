@@ -2215,6 +2215,72 @@ def check_gpu_flops_rows(ctx: TierContext) -> list[Finding]:
   ]
 
 
+def check_power_metrics_stored(ctx: TierContext) -> list[Finding]:
+  """``METRICS-POWER-METRICS-STORED``: contract-20 power metrics persist.
+
+  The facts read the newest jobs stamped at the deployed contract. Every
+  persist (compute, gate failure, failed_final) writes a value or a
+  ``no_data_reason`` for each power metric, and ``node_gflop_per_wh`` is a
+  value whenever ``avg_flops`` and at least ``POWER_MIN_ENERGY_WH`` of
+  ``job_cpu_gpu_watt_hours`` are (same node energy). ``cpu_energy_wh``
+  may lack a value per job (module power, a host with one CPU sample),
+  but not on every job with node energy.
+
+  Args:
+    ctx (TierContext): Tier inputs (facts ``power_metrics``).
+
+  Returns:
+    list[Finding]: Fail when a job lacks a power metric row, a job with
+    FLOPs and node energy has no ``node_gflop_per_wh`` value, or no job
+    with node energy has a ``cpu_energy_wh`` value; skipped without a job
+    at the contract; info with the counts otherwise.
+  """
+  cid = "METRICS-POWER-METRICS-STORED"
+  sec = section(ctx.facts, "power_metrics")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "power_metrics"))]
+  jobs = sec["jobs"]
+  if not jobs:
+    return [
+      finding(cid, "skipped", f"no job stamped at contract {sec['contract']}")
+    ]
+  metrics = sec["metrics"]
+  lost = {m: c["neither"] for m, c in metrics.items() if c["neither"]}
+  problems = [f"{m} missing on {n} job(s)" for m, n in sorted(lost.items())]
+  if sec["node_missing"]:
+    problems.append(
+      f"node_gflop_per_wh has no value on {sec['node_missing']} of"
+      f" {sec['node_expected']} job(s) with avg_flops and node energy"
+      f" (e.g. jid {sec['node_missing_example']})"
+    )
+  if sec["cpu_expected"] and not sec["cpu_with_value"]:
+    problems.append(
+      f"cpu_energy_wh has no value on any of {sec['cpu_expected']} job(s)"
+      " with node energy"
+    )
+  scope = f"newest {jobs} job(s) at contract {sec['contract']}"
+  if problems:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"{scope}: {'; '.join(problems)}",
+        actual=sec,
+        expected="a value or a no_data_reason per power metric and job",
+      )
+    ]
+  values = ", ".join(
+    f"{m}={c['with_value']}" for m, c in metrics.items() if c["with_value"]
+  )
+  return [
+    finding(
+      cid,
+      "info",
+      f"{scope}: every power metric stored; values: {values or 'none'}",
+    )
+  ]
+
+
 def check_dirty_stale(ctx: TierContext) -> list[Finding]:
   """``METRICS-DIRTY-STALE``: late-data stamps are consumed.
 
@@ -2635,6 +2701,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("METRICS-PARTIAL-FINAL", ("t2",), check_partial_final),
     CheckSpec("METRICS-DIRTY-STALE", T12, check_dirty_stale),
     CheckSpec("METRICS-GPU-FLOPS-ROWS", T12, check_gpu_flops_rows),
+    CheckSpec("METRICS-POWER-METRICS-STORED", T12, check_power_metrics_stored),
     CheckSpec("METRICS-PUB-EF", TIERS, check_pub_ef),
     CheckSpec("METRICS-PUB-EF-DEGRADED", TIERS, check_pub_ef_degraded),
     CheckSpec("METRICS-ROLLOVER", ("t2",), check_rollover),

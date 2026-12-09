@@ -68,6 +68,7 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
   cap = ns["BACKFILL_COUNT_CAP"]
   floor = {"min_runtime": ns["MIN_RUNTIME_S"]}
   gate = {"gate_reason": "x"}
+  power = {"contract": 20, "limit": ns["POWER_METRICS_JOB_LIMIT"]}
   return {
     "fresh_coverage": {"contract": 19, **window, **floor, **gate},
     "backfill_null": {"cap": cap, **floor},
@@ -83,6 +84,12 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
     "artifacts": {**window, **floor, **gate},
     "backfill_cursor": {"key": ns["SCHEDULER_CURSOR_KEY"]},
     "nvidia_gpu_flops_rows": _gpu_window(ns, now),
+    "power_metrics_rows": power,
+    "power_metrics_jobs": {
+      **power,
+      "min_wh": ns["POWER_MIN_ENERGY_WH"],
+      "module_reason": ns["POWER_MODULE_REASON"],
+    },
   }
 
 

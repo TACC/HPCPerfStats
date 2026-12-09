@@ -29,6 +29,7 @@ CHECK_IDS = {
   "C11",
   "C13",
   "C14",
+  "C15",
   "T1",
   "T2",
   "T3",
@@ -241,6 +242,13 @@ class FakeTruth:
   def newest_host_data(self, record=None):
     self._rec(record, "T4_NEWEST_HOST_DATA")
 
+  def power_day_bucket(self, day, cap, record=None):
+    self._rec(record, "C15_POWER_DAY_BUCKET")
+    self.power_args = (day, cap)
+    if self.fail:
+      raise TruthError("C15_POWER_DAY_BUCKET", "canceled", timeout=True)
+    return {"jobs": 3, "node_hours": 12.5}
+
 
 def _ctx(tmp_path, replies, **overrides):
   """Context with scripted HTTP replies, FakeTruth and one sampled day."""
@@ -396,3 +404,140 @@ def test_no_smoke_tier_check_runs_a_whole_table_template() -> None:
   checks = registry.load_all_checks()
   assert "smoke" not in checks["T2"].tiers
   assert "smoke" in checks["T1"].tiers
+
+
+def test_c15_closed_bucket_is_oldest_full_day() -> None:
+  rows = [
+    {"label": "2026-12-01", "partial": True},
+    {"label": "2026-12-02", "partial": False},
+    {"label": "2026-12-03", "partial": False},
+    {"label": "2026-12-08", "partial": True},
+  ]
+  assert cons.c15_closed_bucket({"bucket": "day", "rows": rows}) == rows[1]
+  assert cons.c15_closed_bucket({"bucket": "day", "rows": rows[:1]}) is None
+  assert cons.c15_closed_bucket({"bucket": "week", "rows": rows}) is None
+  assert cons.c15_closed_bucket(None) is None
+
+
+def test_c15_power_bucket_agrees_within_tolerance() -> None:
+  db = {"jobs": 3, "node_hours": 12.5}
+  assert cons.c15_power_bucket("d", db, {"jobs": 3, "node_hours": 12.5}) is None
+  assert (
+    cons.c15_power_bucket("d", db, {"jobs": 3, "node_hours": 12.509}) is None
+  )
+  big = {"jobs": 9, "node_hours": 200000.0}
+  # On a large day the relative tolerance outweighs the absolute floor.
+  assert (
+    cons.c15_power_bucket("d", big, {"jobs": 9, "node_hours": 200000.15})
+    is None
+  )
+
+
+def test_c15_power_bucket_mismatches() -> None:
+  db = {"jobs": 3, "node_hours": 12.5}
+  jobs = cons.c15_power_bucket(
+    "2026-12-02", db, {"jobs": 4, "node_hours": 12.5}
+  )
+  assert (jobs.id, jobs.severity, jobs.fault_layer) == ("C15", "fail", "api")
+  assert jobs.expected == {"jobs": 3, "node_hours": 12.5}
+  assert jobs.actual == {"jobs": 4, "node_hours": 12.5}
+  assert jobs.why_live == "cross-layer"
+  assert "2026-12-02" in jobs.message
+  hours = cons.c15_power_bucket("d", db, {"jobs": 3, "node_hours": 12.52})
+  assert hours.id == "C15"
+  assert cons.c15_power_bucket("d", db, {"jobs": 3}).severity == "fail"
+  assert "late ingest" not in jobs.message
+
+
+def test_c15_db_ahead_on_both_values_warns_late_ingest() -> None:
+  """A DB at or above the API on jobs and node-hours is a warn."""
+  db = {"jobs": 3, "node_hours": 12.5}
+  both = cons.c15_power_bucket("d", db, {"jobs": 2, "node_hours": 9.0})
+  assert (both.id, both.severity, both.fault_layer) == ("C15", "warn", "api")
+  assert "late ingest of a long job" in both.message
+  assert both.expected == {"jobs": 3, "node_hours": 12.5}
+  jobs_only = cons.c15_power_bucket("d", db, {"jobs": 2, "node_hours": 12.5})
+  assert jobs_only.severity == "warn"
+  hours_only = cons.c15_power_bucket("d", db, {"jobs": 3, "node_hours": 11.0})
+  assert hours_only.severity == "warn"
+
+
+def test_c15_mixed_direction_fails() -> None:
+  """DB jobs higher but API node-hours higher is a fail, not late ingest."""
+  db = {"jobs": 3, "node_hours": 12.5}
+  f = cons.c15_power_bucket("d", db, {"jobs": 2, "node_hours": 13.0})
+  assert (f.id, f.severity) == ("C15", "fail")
+  assert "late ingest" not in f.message
+
+
+def _power_body(jobs: int, node_hours: float) -> str:
+  return json.dumps(
+    {
+      "section": "machine_use",
+      "bucket": "day",
+      "window_end": "2026-12-08T10:00:00-06:00",
+      "rows": [
+        {"label": "2026-12-01", "partial": True, "jobs": 1},
+        {
+          "label": "2026-12-02",
+          "partial": False,
+          "jobs": jobs,
+          "node_hours": node_hours,
+        },
+        {"label": "2026-12-08", "partial": True, "jobs": 7},
+      ],
+    }
+  )
+
+
+def test_c15_check_agreement_reads_closed_day_capped_at_window_end(
+  tmp_path,
+) -> None:
+  ctx, adapter = _ctx(tmp_path, [(200, {}, _power_body(3, 12.5))])
+  findings = cons.check_c15(ctx)
+  assert [(f.id, f.severity) for f in findings] == [("C15", "info")]
+  (req,) = adapter.sent
+  assert "/api/power_efficiency/" in req.url
+  assert "section=machine_use" in req.url and "days=7" in req.url
+  day, cap = ctx.truth.power_args
+  assert day.isoformat() == "2026-12-02"
+  assert cap == datetime.fromisoformat("2026-12-08T10:00:00-06:00")
+
+
+def test_c15_check_mismatch_carries_db_query_and_response(tmp_path) -> None:
+  ctx, _ = _ctx(tmp_path, [(200, {"X-Request-ID": "r9"}, _power_body(4, 13.0))])
+  (f,) = cons.check_c15(ctx)
+  assert (f.id, f.severity, f.request_id) == ("C15", "fail", "r9")
+  assert f.truth == {
+    "db": {"jobs": 3, "node_hours": 12.5},
+    "api": {"jobs": 4, "node_hours": 13.0},
+  }
+  assert [q["template"] for q in f.db_queries] == ["C15_POWER_DAY_BUCKET"]
+  f.validate()
+
+
+def test_c15_check_db_ahead_is_one_warn(tmp_path) -> None:
+  ctx, _ = _ctx(tmp_path, [(200, {}, _power_body(2, 9.0))])
+  (f,) = cons.check_c15(ctx)
+  assert (f.id, f.severity) == ("C15", "warn")
+  assert f.db_queries[0]["template"] == "C15_POWER_DAY_BUCKET"
+  f.validate()
+
+
+def test_c15_check_skips_without_full_bucket_or_on_db_timeout(
+  tmp_path,
+) -> None:
+  partial_only = json.dumps(
+    {"bucket": "day", "window_end": "2026-12-08T10:00:00-06:00", "rows": []}
+  )
+  ctx, _ = _ctx(tmp_path, [(200, {}, partial_only)])
+  assert [f.severity for f in cons.check_c15(ctx)] == ["skipped"]
+  ctx, _ = _ctx(tmp_path, [(200, {}, _power_body(3, 12.5))])
+  ctx.truth = FakeTruth(fail=True)
+  assert [f.severity for f in cons.check_c15(ctx)] == ["skipped"]
+
+
+def test_c15_check_api_error_fails(tmp_path) -> None:
+  ctx, _ = _ctx(tmp_path, [(503, {}, '{"error": "retry"}')])
+  (f,) = cons.check_c15(ctx)
+  assert (f.id, f.severity, f.fault_layer) == ("C15", "fail", "api_error")
