@@ -617,23 +617,22 @@ def _get_api_key_from_request(request: Any) -> Any:
 
 def _api_key_valid(key: str) -> Any:
   """
-  Return ApiKey instance if key is valid and active, else None.
+  Return the ApiKey row if ``key`` is active and unexpired, else None.
 
   Args:
-    key (str): String for key.
+    key (str): Raw API key from the request headers.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: ``ApiKey`` row, or None for an empty, unknown, revoked or expired
+    key.
 
   Examples:
     >>> _api_key_valid("x")  # doctest: +SKIP
   """
   if not key:
     return None
-  key_hash = ApiKey.hash_raw_key(key)
-  try:
-    api_key_obj = ApiKey.objects.get(key=key_hash, is_active=True)
-  except ApiKey.DoesNotExist:
+  api_key_obj = ApiKey.usable(ApiKey.hash_raw_key(key))
+  if api_key_obj is None:
     return None
   # Best-effort last-used update; ignore errors.
   try:
@@ -670,6 +669,8 @@ def _require_auth(request: Any) -> Any:
     # staff vs non-staff behavior is stable even outside of an OAuth session.
     session["is_staff"] = bool(getattr(api_key_obj, "is_staff", False))
     session.setdefault("access_token", f"api-key:{api_key_obj.username}")
+    # check_for_tokens re-checks this key for smoke staff sessions.
+    session["api_key_id"] = api_key_obj.key
     return None
 
   if api_key:

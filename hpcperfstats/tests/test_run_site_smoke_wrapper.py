@@ -11,6 +11,8 @@ Attributes:
   WEB_IMAGE (str): Image ID the ``podman inspect`` stub reports.
   HEAD (str): Commit the ``git`` stub reports.
   OPERATOR_KEY (str): Operator key fed on the wrapper's stdin.
+  STAFF_KEY_ID (str): Key id the ``podman exec ... mint`` stub prints.
+  STAFF_KEY (str): Raw staff key the mint stub prints.
   _STUBS (dict[str, str]): Stub command name to ``/bin/sh`` body.
 """
 
@@ -34,6 +36,8 @@ WRAPPER = Path(__file__).resolve().parents[2] / "tests" / "run_site_smoke.sh"
 WEB_IMAGE = "ab" * 32
 HEAD = "c0ffee" + "0" * 34
 OPERATOR_KEY = "op3rat0r" * 8
+STAFF_KEY_ID = "1d" * 32
+STAFF_KEY = "5f" * 32
 
 _STUBS = {
   "id": 'echo "${STUB_UID:-0}"\n',
@@ -67,7 +71,20 @@ case "$1" in
   info) echo /var/lib/containers/storage ;;
   logs)
     printf 'web line rid-1 GET /api/x\nunrelated line\nanother rid-1 entry\n' ;;
-  container) exit 1 ;;
+  container)
+    if [ -n "${STUB_CONTAINER_SLEEP:-}" ]; then
+      : >"$S/container_marker"
+      sleep "$STUB_CONTAINER_SLEEP"
+    fi
+    exit 1 ;;
+  exec)
+    case "$6" in
+      mint)
+        [ ! -f "$S/mint_out" ] || cat "$S/mint_out"
+        echo "site-smoke-staff-key mint id=audit" >&2
+        exit "${STUB_MINT_RC:-0}" ;;
+      revoke) exit "${STUB_REVOKE_RC:-0}" ;;
+    esac ;;
   kill | rm)
     if [ -f "$S/compose_child" ]; then kill "$(cat "$S/compose_child")"; fi ;;
 esac
@@ -681,6 +698,193 @@ def test_non_interactive_without_operator_key_runs_non_staff(rig: Rig) -> None:
   result = rig.run("--non-interactive", stdin="ignored\n")
   assert result.returncode == 0, result.stderr
   assert (rig.state / "compose_stdin").read_text().startswith("OPERATOR_KEY \n")
+  argv = rig.compose_argv()
+  assert argv[argv.index("--profile", 4) + 1] == "non-staff"
+
+
+def _staff_key_calls(rig: Rig, action: str) -> list[str]:
+  """Return the recorded ``podman exec`` calls of one key subcommand.
+
+  Args:
+    rig (Rig): The rig.
+    action (str): ``mint`` or ``revoke``.
+
+  Returns:
+    list[str]: Matching ``podman`` call lines.
+  """
+  return [
+    c
+    for c in rig.calls("podman")
+    if c.startswith("exec ") and f"site_smoke_staff_key {action}" in c
+  ]
+
+
+def _tree_text(path: Path) -> str:
+  """Return the concatenated text of every file under ``path``.
+
+  Args:
+    path (Path): Directory to read (missing reads as empty).
+
+  Returns:
+    str: File contents joined (undecodable bytes replaced).
+  """
+  if not path.exists():
+    return ""
+  return "".join(
+    p.read_bytes().decode(errors="replace")
+    for p in sorted(path.rglob("*"))
+    if p.is_file() and not p.is_symlink()
+  )
+
+
+def test_non_interactive_mints_staff_key_and_sends_it_on_stdin_only(
+  rig: Rig,
+) -> None:
+  rig.write_key("nonstaff.key", "b" * 64 + "\n")
+  keys_before = sorted(p.name for p in rig.keys.iterdir())
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  result = rig.run("--non-interactive", stdin="ignored\n")
+  assert result.returncode == 0, result.stderr
+  frames = (rig.state / "compose_stdin").read_text()
+  assert frames == (
+    f"OPERATOR_KEY {STAFF_KEY}\nSESSIONID \nTEST_KEY {'b' * 64}\nEND\n"
+  )
+  argv = rig.compose_argv()
+  assert argv[argv.index("--profile", 4) + 1] == "full"
+  assert "profile=full" in result.stdout
+  [mint] = _staff_key_calls(rig, "mint")
+  assert mint.startswith("exec p_web_1 ")
+  assert mint.endswith(f"mint --ttl-seconds {7200 + 900}")
+  assert _staff_key_calls(rig, "revoke") == [
+    "exec p_web_1 /usr/local/bin/python3 hpcperfstats/site/manage.py "
+    f"site_smoke_staff_key revoke --key-id {STAFF_KEY_ID}"
+  ]
+  recorded = (
+    (rig.state / "compose_argv").read_text()
+    + (rig.state / "compose_env").read_text()
+    + (rig.state / "podman_calls").read_text()
+    + result.stdout
+    + result.stderr
+    + _tree_text(rig.root / "test_runs")
+    + _tree_text(rig.keys)
+  )
+  assert STAFF_KEY not in recorded
+  assert sorted(p.name for p in rig.keys.iterdir()) == keys_before
+
+
+@pytest.mark.parametrize(
+  ("env", "code"),
+  [
+    ({"STUB_EXIT": "2"}, 2),
+    ({"HPC_SITE_SMOKE_TIMEOUT_SEC": "2", "STUB_COMPOSE_SLEEP": "30"}, 3),
+  ],
+  ids=["checks-fail", "timeout"],
+)
+def test_non_interactive_revokes_the_staff_key_when_the_run_fails(
+  rig: Rig, env: dict[str, str], code: int
+) -> None:
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  result = rig.run("--non-interactive", stdin="", **env)
+  assert result.returncode == code, result.stderr
+  [revoke] = _staff_key_calls(rig, "revoke")
+  assert revoke.endswith(f"--key-id {STAFF_KEY_ID}")
+
+
+def test_non_interactive_revokes_on_an_abnormal_exit(rig: Rig) -> None:
+  """A set -e exit after the run (the minted test key cannot be stored)
+  still revokes the staff key from the EXIT trap."""
+  rig.write_key("nonstaff.key", "b" * 64 + "\n")
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  (rig.state / "protocol").write_text("HPC-SMOKE minted-key " + "c" * 64 + "\n")
+  rig.add_stub(
+    "mktemp",
+    'case "$*" in *.nonstaff.key.*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n',
+  )
+  result = rig.run("--non-interactive", stdin="")
+  assert result.returncode != 0
+  assert len(_staff_key_calls(rig, "revoke")) == 1
+
+
+def test_sigterm_after_mint_revokes_the_staff_key(rig: Rig) -> None:
+  """SIGTERM outside the container run still exits through cleanup."""
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  proc = subprocess.Popen(
+    [
+      "bash",
+      str(rig.root / "tests" / "run_site_smoke.sh"),
+      "--non-interactive",
+    ],
+    cwd=rig.root,
+    env={**rig.env, "STUB_CONTAINER_SLEEP": "2"},
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+  )
+  deadline = time.monotonic() + 20
+  while not (rig.state / "container_marker").exists():
+    assert time.monotonic() < deadline, "wrapper never reached the run step"
+    time.sleep(0.05)
+  proc.send_signal(signal.SIGTERM)
+  _, stderr = proc.communicate(timeout=30)
+  assert proc.returncode == 143, stderr
+  assert not (rig.state / "compose_stdin").exists()
+  assert len(_staff_key_calls(rig, "revoke")) == 1, stderr
+
+
+@pytest.mark.parametrize(
+  ("mint_out", "mint_rc", "revokes"),
+  [
+    ("", "1", 0),
+    ("Traceback: web is starting\n", "0", 0),
+    (f"{STAFF_KEY_ID} {STAFF_KEY}\n", "1", 1),
+  ],
+  ids=["exec-fails", "bad-output", "key-printed-but-command-failed"],
+)
+def test_non_interactive_falls_back_to_non_staff_when_mint_fails(
+  rig: Rig, mint_out: str, mint_rc: str, revokes: int
+) -> None:
+  (rig.state / "mint_out").write_text(mint_out)
+  result = rig.run("--non-interactive", stdin="", STUB_MINT_RC=mint_rc)
+  assert result.returncode == 0, result.stderr
+  frames = (rig.state / "compose_stdin").read_text()
+  assert frames.startswith("OPERATOR_KEY \n")
+  argv = rig.compose_argv()
+  assert argv[argv.index("--profile", 4) + 1] == "non-staff"
+  report_md = (rig.report_dirs()[0] / "report.md").read_text()
+  assert "INFO SITE-STAFF-KEY-UNAVAILABLE" in report_md
+  assert len(_staff_key_calls(rig, "revoke")) == revokes
+  assert STAFF_KEY not in result.stdout + result.stderr + report_md
+
+
+def test_non_interactive_revoke_failure_warns_and_keeps_the_exit_code(
+  rig: Rig,
+) -> None:
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  result = rig.run("--non-interactive", stdin="", STUB_REVOKE_RC="1")
+  assert result.returncode == 0, result.stderr
+  report_md = (rig.report_dirs()[0] / "report.md").read_text()
+  assert f"SITE-STAFF-KEY-REVOKE-FAILED: staff key id={STAFF_KEY_ID[:12]}" in (
+    report_md
+  )
+  assert len(_staff_key_calls(rig, "revoke")) == 1
+
+
+@pytest.mark.parametrize(
+  "args",
+  [
+    ("--profile", "non-staff"),
+    ("--preflight",),
+    ("--remint",),
+  ],
+)
+def test_non_interactive_mints_no_staff_key_for_non_staff_runs(
+  rig: Rig, args: tuple[str, ...]
+) -> None:
+  rig.write_key("nonstaff.key", "b" * 64 + "\n")
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  rig.run("--non-interactive", *args, stdin="")
+  assert not _staff_key_calls(rig, "mint")
   argv = rig.compose_argv()
   assert argv[argv.index("--profile", 4) + 1] == "non-staff"
 

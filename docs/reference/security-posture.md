@@ -48,6 +48,8 @@ The audit findings F1-F12 and where each control lives:
 - `SECRET_KEY` comes from the environment or `[DEFAULT] secret_key`; production needs one.
 - `SESSION_COOKIE_SECURE` and `CSRF_COOKIE_SECURE` are on whenever `DEBUG` is off.
 - API key material is hashed at rest; staff ingest requires `_require_staff`.
+- An API key may carry `expires_at`; `_api_key_valid` rejects a key past it (null never expires).
+- The unattended deployed-site smoke signs in as staff with a key for `site-smoke-staff` minted per run by `manage.py site_smoke_staff_key`: it expires after at most 4 hours, is held in memory only and is revoked when the run ends, and a session opened from it ends when it is revoked or expires (`check_for_tokens`); other API-key sessions last until the session itself ends.
 - `SafeJSONRenderer` is the default DRF renderer and never emits non-finite floats.
 - `[PORTAL] separate_test_login` (default `no`, development only) exposes the `/test-login/` form and staff `GET` / `POST /api/test-login/user/` to create one hashed singleton user.
   When off, both return 404, not 403.
@@ -186,6 +188,7 @@ These host tests guard the controls above; the compose workflows run the DB-depe
 - `hpcperfstats/tests/test_nginx_request_id_contract.py`
 - `hpcperfstats/site/lib/machine/tests/test_api_security_throttles.py`
 - `hpcperfstats/site/lib/machine/tests/test_api_key_page_security.py`
+- `hpcperfstats/site/lib/machine/tests/test_site_smoke_staff_key_command.py` (per-run smoke staff key, key expiry, sessions that end with their key)
 - `hpcperfstats/site/lib/machine/tests/test_http_headers_security_cache.py`
 - `hpcperfstats/tests/test_write_nginx_spa_csp_includes.py`
 - `hpcperfstats/tests/test_dockerfile_frontend_builder_cache.py` (dependency floors and dev-only guards)

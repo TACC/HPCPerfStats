@@ -8,6 +8,9 @@ Attributes:
     ``public_metrics_artifact`` rows: gzip-compressed UTF-8 JSON.
   TOO_FEW_SAMPLES_SORT_RANKS: Performance ranks that share one label (Too few
     samples to complete) and one sort group.
+  SITE_SMOKE_STAFF_USERNAME: Username on the short-lived staff API keys the
+    unattended deployed-site smoke mints per run (key rows only; no user
+    record, password or OAuth login).
 """
 
 from __future__ import annotations
@@ -21,9 +24,11 @@ from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Case, F, IntegerField, Q, Value, When
+from django.utils import timezone
 
 PAYLOAD_ENCODING_GZIP_JSON = "gzip_json"
 TOO_FEW_SAMPLES_SORT_RANKS = (2, 3, 4)
+SITE_SMOKE_STAFF_USERNAME = "site-smoke-staff"
 
 
 def performance_sort_group_expression(
@@ -679,6 +684,7 @@ class ApiKey(models.Model):
   last_used_at = models.DateTimeField(null=True, blank=True)
   is_active = models.BooleanField(default=True)
   is_staff = models.BooleanField(default=False)
+  expires_at = models.DateTimeField(null=True, blank=True)
 
   class Meta:
     """
@@ -733,20 +739,30 @@ class ApiKey(models.Model):
     return secrets.token_hex(32)
 
   @classmethod
-  def create_from_raw_key(cls, username: str, is_staff: bool) -> Any:
+  def create_from_raw_key(
+    cls, username: str, is_staff: bool, expires_at: Any = None
+  ) -> Any:
     """
     Create a key row from a generated raw key, returning (obj, raw_key).
 
     Args:
-      username (str): String for username.
-      is_staff (bool): Whether to enable is staff.
+      username (str): Username the key authenticates as.
+      is_staff (bool): Whether sessions opened from the key are staff.
+      expires_at (Any): Aware ``datetime`` after which the key stops
+        authenticating, or None for a key that never expires.
 
     Returns:
-      Any: Value produced by this call (type depends on inputs).
+      Any: ``(ApiKey, str)``: the saved row and the raw key (shown once).
+
+    Raises:
+      ValueError: For ``SITE_SMOKE_STAFF_USERNAME`` without ``expires_at``:
+        every smoke staff key must expire.
 
     Examples:
       >>> ApiKey().create_from_raw_key("x", True)  # doctest: +SKIP
     """
+    if username == SITE_SMOKE_STAFF_USERNAME and expires_at is None:
+      raise ValueError(f"{SITE_SMOKE_STAFF_USERNAME} keys must expire")
     raw_key = cls.make_raw_key()
     key_hash = cls.hash_raw_key(raw_key)
     obj = cls.objects.create(
@@ -754,8 +770,32 @@ class ApiKey(models.Model):
       key_prefix=raw_key[:12],
       username=username,
       is_staff=is_staff,
+      expires_at=expires_at,
     )
     return obj, raw_key
+
+  @classmethod
+  def usable(cls, key_hash: str) -> ApiKey | None:
+    """
+    Return the active, unexpired key row stored under ``key_hash``.
+
+    A null ``expires_at`` never expires.
+
+    Args:
+      key_hash (str): SHA-256 hex of the raw key (the row's primary key).
+
+    Returns:
+      ApiKey | None: The row, or None when it is missing, revoked or past
+      its ``expires_at``.
+
+    Examples:
+      >>> ApiKey.usable(ApiKey.hash_raw_key("k"))  # doctest: +SKIP
+    """
+    return cls.objects.filter(
+      Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()),
+      key=key_hash,
+      is_active=True,
+    ).first()
 
 
 class TestLoginUser(models.Model):

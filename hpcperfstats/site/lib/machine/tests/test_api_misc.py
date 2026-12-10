@@ -1076,10 +1076,10 @@ class TestApiKeyValid:
     from hpcperfstats.site.lib.machine import api
 
     with patch(
-      "hpcperfstats.site.lib.machine.api.ApiKey.objects.get",
-      side_effect=ApiKey.DoesNotExist,
-    ):
+      "hpcperfstats.site.lib.machine.api.ApiKey.usable", return_value=None
+    ) as usable:
       assert api._api_key_valid("does-not-exist") is None
+    usable.assert_called_once_with(ApiKey.hash_raw_key("does-not-exist"))
 
   def test_api_key_valid_returns_active_key_and_updates_last_used(self):
     from hpcperfstats.site.lib.machine import api
@@ -1088,7 +1088,7 @@ class TestApiKeyValid:
     key_obj = MagicMock()
     key_obj.key = ApiKey.hash_raw_key(raw_key)
     with patch(
-      "hpcperfstats.site.lib.machine.api.ApiKey.objects.get",
+      "hpcperfstats.site.lib.machine.api.ApiKey.usable",
       return_value=key_obj,
     ):
       result = api._api_key_valid(raw_key)

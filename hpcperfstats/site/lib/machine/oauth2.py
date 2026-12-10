@@ -31,6 +31,8 @@ from requests.auth import HTTPBasicAuth
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
 
+from .models import SITE_SMOKE_STAFF_USERNAME, ApiKey
+
 logging.basicConfig()
 logger = logging.getLogger("logger")
 
@@ -210,6 +212,33 @@ def _is_synthetic_access_token(access_token: Any) -> bool:
   return token.startswith(("api-key:", "test-login:"))
 
 
+def _synthetic_session_valid(session: Any) -> bool:
+  """
+  Return whether a synthetic-token session may keep authenticating.
+
+  Sessions of ``SITE_SMOKE_STAFF_USERNAME`` live only while the API key that
+  opened them (``api_key_id``, set by ``_require_auth``) is active and
+  unexpired; such a session is flushed once its key is revoked or expired.
+  Every other synthetic session stays valid until the session itself ends.
+
+  Args:
+    session (Any): Django session mapping of the request.
+
+  Returns:
+    bool: False only for a smoke staff session whose key is no longer usable.
+
+  Examples:
+    >>> _synthetic_session_valid({"username": "alice"})
+    True
+  """
+  if session.get("username") != SITE_SMOKE_STAFF_USERNAME:
+    return True
+  if ApiKey.usable(str(session.get("api_key_id") or "")) is not None:
+    return True
+  session.flush()
+  return False
+
+
 def logout(request: Any) -> Any:
   """
   Revoke Tapis tokens when needed, flush the session, and redirect.
@@ -294,7 +323,7 @@ def check_for_tokens(request: Any) -> Any:
     session = request.session
     access_token = request.session.get("access_token")
     if _is_synthetic_access_token(access_token):
-      return True
+      return _synthetic_session_valid(session)
     if access_token:
       now_epoch = int(time.time())
       if _session_expired(session, now_epoch):

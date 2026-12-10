@@ -797,7 +797,7 @@ class TestRemainingHelperLinesClosure:
 
     key_obj = MagicMock()
     with (
-      patch.object(api.ApiKey.objects, "get", return_value=key_obj),
+      patch.object(api.ApiKey, "usable", return_value=key_obj),
       patch.object(key_obj, "save", side_effect=RuntimeError("save fail")),
     ):
       assert api._api_key_valid("raw-key") is key_obj

@@ -6,6 +6,7 @@ Use it when users report a broken page, or to repeat a deploy's run by hand.
 
 Deploys run it for you: `scripts/rebuild_pipeline.sh` and `scripts/rebuild_full_site.sh` start the deploy suite `tests/run_deploy_smoke.sh`, which runs this site smoke at deploy time and again at the T1 and T2 follow-ups.
 Those runs are non-interactive, so they need the stored non-staff test key; see [Store the test key before a deploy](#store-the-test-key-before-a-deploy).
+They also sign in as staff with a key minted for that run only; see [The per-run staff key](#the-per-run-staff-key).
 
 The test runs in a one-shot `site_smoke` container built from the running `web` image plus Playwright and Chromium.
 It signs in as the real roles, walks every API route and SPA view, compares what the site shows with the database, and checks the nginx edge.
@@ -62,7 +63,7 @@ The smoke tier takes about 5 minutes; the first run after a deploy also builds t
 | `--mint-only`         | Prompt for the operator API key, store the non-staff test key, run no checks (terminal only)                                                     |
 | `--allow-writes`      | Also call the side-effect routes (test key rotate, page invalidate, `refresh=1`)                                                                 |
 | `--seed N`            | Replay the sampler of an earlier run (`seed` in its report)                                                                                      |
-| `--non-interactive`   | No prompts: runs profile `non-staff` with the stored test key only, because no staff key is ever stored                                          |
+| `--non-interactive`   | No prompts: the stored test key plus a staff key minted for this run only; profile `non-staff` when the mint fails                               |
 | `--base-url URL`      | Site URL; default `https://` plus the first `[DEFAULT] server` in `./hpcperfstats.ini`                                                           |
 | `--keep N`            | Keep only the newest N report directories                                                                                                        |
 
@@ -77,7 +78,8 @@ It does write:
 - session rows for the roles it signs in as, refreshed by every page load;
 - `last_used_at` on the API keys it uses;
 - plot artifacts that its plot polling makes the site generate, for at most 2 sampled jobs;
-- the non-staff test key, on the first run only.
+- the non-staff test key, on the first run only;
+- under `--non-interactive`, one `site-smoke-staff` key row per run (revoked at the end, deleted by a later mint after 30 days).
 
 The API-key page is rendered only for roles that already hold a key, because the page's `GET /api/user-api-key/` mints a key otherwise.
 The report header lists the writes the run made under `Side effects`.
@@ -91,6 +93,24 @@ The operator (staff) key is never written to disk: the wrapper reads it with a h
 The wrapper refuses to run (`HARNESS-KEY-DIR-EXTRA`, exit 3) when any other file is in the key directory, because the directory is bind-mounted read-only into the smoke container at `/srv/site_smoke_keys`.
 
 The operator key, the `sessionid` and the test key reach the container only as framed lines on stdin, never as an argument or environment variable, and are redacted from every artifact.
+
+## The per-run staff key
+
+A `--non-interactive` run with profile `full` (the deploy suite's T0, T1 and T2 runs) signs in as staff without a stored staff key.
+After it takes the lock, the wrapper runs `manage.py site_smoke_staff_key mint` in the `web` container, which creates a staff API key for the username `site-smoke-staff` that expires after the run's wall clock limit plus 15 minutes (never more than 4 hours).
+`site-smoke-staff` exists only as the username on these key rows: it has no user record, no password and no OAuth login.
+The wrapper keeps the key in a shell variable, sends it as the operator key frame on stdin, and runs `manage.py site_smoke_staff_key revoke` when the run ends, from its exit trap as well, so a failed or timed-out run revokes it too.
+A session opened from a `site-smoke-staff` key stops working as soon as its key is revoked or expired.
+Staff-only findings of these runs grade like a manual `--profile full` run.
+
+Each mint and revoke writes one audit line to the wrapper's stderr (the deploy suite's journal), with the first 12 characters of the key's stored hash and never the key itself:
+
+- `site-smoke-staff-key mint id=<KEY_ID_12> user=site-smoke-staff expires_at=<UTC_TIME> purged=<N>`
+- `site-smoke-staff-key revoke id=<KEY_ID_12> result=revoked` (or `result=absent`)
+
+`purged` counts the `site-smoke-staff` key rows older than 30 days that were revoked or expired; each mint deletes at most 500 of them.
+No other username's keys are ever deleted.
+`--profile non-staff`, `--preflight` and `--remint` mint no staff key.
 
 ## Store the test key before a deploy
 
@@ -218,6 +238,8 @@ Expect a last wrapper line with `exit=0` (or `exit=1` with documented warns) and
 - `PREFLIGHT-OAUTH-CALLBACK`: `info` when the slashless `/oauth_callback` redirects to `/oauth_callback/` (one extra hop); `fail` when it returns 404, which means a real Tapis login cannot complete.
 - `AUTH-NONSTAFF-KEY-EXISTS`: the operator already owns a non-staff key that is not in `nonstaff.key`; run `--mint-only` (or `--remint`) to rotate it into a stored key.
 - `HARNESS-MINT-NO-KEY` (exit 3): `--mint-only` finished without a stored `nonstaff.key`; the report names the failing auth step.
+- `INFO SITE-STAFF-KEY-UNAVAILABLE` in the wrapper notes: the `web` container minted no staff key (it was down, or its image predates `site_smoke_staff_key`), so the run used profile `non-staff`; the deploy smoke is not failed for it.
+- `WARN SITE-STAFF-KEY-REVOKE-FAILED`: the wrapper could not revoke the run's staff key; it stops working at its expiry.
 - `DEPLOY-SKEW` in the wrapper notes: the checkout `HEAD` differs from the deployed commit; reports name suspect files from the checkout, so update the checkout first.
   `DEPLOY-SKEW unknown` names the container's reason and the profile: `no staff session` (profile `non-staff`, or no operator key) or `H1 build.commit absent` (the staff `/api/session/` carries no build commit).
 - The container runs out of memory: its limit is `HPCPERFSTATS_SITE_SMOKE_MEM` (default `6g`); raise it on the command, for example `HPCPERFSTATS_SITE_SMOKE_MEM=8g tests/run_site_smoke.sh --tier deep`.

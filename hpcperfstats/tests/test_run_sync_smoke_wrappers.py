@@ -803,9 +803,7 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
   site_at = order.index(next(o for o in order if o.startswith("site ")))
   first_flock = order.index(next(o for o in order if o.startswith("flock ")))
   assert first_sleep < site_at < first_flock
-  assert rig.lines("site_calls") == [
-    "--tier smoke --profile non-staff --non-interactive --keep 48"
-  ]
+  assert rig.lines("site_calls") == ["--tier smoke --non-interactive --keep 48"]
   deploy = rig.suite_root / rig.deploy_id
   assert json.loads((deploy / "site_t0" / "report.json").read_text()) == {
     "site": True
@@ -1036,7 +1034,7 @@ def test_t1_runs_non_interactive_site_and_sync_tier(rig: Rig) -> None:
   result = rig.suite("--tier", "t1", "--deploy-id", rig.deploy_id)
   assert result.returncode == 0, result.stderr
   assert rig.lines("site_calls")[-1] == (
-    "--tier smoke --profile non-staff --non-interactive --keep 48"
+    "--tier smoke --non-interactive --keep 48"
   )
   analyze = [c for c in rig.podman_calls("run") if "analyze" in c][-1]
   assert _value(analyze, "--tier") == "t1"

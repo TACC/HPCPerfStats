@@ -20,7 +20,7 @@
 #                      T1 / T2
 #   --tier t1|t2       a scheduled tier (the timer units run this)
 #   --from-rebuild     T0 as started by the rebuild scripts (site smoke
-#                      non-staff, non-interactive)
+#                      non-interactive: per-run staff key, else non-staff)
 #   --pre-deploy       before a build: stop earlier deploys' timers and
 #                      units, mark their open tiers superseded, mint the
 #                      non-staff key when missing (TTY only)
@@ -87,7 +87,7 @@ Options:
   --site-profile full|non-staff
                              site smoke profile at a manual T0 (default full)
   --from-rebuild             T0 started by the rebuild scripts (site smoke
-                             --profile non-staff --non-interactive)
+                             --non-interactive)
   --pre-deploy               stop earlier deploys' timers and units, mark
                              them superseded, mint the non-staff key if
                              missing (run by the rebuild before the build)
@@ -341,7 +341,7 @@ run_site_part() {
   if [[ "$TIER" == t0 ]] && ((!FROM_REBUILD)); then
     args=(--tier "$SITE_TIER" --profile "$SITE_PROFILE")
   else
-    args=(--tier smoke --profile non-staff --non-interactive)
+    args=(--tier smoke --non-interactive)
   fi
   if [[ " ${args[*]} " == *" --non-interactive "* && ! -f "$(key_file)" ]]; then
     local skip="no stored non-staff key; run tests/run_site_smoke.sh --mint-only once"

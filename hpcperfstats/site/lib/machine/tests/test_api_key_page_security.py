@@ -185,10 +185,10 @@ class TestSessionMutatingPostCsrf:
     from hpcperfstats.site.lib.machine import api
 
     client = Client()
-    key_obj = SimpleNamespace(username="pipeline", is_staff=True)
+    key_obj = SimpleNamespace(key="hashed", username="pipeline", is_staff=True)
     with (
       patch.object(api.ApiKey, "hash_raw_key", return_value="hashed"),
-      patch.object(api.ApiKey.objects, "get", return_value=key_obj),
+      patch.object(api.ApiKey, "usable", return_value=key_obj),
       patch.object(api, "persist_accounting_daily_file", return_value=False),
       patch.object(api.job_data.objects, "filter") as mock_filter,
     ):
@@ -208,10 +208,10 @@ class TestSessionMutatingPostCsrf:
     from hpcperfstats.site.lib.machine import api
 
     client = Client()
-    key_obj = SimpleNamespace(username="reader", is_staff=False)
+    key_obj = SimpleNamespace(key="hashed", username="reader", is_staff=False)
     with (
       patch.object(api.ApiKey, "hash_raw_key", return_value="hashed"),
-      patch.object(api.ApiKey.objects, "get", return_value=key_obj),
+      patch.object(api.ApiKey, "usable", return_value=key_obj),
     ):
       response = client.post(
         "/api/sacct/ingest/?date=2024-01-01",
@@ -229,9 +229,7 @@ class TestSessionMutatingPostCsrf:
     client = Client()
     with (
       patch.object(api.ApiKey, "hash_raw_key", return_value="hashed"),
-      patch.object(
-        api.ApiKey.objects, "get", side_effect=api.ApiKey.DoesNotExist
-      ),
+      patch.object(api.ApiKey, "usable", return_value=None),
     ):
       response = client.post(
         "/api/sacct/ingest/?date=2024-01-01",
@@ -262,9 +260,7 @@ class TestSessionMutatingPostCsrf:
     self._staff_session(client)
     with (
       patch.object(api.ApiKey, "hash_raw_key", return_value="hashed"),
-      patch.object(
-        api.ApiKey.objects, "get", side_effect=api.ApiKey.DoesNotExist
-      ),
+      patch.object(api.ApiKey, "usable", return_value=None),
     ):
       response = client.post(
         "/api/sacct/ingest/?date=2024-01-01",

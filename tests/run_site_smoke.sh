@@ -18,6 +18,12 @@
 # exists but no file, rotated) non-staff key 0600, run no checks. Without
 # a terminal it prints one WARN and exits 1. The staff key is never stored.
 #
+# --non-interactive (the deploy suite): with profile full, mint a
+# short-lived staff key for site-smoke-staff in the web container (manage.py
+# site_smoke_staff_key), keep it in a shell variable, send it as the
+# OPERATOR_KEY frame and revoke it from the EXIT trap; the key also expires.
+# When minting fails the run falls back to profile non-staff (INFO note).
+#
 # Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error (refusal,
 # lock busy, image build, timeout, no exit line, bad usage).
 #
@@ -41,6 +47,10 @@ readonly LOG_EXCERPT_MAX_LINES=2000
 readonly ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 readonly TS_RE='^[0-9]{8}T[0-9]{6}Z$'
 TIMEOUT_SEC="${HPC_SITE_SMOKE_TIMEOUT_SEC:-7200}"
+# The minted staff key outlives the run's wall clock limit by this margin.
+readonly STAFF_KEY_TTL_MARGIN_SEC=900
+readonly STAFF_KEY_EXEC_TIMEOUT_SEC=120
+readonly STAFF_KEY_LINE_RE='^([0-9a-f]{64}) ([0-9a-f]{64})$'
 
 TIER=smoke
 PROFILE=full
@@ -63,6 +73,7 @@ report_dir=""
 tmp_dir=""
 run_name=""
 run_pid=""
+staff_key_id=""
 
 usage() {
   cat <<'EOF'
@@ -81,8 +92,10 @@ Options:
                              only; rotates an active key with no file)
   --allow-writes             also run side-effect routes
   --seed N                   sampler seed (replays a run)
-  --non-interactive          no prompts: profile non-staff with the stored
-                             test key only (no staff key is ever stored)
+  --non-interactive          no prompts: the stored test key plus a staff
+                             key minted for this run only (revoked at exit,
+                             never stored); profile non-staff if the mint
+                             fails
   --base-url URL             https://<server>; default: first [DEFAULT]
                              server in ./hpcperfstats.ini
   --keep N                   keep only the newest N report dirs
@@ -316,6 +329,42 @@ store_minted_key() {
   fi
 }
 
+staff_key_command() {
+  timeout "$STAFF_KEY_EXEC_TIMEOUT_SEC" podman exec "${CONTAINER[web]}" \
+    /usr/local/bin/python3 hpcperfstats/site/manage.py \
+    site_smoke_staff_key "$@" </dev/null
+}
+
+# Mint this run's staff key into operator_key (memory only). The command
+# prints "<key id> <raw key>" as its last stdout line; its audit line goes
+# to stderr. Returns 1 with an INFO note when no key could be minted.
+mint_staff_key() {
+  local out line rc=0
+  out="$(staff_key_command mint --ttl-seconds \
+    "$((TIMEOUT_SEC + STAFF_KEY_TTL_MARGIN_SEC))")" || rc=$?
+  line="${out##*$'\n'}"
+  if [[ "$line" =~ $STAFF_KEY_LINE_RE ]]; then
+    staff_key_id="${BASH_REMATCH[1]}"
+    ((rc == 0)) && operator_key="${BASH_REMATCH[2]}"
+  fi
+  if [[ -z "$operator_key" ]]; then
+    note "INFO SITE-STAFF-KEY-UNAVAILABLE: ${CONTAINER[web]} minted no staff key (status ${rc}); running profile non-staff"
+    revoke_staff_key
+    return 1
+  fi
+  log "minted this run's staff key id=${staff_key_id:0:12}"
+}
+
+# Revoke the minted staff key once (main path and EXIT trap); a failure is
+# a warning because the key still expires on its own.
+revoke_staff_key() {
+  [[ -n "$staff_key_id" ]] || return 0
+  local id="$staff_key_id"
+  staff_key_id=""
+  staff_key_command revoke --key-id "$id" >&2 ||
+    note "WARN SITE-STAFF-KEY-REVOKE-FAILED: staff key id=${id:0:12} was not revoked; it expires on its own"
+}
+
 handle_protocol_line() {
   local line="$1"
   case "$line" in
@@ -325,6 +374,13 @@ handle_protocol_line() {
     # Never echoed: a stray line could carry a secret.
     *) log "ignored a non-protocol stdout line from the container" ;;
   esac
+}
+
+# Bash skips the EXIT trap when an untrapped signal kills it; exiting from
+# the handler runs cleanup (container removal, staff key revoke).
+trap_exit_on_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 # shellcheck disable=SC2317,SC2329  # invoked by the INT/TERM trap
@@ -385,7 +441,7 @@ run_container() {
   wait "$run_pid" || run_rc=$?
   run_pid=""
   exec 8<&-
-  trap - INT TERM
+  trap_exit_on_signals
   if ((interrupted)); then
     note "WRAPPER-INTERRUPTED: run stopped by a signal; the report is partial"
   fi
@@ -491,6 +547,7 @@ cleanup() {
     kill "$run_pid" 2>/dev/null || true
     [[ -z "$run_name" ]] || podman rm -f "$run_name" >/dev/null 2>&1 || true
   fi
+  revoke_staff_key
   [[ -z "$tmp_dir" ]] || rm -rf -- "$tmp_dir"
 }
 
@@ -631,8 +688,9 @@ main() {
   sessionid=""
   test_key="$(read_key_file "${KEY_DIR}/nonstaff.key")"
   if ((NON_INTERACTIVE)); then
-    if [[ "$PROFILE" != non-staff ]]; then
-      note "INFO --non-interactive runs profile non-staff (no stored staff key)"
+    if [[ "$PROFILE" == full ]] && ((!PREFLIGHT && !REMINT)); then
+      mint_staff_key || PROFILE=non-staff
+    else
       PROFILE=non-staff
     fi
   else
@@ -684,6 +742,7 @@ main() {
   container_exit=""
   log "running site_smoke (${TIER}, ${PROFILE}) against ${BASE_URL}"
   run_container
+  revoke_staff_key
   operator_key=""
   sessionid=""
   test_key=""
@@ -719,4 +778,5 @@ main() {
 }
 
 trap cleanup EXIT
+trap_exit_on_signals
 main "$@"
