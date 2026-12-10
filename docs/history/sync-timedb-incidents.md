@@ -101,6 +101,13 @@ hpcperfstats01 2026-11-26: 09-28, 09-30, 10-02..10-05, 10-17 and 10-24 each held
 - Meanwhile the single DE-44 restore slot kept restoring sealed days for late-raw appends (2026-10-31 finished 21:05 CST and 2026-11-10 started at once); each restored day became another about 3 TB open tar that later needs its own about 10 h seal, so restores kept adding to the seal queue and to disk use.
 - User decision 2026-12-09 (priority ingest > space freeing > appends > sealed-day restores): an append batch that needs a sealed-day restore starts only when no day is waiting for a seal slot; a restore already running finishes; no-restore batches are unaffected; with no live seal waiter the one-slot rule applies.
 
+### DE-47
+
+- hpcperfstats01 2026-12-10 (build `dab82eda`): day_close `reconcile_merge` for 2025-04-04 had run 24 h and copied 646 of 1,387 members, about 2 min per member.
+- `ps` showed one `zstd -d -c -T4 /hpcperfstats/daily_archive/2025-04-04.tar.zst | tar -x -f - -C .../hps_union_extract_* --no-anchored --no-wildcards <node>/<epoch>` per member: each member decompressed the whole sealed archive (11 GB zst, about 155 GB of tar); 2025-04-29 was doing the same.
+- The sealed-archive ingest spool extracted its members the same way, one full decompress per member.
+- User decision 2026-12-10: extract every needed member of one source archive in one pass (`tar -x -T <list>` over one decompress stream), keeping the key-spelling and size match, then append or move each copy; no batch cap.
+
 ## Phase 1 RCA notes and re-verification (2026-10-26, code at 40e9850b+)
 
 | Item | Finding | Status |

@@ -238,14 +238,17 @@ def test_raw_path_in_sealed_members_matches_absolute_prefix_spelling(tmp_path):
 
 def test_extract_by_key_matches_whole_components_only(tmp_path):
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    _gnu_tar_extract_named_member,
+    _extract_member_copies,
   )
 
   tar_path = tmp_path / "2026-10-21.tar"
   _tar_with_members(tar_path, [("r/xh/1", b"other")])
   out = tmp_path / "out"
   out.mkdir()
-  assert not _gnu_tar_extract_named_member(str(tar_path), "h/1", str(out))
+  _work, _tree, found = _extract_member_copies(
+    str(tar_path), {"h/1": 5}, str(out)
+  )
+  assert found == {}
   assert not any(out.rglob("*1"))
 
 

@@ -9829,14 +9829,14 @@ def test_seal_guard_merge_verify_failure_keeps_both(tmp_path, monkeypatch):
     [("h/a", b"T" * 10, 9), ("h/b", b"bb", 1)],
   )
   tar_before, zst_before = tar.read_bytes(), zst.read_bytes()
-  real = helpers._copy_union_member_into_tar
+  real = helpers.rebuild_daily_tar_member_union_in_place
 
-  def wrong_source(dest, name, size, *, source, **kw):
-    return real(
-      dest, name, size, source="zst" if name == "h/a" else source, **kw
-    )
+  def wrong_source(*args, union_sources=None, **kw):
+    return real(*args, union_sources={**union_sources, "h/a": "zst"}, **kw)
 
-  monkeypatch.setattr(helpers, "_copy_union_member_into_tar", wrong_source)
+  monkeypatch.setattr(
+    helpers, "rebuild_daily_tar_member_union_in_place", wrong_source
+  )
   res = _reconcile(tar, zst)
   assert not res.success and res.reason == "merge_verify_failed"
   assert tar.read_bytes() == tar_before and zst.read_bytes() == zst_before

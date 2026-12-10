@@ -58,6 +58,9 @@ Attributes:
     ``build_day_scoped_closed_raw_by_gz`` (``_BatchedClosedRawWalk``).
   _MEMBER_KEY_COLLISION_WARNED: Archives whose listing already logged a
     member key collision (one WARN per archive per process).
+  _TAR_EXTRACT_BENIGN_STDERR_RE: GNU tar stderr lines that do not fail a
+    name-list extract (a listed key not in the archive, and the closing
+    status line it causes).
   _SEALING_TARS: Normalized daily ``.tar`` paths whose seal holds the write
     lock right now (in-process; see ``tar_sealing``).
   _SEALING_TARS_LOCK: Guards ``_SEALING_TARS``.
@@ -8013,34 +8016,40 @@ def repair_truncated_daily_tar_in_place(
     return False
 
 
-def _extract_member_copy(
+def _extract_member_copies(
   source_path: str,
-  key: str,
-  size: int,
+  wanted: dict[str, int],
   work_root: str,
   *,
   from_zst: bool = False,
   archive_threads: bool = True,
-) -> tuple[str, str]:
+  on_progress: Callable[[int], None] | None = None,
+) -> tuple[str, str, dict[str, str]]:
   """
-  Extract the copy of member ``key`` that has ``size`` bytes.
+  Extract the copy of every wanted member key in one pass over the archive.
 
-  Every stored spelling of ``key`` is extracted into a new directory under
-  ``work_root`` (``hps_union_extract_*``, swept as scratch); the file whose
-  key and size match is returned. The caller removes the directory; on an
-  exception it is removed here.
+  One GNU ``tar -x`` reads the archive once (sealed archives through one
+  ``zstd -d -c`` stream) and extracts every stored spelling of every key
+  in ``wanted`` into ``<work>/tree``, where ``<work>`` is a new
+  ``hps_union_extract_*`` directory under ``work_root`` (swept as
+  scratch). Per key, the first file whose key and size match is kept;
+  other spellings, other sizes and ``._`` AppleDouble files are removed.
+  The caller removes ``<work>``; on an exception it is removed here.
 
   Args:
     source_path (str): Open ``.tar`` or sealed ``.tar.zst`` / ``.tar.gz``.
-    key (str): Member key (``get_tar_member_name``).
-    size (int): Byte size of the wanted copy (the listing's largest).
+    wanted (dict[str, int]): Member key (``get_tar_member_name``) -> byte
+      size of the wanted copy.
     work_root (str): Directory that receives the extract directory.
     from_zst (bool): ``source_path`` is sealed (also detected by suffix).
     archive_threads (bool): Archive (True) or ingest (False) zstd threads.
+    on_progress (Callable[[int], None] | None): Called once per poll with
+      the archive bytes read so far; may raise to stop the pass.
 
   Returns:
-    tuple[str, str]: Extract directory, and the matching file path or
-    ``""`` when no extracted copy has that key and size.
+    tuple[str, str, dict[str, str]]: Extract directory, the tree the
+    member paths are relative to, and key -> extracted path for every
+    key whose copy was found (missing keys are absent).
 
   Raises:
     Exception: Any error while extracting or scanning is re-raised after
@@ -8053,45 +8062,55 @@ def _extract_member_copy(
     >>> import io
     >>> d = tempfile.mkdtemp()
     >>> os.makedirs(os.path.join(d, "raw", "c401"))
-    >>> with open(os.path.join(d, "raw", "c401", "1700000000"), "wb") as fh:
-    ...   _ = fh.write(b"hello!")
+    >>> for name, body in (("1700000000", b"hello!"), ("1700000600", b"hi")):
+    ...   with open(os.path.join(d, "raw", "c401", name), "wb") as fh:
+    ...     _ = fh.write(body)
     >>> tar = os.path.join(d, "2024-01-02.tar")
     >>> _ = subprocess.run(
     ...   ["tar", "-cf", tar, "-C", os.path.join(d, "raw"), "c401"],
     ...   check=True,
     ... )
+    >>> want = {"c401/1700000000": 6, "c401/1700000600": 3, "c402/1": 1}
     >>> with contextlib.redirect_stdout(io.StringIO()):
-    ...   work, path = _extract_member_copy(tar, "c401/1700000000", 6, d)
-    >>> os.path.relpath(path, work)
-    'c401/1700000000'
-    >>> with contextlib.redirect_stdout(io.StringIO()):
-    ...   work2, path2 = _extract_member_copy(tar, "c401/1700000000", 7, d)
-    >>> path2
-    ''
+    ...   work, tree, found = _extract_member_copies(tar, want, d)
+    >>> {k: os.path.relpath(p, tree) for k, p in found.items()}
+    {'c401/1700000000': 'c401/1700000000'}
     >>> shutil.rmtree(d)
   """
   work = tempfile.mkdtemp(prefix="hps_union_extract_", dir=work_root)
+  tree = os.path.join(work, "tree")
+  found: dict[str, str] = {}
   try:
-    if _gnu_tar_extract_named_member(
+    os.mkdir(tree)
+    list_path = os.path.join(work, "members.list")
+    with open(list_path, "w", encoding="utf-8") as fh:
+      fh.writelines(f"{key}\n" for key in wanted)
+    # An empty name list would make tar extract the whole archive.
+    if wanted and _gnu_tar_extract_members(
       source_path,
-      key,
-      work,
+      list_path,
+      tree,
+      os.path.join(work, "tar.stderr"),
       from_zst=from_zst,
       archive_threads=archive_threads,
+      on_progress=on_progress,
     ):
-      for root, _dirs, files in os.walk(work):
+      for root, _dirs, files in os.walk(tree):
         for name in files:
           path = os.path.join(root, name)
+          key = get_tar_member_name(os.path.relpath(path, tree))
           if (
-            not name.startswith("._")
-            and get_tar_member_name(os.path.relpath(path, work)) == key
-            and os.path.getsize(path) == int(size)
+            name.startswith("._")
+            or key in found
+            or int(wanted.get(key, -1)) != os.path.getsize(path)
           ):
-            return work, path
+            os.remove(path)
+          else:
+            found[key] = path
   except Exception:
     shutil.rmtree(work, ignore_errors=True)
     raise
-  return work, ""
+  return work, tree, found
 
 
 def _gnu_tar_union_env() -> dict[str, str]:
@@ -8110,31 +8129,50 @@ def _gnu_tar_union_env() -> dict[str, str]:
   return env
 
 
-def _gnu_tar_extract_named_member(
+# GNU tar stderr lines that do not make a name-list extract fail: a listed
+# key the archive does not hold, and the closing status line they cause.
+_TAR_EXTRACT_BENIGN_STDERR_RE = re.compile(
+  r": Not found in archive$|: Exiting with failure status due to previous errors$"
+)
+
+
+def _gnu_tar_extract_members(
   source_path: str,
-  member_name: str,
+  list_path: str,
   extract_dir: str,
+  stderr_path: str,
   *,
   from_zst: bool = False,
   archive_threads: bool = True,
+  on_progress: Callable[[int], None] | None = None,
 ) -> bool:
   """
-  Extract every member matching a key with GNU ``tar -x`` (sealed via ``zstd``).
+  Extract every member matching a listed key with one GNU ``tar -x`` pass.
 
-  ``--no-anchored`` matches the key at any ``/`` boundary, so every stored
+  ``--no-anchored`` matches each key of ``list_path`` (``-T``, one per
+  line, ``--verbatim-files-from``) at any ``/`` boundary, so every stored
   prefix spelling of ``<node>/<epoch>`` is extracted (``a/xb/c`` does not
-  match ``b/c``); ``--no-wildcards`` keeps the key literal.
+  match ``b/c``); ``--no-wildcards`` keeps the keys literal. The archive
+  is opened here and fed to ``tar`` (or to ``zstd -d -c`` for a sealed
+  archive) on stdin, so the shared file offset is the byte progress that
+  ``run_subprocess_with_progress`` measures: a long pass is idle-killed
+  only when it stops reading. Stderr goes to ``stderr_path``, not a pipe,
+  so many not-found lines cannot block ``tar``.
 
   Args:
     source_path (str): Open ``.tar`` or sealed ``.tar.zst`` / ``.tar.gz``.
-    member_name (str): Member key (``get_tar_member_name``) to extract.
-    extract_dir (str): Destination directory for the member file.
+    list_path (str): File with one member key per line.
+    extract_dir (str): Destination directory for the member files.
+    stderr_path (str): File that receives the ``tar`` stderr.
     from_zst (bool): True when caller knows ``source_path`` is sealed zst
       (also auto-detected from path suffix).
     archive_threads (bool): Archive (True) or ingest (False) zstd threads.
+    on_progress (Callable[[int], None] | None): Called once per poll with
+      the archive bytes read so far; may raise to stop the pass.
 
   Returns:
-    bool: True when tar extract exited 0.
+    bool: True when ``tar`` exited 0, or exited 2 reporting only listed
+    keys the archive does not hold (the found ones are extracted).
 
   Examples:
     The subprocess progress line is rate limited, so the example
@@ -8147,12 +8185,16 @@ def _gnu_tar_extract_named_member(
     ...   info = tarfile.TarInfo("./node/c401/1700000000")
     ...   info.size = 6
     ...   tf.addfile(info, io.BytesIO(b"hello!"))
+    >>> names = os.path.join(d, "names")
+    >>> with open(names, "w") as fh:
+    ...   _ = fh.write("c401/1700000000\\nc402/1\\n")
     >>> out = os.path.join(d, "out")
     >>> os.mkdir(out)
+    >>> err = os.path.join(d, "err")
     >>> with contextlib.redirect_stdout(io.StringIO()):
-    ...   ok = _gnu_tar_extract_named_member(tar, "c401/1700000000", out)
-    ...   missing = _gnu_tar_extract_named_member(tar + ".gone", "c401/1", out)
-    >>> ok, missing, os.listdir(os.path.join(out, "node", "c401"))
+    ...   ok = _gnu_tar_extract_members(tar, names, out, err)
+    ...   gone = _gnu_tar_extract_members(tar + ".gone", names, out, err)
+    >>> ok, gone, os.listdir(os.path.join(out, "node", "c401"))
     (True, False, ['1700000000'])
     >>> shutil.rmtree(d)
   """
@@ -8162,45 +8204,56 @@ def _gnu_tar_extract_named_member(
     run_subprocess_with_progress,
   )
 
-  match_args = ["--no-anchored", "--no-wildcards", member_name]
-  fmt = detect_compressed_format(source_path)
-  use_pipe = from_zst or fmt in ("zst", "gz")
-  if use_pipe:
+  decompress_cmd = None
+  if from_zst or detect_compressed_format(source_path) in ("zst", "gz"):
     decompress_cmd = _gnu_sealed_decompress_cmd(
       source_path,
       zstd_thread_count_for(archive_threads),
     )
     if decompress_cmd is None:
       return False
-    try:
-      decomp = subprocess.Popen(
-        decompress_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-      )
-    except FileNotFoundError, OSError:
-      return False
-    result = None
-    try:
-      if decomp.stdout is None:
-        return False
+  decomp = None
+  try:
+    with open(source_path, "rb") as src, open(stderr_path, "w+b") as err:
+      if decompress_cmd is not None:
+        # The archive path is the last argv entry; read it from stdin.
+        decomp = subprocess.Popen(
+          [*decompress_cmd[:-1], "-"],
+          stdin=src,
+          stdout=subprocess.PIPE,
+          stderr=subprocess.DEVNULL,
+        )
       result = run_subprocess_with_progress(
-        [tar_bin, "-x", "-f", "-", "-C", extract_dir, *match_args],
-        progress_path=os.path.join(
+        [
+          tar_bin,
+          "-x",
+          "-f",
+          "-",
+          "-C",
           extract_dir,
-          os.path.basename(member_name),
-        ),
+          "--no-anchored",
+          "--no-wildcards",
+          "--verbatim-files-from",
+          "-T",
+          list_path,
+        ],
+        progress_path=source_path,
+        progress_fn=lambda: os.lseek(src.fileno(), 0, os.SEEK_CUR),
+        on_progress=on_progress,
         stage="tar_union_extract",
         metric="bytes",
-        stdin=decomp.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdin=src if decomp is None else decomp.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=err,
         text=False,
-        env=_gnu_tar_union_env(),
+        env={**_gnu_tar_union_env(), "LC_ALL": "C"},
       )
-    except ProgressIdleError, FileNotFoundError, OSError:
-      return False
-    finally:
+      err.seek(0)
+      lines = err.read().decode("utf-8", "replace").splitlines()
+  except ProgressIdleError, FileNotFoundError, OSError:
+    return False
+  finally:
+    if decomp is not None:
       if decomp.stdout is not None:
         with contextlib.suppress(OSError):
           decomp.stdout.close()
@@ -8208,32 +8261,12 @@ def _gnu_tar_extract_named_member(
         with contextlib.suppress(OSError):
           decomp.kill()
       decomp.wait()
-    return int(getattr(result, "returncode", 1) or 0) == 0
-
-  extract_cmd = [
-    tar_bin,
-    "-x",
-    "-f",
-    source_path,
-    "-C",
-    extract_dir,
-    *match_args,
-  ]
-  progress_path = os.path.join(extract_dir, os.path.basename(member_name))
-  try:
-    result = run_subprocess_with_progress(
-      extract_cmd,
-      progress_path=progress_path,
-      stage="tar_union_extract",
-      metric="bytes",
-      stdout=subprocess.PIPE,
-      stderr=subprocess.PIPE,
-      text=True,
-      env=_gnu_tar_union_env(),
-    )
-  except ProgressIdleError, FileNotFoundError, OSError:
-    return False
-  return int(getattr(result, "returncode", 1) or 0) == 0
+  rc = int(result.returncode)
+  return rc == 0 or (
+    rc == 2
+    and bool(lines)
+    and all(_TAR_EXTRACT_BENIGN_STDERR_RE.search(line) for line in lines)
+  )
 
 
 def _gnu_tar_append_extracted_member(
@@ -8322,63 +8355,63 @@ def _copy_union_member_into_tar(
   member_name: str,
   expected_size: int,
   *,
-  tar_path: str,
-  zst_path: str,
+  copy: tuple[str, str] | None,
   extract_dir: str,
-  source: str | None = None,
+  fallback_zst_path: str = "",
 ) -> bool:
   """
-  Copy one union member into the merge tar via GNU tar named extract.
+  Append one union member's extracted copy to the merge tar.
 
-  With ``source`` (``tar`` or ``zst``, the chosen copy of
-  ``choose_largest_member``) only that archive is read; without it the tar
-  is tried first, then the zst.
+  ``copy`` is the member's file from the one-pass extract of its archive
+  (``_extract_member_copies``); it is removed once appended, so the
+  extract shrinks while the merge tmp grows. When appending a tar copy
+  fails and the member had no chosen source, ``fallback_zst_path`` is
+  read for that one member, as the tar-then-zst order requires.
 
   Args:
     dest_tar_path (str): Merge tmp path (``tar -r`` destination).
     member_name (str): Member key (``get_tar_member_name``) to copy.
     expected_size (int): Expected byte size in the union map.
-    tar_path (str): Open daily tar path.
-    zst_path (str): Sealed zst sibling path.
-    extract_dir (str): Staging directory for one-member extract.
-    source (str | None): Archive that holds the chosen copy.
+    copy (tuple[str, str] | None): ``(tree, path)`` of the extracted
+      copy, or None when no archive held it.
+    extract_dir (str): Staging directory for the fallback extract.
+    fallback_zst_path (str): Sealed zst to read when the tar copy fails
+      to append; empty for no fallback.
 
   Returns:
     bool: True when the member was copied.
 
   Examples:
     >>> _copy_union_member_into_tar(
-    ...   "/tmp/out.tar",
-    ...   "a",
-    ...   1,
-    ...   tar_path="x",
-    ...   zst_path="y",
-    ...   extract_dir="/tmp",
+    ...   "/tmp/out.tar", "a", 1, copy=None, extract_dir="/tmp"
     ... )
     False
   """
-  sources: list[tuple[str, bool]] = []
-  if source in (None, "tar") and os.path.isfile(tar_path):
-    sources.append((tar_path, False))
-  if source in (None, "zst") and os.path.isfile(zst_path):
-    sources.append((zst_path, True))
-  for source_path, from_zst in sources:
-    work, extracted = _extract_member_copy(
-      source_path,
-      member_name,
-      expected_size,
-      extract_dir,
-      from_zst=from_zst,
+  if copy is not None:
+    tree, path = copy
+    ok = _gnu_tar_append_extracted_member(
+      dest_tar_path, tree, os.path.relpath(path, tree)
     )
-    try:
-      # The stored name (relative to the extract dir) is written back.
-      if extracted and _gnu_tar_append_extracted_member(
-        dest_tar_path, work, os.path.relpath(extracted, work)
-      ):
-        return True
-    finally:
-      shutil.rmtree(work, ignore_errors=True)
-  return False
+    with contextlib.suppress(OSError):
+      os.remove(path)
+    if ok:
+      return True
+  if not fallback_zst_path:
+    return False
+  work, tree, found = _extract_member_copies(
+    fallback_zst_path,
+    {member_name: expected_size},
+    extract_dir,
+    from_zst=True,
+  )
+  try:
+    path = found.get(member_name, "")
+    # The stored name (relative to the extract tree) is written back.
+    return bool(path) and _gnu_tar_append_extracted_member(
+      dest_tar_path, tree, os.path.relpath(path, tree)
+    )
+  finally:
+    shutil.rmtree(work, ignore_errors=True)
 
 
 # Conservative reconcile stall confirm (not wall-clock from merge start).
@@ -8560,14 +8593,20 @@ def rebuild_daily_tar_member_union_in_place(
   """
   Rebuild the open daily tar to match a union member map via GNU tar.
 
-  Named extract copies one member at a time (``tar -x`` / ``zstd -d -c``
-  pipe). The merge tmp is written with ``tar -c`` then ``tar -r``, not
+  Each source archive is read once: one GNU ``tar -x`` pass (sealed
+  archives through one ``zstd -d -c`` stream) extracts every member taken
+  from it, first the tar (members whose chosen source is ``tar`` or
+  unknown), then the zst (members chosen from it, and unknown-source
+  members the tar lacked). Each pass is admitted by ``archive_space_admit``
+  for the bytes it extracts. The members are then appended in key order;
+  the merge tmp is written with ``tar -c`` then ``tar -r``, not
   ``tarfile.open(..., "w")`` or per-name ``TarFile.getmember``.
 
-  Emits rate-limited ``stage_progress`` lines. Yields cooperatively when
-  ``members_done`` is unchanged for ``stall_yield_s`` (default 1800s) at a
-  safe checkpoint between member copies — not because total merge elapsed
-  time is large while the counter still advances. Member copy and tmp
+  Emits rate-limited ``stage_progress`` lines. A finished extract pass
+  counts as progress; while it runs it polls for a hot-path yield, and its
+  byte progress idle-kills a pass that stops reading. Yields cooperatively when there was no progress for ``stall_yield_s``
+  (default 1800s) at a safe checkpoint between member copies, never
+  because total merge elapsed time is large while it advances. Member copy and tmp
   verify run **outside** the exclusive write lock; ``file_write_lock`` wraps
   only the final yield check and ``os.replace``.
 
@@ -8706,17 +8745,77 @@ def rebuild_daily_tar_member_union_in_place(
       phase=yield_phase,
     )
 
+  def _on_extract_progress(nbytes: int) -> None:
+    """
+    Poll for a hot-path yield while an extract pass reads its archive.
+
+    ``check_day_close_yield_or_continue`` rate-limits itself, so the
+    per-poll call checks at most once per ``DAY_CLOSE_YIELD_POLL_SECONDS``.
+
+    Args:
+      nbytes (int): Archive bytes read so far in this pass (the
+        subprocess byte progress itself idle-kills a pass that stops).
+
+    Returns:
+      None
+
+    Raises:
+      DayCloseYieldError: On a hot-path yield mid-pass.
+
+    Examples:
+      >>> # nested; run_subprocess_with_progress calls it once per poll
+      >>> None is None
+      True
+    """
+    nonlocal last_yield_poll
+    last_yield_poll, _ = check_day_close_yield_or_continue(
+      tar_path,
+      last_poll_monotonic=last_yield_poll,
+      tgz_archive_dir=tgz_archive_dir,
+      phase=yield_phase,
+    )
+
+  sources = union_sources or {}
+  copies: dict[str, tuple[str, str, str]] = {}
   try:
+    for side, source_path in (("tar", tar_path), ("zst", zst_path)):
+      wanted = {
+        k: int(v)
+        for k, v in union_members.items()
+        if k not in copies and sources.get(k) in (None, side)
+      }
+      if not wanted or not os.path.isfile(source_path):
+        continue
+      _maybe_stall_yield_at_checkpoint()
+      if not archive_space_admit(
+        tar_path, sum(wanted.values()), op="union_extract", log_fn=log_fn
+      ):
+        return False
+      _work, tree, found = _extract_member_copies(
+        source_path,
+        wanted,
+        extract_dir,
+        from_zst=side == "zst",
+        on_progress=_on_extract_progress,
+      )
+      # A finished pass counts as progress and restarts the stall window.
+      last_progress_mono = float(clock())
+      warn_emitted = False
+      copies.update((k, (side, tree, p)) for k, p in found.items())
     for member_name in sorted(union_members):
       _maybe_stall_yield_at_checkpoint()
+      side, tree, path = copies.get(member_name, ("", "", ""))
       if not _copy_union_member_into_tar(
         tmp_path,
         member_name,
         union_members[member_name],
-        tar_path=tar_path,
-        zst_path=zst_path,
+        copy=(tree, path) if path else None,
         extract_dir=extract_dir,
-        source=(union_sources or {}).get(member_name),
+        fallback_zst_path=zst_path
+        if side == "tar"
+        and sources.get(member_name) is None
+        and os.path.isfile(zst_path)
+        else "",
       ):
         with contextlib.suppress(OSError):
           os.remove(tmp_path)
@@ -9263,12 +9362,17 @@ def _iter_sealed_daily_archive_spooled_members(
   on_member_skipped: Any | None = None,
 ) -> Iterator[tuple[str, str]]:
   """
-  Yield ``(member_name, spool_path)`` via GNU ``tar tvf`` + named ``tar -x``.
+  Yield ``(member_name, spool_path)`` via GNU ``tar tvf`` + one ``tar -x``.
 
   Caller must hold any required read lock around the full iteration. Oversize
   members and ``.vN`` preservation copies (``PRESERVED_COPY_SUFFIX_RE``) are
   skipped (and ``on_member_skipped`` invoked for each when provided); the
-  preservation-copy skip is logged once per day.
+  preservation-copy skip is logged once per day. Every other member is
+  extracted in one pass over the archive (``_extract_member_copies``, admitted
+  by ``archive_space_admit`` for their summed sizes), then moved into the
+  spool and yielded in listing order; a member the pass did not produce is
+  skipped. The extract directory is removed when the iteration ends or is
+  closed.
 
   Args:
     sealed_path (str): Sealed ``.tar.zst`` / ``.tar.gz`` path.
@@ -9280,7 +9384,8 @@ def _iter_sealed_daily_archive_spooled_members(
     Iterator[tuple[str, str]]: Member archive name and absolute spool path.
 
   Raises:
-    RuntimeError: When GNU ``tar tvf`` fails for the sealed archive.
+    RuntimeError: When GNU ``tar tvf`` fails for the sealed archive, or
+      ``archive_space_admit`` refuses the extract (``env:ENOSPC``).
 
   Examples:
     >>> list(
@@ -9327,32 +9432,42 @@ def _iter_sealed_daily_archive_spooled_members(
     if on_member_skipped is not None:
       for _ in range(preserved_n):
         on_member_skipped()
-  for member_name, size_int in size_by_name.items():
-    if max_bytes > 0 and size_int > max_bytes:
-      log_print(
-        f"sync_timedb_archive: skip oversize member {member_name} "
-        f"({size_int} bytes > {max_bytes})",
-        flush=True,
-      )
-      if on_member_skipped is not None:
-        on_member_skipped()
-      continue
-    rel_path = _member_spool_relative_path(member_name)
-    dest = os.path.join(spool_root, rel_path)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    work, extracted = _extract_member_copy(
-      sealed_path, member_name, size_int, spool_root
+  wanted = {
+    name: size
+    for name, size in size_by_name.items()
+    if not (max_bytes > 0 and size > max_bytes)
+  }
+  need = sum(wanted.values())
+  if wanted and not archive_space_admit(
+    sealed_path, need, op="ingest_spool_extract"
+  ):
+    day = os.path.basename(str(sealed_path)).split(".", 1)[0]
+    raise RuntimeError(
+      f"sealed extract refused env:ENOSPC day={day} need_bytes={need} "
+      f"archive={sealed_path}: the archive filesystem lacks space to "
+      "extract the day's members; rerun the sealed-archive ingest for "
+      "this day once space frees",
     )
-    try:
-      if extracted:
-        os.replace(extracted, dest)
-    finally:
-      shutil.rmtree(work, ignore_errors=True)
-    if not extracted:
-      if on_member_skipped is not None:
-        on_member_skipped()
-      continue
-    yield member_name, dest
+  work, _tree, found = _extract_member_copies(sealed_path, wanted, spool_root)
+  try:
+    for member_name, size_int in size_by_name.items():
+      extracted = found.get(member_name, "")
+      if member_name not in wanted:
+        log_print(
+          f"sync_timedb_archive: skip oversize member {member_name} "
+          f"({size_int} bytes > {max_bytes})",
+          flush=True,
+        )
+      if not extracted:
+        if on_member_skipped is not None:
+          on_member_skipped()
+        continue
+      dest = os.path.join(spool_root, _member_spool_relative_path(member_name))
+      os.makedirs(os.path.dirname(dest), exist_ok=True)
+      os.replace(extracted, dest)
+      yield member_name, dest
+  finally:
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def _archive_ingest_spool_root(sealed_path: str) -> str:
