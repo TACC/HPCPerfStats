@@ -59,6 +59,8 @@ def _nodes(plan: dict):
 
 def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
   """Bind each template with the keys its section builder passes."""
+  from datetime import timedelta
+
   from django.utils import timezone
 
   now = timezone.now()
@@ -79,6 +81,7 @@ def _template_params(ns: dict[str, Any]) -> dict[str, dict[str, Any]]:
       "contract": 19,
       "cutoff": w["quiescence_cutoff"],
       "fresh_start": w["fresh_start"],
+      "previous_fresh_start": w["fresh_start"] - timedelta(days=1),
       "now": w["now"],
     },
     "artifacts": {**window, **floor, **gate},

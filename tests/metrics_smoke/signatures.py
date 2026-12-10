@@ -368,7 +368,7 @@ SIGNATURES: tuple[Signature, ...] = (
     "other",
     "metrics scheduler: window_rollover today=",
     _CENSUS,
-    regex=r"metrics scheduler: window_rollover today=(?P<today>\S+)",
+    regex=r"metrics scheduler: window_rollover today=(?P<today>\S+) old_end=",
     tiers=_T12,
     example="metrics scheduler: window_rollover today=2026-12-05"
     " old_end=2026-12-04 new_end=2026-12-05",

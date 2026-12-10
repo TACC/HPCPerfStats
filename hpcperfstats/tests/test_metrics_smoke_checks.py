@@ -27,6 +27,10 @@ from metrics_smoke.profile import PROFILE
 
 BASE = datetime(2026, 12, 4, 18, 7, tzinfo=UTC).timestamp()
 HOUR = 3600.0
+ROLLOVER_LINE = (
+  "metrics scheduler: window_rollover today=2026-12-05"
+  " old_end=2026-12-04 new_end=2026-12-05"
+)
 BOOT_AT = 90.0
 CONTRACT = 19
 BOOT = (
@@ -639,8 +643,8 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
     "fail",
     lambda: later(
       [
-        ln(HOUR + 10, "metrics scheduler: window_rollover today=2026-12-05"),
-        ln(HOUR + 20, "metrics scheduler: window_rollover today=2026-12-05"),
+        ln(HOUR + 10, ROLLOVER_LINE),
+        ln(HOUR + 20, ROLLOVER_LINE),
       ],
       tier="t2",
     ),
@@ -685,6 +689,21 @@ def test_failing_case(check_id):
   want, build = CASES[check_id]
   f = run(check_id, build())
   assert f.severity == want, f.message
+
+
+def test_rollover_census_line_is_not_a_second_rollover():
+  """T2 2026-12-10 (all hosts): the window census logged with reason
+  window_rollover also starts ``window_rollover today=``, so one midnight
+  read as two rollovers."""
+  census_line = (
+    "metrics scheduler: window_rollover today=2026-12-05 00:00:06"
+    " window_start=2025-11-29 window_end=2026-12-05 2026-12-05:all"
+  )
+  c = later(
+    [ln(HOUR + 10, ROLLOVER_LINE), ln(HOUR + 11, census_line)], tier="t2"
+  )
+  f = run("METRICS-ROLLOVER", c)
+  assert f.severity == "info", f.message
 
 
 def test_gc_memory_warns_on_rss_over_budget():

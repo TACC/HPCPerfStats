@@ -19,7 +19,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -493,6 +493,41 @@ def test_unknown_quiescence_skips_partial_final_only(ns) -> None:
   jsonschema.validate(doc, SCHEMA)
   assert "skipped" in doc["partial_final"]
   assert "skipped" not in doc["failed_final"]
+
+
+def test_partial_final_ignores_the_day_that_left_the_fresh_window(ns) -> None:
+  """T2 2026-12-10 (01/02/04): fresh-lane partials of the day that left
+  the fresh window at midnight read as early backfill partials. Only a job
+  older than yesterday's window start counts."""
+  _doc, session = _document(ns, quiescence=10.0)
+  params = {
+    k: v.isoformat() if isinstance(v, datetime) else v
+    for k, v in _params_of(session)["partial_final"].items()
+  }
+  fresh = datetime.fromisoformat(params["fresh_start"])
+  assert (
+    params["previous_fresh_start"] == (fresh - timedelta(days=1)).isoformat()
+  )
+  con = sqlite3.connect(":memory:")
+  con.execute(
+    "CREATE TABLE job_data (jid TEXT, end_time TEXT,"
+    " metrics_version INTEGER, metrics_coverage REAL,"
+    " metrics_skipped_since TEXT)"
+  )
+  ends = {
+    "fresh": fresh + timedelta(hours=6),
+    "rolled_out": fresh - timedelta(hours=6),
+    "backfill": fresh - timedelta(days=2),
+  }
+  for jid, end in ends.items():
+    con.execute(
+      "INSERT INTO job_data VALUES (?, ?, ?, 0.5, NULL)",
+      (jid, end.isoformat(), params["contract"]),
+    )
+  sql = re.sub(r"%\((\w+)\)s", r":\1", ns["TEMPLATES"]["partial_final"][0])
+  con.row_factory = sqlite3.Row
+  row = dict(con.execute(sql, params).fetchone())
+  assert row == {"fresh_window": 1, "backfill_before_quiescence": 1}
 
 
 def test_query_timeout_skips_one_section_and_records_error(ns) -> None:

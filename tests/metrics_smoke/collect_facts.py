@@ -194,7 +194,7 @@ FAILED_FINAL_SQL = (
 PARTIAL_FINAL_SQL = (
   "SELECT count(*) FILTER (WHERE end_time >= %(fresh_start)s) "
   "AS fresh_window, "
-  "count(*) FILTER (WHERE end_time < %(fresh_start)s) "
+  "count(*) FILTER (WHERE end_time < %(previous_fresh_start)s) "
   "AS backfill_before_quiescence "
   "FROM job_data WHERE end_time >= %(cutoff)s AND end_time < %(now)s "
   "AND metrics_version = %(contract)s AND metrics_coverage < 1 "
@@ -685,9 +685,12 @@ def collect_partial_final(
   """partial_final jobs (current contract, coverage < 1) by end_time.
 
   A job that ended after the quiescence cutoff cannot have waited out
-  quiescence, so outside the fresh listing window its partial result is
-  wrong (``backfill_before_quiescence``); inside the window partial
-  coverage is legitimate (``fresh_window``). Index: ``job_data.end_time``
+  quiescence, so outside the fresh listing windows of today and yesterday
+  its partial result is wrong (``backfill_before_quiescence``). Inside the
+  window partial coverage is legitimate (``fresh_window``), and so is a job
+  of the day that left the window at the last rollover: it was computed
+  while fresh, and job_data does not record which lane computed it
+  (T2 2026-12-10, every host). Index: ``job_data.end_time``
   range (or ``job_data_metrics_version_idx`` on ``(version, end_time)``).
   Worst case: the jobs ended since the cutoff (quiescence days of jobs).
 
@@ -709,6 +712,7 @@ def collect_partial_final(
     raise SectionSkipped("contract or quiescence cutoff unknown")  # noqa: F821
   params = {
     "fresh_start": windows["fresh_start"],
+    "previous_fresh_start": windows["fresh_start"] - timedelta(days=1),
     "cutoff": windows["quiescence_cutoff"],
     "now": windows["now"],
     "contract": contract,
