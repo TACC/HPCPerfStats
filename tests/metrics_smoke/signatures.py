@@ -100,6 +100,7 @@ BOOT_TOKENS: tuple[str, ...] = (
   "exit_reason",
   "drain_s",
   "stall_reason",
+  "stall_detail",
 )
 ACTION_KINDS: dict[str, tuple[str, ...]] = {
   "stall_exit": ("STALL-EXIT",),

@@ -238,11 +238,53 @@ def _oldest_seal_slot_waiter_locked() -> str | None:
     True
   """
   for key in sorted(_SEAL_SLOT_WAITERS, key=_seal_slot_waiter_order):
-    path = key.split("#", 1)[0]
-    if any(os.path.exists(p) for p in (path, path + ".gz", path + ".zst")):
+    if _seal_slot_waiter_on_disk(key):
       return key
     del _SEAL_SLOT_WAITERS[key]
   return None
+
+
+def _seal_slot_waiter_on_disk(key: str) -> bool:
+  """
+  Return True while a seal slot waiter's archive still has a file on disk.
+
+  Checks the ``.tar``, ``.tar.gz`` and ``.tar.zst`` of the key's archive
+  path (the part of a DL-3 prefix key before ``#``).
+
+  Args:
+    key (str): Waiter key in ``_SEAL_SLOT_WAITERS``.
+
+  Returns:
+    bool: False when every file of the archive is gone.
+
+  Examples:
+    >>> _seal_slot_waiter_on_disk("/nonexistent/2026-07-30.tar")
+    False
+  """
+  path = key.split("#", 1)[0]
+  return any(os.path.exists(p) for p in (path, path + ".gz", path + ".zst"))
+
+
+def live_seal_slot_waiter_count() -> int:
+  """
+  Return how many seal slot waiters still have their archive on disk.
+
+  Drops every waiter whose files are all gone first (the same pruning as
+  the oldest-waiter pick), so a day that will never seal is not counted.
+  Append dispatch holds sealed-day restores while this is above 0.
+
+  Returns:
+    int: Live waiters.
+
+  Examples:
+    >>> live_seal_slot_waiter_count() >= 0
+    True
+  """
+  with _SEALING_TARS_LOCK:
+    gone = [k for k in _SEAL_SLOT_WAITERS if not _seal_slot_waiter_on_disk(k)]
+    for key in gone:
+      del _SEAL_SLOT_WAITERS[key]
+    return len(_SEAL_SLOT_WAITERS)
 
 
 def try_claim_seal_slot(tar_path: str) -> bool:

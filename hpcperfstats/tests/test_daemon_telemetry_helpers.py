@@ -112,6 +112,96 @@ def test_stall_reason_is_recorded_and_read_back_at_the_next_boot(tmp_path):
   nxt.close()
 
 
+class _DetailedStallExit(BaseException):
+  """Stand-in for a stall exit whose reason came from a caught exception."""
+
+  stall_reason = "listing_query_failed"
+  stall_detail = "OperationalError:canceling_statement"
+
+
+def test_stall_detail_round_trips_to_the_next_boot(tmp_path):
+  """A stall exit's ``stall_detail`` is recorded and read back once."""
+  with pytest.raises(_DetailedStallExit):
+    with dl.track_last_exit(str(tmp_path), _SIDE, exit_code_fn=_exit_code):
+      raise _DetailedStallExit()
+  rec = _SIDE.read(str(tmp_path))
+  assert rec["schema_version"] == dl.LAST_EXIT_SCHEMA_VERSION == 4
+  assert rec["stall_detail"] == "OperationalError:canceling_statement"
+  nxt = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  nxt.begin()
+  assert nxt.previous_stall_detail == "OperationalError:canceling_statement"
+  assert _SIDE.read(str(tmp_path))["stall_detail"] is None
+  nxt.close()
+
+
+def test_exception_without_stall_detail_records_none(tmp_path):
+  """listend / sync_timedb exceptions carry no detail; the field is null."""
+  with pytest.raises(_StallExit):
+    with dl.track_last_exit(str(tmp_path), _SIDE, exit_code_fn=_exit_code):
+      raise _StallExit()
+  assert _SIDE.read(str(tmp_path))["stall_detail"] is None
+
+
+def test_version_3_record_without_stall_detail_is_still_read(tmp_path):
+  """An old record grades as before and reports no stall detail."""
+  _SIDE.write(
+    str(tmp_path),
+    {
+      "schema_version": 3,
+      "state": "exited",
+      "code": 1,
+      "reason": "error",
+      "stall_reason": "listing_query_failed",
+    },
+  )
+  nxt = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  nxt.begin()
+  assert nxt.previous == ("clean", 1, "error", None)
+  assert nxt.previous_stall_reason == "listing_query_failed"
+  assert nxt.previous_stall_detail is None
+  nxt.close()
+
+
+def test_recorded_stall_detail_is_made_one_bounded_token(tmp_path):
+  """A record with whitespace or an oversized detail reads back safe."""
+  _SIDE.write(
+    str(tmp_path),
+    {
+      "schema_version": 4,
+      "state": "exited",
+      "code": 1,
+      "reason": "error",
+      "stall_detail": "Err:a b\nc " + "y" * 1000,
+    },
+  )
+  nxt = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  nxt.begin()
+  detail = nxt.previous_stall_detail
+  assert detail.startswith("Err:a_b_c_y")
+  assert len(detail) == dl.STALL_DETAIL_MAX_CHARS
+  nxt.close()
+
+
+@pytest.mark.parametrize(
+  ("exc", "expected"),
+  [
+    (RuntimeError("line one\n\tline  two "), "RuntimeError:line_one_line_two"),
+    (KeyError(), "KeyError"),
+    (ValueError("   "), "ValueError"),
+  ],
+)
+def test_stall_detail_from_exception_is_one_token(exc, expected):
+  """Whitespace runs (newlines included) become ``_``; blank is the name."""
+  assert dl.stall_detail_from_exception(exc) == expected
+
+
+def test_stall_detail_keeps_only_the_first_200_message_characters():
+  """The message is cut at ``STALL_DETAIL_MAX_MESSAGE_CHARS`` first."""
+  detail = dl.stall_detail_from_exception(RuntimeError("z" * 500))
+  assert dl.STALL_DETAIL_MAX_MESSAGE_CHARS == 200
+  assert detail == "RuntimeError:" + "z" * 200
+
+
 def test_previous_stall_reason_is_none_without_a_clean_exit(tmp_path):
   """A crashed or plain exit reports no previous stall reason."""
   with dl.track_last_exit(str(tmp_path), _SIDE, exit_code_fn=_exit_code):
@@ -145,7 +235,7 @@ def test_classify_keeps_only_this_daemons_reasons():
 
 @pytest.mark.parametrize(
   ("version", "valid"),
-  [(1, True), (2, True), (3, True), (4, False), ("2", False)],
+  [(1, True), (2, True), (3, True), (4, True), (5, False), ("2", False)],
 )
 def test_schema_versions_readers_accept(tmp_path, version, valid):
   """Version 1 records stay readable; unknown versions read as missing."""

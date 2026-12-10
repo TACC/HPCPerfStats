@@ -228,6 +228,7 @@ from hpcperfstats.dbload.lib.daemon_last_exit import (
   LastExitRecorder,
   LastExitSidecar,
   format_previous_exit_tokens,
+  stall_detail_from_exception,
   track_last_exit,
 )
 from hpcperfstats.dbload.lib.daemon_telemetry import (
@@ -441,17 +442,25 @@ class MetricsSchedulerStallExit(BaseException):
   Scheduler hit ``STALL_EXIT_AFTER_SECONDS`` with no ready progress; restart.
 
   Attributes:
-    stall_reason: Attribute.
+    stall_reason: Why the pass stalled (``unknown`` when not given).
+    stall_detail: ``stall_detail_from_exception`` of the exception that set
+      ``stall_reason``, or None when no exception set it.
   """
 
   exit_code = METRICS_SCHEDULER_STALL_EXIT_CODE
 
-  def __init__(self, *, stall_reason: Any | None = None) -> None:
+  def __init__(
+    self,
+    *,
+    stall_reason: Any | None = None,
+    stall_detail: str | None = None,
+  ) -> None:
     """
     Initialize a new instance.
 
     Args:
       stall_reason (Any | None): One of ``Any``, ``None``.
+      stall_detail (str | None): Bounded one-token exception text, or None.
 
     Returns:
       None
@@ -460,6 +469,7 @@ class MetricsSchedulerStallExit(BaseException):
       >>> MetricsSchedulerStallExit(None)  # doctest: +SKIP
     """
     self.stall_reason = stall_reason or "unknown"
+    self.stall_detail = stall_detail or None
     super().__init__(f"metrics scheduler stalled ({self.stall_reason})")
 
 
@@ -1224,6 +1234,7 @@ def _new_scheduler_stats() -> Any:
     "failure_backoff_skips": 0,
     "stall_exit_triggered": 0,
     "stall_reason": "",
+    "stall_details": {},
     "ready_enqueued_total": 0,
     "ready_dequeued_total": 0,
     "inflight_jids": 0,
@@ -7650,6 +7661,9 @@ def _start_readiness_producer(
             with scheduler_shared_lock:
               stats["stall_exit_triggered"] = 1
               stats["stall_reason"] = "listing_query_failed"
+              stats["stall_details"]["listing_query_failed"] = (
+                stall_detail_from_exception(fill_exc)
+              )
             break
           for jid, rt in deferred_hits:
             _defer_not_ready_jid(jid, runtime_s=rt)
@@ -7697,6 +7711,9 @@ def _start_readiness_producer(
           with scheduler_shared_lock:
             stats["stall_exit_triggered"] = 1
             stats["stall_reason"] = "listing_query_failed"
+            stats["stall_details"]["listing_query_failed"] = (
+              stall_detail_from_exception(fill_exc)
+            )
           break
         for jid, rt in deferred_hits:
           _defer_not_ready_jid(jid, runtime_s=rt)
@@ -10006,6 +10023,7 @@ def update_metrics_for_dates(
           "deferred_meta_size": stats["deferred_meta_size"],
           "stall_exit_triggered": stats["stall_exit_triggered"],
           "stall_reason": stats["stall_reason"],
+          "stall_detail": stats["stall_details"].get(stats["stall_reason"]),
           "ready_enqueued_total": stats["ready_enqueued_total"],
           "ready_dequeued_total": stats["ready_dequeued_total"],
           "inflight_jids": stats["inflight_jids"],
@@ -10116,6 +10134,7 @@ def update_metrics_for_dates(
         log_print(_stall_exit_line(snap.get("stall_reason")), flush=True)
         scheduled_stall_exit = MetricsSchedulerStallExit(
           stall_reason=snap.get("stall_reason"),
+          stall_detail=snap.get("stall_detail"),
         )
     if scheduled_stall_exit is not None:
       raise scheduled_stall_exit
@@ -10464,7 +10483,8 @@ def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
 
   Args:
     last_exit (LastExitRecorder): This process's last-exit recorder; gives
-      ``process_id``, the graded previous exit and its stall reason.
+      ``process_id``, the graded previous exit, its stall reason and the
+      stall detail (exception class and message) when one was recorded.
 
   Returns:
     str: The full log message (tokens are ``key=value`` with no spaces);
@@ -10494,7 +10514,8 @@ def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
     f"backfill={'on' if cfg.get_metrics_backfill_enabled() else 'off'} "
     f"memory_budget_gib={budget / 100.0 / 2**30:.1f} "
     f"{format_previous_exit_tokens(last_exit.previous)} "
-    f"stall_reason={last_exit.previous_stall_reason or '-'}"
+    f"stall_reason={last_exit.previous_stall_reason or '-'} "
+    f"stall_detail={last_exit.previous_stall_detail or '-'}"
   )
 
 

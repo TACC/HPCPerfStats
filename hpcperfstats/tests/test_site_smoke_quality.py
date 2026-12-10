@@ -175,6 +175,18 @@ def test_with_metrics_pick_reads_no_jsonb_and_follows_end_time() -> None:
   assert "ORDER BY end_time" in pick
 
 
+def test_every_special_job_pick_follows_the_end_time_index() -> None:
+  """T0 / T1 2026-12-09 (01): ``ORDER BY jid LIMIT 1`` made the planner
+  walk job_data_pkey with the day as a filter, so SAMPLER-EMPTY timed out
+  at every tier; each pick must order by end_time first."""
+  from site_smoke.truth_db import TEMPLATES
+
+  picks = TEMPLATES["S_DAY_SPECIAL_JOBS"].split("(SELECT jid ")[1:]
+  assert len(picks) == 4
+  for pick in picks:
+    assert "ORDER BY end_time, jid LIMIT 1" in pick, pick
+
+
 def test_typed_job_pick_reads_jsonb_only_inside_a_bounded_scan() -> None:
   """The typed-job pick must not detoast every schema of a day (the
   2026-12-06 with-metrics timeout): the jsonb test runs on at most

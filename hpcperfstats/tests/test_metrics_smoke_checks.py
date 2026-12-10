@@ -34,7 +34,7 @@ BOOT = (
   f" mode=continuous contract={CONTRACT} codon=enabled codon_required=1"
   " pool=32 workers=32 days=7 backfill=on memory_budget_gib=60.0"
   " previous_exit=clean exit_code=143 exit_reason=shutdown drain_s=1.000"
-  " stall_reason=-"
+  " stall_reason=- stall_detail=-"
 )
 CRASHED = BOOT.replace("previous_exit=clean", "previous_exit=crashed")
 ROLES = (*C.REQUIRED_ROLES, *C.POOL_ROLES)
@@ -1212,6 +1212,41 @@ def test_pool_reset_abandoned_task_is_not_db_unavailable_or_an_error():
 )
 def test_calibration_row8_unclean_restart_between_tiers_is_flagged(boot, want):
   assert sev("METRICS-RESTART", later([ln(HOUR + 10, boot)])) == want
+
+
+STALL_BOOT = BOOT.replace(
+  "exit_code=143 exit_reason=shutdown",
+  "exit_code=1 exit_reason=stall_exit",
+).replace(
+  "stall_reason=- stall_detail=-",
+  "stall_reason=listing_query_failed"
+  " stall_detail=OperationalError:canceling_statement_due_to_timeout",
+)
+STALL_TEXT = (
+  "(stall_reason=listing_query_failed"
+  " stall_detail=OperationalError:canceling_statement_due_to_timeout)"
+)
+
+
+def test_previous_exit_text_names_the_stall_detail():
+  """hpcperfstats04 2026-12-09: the finding shows the recorded exception."""
+  f = run("METRICS-T0-PREVIOUS-EXIT", ctx(boot_lines(boot=STALL_BOOT)))
+  assert f.severity == "fail"
+  assert STALL_TEXT in f.message
+
+
+def test_restart_text_names_the_stall_detail():
+  f = run("METRICS-RESTART", later([ln(HOUR + 10, STALL_BOOT)]))
+  assert f.severity == "fail"
+  assert STALL_TEXT in f.message
+
+
+def test_previous_exit_without_a_stall_detail_token_keeps_its_text():
+  """A boot_ready from an image without the token still names the reason."""
+  boot = STALL_BOOT.split(" stall_detail=")[0]
+  f = run("METRICS-T0-PREVIOUS-EXIT", ctx(boot_lines(boot=boot)))
+  assert f.severity == "fail"
+  assert f.message.endswith("(stall_reason=listing_query_failed)")
 
 
 def test_calibration_restart_without_boot_ready_fails():

@@ -29,6 +29,7 @@ UM_BOOT_READY_TOKENS = (
   "exit_reason",
   "drain_s",
   "stall_reason",
+  "stall_detail",
 )
 
 
@@ -182,7 +183,37 @@ def test_next_boot_reports_the_previous_stall_exit(scheduler_boot):
   update_metrics._run_continuous_scheduler()
   (ready,) = _boot_ready_lines(scheduler_boot.lines)
   assert "previous_exit=clean exit_code=1 exit_reason=stall_exit" in ready
-  assert ready.endswith(" stall_reason=no_progress")
+  assert ready.endswith(" stall_reason=no_progress stall_detail=-")
+
+
+def test_next_boot_reports_the_previous_stall_detail(scheduler_boot):
+  """A stall set from an exception prints that exception on the next boot.
+
+  hpcperfstats04 2026-12-09: ``listing_query_failed`` with the exception
+  text lost; the detail is the trailing boot_ready token.
+  """
+  detail = dl.stall_detail_from_exception(
+    RuntimeError("canceling statement\ndue to   statement timeout")
+  )
+
+  def _stall():
+    raise update_metrics.MetricsSchedulerStallExit(
+      stall_reason="listing_query_failed", stall_detail=detail
+    )
+
+  scheduler_boot.passes = [_stall]
+  with pytest.raises(update_metrics.MetricsSchedulerStallExit):
+    update_metrics._run_continuous_scheduler()
+  assert _record(scheduler_boot.archive)["stall_detail"] == detail
+  scheduler_boot.lines.clear()
+  update_metrics.shutdown_requested[0] = False
+  scheduler_boot.passes = [None]
+  update_metrics._run_continuous_scheduler()
+  (ready,) = _boot_ready_lines(scheduler_boot.lines)
+  assert ready.endswith(
+    " stall_reason=listing_query_failed stall_detail="
+    "RuntimeError:canceling_statement_due_to_statement_timeout"
+  )
 
 
 def test_exit_code_map_covers_a_normal_return(monkeypatch):

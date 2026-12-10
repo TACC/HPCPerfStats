@@ -347,7 +347,7 @@ def test_last_exit_leftover_running_is_crashed(tmp_path):
   [
     (None, "none"),
     ("not json", "none"),
-    (json.dumps({"schema_version": 4, "state": "exited"}), "none"),
+    (json.dumps({"schema_version": 5, "state": "exited"}), "none"),
     (json.dumps({"schema_version": 1, "state": "bogus"}), "none"),
     (json.dumps([1, 2]), "none"),
     (json.dumps({"schema_version": 1, "state": "running"}), "crashed"),

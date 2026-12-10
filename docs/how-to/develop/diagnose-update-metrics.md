@@ -144,7 +144,7 @@ The once-a-minute `metrics census` line prints them grouped (`queue=`, `readines
 The scheduler emits `stall_exit_triggered=1` only after heartbeats show no advancing `completed_jids` and workers are dead or missing, for a long window with zero progress:
 
 - `no_ready_candidates`: Starvation at the readiness or candidate stage: listing not finished, and no ready enqueue, mid-batch or inflight progress for `STALL_EXIT_AFTER_SECONDS`
-- `listing_query_failed`: An unexpected exception escaped listing or `_fill_ready_queue` (statement-timeout recovery catches `OperationalError` inside fill; this is the producer safety net); partial `local_ready` is flushed before exit
+- `listing_query_failed`: An unexpected exception escaped listing or `_fill_ready_queue` (statement-timeout recovery catches `OperationalError` inside fill; this is the producer safety net); partial `local_ready` is flushed before exit; the exception (`<ExceptionClass>:<message>`, first 200 characters of the message) is kept in `.update_metrics_last_exit.json` and printed as `stall_detail=` on the next `boot_ready`
 - `compute_stuck_inflight`: The queue drained but work remains inflight
 - `compute_all_failed`: Compute keeps attempting but every job fails
 

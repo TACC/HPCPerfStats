@@ -15,6 +15,7 @@ import pytest
 
 import hpcperfstats.dbload.sync_timedb as st
 from hpcperfstats.dbload.lib import (
+  sync_timedb_archive_helpers as ah,
   sync_timedb_job_store as jq,
   sync_timedb_progress_report as pr,
   sync_timedb_queue_orchestrator as qo,
@@ -4981,6 +4982,11 @@ def _park_restore_and_open_days(monkeypatch, tmp_path):
   )
   monkeypatch.setattr(qo, "_discover_bg_is_busy", lambda: False)
   monkeypatch.setattr(qo, "_append_batch_need", lambda *_a: 0)
+  monkeypatch.setattr(ah, "_SEAL_SLOTS_HELD", set())
+  monkeypatch.setattr(ah, "_SEAL_SLOT_WAITERS", {})
+  monkeypatch.setattr(ah.cfg, "get_archive_seal_parallel_workers", lambda: 1)
+  monkeypatch.setattr(ah, "log_print", lambda *_a, **_k: None)
+  monkeypatch.setitem(qo._MEM_TELEM_RUNTIME, "append_restore_held_n", 0)
   submitted: list[str] = []
 
   class _Pool:
@@ -5056,6 +5062,101 @@ def test_append_restore_slot_frees_when_the_restore_batch_drains(
   inflight.pop(str(tmp_path / "2026-11-07.tar"))
   assert submit(inflight) == 1
   assert submitted[-1] == "2026-11-08"
+
+
+def _seal_wait(tmp_path, day="2026-10-19"):
+  """Fill the one seal slot and leave ``day``'s open tar waiting for it."""
+  holder = tmp_path / "2026-10-18.tar"
+  waiter = tmp_path / f"{day}.tar"
+  for tar in (holder, waiter):
+    tar.write_bytes(b"t" * 10240)
+  assert ah.try_claim_seal_slot(str(holder))
+  assert not ah.try_claim_seal_slot(str(waiter))
+  return str(holder), waiter
+
+
+def test_append_restore_held_while_a_day_waits_for_a_seal_slot(
+  monkeypatch, tmp_path
+):
+  """No sealed-day restore starts while a day waits for a seal slot (DE-46).
+
+  hpcperfstats02 2026-12-09: ten open tars waited for the two seal slots
+  while the restore slot kept restoring sealed days, each a new ~3 TB open
+  tar for the same seal queue. No-restore batches still submit.
+  """
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  _seal_wait(tmp_path)
+  assert submit({}) == 3
+  assert submitted == list(_OPEN_DAYS)
+  for day in _SEALED_DAYS:
+    assert qo._APPEND_DAY_LISTS.peek_len(day) == 1
+  token = qo.format_append_writers_census_token()
+  assert token.endswith(" restore_held=4")
+
+
+def test_append_restore_released_when_the_seal_waiter_claims(
+  monkeypatch, tmp_path
+):
+  """The hold clears the tick after the waiting day takes its seal slot."""
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  holder, waiter = _seal_wait(tmp_path)
+  inflight: dict = {}
+  submit(inflight)
+  ah.release_seal_slot(holder)
+  assert ah.try_claim_seal_slot(str(waiter))
+  assert submit(inflight) == 1
+  assert submitted[-1] == "2026-11-07"
+  assert qo.format_append_writers_census_token().endswith(" restore_held=0")
+
+
+def test_append_restore_released_when_the_waiters_files_are_gone(
+  monkeypatch, tmp_path
+):
+  """A waiter whose archive vanished never holds restores (no stale hold)."""
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  _holder, waiter = _seal_wait(tmp_path)
+  waiter.unlink()
+  assert submit({}) == 4
+  assert submitted[-1] == "2026-11-07"
+  assert ah.live_seal_slot_waiter_count() == 0
+
+
+def test_append_restore_hold_never_cancels_a_running_restore(
+  monkeypatch, tmp_path
+):
+  """A restore batch already in flight keeps running while the hold is on."""
+  submit, _submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  inflight: dict = {}
+  submit(inflight)
+  running = str(tmp_path / "2026-11-07.tar")
+  assert running in inflight
+  _seal_wait(tmp_path)
+  for day in _OPEN_DAYS:
+    inflight.pop(str(tmp_path / f"{day}.tar"))
+  assert submit(inflight) == 0
+  assert running in inflight
+  assert qo._APPEND_DAY_LISTS.peek_len("2026-11-08") == 1
+
+
+def test_append_restore_held_by_its_own_days_seal_waiter(monkeypatch, tmp_path):
+  """The restore day's own seal wait holds it too: no waiter needs a restore.
+
+  A gz-only day waiting for its ``migrate_legacy_gz`` slot converts gz to
+  zst under that slot alone, so the hold cannot deadlock; the restore
+  starts once the day's claim takes the slot.
+  """
+  submit, submitted = _park_restore_and_open_days(monkeypatch, tmp_path)
+  holder = tmp_path / "2026-10-18.tar"
+  holder.write_bytes(b"t" * 10240)
+  assert ah.try_claim_seal_slot(str(holder))
+  own = str(tmp_path / "2026-11-07.tar")
+  assert not ah.try_claim_seal_slot(own)
+  inflight: dict = {}
+  assert submit(inflight) == 3
+  ah.release_seal_slot(str(holder))
+  assert ah.try_claim_seal_slot(own)
+  assert submit(inflight) == 1
+  assert submitted[-1] == "2026-11-07"
 
 
 def test_drain_append_soft_requeue_requeues_without_ack(monkeypatch):
@@ -5757,10 +5858,11 @@ def test_append_census_includes_writers_and_parked():
     append_writers_cap=4,
     append_parked_n=26,
     append_restoring_n=1,
+    append_restore_held_n=2,
   )
   try:
     token = qo.format_append_writers_census_token()
-    assert token == "append_writers=4/4 parked=26 restoring=1"
+    assert token == ("append_writers=4/4 parked=26 restoring=1 restore_held=2")
     census_src = inspect.getsource(qo._reconstruct_coordinator_loop)
     assert "format_append_writers_census_token()" in census_src
     append_src = inspect.getsource(qo._append_coordinator_loop)
@@ -5773,6 +5875,7 @@ def test_append_census_includes_writers_and_parked():
       append_writers_cap=0,
       append_parked_n=0,
       append_restoring_n=0,
+      append_restore_held_n=0,
     )
 
 

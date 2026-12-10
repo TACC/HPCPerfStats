@@ -117,7 +117,7 @@ DEFAULT_VALKEY_LOCATION = "unix:///run/valkey/valkey.sock?db=1"
 
 LAST_EXIT_BASENAME = ".listend_last_exit.json"
 LAST_EXIT_MAX_BYTES = 16 * 1024
-LAST_EXIT_READABLE_SCHEMA_VERSIONS = (1, 2, 3)
+LAST_EXIT_READABLE_SCHEMA_VERSIONS = (1, 2, 3, 4)
 LAST_EXIT_STATES = ("running", "stopping", "exited")
 LISTEND_EXIT_REASONS = ("shutdown", "interrupted", "error")
 

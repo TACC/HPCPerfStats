@@ -95,6 +95,12 @@ hpcperfstats01 2026-11-26: 09-28, 09-30, 10-02..10-05, 10-17 and 10-24 each held
 - The boot scratch sweep at the previous restart removed the four partial `.tar.decomp.tmp` files (687-785 GB), so each restart began those restores again.
 - Operator decision 2026-12-08: at most one append batch restores at a time; batches with no restore go first; ingest first, space-freeing work next, appends after, sealed-day late-raw restores last.
 
+### DE-46
+
+- hpcperfstats02 2026-12-09 (build `dab82eda`, `archive_seal_parallel_workers` 2): two seals ran about 9-10 h per 3 TB day while 10 open tars (about 29 TB) waited for a seal slot; their verified raw was held (`delete_deferred=reseal_pending`, DE-42) until the reseal, and every day_close for them yielded `reason=seal_slot_busy`.
+- Meanwhile the single DE-44 restore slot kept restoring sealed days for late-raw appends (2026-10-31 finished 21:05 CST and 2026-11-10 started at once); each restored day became another about 3 TB open tar that later needs its own about 10 h seal, so restores kept adding to the seal queue and to disk use.
+- User decision 2026-12-09 (priority ingest > space freeing > appends > sealed-day restores): an append batch that needs a sealed-day restore starts only when no day is waiting for a seal slot; a restore already running finishes; no-restore batches are unaffected; with no live seal waiter the one-slot rule applies.
+
 ## Phase 1 RCA notes and re-verification (2026-10-26, code at 40e9850b+)
 
 | Item | Finding | Status |

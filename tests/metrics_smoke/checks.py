@@ -285,11 +285,13 @@ def _grade_previous(tokens: dict[str, str]) -> tuple[str, str]:
     tokens (dict[str, str]): ``boot_ready`` tokens.
 
   Returns:
-    tuple[str, str]: Severity and text.
+    tuple[str, str]: Severity and text; the text ends with
+    ``(stall_reason=<R> stall_detail=<D>)`` when the line names them.
   """
   prev = tokens.get("previous_exit")
   code, reason = tokens.get("exit_code", "-"), tokens.get("exit_reason", "-")
   stall = tokens.get("stall_reason", "-")
+  detail = tokens.get("stall_detail", "-")
   if prev is None:
     return "skipped", "boot_ready has no previous_exit token"
   if prev == "none":
@@ -301,8 +303,9 @@ def _grade_previous(tokens: dict[str, str]) -> tuple[str, str]:
   severity, text = CLEAN_EXITS.get(
     (code, reason), ("warn", f"unexpected exit code={code} reason={reason}")
   )
-  if stall != "-":
-    text += f" (stall_reason={stall})"
+  if stall != "-" or detail != "-":
+    extra = f" stall_detail={detail}" if detail != "-" else ""
+    text += f" (stall_reason={stall}{extra})"
   return severity, f"previous exit {text}"
 
 
@@ -453,7 +456,13 @@ def check_previous_exit(ctx: TierContext) -> list[Finding]:
       why_live="deploy-skew",
       actual={
         k: boots[0].tokens.get(k)
-        for k in ("previous_exit", "exit_code", "exit_reason", "stall_reason")
+        for k in (
+          "previous_exit",
+          "exit_code",
+          "exit_reason",
+          "stall_reason",
+          "stall_detail",
+        )
       },
       evidence=boots[:1],
     )

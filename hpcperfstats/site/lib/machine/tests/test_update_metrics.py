@@ -586,6 +586,98 @@ def test_producer_enqueues_partial_ready_after_listing_error(monkeypatch):
 
 
 @pytest.mark.machine_unit_mock
+@pytest.mark.parametrize(
+  ("rescan", "marker"),
+  [((), "unexpected fill failure;"), (("j-rescan",), "(extra)")],
+)
+def test_unexpected_fill_failure_records_a_bounded_stall_detail(
+  monkeypatch, rescan, marker
+):
+  """Both fill-failure sites keep the exception as a one-token stall detail.
+
+  hpcperfstats04 2026-12-09: a ``listing_query_failed`` exit lost its
+  exception text with the replaced container; the detail now rides the
+  stall exit into the last-exit record.
+  """
+  monkeypatch.setattr(update_metrics, "close_old_connections", lambda: None)
+  monkeypatch.setattr(
+    update_metrics,
+    "_apply_default_metrics_window_rollover",
+    lambda *a, **k: False,
+  )
+  monkeypatch.setattr(update_metrics, "shutdown_requested", [False])
+  monkeypatch.setattr(update_metrics.traceback, "print_exc", lambda: None)
+  lines: list[str] = []
+  monkeypatch.setattr(
+    update_metrics, "log_print", lambda msg, **_k: lines.append(str(msg))
+  )
+  message = "relation\n  job_data missing " + "x" * 400
+
+  def _fill(*_args, **_kwargs):
+    raise RuntimeError(message)
+
+  monkeypatch.setattr(update_metrics, "_fill_ready_queue", _fill)
+
+  class _Reporter:
+    def readiness_errors_total(self):
+      return 0
+
+    def record_readiness_error_chunk(self, n):
+      del n
+
+  stats = update_metrics._new_scheduler_stats()
+  producer_done = threading.Event()
+  producer = update_metrics._start_readiness_producer(
+    date_states=[
+      {
+        "date": datetime(2026, 8, 16),
+        "iter": iter([]),
+        "done": False,
+        "pending_tail": None,
+        "min_time": 300,
+        "rerun": False,
+        "listing_cooldown_until": 0.0,
+        "listing_needs_rebuild": False,
+      }
+    ],
+    ready_queue=deque(),
+    ready_queue_lock=threading.Lock(),
+    producer_done=producer_done,
+    scheduler_mode="global_priority",
+    prefetch_ready_cap=100,
+    readiness_probe_target={"value": 100},
+    strict_check_state={
+      "batch_size": update_metrics.STRICT_CHECK_BATCH_MIN,
+      "max_batch_size": update_metrics.STRICT_CHECK_BATCH_MIN,
+    },
+    strict_check_cooldown_until={},
+    phase_timer=update_metrics._PhaseTimer(),
+    stats=stats,
+    completion_reporter=_Reporter(),
+    scheduler_shared_lock=threading.Lock(),
+    rescan_candidate_jids=deque(
+      update_metrics._candidate_ref(j) for j in rescan
+    ),
+    rescan_seen_jids=set(),
+    rescan_seen_order=deque(),
+    rescan_seen_cap=100,
+    rescan_lock=threading.Lock(),
+    dates=[datetime(2026, 8, 16)],
+    min_time=300,
+    rerun=False,
+    allow_rollover=False,
+  )
+  producer.join(timeout=5.0)
+  assert producer_done.wait(timeout=1.0)
+  assert any(marker in line for line in lines)
+  assert stats["stall_exit_triggered"] == 1
+  assert stats["stall_reason"] == "listing_query_failed"
+  detail = stats["stall_details"]["listing_query_failed"]
+  assert detail == "RuntimeError:" + "_".join(message[:200].split())
+  assert not any(ch.isspace() for ch in detail)
+
+
+@pytest.mark.machine_unit_mock
 def test_log_metrics_window_census_includes_operational_error_message(
   monkeypatch,
 ):
@@ -2938,6 +3030,84 @@ def test_update_metrics_exits_on_compute_all_failed(monkeypatch):
   assert diag is not None
   assert diag["stats"]["stall_exit_triggered"] == 1
   assert diag["stats"]["attempted_total"] == 2
+
+
+@pytest.mark.machine_unit_mock
+@pytest.mark.django_db(databases=[])
+def test_listing_stall_exit_carries_its_stall_detail(monkeypatch):
+  """A producer ``listing_query_failed`` stall raises with its detail.
+
+  The detail belongs to its reason: a consumer reason set later in the
+  pass would not carry it (``stall_details`` is keyed by reason).
+  """
+  monkeypatch.setattr(
+    update_metrics.cfg, "get_metrics_scheduler_mode", lambda: "global_priority"
+  )
+  monkeypatch.setattr(update_metrics, "close_old_connections", lambda: None)
+  monkeypatch.setattr(
+    update_metrics,
+    "_pg_session_statement_timeout_for_metrics_batch",
+    contextlib.nullcontext,
+  )
+  monkeypatch.setattr(update_metrics.gc, "collect", lambda: 0)
+  monkeypatch.setattr(update_metrics, "shutdown_requested", [False])
+  monkeypatch.setattr(
+    update_metrics, "_log_metrics_window_census", lambda *a, **k: None
+  )
+  monkeypatch.setattr(
+    update_metrics,
+    "_run_public_ef_artifacts_parallel_phase",
+    lambda shared_pool, phase_timer: {
+      "degraded": 0,
+      "worker_exceptions": 0,
+      "watchdog_timeouts": 0,
+      "pending_tasks": 0,
+      "tasks_completed": 0,
+      "tasks_total": 0,
+    },
+  )
+  monkeypatch.setattr(
+    update_metrics, "_start_candidate_rescan_thread", lambda **kwargs: None
+  )
+
+  class _DoneProducer:
+    def join(self, timeout=None):
+      del timeout
+
+  def _producer_stub(**kwargs):
+    with kwargs["scheduler_shared_lock"]:
+      kwargs["stats"]["stall_exit_triggered"] = 1
+      kwargs["stats"]["stall_reason"] = "listing_query_failed"
+      kwargs["stats"]["stall_details"]["listing_query_failed"] = (
+        "OperationalError:canceling_statement"
+      )
+    kwargs["producer_done"].set()
+    return _DoneProducer()
+
+  monkeypatch.setattr(
+    update_metrics, "_start_readiness_producer", _producer_stub
+  )
+
+  class FakeMetrics:
+    simple_metrics_list = {}
+    complex_metrics_list = []
+
+    def ensure_pool(self, pool_kind="metrics-pool"):
+      return object()
+
+    def close_pool(self):
+      return None
+
+    def run(self, jobs, pool=None):
+      raise AssertionError("no job was ready")
+
+  monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
+  with pytest.raises(update_metrics.MetricsSchedulerStallExit) as excinfo:
+    update_metrics.update_metrics_for_dates(
+      [datetime(2025, 4, 10)], rerun=False
+    )
+  assert excinfo.value.stall_reason == "listing_query_failed"
+  assert excinfo.value.stall_detail == "OperationalError:canceling_statement"
 
 
 @pytest.mark.machine_unit_mock

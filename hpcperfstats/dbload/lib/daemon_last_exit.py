@@ -22,7 +22,11 @@ Attributes:
   LAST_EXIT_SCHEMA_VERSION: ``schema_version`` this module writes.
   READABLE_SCHEMA_VERSIONS: ``schema_version`` values readers accept
     (version 1 records have no ``error_type``, version 2 no
-    ``stall_reason``).
+    ``stall_reason``, version 3 no ``stall_detail``).
+  STALL_DETAIL_MAX_MESSAGE_CHARS: Characters of ``str(exc)`` kept in a
+    ``stall_detail``.
+  STALL_DETAIL_MAX_CHARS: Bound of a ``stall_detail`` read back from a
+    record (class name, ``:`` and the message).
   LAST_EXIT_STATES: Valid ``state`` values.
   _BOOT_ID_PATH: Kernel per-boot UUID file.
 """
@@ -42,8 +46,10 @@ from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
 
-LAST_EXIT_SCHEMA_VERSION = 3
-READABLE_SCHEMA_VERSIONS = (1, 2, 3)
+LAST_EXIT_SCHEMA_VERSION = 4
+READABLE_SCHEMA_VERSIONS = (1, 2, 3, 4)
+STALL_DETAIL_MAX_MESSAGE_CHARS = 200
+STALL_DETAIL_MAX_CHARS = STALL_DETAIL_MAX_MESSAGE_CHARS + 120
 LAST_EXIT_STATES = ("running", "stopping", "exited")
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
@@ -62,7 +68,7 @@ def _valid_record(raw: Any) -> bool:
   Examples:
     >>> _valid_record({"schema_version": 2, "state": "running"})
     True
-    >>> _valid_record({"schema_version": 4, "state": "running"})
+    >>> _valid_record({"schema_version": 5, "state": "running"})
     False
   """
   return (
@@ -70,6 +76,49 @@ def _valid_record(raw: Any) -> bool:
     and raw.get("schema_version") in READABLE_SCHEMA_VERSIONS
     and raw.get("state") in LAST_EXIT_STATES
   )
+
+
+def _single_token(text: str) -> str:
+  """
+  Join the whitespace-separated words of ``text`` with underscores.
+
+  A boot_ready token value may not hold whitespace (the smoke reads
+  ``key=\\S*``), so newlines, tabs and spaces all become ``_``.
+
+  Args:
+    text (str): Free text.
+
+  Returns:
+    str: ``text`` as one whitespace-free token (empty for blank text).
+
+  Examples:
+    >>> _single_token("  a b\\n\\tc ")
+    'a_b_c'
+  """
+  return "_".join(text.split())
+
+
+def stall_detail_from_exception(exc: BaseException) -> str:
+  """
+  Describe the exception that set a stall reason, bounded and one token.
+
+  Args:
+    exc (BaseException): The caught exception.
+
+  Returns:
+    str: ``<ClassName>:<first STALL_DETAIL_MAX_MESSAGE_CHARS characters of
+      str(exc)>`` with whitespace runs turned into ``_``, or the class name
+      alone when the message is blank.
+
+  Examples:
+    >>> stall_detail_from_exception(RuntimeError("bad\\n  page"))
+    'RuntimeError:bad_page'
+    >>> stall_detail_from_exception(KeyError())
+    'KeyError'
+  """
+  message = _single_token(str(exc)[:STALL_DETAIL_MAX_MESSAGE_CHARS])
+  name = type(exc).__name__
+  return f"{name}:{message}" if message else name
 
 
 @dataclasses.dataclass(frozen=True)
@@ -310,6 +359,9 @@ class LastExitRecorder:
     previous: ``sidecar.classify`` of the record found at ``begin``.
     previous_stall_reason: ``stall_reason`` of that record when it is a
       clean exit, else None.
+    previous_stall_detail: ``stall_detail`` of that record when it is a
+      clean exit (whitespace-free, at most ``STALL_DETAIL_MAX_CHARS``),
+      else None; records before schema version 4 have none.
     handlers_installed: Set True by the daemon once its cooperative
       shutdown handlers are installed (sync_timedb grades a SIGTERM before
       that as ``boot_interrupted``).
@@ -354,6 +406,7 @@ class LastExitRecorder:
       None,
     )
     self.previous_stall_reason: str | None = None
+    self.previous_stall_detail: str | None = None
     self.handlers_installed = False
     self._log_fn = log_fn or log_print
     self._record: dict[str, Any] = {}
@@ -422,8 +475,13 @@ class LastExitRecorder:
       return
     raw = self.sidecar.read(self.archive_dir)
     self.previous = self.sidecar.classify(raw)
-    stall = raw.get("stall_reason") if self.previous[0] == "clean" else None
+    clean = raw if self.previous[0] == "clean" else {}
+    stall = clean.get("stall_reason")
     self.previous_stall_reason = stall if isinstance(stall, str) else None
+    detail = clean.get("stall_detail")
+    if isinstance(detail, str):
+      detail = _single_token(detail)[:STALL_DETAIL_MAX_CHARS]
+    self.previous_stall_detail = detail or None
     self._record = {
       "schema_version": LAST_EXIT_SCHEMA_VERSION,
       "state": "running",
@@ -437,6 +495,7 @@ class LastExitRecorder:
       "reason": None,
       "error_type": None,
       "stall_reason": None,
+      "stall_detail": None,
       "drain_s": None,
       "exited_at": None,
     }
@@ -495,6 +554,7 @@ class LastExitRecorder:
     *,
     error_type: str | None = None,
     stall_reason: str | None = None,
+    stall_detail: str | None = None,
   ) -> None:
     """
     Write ``state=exited`` with the exit code, reason and drain time.
@@ -506,6 +566,8 @@ class LastExitRecorder:
         ended the process, else None.
       stall_reason (str | None): Why a stall watchdog ended the process,
         else None.
+      stall_detail (str | None): ``stall_detail_from_exception`` of the
+        exception that set ``stall_reason``, else None.
 
     Returns:
       None
@@ -531,6 +593,7 @@ class LastExitRecorder:
       reason=reason,
       error_type=error_type,
       stall_reason=stall_reason,
+      stall_detail=stall_detail,
       drain_s=drain_s,
       exited_at=time.time(),
     )
@@ -592,7 +655,8 @@ def track_last_exit(
 
   Exceptions (``BaseException`` included) are recorded with their class name
   (except ``SystemExit``, which is a requested exit) and their
-  ``stall_reason`` attribute when they carry one, and re-raised unchanged. The writer lock is released on the way out.
+  ``stall_reason`` / ``stall_detail`` attributes when they carry them, and
+  re-raised unchanged. The writer lock is released on the way out.
 
   Args:
     archive_dir (str): Archive data directory root.
@@ -630,6 +694,7 @@ def track_last_exit(
       *exit_code_fn(exc, recorder),
       error_type=None if isinstance(exc, SystemExit) else type(exc).__name__,
       stall_reason=getattr(exc, "stall_reason", None),
+      stall_detail=getattr(exc, "stall_detail", None),
     )
     raise
   else:
