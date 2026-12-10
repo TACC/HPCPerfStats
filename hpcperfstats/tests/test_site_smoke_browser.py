@@ -1217,6 +1217,98 @@ def test_iter_tabs_and_expand_sections_skip_disabled_controls(tmp_path):
   }
 
 
+_COMMIT = "Current github commit: 830c0a7"
+
+
+@pytest.mark.parametrize(
+  "commit, lines, problems",
+  [
+    (_COMMIT, ["Version 2.4 +3327 commits", "3.0 candidate"], []),
+    (_COMMIT, ["Version 2.4 +1 commit"], []),
+    (_COMMIT, ["Version 2.4"], []),
+    (None, [], []),
+    (_COMMIT, [], ["commit link shown with no Version line under it"]),
+    (None, ["Version 2.4"], ["build lines shown without a commit link"]),
+    (_COMMIT, ["2.4 +3 commits"], ["first build line is not 'Version <tag>'"]),
+    (_COMMIT, ["Version 2.4 +0 commits"], ["malformed commit count"]),
+    (_COMMIT, ["Version 2.4 +1 commits"], ["malformed commit count"]),
+    (_COMMIT, ["Version 2.4 +2 commit"], ["malformed commit count"]),
+    (_COMMIT, ["Version 2.4", "3.0 maybe"], ["unexpected build lines"]),
+    (
+      _COMMIT,
+      ["Version 2.4", "3.0 candidate", "extra"],
+      ["unexpected build lines"],
+    ),
+  ],
+)
+def test_staff_build_line_problems(commit, lines, problems):
+  """A commit link with no version line (a build that lost its tags) and
+  any line of another shape fail; well-formed lines pass."""
+  got = checks.staff_build_line_problems(commit, lines)
+  assert [sev for sev, _ in got] == ["fail"] * len(problems)
+  assert all(
+    msg.startswith(want) for (_, msg), want in zip(got, problems, strict=True)
+  )
+
+
+STAFF_MENU_PAGE = """<!doctype html><html><body><main
+data-page-state="ready"><h1>Search</h1>
+<button aria-haspopup="menu">Staff actions</button></main><script>
+document.querySelector('button').addEventListener('click', () => {
+  const menu = document.createElement('div');
+  menu.setAttribute('role', 'menu');
+  const lines = window.LINES.map(
+    (t) => '<span data-testid="staff-build-line">' + t + '</span>');
+  menu.innerHTML = '<a role="menuitem" href="#">Current github commit: '
+    + 'abc1234</a><div>' + lines.join('') + '</div>';
+  document.body.append(menu);
+  document.addEventListener('keydown', () => menu.remove(), {once: true});
+});
+</script></body></html>"""
+
+
+@pytest.mark.parametrize(
+  "lines, severity",
+  [(["Version 2.4 +3 commits", "3.0 candidate"], "info"), ([], "fail")],
+)
+def test_staff_build_lines_handler_opens_the_operator_menu(
+  tmp_path, lines, severity
+):
+  """The operator search visit opens Staff actions, grades the build lines
+  under the commit link (a missing version line fails) and closes the menu."""
+  ctx = make_ctx(tmp_path)
+  sess = smoke_browser.BrowserSession(ctx)
+  page = STAFF_MENU_PAGE.replace(
+    "<script>", f"<script>window.LINES = {json.dumps(lines)};", 1
+  )
+  visit = checks.Visit(view="search", path="/machine/", role="operator")
+  try:
+    with sess.open_page("operator", "search") as rec:
+      rec.page.route(
+        "**/*",
+        lambda route: route.fulfill(
+          status=200, headers={"Content-Type": "text/html"}, body=page
+        ),
+      )
+      rec.goto("/machine/")
+      run = checks.VisitRun(ctx, rec, visit)
+      checks.VIEW_HANDLERS["search"](run)
+      menu_closed = rec.page.locator("[role=menu]").count() == 0
+  finally:
+    sess.close()
+  found = [f for f in run.findings if f.id == "BROWSER-STAFF-BUILD-LINES"]
+  assert [f.severity for f in found] == [severity]
+  assert found[0].actual["commit"] == "Current github commit: abc1234"
+  assert menu_closed
+
+
+def test_staff_build_lines_handler_skips_the_nonstaff_role(tmp_path):
+  visit = checks.Visit(view="search", path="/machine/", role="nonstaff")
+  run = checks.VisitRun(make_ctx(tmp_path), None, visit)
+  checks.VIEW_HANDLERS["search"](run)
+  assert run.findings == []
+
+
 def test_admin_section_problems_and_job_monitor_compare():
   states = {
     f"admin-monitor-{s}-section": "ready" for s in checks.ADMIN_SECTIONS

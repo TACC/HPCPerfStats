@@ -57,6 +57,7 @@ A `HPCPERFSTATS_GIT_COMMIT` build arg or environment variable overrides the SHA;
 Under the commit link the menu shows the newest version tag (`git describe --tags --long`, tags that start with a digit or `v<digit>`) and the commits past it, for example `Version 2.4 +1204 commits`.
 When the `[project] version` in `pyproject.toml` is higher than that tag, a second line reads `<version> candidate`; when it equals the tag, the menu shows `Version <tag>` alone.
 A build with no reachable version tag shows the commit link only.
+The deployed-site smoke check `BROWSER-STAFF-BUILD-LINES` (staff profile) opens the menu and fails when the commit link shows without a version line, or when a line has another shape.
 `HPCPERFSTATS_GIT_DESCRIBE` overrides the `git describe` output; `./scripts/rebuild_frontend.sh --podman-build` passes the host value because its Node image has no git.
 
 ### Stop timeouts

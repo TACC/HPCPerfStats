@@ -57,6 +57,13 @@ Attributes:
     ``admin-monitor-<id>-section`` with ``data-section-state``.
   ADMIN_H8_SECTION (str): Section added by H8; missing means not deployed.
   TEXT_JS (str): Page function returning one element's text by id.
+  STAFF_MENU_LABEL (str): Accessible name of the staff actions menu button.
+  STAFF_COMMIT_PREFIX (str): Text the staff menu commit link starts with.
+  STAFF_BUILD_JS (str): Page function returning the open staff menu's
+    commit link text and its ``staff-build-line`` lines.
+  STAFF_VERSION_LINE (re.Pattern[str]): ``Version <tag>`` with an optional
+    `` +<N> commit(s)``.
+  STAFF_CANDIDATE_LINE (re.Pattern[str]): ``<version> candidate``.
   VIEW_HANDLERS (dict[str, Callable[[VisitRun], None]]): View-specific
     interactions and rendered-vs-API comparisons run after the ready wait.
 """
@@ -218,6 +225,18 @@ POWER_EFFICIENCY_JS = """() => {
 }"""
 
 TEXT_JS = "(id) => document.getElementById(id)?.innerText ?? null"
+
+STAFF_MENU_LABEL = "Staff actions"
+STAFF_COMMIT_PREFIX = "Current github commit:"
+STAFF_BUILD_JS = """(prefix) => {
+  const commit = [...document.querySelectorAll('[role=menuitem]')].find(
+    (el) => el.textContent.trim().startsWith(prefix));
+  const lines = [...document.querySelectorAll(
+    '[data-testid="staff-build-line"]')].map((el) => el.textContent.trim());
+  return {commit: commit ? commit.textContent.trim() : null, lines};
+}"""
+STAFF_VERSION_LINE = re.compile(r"Version (\S+)(?: \+(\d+) (commits?))?")
+STAFF_CANDIDATE_LINE = re.compile(r"\S+ candidate")
 
 
 @dataclass(frozen=True)
@@ -1685,7 +1704,103 @@ def _test_login(run: VisitRun) -> None:
     )
 
 
+def staff_build_line_problems(
+  commit: str | None, lines: list[str]
+) -> list[tuple[str, str]]:
+  """Grade the build lines under the staff menu commit link.
+
+  The SPA shows ``Version <tag>`` (with `` +<N> commit(s)`` past the tag)
+  whenever a version tag was baked, then optionally ``<version> candidate``.
+  A commit link with no version line means the build lost its tags.
+
+  Args:
+    commit (str | None): Commit link text, or None when the menu has none.
+    lines (list[str]): ``staff-build-line`` texts in DOM order.
+
+  Returns:
+    list[tuple[str, str]]: ``(severity, message)`` per problem; empty when
+    the lines are well formed.
+
+  Examples:
+    >>> staff_build_line_problems(
+    ...   "Current github commit: abc1234",
+    ...   ["Version 2.4 +3 commits", "3.0 candidate"],
+    ... )
+    []
+    >>> staff_build_line_problems("Current github commit: abc1234", [])
+    [('fail', 'commit link shown with no Version line under it')]
+  """
+  if commit is None:
+    return (
+      [("fail", "build lines shown without a commit link")] if lines else []
+    )
+  if not lines:
+    return [("fail", "commit link shown with no Version line under it")]
+  out = []
+  version = STAFF_VERSION_LINE.fullmatch(lines[0])
+  if version is None:
+    out.append(
+      ("fail", f"first build line is not 'Version <tag>': {lines[0]!r}")
+    )
+  elif version.group(2) is not None:
+    n, noun = int(version.group(2)), version.group(3)
+    if n == 0 or noun != ("commit" if n == 1 else "commits"):
+      out.append(("fail", f"malformed commit count: {lines[0]!r}"))
+  rest = lines[1:]
+  if len(rest) > 1 or (rest and not STAFF_CANDIDATE_LINE.fullmatch(rest[0])):
+    out.append(("fail", f"unexpected build lines after the version: {rest!r}"))
+  return out
+
+
+def _staff_build_lines(run: VisitRun) -> None:
+  """Open the staff menu as the operator and grade its build lines.
+
+  Args:
+    run (VisitRun): Visit in progress (the search view).
+
+  Returns:
+    None
+
+  Examples:
+    >>> _staff_build_lines(run)  # doctest: +SKIP
+  """
+  if run.visit.role != "operator":
+    return
+  page = run.rec.page
+  button = page.get_by_role("button", name=STAFF_MENU_LABEL)
+  if not button.count():
+    run.add(
+      "BROWSER-STAFF-BUILD-LINES",
+      "warn",
+      f"no {STAFF_MENU_LABEL!r} menu for the operator",
+    )
+    return
+  button.first.click()
+  page.wait_for_selector(
+    "[role=menuitem]", timeout=smoke_browser.SETTLE_TIMEOUT_MS
+  )
+  menu = page.evaluate(STAFF_BUILD_JS, STAFF_COMMIT_PREFIX)
+  page.keyboard.press("Escape")
+  problems = staff_build_line_problems(menu["commit"], menu["lines"])
+  for severity, message in problems:
+    run.add(
+      "BROWSER-STAFF-BUILD-LINES",
+      severity,
+      message,
+      expected="Version <tag>[ +N commit(s)], then optional <version> candidate",
+      actual=menu,
+    )
+  if not problems:
+    run.add(
+      "BROWSER-STAFF-BUILD-LINES",
+      "info",
+      "staff menu build lines: " + (" | ".join(menu["lines"]) or "none"),
+      actual=menu,
+    )
+
+
 VIEW_HANDLERS = {
+  "search": _staff_build_lines,
   "jobList": _job_list,
   "jobDetail": _job_detail,
   "typeDetail": _plot_view("tplot_item", "tplot_unavailable_reason"),
