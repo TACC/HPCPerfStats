@@ -124,3 +124,69 @@ export function resolveGitCommit({
     return "";
   }
 }
+
+/**
+ * Read `[project] version` from the checkout's pyproject.toml.
+ * @param {string} gitCheckoutRoot
+ * @param {{ readFileSync?: typeof fs.readFileSync }} [io]
+ * @returns {string} the version, or "" when the file or key is missing
+ */
+export function readProjectVersion(gitCheckoutRoot, io = {}) {
+  const readFileSync = io.readFileSync ?? fs.readFileSync;
+  let text;
+  try {
+    text = readFileSync(path.join(gitCheckoutRoot, "pyproject.toml"), "utf8");
+  } catch {
+    return "";
+  }
+  const project = text.split(/^\[/m).find((section) => section.startsWith("project]"));
+  const m = project?.match(/^version\s*=\s*["']([^"']+)["']/m);
+  return m ? m[1].trim() : "";
+}
+
+/** Version tags `git describe` may name (skips ad hoc tags such as baselines). */
+export const GIT_DESCRIBE_TAG_GLOBS = ["[0-9]*", "v[0-9]*"];
+
+/**
+ * Parse `git describe --tags --long` output (`<tag>-<n>-g<sha>`).
+ * @param {string | undefined | null} raw
+ * @returns {{ tag: string, commitsSinceTag: number } | null}
+ */
+export function parseGitDescribe(raw) {
+  const m = (raw ?? "").trim().match(/^(.+)-(\d+)-g[0-9a-f]{7,40}$/i);
+  return m ? { tag: m[1], commitsSinceTag: Number(m[2]) } : null;
+}
+
+/**
+ * Resolve the newest version tag reachable from `commit` and how many commits
+ * the commit is past it: HPCPERFSTATS_GIT_DESCRIBE env (builders without git),
+ * else `git describe` on the commit (HEAD when empty). Null when no version
+ * tag is reachable or git is unavailable.
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   gitCheckoutRoot: string,
+ *   commit?: string,
+ *   execFileSyncImpl?: typeof execFileSync,
+ * }} opts
+ * @returns {{ tag: string, commitsSinceTag: number } | null}
+ */
+export function resolveGitDescribe({
+  env = process.env,
+  gitCheckoutRoot,
+  commit = "",
+  execFileSyncImpl = execFileSync,
+}) {
+  const fromEnv = parseGitDescribe(env.HPCPERFSTATS_GIT_DESCRIBE);
+  if (fromEnv) return fromEnv;
+  const matchArgs = GIT_DESCRIBE_TAG_GLOBS.flatMap((glob) => ["--match", glob]);
+  try {
+    const out = execFileSyncImpl(
+      "git",
+      ["-C", gitCheckoutRoot, "describe", "--tags", "--long", ...matchArgs, commit || "HEAD"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    return parseGitDescribe(out);
+  } catch {
+    return null;
+  }
+}

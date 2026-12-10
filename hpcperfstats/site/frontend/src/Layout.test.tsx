@@ -53,6 +53,9 @@ const { siteIdentityMock } = vi.hoisted(() => ({
   siteIdentityMock: {
     SITE_MACHINE_NAME: "Fractal",
     SITE_GIT_COMMIT: "abcdef1234567890abcdef1234567890abcdef12",
+    SITE_GIT_VERSION_TAG: "2.4",
+    SITE_GIT_COMMITS_SINCE_TAG: 1204,
+    SITE_CODE_VERSION: "3.1",
   },
 }));
 
@@ -62,6 +65,15 @@ vi.mock("@/config/site-identity", () => ({
   },
   get SITE_GIT_COMMIT() {
     return siteIdentityMock.SITE_GIT_COMMIT;
+  },
+  get SITE_GIT_VERSION_TAG() {
+    return siteIdentityMock.SITE_GIT_VERSION_TAG;
+  },
+  get SITE_GIT_COMMITS_SINCE_TAG() {
+    return siteIdentityMock.SITE_GIT_COMMITS_SINCE_TAG;
+  },
+  get SITE_CODE_VERSION() {
+    return siteIdentityMock.SITE_CODE_VERSION;
   },
 }));
 
@@ -139,6 +151,12 @@ describe("Layout", () => {
     );
     expect(commitLink).toHaveAttribute("target", "_blank");
     expect(commitLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      screen.getAllByTestId("staff-build-line").map((el) => el.textContent),
+    ).toEqual(["Version 2.4 +1204 commits", "3.1 candidate"]);
+    expect(screen.getByRole("group", { name: /Version 2\.4 \+1204 commits/ })).toContainElement(
+      commitLink,
+    );
     for (const item of items) {
       expect(item).toBeVisible();
     }
@@ -221,6 +239,46 @@ describe("Layout", () => {
       "href",
       "https://github.com/TACC/HPCPerfStats/tree/abcdef1234567890abcdef1234567890abcdef12",
     );
+  });
+
+  it("shows version and candidate lines under the mobile commit link", async () => {
+    const user = userEvent.setup();
+    renderLayout({ logged_in: true, username: "alice", is_staff: true });
+    await user.click(screen.getByRole("button", { name: "Account and tools" }));
+    expect(
+      screen.getAllByTestId("staff-build-line-mobile").map((el) => el.textContent),
+    ).toEqual(["Version 2.4 +1204 commits", "3.1 candidate"]);
+  });
+
+  it("shows only the version when the code version equals the tag", async () => {
+    siteIdentityMock.SITE_CODE_VERSION = "2.4";
+    const user = userEvent.setup();
+    try {
+      renderLayout({ logged_in: true, username: "alice", is_staff: true });
+      await user.click(screen.getByRole("button", { name: "Staff actions" }));
+      await screen.findAllByRole("menuitem");
+      expect(
+        screen.getAllByTestId("staff-build-line").map((el) => el.textContent),
+      ).toEqual(["Version 2.4"]);
+      expect(screen.queryByText(/candidate|commits/)).toBeNull();
+    } finally {
+      siteIdentityMock.SITE_CODE_VERSION = "3.1";
+    }
+  });
+
+  it("hides the version lines when no version tag was baked", async () => {
+    siteIdentityMock.SITE_GIT_VERSION_TAG = "";
+    const user = userEvent.setup();
+    try {
+      renderLayout({ logged_in: true, username: "alice", is_staff: true });
+      await user.click(screen.getByRole("button", { name: "Staff actions" }));
+      expect(
+        await screen.findByRole("menuitem", { name: "Current github commit: abcdef1" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("staff-build-line")).toBeNull();
+    } finally {
+      siteIdentityMock.SITE_GIT_VERSION_TAG = "2.4";
+    }
   });
 
   it("hides staff commit link when SITE_GIT_COMMIT is unset", async () => {

@@ -26,18 +26,27 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { useFocusTrap } from "./hooks/useFocusTrap";
-import { SITE_GIT_COMMIT, SITE_MACHINE_NAME } from "@/config/site-identity";
+import {
+  SITE_CODE_VERSION,
+  SITE_GIT_COMMIT,
+  SITE_GIT_COMMITS_SINCE_TAG,
+  SITE_GIT_VERSION_TAG,
+  SITE_MACHINE_NAME,
+} from "@/config/site-identity";
 import { isPortaledOverlayTarget } from "./utils/is-portaled-overlay-target";
 import {
   gitCommitHref,
   gitCommitMenuLabel,
   isDisplayableGitCommit,
+  staffBuildLines,
 } from "./utils/site-git-commit";
 import { useRouteFocusMain } from "./utils/useRouteFocusMain";
 
@@ -65,6 +74,11 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
   const staffGitCommit = isDisplayableGitCommit(SITE_GIT_COMMIT)
     ? SITE_GIT_COMMIT.trim()
     : "";
+  const buildLines = staffBuildLines(
+    SITE_GIT_VERSION_TAG,
+    SITE_GIT_COMMITS_SINCE_TAG,
+    SITE_CODE_VERSION,
+  );
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [extendedSearchOpen, setExtendedSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -321,17 +335,28 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
                       {staffGitCommit ? (
                         <>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            render={
-                              <a
-                                href={gitCommitHref(staffGitCommit)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              />
-                            }
-                          >
-                            {gitCommitMenuLabel(staffGitCommit)}
-                          </DropdownMenuItem>
+                          <DropdownMenuGroup>
+                            <DropdownMenuItem
+                              render={
+                                <a
+                                  href={gitCommitHref(staffGitCommit)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                />
+                              }
+                            >
+                              {gitCommitMenuLabel(staffGitCommit)}
+                            </DropdownMenuItem>
+                            {buildLines.length ? (
+                              <DropdownMenuLabel>
+                                {buildLines.map((line) => (
+                                  <span key={line} className="block" data-testid="staff-build-line">
+                                    {line}
+                                  </span>
+                                ))}
+                              </DropdownMenuLabel>
+                            ) : null}
+                          </DropdownMenuGroup>
                         </>
                       ) : null}
                     </DropdownMenuContent>
@@ -414,21 +439,32 @@ export default function Layout({ session, onSessionChange, children }: LayoutPro
                           Invalidate Cache For Page
                         </Button>
                         {staffGitCommit ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="w-full justify-start font-mono"
-                            render={
-                              <a
-                                href={gitCommitHref(staffGitCommit)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={() => setMoreMenuOpen(false)}
-                              />
-                            }
-                          >
-                            {gitCommitMenuLabel(staffGitCommit)}
-                          </Button>
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="w-full justify-start font-mono"
+                              render={
+                                <a
+                                  href={gitCommitHref(staffGitCommit)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => setMoreMenuOpen(false)}
+                                />
+                              }
+                            >
+                              {gitCommitMenuLabel(staffGitCommit)}
+                            </Button>
+                            {buildLines.map((line) => (
+                              <p
+                                key={line}
+                                className="px-1 text-xs text-muted-foreground"
+                                data-testid="staff-build-line-mobile"
+                              >
+                                {line}
+                              </p>
+                            ))}
+                          </>
                         ) : null}
                       </>
                     ) : null}

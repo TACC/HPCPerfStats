@@ -91,18 +91,20 @@ build_on_host() {
 
 build_in_podman() {
   local npm_ci_cmd="npm ci"
-  local git_commit
+  local git_commit git_describe
   podman_runtime_require
   if [[ "${SKIP_NPM_CI}" -ne 0 ]]; then
     npm_ci_cmd="true"
   fi
   git_commit="$(resolve_hpcperfstats_git_commit)"
   export HPCPERFSTATS_GIT_COMMIT="${git_commit}"
+  git_describe="$(resolve_hpcperfstats_git_describe "${git_commit}")"
   "${PODMAN[@]}" run --rm \
     -v "${REPO_ROOT}":/home/hpcperfstats \
     -w /home/hpcperfstats/hpcperfstats/site/frontend \
     -e NEXT_TELEMETRY_DISABLED=1 \
     -e "HPCPERFSTATS_GIT_COMMIT=${git_commit}" \
+    -e "HPCPERFSTATS_GIT_DESCRIBE=${git_describe}" \
     "${NODE_IMAGE}" \
     sh -lc "${npm_ci_cmd} && npm run build:prod"
 }

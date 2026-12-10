@@ -48,6 +48,20 @@ resolve_hpcperfstats_git_commit() {
   printf '%s\n' "unknown"
 }
 
+# `git describe --tags --long` of commit $1 against version tags only (the
+# GIT_DESCRIBE_TAG_GLOBS of frontend scripts/site-git-commit.mjs), for SPA
+# builds whose Node image has no git. Prefers HPCPERFSTATS_GIT_DESCRIBE;
+# prints nothing when no version tag is reachable.
+resolve_hpcperfstats_git_describe() {
+  if [[ -n "${HPCPERFSTATS_GIT_DESCRIBE:-}" ]]; then
+    printf '%s\n' "${HPCPERFSTATS_GIT_DESCRIBE}"
+    return 0
+  fi
+  command -v git >/dev/null 2>&1 || return 0
+  git -C "${REPO_ROOT}" describe --tags --long \
+    --match '[0-9]*' --match 'v[0-9]*' "$1" 2>/dev/null || true
+}
+
 # podman-compose does not forward `compose build --target`; use Podman directly.
 build_web_image_with_target() {
   local target="$1"

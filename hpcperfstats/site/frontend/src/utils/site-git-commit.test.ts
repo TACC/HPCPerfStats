@@ -6,6 +6,7 @@ import {
   isDisplayableGitCommit,
   siteBuildMetaContent,
   shortGitCommitLabel,
+  staffBuildLines,
 } from "./site-git-commit";
 
 describe("site-git-commit", () => {
@@ -32,6 +33,23 @@ describe("site-git-commit", () => {
     );
     expect(gitCommitHref(full)).toContain("/tree/");
     expect(gitCommitHref(full)).not.toContain("/commit/");
+  });
+
+  it.each([
+    ["code ahead of the tag", "2.4", 1204, "3.1", ["Version 2.4 +1204 commits", "3.1 candidate"]],
+    ["v-prefixed tag, one commit", "v2.3.5", 1, "3.0", ["Version 2.3.5 +1 commit", "3.0 candidate"]],
+    ["patch ahead", "2.4", 3, "2.4.1", ["Version 2.4 +3 commits", "2.4.1 candidate"]],
+    ["numeric, not lexical, compare", "2.9", 3, "2.10", ["Version 2.9 +3 commits", "2.10 candidate"]],
+    ["code version equals the tag", "2.4", 1204, "2.4", ["Version 2.4"]],
+    ["trailing zero equals the tag", "2.4", 5, "2.4.0", ["Version 2.4"]],
+    ["built on the tag", "2.4", 0, "2.3", ["Version 2.4"]],
+    ["built on the tag, code ahead", "2.4", 0, "3.0", ["Version 2.4", "3.0 candidate"]],
+    ["code behind the tag", "2.4", 9, "2.3", ["Version 2.4 +9 commits"]],
+    ["suffixed tag equal numerically", "1.0.3-ls4", 7, "1.0.3", ["Version 1.0.3-ls4"]],
+    ["no code version", "2.4", 9, "", ["Version 2.4 +9 commits"]],
+    ["no tag", "", 12, "3.0", []],
+  ])("staff build lines: %s", (_case, tag, commits, codeVersion, expected) => {
+    expect(staffBuildLines(tag, commits, codeVersion)).toEqual(expected);
   });
 
   it("uses the baked commit for the build meta and 'unknown' when it is unset", () => {

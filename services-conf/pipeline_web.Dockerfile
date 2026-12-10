@@ -34,7 +34,10 @@ COPY --chown=node:node hpcperfstats/site/frontend/ ./
 # Context .git for SPA commit bake (checkout root = /home/hpcperfstats).
 # Optional ARG override; do not ENV=unknown before build — that leaves the SPA
 # with an empty SITE_GIT_COMMIT when git rev-parse also fails silently.
+# The same .git feeds git describe (staff version tag + commits past it);
+# pyproject.toml's [project] version feeds the staff "<version> candidate" line.
 COPY .git /home/hpcperfstats/.git
+COPY --chown=node:node pyproject.toml /home/hpcperfstats/pyproject.toml
 ARG HPCPERFSTATS_GIT_COMMIT=unknown
 RUN /bin/bash -o pipefail -c '\
   set -euo pipefail; \

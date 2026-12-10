@@ -385,3 +385,44 @@ def test_rebuild_frontend_node_image_matches_frontend_builder():
   assert from_match and script_match
   assert re.fullmatch(r"node:\d+\.\d+\.\d+-alpine\d+\.\d+", from_match.group(1))
   assert script_match.group(1) == from_match.group(1)
+
+
+def test_frontend_builder_has_inputs_for_staff_version_lines():
+  """
+  The staff version / candidate lines need .git (git describe) and
+  pyproject.toml ([project] version) in frontend-builder before build:prod.
+  """
+  root = _repo_root()
+  stage = _frontend_builder_stage(
+    (root / "services-conf" / "pipeline_web.Dockerfile").read_text()
+  )
+  build_at = stage.index("npm run build:prod")
+  for copy in (
+    "COPY .git /home/hpcperfstats/.git",
+    "COPY --chown=node:node pyproject.toml /home/hpcperfstats/pyproject.toml",
+  ):
+    assert copy in stage
+    assert stage.index(copy) < build_at
+  dockerignore = (root / ".dockerignore").read_text()
+  assert not re.search(r"^/?pyproject\.toml$", dockerignore, re.M)
+
+
+def test_podman_spa_build_gets_git_describe_with_the_same_tag_globs():
+  """
+  rebuild_frontend.sh --podman-build runs in a Node image without git, so the
+  host passes HPCPERFSTATS_GIT_DESCRIBE, described against the same version
+  tag globs as scripts/site-git-commit.mjs.
+  """
+  root = _repo_root()
+  mjs = (
+    root / "hpcperfstats/site/frontend/scripts/site-git-commit.mjs"
+  ).read_text()
+  helpers = (root / "scripts/lib/compose_frontend_helpers.sh").read_text()
+  script = (root / "scripts/rebuild_frontend.sh").read_text()
+  globs_match = re.search(r"GIT_DESCRIBE_TAG_GLOBS = \[(.*?)\];", mjs)
+  assert globs_match
+  globs = re.findall(r'"([^"]+)"', globs_match.group(1))
+  assert globs
+  assert re.findall(r"--match '([^']+)'", helpers) == globs
+  assert '-e "HPCPERFSTATS_GIT_DESCRIBE=${git_describe}"' in script
+  assert 'resolve_hpcperfstats_git_describe "${git_commit}"' in script
