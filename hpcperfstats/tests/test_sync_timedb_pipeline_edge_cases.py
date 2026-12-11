@@ -549,7 +549,13 @@ def test_unwrap_envelope_malformed_returns_none():
   assert persist._unwrap_envelope(["a"], kind="ingest_checkpoint") == ["a"]
   assert persist._unwrap_envelope("x", kind="archive_maint_hints") is None
   out = persist._unwrap_envelope({}, kind="job_store_snapshot")
-  assert out == {"ingest": {}, "lists": {}, "pending": {}, "payloads": {}}
+  assert out == {
+    "ingest": {},
+    "lists": {},
+    "pending": {},
+    "payloads": {},
+    "last_append": {},
+  }
 
 
 def test_load_missing_and_reject_returns_default(tmp_path):

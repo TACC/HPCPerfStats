@@ -58,7 +58,7 @@ Only these lines are emitted; grep for them, not for other `defer` / `wait` phra
 ## Starvation
 
 There is no defer cap: day_close never proceeds while the hot path holds its tar.
-Starvation is bounded because day_close runs only for a day past `sync_day_close_min_age_hours` and every holder it yields to is itself bounded:
+Starvation is bounded because day_close runs only for a seal-quiet day (no append or ingest work held, `sync_seal_quiet_hours` since its last append) and every holder it yields to is itself bounded:
 
 - Job entry and `wait_on_ingest` (`_day_close_append_or_hot_active`): yield only for this day's append remainder, `archive_append_inflight`, a populate owner (`archive_members_populate_owner_active_for_day`), or ingest jobs that resolve to the day. A leftover `ingest_tar_hot` or a complete members map is not a holder (H20a, H20d).
 - Mid-mutation poll (`check_day_close_yield_or_continue` every `DAY_CLOSE_YIELD_POLL_SECONDS` inside the dedupe rewrite, union rebuild and seal compress): yields on `ingest_tar_hot` or a populate owner. A waiter's `populate_wait` is cleared in its `finally` after the bounded populate wait, and the populate worker clears `populate_enqueue`. There is no sticky yield signal: a poll yields only while one of those holders is live.

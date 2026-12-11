@@ -45,10 +45,34 @@ def test_get_debug_true(temp_ini, monkeypatch):
   assert cfg.get_debug() is True
 
 
-def test_day_close_min_age_defaults_to_60_hours(temp_ini, monkeypatch):
-  """Without the INI key a day waits 60 h (2.5 days) after its end before
-  day close seals it; the reconstruct default reads the same value.
+def test_seal_quiet_hours_defaults_to_24(temp_ini, monkeypatch):
+  """Without the INI key a day must be quiet for 24 h before it seals."""
+  monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
+  import importlib
+
+  import hpcperfstats.dbload.lib.conf_parser as cfg
+
+  importlib.reload(cfg)
+  with open(temp_ini) as f:
+    assert "sync_seal_quiet_hours" not in f.read()
+  assert cfg.INI_OPTION_DEFAULTS["sync_seal_quiet_hours"] == "24"
+  assert cfg.get_sync_seal_quiet_hours() == 24.0
+
+
+def test_min_age_key_removed_and_leftover_line_ignored(temp_ini, monkeypatch):
+  """``sync_day_close_min_age_hours`` is gone: no registry entry, no getter,
+  no reconstruct default; a site INI that still sets it loads and the line
+  has no effect on the seal quiet rule.
   """
+  with open(temp_ini) as f:
+    content = f.read()
+  if "[PIPELINE]" not in content:
+    content += "\n[PIPELINE]\n"
+  content = content.replace(
+    "[PIPELINE]\n", "[PIPELINE]\nsync_day_close_min_age_hours = 1\n", 1
+  )
+  with open(temp_ini, "w") as f:
+    f.write(content)
   monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
   import importlib
 
@@ -56,11 +80,14 @@ def test_day_close_min_age_defaults_to_60_hours(temp_ini, monkeypatch):
   from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
 
   importlib.reload(cfg)
-  with open(temp_ini) as f:
-    assert "sync_day_close_min_age_hours" not in f.read()
-  assert cfg.INI_OPTION_DEFAULTS["sync_day_close_min_age_hours"] == "60"
-  assert cfg.get_sync_day_close_min_age_hours() == 60.0
-  assert jr.DAY_CLOSE_MIN_AGE_HOURS_DEFAULT == 60.0
+  assert "sync_day_close_min_age_hours" not in cfg.INI_OPTION_DEFAULTS
+  assert ("PIPELINE", "sync_day_close_min_age_hours") not in (
+    cfg._INI_OPTION_REGISTRY_KEYS
+  )
+  assert not hasattr(cfg, "get_sync_day_close_min_age_hours")
+  assert not hasattr(jr, "DAY_CLOSE_MIN_AGE_HOURS_DEFAULT")
+  assert not hasattr(jr, "day_close_min_age_elapsed")
+  assert cfg.get_sync_seal_quiet_hours() == 24.0
 
 
 def test_absolute_concurrency_defaults(temp_ini, monkeypatch):

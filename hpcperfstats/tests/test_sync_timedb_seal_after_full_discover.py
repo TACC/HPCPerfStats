@@ -43,8 +43,7 @@ def _seal_harness(tmp_path, monkeypatch):
     tf.add(str(raw_in), arcname=str(raw_in).lstrip("/"))
   ah.invalidate_mutable_tar_authority_members(str(tar))
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     qo, "_day_close_append_or_hot_active", lambda *a, **k: False
   )

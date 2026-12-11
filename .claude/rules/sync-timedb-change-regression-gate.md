@@ -51,7 +51,7 @@ Equivalent manual command: day-close plan Phase 1b pytest line in [`tests/run_sy
 
 | Test | Module | Contract |
 | --- | --- | --- |
-| B-09 predicates (`discovered_incomplete`, `remaining_raw_enqueues`, `day_close_min_age`, ...) | `test_sync_timedb_architecture_contract.py` | Incomplete work must enqueue ingest/append/day_close jobs |
+| B-09 predicates (`discovered_incomplete`, `remaining_raw_enqueues`, `seal_quiet`, ...) | `test_sync_timedb_architecture_contract.py` | Incomplete work must enqueue ingest/append/day_close jobs |
 | Flock / entry / sliding / day_close tar-drop | `test_sync_timedb_queue_orchestrator.py` | Exclusive `archive_dir` lock; sliding ingest->append; day_close not seal-only |
 | Day-close space reclaim (post_seal bool, reseal, phase=done dual, vnd reopen) | `test_sync_timedb_queue_orchestrator.py`, `test_sync_timedb_day_raw_removal.py`, `tests/run_sync_timedb_day_close_soak_workflow.sh` | Oracle = status `open_tar=` / `dual_tar_zst=` decline (not `archive_done` alone); host soak default |
 | `test_arch_*` battery | Phase 1b `-k` via `run_sync_timedb_regression_battery.sh` | Must stay green; no weaken/xfail without plan amend |

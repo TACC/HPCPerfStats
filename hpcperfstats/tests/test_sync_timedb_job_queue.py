@@ -385,7 +385,7 @@ def test_reconstruct_ghost_phase_done_still_enqueues_day_close():
     calendar_day=date(2026, 8, 1),
     phase_name="done",
     filesystem_complete=False,
-    min_age_elapsed=True,
+    seal_quiet=True,
   )
   assert did is True
   assert client.list_slice("day_close", 0, -1) == [tar]
@@ -396,7 +396,7 @@ def test_reconstruct_ghost_phase_done_still_enqueues_day_close():
     calendar_day=date(2026, 8, 1),
     phase_name="done",
     filesystem_complete=True,
-    min_age_elapsed=True,
+    seal_quiet=True,
   )
   assert skipped is False
   assert client2.queued_count("day_close") == 0

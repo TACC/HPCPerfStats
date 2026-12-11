@@ -140,6 +140,7 @@ _KIND_LOAD_DEFAULT_FACTORY: dict[str, Callable[[], Any]] = {
     "lists": {},
     "pending": {},
     "payloads": {},
+    "last_append": {},
   },
 }
 
@@ -714,6 +715,7 @@ def _unwrap_envelope(raw: Any, *, kind: str) -> Any:
         "lists": raw.get("lists") or {},
         "pending": raw.get("pending") or {},
         "payloads": raw.get("payloads") or {},
+        "last_append": raw.get("last_append") or {},
       }
     return None
   return raw
@@ -824,6 +826,7 @@ def save_persistence_document(
       "lists": dict(payload.get("lists") or {}),
       "pending": dict(payload.get("pending") or {}),
       "payloads": dict(payload.get("payloads") or {}),
+      "last_append": dict(payload.get("last_append") or {}),
     }
     _save_json_atomic(path, envelope, compact=compact)
     return

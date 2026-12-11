@@ -107,7 +107,7 @@ Env `SYNC_ARCHIVE_SEAL_WORKERS` overrides the per-call seal worker count inside 
 | Key                                   | Default | Effect                                                                                        |
 | ------------------------------------- | ------- | --------------------------------------------------------------------------------------------- |
 | `sync_day_close_max_inflight`         | `8`     | Parallel `day_close` worker threads                                                           |
-| `sync_day_close_min_age_hours`        | `60`    | Min hours after calendar day end before `day_close` may complete                              |
+| `sync_seal_quiet_hours`               | `24`    | Hours a day must be quiet before its daily tar is sealed or resealed                          |
 | `sync_day_close_raw_paths_per_batch`  | `1000`  | Incremental raw deletes per `day_close` batch                                                 |
 | `sync_ingest_hot_days`                | `3`     | Hot-band calendar-day window for ingest ZSET scoring (min 1)                                  |
 | `archive_keep_uncompressed_tar`       | `no`    | `no` drops a prior-day `.tar` at seal when raw is gone; `yes` keeps it until tar-drop         |
@@ -117,6 +117,14 @@ Env `SYNC_ARCHIVE_SEAL_WORKERS` overrides the per-call seal worker count inside 
 | `sync_archive_require_db_ingest`      | `yes`   | Raw is appended or removed only after its first and last timestamp seconds are in `host_data` |
 
 `sync_ingest_hot_days` scores a day hot when `age < N`: today plus the prior N-1 days when N>=2, today only when N=1.
+
+Every seal of a daily tar waits until the day is quiet, the first seal and every reseal of a day restored for late raw alike.
+A quiet day has no ingest or append work queued, claimed, parked or in a live dead letter.
+Its last append that wrote members, and the end of the calendar day, both lie `sync_seal_quiet_hours` or more in the past.
+The job store snapshot keeps the last-append time; only an append moves it, never a union rebuild, dedupe, restore or seal.
+A day without one uses its open tar's mtime once.
+Day close does not claim a day that is not quiet (census `seal_quiet_wait=`), so the pipeline appends late raw in batches and seals the day once.
+Space pressure does not bypass the rule.
 On a reflink filesystem the append clones member data (`FICLONERANGE`) and writes only headers, so batch size does not bound append time.
 
 ### Ingest pools

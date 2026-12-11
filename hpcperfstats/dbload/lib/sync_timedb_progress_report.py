@@ -40,7 +40,7 @@ PROGRESS_REPORT_INTERVAL_S = 600.0
 # Status-line daily archive backlog tokens, in print order.
 ARCHIVE_BACKLOG_KEYS = (
   "days_open",
-  "days_age_eligible",
+  "days_seal_quiet",
   "open_tar",
   "dual_tar_zst",
   "tar_gz",
@@ -75,7 +75,7 @@ _DAY_COUNTER_KEYS = (
   "complete",
   "incomplete_raw",
   "verify_failed",
-  "deferred_age",
+  "deferred_quiet",
   "yielded",
   "dead_letter",
   "attempt_bump",
@@ -337,24 +337,24 @@ def resolve_oldest_queued_day(
 def scan_archive_backlog(
   daily_archive_dir: str,
   *,
-  min_age_hours: float,
-  now: datetime | None = None,
+  seal_quiet_fn: Callable[[date, str], bool],
 ) -> dict[str, int] | None:
   """
   Count daily archive days that day_close has not finished, by name only.
 
-  One ``os.scandir`` of ``daily_archive_dir``; no ``stat`` and no member
-  reads. A day is open while it still has a ``.tar`` or a legacy ``.tar.gz``
-  (a finished day keeps only ``.tar.zst``).
+  One ``os.scandir`` of ``daily_archive_dir``; no member reads. A day is
+  open while it still has a ``.tar`` or a legacy ``.tar.gz`` (a finished
+  day keeps only ``.tar.zst``). ``days_seal_quiet`` counts the open days
+  ``seal_quiet_fn`` calls quiet, the only days day_close may seal.
 
   Args:
     daily_archive_dir (str): Daily archive directory.
-    min_age_hours (float): ``sync_day_close_min_age_hours``.
-    now (Optional[datetime]): Local wall clock; defaults to now.
+    seal_quiet_fn (Callable[[date, str], bool]): ``(day, tar_path)`` -> the
+      day passes the seal quiet rule.
 
   Returns:
     dict[str, int] | None: One count per :data:`ARCHIVE_BACKLOG_KEYS` entry
-    (open days, open days past the day_close min age, ``.tar`` without
+    (open days, open days that are seal-quiet, ``.tar`` without
     ``.tar.zst``, ``.tar`` with ``.tar.zst``, ``.tar.gz``), or ``None`` when
     the directory cannot be listed.
 
@@ -363,16 +363,14 @@ def scan_archive_backlog(
     >>> d = tempfile.mkdtemp()
     >>> for n in ("2026-01-01.tar", "2026-01-01.tar.zst", "2026-01-02.tar"):
     ...   open(os.path.join(d, n), "w").close()
-    >>> scan_archive_backlog(
-    ...   d, min_age_hours=60.0, now=datetime(2026, 1, 5, 0, 0)
-    ... )["days_age_eligible"]
+    >>> scan_archive_backlog(d, seal_quiet_fn=lambda day, tar: day.day == 1)[
+    ...   "days_seal_quiet"
+    ... ]
     1
-    >>> scan_archive_backlog(os.path.join(d, "missing"), min_age_hours=0.0)
+    >>> scan_archive_backlog(
+    ...   os.path.join(d, "missing"), seal_quiet_fn=lambda day, tar: True
+    ... )
   """
-  from hpcperfstats.dbload.lib.sync_timedb_job_reconstruct import (
-    day_close_min_age_elapsed,
-  )
-
   suffixes: dict[str, set[str]] = defaultdict(set)
   try:
     with os.scandir(daily_archive_dir) as entries:
@@ -395,17 +393,20 @@ def scan_archive_backlog(
       cal = date.fromisoformat(day)
     except ValueError:
       continue
-    counts["days_age_eligible"] += day_close_min_age_elapsed(
-      cal,
-      now=now,
-      min_age_hours=min_age_hours,
-    )
+    tar_path = os.path.join(daily_archive_dir, f"{day}.tar")
+    counts["days_seal_quiet"] += bool(seal_quiet_fn(cal, tar_path))
   return counts
 
 
-def configured_archive_backlog() -> dict[str, int] | None:
+def configured_archive_backlog(
+  job_store: Any | None = None,
+) -> dict[str, int] | None:
   """
   Scan the configured daily archive directory for status backlog tokens.
+
+  Args:
+    job_store (Any | None): Job store whose append stamps and archive dir
+      the seal quiet rule reads (``jr.day_seal_wait_reason``).
 
   Returns:
     dict[str, int] | None: :func:`scan_archive_backlog` counts, or ``None``
@@ -416,15 +417,23 @@ def configured_archive_backlog() -> dict[str, int] | None:
     True
   """
   from hpcperfstats.dbload.lib import conf_parser as cfg
+  from hpcperfstats.dbload.lib.sync_timedb_job_reconstruct import (
+    day_seal_wait_reason,
+  )
 
   try:
     daily_dir = cfg.get_daily_archive_dir_path()
-    min_age_hours = float(cfg.get_sync_day_close_min_age_hours())
+    cfg.get_sync_seal_quiet_hours()
   except Exception:
     return None
   if not daily_dir:
     return None
-  return scan_archive_backlog(daily_dir, min_age_hours=min_age_hours)
+  return scan_archive_backlog(
+    daily_dir,
+    seal_quiet_fn=lambda day, tar: (
+      not day_seal_wait_reason(day, job_store=job_store, tar_path=tar)
+    ),
+  )
 
 
 def format_day_progress_line(day: str, ledger: DayActivityLedger) -> str:

@@ -57,9 +57,6 @@ Attributes:
     (or StartedAt) by more than this is ``SYNC-LOG-WINDOW-SHORT``.
   RESTART_START_SLACK_S (float): Main process start time drift between
     tiers that still counts as the same process.
-  SYNC_DAY_CLOSE_MIN_AGE_H (float): Pipeline INI default of
-    ``sync_day_close_min_age_hours`` (``conf_parser.INI_OPTION_DEFAULTS``),
-    used when the facts carry no ``config.min_age_h``.
   SYNC_TIMEDB_THREAD_ROLES (tuple[str, ...]): Mirror of the code constant.
   EXTERNAL_THREAD_ROLES (tuple[str, ...]): Mirror of the code constant.
   DAY_CLOSE_STAGES (tuple[str, ...]): Mirror of the code constant.
@@ -114,7 +111,6 @@ ALREADY_IN_PROGRESS_DOZENS = 24
 FREE_SPACE_WARN_PCT = 10.0
 LOG_WINDOW_SLACK_S = CENSUS_ALIVE_FAIL_S
 RESTART_START_SLACK_S = 2.0
-SYNC_DAY_CLOSE_MIN_AGE_H = 60.0
 
 SYNC_TIMEDB_THREAD_ROLES: tuple[str, ...] = (
   "main",

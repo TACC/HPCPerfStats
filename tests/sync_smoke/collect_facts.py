@@ -14,7 +14,9 @@ docstring states the concatenation contract this file obeys.
 the only project code reachable is the installed ``hpcperfstats`` package,
 and the only module imported from it is ``conf_parser`` (stdlib-only, no
 Django) for the archive paths and two day-close settings. Everything else
-is stdlib.
+is stdlib; the seal quiet rule is a twin of the product's pure
+``sync_timedb_job_reconstruct.seal_quiet_wait_reason`` (parity test in
+``test_sync_smoke_collect_facts.py``).
 
 The collector is bounded: directory listings, ``stat`` calls and small
 sidecars only. It never walks the raw stats tree; it reads a large sidecar
@@ -332,7 +334,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
 
   Returns:
     dict: ``archive_dir``, ``daily_archive_dir`` (str | None), ``config``
-    section (``source``, ``min_age_h``, ``keep_uncompressed_tar``).
+    section (``source``, ``seal_quiet_h``, ``keep_uncompressed_tar``).
 
   Examples:
     >>> ns = argparse.Namespace(archive_dir="/a", daily_archive_dir="/d")
@@ -345,7 +347,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
   source = "cli_or_env" if archive and daily else "conf_parser"
   config: dict = {
     "source": source,
-    "min_age_h": None,
+    "seal_quiet_h": None,
     "keep_uncompressed_tar": None,
   }
   try:
@@ -357,7 +359,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
     for key, getter in (
       ("archive_dir", "get_archive_dir_path"),
       ("daily_archive_dir", "get_daily_archive_dir_path"),
-      ("min_age_h", "get_sync_day_close_min_age_hours"),
+      ("seal_quiet_h", "get_sync_seal_quiet_hours"),
       ("keep_uncompressed_tar", "get_archive_keep_uncompressed_tar"),
     ):
       if key == "archive_dir" and archive:
@@ -373,7 +375,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
         archive = str(value or "") or None
       elif key == "daily_archive_dir":
         daily = str(value or "") or None
-      elif key == "min_age_h":
+      elif key == "seal_quiet_h":
         config[key] = float(value)
       else:
         config[key] = bool(value)
@@ -543,6 +545,178 @@ def collect_job_store(archive_dir: str | None, cap: int, now: float) -> dict:
     "pending_not_listed": not_listed,
     "payloads": len(doc.get("payloads") or {}),
   }
+
+
+def _identity_day(identity: str) -> str | None:
+  """Return the local calendar day of a raw path's epoch file name.
+
+  Mirrors ``remainder_day_for_identity`` for epoch-named raw files (a
+  ``path|size|mtime`` suffix is stripped); other names are not resolved
+  (the product would ``stat`` them, the collector does not).
+
+  Args:
+    identity (str): Ingest or append identity.
+
+  Returns:
+    str | None: ``YYYY-MM-DD``, or None.
+
+  Examples:
+    >>> _identity_day("/a/host/not-an-epoch") is None
+    True
+  """
+  path = str(identity or "").split("|", 1)[0]
+  try:
+    stamp = time.localtime(int(os.path.basename(path)))
+  except (TypeError, ValueError, OverflowError, OSError):
+    return None
+  return time.strftime("%Y-%m-%d", stamp)
+
+
+def _day_end_epoch(day: str) -> float:
+  """Return the unix time of a day's local end (next local midnight).
+
+  Args:
+    day (str): ``YYYY-MM-DD``.
+
+  Returns:
+    float: Unix seconds.
+
+  Examples:
+    >>> _day_end_epoch("2026-08-02") - _day_end_epoch("2026-08-01")
+    86400.0
+  """
+  y, m, d = (int(x) for x in day.split("-"))
+  return time.mktime((y, m, d + 1, 0, 0, 0, 0, 0, -1))
+
+
+def seal_quiet_wait_reason(
+  day: str,
+  *,
+  last_append_ts: float | None,
+  pending: int,
+  now: float,
+  quiet_hours: float,
+) -> str:
+  """Return why a day may not seal yet, or ``""`` when it is quiet.
+
+  Twin of ``sync_timedb_job_reconstruct.seal_quiet_wait_reason`` (the
+  collector imports no sync_timedb code): pending work blocks; otherwise
+  the day needs ``quiet_hours`` past the later of its end and its last
+  append.
+
+  Args:
+    day (str): ``YYYY-MM-DD``.
+    last_append_ts (float | None): Last append stamp (or tar mtime).
+    pending (int): Ingest/append work held for the day.
+    now (float): Unix time.
+    quiet_hours (float): ``sync_seal_quiet_hours``.
+
+  Returns:
+    str: ``append_pending``, ``quiet_wait`` or ``""``.
+
+  Examples:
+    >>> seal_quiet_wait_reason(
+    ...   "2026-08-01", last_append_ts=None, pending=2, now=0.0, quiet_hours=1
+    ... )
+    'append_pending'
+  """
+  if pending > 0:
+    return "append_pending"
+  start = max(_day_end_epoch(day), float(last_append_ts or 0.0))
+  return "" if now >= start + float(quiet_hours) * 3600.0 else "quiet_wait"
+
+
+def collect_seal_wait(
+  archive_dir: str | None,
+  daily_dir: str | None,
+  quiet_hours: float | None,
+  cap: int,
+  now: float,
+) -> dict:
+  """Judge the seal quiet rule for every daily archive day.
+
+  Inputs are the persisted job store snapshot (``last_append`` stamps,
+  queued ingest and append identities), the live (non-terminal) ingest and
+  append dead letters, and each open tar's mtime when a day has no stamp.
+  In-flight claims are not in the snapshot, so a day whose only work is in
+  flight reads as quiet here; the daemon's status ``days_seal_quiet=`` is
+  the authority when present.
+
+  Args:
+    archive_dir (str | None): Archive directory (snapshot, dead letters).
+    daily_dir (str | None): Daily archive directory.
+    quiet_hours (float | None): ``sync_seal_quiet_hours``.
+    cap (int): Job store byte cap.
+    now (float): Collection time.
+
+  Returns:
+    dict: ``quiet_h``, ``checked`` (days judged) and ``waiting`` (day ->
+    ``append_pending`` / ``quiet_wait`` for every day not quiet); or
+    ``skipped``.
+
+  Examples:
+    >>> collect_seal_wait(None, None, 24.0, 1, 0.0)
+    {'skipped': 'archive_dir or daily_archive_dir unknown'}
+  """
+  if not archive_dir or not daily_dir:
+    return _skipped("archive_dir or daily_archive_dir unknown")  # noqa: F821
+  if quiet_hours is None:
+    return _skipped("sync_seal_quiet_hours unknown")  # noqa: F821
+  days: dict[str, float | None] = {}
+  if os.path.isdir(daily_dir):
+    with os.scandir(daily_dir) as it:
+      for entry in it:
+        day = _day_of(entry.name)
+        if not day or entry.name not in (
+          f"{day}.tar",
+          f"{day}.tar.zst",
+          f"{day}.tar.gz",
+        ):
+          continue
+        days.setdefault(day, None)
+        if entry.name == f"{day}.tar":
+          days[day] = entry.stat(follow_symlinks=False).st_mtime
+  doc: Any = {}
+  path = os.path.join(archive_dir, JOB_STORE_BASENAME)
+  if os.path.exists(path):
+    doc, reason = _load_json_capped(path, cap)
+    if reason:
+      return _skipped(f"job store {reason}")  # noqa: F821
+  doc = doc if isinstance(doc, dict) else {}
+  pending: dict[str, int] = {}
+  queued = list((doc.get("ingest") or {}).keys())
+  queued += list((doc.get("lists") or {}).get("append") or [])
+  dl_path = os.path.join(archive_dir, QUEUE_DEAD_LETTER_BASENAME)
+  if os.path.exists(dl_path):
+    dl, reason = _load_json_capped(dl_path, SIDECAR_MAX_BYTES)
+    if reason:
+      return _skipped(f"queue dead letter {reason}")  # noqa: F821
+    entries = dl.get("entries") if isinstance(dl, dict) else dl
+    queued += [
+      str(e.get("identity") or "")
+      for e in entries or []
+      if isinstance(e, dict)
+      and e.get("kind") in ("ingest", "append")
+      and not e.get("terminal")
+    ]
+  for ident in queued:
+    day = _identity_day(ident)
+    if day:
+      pending[day] = pending.get(day, 0) + 1
+  stamps = doc.get("last_append") or {}
+  waiting = {}
+  for day, tar_mtime in sorted(days.items()):
+    last = _float_or_none(stamps.get(day))
+    reason = seal_quiet_wait_reason(
+      day,
+      last_append_ts=tar_mtime if last is None else last,
+      pending=pending.get(day, 0),
+      now=now,
+      quiet_hours=quiet_hours,
+    )
+    if reason:
+      waiting[day] = reason
+  return {"quiet_h": quiet_hours, "checked": len(days), "waiting": waiting}
 
 
 def collect_dead_letters(archive_dir: str | None, now: float) -> dict:
@@ -1612,6 +1786,15 @@ def collect(argv: list[str] | None = None) -> dict:
     ),
     "dead_letters": col.guard(
       "dead_letters", collect_dead_letters, archive, now
+    ),
+    "seal_wait": col.guard(
+      "seal_wait",
+      collect_seal_wait,
+      archive,
+      daily,
+      paths["config"]["seal_quiet_h"],
+      args.job_store_max_bytes,
+      now,
     ),
     "manifests": col.guard("manifests", collect_manifests, archive),
     "members_shards": col.guard(

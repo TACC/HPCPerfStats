@@ -411,7 +411,7 @@ DUAL_02 = [
 def _dual_facts(dual: list[str]) -> dict:
   return {
     "collected_at": NOW + 3 * 86400,
-    "config": {"min_age_h": 24},
+    "seal_wait": {"quiet_h": 24.0, "checked": len(dual), "waiting": {}},
     "daily_archive": {"dual_days": dual, "dual_tar_zst": len(dual)},
     "manifests": {"present": True, "done_days": DUAL_02, "not_done": []},
   }

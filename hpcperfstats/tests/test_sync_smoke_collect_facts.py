@@ -188,7 +188,7 @@ def write_ini(root: Path, archive: Path, daily: Path, **opts: str) -> Path:
     "[PIPELINE]",
     f"archive_dir = {archive}",
     f"daily_archive_dir = {daily}",
-    "sync_day_close_min_age_hours = 24",
+    "sync_seal_quiet_hours = 24",
   ]
   lines += [f"{k} = {v}" for k, v in opts.items()]
   path = root / "hpcperfstats.ini"
@@ -285,7 +285,7 @@ def test_counts_from_temp_tree(tmp_path):
   assert facts["archive_dir"] == str(archive)
   assert facts["config"] == {
     "source": "conf_parser",
-    "min_age_h": 24.0,
+    "seal_quiet_h": 24.0,
     "keep_uncompressed_tar": False,
   }
   assert facts["errors"] == []
@@ -670,3 +670,77 @@ def test_zstd_row_parses_bundled_and_long_flags():
     "2026-01-01",
   )
   assert cf._zstd_row(1, 0, ["zstdcat", "-d"]) is None
+
+
+def _epoch_on(day: str, hour: int = 12) -> int:
+  """Local unix time of ``hour`` o'clock on ``day`` (an epoch raw name)."""
+  y, m, d = (int(x) for x in day.split("-"))
+  return int(time.mktime((y, m, d, hour, 0, 0, 0, 0, -1)))
+
+
+def test_seal_wait_judges_every_day_by_the_quiet_rule(tmp_path):
+  """The facts name every day that is not seal-quiet, with the reason:
+  queued work or a live dead letter -> append_pending; a recent append
+  stamp, or without a stamp a recent open-tar mtime -> quiet_wait.
+  """
+  archive = tmp_path / "archive"
+  daily = tmp_path / "daily"
+  for day in ("2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"):
+    touch(daily / f"{day}.tar")
+  touch(daily / "2026-11-05.tar.zst")
+  touch(daily / "2026-11-06.tar", mtime=NOW - 3600)
+  touch(daily / "2026-11-07.tar", mtime=NOW - 3600)
+  write_json(
+    archive / ".sync_timedb_job_store.json",
+    {
+      "ingest": {f"/raw/h/{_epoch_on('2026-11-01')}": 1.0},
+      "lists": {"append": [f"/raw/h/{_epoch_on('2026-11-02')}"]},
+      "last_append": {"2026-11-03": NOW - 3600, "2026-11-07": OLD},
+    },
+  )
+  write_json(
+    archive / ".sync_timedb_queue_dead_letter.json",
+    [
+      {"kind": "append", "identity": f"/raw/h/{_epoch_on('2026-11-05')}"},
+      {
+        "kind": "ingest",
+        "identity": f"/raw/h/{_epoch_on('2026-11-04')}",
+        "terminal": True,
+      },
+    ],
+  )
+  out = cf.collect_seal_wait(str(archive), str(daily), 24.0, 1 << 20, NOW)
+  assert out == {
+    "quiet_h": 24.0,
+    "checked": 7,
+    "waiting": {
+      "2026-11-01": "append_pending",
+      "2026-11-02": "append_pending",
+      "2026-11-03": "quiet_wait",
+      "2026-11-05": "append_pending",
+      "2026-11-06": "quiet_wait",
+    },
+  }
+
+
+def test_seal_wait_twin_matches_the_product_rule():
+  """Parity: the stdlib twin answers like the product's pure predicate."""
+  from datetime import date
+
+  from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
+
+  day = date(2026, 11, 3)
+  end = jr.day_end_epoch(day)
+  assert cf._day_end_epoch("2026-11-03") == end
+  for last in (None, end - 7200, end + 3600, end + 30 * 3600):
+    for pending in (0, 2):
+      for now in (end + 3600, end + 25 * 3600, end + 60 * 3600):
+        kw = {
+          "last_append_ts": last,
+          "pending": pending,
+          "now": now,
+          "quiet_hours": 24.0,
+        }
+        assert cf.seal_quiet_wait_reason("2026-11-03", **kw) == (
+          jr.seal_quiet_wait_reason(day, **kw)
+        )

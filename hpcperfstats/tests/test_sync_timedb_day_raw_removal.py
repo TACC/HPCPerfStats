@@ -2403,8 +2403,7 @@ def test_seal_allowed_with_remaining_raw_past_min_age(tmp_path, monkeypatch):
   seal_kwargs = []
   noted = []
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 
   def _seal(*_a, **k):
     seal_kwargs.append(k)
@@ -2757,8 +2756,7 @@ def test_reverify_cycles_bounded(tmp_path, monkeypatch):
     state._manifest["reverify_cycles"] = 3
   assert state.reverify_exhausted()
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
     lambda **_k: coord,
@@ -2935,7 +2933,7 @@ def test_frozen_production_manifest_closes_end_to_end(tmp_path, monkeypatch):
   """04 2026-08-23 shape: done + tar ⊋ zst + seal_invalid raw closes.
 
   Real ``_run_day_close_job`` + real coordinator + real tar/zst; only the
-  DB head/tail gate and min-age are stubbed.
+  DB head/tail gate and the seal quiet rule are stubbed.
   """
   from hpcperfstats.dbload.lib import (
     sync_timedb_job_reconstruct as jr,
@@ -2981,8 +2979,7 @@ def test_frozen_production_manifest_closes_end_to_end(tmp_path, monkeypatch):
   monkeypatch.setattr(
     cfg, "get_host_name_ext", lambda: "cluster.integration.test"
   )
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_ingest_readiness."
     "stats_file_head_ingested_in_db",
@@ -3061,8 +3058,7 @@ def test_done_sealed_only_day_deletes_unmanifested_sealed_raw(
   monkeypatch.setattr(
     cfg, "get_daily_archive_dir_path", lambda: str(tmp_path / "daily")
   )
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_ingest_readiness."
     "stats_file_head_ingested_in_db",
@@ -3242,8 +3238,7 @@ def test_dot_slash_size_mismatch_day_closes_end_to_end(
   monkeypatch.setattr(
     cfg, "get_daily_archive_dir_path", lambda: str(tmp_path / "daily")
   )
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_ingest_readiness."
     "stats_file_head_ingested_in_db",
@@ -3318,8 +3313,7 @@ def test_done_sealed_only_day_restores_and_reseals_late_unarchived_raw(
   monkeypatch.setattr(
     cfg, "get_daily_archive_dir_path", lambda: str(tmp_path / "daily")
   )
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_ingest_readiness."
     "stats_file_head_ingested_in_db",
@@ -3431,8 +3425,7 @@ def test_job_entry_check_on_clean_done_days_walks_once_then_never(
   for day in days:
     _clean_done_sealed_only_day(tmp_path, day)
   walks = _count_census_walks(tmp_path, monkeypatch)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 
   def _claim_all():
     return [
@@ -3713,8 +3706,7 @@ def test_day_close_yield_at_wait_on_ingest_still_deletes_verified_raw(
   )
   monkeypatch.setattr(rd, "stats_file_head_ingested_in_db", lambda _p: True)
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   reset_day_remainder_for_tests()
   note_day_remainder("append", day.date().isoformat(), 1)
   logs = []
@@ -3775,8 +3767,7 @@ def test_yielding_claims_keep_open_tar_raw_verified_until_reseal(
   )
   monkeypatch.setattr(rd, "stats_file_head_ingested_in_db", lambda _p: True)
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   reset_day_remainder_for_tests()
   note_day_remainder("append", day.date().isoformat(), 1)
   logs = []

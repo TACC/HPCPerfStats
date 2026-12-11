@@ -16,7 +16,7 @@ from datetime import date
 
 import pytest
 
-from hpcperfstats.dbload.lib import conf_parser, sync_timedb_roles as roles
+from hpcperfstats.dbload.lib import sync_timedb_roles as roles
 from hpcperfstats.dbload.lib.sync_timedb_job_store import JOB_KINDS_ALL
 from hpcperfstats.tests.test_sync_smoke_tiers import make_ctx
 
@@ -329,14 +329,17 @@ def test_harness_docstring_examples_pass(name):
   assert result.failed == 0, f"sync_smoke.{name}: {result}"
 
 
-def test_min_age_default_matches_pipeline_ini_default():
-  ini = conf_parser.INI_OPTION_DEFAULTS["sync_day_close_min_age_hours"]
-  assert float(ini) == C.SYNC_DAY_CLOSE_MIN_AGE_H
-
-
-def test_age_eligible_days_falls_back_to_pipeline_default(monkeypatch):
-  monkeypatch.setattr(C, "SYNC_DAY_CLOSE_MIN_AGE_H", 1e9)
+def test_seal_quiet_days_fall_back_to_facts_seal_wait():
+  """Without an E4 status the open days absent from seal_wait count."""
   ctx = make_ctx(
-    facts={"daily_archive": {"days_open": ["2020-01-01"]}, "config": {}},
+    facts={
+      "daily_archive": {"days_open": ["2020-01-01", "2020-01-02"]},
+      "seal_wait": {"waiting": {"2020-01-02": "append_pending"}},
+    },
   )
-  assert ctx.age_eligible_days == (0, "facts daily_archive days_open")
+  assert ctx.seal_quiet_days == (1, "facts days_open not in seal_wait")
+
+
+def test_seal_quiet_days_unknown_without_seal_wait_facts():
+  ctx = make_ctx(facts={"daily_archive": {"days_open": ["2020-01-01"]}})
+  assert ctx.seal_quiet_days[0] is None

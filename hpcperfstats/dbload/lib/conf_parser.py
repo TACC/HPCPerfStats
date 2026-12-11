@@ -185,7 +185,7 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_pipeline_drop_page_cache"),
   ("PIPELINE", "archive_seal_parallel_workers"),
   ("PIPELINE", "sync_day_close_raw_paths_per_batch"),
-  ("PIPELINE", "sync_day_close_min_age_hours"),
+  ("PIPELINE", "sync_seal_quiet_hours"),
   ("PIPELINE", "sync_ingest_hot_days"),
   ("PIPELINE", "sync_day_close_max_inflight"),
   ("PIPELINE", "sync_day_close_raw_removal_max_deletes_per_pass"),
@@ -380,7 +380,7 @@ INI_OPTION_DEFAULTS = {
   "sync_pipeline_drop_page_cache": "yes",
   "archive_seal_parallel_workers": "2",
   "sync_day_close_raw_paths_per_batch": "1000",
-  "sync_day_close_min_age_hours": "60",
+  "sync_seal_quiet_hours": "24",
   "sync_ingest_hot_days": "3",
   "sync_day_close_max_inflight": "8",
   "sync_day_close_raw_removal_max_deletes_per_pass": "0",
@@ -4301,19 +4301,23 @@ def get_sync_day_close_raw_paths_per_batch() -> Any:
   return max(1, _pipeline_getint("sync_day_close_raw_paths_per_batch"))
 
 
-def get_sync_day_close_min_age_hours() -> Any:
+def get_sync_seal_quiet_hours() -> float:
   """
-  Hours after calendar day end before day_close seal/delete.
+  Hours a day must stay quiet before its daily tar is sealed or resealed.
+
+  Quiet means no successful append to the day for this long and no ingest
+  or append work held for it; the clock starts at the end of the calendar
+  day at the earliest.
 
   Returns:
     float: Non-negative hours.
 
   Examples:
-    >>> get_sync_day_close_min_age_hours() >= 0.0
+    >>> get_sync_seal_quiet_hours() >= 0.0
     True
   """
   _ensure_cfg_loaded()
-  return max(0.0, float(_pipeline_get("sync_day_close_min_age_hours")))
+  return max(0.0, float(_pipeline_get("sync_seal_quiet_hours")))
 
 
 def get_sync_ingest_hot_days() -> Any:

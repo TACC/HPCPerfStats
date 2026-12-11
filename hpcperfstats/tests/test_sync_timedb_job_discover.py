@@ -123,12 +123,12 @@ def test_stream_enqueue_digit_epoch_lands_in_hot():
   assert jq.decode_ingest_band(score) == "hot"
 
 
-def test_stream_discover_skips_day_close_before_min_age(monkeypatch):
-  """A current-day raw file must not create perpetual deferred-age work."""
+def test_stream_discover_skips_day_close_until_seal_quiet(monkeypatch):
+  """A day that is not seal-quiet gets no day_close job from discover."""
   monkeypatch.setattr(
     jd.jr,
-    "day_close_min_age_elapsed",
-    lambda *_a, **_k: False,
+    "day_seal_wait_reason",
+    lambda *_a, **_k: "quiet_wait",
   )
   client = SyncTimedbJobStore("")
   stats = jd.stream_enqueue_ingest_from_find_records(

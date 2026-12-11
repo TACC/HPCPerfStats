@@ -301,7 +301,7 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
   # ``_run_day_close_job`` return values.
   "day_close_outcome": {
     "yielded": "cooperative_requeue",
-    "deferred_age": "cooperative_requeue",
+    "deferred_quiet": "ack_rescanned_when_quiet",
     "incomplete_raw": "cooperative_requeue",
     "skipped": "cooperative_requeue",
     "verify_failed": DEFAULT_NEGATIVE_EXIT,

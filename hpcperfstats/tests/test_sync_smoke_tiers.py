@@ -38,7 +38,7 @@ LONG = BASE + 7200
 BOOT = (
   "queue_orchestrator boot_ready archive_dir=/a pid=41 process_id=ab"
   " flock=held build=abc1234 abi=cp314t gil=0 codon=enabled pool=8"
-  " hot_cap=4 catchup_cap=2 day_close_max=2 min_age_h=24 remediation=on"
+  " hot_cap=4 catchup_cap=2 day_close_max=2 seal_quiet_h=24 remediation=on"
   " job_store={js} jobs=10 days_incomplete=3 leases_stolen=0"
   " discover_submitted=1 persistence_reset=0 previous_exit={pe}"
   " exit_code={code} exit_reason={reason} drain_s=4.2"
@@ -148,10 +148,15 @@ def main_row(exe: str = "/opt/python3.14t/bin/python3.14t", **kw) -> dict:
   return row
 
 
-def daily(open_tar: int, days_open: list[str] | None = None) -> dict:
+def daily(
+  open_tar: int,
+  days_open: list[str] | None = None,
+  waiting: dict[str, str] | None = None,
+) -> dict:
   return {
     "daily_archive": {"open_tar": open_tar, "days_open": days_open or []},
-    "config": {"min_age_h": 24, "source": "conf_parser"},
+    "seal_wait": {"quiet_h": 24.0, "checked": 0, "waiting": waiting or {}},
+    "config": {"seal_quiet_h": 24, "source": "conf_parser"},
   }
 
 
@@ -325,7 +330,7 @@ def test_deploy_skew():
 
 def test_dayclose_cadence():
   cid = "SYNC-T1-DAYCLOSE-CADENCE"
-  e4 = status(1, days_age_eligible=3)
+  e4 = status(1, days_seal_quiet=3)
   prev = prev_summary(last_census={"tokens": {"total_day_complete": "5"}})
   kw = {"tier": "t1", "prev_summary": prev}
   done = [e4, census(2, total_day_complete=7)]
@@ -338,7 +343,7 @@ def test_dayclose_cadence():
   assert sev(run(cid, make_ctx(cycling, **kw))) == {"warn"}
   dead = [e4, census(2, total_day_complete=5)]
   assert sev(run(cid, make_ctx(dead, **kw))) == {"fail"}
-  none = [status(1, days_age_eligible=0)]
+  none = [status(1, days_seal_quiet=0)]
   assert sev(run(cid, make_ctx(none, tier="t1"))) == {"n/a"}
   # Falls back to progress complete= and the facts days_open.
   old = [census(2), progress(3, "2026-11-01", complete=1)]
@@ -358,13 +363,13 @@ def test_hot_band():
 
 def test_archive_drain():
   cid = "SYNC-ARCHIVE-DRAIN"
-  prev = prev_summary(last_status={"tokens": {"days_age_eligible": "10"}})
+  prev = prev_summary(last_status={"tokens": {"days_seal_quiet": "10"}})
   kw = {"tier": "t1", "prev_summary": prev}
-  down = [status(1, open_tar=20, days_age_eligible=7)]
+  down = [status(1, open_tar=20, days_seal_quiet=7)]
   assert sev(run(cid, make_ctx(down, **kw))) == {"info"}
-  up = [status(1, open_tar=20, days_age_eligible=12)]
+  up = [status(1, open_tar=20, days_seal_quiet=12)]
   assert sev(run(cid, make_ctx(up, **kw))) == {"warn"}
-  # Falls back to facts days_open past min_age_h vs the previous facts.
+  # Falls back to facts days_open not in seal_wait vs the previous facts.
   old = ["2026-10-01", "2026-10-02"]
   flat = make_ctx(tier="t1", facts=daily(2, old), prev_facts=daily(2, old))
   assert sev(run(cid, flat)) == {"warn"}
@@ -375,16 +380,19 @@ def test_archive_drain():
   assert sev(run(cid, make_ctx(tier="t1"))) == {"skipped"}
 
 
-def test_archive_drain_ignores_days_younger_than_min_age():
-  """Open tars of days younger than min_age_h cannot close yet: n/a."""
+def test_archive_drain_ignores_days_that_are_not_seal_quiet():
+  """Open tars of days still taking appends cannot seal yet: n/a."""
   cid = "SYNC-ARCHIVE-DRAIN"
   prev = prev_summary(last_status={"tokens": {"open_tar": "3"}})
-  young = [status(1, open_tar=5, days_age_eligible=0)]
+  young = [status(1, open_tar=5, days_seal_quiet=0)]
   ctx = make_ctx(young, tier="t1", prev_summary=prev)
   assert sev(run(cid, ctx)) == {"n/a"}
-  today = ["2026-12-01"]
-  facts = make_ctx(tier="t1", facts=daily(1, today), prev_facts=daily(0, []))
+  late = ["2025-04-04"]
+  busy = daily(1, late, waiting={"2025-04-04": "append_pending"})
+  facts = make_ctx(tier="t1", facts=busy, prev_facts=daily(0, []))
   assert sev(run(cid, facts)) == {"n/a"}
+  quiet = make_ctx(tier="t1", facts=daily(1, late), prev_facts=busy)
+  assert sev(run(cid, quiet)) == {"warn"}
 
 
 def test_gate_drain():
@@ -822,7 +830,7 @@ def test_stall_ack_thrash():
 
 def test_stall_false_done():
   cid = "SYNC-STALL-FALSE-DONE"
-  backlog = status(1, days_age_eligible=4)
+  backlog = status(1, days_seal_quiet=4)
   assert sev(run(cid, make_ctx([backlog, census(2, append="1/0")]))) == {"info"}
   assert sev(run(cid, make_ctx([backlog, census(2)]))) == {"fail"}
   rescan = progress(3, "2026-11-01", reconstruct_enq=6)
@@ -913,7 +921,7 @@ REAL_CENSUS = (
 REAL_STATUS = (
   "queue_orchestrator status ingest_hot=8/0 ingest_catchup=0/0"
   " append_q_delta=97 oldest_day=2026-11-25 oldest_age_s=502698"
-  " days_open=36 days_age_eligible=30 open_tar=36 dual_tar_zst=2 tar_gz=5"
+  " days_open=36 days_seal_quiet=30 open_tar=36 dual_tar_zst=2 tar_gz=5"
 )
 
 

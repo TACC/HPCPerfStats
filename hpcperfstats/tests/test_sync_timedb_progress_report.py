@@ -362,33 +362,38 @@ def test_rollup_archive_backlog_tokens(tmp_path):
   _touch_daily(
     daily,
     "2026-01-01.tar.zst",  # finished day
-    "2026-01-02.tar",  # open tar, age eligible
-    "2026-01-03.tar",  # dual, age eligible
+    "2026-01-02.tar",  # open tar, seal-quiet
+    "2026-01-03.tar",  # dual, seal-quiet
     "2026-01-03.tar.zst",
-    "2026-01-04.tar.gz",  # legacy gz only, age eligible
+    "2026-01-04.tar.gz",  # legacy gz only, seal-quiet
     "2026-01-05.tar.gz",  # legacy gz beside zst
     "2026-01-05.tar.zst",
-    "2026-01-09.tar",  # open tar, too young
+    "2026-01-09.tar",  # open tar, not quiet yet
     "2026-01-02.tar.fnctl.lock",
     "2026-01-02.tar.append_journal",
     ".sync_timedb_sealed_integrity.json",
     "notes.tar",
   )
   (daily / "2026-01-06.tar").mkdir()
-  counts = pr.scan_archive_backlog(
-    str(daily),
-    min_age_hours=60.0,
-    now=datetime(2026, 1, 9, 12, 0),
-  )
+  asked: list[tuple[date, str]] = []
+
+  def quiet(day, tar):
+    asked.append((day, tar))
+    return day.day != 9
+
+  counts = pr.scan_archive_backlog(str(daily), seal_quiet_fn=quiet)
   assert counts == {
     "days_open": 5,
-    "days_age_eligible": 4,
+    "days_seal_quiet": 4,
     "open_tar": 2,
     "dual_tar_zst": 1,
     "tar_gz": 2,
   }
+  assert (date(2026, 1, 9), str(daily / "2026-01-09.tar")) in asked
   assert (
-    pr.scan_archive_backlog(str(tmp_path / "missing"), min_age_hours=0.0)
+    pr.scan_archive_backlog(
+      str(tmp_path / "missing"), seal_quiet_fn=lambda d, t: True
+    )
     is None
   )
 
@@ -412,7 +417,7 @@ def test_rollup_archive_backlog_tokens_on_status_line(tmp_path):
 
   def backlog():
     calls.append(1)
-    return pr.scan_archive_backlog(str(daily), min_age_hours=60.0)
+    return pr.scan_archive_backlog(str(daily), seal_quiet_fn=lambda d, t: True)
 
   assert not state.maybe_emit_and_reset(
     now_mono=state._window_started_mono, archive_backlog_fn=backlog, **kwargs
@@ -425,7 +430,7 @@ def test_rollup_archive_backlog_tokens_on_status_line(tmp_path):
   )
   assert calls == [1]
   assert emitted[-1].endswith(
-    " days_open=1 days_age_eligible=1 open_tar=0 dual_tar_zst=1 tar_gz=0"
+    " days_open=1 days_seal_quiet=1 open_tar=0 dual_tar_zst=1 tar_gz=0"
   )
   emitted.clear()
   assert state.maybe_emit_and_reset(
@@ -442,10 +447,10 @@ def test_configured_archive_backlog_reads_ini_dir(tmp_path, monkeypatch):
 
   _touch_daily(tmp_path, "2000-01-01.tar.gz")
   monkeypatch.setattr(cfg, "get_daily_archive_dir_path", lambda: str(tmp_path))
-  monkeypatch.setattr(cfg, "get_sync_day_close_min_age_hours", lambda: 60.0)
+  monkeypatch.setattr(cfg, "get_sync_seal_quiet_hours", lambda: 60.0)
   assert pr.configured_archive_backlog() == {
     "days_open": 1,
-    "days_age_eligible": 1,
+    "days_seal_quiet": 1,
     "open_tar": 0,
     "dual_tar_zst": 0,
     "tar_gz": 1,

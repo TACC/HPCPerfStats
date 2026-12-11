@@ -2381,6 +2381,8 @@ class ArchiveAppendOutcome:
     ingest_pending_paths: Attribute.
     space_deferred: The soft requeue is a space-gate refusal (parks under
       pressure instead of counting toward ``env_defer``).
+    appended: Members this job wrote to the daily tar; above 0 restarts the
+      day's seal quiet clock (the job store append stamp).
   """
 
   ok: bool = True
@@ -2395,6 +2397,7 @@ class ArchiveAppendOutcome:
   # Mixed batch: paths the DB gate rejected while others appended.
   ingest_pending_paths: tuple = ()
   space_deferred: bool = False
+  appended: int = 0
 
   def __bool__(self) -> Any:
     """
@@ -6202,6 +6205,7 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
         store_merge_ok=merged,
         skip_finalize_invalidate=merged or worker_invalidated,
         ingest_pending_paths=ingest_pending_paths,
+        appended=appended_n,
       )
     job_outcome = "ok"
     if DEBUG:

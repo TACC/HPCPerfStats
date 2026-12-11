@@ -13,7 +13,7 @@ registry's components for their id (``smoke_core.registry.attach_covers``).
 ``CHECKS`` lists every check with the tiers that run it; the shared driver
 (``smoke_core.checks.select_checks``) picks a tier's checks. The
 ``TierContext`` here extends ``smoke_core.checks.TierContext`` with the
-sync_timedb views (Group E indicators, queues, age-eligible days).
+sync_timedb views (Group E indicators, queues, seal-quiet days).
 
 Stdlib only: the analyzer runs it in the pipeline image.
 
@@ -49,7 +49,6 @@ import itertools
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from typing import Any
 
@@ -130,7 +129,7 @@ class TierContext(core.TierContext):
   The shared base holds the tier inputs and the record views (by kind, by
   signature, census, status, ``boot_ready`` tokens, window start, census
   baseline); this class adds the Group E indicators, the log gap at the
-  window start, queue movement, busy job kinds and age-eligible days.
+  window start, queue movement, busy job kinds and seal-quiet days.
   """
 
   @cached_property
@@ -241,54 +240,53 @@ class TierContext(core.TierContext):
     return frozenset(k for k in busy.split(",") if k and k != "-")
 
   @cached_property
-  def age_eligible_days(self) -> tuple[int | None, str]:
-    """Return how many open days are old enough to close, and the source.
+  def seal_quiet_days(self) -> tuple[int | None, str]:
+    """Return how many open days may seal (seal-quiet), and the source.
 
     Returns:
-      tuple[int | None, str]: E4 ``days_age_eligible`` of the newest
-      status, else the facts ``days_open`` days older than
-      ``config.min_age_h``; ``(None, reason)`` when neither is known.
+      tuple[int | None, str]: E4 ``days_seal_quiet`` of the newest status,
+      else the facts ``days_open`` days absent from ``seal_wait.waiting``;
+      ``(None, reason)`` when neither is known.
 
     Examples:
-      >>> ctx(records=[], facts=None).age_eligible_days  # doctest: +SKIP
-      (None, 'no E4 days_age_eligible and no facts daily_archive')
+      >>> ctx(records=[], facts=None).seal_quiet_days  # doctest: +SKIP
+      (None, 'no E4 days_seal_quiet and no facts seal_wait')
     """
     for r in reversed(self.status):
-      n = num(r.tokens.get("days_age_eligible"))
+      n = num(r.tokens.get("days_seal_quiet"))
       if n is not None:
-        return int(n), "E4 days_age_eligible"
-    daily = section(self.facts, "daily_archive")
-    if daily is not None:
-      min_age_h = num((self.facts or {}).get("config", {}).get("min_age_h"))
-      min_age_h = C.SYNC_DAY_CLOSE_MIN_AGE_H if min_age_h is None else min_age_h
-      days = [
-        d
-        for d in daily.get("days_open") or []
-        if _day_age_h(d, self.end) >= min_age_h
-      ]
-      return len(days), "facts daily_archive days_open"
-    return None, "no E4 days_age_eligible and no facts daily_archive"
+        return int(n), "E4 days_seal_quiet"
+    days = facts_seal_quiet_open_days(self.facts)
+    if days is not None:
+      return len(days), "facts days_open not in seal_wait"
+    return None, "no E4 days_seal_quiet and no facts seal_wait"
 
 
-def _day_age_h(day: str, now: float) -> float:
-  """Return hours since the end of a UTC day (``-1`` when unparsable).
+def facts_seal_quiet_open_days(facts: dict | None) -> list[str] | None:
+  """Return the facts' open days that pass the seal quiet rule.
 
   Args:
-    day (str): ``YYYY-MM-DD``.
-    now (float): Unix seconds.
+    facts (dict | None): Facts document.
 
   Returns:
-    float: Hours since the day's end.
+    list[str] | None: ``daily_archive.days_open`` not in
+    ``seal_wait.waiting``; None when either section is missing or skipped.
 
   Examples:
-    >>> _day_age_h("1970-01-01", 86400.0 * 2)
-    24.0
+    >>> facts_seal_quiet_open_days(
+    ...   {
+    ...     "daily_archive": {"days_open": ["2026-01-01", "2026-01-02"]},
+    ...     "seal_wait": {"waiting": {"2026-01-02": "quiet_wait"}},
+    ...   }
+    ... )
+    ['2026-01-01']
   """
-  try:
-    end = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
-  except ValueError:
-    return -1.0
-  return (now - (end + timedelta(days=1)).timestamp()) / 3600.0
+  daily = section(facts, "daily_archive")
+  wait = section(facts, "seal_wait")
+  if daily is None or wait is None:
+    return None
+  waiting = wait.get("waiting") or {}
+  return [d for d in daily.get("days_open") or [] if d not in waiting]
 
 
 def aggregate(
@@ -841,7 +839,7 @@ def _total_delta(ctx: TierContext, key: str) -> float | None:
 
 
 def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
-  """``SYNC-T1-DAYCLOSE-CADENCE``: age-eligible days complete.
+  """``SYNC-T1-DAYCLOSE-CADENCE``: seal-quiet days complete.
 
   Source: E3 ``total_day_complete`` advance; fallback the window's
   ``progress day= complete=``. Only ``yielded=`` / ``incomplete_raw=``
@@ -857,9 +855,9 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
     >>> check_dayclose_cadence(ctx(records=[]))  # doctest: +SKIP
   """
   cid = "SYNC-T1-DAYCLOSE-CADENCE"
-  eligible, why = ctx.age_eligible_days
+  eligible, why = ctx.seal_quiet_days
   if eligible == 0:
-    return [finding(cid, "n/a", f"no age-eligible open days ({why})")]
+    return [finding(cid, "n/a", f"no seal-quiet open days ({why})")]
   done = _total_delta(ctx, "total_day_complete")
   source = "E3 total_day_complete"
   if done is None:
@@ -876,7 +874,7 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
   activity = _progress_sum(ctx, "yielded") + _progress_sum(
     ctx, "incomplete_raw"
   )
-  actual = {"completed": done, "cycled": activity, "age_eligible": eligible}
+  actual = {"completed": done, "cycled": activity, "seal_quiet": eligible}
   if done > 0:
     return [
       finding(cid, "info", f"{done:g} days completed ({source})", actual=actual)
@@ -897,7 +895,7 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
     finding(
       cid,
       "fail",
-      f"{eligible} age-eligible days and no day_close activity ({source})",
+      f"{eligible} seal-quiet days and no day_close activity ({source})",
       actual=actual,
     )
   ]
@@ -941,47 +939,35 @@ def check_hot_band(ctx: TierContext) -> list[Finding]:
 
 
 def check_archive_drain(ctx: TierContext) -> list[Finding]:
-  """``SYNC-ARCHIVE-DRAIN``: age-eligible open daily tars fall between tiers.
+  """``SYNC-ARCHIVE-DRAIN``: seal-quiet open daily tars fall between tiers.
 
-  Only days past ``sync_day_close_min_age_hours`` can close, so younger
-  open tars are not counted (E4 ``days_age_eligible``, else the facts
-  ``days_open`` older than ``config.min_age_h``; the previous facts are
-  aged to this tier's end).
+  Only a seal-quiet day (``sync_seal_quiet_hours`` without an append and
+  no ingest/append work held) can seal, so other open tars are not counted
+  (E4 ``days_seal_quiet``, else the facts ``days_open`` absent from
+  ``seal_wait.waiting``, the previous tier judged by its own facts).
 
   Args:
     ctx (TierContext): Tier inputs.
 
   Returns:
     list[Finding]: Warn when not falling; n/a when no open day is
-    age-eligible.
+    seal-quiet.
 
   Examples:
     >>> check_archive_drain(ctx(records=[]))  # doctest: +SKIP
   """
   cid = "SYNC-ARCHIVE-DRAIN"
-  cur, source = ctx.age_eligible_days
+  cur, source = ctx.seal_quiet_days
   if cur is None:
     return [finding(cid, "skipped", source)]
   if cur == 0:
-    return [finding(cid, "n/a", f"no age-eligible open daily tar ({source})")]
+    return [finding(cid, "n/a", f"no seal-quiet open daily tar ({source})")]
   if source.startswith("E4"):
     last = ((ctx.prev_summary or {}).get("last_status") or {}).get("tokens")
-    prev = num((last or {}).get("days_age_eligible"))
+    prev = num((last or {}).get("days_seal_quiet"))
   else:
-    before = section(ctx.prev_facts, "daily_archive")
-    min_age_h = num((ctx.facts or {}).get("config", {}).get("min_age_h"))
-    min_age_h = C.SYNC_DAY_CLOSE_MIN_AGE_H if min_age_h is None else min_age_h
-    prev = (
-      len(
-        [
-          d
-          for d in before.get("days_open") or []
-          if _day_age_h(d, ctx.end) >= min_age_h
-        ]
-      )
-      if before
-      else None
-    )
+    before = facts_seal_quiet_open_days(ctx.prev_facts)
+    prev = None if before is None else len(before)
   if prev is None:
     return [finding(cid, "skipped", f"no previous tier value ({source})")]
   actual = {"previous": prev, "current": cur}
@@ -990,7 +976,7 @@ def check_archive_drain(ctx: TierContext) -> list[Finding]:
       finding(
         cid,
         "info",
-        f"age-eligible open tars {prev:g} -> {cur:g}",
+        f"seal-quiet open tars {prev:g} -> {cur:g}",
         actual=actual,
       )
     ]
@@ -998,7 +984,7 @@ def check_archive_drain(ctx: TierContext) -> list[Finding]:
     finding(
       cid,
       "warn",
-      f"age-eligible open tars not falling: {prev:g} -> {cur:g} ({source})",
+      f"seal-quiet open tars not falling: {prev:g} -> {cur:g} ({source})",
       actual=actual,
     )
   ]
@@ -1954,7 +1940,7 @@ def stall_false_done(ctx: TierContext) -> list[Finding]:
 
   Returns:
     list[Finding]: Fail when the newest census shows every job kind 0/0,
-    age-eligible days remain and no ``reconstruct_enq=`` /
+    seal-quiet days remain and no ``reconstruct_enq=`` /
     ``incomplete_seen=`` appears.
 
   Examples:
@@ -1966,7 +1952,7 @@ def stall_false_done(ctx: TierContext) -> list[Finding]:
   last = ctx.census[-1].tokens
   if any(sum(pair(last.get(k)) or (0, 0)) for k in C.JOB_KINDS):
     return [finding(cid, "info", "queues not empty")]
-  eligible, why = ctx.age_eligible_days
+  eligible, why = ctx.seal_quiet_days
   if eligible is None:
     return [finding(cid, "skipped", f"queues empty and {why}")]
   rescans = _progress_sum(ctx, "reconstruct_enq") + _progress_sum(
@@ -1977,7 +1963,7 @@ def stall_false_done(ctx: TierContext) -> list[Finding]:
       finding(
         cid,
         "fail",
-        f"queues empty, {eligible} age-eligible days and no reconstruct",
+        f"queues empty, {eligible} seal-quiet days and no reconstruct",
         evidence=ctx.census[-1:],
       )
     ]

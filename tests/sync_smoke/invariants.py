@@ -16,8 +16,8 @@ Attributes:
     census queues change (twice the snapshot interval).
   DECOMP_TMP_STALE_S (float): Age of a ``*.tar.decomp.tmp`` with no zstd
     restore writing it that counts as stale.
-  PRE_RESTORE_STALE_S (float): Age of a ``*.tar.pre-restore.*`` copy of an
-    age-eligible day that counts as stale.
+  PRE_RESTORE_STALE_S (float): Age of a ``*.tar.pre-restore.*`` copy of a
+    seal-quiet day that counts as stale.
   PERSISTENCE_RESET_SLACK_S (float): Seconds the contract write may precede
     the main process start time (tick rounding).
   SAMPLE_MAX (int): Items named in a finding's ``actual``.
@@ -30,12 +30,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from site_smoke.finding import Finding
-
-from sync_smoke import components as C
 
 ID_PREFIX = "SYNC-INVARIANT-"
 PASS_TAG = "pass"
@@ -128,46 +125,30 @@ def _section(facts: dict, key: str) -> tuple[dict | None, str | None]:
   return sec, None
 
 
-def _day_age_eligible(day: str, now: float, min_age_h: float) -> bool:
-  """Return True when a day ended at least ``min_age_h`` hours ago (UTC).
+def _seal_waiting(facts: dict) -> tuple[dict | None, str | None]:
+  """Return the days that are not seal-quiet (``seal_wait.waiting``).
 
-  Args:
-    day (str): ``YYYY-MM-DD``.
-    now (float): Unix seconds.
-    min_age_h (float): Day-close minimum age in hours.
-
-  Returns:
-    bool: True when age-eligible; False for an unparsable day.
-
-  Examples:
-    >>> _day_age_eligible("2026-01-01", 1767398400.0, 24.0)
-    True
-  """
-  try:
-    start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
-  except ValueError:
-    return False
-  end = start + timedelta(days=1)
-  return now - end.timestamp() >= min_age_h * 3600.0
-
-
-def _min_age_h(facts: dict) -> float:
-  """Return ``config.min_age_h`` or ``C.SYNC_DAY_CLOSE_MIN_AGE_H``.
+  A day absent from the map passes the seal quiet rule
+  (``sync_seal_quiet_hours`` without an append, no ingest/append work held)
+  and is the only kind of day whose seal, raw delete and tar drop are due.
 
   Args:
     facts (dict): Facts document.
 
   Returns:
-    float: Minimum day-close age in hours.
+    tuple[dict | None, str | None]: ``(day -> reason, None)``, or
+    ``(None, reason)`` when the section is missing or skipped.
 
   Examples:
-    >>> _min_age_h({"config": {"min_age_h": 2}})
-    2.0
+    >>> _seal_waiting({"seal_wait": {"waiting": {"2026-01-01": "quiet_wait"}}})
+    ({'2026-01-01': 'quiet_wait'}, None)
+    >>> _seal_waiting({})[1]
+    'facts seal_wait missing'
   """
-  value = (facts.get("config") or {}).get("min_age_h")
-  if isinstance(value, int | float):
-    return float(value)
-  return C.SYNC_DAY_CLOSE_MIN_AGE_H
+  sec, why = _section(facts, "seal_wait")
+  if sec is None:
+    return None, why
+  return dict(sec.get("waiting") or {}), None
 
 
 def check_manifest_done_raw(
@@ -236,7 +217,7 @@ def check_manifest_done_raw(
 def check_verified_raw_stuck(
   facts: dict, ctx: InvariantContext
 ) -> list[Finding]:
-  """Fail when an age-eligible day's verified raw is not being deleted.
+  """Fail when a seal-quiet day's verified raw is not being deleted.
 
   A day whose raw removal manifest lists verified entries not yet deleted
   should delete them on its next day_close pass. The same or a larger
@@ -264,12 +245,13 @@ def check_verified_raw_stuck(
   sec, why = _section(facts, "manifests")
   if sec is None:
     return [_finding(name, "skipped", why)]
-  now = float(facts.get("collected_at") or 0.0)
-  min_age = _min_age_h(facts)
+  waiting, why = _seal_waiting(facts)
+  if waiting is None:
+    return [_finding(name, "skipped", why)]
   rows = [
     r
     for r in sec.get("not_done") or []
-    if r.get("verified_pending") and _day_age_eligible(r["day"], now, min_age)
+    if r.get("verified_pending") and r["day"] not in waiting
   ]
   pending = {r["day"]: _on_disk(r) for r in rows if _on_disk(r)}
   stale = sum(
@@ -284,7 +266,7 @@ def check_verified_raw_stuck(
       _finding(
         name,
         "info",
-        f"no age-eligible day holds verified raw on disk{note}",
+        f"no seal-quiet day holds verified raw on disk{note}",
         actual=stale_actual,
       )
     ]
@@ -311,7 +293,7 @@ def check_verified_raw_stuck(
       _finding(
         name,
         "fail" if min(pending) in stuck else "warn",
-        f"{len(stuck)} age-eligible day(s) kept their verified raw since "
+        f"{len(stuck)} seal-quiet day(s) kept their verified raw since "
         f"the previous tier: {', '.join(f'{d} ({stuck[d]})' for d in days)}"
         f"{note}",
         expected="verified raw deleted by the next day_close pass",
@@ -351,7 +333,7 @@ def _on_disk(row: dict) -> int | None:
 
 
 def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
-  """Warn when an age-eligible done day keeps ``.tar`` and ``.tar.zst``.
+  """Warn when a seal-quiet done day keeps ``.tar`` and ``.tar.zst``.
 
   ``tar_drop`` removes the ``.tar`` once the manifest is done, unless
   ``archive_keep_uncompressed_tar`` keeps every tar. The startup scan
@@ -385,12 +367,11 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
   if not manifests.get("present"):
     return [_finding(name, "n/a", "no day raw removal manifests")]
   done = set(manifests.get("done_days") or [])
-  now = float(facts.get("collected_at") or 0.0)
-  min_age = _min_age_h(facts)
+  waiting, why = _seal_waiting(facts)
+  if waiting is None:
+    return [_finding(name, "skipped", why)]
   stuck = [
-    d
-    for d in daily.get("dual_days") or []
-    if d in done and _day_age_eligible(d, now, min_age)
+    d for d in daily.get("dual_days") or [] if d in done and d not in waiting
   ]
   if stuck and ctx.prev_facts is None:
     return [
@@ -407,7 +388,7 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
       _finding(
         name,
         "warn",
-        f"{len(stuck)} age-eligible day(s) with manifest done kept both "
+        f"{len(stuck)} seal-quiet day(s) with manifest done kept both "
         f".tar and .tar.zst since the previous tier: "
         f"{', '.join(stuck[:SAMPLE_MAX])}",
         expected="tar_drop removed the .tar by the next tier",
@@ -808,7 +789,7 @@ def check_decomp_tmp_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
 def check_pre_restore_stale(
   facts: dict, ctx: InvariantContext
 ) -> list[Finding]:
-  """Warn on an old ``*.tar.pre-restore.*`` copy of an age-eligible day.
+  """Warn on an old ``*.tar.pre-restore.*`` copy of a seal-quiet day.
 
   Day close removes these copies once post-seal parity passes.
 
@@ -831,20 +812,22 @@ def check_pre_restore_stale(
   if not rows:
     return [_finding(name, "info", "no .pre-restore. copies")]
   now = float(facts.get("collected_at") or 0.0)
-  min_age = _min_age_h(facts)
+  waiting, why = _seal_waiting(facts)
+  if waiting is None:
+    return [_finding(name, "skipped", why)]
   stale = [
     r["name"]
     for r in rows
     if now - r["mtime"] > PRE_RESTORE_STALE_S
     and r["day"]
-    and _day_age_eligible(r["day"], now, min_age)
+    and r["day"] not in waiting
   ]
   if stale:
     return [
       _finding(
         name,
         "warn",
-        f"{len(stale)} .pre-restore. copy(ies) of age-eligible days kept: "
+        f"{len(stale)} .pre-restore. copy(ies) of seal-quiet days kept: "
         f"{', '.join(stale[:SAMPLE_MAX])}",
         expected="day close removed the copy after post-seal parity",
         actual=stale[:SAMPLE_MAX],

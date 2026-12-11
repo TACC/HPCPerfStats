@@ -36,7 +36,7 @@ Under the exclusive `archive_dir` flock, in order:
 
 - Streaming discover: enqueue ingest jobs as paths arrive; do not wait for full-tree collect before the first `ZADD`.
 - Brownfield reconstruct: on empty or incomplete job-store sidecars, classify from disk+DB and enqueue incomplete identities only (skip already-complete).
-- Day-close: filesystem remaining-raw empty and `sync_day_close_min_age_hours`; not gated on a startup snapshot.
+- Day-close: filesystem remaining-raw empty on a seal-quiet day (`sync_seal_quiet_hours`); not gated on a startup snapshot.
 - Ingest is not gated on day_close completion (`TQ-09`).
 
 ## Forbidden patterns

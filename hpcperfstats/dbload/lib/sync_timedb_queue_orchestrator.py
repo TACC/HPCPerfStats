@@ -49,6 +49,11 @@ Attributes:
     (group 1 the day, group 2 the suffix) in the daily-dir scan.
   _LEGACY_GZ_DAYS_SEEN: Legacy ``.tar.gz`` days in the last daily-dir scan
     (census ``legacy_gz_days=``).
+  _SEAL_QUIET_WAIT_DAYS: Days the last daily-dir scan did not enqueue
+    because they are not seal-quiet (census ``seal_quiet_wait=``).
+  _SEAL_QUIET_LOG_STATE: Per-day rate-limit state of the
+    ``day_close seal_quiet_wait`` line.
+  SEAL_QUIET_LOG_INTERVAL_S: Seconds between two such lines for one day.
   _LEGACY_GZ_MIGRATE_ACTIVE: Process-wide single flight of the
     ``migrate_legacy_gz`` stage (at most one convert or merge at a time).
   _LEGACY_GZ_NEGATIVE_CACHE: ``tar -> (gz identity, closed raw set)`` whose
@@ -286,7 +291,7 @@ _DAY_CLOSE_YIELD_BUMP_OUTCOMES = frozenset(
 _DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES = frozenset({"seal_guard_after_merge"})
 _TRANSIENT_DAY_CLOSE_OUTCOMES = frozenset(
   {
-    "deferred_age",
+    "deferred_quiet",
     "yielded",
     "skipped",
     "incomplete_raw",
@@ -303,6 +308,9 @@ _DAILY_ARCHIVE_NAME_RE = re.compile(
   r"^(\d{4}-\d{2}-\d{2})(\.tar(?:\.zst|\.gz)?)$"
 )
 _LEGACY_GZ_DAYS_SEEN = 0
+_SEAL_QUIET_WAIT_DAYS = 0
+_SEAL_QUIET_LOG_STATE: dict[str, dict[str, float]] = {}
+SEAL_QUIET_LOG_INTERVAL_S = 3600.0
 _LEGACY_GZ_MIGRATE_ACTIVE = threading.Lock()
 _LEGACY_GZ_NEGATIVE_CACHE: dict[str, tuple[Any, frozenset[str]]] = {}
 _LEGACY_GZ_WAIT_LOG_STATE: dict[str, list[float]] = {}
@@ -867,6 +875,7 @@ def _emit_progress_report_if_due(
     oldest_age_s=oldest_age_s,
     extra_meters=extra_meters,
     log_fn=lambda msg, flush=False: _log(msg, log_fn=log_fn),
+    archive_backlog_fn=lambda: progress.configured_archive_backlog(client),
   )
   if emitted:
     reset_put_block_window()
@@ -1196,18 +1205,53 @@ def _reband_claimed_ingest_if_needed(
   return True
 
 
-def _day_close_min_age_hours() -> float:
+def _day_close_seal_quiet_wait(
+  day_token: str,
+  cal: date,
+  tar_path: str,
+  job_store: Any | None,
+  *,
+  log_fn: Callable[..., None] | None = None,
+) -> str:
   """
-  Return the configured day_close min-age hours after day end.
+  Return why the day may not seal yet (``""`` when quiet) and log it.
+
+  Every seal and reseal waits until the day is quiet
+  (:func:`jr.day_seal_wait_reason`); a waiting day logs
+  ``queue_orchestrator day_close seal_quiet_wait day= reason=`` at most once
+  per ``SEAL_QUIET_LOG_INTERVAL_S`` per day (``suppressed_n=``).
+
+  Args:
+    day_token (str): ``YYYY-MM-DD``.
+    cal (date): The same day.
+    tar_path (str): The day's ``.tar`` path (mtime fallback).
+    job_store (Any | None): Job store with the append stamps.
+    log_fn (Callable[..., None] | None): Optional logger.
 
   Returns:
-    float: ``sync_day_close_min_age_hours`` (minimum 0).
+    str: ``append_pending``, ``quiet_wait`` or ``""``.
 
   Examples:
-    >>> _day_close_min_age_hours() >= 0.0
-    True
+      >>> _day_close_seal_quiet_wait(
+    ...   "2999-01-01",
+    ...   date(2999, 1, 1),
+    ...   "/nope",
+    ...   None,
+    ...   log_fn=lambda *a, **k: None,
+    ... )
+    'quiet_wait'
   """
-  return max(0.0, float(cfg.get_sync_day_close_min_age_hours()))
+  reason = jr.day_seal_wait_reason(cal, job_store=job_store, tar_path=tar_path)
+  if reason:
+    _rate_limited_day_info_log(
+      _SEAL_QUIET_LOG_STATE,
+      day_token,
+      f"queue_orchestrator day_close seal_quiet_wait day={day_token} "
+      f"reason={reason}",
+      interval_s=SEAL_QUIET_LOG_INTERVAL_S,
+      log_fn=log_fn or log_print,
+    )
+  return reason
 
 
 def _boot_stream_discover(
@@ -1675,20 +1719,23 @@ def _enqueue_day_closes_for_daily_dir(
   root = str(tgz_archive_dir or "").strip()
   if not root or not os.path.isdir(root):
     return 0
-  global _LEGACY_GZ_DAYS_SEEN
+  global _LEGACY_GZ_DAYS_SEEN, _SEAL_QUIET_WAIT_DAYS
   suffixes_by_day: dict[str, set[str]] = defaultdict(set)
   for name in os.listdir(root):
     match = _DAILY_ARCHIVE_NAME_RE.match(name)
     if match:
       suffixes_by_day[match.group(1)].add(match.group(2))
   _LEGACY_GZ_DAYS_SEEN = sum(".tar.gz" in s for s in suffixes_by_day.values())
+  quiet_waits = 0
 
   def _enqueue(day_token: str) -> bool:
     """
     Enqueue ``<root>/<day>.tar`` unless the day is unparsable or blocked.
 
     A day_close identity in dead-letter cooldown is skipped, as the ingest
-    and append enqueues skip theirs.
+    and append enqueues skip theirs. A day that is not seal-quiet is not
+    enqueued (its claim could only wait); it counts toward
+    ``seal_quiet_wait=`` and a later scan enqueues it once quiet.
 
     Args:
       day_token (str): ``YYYY-MM-DD``.
@@ -1705,13 +1752,19 @@ def _enqueue_day_closes_for_daily_dir(
       cal = date.fromisoformat(day_token)
     except ValueError:
       return False
+    nonlocal quiet_waits
     tar_path = os.path.normpath(os.path.join(root, f"{day_token}.tar"))
     if archive_data_dir and jq.dead_letter_blocked(
       archive_data_dir, kind=jq.JOB_KIND_DAY_CLOSE, identity=tar_path
     ):
       return False
+    if _day_close_seal_quiet_wait(day_token, cal, tar_path, client):
+      quiet_waits += 1
+      return False
     return bool(
-      jr.enqueue_cheap_day_close_if_needed(client, tar_path, calendar_day=cal)
+      jr.enqueue_cheap_day_close_if_needed(
+        client, tar_path, calendar_day=cal, seal_quiet=True
+      )
     )
 
   enqueued = 0
@@ -1745,6 +1798,7 @@ def _enqueue_day_closes_for_daily_dir(
     if _enqueue(day_token):
       enqueued += 1
       progress.record(day_token, "reconstruct_enq", 1)
+  _SEAL_QUIET_WAIT_DAYS = quiet_waits
   return enqueued
 
 
@@ -1856,7 +1910,7 @@ def _idle_reconstruct_pass(
   ):
     return 0
   # H8: do not enqueue/submit discover while discover-bg is already running.
-  # H21: still cheap-enqueue age-eligible open tars; do not burn the throttle.
+  # H21: still cheap-enqueue seal-quiet open tars; do not burn the throttle.
   if not force and _discover_bg_is_busy():
     return _enqueue_day_closes_for_daily_dir(
       client,
@@ -2538,8 +2592,9 @@ def _day_close_log_vacate_if_allowed(
 
   The claim logs nothing; this vacate line carries the claim's ``day=`` and
   ``identity=`` plus ``held_s=`` (seconds from claim to vacate, ``-`` when
-  the claim time is unknown). Cooperative ``yielded`` vacates are
-  rate-limited per day with ``suppressed_n=``; every other vacate logs
+  the claim time is unknown). Cooperative ``yielded`` and ``deferred_quiet``
+  vacates are rate-limited per day with ``suppressed_n=``; every other
+  vacate logs
   (complete / fail need operator visibility).
 
   Args:
@@ -2568,7 +2623,7 @@ def _day_close_log_vacate_if_allowed(
     f"queue_orchestrator day_close vacate day={day_tok} identity={identity}"
     f" outcome={outcome} held_s={held}"
   )
-  if outcome == "yielded":
+  if outcome in ("yielded", "deferred_quiet"):
     _rate_limited_day_info_log(
       _DAY_CLOSE_VACATE_LOG_STATE,
       day_tok or "unknown",
@@ -2794,6 +2849,9 @@ def format_legacy_gz_census_token() -> str:
   ``seal_guard_merges=`` and ``seal_guard_merge_fail=`` count seal-guard
   refusals routed to the union merge and failed merge verifies since boot.
 
+  ``seal_quiet_wait=`` counts the days the last daily-dir scan left
+  unqueued because they are not seal-quiet.
+
   ``legacy_gz_days=`` counts the daily ``.tar.gz`` days of the last daily-dir
   scan; ``legacy_gz_kept=`` and ``legacy_gz_merged=`` count gate refusals
   and union merges since boot.
@@ -2810,6 +2868,7 @@ def format_legacy_gz_census_token() -> str:
     ("seal_guard_merges", _SEAL_GUARD_COUNTS["merges"]),
     ("seal_guard_merge_fail", _SEAL_GUARD_COUNTS["merge_fail"]),
     ("legacy_gz_days", _LEGACY_GZ_DAYS_SEEN),
+    ("seal_quiet_wait", _SEAL_QUIET_WAIT_DAYS),
     ("legacy_gz_kept", _LEGACY_GZ_COUNTS["kept"]),
     ("legacy_gz_merged", _LEGACY_GZ_COUNTS["merged"]),
   ]
@@ -3171,12 +3230,13 @@ def _run_day_close_job(
   job_store: Any | None = None,
 ) -> str:
   """
-  Day-close thread body: age gate, seal, raw removal, tar-drop when ready.
+  Day-close thread body: quiet gate, seal, raw removal, tar-drop when ready.
 
-  Returns ``complete`` only when filesystem-complete plus min-age hold (or
+  Returns ``complete`` only when filesystem-complete on a seal-quiet day (or
   this job dropped the mutable tar after remaining raw was gone). Remaining
-  closed raw returns ``incomplete_raw`` so drain requeues without ACK.
-  Re-enqueues when the age gate is not yet satisfied. Does not start
+  closed raw returns ``incomplete_raw`` so drain requeues without ACK. A day
+  that is not seal-quiet, at entry or at a seal stage, returns
+  ``deferred_quiet`` before any seal (the drain drops it). Does not start
   ``ArchiveJanitor``. Wires ``on_handoff_to_ingest`` so retryable raw is
   requeued onto ``job:v1`` ingest/append.
 
@@ -3188,7 +3248,7 @@ def _run_day_close_job(
     job_store (Any | None): job store for ingest handoff.
 
   Returns:
-    str: Outcome token (``complete``, ``deferred_age``, ``incomplete_raw``,
+    str: Outcome token (``complete``, ``deferred_quiet``, ``incomplete_raw``,
     ``skipped``, ``verify_failed``, ``yielded``).
 
   Examples:
@@ -3198,7 +3258,7 @@ def _run_day_close_job(
     ...   log_fn=lambda *a, **k: None,
     ... ) in (
     ...   "complete",
-    ...   "deferred_age",
+    ...   "deferred_quiet",
     ...   "incomplete_raw",
     ...   "skipped",
     ...   "verify_failed",
@@ -3230,29 +3290,29 @@ def _run_day_close_job(
     cal = date.fromisoformat(day_token)
   except ValueError:
     return "skipped"
-  min_age_h = _day_close_min_age_hours()
-  if jr.day_close_min_age_elapsed(cal, min_age_hours=min_age_h):
-    early = _day_close_migrate_legacy_gz(
-      tar_path,
-      calendar_day=cal,
-      day_token=day_token,
-      archive_data_dir=str(archive_data_dir or "").strip()
-      or os.path.dirname(os.path.normpath(tgz_archive_dir)),
-      tgz_archive_dir=tgz_archive_dir,
-      job_store=job_store,
-      log_fn=log_fn,
-    )
-    if early:
-      return early
+  # Every seal and reseal waits for a quiet day; a day that is not quiet is
+  # dropped (the daily-dir scan enqueues it again once it is).
+  if _day_close_seal_quiet_wait(
+    day_token, cal, tar_path, job_store, log_fn=log_fn
+  ):
+    return "deferred_quiet"
+  early = _day_close_migrate_legacy_gz(
+    tar_path,
+    calendar_day=cal,
+    day_token=day_token,
+    archive_data_dir=str(archive_data_dir or "").strip()
+    or os.path.dirname(os.path.normpath(tgz_archive_dir)),
+    tgz_archive_dir=tgz_archive_dir,
+    job_store=job_store,
+    log_fn=log_fn,
+  )
+  if early:
+    return early
   # Without an open tar this check lists the day's raw once per zst and
   # manifest identity (DE-35 adoption): say so before it runs.
   if not os.path.isfile(tar_path):
     _stage_mark(day_token, "complete_check", log_fn)
-  if jr.day_close_is_complete(
-    tar_path,
-    calendar_day=cal,
-    min_age_hours=min_age_h,
-  ):
+  if jr.day_close_is_complete(tar_path, calendar_day=cal, seal_quiet=True):
     # DE-24: an open manifest makes the daily-dir scan re-enqueue this
     # complete day forever; close it on the same predicate the scan reads.
     manifest = os.path.join(
@@ -3272,8 +3332,6 @@ def _run_day_close_job(
         log_fn=log_fn,
       )
     return "complete"
-  if not jr.day_close_min_age_elapsed(cal, min_age_hours=min_age_h):
-    return "deferred_age"
   remaining_raw = False
   tar_dropped = False
   stage = "init"
@@ -3375,6 +3433,30 @@ def _run_day_close_job(
           f"queue_orchestrator day_close stage_exit day={day_token} stage={name} result={result}",
           log_fn=log_fn,
         )
+
+    def _seal_quiet_or_none() -> str | None:
+      """
+      Defer the seal when the day stopped being quiet during this claim.
+
+      A long verify, merge or dedupe can run while late raw is appended;
+      sealing then would be followed by a reseal. Checked before the seal
+      slot claim, so a waiting day never becomes a seal-slot waiter.
+
+      Returns:
+        str | None: ``deferred_quiet``, or None to seal.
+
+      Examples:
+        >>> # nested helper inside _run_day_close_job
+        >>> None is None
+        True
+      """
+      reason = _day_close_seal_quiet_wait(
+        day_token, cal, tar_path, job_store, log_fn=log_fn
+      )
+      if not reason:
+        return None
+      _stage_exit("seal", result="yielded", reason=f"seal_quiet_{reason}")
+      return "deferred_quiet"
 
     # H22 soak (04 2026-09-24): emit stage breadcrumb before get_day/manifest
     # load so leftover hang cannot occupy inflight with empty stage_ logs.
@@ -3730,6 +3812,9 @@ def _run_day_close_job(
         "raw_delete_pre_seal", result="ok", reason=f"deleted={released}"
       )
     _stage_enter("seal")
+    early = _seal_quiet_or_none()
+    if early:
+      return early
     # The seal only sees raw the manifest and queues know; until the boot
     # whole-archive walk ends, undiscovered raw for this day can still exist
     # and would force a full reseal (04 2026-10-29: 09-22..10-06 resealed).
@@ -3778,7 +3863,7 @@ def _run_day_close_job(
         remaining_fn(tar_path) if callable(remaining_fn) else {}
       )
     # DE-26: seal (or reseal a tar that gained members) even while raw
-    # remains: the day is past min-age and append for it is idle (otherwise
+    # remains: the day is seal-quiet and append for it is idle (otherwise
     # wait_on_ingest yielded above). Raw can only be deleted against the
     # sealed copy (INV-COPY), so waiting for "no raw" before sealing was a
     # circular dead end. Sealing never deletes raw; keep the tar while raw
@@ -3921,6 +4006,9 @@ def _run_day_close_job(
       and not os.path.isfile(zst_path)
     ):
       _stage_enter("seal")
+      early = _seal_quiet_or_none()
+      if early:
+        return early
       # Post-delete: raw cleared; allow reseal without remaining-raw find.
       if skip_merge_remaining_raw:
         remaining_for_reseal = {}
@@ -4070,11 +4158,7 @@ def _run_day_close_job(
       pass
   if remaining_raw:
     return "incomplete_raw"
-  if jr.day_close_is_complete(
-    tar_path,
-    calendar_day=cal,
-    min_age_hours=min_age_h,
-  ):
+  if jr.day_close_is_complete(tar_path, calendar_day=cal, seal_quiet=True):
     return "complete"
   if tar_dropped:
     return "complete"
@@ -4617,7 +4701,7 @@ def _requeue_claimed_job_without_attempt_bump(
   """
   Return a claim to its queue without incrementing the attempt counter.
 
-  Used for cooperative day_close outcomes (``deferred_age``, ``yielded``,
+  Used for cooperative day_close outcomes (``deferred_quiet``, ``yielded``,
   ``skipped``, ``incomplete_raw``) that are not failures.
 
   Args:
@@ -7241,6 +7325,10 @@ def _drain_append_ready(
       )
     )
     day_tok = _day_token_from_date(calendar_date_from_daily_tar_path(tar))
+    if day_tok and int(getattr(result, "appended", 0) or 0) > 0:
+      # Restarts the day's seal quiet clock; tar rewrites that are not
+      # appends (union rebuild, dedupe, restore, seal) never do.
+      client.note_day_appended(day_tok, time.time())
     if _archive_append_outcome_is_gate_skip(result):
       handoff_paths = tuple(getattr(result, "skipped_paths", ()) or ())
       progress.record(day_tok, "gate_skip", len(handoff_paths) or 1)
@@ -7290,7 +7378,7 @@ def _day_close_identity_sort_key(identity: str) -> str:
   """
   Calendar day token for oldest-first day_close LIST ordering.
 
-  Unknown or non-ISO identities sort last so age-eligible frozen days
+  Unknown or non-ISO identities sort last so seal-quiet frozen days
   claim before malformed LIST entries.
 
   Args:
@@ -7370,7 +7458,7 @@ def _fill_day_close_slots(
   without submit or claim INFO, except the day a free seal slot is
   reserved for (``seal_slot_reserved_for``). Before claiming, the LIST is
   reordered
-  oldest-calendar-first so frozen age-eligible days are not starved by
+  oldest-calendar-first so frozen seal-quiet days are not starved by
   newer growing giants under ``sync_day_close_max_inflight`` (H18).
 
   Args:
@@ -7480,6 +7568,35 @@ def _fill_day_close_slots(
   return submitted, backoff_skips
 
 
+def _remove_terminal_day_close_dead_letter(
+  archive_data_dir: str, identity: str
+) -> None:
+  """
+  Retire the day's terminal day_close dead letter after a clean pass.
+
+  A live entry keeps its cycle, so a day that fails on and off still climbs
+  to terminal; discover and the append drain re-enqueue a day close without
+  the dead-letter check, so a stale terminal entry would stay forever.
+
+  Args:
+    archive_data_dir (str): Archive data root holding the sidecar.
+    identity (str): day_close identity.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _remove_terminal_day_close_dead_letter("/nonexistent-dir", "/d/x.tar")
+  """
+  if any(
+    e.get("kind") == jq.JOB_KIND_DAY_CLOSE and e.get("identity") == identity
+    for e in jq.terminal_dead_letters(archive_data_dir)
+  ):
+    jq.remove_queue_dead_letter(
+      archive_data_dir, kind=jq.JOB_KIND_DAY_CLOSE, identity=identity
+    )
+
+
 def _drain_day_close_ready(
   client: Any,
   *,
@@ -7492,7 +7609,7 @@ def _drain_day_close_ready(
   """
   Collect finished day_close futures; ACK only filesystem+age complete.
 
-  ``deferred_age``, ``incomplete_raw``, ``yielded``, and ``skipped`` requeue
+  ``deferred_quiet``, ``incomplete_raw``, ``yielded``, and ``skipped`` requeue
   without an attempt bump. ``verify_failed`` and exceptions retry or
   dead-letter. ``_DAY_CLOSE_YIELD_BUMP_OUTCOMES`` yield with the backoff and
   bump the attempt (the dead-letter cooldown bounds them);
@@ -7511,7 +7628,7 @@ def _drain_day_close_ready(
   Returns:
     tuple[int, bool]: ``(drained, cooperative_churn_only)`` - the bool is
     True when every drained outcome was a transient cooperative yield
-    (or incomplete_raw / deferred_age) with no ``complete``.
+    (or incomplete_raw / deferred_quiet) with no ``complete``.
 
   Examples:
     >>> _drain_day_close_ready(
@@ -7608,11 +7725,22 @@ def _drain_day_close_ready(
         log_fn=log_fn,
       )
       continue
+    if outcome == "deferred_quiet":
+      # The daily-dir scan enqueues the day again once it is quiet, so the
+      # claim is dropped and a waiting day costs no claim churn.
+      saw_cooperative = True
+      progress.record(day_tok, "deferred_quiet", 1)
+      _remove_terminal_day_close_dead_letter(archive_data_dir, identity)
+      if claim is not None:
+        jq.ack_job(
+          client,
+          kind=jq.JOB_KIND_DAY_CLOSE,
+          identity=identity,
+          owner_token=claim.owner_token,
+        )
+      continue
     if outcome != "complete":
-      if outcome == "deferred_age":
-        progress.record(day_tok, "deferred_age", 1)
-        saw_cooperative = True
-      elif outcome == "yielded":
+      if outcome == "yielded":
         progress.record(day_tok, "yielded", 1)
         saw_cooperative = True
         tracker.record_yield_backoff(identity)
@@ -7625,15 +7753,7 @@ def _drain_day_close_ready(
         tracker.record_yield_backoff(identity)
       else:
         saw_cooperative = True
-      # A clean pass retires a stale terminal entry; a live one keeps its
-      # cycle, so a day that fails on and off still climbs to terminal.
-      if any(
-        e.get("kind") == jq.JOB_KIND_DAY_CLOSE and e.get("identity") == identity
-        for e in jq.terminal_dead_letters(archive_data_dir)
-      ):
-        jq.remove_queue_dead_letter(
-          archive_data_dir, kind=jq.JOB_KIND_DAY_CLOSE, identity=identity
-        )
+      _remove_terminal_day_close_dead_letter(archive_data_dir, identity)
       _requeue_claimed_job_without_attempt_bump(
         client,
         claim=claim,
@@ -7642,6 +7762,8 @@ def _drain_day_close_ready(
       continue
     saw_productive = True
     tracker.clear_tar(identity)
+    if day_tok and not os.path.isfile(identity):
+      client.forget_day_appended(day_tok)
     if claim is not None:
       progress.record(day_tok, "complete", 1)
       jq.ack_job(
@@ -9109,7 +9231,7 @@ def _format_boot_ready_line(
     f"flock=held {_boot_runtime_tokens()} "
     f"pool={pool} hot_cap={hot_cap} catchup_cap={catchup_cap} "
     f"day_close_max={day_close_max} "
-    f"min_age_h={_day_close_min_age_hours():g} "
+    f"seal_quiet_h={cfg.get_sync_seal_quiet_hours():g} "
     f"remediation={effective_remediation_mode()} "
     f"job_store={job_store} jobs={jobs} "
     f"days_incomplete={_boot_days_incomplete()} "

@@ -133,6 +133,20 @@ SIGNATURES: tuple[Signature, ...] = (
     " identity=/d/2026-11-14.tar outcome=yielded held_s=0.4",
   ),
   line(
+    "DAY-CLOSE-SEAL-QUIET-WAIT",
+    "other",
+    "queue_orchestrator day_close seal_quiet_wait day=",
+    _DAY_CLOSE,
+    regex=(
+      rf"queue_orchestrator day_close seal_quiet_wait day={_DAY}"
+      r" reason=(?P<reason>\S+)"
+    ),
+    tiers=_T12,
+    example="queue_orchestrator day_close seal_quiet_wait day=2026-11-07"
+    " reason=append_pending",
+    note="at most once per hour per day; census seal_quiet_wait= counts them",
+  ),
+  line(
     "DAY-CLOSE-TAR-DROP",
     "other",
     "queue_orchestrator day_close tar_drop day=",
@@ -408,7 +422,7 @@ SIGNATURES: tuple[Signature, ...] = (
   *tokens("CENSUS", ("ingest", "append", "discover", "day_close"), _SUMMARY),
   *tokens(
     "CENSUS",
-    ("fill_block", "legacy_gz_days", "legacy_gz_kept"),
+    ("fill_block", "legacy_gz_days", "legacy_gz_kept", "seal_quiet_wait"),
     _SUMMARY,
   ),
   *tokens(
@@ -468,7 +482,7 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
   *tokens(
     "STATUS",
-    ("days_open", "days_age_eligible", "open_tar", "dual_tar_zst", "tar_gz"),
+    ("days_open", "days_seal_quiet", "open_tar", "dual_tar_zst", "tar_gz"),
     _SUMMARY,
     tiers=_T12,
   ),
@@ -478,7 +492,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "complete",
       "incomplete_raw",
       "yielded",
-      "deferred_age",
+      "deferred_quiet",
       "verify_failed",
       "tar_delete",
       "gate_skip",

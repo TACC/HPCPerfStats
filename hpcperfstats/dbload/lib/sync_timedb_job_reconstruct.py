@@ -7,8 +7,8 @@ job store is no proof of catch-up, and the ``.sync_timedb_state.json``
 checkpoint is never read.
 
 Attributes:
-  DAY_CLOSE_MIN_AGE_HOURS_DEFAULT: Post day-end age before day_close is due
-    (the ``sync_day_close_min_age_hours`` INI default).
+  SEAL_QUIET_WAIT_REASONS: Tokens :func:`seal_quiet_wait_reason` returns for
+    a day that may not seal yet.
   DEFAULT_INGEST_HOT_DAYS: Hot-band window when INI is not consulted yet.
   _DISCOVER_UNREADABLE_TARS: Open daily tar path -> ``(st_size,
     st_mtime_ns)`` whose GNU ``tvf`` failed in discover; that identity is
@@ -19,15 +19,16 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from hpcperfstats.dbload.lib import sync_timedb_job_store as jq
-from hpcperfstats.dbload.lib.conf_parser import INI_OPTION_DEFAULTS
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
+  day_remainder,
   note_day_remainder,
   remainder_day_for_identity,
 )
@@ -35,9 +36,7 @@ from hpcperfstats.dbload.lib.sync_timedb_stats_find import (
   is_internal_archive_stats_path,
 )
 
-DAY_CLOSE_MIN_AGE_HOURS_DEFAULT = float(
-  INI_OPTION_DEFAULTS["sync_day_close_min_age_hours"]
-)
+SEAL_QUIET_WAIT_REASONS = ("append_pending", "quiet_wait")
 DEFAULT_INGEST_HOT_DAYS = 8
 _DISCOVER_UNREADABLE_TARS: dict[str, tuple[int, int]] = {}
 
@@ -428,48 +427,142 @@ def select_ingest_band(
   return "catchup"
 
 
-def day_close_min_age_elapsed(
-  day: date,
-  *,
-  now: datetime | None = None,
-  min_age_hours: float = DAY_CLOSE_MIN_AGE_HOURS_DEFAULT,
-) -> bool:
+def day_end_epoch(day: date) -> float:
   """
-  True when local wall clock is at least ``min_age_hours`` past day end.
-
-  Day end is treated as the start of the next calendar day in the same tz as
-  ``now`` (naive ``now`` is assumed local wall time).
+  Return the unix time of the end of a calendar day in local wall time.
 
   Args:
-    day (date): Calendar day being closed.
-    now (datetime | None): Wall clock; default ``datetime.now()``.
-    min_age_hours (float): Hours after day end.
-      Defaults to ``DAY_CLOSE_MIN_AGE_HOURS_DEFAULT``.
+    day (date): Calendar day.
 
   Returns:
-    bool: True when day_close age gate is satisfied.
+    float: Unix seconds of the next day's local midnight.
 
   Examples:
-    >>> day_close_min_age_elapsed(
-    ...   date(2026, 8, 1),
-    ...   now=datetime(2026, 8, 3, 12, 0, 0),
-    ...   min_age_hours=32.0,
-    ... )
-    True
-    >>> day_close_min_age_elapsed(
-    ...   date(2026, 8, 1),
-    ...   now=datetime(2026, 8, 2, 0, 0, 0),
-    ...   min_age_hours=32.0,
-    ... )
-    False
+    >>> day_end_epoch(date(2026, 8, 1)) - day_end_epoch(date(2026, 7, 31))
+    86400.0
   """
-  clock = now if now is not None else datetime.now()
-  day_end = datetime(day.year, day.month, day.day) + timedelta(days=1)
-  if clock.tzinfo is not None and day_end.tzinfo is None:
-    day_end = day_end.replace(tzinfo=clock.tzinfo)
-  elif clock.tzinfo is None and day_end.tzinfo is not None:
-    day_end = day_end.replace(tzinfo=None)
-  return clock >= (day_end + timedelta(hours=float(min_age_hours)))
+  end = datetime(day.year, day.month, day.day) + timedelta(days=1)
+  return end.timestamp()
+
+
+def seal_quiet_wait_reason(
+  day: date,
+  *,
+  last_append_ts: float | None,
+  pending: int,
+  now: float,
+  quiet_hours: float,
+) -> str:
+  """
+  Return why the day may not seal yet, or ``""`` when it is quiet.
+
+  A day is quiet once no ingest or append work is held for it and
+  ``quiet_hours`` have passed since the later of its end and its last
+  member-writing append. Every seal and reseal waits on this one rule.
+
+  Args:
+    day (date): Calendar day of the daily tar.
+    last_append_ts (float | None): Unix time of the last append that wrote
+      members (the stamp, or its tar-mtime fallback); None when unknown.
+    pending (int): Ingest and append work held for the day (queued,
+      claimed, parked or in a live dead letter).
+    now (float): Unix time to judge at.
+    quiet_hours (float): ``sync_seal_quiet_hours``.
+
+  Returns:
+    str: ``append_pending``, ``quiet_wait`` or ``""`` (quiet).
+
+  Examples:
+    >>> end = day_end_epoch(date(2026, 8, 1))
+    >>> seal_quiet_wait_reason(
+    ...   date(2026, 8, 1),
+    ...   last_append_ts=None,
+    ...   pending=0,
+    ...   now=end + 25 * 3600,
+    ...   quiet_hours=24.0,
+    ... )
+    ''
+    >>> seal_quiet_wait_reason(
+    ...   date(2026, 8, 1),
+    ...   last_append_ts=end + 10 * 3600,
+    ...   pending=0,
+    ...   now=end + 25 * 3600,
+    ...   quiet_hours=24.0,
+    ... )
+    'quiet_wait'
+    >>> seal_quiet_wait_reason(
+    ...   date(2026, 8, 1),
+    ...   last_append_ts=None,
+    ...   pending=1,
+    ...   now=end + 99 * 3600,
+    ...   quiet_hours=24.0,
+    ... )
+    'append_pending'
+  """
+  if pending > 0:
+    return "append_pending"
+  start = max(day_end_epoch(day), float(last_append_ts or 0.0))
+  return "" if now >= start + float(quiet_hours) * 3600.0 else "quiet_wait"
+
+
+def day_seal_wait_reason(
+  day: date,
+  *,
+  job_store: Any | None = None,
+  tar_path: str = "",
+  now: float | None = None,
+) -> str:
+  """
+  Judge the seal quiet rule for one day from the live process state.
+
+  Pending work is this day's ingest and append remainder (queued, claimed
+  or parked; DE-32) plus its live ingest/append dead letters. The last
+  append is the job store stamp; a day with none (appended before the
+  stamp existed) uses the open tar's mtime, which every append moves and
+  which is never older than the last append, and pins it as the stamp. A
+  day with neither starts its clock at its end. Cheapest checks first: a day younger than its end plus
+  ``sync_seal_quiet_hours`` returns without a ``stat``.
+
+  Args:
+    day (date): Calendar day of the daily tar.
+    job_store (Any | None): ``SyncTimedbJobStore`` (stamps and the archive
+      dir of the dead-letter sidecar); None uses neither.
+    tar_path (str): The day's ``.tar`` path for the mtime fallback.
+    now (float | None): Unix time; defaults to now.
+
+  Returns:
+    str: ``append_pending``, ``quiet_wait`` or ``""`` (quiet).
+
+  Examples:
+    >>> day_seal_wait_reason(date(2999, 1, 1))
+    'quiet_wait'
+  """
+  from hpcperfstats.dbload.lib.conf_parser import get_sync_seal_quiet_hours
+
+  clock = time.time() if now is None else float(now)
+  quiet_h = get_sync_seal_quiet_hours()
+  if clock < day_end_epoch(day) + quiet_h * 3600.0:
+    return "quiet_wait"
+  key = day.isoformat()
+  pending = day_remainder(jq.JOB_KIND_APPEND, key) + day_remainder(
+    jq.JOB_KIND_INGEST, key
+  )
+  if not pending:
+    archive_dir = str(getattr(job_store, "archive_dir", "") or "")
+    pending = jq.live_dead_letter_day_counts(archive_dir).get(key, 0)
+  stamp_fn = getattr(job_store, "day_last_append", None)
+  last = stamp_fn(key) if callable(stamp_fn) else None
+  if last is None and tar_path:
+    with contextlib.suppress(OSError):
+      last = os.stat(tar_path).st_mtime
+    # Pin the fallback as the stamp so a later rewrite of the tar that is
+    # not an append (union rebuild, dedupe, restore) cannot move it.
+    note_fn = getattr(job_store, "note_day_appended", None)
+    if last is not None and callable(note_fn):
+      note_fn(key, last)
+  return seal_quiet_wait_reason(
+    day, last_append_ts=last, pending=pending, now=clock, quiet_hours=quiet_h
+  )
 
 
 def day_close_is_complete(
@@ -478,28 +571,26 @@ def day_close_is_complete(
   calendar_day: date | None = None,
   filesystem_complete: bool | None = None,
   filesystem_complete_fn: Callable[[str], bool] | None = None,
-  min_age_elapsed: bool | None = None,
-  now: datetime | None = None,
-  min_age_hours: float = DAY_CLOSE_MIN_AGE_HOURS_DEFAULT,
+  seal_quiet: bool | None = None,
+  job_store: Any | None = None,
   phase_name: str | None = None,
 ) -> bool:
   """
-  True when day_close complete predicates hold (filesystem + min-age).
+  True when day_close complete predicates hold (filesystem + seal quiet).
 
   Manifest / removal ``phase_name`` (including ghost ``phase=done``) is
   **ignored** - it is not reconstruct source of truth.
 
   Args:
     tar_path (str): Daily ``YYYY-MM-DD.tar`` path (may be absent on disk).
-    calendar_day (date | None): Day for min-age; when ``None``, parsed from
-      ``tar_path`` basename when possible.
+    calendar_day (date | None): Day for the quiet rule; when ``None``,
+      parsed from ``tar_path`` basename when possible.
     filesystem_complete (bool | None): Injected FS-complete result.
     filesystem_complete_fn (Callable[[str], bool] | None): Probe used when
       ``filesystem_complete`` is ``None``.
-    min_age_elapsed (bool | None): Injected min-age result.
-    now (datetime | None): Clock for min-age when not injected.
-    min_age_hours (float): Min-age hours.
-      Defaults to ``DAY_CLOSE_MIN_AGE_HOURS_DEFAULT``.
+    seal_quiet (bool | None): Injected quiet result; ``None`` judges
+      :func:`day_seal_wait_reason`.
+    job_store (Any | None): Job store for :func:`day_seal_wait_reason`.
     phase_name (str | None): Ignored day-raw-removal / hint phase.
 
   Returns:
@@ -510,7 +601,7 @@ def day_close_is_complete(
     ...   "/d/2026-08-01.tar",
     ...   calendar_day=date(2026, 8, 1),
     ...   filesystem_complete=True,
-    ...   min_age_elapsed=True,
+    ...   seal_quiet=True,
     ...   phase_name="done",
     ... )
     True
@@ -518,7 +609,7 @@ def day_close_is_complete(
     ...   "/d/2026-08-01.tar",
     ...   calendar_day=date(2026, 8, 1),
     ...   filesystem_complete=False,
-    ...   min_age_elapsed=True,
+    ...   seal_quiet=True,
     ...   phase_name="done",
     ... )
     False
@@ -540,21 +631,38 @@ def day_close_is_complete(
   if not bool(filesystem_complete):
     return False
 
-  if min_age_elapsed is None:
-    day = calendar_day
+  if seal_quiet is None:
+    day = calendar_day or _day_from_tar_path(tar_norm)
     if day is None:
-      base = os.path.basename(tar_norm)
-      stem = base[:-4] if base.endswith(".tar") else base
-      try:
-        day = date.fromisoformat(stem)
-      except ValueError:
-        return False
-    min_age_elapsed = day_close_min_age_elapsed(
-      day,
-      now=now,
-      min_age_hours=min_age_hours,
+      return False
+    seal_quiet = not day_seal_wait_reason(
+      day, job_store=job_store, tar_path=tar_norm
     )
-  return bool(min_age_elapsed)
+  return bool(seal_quiet)
+
+
+def _day_from_tar_path(tar_path: str) -> date | None:
+  """
+  Parse the calendar day from a ``YYYY-MM-DD.tar`` path or day token.
+
+  Args:
+    tar_path (str): Daily tar path or bare day token.
+
+  Returns:
+    date | None: Day, or None when the basename is not a day.
+
+  Examples:
+    >>> _day_from_tar_path("/d/2026-08-01.tar")
+    datetime.date(2026, 8, 1)
+    >>> _day_from_tar_path("/d/x.tar") is None
+    True
+  """
+  base = os.path.basename(os.path.normpath(str(tar_path or "")))
+  stem = base[:-4] if base.endswith(".tar") else base
+  try:
+    return date.fromisoformat(stem[:10]) if len(stem) >= 10 else None
+  except ValueError:
+    return None
 
 
 @dataclass(frozen=True)
@@ -820,11 +928,10 @@ def enqueue_day_close_if_needed(
   calendar_day: date | None = None,
   phase_name: str | None = None,
   filesystem_complete: bool | None = None,
-  min_age_elapsed: bool | None = None,
-  now: datetime | None = None,
+  seal_quiet: bool | None = None,
 ) -> bool:
   """
-  ``RPUSH`` a day_close job when filesystem + min-age predicates are incomplete.
+  ``RPUSH`` a day_close job when filesystem + seal-quiet predicates are incomplete.
 
   Ghost ``phase=done`` does not skip enqueue. Complete identities are not
   enqueued.
@@ -832,11 +939,10 @@ def enqueue_day_close_if_needed(
   Args:
     client (Any): :class:`SyncTimedbJobStore`; None enqueues nothing.
     tar_path (str): Daily tar identity / path.
-    calendar_day (date | None): Day for min-age when not injected.
+    calendar_day (date | None): Day for the quiet rule when not injected.
     phase_name (str | None): Ignored removal/manifest phase.
     filesystem_complete (bool | None): Injected FS-complete.
-    min_age_elapsed (bool | None): Injected min-age.
-    now (datetime | None): Clock for min-age.
+    seal_quiet (bool | None): Injected seal-quiet result.
 
   Returns:
     bool: True when a day_close identity was enqueued.
@@ -849,7 +955,7 @@ def enqueue_day_close_if_needed(
     ...   calendar_day=date(2026, 8, 1),
     ...   phase_name="done",
     ...   filesystem_complete=False,
-    ...   min_age_elapsed=True,
+    ...   seal_quiet=True,
     ... )
     True
     >>> store.list_slice("day_close", 0, -1)
@@ -858,7 +964,7 @@ def enqueue_day_close_if_needed(
     ...   store,
     ...   "/d/2026-08-02.tar",
     ...   filesystem_complete=True,
-    ...   min_age_elapsed=True,
+    ...   seal_quiet=True,
     ... )
     False
   """
@@ -868,8 +974,8 @@ def enqueue_day_close_if_needed(
     tar_path,
     calendar_day=calendar_day,
     filesystem_complete=filesystem_complete,
-    min_age_elapsed=min_age_elapsed,
-    now=now,
+    seal_quiet=seal_quiet,
+    job_store=client,
     phase_name=phase_name,
   ):
     return False
@@ -888,8 +994,8 @@ def enqueue_cheap_day_close_if_needed(
   *,
   calendar_day: date | None = None,
   phase_name: str | None = None,
-  min_age_elapsed: bool | None = None,
-  now: datetime | None = None,
+  seal_quiet: bool | None = None,
+  now: float | None = None,
 ) -> bool:
   """
   Enqueue day_close without a blocking filesystem remaining-raw find.
@@ -898,19 +1004,18 @@ def enqueue_cheap_day_close_if_needed(
   ``day_close_filesystem_complete`` (archive-wide find). Inject
   ``filesystem_complete=False`` so job-store LIST dedupe can keep at most one
   queued/inflight identity per tar; day_close **workers** own the full FS
-  probe. Skip enqueue when the calendar day (basename ``YYYY-MM-DD`` or
-  ``calendar_day``) is younger than ``sync_day_close_min_age_hours`` so
-  today's tar is not RPUSH'd onto the LIST head.
+  probe. Skip a day that is not seal-quiet (:func:`day_seal_wait_reason`):
+  its claim would only wait, and the daily-dir scan enqueues it once it is.
 
   Args:
     client (Any): :class:`SyncTimedbJobStore`; None enqueues nothing.
     tar_path (str): Daily tar identity / path.
-    calendar_day (date | None): Day for min-age when not parsed from
+    calendar_day (date | None): Day for the quiet rule when not parsed from
       ``tar_path`` basename.
     phase_name (str | None): Ignored removal/manifest phase.
-    min_age_elapsed (bool | None): Injected min-age; when ``None``, computed
-      from the calendar day and ``sync_day_close_min_age_hours``.
-    now (datetime | None): Clock for min-age.
+    seal_quiet (bool | None): Injected quiet result; when ``None``, judged
+      from the calendar day and the job store.
+    now (float | None): Unix time for the quiet rule.
 
   Returns:
     bool: True when a day_close identity was enqueued.
@@ -920,38 +1025,25 @@ def enqueue_cheap_day_close_if_needed(
     >>> enqueue_cheap_day_close_if_needed(
     ...   store,
     ...   "/d/2026-08-01.tar",
-    ...   min_age_elapsed=True,
+    ...   seal_quiet=True,
     ... )
     True
     >>> enqueue_cheap_day_close_if_needed(
     ...   store,
     ...   "/d/2026-08-02.tar",
-    ...   min_age_elapsed=False,
+    ...   seal_quiet=False,
     ... )
     False
     >>> store.list_slice("day_close", 0, -1)
     ['/d/2026-08-01.tar']
   """
-  cal = calendar_day
-  if cal is None:
-    base = os.path.basename(os.path.normpath(str(tar_path or "")))
-    stem = base[:-4] if base.endswith(".tar") else base
-    try:
-      cal = date.fromisoformat(stem[:10]) if len(stem) >= 10 else None
-    except ValueError:
-      cal = None
-  elapsed = min_age_elapsed
-  if elapsed is None and cal is not None:
-    from hpcperfstats.dbload.lib.conf_parser import (
-      get_sync_day_close_min_age_hours,
+  cal = calendar_day or _day_from_tar_path(tar_path)
+  quiet = seal_quiet
+  if quiet is None and cal is not None:
+    quiet = not day_seal_wait_reason(
+      cal, job_store=client, tar_path=str(tar_path or ""), now=now
     )
-
-    elapsed = day_close_min_age_elapsed(
-      cal,
-      now=now,
-      min_age_hours=get_sync_day_close_min_age_hours(),
-    )
-  if elapsed is False:
+  if quiet is False:
     return False
   return enqueue_day_close_if_needed(
     client,
@@ -959,6 +1051,5 @@ def enqueue_cheap_day_close_if_needed(
     calendar_day=cal,
     phase_name=phase_name,
     filesystem_complete=False,
-    min_age_elapsed=elapsed,
-    now=now,
+    seal_quiet=quiet,
   )

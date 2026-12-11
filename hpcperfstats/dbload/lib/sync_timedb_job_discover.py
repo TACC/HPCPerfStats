@@ -513,12 +513,14 @@ def stream_enqueue_ingest_from_find_records(
       progress.record(day_tok, "skip_complete", 1)
     tar = str(plan.tar_path or "").strip()
     if tar and tar not in day_close_seen:
+      # One seal-quiet check per tar and walk; a day that becomes quiet
+      # later is enqueued by the daily-dir scan.
+      day_close_seen.add(tar)
       if jr.enqueue_cheap_day_close_if_needed(
         client,
         tar,
         calendar_day=plan.calendar_day,
       ):
-        day_close_seen.add(tar)
         enqueued_day_close += 1
 
   # A pushed-out file the walk did not queue again leaves its day open.

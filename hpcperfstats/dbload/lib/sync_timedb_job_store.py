@@ -29,6 +29,8 @@ Attributes:
   _DEAD_LETTER_INDEX_CACHE: ``sidecar path -> (mtime_ns, index)`` cache for the
     per-path dead-letter predicate.
   _DEAD_LETTER_LOCK: Guards ``_DEAD_LETTER_INDEX_CACHE``.
+  _LIVE_DEAD_LETTER_DAYS_CACHE: ``sidecar path -> (mtime_ns, day counts)``
+    for :func:`live_dead_letter_day_counts`.
   _DEAD_LETTER_WRITE_LOCK: Serializes dead-letter sidecar writers.
   _DEAD_LETTER_CAP_WARN: Last ``over cap`` WARN time (one per 300 s).
   QUEUE_MAX_MEMBERS_FLOOR: Minimum accepted queue capacity bound.
@@ -39,6 +41,7 @@ Attributes:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import heapq
 import os
@@ -159,6 +162,9 @@ class SyncTimedbJobStore:
     _shadow_pending: Incremental LIST dedupe sets for persist.
     _ingest_hot_n: O(1) queued hot-band ingest count.
     _ingest_catchup_n: O(1) queued catchup-band ingest count.
+    _last_append: Calendar day (``YYYY-MM-DD``) -> unix time of its last
+      append that wrote members (the seal quiet clock); persisted in the
+      snapshot and never moved by a tar rewrite that is not an append.
   """
 
   def __init__(
@@ -198,6 +204,7 @@ class SyncTimedbJobStore:
     self._ingest_heap_catchup_max: list[tuple[float, str]] = []
     self._ingest_hot_n = 0
     self._ingest_catchup_n = 0
+    self._last_append: dict[str, float] = {}
     self._lists: dict[str, deque[str]] = {
       kind: deque() for kind in JOB_KINDS_LIST
     }
@@ -226,6 +233,81 @@ class SyncTimedbJobStore:
       os.makedirs(self.archive_dir, exist_ok=True)
       self.load()
       self._start_persist_writer()
+
+  def note_day_appended(self, day: str, ts: float) -> None:
+    """
+    Record that an append wrote members to the day's tar at ``ts``.
+
+    Only an append that wrote members calls this; union rebuild, dedupe,
+    restore and seal never do, so they never restart the seal quiet clock.
+    The stamp only moves forward.
+
+    Args:
+      day (str): Calendar day ``YYYY-MM-DD``.
+      ts (float): Unix time of the append.
+
+    Returns:
+      None
+
+    Examples:
+      >>> store = SyncTimedbJobStore("")
+      >>> store.note_day_appended("2026-08-01", 10.0)
+      >>> store.note_day_appended("2026-08-01", 5.0)
+      >>> store.day_last_append("2026-08-01")
+      10.0
+    """
+    key = str(day or "")
+    if not key:
+      return
+    with self._lock:
+      if float(ts) <= self._last_append.get(key, float("-inf")):
+        return
+      self._last_append[key] = float(ts)
+      self._mark_dirty_locked()
+      self._maybe_persist_locked()
+
+  def day_last_append(self, day: str) -> float | None:
+    """
+    Return the unix time of the day's last member-writing append, if known.
+
+    Args:
+      day (str): Calendar day ``YYYY-MM-DD``.
+
+    Returns:
+      float | None: Stamp, or None when no append was recorded.
+
+    Examples:
+      >>> SyncTimedbJobStore("").day_last_append("2026-08-01") is None
+      True
+    """
+    with self._lock:
+      return self._last_append.get(str(day or ""))
+
+  def forget_day_appended(self, day: str) -> None:
+    """
+    Drop the day's append stamp once its day close completed.
+
+    A later append records a fresh stamp, and without one the quiet clock
+    falls back to the open tar's mtime, so dropping keeps the map bounded
+    without making any day seal sooner.
+
+    Args:
+      day (str): Calendar day ``YYYY-MM-DD``.
+
+    Returns:
+      None
+
+    Examples:
+      >>> store = SyncTimedbJobStore("")
+      >>> store.note_day_appended("2026-08-01", 1.0)
+      >>> store.forget_day_appended("2026-08-01")
+      >>> store.day_last_append("2026-08-01") is None
+      True
+    """
+    with self._lock:
+      if self._last_append.pop(str(day or ""), None) is not None:
+        self._mark_dirty_locked()
+        self._maybe_persist_locked()
 
   def ingest_identities(self) -> list[str]:
     """
@@ -391,6 +473,7 @@ class SyncTimedbJobStore:
       pending_c = {
         kind: list(idents) for kind, idents in self._shadow_pending.items()
       }
+      last_append_c = dict(self._last_append)
       payloads_src = {
         key: dict(fields) for key, fields in self._shadow_payloads.items()
       }
@@ -398,6 +481,7 @@ class SyncTimedbJobStore:
       "ingest": ingest_c,
       "lists": lists_c,
       "pending": {kind: sorted(idents) for kind, idents in pending_c.items()},
+      "last_append": last_append_c,
       "payloads": {
         f"{kind}|{ident}": fields
         for (kind, ident), fields in payloads_src.items()
@@ -441,6 +525,10 @@ class SyncTimedbJobStore:
     lists = raw.get("lists") or {}
     pending = raw.get("pending") or {}
     payloads = raw.get("payloads") or {}
+    last_append: dict[str, float] = {}
+    for day, ts in (raw.get("last_append") or {}).items():
+      with contextlib.suppress(TypeError, ValueError):
+        last_append[str(day)] = float(ts)
     ingest_built = {str(ident): float(score) for ident, score in ingest.items()}
     lists_built = {
       kind: deque(str(item) for item in (lists.get(kind) or []))
@@ -466,6 +554,7 @@ class SyncTimedbJobStore:
         self._lists[kind] = lists_built[kind]
         self._pending[kind] = pending_built[kind]
       self._payloads = payloads_built
+      self._last_append = last_append
       for kind in JOB_KINDS_ALL:
         self._inflight[kind] = {}
       self._leases.clear()
@@ -2996,6 +3085,57 @@ def space_parked_census_token(archive_data_dir: str) -> str:
     1 for e in _dead_letter_index(archive_data_dir).values() if e.get("space")
   )
   return f" parked_space={n}" if n else ""
+
+
+_LIVE_DEAD_LETTER_DAYS_CACHE: dict[str, tuple[int, dict[str, int]]] = {}
+
+
+def live_dead_letter_day_counts(archive_data_dir: str) -> dict[str, int]:
+  """
+  Count non-terminal ingest and append dead letters per calendar day.
+
+  A cooldown, space park or owner park comes back to its queue, so its day
+  still has work that will reach the tar; a terminal entry does not (its
+  raw is quarantined). Cached by the dead-letter index, so a caller that
+  asks per day costs one ``stat`` while the sidecar is unchanged.
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+
+  Returns:
+    dict[str, int]: ``YYYY-MM-DD`` -> live entry count (days without one
+    are absent).
+
+  Examples:
+    >>> live_dead_letter_day_counts("/nonexistent-dir")
+    {}
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
+    remainder_day_for_identity,
+  )
+
+  if not archive_data_dir:
+    return {}
+  index = _dead_letter_index(archive_data_dir)
+  if not index:
+    return {}
+  path = queue_dead_letter_path(archive_data_dir)
+  with _DEAD_LETTER_LOCK:
+    mtime_ns = (_DEAD_LETTER_INDEX_CACHE.get(path) or (None,))[0]
+    cached = _LIVE_DEAD_LETTER_DAYS_CACHE.get(path)
+    if cached is not None and mtime_ns is not None and cached[0] == mtime_ns:
+      return cached[1]
+  counts: dict[str, int] = {}
+  for (kind, identity), entry in index.items():
+    if kind not in (JOB_KIND_INGEST, JOB_KIND_APPEND) or entry.get("terminal"):
+      continue
+    day = remainder_day_for_identity(identity)
+    if day:
+      counts[day] = counts.get(day, 0) + 1
+  with _DEAD_LETTER_LOCK:
+    if mtime_ns is not None:
+      _LIVE_DEAD_LETTER_DAYS_CACHE[path] = (mtime_ns, counts)
+  return counts
 
 
 def dead_letter_census_token(archive_data_dir: str) -> str:

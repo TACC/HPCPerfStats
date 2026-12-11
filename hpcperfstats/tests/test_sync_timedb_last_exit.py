@@ -84,7 +84,7 @@ def stub_orchestrator_boot(
     ("get_sync_ingest_rescan_mtime_days", 1),
     ("get_sync_ingest_write_pool_processes", 1),
     ("get_sync_ingest_parse_queue_max", 2),
-    ("get_sync_day_close_min_age_hours", 24.0),
+    ("get_sync_seal_quiet_hours", 24.0),
   ):
     monkeypatch.setattr(qo.cfg, name, lambda v=value: v)
   noop = lambda *a, **k: None  # noqa: E731

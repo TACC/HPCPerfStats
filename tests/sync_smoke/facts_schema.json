@@ -7,7 +7,7 @@
   "required": [
     "schema_version", "collected_at", "collector_pid", "archive_dir",
     "daily_archive_dir", "config", "sidecars", "last_exit", "persistence",
-    "job_store", "dead_letters", "manifests", "members_shards", "integrity",
+    "job_store", "dead_letters", "seal_wait", "manifests", "members_shards", "integrity",
     "daily_archive", "statvfs", "processes", "zstd_restores", "errors"
   ],
   "additionalProperties": false,
@@ -19,11 +19,11 @@
     "daily_archive_dir": {"type": ["string", "null"]},
     "config": {
       "type": "object",
-      "required": ["source", "min_age_h", "keep_uncompressed_tar"],
+      "required": ["source", "seal_quiet_h", "keep_uncompressed_tar"],
       "additionalProperties": false,
       "properties": {
         "source": {"enum": ["cli_or_env", "conf_parser"], "description": "where archive_dir/daily_archive_dir came from"},
-        "min_age_h": {"type": ["number", "null"], "description": "sync_day_close_min_age_hours (conf_parser)"},
+        "seal_quiet_h": {"type": ["number", "null"], "description": "sync_seal_quiet_hours (conf_parser)"},
         "keep_uncompressed_tar": {"type": ["boolean", "null"], "description": "archive_keep_uncompressed_tar (conf_parser)"}
       }
     },
@@ -117,6 +117,22 @@
             "pending": {"$ref": "#/$defs/list_kind_counts"},
             "pending_not_listed": {"$ref": "#/$defs/list_kind_counts"},
             "payloads": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "seal_wait": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "sync_seal_quiet_hours rule per daily archive day, from the job store snapshot (last_append stamps, queued ingest/append), live ingest/append dead letters and open-tar mtimes; in-flight claims are not in the snapshot",
+          "required": ["quiet_h", "checked", "waiting"],
+          "additionalProperties": false,
+          "properties": {
+            "quiet_h": {"type": "number"},
+            "checked": {"type": "integer", "description": "days with a .tar, .tar.zst or .tar.gz"},
+            "waiting": {"type": "object", "description": "day -> append_pending | quiet_wait for every day that is not seal-quiet", "additionalProperties": {"enum": ["append_pending", "quiet_wait"]}}
           }
         }
       ]

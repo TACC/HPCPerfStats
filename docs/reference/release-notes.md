@@ -212,3 +212,12 @@ They ship in the same contract 20 as the other contract 20 changes, so the backf
 Until the backfill reaches a job, the page counts it with no value for these metrics and takes its GPU clock event reasons from `max_gpu_clock_event_reasons`; a job whose raw telemetry was already removed keeps its older contract and shows no data for them.
 No operator step is needed.
 The deployed-site smoke checks `BROWSER-POWER-EFFICIENCY-SECTIONS` and `ACCESS-PAGE-NONSTAFF-DENIED` cover the page.
+
+## 2026-12-10: Daily tars seal after a quiet period
+
+The INI key `sync_day_close_min_age_hours` is removed: a leftover line in a site INI has no effect, and `scripts/rewrite_hpcperfstats_ini.sh` drops it.
+Every seal and reseal of a daily tar now waits until the day is quiet for `[PIPELINE] sync_seal_quiet_hours` (default `24`): no ingest or append work held for the day, and that many hours since the later of the day's end and its last append ([Day close and archive slots](pipeline-configuration.md#day-close-and-archive-slots)).
+A day that still receives late raw is no longer resealed after every append batch, and a day waiting for its append is not claimed for day close.
+After the deploy, an open day with no recorded append time starts its quiet clock at its open tar's last modification, so days touched shortly before the deploy wait up to one quiet period longer.
+The status token `days_age_eligible=` is now `days_seal_quiet=`, the `boot_ready` token `min_age_h=` is now `seal_quiet_h=`, the day counter `deferred_age=` is now `deferred_quiet=`, and the census adds `seal_quiet_wait=`.
+No operator step is needed.

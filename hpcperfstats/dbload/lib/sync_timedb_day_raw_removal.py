@@ -4225,7 +4225,7 @@ class DayRawRemovalCoordinator:
             flush=True,
           )
         return "handoff"
-    # H18: age-eligible closed raw remaining must never end as pure noop.
+    # H18: closed raw remaining on a claimed day must never end as pure noop.
     if self.has_closed_raw_on_disk(tar_path):
       if state.delete_phase_done():
         if state.reopen_delete_phase_if_verified_on_disk():

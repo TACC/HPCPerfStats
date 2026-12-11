@@ -27,7 +27,7 @@ This rule keeps A cold-path worker contracts used by day_close threads and share
 
 Legacy `.tar.gz` migration is the day_close stage `migrate_legacy_gz` (`.claude/rules/sync-timedb-lock-and-archive-contract.md`, Day-close cold path), not a janitor tick.
 
-Ingest is never gated on day-close completion. Day-close waits for filesystem remaining-raw empty and `sync_day_close_min_age_hours` after that day's local end.
+Ingest is never gated on day-close completion. Day-close waits for filesystem remaining-raw empty and a seal-quiet day (`sync_seal_quiet_hours` since the last append and no append work held).
 
 ## Canonical modules (keep)
 
@@ -46,7 +46,7 @@ Ingest is never gated on day-close completion. Day-close waits for filesystem re
 1. Seal -> verify -> delete -> tar-drop order; shrink guard; fail-closed restore; safe decompress temp + `tar tf` + replace.
 2. Open mutable `.tar` is membership authority when present - not a warm members-store map alone (`AR-06`).
 3. No append/delete without DB readiness / marks (`.claude/rules/sync-timedb-db-before-archive-contract.md`).
-4. Path-level recheck before `os.remove` (the `sync_day_close_min_age_hours` delay is not enough alone).
+4. Path-level recheck before `os.remove` (the seal quiet period is not enough alone).
 5. Hot wins flock: day_close defers/yields via `sync_timedb_day_close_cooperation` when ingest/populate needs the tar (`.claude/rules/sync-timedb-hot-path-janitor-lock-priority.md`).
 6. One sealed decompress per day per site during populate (`RD-01`); restore uses exclusive owner-token lease.
 7. Anti-workaround: do not invent handoff/chunk-gate products to compensate for missed discover/enqueue - fix the failing stage's completion predicate (`.claude/rules/sync-timedb-queue-orchestrator-contract.md`).

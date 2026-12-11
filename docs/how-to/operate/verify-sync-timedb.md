@@ -26,8 +26,8 @@ Each tier has a time and its pass criteria:
 | Tier        | When                                                                                      | Pass criteria                                                                                                                                                                                                         |
 | ----------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | T0 smoke    | 15 minutes after the deploy                                                               | One `boot_ready` line with `flock=held`; one `sync_timedb.py [main]` per `archive_dir`; `job_store=present` or `reconstructed`; required roles logged `thread_start`; previous exit `clean`; `total_completed` rising |
-| T1 progress | 4 hours after the deploy, or after the first append or day_close progress on the head day | Ingest hot and catch-up depth trending (or reconstruct shows complete); `complete=` cadence on age-eligible days with no remaining raw; status `open_tar=` and `dual_tar_zst=` falling                                |
-| T2 catch-up | 24 hours after the deploy, or when the head day advances                                  | Census totals advanced since T1; day_close drains age-eligible days (`days_age_eligible=` falling); no `ACTION_REQUIRED` line; no persistence wipe or contract bump used as a fix                                     |
+| T1 progress | 4 hours after the deploy, or after the first append or day_close progress on the head day | Ingest hot and catch-up depth trending (or reconstruct shows complete); `complete=` cadence on seal-quiet days with no remaining raw; status `open_tar=` and `dual_tar_zst=` falling                                  |
+| T2 catch-up | 24 hours after the deploy, or when the head day advances                                  | Census totals advanced since T1; day_close drains seal-quiet days (`days_seal_quiet=` falling); no `ACTION_REQUIRED` line; no persistence wipe or contract bump used as a fix                                         |
 
 Some deploys need fewer tiers:
 
@@ -83,7 +83,7 @@ The main finding ids:
 | `SYNC-T0-PREVIOUS-EXIT`                                                             | `boot_ready previous_exit=`                                                                                                                                                                | Pass on `clean` 143 shutdown; warn on `boot_interrupted`, exit 2 or `drain_killed`; fail on exit 1 or `crashed`                                                         |
 | `SYNC-DEPLOY-SKEW`                                                                  | `boot_ready build=` against the web build                                                                                                                                                  | Warn on a mismatch                                                                                                                                                      |
 | `SYNC-T1-DAYCLOSE-CADENCE`, `SYNC-T1-HOT-BAND`, `SYNC-T2-ADVANCE`                   | Census totals, progress day counters, status bands                                                                                                                                         | Day completions, hot band use and counter advance between tiers                                                                                                         |
-| `SYNC-ARCHIVE-DRAIN`                                                                | Status `days_age_eligible`, else facts `days_open` older than `sync_day_close_min_age_hours`                                                                                               | Warn when the age-eligible open days do not fall from the previous tier; n/a when no open day is age-eligible                                                           |
+| `SYNC-ARCHIVE-DRAIN`                                                                | Status `days_seal_quiet`, else facts `days_open` absent from `seal_wait` (`sync_seal_quiet_hours`)                                                                                         | Warn when the seal-quiet open days do not fall from the previous tier; n/a when no open day is seal-quiet                                                               |
 | `SYNC-GATE-DRAIN`, `SYNC-QUEUE-NOT-DRAINING-<Q>`                                    | `not_head_tail_ingested`, census `populate_q=` and `sealed_map_q=`, facts `dead_letters.overdue`                                                                                           | Warn when a backlog does not fall from the previous tier while work exists; dead letters count only live entries past `readmit_at`, not parked and not readmitted since |
 | `SYNC-SEAL-GUARD-MERGE`                                                             | [Seal guard merge](../../reference/sync-timedb-stall-signatures.md#seal-guard-merge) line, `stage_exit stage=reconcile_merge result=ok`                                                    | Info when the same day's merge ends `result=ok` later in the window; warn otherwise                                                                                     |
 | `SYNC-OPERATOR-ACTION`                                                              | `ACTION_REQUIRED kind=` lines                                                                                                                                                              | Fail; names the day and the action                                                                                                                                      |
@@ -175,7 +175,7 @@ T0 passes when all of these hold:
 - `thread_start role=` lines for `main`, `ingest-coordinator`, `ingest-write-pool`, `append-coordinator`, `populate-pool`, `reconstruct-coordinator`, `day-close-coordinator` and `discover-bg`.
 - `queue_orchestrator census` lines show `total_completed=` rising while listend is on, and `census_gap_s=` near 60.
 
-T0 fails on two orchestrators for one `archive_dir`, on `deferred_age=` burning day_close attempts, or on any pattern in [Stall patterns](../../reference/sync-timedb-stall-signatures.md#stall-patterns).
+T0 fails on two orchestrators for one `archive_dir`, or on any pattern in [Stall patterns](../../reference/sync-timedb-stall-signatures.md#stall-patterns).
 
 `ps -L` cannot show the thread roles: each thread title is `sync_timedb.py [thread:<ROLE>]`, and the kernel keeps only the first 15 bytes of a thread name, so every thread shows as `sync_timedb.py`.
 Count the roles from log prefixes instead, as in step 2.
@@ -190,10 +190,11 @@ To run T1 and then T2:
 
    ```bash
    P='queue_orchestrator progress day=.*(dc_run=|complete='
-   P="$P|incomplete_raw=|deferred_age=|yielded=|verify_failed="
+   P="$P|incomplete_raw=|deferred_quiet=|yielded=|verify_failed="
    P="$P|tar_delete=)"
    P="$P|queue_orchestrator day_close (tar_drop|vacate"
-   P="$P|stage_enter|stage_exit|stage_progress)|stall_confirmed"
+   P="$P|seal_quiet_wait|stage_enter|stage_exit|stage_progress)"
+   P="$P|stall_confirmed"
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
      | grep -E "$P" | tail -80
    ```
@@ -213,8 +214,8 @@ To run T1 and then T2:
    ```bash
    P='(uptime_s|census_gap_s|total_[a-z_]+|coord_idle_s'
    P="$P|dc_stage|dead_letter|persist|populate_q|sealed_map_q"
-   P="$P|integrity|days_open|days_age_eligible|open_tar"
-   P="$P|dual_tar_zst|tar_gz)=[^ ]+"
+   P="$P|integrity|days_open|days_seal_quiet|open_tar"
+   P="$P|dual_tar_zst|tar_gz|seal_quiet_wait)=[^ ]+"
    podman-compose -p hpcperfstats logs pipeline 2>&1 \
      | grep -E 'queue_orchestrator (census|status) ' \
      | tail -n 4 | grep -oE "$P"
@@ -224,9 +225,10 @@ To run T1 and then T2:
 
 4. Repeat the greps at T2 and compare with the T1 output.
 
-T1 passes when age-eligible days with no remaining raw show `complete=` (and `tar_delete=` once the tar is dropped), days with remaining raw show `incomplete_raw=` or `yielded=`, and `ingest_hot=` inflight tracks the hot cap while hot work is queued.
+T1 passes when seal-quiet days with no remaining raw show `complete=` (and `tar_delete=` once the tar is dropped), days with remaining raw show `incomplete_raw=` or `yielded=`, and `ingest_hot=` inflight tracks the hot cap while hot work is queued.
 T2 passes when the same counters keep advancing across the day and archive free space rises.
-Across both tiers, `coord_idle_s=` values stay small, a `dc_stage=` entry's idle seconds stay small while its age grows, `persist=` shows no `:<ERR>` writer, `days_age_eligible=`, `open_tar=` and `dual_tar_zst=` fall, and the `ACTION_REQUIRED` grep is empty.
+A day that still receives late raw stays out of day_close until it has been quiet for `sync_seal_quiet_hours` (census `seal_quiet_wait=`, line `day_close seal_quiet_wait day= reason=`), so it is sealed once after its last append instead of after every batch.
+Across both tiers, `coord_idle_s=` values stay small, a `dc_stage=` entry's idle seconds stay small while its age grows, `persist=` shows no `:<ERR>` writer, `days_seal_quiet=`, `open_tar=` and `dual_tar_zst=` fall, and the `ACTION_REQUIRED` grep is empty.
 `uptime_s=` lower at T2 than at T1 means the pipeline restarted between the tiers; compare totals from the restart on.
 
 Day-close progress counters often land on `[sync_timedb:thread:reconstruct-coordinator]` lines, so do not filter by the day-close thread alone.

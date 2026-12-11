@@ -262,8 +262,7 @@ def test_day_close_job_tar_drops_when_sealed_and_no_raw(tmp_path, monkeypatch):
   zst.write_bytes(b"zst")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -319,8 +318,7 @@ def test_day_close_skips_tar_drop_when_post_seal_verify_fails(
   deleted = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -378,8 +376,7 @@ def test_day_close_skips_tar_drop_when_post_seal_returns_false(
   zst.write_bytes(b"zst")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -439,8 +436,7 @@ def test_day_close_inventory_shrink_after_delete_and_tar_drop(
   raw.write_bytes(b"raw")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -508,8 +504,7 @@ def test_day_close_reseals_after_raw_delete_when_zst_missing(
   seal_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 
   def _seal(*_a, **k):
     seal_calls.append(k)
@@ -588,8 +583,7 @@ def test_day_close_phase_done_dual_reclaims_open_tar(tmp_path, monkeypatch):
       return 5 if kind == "append" else 0
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -660,8 +654,7 @@ def test_day_close_phase_done_dual_tar_drops_despite_stale_has_closed(
   has_closed_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -736,8 +729,7 @@ def test_day_close_dc01_stage_order(tmp_path, monkeypatch):
   stages = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: stages.append("seal"),
@@ -831,8 +823,7 @@ def test_day_close_job_returns_complete_after_tar_drop(tmp_path, monkeypatch):
   ident = str(tar)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -886,8 +877,7 @@ def test_day_close_job_remaining_raw_returns_incomplete_raw_not_fake_sealed(
   seal_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: seal_calls.append(1),
@@ -939,6 +929,8 @@ def test_enqueue_day_closes_for_daily_dir_calls_reconstruct(
   daily = tmp_path / "daily"
   daily.mkdir()
   (daily / "2020-01-01.tar").write_bytes(b"x")
+  # An old tar mtime (the last append) keeps the day seal-quiet.
+  os.utime(daily / "2020-01-01.tar", (1.0e9, 1.0e9))
   seen = []
 
   monkeypatch.setattr(
@@ -1103,7 +1095,7 @@ def test_idle_reconstruct_busy_discover_still_enqueues_day_closes(
   tmp_path,
   monkeypatch,
 ):
-  """H21: discover-bg busy still cheap-enqueues age-eligible open tars."""
+  """H21: discover-bg busy still cheap-enqueues seal-quiet open tars."""
   from hpcperfstats.dbload.lib import (
     sync_timedb_job_reconstruct as jr,
     sync_timedb_job_store as jq,
@@ -1113,6 +1105,8 @@ def test_idle_reconstruct_busy_discover_still_enqueues_day_closes(
   daily = tmp_path / "daily"
   daily.mkdir()
   (daily / "2020-01-01.tar").write_bytes(b"x")
+  # An old tar mtime (the last append) keeps the day seal-quiet.
+  os.utime(daily / "2020-01-01.tar", (1.0e9, 1.0e9))
   seen = []
   calls = {"submit": 0, "discover_enq": 0}
 
@@ -2115,7 +2109,7 @@ def test_ingest_deadline_requeues():
 
 
 def test_day_close_failure_requeues(tmp_path, monkeypatch):
-  """S3: deferred_age requeues without burning a retry attempt."""
+  """S3: a cooperative outcome requeues without burning a retry attempt."""
   monkeypatch.setattr(jq, "job_max_attempts", lambda: 5)
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
@@ -2133,7 +2127,7 @@ def test_day_close_failure_requeues(tmp_path, monkeypatch):
       return True
 
     def result(self):
-      return "deferred_age"
+      return "skipped"
 
   n, _coop = qo._drain_day_close_ready(
     client,
@@ -2159,7 +2153,7 @@ def test_day_close_failure_requeues(tmp_path, monkeypatch):
   [
     ("yielded", True),
     ("incomplete_raw", True),
-    ("deferred_age", True),
+    ("deferred_quiet", True),
     ("error", False),
   ],
 )
@@ -2427,7 +2421,7 @@ def test_fill_day_close_records_dc_run_for_tar_path_identity(
   ident = "/d/2026-06-07.tar"
   qo._DAY_CLOSE_YIELD_BACKOFF.clear_tar(ident)
   jq.enqueue_list_job(client, kind="day_close", identity=ident)
-  monkeypatch.setattr(qo, "_run_day_close_job", lambda *a, **k: "deferred_age")
+  monkeypatch.setattr(qo, "_run_day_close_job", lambda *a, **k: "skipped")
   monkeypatch.setattr(qo.cfg, "get_sync_day_close_max_inflight", lambda: 1)
   inflight = {}
   leases = {}
@@ -2454,7 +2448,6 @@ def test_verify_failure_blocks_seal_and_delete(tmp_path, monkeypatch):
   daily.mkdir()
   tar = daily / "2026-01-01.tar"
   tar.write_bytes(b"not-a-tar")
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0.0)
 
   class _Coord:
     def __init__(self, **kwargs):
@@ -2484,11 +2477,7 @@ def test_verify_failure_blocks_seal_and_delete(tmp_path, monkeypatch):
     "day_close_is_complete",
     lambda *a, **k: False,
   )
-  monkeypatch.setattr(
-    qo.jr,
-    "day_close_min_age_elapsed",
-    lambda *a, **k: True,
-  )
+  monkeypatch.setattr(qo.jr, "day_seal_wait_reason", lambda *a, **k: "")
   outcome = qo._run_day_close_job(
     "2026-01-01",
     tgz_archive_dir=str(daily),
@@ -2527,8 +2516,7 @@ def test_day_close_claim_vacate_and_stage_enter_logged(tmp_path, monkeypatch):
   zst.write_bytes(b"zst")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -2653,8 +2641,7 @@ def test_day_close_wait_on_ingest_yield(tmp_path, monkeypatch):
   reconcile_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -2728,8 +2715,7 @@ def test_day_close_remaining_raw_map_skips_merge(tmp_path, monkeypatch):
   reconcile_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: reconcile_calls.append(1),
@@ -2786,8 +2772,7 @@ def test_day_close_closed_raw_handoff_false_yields_before_merge(
   unblocks = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: reconcile_calls.append(1),
@@ -2900,8 +2885,7 @@ def test_day_close_idle_append_verifying_does_not_forever_yield(
   deletes = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: (
@@ -2999,8 +2983,7 @@ def test_day_close_skip_merge_seal_skips_remaining_raw_find(
   logs = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: seal_kw.append(dict(k)),
@@ -3096,8 +3079,7 @@ def test_day_close_skip_merge_post_seal_skips_has_closed_raw_find(
   post_seal_seen = {"ok": False}
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -3189,8 +3171,7 @@ def test_day_close_append_active_still_yields_before_merge(
   kicks = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: reconcile_calls.append(1),
@@ -3314,8 +3295,7 @@ def test_day_close_stale_ingest_tar_hot_does_not_forever_yield(
   assert members.ingest_tar_hot(day)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: (
@@ -3392,8 +3372,7 @@ def test_day_close_kick_set_ingest_tar_hot_does_not_forever_yield(
       return super().kick_closed_raw_unblock(tar_path, reason)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: (
@@ -3454,8 +3433,7 @@ def test_day_close_live_ingest_or_populate_still_yields(tmp_path, monkeypatch):
   assert members.try_begin_populate(day, "live-id")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: reconcile_calls.append(1),
@@ -3497,8 +3475,7 @@ def test_day_close_live_ingest_queue_still_yields(tmp_path, monkeypatch):
   raw.write_bytes(b"payload")
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.reconcile_open_tar_with_sealed_zst",
     lambda *a, **k: reconcile_calls.append(1),
@@ -3724,8 +3701,7 @@ def test_day_close_3j_deleting_pending_then_empty_tar_drops(
   pending = {"n": 3}
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -3838,8 +3814,7 @@ def test_day_close_verification_complete_empty_still_reconciles(
   stages = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: stages.append("seal"),
@@ -3922,8 +3897,7 @@ def test_day_close_open_tar_verifying_does_not_call_has_closed(
   kicks = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -5313,15 +5287,15 @@ def test_tar_dedup_day_close_uses_list_dedupe(monkeypatch):
   assert depth <= 1
 
 
-def test_cheap_day_close_age_skips_today_and_yesterday(monkeypatch):
-  """Cheap enqueue must not RPUSH days younger than min-age (find-free)."""
+def test_cheap_day_close_skips_days_not_yet_seal_quiet(monkeypatch):
+  """Cheap enqueue must not RPUSH a day within its quiet hours (find-free)."""
   from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
 
   client = SyncTimedbJobStore("")
   jq.reset_job_queue_script_cache_for_tests()
-  now = datetime(2026, 8, 27, 12, 0, 0)
+  now = datetime(2026, 8, 27, 12, 0, 0).timestamp()
   monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.conf_parser.get_sync_day_close_min_age_hours",
+    "hpcperfstats.dbload.lib.conf_parser.get_sync_seal_quiet_hours",
     lambda: 32.0,
   )
   assert (
@@ -6018,9 +5992,7 @@ def test_rc8e_census_wired_in_fill_tick():
   assert "_reconcile_local_ingest_maps_to_store" in loop
 
 
-def test_day_close_fill_prefers_oldest_frozen_age_eligible(
-  tmp_path, monkeypatch
-):
+def test_day_close_fill_prefers_oldest_frozen_day(tmp_path, monkeypatch):
   """H18: day_close fill claims oldest calendar day before newer LIST heads."""
   from concurrent.futures import ThreadPoolExecutor
 
@@ -6039,7 +6011,7 @@ def test_day_close_fill_prefers_oldest_frozen_age_eligible(
   def _run(ident, **kwargs):
     del kwargs
     claimed.append(ident)
-    return "deferred_age"
+    return "skipped"
 
   monkeypatch.setattr(qo, "_run_day_close_job", _run)
   monkeypatch.setattr(qo.cfg, "get_sync_day_close_max_inflight", lambda: 1)
@@ -6355,8 +6327,7 @@ def test_day_close_leftover_verifying_skips_remaining_raw_kick(
   unblocks = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -6431,8 +6402,7 @@ def test_day_close_leftover_vc_pending_skips_complete_handoff(
   unblocks = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -7008,6 +6978,7 @@ def test_daily_dir_scan_gz_and_tar_day_enqueued_once(tmp_path):
   daily.mkdir()
   (daily / "2020-01-07.tar").write_bytes(b"x")
   (daily / "2020-01-07.tar.gz").write_bytes(b"x")
+  os.utime(daily / "2020-01-07.tar", (1.0e9, 1.0e9))
   client = SyncTimedbJobStore("")
   assert (
     qo._enqueue_day_closes_for_daily_dir(
@@ -7018,7 +6989,7 @@ def test_daily_dir_scan_gz_and_tar_day_enqueued_once(tmp_path):
   assert _queued_day_close(client) == [str(daily / "2020-01-07.tar")]
 
 
-def test_daily_dir_scan_skips_gz_day_younger_than_min_age(tmp_path):
+def test_daily_dir_scan_skips_gz_day_not_yet_seal_quiet(tmp_path):
   daily = tmp_path / "daily"
   daily.mkdir()
   today = date.today().isoformat()
@@ -7204,8 +7175,7 @@ def _guard_day(tmp_path, monkeypatch, *, merges=None, map_valid=True):
   if not map_valid:
     os.utime(str(tar) + ".zst", ns=(1, 1))
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     qo, "_day_close_live_ingest_or_populate", lambda *a: False
   )
@@ -7363,7 +7333,7 @@ _BOOT_READY_TOKENS = (
   "hot_cap",
   "catchup_cap",
   "day_close_max",
-  "min_age_h",
+  "seal_quiet_h",
   "remediation",
   "job_store",
   "jobs",
@@ -7416,7 +7386,7 @@ def test_boot_ready_line_tokens(monkeypatch, tmp_path):
     "1",
   )
   assert tokens["day_close_max"] == "2"
-  assert tokens["min_age_h"] == "24"
+  assert tokens["seal_quiet_h"] == "24"
   # A fresh archive dir has no contract file: boot resets (old=missing).
   assert tokens["job_store"] == "reconstructed"
   assert tokens["jobs"] == "0"
@@ -7601,8 +7571,7 @@ def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
   (daily / f"{day}.tar").write_bytes(b"tar")
   logs: list[str] = []
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 
   class _Day:
     def reverify_exhausted(self):

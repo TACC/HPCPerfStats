@@ -1,7 +1,7 @@
 """Predicate architecture contracts for the sync_timedb queue orchestrator.
 
 B-09 (slice 4): lock rediscovered -> ingest job; remaining-raw -> ingest/append
-job; day_close = filesystem complete + min-age. Do not freeze two-queue
+job; day_close = filesystem complete + seal quiet. Do not freeze two-queue
 threads as sacred law.
 """
 
@@ -87,37 +87,45 @@ def test_arch_predicate_remaining_raw_enqueues_ingest_or_append_job():
   )
 
 
-def test_arch_predicate_day_close_is_filesystem_plus_min_age():
-  """day_close complete requires filesystem complete and the min-age."""
+def test_arch_predicate_day_close_is_filesystem_plus_seal_quiet():
+  """day_close complete requires filesystem complete and a seal-quiet day."""
   assert jr.day_close_is_complete(
     "/daily/2026-08-01.tar",
     calendar_day=date(2026, 8, 1),
     filesystem_complete=True,
-    min_age_elapsed=True,
+    seal_quiet=True,
     phase_name="done",
   )
   assert not jr.day_close_is_complete(
     "/daily/2026-08-01.tar",
     calendar_day=date(2026, 8, 1),
     filesystem_complete=True,
-    min_age_elapsed=False,
+    seal_quiet=False,
     phase_name="done",
   )
   assert not jr.day_close_is_complete(
     "/daily/2026-08-01.tar",
     calendar_day=date(2026, 8, 1),
     filesystem_complete=False,
-    min_age_elapsed=True,
+    seal_quiet=True,
   )
-  assert jr.day_close_min_age_elapsed(
+  end = jr.day_end_epoch(date(2026, 8, 1))
+  assert not jr.seal_quiet_wait_reason(
     date(2026, 8, 1),
-    now=datetime(2026, 8, 3, 12, 0, 0),
-    min_age_hours=32.0,
+    last_append_ts=None,
+    pending=0,
+    now=end + 32 * 3600,
+    quiet_hours=32.0,
   )
-  assert not jr.day_close_min_age_elapsed(
-    date(2026, 8, 1),
-    now=datetime(2026, 8, 2, 0, 0, 0),
-    min_age_hours=32.0,
+  assert (
+    jr.seal_quiet_wait_reason(
+      date(2026, 8, 1),
+      last_append_ts=None,
+      pending=0,
+      now=end + 31 * 3600,
+      quiet_hours=32.0,
+    )
+    == "quiet_wait"
   )
 
 
@@ -691,8 +699,7 @@ def test_day_close_without_tar_hands_off_remaining_raw(tmp_path, monkeypatch):
   daily = tmp_path / "daily"
   daily.mkdir()
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
     lambda *a, **k: None,
@@ -1069,8 +1076,7 @@ def test_seal_with_raw_only_when_all_remaining_raw_in_tar(
   ah.invalidate_mutable_tar_authority_members(str(tar))
   remaining = {"paths": [str(raw_in), str(raw_late)]}
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     qo, "_day_close_append_or_hot_active", lambda *a, **k: False
   )
@@ -1215,8 +1221,7 @@ def test_release_steps_run_before_consume_steps(tmp_path, monkeypatch):
   (daily / "2020-01-11.tar").write_bytes(b"tar")
   (daily / "2020-01-11.tar.zst").write_bytes(b"zst")
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     qo, "_day_close_append_or_hot_active", lambda *a, **k: False
   )
@@ -1283,8 +1288,7 @@ def test_reconcile_failure_counts_toward_noprogress(tmp_path, monkeypatch):
   daily.mkdir()
   (daily / "2020-01-12.tar").write_bytes(b"tar")
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(jr, "day_close_min_age_elapsed", lambda *a, **k: True)
-  monkeypatch.setattr(qo, "_day_close_min_age_hours", lambda: 0)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(
     qo, "_day_close_append_or_hot_active", lambda *a, **k: False
   )

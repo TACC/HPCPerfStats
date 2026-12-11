@@ -104,7 +104,7 @@ def test_complete_day_close_leaves_done_manifest_untouched(
 
 
 def test_incomplete_day_close_leaves_manifest_open(tmp_path, monkeypatch):
-  """Not complete (age gate): the manifest must stay open."""
+  """Not complete (seal quiet gate): the manifest must stay open."""
   day = "2020-02-03"
   daily, manifest = _zst_only_day_with_open_manifest(
     tmp_path, day, "verification_complete"
@@ -113,8 +113,10 @@ def test_incomplete_day_close_leaves_manifest_open(tmp_path, monkeypatch):
     qo, "_day_close_live_ingest_or_populate", lambda *a, **k: False
   )
   monkeypatch.setattr(qo.jr, "day_close_is_complete", lambda *a, **k: False)
-  monkeypatch.setattr(qo.jr, "day_close_min_age_elapsed", lambda *a, **k: False)
-  assert _run(daily, tmp_path, day) == "deferred_age"
+  monkeypatch.setattr(
+    qo.jr, "day_seal_wait_reason", lambda *a, **k: "quiet_wait"
+  )
+  assert _run(daily, tmp_path, day) == "deferred_quiet"
   assert _phase(manifest) == "verification_complete"
 
 
