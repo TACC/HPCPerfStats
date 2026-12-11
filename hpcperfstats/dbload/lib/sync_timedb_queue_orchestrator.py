@@ -1232,7 +1232,7 @@ def _day_close_seal_quiet_wait(
     str: ``append_pending``, ``quiet_wait`` or ``""``.
 
   Examples:
-      >>> _day_close_seal_quiet_wait(
+    >>> _day_close_seal_quiet_wait(
     ...   "2999-01-01",
     ...   date(2999, 1, 1),
     ...   "/nope",

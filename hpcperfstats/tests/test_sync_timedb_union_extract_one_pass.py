@@ -117,9 +117,8 @@ def _day(tmp_path, n=6):
   return tar, zst, union
 
 
-def test_union_merge_reads_each_source_archive_once(
-  tmp_path, popen_calls, quiet_rebuild
-):
+@pytest.mark.usefixtures("quiet_rebuild")
+def test_union_merge_reads_each_source_archive_once(tmp_path, popen_calls):
   """N members from two archives: one extract per archive, one zstd -d."""
   tar, zst, union = _day(tmp_path, n=6)
   sources = {k: ("tar" if "/t" in k else "zst") for k in union}
@@ -132,8 +131,9 @@ def test_union_merge_reads_each_source_archive_once(
   assert not [p for p in os.listdir(tmp_path) if p.startswith("hps_union")]
 
 
+@pytest.mark.usefixtures("quiet_rebuild")
 def test_unknown_source_member_missing_from_tar_comes_from_zst(
-  tmp_path, popen_calls, quiet_rebuild
+  tmp_path, popen_calls
 ):
   """No chosen source: tar first, then the zst for what the tar lacks."""
   tar, zst, union = _day(tmp_path, n=3)
@@ -144,7 +144,8 @@ def test_unknown_source_member_missing_from_tar_comes_from_zst(
   assert merged["h/z1"] == b"Z" * 3
 
 
-def test_member_chosen_from_tar_is_never_read_from_zst(tmp_path, quiet_rebuild):
+@pytest.mark.usefixtures("quiet_rebuild")
+def test_member_chosen_from_tar_is_never_read_from_zst(tmp_path):
   """A ``tar``-sourced key absent from the tar fails the merge."""
   tar, zst, union = _day(tmp_path, n=2)
   union["h/z0"] = 2
@@ -194,9 +195,8 @@ def test_extract_fails_closed_on_a_truncated_archive(tmp_path):
   assert found == {}
 
 
-def test_merge_cleans_its_extract_dir_on_exception(
-  tmp_path, monkeypatch, quiet_rebuild
-):
+@pytest.mark.usefixtures("quiet_rebuild")
+def test_merge_cleans_its_extract_dir_on_exception(tmp_path, monkeypatch):
   tar, zst, union = _day(tmp_path, n=2)
 
   def boom(*_a, **_k):
@@ -216,8 +216,9 @@ def _slow_tar(tmp_path, monkeypatch, sleep_s):
   monkeypatch.setattr(helpers, "_tar_list_executable", lambda: str(script))
 
 
+@pytest.mark.usefixtures("quiet_rebuild")
 def test_hot_path_yield_mid_extract_kills_the_pass_and_cleans_up(
-  tmp_path, monkeypatch, quiet_rebuild
+  tmp_path, monkeypatch
 ):
   """The extract pass polls for a hot-path yield while it runs."""
   tar, zst, union = _day(tmp_path, n=2)
@@ -241,9 +242,8 @@ def test_hot_path_yield_mid_extract_kills_the_pass_and_cleans_up(
   assert not os.path.exists(f"{tar}.merge.tmp")
 
 
-def test_long_extract_pass_is_not_judged_stalled(
-  tmp_path, monkeypatch, quiet_rebuild
-):
+@pytest.mark.usefixtures("quiet_rebuild")
+def test_long_extract_pass_is_not_judged_stalled(tmp_path, monkeypatch):
   """A pass longer than the stall window is progress, not a stall yield."""
   tar, zst, union = _day(tmp_path, n=2)
   _slow_tar(tmp_path, monkeypatch, 2)
@@ -265,8 +265,9 @@ def test_long_extract_pass_is_not_judged_stalled(
   assert ok is True
 
 
+@pytest.mark.usefixtures("quiet_rebuild")
 def test_union_extract_space_denial_extracts_nothing(
-  tmp_path, monkeypatch, popen_calls, quiet_rebuild
+  tmp_path, monkeypatch, popen_calls
 ):
   """The extract pass is admitted by archive_space_admit for its bytes."""
   tar, zst, union = _day(tmp_path, n=3)
