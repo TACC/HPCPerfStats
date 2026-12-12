@@ -229,13 +229,15 @@ class TestHostPlotApi:
       patch.object(api, "_require_auth", return_value=None),
       patch.object(api, "get_site_content_cache_timeout", return_value=60),
       patch.object(api, "_pg_host_plot_statement_timeout", _fake_timeout),
-      patch.object(api, "host_data_table", return_value=MagicMock()),
+      patch.object(
+        api,
+        "host_data_table",
+        return_value=MagicMock(**{"get_host_time.return_value.empty": False}),
+      ),
       patch.object(
         api.plots,
-        "SummaryPlot",
-        return_value=MagicMock(
-          plot=MagicMock(return_value=MagicMock(name="plot"))
-        ),
+        "plot_and_reason_summary_from_jid_table",
+        return_value=(MagicMock(name="plot"), None),
       ),
       patch.object(api, "json_item", return_value={"ok": True}),
       patch.object(api, "cached_orm", side_effect=_cached_orm),

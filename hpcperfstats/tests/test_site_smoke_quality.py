@@ -164,6 +164,14 @@ def test_host_data_templates_bind_literal_time_bounds() -> None:
   assert template_params("T4_NEWEST_HOST_DATA") == {"lo"}
 
 
+def test_t4_newest_sample_is_bounded_by_now() -> None:
+  """hpcperfstats02/04 2026-12-12: a node whose clock runs ahead writes
+  future host_data; T4 must not pick it as the newest sample."""
+  from site_smoke.truth_db import TEMPLATES
+
+  assert "AND time <= now()" in TEMPLATES["T4_NEWEST_HOST_DATA"]
+
+
 def test_with_metrics_pick_reads_no_jsonb_and_follows_end_time() -> None:
   """T0 2026-12-06 (01): the with-metrics pick detoasted
   host_data_schema_json for every job of the day and timed out."""

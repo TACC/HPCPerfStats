@@ -189,6 +189,64 @@ def test_statement_timeout_bisects_hosts_and_union_equals_unsplit_fetch():
   assert split.hosts == clean.hosts and split.series == clean.series
 
 
+def test_fetch_inside_atomic_block_keeps_the_connection_open(
+  monkeypatch, django_db_blocker, tmp_path
+):
+  """hpcperfstats04 2026-12-12: host_plot fetches under
+  ``_pg_host_plot_statement_timeout``'s ``atomic`` block, and the chunk
+  retry's ``close_old_connections`` closed the connection there (autocommit
+  differs inside ``atomic``) while Django kept the closed handle, so the
+  first COPY failed with ``the connection is closed``. Django semantics on a
+  file-backed SQLite connection (an in-memory one never closes); the first
+  attempt times out so the bisect retries run inside the block too."""
+  from django.db import transaction
+  from django.db.utils import ConnectionHandler
+
+  from hpcperfstats.analysis.metrics.lib.gen import jid_table as jt_mod
+
+  handler = ConnectionHandler(
+    {
+      "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(tmp_path / "db.sqlite3"),
+      }
+    }
+  )
+  conn = handler["default"]
+  # Host SQLite may predate Django's minimum; only transaction state matters.
+  monkeypatch.setattr(conn, "check_database_version_supported", lambda: None)
+  monkeypatch.setattr(jt_mod, "connections", handler, raising=False)
+  monkeypatch.setattr(
+    jt_mod,
+    "close_old_connections",
+    lambda: [
+      c.close_if_unusable_or_obsolete()
+      for c in handler.all(initialized_only=True)
+    ],
+  )
+  monkeypatch.setattr(transaction, "get_connection", lambda using=None: conn)
+  server = _Server(timeout_when_hosts_gt=1)
+
+  def runner(sql, params):
+    conn.ensure_connection()
+    conn.connection.execute("SELECT 1")
+    return server(sql, params)
+
+  try:
+    with django_db_blocker.unblock(), transaction.atomic():
+      frame = copy_fetch.fetch_job_frame(
+        _fake_table(["h1", "h2"]),
+        slice_s=7200,
+        copy_runner=runner,
+        job_scoped=False,
+      )
+    assert conn.connection is not None
+  finally:
+    conn.close()
+  assert any(len(c) == 2 for c in server.calls)
+  assert frame.hosts == ["h1", "h2"] and len(frame) > 0
+
+
 def test_concat_chunks_consumes_inputs():
   """The merge pops every input column as soon as the combined column
   exists and clears the list, so a fetch never holds the decoded job

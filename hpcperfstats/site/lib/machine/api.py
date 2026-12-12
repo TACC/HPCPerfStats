@@ -42,6 +42,7 @@ from django.utils import timezone
 from django.utils.cache import (
   _generate_cache_header_key,
   _generate_cache_key,
+  add_never_cache_headers,
   get_cache_key,
 )
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -4128,39 +4129,73 @@ def host_plot(request: Any) -> Any:
 
   def _host_plot_fn() -> Any:
     """
-    Internal helper to handle host plot function.
+    Build the host's Summary plot ``json_item`` for the window.
 
     Returns:
-      Any: Value produced by this call (type depends on inputs).
+      Any: ``json_item`` dict, or None when the window holds no host_data
+      sample (a genuine no-data answer, cached like a plot).
+
+    Raises:
+      RuntimeError: The Summary plot could not be built from the samples;
+        the message is the plot builder's reason. This and every other
+        build error propagate through ``cached_orm``, which caches nothing.
 
     Examples:
       >>> _host_plot_fn()  # doctest: +SKIP
     """
-    try:
-      with _pg_host_plot_statement_timeout():
-        ht = host_data_table(host_fqdn, start_dt, end_dt)
-        sp = plots.SummaryPlot(ht)
-        plot = sp.plot()
-        return json_item(plot)
-    except Exception:
-      return None
+    with _pg_host_plot_statement_timeout():
+      ht = host_data_table(host_fqdn, start_dt, end_dt)
+      if ht.get_host_time().empty:
+        return None
+      fig, reason = plots.plot_and_reason_summary_from_jid_table(ht)
+      if fig is None:
+        raise RuntimeError(reason)
+      return json_item(fig)
 
   cache_key = make_cache_key(
     KEY_HOST_PLOT, host_fqdn, start_dt.isoformat(), end_dt.isoformat()
   )
-  plot_item = cached_orm(cache_key, site_ttl, _host_plot_fn)
+  failure = None
+  try:
+    plot_item = cached_orm(cache_key, site_ttl, _host_plot_fn)
+  except Exception as exc:
+    plot_item = None
+    failure = (
+      f"Host plot build failed: {exc}"
+      if request.session.get("is_staff", False)
+      else "Host plot build failed (see server log)"
+    )
+    # Nothing is cached, so each reload rebuilds and fails again; log once
+    # per host and window per site TTL.
+    try:
+      first = cache.add(f"{cache_key}:failed", 1, timeout=site_ttl)
+    except Exception:
+      first = True
+    if first:
+      logger.warning(
+        "host_plot build failed host=%s start=%s end=%s "
+        "(repeats for this window within %ss are not logged)",
+        host_fqdn,
+        start_dt.isoformat(),
+        end_dt.isoformat(),
+        site_ttl,
+        exc_info=True,
+      )
 
-  return Response(
+  response = Response(
     {
       "host": host_fqdn,
       "plot_item": plot_item,
       "plot_unavailable_reason": None
       if plot_item is not None
-      else "No host plot data available for this host/time range.",
+      else failure or "No host plot data available for this host/time range.",
       "end_time__gte": start_dt.isoformat(),
       "end_time__lte": end_dt.isoformat(),
     }
   )
+  if failure:
+    add_never_cache_headers(response)
+  return response
 
 
 def _get_xalt_jid_coverage(

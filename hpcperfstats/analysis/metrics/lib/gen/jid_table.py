@@ -32,6 +32,7 @@ from django.db import (
   InterfaceError,
   OperationalError,
   close_old_connections,
+  connections,
 )
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
@@ -496,7 +497,10 @@ def _run_with_host_time_timeout_retry(
   tf = time_filter
   for attempt in range(max_attempts):
     try:
-      close_old_connections()
+      # Closing inside a caller's atomic block (host_plot's SET LOCAL
+      # timeout) leaves Django holding a closed handle.
+      if not connections["default"].in_atomic_block:
+        close_old_connections()
       with _profile_phase("db_fetch"):
         return run(host_list, tf)
     except OperationalError as exc:
@@ -548,7 +552,6 @@ def _run_with_host_time_timeout_retry(
         return merge(left, right)
       if attempt + 1 >= max_attempts:
         raise
-      close_old_connections()
   if last_exc is not None:
     raise last_exc
   return [] if empty is None else empty

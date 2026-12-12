@@ -5,6 +5,7 @@ view-matrix branches (auth gates, validation, mocked success paths).
 """
 
 from concurrent.futures import Future
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -1582,7 +1583,7 @@ class TestJobPlotsFetchErrors:
 
 
 class TestHostPlotBuildCallback:
-  def test_plot_builder_exception_yields_none_item(self):
+  def test_plot_builder_exception_yields_its_reason(self):
     from hpcperfstats.site.lib.machine import api
 
     request = RequestFactory().get(
@@ -1602,13 +1603,14 @@ class TestHostPlotBuildCallback:
       patch.object(api, "_require_auth", return_value=None),
       patch.object(api, "get_site_content_cache_timeout", return_value=60),
       patch.object(api, "cached_orm", side_effect=_cached_orm),
+      patch.object(api, "_pg_host_plot_statement_timeout", nullcontext),
       patch.object(api, "host_data_table", side_effect=RuntimeError("no data")),
     ):
       response = api.host_plot(request)
     assert response.status_code == 200
     assert response.data["plot_item"] is None
-    assert (
-      "no host plot data" in response.data["plot_unavailable_reason"].lower()
+    assert response.data["plot_unavailable_reason"] == (
+      "Host plot build failed: no data"
     )
 
   def test_invalid_end_time_falls_back_to_now(self):
@@ -2316,39 +2318,135 @@ class TestJobDetailRemainingKeysClosure:
 
 
 class TestHostPlotJsonItemClosure:
-  def test_host_plot_builder_returns_none_on_exception(self):
-    from hpcperfstats.site.lib.machine import api
+  """hpcperfstats02/04 2026-12-12: host_plot answered the generic no-data
+  text for hosts with host_data because the builder swallowed every error and
+  ``cached_orm`` cached that None for the site TTL."""
 
-    request = RequestFactory().get(
-      "/api/host_plot/",
-      {
-        "host": "n1.example.com",
-        "end_time__gte": "2026-08-01T12:00:00Z",
-        "end_time__lte": "2026-08-02T12:00:00Z",
-      },
-    )
-    request.session = {"is_staff": True}
+  GENERIC = "Host plot build failed (see server log)"
 
-    def _cached_orm(_key, _ttl, fn):
-      return fn()
+  @staticmethod
+  def _get(api, host_table, plot_reason=None, staff=(True, True)):
+    """Two requests for one window, the n-th as staff when ``staff[n]``."""
+    from django.core.cache import cache
 
+    def request(is_staff):
+      req = RequestFactory().get(
+        "/api/host_plot/",
+        {
+          "host": "n1.example.com",
+          "end_time__gte": "2026-08-01T12:00:00Z",
+          "end_time__lte": "2026-08-02T12:00:00Z",
+        },
+      )
+      req.session = {"username": "u", "is_staff": is_staff}
+      return req
+
+    cache.clear()
     with (
       patch.object(api, "_require_auth", return_value=None),
       patch.object(api, "get_site_content_cache_timeout", return_value=60),
-      patch.object(api, "cached_orm", side_effect=_cached_orm),
-      patch.object(api, "host_data_table", return_value=MagicMock()),
+      patch.object(api, "_pg_host_plot_statement_timeout", nullcontext),
+      patch.object(api, "host_data_table", side_effect=host_table) as fetch,
       patch.object(
         api.plots,
-        "SummaryPlot",
-        return_value=MagicMock(plot=MagicMock(return_value=MagicMock())),
-      ),
-      patch.object(
-        api, "json_item", side_effect=RuntimeError("serialize fail")
+        "plot_and_reason_summary_from_jid_table",
+        return_value=(None, plot_reason),
       ),
     ):
-      response = api.host_plot(request)
-    assert response.status_code == 200
-    assert response.data["plot_item"] is None
+      first = api.host_plot(request(staff[0]))
+      second = api.host_plot(request(staff[1]))
+    return first, second, fetch
+
+  @staticmethod
+  def _table(*, empty):
+    return MagicMock(**{"get_host_time.return_value.empty": empty})
+
+  @staticmethod
+  def _failure_logs(caplog):
+    return [r for r in caplog.records if "host_plot build failed" in r.message]
+
+  def test_build_error_returns_reason_logs_once_and_is_not_cached(self, caplog):
+    from hpcperfstats.site.lib.machine import api
+
+    reason = "Missing summary counters in host_data (...). Detail: boom"
+    caplog.set_level("WARNING", logger=api.logger.name)
+    first, second, fetch = self._get(
+      api,
+      lambda *_a: self._table(empty=False),
+      plot_reason=reason,
+    )
+    for response in (first, second):
+      assert response.status_code == 200
+      assert response.data["plot_item"] is None
+      assert response.data["plot_unavailable_reason"] == (
+        f"Host plot build failed: {reason}"
+      )
+      assert "no-store" in response["Cache-Control"]
+    assert fetch.call_count == 2
+    logged = self._failure_logs(caplog)
+    assert len(logged) == 1
+    assert "host=n1.example.com" in logged[0].getMessage()
+    assert logged[0].exc_info is not None
+
+  def test_non_staff_gets_the_generic_reason_and_the_log_keeps_detail(
+    self, caplog
+  ):
+    from hpcperfstats.site.lib.machine import api
+
+    caplog.set_level("WARNING", logger=api.logger.name)
+    first, second, _fetch = self._get(
+      api,
+      lambda *_a: self._table(empty=False),
+      plot_reason="Missing summary counters. Detail: boom",
+      staff=(False, False),
+    )
+    for response in (first, second):
+      assert response.data["plot_unavailable_reason"] == self.GENERIC
+      assert "no-store" in response["Cache-Control"]
+    logged = self._failure_logs(caplog)
+    assert len(logged) == 1
+    assert "Detail: boom" in str(logged[0].exc_info[1])
+
+  @pytest.mark.parametrize("staff", [(True, False), (False, True)])
+  def test_one_role_never_sees_the_other_roles_failure_answer(self, staff):
+    from hpcperfstats.site.lib.machine import api
+
+    responses = self._get(
+      api,
+      lambda *_a: self._table(empty=False),
+      plot_reason="Detail: boom",
+      staff=staff,
+    )[:2]
+    for is_staff, response in zip(staff, responses, strict=True):
+      assert response.data["plot_unavailable_reason"] == (
+        "Host plot build failed: Detail: boom" if is_staff else self.GENERIC
+      )
+
+  def test_fetch_error_reason_carries_the_database_error(self):
+    from django.db import OperationalError
+
+    from hpcperfstats.site.lib.machine import api
+
+    def _closed(*_a):
+      raise OperationalError("the connection is closed")
+
+    first, _second, fetch = self._get(api, _closed)
+    assert first.data["plot_unavailable_reason"] == (
+      "Host plot build failed: the connection is closed"
+    )
+    assert fetch.call_count == 2
+
+  def test_genuine_no_data_is_cached(self):
+    from hpcperfstats.site.lib.machine import api
+
+    first, second, fetch = self._get(api, lambda *_a: self._table(empty=True))
+    for response in (first, second):
+      assert response.data["plot_item"] is None
+      assert response.data["plot_unavailable_reason"] == (
+        "No host plot data available for this host/time range."
+      )
+    assert "no-store" not in first.get("Cache-Control", "")
+    assert fetch.call_count == 1
 
 
 class TestAdminMonitorRefreshAllSectionsClosure:

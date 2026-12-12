@@ -109,7 +109,7 @@ TEMPLATES: dict[str, str] = {
   ),
   "T4_NEWEST_HOST_DATA": (
     "SELECT time, host FROM host_data WHERE time > %(lo)s "
-    "ORDER BY time DESC LIMIT 1"
+    "AND time <= now() ORDER BY time DESC LIMIT 1"
   ),
   "C15_POWER_DAY_BUCKET": (
     "SELECT count(*) AS jobs, COALESCE(sum(COALESCE(node_hrs, 0) * "
