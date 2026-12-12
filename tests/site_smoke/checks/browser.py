@@ -56,22 +56,15 @@ Attributes:
   ADMIN_SECTIONS (tuple[str, ...]): Admin Monitor section ids; each root is
     ``admin-monitor-<id>-section`` with ``data-section-state``.
   ADMIN_H8_SECTION (str): Section added by H8; missing means not deployed.
-  TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS (int): Mirror of
-    ``admin_monitor_telemetry_health.STATEMENT_TIMEOUT_MS`` (per batch).
-  TELEMETRY_HEALTH_BATCHES (int): Host batches of the telemetry-health scan
-    (``HOST_SAMPLE_LIMIT`` / ``HOST_BATCH_SIZE``, rounded up).
-  ADMIN_HOST_STATS_TIMEOUT_MAX_MS (int): Ceiling of
-    ``api._get_admin_host_stats_statement_timeout_ms`` (``section=hosts``).
-  DATA_QUALITY_STATEMENT_TIMEOUT_MS (int): Mirror of
-    ``admin_monitor_data_quality.STATEMENT_TIMEOUT_MS`` (per check query).
-  DATA_QUALITY_QUERIES (int): Sequential check queries (Q1..Q4).
-  SECTION_SETTLE_MARGIN_MS (int): Added to a section's server bound for
-    render and network time.
+  ADMIN_SECTION_API (dict[str, str]): Admin Monitor section id to the
+    ``section`` query value its panel requests.
+  SETTLED (tuple[str, ...]): Final section states; any other state after
+    the wait is a stuck section.
   ADMIN_SECTION_WAIT_MS (dict[str, int]): Admin Monitor section id to how
-    long ``expand_sections`` waits on it (server bound plus margin);
-    sections without a documented server bound get ``SETTLE_TIMEOUT_MS``.
-    The mirrors are pinned by a parity test against the product modules
-    (the harness runs without Django).
+    long ``expand_sections`` waits on it: the section's
+    ``ADMIN_SECTION_SERVER_BOUND_MS`` plus ``SECTION_SETTLE_MARGIN_MS``
+    (``policy``); sections without a documented server bound get
+    ``SETTLE_TIMEOUT_MS``.
   TEXT_JS (str): Page function returning one element's text by id.
   STAFF_MENU_LABEL (str): Accessible name of the staff actions menu button.
   STAFF_COMMIT_PREFIX (str): Text the staff menu commit link starts with.
@@ -96,7 +89,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from site_smoke import browser as smoke_browser
 from site_smoke.finding import Finding, log_window_around
-from site_smoke.policy import budget_finding, record_only
+from site_smoke.policy import (
+  ADMIN_SECTION_SERVER_BOUND_MS,
+  SECTION_SETTLE_MARGIN_MS,
+  admin_section_route,
+  budget_finding,
+  record_only,
+)
 from site_smoke.registry import check
 from site_smoke.samples import JobSample, Samples
 from site_smoke.truth_db import TYPED_SCAN_ROWS
@@ -173,22 +172,22 @@ ADMIN_SECTIONS = (
   "data-quality",
 )
 ADMIN_H8_SECTION = "data-quality"
-TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS = 45_000
-TELEMETRY_HEALTH_BATCHES = 2
-ADMIN_HOST_STATS_TIMEOUT_MAX_MS = 60_000
-DATA_QUALITY_STATEMENT_TIMEOUT_MS = 10_000
-DATA_QUALITY_QUERIES = 4
-SECTION_SETTLE_MARGIN_MS = 15_000
+ADMIN_SECTION_API = {
+  "host-time": "hosts",
+  "xalt-coverage": "xalt",
+  "rabbit-host-time": "rabbitmq_hosts",
+  "timescaledb-stats": "timescaledb",
+  "cache-stats": "cache",
+  "rabbitmq-stats": "rabbitmq",
+  "telemetry-health": "telemetry_health",
+  "ingest-coverage": "ingest_coverage",
+  "data-quality": "data_quality",
+}
+SETTLED = ("ready", "error")
 ADMIN_SECTION_WAIT_MS = {
-  section: bound + SECTION_SETTLE_MARGIN_MS
-  for section, bound in (
-    ("host-time", ADMIN_HOST_STATS_TIMEOUT_MAX_MS),
-    (
-      "telemetry-health",
-      TELEMETRY_HEALTH_BATCHES * TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS,
-    ),
-    ("data-quality", DATA_QUALITY_QUERIES * DATA_QUALITY_STATEMENT_TIMEOUT_MS),
-  )
+  section: ADMIN_SECTION_SERVER_BOUND_MS[api] + SECTION_SETTLE_MARGIN_MS
+  for section, api in ADMIN_SECTION_API.items()
+  if api in ADMIN_SECTION_SERVER_BOUND_MS
 }
 
 JOB_LIST_JS = (
@@ -1353,12 +1352,14 @@ def _job_list(run: VisitRun) -> None:
     run.compare(compare_job_list(rendered, body), url)
 
 
-def _plot_state(run: VisitRun, where: str) -> str:
+def _plot_state(run: VisitRun, where: str, skip: Iterable[str] = ()) -> str:
   """Settle the page and report plot errors or plots still loading.
 
   Args:
     run (VisitRun): Visit in progress.
     where (str): Label for messages (view or tab).
+    skip (Iterable[str]): ``data-testid`` of sections already reported as
+      stuck; what loads inside them is not a plot timeout.
 
   Returns:
     str: Combined plot state after settling.
@@ -1367,12 +1368,13 @@ def _plot_state(run: VisitRun, where: str) -> str:
     >>> _plot_state(run, "typeDetail")  # doctest: +SKIP
     'rendered'
   """
-  settled = run.rec.settle()
+  skip = list(skip)
+  settled = run.rec.settle(skip=skip)
   observed = run.rec.observe()
   state = smoke_browser.combine_plot_states(observed.get("plotStates") or [])
   if state == "error":
     run.add("BROWSER-PLOT-ERROR", "fail", f"{where}: a plot reported error")
-  elif state == "loading" or not settled:
+  elif not settled or (state == "loading" and not skip):
     run.add("BROWSER-PLOT-TIMEOUT", "warn", f"{where}: plot still loading")
   if "error" in (observed.get("pageStates") or []):
     run.add("BROWSER-PAGE-STATE", "fail", f"{where}: data-page-state=error")
@@ -1552,7 +1554,10 @@ def _admin_monitor(run: VisitRun) -> None:
   """Expand every Admin Monitor section and judge each section's state.
 
   Every section is opened at once and waited on up to its own
-  ``ADMIN_SECTION_WAIT_MS`` bound.
+  ``ADMIN_SECTION_WAIT_MS`` bound. A section still pending after its wait
+  is reported once, by ``BROWSER-ADMIN-SECTIONS``, and left out of the plot
+  settle. Each settled section's time is graded against its
+  ``api/admin_monitor/?section=<name>`` route budget.
 
   Args:
     run (VisitRun): Visit in progress.
@@ -1570,7 +1575,8 @@ def _admin_monitor(run: VisitRun) -> None:
       for s, ms in ADMIN_SECTION_WAIT_MS.items()
     },
   )
-  _plot_state(run, "sections")
+  stuck = [t for t, done in states.items() if done.state not in SETTLED]
+  _plot_state(run, "sections", skip=stuck)
   detail = section_detail(states)
   for fid, severity, message in admin_section_problems(states):
     run.add(fid, severity, message, actual=detail)
@@ -1580,6 +1586,20 @@ def _admin_monitor(run: VisitRun) -> None:
     f"{len(states)} section(s) expanded",
     actual=detail,
   )
+  for section, api in ADMIN_SECTION_API.items():
+    done = states.get(f"admin-monitor-{section}-section")
+    if done is None or done.state not in SETTLED:
+      continue
+    budget = budget_finding(
+      run.ctx.budgets,
+      "routes",
+      admin_section_route(api),
+      done.elapsed_ms,
+      url=run.rec.session.url_for(run.visit.path),
+      role=run.visit.role,
+    )
+    if budget is not None:
+      run.findings.append(budget)
 
 
 def compare_job_monitor(

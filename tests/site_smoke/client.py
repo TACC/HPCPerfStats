@@ -3,7 +3,6 @@
 Attributes:
   API_KEY_HEADER (str): Header that carries an API key (``api.py``).
   CONNECT_TIMEOUT_S (float): TCP/TLS connect timeout per request.
-  HANG_TIMEOUT_S (float): Read timeout; a request hanging longer fails.
   RETRY_AFTER_MAX_S (float): Upper bound on a honoured ``Retry-After``.
   RETRY_DEFAULT_S (float): Back-off when no ``Retry-After`` was sent.
   RETRY_METHODS (frozenset[str]): Methods safe to send twice.
@@ -31,10 +30,10 @@ from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
 
 from site_smoke.config import RunConfig
+from site_smoke.policy import load_budgets
 
 API_KEY_HEADER = "X-API-Key"
 CONNECT_TIMEOUT_S = 10.0
-HANG_TIMEOUT_S = 60.0
 RETRY_AFTER_MAX_S = 30.0
 RETRY_DEFAULT_S = 1.0
 RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -519,6 +518,8 @@ class RoleClient:
       role only.
     config (RunConfig): Run configuration (base URL, TLS, proxy IP).
     limiter (Limiter): Shared limiter.
+    hang_timeout_s (float): Read timeout from ``budgets.json``
+      ``hang_timeout_s``; a request hanging longer fails.
   """
 
   def __init__(
@@ -548,6 +549,7 @@ class RoleClient:
     self.role = role
     self.config = config
     self.limiter = limiter
+    self.hang_timeout_s = float(load_budgets()["hang_timeout_s"])
     self.session = requests.Session()
     self.session.trust_env = False
     self.session.verify = config.ca_file or True
@@ -643,7 +645,7 @@ class RoleClient:
           data=data,
           json=json,
           allow_redirects=allow_redirects,
-          timeout=(CONNECT_TIMEOUT_S, HANG_TIMEOUT_S),
+          timeout=(CONNECT_TIMEOUT_S, self.hang_timeout_s),
         )
       except requests.exceptions.SSLError:
         # TLS errors are fatal; SSLError subclasses ConnectionError.

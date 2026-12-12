@@ -629,18 +629,66 @@ class _FakeRuns:
     return out
 
 
+class _SetLocalCursor:
+  """Raw cursor that accepts only ``SET LOCAL`` (no ``host_data`` SQL) and
+  records each with the number of batch reads made before it."""
+
+  def __init__(self, runs):
+    self.runs = runs
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, *args):
+    return False
+
+  def execute(self, sql, params=None):
+    assert sql.startswith("SET LOCAL"), sql
+    self.runs.set_local.append((sql, params, len(self.runs.calls)))
+
+
 def _shares(rows, fqdns=("n1.x",)):
   from hpcperfstats.site.lib.machine import models
 
   fake = _FakeRuns(rows)
+  fake.set_local = []
+  conn = MagicMock(alias="default")
+  conn.cursor = lambda: _SetLocalCursor(fake)
   with (
     patch.object(models.host_sentinel_summary, "objects", fake),
-    patch.object(
-      th.connection, "cursor", side_effect=AssertionError("host_data SQL")
-    ),
+    patch.object(th, "connection", conn),
+    patch.object(th, "transaction") as txn,
   ):
+    txn.atomic.return_value = contextlib.nullcontext()
     out = th._fetch_sentinel_run_shares(list(fqdns), window_hours=12, now=_NOW)
+  fake.atomic_using = [c.kwargs for c in txn.atomic.call_args_list]
   return out, fake
+
+
+def test_sentinel_run_read_runs_under_the_statement_timeout():
+  """Admin Monitor 2026-12-12: the sentinel run read had no timeout of its
+  own (only the portal default), so the telemetry-health section had no
+  documented bound; every batch now runs in one transaction under
+  ``STATEMENT_TIMEOUT_MS``, set before the first batch."""
+  _out, fake = _shares(
+    _run_rows(("n1.x", "host_ib", "rx", -1, 20, 0)),
+    fqdns=[f"n{i}.x" for i in range(th.HOST_BATCH_SIZE + 1)],
+  )
+  assert fake.atomic_using == [{"using": "default"}]
+  assert fake.set_local == [
+    ("SET LOCAL statement_timeout = %s", [th.STATEMENT_TIMEOUT_MS], 0)
+  ]
+  assert len(fake.calls) == 2
+
+
+def test_sentinel_run_read_without_hosts_opens_no_transaction():
+  shares, fake = _shares([], fqdns=())
+  assert (shares, fake.calls, fake.set_local, fake.atomic_using) == (
+    [],
+    [],
+    [],
+    [],
+  )
 
 
 def test_persistent_not_updated_above_the_frac():

@@ -315,7 +315,7 @@ def test_budget_default_and_record_only_mode():
 def test_committed_budgets_load_and_start_record_only(tmp_path):
   budgets = policy.load_budgets()
   assert budgets["record_only"] is True
-  assert budgets["hang_timeout_s"] == 60
+  assert budgets["hang_timeout_s"] == 105
   bad = tmp_path / "budgets.json"
   bad.write_text(
     '{"record_only": true, "hang_timeout_s": 60, '
@@ -324,6 +324,65 @@ def test_committed_budgets_load_and_start_record_only(tmp_path):
   )
   with pytest.raises(HarnessError, match="warn_ms > fail_ms"):
     policy.load_budgets(bad)
+
+
+def test_admin_sections_get_their_server_bound_and_others_the_route():
+  """Admin Monitor 2026-12-12: one 20 s route budget failed sections whose
+  server bound is longer; a section with a documented bound gets it plus
+  the margin, any other section falls back to the route entry."""
+  budgets = policy.load_budgets()
+  route = budgets["routes"][policy.ADMIN_ROUTE]
+  margin = policy.SECTION_SETTLE_MARGIN_MS
+  for section, bound in policy.ADMIN_SECTION_SERVER_BOUND_MS.items():
+    name = policy.admin_section_route(section)
+    assert budgets["routes"][name] == {
+      "warn_ms": route["warn_ms"],
+      "fail_ms": bound + margin,
+    }
+    assert policy.classify_timing(budgets, "routes", name, bound).klass == (
+      "warn"
+    )
+  cache = policy.admin_section_route("cache")
+  assert cache not in budgets["routes"]
+  verdict = policy.classify_timing(budgets, "routes", cache, route["fail_ms"])
+  assert (verdict.klass, verdict.fail_ms) == ("fail", route["fail_ms"])
+  assert (
+    policy.classify_timing(budgets, "routes", "api/nope/?section=x", 1).fail_ms
+    == budgets["default"]["fail_ms"]
+  )
+
+
+def test_listed_admin_section_budget_wins_over_the_derived_one(tmp_path):
+  path = tmp_path / "budgets.json"
+  name = policy.admin_section_route("hosts")
+  path.write_text(
+    '{"record_only": true, "hang_timeout_s": 105, '
+    '"default": {"warn_ms": 1, "fail_ms": 2}, '
+    f'"routes": {{"{name}": {{"warn_ms": 3, "fail_ms": 4}}}}, "views": {{}}}}'
+  )
+  budgets = policy.load_budgets(path)
+  assert budgets["routes"][name] == {"warn_ms": 3, "fail_ms": 4}
+  telemetry = budgets["routes"][policy.admin_section_route("telemetry_health")]
+  assert telemetry["warn_ms"] == 1
+
+
+def test_client_read_timeout_is_the_budgets_hang_timeout(tmp_path):
+  """``hang_timeout_s`` in budgets.json is the read timeout every request
+  sends (it was a separate client constant the file did not change)."""
+
+  class TimeoutAdapter(FakeAdapter):
+    def send(self, request, **kwargs):
+      self.timeouts = [*getattr(self, "timeouts", []), kwargs["timeout"]]
+      return super().send(request, **kwargs)
+
+  adapter = TimeoutAdapter()
+  client = RoleClient(
+    "anon", make_config(tmp_path), Limiter(10), adapter=adapter
+  )
+  client.get("/api/session/")
+  hang = policy.load_budgets()["hang_timeout_s"]
+  assert client.hang_timeout_s == hang
+  assert adapter.timeouts[0][1] == hang
 
 
 def _tls_material(tmp_path, hostname):

@@ -7,6 +7,22 @@ Attributes:
   BUDGETS_PATH (Path): ``budgets.json`` path.
   BUDGET_KINDS (tuple[str, ...]): Budget tables in ``budgets.json``.
   LOAD_THROTTLED_AFTER (int): 429 count that yields ``LOAD-THROTTLED``.
+  ADMIN_ROUTE (str): Route template of the Admin Monitor API.
+  TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS (int): Mirror of
+    ``admin_monitor_telemetry_health.STATEMENT_TIMEOUT_MS`` (per statement).
+  TELEMETRY_HEALTH_STATEMENTS (int): Statements of one telemetry-health
+    scan: the aggregate host batches plus the sentinel run host batches.
+  ADMIN_HOST_STATS_TIMEOUT_MAX_MS (int): Ceiling of
+    ``api._get_admin_host_stats_statement_timeout_ms`` (``section=hosts``).
+  DATA_QUALITY_STATEMENT_TIMEOUT_MS (int): Mirror of
+    ``admin_monitor_data_quality.STATEMENT_TIMEOUT_MS`` (per check query).
+  DATA_QUALITY_QUERIES (int): Sequential check queries (Q1..Q4).
+  SECTION_SETTLE_MARGIN_MS (int): Added to a section's server bound for
+    render and network time.
+  ADMIN_SECTION_SERVER_BOUND_MS (dict[str, int]): Admin Monitor API
+    ``section`` to its documented server bound. The mirrors are pinned by a
+    parity test against the product modules (the harness runs without
+    Django).
 """
 
 from __future__ import annotations
@@ -26,6 +42,36 @@ TIER_SAMPLING = {
 BUDGETS_PATH = HARNESS_DIR / "budgets.json"
 BUDGET_KINDS = ("routes", "views")
 LOAD_THROTTLED_AFTER = 2
+ADMIN_ROUTE = "api/admin_monitor/"
+TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS = 45_000
+TELEMETRY_HEALTH_STATEMENTS = 4
+ADMIN_HOST_STATS_TIMEOUT_MAX_MS = 60_000
+DATA_QUALITY_STATEMENT_TIMEOUT_MS = 10_000
+DATA_QUALITY_QUERIES = 4
+SECTION_SETTLE_MARGIN_MS = 15_000
+ADMIN_SECTION_SERVER_BOUND_MS = {
+  "hosts": ADMIN_HOST_STATS_TIMEOUT_MAX_MS,
+  "telemetry_health": (
+    TELEMETRY_HEALTH_STATEMENTS * TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS
+  ),
+  "data_quality": DATA_QUALITY_QUERIES * DATA_QUALITY_STATEMENT_TIMEOUT_MS,
+}
+
+
+def admin_section_route(section: str) -> str:
+  """Return the budget key of one Admin Monitor API section.
+
+  Args:
+    section (str): ``section`` query value (``telemetry_health``).
+
+  Returns:
+    str: ``api/admin_monitor/?section=<section>``.
+
+  Examples:
+    >>> admin_section_route("cache")
+    'api/admin_monitor/?section=cache'
+  """
+  return f"{ADMIN_ROUTE}?section={section}"
 
 
 def cap_for_tier(tier: str) -> int:
@@ -78,6 +124,12 @@ def _check_limits(where: str, entry: object) -> None:
 def load_budgets(path: Path = BUDGETS_PATH) -> dict:
   """Load and validate ``budgets.json``.
 
+  Each Admin Monitor section with a documented server bound gets a route
+  entry ``api/admin_monitor/?section=<name>`` whose ``fail_ms`` is that
+  bound plus ``SECTION_SETTLE_MARGIN_MS`` and whose ``warn_ms`` is the
+  route's; an entry the file lists itself wins. Other sections fall back
+  to the route entry in ``classify_timing``.
+
   Args:
     path (Path): JSON file.
 
@@ -108,6 +160,15 @@ def load_budgets(path: Path = BUDGETS_PATH) -> dict:
       raise HarnessError("HARNESS-BUDGETS", f"{kind} must be an object")
     for name, entry in table.items():
       _check_limits(f"{kind}.{name}", entry)
+  admin = data["routes"].get(ADMIN_ROUTE) or data["default"]
+  for section, bound in ADMIN_SECTION_SERVER_BOUND_MS.items():
+    data["routes"].setdefault(
+      admin_section_route(section),
+      {
+        "warn_ms": admin["warn_ms"],
+        "fail_ms": bound + SECTION_SETTLE_MARGIN_MS,
+      },
+    )
   return data
 
 
@@ -160,8 +221,9 @@ def classify_timing(
   Args:
     budgets (dict): Parsed ``budgets.json``.
     kind (str): ``routes`` or ``views``.
-    name (str): Route template or page_map view; falls back to
-      ``default`` when not listed.
+    name (str): Route template or page_map view; a route with a query
+      (``api/admin_monitor/?section=cache``) not listed falls back to its
+      template, anything else not listed to ``default``.
     timing_ms (float): Measured time.
 
   Returns:
@@ -182,7 +244,10 @@ def classify_timing(
   """
   if kind not in BUDGET_KINDS:
     raise ValueError(f"unknown budget kind {kind!r}")
-  limits = budgets.get(kind, {}).get(name) or budgets["default"]
+  table = budgets.get(kind, {})
+  limits = (
+    table.get(name) or table.get(name.split("?", 1)[0]) or budgets["default"]
+  )
   warn_ms, fail_ms = float(limits["warn_ms"]), float(limits["fail_ms"])
   if timing_ms >= fail_ms:
     klass = "fail"

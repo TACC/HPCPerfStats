@@ -7,7 +7,8 @@ keeps a literal), and the SPA ``REQUEST_ID_RE`` in
 ``request_id_logging`` token rule, and the harness lists the
 ``/api/power_efficiency/`` sections it probes. These tests fail when one side is renamed
 or changed without the other. The Admin Monitor section waits mirror the
-server bounds of the sections they wait on.
+server bounds of the sections they wait on, and name the ``section`` each
+SPA panel requests.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from hpcperfstats.tests.site_smoke_import import CHECKOUT_ROOT, HARNESS_PARENT
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
-from site_smoke import fault_layer
+from site_smoke import fault_layer, policy
 from site_smoke.checks import access, api
 from site_smoke.checks import browser as browser_checks
 
@@ -69,46 +70,59 @@ def test_harness_power_efficiency_sections_match_endpoint() -> None:
   assert api.POWER_EFFICIENCY_SECTIONS == api_power_efficiency.SECTIONS
 
 
-def test_admin_section_wait_mirrors_the_product_server_bounds(
+def test_admin_section_bounds_mirror_the_product_server_bounds(
   monkeypatch,
 ) -> None:
-  """The harness runs without Django, so it mirrors the product constants
-  that bound each slow Admin Monitor section; they must stay equal."""
+  """The harness runs without Django, so ``policy`` mirrors the product
+  constants that bound each slow Admin Monitor section; they must stay
+  equal. A telemetry-health scan runs its aggregate host batches and then
+  its sentinel run host batches, each statement under the same timeout."""
+  assert policy.TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS == th.STATEMENT_TIMEOUT_MS
   assert (
-    browser_checks.TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS
-    == th.STATEMENT_TIMEOUT_MS
+    2 * math.ceil(th.HOST_SAMPLE_LIMIT / th.HOST_BATCH_SIZE)
+    == policy.TELEMETRY_HEALTH_STATEMENTS
   )
-  assert (
-    math.ceil(th.HOST_SAMPLE_LIMIT / th.HOST_BATCH_SIZE)
-    == browser_checks.TELEMETRY_HEALTH_BATCHES
-  )
-  assert (
-    browser_checks.DATA_QUALITY_STATEMENT_TIMEOUT_MS == dq.STATEMENT_TIMEOUT_MS
-  )
+  assert policy.DATA_QUALITY_STATEMENT_TIMEOUT_MS == dq.STATEMENT_TIMEOUT_MS
   queries = []
   monkeypatch.setattr(dq.connection, "vendor", "postgresql")
   monkeypatch.setattr(dq, "_query", lambda sql, params: queries.append(sql))
   monkeypatch.setattr(dq, "cache", SimpleNamespace(set=lambda *a, **k: None))
   dq.compute_data_quality(force_refresh=True)
-  assert len(queries) == browser_checks.DATA_QUALITY_QUERIES
+  assert len(queries) == policy.DATA_QUALITY_QUERIES
   monkeypatch.setattr(
     machine_api.cfg, "get_db_statement_timeout_ms", lambda: 10**9
   )
   assert (
     machine_api._get_admin_host_stats_statement_timeout_ms()
-    == browser_checks.ADMIN_HOST_STATS_TIMEOUT_MAX_MS
+    == policy.ADMIN_HOST_STATS_TIMEOUT_MAX_MS
   )
-  margin = browser_checks.SECTION_SETTLE_MARGIN_MS
   assert {
-    "host-time": browser_checks.ADMIN_HOST_STATS_TIMEOUT_MAX_MS + margin,
-    "telemetry-health": browser_checks.TELEMETRY_HEALTH_BATCHES
-    * th.STATEMENT_TIMEOUT_MS
+    "hosts": policy.ADMIN_HOST_STATS_TIMEOUT_MAX_MS,
+    "telemetry_health": policy.TELEMETRY_HEALTH_STATEMENTS
+    * th.STATEMENT_TIMEOUT_MS,
+    "data_quality": len(queries) * dq.STATEMENT_TIMEOUT_MS,
+  } == policy.ADMIN_SECTION_SERVER_BOUND_MS
+  margin = policy.SECTION_SETTLE_MARGIN_MS
+  assert {
+    "host-time": policy.ADMIN_SECTION_SERVER_BOUND_MS["hosts"] + margin,
+    "telemetry-health": (
+      policy.ADMIN_SECTION_SERVER_BOUND_MS["telemetry_health"] + margin
+    ),
+    "data-quality": policy.ADMIN_SECTION_SERVER_BOUND_MS["data_quality"]
     + margin,
-    "data-quality": len(queries) * dq.STATEMENT_TIMEOUT_MS + margin,
   } == browser_checks.ADMIN_SECTION_WAIT_MS
-  assert set(browser_checks.ADMIN_SECTION_WAIT_MS) <= set(
-    browser_checks.ADMIN_SECTIONS
-  )
+
+
+def test_admin_section_api_names_match_the_spa_panels() -> None:
+  """Every Admin Monitor section maps to a ``section`` an
+  ``AdminMonitor.tsx`` panel requests, and every requested one is mapped."""
+  tsx = (
+    CHECKOUT_ROOT / "hpcperfstats/site/frontend/src/views/AdminMonitor.tsx"
+  ).read_text(encoding="utf-8")
+  requested = re.findall(r'^\s+section: "(\w+)",$', tsx, re.MULTILINE)
+  api = browser_checks.ADMIN_SECTION_API
+  assert list(api) == list(browser_checks.ADMIN_SECTIONS)
+  assert sorted(api.values()) == sorted(requested)
 
 
 def test_fault_layer_import_reads_no_django_settings() -> None:

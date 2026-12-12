@@ -1,6 +1,6 @@
 {
   "record_only": true,
-  "hang_timeout_s": 60,
+  "hang_timeout_s": 105,
   "default": {"warn_ms": 2000, "fail_ms": 10000},
   "routes": {
     "api/session/": {"warn_ms": 500, "fail_ms": 3000},

@@ -60,7 +60,8 @@ logger = logging.getLogger(__name__)
 # Lookback for post-deploy "is the monitor emitting numbers?" checks.
 WINDOW_HOURS = 12
 
-# Bound each batch; host-scoped scans should finish well under this.
+# Bound each statement (aggregate batches and the sentinel run read);
+# host-scoped scans should finish well under this.
 STATEMENT_TIMEOUT_MS = 45_000
 
 # Caps response size only (does not reduce aggregate scan cost).
@@ -820,7 +821,9 @@ def _fetch_sentinel_run_shares(
 
   Reads only ``host_sentinel_summary`` (runs overlapping the window, host
   batches on its ``(host, start_time, end_time)`` index): share = union of
-  run time inside the window / window time. No ``host_data`` scan.
+  run time inside the window / window time. No ``host_data`` scan. The
+  batches share one transaction under ``STATEMENT_TIMEOUT_MS``, like the
+  aggregate scan.
 
   Args:
     fqdns (Sequence[str]): Sampled hosts.
@@ -843,13 +846,19 @@ def _fetch_sentinel_run_shares(
   batch = HOST_BATCH_SIZE
   spans: dict[tuple[str, str, str, int], list[tuple[float, float]]] = {}
   hosts = list(fqdns)
-  for i in range(0, len(hosts), batch):
-    rows = host_sentinel_summary.objects.filter(
-      host__in=hosts[i : i + batch], end_time__gte=start, start_time__lte=now
-    ).values_list("host", "type", "event", "code", "start_time", "end_time")
-    for host, typ, event, code, t0, t1 in rows:
-      span = (max(lo, t0.timestamp()), min(hi, t1.timestamp()))
-      spans.setdefault((host, typ, event, int(code)), []).append(span)
+  if not hosts:
+    return []
+  using = getattr(connection, "alias", None) or "default"
+  with transaction.atomic(using=using):
+    with connection.cursor() as cursor:
+      cursor.execute("SET LOCAL statement_timeout = %s", [STATEMENT_TIMEOUT_MS])
+    for i in range(0, len(hosts), batch):
+      rows = host_sentinel_summary.objects.filter(
+        host__in=hosts[i : i + batch], end_time__gte=start, start_time__lte=now
+      ).values_list("host", "type", "event", "code", "start_time", "end_time")
+      for host, typ, event, code, t0, t1 in rows:
+        span = (max(lo, t0.timestamp()), min(hi, t1.timestamp()))
+        spans.setdefault((host, typ, event, int(code)), []).append(span)
   return [
     {
       "fqdn": host,

@@ -26,6 +26,7 @@ from hpcperfstats.tests.site_smoke_import import FakeAdapter, make_ctx
 # site_smoke resolves only after site_smoke_import put it on sys.path.
 from site_smoke import browser as smoke_browser
 from site_smoke.checks import a11y, browser as checks
+from site_smoke import policy as smoke_browser_policy
 from site_smoke.config import load_page_map
 from site_smoke.finding import HarnessError
 from site_smoke.samples import JobSample, Samples
@@ -1648,3 +1649,94 @@ def test_pub_older_card_stuck_in_view_times_out(tmp_path):
   ids, left = _grade_lazy_monthly(tmp_path, cards)
   assert ids == ["BROWSER-PLOT-TIMEOUT"]
   assert left >= 1
+
+
+ADMIN_PAGE_JS = """<script>
+document.querySelectorAll('[data-section-state] button').forEach((b) =>
+  b.addEventListener('click', () => {
+    const root = b.parentElement;
+    root.setAttribute('data-section-state', 'loading');
+    root.insertAdjacentHTML('beforeend', "<div role='status'>Loading</div>");
+    if (root.dataset.testid.includes('telemetry')) return;
+    setTimeout(() => {
+      root.querySelector('[role=status]').remove();
+      root.setAttribute('data-section-state', 'ready');
+    }, 100);
+  }));
+</script>"""
+
+
+def _grade_admin_monitor(tmp_path, monkeypatch, extra: str = ""):
+  """Run ``_admin_monitor`` on a page whose telemetry-health section never
+  loads (short bounds); return the findings."""
+  import functools
+
+  sections = "".join(
+    f"<div data-testid='admin-monitor-{s}-section'"
+    f" data-section-state='collapsed'><button>{s}</button></div>"
+    for s in checks.ADMIN_SECTIONS
+  )
+  body = (
+    "<!doctype html><html><body><main data-page-state='ready'>"
+    f"<h1>Admin Monitor</h1>{sections}{extra}</main>{ADMIN_PAGE_JS}"
+    "</body></html>"
+  )
+  monkeypatch.setattr(
+    checks, "ADMIN_SECTION_WAIT_MS", {"telemetry-health": 1500}
+  )
+  monkeypatch.setattr(smoke_browser, "SETTLE_TIMEOUT_MS", 3000)
+  ctx = make_ctx(tmp_path)
+  cache = smoke_browser_policy.admin_section_route("cache")
+  ctx.budgets["routes"][cache] = {"warn_ms": 1, "fail_ms": 2}
+  sess = smoke_browser.BrowserSession(ctx)
+  visit = checks.Visit(
+    view="adminMonitor", path="/machine/admin_monitor/", role="anon"
+  )
+  try:
+    with sess.open_page("anon", "admin") as rec:
+      rec.page.route(
+        "**/*",
+        lambda route: route.fulfill(
+          status=200, headers={"Content-Type": "text/html"}, body=body
+        ),
+      )
+      rec.goto(visit.path)
+      rec.settle = functools.partial(type(rec).settle, rec, 1500)
+      run = checks.VisitRun(ctx, rec, visit)
+      checks._admin_monitor(run)
+  finally:
+    sess.close()
+  return run.findings
+
+
+def test_stuck_admin_section_is_not_also_a_plot_timeout(tmp_path, monkeypatch):
+  """Deploy 461ddfeb: a section still loading past its wait was reported by
+  BROWSER-ADMIN-SECTIONS and again as 'sections: plot still loading'; the
+  stuck section is reported once, and settled sections get their route
+  budget graded (the stuck one does not)."""
+  findings = _grade_admin_monitor(tmp_path, monkeypatch)
+  problems = [
+    (f.id, f.severity, f.message)
+    for f in findings
+    if f.severity != "info" or f.id.startswith("LOAD-")
+  ]
+  assert [p[:2] for p in problems] == [
+    ("BROWSER-ADMIN-SECTIONS", "warn"),
+    ("LOAD-BUDGET-ROUTE", "info"),
+  ]
+  assert problems[0][2].startswith(
+    "adminMonitor: admin-monitor-telemetry-health-section still loading after"
+  )
+  budget = next(f for f in findings if f.id == "LOAD-BUDGET-ROUTE")
+  assert budget.covers == [smoke_browser_policy.admin_section_route("cache")]
+
+
+def test_plot_loading_outside_a_stuck_section_is_still_a_plot_timeout(
+  tmp_path, monkeypatch
+):
+  """Skipping the stuck section does not hide a plot stuck elsewhere."""
+  findings = _grade_admin_monitor(
+    tmp_path, monkeypatch, "<div data-plot-state='loading'>plot</div>"
+  )
+  ids = [f.id for f in findings if f.severity == "warn"]
+  assert ids == ["BROWSER-PLOT-TIMEOUT", "BROWSER-ADMIN-SECTIONS"]

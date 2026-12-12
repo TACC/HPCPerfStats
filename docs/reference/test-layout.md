@@ -102,6 +102,7 @@ Modules under `hpcperfstats/tests/` are host unit tests with no Postgres unless 
 - `hpcperfstats/tests/test_codon_exclude_parity.py`: Codon dynamic exclusion; kernel, bridge and IPC cases run on the host venv; the three real-pyext cases need a bake from this tree in `HPCPERFSTATS_CODON_PYEXT_DIR` and the free-threaded 3.14t (the host `.venv` is not, so they skip there)
 - `hpcperfstats/tests/test_codon_parity_registry.py`: Lists every Codon/CPython twin implementation and its parity tests; fails on an unregistered Codon export, a NumPy reference without a twin, or a new direct CPython-parser call site
 - `hpcperfstats/tests/test_codon_canonical_parity.py`, `test_listend_codon_divert.py`: Kernel source vs `IncrementalStatsParser`: legacy CTL/CTR decode, the resume `start_idx` gate (rows, marks, stamps), the `%jobs` arm across file-session windows, `proc`/`host_proc` rows, listend samples
+- `hpcperfstats/tests/test_sentinel_parse_delta.py`, `test_codon_feed_delta_collapse_arc.py`: value sentinels through parse, delta, collapse and arc (CPython twin, then the same corpora against the Codon kernel source): bridge limit, chain breaks, restart headers, the `host_cpu_hw` build override, and ROTATED_OUT (-14) bridged outside the limit, at most `G - 1` in a row, broken by a job id change and bridged per row before the channel and CPU sums (`-k rotated_out`)
 - `hpcperfstats/tests/test_codon_shared_runtime_in_process.py`: both baked kernels loaded in one free-threaded process, in either order, map one `libcodonrt.so` and one `libomp.so` from `/opt/hpcperfstats/codon_runtime` and stay correct under 16 concurrent threads (image only: `tests/run_dev_container_pytest.sh --ft`)
 
 To run the real-pyext parity cases against a bake from this tree:
@@ -235,7 +236,7 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_routes.py`: Coverage gate, route snapshot drift, `DEPLOY-IMAGE`, smoke settings
 - `test_site_smoke_page_map.py`: `page_map.json` views equal the SPA routers (`machine-route-params.ts` plus the pub views)
 - `test_site_smoke_frontend_contract.py`: Every selector, `data-*` attribute, h1 and placeholder the harness waits on exists in the SPA
-- `test_site_smoke_policy.py`: Tiers and caps, limiter, retry and `flaky`, budgets, record-only mode
+- `test_site_smoke_policy.py`: Tiers and caps, limiter, retry and `flaky`, budgets (per-section Admin Monitor route budgets, the `hang_timeout_s` read timeout), record-only mode
 - `test_site_smoke_report.py`: Report schema, exit codes with `n/a` and `skipped`, paste blocks, own-host refusal, 0700 report dir
 - `test_site_smoke_redaction.py`: No secret value survives into a written artifact
 - `test_site_smoke_stdin_frames.py`: Stdin frame parsing and the stdout protocol (minted key)
@@ -250,7 +251,7 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_sampler.py`: Seed determinism, ranges, page picks, empty data
 - `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers, including the `C15` Power Usage day bucket against the database
 - `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
-- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps
+- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps; the Admin Monitor section bounds in `policy.py` equal the product statement timeouts, and every section maps to the `section` its `AdminMonitor.tsx` panel requests
 - `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
 - `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, `C15` power day bucket, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
 - `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)

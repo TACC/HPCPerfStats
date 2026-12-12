@@ -43,7 +43,10 @@ Attributes:
     section to ``[state, pending]``; pending while it is loading or still
     collapsed with an enabled trigger.
   SECTION_POLL_MS (int): Poll interval of ``expand_sections``.
-  SETTLE_JS (str): Page function that is true once nothing is loading.
+  SETTLE_JS (str): Page function that is true once nothing is loading
+    outside the skipped ``data-section-state`` sections.
+  FIRST_LIVE_JS (str): Index of the first element outside the skipped
+    sections, -1 when there is none.
   PENDING_SELECTOR (str): Loading plots and ``Loading ...`` status
     placeholders that ``settle`` scrolls to one at a time.
   ITEM_DONE_JS (str): Page function true once one pending element has
@@ -157,19 +160,22 @@ SECTIONS_JS = """() => Object.fromEntries(
   }))"""
 SECTION_POLL_MS = 250
 
-SETTLE_JS = """() => {
+SETTLE_JS = """(skip) => {
+  const live = (e) => !skip.includes(
+    e.closest('[data-section-state]')?.getAttribute('data-testid'));
   const main = document.querySelector('main') || document.body;
-  const busy = [...main.querySelectorAll('[role=status]')].some(
-    (e) => e.offsetParent !== null && /^Loading/.test(e.innerText.trim()));
-  return !busy
-    && !document.querySelector('[data-page-state=loading]')
-    && !document.querySelector('[data-section-state=loading]')
-    && !document.querySelector('[data-plot-state=loading]');
+  const busy = [...main.querySelectorAll('[role=status]')].some((e) => live(e)
+    && e.offsetParent !== null && /^Loading/.test(e.innerText.trim()));
+  return !busy && ![...document.querySelectorAll('[data-page-state=loading],'
+    + ' [data-section-state=loading], [data-plot-state=loading]')].some(live);
 }"""
 
 PENDING_SELECTOR = (
   "[data-plot-state=loading], main [role=status]:text-matches('^\\\\s*Loading')"
 )
+
+FIRST_LIVE_JS = """(els, skip) => els.findIndex((e) => !skip.includes(
+  e.closest('[data-section-state]')?.getAttribute('data-testid')))"""
 
 ITEM_DONE_JS = """(e) => !e.isConnected || (
   e.hasAttribute('data-plot-state')
@@ -955,17 +961,22 @@ class PageRecorder:
       self.settle()
     return classify_ready(raw, done, self.elapsed_ms())
 
-  def settle(self, timeout_ms: int = SETTLE_TIMEOUT_MS) -> bool:
+  def settle(
+    self, timeout_ms: int = SETTLE_TIMEOUT_MS, skip: Iterable[str] = ()
+  ) -> bool:
     """Wait until no loading status, page, section or plot state remains.
 
     Lazy cards and Bokeh embeds deferred until visible stay ``loading`` off
     screen, so the first pending item (``PENDING_SELECTOR``) is scrolled
     into view and waited on, then the next, up to ``REVEAL_ITEMS_MAX``
     items: every card of a long lazy list is loaded and graded, and an item
-    that stays loading in view ends the walk.
+    that stays loading in view ends the walk. Items inside the ``skip``
+    sections are neither waited on nor counted.
 
     Args:
       timeout_ms (int): Upper bound per item and for the final wait.
+      skip (Iterable[str]): ``data-testid`` of sections already reported as
+        stuck.
 
     Returns:
       bool: False when something was still loading at the timeout.
@@ -974,19 +985,21 @@ class PageRecorder:
       >>> rec.settle()  # doctest: +SKIP
       True
     """
+    skip = list(skip)
     pending = self.page.locator(PENDING_SELECTOR)
     for _ in range(REVEAL_ITEMS_MAX):
-      if not pending.count():
+      index = pending.evaluate_all(FIRST_LIVE_JS, skip)
+      if index < 0:
         break
       try:
-        item = pending.first.element_handle(timeout=1_000)
-      except Exception:  # replaced between the count and the lookup
+        item = pending.nth(index).element_handle(timeout=1_000)
+      except Exception:  # replaced between the index and the lookup
         continue
       with contextlib.suppress(Exception):
         item.scroll_into_view_if_needed(timeout=5_000)
       if wait_js(self.page, ITEM_DONE_JS, item, timeout_ms) is None:
         return False
-    return wait_js(self.page, SETTLE_JS, None, timeout_ms) is not None
+    return wait_js(self.page, SETTLE_JS, skip, timeout_ms) is not None
 
   def observe(self) -> dict:
     """Return h1s, page and plot states, visible alerts and main text.
