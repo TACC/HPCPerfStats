@@ -252,13 +252,33 @@ SIGNATURES: tuple[Signature, ...] = (
     _BOOT,
   ),
   line(
+    "BROKER-WAIT",
+    "other",
+    "listend broker_wait ",
+    _BOOT,
+    example="listend broker_wait waited_s=30.2 attempts=31 suppressed_n=29"
+    " error_type=AMQPConnectionError error=Connection refused",
+  ),
+  *tokens(
+    "BROKER-WAIT", ("waited_s", "attempts", "suppressed_n", "error_type"), _BOOT
+  ),
+  line(
+    "BROKER-READY",
+    "other",
+    "listend broker_ready ",
+    _BOOT,
+    example="listend broker_ready waited_s=84.9 attempts=86",
+  ),
+  *tokens("BROKER-READY", ("waited_s", "attempts"), _BOOT),
+  line(
     "CONNECT-ERROR",
     "error",
     "Error establishing RabbitMQ connection",
     _ERRORS,
-    example="Error establishing RabbitMQ connection: x error_type=AMQPError",
+    example="Error establishing RabbitMQ connection: x error_type=AMQPError"
+    " suppressed_n=15",
   ),
-  *tokens("CONNECT-ERROR", ("error_type",), _ERRORS),
+  *tokens("CONNECT-ERROR", ("error_type", "suppressed_n"), _ERRORS),
   line(
     "CONSUME-ERROR",
     "error",

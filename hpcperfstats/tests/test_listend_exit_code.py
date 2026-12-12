@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from pika.exceptions import AMQPConnectionError
 
 import hpcperfstats.listend as listend
 from hpcperfstats.dbload.lib import (
@@ -64,6 +65,7 @@ def harness(monkeypatch, tmp_path):
     lambda index: SimpleNamespace(index=index, attach_monotonic=None),
   )
   m(listend, "_valkey_boot_probe", lambda: "ok")
+  m(listend, "_amqp_broker_probe", lambda: None)
   m(listend, "_listend_qos_prefetch_count", lambda: 32)
   m(listend, "_amqp_consumer_main", _consumer)
   previous = signal.getsignal(signal.SIGTERM)
@@ -299,3 +301,115 @@ def test_pool_start_failures_log_action_required_and_error_type(harness):
     "ACTION_REQUIRED kind=archive_pool_start_failed Failed to start listend "
     "archive pool: [Errno 13] denied error_type=PermissionError"
   ) in logs
+
+
+class _RefusingBroker:
+  """Fake broker that refuses connections until ``refuse_s`` has passed."""
+
+  def __init__(self, refuse_s):
+    self.start = time.monotonic()
+    self.refuse_s = refuse_s
+    self.attempts = 0
+    self.accepted_at = None
+
+  def probe(self):
+    self.attempts += 1
+    if time.monotonic() - self.start < self.refuse_s:
+      return AMQPConnectionError("Connection refused")
+    if self.accepted_at is None:
+      self.accepted_at = time.monotonic()
+    return None
+
+
+def _staggered_consumer(started):
+  def _consume(session):
+    started.append(time.monotonic())
+    time.sleep(listend._AMQP_CONSUME_STAGGER_SECONDS * session.index)
+    session.attach_monotonic = time.monotonic()
+    listend._idle_monitor_stop_event.wait(5)
+
+  return _consume
+
+
+@pytest.mark.usefixtures("boot_cfg")
+def test_no_consumer_or_boot_ready_until_broker_accepts(harness, monkeypatch):
+  """hpcperfstats03 T0: consumers raced a broker that was still starting."""
+  _calls, logs, hooks = harness
+  n = 4
+  broker = _RefusingBroker(refuse_s=0.6)
+  started: list[float] = []
+  m = monkeypatch.setattr
+  m(listend.cfg, "get_listend_amqp_consumer_count", lambda: n)
+  m(listend, "BROKER_PROBE_INTERVAL_S", 0.02)
+  m(listend, "_AMQP_CONSUME_STAGGER_SECONDS", 0.05)
+  m(listend, "BOOT_READY_WAIT_S", 0.3)
+  m(listend, "_amqp_broker_probe", broker.probe)
+  m(listend, "_amqp_consumer_main", _staggered_consumer(started))
+  lines = _run_until_boot_ready(logs, hooks)
+  assert broker.accepted_at is not None and broker.attempts > 1
+  assert len(started) == n
+  assert min(started) >= broker.accepted_at
+  ready = [i for i, m in enumerate(logs) if m.startswith("listend broker_")]
+  boot = logs.index(lines[0])
+  assert logs[ready[-1]].startswith("listend broker_ready ")
+  assert ready[-1] < boot
+  assert len(lines) == 1 and f" consuming={n}/{n} " in lines[0]
+
+
+def test_broker_wait_line_is_rate_limited(harness, monkeypatch):
+  _calls, logs, _hooks = harness
+  broker = _RefusingBroker(refuse_s=0.4)
+  monkeypatch.setattr(listend, "BROKER_PROBE_INTERVAL_S", 0.01)
+  monkeypatch.setattr(listend, "BROKER_WAIT_LOG_INTERVAL_S", 60.0)
+  monkeypatch.setattr(listend, "_amqp_broker_probe", broker.probe)
+  assert listend._wait_for_amqp_broker() is True
+  waits = [m for m in logs if m.startswith("listend broker_wait ")]
+  ready = [m for m in logs if m.startswith("listend broker_ready ")]
+  assert broker.attempts > 5
+  assert len(waits) == 1
+  assert "attempts=1 suppressed_n=0 error_type=AMQPConnectionError" in waits[0]
+  assert len(ready) == 1 and f"attempts={broker.attempts}" in ready[0]
+
+
+def test_sigterm_during_broker_wait_exits_143_without_consumers(
+  harness, monkeypatch
+):
+  calls, logs, _hooks = harness
+  broker = _RefusingBroker(refuse_s=60.0)
+  monkeypatch.setattr(listend, "BROKER_PROBE_INTERVAL_S", 0.02)
+  monkeypatch.setattr(listend, "_amqp_broker_probe", broker.probe)
+  threading.Timer(0.2, _sigterm_self).start()
+  assert _run_main_until_consumer_sigterm() == 143
+  assert "consume" not in calls
+  assert not _boot_ready_lines(logs)
+  assert [c for c in calls if c in TEARDOWN] == TEARDOWN
+
+
+def test_log_throttle_counts_held_lines(monkeypatch):
+  now = [100.0]
+  monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
+  throttle = listend._LogThrottle(30.0)
+  assert [throttle.take() for _ in range(16)] == [0] + [None] * 15
+  now[0] += 30.0
+  assert throttle.take() == 15
+  assert throttle.take() is None
+
+
+def test_connect_error_line_is_rate_limited_across_consumers(monkeypatch):
+  """272 connect-error lines in 85 s: 16 consumers retrying every 5 s."""
+  logs: list[str] = []
+  now = [100.0]
+  monkeypatch.setattr(listend, "log_print", lambda msg, **_k: logs.append(msg))
+  monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(
+    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
+  )
+  exc = AMQPConnectionError("Connection refused")
+  kinds = {listend._log_amqp_outer_loop_error(exc) for _ in range(16)}
+  assert kinds == {"connection"}
+  assert len(logs) == 1 and logs[0].endswith(" suppressed_n=0")
+  now[0] += listend.AMQP_CONNECT_ERROR_LOG_INTERVAL_S
+  listend._log_amqp_outer_loop_error(exc)
+  assert len(logs) == 2
+  assert logs[1].startswith("Error establishing RabbitMQ connection: ")
+  assert logs[1].endswith(" suppressed_n=15")

@@ -873,3 +873,57 @@ def test_context_reads_capture_from_the_tier_dir(tmp_path: Path):
   c = K.context_for(tmp_path)("t0", [], None, BASE, BASE + 1)
   assert c.rabbitmq["status"] == "missing"
   assert os.fspath(c.tier_dir) == os.fspath(tmp_path)
+
+
+def _broker_wait(sec: float, waited: float, attempts: int) -> str:
+  return ln(
+    sec,
+    f"listend broker_wait waited_s={waited} attempts={attempts}"
+    f" suppressed_n={max(0, attempts - 1)}"
+    " error_type=AMQPConnectionError error=Connection refused",
+  )
+
+
+def test_boot_ready_window_starts_at_broker_ready():
+  """hpcperfstats03 T0: the broker accepted 85 s after listend started."""
+  lines = [census(60), _broker_wait(0, 0.0, 1), _broker_wait(30, 30.0, 31)]
+  lines += [ln(85, "listend broker_ready waited_s=85.0 attempts=86")]
+  (f,) = K.check_boot_ready(ctx(sorted(lines), end=150.0))
+  assert f.severity == "skipped" and TOO_EARLY_TAG in f.tags
+  assert "after broker_ready" in f.message
+  lines.append(ln(95, BOOT_OK))
+  (f,) = K.check_boot_ready(ctx(sorted(lines), end=150.0))
+  assert f.severity == "info"
+  assert "broker accepted after 85.0s" in f.message
+
+
+def test_boot_ready_missing_while_broker_refuses_fails_with_reason():
+  lines = [census(60), census(120)]
+  lines += [_broker_wait(30 * i, 30.0 * i, 30 * i + 1) for i in range(5)]
+  (f,) = K.check_boot_ready(ctx(sorted(lines), end=150.0))
+  assert f.severity == "fail"
+  assert "broker still refused connections (5 broker_wait lines" in f.message
+  assert "error_type=AMQPConnectionError" in f.message
+
+
+def test_rate_limited_connect_errors_count_their_suppressed_lines():
+  lines = [
+    ln(10, "Error establishing RabbitMQ connection: x error_type=E"),
+    ln(
+      40,
+      "Error establishing RabbitMQ connection: x error_type=E suppressed_n=15",
+    ),
+    ln(50, BOOT_OK.replace("consuming=16/16", "consuming=9/16")),
+  ]
+  (f,) = K.check_boot_ready(ctx(lines))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 17
+  (f,) = K.check_amqp_errors(ctx(lines))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 17
+
+
+def test_broker_wait_lines_do_not_fail_amqp_errors():
+  lines = [_broker_wait(30 * i, 30.0 * i, 30 * i + 1) for i in range(3)]
+  lines += [ln(85, "listend broker_ready waited_s=85.0 attempts=86")]
+  lines += [ln(95, BOOT_OK)]
+  (f,) = K.check_amqp_errors(ctx(lines))
+  assert f.severity == "info" and f.actual["broker_wait_lines"] == 3

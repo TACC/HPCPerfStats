@@ -184,29 +184,44 @@ def test_should_use_amqp_exponential_reconnect_backoff_peer_reset():
   )
 
 
-def test_apply_amqp_reconnect_backoff_grows(monkeypatch):
+def test_apply_amqp_reconnect_backoff_grows():
   import hpcperfstats.listend as listend
 
-  listend._amqp_reconnect_backoff_seconds = 5
-  assert listend._apply_amqp_reconnect_backoff() == 10
-  assert listend._amqp_reconnect_backoff_seconds == 10
-  assert listend._apply_amqp_reconnect_backoff() == 20
+  session = listend._AmqpConsumeSession(0)
+  assert listend._apply_amqp_reconnect_backoff(session) == 10
+  assert session.reconnect_backoff_s == 10
+  assert listend._apply_amqp_reconnect_backoff(session) == 20
+
+
+def test_reconnect_backoff_is_per_consumer_session(monkeypatch):
+  """One consumer's 541 storm must not grow or reset a sibling's backoff."""
+  import hpcperfstats.listend as listend
+
+  a, b = listend._AmqpConsumeSession(0), listend._AmqpConsumeSession(1)
+  for _ in range(3):
+    listend._apply_amqp_reconnect_backoff(a)
+  assert (a.reconnect_backoff_s, b.reconnect_backoff_s) == (40, 5)
+  assert listend._apply_amqp_reconnect_backoff(b) == 10
+  assert a.reconnect_backoff_s == 40
+  b.attach_monotonic = 1000.0
+  monkeypatch.setattr(listend.time, "monotonic", lambda: 1031.0)
+  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume(b)
+  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume(a)
+  assert (a.reconnect_backoff_s, b.reconnect_backoff_s) == (40, 5)
 
 
 def test_maybe_reset_backoff_after_stable_consume(monkeypatch):
   import hpcperfstats.listend as listend
 
-  listend._amqp_reconnect_backoff_seconds = 40
-  listend._consume_attach_monotonic = 1000.0
-  monkeypatch.setattr(listend.time, "monotonic", lambda: 1031.0)
-  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume()
-  assert listend._amqp_reconnect_backoff_seconds == 5
-
-  listend._amqp_reconnect_backoff_seconds = 40
-  listend._consume_attach_monotonic = 1000.0
+  session = listend._AmqpConsumeSession(0)
+  session.reconnect_backoff_s = 40
+  session.attach_monotonic = 1000.0
   monkeypatch.setattr(listend.time, "monotonic", lambda: 1010.0)
-  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume()
-  assert listend._amqp_reconnect_backoff_seconds == 40
+  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
+  assert session.reconnect_backoff_s == 40
+  monkeypatch.setattr(listend.time, "monotonic", lambda: 1031.0)
+  listend._maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
+  assert session.reconnect_backoff_s == 5
 
 
 def test_request_amqp_full_reconnect_closes_channel_then_connection(
@@ -261,6 +276,9 @@ def test_classify_amqp_outer_error_logs_establishing_for_tcp(monkeypatch):
 
   logs = []
   monkeypatch.setattr(listend, "log_print", lambda m: logs.append(m))
+  monkeypatch.setattr(
+    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
+  )
   kind = listend._log_amqp_outer_loop_error(Exception("Connection refused"))
   assert kind == "connection"
   assert any("Error establishing RabbitMQ connection" in m for m in logs)

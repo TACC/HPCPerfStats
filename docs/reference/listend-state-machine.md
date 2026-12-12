@@ -15,7 +15,7 @@ Code:
 
 | Step        | What happens                                                                                                           | Thread role                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Boot        | single-instance flock, last-exit record, archive pool and live DB pool start, AMQP consumers start                     | `main`                              |
+| Boot        | single-instance flock, last-exit record, archive pool and live DB pool start, broker wait, AMQP consumers start        | `main`                              |
 | Connect     | each consumer opens its connection, declares or attaches its quorum queue and starts consuming                         | `amqp-consumer-N`                   |
 | Receive     | a delivery is peeked for its host and enqueued to the archive worker that owns the host                                | `amqp-consumer-N`                   |
 | Archive     | the payload is appended to the host's `current` file; duplicate samples are skipped; a `$` line rotates the file       | `archive-N`                         |
@@ -32,6 +32,11 @@ Each family logs `listend thread_start role=<family>` once per process, at its f
 
 `LISTEND_LAST_EXIT` keeps `{archive_dir}/.listend_last_exit.json` behind a sidecar flock: `running` at boot, `stopping` when shutdown starts, `exited` with the code and reason at the end.
 A second process that exits on `listend is already running` never holds the flock and writes nothing.
+
+Before it starts any AMQP consumer, `main` waits for the broker: it opens and closes one connection every `BROKER_PROBE_INTERVAL_S` until the broker accepts.
+The wait has no deadline, because listend has nothing to do without the broker; SIGTERM ends it within one probe and exits 143 with no consumer started.
+While the broker refuses, listend logs `listend broker_wait waited_s= attempts= suppressed_n= error_type= error=` at most once per `BROKER_WAIT_LOG_INTERVAL_S` (`suppressed_n=` counts the refused attempts not logged); when it accepts, one `listend broker_ready waited_s= attempts=` line.
+The `BOOT_READY_WAIT_S` window for `boot_ready` starts after `broker_ready`, so the per-consumer start stagger runs against an accepting broker.
 
 Exit codes:
 
@@ -54,7 +59,8 @@ The next boot classifies the record it found as `previous_exit=`:
 
 All lines carry the `[listend:<role>]` prefix.
 
-- `listend boot_ready pid= process_id= build= abi= gil= queue= consumers= consuming=k/n prefetch= archive_threads= db_ingest=on|off db_workers= backpressure= valkey= previous_exit= exit_code= exit_reason= drain_s=` once per process, when every consumer is consuming or after `BOOT_READY_WAIT_S` with `consuming=` below `consumers=`.
+- `listend boot_ready pid= process_id= build= abi= gil= queue= consumers= consuming=k/n prefetch= archive_threads= db_ingest=on|off db_workers= backpressure= valkey= previous_exit= exit_code= exit_reason= drain_s=` once per process, when every consumer is consuming or `BOOT_READY_WAIT_S` after `broker_ready` with `consuming=` below `consumers=`.
+- `listend broker_wait waited_s= attempts= suppressed_n= error_type= error=` and `listend broker_ready waited_s= attempts=` around the boot broker wait ([section 2](#section-2-boot-and-exit)).
 - `listend thread_start role=<family>` once per role family per process.
 - `listend census` every `IDLE_CHECK_INTERVAL` (tokens in [section 4](#section-4-listend-census)); `listend census census_error=<Type>` when building the line raised.
 - `Messages consumed in the last 10 minutes: ...; messages waiting to be consumed: ...` every `MESSAGE_WINDOW_SECONDS`, with the archive and live DB suffix groups.
@@ -88,12 +94,13 @@ Error lines of those paths carry `error_type=<class>`.
 
 The deploy smoke (`tests/listend_smoke/`) grades these lines.
 A healthy listend logs none of the error lines.
+All consumers share one `Error establishing RabbitMQ connection` line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`; its `suppressed_n=` counts the failures not logged, and each consumer keeps its own reconnect backoff.
 
 | Line                                                                                          | Meaning                                                                                        |
 | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `Starting Connection`, `listend amqp consumer=<i> prefetch= frame_max= queue=`                | one consumer connects and binds; a second bind of the same consumer in one process is a rebind |
 | `Beginning Consume from queue:`                                                               | the consumer started consuming                                                                 |
-| `Error establishing RabbitMQ connection` (`error_type=`)                                      | a consumer could not connect and retries                                                       |
+| `Error establishing RabbitMQ connection` (`error_type=`, `suppressed_n=`)                     | consumers could not connect; one line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`                  |
 | `Error while consuming from RabbitMQ:`                                                        | the consume loop raised and the consumer reconnects                                            |
 | `AMQP quorum consume-setup timeout (541):`, `AMQP peer reset / stream lost`                   | the broker failed consume setup or the stream; the consumer reconnects                         |
 | `AMQP reconnect requested (channel/connection dead):`                                         | a dead channel or connection was found; the consumer reconnects                                |
@@ -118,7 +125,7 @@ A check that cannot read its input is `skipped`, never a pass; a T0 that ends be
 
 | Check                             | Tiers  | Fails (or warns) on                                                                                                                                                                                                                                                                                                |
 | --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LISTEND-BOOT-READY`              | T0     | `boot_ready` with `consuming=` below `consumers=`, or no `boot_ready` `BOOT_READY_FAIL_S` after the first listend line                                                                                                                                                                                             |
+| `LISTEND-BOOT-READY`              | T0     | `boot_ready` with `consuming=` below `consumers=`, or no `boot_ready` `BOOT_READY_FAIL_S` after `broker_ready` (the first listend line without one; the fail names the `broker_wait` lines when the broker still refuses)                                                                                          |
 | `LISTEND-ONE-INSTANCE`            | all    | two or more `listend is already running` lines (warn: one)                                                                                                                                                                                                                                                         |
 | `LISTEND-PREVIOUS-EXIT`           | T0     | the process before the deploy `crashed` or exited 1 (warn: `drain_killed` or another code)                                                                                                                                                                                                                         |
 | `LISTEND-LAST-EXIT-RECORD`        | all    | the last-exit record missing, invalid, or not `running` for the live pid                                                                                                                                                                                                                                           |
@@ -151,7 +158,7 @@ A check that cannot read its input is `skipped`, never a pass; a T0 that ends be
 | `LISTEND-CENSUS-TOTALS`           | all    | a `*_total` falls between census lines with no `boot_ready` between them                                                                                                                                                                                                                                           |
 | `LISTEND-QUEUE-PROBE`             | all    | more than half the 600 s lines say `waiting to be consumed: n/a` (warn: any, or a probe failure line)                                                                                                                                                                                                              |
 | `LISTEND-RECONNECT-RISING`        | all    | `reconnect_total` rose at each of the last `RECONNECT_RISING_N` census lines                                                                                                                                                                                                                                       |
-| `LISTEND-AMQP-ERRORS`             | all    | an `Error establishing RabbitMQ connection` not before a full `boot_ready` (info: `boot_connect_errors`), or consume, 541 and peer-reset lines above `CONSUME_ERRORS_FAIL_PER_H` (warn: fewer)                                                                                                                     |
+| `LISTEND-AMQP-ERRORS`             | all    | an `Error establishing RabbitMQ connection` not before a full `boot_ready` (counted with `suppressed_n=`; info: `boot_connect_errors`, `broker_wait_lines`), or consume, 541 and peer-reset lines above `CONSUME_ERRORS_FAIL_PER_H` (warn: fewer)                                                                  |
 | `LISTEND-REBIND`                  | all    | rebinds above one round of the consumer count (warn: fewer)                                                                                                                                                                                                                                                        |
 | `LISTEND-WATCHER`                 | all    | a watcher ERROR band line, a watcher gap above `WATCHER_GAP_FAIL_S`, or no watcher line in a long window (warn: `fetch_failed`)                                                                                                                                                                                    |
 | `LISTEND-COMPONENT-ERROR`         | all    | ERROR lines no other check grades, one per class (warn: WARN classes)                                                                                                                                                                                                                                              |

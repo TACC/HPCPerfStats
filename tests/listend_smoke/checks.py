@@ -550,13 +550,36 @@ def check_restarted(ctx: ListendContext) -> list[Finding]:
   ]
 
 
+def _connect_error_count(records: list[Record]) -> int:
+  """Return the connect errors that ``CONNECT-ERROR`` lines stand for.
+
+  listend logs one such line per ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S`` and
+  counts the rest as ``suppressed_n=`` on the next one.
+
+  Args:
+    records (list[Record]): ``CONNECT-ERROR`` records.
+
+  Returns:
+    int: Lines plus their ``suppressed_n=`` (0 on an older image).
+
+  Examples:
+    >>> _connect_error_count([])
+    0
+  """
+  return sum(1 + int(num(r.tokens.get("suppressed_n")) or 0) for r in records)
+
+
 def check_boot_ready(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-BOOT-READY``: boot_ready logged with every consumer consuming.
 
+  listend starts its consumers only after ``listend broker_ready`` and
+  times ``BOOT_READY_WAIT_S`` from there, so the boot window starts at the
+  newest ``broker_ready`` (the first listend line on an image without it).
   A partial ``consuming=`` fails together with the boot window's
   ``Error establishing RabbitMQ connection`` count (one calibration site
   booted with 448 such errors and consumers 140 s late). No boot_ready
-  ``BOOT_READY_FAIL_S`` after the process's first line fails.
+  ``BOOT_READY_FAIL_S`` after that start fails; while ``listend
+  broker_wait`` lines show the broker still refusing, the fail says so.
 
   Args:
     ctx (ListendContext): Tier inputs.
@@ -570,35 +593,42 @@ def check_boot_ready(ctx: ListendContext) -> list[Finding]:
   """
   cid = "LISTEND-BOOT-READY"
   boot = ctx.boot_record
+  ready = ctx.with_sig("BROKER-READY")
   if boot is not None:
-    if ctx.records:
-      after = ts(boot) - ts(ctx.records[0])
+    start = [r for r in ready if r.ts <= boot.ts][-1:] or ctx.records[:1]
+    if start:
+      after = ts(boot) - ts(start[0])
       ctx.margin(cid, "BOOT_READY_FAIL_S", after, C.BOOT_READY_FAIL_S)
     have, _, want = (boot.tokens.get("consuming") or "").partition("/")
     errors = [r for r in ctx.with_sig("CONNECT-ERROR") if r.ts <= boot.ts]
+    n_errors = _connect_error_count(errors)
     if have != want or not have:
       return [
         finding(
           cid,
           "fail",
           f"boot_ready with consuming={have}/{want} after"
-          f" {C.BOOT_READY_WAIT_S:g}s; {len(errors)} 'Error establishing"
-          " RabbitMQ connection' lines before it",
+          f" {C.BOOT_READY_WAIT_S:g}s; {n_errors} 'Error establishing"
+          " RabbitMQ connection' errors before it",
           expected=f"consuming={want}/{want}",
-          actual={"consuming": f"{have}/{want}", "connect_errors": len(errors)},
+          actual={"consuming": f"{have}/{want}", "connect_errors": n_errors},
           evidence=[*errors[:3], boot],
         )
       ]
+    waited = start[0].tokens.get("waited_s") if start and ready else None
     return [
       finding(
-        cid, "info", f"boot_ready consuming={have}/{want}", evidence=[boot]
+        cid,
+        "info",
+        f"boot_ready consuming={have}/{want}"
+        + (f"; broker accepted after {waited}s" if waited else ""),
+        evidence=[*start[:1], boot] if waited else [boot],
       )
     ]
   if ctx.early:
     return [finding(cid, "skipped", ctx.early, tags=[TOO_EARLY_TAG])]
   if not ctx.records:
     return [finding(cid, "skipped", "no listend line in the window")]
-  first = ts(ctx.records[0])
   if not ctx.census and not ctx.of_kind("thread_start"):
     return [
       finding(
@@ -608,23 +638,32 @@ def check_boot_ready(ctx: ListendContext) -> list[Finding]:
         " boot telemetry, or boot is not in the capture)",
       )
     ]
-  waited = ctx.end - first
+  start = ready[-1] if ready else ctx.records[0]
+  since = "broker_ready" if ready else "the first listend line"
+  waits = [r for r in ctx.with_sig("BROKER-WAIT") if r.ts >= start.ts]
+  waited = ctx.end - ts(start)
   ctx.margin(cid, "BOOT_READY_FAIL_S", waited, C.BOOT_READY_FAIL_S)
   if waited >= C.BOOT_READY_FAIL_S:
+    why = (
+      f"; the broker still refused connections ({len(waits)} broker_wait"
+      f" lines, last error_type={waits[-1].tokens.get('error_type')})"
+      if waits
+      else ""
+    )
     return [
       finding(
         cid,
         "fail",
-        f"no boot_ready {waited:.0f}s after the first listend line",
+        f"no boot_ready {waited:.0f}s after {since}{why}",
         expected=f"boot_ready within {C.BOOT_READY_FAIL_S:g}s",
-        evidence=ctx.records[:1],
+        evidence=[start, *waits[-1:]],
       )
     ]
   return [
     finding(
       cid,
       "skipped",
-      f"no boot_ready yet, {waited:.0f}s after the first listend line",
+      f"no boot_ready yet, {waited:.0f}s after {since}",
       tags=[TOO_EARLY_TAG],
     )
   ]
@@ -2251,6 +2290,9 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   accepting, then ``boot_ready consuming=16/16``: that boot race is
   reported as ``boot_connect_errors`` and does not fail; a partial
   ``consuming=`` is ``LISTEND-BOOT-READY``'s fail and keeps failing here.
+  The wait for the broker before any consumer starts logs ``listend
+  broker_wait`` (``broker_wait_lines``, never a fail here); connect-error
+  counts add each line's ``suppressed_n=``.
 
   Args:
     ctx (ListendContext): Tier inputs.
@@ -2278,14 +2320,16 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
     *ctx.with_sig("PEER-RESET"),
   ]
   rate = len(consume) / _hours(ctx)
+  n_connect, n_race = map(_connect_error_count, (connect, boot_race))
   actual = {
-    "connect_errors": len(connect),
-    "boot_connect_errors": len(boot_race),
+    "connect_errors": n_connect,
+    "boot_connect_errors": n_race,
+    "broker_wait_lines": len(ctx.with_sig("BROKER-WAIT")),
     "consume_errors": len(consume),
     "consume_per_h": round(rate, 2),
   }
   msg = (
-    f"{len(connect)} 'Error establishing RabbitMQ connection', {len(consume)}"
+    f"{n_connect} 'Error establishing RabbitMQ connection', {len(consume)}"
     f" consume/541/peer-reset lines ({rate:.1f}/h)"
   )
   ctx.margin(
@@ -2309,13 +2353,15 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
       finding(
         cid,
         "info",
-        f"{len(boot_race)} 'Error establishing RabbitMQ connection' before"
+        f"{n_race} 'Error establishing RabbitMQ connection' before"
         f" boot_ready consuming={have}/{want} (boot race), none after",
         actual=actual,
         evidence=[*boot_race[:3], boot],
       )
     ]
-  return [finding(cid, "info", "no AMQP connect or consume errors")]
+  return [
+    finding(cid, "info", "no AMQP connect or consume errors", actual=actual)
+  ]
 
 
 def check_rebind(ctx: ListendContext) -> list[Finding]:

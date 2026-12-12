@@ -23,10 +23,6 @@ Attributes:
     BlockingConnection rebuild by the outer reconnect loop.
   _amqp_connection_generation: Consume-session id; stale ack/nack callbacks
     no-op after ``set_amqp_connection`` so leftover tags cannot 406.
-  _amqp_reconnect_backoff_seconds: Outer-loop reconnect sleep after 541 or
-    connection failure; reset after a stable consume.
-  _consume_attach_monotonic: Monotonic start of the current (N=1) consume
-    session.
   _amqp_connection: Current BlockingConnection for threadsafe ack/nack.
   _amqp_channel: Current consume channel (ack/nack via connection callbacks).
   _archive_queues: Host-affine threading.Queue list for archive workers.
@@ -80,9 +76,16 @@ Attributes:
     thread_start role=`` once per process (``daemon_telemetry.role_family``
     maps ``archive-3`` to ``archive-N``); ``listend-db-N`` and
     ``ingest-write-pool`` start only when live DB ingest is on.
-  BOOT_READY_WAIT_S: Longest wait for every consumer to start consuming
-    before ``boot_ready`` logs anyway; above the 541 reconnect backoff cap
-    and below the deploy smoke's 120 s boot stall limit.
+  BOOT_READY_WAIT_S: Longest wait, counted from ``broker_ready``, for
+    every consumer to start consuming before ``boot_ready`` logs anyway;
+    above the 541 reconnect backoff cap and below the deploy smoke's boot
+    stall limit.
+  BROKER_PROBE_INTERVAL_S: Sleep between boot broker probes.
+  BROKER_WAIT_LOG_INTERVAL_S: At most one ``listend broker_wait`` line per
+    this many seconds.
+  AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
+    RabbitMQ connection`` line per this many seconds across all consumers.
+  _amqp_connect_error_log: Process-wide ``_LogThrottle`` of that line.
   _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
     ``listend census`` line (each logs as ``<name>_total``).
   _DUP_EVENT_TOTALS: ``_listend_dup_stats`` key -> lifetime total it also
@@ -334,6 +337,129 @@ def _listend_exit_code(
 
 
 BOOT_READY_WAIT_S = 90.0
+BROKER_PROBE_INTERVAL_S = 1.0
+BROKER_WAIT_LOG_INTERVAL_S = 30.0
+AMQP_CONNECT_ERROR_LOG_INTERVAL_S = 30.0
+
+
+class _LogThrottle:
+  """Let one log line through per interval and count the ones held back.
+
+  ``take`` holds a lock because the AMQP consumer threads share one throttle.
+
+  Attributes:
+    interval_s: Shortest gap between two lines that go through.
+    last_monotonic: When the last line went through, or None.
+    suppressed: Lines held back since then.
+    lock: Guard for ``last_monotonic`` and ``suppressed``.
+  """
+
+  def __init__(self, interval_s: float) -> None:
+    """
+    Store an empty throttle; its first ``take`` goes through.
+
+    Args:
+      interval_s (float): Shortest gap between two lines that go through.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _LogThrottle(30.0).suppressed
+      0
+    """
+    self.interval_s = float(interval_s)
+    self.last_monotonic: float | None = None
+    self.suppressed = 0
+    self.lock = Lock()
+
+  def take(self) -> int | None:
+    """
+    Decide whether the caller logs its line now.
+
+    Returns:
+      int | None: Lines held back since the last one that went through
+      (the caller logs it as ``suppressed_n=``), or None when this line is
+      held back too.
+
+    Examples:
+      >>> t = _LogThrottle(60.0)
+      >>> t.take(), t.take(), t.suppressed
+      (0, None, 1)
+    """
+    now = time.monotonic()
+    with self.lock:
+      last = self.last_monotonic
+      if last is not None and now - last < self.interval_s:
+        self.suppressed += 1
+        return None
+      held, self.suppressed, self.last_monotonic = self.suppressed, 0, now
+      return held
+
+
+_amqp_connect_error_log = _LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+
+
+def _amqp_broker_probe() -> BaseException | None:
+  """
+  Open and close one AMQP connection to the configured broker.
+
+  Each attempt is bounded by pika's connect timeouts.
+
+  Returns:
+    BaseException | None: None when the broker accepted the connection,
+    else the exception the attempt raised.
+
+  Examples:
+    >>> _amqp_broker_probe() is None  # doctest: +SKIP
+    True
+  """
+  try:
+    pika.BlockingConnection(
+      listend_amqp_connection_parameters(cfg.get_rmq_server())
+    ).close()
+  except Exception as exc:
+    return exc
+  return None
+
+
+def _wait_for_amqp_broker() -> bool:
+  """
+  Probe the broker until it accepts a connection or shutdown starts.
+
+  listend has nothing to do without the broker, so the wait has no
+  wall-clock deadline and reports progress. While refused it logs
+  ``listend broker_wait`` at most once per ``BROKER_WAIT_LOG_INTERVAL_S``
+  (``suppressed_n=`` counts the attempts not logged); on accept it logs one
+  ``listend broker_ready`` line. SIGTERM ends the wait within one probe.
+
+  Returns:
+    bool: True when the broker accepted, False when shutdown began first.
+
+  Examples:
+    >>> _wait_for_amqp_broker()  # doctest: +SKIP
+    True
+  """
+  started = time.monotonic()
+  throttle = _LogThrottle(BROKER_WAIT_LOG_INTERVAL_S)
+  attempts = 0
+  while True:
+    attempts += 1
+    exc = _amqp_broker_probe()
+    waited = f"waited_s={time.monotonic() - started:.1f} attempts={attempts}"
+    if exc is None:
+      log_print(f"listend broker_ready {waited}", flush=True)
+      return True
+    held = throttle.take()
+    if held is not None:
+      log_print(
+        f"listend broker_wait {waited} suppressed_n={held}"
+        f" error_type={type(exc).__name__}"
+        f" error={_format_amqp_consume_error(exc)[:200]}",
+        flush=True,
+      )
+    if _idle_monitor_stop_event.wait(BROKER_PROBE_INTERVAL_S):
+      return False
 
 
 def _valkey_boot_probe() -> str:
@@ -433,6 +559,8 @@ class _AmqpConsumeSession:
     reconnect_requested: True when this consumer should rebuild.
     io_thread_ident: ``ident`` of the consume I/O thread, or None.
     attach_monotonic: When the current consume session started, or None.
+    reconnect_backoff_s: This consumer's outer-loop reconnect sleep after
+      a 541 or connection failure; reset after a stable consume.
   """
 
   def __init__(self, index: int) -> None:
@@ -456,6 +584,7 @@ class _AmqpConsumeSession:
     self.reconnect_requested = False
     self.io_thread_ident: int | None = None
     self.attach_monotonic: float | None = None
+    self.reconnect_backoff_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
 
   def bind(self, connection: Any, channel: Any) -> None:
     """
@@ -547,8 +676,6 @@ class _RotationRecord(NamedTuple):
 _recent_host_valkey_client = None
 _db_backpressure_pause = False
 _amqp_reconnect_requested = False
-_amqp_reconnect_backoff_seconds = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
-_consume_attach_monotonic: float | None = None
 _amqp_connection: Any = None
 _amqp_channel: Any = None
 _amqp_connection_generation = 0
@@ -1781,51 +1908,57 @@ def _get_rmq_queue_depth_for_monitor() -> int | str:
 
 
 def _maybe_reset_amqp_reconnect_backoff_after_stable_consume(
-  session: _AmqpConsumeSession | None = None,
+  session: _AmqpConsumeSession,
 ) -> None:
   """
-  Reset reconnect backoff after a stable consume session (>=30s).
+  Reset this consumer's reconnect backoff after a stable consume.
+
+  Stable means attached for ``AMQP_RECONNECT_STABLE_CONSUME_SECONDS``.
 
   Backoff must not reset on ``Beginning Consume`` alone; only after the
   consumer has been attached long enough to indicate broker health.
 
   Args:
-    session (_AmqpConsumeSession | None): Per-consumer session whose
-      attach time should be used, or ``None`` for the process-global
-      attach stamp.
+    session (_AmqpConsumeSession): Consumer whose attach time and backoff
+      are used.
 
   Returns:
     None
 
   Examples:
-    >>> _maybe_reset_amqp_reconnect_backoff_after_stable_consume()
+    >>> s = _AmqpConsumeSession(0)
+    >>> s.reconnect_backoff_s = 40
+    >>> _maybe_reset_amqp_reconnect_backoff_after_stable_consume(s)
+    >>> s.reconnect_backoff_s
+    40
   """
-  global _amqp_reconnect_backoff_seconds
-  attach = (
-    session.attach_monotonic
-    if session is not None
-    else _consume_attach_monotonic
-  )
-  if attach is None:
-    return
-  if time.monotonic() - attach >= AMQP_RECONNECT_STABLE_CONSUME_SECONDS:
-    _amqp_reconnect_backoff_seconds = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
+  attach = session.attach_monotonic
+  if (
+    attach is not None
+    and time.monotonic() - attach >= AMQP_RECONNECT_STABLE_CONSUME_SECONDS
+  ):
+    session.reconnect_backoff_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
 
 
-def _apply_amqp_reconnect_backoff() -> int:
+def _apply_amqp_reconnect_backoff(session: _AmqpConsumeSession) -> int:
   """
-  Grow outer-loop reconnect sleep and return the new value.
+  Grow this consumer's outer-loop reconnect sleep and return the new value.
+
+  Args:
+    session (_AmqpConsumeSession): Consumer whose backoff grows; other
+      consumers keep theirs.
 
   Returns:
     int: Next reconnect sleep in seconds.
 
   Examples:
-    >>> _apply_amqp_reconnect_backoff()  # doctest: +SKIP
+    >>> _apply_amqp_reconnect_backoff(_AmqpConsumeSession(0))
+    10
   """
-  global _amqp_reconnect_backoff_seconds
-  nxt = next_amqp_reconnect_backoff_seconds(_amqp_reconnect_backoff_seconds)
-  _amqp_reconnect_backoff_seconds = nxt
-  return nxt
+  session.reconnect_backoff_s = next_amqp_reconnect_backoff_seconds(
+    session.reconnect_backoff_s
+  )
+  return session.reconnect_backoff_s
 
 
 def _close_amqp_channel_and_connection_gracefully(
@@ -1933,6 +2066,11 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   """
   Log an outer reconnect-loop failure; return a coarse error kind.
 
+  ``Error establishing RabbitMQ connection`` goes through the process-wide
+  ``_amqp_connect_error_log`` throttle, so N consumers retrying against a
+  down broker log one line per ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S`` with
+  ``suppressed_n=``.
+
   Args:
     exc (BaseException): Exception from connect, declare, or consume setup.
 
@@ -1953,13 +2091,16 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   rejected = isinstance(exc, QuorumQueuePreconditionError) or (
     is_amqp_not_found_error(exc)
   )
-  log_print(
-    _error_line(
-      "Error establishing RabbitMQ connection",
-      exc,
-      "queue_declare_rejected" if rejected else None,
+  held = _amqp_connect_error_log.take()
+  if held is not None:
+    log_print(
+      _error_line(
+        "Error establishing RabbitMQ connection",
+        exc,
+        "queue_declare_rejected" if rejected else None,
+      )
+      + f" suppressed_n={held}"
     )
-  )
   return "connection"
 
 
@@ -3627,7 +3768,6 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
   """
   global _amqp_applied_prefetch
   global _amqp_reconnect_requested
-  global _consume_attach_monotonic
   set_thread_role(
     f"amqp-consumer-{int(session.index)}", script_name=LISTEND_SCRIPT
   )
@@ -3687,8 +3827,6 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
           log_print("Beginning Consume from queue: " + queue_name)
           consume_start_logged = True
           session.attach_monotonic = time.monotonic()
-          if int(_amqp_consumer_count) <= 1:
-            _consume_attach_monotonic = session.attach_monotonic
         try:
           channel.start_consuming()
         except KeyboardInterrupt, SystemExit:
@@ -3699,7 +3837,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
           if DEBUG:
             log_print(f"RabbitMQ stream lost while consuming: {e}")
           _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-          reconnect_sleep_s = _apply_amqp_reconnect_backoff()
+          reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
           break
         except AttributeError as e:
           msg = str(e)
@@ -3709,7 +3847,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
                 f"RabbitMQ connection poller torn down during consume: {e}"
               )
             _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-            reconnect_sleep_s = _apply_amqp_reconnect_backoff()
+            reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
           else:
             log_print(
               f"Error while consuming from RabbitMQ: {_format_amqp_consume_error(e)}"
@@ -3722,7 +3860,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
             elif is_amqp_peer_reset_reconnect_error(e):
               log_print(f"AMQP peer reset / stream lost during consume: {e}")
             _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-            reconnect_sleep_s = _apply_amqp_reconnect_backoff()
+            reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
           else:
             log_print(
               f"Error while consuming from RabbitMQ: {_format_amqp_consume_error(e)}"
@@ -3733,7 +3871,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
         if session.reconnect_requested:
           session.reconnect_requested = False
           _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-          reconnect_sleep_s = _apply_amqp_reconnect_backoff()
+          reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
         else:
           _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
         break
@@ -3747,7 +3885,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
         "quorum_consume_setup",
         "peer_reset",
       ) or should_use_amqp_exponential_reconnect_backoff(e):
-        reconnect_sleep_s = _apply_amqp_reconnect_backoff()
+        reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
       else:
         reconnect_sleep_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
     finally:
@@ -3755,7 +3893,6 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       if int(_amqp_consumer_count) <= 1:
         clear_amqp_connection()
         _amqp_reconnect_requested = False
-        _consume_attach_monotonic = None
       _close_amqp_channel_and_connection_gracefully(channel, connection)
       session.reconnect_requested = False
       session.attach_monotonic = None
@@ -3771,7 +3908,9 @@ def main() -> None:
   Once the single-instance flock is held, ``LISTEND_LAST_EXIT`` records
   ``running``, ``stopping`` when teardown starts after SIGTERM, and
   ``exited`` with the code and reason after teardown. A process that exits
-  on ``listend is already running`` writes no record.
+  on ``listend is already running`` writes no record. No consumer thread
+  starts before the broker accepts a connection (``_wait_for_amqp_broker``);
+  the ``BOOT_READY_WAIT_S`` window starts after that.
 
   Returns:
     None
@@ -3879,7 +4018,7 @@ def main() -> None:
             "archive_pool_start_failed",
           )
         )
-      if sigterm_received["value"]:
+      if sigterm_received["value"] or not _wait_for_amqp_broker():
         return
 
       n = max(1, int(cfg.get_listend_amqp_consumer_count()))

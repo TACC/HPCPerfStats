@@ -100,12 +100,15 @@ def test_archive_worker_failure_is_tagged_on_the_same_line(monkeypatch, lines):
     (Exception("Connection refused"), False),
   ],
 )
-def test_queue_declare_rejection_is_tagged(lines, exc, tagged):
+def test_queue_declare_rejection_is_tagged(lines, exc, tagged, monkeypatch):
+  monkeypatch.setattr(
+    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
+  )
   assert listend._log_amqp_outer_loop_error(exc) == "connection"
   (line,) = lines
   assert line.startswith(f"{TAG}queue_declare_rejected ") is tagged
   assert "Error establishing RabbitMQ connection: " in line
-  assert line.endswith(f"error_type={type(exc).__name__}")
+  assert line.endswith(f"error_type={type(exc).__name__} suppressed_n=0")
 
 
 def test_every_listend_kind_is_used_at_a_call_site():
