@@ -23,10 +23,6 @@ type JobMonitorGpuApiResponse = {
   username?: unknown;
 };
 
-type JobMonitorGpuBatchResponse = {
-  results?: JobMonitorGpuApiResponse[];
-};
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
@@ -59,7 +55,17 @@ async function fetchJobMonitorGpuPatchForUsername(
   }
 }
 
-/** Batch GPU rollup via ``usernames`` query param (one HTTP request). */
+/**
+ * Most usernames per batch request; keeps the GET URL well under nginx's
+ * default 8 KiB header buffer, past which nginx answers HTTP 414.
+ */
+export const JOB_MONITOR_GPU_USERNAMES_PER_REQUEST = 100;
+
+/**
+ * Batch GPU rollup via the ``usernames`` query param, one request per chunk of
+ * JOB_MONITOR_GPU_USERNAMES_PER_REQUEST names. Users of a failed chunk, or
+ * missing from its response, get the no-data patch.
+ */
 export async function fetchJobMonitorGpuPatches(
   rows: Array<{ username?: string }>,
   days: number | undefined,
@@ -74,42 +80,28 @@ export async function fetchJobMonitorGpuPatches(
     return new Map([[usernames[0], patch]]);
   }
 
-  try {
-    const batchRes = orvalResponseData(
-      await jobMonitorGpuRetrieve({
-        usernames: usernames.join(","),
-        days,
-      }),
-    );
-
-    if (
-      batchRes &&
-      typeof batchRes === "object" &&
-      "results" in batchRes &&
-      Array.isArray((batchRes as JobMonitorGpuBatchResponse).results)
-    ) {
-      const pairs = (batchRes as JobMonitorGpuBatchResponse).results!.map((row) => {
-        const username = String(row?.username || "");
-        return [username, gpuPatchFromResponse(row)] as const;
-      });
-      return new Map(pairs);
+  const patches = new Map<string, Record<string, unknown>>();
+  // Chunks run one at a time so a large user list never puts several rollup
+  // requests on the web workers at once.
+  for (let start = 0; start < usernames.length; start += JOB_MONITOR_GPU_USERNAMES_PER_REQUEST) {
+    const chunk = usernames.slice(start, start + JOB_MONITOR_GPU_USERNAMES_PER_REQUEST);
+    for (const username of chunk) patches.set(username, JOB_MONITOR_GPU_NO_DATA_ROW);
+    try {
+      const batchRes = orvalResponseData(
+        await jobMonitorGpuRetrieve({ usernames: chunk.join(","), days }),
+      );
+      // A one-name chunk gets the single-user object instead of ``results``.
+      const results =
+        isRecord(batchRes) && Array.isArray(batchRes.results) ? batchRes.results : [batchRes];
+      for (const row of results) {
+        const username = isRecord(row) ? String(row.username || "") : "";
+        if (patches.has(username)) patches.set(username, gpuPatchFromResponse(row));
+      }
+    } catch {
+      // No per-user retry: one request per user floods the API.
     }
-
-    if (isRecord(batchRes) && "username" in batchRes) {
-      const username = String((batchRes as JobMonitorGpuApiResponse).username || "");
-      return new Map([[username, gpuPatchFromResponse(batchRes)]]);
-    }
-  } catch {
-    // Fall through to per-user fetches on batch failure.
   }
-
-  const pairs = await Promise.all(
-    usernames.map(async (username) => {
-      const patch = await fetchJobMonitorGpuPatchForUsername(username, days);
-      return [username, patch] as const;
-    }),
-  );
-  return new Map(pairs);
+  return patches;
 }
 
 export function mergeJobMonitorGpuPatches(
