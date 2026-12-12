@@ -94,28 +94,29 @@ Error lines of those paths carry `error_type=<class>`.
 
 The deploy smoke (`tests/listend_smoke/`) grades these lines.
 A healthy listend logs none of the error lines.
-All consumers share one `Error establishing RabbitMQ connection` line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`; its `suppressed_n=` counts the failures not logged, and each consumer keeps its own reconnect backoff.
+All consumers share one `Starting Connection` line and one `Error establishing RabbitMQ connection` line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`; each line's `suppressed_n=` counts the attempts or failures not logged.
+Each consumer keeps its own reconnect backoff: a 541, a peer reset or handshake timeout, or any pika `AMQPConnectionError` (refused, closed by the broker) doubles its sleep from `AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS` up to `AMQP_RECONNECT_BACKOFF_CAP_SECONDS`, and the sleep resets once the consumer has consumed for `AMQP_RECONNECT_STABLE_CONSUME_SECONDS`.
 
-| Line                                                                                          | Meaning                                                                                        |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `Starting Connection`, `listend amqp consumer=<i> prefetch= frame_max= queue=`                | one consumer connects and binds; a second bind of the same consumer in one process is a rebind |
-| `Beginning Consume from queue:`                                                               | the consumer started consuming                                                                 |
-| `Error establishing RabbitMQ connection` (`error_type=`, `suppressed_n=`)                     | consumers could not connect; one line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`                  |
-| `Error while consuming from RabbitMQ:`                                                        | the consume loop raised and the consumer reconnects                                            |
-| `AMQP quorum consume-setup timeout (541):`, `AMQP peer reset / stream lost`                   | the broker failed consume setup or the stream; the consumer reconnects                         |
-| `AMQP reconnect requested (channel/connection dead):`                                         | a dead channel or connection was found; the consumer reconnects                                |
-| `Error processing message; leaving on server`                                                 | the archive write failed and the message was nacked                                            |
-| `unknown delivery tag`, `threadsafe basic_ack failed:`, `add_callback_threadsafe ack failed:` | an ack or nack did not reach the broker                                                        |
-| `Failed to nack message after processing error:`                                              | the nack after an archive error failed                                                         |
-| `Failed to get queue depth via management API:`                                               | the broker probe failed; the `MESSAGE_WINDOW_SECONDS` line says `waiting to be consumed: n/a`  |
-| `listend dup_samples skipped= ... stale_unarchived=`                                          | redelivered duplicate samples and stale items of the last window, logged only when non-zero    |
-| `ERROR: listend db ingest worker dead; respawning index=`                                     | a live DB worker thread died and was replaced                                                  |
-| `ERROR: listend db ingest submit failed host=`                                                | a payload could not be queued for the live DB pool                                             |
-| `listend db ingest queue_max_gb clipped`                                                      | the live DB queue budget was clipped at boot                                                   |
-| `WARN: estimated Django PG slot peak`                                                         | the boot Postgres slot estimate exceeds the server budget                                      |
-| `listend is already running`                                                                  | a second listend found the flock held and exited                                               |
-| `[rabbitmq-watcher] ... mem_used_gib=`                                                        | broker memory every `POLL_INTERVAL_S`; `[ERROR threshold_gib=N]` marks a crossed band          |
-| `[rabbitmq-watcher] fetch_failed reason=`                                                     | the watcher could not read broker memory                                                       |
+| Line                                                                                             | Meaning                                                                                       |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `Starting Connection` (`suppressed_n=`), `listend amqp consumer=<i> prefetch= frame_max= queue=` | a consumer connects and binds; a second bind of the same consumer in one process is a rebind  |
+| `Beginning Consume from queue:`                                                                  | the consumer started consuming                                                                |
+| `Error establishing RabbitMQ connection` (`error_type=`, `suppressed_n=`)                        | consumers could not connect; one line per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S`                 |
+| `Error while consuming from RabbitMQ:`                                                           | the consume loop raised and the consumer reconnects                                           |
+| `AMQP quorum consume-setup timeout (541):`, `AMQP peer reset / stream lost`                      | the broker failed consume setup or the stream; the consumer reconnects                        |
+| `AMQP reconnect requested (channel/connection dead):`                                            | a dead channel or connection was found; the consumer reconnects                               |
+| `Error processing message; leaving on server`                                                    | the archive write failed and the message was nacked                                           |
+| `unknown delivery tag`, `threadsafe basic_ack failed:`, `add_callback_threadsafe ack failed:`    | an ack or nack did not reach the broker                                                       |
+| `Failed to nack message after processing error:`                                                 | the nack after an archive error failed                                                        |
+| `Failed to get queue depth via management API:`                                                  | the broker probe failed; the `MESSAGE_WINDOW_SECONDS` line says `waiting to be consumed: n/a` |
+| `listend dup_samples skipped= ... stale_unarchived=`                                             | redelivered duplicate samples and stale items of the last window, logged only when non-zero   |
+| `ERROR: listend db ingest worker dead; respawning index=`                                        | a live DB worker thread died and was replaced                                                 |
+| `ERROR: listend db ingest submit failed host=`                                                   | a payload could not be queued for the live DB pool                                            |
+| `listend db ingest queue_max_gb clipped`                                                         | the live DB queue budget was clipped at boot                                                  |
+| `WARN: estimated Django PG slot peak`                                                            | the boot Postgres slot estimate exceeds the server budget                                     |
+| `listend is already running`                                                                     | a second listend found the flock held and exited                                              |
+| `[rabbitmq-watcher] ... mem_used_gib=`                                                           | broker memory every `POLL_INTERVAL_S`; `[ERROR threshold_gib=N]` marks a crossed band         |
+| `[rabbitmq-watcher] fetch_failed reason=`                                                        | the watcher could not read broker memory                                                      |
 
 ### Section 5.1 Deploy smoke checks
 

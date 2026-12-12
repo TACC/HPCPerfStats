@@ -235,7 +235,14 @@ SIGNATURES: tuple[Signature, ...] = (
     example="listend amqp consumer=3 prefetch=32 frame_max=131072 queue=q",
   ),
   *tokens("AMQP-CONSUMER", ("frame_max",), _STEPS),
-  line("STARTING-CONNECTION", "other", "Starting Connection", _STEPS),
+  line(
+    "STARTING-CONNECTION",
+    "other",
+    "Starting Connection",
+    _STEPS,
+    example="Starting Connection suppressed_n=15",
+  ),
+  *tokens("STARTING-CONNECTION", ("suppressed_n",), _STEPS),
   line(
     "BEGIN-CONSUME",
     "other",

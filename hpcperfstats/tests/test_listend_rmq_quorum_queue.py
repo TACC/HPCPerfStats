@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -242,9 +243,113 @@ def test_request_amqp_full_reconnect_closes_channel_then_connection(
   channel = MagicMock()
   conn = MagicMock()
   channel.connection = conn
-  listend._amqp_reconnect_requested = False
+  monkeypatch.setattr(listend, "_amqp_reconnect_requested", False)
   listend._request_amqp_full_reconnect(channel, "Channel is closed.")
   assert calls == [("close", True, channel, conn)]
+
+
+def test_reconnect_request_test_does_not_leak_into_consumer_pool_tests():
+  """The flag it sets made the next module's acks no-op (test order)."""
+  import subprocess
+  import sys
+  from pathlib import Path
+
+  here = Path(__file__).resolve()
+  out = subprocess.run(
+    [
+      sys.executable,
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider",
+      f"{here}::test_request_amqp_full_reconnect_closes_channel_then_connection",
+      f"{here.with_name('test_listend_amqp_consumer_pool.py')}"
+      "::test_n1_skips_reorder",
+    ],
+    cwd=here.parents[2],
+    capture_output=True,
+    text=True,
+    timeout=300,
+    check=False,
+  )
+  assert out.returncode == 0, out.stdout[-2000:]
+
+
+def _run_consumer_until_sleeps(monkeypatch, listend, connect, n_sleeps):
+  """Run one consumer thread body until it has slept ``n_sleeps`` times."""
+  logs: list[str] = []
+  sleeps: list[float] = []
+
+  def _sleep(seconds):
+    sleeps.append(seconds)
+    if len(sleeps) >= n_sleeps:
+      listend._idle_monitor_stop_event.set()
+
+  m = monkeypatch.setattr
+  m(listend, "log_print", lambda msg, **_k: logs.append(str(msg)))
+  m(listend, "set_thread_role", lambda *_a, **_k: None)
+  m(listend.cfg, "get_rmq_server", lambda: "rabbitmq")
+  m(listend.cfg, "get_rmq_queue", lambda: "stats")
+  m(listend.pika, "BlockingConnection", connect)
+  m(listend, "_amqp_connect_error_log", listend._LogThrottle(30.0))
+  m(listend, "_amqp_starting_connection_log", listend._LogThrottle(30.0))
+  m(listend, "_amqp_consumer_count", 2)
+  m(listend.time, "sleep", _sleep)
+  listend._idle_monitor_stop_event.clear()
+  # The consumer binds its session to thread-local state, so it gets a thread.
+  t = threading.Thread(
+    target=listend._amqp_consumer_main, args=(listend._AmqpConsumeSession(0),)
+  )
+  try:
+    t.start()
+    t.join(30)
+    assert not t.is_alive()
+  finally:
+    listend._idle_monitor_stop_event.set()
+    t.join(5)
+    listend._idle_monitor_stop_event.clear()
+  return logs, sleeps
+
+
+def test_refused_connections_back_off_and_log_once_per_window(monkeypatch):
+  """A broker down mid-run: 5 s retries were 16 lines per retry round."""
+  from pika.exceptions import AMQPConnectionError
+
+  import hpcperfstats.listend as listend
+
+  def _refuse(_parameters):
+    raise AMQPConnectionError("Connection refused")
+
+  logs, sleeps = _run_consumer_until_sleeps(monkeypatch, listend, _refuse, 5)
+  assert sleeps == [10, 20, 40, 60, 60]
+  starting = [m for m in logs if m.startswith("Starting Connection")]
+  errors = [m for m in logs if "Error establishing RabbitMQ" in m]
+  assert starting == ["Starting Connection suppressed_n=0"]
+  assert len(errors) == 1 and errors[0].endswith(" suppressed_n=0")
+
+
+def test_connection_closed_during_consume_backs_off(monkeypatch):
+  from pika.exceptions import ConnectionClosedByBroker
+
+  import hpcperfstats.listend as listend
+
+  channel = MagicMock()
+  channel.start_consuming.side_effect = ConnectionClosedByBroker(
+    320, "CONNECTION_FORCED"
+  )
+  connection = MagicMock(is_closed=False)
+  connection.channel.return_value = channel
+  m = monkeypatch.setattr
+  m(listend, "declare_durable_quorum_queue", lambda ch, _q: ch)
+  m(listend, "_get_rmq_queue_depth_for_monitor", lambda: 0)
+  m(listend, "_negotiated_amqp_frame_max", lambda *_a: 131072)
+  m(listend, "_listend_qos_prefetch_count", lambda: 32)
+  logs, sleeps = _run_consumer_until_sleeps(
+    monkeypatch, listend, lambda _p: connection, 3
+  )
+  assert sleeps == [10, 20, 40]
+  assert sum("Error while consuming from RabbitMQ: " in m for m in logs) == 3
 
 
 def test_classify_amqp_outer_error_logs_peer_reset(monkeypatch):
@@ -423,3 +528,15 @@ def test_drain_declares_quorum_queue(monkeypatch):
     durable=True,
     passive=True,
   )
+
+
+def test_every_amqp_connection_error_uses_exponential_backoff():
+  from pika.exceptions import AMQPConnectionError, ConnectionClosedByBroker
+
+  from hpcperfstats.lib.rmq_quorum_queue import (
+    should_use_amqp_exponential_reconnect_backoff as grows,
+  )
+
+  assert grows(AMQPConnectionError("Connection refused"))
+  assert grows(ConnectionClosedByBroker(320, "CONNECTION_FORCED"))
+  assert not grows(OSError("disk full"))

@@ -16,7 +16,8 @@ Attributes:
   LISTEND_AMQP_MAX_MESSAGE_BYTES: Client inbound body cap; equals the broker
     ``max_message_size`` in ``services-conf/rabbitmq_max_message_size.conf``
     so no message the broker accepts can kill a consumer.
-  AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS: First reconnect sleep after 541.
+  AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS: First reconnect sleep after a 541
+    or a connection failure.
   AMQP_RECONNECT_BACKOFF_CAP_SECONDS: Max exponential reconnect sleep.
   AMQP_RECONNECT_STABLE_CONSUME_SECONDS: Consume duration before backoff reset.
 """
@@ -26,7 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 import pika
-from pika.exceptions import StreamLostError
+from pika.exceptions import AMQPConnectionError, StreamLostError
 
 from hpcperfstats.dbload.lib.print_utils import log_print
 
@@ -350,7 +351,8 @@ def should_use_amqp_exponential_reconnect_backoff(exc: BaseException) -> bool:
   """
   Return True when listend should grow outer-loop reconnect sleep.
 
-  Combines quorum consume-setup (541) and peer-reset / handshake failures.
+  Combines quorum consume-setup (541), peer-reset / handshake failures and
+  every pika ``AMQPConnectionError`` (refused, closed by broker, ...).
 
   Args:
     exc (BaseException): Exception from connect, declare, or consume.
@@ -363,12 +365,18 @@ def should_use_amqp_exponential_reconnect_backoff(exc: BaseException) -> bool:
     ...   ConnectionResetError(104, "Connection reset by peer")
     ... )
     True
+    >>> should_use_amqp_exponential_reconnect_backoff(
+    ...   AMQPConnectionError("Connection refused")
+    ... )
+    True
     >>> should_use_amqp_exponential_reconnect_backoff(OSError("disk full"))
     False
   """
-  return is_quorum_consume_setup_error(
-    exc
-  ) or is_amqp_peer_reset_reconnect_error(exc)
+  return (
+    isinstance(exc, AMQPConnectionError)
+    or is_quorum_consume_setup_error(exc)
+    or is_amqp_peer_reset_reconnect_error(exc)
+  )
 
 
 def next_amqp_reconnect_backoff_seconds(current: int) -> int:

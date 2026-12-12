@@ -84,8 +84,13 @@ Attributes:
   BROKER_WAIT_LOG_INTERVAL_S: At most one ``listend broker_wait`` line per
     this many seconds.
   AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
-    RabbitMQ connection`` line per this many seconds across all consumers.
-  _amqp_connect_error_log: Process-wide ``_LogThrottle`` of that line.
+    RabbitMQ connection`` and one ``Starting Connection`` line per this many
+    seconds across all consumers.
+  _amqp_connect_error_log: Process-wide ``_LogThrottle`` of the connect
+    error line.
+  _amqp_starting_connection_log: Process-wide ``_LogThrottle`` of the
+    ``Starting Connection`` line; separate from the error throttle so a
+    reconnect attempt never hides the error line that follows it.
   _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
     ``listend census`` line (each logs as ``<name>_total``).
   _DUP_EVENT_TOTALS: ``_listend_dup_stats`` key -> lifetime total it also
@@ -398,6 +403,7 @@ class _LogThrottle:
 
 
 _amqp_connect_error_log = _LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+_amqp_starting_connection_log = _LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
 
 
 def _amqp_broker_probe() -> BaseException | None:
@@ -3775,7 +3781,9 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
   _amqp_tls.session = session
   connection = None
   while not _idle_monitor_stop_event.is_set():
-    log_print("Starting Connection")
+    held = _amqp_starting_connection_log.take()
+    if held is not None:
+      log_print(f"Starting Connection suppressed_n={held}")
     parameters = listend_amqp_connection_parameters(cfg.get_rmq_server())
     reconnect_sleep_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
     channel = None
@@ -3854,17 +3862,17 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
             )
           break
         except Exception as e:
-          if should_use_amqp_exponential_reconnect_backoff(e):
-            if is_quorum_consume_setup_error(e):
-              log_print(f"AMQP quorum consume-setup timeout (541): {e}")
-            elif is_amqp_peer_reset_reconnect_error(e):
-              log_print(f"AMQP peer reset / stream lost during consume: {e}")
-            _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-            reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
+          if is_quorum_consume_setup_error(e):
+            log_print(f"AMQP quorum consume-setup timeout (541): {e}")
+          elif is_amqp_peer_reset_reconnect_error(e):
+            log_print(f"AMQP peer reset / stream lost during consume: {e}")
           else:
             log_print(
               f"Error while consuming from RabbitMQ: {_format_amqp_consume_error(e)}"
             )
+          if should_use_amqp_exponential_reconnect_backoff(e):
+            _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
+            reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
           break
         if _db_backpressure_pause:
           continue
@@ -3879,15 +3887,10 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       log_print("Shutting down listend daemon on user request")
       break
     except Exception as e:
-      kind = _log_amqp_outer_loop_error(e)
+      _log_amqp_outer_loop_error(e)
       _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
-      if kind in (
-        "quorum_consume_setup",
-        "peer_reset",
-      ) or should_use_amqp_exponential_reconnect_backoff(e):
+      if should_use_amqp_exponential_reconnect_backoff(e):
         reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
-      else:
-        reconnect_sleep_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
     finally:
       session.bind(None, None)
       if int(_amqp_consumer_count) <= 1:
