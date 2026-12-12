@@ -3608,6 +3608,16 @@ def _apply_counter_deltas(stats_df: Any, carry: Any | None = None) -> Any:
     stats_df = stats_df.loc[~copy].reset_index(drop=True)
     gid = gid[~copy]
     values = values[~copy]
+  # A DCGM blank is missing telemetry: it opens no delta and no carry, on
+  # the plain, sentinel (re-reads the frame) and carry paths alike.
+  blank = (stats_df["type"] == "nvidia_gpu").to_numpy() | (
+    stats_df["type"].isin(_HOST_CPU_HW_TYPES).to_numpy()
+    & stats_df["event"].isin(_DCGM_CPU_POWER_SOCKET_GAUGE_EVENTS).to_numpy()
+  )
+  if blank.any():
+    blank[blank] = dcgm_blank_mask(values[blank])
+    values = np.where(blank, np.nan, values)
+    stats_df["value"] = values
   n = len(gid)
   is_first = np.ones(n, dtype=bool)
   is_first[1:] = gid[1:] != gid[:-1]

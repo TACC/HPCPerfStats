@@ -3,7 +3,8 @@
 GB200 tensor work reaches about 1.5e15 FLOP/s per GPU and the cumulative
 ``gpu_flops`` counter passes 2**47 within minutes, so a ``>= 2**47`` cutoff
 stored real samples as NULL. Both engines must drop exactly the DCGM blank
-family members (and their sums) and keep every other value.
+family members (and their sums) and keep every other value, and a blank
+reading opens no counter delta and no carry.
 """
 
 from __future__ import annotations
@@ -11,11 +12,15 @@ from __future__ import annotations
 import importlib.util
 import math
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
+import pandas as pd
+import pytest
 
 from hpcperfstats.lib import dcgm_blank
 from hpcperfstats.tests.test_codon_feed_delta_collapse_arc import (
+  _SENTINEL_HDR,
   _assert_rows_match,
   _codon_rows,
   _cpython_oracle_rows,
@@ -116,3 +121,144 @@ def test_gpu_values_above_2_47_survive_and_blanks_drop_both_engines() -> None:
     if dev == "0" and ev == "gpu_flops" and not math.isnan(d)
   ]
   assert deltas and np.allclose(deltas, 1.5e15)
+
+
+I64_TEXT = str(I64)
+B_TEXT = "140737488355328"
+_NV = "!nvidia_gpu gpu_flops,E,W=64,U=1"
+_CCM = "!host_cpu_hw dcgm_cpu_power_util_w,W=64,U=1"
+_COUNTER_COLS = [
+  "time",
+  "host",
+  "jid",
+  "type",
+  "dev",
+  "event",
+  "value",
+  "wid",
+  "mult",
+  "unit",
+]
+
+
+def _flush(schema: str, typ: str, samples, t0: int = 100) -> list[str]:
+  """``samples`` holds per-sample ``[(dev, value text), ...]`` lists.
+
+  Only the first flush (``t0`` 100) carries the ``$`` header: a header in a
+  later flush is a monitor restart, which breaks every counter chain.
+  """
+  lines = [schema, *(_SENTINEL_HDR if t0 == 100 else [])]
+  for i, devs in enumerate(samples):
+    lines.append(f"{t0 + 10 * i} J1 hostA")
+    lines += [f"{typ} {d} {v}" for d, v in devs]
+  return lines
+
+
+def _nv(values, t0: int = 100) -> list[str]:
+  return _flush(_NV, "nvidia_gpu", [[("0", v)] for v in values], t0)
+
+
+def _blank_delta_corpora() -> dict[str, list[list[str]]]:
+  """Flush sequences with DCGM blanks next to counters, sentinels, flushes."""
+  sockets = [
+    ("100", "200", "300"),
+    ("110", I64_TEXT, B_TEXT),
+    ("120", "220", "320"),
+  ]
+  return {
+    "int64_step_out": [_nv(["100", I64_TEXT, "300", "450"])],
+    "int64_at_flush_end": [_nv(["100", I64_TEXT]), _nv(["300", "400"], 200)],
+    "sentinel_then_blank": [_nv(["100", "200", "-3", I64_TEXT, "300", "400"])],
+    "blank_then_sentinel": [_nv(["100", I64_TEXT, "300", "-3", "400"])],
+    "sentinel_blank_flush_end": [
+      _nv(["100", "-3", I64_TEXT]),
+      _nv(["300", "400"], 200),
+    ],
+    "fp64_step_out": [_nv(["100", B_TEXT, "300", "350"])],
+    "dcgm_cpu_power_socket_blank": [
+      _flush(
+        _CCM,
+        "host_cpu_hw",
+        [list(zip(("0", "1", "2"), s, strict=True)) for s in sockets],
+      )
+    ],
+  }
+
+
+def _carry_counters(raw: dict) -> dict[str, list[float]]:
+  """Counter carry entries keyed like Codon (``\\0``-joined), reserved
+  keys left out."""
+  out: dict[str, list[float]] = {}
+  for key, val in raw.items():
+    if isinstance(key, tuple):
+      key = "\0".join(str(k or "") for k in key)
+    if not key.startswith("\0"):
+      out[key] = [float(v) for v in val]
+  return out
+
+
+def _cpython_blank_run(flushes):
+  from hpcperfstats.dbload.lib import sync_timedb_parsing as stp
+
+  carry = stp.DeltaCarryState()
+  parser = stp.IncrementalStatsParser(0, delta_carry=carry)
+  rows: dict[tuple, tuple] = {}
+  with mock.patch.object(
+    stp, "_sentinel_bridge_max_missed_samples", return_value=3
+  ):
+    for lines in flushes:
+      parser.feed_lines(list(lines))
+      df = pd.DataFrame(
+        stp.stats_payload_to_records(parser.take_stats_columns()),
+        columns=_COUNTER_COLS,
+      )
+      out = stp.compute_deltas_and_arc_chunk(df, carry=carry)
+      for _, r in out.iterrows():
+        key = (r["host"], r["type"], str(r["dev"] or ""), r["event"])
+        rows[(*key, float(r["time"]))] = (
+          float(r["value"]),
+          float(r["delta"]),
+          float(r["arc"]),
+        )
+  return rows, _carry_counters(carry.raw)
+
+
+def _codon_blank_run(mod, flushes):
+  carry_raw: dict = {"\0cfg\0bridge_max": [3.0]}
+  carry_arc: dict = {}
+  rows: dict[tuple, tuple] = {}
+  for lines in flushes:
+    cols, _p, carry_raw, carry_arc, _m, _n = mod.feed_delta_collapse_arc(
+      list(lines), carry_raw, carry_arc
+    )
+    times, hosts, _j, types, devs, events, _u, values, deltas, arcs = cols
+    for i in range(len(times)):
+      key = (hosts[i], types[i], devs[i], events[i], times[i])
+      rows[key] = (values[i], deltas[i], arcs[i])
+  return rows, _carry_counters(carry_raw)
+
+
+def _same_or_both_nan(a: float, b: float) -> bool:
+  return (math.isnan(a) and math.isnan(b)) or math.isclose(a, b, rel_tol=1e-9)
+
+
+@pytest.mark.parametrize("name", sorted(_blank_delta_corpora()))
+def test_counter_delta_blank_parity(name: str) -> None:
+  mod = _load_feed_collapse()
+  flushes = _blank_delta_corpora()[name]
+  want, want_carry = _cpython_blank_run(flushes)
+  got, got_carry = _codon_blank_run(mod, flushes)
+  _assert_rows_match(got, want)
+  assert set(got_carry) == set(want_carry)
+  for key, wc in want_carry.items():
+    gc = got_carry[key]
+    assert len(gc) == len(wc), (key, gc, wc)
+    assert all(_same_or_both_nan(g, w) for g, w in zip(gc, wc, strict=True)), (
+      key,
+      gc,
+      wc,
+    )
+  stored = [d for _v, d, _a in want.values() if not math.isnan(d)]
+  assert all(abs(d) < 1e12 for d in stored), (name, stored)
+  arcs = [a for _v, _d, a in want.values() if not math.isnan(a)]
+  assert all(abs(a) < 1e12 for a in arcs), (name, arcs)

@@ -486,6 +486,45 @@ def test_pyext_sentinel_corpora_match_source(pyext: Any) -> None:
     )
 
 
+def test_pyext_counter_delta_blank_corpora_match_source(pyext: Any) -> None:
+  """The baked delta step opens no delta and no carry from a DCGM blank,
+  across flushes and next to value sentinels, like the kernel source."""
+  from hpcperfstats.tests.test_codon_dcgm_blank_parity import (
+    _blank_delta_corpora,
+    _carry_counters,
+    _codon_blank_run,
+    _same_or_both_nan,
+  )
+  from hpcperfstats.tests.test_codon_feed_delta_collapse_arc import (
+    _assert_rows_match,
+  )
+
+  mod = _load_feed_collapse()
+  for name, flushes in _blank_delta_corpora().items():
+    want, want_carry = _codon_blank_run(mod, flushes)
+    got = _pyext_sentinel_rows(pyext, flushes)
+    assert got, name
+    _assert_rows_match(
+      {
+        k: tuple(float("nan") if x is None else x for x in v)
+        for k, v in got.items()
+      },
+      want,
+    )
+    carry_raw: dict = {"\0cfg\0bridge_max": [3.0]}
+    for lines in flushes:
+      carry_raw = pyext.parse_stats_lines_codon(
+        list(lines), 0, carry_raw=carry_raw, carry_arc={}
+      )["carry_raw"]
+    got_carry = _carry_counters(carry_raw)
+    assert set(got_carry) == set(want_carry), name
+    for key, wc in want_carry.items():
+      gc = got_carry[key]
+      assert len(gc) == len(wc), (name, key)
+      same = map(_same_or_both_nan, gc, wc, strict=True)
+      assert all(same), (name, key, gc, wc)
+
+
 def test_pyext_matches_cpython_whole_file_path(pyext: Any) -> None:
   """The baked line batch and the CPython contents path (Codon off) give the
   same rows when ``$`` restarts or ``$build`` decide the deltas."""

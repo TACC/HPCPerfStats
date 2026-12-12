@@ -41,7 +41,7 @@ JOB_STAMP_DEV_SEP = "\x1f"
 # ``sync_timedb_parsing``; locked by ``test_sentinel_codon_literals``.
 # Every code not listed here (static NOT_PRESENT, DISABLED, transient
 # PMU_CONTENDED and the rest) breaks the counter chain.
-SENTINEL_BRIDGEABLE_CODES = [-1.0, -3.0, -7.0, -8.0, -9.0]
+SENTINEL_BRIDGEABLE_CODES = [-1.0, -3.0, -7.0, -8.0, -9.0, -14.0]
 SENTINEL_BRIDGE_MAX_DEFAULT = 3
 CARRY_BUILD_KEY = "\0build\0"
 CARRY_RESTART_KEY = "\0restart\0"
@@ -1542,6 +1542,12 @@ def apply_counter_deltas_cols(
           if len(carried) > 5:
             broken = carried[5] > 0.0
     v = float(v_arr[j])
+    # A DCGM blank is missing telemetry: it opens no delta and no carry.
+    if (
+      out_type[j] == "nvidia_gpu"
+      or _collapse_kind(out_type[j], out_event[j]) == _KIND_CCM_POWER
+    ) and _is_dcgm_blank(v):
+      v = nan
     t = out_time[j]
     delta = nan
     bdt = nan

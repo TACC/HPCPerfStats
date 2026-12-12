@@ -74,10 +74,12 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     ),
   ),
   ParityFeature(
-    "counter deltas (wrap, mult, carry, resent copies)",
+    "counter deltas (wrap, mult, carry, resent copies, DCGM blanks)",
     f"{_P}:_apply_counter_deltas",
     ("apply_counter_deltas_cols",),
     (
+      f"{_T}/test_codon_dcgm_blank_parity.py::test_counter_delta_blank_parity",
+      f"{_T}/test_codon_canonical_parity.py::test_pyext_counter_delta_blank_corpora_match_source",
       f"{_T}/test_codon_feed_delta_collapse_arc.py::test_apply_counter_deltas_cols_wrap_and_carry_continuity",
       f"{_T}/test_duplicate_sample_collapse_parity.py::test_resent_sample_codon_matches_cpython",
       f"{_T}/test_duplicate_sample_collapse_parity.py::test_distinct_readings_at_one_key_are_not_dropped",
@@ -110,6 +112,7 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     ("apply_counter_deltas_cols", "_sentinel_breaks", "_restart_in_gap"),
     (
       f"{_T}/test_codon_feed_delta_collapse_arc.py::test_sentinel_corpora_codon_matches_cpython",
+      f"{_T}/test_codon_dcgm_blank_parity.py::test_counter_delta_blank_parity",
     ),
   ),
   ParityFeature(

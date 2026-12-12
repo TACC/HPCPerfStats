@@ -79,9 +79,11 @@ Any parse that resumes at a mid-file line index must accumulate schema/state fro
 
 `_apply_counter_deltas` carry assignment stores unscaled `value - prev`. Wrap (`wid`) and `* mult` run once on the full delta column. Carry deltas are unscaled until that single wrap + `* mult`. Scaling inside the carry loop double-applies `mult` (legacy `U=64B` MBW/CAS) on chunked ingest and listend.
 
-## DCGM blanks in cluster-mean
+## DCGM blanks
 
 `_cluster_mean_sum_sorted` must nan-out DCGM blanks (`nan_out_dcgm_numeric_blanks`) before the finite filter. A `2**47` blank is missing telemetry, not a ~1.4e14 W cluster.
+
+Rows that can carry DCGM blanks (`nvidia_gpu`, and `host_cpu_hw` / `cpu_counter_metrics` rows with a DCGM CPU power gauge event) have blank values set to NaN before the counter delta in both engines: `_apply_counter_deltas` writes NaN into the frame's `value` right after the resend dedupe (the plain, `_sentinel_deltas` and carry paths all read it), and `apply_counter_deltas_cols` reads `v` as NaN. No delta, bridged delta or carry comes from a blank. Regression: `test_sync_timedb_parsing_dcgm_blank.py`, `test_codon_dcgm_blank_parity.py::test_counter_delta_blank_parity`.
 
 ## Payload parsed row counts
 
