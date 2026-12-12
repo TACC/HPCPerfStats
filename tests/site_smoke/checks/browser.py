@@ -56,6 +56,22 @@ Attributes:
   ADMIN_SECTIONS (tuple[str, ...]): Admin Monitor section ids; each root is
     ``admin-monitor-<id>-section`` with ``data-section-state``.
   ADMIN_H8_SECTION (str): Section added by H8; missing means not deployed.
+  TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS (int): Mirror of
+    ``admin_monitor_telemetry_health.STATEMENT_TIMEOUT_MS`` (per batch).
+  TELEMETRY_HEALTH_BATCHES (int): Host batches of the telemetry-health scan
+    (``HOST_SAMPLE_LIMIT`` / ``HOST_BATCH_SIZE``, rounded up).
+  ADMIN_HOST_STATS_TIMEOUT_MAX_MS (int): Ceiling of
+    ``api._get_admin_host_stats_statement_timeout_ms`` (``section=hosts``).
+  DATA_QUALITY_STATEMENT_TIMEOUT_MS (int): Mirror of
+    ``admin_monitor_data_quality.STATEMENT_TIMEOUT_MS`` (per check query).
+  DATA_QUALITY_QUERIES (int): Sequential check queries (Q1..Q4).
+  SECTION_SETTLE_MARGIN_MS (int): Added to a section's server bound for
+    render and network time.
+  ADMIN_SECTION_WAIT_MS (dict[str, int]): Admin Monitor section id to how
+    long ``expand_sections`` waits on it (server bound plus margin);
+    sections without a documented server bound get ``SETTLE_TIMEOUT_MS``.
+    The mirrors are pinned by a parity test against the product modules
+    (the harness runs without Django).
   TEXT_JS (str): Page function returning one element's text by id.
   STAFF_MENU_LABEL (str): Accessible name of the staff actions menu button.
   STAFF_COMMIT_PREFIX (str): Text the staff menu commit link starts with.
@@ -157,6 +173,23 @@ ADMIN_SECTIONS = (
   "data-quality",
 )
 ADMIN_H8_SECTION = "data-quality"
+TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS = 45_000
+TELEMETRY_HEALTH_BATCHES = 2
+ADMIN_HOST_STATS_TIMEOUT_MAX_MS = 60_000
+DATA_QUALITY_STATEMENT_TIMEOUT_MS = 10_000
+DATA_QUALITY_QUERIES = 4
+SECTION_SETTLE_MARGIN_MS = 15_000
+ADMIN_SECTION_WAIT_MS = {
+  section: bound + SECTION_SETTLE_MARGIN_MS
+  for section, bound in (
+    ("host-time", ADMIN_HOST_STATS_TIMEOUT_MAX_MS),
+    (
+      "telemetry-health",
+      TELEMETRY_HEALTH_BATCHES * TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS,
+    ),
+    ("data-quality", DATA_QUALITY_QUERIES * DATA_QUALITY_STATEMENT_TIMEOUT_MS),
+  )
+}
 
 JOB_LIST_JS = (
   """() => {
@@ -1409,22 +1442,24 @@ def _plot_view(item_key: str, reason_key: str) -> Any:
 
 
 def admin_section_problems(
-  states: Mapping[str, str],
+  states: Mapping[str, smoke_browser.SectionSettle],
 ) -> list[tuple[str, str, str]]:
   """Judge the Admin Monitor sections after they were expanded.
 
   Args:
-    states (Mapping[str, str]): Section ``data-testid`` to its
-      ``data-section-state``.
+    states (Mapping[str, smoke_browser.SectionSettle]): Section
+      ``data-testid`` to its settle outcome.
 
   Returns:
     list[tuple[str, str, str]]: ``(finding id, severity, message)``:
     ``H8-ABSENT`` (info) when only the data-quality section is missing,
     ``BROWSER-ADMIN-SECTIONS`` fail for any other missing section, warn for
-    a section in ``error`` or still ``loading`` / ``collapsed``.
+    a section in ``error`` or still ``loading`` / ``collapsed`` past its
+    wait.
 
   Examples:
-    >>> ok = {f"admin-monitor-{s}-section": "ready" for s in ADMIN_SECTIONS}
+    >>> done = smoke_browser.SectionSettle("ready", 900, 30_000)
+    >>> ok = {f"admin-monitor-{s}-section": done for s in ADMIN_SECTIONS}
     >>> admin_section_problems(ok)
     []
     >>> del ok["admin-monitor-data-quality-section"]
@@ -1442,38 +1477,82 @@ def admin_section_problems(
 
 
 def section_state_problems(
-  fid: str, missing: list[str], states: Mapping[str, str]
+  fid: str,
+  missing: list[str],
+  states: Mapping[str, smoke_browser.SectionSettle],
 ) -> list[tuple[str, str, str]]:
   """Judge expanded ``data-section-state`` sections.
 
   Args:
     fid (str): Finding id for every problem.
     missing (list[str]): Expected sections the page did not render.
-    states (Mapping[str, str]): Section ``data-testid`` to its
-      ``data-section-state``.
+    states (Mapping[str, smoke_browser.SectionSettle]): Section
+      ``data-testid`` to its settle outcome.
 
   Returns:
     list[tuple[str, str, str]]: ``(fid, severity, message)``: fail when
     sections are missing, warn for a section in ``error`` or still
-    ``loading`` / ``collapsed``.
+    ``loading`` / ``collapsed`` when its wait ran out; each warn names the
+    section's elapsed time and bound.
 
   Examples:
-    >>> section_state_problems("X", [], {"a-section": "error"})
-    [('X', 'warn', 'a-section shows an error')]
+    >>> err = smoke_browser.SectionSettle("error", 1200, 30_000)
+    >>> section_state_problems("X", [], {"a-section": err})
+    [('X', 'warn', 'a-section shows an error after 1200 ms')]
   """
   out: list[tuple[str, str, str]] = []
   if missing:
     out.append((fid, "fail", f"sections missing: {missing}"))
-  for testid, state in sorted(states.items()):
-    if state == "error":
-      out.append((fid, "warn", f"{testid} shows an error"))
-    elif state != "ready":
-      out.append((fid, "warn", f"{testid} still {state}"))
+  for testid, done in sorted(states.items()):
+    if done.state == "error":
+      out.append(
+        (fid, "warn", f"{testid} shows an error after {done.elapsed_ms} ms")
+      )
+    elif done.state != "ready":
+      out.append(
+        (
+          fid,
+          "warn",
+          f"{testid} still {done.state} after {done.elapsed_ms} ms"
+          f" (bound {done.bound_ms} ms)",
+        )
+      )
   return out
+
+
+def section_detail(
+  states: Mapping[str, smoke_browser.SectionSettle],
+) -> dict[str, dict[str, Any]]:
+  """Return each section's state, settle time and bound for a finding.
+
+  Args:
+    states (Mapping[str, smoke_browser.SectionSettle]): Section
+      ``data-testid`` to its settle outcome.
+
+  Returns:
+    dict[str, dict[str, Any]]: ``{testid: {"state", "settle_ms",
+    "bound_ms"}}``.
+
+  Examples:
+    >>> done = smoke_browser.SectionSettle("ready", 900, 30_000)
+    >>> section_detail({"a-section": done})
+    {'a-section': {'state': 'ready', 'settle_ms': 900, 'bound_ms': 30000}}
+  """
+  return {
+    testid: {
+      "state": done.state,
+      "settle_ms": done.elapsed_ms,
+      "bound_ms": done.bound_ms,
+    }
+    for testid, done in states.items()
+  }
 
 
 def _admin_monitor(run: VisitRun) -> None:
   """Expand every Admin Monitor section and judge each section's state.
+
+  Every section is opened at once and waited on up to its own
+  ``ADMIN_SECTION_WAIT_MS`` bound.
 
   Args:
     run (VisitRun): Visit in progress.
@@ -1484,15 +1563,22 @@ def _admin_monitor(run: VisitRun) -> None:
   Examples:
     >>> _admin_monitor(run)  # doctest: +SKIP
   """
-  states = smoke_browser.expand_sections(run.rec)
+  states = smoke_browser.expand_sections(
+    run.rec,
+    {
+      f"admin-monitor-{s}-section": ms
+      for s, ms in ADMIN_SECTION_WAIT_MS.items()
+    },
+  )
   _plot_state(run, "sections")
+  detail = section_detail(states)
   for fid, severity, message in admin_section_problems(states):
-    run.add(fid, severity, message, actual=states)
+    run.add(fid, severity, message, actual=detail)
   run.add(
     "BROWSER-ADMIN-SECTIONS",
     "info",
     f"{len(states)} section(s) expanded",
-    actual=states,
+    actual=detail,
   )
 
 
@@ -1629,7 +1715,7 @@ def _power_efficiency(run: VisitRun) -> None:
   for fid, severity, message in section_state_problems(
     "BROWSER-POWER-EFFICIENCY-SECTIONS", missing, states
   ):
-    run.add(fid, severity, message, actual=states)
+    run.add(fid, severity, message, actual=section_detail(states))
   rendered = run.rec.page.evaluate(POWER_EFFICIENCY_JS)
   url, status, body = power_efficiency_summary(run.rec)
   if status == 200 and isinstance(body, dict):

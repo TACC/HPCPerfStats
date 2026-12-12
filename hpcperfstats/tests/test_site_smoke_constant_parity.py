@@ -6,28 +6,38 @@ keeps a literal), and the SPA ``REQUEST_ID_RE`` in
 ``frontend/src/utils/request-id.ts`` restates the backend
 ``request_id_logging`` token rule, and the harness lists the
 ``/api/power_efficiency/`` sections it probes. These tests fail when one side is renamed
-or changed without the other.
+or changed without the other. The Admin Monitor section waits mirror the
+server bounds of the sections they wait on.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from hpcperfstats.site.hpcperfstats_site.request_id_logging import (
   sanitize_request_id,
 )
-from hpcperfstats.site.lib.machine import api_power_efficiency, cache_middleware
+from hpcperfstats.site.lib.machine import (
+  admin_monitor_data_quality as dq,
+  admin_monitor_telemetry_health as th,
+  api as machine_api,
+  api_power_efficiency,
+  cache_middleware,
+)
 from hpcperfstats.tests.site_smoke_import import CHECKOUT_ROOT, HARNESS_PARENT
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
 from site_smoke import fault_layer
 from site_smoke.checks import access, api
+from site_smoke.checks import browser as browser_checks
 
 # isort: on
 
@@ -57,6 +67,48 @@ def test_harness_cache_identity_header_matches_middleware() -> None:
 def test_harness_power_efficiency_sections_match_endpoint() -> None:
   """``API-POWER-EFFICIENCY-SECTIONS`` probes every section, none extra."""
   assert api.POWER_EFFICIENCY_SECTIONS == api_power_efficiency.SECTIONS
+
+
+def test_admin_section_wait_mirrors_the_product_server_bounds(
+  monkeypatch,
+) -> None:
+  """The harness runs without Django, so it mirrors the product constants
+  that bound each slow Admin Monitor section; they must stay equal."""
+  assert (
+    browser_checks.TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS
+    == th.STATEMENT_TIMEOUT_MS
+  )
+  assert (
+    math.ceil(th.HOST_SAMPLE_LIMIT / th.HOST_BATCH_SIZE)
+    == browser_checks.TELEMETRY_HEALTH_BATCHES
+  )
+  assert (
+    browser_checks.DATA_QUALITY_STATEMENT_TIMEOUT_MS == dq.STATEMENT_TIMEOUT_MS
+  )
+  queries = []
+  monkeypatch.setattr(dq.connection, "vendor", "postgresql")
+  monkeypatch.setattr(dq, "_query", lambda sql, params: queries.append(sql))
+  monkeypatch.setattr(dq, "cache", SimpleNamespace(set=lambda *a, **k: None))
+  dq.compute_data_quality(force_refresh=True)
+  assert len(queries) == browser_checks.DATA_QUALITY_QUERIES
+  monkeypatch.setattr(
+    machine_api.cfg, "get_db_statement_timeout_ms", lambda: 10**9
+  )
+  assert (
+    machine_api._get_admin_host_stats_statement_timeout_ms()
+    == browser_checks.ADMIN_HOST_STATS_TIMEOUT_MAX_MS
+  )
+  margin = browser_checks.SECTION_SETTLE_MARGIN_MS
+  assert {
+    "host-time": browser_checks.ADMIN_HOST_STATS_TIMEOUT_MAX_MS + margin,
+    "telemetry-health": browser_checks.TELEMETRY_HEALTH_BATCHES
+    * th.STATEMENT_TIMEOUT_MS
+    + margin,
+    "data-quality": len(queries) * dq.STATEMENT_TIMEOUT_MS + margin,
+  } == browser_checks.ADMIN_SECTION_WAIT_MS
+  assert set(browser_checks.ADMIN_SECTION_WAIT_MS) <= set(
+    browser_checks.ADMIN_SECTIONS
+  )
 
 
 def test_fault_layer_import_reads_no_django_settings() -> None:

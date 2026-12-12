@@ -40,9 +40,9 @@ Attributes:
   DONE_JS (str): Page function waiting for H7 states to finish.
   REVEAL_ITEMS_MAX (int): Pending items one settle scrolls to and waits on.
   SECTIONS_JS (str): Page function mapping each ``data-section-state``
-    section to its state.
-  SECTIONS_DONE_JS (str): Page function that is true once no section is
-    loading or still collapsed with an enabled trigger.
+    section to ``[state, pending]``; pending while it is loading or still
+    collapsed with an enabled trigger.
+  SECTION_POLL_MS (int): Poll interval of ``expand_sections``.
   SETTLE_JS (str): Page function that is true once nothing is loading.
   PENDING_SELECTOR (str): Loading plots and ``Loading ...`` status
     placeholders that ``settle`` scrolls to one at a time.
@@ -63,7 +63,7 @@ import re
 import socket
 import ssl
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.cookiejar import CookieJar
@@ -149,17 +149,13 @@ DONE_JS = """(done) => {
 }"""
 
 SECTIONS_JS = """() => Object.fromEntries(
-  [...document.querySelectorAll('main [data-section-state]')].map((e) => [
-    e.getAttribute('data-testid') || e.id || '?',
-    e.getAttribute('data-section-state'),
-  ]))"""
-
-SECTIONS_DONE_JS = """() => ![...document.querySelectorAll(
-  'main [data-section-state]')].some((e) => {
+  [...document.querySelectorAll('main [data-section-state]')].map((e) => {
     const state = e.getAttribute('data-section-state');
-    return state === 'loading' || (state === 'collapsed'
-      && e.querySelector('button:not([disabled])'));
-  })"""
+    return [e.getAttribute('data-testid') || e.id || '?', [state,
+      state === 'loading' || (state === 'collapsed'
+        && !!e.querySelector('button:not([disabled])'))]];
+  }))"""
+SECTION_POLL_MS = 250
 
 SETTLE_JS = """() => {
   const main = document.querySelector('main') || document.body;
@@ -1405,31 +1401,69 @@ def iter_tabs(rec: PageRecorder, limit: int = 20) -> Iterator[tuple[str, bool]]:
     yield name, rec.settle()
 
 
-def expand_sections(rec: PageRecorder) -> dict[str, str]:
+@dataclass(frozen=True)
+class SectionSettle:
+  """Outcome of one expanded ``data-section-state`` section.
+
+  Attributes:
+    state (str): Final ``data-section-state`` (``ready``, ``error``, or
+      still ``loading`` / ``collapsed`` when the wait ran out).
+    elapsed_ms (int): From the clicks to the first poll that saw the final
+      state, or to the last poll while the section was still pending.
+    bound_ms (int): How long the section was waited on.
+  """
+
+  state: str
+  elapsed_ms: int
+  bound_ms: int
+
+
+def expand_sections(
+  rec: PageRecorder,
+  bounds_ms: Mapping[str, int] | None = None,
+  clock: Callable[[], float] = time.monotonic,
+) -> dict[str, SectionSettle]:
   """Expand every collapsed ``data-section-state`` section and let it load.
 
   Clicks the first button (the disclosure trigger) of each section whose
-  state is ``collapsed``, then waits until no section is ``collapsed`` or
-  ``loading``.
+  state is ``collapsed``, all together, then polls every
+  ``SECTION_POLL_MS`` until each section is settled or past its own bound:
+  ``bounds_ms`` by ``data-testid``, ``SETTLE_TIMEOUT_MS`` for the rest. A
+  slow section therefore gets the time its server may take, and the others
+  are not held to it.
 
   Args:
     rec (PageRecorder): Page to expand.
+    bounds_ms (Mapping[str, int] | None): Wait per section ``data-testid``.
+    clock (Callable[[], float]): Monotonic seconds (tests pass a fake).
 
   Returns:
-    dict[str, str]: Section ``data-testid`` to its final state
-    (``ready``, ``error``, or still ``loading`` / ``collapsed`` at the
-    timeout).
+    dict[str, SectionSettle]: Section ``data-testid`` to its final state,
+    settle time and bound.
 
   Examples:
-    >>> expand_sections(rec)  # doctest: +SKIP
-    {'admin-monitor-host-time-section': 'ready'}
+    >>> expand_sections(rec)["x-section"].state  # doctest: +SKIP
+    'ready'
   """
+  bounds_ms = bounds_ms or {}
   collapsed = rec.page.locator(
     "main [data-section-state=collapsed] button:not([disabled])"
   )
+  start = clock()
   for _ in range(collapsed.count()):
     if collapsed.count() == 0:
       break
     collapsed.first.click()
-  wait_js(rec.page, SECTIONS_DONE_JS, None, SETTLE_TIMEOUT_MS)
-  return rec.page.evaluate(SECTIONS_JS)
+  settled: dict[str, SectionSettle] = {}
+  while True:
+    elapsed_ms = int((clock() - start) * 1000)
+    waiting = False
+    for testid, (state, pending) in rec.page.evaluate(SECTIONS_JS).items():
+      bound = bounds_ms.get(testid, SETTLE_TIMEOUT_MS)
+      prev = settled.get(testid)
+      if pending or prev is None or prev.state != state:
+        settled[testid] = SectionSettle(state, elapsed_ms, bound)
+      waiting = waiting or (pending and elapsed_ms < bound)
+    if not waiting:
+      return settled
+    rec.page.wait_for_timeout(SECTION_POLL_MS)

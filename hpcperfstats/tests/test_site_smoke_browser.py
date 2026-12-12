@@ -1210,7 +1210,7 @@ def test_iter_tabs_and_expand_sections_skip_disabled_controls(tmp_path):
   finally:
     sess.close()
   assert tabs == [("Metrics", True), ("Hosts", True)]
-  assert states == {
+  assert {k: v.state for k, v in states.items()} == {
     "admin-monitor-host-time-section": "ready",
     "admin-monitor-cache-stats-section": "error",
     "admin-monitor-off-section": "collapsed",
@@ -1309,13 +1309,124 @@ def test_staff_build_lines_handler_skips_the_nonstaff_role(tmp_path):
   assert run.findings == []
 
 
+def _settled(state, elapsed_ms=900, bound_ms=30_000):
+  return smoke_browser.SectionSettle(state, elapsed_ms, bound_ms)
+
+
+class _SectionsPage:
+  """Fake page: each section turns ``ready`` at its own fake time (None:
+  never) after its trigger is clicked; ``wait_for_timeout`` advances the
+  clock the harness reads."""
+
+  def __init__(self, ready_at_s):
+    self.now = 0.0
+    self.ready_at_s = ready_at_s
+    self.clicked = set()
+
+  def clock(self):
+    return self.now
+
+  def wait_for_timeout(self, ms):
+    self.now += ms / 1000
+
+  def _collapsed(self):
+    return [t for t in self.ready_at_s if t not in self.clicked]
+
+  def locator(self, selector):
+    page = self
+
+    class _First:
+      def click(self):
+        page.clicked.add(page._collapsed()[0])
+
+    class _Locator:
+      first = _First()
+
+      def count(self):
+        return len(page._collapsed())
+
+    return _Locator()
+
+  def evaluate(self, js):
+    assert js == smoke_browser.SECTIONS_JS
+    out = {}
+    for testid, ready_at in self.ready_at_s.items():
+      if testid not in self.clicked:
+        out[testid] = ["collapsed", True]
+      elif ready_at is not None and self.now >= ready_at:
+        out[testid] = ["ready", False]
+      else:
+        out[testid] = ["loading", True]
+    return out
+
+
+def _expand_admin(slow_ready_at_s):
+  """All nine sections; those not in ``slow_ready_at_s`` load in 0.5 s."""
+  page = _SectionsPage(
+    {
+      f"admin-monitor-{s}-section": slow_ready_at_s.get(s, 0.5)
+      for s in checks.ADMIN_SECTIONS
+    }
+  )
+  rec = type("Rec", (), {"page": page})()
+  bounds = {
+    f"admin-monitor-{s}-section": ms
+    for s, ms in checks.ADMIN_SECTION_WAIT_MS.items()
+  }
+  return smoke_browser.expand_sections(rec, bounds, clock=page.clock)
+
+
+def test_expand_sections_waits_for_a_slow_section_within_its_bound():
+  """Deploy 461ddfeb: telemetry-health took longer than the one shared
+  settle wait, so BROWSER-ADMIN-SECTIONS warned on every host; each section
+  now waits up to its own server bound plus margin."""
+  states = _expand_admin({"telemetry-health": 40.0})
+  assert checks.admin_section_problems(states) == []
+  slow = states["admin-monitor-telemetry-health-section"]
+  assert slow.state == "ready"
+  assert 40_000 <= slow.elapsed_ms < 40_000 + smoke_browser.SECTION_POLL_MS
+  assert slow.bound_ms == checks.ADMIN_SECTION_WAIT_MS["telemetry-health"]
+  fast = states["admin-monitor-cache-stats-section"]
+  assert (fast.state, fast.bound_ms) == (
+    "ready",
+    smoke_browser.SETTLE_TIMEOUT_MS,
+  )
+  assert fast.elapsed_ms < 1_000
+  detail = checks.section_detail(states)
+  assert detail["admin-monitor-telemetry-health-section"] == {
+    "state": "ready",
+    "settle_ms": slow.elapsed_ms,
+    "bound_ms": slow.bound_ms,
+  }
+
+
+def test_expand_sections_warns_past_the_bound_naming_section_and_time():
+  """A section still loading past its own bound is the only warn, and the
+  message names it with its elapsed time and bound."""
+  bound = checks.ADMIN_SECTION_WAIT_MS["telemetry-health"]
+  states = _expand_admin({"telemetry-health": None})
+  slow = states["admin-monitor-telemetry-health-section"]
+  assert slow.state == "loading"
+  assert bound <= slow.elapsed_ms < bound + smoke_browser.SECTION_POLL_MS
+  warns = [p for p in checks.admin_section_problems(states) if p[1] == "warn"]
+  assert warns == [
+    (
+      "BROWSER-ADMIN-SECTIONS",
+      "warn",
+      "admin-monitor-telemetry-health-section still loading after"
+      f" {slow.elapsed_ms} ms (bound {bound} ms)",
+    )
+  ]
+
+
 def test_admin_section_problems_and_job_monitor_compare():
   states = {
-    f"admin-monitor-{s}-section": "ready" for s in checks.ADMIN_SECTIONS
+    f"admin-monitor-{s}-section": _settled("ready")
+    for s in checks.ADMIN_SECTIONS
   }
   assert len(checks.ADMIN_SECTIONS) == 9
   assert checks.admin_section_problems(states) == []
-  states["admin-monitor-cache-stats-section"] = "error"
+  states["admin-monitor-cache-stats-section"] = _settled("error")
   del states["admin-monitor-host-time-section"]
   del states["admin-monitor-data-quality-section"]
   assert [p[:2] for p in checks.admin_section_problems(states)] == [
@@ -1337,14 +1448,18 @@ def test_power_efficiency_sections_and_summary_compare():
   """A missing or failed chart section and a summary card that disagrees
   with the API are findings; a ready page with matching cards is clean."""
   states = {
-    f"power-efficiency-{s}-section": "ready"
+    f"power-efficiency-{s}-section": _settled("ready")
     for s in checks.POWER_EFFICIENCY_SECTIONS
   }
   assert checks.section_state_problems("X", [], states) == []
-  states["power-efficiency-indicators-section"] = "error"
+  states["power-efficiency-indicators-section"] = _settled("error")
   assert checks.section_state_problems("X", ["precision"], states) == [
     ("X", "fail", "sections missing: ['precision']"),
-    ("X", "warn", "power-efficiency-indicators-section shows an error"),
+    (
+      "X",
+      "warn",
+      "power-efficiency-indicators-section shows an error after 900 ms",
+    ),
   ]
   api = {"totals": {"jobs": 1204}}
   ok = {"cards": checks.POWER_EFFICIENCY_CARDS, "jobs": "1,204"}
