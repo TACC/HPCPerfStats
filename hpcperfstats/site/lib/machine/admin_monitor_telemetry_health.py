@@ -16,6 +16,8 @@ Attributes:
   HOST_SAMPLE_LIMIT: Max Valkey FQDNs included in the aggregate scan.
   INFORMATIONAL_ALL_ZERO_CAP: Cap for low-severity all-zero findings retained.
   STATEMENT_TIMEOUT_MS: Per-query PostgreSQL statement_timeout (milliseconds).
+  TELEMETRY_HEALTH_SCAN_BUDGET_MS: Whole-scan time budget (milliseconds)
+    shared by every statement; kept below the nginx ``proxy_read_timeout``.
   TRANSIENT_SENTINEL_CODES: Flapping-source codes behind
     ``transient_sentinel_rate`` (read failed, failure backoff).
   TRANSIENT_SENTINEL_RATE_FRAC: Window share of those codes' runs that raises
@@ -29,7 +31,8 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -63,6 +66,12 @@ WINDOW_HOURS = 12
 # Bound each statement (aggregate batches and the sentinel run read);
 # host-scoped scans should finish well under this.
 STATEMENT_TIMEOUT_MS = 45_000
+
+# One budget for the whole scan, below nginx proxy_read_timeout
+# (services-conf/nginx-django-proxy-common.inc) so the browser gets the
+# partial answer instead of a 504; the headroom covers the Valkey identity
+# read and the response.
+TELEMETRY_HEALTH_SCAN_BUDGET_MS = 100_000
 
 # Caps response size only (does not reduce aggregate scan cost).
 ALL_ZERO_RESULT_LIMIT = 500
@@ -107,6 +116,120 @@ ACTIONABLE_FINDING_KINDS: frozenset[str] = frozenset(
 
 class EmptyRecentHostInventory(Exception):
   """Raised when Valkey has no ``recent_host:*`` FQDNs to sample."""
+
+
+class ScanBudgetExhausted(Exception):
+  """Raised before a statement when the whole-scan budget is spent."""
+
+
+class ScanBudget:
+  """
+  One time budget shared by every statement of a telemetry-health scan.
+
+  Each statement runs under ``min(STATEMENT_TIMEOUT_MS, remaining budget)``.
+  A statement cancelled under a cap that the remaining budget lowered, or
+  one that would start with no budget left, ends the scan: the caller keeps
+  what the finished statements returned and reports ``note``.
+
+  Attributes:
+    budget_ms (int): Whole-scan budget in milliseconds.
+    note (str | None): Operator-facing note once the scan was cut short.
+    _clock (Callable[[], float]): Monotonic seconds.
+    _start (float): Clock reading when the scan began.
+    _cap_ms (int): Timeout given to the latest statement.
+  """
+
+  def __init__(
+    self,
+    budget_ms: int = TELEMETRY_HEALTH_SCAN_BUDGET_MS,
+    clock: Callable[[], float] = time.monotonic,
+  ) -> None:
+    """
+    Start the budget clock.
+
+    Args:
+      budget_ms (int): Whole-scan budget; tests pass a small one.
+      clock (Callable[[], float]): Monotonic seconds; tests pass a fake.
+
+    Returns:
+      None
+
+    Examples:
+      >>> ScanBudget(1000, clock=lambda: 5.0).budget_ms
+      1000
+    """
+    self.budget_ms = int(budget_ms)
+    self.note: str | None = None
+    self._clock = clock
+    self._start = clock()
+    self._cap_ms = STATEMENT_TIMEOUT_MS
+
+  def elapsed_ms(self) -> int:
+    """
+    Milliseconds since the scan began.
+
+    Returns:
+      int: Elapsed time.
+
+    Examples:
+      >>> ScanBudget(1000, clock=lambda: 5.0).elapsed_ms()
+      0
+    """
+    return int((self._clock() - self._start) * 1000)
+
+  def statement_timeout_ms(self) -> int:
+    """
+    Timeout for the next statement: the remaining budget, at most
+    ``STATEMENT_TIMEOUT_MS``.
+
+    Returns:
+      int: Milliseconds for ``SET LOCAL statement_timeout``.
+
+    Raises:
+      ScanBudgetExhausted: When the budget is spent or the scan was
+        already cut short.
+
+    Examples:
+      >>> ScanBudget(1000, clock=lambda: 5.0).statement_timeout_ms()
+      1000
+    """
+    remaining = self.budget_ms - self.elapsed_ms()
+    if self.note is not None or remaining <= 0:
+      raise ScanBudgetExhausted("telemetry health scan budget spent")
+    self._cap_ms = min(STATEMENT_TIMEOUT_MS, remaining)
+    return self._cap_ms
+
+  def cut_short(self, exc: BaseException) -> bool:
+    """
+    Record the end of the scan when ``exc`` comes from the budget.
+
+    Args:
+      exc (BaseException): Error raised while a statement ran or before it
+        started.
+
+    Returns:
+      bool: True (and ``note`` is set) for ``ScanBudgetExhausted`` or a
+      statement timeout under a budget-lowered cap; False for any other
+      error, including a timeout at the full ``STATEMENT_TIMEOUT_MS``.
+
+    Examples:
+      >>> budget = ScanBudget(1000, clock=lambda: 5.0)
+      >>> budget.cut_short(ScanBudgetExhausted()), budget.note is not None
+      (True, True)
+      >>> ScanBudget(1000).cut_short(RuntimeError("x"))
+      False
+    """
+    budget_capped = self._cap_ms < STATEMENT_TIMEOUT_MS
+    if not isinstance(exc, ScanBudgetExhausted) and not (
+      budget_capped and _is_statement_timeout(exc)
+    ):
+      return False
+    self.note = self.note or (
+      f"Telemetry health scan stopped after {self.elapsed_ms() // 1000} s "
+      f"at its {self.budget_ms // 1000} s budget; results are partial "
+      "(not a healthy signal)."
+    )
+    return True
 
 
 def _finding(
@@ -348,6 +471,7 @@ def build_telemetry_health_payload(
   hosts_sampled_fqdns: Sequence[str] | None = None,
   monitor_identities: Sequence[Mapping[str, Any]] | None = None,
   sentinel_run_shares: Sequence[Mapping[str, Any]] | None = None,
+  scan_incomplete_note: str | None = None,
 ) -> dict[str, Any]:
   """
   Build the Admin Monitor ``telemetry_health`` response from aggregate rows.
@@ -380,11 +504,16 @@ def build_telemetry_health_payload(
       ``transient_sentinel_rate`` findings.
     monitor_identities (Sequence[Mapping[str, Any]] | None): Valkey identity
       documents for sampled hosts.
+    scan_incomplete_note (str | None): ``ScanBudget.note`` when the scan
+      budget cut the scan short: the rows are partial, an
+      ``incomplete_scan`` finding carries the note, and it is the error
+      text of a timed-out payload.
 
   Returns:
     dict[str, Any]: Wire-ready ``telemetry_health`` mapping including
     ``findings``, ``hosts_sampled_fqdns``, ``monitor_identities``,
-    ``monitor_handoff_markdown``, plus legacy ``all_zero_events`` /
+    ``monitor_handoff_markdown``, ``scan_incomplete`` /
+    ``scan_incomplete_note``, plus legacy ``all_zero_events`` /
     ``missing_core_types`` (actionable-only for quiet defaults).
 
   Examples:
@@ -463,10 +592,18 @@ def build_telemetry_health_payload(
       summary["hosts_sampled"] = len(fqdns)
     return summary
 
+  incomplete = {
+    "scan_incomplete": scan_incomplete_note is not None,
+    "scan_incomplete_note": scan_incomplete_note,
+  }
   if timed_out:
-    err = error or (
-      "Telemetry health query timed out; results are incomplete "
-      "(not a healthy signal)."
+    err = (
+      error
+      or scan_incomplete_note
+      or (
+        "Telemetry health query timed out; results are incomplete "
+        "(not a healthy signal)."
+      )
     )
     findings = [_finding(kind="incomplete_scan", severity="high", message=err)]
     md = _format_monitor_handoff_markdown(
@@ -493,6 +630,7 @@ def build_telemetry_health_payload(
       "monitor_identities": identities,
       "findings": findings,
       "monitor_handoff_markdown": md,
+      **incomplete,
       "ok_summary": _ok_summary(
         nonzero_pairs=0,
         scanned_note=(
@@ -505,6 +643,12 @@ def build_telemetry_health_payload(
   observed_types: set[str] = set()
   actionable_zeros: list[dict[str, Any]] = []
   findings: list[dict[str, Any]] = []
+  if scan_incomplete_note is not None:
+    findings.append(
+      _finding(
+        kind="incomplete_scan", severity="high", message=scan_incomplete_note
+      )
+    )
   nonzero_pairs = 0
   truncated = False
   informational_truncated = False
@@ -686,6 +830,7 @@ def build_telemetry_health_payload(
     "monitor_identities": identities,
     "findings": findings,
     "monitor_handoff_markdown": md,
+    **incomplete,
     "ok_summary": _ok_summary(
       nonzero_pairs=nonzero_pairs,
       scanned_note=scanned_note,
@@ -815,6 +960,7 @@ def _fetch_sentinel_run_shares(
   *,
   window_hours: int,
   now: datetime,
+  budget: ScanBudget | None = None,
 ) -> list[dict[str, Any]]:
   """
   Window share of each host/type/event/code's sentinel runs.
@@ -822,16 +968,24 @@ def _fetch_sentinel_run_shares(
   Reads only ``host_sentinel_summary`` (runs overlapping the window, host
   batches on its ``(host, start_time, end_time)`` index): share = union of
   run time inside the window / window time. No ``host_data`` scan. The
-  batches share one transaction under ``STATEMENT_TIMEOUT_MS``, like the
-  aggregate scan.
+  batches share one transaction; each runs under the scan budget's
+  statement timeout, like the aggregate scan. When the budget cuts the read
+  short, the shares of the finished batches are returned.
 
   Args:
     fqdns (Sequence[str]): Sampled hosts.
     window_hours (int): Lookback hours.
     now (datetime): Window end.
+    budget (ScanBudget | None): Scan budget shared with the aggregate scan;
+      None starts a fresh one.
 
   Returns:
     list[dict[str, Any]]: ``fqdn``, ``type``, ``event``, ``code``, ``share``.
+
+  Raises:
+    Exception: Propagates DB errors other than a budget cut (including a
+      timeout at the full ``STATEMENT_TIMEOUT_MS``) to the caller for
+      soft-fail handling.
 
   Examples:
     >>> _fetch_sentinel_run_shares([], window_hours=12, now=dj_timezone.now())
@@ -848,17 +1002,30 @@ def _fetch_sentinel_run_shares(
   hosts = list(fqdns)
   if not hosts:
     return []
+  budget = budget or ScanBudget()
   using = getattr(connection, "alias", None) or "default"
-  with transaction.atomic(using=using):
-    with connection.cursor() as cursor:
-      cursor.execute("SET LOCAL statement_timeout = %s", [STATEMENT_TIMEOUT_MS])
-    for i in range(0, len(hosts), batch):
-      rows = host_sentinel_summary.objects.filter(
-        host__in=hosts[i : i + batch], end_time__gte=start, start_time__lte=now
-      ).values_list("host", "type", "event", "code", "start_time", "end_time")
-      for host, typ, event, code, t0, t1 in rows:
-        span = (max(lo, t0.timestamp()), min(hi, t1.timestamp()))
-        spans.setdefault((host, typ, event, int(code)), []).append(span)
+  try:
+    with transaction.atomic(using=using):
+      for i in range(0, len(hosts), batch):
+        with connection.cursor() as cursor:
+          cursor.execute(
+            "SET LOCAL statement_timeout = %s", [budget.statement_timeout_ms()]
+          )
+        rows = list(
+          host_sentinel_summary.objects.filter(
+            host__in=hosts[i : i + batch],
+            end_time__gte=start,
+            start_time__lte=now,
+          ).values_list(
+            "host", "type", "event", "code", "start_time", "end_time"
+          )
+        )
+        for host, typ, event, code, t0, t1 in rows:
+          span = (max(lo, t0.timestamp()), min(hi, t1.timestamp()))
+          spans.setdefault((host, typ, event, int(code)), []).append(span)
+  except Exception as exc:
+    if not budget.cut_short(exc):
+      raise
   return [
     {
       "fqdn": host,
@@ -965,13 +1132,16 @@ def _fetch_type_event_aggregates(
   window_hours: int,
   host_sample_limit: int | None = None,
   host_batch_size: int | None = None,
+  budget: ScanBudget | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
   """
   Run Valkey-scoped ``host_data`` GROUP BY batches under statement_timeout.
 
   Reads FQDNs from Valkey ``recent_host:*``, caps the sample, and queries
   ``WHERE host = ANY(%s::text[])`` in batches so Timescale can use
-  host+time indexes. Does **not** fall back to a site-wide GROUP BY.
+  host+time indexes. Does **not** fall back to a site-wide GROUP BY. Each
+  batch runs under the scan budget's statement timeout; when the budget
+  cuts the scan short, the finished batches and their hosts are returned.
 
   Args:
     window_hours (int): Lookback hours for ``time >= now() - interval``.
@@ -981,10 +1151,13 @@ def _fetch_type_event_aggregates(
     host_batch_size (int | None): Hosts per SQL batch; defaults to
       ``HOST_BATCH_SIZE``. Tests pass a small batch to force several
       queries; production uses the default.
+    budget (ScanBudget | None): Scan budget shared with the sentinel run
+      read; None starts a fresh one.
 
   Returns:
     tuple[list[dict[str, Any]], list[str]]: Merged rows with ``type``,
-    ``event``, ``row_count``, ``has_nonzero``, plus the sampled FQDN list.
+    ``event``, ``row_count``, ``has_nonzero``, plus the FQDNs whose batch
+    finished (the whole sample unless the budget cut the scan short).
 
   Raises:
     EmptyRecentHostInventory: When Valkey has no FQDN inventory.
@@ -1031,38 +1204,40 @@ def _fetch_type_event_aggregates(
         GROUP BY type, event, code
         ORDER BY type, event
     """
+  budget = budget or ScanBudget()
   batches: list[list[dict[str, Any]]] = []
+  scanned: list[str] = []
   using = getattr(connection, "alias", None) or "default"
-  with transaction.atomic(using=using), connection.cursor() as cursor:
-    cursor.execute(
-      "SET LOCAL statement_timeout = %s",
-      [STATEMENT_TIMEOUT_MS],
-    )
-    cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
-    for i in range(0, len(sampled), batch_size):
-      chunk = sampled[i : i + batch_size]
-      cursor.execute(sql, [chunk, hours])
-      batch_rows: list[dict[str, Any]] = []
-      for (
-        type_name,
-        event_name,
-        code,
-        row_count,
-        has_nonzero,
-      ) in cursor.fetchall():
-        batch_rows.append(
-          {
-            "type": type_name,
-            "event": event_name,
-            "row_count": int(row_count or 0),
-            "has_nonzero": bool(has_nonzero),
-            "sentinel_codes": (
-              {int(code): int(row_count or 0)} if code else {}
-            ),
-          }
+  try:
+    with transaction.atomic(using=using), connection.cursor() as cursor:
+      cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
+      for i in range(0, len(sampled), batch_size):
+        chunk = sampled[i : i + batch_size]
+        cursor.execute(
+          "SET LOCAL statement_timeout = %s", [budget.statement_timeout_ms()]
         )
-      batches.append(batch_rows)
-  return _merge_type_event_batches(batches), list(sampled)
+        cursor.execute(sql, [chunk, hours])
+        batches.append(
+          [
+            {
+              "type": type_name,
+              "event": event_name,
+              "row_count": int(row_count or 0),
+              "has_nonzero": bool(has_nonzero),
+              "sentinel_codes": (
+                {int(code): int(row_count or 0)} if code else {}
+              ),
+            }
+            for type_name, event_name, code, row_count, has_nonzero in (
+              cursor.fetchall()
+            )
+          ]
+        )
+        scanned.extend(chunk)
+  except Exception as exc:
+    if not budget.cut_short(exc):
+      raise
+  return _merge_type_event_batches(batches), scanned
 
 
 def compute_telemetry_health(*, force_refresh: bool = False) -> dict[str, Any]:
@@ -1105,8 +1280,9 @@ def compute_telemetry_health(*, force_refresh: bool = False) -> dict[str, Any]:
         monitor_identities=[],
       )
     else:
+      budget = ScanBudget()
       aggregates, sampled_fqdns = _fetch_type_event_aggregates(
-        window_hours=WINDOW_HOURS,
+        window_hours=WINDOW_HOURS, budget=budget
       )
       try:
         identities = load_monitor_identities_for_hosts(
@@ -1115,15 +1291,21 @@ def compute_telemetry_health(*, force_refresh: bool = False) -> dict[str, Any]:
         )
       except Exception:
         identities = []
+      shares = _fetch_sentinel_run_shares(
+        sampled_fqdns, window_hours=WINDOW_HOURS, now=computed_at, budget=budget
+      )
+      if budget.note is not None:
+        logger.warning("admin_monitor telemetry_health: %s", budget.note)
       payload = build_telemetry_health_payload(
         aggregates,
         computed_at=computed_at,
+        # A budget cut before any host batch finished has nothing to report.
+        timed_out=not sampled_fqdns,
         hosts_sampled=len(sampled_fqdns),
         hosts_sampled_fqdns=sampled_fqdns,
         monitor_identities=identities,
-        sentinel_run_shares=_fetch_sentinel_run_shares(
-          sampled_fqdns, window_hours=WINDOW_HOURS, now=computed_at
-        ),
+        sentinel_run_shares=shares,
+        scan_incomplete_note=budget.note,
       )
   except EmptyRecentHostInventory as exc:
     logger.warning("admin_monitor telemetry_health skipped: %s", exc)

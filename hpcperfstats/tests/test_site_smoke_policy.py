@@ -352,6 +352,39 @@ def test_admin_sections_get_their_server_bound_and_others_the_route():
   )
 
 
+def test_direct_admin_section_answer_is_graded_against_its_section_budget():
+  """Admin Monitor 2026-12-12: direct API calls to
+  ``/api/admin_monitor/?section=`` were not graded by their section's
+  budget; a slow section within its server bound is a warn (the generic
+  20 s route budget failed it), past the bound a fail."""
+  budgets = policy.load_budgets()
+  budgets["record_only"] = False
+  url = "https://h/api/admin_monitor/?section=data_quality"
+  bound = policy.ADMIN_SECTION_SERVER_BOUND_MS["data_quality"]
+  route_fail = budgets["routes"][policy.ADMIN_ROUTE]["fail_ms"]
+  assert route_fail < bound
+  within = policy.admin_section_budget_finding(
+    budgets, url, bound, role="operator"
+  )
+  assert (within.id, within.severity, within.role) == (
+    "LOAD-BUDGET-ROUTE",
+    "warn",
+    "operator",
+  )
+  assert within.covers == [policy.admin_section_route("data_quality")]
+  assert within.expected["fail_ms"] == bound + policy.SECTION_SETTLE_MARGIN_MS
+  past = policy.admin_section_budget_finding(
+    budgets, url, bound + policy.SECTION_SETTLE_MARGIN_MS
+  )
+  assert past.severity == "fail"
+  assert policy.admin_section_budget_finding(budgets, url, 1) is None
+  for other in (
+    "https://h/api/admin_monitor/",
+    "https://h/api/power_efficiency/?section=summary",
+  ):
+    assert policy.admin_section_budget_finding(budgets, other, 1e9) is None
+
+
 def test_listed_admin_section_budget_wins_over_the_derived_one(tmp_path):
   path = tmp_path / "budgets.json"
   name = policy.admin_section_route("hosts")

@@ -8,7 +8,7 @@ from hpcperfstats.tests.test_site_smoke_auth import TEST_KEY, site_ctx
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
-from site_smoke import auth, registry
+from site_smoke import auth, policy, registry
 from site_smoke.checks import access, api
 from site_smoke.checks import auth as auth_checks
 from site_smoke.client import SmokeResponse
@@ -244,6 +244,40 @@ def test_user_api_key_failure_never_keeps_body(tmp_path):
   findings = list(api.run_matrix(ctx, "X-T", "nonstaff", [probe]))
   main = next(f for f in findings if f.id == "X-T")
   assert main.severity == "fail" and main.body_excerpt is None
+
+
+@pytest.mark.usefixtures("no_shapes")
+@pytest.mark.parametrize(
+  ("section_limits", "expected"),
+  [({"warn_ms": 0, "fail_ms": 1e9}, ["warn"]), ({"warn_ms": 1e9}, [])],
+)
+def test_matrix_grades_admin_monitor_answers_by_section_budget(
+  tmp_path, section_limits, expected
+):
+  """Admin Monitor 2026-12-12: a direct ``?section=`` call is graded
+  against that section's budget, not the generic route budget (which here
+  fails every answer)."""
+  _, ctx = ready_ctx(tmp_path)
+  name = policy.admin_section_route("cache")
+  ctx.budgets = {
+    "record_only": False,
+    "default": {"warn_ms": 1e9, "fail_ms": 2e9},
+    "routes": {
+      policy.ADMIN_ROUTE: {"warn_ms": 0, "fail_ms": 0},
+      name: {"fail_ms": 2e9, **section_limits},
+    },
+    "views": {},
+  }
+  probe = api.Probe(
+    policy.ADMIN_ROUTE,
+    "GET",
+    "/api/admin_monitor/?section=cache",
+    frozenset({200}),
+  )
+  findings = list(api.run_matrix(ctx, "X-T", "operator", [probe]))
+  budget = [f for f in findings if f.id == "LOAD-BUDGET-ROUTE"]
+  assert [f.severity for f in budget] == expected
+  assert all(f.covers == [name] and f.role == "operator" for f in budget)
 
 
 @pytest.mark.usefixtures("no_shapes")

@@ -90,6 +90,7 @@ from urllib.parse import parse_qs, urlsplit
 from site_smoke import browser as smoke_browser
 from site_smoke.finding import Finding, log_window_around
 from site_smoke.policy import (
+  ADMIN_ROUTE,
   ADMIN_SECTION_SERVER_BOUND_MS,
   SECTION_SETTLE_MARGIN_MS,
   admin_section_route,
@@ -1550,6 +1551,51 @@ def section_detail(
   }
 
 
+def admin_scan_incomplete_problems(
+  responses: Iterable[Any],
+) -> list[tuple[str, str, str]]:
+  """Find Admin Monitor section answers that report a partial scan.
+
+  Args:
+    responses (Iterable[Any]): Recorded ``/api/`` responses (``url`` and
+      ``json()``), as ``PageRecorder.api_responses`` holds them.
+
+  Returns:
+    list[tuple[str, str, str]]: One ``BROWSER-ADMIN-SCAN-INCOMPLETE`` warn
+    per section whose body has ``<section>.scan_incomplete`` true, naming
+    the section and its note.
+
+  Examples:
+    >>> from types import SimpleNamespace as NS
+    >>> body = {"telemetry_health": {"scan_incomplete": True}}
+    >>> admin_scan_incomplete_problems(
+    ...   [NS(url="/api/admin_monitor/?section=telemetry_health",
+    ...       json=lambda: body)]
+    ... )[0][:2]
+    ('BROWSER-ADMIN-SCAN-INCOMPLETE', 'warn')
+  """
+  out: list[tuple[str, str, str]] = []
+  for resp in responses:
+    parts = urlsplit(resp.url)
+    sections = parse_qs(parts.query).get("section")
+    if parts.path != f"/{ADMIN_ROUTE}" or not sections:
+      continue
+    try:
+      data = (resp.json() or {}).get(sections[0])
+    except Exception:  # body gone or not JSON; the section check reports it
+      continue
+    if isinstance(data, dict) and data.get("scan_incomplete"):
+      note = data.get("scan_incomplete_note") or "no note"
+      out.append(
+        (
+          "BROWSER-ADMIN-SCAN-INCOMPLETE",
+          "warn",
+          f"section={sections[0]} answered with a partial scan: {note}",
+        )
+      )
+  return out
+
+
 def _admin_monitor(run: VisitRun) -> None:
   """Expand every Admin Monitor section and judge each section's state.
 
@@ -1557,7 +1603,9 @@ def _admin_monitor(run: VisitRun) -> None:
   ``ADMIN_SECTION_WAIT_MS`` bound. A section still pending after its wait
   is reported once, by ``BROWSER-ADMIN-SECTIONS``, and left out of the plot
   settle. Each settled section's time is graded against its
-  ``api/admin_monitor/?section=<name>`` route budget.
+  ``api/admin_monitor/?section=<name>`` route budget, and a section whose
+  answer reports a partial scan (``scan_incomplete``) warns
+  ``BROWSER-ADMIN-SCAN-INCOMPLETE``.
 
   Args:
     run (VisitRun): Visit in progress.
@@ -1578,7 +1626,9 @@ def _admin_monitor(run: VisitRun) -> None:
   stuck = [t for t, done in states.items() if done.state not in SETTLED]
   _plot_state(run, "sections", skip=stuck)
   detail = section_detail(states)
-  for fid, severity, message in admin_section_problems(states):
+  for fid, severity, message in admin_section_problems(
+    states
+  ) + admin_scan_incomplete_problems(run.rec.api_responses):
     run.add(fid, severity, message, actual=detail)
   run.add(
     "BROWSER-ADMIN-SECTIONS",

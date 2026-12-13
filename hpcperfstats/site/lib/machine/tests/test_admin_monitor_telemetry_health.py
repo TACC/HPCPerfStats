@@ -647,7 +647,7 @@ class _SetLocalCursor:
     self.runs.set_local.append((sql, params, len(self.runs.calls)))
 
 
-def _shares(rows, fqdns=("n1.x",)):
+def _shares(rows, fqdns=("n1.x",), budget=None):
   from hpcperfstats.site.lib.machine import models
 
   fake = _FakeRuns(rows)
@@ -660,7 +660,9 @@ def _shares(rows, fqdns=("n1.x",)):
     patch.object(th, "transaction") as txn,
   ):
     txn.atomic.return_value = contextlib.nullcontext()
-    out = th._fetch_sentinel_run_shares(list(fqdns), window_hours=12, now=_NOW)
+    out = th._fetch_sentinel_run_shares(
+      list(fqdns), window_hours=12, now=_NOW, budget=budget
+    )
   fake.atomic_using = [c.kwargs for c in txn.atomic.call_args_list]
   return out, fake
 
@@ -669,14 +671,16 @@ def test_sentinel_run_read_runs_under_the_statement_timeout():
   """Admin Monitor 2026-12-12: the sentinel run read had no timeout of its
   own (only the portal default), so the telemetry-health section had no
   documented bound; every batch now runs in one transaction under
-  ``STATEMENT_TIMEOUT_MS``, set before the first batch."""
+  ``STATEMENT_TIMEOUT_MS``; with budget to spare each batch gets the full
+  statement timeout, set before it runs."""
   _out, fake = _shares(
     _run_rows(("n1.x", "host_ib", "rx", -1, 20, 0)),
     fqdns=[f"n{i}.x" for i in range(th.HOST_BATCH_SIZE + 1)],
   )
   assert fake.atomic_using == [{"using": "default"}]
   assert fake.set_local == [
-    ("SET LOCAL statement_timeout = %s", [th.STATEMENT_TIMEOUT_MS], 0)
+    ("SET LOCAL statement_timeout = %s", [th.STATEMENT_TIMEOUT_MS], 0),
+    ("SET LOCAL statement_timeout = %s", [th.STATEMENT_TIMEOUT_MS], 1),
   ]
   assert len(fake.calls) == 2
 
@@ -814,3 +818,198 @@ def test_compute_telemetry_health_adds_persistent_not_updated_finding():
     payload = th.compute_telemetry_health(force_refresh=True)
   kinds = [f["kind"] for f in payload["findings"]]
   assert "persistent_not_updated" in kinds
+
+
+_TIMEOUT_EXC = "canceling statement due to statement timeout"
+
+
+class _Clock:
+  """Fake monotonic clock that a fake statement advances."""
+
+  def __init__(self):
+    self.now = 0.0
+
+  def __call__(self):
+    return self.now
+
+
+def test_scan_budget_caps_each_statement_at_the_remaining_budget():
+  clock = _Clock()
+  budget = th.ScanBudget(100_000, clock=clock)
+  assert budget.statement_timeout_ms() == th.STATEMENT_TIMEOUT_MS
+  clock.now = 90.0
+  assert budget.statement_timeout_ms() == 10_000
+  clock.now = 100.0
+  with pytest.raises(th.ScanBudgetExhausted):
+    budget.statement_timeout_ms()
+  assert budget.note is None
+
+
+def test_scan_budget_cuts_short_only_on_a_budget_capped_timeout():
+  """A timeout at the full per-statement bound stays a failed scan (the
+  existing soft-fail); one under a cap the budget lowered is a cut."""
+  clock = _Clock()
+  budget = th.ScanBudget(100_000, clock=clock)
+  budget.statement_timeout_ms()
+  assert not budget.cut_short(Exception(_TIMEOUT_EXC))
+  clock.now = 70.0
+  budget.statement_timeout_ms()
+  assert not budget.cut_short(RuntimeError("relation does not exist"))
+  clock.now = 101.0
+  assert budget.cut_short(Exception(_TIMEOUT_EXC))
+  assert budget.note == (
+    "Telemetry health scan stopped after 101 s at its 100 s budget; "
+    "results are partial (not a healthy signal)."
+  )
+  with pytest.raises(th.ScanBudgetExhausted):
+    budget.statement_timeout_ms()
+
+
+def test_aggregate_scan_returns_finished_batches_when_the_budget_cuts_it():
+  """Admin Monitor 2026-12-12: four statements of up to the per-statement
+  bound outlasted nginx proxy_read_timeout, so the browser got a 504 and
+  nothing; the scan now stops at its budget and keeps what finished."""
+  clock = _Clock()
+  timeouts: list[int] = []
+
+  class FakeCursor:
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *args):
+      return False
+
+    def execute(self, sql, params=None):
+      if "statement_timeout" in sql:
+        timeouts.append(params[0])
+      elif "GROUP BY" in sql:
+        clock.now += 40.0
+        if timeouts[-1] < th.STATEMENT_TIMEOUT_MS:
+          raise Exception(_TIMEOUT_EXC)
+        self._rows = [("host_cpu", "user", 0, 4, True)]
+
+    def fetchall(self):
+      return self._rows
+
+  conn = MagicMock(vendor="postgresql", alias="default")
+  conn.cursor = lambda: FakeCursor()
+  budget = th.ScanBudget(60_000, clock=clock)
+  with (
+    patch.object(th, "transaction") as txn,
+    patch.object(th, "connection", conn),
+    patch.object(
+      th, "list_recent_host_fqdns_from_valkey", return_value=["a", "b", "c"]
+    ),
+  ):
+    txn.atomic.return_value = contextlib.nullcontext()
+    rows, scanned = th._fetch_type_event_aggregates(
+      window_hours=12, host_batch_size=1, budget=budget
+    )
+  assert timeouts == [th.STATEMENT_TIMEOUT_MS, 20_000]
+  assert scanned == ["a"]
+  assert [(r["type"], r["row_count"]) for r in rows] == [("host_cpu", 4)]
+  assert budget.note is not None
+
+
+def test_sentinel_run_read_stops_at_the_budget_and_keeps_finished_batches():
+  clock = _Clock()
+  budget = th.ScanBudget(1_000, clock=clock)
+  fqdns = [f"n{i}.x" for i in range(th.HOST_BATCH_SIZE + 1)]
+  last = fqdns[-1]
+
+  class _Spending(_FakeRuns):
+    def filter(self, **kwargs):
+      clock.now += 2.0
+      return super().filter(**kwargs)
+
+  rows = _run_rows(
+    ("n0.x", "host_ib", "rx", -1, 20, 0), (last, "host_ib", "rx", -1, 20, 0)
+  )
+  from hpcperfstats.site.lib.machine import models
+
+  fake = _Spending(rows)
+  fake.set_local = []
+  conn = MagicMock(alias="default")
+  conn.cursor = lambda: _SetLocalCursor(fake)
+  with (
+    patch.object(models.host_sentinel_summary, "objects", fake),
+    patch.object(th, "connection", conn),
+    patch.object(th, "transaction") as txn,
+  ):
+    txn.atomic.return_value = contextlib.nullcontext()
+    shares = th._fetch_sentinel_run_shares(
+      fqdns, window_hours=12, now=_NOW, budget=budget
+    )
+  assert [s["fqdn"] for s in shares] == ["n0.x"]
+  assert len(fake.calls) == 1
+  assert budget.note is not None
+
+
+def _compute_with_budget_cut(scanned, rows=()):
+  """Run ``compute_telemetry_health`` with an aggregate scan the budget cut
+  after ``scanned`` hosts; return the payload."""
+
+  def aggregates(*, window_hours, budget):
+    budget.cut_short(th.ScanBudgetExhausted())
+    return list(rows), list(scanned)
+
+  with (
+    patch.object(th.cache, "get", return_value=None),
+    patch.object(th.cache, "set"),
+    patch.object(th.connection, "vendor", "postgresql"),
+    patch.object(th, "_fetch_type_event_aggregates", side_effect=aggregates),
+    patch.object(th, "load_monitor_identities_for_hosts", return_value=[]),
+    patch.object(th, "get_valkey_client"),
+    patch.object(th, "_fetch_sentinel_run_shares", return_value=[]),
+  ):
+    return th.compute_telemetry_health(force_refresh=True)
+
+
+def test_budget_cut_scan_returns_partial_results_with_a_visible_note():
+  payload = _compute_with_budget_cut(
+    ["n1.x"],
+    [{"type": "host_cpu", "event": "user", "row_count": 3, "has_nonzero": 1}],
+  )
+  note = payload["scan_incomplete_note"]
+  assert payload["scan_incomplete"] is True and "budget" in note
+  assert payload["timed_out"] is False
+  assert payload["hosts_sampled_fqdns"] == ["n1.x"]
+  assert payload["ok_summary"]["nonzero_type_event_pairs"] == 1
+  assert {"kind": "incomplete_scan", "severity": "high", "message": note} in (
+    payload["findings"]
+  )
+
+
+def test_budget_cut_before_any_host_batch_invents_no_findings():
+  payload = _compute_with_budget_cut([])
+  assert payload["timed_out"] is True and payload["scan_incomplete"] is True
+  assert payload["error"] == payload["scan_incomplete_note"]
+  assert payload["missing_core_types"] == []
+  assert [f["kind"] for f in payload["findings"]] == ["incomplete_scan"]
+
+
+def test_complete_scan_reports_scan_incomplete_false():
+  payload = th.build_telemetry_health_payload(
+    [], computed_at=_NOW, expected_core_types=("host_cpu",)
+  )
+  assert (payload["scan_incomplete"], payload["scan_incomplete_note"]) == (
+    False,
+    None,
+  )
+
+
+def test_scan_budget_is_below_the_nginx_proxy_read_timeout():
+  """The section must answer before nginx gives the browser a 504."""
+  import re
+  from pathlib import Path
+
+  inc = Path(__file__).resolve().parents[5] / (
+    "services-conf/nginx-django-proxy-common.inc"
+  )
+  found = re.findall(
+    r"^proxy_read_timeout\s+(\d+);", inc.read_text(encoding="utf-8"), re.M
+  )
+  assert len(found) == 1, found
+  proxy_ms = int(found[0]) * 1000
+  assert proxy_ms - 10_000 >= th.TELEMETRY_HEALTH_SCAN_BUDGET_MS
+  assert th.STATEMENT_TIMEOUT_MS < th.TELEMETRY_HEALTH_SCAN_BUDGET_MS

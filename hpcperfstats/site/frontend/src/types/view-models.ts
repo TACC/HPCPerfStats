@@ -66,6 +66,9 @@ export type AdminMonitorTelemetryHealth = {
   monitor_identities?: AdminMonitorTelemetryIdentity[];
   findings?: AdminMonitorTelemetryFinding[];
   monitor_handoff_markdown?: string;
+  /** Set when the scan budget cut the scan short (partial results). */
+  scan_incomplete?: boolean;
+  scan_incomplete_note?: string | null;
   ok_summary?: {
     nonzero_type_event_pairs?: number;
     scanned_note?: string;

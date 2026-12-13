@@ -13,7 +13,6 @@ SPA panel requests.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import subprocess
@@ -75,12 +74,11 @@ def test_admin_section_bounds_mirror_the_product_server_bounds(
 ) -> None:
   """The harness runs without Django, so ``policy`` mirrors the product
   constants that bound each slow Admin Monitor section; they must stay
-  equal. A telemetry-health scan runs its aggregate host batches and then
-  its sentinel run host batches, each statement under the same timeout."""
-  assert policy.TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS == th.STATEMENT_TIMEOUT_MS
+  equal. A telemetry-health scan is bounded by one scan budget (each
+  statement's timeout is capped at what is left of it), not by its
+  statement count times the per-statement timeout."""
   assert (
-    2 * math.ceil(th.HOST_SAMPLE_LIMIT / th.HOST_BATCH_SIZE)
-    == policy.TELEMETRY_HEALTH_STATEMENTS
+    policy.TELEMETRY_HEALTH_SCAN_BUDGET_MS == th.TELEMETRY_HEALTH_SCAN_BUDGET_MS
   )
   assert policy.DATA_QUALITY_STATEMENT_TIMEOUT_MS == dq.STATEMENT_TIMEOUT_MS
   queries = []
@@ -98,8 +96,7 @@ def test_admin_section_bounds_mirror_the_product_server_bounds(
   )
   assert {
     "hosts": policy.ADMIN_HOST_STATS_TIMEOUT_MAX_MS,
-    "telemetry_health": policy.TELEMETRY_HEALTH_STATEMENTS
-    * th.STATEMENT_TIMEOUT_MS,
+    "telemetry_health": th.TELEMETRY_HEALTH_SCAN_BUDGET_MS,
     "data_quality": len(queries) * dq.STATEMENT_TIMEOUT_MS,
   } == policy.ADMIN_SECTION_SERVER_BOUND_MS
   margin = policy.SECTION_SETTLE_MARGIN_MS

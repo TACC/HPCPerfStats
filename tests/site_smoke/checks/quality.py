@@ -46,7 +46,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from site_smoke.finding import Finding
-from site_smoke.policy import record_only
+from site_smoke.policy import admin_section_budget_finding, record_only
 from site_smoke.registry import check
 from site_smoke.sampler import json_or_none, role_get
 from site_smoke.truth_db import TruthError
@@ -687,7 +687,9 @@ def check_h8(ctx: RunContext) -> list[Finding]:
     ctx (RunContext): Run context.
 
   Returns:
-    list[Finding]: From ``h8_findings`` (``skipped`` on a DB timeout).
+    list[Finding]: From ``h8_findings`` (``skipped`` on a DB timeout), plus
+    a ``LOAD-BUDGET-ROUTE`` when the section answer is past its section
+    budget.
 
   Examples:
     >>> check_h8(ctx)  # doctest: +SKIP
@@ -714,4 +716,7 @@ def check_h8(ctx: RunContext) -> list[Finding]:
     finding.role = "operator"
     finding.request_id = resp.request_id
     finding.db_queries = list(queries)
-  return findings
+  budget = admin_section_budget_finding(
+    ctx.budgets, resp.url, resp.elapsed_ms, "operator"
+  )
+  return findings if budget is None else [*findings, budget]

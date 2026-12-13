@@ -9,7 +9,7 @@ from hpcperfstats.tests.site_smoke_import import FakeAdapter, make_ctx
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
-from site_smoke import registry
+from site_smoke import policy, registry
 from site_smoke.checks import deploy, quality
 from site_smoke.config import Secrets
 from site_smoke.truth_db import TruthError
@@ -278,6 +278,53 @@ def test_h8_check_reads_admin_monitor_section(tmp_path) -> None:
   f = quality.check_h8(ctx)
   assert [(x.id, x.severity) for x in f] == [("H8-AGREE", "info")]
   assert "section=data_quality" in adapter.sent[0].url
+
+
+def _section_budgets(section_limits: dict) -> dict:
+  """Budgets whose generic Admin Monitor route fails every answer."""
+  return {
+    "record_only": False,
+    "default": {"warn_ms": 1e9, "fail_ms": 2e9},
+    "routes": {
+      policy.ADMIN_ROUTE: {"warn_ms": 0, "fail_ms": 0},
+      policy.admin_section_route("data_quality"): section_limits,
+    },
+    "views": {},
+  }
+
+
+def _h8_with_budgets(tmp_path, budgets: dict) -> list:
+  _, harness = quality.compute_quality(FakeTruth(), [])
+  body = _section({k: v.value for k, v in harness.items()}, NOW)
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(operator_key="k" * 64),
+    adapter_factory=lambda: FakeAdapter([(200, {}, json.dumps(body))]),
+  )
+  ctx.truth = FakeTruth()
+  ctx.budgets = budgets
+  return quality.check_h8(ctx)
+
+
+def test_h8_answer_is_graded_against_the_data_quality_section_budget(
+  tmp_path,
+) -> None:
+  """Admin Monitor 2026-12-12: the direct data_quality call was not graded
+  by its section budget. Past it warns naming the section route; within it
+  nothing is reported, although the generic route budget would fail."""
+  past = _h8_with_budgets(
+    tmp_path, _section_budgets({"warn_ms": 0, "fail_ms": 1e9})
+  )
+  assert [(x.id, x.severity) for x in past] == [
+    ("H8-AGREE", "info"),
+    ("LOAD-BUDGET-ROUTE", "warn"),
+  ]
+  assert past[1].covers == [policy.admin_section_route("data_quality")]
+  assert past[1].role == "operator" and "section=data_quality" in past[1].url
+  within = _h8_with_budgets(
+    tmp_path, _section_budgets({"warn_ms": 1e9, "fail_ms": 2e9})
+  )
+  assert [x.id for x in within] == ["H8-AGREE"]
 
 
 def test_deploy_migrations_mapping() -> None:

@@ -816,7 +816,8 @@ export default function AdminMonitor() {
     }
     const zeroCount = telemetryHealth.all_zero_events?.length ?? 0;
     const missingCount = telemetryHealth.missing_core_types?.length ?? 0;
-    return `Telemetry health (12h) — ${zeroCount} actionable all-zero, ${missingCount} missing`;
+    const partial = telemetryHealth.scan_incomplete ? " (scan incomplete)" : "";
+    return `Telemetry health (12h) — ${zeroCount} actionable all-zero, ${missingCount} missing${partial}`;
   }, [telemetryHealth]);
 
   const informationalZeroFindings = useMemo(
@@ -1862,11 +1863,14 @@ export default function AdminMonitor() {
                   </ul>
                 )}
               </div>
-              {telemetryHealth.timed_out || telemetryHealth.error ? (
+              {telemetryHealth.timed_out ||
+              telemetryHealth.error ||
+              telemetryHealth.scan_incomplete ? (
                 <BannerErrorMessage
                   variant="inline"
                   message={
                     telemetryHealth.error ||
+                    telemetryHealth.scan_incomplete_note ||
                     "Telemetry health query timed out; results are incomplete."
                   }
                 />

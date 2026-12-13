@@ -8,10 +8,9 @@ Attributes:
   BUDGET_KINDS (tuple[str, ...]): Budget tables in ``budgets.json``.
   LOAD_THROTTLED_AFTER (int): 429 count that yields ``LOAD-THROTTLED``.
   ADMIN_ROUTE (str): Route template of the Admin Monitor API.
-  TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS (int): Mirror of
-    ``admin_monitor_telemetry_health.STATEMENT_TIMEOUT_MS`` (per statement).
-  TELEMETRY_HEALTH_STATEMENTS (int): Statements of one telemetry-health
-    scan: the aggregate host batches plus the sentinel run host batches.
+  TELEMETRY_HEALTH_SCAN_BUDGET_MS (int): Mirror of
+    ``admin_monitor_telemetry_health.TELEMETRY_HEALTH_SCAN_BUDGET_MS``
+    (one budget for the whole scan).
   ADMIN_HOST_STATS_TIMEOUT_MAX_MS (int): Ceiling of
     ``api._get_admin_host_stats_statement_timeout_ms`` (``section=hosts``).
   DATA_QUALITY_STATEMENT_TIMEOUT_MS (int): Mirror of
@@ -30,6 +29,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from site_smoke.config import HARNESS_DIR
 from site_smoke.finding import Finding, HarnessError
@@ -43,17 +43,14 @@ BUDGETS_PATH = HARNESS_DIR / "budgets.json"
 BUDGET_KINDS = ("routes", "views")
 LOAD_THROTTLED_AFTER = 2
 ADMIN_ROUTE = "api/admin_monitor/"
-TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS = 45_000
-TELEMETRY_HEALTH_STATEMENTS = 4
+TELEMETRY_HEALTH_SCAN_BUDGET_MS = 100_000
 ADMIN_HOST_STATS_TIMEOUT_MAX_MS = 60_000
 DATA_QUALITY_STATEMENT_TIMEOUT_MS = 10_000
 DATA_QUALITY_QUERIES = 4
 SECTION_SETTLE_MARGIN_MS = 15_000
 ADMIN_SECTION_SERVER_BOUND_MS = {
   "hosts": ADMIN_HOST_STATS_TIMEOUT_MAX_MS,
-  "telemetry_health": (
-    TELEMETRY_HEALTH_STATEMENTS * TELEMETRY_HEALTH_STATEMENT_TIMEOUT_MS
-  ),
+  "telemetry_health": TELEMETRY_HEALTH_SCAN_BUDGET_MS,
   "data_quality": DATA_QUALITY_QUERIES * DATA_QUALITY_STATEMENT_TIMEOUT_MS,
 }
 
@@ -313,6 +310,49 @@ def budget_finding(
     timing_ms=timing_ms,
     tags=list(verdict.tags),
     covers=[name],
+  )
+
+
+def admin_section_budget_finding(
+  budgets: dict, url: str, timing_ms: float, role: str | None = None
+) -> Finding | None:
+  """Grade a direct ``/api/admin_monitor/?section=<name>`` answer.
+
+  The time is compared with the section's own route budget
+  (``admin_section_route``), the one ``load_budgets`` derives from the
+  section's server bound, as the browser check grades the same section.
+
+  Args:
+    budgets (dict): Parsed ``budgets.json``.
+    url (str): Requested URL.
+    timing_ms (float): Measured time.
+    role (str | None): Role that sent the request.
+
+  Returns:
+    Finding | None: ``LOAD-BUDGET-ROUTE`` past the warn limit; None within
+    budget or for a URL that is not an Admin Monitor section request.
+
+  Examples:
+    >>> b = {
+    ...   "record_only": False,
+    ...   "default": {"warn_ms": 10, "fail_ms": 20},
+    ...   "routes": {},
+    ...   "views": {},
+    ... }
+    >>> admin_section_budget_finding(b, "https://h/api/home/", 99) is None
+    True
+  """
+  parts = urlsplit(url)
+  sections = parse_qs(parts.query).get("section")
+  if parts.path != f"/{ADMIN_ROUTE}" or not sections:
+    return None
+  return budget_finding(
+    budgets,
+    "routes",
+    admin_section_route(sections[0]),
+    timing_ms,
+    url=url,
+    role=role,
   )
 
 

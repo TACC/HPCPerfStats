@@ -1731,6 +1731,57 @@ def test_stuck_admin_section_is_not_also_a_plot_timeout(tmp_path, monkeypatch):
   assert budget.covers == [smoke_browser_policy.admin_section_route("cache")]
 
 
+class _Resp:
+  """Recorded ``/api/`` response stand-in (``url`` and ``json()``)."""
+
+  def __init__(self, url, body):
+    self.url = url
+    self._body = body
+
+  def json(self):
+    if isinstance(self._body, Exception):
+      raise self._body
+    return self._body
+
+
+def test_partial_telemetry_scan_answer_warns_naming_the_section():
+  """Admin Monitor 2026-12-12: telemetry health answers a partial scan at
+  its budget instead of a 504; the smoke reports it, naming the section."""
+  base = "https://h/api/admin_monitor/?section="
+  note = "Telemetry health scan stopped after 100 s at its 100 s budget"
+  responses = [
+    _Resp(base + "cache", {"cache": {"scan_incomplete": True}}),
+    _Resp(
+      base + "telemetry_health",
+      {
+        "telemetry_health": {
+          "scan_incomplete": True,
+          "scan_incomplete_note": note,
+        }
+      },
+    ),
+    _Resp(base + "hosts", RuntimeError("body gone")),
+    _Resp("https://h/api/home/", {"scan_incomplete": True}),
+  ]
+  problems = checks.admin_scan_incomplete_problems(responses)
+  assert problems == [
+    (
+      "BROWSER-ADMIN-SCAN-INCOMPLETE",
+      "warn",
+      "section=cache answered with a partial scan: no note",
+    ),
+    (
+      "BROWSER-ADMIN-SCAN-INCOMPLETE",
+      "warn",
+      f"section=telemetry_health answered with a partial scan: {note}",
+    ),
+  ]
+  complete = _Resp(
+    base + "telemetry_health", {"telemetry_health": {"scan_incomplete": False}}
+  )
+  assert checks.admin_scan_incomplete_problems([complete]) == []
+
+
 def test_plot_loading_outside_a_stuck_section_is_still_a_plot_timeout(
   tmp_path, monkeypatch
 ):

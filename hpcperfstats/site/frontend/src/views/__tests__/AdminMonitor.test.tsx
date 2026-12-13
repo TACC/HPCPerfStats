@@ -544,6 +544,41 @@ describe("AdminMonitor", () => {
     expect(screen.getByText("port_xmit_data")).toBeInTheDocument();
   });
 
+  it("shows the scan-incomplete note with partial telemetry results", async () => {
+    const note =
+      "Telemetry health scan stopped after 100 s at its 100 s budget; results are partial (not a healthy signal).";
+    mockSectionQuery({
+      telemetry_health: {
+        data: {
+          window_hours: 12,
+          timed_out: false,
+          error: null,
+          scan_incomplete: true,
+          scan_incomplete_note: note,
+          all_zero_events: [
+            { type: "host_cpu", event: "user", row_count: 9 },
+          ],
+          missing_core_types: [],
+          monitor_handoff_markdown: "# handoff",
+          ok_summary: { nonzero_type_event_pairs: 2, scanned_note: "ok" },
+        },
+      },
+    });
+    renderWithProviders(<AdminMonitor />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Telemetry health \(12h\)/i }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(note)).toBeInTheDocument();
+    });
+    expect(screen.getByText("host_cpu")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: /1 actionable all-zero, 0 missing \(scan incomplete\)/i,
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("has no serious axe violations with telemetry health expanded", async () => {
     mockSectionQuery({
       telemetry_health: {

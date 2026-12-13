@@ -51,7 +51,11 @@ from site_smoke import auth, helpers
 from site_smoke.client import SmokeResponse
 from site_smoke.config import RunContext
 from site_smoke.finding import BODY_EXCERPT_MAX, Finding, log_window_around
-from site_smoke.policy import apply_flake_policy, budget_finding
+from site_smoke.policy import (
+  admin_section_budget_finding,
+  apply_flake_policy,
+  budget_finding,
+)
 from site_smoke.registry import check
 
 ROUTE_ACCESS = {
@@ -852,8 +856,10 @@ def run_matrix(
     layer (str): Layer of the per-probe findings.
 
   Yields:
-    Finding: Per-probe verdicts (``info``/``fail``), side findings and one
-    ``API-SHAPE`` ``skipped`` when the OpenAPI document cannot be loaded.
+    Finding: Per-probe verdicts (``info``/``fail``), side findings, a
+    ``LOAD-BUDGET-ROUTE`` for an Admin Monitor section answer past its
+    section budget, and one ``API-SHAPE`` ``skipped`` when the OpenAPI
+    document cannot be loaded.
 
   Examples:
     >>> list(run_matrix(ctx, "API-ANON-MATRIX", "anon", []))  # doctest: +SKIP
@@ -887,6 +893,11 @@ def run_matrix(
     finding.covers = [probe.template]
     yield finding
     yield from out.info
+    budget = admin_section_budget_finding(
+      ctx.budgets, resp.url, resp.elapsed_ms, role
+    )
+    if budget is not None:
+      yield budget
 
 
 def shape_doc() -> dict | None:
@@ -1661,7 +1672,9 @@ def api_side_effects(ctx: RunContext) -> Iterator[Finding]:
     ctx (RunContext): Run context.
 
   Yields:
-    Finding: ``n/a`` without ``--allow-writes``; else one verdict per call.
+    Finding: ``n/a`` without ``--allow-writes``; else one verdict per call,
+    plus a ``LOAD-BUDGET-ROUTE`` when the Admin Monitor refresh is past its
+    section budget.
 
   Examples:
     >>> list(api_side_effects(ctx))  # doctest: +SKIP
@@ -1729,6 +1742,11 @@ def api_side_effects(ctx: RunContext) -> Iterator[Finding]:
     )
     finding.covers = [probe.template]
     yield finding
+    budget = admin_section_budget_finding(
+      ctx.budgets, resp.url, resp.elapsed_ms, role
+    )
+    if budget is not None:
+      yield budget
   yield Finding(
     id="API-SIDE-EFFECTS",
     severity="info" if ctx.config.remint else "n/a",

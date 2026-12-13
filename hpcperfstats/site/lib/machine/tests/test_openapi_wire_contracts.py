@@ -274,6 +274,8 @@ ADMIN_MONITOR_TELEMETRY_HEALTH_WIRE = {
     "monitor_handoff_markdown": (
       "# Telemetry health handoff (Admin Monitor)\n\n## Actionable findings\n"
     ),
+    "scan_incomplete": False,
+    "scan_incomplete_note": None,
     "ok_summary": {
       "nonzero_type_event_pairs": 17,
       "scanned_note": "Scanned non-error (type, event) pairs in the last 12 hours.",
