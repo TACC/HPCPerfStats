@@ -183,6 +183,70 @@ def test_compute_metrics_persists_per_host_distinct_sum(monkeypatch):
   assert out["host_data_schema"] == table.schema
 
 
+def _gpu_rows_by_metric(monkeypatch, table):
+  """``compute_metrics`` rows by metric with the real ``gpu_summary_tuple``.
+
+  Only the GPU summary and ``avg_gpuutil`` rows run: no simple or complex
+  metric, no FSIO rows, no telemetry bounds query.
+  """
+  monkeypatch.setattr(metrics, "open_job_table", lambda job, **_kw: table)
+  monkeypatch.setattr(
+    metrics, "compute_job_detail_fsio_metric_rows", lambda jt: []
+  )
+  monkeypatch.setattr(
+    metrics, "_in_window_telemetry_bounds_for_job", lambda job_obj: (None, None)
+  )
+  m = metrics.Metrics()
+  m.simple_metrics_list = {}
+  m.complex_metrics_list = []
+  job = SimpleNamespace(
+    jid=1,
+    telemetry_first_time=None,
+    telemetry_last_time=None,
+    host_data_schema_json=None,
+  )
+  return {r["metric"]: r for r in m.compute_metrics(job)["rows"]}
+
+
+def test_compute_metrics_avg_gpuutil_equals_detail_gpu_util_mean(monkeypatch):
+  """Stored avg_gpuutil is detail_gpu_util_mean in both compute branches.
+
+  With host data: an idle 2-GPU job stores 0.0 for both with no reason, and
+  a busy one stores the same sum for both. Without host data: both are None
+  and avg_gpuutil carries its own no-data reason. The retired per-host
+  pivot class must never come back into the complex metric list.
+  """
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+    table_from_records,
+  )
+
+  t = [pd.Timestamp(f"2024-01-01T00:0{m}:00+00:00") for m in range(4)]
+  for util, expected in ((0.0, 0.0), (35.0, 70.0)):
+    recs = [
+      (ts, "h0", "nvidia_gpu", "gpu_util", dev, util, None, None)
+      for ts in t
+      for dev in ("0", "1")
+    ]
+    rows = _gpu_rows_by_metric(monkeypatch, table_from_records(recs))
+    stored = rows["avg_gpuutil"]
+    assert stored["value"] == rows["detail_gpu_util_mean"]["value"] == expected
+    assert stored["no_data_reason"] is None
+    assert rows["detail_gpu_count"]["value"] == 2.0
+
+  empty = table_from_records(
+    [], hosts=["h0"], schema={}, start_time=t[0], end_time=t[-1]
+  )
+  assert not empty.has_host_data()
+  rows = _gpu_rows_by_metric(monkeypatch, empty)
+  assert rows["avg_gpuutil"]["value"] is None
+  assert rows["detail_gpu_util_mean"]["value"] is None
+  assert (
+    rows["avg_gpuutil"]["no_data_reason"]
+    == metrics._COMPLEX_NO_DATA_REASONS["avg_gpuutil"]
+  )
+  assert "avg_gpuutil" not in metrics.Metrics().complex_metrics_list
+
+
 def test_coerce_metrics_identity_str_stable():
   assert metrics._coerce_metrics_identity_str(["a", "b"]) == "a,b"
   assert metrics._coerce_metrics_identity_str(("cpu", "x")) == "cpu,x"

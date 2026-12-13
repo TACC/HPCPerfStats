@@ -1,6 +1,5 @@
 """Unit tests for analysis.metrics.metrics (_Schema, _EventIndex, _Host, avg_freq)."""
 
-import warnings
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -20,7 +19,6 @@ from hpcperfstats.analysis.metrics.lib.metrics import (
   _Schema,
   avg_ethbw,
   avg_freq,
-  avg_gpuutil,
   avg_packetsize,
   build_job_metrics_display_list,
   expected_job_metric_row_count,
@@ -1184,81 +1182,6 @@ def test_max_gpu_link_gbps_prefers_sane_arc_over_poison_value_diff():
   assert units == "GB/s"
 
 
-def test_avg_gpuutil_amd_gpu_uses_gpu_util_column():
-  """avg_gpuutil reads amd_gpu.gpu_util when nvidia is absent."""
-  schema = _Schema(["gpu_util"])
-  stats = np.array([[0.0], [60.0], [80.0]], dtype=np.float64)
-
-  class MockU:
-    def get_type(self, typename):
-      if typename == "nvidia_gpu":
-        return None, {}
-      if typename == "amd_gpu":
-        return schema, {"h1": stats}
-      return None, {}
-
-  u = MockU()
-  value, typename, units = avg_gpuutil().compute_metric(u)
-  assert typename == "amd_gpu"
-  assert units == "%"
-  assert value == pytest.approx(60.0)
-
-
-def test_avg_gpuutil_nvidia_takes_precedence_over_amd():
-  schema_n = _Schema(["gpu_util"])
-  schema_a = _Schema(["gpu_util"])
-  sn = np.array([[0.0], [20.0], [40.0]], dtype=np.float64)
-  sa = np.array([[0.0], [99.0], [99.0]], dtype=np.float64)
-
-  class MockU:
-    def get_type(self, typename):
-      if typename == "nvidia_gpu":
-        return schema_n, {"h1": sn}
-      if typename == "amd_gpu":
-        return schema_a, {"h1": sa}
-      return None, {}
-
-  u = MockU()
-  value, typename, _units = avg_gpuutil().compute_metric(u)
-  assert typename == "nvidia_gpu"
-  assert value == pytest.approx(20.0)
-
-
-def test_avg_gpuutil_nvidia_prefers_gpu_util_over_legacy_utilization():
-  """When both columns exist, use gpu_util (monitor) not utilization (legacy)."""
-  schema_n = _Schema(["gpu_util", "utilization"])
-  sn = np.array([[0.0, 0.0], [10.0, 99.0], [20.0, 99.0]], dtype=np.float64)
-
-  class MockU:
-    def get_type(self, typename):
-      if typename == "nvidia_gpu":
-        return schema_n, {"h1": sn}
-      return None, {}
-
-  u = MockU()
-  value, typename, units = avg_gpuutil().compute_metric(u)
-  assert typename == "nvidia_gpu"
-  assert units == "%"
-  assert value == pytest.approx(10.0)
-
-
-def test_avg_gpuutil_nvidia_legacy_utilization_only():
-  """Older archives with only utilization still compute avg_gpuutil."""
-  schema = _Schema(["utilization"])
-  stats = np.array([[0.0], [30.0], [50.0]], dtype=np.float64)
-
-  class MockU:
-    def get_type(self, typename):
-      if typename == "nvidia_gpu":
-        return schema, {"h1": stats}
-      return None, {}
-
-  u = MockU()
-  value, typename, _units = avg_gpuutil().compute_metric(u)
-  assert typename == "nvidia_gpu"
-  assert value == pytest.approx(30.0)
-
-
 @pytest.mark.machine_unit_mock
 def test_max_gpu_clock_event_reasons_all_nan_returns_none():
   """All-NaN clocks_event_reasons must not raise int(NaN) during metrics compute."""
@@ -1368,28 +1291,6 @@ def test_max_gpu_power_all_blank_returns_none():
   value, _typename, units = max_gpu_power().compute_metric(MockU())
   assert value is None
   assert units == "W"
-
-
-@pytest.mark.machine_unit_mock
-def test_avg_gpuutil_rejects_dcgm_int64_blank():
-  from hpcperfstats.lib.dcgm_blank import DCGM_INT64_BLANK
-
-  schema = _Schema(["gpu_util"])
-  stats = np.array(
-    [[0.0], [float(DCGM_INT64_BLANK)], [40.0], [60.0]], dtype=np.float64
-  )
-
-  class MockU:
-    def get_type(self, typename):
-      if typename == "nvidia_gpu":
-        return schema, {"h1": stats}
-      return None, {}
-
-  value, typename, units = avg_gpuutil().compute_metric(MockU())
-  assert typename == "nvidia_gpu"
-  assert units == "%"
-  # window is stats[1:-1] -> blank + 40; blank dropped -> mean 40
-  assert value == pytest.approx(40.0)
 
 
 @pytest.mark.machine_unit_mock
@@ -1611,25 +1512,6 @@ def test_endpoint_metrics_never_persist_nan(name):
 
   value, _, _ = avg_freq().compute_metric(MockU())
   assert value == pytest.approx(4.0)
-
-
-def test_avg_gpuutil_returns_none_for_short_series_without_warning():
-  """avg_gpuutil skips hosts with <3 samples (empty trimmed window) and returns None."""
-  schema = _Schema(["gpu_util"])
-  short_stats = np.array([[10.0], [20.0]], dtype=np.float64)
-
-  class MockU:
-    def get_type(self, typename):
-      return schema, {"h1": short_stats}
-
-  u = MockU()
-  with warnings.catch_warnings(record=True) as captured:
-    warnings.simplefilter("always")
-    value, typename, units = avg_gpuutil().compute_metric(u)
-  assert value is None
-  assert typename == "gpu"
-  assert units == "%"
-  assert len(captured) == 0
 
 
 def test_job_metrics_catalog_avg_gpuutil_placeholder_type_is_gpu():
