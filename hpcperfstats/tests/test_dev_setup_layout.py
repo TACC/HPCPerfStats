@@ -38,6 +38,8 @@ _CHECKOUT = Path(__file__).resolve().parents[2]
 STAGED_REL = "scripts/dev/claude-tree"
 STAGED_DOCS_FINAL = "docs/how-to/develop"
 RULE_SIZE_LIMIT = 20480
+# Per-machine runtime files under .claude/ that stay gitignored on purpose.
+CLAUDE_RUNTIME_LOCAL = ("settings.local.json", "state", "scheduled_tasks.lock")
 SKILL_MAX_LINES = 500
 SKILL_DESC_MAX = 1536
 ALWAYS_ON_RULES = frozenset(
@@ -771,11 +773,13 @@ def test_config_files_not_gitignored(root: ConfigRoot) -> None:
 
   Regression: the repo-wide ``lib/`` ignore silently dropped the vendored
   unlazy skill's ``scripts/lib/*.mjs`` from the commit, so every clone got
-  the skill without its library. The per-developer settings and the hook
-  ledger (``.claude/state/``) are gitignored on purpose and stay out.
+  the skill without its library. The per-developer settings, the hook
+  ledger (``.claude/state/``) and Claude Code's scheduler lock
+  (``scheduled_tasks.lock``, held by a live session that created a cron) are
+  gitignored on purpose and stay out.
   """
   subs = submodule_dirs(root.checkout)
-  local = (root.claude_dir / "settings.local.json", root.claude_dir / "state")
+  local = tuple(root.claude_dir / name for name in CLAUDE_RUNTIME_LOCAL)
   files = [
     p.relative_to(root.checkout).as_posix()
     for p in root.claude_dir.rglob("*")
@@ -793,6 +797,24 @@ def test_config_files_not_gitignored(root: ConfigRoot) -> None:
     check=False,
   )
   assert not proc.stdout.split(), proc.stdout
+
+
+def test_claude_runtime_local_files_are_gitignored() -> None:
+  """Every runtime path the config check exempts is gitignored by the repo.
+
+  An exemption for a path the repo would commit would hide a real config
+  file, so each one must stay ignored.
+  """
+  paths = [f".claude/{name}" for name in CLAUDE_RUNTIME_LOCAL]
+  proc = subprocess.run(
+    ["git", "check-ignore", "--no-index", "--stdin"],
+    cwd=_CHECKOUT,
+    input="\n".join(paths),
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  assert sorted(proc.stdout.split()) == sorted(paths), proc.stdout
 
 
 def test_single_claude_dir(root: ConfigRoot) -> None:
