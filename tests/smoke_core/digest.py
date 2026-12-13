@@ -4,8 +4,8 @@
 one-shot container on the pipeline image (``--network none``, deploy dir
 mounted) and prints its output for the operator to paste into Claude. The
 renderer has no per-part code: it discovers every ``<part>_t<N>/
-report.json`` of the deploy dir (site, sync, listend, metrics or any later
-part, all in the shared finding schema) and lists the parts of
+report.json`` of the deploy dir (site, tools, sync, listend, metrics or any
+later part, all in the shared finding schema) and lists the parts of
 ``suite.json`` tiers (schema 2 ``parts`` dict, or a schema 1 tier's
 ``site`` / ``sync`` keys). A part the suite recorded with a report dir but
 no readable report, or a report that is not a report document, is a
@@ -80,7 +80,7 @@ MAX_BYTES = 40 * 1024
 LINE_MAX = 300
 NEAR_MARGIN = 0.2
 EXCERPT_LINES = 12
-PART_ORDER = ("site", "sync", "listend", "metrics")
+PART_ORDER = ("site", "tools", "sync", "listend", "metrics")
 SHOWN_SEVERITIES = ("fail", "warn", "skipped")
 DIGEST_MD = "digest.md"
 HOST_FACTS = "digest_host.txt"

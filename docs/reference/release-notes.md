@@ -221,3 +221,19 @@ A day that still receives late raw is no longer resealed after every append batc
 After the deploy, an open day with no recorded append time starts its quiet clock at its open tar's last modification, so days touched shortly before the deploy wait up to one quiet period longer.
 The status token `days_age_eligible=` is now `days_seal_quiet=`, the `boot_ready` token `min_age_h=` is now `seal_quiet_h=`, the day counter `deferred_age=` is now `deferred_quiet=`, and the census adds `seal_quiet_wait=`.
 No operator step is needed.
+
+## 2026-12-12: hpcperfstats-tools exit status, stdin keys and the `tools` smoke part
+
+`hpcperfstats-jobstats` shows GPU utilization per GPU (the job's summed GPU utilization divided by its GPU count); it showed the sum, clamped at 100 %, or no data.
+Its "Selected Metrics" block leaves out `detail_gpu_util_mean` and `detail_gpu_count`, and an authentication failure no longer also prints "No job found".
+
+`hpcperfstats-sacct-gen` exits 1 when any day's `sacct` run or ingest POST failed (the other days are still processed) and names the HTTP status on stderr; it exited 0 on every failure.
+Cron jobs that run it now see failed days.
+It gains `--sacct PATH` (default `/bin/sacct`).
+
+Both tools gain `--api-key-stdin`: the key is read from the first line of stdin, never shows in argv and is never cached ([hpcperfstats-tools](../../hpcperfstats-tools/README.md)).
+
+The deploy smoke gains the part `tools`, run after the site part at every tier, which installs both tools from the checkout and runs them against the site with the stored non-staff key ([Read the tools part report](../how-to/operate/run-deployed-site-smoke.md#read-the-tools-part-report)).
+It never writes on the server: `hpcperfstats-sacct-gen` is checked on the paths the ingest refuses before any write and in file mode with a stub `sacct`.
+Smoke: not automatable - needs write access to production accounting data (the staff ingest of a real day).
+No operator step is needed.

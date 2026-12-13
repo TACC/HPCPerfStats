@@ -101,7 +101,7 @@ for a in "$@"; do
   if [ "$prev" = --report-dir ]; then rdir="${a#/srv/site_smoke_reports/}"; fi
   prev="$a"
 done
-host="$PWD/test_runs/site_smoke/$rdir"
+host="${HPC_SITE_SMOKE_REPORTS_DIR:-$PWD/test_runs/site_smoke}/$rdir"
 for f in report.json report.md log_windows.tsv; do
   if [ -f "$S/$f" ]; then cp "$S/$f" "$host/$f"; fi
 done
@@ -700,6 +700,60 @@ def test_non_interactive_without_operator_key_runs_non_staff(rig: Rig) -> None:
   assert (rig.state / "compose_stdin").read_text().startswith("OPERATOR_KEY \n")
   argv = rig.compose_argv()
   assert argv[argv.index("--profile", 4) + 1] == "non-staff"
+
+
+def test_part_tools_runs_non_interactive_non_staff_into_tools_smoke(
+  rig: Rig,
+) -> None:
+  rig.write_key("nonstaff.key", "b" * 64 + "\n")
+  (rig.state / "mint_out").write_text(f"{STAFF_KEY_ID} {STAFF_KEY}\n")
+  result = rig.run("--part", "tools", "--keep", "5", stdin=OPERATOR_KEY + "\n")
+  assert result.returncode == 0, result.stderr
+  assert not _staff_key_calls(rig, "mint")
+  frames = (rig.state / "compose_stdin").read_text()
+  assert frames == f"OPERATOR_KEY \nSESSIONID \nTEST_KEY {'b' * 64}\nEND\n"
+  argv = rig.compose_argv()
+  assert argv[argv.index("--part") + 1] == "tools"
+  assert argv[argv.index("--profile", 4) + 1] == "non-staff"
+  assert "--non-interactive" in argv
+  tools_root = rig.root / "test_runs" / "tools_smoke"
+  (ts,) = [p.name for p in tools_root.iterdir()]
+  assert not (rig.root / "test_runs" / "site_smoke").exists()
+  env = (rig.state / "compose_env").read_text().splitlines()
+  assert f"HPC_SITE_SMOKE_REPORTS_DIR={tools_root}" in env
+  assert result.stdout.splitlines()[-1].startswith("tools-smoke: exit=0 ")
+  assert result.stdout.splitlines()[-1].endswith(
+    f" report=test_runs/tools_smoke/{ts}/report.json"
+  )
+
+
+def test_site_part_sends_no_part_flag_and_keeps_its_report_root(
+  rig: Rig,
+) -> None:
+  result = rig.run()
+  assert result.returncode == 0, result.stderr
+  assert "--part" not in rig.compose_argv()
+  env = (rig.state / "compose_env").read_text().splitlines()
+  site_root = rig.root / "test_runs" / "site_smoke"
+  assert f"HPC_SITE_SMOKE_REPORTS_DIR={site_root}" in env
+  assert result.stdout.splitlines()[-1].startswith("site-smoke: exit=0 ")
+
+
+@pytest.mark.parametrize(
+  "args",
+  [
+    ("--part", "tools", "--mint-only"),
+    ("--part", "tools", "--remint"),
+    ("--part", "bogus"),
+  ],
+)
+def test_part_tools_refuses_key_changes_and_bad_part(
+  rig: Rig, args: tuple[str, ...]
+) -> None:
+  result = rig.run(*args, stdin="")
+  assert result.returncode == 3
+  assert "HARNESS-USAGE" in result.stderr
+  assert not (rig.state / "compose_argv").exists()
 
 
 def _staff_key_calls(rig: Rig, action: str) -> list[str]:

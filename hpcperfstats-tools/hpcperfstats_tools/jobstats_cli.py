@@ -3,7 +3,10 @@
 Text CLI summary for a single Slurm job.
 
 Attributes:
-  BAR_WIDTH: Attribute.
+  BAR_WIDTH: Width of the utilization bars in characters.
+  _SHOWN_ABOVE_METRICS: Metrics the utilization lines already show (the
+    GPU sum and count only as the per-GPU value), left out of Selected
+    Metrics.
 """
 
 from __future__ import annotations
@@ -16,12 +19,21 @@ from typing import Any
 from .api_client import ApiClient
 from .api_key_cache import (
   api_key_help_url,
-  load_cached_api_key,
+  resolve_api_key,
   save_cached_api_key,
 )
 from .config import get_api_base_url
 
 BAR_WIDTH = 60
+_SHOWN_ABOVE_METRICS = frozenset(
+  {
+    "avg_cpuusage",
+    "avg_gpuutil",
+    "mem_hwm",
+    "detail_gpu_util_mean",
+    "detail_gpu_count",
+  }
+)
 
 
 def _format_timedelta(seconds: float | None) -> str:
@@ -107,12 +119,22 @@ def _compute_metrics(
     except TypeError, ValueError, ZeroDivisionError:
       cpu_util_pct = None
 
-  gpu_util_pct: float | None = None
-  if "avg_gpuutil" in metrics_by_name:
-    try:
-      gpu_util_pct = float(metrics_by_name["avg_gpuutil"].get("value"))
-    except TypeError, ValueError:
-      gpu_util_pct = None
+  # The stored GPU utilization is the per-GPU mean summed over the job's
+  # GPUs; the API hides avg_gpuutil when it equals detail_gpu_util_mean.
+  gpu_row = (
+    metrics_by_name.get("detail_gpu_util_mean")
+    or metrics_by_name.get("avg_gpuutil")
+    or {}
+  )
+  gpu_count = (metrics_by_name.get("detail_gpu_count") or {}).get("value")
+  try:
+    gpu_util_pct = (
+      float(gpu_row.get("value")) / float(gpu_count)
+      if gpu_count is not None and float(gpu_count) > 0
+      else None
+    )
+  except TypeError, ValueError:
+    gpu_util_pct = None
 
   mem_hwm_gib: float | None = None
   if "mem_hwm" in metrics_by_name:
@@ -164,7 +186,7 @@ def _get_json(
     )
     print(
       "Obtain an API key from the Machine API keys page on your HPCPerfStats site, "
-      "then run this command again with --api-key.\n"
+      "then run this command again with --api-key or --api-key-stdin.\n"
       "The key will be cached in ~/.hpcperfstats-api."
     )
     return None, result.status_code
@@ -184,6 +206,7 @@ def print_jobstats(
   api_url: str,
   verify_tls: bool,
   api_key: str | None,
+  cache_key: bool = True,
 ) -> int:
   """
   Fetch job + metrics via REST API and print a jobstats-style summary.
@@ -193,9 +216,12 @@ def print_jobstats(
     api_url (str): String for api url.
     verify_tls (bool): Boolean flag for verify tls.
     api_key (Optional[str]): Api key, or None when absent.
+    cache_key (bool): Save ``api_key`` to the key cache once the API
+      accepts it; False for a key read from stdin.
 
   Returns:
-    int: int produced by this call.
+    int: 0 on success, 1 when the job could not be fetched (connection,
+    authentication, unknown job or any other API error).
 
   Examples:
     >>> print_jobstats("x", "x", True, None)  # doctest: +SKIP
@@ -209,14 +235,13 @@ def print_jobstats(
 
   detail, status = _get_json(client, api_url, f"jobs/{jid}/")
   if detail is None:
-    if status == 0:
-      return 1
-    # Auth and connectivity were already handled in _get_json.
-    print(f"No job found with id {jid}")
+    # _get_json already printed every failure but the unknown job.
+    if status == 404:
+      print(f"No job found with id {jid}")
     return 1
 
   # Authentication succeeded; persist the URL->key mapping.
-  if api_key:
+  if api_key and cache_key:
     save_cached_api_key(api_url, api_key)
 
   home, _ = _get_json(client, api_url, "home/")
@@ -277,7 +302,7 @@ def print_jobstats(
   other = [
     v
     for k, v in sorted(m["metrics_by_name"].items())
-    if k not in {"avg_cpuusage", "avg_gpuutil", "mem_hwm"}
+    if k not in _SHOWN_ABOVE_METRICS
   ]
   if other:
     print()
@@ -320,6 +345,11 @@ Environment variables:
 
 Files:
   ~/.hpcperfstats-api  Cached API keys per API base URL. Written after the API accepts --api-key.
+                       A key read with --api-key-stdin is never cached.
+
+Exit status:
+  0 on success; 1 when the job cannot be fetched (no key, connection,
+  authentication, unknown job or any other API error); 2 on a usage error.
 """,
   )
   parser.add_argument(
@@ -327,11 +357,20 @@ Files:
     default=get_api_base_url(),
     help="Base URL for the HPCPerfStats REST API (default: from INI or %(default)s)",
   )
-  parser.add_argument(
+  key_source = parser.add_mutually_exclusive_group()
+  key_source.add_argument(
     "--api-key",
     help=(
       "API key for authenticating to the HPCPerfStats REST API. "
       "If omitted, a cached key in ~/.hpcperfstats-api is used when present."
+    ),
+  )
+  key_source.add_argument(
+    "--api-key-stdin",
+    action="store_true",
+    help=(
+      "Read the API key from the first line of stdin (kept out of argv and "
+      "never cached)."
     ),
   )
   parser.add_argument(
@@ -342,7 +381,12 @@ Files:
   parser.add_argument("jid", help="Job id to summarize")
   args = parser.parse_args(argv)
   verify_tls = not args.insecure
-  api_key = args.api_key or load_cached_api_key(args.api_url)
+  try:
+    api_key, source = resolve_api_key(
+      args.api_url, args.api_key, args.api_key_stdin
+    )
+  except ValueError as exc:
+    parser.error(str(exc))
   if not api_key:
     help_url = api_key_help_url(args.api_url)
     print(
@@ -351,7 +395,9 @@ Files:
       file=sys.stderr,
     )
     return 1
-  return print_jobstats(args.jid, args.api_url, verify_tls, api_key)
+  return print_jobstats(
+    args.jid, args.api_url, verify_tls, api_key, cache_key=source != "stdin"
+  )
 
 
 if __name__ == "__main__":

@@ -197,6 +197,14 @@ def test_every_template_runs_read_only_within_timeout(
   assert truth.user_window_count("bob", since, rec) == 1
   assert truth.jid_outside_accounts("alice", rec) == "2001"
   assert truth.jid_outside_accounts("bob", rec) in {"1001", "1002", "1003"}
+  old = datetime(2025, 1, 1, tzinfo=UTC)
+  assert truth.visible_metrics_jobs("alice", old, None, 3, rec) == ["1002"]
+  gpu = ["nvidia_gpu"]
+  assert truth.visible_metrics_jobs("alice", old, gpu, 3, rec) == ["1002"]
+  assert truth.visible_metrics_jobs("bob", old, gpu, 3, rec) == []
+  assert truth.visible_metrics_jobs("carol", old, None, 3, rec) == []
+  recent = seeded["now"] - timedelta(days=1)
+  assert truth.visible_metrics_jobs("alice", recent, None, 3, rec) == []
 
   truth.drill_jid("1002", rec)
   by_name = {e["template"]: e for e in rec}

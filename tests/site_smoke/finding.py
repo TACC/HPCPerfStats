@@ -31,6 +31,7 @@ LAYERS = (
   "deploy",
   "quality",
   "load",
+  "tools",
   "harness",
 )
 WHY_LIVE = (

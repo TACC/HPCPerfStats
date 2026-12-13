@@ -68,7 +68,7 @@ The smoke tier takes about 5 minutes; the first run after a deploy also builds t
 | `--keep N`            | Keep only the newest N report directories                                                                                                        |
 
 Request caps include browser sub-requests but not `/static/` assets, which nginx serves without Django; expensive reads run at most 2 per second.
-`api/sacct/ingest/` is never called.
+The site part never calls `api/sacct/ingest/`; the `tools` part calls it only with keys it refuses before any write ([Read the tools part report](#read-the-tools-part-report)).
 
 ## What a default run writes
 
@@ -170,9 +170,38 @@ Wrapper exit codes:
 | 2    | Any `fail`                                                                                                     |
 | 3    | Harness error: refusal, lock busy, image build, preflight, login, coverage gate, database unreachable, timeout |
 
+## Read the tools part report
+
+The `tools` part runs `hpcperfstats-jobstats` and `hpcperfstats-sacct-gen` against the site, after the site part at every tier of the deploy smoke.
+To run it by hand:
+
+```bash
+tests/run_site_smoke.sh --part tools --tier smoke
+```
+
+It always runs with the stored non-staff test key and no prompt (`--non-interactive --profile non-staff`); with no stored key it is skipped with the same reason as the site part.
+The jobstats checks run on the newest jobs with metrics (and, for the GPU check, with GPU telemetry) of the last 30 days that the non-staff key's user can see; when that user has no such job they report `n/a`.
+It installs both tools from the checkout's `hpcperfstats-tools/` into a temporary directory, passes the key on stdin (`--api-key-stdin`), and runs each tool with an empty temporary home directory, so no key reaches argv, the environment or a cache file.
+Each run writes `test_runs/tools_smoke/<TS>/` with the same files as the site part; in the deploy smoke it is `tools_t<N>/report.json`.
+
+| Check id                     | Fails when                                                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `TOOLS-INSTALL`              | The tools do not install or a command does not start (the other checks then report `n/a`)                  |
+| `TOOLS-JOBSTATS-CPU-JOB`     | `hpcperfstats-jobstats` fails on a job with metrics, or its CPU line differs from the job detail API       |
+| `TOOLS-JOBSTATS-GPU-JOB`     | The GPU line of a GPU job is not the per-GPU utilization, or "Selected Metrics" shows the GPU sum or count |
+| `TOOLS-JOBSTATS-UNKNOWN-JOB` | An unknown job id exits 0 or prints a traceback instead of "No job found"                                  |
+| `TOOLS-JOBSTATS-BAD-KEY`     | An invalid key exits 0, or prints "No job found" instead of the API keys page pointer                      |
+| `TOOLS-SACCT-GEN-NONSTAFF`   | The non-staff key's ingest POST does not exit 1 with HTTP 403                                              |
+| `TOOLS-SACCT-GEN-BAD-KEY`    | An invalid key's ingest POST does not exit 1 with HTTP 401                                                 |
+| `TOOLS-SACCT-GEN-FILE`       | File mode with a stub `sacct` does not write the stub's output byte for byte                               |
+| `TOOLS-NO-KEY-CACHE`         | A run left a `.hpcperfstats-api` key cache in the temporary home directory                                 |
+
+The part never writes on the server: the ingest route refuses both keys before any write.
+Smoke: not automatable - needs write access to production accounting data (a staff `hpcperfstats-sacct-gen` ingest of a real day).
+
 ## Check the deploy smoke and get help from Claude
 
-`tests/check_deploy_smoke.sh` turns every part (site, sync, listend, metrics) of every tier of one deploy smoke into one bounded text that you paste into Claude.
+`tests/check_deploy_smoke.sh` turns every part (site, tools, sync, listend, metrics) of every tier of one deploy smoke into one bounded text that you paste into Claude.
 Run it after T2, or at any time to see the state so far.
 
 To get the digest:

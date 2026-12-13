@@ -2,7 +2,8 @@
 Run sacct for a date range and either POST to the API or write daily .txt files.
 
 Attributes:
-  SACCT_FIELDS: Attribute.
+  DEFAULT_SACCT: The sacct executable run when ``--sacct`` is not given.
+  SACCT_FIELDS: The ``sacct -o`` field list (the accounting file columns).
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from dateutil.parser import parse
 from .api_client import ApiClient
 from .api_key_cache import (
   api_key_help_url,
-  load_cached_api_key,
+  resolve_api_key,
   save_cached_api_key,
 )
 from .config import get_api_base_url
@@ -50,6 +51,8 @@ def _daterange(start_date: datetime, end_date: datetime) -> Iterator[Any]:
     yield start_date + timedelta(n)
 
 
+DEFAULT_SACCT = "/bin/sacct"
+
 SACCT_FIELDS = (
   "jobid,jobidraw,cluster,partition,qos,account,group,gid,user,uid,"
   "submit,eligible,start,end,elapsed,exitcode,state,nnodes,ncpus,reqcpus,"
@@ -57,12 +60,13 @@ SACCT_FIELDS = (
 )
 
 
-def run_sacct_for_date(single_date: Any) -> Any:
+def run_sacct_for_date(single_date: Any, sacct: str = DEFAULT_SACCT) -> Any:
   """
   Run sacct for a single day; return (date_str, stdout_bytes or None on failure).
 
   Args:
     single_date (Any): Single date passed to this helper.
+    sacct (str): Path of the sacct executable.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
@@ -74,7 +78,7 @@ def run_sacct_for_date(single_date: Any) -> Any:
   end_date = single_date + timedelta(1)
   end_str = end_date.strftime("%Y-%m-%d")
   cmd = [
-    "/bin/sacct",
+    sacct,
     "-a",
     "-s",
     "CANCELLED,COMPLETED,FAILED,NODE_FAIL,PREEMPTED,TIMEOUT,OUT_OF_MEMORY",
@@ -174,7 +178,10 @@ def send_to_api(base_url: Any, api_key: Any, date_str: Any, body: Any) -> Any:
     f"sacct/ingest/?date={date_str}", body=body, timeout=300
   )
   if not result.ok:
-    return False, result.error or "request failed"
+    error = result.error or "request failed"
+    if result.status_code:
+      return False, f"HTTP {result.status_code}: {error}"
+    return False, error
   if not isinstance(result.data, dict):
     return False, "Invalid JSON: expected object payload"
   return True, result.data.get("inserted", 0)
@@ -210,17 +217,20 @@ def _run_file_mode(
   file_dir: str,
   start_date: datetime,
   end_date: datetime,
-) -> None:
+  sacct: str,
+) -> int:
   """
-  Internal helper to run the file mode.
+  Write each day's sacct output to ``file_dir``; a failed day does not stop
+  the others.
 
   Args:
     file_dir (str): String for file dir.
     start_date (datetime): Start date.
     end_date (datetime): End date.
+    sacct (str): Path of the sacct executable.
 
   Returns:
-    None
+    int: Number of days whose sacct run failed.
 
   Examples:
     >>> _run_file_mode("x", None, None)  # doctest: +SKIP
@@ -232,10 +242,12 @@ def _run_file_mode(
     )
     sys.exit(1)
 
+  failed = 0
   for single_date in _daterange(start_date, end_date):
-    date_str, output = run_sacct_for_date(single_date)
+    date_str, output = run_sacct_for_date(single_date, sacct)
     if output is None:
       print(f"Warning: sacct failed for {date_str}", file=sys.stderr)
+      failed += 1
       continue
     body = output.decode("utf-8", errors="replace")
     if not sacct_body_has_job_rows(body):
@@ -243,19 +255,25 @@ def _run_file_mode(
       continue
     path = write_accounting_daily_file(file_dir, date_str, body)
     print(f"{date_str}: wrote {path}")
+  return failed
 
 
-def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
+def _run_api_mode(
+  args: Any, api_key: str | None, start_date: datetime, end_date: datetime
+) -> int:
   """
-  Internal helper to run the api mode.
+  POST each day's sacct output to the ingest API; a failed day does not
+  stop the others.
 
   Args:
-    args (Any): Args passed to this helper.
+    args (Any): Parsed CLI arguments (``api_key``, ``sacct``).
+    api_key (str | None): Key read from stdin, or None to take
+      ``--api-key`` or the cached key.
     start_date (datetime): Start date.
     end_date (datetime): End date.
 
   Returns:
-    None
+    int: Number of days whose sacct run or ingest POST failed.
 
   Examples:
     >>> _run_api_mode(None, None, None)  # doctest: +SKIP
@@ -269,8 +287,10 @@ def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
     )
     sys.exit(1)
 
-  uncached_key = bool(args.api_key)
-  api_key = args.api_key or load_cached_api_key(base_url)
+  source = "stdin"
+  if api_key is None:
+    api_key, source = resolve_api_key(base_url, args.api_key, False)
+  uncached_key = source == "argument"
   if not api_key:
     help_url = api_key_help_url(base_url)
     print(
@@ -280,10 +300,12 @@ def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
     )
     sys.exit(1)
 
+  failed = 0
   for single_date in _daterange(start_date, end_date):
-    date_str, output = run_sacct_for_date(single_date)
+    date_str, output = run_sacct_for_date(single_date, args.sacct)
     if output is None:
       print(f"Warning: sacct failed for {date_str}", file=sys.stderr)
+      failed += 1
       continue
     body = output.decode("utf-8", errors="replace")
     if not sacct_body_has_job_rows(body):
@@ -298,9 +320,11 @@ def _run_api_mode(args: Any, start_date: datetime, end_date: datetime) -> None:
       print(f"{date_str}: ingested {msg} new job(s)")
     else:
       print(f"{date_str}: ingest failed: {msg}", file=sys.stderr)
+      failed += 1
+  return failed
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
   """
   Run this module's command-line entrypoint.
 
@@ -308,7 +332,8 @@ def main(argv: list[str] | None = None) -> None:
     argv (Optional[list[str]]): Argv, or None when absent.
 
   Returns:
-    None
+    int: 0 when every day succeeded (or had no jobs), 1 when any day's
+    sacct run or ingest failed.
 
   Examples:
     >>> main(None)  # doctest: +SKIP
@@ -325,7 +350,7 @@ Modes (mutually exclusive):
                       Requires [API] base_url and --api-key (or a cached key).
   -f DIR              Write DIR/YYYY-MM-DD.txt locally (same format as the
                       ingest API / sync_acct). DIR must already exist.
-                      Do not combine with --api-key.
+                      Do not combine with --api-key or --api-key-stdin.
 
 Environment variables:
   HPCPERFSTATS_TOOLS_INI  Path to INI file with [API] base_url. Required for
@@ -333,7 +358,13 @@ Environment variables:
 
 Files:
   ~/.hpcperfstats-api  Cached API keys per API base URL. Written after the first
-                       ingest that accepts --api-key.
+                       ingest that accepts --api-key. A key read with
+                       --api-key-stdin is never cached.
+
+Exit status:
+  0 when every day succeeded or had no jobs; 1 when any day's sacct run or
+  ingest failed (the other days are still processed) or setup failed; 2 on
+  a usage error.
 """,
   )
   parser.add_argument(
@@ -362,15 +393,34 @@ Files:
     "If omitted in API mode, a cached key in ~/.hpcperfstats-api is used when present. "
     "Mutually exclusive with -f.",
   )
+  mode.add_argument(
+    "--api-key-stdin",
+    action="store_true",
+    help="Read the API key from the first line of stdin (kept out of argv "
+    "and never cached). Mutually exclusive with -f and --api-key.",
+  )
+  parser.add_argument(
+    "--sacct",
+    metavar="PATH",
+    default=DEFAULT_SACCT,
+    help="The sacct executable to run (default: %(default)s).",
+  )
   args = parser.parse_args(argv)
+  stdin_key = None
+  if args.api_key_stdin:
+    try:
+      stdin_key, _source = resolve_api_key("", None, True)
+    except ValueError as exc:
+      parser.error(str(exc))
 
   start_date, end_date = _parse_date_range(args)
 
   if args.file_dir is not None:
-    _run_file_mode(args.file_dir, start_date, end_date)
+    failed = _run_file_mode(args.file_dir, start_date, end_date, args.sacct)
   else:
-    _run_api_mode(args, start_date, end_date)
+    failed = _run_api_mode(args, stdin_key, start_date, end_date)
+  return 1 if failed else 0
 
 
 if __name__ == "__main__":
-  main()
+  raise SystemExit(main())

@@ -275,7 +275,7 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
   },
   detail_gpu_active: {
     description:
-      "Count of GPU devices with utilization above zero in the job window (from SQL aggregates on nvidia_gpu gpu_util / utilization).",
+      "Count of GPUs whose peak utilization in the job window is above zero, using the same vendor and event as GPU utilization.",
     researcherUse:
       "Quick read on how many devices showed non-idle utilization during the job.",
   },
@@ -293,7 +293,7 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
   },
   detail_gpu_count: {
     description:
-      "Total GPU count for the job from gpu_count telemetry (nvidia_gpu preferred, else amd_gpu).",
+      "GPUs per host from the job's GPU affinity list, else the larger of the gpu_count sample and the GPUs with utilization rows, for the vendor whose rows feed GPU utilization (NVIDIA, AMD or Intel), summed over hosts.",
     researcherUse:
       "Hardware capacity context for utilization and activity counts.",
   },
@@ -371,7 +371,7 @@ const JOB_ACCOUNTING_AND_DERIVED_METADATA = {
   },
   avg_gpuutil: {
     description:
-      "GPU utilization % for the job: same value as detail GPU mean % (SQL aggregate over per-device averages, not a trimmed time-series mean).",
+      "Each GPU's mean utilization over the job window, summed over the job's GPUs (first vendor with utilization rows: NVIDIA, then AMD, then Intel; gpu_util, else utilization); same value as the detail GPU mean, up to GPU count x 100.",
     researcherUse:
       "Distinguish idle GPUs (launcher bugs, CPU preprocessing bottleneck) from sustained accelerator work; aligned with job-detail GPU mean.",
   },

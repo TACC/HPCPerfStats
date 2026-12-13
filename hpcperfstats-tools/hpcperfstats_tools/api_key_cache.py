@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from pathlib import Path
 
 API_KEY_CACHE = Path.home() / ".hpcperfstats-api"
@@ -97,6 +98,42 @@ def save_cached_api_key(api_url: str, api_key: str) -> None:
   with contextlib.suppress(OSError):
     # Failing to cache should not break the CLI.
     API_KEY_CACHE.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def resolve_api_key(
+  api_url: str, api_key: str | None, from_stdin: bool
+) -> tuple[str | None, str | None]:
+  """
+  Pick the API key: the first stdin line, else ``--api-key``, else the cache.
+
+  A key from stdin never appears in argv or the environment; callers must
+  not cache it (``source == "stdin"``).
+
+  Args:
+    api_url (str): API base URL, used to look up a cached key.
+    api_key (str | None): Key given with ``--api-key``, or None.
+    from_stdin (bool): True when ``--api-key-stdin`` was given.
+
+  Returns:
+    tuple[str | None, str | None]: The key and its source (``"stdin"``,
+    ``"argument"`` or ``"cache"``), or ``(None, None)`` when there is none.
+
+  Raises:
+    ValueError: ``from_stdin`` is set and stdin holds no key.
+
+  Examples:
+    >>> resolve_api_key("http://x/api/", "k", False)
+    ('k', 'argument')
+  """
+  if from_stdin:
+    key = sys.stdin.readline().strip()
+    if not key:
+      raise ValueError("--api-key-stdin: no API key on stdin")
+    return key, "stdin"
+  if api_key:
+    return api_key, "argument"
+  cached = load_cached_api_key(api_url)
+  return cached, "cache" if cached else None
 
 
 def api_key_help_url(api_url: str) -> str:

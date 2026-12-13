@@ -305,3 +305,120 @@ def test_gpu_count_uses_the_vendor_the_util_sum_used():
   # With no util rows at all, gpu_count alone still reports the inventory.
   only_count = table_from_records(recs[-1:])
   assert gpu_count_total_for_job_window(only_count) == 1
+
+
+# The stored avg_gpuutil and detail_gpu_util_mean both come from
+# gpu_summary_tuple: the per-GPU window mean summed over the job's GPUs.
+
+
+def _util_recs(by_device, *, typ="nvidia_gpu", event="gpu_util", n=4):
+  """One-minute util samples per ``(host, dev)``.
+
+  Args:
+    by_device (dict): ``(host, dev) -> value`` (``n`` equal samples) or a
+      list of sample values.
+    typ (str): GPU ``host_data`` type.
+    event (str): Util event.
+    n (int): Samples per device when a single value is given.
+
+  Returns:
+    list[tuple]: ``table_from_records`` rows.
+  """
+  from datetime import datetime
+
+  recs = []
+  for (host, dev), vals in by_device.items():
+    seq = vals if isinstance(vals, list) else [vals] * n
+    for m, v in enumerate(seq):
+      ts = datetime(2024, 1, 1, 1, m, tzinfo=UTC)
+      recs.append((ts, host, typ, event, dev, v, None, None))
+  return recs
+
+
+def _summary(recs):
+  """``gpu_summary_tuple`` over a table built from ``recs``."""
+  from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
+    gpu_summary_tuple,
+  )
+  from hpcperfstats.analysis.metrics.tests.columnar_testing import (
+    table_from_records,
+  )
+
+  return gpu_summary_tuple(table_from_records(recs))
+
+
+def test_stored_gpu_util_sums_per_device_means_across_hosts():
+  """2 hosts x 2 GPUs: the stored mean is the sum of the four device means."""
+  means = {
+    ("h0", "0"): 10.0,
+    ("h0", "1"): 30.0,
+    ("h1", "0"): 50.0,
+    ("h1", "1"): 70.0,
+  }
+  active, _mx, mean, count = _summary(_util_recs(means))
+  assert (active, count) == (4, 4)
+  assert mean == sum(means.values())
+
+
+def test_stored_gpu_util_idle_job_is_zero_not_none():
+  """Every GPU at 0 %: the stored mean is 0.0, not None (the page counts it)."""
+  active, mx, mean, count = _summary(
+    _util_recs({("h0", "0"): 0.0, ("h0", "1"): 0.0})
+  )
+  assert mean is not None
+  assert (active, mx, mean, count) == (0, 0.0, 0.0, 2)
+
+
+def test_stored_gpu_util_nvidia_rows_win_over_amd():
+  """Both vendors with util rows: only the NVIDIA rows are summed."""
+  recs = _util_recs({("h0", "0"): 20.0}) + _util_recs(
+    {("h0", "0"): 90.0, ("h0", "1"): 90.0}, typ="amd_gpu"
+  )
+  _active, _mx, mean, count = _summary(recs)
+  assert (mean, count) == (20.0, 1)
+
+
+def test_stored_gpu_util_amd_and_intel_only():
+  """AMD-only and Intel-only jobs read their ``gpu_util`` rows."""
+  for typ in ("amd_gpu", "intel_gpu"):
+    _a, _m, mean, count = _summary(
+      _util_recs({("h0", "0"): 40.0, ("h0", "1"): 20.0}, typ=typ)
+    )
+    assert (typ, mean, count) == (typ, 60.0, 2)
+
+
+def test_stored_gpu_util_prefers_gpu_util_over_utilization():
+  """One device with both events: ``gpu_util`` is used, not ``utilization``."""
+  recs = _util_recs({("h0", "0"): 30.0}) + _util_recs(
+    {("h0", "0"): 80.0}, event="utilization"
+  )
+  _a, _m, mean, _c = _summary(recs)
+  assert mean == 30.0
+
+
+def test_stored_gpu_util_legacy_utilization_only():
+  """A ``utilization``-only (legacy) archive still sums the device means."""
+  _a, _m, mean, _c = _summary(
+    _util_recs({("h0", "0"): 25.0, ("h0", "1"): 35.0}, event="utilization")
+  )
+  assert mean == 60.0
+
+
+def test_stored_gpu_util_skips_devices_with_two_samples():
+  """A device with 2 samples is left out of the sum, one with 3 is kept.
+
+  ``detail_gpu_count`` still counts the short device, so the page's
+  sum / count is slightly low for such jobs; this locks that on purpose.
+  """
+  recs = _util_recs({("h0", "0"): [40.0, 40.0], ("h0", "1"): [10.0] * 3})
+  _a, _m, mean, count = _summary(recs)
+  assert (mean, count) == (10.0, 2)
+
+
+def test_stored_gpu_util_drops_single_int64_blank_sample():
+  """One DCGM_INT64_BLANK sample among valid ones: mean of the valid ones."""
+  from hpcperfstats.lib.dcgm_blank import DCGM_INT64_BLANK
+
+  recs = _util_recs({("h0", "0"): [20.0, float(DCGM_INT64_BLANK), 40.0, 60.0]})
+  _a, mx, mean, _c = _summary(recs)
+  assert (mx, mean) == (60.0, 40.0)

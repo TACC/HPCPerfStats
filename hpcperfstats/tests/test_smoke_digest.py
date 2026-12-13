@@ -82,7 +82,10 @@ def write_report(deploy: Path, rel: str, findings: list, trend=None) -> None:
 
 
 def make_deploy(root: Path, *, extra_lines: int = 0) -> Path:
-  """Build a done T0 + T1 deploy with site, sync, listend, metrics, zeta.
+  """Build a done T0 + T1 deploy: site, sync, listend, metrics, zeta, tools.
+
+  ``tools`` is listed last in ``suite.json``; the digest still puts it
+  right after ``site`` (``PART_ORDER``).
 
   Args:
     root (Path): Suite root (``test_runs/deploy_smoke``).
@@ -93,7 +96,7 @@ def make_deploy(root: Path, *, extra_lines: int = 0) -> Path:
   """
   deploy = root / DEPLOY_ID
   deploy.mkdir(parents=True)
-  names = ("site", "sync", "listend", "metrics", "zeta")
+  names = ("site", "sync", "listend", "metrics", "zeta", "tools")
   t0 = {p: part(0, f"{p}_t0") for p in names}
   t1 = {p: part(0, f"{p}_t1") for p in names}
   t0["sync"]["exit"] = t1["sync"]["exit"] = 2
@@ -142,8 +145,9 @@ def test_every_part_is_discovered_and_findings_grouped_across_tiers(
   deploy = make_deploy(tmp_path)
   text, code = D.render_deploy(deploy, NOW, None)
   assert code == 2
-  assert "| tier | status | due | site | sync | listend | metrics | zeta |" in (
-    text
+  assert (
+    "| tier | status | due | site | tools | sync | listend | metrics | zeta |"
+    in text
   )
   assert "### fail sync FAKE-STALL [t0 fail, t1 fail]" in text
   assert text.index("FAKE-STALL") < text.index("FAKE-WARN")
@@ -154,7 +158,7 @@ def test_every_part_is_discovered_and_findings_grouped_across_tiers(
   assert f"- excerpt: {excerpt}" in text and "  | " in text
   assert "Info findings (counts only): site 2" in text
   assert "- done_total: t0 1 -> t1 3" in text
-  for p in ("site", "sync", "listend", "metrics", "zeta"):
+  for p in ("site", "tools", "sync", "listend", "metrics", "zeta"):
     assert f"- {p} t1: 1/1 components" in text
 
 

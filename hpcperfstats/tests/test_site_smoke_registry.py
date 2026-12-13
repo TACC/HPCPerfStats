@@ -242,7 +242,37 @@ def test_check_modules_contract_list():
     "browser",
     "a11y",
     "edge",
+    "tools",
   )
+
+
+def test_tools_layer_is_a_finding_and_schema_layer():
+  import json
+
+  from site_smoke.finding import LAYERS
+  from site_smoke.report import SCHEMA_PATH
+
+  schema = json.loads(SCHEMA_PATH.read_text())
+  layer_enum = schema["$defs"]["finding"]["properties"]["layer"]["enum"]
+  assert "tools" in LAYERS
+  assert list(LAYERS) == layer_enum
+
+
+def test_every_tools_check_is_in_layer_tools_and_only_those():
+  checks = registry.load_all_checks()
+  tools_ids = {cid for cid, c in checks.items() if c.layer == "tools"}
+  assert tools_ids == {cid for cid in checks if cid.startswith("TOOLS-")}
+  assert tools_ids == {
+    "TOOLS-INSTALL",
+    "TOOLS-JOBSTATS-CPU-JOB",
+    "TOOLS-JOBSTATS-GPU-JOB",
+    "TOOLS-JOBSTATS-UNKNOWN-JOB",
+    "TOOLS-JOBSTATS-BAD-KEY",
+    "TOOLS-SACCT-GEN-NONSTAFF",
+    "TOOLS-SACCT-GEN-BAD-KEY",
+    "TOOLS-SACCT-GEN-FILE",
+    "TOOLS-NO-KEY-CACHE",
+  }
 
 
 def test_ids_must_be_upper_kebab():

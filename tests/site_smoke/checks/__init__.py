@@ -21,4 +21,5 @@ CHECK_MODULES = (
   "browser",
   "a11y",
   "edge",
+  "tools",
 )

@@ -140,6 +140,18 @@ def test_site_doc_anchor_resolves():
   assert _resolves(DOC_ANCHOR) is None
 
 
+def test_every_site_harness_part_anchor_resolves():
+  from site_smoke.report import PART_REPORTS
+
+  assert PART_REPORTS["site"][1] == DOC_ANCHOR
+  bad = {
+    part: anchor
+    for part, (_, anchor) in PART_REPORTS.items()
+    if _resolves(anchor) is not None
+  }
+  assert bad == {}
+
+
 def test_an_unknown_anchor_is_caught():
   assert _resolves("docs/index.md#no-such-heading-here")
   assert _resolves("docs/no-such-doc.md")

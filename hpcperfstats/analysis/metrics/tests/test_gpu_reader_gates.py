@@ -2,7 +2,7 @@
 
 The GPU similar-bug sweep found readers that skipped the gate the Job
 Detail GPU stats already applied: the metrics pivot (device mean behind
-``avg_gpuutil``, ``max_gpu_power`` and the GPU node imbalances) averaged a
+``max_gpu_power`` and the GPU node imbalances) averaged a
 DCGM blank (2**47) with valid devices, the GPU percent gauges read blanks
 and co-tenant devices, the Summary GPU sums ignored the per-host
 ``gpu_list``, legacy empty-``dev`` rows counted as an extra GPU, and the
@@ -21,6 +21,7 @@ from hpcperfstats.analysis.metrics.lib import metrics
 from hpcperfstats.analysis.metrics.lib.columnar import summary_series as ss
 from hpcperfstats.analysis.metrics.lib.columnar.detail_series import (
   gpu_agg_rows,
+  gpu_summary_tuple,
 )
 from hpcperfstats.analysis.metrics.lib.gen.utils import utils
 from hpcperfstats.analysis.metrics.lib.gpu_job_detail_summary import (
@@ -70,9 +71,14 @@ def test_pivot_device_mean_drops_dcgm_blank():
 
 
 def test_pivot_gpu_metrics_ignore_dcgm_blank():
-  """avg_gpuutil and the GPU node imbalances read the valid devices."""
-  u = _u(_blank_table())
-  assert metrics.avg_gpuutil().compute_metric(u)[0] == 50.0
+  """The stored GPU util and the GPU node imbalances read the valid devices.
+
+  The stored ``avg_gpuutil`` (``gpu_summary_tuple``) skips the all-blank
+  device a/0 and sums the other three device means.
+  """
+  table = _blank_table()
+  assert gpu_summary_tuple(table)[2] == 50.0 * 3
+  u = _u(table)
   assert metrics.gpu_util_node_imbalance().compute_metric(u)[0] == 0.0
   assert metrics.tensor_node_imbalance().compute_metric(u)[0] == 0.0
 

@@ -24,6 +24,11 @@
 # OPERATOR_KEY frame and revoke it from the EXIT trap; the key also expires.
 # When minting fails the run falls back to profile non-staff (INFO note).
 #
+# --part tools (the deploy suite's tools part): runs only the layer tools
+# checks (the hpcperfstats-tools CLIs) with --non-interactive --profile
+# non-staff (no prompt, no staff key), reports under test_runs/tools_smoke/
+# with its own --keep, and prints a tools-smoke: exit line.
+#
 # Exit codes: 0 pass, 1 warn or skipped, 2 fail, 3 harness error (refusal,
 # lock busy, image build, timeout, no exit line, bad usage).
 #
@@ -52,6 +57,7 @@ readonly STAFF_KEY_TTL_MARGIN_SEC=900
 readonly STAFF_KEY_EXEC_TIMEOUT_SEC=120
 readonly STAFF_KEY_LINE_RE='^([0-9a-f]{64}) ([0-9a-f]{64})$'
 
+PART=site
 TIER=smoke
 PROFILE=full
 PREFLIGHT=0
@@ -83,6 +89,9 @@ Usage:
   tests/run_site_smoke.sh [options]
 
 Options:
+  --part site|tools          site (default) or tools: the hpcperfstats-tools
+                             CLIs only, non-interactive, profile non-staff,
+                             reports in test_runs/tools_smoke/
   --tier smoke|deep          smoke (default, about 5 min) or everything
   --profile full|non-staff   full (default) or non-staff (staff checks n/a)
   --preflight                run the wrapper and container preflight only
@@ -137,6 +146,12 @@ need_value() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --part)
+        need_value "$@"
+        [[ "$2" == site || "$2" == tools ]] || die USAGE "--part site|tools"
+        PART="$2"
+        shift
+        ;;
       --tier)
         need_value "$@"
         [[ "$2" == smoke || "$2" == deep ]] || die USAGE "--tier smoke|deep"
@@ -553,6 +568,12 @@ cleanup() {
 
 main() {
   parse_args "$@"
+  if [[ "$PART" == tools ]]; then
+    ((!MINT_ONLY && !REMINT)) ||
+      die USAGE "--part tools cannot be combined with --mint-only or --remint"
+    NON_INTERACTIVE=1
+    PROFILE=non-staff
+  fi
   if ((MINT_ONLY)); then
     ((!NON_INTERACTIVE && !PREFLIGHT)) ||
       die USAGE "--mint-only cannot be combined with --non-interactive or --preflight"
@@ -643,7 +664,8 @@ main() {
   prune_smoke_images "$tag"
 
   # 5. Private report dir and key dir mode.
-  reports_root="${checkout}/test_runs/site_smoke"
+  reports_rel="test_runs/${PART}_smoke"
+  reports_root="${checkout}/${reports_rel}"
   # Root chmods, writes and prunes under this path: never via a symlink, and
   # only in a directory this uid owns.
   local part
@@ -712,6 +734,7 @@ main() {
     --checkout-commit "$checkout_commit"
     --web-image-id "$web_image" --image-match "$image_match"
     --containers "$containers_arg")
+  [[ "$PART" == site ]] || CLI_ARGS+=(--part "$PART")
   [[ -z "$SEED" ]] || CLI_ARGS+=(--seed "$SEED")
   ((!PREFLIGHT)) || CLI_ARGS+=(--preflight)
   ((!REMINT)) || CLI_ARGS+=(--remint)
@@ -730,6 +753,7 @@ main() {
     "HPC_SITE_SMOKE_TAG=${tag}"
     "HPC_SITE_SMOKE_KEY_DIR=${KEY_DIR}"
     "HPC_SITE_SMOKE_BIND_OPT=${bind_opt}"
+    "HPC_SITE_SMOKE_REPORTS_DIR=${reports_root}"
     "HPCPERFSTATS_NETWORK_NAME=${network}"
   )
   run_name="${PROJECT}_site_smoke_run"
@@ -740,7 +764,7 @@ main() {
   tmp_dir="$(mktemp -d)"
   report_rel=""
   container_exit=""
-  log "running site_smoke (${TIER}, ${PROFILE}) against ${BASE_URL}"
+  log "running site_smoke part ${PART} (${TIER}, ${PROFILE}) against ${BASE_URL}"
   run_container
   revoke_staff_key
   operator_key=""
@@ -772,8 +796,9 @@ main() {
   append_notes
   prune_reports
   printf 'Report: %s/report.md\n' "$report_dir"
-  printf 'site-smoke: exit=%s tier=%s profile=%s image=%s deploy_skew=%s report=test_runs/site_smoke/%s/report.json\n' \
-    "$code" "$TIER" "$PROFILE" "$image_match" "$deploy_skew" "$ts"
+  printf '%s-smoke: exit=%s tier=%s profile=%s image=%s deploy_skew=%s report=%s/%s/report.json\n' \
+    "$PART" "$code" "$TIER" "$PROFILE" "$image_match" "$deploy_skew" \
+    "$reports_rel" "$ts"
   exit "$code"
 }
 

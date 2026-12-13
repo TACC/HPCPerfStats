@@ -231,14 +231,15 @@ def test_no_deploy_dirs_is_exit_0(rig):
   )
 
 
-def test_four_parts_render_with_host_facts_and_worst_exit(rig):
+def test_every_part_renders_with_host_facts_and_worst_exit(rig):
   deploy = make_deploy(rig.suite_root)
   result = rig.run("--project", "selftest")
   assert result.returncode == 2, result.stderr
   assert _last(result) == _digest_line(2)
   out = result.stdout
-  assert "| tier | status | due | site | sync | listend | metrics | zeta |" in (
-    out
+  assert (
+    "| tier | status | due | site | tools | sync | listend | metrics | zeta |"
+    in out
   )
   assert "### fail sync FAKE-STALL [t0 fail, t1 fail]" in out
   assert (deploy / "digest.md").read_text() in out

@@ -30,11 +30,12 @@ For a deployed portal, use its URL, such as `https://stats.cluster.domain.edu/ap
 
 Both tools authenticate with an API key from the web UI (`/api-key/`), sent in the `X-API-Key` header.
 A run that passes `--api-key` caches the key in `~/.hpcperfstats-api` for that base URL; later runs use the cached key.
+`--api-key-stdin` reads the key from the first line of stdin instead, so it never shows in `ps` or the shell history; a key read this way is never cached.
 Both cache the key only after the API accepts it (`hpcperfstats-sacct-gen` after the first successful ingest POST), so a rejected key is never stored.
 
 ## Run hpcperfstats-jobstats
 
-`hpcperfstats-jobstats` prints a job-efficiency summary for one Slurm job (CPU and GPU utilization, memory) from the same data as the web UI:
+`hpcperfstats-jobstats` prints a job-efficiency summary for one Slurm job (CPU and per-GPU utilization, memory) from the same data as the web UI:
 
 ```bash
 hpcperfstats-jobstats <JOB_ID>
@@ -44,17 +45,33 @@ hpcperfstats-jobstats --api-url <API_URL> --api-key <API_KEY> \
 
 `<JOB_ID>`: the Slurm job ID; `<API_URL>`: the API base URL; `<API_KEY>`: your API key.
 
-| Option       | Description                                  |
-| ------------ | -------------------------------------------- |
-| `jid`        | Job ID (required)                            |
-| `--api-url`  | API base URL (default from the INI file)     |
-| `--api-key`  | API key (optional; otherwise the cached key) |
-| `--insecure` | Disable TLS certificate verification         |
+| Option            | Description                                        |
+| ----------------- | -------------------------------------------------- |
+| `jid`             | Job ID (required)                                  |
+| `--api-url`       | API base URL (default from the INI file)           |
+| `--api-key`       | API key (optional; otherwise the cached key)       |
+| `--api-key-stdin` | Read the API key from stdin (not with `--api-key`) |
+| `--insecure`      | Disable TLS certificate verification               |
+
+The GPU utilization line is per GPU: the job's summed GPU utilization divided by its GPU count.
+The command exits 0 on success, 1 when the job cannot be fetched (no key, connection, authentication, unknown job or another API error) and 2 on a usage error.
 
 ## Run hpcperfstats-sacct-gen
 
 `hpcperfstats-sacct-gen` runs Slurm `sacct` for a date range and POSTs each day to the API ingest endpoint, or with `-f DIR` writes `DIR/YYYY-MM-DD.txt` files instead.
 Usage, the staff key it needs and the HTTP 409 guard are in [Step 11: Load accounting data](../docs/tutorials/install-hpcperfstats.md#step-11-load-accounting-data).
+
+| Option            | Description                                                |
+| ----------------- | ---------------------------------------------------------- |
+| `start_date`      | First day (default: today)                                 |
+| `end_date`        | Last day, inclusive (default: `start_date`)                |
+| `-f DIR`          | Write `DIR/YYYY-MM-DD.txt` instead of POSTing              |
+| `--api-key`       | API key (optional; otherwise the cached key)               |
+| `--api-key-stdin` | Read the API key from stdin (not with `-f` or `--api-key`) |
+| `--sacct PATH`    | The `sacct` executable to run (default `/bin/sacct`)       |
+
+A failed day (a `sacct` error, or an ingest POST the API refuses, named by its HTTP status on stderr) does not stop the others; the command then exits 1, so a cron job sees it.
+It exits 0 when every day succeeded or had no jobs, and 2 on a usage error.
 
 ## Use the Python client
 

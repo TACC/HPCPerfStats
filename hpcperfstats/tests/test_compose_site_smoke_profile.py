@@ -119,7 +119,26 @@ def test_key_dir_is_read_only_and_report_dir_is_the_only_writable_bind() -> (
   )
   writable = [t for t, m in mounts.items() if not m.get("read_only")]
   assert writable == ["/srv/site_smoke_reports"]
-  assert mounts["/srv/site_smoke_reports"]["source"] == "./test_runs/site_smoke"
+  assert mounts["/srv/site_smoke_reports"]["source"] == (
+    "${HPC_SITE_SMOKE_REPORTS_DIR:-./test_runs/site_smoke}"
+  )
+
+
+def test_site_smoke_tools_bind_is_read_only() -> None:
+  """The tools part installs a copy of this bind; the bind stays read-only."""
+  # isort: off
+  # site_smoke resolves only after site_smoke_import put it on sys.path.
+  from hpcperfstats.tests import site_smoke_import  # noqa: F401
+  from site_smoke.checks.tools import TOOLS_SOURCE
+  # isort: on
+
+  mounts = _mounts()
+  tools = mounts[str(TOOLS_SOURCE)]
+  assert tools["source"] == "./hpcperfstats-tools"
+  assert tools["read_only"] is True
+  assert (ROOT / "hpcperfstats-tools" / "pyproject.toml").is_file()
+  writable = [t for t, m in mounts.items() if not m.get("read_only")]
+  assert writable == ["/srv/site_smoke_reports"]
 
 
 def test_binds_relabel_only_through_the_wrapper_bind_opt() -> None:

@@ -19,7 +19,8 @@ Attributes:
   CHECKOUT (Path): Git checkout root.
   IMAGE (str): Pipeline image ID the ``podman inspect`` stub reports.
   WEB_COMMIT (str): Commit in the web container's ``build_identity.json``.
-  DAEMON_PARTS (tuple[str, ...]): Parts after the site part, in run order.
+  DAEMON_PARTS (tuple[str, ...]): Parts after the site and tools parts, in
+    run order.
   LOG_LINES (tuple[str, ...]): Lines the ``podman logs`` stub prints.
   QUEUE_ROWS (str): ``rabbitmqctl list_queues`` output of the
     ``podman-compose`` stub.
@@ -195,17 +196,26 @@ exit 1
 """
 
 _SITE_STUB = r"""S="$STUB_STATE"
-echo "site $*" >>"$S/order"
-printf '%s\n' "$*" >>"$S/site_calls"
-if [ -n "${STUB_SITE_NO_LINE:-}" ]; then exit 3; fi
+part=site
+code="${STUB_SITE_EXIT:-0}"
+no_line="${STUB_SITE_NO_LINE:-}"
+if [ "$1" = --part ] && [ "$2" = tools ]; then
+  part=tools
+  code="${STUB_TOOLS_EXIT:-0}"
+  no_line="${STUB_TOOLS_NO_LINE:-}"
+fi
+echo "$part $*" >>"$S/order"
+printf '%s\n' "$*" >>"$S/${part}_calls"
+if [ -n "$no_line" ]; then exit 3; fi
 ts=20261130T121500Z
-mkdir -p "test_runs/site_smoke/$ts/logs"
-echo excerpt >"test_runs/site_smoke/$ts/logs/check.log"
-echo '{"site": true}' >"test_runs/site_smoke/$ts/report.json"
-echo '# site' >"test_runs/site_smoke/$ts/report.md"
-echo "Report: $PWD/test_runs/site_smoke/$ts/report.md"
-echo "site-smoke: exit=${STUB_SITE_EXIT:-0} tier=smoke profile=non-staff image=match deploy_skew=ok report=test_runs/site_smoke/$ts/report.json"
-exit "${STUB_SITE_EXIT:-0}"
+dir="test_runs/${part}_smoke/$ts"
+mkdir -p "$dir/logs"
+echo excerpt >"$dir/logs/check.log"
+echo "{\"$part\": true}" >"$dir/report.json"
+echo "# $part" >"$dir/report.md"
+echo "Report: $PWD/$dir/report.md"
+echo "$part-smoke: exit=$code tier=smoke profile=non-staff image=match deploy_skew=ok report=$dir/report.json"
+exit "$code"
 """
 
 
@@ -804,7 +814,15 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
   first_flock = order.index(next(o for o in order if o.startswith("flock ")))
   assert first_sleep < site_at < first_flock
   assert rig.lines("site_calls") == ["--tier smoke --non-interactive --keep 48"]
+  assert rig.lines("tools_calls") == [
+    "--part tools --tier smoke --non-interactive --keep 48"
+  ]
+  tools_at = order.index(next(o for o in order if o.startswith("tools ")))
+  assert site_at < tools_at < first_flock
   deploy = rig.suite_root / rig.deploy_id
+  assert json.loads((deploy / "tools_t0" / "report.json").read_text()) == {
+    "tools": True
+  }
   assert json.loads((deploy / "site_t0" / "report.json").read_text()) == {
     "site": True
   }
@@ -814,13 +832,14 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
   assert doc["schema_version"] == 2
   assert doc["t0"]["status"] == "done"
   parts = doc["t0"]["parts"]
-  assert list(parts) == ["site", *DAEMON_PARTS]
-  assert parts["site"] == {
-    "exit": 0,
-    "report_dir": "site_t0",
-    "skipped_reason": None,
-    "source_dir": "test_runs/site_smoke/20261130T121500Z",
-  }
+  assert list(parts) == ["site", "tools", *DAEMON_PARTS]
+  for name in ("site", "tools"):
+    assert parts[name] == {
+      "exit": 0,
+      "report_dir": f"{name}_t0",
+      "skipped_reason": None,
+      "source_dir": f"test_runs/{name}_smoke/20261130T121500Z",
+    }
   for name in DAEMON_PARTS:
     assert parts[name] == {
       "exit": 0,
@@ -830,7 +849,9 @@ def test_from_rebuild_t0_full_flow(rig: Rig) -> None:
     }
     assert (deploy / f"{name}_t0" / "report.json").is_file()
   md = (deploy / "suite.md").read_text()
-  assert "site=exit=0 sync=exit=0 listend=exit=0 metrics=exit=0" in md
+  assert (
+    "site=exit=0 tools=exit=0 sync=exit=0 listend=exit=0 metrics=exit=0" in md
+  )
   assert doc["t1"]["status"] == doc["t2"]["status"] == "scheduled"
   assert doc["t1"]["unit"] == f"hpcperfstats-deploy-smoke-{rig.deploy_id}-t1"
   assert f"# Deploy smoke {rig.deploy_id}" in result.stderr
@@ -899,38 +920,74 @@ def test_deploy_kind_limits_scheduled_tiers(
   assert _value(rig.analyze_argv(), "--deploy-kind") == kind
 
 
-def test_missing_key_skips_site_part(rig: Rig) -> None:
+def test_missing_key_skips_site_and_tools_parts(rig: Rig) -> None:
   result = rig.suite("--from-rebuild", "--now")
   assert result.returncode == 1, result.stderr
   assert not rig.lines("site_calls")
+  assert not rig.lines("tools_calls")
   parts = rig.state_doc()["t0"]["parts"]
-  assert "--mint-only" in parts["site"]["skipped_reason"]
-  assert parts["site"]["exit"] is None
+  for name in ("site", "tools"):
+    assert "--mint-only" in parts[name]["skipped_reason"]
+    assert parts[name]["exit"] is None
+  assert parts["tools"]["skipped_reason"] == parts["site"]["skipped_reason"]
   for name in DAEMON_PARTS:
     assert parts[name]["exit"] == 0
     rig.analyze_argv(name)
 
 
 def test_manual_t0_passes_operator_site_options(rig: Rig) -> None:
+  rig.write_key()
   result = rig.suite("--now", "--site-tier", "deep", "--site-profile", "full")
   assert result.returncode == 0, result.stderr
   assert rig.lines("site_calls") == ["--tier deep --profile full --keep 48"]
+  assert rig.lines("tools_calls") == [
+    "--part tools --tier smoke --non-interactive --keep 48"
+  ]
+
+
+def test_manual_t0_without_key_runs_site_and_skips_tools(rig: Rig) -> None:
+  result = rig.suite("--now")
+  assert result.returncode == 1, result.stderr
+  assert rig.lines("site_calls") == ["--tier smoke --profile full --keep 48"]
+  assert not rig.lines("tools_calls")
+  parts = rig.state_doc()["t0"]["parts"]
+  assert parts["site"]["exit"] == 0
+  assert "--mint-only" in parts["tools"]["skipped_reason"]
 
 
 @pytest.mark.parametrize(
   ("exits", "worst"),
   [
-    ({"SITE": "1", "SYNC": "2", "LISTEND": "0", "METRICS": "0"}, 2),
-    ({"SITE": "0", "SYNC": "0", "LISTEND": "2", "METRICS": "1"}, 2),
-    ({"SITE": "0", "SYNC": "0", "LISTEND": "0", "METRICS": "1"}, 1),
+    (
+      {"SITE": "1", "TOOLS": "0", "SYNC": "2", "LISTEND": "0", "METRICS": "0"},
+      2,
+    ),
+    (
+      {"SITE": "0", "TOOLS": "0", "SYNC": "0", "LISTEND": "2", "METRICS": "1"},
+      2,
+    ),
+    (
+      {"SITE": "0", "TOOLS": "0", "SYNC": "0", "LISTEND": "0", "METRICS": "1"},
+      1,
+    ),
+    (
+      {"SITE": "0", "TOOLS": "2", "SYNC": "0", "LISTEND": "0", "METRICS": "1"},
+      2,
+    ),
   ],
 )
 def test_exit_is_worst_part(
   rig: Rig, exits: dict[str, str], worst: int
 ) -> None:
   rig.write_key()
-  env = {f"STUB_ANALYZE_EXIT_{k}": v for k, v in exits.items() if k != "SITE"}
-  result = rig.suite("--now", STUB_SITE_EXIT=exits["SITE"], **env)
+  env = {
+    f"STUB_ANALYZE_EXIT_{k}": v
+    for k, v in exits.items()
+    if k not in ("SITE", "TOOLS")
+  }
+  result = rig.suite(
+    "--now", STUB_SITE_EXIT=exits["SITE"], STUB_TOOLS_EXIT=exits["TOOLS"], **env
+  )
   assert result.returncode == worst
   doc = rig.state_doc()
   got = {k.upper(): str(p["exit"]) for k, p in doc["t0"]["parts"].items()}
@@ -945,6 +1002,17 @@ def test_site_without_exit_line_is_harness_error(rig: Rig) -> None:
   assert "HARNESS-SITE-NO-EXIT" in result.stderr
   site = rig.state_doc()["t0"]["parts"]["site"]
   assert (site["exit"], site["report_dir"]) == (3, None)
+
+
+def test_tools_without_exit_line_is_harness_error_alone(rig: Rig) -> None:
+  rig.write_key()
+  result = rig.suite("--now", STUB_TOOLS_NO_LINE="1")
+  assert result.returncode == 3
+  assert "HARNESS-TOOLS-NO-EXIT" in result.stderr
+  assert "HARNESS-SITE-NO-EXIT" not in result.stderr
+  parts = rig.state_doc()["t0"]["parts"]
+  assert (parts["tools"]["exit"], parts["tools"]["report_dir"]) == (3, None)
+  assert [parts[n]["exit"] for n in ("site", *DAEMON_PARTS)] == [0, 0, 0, 0]
 
 
 @pytest.mark.parametrize("part", ["listend", "metrics"])

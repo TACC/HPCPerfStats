@@ -414,10 +414,19 @@ services:
         read_only: true
         bind:
           selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
-      # Report dirs test_runs/site_smoke/<UTC ts>/, created private by the
+      # hpcperfstats-tools source for the tools part (TOOLS-INSTALL copies
+      # it to a temp dir and pip-installs the copy).
+      - type: bind
+        source: ./hpcperfstats-tools
+        target: /opt/hpcperfstats-tools
+        read_only: true
+        bind:
+          selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}
+      # Report dirs test_runs/<part>_smoke/<UTC ts>/ (site_smoke or
+      # tools_smoke, chosen by the wrapper's --part), created private by the
       # wrapper; the only read-write bind.
       - type: bind
-        source: ./test_runs/site_smoke
+        source: ${HPC_SITE_SMOKE_REPORTS_DIR:-./test_runs/site_smoke}
         target: /srv/site_smoke_reports
         bind:
           selinux: ${HPC_SITE_SMOKE_BIND_OPT:-rbind}

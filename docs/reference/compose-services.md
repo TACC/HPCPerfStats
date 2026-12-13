@@ -434,12 +434,14 @@ Mounts:
 | `./tests/site_smoke`                                                                      | `/srv/site_smoke/site_smoke`     | read-only                       |
 | `./tests/smoke_core`                                                                      | `/srv/site_smoke/smoke_core`     | read-only                       |
 | `./hpcperfstats/tests/urlconf_route_catalog.py`, `playwright_axe.py`, `fixtures/axe-core` | `/srv/site_smoke/smoke_helpers/` | read-only                       |
-| `./test_runs/site_smoke`                                                                  | `/srv/site_smoke_reports`        | read-write (report directories) |
+| `./hpcperfstats-tools`                                                                    | `/opt/hpcperfstats-tools`        | read-only (the `tools` part)    |
+| `HPC_SITE_SMOKE_REPORTS_DIR` (default `./test_runs/site_smoke`)                           | `/srv/site_smoke_reports`        | read-write (report directories) |
 | `HPC_SITE_SMOKE_KEY_DIR` (default `/root/.config/hpcperfstats-site-smoke`)                | `/srv/site_smoke_keys`           | read-only                       |
 | `postgres_runtime`                                                                        | `/run/postgresql`                | database socket                 |
 
 The harness code is bind-mounted, so a harness change needs no image rebuild.
 The binds use `HPC_SITE_SMOKE_BIND_OPT`, which the wrapper sets to `z` only when SELinux is `Enforcing` or `Permissive`.
+The wrapper sets `HPC_SITE_SMOKE_REPORTS_DIR` to `./test_runs/tools_smoke` for `--part tools`; operators never set it.
 
 ## Stop grace periods
 

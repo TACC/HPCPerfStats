@@ -385,6 +385,39 @@ def test_power_efficiency_weights_and_nulls():
 
 
 @pytest.mark.django_db
+def test_power_efficiency_counts_idle_gpu_jobs():
+  """An idle GPU job (stored avg_gpuutil 0.0) lowers the per-GPU mean.
+
+  The stored ``avg_gpuutil`` is the sum of the per-GPU means and an idle
+  job stores 0.0, not NULL, so its GPU-hours enter the denominator and its
+  top-jobs row shows 0 %.
+  """
+  for jid, util in (("pe-g-busy", 240.0), ("pe-g-idle", 0.0)):
+    _job(
+      jid,
+      _at(6),
+      _at(6, 12),
+      ["g1"],
+      {
+        "job_cpu_gpu_watt_hours": 1000.0,
+        "avg_gpuutil": ("gpu", util),
+        "detail_gpu_count": ("gpu", 4.0),
+      },
+    )
+  busy_only = 240.0 / 4
+  # (12 h x 240 + 12 h x 0) / (12 h x 4 + 12 h x 4) GPUs.
+  both = (12 * 240.0) / (12 * 4 + 12 * 4)
+  assert both < busy_only
+  day = _by_label(_section("energy_efficiency"))["2026-12-06"]
+  assert day["gpu_util_pct"] == pytest.approx(both)
+  totals = _section("summary")["totals"]
+  assert totals["gpu_util_pct"] == pytest.approx(both, abs=0.01)
+  top = {r["jid"]: r for r in _section("indicators")["top_jobs"]}
+  assert top["pe-g-idle"]["gpu_util_pct"] == 0.0
+  assert top["pe-g-busy"]["gpu_util_pct"] == pytest.approx(busy_only)
+
+
+@pytest.mark.django_db
 def test_power_efficiency_distinct_hosts_capacity():
   _job("pe-h-a", _at(6), _at(7), ["c1.example.com", "c2.example.com"])
   _job("pe-h-b", _at(6), _at(6, 12), ["C1"])

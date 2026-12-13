@@ -1643,7 +1643,9 @@ def api_sacct_ingest_never(ctx: RunContext) -> Iterator[Finding]:
     severity="n/a",
     layer="api",
     why_live="real-auth",
-    message="api/sacct/ingest/ writes accounting data; never called",
+    message="api/sacct/ingest/ writes accounting data; never called by the "
+    "site part (the tools part covers its refusal paths: "
+    "TOOLS-SACCT-GEN-NONSTAFF, TOOLS-SACCT-GEN-BAD-KEY)",
   )
 
 

@@ -83,7 +83,7 @@
       "properties": {
         "id": {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9-]*$"},
         "severity": {"enum": ["fail", "warn", "info", "skipped", "n/a"]},
-        "layer": {"enum": ["preflight", "coverage", "auth", "api", "data", "browser", "access", "a11y", "edge", "deploy", "quality", "load", "harness"]},
+        "layer": {"enum": ["preflight", "coverage", "auth", "api", "data", "browser", "access", "a11y", "edge", "deploy", "quality", "load", "tools", "harness"]},
         "why_live": {"enum": ["edge", "real-auth", "real-data", "deploy-skew", "cross-layer", "browser-runtime", "data-quality"]},
         "message": {"type": "string"},
         "url": {"type": ["string", "null"]},

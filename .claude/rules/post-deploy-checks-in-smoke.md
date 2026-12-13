@@ -11,6 +11,8 @@ paths:
   - "tests/run_*smoke*.sh"
   - "tests/check_deploy_smoke.sh"
   - "hpcperfstats/tests/test_*smoke*.py"
+  - "hpcperfstats-tools/hpcperfstats_tools/**"
+  - "hpcperfstats-tools/pyproject.toml"
 ---
 
 # Post-deploy checks go in the deploy smoke
@@ -30,6 +32,12 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 4. Only when no generic check can decide it, write `Smoke: not automatable - <REASON>` beside the manual step. Valid reasons: the check needs write access or an operator action; the data is out of the smoke's reach (compute nodes, hosts outside the stack). "One site's data", "the operator can grep" and "it is a one-off" are not reasons.
 5. A manual step that a smoke check covers is deleted; the plan todo names the check id instead.
 6. Every smoke part writes `<part>_t<N>/report.json` in the shared finding schema, with a `doc:` anchor tag per finding and an optional `summary.trend`, so `tests/check_deploy_smoke.sh` (the operator digest) renders it with no per-part code.
+7. hpcperfstats-tools CLIs are graded by the deploy smoke `tools` part (`tests/site_smoke/checks/tools.py`, `TOOLS-*`). A change to a CLI updates that part in the same commit:
+   - a new CLI (`[project.scripts]` entry), option, output line or exit status a user relies on gets a `TOOLS-*` check, or a `Smoke: not automatable - <REASON>` line in the module docstring (reasons per law 4);
+   - a fix updates or adds the check that would have caught the bug, so the smoke fails on the old behavior;
+   - a renamed or removed option, output line or exit status updates every `TOOLS-*` check that reads it; no check may pass on behavior the CLI no longer has;
+   - each new or changed check gets a failing-case test in `hpcperfstats/tests/test_site_smoke_tools.py` (law 2);
+   - the tools part never writes on the server and never puts a key in argv, the environment or a cache file; a check that would need either is not automatable.
 
 ## In plans
 

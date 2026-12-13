@@ -1,12 +1,19 @@
 """Command-line entry point of the site_smoke container.
 
 Reads framed secrets from stdin, runs preflight, auth bootstrap, DB truth,
-sampling, the coverage gate and every registered check, then writes the
-report. stdout carries only ``HPC-SMOKE`` protocol lines; anything else
+sampling, the coverage gate and the part's registered checks, then writes
+the report. stdout carries only ``HPC-SMOKE`` protocol lines; anything else
 printed during the run is redirected to stderr.
+
+``--part site`` (default) runs every check outside layer ``tools``;
+``--part tools`` runs only layer ``tools`` (the hpcperfstats-tools CLIs,
+``site_smoke.checks.tools``) under profile non-staff with no typed
+secrets. The coverage gate always sees every registered check.
 
 Attributes:
   DEFAULT_SETTINGS_MODULE (str): Django settings used in the container.
+  PARTS (tuple[str, ...]): Allowed ``--part`` values.
+  TOOLS_LAYER (str): Layer of the checks the ``tools`` part runs.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from site_smoke.config import (
   IMAGE_MATCH_VALUES,
@@ -41,7 +48,12 @@ from site_smoke.policy import (
 )
 from site_smoke.report import compute_exit, prepare_report_dir, write_report
 
+if TYPE_CHECKING:
+  from site_smoke.registry import Check
+
 DEFAULT_SETTINGS_MODULE = "site_smoke.smoke_settings"
+PARTS = ("site", "tools")
+TOOLS_LAYER = "tools"
 
 
 def parse_containers(value: str) -> dict[str, str]:
@@ -92,6 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
   p.add_argument("--base-url", required=True, help="public https://<server>")
   p.add_argument(
     "--report-dir", required=True, type=Path, help="report dir (mode 0700)"
+  )
+  p.add_argument(
+    "--part",
+    choices=PARTS,
+    default="site",
+    help="site (every check but layer tools) or tools (the "
+    "hpcperfstats-tools CLIs; implies --non-interactive --profile "
+    "non-staff)",
   )
   p.add_argument("--tier", choices=sorted(TIER_CAPS), default="smoke")
   p.add_argument("--profile", choices=PROFILES, default="full")
@@ -185,10 +205,11 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     300
   """
   sampling = TIER_SAMPLING[args.tier]
+  tools = args.part == "tools"
   return RunConfig(
     base_url=args.base_url,
     tier=args.tier,
-    profile="non-staff" if args.mint_only else args.profile,
+    profile="non-staff" if args.mint_only or tools else args.profile,
     seed=(
       args.seed
       if args.seed is not None
@@ -207,7 +228,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     ca_file=args.ca_file,
     allow_foreign_host=args.allow_foreign_host,
     no_oauth=args.no_oauth,
-    non_interactive=args.non_interactive,
+    non_interactive=args.non_interactive or tools,
     remint=args.remint,
     preflight_only=args.preflight,
     mint_only=args.mint_only,
@@ -283,11 +304,41 @@ def _harness_finding(err: HarnessError) -> Finding:
   )
 
 
-def run(ctx: RunContext) -> None:
+def part_checks(checks: dict[str, Check], part: str) -> dict[str, Check]:
+  """Return the registered checks one part runs.
+
+  Args:
+    checks (dict[str, Check]): Every registered check.
+    part (str): ``site`` or ``tools``.
+
+  Returns:
+    dict[str, Check]: Layer ``tools`` checks for ``tools``, every other
+    check for ``site``.
+
+  Examples:
+    >>> from site_smoke.registry import Check
+    >>> reg = {
+    ...   "A": Check("A", "api", "edge", lambda c: []),
+    ...   "T": Check("T", "tools", "edge", lambda c: []),
+    ... }
+    >>> sorted(part_checks(reg, "tools")), sorted(part_checks(reg, "site"))
+    (['T'], ['A'])
+  """
+  tools = part == "tools"
+  return {
+    cid: chk
+    for cid, chk in checks.items()
+    if (chk.layer == TOOLS_LAYER) == tools
+  }
+
+
+def run(ctx: RunContext, part: str = "site") -> None:
   """Run the integration points in contract order (everything but close).
 
   Args:
     ctx (RunContext): Run context.
+    part (str): ``site`` or ``tools``; selects the checks ``run_checks``
+      runs (the coverage gate sees all of them).
 
   Returns:
     None
@@ -320,8 +371,9 @@ def run(ctx: RunContext) -> None:
   checks = load_all_checks()
   for finding in coverage_findings(ctx, checks):
     ctx.emit(finding)
-  ctx.log(f"running {len(checks)} registered checks")
-  run_checks(ctx, checks)
+  selected = part_checks(checks, part)
+  ctx.log(f"running {len(selected)} of {len(checks)} checks (part {part})")
+  run_checks(ctx, selected)
   throttled = throttle_finding(ctx.limiter.throttled)
   if throttled is not None:
     ctx.emit(throttled)
@@ -357,6 +409,23 @@ def _close_browser(ctx: RunContext) -> None:
         message=f"browser close failed: {type(exc).__name__}: {exc}",
       )
     )
+
+
+def _close_tools(ctx: RunContext) -> None:
+  """Remove the tools part's temp dirs when its checks were loaded.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _close_tools(ctx)  # doctest: +SKIP
+  """
+  tools = sys.modules.get("site_smoke.checks.tools")
+  if tools is not None:
+    tools.close(ctx)
 
 
 class _RedactingStream(io.TextIOBase):
@@ -457,7 +526,10 @@ def main(
     ... )  # doctest: +SKIP
     0
   """
-  args = build_parser().parse_args(argv)
+  parser = build_parser()
+  args = parser.parse_args(argv)
+  if args.part == "tools" and args.mint_only:
+    parser.error("--mint-only runs no checks; it cannot take --part tools")
   stdin = stdin if stdin is not None else sys.stdin
   stdout = stdout if stdout is not None else sys.stdout
   stderr = stderr if stderr is not None else sys.stderr
@@ -495,7 +567,7 @@ def main(
       ctx.secrets = read_frames(stdin)
       ctx.budgets = load_budgets()
       ctx.page_map = load_page_map()
-      run(ctx)
+      run(ctx, args.part)
     except HarnessError as err:
       harness_error = True
       record(err)
@@ -522,12 +594,14 @@ def main(
       except HarnessError as err:
         harness_error = True
         record(err)
+      _close_tools(ctx)
       try:
         report_path = write_report(
           ctx,
           incomplete=incomplete,
           harness_error=harness_error,
           started_at=started_at,
+          part=args.part,
         )
       except HarnessError as err:
         harness_error = True

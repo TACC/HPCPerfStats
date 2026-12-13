@@ -167,6 +167,16 @@ TEMPLATES: dict[str, str] = {
     "AND account IS NOT NULL AND account <> '')) "
     "ORDER BY end_time DESC LIMIT 1"
   ),
+  "TOOLS_VISIBLE_JOBS": (
+    "SELECT jid FROM job_data WHERE end_time >= %(since)s "
+    "AND end_time <= now() AND metrics_version IS NOT NULL "
+    "AND metrics_distinct_time_count > 0 "
+    "AND (username = %(username)s OR account = ANY (ARRAY("
+    "SELECT DISTINCT account FROM job_data WHERE username = %(username)s "
+    "AND account IS NOT NULL AND account <> ''))) "
+    "AND (NOT %(gpu)s OR host_data_schema_json ?| %(gpu_types)s) "
+    "ORDER BY end_time DESC, jid LIMIT %(limit)s"
+  ),
   "Q1_INGEST_FRESHNESS": (
     "SELECT now() AS now, (SELECT time FROM host_data "
     "WHERE time >= %(lo)s AND time <= %(hi)s "
@@ -658,6 +668,50 @@ class TruthDB(ReadOnlySession):
       return None
     rows = self.query("ACCESS_OUTSIDE_JID", {"username": username}, record)
     return rows[0]["jid"] if rows else None
+
+  def visible_metrics_jobs(
+    self,
+    username: str,
+    since: datetime,
+    gpu_types: Iterable[str] | None,
+    limit: int,
+    record: list[dict] | None = None,
+  ) -> list[str]:
+    """Return recent jobs with metrics that ``username`` may read.
+
+    Non-staff users see their own jobs and jobs in any account they have
+    used (``api._apply_non_staff_job_visibility``), the same set
+    ``ACCESS_OUTSIDE_JID`` excludes.
+
+    Args:
+      username (str): Non-staff identity's username.
+      since (datetime): Oldest job end time.
+      gpu_types (Iterable[str] | None): GPU ``host_data`` types the job's
+        schema must name, or None for any job with metrics.
+      limit (int): Most jids returned.
+      record (list[dict] | None): ``db_queries`` list to append to.
+
+    Returns:
+      list[str]: Jids, newest end time first (empty without a username).
+
+    Raises:
+      TruthError: On a timeout or database error.
+
+    Examples:
+      >>> truth.visible_metrics_jobs("alice", since, None, 3)  # doctest: +SKIP
+      ['1002']
+    """
+    if not username:
+      return []
+    params = {
+      "username": username,
+      "since": since,
+      "gpu": gpu_types is not None,
+      "gpu_types": sorted(gpu_types or ()),
+      "limit": int(limit),
+    }
+    rows = self.query("TOOLS_VISIBLE_JOBS", params, record)
+    return [str(row["jid"]) for row in rows]
 
   def drill_jid(self, jid: str, record: list[dict]) -> None:
     """Record the per-jid drill-down queries (job, metrics, artifacts).

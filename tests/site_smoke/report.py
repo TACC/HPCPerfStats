@@ -15,6 +15,9 @@ Attributes:
   DOC_ANCHOR (str): Doc section that explains site smoke findings; every
     finding row leads its tags with ``doc:<DOC_ANCHOR>`` (the deploy smoke
     digest prints it, as it does the pipeline parts' ``doc:`` tags).
+  TOOLS_DOC_ANCHOR (str): The same for the ``tools`` part's findings.
+  PART_REPORTS (dict[str, tuple[str, str]]): Per ``--part``: host report
+    root (the wrapper's ``test_runs/<part>_smoke``) and doc anchor.
 """
 
 from __future__ import annotations
@@ -41,6 +44,13 @@ LOG_TAIL_LINES = 200
 REPORTS_MOUNT_NAME = "test_runs/site_smoke"
 WINDOW_SEVERITIES = ("fail", "warn")
 DOC_ANCHOR = "docs/how-to/operate/run-deployed-site-smoke.md#read-the-report"
+TOOLS_DOC_ANCHOR = (
+  "docs/how-to/operate/run-deployed-site-smoke.md#read-the-tools-part-report"
+)
+PART_REPORTS = {
+  "site": (REPORTS_MOUNT_NAME, DOC_ANCHOR),
+  "tools": ("test_runs/tools_smoke", TOOLS_DOC_ANCHOR),
+}
 
 
 def compute_exit(findings: Iterable[Finding], *, harness_error: bool) -> int:
@@ -269,6 +279,7 @@ def build_report(
   incomplete: bool,
   started_at: datetime,
   harness_error: bool,
+  part: str = "site",
 ) -> tuple[dict, list[str]]:
   """Assemble the redacted report document and the log-window TSV lines.
 
@@ -279,6 +290,8 @@ def build_report(
     incomplete (bool): The run was interrupted.
     started_at (datetime): Run start (UTC).
     harness_error (bool): A harness error stopped the run.
+    part (str): ``PART_REPORTS`` key: picks the host report root and the
+      ``doc:`` anchor.
 
   Returns:
     tuple[dict, list[str]]: ``(report document, tsv lines)``.
@@ -289,6 +302,7 @@ def build_report(
     ... )  # doctest: +SKIP
   """
   cfg = ctx.config
+  reports_root, anchor = PART_REPORTS[part]
   secrets = ctx.all_secret_values()
   tsv: list[str] = []
   findings: list[dict] = []
@@ -317,7 +331,7 @@ def build_report(
       )
     entry = _jsonable(finding.to_dict())
     if not any(t.startswith("doc:") for t in entry["tags"]):
-      entry["tags"] = [f"doc:{DOC_ANCHOR}", *entry["tags"]]
+      entry["tags"] = [f"doc:{anchor}", *entry["tags"]]
     entry["paste_block"] = block
     findings.append(entry)
   by_severity = Counter(f.severity for f in ctx.findings)
@@ -341,7 +355,7 @@ def build_report(
       "incomplete": incomplete,
       "requests_used": ctx.limiter.used,
       "max_requests": ctx.limiter.max_requests,
-      "report_dir": f"{REPORTS_MOUNT_NAME}/{cfg.report_dir.name}",
+      "report_dir": f"{reports_root}/{cfg.report_dir.name}",
     },
     "summary": {
       "total": len(ctx.findings),
@@ -478,6 +492,7 @@ def write_report(
   incomplete: bool = False,
   harness_error: bool = False,
   started_at: datetime | None = None,
+  part: str = "site",
 ) -> Path:
   """Write report.json, report.md and log_windows.tsv into the report dir.
 
@@ -490,6 +505,7 @@ def write_report(
     harness_error (bool): A harness error stopped the run (summary exit
       code 3).
     started_at (datetime | None): Run start; now when None.
+    part (str): ``site`` or ``tools`` (``PART_REPORTS``).
 
   Returns:
     Path: Path of ``report.json``.
@@ -508,6 +524,7 @@ def write_report(
     incomplete=incomplete,
     started_at=started_at or datetime.now(UTC),
     harness_error=harness_error,
+    part=part,
   )
   json_path = report_dir / "report.json"
   _write_private(json_path, json.dumps(doc, indent=2) + "\n")

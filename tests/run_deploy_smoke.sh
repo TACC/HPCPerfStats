@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deploy smoke suite: per tier the parts site (tests/run_site_smoke.sh),
+# Deploy smoke suite: per tier the parts site and tools
+# (tests/run_site_smoke.sh; tools runs the hpcperfstats-tools CLIs with
+# --part tools, non-interactive, non-staff key only),
 # sync (tests/run_sync_timedb_smoke.sh), listend and metrics
 # (tests/run_daemon_smoke.sh), each its own process, with T1 and T2
 # scheduled as systemd-run transient timers. Run as root on the deploy
@@ -16,7 +18,7 @@
 #
 # Modes:
 #   (default)          T0: wait until StartedAt + T0_WAIT_SEC (unless --now),
-#                      site smoke, sync, listend and metrics T0, schedule
+#                      site, tools, sync, listend and metrics T0, schedule
 #                      T1 / T2
 #   --tier t1|t2       a scheduled tier (the timer units run this)
 #   --from-rebuild     T0 as started by the rebuild scripts (site smoke
@@ -55,7 +57,6 @@ readonly T2_OFFSET_SEC=$((24 * 3600))
 readonly MIN_TIMER_LEAD_SEC=60
 readonly DIGEST_TIMEOUT_SEC=600
 readonly DIGEST_LINE_RE='^deploy-smoke-digest: exit=([0-3]) deploy_id=[^ ]+ digest=[^-]'
-readonly SITE_LINE_RE='^site-smoke: exit=([0-3]) .*report=(test_runs/site_smoke/[0-9]{8}T[0-9]{6}Z)/report\.json$'
 T0_WAIT_SEC="${HPC_DEPLOY_SMOKE_T0_WAIT_SEC:-900}"
 
 TIER=t0
@@ -258,9 +259,9 @@ pre_deploy() {
     local -a args
     mapfile -t args < <(project_args)
     tests/run_site_smoke.sh --mint-only "${args[@]}" ||
-      log "WARN --mint-only failed; the site part will be skipped until a key exists"
+      log "WARN --mint-only failed; the site and tools parts will be skipped until a key exists"
   else
-    log "WARN no stored non-staff test key and no TTY: the site part will be skipped; run tests/run_site_smoke.sh --mint-only once"
+    log "WARN no stored non-staff test key and no TTY: the site and tools parts will be skipped; run tests/run_site_smoke.sh --mint-only once"
   fi
   exit 0
 }
@@ -334,36 +335,43 @@ checkout_commit() {
     rev-parse --short=12 HEAD 2>/dev/null || true
 }
 
-# Site part: appends its --part (and --source-dir) to RECORD_PARTS. The
-# report, report.md and logs/ excerpts are copied into site_<tier>/.
-run_site_part() {
+# Part $1 of tests/run_site_smoke.sh: site (manual T0: operator tier and
+# profile; else non-interactive) or tools (always --part tools, which is
+# non-interactive non-staff). Appends its --part (and --source-dir) to
+# RECORD_PARTS; the report, report.md and logs/ excerpts are copied into
+# <part>_<tier>/.
+run_harness_part() {
+  local name="$1"
   local -a args
-  if [[ "$TIER" == t0 ]] && ((!FROM_REBUILD)); then
+  if [[ "$name" == tools ]]; then
+    args=(--part tools --tier smoke --non-interactive)
+  elif [[ "$TIER" == t0 ]] && ((!FROM_REBUILD)); then
     args=(--tier "$SITE_TIER" --profile "$SITE_PROFILE")
   else
     args=(--tier smoke --non-interactive)
   fi
   if [[ " ${args[*]} " == *" --non-interactive "* && ! -f "$(key_file)" ]]; then
     local skip="no stored non-staff key; run tests/run_site_smoke.sh --mint-only once"
-    log "site part skipped: ${skip}"
-    RECORD_PARTS+=(--part "site=skip:${skip}")
+    log "${name} part skipped: ${skip}"
+    RECORD_PARTS+=(--part "${name}=skip:${skip}")
     return 0
   fi
   local -a extra
   mapfile -t extra < <(project_args)
   local out rc=0 last
-  log "site smoke: ${args[*]} --keep ${SITE_KEEP}"
+  log "${name} smoke: ${args[*]} --keep ${SITE_KEEP}"
   out="$(tests/run_site_smoke.sh "${args[@]}" --keep "$SITE_KEEP" "${extra[@]}")" ||
     rc=$?
   [[ -z "$out" ]] || printf '%s\n' "$out" >&2
-  last="$(grep -E '^site-smoke: exit=' <<<"$out" | tail -n 1)" || true
-  if [[ ! "$last" =~ $SITE_LINE_RE ]]; then
-    log "HARNESS-SITE-NO-EXIT: run_site_smoke.sh ended (status ${rc}) without a site-smoke exit line"
-    RECORD_PARTS+=(--part site=3)
+  last="$(grep -E "^${name}-smoke: exit=" <<<"$out" | tail -n 1)" || true
+  local line_re="^${name}-smoke: exit=([0-3]) .*report=(test_runs/${name}_smoke/[0-9]{8}T[0-9]{6}Z)/report\\.json\$"
+  if [[ ! "$last" =~ $line_re ]]; then
+    log "HARNESS-${name^^}-NO-EXIT: run_site_smoke.sh ended (status ${rc}) without a ${name}-smoke exit line"
+    RECORD_PARTS+=(--part "${name}=3")
     return 0
   fi
   local code="${BASH_REMATCH[1]}" src_rel="${BASH_REMATCH[2]}"
-  local src="${CHECKOUT}/${src_rel}" dst="${DEPLOY_DIR}/site_${TIER}"
+  local src="${CHECKOUT}/${src_rel}" dst="${DEPLOY_DIR}/${name}_${TIER}"
   [[ ! -L "$dst" ]] || die DEPLOY-DIR "${dst} is a symlink"
   rm -rf -- "$dst"
   mkdir -m 700 -- "$dst"
@@ -375,10 +383,10 @@ run_site_part() {
   done
   if [[ -d "${src}/logs" && ! -L "${src}/logs" ]]; then
     cp -R -- "${src}/logs" "${dst}/logs" ||
-      log "WARN could not copy ${src_rel}/logs into site_${TIER}/"
+      log "WARN could not copy ${src_rel}/logs into ${name}_${TIER}/"
   fi
-  RECORD_PARTS+=(--part "site=${code},site_${TIER}"
-    --source-dir "site=${src_rel}")
+  RECORD_PARTS+=(--part "${name}=${code},${name}_${TIER}"
+    --source-dir "${name}=${src_rel}")
 }
 
 # One pipeline log capture per tier, read by the sync, listend and metrics
@@ -517,7 +525,8 @@ run_tier() {
   fi
 
   RECORD_PARTS=()
-  run_site_part
+  run_harness_part site
+  run_harness_part tools
   capture_tier_log
   local part
   for part in sync listend metrics; do

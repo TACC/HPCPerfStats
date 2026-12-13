@@ -113,7 +113,7 @@ def test_main_api_mode_skips_header_only_no_job_rows(capsys):
       return_value="https://example.test/api/",
     ),
     patch(
-      "hpcperfstats_tools.sacct_gen.load_cached_api_key",
+      "hpcperfstats_tools.api_key_cache.load_cached_api_key",
       return_value="secret",
     ),
     patch(
@@ -181,7 +181,7 @@ def test_main_file_mode_default_end_is_start_day(tmp_path, capsys):
 def test_main_file_mode_respects_date_range(tmp_path):
   calls = []
 
-  def fake_sacct(single_date):
+  def fake_sacct(single_date, sacct):
     date_str = single_date.strftime("%Y-%m-%d")
     calls.append(date_str)
     return date_str, b"JobID|User\n1|alice\n"
@@ -199,3 +199,44 @@ def test_main_file_mode_respects_date_range(tmp_path):
     "2024-01-03.txt",
     "2024-01-04.txt",
   ]
+
+
+def test_sacct_gen_sacct_path_option(tmp_path):
+  """--sacct runs that executable with the arguments /bin/sacct would get."""
+  import stat
+
+  from hpcperfstats_tools.sacct_gen import SACCT_FIELDS
+
+  argv_log = tmp_path / "argv.txt"
+  stub = tmp_path / "sacct-stub"
+  stub.write_text(
+    "#!/bin/sh\n"
+    f'printf "%s\\n" "$@" > "{argv_log}"\n'
+    "printf 'JobID|User\\n5|eve\\n'\n",
+    encoding="utf-8",
+  )
+  stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+  out = tmp_path / "out"
+  out.mkdir()
+  code = main(["-f", str(out), "--sacct", str(stub), "2024-01-01"])
+  assert code == 0
+  assert (out / "2024-01-01.txt").read_text(encoding="utf-8") == (
+    "JobID|User\n5|eve\n"
+  )
+  args = argv_log.read_text(encoding="utf-8").splitlines()
+  assert args[args.index("-S") + 1] == "2024-01-01"
+  assert args[args.index("-E") + 1] == "2024-01-02"
+  assert args[-1] == SACCT_FIELDS
+  with patch("hpcperfstats_tools.sacct_gen.subprocess.run") as run:
+    run.return_value.returncode = 0
+    run.return_value.stdout = b""
+    main(["-f", str(out), "2024-01-01"])
+  assert run.call_args.args[0][0] == "/bin/sacct"
+
+
+def test_file_mode_exits_1_when_sacct_fails(tmp_path, capsys):
+  with patch(
+    "hpcperfstats_tools.sacct_gen.run_sacct_for_date",
+    return_value=("2024-01-01", None),
+  ):
+    assert main(["-f", str(tmp_path), "2024-01-01"]) == 1

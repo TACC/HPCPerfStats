@@ -156,8 +156,8 @@ def test_sync_tier_wrapper_against_test_pipeline(
 def test_deploy_smoke_suite_against_test_pipeline(
   tmp_path: Path, deploy_id: str
 ) -> None:
-  # An empty key dir: the site part is skipped with its reason (the site
-  # wrapper has its own self-test); the sync part and suite.json are real.
+  # An empty key dir: the site and tools parts are skipped with their reason
+  # (the site wrapper has its own self-test); sync and suite.json are real.
   keys = tmp_path / "keys"
   keys.mkdir(mode=0o700)
   env = {"HPC_SITE_SMOKE_KEY_DIR": str(keys)}
@@ -180,9 +180,10 @@ def test_deploy_smoke_suite_against_test_pipeline(
   assert t0["unit"] is None
   assert doc["schema_version"] == 2
   parts = t0["parts"]
-  assert list(parts) == ["site", "sync", "listend", "metrics"], parts
-  assert parts["site"]["exit"] is None
-  assert "no stored non-staff key" in (parts["site"]["skipped_reason"] or "")
+  assert list(parts) == ["site", "tools", "sync", "listend", "metrics"], parts
+  for name in ("site", "tools"):
+    assert parts[name]["exit"] is None
+    assert "no stored non-staff key" in (parts[name]["skipped_reason"] or "")
   for name in ("sync", "listend", "metrics"):
     assert parts[name]["report_dir"] == f"{name}_t0"
     assert parts[name]["exit"] is not None and parts[name]["exit"] < 3, t0
