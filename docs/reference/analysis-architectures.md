@@ -58,7 +58,11 @@ Inputs per vendor:
 - AMD uses the family DF (`amd_x86_uncore_df_{rome,milan,genoa,turin}`), x 64 B per beat: `AMD_DF_BEAT_EVENTS` summed over every row, the per-channel `chan<N>` rows' `dram_data_beats` or `dram_read_beats` + `dram_write_beats`, and the single `df` row's `dram_chan*_bytes` of older monitors.
   Historical data uses `amd_x86_uncore_df`/`amd64_df` + `MBW_CHANNEL_*`; FLOPS come from `amd_x86_pmc` or `host_cpu_hw`.
   On Genoa / Turin the `dram_read_beats` / `dram_write_beats` rows are memory-controller CAS counts from the `amd_umc` PMUs, one `chan<N>` row per memory controller (up to 24 on Turin), summed like the DF rows.
-  When an AMD DF event set does not fit its PMU counters the monitor stores DISABLED (-12) on every key of the type: `avg_mbw`, `dram_bw_node_imbalance` and the roofline bandwidth points have no value, the Summary `amd_mbw` series is not drawn, and the reason reads "memory bandwidth not measured on this node type"; staff also see the note to raise the `amd_df` `perf_event_mux_interval_ms` (`sentinel_reasons.AMD_DF_DISABLED_STAFF_NOTE`).
+  When an AMD DF event set does not fit its PMU counters, monitors that self-rotate it publish ROTATED_OUT (-14) on the `chan<N>` rows whose perf group was not counting that collect (Milan and the Genoa / Turin DF fallback rotate in two groups); ingest bridges each row's delta on its own, at most `G - 1` -14 rows in a row from the key's `G=<n>` schema option and never across a job id change, before the channel sum, so a collapsed sample holds the bridged deltas of the channels active in it.
+  Ingest writes only what the readings give: the collapsed delta and arc are sums over the channels read at that sample, and every -14 row records a partial-device run.
+  The `avg_mbw` fold (`sentinel_profile._rotated_out_rates`) counts a sample whose unreadable channels are all -14 as valid and unscaled when the channels read at the next sample are exactly those channels and that sample's arc is non-NULL (the bridge held): its rate is its own arc plus the next one, and it never counts toward `metrics_sentinel_partial_device_max_frac`.
+  Any other partial-device sample (a bridge broken by the `G - 1` cap, a job id change or a restart, or the last sample of the job, whose rotated channels have no next read) is scaled by `N / (N - U)` up to `metrics_sentinel_partial_device_max_frac` of the channels and treated as a gap above that.
+  Rows with DISABLED (-12) on every key of the type (monitors that disable a DF set that does not fit) leave `avg_mbw`, `dram_bw_node_imbalance` and the roofline bandwidth points without a value, the Summary `amd_mbw` series is not drawn, and the reason reads "memory bandwidth not measured on this node type"; staff also see the note to raise the `amd_df` `perf_event_mux_interval_ms` (`sentinel_reasons.AMD_DF_DISABLED_STAFF_NOTE`).
 - Historical Intel KNL jobs may still have legacy IMC typenames in `host_data`; `roofline_peaks.py` has no KNL-specific nominal peaks.
 
 Nominal peaks live in `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py` (`ROOFLINE_CPU_PEAK_GFLOPS_AND_BW_GBPS`, `infer_cpu_roofline_peak_flops_and_bw_gbps(jt)`):
@@ -81,8 +85,9 @@ Nominal peaks live in `hpcperfstats/analysis/metrics/lib/plot/roofline_peaks.py`
   Legacy `cpu_counter_metrics` rows (`ARM_EST_FLOPS`) are not gated and count on every host.
 - Precision split: `arm_fp_{dp,sp,hp}_spec` feed `avg_fp64_instr` / `avg_fp32_instr` / `avg_fp16_instr` (Ginstr/s, FP instructions of all widths); `arm_int8_ops` / `arm_int16_ops` feed `avg_arm_int*_ops`.
 - The CPU Multiprecision Mix pie is the share of those instruction rates; `avg_flops64b`/`32b` stay readable for history but are not in the pie.
-- `cpu_counter_mode` applies to Grace too (banner `$cpu_counter_mode reduced|full <REQUESTED>`; older Grace monitors print `n/a`).
-  `reduced` stores DISABLED (-12) for `arm_fp_{dp,sp,hp}_spec`, `arm_int8_ops` and `arm_int16_ops`, so the precision and int metrics and the CPU pie read "not collected" exactly like the x86 precision keys, while `arm_est_flops` stays the FLOP source.
+- `cpu_counter_mode` applies to Grace too (banner `$cpu_counter_mode reduced|full <REQUESTED> [rotated <G>]`; older Grace monitors print `n/a`).
+  Keys that do not fit the counters are self-rotated by current monitors and read ROTATED_OUT (-14) on the collects their group was not counting, bridged like the x86 keys below.
+  Rows with DISABLED (-12) for `arm_fp_{dp,sp,hp}_spec`, `arm_int8_ops` and `arm_int16_ops` (monitors that disabled them in `reduced`) make the precision and int metrics and the CPU pie read "not collected" exactly like the x86 precision keys, while `arm_est_flops` stays the FLOP source.
 
 ### PMU sharing metrics
 
@@ -103,7 +108,8 @@ Measured baselines (2026-11-14, `canary_counter_check.sh --sharing-only`, no loa
 
 ## GPU
 
-- `avg_gpuutil` prefers `nvidia_gpu` `gpu_util`, then `utilization`, then `amd_gpu` `gpu_util`, then `intel_gpu`.
+- `avg_gpuutil` is the same value as `detail_gpu_util_mean`: each GPU's mean utilization over the job window, summed over the job's GPUs (up to GPU count x 100), from the first vendor with utilization rows (`nvidia_gpu`, then `amd_gpu`, then `intel_gpu`), per GPU `gpu_util`, else the legacy `utilization`.
+  A GPU with 2 or fewer samples is left out of the sum but counted in `detail_gpu_count`; an idle job stores 0.
 - Summary plot (NVIDIA DCGM): Tensor, SM and FP pipe activity, power, HBM bandwidth rate and link `arc` bytes; `amd_gpu` when GPUPerfAPI is active.
   The `nv_tensor_dfma_active` line is the FP64 FMA pipe (DCGM DFMA): it equals FP64 on Hopper / Blackwell and is not a tensor pipe.
 - Intel PVC compute busy: `avg_compute_engine_util` is the job mean of `intel_gpu` `compute_engine_util` (XPU Manager compute engine group utilization, percent, max over tiles; `canonical.INTEL_GPU_COMPUTE_ENGINE_UTIL`).
@@ -147,8 +153,11 @@ Aggregate AMD `fp_ops_retired` does not decompose by width.
 x86 direct perf:
 
 - `avg_flops` reads `host_cpu_hw` `fp_ops_retired` (AMD Zen3 / Zen4 / Zen5, and Intel on monitors with `cpu_counter_mode`, where it is the lane-weighted FP_ARITH sum), lane-weighted lowercase Intel FP_ARITH, or Grace `arm_est_flops` (a positive rate wins over another family's 0).
-- `cpu_counter_mode reduced` (archived banners say `fit`, read as `reduced`) stores DISABLED (-12) for the precision keys (Intel per-width FP_ARITH keys, Zen5 `amd_fp_dp_ops`; the Grace keys in [ARM Grace-class](#arm-grace-class)): `avg_flops` still has the total, while `avg_flops64b` / `avg_flops32b` / `avg_fp64_instr` / `avg_fp32_instr` and the CPU pie have no value and read "not collected by this node's monitor configuration: k/N hosts not collected".
-  A job that mixes reduced and full hosts (or switches mode mid-job) gets the same reason, never the mean of the full hosts.
+- Keys whose events do not fit the counters are self-rotated by current monitors in perf groups (banner `$cpu_counter_mode <EFFECTIVE> <REQUESTED> rotated <G>`, read into `monitor_identity` as `cpu_counter_rotated_groups`; a banner without `rotated` reads as 1): a rotated key carries the schema option `G=<n>` and reads ROTATED_OUT (-14) on the collects its group was not counting, and its next active value is scaled to the wall time since its previous active read.
+  Ingest bridges -14 rows outside `ingest_sentinel_bridge_max_missed_samples` (other codes in the same gap still count), at most `G - 1` in a row per key; a longer run, a key without `G=`, or a job id change inside the gap breaks the chain.
+  Each per-CPU and per-channel row bridges on its own before the collapse sums; the fold takes the bridged samples as covered, and a -14 that ingest did not bridge is a gap; staff alone see a -14 reason.
+- Rows with DISABLED (-12) for the precision keys (Intel per-width FP_ARITH keys, Zen5 `amd_fp_dp_ops`; the Grace keys in [ARM Grace-class](#arm-grace-class)), from monitors that disabled them in `cpu_counter_mode reduced` (archived banners say `fit`, read as `reduced`): `avg_flops` still has the total, while `avg_flops64b` / `avg_flops32b` / `avg_fp64_instr` / `avg_fp32_instr` and the CPU pie have no value and read "not collected by this node's monitor configuration: k/N hosts not collected".
+  A job that mixes such hosts with hosts that collected the keys (or switches mode mid-job) gets the same reason, never the mean of the other hosts.
 - In `reduced`, `fp_ops_retired` (x86) and `arm_est_flops` (Grace) read PMU_CONTENDED (-13) on each CPU whose FLOP counters another program holds: a transient gap, never bridged, never static, and never the DISABLED rule.
   An interval with any -13 among the job's own `host_cpu_hw` CPU rows on a host is missing from that host's FLOP total (the sample and the one after it, whose counter chains broke), never a sum of the other CPUs scaled up; a -13 on another job's CPUs of a shared node leaves this job's interval alone.
   The Summary `cpu_flops` series, the CPU roofline points and Type Detail leave out the same samples rather than drawing the other CPUs' lower sum, and `flops_node_imbalance` leaves them out of that host's series, so a contended node never reads as a slow host.

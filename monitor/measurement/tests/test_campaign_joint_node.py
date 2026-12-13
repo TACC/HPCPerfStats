@@ -6,6 +6,7 @@ debug RPM erased before the release run, and the cluster -> verify profile mappi
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -111,10 +112,10 @@ def test_horizon_maps_to_the_gb200_profile_without_the_full_pass(tree):
     assert "node_run horizon campaign=v31fit" in calls
 
 
-@pytest.mark.parametrize("arch,left,ok", [("x86_64", "18:59:00", False),
-                                          ("x86_64", "19:00:00", True),
-                                          ("aarch64", "21:59:00", False),
-                                          ("aarch64", "1-00:00:00", True)])
+@pytest.mark.parametrize("arch,left,ok", [("x86_64", "20:59:00", False),
+                                          ("x86_64", "21:00:00", True),
+                                          ("aarch64", "22:59:00", False),
+                                          ("aarch64", "23:00:00", True)])
 def test_allocation_must_cover_both_phases(tree, arch, left, ok):
     res, calls = run(tree, UNAME_M=arch, SQUEUE_LEFT=left)
     assert ("verify " in calls) is ok, res.stdout
@@ -126,9 +127,9 @@ def test_allocation_must_cover_both_phases(tree, arch, left, ok):
 
 
 def test_given_allocation_is_passed_on_reduced_by_the_elapsed_time(tree):
-    res, calls = run(tree, HPCS_ALLOC_LEFT="20:00:00")
+    res, calls = run(tree, HPCS_ALLOC_LEFT="22:00:00")
     left = int(calls.split("node_run")[1].split("left=")[1].split()[0])
-    assert 72000 - 5 <= left <= 72000, calls
+    assert 79200 - 5 <= left <= 79200, calls
 
 
 def test_kept_debug_rpm_stops_before_the_overhead_run(tree):
@@ -195,12 +196,23 @@ def test_first_launch_detaches_and_prints_a_tail_line(tree):
     assert "tail -f " + str(tmp / "log" / "joint.log") in res.stdout
 
 
-def test_erase_deadline_leaves_the_overhead_run_its_hours(tree):
-    # 23 h left on x86: the erase must leave the node runner's 16 h plus 30 min, because it
-    # re-reads the allocation minutes later and would stop with the node left packageless.
-    res, calls = run(tree)
+@pytest.mark.parametrize("arch,left_h,run_h", [("x86_64", 23, 16), ("aarch64", 24, 19)])
+def test_erase_deadline_leaves_the_overhead_run_its_hours(tree, arch, left_h, run_h):
+    # The erase must leave the node runner's MIN_HOURS plus 30 min, because it re-reads the
+    # allocation minutes later and would stop with the node left packageless; the gate margin
+    # above MIN_HOURS is correctness time and must not shrink that.
+    res, calls = run(tree, UNAME_M=arch, SQUEUE_LEFT="%d:00:00" % left_h)
     by = int(calls.split("by=")[1].split()[0])
-    assert abs(by - (time.time() + 6.5 * 3600)) < 60, calls
+    assert abs(by - (time.time() + (left_h - run_h - 0.5) * 3600)) < 60, calls
+
+
+def test_erase_hours_match_the_node_runner_min_hours():
+    joint = SCRIPT.read_text()
+    runner = (SCRIPT.parent / "campaign_node_run.sh").read_text()
+    for arch, uname in (("x86_64", "x86_64"), ("aarch64", r"\*")):
+        run_h = re.search(r"^\s*%s\) need=\d+ run=(\d+)" % uname, joint, re.M).group(1)
+        min_h = re.search(r"^\s*%s\) BACKEND=\w+ MIN_HOURS=(\d+)" % arch, runner, re.M).group(1)
+        assert run_h == min_h, arch
 
 
 def test_node_without_cpufreq_runs_with_governors_none(tree):
@@ -218,12 +230,12 @@ def test_cpufreq_node_keeps_the_default_governor(tree):
 
 def test_squeue_without_the_job_reads_the_end_time_from_scontrol(tree):
     # Horizon c122-018: squeue -w does not list the job; scontrol knows it from the node.
-    end = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 23 * 3600))
+    end = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 24 * 3600))
     res, calls = run(tree, cluster="horizon", UNAME_M="aarch64", SQUEUE_LEFT="",
                      PIDS_ROWS="123 4567 0", END_TIME=end)
     assert "allocation from scontrol job 4567" in res.stdout + res.stderr
     left = int(calls.split("check horizon")[1].split("left=")[1].split()[0])
-    assert abs(left - 23 * 3600) < 60, calls
+    assert abs(left - 24 * 3600) < 60, calls
     assert "node_run horizon" in calls
 
 
@@ -247,7 +259,7 @@ def test_bound_coresight_pmus_pass(tree):
 
 def test_unknown_allocation_stops_before_anything_runs(tree):
     res, calls = run(tree, SQUEUE_LEFT="")
-    assert "STOP: need >= 19 h" in res.stdout
+    assert "STOP: need >= 21 h" in res.stdout
     assert "set HPCS_ALLOC_LEFT" in res.stdout
     assert calls == ""
 

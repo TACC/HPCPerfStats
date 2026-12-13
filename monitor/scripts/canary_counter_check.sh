@@ -23,10 +23,10 @@
 # time); PASS when both agree within 5% and reads exceed 1 GB/s.
 #
 # --sharing-only reads just the D6 sharing keys over one --window with no load and no perf,
-# so this script holds no counters: a quiet Neoverse V2 node reads running ~75% against
-# solo-expected 77.8%, outside ~3% (kernel counter rotation; measured 75.3 / 3.2 on Vista,
-# 2026-11-14); a clearly higher outside share is another PMU user (nvidia-powerd: 73.6% on
-# Horizon GB200, a profiler). FAILs when the daemon has no Phase 1b keys.
+# so this script holds no counters: the daemon self-rotates its core events in perf groups that
+# fit the general counters, so a quiet Neoverse V2 node reads running at solo-expected (100% of
+# enabled time) and an outside share near 0; a clearly higher outside share is another PMU user
+# (nvidia-powerd on GB200, a profiler). FAILs when the daemon has no Phase 1b keys.
 #
 # --accuracy is the counter-accuracy layer of rpm_debug_shm_verify.sh on every architecture
 # (Intel, AMD, Grace): the daemon's own counter deltas against loads with exact totals, each in
@@ -34,12 +34,15 @@
 # tolerance table and the verdicts). Memory: the read and write kernels pinned (taskset) to the
 # socket-0 CPUs vs dram_cas_* / hbm_cas_* / DF beats summed over every memory-controller row
 # (Grace: plus the scf0 share). FLOPs: dp and sp GEMMs with exact FLOP totals vs the weighted
-# total fp_ops_retired (Intel and AMD; under cpu_counter_mode full the Intel
-# fp_arith_inst_retired_* lane sum must agree with it, Zen5 full splits DP with amd_fp_dp_ops)
-# or the Grace arm_fp_*_spec flops-per-op ceiling above. Instructions: instr_retired vs `perf stat -a
+# total fp_ops_retired (Intel and AMD; the Intel fp_arith_inst_retired_* lane sum must agree
+# with it when the lanes are measured, Zen5 splits DP with amd_fp_dp_ops) or the Grace
+# arm_fp_*_spec flops-per-op ceiling above. Instructions: instr_retired vs `perf stat -a
 # instructions` over the dp window. Energy (x86): pkg_energy / dram_energy vs powercap
-# energy_uj (package-N and dram zones) over the dp window. A missing source is NOT_RUN, never
-# PASS; RESULT: FAIL only on a measured mismatch or a daemon that stopped publishing.
+# energy_uj (package-N and dram zones) over the dp window. A window whose judged keys are
+# self-rotated (schema G=<n>) runs its load for at least (G - 1) x the measured sample interval
+# / CANARY_ROTATION_ERROR (default 0.05: 600 s at G 2 and 30 s), so rotation averages out; a
+# load cut shorter is NOT_RUN. A missing source is NOT_RUN, never PASS; RESULT: FAIL only on a
+# measured mismatch or a daemon that stopped publishing.
 #
 # Usage:
 #   ./scripts/canary_counter_check.sh [--precisions "dp sp hp idle"] [--window S] [--warm S]
@@ -52,7 +55,8 @@
 # Test overrides (env): CANARY_SHM, CANARY_PERF, CANARY_LOAD, CANARY_WAIT_MAX, CANARY_LOG_DIR,
 # CANARY_GEMM_LOG, CANARY_PMU_DIR, CANARY_SCF_SIZE; --accuracy: CANARY_PY, CANARY_SYS_CPU,
 # CANARY_POWERCAP, CANARY_CPUINFO, CANARY_PMU_NAME, CANARY_LOAD_GRACE (load start-up allowance,
-# default 600 s for the first build of the load binaries), CANARY_ACC_MIB, CANARY_ACC_SIZE.
+# default 600 s for the first build of the load binaries), CANARY_ACC_MIB, CANARY_ACC_SIZE,
+# CANARY_ROTATION_ERROR (accepted rotation error that sizes a rotated window, default 0.05).
 set -uo pipefail
 exec </dev/null
 
@@ -76,6 +80,8 @@ PMU_DIR="${CANARY_PMU_DIR:-/sys/bus/event_source/devices}"
 SCF_SIZE="${CANARY_SCF_SIZE:-4096}"
 ACCURACY=0
 ACC_SECONDS=20
+ACC_ERROR="${CANARY_ROTATION_ERROR:-0.05}"
+ACC_LOAD=20 ACC_INTERVAL=- ACC_GROUPS=1
 RESULTS=""
 ACC_PY="${CANARY_PY:-python3}"
 ACC_LIB="${HERE}/lib/counter_accuracy.py"
@@ -286,21 +292,38 @@ scf_check() {
 }
 acc() { timeout 60 "${ACC_PY}" "${ACC_LIB}" "$@"; }
 
+# acc_plan KIND: ACC_LOAD (load seconds), ACC_INTERVAL (sample interval or -) and ACC_GROUPS
+# (largest G the window judges) from the live schema; the interval is measured over 3 samples.
+acc_plan() {
+  local plan
+  plan="$(timeout $((4 * WAIT_MAX + 30)) "${ACC_PY}" "${ACC_LIB}" load-seconds --shm "${SHM}" \
+    --kind "$1" --seconds "${ACC_SECONDS}" --wait-max "${WAIT_MAX}" --error "${ACC_ERROR}")" ||
+    plan="${ACC_SECONDS} - 1"
+  read -r ACC_LOAD ACC_INTERVAL ACC_GROUPS <<<"${plan}"
+  if [ "${ACC_GROUPS}" -gt 1 ]; then
+    say "accuracy $1: keys rotate in ${ACC_GROUPS} groups, sample interval ${ACC_INTERVAL} s:" \
+      "${ACC_LOAD} s load"
+  fi
+}
+
 # acc_window KIND [--perf] -- CMD...: one daemon window around CMD (in the background, so a
-# signal reaches the traps at once), then the checks of KIND appended to RESULTS.
+# signal reaches the traps at once), then the checks of KIND appended to RESULTS. CMD runs for
+# ACC_LOAD seconds (acc_plan); each window end may wait up to G - 1 more samples.
 acc_window() {
-  local kind="$1" perf_args=()
+  local kind="$1" perf_args=() rot_args=()
   shift
   if [ "$1" = --perf ]; then
     perf_args=(--perf "${PERF}")
     shift
   fi
   shift
+  [ "${ACC_INTERVAL}" = - ] || rot_args=(--interval "${ACC_INTERVAL}")
   say "===== accuracy ${kind}"
-  timeout $((2 * WAIT_MAX + ACC_SECONDS + ACC_GRACE + 60)) "${ACC_PY}" "${ACC_LIB}" window \
-    --shm "${SHM}" --out "${WORK}/${kind}.json" --wait-max "${WAIT_MAX}" \
-    --load-timeout $((ACC_SECONDS + ACC_GRACE)) --powercap "${POWERCAP}" \
-    --log "${WORK}/${kind}.log" ${perf_args[@]+"${perf_args[@]}"} -- "$@" &
+  timeout $(((2 * ACC_GROUPS + 2) * WAIT_MAX + ACC_LOAD + ACC_GRACE + 60)) "${ACC_PY}" \
+    "${ACC_LIB}" window --shm "${SHM}" --out "${WORK}/${kind}.json" --wait-max "${WAIT_MAX}" \
+    --load-timeout $((ACC_LOAD + ACC_GRACE)) --powercap "${POWERCAP}" \
+    --log "${WORK}/${kind}.log" --error "${ACC_ERROR}" ${rot_args[@]+"${rot_args[@]}"} \
+    ${perf_args[@]+"${perf_args[@]}"} -- "$@" &
   ACC_PID=$!
   wait "${ACC_PID}"
   ACC_PID=""
@@ -320,17 +343,20 @@ accuracy_check() {
     "loads, results ${RESULTS}"
   if [ -n "${cpus}" ] && command -v taskset >/dev/null 2>&1; then
     for k in read write; do
+      acc_plan "memory-${k}"
       acc_window "memory-${k}" -- taskset -c "${cpus}" "${LOAD}" run --kernel "${k}" \
-        --mib "${CANARY_ACC_MIB:-8192}" --threads "${n0}" --seconds "${ACC_SECONDS}"
+        --mib "${CANARY_ACC_MIB:-8192}" --threads "${n0}" --seconds "${ACC_LOAD}"
     done
   else
     acc record --results "${RESULTS}" --status NOT_RUN --reason \
       "no socket-0 CPU list or no taskset to pin the memory load" mem_read mem_socket0 mem_write
   fi
+  acc_plan gemm-dp
   acc_window gemm-dp --perf -- "${LOAD}" run --precision dp --size "${CANARY_ACC_SIZE:-1024}" \
-    --seconds "${ACC_SECONDS}"
+    --seconds "${ACC_LOAD}"
+  acc_plan gemm-sp
   acc_window gemm-sp -- "${LOAD}" run --precision sp --size "${CANARY_ACC_SIZE:-1024}" \
-    --seconds "${ACC_SECONDS}"
+    --seconds "${ACC_LOAD}"
   say "===== accuracy summary"
   acc summarize --results "${RESULTS}"
 }

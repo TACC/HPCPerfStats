@@ -33,8 +33,10 @@ from lib.sentinel_validate import (  # noqa: E402
     check_allowed_sentinels,
     check_not_present_probes,
     check_persistent_not_updated,
+    check_rotated_out_runs,
     check_sentinel_banner,
     load_provenance,
+    rotation_groups,
 )
 from lib.row_validate import (  # noqa: E402
     validate_sample_payload,
@@ -427,6 +429,19 @@ def _run_cross_sample_validation(
         errors.extend(persistent)
         if not persistent:
             notes.append(f"PASS sentinel persistent NOT_UPDATED ({pair.kind})")
+        if timing is None:
+            continue
+        runs = check_rotated_out_runs(
+            [pair.body_a, *pair.bodies_mid, pair.body_b],
+            schema_by_type,
+            rotation_groups(schema_body, schema_by_type),
+            interval=timing.sample_freq,
+            require_tier=enable_slow,
+            allowed_tier=f"@{pair.kind}" if enable_slow else None,
+        )
+        errors.extend(runs)
+        if not runs:
+            notes.append(f"PASS sentinel ROTATED_OUT runs ({pair.kind})")
 
     for pair in (fast_pair, full_pair):
         if pair is None or pair.kind not in live_reads:

@@ -2,26 +2,34 @@
 """Counter accuracy: the installed DEBUG daemon's own counter deltas against known loads.
 
 Driven by ``canary_counter_check.sh --accuracy`` (the counter-accuracy layer of
-``rpm_debug_shm_verify.sh``). One *window* is two snapshots of the DEBUG ``/dev/shm`` ``fast``
-mirror (first non-blank line is the header) with a bounded load between them; the second
-snapshot is the first sample written after the load ended, so the daemon delta covers the whole
-load. Checks per window (``WINDOW_CHECKS``):
+``rpm_debug_shm_verify.sh``). One *window* is two snapshots of the DEBUG ``/dev/shm`` mirrors
+(the newer of ``fast`` and ``full``; first non-blank line is the header) with a bounded load
+between them; the second snapshot is the first sample written after the load ended, so the
+daemon delta covers the whole load. Checks per window (``WINDOW_CHECKS``):
 
 - memory: read / write kernel exact bytes vs ``dram_cas_*`` (64 B) + ``hbm_cas_*`` (32 B) on the
   Intel IMC / HBM rows, AMD ``chan<N>`` row counts (64 B; Rome / Milan DF beats, read + write
-  combined; Genoa / Turin UMC read / write CAS, or DF beats without amd_umc; a type DISABLED by
-  the AMD fit gate leaves no counted key, so the check is NOT_RUN) or the
+  combined; Genoa / Turin UMC read / write CAS, or DF beats without amd_umc) or the
   Grace SCF ``dram_cas_*`` (64 B), summed over every row; on Grace the ``scf0`` share of a
   socket-0 pinned read (x86 rows sum every socket, so there is no per-socket row);
-- FLOPs: GEMM exact FLOPs vs the weighted total ``fp_ops_retired`` (Intel and AMD; with
-  ``$cpu_counter_mode full`` the Intel ``fp_arith_inst_retired_*`` lane-weighted sum must agree
-  with it, and a daemon without an Intel total falls back to the lanes; Zen5 full splits DP with
+- FLOPs: GEMM exact FLOPs vs the weighted total ``fp_ops_retired`` (Intel and AMD; the Intel
+  ``fp_arith_inst_retired_*`` lane-weighted sum must agree with it when the lanes are measured,
+  and a daemon without an Intel total falls back to the lanes; Zen5 splits DP with
   ``amd_fp_dp_ops``) or the Grace ``arm_fp_*_spec`` operation count (flops per op must not
   exceed the 128-bit SVE FMA ceiling);
 - instructions: ``instr_retired`` (``instr_retired_any``) vs ``perf stat -a instructions`` over
   the window;
 - energy (x86): ``pkg_energy`` / ``dram_energy`` (mJ, mod 2^32) vs powercap ``energy_uj``
   (package-N zones, dram subzones; mod max_energy_range_uj + 1).
+
+Self-rotated keys (schema option ``G=<n>``, banner ``$cpu_counter_mode <effective> <requested>
+rotated <G>``): a key's perf group counts one collect in n and the daemon scales that collect by
+the wall time since the group last counted, so a steady load of L seconds reads within about
+(n - 1) x interval / L of its total. ``load-seconds`` sizes each window's load from the live G and
+the measured sample interval so that error stays at ROTATION_ERROR, and each window end that
+reads ROTATED_OUT takes that key's value from the next idle collects (at most n - 1). A rotated
+key is judged only when the load ran that long; a shorter load (cut short, unknown interval) is
+NOT_RUN with the reason.
 
 A missing source (no PMU, a sentinel, no powercap, no perf, a load that cannot run) is NOT_RUN
 with the reason, never PASS. A daemon whose ``fast`` payload stops advancing is FAIL. Results go
@@ -30,8 +38,10 @@ campaign JSON. Python 3.6 compatible (EL8 system python3).
 """
 
 import argparse
+import copy
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -77,10 +87,17 @@ MEMORY_SOURCES = (
     ("arm_aarch64_imc", {"read": (("dram_cas_reads", 64),), "write": (("dram_cas_writes", 64),)}),
 )
 RAPL_TYPES = ("intel_x86_rapl", "amd_x86_rapl")
+# Accepted rotation error of a self-rotated key over one window: the load lasts
+# (G - 1) x sample interval / ROTATION_ERROR seconds (600 s at G 2 and 30 s).
+ROTATION_ERROR = 0.05
+ROTATED_OUT = 14
+MIRRORS = ("fast", "full")
+# host_cpu_hw keys the GEMM windows judge (FLOPs, Intel lanes, instructions).
+GEMM_KEYS = ("fp_ops_retired", "amd_fp_dp_ops", "arm_fp_dp_spec", "arm_fp_sp_spec",
+             "arm_fp_hp_spec", "instr_retired", "instr_retired_any")
 NOT_BUILT = 10
 NOT_PRESENT = 2
-DISABLED = 12
-STRUCTURAL = {NOT_BUILT: "NOT_BUILT", NOT_PRESENT: "NOT_PRESENT", DISABLED: "DISABLED"}
+STRUCTURAL = {NOT_BUILT: "NOT_BUILT", NOT_PRESENT: "NOT_PRESENT"}
 
 COUNTER_CHECKS = ("mem_read", "mem_write", "mem_socket0", "flops_dp", "flops_sp",
                   "instructions", "energy_pkg", "energy_dram")
@@ -121,7 +138,8 @@ def _ratio_result(name, family, num, den, detail):
 
 
 def parse_schema(text):
-    """{type: [(key, width, slow)]} from the ``!type key,flags ...`` lines."""
+    """{type: [(key, width, slow, groups)]} from the ``!type key,flags ...`` lines; groups is the
+    ``G=<n>`` of a self-rotated key, else 1."""
     schema = {}
     for line in text.splitlines():
         line = line.strip()
@@ -133,13 +151,15 @@ def parse_schema(text):
         keys = []
         for tok in fields[1:]:
             parts = tok.split(",")
-            width, slow = 64, False
+            width, slow, groups = 64, False, 1
             for opt in parts[1:]:
                 if opt.startswith("W=") and opt[2:].isdigit():
                     width = int(opt[2:])
+                elif opt.startswith("G=") and opt[2:].isdigit():
+                    groups = max(int(opt[2:]), 1)
                 elif opt == "R=S":
                     slow = True
-            keys.append((parts[0], width, slow))
+            keys.append((parts[0], width, slow, groups))
         schema[fields[0]] = keys
     return schema
 
@@ -166,7 +186,7 @@ def parse_sample(text, schema):
         else:
             values = tok[2:]
         row = rows.setdefault(tok[0], {}).setdefault(tok[1], {})
-        for (key, _, _), val in zip(keys, values):
+        for (key, _, _, _), val in zip(keys, values):
             try:
                 row[key] = int(val)
             except ValueError:
@@ -182,31 +202,26 @@ def _read(path):
         return None
 
 
-def read_snapshot(shm_dir, powercap_root=None):
-    """Snapshot of ``fast`` (+ powercap read right after), or None when unreadable."""
-    fast = _read(os.path.join(shm_dir, "fast"))
-    schema_text = _read(os.path.join(shm_dir, "schema"))
-    if fast is None or schema_text is None:
-        return None
-    mode = next((ln.split()[1] for ln in schema_text.splitlines()
-                 if len(ln.split()) == 3 and ln.split()[0] == "$cpu_counter_mode"), None)
-    mode = {"fit": "reduced"}.get(mode, mode)  # legacy-fit: archived banner value
-    schema = parse_schema(schema_text)
-    ts, rows = parse_sample(fast, schema)
-    if ts is None:
-        return None
-    return {
-        "ts": ts,
-        "wall": time.time(),
-        "rows": rows,
-        "widths": {t: {k: w for k, w, _ in keys} for t, keys in schema.items()},
-        "powercap": read_powercap(powercap_root) if powercap_root else None,
-        "mode": mode,
-    }
+# ``$cpu_counter_mode`` values older daemons printed, and the current name of each.
+MODE_ALIASES = {"fit": "reduced"}  # legacy-fit
 
 
-def _fast_ts(shm_dir):
-    text = _read(os.path.join(shm_dir, "fast"))
+def cpu_counter_banner(schema_text):
+    """(effective mode, core rotation groups G) from ``$cpu_counter_mode <eff> <req> [rotated
+    <G>]`` (G 1 without the rotated token; archived values read through MODE_ALIASES), or
+    (None, None) without a well-formed banner line."""
+    for line in schema_text.splitlines():
+        f = line.split()
+        if f[:1] != ["$cpu_counter_mode"]:
+            continue
+        if len(f) == 3:
+            return MODE_ALIASES.get(f[1], f[1]), 1
+        if len(f) == 5 and f[3] == "rotated" and f[4].isdigit():
+            return MODE_ALIASES.get(f[1], f[1]), max(int(f[4]), 1)
+    return None, None
+
+
+def _header_ts(text):
     for line in (text or "").splitlines():
         if line.strip():
             try:
@@ -216,18 +231,141 @@ def _fast_ts(shm_dir):
     return None
 
 
+def _newest_sample(shm_dir):
+    """Text of the newer of the ``fast`` and ``full`` mirrors (each collect writes one of them,
+    so reading one would skip the collects of the other), or None."""
+    best, best_ts = None, None
+    for name in MIRRORS:
+        text = _read(os.path.join(shm_dir, name))
+        ts = _header_ts(text)
+        if ts is not None and (best_ts is None or ts > best_ts):
+            best, best_ts = text, ts
+    return best
+
+
+def read_snapshot(shm_dir, powercap_root=None):
+    """Snapshot of the newest sample (+ powercap read right after), or None when unreadable."""
+    sample = _newest_sample(shm_dir)
+    schema_text = _read(os.path.join(shm_dir, "schema"))
+    if sample is None or schema_text is None:
+        return None
+    mode, rotated = cpu_counter_banner(schema_text)
+    schema = parse_schema(schema_text)
+    ts, rows = parse_sample(sample, schema)
+    if ts is None:
+        return None
+    return {
+        "ts": ts,
+        "wall": time.time(),
+        "rows": rows,
+        "widths": {t: {k: w for k, w, _, _ in keys} for t, keys in schema.items()},
+        "groups": {t: {k: g for k, _, _, g in keys if g > 1} for t, keys in schema.items()},
+        "powercap": read_powercap(powercap_root) if powercap_root else None,
+        "mode": mode,
+        "rotated": rotated,
+    }
+
+
+def _sample_ts(shm_dir):
+    """Header timestamp of the newest sample, or None."""
+    return _header_ts(_newest_sample(shm_dir))
+
+
 def wait_new_snapshot(shm_dir, wait_max, powercap_root=None, after_ts=None, poll=0.2):
     """First snapshot whose header ts differs from ``after_ts`` (default: the current one)."""
-    ref = _fast_ts(shm_dir) if after_ts is None else after_ts
+    ref = _sample_ts(shm_dir) if after_ts is None else after_ts
     deadline = time.time() + wait_max
     while time.time() < deadline:
-        ts = _fast_ts(shm_dir)
+        ts = _sample_ts(shm_dir)
         if ts is not None and ts != ref:
             snap = read_snapshot(shm_dir, powercap_root)
             if snap is not None and snap["ts"] != ref:
                 return snap
         time.sleep(poll)
     return None
+
+
+def rotation_seconds(groups, interval, error=ROTATION_ERROR):
+    """Load seconds after which a key rotated in ``groups`` perf groups at ``interval`` s per
+    collect reads within ``error`` of its total: (groups - 1) x interval / error."""
+    return int(math.ceil((groups - 1) * interval / error))
+
+
+def window_groups(snap, kind):
+    """Largest G=<n> of the keys a window of ``kind`` judges (1: nothing rotates)."""
+    g = 1
+    for t, keys in snap.get("groups", {}).items():
+        if kind.startswith("memory-"):
+            wanted = any(t.startswith(prefix) for prefix, _ in MEMORY_SOURCES)
+        else:
+            wanted = t == "host_cpu_hw"
+        for key, n in keys.items():
+            if wanted and (kind.startswith("memory-") or key in GEMM_KEYS
+                           or key.startswith("fp_arith_inst_retired_")):
+                g = max(g, n)
+    return g
+
+
+def measure_interval(shm_dir, wait_max, samples=3):
+    """Sample interval: the smallest gap between ``samples`` + 1 consecutive new samples (a
+    capture may miss one), or None when the daemon stops writing."""
+    stamps = [_sample_ts(shm_dir)]
+    for _ in range(samples):
+        snap = wait_new_snapshot(shm_dir, wait_max, after_ts=stamps[-1])
+        if snap is None:
+            return None
+        stamps.append(snap["ts"])
+    gaps = [b - a for a, b in zip(stamps, stamps[1:]) if a is not None and b > a]
+    return min(gaps) if gaps else None
+
+
+def _rotated_out_cells(snap):
+    return [(t, d, k) for t, keys in snap.get("groups", {}).items() for k in keys
+            for d, row in snap["rows"].get(t, {}).items() if row.get(k) == -ROTATED_OUT]
+
+
+def _merged(snaps, keep_last):
+    """The base snapshot (first, or last with ``keep_last``) with each ROTATED_OUT cell of a
+    rotated key taken from the nearest other snapshot that has a value."""
+    base = copy.deepcopy(snaps[-1] if keep_last else snaps[0])
+    for other in (reversed(snaps[:-1]) if keep_last else snaps[1:]):
+        for t, d, k in _rotated_out_cells(base):
+            v = other["rows"].get(t, {}).get(d, {}).get(k)
+            if v is not None and v >= 0:
+                base["rows"][t][d][k] = v
+    return base
+
+
+def settle(first, shm_dir, wait_max, powercap_root=None, keep_last=False):
+    """``first`` with each ROTATED_OUT cell of a rotated key filled from the next collects (at
+    most G - 1 of them, idle around the load). ``keep_last`` (the window start, right before the
+    load): the latest snapshot is the base and the earlier ones fill it."""
+    snaps = [first]
+    extra = max([n for keys in first.get("groups", {}).values() for n in keys.values()] or [1]) - 1
+    while True:
+        base = _merged(snaps, keep_last)
+        if extra <= 0 or not _rotated_out_cells(base):
+            return base
+        nxt = wait_new_snapshot(shm_dir, wait_max, powercap_root, after_ts=snaps[-1]["ts"])
+        if nxt is None:
+            return base
+        snaps.append(nxt)
+        extra -= 1
+
+
+def load_seconds(shm_dir, kind, seconds, wait_max, error=ROTATION_ERROR):
+    """``<load seconds> <interval> <G>`` for a window of ``kind``: ``seconds`` when nothing it
+    judges rotates, else at least rotation_seconds for the largest G at the measured sample
+    interval (``-`` when the interval could not be measured: the load keeps ``seconds`` and
+    evaluate reports the rotated keys NOT_RUN)."""
+    snap = read_snapshot(shm_dir)
+    groups = window_groups(snap, kind) if snap is not None else 1
+    if groups <= 1:
+        return "%d - 1" % seconds
+    interval = measure_interval(shm_dir, wait_max)
+    if interval is None:
+        return "%d - %d" % (seconds, groups)
+    return "%d %g %d" % (max(seconds, rotation_seconds(groups, interval, error)), interval, groups)
 
 
 def read_powercap(root):
@@ -248,10 +386,26 @@ def read_powercap(root):
 
 
 def sum_delta(a, b, type_name, key, skip=()):
-    """(sum over rows of the mod-2^W delta, None) or (None, problem); rows in @skip are left out."""
+    """(sum over rows of the mod-2^W delta, None) or (None, problem); rows in @skip are left out.
+    A self-rotated key (schema ``G=<n>`` in either snapshot) is a problem: one window of a few
+    collects cannot judge it."""
     rows_b = b["rows"].get(type_name)
     if not rows_b:
         return None, "no %s rows" % type_name
+    groups = max(s.get("groups", {}).get(type_name, {}).get(key, 1) for s in (a, b))
+    if groups > 1:
+        rot = b.get("rotation") or {}
+        interval, load_s = rot.get("interval"), rot.get("load_s")
+        error = rot.get("error") or ROTATION_ERROR
+        if interval is None or load_s is None:
+            return None, ("%s %s is self-rotated (G=%d, cpu_counter_mode %s rotated %s) and the "
+                          "sample interval was not measured, so the load could not be sized"
+                          % (type_name, key, groups, b.get("mode"), b.get("rotated")))
+        need = rotation_seconds(groups, interval, error)
+        if load_s + 1 < need:
+            return None, ("%s %s is self-rotated (G=%d at %g s per collect): the load ran %d s, "
+                          "a rotation error within %g needs >= %d s"
+                          % (type_name, key, groups, interval, load_s, error, need))
     rows_a = a["rows"].get(type_name, {})
     width = b["widths"].get(type_name, {}).get(key, 64)
     total = 0
@@ -357,9 +511,9 @@ def _weighted(a, b, weights):
 
 
 def _intel_flops(a, b, name, precision, oracle_flops):
-    """fp_ops_retired (FLOPs of every width and precision) vs the GEMM. Outside cpu_counter_mode
-    reduced the lane-weighted sum of the per-width keys must match that total; a daemon that has no
-    Intel total (key absent, NOT_PRESENT or NOT_BUILT) is judged on the lanes alone."""
+    """fp_ops_retired (FLOPs of every width and precision) vs the GEMM. When the per-width keys are
+    measured (none self-rotated), their lane-weighted sum must match that total; a daemon that has
+    no Intel total (key absent, NOT_PRESENT or NOT_BUILT) is judged on the lanes alone."""
     rows = b["rows"].get("host_cpu_hw", {}).values()
     if all(r.get("fp_ops_retired") in (None, -NOT_PRESENT, -NOT_BUILT) for r in rows):
         flops, problem = _weighted(a, b, INTEL_FP_WEIGHTS[precision])
@@ -374,7 +528,7 @@ def _intel_flops(a, b, name, precision, oracle_flops):
     r = _ratio_result(name, "flops", total, oracle_flops,
                       "daemon %.4g FLOPs (fp_ops_retired weighted total) / GEMM %.4g"
                       % (total, oracle_flops))
-    if b.get("mode") == "reduced" or not total:
+    if not total:
         return r
     lanes, lane_problem = _weighted(a, b, dict(INTEL_FP_WEIGHTS["dp"], **INTEL_FP_WEIGHTS["sp"]))
     if lane_problem:
@@ -413,9 +567,7 @@ def check_flops(a, b, precision, oracle_flops, arch_class):
     total, problem = sum_delta(a, b, "host_cpu_hw", "fp_ops_retired")
     dp, dp_problem = sum_delta(a, b, "host_cpu_hw", "amd_fp_dp_ops")
     if dp_problem:
-        why = ("amd_fp_dp_ops DISABLED by cpu_counter_mode reduced" if b.get("mode") == "reduced"
-               else "no precision split before Zen5")
-        flops, how = total, "fp_ops_retired total (%s)" % why
+        flops, how = total, "fp_ops_retired total (no precision split: %s)" % dp_problem
     elif precision == "dp":
         flops, how = dp, "amd_fp_dp_ops"
     else:
@@ -521,7 +673,9 @@ def evaluate_window(w, kind, arch_class):
                 for n in names]
     if w.get("error"):
         return [result(n, w.get("error_status", "NOT_RUN"), reason=w["error"]) for n in names]
-    a, b, load = w["a"], w["b"], w.get("load") or {}
+    a, b, load = w["a"], dict(w["b"]), w.get("load") or {}
+    b["rotation"] = {"interval": w.get("interval"), "load_s": load.get("seconds"),
+                     "error": w.get("rotation_error")}
     oracle = oracle_from_log(load.get("log_tail", ""), kind)
     if kind.startswith("memory-"):
         out = check_memory(a, b, kind.split("-")[1], oracle)
@@ -567,9 +721,13 @@ def _stop(proc, sig=signal.SIGTERM, grace=5):
         proc.wait()
 
 
-def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=None):
-    """Snapshot, run ``cmd`` (bounded; perf -a alongside), snapshot after it; JSON to ``out``."""
-    w = {"a": None, "b": None, "load": None, "perf": None, "error": None}
+def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=None,
+               interval=None, error=ROTATION_ERROR):
+    """Snapshot, run ``cmd`` (bounded; perf -a alongside), snapshot after it; JSON to ``out``.
+    Both ends are settled (``settle``) so a self-rotated key has a value; ``interval`` (the
+    measured sample interval) and ``error`` go with the window for evaluate to judge it."""
+    w = {"a": None, "b": None, "load": None, "perf": None, "error": None,
+         "interval": interval, "rotation_error": error}
     procs = []
 
     def _term(signum, _frame):
@@ -584,6 +742,7 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
             w.update(error="fast payload did not advance within %g s" % wait_max,
                      error_status="FAIL")
             return 3
+        w["a"] = settle(w["a"], shm, wait_max, powercap, keep_last=True)
         perf_proc = None
         if perf:
             exe = shutil.which(perf)
@@ -594,6 +753,7 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
                                    subprocess.DEVNULL)
                 procs.append(perf_proc)
         with open(log, "w") as logf:
+            started = time.time()
             try:
                 load = _spawn(cmd, logf)
             except OSError as exc:
@@ -606,8 +766,11 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
                 except subprocess.TimeoutExpired:
                     _stop(load)
                     w["load"] = {"rc": load.returncode, "timed_out": True}
+        w["load"]["seconds"] = time.time() - started
         w["load"]["log_tail"] = (_read(log) or "")[-8192:]
-        w["b"] = wait_new_snapshot(shm, wait_max, powercap, after_ts=_fast_ts(shm))
+        w["b"] = wait_new_snapshot(shm, wait_max, powercap, after_ts=_sample_ts(shm))
+        if w["b"] is not None:
+            w["b"] = settle(w["b"], shm, wait_max, powercap)
         if perf_proc is not None:
             _stop(perf_proc, signal.SIGINT, grace=15)
             w["perf"] = {"output": _read(perf_out) or "", "rc": perf_proc.returncode,
@@ -708,6 +871,12 @@ def main(argv=None):
     s.add_argument("--field")
     s = sub.add_parser("socket0-cpus")
     s.add_argument("--sys-cpu", default="/sys/devices/system/cpu")
+    s = sub.add_parser("load-seconds")
+    s.add_argument("--shm", required=True)
+    s.add_argument("--kind", required=True, choices=sorted(WINDOW_CHECKS))
+    s.add_argument("--seconds", type=int, required=True)
+    s.add_argument("--wait-max", type=float, required=True)
+    s.add_argument("--error", type=float, default=ROTATION_ERROR)
     s = sub.add_parser("window")
     s.add_argument("--shm", required=True)
     s.add_argument("--out", required=True)
@@ -716,6 +885,8 @@ def main(argv=None):
     s.add_argument("--log", required=True)
     s.add_argument("--perf")
     s.add_argument("--powercap")
+    s.add_argument("--interval", type=float)
+    s.add_argument("--error", type=float, default=ROTATION_ERROR)
     s.add_argument("command", nargs=argparse.REMAINDER)
     s = sub.add_parser("evaluate")
     s.add_argument("--window", required=True)
@@ -739,12 +910,15 @@ def main(argv=None):
     if args.cmd == "socket0-cpus":
         print("%s %d" % socket0_cpus(args.sys_cpu))
         return 0
+    if args.cmd == "load-seconds":
+        print(load_seconds(args.shm, args.kind, args.seconds, args.wait_max, args.error))
+        return 0
     if args.cmd == "window":
         cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not cmd:
             p.error("window needs -- CMD")
         return run_window(args.shm, args.out, cmd, args.wait_max, args.load_timeout, args.log,
-                          args.perf, args.powercap)
+                          args.perf, args.powercap, args.interval, args.error)
     if args.cmd == "evaluate":
         text = _read(args.window)
         try:

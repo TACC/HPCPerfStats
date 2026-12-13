@@ -9,7 +9,7 @@
 static const char *const golden_slugs[] = {
     "NOT_UPDATED",   "NOT_PRESENT",   "READ_FAILED",   "PERMISSION_DENIED", "PMU_BUSY",
     "NOT_SCHEDULED", "BACKEND_ERROR", "INVALID_VALUE", "BACKOFF",           "NOT_BUILT",
-    "COUNTER_RESET", "DISABLED",      "PMU_CONTENDED",
+    "COUNTER_RESET", "DISABLED",      "PMU_CONTENDED", "ROTATED_OUT",
 };
 
 static void test_catalog_codes_contiguous_and_fit_state_byte(void)
@@ -47,14 +47,16 @@ static void test_catalog_enum_names_match_codes(void)
   assert(STATS_SENTINEL_COUNTER_RESET == 11);
   assert(STATS_SENTINEL_DISABLED == 12);
   assert(STATS_SENTINEL_PMU_CONTENDED == 13);
-  assert(STATS_SENTINEL_CATALOG_VERSION == 3);
+  assert(STATS_SENTINEL_ROTATED_OUT == 14);
+  assert(STATS_SENTINEL_CATALOG_VERSION == 4);
 }
 
-/* Any failure other than PMU_CONTENDED wins (first one first); PMU_CONTENDED only when nothing
- * else failed; OK only when both are OK. */
+/* Any failure wins (first one first), then PMU_CONTENDED (it breaks the chain), then the
+ * bridgeable ROTATED_OUT; OK only when both are OK. */
 static void test_merge_precedence(void)
 {
   const enum stats_sentinel OK = STATS_SENTINEL_OK, PC = STATS_SENTINEL_PMU_CONTENDED;
+  const enum stats_sentinel RO = STATS_SENTINEL_ROTATED_OUT;
 
   assert(stats_sentinel_merge(OK, OK) == OK);
   assert(stats_sentinel_merge(OK, PC) == PC);
@@ -65,6 +67,11 @@ static void test_merge_precedence(void)
   assert(stats_sentinel_merge(STATS_SENTINEL_NOT_SCHEDULED, STATS_SENTINEL_READ_FAILED) ==
          STATS_SENTINEL_NOT_SCHEDULED);
   assert(stats_sentinel_merge(OK, STATS_SENTINEL_COUNTER_RESET) == STATS_SENTINEL_COUNTER_RESET);
+  assert(stats_sentinel_merge(OK, RO) == RO);
+  assert(stats_sentinel_merge(RO, PC) == PC);
+  assert(stats_sentinel_merge(PC, RO) == PC);
+  assert(stats_sentinel_merge(RO, STATS_SENTINEL_READ_FAILED) == STATS_SENTINEL_READ_FAILED);
+  assert(stats_sentinel_merge(STATS_SENTINEL_NOT_SCHEDULED, RO) == STATS_SENTINEL_NOT_SCHEDULED);
 }
 
 static void test_catalog_slug_unknown_codes_null(void)

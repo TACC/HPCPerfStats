@@ -23,7 +23,7 @@
 # debug RPM when the erase would come too late to leave the overhead run its hours.
 # On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
 # resolve it to reduced (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
-# the debug shm schema shows; any other mode keeps the debug RPM.
+# the debug shm schema shows (`reduced auto rotated <G>`); any other mode keeps the debug RPM.
 #
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
 # cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). Everything runs
@@ -152,7 +152,7 @@ verify_run() {
   PRC=$?
   echo "== prep rc=$PRC"
   test "$PRC" -ne 0 && { tail -n 20 "$L/prep.log"; return 1; }
-  env "$@" RPM_BUILD=1 REPORT_DIR="$R" timeout 7200 \
+  env "$@" RPM_BUILD=1 REPORT_DIR="$R" timeout 10800 \
     ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify.log" 2>&1
   VRC=$?
   echo "== verify rc=$VRC end $(date -u +%FT%TZ)"
@@ -180,8 +180,9 @@ show_json() {
       for c in d["checks"]))' "$J"
 }
 
-# x86: the mode the daemon resolved `auto` to, with the mux interval and timer tick it compared;
-# ARC 0 only for reduced (a daemon built before the rename prints fit).
+# x86: the mode the daemon resolved `auto` to (the banner adds `rotated <G>`), with the mux
+# interval and timer tick it compared; ARC 0 only for reduced (a daemon built before the rename
+# prints fit).
 auto_check() {
   test "$(uname -m)" = x86_64 || return 0
   AM=$(sed -n 's/^[$]cpu_counter_mode //p' "$D/schema" 2>/dev/null | head -n 1)
@@ -190,7 +191,7 @@ auto_check() {
     time.CLOCK_MONOTONIC_COARSE) * 1000)' 2>/dev/null)
   echo "== auto mode: ${AM:-none} (mux ${MX:-?} ms, tick ${TK:-?} ms)"
   ARC=1
-  case "$AM" in "reduced auto" | "fit auto") ARC=0 ;; esac # legacy-fit
+  case "$AM" in "reduced auto" | "reduced auto rotated "* | "fit auto") ARC=0 ;; esac # legacy-fit
   test "$ARC" = 0 || echo "STOP auto did not pick reduced: mux interval must be the kernel default"
 }
 
@@ -210,7 +211,7 @@ full_run() {
   while test ! -e "$D/full" && test "$i" -lt 300; do sleep 1; i=$((i + 1)); done
   RF="$R/cpu_counter_mode_full"
   mkdir -p "$RF"
-  SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 7200 \
+  SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 10800 \
     ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify_full.log" 2>&1
   FRC=$?
   echo "== 2b. cpu_counter_mode full verify rc=$FRC"

@@ -83,7 +83,7 @@ amd-rtx	energy_dram	N	no AMD DRAM domain
 amd-rtx	perf_raw_flops	P	
 amd-rtx	scf_perf	N	not Grace
 amd-rtx	fp_slices	N	not Grace
-milan/a100	mem_read	P	watch: 50% multiplexed DF
+milan/a100	mem_read	P	DF self-rotated (G 2): 600 s window
 milan/a100	mem_write	N	DF beats combine read + write
 milan/a100	mem_socket0	N	x86 uncore rows sum every socket
 milan/a100	flops_dp	P	total
@@ -93,7 +93,7 @@ milan/a100	energy_dram	N	no AMD DRAM domain
 milan/a100	perf_raw_flops	P	
 milan/a100	scf_perf	N	not Grace
 milan/a100	fp_slices	N	not Grace
-milan-cpu	mem_read	P	watch: 50% multiplexed DF
+milan-cpu	mem_read	P	DF self-rotated (G 2): 600 s window
 milan-cpu	mem_write	N	DF beats combine read + write
 milan-cpu	mem_socket0	N	x86 uncore rows sum every socket
 milan-cpu	flops_dp	P	total

@@ -51,6 +51,7 @@ A Codon, IPC or kernel failure mid-file, including `codon worker EOF`, fails tha
 - `group_reduce_c`: count, sum and max per int64 key, with stable row-order sums.
 - `residual_collapse_c`: shared-node hardware SUM, else `j:` MAX, per key.
 - `grid_mean_c`, `join_sorted_c`: grid means and sorted joins.
+- `bridge_rows_c`: bridges each sentinel row to the next valid row of its counter chain, or marks that row a gap when the chain breaks.
 - `sentinel_samples_c`: per-sample valid, bridged and gap states, with row-order sums.
 - `sentinel_fold_c`, `fill_interior_gaps_c`: per-host 5-minute bucket means, gap flags, first-bucket drop and interior fill.
 

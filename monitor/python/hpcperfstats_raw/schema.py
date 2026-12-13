@@ -25,6 +25,8 @@ class SchemaEntry(NamedTuple):
         width: Counter width in bits from ``W=`` (wraps modulo ``2**width``), else 64.
         slow: ``R=S`` flag: slow-tier key, present only in ``@full`` rows (and legacy
             rows) when the daemon runs two-tier collection.
+        groups: Self-rotation group count from ``G=`` (the key's perf group counts one
+            collect in ``groups``; the others print ``-14`` ``ROTATED_OUT``), else 1.
     """
 
     key: str
@@ -34,6 +36,7 @@ class SchemaEntry(NamedTuple):
     multiplier: int
     width: int
     slow: bool
+    groups: int = 1
 
 
 def parse_schema_entry(token: str) -> SchemaEntry:
@@ -48,6 +51,7 @@ def parse_schema_entry(token: str) -> SchemaEntry:
     if not key:
         raise FormatError("empty schema key in %r" % token)
     is_event = slow = False
+    groups = 1
     unit: Optional[str] = None
     multiplier = 1
     width = DEFAULT_COUNTER_WIDTH
@@ -69,7 +73,9 @@ def parse_schema_entry(token: str) -> SchemaEntry:
             width = int(arg, 0)
         elif letter == "R":
             slow = arg[:1].upper() == "S"
-    return SchemaEntry(key, token, is_event, unit, multiplier, width, slow)
+        elif letter == "G" and arg:
+            groups = max(int(arg, 0), 1)
+    return SchemaEntry(key, token, is_event, unit, multiplier, width, slow, groups)
 
 
 class TypeSchema(NamedTuple):

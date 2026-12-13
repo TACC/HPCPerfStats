@@ -32,6 +32,9 @@ Exports (C ABI, all ``int`` results are row/group counts or negative codes):
 * ``sentinel_samples_c`` - per-sample valid / bridged / gap states of a
   value-sentinel fold: row-order sums per ``(host, time)`` key, last gap or
   bridge code, first row (``sentinel_profile._np_sentinel_samples`` parity).
+* ``bridge_rows_c`` - bridges sentinel rows to the next valid row of their
+  counter chain, or gaps that row on a chain break, in place
+  (``sentinel_profile._np_bridge_rows`` parity).
 * ``sentinel_fold_c`` - per-host 5-minute bucket means of covered samples,
   gap flags, first-bucket drop, interior fill and per-host state counts
   (``sentinel_profile._np_sentinel_fold`` parity).
@@ -676,6 +679,69 @@ def sentinel_samples_c(
         out_code[g] = bridge_code
       g += 1
   return g
+
+
+# Literal mirror of the bridgeable codes of ``monitor_sentinel.CATALOG``
+# (``bridge=True``; locked by ``test_sentinel_bridge_rows_codon_source.py``).
+SENTINEL_BRIDGEABLE_CODES = (-1, -3, -7, -8, -9, -14)
+
+
+@export
+def bridge_rows_c(
+  n: int,
+  chain: Ptr[int],
+  code: Ptr[int],
+  vals: Ptr[float],
+  valid: Ptr[u8],
+  eff: Ptr[float],
+  out_bridged: Ptr[u8],
+) -> int:
+  """Bridge sentinel rows to the next valid row of their counter chain.
+
+  Rows are sorted by ``(chain, time)``. A run of sentinel rows
+  (``code != 0``) ends at the next row with ``code == 0``; only run rows
+  whose ``chain`` equals that row's take part. A bridgeable code takes the
+  row's ``vals`` into ``eff`` and is marked in ``out_bridged`` when the row
+  is valid; any other run row breaks the chain: the row's ``code`` becomes
+  the last breaking code of the run and its ``valid`` turns 0. ``code``,
+  ``valid`` and ``eff`` are updated in place; ``out_bridged`` (``n``
+  entries) is written in full (``sentinel_profile._np_bridge_rows``
+  parity). Returns the bridged row count.
+  """
+  for k in range(n):
+    out_bridged[k] = u8(0)
+  nb = 0
+  i = 0
+  while i < n:
+    if code[i] == 0:
+      i += 1
+      continue
+    a = i
+    while i < n and code[i] != 0:
+      i += 1
+    if i == n:
+      break
+    ok = valid[i] != u8(0)
+    cj = chain[i]
+    broken = False
+    brk_code = 0
+    for s in range(a, i):
+      if chain[s] != cj:
+        continue
+      c = code[s]
+      if ok and c in SENTINEL_BRIDGEABLE_CODES:
+        out_bridged[s] = u8(1)
+        eff[s] = vals[i]
+        nb += 1
+      else:
+        broken = True
+        brk_code = c
+    if broken:
+      code[i] = brk_code
+      valid[i] = u8(0)
+    # Skip the row that ended the run; it may now hold the breaking code.
+    i += 1
+  return nb
 
 
 def _is_anchor(means: Ptr[float], gaps: Ptr[u8], i: int) -> bool:

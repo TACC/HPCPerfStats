@@ -22,9 +22,20 @@ enum stats_row_tier {
   STATS_ROW_FULL = 2,
 };
 
-/* Values for the `$cpu_counter_mode <effective> <requested>` banner line; effective is "n/a"
- * until a CPU counter backend resolves a mode. Strings are copied (bounded). */
+/* Values for the `$cpu_counter_mode <effective> <requested> rotated <G>` banner line; effective
+ * is "n/a" until a CPU counter backend resolves a mode. Strings are copied (bounded). */
 void stats_format_set_cpu_counter_mode(const char *effective, const char *requested);
+
+/* The banner's `rotated <G>`: the core reader's self-rotation group count; 0 and 1 both print
+ * `rotated 1` (nothing rotates). */
+void stats_format_set_cpu_counter_rotated(unsigned int groups);
+
+/* Asks for a `$` header (banner and schema) at the next sample: a re-plan changed the banner's
+ * G or a key's schema option G. */
+void stats_format_request_header(void);
+
+/* 1 once per stats_format_request_header (and clears the request), else 0. */
+int stats_format_take_header_request(void);
 
 /* Code a row prints as "-<code>" for schema index `k`, or 0 to print s_val[k]. */
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k);

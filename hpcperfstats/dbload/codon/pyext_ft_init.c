@@ -31,7 +31,9 @@
 
 #define MAX_CODON_SLOTS 128
 /* Longest carry_raw entry: a counter is [value, wid, mult, time, missed,
- * broken]; reserved keys (restart times) stay well under this bound. */
+ * broken], plus [rot_run, 1.0] when its trailing gap holds a ROTATED_OUT
+ * (-14) row; reserved keys (restart and job change times) stay well under
+ * this bound. */
 #define CARRY_RAW_MAX_LEN 64
 #define CARRY_BRIDGE_MAX_KEY "\0cfg\0bridge_max"
 
@@ -339,7 +341,8 @@ py_opt_time(long is_null, double unix_s)
 }
 
 /* carry_raw: {key: [float, ...]} (counters [value, wid, mult, time, missed,
- * broken]; reserved NUL-prefixed keys have their own lengths). Pushes each
+ * broken], plus [rot_run, 1.0] when the trailing gap holds a ROTATED_OUT
+ * (-14) row; reserved NUL-prefixed keys have their own lengths). Pushes each
  * entry into the Codon slot via one-element owned key arrays
  * (``codon_carry_raw_set_c``). */
 static int

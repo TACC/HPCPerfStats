@@ -1,11 +1,14 @@
 """Node cost of rotating (multiplexing) the CPU performance counters the daemon opens.
 
-When the open core events need more hardware counters than the CPU has (the monitor's own set,
-or another perf user beside it), the kernel rotates them on a timer on every CPU. That cost is
-interrupt time on every core, never the daemon's CPU, so the process numbers miss it.
-c573-002 (Turin, 128 CPUs, 2026-11-23): 8 core events on 6 general counters; every leg with
-x86_perf on had 0.389 more interrupt cores and 128,060 more interrupts/s than NONE, i.e.
-1,000/s per CPU at 3.0 us each, about 3,900x the daemon's own x86_perf CPU.
+When the enabled core events need more hardware counters than the CPU has, the kernel rotates
+them on a timer on every CPU. That cost is interrupt time on every core, never the daemon's CPU,
+so the process numbers miss it. The daemon self-rotates a set that does not fit at the default
+mux interval (one perf group enabled per collect), so its own events reach the kernel timer only
+in full at a raised interval or beside another perf user; this section then measures that cost.
+c573-002 (Turin, 128 CPUs, 2026-11-23, a daemon before self-rotation): 8 core events on 6
+general counters; every leg with x86_perf on had 0.389 more interrupt cores and 128,060 more
+interrupts/s than NONE, i.e. 1,000/s per CPU at 3.0 us each, about 3,900x the daemon's own
+x86_perf CPU.
 
 Each block's legs with the CPU-counter group on (SOLO of that group, ALL) are paired with the
 same block's NONE leg (daemon running, no collectors), so the difference is the group alone.

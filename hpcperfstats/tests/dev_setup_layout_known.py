@@ -24,7 +24,9 @@ from __future__ import annotations
 
 ALWAYS_ON_CEILING: int | None = None
 
-APPROVED_LARGE_RULES: dict[str, str] = {}
+APPROVED_LARGE_RULES: dict[str, str] = {
+  ".claude/rules/monitor-analysis-architecture-sync.md": "user approved the size exception 2026-12-13 (backlog item 16, item 19)",
+}
 
 KNOWN_LARGE_RULES: dict[str, str] = {
   ".claude/rules/listend-live-db-ingest-contract.md": "over 20480 bytes; condensing pending (D10, D28)",

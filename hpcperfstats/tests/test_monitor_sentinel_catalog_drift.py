@@ -67,6 +67,27 @@ def test_every_code_has_consumer_attributes():
     assert entry.description == entry.description.strip()
 
 
+def test_bridgeable_codes_are_pinned():
+  assert {c for c, e in ms.CATALOG.items() if e.bridge} == {
+    -1,
+    -3,
+    -7,
+    -8,
+    -9,
+    -14,
+  }
+
+
+def test_rotated_out_is_transient_bridged_staff_only():
+  entry = ms.lookup(-14)
+  assert (entry.slug, entry.kind, entry.bridge) == (
+    "ROTATED_OUT",
+    "transient",
+    True,
+  )
+  assert -14 not in ms.RESEARCHER_VISIBLE_CODES
+
+
 def test_researcher_visible_codes_are_catalog_codes():
   assert set(ms.CATALOG) >= ms.RESEARCHER_VISIBLE_CODES
 

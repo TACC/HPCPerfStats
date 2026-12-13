@@ -73,3 +73,76 @@ def test_config_defaults_match_ini_registry():
     assert float(cfg.INI_OPTION_DEFAULTS[key]) == want
   assert cfg.INI_OPTION_DEFAULTS["metrics_sentinel_scale_partial_sums"] == "no"
   assert d.scale_partial_sums is False
+
+
+def _bridge_rows_loop(f, rows, code, vals, valid, eff):
+  """Row-at-a-time reference of ``sentinel_profile._bridge_rows``."""
+  import numpy as np
+
+  from hpcperfstats.lib.monitor_sentinel import lookup
+
+  n = rows.shape[0]
+  bridged = np.zeros(n, dtype=bool)
+  chain = list(
+    zip(f.series_id[rows], f.host_id[rows], f.dev_id[rows], strict=True)
+  )
+  broken: dict[int, int] = {}
+  for i in np.flatnonzero(code != 0).tolist():
+    j = next((k for k in range(i, n) if code[k] == 0), n)
+    if j >= n or chain[j] != chain[i]:
+      continue
+    if valid[j] and lookup(int(code[i])).bridge:
+      bridged[i] = True
+      eff[i] = vals[j]
+    else:
+      broken[j] = int(code[i])
+  for j, c in broken.items():
+    code[j] = c
+    valid[j] = False
+  return bridged
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_rotated_out_bridge_rows_vectorized_matches_row_loop(seed):
+  """ROTATED_OUT (-14) puts most rows of a rotated key on the bridge path;
+  the vectorized ``_bridge_rows`` keeps the row loop's states exactly
+  (bridged rows, effective rates, the code a chain break hands on)."""
+  import numpy as np
+
+  from hpcperfstats.analysis.metrics.lib.columnar.jobframe import JobFrame
+  from hpcperfstats.analysis.metrics.lib.sentinel_profile import _bridge_rows
+
+  rng = np.random.default_rng(seed)
+  recs = []
+  for h in range(3):
+    for dev in (None, "1"):
+      for t in range(40):
+        code = rng.choice([0, 0, -14, -14, -3, -2, -13, -99])
+        arc = None if code or rng.random() < 0.1 else float(rng.random())
+        recs.append(
+          (
+            t * 1_000_000,
+            f"h{h}",
+            "host_cpu_hw",
+            "e",
+            dev,
+            1,
+            float(code) if code else 5.0,
+            arc,
+            None,
+          )
+        )
+  f = JobFrame.from_records("1", recs)
+  rows = np.arange(f.time_us.size)
+  code = f.sentinel[rows].astype(np.int64)
+  vals = f.arc[rows].astype(np.float64)
+  valid = (code == 0) & ~np.isnan(vals)
+  eff = np.where(valid, vals, 0.0)
+  want = [code.copy(), valid.copy(), eff.copy()]
+  want_b = _bridge_rows_loop(f, rows, want[0], vals, want[1], want[2])
+  got_b = _bridge_rows(f, rows, code, vals, valid, eff)
+  assert got_b.tolist() == want_b.tolist()
+  assert code.tolist() == want[0].tolist()
+  assert valid.tolist() == want[1].tolist()
+  assert np.array_equal(eff, want[2], equal_nan=True)
+  assert got_b.any() and (code[(f.sentinel[rows] == 0)] != 0).any()

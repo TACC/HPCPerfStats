@@ -741,6 +741,61 @@ def test_other_stack_rule_load_locks_the_agent_out(project: Path) -> None:
   assert "loaded monitor rules" in reason(out)
 
 
+def _glob_load(project: Path, rule: str, trigger: str | None, agent: str):
+  payload = {
+    "session_id": SID,
+    "cwd": str(project),
+    "agent_id": agent,
+    "file_path": str(project / rule),
+    "load_reason": "path_glob_match",
+  }
+  if trigger is not None:
+    payload["trigger_file_path"] = trigger
+  run_hook(project, "instructions-loaded", payload)
+
+
+@pytest.mark.parametrize(
+  ("trigger", "locked"),
+  [
+    (".plans/p.plan.md", False),
+    (".claude/rules/claude-config-layout.md", False),
+    ("docs/plans/PLAN_TEMPLATE.md", False),
+    ("hpcperfstats/x.py", True),
+    (None, True),
+  ],
+)
+def test_neutral_triggered_glob_load_does_not_cross_stacks(
+  project: Path, trigger: str | None, locked: bool
+) -> None:
+  """A container rule Claude Code attaches because a monitor agent read a
+  neutral file is disregarded by the stack check; a load triggered by a
+  container file, or one with no trigger recorded, still locks it out."""
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  abs_trigger = None if trigger is None else str(project / trigger)
+  _glob_load(project, ".claude/rules/py-rule.md", abs_trigger, "mon1")
+  out = mon_edit(project, "monitor/src/a.c", env=DUAL)
+  assert (decision(out) == "deny") is locked
+  if locked:
+    assert ".claude/rules/py-rule.md" in reason(out)
+
+
+def test_relative_neutral_trigger_is_disregarded(project: Path) -> None:
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  _glob_load(project, ".claude/rules/py-rule.md", ".plans/p.plan.md", "mon1")
+  assert mon_edit(project, "monitor/src/a.c", env=DUAL) is None
+
+
+def test_read_of_other_stack_rule_still_locks_after_neutral_load(
+  project: Path,
+) -> None:
+  read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
+  _glob_load(
+    project, ".claude/rules/py-rule.md", str(project / ".plans/p.md"), "mon1"
+  )
+  read(project, ".claude/rules/py-rule.md", agent="mon1")
+  assert decision(mon_edit(project, "monitor/src/a.c", env=DUAL)) == "deny"
+
+
 def test_claude_md_counts_as_a_container_rule(project: Path) -> None:
   _write(project / "CLAUDE.md", "# Project\n")
   read(project, ".claude/rules/monitor/mon-rule.md", agent="mon1")
@@ -1211,6 +1266,42 @@ def _tracked_files() -> list:
     check=True,
   )
   return out.stdout.split()
+
+
+@pytest.mark.parametrize(
+  "rel",
+  [
+    "hpcperfstats-tools/hpcperfstats_tools/jobstats_cli.py",
+    "hpcperfstats-tools/hpcperfstats_tools/sacct_gen.py",
+    "hpcperfstats-tools/pyproject.toml",
+    "tests/site_smoke/checks/tools.py",
+  ],
+)
+def test_tools_changes_load_the_post_deploy_smoke_rule(rel: str) -> None:
+  # A change to an hpcperfstats-tools CLI updates the deploy smoke tools
+  # part in the same commit (post-deploy-checks-in-smoke.md law 7), so the
+  # rule must load for the tools package files.
+  names = {r.rel_path for r in hook_rules.rules_for_path(CHECKOUT, rel)}
+  assert ".claude/rules/post-deploy-checks-in-smoke.md" in names
+
+
+@pytest.mark.parametrize(
+  "rel",
+  [
+    "hpcperfstats/analysis/metrics/lib/sentinel_profile.py",
+    "hpcperfstats/analysis/metrics/update_metrics.py",
+    "hpcperfstats/dbload/codon/feed_collapse.py",
+    "hpcperfstats/dbload/lib/listend_db_ingest.py",
+    "hpcperfstats/dbload/lib/sync_timedb_parsing.py",
+    "hpcperfstats/dbload/sync_timedb.py",
+    "hpcperfstats/listend.py",
+  ],
+)
+def test_ingest_and_metrics_files_load_the_real_values_rule(rel: str) -> None:
+  # Ingest writes only real readings to host_data and update_metrics does
+  # the inference, so the rule must load on both sides of that boundary.
+  names = {r.rel_path for r in hook_rules.rules_for_path(CHECKOUT, rel)}
+  assert ".claude/rules/host-data-real-values-only.md" in names
 
 
 def test_stack_rule_globs_stay_in_their_stack() -> None:

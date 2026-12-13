@@ -22,6 +22,9 @@ struct schema_entry {
   unsigned int se_type;
   unsigned int se_width;
   unsigned int se_collect_tier;
+  /* Self-rotation group count of the key's perf group (schema option G=<n>, printed when > 1);
+   * set at runtime by schema_set_rotation_groups, never by KEYS. */
+  unsigned int se_rotated_g;
   char se_key[];
 };
 
@@ -42,6 +45,10 @@ struct schema_entry *parse_schema_entry(char *str);
 
 int schema_init(struct schema *sc, const char *def);
 void schema_destroy(struct schema *sc);
+
+/* Sets schema option G=<g> on @p key (0 or 1 clears it: the key is not rotated).
+ * @return 0, or -1 when @p sc or @p key is NULL or the schema has no such key. */
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g);
 
 static inline int schema_ref(struct schema *sc, const char *key)
 {

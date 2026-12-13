@@ -288,7 +288,7 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Codon file-session flush window cap in MiB (default 1); effective window is min(this, sync_ingest_parse_flush_max_mib). Large windows slow Codon's GC.
 # sync_codon_parse_flush_max_mib = 1
 
-# Max consecutive monitor value-sentinel samples (-n tokens) a counter delta may bridge (default 3; 0 = never bridge).
+# Max consecutive monitor value-sentinel samples (-n tokens) a counter delta may bridge (default 3; 0 = never bridge); ROTATED_OUT (-14) runs bridge up to G-1 regardless of this limit.
 # ingest_sentinel_bridge_max_missed_samples = 3
 
 # Concurrent daily-tar append slots / archive spawn pool size (default 4).

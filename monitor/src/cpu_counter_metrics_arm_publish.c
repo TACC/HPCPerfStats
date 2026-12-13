@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include "stats.h"
+#include "schema.h"
 #include "cpu_counter_metrics_arm_state.h"
 #include "cpu_counter_metrics_arm_publish.h"
 
@@ -57,6 +58,21 @@ static void publish_event(struct stats *stats, const char *key, const struct arm
     stats_set_missing(stats, key, code);
 }
 
+/* arm_est_flops code: the merged code of FP_FIXED and FP_SCALE (stats_sentinel_merge), except
+ * that members in different rotation groups publish the sum of their last measured lifetimes
+ * (OK) once both have measured since begin and neither failed this collect. */
+static enum stats_sentinel est_flops_code(const struct arm_core_counts *m)
+{
+  enum stats_sentinel code =
+      stats_sentinel_merge(event_code(m, ARM_CORE_FP_FIXED), event_code(m, ARM_CORE_FP_SCALE));
+
+  if (code == STATS_SENTINEL_ROTATED_OUT &&
+      m->group[ARM_CORE_FP_FIXED] != m->group[ARM_CORE_FP_SCALE] &&
+      m->measured[ARM_CORE_FP_FIXED] && m->measured[ARM_CORE_FP_SCALE])
+    return STATS_SENTINEL_OK;
+  return code;
+}
+
 void publish_arm_measured_stats(struct stats *stats, const struct arm_core_counts *m)
 {
   const unsigned long long *life;
@@ -75,9 +91,8 @@ void publish_arm_measured_stats(struct stats *stats, const struct arm_core_count
   publish_event(stats, "arm_fp_dp_spec", m, ARM_CORE_FP_DP, ~0ULL);
   publish_event(stats, "arm_fp_sp_spec", m, ARM_CORE_FP_SP, ~0ULL);
   publish_event(stats, "arm_fp_hp_spec", m, ARM_CORE_FP_HP, ~0ULL);
-  /* Measured FLOPs (D1): FP_FIXED_OPS_SPEC + FP_SCALE_OPS_SPEC, only when both measured; else
-   * the first failure other than PMU_CONTENDED, else PMU_CONTENDED (stats_sentinel_merge). */
-  flops = stats_sentinel_merge(event_code(m, ARM_CORE_FP_FIXED), event_code(m, ARM_CORE_FP_SCALE));
+  /* Measured FLOPs (D1): FP_FIXED_OPS_SPEC + FP_SCALE_OPS_SPEC, only when both measured. */
+  flops = est_flops_code(m);
   if (flops != STATS_SENTINEL_OK)
     stats_set_missing(stats, "arm_est_flops", flops);
   else
@@ -93,6 +108,38 @@ void publish_arm_measured_stats(struct stats *stats, const struct arm_core_count
   }
   if (m->have_times && m->have_solo)
     stats_set(stats, "pmu_solo_running_time", m->pmu_solo_ns);
+}
+
+/* host_cpu_hw keys that publish core event lifetimes; a key carries G when one of its events is
+ * in a rotation group. The cycle keys are not listed: the cycle event is always on. */
+static const struct {
+  const char *key;
+  int ev[2]; /* the events the key publishes; -1: none */
+} g_rotatable_keys[] = {
+    {"instr_retired", {ARM_CORE_INS, -1}},
+    {"arm_fp_dp_spec", {ARM_CORE_FP_DP, -1}},
+    {"arm_fp_sp_spec", {ARM_CORE_FP_SP, -1}},
+    {"arm_fp_hp_spec", {ARM_CORE_FP_HP, -1}},
+    {"arm_est_flops", {ARM_CORE_FP_FIXED, ARM_CORE_FP_SCALE}},
+    {"arm_int8_ops", {ARM_CORE_SVE_INT8, -1}},
+    {"arm_int16_ops", {ARM_CORE_SVE_INT16, -1}},
+};
+
+void publish_arm_rotation_groups(struct schema *sc, const struct arm_core_plan *plan)
+{
+  size_t i;
+
+  if (sc == NULL || plan == NULL)
+    return;
+  for (i = 0; i < sizeof(g_rotatable_keys) / sizeof(g_rotatable_keys[0]); i++) {
+    int rotated = 0;
+    int k;
+
+    for (k = 0; k < 2 && g_rotatable_keys[i].ev[k] >= 0; k++)
+      rotated |= plan->group[g_rotatable_keys[i].ev[k]] != PERF_ROTATE_ALWAYS_ON;
+    schema_set_rotation_groups(sc, g_rotatable_keys[i].key,
+                               rotated ? (unsigned int)plan->groups : 0U);
+  }
 }
 
 void arm_accumulate_from_util_sample(int i, const struct arm_cpu_sample *sample, long long delta_us)

@@ -52,7 +52,7 @@ Multi-`dev` metric collapse in ingest parse (`_collapse_stats_with_deltas` and h
 | Bitwise OR (`clocks_event_reasons`) | Duplicate keys: `_nvidia_bitwise_or_values` (`numpy.bitwise_or.reduce`) on the OR slice only. Unique keys: one column mask (NaN or DCGM blank -> 0.0; finite -> uint64 bit pattern) with no per-group call |
 | Custom reducer (DCGM cluster-mean, dynamic gap) | `_collapse_dcg_cpu_power_vectorized` - explicit `for key, group in grouped` + NumPy `_cluster_mean_sum_sorted` (`reduceat`), not `apply` |
 | New metric type / event class | Extend typed router in `_collapse_stats_with_deltas`; add equivalence test vs apply reference |
-| Last-row-per-group carry (`carry.raw` / `carry.arc`) | `groupby(...).tail(1)` + array extract into packed 6-tuples (`(value, wid, mult, time, missed, broken)` / arc unix seconds; sentinel bridge fields and reserved NUL carry keys per `.claude/rules/host-data-value-sentinel-contract.md`) - never `group.iloc[-1]` per group or per-row inner dicts |
+| Last-row-per-group carry (`carry.raw` / `carry.arc`) | `groupby(...).tail(1)` + array extract into packed 6-tuples (`(value, wid, mult, time, missed, broken)`, plus `(rot_run, 1.0)` when the trailing gap holds ROTATED_OUT (-14) rows / arc unix seconds; sentinel bridge fields and reserved NUL carry keys per `.claude/rules/host-data-value-sentinel-contract.md`) - never `group.iloc[-1]` per group or per-row inner dicts |
 | First-row carry application | Index-aligned / mapped assignment (`.loc[...]` once) - never `iterrows()` + `.at[...]` or per-row `index.get_loc` |
 | Streaming resume offset | Feed every line from offset 0 through `feed_line` / `feed_lines`; gate emission with parser `start_idx` (same as `parse_stats_lines`). Physical `readline` skip is forbidden. |
 

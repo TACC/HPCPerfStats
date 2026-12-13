@@ -47,7 +47,13 @@ CARRY_BUILD_KEY = "\0build\0"
 CARRY_RESTART_KEY = "\0restart\0"
 CARRY_HEADER_PENDING_KEY = "\0header\0"
 CARRY_BRIDGE_MAX_KEY = "\0cfg\0bridge_max"
+CARRY_JID_KEY = "\0jid\0"
+CARRY_JOBCHG_KEY = "\0jobchg\0"
 CARRY_RESTART_KEEP = 8
+# A ``ROTATED_OUT`` row (the key's perf group was not counting this collect)
+# bridges outside the missed-sample limit, at most ``G - 1`` in a row (``G``
+# from the key's ``G=<n>`` schema option), never across a job id change.
+ROTATED_OUT = -14.0
 
 HOST_PROC_KEYS = [
   "uid",
@@ -207,8 +213,8 @@ LEGACY_HARDWARE_DECODE_TYPES = [
   "intel_snb_imc",
 ]
 
-# SchemaCols: (events, wids, mults, units)
-SchemaCols = tuple[list[str], list[int], list[float], list[str]]
+# SchemaCols: (events, wids, mults, units, rotation group counts)
+SchemaCols = tuple[list[str], list[int], list[float], list[str], list[int]]
 
 
 def schema_key_basename(token: str) -> str:
@@ -315,18 +321,37 @@ def _compile_schema_token(token: str) -> tuple[str, int, float, str]:
   return eve_parts[0], width, mult, unit
 
 
+def _schema_token_rotation_groups(token: str) -> int:
+  """Port of ``_schema_token_rotation_groups``: ``G=<n>``, else 0."""
+  eve_parts = token.split(",")
+  for ele in eve_parts[1:]:
+    if ele.startswith("G=") and ele[2:].isdigit():
+      return int(ele[2:])
+  return 0
+
+
+def _jid_hash(jid: str) -> float:
+  """Port of ``_jid_hash``: 32-bit FNV-1a over the job id's bytes."""
+  h = 2166136261
+  for c in jid:
+    h = ((h ^ ord(c)) * 16777619) & 0xFFFFFFFF
+  return float(h)
+
+
 def _compile_schema_tokens(tokens: list[str]) -> SchemaCols:
   events: list[str] = []
   wids: list[int] = []
   mults: list[float] = []
   units: list[str] = []
+  rot_gs: list[int] = []
   for token in tokens:
     event, wid, mult, unit = _compile_schema_token(token)
     events.append(event)
     wids.append(wid)
     mults.append(mult)
     units.append(unit)
-  return (events, wids, mults, units)
+    rot_gs.append(_schema_token_rotation_groups(token))
+  return (events, wids, mults, units, rot_gs)
 
 
 def schema_needs_legacy_decode(typ: str, tokens: list[str]) -> bool:
@@ -540,8 +565,9 @@ def _append_stats(
   stats_wid: list[int],
   stats_mult: list[float],
   stats_unit: list[str],
+  stats_rot_g: list[int],
 ) -> None:
-  events, wids, mults, units = compiled
+  events, wids, mults, units, rot_gs = compiled
   n = len(events)
   # A value count that differs from the schema, or a non-numeric token, drops
   # the line (as IncrementalStatsParser does); an uncaught ValueError in an
@@ -564,6 +590,7 @@ def _append_stats(
     stats_wid.append(wids[i])
     stats_mult.append(mults[i])
     stats_unit.append(units[i])
+    stats_rot_g.append(rot_gs[i])
 
 
 def _merge_proc(
@@ -646,6 +673,7 @@ def feed_lines(
     stats_wid,
     stats_mult,
     stats_unit,
+    _stats_rot_g,
     proc_jid,
     _proc_host,
     _proc_proc,
@@ -684,6 +712,7 @@ def feed_lines_full(
   list[int],
   list[float],
   list[str],
+  list[int],
   list[str],
   list[str],
   list[str],
@@ -732,6 +761,7 @@ def feed_lines_full(
   stats_wid: list[int] = []
   stats_mult: list[float] = []
   stats_unit: list[str] = []
+  stats_rot_g: list[int] = []
   proc_jid: list[str] = []
   proc_host: list[str] = []
   proc_proc: list[str] = []
@@ -877,6 +907,7 @@ def feed_lines_full(
         stats_wid,
         stats_mult,
         stats_unit,
+        stats_rot_g,
       )
       continue
 
@@ -954,6 +985,7 @@ def feed_lines_full(
     stats_wid,
     stats_mult,
     stats_unit,
+    stats_rot_g,
     proc_jid,
     proc_host,
     proc_proc,
@@ -1309,6 +1341,36 @@ def _header_bridge_flag(slug: str) -> float:
   return 1.0 if (not likwid) or x86perf else 0.0
 
 
+def _note_job_id(
+  carry: dict[str, list[float]], host: str, jid: str, when: str
+) -> None:
+  """Port of ``IncrementalStatsParser._record_job_id``.
+
+  Keeps the host's last job id hash under ``CARRY_JID_KEY`` and appends the
+  time of a header whose id differs to ``CARRY_JOBCHG_KEY`` (last
+  ``CARRY_RESTART_KEEP`` kept).
+  """
+  try:
+    t = float(when)
+  except ValueError:
+    return
+  jk = CARRY_JID_KEY + host
+  h = _jid_hash(jid)
+  changed = jk in carry and carry[jk][0] != h
+  carry[jk] = [h]
+  if not changed:
+    return
+  ck = CARRY_JOBCHG_KEY + host
+  times: list[float] = []
+  if ck in carry:
+    for x in carry[ck]:
+      times.append(x)
+  times.append(t)
+  if len(times) > CARRY_RESTART_KEEP:
+    times = times[len(times) - CARRY_RESTART_KEEP :]
+  carry[ck] = times
+
+
 def scan_monitor_headers(
   lines: list[str], carry: dict[str, list[float]]
 ) -> None:
@@ -1319,7 +1381,8 @@ def scan_monitor_headers(
   its time appended to ``CARRY_RESTART_KEY``. A per-host
   ``CARRY_HEADER_PENDING_KEY`` left by listend's ``note_monitor_header`` also
   records the restart time. A header still waiting at the end of ``lines``
-  (file-session window cut) is parked under the bare pending key. Mutates
+  (file-session window cut) is parked under the bare pending key. Every
+  sample header also feeds the job id tracker (``_note_job_id``). Mutates
   ``carry``.
   """
   pending = False
@@ -1348,6 +1411,7 @@ def scan_monitor_headers(
       if len(parts) < 3:
         continue
       host = parts[2]
+      _note_job_id(carry, host, parts[1], parts[0])
       host_key = CARRY_HEADER_PENDING_KEY + host
       if not pending and host_key not in carry:
         continue
@@ -1393,7 +1457,14 @@ def _restart_in_gap(
   carry: dict[str, list[float]], host: str, t0: float, t1: float
 ) -> bool:
   """Port of ``_restart_between``: a ``$`` header sample in ``(t0, t1]``."""
-  rk = CARRY_RESTART_KEY + host
+  return _host_event_in_gap(carry, CARRY_RESTART_KEY, host, t0, t1)
+
+
+def _host_event_in_gap(
+  carry: dict[str, list[float]], prefix: str, host: str, t0: float, t1: float
+) -> bool:
+  """Port of ``_events_between``: a ``prefix + host`` time in ``(t0, t1]``."""
+  rk = prefix + host
   if rk not in carry:
     return False
   return any(t0 < h and h <= t1 for h in carry[rk])
@@ -1411,6 +1482,7 @@ def apply_counter_deltas_cols(
   wids: list[int],
   mults: list[float],
   carry_raw: dict[str, list[float]],
+  rot_gs: list[int] = [],  # noqa: B006 (Codon: never mutated)
 ) -> tuple[
   list[float],
   list[str],
@@ -1442,9 +1514,14 @@ def apply_counter_deltas_cols(
   Value sentinels (``value < 0``) follow ``_sentinel_deltas``: a sentinel row
   gets NaN, and the next valid row diffs against the last valid value when
   the gap holds at most the bridge limit (``CARRY_BRIDGE_MAX_KEY`` in the
-  carry, else ``SENTINEL_BRIDGE_MAX_DEFAULT``) rows, none chain-breaking and
-  no ``$`` header sample. The 11th return is that bridged delta's elapsed
-  time per output row (NaN when not bridged).
+  carry, else ``SENTINEL_BRIDGE_MAX_DEFAULT``) rows other than
+  ``ROTATED_OUT``, none chain-breaking and no ``$`` header sample. A run of
+  more than ``G - 1`` ``ROTATED_OUT`` rows (``G`` from ``rot_gs``, 0 when the
+  list is empty) breaks the chain, and so does a job id change of the host
+  (``CARRY_JOBCHG_KEY``) inside a gap that holds one. A trailing gap with a
+  ``ROTATED_OUT`` row adds ``[run, 1.0]`` to the carry entry. The 11th
+  return is that bridged delta's elapsed time per output row (NaN when not
+  bridged).
   """
   n = len(times)
   new_carry: dict[str, list[float]] = {}
@@ -1519,8 +1596,11 @@ def apply_counter_deltas_cols(
   prev_t = nan
   missed = 0.0
   broken = False
+  rot_run = 0.0
+  rot_gap = False
   had_valid = False
   carried_ok = False
+  has_rot_gs = len(rot_gs) > 0
   for j in range(n):
     idx = order[j]
     key = keys[idx]
@@ -1529,6 +1609,8 @@ def apply_counter_deltas_cols(
       prev_t = nan
       missed = 0.0
       broken = False
+      rot_run = 0.0
+      rot_gap = False
       had_valid = False
       carried_ok = False
       if key in carry_raw:
@@ -1541,6 +1623,9 @@ def apply_counter_deltas_cols(
             missed = carried[4]
           if len(carried) > 5:
             broken = carried[5] > 0.0
+          if len(carried) > 7:
+            rot_run = carried[6]
+            rot_gap = carried[7] > 0.0
     v = float(v_arr[j])
     # A DCGM blank is missing telemetry: it opens no delta and no carry.
     if (
@@ -1552,20 +1637,38 @@ def apply_counter_deltas_cols(
     delta = nan
     bdt = nan
     if v < 0.0:
-      missed += 1.0
+      if v == ROTATED_OUT:
+        rot_run += 1.0
+        rot_gap = True
+        g = float(rot_gs[idx]) if has_rot_gs else 0.0
+        if rot_run > g - 1.0:
+          broken = True
+      else:
+        missed += 1.0
+        rot_run = 0.0
       if _sentinel_breaks(v, out_type[j], out_host[j], carry_raw):
         broken = True
     else:
       if not math.isnan(prev_v):
         # A drop across a ``$`` restart header is a reset, not a wrap.
-        if missed == 0.0 and not (
-          v < prev_v and _restart_in_gap(carry_raw, out_host[j], prev_t, t)
+        if (
+          missed == 0.0
+          and not rot_gap
+          and not (
+            v < prev_v and _restart_in_gap(carry_raw, out_host[j], prev_t, t)
+          )
         ):
           delta = v - prev_v
         elif (
           missed <= bridge_max
           and not broken
           and not _restart_in_gap(carry_raw, out_host[j], prev_t, t)
+          and not (
+            rot_gap
+            and _host_event_in_gap(
+              carry_raw, CARRY_JOBCHG_KEY, out_host[j], prev_t, t
+            )
+          )
         ):
           delta = v - prev_v
           bdt = t - prev_t
@@ -1573,6 +1676,8 @@ def apply_counter_deltas_cols(
       prev_t = t
       missed = 0.0
       broken = False
+      rot_run = 0.0
+      rot_gap = False
       had_valid = True
     raw_deltas.append(delta)
     bridge_dt.append(bdt)
@@ -1580,8 +1685,9 @@ def apply_counter_deltas_cols(
     mult_f.append(mults[idx])
     is_last = (j == n - 1) or (keys[order[j + 1]] != key)
     if is_last:
+      entry: list[float] = []
       if had_valid:
-        new_carry[key] = [
+        entry = [
           prev_v,
           float(wids[idx]),
           mults[idx],
@@ -1591,7 +1697,7 @@ def apply_counter_deltas_cols(
         ]
       elif carried_ok:
         carried = carry_raw[key]
-        new_carry[key] = [
+        entry = [
           carried[0],
           carried[1],
           carried[2],
@@ -1599,6 +1705,11 @@ def apply_counter_deltas_cols(
           missed,
           1.0 if broken else 0.0,
         ]
+      if len(entry) > 0:
+        if rot_gap:
+          entry.append(rot_run)
+          entry.append(1.0)
+        new_carry[key] = entry
   d_arr = np.array(raw_deltas)
   w_arr = np.array(wid_f)
   m_arr = np.array(mult_f)
@@ -2690,6 +2801,7 @@ def feed_delta_collapse_arc(
     stats_wid,
     stats_mult,
     stats_unit,
+    stats_rot_g,
     proc_jid,
     proc_host,
     proc_proc,
@@ -2727,6 +2839,7 @@ def feed_delta_collapse_arc(
     stats_wid,
     stats_mult,
     work_carry,
+    stats_rot_g,
   )
 
   collapse_v, restore, bridge, sentinel_marks = sentinel_collapse_prep(

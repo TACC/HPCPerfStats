@@ -7,8 +7,9 @@
 # CPU_COUNTER_MODE=full for the second, full-mode verify pass). Only when that run erased the
 # debug RPM does it exec measurement/bin/campaign_node_run.sh, which builds the release RPM and
 # launches the detached overhead run. The allocation must cover correctness, the overhead run and
-# the post-run, so the gate is three hours above campaign_node_run.sh's MIN_HOURS, and the verify
-# erases the debug RPM only while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE). The
+# the post-run, so the gate (21 h x86_64, 23 h aarch64) is five (x86_64, two verify passes) or
+# four hours above campaign_node_run.sh's MIN_HOURS, and the verify erases the debug RPM only
+# while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE). The
 # first launch relaunches itself under setsid nohup with its output in <log>/joint.log and prints
 # the tail -f line, so a dropped session cannot kill the visit. The child holds
 # ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh takes) from after --check through
@@ -104,9 +105,10 @@ main() {
     return 0
   fi
   test -z "${HPCS_COMMIT:-}" || pin_checkout "${mon}" "${cluster}" || return 1
+  # need: the gate in hours; run: campaign_node_run.sh's MIN_HOURS for this arch.
   case "$(uname -m)" in
-    x86_64) need=19 full=full ;;
-    *) need=22 full="" ;;
+    x86_64) need=21 run=16 full=full ;;
+    *) need=23 run=19 full="" ;;
   esac
   left="${HPCS_ALLOC_LEFT:-$(squeue -h -w "${n}" -o %L | head -n 1)}"
   test -n "${left}" || {
@@ -144,7 +146,7 @@ main() {
     return 1
   }
 
-  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - (need - 3) * 3600 - 1800)) \
+  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - 1800)) \
     CPU_COUNTER_MODE="${full}" "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- \
     </dev/null >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"

@@ -18,7 +18,9 @@ The ``bridge`` and ``kind`` attributes are consumer-only:
   never opened the counter. ``PMU_CONTENDED`` (-13) is transient and never
   bridged: in ``reduced`` mode the monitor withholds a FLOP key's interval
   while another program holds the core PMU counters, because the value would
-  be a multiplexed estimate.
+  be a multiplexed estimate. ``ROTATED_OUT`` (-14) is transient and bridged:
+  the key's perf counter group was rotated out this collect, and the next
+  active read is wall-scaled to span the gap.
 
 Attributes:
   CATALOG_VERSION (int): Matches ``STATS_SENTINEL_CATALOG_VERSION``.
@@ -29,6 +31,9 @@ Attributes:
     site's monitor configuration).
   PMU_CONTENDED_CODE (int): ``PMU_CONTENDED`` wire code (FLOP interval
     withheld while another program held the core PMU counters).
+  ROTATED_OUT_CODE (int): ``ROTATED_OUT`` wire code (the key's perf group
+    was not counting this collect; at most ``G - 1`` in a row bridge, ``G``
+    from the key's schema option ``G=<n>``).
   _LIKWID_UNPROVEN_BRIDGE_TYPES (frozenset[str]): Types whose bridge is not
     proven on a monitor 3.0 LIKWID build (``likwid`` slug without
     ``x86perf``); 3.1 x86 builds carry ``x86perf`` and bridge.
@@ -40,7 +45,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-CATALOG_VERSION = 3
+CATALOG_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -96,11 +101,19 @@ CATALOG: dict[int, SentinelCode] = {
       False,
       "transient",
     ),
+    SentinelCode(
+      -14,
+      "ROTATED_OUT",
+      "perf group rotated out this collect",
+      True,
+      "transient",
+    ),
   )
 }
 
 DISABLED_CODE = -12
 PMU_CONTENDED_CODE = -13
+ROTATED_OUT_CODE = -14
 
 RESEARCHER_VISIBLE_CODES: frozenset[int] = frozenset({-2, DISABLED_CODE})
 

@@ -47,7 +47,7 @@ On the pipeline interpreter (`/opt/python3.14t` with the baked `.so`, `codon_par
 | sync_timedb contents path (`parse_stats_lines`, any `start_idx`) | line batch `parse_stats_lines_codon(start_idx=)` | same |
 | Legacy CTL/CTR archives | `legacy_decode_tokens` + literal eventmaps | `sync_timedb_parsing_legacy` |
 | listend live samples | line batch with the per-host carry | `ingest_monitor_sample_text` CPython branch |
-| update_metrics reductions | `group_reduce_c`, `residual_collapse_c`, `grid_mean_c`, `join_sorted_c`, `copy_*_c`, `sentinel_samples_c`, `sentinel_fold_c`, `fill_interior_gaps_c` | `segments._np_*`, `k0_decode.decode_copy_binary_reference`, `sentinel_profile._np_*` |
+| update_metrics reductions | `group_reduce_c`, `residual_collapse_c`, `grid_mean_c`, `join_sorted_c`, `copy_*_c`, `sentinel_samples_c`, `sentinel_fold_c`, `fill_interior_gaps_c`, `bridge_rows_c` | `segments._np_*`, `k0_decode.decode_copy_binary_reference`, `sentinel_profile._np_*` |
 
 The twin is the spec and the oracle: it runs when Codon is disabled at boot (host `.venv`, missing `.so`), in tests, and nowhere else. A Codon failure mid-run hard-fails (`.claude/rules/codon-sync-timedb-parse-contract.md` law 3, `.claude/rules/update-metrics-columnar-codon-contract.md` law 4); it never routes to the twin.
 

@@ -9,6 +9,7 @@
 #include "cpuid.h"
 #include "monitor_daemon.h"
 #include "stats_text_format.h"
+#include "perf_util_rotate.h"
 #ifdef MONITOR_CPU_BACKEND_ARM
 #include "cpu_counter_metrics_arm_state.h"
 #include "cpu_counter_metrics_arm_publish.h"
@@ -157,6 +158,15 @@ static int arm_backend_alloc(int ncpus)
   return 0;
 }
 
+/* The core plan's G on each rotated host_cpu_hw key's schema option (G 1 clears it). */
+static void publish_rotation_groups(struct stats_type *type)
+{
+  struct arm_core_plan plan;
+
+  arm_core_perf_plan(&plan);
+  publish_arm_rotation_groups(&type->st_schema, &plan);
+}
+
 static int arm_backend_begin(struct stats_type *type)
 {
   struct arm_core_perf_cfg cfg;
@@ -176,6 +186,7 @@ static int arm_backend_begin(struct stats_type *type)
   cfg.contention = contention_cfg();
   if (arm_core_perf_begin(nr_cpus, &cfg) != 0)
     TRACE("arm core perf unavailable; /proc/stat util only\n");
+  publish_rotation_groups(type); /* also after a failed begin: G 1, every key's G cleared */
   g_arm_ready = 1;
   type->st_enabled = 1;
   return 0;
@@ -238,10 +249,19 @@ static void x86_collect_cpu(struct stats *stats, int i, int is_amd)
    * events, or every key when no core counter opened. */
   stats_set_missing_all(stats, STATS_SENTINEL_NOT_PRESENT);
 }
+
+/* The core plan's G on each rotated host_cpu_hw key's schema option (G 1 clears it). */
+static void publish_rotation_groups(struct stats_type *type)
+{
+  struct x86_core_plan plan;
+
+  x86_core_perf_plan(&plan);
+  publish_x86_rotation_groups(&type->st_schema, &plan, amd_processor_is_epyc(processor));
+}
 #endif
 
 /* Hands the stats header banner the effective cpu_counter_mode (n/a unless the core reader
- * resolved one) and the configured one. */
+ * resolved one), the configured one, and the core rotator's group count (1 without one). */
 static void set_banner_mode(void)
 {
 #ifdef MONITOR_CPU_BACKEND_ARM
@@ -253,6 +273,7 @@ static void set_banner_mode(void)
   stats_format_set_cpu_counter_mode(eff == CPU_COUNTER_MODE_AUTO ? "n/a"
                                                                  : cpu_counter_mode_name(eff),
                                     cpu_counter_mode_name(cpu_counter_mode));
+  stats_format_set_cpu_counter_rotated((unsigned int)perf_rotate_groups(perf_rotate_core()));
 }
 
 static int cpu_counter_metrics_begin(struct stats_type *type)
@@ -268,13 +289,23 @@ static int cpu_counter_metrics_begin(struct stats_type *type)
       .contention = contention_cfg(),
   };
 
-  (void)type;
   x86_core_perf_cleanup();
   if (x86_core_perf_begin(nr_cpus, processor, &cfg) != 0)
     TRACE("x86 core perf unavailable; host_cpu_hw keys emit NOT_PRESENT\n");
+  publish_rotation_groups(type);
 #endif
   set_banner_mode();
   return rc;
+}
+
+/* After the contention tick: a holder re-plan changed G, so the schema options and the banner
+ * follow it (the reader already asked for the stats header that carries them). */
+static void follow_replan(struct stats_type *type, int replanned)
+{
+  if (!replanned)
+    return;
+  publish_rotation_groups(type);
+  set_banner_mode();
 }
 
 static void cpu_counter_metrics_collect(struct stats_type *type)
@@ -303,7 +334,10 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
     memcpy(g_arm_jifs_prev, g_arm_jifs_cur, (size_t)g_arm_ncpus * sizeof(*g_arm_jifs_prev));
     g_arm_stat_seeded = 1;
   }
+  /* After every CPU is read, whatever each read returned; before the contention tick. */
+  perf_rotate_step(perf_rotate_core());
   arm_core_perf_contention_tick();
+  follow_replan(type, arm_core_perf_take_replan());
 #else
   int is_amd = amd_processor_is_epyc(processor);
 
@@ -317,7 +351,10 @@ static void cpu_counter_metrics_collect(struct stats_type *type)
       continue;
     x86_collect_cpu(stats, i, is_amd);
   }
+  /* After every CPU is read, whatever each read returned; before the contention tick. */
+  perf_rotate_step(perf_rotate_core());
   x86_core_perf_contention_tick();
+  follow_replan(type, x86_core_perf_take_replan());
 #endif
 }
 

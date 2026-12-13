@@ -91,3 +91,47 @@ def test_set_and_load_monitor_identity_roundtrip():
   assert json.loads(store[mi.monitor_identity_valkey_key("a.example.com")])[
     "schema_types"
   ] == ["host_cpu"]
+
+
+def _mode_body(mode_line: str) -> str:
+  return f"$\n1 node1.example.com\n$hpcperfstats 3.1\n{mode_line}!host_cpu u\n"
+
+
+def test_parse_cpu_counter_mode_rotated_groups():
+  """``$cpu_counter_mode <eff> <req> rotated <G>`` keeps the modes and the
+  core rotation group count; the two-field banner reads as one group."""
+  ident = mi.parse_monitor_identity_from_dollar_message(
+    _mode_body("$cpu_counter_mode reduced auto rotated 3\n"), updated_at=1
+  )
+  assert ident["cpu_counter_mode_effective"] == "reduced"
+  assert ident["cpu_counter_mode_requested"] == "auto"
+  assert ident["cpu_counter_rotated_groups"] == 3
+  old = mi.parse_monitor_identity_from_dollar_message(
+    _mode_body("$cpu_counter_mode full full\n"), updated_at=1
+  )
+  assert old["cpu_counter_mode_effective"] == "full"
+  assert old["cpu_counter_rotated_groups"] == 1
+  none = mi.parse_monitor_identity_from_dollar_message(
+    _mode_body(""), updated_at=1
+  )
+  assert none["cpu_counter_rotated_groups"] is None
+  bad = mi.parse_monitor_identity_from_dollar_message(
+    _mode_body("$cpu_counter_mode full full rotated x\n"), updated_at=1
+  )
+  assert bad["cpu_counter_mode_effective"] == "full"
+  assert bad["cpu_counter_rotated_groups"] is None
+
+
+def test_set_monitor_identity_persists_rotated_groups():
+  store: dict[str, str] = {}
+
+  class FakeValkey:
+    def set(self, name, value, ex=None):
+      store[name] = value
+
+  ident = mi.parse_monitor_identity_from_dollar_message(
+    _mode_body("$cpu_counter_mode reduced auto rotated 2\n"), updated_at=1
+  )
+  mi.set_monitor_identity(FakeValkey(), ident, ttl_seconds=5)
+  doc = json.loads(store[mi.monitor_identity_valkey_key("node1.example.com")])
+  assert doc["cpu_counter_rotated_groups"] == 2

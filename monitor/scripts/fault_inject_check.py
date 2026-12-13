@@ -24,8 +24,14 @@ MAD open is refused never reaches the point (NOTE).
 
 An x86 node whose banner names an effective cpu_counter_mode (reduced / full) also fails one event
 fp_ops_retired sums (Intel 128b packed double, AMD the retired-FLOPs event): the total is PMU_BUSY
-in every sample of the run, never a partial sum of the events that did open; in full the per-width
-key of that event goes PMU_BUSY too.
+in every sample of the run, never a partial sum of the events that did open, and so is the key of
+that event (every event opens in every mode).
+
+A node whose live schema carries ``G=<n>`` options (a self-rotated core or AMD uncore set) gets the
+two rotation ioctl points, perf_ioctl_enable and then perf_ioctl_disable after its resume check:
+no subject (every rotator on the node fails the step), and the rotated keys read READ_FAILED for
+the collects whose group did not count, then values again after release. ROTATED_OUT on a key
+carrying ``G=<n>`` is never out of plan.
 
 nvidia_gpu gets both GPU fault points, since only the run shows which source serves the node:
 nvml_fetch first (a failed GPM sample hands the GPUs to the DCGM path for the rest of the run),
@@ -56,7 +62,11 @@ sys.path.insert(0, str(MONITOR / "scripts"))
 from lib.cross_sample_validate import check_sentinel_bridges  # noqa: E402
 from lib.fault_ci_files import CI_COVERED_FILES  # noqa: E402
 from lib.host_live_probes import probe_ib_devices, probe_x86_cpu_vendor  # noqa: E402
-from lib.message_parse import parse_schema_counts, schema_key_name  # noqa: E402
+from lib.message_parse import (  # noqa: E402
+    parse_schema_counts,
+    schema_key_name,
+    schema_token_rotation_groups,
+)
 from lib.payload_parse import iter_metric_rows, row_key_names, sample_header_timestamp  # noqa: E402
 from lib.row_validate import token_is_uint, token_sentinel_code  # noqa: E402
 from lib.sentinel_catalog import (  # noqa: E402
@@ -80,6 +90,7 @@ BACKOFF = _code("BACKOFF")
 PMU_BUSY = _code("PMU_BUSY")
 NOT_PRESENT = _code("NOT_PRESENT")
 NOT_SCHEDULED = _code("NOT_SCHEDULED")
+ROTATED_OUT = _code("ROTATED_OUT")
 EBUSY = 16
 ARM_DELAY = 1  # clean collect cycles before a collect-time fault fires
 RESUME_AFTER = 2  # released cycles before the resume check
@@ -94,8 +105,8 @@ _NOT_REACHED_HINT = {"dcgm_fetch": "NVML+GPM serves the GPUs and DCGM never fetc
 _IB_MAD_KEYS = ["sw_rx_bytes", "sw_rx_packets", "sw_tx_bytes", "sw_tx_packets"]
 
 # x86_core_perf event whose open failure must turn fp_ops_retired PMU_BUSY, and the key the fault
-# also reaches in full: Intel the event's per-width key; AMD amd_fp_dp_ops, since the fault matches
-# by substring and fails amd_flops_dp_pd / _sd too (Zen5 only; Zen3/4 read NOT_PRESENT there).
+# also reaches: Intel the event's per-width key; AMD amd_fp_dp_ops, since the fault matches by
+# substring and fails amd_flops_dp_pd / _sd too (Zen5 only; Zen3/4 read NOT_PRESENT there).
 _X86_FLOP_FAULT = {"intel": ("fp_128b_double", "fp_arith_inst_retired_128b_packed_double"),
                    "amd": ("amd_flops", "amd_fp_dp_ops")}
 
@@ -132,12 +143,22 @@ def _schema(manifest: dict) -> dict[str, list[str]]:
     return {t: info.get("schema_keys", []) for t, info in manifest.get("types", {}).items()}
 
 
+def rotated_keys(schema: dict[str, list[str]]) -> dict[str, list[str]]:
+    """type -> keys whose schema entry carries ``G=<n>`` (n > 1): the self-rotated keys."""
+    out: dict[str, list[str]] = {}
+    for t, toks in schema.items():
+        keys = [schema_key_name(k) for k in toks if schema_token_rotation_groups(k) > 1]
+        if keys:
+            out[t] = keys
+    return out
+
+
 def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor: str | None = None,
-               mode: str | None = None) -> list[dict]:
+               mode: str | None = None, rotated: dict[str, list[str]] | None = None) -> list[dict]:
     """Fault points present on this node, each with its spec entry, type, keys and codes.
     ``vendor`` (intel / amd) and the effective cpu_counter_mode ``mode`` select the x86 FLOP
-    point; without both it is not planned. On the arm backend ``mode`` reduced moves the forced
-    open to an event that mode opens."""
+    point; without both it is not planned. ``rotated`` (rotated_keys of the live schema) plans
+    the rotation ioctl points; without a rotated key they are not planned."""
     schema = _schema(manifest)
     tokens = set(str(caps.get("capability_slug", "")).split("-"))
     backend = (caps.get("configure") or {}).get("cpu_backend")
@@ -147,15 +168,17 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
 
     def add(point: str, type_name: str, keys: list[str], codes: list[int], resume: bool, *,
             delay: int | None = ARM_DELAY, n: int = ticks, also: tuple[int, ...] = (),
-            fallback: bool = False, every: tuple[str, ...] = ()) -> None:
+            fallback: bool = False, every: tuple[str, ...] = (),
+            others: dict[str, list[str]] | None = None) -> None:
         """delay None: active from begin until the restart (perf_open). `also`: codes the
         fault's aftermath may leave on its keys besides the forced ones. `fallback`: the
         release is judged by fallback_check (another source takes over) instead of resume.
-        `every`: keys that must carry a forced code in every sample of the window."""
+        `every`: keys that must carry a forced code in every sample of the window. `others`:
+        keys of other types the same point reaches (codes allowed there, not required)."""
         spec = point if delay is None else f"{point}@{delay}+{n}" if delay else f"{point}@{n}"
         plan.append({"spec": spec, "type": type_name, "keys": keys, "codes": codes, "resume": resume,
                      "delay": delay, "ticks": n, "also": list(also), "fallback": fallback,
-                     "every": list(every)})
+                     "every": list(every), "others": dict(others or {})})
 
     def after_resume(type_name: str) -> int:
         """Delay whose window opens past every planned `type_name` resume check and its slack."""
@@ -179,13 +202,8 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
         add("hwmon_read", "host_power_socket", ["*"], [READ_FAILED], True)
     if "host_cpu_hw" in schema and backend == "arm":
         # Opens happen at begin / SIGHUP only, so the code holds until the restart that ends the run.
-        # Grace reduced never opens fp_dp_spec, so it fails the FIXED event arm_est_flops sums.
-        if mode == "reduced":
-            add(f"perf_open:fp_fixed_ops_spec!{EBUSY}", "host_cpu_hw", ["arm_est_flops"], [PMU_BUSY],
-                False, delay=None, every=("arm_est_flops",))
-        else:
-            add(f"perf_open:fp_dp_spec!{EBUSY}", "host_cpu_hw", ["arm_fp_dp_spec"], [PMU_BUSY], False,
-                delay=None)
+        add(f"perf_open:fp_dp_spec!{EBUSY}", "host_cpu_hw", ["arm_fp_dp_spec"], [PMU_BUSY], False,
+            delay=None)
     if "host_cpu_hw" in schema and backend == "x86":
         # x86_core_perf "instructions": instr_retired (+ instr_retired_any on Intel). On AMD the
         # sysfs alias resolves to the retired_instructions raw event, which inherits the failed open.
@@ -194,9 +212,16 @@ def build_plan(caps: dict, manifest: dict, *, ticks: int, sys_root: Path, vendor
             delay=None)
         if vendor in _X86_FLOP_FAULT and mode in ("reduced", "full"):
             event, width_key = _X86_FLOP_FAULT[vendor]
-            keys = ["fp_ops_retired"] + ([width_key] if width_key and mode == "full" else [])
-            add(f"perf_open:{event}!{EBUSY}", "host_cpu_hw", keys, [PMU_BUSY], False, delay=None,
-                every=("fp_ops_retired",))
+            add(f"perf_open:{event}!{EBUSY}", "host_cpu_hw", ["fp_ops_retired", width_key], [PMU_BUSY],
+                False, delay=None, every=("fp_ops_retired",))
+    if rotated:
+        # Every rotator steps through the same points, so one type carries the checks and the
+        # rotated keys of the other types may carry the code.
+        primary = "host_cpu_hw" if "host_cpu_hw" in rotated else sorted(rotated)[0]
+        others = {t: k for t, k in rotated.items() if t != primary}
+        add("perf_ioctl_enable", primary, rotated[primary], [READ_FAILED], True, others=others)
+        add("perf_ioctl_disable", primary, rotated[primary], [READ_FAILED], True,
+            delay=after_resume(primary), others=others)
     if "host_ib" in schema and has_ib:
         # The failed walk marks every host_ib key; the directory latch then answers ENOENT
         # (NOT_PRESENT) until the restart, so the fault needs one cycle and has no resume check.
@@ -433,6 +458,9 @@ def check(plan: list[dict], manifest: dict, cap_dir: Path, *, sample_freq: float
         also = [] if entry["spec"] in unreached else entry.get("also", [])
         for key in _keys_of(entry, schema):
             expected.setdefault((entry["type"], key), set()).update(entry["codes"] + also)
+        for t, keys in entry.get("others", {}).items():
+            for key in keys:
+                expected.setdefault((t, key), set()).update(entry["codes"] + also)
     for entry in plan:
         if entry["spec"] in unreached:
             hint = _NOT_REACHED_HINT.get(re.split(r"[:!@]", entry["spec"], maxsplit=1)[0])
@@ -466,11 +494,15 @@ def check(plan: list[dict], manifest: dict, cap_dir: Path, *, sample_freq: float
                             if t == entry["type"] and k in keys and c in entry["codes"]})
             if stuck:
                 errors.append(f"FAIL fault_inject {entry['spec']}: no value after release: " + ", ".join(stuck[:8]))
+    rotating = {(t, k) for t, keys in rotated_keys(schema).items() for k in keys}
     for c_, _, _, _, m in samples:
         if c_ >= window_end:
             continue
         for (t, d, k), c in m.items():
-            # NOT_UPDATED is transient around the restart; persistence is its own layer.
+            # NOT_UPDATED is transient around the restart; persistence is its own layer. A
+            # self-rotated key reads ROTATED_OUT on the collects its group does not count.
+            if c == ROTATED_OUT and (t, k) in rotating:
+                continue
             if c != NOT_UPDATED and c not in baseline.get((t, d, k), ()) and c not in expected.get((t, k), set()):
                 errors.append(f"FAIL fault_inject: {t}/{d} {k} changed to {SENTINEL_SLUGS.get(c, c)}"
                               " outside the injected points")
@@ -540,12 +572,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "plan":
         caps = json.loads(args.capabilities.read_text(encoding="utf-8"))
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        mode = None
+        mode, rotated = None, None
         if args.shm_dir is not None and (args.shm_dir / "schema").is_file():
-            banner = cpu_counter_mode_banner((args.shm_dir / "schema").read_text(encoding="utf-8"))
+            body = (args.shm_dir / "schema").read_text(encoding="utf-8")
+            banner = cpu_counter_mode_banner(body)
             mode = banner[0] if banner else None
+            try:
+                rotated = rotated_keys(parse_schema_counts(body))
+            except ValueError:
+                rotated = None
         plan = build_plan(caps, manifest, ticks=args.ticks, sys_root=args.sys_root,
-                          vendor=probe_x86_cpu_vendor(args.cpuinfo), mode=mode)
+                          vendor=probe_x86_cpu_vendor(args.cpuinfo), mode=mode, rotated=rotated)
         args.out.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
         print(",".join(e["spec"] for e in plan))
         return 0

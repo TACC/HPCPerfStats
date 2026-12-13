@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "monitor_log.h"
+#include "perf_util_rotate.h"
 #include "stats.h"
 #include "x86_uncore_perf.h"
 
@@ -348,7 +349,17 @@ void x86_uncore_perf_end(struct x86_uncore_perf *u)
     free(d->ctr);
     d->ctr = NULL;
     d->n_cpus = 0;
+    d->rot = -1;
   }
+  for (i = 0; i < u->n_rot; i++) {
+    perf_rotate_close(u->rot[i].r);
+    free(u->rot[i].opened);
+    free(u->rot[i].s);
+  }
+  free(u->rot);
+  u->rot = NULL;
+  u->n_rot = 0;
+  u->groups = 1;
   u->n_open = 0;
 }
 
@@ -405,17 +416,27 @@ static void open_event(struct x86_uncore_perf *u, struct x86_uncore_dev *d, int 
   }
 }
 
+/* 1 when an instance of class @p cls self-rotates: the collector asked for rotation and the
+ * class has more events per CPU than one PMU instance has counters. */
+static int class_rotates(const struct x86_uncore_perf *u, const struct x86_uncore_class *cls)
+{
+  return u->rotate && u->profile->n_counters > 0 && cls->n_events > u->profile->n_counters;
+}
+
 /* Sets up row @p d for PMU instance @p index of class @p ci (@p row of a rows-split class, else
- * -1): type, cpumask, every event of the row. */
+ * -1): type, cpumask, every event of the row (a rotated class: the cpumask only; attach opens
+ * the instance's rotator). */
 static void setup_dev(struct x86_uncore_perf *u, struct x86_uncore_dev *d, int ci, int index,
                       int row)
 {
   const struct x86_uncore_class *cls = &u->profile->classes[ci];
   char pmu[64], pmu_dir[X86_UNCORE_PATH_MAX], path[X86_UNCORE_PATH_MAX + 16], mask[512];
   uint32_t type = 0;
+  int rotates = class_rotates(u, cls);
   int e;
 
   memset(d, 0, sizeof(*d));
+  d->rot = -1;
   d->cls = cls;
   d->ev = cls->events;
   d->n_ev = cls->n_events;
@@ -438,21 +459,22 @@ static void setup_dev(struct x86_uncore_perf *u, struct x86_uncore_dev *d, int c
     else
       snprintf(d->name, sizeof(d->name), "%s", cls->dev);
   }
-  if (d->n_ev == 0 || u->disabled)
-    return; /* no verified event (keys emit NOT_BUILT), or the set is DISABLED: no fd */
+  d->rot_first = (int)(d->ev - cls->events);
+  if (d->n_ev == 0)
+    return; /* no verified event: keys emit NOT_BUILT, no fd */
   snprintf(pmu_dir, sizeof(pmu_dir), "%s/%s", u->devices_dir, pmu);
   snprintf(path, sizeof(path), "%s/cpumask", pmu_dir);
   if (perf_pmu_type(pmu_dir, &type) == 0 && read_small_file(path, mask, sizeof(mask)) == 0)
     d->n_cpus = x86_uncore_perf_parse_cpulist(mask, d->cpus, X86_UNCORE_MAX_CPUS);
-  if (d->n_cpus > 0)
+  if (d->n_cpus > 0 && !rotates)
     d->ctr = calloc((size_t)(d->n_ev * d->n_cpus), sizeof(*d->ctr));
-  if (d->ctr == NULL) {
+  if (d->n_cpus <= 0 || (d->ctr == NULL && !rotates)) {
     d->n_cpus = 0;
     monitor_log_warn("x86_uncore: %s type or cpumask unreadable; row %s emits READ_FAILED\n", pmu,
                      d->name);
     return;
   }
-  for (e = 0; e < d->n_ev; e++)
+  for (e = 0; e < d->n_ev && !rotates; e++)
     open_event(u, d, ci, e, pmu_dir, pmu, type);
 }
 
@@ -520,6 +542,135 @@ static void log_socket_coverage(const struct x86_uncore_perf *u)
   }
 }
 
+int x86_uncore_perf_class_groups(const struct x86_uncore_class *cls, int n_counters, int *group_out)
+{
+  struct perf_rotate_event ev[X86_UNCORE_MAX_CLASS_EVENTS];
+  int e;
+
+  if (cls == NULL || group_out == NULL || n_counters < 1 || cls->n_events < 0 ||
+      cls->n_events > X86_UNCORE_MAX_CLASS_EVENTS)
+    return -1;
+  for (e = 0; e < cls->n_events; e++) {
+    ev[e].slots = 1;
+    ev[e].composite = cls->events[e].row + 1;
+    ev[e].always_on = 0;
+  }
+  return perf_rotate_partition(ev, (size_t)cls->n_events, (unsigned int)n_counters, group_out);
+}
+
+/* What the rotator's open hook needs while attach opens one rotated instance. */
+struct rot_open_ctx {
+  struct x86_uncore_perf *u;
+  struct x86_uncore_rot *k;
+  const int *cpus;
+  const struct perf_event_attr *attrs; /* per rotator event */
+  const int *class_ev;                 /* class event of each rotator event */
+  int ci;
+  const char *pmu;
+};
+
+static struct rot_open_ctx g_rot_ctx;
+
+/* The rotator's open hook: the configured group open; records each opened (event, CPU) fd and
+ * logs a failed one once per event (errno kept for the rotator's open sentinel). */
+static int rot_open(const struct perf_event_attr *attr, int cpu, int group_fd)
+{
+  const struct rot_open_ctx *x = &g_rot_ctx;
+  perf_group_open_fn open_fn =
+      x->u->rotate_hooks.open != NULL ? x->u->rotate_hooks.open : perf_group_open_cpu;
+  int fd, err, i, c;
+
+  errno = 0;
+  fd = open_fn(attr, cpu, group_fd);
+  err = (fd < 0 && errno == 0) ? EINVAL : errno;
+  for (i = 0;
+       i < x->k->n_ev && !(x->attrs[i].type == attr->type && x->attrs[i].config == attr->config &&
+                           x->attrs[i].config1 == attr->config1);
+       i++)
+    ;
+  for (c = 0; c < x->k->n_cpus && x->cpus[c] != cpu; c++)
+    ;
+  if (i < x->k->n_ev && c < x->k->n_cpus) {
+    if (fd >= 0) {
+      x->k->opened[c * x->k->n_ev + i] = 1;
+      x->u->n_open++;
+    } else {
+      log_open_failure(x->u, x->ci, x->class_ev[i], x->pmu, cpu, strerror(err));
+    }
+  }
+  errno = err;
+  return fd;
+}
+
+/* Opens the rotator of PMU instance @p index of rotated class @p ci, whose rows are
+ * u->dev[first .. end - 1] (one cpumask). Rows of an instance that cannot open read
+ * READ_FAILED. */
+static void open_rotated_instance(struct x86_uncore_perf *u, int ci, int index, int first, int end)
+{
+  const struct x86_uncore_class *cls = &u->profile->classes[ci];
+  const struct x86_uncore_dev *d0 = &u->dev[first];
+  struct x86_uncore_rot *k = &u->rot[u->n_rot];
+  struct perf_event_attr attrs[X86_UNCORE_MAX_CLASS_EVENTS];
+  struct perf_rotate_hooks hooks = u->rotate_hooks;
+  int plan[X86_UNCORE_MAX_CLASS_EVENTS], group_of[X86_UNCORE_MAX_CLASS_EVENTS];
+  int class_ev[X86_UNCORE_MAX_CLASS_EVENTS];
+  char pmu[64], pmu_dir[X86_UNCORE_PATH_MAX];
+  uint32_t type = 0;
+  int g, e, j;
+
+  if (d0->n_cpus <= 0)
+    return;
+  if ((g = x86_uncore_perf_class_groups(cls, u->profile->n_counters, plan)) < 1) {
+    monitor_log_warn("x86_uncore: %s%s events cannot be split into groups of %d; its rows emit "
+                     "READ_FAILED\n",
+                     cls->pmu, cls->indexed ? "<N>" : "", u->profile->n_counters);
+    for (j = first; j < end; j++)
+      u->dev[j].n_cpus = 0;
+    return;
+  }
+  if (cls->indexed)
+    snprintf(pmu, sizeof(pmu), "%s%d", cls->pmu, index);
+  else
+    snprintf(pmu, sizeof(pmu), "%s", cls->pmu);
+  snprintf(pmu_dir, sizeof(pmu_dir), "%s/%s", u->devices_dir, pmu);
+  (void)perf_pmu_type(pmu_dir, &type); /* setup_dev read it, else n_cpus would be 0 */
+  memset(k, 0, sizeof(*k));
+  k->n_cpus = d0->n_cpus;
+  for (e = 0; e < cls->n_events; e++) {
+    k->rot_of[e] = -1;
+    if (x86_uncore_perf_event_attr(pmu_dir, type, &cls->events[e], &attrs[k->n_ev]) != 0) {
+      log_open_failure(u, ci, e, pmu, d0->cpus[0], "no sysfs event or format for its terms");
+      continue;
+    }
+    k->rot_of[e] = k->n_ev;
+    group_of[k->n_ev] = plan[e];
+    class_ev[k->n_ev++] = e;
+  }
+  if (k->n_ev > 0) {
+    k->opened = calloc((size_t)(k->n_ev * k->n_cpus), sizeof(*k->opened));
+    k->s = calloc((size_t)(k->n_ev * k->n_cpus), sizeof(*k->s));
+    g_rot_ctx = (struct rot_open_ctx){u, k, d0->cpus, attrs, class_ev, ci, pmu};
+    hooks.open = rot_open;
+    if (k->opened != NULL && k->s != NULL)
+      k->r = perf_rotate_open(attrs, group_of, (size_t)k->n_ev, g, d0->cpus, d0->n_cpus, &hooks);
+    if (k->r == NULL) {
+      free(k->opened);
+      free(k->s);
+      monitor_log_warn("x86_uncore: %s rotation groups could not be set up (out of memory); its "
+                       "rows emit READ_FAILED\n",
+                       pmu);
+      for (j = first; j < end; j++)
+        u->dev[j].n_cpus = 0;
+      return;
+    }
+  }
+  for (j = first; j < end; j++)
+    u->dev[j].rot = u->n_rot;
+  u->n_rot++;
+  if (g > u->groups)
+    u->groups = g;
+}
+
 struct saved_life {
   char name[24];
   unsigned long long life[X86_UNCORE_MAX_KEYS];
@@ -542,15 +693,26 @@ int x86_uncore_perf_attach(struct x86_uncore_perf *u)
   x86_uncore_perf_close(u);
   memset(u->fail_logged, 0, sizeof(u->fail_logged));
   u->packages = x86_uncore_perf_count_packages(u->cpu_dir);
+  for (ci = 0; ci < u->profile->n_classes && ci < X86_UNCORE_MAX_CLASSES; ci++)
+    if (class_rotates(u, &u->profile->classes[ci]) && u->rot == NULL)
+      u->rot = calloc(X86_UNCORE_MAX_DEVS, sizeof(*u->rot)); /* begin time, never in collect */
   for (ci = 0; ci < u->profile->n_classes && ci < X86_UNCORE_MAX_CLASSES; ci++) {
     int idx[X86_UNCORE_MAX_DEVS];
     int n = discover(u, &u->profile->classes[ci], idx, X86_UNCORE_MAX_DEVS - u->n);
 
     const struct x86_uncore_class *cls = &u->profile->classes[ci];
 
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n; i++) {
+      int first = u->n;
+
       for (j = 0; j < (cls->n_rows > 0 ? cls->n_rows : 1) && u->n < X86_UNCORE_MAX_DEVS; j++)
         setup_dev(u, &u->dev[u->n++], ci, idx[i], cls->n_rows > 0 ? j : -1);
+      if (class_rotates(u, cls) && u->rot != NULL)
+        open_rotated_instance(u, ci, idx[i], first, u->n);
+      else if (class_rotates(u, cls))
+        for (j = first; j < u->n; j++)
+          u->dev[j].n_cpus = 0; /* no memory for the rotator: READ_FAILED */
+    }
   }
   for (i = 0; i < u->n; i++)
     for (j = 0; j < n_saved; j++)
@@ -564,21 +726,24 @@ int x86_uncore_perf_attach(struct x86_uncore_perf *u)
 }
 
 /* Open failures can never be read; a lost interval breaks the consumer's chain; a failed read is
- * bridged by the next good one. The key keeps the strongest. */
+ * bridged by the next good one; a rotated-out counter only waits for its group's turn (bridged
+ * by the group's next, wall-scaled read). The key keeps the strongest. */
 static int status_rank(enum stats_sentinel s)
 {
   switch (s) {
   case STATS_SENTINEL_OK:
     return 0;
+  case STATS_SENTINEL_ROTATED_OUT:
+    return 1;
   case STATS_SENTINEL_NOT_SCHEDULED:
   case STATS_SENTINEL_COUNTER_RESET:
-    return 2;
+    return 3;
   case STATS_SENTINEL_NOT_PRESENT:
   case STATS_SENTINEL_PERMISSION_DENIED:
   case STATS_SENTINEL_PMU_BUSY:
-    return 3;
+    return 4;
   default:
-    return 1;
+    return 2;
   }
 }
 
@@ -588,10 +753,43 @@ static void merge_status(enum stats_sentinel *dst, enum stats_sentinel s)
     *dst = s;
 }
 
-static void read_dev(struct x86_uncore_dev *d)
+/* Row event @p e on cpumask slot @p c this collect: its own fd's scaled read, or a rotated row's
+ * sample. @return 0 with *delta / *t / *st set, or -1 when the counter never opened (*st: why). */
+static int counter_read(const struct x86_uncore_perf *u, struct x86_uncore_dev *d, int e, int c,
+                        double *delta, struct perf_times *t, enum stats_sentinel *st)
+{
+  struct x86_uncore_counter *ctr;
+
+  *delta = 0.0;
+  t->enabled = t->running = 0;
+  if (d->rot >= 0) {
+    const struct x86_uncore_rot *k = &u->rot[d->rot];
+    int i = k->rot_of[d->rot_first + e];
+
+    if (i < 0) {
+      *st = STATS_SENTINEL_NOT_PRESENT; /* no sysfs event or format for its terms */
+      return -1;
+    }
+    *st = k->s[c * k->n_ev + i].status;
+    if (!k->opened[c * k->n_ev + i])
+      return -1;
+    *delta = k->s[c * k->n_ev + i].delta;
+    *t = k->s[c * k->n_ev + i].times;
+    return 0;
+  }
+  ctr = &d->ctr[e * d->n_cpus + c];
+  if (ctr->fd < 0) {
+    *st = ctr->open_status;
+    return -1;
+  }
+  (void)perf_read_scaled(ctr->fd, &ctr->prev, delta, t, st); /* a failed read: READ_FAILED */
+  return 0;
+}
+
+static void read_dev(const struct x86_uncore_perf *u, struct x86_uncore_dev *d)
 {
   enum stats_sentinel open_err = STATS_SENTINEL_OK;
-  int any_open = 0, read_failed = 0, e, c;
+  int any_open = 0, read_failed = 0, rotated_out = 0, e, c;
 
   for (e = 0; e < X86_UNCORE_MAX_KEYS; e++)
     d->status[e] = (d->n_cpus == 0) ? STATS_SENTINEL_READ_FAILED : STATS_SENTINEL_OK;
@@ -600,36 +798,47 @@ static void read_dev(struct x86_uncore_dev *d)
     enum stats_sentinel *ks = &d->status[d->ev[e].key];
 
     for (c = 0; c < d->n_cpus; c++) {
-      struct x86_uncore_counter *ctr = &d->ctr[e * d->n_cpus + c];
       enum stats_sentinel st;
       struct perf_times t;
       double delta;
 
-      if (ctr->fd < 0) {
-        merge_status(ks, ctr->open_status);
-        merge_status(&open_err, ctr->open_status);
+      if (counter_read(u, d, e, c, &delta, &t, &st) != 0) {
+        merge_status(ks, st);
+        merge_status(&open_err, st);
         continue;
       }
       any_open = 1;
-      read_failed |= perf_read_scaled(ctr->fd, &ctr->prev, &delta, &t, &st) != 0;
+      read_failed |= st == STATS_SENTINEL_READ_FAILED;
+      rotated_out |= st == STATS_SENTINEL_ROTATED_OUT;
       if (delta > 0.0)
         d->life[d->ev[e].key] += (unsigned long long)(delta + 0.5);
-      d->life_enabled_ns += t.enabled; /* times are 0 on a failed read */
+      d->life_enabled_ns += t.enabled; /* times are 0 on a failed read or a rotated-out group */
       d->life_running_ns += t.running;
       merge_status(ks, st);
     }
   }
-  if (d->n_cpus > 0)
-    d->time_status =
-        any_open ? (read_failed ? STATS_SENTINEL_READ_FAILED : STATS_SENTINEL_OK) : open_err;
+  if (d->n_cpus > 0 && !any_open)
+    d->time_status = open_err;
+  else if (d->n_cpus > 0)
+    d->time_status = read_failed   ? STATS_SENTINEL_READ_FAILED
+                     : rotated_out ? STATS_SENTINEL_ROTATED_OUT
+                                   : STATS_SENTINEL_OK;
 }
 
 void x86_uncore_perf_read(struct x86_uncore_perf *u)
 {
-  int i;
+  int i, c;
 
-  for (i = 0; u != NULL && i < u->n; i++)
-    read_dev(&u->dev[i]);
+  if (u == NULL)
+    return;
+  for (i = 0; i < u->n_rot; i++)
+    for (c = 0; u->rot[i].r != NULL && c < u->rot[i].n_cpus; c++)
+      perf_rotate_read_cpu(u->rot[i].r, c, &u->rot[i].s[c * u->rot[i].n_ev]);
+  for (i = 0; i < u->n; i++)
+    read_dev(u, &u->dev[i]);
+  /* One step per rotated instance, after every row of it was read. */
+  for (i = 0; i < u->n_rot; i++)
+    perf_rotate_step(u->rot[i].r);
 }
 
 /* Bit per profile key that one of the @p n events @p ev feeds. */
@@ -660,7 +869,6 @@ void x86_uncore_perf_publish(const struct x86_uncore_perf *u, struct stats_type 
     const struct x86_uncore_dev *d = &u->dev[i];
     unsigned int fed = fed_keys(d->ev, d->n_ev);
     unsigned int not_built = u->profile->not_built | fed_keys(d->cls->events, d->cls->n_events);
-    enum stats_sentinel times = u->disabled ? STATS_SENTINEL_DISABLED : d->time_status;
     struct stats *s = get_current_stats(type, d->name);
 
     if (s == NULL)
@@ -668,15 +876,32 @@ void x86_uncore_perf_publish(const struct x86_uncore_perf *u, struct stats_type 
     for (k = 0; k < u->profile->n_keys; k++) {
       enum stats_sentinel st = d->status[k];
 
-      if (u->disabled)
-        st = STATS_SENTINEL_DISABLED;
-      else if (!(fed & (1U << k)))
+      if (!(fed & (1U << k)))
         st = (not_built & (1U << k)) ? STATS_SENTINEL_NOT_BUILT : STATS_SENTINEL_NOT_PRESENT;
       publish_value(s, u->profile->keys[k], d->life[k] & X86_UNCORE_W48_MASK, st);
     }
-    publish_value(s, "pmu_enabled_time", d->life_enabled_ns, times);
-    publish_value(s, "pmu_running_time", d->life_running_ns, times);
+    publish_value(s, "pmu_enabled_time", d->life_enabled_ns, d->time_status);
+    publish_value(s, "pmu_running_time", d->life_running_ns, d->time_status);
   }
+}
+
+/* Schema option G on every key a rotated class feeds and on the pmu_*_time keys (both publish
+ * ROTATED_OUT on rotated-out collects); cleared on every key when nothing rotates. A key the
+ * schema lacks is skipped. */
+static void set_rotation_groups(struct stats_type *type, const struct x86_uncore_perf *u)
+{
+  unsigned int g = (u->n_rot > 0 && u->groups > 1) ? (unsigned int)u->groups : 0U;
+  unsigned int rotated = 0;
+  int ci, k;
+
+  for (ci = 0; ci < u->profile->n_classes && ci < X86_UNCORE_MAX_CLASSES; ci++)
+    if (class_rotates(u, &u->profile->classes[ci]))
+      rotated |= fed_keys(u->profile->classes[ci].events, u->profile->classes[ci].n_events);
+  for (k = 0; k < u->profile->n_keys; k++)
+    (void)schema_set_rotation_groups(&type->st_schema, u->profile->keys[k],
+                                     (rotated & (1U << k)) ? g : 0U);
+  (void)schema_set_rotation_groups(&type->st_schema, "pmu_enabled_time", g);
+  (void)schema_set_rotation_groups(&type->st_schema, "pmu_running_time", g);
 }
 
 int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches)
@@ -690,6 +915,7 @@ int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, in
     monitor_log_error("%s: no uncore PMU of this processor under %s; disabling type\n",
                       type->st_name, u->devices_dir);
   } else {
+    set_rotation_groups(type, u);
     monitor_log_info("%s: %d row(s), %d counter fd(s) open via direct perf%s%s\n", type->st_name,
                      u->n, u->n_open, u->fit_note[0] != '\0' ? "; " : "", u->fit_note);
     return 0;

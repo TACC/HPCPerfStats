@@ -538,6 +538,7 @@ def _sentinel_corpora() -> dict[str, list[list[str]]]:
       [ib, *samples("host_ib", one([(140, -5)]))],
       [ib, *samples("host_ib", one([(150, 1500), (160, 1600)]))],
     ],
+    **_rotated_out_corpora(),
     "cross_flush_header_cut": [
       [
         ib,
@@ -546,6 +547,78 @@ def _sentinel_corpora() -> dict[str, list[list[str]]]:
         *_SENTINEL_HDR,
       ],
       [ib, *samples("host_ib", one([(120, 1300)]))],
+    ],
+  }
+
+
+def _rotated_out_corpora() -> dict[str, list[list[str]]]:
+  """ROTATED_OUT (-14) corpora: the G-1 cap (with and without ``G=``, beside
+  other sentinels), a job id change in the gap, per-row bridging before the
+  channel and CPU sums, and all of it across flush boundaries."""
+  hdr = [*_SENTINEL_HDR, f"$build {_X86PERF_31_SLUG}"]
+  hw = (
+    "!host_cpu_hw fp_a,E,W=48,G=3 fp_b,E,W=48,G=3 fp_c,E,W=48 fp_d,E,W=48,G=3"
+  )
+  df = "!amd_x86_uncore_df_milan dram_data_beats,E,W=48,G=2"
+
+  def hw_rows(rows) -> list[str]:
+    out: list[str] = []
+    for t, jid, devs in rows:
+      out.append(f"{t} {jid} hostA")
+      out += [f"host_cpu_hw {d} {v}" for d, v in devs]
+    return out
+
+  cap = [
+    (100, "J1", [("0", "0 0 0 0")]),
+    (110, "J1", [("0", "-14 -14 -14 -3")]),
+    (120, "J1", [("0", "-14 -14 50 -3")]),
+    (130, "J1", [("0", "300 -14 90 -3")]),
+    (140, "J1", [("0", "350 400 95 -14")]),
+    (150, "J1", [("0", "360 410 99 -14")]),
+    (160, "J1", [("0", "370 420 100 600")]),
+  ]
+  jobs = [
+    (100, "J1", [("0", "0 0 0 0")]),
+    (110, "J1", [("0", "-14 -3 5 -14")]),
+    (120, "J2", [("0", "200 200 9 -14")]),
+    (130, "J2", [("0", "-14 300 12 300")]),
+    (140, "J2", [("0", "400 400 15 400")]),
+  ]
+  cpus = [
+    (100, "J1", [("0", "0 0 0 0"), ("1", "0 0 0 0")]),
+    (110, "J1", [("0", "-14 -14 1 -14"), ("1", "-14 -14 2 -14")]),
+    (120, "J1", [("0", "40 10 3 -14"), ("1", "60 20 4 -14")]),
+    (130, "J1", [("0", "50 11 5 70"), ("1", "70 21 6 80")]),
+    (140, "J1", [("0", "-14 12 7 -14"), ("1", "-14 22 8 90")]),
+  ]
+  chans = []
+  for k, (a, b) in enumerate(
+    zip(
+      ["0", "-14", "200", "-14", "400"],
+      ["0", "100", "-14", "300", "-14"],
+      strict=True,
+    )
+  ):
+    chans += [
+      f"{100 + 10 * k} J1 hostA",
+      f"amd_x86_uncore_df_milan chan0 {a}",
+      f"amd_x86_uncore_df_milan chan1 {b}",
+    ]
+  return {
+    "rotated_out_cap_g_minus_1": [[hw, *hdr, *hw_rows(cap)]],
+    "rotated_out_jid_change_breaks": [[hw, *hdr, *hw_rows(jobs)]],
+    "rotated_out_per_row_before_sum": [[df, *_SENTINEL_HDR, *chans]],
+    "rotated_out_per_row_before_sum_cpus": [[hw, *hdr, *hw_rows(cpus)]],
+    "rotated_out_cross_flush": [
+      [hw, *hdr, *hw_rows(cap[:2])],
+      [hw, *hw_rows(cap[2:3])],
+      [hw, *hw_rows(cap[3:5])],
+      [hw, *hw_rows(cap[5:])],
+    ],
+    "rotated_out_cross_flush_jid_change": [
+      [hw, *hdr, *hw_rows(jobs[:2])],
+      [hw, *hw_rows(jobs[2:3])],
+      [hw, *hw_rows(jobs[3:])],
     ],
   }
 
@@ -568,6 +641,7 @@ def _cpython_sentinel_rows(flushes: list[list[str]]) -> dict[tuple, tuple]:
     "wid",
     "mult",
     "unit",
+    "rot_g",
   ]
   rows: dict[tuple, tuple] = {}
   with mock.patch.object(
@@ -769,10 +843,20 @@ def test_sentinel_codon_literals_match_cpython() -> None:
   assert sorted(mod.SENTINEL_BRIDGEABLE_CODES) == sorted(
     float(c) for c, e in monitor_sentinel.CATALOG.items() if e.bridge
   )
+  assert -14.0 in mod.SENTINEL_BRIDGEABLE_CODES
   assert mod.CARRY_BUILD_KEY == stp._CARRY_BUILD_KEY
   assert mod.CARRY_RESTART_KEY == stp._CARRY_RESTART_KEY
   assert mod.CARRY_HEADER_PENDING_KEY == stp._CARRY_HEADER_PENDING_KEY
   assert mod.CARRY_RESTART_KEEP == stp._CARRY_RESTART_KEEP
+  assert mod.CARRY_JID_KEY == stp._CARRY_JID_KEY
+  assert mod.CARRY_JOBCHG_KEY == stp._CARRY_JOBCHG_KEY
+  assert mod.ROTATED_OUT == stp._ROTATED_OUT
+  for jid in ("-", "0", "1234567", "1234567_8", "12,34"):
+    assert mod._jid_hash(jid) == stp._jid_hash(jid)
+  for tok in ("x,E,W=48,G=3", "x,E,W=48", "x,G=", "x,G=x2", "x"):
+    assert mod._schema_token_rotation_groups(
+      tok
+    ) == stp._schema_token_rotation_groups(tok)
   assert (
     str(mod.SENTINEL_BRIDGE_MAX_DEFAULT)
     == conf_parser.INI_OPTION_DEFAULTS[
@@ -859,3 +943,31 @@ def test_sentinel_run_marks_extend_and_split() -> None:
   _c, _p, _cr, _ca, marks2, _n = mod.feed_delta_collapse_arc(nxt, {}, carry_arc)
   (run,) = _norm_sentinel_marks(marks2)
   assert run[5] == 140.0 and run[9] == 130.0
+
+
+def test_rotated_out_corpora_apply_the_cap_and_job_edge_both_engines() -> None:
+  """Spot values behind the rotated-out parity corpora: within G-1 bridges,
+  past it or across a job edge breaks, in both engines."""
+  mod = _load_feed_collapse()
+
+  def _no_delta(x) -> bool:
+    return x is None or math.isnan(x)
+
+  for name in ("rotated_out_cap_g_minus_1", "rotated_out_cross_flush"):
+    flushes = _rotated_out_corpora()[name]
+    for rows in (
+      _cpython_sentinel_rows(flushes),
+      _codon_sentinel_rows(mod, flushes),
+    ):
+      key = ("hostA", "host_cpu_hw", "")
+      assert rows[(*key, "fp_a", 130.0)][1] == 300
+      assert _no_delta(rows[(*key, "fp_b", 140.0)][1])
+      assert _no_delta(rows[(*key, "fp_c", 120.0)][1])
+      assert rows[(*key, "fp_d", 160.0)][1] == 600
+  jobs = _rotated_out_corpora()["rotated_out_jid_change_breaks"]
+  for rows in (_cpython_sentinel_rows(jobs), _codon_sentinel_rows(mod, jobs)):
+    key = ("hostA", "host_cpu_hw", "")
+    assert _no_delta(rows[(*key, "fp_a", 120.0)][1])
+    assert rows[(*key, "fp_b", 120.0)][1] == 200
+    assert _no_delta(rows[(*key, "fp_d", 130.0)][1])
+    assert rows[(*key, "fp_a", 140.0)][1] == 200

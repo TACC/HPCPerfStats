@@ -43,9 +43,10 @@ grep -q 'sentinel rows for 3 tokens' "${WORK}/bad.txt"
 
 # A catalog v3 capture of a reduced x86 host whose FLOP total is withheld (-13) for one sample
 # while another program holds the PMU, then reads again. The -13 row parses as -13 with no delta, and the
-# recovered value after the non-bridgeable gap gives no negative delta.
+# recovered value after the non-bridgeable gap gives no negative delta. Its banner carries the
+# `rotated <G>` token current daemons print, which the consumer tolerates.
 # shellcheck disable=SC2016 # literal $ in sed script
-sed -e 's/^\$uptime 1000$/&\n$build synthetic_debug_tier1\n$sentinels 3\n$cpu_counter_mode reduced auto/' \
+sed -e 's/^\$uptime 1000$/&\n$build synthetic_debug_tier1\n$sentinels 3\n$cpu_counter_mode reduced auto rotated 1/' \
   -e 's/^!host_ps .*/&\n!host_cpu_hw cycles_unhalted_core,E,W=48 fp_ops_retired,E,U=FLOP/' \
   "${SYN}/schema" >"${WORK}/schema3"
 for i in 0 1 2; do

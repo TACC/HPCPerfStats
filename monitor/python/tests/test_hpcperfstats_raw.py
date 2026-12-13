@@ -40,6 +40,13 @@ class SchemaTest(unittest.TestCase):
         e = hr.parse_schema_entry("ctl,C,U=B")
         self.assertEqual((e.key, e.is_event, e.unit, e.slow), ("ctl", False, "B", False))
 
+    def test_rotation_groups(self):
+        e = hr.parse_schema_entry("fp_arith_inst_retired_scalar_double,E,W=48,G=3")
+        self.assertEqual((e.width, e.groups, e.is_event), (48, 3, True))
+        self.assertEqual(hr.parse_schema_entry("cycles,E,W=48").groups, 1)
+        self.assertEqual(hr.parse_schema_entry("x,E,G=1").groups, 1)
+        self.assertEqual(hr.parse_schema_entry("x,E,g=2").groups, 2)
+
     def test_fast_subset(self):
         ts = hr.parse_schema_line("!host_mem a,U=KB b,U=KB,R=S c")
         self.assertEqual([e.key for e in ts.fast_entries], ["a", "c"])
@@ -51,6 +58,10 @@ class ValueTest(unittest.TestCase):
         s = hr.parse_value("-3")
         self.assertTrue(hr.is_sentinel(s))
         self.assertEqual((s.slug, s.bridgeable), ("READ_FAILED", True))
+
+    def test_rotated_out_bridges(self):
+        s = hr.parse_value("-14")
+        self.assertEqual((s.slug, s.bridgeable), ("ROTATED_OUT", True))
 
     def test_unknown_code_never_bridges(self):
         s = hr.parse_value("-200")
@@ -87,6 +98,21 @@ class ArchiveTest(unittest.TestCase):
         late = next(hr.iter_records(["$uptime 5", "$x 1", "!t a"], strict=True))
         self.assertEqual((late.program, late.version, late.properties["uptime"]), ("x", "1", "5"))
         self.assertEqual(sorted(h.schemas)[:2], ["host_block", "host_cpu"])
+
+    def test_cpu_counter_rotated_banner(self):
+        def hdr(line):
+            return next(hr.iter_records(["$x 1", line, "!t a"], strict=True))
+
+        h = hdr("$cpu_counter_mode reduced auto rotated 3")
+        self.assertEqual((h.cpu_counter_mode, h.cpu_counter_mode_requested, h.cpu_counter_rotated),
+                         ("reduced", "auto", 3))
+        self.assertEqual(hdr("$cpu_counter_mode full full").cpu_counter_rotated, 1)
+        self.assertEqual(hdr("$cpu_counter_mode n/a auto rotated 0").cpu_counter_rotated, 1)
+        for bad in ("$cpu_counter_mode a b c", "$cpu_counter_mode a b rotated x",
+                    "$cpu_counter_mode a b turned 2", "$cpu_counter_mode a"):
+            h = hdr(bad)
+            self.assertEqual((h.cpu_counter_mode, h.cpu_counter_rotated), (None, None), bad)
+        self.assertIsNone(self.samples[0].header.cpu_counter_rotated)
 
     def test_samples_tiers_jobs(self):
         self.assertEqual([s.tier for s in self.samples],

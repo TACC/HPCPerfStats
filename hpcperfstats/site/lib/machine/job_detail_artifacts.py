@@ -130,7 +130,10 @@ _GPU_MULTIPRECISION_MIX_IDLE_REASON = (
 # 20 (2026-12-08): Type Detail gaps a sample under a partial PMU_CONTENDED
 # (-13) run of the job's own series, and the sample after it for counter
 # series, instead of plotting the readable CPUs' sum (metrics contract 20).
-APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 20
+# 21 (2026-12-12): Type Detail and the CPU pie read the ROTATED_OUT (-14)
+# rows of self-rotated counter keys through the bridged sample states
+# (metrics contract 21).
+APP_DETAIL_ARTIFACT_SCHEMA_VERSION = 21
 
 _FSIO_FINGERPRINT_METRIC_NAMES = tuple(
   sorted(name for name, _t, _u in fsio_job_detail_catalog())

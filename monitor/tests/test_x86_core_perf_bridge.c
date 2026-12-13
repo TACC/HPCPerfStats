@@ -1,12 +1,15 @@
 /* x86_core_perf sentinel bridge: a key's lifetime bridges a READ_FAILED gap exactly (the next
  * good delta spans the gap), a re-seed or an unscheduled interval adds nothing, the reader's
- * lifetime never drops or wraps (W=48 masking is the publisher's job), and the published
- * weighted fp_ops_retired bridges a gap like its events. */
+ * lifetime never drops or wraps (W=48 masking is the publisher's job), the published weighted
+ * fp_ops_retired bridges a gap like its events, and a rotated-out key's ROTATED_OUT gap is
+ * bridged by its group's next wall-scaled read. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cpu_counter_metrics_x86_publish.h"
+#include "perf_util_rotate.h"
+#include "schema.h"
 #include "test_fake_perf.h"
 #include "test_stats_missing_stub.h"
 #include "test_stats_stub.h"
@@ -23,6 +26,22 @@ static struct stats g_dummy_stats;
 void stats_set(struct stats *stats, const char *key, unsigned long long val)
 {
   test_stats_set_stub(stats, key, val);
+}
+
+/* The publisher's schema setter; this test publishes values only. */
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g)
+{
+  (void)sc;
+  (void)key;
+  (void)g;
+  return 0;
+}
+
+static void set_hooks(struct x86_core_perf_cfg *c)
+{
+  c->hooks.open = fake_perf_open_group;
+  c->hooks.ioctl = fake_perf_ioctl;
+  c->hooks.now_ns = fake_clock_ns;
 }
 
 /* AMD Genoa tree, one CPU; returns the fake call index of the cycles counter (raw 0x76). */
@@ -44,7 +63,7 @@ static int begin_genoa(void)
   fake_sysfs_write(g_root, "nmi_watchdog", "1\n");
   memset(&c, 0, sizeof(c));
   c.devices_dir = g_dev;
-  c.open_fn = fake_perf_open;
+  set_hooks(&c);
   c.mode = CPU_COUNTER_MODE_FULL;
   c.nmi_watchdog_path = g_wd;
   c.tick_ns = 1000000LL;
@@ -184,7 +203,7 @@ static void test_weighted_total_bridges_gap(void)
   fake_sysfs_write(g_root, "nmi_watchdog", "1\n");
   memset(&c, 0, sizeof(c));
   c.devices_dir = g_dev;
-  c.open_fn = fake_perf_open;
+  set_hooks(&c);
   c.mode = CPU_COUNTER_MODE_REDUCED;
   c.nmi_watchdog_path = g_wd;
   c.tick_ns = 1000000LL;
@@ -195,9 +214,10 @@ static void test_weighted_total_bridges_gap(void)
     idx[k] = fake_perf_find(CPU_TYPE, flop_cfg[k], 0);
     assert(idx[k] >= 0);
   }
-  for (i = 0; i < g_fake_perf_n; i++)
-    fake_perf_push(i, 0, 0, 0);
-  (void)publish_fp_ops(&code); /* seed */
+  for (i = 0; i < g_fake_perf_n; i++) /* the always-on fds; rotated groups are not read here */
+    if (!(g_fake_perf_calls[i].read_format & PERF_FORMAT_GROUP))
+      fake_perf_push(i, 0, 0, 0);
+  (void)publish_fp_ops(&code); /* empty first interval */
   for (k = 0; k < 5; k++)
     fake_perf_push(idx[k], 100, 1000, 1000);
   before = publish_fp_ops(&code);
@@ -218,6 +238,76 @@ static void test_weighted_total_bridges_gap(void)
   fake_perf_reset();
 }
 
+/* Publishes CPU 0 of the open reader; returns @p key (0 when unset) and its code. */
+static unsigned long long publish_key(const char *key, unsigned int *code)
+{
+  struct test_stats_stub stub;
+  struct x86_core_counts m;
+  unsigned long long val = 0;
+
+  x86_core_perf_collect_cpu(0, &m);
+  test_stats_stub_reset(&stub);
+  test_stats_stub_bind(&stub);
+  test_stats_missing_reset();
+  publish_x86_measured_stats(&g_dummy_stats, &m, 0);
+  test_stats_stub_unbind();
+  test_stats_stub_find(&stub, key, &val);
+  *code = test_stats_missing_code(key);
+  perf_rotate_step(perf_rotate_core());
+  return val;
+}
+
+/* Intel reduced, watchdog on (G = 3; group 0 = scalar double + scalar single): the scalar double
+ * key publishes ROTATED_OUT on the two collects its group is not counting, and its next read is
+ * scaled by the wall time since its previous one, so the bridged lifetime counts every collect. */
+static void test_rotated_out_bridges_wall_scaled(void)
+{
+  struct x86_core_perf_cfg c;
+  const char *key = "fp_arith_inst_retired_scalar_double";
+  unsigned int code;
+  uint64_t vals[2];
+  int lead, t;
+
+  fake_sysfs_rm(g_root);
+  fake_sysfs_init(g_root, sizeof(g_root));
+  snprintf(g_dev, sizeof(g_dev), "%s/devices", g_root);
+  snprintf(g_wd, sizeof(g_wd), "%s/nmi_watchdog", g_root);
+  fake_sysfs_write(g_root, "devices/cpu/type", "4\n");
+  fake_sysfs_write(g_root, "devices/cpu/format/event", "config:0-7,32-35\n");
+  fake_sysfs_write(g_root, "devices/cpu/format/umask", "config:8-15\n");
+  fake_sysfs_write(g_root, "devices/cpu/perf_event_mux_interval_ms", "1\n");
+  fake_sysfs_write(g_root, "nmi_watchdog", "1\n");
+  memset(&c, 0, sizeof(c));
+  c.devices_dir = g_dev;
+  set_hooks(&c);
+  c.mode = CPU_COUNTER_MODE_REDUCED;
+  c.nmi_watchdog_path = g_wd;
+  c.tick_ns = 1000000LL;
+  c.contention.proc_root = g_dev;
+  fake_perf_reset();
+  fake_clock_set(0);
+  assert(x86_core_perf_begin(1, SAPPHIRE_RAPIDS, &c) == 0);
+  assert(perf_rotate_groups(perf_rotate_core()) == 3);
+  lead = fake_perf_find(CPU_TYPE, 0x01c7, 0);
+  assert(lead >= 0 && (g_fake_perf_calls[lead].read_format & PERF_FORMAT_GROUP));
+  /* 100 scalar doubles per 1000 ns collect; the group counts collects 1 and 4. */
+  fake_clock_set(1000);
+  vals[0] = 100;
+  vals[1] = 0;
+  fake_perf_push_group(lead, 2, 1000, 1000, vals);
+  assert(publish_key(key, &code) == 100ULL && code == 0);
+  for (t = 2; t <= 3; t++) {
+    fake_clock_set(1000ULL * (uint64_t)t);
+    assert(publish_key(key, &code) == 0 && code == STATS_SENTINEL_ROTATED_OUT);
+  }
+  fake_clock_set(4000);
+  vals[0] = 200; /* 100 more counted in the one active collect */
+  fake_perf_push_group(lead, 2, 2000, 2000, vals);
+  assert(publish_key(key, &code) == 400ULL && code == 0); /* 100 x (4000 - 1000) / 1000 */
+  x86_core_perf_cleanup();
+  fake_perf_reset();
+}
+
 int main(void)
 {
   fake_sysfs_init(g_root, sizeof(g_root));
@@ -226,6 +316,7 @@ int main(void)
   test_not_scheduled_adds_zero();
   test_life_grows_past_2_pow_48();
   test_weighted_total_bridges_gap();
+  test_rotated_out_bridges_wall_scaled();
   fake_sysfs_rm(g_root);
   printf("test_x86_core_perf_bridge passed\n");
   return 0;

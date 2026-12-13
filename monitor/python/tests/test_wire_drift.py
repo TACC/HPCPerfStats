@@ -35,7 +35,7 @@ MARK_SITES = {
 BANNER_PROPERTIES = {
   "hostname", "uname", "uptime", "build", "sentinels", "cpu_counter_mode",
 }
-SCHEMA_OPTIONS = {"C", "E", "U", "W", "R"}
+SCHEMA_OPTIONS = {"C", "E", "U", "W", "R", "G"}
 
 
 def _src(name):
@@ -114,16 +114,27 @@ class HeaderDrift(unittest.TestCase):
     for n in names:
       self.assertIn("`$%s" % n, doc)
     h = reader.iter_records(
-      ["$x 1", "$build b", "$sentinels 3", "$cpu_counter_mode reduced auto", "!t a"]
+      [
+        "$x 1",
+        "$build b",
+        "$sentinels 4",
+        "$cpu_counter_mode reduced auto rotated 2",
+        "!t a",
+      ]
     )
     hdr = next(h)
     self.assertEqual(
-      (hdr.program, hdr.build, hdr.sentinels_version), ("x", "b", 3)
+      (hdr.program, hdr.build, hdr.sentinels_version), ("x", "b", 4)
     )
     self.assertEqual(
-      (hdr.cpu_counter_mode, hdr.cpu_counter_mode_requested),
-      ("reduced", "auto"),
+      (
+        hdr.cpu_counter_mode,
+        hdr.cpu_counter_mode_requested,
+        hdr.cpu_counter_rotated,
+      ),
+      ("reduced", "auto", 2),
     )
+    self.assertIn('"%ccpu_counter_mode %s %s rotated %u\\n"', body)
     # An archive from before the rename says fit; it reads as reduced, the raw text stays.
     legacy = ["$x 1", "$sentinels 2", "$cpu_counter_mode fit fit", "!t a"]  # legacy-fit
     old_mode = next(reader.iter_records(legacy))
@@ -132,8 +143,11 @@ class HeaderDrift(unittest.TestCase):
       ("reduced", "reduced"),
     )
     self.assertEqual(old_mode.properties["cpu_counter_mode"], "fit fit")  # legacy-fit
+    # The two-field banner of a daemon without self-rotation reads as one group.
+    self.assertEqual(old_mode.cpu_counter_rotated, 1)
     old = next(reader.iter_records(["$x 1", "$sentinels 1", "!t a"]))
     self.assertIsNone(old.cpu_counter_mode)
+    self.assertIsNone(old.cpu_counter_rotated)
     self.assertEqual(old.properties.get("cpu_counter_mode"), None)
 
   def test_schema_options(self):
@@ -149,8 +163,8 @@ class HeaderDrift(unittest.TestCase):
     emitted = set(re.findall(r'",([A-Z])', suffix)) | set(
       re.findall(r'"(,[A-Z])"', _src("stats_text_format.c"))
     )
-    self.assertTrue({"U", "W", "R"} <= {e.lstrip(",") for e in emitted})
-    for opt in ("`E`", "`C`", "`U=<unit>`", "`W=<bits>`", "`R=S`"):
+    self.assertTrue({"U", "W", "R", "G"} <= {e.lstrip(",") for e in emitted})
+    for opt in ("`E`", "`C`", "`U=<unit>`", "`W=<bits>`", "`R=S`", "`G=<n>`"):
       self.assertIn(opt, _doc())
 
 

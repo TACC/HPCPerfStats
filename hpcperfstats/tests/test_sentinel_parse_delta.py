@@ -48,7 +48,7 @@ def _run(lines: list[str], carry=None) -> pd.DataFrame:
   parser.feed_lines(list(lines))
   stats, _procs = parser.finish()
   cols = ["time", "host", "jid", "type", "dev", "event", "value", "wid"]
-  cols += ["mult", "unit"]
+  cols += ["mult", "unit", "rot_g"]
   df = pd.DataFrame(stp.stats_payload_to_records(stats), columns=cols)
   out = stp.compute_deltas_and_arc_chunk(df, carry=carry)
   return out.sort_values("time").reset_index(drop=True)
@@ -362,3 +362,165 @@ def test_all_sentinel_or_event_restores_code_not_zero():
   at = out[out["time"] == 110.0]
   assert len(at) == 1
   assert at.iloc[0]["value"] == -8
+
+
+# ROTATED_OUT (-14): the monitor's perf group for the key was not counting
+# that collect; ``G=<n>`` is the key's rotation group count.
+_ROT_SCHEMA = "!host_cpu_hw fp_ops_retired,E,W=48,G=3"
+
+
+def _rot(points, schema: str = _ROT_SCHEMA, carry=None) -> pd.DataFrame:
+  return _run(
+    [
+      schema,
+      *_header(build=_X86PERF_31_SLUG),
+      *_samples("host_cpu_hw", "0", points),
+    ],
+    carry=carry,
+  )
+
+
+def test_rotated_out_cap_g_minus_1():
+  """At most G-1 consecutive -14 bridge, outside the missed-sample limit."""
+  ok = _rot([(100.0, "0"), (110.0, "-14"), (120.0, "-14"), (130.0, "300")])
+  assert ok.loc[ok["time"] == 110.0, "value"].item() == -14
+  assert _row(ok, 130.0)["delta"] == 300
+  assert _row(ok, 130.0)["arc"] == pytest.approx(10.0)
+  over = _rot(
+    [
+      (100.0, "0"),
+      (110.0, "-14"),
+      (120.0, "-14"),
+      (130.0, "-14"),
+      (140.0, "400"),
+    ]
+  )
+  assert _nan(_row(over, 140.0)["delta"])
+  assert _row(over, 140.0)["value"] == 400
+  # Three READ_FAILED fill the limit; two -14 more still bridge.
+  mixed = _rot(
+    [
+      (100.0, "0"),
+      (110.0, "-3"),
+      (120.0, "-3"),
+      (130.0, "-3"),
+      (140.0, "-14"),
+      (150.0, "-14"),
+      (160.0, "600"),
+    ]
+  )
+  assert _row(mixed, 160.0)["delta"] == 600
+  # A key without ``G=`` never bridges a -14.
+  bare = _rot(
+    [(100.0, "0"), (110.0, "-14"), (120.0, "200")],
+    schema="!host_cpu_hw fp_ops_retired,E,W=48",
+  )
+  assert _nan(_row(bare, 120.0)["delta"])
+
+
+def test_rotated_out_cap_g_minus_1_counts_across_flushes():
+  carry = stp.DeltaCarryState()
+  _rot([(100.0, "0"), (110.0, "-14"), (120.0, "-14")], carry=carry)
+  second = [_ROT_SCHEMA, *_samples("host_cpu_hw", "0", [(130.0, "300")])]
+  assert _row(_run(second, carry), 130.0)["delta"] == 300
+  carry = stp.DeltaCarryState()
+  _rot([(100.0, "0"), (110.0, "-14"), (120.0, "-14")], carry=carry)
+  third = [_ROT_SCHEMA]
+  third += _samples("host_cpu_hw", "0", [(130.0, "-14"), (140.0, "400")])
+  assert _nan(_row(_run(third, carry), 140.0)["delta"])
+
+
+def _rot_jobs(points) -> list[str]:
+  """``points`` is ``[(time, jid, token), ...]`` on one host_cpu_hw row."""
+  lines = [_ROT_SCHEMA, *_header(build=_X86PERF_31_SLUG)]
+  for t, jid, tok in points:
+    lines += [f"{t} {jid} hostA", f"host_cpu_hw 0 {tok}"]
+  return lines
+
+
+def test_rotated_out_jid_change_breaks():
+  """A job id change inside a -14 gap breaks the bridge: the delta would
+  carry the old job's counts into the new job's row."""
+  edge = _run(
+    _rot_jobs([(100.0, "J1", "0"), (110.0, "J1", "-14"), (120.0, "J2", "200")])
+  )
+  assert _nan(_row(edge, 120.0)["delta"])
+  inside = _run(
+    _rot_jobs(
+      [
+        (100.0, "J1", "0"),
+        (110.0, "J2", "-14"),
+        (120.0, "J2", "-14"),
+        (130.0, "J2", "300"),
+        (140.0, "J2", "400"),
+      ]
+    )
+  )
+  assert _nan(_row(inside, 130.0)["delta"])
+  assert _row(inside, 140.0)["delta"] == 100
+  same = _run(
+    _rot_jobs([(100.0, "J1", "0"), (110.0, "J1", "-14"), (120.0, "J1", "200")])
+  )
+  assert _row(same, 120.0)["delta"] == 200
+
+
+def test_rotated_out_jid_change_breaks_across_flushes():
+  carry = stp.DeltaCarryState()
+  _run(_rot_jobs([(100.0, "J1", "0"), (110.0, "J1", "-14")]), carry)
+  second = [_ROT_SCHEMA, "120.0 J2 hostA", "host_cpu_hw 0 200"]
+  assert _nan(_row(_run(second, carry), 120.0)["delta"])
+
+
+def test_rotated_out_jid_change_leaves_other_gaps_bridging():
+  """The job edge rule is scoped to gaps that hold a -14 row."""
+  lines = [_IB_SCHEMA, *_header()]
+  for t, jid, tok in [(100.0, "J1", "0"), (110.0, "J1", "-3")]:
+    lines += [f"{t} {jid} hostA", f"host_ib mlx5_0.1 {tok}"]
+  lines += ["120.0 J2 hostA", "host_ib mlx5_0.1 200"]
+  assert _row(_run(lines), 120.0)["delta"] == 200
+
+
+_DF_SCHEMA = "!amd_x86_uncore_df_milan dram_data_beats,E,W=48,G=2"
+
+
+def test_rotated_out_per_row_before_sum():
+  """Channels in different rotation groups bridge per row before the
+  channel sum: each collapsed delta and arc is the sum of the channels
+  actually read (the rotated-out channel adds nothing), and the deltas sum
+  to the true total."""
+  lines = [_DF_SCHEMA, *_header()]
+  chan0 = ["0", "-14", "200", "-14", "400"]
+  chan1 = ["0", "100", "-14", "300", "-14"]
+  for k, (a, b) in enumerate(zip(chan0, chan1, strict=True)):
+    t = 100.0 + 10.0 * k
+    lines += [
+      f"{t} J1 hostA",
+      f"amd_x86_uncore_df_milan chan0 {a}",
+      f"amd_x86_uncore_df_milan chan1 {b}",
+    ]
+  out = _run(lines)
+  assert _row(out, 110.0)["delta"] == 100
+  assert _row(out, 120.0)["delta"] == 200
+  assert _row(out, 130.0)["delta"] == 200
+  assert _row(out, 140.0)["delta"] == 200
+  for t in (110.0, 120.0, 130.0, 140.0):
+    assert _row(out, t)["arc"] == pytest.approx(10.0)
+  assert out.loc[out["time"] > 100.0, "delta"].sum() == 400 + 300
+
+
+def test_rotated_out_per_row_before_sum_cpu_rows():
+  """Per-CPU rows rotate together: the all -14 sample keeps the code, the
+  next one sums both CPUs' bridged deltas and rates."""
+  lines = [_ROT_SCHEMA, *_header(build=_X86PERF_31_SLUG)]
+  for t, a, b in [
+    (100.0, "0", "0"),
+    (110.0, "-14", "-14"),
+    (120.0, "40", "60"),
+  ]:
+    lines += [f"{t} J1 hostA", f"host_cpu_hw 0 {a}", f"host_cpu_hw 1 {b}"]
+  out = _run(lines)
+  gap = _row(out, 110.0)
+  assert gap["value"] == -14 and _nan(gap["delta"])
+  row = _row(out, 120.0)
+  assert row["delta"] == 100
+  assert row["arc"] == pytest.approx(5.0)

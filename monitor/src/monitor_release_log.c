@@ -95,8 +95,10 @@ void monitor_release_fail_reset_for_test(void)
 
 void monitor_release_sentinel_note(unsigned int code)
 {
-  /* DISABLED marks a key the configuration leaves out, so the summary never counts it. */
-  if (code >= 1 && code <= STATS_SENTINEL_COUNT && code != STATS_SENTINEL_DISABLED)
+  /* DISABLED (a key the configuration leaves out) and ROTATED_OUT (a self-rotated perf group
+   * not counting this collect) are configuration, so the summary never counts them. */
+  if (code >= 1 && code <= STATS_SENTINEL_COUNT && code != STATS_SENTINEL_DISABLED &&
+      code != STATS_SENTINEL_ROTATED_OUT)
     g_rel_sentinel_counts[code]++;
 }
 

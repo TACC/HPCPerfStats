@@ -2,8 +2,10 @@
 
 A key the daemon could not read is emitted as the token ``-<n>`` (``n`` a catalog code) instead of
 its value. Bridgeable codes mean the source counter kept running while the read failed, so the
-next valid value must be >= the last one (mod 2^W); any other code breaks the counter chain
-(PMU_CONTENDED, for example: the value of that interval would have been a multiplexed estimate).
+next valid value must be >= the last one (mod 2^W); ROTATED_OUT bridges because the group's next
+active read is scaled over the wall time since its previous one. Any other code breaks the counter
+chain (PMU_CONTENDED, for example: the value of that interval would have been a multiplexed
+estimate).
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ _RE_VERSION = re.compile(r"#define\s+STATS_SENTINEL_CATALOG_VERSION\s+(\d+)")
 
 # Codes whose gap a counter delta may span (consumer ``SentinelCode.bridge``).
 BRIDGEABLE_SLUGS = frozenset(
-    {"NOT_UPDATED", "READ_FAILED", "BACKEND_ERROR", "INVALID_VALUE", "BACKOFF"}
+    {"NOT_UPDATED", "READ_FAILED", "BACKEND_ERROR", "INVALID_VALUE", "BACKOFF", "ROTATED_OUT"}
 )
 
 # ``$cpu_counter_mode`` values older daemons printed, and the current name of each.
@@ -56,12 +58,34 @@ def sentinels_banner_version(schema_body: str | None) -> int | None:
     return None
 
 
-def cpu_counter_mode_banner(schema_body: str | None) -> tuple[str, str] | None:
-    """(effective, requested) from the ``$cpu_counter_mode <effective> <requested>`` banner line
-    (effective ``n/a`` when no core reader resolved a mode; legacy-fit: an archived ``fit``
-    reads as ``reduced``), or None (an older daemon)."""
+def _cpu_counter_mode_fields(schema_body: str | None) -> list[str] | None:
+    """Fields after ``$cpu_counter_mode``: ``<effective> <requested>`` from an older daemon, or
+    ``<effective> <requested> rotated <G>``; None without a well-formed banner line."""
     for line in (schema_body or "").splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[0] == "$cpu_counter_mode":
-            return tuple(CPU_COUNTER_MODE_ALIASES.get(p, p) for p in parts[1:])
+        if parts[:1] != ["$cpu_counter_mode"]:
+            continue
+        if len(parts) == 3 or (
+            len(parts) == 5 and parts[3] == "rotated" and parts[4].isdigit()
+        ):
+            return parts[1:]
     return None
+
+
+def cpu_counter_mode_banner(schema_body: str | None) -> tuple[str, str] | None:
+    """(effective, requested) from the ``$cpu_counter_mode <effective> <requested> [rotated <G>]``
+    banner line (effective ``n/a`` when no core reader resolved a mode; an archived
+    ``fit`` reads as ``reduced``, legacy-fit), or None (an older daemon)."""
+    fields = _cpu_counter_mode_fields(schema_body)
+    if fields is None:
+        return None
+    return tuple(CPU_COUNTER_MODE_ALIASES.get(p, p) for p in fields[:2])
+
+
+def cpu_counter_rotated_banner(schema_body: str | None) -> int | None:
+    """Core self-rotation group count G from the banner's ``rotated <G>`` (1 for the two-field
+    banner of a daemon without self-rotation, and for ``rotated 0``), or None without a banner."""
+    fields = _cpu_counter_mode_fields(schema_body)
+    if fields is None:
+        return None
+    return max(int(fields[3]), 1) if len(fields) == 4 else 1

@@ -32,7 +32,7 @@ below to Intel / AMD). The `arm` CPU backend
 | Module | Role |
 | --- | --- |
 | `perf_util.{c,h}` | Portable helpers shared with `x86_core_perf` / `x86_uncore_perf` / `x86_rapl`: open (`pid -1`, `CLOEXEC`), raw/sysfs attrs, per-boot PMU `type`, `cpumask` first CPU, scaled read, `perf_open_sentinel`. Builds and unit-tests on every host; a change here is multi-arch. |
-| `arm_core_perf.{c,h}` | `host_cpu_hw` core events: nine per CPU, one fd each (no groups) on the `armv8_pmuv3*` PMU type from sysfs. Opened at begin / SIGHUP only. |
+| `arm_core_perf.{c,h}` | `host_cpu_hw` core events: nine per CPU: always-on events one fd each, rotated events one perf group each (`perf_util_rotate`), on the `armv8_pmuv3*` PMU type from sysfs. Opened at begin / SIGHUP, and on a holder budget change (x86 law 3). |
 | `arm_imc.c`, `arm_imc_scf.{c,h}` | `arm_aarch64_imc`: one `scf<N>` device per `nvidia_scf_pmu_<N>`, `cmem_rd_data` + `cmem_wr_total_bytes` on that PMU's `cpumask` CPU; perf `dmc`/`imc` scan as fallback. |
 | `cpu_counter_metrics_arm_publish.{c,h}` | `publish_arm_measured_stats`: maps core lifetimes to schema keys. |
 
@@ -47,8 +47,15 @@ below to Intel / AMD). The `arm` CPU backend
    (c122-018); GH200 / Grace-Grace not measured. The scaled 3.1 counts match `perf stat` and
    the GEMM FLOP-per-op ceiling within ~1-2% at 17% counter time (Phase 1 canary,
    `scripts/canary_counter_check.sh`). Never document a fleet-wide factor.
-2. Never `pinned` or `exclusive`. The PMU is shared with `nvidia-powerd`; let the kernel
-   multiplex. No explicit rotation on any platform (D5 dropped the rotation design).
+2. Never `pinned` or `exclusive`. The PMU is shared with `nvidia-powerd`; the kernel
+   multiplexes against it. The monitor's own set follows x86 law 2: a set that does not fit the
+   6 general counters at the default mux interval is rotated by the monitor in perf groups. In
+   the packaged `full`, cycles (own counter) and INS are always on and the other 7 events
+   rotate in 2 groups, with FP_FIXED and FP_SCALE in one group. When a holder alone overflows
+   the counters (GB200 `nvidia-powerd`, about 22 events per CPU), the kernel's rotation is the
+   holder's: no budget re-plan, and `full` keeps the scaled estimate. A holder in `full` never
+   re-plans (x86 law 3); the ENTER WARN names the counter time lost.
+   Self-rotation replaces D5's "no explicit rotation".
 3. Names from sysfs first. Core events resolve as: sysfs `events/<name>` -> MIDR-keyed raw
    table in `arm_core_perf.c` (one row: Neoverse V2 `0x410fd4f0`: `fp_dp_spec 0x801C`,
    `fp_sp_spec 0x8018`, `fp_hp_spec 0x8014`, `fp_fixed_ops_spec 0x80C1`,
@@ -97,12 +104,11 @@ below to Intel / AMD). The `arm` CPU backend
     (`E,W=64,U=ns`). They are counters, not a percent gauge, because ingest sums `host_cpu_hw`
     rows across CPUs. Solo time uses the MIDR row's `gp_counters` (Neoverse V2: 6) and treats
     `cpu_cycles` (0x11) as running on the dedicated cycle counter; a core without a verified row
-    publishes no solo key (never a guessed baseline). The monitor alone oversubscribes Grace
-    (8 general events on 6 counters), so ~75% running is normal: measured 75.3% running /
-    3.2% outside on quiet Vista nodes (solo 77.8%; the residual is kernel counter rotation),
-    and 20.5% / 73.6% on Horizon GB200 with `nvidia-powerd` (2026-11-14,
-    `canary_counter_check.sh --sharing-only`). Only an outside share clearly above ~3% means
-    another PMU user. `reduced` fits 3 general events on 6 counters. Tests: `test_sharing_*` in
+    publishes no solo key (never a guessed baseline). With self-rotation the monitor's active
+    set fits the 6 counters, so its solo share is 1. The measured 75.3% running / 3.2% outside
+    on quiet Vista and 20.5% / 73.6% on Horizon GB200 with `nvidia-powerd` (2026-11-14,
+    `canary_counter_check.sh --sharing-only`) are the kernel-rotated nine-event set. Only an
+    outside share clearly above ~3% means another PMU user. Tests: `test_sharing_*` in
     `test_arm_core_perf.c`, `test_scale_sample_reports_times`, `test_scf_sharing_times`,
     `test_publish_sharing_keys`.
 10. Tests use the fake perf layer. `tests/test_fake_perf.{c,h}` (TMPDIR sysfs tree + pipe
@@ -111,17 +117,18 @@ below to Intel / AMD). The `arm` CPU backend
     (`.claude/rules/monitor/monitor-dual-verify-cross-and-static.md`). Validator key lists live in
     `scripts/lib/papi_shm_validate.py`; W=48 wrap is width-aware in
     `scripts/lib/cross_sample_validate.py`.
-12. Grace `cpu_counter_mode`. `reduced` opens `cpu_cycles`, `inst_retired`, `fp_fixed_ops_spec`,
-    `fp_scale_ops_spec`. The other five resolved events are not opened and get
-    `open_code = DISABLED` after `log_unresolved`, so they are never logged unresolved. `full`
-    opens all nine. `auto` uses the x86 rule on the `armv8_pmuv3_*` PMU's
+12. Grace `cpu_counter_mode`. Every mode opens all nine resolved events, and none is
+    `DISABLED`. `reduced` keeps `cpu_cycles`, `inst_retired`, `fp_fixed_ops_spec`,
+    `fp_scale_ops_spec` always on and rotates the other five in 2 groups. `full` keeps
+    `cpu_cycles` and `inst_retired` always on and rotates the other seven in 2 groups, FIXED
+    and SCALE together. `auto` uses the x86 rule on the `armv8_pmuv3_*` PMU's
     `perf_event_mux_interval_ms`; unreadable gives `reduced` with one WARN. No conf line means
     `auto`, which is `reduced` at the stock interval; only the packaged aarch64 file's explicit
     `full` keeps nine events. The banner prints the resolved mode. Begin logs
     `arm_core_perf: cpu_counter_mode=...`. The same contention verdict applies (`perf_util_contention`,
     the `pmu_contention_*` conf keys; the cycle counter is excluded from the general ratio; the
     FLOP set is FIXED + SCALE), and `arm_est_flops`
-    publishes `-13` while gated in `reduced`.
+    publishes `-13` while gated in `reduced`; it is never gated in `full`.
 
 ## Overlap
 

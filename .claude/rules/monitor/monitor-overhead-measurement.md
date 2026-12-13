@@ -126,7 +126,11 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    sets `HPCS_ALLOW_DEFAULT_BROKER=1`, since the harness replaces the conf. Record PMU
    sharers (`provenance.host.pmu_sharers`, e.g. `nvidia-powerd` on GB200): a sharer changes the
    cost of every multiplexed 3.1 counter read. The campaign's x86 core event set is the
-   explicit `reduced` (no rotation); `full` cost is measured only by the 60 s rows of
+   explicit `reduced`. That is self-rotation when the row's extra keys do not fit
+   (`monitor-x86-direct-perf.md` law 2), so a campaign run includes the rotation ioctls and
+   group reads; record the banner's `rotated <G>` per node. The self-rotation cost (ioctls and
+   group reads per collect) gets its own committed record before a release claims it.
+   Kernel-rotation (`full` at a raised interval) cost is measured only by the 60 s rows of
    `measurement/bin/counter_rotation_check.sh`, which records `nmi_watchdog` and
    `perf_event_mux_interval_ms` and is read-only by default (it refuses while the daemon or the
    harness runs). The one exception is opt-in `--daemon-rows`: it rewrites the unit's

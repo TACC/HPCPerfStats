@@ -1,8 +1,11 @@
-/* AMD uncore fit gate (amd_uncore_fit) on a fake sysfs tree with pipe-backed perf fds: Genoa /
- * Turin rows from the amd_umc_<N> PMUs, the amd_df Zen4 / Zen5 fallback, every cpu_counter_mode
- * cell of Rome and Milan, the amd_df interval read only by auto, Intel IMC unchanged, the begin
- * verdict line and a SIGHUP re-decision. The stats setters and the log are recorded here; each
- * case prints one "PASS <case>" line. */
+/* AMD uncore fit gate (amd_uncore_fit) on a fake sysfs tree with pipe-backed perf fds and fake
+ * perf groups: Genoa / Turin rows from the amd_umc_<N> PMUs, the amd_df Zen4 / Zen5 fallback
+ * self-rotated in 2 groups with each channel's read and write together, every cpu_counter_mode
+ * cell of Rome and Milan (reduced always rotates a set that does not fit; full and auto open it
+ * whole only at a raised amd_df interval, which both read), rotated-out rows ROTATED_OUT on every
+ * key, schema option G, Intel IMC unchanged, the begin verdict line and a SIGHUP re-decision. The
+ * stats and schema setters and the log are recorded here; each case prints one "PASS <case>"
+ * line. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -12,6 +15,7 @@
 #include "amd_x86_uncore_df.h"
 #include "cpu_counter_mode.h"
 #include "monitor_log.h"
+#include "schema.h"
 #include "stats.h"
 #include "test_fake_perf.h"
 #include "x86_uncore_perf.h"
@@ -139,25 +143,45 @@ static int code_of(const char *dev, const char *key)
   return rec_slot(dev, key)->code;
 }
 
-static const char *const k_all_keys[] = {"dram_data_beats", "dram_read_beats", "dram_write_beats",
-                                         "pmu_enabled_time", "pmu_running_time"};
+/* Recording schema setter: the last G per key (0 = cleared). */
+#define MAX_G_KEYS 16
+static char g_g_keys[MAX_G_KEYS][32];
+static unsigned int g_g_vals[MAX_G_KEYS];
+static int g_n_g;
 
-/* Every key of rows chan0 .. chan<n - 1> emitted @p code. */
-static void assert_all_keys(int n, int code)
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g)
 {
-  char dev[16];
-  int i, k;
+  int i;
 
-  for (i = 0; i < n; i++) {
-    snprintf(dev, sizeof(dev), "chan%d", i);
-    for (k = 0; k < (int)(sizeof(k_all_keys) / sizeof(k_all_keys[0])); k++)
-      assert(code_of(dev, k_all_keys[k]) == code);
+  assert(sc != NULL && key != NULL);
+  for (i = 0; i < g_n_g && strcmp(g_g_keys[i], key) != 0; i++)
+    ;
+  if (i == g_n_g) {
+    assert(g_n_g < MAX_G_KEYS);
+    snprintf(g_g_keys[g_n_g++], sizeof(g_g_keys[0]), "%s", key);
   }
+  g_g_vals[i] = g > 1 ? g : 0;
+  return 0;
+}
+
+/* Last G recorded for @p key, -1 when never set. */
+static int g_of(const char *key)
+{
+  int i;
+
+  for (i = 0; i < g_n_g; i++)
+    if (strcmp(g_g_keys[i], key) == 0)
+      return (int)g_g_vals[i];
+  return -1;
 }
 
 static char g_root[512];
 static char g_devs[600];
 static char g_cpus[600];
+
+/* Cumulative {value, enabled, running} per fake fd and the fake clock. */
+static uint64_t g_cum[FAKE_PERF_MAX][3];
+static uint64_t g_now;
 
 static void tree_init(void)
 {
@@ -186,6 +210,9 @@ static void tree_done(struct x86_uncore_perf *u)
   fake_sysfs_rm(g_root);
   forget_records();
   fake_perf_reset();
+  memset(g_cum, 0, sizeof(g_cum));
+  g_now = 0;
+  fake_clock_set(0);
 }
 
 static void add_file(const char *pmu, const char *sub, const char *content)
@@ -236,6 +263,9 @@ static struct x86_uncore_perf make_reader(const struct x86_uncore_profile *p)
   u.devices_dir = g_devs;
   u.cpu_dir = g_cpus;
   u.open_fn = fake_perf_open;
+  u.rotate_hooks.open = fake_perf_open_group;
+  u.rotate_hooks.ioctl = fake_perf_ioctl;
+  u.rotate_hooks.now_ns = fake_clock_ns;
   u.tick_ns = TICK_1MS;
   return u;
 }
@@ -252,6 +282,7 @@ static int fit(struct x86_uncore_perf *u, const char *st_name, enum cpu_counter_
   cpu_counter_mode = mode;
   g_info[0] = g_warn[0] = '\0';
   g_n_warn = 0;
+  g_n_g = 0;
   return amd_uncore_fit(&t, u, 1, profile, fallback);
 }
 
@@ -287,6 +318,34 @@ static void two_samples(struct x86_uncore_perf *u, uint64_t v)
   collect(u);
 }
 
+/* One collect on a rotated reader: the clock advances 10 ns; the leader of each enabled group
+ * gets one PERF_FORMAT_GROUP record (10 ns enabled and running, every member +@p v). */
+static void push_all(uint64_t v)
+{
+  int i, j;
+
+  g_now += 10;
+  fake_clock_set(g_now);
+  for (i = 0; i < g_fake_perf_n; i++) {
+    const struct fake_perf_call *c = &g_fake_perf_calls[i];
+    uint64_t vals[FAKE_PERF_MAX];
+    uint64_t nr = 0;
+
+    if (fake_perf_closed(i) || c->group_fd >= 0 || !(c->read_format & PERF_FORMAT_GROUP) ||
+        !c->enabled)
+      continue;
+    g_cum[i][1] += 10;
+    g_cum[i][2] += 10;
+    for (j = i; j < g_fake_perf_n; j++) {
+      if (j != i && g_fake_perf_calls[j].group_fd != c->rfd)
+        continue;
+      g_cum[j][0] += v;
+      vals[nr++] = g_cum[j][0];
+    }
+    fake_perf_push_group(i, nr, g_cum[i][1], g_cum[i][2], vals);
+  }
+}
+
 static const enum cpu_counter_mode k_modes[] = {CPU_COUNTER_MODE_REDUCED, CPU_COUNTER_MODE_AUTO,
                                                 CPU_COUNTER_MODE_FULL};
 
@@ -311,7 +370,7 @@ static void test_umc_turin_rows(void)
   for (m = 0; m < 3; m++) {
     turin_tree();
     u = make_reader(&x86_uncore_profile_umc);
-    assert(fit_turin(&u, k_modes[m]) == 0 && !u.disabled);
+    assert(fit_turin(&u, k_modes[m]) == 0 && !u.rotate && u.n_rot == 0);
     assert(u.profile == &x86_uncore_profile_umc);
     /* One row per amd_umc_<N>, N the kernel's index; two CAS events on its one cpumask CPU. */
     assert(u.n == 24 && u.n_open == 48 && g_fake_perf_n == 48 && u.packages == 2);
@@ -332,6 +391,7 @@ static void test_umc_turin_rows(void)
     assert(val_of("chan23", "pmu_running_time") == 20);
     assert(code_of("chan24", "dram_read_beats") == -1);
     assert(strstr(g_info, ": fits\n") != NULL && strstr(g_info, "interval") == NULL);
+    assert(g_of("dram_read_beats") == 0 && g_of("pmu_running_time") == 0);
     /* Each UMC names one CPU, but the 24 together name both sockets: no coverage WARN. */
     assert(g_n_warn == 0);
     tree_done(&u);
@@ -361,43 +421,17 @@ static void test_umc_genoa_el8_rows(void)
   printf("PASS umc_genoa_el8_rows\n");
 }
 
-static void test_umc_missing_falls_back_to_df(void)
+/* Every rotated PMU instance's fds are grouped; group 0 counts, one group per CPU at a time. */
+static void assert_grouped(int n_fds)
 {
-  static const struct {
-    enum cpu_counter_mode mode;
-    const char *mux;
-    int open;
-  } cells[] = {{CPU_COUNTER_MODE_REDUCED, "1\n", 0},
-               {CPU_COUNTER_MODE_AUTO, "1\n", 0},
-               {CPU_COUNTER_MODE_FULL, "1\n", 1},
-               {CPU_COUNTER_MODE_AUTO, "10\n", 1}};
-  struct x86_uncore_perf u;
-  int c;
+  int i;
 
-  for (c = 0; c < 4; c++) {
-    tree_init();
-    add_df(1, "0,64\n", cells[c].mux);
-    add_cpu(0, 0);
-    add_cpu(64, 1);
-    u = make_reader(&x86_uncore_profile_umc);
-    assert(fit_turin(&u, cells[c].mode) == 0);
-    /* No amd_umc PMU: the 24-event DF set on 16 counters, under the same gate. */
-    assert(u.profile == &x86_uncore_profile_df_zen5 && u.n == 12);
-    assert(strstr(g_info, "fallback (no amd_umc PMU), ") != NULL);
-    if (cells[c].open) {
-      assert(!u.disabled && u.n_open == 48 && g_fake_perf_n == 48);
-      assert(strstr(g_info, "fallback (no amd_umc PMU), opened\n") != NULL);
-      two_samples(&u, 3);
-      assert(val_of("chan11", "dram_read_beats") == 6);
-    } else {
-      assert(u.disabled && u.n_open == 0 && g_fake_perf_n == 0);
-      assert(strstr(g_info, "fallback (no amd_umc PMU), disabled\n") != NULL);
-      collect(&u);
-      assert_all_keys(12, STATS_SENTINEL_DISABLED);
-    }
-    tree_done(&u);
+  assert(g_fake_perf_n == n_fds);
+  for (i = 0; i < g_fake_perf_n; i++) {
+    assert(g_fake_perf_calls[i].read_format & PERF_FORMAT_GROUP);
+    assert(!g_fake_perf_calls[i].pinned && g_fake_perf_calls[i].disabled);
   }
-  printf("PASS umc_missing_falls_back_to_df\n");
+  assert(fake_perf_groups_enabled(0) == 1);
 }
 
 static void milan_tree(const char *mux)
@@ -407,88 +441,227 @@ static void milan_tree(const char *mux)
   add_cpu(0, 0);
 }
 
-/* Milan: 8 DF events on 4 counters do not fit. */
-static void assert_milan_disabled(struct x86_uncore_perf *u)
+/* Milan rotated: 8 rows, 8 grouped fds in 2 groups of 4, G=2 on the beat and time keys. */
+static void assert_milan_rotated(struct x86_uncore_perf *u)
 {
-  assert(u->disabled && u->n == 8 && u->n_open == 0 && g_fake_perf_n == 0);
-  assert(strstr(g_info, ": disabled\n") != NULL);
-  collect(u);
-  assert_all_keys(8, STATS_SENTINEL_DISABLED);
+  assert(u->rotate && u->n == 8 && u->n_open == 8 && u->groups == 2 && u->n_rot == 1);
+  assert_grouped(8);
+  assert(strstr(g_info, ": rotated 2\n") != NULL);
+  assert(g_of("dram_data_beats") == 2 && g_of("pmu_enabled_time") == 2);
+  assert(g_of("pmu_running_time") == 2 && g_of("dram_read_beats") == 0);
 }
 
+/* Milan opened whole: 8 ungrouped fds, the kernel multiplexes; no key carries G. */
 static void assert_milan_open(struct x86_uncore_perf *u)
 {
-  assert(!u->disabled && u->n == 8 && u->n_open == 8 && g_fake_perf_n == 8);
+  int i;
+
+  assert(!u->rotate && u->n == 8 && u->n_open == 8 && g_fake_perf_n == 8 && u->n_rot == 0);
+  for (i = 0; i < g_fake_perf_n; i++)
+    assert(!(g_fake_perf_calls[i].read_format & PERF_FORMAT_GROUP));
   assert(strstr(g_info, ": opened\n") != NULL);
+  assert(g_of("dram_data_beats") == 0 && g_of("pmu_running_time") == 0);
   two_samples(u, 5);
   assert(val_of("chan7", "dram_data_beats") == 5);
   assert(code_of("chan7", "dram_read_beats") == STATS_SENTINEL_NOT_PRESENT);
 }
 
-static void test_milan_reduced_disabled(void)
+/* Rows chan<first> .. chan<last> counted this collect (beats == @p v), the others rotated out on
+ * every key. */
+static void assert_milan_collect(int active_first, uint64_t v)
+{
+  char dev[16];
+  int i;
+
+  for (i = 0; i < 8; i++) {
+    snprintf(dev, sizeof(dev), "chan%d", i);
+    if (i >= active_first && i < active_first + 4) {
+      assert(val_of(dev, "dram_data_beats") == v);
+      assert(code_of(dev, "pmu_enabled_time") == 0);
+    } else {
+      assert(code_of(dev, "dram_data_beats") == STATS_SENTINEL_ROTATED_OUT);
+      assert(code_of(dev, "pmu_enabled_time") == STATS_SENTINEL_ROTATED_OUT);
+      assert(code_of(dev, "pmu_running_time") == STATS_SENTINEL_ROTATED_OUT);
+    }
+    assert(code_of(dev, "dram_read_beats") == STATS_SENTINEL_NOT_PRESENT);
+  }
+}
+
+static void test_milan_reduced_rotated_g2(void)
 {
   struct x86_uncore_perf u;
 
-  milan_tree("10\n");
+  milan_tree("1\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
-  /* reduced never reads the interval: a raised one does not open the set. */
   assert(fit_milan(&u, CPU_COUNTER_MODE_REDUCED) == 0);
-  assert_milan_disabled(&u);
-  assert(strstr(g_info, "mode reduced: disabled") != NULL && strstr(g_info, "interval") == NULL);
+  assert_milan_rotated(&u);
+  assert(strstr(g_info, "mode reduced: rotated 2") != NULL && strstr(g_info, "interval") == NULL);
+  push_all(5);
+  collect(&u);
+  assert_milan_collect(0, 5);
   tree_done(&u);
-  printf("PASS milan_reduced_disabled\n");
+  printf("PASS milan_reduced_rotated_g2\n");
 }
 
-static void test_milan_auto_default_disabled(void)
+static void test_milan_auto_default_rotated(void)
 {
   struct x86_uncore_perf u;
 
   milan_tree("1\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
   assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_disabled(&u);
+  assert_milan_rotated(&u);
+  assert(strstr(g_info, "mode auto, amd_df interval 1 ms, default 1 ms: rotated 2") != NULL);
   assert(g_n_warn == 0);
   tree_done(&u);
-  printf("PASS milan_auto_default_disabled\n");
+  printf("PASS milan_auto_default_rotated\n");
 }
 
-static void test_milan_auto_raised_open(void)
+/* reduced never reads the interval: a raised one still rotates the set. */
+static void test_milan_reduced_raised_still_rotates(void)
 {
   struct x86_uncore_perf u;
 
   milan_tree("10\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
-  assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_open(&u);
+  assert(fit_milan(&u, CPU_COUNTER_MODE_REDUCED) == 0);
+  assert_milan_rotated(&u);
+  assert(strstr(g_info, "interval") == NULL);
   tree_done(&u);
-  printf("PASS milan_auto_raised_open\n");
+  printf("PASS milan_reduced_raised_still_rotates\n");
 }
 
-static void test_milan_full_open(void)
+/* full (and auto resolved to full) at a raised amd_df interval opens the whole set. */
+static void test_milan_full_raised_opens(void)
+{
+  static const enum cpu_counter_mode modes[] = {CPU_COUNTER_MODE_FULL, CPU_COUNTER_MODE_AUTO};
+  struct x86_uncore_perf u;
+  int m;
+
+  for (m = 0; m < 2; m++) {
+    milan_tree("10\n");
+    u = make_reader(&x86_uncore_profile_df_zen3);
+    assert(fit_milan(&u, modes[m]) == 0);
+    assert_milan_open(&u);
+    assert(strstr(g_info, "amd_df interval 10 ms, default 1 ms: opened") != NULL);
+    tree_done(&u);
+  }
+  printf("PASS milan_full_raised_opens\n");
+}
+
+/* Explicit full reads the amd_df interval: at the default it self-rotates. */
+static void test_milan_full_default_rotates(void)
 {
   struct x86_uncore_perf u;
 
   milan_tree("1\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
   assert(fit_milan(&u, CPU_COUNTER_MODE_FULL) == 0);
-  assert_milan_open(&u);
-  assert(strstr(g_info, "interval") == NULL);
+  assert_milan_rotated(&u);
+  assert(strstr(g_info, "mode full, amd_df interval 1 ms, default 1 ms: rotated 2") != NULL);
   tree_done(&u);
-  printf("PASS milan_full_open\n");
+  printf("PASS milan_full_default_rotates\n");
 }
 
+/* A rotated-out row publishes ROTATED_OUT on every key, the pmu_*_time keys included; the next
+ * collect counts the other group, whose first read is scaled by the wall time since open, so its
+ * lifetime covers the collect it was rotated out. */
+static void test_rotated_rows_pmu_times_rotated_out(void)
+{
+  struct x86_uncore_perf u;
+
+  milan_tree("1\n");
+  u = make_reader(&x86_uncore_profile_df_zen3);
+  assert(fit_milan(&u, CPU_COUNTER_MODE_REDUCED) == 0);
+  push_all(7);
+  collect(&u);
+  assert_milan_collect(0, 7);
+  assert(val_of("chan0", "pmu_enabled_time") == 10 && val_of("chan0", "pmu_running_time") == 10);
+  assert(fake_perf_groups_enabled(0) == 1);
+  push_all(7);
+  collect(&u);
+  assert_milan_collect(4, 14); /* 7 x (20 - 0) / 10 */
+  assert(val_of("chan4", "pmu_enabled_time") == 10);
+  assert(code_of("chan0", "pmu_running_time") == STATS_SENTINEL_ROTATED_OUT);
+  push_all(7);
+  collect(&u);
+  assert_milan_collect(0, 21); /* 7 + 7 x (30 - 10) / 10 */
+  tree_done(&u);
+  printf("PASS rotated_rows_pmu_times_rotated_out\n");
+}
+
+/* Genoa / Turin without amd_umc: the 24-event DF set on 16 counters rotates in 2 groups with each
+ * channel's read and write in one group (reduced, auto and full at the default interval), and
+ * opens whole at a raised interval in auto. */
+static void test_df_fallback_rotated_g2_rw_cogrouped(void)
+{
+  static const struct {
+    enum cpu_counter_mode mode;
+    const char *mux;
+    int open;
+  } cells[] = {{CPU_COUNTER_MODE_REDUCED, "1\n", 0},
+               {CPU_COUNTER_MODE_AUTO, "1\n", 0},
+               {CPU_COUNTER_MODE_FULL, "1\n", 0},
+               {CPU_COUNTER_MODE_AUTO, "10\n", 1}};
+  struct x86_uncore_perf u;
+  char dev[16];
+  int c, i, t;
+
+  for (c = 0; c < 4; c++) {
+    tree_init();
+    add_df(1, "0,64\n", cells[c].mux);
+    add_cpu(0, 0);
+    add_cpu(64, 1);
+    u = make_reader(&x86_uncore_profile_umc);
+    assert(fit_turin(&u, cells[c].mode) == 0);
+    assert(u.profile == &x86_uncore_profile_df_zen5 && u.n == 12 && u.n_open == 48);
+    if (cells[c].open) {
+      assert(!u.rotate && g_fake_perf_n == 48);
+      assert(strstr(g_info, "fallback (no amd_umc PMU), opened\n") != NULL);
+      two_samples(&u, 3);
+      assert(val_of("chan11", "dram_read_beats") == 6);
+      tree_done(&u);
+      continue;
+    }
+    assert(u.rotate && u.groups == 2 && g_fake_perf_n == 48);
+    assert(strstr(g_info, "fallback (no amd_umc PMU), rotated 2\n") != NULL);
+    assert(fake_perf_groups_enabled(0) == 1 && fake_perf_groups_enabled(64) == 1);
+    assert(g_of("dram_read_beats") == 2 && g_of("dram_write_beats") == 2);
+    assert(g_of("dram_data_beats") == 0);
+    for (t = 0; t < 2; t++) {
+      push_all(3);
+      collect(&u);
+      for (i = 0; i < 12; i++) {
+        int counted = (i < 8) == (t == 0);
+
+        snprintf(dev, sizeof(dev), "chan%d", i);
+        /* read and write of a channel count, or rotate out, together (both sockets summed) */
+        if (counted) {
+          assert(code_of(dev, "dram_read_beats") == 0 && code_of(dev, "dram_write_beats") == 0);
+          assert(val_of(dev, "dram_read_beats") == (t == 0 ? 6 : 12));
+        } else {
+          assert(code_of(dev, "dram_read_beats") == STATS_SENTINEL_ROTATED_OUT);
+          assert(code_of(dev, "dram_write_beats") == STATS_SENTINEL_ROTATED_OUT);
+        }
+      }
+    }
+    tree_done(&u);
+  }
+  printf("PASS df_fallback_rotated_g2_rw_cogrouped\n");
+}
+
+/* The site raised only the core PMU's interval: the DF set still rotates; only the amd_df
+ * interval opens it. */
 static void test_milan_auto_core_and_df_independent(void)
 {
   struct x86_uncore_perf u;
 
-  /* The site raised only the core PMU's interval: the DF set stays DISABLED. */
   milan_tree("1\n");
   add_file("cpu", "perf_event_mux_interval_ms", "10\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
   assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_disabled(&u);
+  assert_milan_rotated(&u);
   tree_done(&u);
-  /* The site raised only the amd_df interval: the DF set opens whatever the core interval is. */
   milan_tree("10\n");
   add_file("cpu", "perf_event_mux_interval_ms", "1\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
@@ -498,26 +671,26 @@ static void test_milan_auto_core_and_df_independent(void)
   printf("PASS milan_auto_core_and_df_independent\n");
 }
 
-static void test_milan_interval_unreadable_disabled(void)
+/* An unreadable interval or tick counts as the default (one WARN): the set rotates. */
+static void test_milan_interval_unreadable_rotated(void)
 {
   struct x86_uncore_perf u;
 
   milan_tree(NULL);
   u = make_reader(&x86_uncore_profile_df_zen3);
-  assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_disabled(&u);
+  assert(fit_milan(&u, CPU_COUNTER_MODE_FULL) == 0);
+  assert_milan_rotated(&u);
   assert(g_n_warn == 1 && strstr(g_warn, "amd_df/perf_event_mux_interval_ms") != NULL);
-  assert(strstr(g_info, "amd_df interval unknown ms, default 1 ms: disabled") != NULL);
+  assert(strstr(g_info, "amd_df interval unknown ms, default 1 ms: rotated 2") != NULL);
   tree_done(&u);
-  /* A raised interval with an unknown timer tick is treated as the default too. */
   milan_tree("10\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
   u.tick_ns = -1;
   assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_disabled(&u);
-  assert(g_n_warn == 1 && strstr(g_info, "default unknown ms: disabled") != NULL);
+  assert_milan_rotated(&u);
+  assert(g_n_warn == 1 && strstr(g_info, "default unknown ms: rotated 2") != NULL);
   tree_done(&u);
-  printf("PASS milan_interval_unreadable_disabled\n");
+  printf("PASS milan_interval_unreadable_rotated\n");
 }
 
 static void test_rome_fits_every_mode(void)
@@ -532,7 +705,7 @@ static void test_rome_fits_every_mode(void)
     u = make_reader(&x86_uncore_profile_df_zen2);
     /* 2 events on 4 counters: open in every mode, the interval is never read (no WARN). */
     assert(fit(&u, "amd_x86_uncore_df_rome", k_modes[m], &x86_uncore_profile_df_zen2, NULL) == 0);
-    assert(!u.disabled && u.n == 8 && u.n_open == 2 && g_n_warn == 0);
+    assert(!u.rotate && u.n == 8 && u.n_open == 2 && g_n_warn == 0);
     assert(strstr(g_info, "; amd_df 2 events per CPU, 4 counters: fits\n") != NULL);
     collect(&u);
     assert(code_of("chan2", "dram_data_beats") == STATS_SENTINEL_NOT_BUILT);
@@ -557,7 +730,7 @@ static void test_intel_imc_unchanged(void)
   t.st_enabled = 1;
   u = make_reader(&x86_uncore_profile_imc_icx);
   cpu_counter_mode = CPU_COUNTER_MODE_REDUCED;
-  assert(x86_uncore_perf_begin(&t, &u, 1) == 0 && !u.disabled);
+  assert(x86_uncore_perf_begin(&t, &u, 1) == 0 && !u.rotate);
   /* The begin line, umask placement and opens are as before: no fit gate, no interval read. */
   assert(strcmp(g_info, "intel_x86_uncore_imc_icx: 1 row(s), 2 counter fd(s) open via direct "
                         "perf\n") == 0);
@@ -583,10 +756,12 @@ static void test_begin_verdict_line(void)
   assert(strcmp(g_info, "amd_x86_uncore_df_milan: 8 row(s), 8 counter fd(s) open via direct "
                         "perf; amd_df 8 events per CPU, 4 counters, mode auto, amd_df interval "
                         "10 ms, default 1 ms: opened\n") == 0);
+  x86_uncore_perf_end(&u);
+  fake_perf_reset();
   assert(fit_milan(&u, CPU_COUNTER_MODE_REDUCED) == 0);
   assert(strcmp(g_info,
-                "amd_x86_uncore_df_milan: 8 row(s), 0 counter fd(s) open via direct "
-                "perf; amd_df 8 events per CPU, 4 counters, mode reduced: disabled\n") == 0);
+                "amd_x86_uncore_df_milan: 8 row(s), 8 counter fd(s) open via direct "
+                "perf; amd_df 8 events per CPU, 4 counters, mode reduced: rotated 2\n") == 0);
   tree_done(&u);
   turin_tree();
   u = make_reader(&x86_uncore_profile_umc);
@@ -602,15 +777,15 @@ static void test_begin_verdict_line(void)
   assert(fit(&u, "amd_x86_uncore_df_genoa", CPU_COUNTER_MODE_FULL, &x86_uncore_profile_umc,
              &x86_uncore_profile_df_zen5) == 0);
   assert(strcmp(g_info, "amd_x86_uncore_df_genoa: 12 row(s), 24 counter fd(s) open via direct "
-                        "perf; amd_df 24 events per CPU, 16 counters, mode full: fallback (no "
-                        "amd_umc PMU), opened\n") == 0);
+                        "perf; amd_df 24 events per CPU, 16 counters, mode full, amd_df interval "
+                        "1 ms, default 1 ms: fallback (no amd_umc PMU), rotated 2\n") == 0);
   /* Another processor: the type is disabled before any fit decision. */
   memset(&t, 0, sizeof(t));
   snprintf(t.st_name, sizeof(t.st_name), "amd_x86_uncore_df_genoa");
   t.st_enabled = 1;
   g_info[0] = '\0';
   assert(amd_uncore_fit(&t, &u, 0, &x86_uncore_profile_umc, &x86_uncore_profile_df_zen5) == -1);
-  assert(!t.st_enabled && u.n == 0 && !u.disabled && u.fit_note[0] == '\0');
+  assert(!t.st_enabled && u.n == 0 && !u.rotate && u.fit_note[0] == '\0');
   assert(strcmp(g_info, "amd_x86_uncore_df_genoa: disabled (processor does not match)\n") == 0);
   tree_done(&u);
   printf("PASS begin_verdict_line\n");
@@ -619,29 +794,34 @@ static void test_begin_verdict_line(void)
 static void test_sighup_redecides(void)
 {
   struct x86_uncore_perf u;
-  int i;
+  int i, n;
 
   milan_tree("1\n");
   u = make_reader(&x86_uncore_profile_df_zen3);
   assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_disabled(&u);
-  /* The site raises the interval; the next SIGHUP (end + begin) opens the set. */
+  assert_milan_rotated(&u);
+  /* The site raises the interval; the next SIGHUP (end + begin) opens the set whole. */
   add_file("amd_df", "perf_event_mux_interval_ms", "10\n");
-  collect(&u);
-  assert(g_fake_perf_n == 0 && code_of("chan0", "dram_data_beats") == STATS_SENTINEL_DISABLED);
-  x86_uncore_perf_end(&u);
-  assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert_milan_open(&u);
-  /* Back to the default: the next begin closes every fd and disables the set again. */
-  add_file("amd_df", "perf_event_mux_interval_ms", "1\n");
   x86_uncore_perf_end(&u);
   for (i = 0; i < 8; i++)
     assert(fake_perf_closed(i));
+  fake_perf_reset();
   forget_records();
   assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
-  assert(u.disabled && u.n_open == 0 && g_fake_perf_n == 8);
+  assert_milan_open(&u);
+  /* Back to the default: the next begin closes every fd and rotates the set again. */
+  add_file("amd_df", "perf_event_mux_interval_ms", "1\n");
+  x86_uncore_perf_end(&u);
+  n = g_fake_perf_n;
+  for (i = 0; i < n; i++)
+    assert(fake_perf_closed(i));
+  forget_records();
+  assert(fit_milan(&u, CPU_COUNTER_MODE_AUTO) == 0);
+  assert(u.rotate && u.groups == 2 && g_fake_perf_n == n + 8);
+  /* Lifetimes survive the re-begin by row name: chan0 keeps its 5 and counts on. */
+  push_all(4);
   collect(&u);
-  assert_all_keys(8, STATS_SENTINEL_DISABLED);
+  assert(val_of("chan0", "dram_data_beats") == 9);
   tree_done(&u);
   printf("PASS sighup_redecides\n");
 }
@@ -650,13 +830,15 @@ int main(void)
 {
   test_umc_turin_rows();
   test_umc_genoa_el8_rows();
-  test_umc_missing_falls_back_to_df();
-  test_milan_reduced_disabled();
-  test_milan_auto_default_disabled();
-  test_milan_auto_raised_open();
-  test_milan_full_open();
+  test_milan_reduced_rotated_g2();
+  test_milan_auto_default_rotated();
+  test_milan_reduced_raised_still_rotates();
+  test_milan_full_raised_opens();
+  test_milan_full_default_rotates();
+  test_rotated_rows_pmu_times_rotated_out();
+  test_df_fallback_rotated_g2_rw_cogrouped();
   test_milan_auto_core_and_df_independent();
-  test_milan_interval_unreadable_disabled();
+  test_milan_interval_unreadable_rotated();
   test_rome_fits_every_mode();
   test_intel_imc_unchanged();
   test_begin_verdict_line();

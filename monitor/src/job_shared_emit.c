@@ -201,6 +201,11 @@ void job_shared_emit_sample_burst(struct sf_ring_buffer *w)
   int full_resource = 0;
   enum stats_row_tier burst_tier = STATS_ROW_FULL;
 
+  /* A self-rotation re-plan asked for a header (new banner / schema G): write the `$` payload
+   * first, the same one the rotate timer writes, then the tick's burst. */
+  if (stats_format_take_header_request())
+    monitor_daemon_rotate_collect_flush(w);
+
   memset(&disc, 0, sizeof(disc));
   /* Fail-open: a failed discovery leaves disc empty, an idle sample. */
   (void)job_proc_discover(&disc, jid_require_step_id, jid_discover_pid_cap);

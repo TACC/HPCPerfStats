@@ -100,7 +100,7 @@ static void test_perf_open(void)
   c.devices_dir = dev;
   c.midr_path = midr;
   c.cpuinfo_path = cpuinfo;
-  c.open_fn = fake_perf_open;
+  c.open_fn = fake_perf_open_group;
   c.mode = CPU_COUNTER_MODE_FULL; /* every event opens, the two forced ones fail */
   c.contention.proc_root = dev;   /* holder scan on the fake tree, never the host /proc */
 

@@ -27,7 +27,8 @@
 #           COUNTER_CHECK (default 1; 0 = SKIP): after validation, the counter-accuracy layer
 #             (canary_counter_check.sh --accuracy): memory bytes, FLOPs, instructions and
 #             energy from the DEBUG shm mirror vs known loads; COUNTER_CHECK_SECONDS (load
-#             length, default 20), COUNTER_CHECK_TIMEOUT (default 3600; release RPMs SKIP),
+#             length, default 20; a window whose judged keys self-rotate runs longer, see
+#             canary_counter_check.sh), COUNTER_CHECK_TIMEOUT (default 7200; release RPMs SKIP),
 #           PERF_RAW_FLOPS_CHECK / SCF_PERF_CHECK / PMU_SHARING_CHECK / FP_SLICES_CHECK
 #             (default 1; 0 = SKIP): the standalone counter checks wired from the inventory
 #             in docs/how-to/run-correctness-campaign.md (NOT_RUN where the arch does
@@ -284,7 +285,7 @@ run_counter_accuracy() {
   # --foreground keeps the check in this process group, so Ctrl-C reaches its INT trap; its
   # exit 130 then stops the whole run (bash would otherwise carry on with the next check).
   CANARY_SHM="${shm_dir}" CANARY_PY="${py}" CANARY_LOG_DIR="${report_dir}" \
-    timeout --foreground "${COUNTER_CHECK_TIMEOUT:-3600}" "${SCRIPT_DIR}/canary_counter_check.sh" \
+    timeout --foreground "${COUNTER_CHECK_TIMEOUT:-7200}" "${SCRIPT_DIR}/canary_counter_check.sh" \
     --accuracy --results "${results}" --seconds "${COUNTER_CHECK_SECONDS:-20}" || {
     test $? != 130 || exit 130
   }

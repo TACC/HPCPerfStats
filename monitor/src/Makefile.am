@@ -232,6 +232,8 @@ TYPES 	+= \
 	cpu_counter_metrics_x86_publish.h \
 	perf_util.c \
 	perf_util.h \
+	perf_util_rotate.c \
+	perf_util_rotate.h \
 	perf_util_contention.c \
 	perf_util_contention.h \
 	perf_util_holders.c \
@@ -274,6 +276,8 @@ TYPES += \
 	cpu_counter_metrics_arm_util.h \
 	perf_util.c \
 	perf_util.h \
+	perf_util_rotate.c \
+	perf_util_rotate.h \
 	perf_util_contention.c \
 	perf_util_contention.h \
 	perf_util_holders.c \

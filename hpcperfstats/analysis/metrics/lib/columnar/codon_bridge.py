@@ -73,6 +73,7 @@ _KERNEL_METHODS = (
   "grid_mean",
   "join_sorted",
   "sentinel_samples",
+  "bridge_rows",
   "sentinel_fold",
   "fill_interior_gaps",
 )
@@ -877,6 +878,64 @@ def sentinel_samples(
     )
   )
   return first[:g], sums[:g], status[:g], codes[:g]
+
+
+def bridge_rows(
+  chain: np.ndarray,
+  code: np.ndarray,
+  vals: np.ndarray,
+  valid: np.ndarray,
+  eff: np.ndarray,
+) -> np.ndarray:
+  """
+  Codon ``bridge_rows``: bridge sentinel rows along their counter chains.
+
+  ``code``, ``valid`` and ``eff`` are the caller's arrays and are updated in
+  place by the kernel, so they must already be C-contiguous int64, bool and
+  float64 (a converted copy would drop the update).
+
+  Args:
+    chain (np.ndarray): int64 counter-chain key per row (rows sorted by
+      chain, then time).
+    code (np.ndarray): int64 sentinel code per row (updated in place).
+    vals (np.ndarray): float64 ``arc`` per row.
+    valid (np.ndarray): bool row is a measured value (updated in place).
+    eff (np.ndarray): float64 effective value per row (updated in place).
+
+  Returns:
+    np.ndarray: bool, True where a sentinel row is bridged.
+
+  Raises:
+    CodonKernelError: An in-place array has the wrong dtype or layout.
+
+  Examples:
+    >>> bridge_rows(
+    ...   np.zeros(2, np.int64),
+    ...   np.array([-1, 0]),
+    ...   np.array([0.0, 3.0]),
+    ...   np.array([False, True]),
+    ...   np.zeros(2),
+    ... )  # doctest: +SKIP
+  """
+  for arr, dtype in ((code, np.int64), (valid, np.bool_), (eff, np.float64)):
+    if arr.dtype != dtype or not arr.flags.c_contiguous:
+      raise CodonKernelError(
+        f"bridge_rows: in-place array needs C-contiguous {np.dtype(dtype)}, "
+        f"got {arr.dtype}"
+      )
+  n = int(code.shape[0])
+  bridged = np.empty(n, dtype=np.uint8)
+  call(
+    "bridge_rows",
+    n,
+    _c(chain, np.int64),
+    code,
+    _c(vals, np.float64),
+    valid.view(np.uint8),
+    eff,
+    bridged,
+  )
+  return bridged.view(np.bool_)
 
 
 def sentinel_fold(

@@ -20,6 +20,7 @@
 #include "stats_buffer.h"
 #include "stats_runtime.h"
 #include "stats_spool.h"
+#include "stats_text_format.h"
 #include "test_rm_tree.h"
 #include "test_stats_buffer_collect_stubs.h"
 
@@ -169,7 +170,7 @@ static void jobid_change(const char *value)
 static void assert_full_schema_payload(void)
 {
   assert(g_payload != NULL && g_payload[0] == '$');
-  assert(strstr(g_payload, "\n$sentinels 3\n$cpu_counter_mode n/a auto\n") != NULL);
+  assert(strstr(g_payload, "\n$sentinels 4\n$cpu_counter_mode n/a auto rotated 1\n") != NULL);
   assert(strstr(g_payload, "\n!host_tt a,E b,E,R=S") != NULL);
   assert(strstr(g_payload, "host_tt dev0 @full 11 22") != NULL);
   assert(strstr(g_payload, "@fast") == NULL);
@@ -224,6 +225,32 @@ static void tick(void (*cb)(struct ev_loop *, ev_timer *, int))
   t.data = &g_ring;
   cb(EV_DEFAULT, &t, 0);
 }
+
+#ifndef MONITOR_SHARED_NODE_MULTI_JID
+/* A header request (a self-rotation re-plan changed G) turns the next sample into one full `$`
+ * payload; the sample after it is an ordinary one again. */
+static void test_header_request_makes_next_sample_a_header(void)
+{
+  arrange(COLLECT_FAST_ONLY);
+  assert(g_ring.q_count == 0);
+
+  stats_format_request_header();
+  tick(monitor_daemon_sample_timer_cb);
+  assert(g_collect_calls == 1 && g_collect_phase == COLLECT_FULL);
+  assert(g_ring.q_count == 1);
+  tick(monitor_daemon_send_timer_cb);
+  assert(g_ring.q_count == 0);
+  assert_full_schema_payload();
+
+  collect_tier_set_phase(COLLECT_FAST_ONLY);
+  tick(monitor_daemon_sample_timer_cb);
+  assert(g_collect_calls == 2 && g_collect_phase == COLLECT_FAST_ONLY);
+  tick(monitor_daemon_send_timer_cb);
+  assert(g_payload != NULL && g_payload[0] != '$');
+  assert(strstr(g_payload, "host_tt dev0 @fast 11") != NULL);
+  stats_buffer_collect_fixture_teardown(&g_fx);
+}
+#endif
 
 static unsigned long spooled(void)
 {
@@ -389,6 +416,9 @@ int main(void)
   test_rotate_forces_full_collect();
   test_job_begin_keeps_fast_phase();
   test_job_end_forces_full_collect();
+#ifndef MONITOR_SHARED_NODE_MULTI_JID
+  test_header_request_makes_next_sample_a_header();
+#endif
   test_outage_rotation_sends_ring_then_spool();
   test_conf_reload_cpu_counter_mode();
   ev_timer_stop(EV_DEFAULT, &sample_timer);

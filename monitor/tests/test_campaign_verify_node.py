@@ -408,6 +408,21 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIn("== auto mode: reduced auto (mux 1 ms, tick ", res.stdout)
         self.assert_erased(res)
 
+    def test_auto_mode_reduced_with_rotation_groups_is_confirmed(self):
+        # The banner of a self-rotating daemon ends `rotated <G>`.
+        (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode reduced auto rotated 3\n")
+        res = self.run_node()
+        self.assertIn("== auto mode: reduced auto rotated 3 (mux 1 ms", res.stdout)
+        self.assertNotIn("STOP auto did not pick", res.stdout)
+        self.assert_erased(res)
+
+    def test_auto_mode_full_with_rotation_groups_keeps_the_rpm(self):
+        (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode full auto rotated 1\n")
+        self.mux.write_text("16\n")
+        res = self.run_node()
+        self.assertIn("STOP auto did not pick reduced", res.stdout)
+        self.assert_kept(res, "auto=1")
+
     def test_auto_mode_legacy_fit_banner_counts_as_reduced(self):
         (self.tmp / "shm" / "schema").write_text("$cpu_counter_mode fit auto\n")  # legacy-fit
         res = self.run_node()

@@ -82,26 +82,27 @@ The script prints key names only, never values.
 
 ### Choose the CPU counter mode
 
-`cpu_counter_mode` decides which core PMU events `host_cpu_hw` opens, on Intel / AMD and on Grace.
+`cpu_counter_mode` decides how `host_cpu_hw` reads the core PMU events, on Intel / AMD and on Grace.
 The daemon reads it at start and on SIGHUP; a missing line or any value other than `auto`, `reduced` or `full` means `auto` (an invalid value also logs one warning).
+Every mode opens every event and publishes every key, the FP64 / FP32 split included: a set that does not fit the CPU's free counters is rotated by the monitor in perf groups, one group per collect, and a rotated key prints `-14` (`ROTATED_OUT`) on the collects its group does not count.
 
-| Mode      | Pro                                                                                                                 | Con                                                                                                                                                                                                                                                                                                                      |
-| --------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reduced` | The events fit the CPU's free counters, so the kernel never rotates them: no rotation interrupts, every count exact | FP work is total FLOPs only (`fp_ops_retired` on x86, `arm_est_flops` on Grace): no FP64 / FP32 split, no Intel vector-width counts and no Grace FP16 / INT8 / INT16 counts. Those keys emit `-12` (`DISABLED`). CPUs with fewer counters still rotate, with a startup warning (Intel with Hyper-Threading on, some VMs) |
-| `full`    | Every event the monitor knows, including the FP64 / FP32 split for the CPU precision metrics                        | On Intel (NMI watchdog on, the default), on Zen5 and on Grace the events outnumber the counters. The kernel then rotates them on every CPU at the mux interval, and the counts become scaled estimates. Zen3 / Zen4 have no split, so `full` equals `reduced` there                                                      |
-| `auto`    | No site decision needed                                                                                             | Picks `full` only when the site raised the core PMU's `perf_event_mux_interval_ms` (`/sys/bus/event_source/devices/cpu/` on x86, `armv8_pmuv3_*/` on Grace) above the kernel default (one timer tick, 1 ms on RHEL), else `reduced`. A raised interval still rotates in `full`, only less often                          |
+| Mode      | Pro                                                                                                                                               | Con                                                                                                                                                                                                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reduced` | The FLOP total (`fp_ops_retired` on x86, `arm_est_flops` on Grace) stays always on beside cycles and instructions, so it is counted every collect | While another program holds the counters the FLOP-total keys print `-13` (`PMU_CONTENDED`), and the monitor re-plans its groups for the counters left. CPUs with fewer counters (Intel with Hyper-Threading on, some VMs) rotate the FLOP total too, with a startup warning                                                     |
+| `full`    | Never prints `-13` and never re-plans; `fp_ops_retired` sums the per-width events                                                                 | At the default interval the per-width events, and with them `fp_ops_retired`, rotate on Intel (NMI watchdog on, the default), Zen5 and Grace. Beside another program it keeps its plan, loses counter time and logs one WARN per hour. Zen3 / Zen4 have no split, so `full` equals `reduced` there                              |
+| `auto`    | No site decision needed                                                                                                                           | Picks `full` only when the site raised the core PMU's `perf_event_mux_interval_ms` (`/sys/bus/event_source/devices/cpu/` on x86, `armv8_pmuv3_*/` on Grace) above the kernel default (one timer tick, 1 ms on RHEL), else `reduced`. `full` at a raised interval opens the whole set and the kernel rotates it at that interval |
 
-The aarch64 RPM installs the conf with `cpu_counter_mode full`, so Grace nodes keep all nine core events unless the site conf says otherwise.
-On aarch64 a removed line or `auto` runs `reduced` at the stock interval; only that explicit `full` line keeps the nine events.
+The aarch64 RPM installs the conf with `cpu_counter_mode full`, so Grace nodes never gate `arm_est_flops`; beside `nvidia-powerd` on GB200 they log the counter-time WARN once an hour.
+On aarch64 a removed line or `auto` runs `reduced` at the stock interval; only that explicit `full` line keeps `full`.
 A site that wants the FLOP keys withheld while another program holds the counters (GB200 nodes with `nvidia-powerd`, for example) sets `cpu_counter_mode reduced` in its site conf.
 
 On AMD the mode also decides the DRAM counters (`amd_x86_uncore_df_*`).
-Rome and Genoa / Turin (on the `amd_umc` PMUs) fit their counters and open in every mode.
-Milan's DF set, and the Genoa / Turin DF set on a kernel without `amd_umc` PMUs, does not fit: it opens in `full`, and in `auto` only when the site raised `amd_df`'s own `perf_event_mux_interval_ms` above the kernel default; otherwise every key of the type emits `-12` (`DISABLED`).
-`auto` reads the `amd_df` interval apart from the core PMU's, so the two can resolve differently; [x86 counters](../explanation/x86-counters-and-roofline.md#raise-the-amd_df-rotation-interval) shows how to raise it.
+Rome and Genoa / Turin (on the `amd_umc` PMUs) fit their counters in every mode.
+Milan's DF set, and the Genoa / Turin DF set on a kernel without `amd_umc` PMUs, does not fit: the monitor rotates it in 2 groups, except in `full`, or `auto` resolved to full, when the site raised `amd_df`'s own `perf_event_mux_interval_ms` above the kernel default, which opens the whole set for the kernel to rotate.
+The `amd_df` interval is read apart from the core PMU's, so the two can resolve differently; [x86 counters](../explanation/x86-counters-and-roofline.md#raise-the-amd_df-rotation-interval) shows how to raise it.
 
-Rotation at the 1 ms default interval costs 0.4-1.6 cores of interrupt time per x86 node (`src/hpcperfstats.conf`).
-The journal line `x86_core_perf: cpu_counter_mode=...` (Grace: `arm_core_perf: cpu_counter_mode=...`) at startup shows the resolved mode, the interval and whether the events fit; [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes) lists the events per mode and explains the contention WARN.
+Kernel rotation at the 1 ms default interval costs 0.4-1.6 cores of interrupt time per x86 node (`src/hpcperfstats.conf`), so the monitor rotates a set that does not fit itself, with no timer: one disable / enable ioctl pair and one group read per CPU per collect.
+The journal line `x86_core_perf: cpu_counter_mode=...` (Grace: `arm_core_perf: cpu_counter_mode=...`) at startup shows the resolved mode, the interval and whether the events fit (`fits`, `rotated <G>` or `opened`); [x86 counters](../explanation/x86-counters-and-roofline.md#counter-modes) lists the events per mode and explains the contention WARN.
 
 ### What the spec installs
 
@@ -119,7 +120,7 @@ The package is `hpcperfstatsd` and the systemd unit is `hpcperfstats.service`.
 
 ### Set a one-off Release
 
-The spec line is `Release: %{?hpc_release}%{!?hpc_release:3}%{?dist}`.
+The spec line is `Release: %{?hpc_release}%{!?hpc_release:4}%{?dist}`.
 The committed number is the fleet release for every cluster; it changes only for a user-approved production release (`.claude/rules/monitor/monitor-version-and-packaging.md`).
 
 For a one-off build (debug, canary, a node that needs a higher release), use one of:

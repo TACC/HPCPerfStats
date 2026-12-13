@@ -61,16 +61,19 @@ pct=${FAKE_PC_PCT:-100}
 banner='$build fake'
 case $A in
 intel)
+  # cpu_counter_mode (FAKE_CPU_MODE, default full): reduced self-rotates the per-width keys in
+  # 3 groups (schema G=3, banner rotated 3) beside the always-on fp_ops_retired.
+  g='' groups=1
+  if [ "${FAKE_CPU_MODE:-full}" = reduced ]; then g=',G=3' groups=3; fi
   hw='!host_cpu_hw instr_retired_any,E,W=48 instr_retired,E,W=48 cpu_util_total_accum_us,E,W=64,R=S'
   for w in scalar 128b_packed 256b_packed 512b_packed; do
-    hw="$hw fp_arith_inst_retired_${w}_double,E,W=48"
+    hw="$hw fp_arith_inst_retired_${w}_double,E,W=48$g"
   done
   for w in scalar 128b_packed 256b_packed 512b_packed; do
-    hw="$hw fp_arith_inst_retired_${w}_single,E,W=48"
+    hw="$hw fp_arith_inst_retired_${w}_single,E,W=48$g"
   done
-  # cpu_counter_mode (FAKE_CPU_MODE, default full): reduced leaves the per-width keys DISABLED (-12).
   hw="$hw fp_ops_retired,E,W=64,U=FLOP"
-  banner="\$cpu_counter_mode ${FAKE_CPU_MODE:-full} auto"
+  banner="\$cpu_counter_mode ${FAKE_CPU_MODE:-full} auto rotated $groups"
   mem='!intel_x86_uncore_imc_spr dram_cas_reads,E,W=48 dram_cas_writes,E,W=48 hbm_cas_reads,E,W=48 hbm_cas_writes,E,W=48'
   rapl='!intel_x86_rapl pkg_energy,E,W=32,U=mJ pp0_energy,E,W=32,U=mJ pp1_energy,E,W=32,U=mJ dram_energy,E,W=32,U=mJ' ;;
 amd)
@@ -130,10 +133,16 @@ while :; do
       intel)
         if [ "${FAKE_NO_PMU:-0}" = 1 ]; then
           echo "host_cpu_hw $c @fast -2 -2 -2 -2 -2 -2 -2 -2 -2 -2 -2"
-        elif [ "${FAKE_CPU_MODE:-full}" = reduced ]; then
-          echo "host_cpu_hw $c @fast $ins $ins -12 -12 -12 -12 -12 -12 -12 -12 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
         else
-          echo "host_cpu_hw $c @fast $ins $ins $f2 0 $fd 0 0 0 $fs $f5 $((f2 + 4 * fd + 8 * fs + 16 * f5))"
+          # reduced: lane i counts on the collects where ts % 3 == i % 3, else prints -14.
+          lanes="" i=0
+          for v in "$f2" 0 "$fd" 0 0 0 "$fs" "$f5"; do
+            if [ "${FAKE_CPU_MODE:-full}" = reduced ] && [ $((ts % 3)) -ne $((i % 3)) ]; then
+              v=-14
+            fi
+            lanes="$lanes $v" i=$((i + 1))
+          done
+          echo "host_cpu_hw $c @fast $ins $ins$lanes $((f2 + 4 * fd + 8 * fs + 16 * f5))"
         fi ;;
       amd) echo "host_cpu_hw $c @fast $ins $((fd * 6 + fs * 6)) $((fd * 6))" ;;
       grace) echo "host_cpu_hw $c @fast $ins $fd $fs 0" ;;
@@ -175,6 +184,7 @@ if [ "$kernel" = write ] && [ "${FAKE_NO_WRITE:-0}" = 1 ]; then
   exit 2
 fi
 mode=$kernel; [ "$kernel" = gemm ] && mode=$prec
+[ "${FAKE_SHORT:-0}" = 1 ] && secs=1
 echo $$ >"$T/load.pid"
 before=$(cat "$T/truth/$mode")
 echo "$mode" >"$T/mode"
@@ -269,12 +279,22 @@ assert checks["golden"]["status"] == "SKIP", checks["golden"]
 PY
 rm -f "${json}"
 
-# --- Intel cpu_counter_mode reduced: per-width keys DISABLED, the FLOPs come from fp_ops_retired ---
+# --- Intel cpu_counter_mode reduced: per-width keys self-rotated in 3 groups (-14 two collects in
+# three). The GEMM windows are sized from G and the measured interval (1 s here; rotation error
+# 0.25 keeps the loads at 8 s), each end takes a rotated-out lane from the next collects, and the
+# lane sum is judged against the always-on fp_ops_retired. A load cut short skips the lanes. ---
 stop_writer
 FAKE_CPU_MODE=reduced start_writer intel
-accuracy intel-reduced
+CANARY_ROTATION_ERROR=0.25 accuracy intel-reduced
 for c in flops_dp flops_sp; do want "${c}" PASS; done
 grep -q 'fp_ops_retired weighted total' "${RES}" || fail "intel-reduced: FLOPs not from the total: $(cat "${RES}")"
+grep -q 'lane sum [0-9.e+]* / total, ratio 1.0000' "${RES}" || fail "intel-reduced: lanes not judged: $(cat "${RES}")"
+grep -q 'keys rotate in 3 groups, sample interval 1 s: 8 s load' <<<"${out}" ||
+  fail "intel-reduced: window not sized: ${out}"
+CANARY_ROTATION_ERROR=0.25 FAKE_SHORT=1 accuracy intel-reduced-short
+want flops_dp PASS
+grep -q 'lane sum not checked: host_cpu_hw fp_arith_inst_retired_[a-z0-9_]* is self-rotated (G=3 at 1 s per collect): the load ran' \
+  "${RES}" || fail "intel-reduced-short: short load judged the lanes: $(cat "${RES}")"
 
 # --- Intel FAIL: memory 2.5x low, FLOPs 0.8, instructions 0.83, energy 0.91 ---
 stop_writer

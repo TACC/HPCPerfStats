@@ -103,6 +103,15 @@ extern long sentinel_samples_c(
   int64_t *out_status,
   int64_t *out_code
 );
+extern long bridge_rows_c(
+  long n,
+  const int64_t *chain,
+  int64_t *code,
+  const double *vals,
+  uint8_t *valid,
+  double *eff,
+  uint8_t *out_bridged
+);
 extern long fill_interior_gaps_c(
   long n,
   double *means,
@@ -545,6 +554,44 @@ sentinel_samples_py(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+bridge_rows_py(PyObject *self, PyObject *args)
+{
+  PyObject *o_chain, *o_code, *o_vals, *o_valid, *o_eff, *o_bridged;
+  Py_ssize_t n;
+  if (!PyArg_ParseTuple(
+        args,
+        "nOOOOOO:bridge_rows",
+        &n,
+        &o_chain,
+        &o_code,
+        &o_vals,
+        &o_valid,
+        &o_eff,
+        &o_bridged
+      )) {
+    return NULL;
+  }
+  if (n < 0) {
+    PyErr_SetString(PyExc_ValueError, "n must be >= 0");
+    return NULL;
+  }
+  views vs = {.n = 0};
+  const int64_t *chain = take_buffer(&vs, o_chain, 0, n * 8, "chain");
+  int64_t *code = take_buffer(&vs, o_code, 1, n * 8, "code");
+  const double *vals = take_buffer(&vs, o_vals, 0, n * 8, "vals");
+  uint8_t *valid = take_buffer(&vs, o_valid, 1, n, "valid");
+  double *eff = take_buffer(&vs, o_eff, 1, n * 8, "eff");
+  uint8_t *bridged = take_buffer(&vs, o_bridged, 1, n, "out_bridged");
+  if (PyErr_Occurred()) {
+    release_views(&vs);
+    return NULL;
+  }
+  long rc = bridge_rows_c((long)n, chain, code, vals, valid, eff, bridged);
+  release_views(&vs);
+  return PyLong_FromLong(rc);
+}
+
+static PyObject *
 fill_interior_gaps_py(PyObject *self, PyObject *args)
 {
   PyObject *o_means, *o_gaps, *o_pos;
@@ -702,6 +749,13 @@ static PyMethodDef metrics_methods[] = {
     "sentinel_samples(n, keys, valid, bridged, gap_row, code, eff, scratch, "
     "out_first, out_sum, out_status, out_code) -> sample count (scratch as "
     "group_reduce)",
+  },
+  {
+    "bridge_rows",
+    bridge_rows_py,
+    METH_VARARGS,
+    "bridge_rows(n, chain, code, vals, valid, eff, out_bridged) -> bridged "
+    "row count (code, valid, eff updated in place)",
   },
   {
     "sentinel_fold",

@@ -62,6 +62,7 @@ def test_feed_lines_full_gpu_keep_dev_and_j_stamp() -> None:
     _w,
     _m,
     _u,
+    _rg,
     _pj,
     _ph,
     _pp,

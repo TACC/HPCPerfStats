@@ -102,6 +102,16 @@ err:
   return rc;
 }
 
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g)
+{
+  int i = schema_ref(sc, key);
+
+  if (i < 0)
+    return -1;
+  sc->sc_ent[i]->se_rotated_g = g > 1 ? g : 0;
+  return 0;
+}
+
 void schema_destroy(struct schema *sc)
 {
   size_t i;

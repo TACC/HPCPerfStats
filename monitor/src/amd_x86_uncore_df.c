@@ -28,6 +28,27 @@ static int events_per_cpu(const struct x86_uncore_profile *p)
   return n;
 }
 
+/* Rotation groups of the profile's classes that do not fit n_counters (the largest G), or -1 when
+ * one cannot be split. */
+static int profile_groups(const struct x86_uncore_profile *p)
+{
+  int group_of[X86_UNCORE_MAX_CLASS_EVENTS];
+  int ci, g = 1;
+
+  for (ci = 0; ci < p->n_classes; ci++) {
+    int cg;
+
+    if (p->classes[ci].n_events <= p->n_counters)
+      continue;
+    cg = x86_uncore_perf_class_groups(&p->classes[ci], p->n_counters, group_of);
+    if (cg < 1)
+      return -1;
+    if (cg > g)
+      g = cg;
+  }
+  return g;
+}
+
 /* "<v>" or "unknown" (-1) into @p buf. */
 static const char *ms_text(char *buf, size_t cap, long v)
 {
@@ -44,14 +65,14 @@ int amd_uncore_fit(struct stats_type *type, struct x86_uncore_perf *u, int cpu_m
 {
   const enum cpu_counter_mode mode = cpu_counter_mode;
   struct perf_mux m = {-1, -1};
-  char pmu_dir[512], mux[96] = "", iv[24], dv[24];
+  char pmu_dir[512], mux[96] = "", iv[24], dv[24], verdict[24];
   const struct x86_uncore_class *cls;
-  int events, fits, open, fell_back = 0;
+  int events, fits, open, groups = 1, fell_back = 0;
 
   if (type == NULL || u == NULL || profile == NULL)
     return -1;
   u->profile = profile;
-  u->disabled = 0;
+  u->rotate = 0;
   u->fit_note[0] = '\0';
   if (!cpu_matches)
     return x86_uncore_perf_begin(type, u, 0);
@@ -62,25 +83,28 @@ int amd_uncore_fit(struct stats_type *type, struct x86_uncore_perf *u, int cpu_m
   cls = u->profile->classes;
   events = events_per_cpu(u->profile);
   fits = events <= u->profile->n_counters;
-  if (!fits && mode == CPU_COUNTER_MODE_AUTO) {
+  /* reduced rotates whatever the interval; full and auto open whole at a raised one. */
+  if (!fits && mode != CPU_COUNTER_MODE_REDUCED) {
     snprintf(pmu_dir, sizeof(pmu_dir), "%s/amd_df", u->devices_dir);
     m = perf_read_mux(pmu_dir, u->tick_ns);
     if (m.interval_ms < 0 || m.default_ms < 0)
-      monitor_log_warn("%s: cannot read %s/perf_event_mux_interval_ms or the timer tick; auto "
-                       "treats it as the default\n",
+      monitor_log_warn("%s: cannot read %s/perf_event_mux_interval_ms or the timer tick; treated "
+                       "as the default\n",
                        type->st_name, pmu_dir);
     snprintf(mux, sizeof(mux), ", amd_df interval %s ms, default %s ms",
              ms_text(iv, sizeof(iv), m.interval_ms), ms_text(dv, sizeof(dv), m.default_ms));
   }
-  open = fits || mode == CPU_COUNTER_MODE_FULL ||
-         (mode == CPU_COUNTER_MODE_AUTO &&
-          cpu_counter_mode_auto_resolve(m.interval_ms, m.default_ms) == CPU_COUNTER_MODE_FULL);
-  u->disabled = !open;
+  open = !fits && mode != CPU_COUNTER_MODE_REDUCED &&
+         cpu_counter_mode_auto_resolve(m.interval_ms, m.default_ms) == CPU_COUNTER_MODE_FULL;
+  u->rotate = !fits && !open && (groups = profile_groups(u->profile)) > 1;
+  if (u->rotate)
+    snprintf(verdict, sizeof(verdict), "rotated %d", groups);
+  else
+    snprintf(verdict, sizeof(verdict), "%s", fits ? "fits" : "opened");
   snprintf(u->fit_note, sizeof(u->fit_note), "%s%s %d events per CPU, %d counters%s%s%s: %s%s",
            cls->pmu, cls->indexed ? "<N>" : "", events, u->profile->n_counters,
            fits ? "" : ", mode ", fits ? "" : cpu_counter_mode_name(mode), mux,
-           fell_back ? "fallback (no amd_umc PMU), " : "",
-           fits ? "fits" : (open ? "opened" : "disabled"));
+           fell_back ? "fallback (no amd_umc PMU), " : "", verdict);
   return x86_uncore_perf_begin(type, u, 1);
 }
 

@@ -33,9 +33,22 @@ series, and folds the job value with the sentinel rules:
   mean of the hosts that did collect, because their value would stand for
   the job. PMU_CONTENDED (-13) is not DISABLED: it is a transient gap
   sample like any other non-bridgeable code.
+* **Rotated out.** ROTATED_OUT (-14) is a transient, bridgeable code: a key
+  the monitor self-rotates in perf groups is -14 on most samples, each
+  bridged to its chain's next valid rate, so a rotated host runs this module
+  (sample states, bridged quality counts) instead of the legacy path. A -14
+  run ingest did not bridge (past ``G - 1``, across a job edge) leaves the
+  next row's rate NULL and both samples are gaps. On summed device rows
+  (AMD DF channels) ingest stores the sum over the devices read and a -14
+  partial-device run; a sample whose unreadable devices are all -14 and
+  are exactly the devices the next sample read with a non-NULL ``arc``
+  (bridge intact, :func:`_rotated_out_rates`) is valid and unscaled at its
+  own ``arc`` plus the next one, never counted toward
+  ``partial_device_max_frac``. Other -14 samples (bridge broken, last
+  sample of the series) keep the partial-device rule.
 
-The row reductions (per-sample states, the per-host bucket fold and the
-interior fill) run in the baked Codon kernels when ``codon_metrics
+The row reductions (bridge chains, per-sample states, the per-host bucket
+fold and the interior fill) run in the baked Codon kernels when ``codon_metrics
 status=enabled``; the ``_np_*`` functions here are their NumPy twins (host
 ``.venv`` and parity tests, ``.claude/rules/codon-python-parity-contract.md``).
 
@@ -77,6 +90,7 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.lib.monitor_sentinel import (
   DISABLED_CODE,
   PMU_CONTENDED_CODE,
+  ROTATED_OUT_CODE,
   lookup,
 )
 
@@ -668,6 +682,51 @@ def _run_unreadable(
   return unread, total, per
 
 
+def _rotated_out_rates(
+  t_us: np.ndarray, arc: np.ndarray, unread: np.ndarray, total: np.ndarray
+) -> np.ndarray:
+  """
+  Rate of each sample of one collapsed series with its rotated-out devices.
+
+  Ingest stores a rotated sample's collapsed ``arc`` as the sum over the
+  devices it read; a ROTATED_OUT (-14) device's counts arrive, wall-scaled
+  by the monitor, in its next reading, whose bridged rate spans the -14
+  sample. When the devices read at the next sample are exactly the ones
+  unreadable now (``total - unread[k + 1] == unread[k]``: the two rotation
+  groups of ``G = 2`` swap) and that sample's ``arc`` is non-NULL, ingest
+  bridged them (no ``G - 1`` cap break, job id change or restart, each of
+  which leaves the next reading's delta and rate NULL), and the sample's
+  full rate is its own ``arc`` plus the next one. Any other sample (no
+  next sample, or a next row at the same time) gets NaN and keeps the
+  partial-device rule.
+
+  Args:
+    t_us (np.ndarray): Row times, ascending.
+    arc (np.ndarray): Valid ``arc`` per row, time-ascending, NaN when not
+      valid.
+    unread (np.ndarray): Unreadable devices per row (``_run_unreadable``).
+    total (np.ndarray): Total devices per row.
+
+  Returns:
+    np.ndarray: Rate per row, NaN where the bridge is not known intact.
+
+  Examples:
+    >>> _rotated_out_rates(
+    ...   np.array([0, 10, 20, 30]),
+    ...   np.array([30.0, 10.0, 20.0, 10.0]),
+    ...   np.array([0, 4, 4, 4]),
+    ...   np.array([0, 8, 8, 8]),
+    ... ).tolist()
+    [nan, 30.0, 30.0, nan]
+  """
+  rate = np.full(arc.shape[0], np.nan)
+  rate[:-1] = arc[:-1] + arc[1:]
+  rate[:-1][
+    (total[:-1] - unread[1:] != unread[:-1]) | (t_us[1:] == t_us[:-1])
+  ] = np.nan
+  return rate
+
+
 def _job_dev(run: SentinelRun) -> str:
   """
   The ``j:<jid>`` stamp a shared-node run belongs to, or ``''`` for a run
@@ -856,7 +915,9 @@ def sentinel_samples(
   negative; a sentinel row is bridged when its code is bridgeable and the
   next row of its chain is a valid row with a finite ``arc`` (ingest spanned
   the gap), whose rate it takes. Partial-device runs scale or gap the
-  collapsed rows they cover.
+  collapsed rows they cover, except an ``arc`` row whose unreadable devices
+  are all ROTATED_OUT with an intact bridge, which takes the full rate of
+  :func:`_rotated_out_rates` unscaled.
 
   Args:
     index (Any): ``FrameIndex`` of the job.
@@ -948,6 +1009,7 @@ def sentinel_samples(
   if partial:
     t = f.time_us[rows].astype(np.int64)
     row_dev = np.abs(f.dev_id[rows].astype(np.int64))
+    rot_limit = np.inf if limit is None else float(limit)
     for h_name, dev, ev in {(r.host, _job_dev(r), r.event) for r in partial}:
       series = np.flatnonzero(
         (f.host_id[rows] == host_names.index(h_name))
@@ -956,15 +1018,28 @@ def sentinel_samples(
         )
         & ((row_dev == f.devs.index(dev)) if dev else True)
       )
-      sel = series[code[series] == 0]
+      series = series[np.argsort(t[series], kind="stable")]
       hr = [
         r
         for r in partial
         if (r.host, _job_dev(r), r.event) == (h_name, dev, ev)
       ]
-      unread, total, per = _run_unreadable(hr, t[sel])
-      for k, i in enumerate(sel.tolist()):
-        if unread[k] == 0 or total[k] <= unread[k]:
+      unread, total, per = _run_unreadable(hr, t[series])
+      rot_rate = (
+        _rotated_out_rates(
+          t[series],
+          np.where(valid[series], vals[series], np.nan),
+          unread,
+          total,
+        )
+        if col == "arc"
+        else np.full(series.shape[0], np.nan)
+      )
+      for k, i in enumerate(series.tolist()):
+        if code[i] != 0 or unread[k] == 0 or total[k] <= unread[k]:
+          continue
+        if per[k].keys() == {ROTATED_OUT_CODE} and rot_rate[k] < rot_limit:
+          eff[i] = rot_rate[k]
           continue
         if unread[k] > cfg.partial_device_max_frac * total[k]:
           valid[i] = False
@@ -1014,6 +1089,8 @@ def _bridge_rows(
   ``eff``. Otherwise the next row, when it is not a sentinel, lost its
   interval with the gap and becomes a gap row too: ``code`` takes the
   breaking code and ``valid`` turns False there (both updated in place).
+  Runs ``codon_bridge.bridge_rows`` when the Codon kernels are loaded, else
+  the NumPy twin :func:`_np_bridge_rows`.
 
   Args:
     f (Any): ``JobFrame`` the rows index.
@@ -1051,32 +1128,77 @@ def _bridge_rows(
     ... )
     ([True, False], [3.0, 0.0])
   """
-  n = rows.shape[0]
-  bridged = np.zeros(n, dtype=bool)
   chain = (
     (f.series_id[rows].astype(np.int64) << 40)
     | (f.host_id[rows].astype(np.int64) << 20)
     | (f.dev_id[rows].astype(np.int64) & 0xFFFFF)
   )
+  bridge = (
+    _np_bridge_rows
+    if codon_bridge.kernels() is None
+    else codon_bridge.bridge_rows
+  )
+  return bridge(chain, code, vals, valid, eff)
+
+
+def _np_bridge_rows(
+  chain: np.ndarray,
+  code: np.ndarray,
+  vals: np.ndarray,
+  valid: np.ndarray,
+  eff: np.ndarray,
+) -> np.ndarray:
+  """
+  NumPy twin of the Codon ``bridge_rows_c`` kernel.
+
+  Rows are sorted by ``(chain, time)``. Each sentinel row looks at the next
+  row with ``code == 0``; when that row is in the same ``chain``, a
+  bridgeable code (``monitor_sentinel.lookup(c).bridge``) takes its
+  ``vals`` into ``eff`` if it is valid, and otherwise the row turns into a
+  gap: ``code`` takes the breaking code of the last such sentinel row and
+  ``valid`` turns False there.
+
+  Args:
+    chain (np.ndarray): int64 counter-chain key per row.
+    code (np.ndarray): int64 sentinel code per row (updated in place).
+    vals (np.ndarray): ``arc`` per row.
+    valid (np.ndarray): Row is a measured value (updated in place).
+    eff (np.ndarray): Effective value per row (updated in place).
+
+  Returns:
+    np.ndarray: True where a sentinel row is bridged.
+
+  Examples:
+    >>> code, valid = np.array([-5, 0]), np.array([False, True])
+    >>> eff = np.zeros(2)
+    >>> (
+    ...   _np_bridge_rows(
+    ...     np.zeros(2, np.int64), code, np.array([0.0, 3.0]), valid, eff
+    ...   ).tolist(),
+    ...   code.tolist(),
+    ...   valid.tolist(),
+    ... )
+    ([False, False], [-5, -5], [False, False])
+  """
+  n = code.shape[0]
+  bridged = np.zeros(n, dtype=bool)
   nxt = np.where(code == 0, np.arange(n), n)
   nxt = np.minimum.accumulate(nxt[::-1])[::-1]
-  broken: dict[int, int] = {}
-  for i in np.flatnonzero(code != 0).tolist():
-    j = int(nxt[i])
-    if j >= n or chain[j] != chain[i]:
-      continue
-    if valid[j] and lookup(int(code[i])).bridge:
-      bridged[i] = True
-      eff[i] = vals[j]
-    elif code[j] == 0:
-      # After a chain break the next row's interval is lost with the gap
-      # (ingest leaves its rate NULL), so it is a gap sample too: no
-      # partial sum there, and a code this consumer does not know never
-      # bridges even if a rate is present.
-      broken[j] = int(code[i])
-  for j, c in broken.items():
-    code[j] = c
-    valid[j] = False
+  sent = np.flatnonzero(code != 0)
+  j = np.minimum(nxt[sent], n - 1)
+  same = (nxt[sent] < n) & (chain[j] == chain[sent])
+  bridge_codes = [c for c in np.unique(code[sent]).tolist() if lookup(c).bridge]
+  take = same & valid[j] & np.isin(code[sent], bridge_codes)
+  bridged[sent[take]] = True
+  eff[sent[take]] = vals[j[take]]
+  # After a chain break the next row's interval is lost with the gap
+  # (ingest leaves its rate NULL), so it is a gap sample too: no partial sum
+  # there, and a code this consumer does not know never bridges even if a
+  # rate is present. The last sentinel row before it names the code.
+  brk = same & ~take
+  last = np.unique(j[brk][::-1], return_index=True)
+  code[last[0]] = code[sent[brk]][::-1][last[1]]
+  valid[last[0]] = False
   return bridged
 
 

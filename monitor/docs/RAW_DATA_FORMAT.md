@@ -53,9 +53,9 @@ $hpcperfstats 3.1                                             <- header: daemon 
 $hostname c401-001.example.org                                <- header: node name
 $uname Linux x86_64 5.14.0-570.el9.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Jan 7 00:00:00 UTC 2026
 $uptime 86400                                                 <- header: seconds since boot
-$build x86_64-ver3.1-hw-ib-nvgpu-lustre-beegfs-x86perf-sent3-slowtier1
-$sentinels 3                                                  <- header: sentinel catalog v3
-$cpu_counter_mode reduced auto                                <- header: core event set
+$build x86_64-ver3.1-hw-ib-nvgpu-lustre-beegfs-x86perf-sent4-slowtier1
+$sentinels 4                                                  <- header: sentinel catalog v4
+$cpu_counter_mode reduced auto rotated 1                      <- header: core event set
 !host_cpu user,E,U=cs nice,E,U=cs system,E,U=cs idle,E,U=cs iowait,E,U=cs irq,E,U=cs softirq,E,U=cs
 !host_mem mem_total,U=KB mem_free,U=KB mem_used,U=KB dirty,U=KB,R=S
 !intel_x86_rapl pkg_energy,E,W=32,U=mJ
@@ -118,7 +118,7 @@ The `$` lines, in the order emitted:
 | `$uptime <seconds>` | Seconds since the node booted, when the header was written. |
 | `$build <slug>` | What this daemon binary was built with, as `-`-separated tokens: architecture, `ver<version>`, then features such as `debug` (DEBUG build), `hw` (hardware counters), `ib`/`ibdyn` (InfiniBand MAD), `opa`/`opadyn`, `nvgpu`, `amdgpu`, `intelgpu`, `lustre`, `beegfs`, the CPU counter backend (`x86perf` or `arm`; archives from 3.0 builds say `likwid`), `sent<N>` (sentinel support) and `slowtier0`/`slowtier1` (two-tier build default). Absent in files from builds older than the slug. |
 | `$sentinels <version>` | The daemon replaces unreadable values with sentinel codes from catalog version `<version>` (see [Sentinels](#sentinels-values-the-monitor-could-not-read)). Always present; absent only in archives from before sentinels ([legacy formats](reference/legacy-formats.md#value-sentinels)), where no value is ever negative. |
-| `$cpu_counter_mode <effective> <requested>` | Which core PMU events `host_cpu_hw` opened (x86 and Grace). `<requested>` is the `cpu_counter_mode` conf value (`auto`, `reduced` or `full`); `<effective>` is what the core reader resolved (`reduced` or `full`), or `n/a` when none did (`host_cpu_hw` disabled, no core PMU). In `reduced` the keys the mode leaves out (FP64 / FP32 split, Intel vector widths, Grace FP16 / INT8 / INT16) print `-12` (`DISABLED`), and on a CPU whose counters another program takes the FLOP keys print `-13` (`PMU_CONTENDED`). Older banner values: [legacy formats](reference/legacy-formats.md#cpu-counter-mode-banner). Absent in older archives. |
+| `$cpu_counter_mode <effective> <requested> rotated <G>` | Which core PMU events `host_cpu_hw` opened (x86 and Grace). `<requested>` is the `cpu_counter_mode` conf value (`auto`, `reduced` or `full`); `<effective>` is what the core reader resolved (`reduced` or `full`), or `n/a` when none did (`host_cpu_hw` disabled, no core PMU). `<G>` is the number of perf groups the daemon rotates the core events through, one group per collect (`1`: nothing rotates); a header is written again when `G` changes. A two-field banner (`<effective> <requested>`) reads as `rotated 1`. Every core event opens in every mode; the mode decides which events stay always on and which events `fp_ops_retired` (Grace `arm_est_flops`) sums. A key in a rotated group prints `-14` (`ROTATED_OUT`) on the collects its group does not count, and in `reduced`, on a CPU whose counters another program takes, the FLOP-total keys print `-13` (`PMU_CONTENDED`). Older banner values: [legacy formats](reference/legacy-formats.md#cpu-counter-mode-banner). Absent in older archives. |
 
 Readers should keep any other `$` line they do not recognize instead of failing on it.
 
@@ -140,6 +140,7 @@ appear in a row. Options:
 | `U=<unit>` | Unit of the value. A leading number is a multiplier: `U=512B` means "multiply by 512 to get bytes", `U=4B` "multiply by 4 to get bytes". Units in use: `B`, `4B`, `512B`, `KB`, `kB`, `MB` (bytes and multiples; `KB` and `kB` are both 1024 bytes), `B/s`, `FLOP`, `FLOP/s`, `W` (watts), `C` (degrees Celsius), `mJ` (millijoules), `cs` (centiseconds, 1/100 s), `ms`, `us`, `ns`. No `U=` means a plain count or a dimensionless number. |
 | `W=<bits>` | Counter width: the counter returns to 0 after `2^bits - 1`. Absent means 64 bits. Common values: 32 (RAPL energy, InfiniBand error counters, which saturate instead of wrapping), 48 (CPU and memory-controller PMU counters). |
 | `R=S` | Slow-tier key: present only in `@full` rows when two-tier collection is on (see [Fast and full samples](#fast-and-full-samples-two-tier-collection)). |
+| `G=<n>` | Self-rotated key: its perf group counts one collect in `n`, and the other collects print `-14` (`ROTATED_OUT`). The daemon adds it at run time to the keys of a rotated group (core and AMD uncore types); a key without `G=` is not rotated (`n` 1). |
 
 Option letters are case-insensitive (`host_block` declares some counters with a lowercase `e`;
 the daemon prints whatever the source declares). Unknown options must be ignored.
@@ -242,8 +243,9 @@ Catalog (`monitor/src/stats_sentinel.h`, append-only):
 | `-9` | `BACKOFF` | The source is paused after repeated failures. | bridgeable |
 | `-10` | `NOT_BUILT` | This daemon binary was built without support for the key. | breaks |
 | `-11` | `COUNTER_RESET` | The counter re-seeded; the activity of that interval is lost. | breaks |
-| `-12` | `DISABLED` | The node's configuration leaves the key out (for example `cpu_counter_mode reduced`); static for the run, not a failure. Catalog version 2. | breaks |
-| `-13` | `PMU_CONTENDED` | Another program takes the core PMU counters on this CPU, so the value would be a multiplexed estimate: the reduced FLOP keys (`fp_ops_retired`, `arm_est_flops`) withhold it while the contention lasts. Transient; a missing interval, not configuration. Catalog version 3. | breaks |
+| `-12` | `DISABLED` | The node's configuration left the key out. Current daemons never print it: every event opens and a set that does not fit is self-rotated (`-14`); it decodes older archives ([legacy formats](reference/legacy-formats.md#disabled-and-the-precision-keys)). Catalog version 2. | breaks |
+| `-13` | `PMU_CONTENDED` | Another program takes the core PMU counters on this CPU, so the value would be a multiplexed estimate: in `reduced` the FLOP-total keys withhold it while the contention lasts (`fp_ops_retired` and, on Intel, the two per-width keys it sums, `fp_arith_inst_retired_128b_packed_double` and `fp_arith_inst_retired_512b_packed_single`; Grace `arm_est_flops`). Transient; a missing interval, not configuration. Catalog version 3. | breaks |
+| `-14` | `ROTATED_OUT` | The key's perf group was not counting this collect: the daemon rotates event sets that do not fit the PMU counters itself, one group per collect (schema option `G=<n>`). The group's next value is scaled over the wall time since its previous one, so it covers the gap. Configuration, not a failure. Catalog version 4. | bridgeable |
 
 "Bridgeable" means the underlying counter kept running while the daemon could not read it, so
 the next good reading can be subtracted from the last good one (the delta then covers the whole
@@ -258,18 +260,30 @@ How the daemon fills these codes:
 
 - `$sentinels <catalog version>` follows `$build` in the header (always), and the capability
   slug in `$build` carries `sent<N>`. `$cpu_counter_mode` follows `$sentinels`.
-- `DISABLED` (`-12`) is a configuration choice, so the release journal's hourly `sentinels:`
-  line does not count it. On `host_cpu_hw` it marks the keys `cpu_counter_mode` leaves out. On
-  an AMD uncore type (`amd_x86_uncore_df_*`) whose event set does not fit its PMU counters
-  (Milan, or Genoa / Turin without `amd_umc` PMUs) it marks every key of every row, the
-  `pmu_*_time` keys included, while the set is not opened; a type is never partly `DISABLED`:
+- `ROTATED_OUT` (`-14`) appears only on keys whose schema entry carries `G=<n>`, at most
+  `n - 1` collects in a row. The release journal's hourly `sentinels:` line counts neither it nor
+  `DISABLED`. The next value of the key spans the gap (bridgeable). On an AMD uncore type
+  (`amd_x86_uncore_df_*`) whose event set does not fit its PMU counters (Milan, or Genoa / Turin
+  without `amd_umc` PMUs) a rotated-out row prints `-14` on every key, the `pmu_*_time` keys
+  included:
 
   ```text
-  amd_x86_uncore_df_milan chan0 @full -12 -12 -12 -12 -12
+  amd_x86_uncore_df_milan chan0 @full -14 -14 -14 -14 -14
   ```
-- `PMU_CONTENDED` (`-13`) appears only under effective `cpu_counter_mode reduced`, only on
-  `fp_ops_retired` (x86) and `arm_est_flops` (Grace), one CPU row at a time. A FLOP event that
-  failed for another reason in the same interval wins: its code is printed instead.
+- A composite key whose members sit in different groups (Zen5 `amd_fp_dp_ops`, Grace
+  `arm_est_flops` and `fp_ops_retired` when their members rotate apart) prints the sum of its
+  members' last measured values on every collect once each member has measured; until then it
+  prints `-14`.
+- In effective `reduced`, when another program takes core counters, the daemon may re-plan the
+  core groups for the counters left beside it, and plan them again when the holder is gone. A
+  re-plan forces a header block, so `$cpu_counter_mode ... rotated <G>` and the `G=<n>` schema
+  options can change in the middle of a file, after a `$` header. The collect right after a
+  re-plan prints `-3` (`READ_FAILED`) on that core reader's event keys; their next value spans the
+  gap. `full` never re-plans for a holder.
+- `PMU_CONTENDED` (`-13`) appears only under effective `cpu_counter_mode reduced`, only on the
+  FLOP-total keys (`fp_ops_retired` and the Intel per-width keys of its members on x86,
+  `arm_est_flops` on Grace), one CPU row at a time. A FLOP event that failed for another reason
+  in the same interval wins: its code is printed instead.
   The software lifetime keeps the scaled estimate while gated, so the first value after a `-13`
   is not a delta from the last value before it; the code breaks the chain.
 - Each collect cycle first marks every key of the phase `NOT_UPDATED`; the stored reading
@@ -391,6 +405,7 @@ h = first.header
 print(h.program, h.version, h.hostname, h.machine, h.build_features)
 print("sentinels on:", h.sentinels_version is not None)
 print("cpu counter mode:", h.cpu_counter_mode, "requested", h.cpu_counter_mode_requested)
+print("core perf groups rotated:", h.cpu_counter_rotated)
 for entry in h.schemas["host_mem"].entries:
     kind = "counter" if entry.is_event else "gauge"
     print(entry.key, kind, entry.unit, "x%d" % entry.multiplier, "slow" if entry.slow else "fast")

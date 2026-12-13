@@ -42,6 +42,11 @@ Attributes:
   _CARRY_RESTART_KEEP: Header-sample times kept per host in the carry.
   _CARRY_HEADER_PENDING_KEY: Reserved carry key prefix (+ host) set by
     ``note_monitor_header`` until the host's next sample header.
+  _CARRY_JID_KEY: Reserved carry key prefix (+ host) holding ``[hash]`` of
+    the job id of the host's last sample header (``_jid_hash``).
+  _CARRY_JOBCHG_KEY: Reserved carry key prefix (+ host) holding the times of
+    the sample headers whose job id differs from the previous header's.
+  _ROTATED_OUT: ``ROTATED_OUT`` (-14) as float64: a rotated-out perf group.
   _SENTINEL_BRIDGEABLE_CODES: Catalog codes a counter delta may bridge.
   _SENTINEL_KEY_COLS: Collapsed-key columns used to match pre-collapse
     sentinel rows to their collapsed row.
@@ -786,6 +791,9 @@ _CARRY_BUILD_KEY = "\0build\0"
 _CARRY_RESTART_KEY = "\0restart\0"
 _CARRY_RESTART_KEEP = 8
 _CARRY_HEADER_PENDING_KEY = "\0header\0"
+_CARRY_JID_KEY = "\0jid\0"
+_CARRY_JOBCHG_KEY = "\0jobchg\0"
+_ROTATED_OUT = float(monitor_sentinel.ROTATED_OUT_CODE)
 _SENTINEL_BRIDGEABLE_CODES = np.array(
   sorted(c for c, e in monitor_sentinel.CATALOG.items() if e.bridge),
   dtype=np.float64,
@@ -837,6 +845,7 @@ _STATS_COL_NAMES = (
   "wid",
   "mult",
   "unit",
+  "rot_g",
 )
 
 
@@ -891,18 +900,70 @@ def _compile_schema_token(token: str) -> tuple[str, int, float, str]:
   return eve_parts[0], width, mult, unit
 
 
+def _schema_token_rotation_groups(token: str) -> int:
+  """
+  Rotation group count ``G`` from a schema token's ``G=<n>`` option.
+
+  The monitor writes ``G=<n>`` on every key it self-rotates in perf groups;
+  such a key prints ``ROTATED_OUT`` (-14) on at most ``G - 1`` collects in a
+  row. A key without the option (or a malformed value) gives 0, so no -14
+  run of it may bridge.
+
+  Args:
+    token (str): Schema entry such as ``fp_ops,E,W=48,G=3``.
+
+  Returns:
+    int: ``G``, or 0 when the token has no valid ``G=`` option.
+
+  Examples:
+    >>> _schema_token_rotation_groups("x,E,W=48,G=3")
+    3
+    >>> _schema_token_rotation_groups("x,E,W=48")
+    0
+  """
+  for ele in token.split(",")[1:]:
+    if ele.startswith("G=") and ele[2:].isdigit():
+      return int(ele[2:])
+  return 0
+
+
+def _jid_hash(jid: str) -> float:
+  """
+  32-bit FNV-1a hash of a sample-header job id, as a float.
+
+  The counter carry holds floats only (the Codon C API carries float lists),
+  so the last job id per host is kept as this hash; the Codon twin
+  ``_jid_hash`` computes the same value from the UTF-8 bytes.
+
+  Args:
+    jid (str): Job id token of a sample header (``-`` when idle).
+
+  Returns:
+    float: Hash in ``[0, 2**32)``.
+
+  Examples:
+    >>> _jid_hash("-") == _jid_hash("-") != _jid_hash("1234")
+    True
+  """
+  h = 2166136261
+  for b in jid.encode("utf-8"):
+    h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+  return float(h)
+
+
 def _empty_compiled_schema() -> dict[str, list]:
   """
   Return empty parallel arrays for a compiled ``!`` schema.
 
   Returns:
-    dict[str, list]: ``events`` / ``wids`` / ``mults`` / ``units`` lists.
+    dict[str, list]: ``events`` / ``wids`` / ``mults`` / ``units`` /
+    ``rot_gs`` lists.
 
   Examples:
     >>> _empty_compiled_schema()["events"]
     []
   """
-  return {"events": [], "wids": [], "mults": [], "units": []}
+  return {"events": [], "wids": [], "mults": [], "units": [], "rot_gs": []}
 
 
 def _compile_schema_tokens(
@@ -916,7 +977,8 @@ def _compile_schema_tokens(
 
   Returns:
     dict[str, list]: SoA with ``events``, ``wids``, ``mults``, ``units``
-      aligned with ``tokens`` (no per-line ``zip(*compiled)`` at emit).
+      and ``rot_gs`` (rotation group count, 0 when absent) aligned with
+      ``tokens`` (no per-line ``zip(*compiled)`` at emit).
 
   Examples:
     >>> _compile_schema_tokens(["user,W=48", "sys"])["events"]
@@ -931,6 +993,7 @@ def _compile_schema_tokens(
     out["wids"].append(wid)
     out["mults"].append(mult)
     out["units"].append(unit)
+    out["rot_gs"].append(_schema_token_rotation_groups(token))
   return out
 
 
@@ -1055,6 +1118,7 @@ def _append_compiled_stats_columns(
     ...     "wids": [48],
     ...     "mults": [1],
     ...     "units": ["#"],
+    ...     "rot_gs": [0],
     ...   },
     ...   vals=["10"],
     ... )
@@ -1086,6 +1150,7 @@ def _append_compiled_stats_columns(
   cols["wid"].extend(compiled["wids"])
   cols["mult"].extend(compiled["mults"])
   cols["unit"].extend(compiled["units"])
+  cols["rot_g"].extend(compiled["rot_gs"])
   cols["value"].extend(values)
 
 
@@ -2445,6 +2510,45 @@ class IncrementalStatsParser:
     times.append(t)
     del times[:-_CARRY_RESTART_KEEP]
 
+  def _record_job_id(self, host: str, jid: str, when: str) -> None:
+    """
+    Track job id changes between consecutive sample headers of ``host``.
+
+    The last job id (``_jid_hash``) lives under ``_CARRY_JID_KEY + host``; a
+    header whose id differs from it appends its time to
+    ``_CARRY_JOBCHG_KEY + host`` (last ``_CARRY_RESTART_KEEP`` kept), which
+    ``_sentinel_deltas`` reads to break a ``ROTATED_OUT`` bridge across a
+    job edge. The first header of a host records no change.
+
+    Args:
+      host (str): Host token of the sample header.
+      jid (str): Job id token of the sample header.
+      when (str): Time token of the sample header.
+
+    Returns:
+      None
+
+    Examples:
+      >>> p = IncrementalStatsParser(0)
+      >>> p._record_job_id("h", "1", "100")
+      >>> p._record_job_id("h", "2", "110")
+      >>> p.header_raw[_CARRY_JOBCHG_KEY + "h"]
+      [110.0]
+    """
+    try:
+      t = float(when)
+    except ValueError:
+      return
+    jid_key = _CARRY_JID_KEY + host
+    h = _jid_hash(jid)
+    prev = self.header_raw.get(jid_key)
+    self.header_raw[jid_key] = [h]
+    if prev is None or prev[0] == h:
+      return
+    times = self.header_raw.setdefault(_CARRY_JOBCHG_KEY + host, [])
+    times.append(t)
+    del times[:-_CARRY_RESTART_KEEP]
+
   @property
   def proc_stats(self) -> list[dict[str, Any]]:
     """
@@ -2924,6 +3028,7 @@ class IncrementalStatsParser:
         _CARRY_HEADER_PENDING_KEY + parsed[2] in self.header_raw
       ):
         self._record_header_sample(parsed[2], parsed[0])
+      self._record_job_id(parsed[2], parsed[1], parsed[0])
       self._below_gate = i < self.start_idx
       if self._below_gate:
         # Resume prefix: the sample opens nothing; marks waiting on it were
@@ -3364,6 +3469,56 @@ def _restart_between(
   return any(t0 < h <= t1 for h in raw.get(_CARRY_RESTART_KEY + str(host), ()))
 
 
+def _events_between(
+  raw: dict[Any, Any],
+  prefix: str,
+  hosts: np.ndarray,
+  t0: np.ndarray,
+  t1: np.ndarray,
+) -> np.ndarray:
+  """
+  Per row, whether a per-host carry time list holds a time in ``(t0, t1]``.
+
+  Vectorized form of ``_restart_between`` for any reserved per-host time
+  list (``_CARRY_RESTART_KEY`` header samples, ``_CARRY_JOBCHG_KEY`` job id
+  changes): one ``searchsorted`` pair per distinct host.
+
+  Args:
+    raw (dict[Any, Any]): Carry dict holding the reserved time lists.
+    prefix (str): Reserved key prefix (the host name follows it).
+    hosts (np.ndarray): Host per row.
+    t0 (np.ndarray): Gap start (exclusive) per row.
+    t1 (np.ndarray): Gap end (inclusive) per row.
+
+  Returns:
+    np.ndarray: bool per row.
+
+  Examples:
+    >>> raw = {_CARRY_RESTART_KEY + "h": [15.0]}
+    >>> _events_between(
+    ...   raw,
+    ...   _CARRY_RESTART_KEY,
+    ...   np.array(["h", "h"], dtype=object),
+    ...   np.array([10.0, 15.0]),
+    ...   np.array([20.0, 20.0]),
+    ... ).tolist()
+    [True, False]
+  """
+  out = np.zeros(len(hosts), dtype=bool)
+  if not len(hosts):
+    return out
+  for host in pd.unique(hosts):
+    events = raw.get(prefix + str(host))
+    if not events:
+      continue
+    ev = np.sort(np.asarray(events, dtype=np.float64))
+    sel = hosts == host
+    out[sel] = np.searchsorted(ev, t1[sel], side="right") > np.searchsorted(
+      ev, t0[sel], side="right"
+    )
+  return out
+
+
 def _sentinel_deltas(
   stats_df: Any,
   gid: np.ndarray,
@@ -3376,13 +3531,20 @@ def _sentinel_deltas(
   Rows are in ``(group, time)`` order. Each valid row diffs against the last
   valid row of its group (within this flush, else ``carry.raw``). A gap of
   sentinel rows bridges only when it holds at most
-  ``ingest_sentinel_bridge_max_missed_samples`` rows, none chain-breaking,
-  and no ``$`` header sample; otherwise the delta is NaN. Sentinel rows get
-  NaN. The carry is updated here with the last valid value per group plus
-  the trailing sentinel count and chain-break flag.
+  ``ingest_sentinel_bridge_max_missed_samples`` rows other than
+  ``ROTATED_OUT`` (-14), none chain-breaking, and no ``$`` header sample;
+  otherwise the delta is NaN. ``ROTATED_OUT`` rows do not count against that
+  limit, but a run of more than ``G - 1`` of them (``G`` from the row's
+  ``rot_g`` schema option, 0 when the column or option is absent) breaks the
+  chain, and so does a job id change of the host inside a gap that holds a
+  ``ROTATED_OUT`` row. Sentinel rows get NaN. The carry is updated here with
+  the last valid value per group plus the trailing non-rotated sentinel
+  count and chain-break flag; a trailing gap with a ``ROTATED_OUT`` row adds
+  its current run length and a ``1.0`` gap flag (an 8-tuple).
 
   Args:
-    stats_df (Any): Frame in delta order (``value``/``time``/``wid``/``mult``).
+    stats_df (Any): Frame in delta order (``value``/``time``/``wid``/``mult``,
+      optional ``rot_g``).
     gid (np.ndarray): Group id per row (equal ids are one counter).
     sent (np.ndarray): True where ``value`` is a sentinel.
     carry (Any | None): ``DeltaCarryState`` or None.
@@ -3424,7 +3586,45 @@ def _sentinel_deltas(
   prev = np.full(n, -1, dtype=np.int64)
   prev[1:] = last_valid[:-1]
   prev[prev < start] = -1
+  rot = sent & (values == _ROTATED_OUT)
+  # cum_x[k] = x rows in [0, k).
+  cum_other = np.zeros(n + 1, dtype=np.int64)
+  np.cumsum(sent & ~rot, out=cum_other[1:])
+  cum_rot = np.zeros(n + 1, dtype=np.int64)
+  np.cumsum(rot, out=cum_rot[1:])
+
+  keys = None
+  if carry is not None:
+    keys = list(
+      zip(
+        *(stats_df[col].tolist() for col in _COUNTER_GROUP_COLS),
+        strict=True,
+      )
+    )
+  carried_at: dict[int, Any] = {}
+  if raw and keys is not None:
+    for i in np.flatnonzero(is_first).tolist():
+      carried = raw.get(keys[i])
+      if carried is not None and np.isfinite(carried[0]):
+        carried_at[i] = carried
+
+  # 1-based position of each -14 row in its run; a run that starts at the
+  # group's first row continues the carried run.
+  run_anchor = np.maximum(
+    np.maximum.accumulate(np.where(~rot, idx, -1)), start - 1
+  )
+  run_pos = (idx - run_anchor).astype(np.float64)
+  for i, carried in carried_at.items():
+    if len(carried) > 7:
+      lead = rot & (start == i) & (run_anchor == i - 1)
+      run_pos[lead] += carried[6]
+  rot_g = (
+    stats_df["rot_g"].to_numpy(dtype=np.float64, copy=False)
+    if "rot_g" in stats_df.columns
+    else np.zeros(n, dtype=np.float64)
+  )
   breaks = _sentinel_chain_breaks(stats_df, values, sent, raw)
+  breaks |= rot & (run_pos > rot_g - 1.0)
   # cum_breaks[k] = chain-breaking rows in [0, k).
   cum_breaks = np.zeros(n + 1, dtype=np.int64)
   np.cumsum(breaks, out=cum_breaks[1:])
@@ -3436,75 +3636,98 @@ def _sentinel_deltas(
   p = prev[rows]
   gap = rows - p - 1
   ok = (gap == 0) | (
-    (gap <= max_missed) & (cum_breaks[rows] == cum_breaks[p + 1])
+    (cum_other[rows] - cum_other[p + 1] <= max_missed)
+    & (cum_breaks[rows] == cum_breaks[p + 1])
   )
-  for k in np.flatnonzero(ok & (gap > 0)):
-    i = rows[k]
-    if _restart_between(raw, hosts[i], times[p[k]], times[i]):
-      ok[k] = False
+  bridged = ok & (gap > 0)
+  ok[bridged] &= ~_events_between(
+    raw,
+    _CARRY_RESTART_KEY,
+    hosts[rows[bridged]],
+    times[p[bridged]],
+    times[rows[bridged]],
+  )
+  rot_gap = ok & (cum_rot[rows] > cum_rot[p + 1])
+  ok[rot_gap] &= ~_events_between(
+    raw,
+    _CARRY_JOBCHG_KEY,
+    hosts[rows[rot_gap]],
+    times[p[rot_gap]],
+    times[rows[rot_gap]],
+  )
   delta[rows[ok]] = values[rows[ok]] - values[p[ok]]
   bridged = ok & (gap > 0)
   bridge_dt[rows[bridged]] = times[rows[bridged]] - times[p[bridged]]
 
-  keys = None
-  if carry is not None:
-    keys = list(
-      zip(
-        *(stats_df[col].tolist() for col in _COUNTER_GROUP_COLS),
-        strict=True,
-      )
+  for i in np.flatnonzero(~sent & (prev < 0)).tolist():
+    carried = carried_at.get(int(start[i]))
+    if carried is None:
+      continue
+    s0 = int(start[i])
+    missed = (carried[4] if len(carried) > 4 else 0.0) + (
+      cum_other[i] - cum_other[s0]
     )
-  if raw:
-    for i in np.flatnonzero(~sent & (prev < 0)):
-      carried = raw.get(keys[i]) if keys is not None else None
-      if carried is None or not np.isfinite(carried[0]):
-        continue
-      lead = int(i - start[i])
-      missed = (carried[4] if len(carried) > 4 else 0.0) + lead
-      broken = (carried[5] if len(carried) > 5 else 0.0) > 0 or (
-        cum_breaks[i] != cum_breaks[start[i]]
+    rot_in_gap = (len(carried) > 7 and carried[7] > 0) or (
+      cum_rot[i] > cum_rot[s0]
+    )
+    broken = (carried[5] if len(carried) > 5 else 0.0) > 0 or (
+      cum_breaks[i] != cum_breaks[s0]
+    )
+    in_gap = missed > 0 or rot_in_gap
+    if in_gap and (
+      missed > max_missed
+      or broken
+      or _restart_between(raw, hosts[i], carried[3], times[i])
+      or (
+        rot_in_gap
+        and any(
+          carried[3] < h <= times[i]
+          for h in raw.get(_CARRY_JOBCHG_KEY + str(hosts[i]), ())
+        )
       )
-      if missed > 0 and (
-        missed > max_missed
-        or broken
-        or _restart_between(raw, hosts[i], carried[3], times[i])
-      ):
-        continue
-      delta[i] = values[i] - carried[0]
-      if missed > 0:
-        bridge_dt[i] = times[i] - carried[3]
+    ):
+      continue
+    delta[i] = values[i] - carried[0]
+    if in_gap:
+      bridge_dt[i] = times[i] - carried[3]
 
   if carry is not None:
     wids = stats_df["wid"].to_numpy(dtype=np.float64, copy=False)
     mults = stats_df["mult"].to_numpy(dtype=np.float64, copy=False)
-    for last in np.flatnonzero(is_last):
+    for last in np.flatnonzero(is_last).tolist():
       lv = int(last_valid[last])
-      seen = int(last - start[last] + 1)
-      if lv >= start[last]:
-        trail = int(last - lv)
-        raw[keys[last]] = (
+      s0 = int(start[last])
+      run = float(run_pos[last]) if rot[last] else 0.0
+      if lv >= s0:
+        entry = (
           float(values[lv]),
           int(wids[last]),
           float(mults[last]),
           float(times[lv]),
-          float(trail),
+          float(cum_other[last + 1] - cum_other[lv + 1]),
           float(cum_breaks[last + 1] != cum_breaks[lv + 1]),
         )
-        continue
-      carried = raw.get(keys[last])
-      if carried is None or not np.isfinite(carried[0]):
-        continue
-      raw[keys[last]] = (
-        carried[0],
-        carried[1],
-        carried[2],
-        carried[3],
-        (carried[4] if len(carried) > 4 else 0.0) + seen,
-        float(
-          (carried[5] if len(carried) > 5 else 0.0) > 0
-          or cum_breaks[last + 1] != cum_breaks[start[last]]
-        ),
-      )
+        rot_trail = cum_rot[last + 1] > cum_rot[lv + 1]
+      else:
+        carried = carried_at.get(s0)
+        if carried is None:
+          continue
+        entry = (
+          carried[0],
+          carried[1],
+          carried[2],
+          carried[3],
+          (carried[4] if len(carried) > 4 else 0.0)
+          + float(cum_other[last + 1] - cum_other[s0]),
+          float(
+            (carried[5] if len(carried) > 5 else 0.0) > 0
+            or cum_breaks[last + 1] != cum_breaks[s0]
+          ),
+        )
+        rot_trail = (len(carried) > 7 and carried[7] > 0) or (
+          cum_rot[last + 1] > cum_rot[s0]
+        )
+      raw[keys[last]] = (*entry, run, 1.0) if rot_trail else entry
   return delta, bridge_dt
 
 
@@ -3640,7 +3863,8 @@ def _apply_counter_deltas(stats_df: Any, carry: Any | None = None) -> Any:
   # A carried gap (the previous flush ended on sentinels) needs the sentinel
   # rules even when this flush has none.
   gap_pending = any(
-    c is not None and len(c) > 4 and c[4] > 0 for c in carried_first
+    c is not None and ((len(c) > 4 and c[4] > 0) or (len(c) > 7 and c[7] > 0))
+    for c in carried_first
   )
   bridge_dt = None
   if sent.any() or gap_pending:
@@ -3710,7 +3934,7 @@ def _apply_counter_deltas(stats_df: Any, carry: Any | None = None) -> Any:
         )
       )
 
-  stats_df.drop(columns=["wid", "mult"], inplace=True)
+  stats_df.drop(columns=["wid", "mult", "rot_g"], inplace=True, errors="ignore")
   return stats_df
 
 

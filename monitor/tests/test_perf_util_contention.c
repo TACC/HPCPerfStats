@@ -1,7 +1,9 @@
 /* perf_util_contention: the per-CPU warn and gate machines (window, threshold, hold, seeding),
  * the node ENTER / LEAVE result, and the logging limit (one WARN and one INFO per hour, kept
  * across a re-begin, suppressed enters counted). Driven by a fake monotonic clock; the log calls
- * are recorded here, and the holder scan reads a fake /proc tree. */
+ * are recorded here, and the holder scan reads a fake /proc tree. Also the solo share of the set
+ * counting now, the outside-holder budget formula and its shrink / stay / restore decisions on a
+ * fake reader re-plan. Each named case prints one "PASS <case>" line. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -97,6 +99,7 @@ static int feed(struct pmu_contention *pc, int cpu, double ratio_gp, double rati
   s.flop_enabled = 1000;
   s.flop_running = (unsigned long long)(ratio_flop * 1000.0 * SOLO + 0.5);
   s.solo_share = SOLO;
+  s.slots = 8;
   return pmu_contention_feed(pc, cpu, &s);
 }
 
@@ -191,8 +194,8 @@ static void test_hold(void)
 static void test_unmeasured_collects_skipped(void)
 {
   struct pmu_contention *pc;
-  struct pmu_contention_sample zero = {0, 0, 0, 0, SOLO};
-  struct pmu_contention_sample nosolo = {1000, 10, 1000, 10, 0.0};
+  struct pmu_contention_sample zero = {0, 0, 0, 0, SOLO, 0};
+  struct pmu_contention_sample nosolo = {1000, 10, 1000, 10, 0.0, 0};
   struct pmu_contention_node n;
 
   fresh();
@@ -262,6 +265,7 @@ static void test_uneven_self_rotation_shares(void)
   s.flop_enabled = 2000; /* the two 66% events */
   s.flop_running = 2 * 660;
   s.solo_share = SOLO;
+  s.slots = 8;
   for (i = 0; i < 20; i++)
     assert(pmu_contention_feed(pc, 0, &s) == 0);
   assert(!pmu_contention_cpu_warned(pc, 0));
@@ -429,6 +433,263 @@ static void test_limit_survives_rebegin(void)
   pmu_contention_free(pc);
 }
 
+/* Fake reader re-plan: records the budgets asked for and answers g_replan_rc. */
+#define MAX_REPLANS 8
+static unsigned int g_replans[MAX_REPLANS];
+static int g_n_replans;
+static int g_replan_rc;
+
+static int fake_replan(unsigned int counters)
+{
+  if (g_n_replans < MAX_REPLANS)
+    g_replans[g_n_replans] = counters;
+  g_n_replans++;
+  return g_replan_rc;
+}
+
+/* A reader with the holder budget on @p free_counters counters (window 1, hold 60 s), holder scan
+ * on @p proc_root. */
+static struct pmu_contention *make_budget(int gate, unsigned int free_counters, int keep_plan,
+                                          const char *proc_root)
+{
+  struct pmu_contention_cfg cfg;
+
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.window = 1;
+  cfg.threshold = 0.9;
+  cfg.hold_s = 60.0;
+  cfg.gate = gate;
+  cfg.mode_note = "cpu_counter_mode full: counters left as they are";
+  cfg.clock_ns = fake_clock;
+  cfg.proc_root = proc_root;
+  cfg.free_counters = free_counters;
+  cfg.keep_plan = keep_plan;
+  cfg.replan = fake_replan;
+  g_n_replans = 0;
+  g_replan_rc = 1;
+  return pmu_contention_new(1, &cfg);
+}
+
+/* Feeds CPU 0 one collect of @p slots general slots (1000 ns enabled each) running @p running of
+ * their enabled time at solo share @p solo, then the node tick. */
+static enum pmu_contention_change collect_slots(struct pmu_contention *pc, unsigned int slots,
+                                                double running, double solo)
+{
+  struct pmu_contention_sample s;
+
+  s.gp_enabled = 1000ULL * slots;
+  s.gp_running = (unsigned long long)(running * 1000.0 * slots + 0.5);
+  s.flop_enabled = s.gp_enabled;
+  s.flop_running = s.gp_running;
+  s.solo_share = solo;
+  s.slots = slots;
+  pmu_contention_feed(pc, 0, &s);
+  return pmu_contention_tick(pc, "test_perf");
+}
+
+/* Self-rotation alone: the active set changes every collect (6 always-on slots plus a group of 2,
+ * 2 or 1 on 8 counters, solo share 1) and every counting slot runs its whole enabled time; a set
+ * opened whole on the kernel's multiplexing (9 slots on 8) runs 8/9 of it, its own solo share.
+ * Neither ever WARNs, gates or re-plans. */
+static void test_rotation_alone_no_warn_no_gate(void)
+{
+  static const unsigned int groups[] = {2, 2, 1};
+  struct pmu_contention *pc;
+  int i;
+
+  fresh();
+  pc = make_budget(1, 8, 0, g_proc);
+  for (i = 0; i < 30; i++) {
+    unsigned int slots = 6 + groups[i % 3];
+
+    assert(collect_slots(pc, slots, 1.0, pmu_contention_solo_share(slots, 8)) ==
+           PMU_CONTENTION_NONE);
+    assert(!pmu_contention_cpu_warned(pc, 0) && !pmu_contention_cpu_gated(pc, 0));
+  }
+  pmu_contention_free(pc);
+  pc = make_budget(1, 8, 1, g_proc);
+  for (i = 0; i < 30; i++)
+    assert(collect_slots(pc, 9, 8.0 / 9.0, pmu_contention_solo_share(9, 8)) == PMU_CONTENTION_NONE);
+  assert(!pmu_contention_cpu_warned(pc, 0) && !pmu_contention_cpu_gated(pc, 0));
+  assert(g_warns == 0 && g_n_replans == 0);
+  pmu_contention_free(pc);
+  printf("PASS rotation_alone_no_warn_no_gate\n");
+}
+
+/* The solo share is that of the set counting now (always-on plus the active group) against the
+ * free counters: 1 for every self-rotated group, free / slots for a set opened whole, unknown
+ * without a counter count. */
+static void test_solo_share_per_group(void)
+{
+  assert(pmu_contention_solo_share(8, 8) == 1.0);  /* Intel full, watchdog on: cycles + group 0 */
+  assert(pmu_contention_solo_share(2, 8) == 1.0);  /* the same plan's group 1 */
+  assert(pmu_contention_solo_share(0, 8) == 1.0);  /* only fixed-counter events counting */
+  assert(pmu_contention_solo_share(8, 6) == 0.75); /* Grace full, raised interval: 8 on 6 */
+  assert(pmu_contention_solo_share(12, 6) == 0.5);
+  assert(pmu_contention_solo_share(5, 0) == 0.0); /* unknown counters: no baseline */
+  {
+    double s = pmu_contention_solo_share(9, 8);
+
+    assert(s > 0.888 && s < 0.889);
+  }
+  printf("PASS solo_share_per_group\n");
+}
+
+/* Budget = floor(m + free - m / s), at most free; 0 when the holder alone overflows. A share a
+ * few ns short of whole keeps every counter, and the node share sums running and solo-expected
+ * time over every general-slot fd fed (not a mean of per-CPU ratios). */
+static void test_budget_formula_unbiased(void)
+{
+  struct pmu_contention *pc;
+  struct pmu_contention_sample s;
+  struct pmu_contention_node n;
+
+  assert(pmu_contention_budget(8, 8, 1.0) == 8);
+  assert(pmu_contention_budget(8, 8, (1e9 - 1.0) / 1e9) == 8);
+  assert(pmu_contention_budget(8, 8, 2.0 / 3.0) == 4);
+  assert(pmu_contention_budget(4, 8, 0.8) == 7);
+  assert(pmu_contention_budget(8, 8, 0.5) == 0);  /* 8 + 8 - 16 = 0 */
+  assert(pmu_contention_budget(6, 6, 0.22) == 0); /* GB200 nvidia-powerd */
+  assert(pmu_contention_budget(8, 8, 1.25) == 8); /* capped at the free counters */
+  assert(pmu_contention_budget(0, 8, 0.5) == 8);
+  assert(pmu_contention_budget(8, 8, 0.0) == 0 && pmu_contention_budget(8, 0, 0.5) == 0);
+
+  fresh();
+  pc = pmu_contention_new(2, NULL);
+  memset(&s, 0, sizeof(s));
+  s.gp_enabled = 1000;
+  s.gp_running = 500;
+  s.solo_share = 1.0;
+  s.slots = 2;
+  pmu_contention_feed(pc, 0, &s);
+  s.gp_enabled = 3000;
+  s.gp_running = 3000;
+  s.slots = 6;
+  pmu_contention_feed(pc, 1, &s);
+  pmu_contention_node_update(pc, &n);
+  assert(n.share == 0.875 && n.own_slots == 6); /* 3500 / 4000, not (0.5 + 1) / 2 */
+  s.gp_enabled = 1000;
+  s.gp_running = 500;
+  s.solo_share = 0.5; /* relative to solo: the kernel's rotation of the own set is no holder */
+  pmu_contention_feed(pc, 0, &s);
+  pmu_contention_node_update(pc, &n);
+  assert(n.share == 1.0);
+  pmu_contention_node_update(pc, &n); /* nothing fed: 1 */
+  assert(n.share == 1.0 && n.own_slots == 0);
+  pmu_contention_free(pc);
+  printf("PASS budget_formula_unbiased\n");
+}
+
+/* ENTER beside a holder that leaves 4 of 8 counters re-plans once; the budget stays while the
+ * holder scan finds a holder (one scan per hold), and comes back (one INFO) when none is left; a
+ * second ENTER within a hold of the last re-plan is held back. */
+static void test_budget_shrink_stay_restore(void)
+{
+  char proc[512];
+  struct pmu_contention *pc;
+
+  fresh();
+  snprintf(proc, sizeof(proc), "%s", g_proc); /* pid 1 holds perf fds */
+  pc = make_budget(0, 8, 0, proc);
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 1 && g_replans[0] == 4);
+  assert(strstr(g_last_warn,
+                "; 4 of 8 counters left beside the holder: core groups re-planned\n") != NULL);
+  g_now = NS_PER_S;
+  assert(collect_slots(pc, 4, 1.0, 1.0) == PMU_CONTENTION_NONE); /* hold starts */
+  g_now = 62 * NS_PER_S;
+  assert(collect_slots(pc, 4, 1.0, 1.0) == PMU_CONTENTION_LEAVE);
+  assert(g_n_replans == 1); /* the holder is still there */
+  g_now = 100 * NS_PER_S;
+  collect_slots(pc, 4, 1.0, 1.0); /* inside a hold of the last scan: no scan, no re-plan */
+  assert(g_n_replans == 1);
+  /* The holder leaves: the next scan, a hold after the last one, restores the free counters. */
+  fake_sysfs_init(proc, sizeof(proc));
+  g_now = 123 * NS_PER_S;
+  collect_slots(pc, 4, 1.0, 1.0);
+  assert(g_n_replans == 2 && g_replans[1] == 8);
+  assert(strcmp(g_last_info, "test_perf: no other perf_event holder found: 8 counters restored, "
+                             "core groups re-planned\n") == 0);
+  /* The holder is back at once: ENTER again, but within a hold of the restore: held back. */
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 2);
+  fake_sysfs_rm(proc);
+  pmu_contention_free(pc);
+}
+
+/* The WARN tail says why nothing was re-planned: the holder alone overflows the counters (no
+ * re-plan), full keeps its plan beside the holder (data loss, one WARN per hour with the
+ * rest), the partition is unchanged, or no plan fits the budget. */
+static void test_budget_notes(void)
+{
+  struct pmu_contention *pc;
+
+  fresh();
+  pc = make_budget(0, 6, 0, g_proc);
+  assert(collect_slots(pc, 6, 0.22, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 0);
+  assert(strstr(g_last_warn, "; the holder alone overflows the 6 counters: the kernel's rotation "
+                             "is the holder's, groups not re-planned\n") != NULL);
+  pmu_contention_free(pc);
+
+  fresh();
+  pc = make_budget(0, 8, 1, g_proc);
+  assert(collect_slots(pc, 9, 0.5, 8.0 / 9.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 0 && g_warns == 1);
+  assert(strstr(g_last_warn, "the monitor shares counters with it and loses counter time\n") !=
+         NULL);
+  g_now = NS_PER_S;
+  collect_slots(pc, 9, 8.0 / 9.0, 8.0 / 9.0);
+  g_now = 62 * NS_PER_S;
+  assert(collect_slots(pc, 9, 8.0 / 9.0, 8.0 / 9.0) == PMU_CONTENTION_LEAVE);
+  assert(collect_slots(pc, 9, 0.5, 8.0 / 9.0) == PMU_CONTENTION_ENTER);
+  assert(g_warns == 1); /* inside the hour: counted, not logged */
+  assert(monitor_release_fail_count(MONITOR_REL_FAIL_PMU_CONTENTION) == 1);
+  pmu_contention_free(pc);
+
+  /* Full at the default interval: a holder that would leave a budget, or one that alone
+   * overflows the counters, re-plans nothing and gets the data-loss wording. */
+  fresh();
+  pc = make_budget(0, 8, 1, g_proc);
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 0);
+  assert(strstr(g_last_warn,
+                "; cpu_counter_mode full keeps its counter plan beside the holder: "
+                "the monitor shares counters with it and loses counter time\n") != NULL);
+  pmu_contention_free(pc);
+  fresh();
+  pc = make_budget(0, 6, 1, g_proc);
+  assert(collect_slots(pc, 6, 0.22, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 0 && strstr(g_last_warn, "overflows") == NULL);
+  assert(strstr(g_last_warn, "loses counter time\n") != NULL);
+  pmu_contention_free(pc);
+
+  fresh();
+  pc = make_budget(0, 8, 0, g_proc);
+  g_replan_rc = 0;
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(strstr(g_last_warn, "; 4 of 8 counters left beside the holder: groups unchanged\n") !=
+         NULL);
+  pmu_contention_free(pc);
+
+  fresh();
+  pc = make_budget(0, 8, 0, g_proc);
+  g_replan_rc = -1;
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(strstr(g_last_warn, "no perf group plan fits them, groups kept\n") != NULL);
+  /* The failed re-plan kept the budget at 8 and no re-plan clock started: the next episode
+   * re-plans again at once (and nothing is scanned or restored in between). */
+  g_now = NS_PER_S;
+  collect_slots(pc, 8, 1.0, 1.0);
+  g_now = 62 * NS_PER_S;
+  assert(collect_slots(pc, 8, 1.0, 1.0) == PMU_CONTENTION_LEAVE);
+  assert(g_n_replans == 1);
+  g_replan_rc = 1;
+  assert(collect_slots(pc, 8, 0.7, 1.0) == PMU_CONTENTION_ENTER);
+  assert(g_n_replans == 2 && g_replans[1] == 4);
+  pmu_contention_free(pc);
+}
+
 /* Defaults for out-of-range settings, and NULL / bad input. */
 static void test_defaults_and_null(void)
 {
@@ -483,6 +744,11 @@ int main(void)
   test_info_wording_reduced();
   test_hourly_limit();
   test_limit_survives_rebegin();
+  test_rotation_alone_no_warn_no_gate();
+  test_solo_share_per_group();
+  test_budget_formula_unbiased();
+  test_budget_shrink_stay_restore();
+  test_budget_notes();
   test_defaults_and_null();
   fake_sysfs_rm(g_proc);
   printf("test_perf_util_contention passed\n");

@@ -144,6 +144,7 @@ The benchmark-path modules are in [Run sync_timedb benchmarks](../how-to/develop
 
 - `hpcperfstats/site/lib/machine/tests/test_update_metrics.py`: Two-phase listing SQL (`test_jobs_queryset_listing_sql_omits_live_distinct_and_sha256`, `test_jobs_queryset_selects_jobs_dirtied_by_late_host_data`, `test_iter_date_listing_pks_runs_phase_a_then_phase_b`, `test_jobs_queryset_still_lists_artifact_only_via_phase_b`, `test_census_listed_avoids_live_distinct_and_fingerprint_sql`, `test_sliding_supplements_invoke_on_supplements_taken`); the backfill lane `test_backfill_*` (listing SQL, cursor, slot cap + fresh priority, skip/quiescence, failed-final, CLI + census); `test_main_sleep_after_runs_passes_in_process`, `test_main_default_runs_continuous_scheduler`, `test_public_ef_refresher_refreshes_and_records_stats`; one-shot `test_main_jid_*` / `test_parse_jid_cli_arg_forms`
 - `hpcperfstats/analysis/metrics/tests/test_metrics_persist_provenance.py`: Version and coverage stamps, skip recorder, failed-final persist
+- `hpcperfstats/analysis/metrics/tests/test_rotated_out_df_fold.py`: A Milan-like 8-channel DF host rotated in two perf groups goes through CPython ingest, which stores only sums over the channels read (`test_host_data_real_values_only`), and the `avg_mbw` fold, which counts intact-bridge -14 samples as valid and gives the full unrotated bandwidth; with broken bridges the samples stay partial-device gaps
 - `hpcperfstats/analysis/metrics/tests/test_performance_rank_refresher.py`: The update_metrics Performance rank thread: the fill ranks every job newest first through `job_data`-only SQL, the reconcile lap rewrites only drifted rows, a failing jid is bisected out and logged once, the artifact persist refreshes the rank once, and the continuous scheduler starts and stops the thread
 - `test_metrics_sample_persist.py`: `test_mark_jids_metrics_dirty_stamps_never_processed_jobs_outside_window`
 - `hpcperfstats/site/lib/machine/tests/test_migrations.py`: `test_0043_*` migration checks (run through `tests/run_db_pytest_workflow.sh`)
@@ -202,6 +203,7 @@ The columnar parity tests are in [Diagnose update_metrics](../how-to/develop/dia
 - `test_server_timing_middleware.py`, `test_request_id_logging.py`: `Server-Timing` on `/api/` responses; the nginx request id on Django log records, only when well formed
 - `test_session_build_identity.py`: Staff-only `build` (commit, build time, migration head) in `GET /api/session/`
 - `test_admin_monitor_data_quality.py`: Admin Monitor `section=data_quality` (Q1-Q4) statements, bounds and classification with mocked SQL
+- `test_admin_monitor_telemetry_health.py`: Admin Monitor `section=telemetry_health` payload and findings, the scan budget (each statement capped at what is left of it, partial results with `scan_incomplete` when it runs out, the budget below the nginx `proxy_read_timeout`) and the sentinel run shares with mocked SQL
 
 ### Frontend and tools
 
@@ -236,23 +238,24 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_routes.py`: Coverage gate, route snapshot drift, `DEPLOY-IMAGE`, smoke settings
 - `test_site_smoke_page_map.py`: `page_map.json` views equal the SPA routers (`machine-route-params.ts` plus the pub views)
 - `test_site_smoke_frontend_contract.py`: Every selector, `data-*` attribute, h1 and placeholder the harness waits on exists in the SPA
-- `test_site_smoke_policy.py`: Tiers and caps, limiter, retry and `flaky`, budgets (per-section Admin Monitor route budgets, the `hang_timeout_s` read timeout), record-only mode
+- `test_site_smoke_policy.py`: Tiers and caps, limiter, retry and `flaky`, budgets (per-section Admin Monitor route budgets, direct `?section=` answers graded by their section budget, the `hang_timeout_s` read timeout), record-only mode
 - `test_site_smoke_report.py`: Report schema, exit codes with `n/a` and `skipped`, paste blocks, own-host refusal, 0700 report dir
 - `test_site_smoke_redaction.py`: No secret value survives into a written artifact
 - `test_site_smoke_stdin_frames.py`: Stdin frame parsing and the stdout protocol (minted key)
 - `test_site_smoke_preflight.py`: Own host, public path and proxy fallback, OAuth callback, commit
 - `test_site_smoke_auth.py`: Role jars, non-staff mint order, `--remint`, session expiry; holds the `FakeSite` auth emulation the other auth-layer modules use
 - `test_site_smoke_checks_misc.py`: `AUTH-*` checks, anonymous matrix, proxy mapping, profiles
-- `test_site_smoke_api.py`: API role expectations, OpenAPI shapes, edge statuses, `API-POWER-EFFICIENCY-SECTIONS` (every section, shape, route budget)
+- `test_site_smoke_tools.py`: The `tools` part: every `TOOLS-*` check and its failing case, part selection, visible-job picks, the key never in argv, temp cleanup
+- `test_site_smoke_api.py`: API role expectations, OpenAPI shapes, edge statuses, `API-POWER-EFFICIENCY-SECTIONS` (every section, shape, route budget), Admin Monitor `?section=` matrix answers graded by their section budget
 - `test_site_smoke_cache_cross_role.py`: `CACHE-CROSS-ROLE` nonce URL, request order, `Vary` identity detection
 - `test_site_smoke_access_scope.py`: `ACCESS-OBJECT-SCOPE` and `ACCESS-STAFF-403`
 - `test_site_smoke_edge.py`: Header, cookie, TLS, robots and SPA asset predicates, `/healthz` hidden
-- `test_site_smoke_browser.py`: Browser and a11y predicates, plus headless Chromium against fixtures under an enforced CSP
+- `test_site_smoke_browser.py`: Browser and a11y predicates (including `BROWSER-ADMIN-SCAN-INCOMPLETE` for a partial-scan Admin Monitor answer), plus headless Chromium against fixtures under an enforced CSP
 - `test_site_smoke_sampler.py`: Seed determinism, ranges, page picks, empty data
 - `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers, including the `C15` Power Usage day bucket against the database
 - `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
-- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps; the Admin Monitor section bounds in `policy.py` equal the product statement timeouts, and every section maps to the `section` its `AdminMonitor.tsx` panel requests
-- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
+- `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps; the Admin Monitor section bounds in `policy.py` equal the product server bounds (the telemetry-health scan budget, the host-stats and data-quality statement timeouts), and every section maps to the `section` its `AdminMonitor.tsx` panel requests
+- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement and its section budget, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
 - `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, `C15` power day bucket, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
 - `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)
 - `test_run_site_smoke_wrapper.py`: `tests/run_site_smoke.sh` with stubbed podman tools: refusals, flock, image rebuild on label mismatch, secrets on stdin only, minted key 0600, SELinux bind option, log merge, timeout, exit code, the per-run staff key (minted under `--non-interactive`, sent on stdin only, revoked on success, failure, timeout and abnormal exit, non-staff fallback when the mint fails)

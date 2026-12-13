@@ -260,3 +260,28 @@ def test_power_efficiency_no_data_reasons_are_researcher_visible(no_value):
   assert row["no_data_codes"] == {"codes": {}, no_value.name.lower(): True}
   assert researcher_visible(row["no_data_codes"])
   assert not researcher_visible({"codes": {}, "all_hosts_zero": True})
+
+
+def test_rotated_out_reason_is_staff_only_with_its_note():
+  """A metric left without data by ROTATED_OUT (-14) names the rotation for
+  staff; researchers never see the reason (transient, bridged code)."""
+  from hpcperfstats.analysis.metrics.lib import sentinel_reasons as sr
+
+  reason, codes = sr.no_data_reason(
+    schema={"host_cpu_hw": ["fp_ops_retired"]},
+    runs=[
+      sr.SentinelRun("h1", "host_cpu_hw", "", "fp_ops_retired", -14, 0, 1, 2, 2)
+    ],
+    types=["host_cpu_hw"],
+    events=["fp_ops_retired"],
+    n_hosts=2,
+    legacy_reason="legacy",
+    check_schema=True,
+  )
+  assert reason == (
+    "host_cpu_hw: perf group rotated out this collect"
+    f"{sr.ROTATED_OUT_STAFF_NOTE} (1/2 hosts)"
+  )
+  assert codes == {"codes": {"-14": 1}}
+  assert not sr.researcher_visible(codes)
+  assert sr.researcher_reason(reason) == reason

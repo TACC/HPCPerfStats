@@ -56,7 +56,7 @@ codon build -release --mcpu=native --linker-flags "-flto=thin" \
   metrics_kernels.py
 
 for sym in copy_count_rows_c copy_decode_c group_reduce_c residual_collapse_c \
-  grid_mean_c join_sorted_c sentinel_samples_c sentinel_fold_c \
+  grid_mean_c join_sorted_c sentinel_samples_c bridge_rows_c sentinel_fold_c \
   fill_interior_gaps_c bitwise_or_reduce_c; do
   if ! nm -D "${KERNEL}" | awk '{print $3}' | grep -qx "${sym}"; then
     echo "missing_export ${sym}" >&2
@@ -242,6 +242,19 @@ g = m.sentinel_samples(
 assert g == 2 and sfirst[:2].tolist() == [0, 2], (g, sfirst)
 assert sst[:2].tolist() == [2, 1] and scode[:2].tolist() == [-3, -1], (sst, scode)
 assert ssum[:2].tolist() == [2.0, 4.0], ssum
+
+# bridge_rows: row 0 (-1) bridges to row 1; row 2 (-5) breaks row 3.
+bcode = np.array([-1, 0, -5, 0], np.int64)
+bvalid = np.array([0, 1, 0, 1], np.uint8)
+beff = np.array([0.0, 7.0, 0.0, 9.0])
+bout = np.empty(4, np.uint8)
+g = m.bridge_rows(
+  4, np.zeros(4, np.int64), bcode, np.array([np.nan, 7.0, np.nan, 9.0]),
+  bvalid, beff, bout,
+)
+assert g == 1 and bout.tolist() == [1, 0, 0, 0], (g, bout)
+assert beff[0] == 7.0 and bcode.tolist() == [-1, 0, -5, -5], (beff, bcode)
+assert bvalid.tolist() == [0, 1, 0, 0], bvalid
 
 # sentinel_fold: one host, buckets 0 (dropped) and 1.
 hi = np.empty(7 * 2, np.int64)

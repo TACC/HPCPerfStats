@@ -79,12 +79,12 @@ class RowValidateTests(unittest.TestCase):
         self.assertIn("neither unsigned nor a catalog sentinel", str(ctx.exception))
 
     def test_token_is_value_accepts_catalog_sentinels_only(self) -> None:
-        for n in range(1, 14):
+        for n in range(1, 15):
             self.assertTrue(token_is_value(f"-{n}"), n)
             self.assertEqual(token_sentinel_code(f"-{n}"), n)
         self.assertTrue(token_is_value("0"))
         self.assertTrue(token_is_value("18446744073709551615"))
-        for bad in ("-99", "-14", "-0", "-03", "-", "", "+3", "-3x", "3.0"):
+        for bad in ("-99", "-15", "-0", "-03", "-", "", "+3", "-3x", "3.0"):
             self.assertFalse(token_is_value(bad), bad)
         self.assertIsNone(token_sentinel_code("7"))
 
@@ -128,7 +128,7 @@ class SentinelCatalogTests(unittest.TestCase):
 
         from lib.sentinel_catalog import BRIDGEABLE_CODES
 
-        self.assertEqual(BRIDGEABLE_CODES, frozenset({1, 3, 7, 8, 9}))
+        self.assertEqual(BRIDGEABLE_CODES, frozenset({1, 3, 7, 8, 9, 14}))
         consumer = MONITOR.parent / "hpcperfstats" / "lib" / "monitor_sentinel.py"
         if not consumer.is_file():
             self.skipTest("consumer catalog not in this checkout")
@@ -2115,7 +2115,7 @@ class SentinelManifestLayerTests(unittest.TestCase):
 
         types = ["host_cpu_hw", "intel_x86_uncore_imc_skx"]
         allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent1", types)
-        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2])
+        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2, 14])
         self.assertIn(10, allowed["intel_x86_uncore_imc_skx"]["*"])
         allowed, _ = allowed_sentinels("aarch64-ver3.1-hw-arm-sent1", types)
         self.assertIn(10, allowed["host_cpu_hw"]["*"])
@@ -2736,18 +2736,17 @@ class X86DirectPerfValidationTests(unittest.TestCase):
                                                     strict=True)
         self.assertEqual(errors, ["WARN live_spot host_cpu_hw/0 mperf=5 on an AMD CPU (no such event)"])
 
-    # cpu_counter_mode (banner `$cpu_counter_mode <effective> <requested>`): a key the mode
-    # leaves out is DISABLED (-12); DISABLED anywhere else is a defect. PMU_CONTENDED (-13) is
-    # legal only on the FLOP total of a reduced host (fp_ops_retired, Grace arm_est_flops).
+    # cpu_counter_mode (banner `$cpu_counter_mode <effective> <requested> rotated <G>`): every
+    # core event opens in every mode, so DISABLED (-12) is never legal; a self-rotated key
+    # (schema option G=<n>) reads ROTATED_OUT (-14) on at most G-1 consecutive collects; and
+    # PMU_CONTENDED (-13) is legal only on the FLOP-total keys of a reduced host.
     DIS = "-12"
     CON = "-13"
+    ROT = "-14"
     INTEL_FP = tuple(f"fp_arith_inst_retired_{w}_{p}" for p in ("double", "single")
                      for w in ("scalar", "128b_packed", "256b_packed", "512b_packed"))
-    GRACE_REDUCED_OFF = ("arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec", "arm_int8_ops",
-                         "arm_int16_ops")
-
-    def _intel_reduced(self, **over) -> dict:
-        return self._intel(**{**{k: self.DIS for k in self.INTEL_FP}, **over})
+    GRACE_ROTATED = ("arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec", "arm_int8_ops",
+                     "arm_int16_ops")
 
     def _mode(self, mode, vendor, vals: dict) -> list[str]:
         from lib.papi_shm_validate import check_cpu_counter_mode_keys
@@ -2761,25 +2760,44 @@ class X86DirectPerfValidationTests(unittest.TestCase):
         return [schema_key_name(k) for k in _x86_hw_schema()] + [
             "arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec"]
 
-    def _grace(self, mode, reduced: bool = True, **over) -> list[str]:
+    def _grace(self, mode, **over) -> list[str]:
         from lib.papi_shm_validate import check_cpu_counter_mode_keys
 
         vals = {"instr_retired": 7000, "aperf": 9000, "mperf": 9000, "cpu_clock_est_cycles": 9000,
                 "arm_est_flops": 64, "fp_ops_retired": self.NP}
-        vals.update({k: (self.DIS if reduced else 5) for k in self.GRACE_REDUCED_OFF})
+        vals.update({k: 5 for k in self.GRACE_ROTATED})
         vals.update(over)
         names = self._grace_names()
         return check_cpu_counter_mode_keys(mode, None, [str(vals.get(n, self.NP)) for n in names],
                                            names, dev="0")
 
-    def test_banner_mode_parse(self) -> None:
-        from lib.sentinel_catalog import cpu_counter_mode_banner
+    def _layer(self, mode_line: str, *rows: str, schema: dict | None = None, live: str = ""):
+        """check_sentinel_banner over one full sample of host_cpu_hw (or the given) rows."""
+        from lib.sentinel_validate import check_sentinel_banner
 
-        body = "$build x\n$sentinels 3\n$cpu_counter_mode reduced auto\n$hostname h\n!t a\n"
+        body = "1000.0 - h\n" + "".join(f"{r}\n" for r in rows)
+        return check_sentinel_banner(f"$sentinels 4\n{mode_line}$hostname h\n{live}",
+                                     {"full": (body, False, None)},
+                                     schema or {"host_cpu_hw": _x86_hw_schema()})
+
+    def _cpu_row(self, vals: dict) -> str:
+        return "host_cpu_hw 0 " + " ".join(self._row(**vals))
+
+    def test_banner_mode_parse(self) -> None:
+        from lib.sentinel_catalog import cpu_counter_mode_banner, cpu_counter_rotated_banner
+
+        body = "$build x\n$sentinels 4\n$cpu_counter_mode reduced auto rotated 3\n$hostname h\n!t a\n"
         self.assertEqual(cpu_counter_mode_banner(body), ("reduced", "auto"))
-        self.assertEqual(cpu_counter_mode_banner("$cpu_counter_mode n/a full\n"), ("n/a", "full"))
-        for bad in (None, "", "$sentinels 3\n", "$cpu_counter_mode reduced\n",
-                    "$cpu_counter_mode a b c\n"):
+        self.assertEqual(cpu_counter_rotated_banner(body), 3)
+        self.assertEqual(cpu_counter_mode_banner("$cpu_counter_mode n/a full rotated 1\n"),
+                         ("n/a", "full"))
+        # A daemon without self-rotation prints two fields: G reads as 1.
+        self.assertEqual(cpu_counter_mode_banner("$cpu_counter_mode reduced auto\n"),
+                         ("reduced", "auto"))
+        self.assertEqual(cpu_counter_rotated_banner("$cpu_counter_mode reduced auto\n"), 1)
+        for bad in (None, "", "$sentinels 4\n", "$cpu_counter_mode reduced\n",
+                    "$cpu_counter_mode a b c\n", "$cpu_counter_mode a b rotated x\n",
+                    "$cpu_counter_mode a b turned 2\n"):
             self.assertIsNone(cpu_counter_mode_banner(bad), bad)
 
     def test_legacy_fit_banner_reads_as_reduced(self) -> None:
@@ -2788,170 +2806,202 @@ class X86DirectPerfValidationTests(unittest.TestCase):
 
         legacy = "$sentinels 2\n$cpu_counter_mode fit fit\n$hostname h\n"  # legacy-fit
         self.assertEqual(cpu_counter_mode_banner(legacy), ("reduced", "reduced"))
-        body = f"1000.0 - h\nhost_cpu_hw 0 @full {' '.join(self._row(**self._intel_reduced()))}\n"
+        body = f"1000.0 - h\nhost_cpu_hw 0 @full {' '.join(self._row(**self._intel(fp_ops_retired=self.CON)))}\n"
         notes, _, errors, _ = check_sentinel_banner(
             legacy, {"full": (body, True, "@full")}, {"host_cpu_hw": _x86_hw_schema()})
         self.assertEqual(errors, [])
         self.assertIn("PASS cpu_counter_mode reduced (requested reduced) key sets", notes)
 
-    def test_intel_reduced_needs_every_per_width_key_disabled(self) -> None:
-        self.assertEqual(self._mode("reduced", "intel", self._intel_reduced()), [])
-        errs = self._mode("reduced", "intel", self._intel_reduced(fp_arith_inst_retired_scalar_double=5))
-        self.assertEqual(errs, ["host_cpu_hw/0 fp_arith_inst_retired_scalar_double=5 under "
-                                "cpu_counter_mode reduced (a key the mode disables must be DISABLED)"])
-        errs = self._mode("reduced", "intel",
-                          self._intel_reduced(fp_arith_inst_retired_512b_packed_single=self.NP))
-        self.assertEqual(len(errs), 1, errs)
-        # Without a live probe the vendor comes from the row (ref-cycles keys are Intel only).
-        self.assertEqual(len(self._mode("reduced", None, self._intel())), 8)
-
-    def test_disabled_outside_the_mode_set_fails(self) -> None:
-        errs = self._mode("reduced", "intel", self._intel_reduced(fp_ops_retired=self.DIS))
-        self.assertEqual(errs, ["host_cpu_hw/0 fp_ops_retired is DISABLED under cpu_counter_mode "
-                                "reduced (only the keys the mode disables may be)"])
-        errs = self._mode("full", "intel", self._intel(fp_arith_inst_retired_scalar_double=self.DIS))
-        self.assertEqual(errs, ["host_cpu_hw/0 fp_arith_inst_retired_scalar_double is DISABLED under "
-                                "cpu_counter_mode full (only the keys the mode disables may be)"])
-        self.assertEqual(self._mode("full", "intel", self._intel()), [])
-        self.assertEqual(len(self._mode("reduced", "amd", self._amd(amd_fp_dp_ops=self.DIS,
-                                                                     fp_ops_retired=self.DIS))), 1)
-
-    def test_amd_reduced_split_is_disabled_on_zen5_and_absent_before(self) -> None:
-        self.assertEqual(self._mode("reduced", "amd", self._amd(amd_fp_dp_ops=self.DIS)), [])
-        self.assertEqual(self._mode("reduced", "amd", self._amd(amd_fp_dp_ops=self.NP)), [])  # Zen3/4
-        self.assertEqual(len(self._mode("reduced", "amd", self._amd())), 1)  # a split value in reduced
-        self.assertEqual(self._mode("full", "amd", self._amd()), [])
-        self.assertEqual(self._mode("full", "amd", self._amd(amd_fp_dp_ops=self.NP)), [])
-        self.assertEqual(len(self._mode("reduced", None, self._amd())), 1)
-
-    def test_na_or_missing_mode_skips(self) -> None:
-        for mode in (None, "n/a", "bogus"):
-            self.assertEqual(self._mode(mode, "intel", self._intel(fp_ops_retired=self.DIS)), [])
-            self.assertEqual(self._mode(mode, "intel", self._intel(fp_ops_retired=self.CON)), [])
-
-    def test_pmu_contended_only_on_the_reduced_flop_key(self) -> None:
-        self.assertEqual(self._mode("reduced", "intel", self._intel_reduced(fp_ops_retired=self.CON)), [])
-        self.assertEqual(self._mode("reduced", "amd", self._amd(amd_fp_dp_ops=self.DIS,
-                                                                 fp_ops_retired=self.CON)), [])
-        errs = self._mode("reduced", "intel", self._intel_reduced(instr_retired=self.CON))
-        self.assertEqual(errs, ["host_cpu_hw/0 instr_retired is PMU_CONTENDED under cpu_counter_mode "
-                                "reduced (only fp_ops_retired under reduced may be)"])
+    def test_pmu_contended_only_on_the_reduced_flop_keys(self) -> None:
+        """Intel reduced sums umasks 0x04 and 0x80, whose per-width keys are gated with the
+        total; no other key and no key under full may read PMU_CONTENDED."""
+        for key in ("fp_ops_retired", "fp_arith_inst_retired_128b_packed_double",
+                    "fp_arith_inst_retired_512b_packed_single"):
+            self.assertEqual(self._mode("reduced", "intel", self._intel(**{key: self.CON})), [], key)
+        errs = self._mode("reduced", "intel", self._intel(fp_arith_inst_retired_scalar_double=self.CON))
+        self.assertEqual(errs, ["host_cpu_hw/0 fp_arith_inst_retired_scalar_double is PMU_CONTENDED "
+                                "under cpu_counter_mode reduced (only fp_ops_retired/"
+                                "fp_arith_inst_retired_128b_packed_double/"
+                                "fp_arith_inst_retired_512b_packed_single under reduced may be)"])
         errs = self._mode("full", "intel", self._intel(fp_ops_retired=self.CON))
-        self.assertEqual(errs, ["host_cpu_hw/0 fp_ops_retired is PMU_CONTENDED under cpu_counter_mode "
-                                "full (only fp_ops_retired under reduced may be)"])
+        self.assertEqual(len(errs), 1, errs)
+        self.assertTrue(errs[0].startswith("host_cpu_hw/0 fp_ops_retired is PMU_CONTENDED under "
+                                           "cpu_counter_mode full"), errs)
+        self.assertEqual(self._mode("reduced", "amd", self._amd(fp_ops_retired=self.CON)), [])
+        self.assertEqual(self._mode("reduced", "amd", self._amd(amd_fp_dp_ops=self.CON)),
+                         ["host_cpu_hw/0 amd_fp_dp_ops is PMU_CONTENDED under cpu_counter_mode "
+                          "reduced (only fp_ops_retired under reduced may be)"])
         self.assertEqual(self._grace("reduced", arm_est_flops=self.CON), [])
         self.assertEqual(self._grace("reduced", fp_ops_retired=self.CON),
                          ["host_cpu_hw/0 fp_ops_retired is PMU_CONTENDED under cpu_counter_mode "
                           "reduced (only arm_est_flops under reduced may be)"])
-        self.assertEqual(len(self._grace("full", reduced=False, arm_est_flops=self.CON)), 1)
+        self.assertEqual(len(self._grace("full", arm_est_flops=self.CON)), 1)
+        # A row whose vendor keys carry no value allows the FLOP-total keys of both vendors.
+        unknown = {"instr_retired": 7000, "fp_ops_retired": self.CON,
+                   "fp_arith_inst_retired_512b_packed_single": self.CON}
+        self.assertEqual(self._mode("reduced", None, unknown), [])
 
-    def test_grace_reduced_disables_the_five_keys(self) -> None:
-        self.assertEqual(self._grace("reduced"), [])
-        self.assertEqual(self._grace("full", reduced=False), [])
-        errs = self._grace("reduced", arm_int8_ops=5)
-        self.assertEqual(errs, ["host_cpu_hw/0 arm_int8_ops=5 under cpu_counter_mode reduced "
-                                "(a key the mode disables must be DISABLED)"])
-        errs = self._grace("full", reduced=True)
-        self.assertEqual(len(errs), 5, errs)
-        self.assertTrue(all("is DISABLED under cpu_counter_mode full" in e for e in errs), errs)
-        errs = self._grace("reduced", arm_est_flops=self.DIS)
-        self.assertEqual(errs, ["host_cpu_hw/0 arm_est_flops is DISABLED under cpu_counter_mode "
-                                "reduced (only the keys the mode disables may be)"])
+    def test_na_or_missing_mode_skips(self) -> None:
+        for mode in (None, "n/a", "bogus"):
+            self.assertEqual(self._mode(mode, "intel", self._intel(instr_retired=self.CON)), [])
+
+    def test_disabled_fails_on_every_key_under_every_mode(self) -> None:
+        """No key is left out for lack of counters: DISABLED anywhere is a FAIL, whatever the
+        mode, the vendor or the type."""
+        for line in ("$cpu_counter_mode reduced auto rotated 3\n",
+                     "$cpu_counter_mode full full rotated 2\n", "$cpu_counter_mode n/a auto rotated 1\n", ""):
+            vals = self._intel(**{k: self.DIS for k in self.INTEL_FP})
+            _, _, errors, _ = self._layer(line, self._cpu_row(vals))
+            self.assertEqual(len(errors), 8, (line, errors))
+            self.assertTrue(all(e.startswith("FAIL sentinel full host_cpu_hw/0 fp_arith") and
+                                e.endswith("is DISABLED (every event opens; a set that does not fit "
+                                           "is self-rotated)") for e in errors), errors)
+        _, _, errors, _ = self._layer("$cpu_counter_mode reduced auto rotated 1\n",
+                                      self._cpu_row(self._amd(amd_fp_dp_ops=self.DIS)))
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_rotated_out_needs_the_g_option(self) -> None:
+        """ROTATED_OUT is legal only on a key whose schema entry carries G=<n>; the live schema
+        body's options win over the manifest's."""
+        rotated = {"fp_arith_inst_retired_scalar_double", "fp_ops_retired"}
+        schema = {"host_cpu_hw": [f"{k},G=2" if schema_key_name(k) in rotated else k
+                                  for k in _x86_hw_schema()]}
+        line = "$cpu_counter_mode full full rotated 2\n"
+        vals = self._intel(fp_arith_inst_retired_scalar_double=self.ROT, fp_ops_retired=self.ROT)
+        notes, _, errors, _ = self._layer(line, self._cpu_row(vals), schema=schema)
+        self.assertEqual(errors, [])
+        self.assertIn("PASS cpu_counter_mode full (requested full) key sets", notes)
+        _, _, errors, _ = self._layer(line, self._cpu_row(self._intel(instr_retired=self.ROT)),
+                                      schema=schema)
+        self.assertEqual(errors, ["FAIL sentinel full host_cpu_hw/0 instr_retired is ROTATED_OUT "
+                                  "without a G=<n> schema option"])
+        # Without the option anywhere, the same -14 fails; a live re-plan header adds it.
+        _, _, errors, _ = self._layer(line, self._cpu_row(vals))
+        self.assertEqual(len(errors), 2, errors)
+        live = "!host_cpu_hw " + " ".join(schema["host_cpu_hw"]) + "\n"
+        _, _, errors, _ = self._layer(line, self._cpu_row(vals), live=live)
+        self.assertEqual(errors, [])
+
+    def test_rotation_groups_reads_g_from_schema_tokens(self) -> None:
+        from lib.message_parse import schema_token_rotation_groups
+        from lib.sentinel_validate import rotation_groups
+
+        self.assertEqual(schema_token_rotation_groups("aperf,E,W=48,G=3"), 3)
+        for tok in ("aperf,E,W=48", "aperf", "aperf,G=x", "aperf,G=0", "aperf,G=1"):
+            self.assertEqual(schema_token_rotation_groups(tok), 1, tok)
+        manifest = {"t": ["a,E,G=2", "b,E"]}
+        self.assertEqual(rotation_groups(None, manifest), {("t", "a"): 2})
+        self.assertEqual(rotation_groups("$sentinels 4\n!t a,E b,E,G=4\n", manifest),
+                         {("t", "b"): 4})
+
+    def test_rotated_out_runs_allow_at_most_g_minus_one_collects(self) -> None:
+        from lib.sentinel_validate import check_rotated_out_runs
+
+        schema = {"t": ["a,E,G=2", "b,E,G=3"]}
+        groups = {("t", "a"): 2, ("t", "b"): 3}
+
+        def runs(*samples: tuple[float, str]) -> list[str]:
+            bodies = [f"{ts} - h\nt d0 {row}\n" for ts, row in samples]
+            return check_rotated_out_runs(bodies, schema, groups, interval=30.0,
+                                          require_tier=False, allowed_tier=None)
+
+        self.assertEqual(runs((0, "-14 -14"), (30, "5 -14"), (60, "-14 7")), [])
+        self.assertEqual(runs((0, "-14 1"), (30, "-14 2")),
+                         ["FAIL sentinel t/d0 a: ROTATED_OUT in 2 consecutive collects "
+                          "(G=2 allows at most 1)"])
+        self.assertEqual(runs((0, "1 -14"), (30, "2 -14"), (60, "3 -14"), (90, "4 -14")),
+                         ["FAIL sentinel t/d0 b: ROTATED_OUT in 3 consecutive collects "
+                          "(G=3 allows at most 2)"])
+        # A capture that skipped a collect (the other mirror's) cannot continue a run.
+        self.assertEqual(runs((0, "-14 1"), (60, "-14 2"), (120, "-14 3")), [])
+        # A key without G is check_rotated_out_keys' finding, not a run.
+        self.assertEqual(check_rotated_out_runs(["0 - h\nt d0 -14 -14\n", "30 - h\nt d0 -14 -14\n"],
+                                                schema, {}, interval=30.0, require_tier=False,
+                                                allowed_tier=None), [])
 
     def test_sentinel_banner_layer_runs_the_mode_check(self) -> None:
-        from lib.sentinel_validate import check_sentinel_banner
-
-        schema = {"host_cpu_hw": _x86_hw_schema()}
-
-        def layer(mode_line: str, vals: dict):
-            body = f"1000.0 - h\nhost_cpu_hw 0 @full {' '.join(self._row(**vals))}\n"
-            return check_sentinel_banner(f"$sentinels 3\n{mode_line}$hostname h\n",
-                                         {"full": (body, True, "@full")}, schema)
-
-        notes, _, errors, _ = layer("$cpu_counter_mode reduced auto\n",
-                                    self._intel_reduced(fp_ops_retired=self.CON))
+        notes, _, errors, _ = self._layer("$cpu_counter_mode reduced auto rotated 3\n",
+                                          self._cpu_row(self._intel(fp_ops_retired=self.CON)))
         self.assertEqual(errors, [])
         self.assertIn("PASS cpu_counter_mode reduced (requested auto) key sets", notes)
-        _, _, errors, _ = layer("$cpu_counter_mode full full\n", self._intel_reduced())
-        self.assertEqual(len(errors), 8, errors)
-        self.assertTrue(errors[0].startswith("FAIL sentinel full host_cpu_hw/0 fp_arith"), errors)
-        _, _, errors, _ = layer("$cpu_counter_mode full auto\n", self._intel(fp_ops_retired=self.CON))
+        _, _, errors, _ = self._layer("$cpu_counter_mode full auto rotated 2\n",
+                                      self._cpu_row(self._intel(fp_ops_retired=self.CON)))
         self.assertEqual(len(errors), 1, errors)
-        notes, _, errors, _ = layer("$cpu_counter_mode n/a auto\n", self._intel_reduced())
+        self.assertTrue(errors[0].startswith("FAIL sentinel full host_cpu_hw/0 fp_ops_retired"), errors)
+        notes, _, errors, _ = self._layer("$cpu_counter_mode n/a auto rotated 1\n",
+                                          self._cpu_row(self._intel(instr_retired=self.CON)))
         self.assertEqual(errors, [])
         self.assertIn("SKIP cpu_counter_mode key sets (effective n/a)", notes)
-        notes, _, errors, _ = layer("", self._intel_reduced())
+        notes, _, errors, _ = self._layer("", self._cpu_row(self._intel()))
         self.assertEqual(errors, [])
         self.assertIn("SKIP cpu_counter_mode key sets (no $cpu_counter_mode banner)", notes)
 
     def test_sentinel_banner_layer_checks_grace_rows(self) -> None:
-        from lib.sentinel_validate import check_sentinel_banner
-
+        """Grace full rotates the precision and integer keys in 2 groups and never gates."""
         names = self._grace_names()
-        schema = {"host_cpu_hw": _x86_hw_schema() + [
-            f"{k},E,W=64" for k in ("arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec")]}
+        rot = {k for k in self.GRACE_ROTATED}
+        schema = {"host_cpu_hw": [f"{k},G=2" if schema_key_name(k) in rot else k
+                                  for k in _x86_hw_schema()] +
+                  [f"{k},E,W=64,G=2" for k in ("arm_fp_dp_spec", "arm_fp_sp_spec", "arm_fp_hp_spec")]}
 
-        def layer(mode_line: str, off: str):
-            vals = {k: off for k in self.GRACE_REDUCED_OFF}
-            vals.update(instr_retired=7000, arm_est_flops=self.CON)
-            row = " ".join(str(vals.get(n, self.NP)) for n in names)
-            body = f"1000.0 - h\nhost_cpu_hw 0 @full {row}\n"
-            return check_sentinel_banner(f"$sentinels 3\n{mode_line}$hostname h\n",
-                                         {"full": (body, True, "@full")}, schema)
+        def row(**over) -> str:
+            vals = {k: self.ROT for k in self.GRACE_ROTATED}
+            vals.update(instr_retired=7000, arm_est_flops=64)
+            vals.update(over)
+            return "host_cpu_hw 0 " + " ".join(str(vals.get(n, self.NP)) for n in names)
 
-        notes, _, errors, _ = layer("$cpu_counter_mode reduced auto\n", self.DIS)
+        notes, _, errors, _ = self._layer("$cpu_counter_mode full full rotated 2\n", row(),
+                                          schema=schema)
         self.assertEqual(errors, [])
-        self.assertIn("PASS cpu_counter_mode reduced (requested auto) key sets", notes)
-        _, _, errors, _ = layer("$cpu_counter_mode full full\n", self.DIS)
-        self.assertEqual(len(errors), 6, errors)  # five DISABLED keys and the -13 under full
+        self.assertIn("PASS cpu_counter_mode full (requested full) key sets", notes)
+        _, _, errors, _ = self._layer("$cpu_counter_mode full full rotated 2\n",
+                                      row(arm_est_flops=self.CON), schema=schema)
+        self.assertEqual(len(errors), 1, errors)
+        _, _, errors, _ = self._layer("$cpu_counter_mode reduced auto rotated 2\n",
+                                      row(arm_est_flops=self.CON, arm_int8_ops=self.DIS), schema=schema)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("arm_int8_ops is DISABLED", errors[0])
 
-    def test_amd_uncore_disabled_on_every_key_or_none(self) -> None:
-        """The AMD fit gate disables a whole type: all-DISABLED passes, a partly DISABLED type
-        FAILs, and DISABLED is an allowed code on every amd_x86_uncore_df_* key."""
-        from lib.sentinel_validate import (
-            allowed_sentinels,
-            check_sentinel_banner,
-        )
+    def test_amd_uncore_rotated_rows(self) -> None:
+        """Milan's DF set rotates in 2 groups: a rotated-out row reads -14 on every key, counter
+        times included, and DISABLED is never legal; the slug layer lists ROTATED_OUT on every AMD
+        uncore key and none on Intel IMC."""
+        from lib.sentinel_validate import allowed_sentinels
 
         keys = ["dram_data_beats", "dram_read_beats", "dram_write_beats",
                 "pmu_enabled_time", "pmu_running_time"]
-        schema = {"amd_x86_uncore_df_milan": [f"{k},E,W=48" for k in keys]}
-
-        def layer(*rows: str):
-            body = "1000.0 - h\n" + "".join(f"amd_x86_uncore_df_milan {r}\n" for r in rows)
-            return check_sentinel_banner("$sentinels 3\n$cpu_counter_mode reduced auto\n",
-                                         {"full": (body, False, None)}, schema)
-
-        off = " ".join(["-12"] * 5)
-        _, _, errors, _ = layer(*(f"chan{i} {off}" for i in range(8)))
+        schema = {"amd_x86_uncore_df_milan": [f"{k},E,W=48,G=2" for k in keys]}
+        off = " ".join([self.ROT] * 5)
+        rows = [f"amd_x86_uncore_df_milan chan{i} {off if i % 2 else '5 -2 -2 9 9'}" for i in range(8)]
+        _, _, errors, _ = self._layer("$cpu_counter_mode reduced auto rotated 1\n", *rows,
+                                      schema=schema)
         self.assertEqual(errors, [])
-        _, _, errors, _ = layer(*(f"chan{i} 5 -2 -2 9 9" for i in range(8)))
-        self.assertEqual(errors, [])
-        _, _, errors, _ = layer("chan0 " + off, "chan1 5 -2 -2 9 9")
-        self.assertEqual(errors, ["FAIL sentinel full amd_x86_uncore_df_milan: 5 of 10 values "
-                                  "DISABLED (an AMD uncore type is DISABLED on every key or on none)"])
-        _, _, errors, _ = layer("chan0 -12 -2 -2 -12 -12")
+        _, _, errors, _ = self._layer("$cpu_counter_mode reduced auto rotated 1\n",
+                                      "amd_x86_uncore_df_milan chan0 -12 -2 -2 9 9", schema=schema)
         self.assertEqual(len(errors), 1, errors)
-        allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent3",
+        allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent4",
                                        ["amd_x86_uncore_df_turin", "intel_x86_uncore_imc_spr"])
-        self.assertEqual(allowed["amd_x86_uncore_df_turin"]["*"], [1, 2, 10, 12])
+        self.assertEqual(allowed["amd_x86_uncore_df_turin"]["*"], [1, 2, 10, 14])
         self.assertEqual(allowed["intel_x86_uncore_imc_spr"]["*"], [1, 2, 10])
 
-    def test_disabled_is_allowed_only_on_the_mode_keys(self) -> None:
+    def test_allowed_sentinels_list_rotation_and_contention_candidates(self) -> None:
         from lib.sentinel_validate import allowed_sentinels
 
-        allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent3", ["host_cpu_hw", "host_net"])
-        for key in self.INTEL_FP + ("amd_fp_dp_ops",):
-            self.assertEqual(allowed["host_cpu_hw"][key], [1, 2, 12], key)
-        self.assertEqual(allowed["host_cpu_hw"]["fp_ops_retired"], [1, 2, 13])
-        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2])
+        allowed, _ = allowed_sentinels("x86_64-ver3.1-hw-x86perf-sent4", ["host_cpu_hw", "host_net"])
+        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2, 14])
+        for key in ("fp_ops_retired", "fp_arith_inst_retired_128b_packed_double",
+                    "fp_arith_inst_retired_512b_packed_single"):
+            self.assertEqual(allowed["host_cpu_hw"][key], [1, 2, 14, 13], key)
+        self.assertEqual(set(allowed["host_cpu_hw"]),
+                         {"*", "fp_ops_retired", "fp_arith_inst_retired_128b_packed_double",
+                          "fp_arith_inst_retired_512b_packed_single"})
         self.assertEqual(allowed["host_net"], {"*": [1, 2]})
-        allowed, _ = allowed_sentinels("aarch64-ver3.1-hw-arm-sent3", ["host_cpu_hw"])
-        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2, 10])
-        self.assertEqual(allowed["host_cpu_hw"]["arm_est_flops"], [1, 2, 10, 13])
-        for key in self.GRACE_REDUCED_OFF:
-            self.assertEqual(allowed["host_cpu_hw"][key], [1, 2, 10, 12], key)
-        self.assertEqual(set(allowed["host_cpu_hw"]), {"*", "arm_est_flops", *self.GRACE_REDUCED_OFF})
+        allowed, _ = allowed_sentinels("aarch64-ver3.1-hw-arm-sent4", ["host_cpu_hw"])
+        self.assertEqual(allowed["host_cpu_hw"]["*"], [1, 2, 10, 14])
+        self.assertEqual(allowed["host_cpu_hw"]["arm_est_flops"], [1, 2, 10, 14, 13])
+        self.assertEqual(set(allowed["host_cpu_hw"]), {"*", "arm_est_flops"})
+        for t, rules in allowed.items():
+            self.assertTrue(all(12 not in codes for codes in rules.values()), t)
 
     def test_live_spot_passes_the_banner_mode(self) -> None:
         import time as _time
@@ -2960,20 +3010,27 @@ class X86DirectPerfValidationTests(unittest.TestCase):
 
         manifest = self._manifest()
         schema = {"host_cpu_hw": manifest["types"]["host_cpu_hw"]["schema_keys"]}
-        body = f"{_time.time():.1f} - h\nhost_cpu_hw 0 @full {' '.join(self._row(**self._intel()))}\n"
-        with tempfile.TemporaryDirectory() as td, \
-                patch.object(lsc, "probe_x86_cpu_vendor", return_value="intel"), \
-                patch.object(lsc, "probe_power_socket_devices", return_value=[]), \
-                patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
-                patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
-                patch.object(lsc, "probe_cpu_devices", return_value=[]), \
-                patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
-                patch.object(lsc, "probe_host_fqdn", return_value=""):
-            (Path(td) / "schema").write_text("$sentinels 3\n$cpu_counter_mode reduced auto\n", encoding="utf-8")
-            _, _, errors = lsc.run_live_spot_checks(manifest, schema, full_body=body, max_age_sec=300,
-                                                    strict=True, shm_dir=Path(td))
-        self.assertEqual(len(errors), 8, errors)
-        self.assertTrue(all(e.startswith("WARN live_spot host_cpu_hw/0 fp_arith") for e in errors), errors)
+        vals = self._intel(fp_ops_retired=self.CON, fp_arith_inst_retired_scalar_double=self.CON)
+        body = f"{_time.time():.1f} - h\nhost_cpu_hw 0 @full {' '.join(self._row(**vals))}\n"
+
+        def run(banner: str) -> list[str]:
+            with tempfile.TemporaryDirectory() as td, \
+                    patch.object(lsc, "probe_x86_cpu_vendor", return_value="intel"), \
+                    patch.object(lsc, "probe_power_socket_devices", return_value=[]), \
+                    patch.object(lsc, "probe_nvidia_gpu_devices", return_value=[]), \
+                    patch.object(lsc, "probe_nvidia_device_nodes", return_value=[]), \
+                    patch.object(lsc, "probe_cpu_devices", return_value=[]), \
+                    patch.object(lsc, "probe_loadavg_scaled", return_value={}), \
+                    patch.object(lsc, "probe_host_fqdn", return_value=""):
+                (Path(td) / "schema").write_text(f"$sentinels 4\n{banner}", encoding="utf-8")
+                return lsc.run_live_spot_checks(manifest, schema, full_body=body, max_age_sec=300,
+                                                strict=True, shm_dir=Path(td))[2]
+
+        errors = run("$cpu_counter_mode reduced auto rotated 3\n")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("WARN live_spot host_cpu_hw/0 "
+                                             "fp_arith_inst_retired_scalar_double is PMU_CONTENDED"), errors)
+        self.assertEqual(len(run("$cpu_counter_mode full full rotated 2\n")), 2)
 
     def test_probe_x86_cpu_vendor(self) -> None:
         from lib.host_live_probes import probe_x86_cpu_vendor
@@ -3036,52 +3093,125 @@ class FaultInjectSitesTests(unittest.TestCase):
                                  [(spec, keys, False)])
                 self.assertEqual(plan[0]["codes"], [fic.PMU_BUSY])
 
-    def test_grace_reduced_plan_fails_an_event_the_mode_opens(self) -> None:
-        """Grace reduced never opens fp_dp_spec (its key reads DISABLED), so the forced open
-        targets fp_fixed_ops_spec and arm_est_flops is PMU_BUSY in every sample; full and an
-        unresolved mode keep fp_dp_spec."""
+    def test_grace_plan_fails_fp_dp_spec_in_every_mode(self) -> None:
+        """Every Grace mode opens all nine events (a set that does not fit rotates), so the forced
+        open always targets fp_dp_spec."""
         import fault_inject_check as fic
 
         manifest = {"types": {"host_cpu_hw": {"schema_keys": ["instr_retired,E,W=48"]}}}
         caps = {"configure": {"cpu_backend": "arm"}}
         with tempfile.TemporaryDirectory() as td:
-            plan = fic.build_plan(caps, manifest, ticks=3, sys_root=Path(td), mode="reduced")
-            self.assertEqual([(e["spec"], e["keys"], e["every"], e["codes"], e["delay"], e["resume"])
-                              for e in plan],
-                             [("perf_open:fp_fixed_ops_spec!16", ["arm_est_flops"],
-                               ["arm_est_flops"], [fic.PMU_BUSY], None, False)])
-            for mode in ("full", "n/a", None):
+            for mode in ("reduced", "full", "n/a", None):
                 plan = fic.build_plan(caps, manifest, ticks=3, sys_root=Path(td), mode=mode)
-                self.assertEqual([e["spec"] for e in plan], ["perf_open:fp_dp_spec!16"], mode)
+                self.assertEqual([(e["spec"], e["keys"]) for e in plan],
+                                 [("perf_open:fp_dp_spec!16", ["arm_fp_dp_spec"])], mode)
 
     def test_plan_fails_a_reduced_flop_event_per_vendor_and_mode(self) -> None:
         """EBUSY on an event fp_ops_retired sums: the total goes PMU_BUSY for the whole run
-        (never a partial sum); in full the per-width key of that event goes PMU_BUSY too, in
-        reduced it stays DISABLED. Without a resolved mode (n/a, old daemon) no FLOP point."""
+        (never a partial sum), and so does the key of that event in every mode, since every
+        event opens. Without a resolved mode (n/a, old daemon) no FLOP point."""
         import fault_inject_check as fic
 
         manifest = {"types": {"host_cpu_hw": {"schema_keys": ["instr_retired,E,W=48"]}}}
         caps = {"configure": {"cpu_backend": "x86"}}
         want = {
-            ("intel", "reduced"): ("perf_open:fp_128b_double!16", ["fp_ops_retired"]),
-            ("intel", "full"): ("perf_open:fp_128b_double!16",
-                                ["fp_ops_retired", "fp_arith_inst_retired_128b_packed_double"]),
-            ("amd", "reduced"): ("perf_open:amd_flops!16", ["fp_ops_retired"]),
-            ("amd", "full"): ("perf_open:amd_flops!16", ["fp_ops_retired", "amd_fp_dp_ops"]),
+            "intel": ("perf_open:fp_128b_double!16",
+                      ["fp_ops_retired", "fp_arith_inst_retired_128b_packed_double"]),
+            "amd": ("perf_open:amd_flops!16", ["fp_ops_retired", "amd_fp_dp_ops"]),
         }
         with tempfile.TemporaryDirectory() as td:
-            for (vendor, mode), (spec, keys) in want.items():
-                plan = fic.build_plan(caps, manifest, ticks=3, sys_root=Path(td), vendor=vendor,
-                                      mode=mode)
-                flop = plan[-1]
-                self.assertEqual((flop["spec"], flop["keys"], flop["every"], flop["codes"],
-                                  flop["delay"], flop["resume"]),
-                                 (spec, keys, ["fp_ops_retired"], [fic.PMU_BUSY], None, False))
-                self.assertEqual(len(plan), 2)
+            for vendor, (spec, keys) in want.items():
+                for mode in ("reduced", "full"):
+                    plan = fic.build_plan(caps, manifest, ticks=3, sys_root=Path(td), vendor=vendor,
+                                          mode=mode)
+                    flop = plan[-1]
+                    self.assertEqual((flop["spec"], flop["keys"], flop["every"], flop["codes"],
+                                      flop["delay"], flop["resume"]),
+                                     (spec, keys, ["fp_ops_retired"], [fic.PMU_BUSY], None, False))
+                    self.assertEqual(len(plan), 2)
             for vendor, mode in (("intel", "n/a"), ("intel", None), (None, "reduced")):
                 plan = fic.build_plan(caps, manifest, ticks=3, sys_root=Path(td), vendor=vendor,
                                       mode=mode)
                 self.assertEqual([e["spec"] for e in plan], ["perf_open:instructions!16"])
+
+    def test_plan_adds_the_rotation_ioctl_points_for_rotated_keys(self) -> None:
+        """A node with self-rotated keys gets perf_ioctl_enable, then perf_ioctl_disable after
+        its resume check: READ_FAILED on the rotated keys, values again after release; the AMD
+        uncore keys the same points reach may carry the code. No rotated key: no point."""
+        import fault_inject_check as fic
+
+        schema = {"host_cpu_hw": ["instr_retired,E,W=48", "fp_arith_inst_retired_scalar_double,E,G=2",
+                                  "fp_ops_retired,E,W=64,G=2"],
+                  "amd_x86_uncore_df_milan": ["dram_data_beats,E,G=2", "pmu_enabled_time,E,G=2"],
+                  "host_net": ["rx_bytes,E"]}
+        rotated = fic.rotated_keys(schema)
+        self.assertEqual(rotated, {"host_cpu_hw": ["fp_arith_inst_retired_scalar_double", "fp_ops_retired"],
+                                   "amd_x86_uncore_df_milan": ["dram_data_beats", "pmu_enabled_time"]})
+        manifest = {"types": {t: {"schema_keys": k} for t, k in schema.items()}}
+        with tempfile.TemporaryDirectory() as td:
+            plan = fic.build_plan({"configure": {"cpu_backend": "x86"}}, manifest, ticks=3,
+                                  sys_root=Path(td), rotated=rotated)
+            ioctl = [e for e in plan if e["spec"].startswith("perf_ioctl")]
+            self.assertEqual([e["spec"] for e in ioctl],
+                             ["perf_ioctl_enable@1+3", f"perf_ioctl_disable@{fic.resume_index(ioctl[0]) + 2}+3"])
+            for e in ioctl:
+                self.assertEqual((e["type"], e["keys"], e["codes"], e["resume"], e["others"]),
+                                 ("host_cpu_hw", rotated["host_cpu_hw"], [fic.READ_FAILED], True,
+                                  {"amd_x86_uncore_df_milan": rotated["amd_x86_uncore_df_milan"]}))
+            uncore_only = fic.build_plan({"configure": {"cpu_backend": "x86"}}, manifest, ticks=3,
+                                         sys_root=Path(td),
+                                         rotated={"amd_x86_uncore_df_milan": ["dram_data_beats"]})
+            self.assertEqual({e["type"] for e in uncore_only if e["spec"].startswith("perf_ioctl")},
+                             {"amd_x86_uncore_df_milan"})
+            for none in (None, {}):
+                plan = fic.build_plan({"configure": {"cpu_backend": "x86"}}, manifest, ticks=3,
+                                      sys_root=Path(td), rotated=none)
+                self.assertFalse([e for e in plan if e["spec"].startswith("perf_ioctl")], none)
+
+    def _rotation_check(self, rows: list[str], uncore: list[str] | None = None) -> list[str]:
+        """check() errors for the perf_ioctl_enable plan over host_cpu_hw rows (one per cycle,
+        the run's first cycles) whose fp_ops_retired is self-rotated (G=2) and instr_retired is
+        not; ``uncore`` adds Milan DF rows on the same cycles."""
+        import fault_inject_check as fic
+
+        cpu = ["instr_retired,E,W=48", "fp_ops_retired,E,W=64,G=2"]
+        df = ["dram_data_beats,E,W=48,G=2"]
+        schema = {"host_cpu_hw": cpu, "amd_x86_uncore_df_milan": df}
+        manifest = {"enable_slow_tier": False,
+                    "types": {t: {"schema_keys": k} for t, k in schema.items()}}
+        with tempfile.TemporaryDirectory() as td:
+            cap = Path(td)
+            plan = fic.build_plan({"configure": {"cpu_backend": "arm"}}, manifest, ticks=3,
+                                  sys_root=cap, rotated=fic.rotated_keys(schema))
+            plan = [e for e in plan if e["spec"].startswith("perf_ioctl_enable")]
+            (cap / "schema").write_text("$sentinels 4\n$cpu_counter_mode full full rotated 2\n"
+                                        "$hostname h1\n" + "".join(f"!{t} {' '.join(k)}\n"
+                                                                     for t, k in schema.items()))
+            (cap / "baseline.full").write_text("1.0 j1 h1\nhost_cpu_hw 0 5 6\n"
+                                               "amd_x86_uncore_df_milan chan0 9\n")
+            n = fic.capture_count(plan)
+            for i in range(n):
+                row = rows[i] if i < len(rows) else f"{10 + i} {20 + i}"
+                df_row = uncore[i] if uncore and i < len(uncore) else str(30 + i)
+                (cap / f"t{i}.full").write_text(f"{100 + 30 * i}.0 j1 h1\nhost_cpu_hw 0 {row}\n"
+                                                f"amd_x86_uncore_df_milan chan0 {df_row}\n")
+            return fic.check(plan, manifest, cap, sample_freq=30.0)[1]
+
+    def test_rotation_ioctl_fault_checks_the_rotated_keys(self) -> None:
+        """READ_FAILED on the rotated keys inside the window passes, ROTATED_OUT on a rotated key
+        is never out of plan, the other rotator's keys may carry the code, and READ_FAILED on a
+        key that does not rotate, or a rotated key stuck after release, fails."""
+        ok = ["7 -14", "8 -3", "9 -3", "10 -14", "11 20", "12 -14", "13 22"]
+        self.assertEqual(self._rotation_check(ok, uncore=["31", "-3", "-14", "-3"]), [])
+        errors = self._rotation_check(["7 -14", "8 -14", "9 -14", "10 -14", "11 20", "12 -14", "13 22"])
+        self.assertEqual(errors, ["FAIL fault_inject perf_ioctl_enable@1+3: no host_cpu_hw key carried "
+                                  "READ_FAILED"])
+        errors = self._rotation_check(["7 -14", "-3 -3"] + ok[2:])
+        self.assertEqual(errors, ["FAIL fault_inject: host_cpu_hw/0 instr_retired changed to READ_FAILED "
+                                  "outside the injected points"])
+        errors = self._rotation_check(ok[:6] + ["13 -3"])
+        self.assertEqual(errors, ["FAIL fault_inject perf_ioctl_enable@1+3: no value after release: "
+                                  "0 fp_ops_retired"])
 
     def test_plan_cli_reads_mode_from_the_live_schema(self) -> None:
         import fault_inject_check as fic

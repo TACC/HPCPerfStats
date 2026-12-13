@@ -14,19 +14,28 @@
  * 2^48 for their W=48 schema. Per row, pmu_enabled_time / pmu_running_time are the counter time
  * lifetimes (D6) over every fd of the row. A key whose counter could not be opened or read this
  * cycle emits its value sentinel, so a key summed over several fds never publishes a partial
- * sum. Never pinned or exclusive; opens happen at begin only. */
+ * sum. Never pinned or exclusive; opens happen at begin only.
+ *
+ * A PMU instance whose class has more events per CPU than the profile's n_counters, when the
+ * collector asks for rotation (amd_uncore_fit), is self-rotated through perf_util_rotate: groups
+ * of n_counters events per cpumask CPU (a DRAM channel's events in one group), exactly one group
+ * enabled per collect and one rotation step after every row is read. A row whose events are
+ * rotated out publishes ROTATED_OUT on every key, pmu_*_time included; the active group's deltas
+ * are scaled by the wall time since its previous active read. */
 #ifndef X86_UNCORE_PERF_H
 #define X86_UNCORE_PERF_H
 
 #include <stdint.h>
 
 #include "perf_util.h"
+#include "perf_util_rotate.h"
 
 #define X86_UNCORE_CPU_DIR "/sys/devices/system/cpu"
 #define X86_UNCORE_MAX_KEYS 8
 #define X86_UNCORE_MAX_CPUS 16
 #define X86_UNCORE_MAX_DEVS 64
 #define X86_UNCORE_MAX_CLASSES 2
+#define X86_UNCORE_MAX_CLASS_EVENTS PERF_ROTATE_MAX_MEMBERS
 
 struct stats_type;
 
@@ -63,7 +72,8 @@ struct x86_uncore_class {
 /** What one collector reads. A key no event of a row's class feeds emits NOT_PRESENT on that
  * row, or NOT_BUILT when its bit is in not_built (no verified encoding in this monitor).
  * n_counters: hardware counters of one PMU instance (the kernel's amd_uncore count), the bound
- * of the AMD fit gate (amd_uncore_fit); 0 = unknown (Intel), no gate. */
+ * of the AMD fit gate (amd_uncore_fit) and the rotation group size; 0 = unknown (Intel), no
+ * gate. A class has at most X86_UNCORE_MAX_CLASS_EVENTS events. */
 struct x86_uncore_profile {
   const char *const *keys;
   int n_keys;
@@ -79,6 +89,18 @@ struct x86_uncore_counter {
   struct perf_prev prev;
 };
 
+/** One self-rotated PMU instance: its rotator over the class events that resolved, each class
+ * event's rotator index (-1: not resolved, NOT_PRESENT), which (rotator event, cpumask CPU) fds
+ * opened, and this collect's samples [cpu slot * n_ev + rotator event]. */
+struct x86_uncore_rot {
+  struct perf_rotate *r;
+  int n_ev;
+  int n_cpus;
+  int rot_of[X86_UNCORE_MAX_CLASS_EVENTS];
+  unsigned char *opened;
+  struct perf_rotate_sample *s;
+};
+
 struct x86_uncore_dev {
   char name[24];
   const struct x86_uncore_class *cls;
@@ -86,7 +108,9 @@ struct x86_uncore_dev {
   int n_ev;
   int n_cpus; /* CPUs of the PMU's cpumask; 0 when type or cpumask was unreadable */
   int cpus[X86_UNCORE_MAX_CPUS];
-  struct x86_uncore_counter *ctr; /* [event * n_cpus + cpu] */
+  struct x86_uncore_counter *ctr; /* [event * n_cpus + cpu]; NULL for a rotated row */
+  int rot;                        /* index into the reader's rot[], -1: own fds */
+  int rot_first;                  /* class index of this row's first event */
   unsigned long long life[X86_UNCORE_MAX_KEYS];
   enum stats_sentinel status[X86_UNCORE_MAX_KEYS]; /* from the last x86_uncore_perf_read */
   unsigned long long life_enabled_ns;
@@ -97,16 +121,20 @@ struct x86_uncore_dev {
 struct x86_uncore_perf {
   const struct x86_uncore_profile *profile;
   const char *devices_dir;
-  const char *cpu_dir;  /* for the socket count */
-  perf_open_fn open_fn; /* NULL: perf_open_cpu */
-  long long tick_ns;    /* timer tick for perf_read_mux: 0 = clock_getres (tests inject one) */
-  int disabled;         /* set before begin: every key emits DISABLED and no fd opens */
-  char fit_note[192];   /* set before begin: the fit verdict the begin line appends; "" = none */
+  const char *cpu_dir;                   /* for the socket count */
+  perf_open_fn open_fn;                  /* NULL: perf_open_cpu */
+  struct perf_rotate_hooks rotate_hooks; /* rotated sets' opens, ioctls, clock; NULL: real */
+  long long tick_ns;  /* timer tick for perf_read_mux: 0 = clock_getres (tests inject one) */
+  int rotate;         /* set before begin: a class whose events do not fit self-rotates */
+  char fit_note[192]; /* set before begin: the fit verdict the begin line appends; "" = none */
   struct x86_uncore_dev dev[X86_UNCORE_MAX_DEVS];
   int n;
   int n_open;                                       /* fds open after the last attach */
   int packages;                                     /* sockets under cpu_dir; 0 when unknown */
   unsigned int fail_logged[X86_UNCORE_MAX_CLASSES]; /* bit per event: open failure logged */
+  struct x86_uncore_rot *rot;                       /* rotated PMU instances (n_rot) */
+  int n_rot;
+  int groups; /* G of the rotated instances after the last attach; 1 when nothing rotates */
 };
 
 /** Static initializer for a collector's reader on the live sysfs. */
@@ -143,11 +171,20 @@ int x86_uncore_perf_present(const struct x86_uncore_perf *u, const struct x86_un
 /** Distinct physical_package_id values under @p cpu_dir (cpu<N>/topology/); 0 when unknown. */
 int x86_uncore_perf_count_packages(const char *cpu_dir);
 
-/** (Re)discovers the profile's PMUs and opens every counter. Rows keep their lifetimes across a
+/** Rotation groups of one PMU instance of @p cls on @p n_counters counters: every class event
+ * one slot, a row's events (a DRAM channel's read and write) placed together, into
+ * @p group_out (cls->n_events entries). @return G (1 when it fits), or -1 when @p n_counters < 1
+ * or the class has more than X86_UNCORE_MAX_CLASS_EVENTS events. */
+int x86_uncore_perf_class_groups(const struct x86_uncore_class *cls, int n_counters,
+                                 int *group_out);
+
+/** (Re)discovers the profile's PMUs and opens every counter (a rotated instance through its
+ * rotator, group 0 enabled). Rows keep their lifetimes across a
  * re-attach by name; a row whose sysfs or opens fail stays, with sentinels. @return rows. */
 int x86_uncore_perf_attach(struct x86_uncore_perf *u);
 
-/** One scaled read of every open fd: grows lifetimes and sets each row's key statuses. */
+/** One scaled read of every open fd (a rotated instance: its active group, once per CPU): grows
+ * lifetimes and sets each row's key statuses; then one rotation step per rotated instance. */
 void x86_uncore_perf_read(struct x86_uncore_perf *u);
 
 /** Publishes every row on @p type: lifetimes, or the key's sentinel. */
@@ -156,13 +193,15 @@ void x86_uncore_perf_publish(const struct x86_uncore_perf *u, struct stats_type 
 /** Closes every fd and forgets the rows. */
 void x86_uncore_perf_close(struct x86_uncore_perf *u);
 
-/** Collector end (teardown, SIGHUP): closes every fd but keeps the rows' names and lifetimes, so
- * the next x86_uncore_perf_attach continues them. Reads in between see no counters. */
+/** Collector end (teardown, SIGHUP): closes every fd and rotator but keeps the rows' names and
+ * lifetimes, so the next x86_uncore_perf_attach continues them. Reads in between see no
+ * counters. */
 void x86_uncore_perf_end(struct x86_uncore_perf *u);
 
 /** Collector begin: disables @p type when @p cpu_matches is 0 or no PMU of the profile exists,
- * else attaches and logs one INFO line (rows, open fds, then fit_note when set).
- * @return 0, -1 when disabled. */
+ * else attaches, sets schema option G=<groups> on every key a rotated class feeds and on the
+ * pmu_*_time keys (cleared when nothing rotates), and logs one INFO line (rows, open fds, then
+ * fit_note when set). @return 0, -1 when disabled. */
 int x86_uncore_perf_begin(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches);
 
 /** Collector collect: read, then publish. */

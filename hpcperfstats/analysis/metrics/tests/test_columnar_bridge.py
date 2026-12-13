@@ -341,6 +341,9 @@ def _sentinel_entry_points():
     "sentinel_samples": lambda: sp.sentinel_samples(
       jt.index, "host_ib", list(agg._IB), "arc", [], limit=None
     ),
+    "bridge_rows": lambda: sp.sentinel_samples(
+      jt.index, "host_ib", list(agg._IB), "arc", [], limit=None
+    ),
     "sentinel_fold": lambda: sp.sentinel_fold(
       np.array([0, 0]),
       np.array([0, 60_000_000]),
@@ -357,15 +360,23 @@ def _sentinel_entry_points():
 
 
 @pytest.mark.parametrize(
-  "kernel", ["sentinel_samples", "sentinel_fold", "fill_interior_gaps"]
+  "kernel",
+  ["bridge_rows", "sentinel_samples", "sentinel_fold", "fill_interior_gaps"],
 )
 def test_sentinel_kernel_error_does_not_fall_back(monkeypatch, kernel):
+  from hpcperfstats.analysis.metrics.tests.test_sentinel_bridge_rows_codon_source import (
+    load_kernel_source,
+  )
+
   sp, entry = _sentinel_entry_points()
 
   def boom(*_a):
     raise RuntimeError("bad buffer")
 
-  _install_fake(monkeypatch, **{kernel: boom})
+  # The fold bridges its rows before the sample reduction, so the
+  # sentinel_samples case needs a working bridge kernel (the source).
+  methods = {"bridge_rows": load_kernel_source()["bridge_rows_c"]}
+  _install_fake(monkeypatch, **{**methods, kernel: boom})
   calls = []
   twin = f"_np_{kernel}"
   real = getattr(sp, twin)
@@ -380,7 +391,12 @@ def test_sentinel_kernel_error_does_not_fall_back(monkeypatch, kernel):
 def test_missing_sentinel_exports_disable_kernel(monkeypatch, tmp_path):
   (tmp_path / codon_bridge.PYEXT_SO).write_bytes(b"")
   monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(tmp_path))
-  sentinel = ("sentinel_samples", "sentinel_fold", "fill_interior_gaps")
+  sentinel = (
+    "sentinel_samples",
+    "bridge_rows",
+    "sentinel_fold",
+    "fill_interior_gaps",
+  )
   fake = SimpleNamespace(
     **{
       n: (lambda *a: 0)

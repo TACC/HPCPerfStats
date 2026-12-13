@@ -168,7 +168,7 @@ def test_catalog_units_and_types():
   for name, (typ, units) in want.items():
     assert (entries[name]["type"], entries[name]["units"]) == (typ, units)
     assert metrics._COMPLEX_NO_DATA_REASONS[name]
-  assert metrics.METRICS_CONTRACT_VERSION == 20
+  assert metrics.METRICS_CONTRACT_VERSION == 21
   assert metrics.MIN_ENERGY_WH_FOR_RATIO == 1.0
 
 

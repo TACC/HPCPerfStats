@@ -15,10 +15,13 @@ total FLOPs on AMD Zen3, Zen4 and Zen5 and, on monitors with
 ``cpu_counter_mode``, on Intel too (the lane-weighted FP_ARITH sum);
 ``amd_fp_dp_ops`` is double-precision FLOPs on Zen5 only, and single
 precision is the difference (bf16 lands there). A CPU class that does not
-program a key stores a static sentinel for it; ``cpu_counter_mode reduced``
-(archived banners say ``fit``) stores DISABLED (-12) for the precision keys
-(Intel per-width keys, Zen5 ``amd_fp_dp_ops``), so a reduced job has total
-FLOPs and no precision split.
+program a key stores a static sentinel for it. Keys that do not fit the
+counters are self-rotated in perf groups and read ROTATED_OUT (-14) on the
+collects their group was not counting, which ingest bridges, so the
+precision split has data. Rows from monitors that disabled them in
+``cpu_counter_mode reduced`` (archived banners say ``fit``) hold DISABLED
+(-12) for the precision keys (Intel per-width keys, Zen5 ``amd_fp_dp_ops``),
+so such a job has total FLOPs and no precision split.
 
 ``AMD_FP_DP_OPS`` and the lowercase Intel keys (``INTEL_FP_ARITH_KEYS``)
 come from ``monitor_naming.canonical``.

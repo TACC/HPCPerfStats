@@ -138,6 +138,21 @@ def test_daemon_rows_run_each_mode_and_restore(tree: Path) -> None:
     assert _mux(tree, "skx").read_text().strip() == "1"
 
 
+def test_daemon_rows_print_the_core_and_uncore_rotation_verdicts(tree: Path) -> None:
+    """Each daemon row prints the core verdict line and every AMD uncore begin line, so the
+    report records the rotation group counts the daemon chose."""
+    _exe(tree / "stubs" / "journalctl", "printf '%s\\n' 'x86_core_perf: cpu_counter_mode=reduced "
+         "(requested reduced, interval 1 ms, default 1 ms), 5 general slots needed, 5 counters, "
+         "nmi_watchdog=1: fits' 'amd_x86_uncore_df_milan: 8 row(s), 8 counter fd(s) open via direct "
+         "perf; amd_df 8 events per CPU, 4 counters, mode reduced: rotated 2' 'other line'")
+    res = _run(tree, "milan", "--daemon-rows")
+    assert res.returncode == 0, res.stdout + res.stderr
+    for mode in ("reduced", "full", "auto"):
+        assert (f"daemon-{mode} uncore: amd_x86_uncore_df_milan: 8 row(s), 8 counter fd(s) open via "
+                "direct perf; amd_df 8 events per CPU, 4 counters, mode reduced: rotated 2") in res.stdout
+    assert "uncore: other line" not in res.stdout
+
+
 def test_daemon_rows_restore_after_a_failed_restart(tree: Path) -> None:
     conf = (tree / "hpcperfstats.conf").read_text()
     res = _run(tree, "milan", "--daemon-rows", RESTART_FAIL="1", UNIT_ACTIVE="active")

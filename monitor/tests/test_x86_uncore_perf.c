@@ -73,6 +73,15 @@ void(stats_set_missing)(struct stats *stats, const char *key, enum stats_sentine
   rec_slot(stats->s_dev, key)->code = (int)code;
 }
 
+/* x86_uncore_perf_begin's schema G setter; begin_gating checks only enable / disable. */
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g)
+{
+  (void)sc;
+  (void)key;
+  (void)g;
+  return 0;
+}
+
 /* Published value of dev/key; asserts it was a value, not a sentinel. */
 static unsigned long long val_of(const char *dev, const char *key)
 {
@@ -722,6 +731,30 @@ static void test_profiles_match_schema(void)
   printf("test_profiles_match_schema passed\n");
 }
 
+/* Rotation groups of one PMU instance: every event one slot, a row's events together. */
+static void test_class_groups(void)
+{
+  const struct x86_uncore_class *milan = x86_uncore_profile_df_zen3.classes;
+  const struct x86_uncore_class *df5 = x86_uncore_profile_df_zen5.classes;
+  int g[X86_UNCORE_MAX_CLASS_EVENTS];
+  int e;
+
+  /* Milan: 8 channel events on 4 counters, lowest index first. */
+  assert(x86_uncore_perf_class_groups(milan, 4, g) == 2);
+  for (e = 0; e < 8; e++)
+    assert(g[e] == e / 4);
+  /* Genoa / Turin DF fallback: 24 events on 16, each channel's read and write in one group. */
+  assert(x86_uncore_perf_class_groups(df5, 16, g) == 2);
+  for (e = 0; e < 24; e += 2)
+    assert(g[e] == g[e + 1] && g[e] == (e < 16 ? 0 : 1));
+  /* A set that fits is one group; no counters or no class: -1. */
+  assert(x86_uncore_perf_class_groups(x86_uncore_profile_umc.classes, 4, g) == 1);
+  assert(x86_uncore_perf_class_groups(milan, 0, g) == -1);
+  assert(x86_uncore_perf_class_groups(NULL, 4, g) == -1);
+  assert(x86_uncore_perf_class_groups(milan, 4, NULL) == -1);
+  printf("test_class_groups passed\n");
+}
+
 int main(void)
 {
   test_parse_cpulist();
@@ -744,6 +777,7 @@ int main(void)
   test_count_packages();
   test_begin_gating();
   test_profiles_match_schema();
+  test_class_groups();
   printf("test_x86_uncore_perf passed\n");
   return 0;
 }

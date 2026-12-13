@@ -14,7 +14,7 @@
 #include <stddef.h>
 
 /* Printed in the "$sentinels <version>" banner; bump when entries are appended. */
-#define STATS_SENTINEL_CATALOG_VERSION 3
+#define STATS_SENTINEL_CATALOG_VERSION 4
 
 #define STATS_SENTINEL_CATALOG                                                                     \
   X(1, NOT_UPDATED, "not updated this cycle")                                                      \
@@ -29,7 +29,8 @@
   X(10, NOT_BUILT, "not built into this monitor")                                                  \
   X(11, COUNTER_RESET, "counter reset")                                                            \
   X(12, DISABLED, "disabled by configuration")                                                     \
-  X(13, PMU_CONTENDED, "PMU counters taken by another program")
+  X(13, PMU_CONTENDED, "PMU counters taken by another program")                                    \
+  X(14, ROTATED_OUT, "perf group rotated out this collect")
 
 enum stats_sentinel {
   STATS_SENTINEL_OK = 0,
@@ -59,18 +60,28 @@ static inline const char *stats_sentinel_slug(unsigned int code)
   }
 }
 
-/* Code for a key computed from two sources: the first failure other than PMU_CONTENDED wins
- * (it says more about the interval than contention does), PMU_CONTENDED only when nothing else
- * failed, OK when both are OK. */
+/* Merge rank: OK < ROTATED_OUT < PMU_CONTENDED < any failure. */
+static inline int stats_sentinel_merge_rank(enum stats_sentinel s)
+{
+  switch (s) {
+  case STATS_SENTINEL_OK:
+    return 0;
+  case STATS_SENTINEL_ROTATED_OUT:
+    return 1;
+  case STATS_SENTINEL_PMU_CONTENDED:
+    return 2;
+  default:
+    return 3;
+  }
+}
+
+/* Code for a key computed from two sources: the first failure wins (it says more about the
+ * interval than the others), then PMU_CONTENDED (chain-breaking: the gate withholds the
+ * interval, so a consumer must not bridge it), then ROTATED_OUT (bridgeable: a source did not
+ * count this collect); OK when both are OK. */
 static inline enum stats_sentinel stats_sentinel_merge(enum stats_sentinel a, enum stats_sentinel b)
 {
-  if (a != STATS_SENTINEL_OK && a != STATS_SENTINEL_PMU_CONTENDED)
-    return a;
-  if (b != STATS_SENTINEL_OK && b != STATS_SENTINEL_PMU_CONTENDED)
-    return b;
-  return (a == STATS_SENTINEL_PMU_CONTENDED || b == STATS_SENTINEL_PMU_CONTENDED)
-             ? STATS_SENTINEL_PMU_CONTENDED
-             : STATS_SENTINEL_OK;
+  return stats_sentinel_merge_rank(b) > stats_sentinel_merge_rank(a) ? b : a;
 }
 
 #endif

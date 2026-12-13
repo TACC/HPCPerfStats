@@ -16,7 +16,7 @@ Version: 3.1
 # Committed Release is the fleet release (agent-owned; bumped only for a user-approved
 # production release, with a %%changelog entry). One-off builds: --define "hpc_release N"
 # (prepare / rpm_debug_shm_verify.sh pass HPCS_RELEASE through); never edit this line on a node.
-Release: %{?hpc_release}%{!?hpc_release:3}%{?dist}
+Release: %{?hpc_release}%{!?hpc_release:4}%{?dist}
 License: GPL
 Vendor: Texas Advanced Computing Center
 Group: System Environment/Base
@@ -99,8 +99,9 @@ export HPC_BUNDLE_RELEASE_BUILD=1
 ./scripts/build_static_bundle.sh
 sed -i 's/CONFIGFILE/\%{_sysconfdir}\/hpcperfstats\/hpcperfstats.conf/' src/hpcperfstats.service
 %ifarch aarch64
-# Grace packages keep the nine-event core set (cpu_counter_mode full); src/hpcperfstats.conf is
-# one file for both arches (auto). Before the site overlay, so a site conf line still wins.
+# Grace packages run cpu_counter_mode full (cycles and instructions always on, the other seven
+# core events self-rotated in 2 groups, never gated); src/hpcperfstats.conf is one file for both
+# arches (auto). Before the site overlay, so a site conf line still wins.
 sed -i 's/^cpu_counter_mode .*/cpu_counter_mode full/' src/hpcperfstats.conf
 %endif
 # Site broker/credential overrides (untracked site/hpcperfstats.site.conf, embedded by dist-hook
@@ -176,6 +177,27 @@ fi
 %systemd_postun_with_restart hpcperfstats.service
 
 %changelog
+* Sat Dec 12 2026 sharrell@tacc.utexas.edu - 3.1-4
+- Counter self-rotation: an event set that does not fit the PMU counters is rotated by
+  hpcperfstatsd itself in perf groups (PERF_FORMAT_GROUP, one group enabled per collect by
+  PERF_EVENT_IOC_DISABLE / ENABLE with PERF_IOC_FLAG_GROUP; no kernel rotation timer) on the x86
+  and Grace core PMUs and the AMD DF set (Milan, Genoa / Turin without amd_umc). Every core event
+  opens in every cpu_counter_mode and no key is DISABLED for lack of counters: a rotated-out key
+  emits the new bridgeable sentinel -14 ROTATED_OUT (catalog version 4, slug sent4), the next
+  value is scaled over the wall time since its group last counted, the banner becomes
+  $cpu_counter_mode <effective> <requested> rotated <G> and each rotated key carries the schema
+  option G=<n>. reduced keeps cycles, instructions and the FLOP total always on; full keeps
+  cycles and instructions and opens the whole set only at a raised mux interval. In reduced an
+  outside holder shrinks the core groups to the counters it leaves (reopen, forced header,
+  READ_FAILED on the next collect) until the holder scan finds none; full keeps its plan and the
+  contention WARN names the counter time lost. Begin verdicts end fits / rotated <G> / opened.
+  DEBUG fault points perf_ioctl_enable / perf_ioctl_disable. The validators accept the banner,
+  allow -14 only on G=<n> keys (at most G-1 collects in a row) and fail any -12. The
+  counter-accuracy layer reads the newer of the fast / full mirrors and sizes each window whose
+  judged keys rotate to (G - 1) x the sample interval / 0.05 (600 s at G 2 and 30 s), so rotated
+  keys are judged; COUNTER_CHECK_TIMEOUT defaults to 7200 s and the campaign verify bound to
+  10800 s. Deploy the consumer that bridges -14 (capped at G-1 rows) first.
+
 * Sat Dec 05 2026 sharrell@tacc.utexas.edu - 3.1-3
 - AMD DRAM counters: Genoa / Turin count read / write CAS on the amd_umc_<N> PMUs (event 0x0a,
   rdwrmask 1 / 2; one chan<N> row per UMC, N the kernel index: 24 on Turin, 12 on el8 Genoa) and

@@ -42,6 +42,13 @@ static void schema_apply_one_option(struct schema_entry *se, char *opt)
     else
       se->se_collect_tier = COLLECT_TIER_FAST;
     break;
+  case 'G':
+    /* Self-rotation group count; 1 (or no argument) means not rotated. */
+    if (opt_arg != NULL)
+      se->se_rotated_g = (unsigned int)strtoul(opt_arg, NULL, 0);
+    if (se->se_rotated_g <= 1)
+      se->se_rotated_g = 0;
+    break;
   }
 }
 

@@ -12,6 +12,8 @@
 
 static char g_cpu_mode_effective[8] = "n/a";
 static char g_cpu_mode_requested[8] = "auto";
+static unsigned int g_cpu_mode_rotated = 1;
+static int g_header_requested;
 
 void stats_format_set_cpu_counter_mode(const char *effective, const char *requested)
 {
@@ -19,6 +21,24 @@ void stats_format_set_cpu_counter_mode(const char *effective, const char *reques
            effective != NULL ? effective : "n/a");
   snprintf(g_cpu_mode_requested, sizeof g_cpu_mode_requested, "%s",
            requested != NULL ? requested : "auto");
+}
+
+void stats_format_set_cpu_counter_rotated(unsigned int groups)
+{
+  g_cpu_mode_rotated = groups > 1 ? groups : 1;
+}
+
+void stats_format_request_header(void)
+{
+  g_header_requested = 1;
+}
+
+int stats_format_take_header_request(void)
+{
+  int requested = g_header_requested;
+
+  g_header_requested = 0;
+  return requested;
 }
 
 unsigned int stats_format_value_sentinel(const struct stats *stats, size_t k)
@@ -39,6 +59,23 @@ static void stats_format_append_type_flag(char **p, char *end, int is_control)
   }
 }
 
+/* Appends one formatted option at *p; on truncation *p moves to @p end (nothing more fits). */
+static void stats_format_append_option(char **p, char *end, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
+static void stats_format_append_option(char **p, char *end, const char *fmt, ...)
+{
+  va_list ap;
+  int n;
+
+  if (*p >= end)
+    return;
+  va_start(ap, fmt);
+  n = vsnprintf(*p, (size_t)(end - *p), fmt, ap);
+  va_end(ap);
+  *p = (n > 0 && (size_t)n < (size_t)(end - *p)) ? *p + n : end;
+}
+
 size_t stats_format_schema_entry_suffix(char *buf, size_t cap, struct schema_entry *se)
 {
   char tmp[96];
@@ -55,30 +92,15 @@ size_t stats_format_schema_entry_suffix(char *buf, size_t cap, struct schema_ent
   else if (se->se_type == SE_EVENT)
     stats_format_append_type_flag(&p, end, 0);
 
-  if (se->se_unit != NULL) {
-    int n = snprintf(p, (size_t)(end - p), ",U=%s", se->se_unit);
-
-    if (n > 0 && (size_t)n < (size_t)(end - p))
-      p += n;
-    else
-      p = end;
-  }
-  if (se->se_width != 0) {
-    int n = snprintf(p, (size_t)(end - p), ",W=%u", se->se_width);
-
-    if (n > 0 && (size_t)n < (size_t)(end - p))
-      p += n;
-    else
-      p = end;
-  }
-  if (se->se_collect_tier == COLLECT_TIER_SLOW) {
-    int n = snprintf(p, (size_t)(end - p), ",R=S");
-
-    if (n > 0 && (size_t)n < (size_t)(end - p))
-      p += n;
-    else
-      p = end;
-  }
+  if (se->se_unit != NULL)
+    stats_format_append_option(&p, end, ",U=%s", se->se_unit);
+  if (se->se_width != 0)
+    stats_format_append_option(&p, end, ",W=%u", se->se_width);
+  if (se->se_collect_tier == COLLECT_TIER_SLOW)
+    stats_format_append_option(&p, end, ",R=S");
+  /* Runtime option of a self-rotated key (schema_set_rotation_groups), never in KEYS. */
+  if (se->se_rotated_g > 1)
+    stats_format_append_option(&p, end, ",G=%u", se->se_rotated_g);
 
   {
     size_t len = (size_t)(p - tmp);
@@ -107,7 +129,8 @@ void stats_format_emit_property_banner(stats_format_emit_fn emit, void *opaque, 
   if (capability_slug != NULL && capability_slug[0] != '\0')
     emit(opaque, "%cbuild %s\n", prop_char, capability_slug);
   emit(opaque, "%csentinels %d\n", prop_char, STATS_SENTINEL_CATALOG_VERSION);
-  emit(opaque, "%ccpu_counter_mode %s %s\n", prop_char, g_cpu_mode_effective, g_cpu_mode_requested);
+  emit(opaque, "%ccpu_counter_mode %s %s rotated %u\n", prop_char, g_cpu_mode_effective,
+       g_cpu_mode_requested, g_cpu_mode_rotated);
 }
 
 static void stats_format_emit_one_schema_entry(stats_format_emit_fn emit, void *opaque,

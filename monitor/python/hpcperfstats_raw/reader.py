@@ -120,10 +120,16 @@ def _apply_property(header: Header, line: str) -> None:
         header.sentinels_version = int(rest) if rest.isdigit() else None
     elif name == "cpu_counter_mode":
         parts = rest.split()
+        rotated = None
         if len(parts) == 2:
+            rotated = 1
+        elif len(parts) == 4 and parts[2] == "rotated" and parts[3].isdigit():
+            rotated = max(int(parts[3]), 1)
+        if rotated is not None:
             header.cpu_counter_mode, header.cpu_counter_mode_requested = (
-                CPU_COUNTER_MODE_ALIASES.get(p, p) for p in parts
+                CPU_COUNTER_MODE_ALIASES.get(p, p) for p in parts[:2]
             )
+            header.cpu_counter_rotated = rotated
     elif header.program is None and name != "uptime":
         # The first banner line is `$<program> <version>`; `$uptime` lives only in properties.
         header.program, header.version = name, rest

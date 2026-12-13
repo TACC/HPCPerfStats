@@ -14,6 +14,16 @@ def schema_token_is_event_counter(token: str) -> bool:
     return any(p.strip() == "E" for p in parts[1:])
 
 
+def schema_token_rotation_groups(token: str) -> int:
+    """G of a self-rotated key's ``G=<n>`` schema option (its perf group counts one collect in
+    n), or 1 for a key that is not rotated."""
+    for p in token.split(",")[1:]:
+        p = p.strip()
+        if p.startswith("G=") and p[2:].isdigit():
+            return max(int(p[2:]), 1)
+    return 1
+
+
 def fast_schema_keys(full_events: list[str]) -> list[str]:
     return [e for e in full_events if not schema_token_is_slow_tier(e)]
 

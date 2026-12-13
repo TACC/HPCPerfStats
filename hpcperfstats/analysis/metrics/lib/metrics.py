@@ -966,7 +966,17 @@ INSUFFICIENT_DATA_FOR_METRICS_PROCESSING = (
 # gpu_gflop_per_wh, so the page weights its fleet ratios by device energy;
 # None with MODULE_POWER_NOT_SEPARABLE_MSG on a job that read module power;
 # a measured 0 Wh is a value). No existing metric changes.
-METRICS_CONTRACT_VERSION = 20
+# 21 (2026-12-12): monitors that self-rotate counter sets that do not fit
+# publish ROTATED_OUT (-14, catalog 4) on the collects a key's perf group was
+# not counting, instead of DISABLED (-12): ingest bridges at most G - 1 in a
+# row per key (schema option G=<n>) and never across a job id change, so the
+# x86 / Grace precision keys and the AMD DF rows of rotated hosts carry data
+# and their folds take the bridged sample path (a summed device's bridged
+# -14 rate fills its collapsed sum; a -14 that ingest did not bridge is a
+# gap or partial device; a -14-only metric explains itself to staff only). Jobs
+# without -14 rows compute as before; bumped with plot schema 31 and detail
+# schema 21.
+METRICS_CONTRACT_VERSION = 21
 # ``no_data_reason`` written for catalog rows a backfill job never produced
 # after it exhausted the failure-memory backoff (daily step); the job is
 # stamped with the current version so the sweep does not spin on it.
@@ -5324,78 +5334,6 @@ class avg_ethbw:
     if value == 0:
       return None, typename, "MB/s"
     return value, typename, "MB/s"
-
-
-class avg_gpuutil:
-  """
-  Average GPU utilization (%) from nvidia_gpu or amd_gpu.
-  """
-
-  def _avg_gpuutil_for_event(
-    self,
-    u: Any,
-    typename: Any,
-    event_name: Any,
-  ) -> Any:
-    """
-    Mean utilization (%) for one ``typename`` / ``event_name``, or None if.
-
-      unusable.
-
-    Args:
-      u (Any): U passed to this helper.
-      typename (Any): Typename passed to this helper.
-      event_name (Any): Event name passed to this helper.
-
-    Returns:
-      Any: Value produced by this call (type depends on inputs).
-
-    Examples:
-      >>> avg_gpuutil()._avg_gpuutil_for_event(
-      ...   None, None, None
-      ... )  # doctest: +SKIP
-    """
-    schema, _stats = u.get_type(typename)
-    if schema is None or event_name not in schema.events:
-      return None
-    ui = schema[event_name].index
-    per_host = []
-    for _hostname, stats in _stats.items():
-      window = nan_out_dcgm_numeric_blanks(stats[1:-1, ui])
-      finite = window[np.isfinite(window)]
-      if finite.size == 0:
-        continue
-      per_host.append(float(mean(finite)))
-    if not per_host:
-      return None
-    value = float(mean(per_host))
-    if value == 0:
-      return None
-    return value, typename, "%"
-
-  def compute_metric(self, u: Any) -> Any:
-    """
-    Compute the metric.
-
-    Args:
-      u (Any): U passed to this helper.
-
-    Returns:
-      Any: Value produced by this call (type depends on inputs).
-
-    Examples:
-      >>> avg_gpuutil().compute_metric(None)  # doctest: +SKIP
-    """
-    for typename, events in (
-      ("nvidia_gpu", ("gpu_util", "utilization")),
-      ("amd_gpu", ("gpu_util",)),
-      ("intel_gpu", ("gpu_util", "utilization")),
-    ):
-      for event_name in events:
-        r = self._avg_gpuutil_for_event(u, typename, event_name)
-        if r is not None:
-          return r
-    return None, "gpu", "%"
 
 
 class avg_packetsize:

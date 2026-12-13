@@ -50,7 +50,7 @@ It does these steps:
 1. Writes `site/hpcperfstats.site.conf` from the packaged conf when missing (key names printed, never values).
 2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`, or with `HPCS_COMMIT=<SHA>` fetches and checks out that commit (detached) and stops before the build unless `HEAD` then matches it.
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
-   On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
+   On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> rotated <G> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
    Any mode other than `reduced auto` keeps the debug RPM: `auto` picks `reduced` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
 4. With `CPU_COUNTER_MODE=full` on an x86_64 node, after a passing verify: appends `cpu_counter_mode full` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_full/`), then restores the conf on every exit path and restarts the daemon.
 5. Runs the GPU step the node has: four `dcgmproftester` loads when `nvidia-smi -L` lists a GPU, or an idle and a stressed `intel_gpu` snapshot around `xpumcli diag -d 0 --stress --stresstime 1` when `xpumcli discovery` lists a device.
@@ -66,7 +66,7 @@ Tests: `tests/test_campaign_verify_node.py`.
 
 1. Relaunches itself under `setsid nohup` and prints the `tail -f` line for `../test_runs/joint/<host>/joint.log`, so a dropped session does not stop the visit.
 2. With `HPCS_COMMIT=<SHA>` and HEAD at another commit, resets the packaged `src/hpcperfstats.conf` and `hpcperfstats.spec`, fetches, checks out that commit detached and re-execs the pinned copy of the script, so every later step runs the pinned tooling; it stops with `STOP: cannot check out HPCS_COMMIT` when HEAD still does not match.
-3. Refuses an allocation below 19 h (x86_64) or 22 h (aarch64), which covers correctness, the overhead run and the post-run.
+3. Refuses an allocation below 21 h (x86_64) or 23 h (aarch64), which covers correctness (two verify passes on x86_64, with the long counter-accuracy windows), the overhead run and the post-run.
    The time left comes from `HPCS_ALLOC_LEFT`, else `squeue`, else the end time of the one job `scontrol listpids` shows on the node.
    A node with a CoreSight PMU device (`arm-cs-arch-pmu.*`) that has no driver stops here; a node without a cpufreq interface runs with `HPCS_GOVERNORS=none`.
 4. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_RELEASE` (default `2.v31fit`) sets the Release of both RPMs.
@@ -134,11 +134,14 @@ CI runs `tests/test_shm_message_correctness.sh`: the synthetic fixture always, l
 
 ### Sentinel layers
 
-These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); the daemon always prints them, and its banner carries `$sentinels 3`.
+These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md); the daemon always prints them, and its banner carries `$sentinels 4`.
 
 - The expectations manifest carries `allowed_sentinels` and `expect_not_built` per type and key: a code outside it FAILs, and a key the build cannot read that emits a value FAILs.
 - `NOT_PRESENT` is checked against `/proc/vmstat`, IB / OPA sysfs counters and the hwmon power meters; `nvidia_gpu` reports SKIP (no read-only DCGM field probe).
 - A key `NOT_UPDATED` in two consecutive captures FAILs with its collector site.
+- `DISABLED` (`-12`) FAILs on every key: every event opens and a set that does not fit is self-rotated.
+- `ROTATED_OUT` (`-14`) FAILs on a key whose live schema entry has no `G=<n>`, and on a key that reads it in more than G-1 captures one collect apart.
+- `PMU_CONTENDED` (`-13`) FAILs outside the FLOP-total keys of an effective `reduced` (`fp_ops_retired` and the Intel per-width keys of its members, Grace `arm_est_flops`).
 - Independent read: a live read of the source (`/proc/stat`, IB / OPA counters, `/sys/block/<dev>/stat`) between two captures must lie between the emitted values, and a gauge (node `meminfo`, hwmon power) emitted 0 in both captures while its source is non-zero FAILs.
 - Consumer parse: the captures go through the consumer parser (`scripts/consumer_parse_check.py`, repo `.venv`).
 - `cross_sample_validate.py` skips chain-breaking gaps, FAILs a bridgeable gap whose next value dropped, and prints `NOTE sentinel` counts per code.
@@ -148,8 +151,8 @@ These layers check the value sentinels described in [RAW_DATA_FORMAT.md](../RAW_
 ## Check counter accuracy
 
 `canary_counter_check.sh --accuracy` (every architecture) is the counter-accuracy layer (`COUNTER_CHECK`, default 1).
-It compares the DEBUG daemon's own numbers from the `fast` mirror with loads whose totals are exact (`scripts/canary_gemm_load.sh`).
-Each load runs between two fresh `fast` samples, so the daemon delta covers all of it.
+It compares the DEBUG daemon's own numbers from the newer of the `fast` and `full` mirrors with loads whose totals are exact (`scripts/canary_gemm_load.sh`).
+Each load runs between two fresh samples, so the daemon delta covers all of it.
 `scripts/lib/counter_accuracy.py` holds the payload parsing, the tolerance table and the verdicts.
 
 | Check                        | Load                                                                    | Daemon counter                                                                                                                                                                                                                             | Tolerance                                                  |
@@ -162,7 +165,25 @@ Each load runs between two fresh `fast` samples, so the daemon delta covers all 
 | `energy_pkg` / `energy_dram` | the dp GEMM window                                                      | `pkg_energy` / `dram_energy` (mJ, mod 2^32) vs powercap `energy_uj` of `package-N` / `dram` zones (mod `max_energy_range_uj` + 1); x86 only, AMD has no DRAM domain                                                                        | 0.95-1.05                                                  |
 
 A missing source (no PMU or a sentinel on a counter key, no `perf`, no powercap, a load kernel the installed `canary_gemm_load.sh` lacks, no `taskset`) is `NOT_RUN` with the reason, never `PASS`; a `fast` payload that stops advancing is `FAIL`.
-Knobs: `COUNTER_CHECK_SECONDS` (load length, default 20) and `COUNTER_CHECK_TIMEOUT` (default 3600 s); the standalone script also takes `--seconds` and `--results FILE`.
+A self-rotated key (schema `G=<n>`) counts one collect in n and is scaled by wall time, so a steady load of L seconds reads within about (n - 1) x the sample interval / L of its total.
+Before each window, `counter_accuracy.py load-seconds` reads the largest G among the keys that window judges and measures the sample interval over three samples, and the load runs for at least (G - 1) x interval / `CANARY_ROTATION_ERROR` (default 0.05, inside every tolerance above): 600 s at G 2 and a 30 s interval, 1200 s at G 3, 1800 s at G 4.
+Each window end that reads `ROTATED_OUT` on a judged key takes that key from the next idle samples (at most G - 1).
+A rotated key is then judged like any other; when the load ran shorter (cut short, or the interval could not be measured) it is `NOT_RUN` with the length it needed.
+
+Extra time per node at `sample_freq 30`, against 20 s loads (the windows of a node whose judged keys do not rotate are unchanged):
+
+| Node and mode                                      | Rotated keys the windows judge                  | Load per affected window | Added time   |
+| -------------------------------------------------- | ----------------------------------------------- | ------------------------ | ------------ |
+| Intel, Hyper-Threading off, `reduced`, watchdog on | the eight `fp_arith_inst_retired_*` lanes (G 3) | 1200 s (GEMM windows)    | about 40 min |
+| Intel, Hyper-Threading off, `full`, watchdog on    | lanes and `fp_ops_retired` (G 2)                | 600 s (GEMM windows)     | about 20 min |
+| Intel, Hyper-Threading on, `reduced`               | lanes and `fp_ops_retired` (G 4)                | 1800 s (GEMM windows)    | about 60 min |
+| AMD Turin                                          | `amd_fp_dp_ops`, instructions (G 2)             | 600 s (GEMM windows)     | about 20 min |
+| AMD Milan, Genoa / Turin without `amd_umc`         | DF beats (G 2)                                  | 600 s (memory windows)   | about 20 min |
+| Grace `full` (packaged) or `reduced`               | `arm_fp_*_spec` (G 2)                           | 600 s (GEMM windows)     | about 20 min |
+
+An x86_64 campaign node runs the verify twice (`auto`, then `CPU_COUNTER_MODE=full`), so Intel nodes add both rows.
+`COUNTER_CHECK_TIMEOUT` defaults to 7200 s and the campaign's verify bound to 10800 s.
+Knobs: `COUNTER_CHECK_SECONDS` (shortest load, default 20), `COUNTER_CHECK_TIMEOUT` (default 7200 s) and `CANARY_ROTATION_ERROR` (rotation error a rotated window is sized for, default 0.05); the standalone script also takes `--seconds` and `--results FILE`.
 `COUNTER_CHECK=0` skips the layer, and a release RPM (no DEBUG mirror) prints SKIP.
 Tests: `tests/test_rpm_debug_counter_check.sh`, `tests/test_counter_accuracy_lib.py`; they stub the PMU, the loads and powercap, so only a real node proves the counters.
 
@@ -290,11 +311,14 @@ Live fault injection (`FAULT_INJECT`, default 1; `FAULT_INJECT=0` skips; release
 - every site in `sentinel_sites` fired: a never-fired site is a NOTE when `make check` forces its file (`scripts/lib/fault_ci_files.py`) or its collector is not active on the node, else FAIL.
 
 The `debug_fault_inject` conf key forces failures as `point:subject-substring!errno@[delay+]cycles` (`@1+3`: one clean cycle so the rows exist, then three failing ones).
-Fault points: `open`, `opendir` (I/O primitives), `perf_open` (event name), `mad_query` (HCA), `dcgm_fetch`, `nvml_fetch` (the NVML+GPM sample; the next collect uses DCGM), `hwmon_read` (meter name), `scandir` (`host_proc`), `statfs` (`host_tmpfs`) and `net_rebuild_slow` (`host_net`).
+Fault points: `open`, `opendir` (I/O primitives), `perf_open` (event name), `perf_ioctl_enable` and `perf_ioctl_disable` (the self-rotation step; no subject, every rotator on the node), `mad_query` (HCA), `dcgm_fetch`, `nvml_fetch` (the NVML+GPM sample; the next collect uses DCGM), `hwmon_read` (meter name), `scandir` (`host_proc`), `statfs` (`host_tmpfs`) and `net_rebuild_slow` (`host_net`).
 
 Plan rules:
 
-- On x86 the plan adds `perf_open:instructions!16` (`EBUSY`).
+- On x86 the plan adds `perf_open:instructions!16` (`EBUSY`), and with a resolved `cpu_counter_mode` a failed open of one event `fp_ops_retired` sums: the total and that event's key read `PMU_BUSY` for the whole run, never a partial sum.
+  On Grace it adds `perf_open:fp_dp_spec!16`.
+- When the live schema carries `G=<n>` (a self-rotated core or AMD uncore set), the plan adds `perf_ioctl_enable@1+3`, then `perf_ioctl_disable` after its resume check: the rotated keys read `READ_FAILED` for the collects whose group did not count, and values again after release.
+  `ROTATED_OUT` on a key with `G=<n>` is never out of plan.
 - `host_ib` points run only when a non-OPA port's `link_layer` is InfiniBand or absent, as the daemon collects, so RoCE-only nodes skip them; `perf_open` is planned from begin.
 - The `/sys/class/infiniband` opendir fault runs last and alone: it stops the port walk and its directory latch lasts until the restart.
 - With the slow tier a cycle writes either `fast` or `full`, so the capture reads both mirrors, numbers samples by header timestamp, and counts a code when either mirror shows it inside the entry's window; the resume check reads the first `fast` and the first `full` sample after release.

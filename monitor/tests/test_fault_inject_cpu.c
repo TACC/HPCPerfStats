@@ -5,7 +5,9 @@
  * collect path runs without a core PMU. Begin also hands the banner the effective / requested
  * cpu_counter_mode (n/a unless the core reader resolved a mode) and end resets it to n/a; begin
  * passes the requested mode and the contention settings to the reader, and every collect calls
- * the reader's contention node hook once after the CPU loop. */
+ * the reader's contention node hook once after the CPU loop. Begin publishes the core plan's
+ * schema G (also after a failed begin), and a holder re-plan in the tick republishes it with the
+ * banner. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,10 +42,19 @@ void stats_format_set_cpu_counter_mode(const char *effective, const char *reques
   snprintf(g_banner_req, sizeof(g_banner_req), "%s", requested);
 }
 
+static unsigned int g_banner_rotated;
+
+void stats_format_set_cpu_counter_rotated(unsigned int groups)
+{
+  g_banner_rotated = groups;
+}
+
+/* No core rotator is registered here, so the banner always says one group. */
 static void assert_banner(const char *eff, const char *req)
 {
   assert(strcmp(g_banner_eff, eff) == 0);
   assert(strcmp(g_banner_req, req) == 0);
+  assert(g_banner_rotated == 1);
 }
 
 #ifdef MONITOR_CPU_BACKEND_ARM
@@ -109,20 +120,54 @@ void publish_arm_measured_stats(struct stats *stats, const struct arm_core_count
   (void)m;
 }
 
+static int g_replan_pending; /* the reader's next take_replan answer */
+static int g_rotation_publishes;
+
+/* Begin's (and a re-plan's) schema G hand-off: nothing rotates here. */
+void arm_core_perf_plan(struct arm_core_plan *out)
+{
+  memset(out, 0, sizeof(*out));
+  out->groups = 1;
+}
+
+void publish_arm_rotation_groups(struct schema *sc, const struct arm_core_plan *plan)
+{
+  (void)sc;
+  (void)plan;
+  g_rotation_publishes++;
+}
+
+int arm_core_perf_take_replan(void)
+{
+  int r = g_replan_pending;
+
+  g_replan_pending = 0;
+  return r;
+}
+
 static void test_backend_marks_unset_keys(void)
 {
   struct stats *cpu0;
 
-  /* No core PMU: the banner says n/a whatever the conf asks. */
+  /* No core PMU: the banner says n/a whatever the conf asks; the schema G is still published
+   * after the failed begin (G 1 clears every key's option). */
   g_arm_ready = 0;
+  g_rotation_publishes = 0;
   cpu_counter_mode = CPU_COUNTER_MODE_FULL;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
   assert_banner("n/a", "full");
   assert(g_arm_cfg.mode == CPU_COUNTER_MODE_FULL);
+  assert(g_rotation_publishes == 1);
   stats_type_mark_not_updated(&cpu_counter_metrics_stats_type);
   g_ticks = 0;
   cpu_counter_metrics_stats_type.st_collect(&cpu_counter_metrics_stats_type);
-  assert(g_ticks == 1);
+  assert(g_ticks == 1 && g_rotation_publishes == 1);
+  /* A holder re-plan in the tick: the schema G and the banner follow it once. */
+  g_replan_pending = 1;
+  g_banner_rotated = 0;
+  stats_type_mark_not_updated(&cpu_counter_metrics_stats_type);
+  cpu_counter_metrics_stats_type.st_collect(&cpu_counter_metrics_stats_type);
+  assert(g_rotation_publishes == 2 && g_banner_rotated == 1 && g_replan_pending == 0);
   cpu0 = get_current_stats(&cpu_counter_metrics_stats_type, "0");
   assert(cpu0->s_val_state[schema_ref(&cpu0->s_type->st_schema, "instr_retired")] ==
          STATS_SENTINEL_NOT_PRESENT);
@@ -204,6 +249,32 @@ void publish_x86_measured_stats(struct stats *stats, const struct x86_core_count
   stats_set(stats, "instr_retired", 1);
 }
 
+static int g_replan_pending; /* the reader's next take_replan answer */
+static int g_rotation_publishes;
+
+/* Begin's (and a re-plan's) schema G hand-off: nothing rotates here. */
+void x86_core_perf_plan(struct x86_core_plan *out)
+{
+  memset(out, 0, sizeof(*out));
+  out->groups = 1;
+}
+
+void publish_x86_rotation_groups(struct schema *sc, const struct x86_core_plan *plan, int is_amd)
+{
+  (void)sc;
+  (void)plan;
+  (void)is_amd;
+  g_rotation_publishes++;
+}
+
+int x86_core_perf_take_replan(void)
+{
+  int r = g_replan_pending;
+
+  g_replan_pending = 0;
+  return r;
+}
+
 static unsigned int state_of(struct stats *s, const char *key)
 {
   int i = schema_ref(&s->s_type->st_schema, key);
@@ -222,14 +293,24 @@ static void test_backend_marks_unset_keys(void)
 {
   struct stats *cpu1;
 
-  /* No core counter opened: every key of every CPU row is NOT_PRESENT; the banner says n/a. */
+  /* No core counter opened: every key of every CPU row is NOT_PRESENT; the banner says n/a; the
+   * schema G is still published (G 1 clears every key's option). */
   g_x86_ready = 0;
+  g_rotation_publishes = 0;
   cpu_counter_mode = CPU_COUNTER_MODE_REDUCED;
   assert(cpu_counter_metrics_stats_type.st_begin(&cpu_counter_metrics_stats_type) == 0);
   assert_banner("n/a", "reduced");
+  assert(g_rotation_publishes == 1);
   g_ticks = 0;
   collect_cycle();
-  assert(g_ticks == 1);
+  assert(g_ticks == 1 && g_rotation_publishes == 1); /* no re-plan: nothing republished */
+  /* A holder re-plan in the tick: the schema G and the banner follow it once. */
+  g_replan_pending = 1;
+  g_banner_rotated = 0;
+  collect_cycle();
+  assert(g_rotation_publishes == 2 && g_banner_rotated == 1 && g_replan_pending == 0);
+  collect_cycle();
+  assert(g_rotation_publishes == 2);
   cpu1 = get_current_stats(&cpu_counter_metrics_stats_type, "1");
   for (size_t k = 0; k < cpu1->s_type->st_schema.sc_len; k++)
     assert(cpu1->s_val_state[k] == STATS_SENTINEL_NOT_PRESENT);

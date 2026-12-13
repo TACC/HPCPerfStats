@@ -182,9 +182,10 @@ def _fold(jt, event="fp_ops_retired"):
 
 
 def test_catalog_code_13_is_transient_unbridged_and_staff_only():
-  """Catalog v3: PMU_CONTENDED is transient, never bridged, staff-only."""
+  """Catalog v3 added PMU_CONTENDED (current catalog v4): transient, never
+  bridged, staff-only."""
   entry = ms.lookup(ms.PMU_CONTENDED_CODE)
-  assert ms.CATALOG_VERSION == 3
+  assert ms.CATALOG_VERSION == 4
   assert (entry.code, entry.slug, entry.kind, entry.bridge) == (
     -13,
     "PMU_CONTENDED",
@@ -193,7 +194,14 @@ def test_catalog_code_13_is_transient_unbridged_and_staff_only():
   )
   assert entry.description == "PMU counters taken by another program"
   assert ms.PMU_CONTENDED_CODE not in ms.RESEARCHER_VISIBLE_CODES
-  assert {c for c, e in ms.CATALOG.items() if e.bridge} == {-1, -3, -7, -8, -9}
+  assert {c for c, e in ms.CATALOG.items() if e.bridge} == {
+    -1,
+    -3,
+    -7,
+    -8,
+    -9,
+    -14,
+  }
 
 
 def test_contended_samples_are_transient_gaps_never_disabled():

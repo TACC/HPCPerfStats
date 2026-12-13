@@ -36,6 +36,7 @@
 #include "stats_sink.h"
 #include "stats_spool.h"
 #include "stats_runtime.h"
+#include "stats_text_format.h"
 #ifdef MONITOR_SHARED_NODE_MULTI_JID
 #include "job_shared_emit.h"
 #endif
@@ -622,7 +623,8 @@ void monitor_daemon_sample_timer_cb(struct ev_loop *loop, ev_timer *w_, int reve
   job_shared_emit_sample_burst(w);
   monitor_daemon_spill_ram_window(w);
 #else
-  monitor_daemon_collect_to_ring(w, 0, NULL);
+  /* A self-rotation re-plan asked for a header (new banner / schema G). */
+  monitor_daemon_collect_to_ring(w, stats_format_take_header_request(), NULL);
 #endif
   stats_spool_tick(g_spool);
   monitor_daemon_sample_served_at = now_s;

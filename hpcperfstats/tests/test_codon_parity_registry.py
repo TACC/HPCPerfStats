@@ -48,6 +48,7 @@ _P = "hpcperfstats.dbload.lib.sync_timedb_parsing"
 _T = "hpcperfstats/tests"
 _MT = "hpcperfstats/analysis/metrics/tests/test_codon_kernels.py"
 _BOR = "hpcperfstats/analysis/metrics/tests/test_bitwise_or_reduce.py"
+_BR = "hpcperfstats/analysis/metrics/tests/test_sentinel_bridge_rows_codon_source.py"
 _SEG = "hpcperfstats.analysis.metrics.lib.columnar.segments"
 _SP = "hpcperfstats.analysis.metrics.lib.sentinel_profile"
 
@@ -113,6 +114,28 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     (
       f"{_T}/test_codon_feed_delta_collapse_arc.py::test_sentinel_corpora_codon_matches_cpython",
       f"{_T}/test_codon_dcgm_blank_parity.py::test_counter_delta_blank_parity",
+    ),
+  ),
+  ParityFeature(
+    "ROTATED_OUT bridge (G-1 cap from G=<n>, job id edge, per-row before sum)",
+    f"{_P}:_sentinel_deltas",
+    (
+      "apply_counter_deltas_cols",
+      "_host_event_in_gap",
+      "_schema_token_rotation_groups",
+      "_compile_schema_tokens",
+    ),
+    (
+      f"{_T}/test_codon_feed_delta_collapse_arc.py::test_sentinel_corpora_codon_matches_cpython",
+      f"{_T}/test_codon_feed_delta_collapse_arc.py::test_rotated_out_corpora_apply_the_cap_and_job_edge_both_engines",
+    ),
+  ),
+  ParityFeature(
+    "sample header job id tracking (last jid hash, job change times)",
+    f"{_P}:IncrementalStatsParser._record_job_id",
+    ("scan_monitor_headers", "_note_job_id", "_jid_hash"),
+    (
+      f"{_T}/test_codon_feed_delta_collapse_arc.py::test_rotated_out_corpora_apply_the_cap_and_job_edge_both_engines",
     ),
   ),
   ParityFeature(
@@ -285,6 +308,20 @@ PARITY_FEATURES: tuple[ParityFeature, ...] = (
     (
       f"{_MT}::test_sentinel_samples_matches_numpy_twin_randomized",
       f"{_MT}::test_sentinel_samples_edge_cases_match_numpy_twin",
+      f"{_MT}::test_sentinel_profile_end_to_end_codon_equals_numpy",
+    ),
+  ),
+  ParityFeature(
+    "metrics sentinel bridge chains (bridge, chain break, last code)",
+    f"{_SP}:_np_bridge_rows",
+    ("bridge_rows_c",),
+    (
+      f"{_BR}::test_bridge_rows_codon_source_matches_numpy_twin_randomized",
+      f"{_BR}::test_bridge_rows_codon_source_edge_cases_match_numpy_twin",
+      f"{_BR}::test_bridge_rows_bridgeable_literal_matches_catalog",
+      f"{_BR}::test_bridge_rows_wrapper_with_source_kernel_end_to_end",
+      f"{_MT}::test_bridge_rows_matches_numpy_twin_randomized",
+      f"{_MT}::test_bridge_rows_edge_cases_match_numpy_twin",
       f"{_MT}::test_sentinel_profile_end_to_end_codon_equals_numpy",
     ),
   ),

@@ -518,6 +518,40 @@ def test_sentinel_samples_edge_cases_match_numpy_twin():
   case([-5, 3, -5, 3], [1, 1, 1, 0], [0] * 4, [0] * 4, [0] * 4, [-0.0] * 4)
 
 
+def _bridge_both(chain, code, vals, valid, eff):
+  from hpcperfstats.analysis.metrics.tests import (
+    test_sentinel_bridge_rows_codon_source as br,
+  )
+
+  code_c, valid_c, eff_c = code.copy(), valid.copy(), eff.copy()
+  got = codon_bridge.bridge_rows(chain, code_c, vals, valid_c, eff_c)
+  br.assert_bit_exact(
+    (got, code_c, valid_c, eff_c), br.run_twin(chain, code, vals, valid, eff)
+  )
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+@pytest.mark.usefixtures("kern")
+def test_bridge_rows_matches_numpy_twin_randomized(seed):
+  from hpcperfstats.analysis.metrics.tests import (
+    test_sentinel_bridge_rows_codon_source as br,
+  )
+
+  rng = np.random.default_rng(900 + seed)
+  for n, chains, p in ((1, 1, 0.5), (2_000, 40, 0.3), (60_000, 64, 0.75)):
+    _bridge_both(*br.bridge_rows_inputs(rng, n, chains=chains, p_sentinel=p))
+
+
+@pytest.mark.usefixtures("kern")
+def test_bridge_rows_edge_cases_match_numpy_twin():
+  from hpcperfstats.analysis.metrics.tests import (
+    test_sentinel_bridge_rows_codon_source as br,
+  )
+
+  for args in br.edge_cases().values():
+    _bridge_both(*args)
+
+
 def _fold_rows(rng, n, *, hosts=8, minutes=120):
   host = rng.integers(0, hosts, n, dtype=np.int64) * 3 + 1
   t = rng.integers(0, minutes, n, dtype=np.int64) * 60_000_000

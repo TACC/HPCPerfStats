@@ -14,11 +14,13 @@
       X(dram_write_beats, "E,W=48", ""), X86_UNCORE_PMU_TIME_KEYS
 
 /** AMD uncore fit gate, then x86_uncore_perf_begin: @p profile (or @p fallback when it is not NULL
- * and no PMU of @p profile exists) opens when its events per CPU fit the n_counters of the
- * profile, or when cpu_counter_mode is full, or auto with the amd_df perf_event_mux_interval_ms
- * above the kernel default (cpu_counter_mode_auto_resolve; unreadable = default, one WARN).
- * Otherwise every key of the type emits DISABLED and no fd opens. Decided at begin only (a SIGHUP
- * re-begin re-decides); the verdict goes on the begin line.
+ * and no PMU of @p profile exists) opens whole when its events per CPU fit the n_counters of the
+ * profile (`fits`), or when cpu_counter_mode is full or auto and the amd_df
+ * perf_event_mux_interval_ms is above the kernel default (cpu_counter_mode_auto_resolve; read in
+ * full and auto only, unreadable = default, one WARN; `opened`: the kernel multiplexes).
+ * Otherwise, and always in reduced, the set self-rotates in groups of n_counters events per
+ * cpumask CPU (`rotated <G>`; x86_uncore_perf). Decided at begin only (a SIGHUP re-begin
+ * re-decides); the verdict goes on the begin line.
  * @return what x86_uncore_perf_begin returns. */
 int amd_uncore_fit(struct stats_type *type, struct x86_uncore_perf *u, int cpu_matches,
                    const struct x86_uncore_profile *profile,

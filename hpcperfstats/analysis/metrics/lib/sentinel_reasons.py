@@ -19,13 +19,17 @@ collected"``. The staff text adds the ``host_cpu_hw`` mode that disables
 counters (``(cpu_counter_mode reduced)``, x86 and Grace);
 :func:`researcher_reason` strips it, and the archived ``fit`` note too. An
 AMD DF memory bandwidth metric reads ``"memory bandwidth not measured on
-this node type: k/N hosts not collected"`` instead: the monitor disables
-every key of an ``amd_x86_uncore_df_*`` type whose events do not fit the
-PMU counters, and the staff note names the fix (raise ``amd_df``
-``perf_event_mux_interval_ms``), stripped for researchers too.
+this node type: k/N hosts not collected"`` instead, with a staff note naming
+the fix (raise ``amd_df`` ``perf_event_mux_interval_ms``), stripped for
+researchers too. Both DISABLED texts explain rows from monitors that
+disabled counter sets that did not fit; monitors that self-rotate those sets
+publish ROTATED_OUT (-14) instead, so the texts stay for archived data.
 PMU_CONTENDED (-13) explains itself through its catalog description
 (``"host_cpu_hw: PMU counters taken by another program (k/N hosts)"``) like
-any other transient code, and only staff see it.
+any other transient code, and only staff see it. ROTATED_OUT (-14) is
+bridged at ingest, so it explains a metric only when no sample of the job
+fell in the key's rotation turn; its part adds
+:data:`ROTATED_OUT_STAFF_NOTE`, and only staff see it.
 
 Attributes:
   REASON_MAX_CHARS (int): ``metrics_data.no_data_reason`` column width.
@@ -40,6 +44,8 @@ Attributes:
     AMD DF memory bandwidth types.
   AMD_DF_DISABLED_STAFF_NOTE (str): Staff suffix naming why the monitor
     disabled the AMD DF events and the site setting that opens them.
+  ROTATED_OUT_STAFF_NOTE (str): Staff suffix of a ROTATED_OUT (-14) part:
+    the monitor rotates the key's perf group and the job never saw its turn.
   RESEARCHER_VISIBLE_FLAGS (tuple[str, ...]): ``no_data_codes`` flags whose
     reason any viewer may see: schema absence, a key the monitor build never
     measured, and the ``metrics.NoValue`` reasons of the power-efficiency
@@ -61,6 +67,7 @@ from hpcperfstats.dbload.lib.monitor_naming.canonical import (
 from hpcperfstats.lib.monitor_sentinel import (
   DISABLED_CODE,
   RESEARCHER_VISIBLE_CODES,
+  ROTATED_OUT_CODE,
   lookup,
 )
 
@@ -77,6 +84,10 @@ AMD_DF_DISABLED_STAFF_NOTE = (
   " disabled them; the site can raise amd_df perf_event_mux_interval_ms,"
   " monitor docs/explanation/x86-counters-and-roofline.md"
   "#raise-the-amd_df-rotation-interval)"
+)
+ROTATED_OUT_STAFF_NOTE = (
+  " (the monitor rotates this key's perf counter group with others;"
+  " no sample of the job fell in its turn)"
 )
 RESEARCHER_VISIBLE_FLAGS = (
   "schema_absent",
@@ -305,7 +316,8 @@ def format_histogram_reason(
 ) -> str:
   """
   ``"<type>: <description> (<n>/<N> hosts)"`` per code, most hosts first,
-  joined by ``REASON_JOIN`` and capped by :func:`cap_reason`.
+  joined by ``REASON_JOIN`` and capped by :func:`cap_reason`. A ROTATED_OUT
+  (-14) part adds :data:`ROTATED_OUT_STAFF_NOTE` after its description.
 
   Args:
     typename (str): Monitor type named in the reason.
@@ -322,7 +334,9 @@ def format_histogram_reason(
   """
   total = max(int(n_hosts), len(set().union(*histogram.values())))
   parts = [
-    f"{typename}: {lookup(code).description} ({len(hosts)}/{total} hosts)"
+    f"{typename}: {lookup(code).description}"
+    f"{ROTATED_OUT_STAFF_NOTE if code == ROTATED_OUT_CODE else ''}"
+    f" ({len(hosts)}/{total} hosts)"
     for code, hosts in sorted(
       histogram.items(), key=lambda kv: (-len(kv[1]), -kv[0])
     )

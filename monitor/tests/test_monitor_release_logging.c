@@ -134,6 +134,7 @@ static void test_sentinel_summary_counts_per_code(void)
   assert(strcmp(line, "sentinels: PMU_BUSY=1") == 0);
 
   monitor_release_sentinel_note(STATS_SENTINEL_DISABLED);
+  monitor_release_sentinel_note(STATS_SENTINEL_ROTATED_OUT);
   monitor_release_sentinel_summary(line, sizeof(line));
   assert(strcmp(line, "sentinels: none") == 0);
 

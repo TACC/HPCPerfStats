@@ -26,13 +26,16 @@ class Header:
         sentinels_version: ``$sentinels`` catalog version, or None for an archive
             from before sentinels (then no ``-<n>`` tokens appear).
         cpu_counter_mode: Effective core counter mode from
-            ``$cpu_counter_mode <effective> <requested>`` (``reduced``, ``full``, or
+            ``$cpu_counter_mode <effective> <requested> rotated <G>`` (``reduced``, ``full``, or
             ``n/a`` when no core reader resolved one), or None for older archives.
             The legacy-fit value ``fit`` of older archives reads as ``reduced``
             (``wire.CPU_COUNTER_MODE_ALIASES``).
         cpu_counter_mode_requested: The configured ``cpu_counter_mode`` (``auto``,
             ``reduced`` or ``full``; legacy-fit ``fit`` reads as ``reduced``), or None for
             older archives.
+        cpu_counter_rotated: Self-rotation group count G of the core counters from the
+            banner's ``rotated <G>`` (1: nothing rotates; also 1 for the two-field banner of
+            older daemons), or None without a banner line.
         properties: Every ``$`` line as ``name -> rest of line``, including any
             property this library does not interpret.
         schemas: ``type -> TypeSchema`` from the ``!`` lines, in emit order.
@@ -49,6 +52,7 @@ class Header:
         self.sentinels_version: Optional[int] = None
         self.cpu_counter_mode: Optional[str] = None
         self.cpu_counter_mode_requested: Optional[str] = None
+        self.cpu_counter_rotated: Optional[int] = None
         self.properties: Dict[str, str] = {}
         self.schemas: Dict[str, TypeSchema] = {}
         self.line_no: Optional[int] = None

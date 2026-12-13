@@ -50,7 +50,7 @@ class Sentinel(NamedTuple):
         return "-%d(%s)" % (self.code, self.slug)
 
 
-SENTINEL_CATALOG_VERSION = 3
+SENTINEL_CATALOG_VERSION = 4
 
 SENTINELS: Dict[int, Sentinel] = {
     s.code: s
@@ -68,6 +68,7 @@ SENTINELS: Dict[int, Sentinel] = {
         Sentinel(11, "COUNTER_RESET", "counter reset", False),
         Sentinel(12, "DISABLED", "disabled by configuration", False),
         Sentinel(13, "PMU_CONTENDED", "PMU counters taken by another program", False),
+        Sentinel(14, "ROTATED_OUT", "perf group rotated out this collect", True),
     )
 }
 

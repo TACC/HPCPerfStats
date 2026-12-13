@@ -152,6 +152,9 @@ Do not raise `sync_ingest_pool_processes` above 64 without the checks in [Pipeli
 | `sync_codon_worker_recycle_rss_mib`         | `1536`      | Replace a Codon worker between files once its RSS passes this                                                                    |
 | `sync_ingest_stream_duplicate_scan_bytes`   | `8388608`   | Route the duplicate scan through the streaming path above this size (even below `sync_ingest_max_file_read_bytes`)               |
 | `sync_ingest_db_complete_tail_window_lines` | `500`       | Tail timestamp lines probed before a full duplicate scan on large head-present files                                             |
+| `ingest_sentinel_bridge_max_missed_samples` | `3`         | Max consecutive monitor value-sentinel samples a counter delta may bridge (`0` = never bridge)                                   |
+
+ROTATED_OUT (-14) runs bridge up to `G - 1` samples (`G` from the key's `G=<n>` schema option) regardless of `ingest_sentinel_bridge_max_missed_samples`, and do not count toward it.
 
 The default write path is COPY -> staging -> `ON CONFLICT` (`sync_timedb_host_data_insert`, `sync_timedb_proc_data_insert`); `HPCPERFSTATS_SYNC_HOST_DATA_COPY=0` and `HPCPERFSTATS_SYNC_PROC_DATA_COPY=0` opt out.
 Host COPY rows are re-merged to `_ingest_write_frame_slice_rows()` (10k) per write; proc rows are never merged (`ON CONFLICT DO UPDATE`).

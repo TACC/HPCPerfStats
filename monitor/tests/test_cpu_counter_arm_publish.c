@@ -60,6 +60,40 @@ void stats_set(struct stats *stats, const char *key, unsigned long long val)
   test_stats_set_stub(stats, key, val);
 }
 
+/* schema_set_rotation_groups recorder: the last G set per key. */
+#define ROT_SET_MAX 16
+static struct {
+  char key[64];
+  unsigned int g;
+} g_rot_set[ROT_SET_MAX];
+static int g_rot_n;
+
+int schema_set_rotation_groups(struct schema *sc, const char *key, unsigned int g)
+{
+  int i;
+
+  assert(sc != NULL && key != NULL);
+  for (i = 0; i < g_rot_n && strcmp(g_rot_set[i].key, key) != 0; i++)
+    ;
+  if (i == g_rot_n) {
+    assert(g_rot_n < ROT_SET_MAX);
+    snprintf(g_rot_set[g_rot_n++].key, sizeof(g_rot_set[0].key), "%s", key);
+  }
+  g_rot_set[i].g = g;
+  return 0;
+}
+
+/* The G last set on @p key, or -1 when never set. */
+static int rot_g(const char *key)
+{
+  int i;
+
+  for (i = 0; i < g_rot_n; i++)
+    if (strcmp(g_rot_set[i].key, key) == 0)
+      return (int)g_rot_set[i].g;
+  return -1;
+}
+
 static struct stats g_dummy_stats;
 
 static void reset_arm_arrays(void)
@@ -308,36 +342,41 @@ static void test_measured_keys_and_widths(void)
   test_stats_stub_unbind();
 }
 
-/* Reduced (the reader masks five events with DISABLED) and contention gating (PMU_CONTENDED on
- * FIXED / SCALE): the five keys publish -12, arm_est_flops -13 unless another failure of FIXED or
- * SCALE wins (either order); instructions keep publishing. */
+/* Reduced on Grace: the five events outside the always-on set rotate, so their keys publish
+ * ROTATED_OUT on the collects their group is out; contention gating (PMU_CONTENDED on FIXED /
+ * SCALE) gives arm_est_flops -13 unless another failure of FIXED or SCALE wins (either order);
+ * instructions keep publishing. */
 static void test_reduced_and_contended_codes(void)
 {
   static const struct {
     int event;
     const char *key;
-  } masked[] = {{ARM_CORE_FP_DP, "arm_fp_dp_spec"},
-                {ARM_CORE_FP_SP, "arm_fp_sp_spec"},
-                {ARM_CORE_FP_HP, "arm_fp_hp_spec"},
-                {ARM_CORE_SVE_INT8, "arm_int8_ops"},
-                {ARM_CORE_SVE_INT16, "arm_int16_ops"}};
+  } rotated[] = {{ARM_CORE_FP_DP, "arm_fp_dp_spec"},
+                 {ARM_CORE_FP_SP, "arm_fp_sp_spec"},
+                 {ARM_CORE_FP_HP, "arm_fp_hp_spec"},
+                 {ARM_CORE_SVE_INT8, "arm_int8_ops"},
+                 {ARM_CORE_SVE_INT16, "arm_int16_ops"}};
   struct test_stats_stub stub;
   struct arm_core_counts m;
   unsigned long long val;
   size_t k;
 
   memset(&m, 0, sizeof(m));
-  m.have[ARM_CORE_CYC] = m.have[ARM_CORE_INS] = 1;
-  m.have[ARM_CORE_FP_FIXED] = m.have[ARM_CORE_FP_SCALE] = 1;
+  memset(m.have, 1, sizeof(m.have));
+  memset(m.group, PERF_ROTATE_ALWAYS_ON, sizeof(m.group));
   m.life[ARM_CORE_INS] = 9ULL;
   m.life[ARM_CORE_FP_FIXED] = 4ULL;
   m.life[ARM_CORE_FP_SCALE] = 6ULL;
-  for (k = 0; k < sizeof(masked) / sizeof(masked[0]); k++)
-    m.code[masked[k].event] = STATS_SENTINEL_DISABLED;
+  for (k = 0; k < sizeof(rotated) / sizeof(rotated[0]); k++) {
+    m.code[rotated[k].event] = STATS_SENTINEL_ROTATED_OUT;
+    m.group[rotated[k].event] = 1;
+  }
   test_stats_missing_reset();
   publish_fail_soft_then(&m, &stub);
-  for (k = 0; k < sizeof(masked) / sizeof(masked[0]); k++)
-    assert(test_stats_missing_code(masked[k].key) == STATS_SENTINEL_DISABLED);
+  for (k = 0; k < sizeof(rotated) / sizeof(rotated[0]); k++) {
+    assert(!test_stats_stub_find(&stub, rotated[k].key, &val));
+    assert(test_stats_missing_code(rotated[k].key) == STATS_SENTINEL_ROTATED_OUT);
+  }
   assert(test_stats_stub_find(&stub, "arm_est_flops", &val) && val == 10ULL);
   assert(test_stats_stub_find(&stub, "instr_retired", &val) && val == 9ULL);
 
@@ -358,6 +397,126 @@ static void test_reduced_and_contended_codes(void)
   publish_fail_soft_then(&m, &stub);
   assert(test_stats_missing_code("arm_est_flops") == STATS_SENTINEL_NOT_SCHEDULED);
   test_stats_stub_unbind();
+}
+
+/* One collect of a split arm_est_flops: FIXED in group 0, SCALE in group 1. Returns the code
+ * published and the value in *val (0 when a sentinel). */
+static enum stats_sentinel publish_split(struct arm_core_counts *m, enum stats_sentinel fixed,
+                                         enum stats_sentinel scale, unsigned long long *val)
+{
+  struct test_stats_stub stub;
+  enum stats_sentinel code;
+
+  m->code[ARM_CORE_FP_FIXED] = (unsigned char)fixed;
+  m->code[ARM_CORE_FP_SCALE] = (unsigned char)scale;
+  test_stats_missing_reset();
+  publish_fail_soft_then(m, &stub);
+  *val = 0;
+  code = test_stats_stub_find(&stub, "arm_est_flops", val)
+             ? STATS_SENTINEL_OK
+             : test_stats_missing_code("arm_est_flops");
+  test_stats_stub_unbind();
+  return code;
+}
+
+/* With FP_FIXED and FP_SCALE in different rotation groups, arm_est_flops is the sum of their last
+ * measured lifetimes every collect. It is ROTATED_OUT until both measured once, then OK and
+ * monotone whichever member counts; a failure or PMU_CONTENDED of a member still wins. */
+static void test_est_flops_split_sum_monotone(void)
+{
+  struct arm_core_counts m;
+  unsigned long long val, prev = 0;
+  int i;
+
+  memset(&m, 0, sizeof(m));
+  m.have[ARM_CORE_FP_FIXED] = m.have[ARM_CORE_FP_SCALE] = 1;
+  m.group[ARM_CORE_FP_FIXED] = 0;
+  m.group[ARM_CORE_FP_SCALE] = 1;
+  /* Collect 1: FIXED counts, SCALE has never measured. */
+  m.life[ARM_CORE_FP_FIXED] = 100ULL;
+  m.measured[ARM_CORE_FP_FIXED] = 1;
+  assert(publish_split(&m, STATS_SENTINEL_OK, STATS_SENTINEL_ROTATED_OUT, &val) ==
+         STATS_SENTINEL_ROTATED_OUT);
+  /* Collects 2..7: the groups alternate; each sum is both last lifetimes. */
+  for (i = 0; i < 6; i++) {
+    int fixed_turn = i % 2 == 1;
+
+    if (fixed_turn)
+      m.life[ARM_CORE_FP_FIXED] += 80ULL;
+    else
+      m.life[ARM_CORE_FP_SCALE] += 50ULL;
+    m.measured[ARM_CORE_FP_SCALE] = 1;
+    assert(publish_split(&m, fixed_turn ? STATS_SENTINEL_OK : STATS_SENTINEL_ROTATED_OUT,
+                         fixed_turn ? STATS_SENTINEL_ROTATED_OUT : STATS_SENTINEL_OK,
+                         &val) == STATS_SENTINEL_OK);
+    assert(val == m.life[ARM_CORE_FP_FIXED] + m.life[ARM_CORE_FP_SCALE]);
+    assert(val >= prev);
+    prev = val;
+  }
+  assert(prev == 100ULL + 3 * 80ULL + 3 * 50ULL);
+  /* A failed member wins over the sum; PMU_CONTENDED too. */
+  assert(publish_split(&m, STATS_SENTINEL_READ_FAILED, STATS_SENTINEL_ROTATED_OUT, &val) ==
+         STATS_SENTINEL_READ_FAILED);
+  assert(publish_split(&m, STATS_SENTINEL_ROTATED_OUT, STATS_SENTINEL_PMU_CONTENDED, &val) ==
+         STATS_SENTINEL_PMU_CONTENDED);
+  assert(publish_split(&m, STATS_SENTINEL_OK, STATS_SENTINEL_OK, &val) == STATS_SENTINEL_OK &&
+         val == prev);
+  printf("PASS arm_est_flops_split_sum_monotone\n");
+}
+
+/* FP_FIXED and FP_SCALE co-grouped: their group's rotated-out collects publish -14, never a sum
+ * of old lifetimes, even after both measured; the active collect publishes the sum. */
+static void test_est_flops_cogrouped_rotated_out(void)
+{
+  struct arm_core_counts m;
+  unsigned long long val;
+
+  memset(&m, 0, sizeof(m));
+  m.have[ARM_CORE_FP_FIXED] = m.have[ARM_CORE_FP_SCALE] = 1;
+  m.group[ARM_CORE_FP_FIXED] = m.group[ARM_CORE_FP_SCALE] = 1;
+  m.measured[ARM_CORE_FP_FIXED] = m.measured[ARM_CORE_FP_SCALE] = 1;
+  m.life[ARM_CORE_FP_FIXED] = 40ULL;
+  m.life[ARM_CORE_FP_SCALE] = 2ULL;
+  assert(publish_split(&m, STATS_SENTINEL_ROTATED_OUT, STATS_SENTINEL_ROTATED_OUT, &val) ==
+         STATS_SENTINEL_ROTATED_OUT);
+  assert(publish_split(&m, STATS_SENTINEL_OK, STATS_SENTINEL_OK, &val) == STATS_SENTINEL_OK &&
+         val == 42ULL);
+  /* A failure in the active collect still wins over the rotation code. */
+  assert(publish_split(&m, STATS_SENTINEL_ROTATED_OUT, STATS_SENTINEL_NOT_SCHEDULED, &val) ==
+         STATS_SENTINEL_NOT_SCHEDULED);
+  printf("PASS arm_est_flops_cogrouped_rotated_out\n");
+}
+
+/* Schema option G: every key whose event rotates carries the plan's G (arm_est_flops when either
+ * member rotates); always-on keys are cleared; NULL inputs are ignored. */
+static void test_rotation_groups_schema_option(void)
+{
+  struct arm_core_plan plan;
+  struct schema *sc = (struct schema *)&g_dummy_stats; /* the recorder never dereferences it */
+  int e;
+
+  plan.groups = 2;
+  for (e = 0; e < ARM_CORE_NEVENTS; e++)
+    plan.group[e] = PERF_ROTATE_ALWAYS_ON;
+  plan.group[ARM_CORE_FP_DP] = 0;
+  plan.group[ARM_CORE_SVE_INT16] = 1;
+  plan.group[ARM_CORE_FP_SCALE] = 1;
+  g_rot_n = 0;
+  publish_arm_rotation_groups(sc, &plan);
+  assert(rot_g("arm_fp_dp_spec") == 2 && rot_g("arm_int16_ops") == 2);
+  assert(rot_g("arm_est_flops") == 2);
+  assert(rot_g("instr_retired") == 0 && rot_g("arm_fp_sp_spec") == 0 && rot_g("arm_int8_ops") == 0);
+  assert(rot_g("aperf") == -1 && rot_g("pmu_enabled_time") == -1);
+  /* A later plan where nothing rotates clears every key. */
+  plan.groups = 1;
+  for (e = 0; e < ARM_CORE_NEVENTS; e++)
+    plan.group[e] = PERF_ROTATE_ALWAYS_ON;
+  publish_arm_rotation_groups(sc, &plan);
+  assert(rot_g("arm_fp_dp_spec") == 0 && rot_g("arm_est_flops") == 0);
+  g_rot_n = 0;
+  publish_arm_rotation_groups(NULL, &plan);
+  publish_arm_rotation_groups(sc, NULL);
+  assert(g_rot_n == 0);
 }
 
 /* D6 (Phase 1b): the PMU time lifetimes are W=64 counters published whenever the CPU has an
@@ -403,6 +562,9 @@ int main(void)
   test_measured_cycles_overwrite_or_fail_soft();
   test_measured_keys_and_widths();
   test_reduced_and_contended_codes();
+  test_est_flops_split_sum_monotone();
+  test_est_flops_cogrouped_rotated_out();
+  test_rotation_groups_schema_option();
   test_publish_sharing_keys();
   printf("test_cpu_counter_arm_publish passed\n");
   return 0;

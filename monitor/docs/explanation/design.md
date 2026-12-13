@@ -91,9 +91,10 @@ The consumer must understand `%jobs` and `%affinity` before shared-node RPMs rea
 
 ## Scaled counters and PMU sharing
 
-Counters are never pinned: each event has its own fd, opened at startup or SIGHUP, and each read is scaled by `time_enabled` / `time_running` like `perf stat`.
+Counters are never pinned: each always-on event has its own fd and each rotated set a perf group per CPU, opened at startup or SIGHUP, and each read is scaled by `time_enabled` / `time_running` like `perf stat`.
+A set that does not fit the free counters at the kernel's default rotation interval is rotated by the monitor itself (`perf_util_rotate`): one group counts per collect, its count is scaled over the wall time since its previous read, and its keys print `-14` (`ROTATED_OUT`) on the other collects ([self-rotation](x86-counters-and-roofline.md#self-rotation)).
 When another program holds counters (`perf`, VTune, a user's LIKWID job, the NMI watchdog, `nvidia-powerd` on GB200 and GH200), the kernel multiplexes and the monitor reports a scaled estimate instead of stealing or zeroing the counter.
-Nothing is re-armed per tick.
+Nothing is reprogrammed per tick; the only per-collect control is the rotation step (one disable and one enable ioctl per CPU), and in `reduced` the core groups reopen when a holder changes the counters left.
 
 On Grace the scaled counts are accurate to about 1-2% even when `nvidia-powerd` leaves the monitor 17% of the counter time (`scripts/canary_counter_check.sh` against `perf stat` and the GEMM's own FLOP rate).
 
@@ -107,16 +108,17 @@ They come from each scaled read's own enabled and running times, with no process
 | `host_cpu_hw`                       | `pmu_solo_running_time`                | Time they would run if the monitor were the only PMU user        |
 | `arm_aarch64_imc`, x86 uncore types | `pmu_enabled_time`, `pmu_running_time` | Same, per uncore device; no solo baseline                        |
 
-The solo time counts the cycle event on its dedicated counter as always running, and gives general events `min(1, general counters / open general events)`.
+The solo time counts the cycle event on its dedicated counter as always running, and gives general events `min(1, general counters / general events of the always-on set and the active group)`.
 It is published only for a core with a verified event row.
-On Neoverse V2 the PMU has 6 general counters, so the monitor's 8 general events run about 75% of the time on an otherwise idle PMU.
+Self-rotation builds groups that fit, so the solo share is 1; a set the kernel rotates (`full` at a raised interval: on Neoverse V2 all 8 general events on 6 counters) runs about 75% of the time on an otherwise idle PMU.
 
 On x86 the solo time counts the NMI watchdog like the begin verdict does: with the watchdog on, Intel's cycles event takes a general slot (the watchdog holds the fixed cycles counter), and on AMD the watchdog's general counter is not free.
-The x86 solo share per CPU is therefore `min(1, free general counters / open general slots)`, where the AMD FLOP event pair takes two slots and the general counters are the class row's, lowered to the CPUID count when that is smaller.
-Under `cpu_counter_mode reduced` the slots fit the free counters on a CPU with the row's counter count, so the solo share is 1; under `full` on Intel with the watchdog on it is 8 / 9.
+The x86 solo share per CPU is therefore `min(1, free general counters / general slots of the always-on events and the active group)`, where the AMD FLOP event pair takes two slots and the general counters are the class row's, lowered to the CPUID count when that is smaller.
+With self-rotation that is 1 in both modes; only a set the kernel rotates (`full` at a raised interval) gets a lower share.
 Details: [x86 counters and roofline peaks](x86-counters-and-roofline.md#pmu-sharing-on-x86).
 
-The same per-collect enabled / running deltas, relative to that solo share, drive the runtime contention verdict (`perf_util_contention`): one WARN naming possible holders when another program takes the counters, and in `reduced` the FLOP keys print `-13` (`PMU_CONTENDED`) instead of a multiplexed estimate.
+The same per-collect enabled / running deltas, relative to that solo share, drive the runtime contention verdict (`perf_util_contention`): the monitor's own rotation reads about 1 and never warns, and another program taking the counters gives one WARN naming possible holders.
+In `reduced` the FLOP-total keys then print `-13` (`PMU_CONTENDED`) instead of a multiplexed estimate and the core groups are re-planned for the counters the holder leaves; `full` keeps its plan and its WARN names the counter time lost.
 Details: [counter contention](x86-counters-and-roofline.md#counter-contention).
 
 The keys are counters, not a percent gauge, because ingest sums `host_cpu_hw` rows across a host's CPUs.

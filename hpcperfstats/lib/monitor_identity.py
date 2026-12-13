@@ -2,10 +2,12 @@
 Per-host monitor signature persisted in Valkey on ``$`` schema rotation.
 
 listend parses ``$hpcperfstats`` / ``$uname`` / optional ``$build`` /
-optional ``$cpu_counter_mode <effective> <requested>`` and ``!`` schema type
-names from the monitor banner, then SETs ``monitor_identity:{fqdn}``. Admin
-Monitor telemetry health joins those keys for sampled hosts. Missing
-``$build`` or ``$cpu_counter_mode`` (old RPMs) is tolerated. Modes are
+optional ``$cpu_counter_mode <effective> <requested> [rotated <G>]`` and
+``!`` schema type names from the monitor banner, then SETs
+``monitor_identity:{fqdn}``. Admin Monitor telemetry health joins those keys
+for sampled hosts. Missing ``$build`` or ``$cpu_counter_mode`` (old RPMs) is
+tolerated; a mode line without ``rotated <G>`` (monitors that do not
+self-rotate counter groups) reads as one group. Modes are
 ``auto`` / ``reduced`` / ``full`` on x86 and Grace; archived banners (and
 documents stored before the rename) say ``fit``, read as ``reduced``, and
 older Grace monitors print an ``n/a`` effective mode.
@@ -66,6 +68,35 @@ def cpu_counter_mode_name(mode: str | None) -> str | None:
   return _LEGACY_CPU_COUNTER_MODES.get(mode, mode)
 
 
+def cpu_counter_rotated_groups(fields: list[str]) -> int | None:
+  """
+  Core perf rotation group count ``G`` from ``$cpu_counter_mode`` fields.
+
+  Args:
+    fields (list[str]): Tokens after ``$cpu_counter_mode`` (``<eff> <req>``
+      and, on self-rotating monitors, ``rotated <G>``).
+
+  Returns:
+    int | None: ``G``; 1 when the line has no ``rotated`` token (every
+    counter set fits or the monitor predates self-rotation); None when the
+    ``rotated`` value is missing or not a positive integer.
+
+  Examples:
+    >>> cpu_counter_rotated_groups(["reduced", "auto", "rotated", "3"])
+    3
+    >>> cpu_counter_rotated_groups(["full", "full"])
+    1
+    >>> cpu_counter_rotated_groups(["full", "full", "rotated"]) is None
+    True
+  """
+  if "rotated" not in fields:
+    return 1
+  value = fields[fields.index("rotated") + 1 :][:1]
+  if not value or not value[0].isdigit() or int(value[0]) < 1:
+    return None
+  return int(value[0])
+
+
 def parse_monitor_identity_from_dollar_message(
   message: str,
   *,
@@ -90,6 +121,8 @@ def parse_monitor_identity_from_dollar_message(
     ``cpu_counter_mode_effective`` and ``cpu_counter_mode_requested`` (str or
     None; ``auto`` / ``reduced`` / ``full``, archived ``fit`` read as
     ``reduced``, ``n/a`` effective from older Grace monitors),
+    ``cpu_counter_rotated_groups`` (core rotation group count from
+    ``rotated <G>``, 1 without the token, None without the mode line),
     ``schema_types``, and ``updated_at``; or ``None`` when the payload is
     not a parseable ``$`` message with an FQDN host.
 
@@ -99,7 +132,7 @@ def parse_monitor_identity_from_dollar_message(
     ...   "$hpcperfstats 3.0\\n"
     ...   "$uname Linux aarch64 6.1.0 #1\\n"
     ...   "$build arch_aarch64_ver_3.0\\n"
-    ...   "$cpu_counter_mode reduced auto\\n"
+    ...   "$cpu_counter_mode reduced auto rotated 3\\n"
     ...   "!host_cpu user,E system,E\\n"
     ... )
     >>> ident = parse_monitor_identity_from_dollar_message(
@@ -115,6 +148,8 @@ def parse_monitor_identity_from_dollar_message(
     ['host_cpu']
     >>> ident["cpu_counter_mode_effective"], ident["cpu_counter_mode_requested"]
     ('reduced', 'auto')
+    >>> ident["cpu_counter_rotated_groups"]
+    3
   """
   if not message or message[0] != "$":
     return None
@@ -133,6 +168,7 @@ def parse_monitor_identity_from_dollar_message(
   capability_slug: str | None = None
   mode_effective: str | None = None
   mode_requested: str | None = None
+  rotated_groups: int | None = None
   schema_types: list[str] = []
   seen_types: set[str] = set()
 
@@ -156,9 +192,11 @@ def parse_monitor_identity_from_dollar_message(
         capability_slug = parts[1].strip() or None
       continue
     if line.startswith("$cpu_counter_mode"):
+      fields = line.split()[1:]
       mode_effective, mode_requested = (
-        cpu_counter_mode_name(m) for m in [*line.split()[1:3], None, None][:2]
+        cpu_counter_mode_name(m) for m in [*fields[:2], None, None][:2]
       )
+      rotated_groups = cpu_counter_rotated_groups(fields)
       continue
     if line.startswith("!"):
       fields = line[1:].split()
@@ -181,6 +219,7 @@ def parse_monitor_identity_from_dollar_message(
     "capability_slug": capability_slug,
     "cpu_counter_mode_effective": mode_effective,
     "cpu_counter_mode_requested": mode_requested,
+    "cpu_counter_rotated_groups": rotated_groups,
     "schema_types": schema_types,
     "updated_at": when,
   }
@@ -237,6 +276,7 @@ def set_monitor_identity(
     "capability_slug": identity.get("capability_slug"),
     "cpu_counter_mode_effective": identity.get("cpu_counter_mode_effective"),
     "cpu_counter_mode_requested": identity.get("cpu_counter_mode_requested"),
+    "cpu_counter_rotated_groups": identity.get("cpu_counter_rotated_groups"),
     "schema_types": list(identity.get("schema_types") or []),
     "updated_at": int(identity.get("updated_at") or time.time()),
   }

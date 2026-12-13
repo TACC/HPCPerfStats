@@ -1,6 +1,7 @@
 /* x86 host_cpu_hw publish: maps x86_core_perf lifetimes (Intel and AMD rows) to schema keys. */
 #include <stddef.h>
 
+#include "schema.h"
 #include "stats.h"
 #include "cpu_counter_metrics_x86_publish.h"
 
@@ -12,28 +13,60 @@ struct x86_key_map {
   int event;
   const char *key;
   int intel_only; /* Intel fixed-counter name: NOT_PRESENT on AMD even when the event is open */
-  int full_only;  /* per-width key: DISABLED in reduced, even when its event is open there */
 };
 
 /* One W=48 row per key; an event may feed several keys. */
 static const struct x86_key_map g_x86_keys[] = {
-    {X86_CORE_INSTRUCTIONS, "instr_retired_any", 1, 0},
-    {X86_CORE_INSTRUCTIONS, "instr_retired", 0, 0},
-    {X86_CORE_CYCLES, "cycles_unhalted_core", 1, 0},
-    {X86_CORE_CYCLES, "aperf", 0, 0},
-    {X86_CORE_REF_CYCLES, "cycles_unhalted_ref", 1, 0},
-    {X86_CORE_REF_CYCLES, "mperf", 1, 0},
-    {X86_CORE_FP_SCALAR_DOUBLE, "fp_arith_inst_retired_scalar_double", 0, 1},
-    {X86_CORE_FP_SCALAR_SINGLE, "fp_arith_inst_retired_scalar_single", 0, 1},
-    {X86_CORE_FP_128B_DOUBLE, "fp_arith_inst_retired_128b_packed_double", 0, 1},
-    {X86_CORE_FP_128B_SINGLE, "fp_arith_inst_retired_128b_packed_single", 0, 1},
-    {X86_CORE_FP_256B_DOUBLE, "fp_arith_inst_retired_256b_packed_double", 0, 1},
-    {X86_CORE_FP_256B_SINGLE, "fp_arith_inst_retired_256b_packed_single", 0, 1},
-    {X86_CORE_FP_512B_DOUBLE, "fp_arith_inst_retired_512b_packed_double", 0, 1},
-    {X86_CORE_FP_512B_SINGLE, "fp_arith_inst_retired_512b_packed_single", 0, 1},
-    {X86_CORE_AMD_RET_INSTR, "retired_instructions", 0, 0},
+    {X86_CORE_INSTRUCTIONS, "instr_retired_any", 1},
+    {X86_CORE_INSTRUCTIONS, "instr_retired", 0},
+    {X86_CORE_CYCLES, "cycles_unhalted_core", 1},
+    {X86_CORE_CYCLES, "aperf", 0},
+    {X86_CORE_REF_CYCLES, "cycles_unhalted_ref", 1},
+    {X86_CORE_REF_CYCLES, "mperf", 1},
+    {X86_CORE_FP_SCALAR_DOUBLE, "fp_arith_inst_retired_scalar_double", 0},
+    {X86_CORE_FP_SCALAR_SINGLE, "fp_arith_inst_retired_scalar_single", 0},
+    {X86_CORE_FP_128B_DOUBLE, "fp_arith_inst_retired_128b_packed_double", 0},
+    {X86_CORE_FP_128B_SINGLE, "fp_arith_inst_retired_128b_packed_single", 0},
+    {X86_CORE_FP_256B_DOUBLE, "fp_arith_inst_retired_256b_packed_double", 0},
+    {X86_CORE_FP_256B_SINGLE, "fp_arith_inst_retired_256b_packed_single", 0},
+    {X86_CORE_FP_512B_DOUBLE, "fp_arith_inst_retired_512b_packed_double", 0},
+    {X86_CORE_FP_512B_SINGLE, "fp_arith_inst_retired_512b_packed_single", 0},
+    {X86_CORE_AMD_RET_INSTR, "retired_instructions", 0},
 };
 #define X86_NKEYS (sizeof(g_x86_keys) / sizeof(g_x86_keys[0]))
+
+/* A composite key: the events it sums and the weight of each. */
+struct x86_composite {
+  const char *key;
+  int (*member)(const struct x86_core_plan *p, int e);
+  unsigned int (*weight)(int e);
+};
+
+static int flop_total_member(const struct x86_core_plan *p, int e)
+{
+  return p->flop_total[e];
+}
+
+static int dp_member(const struct x86_core_plan *p, int e)
+{
+  (void)p;
+  return e == X86_CORE_AMD_FLOPS_DP_PD || e == X86_CORE_AMD_FLOPS_DP_SD;
+}
+
+static unsigned int unit_weight(int e)
+{
+  (void)e;
+  return 1;
+}
+
+/* fp_ops_retired: the FLOP-weighted sum over the mode's FLOP-total members (Intel weight = FLOPs
+ * per instruction of the umask's width, AMD 0x03 weight 1). amd_fp_dp_ops: Zen5 packed + scalar
+ * double. */
+static const struct x86_composite g_composites[] = {
+    {"fp_ops_retired", flop_total_member, x86_core_event_flop_weight},
+    {"amd_fp_dp_ops", dp_member, unit_weight},
+};
+#define X86_NCOMPOSITES (sizeof(g_composites) / sizeof(g_composites[0]))
 
 /* STATS_SENTINEL_OK when event @p e was read this interval, else why not (an event that is not
  * open and carries no code is NOT_PRESENT). */
@@ -55,28 +88,51 @@ static void publish_value(struct stats *stats, const char *key, enum stats_senti
     stats_set_missing(stats, key, code);
 }
 
-/* fp_ops_retired: the FLOP-weighted sum over the selected events (x86_core_event_flop_weight),
- * or a code when any did not measure (never a partial sum): the first failure other than
- * PMU_CONTENDED, else PMU_CONTENDED (stats_sentinel_merge). NOT_PRESENT without a selected one. */
-static void publish_fp_ops_retired(struct stats *stats, const struct x86_core_counts *c)
+/* 1 when the members of @p k sit in more than one rotation group (always on counts as one). */
+static int composite_split(const struct x86_core_plan *p, const struct x86_composite *k)
+{
+  int e, first = -1;
+
+  for (e = 0; e < X86_CORE_NEVENTS; e++) {
+    if (!k->member(p, e))
+      continue;
+    if (first < 0)
+      first = e;
+    else if (p->group[e] != p->group[first])
+      return 1;
+  }
+  return 0;
+}
+
+/* Weighted sum of @p k's member lifetimes, or the merged code of its members (any failure, then
+ * PMU_CONTENDED, then ROTATED_OUT; never a partial sum). Members split across groups count a
+ * rotated-out member that measured since begin as measured: the key then carries the sum of the
+ * last measured lifetimes. NOT_PRESENT without a member. */
+static void publish_composite(struct stats *stats, const struct x86_core_counts *c,
+                              const struct x86_composite *k)
 {
   enum stats_sentinel code = STATS_SENTINEL_OK;
   unsigned long long sum = 0;
-  int e, selected = 0;
+  int split = composite_split(&c->plan, k);
+  int e, any = 0;
 
   for (e = 0; e < X86_CORE_NEVENTS; e++) {
-    if (x86_core_event_flop_weight(e) == 0 || !c->selected[e])
+    enum stats_sentinel s;
+
+    if (!k->member(&c->plan, e))
       continue;
-    selected = 1;
-    code = stats_sentinel_merge(code, event_code(c, e));
-    sum += x86_core_event_flop_weight(e) * c->life[e];
+    any = 1;
+    s = event_code(c, e);
+    if (split && s == STATS_SENTINEL_ROTATED_OUT && c->measured[e])
+      s = STATS_SENTINEL_OK;
+    code = stats_sentinel_merge(code, s);
+    sum += k->weight(e) * c->life[e];
   }
-  publish_value(stats, "fp_ops_retired", selected ? code : STATS_SENTINEL_NOT_PRESENT, sum);
+  publish_value(stats, k->key, any ? code : STATS_SENTINEL_NOT_PRESENT, sum);
 }
 
 void publish_x86_measured_stats(struct stats *stats, const struct x86_core_counts *c, int is_amd)
 {
-  enum stats_sentinel pd, sd;
   size_t k;
 
   if (stats == NULL || c == NULL)
@@ -86,18 +142,10 @@ void publish_x86_measured_stats(struct stats *stats, const struct x86_core_count
 
     if (is_amd && m->intel_only)
       continue;
-    publish_value(stats, m->key,
-                  (m->full_only && c->mode != CPU_COUNTER_MODE_FULL && c->selected[m->event])
-                      ? STATS_SENTINEL_DISABLED
-                      : event_code(c, m->event),
-                  c->life[m->event] & X86_W48_MASK);
+    publish_value(stats, m->key, event_code(c, m->event), c->life[m->event] & X86_W48_MASK);
   }
-  publish_fp_ops_retired(stats, c);
-  /* Zen5 double-precision FLOPs = packed + scalar, only when both measured this interval. */
-  pd = event_code(c, X86_CORE_AMD_FLOPS_DP_PD);
-  sd = event_code(c, X86_CORE_AMD_FLOPS_DP_SD);
-  publish_value(stats, "amd_fp_dp_ops", pd != STATS_SENTINEL_OK ? pd : sd,
-                c->life[X86_CORE_AMD_FLOPS_DP_PD] + c->life[X86_CORE_AMD_FLOPS_DP_SD]);
+  for (k = 0; k < X86_NCOMPOSITES; k++)
+    publish_composite(stats, c, &g_composites[k]);
   /* D6 PMU sharing: W=64 ns lifetimes summed over the CPU's open events; no solo key without a
    * known counter count. */
   if (c->have_times) {
@@ -106,4 +154,35 @@ void publish_x86_measured_stats(struct stats *stats, const struct x86_core_count
     if (c->have_solo)
       stats_set(stats, "pmu_solo_running_time", c->pmu_solo_ns);
   }
+}
+
+/* 1 when a member of @p k is in a rotation group under @p p. */
+static int composite_rotated(const struct x86_core_plan *p, const struct x86_composite *k)
+{
+  int e;
+
+  for (e = 0; e < X86_CORE_NEVENTS; e++)
+    if (k->member(p, e) && p->group[e] >= 0)
+      return 1;
+  return 0;
+}
+
+void publish_x86_rotation_groups(struct schema *sc, const struct x86_core_plan *plan, int is_amd)
+{
+  unsigned int g;
+  size_t k;
+
+  if (sc == NULL || plan == NULL)
+    return;
+  g = plan->groups > 1 ? (unsigned int)plan->groups : 0U;
+  /* A key the schema lacks returns -1: nothing to mark. */
+  for (k = 0; k < X86_NKEYS; k++) {
+    const struct x86_key_map *m = &g_x86_keys[k];
+    int rotated = !(is_amd && m->intel_only) && plan->group[m->event] >= 0;
+
+    (void)schema_set_rotation_groups(sc, m->key, rotated ? g : 0U);
+  }
+  for (k = 0; k < X86_NCOMPOSITES; k++)
+    (void)schema_set_rotation_groups(sc, g_composites[k].key,
+                                     composite_rotated(plan, &g_composites[k]) ? g : 0U);
 }

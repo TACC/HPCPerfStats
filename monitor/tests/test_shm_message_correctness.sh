@@ -72,32 +72,45 @@ if run_validate \
 fi
 grep -q 'neither unsigned nor a catalog sentinel' "${WORK}/bad.txt"
 
-# Under catalog v3 and cpu_counter_mode reduced, an x86 host_cpu_hw row whose FLOP total reads
-# PMU_CONTENDED (-13) passes; the same code on instr_retired FAILs the banner layer.
+# Under catalog v4 and cpu_counter_mode reduced, an x86 host_cpu_hw row whose FLOP total reads
+# PMU_CONTENDED (-13) and whose self-rotated per-width keys (schema G=3) read ROTATED_OUT (-14)
+# passes; -13 on instr_retired, -14 on a key without G=<n> and DISABLED (-12) each FAIL.
 HW_KEYS="instr_retired_any,E,W=48 cycles_unhalted_core,E,W=48 cycles_unhalted_ref,E,W=48"
 HW_KEYS="${HW_KEYS} retired_instructions,E,W=48 instr_retired,E,W=48 aperf,E,W=48 mperf,E,W=48"
 for p in double single; do
   for w in scalar 128b_packed 256b_packed 512b_packed; do
-    HW_KEYS="${HW_KEYS} fp_arith_inst_retired_${w}_${p},E,W=48"
+    HW_KEYS="${HW_KEYS} fp_arith_inst_retired_${w}_${p},E,W=48,G=3"
   done
 done
 HW_KEYS="${HW_KEYS} cpu_clock_est_cycles,E,W=64 arm_est_flops,E,W=64,U=FLOP arm_int8_ops,E,W=48"
 HW_KEYS="${HW_KEYS} arm_int16_ops,E,W=48 fp_ops_retired,E,W=64,U=FLOP amd_fp_dp_ops,E,W=64,U=FLOP"
 HW_KEYS="${HW_KEYS} pmu_enabled_time,E,W=64,U=ns pmu_running_time,E,W=64,U=ns"
 HW_KEYS="${HW_KEYS} pmu_solo_running_time,E,W=64,U=ns"
-HW_HEAD="7000 9000 8000 -2 7000 9000 8000 -12 -12 -12 -12 -12 -12 -12 -12 9000 -2 -2 -2"
+HW_HEAD="7000 9000 8000 -2 7000 9000 8000 -14 -14 -14 -14 -14 -14 -14 -14 9000 -2 -2 -2"
 HW_TAIL="-2 2000000000 1000000000 2000000000"
-mkdir "${WORK}/sent3"
+mkdir "${WORK}/sent4"
 # The schema payload ends with a full sample, so it gets the row too.
-sent3_rows() {
+sent4_rows() {
   local row="$1"
   # shellcheck disable=SC2016 # literal $ in sed script
-  sed -e 's/^\$uptime 1000$/&\n$sentinels 3\n$cpu_counter_mode reduced auto/' \
+  sed -e 's/^\$uptime 1000$/&\n$sentinels 4\n$cpu_counter_mode reduced auto rotated 3/' \
     -e "s/^!host_ps .*/&\n!host_cpu_hw ${HW_KEYS}/" \
     -e "s/^host_ps - @full .*/&\nhost_cpu_hw 0 @full ${row}/" "${SYNTHETIC_DIR}/schema" \
-    >"${WORK}/sent3/schema"
-  sed "s/^host_ps - @fast .*/&\nhost_cpu_hw 0 @fast ${row}/" "${SYNTHETIC_DIR}/fast" >"${WORK}/sent3/fast"
-  sed "s/^host_ps - @full .*/&\nhost_cpu_hw 0 @full ${row}/" "${SYNTHETIC_DIR}/full" >"${WORK}/sent3/full"
+    >"${WORK}/sent4/schema"
+  sed "s/^host_ps - @fast .*/&\nhost_cpu_hw 0 @fast ${row}/" "${SYNTHETIC_DIR}/fast" >"${WORK}/sent4/fast"
+  sed "s/^host_ps - @full .*/&\nhost_cpu_hw 0 @full ${row}/" "${SYNTHETIC_DIR}/full" >"${WORK}/sent4/full"
+}
+# sent4_fails LABEL PATTERN: the current sent4 capture FAILs and the report names PATTERN.
+sent4_fails() {
+  if run_validate \
+    "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
+    "${WORK}/sent4_manifest.json" \
+    "${WORK}/sent4" \
+    "synthetic_fixture sent4 $1" >"${WORK}/sent4_bad.txt" 2>&1; then
+    echo "FAIL: $1 accepted" >&2
+    exit 1
+  fi
+  grep -q -- "$2" "${WORK}/sent4_bad.txt"
 }
 "${VENV_PY}" -c '
 import json, sys
@@ -106,26 +119,22 @@ keys = sys.argv[3].split()
 m["types"]["host_cpu_hw"] = {"schema_keys": keys, "fast_keys": keys,
                              "schema_key_names": [k.split(",")[0] for k in keys], "devices": ["0"]}
 json.dump(m, open(sys.argv[2], "w"))
-' "${SYNTHETIC_DIR}/expectations_synthetic_debug_tier1.json" "${WORK}/sent3_manifest.json" "${HW_KEYS}"
-sent3_rows "${HW_HEAD} -13 ${HW_TAIL}"
+' "${SYNTHETIC_DIR}/expectations_synthetic_debug_tier1.json" "${WORK}/sent4_manifest.json" "${HW_KEYS}"
+sent4_rows "${HW_HEAD} -13 ${HW_TAIL}"
 run_validate \
   "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
-  "${WORK}/sent3_manifest.json" \
-  "${WORK}/sent3" \
-  "synthetic_fixture sent3" | tee "${WORK}/sent3.txt"
-grep -q '^PASS sentinel banner v3' "${WORK}/sent3.txt"
-grep -q '^NOTE sentinel full: .*PMU_CONTENDED=1' "${WORK}/sent3.txt"
-grep -q '^PASS cpu_counter_mode reduced (requested auto) key sets' "${WORK}/sent3.txt"
-sent3_rows "${HW_HEAD/7000 9000 8000 -2 7000/7000 9000 8000 -2 -13} 64 ${HW_TAIL}"
-if run_validate \
-  "${SYNTHETIC_DIR}/monitor-build-capabilities.json" \
-  "${WORK}/sent3_manifest.json" \
-  "${WORK}/sent3" \
-  "synthetic_fixture sent3 -13 on instr_retired" >"${WORK}/sent3_bad.txt" 2>&1; then
-  echo "FAIL: PMU_CONTENDED on instr_retired accepted" >&2
-  exit 1
-fi
-grep -q 'instr_retired is PMU_CONTENDED under cpu_counter_mode reduced' "${WORK}/sent3_bad.txt"
+  "${WORK}/sent4_manifest.json" \
+  "${WORK}/sent4" \
+  "synthetic_fixture sent4" | tee "${WORK}/sent4.txt"
+grep -q '^PASS sentinel banner v4' "${WORK}/sent4.txt"
+grep -q '^NOTE sentinel full: .*PMU_CONTENDED=1 ROTATED_OUT=8' "${WORK}/sent4.txt"
+grep -q '^PASS cpu_counter_mode reduced (requested auto) key sets' "${WORK}/sent4.txt"
+sent4_rows "${HW_HEAD/7000 9000 8000 -2 7000/7000 9000 8000 -2 -13} 64 ${HW_TAIL}"
+sent4_fails "-13 on instr_retired" 'instr_retired is PMU_CONTENDED under cpu_counter_mode reduced'
+sent4_rows "${HW_HEAD/7000 9000 8000 -2 7000/7000 9000 8000 -2 -14} 64 ${HW_TAIL}"
+sent4_fails "-14 without G" 'instr_retired is ROTATED_OUT without a G=<n> schema option'
+sent4_rows "${HW_HEAD/-14 -14 -14 -14 -14 -14 -14 -14/-12 -14 -14 -14 -14 -14 -14 -14} 64 ${HW_TAIL}"
+sent4_fails "-12" 'fp_arith_inst_retired_scalar_double is DISABLED'
 
 CROSS_SAMPLE_FIXTURE="${MONITOR_ROOT}/tests/expected/cross_sample_fixture"
 echo "=== validate_shm_messages (cross_sample_fixture) ==="
@@ -139,4 +148,4 @@ echo "=== validate_shm_messages (cross_sample_fixture) ==="
   --no-live-spot-check \
   --no-freshness | tee "${WORK}/cross.txt"
 grep -Eq '^(PASS|SKIP) consumer_parse' "${WORK}/cross.txt"
-echo "test_shm_message_correctness.sh: OK (synthetic, sent2, sent3, cross_sample)"
+echo "test_shm_message_correctness.sh: OK (synthetic, sent2, sent4, cross_sample)"

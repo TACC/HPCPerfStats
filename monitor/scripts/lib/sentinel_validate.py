@@ -3,12 +3,14 @@
 Every layer reports SKIP, never PASS, on a capture without the ``$sentinels`` banner: the capture
 comes from a daemon that predates sentinels, so a passing sentinel check would be vacuous. A sentinel token in such a capture is a FAIL.
 
-DISABLED is legal only on the host_cpu_hw keys a ``cpu_counter_mode`` may leave out and on an
-AMD uncore type (``amd_x86_uncore_df_*``) whose event set does not fit its counters, and
-PMU_CONTENDED only on the FLOP total (fp_ops_retired, Grace arm_est_flops); the slug layer
-(allowed_sentinels) lists those candidates, the banner layer checks the host_cpu_hw ones against
-the effective mode (``$cpu_counter_mode``) row by row and requires an AMD uncore type to be
-DISABLED on every key of every row or on none.
+DISABLED is never legal: every core and uncore event opens in every ``cpu_counter_mode`` and a
+set that does not fit the counters is self-rotated (the catalog keeps the code for archives).
+ROTATED_OUT is legal only on a key whose schema entry carries ``G=<n>`` (its perf group counts one
+collect in n), and never on more than n-1 consecutive collects; PMU_CONTENDED only on the FLOP
+total and its members' keys under an effective ``reduced``. The slug layer (allowed_sentinels)
+lists ROTATED_OUT and PMU_CONTENDED as candidates on the types that may carry them; the banner
+layer checks them against the schema's ``G=<n>`` options and the effective mode
+(``$cpu_counter_mode``) row by row.
 """
 from __future__ import annotations
 
@@ -17,12 +19,9 @@ from pathlib import Path
 
 from .host_live_probes import probe_power_socket_watts
 from .independent_read import opa_counter_files
-from .papi_shm_validate import (
-    GRACE_REDUCED_DISABLED_KEYS,
-    X86_MODE_KEYS,
-    check_cpu_counter_mode_keys,
-)
-from .payload_parse import iter_metric_rows, row_key_names
+from .message_parse import parse_schema_counts, schema_key_name, schema_token_rotation_groups
+from .papi_shm_validate import REDUCED_FLOP_KEYS, check_cpu_counter_mode_keys
+from .payload_parse import iter_metric_rows, row_key_names, sample_header_timestamp
 from .row_validate import token_sentinel_code
 from .sentinel_catalog import (
     CATALOG_VERSION,
@@ -57,8 +56,9 @@ def check_sentinel_banner(
     sample_bodies: dict[str, tuple[str, bool, str | None]],
     schema_by_type: dict[str, list[str]],
 ) -> tuple[list[str], list[str], list[str], int | None]:
-    """Banner layer: per-code NOTE counts with the banner, SKIP (or FAIL on tokens) without, and
-    the cpu_counter_mode key sets of every host_cpu_hw row (check_cpu_counter_mode_keys).
+    """Banner layer: per-code NOTE counts with the banner, SKIP (or FAIL on tokens) without, the
+    cpu_counter_mode checks of every host_cpu_hw row (check_cpu_counter_mode_keys), no DISABLED
+    anywhere, and ROTATED_OUT only on keys whose schema entry carries ``G=<n>``.
 
     ``sample_bodies`` maps a payload kind to (body, require_tier, allowed_tier).
     Returns notes, warnings, errors and the banner version (None without a banner).
@@ -98,37 +98,87 @@ def check_sentinel_banner(
                 + " ".join(f"{slug}={n}" for slug, n in sorted(counts.items()))
             )
     _check_cpu_counter_mode(schema_body, sample_bodies, schema_by_type, notes, errors)
-    errors.extend(check_amd_uncore_disabled(sample_bodies, schema_by_type))
+    errors.extend(check_no_disabled(sample_bodies, schema_by_type))
+    errors.extend(check_rotated_out_keys(
+        sample_bodies, schema_by_type, rotation_groups(schema_body, schema_by_type)))
     return notes, warnings, errors, banner
 
 
 AMD_UNCORE_PREFIX = "amd_x86_uncore_df_"
 
 
-def check_amd_uncore_disabled(
+def rotation_groups(schema_body: str | None, schema_by_type: dict[str, list[str]]) -> dict[tuple[str, str], int]:
+    """(type, key) -> G for every key whose schema entry carries ``G=<n>``. The ``!`` lines of
+    the live schema body win over ``schema_by_type`` (a manifest may predate a holder re-plan,
+    which changes G and forces a new header)."""
+    tokens = dict(schema_by_type)
+    try:
+        tokens.update(parse_schema_counts(schema_body or ""))
+    except ValueError:
+        pass
+    return {(t, schema_key_name(tok)): schema_token_rotation_groups(tok)
+            for t, toks in tokens.items() for tok in toks if schema_token_rotation_groups(tok) > 1}
+
+
+def check_no_disabled(
     sample_bodies: dict[str, tuple[str, bool, str | None]],
     schema_by_type: dict[str, list[str]],
 ) -> list[str]:
-    """FAIL an ``amd_x86_uncore_df_*`` type that is DISABLED on some keys but not all.
+    """FAIL every DISABLED token: no key is left out for lack of counters (a set that does not
+    fit is self-rotated), so DISABLED only decodes archives of older daemons."""
+    return [f"FAIL sentinel {kind} {t}/{dev} {key} is DISABLED (every event opens; a set that "
+            "does not fit is self-rotated)"
+            for kind, (body, req, tier) in sorted(sample_bodies.items())
+            for (t, dev, key), code in sorted(
+                sentinel_keys(body, schema_by_type, require_tier=req, allowed_tier=tier).items())
+            if code == DISABLED]
 
-    The daemon's AMD fit gate disables a whole type (every key of every row, counter times
-    included) when its event set does not fit the PMU counters and neither ``cpu_counter_mode
-    full`` nor a raised amd_df interval opens it; a partly DISABLED type is a defect.
-    """
+
+def check_rotated_out_keys(
+    sample_bodies: dict[str, tuple[str, bool, str | None]],
+    schema_by_type: dict[str, list[str]],
+    groups: dict[tuple[str, str], int],
+) -> list[str]:
+    """FAIL a ROTATED_OUT token on a key whose schema entry carries no ``G=<n>`` (``groups``,
+    from rotation_groups): only a key in a self-rotated perf group may skip a collect."""
+    return [f"FAIL sentinel {kind} {t}/{dev} {key} is ROTATED_OUT without a G=<n> schema option"
+            for kind, (body, req, tier) in sorted(sample_bodies.items())
+            for (t, dev, key), code in sorted(
+                sentinel_keys(body, schema_by_type, require_tier=req, allowed_tier=tier).items())
+            if code == ROTATED_OUT and (t, key) not in groups]
+
+
+def check_rotated_out_runs(
+    bodies: list[str],
+    schema_by_type: dict[str, list[str]],
+    groups: dict[tuple[str, str], int],
+    *,
+    interval: float,
+    require_tier: bool,
+    allowed_tier: str | None,
+) -> list[str]:
+    """FAIL a key that is ROTATED_OUT in more than G-1 consecutive collects: with G groups and
+    one rotation step per collect, every group counts once in G collects. ``bodies`` are captures
+    in time order; a run continues only across two captures one collect (``interval`` s, the
+    daemon's sample_freq) apart, since a per-mirror capture skips the collects that wrote the
+    other mirror. A key without ``G=<n>`` is left to check_rotated_out_keys."""
     errors: list[str] = []
-    for kind, (body, req, tier) in sorted(sample_bodies.items()):
-        counts: dict[str, list[int]] = {}
-        for row in iter_metric_rows(body, schema_by_type, require_tier=req, allowed_tier=tier):
-            if row.type_name.startswith(AMD_UNCORE_PREFIX):
-                c = counts.setdefault(row.type_name, [0, 0])
-                c[0] += sum(token_sentinel_code(tok) == DISABLED for tok in row.values)
-                c[1] += len(row.values)
-        errors.extend(
-            f"FAIL sentinel {kind} {t}: {dis} of {total} values DISABLED (an AMD uncore type is "
-            "DISABLED on every key or on none)"
-            for t, (dis, total) in sorted(counts.items())
-            if 0 < dis < total
-        )
+    runs: dict[tuple[str, str, str], int] = {}
+    flagged: set[tuple[str, str, str]] = set()
+    prev_ts: float | None = None
+    for body in bodies:
+        ts = sample_header_timestamp(body)
+        if ts is None or prev_ts is None or not 0 < ts - prev_ts <= 1.5 * interval:
+            runs = {}
+        prev_ts = ts
+        cur = sentinel_keys(body, schema_by_type, require_tier=require_tier, allowed_tier=allowed_tier)
+        runs = {k: runs.get(k, 0) + 1 for k, c in cur.items() if c == ROTATED_OUT}
+        for (t, dev, key), n in sorted(runs.items()):
+            g = groups.get((t, key))
+            if g is not None and n >= g and (t, dev, key) not in flagged:
+                flagged.add((t, dev, key))
+                errors.append(f"FAIL sentinel {t}/{dev} {key}: ROTATED_OUT in {n} consecutive "
+                              f"collects (G={g} allows at most {g - 1})")
     return errors
 
 
@@ -158,6 +208,7 @@ NOT_PRESENT = _code("NOT_PRESENT")
 NOT_BUILT = _code("NOT_BUILT")
 DISABLED = _code("DISABLED")
 PMU_CONTENDED = _code("PMU_CONTENDED")
+ROTATED_OUT = _code("ROTATED_OUT")
 
 # Keys of types whose static codes depend on the build; patterns ending in "*" match a prefix.
 _UNCORE_NOT_BUILT_PREFIXES = ("intel_x86_uncore_imc", "amd_x86_uncore_df")
@@ -174,11 +225,11 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     programmed eventset leaves a key unread: arm host_cpu_hw keys (dram_chan*), x86 uncore keys
     without a verified encoding, Intel GPU xpumcli link keys, IB / OPA MAD keys on a build without
     MAD, and every amd_gpu key (no reader). x86 host_cpu_hw (``x86perf``) programs every key it
-    publishes, so a NOT_BUILT there fails; DISABLED is allowed only on the keys a cpu_counter_mode
-    may leave out (X86_MODE_KEYS; on the ``arm`` backend GRACE_REDUCED_DISABLED_KEYS) and on every
-    key of an AMD uncore type (all or none, check_amd_uncore_disabled), and
-    PMU_CONTENDED only on the FLOP total (fp_ops_retired; arm_est_flops on ``arm``). These are
-    candidates: the banner layer checks which ones the effective mode allows.
+    publishes, so a NOT_BUILT there fails. DISABLED is never allowed. ROTATED_OUT is a candidate
+    on every key of the types that self-rotate (host_cpu_hw on ``x86perf`` and ``arm``, AMD
+    uncore), PMU_CONTENDED on the FLOP-total keys (REDUCED_FLOP_KEYS); the banner layer allows
+    ROTATED_OUT only on keys whose schema entry carries ``G=<n>`` and PMU_CONTENDED only under an
+    effective ``reduced``.
     """
     tokens = set(slug.split("-"))
     nb_types = _UNCORE_NOT_BUILT_PREFIXES if "x86perf" in tokens else _NOT_BUILT_TYPE_PREFIXES
@@ -189,13 +240,15 @@ def allowed_sentinels(slug: str, type_names) -> tuple[dict[str, dict[str, list[i
     for t in sorted(type_names):
         rules = {"*": base}
         if t == "host_cpu_hw" and "x86perf" in tokens:
-            rules.update({k: base + [DISABLED] for k in X86_MODE_KEYS})
-            rules["fp_ops_retired"] = base + [PMU_CONTENDED]
+            rules["*"] = base + [ROTATED_OUT]
+            rules.update({k: base + [ROTATED_OUT, PMU_CONTENDED]
+                          for k in REDUCED_FLOP_KEYS["intel"] + REDUCED_FLOP_KEYS["amd"]})
         elif t.startswith(nb_types):
-            rules["*"] = with_nb + ([DISABLED] if t.startswith(AMD_UNCORE_PREFIX) else [])
+            rules["*"] = with_nb + ([ROTATED_OUT] if t.startswith(AMD_UNCORE_PREFIX) else [])
             if t == "host_cpu_hw" and "arm" in tokens:
-                rules.update({k: with_nb + [DISABLED] for k in GRACE_REDUCED_DISABLED_KEYS})
-                rules["arm_est_flops"] = with_nb + [PMU_CONTENDED]
+                rules["*"] = with_nb + [ROTATED_OUT]
+                rules.update({k: with_nb + [ROTATED_OUT, PMU_CONTENDED]
+                              for k in REDUCED_FLOP_KEYS["grace"]})
         elif t == "intel_gpu":
             rules.update({k: with_nb for k in _INTEL_GPU_NOT_BUILT})
         elif t == "host_ib" and not tokens & {"ib", "ibdyn"}:

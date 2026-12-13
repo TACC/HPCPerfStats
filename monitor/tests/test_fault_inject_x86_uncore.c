@@ -1,7 +1,8 @@
 /* Fault coverage for x86_uncore_perf.c (built with -DDEBUG in every build, with
  * test_site_coverage.c): publish on real stats.c rows. A key no event of the row's class feeds is
  * NOT_BUILT when the profile marks it so, else NOT_PRESENT; a fed key whose read failed this cycle
- * carries its code (never a partial or stale sum); the time keys follow the row's time status. */
+ * carries its code (never a partial or stale sum); the time keys follow the row's time status,
+ * ROTATED_OUT on a rotated-out row. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -69,6 +70,14 @@ static void test_publish_codes(void)
   assert(state_of(s, "cas_reads") == STATS_SENTINEL_READ_FAILED);
   assert(state_of(s, "pmu_enabled_time") == STATS_SENTINEL_PMU_BUSY);
   assert(state_of(s, "pmu_running_time") == STATS_SENTINEL_PMU_BUSY);
+
+  /* A row whose rotation group is not counting: ROTATED_OUT on every key, times included. */
+  d->status[0] = STATS_SENTINEL_ROTATED_OUT;
+  d->time_status = STATS_SENTINEL_ROTATED_OUT;
+  publish(&u);
+  assert(state_of(s, "cas_reads") == STATS_SENTINEL_ROTATED_OUT);
+  assert(state_of(s, "pmu_enabled_time") == STATS_SENTINEL_ROTATED_OUT);
+  assert(state_of(s, "pmu_running_time") == STATS_SENTINEL_ROTATED_OUT);
 }
 
 int main(void)

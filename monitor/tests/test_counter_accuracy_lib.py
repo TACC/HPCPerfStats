@@ -19,15 +19,22 @@ from lib import counter_accuracy as ca  # noqa: E402
 LIB = MONITOR / "scripts" / "lib" / "counter_accuracy.py"
 
 
-def snap(rows, widths=None, ts=100.0, powercap=None, mode=None):
-    """Snapshot dict in read_snapshot() shape; widths default to 48 for every key."""
+# A window long enough for G=2 at a 30 s interval (rotation_seconds(2, 30) = 600 s).
+LONG = {"interval": 30.0, "load_s": 600.0, "error": 0.05}
+
+
+def snap(rows, widths=None, ts=100.0, powercap=None, mode=None, groups=None, rotated=None,
+         rotation=None):
+    """Snapshot dict in read_snapshot() shape; widths default to 48 for every key; ``groups``
+    {type: {key: G}} marks the self-rotated keys."""
     if widths is None:
         widths = {}
         for t, devs in rows.items():
             for vals in devs.values():
                 for k in vals:
                     widths.setdefault(t, {})[k] = 48
-    return {"ts": ts, "wall": ts, "rows": rows, "widths": widths, "powercap": powercap, "mode": mode}
+    return {"ts": ts, "wall": ts, "rows": rows, "widths": widths, "powercap": powercap, "mode": mode,
+            "groups": groups or {}, "rotated": rotated, "rotation": rotation}
 
 
 def by_name(results):
@@ -69,9 +76,20 @@ class Parsing(unittest.TestCase):
 
     def test_schema_widths_and_slow_flag(self):
         s = ca.parse_schema(self.SCHEMA)
-        self.assertEqual(s["host_cpu_hw"][0], ("instr_retired", 48, False))
-        self.assertEqual(s["host_cpu_hw"][1], ("cpu_util_total_accum_us", 64, True))
-        self.assertEqual(s["intel_x86_rapl"], [("pkg_energy", 32, False)])
+        self.assertEqual(s["host_cpu_hw"][0], ("instr_retired", 48, False, 1))
+        self.assertEqual(s["host_cpu_hw"][1], ("cpu_util_total_accum_us", 64, True, 1))
+        self.assertEqual(s["intel_x86_rapl"], [("pkg_energy", 32, False, 1)])
+        s = ca.parse_schema("!host_cpu_hw fp_ops_retired,E,W=64,U=FLOP,G=3 aperf,E,G=x\n")
+        self.assertEqual(s["host_cpu_hw"], [("fp_ops_retired", 64, False, 3), ("aperf", 64, False, 1)])
+
+    def test_cpu_counter_banner(self):
+        self.assertEqual(ca.cpu_counter_banner("$cpu_counter_mode reduced auto rotated 3\n"),
+                         ("reduced", 3))
+        self.assertEqual(ca.cpu_counter_banner("$cpu_counter_mode full full\n"), ("full", 1))
+        self.assertEqual(ca.cpu_counter_banner("$cpu_counter_mode fit auto\n"), ("reduced", 1))  # legacy-fit
+        for bad in ("", "$cpu_counter_mode reduced\n", "$cpu_counter_mode a b c\n",
+                    "$cpu_counter_mode a b rotated x\n"):
+            self.assertEqual(ca.cpu_counter_banner(bad), (None, None), bad)
 
     def test_fast_rows_skip_slow_keys_and_keep_sentinels(self):
         s = ca.parse_schema(self.SCHEMA)
@@ -103,8 +121,11 @@ class Parsing(unittest.TestCase):
             self.assertEqual(got["ts"], 5.0)
             self.assertEqual(got["widths"]["intel_x86_rapl"]["pkg_energy"], 32)
             self.assertIsNone(got["mode"])
-            Path(d, "schema").write_text("$sentinels 3\n$cpu_counter_mode reduced auto\n" + self.SCHEMA)
-            self.assertEqual(ca.read_snapshot(d)["mode"], "reduced")
+            Path(d, "schema").write_text("$sentinels 4\n$cpu_counter_mode reduced auto rotated 2\n"
+                                         + self.SCHEMA.replace("U=FLOP", "U=FLOP,G=2"))
+            got = ca.read_snapshot(d)
+            self.assertEqual((got["mode"], got["rotated"]), ("reduced", 2))
+            self.assertEqual(got["groups"], {"host_cpu_hw": {"fp_ops_retired": 2}, "intel_x86_rapl": {}})
             # A capture from before the rename: its banner fit reads as reduced.
             Path(d, "schema").write_text("$sentinels 2\n$cpu_counter_mode fit auto\n" + self.SCHEMA)  # legacy-fit
             self.assertEqual(ca.read_snapshot(d)["mode"], "reduced")
@@ -187,17 +208,33 @@ class Memory(unittest.TestCase):
         self.assertEqual(w["mem_write"]["status"], "NOT_RUN")
         self.assertIn("dram_write_beats NOT_PRESENT", w["mem_write"]["reason"])
 
-    def test_amd_df_milan_all_disabled_is_not_run(self):
-        """Milan in reduced: the DF set does not fit its 4 counters, so every key is DISABLED
-        (-12); memory accuracy is NOT_RUN with the reason, never FAIL."""
-        def df():
+    def test_amd_df_milan_rotated_is_judged_over_a_long_window(self):
+        """Milan: the DF set rotates in 2 groups (schema G=2). A load that ran
+        rotation_seconds(2, interval) is judged; a shorter one, or one whose interval was not
+        measured, is NOT_RUN with the reason, never a verdict."""
+        keys = ("dram_data_beats", "dram_read_beats", "dram_write_beats")
+
+        def df(v):
             return {"amd_x86_uncore_df_milan": {
-                "chan%d" % n: {"dram_data_beats": -12, "dram_read_beats": -12,
-                               "dram_write_beats": -12} for n in range(8)}}
-        for kernel in ("read", "write"):
-            r = by_name(ca.check_memory(snap(df()), snap(df()), kernel, 800 * 64))
-            self.assertEqual(r["mem_" + kernel]["status"], "NOT_RUN")
-            self.assertIn("DISABLED, excluded", r["mem_" + kernel]["reason"])
+                "chan%d" % n: {"dram_data_beats": v, "dram_read_beats": -2,
+                               "dram_write_beats": -2} for n in range(8)}}
+        groups = {"amd_x86_uncore_df_milan": {k: 2 for k in keys}}
+
+        def check(rotation, oracle=800 * 64):
+            b = snap(df(100), groups=groups, mode="reduced", rotated=1, rotation=rotation)
+            return by_name(ca.check_memory(snap(df(0)), b, "read", oracle))["mem_read"]
+
+        r = check(LONG)
+        self.assertEqual((r["status"], r["ratio"]), ("PASS", 1.0), r)
+        self.assertEqual(check(LONG, oracle=2000 * 64)["status"], "FAIL")
+        r = check({"interval": 30.0, "load_s": 20.0, "error": 0.05})
+        self.assertEqual(r["status"], "NOT_RUN")
+        self.assertIn("is self-rotated (G=2 at 30 s per collect): the load ran 20 s, a rotation "
+                      "error within 0.05 needs >= 600 s", r["reason"])
+        r = check({"interval": None, "load_s": 600.0, "error": 0.05})
+        self.assertEqual(r["status"], "NOT_RUN")
+        self.assertIn("sample interval was not measured", r["reason"])
+        self.assertEqual(check(None)["status"], "NOT_RUN")
 
     def test_amd_umc_turin_rows_are_summed(self):
         """Turin: one chan<N> row per amd_umc_<N> (24), read / write CAS of 64 B each."""
@@ -295,14 +332,62 @@ class Flops(unittest.TestCase):
 
     INTEL_FP = list(ca.INTEL_FP_WEIGHTS["dp"]) + list(ca.INTEL_FP_WEIGHTS["sp"])
 
-    def test_intel_reduced_uses_the_weighted_total(self):
-        dis = {k: -ca.DISABLED for k in self.INTEL_FP}
-        a = snap(cpus(fp_ops_retired=0, **dis), mode="reduced")
-        b = snap(cpus(fp_ops_retired=4100, **dis), mode="reduced")
-        r = ca.check_flops(a, b, "dp", 8200, "intel")
+    def test_intel_reduced_rotated_lanes_are_cross_checked_over_a_long_window(self):
+        """Intel reduced: fp_ops_retired is always on and judged in any window; the per-width
+        keys rotate (G=3), so their lane sum is cross-checked only when the load ran long
+        enough, and a short window says why it skipped them."""
+        zero = {k: 0 for k in self.INTEL_FP}
+        lanes = dict(zero, fp_arith_inst_retired_256b_packed_double=1000,
+                     fp_arith_inst_retired_scalar_double=100)
+        groups = {"host_cpu_hw": {k: 3 for k in self.INTEL_FP}}
+        long3 = {"interval": 30.0, "load_s": 1200.0, "error": 0.05}
+
+        def flops(total, rotation, oracle=8200):
+            a = snap(cpus(fp_ops_retired=0, **zero), mode="reduced", groups=groups, rotated=3)
+            b = snap(cpus(fp_ops_retired=total, **lanes), mode="reduced", groups=groups,
+                     rotated=3, rotation=rotation)
+            return ca.check_flops(a, b, "dp", oracle, "intel")
+
+        r = flops(4100, long3)
         self.assertEqual(r["status"], "PASS", r)
-        self.assertIn("fp_ops_retired weighted total", r["reason"])
-        self.assertEqual(ca.check_flops(a, b, "dp", 8200 * 1.25, "intel")["status"], "FAIL")
+        self.assertIn("lane sum 8200 / total, ratio 1.0000", r["reason"])
+        r = flops(6000, long3, oracle=12000)
+        self.assertEqual(r["status"], "FAIL", r)
+        r = flops(4100, LONG)
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertIn("lane sum not checked", r["reason"])
+        self.assertIn("needs >= 1200 s", r["reason"])
+        self.assertEqual(flops(4100, LONG, oracle=8200 * 1.25)["status"], "FAIL")
+
+    def test_rotated_total_is_judged_only_over_a_long_window(self):
+        """Intel full at the default interval rotates the per-width members of fp_ops_retired
+        (schema G=2 on the total)."""
+        zero = {k: 0 for k in self.INTEL_FP}
+        groups = {"host_cpu_hw": dict({k: 2 for k in self.INTEL_FP}, fp_ops_retired=2)}
+
+        lanes = dict(zero, fp_arith_inst_retired_256b_packed_double=1000,
+                     fp_arith_inst_retired_scalar_double=100)
+
+        def flops(rotation):
+            a = snap(cpus(fp_ops_retired=0, **zero), mode="full", groups=groups, rotated=2)
+            b = snap(cpus(fp_ops_retired=4100, **lanes), mode="full", groups=groups, rotated=2,
+                     rotation=rotation)
+            return ca.check_flops(a, b, "dp", 8200, "intel")
+
+        self.assertEqual(flops(LONG)["status"], "PASS")
+        r = flops({"interval": 30.0, "load_s": 300.0, "error": 0.05})
+        self.assertEqual(r["status"], "NOT_RUN", r)
+        self.assertIn("fp_ops_retired is self-rotated (G=2 at 30 s per collect): the load ran "
+                      "300 s", r["reason"])
+
+    def test_rotated_out_end_is_still_a_sentinel(self):
+        """A window end that settle could not fill keeps -14: NOT_RUN, never a value."""
+        groups = {"host_cpu_hw": {"fp_ops_retired": 2}}
+        a = snap(cpus(fp_ops_retired=0), groups=groups)
+        b = snap(cpus(fp_ops_retired=-14), groups=groups, rotation=LONG)
+        r = ca.check_flops(a, b, "dp", 100, "amd")
+        self.assertEqual(r["status"], "NOT_RUN")
+        self.assertIn("emitted sentinel -14", r["reason"])
 
     def test_intel_full_cross_checks_the_lane_sum(self):
         zero = {k: 0 for k in self.INTEL_FP}
@@ -324,18 +409,32 @@ class Flops(unittest.TestCase):
         b = snap(cpus(fp_ops_retired=-5, **zero), mode="full")
         self.assertEqual(ca.check_flops(a, b, "dp", 100, "intel")["status"], "NOT_RUN")
 
-    def test_amd_reduced_total_names_the_mode(self):
-        a = snap(cpus(fp_ops_retired=0, amd_fp_dp_ops=-ca.DISABLED), mode="reduced")
-        b = snap(cpus(fp_ops_retired=5000, amd_fp_dp_ops=-ca.DISABLED), mode="reduced")
-        r = ca.check_flops(a, b, "dp", 10000, "amd")
-        self.assertEqual(r["status"], "PASS")
-        self.assertIn("cpu_counter_mode reduced", r["reason"])
+    def test_amd_zen5_rotated_split(self):
+        """Zen5: the DP pair rotates (schema G=2 on amd_fp_dp_ops) beside the always-on FLOP
+        total. Over a long window the split is judged; over a short one both precisions are
+        judged on the total and the reason names the rotated split."""
+        groups = {"host_cpu_hw": {"amd_fp_dp_ops": 2}}
+        widths = {"host_cpu_hw": {"fp_ops_retired": 64, "amd_fp_dp_ops": 64}}
+
+        def flops(precision, oracle, rotation):
+            a = snap(cpus(fp_ops_retired=0, amd_fp_dp_ops=0), widths=widths, groups=groups)
+            b = snap(cpus(fp_ops_retired=9000, amd_fp_dp_ops=6000), widths=widths, groups=groups,
+                     rotation=rotation)
+            return ca.check_flops(a, b, precision, oracle, "amd")
+
+        r = flops("dp", 12000, LONG)
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertIn("amd_fp_dp_ops", r["reason"])
+        self.assertEqual(flops("sp", 6000, LONG)["status"], "PASS")
+        r = flops("dp", 18000, {"interval": 30.0, "load_s": 20.0, "error": 0.05})
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertIn("no precision split: host_cpu_hw amd_fp_dp_ops is self-rotated", r["reason"])
 
     def test_contended_total_is_not_run(self):
         """PMU_CONTENDED (-13) on fp_ops_retired: the interval has no exact count, so NOT_RUN."""
-        dis = {k: -ca.DISABLED for k in self.INTEL_FP}
-        a = snap(cpus(fp_ops_retired=0, **dis), mode="reduced")
-        b = snap(cpus(fp_ops_retired=-13, **dis), mode="reduced")
+        zero = {k: 0 for k in self.INTEL_FP}
+        a = snap(cpus(fp_ops_retired=0, **zero), mode="reduced")
+        b = snap(cpus(fp_ops_retired=-13, **zero), mode="reduced")
         r = ca.check_flops(a, b, "dp", 100, "intel")
         self.assertEqual(r["status"], "NOT_RUN", r)
 
@@ -517,6 +616,106 @@ class Window(unittest.TestCase):
             self.assertIsNone(ca.wait_new_snapshot(d, 0.5, poll=0.1))
 
 
+class Rotation(unittest.TestCase):
+    """Window sizing and the window-end settle for self-rotated keys."""
+
+    SCHEMA = ("$cpu_counter_mode reduced auto rotated 2\n"
+              "!host_cpu_hw instr_retired,E,W=48 fp_ops_retired,E,W=64 "
+              "fp_arith_inst_retired_scalar_double,E,W=48,G=3\n"
+              "!amd_x86_uncore_df_milan dram_data_beats,E,W=48,G=2\n")
+
+    def test_rotation_seconds_follow_the_error_model(self):
+        self.assertEqual(ca.rotation_seconds(2, 30.0), 600)
+        self.assertEqual(ca.rotation_seconds(3, 30.0), 1200)
+        self.assertEqual(ca.rotation_seconds(4, 30.0, 0.10), 900)
+        self.assertEqual(ca.rotation_seconds(2, 1.0, 0.25), 4)
+
+    def test_window_groups_per_kind(self):
+        s = ca.parse_schema(self.SCHEMA)
+        groups = {t: {k: g for k, _, _, g in keys if g > 1} for t, keys in s.items()}
+        sn = {"groups": groups}
+        self.assertEqual(ca.window_groups(sn, "gemm-dp"), 3)
+        self.assertEqual(ca.window_groups(sn, "memory-read"), 2)
+        self.assertEqual(ca.window_groups({"groups": {}}, "gemm-sp"), 1)
+        # A rotated key no window judges does not lengthen it.
+        self.assertEqual(ca.window_groups({"groups": {"host_cpu_hw": {"arm_int8_ops": 2}}},
+                                          "gemm-dp"), 1)
+
+    def _shm(self, d, samples):
+        """Fake mirrors: ``samples`` (mirror, ts, cpu value, df value) land one by one, 0.3 s
+        apart, from a background writer."""
+        shm = Path(d, "shm")
+        shm.mkdir()
+        (shm / "schema").write_text(self.SCHEMA)
+        first = samples[0]
+        (shm / first[0]).write_text("\n%s - h\nhost_cpu_hw 0 @%s 7 1 %s\n"
+                                    "amd_x86_uncore_df_milan chan0 @%s %s\n"
+                                    % (first[1], first[0], first[2], first[0], first[3]))
+        script = "".join("sleep 0.3; printf '\\n%s - h\\nhost_cpu_hw 0 @%s 7 1 %s\\n"
+                         "amd_x86_uncore_df_milan chan0 @%s %s\\n' > %s/%s.tmp; "
+                         "mv %s/%s.tmp %s/%s; " % (ts, m, c, m, f, shm, m, shm, m, shm, m)
+                         for m, ts, c, f in samples[1:])
+        return shm, subprocess.Popen(["sh", "-c", script])
+
+    def test_snapshot_reads_the_newest_mirror(self):
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 1.0, 5, 9)])
+            w.wait(timeout=10)
+            Path(shm, "full").write_text("\n2.0 - h\nhost_cpu_hw 0 @full 7 1 6\n"
+                                         "amd_x86_uncore_df_milan chan0 @full 10\n")
+            got = ca.read_snapshot(str(shm))
+            self.assertEqual(got["ts"], 2.0)
+            self.assertEqual(got["rows"]["host_cpu_hw"]["0"]["fp_arith_inst_retired_scalar_double"], 6)
+
+    def test_settle_fills_rotated_out_cells_from_the_next_collects(self):
+        """The window end takes a rotated-out key from the next collect that counted it (from
+        either mirror), at most G - 1 collects later; keep_last bases on the latest snapshot."""
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 1.0, -14, -14), ("full", 2.0, -14, 40),
+                                   ("fast", 3.0, 55, -14)])
+            first = ca.read_snapshot(str(shm))
+            got = ca.settle(first, str(shm), 5)
+            w.wait(timeout=10)
+            self.assertEqual(got["ts"], 1.0)
+            self.assertEqual(got["rows"]["host_cpu_hw"]["0"]["fp_arith_inst_retired_scalar_double"], 55)
+            self.assertEqual(got["rows"]["amd_x86_uncore_df_milan"]["chan0"]["dram_data_beats"], 40)
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 1.0, 30, -14), ("full", 2.0, -14, 41)])
+            got = ca.settle(ca.read_snapshot(str(shm)), str(shm), 5, keep_last=True)
+            w.wait(timeout=10)
+            self.assertEqual(got["ts"], 2.0)
+            self.assertEqual(got["rows"]["host_cpu_hw"]["0"]["fp_arith_inst_retired_scalar_double"], 30)
+            self.assertEqual(got["rows"]["amd_x86_uncore_df_milan"]["chan0"]["dram_data_beats"], 41)
+
+    def test_settle_is_bounded_by_g_minus_one_collects(self):
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 1.0, -14, 1)] + [("fast", 1.0 + n, -14, 1)
+                                                             for n in range(1, 5)])
+            got = ca.settle(ca.read_snapshot(str(shm)), str(shm), 5)
+            w.kill()
+            self.assertEqual(got["rows"]["host_cpu_hw"]["0"]["fp_arith_inst_retired_scalar_double"], -14)
+
+    def test_load_seconds_sizes_the_window_from_g_and_the_interval(self):
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 10.0, 1, 1)] + [(m, 10.0 + n, 1, 1)
+                                   for n, m in ((1, "full"), (2, "fast"), (3, "full"))])
+            got = ca.load_seconds(str(shm), "gemm-dp", 20, 5, error=0.25)
+            w.wait(timeout=10)
+            self.assertEqual(got, "20 1 3")  # rotation_seconds(3, 1, 0.25) = 8 < 20
+            got = ca.load_seconds(str(shm), "gemm-dp", 2, 5, error=0.25)
+            self.assertEqual(got, "2 - 3")  # the daemon stopped: interval unknown
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("fast", 10.0, 1, 1)] + [("fast", 10.0 + n, 1, 1)
+                                                            for n in range(1, 4)])
+            self.assertEqual(ca.load_seconds(str(shm), "memory-read", 2, 5, error=0.25), "4 1 2")
+            w.wait(timeout=10)
+        with tempfile.TemporaryDirectory() as d:
+            shm = Path(d)
+            (shm / "schema").write_text("!host_cpu_hw instr_retired,E,W=48\n")
+            (shm / "fast").write_text("\n1.0 - h\nhost_cpu_hw 0 @fast 7\n")
+            self.assertEqual(ca.load_seconds(str(shm), "gemm-dp", 20, 1), "20 - 1")
+
+
 class Arch(unittest.TestCase):
     def arch(self, text, pmu="skylake"):
         with tempfile.TemporaryDirectory() as d:
@@ -601,6 +800,23 @@ class Cli(unittest.TestCase):
             self.assertEqual(w["load"]["rc"], 0)
             self.assertIn("total_bytes_read=64", w["load"]["log_tail"])
             self.assertIsNone(w["perf"])
+            self.assertGreaterEqual(w["load"]["seconds"], 0)
+            self.assertIsNone(w["interval"])
+
+    def test_evaluate_passes_the_window_rotation_to_the_checks(self):
+        """evaluate judges a rotated key with the window's measured interval and load length."""
+        groups = {"host_cpu_hw": {"fp_ops_retired": 2}}
+        w = {"a": snap(cpus(fp_ops_retired=0), groups=groups),
+             "b": snap(cpus(fp_ops_retired=5000), groups=groups),
+             "load": {"rc": 0, "seconds": 600.0,
+                      "log_tail": "gemm_load dp done total_flops=10000 elapsed=600s"},
+             "perf": None, "error": None, "interval": 30.0, "rotation_error": 0.05}
+        got = by_name(ca.evaluate_window(w, "gemm-sp", "amd"))
+        self.assertEqual(got["flops_sp"]["status"], "PASS", got)
+        w["load"]["seconds"] = 100.0
+        got = by_name(ca.evaluate_window(w, "gemm-sp", "amd"))
+        self.assertEqual(got["flops_sp"]["status"], "NOT_RUN", got)
+        self.assertIn("the load ran 100 s", got["flops_sp"]["reason"])
 
     def test_window_stale_daemon_fails_bounded(self):
         with tempfile.TemporaryDirectory() as d:

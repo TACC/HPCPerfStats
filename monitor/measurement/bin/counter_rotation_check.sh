@@ -14,10 +14,14 @@
 # --daemon-rows: then runs the daemon with cpu_counter_mode reduced, full and auto (auto with
 # perf_event_mux_interval_ms raised to HPCS_RAISED_MUX_MS, default 10) in the unit's conf
 # (HPCS_DAEMON_CONF, default /etc/hpcperfstats/hpcperfstats.conf), measures each after
-# HPCS_DAEMON_SETTLE seconds (default 60) and prints the daemon's cpu_counter_mode log line.
+# HPCS_DAEMON_SETTLE seconds (default 60) and prints the daemon's cpu_counter_mode log line (its
+# verdict: fits, rotated <G> or opened) and its AMD uncore begin line (... events per CPU, ...).
 # The interval is the core PMU's: devices/cpu on x86, the first devices/armv8_pmuv3_* on Grace.
-# Only that one is raised: on AMD the daemon's uncore fit gate reads the amd_df interval, left as
-# found, so a Milan auto row keeps its DF keys DISABLED unless the site raised amd_df.
+# A reduced or full row at the default interval self-rotates a set that does not fit (perf group
+# ioctls each collect, no kernel rotation); the auto row at the raised interval resolves to full
+# and opens the whole core set for the kernel to rotate. Only the core interval is raised: on AMD
+# the uncore fit rule reads the amd_df interval, left as found, so a Milan auto row self-rotates
+# its DF set unless the site raised amd_df.
 # Every exit path restores the conf, the mux interval and the unit state.
 # --out DIR: write the report there (default measurement/results), as
 # counter_rotation_<host>_<UTC>.txt.
@@ -46,7 +50,7 @@ while test $# -gt 0; do
       shift
       ;;
     -h | --help)
-      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -195,8 +199,10 @@ daemon_row() { # daemon_row <cpu_counter_mode> <perf_event_mux_interval_ms>
     return 1
   }
   sleep "${SETTLE}"
-  echo "daemon-$1 log: $(journalctl -u "${UNIT}" --since "@${since}" -o cat 2>/dev/null |
-    grep -m1 cpu_counter_mode || echo 'no cpu_counter_mode line')"
+  journalctl -u "${UNIT}" --since "@${since}" -o cat >"${TMP}/journal" 2>/dev/null
+  echo "daemon-$1 log: $(grep -m1 cpu_counter_mode "${TMP}/journal" ||
+    echo 'no cpu_counter_mode line')"
+  grep 'events per CPU' "${TMP}/journal" | sed "s/^/daemon-$1 uncore: /"
   measure "daemon-$1" none
 }
 

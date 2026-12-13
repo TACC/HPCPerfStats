@@ -33,6 +33,7 @@ _EXPORTS = (
   "grid_mean_c",
   "join_sorted_c",
   "sentinel_samples_c",
+  "bridge_rows_c",
   "sentinel_fold_c",
   "fill_interior_gaps_c",
   "bitwise_or_reduce_c",

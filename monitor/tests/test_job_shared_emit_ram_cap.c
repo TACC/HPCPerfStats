@@ -1,7 +1,8 @@
 /* Shared-node multi-jid sample path with an unwritable spool: the ring keeps at most the RAM
  * fallback cap (newest samples, overwrite), never the spool record cap (buffer_hours). Discovery
  * runs over empty /proc and cgroup roots, so each sample tick inserts one idle '-' payload.
- * stats_runtime is stubbed so the test owns the collect. */
+ * stats_runtime is stubbed so the test owns the collect. A header request (self-rotation re-plan)
+ * before a burst queues one full `$` payload ahead of it. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@
 #include "stats_buffer.h"
 #include "stats_runtime.h"
 #include "stats_spool.h"
+#include "stats_text_format.h"
 #include "test_rm_tree.h"
 #include "test_stats_buffer_collect_stubs.h"
 
@@ -89,9 +91,46 @@ void host_mem_job_publish(struct stats *st, const struct job_cgroup_mem_kb *kb)
 void stats_sentinel_debug_write_shm(void) {}
 #endif
 
-static void test_unwritable_spool_caps_ring_at_ram_fallback(void)
+/* Empty discovery roots under a fresh TMPDIR root (into @p root) and a spool dir that is a regular
+ * file, so the spool cannot open and every payload stays in the RAM ring; broker down. */
+static void arrange_roots(char *root, size_t cap, char *spool, size_t spool_cap)
 {
   const char *tmp = getenv("TMPDIR");
+  FILE *f;
+
+  assert(snprintf(root, cap, "%s/test_job_shared_emit_ram_cap.XXXXXX",
+                  tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp") < (int)cap);
+  assert(mkdtemp(root) != NULL);
+  assert(setenv("HPCPERFSTATS_PROC_ROOT", root, 1) == 0);
+  assert(setenv("HPCPERFSTATS_CGROUP_ROOT", root, 1) == 0);
+  assert(snprintf(spool, spool_cap, "%s/spool", root) < (int)spool_cap);
+  f = fopen(spool, "w");
+  assert(f != NULL && fclose(f) == 0);
+  server = "127.0.0.1";
+  dumpfile_dir = spool;
+  sample_freq = 600;
+  send_freq = 300;
+  allow_ring_buffer_overwrite = 1;
+  g_broker_up = 0;
+  monitor_daemon_conf_set_buffer_max(100000); /* spool record cap far above the RAM cap */
+  monitor_daemon_spool_open_or_reload();
+}
+
+/* Sends the ring (broker up), then frees the fixture and the roots. */
+static void drain_and_teardown(struct sf_ring_buffer *ring, struct stats_buffer_collect_fixture *fx,
+                               const char *root)
+{
+  g_broker_up = 1;
+  ring_buffer_resend_limited(ring, NULL, NULL, -1, -1, NULL);
+  assert(ring->q_count == 0);
+  stats_buffer_collect_fixture_teardown(fx);
+  dumpfile_dir = NULL;
+  server = NULL;
+  assert(test_rm_tree(root) == 0);
+}
+
+static void test_unwritable_spool_caps_ring_at_ram_fallback(void)
+{
   char root[512];
   char not_a_dir[sizeof(root) + 8];
   const unsigned long long vals[1] = {7};
@@ -100,24 +139,9 @@ static void test_unwritable_spool_caps_ring_at_ram_fallback(void)
   ev_timer tick;
   int expected_cap;
   int i;
-  FILE *f;
 
   /* Arrange: empty discovery roots; the spool dir is a regular file, so the spool cannot open. */
-  assert(snprintf(root, sizeof(root), "%s/test_job_shared_emit_ram_cap.XXXXXX",
-                  tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp") < (int)sizeof(root));
-  assert(mkdtemp(root) != NULL);
-  assert(setenv("HPCPERFSTATS_PROC_ROOT", root, 1) == 0);
-  assert(setenv("HPCPERFSTATS_CGROUP_ROOT", root, 1) == 0);
-  assert(snprintf(not_a_dir, sizeof(not_a_dir), "%s/spool", root) < (int)sizeof(not_a_dir));
-  f = fopen(not_a_dir, "w");
-  assert(f != NULL && fclose(f) == 0);
-  server = "127.0.0.1";
-  dumpfile_dir = not_a_dir;
-  sample_freq = 600;
-  send_freq = 300;
-  allow_ring_buffer_overwrite = 1;
-  monitor_daemon_conf_set_buffer_max(100000); /* spool record cap far above the RAM cap */
-  monitor_daemon_spool_open_or_reload();
+  arrange_roots(root, sizeof(root), not_a_dir, sizeof(not_a_dir));
   assert(stats_buffer_collect_fixture_init(&fx, "a,E", vals, 1) == 0);
   memset(&ring, 0, sizeof(ring));
   memset(&tick, 0, sizeof(tick));
@@ -133,19 +157,65 @@ static void test_unwritable_spool_caps_ring_at_ram_fallback(void)
   assert(ring.b_count == expected_cap + 10);
   assert(ring.q_count == expected_cap);
   assert(ring.f_count == 0);
+  drain_and_teardown(&ring, &fx, root);
+}
 
-  g_broker_up = 1;
-  ring_buffer_resend_limited(&ring, NULL, NULL, -1, -1, NULL);
-  assert(ring.q_count == 0);
-  stats_buffer_collect_fixture_teardown(&fx);
-  dumpfile_dir = NULL;
-  server = NULL;
-  assert(test_rm_tree(root) == 0);
+/* `$` payloads in the ring, oldest first; the first one's text into *@p first (may be NULL). */
+static int count_header_payloads(const struct sf_ring_buffer *ring, const char **first)
+{
+  const struct sf_queue *node = ring->q_first;
+  int i, n = 0;
+
+  if (first != NULL)
+    *first = NULL;
+  for (i = 0; i < ring->q_count; i++, node = node->forward) {
+    const char *data = node->sf->sf_data;
+
+    if (data == NULL || data[0] != '$')
+      continue;
+    if (n++ == 0 && first != NULL)
+      *first = data;
+  }
+  return n;
+}
+
+/* A header request (a self-rotation re-plan) before a shared-node burst: the tick first queues
+ * one full `$` payload (the banner with the cpu_counter_mode line, every type's schema line),
+ * then the burst; the request is consumed, so the next tick queues no header. */
+static void test_header_request_before_burst_writes_one_full_header(void)
+{
+  char root[512];
+  char not_a_dir[sizeof(root) + 8];
+  const unsigned long long vals[1] = {7};
+  struct stats_buffer_collect_fixture fx;
+  struct sf_ring_buffer ring;
+  ev_timer tick;
+  const char *hdr;
+
+  arrange_roots(root, sizeof(root), not_a_dir, sizeof(not_a_dir));
+  assert(stats_buffer_collect_fixture_init(&fx, "a,E", vals, 1) == 0);
+  memset(&ring, 0, sizeof(ring));
+  memset(&tick, 0, sizeof(tick));
+  tick.data = &ring;
+  (void)stats_format_take_header_request();
+
+  stats_format_request_header();
+  monitor_daemon_sample_timer_cb(EV_DEFAULT, &tick, 0);
+  assert(ring.q_count == 2 && count_header_payloads(&ring, &hdr) == 1);
+  assert(hdr == ring.q_first->sf->sf_data); /* the header goes before the burst */
+  assert(strstr(hdr, "\n$cpu_counter_mode ") != NULL);
+  assert(strstr(hdr, "\n!host_tt ") != NULL);
+  assert(!stats_format_take_header_request());
+
+  monitor_daemon_sample_timer_cb(EV_DEFAULT, &tick, 0);
+  assert(ring.q_count == 3 && count_header_payloads(&ring, NULL) == 1);
+  drain_and_teardown(&ring, &fx, root);
 }
 
 int main(void)
 {
   test_unwritable_spool_caps_ring_at_ram_fallback();
+  test_header_request_before_burst_writes_one_full_header();
   printf("test_job_shared_emit_ram_cap: ok\n");
   return 0;
 }

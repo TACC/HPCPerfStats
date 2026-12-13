@@ -2017,10 +2017,13 @@ def get_ingest_sentinel_bridge_max_missed_samples() -> int:
   failed to read it) lets the next valid sample's delta span the gap. Gaps
   of more sentinel samples of that key break the chain instead. Counting
   samples, not seconds, keeps the limit relative to each key's own cadence
-  (fast and slow tier alike).
+  (fast and slow tier alike). ROTATED_OUT (-14) samples do not count against
+  this limit: their own cap is ``G - 1`` in a row from the key's ``G=<n>``
+  schema option.
 
   Returns:
-    int: Sample count (>= 0; 0 disables bridging).
+    int: Sample count (>= 0; 0 disables bridging of every code but
+    ROTATED_OUT).
 
   Examples:
     >>> get_ingest_sentinel_bridge_max_missed_samples() >= 0  # doctest: +SKIP

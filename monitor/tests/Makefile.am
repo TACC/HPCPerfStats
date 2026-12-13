@@ -42,7 +42,8 @@ endif
 # and host_power_socket run on every host (portable C).
 check_PROGRAMS += test_nvidia_gpu_nvml_convert test_nvidia_gpu_nvml
 check_PROGRAMS += test_cpu_counter_arm_util test_cpu_counter_arm_publish \
-	test_perf_util test_perf_util_contention test_perf_util_holders test_arm_core_perf \
+	test_perf_util test_perf_util_rotate test_perf_util_contention test_perf_util_holders \
+	test_arm_core_perf \
 	test_cpu_counter_x86_publish test_x86_core_perf test_x86_core_perf_bridge test_x86_uncore_perf \
 	test_x86_uncore_fit \
 	test_x86_rapl test_arm_power_hwmon test_arm_power_socket
@@ -297,9 +298,11 @@ test_x86_core_perf_SOURCES = \
 	test_fake_perf.c \
 	test_fake_perf.h \
 	$(top_srcdir)/src/x86_core_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/perf_util_contention.c \
 	$(top_srcdir)/src/perf_util_holders.c \
+	$(top_srcdir)/src/stats_text_format.c \
 	$(top_srcdir)/src/monitor_release_log.c \
 	$(top_srcdir)/src/monitor_log.c
 
@@ -311,9 +314,11 @@ test_x86_core_perf_bridge_SOURCES = \
 	test_stats_missing_stub.c \
 	$(top_srcdir)/src/cpu_counter_metrics_x86_publish.c \
 	$(top_srcdir)/src/x86_core_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/perf_util_contention.c \
 	$(top_srcdir)/src/perf_util_holders.c \
+	$(top_srcdir)/src/stats_text_format.c \
 	$(top_srcdir)/src/monitor_release_log.c \
 	$(top_srcdir)/src/monitor_log.c
 
@@ -323,6 +328,7 @@ test_x86_uncore_perf_SOURCES = \
 	test_fake_perf.c \
 	test_fake_perf.h \
 	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/monitor_log.c
 
@@ -335,6 +341,7 @@ test_x86_uncore_fit_SOURCES = \
 	$(top_srcdir)/src/amd_x86_uncore_df.c \
 	$(top_srcdir)/src/amd_processor.c \
 	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util.c
 
 test_x86_rapl_SOURCES = \
@@ -351,6 +358,17 @@ test_perf_util_SOURCES = \
 	test_fake_perf.c \
 	test_fake_perf.h \
 	$(top_srcdir)/src/perf_util.c
+
+# Self-rotation: partition, grouped open, group reads, wall-time scaling and the rotation step on
+# the fake perf layer (fake group open, ioctl and clock); -DDEBUG for the ioctl fault points.
+test_perf_util_rotate_SOURCES = \
+	test_perf_util_rotate.c \
+	test_fake_perf.c \
+	test_fake_perf.h \
+	$(top_srcdir)/src/perf_util_rotate.c \
+	$(top_srcdir)/src/perf_util.c \
+	$(top_srcdir)/src/monitor_log.c
+test_perf_util_rotate_CPPFLAGS = $(AM_CPPFLAGS) -DDEBUG
 
 # Contention verdict and holder scan: fake clock, fake /proc tree; the test records the log calls.
 test_perf_util_contention_SOURCES = \
@@ -374,8 +392,10 @@ test_arm_core_perf_SOURCES = \
 	test_fake_perf.h \
 	$(top_srcdir)/src/arm_core_perf.c \
 	$(top_srcdir)/src/perf_util.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util_contention.c \
 	$(top_srcdir)/src/perf_util_holders.c \
+	$(top_srcdir)/src/stats_text_format.c \
 	$(top_srcdir)/src/monitor_release_log.c \
 	$(top_srcdir)/src/monitor_log.c
 
@@ -859,6 +879,7 @@ test_stats_runtime_st_end_SOURCES = \
 	$(top_srcdir)/src/amd_x86_uncore_df.c \
 	$(top_srcdir)/src/amd_processor.c \
 	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/intel_rapl.c \
 	$(top_srcdir)/src/amd64_rapl.c \
 	$(top_srcdir)/src/x86_rapl.c \
@@ -1123,8 +1144,10 @@ test_fault_inject_hw_SOURCES = \
 	test_fake_perf.h \
 	$(top_srcdir)/src/arm_core_perf.c \
 	$(top_srcdir)/src/perf_util.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util_contention.c \
 	$(top_srcdir)/src/perf_util_holders.c \
+	$(top_srcdir)/src/stats_text_format.c \
 	$(top_srcdir)/src/arm_power_hwmon.c \
 	$(top_srcdir)/src/arm_power_socket.c \
 	$(top_srcdir)/src/ib_family.c \
@@ -1183,6 +1206,7 @@ test_fault_inject_x86_uncore_SOURCES = \
 	test_fault_inject_x86_uncore.c \
 	test_site_coverage.c \
 	$(top_srcdir)/src/x86_uncore_perf.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
 	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/monitor_log.c \
 	$(top_srcdir)/src/metric_profiler.c \
@@ -1231,6 +1255,8 @@ test_fault_inject_cpu_SOURCES = \
 	test_fault_inject_cpu.c \
 	test_site_coverage.c \
 	$(top_srcdir)/src/cpu_counter_metrics.c \
+	$(top_srcdir)/src/perf_util_rotate.c \
+	$(top_srcdir)/src/perf_util.c \
 	$(top_srcdir)/src/amd_processor.c \
 	$(top_srcdir)/src/cpu_counter_metrics_arm_util.c \
 	$(top_srcdir)/src/monitor_log.c \
@@ -1409,6 +1435,7 @@ test_collect_str_LDADD = $(LDADD)
 test_cpu_counter_arm_util_LDADD = $(LDADD)
 test_cpu_counter_arm_publish_LDADD = $(LDADD)
 test_perf_util_LDADD = $(LDADD)
+test_perf_util_rotate_LDADD = $(LDADD)
 test_perf_util_contention_LDADD = $(LDADD)
 test_perf_util_holders_LDADD = $(LDADD)
 test_arm_core_perf_LDADD = $(LDADD)
