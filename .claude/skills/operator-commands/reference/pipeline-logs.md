@@ -72,6 +72,20 @@ podman-compose -p hpcperfstats logs pipeline 2>&1 \
   | grep -oE '(jobs|mem_gib|admit|fail)=[^ ]+' | tail -n 12
 ```
 
+## Anti-pattern - stall grep that matches the census, and clock filters on pipeline lines (hpcperfstats01/04 2026-12-12)
+
+`grep -E 'sliding_session_stall|MetricsSlidingStall|abandoned task'` returned only `metrics census` lines, because the census carries `fail_kinds=sliding_session_stall:N`; a second `grep -E 'T(23:..|00:..)'` printed nothing, because `logs pipeline` lines have no timestamp. A stall shows as a `metrics scheduler: jid=... first failure kind=sliding_session_stall` line (rate-limited, `suppressed_n=`) and a `run_with_db_retry: abandoned task after pool reset` line; whether one happened in a window shows as a change in the census `fail_kinds=sliding_session_stall:N` count between lines.
+
+```bash
+P='first failure kind=sliding_session_stall'
+P="$P|abandoned task after pool reset"
+podman-compose -p hpcperfstats logs pipeline 2>&1 \
+  | grep -E "$P" | grep -v 'metrics census' | tail -n 20
+podman-compose -p hpcperfstats logs pipeline 2>&1 \
+  | grep -F 'metrics census' \
+  | grep -oE 'fail_kinds=[^ ]+' | uniq -c | tail -n 20
+```
+
 ## Anti-pattern - grepping reconstruct `progress day=` with claim/vacate (hpcperfstats04 2026-09-11)
 
 Anti-pattern - grepping reconstruct `progress day=` with claim/vacate (hpcperfstats04 2026-09-11): `tail -120` of reconstruct-coordinator / `queue_orchestrator progress day=` drowns `day_close vacate|stage_enter` (the vacate line carries the claim's `day=`, `identity=` and `held_s=`). Corrected: grep `queue_orchestrator day_close (vacate|stage_)` without `progress day=`.
