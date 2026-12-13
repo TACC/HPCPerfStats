@@ -1333,7 +1333,7 @@ class _SectionsPage:
   def _collapsed(self):
     return [t for t in self.ready_at_s if t not in self.clicked]
 
-  def locator(self, selector):
+  def locator(self, _selector):
     page = self
 
     class _First:
