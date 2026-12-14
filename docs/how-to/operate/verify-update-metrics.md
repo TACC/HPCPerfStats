@@ -133,6 +133,8 @@ Expect one `metrics census` line a minute, with `uptime_s=` rising and the `tota
 - `METRICS-T0-BOOT-CONFIG` fails on `contract=`: the `boot_ready` line of the running process names another metrics contract than the code installed in the pipeline image.
 - `METRICS-BACKFILL-*` findings on a large site: the counts are capped, so they compare through the planner estimate, not exact rows.
 - `METRICS-HARNESS-BUSY` (exit 3): another smoke run still held the shared smoke lock after the wait; let it finish and rerun the tier.
+- `METRICS-OPA-TRAFFIC-NOT-MEASURED`: the Omni-Path ports it names do not measure traffic (`port_xmit_data` 0 on every sample, or only the sentinel codes after `codes=`).
+  The cause is the `hpcperfstatsd` monitor on those compute nodes; check the node's monitor log for the `host_opa` source it uses.
 
 ## Related
 

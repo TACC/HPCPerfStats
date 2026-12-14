@@ -55,6 +55,7 @@ DB_SECTIONS = (
   "artifacts",
   "backfill_cursor",
   "nvidia_gpu_flops_rows",
+  "opa_traffic",
   "power_metrics",
 )
 POWER_TEMPLATES = ("power_metrics_jobs", "power_metrics_rows")
@@ -126,6 +127,18 @@ def _rows() -> dict[str, list[dict]]:
         "short": 0,
         "missing_rows": 0,
         "examples": None,
+      }
+    ],
+    "opa_traffic": [
+      {
+        "ports": 6,
+        "rows": 36,
+        "sentinel_rows": 0,
+        "counting": 6,
+        "flat_zero": 0,
+        "sentinel_only": 0,
+        "flat_zero_examples": None,
+        "sentinel_only_examples": None,
       }
     ],
     "power_metrics_jobs": [
@@ -218,6 +231,7 @@ def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
     "artifacts",
     "backfill_cursor",
     "nvidia_gpu_flops_rows",
+    "opa_traffic",
     "power_metrics_jobs",
     "power_metrics_rows",
   ]
@@ -786,6 +800,80 @@ def test_gpu_flops_rows_events_are_both_emitted_per_device_sample() -> None:
   body = body.split("\n}\n", 1)[0]
   assert 'stats_set(stats, "gpu_util"' in body
   assert 'stats_set(stats, "gpu_flops_rate"' in body
+
+
+def test_opa_traffic_reads_the_gpu_flops_window(ns) -> None:
+  """The OPA port census reads the same recent host_data window."""
+  doc, session = _document(ns)
+  params = _params_of(session)
+  gpu = params["nvidia_gpu_flops_rows"]
+  assert params["opa_traffic"] == {
+    "start": gpu["start"],
+    "end": gpu["end"],
+    "event": "port_xmit_data",
+    "examples": ns["OPA_TRAFFIC_EXAMPLES"],
+  }
+  sec = doc["opa_traffic"]
+  assert sec["window_start"] == doc["nvidia_gpu_flops_rows"]["window_start"]
+  assert sec["counting"] == sec["ports"] == 6
+  assert sec["flat_zero_examples"] == sec["sentinel_only_examples"] == []
+
+
+def test_opa_traffic_unmeasured_ports_reach_the_document(ns) -> None:
+  rows = _rows()
+  rows["opa_traffic"] = [
+    {
+      "ports": 4,
+      "rows": 24,
+      "sentinel_rows": 9,
+      "counting": 1,
+      "flat_zero": 2,
+      "sentinel_only": 1,
+      "flat_zero_examples": ["c002", "c004 codes=-3"],
+      "sentinel_only_examples": ["c003 codes=-11,-3"],
+    }
+  ]
+  doc, _ = _document(ns, rows=rows)
+  jsonschema.validate(doc, SCHEMA)
+  sec = doc["opa_traffic"]
+  assert (sec["flat_zero"], sec["sentinel_only"]) == (2, 1)
+  assert sec["flat_zero_examples"] == ["c002", "c004 codes=-3"]
+  assert sec["sentinel_only_examples"] == ["c003 codes=-11,-3"]
+
+
+def test_opa_traffic_sql_classifies_ports_in_the_window(ns) -> None:
+  """One time range on host_data; a port's largest value classifies it.
+
+  A cumulative flit counter above 0 counts; a largest value of exactly 0
+  is a flat zero (sentinel rows beside it included); a negative largest
+  value means every row was a sentinel. Shared-node ``j:<jid>`` rows are
+  the host's port read per job, so they fold into it.
+  """
+  sql = ns["OPA_TRAFFIC_SQL"]
+  assert sql.count("FROM host_data") == 1
+  assert "WHERE time >= %(start)s AND time < %(end)s" in sql
+  assert "AND type = 'host_opa' AND event = %(event)s" in sql
+  assert "max(value) AS vmax" in sql
+  for cls in (
+    "WHERE p.vmax > 0) AS counting",
+    "WHERE p.vmax = 0) AS flat_zero",
+    "WHERE p.vmax < 0) AS sentinel_only",
+  ):
+    assert f"count(*) FILTER ({cls}" in sql
+  assert "WHEN left(dev, 2) = 'j:' THEN ''" in sql
+  assert sql.count("[1:%(examples)s]") == 2
+  assert (
+    ns["TEMPLATES"]["opa_traffic"][1]
+    == (ns["TEMPLATES"]["nvidia_gpu_flops_rows"][1])
+  )
+
+
+def test_opa_traffic_event_is_a_monitor_host_opa_key() -> None:
+  """The graded key is one the monitor emits for host_opa."""
+  path = CHECKOUT_ROOT / "monitor" / "src" / "host_opa.h"
+  if not path.is_file():
+    pytest.skip("monitor sources are not in this tree (image test run)")
+  assert "X(port_xmit_data," in path.read_text()
 
 
 def test_power_metrics_section_at_the_power_contract(ns) -> None:

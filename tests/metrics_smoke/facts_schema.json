@@ -8,7 +8,7 @@
     "schema_version", "collected_at", "collector_pid", "archive_dir",
     "config", "windows", "fresh_coverage", "backfill", "failed_final",
     "partial_final", "artifacts", "backfill_cursor", "nvidia_gpu_flops_rows",
-    "power_metrics", "last_exit", "queries", "errors"
+    "opa_traffic", "power_metrics", "last_exit", "queries", "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -177,6 +177,29 @@
             "short": {"$ref": "#/$defs/count", "description": "devices with gpu_flops_rate rows but fewer than gpu_util rows (samples lost at ingest)"},
             "missing_rows": {"$ref": "#/$defs/count", "description": "gpu_util rows minus gpu_flops_rate rows summed over the short devices"},
             "examples": {"type": "array", "items": {"type": "string"}, "description": "'<host> <dev>' of the shortest devices, at most GPU_FLOPS_EXAMPLES"}
+          }
+        }
+      ]
+    },
+    "opa_traffic": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["window_start", "window_end", "event", "ports", "rows", "sentinel_rows", "counting", "flat_zero", "sentinel_only", "flat_zero_examples", "sentinel_only_examples"],
+          "additionalProperties": false,
+          "properties": {
+            "window_start": {"type": "string", "description": "host_data.time lower bound (ISO), the nvidia_gpu_flops_rows window"},
+            "window_end": {"type": "string", "description": "host_data.time upper bound (ISO)"},
+            "event": {"type": "string", "description": "host_opa key graded (OPA_TRAFFIC_EVENT, a cumulative flit counter)"},
+            "ports": {"$ref": "#/$defs/count", "description": "host_opa (host, dev) pairs with rows of the event in the window; shared-node j:<jid> devs fold into the host's port"},
+            "rows": {"$ref": "#/$defs/count", "description": "rows of the event over every port"},
+            "sentinel_rows": {"$ref": "#/$defs/count", "description": "rows whose value is a monitor sentinel (value < 0)"},
+            "counting": {"$ref": "#/$defs/count", "description": "ports with a value above 0"},
+            "flat_zero": {"$ref": "#/$defs/count", "description": "ports whose largest value is exactly 0 (0 on every real sample)"},
+            "sentinel_only": {"$ref": "#/$defs/count", "description": "ports whose every row is a sentinel"},
+            "flat_zero_examples": {"type": "array", "items": {"type": "string"}, "description": "'<host> [<dev>] [codes=<c,...>]' of flat_zero ports, at most OPA_TRAFFIC_EXAMPLES"},
+            "sentinel_only_examples": {"type": "array", "items": {"type": "string"}, "description": "'<host> [<dev>] codes=<c,...>' of sentinel_only ports, at most OPA_TRAFFIC_EXAMPLES"}
           }
         }
       ]

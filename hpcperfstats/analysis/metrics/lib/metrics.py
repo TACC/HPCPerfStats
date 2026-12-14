@@ -186,6 +186,7 @@ from hpcperfstats.dbload.lib.monitor_naming.resolve import (
   arm_imc_types_probe_order,
   arm_int8_ops_event_names,
   arm_int16_ops_event_names,
+  canonical_type_name,
   core_pmc_types_probe_order,
   dram_cas_read_write_pairs,
   event_probe_names_for_type,
@@ -1028,12 +1029,15 @@ def _metric_reason_fields(
   ``legacy_reason`` and no codes. A valued row the sentinel rules touched
   carries the staff quality note and its codes; other valued rows carry
   neither (a DISABLED fold of a probe that did not win touches nothing).
+  The reason names the canonical type of the first fold with sentinel
+  evidence (an Omni-Path fold of a metric whose catalog type is
+  ``host_ib``), else of the first of ``types``.
 
   Args:
     jt (Any): ``ColumnarJobTable`` of the job.
     value (Any): Metric value, or None.
     types (Any): Probe-expanded type names (sequence of str); the first
-      names the type in the reason.
+      names the type in the reason when no fold left evidence.
     events (Any): Probe-expanded event names, or None / empty for every
       event of ``types``.
     legacy_reason (str): Generic reason without sentinel evidence.
@@ -1081,10 +1085,11 @@ def _metric_reason_fields(
     host_codes = {**q.excluded, **dict.fromkeys(q.disabled, DISABLED_CODE)}
     for host, code in host_codes.items():
       frame_histogram.setdefault(code, set()).add(host)
+  types = [*(q.typename for q in records), *types]
   reason, codes = sentinel_no_data_reason(
     schema=getattr(jt, "schema", None),
     runs=jt.sentinel_runs(),
-    types=list(types),
+    types=[canonical_type_name(types[0]), *types],
     events=events,
     n_hosts=len(jt.acct_host_list or jt.host_list),
     legacy_reason=legacy_reason,

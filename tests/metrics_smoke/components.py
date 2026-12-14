@@ -477,6 +477,14 @@ REGISTRY: tuple[Component, ...] = (
     _m("GPU-FLOPS-ROWS"),
   ),
   _c(
+    "subsystem:opa-host-data",
+    "subsystem",
+    f"{NA_PREFIX}the monitor writes these rows; the census checks grade"
+    " ingest progress",
+    f"{NA_PREFIX}a row classification per window, not a loop that can stall",
+    _m("OPA-TRAFFIC-NOT-MEASURED"),
+  ),
+  _c(
     "subsystem:prewarm-process-pool",
     "subsystem",
     _m("PREWARM"),

@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from hpcperfstats.analysis.metrics.lib import metrics
@@ -24,8 +25,10 @@ from hpcperfstats.analysis.metrics.lib.columnar.summary_series import (
   build_summary_series,
   hardware_error_series,
 )
+from hpcperfstats.analysis.metrics.lib.sentinel_reasons import SentinelRun
 from hpcperfstats.analysis.metrics.tests.columnar_testing import (
   table_from_records,
+  to_time_us,
 )
 from hpcperfstats.dbload.lib.monitor_naming.load_map import (
   type_event_renames,
@@ -64,17 +67,17 @@ _OPA_METRICS = (
 )
 
 
-def _records(names: dict[str, str], minutes: int = 10) -> list[tuple]:
-  """Rows on two hosts, one sample a minute, host c2 at twice c1's rate."""
+def _records(
+  names: dict[str, str], minutes: int = 10, typ: str = "host_opa"
+) -> list[tuple]:
+  """Rows of ``typ`` on two hosts, a sample a minute, c2 at twice c1's rate."""
   rows = []
   for host, scale in (("c1", 1.0), ("c2", 2.0)):
     for i in range(minutes + 1):
       t = _T0 + timedelta(minutes=i)
       for event, rate in _RATES.items():
         r = rate * scale
-        rows.append(
-          (t, host, "host_opa", names[event], "", r * 60 * i, r, None)
-        )
+        rows.append((t, host, typ, names[event], "", r * 60 * i, r, None))
   return rows
 
 
@@ -169,6 +172,87 @@ def test_opa_data_counts_are_8_byte_flits(monkeypatch):
   assert rows["avg_packetsize"]["value"] == pytest.approx(
     data * 8 / (pkts * 1024**2), rel=1e-6
   )
+
+
+_TRAFFIC = (
+  "port_xmit_data",
+  "port_rcv_data",
+  "port_xmit_pkts",
+  "port_rcv_pkts",
+)
+
+
+def _read_failed_table(first_failed: int, typ: str = "host_opa"):
+  """Fabric rows whose traffic keys carry READ_FAILED (-3) from a minute on.
+
+  A CN5000 port with no working source sends ``-3`` on the traffic keys
+  (a monitor without the fix sent a flat 0); the other keys keep counting.
+  ``typ`` is ``host_opa``, or ``host_ib`` for the same keys on InfiniBand.
+  """
+  failed_from = _T0 + timedelta(minutes=first_failed)
+  rows = [
+    (*row[:5], -3.0, None, None)
+    if row[3] in _TRAFFIC and row[0] >= failed_from
+    else row
+    for row in _records({e: e for e in _RATES}, typ=typ)
+  ]
+  runs = [
+    SentinelRun(
+      host,
+      typ,
+      "",
+      event,
+      -3,
+      to_time_us(failed_from),
+      to_time_us(_T0 + timedelta(minutes=10)),
+      1,
+      1,
+    )
+    for host in ("c1", "c2")
+    for event in _TRAFFIC
+  ]
+  return table_from_records(rows, jid="opa1", sentinel_runs=runs)
+
+
+def test_read_failed_traffic_gives_no_data_reasons_not_zero(monkeypatch):
+  """READ_FAILED traffic on every sample: no OPA traffic metric is a value.
+
+  The bandwidth and packet metrics store no value and a no-data reason
+  (the sentinel histogram where the metric reads one, else its generic
+  reason); a flat 0 would tell researchers the job used no network.
+  """
+  rows = _metric_rows(monkeypatch, _read_failed_table(0))
+  traffic = set(_OPA_METRICS) - {"max_opa_congestion_rate"}
+  assert {k: rows[k]["value"] for k in traffic} == dict.fromkeys(traffic)
+  assert all(rows[k]["no_data_reason"] for k in traffic)
+  for k in ("avg_packetsize", "max_fabricbw", "max_packetrate"):
+    assert rows[k]["no_data_reason"].endswith("read failed (2/2 hosts)"), k
+    assert rows[k]["no_data_codes"] == {"codes": {"-3": 2}}, k
+
+
+@pytest.mark.parametrize("typ", ["host_opa", "host_ib"])
+def test_read_failed_reason_label_names_the_fabric_type(monkeypatch, typ):
+  """The no-data reason names the canonical fabric type that read -3.
+
+  An Omni-Path-only job read ``host_ib: read failed`` on avg_ibbw (the
+  catalog type, though only host_opa was folded) and ``opa: read failed``
+  on max_packetrate (the type alias); both name ``host_opa`` now, and an
+  InfiniBand job still names ``host_ib``.
+  """
+  rows = _metric_rows(monkeypatch, _read_failed_table(0, typ=typ))
+  for k in ("avg_ibbw", "avg_packetsize", "max_fabricbw", "max_packetrate"):
+    assert rows[k]["no_data_reason"] == f"{typ}: read failed (2/2 hosts)", k
+
+
+def test_read_failed_traffic_leaves_a_summary_fabricbw_gap():
+  """READ_FAILED samples are a FabricBW gap (NaN, or no panel), never 0."""
+  all_failed = build_summary_series(_read_failed_table(0))
+  assert "ibbw" not in {name for name, *_ in all_failed.render_specs}
+  frame = build_summary_series(_read_failed_table(6)).frame
+  failed = frame.time_us >= to_time_us(_T0 + timedelta(minutes=6))
+  ibbw = frame.columns["ibbw"]
+  assert np.isnan(ibbw[failed]).all()
+  assert (ibbw[~failed] > 0).all()
 
 
 def test_both_eras_give_the_same_metric_values(monkeypatch):

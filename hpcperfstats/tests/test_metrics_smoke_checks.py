@@ -153,6 +153,25 @@ def gpu_rows(now: float, **kw: object) -> dict:
   return sec
 
 
+def opa_rows(now: float, **kw: object) -> dict:
+  """``opa_traffic`` of a collection at ``now``: 6 ports, all counting."""
+  sec = {
+    "window_start": iso(now - 4500).replace("Z", "+00:00"),
+    "window_end": iso(now - 900).replace("Z", "+00:00"),
+    "event": "port_xmit_data",
+    "ports": 6,
+    "rows": 36,
+    "sentinel_rows": 0,
+    "counting": 6,
+    "flat_zero": 0,
+    "sentinel_only": 0,
+    "flat_zero_examples": [],
+    "sentinel_only_examples": [],
+  }
+  sec.update(kw)
+  return sec
+
+
 POWER_METRICS = (
   "cpu_gflop_per_wh",
   "gpu_gflop_per_wh",
@@ -248,6 +267,7 @@ def facts(
       "updated_at": cursor_at,
     },
     "nvidia_gpu_flops_rows": gpu_rows(now),
+    "opa_traffic": opa_rows(now),
     "power_metrics": power(),
     "last_exit": {
       "present": True,
@@ -613,6 +633,17 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
         nvidia_gpu_flops_rows=gpu_rows(
           2 * HOUR, short=2, missing_rows=7, examples=["c001 0", "c002 3"]
         ),
+      ),
+    ),
+  ),
+  "METRICS-OPA-TRAFFIC-NOT-MEASURED": (
+    "fail",
+    lambda: ctx(
+      [],
+      facts_doc=facts(
+        opa_traffic=opa_rows(
+          HOUR, counting=5, flat_zero=1, flat_zero_examples=["c512-122"]
+        )
       ),
     ),
   ),
@@ -1512,6 +1543,70 @@ def test_gpu_flops_rows_skipped_section_is_skipped():
   doc = facts(now=2 * HOUR, nvidia_gpu_flops_rows={"skipped": "timeout"})
   f = run("METRICS-GPU-FLOPS-ROWS", later([], facts_doc=doc))
   assert f.severity == "skipped"
+
+
+OPA = "METRICS-OPA-TRAFFIC-NOT-MEASURED"
+
+
+def _opa(**kw: object) -> K.Finding:
+  """The OPA traffic finding of a T0 whose ``opa_traffic`` takes ``kw``."""
+  return run(OPA, ctx([], facts_doc=facts(opa_traffic=opa_rows(HOUR, **kw))))
+
+
+def test_opa_flat_zero_port_fails_and_names_it():
+  """A CN5000 port reading port_xmit_data 0 on every sample is not
+  measured: researchers read that 0 as a job with no network use."""
+  f = _opa(counting=5, flat_zero=1, flat_zero_examples=["c512-122"])
+  assert f.severity == "fail"
+  assert "5 of 6 host_opa port(s) count" in f.message
+  assert "1 port(s) read port_xmit_data 0 on every sample (c512-122)" in (
+    f.message
+  )
+
+
+def test_opa_flat_zero_fails_even_when_no_port_counts():
+  """A fleet of flat-zero ports is the old CN5000 defect, never a pass."""
+  f = _opa(counting=0, flat_zero=6, flat_zero_examples=["c1", "c2"])
+  assert f.severity == "fail"
+
+
+def test_opa_sentinel_only_port_fails_while_another_port_counts():
+  f = _opa(
+    counting=5,
+    sentinel_only=1,
+    sentinel_rows=6,
+    sentinel_only_examples=["c512-122 hfi1_0/2 codes=-3"],
+  )
+  assert f.severity == "fail"
+  assert "1 port(s) sent only sentinels (c512-122 hfi1_0/2 codes=-3)" in (
+    f.message
+  )
+
+
+def test_opa_sentinel_only_fleet_warns():
+  """With no counting port, no source works anywhere on the fleet: warn."""
+  f = _opa(counting=0, sentinel_only=6, sentinel_only_examples=["c1"])
+  assert f.severity == "warn"
+
+
+def test_opa_counting_ports_pass_at_every_tier():
+  assert _opa().severity == "info"
+  spec = next(s for s in K.CHECKS if s.id == OPA)
+  assert spec.tiers == ("t0", "t1", "t2")
+  doc = facts(now=2 * HOUR, opa_traffic=opa_rows(2 * HOUR, rows=12))
+  assert run(OPA, later([], tier="t2", facts_doc=doc)).severity == "info"
+
+
+def test_opa_without_host_opa_rows_is_not_applicable():
+  """A site without Omni-Path has no host_opa rows, so the check is n/a."""
+  f = _opa(ports=0, rows=0, counting=0)
+  assert f.severity == "n/a"
+  assert "no host_opa port_xmit_data rows" in f.message
+
+
+def test_opa_skipped_section_is_skipped():
+  doc = facts(opa_traffic={"skipped": "timeout"})
+  assert run(OPA, ctx([], facts_doc=doc)).severity == "skipped"
 
 
 def _power_finding(**kw: object) -> K.Finding:

@@ -93,7 +93,8 @@ Attributes:
   ARTIFACTS_SQL (str): Template ``artifacts``.
   BACKFILL_CURSOR_SQL (str): Template ``backfill_cursor``.
   GPU_FLOPS_WINDOW_MIN (int): Length of the ``nvidia_gpu_flops_rows``
-    window, minutes (several monitor sample intervals).
+    and ``opa_traffic`` window, minutes (several monitor sample
+    intervals).
   GPU_FLOPS_LAG_MIN (int): The window ends this many minutes before
     collection, so a sample whose rows are still being written is outside.
   GPU_FLOPS_EXAMPLES (int): Short devices listed by name.
@@ -104,6 +105,14 @@ Attributes:
   _GPU_FLOPS_SHORT (str): A device with ``GPU_FLOPS_EVENT`` rows, but fewer
     than ``GPU_FLOPS_REF_EVENT`` rows.
   NVIDIA_GPU_FLOPS_ROWS_SQL (str): Template ``nvidia_gpu_flops_rows``.
+  OPA_TRAFFIC_EVENT (str): ``host_opa`` key graded for traffic: a
+    cumulative 8-byte flit counter, so a port whose link carried any
+    traffic since boot reads above 0.
+  OPA_TRAFFIC_EXAMPLES (int): Ports of each failing class listed by name.
+  _OPA_PORT (str): ``"<host> [<dev>] [codes=<c,...>]"`` of a port row
+    ``p`` (``codes`` are its sentinel values).
+  OPA_TRAFFIC_SQL (str): Template ``opa_traffic``. Shared-node ``j:<jid>``
+    devs fold into the host's port (the same counter read per job).
   POWER_METRICS_CONTRACT (int): ``METRICS_CONTRACT_VERSION`` that added
     ``POWER_METRICS``; below it the ``power_metrics`` section is skipped.
   POWER_METRICS_JOB_LIMIT (int): Newest jobs at the contract that the
@@ -236,6 +245,26 @@ NVIDIA_GPU_FLOPS_ROWS_SQL = (
   "AND type = 'nvidia_gpu' AND event IN (%(flops_event)s, %(ref_event)s) "
   "GROUP BY host, COALESCE(dev, '')) AS d"
 )
+OPA_TRAFFIC_EVENT = "port_xmit_data"
+OPA_TRAFFIC_EXAMPLES = 5
+_OPA_PORT = "concat_ws(' ', p.host, NULLIF(p.dev, ''), 'codes=' || p.codes)"
+OPA_TRAFFIC_SQL = (
+  "SELECT count(*) AS ports, COALESCE(sum(p.n), 0) AS rows, "
+  "COALESCE(sum(p.sentinel_n), 0) AS sentinel_rows, "
+  "count(*) FILTER (WHERE p.vmax > 0) AS counting, "
+  "count(*) FILTER (WHERE p.vmax = 0) AS flat_zero, "
+  "count(*) FILTER (WHERE p.vmax < 0) AS sentinel_only, "
+  f"(array_agg({_OPA_PORT} ORDER BY p.host, p.dev) "
+  "FILTER (WHERE p.vmax = 0))[1:%(examples)s] AS flat_zero_examples, "
+  f"(array_agg({_OPA_PORT} ORDER BY p.host, p.dev) "
+  "FILTER (WHERE p.vmax < 0))[1:%(examples)s] AS sentinel_only_examples "
+  "FROM (SELECT host, CASE WHEN left(dev, 2) = 'j:' THEN '' "
+  "ELSE COALESCE(dev, '') END AS dev, count(*) AS n, "
+  "count(*) FILTER (WHERE value < 0) AS sentinel_n, max(value) AS vmax, "
+  "string_agg(DISTINCT value::int::text, ',') FILTER (WHERE value < 0) "
+  "AS codes FROM host_data WHERE time >= %(start)s AND time < %(end)s "
+  "AND type = 'host_opa' AND event = %(event)s GROUP BY 1, 2) AS p"
+)
 POWER_METRICS_CONTRACT = 20
 POWER_METRICS_JOB_LIMIT = 500
 POWER_METRICS = (
@@ -331,6 +360,11 @@ TEMPLATES: dict[str, tuple[str, str | None]] = {
   "backfill_cursor": (BACKFILL_CURSOR_SQL, "metrics_scheduler_state_pkey"),
   "nvidia_gpu_flops_rows": (
     NVIDIA_GPU_FLOPS_ROWS_SQL,
+    "host_data unique key (time, host, type, event, dev): time range of"
+    " the last hypertable chunk",
+  ),
+  "opa_traffic": (
+    OPA_TRAFFIC_SQL,
     "host_data unique key (time, host, type, event, dev): time range of"
     " the last hypertable chunk",
   ),
@@ -790,6 +824,27 @@ def collect_backfill_cursor(db: DbRun) -> dict:
   }
 
 
+def _host_data_window(now: datetime) -> tuple[datetime, datetime]:
+  """Return the recent ``host_data`` window of the device-row templates.
+
+  Args:
+    now (datetime): Aware collection time.
+
+  Returns:
+    tuple[datetime, datetime]: ``GPU_FLOPS_WINDOW_MIN`` minutes ending
+    ``GPU_FLOPS_LAG_MIN`` before ``now``, so a sample whose rows are still
+    being written is outside.
+
+  Examples:
+    >>> from datetime import timezone as tz
+    >>> s, e = _host_data_window(datetime(2026, 12, 5, 12, tzinfo=tz.utc))
+    >>> s.isoformat(), e.isoformat()
+    ('2026-12-05T10:45:00+00:00', '2026-12-05T11:45:00+00:00')
+  """
+  end = now - timedelta(minutes=GPU_FLOPS_LAG_MIN)
+  return end - timedelta(minutes=GPU_FLOPS_WINDOW_MIN), end
+
+
 def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
   """Per NVIDIA device, ``gpu_flops_rate`` rows against ``gpu_util`` rows.
 
@@ -815,8 +870,7 @@ def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
   Examples:
     >>> collect_nvidia_gpu_flops_rows(db, now)  # doctest: +SKIP
   """
-  end = now - timedelta(minutes=GPU_FLOPS_LAG_MIN)
-  start = end - timedelta(minutes=GPU_FLOPS_WINDOW_MIN)
+  start, end = _host_data_window(now)
   params = {
     "start": start,
     "end": end,
@@ -829,6 +883,64 @@ def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
   for key in ("devices", "with_flops", "short", "missing_rows"):
     out[key] = _int(row.get(key)) or 0
   out["examples"] = [str(e) for e in (row.get("examples") or [])]
+  return out
+
+
+def collect_opa_traffic(db: DbRun, now: datetime) -> dict:
+  """Per Omni-Path port, whether ``port_xmit_data`` counts in the window.
+
+  ``port_xmit_data`` is a cumulative flit counter and the monitor collects
+  only ports whose link is up, which always carry subnet-manager traffic,
+  so a port whose value is 0 on every sample (no positive reading; some
+  sentinels allowed) is not measured. A monitor with no working source
+  for the counter sends that flat 0 (monitors without the CN5000 fix) or
+  ``READ_FAILED`` (-3), so a port with only sentinel rows is not measured
+  either.
+
+  Index: the time-leading ``host_data`` unique key over the
+  ``nvidia_gpu_flops_rows`` window (one hypertable chunk, never a full
+  scan; ``type`` and ``event`` filter that range, the same cost as that
+  template). Output is one row of counts plus ``OPA_TRAFFIC_EXAMPLES``
+  names per failing class.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    now (datetime): Aware collection time.
+
+  Returns:
+    dict: ``window_start`` / ``window_end`` (ISO), ``event``, ``ports``
+    ((host, dev) pairs with rows), ``rows``, ``sentinel_rows``,
+    ``counting`` (a value above 0), ``flat_zero`` (largest value 0),
+    ``sentinel_only`` (every row a sentinel), ``flat_zero_examples`` and
+    ``sentinel_only_examples``.
+
+  Examples:
+    >>> collect_opa_traffic(db, now)  # doctest: +SKIP
+  """
+  start, end = _host_data_window(now)
+  params = {
+    "start": start,
+    "end": end,
+    "event": OPA_TRAFFIC_EVENT,
+    "examples": OPA_TRAFFIC_EXAMPLES,
+  }
+  row = db.query("opa_traffic", "opa_traffic", params)[0]
+  out: dict[str, Any] = {
+    "window_start": _iso(start),
+    "window_end": _iso(end),
+    "event": OPA_TRAFFIC_EVENT,
+  }
+  for key in (
+    "ports",
+    "rows",
+    "sentinel_rows",
+    "counting",
+    "flat_zero",
+    "sentinel_only",
+  ):
+    out[key] = _int(row.get(key)) or 0
+  for key in ("flat_zero_examples", "sentinel_only_examples"):
+    out[key] = [str(e) for e in (row.get(key) or [])]
   return out
 
 
@@ -972,6 +1084,9 @@ def collect_db(
       collect_nvidia_gpu_flops_rows,
       db,
       windows["now"],
+    ),
+    "opa_traffic": guard(
+      "opa_traffic", collect_opa_traffic, db, windows["now"]
     ),
     "power_metrics": guard(
       "power_metrics", collect_power_metrics, db, contract

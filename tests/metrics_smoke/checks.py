@@ -2224,6 +2224,59 @@ def check_gpu_flops_rows(ctx: TierContext) -> list[Finding]:
   ]
 
 
+def check_opa_traffic(ctx: TierContext) -> list[Finding]:
+  """``METRICS-OPA-TRAFFIC-NOT-MEASURED``: Omni-Path ports count traffic.
+
+  ``port_xmit_data`` is a cumulative flit counter and the monitor collects
+  only ports whose link is up (subnet-manager traffic alone moves it), so
+  a port that reads 0 on every sample of the window, or only sentinels,
+  does not measure its traffic. Researchers read a flat 0 as a job with no
+  network use. Only-sentinel ports fail while another port of the fleet
+  counts (the monitor's sources work there); when no port counts, the
+  whole fleet lacks a source and the finding warns.
+
+  Args:
+    ctx (TierContext): Tier inputs (facts ``opa_traffic``).
+
+  Returns:
+    list[Finding]: Fail on a flat-zero port, or an only-sentinel port while
+    another port counts; warn when every port reports only sentinels; n/a
+    without ``host_opa`` rows; info when every port counts.
+  """
+  cid = "METRICS-OPA-TRAFFIC-NOT-MEASURED"
+  sec = section(ctx.facts, "opa_traffic")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "opa_traffic"))]
+  if not sec["ports"]:
+    return [
+      finding(cid, "n/a", f"no host_opa {sec['event']} rows in the window")
+    ]
+  problems = []
+  if sec["flat_zero"]:
+    problems.append(
+      f"{sec['flat_zero']} port(s) read {sec['event']} 0 on every sample"
+      f" ({', '.join(sec['flat_zero_examples'])})"
+    )
+  if sec["sentinel_only"]:
+    problems.append(
+      f"{sec['sentinel_only']} port(s) sent only sentinels"
+      f" ({', '.join(sec['sentinel_only_examples'])})"
+    )
+  scope = f"{sec['counting']} of {sec['ports']} host_opa port(s) count"
+  if not problems:
+    return [finding(cid, "info", f"{scope} {sec['event']}")]
+  severity = "fail" if sec["flat_zero"] or sec["counting"] else "warn"
+  return [
+    finding(
+      cid,
+      severity,
+      f"{scope}; {'; '.join(problems)}",
+      actual=sec,
+      expected=f"every host_opa port reads {sec['event']} above 0",
+    )
+  ]
+
+
 def check_power_metrics_stored(ctx: TierContext) -> list[Finding]:
   """``METRICS-POWER-METRICS-STORED``: contract-20 power metrics persist.
 
@@ -2710,6 +2763,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("METRICS-PARTIAL-FINAL", ("t2",), check_partial_final),
     CheckSpec("METRICS-DIRTY-STALE", T12, check_dirty_stale),
     CheckSpec("METRICS-GPU-FLOPS-ROWS", T12, check_gpu_flops_rows),
+    CheckSpec("METRICS-OPA-TRAFFIC-NOT-MEASURED", TIERS, check_opa_traffic),
     CheckSpec("METRICS-POWER-METRICS-STORED", T12, check_power_metrics_stored),
     CheckSpec("METRICS-PUB-EF", TIERS, check_pub_ef),
     CheckSpec("METRICS-PUB-EF-DEGRADED", TIERS, check_pub_ef_degraded),
