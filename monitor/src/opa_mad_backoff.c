@@ -1,8 +1,11 @@
-/* host_opa MAD failure backoff - always compiled (usable without liboib_utils). */
+/* host_opa MAD failure backoff and first-fail report - always compiled (oib and umad paths). */
+#include <stdarg.h>
 #include <time.h>
 
 #include "opa_mad_backoff.h"
 #include "monitor_log.h"
+#include "monitor_release_log.h"
+#include "trace.h"
 
 static unsigned long g_opa_mad_fail_streak;
 static time_t g_opa_mad_skip_until;
@@ -11,6 +14,19 @@ void opa_mad_note_success(void)
 {
   g_opa_mad_fail_streak = 0;
   g_opa_mad_skip_until = 0;
+}
+
+void opa_mad_report_fail(const char *fmt, ...)
+{
+  va_list ap;
+  char buf[256];
+
+  if (!monitor_release_fail_note(MONITOR_REL_FAIL_OPA_MAD, monitor_release_log_first_only()))
+    return;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  ERROR("%s", buf);
 }
 
 void opa_mad_note_failure(void)
@@ -29,8 +45,9 @@ void opa_mad_note_failure(void)
     g_opa_mad_skip_until = now + OPA_MAD_BACKOFF_SEC;
   }
   if (arm_skip)
-    monitor_log_warn("host_opa MAD: too many failures (%lu), skipping for %ds (sysfs continues)\n",
-                     g_opa_mad_fail_streak, OPA_MAD_BACKOFF_SEC);
+    monitor_log_warn(
+        "host_opa MAD: too many failures (%lu), skipping for %ds (other sources continue)\n",
+        g_opa_mad_fail_streak, OPA_MAD_BACKOFF_SEC);
 }
 
 int opa_mad_collect_cycle_ok(void)

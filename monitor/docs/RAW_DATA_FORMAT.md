@@ -238,7 +238,7 @@ Catalog (`monitor/src/stats_sentinel.h`, append-only):
 | `-4` | `PERMISSION_DENIED` | The daemon was not allowed to read it (`EACCES` / `EPERM`). | breaks |
 | `-5` | `PMU_BUSY` | The hardware counter is in use by another program. | breaks |
 | `-6` | `NOT_SCHEDULED` | The perf event was not scheduled on a counter this interval. | breaks |
-| `-7` | `BACKEND_ERROR` | A library call (DCGM, NVML, InfiniBand MAD, XPUM) failed. | bridgeable |
+| `-7` | `BACKEND_ERROR` | A library call (DCGM, NVML, InfiniBand MAD, Omni-Path STL MAD, XPUM) failed. | bridgeable |
 | `-8` | `INVALID_VALUE` | The source returned a blank, NaN or poisoned value. | bridgeable |
 | `-9` | `BACKOFF` | The source is paused after repeated failures. | bridgeable |
 | `-10` | `NOT_BUILT` | This daemon binary was built without support for the key. | breaks |
@@ -291,6 +291,22 @@ How the daemon fills these codes:
   (`host_proc` processes) are dropped after a cycle that touched none of their keys; rows of real
   devices (cores, ports, GPUs, sockets, filesystems) persist, and an untouched key keeps `-1`.
 - Both CPU backends (`x86perf` and `arm`) bridge `host_cpu_hw` chains the same way.
+- `host_opa` (Omni-Path and Cornelis HFI ports) reads each port from one counter register.
+  The STL PMA `DataPortCounters` over `liboib_utils` comes first when the build has OPA MAD and
+  the library loads.
+  Otherwise the port uses the source it latched when the daemon started or reloaded (SIGHUP):
+  sysfs `ports/<P>/counters` when its data counters read (Intel OPA100); else the same STL PMA
+  attribute sent over rdma-core `libibumad.so.3`, loaded at run time, on the port's own umad device
+  (Cornelis CN5000, whose classic sysfs data files read `EINVAL`); else sysfs `hw_counters` while
+  its traffic counters are non-zero.
+  Every source counts `port_xmit_data` and `port_rcv_data` in 8-byte flits.
+  A CN5000 port with none of these sources prints `-3` (`READ_FAILED`) on the traffic keys, never
+  `0`.
+  A failed or timed-out umad query prints `-7` on every key of the port, and after repeated
+  failures `-9` while the MAD source backs off.
+  When the register behind a port's values changes between two samples that carried values (for
+  example from MAD to sysfs), every key of that port prints `-11` (`COUNTER_RESET`) for one
+  sample; a `-3`, `-7` or `-9` gap on the same register is not a change.
 - The consumer's copy of the catalog is `hpcperfstats/lib/monitor_sentinel.py`.
 
 ## Fast and full samples (two-tier collection)

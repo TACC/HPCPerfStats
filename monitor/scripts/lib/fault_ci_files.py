@@ -21,7 +21,7 @@ CI_COVERED_FILES = frozenset(
         # test_fault_inject_x86_uncore
         "x86_uncore_perf.c",
         # coverage twins of the collector sentinel tests
-        "opa_sysfs.c", "intel_gpu.c", "intel_gpu_xpumcli.c", "cpu_counter_metrics_x86_publish.c",
+        "opa_sysfs.c", "opa_source.c", "opa_umad.c", "intel_gpu.c", "intel_gpu_xpumcli.c", "cpu_counter_metrics_x86_publish.c",
         "intel_rapl.c", "amd64_rapl.c", "cpu_counter_metrics_arm_publish.c", "host_mem_job.c",
     }
 )

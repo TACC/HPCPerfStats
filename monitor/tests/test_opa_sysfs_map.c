@@ -119,6 +119,155 @@ static void rm_tree(const char *root)
   (void)test_rm_tree(root);
 }
 
+/* ports/2/<subdir>/<name> as a directory: open works, read fails like the CN5000 EINVAL stubs. */
+static void write_unreadable(const char *root, const char *subdir, const char *name)
+{
+  char path[512];
+
+  snprintf(path, sizeof(path), "%s/class/infiniband/hfi1_0/ports/2/%s/%s", root, subdir, name);
+  mkdir_p(path);
+}
+
+static const char *const k_classic_files[] = {
+    "port_xmit_data",         "port_rcv_data",         "port_xmit_packets", "port_rcv_packets",
+    "multicast_xmit_packets", "multicast_rcv_packets", "port_xmit_wait"};
+
+/* c512-122 (CN5000, hfi1 638): every hw_counters traffic file stays 0, only lifespan counts. */
+static void write_cn5000_hw_zeros(const char *root)
+{
+  write_counter(root, "hw_counters", "TxWords", 0ULL);
+  write_counter(root, "hw_counters", "RxWords", 0ULL);
+  write_counter(root, "hw_counters", "TxPkt", 0ULL);
+  write_counter(root, "hw_counters", "RxPkt", 0ULL);
+  write_counter(root, "hw_counters", "TxWait", 0ULL);
+  write_counter(root, "hw_counters", "lifespan", 400ULL);
+}
+
+/* CN5000 with no MAD: classic reads fail and hw_counters stay 0, so the traffic keys carry
+ * READ_FAILED, never a 0 reading; the latched hw-only read says the same. */
+static void test_cn5000_no_source_read_failed(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  for (size_t i = 0; i < sizeof(k_classic_files) / sizeof(k_classic_files[0]); i++)
+    write_unreadable(root, "counters", k_classic_files[i]);
+  write_cn5000_hw_zeros(root);
+
+  reset_recs();
+  test_stats_missing_reset();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_NONE);
+  assert(g_nrec == 0);
+  assert(test_stats_missing_code("port_xmit_data") == STATS_SENTINEL_READ_FAILED);
+  assert(test_stats_missing_code("port_rcv_data") == STATS_SENTINEL_READ_FAILED);
+  assert(test_stats_missing_code("port_xmit_pkts") == STATS_SENTINEL_READ_FAILED);
+
+  reset_recs();
+  test_stats_missing_reset();
+  assert(opa_sysfs_collect_hw_only(stats, "hfi1_0", 2) == OPA_REG_NONE);
+  assert(g_nrec == 0);
+  assert(test_stats_missing_code("port_xmit_data") == STATS_SENTINEL_READ_FAILED);
+  assert(test_stats_missing_code("port_rcv_data") == STATS_SENTINEL_READ_FAILED);
+  assert(test_stats_missing_code("port_xmit_wait") == STATS_SENTINEL_READ_FAILED);
+  assert(opa_sysfs_classic_data_readable("hfi1_0", 2) == 0);
+  opa_sysfs_test_set_root(NULL);
+
+  rm_tree(root);
+  free(root);
+  printf("PASS cn5000_no_source_read_failed\n");
+}
+
+/* OPA100 idle port: classic counters read 0, which is a real 0 (not a sentinel). */
+static void test_opa100_idle_real_zero(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  for (size_t i = 0; i < sizeof(k_classic_files) / sizeof(k_classic_files[0]); i++)
+    write_counter(root, "counters", k_classic_files[i], 0ULL);
+  write_cn5000_hw_zeros(root);
+
+  reset_recs();
+  test_stats_missing_reset();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_classic_data_readable("hfi1_0", 2) == 1);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_CLASSIC);
+  opa_sysfs_test_set_root(NULL);
+  assert(has_rec("port_xmit_data") && find_rec("port_xmit_data") == 0ULL);
+  assert(has_rec("port_rcv_data") && find_rec("port_rcv_data") == 0ULL);
+  assert(g_nrec == 7);
+  assert(test_stats_missing_count() == 0);
+
+  rm_tree(root);
+  free(root);
+  printf("PASS opa100_idle_real_zero\n");
+}
+
+/* Classic reads fail but hw_counters count: the hw values are published (register HW). */
+static void test_classic_miss_nonzero_hw_used(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  for (size_t i = 0; i < sizeof(k_classic_files) / sizeof(k_classic_files[0]); i++)
+    write_unreadable(root, "counters", k_classic_files[i]);
+  write_counter(root, "hw_counters", "TxWords", 0ULL);
+  write_counter(root, "hw_counters", "RxWords", 7ULL);
+  write_counter(root, "hw_counters", "TxPkt", 0ULL);
+  write_counter(root, "hw_counters", "RxPkt", 1ULL);
+  write_counter(root, "hw_counters", "TxWait", 0ULL);
+
+  reset_recs();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_HW);
+  assert(find_rec("port_xmit_data") == 0ULL);
+  assert(find_rec("port_rcv_data") == 7ULL);
+  assert(find_rec("port_rcv_pkts") == 1ULL);
+  reset_recs();
+  assert(opa_sysfs_collect_hw_only(stats, "hfi1_0", 2) == OPA_REG_HW);
+  assert(find_rec("port_rcv_data") == 7ULL);
+  assert(g_nrec == 5);
+  opa_sysfs_test_set_root(NULL);
+
+  rm_tree(root);
+  free(root);
+  printf("PASS classic_miss_nonzero_hw_used\n");
+}
+
+/* A classic non-data file that reads does not turn the failed data keys into 0: they keep the
+ * classic READ_FAILED code, and the readable packet counter keeps its classic value. */
+static void test_classic_nondata_reads_data_stays_read_failed(void)
+{
+  char *root = make_fixture_root();
+  char buf[sizeof(struct stats) + 64];
+  struct stats *stats = (struct stats *)buf;
+
+  write_unreadable(root, "counters", "port_xmit_data");
+  write_unreadable(root, "counters", "port_rcv_data");
+  write_counter(root, "counters", "port_xmit_packets", 5ULL);
+  write_cn5000_hw_zeros(root);
+
+  reset_recs();
+  test_stats_missing_reset();
+  opa_sysfs_test_set_root(root);
+  assert(opa_sysfs_classic_data_readable("hfi1_0", 2) == 0);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_CLASSIC);
+  opa_sysfs_test_set_root(NULL);
+  assert(!has_rec("port_xmit_data"));
+  assert(!has_rec("port_rcv_data"));
+  assert(find_rec("port_xmit_pkts") == 5ULL);
+  assert(test_stats_missing_code("port_xmit_data") == STATS_SENTINEL_READ_FAILED);
+  assert(test_stats_missing_code("port_rcv_data") == STATS_SENTINEL_READ_FAILED);
+
+  rm_tree(root);
+  free(root);
+  printf("PASS classic_nondata_reads_data_stays_read_failed\n");
+}
+
 /* Every classic counters/ file maps to its schema key; other names in counters/ are ignored. */
 static void test_classic_map_keys(void)
 {
@@ -199,7 +348,7 @@ static void test_collect_classic_success_skips_hw(void)
 
   reset_recs();
   opa_sysfs_test_set_root(root);
-  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == 0);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_CLASSIC);
   opa_sysfs_test_set_root(NULL);
 
   assert(has_rec("port_xmit_data"));
@@ -228,7 +377,7 @@ static void test_collect_classic_miss_uses_hw(void)
 
   reset_recs();
   opa_sysfs_test_set_root(root);
-  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == 0);
+  assert(opa_sysfs_collect_port(stats, "hfi1_0", 2) == OPA_REG_HW);
   opa_sysfs_test_set_root(NULL);
 
   assert(find_rec("port_xmit_data") == 1001ULL);
@@ -241,7 +390,8 @@ static void test_collect_classic_miss_uses_hw(void)
   /* Without STL MAD the MAD-only keys get the MAD code after the sysfs read. */
   test_stats_missing_reset();
   opa_sysfs_test_set_root(root);
-  assert(opa_sysfs_collect_port_without_mad(stats, "hfi1_0", 2, STATS_SENTINEL_BACKOFF) == 0);
+  assert(opa_sysfs_collect_port_without_mad(stats, "hfi1_0", 2, STATS_SENTINEL_BACKOFF) ==
+         OPA_REG_HW);
   opa_sysfs_test_set_root(NULL);
   assert(test_stats_missing_code(TEST_STATS_MISSING_ALL_KEY) == STATS_SENTINEL_BACKOFF);
 
@@ -268,6 +418,10 @@ int main(void)
   test_collect_null_and_bad_port();
   test_collect_classic_success_skips_hw();
   test_collect_classic_miss_uses_hw();
+  test_cn5000_no_source_read_failed();
+  test_opa100_idle_real_zero();
+  test_classic_miss_nonzero_hw_used();
+  test_classic_nondata_reads_data_stays_read_failed();
   printf("test_opa_sysfs_map passed\n");
   return 0;
 }

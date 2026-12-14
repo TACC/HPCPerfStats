@@ -2381,8 +2381,9 @@ class IndependentReadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             port = root / "class" / "infiniband" / "hfi1_0" / "ports" / "1"
-            (port / "hw_counters").mkdir(parents=True)
-            (port / "hw_counters" / "TxWords").write_text("1001\n", encoding="utf-8")
+            (port / "counters").mkdir(parents=True)
+            (port / "counters" / "port_xmit_data").write_text("1001\n", encoding="utf-8")
+            (port / "counters" / "port_rcv_data").write_text("1002\n", encoding="utf-8")
             (root / "block" / "sda").mkdir(parents=True)
             (root / "block" / "sda" / "stat").write_text("5 6 70 8 9 10 11 12 0 14 15\n", encoding="utf-8")
             node = root / "devices" / "system" / "node" / "node0"
@@ -2402,6 +2403,54 @@ class IndependentReadTests(unittest.TestCase):
         self.assertEqual(live[("host_block", "sda", "time_in_queue")], 15)
         self.assertEqual(live[("host_mem", "0", "mem_total")], 8000000)
         self.assertEqual(live[("host_power_socket", "0", "cpu_power_w")], 100)
+
+    @staticmethod
+    def _opa_live(root: Path, classic: dict[str, str | None], hw: dict[str, str]) -> dict:
+        """read_independent_sources over one hfi1_0/1 port; a classic value None is a file that
+        fails to read (CN5000 EINVAL, modelled as a directory)."""
+        from lib.independent_read import read_independent_sources
+
+        port = root / "class" / "infiniband" / "hfi1_0" / "ports" / "1"
+        (port / "counters").mkdir(parents=True)
+        (port / "hw_counters").mkdir()
+        for name, text in classic.items():
+            if text is None:
+                (port / "counters" / name).mkdir()
+            else:
+                (port / "counters" / name).write_text(text, encoding="utf-8")
+        for name, text in hw.items():
+            (port / "hw_counters" / name).write_text(text, encoding="utf-8")
+        schema = {"host_opa": ["port_xmit_data,E,W=64", "port_rcv_data,E,W=64",
+                               "port_xmit_pkts,E,W=64", "port_xmit_wait,E,W=64"]}
+        _, live = read_independent_sources(schema, "1.0 j h\nhost_opa hfi1_0/1 1 1 1 1\n",
+                                           require_tier=False, allowed_tier=None,
+                                           proc_root=root / "proc", sys_root=root)
+        return live
+
+    def test_cn5000_port_without_classic_data_counters_is_not_read(self) -> None:
+        """CN5000 classic data files read EINVAL and the daemon reports umad values or READ_FAILED,
+        so the port has no independent source whether hw_counters stay 0 or count."""
+        hw_zero = {"TxWords": "0\n", "RxWords": "0\n", "TxPkt": "0\n", "RxPkt": "0\n", "TxWait": "0\n"}
+        hw_counting = dict(hw_zero, TxWords="5000\n", RxPkt="7\n")
+        einval = {"port_xmit_data": None, "port_rcv_data": None, "port_xmit_packets": None}
+        for hw in (hw_zero, hw_counting):
+            with tempfile.TemporaryDirectory() as td:
+                self.assertEqual(self._opa_live(Path(td), einval, hw), {}, hw)
+
+    def test_cn5000_hw_counters_all_zero_are_not_compared(self) -> None:
+        """A port whose classic data counters read (OPA100) still brackets them; a key with no
+        classic file falls back to hw_counters only while the hw traffic counters count."""
+        classic = {"port_xmit_data": "100\n", "port_rcv_data": "200\n", "port_xmit_packets": "3\n"}
+        with tempfile.TemporaryDirectory() as td:
+            live = self._opa_live(Path(td), classic, {"TxWords": "0\n", "RxWords": "0\n",
+                                                      "TxPkt": "0\n", "RxPkt": "0\n", "TxWait": "0\n"})
+        self.assertEqual(live, {("host_opa", "hfi1_0/1", "port_xmit_data"): 100,
+                                ("host_opa", "hfi1_0/1", "port_rcv_data"): 200,
+                                ("host_opa", "hfi1_0/1", "port_xmit_pkts"): 3})
+        with tempfile.TemporaryDirectory() as td:
+            live = self._opa_live(Path(td), classic, {"TxWords": "9\n", "TxWait": "4\n"})
+        self.assertEqual(live[("host_opa", "hfi1_0/1", "port_xmit_data")], 100)
+        self.assertEqual(live[("host_opa", "hfi1_0/1", "port_xmit_wait")], 4)
 
     def test_capture_pair_runs_between_right_after_a_fresh_capture(self) -> None:
         """A capture read at an arbitrary point can be almost one interval old, so a live read

@@ -44,6 +44,8 @@ BuildRequires: pciutils
 # InfiniBand (libibmad + headers): omit on hosts where IB support is unwanted.
 # Omni-Path STL MAD (--enable-opa): optional; requires Cornelis/Intel IFS liboib_utils.
 # host_opa sysfs collection is always built (hfi1_*); MAD is additive when IFS is present.
+# host_opa also dlopen()s rdma-core libibumad.so.3 at runtime for ports whose sysfs data
+# counters fail (Cornelis CN5000); no Requires: nodes without it keep the sysfs sources.
 # Intel PVC / XPU Manager (--enable-intel-gpu): vendored third_party/intel-xpum headers; runtime dlopen libxpum.
 # Shared-node multi-jid (--enable-shared-node-multi-jid): fleet opt-in only; default RPM builds
 # without the flag (file jobid / stats_jobid). Shared fleets must deploy listend first.

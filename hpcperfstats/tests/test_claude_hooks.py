@@ -1304,6 +1304,29 @@ def test_ingest_and_metrics_files_load_the_real_values_rule(rel: str) -> None:
   assert ".claude/rules/host-data-real-values-only.md" in names
 
 
+@pytest.mark.parametrize(
+  ("rel", "debug_logging"),
+  [
+    ("monitor/src/opa_source.c", True),
+    ("monitor/src/opa_source.h", False),
+    ("monitor/src/opa_umad.c", True),
+    ("monitor/src/opa_umad_dyn.c", True),
+    ("monitor/src/opa_stl_pma.c", False),
+    ("monitor/src/opa_stl_pma.h", False),
+  ],
+)
+def test_opa_umad_backend_files_load_the_opa_rules(
+  rel: str, debug_logging: bool
+) -> None:
+  # The host_opa per-port source latch, the libibumad path and the shared
+  # STL PMA codec follow the host_opa source law; the files that log at
+  # begin or on MAD failure also follow the release logging law.
+  names = {r.rel_path for r in hook_rules.rules_for_path(CHECKOUT, rel)}
+  assert ".claude/rules/monitor/monitor-ib-sysfs-parsing.md" in names
+  debug_rule = ".claude/rules/monitor/monitor-debug-vs-symbols.md"
+  assert (debug_rule in names) is debug_logging
+
+
 def test_stack_rule_globs_stay_in_their_stack() -> None:
   # One agent per stack: Claude auto-loads a rule whose paths: match a read
   # file, so no rule glob may reach a tracked file of the other stack.

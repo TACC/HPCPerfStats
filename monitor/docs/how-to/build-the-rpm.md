@@ -266,13 +266,13 @@ Collector behaviour behind each flag is in [source modules](../reference/source-
 
 One x86_64 Stampede3 RPM covers every LSPCI profile (skx, clx, icx, spr, h100, pvc, amd-rtx):
 
-| Queue           | Collectors (when hardware and libraries are present)  | Runtime libraries for full fidelity             |
-| --------------- | ----------------------------------------------------- | ----------------------------------------------- |
-| skx / icx / spr | `host_opa` (sysfs); CPU direct perf                   | `liboib_utils` optional (MAD)                   |
-| clx             | `host_ib` (CX6); CPU direct perf; no NVIDIA           | `libibmad` optional                             |
-| h100            | `nvidia_gpu` + `host_ib` + `host_opa`                 | `libdcgm`, `libibmad`; `liboib_utils` optional  |
-| pvc             | `intel_gpu` + `host_opa`                              | `libxpum` / xpumanager; `liboib_utils` optional |
-| amd-rtx         | NVIDIA Blackwell + IB + OPA + AMD CPU (not `amd_gpu`) | `libdcgm`, `libibmad`; `liboib_utils` optional  |
+| Queue           | Collectors (when hardware and libraries are present)  | Runtime libraries for full fidelity                                                                 |
+| --------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| skx / icx / spr | `host_opa` (sysfs); CPU direct perf                   | `liboib_utils` optional (MAD); rdma-core `libibumad.so.3` optional (`dlopen`, `host_opa` on CN5000) |
+| clx             | `host_ib` (CX6); CPU direct perf; no NVIDIA           | `libibmad` optional                                                                                 |
+| h100            | `nvidia_gpu` + `host_ib` + `host_opa`                 | `libdcgm`, `libibmad`; `liboib_utils` optional                                                      |
+| pvc             | `intel_gpu` + `host_opa`                              | `libxpum` / xpumanager; `liboib_utils` optional                                                     |
+| amd-rtx         | NVIDIA Blackwell + IB + OPA + AMD CPU (not `amd_gpu`) | `libdcgm`, `libibmad`; `liboib_utils` optional                                                      |
 
 One x86_64 Lonestar6 RPM covers the `genoa` and `milan` CPU nodes (`host_ib`, AMD CPU direct perf, `libibmad` optional) and the `a100` nodes, which add `nvidia_gpu` with `libdcgm`.
 The A100 DCGM watch profile is in [source modules](../reference/source-modules.md).

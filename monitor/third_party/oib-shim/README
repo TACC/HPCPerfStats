@@ -4,8 +4,7 @@ Minimal **compile-time** Cornelis/Intel IFS ABI stubs for `--enable-opa-mad-dlop
 fleet builds. The monitor does **not** link `-loib_utils`; `src/opa_mad_dyn.c`
 loads `liboib_utils.so*` at runtime (`HPCPERFSTATS_OIB_LIB` override).
 
-These shims are sufficient to **compile** the `host_opa` MAD path without IFS
-devel on the build host. STL structure layouts and BSWAP macros are best-effort;
-when `liboib_utils` is absent (Stampede3 inventory 2026-07-19), the daemon uses
-sysfs `host_opa`. Verify layouts against real IFS headers before relying on MAD
-fidelity after co-installing IFS.
+`oib_utils.h` declares the `oib_*` calls and types `src/opa.c` uses. The STL PMA
+`DataPortCounters` request and reply are built and decoded by `src/opa_stl_pma.c`
+with real big-endian byte order, for this path and for the libibumad path
+(`src/opa_umad.c`); the shim vendors no IFS `iba/` headers.

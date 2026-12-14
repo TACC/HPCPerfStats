@@ -33,7 +33,7 @@ The daemon splits into small, testable units along these lines (not exhaustive; 
 | x86 core counters (`x86` backend)                       | `x86_core_perf.c`, `x86_core_perf.h`, `cpu_counter_metrics_x86_publish.{c,h}` (`publish_x86_measured_stats`), `cpu_counter_mode.h` (`cpu_counter_mode` values `auto` / `reduced` / `full`) |
 | x86 uncore DRAM counters                                | `x86_uncore_perf.c`, `x86_uncore_perf.h`, `intel_{skx,icx,spr,emr,gnr,srf}_imc.c`, `amd_x86_uncore_df.c`                                                                                   |
 | x86 RAPL energy                                         | `x86_rapl.c`, `x86_rapl.h`, `rapl_powercap.c`, `intel_rapl.c`, `amd64_rapl.c`                                                                                                              |
-| Omni-Path and Cornelis HFI (`host_opa`)                 | `opa.c`, `opa_sysfs.c`, `opa_mad_backoff.c`, `opa_mad_dyn.c`, `host_opa.h`                                                                                                                 |
+| Omni-Path and Cornelis HFI (`host_opa`)                 | `opa.c`, `opa_sysfs.c`, `opa_source.c`, `opa_stl_pma.c`, `opa_umad.c`, `opa_umad_dyn.c`, `opa_mad_backoff.c`, `opa_mad_dyn.c`, `host_opa.h`                                                |
 | NFS client (`host_nfs`)                                 | `nfs.c`, `host_nfs.h`                                                                                                                                                                      |
 | BeeGFS client (`beegfs_client`)                         | `beegfs.c`, `beegfs_client.h`, `beegfs_mount.c`, `beegfs_tcp.c`                                                                                                                            |
 | Intel Data Center GPU (`intel_gpu`)                     | `intel_gpu.c`, `intel_gpu.h`, `intel_gpu_xpumcli.c`, `xpum_gpu_dyn.c`, `intel_gpu_pci.c`                                                                                                   |
@@ -113,11 +113,18 @@ NFS client
 
 - `host_opa` is always built and collects Cornelis CN5000 and Intel Omni-Path HFI 100 Series devices (`hfi1_*` under `/sys/class/infiniband`).
 - Device ids use a slash (`hfi1_0/1`), not the InfiniBand dot form.
-- Sysfs is the default source: overlapping utilization counters come from `ports/N/counters` first (Stampede3 OPA100), with `port_*_packets` mapped to schema `*_pkts`.
-- A schema key without its counter file (for example without `multicast_*`) emits `NOT_PRESENT` (`-2`).
-- On Cornelis CN5000 NDR the classic `counters/` files often exist but read `EINVAL`; when no classic key is readable the collector maps `ports/N/hw_counters` instead.
-  `TxWords`, `RxWords`, `TxPkt`, `RxPkt` and `TxWait` map to `port_xmit_data`, `port_rcv_data`, `port_xmit_pkts`, `port_rcv_pkts` and `port_xmit_wait`; `DmaWait` and `RcvHdrOvr*` are not mapped into `KEYS`.
-- STL-only keys (FECN, BECN, bubbles and others) emit `NOT_BUILT` (`-10`) on a build without OPA MAD, and `NOT_PRESENT` (`-2`) on a MAD-dlopen build whose `liboib_utils` is missing at runtime.
+- `opa_begin` (`st_begin`, and again on SIGHUP after `opa_end`) latches one source per collectible port (`opa_source.c`, at most `OPA_SOURCE_PORTS_MAX` ports): the classic sysfs `ports/N/counters` when `port_xmit_data` and `port_rcv_data` read (Stampede3 OPA100), else STL PMA over `libibumad`, else `ports/N/hw_counters`.
+  No sample retries a source the latch ruled out; a port that becomes collectible later latches on its first sample.
+- Classic sysfs maps `port_*_packets` to schema `*_pkts`; a schema key without its counter file (for example without `multicast_*`) emits `NOT_PRESENT` (`-2`).
+- On Cornelis CN5000 NDR the classic `counters/` files exist but read `EINVAL`, and every `hw_counters` traffic file stays 0 (hfi1 driver 638).
+  There the port latches the umad source: `opa_umad.c` finds the port's `/sys/class/infiniband_mad/umad<N>` (`ibdev` and `port`), loads `libibumad.so.3` once (`opa_umad_dyn.c`, override `HPCPERFSTATS_UMAD_LIB` through `dyn_lib_path_allowed`), opens the umad port and registers a PERF-class agent with the STL class version.
+  Each sample reads the port LID from sysfs and sends one `DataPortCounters` Get (PortSelectMask bit = the sysfs port number) to the port's own PMA with the management P_Key, waiting `OPA_UMAD_TIMEOUT_MS` (100 ms) with `OPA_UMAD_RETRIES` (1) resend.
+  The reply fills all 16 `KEYS`; a failure or timeout counts toward the shared OPA MAD backoff (`opa_mad_backoff.c`) and emits `BACKEND_ERROR` (`-7`), then `BACKOFF` (`-9`).
+- Without classic or umad counters the port reads `hw_counters` only while its data or packet counters are non-zero: `TxWords`, `RxWords`, `TxPkt`, `RxPkt` and `TxWait` map to `port_xmit_data`, `port_rcv_data`, `port_xmit_pkts`, `port_rcv_pkts` and `port_xmit_wait`; all zero means no source, and those keys emit `READ_FAILED` (`-3`), never 0.
+  `DmaWait` and `RcvHdrOvr*` are not mapped into `KEYS`.
+- `opa_stl_pma.c` builds the request and decodes the big-endian reply with portable byte operations for both MAD paths; data counts are 8-byte flits, published as read, the same unit as the OPA100 sysfs counters.
+- When the register behind a port's values changes between samples (`liboib_utils` MAD, classic sysfs, umad, `hw_counters`), every key of the port emits `COUNTER_RESET` (`-11`) for that sample; a sentinel gap on the same register is not a change.
+- STL-only keys (FECN, BECN, bubbles and others) on a sysfs-read port emit `NOT_BUILT` (`-10`) on a build without OPA MAD, and `NOT_PRESENT` (`-2`) on a MAD-dlopen build whose `liboib_utils` is missing at runtime.
 - Only collectible ports are read; inactive or DOWN ports are skipped (`ib_port_collectible`), so a CN5000 dual-port card with port 1 Offline emits only `hfi1_0/2`.
 - With `--enable-opa-mad-dlopen`, STL MAD compiles against `third_party/oib-shim/` and loads `liboib_utils` at runtime (`HPCPERFSTATS_OIB_LIB`).
   When the library is missing (common on PVC and other nodes with only `opa-basic-tools`, which does not provide it), MAD is probed once and disabled with no recurring journal lines, and sysfs `host_opa` continues.

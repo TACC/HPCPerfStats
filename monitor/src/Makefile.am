@@ -308,10 +308,16 @@ endif
 endif
 
 hpcperfstatsd_LDFLAGS =
-# host_opa always built (sysfs); STL MAD via --enable-opa (link) or --enable-opa-mad-dlopen.
+# host_opa always built: sysfs, and STL PMA over a runtime-dlopened libibumad where the classic
+# sysfs data counters fail (CN5000); liboib_utils MAD via --enable-opa (link) or
+# --enable-opa-mad-dlopen.
 TYPES += \
 	opa.c \
 	opa_sysfs.c \
+	opa_source.c \
+	opa_stl_pma.c \
+	opa_umad.c \
+	opa_umad_dyn.c \
 	opa_mad_backoff.c
 if OPA
 if OPA_MAD_DLOPEN
@@ -366,6 +372,10 @@ hpcperfstatsd_SOURCES += \
 	ib_mad.h \
 	host_opa.h \
 	opa_sysfs.h \
+	opa_source.h \
+	opa_stl_pma.h \
+	opa_umad.h \
+	opa_umad_dyn.h \
 	opa_mad_backoff.h \
 	$(TYPES)
 

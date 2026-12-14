@@ -106,12 +106,19 @@ def opa_counter_files(port_dir: Path, key: str) -> list[Path]:
 
 
 def _read_opa_counters(sys_root: Path, devs: list[str], keys: list[str]) -> dict[tuple[str, str, str], int]:
+    """Skips a port whose classic data counters do not read (CN5000), where the daemon reports umad
+    values or READ_FAILED; reads hw_counters only while a data or packet file counts."""
     out: dict[tuple[str, str, str], int] = {}
     for dev in devs:
         hfi, _, port = dev.partition("/")
         port_dir = sys_root / "class" / "infiniband" / hfi / "ports" / port
+        if any(_read_uint(port_dir / "counters" / k) is None for k in ("port_xmit_data", "port_rcv_data")):
+            continue
+        hw_counting = any(_read_uint(port_dir / "hw_counters" / f) for f in ("TxWords", "RxWords", "TxPkt", "RxPkt"))
         for key in keys:
             for path in opa_counter_files(port_dir, key):
+                if path.parent.name == "hw_counters" and not hw_counting:
+                    break
                 val = _read_uint(path)
                 if val is not None:
                     out[("host_opa", dev, key)] = val

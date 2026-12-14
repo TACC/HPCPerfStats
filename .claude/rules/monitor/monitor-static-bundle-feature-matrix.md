@@ -22,7 +22,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
   - When changing IB-related code, state clearly whether the change affects sysfs-only, MAD, or both, and whether `--disable-infiniband` is expected to remove all IB-related output.
   - Fleet / dlopen: `--enable-ib-mad-dlopen` compiles MAD against vendored `third_party/ibmad-shim/` and loads `libibmad` at runtime - no `-libmad` in `NEEDED`, no BuildRequires on InfiniBand devel for fleet RPMs.
 - Omni-Path:
-  - Sysfs `host_opa` is always built. Link-time `--enable-opa` needs IFS/`liboib_utils` on the build host.
+  - Sysfs `host_opa` is always built, and so is its STL PMA backend over runtime-dlopened rdma-core `libibumad.so.3` (no build flag, no BuildRequires, no RPM Requires; used only on ports whose classic sysfs data counters fail, e.g. CN5000). Link-time `--enable-opa` needs IFS/`liboib_utils` on the build host.
   - Fleet: `--enable-opa-mad-dlopen` uses vendored `third_party/oib-shim/` + runtime `dlopen` of `liboib_utils` (`HPCPERFSTATS_OIB_LIB`). Do not document dual IB+OPA BuildRequires as the Stampede3 fleet path. Lonestar6 fleet does not enable OPA MAD.
 - Stampede3 one-build RPM:
   - Entrypoint: `scripts/prepare_rpmbuild_stampede3.sh` -> calls `prepare_rpmbuild_dirs.sh` and prints the same `rpmbuild -ba` footer (no alternate `_topdir` / second spec).

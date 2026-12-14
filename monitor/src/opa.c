@@ -1,7 +1,6 @@
-/* host_opa - Omni-Path / Cornelis HFI port counters (STL MAD + sysfs fallback). */
+/* host_opa - Omni-Path / Cornelis HFI port counters (STL PMA MAD, sysfs). */
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
 #include <string.h>
 
 #include "stats.h"
@@ -9,39 +8,20 @@
 #include "sys_iter.h"
 #include "ib_common.h"
 #include "host_opa.h"
-#include "opa_sysfs.h"
+#include "opa_source.h"
 #include "opa_mad_backoff.h"
 #include "monitor_release_log.h"
 #include "monitor_log.h"
 
 #if defined(MONITOR_WITH_OPA)
 #include "opa_mad_api.h"
-#include "iba/stl_pa.h"
-#include "iba/stl_sm.h"
+#include "opa_stl_pma.h"
 #if defined(MONITOR_OPA_MAD_DLOPEN)
 #include "opa_mad_dyn.h"
 #endif
 
-uint64_t g_transactID = 0xffffffff12340000;
 #define RESP_WAIT_TIME 1000
-
-/*! Count a MAD failure; emit ERROR only on first failure in release (always in DEBUG). */
-static void
-#if defined(__GNUC__) || defined(__clang__)
-    __attribute__((format(printf, 1, 2)))
-#endif
-    opa_mad_report_fail(const char *fmt, ...)
-{
-  va_list ap;
-  char buf[256];
-
-  if (!monitor_release_fail_note(MONITOR_REL_FAIL_OPA_MAD, monitor_release_log_first_only()))
-    return;
-  va_start(ap, fmt);
-  vsnprintf(buf, sizeof(buf), fmt, ap);
-  va_end(ap);
-  ERROR("%s", buf);
-}
+#define OPA_QP1_QKEY 0x80010000
 
 static void opa_mad_note_disabled_once(void)
 {
@@ -50,101 +30,50 @@ static void opa_mad_note_disabled_once(void)
   if (!monitor_release_log_should_emit(&latched, 1))
     return;
 #if defined(MONITOR_OPA_MAD_DLOPEN)
-  monitor_log_warn("host_opa MAD disabled (%s); using sysfs\n", opa_mad_dyn_last_error());
+  monitor_log_warn("host_opa liboib_utils MAD unavailable (%s); per-port source latched at begin\n",
+                   opa_mad_dyn_last_error());
 #else
-  monitor_log_warn("host_opa MAD disabled; using sysfs\n");
+  monitor_log_warn("host_opa liboib_utils MAD unavailable; per-port source latched at begin\n");
 #endif
 }
 
-static int opa_count_ports(uint64 portmask)
+/* One DataPortCounters Get through liboib_utils; the buffer holds the request, then the reply. */
+static int opa_query_port_counters(struct oib_port *mad_port, IB_LID lid, const char *hfi,
+                                   uint32_t port, struct opa_stl_dpc *dpc)
 {
-  int i;
-  int nports = 0;
-
-  for (i = 0; i < MAX_PM_PORTS; i++) {
-    if ((portmask >> i) & (uint64)1)
-      nports++;
-  }
-  return nports;
-}
-
-static void opa_init_port_counters_mad(STL_PERF_MAD *mad, uint32_t port)
-{
-  STL_DATA_PORT_COUNTERS_REQ *req = (STL_DATA_PORT_COUNTERS_REQ *)&mad->PerfData;
-  uint64 portmask = (uint64)1 << port;
-  uint32 attrmod;
-
-  MemoryClear(mad, sizeof(*mad));
-  req->PortSelectMask[3] = portmask;
-  req->VLSelectMask = 0x1;
-  attrmod = (uint32)opa_count_ports(portmask) << 24;
-  BSWAP_STL_DATA_PORT_COUNTERS_REQ(req);
-
-  mad->common.BaseVersion = STL_BASE_VERSION;
-  mad->common.ClassVersion = STL_PM_CLASS_VERSION;
-  mad->common.MgmtClass = MCLASS_PERF;
-  mad->common.u.NS.Status.AsReg16 = 0;
-  mad->common.mr.AsReg8 = 0;
-  mad->common.mr.s.Method = MMTHD_GET;
-  mad->common.AttributeID = STL_PM_ATTRIB_ID_DATA_PORT_COUNTERS;
-  mad->common.TransactionID = (++g_transactID);
-  mad->common.AttributeModifier = attrmod;
-}
-
-static int opa_send_port_counters_mad(struct oib_port *mad_port, STL_PERF_MAD *mad, IB_LID lid,
-                                      const char *hfi, uint32_t port)
-{
-  uint16_t pkey;
+  uint8_t mad[OPA_STL_PMA_MAD_SIZE];
+  uint64_t tid = opa_stl_pma_next_tid();
   struct oib_mad_addr addr;
-  size_t recv_size = sizeof(*mad);
-  int status;
-
-  if (mad_port == NULL || mad == NULL)
-    return -1;
+  size_t recv_size = sizeof(mad);
+  size_t req_len;
+  uint16_t pkey;
 
   pkey = oib_get_mgmt_pkey(mad_port, lid, 0);
   if (pkey == 0) {
-    opa_mad_report_fail("Local port does not have management privileges on HFI %s port %u\n",
-                        hfi != NULL ? hfi : "?", port);
+    opa_mad_report_fail("Local port does not have management privileges on HFI %s port %u\n", hfi,
+                        port);
     return -1;
   }
-
-  BSWAP_MAD_HEADER((MAD *)mad);
+  req_len = opa_stl_pma_build_request(mad, sizeof(mad), port, tid);
+  memset(&addr, 0, sizeof(addr));
   addr.lid = lid;
   addr.qpn = 1;
-  addr.qkey = QP1_WELL_KNOWN_Q_KEY;
+  addr.qkey = OPA_QP1_QKEY;
   addr.pkey = pkey;
-  addr.sl = 0;
-  status = oib_send_recv_mad_no_alloc(mad_port, (uint8_t *)mad,
-                                      sizeof(STL_DATA_PORT_COUNTERS_REQ) + sizeof(MAD_COMMON),
-                                      &addr, (uint8_t *)mad, &recv_size, RESP_WAIT_TIME, 0);
-  BSWAP_MAD_HEADER((MAD *)mad);
-  if (status != FSUCCESS) {
-    opa_mad_report_fail("OPA MAD send/recv failed on HFI %s port %u\n", hfi != NULL ? hfi : "?",
-                        port);
+  if (req_len == 0 ||
+      oib_send_recv_mad_no_alloc(mad_port, mad, req_len, &addr, mad, &recv_size, RESP_WAIT_TIME,
+                                 0) != FSUCCESS ||
+      opa_stl_pma_decode_response(mad, recv_size, port, tid, dpc) != 0) {
+    opa_mad_report_fail("OPA MAD send/recv failed on HFI %s port %u\n", hfi, port);
     return -1;
   }
   return 0;
 }
 
-static void opa_publish_port_counters(struct stats *stats, STL_DATA_PORT_COUNTERS_RSP *rsp)
-{
-  if (stats == NULL || rsp == NULL)
-    return;
-  /* KEYS expands to comma-separated X(...); X must be an expression, not a statement. */
-#define X(n, r...) stats_set(stats, #n, rsp->Port[0].n)
-  KEYS;
-#undef X
-}
-
 static int collect_hfi_port_mad(struct stats *stats, const char *hfi, uint32_t port)
 {
   struct oib_port *mad_port = NULL;
-  STL_SMP smp;
-  STL_PERF_MAD *mad = (STL_PERF_MAD *)&smp;
-  STL_DATA_PORT_COUNTERS_REQ *req;
-  STL_DATA_PORT_COUNTERS_RSP *rsp;
-  IB_LID lid;
+  struct opa_stl_dpc dpc;
   int hfi_unit;
   int rc = -1;
 
@@ -154,9 +83,6 @@ static int collect_hfi_port_mad(struct stats *stats, const char *hfi, uint32_t p
   hfi_unit = opa_hfi_unit_from_name(hfi);
   if (hfi_unit < 0)
     hfi_unit = 0;
-
-  opa_init_port_counters_mad(mad, port);
-  req = (STL_DATA_PORT_COUNTERS_REQ *)&mad->PerfData;
 
   if (oib_open_port_by_num(&mad_port, (uint8)hfi_unit, port) != 0) {
 #if defined(MONITOR_OPA_MAD_DLOPEN)
@@ -173,13 +99,9 @@ static int collect_hfi_port_mad(struct stats *stats, const char *hfi, uint32_t p
     goto out;
   }
 
-  lid = oib_get_port_lid(mad_port);
-  if (opa_send_port_counters_mad(mad_port, mad, lid, hfi, port) != 0)
+  if (opa_query_port_counters(mad_port, oib_get_port_lid(mad_port), hfi, port, &dpc) != 0)
     goto out;
-
-  rsp = (STL_DATA_PORT_COUNTERS_RSP *)req;
-  BSWAP_STL_DATA_PORT_COUNTERS_RSP(rsp);
-  opa_publish_port_counters(stats, rsp);
+  opa_stl_pma_publish(stats, &dpc);
   rc = 0;
 
 out:
@@ -189,17 +111,24 @@ out:
 }
 #endif /* MONITOR_WITH_OPA */
 
+typedef void (*opa_port_fn)(struct stats_type *type, const char *hfi, int port);
+
 struct opa_port_ctx {
   struct stats_type *type;
   const char *hfi;
+  opa_port_fn fn;
 };
 
+/* Source order per port: STL MAD over liboib_utils when it loads, else the port's latched
+ * source (classic sysfs, STL PMA over libibumad, hw_counters; opa_source.h). */
 static void opa_collect_one_port(struct stats *stats, const char *hfi, int port)
 {
   enum stats_sentinel mad_code = STATS_SENTINEL_NOT_BUILT;
+  struct opa_port_src *src;
 
   if (stats == NULL || hfi == NULL)
     return;
+  src = opa_source_port(hfi, port);
 
 #if defined(MONITOR_WITH_OPA)
 #if defined(MONITOR_OPA_MAD_DLOPEN)
@@ -219,8 +148,28 @@ static void opa_collect_one_port(struct stats *stats, const char *hfi, int port)
     mad_code = STATS_SENTINEL_BACKEND_ERROR;
   }
 #endif
-  if (mad_code != STATS_SENTINEL_OK)
-    (void)opa_sysfs_collect_port_without_mad(stats, hfi, port, mad_code);
+  if (mad_code == STATS_SENTINEL_OK)
+    opa_source_note_register(stats, src, OPA_REG_OIB);
+  else
+    opa_source_collect(stats, src, hfi, port, mad_code);
+}
+
+static void opa_port_collect(struct stats_type *type, const char *hfi, int port)
+{
+  char dev[80];
+  struct stats *stats;
+
+  snprintf(dev, sizeof(dev), "%s/%d", hfi, port);
+  TRACE("OPA HFI `%s', port %d, dev `%s'\n", hfi, port, dev);
+  stats = get_current_stats(type, dev);
+  if (stats != NULL)
+    opa_collect_one_port(stats, hfi, port);
+}
+
+static void opa_port_latch(struct stats_type *type, const char *hfi, int port)
+{
+  (void)type;
+  (void)opa_source_port(hfi, port);
 }
 
 static void opa_port_each(const char *base, const char *name, void *ctx)
@@ -228,8 +177,6 @@ static void opa_port_each(const char *base, const char *name, void *ctx)
   struct opa_port_ctx *pc = (struct opa_port_ctx *)ctx;
   int port;
   char *endp = NULL;
-  char dev[80];
-  struct stats *stats;
 
   (void)base;
   if (pc == NULL || name == NULL)
@@ -239,40 +186,58 @@ static void opa_port_each(const char *base, const char *name, void *ctx)
     return;
   if (!ib_port_collectible(pc->hfi, port))
     return;
-
-  snprintf(dev, sizeof(dev), "%s/%d", pc->hfi, port);
-  TRACE("OPA HFI `%s', port %d, dev `%s'\n", pc->hfi, port, dev);
-  stats = get_current_stats(pc->type, dev);
-  if (stats == NULL)
-    return;
-
-  opa_collect_one_port(stats, pc->hfi, port);
+  pc->fn(pc->type, pc->hfi, port);
 }
 
 static void opa_hfi_each(const char *base, const char *name, void *ctx)
 {
-  struct stats_type *type = (struct stats_type *)ctx;
+  const struct opa_port_ctx *hc = (const struct opa_port_ctx *)ctx;
   char ports_path[160];
-  struct opa_port_ctx pc = {type, name};
+  struct opa_port_ctx pc;
 
-  if (type == NULL || name == NULL)
+  if (hc == NULL || name == NULL || !ib_hca_is_opa_hfi(name))
     return;
-  if (!ib_hca_is_opa_hfi(name))
-    return;
+  pc.type = hc->type;
+  pc.hfi = name;
+  pc.fn = hc->fn;
   snprintf(ports_path, sizeof(ports_path), "%s/%s/ports", base, name);
   sys_iter_for_each(ports_path, opa_port_each, &pc);
+}
+
+/* Calls fn for every collectible port of every hfi1 device. */
+static void opa_for_each_port(struct stats_type *type, opa_port_fn fn)
+{
+  struct opa_port_ctx hc = {type, NULL, fn};
+
+  sys_iter_for_each("/sys/class/infiniband", opa_hfi_each, &hc);
 }
 
 static void collect_opa(struct stats_type *type)
 {
   if (type == NULL || !type->st_enabled)
     return;
-  sys_iter_for_each("/sys/class/infiniband", opa_hfi_each, type);
+  opa_for_each_port(type, opa_port_collect);
+}
+
+/* Latches each collectible port's source once (also on SIGHUP re-begin); a port that becomes
+ * collectible later latches on its first sample. */
+static int opa_begin(struct stats_type *type)
+{
+  opa_for_each_port(type, opa_port_latch);
+  return 0;
+}
+
+static void opa_end(struct stats_type *type)
+{
+  (void)type;
+  opa_source_end();
 }
 
 struct stats_type opa_stats_type = {
     .st_name = "host_opa",
+    .st_begin = &opa_begin,
     .st_collect = &collect_opa,
+    .st_end = &opa_end,
 #define X SCHEMA_DEF
     .st_schema_def = JOIN(KEYS),
 #undef X
