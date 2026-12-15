@@ -4042,3 +4042,318 @@ def test_complete_day_close_through_a_live_day_state_stays_done(tmp_path):
   assert doc["phase"] == PHASE_DONE
   assert doc["entries"][gone]["delete_reason"] == "already_absent"
   assert doc["worker_stage"] == "reconcile_merge"
+
+
+_GATE_SUFFIX = "cluster.integration.test"
+
+
+def _raw_gate_day(tmp_path, monkeypatch, day, phase):
+  """A sealed day with an open tar whose manifest is clean for ``phase``.
+
+  The archived segment is verified and deleted (hpcperfstats02 2026-11-16:
+  4,586 raw files verified and deleted, manifest ``done``).
+  """
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_day_raw_removal as drr,
+    sync_timedb_space_pressure as space,
+  )
+
+  monkeypatch.setattr(cfg, "get_host_name_ext", lambda: _GATE_SUFFIX)
+  monkeypatch.setattr(cfg, "get_sync_seal_quiet_hours", lambda: 24.0)
+  monkeypatch.setattr(space, "under_pressure", lambda *_a: False)
+  monkeypatch.setattr(drr, "_RAW_GATE_HELD", {})
+  monkeypatch.setattr(drr, "_RAW_GATE_RELEASE_LOGGED", {})
+  seg = _make_closed_segment(tmp_path, _GATE_SUFFIX, day)
+  tar_path, zst = _seal_day(tmp_path, seg, day)
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  with state._lock:
+    state._manifest["phase"] = phase
+    state._manifest["entries"] = {
+      str(seg): {"status": "verified", "deleted": True}
+    }
+  _save_manifest(state._manifest_path, state._manifest)
+  seg.unlink()
+  return coord, tar_path, zst
+
+
+def _day_raw_file(tmp_path, day, hour, *, live=False, node="n"):
+  host = tmp_path / (f"{node}." + _GATE_SUFFIX)
+  host.mkdir(parents=True, exist_ok=True)
+  raw = host / str(
+    int(datetime(day.year, day.month, day.day, hour).timestamp())
+  )
+  raw.write_text("late samples\n")
+  if live:
+    os.link(raw, host / "current")
+  return raw
+
+
+@pytest.mark.parametrize(
+  "phase", [PHASE_VERIFICATION_COMPLETE, PHASE_DELETING, PHASE_DONE]
+)
+def test_tar_drop_refused_for_unmanifested_raw_while_tar_exists(
+  tmp_path, monkeypatch, phase
+):
+  """Finding 12 regression: the tar drops trusted the manifest alone.
+
+  In ``verification_complete`` / ``deleting`` / ``done`` the blocker map was
+  manifest-only and the disk fallback returned nothing while the ``.tar``
+  existed, so 2026-11-16's tar was dropped with raw named for the day on disk
+  that neither archive held.
+  """
+  day = datetime(2022, 7, 1)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, phase)
+  late = _day_raw_file(tmp_path, day, 13)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  assert os.path.isfile(tar_path)
+  coord.apply_batch_delete(tar_path)
+  assert os.path.isfile(tar_path)
+  assert late.is_file()
+  state = coord._get_or_create_day(tar_path)
+  assert state._remaining_raw_paths_blocking_tar_drop()
+  # Closed unarchived raw is no live hold: no hold clock starts.
+  assert "first_raw_gate_block_at" not in state._manifest
+
+
+def test_segment_closing_during_seal_blocks_drop(tmp_path, monkeypatch):
+  """A segment that rotates after the seal stage's check keeps the tar.
+
+  Live at the seal check, the segment closes during the compress; the
+  ``tar_drop`` stage (the only drop now, Q8) sees it as unarchived raw.
+  """
+  day = datetime(2022, 7, 2)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  seg = _day_raw_file(tmp_path, day, 13, live=True)
+  assert coord.raw_gate_blockers(tar_path) == ([], [str(seg)])
+  os.unlink(seg.parent / "current")  # listend rotates during the compress
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  assert os.path.isfile(tar_path)
+  assert coord.raw_gate_blockers(tar_path) == ([str(seg)], [])
+
+
+def _drop_live_states():
+  gc.collect()
+
+
+def test_raw_gate_expires_after_max_hold_and_raw_takes_late_path(
+  tmp_path, monkeypatch
+):
+  """Terminal exit of the live-segment hold, measured from a persisted time.
+
+  A live ``current`` named for the day holds the tar drop; the first block
+  time survives a restart; 2 x the idle time later the tar drops and the
+  segment stays on disk for the late path. Closed unarchived raw never
+  expires.
+  """
+  day = datetime(2022, 7, 3)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  seg = _day_raw_file(tmp_path, day, 13, live=True)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  first = _disk_manifest(tmp_path, day)["first_raw_gate_block_at"]
+  del coord
+  _drop_live_states()
+  coord = _make_coordinator(tmp_path)  # restart: clock read from disk
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  state = coord._get_or_create_day(tar_path)
+  assert state._manifest["first_raw_gate_block_at"] == first
+  held_s = 2 * 24 * 3600 + 1
+  with state._lock:
+    state._manifest["first_raw_gate_block_at"] = time.time() - held_s
+  closed = _day_raw_file(tmp_path, day, 14)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  closed.unlink()
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is True
+  assert not os.path.isfile(tar_path)
+  assert seg.is_file()
+  assert any(
+    "day_close raw_gate expired day=2022-07-03 n=1 reason=max_hold" in str(c)
+    for c in coord.log_fn.call_args_list
+  )
+
+
+def test_raw_gate_clock_clears_when_the_segment_goes_idle(
+  tmp_path, monkeypatch
+):
+  """Success clear: an idle segment is closed raw; the hold clock is dropped."""
+  day = datetime(2022, 7, 4)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  seg = _day_raw_file(tmp_path, day, 13, live=True)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  state = coord._get_or_create_day(tar_path)
+  assert "first_raw_gate_block_at" in state._manifest
+  stale = time.time() - 25 * 3600
+  os.utime(seg, (stale, stale))
+  _append_member(tar_path, seg)
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    invalidate_mutable_tar_authority_members,
+  )
+
+  invalidate_mutable_tar_authority_members(tar_path)
+  assert coord.raw_gate_blockers(tar_path) == ([], [])
+  assert "first_raw_gate_block_at" not in _disk_manifest(tmp_path, day)
+
+
+def test_space_pressure_releases_the_oldest_held_day_first(
+  tmp_path, monkeypatch
+):
+  """Q17: under space pressure the oldest held day seals and drops first."""
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_day_raw_removal as drr,
+    sync_timedb_space_pressure as space,
+  )
+
+  old_day, new_day = datetime(2022, 7, 5), datetime(2022, 7, 6)
+  coord, old_tar, _ = _raw_gate_day(tmp_path, monkeypatch, old_day, PHASE_DONE)
+  _c2, new_tar, _ = _raw_gate_day(tmp_path, monkeypatch, new_day, PHASE_DONE)
+  old_live = _day_raw_file(tmp_path, old_day, 13, live=True, node="n1")
+  new_live = _day_raw_file(tmp_path, new_day, 13, live=True, node="n2")
+  assert coord.raw_gate_blockers(new_tar) == ([], [str(new_live)])
+  assert drr.raw_gate_held_count() == 1
+  monkeypatch.setattr(space, "under_pressure", lambda *_a: True)
+  assert coord.raw_gate_blockers(old_tar) == ([], [])  # oldest: released
+  assert coord.raw_gate_blockers(new_tar) == ([], [str(new_live)])
+  assert coord.try_finish_tar_drop_if_ready(old_tar) is True
+  assert not os.path.isfile(old_tar)
+  assert coord.raw_gate_blockers(new_tar) == ([], [])  # next oldest
+  assert old_live.is_file() and new_live.is_file()
+
+
+def _open_tar_members(tar_path):
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    get_mutable_tar_authority_member_map,
+    invalidate_mutable_tar_authority_members,
+  )
+
+  invalidate_mutable_tar_authority_members(tar_path)
+  return get_mutable_tar_authority_member_map(tar_path)
+
+
+def test_resumed_idle_current_reappears_as_late_segment(tmp_path, monkeypatch):
+  """An archived idle ``current`` that the node resumes is appended again.
+
+  listend keeps writing ``current`` when the node returns: the grown file is
+  larger than its archived member (DL-3: not covered), holds the day while
+  live, is closed unarchived raw after the rotation, and the re-append under
+  the same member name (the larger copy) covers it. No ``.vN`` copy: that is
+  only for a prefix mismatch.
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
+  day = datetime(2022, 7, 7)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  seg = _day_raw_file(tmp_path, day, 13, live=True)
+  stale = time.time() - 25 * 3600
+  os.utime(seg, (stale, stale))
+  _append_member(tar_path, seg)
+  _open_tar_members(tar_path)
+  assert coord.raw_gate_blockers(tar_path) == ([], [])
+  with open(seg, "a") as fh:  # the node returns
+    fh.write("new samples\n")
+  members = _open_tar_members(tar_path)
+  assert not raw_path_in_sealed_members(str(seg), members, tar_path)
+  assert coord.raw_gate_blockers(tar_path) == ([], [str(seg)])
+  os.unlink(seg.parent / "current")  # next rotation closes it
+  assert coord.raw_gate_blockers(tar_path) == ([str(seg)], [])
+  _append_member(tar_path, seg)
+  members = _open_tar_members(tar_path)
+  assert raw_path_in_sealed_members(str(seg), members, tar_path)
+  assert not any(".v" in name for name in members)
+  assert coord.raw_gate_blockers(tar_path) == ([], [])
+
+
+def test_segment_growing_mid_append_is_stored_as_its_prefix(
+  tmp_path, monkeypatch
+):
+  """M3: a resumed ``current`` that grows during the clone append.
+
+  The member keeps the size stat'ed before the write (a valid prefix, the
+  tar stays readable), the grown raw is then not covered, and the next
+  append stores the larger copy under the same name.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_tar_clone_append as cl
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    raw_path_in_sealed_members,
+  )
+
+  day = datetime(2022, 7, 8)
+  _coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  seg = _day_raw_file(tmp_path, day, 13)
+  before = seg.read_bytes()
+  grow = [b"grown while appending\n"]
+
+  def growing(real):
+    def wrapper(*a, **k):
+      if grow:
+        with open(seg, "ab") as fh:
+          fh.write(grow.pop())
+      return real(*a, **k)
+
+    return wrapper
+
+  monkeypatch.setattr(cl, "_clone_range", growing(cl._clone_range))
+  monkeypatch.setattr(cl, "_copy_range", growing(cl._copy_range))
+  cl.clone_append(tar_path, [str(seg)], log_fn=None)
+  name = get_tar_member_name(str(seg))
+  with tarfile.open(tar_path) as tf:
+    stored = [m for m in tf.getmembers() if m.name.endswith(name)]
+    assert [m.size for m in stored] == [len(before)]
+    assert tf.extractfile(stored[0]).read() == before
+  members = _open_tar_members(tar_path)
+  assert not raw_path_in_sealed_members(str(seg), members, tar_path)
+  cl.clone_append(tar_path, [str(seg)], log_fn=None)
+  members = _open_tar_members(tar_path)
+  assert raw_path_in_sealed_members(str(seg), members, tar_path)
+
+
+def test_tar_drop_clears_the_raw_gate_clock(tmp_path, monkeypatch):
+  """A dropped tar ends the hold: a later restore of the day starts afresh.
+
+  Otherwise a day restored for late raw would inherit an expired clock and
+  seal past a new live segment at once.
+  """
+  day = datetime(2022, 7, 9)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  _day_raw_file(tmp_path, day, 13, live=True)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  state = coord._get_or_create_day(tar_path)
+  with state._lock:
+    state._manifest["first_raw_gate_block_at"] = time.time() - 3 * 86400
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is True
+  assert "first_raw_gate_block_at" not in _disk_manifest(tmp_path, day)
+
+
+def test_raw_gate_check_error_in_delete_completion_keeps_tar_and_deletes(
+  tmp_path, monkeypatch
+):
+  """A failed gate check in the completion saves the pass and keeps the tar.
+
+  The deletes of the pass reach the manifest (DE-42) before the typed
+  ``RawGateCheckError`` goes to day close, which requeues the day without
+  an attempt bump; the open tar is never dropped on an unread gate.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_day_raw_removal as drr
+
+  day = datetime(2022, 7, 10)
+  monkeypatch.setattr(cfg, "get_host_name_ext", lambda: _GATE_SUFFIX)
+  monkeypatch.setattr(
+    cfg, "get_sync_day_close_raw_removal_max_deletes_per_pass", lambda: 0
+  )
+  seg = _make_closed_segment(tmp_path, _GATE_SUFFIX, day)
+  tar_path, _zst = _seal_day(tmp_path, seg, day)
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  state._verify_body()
+  coord.begin_deleting(tar_path)
+
+  def unreadable(*_a, **_k):
+    raise OSError("host dir unreadable")
+
+  monkeypatch.setattr(drr.jd, "closed_raw_paths_for_day", unreadable)
+  with pytest.raises(drr.RawGateCheckError):
+    coord.apply_batch_delete(tar_path)
+  assert not seg.exists()
+  assert os.path.isfile(tar_path)
+  assert _disk_manifest(tmp_path, day)["entries"][str(seg)]["deleted"]

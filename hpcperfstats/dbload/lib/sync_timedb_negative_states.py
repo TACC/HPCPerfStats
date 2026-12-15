@@ -311,6 +311,9 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "seal_guard_merge": "yield_attempt_bump",
     "seal_guard_merge_verify_failed": "yield_attempt_bump",
     "seal_guard_after_merge": "dead_letter_now",
+    # The raw gate could not list the day or read the open tar: tar kept,
+    # requeued without an attempt bump, bounded by ``env_defer``.
+    "raw_gate_check_failed": "env_requeue",
   },
   # Day-removal manifest entry statuses (raw still on disk).
   "day_removal_status": {
@@ -335,6 +338,18 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "sealed_copy_unproven": "map_rebuild_retry",
     "dl3_prefix_pending": "prefix_worker_retry",
     "reseal_pending": "repair_reseal",
+  },
+  # Day close seal / reseal / tar drop raw gate (``raw_gate_blockers``,
+  # ``_raw_gate_or_none``): yield reasons, no attempt bump.
+  "day_close_raw_gate": {
+    # Closed raw no archive holds: handed to ingest; clears once appended
+    # (no cap; ends in the ingest dead-letter cooldown and quarantine).
+    "unarchived_raw": "handoff_until_archived",
+    # A live segment named for the day: clears when it goes idle (closed
+    # raw) or covered; ends at RAW_GATE_MAX_HOLD_FACTOR x the idle time from
+    # the persisted first block, or early under space pressure (late path).
+    "unarchived_raw_gate": "idle_or_max_hold_release",
+    "unarchived_raw_check_failed": "cooperative_retry",
   },
   # Parked queue dead letters (never terminal, no cycle): held, then
   # readmitted by ``_readmit_due_dead_letters``.
@@ -364,8 +379,8 @@ def negative_state_exit(domain: str, value: str) -> str:
 
   Args:
     domain (str): Table name (``ingest_outcome``, ``day_close_outcome``,
-      ``day_removal_status``, ``delete_deferred``, ``dead_letter_park``,
-      ``day_skip_kind``).
+      ``day_removal_status``, ``delete_deferred``, ``day_close_raw_gate``,
+      ``dead_letter_park``, ``day_skip_kind``).
     value (str): The negative value observed.
 
   Returns:

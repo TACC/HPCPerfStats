@@ -72,3 +72,29 @@ def test_delete_deferred_values_have_exit_entries():
   ):
     assert f'"{tag}"' in src and tag in table
   assert "DL3_PREFIX_PENDING" in src
+
+
+def test_negative_state_exits_cover_new_values():
+  """INV-NEG: every raw gate yield reason the day close emits has an exit."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
+
+  table = ns.SYNC_TIMEDB_NEGATIVE_STATE_EXITS["day_close_raw_gate"]
+  assert set(table) == {
+    "unarchived_raw",
+    "unarchived_raw_gate",
+    "unarchived_raw_check_failed",
+  }
+  assert ns.negative_state_exit(
+    "day_close_raw_gate", "unarchived_raw_gate"
+  ) == ("idle_or_max_hold_release")
+  src = inspect.getsource(qo._run_day_close_job)
+  for reason in table:
+    assert reason in src
+  assert ns.negative_state_exit(
+    "day_close_outcome", "raw_gate_check_failed"
+  ) == ("env_requeue")
+  assert '"raw_gate_check_failed"' in inspect.getsource(
+    qo._drain_day_close_ready
+  )

@@ -38,6 +38,7 @@ from typing import (
 )
 
 from hpcperfstats.dbload.lib.file_locking import LOCK_SUFFIX
+from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import segment_is_live
 
 # GNU stat --printf argv: interpret \0 as NUL (do not embed real NULs -
 # Python subprocess rejects embedded null bytes in argv on some platforms).
@@ -981,7 +982,7 @@ def filter_and_sort_find_records(
   newest_first: bool = False,
 ) -> list[FindStatsRecord]:
   """
-  Filter find records by host suffix / locks / active inode / date; sort.
+  Filter find records by host suffix / locks / live segment / date; sort.
 
   Args:
     records (Iterable[FindStatsRecord]): Records.
@@ -1002,7 +1003,7 @@ def filter_and_sort_find_records(
     ...   FindStatsRecord("/a/c1.example.edu/1700000200", 1700000200.0, 9, 2),
     ...   FindStatsRecord("/a/c1.example.edu/1700000100", 1700000100.0, 9, 1),
     ...   FindStatsRecord("/a/c1.example.edu/current", 1700000300.0, 9, 3),
-    ...   FindStatsRecord("/a/c1.example.edu/1700000300", 1700000300.0, 9, 4),
+    ...   FindStatsRecord("/a/c1.example.edu/1700000300", time.time(), 9, 4),
     ...   FindStatsRecord("/a/other.host/1700000000", 1700000000.0, 9, 5),
     ... ]
     >>> live = {"/a/c1.example.edu": 4}
@@ -1025,6 +1026,14 @@ def filter_and_sort_find_records(
     ... )
     >>> [os.path.basename(r.path) for r in newest]
     ['1700000200', '1700000100']
+    >>> idle = {"/a/c1.example.edu": 2}  # current, no write for years
+    >>> [
+    ...   os.path.basename(r.path)
+    ...   for r in filter_and_sort_find_records(
+    ...     recs, ".example.edu", "all", None, idle
+    ...   )
+    ... ]
+    ['1700000100', '1700000200', '1700000300']
   """
   suffix = (host_name_ext or "").strip()
   if not suffix:
@@ -1044,7 +1053,7 @@ def filter_and_sort_find_records(
       continue
     if _is_lock_name(name):
       continue
-    if current_inodes.get(host_dir) == rec.inode:
+    if segment_is_live(current_inodes.get(host_dir), rec.mtime, rec.inode):
       continue
 
     fdate_mtime = datetime.fromtimestamp(int(rec.mtime))
@@ -1252,8 +1261,8 @@ def filter_host_scoped_window_records(
   """
   Filter records to allowed hosts; keep padded window plus ±N neighbors.
 
-  Skips locks, ``current*``, dotfiles, and live ``current`` inodes (same as
-  continuous sync). Epoch basename is preferred; mtime is the fallback clock.
+  Skips locks, ``current*``, dotfiles, and live segments (``segment_is_live``,
+  same as continuous sync). Epoch basename is preferred; mtime is the fallback clock.
   Neighbor expansion runs **independently per host** on that host's
   epoch-sorted eligible list.
 
@@ -1306,7 +1315,7 @@ def filter_host_scoped_window_records(
       continue
     if _is_lock_name(name):
       continue
-    if current_inodes.get(host_dir) == rec.inode:
+    if segment_is_live(current_inodes.get(host_dir), rec.mtime, rec.inode):
       continue
 
     try:

@@ -218,7 +218,9 @@ def _basename_date(path: str) -> date | None:
     return None
 
 
-def closed_raw_paths_for_day(archive_data_dir: str, day: date) -> list[str]:
+def closed_raw_paths_for_day(
+  archive_data_dir: str, day: date, *, include_live: bool = False
+) -> list[str]:
   """
   List one calendar day's closed raw stats files by name, without a stat.
 
@@ -226,7 +228,8 @@ def closed_raw_paths_for_day(archive_data_dir: str, day: date) -> list[str]:
   in ``host_name_ext``, dot-prefixed sidecar dirs skipped, the same depth
   and filter as the discover walk) and keeps the regular files whose name
   resolves to ``day`` (digit epoch in the day's local range, or an ISO
-  prefix); ``current*``, lock sidecars and active segments are excluded.
+  prefix); ``current*``, lock sidecars and live segments
+  (``stats_file_is_active_segment``) are excluded unless ``include_live``.
   Cost is one ``readdir`` per host plus ``d_type`` (no per-file stat), and a
   ``current`` stat only for that day's names, so it never waits on or
   repeats the whole-archive GNU stat walk.
@@ -234,9 +237,11 @@ def closed_raw_paths_for_day(archive_data_dir: str, day: date) -> list[str]:
   Args:
     archive_data_dir (str): Raw stats archive root.
     day (date): Calendar day to list.
+    include_live (bool): Keep the day's live segments too (the day close
+      raw gate, ``unarchived_raw_for_day``, holds the seal on them).
 
   Returns:
-    list[str]: Closed raw paths of ``day`` (empty without a host suffix).
+    list[str]: Raw paths of ``day`` (empty without a host suffix).
 
   Raises:
     OSError: When the archive root or a host directory cannot be read.
@@ -278,6 +283,8 @@ def closed_raw_paths_for_day(archive_data_dir: str, day: date) -> list[str]:
         and not _is_lock_name(e.name)
         and e.is_file(follow_symlinks=False)
       )
+  if include_live:
+    return paths
   return [p for p in paths if not stats_file_is_active_segment(p)]
 
 

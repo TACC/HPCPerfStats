@@ -11,12 +11,15 @@ reached c102-004/c102-005).
 import contextlib
 import os
 import tarfile
+import time
 from datetime import datetime
 
 import pytest
 
 from hpcperfstats.dbload.lib import (
   sync_timedb_archive_helpers as ah,
+  sync_timedb_day_raw_removal as drr,
+  sync_timedb_job_discover as jd,
   sync_timedb_job_reconstruct as jr,
   sync_timedb_job_store as jq,
   sync_timedb_queue_orchestrator as qo,
@@ -113,10 +116,16 @@ def test_seal_yields_while_boot_full_discover_is_pending(tmp_path, monkeypatch):
   assert calls == [False]
 
 
-def _unarchived_harness(tmp_path, monkeypatch, found):
+def _unarchived_harness(tmp_path, monkeypatch, found, live=()):
   claim, calls, logs = _seal_harness(tmp_path, monkeypatch)
   handed = []
-  monkeypatch.setattr(qo, "_closed_raw_not_archived", lambda *a: found)
+
+  def gate(*_a):
+    if found is None:
+      raise OSError("open tar member read failed")
+    return list(found), list(live)
+
+  monkeypatch.setattr(drr, "unarchived_raw_for_day", gate)
   monkeypatch.setattr(
     qo,
     "_handoff_retryable_paths_to_ingest",
@@ -157,6 +166,61 @@ def test_seal_runs_when_every_raw_file_is_archived(tmp_path, monkeypatch):
   assert handed == []
 
 
+def _current_segment(root, monkeypatch, day=datetime(2020, 1, 10, 1, 48)):
+  """A host whose ``current`` shares its inode with a segment named for day."""
+  monkeypatch.setattr(ah.cfg, "get_host_name_ext", lambda: ".x.edu")
+  monkeypatch.setattr(ah.cfg, "get_sync_seal_quiet_hours", lambda: 24.0)
+  host = root / "c314-123.x.edu"
+  host.mkdir(parents=True)
+  seg = host / str(int(day.timestamp()))
+  seg.write_text("replayed samples")
+  os.link(seg, host / "current")
+  return str(seg)
+
+
+def test_idle_current_counts_as_closed(tmp_path, monkeypatch):
+  """A ``current`` with no write for ``sync_seal_quiet_hours`` is closed raw.
+
+  hpcperfstats02 2026-12-08: c314-123 replayed 20 minutes named for
+  2026-11-16 into a new ``current`` and went silent; the segment stayed
+  ``current`` (so invisible to discover and day close) for a week.
+  """
+  seg = _current_segment(tmp_path, monkeypatch)
+  day = datetime(2020, 1, 10).date()
+  assert ah.stats_file_is_active_segment(seg)
+  assert jd.closed_raw_paths_for_day(str(tmp_path), day) == []
+  assert jd.closed_raw_paths_for_day(str(tmp_path), day, include_live=True) == [
+    seg
+  ]
+  stale = time.time() - 25 * 3600
+  os.utime(seg, (stale, stale))
+  assert not ah.stats_file_is_active_segment(seg)
+  assert jd.closed_raw_paths_for_day(str(tmp_path), day) == [seg]
+  # A zero quiet period never makes a just-written current look closed.
+  monkeypatch.setattr(ah.cfg, "get_sync_seal_quiet_hours", lambda: 0.0)
+  os.utime(seg, None)
+  assert ah.stats_file_is_active_segment(seg)
+
+
+def test_seal_refused_while_current_segment_named_for_day(
+  tmp_path, monkeypatch
+):
+  """Findings 12-13 regression: no seal while a live segment names the day.
+
+  hpcperfstats02 sealed 2026-11-16 on 2026-12-13 (and dropped its tar on
+  2026-12-14) while the silent node's ``current`` named for that day was on
+  disk; the late segment later forced a whole-day multi-TB restore.
+  """
+  claim, calls, logs = _seal_harness(tmp_path, monkeypatch)
+  _current_segment(tmp_path / "archive", monkeypatch)
+  assert claim() == "yielded"
+  assert calls == []
+  assert any(
+    "stage=seal result=yielded reason=unarchived_raw_gate n=1" in m
+    for m in logs
+  )
+
+
 def _day_raw(tmp_path, monkeypatch, sealed=None):
   daily = tmp_path / "daily"
   daily.mkdir()
@@ -188,7 +252,7 @@ def _day_raw(tmp_path, monkeypatch, sealed=None):
     {ah.get_tar_member_name(str(in_zst)): 3} if sealed is None else sealed
   )
   monkeypatch.setattr(
-    "hpcperfstats.dbload.lib.sync_timedb_sealed_member_map.sealed_members_lookup",
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.sealed_members_lookup",
     lambda *_a, **_k: members,
   )
   return str(daily), str(tar), str(nowhere)
@@ -198,7 +262,8 @@ def test_unarchived_raw_is_in_neither_the_open_tar_nor_the_sealed_copy(
   tmp_path, monkeypatch
 ):
   _daily, tar, nowhere = _day_raw(tmp_path, monkeypatch)
-  assert qo._closed_raw_not_archived(str(tmp_path), tar) == [nowhere]
+  closed, _live = drr.unarchived_raw_for_day(str(tmp_path), tar)
+  assert closed == [nowhere]
 
 
 def test_unarchived_check_does_not_wait_on_the_shared_day_collect_lock(
@@ -208,7 +273,7 @@ def test_unarchived_check_does_not_wait_on_the_shared_day_collect_lock(
   _daily, tar, nowhere = _day_raw(tmp_path, monkeypatch)
   # A shared walk in progress would block any day-scoped collect forever.
   monkeypatch.setattr(ah._DAY_SCOPED_CLOSED_RAW_WALK, "_running", True)
-  assert qo._closed_raw_not_archived(str(tmp_path), tar) == [nowhere]
+  assert drr.unarchived_raw_for_day(str(tmp_path), tar)[0] == [nowhere]
 
 
 def test_unarchived_check_fails_closed_on_an_unreadable_open_tar(
@@ -216,11 +281,12 @@ def test_unarchived_check_fails_closed_on_an_unreadable_open_tar(
 ):
   _daily, tar, _nowhere = _day_raw(tmp_path, monkeypatch)
   with open(tar, "ab") as fh:
-    fh.write(b"\0" * (qo._EMPTY_TAR_MAX_BYTES + 1))
+    fh.write(b"\0" * (ah.EMPTY_TAR_MAX_BYTES + 1))
   monkeypatch.setattr(
-    ah, "get_mutable_tar_authority_member_map", lambda *_a, **_k: {}
+    drr, "get_mutable_tar_authority_member_map", lambda *_a, **_k: {}
   )
-  assert qo._closed_raw_not_archived(str(tmp_path), tar) is None
+  with pytest.raises(OSError):
+    drr.unarchived_raw_for_day(str(tmp_path), tar)
 
 
 def _run_discover(tmp_path, monkeypatch, mtime_days, *, raise_exc=False):
@@ -379,3 +445,23 @@ def test_reconcile_seal_yields_its_day_close_slot_while_the_cap_is_full(
   claim()
   assert len(seals) == 1
   assert not ah._SEAL_SLOTS_HELD
+
+
+def test_day_close_seal_keeps_the_tar_for_the_tar_drop_stage(
+  tmp_path, monkeypatch
+):
+  """Q8: the in-seal drop decided from raw listed before a multi-hour compress.
+
+  The day close seal always keeps the ``.tar``; only the ``tar_drop`` stage,
+  which re-runs the raw gate after the compress, drops it.
+  """
+  claim, _calls, _logs, _handed = _unarchived_harness(tmp_path, monkeypatch, [])
+  keep = []
+  monkeypatch.setattr(
+    ah,
+    "seal_dirty_daily_archives",
+    lambda *a, **k: keep.append(k["keep_uncompressed_tar"]),
+  )
+  monkeypatch.setattr(ah.cfg, "get_archive_keep_uncompressed_tar", lambda: 0)
+  claim()
+  assert keep == [True]

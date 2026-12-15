@@ -79,6 +79,11 @@ Attributes:
   RECONCILE_STALL_YIELD_S: Attribute.
   RECONCILE_STAGE_PROGRESS_LOG_INTERVAL_S: Attribute.
   _reconcile_stage_progress_log_state: Attribute.
+  EMPTY_TAR_MAX_BYTES: Largest daily tar that can hold no member (only
+    end-of-archive NUL padding); a bigger tar whose member read returned
+    nothing is a failed scan, not an empty tar.
+  LIVE_SEGMENT_IDLE_FLOOR_S: Floor of ``live_segment_idle_s``, so a
+    ``sync_seal_quiet_hours`` of 0 never makes every ``current`` look closed.
 """
 
 from __future__ import annotations
@@ -12163,35 +12168,100 @@ def get_verified_files_to_remove(
   ]
 
 
-def stats_file_is_active_segment(stats_path: str) -> Any:
+EMPTY_TAR_MAX_BYTES = 2 * 10240
+LIVE_SEGMENT_IDLE_FLOOR_S = 6 * 3600.0
+
+
+def live_segment_idle_s() -> float:
+  """
+  Return the seconds without a write after which ``current`` counts as closed.
+
+  ``max(sync_seal_quiet_hours, LIVE_SEGMENT_IDLE_FLOOR_S)``: a silent node's
+  ``current`` (hpcperfstats02 2026-12-08: a 20-minute replay named for
+  2026-11-16, then silence) is ingested and archived like a closed segment
+  instead of staying invisible to day close until the node rotates.
+
+  Returns:
+    float: Idle seconds (at least ``LIVE_SEGMENT_IDLE_FLOOR_S``).
+
+  Examples:
+    >>> live_segment_idle_s() >= LIVE_SEGMENT_IDLE_FLOOR_S
+    True
+  """
+  quiet_s = cfg.get_sync_seal_quiet_hours() * 3600.0
+  return max(quiet_s, LIVE_SEGMENT_IDLE_FLOOR_S)
+
+
+def segment_is_live(
+  current_inode: int | None,
+  current_mtime: float,
+  path_inode: int,
+  now: float | None = None,
+) -> bool:
+  """
+  Return True while a raw segment is the host's ``current`` and still written.
+
+  The one live-segment test for discover (``sync_timedb_stats_find``), ingest,
+  append and day close: same inode as ``current`` and a write to it within
+  ``live_segment_idle_s()``. An idle ``current`` is closed raw; listend keeps
+  writing it if the node returns, and the grown file is re-ingested and
+  re-appended under the same member name (DL-3: a larger raw is not covered).
+
+  Args:
+    current_inode (int | None): Inode of the host's ``current``, or None when
+      the host has none.
+    current_mtime (float): Mtime of ``current`` (equal to the segment's mtime
+      when the inodes match).
+    path_inode (int): Inode of the segment.
+    now (float | None): Clock override for tests; None reads ``time.time()``.
+
+  Returns:
+    bool: True when the segment is live.
+
+  Examples:
+    >>> segment_is_live(7, 1000.0, 7, now=1000.0 + 60)
+    True
+    >>> segment_is_live(7, 1000.0, 7, now=1000.0 + 7 * 86400)
+    False
+    >>> segment_is_live(7, 1000.0, 8, now=1000.0)
+    False
+  """
+  if current_inode is None or current_inode != path_inode:
+    return False
+  clock = time.time() if now is None else now
+  return clock - current_mtime < live_segment_idle_s()
+
+
+def stats_file_is_active_segment(stats_path: str) -> bool:
   """
   Return True if ``stats_path`` is still being appended by listend.
 
   On ``$`` rotation, listend creates a new ``current`` and hard-links it to an
   epoch-named file; both names refer to the same inode until the next ``$``,
-  when ``current`` is unlinked from that inode. Only then is the epoch file a
-  complete, stable segment. Same-inode-as-``current`` means still active.
+  when ``current`` is unlinked from that inode. Same inode as ``current``
+  with a recent write means still active (``segment_is_live``).
 
   Discovery uses fd ``-X`` GNU stat inode maps (see ``sync_timedb_stats_find``); this
   helper remains for single-path checks and unit tests.
 
   Args:
-    stats_path (str): String for stats path.
+    stats_path (str): Raw stats file path.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    bool: True when the path is the host's live segment.
 
   Examples:
-    >>> stats_file_is_active_segment("x")  # doctest: +SKIP
+    >>> stats_file_is_active_segment("/nonexistent/h/1")
+    False
   """
-  host_dir = os.path.dirname(stats_path)
-  current_path = os.path.join(host_dir, "current")
   try:
-    if not os.path.isfile(current_path):
-      return False
-    return os.path.samefile(stats_path, current_path)
+    cur = os.stat(os.path.join(os.path.dirname(stats_path), "current"))
+    st = os.stat(stats_path)
   except OSError:
     return False
+  return stat.S_ISREG(cur.st_mode) and segment_is_live(
+    cur.st_ino if cur.st_dev == st.st_dev else None, cur.st_mtime, st.st_ino
+  )
 
 
 def collect_stats_files_in_range(

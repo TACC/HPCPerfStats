@@ -463,7 +463,7 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Competing AMQP consume threads, one BlockingConnection each (default 16; floor 1; no upper clamp). Archive writers are 2× this count.
 # listend_amqp_consumer_count = 16
 
-# Keep uncompressed YYYY-MM-DD.tar after sealing (default no: day close drops it at seal once raw is gone).
+# Keep YYYY-MM-DD.tar beside a legacy gz day and after a validation auto-seal (default no; day close always drops it in tar_drop).
 # archive_keep_uncompressed_tar = no
 
 # zstd -T thread count for seal/restore/archive decompress (default 4 -> -T4); 0 uses -T0 (all cores per job).
@@ -487,7 +487,7 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Max raw paths processed per day_close batch (default 1000; renamed from archive_janitor_raw_paths_per_tick).
 # sync_day_close_raw_paths_per_batch = 1000
 
-# Hours a day must be quiet (no append and no queued ingest or append work) before its tar is sealed or resealed (default 24).
+# Hours a day must be quiet before its tar is sealed or resealed; also the idle time (min 6 h) after which a host's current counts as closed (default 24).
 # sync_seal_quiet_hours = 24
 
 # Inclusive hot-band window for ingest job scores (days; default 3, minimum 1).

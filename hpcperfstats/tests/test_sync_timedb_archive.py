@@ -3677,8 +3677,18 @@ def test_stats_file_is_active_segment_false_no_current(tmp_path):
   assert stats_file_is_active_segment(str(host / "3000")) is False
 
 
-def test_collect_stats_files_in_range_skips_active_hardlinked_epoch(tmp_path):
-  """Do not queue epoch files still linked to current (race with listend)."""
+def test_collect_stats_files_in_range_skips_active_hardlinked_epoch(
+  tmp_path, monkeypatch
+):
+  """Do not queue epoch files still linked to current (race with listend).
+
+  The backdated mtime would make ``current`` idle (closed raw); a quiet
+  period longer than its age keeps it live.
+  """
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.conf_parser.get_sync_seal_quiet_hours",
+    lambda: 1e9,
+  )
   host = tmp_path / ("n." + _ARCH_HOST_SUFFIX)
   host.mkdir()
   cur = host / "current"

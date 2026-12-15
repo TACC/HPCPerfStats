@@ -563,6 +563,81 @@ def test_day_close_reseals_after_raw_delete_when_zst_missing(
   assert zst.exists()
 
 
+def test_reseal_after_delete_checks_unarchived_raw(tmp_path, monkeypatch):
+  """The post-delete reseal runs the seal stage's raw gate first.
+
+  It had no unarchived-raw check, so a segment named for the day that closed
+  (or appeared) after the seal stage's check was sealed past (trace
+  candidate 3, hpcperfstats02 2026-11-16).
+  """
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_job_reconstruct as jr,
+    sync_timedb_queue_orchestrator as qo,
+  )
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  day = "2020-01-05"
+  tar = daily / (f"{day}.tar")
+  zst = daily / (f"{day}.tar.zst")
+  tar.write_bytes(b"tar")
+  seal_calls = []
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
+    lambda *a, **k: seal_calls.append(k) or zst.write_bytes(b"zst"),
+  )
+  late = str(tmp_path / "late")
+
+  class _Coord:
+    raw_left = True
+    gate_calls = 0
+
+    def __init__(self, **_kw):
+      pass
+
+    def apply_batch_delete(self, _tar_path):
+      type(self).raw_left = False
+      return 1
+
+    def run_pre_seal_verify_sync(self, _tar_path):
+      return True
+
+    def run_post_seal_verify_sync(self, _tar_path):
+      return os.path.isfile(str(zst))
+
+    def has_closed_raw_on_disk(self, _tar_path):
+      return type(self).raw_left
+
+    def remaining_raw_paths_blocking_tar_drop(self, _tar_path):
+      return {"x": ["raw"]} if type(self).raw_left else {}
+
+    def raw_gate_blockers(self, _tar_path):
+      type(self).gate_calls += 1
+      return ([], []) if type(self).gate_calls == 1 else ([], [late])
+
+    def try_finish_tar_drop_if_ready(self, tar_path):
+      raise AssertionError("no tar drop without a sealed copy")
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
+    _Coord,
+  )
+  logs = []
+  outcome = qo._run_day_close_job(
+    day,
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda msg, **_k: logs.append(msg),
+  )
+  assert outcome == "yielded"
+  assert _Coord.gate_calls == 2
+  assert seal_calls == []
+  assert tar.exists() and not zst.exists()
+  assert any("reason=unarchived_raw_gate n=1" in m for m in logs)
+
+
 def test_day_close_phase_done_dual_reclaims_open_tar(tmp_path, monkeypatch):
   """04 class: phase=done + dual must tar_drop even when append queue is hot."""
   from hpcperfstats.dbload.lib import (
@@ -7179,7 +7254,10 @@ def _guard_day(tmp_path, monkeypatch, *, merges=None, map_valid=True):
   monkeypatch.setattr(
     qo, "_day_close_live_ingest_or_populate", lambda *a: False
   )
-  monkeypatch.setattr(qo, "_closed_raw_not_archived", lambda *a, **k: [])
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.unarchived_raw_for_day",
+    lambda *a, **k: ([], []),
+  )
   qo._BOOT_FULL_DISCOVER_PENDING.clear()
   calls = {"reconcile": 0}
   real = helpers.reconcile_open_tar_with_sealed_zst
@@ -8673,3 +8751,97 @@ def test_f2_row7_boot_pass_says_boot_discover_rescans_say_discover(
   assert [ln.split(" seen=")[0] for ln in _walk(False)] == [
     "queue_orchestrator discover"
   ]
+
+
+def test_raw_gate_check_error_in_raw_delete_requeues_without_attempt_bump(
+  tmp_path, monkeypatch
+):
+  """A failed raw-gate check in the apply_batch_delete completion.
+
+  A listing failure, an empty member read of a big tar or a read-lock
+  timeout is an environment fault: the tar stays and the day requeues
+  without an attempt bump, bounded by ``env_defer`` (user decision
+  2026-12-15). It used to end the job as ``error`` and burn an attempt.
+  """
+  from concurrent.futures import Future
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_job_reconstruct as jr,
+    sync_timedb_job_store as jq,
+    sync_timedb_queue_orchestrator as qo,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    RawGateCheckError,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  day = "2020-01-07"
+  tar = daily / f"{day}.tar"
+  zst = daily / f"{day}.tar.zst"
+  tar.write_bytes(b"tar")
+  zst.write_bytes(b"zst")
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
+
+  class _Coord:
+    def __init__(self, **_kw):
+      pass
+
+    def apply_batch_delete(self, _tar_path):
+      raise RawGateCheckError("open tar member read failed")
+
+    def run_pre_seal_verify_sync(self, _tar_path):
+      return True
+
+    def has_closed_raw_on_disk(self, _tar_path):
+      return False
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
+    _Coord,
+  )
+  logs = []
+  outcome = qo._run_day_close_job(
+    day,
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda msg, **_k: logs.append(msg),
+  )
+  assert outcome == "raw_gate_check_failed"
+  assert tar.exists() and zst.exists()
+  assert any(
+    "result=yielded reason=unarchived_raw_check_failed" in m for m in logs
+  )
+
+  store = SyncTimedbJobStore("")
+  ident = str(tar)
+  jq.enqueue_list_job(store, kind=jq.JOB_KIND_DAY_CLOSE, identity=ident)
+  claim = jq.claim_list_job(store, kind=jq.JOB_KIND_DAY_CLOSE, owner_token="o")
+  bumps = []
+  monkeypatch.setattr(
+    jq, "bump_job_attempt", lambda *a, **k: bumps.append(a) or 1
+  )
+  fut: Future = Future()
+  fut.set_result(outcome)
+  qo._drain_day_close_ready(
+    store,
+    inflight={ident: fut},
+    leases={ident: claim},
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda *a, **k: None,
+  )
+  assert bumps == []
+  assert (
+    jq.read_job_payload_field(
+      store, kind=jq.JOB_KIND_DAY_CLOSE, identity=ident, name="env_defer"
+    )
+    == "1"
+  )
+  assert (
+    jq.claim_list_job(
+      store, kind=jq.JOB_KIND_DAY_CLOSE, owner_token="o2"
+    ).identity
+    == ident
+  )

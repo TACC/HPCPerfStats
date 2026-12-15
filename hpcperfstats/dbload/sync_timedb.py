@@ -3788,6 +3788,11 @@ def _record_ingest_marks_from_worker_result(
   stats_file, need_archival, ingest_ok, elapsed_s, outcome_meta = (
     _unpack_ingest_worker_result(result)
   )
+  # An idle ``current`` the node resumed during the ingest is live again: the
+  # ingest may have read only a prefix, and a mark fingerprinted now would
+  # claim the grown file is in the DB. It is re-ingested once it closes.
+  if stats_file_is_active_segment(stats_file):
+    return
   outcome = _ingest_file_outcome_from_worker(
     stats_file,
     need_archival,

@@ -125,8 +125,7 @@ For a multi-week backlog or disk pressure, raise `sync_day_close_max_inflight` a
 On very large trees (about 100k+ closed paths), `sync_day_close_max_inflight` sets both pipeline occupancy and parallel workers.
 Ingest never waits for `day_close`.
 
-With the default `archive_keep_uncompressed_tar=no`, a prior-day `.tar` is dropped at seal once raw is gone.
-Set global `archive_keep_uncompressed_tar=yes` during heavy same-day append if late raw appends need the uncompressed `.tar`.
+Day close keeps a prior-day `.tar` through the seal and drops it in its `tar_drop` stage once no raw named for the day remains unarchived, so a segment that closes during a long compress keeps the tar for its append.
 
 ### Duplicate tar members
 
@@ -146,7 +145,7 @@ Populate still records a members-store `dedupe_hint` for days with duplicate mem
 
 `atomic_seal_tar_to_zst` holds an exclusive `file_write_lock` on the daily `.tar` for the whole compress-and-replace window.
 Hot-path append uses the same lock with a 60s default timeout, so a large-day seal during ingest can surface an append `TimeoutError` (fail-closed).
-The mitigations: use `archive_keep_uncompressed_tar=yes` (or rely on today's grace window) during heavy same-day append, isolate the `pipeline` CPU budget from `web` and `db` where possible, and rely on `day_close` yielding to the hot path when ingest or populate needs the tar (`sync_timedb_day_close_cooperation.py`).
+The mitigations: rely on today's grace window and the seal quiet period during heavy same-day append, isolate the `pipeline` CPU budget from `web` and `db` where possible, and rely on `day_close` yielding to the hot path when ingest or populate needs the tar (`sync_timedb_day_close_cooperation.py`).
 
 Parallel raw-remove validation takes read locks, which is why `sync_archive_validation_max_workers=2`; raise it only when append and read-lock contention is acceptable.
 

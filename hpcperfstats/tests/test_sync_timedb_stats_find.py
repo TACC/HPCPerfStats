@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import time
 from datetime import datetime
 
 import pytest
@@ -179,7 +180,7 @@ def test_parse_integer_stat_y_mtime():
 def test_filter_skips_inode_matching_current():
   host = "/archive/n." + _HOST_SUFFIX
   active = sf.FindStatsRecord(
-    path=host + "/11111", mtime=1700000000.0, size=10, inode=99
+    path=host + "/11111", mtime=time.time(), size=10, inode=99
   )
   closed = sf.FindStatsRecord(
     path=host + "/22222", mtime=1700000000.0, size=10, inode=100
@@ -192,6 +193,50 @@ def test_filter_skips_inode_matching_current():
     {host: 99},
   )
   assert [r.path for r in out] == [closed.path]
+
+
+def test_discover_filters_share_live_segment_predicate(monkeypatch):
+  """Both discover filters skip a live ``current`` and keep an idle one.
+
+  hpcperfstats02 2026-12-08..15: a silent node's ``current`` (inode shared
+  with ``1794793701``, named for 2026-11-16) was never discovered, so day
+  close sealed and dropped 2026-11-16 without it. Both filters must ask the
+  one ``segment_is_live`` predicate the single-path check uses.
+  """
+  host = "/archive/n." + _HOST_SUFFIX
+  epoch = int(datetime(2026, 11, 16, 1, 48).timestamp())
+  live = sf.FindStatsRecord(f"{host}/{epoch}", time.time(), 10, 99)
+  idle = sf.FindStatsRecord(
+    f"{host}/{epoch + 1}", time.time() - 7 * 86400, 10, 98
+  )
+  keep = sf.FindStatsRecord(f"{host}/{epoch + 2}", float(epoch), 10, 100)
+  window = (
+    datetime.fromtimestamp(epoch - 3600),
+    datetime.fromtimestamp(epoch + 3600),
+  )
+  seen = []
+  real = sf.segment_is_live
+
+  def spy(*a, **k):
+    seen.append(a[2])
+    return real(*a, **k)
+
+  monkeypatch.setattr(sf, "segment_is_live", spy)
+  for current_inode, want in ((99, [idle, keep]), (98, [live, idle, keep])):
+    current = {host: current_inode}
+    full = sf.filter_and_sort_find_records(
+      [live, idle, keep], _HOST_SUFFIX, "all", None, current
+    )
+    scoped = sf.filter_host_scoped_window_records(
+      [live, idle, keep],
+      ["n." + _HOST_SUFFIX],
+      *window,
+      current,
+      neighbor_files=0,
+    )
+    assert sorted(r.path for r in full) == sorted(r.path for r in want)
+    assert sorted(r.path for r in scoped) == sorted(r.path for r in want)
+  assert sorted(set(seen)) == [98, 99, 100]
 
 
 def test_find_stats_fail_closed_missing_binary():

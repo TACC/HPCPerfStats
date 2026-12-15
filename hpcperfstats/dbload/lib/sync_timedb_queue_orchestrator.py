@@ -68,7 +68,6 @@ Attributes:
     next claim runs ``reconcile_merge`` even when skip_merge is set.
   _DAY_CLOSE_STAGE_FAILS: ``(day, stage) -> consecutive failures`` (DE-28).
   _DAY_CLOSE_STAGE_FAILS_LOCK: Guards ``_DAY_CLOSE_STAGE_FAILS``.
-  _EMPTY_TAR_MAX_BYTES: Size bound for the DE-11 empty-tar check.
   _SEALED_ONLY_MANIFEST_PHASE_CACHE: ``(manifest_path, mtime_ns) -> phase``
     for the DE-24 sealed-only daily-dir scan.
   _SHUTDOWN_REQUESTED: Event set by ``SIGTERM``/``SIGINT`` handlers.
@@ -184,6 +183,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_dir_lock import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
+  EMPTY_TAR_MAX_BYTES,
   QUARANTINE_CODE_FAULT_REASONS,
   _log_once_per_key,
   calendar_date_from_daily_tar_path,
@@ -2693,66 +2693,6 @@ def _remaining_raw_all_in_open_tar(
   )
 
 
-def _closed_raw_not_archived(
-  archive_data_dir: str,
-  tar_path: str,
-) -> list[str] | None:
-  """
-  List this day's closed raw on disk that no archive copy holds.
-
-  The seal otherwise sees only raw the manifest and queues know about; raw
-  that discover never queued would be left on disk unarchived when the day
-  seals (hpcperfstats04 2026-10-29: 08-25 sealed without 189 of its files).
-  A file counts as archived when it is a same-size member of the open tar or
-  of the sealed ``.tar.zst`` (sealed member map). The day's raw comes from
-  the name-only host listing ``jd.closed_raw_paths_for_day``, not the shared
-  day-scoped collect, which serializes behind verify passes and stats the
-  whole archive (hpcperfstats04 2026-10-29: 08-27's seal waited 14+ minutes
-  on it).
-
-  Args:
-    archive_data_dir (str): Raw stats archive root.
-    tar_path (str): Open daily ``.tar``.
-
-  Returns:
-    list[str] | None: Unarchived closed raw paths (empty when none), or None
-    when the day scan or the open-tar member read failed.
-
-  Examples:
-    >>> _closed_raw_not_archived("/nope", "/nope/2020-01-10.tar")
-    []
-  """
-  from hpcperfstats.dbload.lib import (
-    sync_timedb_archive_helpers as ah,
-    sync_timedb_sealed_member_map as smm,
-  )
-
-  day = calendar_date_from_daily_tar_path(tar_path)
-  if day is None:
-    return []
-  try:
-    raw = jd.closed_raw_paths_for_day(archive_data_dir, day)
-    if not raw:
-      return []
-    in_tar = {}
-    if os.path.isfile(tar_path):
-      in_tar = ah.get_mutable_tar_authority_member_map(tar_path) or {}
-      if not in_tar and os.path.getsize(tar_path) > _EMPTY_TAR_MAX_BYTES:
-        return None  # a failed member scan is not an empty tar
-    in_zst = smm.sealed_members_lookup(tar_path + ".zst") or {}
-  except Exception:
-    return None
-  return [
-    path
-    for path in raw
-    if not raw_path_in_sealed_members(path, in_tar, tar_path)
-    and not raw_path_in_sealed_members(path, in_zst, tar_path + ".zst")
-  ]
-
-
-_EMPTY_TAR_MAX_BYTES = 2 * 10240
-
-
 _DAY_CLOSE_STAGE_FAILS: dict[tuple[str, str], int] = {}
 _DAY_CLOSE_STAGE_FAILS_LOCK = threading.Lock()
 
@@ -2822,7 +2762,7 @@ def _drop_empty_open_tar(
   # bytes, GNU pads to a 10240-byte record); anything else is not "empty".
   try:
     size = os.path.getsize(tar_path)
-    if size < 1024 or size > _EMPTY_TAR_MAX_BYTES:
+    if size < 1024 or size > EMPTY_TAR_MAX_BYTES:
       return False
     with open(tar_path, "rb") as fh:
       if fh.read().strip(b"\0"):
@@ -3249,7 +3189,7 @@ def _run_day_close_job(
 
   Returns:
     str: Outcome token (``complete``, ``deferred_quiet``, ``incomplete_raw``,
-    ``skipped``, ``verify_failed``, ``yielded``).
+    ``skipped``, ``verify_failed``, ``yielded``, ``raw_gate_check_failed``).
 
   Examples:
     >>> _run_day_close_job(
@@ -3336,11 +3276,14 @@ def _run_day_close_job(
   tar_dropped = False
   stage = "init"
   day_state = None
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    RawGateCheckError,
+  )
+
   try:
     from django.db import close_old_connections
 
     from hpcperfstats.dbload.lib.conf_parser import (
-      get_archive_keep_uncompressed_tar,
       get_archive_zstd_level,
       get_archive_zstd_threads,
       get_host_name_ext,
@@ -3356,6 +3299,7 @@ def _run_day_close_job(
     )
     from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
       DayRawRemovalCoordinator,
+      unarchived_raw_for_day,
     )
     from hpcperfstats.dbload.lib.sync_timedb_ingest_readiness import (
       stats_file_head_ingested_in_db,
@@ -3457,6 +3401,53 @@ def _run_day_close_job(
         return None
       _stage_exit("seal", result="yielded", reason=f"seal_quiet_{reason}")
       return "deferred_quiet"
+
+    def _raw_gate_or_none() -> str | None:
+      """
+      Yield the seal while raw named for the day is unarchived or live.
+
+      Closed raw no archive holds goes to ingest (``unarchived_raw``); a
+      live segment named for the day holds the seal (``unarchived_raw_gate``)
+      until it goes idle or the hold ends (``raw_gate_blockers``); a failed
+      scan fails closed. Shared by the seal and the post-delete reseal.
+
+      Returns:
+        str | None: ``yielded``, or None to seal.
+
+      Examples:
+        >>> # nested helper inside _run_day_close_job
+        >>> None is None
+        True
+      """
+      if not os.path.isfile(tar_path):
+        return None
+      gate_fn = getattr(coord, "raw_gate_blockers", None)
+      try:
+        closed, live = (
+          gate_fn(tar_path)
+          if callable(gate_fn)
+          else unarchived_raw_for_day(root, tar_path)
+        )
+      except Exception:
+        reason = "unarchived_raw_check_failed"
+      else:
+        if closed:
+          _handoff_retryable_paths_to_ingest(
+            job_store,
+            tar_path,
+            closed,
+            tgz_archive_dir=tgz_archive_dir,
+            archive_data_dir=root,
+            reason="seal_unarchived_raw",
+            log_fn=quiet,
+          )
+          reason = f"unarchived_raw n={len(closed)}"
+        elif live:
+          reason = f"unarchived_raw_gate n={len(live)}"
+        else:
+          return None
+      _stage_exit("seal", result="yielded", reason=reason)
+      return "yielded"
 
     # H22 soak (04 2026-09-24): emit stage breadcrumb before get_day/manifest
     # load so leftover hang cannot occupy inflight with empty stage_ logs.
@@ -3721,7 +3712,8 @@ def _run_day_close_job(
             force_remove_uncompressed_tar=False,
             log_fn=quiet,
             tgz_archive_dir=tgz_archive_dir,
-            keep_uncompressed_tar=get_archive_keep_uncompressed_tar(),
+            # Only the tar_drop stage drops the tar (raw gate re-check).
+            keep_uncompressed_tar=True,
             on_merge_progress=_on_merge_progress,
             # The seal stage seals once, behind its gates (raw not yet in the
             # tar defers it); 02 2026-10-30 resealed 322 GB 09-11 here mid-append.
@@ -3821,33 +3813,12 @@ def _run_day_close_job(
     if _BOOT_FULL_DISCOVER_PENDING.is_set():
       _stage_exit("seal", result="yielded", reason="full_discover_pending")
       return "yielded"
-    # Raw nothing queued (no archive holds it) goes to ingest; seal after.
-    unarchived = (
-      _closed_raw_not_archived(root, tar_path)
-      if os.path.isfile(tar_path)
-      else []
-    )
-    if unarchived is None or unarchived:
-      if unarchived:
-        _handoff_retryable_paths_to_ingest(
-          job_store,
-          tar_path,
-          unarchived,
-          tgz_archive_dir=tgz_archive_dir,
-          archive_data_dir=root,
-          reason="seal_unarchived_raw",
-          log_fn=quiet,
-        )
-      _stage_exit(
-        "seal",
-        result="yielded",
-        reason=(
-          "unarchived_raw_check_failed"
-          if unarchived is None
-          else f"unarchived_raw n={len(unarchived)}"
-        ),
-      )
-      return "yielded"
+    # Raw named for the day that no archive holds goes to ingest, and a live
+    # segment named for it holds the seal (02 2026-12-13: 11-16 sealed past
+    # a silent node's ``current``); seal after.
+    early = _raw_gate_or_none()
+    if early:
+      return early
     # H19 skip_merge already answered remaining-raw cheaply; do not re-find
     # at seal entry (hpcperfstats01 2026-09-25: 07-28 hung after stage_enter
     # seal with no stage_exit on remaining_raw_paths_blocking_tar_drop).
@@ -3900,11 +3871,9 @@ def _run_day_close_job(
           local_tz=get_local_timezone(),
           zstd_threads=get_archive_zstd_threads(),
           compress_level=get_archive_zstd_level(),
-          keep_uncompressed_tar=(
-            get_archive_keep_uncompressed_tar()
-            or raw_remains_for_seal
-            or merged_expected is not None
-          ),
+          # The tar_drop stage drops the tar after its raw gate re-check; a
+          # segment that closed during the compress keeps it (Q8).
+          keep_uncompressed_tar=True,
           idle_seconds=0,
           seal_immediately_if_dirty=True,
           only_daily_tar_paths={tar_path},
@@ -4006,7 +3975,7 @@ def _run_day_close_job(
       and not os.path.isfile(zst_path)
     ):
       _stage_enter("seal")
-      early = _seal_quiet_or_none()
+      early = _seal_quiet_or_none() or _raw_gate_or_none()
       if early:
         return early
       # Post-delete: raw cleared; allow reseal without remaining-raw find.
@@ -4030,7 +3999,7 @@ def _run_day_close_job(
           local_tz=get_local_timezone(),
           zstd_threads=get_archive_zstd_threads(),
           compress_level=get_archive_zstd_level(),
-          keep_uncompressed_tar=get_archive_keep_uncompressed_tar(),
+          keep_uncompressed_tar=True,
           idle_seconds=0,
           seal_immediately_if_dirty=True,
           only_daily_tar_paths={tar_path},
@@ -4133,6 +4102,16 @@ def _run_day_close_job(
       log_fn=log_fn,
     )
     return "yielded"
+  except RawGateCheckError:
+    # The raw gate could not list the day or read the open tar (also inside
+    # apply_batch_delete): the tar stays and the day requeues without an
+    # attempt bump, bounded by env_defer (an environment fault, not the day's).
+    _log(
+      f"queue_orchestrator day_close stage_exit day={day_token} stage={stage} "
+      "result=yielded reason=unarchived_raw_check_failed",
+      log_fn=log_fn,
+    )
+    return "raw_gate_check_failed"
   except Exception as exc:
     _log(
       f"queue_orchestrator day_close error day={day_token} err={type(exc).__name__}",
@@ -7610,7 +7589,8 @@ def _drain_day_close_ready(
   Collect finished day_close futures; ACK only filesystem+age complete.
 
   ``deferred_quiet``, ``incomplete_raw``, ``yielded``, and ``skipped`` requeue
-  without an attempt bump. ``verify_failed`` and exceptions retry or
+  without an attempt bump; ``raw_gate_check_failed`` too, bounded by the
+  ``env_defer`` counter. ``verify_failed`` and exceptions retry or
   dead-letter. ``_DAY_CLOSE_YIELD_BUMP_OUTCOMES`` yield with the backoff and
   bump the attempt (the dead-letter cooldown bounds them);
   ``_DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES`` dead-letter at once. Any other
@@ -7706,6 +7686,21 @@ def _drain_day_close_ready(
         claim=claim,
         archive_data_dir=archive_data_dir,
         reason=outcome,
+        log_fn=log_fn,
+      )
+      continue
+    if outcome == "raw_gate_check_failed":
+      saw_cooperative = True
+      progress.record(day_tok, "yielded", 1)
+      tracker.record_yield_backoff(identity)
+      _requeue_bounded_without_attempt_bump(
+        client,
+        kind=jq.JOB_KIND_DAY_CLOSE,
+        claim=claim,
+        counter="env_defer",
+        cap=cfg.get_sync_noprogress_escalate_after(),
+        reason="env:raw_gate_check_failed",
+        archive_data_dir=archive_data_dir,
         log_fn=log_fn,
       )
       continue
@@ -8859,9 +8854,10 @@ def _census_health_tokens(directory: str) -> str:
     total_dead_letter= total_gate_skip= total_ingest_handoff= coord_idle_s=
     dc_stage= dead_letter= persist= codon_respawn_n= sealed_map_q=
     populate_q= populate_deferred_append= integrity= seal_slot_waiters=
-    seal_slot_oldest_waiter=``;
+    seal_slot_oldest_waiter= raw_gate_held=``;
     ``populate_deferred_append`` counts populate polls deferred by an
-    in-flight append since the previous census line.
+    in-flight append since the previous census line; ``raw_gate_held``
+    counts days whose seal or tar drop a live segment holds.
 
   Examples:
     >>> _census_health_tokens("/nonexistent").split()[2].split("=")[0]
@@ -8873,6 +8869,9 @@ def _census_health_tokens(directory: str) -> str:
   )
   from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
     format_codon_respawn_census_token,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    raw_gate_held_count,
   )
   from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
     integrity_census_token,
@@ -8896,6 +8895,7 @@ def _census_health_tokens(directory: str) -> str:
       f"populate_deferred_append={take_append_inflight_defer_count()}",
       integrity_census_token(),
       seal_slot_census_token(),
+      f"raw_gate_held={raw_gate_held_count()}",
     )
   )
 

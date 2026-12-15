@@ -27,6 +27,19 @@ Attributes:
   _UNMANIFESTED_RAW_SCANS_LOCK: Guards ``_UNMANIFESTED_RAW_SCANS``.
   _log_day_raw_verify_complete: Attribute.
   remaining_raw_blocking_day_incomplete: Attribute.
+  RAW_GATE_MAX_HOLD_FACTOR: The raw gate holds a day for a live segment at
+    most this many times ``live_segment_idle_s()`` from its persisted
+    ``first_raw_gate_block_at``; then the day seals and the segment takes
+    the late path.
+  _RAW_GATE_HELD: Daily ``.tar`` paths with a live segment named for the
+    day -> True once the hold ended (census ``raw_gate_held=`` counts the
+    False ones). Under space pressure only the oldest listed day is
+    released; a released day stays listed until its ``.tar`` is gone, so
+    days are released one at a time.
+  _RAW_GATE_RELEASE_LOGGED: Per day, the reason of the last logged raw gate
+    release, so the ``day_close raw_gate expired`` line repeats only when it
+    changes.
+  _RAW_GATE_LOCK: Guards ``_RAW_GATE_HELD`` and ``_RAW_GATE_RELEASE_LOGGED``.
 """
 
 from __future__ import annotations
@@ -52,6 +65,7 @@ from hpcperfstats.dbload.lib.file_locking import (
 from hpcperfstats.dbload.lib.print_utils import janitorial_logging
 from hpcperfstats.dbload.lib.shutdown_utils import shutdown_requested
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+  EMPTY_TAR_MAX_BYTES,
   build_day_scoped_closed_raw_by_gz,
   build_remaining_raw_for_daily_tar,
   calendar_date_from_daily_tar_path,
@@ -60,6 +74,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   ensure_daily_tar_restored_for_append,
   filter_remaining_raw_aligned_to_tar,
   get_mutable_tar_authority_member_map,
+  live_segment_idle_s,
   quarantine_dir_for_archive,
   remaining_raw_by_gz_has_paths_on_disk,
   remove_pre_restore_tar_copies,
@@ -140,10 +155,107 @@ _LIVE_DAY_STATES: weakref.WeakValueDictionary[str, _DayRawRemovalState] = (
   weakref.WeakValueDictionary()
 )
 _LIVE_DAY_STATES_LOCK = threading.Lock()
+RAW_GATE_MAX_HOLD_FACTOR = 2
+_RAW_GATE_HELD: dict[str, bool] = {}
+_RAW_GATE_RELEASE_LOGGED: dict[str, str] = {}
+_RAW_GATE_LOCK = threading.Lock()
 
 VERIFY_STAGE_NONE = "none"
 VERIFY_STAGE_PRE_SEAL = "pre_seal_complete"
 VERIFY_STAGE_POST_SEAL = "post_seal_complete"
+
+
+class RawGateCheckError(OSError):
+  """
+  The raw gate could not list the day or read its open tar's members.
+
+  An ``OSError`` subclass, so a tar drop that meets it keeps the ``.tar``;
+  day close returns ``raw_gate_check_failed`` for it, which requeues the job
+  without an attempt bump, bounded by the ``env_defer`` counter.
+  """
+
+
+def unarchived_raw_for_day(
+  archive_data_dir: str,
+  tar_path: str,
+) -> tuple[list[str], list[str]]:
+  """
+  List the day's raw on disk that no archive copy holds, and its live segments.
+
+  The day close raw gate: the seal, the post-delete reseal and every tar drop
+  refuse while either list is non-empty. A closed file counts as archived
+  when the open tar or the sealed member map covers it (DL-3 raw coverage);
+  quarantined paths are off the hot tree and never listed. The day comes from
+  the name-only host listing ``jd.closed_raw_paths_for_day``, never the
+  shared day-scoped collect, which serializes behind verify passes and stats
+  the whole archive (hpcperfstats04 2026-10-29: 08-27's seal waited 14+
+  minutes on it). Live segments (``stats_file_is_active_segment``) are listed
+  whatever their coverage: they still grow (hpcperfstats02 2026-12-13: a
+  ``current`` named for 2026-11-16 was sealed past and its tar dropped).
+
+  Args:
+    archive_data_dir (str): Raw stats archive root.
+    tar_path (str): Daily ``.tar`` path (it may be absent).
+
+  Returns:
+    tuple[list[str], list[str]]: ``(closed, live)``: unarchived closed raw
+    paths and the day's live segments.
+
+  Raises:
+    RawGateCheckError: When the day listing fails, the open tar member read
+      fails, or the open tar is larger than ``EMPTY_TAR_MAX_BYTES`` and its
+      member read returned nothing (a failed scan is not an empty tar).
+
+  Examples:
+    >>> unarchived_raw_for_day("/nope", "/nope/2020-01-10.tar")
+    ([], [])
+  """
+  day = calendar_date_from_daily_tar_path(tar_path)
+  if day is None:
+    return [], []
+  try:
+    named = jd.closed_raw_paths_for_day(
+      archive_data_dir, day, include_live=True
+    )
+    live = [path for path in named if stats_file_is_active_segment(path)]
+    closed = [path for path in named if path not in live]
+    if not closed:
+      return [], live
+    tar_size = os.path.getsize(tar_path) if os.path.isfile(tar_path) else 0
+    in_tar = (
+      (get_mutable_tar_authority_member_map(tar_path) or {}) if tar_size else {}
+    )
+  except (OSError, RuntimeError) as exc:
+    raise RawGateCheckError(f"raw gate check failed tar={tar_path}") from exc
+  if not in_tar and tar_size > EMPTY_TAR_MAX_BYTES:
+    raise RawGateCheckError(f"open tar member read failed tar={tar_path}")
+  in_zst = sealed_members_lookup(tar_path + ".zst") or {}
+  unarchived = [
+    path
+    for path in closed
+    if not raw_path_in_sealed_members(path, in_tar, tar_path)
+    and not raw_path_in_sealed_members(path, in_zst, tar_path + ".zst")
+  ]
+  return unarchived, live
+
+
+def raw_gate_held_count() -> int:
+  """
+  Return how many days the raw gate holds open for a live segment.
+
+  Census token ``raw_gate_held=``; days whose ``.tar`` is gone are pruned.
+
+  Returns:
+    int: Held day count.
+
+  Examples:
+    >>> raw_gate_held_count() >= 0
+    True
+  """
+  with _RAW_GATE_LOCK:
+    for tar in [t for t in _RAW_GATE_HELD if not os.path.isfile(t)]:
+      del _RAW_GATE_HELD[tar]
+    return sum(not released for released in _RAW_GATE_HELD.values())
 
 
 def _log_day_raw_verify_complete(
@@ -901,11 +1013,19 @@ class _DayRawRemovalState:
       tgz_archive_dir=self.tgz_archive_dir,
     )
 
-  def _remaining_raw_paths_blocking_tar_drop(self) -> dict[str, list[str]]:
+  def _remaining_raw_paths_blocking_tar_drop(
+    self, *, note_gate_block: bool = False
+  ) -> dict[str, list[str]]:
     """
-    Accrual map whose on-disk paths block ``.tar`` unlink (manifest/quarantine-.
+    Accrual map whose on-disk paths block ``.tar`` unlink.
 
-      aware).
+    Manifest- and quarantine-aware; in ``verification_complete`` /
+    ``deleting`` / ``done`` with an open tar it adds the raw gate
+    (``raw_gate_blockers``).
+
+    Args:
+      note_gate_block (bool): Start or clear the raw gate hold clock (the
+        tar drop calls only).
 
     Returns:
       Dict[str, List[str]]: Dict[str, List[str]] produced by this call.
@@ -937,12 +1057,182 @@ class _DayRawRemovalState:
       blocking = (
         self._blocking_manifest_paths_on_disk()
         or self._adopt_unmanifested_raw()
+        or self._raw_gate_paths(note=note_gate_block)
       )
       zst_path, _gz_path = compressed_sibling_paths(self.tar_path)
       return {zst_path: blocking} if blocking else {}
     return self._filter_accrual_paths_blocking_tar_drop(
       self._build_remaining_raw_for_daily_tar(),
     )
+
+  def _raw_gate_paths(self, *, note: bool) -> list[str]:
+    """
+    Return the raw gate blockers of a day whose open ``.tar`` exists.
+
+    ``_adopt_unmanifested_raw`` covers only sealed-only days, so without this
+    a ``verification_complete`` / ``deleting`` / ``done`` manifest let all
+    three tar drops (in-seal, ``try_finish_tar_drop_if_ready``,
+    ``apply_batch_delete`` completion) trust the manifest while raw it never
+    listed sat on disk (hpcperfstats02 2026-12-14: 2026-11-16's tar dropped
+    with an unmanifested ``current`` segment on disk).
+
+    Args:
+      note (bool): Start or clear ``first_raw_gate_block_at`` (seal and tar
+        drop stages only).
+
+    Returns:
+      list[str]: Unarchived closed raw plus the live segments still holding
+      the day; empty without an open tar.
+
+    Raises:
+      RawGateCheckError: From ``unarchived_raw_for_day`` (the drop fails
+        closed).
+
+    Examples:
+      >>> _DayRawRemovalState()._raw_gate_paths(note=False)
+      ... # doctest: +SKIP
+      []
+    """
+    if not os.path.isfile(self.tar_path):
+      return []
+    closed, live = self.raw_gate_blockers(note=note)
+    return closed + live
+
+  def raw_gate_blockers(self, *, note: bool) -> tuple[list[str], list[str]]:
+    """
+    Return what holds this day's seal and tar drop: ``(closed, live)``.
+
+    ``closed`` (unarchived closed raw named for the day) blocks with no cap
+    (``sync-timedb-db-before-archive-contract.md``, unmapped closed raw).
+    ``live`` (the day's live segments) blocks until each goes idle
+    (``live_segment_idle_s``), or until ``RAW_GATE_MAX_HOLD_FACTOR`` x
+    ``live_segment_idle_s()`` after the persisted ``first_raw_gate_block_at``,
+    or, under space pressure, while no older day is held; then it is empty
+    and the segment takes the late path.
+
+    Args:
+      note (bool): Persist ``first_raw_gate_block_at`` on the first pass a
+        live segment alone holds the day, and drop it once none does (seal
+        and tar drop stages; unarchived closed raw leaves the clock alone).
+
+    Returns:
+      tuple[list[str], list[str]]: Closed unarchived raw and live segments
+      that still hold the day.
+
+    Raises:
+      RawGateCheckError: From ``unarchived_raw_for_day``.
+
+    Examples:
+      >>> _DayRawRemovalState().raw_gate_blockers(note=True)
+      ... # doctest: +SKIP
+      ([], [])
+    """
+    closed, live = unarchived_raw_for_day(self.archive_data_dir, self.tar_path)
+    if note and not closed:
+      self._note_raw_gate_block(bool(live))
+    held = bool(live) and not self._raw_gate_released(len(live))
+    with _RAW_GATE_LOCK:
+      if live:
+        _RAW_GATE_HELD[self.tar_path] = not held
+      else:
+        _RAW_GATE_HELD.pop(self.tar_path, None)
+    return closed, live if held else []
+
+  def _note_raw_gate_block(self, blocked: bool) -> None:
+    """
+    Start or clear the persisted live-segment hold clock of this day.
+
+    Args:
+      blocked (bool): A live segment holds the day on this pass.
+
+    Returns:
+      None
+
+    Examples:
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> st = _DayRawRemovalState(
+      ...   tar_path=os.path.join(d, "2026-01-02.tar"),
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> st._note_raw_gate_block(True)
+      >>> "first_raw_gate_block_at" in st._manifest
+      True
+      >>> st._note_raw_gate_block(False)
+      >>> "first_raw_gate_block_at" in st._manifest
+      False
+      >>> shutil.rmtree(d)
+    """
+    with self._lock:
+      if blocked == ("first_raw_gate_block_at" in self._manifest):
+        return
+      if blocked:
+        self._manifest["first_raw_gate_block_at"] = time.time()
+      else:
+        self._manifest.pop("first_raw_gate_block_at", None)
+    if not blocked:
+      with _RAW_GATE_LOCK:
+        _RAW_GATE_RELEASE_LOGGED.pop(self.day_date.isoformat(), None)
+    self._persist_manifest()
+
+  def _raw_gate_released(self, live_n: int) -> bool:
+    """
+    Return True when the live-segment hold of this day has ended.
+
+    It ends ``RAW_GATE_MAX_HOLD_FACTOR`` x ``live_segment_idle_s()`` after the
+    persisted ``first_raw_gate_block_at`` (a restart keeps the clock), or
+    under space pressure when no older day is held (the oldest held day seals
+    first). The first release per day and reason logs
+    ``day_close raw_gate expired day= n= reason= held_s=``.
+
+    Args:
+      live_n (int): Live segments named for the day.
+
+    Returns:
+      bool: True when the live segments no longer hold the day.
+
+    Examples:
+      >>> _DayRawRemovalState()._raw_gate_released(1)  # doctest: +SKIP
+      False
+    """
+    from hpcperfstats.dbload.lib import sync_timedb_space_pressure as space
+
+    with self._lock:
+      first = self._manifest.get("first_raw_gate_block_at")
+    held_s = time.time() - float(first) if first is not None else 0.0
+    reason = ""
+    if (
+      first is not None
+      and held_s >= RAW_GATE_MAX_HOLD_FACTOR * live_segment_idle_s()
+    ):
+      reason = "max_hold"
+    elif space.under_pressure(self.tgz_archive_dir):
+      with _RAW_GATE_LOCK:
+        older = [
+          t
+          for t in _RAW_GATE_HELD
+          if os.path.basename(t) < os.path.basename(self.tar_path)
+          and os.path.isfile(t)
+        ]
+      reason = "" if older else "space_pressure"
+    if not reason:
+      return False
+    day = self.day_date.isoformat()
+    with _RAW_GATE_LOCK:
+      fresh = _RAW_GATE_RELEASE_LOGGED.get(day) != reason
+      _RAW_GATE_RELEASE_LOGGED[day] = reason
+    if fresh and self.log_fn:
+      with janitorial_logging():
+        self.log_fn(
+          f"day_close raw_gate expired day={day} n={live_n} reason={reason} "
+          f"held_s={held_s:.0f}",
+          flush=True,
+        )
+    return True
 
   def _count_quarantine_accrual_paths_on_disk(self) -> int:
     """
@@ -1055,7 +1345,9 @@ class _DayRawRemovalState:
     if not (os.path.isfile(zst_path) or os.path.isfile(gz_path)):
       self._log_tar_drop_skip("sealed_missing", sealed_ok=False)
       return False
-    remaining_raw = self._remaining_raw_paths_blocking_tar_drop()
+    remaining_raw = self._remaining_raw_paths_blocking_tar_drop(
+      note_gate_block=True
+    )
     if remaining_raw_by_gz_has_paths_on_disk(remaining_raw, zst_path):
       self._log_tar_drop_skip("remaining_raw_on_disk")
       return False
@@ -1072,6 +1364,8 @@ class _DayRawRemovalState:
       if self._manifest.get("phase") != PHASE_DONE:
         self._manifest["phase"] = PHASE_DONE
         self._manifest["completed_at"] = time.time()
+      # A later restore of the day starts a fresh live-segment hold.
+      self._manifest.pop("first_raw_gate_block_at", None)
       mark_absent_verified_entries_deleted(self._manifest.get("entries", {}))
     self._persist_manifest()
     if self.log_fn:
@@ -3021,7 +3315,9 @@ class _DayRawRemovalState:
         if only_waiting:
           has_closed_raw = self._has_closed_raw_existing_on_disk()
       else:
-        remaining_raw = self._remaining_raw_paths_blocking_tar_drop()
+        remaining_raw = self._remaining_raw_paths_blocking_tar_drop(
+          note_gate_block=True
+        )
     return {
       "raw_delete_complete": raw_delete_complete,
       "all_closed_raw_terminal_or_gone": all_terminal,
@@ -3056,6 +3352,10 @@ class _DayRawRemovalState:
 
     Returns:
       int: Number of paths deleted this pass.
+
+    Raises:
+      RawGateCheckError: The completion's raw gate could not list the day or
+        read the open tar; the pass is saved first and the tar is kept.
 
     Examples:
       >>> _DayRawRemovalState()._apply_batch_delete_body()  # doctest: +SKIP
@@ -3205,7 +3505,11 @@ class _DayRawRemovalState:
       )
     with self._lock:
       entries = self._manifest.get("entries", {})
-    completion = self._batch_delete_completion_context(entries)
+    try:
+      completion = self._batch_delete_completion_context(entries)
+    except RawGateCheckError as exc:
+      self._persist_manifest()  # DE-42: keep this pass's deletes and tags
+      raise RawGateCheckError(str(exc)) from exc
     if completion["raw_delete_complete"]:
       if not completion["all_closed_raw_terminal_or_gone"]:
         # DE-42: every branch saves this pass's resets and tags.
@@ -3227,13 +3531,15 @@ class _DayRawRemovalState:
       remove_verified_uncompressed_daily_tars(
         self.tgz_archive_dir,
         log_fn=self.log_fn,
-        remaining_raw_by_gz=self._remaining_raw_paths_blocking_tar_drop(),
+        remaining_raw_by_gz=completion["remaining_raw_by_gz"],
         force_remove_uncompressed_tar=False,
         only_daily_tar_paths={self.tar_path},
       )
       with self._lock:
         self._manifest["phase"] = PHASE_DONE
         self._manifest["completed_at"] = time.time()
+        if not os.path.isfile(self.tar_path):
+          self._manifest.pop("first_raw_gate_block_at", None)
       self._persist_manifest()
       if self.log_fn:
         self.log_fn(
@@ -3796,6 +4102,34 @@ class DayRawRemovalCoordinator:
     return self._get_or_create_day(
       tar_path
     )._remaining_raw_paths_blocking_tar_drop()
+
+  def raw_gate_blockers(self, tar_path: str) -> tuple[list[str], list[str]]:
+    """
+    Return the raw gate of one day for the seal stage (hold clock noted).
+
+    Args:
+      tar_path (str): Daily ``.tar`` path.
+
+    Returns:
+      tuple[list[str], list[str]]: Unarchived closed raw and the live
+      segments still holding the day (see
+      ``_DayRawRemovalState.raw_gate_blockers``).
+
+    Examples:
+      >>> import shutil, tempfile
+      >>> d = tempfile.mkdtemp()
+      >>> coord = DayRawRemovalCoordinator(
+      ...   archive_data_dir=d,
+      ...   host_name_ext="cluster",
+      ...   tgz_archive_dir=d,
+      ...   log_fn=None,
+      ...   get_quarantine_skip_paths=set,
+      ... )
+      >>> coord.raw_gate_blockers(os.path.join(d, "2026-01-02.tar"))
+      ([], [])
+      >>> shutil.rmtree(d)
+    """
+    return self._get_or_create_day(tar_path).raw_gate_blockers(note=True)
 
   def try_finish_tar_drop_if_ready(self, tar_path: str) -> bool:
     """

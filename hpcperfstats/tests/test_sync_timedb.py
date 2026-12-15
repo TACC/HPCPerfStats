@@ -1,6 +1,7 @@
 """Unit tests for sync_timedb parsing and helper functions (no DB; uses sync_timedb_parsing to avoid Django)."""
 
 import os
+import time
 from collections import namedtuple
 
 import pandas as pd
@@ -1655,6 +1656,49 @@ def test_zero_host_mark_on_db_rows_and_log_reports_both_counts(
   assert recorded == [outcome.path]
   line = next(m for m in logged if m.startswith("ingest file path="))
   assert " stats_rows=0 " in line and " stats_rows_parsed=12 " in line
+
+
+def test_resumed_current_growing_mid_ingest_records_no_mark(
+  monkeypatch, tmp_path
+):
+  """M3: a node resumes its idle ``current`` while the ingest reads it.
+
+  The ingest may have read only a prefix, so neither mark may be written
+  for the grown (live again) file; it is re-ingested once it closes. An idle
+  ``current`` that stayed idle is marked like any closed segment.
+  """
+  from hpcperfstats.dbload import sync_timedb as st
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_file_complete_ingest_mark as fc,
+    sync_timedb_zero_host_ingest_mark as zhm,
+  )
+
+  monkeypatch.setattr(st.cfg, "get_sync_seal_quiet_hours", lambda: 24.0)
+  marked = []
+  monkeypatch.setattr(
+    zhm,
+    "maybe_record_zero_host_ingest_mark_from_outcome",
+    lambda path, **_k: marked.append(("zero", path)),
+  )
+  monkeypatch.setattr(
+    fc,
+    "maybe_record_file_complete_ingest_mark_from_outcome",
+    lambda path, **_k: marked.append(("complete", path)),
+  )
+  seg = tmp_path / "c314-123.x.edu" / "1794793701"
+  seg.parent.mkdir()
+  seg.write_text("replayed samples\n")
+  os.link(seg, seg.parent / "current")
+  stale = time.time() - 25 * 3600
+  os.utime(seg, (stale, stale))
+  result = (str(seg), True, True, 1.0, {"outcome": "ingested"})
+  st._record_ingest_marks_from_worker_result(result, log_fn=None)
+  assert marked == [("zero", str(seg)), ("complete", str(seg))]
+  marked.clear()
+  with open(seg, "a") as fh:  # the node resumes during the ingest
+    fh.write("new samples\n")
+  st._record_ingest_marks_from_worker_result(result, log_fn=None)
+  assert marked == []
 
 
 def test_nonempty_stats_frame_collapsing_to_empty_delta_logs_warning():
