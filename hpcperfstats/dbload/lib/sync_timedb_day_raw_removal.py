@@ -80,6 +80,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   remove_pre_restore_tar_copies,
   remove_salvage_backups_after_parity,
   remove_verified_uncompressed_daily_tars,
+  restorable_quarantine_paths_for_day,
   stats_file_is_active_segment,
   stats_path_aligned_to_daily_tar,
   validate_open_tar_for_raw_removal,
@@ -184,8 +185,11 @@ def unarchived_raw_for_day(
 
   The day close raw gate: the seal, the post-delete reseal and every tar drop
   refuse while either list is non-empty. A closed file counts as archived
-  when the open tar or the sealed member map covers it (DL-3 raw coverage);
-  quarantined paths are off the hot tree and never listed. The day comes from
+  when the open tar or the sealed member map covers it (DL-3 raw coverage).
+  A quarantined file the boot restore would move back into the day
+  (``restorable_quarantine_paths_for_day``: ``code_fault`` / ``env_*``) is
+  closed raw too, listed by its quarantined path; a terminal quarantine is
+  never listed. The day comes from
   the name-only host listing ``jd.closed_raw_paths_for_day``, never the
   shared day-scoped collect, which serializes behind verify passes and stats
   the whole archive (hpcperfstats04 2026-10-29: 08-27's seal waited 14+
@@ -202,9 +206,10 @@ def unarchived_raw_for_day(
     paths and the day's live segments.
 
   Raises:
-    RawGateCheckError: When the day listing fails, the open tar member read
-      fails, or the open tar is larger than ``EMPTY_TAR_MAX_BYTES`` and its
-      member read returned nothing (a failed scan is not an empty tar).
+    RawGateCheckError: When the day listing or the quarantine manifest read
+      fails, the open tar member read fails, or the open tar is larger than
+      ``EMPTY_TAR_MAX_BYTES`` and its member read returned nothing (a failed
+      scan is not an empty tar).
 
   Examples:
     >>> unarchived_raw_for_day("/nope", "/nope/2020-01-10.tar")
@@ -218,14 +223,16 @@ def unarchived_raw_for_day(
       archive_data_dir, day, include_live=True
     )
     live = [path for path in named if stats_file_is_active_segment(path)]
-    closed = [path for path in named if path not in live]
+    closed = [
+      path for path in named if path not in live
+    ] + restorable_quarantine_paths_for_day(archive_data_dir, day)
     if not closed:
       return [], live
     tar_size = os.path.getsize(tar_path) if os.path.isfile(tar_path) else 0
     in_tar = (
       (get_mutable_tar_authority_member_map(tar_path) or {}) if tar_size else {}
     )
-  except (OSError, RuntimeError) as exc:
+  except (OSError, RuntimeError, ValueError) as exc:
     raise RawGateCheckError(f"raw gate check failed tar={tar_path}") from exc
   if not in_tar and tar_size > EMPTY_TAR_MAX_BYTES:
     raise RawGateCheckError(f"open tar member read failed tar={tar_path}")

@@ -358,6 +358,6 @@ def test_run_sync_timedb_jid_ingest_no_archive_or_janitor(
 
 def test_need_archival_skips_when_should_archive_false(monkeypatch):
   monkeypatch.setattr(st, "should_archive", False)
-  need, meta = st._need_archival_and_archive_skip_meta("/a/b/1", None)
+  need, meta = st._need_archival_and_archive_skip_meta("/a/b/1")
   assert need is False
   assert meta.get("archive_skip") == "should_archive_false"

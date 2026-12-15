@@ -3452,26 +3452,24 @@ def _archive_skip_token_for_outcome(outcome: Any) -> Any:
   return "not_needed"
 
 
-def _need_archival_and_archive_skip_meta(stats_file: str, first_ts: Any) -> Any:
+def _need_archival_and_archive_skip_meta(stats_file: str) -> Any:
   """
   Tar-append decision for DB-complete ingest; returns meta fragment.
 
   Args:
     stats_file (str): String for stats file.
-    first_ts (Any): First ts passed to this helper.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> _need_archival_and_archive_skip_meta("x", None)  # doctest: +SKIP
+    >>> _need_archival_and_archive_skip_meta("x")  # doctest: +SKIP
   """
   if not should_archive:
     return False, {"archive_skip": "should_archive_false"}
   need_archival, skip_reason = raw_stats_path_tar_append_decision(
     stats_file,
     tgz_archive_dir,
-    first_ts=first_ts,
   )
   meta = {}
   if not need_archival and skip_reason:
@@ -4186,8 +4184,7 @@ def _resolve_streaming_ingest_start_impl(
         db_complete_reason = "db_complete_full_scan"
   if start_idx == -1:
     need_archival, archive_skip_meta = _need_archival_and_archive_skip_meta(
-      stats_file,
-      t,
+      stats_file
     )
     parse_elapsed = parse_elapsed_fn()
     meta = _ingest_outcome_meta(

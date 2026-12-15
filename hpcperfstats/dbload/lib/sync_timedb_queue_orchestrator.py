@@ -191,6 +191,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   drop_seal_slot_waiter,
   get_tar_member_name,
   live_seal_slot_waiter_count,
+  quarantine_dir_for_archive,
   release_seal_slot,
   remove_covered_restore_failed_salvage,
   remove_orphan_salvage_tails_in_daily_dir,
@@ -3407,8 +3408,10 @@ def _run_day_close_job(
       """
       Yield the seal while raw named for the day is unarchived or live.
 
-      Closed raw no archive holds goes to ingest (``unarchived_raw``); a
-      live segment named for the day holds the seal (``unarchived_raw_gate``)
+      Closed raw no archive holds goes to ingest (``unarchived_raw``; a
+      restorable quarantined file of the day holds the seal too but stays
+      in quarantine until the boot restore); a live segment named for the
+      day holds the seal (``unarchived_raw_gate``)
       until it goes idle or the hold ends (``raw_gate_blockers``); a failed
       scan fails closed. Shared by the seal and the post-delete reseal.
 
@@ -3433,10 +3436,11 @@ def _run_day_close_job(
         reason = "unarchived_raw_check_failed"
       else:
         if closed:
+          quarantine = os.path.join(quarantine_dir_for_archive(root), "")
           _handoff_retryable_paths_to_ingest(
             job_store,
             tar_path,
-            closed,
+            [path for path in closed if not path.startswith(quarantine)],
             tgz_archive_dir=tgz_archive_dir,
             archive_data_dir=root,
             reason="seal_unarchived_raw",

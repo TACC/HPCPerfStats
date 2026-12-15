@@ -46,6 +46,11 @@ Attributes:
   STREAM_ARCHIVE_TASK: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME: Attribute.
+  _RESTORABLE_QUARANTINE_BY_DAY: Per quarantine manifest path, its file
+    identity and the restorable entries by file-name day
+    (``restorable_quarantine_paths_for_day``).
+  _RESTORABLE_QUARANTINE_BY_DAY_LOCK: Guards
+    ``_RESTORABLE_QUARANTINE_BY_DAY``.
   _DAILY_ARCHIVE_MEMBERS_CACHE: Attribute.
   _DAILY_ARCHIVE_MEMBERS_CACHE_LOCK: FT-safe RLock for L1 members cache.
   _MUTABLE_TAR_AUTHORITY_MEMBERS_CACHE: Attribute.
@@ -853,19 +858,19 @@ def _day_ingest_skip_archive_token(kind: Any) -> Any:
 def raw_stats_path_tar_append_decision(
   stats_path: str,
   tgz_archive_dir: str,
-  *,
-  first_ts: Any | None = None,
 ) -> Any:
   """
   Return ``(needs_append, skip_reason)`` for closed raw tar-append lookup.
 
   ``skip_reason`` is empty when ``needs_append`` is True. When append is not
-  needed, ``skip_reason`` is a stable token for per-file ingest logs.
+  needed, ``skip_reason`` is a stable token for per-file ingest logs. The
+  member is looked up in the archive of the file-name day, the day append
+  routing (``daily_tar_path_for_stats_path``), raw removal and the day close
+  raw gate use; a first sample on another day never picks the archive.
 
   Args:
     stats_path (str): String for stats path.
     tgz_archive_dir (str): String for tgz archive dir.
-    first_ts (Any | None): One of ``Any``, ``None``.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
@@ -875,13 +880,14 @@ def raw_stats_path_tar_append_decision(
     ``Exception`` failure path.
 
   Examples:
-    >>> raw_stats_path_tar_append_decision("x", "x", None)  # doctest: +SKIP
+    >>> raw_stats_path_tar_append_decision("/nonexistent/1", "/d")
+    (False, 'missing_path')
   """
   if not stats_path or not os.path.isfile(stats_path):
     return False, ARCHIVE_SKIP_MISSING_PATH
   if stats_file_is_active_segment(stats_path):
     return False, ARCHIVE_SKIP_ACTIVE_SEGMENT
-  file_date = _derive_stats_path_date(stats_path, first_ts)
+  file_date = _derive_stats_path_date(stats_path)
   if file_date is None:
     return False, ARCHIVE_SKIP_UNRESOLVED_DAY
   compressed_path = daily_compressed_path_for_date(tgz_archive_dir, file_date)
@@ -913,8 +919,6 @@ def raw_stats_path_tar_append_decision(
 def raw_stats_path_needs_tar_append(
   stats_path: str,
   tgz_archive_dir: str,
-  *,
-  first_ts: Any | None = None,
 ) -> Any:
   """
   True when closed raw exists on disk but is not a matching tar member.
@@ -927,18 +931,17 @@ def raw_stats_path_needs_tar_append(
   Args:
     stats_path (str): String for stats path.
     tgz_archive_dir (str): String for tgz archive dir.
-    first_ts (Any | None): One of ``Any``, ``None``.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
 
   Examples:
-    >>> raw_stats_path_needs_tar_append("x", "x", None)  # doctest: +SKIP
+    >>> raw_stats_path_needs_tar_append("/nonexistent/1", "/d")
+    False
   """
   needs_append, _skip_reason = raw_stats_path_tar_append_decision(
     stats_path,
     tgz_archive_dir,
-    first_ts=first_ts,
   )
   return needs_append
 
@@ -1188,6 +1191,133 @@ def quarantine_failure_class_for_detail(error_detail: Any) -> str:
   return "code_fault"
 
 
+def _quarantine_entry_is_code_fault_dead_letter(entry: dict) -> bool:
+  """
+  True for a dead letter exhausted by a code fault, whatever its class.
+
+  Such a file never reached the DB, so the boot restore moves it back even
+  into a sealed-only day.
+
+  Args:
+    entry (dict): Quarantine manifest entry.
+
+  Returns:
+    bool: True when ``reason`` is ``dead_letter_exhausted`` and
+    ``error_detail`` is in ``QUARANTINE_CODE_FAULT_REASONS``.
+
+  Examples:
+    >>> _quarantine_entry_is_code_fault_dead_letter(
+    ...   {"reason": "dead_letter_exhausted", "error_detail": "TypeError"}
+    ... )
+    True
+  """
+  return (
+    entry.get("reason") == DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON
+    and entry.get("error_detail") in QUARANTINE_CODE_FAULT_REASONS
+  )
+
+
+def quarantine_entry_is_restorable(entry: dict) -> bool:
+  """
+  True when the boot restore would move this quarantine entry back.
+
+  ``code_fault`` and ``env_<type>`` entries are restorable; ``parse``,
+  ``empty`` and ``exhausted`` are terminal unless the entry is a dead letter
+  exhausted by a code fault. A legacy entry without ``failure_class`` is
+  classed from its ``error_detail``.
+
+  Args:
+    entry (dict): Quarantine manifest entry.
+
+  Returns:
+    bool: True for a restorable entry.
+
+  Examples:
+    >>> quarantine_entry_is_restorable({"failure_class": "env_EIO"})
+    True
+    >>> quarantine_entry_is_restorable({"failure_class": "exhausted"})
+    False
+  """
+  klass = str(entry.get("failure_class") or "") or (
+    quarantine_failure_class_for_detail(entry.get("error_detail"))
+  )
+  return klass not in QUARANTINE_TERMINAL_CLASSES or (
+    _quarantine_entry_is_code_fault_dead_letter(entry)
+  )
+
+
+_RESTORABLE_QUARANTINE_BY_DAY: dict[str, tuple[tuple, dict]] = {}
+_RESTORABLE_QUARANTINE_BY_DAY_LOCK = threading.Lock()
+
+
+def restorable_quarantine_paths_for_day(
+  archive_data_dir: str, day: date
+) -> list[str]:
+  """
+  List the quarantined files of ``day`` that the boot restore would restore.
+
+  An entry counts when ``quarantine_entry_is_restorable`` holds, its
+  ``original_path`` names ``day`` (file-name day, as the day close raw gate
+  lists raw), the original is absent and the quarantined file exists (the
+  restore's own conditions). The manifest is read once per file identity
+  (device, inode, size, mtime) and memoized per manifest path, so a gate
+  call costs one ``stat`` of the manifest plus two per entry of the day.
+
+  Args:
+    archive_data_dir (str): Raw stats archive root.
+    day (date): Calendar day.
+
+  Returns:
+    list[str]: Quarantined file paths (under the quarantine directory).
+
+  Raises:
+    OSError: When the manifest exists but cannot be stat'ed.
+    ValueError: When the manifest exists but cannot be read or parsed.
+
+  Examples:
+    >>> restorable_quarantine_paths_for_day("/nonexistent", date(2026, 1, 2))
+    []
+  """
+  manifest_path = manifest_path_for_archive(archive_data_dir)
+  try:
+    st = os.stat(manifest_path)
+  except FileNotFoundError:
+    return []
+  identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+  with _RESTORABLE_QUARANTINE_BY_DAY_LOCK:
+    memo = _RESTORABLE_QUARANTINE_BY_DAY.get(manifest_path)
+  if memo is None or memo[0] != identity:
+    from hpcperfstats.dbload.lib.sync_timedb_persistence import (
+      load_persistence_document,
+    )
+
+    by_day: dict[date, list[tuple[str, str]]] = defaultdict(list)
+    for entry in load_persistence_document(
+      manifest_path, "unparsable_raw", default=[], strict=True
+    ):
+      if not isinstance(entry, dict) or not quarantine_entry_is_restorable(
+        entry
+      ):
+        continue
+      original = str(entry.get("original_path") or "")
+      file_day = original and _derive_stats_path_date(original)
+      if file_day:
+        by_day[file_day].append(
+          (
+            os.path.normpath(original),
+            os.path.normpath(str(entry.get("quarantined_path") or "")),
+          )
+        )
+    memo = (identity, dict(by_day))
+    with _RESTORABLE_QUARANTINE_BY_DAY_LOCK:
+      _RESTORABLE_QUARANTINE_BY_DAY[manifest_path] = memo
+  return [
+    qpath
+    for original, qpath in memo[1].get(day, ())
+    if not os.path.exists(original) and os.path.isfile(qpath)
+  ]
+
+
 def restore_restorable_quarantines(
   archive_data_dir: str,
   tgz_archive_dir: str,
@@ -1239,14 +1369,7 @@ def restore_restorable_quarantines(
   for e in entries:
     if not isinstance(e, dict):
       continue
-    klass = str(e.get("failure_class") or "") or (
-      quarantine_failure_class_for_detail(e.get("error_detail"))
-    )
-    code_fault_dead_letter = (
-      e.get("reason") == DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON
-      and e.get("error_detail") in QUARANTINE_CODE_FAULT_REASONS
-    )
-    if klass in QUARANTINE_TERMINAL_CLASSES and not code_fault_dead_letter:
+    if not quarantine_entry_is_restorable(e):
       counts["kept_terminal"] += 1
       continue
     candidates.append(
@@ -1254,7 +1377,7 @@ def restore_restorable_quarantines(
         e,
         os.path.normpath(str(e.get("quarantined_path") or "")),
         os.path.normpath(str(e.get("original_path") or "")),
-        code_fault_dead_letter,
+        _quarantine_entry_is_code_fault_dead_letter(e),
       )
     )
   for dirpath, _dirs, files in os.walk(quarantine_root):

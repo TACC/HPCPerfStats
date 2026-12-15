@@ -312,7 +312,6 @@ def test_ingest_open_tar_tvf_failure_sets_day_skip_when_unrecoverable(
   needs, skip = raw_stats_path_tar_append_decision(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
   assert needs is False
   assert "open_tar_gnu_tvf_failed" in skip
@@ -5010,7 +5009,6 @@ def test_raw_stats_path_needs_tar_append_no_tar_yet(tmp_path):
   assert raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
 
 
@@ -5030,7 +5028,6 @@ def test_raw_stats_path_needs_tar_append_skips_matching_member(tmp_path):
   assert not raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
 
 
@@ -5050,10 +5047,71 @@ def test_raw_stats_path_tar_append_decision_member_exists(tmp_path):
   needs, skip = raw_stats_path_tar_append_decision(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
   assert needs is False
   assert skip == ARCHIVE_SKIP_MEMBER_EXISTS
+
+
+def _raw_named_for_next_day_with_first_sample_today(tmp_path):
+  """A raw named for 2024-01-03 whose first sample is on 2024-01-02.
+
+  2024-01-02's tar holds the same member key at the same size; 2024-01-03's
+  tar (the file-name day's, where append routes it) lacks it.
+  """
+  daily_dir = tmp_path / "daily"
+  daily_dir.mkdir()
+  host_dir = tmp_path / "archive" / "node1.hpc"
+  host_dir.mkdir(parents=True)
+  raw_path = host_dir / _local_day_epoch("2024-01-03")
+  raw_path.write_bytes(
+    f"{_local_day_epoch('2024-01-02')} job1 node1\n".encode()
+  )
+  with tarfile.open(daily_dir / "2024-01-02.tar", "w") as tf:
+    tf.add(str(raw_path), arcname=get_tar_member_name(str(raw_path)))
+  other = host_dir / "other"
+  other.write_text("x")
+  with tarfile.open(daily_dir / "2024-01-03.tar", "w") as tf:
+    tf.add(str(other), arcname="node2.hpc/1")
+  return raw_path, daily_dir
+
+
+def test_append_decision_uses_the_file_name_day_not_the_first_sample_day(
+  tmp_path,
+):
+  """hpcperfstats02 2026-11-23: raw archived under the first-sample day.
+
+  Append routing, raw removal and the raw gate map a raw to its file-name
+  day; the DB-complete decision looked the member up in the first sample's
+  day, found it there and skipped the append, so the file-name day's tar
+  never got it and the raw was never deleted.
+  """
+  raw_path, daily_dir = _raw_named_for_next_day_with_first_sample_today(
+    tmp_path
+  )
+  assert raw_stats_path_tar_append_decision(str(raw_path), str(daily_dir)) == (
+    True,
+    "",
+  )
+
+
+def test_db_complete_ingest_appends_to_the_file_name_day(tmp_path, monkeypatch):
+  """The DB-complete ingest path parses the first sample and must not use it."""
+  raw_path, daily_dir = _raw_named_for_next_day_with_first_sample_today(
+    tmp_path
+  )
+  monkeypatch.setattr(st, "should_archive", True)
+  monkeypatch.setattr(st, "tgz_archive_dir", str(daily_dir))
+  monkeypatch.setattr(st, "head_timestamp_present_in_db", lambda *_a: True)
+  monkeypatch.setattr(
+    st, "_try_db_complete_head_tail_fast_path", lambda *_a, **_k: (-1, True)
+  )
+  done, result = st._resolve_streaming_ingest_start_impl(
+    str(raw_path), lambda: 0.0
+  )
+  assert done is True
+  _path, _df, need_archival, _ok, _elapsed, meta = result
+  assert need_archival is True
+  assert "archive_skip" not in meta
 
 
 def test_raw_stats_path_tar_append_decision_missing_path(tmp_path):
@@ -5121,7 +5179,6 @@ def test_raw_stats_path_tar_append_decision_day_ingest_skip(
   needs, skip = raw_stats_path_tar_append_decision(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
   assert needs is False
   assert skip == "day_ingest_skip:zst_frame_invalid"
@@ -5144,7 +5201,6 @@ def test_raw_stats_path_needs_tar_append_when_member_size_differs(tmp_path):
   assert raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
 
 
@@ -6048,7 +6104,6 @@ def test_raw_stats_needs_append_false_when_day_skipped(
     helpers.raw_stats_path_needs_tar_append(
       str(raw_path),
       str(daily_dir),
-      first_ts=ts,
     )
     is False
   )
@@ -6247,7 +6302,6 @@ def test_raw_stats_path_needs_tar_append_reraises_store_unavailable(
     raw_stats_path_needs_tar_append(
       str(raw_path),
       str(daily_dir),
-      first_ts=ts,
     )
 
 
@@ -6383,12 +6437,10 @@ def test_raw_stats_needs_append_uses_cache(
   assert not raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
   assert not raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
   assert scan_calls["n"] == 1
 
@@ -7793,7 +7845,6 @@ def test_raw_stats_path_needs_tar_append_when_store_warm_no_archive_on_disk(
   assert helpers.raw_stats_path_needs_tar_append(
     str(raw_path),
     str(daily_dir),
-    first_ts=ts,
   )
 
 

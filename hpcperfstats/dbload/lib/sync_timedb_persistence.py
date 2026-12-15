@@ -727,18 +727,28 @@ def load_persistence_document(
   *,
   default: Any = None,
   log_fn: LogFn = None,
+  strict: bool = False,
 ) -> Any:
   """
   Load a registered artifact after ``ensure_persistence_contract``.
+
+  A missing file returns ``default``. An existing file that cannot be read,
+  parsed or validated also returns ``default``, unless ``strict`` asks to
+  raise instead (a fail-closed gate must not read a broken file as empty).
 
   Args:
     path (str): String for path.
     kind (str): String for kind.
     default (Any): Default passed to this helper.
     log_fn (LogFn): Log fn.
+    strict (bool): Raise ``ValueError`` for an existing file that does not
+      load.
 
   Returns:
     Any: Value produced by this call (type depends on inputs).
+
+  Raises:
+    ValueError: With ``strict``, when an existing file does not load.
 
   Examples:
     >>> load_persistence_document("x", "x", None, None)  # doctest: +SKIP
@@ -749,12 +759,14 @@ def load_persistence_document(
   if not path or not os.path.isfile(path):
     return default
   raw = _read_json_file(path)
-  if not _validate_envelope(raw, kind=kind, log_fn=log_fn):
-    return default
-  unwrapped = _unwrap_envelope(raw, kind=kind)
-  if unwrapped is None:
-    return default
-  return unwrapped
+  unwrapped = (
+    _unwrap_envelope(raw, kind=kind)
+    if _validate_envelope(raw, kind=kind, log_fn=log_fn)
+    else None
+  )
+  if unwrapped is None and strict:
+    raise ValueError(f"unreadable {kind} document path={path}")
+  return default if unwrapped is None else unwrapped
 
 
 def save_persistence_document(

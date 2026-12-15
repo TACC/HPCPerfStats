@@ -4357,3 +4357,125 @@ def test_raw_gate_check_error_in_delete_completion_keeps_tar_and_deletes(
   assert not seg.exists()
   assert os.path.isfile(tar_path)
   assert _disk_manifest(tmp_path, day)["entries"][str(seg)]["deleted"]
+
+
+def _quarantine(tmp_path, raw, failure_class):
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
+    quarantine_dir_for_archive,
+    quarantine_ingest_failed_raw_path,
+  )
+
+  assert quarantine_ingest_failed_raw_path(
+    str(raw),
+    str(tmp_path),
+    DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
+    log_fn=None,
+    error_detail="x",
+    failure_class=failure_class,
+  )
+  assert not raw.exists()
+  return os.path.join(
+    quarantine_dir_for_archive(str(tmp_path)), raw.parent.name, raw.name
+  )
+
+
+@pytest.mark.parametrize("failure_class", ["code_fault", "env_EIO"])
+def test_restorable_quarantine_of_the_day_blocks_seal_and_tar_drop(
+  tmp_path, monkeypatch, failure_class
+):
+  """A quarantine round trip is closed raw the day does not hold.
+
+  A dead-lettered raw moved to quarantine left the name listing, so its day
+  sealed and dropped its tar; the boot restore then moved the file back
+  (``code_fault`` / ``env_*``) and its append restored the whole sealed day.
+  """
+  day = datetime(2022, 7, 11)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  qpath = _quarantine(tmp_path, _day_raw_file(tmp_path, day, 13), failure_class)
+  assert coord.raw_gate_blockers(tar_path) == ([qpath], [])
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is False
+  assert os.path.isfile(tar_path)
+  # Closed raw is no live hold: no hold clock starts.
+  assert "first_raw_gate_block_at" not in _disk_manifest(tmp_path, day)
+
+
+def test_terminal_quarantine_never_blocks_the_tar_drop(tmp_path, monkeypatch):
+  """A terminal quarantine (``exhausted``) is never restored, so never held."""
+  day = datetime(2022, 7, 12)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  _quarantine(tmp_path, _day_raw_file(tmp_path, day, 13), "exhausted")
+  assert coord.raw_gate_blockers(tar_path) == ([], [])
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is True
+  assert not os.path.isfile(tar_path)
+
+
+def test_restorable_quarantine_already_in_the_open_tar_does_not_block(
+  tmp_path, monkeypatch
+):
+  """Coverage is the gate's own: an archived quarantined file holds nothing."""
+  day = datetime(2022, 7, 13)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  raw = _day_raw_file(tmp_path, day, 13)
+  _append_member(tar_path, raw)
+  _open_tar_members(tar_path)
+  _quarantine(tmp_path, raw, "code_fault")
+  assert coord.raw_gate_blockers(tar_path) == ([], [])
+
+
+def test_restored_or_other_day_quarantine_does_not_block(tmp_path, monkeypatch):
+  """Exits: the boot restore moves it back (then it is plain closed raw)."""
+  day = datetime(2022, 7, 14)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  other = _quarantine(
+    tmp_path, _day_raw_file(tmp_path, datetime(2022, 7, 15), 13), "code_fault"
+  )
+  raw = _day_raw_file(tmp_path, day, 13)
+  qpath = _quarantine(tmp_path, raw, "code_fault")
+  assert coord.raw_gate_blockers(tar_path) == ([qpath], [])
+  os.replace(qpath, raw)  # what restore_restorable_quarantines does
+  assert coord.raw_gate_blockers(tar_path) == ([str(raw)], [])
+  assert os.path.isfile(other)
+
+
+def test_unreadable_quarantine_manifest_fails_the_raw_gate_closed(
+  tmp_path, monkeypatch
+):
+  """A manifest read error is a RawGateCheckError, never an empty manifest."""
+  from hpcperfstats.dbload.lib import sync_timedb_day_raw_removal as drr
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    manifest_path_for_archive,
+  )
+
+  day = datetime(2022, 7, 16)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  _quarantine(tmp_path, _day_raw_file(tmp_path, day, 13), "code_fault")
+  with open(manifest_path_for_archive(str(tmp_path)), "w") as fh:
+    fh.write("{not json")
+  with pytest.raises(drr.RawGateCheckError):
+    drr.unarchived_raw_for_day(str(tmp_path), tar_path)
+  with pytest.raises(drr.RawGateCheckError):
+    coord.try_finish_tar_drop_if_ready(tar_path)
+  assert os.path.isfile(tar_path)
+
+
+def test_quarantine_manifest_is_read_once_per_identity(tmp_path, monkeypatch):
+  """One JSON read per manifest identity, however many gate calls."""
+  from hpcperfstats.dbload.lib import sync_timedb_persistence as sp
+
+  day = datetime(2022, 7, 17)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  _quarantine(tmp_path, _day_raw_file(tmp_path, day, 13), "code_fault")
+  reads = []
+  real = sp._read_json_file
+  monkeypatch.setattr(
+    sp, "_read_json_file", lambda p: reads.append(p) or real(p)
+  )
+  for _ in range(3):
+    assert coord.raw_gate_blockers(tar_path)[0]
+  assert len(reads) == 1
+  _quarantine(tmp_path, _day_raw_file(tmp_path, day, 14), "code_fault")
+  reads.clear()  # the quarantine move itself reads the manifest
+  for _ in range(3):
+    assert len(coord.raw_gate_blockers(tar_path)[0]) == 2
+  assert len(reads) == 1

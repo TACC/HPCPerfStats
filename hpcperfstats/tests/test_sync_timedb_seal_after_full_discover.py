@@ -221,6 +221,57 @@ def test_seal_refused_while_current_segment_named_for_day(
   )
 
 
+def _quarantined_day_raw(tmp_path, monkeypatch, failure_class):
+  """A raw named for 2020-01-10 that the dead-letter path quarantined."""
+  monkeypatch.setattr(ah.cfg, "get_host_name_ext", lambda: ".x.edu")
+  archive = tmp_path / "archive"
+  host = archive / "c1.x.edu"
+  host.mkdir(parents=True)
+  raw = host / str(int(datetime(2020, 1, 10, 13).timestamp()))
+  raw.write_text("samples")
+  assert ah.quarantine_ingest_failed_raw_path(
+    str(raw),
+    str(archive),
+    ah.DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
+    log_fn=None,
+    error_detail="x",
+    failure_class=failure_class,
+  )
+  return os.path.join(ah.quarantine_dir_for_archive(str(archive)), "c1.x.edu")
+
+
+def test_seal_refused_while_restorable_quarantine_names_the_day(
+  tmp_path, monkeypatch
+):
+  """A code_fault quarantine of the day holds the seal and stays put.
+
+  The boot restore moves it back; sealing first would make its append
+  restore the whole sealed day. It is never handed to ingest from the
+  quarantine directory.
+  """
+  claim, calls, logs = _seal_harness(tmp_path, monkeypatch)
+  handed = []
+  monkeypatch.setattr(
+    qo,
+    "_handoff_retryable_paths_to_ingest",
+    lambda _c, _t, paths, **k: handed.extend(paths) or len(paths),
+  )
+  _quarantined_day_raw(tmp_path, monkeypatch, "code_fault")
+  assert claim() == "yielded"
+  assert calls == []
+  assert handed == []
+  assert any(
+    "stage=seal result=yielded reason=unarchived_raw n=1" in m for m in logs
+  )
+
+
+def test_seal_runs_past_a_terminal_quarantine_of_the_day(tmp_path, monkeypatch):
+  claim, calls, _logs = _seal_harness(tmp_path, monkeypatch)
+  _quarantined_day_raw(tmp_path, monkeypatch, "exhausted")
+  claim()
+  assert calls == [False]
+
+
 def _day_raw(tmp_path, monkeypatch, sealed=None):
   daily = tmp_path / "daily"
   daily.mkdir()
