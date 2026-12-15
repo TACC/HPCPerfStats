@@ -199,6 +199,16 @@ fi
   judged keys rotate to (G - 1) x the sample interval / 0.05 (600 s at G 2 and 30 s), so rotated
   keys are judged; COUNTER_CHECK_TIMEOUT defaults to 7200 s and the campaign verify bound to
   10800 s. Deploy the consumer that bridges -14 (capped at G-1 rows) first.
+- PMU contention-aware counter fit: cpu_counter_mode fit is renamed reduced (a conf that still
+  says fit logs one WARN and runs reduced; an archived $cpu_counter_mode banner with fit reads
+  as reduced), and Grace gets the counter modes too (reduced opens cycles, inst_retired,
+  fp_fixed_ops_spec and fp_scale_ops_spec; the aarch64 package keeps full as its default).
+  hpcperfstatsd tells, from its per-collect enabled / running deltas against the solo baseline,
+  when another program takes core PMU counters: one WARN naming possible holders and one INFO
+  per state change, in every mode; in reduced the FLOP total keys (fp_ops_retired, Grace
+  arm_est_flops) publish the new sentinel -13 PMU_CONTENDED (catalog version 3) while
+  contended. Window, threshold and hold are the pmu_contention_window / _threshold / _hold conf
+  keys. Deploy the consumer that decodes -13 (metrics contract 20) first.
 
 * Sat Dec 05 2026 sharrell@tacc.utexas.edu - 3.1-3
 - AMD DRAM counters: Genoa / Turin count read / write CAS on the amd_umc_<N> PMUs (event 0x0a,
@@ -209,19 +219,6 @@ fi
   key of the type emits -12 DISABLED and no fd opens. The daemon never writes sysfs; the begin
   line names events per CPU, counters, the amd_df interval and fits / opened / disabled /
   fallback. Deploy the consumer that reads DISABLED AMD DF rows first.
-- PMU contention: cpu_counter_mode fit is renamed reduced (auto|reduced|full; a conf that still
-  says fit logs one WARN and runs reduced) and applies to Grace too (reduced opens cycles,
-  inst_retired, fp_fixed_ops_spec, fp_scale_ops_spec; the five precision / int keys emit -12).
-  The aarch64 package ships cpu_counter_mode full (%%ifarch sed before the site overlay); x86
-  keeps auto. hpcperfstatsd checks every collect, from its own enabled / running deltas, whether
-  another program takes core PMU counters: one WARN with possible holders (bounded /proc scan)
-  on entering that state and one INFO on leaving it, at most one each per hour (kept across
-  SIGHUP; later enters counted as pmu_contention_enter_delta in the hourly status), in every
-  mode; in reduced the FLOP keys (fp_ops_retired, arm_est_flops) publish the new transient
-  sentinel -13 PMU_CONTENDED on contended CPUs (catalog version 3, slug sent3). New conf keys
-  pmu_contention_window (10 collects), pmu_contention_threshold (0.9 of solo) and
-  pmu_contention_hold (600 s, at least sample_freq_slow); the startup Config line prints
-  pmu_contention=<window>/<threshold>/<hold>s. Deploy the consumer that decodes -13 first.
 - x86 counter mode: conf key cpu_counter_mode auto|fit|full (default auto)
   picks the Intel / AMD core PMU event set; fit opens only the events that fit the free general
   counters (no kernel rotation), full adds the FP64 / FP32 split (Intel per-width fp_arith_*,
