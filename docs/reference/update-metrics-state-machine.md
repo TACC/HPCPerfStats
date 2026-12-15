@@ -210,11 +210,12 @@ Per candidate, in order:
 | deferred         | `_deferred_retry_after_s`: 10 s doubling to 300 s; quarantine 300 s after 30 tries or 900 s                                                                  | rechecked while the consumer has work                 |
 | listing DB error | keyset page timeout                                                                                                                                          | day cooldown 60 s, iterator rebuilt                   |
 
-The producer exits in one of three ways:
+The producer exits in one of four ways:
 
 1. Listing done, no rescan backlog, and either no deferred jids or an idle consumer: normal end (`listing done; leaving N not-ready jid(s) to the next pass`).
 2. Listing not done and no progress for `STALL_EXIT_AFTER_SECONDS` with an idle consumer: `no_ready_candidates` stall exit.
-3. An unexpected fill exception: `listing_query_failed` stall exit.
+3. A database outage in the fill or the listing (`is_database_unavailable_error`, for example `terminating connection due to administrator command`): the producer keeps the `DatabaseUnavailableExit` and the pass raises it from the main thread, so the process exits `db_unavailable` (2). After SIGTERM the producer drops it and the exit is the shutdown.
+4. Any other unexpected fill exception: `listing_query_failed` stall exit.
 
 ### Section 4.3 Consumer and compute
 

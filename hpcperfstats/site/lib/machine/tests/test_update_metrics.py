@@ -599,22 +599,93 @@ def test_unexpected_fill_failure_records_a_bounded_stall_detail(
   exception text with the replaced container; the detail now rides the
   stall exit into the last-exit record.
   """
+  message = "relation\n  job_data missing " + "x" * 400
+  stats, lines = _run_producer_with_failing_fill(
+    monkeypatch, RuntimeError(message), rescan=rescan
+  )
+  assert any(marker in line for line in lines)
+  assert stats["stall_exit_triggered"] == 1
+  assert stats["stall_reason"] == "listing_query_failed"
+  detail = stats["stall_details"]["listing_query_failed"]
+  assert detail == "RuntimeError:" + "_".join(message[:200].split())
+  assert not any(ch.isspace() for ch in detail)
+
+
+_ADMIN_SHUTDOWN = "terminating connection due to administrator command"
+
+
+@pytest.mark.machine_unit_mock
+@pytest.mark.parametrize("rescan", [(), ("j-rescan",)])
+def test_db_shutdown_during_sigterm_ends_the_producer_without_a_stall(
+  monkeypatch, rescan
+):
+  """A DB cut off while update_metrics is already stopping is a shutdown.
+
+  hpcperfstats04 2026-12-14: the redeploy stopped db and pipeline together;
+  the fill hit Postgres' admin shutdown after SIGTERM and the exit was
+  recorded as ``stall_exit`` (``listing_query_failed``), a T0 smoke fail.
+  """
+  stats, lines = _run_producer_with_failing_fill(
+    monkeypatch,
+    OperationalError(_ADMIN_SHUTDOWN),
+    rescan=rescan,
+    stopping=True,
+  )
+  assert stats["stall_exit_triggered"] == 0
+  assert stats["stall_reason"] == ""
+  assert stats["db_unavailable"] is None
+  assert not any("unexpected fill failure" in line for line in lines)
+
+
+@pytest.mark.machine_unit_mock
+@pytest.mark.parametrize("rescan", [(), ("j-rescan",)])
+def test_db_outage_in_the_fill_is_db_unavailable_not_a_stall(
+  monkeypatch, rescan
+):
+  """Outside shutdown a DB outage in the fill is recorded as db_unavailable."""
+  stats, lines = _run_producer_with_failing_fill(
+    monkeypatch, OperationalError(_ADMIN_SHUTDOWN), rescan=rescan
+  )
+  assert stats["stall_exit_triggered"] == 0
+  assert isinstance(
+    stats["db_unavailable"], update_metrics.DatabaseUnavailableExit
+  )
+  assert any("database unavailable, exiting" in line for line in lines)
+
+
+def _run_producer_with_failing_fill(
+  monkeypatch, exc, *, rescan, stopping=False
+):
+  """Run the readiness producer once with a ``_fill_ready_queue`` that raises.
+
+  With ``stopping`` the fill sets the SIGTERM flag just before it raises,
+  as when the deploy stops the database while the fill runs.
+
+  Returns:
+    tuple[dict, list[str]]: The scheduler stats and the logged lines.
+  """
   monkeypatch.setattr(update_metrics, "close_old_connections", lambda: None)
   monkeypatch.setattr(
     update_metrics,
     "_apply_default_metrics_window_rollover",
     lambda *a, **k: False,
   )
-  monkeypatch.setattr(update_metrics, "shutdown_requested", [False])
+  shutdown = [False]
+  monkeypatch.setattr(update_metrics, "shutdown_requested", shutdown)
   monkeypatch.setattr(update_metrics.traceback, "print_exc", lambda: None)
   lines: list[str] = []
-  monkeypatch.setattr(
-    update_metrics, "log_print", lambda msg, **_k: lines.append(str(msg))
-  )
-  message = "relation\n  job_data missing " + "x" * 400
+
+  def _log(msg, **_k):
+    lines.append(str(msg))
+
+  monkeypatch.setattr(update_metrics, "log_print", _log)
+  monkeypatch.setattr("hpcperfstats.dbload.lib.db_unavailable.log_print", _log)
+  fills: list[int] = []
 
   def _fill(*_args, **_kwargs):
-    raise RuntimeError(message)
+    fills.append(1)
+    shutdown[0] = stopping
+    raise exc
 
   monkeypatch.setattr(update_metrics, "_fill_ready_queue", _fill)
 
@@ -669,12 +740,8 @@ def test_unexpected_fill_failure_records_a_bounded_stall_detail(
   )
   producer.join(timeout=5.0)
   assert producer_done.wait(timeout=1.0)
-  assert any(marker in line for line in lines)
-  assert stats["stall_exit_triggered"] == 1
-  assert stats["stall_reason"] == "listing_query_failed"
-  detail = stats["stall_details"]["listing_query_failed"]
-  assert detail == "RuntimeError:" + "_".join(message[:200].split())
-  assert not any(ch.isspace() for ch in detail)
+  assert fills, "the producer never ran the fill"
+  return stats, lines
 
 
 @pytest.mark.machine_unit_mock
@@ -3034,11 +3101,15 @@ def test_update_metrics_exits_on_compute_all_failed(monkeypatch):
 
 @pytest.mark.machine_unit_mock
 @pytest.mark.django_db(databases=[])
-def test_listing_stall_exit_carries_its_stall_detail(monkeypatch):
+@pytest.mark.parametrize("db_outage", [False, True])
+def test_listing_stall_exit_carries_its_stall_detail(monkeypatch, db_outage):
   """A producer ``listing_query_failed`` stall raises with its detail.
 
   The detail belongs to its reason: a consumer reason set later in the
-  pass would not carry it (``stall_details`` is keyed by reason).
+  pass would not carry it (``stall_details`` is keyed by reason). A
+  producer that recorded a DB outage makes the pass raise
+  ``DatabaseUnavailableExit`` from the main thread instead (the producer
+  thread itself cannot end the process).
   """
   monkeypatch.setattr(
     update_metrics.cfg, "get_metrics_scheduler_mode", lambda: "global_priority"
@@ -3074,13 +3145,20 @@ def test_listing_stall_exit_carries_its_stall_detail(monkeypatch):
     def join(self, timeout=None):
       del timeout
 
+  outage = update_metrics.DatabaseUnavailableExit(
+    OperationalError("terminating connection due to administrator command")
+  )
+
   def _producer_stub(**kwargs):
     with kwargs["scheduler_shared_lock"]:
-      kwargs["stats"]["stall_exit_triggered"] = 1
-      kwargs["stats"]["stall_reason"] = "listing_query_failed"
-      kwargs["stats"]["stall_details"]["listing_query_failed"] = (
-        "OperationalError:canceling_statement"
-      )
+      if db_outage:
+        kwargs["stats"]["db_unavailable"] = outage
+      else:
+        kwargs["stats"]["stall_exit_triggered"] = 1
+        kwargs["stats"]["stall_reason"] = "listing_query_failed"
+        kwargs["stats"]["stall_details"]["listing_query_failed"] = (
+          "OperationalError:canceling_statement"
+        )
     kwargs["producer_done"].set()
     return _DoneProducer()
 
@@ -3102,6 +3180,13 @@ def test_listing_stall_exit_carries_its_stall_detail(monkeypatch):
       raise AssertionError("no job was ready")
 
   monkeypatch.setattr(update_metrics.metrics, "Metrics", lambda: FakeMetrics())
+  if db_outage:
+    with pytest.raises(update_metrics.DatabaseUnavailableExit) as excinfo:
+      update_metrics.update_metrics_for_dates(
+        [datetime(2025, 4, 10)], rerun=False
+      )
+    assert excinfo.value is outage
+    return
   with pytest.raises(update_metrics.MetricsSchedulerStallExit) as excinfo:
     update_metrics.update_metrics_for_dates(
       [datetime(2025, 4, 10)], rerun=False

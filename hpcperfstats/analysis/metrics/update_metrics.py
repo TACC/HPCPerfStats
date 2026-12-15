@@ -246,6 +246,7 @@ from hpcperfstats.dbload.lib.db_unavailable import (
   DatabaseUnavailableExit,
   is_database_unavailable_error,
   log_and_raise_database_unavailable,
+  reraise_database_unavailable_chain,
 )
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.shutdown_utils import (
@@ -1235,6 +1236,7 @@ def _new_scheduler_stats() -> Any:
     "stall_exit_triggered": 0,
     "stall_reason": "",
     "stall_details": {},
+    "db_unavailable": None,
     "ready_enqueued_total": 0,
     "ready_dequeued_total": 0,
     "inflight_jids": 0,
@@ -7650,6 +7652,9 @@ def _start_readiness_producer(
           except DatabaseUnavailableExit:
             raise
           except Exception as fill_exc:
+            reraise_database_unavailable_chain(
+              fill_exc, context="update_metrics readiness fill"
+            )
             log_print(
               "metrics scheduler: unexpected fill failure (extra); "
               f"flushing partial ready: {fill_exc}",
@@ -7700,6 +7705,9 @@ def _start_readiness_producer(
         except DatabaseUnavailableExit:
           raise
         except Exception as fill_exc:
+          reraise_database_unavailable_chain(
+            fill_exc, context="update_metrics readiness fill"
+          )
           log_print(
             "metrics scheduler: unexpected fill failure; "
             f"flushing partial ready: {fill_exc}",
@@ -7785,6 +7793,12 @@ def _start_readiness_producer(
           )
           break
         time.sleep(0.05)
+    except DatabaseUnavailableExit as exc:
+      # The thread dies here; the scheduler re-raises it from the main thread
+      # so the process exits db_unavailable. During shutdown it is not kept.
+      if not shutdown_requested[0]:
+        with scheduler_shared_lock:
+          stats["db_unavailable"] = exc
     finally:
       producer_done.set()
       close_old_connections()
@@ -9277,6 +9291,9 @@ def update_metrics_for_dates(
       None
 
     Raises:
+      Exception: The ``DatabaseUnavailableExit`` the readiness producer
+        stored in ``stats["db_unavailable"]`` after a database outage (the
+        producer thread cannot end the process itself).
       scheduled_stall_exit: Raised when ``_run`` hits a
       ``scheduled_stall_exit`` failure path.
 
@@ -10136,6 +10153,8 @@ def update_metrics_for_dates(
           stall_reason=snap.get("stall_reason"),
           stall_detail=snap.get("stall_detail"),
         )
+    if stats["db_unavailable"] is not None:
+      raise stats["db_unavailable"]
     if scheduled_stall_exit is not None:
       raise scheduled_stall_exit
 
