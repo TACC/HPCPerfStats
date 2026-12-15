@@ -12,6 +12,12 @@ Copying a block out of the Claude Code terminal indents every line by 2 spaces, 
 
 The Stop hook (`.claude/hooks/hook_stop.py`) rejects a final message whose bash/sh fence has a heredoc or a line over 68 characters.
 
+## Waiting on a block
+
+A `## Waiting on` bullet that asks the user to run, paste or apply a command (`- you: run ...`) must have that complete command block printed in the same message. Never point to a block in an earlier message, a plan file or a label ("the round-6 block", "Block 2 from my previous message"): reprint it in full every time.
+
+The Stop hook (`.claude/hooks/hook_stop.py`, `waiting_on_issues`) rejects a final message whose `## Waiting on` has a `- you:` bullet that asks to run, paste or execute something while the message has no shell block, or that points to an earlier or previous message.
+
 ## Shape
 
 - Load the `operator-commands` skill before writing a block; start from its corrected block for the area, never from one of its anti-patterns.

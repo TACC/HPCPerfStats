@@ -31,7 +31,8 @@ the last prompt.
 
 Every turn: shell fences have no heredoc and no line over ``PASTE_LINE_MAX`` characters, and a
 fence that runs an operator command or names a fleet host needs the ``operator-commands`` skill
-loaded.
+loaded. A ``- you:`` bullet under ``## Waiting on`` that asks to run, paste or execute something
+needs a shell fence in the same message, and no bullet may point to an earlier message.
 
 Blocks are capped at ``MAX_STOP_BLOCKS`` per session in ``.claude/state/<sid>/stop_blocks.json``
 (the built-in 8-block override resets on tool calls; this cap does not). The counter resets when
@@ -77,6 +78,14 @@ SHELL_FENCE_RE = re.compile(
 )
 HEREDOC_RE = re.compile(r"(?<!<)<<-?[ \t]*['\"]?[A-Za-z_]\w*")  # `<<<` here-strings pass
 PASTE_LINE_MAX = 68
+# operator-shell-blocks.md "Waiting on a block": a run/paste request in `## Waiting on` must
+# print its block in the same message; the user cannot find blocks in earlier messages.
+WAITING_ON_RE = re.compile(r"^##[ \t]+Waiting on[ \t]*\n(.*?)(?=^##[ \t]|\Z)", re.M | re.S | re.I)
+WAITING_YOU_RE = re.compile(r"^[ \t]*[-*][ \t]+you:[ \t]*(.+)$", re.M | re.I)
+WAITING_RUN_RE = re.compile(r"\b(?:run|paste|execute)\b", re.I)
+WAITING_ELSEWHERE_RE = re.compile(
+  r"\b(?:earlier|previous|prior|last)[ \t]+(?:message|reply|turn)\b", re.I
+)
 OPERATOR_CMD_RE = re.compile(
   r"(?<![\w-])(?:podman-compose|podman|docker[ \t]+compose|docker-compose|compose|psql|"
   r"valkey-cli)(?![\w-])"
@@ -134,6 +143,7 @@ def _run_stop(payload: dict, project_dir: Path) -> dict | None:
     bash_rows = hook_ledger.session_rows_since(project_dir, sid, bash_since, "bash")
     issues += sync_timedb_battery_issues(edited, [str(r.get("command") or "") for r in bash_rows])
   issues += shell_block_issues(text)
+  issues += waiting_on_issues(text)
   if any(OPERATOR_CMD_RE.search(body) for body in shell_fences(text)):
     if not _operator_skill_loaded(project_dir, sid):
       issues.append(
@@ -348,6 +358,23 @@ def shell_block_issues(text: str) -> list:
       issues.append(
         f"shell block {i} has lines over {PASTE_LINE_MAX} chars (block lines "
         f"{', '.join(map(str, long_lines[:8]))}); copy/paste hard-wraps them. Split them"
+      )
+  return issues
+
+
+def waiting_on_issues(text: str) -> list:
+  """``- you:`` bullets in ``## Waiting on`` that ask for a block not printed in this message."""
+  section = WAITING_ON_RE.search(text or "")
+  if not section:
+    return []
+  has_fence = bool(shell_fences(text))
+  issues = []
+  for bullet in WAITING_YOU_RE.findall(section.group(1)):
+    if WAITING_ELSEWHERE_RE.search(bullet) or (WAITING_RUN_RE.search(bullet) and not has_fence):
+      issues.append(
+        f"`## Waiting on` asks you to run or paste something not printed here ({bullet.strip()}); "
+        "reprint the complete block in this message, never point to an earlier message or a "
+        "block by name (operator-shell-blocks.md, Waiting on a block)"
       )
   return issues
 
