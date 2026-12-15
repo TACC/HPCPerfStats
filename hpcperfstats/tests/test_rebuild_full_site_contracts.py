@@ -119,7 +119,8 @@ def test_rebuild_full_site_down_stops_db_pg18_gracefully(
     "set -euo pipefail\n"
     'fake_compose() { echo "$@" >> "$FAKE_LOG"; }\n'
     "PODMAN_COMPOSE=(fake_compose -p hpcperfstats)\n"
-    "PODMAN=(false)\n"
+    'fake_podman() { [[ "$1" == ps ]]; }\n'
+    "PODMAN=(fake_podman)\n"
     "PG18_SERVICE=db_pg18\n"
     "PG18_WAS_RUNNING=0\n"
     "HPCPERFSTATS_COMPOSE_PROJECT=hpcperfstats\n"
@@ -139,6 +140,7 @@ def test_rebuild_full_site_down_stops_db_pg18_gracefully(
   )
   assert proc.returncode == 0, proc.stderr
   assert log.read_text() == (
+    "-p hpcperfstats stop pipeline\n"
     "-p hpcperfstats --profile pg18-migrate down --remove-orphans\n"
   )
 

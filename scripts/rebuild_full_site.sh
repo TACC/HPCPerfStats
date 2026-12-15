@@ -74,9 +74,13 @@ or when the merged compose wiring mounts PG15 data into a PG18 image (or back).
 After down, every container on the host that mounts the PG15 or PG18 bind is
 stopped (podman stop -t 3600) and both server lock files must be free before up.
 
+The pipeline is stopped on its own first (its stop_grace_period), because down
+stops every container at once and db / rabbitmq must outlive the pipeline drain.
 Down uses each service stop_grace_period from compose (do not pass down -t; a global
 timeout overrides longer db/rabbitmq/pg18 grace and risks SIGKILL mid-shutdown).
 --profile pg18-migrate keeps db_pg18 in that graceful stop instead of orphan cleanup.
+Any project container down leaves behind (one stuck stopping) aborts the rebuild
+(stack left down): up would reuse it with its old image or fail on it.
 
 Bind volume guard (scripts/lib/compose_bind_volume_guard.sh): between down and up,
 missing o=bind volumes are created with their device: options and existing ones
@@ -477,11 +481,28 @@ compose_down_project() {
   LAST_STEP="pipeline supervisor shutdown"
   echo "rebuild_full_site.sh: ${LAST_STEP} ..."
   pipeline_supervisor_shutdown
+  # supervisorctl shutdown returns before its programs exit, and down stops every
+  # container at once: stop pipeline first so db and rabbitmq outlive its drain.
+  # A pipeline still stopping after its grace fails the leftover check below.
+  LAST_STEP="podman-compose stop pipeline"
+  echo "rebuild_full_site.sh: ${LAST_STEP} (stop_grace_period from compose) ..."
+  run_cmd "${PODMAN_COMPOSE[@]}" stop pipeline || true
   LAST_STEP="podman-compose down --remove-orphans"
   echo "rebuild_full_site.sh: ${LAST_STEP} (volumes preserved; no -v; stop_grace_period from compose) ..."
   # db_pg18 sits behind profile pg18-migrate: without it, down stops db_pg18 as an
   # orphan at podman's default stop timeout and SIGKILLs its shutdown checkpoint.
   run_cmd "${PODMAN_COMPOSE[@]}" --profile pg18-migrate down --remove-orphans
+  [[ "${DRY_RUN}" -eq 1 ]] && return 0
+  # podman-compose down exits 0 even when a container is stuck stopping and
+  # cannot be removed; up would then reuse it (old image) or fail on it.
+  local left
+  left="$("${PODMAN[@]}" ps -a --format '{{.Names}} {{.Status}}' \
+    --filter "label=io.podman.compose.project=${HPCPERFSTATS_COMPOSE_PROJECT}")" || return 1
+  [[ -z "${left}" ]] && return 0
+  printf 'rebuild_full_site.sh: down left containers; wait until they exit, podman rm them, re-run:\n%s\n' \
+    "${left}" >&2
+  echo "rebuild_full_site.sh: refusing to start; stack left down (see down above)" >&2
+  return 1
 }
 
 # Two servers on one data dir corrupt it, and PostgreSQL's postmaster.pid check

@@ -59,6 +59,7 @@ case $cmd in
   ps)
     case "$*" in
       *ImageID*) cat "$S/imageids" 2>/dev/null || true ;;
+      *'{{.Status}}'*label=*) cat "$S/project_left" 2>/dev/null || true ;;
       *label=*) : ;;
       *'{{.Names}}'*) cat "$S/all" 2>/dev/null || true ;;
     esac ;;
@@ -485,6 +486,24 @@ def test_full_rebuild_stops_every_db_bind_container_before_up(
   assert "podman ps -a --format {{.Names}}" in log
 
 
+def test_pipeline_stopped_alone_before_down(site: Site) -> None:
+  """down stops every container at once; db and rabbitmq must outlive the drain.
+
+  On hpcperfstats02 (2026-12-14) rabbitmq went down 30 s into the pipeline
+  shutdown because supervisorctl shutdown returned before its programs exited.
+  """
+  _legacy_site(site)
+  rc, out, log = site.run()
+  assert rc == 0, out
+  compose = [line for line in log.splitlines() if line.startswith("compose ")]
+  stop = [
+    i for i, line in enumerate(compose) if line.endswith(" stop pipeline")
+  ]
+  down = [i for i, line in enumerate(compose) if " down " in line]
+  assert stop and down and stop[0] < down[0], log
+  assert " -t " not in compose[stop[0]]
+
+
 def test_scan_refuses_up_when_a_db_container_keeps_running(site: Site) -> None:
   _legacy_site(site)
   site.add_container("other_db", [f"bind||{site.pg15}"], running=True)
@@ -494,6 +513,22 @@ def test_scan_refuses_up_when_a_db_container_keeps_running(site: Site) -> None:
   assert "stack left down" in out
   assert "down --remove-orphans" in log
   assert " up -d" not in log
+
+
+def test_refuses_up_when_down_leaves_a_project_container(site: Site) -> None:
+  """podman-compose down exits 0 with a container stuck stopping; up must not run."""
+  _legacy_site(site)
+  (site.state / "project_left").write_text(
+    f"{PROJECT}_pipeline_1 Stopping\n{PROJECT}_web_1 Up 4 hours\n"
+  )
+  rc, out, log = site.run()
+  assert rc == 1, out
+  assert f"{PROJECT}_pipeline_1 Stopping" in out
+  assert f"{PROJECT}_web_1 Up 4 hours" in out
+  assert "stack left down" in out
+  assert "down --remove-orphans" in log
+  assert " up -d" not in log
+  assert "podman stop -t 3600" not in log
 
 
 def test_scan_refuses_up_when_a_lock_file_is_held(site: Site) -> None:
