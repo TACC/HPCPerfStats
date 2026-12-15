@@ -1709,7 +1709,11 @@ class _DayRawRemovalState:
     Examples:
       >>> _DayRawRemovalState().needs_ghost_delete_retry()  # doctest: +SKIP
     """
-    if self.phase() not in (PHASE_DONE, PHASE_DELETING):
+    if self.phase() not in (
+      PHASE_DONE,
+      PHASE_VERIFICATION_COMPLETE,
+      PHASE_DELETING,
+    ):
       return False
     if not self._manifest_has_ghost_markers():
       return False

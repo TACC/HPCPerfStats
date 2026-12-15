@@ -1176,6 +1176,41 @@ def test_ghost_deleted_manifest_path_on_disk_triggers_delete_retry(
   assert not state._ghost_deleted_paths_on_disk()
 
 
+def test_ghost_at_verification_complete_is_deleted_and_unblocks_tar_drop(
+  tmp_path,
+):
+  """A ghost at phase=verification_complete gets the delete retry.
+
+  hpcperfstats01 2026-12-14: day 2026-06-27 sat at verification_complete
+  with its one entry ``deleted=True`` while the raw file was still on disk;
+  ``has_closed_raw_on_disk`` counted the ghost as remaining raw, the retry
+  ran only at done/deleting, and day_close skipped tar_drop
+  (``remaining_raw``) every 5 minutes forever.
+  """
+  day = datetime(2026, 6, 27)
+  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
+  tar_path, _zst = _seal_day(tmp_path, seg, day)
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  state._verify_body()
+  seg_str = str(seg)
+  with state._lock:
+    entry = state._manifest["entries"][seg_str]
+    entry["deleted"] = True
+    entry["status"] = "verified"
+    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+    _save_manifest(state._manifest_path, state._manifest)
+
+  assert state.phase() == PHASE_VERIFICATION_COMPLETE
+  assert coord.has_closed_raw_on_disk(tar_path)
+  assert state.needs_ghost_delete_retry()
+
+  assert coord.apply_batch_delete(tar_path) == 1
+  assert not seg.is_file()
+  assert not state._ghost_deleted_paths_on_disk()
+  assert not coord.has_closed_raw_on_disk(tar_path)
+
+
 def test_ghost_deleted_manifest_path_on_disk_triggers_delete_retry_while_phase_deleting(
   tmp_path,
   monkeypatch,
@@ -2223,7 +2258,8 @@ def test_delete_refused_when_tar_identity_changed_since_verify(tmp_path):
   assert not entry.get("deleted")
 
 
-def test_ghost_delete_retry_reconfirms_member_in_zst(tmp_path):
+@pytest.mark.parametrize("phase", [PHASE_DONE, PHASE_VERIFICATION_COMPLETE])
+def test_ghost_delete_retry_reconfirms_member_in_zst(tmp_path, phase):
   day = datetime(2026, 8, 25)
   sealed_seg, ghost_seg = _two_segments(tmp_path, day)
   tar_path, zst = _seal_day(tmp_path, sealed_seg, day)
@@ -2232,7 +2268,7 @@ def test_ghost_delete_retry_reconfirms_member_in_zst(tmp_path):
   state = _verified_ready_state(coord, tar_path, zst, [sealed_seg, ghost_seg])
   with state._lock:
     state._manifest["entries"][str(ghost_seg)]["deleted"] = True
-    state._manifest["phase"] = PHASE_DONE
+    state._manifest["phase"] = phase
     _save_manifest(state._manifest_path, state._manifest)
   assert coord._get_or_create_day(tar_path).needs_ghost_delete_retry()
 
