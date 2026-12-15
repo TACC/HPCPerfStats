@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import signal
 import subprocess
+import time
 
 import pytest
 
@@ -218,3 +219,65 @@ def test_f2_row3_advancing_true_thinned_false_kept(monkeypatch):
   idle = [float(ln.split("idle_s=")[1].split()[0]) for ln in logs]
   assert all("advancing=false" in ln for ln in logs)
   assert idle == [0.0, 30.0, 60.0, 90.0, 95.0]
+
+
+def _pid_gone(pid: int) -> bool:
+  """True when ``pid`` no longer runs (absent or a zombie awaiting reap)."""
+  try:
+    with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+      return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+  except OSError:
+    return True
+
+
+def test_progress_stop_predicate_kills_process_group(tmp_path):
+  """A set stop predicate kills the child's whole process group.
+
+  hpcperfstats02 2026-12-14: drain could not stop a running restore, whose
+  zstd runs in its own session (``start_new_session``), so supervisord's
+  group kill never reached it and the stop outlived SIGKILL. The runner
+  reads the stop predicate each poll (a flag, no timer), kills the group
+  (grandchildren included) and raises ``SubprocessStopped``, which is not a
+  ``ProgressIdleError`` (no stall) and not a ``RuntimeError`` (the restore
+  failure handlers would delete the partial).
+  """
+  pidfile = tmp_path / "grandchild.pid"
+  polls = {"n": 0}
+
+  def _stop() -> bool:
+    polls["n"] += 1
+    return polls["n"] > 3 and pidfile.is_file()
+
+  with pytest.raises(progress_io.SubprocessStopped) as raised:
+    progress_io.run_subprocess_with_progress(
+      ["sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait"],
+      stage="zstd_decompress",
+      progress_path=str(tmp_path / "out"),
+      idle_s=0.0,
+      poll_s=0.05,
+      stop_requested=_stop,
+    )
+  assert not isinstance(raised.value, (RuntimeError, OSError))
+  assert raised.value.stage == "zstd_decompress"
+  assert raised.value.reason == "shutdown"
+  grandchild = int(pidfile.read_text())
+  for _ in range(100):
+    if _pid_gone(grandchild):
+      break
+    time.sleep(0.05)
+  assert _pid_gone(grandchild)
+
+
+def test_progress_stop_predicate_set_before_start_spawns_nothing(
+  monkeypatch,
+):
+  """A stop predicate already true refuses to start the child at all."""
+
+  def _no_popen(*_a, **_k):
+    raise AssertionError("no child may start while stopping")
+
+  monkeypatch.setattr(progress_io.subprocess, "Popen", _no_popen)
+  with pytest.raises(progress_io.SubprocessStopped):
+    progress_io.run_subprocess_with_progress(
+      ["zstd"], stage="zstd_decompress", stop_requested=lambda: True
+    )

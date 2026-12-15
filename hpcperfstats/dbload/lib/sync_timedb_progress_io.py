@@ -5,8 +5,13 @@ Semantic progress (byte/unit) resets the idle clock. Process liveness alone
 never resets idle. Long subprocesses use Popen + poll with process-group
 TERM then SIGKILL on idle stall (no absolute wall timeout).
 
+A long subprocess also stops when its caller's stop predicate turns true
+(the process shutdown flag, read once per poll; never a timer): the child's
+process group is killed and ``SubprocessStopped`` is raised.
+
 Attributes:
   ProgressIdleError: Raised when idle-no-progress kill fires on a subprocess.
+  SubprocessStopped: Raised when a stop predicate (shutdown) ends a child.
   _progress_log_last_mono: Rate-limit map for SOP progress lines, keyed by
     stage, path and advancing state.
   _PROGRESS_LOG_MIN_INTERVAL_S: Minimum seconds between ``advancing=false``
@@ -26,7 +31,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from hpcperfstats.dbload.lib import conf_parser as cfg
+from hpcperfstats.dbload.lib import conf_parser as cfg, shutdown_utils
 from hpcperfstats.dbload.lib.print_utils import log_print
 
 _progress_log_last_mono: dict[str, float] = {}
@@ -71,6 +76,116 @@ class ProgressIdleError(RuntimeError):
     self.stage = stage
     self.idle_s = idle_s
     self.path = path
+
+
+class SubprocessStopped(Exception):
+  """
+  Raised when a stop predicate (process shutdown) ended a long subprocess.
+
+  Deliberately not a ``RuntimeError``, ``OSError`` or ``ProgressIdleError``:
+  the failure handlers on the restore and seal chains catch those and delete
+  their partial output or count a failure, while a stopped child is neither
+  a failure nor a stall. Callers requeue the work with no attempt bump.
+
+  Attributes:
+    stage: Stage token of the stopped child (``zstd_decompress`` ...).
+    path: Path label for operators.
+    reason: Always ``shutdown``; day close logs it as the yield reason.
+  """
+
+  reason = "shutdown"
+
+  def __init__(self, stage: str, path: str) -> None:
+    """
+    Build the stop error with its stage and path labels.
+
+    Args:
+      stage (str): Stage token of the stopped child.
+      path (str): Path label for logs.
+
+    Returns:
+      None
+
+    Examples:
+      >>> str(SubprocessStopped("zstd_decompress", "/d/x.tmp"))
+      'subprocess stopped stage=zstd_decompress path=/d/x.tmp reason=shutdown'
+    """
+    super().__init__(
+      f"subprocess stopped stage={stage} path={path} reason={self.reason}"
+    )
+    self.stage = stage
+    self.path = path
+
+
+def shutdown_stop_requested() -> bool:
+  """
+  Return True once the process shutdown flag is set (a stop predicate).
+
+  ``request_shutdown`` (orchestrator) and the supervisor SIGTERM handler set
+  ``shutdown_utils.shutdown_requested[0]``; reading it is a flag check, not
+  a timer.
+
+  Returns:
+    bool: True while the process is shutting down.
+
+  Examples:
+    >>> shutdown_stop_requested() in (True, False)
+    True
+  """
+  return bool(shutdown_utils.shutdown_requested[0])
+
+
+def proc_io_read_bytes(pid: int) -> int:
+  """
+  Return the bytes a process has read so far (``/proc/<pid>/io`` ``rchar``).
+
+  Args:
+    pid (int): Child process id.
+
+  Returns:
+    int: ``rchar``, or 0 when ``/proc`` cannot be read (non-Linux, child
+    gone), so a reader with no counter never shows progress.
+
+  Examples:
+    >>> proc_io_read_bytes(-1)
+    0
+  """
+  try:
+    with open(f"/proc/{int(pid)}/io", encoding="ascii") as fh:
+      for line in fh:
+        if line.startswith("rchar:"):
+          return int(line.split(":", 1)[1])
+  except OSError, ValueError:
+    pass
+  return 0
+
+
+def stop_process_group_and_raise(
+  proc: subprocess.Popen, stage: str, path: str
+) -> None:
+  """
+  Kill a stopped child's process group, log once and raise the stop error.
+
+  Args:
+    proc (subprocess.Popen): Child started with ``start_new_session=True``.
+    stage (str): Stage token for the log line and the error.
+    path (str): Path label for the log line and the error.
+
+  Returns:
+    None
+
+  Raises:
+    SubprocessStopped: Always, after the group is killed and reaped.
+
+  Examples:
+    >>> stop_process_group_and_raise(None, "s", "/p")  # doctest: +SKIP
+  """
+  _kill_process_group(proc)
+  log_print(
+    f"subprocess stopped stage={stage} path={path} reason=shutdown",
+    flush=True,
+  )
+  raise SubprocessStopped(stage, path)
 
 
 def log_progress_sop(
@@ -179,15 +294,20 @@ def run_subprocess_with_progress(
   idle_s: float | None = None,
   poll_s: float = 1.0,
   progress_fn: Callable[[], int | float] | None = None,
+  progress_pid_fn: Callable[[int], int | float] | None = None,
   on_progress: Callable[[int], None] | None = None,
+  stop_requested: Callable[[], bool] | None = None,
   clock: Any = time.monotonic,
   **popen_kwargs: Any,
 ) -> subprocess.CompletedProcess:
   """
   Run a long subprocess with semantic progress + idle kill (no wall timeout).
 
-  Progress is measured by ``progress_fn`` (default: size of ``progress_path``).
-  Child PID aliveness alone does not reset the idle clock.
+  Progress is measured by ``progress_pid_fn(child pid)`` when given, else
+  ``progress_fn`` (default: size of ``progress_path``). Child PID aliveness
+  alone does not reset the idle clock. ``stop_requested`` is read before the
+  child starts and once per poll; when it returns True the child's process
+  group is killed and ``SubprocessStopped`` is raised.
 
   Args:
     args (list[str]): Argv for ``Popen``.
@@ -197,8 +317,12 @@ def run_subprocess_with_progress(
     idle_s (float | None): Idle window; ``None`` uses ``sync_ingest_stall_idle_s``.
     poll_s (float): Poll interval seconds.
     progress_fn (Callable | None): Returns a monotonic progress counter.
+    progress_pid_fn (Callable | None): Returns a monotonic progress counter
+      for the child pid (for example ``proc_io_read_bytes``).
     on_progress (Callable | None): Called once per poll with the measured
       counter while the child still runs (not after it exits).
+    stop_requested (Callable | None): Stop predicate (for example
+      ``shutdown_stop_requested``); None never stops.
     clock (Any): Monotonic clock (injectable for tests).
     **popen_kwargs (Any): Extra kwargs for ``Popen`` (stdout/stderr defaults).
 
@@ -207,6 +331,7 @@ def run_subprocess_with_progress(
 
   Raises:
     ProgressIdleError: When no semantic progress for ``idle_s``.
+    SubprocessStopped: When ``stop_requested`` returned True.
     FileNotFoundError: When the executable is missing.
     Exception: Propagates unexpected child/control-flow failures.
 
@@ -235,14 +360,20 @@ def run_subprocess_with_progress(
     except OSError:
       return 0
 
-  measure = progress_fn or _default_progress
   path_label = str(progress_path or (args[0] if args else "subprocess"))
+  if stop_requested is not None and stop_requested():
+    raise SubprocessStopped(stage, path_label)
   kwargs = dict(popen_kwargs)
   kwargs.setdefault("stdout", subprocess.PIPE)
   kwargs.setdefault("stderr", subprocess.PIPE)
   kwargs.setdefault("text", True)
   kwargs["start_new_session"] = True
   proc = subprocess.Popen(args, **kwargs)
+  measure = (
+    (lambda: progress_pid_fn(proc.pid))
+    if progress_pid_fn is not None
+    else (progress_fn or _default_progress)
+  )
   last_metric = float(measure())
   last_progress_mono = float(clock())
   first = True
@@ -277,6 +408,8 @@ def run_subprocess_with_progress(
           stdout=stdout,
           stderr=stderr,
         )
+      if stop_requested is not None and stop_requested():
+        stop_process_group_and_raise(proc, stage, path_label)
       if idle_s > 0.0 and idle_elapsed >= idle_s:
         _kill_process_group(proc)
         raise ProgressIdleError(

@@ -245,7 +245,10 @@ from hpcperfstats.dbload.lib.sync_timedb_proc_data_insert import (
   proc_insert_arm,
   use_copy_proc_insert,
 )
-from hpcperfstats.dbload.lib.sync_timedb_progress_io import ProgressIdleError
+from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+  ProgressIdleError,
+  SubprocessStopped,
+)
 from hpcperfstats.dbload.lib.sync_timedb_queue_orchestrator import (
   run_sync_timedb_queue_orchestrator,
 )
@@ -2383,6 +2386,8 @@ class ArchiveAppendOutcome:
       pressure instead of counting toward ``env_defer``).
     appended: Members this job wrote to the daily tar; above 0 restarts the
       day's seal quiet clock (the job store append stamp).
+    stopped: Shutdown stopped the batch's restore (``SubprocessStopped``);
+      the drain requeues it with no attempt bump and no ``env_defer`` count.
   """
 
   ok: bool = True
@@ -2398,6 +2403,7 @@ class ArchiveAppendOutcome:
   ingest_pending_paths: tuple = ()
   space_deferred: bool = False
   appended: int = 0
+  stopped: bool = False
 
   def __bool__(self) -> Any:
     """
@@ -5554,7 +5560,8 @@ def archive_stats_files(archive_info: Any) -> Any:
   Append stats files to a daily ``.tar`` (verify, recover, dedupe).
 
   zstd sealing and removal of raw stats run on the day_close queue workers
-  (seal → raw removal → tar-drop), not after each append.
+  (seal → raw removal → tar-drop), not after each append. A restore that the
+  shutdown drain stops returns ``ArchiveAppendOutcome(stopped=True)``.
 
   Args:
     archive_info (Any): Archive info passed to this helper.
@@ -5571,6 +5578,9 @@ def archive_stats_files(archive_info: Any) -> Any:
   try:
     with _sync_worker_db_task():
       result = _archive_stats_files_body(archive_info)
+  except SubprocessStopped:
+    # Shutdown stopped the batch's sealed-day restore; raw files stay.
+    result = ArchiveAppendOutcome(ok=False, soft_requeue=True, stopped=True)
   finally:
     _release_ingest_worker_memory()
   return result

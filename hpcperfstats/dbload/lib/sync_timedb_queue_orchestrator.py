@@ -240,6 +240,7 @@ from hpcperfstats.dbload.lib.sync_timedb_populate_pool import (
   PopulatePoolController,
   set_populate_pool_controller,
 )
+from hpcperfstats.dbload.lib.sync_timedb_progress_io import SubprocessStopped
 from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
   archive_identity,
   raw_path_in_sealed_members,
@@ -3483,6 +3484,11 @@ def _run_day_close_job(
       Returns:
         str | None: ``yielded``, ``verify_failed``, or None to continue.
 
+      Raises:
+        Exception: Only ``SubprocessStopped`` (shutdown stopped the verify's
+          tar restore) is re-raised; the job handler turns it into
+          ``yielded`` (no attempt bump).
+
       Examples:
         >>> # nested helper inside _run_day_close_job
         >>> None is None
@@ -3497,6 +3503,8 @@ def _run_day_close_job(
           )
         except TypeError:
           pre_seal_ok = coord.run_pre_seal_verify_sync(tar_path)
+      except SubprocessStopped:
+        raise
       except Exception as exc:
         _log(
           f"queue_orchestrator day_close pre_seal_verify fail day={day_token} err={type(exc).__name__}",
@@ -3732,7 +3740,7 @@ def _run_day_close_job(
           progress.record(day_token, "reconcile", 1)
           _day_close_stage_failure(day_token, "reconcile_merge", failed=False)
           _stage_exit("reconcile_merge", result="ok")
-        except DayCloseYieldError as exc:
+        except (DayCloseYieldError, SubprocessStopped) as exc:
           reason = str(getattr(exc, "reason", "") or "yield_requested")
           _stage_exit("reconcile_merge", result="yielded", reason=reason)
           return "yielded"
@@ -3769,7 +3777,7 @@ def _run_day_close_job(
           progress.record(day_token, "dedupe", 1)
           _day_close_stage_failure(day_token, "dedupe", failed=False)
           _stage_exit("dedupe", result="ok")
-        except DayCloseYieldError as exc:
+        except (DayCloseYieldError, SubprocessStopped) as exc:
           reason = str(getattr(exc, "reason", "") or "yield_requested")
           _stage_exit("dedupe", result="yielded", reason=reason)
           return "yielded"
@@ -4094,7 +4102,10 @@ def _run_day_close_job(
           log_fn=log_fn,
         )
         _stage_exit("tar_drop", result="fail", reason=type(exc).__name__)
-  except DayCloseYieldError as exc:
+  except (DayCloseYieldError, SubprocessStopped) as exc:
+    # A restore or seal stopped by shutdown (reason=shutdown) yields like a
+    # hot-path yield; the stopped step already kept its partial or removed
+    # its temp.
     reason = str(getattr(exc, "reason", "") or "yield_requested")
     _log(
       f"queue_orchestrator day_close stage_exit day={day_token} stage={stage} "
@@ -7204,6 +7215,18 @@ def _drain_append_ready(
         log_fn=log_fn,
       )
     if failed:
+      continue
+    if getattr(result, "stopped", False):
+      # The stop fires only while draining, so this requeue happens once per
+      # shutdown and is not the batch's fault.
+      _log(
+        f"queue_orchestrator append stopped path={key} reason=shutdown",
+        log_fn=log_fn,
+      )
+      for job in jobs:
+        _requeue_claimed_job_without_attempt_bump(
+          client, claim=job, log_fn=log_fn
+        )
       continue
     if _archive_append_outcome_is_soft_requeue(result):
       _log(

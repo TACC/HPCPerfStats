@@ -12,9 +12,10 @@ Attributes:
   ENVIRONMENT_ERRNOS: ``errno`` values that describe the host, not the file.
   ENVIRONMENT_STDERR_MARKERS: Lower-cased child-process stderr fragments that
     report the same errno family when only text is available (tar/zstd).
-  ENVIRONMENT_EXCEPTION_NAMES: DB driver exception class names (Django and
-    psycopg) treated as environment errors; matched on the MRO so neither
-    driver has to be importable here.
+  ENVIRONMENT_EXCEPTION_NAMES: Exception class names treated as environment
+    errors: DB driver errors (Django and psycopg), the write-stage shutdown
+    and ``SubprocessStopped`` (a child the process shutdown stopped);
+    matched on the MRO so none has to be importable here.
   READABLE: Readability probe result: archive lists cleanly.
   CORRUPT: Readability probe result: archive really cannot be read.
   TRANSIENT: Readability probe result: the probe itself failed for an
@@ -68,6 +69,7 @@ ENVIRONMENT_EXCEPTION_NAMES = frozenset(
     "InterfaceError",
     "PermissionError",
     "IngestWriteStageShutdownError",
+    "SubprocessStopped",
   }
 )
 
@@ -83,7 +85,8 @@ def is_environment_error(exc: BaseException | None) -> bool:
 
   Covers every ``ArchiveMembersStoreUnavailableError`` subclass (coordination
   and populate misses), ``PermissionError``, DB ``OperationalError`` /
-  ``InterfaceError`` (Django or psycopg, matched by class name on the MRO), and
+  ``InterfaceError`` (Django or psycopg, matched by class name on the MRO),
+  ``SubprocessStopped`` (a restore child the shutdown drain stopped), and
   ``OSError`` (including ``BlockingIOError``) whose errno is in
   ``ENVIRONMENT_ERRNOS``. Chained causes are followed once so a wrapper raised
   ``from`` an environment error is classified like its cause.

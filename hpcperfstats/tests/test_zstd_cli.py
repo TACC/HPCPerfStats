@@ -97,7 +97,8 @@ def test_zstd_compress_tar_to_file_uses_t0_when_thread_count_zero(
   tar_path.write_bytes(b"payload")
 
   with patch(
-    "hpcperfstats.dbload.lib.zstd_cli.subprocess.run", side_effect=_fake_run
+    "hpcperfstats.dbload.lib.zstd_cli._run_zstd_until_shutdown",
+    side_effect=_fake_run,
   ):
     zstd_compress_tar_to_file(str(tar_path), str(zst_path), 0, 6)
 
@@ -116,7 +117,8 @@ def test_zstd_compress_tar_to_file_command_shape(monkeypatch, tmp_path):
   tar_path.write_bytes(b"payload")
 
   with patch(
-    "hpcperfstats.dbload.lib.zstd_cli.subprocess.run", side_effect=_fake_run
+    "hpcperfstats.dbload.lib.zstd_cli._run_zstd_until_shutdown",
+    side_effect=_fake_run,
   ):
     zstd_compress_tar_to_file(str(tar_path), str(zst_path), 2, 6)
 
@@ -695,3 +697,86 @@ def test_decompress_wait_owner_empty_dest_is_not_success(monkeypatch, tmp_path):
     assert called == []
   finally:
     set_process_archive_members_store(None)
+
+
+def _fake_slow_zstd(tmp_path, pidfile):
+  """A zstd stand-in: writes a partial ``-o`` output, records its pid, sleeps."""
+  script = tmp_path / "fake_zstd"
+  script.write_text(
+    f"#!{sys.executable}\n"
+    "import os, sys, time\n"
+    "a = sys.argv\n"
+    "open(a[a.index('-o') + 1], 'wb').write(b'partial')\n"
+    f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+    "time.sleep(60)\n"
+  )
+  script.chmod(0o755)
+  return str(script)
+
+
+def _set_shutdown_when(path, flag):
+  """Set the process shutdown flag once ``path`` exists (a helper thread)."""
+  import threading
+  import time
+
+  def _run():
+    for _ in range(400):
+      if os.path.exists(path):
+        flag[0] = True
+        return
+      time.sleep(0.025)
+
+  t = threading.Thread(target=_run, daemon=True)
+  t.start()
+  return t
+
+
+def _pid_gone(pid: int) -> bool:
+  """True when ``pid`` no longer runs (absent or a zombie awaiting reap)."""
+  try:
+    with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+      return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+  except OSError:
+    return True
+
+
+@pytest.mark.skipif(not shutil.which("tar"), reason="tar not on PATH")
+def test_seal_stops_on_shutdown_and_removes_tmp(monkeypatch, tmp_path):
+  """The day_close seal compress stops on shutdown only; its temp goes.
+
+  hpcperfstats02 2026-12-14: drain had no way to stop a multi-hour seal
+  compress. The blocking compress (``_seal_one_daily_tar`` ->
+  ``atomic_seal_tar_to_zst`` -> ``zstd_compress_tar_to_file`` with no
+  ``tgz_archive_dir``) still never yields to ingest, but the shutdown flag
+  kills zstd's process group and raises ``SubprocessStopped``; the seal's
+  cleanup removes ``.tar.zst.tmp`` and the open ``.tar`` is untouched.
+  """
+  import hashlib
+  import io
+
+  from hpcperfstats.dbload.lib import (
+    shutdown_utils,
+    sync_timedb_archive_helpers as ah,
+    sync_timedb_progress_io as pio,
+    zstd_cli,
+  )
+
+  tar_path = str(tmp_path / "2026-01-02.tar")
+  with tarfile.open(tar_path, "w") as tf:
+    info = tarfile.TarInfo("c401/1767312000")
+    info.size = 6
+    tf.addfile(info, io.BytesIO(b"hello!"))
+  before = hashlib.sha256(open(tar_path, "rb").read()).hexdigest()
+  zst_path = tar_path + ".zst"
+  pidfile = tmp_path / "zstd.pid"
+  fake = _fake_slow_zstd(tmp_path, pidfile)
+  monkeypatch.setattr(zstd_cli, "zstd_executable", lambda: fake)
+  monkeypatch.setattr(shutdown_utils, "shutdown_requested", [False])
+  _set_shutdown_when(str(pidfile), shutdown_utils.shutdown_requested)
+  with pytest.raises(pio.SubprocessStopped):
+    ah.atomic_seal_tar_to_zst(tar_path, zst_path, 1, 3, True, log_fn=None)
+  assert not os.path.exists(zst_path + ".tmp")
+  assert not os.path.exists(zst_path)
+  assert hashlib.sha256(open(tar_path, "rb").read()).hexdigest() == before
+  assert not ah.tar_seal_in_progress(tar_path)
+  assert _pid_gone(int(pidfile.read_text()))

@@ -4,18 +4,28 @@ Run zstd for daily archive compress/decompress (native .zst and --format=gzip).
 Attributes:
   _GZIP_FORMAT: zstd argv that selects legacy gzip input.
   _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK: Most restore-output bytes one
-    progress poll writes back and drops from the page cache.
+    progress poll starts write-back of, and most it drops from the page
+    cache.
+  _SYNC_FILE_RANGE_WRITE: ``sync_file_range`` flag that starts write-back
+    of dirty pages without waiting for it (``<linux/fs.h>``).
+  _SEAL_SHUTDOWN_POLL_S: Seconds between shutdown-flag reads while the
+    blocking seal compress runs (a poll interval, not a timeout).
+  _LIBC: One-entry cache of the libc handle ``_libc`` loads (None when
+    unavailable).
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
+import mmap
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -36,6 +46,9 @@ from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
 
 _GZIP_FORMAT = ("--format=gzip",)
 _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK = 4 << 30
+_SYNC_FILE_RANGE_WRITE = 2
+_SEAL_SHUTDOWN_POLL_S = 1.0
+_LIBC: list[Any] = []
 
 
 def _page_cache_hints_enabled() -> bool:
@@ -187,23 +200,150 @@ def drop_page_cache_for_fd(fd: Any, offset: int, length: int) -> None:
     pass
 
 
+def _libc() -> Any:
+  """
+  Return libc with the ``mmap`` / ``mincore`` / ``sync_file_range`` types set.
+
+  Python's ``os`` has no ``sync_file_range`` and its ``mmap`` exposes no
+  ``mincore``, so the restore trim calls libc through ctypes. Loaded once.
+
+  Returns:
+    Any: The ``ctypes.CDLL`` handle, or None off Linux or when libc lacks a
+    symbol (the trim then starts no write-back and drops nothing).
+
+  Examples:
+    >>> _libc() is None or hasattr(_libc(), "mincore")
+    True
+  """
+  if not _LIBC:
+    lib = None
+    if sys.platform == "linux":
+      try:
+        lib = ctypes.CDLL(None, use_errno=True)
+        lib.mmap.argtypes = [
+          ctypes.c_void_p,
+          ctypes.c_size_t,
+          ctypes.c_int,
+          ctypes.c_int,
+          ctypes.c_int,
+          ctypes.c_long,
+        ]
+        lib.mmap.restype = ctypes.c_void_p
+        lib.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.munmap.restype = ctypes.c_int
+        lib.mincore.argtypes = [
+          ctypes.c_void_p,
+          ctypes.c_size_t,
+          ctypes.POINTER(ctypes.c_ubyte),
+        ]
+        lib.mincore.restype = ctypes.c_int
+        lib.sync_file_range.argtypes = [
+          ctypes.c_int,
+          ctypes.c_int64,
+          ctypes.c_int64,
+          ctypes.c_uint,
+        ]
+        lib.sync_file_range.restype = ctypes.c_int
+      except OSError, AttributeError:
+        lib = None
+    _LIBC.append(lib)
+  return _LIBC[0]
+
+
+def _start_writeback(fd: int, offset: int, length: int) -> bool:
+  """
+  Start write-back of a file range (``SYNC_FILE_RANGE_WRITE``).
+
+  Does not wait for completion; may block on queue admission when the
+  device's request queue is full.
+
+  Args:
+    fd (int): Open descriptor (read-only is enough).
+    offset (int): First byte of the range.
+    length (int): Range length in bytes.
+
+  Returns:
+    bool: True when write-back of the range was started.
+
+  Examples:
+    >>> _start_writeback(-1, 0, 4096)
+    False
+  """
+  lib = _libc()
+  if lib is None or length <= 0:
+    return False
+  return lib.sync_file_range(fd, offset, length, _SYNC_FILE_RANGE_WRITE) == 0
+
+
+def _first_resident_offset(fd: int, start: int, end: int) -> int:
+  """
+  Return the offset of the first page of ``[start, end)`` still in memory.
+
+  ``mincore`` on a read-only shared mapping of the range (mapping faults in
+  nothing). On Linux 5.14 ``mincore`` reports residency only (bit 0; the
+  other bits are reserved), so a dirty or under-write-back page cannot be
+  told from a clean cached one: every resident page counts as possibly
+  dirty. ``start`` and ``end`` are page multiples within the file.
+
+  Args:
+    fd (int): Open descriptor of the file.
+    start (int): Page-aligned window start.
+    end (int): Page-aligned window end.
+
+  Returns:
+    int: The first resident page's offset, ``end`` when none is resident,
+    or ``start`` when the probe fails (nothing is proven gone).
+
+  Examples:
+    >>> _first_resident_offset(-1, 0, 4096)
+    0
+  """
+  lib = _libc()
+  length = end - start
+  if lib is None or length <= 0:
+    return start
+  addr = lib.mmap(None, length, mmap.PROT_READ, mmap.MAP_SHARED, fd, start)
+  if addr is None or addr == ctypes.c_void_p(-1).value:
+    return start
+  try:
+    vec = (ctypes.c_ubyte * (length // mmap.PAGESIZE))()
+    if lib.mincore(addr, length, vec) != 0:
+      return start
+    resident = next((i for i, b in enumerate(vec) if b & 1), None)
+  finally:
+    lib.munmap(addr, length)
+  return end if resident is None else start + resident * mmap.PAGESIZE
+
+
 class _RestoreOutputCacheTrim:
   """
-  Write back and drop the written range of a restore output while zstd runs.
+  Drop a restore output's written-back pages while zstd still writes it.
 
   A multi-TB ``zstd -d -o`` otherwise leaves its output in the pipeline
   cgroup's page cache as dirty and cached pages, which the ingest admission
-  gates count against ``memory.max``. Each call (one per progress poll)
-  ``fdatasync``s the file, then ``POSIX_FADV_DONTNEED``s the bytes written
-  since the last call, at most ``_RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK``
-  and never past ``size``. A no-op off Linux and with
-  ``sync_pipeline_drop_page_cache=no``.
+  gates count against ``memory.max``. Each call (one per progress poll):
+
+  1. ``POSIX_FADV_DONTNEED`` over the window ``[_dropped, _started)`` (bytes
+     whose write-back an earlier call started), at most
+     ``_RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK``; DONTNEED drops clean pages
+     only and leaves dirty and under-write-back pages cached;
+  2. ``_dropped`` advances to the first page ``mincore`` still finds
+     resident, never past it, so a page that may still be dirty stays in the
+     window and the next call issues DONTNEED over it again;
+  3. ``sync_file_range(SYNC_FILE_RANGE_WRITE)`` starts write-back of the
+     bytes written since the last call (at most the same bound, never past
+     ``size``); it does not wait for completion and may block on queue
+     admission.
+
+  No ``fdatasync``: the trim never waits for the device. A no-op off Linux
+  and with ``sync_pipeline_drop_page_cache=no``.
 
   Attributes:
     path: Restore output path (``<day>.tar.decomp.tmp``).
     _enabled: Page cache hints were on when the trim was built.
     _fd: Read-only descriptor, opened on the first call that trims.
-    _dropped: Bytes from offset 0 already written back and dropped.
+    _started: Bytes from offset 0 whose write-back was started.
+    _dropped: Page-aligned bytes from offset 0 proven no longer cached.
   """
 
   def __init__(self, path: str) -> None:
@@ -223,11 +363,12 @@ class _RestoreOutputCacheTrim:
     self.path = path
     self._enabled = _page_cache_hints_enabled()
     self._fd: int | None = None
+    self._started = 0
     self._dropped = 0
 
   def __call__(self, size: int) -> None:
     """
-    Write back, then drop, the output bytes written since the last call.
+    Drop the written-back window, then start write-back of the new bytes.
 
     Args:
       size (int): Output size measured by this progress poll.
@@ -238,17 +379,30 @@ class _RestoreOutputCacheTrim:
     Examples:
       >>> _RestoreOutputCacheTrim("/nonexistent/x.tmp")(4096)
     """
-    end = min(int(size), self._dropped + _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK)
-    if not self._enabled or end <= self._dropped:
+    if not self._enabled:
+      return
+    bound = _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK
+    window_end = min(self._started, self._dropped + bound)
+    window_end -= window_end % mmap.PAGESIZE
+    new_end = min(int(size), self._started + bound)
+    if window_end <= self._dropped and new_end <= self._started:
       return
     try:
       if self._fd is None:
         self._fd = os.open(self.path, os.O_RDONLY)
-      os.fdatasync(self._fd)
     except OSError:
       return
-    drop_page_cache_for_fd(self._fd, self._dropped, end - self._dropped)
-    self._dropped = end
+    if window_end > self._dropped:
+      drop_page_cache_for_fd(
+        self._fd, self._dropped, window_end - self._dropped
+      )
+      self._dropped = _first_resident_offset(
+        self._fd, self._dropped, window_end
+      )
+    if new_end > self._started and _start_writeback(
+      self._fd, self._started, new_end - self._started
+    ):
+      self._started = new_end
 
   def close(self) -> None:
     """
@@ -558,6 +712,63 @@ def _run_zstd(
   )
 
 
+def _run_zstd_until_shutdown(cmd: list[str]) -> subprocess.CompletedProcess:
+  """
+  Run a blocking zstd that only the process shutdown flag can stop.
+
+  The day_close seal compress (``_seal_one_daily_tar``) never yields to
+  ingest and is never idle-killed, but it must not hold drain at shutdown.
+  zstd runs in its own process group, and every ``_SEAL_SHUTDOWN_POLL_S``
+  the wait reads the shutdown flag (a poll, not a timer). On shutdown the group is killed (TERM, grace, KILL, reap) and
+  ``SubprocessStopped`` is raised; the caller removes its temp output.
+  stderr goes to an unlinked temp file, so no pipe can fill.
+
+  Args:
+    cmd (list[str]): zstd argv.
+
+  Returns:
+    subprocess.CompletedProcess: Exit code and decoded stderr.
+
+  Raises:
+    SubprocessStopped: Shutdown was requested before or while zstd ran.
+    Exception: Anything else that interrupts the wait, after zstd's process
+      group is killed.
+
+  Examples:
+    >>> _run_zstd_until_shutdown(["true"]).returncode
+    0
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+    SubprocessStopped,
+    _kill_process_group,
+    shutdown_stop_requested,
+    stop_process_group_and_raise,
+  )
+
+  out_path = cmd[cmd.index("-o") + 1] if "-o" in cmd else cmd[-1]
+  if shutdown_stop_requested():
+    raise SubprocessStopped("zstd_compress", out_path)
+  with tempfile.TemporaryFile() as err:
+    proc = subprocess.Popen(
+      cmd,
+      stdout=subprocess.DEVNULL,
+      stderr=err,
+      start_new_session=True,
+    )
+    try:
+      while proc.poll() is None:
+        if shutdown_stop_requested():
+          stop_process_group_and_raise(proc, "zstd_compress", out_path)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+          proc.wait(timeout=_SEAL_SHUTDOWN_POLL_S)
+    except BaseException:
+      _kill_process_group(proc)
+      raise
+    err.seek(0)
+    stderr = err.read().decode("utf-8", errors="replace")
+  return subprocess.CompletedProcess(cmd, proc.returncode, None, stderr)
+
+
 def _popen_zstd(
   cmd: list[str],
   **kwargs: Any,
@@ -584,31 +795,49 @@ def _popen_zstd(
 
 def _verify_uncompressed_tar_readable(tar_path: str) -> bool:
   """
-  Internal helper to handle verify uncompressed tar readable.
+  Return True when GNU ``tar tf`` reads the restored tar to its end.
 
   Uses ``tar tf`` RC only (stdout/stderr to DEVNULL) so giant listings are
-  never retained in the supervisor heap.
+  never retained in the supervisor heap. The listing runs through
+  ``run_subprocess_with_progress``: bytes the child reads (``rchar``) are
+  its progress, so a stuck read is idle-killed (a failed verify), and the
+  process shutdown flag stops it (``SubprocessStopped`` propagates; a stop
+  is not a verify failure).
 
   Args:
-    tar_path (str): String for tar path.
+    tar_path (str): Restored tar (the ``.decomp.tmp``) to list.
 
   Returns:
-    bool: True or False for this check.
+    bool: True when ``tar tf`` exited 0.
+
+  Raises:
+    SubprocessStopped: Shutdown stopped the listing.
 
   Examples:
     >>> _verify_uncompressed_tar_readable("x")  # doctest: +SKIP
   """
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+    ProgressIdleError,
+    proc_io_read_bytes,
+    run_subprocess_with_progress,
+    shutdown_stop_requested,
+  )
+
   tar_bin = _tar_list_executable()
   _advise_sequential_read(tar_path)
   try:
-    result = subprocess.run(
+    result = run_subprocess_with_progress(
       [tar_bin, "tf", tar_path],
+      progress_path=tar_path,
+      stage="tar_verify",
+      metric="bytes",
+      progress_pid_fn=proc_io_read_bytes,
+      stop_requested=shutdown_stop_requested,
       stdout=subprocess.DEVNULL,
       stderr=subprocess.DEVNULL,
-      check=False,
     )
     ok = result.returncode == 0
-  except OSError, subprocess.SubprocessError:
+  except OSError, subprocess.SubprocessError, ProgressIdleError:
     ok = False
   if ok:
     _advise_drop_cache(tar_path)
@@ -635,6 +864,7 @@ def _decompress_to_path(
     ValueError: Raised when ``_decompress_to_path`` hits a ``ValueError``
     failure path.
     ProgressIdleError: zstd wrote no output bytes for the idle window.
+    SubprocessStopped: Shutdown stopped zstd; the partial output stays.
     subprocess.CalledProcessError: Raised when ``_decompress_to_path`` hits a
     ``subprocess.CalledProcessError`` failure path.
 
@@ -663,12 +893,13 @@ def _decompress_to_path(
     )
   from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
     run_subprocess_with_progress,
+    shutdown_stop_requested,
   )
 
   # DE-45: no idle Postgres backend and no growing output page cache while
   # the restore runs. DE-8: output-byte progress + idle kill (process group
   # SIGTERM, grace, SIGKILL, reap) so a hung restore cannot hold the restore
-  # token forever.
+  # token forever; the shutdown flag stops it the same way (drain).
   _release_thread_db_connections()
   with contextlib.closing(_RestoreOutputCacheTrim(output_path)) as trim:
     result = run_subprocess_with_progress(
@@ -677,6 +908,7 @@ def _decompress_to_path(
       stage="zstd_decompress",
       metric="bytes",
       on_progress=trim,
+      stop_requested=shutdown_stop_requested,
       stdout=subprocess.DEVNULL,
       stderr=subprocess.PIPE,
       text=True,
@@ -750,6 +982,11 @@ def decompress_compressed_to_tar(
   ``thread_count`` is the canonical public parameter name. ``zstd_threads`` and
   ``num_threads`` are accepted as deprecated keyword aliases only.
 
+  Shutdown (the process shutdown flag) stops the decompress or its ``tar tf``
+  verify, or refuses to start one: ``SubprocessStopped`` propagates and the
+  partial ``<tar>.decomp.tmp`` stays on disk (a stop is not a failure, so
+  none of the delete-on-failure paths runs).
+
   Args:
     compressed_path (str): String for compressed path.
     tar_path (str): String for tar path.
@@ -765,6 +1002,9 @@ def decompress_compressed_to_tar(
   Returns:
     bool: True or False for this check.
 
+  Raises:
+    SubprocessStopped: Shutdown stopped or refused the restore.
+
   Examples:
     >>> decompress_compressed_to_tar(0)  # doctest: +SKIP
   """
@@ -777,6 +1017,15 @@ def decompress_compressed_to_tar(
   if _tar_dest_is_nonempty(tar_path):
     return True
   from hpcperfstats.dbload.lib import conf_parser as cfg
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+    SubprocessStopped,
+    shutdown_stop_requested,
+  )
+
+  # A restore started while draining would first delete the partial that a
+  # stopped restore kept.
+  if shutdown_stop_requested():
+    raise SubprocessStopped("zstd_decompress", tar_path)
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     calendar_date_from_daily_tar_path,
     invalidate_after_daily_tar_mutation,
@@ -1080,6 +1329,8 @@ def zstd_compress_tar_to_file(
 
   When ``tgz_archive_dir`` is set, polls for ingest hot signals every 5s during
   the zstd subprocess and raises ``DayCloseYieldError`` cooperatively.
+  Without it (the day_close seal) the compress neither yields nor idle-kills;
+  only the process shutdown flag stops it (``_run_zstd_until_shutdown``).
 
   Args:
     tar_path (str): String for tar path.
@@ -1096,6 +1347,7 @@ def zstd_compress_tar_to_file(
     Exception: Raised when ``zstd_compress_tar_to_file`` hits a ``Exception``
     failure path.
     ProgressIdleError: When zstd output size is idle for the stall window.
+    SubprocessStopped: Shutdown stopped the blocking compress.
     subprocess.CalledProcessError: Raised when ``zstd_compress_tar_to_file``
     hits a ``subprocess.CalledProcessError`` failure path.
 
@@ -1229,14 +1481,9 @@ def zstd_compress_tar_to_file(
       if proc.stdout is not None:
         proc.stdout.close()
   else:
-    # Non-cooperative callers (unit / one-shot): keep ``_run_zstd``. Production
-    # seal passes ``tgz_archive_dir`` and uses progress + idle kill above.
-    result = _run_zstd(
-      cmd,
-      capture_output=True,
-      text=True,
-      check=False,
-    )
+    # The day_close seal (``_seal_one_daily_tar``) and one-shot callers never
+    # yield to ingest and are never idle-killed; only shutdown stops them.
+    result = _run_zstd_until_shutdown(cmd)
     if result.returncode != 0:
       raise subprocess.CalledProcessError(
         result.returncode,

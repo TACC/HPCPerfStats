@@ -8361,7 +8361,8 @@ def _seal_day_on_helper_thread(daily, tar_path):
 
 def _slow_blocking_compress(monkeypatch, entry, idles):
   """
-  Make the blocking ``_run_zstd`` compress write its output over ~1.2 s.
+  Make the blocking ``_run_zstd_until_shutdown`` compress write its output
+  over ~1.2 s.
 
   zstd compresses to a side file, then the fake copies it into the real
   output in 12 chunks, 0.1 s apart, recording the stage idle after each.
@@ -8389,7 +8390,7 @@ def _slow_blocking_compress(monkeypatch, entry, idles):
         idles.append(time.monotonic() - entry[3])
     return result
 
-  monkeypatch.setattr(zstd_cli, "_run_zstd", _run)
+  monkeypatch.setattr(zstd_cli, "_run_zstd_until_shutdown", _run)
 
 
 def test_dc_stage_seal_blocking_compress_heartbeats_the_day(
@@ -8845,3 +8846,243 @@ def test_raw_gate_check_error_in_raw_delete_requeues_without_attempt_bump(
     ).identity
     == ident
   )
+
+
+def test_stopped_restore_requeues_without_attempt_bump(monkeypatch):
+  """A restore stopped by shutdown requeues its batch: no bump, no counter.
+
+  hpcperfstats02 2026-12-14: drain could not stop a running append restore.
+  It now stops (``SubprocessStopped``); the append job maps that to
+  ``ArchiveAppendOutcome(stopped=True)`` and the drain requeues every job of
+  the batch with no attempt bump, no ``env_defer`` count, no dead letter and
+  no failure (bounded once per shutdown: the stop fires only while draining).
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_progress_io as pio
+  from hpcperfstats.dbload.sync_timedb import (
+    ArchiveAppendOutcome,
+    archive_stats_files,
+  )
+
+  def _stopped_body(_info):
+    raise pio.SubprocessStopped("zstd_decompress", "/d/2026-07-17.tar")
+
+  monkeypatch.setattr(st, "_archive_stats_files_body", _stopped_body)
+  monkeypatch.setattr(st, "_sync_worker_db_task", contextlib.nullcontext)
+  outcome = archive_stats_files(("/d/2026-07-17.tar.zst", ["/raw/a"]))
+  assert outcome == ArchiveAppendOutcome(
+    ok=False, soft_requeue=True, stopped=True
+  )
+
+  requeues: list[str] = []
+  counters: list = []
+  failures: list = []
+  monkeypatch.setattr(
+    qo.jq,
+    "requeue_job",
+    lambda client, *, kind, identity, owner_token, **_kw: requeues.append(
+      identity
+    ),
+  )
+  monkeypatch.setattr(
+    qo.jq, "ack_job", lambda *_a, **_k: failures.append("ack")
+  )
+  monkeypatch.setattr(
+    qo.jq,
+    "write_job_payload_field",
+    lambda *_a, **kw: counters.append(kw.get("name")),
+  )
+  monkeypatch.setattr(
+    qo.jq, "bump_job_attempt", lambda *_a, **_k: failures.append("bump")
+  )
+  monkeypatch.setattr(
+    qo, "_fail_append_batch", lambda *_a, **_k: failures.append("fail")
+  )
+  monkeypatch.setattr(
+    qo, "_dead_letter_claim", lambda *_a, **_k: failures.append("dead")
+  )
+
+  class _Ready:
+    def ready(self):
+      return True
+
+    def get(self, timeout=0):
+      return outcome
+
+  class _Claim:
+    kind = qo.jq.JOB_KIND_APPEND
+    identity = "/raw/a"
+    owner_token = "tok"
+
+  n = qo._drain_append_ready(
+    SyncTimedbJobStore(""),
+    inflight={"/d/2026-07-17.tar": _Ready()},
+    claims={"/d/2026-07-17.tar": _Claim()},
+    tgz_archive_dir="/d",
+    archive_data_dir="/a",
+  )
+  assert n == 1
+  assert requeues == ["/raw/a"]
+  assert counters == []
+  assert failures == []
+
+
+def _fake_slow_zstd(tmp_path, pidfile) -> str:
+  """A zstd stand-in: writes a partial ``-o`` output, records its pid, sleeps."""
+  import sys
+
+  script = tmp_path / "fake_zstd"
+  script.write_text(
+    f"#!{sys.executable}\n"
+    "import os, sys, time\n"
+    "a = sys.argv\n"
+    "open(a[a.index('-o') + 1], 'wb').write(b'partial')\n"
+    f"open({str(pidfile)!r}, 'a').write(str(os.getpid()) + '\\n')\n"
+    "time.sleep(60)\n"
+  )
+  script.chmod(0o755)
+  return str(script)
+
+
+def _pids_gone(pidfile) -> bool:
+  """True when every pid in ``pidfile`` is absent or a zombie."""
+  for pid in pidfile.read_text().split():
+    try:
+      with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+        if fh.read().rsplit(")", 1)[1].split()[0] != "Z":
+          return False
+    except OSError:
+      continue
+  return True
+
+
+def test_drain_stops_inflight_restore_and_seal(monkeypatch, tmp_path):
+  """Drain stops a live restore and a live day_close seal.
+
+  hpcperfstats02 2026-12-14: at shutdown a multi-TB restore and two seals
+  kept running; ``queue_orchestrator drain timeout`` and SIGKILL followed.
+  With fake zstd children, ``request_shutdown`` stops both: the restore
+  raises ``SubprocessStopped`` and keeps its partial ``.decomp.tmp`` (no
+  delete-on-failure path runs), the seal's ``.tar.zst.tmp`` is removed, the
+  sealed archive and the open tar are untouched, and no child is left.
+  """
+  import hashlib
+  import io
+  import tarfile
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_archive_helpers as ah,
+    sync_timedb_progress_io as pio,
+    zstd_cli,
+  )
+
+  qo.reset_shutdown_for_tests()
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  sealed = daily / "2026-01-01.tar.zst"
+  sealed.write_bytes(b"sealed-bytes")
+  sealed_sum = hashlib.sha256(sealed.read_bytes()).hexdigest()
+  restore_tar = str(daily / "2026-01-01.tar")
+  seal_tar = str(daily / "2026-01-02.tar")
+  with tarfile.open(seal_tar, "w") as tf:
+    info = tarfile.TarInfo("c401/1767312000")
+    info.size = 6
+    tf.addfile(info, io.BytesIO(b"hello!"))
+  seal_sum = hashlib.sha256(open(seal_tar, "rb").read()).hexdigest()
+  pidfile = tmp_path / "zstd.pids"
+  fake = _fake_slow_zstd(tmp_path, pidfile)
+  monkeypatch.setattr(zstd_cli, "zstd_executable", lambda: fake)
+  monkeypatch.setattr(zstd_cli, "_release_thread_db_connections", lambda: None)
+  results: dict = {}
+
+  def _run(name, fn):
+    try:
+      results[name] = fn()
+    except BaseException as exc:
+      results[name] = exc
+
+  threads = [
+    threading.Thread(
+      target=_run,
+      args=(
+        "restore",
+        lambda: zstd_cli.decompress_compressed_to_tar(
+          str(sealed), restore_tar, 1
+        ),
+      ),
+    ),
+    threading.Thread(
+      target=_run,
+      args=(
+        "seal",
+        lambda: ah.atomic_seal_tar_to_zst(
+          seal_tar, seal_tar + ".zst", 1, 3, True, log_fn=None
+        ),
+      ),
+    ),
+  ]
+  try:
+    for t in threads:
+      t.start()
+    for _ in range(400):
+      if pidfile.is_file() and len(pidfile.read_text().split()) == 2:
+        break
+      time.sleep(0.025)
+    qo.request_shutdown()
+    for t in threads:
+      t.join(timeout=30)
+      assert not t.is_alive()
+  finally:
+    qo.reset_shutdown_for_tests()
+  assert isinstance(results["restore"], pio.SubprocessStopped)
+  assert isinstance(results["seal"], pio.SubprocessStopped)
+  assert (daily / "2026-01-01.tar.decomp.tmp").read_bytes() == b"partial"
+  assert not os.path.exists(restore_tar)
+  assert hashlib.sha256(sealed.read_bytes()).hexdigest() == sealed_sum
+  assert not os.path.exists(seal_tar + ".zst.tmp")
+  assert not os.path.exists(seal_tar + ".zst")
+  assert hashlib.sha256(open(seal_tar, "rb").read()).hexdigest() == seal_sum
+  assert _pids_gone(pidfile)
+
+
+def test_process_exits_after_drain_with_live_restore(tmp_path):
+  """A process whose pool thread runs a restore exits once shutdown is set.
+
+  hpcperfstats02 2026-12-14: sync_timedb outlived SIGKILL at stop with a
+  restore running; drain could not end it, so the worker thread (and the
+  interpreter's join of it at exit) waited on zstd. A child interpreter runs
+  a restore on a thread-pool worker with a fake zstd, calls
+  ``request_shutdown`` and joins the pool: it must exit 0 and leave no zstd.
+  """
+  import subprocess
+  import sys
+
+  pidfile = tmp_path / "zstd.pids"
+  fake = _fake_slow_zstd(tmp_path, pidfile)
+  (tmp_path / "2026-01-01.tar.zst").write_bytes(b"sealed-bytes")
+  code = (
+    "import sys, time;"
+    "from concurrent.futures import ThreadPoolExecutor;"
+    "from hpcperfstats.dbload.lib import zstd_cli as z;"
+    "from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo;"
+    f"z.zstd_executable = lambda: {fake!r};"
+    "z._release_thread_db_connections = lambda: None;"
+    f"d = {str(tmp_path)!r};"
+    "pool = ThreadPoolExecutor(1);"
+    "fut = pool.submit(z.decompress_compressed_to_tar,"
+    " d + '/2026-01-01.tar.zst', d + '/2026-01-01.tar', 1);"
+    "[time.sleep(0.025) for _ in range(400)"
+    f" if not __import__('os').path.exists({str(pidfile)!r})];"
+    "qo.request_shutdown();"
+    "pool.shutdown(wait=True);"
+    "print(type(fut.exception()).__name__)"
+  )
+  done = subprocess.run(
+    [sys.executable, "-c", code],
+    capture_output=True,
+    text=True,
+    timeout=120,
+    cwd=os.getcwd(),
+  )
+  assert done.returncode == 0, done.stderr[-2000:]
+  assert done.stdout.strip().splitlines()[-1] == "SubprocessStopped"
+  assert _pids_gone(pidfile)

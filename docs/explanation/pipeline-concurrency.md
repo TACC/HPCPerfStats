@@ -92,7 +92,8 @@ To inspect an archive by hand, use `zstd -d -o YYYY-MM-DD.tar YYYY-MM-DD.tar.zst
 
 Large daily archives and parallel ingest raw reads fill the Linux page cache.
 With `sync_pipeline_drop_page_cache=yes`, `zstd_cli.py` issues `POSIX_FADV_SEQUENTIAL` before large scans and `POSIX_FADV_DONTNEED` after one-shot paths and streaming read batches; post-ingest raw `POSIX_FADV_DONTNEED` follows the same key.
-A sealed-day restore (`zstd -d -o <day>.tar.decomp.tmp`) writes back and drops its output while zstd runs: each progress poll `fdatasync`s the file and then advises `POSIX_FADV_DONTNEED` on the bytes written since the previous poll (`_RestoreOutputCacheTrim`), so a multi-TB restore does not fill the cgroup with dirty and cached pages that the ingest admission gates count.
+A sealed-day restore (`zstd -d -o <day>.tar.decomp.tmp`) drops its written-back output while zstd runs (`_RestoreOutputCacheTrim`), so a multi-TB restore does not fill the cgroup with dirty and cached pages that the ingest admission gates count.
+Each progress poll advises `POSIX_FADV_DONTNEED` over the bytes whose write-back an earlier poll started, stops at the first page `mincore` still finds resident (a page that may still be dirty stays for the next poll), and starts write-back of the bytes written since the previous poll with `sync_file_range(SYNC_FILE_RANGE_WRITE)`, which does not wait for completion and may block on queue admission; it never waits on `fdatasync`.
 The bytes written during the last poll stay cached for the `tar tf` verify, which seeks from header to header.
 The restore also closes its thread's idle Django backends before zstd starts, so the append job's readiness-gate connection does not sit idle for the whole restore.
 It is a hint only (not `O_DIRECT`), a no-op on macOS dev hosts, and not a substitute for lowering ingest pool width.
@@ -333,6 +334,7 @@ The session `statement_timeout` (120000 ms) and `idle_in_transaction_session_tim
 The start `sleep` lines are boot stagger only; on stop, supervisord signals programs without them.
 
 The drain programs (`hpcperfstats-rabbitmq-listener`, `sync_timedb`, `update_metrics`) set `stopsignal=TERM`, `stopasgroup=true` and `killasgroup=true`, and get `stopwaitsecs=130` because the `sync_timedb` cooperative drain is capped by `SHUTDOWN_DRAIN_TIMEOUT_S` (120s).
+During that drain a running sealed-day restore, its `tar tf` verify and the day_close seal compress stop on the shutdown flag (their own process groups are killed) and requeue; other long archive children run to the end ([shutdown stop](../reference/sync-timedb-state-machine.md#shutdown-stop)).
 `ingest_coverage_sweeper` also stops on `TERM` as a group, with `stopwaitsecs=70`.
 `rabbitmq-watcher` and `rsync_data` hold no state, so they set `stopsignal=KILL` with `stopwaitsecs=1`.
 The Compose stop grace periods sit above those waits ([Stop grace periods](../reference/compose-services.md#stop-grace-periods)), so a container stop never SIGKILLs a drain early.
