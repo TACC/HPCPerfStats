@@ -53,6 +53,29 @@ A block wrote `/tmp/rv/merge_watch.sh` with `printf '%s\n' '...' >"$F"`, one arg
 | --- | --- |
 | Resolve values such as the container name in the pasted block and write them into the generated script as a plain assignment (`"C=$C"`); give the generated script one complete command per line (short variables such as `L=`, `R=`, `P=` keep each line short), and run `bash -n "$F"` before `watch` starts it | Put a backslash continuation, a multi-line `$( ... )` or a regex ending in `$"` inside a `printf`-generated script |
 
+## Anti-pattern - unguarded recovery block run on the wrong host (hpcperfstats01 2026-12-14)
+
+A recovery block written for hpcperfstats02 (`podman rm` the exited pipeline, `podman rm -f` the stale web, then `podman-compose up -d --no-build --no-deps web pipeline`) was pasted on hpcperfstats01, where the pipeline was running and healthy. The `rm` lines were refused, but `up` recreated the running web and pipeline containers from 01's current image: an unplanned restart.
+
+| Do | Don't |
+| --- | --- |
+| Wrap a state-changing block in `if [ "$(hostname -s)" = <HOST> ] && [ "$S" = exited ]; then ... else echo "SKIP host=... pipeline=..."; fi`, with `S` read from `podman inspect --format '{{.State.Status}}'` first; never `exit` (it closes the operator's shell) | Give a recovery block that only names its host in the prose label, or that runs `up` whatever state the containers are in |
+| Remember that podman-compose `up` recreates a listed service's existing container, running or not | Treat `up -d <service>` as a no-op for a running service |
+
+```bash
+S=$(podman inspect --format '{{.State.Status}}' \
+  hpcperfstats_pipeline_1 2>&1)
+H=$(hostname -s)
+if [ "$H" = hpcperfstats02 ] && [ "$S" = exited ]; then
+  podman rm hpcperfstats_pipeline_1
+  podman rm -f hpcperfstats_web_1
+  podman-compose -p hpcperfstats up -d --no-build --no-deps \
+    web pipeline
+else
+  echo "SKIP host=$H pipeline=$S"
+fi
+```
+
 ## Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map)
 
 Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map):
