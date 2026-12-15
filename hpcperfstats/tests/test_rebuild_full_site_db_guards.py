@@ -8,6 +8,7 @@ are shell stubs on PATH that log every call and answer from a state dir.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,9 @@ case $cmd in
       *State.Running*)
         [ -f "$S/running/$name" ] || exit 1
         cat "$S/running/$name" ;;
+      *CgroupPath*)
+        [ ! -x "$S/on_cgroup_inspect" ] || "$S/on_cgroup_inspect"
+        cat "$S/cgroup/$name" 2>/dev/null || true ;;
       *'if eq .Type'*) : ;;
       *Mounts*) cat "$S/mounts/$name" 2>/dev/null || true ;;
       *) echo "$name: summary" ;;
@@ -86,6 +90,7 @@ case $cmd in
   exec)
     case "$*" in
       *'SHOW io_method'*) echo worker ;;
+      *supervisorctl*) /bin/sleep "${FAKE_SHUTDOWN_SECONDS:-0}" ;;
     esac ;;
 esac
 exit 0
@@ -94,6 +99,16 @@ exit 0
 FAKE_COMPOSE = r"""#!/bin/bash
 echo "compose $*" >> "$FAKE_LOG"
 case " $* " in
+  *" stop pipeline "*)
+    # FAKE_STOP_HANG_SAMPLES: stay "stopping" (pipeline still running) until
+    # the rebuild has sampled the cgroup that many times, then give up as
+    # podman does after the grace.
+    n=0
+    while [ -n "${FAKE_STOP_HANG_SAMPLES:-}" ] && [ "$n" -lt 400 ] \
+      && [ "$(grep -c CgroupPath "$FAKE_LOG")" -lt "$FAKE_STOP_HANG_SAMPLES" ]; do
+      /bin/sleep 0.05
+      n=$((n + 1))
+    done ;;
   *" config --services "*) printf '%s\n' $FAKE_SERVICES ;;
   *" config "*) cat "$FAKE_CONFIG" ;;
 esac
@@ -234,7 +249,7 @@ def site(tmp_path: Path) -> Site:
     (bindir / name).write_text(body)
     (bindir / name).chmod(0o755)
   state = tmp_path / "state"
-  for sub in ("running", "mounts", "voldev"):
+  for sub in ("running", "mounts", "voldev", "cgroup"):
     (state / sub).mkdir(parents=True)
   pg15 = tmp_path / "db" / "pg15"
   pg18 = tmp_path / "db" / "pg18"
@@ -529,6 +544,119 @@ def test_refuses_up_when_down_leaves_a_project_container(site: Site) -> None:
   assert "down --remove-orphans" in log
   assert " up -d" not in log
   assert "podman stop -t 3600" not in log
+
+
+def _script_int(name: str) -> int:
+  script = (REPO / "scripts" / "rebuild_full_site.sh").read_text()
+  match = re.search(rf"^{name}=(\d+)$", script, re.M)
+  assert match, name
+  return int(match.group(1))
+
+
+def _point_sampler_at(site: Site, cgroup_root: Path, proc_root: Path) -> None:
+  """Rewrite the copied script's sampler roots to a fake cgroup and /proc."""
+  script = site.root / "scripts" / "rebuild_full_site.sh"
+  text = script.read_text()
+  for line, new in (
+    ("STUCK_STOP_CGROUP_ROOT=/sys/fs/cgroup", cgroup_root),
+    ("STUCK_STOP_PROC_ROOT=/proc", proc_root),
+  ):
+    assert text.count(f"\n{line}\n") == 1, line
+    text = text.replace(f"\n{line}\n", f"\n{line.split('=')[0]}={new}\n")
+  script.write_text(text)
+
+
+def _fake_task(
+  proc: Path, pid: int, tid: int, comm: str, state: str, wchan: str
+) -> None:
+  task = proc / str(pid) / "task" / str(tid)
+  task.mkdir(parents=True)
+  (task / "stat").write_text(f"{tid} ({comm}) {state} 1 1 1 0 -1 4194560\n")
+  (task / "comm").write_text(comm + "\n")
+  (task / "wchan").write_text(wchan)
+
+
+def test_stuck_pipeline_stop_records_task_state(
+  site: Site, tmp_path: Path
+) -> None:
+  """A pipeline that outlives stopwaitsecs is sampled while stop pipeline runs.
+
+  On hpcperfstats02 (2026-12-14) sync_timedb survived SIGKILL for minutes and
+  nothing recorded what its tasks waited on. From stopwaitsecs after
+  supervisorctl shutdown, each sample prints the tasks (from the child
+  "container" cgroup podman uses) that are not in plain sleep or whose line
+  changed since the previous sample; nothing is signalled, and up is still
+  refused when the pipeline does not stop.
+  """
+  _legacy_site(site)
+  after = _script_int("STUCK_STOP_SAMPLE_AFTER_S")
+  interval = _script_int("STUCK_STOP_SAMPLE_INTERVAL_S")
+  cgroup_root, proc = tmp_path / "cgroup", tmp_path / "proc"
+  scope = "user.slice/libpod-abc.scope"
+  (cgroup_root / scope / "container").mkdir(parents=True)
+  (cgroup_root / scope / "cgroup.procs").write_text("")
+  (site.state / "cgroup" / f"{PROJECT}_pipeline_1").write_text(f"/{scope}\n")
+  (site.state / "project_left").write_text(f"{PROJECT}_pipeline_1 Stopping\n")
+  _point_sampler_at(site, cgroup_root, proc)
+  # A real process stands behind the fake task tree: a signal would end it.
+  alive = subprocess.Popen(["sleep", "300"])
+  try:
+    pid = alive.pid
+    (cgroup_root / scope / "container" / "cgroup.procs").write_text(f"{pid}\n")
+    _fake_task(proc, pid, pid, "sync_timedb.py", "S", "do_wait")
+    _fake_task(proc, pid, pid + 1, "zstd restore", "D", "folio_wait_bit_common")
+    _fake_task(proc, pid, pid + 3, "pool", "S", "wait_0")
+    # A task that exited between the directory listing and the read.
+    (proc / str(pid) / "task" / str(pid + 2)).mkdir()
+    # Each sample sees a new wchan on the sleeping pool task.
+    hook = site.state / "on_cgroup_inspect"
+    hook.write_text(
+      "#!/bin/sh\n"
+      'n=$(grep -c CgroupPath "$FAKE_LOG")\n'
+      f'printf "wait_%s" "$n" > {proc}/{pid}/task/{pid + 3}/wchan\n'
+    )
+    hook.chmod(0o755)
+    rc, out, log = site.run(
+      FAKE_STOP_HANG_SAMPLES="10", FAKE_SHUTDOWN_SECONDS="2"
+    )
+    assert alive.poll() is None, "a pipeline task was signalled"
+  finally:
+    alive.kill()
+    alive.wait()
+  assert rc == 1, out
+  headers = re.findall(
+    r"pipeline_1 still stopping (\d+)s after supervisorctl shutdown;"
+    r" tasks seen=(\d+) printed=(\d+)",
+    out,
+  )
+  assert len(headers) >= 3, out
+  first = int(headers[0][0])
+  # The clock starts at supervisorctl shutdown (the fake takes 2 s), not at
+  # stop pipeline, and printing starts at the first sample past stopwaitsecs.
+  assert after <= first < after + interval and 2 <= first % interval <= 5, out
+  assert all(h[1:] == ("3", "2") for h in headers), headers
+  assert "comm=sync_timedb.py" not in out
+  restore = (
+    f"stuck_stop_task pid={pid} tid={pid + 1} comm=zstd_restore state=D"
+    " wchan=folio_wait_bit_common\n"
+  )
+  assert out.count(restore) == len(headers), out
+  pool = re.findall(
+    rf"stuck_stop_task pid={pid} tid={pid + 3} comm=pool state=S wchan=(\S+)",
+    out,
+  )
+  assert len(pool) == len(headers) == len(set(pool)), out
+  assert f"tid={pid + 2}" not in out
+  lines = log.splitlines()
+  stop = _calls(log, " stop pipeline")
+  samples = _calls(log, "CgroupPath")
+  down = _calls(log, "down --remove-orphans")
+  assert stop[0] < samples[0] and samples[-1] < down[0]
+  assert not [
+    line for line in lines if " kill" in line or "podman stop" in line
+  ]
+  assert f"{PROJECT}_pipeline_1 Stopping" in out and "stack left down" in out
+  assert " up -d" not in log
 
 
 def test_scan_refuses_up_when_a_lock_file_is_held(site: Site) -> None:

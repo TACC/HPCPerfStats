@@ -51,6 +51,13 @@ PG18_READY_TIMEOUT="${HPCPERFSTATS_PG18_READY_TIMEOUT:-3600}"
 PG15_BIND_DEVICE=
 PG18_BIND_DEVICE=
 PG18_WAS_RUNNING=0
+# A pipeline task alive this long into stop pipeline outlived supervisord's
+# SIGKILL (sync_timedb stopwaitsecs in services-conf/supervisord.conf).
+STUCK_STOP_SAMPLE_AFTER_S=130
+STUCK_STOP_SAMPLE_INTERVAL_S=30
+# Roots the stuck-stop sampler reads (tests point them at a fake tree).
+STUCK_STOP_CGROUP_ROOT=/sys/fs/cgroup
+STUCK_STOP_PROC_ROOT=/proc
 
 usage() {
   cat <<'EOF'
@@ -76,6 +83,15 @@ stopped (podman stop -t 3600) and both server lock files must be free before up.
 
 The pipeline is stopped on its own first (its stop_grace_period), because down
 stops every container at once and db / rabbitmq must outlive the pipeline drain.
+While that stop runs, the pipeline's tasks are sampled every
+STUCK_STOP_SAMPLE_INTERVAL_S. From the first sample STUCK_STOP_SAMPLE_AFTER_S
+(sync_timedb's stopwaitsecs) after supervisorctl shutdown, each sample prints a
+header with the elapsed seconds and the tasks seen / printed, then to stderr
+  stuck_stop_task pid= tid= comm= state= wchan=
+for each task not in plain sleep (state S) or whose line changed since the
+previous sample, until the container stops or the stop returns. The sampler
+only reads /proc files the invoking user can read (never /proc/<pid>/stack)
+and sends no signal to the pipeline.
 Down uses each service stop_grace_period from compose (do not pass down -t; a global
 timeout overrides longer db/rabbitmq/pg18 grace and risks SIGKILL mid-shutdown).
 --profile pg18-migrate keeps db_pg18 in that graceful stop instead of orphan cleanup.
@@ -473,6 +489,87 @@ compose_build_all_images() {
   compose_ensure_local_stack_image_tags
 }
 
+# Print pid, tid, comm, State and wchan of every task in a container cgroup and
+# its child cgroups (podman puts the processes in a child "container" cgroup).
+# Whitespace in comm becomes _; a task that exits mid-read is skipped.
+stuck_stop_read_tasks() {
+  local pid task stat comm wchan
+  find "${STUCK_STOP_CGROUP_ROOT}$1" -name cgroup.procs -exec cat {} + 2>/dev/null \
+    | while read -r pid; do
+      for task in "${STUCK_STOP_PROC_ROOT}/${pid}/task/"*; do
+        stat="$(cat "${task}/stat" 2>/dev/null)" || continue
+        comm="$(cat "${task}/comm" 2>/dev/null)" || comm='?'
+        wchan="$(cat "${task}/wchan" 2>/dev/null)" || wchan='?'
+        stat="${stat##*) }"
+        printf 'stuck_stop_task pid=%s tid=%s comm=%s state=%s wchan=%s\n' \
+          "${pid}" "${task##*/}" "${comm//[[:space:]]/_}" "${stat%% *}" "${wchan:-?}"
+      done
+    done || true
+}
+
+# Read one sample of the tasks in cgroup $1 and keep it, by tid, in
+# STUCK_STOP_PREV for the next call. When $2 is 1, print header $3 with the
+# tasks seen and printed, then each task not in plain sleep (state S) or whose
+# line differs from the previous sample (a task with no previous line counts).
+stuck_stop_sample() {
+  local line tid seen=0
+  local -a shown=()
+  local -A cur=()
+  while IFS= read -r line; do
+    tid="${line#* tid=}"
+    tid="${tid%% *}"
+    cur["${tid}"]="${line}"
+    seen=$((seen + 1))
+    if [[ "${line}" != *" state=S "* || "${STUCK_STOP_PREV[${tid}]:-}" != "${line}" ]]; then
+      shown+=("${line}")
+    fi
+  done < <(stuck_stop_read_tasks "$1")
+  STUCK_STOP_PREV=()
+  for tid in "${!cur[@]}"; do
+    STUCK_STOP_PREV["${tid}"]="${cur[${tid}]}"
+  done
+  [[ "$2" -eq 1 ]] || return 0
+  echo "$3; tasks seen=${seen} printed=${#shown[@]}" >&2
+  [[ "${#shown[@]}" -eq 0 ]] || printf '%s\n' "${shown[@]}" >&2
+}
+
+# Sample the pipeline's tasks every STUCK_STOP_SAMPLE_INTERVAL_S, printing from
+# STUCK_STOP_SAMPLE_AFTER_S after supervisorctl shutdown ($2 is SECONDS when it
+# was requested), until the container stops or this script exits. Earlier
+# samples are the baseline for the first printed one. elapsed adds sleeps to the
+# time already passed, so wall time is never shorter.
+stuck_stop_sampler() {
+  local name="$1" elapsed=$((SECONDS - $2)) cgroup
+  declare -gA STUCK_STOP_PREV=()
+  while kill -0 "$$" 2>/dev/null \
+    && [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' "${name}" 2>/dev/null)" == true ]]; do
+    cgroup="$("${PODMAN[@]}" inspect --format '{{.State.CgroupPath}}' "${name}" 2>/dev/null)" || cgroup=
+    [[ -z "${cgroup}" ]] || stuck_stop_sample "${cgroup}" \
+      "$((elapsed >= STUCK_STOP_SAMPLE_AFTER_S))" \
+      "rebuild_full_site.sh: ${name} still stopping ${elapsed}s after supervisorctl shutdown"
+    # An orphan sleep on the rebuild's stdout/stderr would hold a tee open.
+    sleep "${STUCK_STOP_SAMPLE_INTERVAL_S}" >/dev/null 2>&1
+    elapsed=$((elapsed + STUCK_STOP_SAMPLE_INTERVAL_S))
+  done
+}
+
+# Run stop pipeline with the stuck-stop sampler beside it ($1: SECONDS at
+# supervisorctl shutdown), so a stop stuck past supervisord's SIGKILL records
+# what each task waits on. Nothing is sent to the pipeline (kill -0 only probes
+# this script); the sampler is ended and reaped when the stop returns.
+compose_stop_pipeline_with_capture() {
+  local sampler_pid
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    run_cmd "${PODMAN_COMPOSE[@]}" stop pipeline
+    return 0
+  fi
+  stuck_stop_sampler "$(compose_service_container_name pipeline)" "$1" &
+  sampler_pid=$!
+  run_cmd "${PODMAN_COMPOSE[@]}" stop pipeline || true
+  kill "${sampler_pid}" 2>/dev/null || true
+  wait "${sampler_pid}" 2>/dev/null || true
+}
+
 compose_down_project() {
   if [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' \
     "$(compose_service_container_name "${PG18_SERVICE}")" 2>/dev/null)" == true ]]; then
@@ -480,13 +577,14 @@ compose_down_project() {
   fi
   LAST_STEP="pipeline supervisor shutdown"
   echo "rebuild_full_site.sh: ${LAST_STEP} ..."
+  local shutdown_at="${SECONDS}"
   pipeline_supervisor_shutdown
   # supervisorctl shutdown returns before its programs exit, and down stops every
   # container at once: stop pipeline first so db and rabbitmq outlive its drain.
   # A pipeline still stopping after its grace fails the leftover check below.
   LAST_STEP="podman-compose stop pipeline"
   echo "rebuild_full_site.sh: ${LAST_STEP} (stop_grace_period from compose) ..."
-  run_cmd "${PODMAN_COMPOSE[@]}" stop pipeline || true
+  compose_stop_pipeline_with_capture "${shutdown_at}"
   LAST_STEP="podman-compose down --remove-orphans"
   echo "rebuild_full_site.sh: ${LAST_STEP} (volumes preserved; no -v; stop_grace_period from compose) ..."
   # db_pg18 sits behind profile pg18-migrate: without it, down stops db_pg18 as an

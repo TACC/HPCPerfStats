@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import subprocess
+import uuid
 from pathlib import Path
+
+import pytest
 
 
 def _repo_root() -> Path:
@@ -103,6 +110,14 @@ def _script_fn(name: str) -> str:
   return script[start : script.index("\n}\n", start) + 3]
 
 
+def _script_vars(prefix: str) -> str:
+  """The script's top-level ``<prefix>*=`` assignments, as shipped."""
+  script = (_repo_root() / "scripts" / "rebuild_full_site.sh").read_text()
+  lines = re.findall(rf"^{prefix}\w+=.*$", script, re.M)
+  assert lines, prefix
+  return "\n".join(lines) + "\n"
+
+
 def test_rebuild_full_site_down_stops_db_pg18_gracefully(
   tmp_path: Path,
 ) -> None:
@@ -126,8 +141,13 @@ def test_rebuild_full_site_down_stops_db_pg18_gracefully(
     "HPCPERFSTATS_COMPOSE_PROJECT=hpcperfstats\n"
     "DRY_RUN=0\n"
     "pipeline_supervisor_shutdown() { :; }\n"
+    + _script_vars("STUCK_STOP_")
     + _script_fn("run_cmd")
     + _script_fn("compose_service_container_name")
+    + _script_fn("stuck_stop_read_tasks")
+    + _script_fn("stuck_stop_sample")
+    + _script_fn("stuck_stop_sampler")
+    + _script_fn("compose_stop_pipeline_with_capture")
     + _script_fn("compose_down_project")
     + "compose_down_project\n"
   )
@@ -218,3 +238,113 @@ def test_rebuild_full_site_runs_socket_check_after_running_check() -> None:
   # Full down + up recreates db/web/pipeline together (no partial recreate).
   assert "down --remove-orphans" in script
   assert "up -d --no-build" in script
+
+
+def test_stuck_stop_sample_after_is_sync_timedb_stopwaitsecs() -> None:
+  """The sampler prints from supervisord's SIGKILL of sync_timedb, and only reads.
+
+  A task still alive stopwaitsecs after supervisorctl shutdown outlived that
+  SIGKILL, so the clock starts before the shutdown request. Nothing is sent
+  to the pipeline: ``kill -0`` only probes the rebuild script and the one real
+  ``kill`` ends the sampler itself. The root-only ``/proc/<pid>/stack`` is
+  never read.
+  """
+  conf = (_repo_root() / "services-conf" / "supervisord.conf").read_text()
+  program = conf[conf.index("[program:sync_timedb]") :]
+  program = program[: program.index("\n[", 1)]
+  wait = re.search(r"^stopwaitsecs=(\d+)$", program, re.M)
+  assert wait, program
+  assert f"STUCK_STOP_SAMPLE_AFTER_S={wait.group(1)}\n" in _script_vars(
+    "STUCK_STOP_"
+  )
+  body = "".join(
+    _script_fn(fn)
+    for fn in (
+      "compose_stop_pipeline_with_capture",
+      "stuck_stop_sampler",
+      "stuck_stop_sample",
+      "stuck_stop_read_tasks",
+    )
+  )
+  assert re.findall(r"\bkill\b.*", body) == [
+    'kill "${sampler_pid}" 2>/dev/null || true',
+    'kill -0 "$$" 2>/dev/null \\',
+  ]
+  assert "/stack" not in body
+  down = _script_fn("compose_down_project")
+  assert down.index('shutdown_at="${SECONDS}"') < down.index(
+    "pipeline_supervisor_shutdown"
+  )
+  assert 'compose_stop_pipeline_with_capture "${shutdown_at}"' in down
+
+
+def test_stuck_stop_capture_fields_readable_rootless() -> None:
+  """State and wchan of a task in a rootless container are readable from the host.
+
+  The stuck-stop sampler runs as the rebuild user, without root, so it can only
+  name a stuck task's wait if ``/proc/<pid>/task/<tid>/stat`` and ``wchan`` of a
+  container task pass the host's permission checks. Runs the shipped sampling
+  against a sleeping container in the isolated hpcperfstats-test project: the
+  first sample has no previous one, so it prints the sleeping task (with its
+  real wchan symbol); a second, unchanged sample prints nothing. Skips
+  when podman, the rootless /data runtime or the local pipeline image is
+  missing, or the host cannot start a container.
+  """
+  if shutil.which("podman") is None:
+    pytest.skip("podman is not installed")
+  repo = _repo_root()
+  name = f"hpcperfstats-test_stuckcap_{uuid.uuid4().hex[:12]}"
+  image = "localhost/hpcperfstats:latest"
+  prog = (
+    "set -uo pipefail\n"
+    f'source "{repo}/scripts/lib/podman_runtime.sh"\n'
+    "podman_runtime_require >&2 || exit 75\n"
+    f"podman image exists {image} || exit 76\n"
+    f"trap 'podman rm -f -t 0 {name} >/dev/null 2>&1' EXIT\n"
+    f"podman run -d --rm --name {name} --network none"
+    " --label io.podman.compose.project=hpcperfstats-test"
+    f" --entrypoint sleep {image} 300 >/dev/null || exit 77\n"
+    + _script_vars("STUCK_STOP_")
+    + _script_fn("stuck_stop_read_tasks")
+    + _script_fn("stuck_stop_sample")
+    + f"cgroup=$(podman inspect --format '{{{{.State.CgroupPath}}}}' {name})\n"
+    "for _ in $(seq 50); do\n"
+    '  out=$(stuck_stop_read_tasks "${cgroup}")\n'
+    '  [[ "${out}" == *"comm=sleep state=S "* ]] && break\n'
+    "  sleep 0.1\n"
+    "done\n"
+    "declare -A STUCK_STOP_PREV=()\n"
+    'stuck_stop_sample "${cgroup}" 1 first 2>&1\n'
+    'stuck_stop_sample "${cgroup}" 1 second 2>&1\n'
+  )
+  try:
+    proc = subprocess.run(
+      ["bash", "-c", prog],
+      capture_output=True,
+      text=True,
+      env={**os.environ, "HPCPERFSTATS_COMPOSE_PROJECT": "hpcperfstats-test"},
+      timeout=120,
+      check=False,
+    )
+  finally:
+    subprocess.run(
+      ["podman", "rm", "-f", "-t", "0", name], capture_output=True, check=False
+    )
+  reasons = {
+    75: "rootless /data podman runtime unavailable",
+    76: f"{image} is not built on this host",
+    77: "this host cannot start a rootless container",
+  }
+  if proc.returncode in reasons:
+    pytest.skip(f"{reasons[proc.returncode]}: {proc.stderr.strip()[-300:]}")
+  assert proc.returncode == 0, proc.stderr
+  first, sep, second = proc.stdout.partition("second; ")
+  assert sep and second == "tasks seen=1 printed=0\n", proc.stdout
+  assert first.startswith("first; tasks seen=1 printed=1\n"), proc.stdout
+  match = re.search(
+    r"^stuck_stop_task pid=\d+ tid=\d+ comm=sleep state=S wchan=(\S+)$",
+    first,
+    re.M,
+  )
+  assert match, proc.stdout + proc.stderr
+  assert match.group(1) not in ("0", "?"), proc.stdout
