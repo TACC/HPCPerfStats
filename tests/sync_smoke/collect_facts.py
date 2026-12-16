@@ -12,9 +12,11 @@ docstring states the concatenation contract this file obeys.
 
 ``-I`` drops ``PYTHONPATH`` and the script directory from ``sys.path``, so
 the only project code reachable is the installed ``hpcperfstats`` package,
-and the only module imported from it is ``conf_parser`` (stdlib-only, no
-Django) for the archive paths and two day-close settings. Everything else
-is stdlib; the seal quiet rule is a twin of the product's pure
+and the module imported from it up front is ``conf_parser`` (stdlib-only,
+no Django) for the archive paths and the day-close settings. Two product
+checks are imported lazily and degrade to None when they fail
+(``restore_failed_salvage_is_covered``, ``zstd_cli.resume_offset``).
+Everything else is stdlib; the seal quiet rule is a twin of the product's pure
 ``sync_timedb_job_reconstruct.seal_quiet_wait_reason`` (parity test in
 ``test_sync_smoke_collect_facts.py``).
 
@@ -65,11 +67,20 @@ Attributes:
   QUEUE_DEAD_LETTER_BASENAME (str): Queue dead-letter sidecar basename.
   MANIFEST_SUBDIR (str): Day raw removal manifest directory.
   MEMBERS_SUBDIR (str): Archive members store directory.
+  LATE_HOLD_BASENAME (str): Late-segment hold sidecar basename (``entries``
+    day -> first pending time).
   INTEGRITY_BASENAME (str): Sealed integrity census basename.
   SALVAGE_DIRNAME (str): Tar salvage backup directory (daily dir).
   SALVAGE_MANIFEST_MAX_BYTES (int): Byte cap for one salvage manifest read.
   JOURNAL_SUFFIX (str): Clone-append journal suffix.
   DECOMP_TMP_SUFFIX (str): Restore temp suffix (``<day>.tar.decomp.tmp``).
+  RESUME_PIPELINE_LABEL (str): ``$0`` of the resumed-restore bash pipeline
+    (``zstd_cli._decompress_to_path``).
+  SEALED_MEMBERS_SUBDIR (str): Sealed member map directory (daily dir).
+  RAW_SCAN_TIME_BUDGET_S (float): Wall-clock budget of the sealed-day raw
+    listing.
+  RAW_STAT_BUDGET (int): ``stat`` calls of the sealed-day raw listing.
+  UNCOVERED_CAP (int): Uncovered sealed-day raw rows emitted.
   PRE_RESTORE_INFIX (str): Corrupt-tar safety copy infix.
   JOB_KINDS_LIST (tuple[str, ...]): Job store FIFO list kinds.
   DAY_RE (re.Pattern[str]): Leading ``YYYY-MM-DD`` of a daily file name.
@@ -78,11 +89,14 @@ Attributes:
 """
 
 import argparse
+import bisect
+import datetime
 import json
 import os
 import re
 import sys
 import time
+import zoneinfo
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -111,11 +125,17 @@ JOB_STORE_BASENAME = ".sync_timedb_job_store.json"
 QUEUE_DEAD_LETTER_BASENAME = ".sync_timedb_queue_dead_letter.json"
 MANIFEST_SUBDIR = ".sync_timedb_day_raw_removal"
 MEMBERS_SUBDIR = ".sync_timedb_archive_members"
+LATE_HOLD_BASENAME = ".sync_timedb_late_append_hold.json"
 INTEGRITY_BASENAME = ".sync_timedb_sealed_integrity.json"
 SALVAGE_DIRNAME = ".sync_timedb_tar_salvage"
 SALVAGE_MANIFEST_MAX_BYTES = 64 * 1024
 JOURNAL_SUFFIX = ".append_journal"
 DECOMP_TMP_SUFFIX = ".decomp.tmp"
+RESUME_PIPELINE_LABEL = "restore-resume"
+SEALED_MEMBERS_SUBDIR = ".sync_timedb_sealed_members"
+RAW_SCAN_TIME_BUDGET_S = 20.0
+RAW_STAT_BUDGET = 20000
+UNCOVERED_CAP = 1000
 PRE_RESTORE_INFIX = ".pre-restore."
 
 # sync_timedb_persistence.PERSISTENCE_ARTIFACT_REGISTRY plus the
@@ -132,6 +152,7 @@ REGISTRY_SIDECARS: dict[str, str] = {
   "file_complete_ingest_mark": ".sync_timedb_file_complete_ingest_mark.json",
   "job_store_snapshot": JOB_STORE_BASENAME,
   "archive_members_store_dir": MEMBERS_SUBDIR,
+  "late_append_hold": LATE_HOLD_BASENAME,
   "last_exit": LAST_EXIT_BASENAME,
   "persistence_contract": PERSISTENCE_BASENAME,
   "orchestrator_lock": ORCHESTRATOR_LOCK_BASENAME,
@@ -334,7 +355,9 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
 
   Returns:
     dict: ``archive_dir``, ``daily_archive_dir`` (str | None), ``config``
-    section (``source``, ``seal_quiet_h``, ``keep_uncompressed_tar``).
+    section (``source``, ``seal_quiet_h``, ``keep_uncompressed_tar``), and
+    ``scratch_max_idle_h`` (float | None) and ``timezone`` (str | None),
+    which the sections that use them record.
 
   Examples:
     >>> ns = argparse.Namespace(archive_dir="/a", daily_archive_dir="/d")
@@ -350,6 +373,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
     "seal_quiet_h": None,
     "keep_uncompressed_tar": None,
   }
+  extra: dict = {"scratch_max_idle_h": None, "timezone": None}
   try:
     from hpcperfstats.dbload.lib import conf_parser as cfg
   except Exception as exc:
@@ -361,6 +385,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
       ("daily_archive_dir", "get_daily_archive_dir_path"),
       ("seal_quiet_h", "get_sync_seal_quiet_hours"),
       ("keep_uncompressed_tar", "get_archive_keep_uncompressed_tar"),
+      ("scratch_max_idle_h", "get_sync_archive_scratch_max_idle_hours"),
+      ("timezone", "get_timezone"),
     ):
       if key == "archive_dir" and archive:
         continue
@@ -369,7 +395,10 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
       try:
         value = getattr(cfg, getter)()
       except Exception as exc:
-        col.note("config", exc)
+        # An INI without [DEFAULT] timezone (tests) leaves the day bounds on
+        # the collector's local time; Django refuses to start without it.
+        if key != "timezone":
+          col.note("config", exc)
         continue
       if key == "archive_dir":
         archive = str(value or "") or None
@@ -377,13 +406,22 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
         daily = str(value or "") or None
       elif key == "seal_quiet_h":
         config[key] = float(value)
+      elif key == "scratch_max_idle_h":
+        extra[key] = float(value)
+      elif key == "timezone":
+        extra[key] = str(value or "") or None
       else:
         config[key] = bool(value)
   if archive:
     archive = os.path.normpath(archive)
   if daily:
     daily = os.path.normpath(daily)
-  return {"archive_dir": archive, "daily_archive_dir": daily, "config": config}
+  return {
+    "archive_dir": archive,
+    "daily_archive_dir": daily,
+    "config": config,
+    **extra,
+  }
 
 
 def collect_sidecars(archive_dir: str | None, daily_dir: str | None) -> dict:
@@ -1255,7 +1293,9 @@ def _salvage_covered(
 
 
 def collect_daily_archive(
-  daily_dir: str | None, archive_dir: str | None = None
+  daily_dir: str | None,
+  archive_dir: str | None = None,
+  scratch_max_idle_h: float | None = None,
 ) -> dict:
   """Count daily archive files and list scratch / safety leftovers.
 
@@ -1269,14 +1309,18 @@ def collect_daily_archive(
   Args:
     daily_dir (str | None): Daily archive directory.
     archive_dir (str | None): Raw archive directory (day manifests).
+    scratch_max_idle_h (float | None): ``sync_archive_scratch_max_idle_hours``
+      (the age past which the idle sweep removes a kept resume partial).
 
   Returns:
-    dict: ``present``, ``entries``, ``tar``, ``tar_zst``, ``tar_gz``,
+    dict: ``present``, ``entries``, ``scratch_max_idle_h``, ``tar``,
+    ``tar_zst``, ``tar_gz``,
     ``open_tar`` (tar without zst), ``dual_tar_zst``, and the uncapped day
     lists ``dual_days``, ``zst_days`` and ``days_open``; ``decomp_tmp``,
     ``pre_restore``, ``append_journals``, ``salvage`` (file rows, capped,
-    each with a ``*_truncated`` count; a salvage row adds ``status``, the
-    ``status`` of its ``<day>.<cut>.json`` manifest, None when absent); or
+    each with a ``*_truncated`` count; a ``decomp_tmp`` row adds
+    ``resume_offset`` from ``_resume_offset``; a salvage row adds
+    ``status``, the ``status`` of its ``<day>.<cut>.json`` manifest, None when absent); or
     ``skipped``.
 
   Examples:
@@ -1285,7 +1329,11 @@ def collect_daily_archive(
   """
   if not daily_dir:
     return _skipped("daily_archive_dir unknown")  # noqa: F821
-  out: dict = {"present": os.path.isdir(daily_dir), "entries": 0}
+  out: dict = {
+    "present": os.path.isdir(daily_dir),
+    "entries": 0,
+    "scratch_max_idle_h": scratch_max_idle_h,
+  }
   tars: set[str] = set()
   zsts: set[str] = set()
   gzs: set[str] = set()
@@ -1341,10 +1389,306 @@ def collect_daily_archive(
       "days_open": sorted(tars - zsts),
     }
   )
+  for row in lists["decomp_tmp"]:
+    row["resume_offset"] = _resume_offset(daily_dir, row)
   for key, rows in lists.items():
     rows.sort(key=lambda r: r["name"])
     out[key], out[f"{key}_truncated"] = _capped(rows)
   return out
+
+
+def _resume_offset(daily_dir: str, row: dict) -> int | None:
+  """Run the product resume check for one restore temp.
+
+  Args:
+    daily_dir (str): Daily archive directory.
+    row (dict): ``decomp_tmp`` file row (``name``, ``day``).
+
+  Returns:
+    int | None: ``zstd_cli.resume_offset`` (0 when the temp is no resume
+    point), or None when the product module cannot be imported or raises.
+
+  Examples:
+    >>> _resume_offset("/no", {"name": "x.decomp.tmp", "day": None})
+  """
+  if not row.get("day"):
+    return None
+  try:
+    from hpcperfstats.dbload.lib.zstd_cli import resume_offset
+
+    return int(
+      resume_offset(
+        os.path.join(daily_dir, row["name"]),
+        os.path.join(daily_dir, f"{row['day']}.tar.zst"),
+      )
+    )
+  except Exception:
+    return None
+
+
+def _day_bounds(days: list[str], tz_name: str | None) -> list[tuple]:
+  """Return ``(start, end, day)`` unix bounds of each day, sorted.
+
+  The pipeline files raw by the site-local day of its digit name
+  (``[DEFAULT] timezone``, which Django applies), so the bounds use that
+  zone; without one they use the collector's local time.
+
+  Args:
+    days (list[str]): ``YYYY-MM-DD`` days.
+    tz_name (str | None): IANA zone name, or None.
+
+  Returns:
+    list[tuple]: ``(start_epoch, end_epoch, day)`` sorted by start.
+
+  Examples:
+    >>> _day_bounds(["2026-01-02"], "UTC")[0][:2]
+    (1767312000.0, 1767398400.0)
+  """
+  zone = None
+  if tz_name:
+    try:
+      zone = zoneinfo.ZoneInfo(tz_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+      zone = None
+  out = []
+  for day in days:
+    y, m, d = (int(x) for x in day.split("-"))
+    if zone is None:
+      start = time.mktime((y, m, d, 0, 0, 0, 0, 0, -1))
+      end = _day_end_epoch(day)
+    else:
+      # Aware datetime arithmetic is wall-clock, so +1 day is the next
+      # local midnight across a DST change.
+      first = datetime.datetime(y, m, d, tzinfo=zone)
+      start = first.timestamp()
+      end = (first + datetime.timedelta(days=1)).timestamp()
+    out.append((float(start), float(end), day))
+  out.sort()
+  return out
+
+
+def _sealed_map(daily_dir: str, day: str) -> tuple[str, dict]:
+  """Load a day's sealed member map and check it names the live archive.
+
+  Args:
+    daily_dir (str): Daily archive directory.
+    day (str): ``YYYY-MM-DD``.
+
+  Returns:
+    tuple[str, dict]: ``(status, entries)``: ``ok`` with member key ->
+    size, or ``missing`` / ``unreadable`` / ``stale`` (the map names
+    another ``.tar.zst`` identity) with no entries.
+
+  Examples:
+    >>> _sealed_map("/no", "2026-01-01")
+    ('missing', {})
+  """
+  path = os.path.join(daily_dir, SEALED_MEMBERS_SUBDIR, f"{day}.json")
+  if not os.path.isfile(path):
+    return "missing", {}
+  doc, _reason = _load_json_capped(path, SIDECAR_MAX_BYTES)
+  if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
+    return "unreadable", {}
+  try:
+    st = os.stat(os.path.join(daily_dir, f"{day}.tar.zst"))
+  except OSError:
+    return "stale", {}
+  live = {"ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+  if doc.get("zst_identity") != live:
+    return "stale", {}
+  return "ok", doc["entries"]
+
+
+def _covered(entries: dict, key: str, size: int) -> bool:
+  """Return True when a sealed map holds a copy that covers a raw file.
+
+  Mirrors DL-3 raw coverage without the prefix proof the collector cannot
+  run: the member key at the raw size or larger, or a preservation copy
+  ``<key>.vN`` at exactly the raw size.
+
+  Args:
+    entries (dict): Member key -> size.
+    key (str): ``<host>/<epoch>`` member key.
+    size (int): Raw file size.
+
+  Returns:
+    bool: Whether the archive covers the raw.
+
+  Examples:
+    >>> _covered({"h/1": 5}, "h/1", 5), _covered({"h/1": 4}, "h/1", 5)
+    (True, False)
+    >>> _covered({"h/1": 4, "h/1.v2": 5}, "h/1", 5)
+    True
+  """
+  if int(entries.get(key, -1)) >= size:
+    return True
+  return any(
+    int(v) == size
+    for k, v in entries.items()
+    if k.startswith(key + ".v") and k[len(key) + 2 :].isdigit()
+  )
+
+
+def collect_sealed_day_raw(
+  archive_dir: str | None,
+  daily_dir: str | None,
+  daily_archive: dict,
+  tz_name: str | None,
+) -> dict:
+  """List closed raw named for a sealed day whose tar is gone.
+
+  One ``scandir`` per host directory of ``archive_dir``; a digit-named file
+  whose local day (``_day_bounds``) has a ``.tar.zst`` and no ``.tar`` is
+  stat-checked against that day's sealed member map (``_covered``). The
+  host's ``current`` and the digit name it is linked to are skipped (the
+  live segment). Days whose map is not ``ok`` are counted, not judged.
+  Bounded by ``RAW_SCAN_TIME_BUDGET_S`` and ``RAW_STAT_BUDGET``.
+
+  Args:
+    archive_dir (str | None): Raw archive directory.
+    daily_dir (str | None): Daily archive directory.
+    daily_archive (dict): The ``daily_archive`` section.
+    tz_name (str | None): ``[DEFAULT] timezone``.
+
+  Returns:
+    dict: ``timezone`` (the zone of the day bounds), ``zst_only_days``,
+    ``hosts_scanned``, ``budget_exhausted``,
+    ``days`` (day, sealed_at, map, raw, uncovered, uncovered_bytes;
+    capped), ``uncovered`` (path, day, size, mtime; capped at
+    ``UNCOVERED_CAP``) with ``*_truncated`` counts; or ``skipped``.
+
+  Examples:
+    >>> collect_sealed_day_raw(None, "/d", {}, None)
+    {'skipped': 'archive_dir unknown'}
+  """
+  if not archive_dir:
+    return _skipped("archive_dir unknown")  # noqa: F821
+  if not daily_dir or "zst_days" not in daily_archive:
+    return _skipped("daily_archive unavailable")  # noqa: F821
+  open_days = set(daily_archive.get("days_open") or []) | set(
+    daily_archive.get("dual_days") or []
+  )
+  sealed = [d for d in daily_archive.get("zst_days") or [] if d not in open_days]
+  out: dict = {
+    "timezone": tz_name,
+    "zst_only_days": len(sealed),
+    "hosts_scanned": 0,
+    "budget_exhausted": None,
+    "days": [],
+    "days_truncated": 0,
+    "uncovered": [],
+    "uncovered_truncated": 0,
+  }
+  if not sealed or not os.path.isdir(archive_dir):
+    return out
+  bounds = _day_bounds(sealed, tz_name)
+  starts = [b[0] for b in bounds]
+  deadline = time.monotonic() + RAW_SCAN_TIME_BUDGET_S
+  stat_left = RAW_STAT_BUDGET
+  maps: dict[str, tuple[str, dict]] = {}
+  per_day: dict[str, dict] = {}
+  uncovered = []
+  with os.scandir(archive_dir) as top:
+    hosts = [e for e in top if not e.name.startswith(".") and e.is_dir()]
+  for host in hosts:
+    if time.monotonic() > deadline:
+      out["budget_exhausted"] = "time"
+      break
+    out["hosts_scanned"] += 1
+    try:
+      with os.scandir(host.path) as it:
+        names = [e for e in it if e.name.isdigit()]
+    except OSError:
+      continue
+    live_ino = None
+    for entry in names:
+      i = bisect.bisect_right(starts, int(entry.name)) - 1
+      if i < 0 or int(entry.name) >= bounds[i][1]:
+        continue
+      day = bounds[i][2]
+      if stat_left <= 0:
+        out["budget_exhausted"] = "stat"
+        break
+      if live_ino is None:
+        try:
+          live_ino = os.stat(os.path.join(host.path, "current")).st_ino
+        except OSError:
+          live_ino = -1
+      stat_left -= 1
+      try:
+        st = entry.stat(follow_symlinks=False)
+      except OSError:
+        continue
+      if st.st_ino == live_ino:
+        continue
+      if day not in maps:
+        maps[day] = _sealed_map(daily_dir, day)
+      status, entries = maps[day]
+      row = per_day.setdefault(
+        day, {"raw": 0, "uncovered": 0, "uncovered_bytes": 0}
+      )
+      row["raw"] += 1
+      if status != "ok":
+        continue
+      if _covered(entries, f"{host.name}/{entry.name}", int(st.st_size)):
+        continue
+      row["uncovered"] += 1
+      row["uncovered_bytes"] += int(st.st_size)
+      uncovered.append(
+        {
+          "path": entry.path,
+          "day": day,
+          "size": int(st.st_size),
+          "mtime": float(st.st_mtime),
+        }
+      )
+    if out["budget_exhausted"] == "stat":
+      break
+  days = []
+  for day in sorted(per_day):
+    try:
+      sealed_at = os.stat(os.path.join(daily_dir, f"{day}.tar.zst")).st_mtime
+    except OSError:
+      sealed_at = None
+    days.append(
+      {"day": day, "sealed_at": sealed_at, "map": maps[day][0], **per_day[day]}
+    )
+  uncovered.sort(key=lambda r: (r["day"], r["path"]))
+  out["days"], out["days_truncated"] = _capped(days)
+  out["uncovered"], out["uncovered_truncated"] = _capped(
+    uncovered, UNCOVERED_CAP
+  )
+  return out
+
+
+def collect_late_hold(archive_dir: str | None) -> dict:
+  """Read the late-segment hold sidecar (day -> first pending time).
+
+  Args:
+    archive_dir (str | None): Archive directory.
+
+  Returns:
+    dict: ``present`` and ``entries`` (day -> unix first pending time;
+    unparsable values dropped); or ``skipped``.
+
+  Examples:
+    >>> collect_late_hold(None)
+    {'skipped': 'archive_dir unknown'}
+  """
+  if not archive_dir:
+    return _skipped("archive_dir unknown")  # noqa: F821
+  path = os.path.join(archive_dir, LATE_HOLD_BASENAME)
+  if not os.path.isfile(path):
+    return {"present": False, "entries": {}}
+  doc, reason = _load_json_capped(path, SIDECAR_MAX_BYTES)
+  if not isinstance(doc, dict):
+    return _skipped(reason or "late hold sidecar is not an object")  # noqa: F821
+  entries = {}
+  for day, ts in (doc.get("entries") or {}).items():
+    value = _float_or_none(ts)
+    if DAY_RE.match(f"{day}.") and value is not None:
+      entries[str(day)] = value
+  return {"present": True, "entries": entries}
 
 
 def collect_statvfs(paths: dict[str, str | None]) -> dict:
@@ -1562,10 +1906,14 @@ def _zstd_row(pid: int, ppid: int | None, argv: list[str]) -> dict | None:
     ppid (int | None): Parent pid.
     argv (list[str]): Process argv.
 
+  A resumed restore (``bash -c <pipeline> restore-resume ...``, Group 5 of
+  ``zstd_cli``) is a restore row too: its zstd child writes to a pipe, so
+  only the bash command line names the output.
+
   Returns:
     dict | None: ``pid``, ``ppid``, ``mode`` (decompress|compress),
     ``output``, ``inputs``, ``restore`` (decompress into
-    ``*.decomp.tmp``), ``day``; None when not zstd.
+    ``*.decomp.tmp``), ``day``; None when not zstd or the resume pipeline.
 
   Examples:
     >>> _zstd_row(
@@ -1581,6 +1929,23 @@ def _zstd_row(pid: int, ppid: int | None, argv: list[str]) -> dict | None:
     ... )["day"]
     '2026-11-01'
   """
+  if (
+    len(argv) >= 6
+    and os.path.basename(argv[0]) in ("bash", "sh")
+    and argv[1] == "-c"
+    and argv[3] == RESUME_PIPELINE_LABEL
+  ):
+    # A resumed restore: bash runs ``zstd -dc SRC | dd ... of=OUT``, with
+    # SRC, the skip offset and OUT as its last three arguments.
+    return {
+      "pid": pid,
+      "ppid": ppid,
+      "mode": "decompress",
+      "output": argv[-1],
+      "inputs": [argv[-3]],
+      "restore": argv[-1].endswith(DECOMP_TMP_SUFFIX),
+      "day": _day_of(os.path.basename(argv[-1])),
+    }
   if not argv or os.path.basename(argv[0]) not in ("zstd", "zstdmt", "unzstd"):
     return None
   decompress = os.path.basename(argv[0]) == "unzstd"
@@ -1761,7 +2126,11 @@ def collect(argv: list[str] | None = None) -> dict:
   archive = paths["archive_dir"]
   daily = paths["daily_archive_dir"]
   daily_archive = col.guard(
-    "daily_archive", collect_daily_archive, daily, archive
+    "daily_archive",
+    collect_daily_archive,
+    daily,
+    archive,
+    paths["scratch_max_idle_h"],
   )
   zst_days = daily_archive.get("zst_days") or []
   census = col.guard(
@@ -1802,6 +2171,15 @@ def collect(argv: list[str] | None = None) -> dict:
     ),
     "integrity": col.guard("integrity", collect_integrity, daily, zst_days),
     "daily_archive": daily_archive,
+    "sealed_day_raw": col.guard(
+      "sealed_day_raw",
+      collect_sealed_day_raw,
+      archive,
+      daily,
+      daily_archive,
+      paths["timezone"],
+    ),
+    "late_hold": col.guard("late_hold", collect_late_hold, archive),
     "statvfs": col.guard(
       "statvfs",
       collect_statvfs,

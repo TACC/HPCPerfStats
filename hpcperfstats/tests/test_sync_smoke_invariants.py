@@ -97,6 +97,8 @@ def test_skipped_sections_give_skipped_findings():
       "zstd_restores",
       "persistence",
       "processes",
+      "sealed_day_raw",
+      "late_hold",
     )
   }
   findings = inv.check_invariants(facts)
@@ -189,6 +191,48 @@ def _fire_decomp_tmp_stale(root):
   return {}, "warn"
 
 
+SEALED_DAY = "2026-01-05"
+SEALED_EPOCH = 1767636000  # 2026-01-05 18:00Z, the same day in UTC and CST
+
+
+def sealed_day_tree(root, members: dict | None = None):
+  """Seal SEALED_DAY (zst, no tar) with a member map naming ``members``."""
+  zst = touch(root / "daily" / f"{SEALED_DAY}.tar.zst")
+  st = zst.stat()
+  write_json(
+    root / "daily" / ".sync_timedb_sealed_members" / f"{SEALED_DAY}.json",
+    {
+      "zst_identity": {
+        "ino": st.st_ino,
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+      },
+      "entries": members or {},
+    },
+  )
+
+
+def _fire_sealed_day_raw(root):
+  """hpcperfstats02 2026-12-15: raw named for sealed days never appended."""
+  sealed_day_tree(root)
+  touch(root / "archive" / "h3.cluster" / str(SEALED_EPOCH))
+  return {"prev": "same"}, "fail"
+
+
+def late_hold_sidecar(root, entries: dict) -> None:
+  """Write the late-segment hold sidecar with ``{day: first_pending}``."""
+  write_json(
+    root / "archive" / ".sync_timedb_late_append_hold.json",
+    {"contract_version": 9, "schema_version": 1, "entries": entries},
+  )
+
+
+def _fire_append_held(root):
+  """A late hold still counted by the census past its cap, across tiers."""
+  late_hold_sidecar(root, {SEALED_DAY: OLD})
+  return {"prev": "same", "late_held": 1}, "fail"
+
+
 def _fire_pre_restore_stale(root):
   touch(root / "daily" / "2026-01-05.tar.pre-restore.1767600000")
   return {}, "warn"
@@ -223,6 +267,8 @@ FIRE = {
   "MEMBERS-SHARD-FLAGGED": _fire_members_shard_flagged,
   "JOB-STORE-STALE": _fire_job_store_stale,
   "DECOMP-TMP-STALE": _fire_decomp_tmp_stale,
+  "SEALED-DAY-RAW": _fire_sealed_day_raw,
+  "APPEND-HELD": _fire_append_held,
   "PRE-RESTORE-STALE": _fire_pre_restore_stale,
   "TWO-RESTORES": _fire_two_restores,
   "PERSISTENCE-RESET": _fire_persistence_reset,
@@ -242,6 +288,7 @@ def test_invariant_fires_on_crafted_tree(healthy, name):
     prev_facts=prev,
     busy_kinds=opts.get("busy_kinds", frozenset({"append"})),
     queues_changing=opts.get("queues_changing", False),
+    late_held=opts.get("late_held"),
   )
   findings = inv.check_invariants(facts, ctx)
   assert _severity(findings, name) == expected, [

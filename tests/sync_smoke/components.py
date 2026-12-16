@@ -265,7 +265,7 @@ REGISTRY: tuple[Component, ...] = (
   _role(
     "append-coordinator",
     ("SYNC-STALL-QUEUE-NO-ACK",),
-    ("SYNC-COORD-IDLE", "SYNC-STALL-PROGRESS"),
+    ("SYNC-COORD-IDLE", "SYNC-STALL-PROGRESS", "SYNC-INVARIANT-APPEND-HELD"),
     (ERR, "SYNC-INVARIANT-APPEND-JOURNAL-STALE"),
   ),
   _role(
@@ -506,7 +506,7 @@ REGISTRY: tuple[Component, ...] = (
     "subsystem",
     ("SYNC-ARCHIVE-DRAIN", "SYNC-T1-DAYCLOSE-CADENCE"),
     ("SYNC-T2-ADVANCE", "SYNC-STALL-FALSE-DONE"),
-    ("SYNC-INVARIANT-TAR-ZST-DUAL",),
+    ("SYNC-INVARIANT-TAR-ZST-DUAL", "SYNC-INVARIANT-SEALED-DAY-RAW"),
   ),
   Component(
     "subsystem:ingest-bands",

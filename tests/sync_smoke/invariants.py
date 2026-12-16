@@ -16,6 +16,13 @@ Attributes:
     census queues change (twice the snapshot interval).
   DECOMP_TMP_STALE_S (float): Age of a ``*.tar.decomp.tmp`` with no zstd
     restore writing it that counts as stale.
+  LIVE_IDLE_FLOOR_S (float): Mirror of the product's
+    ``LIVE_SEGMENT_IDLE_FLOOR_S``: a segment counts as closed after
+    ``max(sync_seal_quiet_hours, this)`` without writes.
+  LATE_HOLD_FACTOR (int): Mirror of the product's late-segment hold cap
+    (``sync_timedb_late_append_hold.LATE_HOLD_MAX_FACTOR``): a day's late
+    segments may wait this many ``sync_seal_quiet_hours`` from its first
+    pending time before its restore releases.
   PRE_RESTORE_STALE_S (float): Age of a ``*.tar.pre-restore.*`` copy of a
     seal-quiet day that counts as stale.
   PERSISTENCE_RESET_SLACK_S (float): Seconds the contract write may precede
@@ -38,6 +45,8 @@ ID_PREFIX = "SYNC-INVARIANT-"
 PASS_TAG = "pass"
 JOB_STORE_STALE_S = 120.0
 DECOMP_TMP_STALE_S = 600.0
+LIVE_IDLE_FLOOR_S = 6 * 3600.0
+LATE_HOLD_FACTOR = 2
 PRE_RESTORE_STALE_S = 86400.0
 PERSISTENCE_RESET_SLACK_S = 1.0
 SAMPLE_MAX = 10
@@ -56,11 +65,14 @@ class InvariantContext:
     queues_changing (bool | None): Whether census queue counts changed after
       the job store snapshot was written (over the whole tier window when
       the facts have no snapshot mtime), or None when unknown.
+    late_held (int | None): The newest census ``late_held=`` (days whose
+      late-segment restore the append dispatch held), or None without it.
   """
 
   prev_facts: dict | None = None
   busy_kinds: frozenset[str] | None = None
   queues_changing: bool | None = None
+  late_held: int | None = None
 
 
 def _finding(
@@ -738,6 +750,11 @@ def check_job_store_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
 def check_decomp_tmp_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
   """Warn on a ``*.tar.decomp.tmp`` no zstd restore is writing.
 
+  A temp with a valid resume sidecar (``resume_offset`` > 0) is a partial a
+  stopped restore kept on purpose; it warns only once older than
+  ``sync_archive_scratch_max_idle_hours`` (the idle sweep removes the pair
+  then; ``0`` disables the sweep, so it never warns).
+
   Args:
     facts (dict): Facts document.
     ctx (InvariantContext): Unused; every check takes it.
@@ -765,24 +782,231 @@ def check_decomp_tmp_stale(facts: dict, ctx: InvariantContext) -> list[Finding]:
     if p.get("restore")
   }
   now = float(facts.get("collected_at") or 0.0)
+  idle_h = daily.get("scratch_max_idle_h")
+  kept_max_s = float(idle_h) * 3600.0 if idle_h else float("inf")
+  idle = [r for r in rows if r["name"] not in writing]
+  kept = [r for r in idle if r.get("resume_offset")]
   stale = [
     r["name"]
-    for r in rows
-    if r["name"] not in writing and now - r["mtime"] > DECOMP_TMP_STALE_S
+    for r in idle
+    if now - r["mtime"]
+    > (kept_max_s if r.get("resume_offset") else DECOMP_TMP_STALE_S)
   ]
   if stale:
     return [
       _finding(
         name,
         "warn",
-        f"{len(stale)} .tar.decomp.tmp file(s) with no restore writing them: "
+        f"{len(stale)} .tar.decomp.tmp file(s) with no restore writing them"
+        f" (a kept resume partial only past the idle sweep age): "
         f"{', '.join(stale[:SAMPLE_MAX])}",
-        expected="restore temps exist only while a zstd -d -o runs",
+        expected="restore temps exist only while a restore runs, or as a"
+        " resume partial until the idle sweep",
         actual=stale[:SAMPLE_MAX],
       )
     ]
+  note = f"; {len(kept)} kept resume partial(s)" if kept else ""
   return [
-    _finding(name, "info", f"{len(rows)} .tar.decomp.tmp file(s), all live")
+    _finding(
+      name, "info", f"{len(rows)} .tar.decomp.tmp file(s), none stale{note}"
+    )
+  ]
+
+
+def check_sealed_day_raw(facts: dict, ctx: InvariantContext) -> list[Finding]:
+  """Fail when a sealed day keeps closed raw its archive lacks across tiers.
+
+  A day with a ``.tar.zst`` and no ``.tar`` should hold no closed raw named
+  for it that its sealed member map does not cover. A late segment may wait
+  up to ``LATE_HOLD_FACTOR`` x ``sync_seal_quiet_hours`` from the day's
+  first pending time in the late-hold sidecar, or, for a day without an
+  entry, from when the file closed (``max(quiet, LIVE_IDLE_FLOOR_S)`` after
+  its last write); past that hold, with no restore of the day running, the
+  same file still uncovered at the previous tier fails (hpcperfstats02
+  2026-12-15: about 1.6 TB of raw named for sealed days, never appended).
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Supplies ``prev_facts``.
+
+  Returns:
+    list[Finding]: One ``SEALED-DAY-RAW`` finding.
+
+  Examples:
+    >>> check_sealed_day_raw({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "SEALED-DAY-RAW"
+  sec, why = _section(facts, "sealed_day_raw")
+  if sec is None:
+    return [_finding(name, "skipped", why)]
+  quiet_h = (facts.get("config") or {}).get("seal_quiet_h")
+  if quiet_h is None:
+    return [_finding(name, "skipped", "config seal_quiet_h unknown")]
+  quiet_s = float(quiet_h) * 3600.0
+  hold_s = LATE_HOLD_FACTOR * quiet_s
+  closed_s = max(quiet_s, LIVE_IDLE_FLOOR_S)
+  hold, _why = _section(facts, "late_hold")
+  first_pending = (hold or {}).get("entries") or {}
+  restoring = _restoring_days(facts)
+  now = float(facts.get("collected_at") or 0.0)
+  rows = sec.get("uncovered") or []
+  unjudged = [d["day"] for d in sec.get("days") or [] if d["map"] != "ok"]
+  note = (
+    f"; {len(unjudged)} day(s) without a usable sealed map not judged"
+    if unjudged
+    else ""
+  )
+  if sec.get("budget_exhausted"):
+    note += f"; listing stopped at the {sec['budget_exhausted']} budget"
+  overdue = [
+    r
+    for r in rows
+    if r["day"] not in restoring
+    and now - first_pending.get(r["day"], r["mtime"] + closed_s) > hold_s
+  ]
+  if not overdue:
+    return [
+      _finding(
+        name,
+        "info",
+        f"{len(rows)} uncovered raw file(s) named for sealed days, none past"
+        f" the late hold{note}",
+      )
+    ]
+  if ctx.prev_facts is None:
+    return [
+      _finding(
+        name,
+        "n/a",
+        f"{len(overdue)} uncovered raw file(s) past the late hold; no"
+        f" previous tier{note}",
+      )
+    ]
+  prev, why = _section(ctx.prev_facts, "sealed_day_raw")
+  if prev is None:
+    return [_finding(name, "skipped", f"previous tier {why}")]
+  before = {r["path"] for r in prev.get("uncovered") or []}
+  stuck = [r for r in overdue if r["path"] in before]
+  if not stuck:
+    return [
+      _finding(
+        name,
+        "info",
+        f"{len(overdue)} uncovered raw file(s) past the late hold, all new"
+        f" since the previous tier{note}",
+      )
+    ]
+  by_day: dict[str, list[int]] = {}
+  for r in stuck:
+    agg = by_day.setdefault(r["day"], [0, 0])
+    agg[0] += 1
+    agg[1] += int(r["size"])
+  days = sorted(by_day)[:SAMPLE_MAX]
+  return [
+    _finding(
+      name,
+      "fail",
+      f"{len(stuck)} closed raw file(s) named for {len(by_day)} sealed"
+      " day(s) stayed out of the archive since the previous tier: "
+      + ", ".join(f"{d} ({by_day[d][0]}, {by_day[d][1]} B)" for d in days)
+      + note,
+      expected="raw named for a sealed day is appended by the end of the"
+      " late hold",
+      actual={d: {"files": by_day[d][0], "bytes": by_day[d][1]} for d in days},
+    )
+  ]
+
+
+def _restoring_days(facts: dict) -> set[str]:
+  """Return the days a restore (zstd or a resumed pipeline) is writing.
+
+  Args:
+    facts (dict): Facts document.
+
+  Returns:
+    set[str]: Keys of ``zstd_restores.restores_by_day`` (empty when the
+    section is missing or skipped).
+
+  Examples:
+    >>> _restoring_days({"zstd_restores": {"restores_by_day": {"d": 1}}})
+    {'d'}
+  """
+  zstd, _why = _section(facts, "zstd_restores")
+  return set(((zstd or {}).get("restores_by_day") or {}).keys())
+
+
+def check_append_held(facts: dict, ctx: InvariantContext) -> list[Finding]:
+  """Fail when a late-segment hold outlives its cap across tiers.
+
+  The append dispatch holds a sealed day's restore for late segments at
+  most ``LATE_HOLD_FACTOR`` x ``sync_seal_quiet_hours`` from the day's first
+  pending time (``late_hold`` sidecar), then releases it. Held days are a
+  subset of the sidecar's days, so when the census ``late_held=`` exceeds
+  the days still inside the cap, at least one day past the cap is still
+  held: a hold that missed its terminal exit. It fails when such a day (same
+  first pending time) was in the sidecar at the previous tier too; days a
+  restore is writing are not counted as held.
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Supplies ``late_held`` and ``prev_facts``.
+
+  Returns:
+    list[Finding]: One ``APPEND-HELD`` finding.
+
+  Examples:
+    >>> check_append_held({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "APPEND-HELD"
+  hold, why = _section(facts, "late_hold")
+  if hold is None:
+    return [_finding(name, "skipped", why)]
+  if not hold.get("entries"):
+    return [_finding(name, "info", "no day in the late-hold sidecar")]
+  if ctx.late_held is None:
+    return [_finding(name, "skipped", "no census late_held= in the log window")]
+  quiet_h = (facts.get("config") or {}).get("seal_quiet_h")
+  if quiet_h is None:
+    return [_finding(name, "skipped", "config seal_quiet_h unknown")]
+  cap_s = LATE_HOLD_FACTOR * float(quiet_h) * 3600.0
+  now = float(facts.get("collected_at") or 0.0)
+  restoring = _restoring_days(facts)
+  entries = {
+    d: ts for d, ts in (hold.get("entries") or {}).items() if d not in restoring
+  }
+  past = {d: ts for d, ts in entries.items() if now - ts > cap_s}
+  inside = len(entries) - len(past)
+  summary = (
+    f"late_held={ctx.late_held}, {len(entries)} held day(s) in the sidecar,"
+    f" {len(past)} past the cap"
+  )
+  if not past or ctx.late_held <= inside:
+    return [_finding(name, "info", summary)]
+  if ctx.prev_facts is None:
+    return [_finding(name, "n/a", f"{summary}; no previous tier")]
+  prev, why = _section(ctx.prev_facts, "late_hold")
+  if prev is None:
+    return [_finding(name, "skipped", f"previous tier {why}")]
+  before = prev.get("entries") or {}
+  stuck = sorted(d for d, ts in past.items() if before.get(d) == ts)
+  if not stuck:
+    return [_finding(name, "info", f"{summary}, none at the previous tier")]
+  return [
+    _finding(
+      name,
+      "fail",
+      f"{summary}: a late-segment hold missed its terminal exit; day(s) past"
+      f" the cap since the previous tier: {', '.join(stuck[:SAMPLE_MAX])}",
+      expected="every late hold releases by LATE_HOLD_FACTOR x"
+      " sync_seal_quiet_hours after its first pending time",
+      actual={
+        "late_held": ctx.late_held,
+        "inside_cap": inside,
+        "past_cap": {d: past[d] for d in stuck[:SAMPLE_MAX]},
+      },
+    )
   ]
 
 
@@ -947,6 +1171,8 @@ INVARIANTS: tuple[
   ("MEMBERS-SHARD-FLAGGED", check_members_shard_flagged),
   ("JOB-STORE-STALE", check_job_store_stale),
   ("DECOMP-TMP-STALE", check_decomp_tmp_stale),
+  ("SEALED-DAY-RAW", check_sealed_day_raw),
+  ("APPEND-HELD", check_append_held),
   ("PRE-RESTORE-STALE", check_pre_restore_stale),
   ("TWO-RESTORES", check_two_restores),
   ("PERSISTENCE-RESET", check_persistence_reset),

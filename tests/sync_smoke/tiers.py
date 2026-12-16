@@ -2536,6 +2536,7 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
     >>> check_invariant_set(ctx(records=[], facts=None))  # doctest: +SKIP
   """
   mtime = ((ctx.facts or {}).get("job_store") or {}).get("mtime")
+  late = num(ctx.census[-1].tokens.get("late_held")) if ctx.census else None
   return check_invariants(
     ctx.facts or {},
     InvariantContext(
@@ -2544,6 +2545,7 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
       queues_changing=ctx.queues_changing
       if mtime is None
       else ctx.queues_changed_after(float(mtime)),
+      late_held=None if late is None else int(late),
     ),
   )
 

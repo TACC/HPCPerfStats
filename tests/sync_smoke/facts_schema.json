@@ -38,7 +38,8 @@
               "ingest_checkpoint", "archive_dead_letter", "queue_dead_letter",
               "archive_maint_hints", "day_close_manifest", "day_raw_removal_dir",
               "unparsable_raw", "zero_host_ingest_mark", "file_complete_ingest_mark",
-              "job_store_snapshot", "archive_members_store_dir", "last_exit",
+              "job_store_snapshot", "archive_members_store_dir",
+              "late_append_hold", "last_exit",
               "persistence_contract", "orchestrator_lock", "sealed_integrity",
               "tar_salvage_dir"
             ]
@@ -318,6 +319,7 @@
           "properties": {
             "present": {"type": "boolean"},
             "entries": {"type": "integer"},
+            "scratch_max_idle_h": {"type": ["number", "null"], "description": "sync_archive_scratch_max_idle_hours (conf_parser): age past which the idle sweep removes a kept resume partial"},
             "tar": {"type": "integer"},
             "tar_zst": {"type": "integer"},
             "tar_gz": {"type": "integer"},
@@ -326,7 +328,7 @@
             "dual_days": {"$ref": "#/$defs/day_list"},
             "zst_days": {"type": "array", "items": {"$ref": "#/$defs/day"}},
             "days_open": {"$ref": "#/$defs/day_list"},
-            "decomp_tmp": {"$ref": "#/$defs/file_rows"},
+            "decomp_tmp": {"$ref": "#/$defs/decomp_rows"},
             "decomp_tmp_truncated": {"type": "integer"},
             "pre_restore": {"$ref": "#/$defs/file_rows"},
             "pre_restore_truncated": {"type": "integer"},
@@ -334,6 +336,74 @@
             "append_journals_truncated": {"type": "integer"},
             "salvage": {"$ref": "#/$defs/salvage_rows"},
             "salvage_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "sealed_day_raw": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "closed raw named for a day with a .tar.zst and no .tar, checked against the day's sealed member map (one scandir per host dir, time and stat budgets)",
+          "required": ["timezone", "zst_only_days", "hosts_scanned", "budget_exhausted", "days", "days_truncated", "uncovered", "uncovered_truncated"],
+          "additionalProperties": false,
+          "properties": {
+            "timezone": {"type": ["string", "null"], "description": "[DEFAULT] timezone (conf_parser), the zone of the day bounds (the pipeline files raw by that local day); null uses the collector's local time"},
+            "zst_only_days": {"type": "integer"},
+            "hosts_scanned": {"type": "integer"},
+            "budget_exhausted": {"enum": [null, "time", "stat"]},
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["day", "sealed_at", "map", "raw", "uncovered", "uncovered_bytes"],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {"$ref": "#/$defs/day"},
+                  "sealed_at": {"type": ["number", "null"], "description": ".tar.zst mtime"},
+                  "map": {"enum": ["ok", "missing", "unreadable", "stale"], "description": "sealed member map status; only ok days are judged"},
+                  "raw": {"type": "integer"},
+                  "uncovered": {"type": "integer"},
+                  "uncovered_bytes": {"type": "integer"}
+                }
+              }
+            },
+            "days_truncated": {"type": "integer"},
+            "uncovered": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "day", "size", "mtime"],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {"type": "string"},
+                  "day": {"$ref": "#/$defs/day"},
+                  "size": {"type": "integer"},
+                  "mtime": {"type": "number"}
+                }
+              }
+            },
+            "uncovered_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "late_hold": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "{archive_dir}/.sync_timedb_late_append_hold.json: first pending time of each sealed day whose late-segment restore is held",
+          "required": ["present", "entries"],
+          "additionalProperties": false,
+          "properties": {
+            "present": {"type": "boolean"},
+            "entries": {
+              "type": "object",
+              "propertyNames": {"$ref": "#/$defs/day"},
+              "additionalProperties": {"type": "number"}
+            }
           }
         }
       ]
@@ -462,6 +532,21 @@
           "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]},
           "size": {"type": "integer"},
           "mtime": {"type": "number"}
+        }
+      }
+    },
+    "decomp_rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "day", "size", "mtime"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "day": {"oneOf": [{"$ref": "#/$defs/day"}, {"type": "null"}]},
+          "size": {"type": "integer"},
+          "mtime": {"type": "number"},
+          "resume_offset": {"type": ["integer", "null"], "description": "zstd_cli.resume_offset of the temp: the durable offset a restore resumes from, 0 when it is no resume point, null when the check could not run"}
         }
       }
     },

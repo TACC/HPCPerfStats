@@ -414,6 +414,143 @@ SIGNATURES: tuple[Signature, ...] = (
     _DEAD_END,
     tiers=("t0",),
   ),
+  line(
+    "QUARANTINE-PERIODIC-RESTORE",
+    "other",
+    "quarantine periodic restore restored=",
+    _DEAD_END,
+    regex=r"quarantine periodic restore restored=(?P<restored>\d+)",
+    tiers=_T12,
+    example="INFO: quarantine periodic restore restored=3",
+    note="idle reconstruct pass; logged only when it restored a file",
+  ),
+  line(
+    "SUBPROCESS-STOPPED",
+    "other",
+    "subprocess stopped stage=",
+    _DAY_CLOSE,
+    regex=(
+      r"subprocess stopped stage=(?P<stage>\S+) path=(?P<path>\S+)"
+      r" reason=(?P<reason>\S+)"
+    ),
+    example="subprocess stopped stage=zstd_decompress"
+    " path=/d/2026-11-16.tar.decomp.tmp reason=shutdown",
+    note="drain stopped a restore, its verify or a day_close seal compress",
+  ),
+  line(
+    "APPEND-STOPPED",
+    "other",
+    "queue_orchestrator append stopped path=",
+    _DAY_CLOSE,
+    regex=(
+      r"queue_orchestrator append stopped path=(?P<path>\S+)"
+      r" reason=(?P<reason>\S+)"
+    ),
+    example="queue_orchestrator append stopped path=/d/2026-11-16.tar"
+    " reason=shutdown",
+    note="requeued with no attempt bump",
+  ),
+  line(
+    "STAGE-EXIT-UNARCHIVED-RAW",
+    "other",
+    "unarchived_raw n=",
+    _DAY_CLOSE,
+    regex=(
+      rf"queue_orchestrator day_close stage_exit day={_DAY}"
+      r" stage=seal result=yielded reason=unarchived_raw n=(?P<n>\d+)"
+    ),
+    tiers=_T12,
+    example="queue_orchestrator day_close stage_exit day=2026-11-16"
+    " stage=seal result=yielded reason=unarchived_raw n=2",
+    note="closed raw named for the day in no archive; handed to ingest",
+  ),
+  line(
+    "STAGE-EXIT-UNARCHIVED-RAW-GATE",
+    "other",
+    "unarchived_raw_gate n=",
+    _DAY_CLOSE,
+    regex=(
+      rf"queue_orchestrator day_close stage_exit day={_DAY}"
+      r" stage=seal result=yielded reason=unarchived_raw_gate n=(?P<n>\d+)"
+    ),
+    tiers=_T12,
+    example="queue_orchestrator day_close stage_exit day=2026-11-16"
+    " stage=seal result=yielded reason=unarchived_raw_gate n=1",
+    note="a live segment named for the day holds the seal (bounded hold)",
+  ),
+  line(
+    "DAY-CLOSE-RAW-GATE-EXPIRED",
+    "other",
+    "day_close raw_gate expired day=",
+    _DAY_CLOSE,
+    regex=(
+      rf"day_close raw_gate expired day={_DAY} n=(?P<n>\d+)"
+      r" reason=(?P<reason>\S+)"
+    ),
+    tiers=_T12,
+    example="day_close raw_gate expired day=2026-11-16 n=1 reason=max_hold"
+    " held_s=172800",
+    note="the live-segment hold ended; the segment takes the late path",
+  ),
+  line(
+    "LATE-HOLD-BEGIN",
+    "other",
+    "append late_hold begin day=",
+    _DAY_CLOSE,
+    regex=(
+      rf"append late_hold begin day={_DAY} pending_bytes=(?P<pending>\d+)"
+      r" sealed_bytes=(?P<sealed>\d+)"
+    ),
+    tiers=_T12,
+    example="append late_hold begin day=2026-11-16 pending_bytes=77391216"
+    " sealed_bytes=507529790104",
+    note="once per day; the first pending time is persisted",
+  ),
+  line(
+    "LATE-HOLD-RELEASE",
+    "other",
+    "append late_hold release day=",
+    _DAY_CLOSE,
+    regex=(
+      rf"append late_hold release day={_DAY}"
+      r" reason=(?P<reason>fraction|max_hold) held_s=(?P<held_s>\d+)"
+    ),
+    tiers=_T12,
+    example="append late_hold release day=2026-11-16 reason=max_hold"
+    " held_s=172800 pending_bytes=77391216",
+    note="once per day per process; the restore batch may still wait",
+  ),
+  line(
+    "LATE-HOLD-SAVE-FAILED",
+    "warn",
+    "append late_hold save failed path=",
+    _DAY_CLOSE,
+    regex=r"append late_hold save failed path=(?P<path>\S+)",
+    example="WARN: append late_hold save failed"
+    " path=/a/.sync_timedb_late_append_hold.json err=OSError(28, 'ENOSPC')",
+    note="the in-memory hold continues; a restart restarts the hold clock",
+  ),
+  line(
+    "RESTORE-RESUME",
+    "other",
+    "archive: restore resume path=",
+    _DAY_CLOSE,
+    regex=r"archive: restore resume path=(?P<path>\S+) offset=(?P<offset>\d+)",
+    modules=("hpcperfstats/dbload/lib/zstd_cli.py",),
+    example="archive: restore resume path=/d/2026-11-16.tar.decomp.tmp"
+    " offset=1048576",
+  ),
+  line(
+    "RESTORE-RESUME-CHECKPOINT-FAILED",
+    "warn",
+    "restore resume checkpoint failed path=",
+    _DAY_CLOSE,
+    regex=r"restore resume checkpoint failed path=(?P<path>\S+)",
+    modules=("hpcperfstats/dbload/lib/zstd_cli.py",),
+    example="WARN: restore resume checkpoint failed"
+    " path=/d/2026-11-16.tar.decomp.tmp err=OSError(28, 'ENOSPC')",
+    note="the restore continues; the last durable offset stands",
+  ),
   *tokens(
     "CENSUS",
     ("total_ingested", "total_completed", "busy", "codon_slot_occ"),
@@ -457,9 +594,10 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
   *tokens(
     "CENSUS",
-    ("append_writers", "parked", "restoring", "restore_held"),
+    ("append_writers", "parked", "restoring", "restore_held", "late_held"),
     _SUMMARY,
   ),
+  *tokens("CENSUS", ("raw_gate_held",), _SUMMARY, tiers=_T12),
   *tokens(
     "STATUS",
     ("ingest_hot", "ingest_catchup", "oldest_day", "oldest_age_s"),
@@ -629,12 +767,13 @@ SIGNATURES: tuple[Signature, ...] = (
     ".tar.decomp.tmp",
     _MUST_NOT,
     regex=(
-      r"\bzstd\b.*\s-d\b.*-o\s*\S*/"
+      r"(?:\bzstd\b.*\s-d\b.*-o\s*|\brestore-resume\s.*\s)\S*/"
       r"(?P<day>\d{4}-\d{2}-\d{2})\.tar\.decomp\.tmp"
     ),
     origin="facts",
     example="zstd -d -q -o /d/2026-11-04.tar.decomp.tmp /d/2026-11-04.tar.zst",
-    note="two such processes for one day are two restores of one tar",
+    note="two such processes for one day (a zstd -d -o or a resumed"
+    " bash ... restore-resume pipeline) are two restores of one tar",
   ),
 )
 
