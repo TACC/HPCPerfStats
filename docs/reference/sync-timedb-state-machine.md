@@ -114,11 +114,11 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
   listend keeps writing `current` when the node returns: the grown file is live again, is not covered by its smaller archived member (DL-3), and is re-ingested and re-appended under the same member name once it closes.
   Ingest records no file-complete or zero-host mark for a file that is live when the mark would be written (it may have grown during the read).
 - `unarchived_raw n=`: closed raw that neither the open tar nor the sealed member map covers.
-  A quarantined file that the boot restore would move back into the day (`restorable_quarantine_paths_for_day` in `sync_timedb_archive_helpers.py`: `quarantine_entry_is_restorable` holds for its manifest entry, its `original_path` is named for the day, the original is absent and the quarantined file is present) counts too, under the same coverage check; the seal does not hand it to ingest, and a terminal quarantine never counts.
+  A quarantined file that the [quarantine restore](#quarantine) would move back into the day (`restorable_quarantine_paths_for_day` in `sync_timedb_archive_helpers.py`: `quarantine_entry_is_restorable` holds for its manifest entry, its `original_path` is named for the day, the original is absent and the quarantined file is present) counts too, under the same coverage check; the seal does not hand it to ingest, and a terminal quarantine never counts.
   The quarantine manifest is read once per file identity (`_RESTORABLE_QUARANTINE_BY_DAY`); a manifest that exists but does not load is a `RawGateCheckError` (`load_persistence_document(..., strict=True)`).
-  - Clear: ingest and append archive the file, or it is deleted or terminally quarantined; a restorable quarantined file clears when the next boot restore moves it back (then ingest and append archive it, or its dead letter quarantines it again as terminal), or when the operator removes it.
+  - Clear: ingest and append archive the file, or it is deleted or terminally quarantined; a restorable quarantined file clears when the next restore moves it back, on the next idle reconstruct pass or at boot (then ingest and append archive it, or its dead letter quarantines it again as terminal), or when the operator removes it.
   - Bound: the seal stage hands the paths to `_handoff_retryable_paths_to_ingest` (`over_cap=True`, dead-letter cooldown respected) and day_close returns `yielded` (yield backoff 30-300 s, no attempt bump); no time cap.
-  - Terminal: ingest and append archive the file, or its dead letter turns terminal and quarantine moves it off disk; a `code_fault` or `env_<type>` quarantine keeps holding the day until the next boot restore (no cap, like other closed unarchived raw).
+  - Terminal: ingest and append archive the file, or its dead letter turns terminal and quarantine moves it off disk; a `code_fault` or `env_<type>` quarantine keeps holding the day until the next idle reconstruct pass (or boot) restores it, and longer only while its original path exists or the move fails (no cap, like other closed unarchived raw).
 - `unarchived_raw_gate n=`: live segments named for the day (`raw_gate_blockers`).
   - Set: the seal stage (`DayRawRemovalCoordinator.raw_gate_blockers`) or a tar drop (`try_finish_tar_drop_if_ready`, `apply_batch_delete` completion) finds a live segment while nothing else blocks; the first such pass persists `first_raw_gate_block_at` in the day-removal manifest (absent = not held yet; no persistence contract bump).
   - Clear: the segment goes idle (then it is closed raw above) or the node rotates it; the next seal or tar drop pass drops `first_raw_gate_block_at`.
@@ -378,10 +378,17 @@ An owner defer with no live owner takes the bounded `env_defer` path and escalat
 `failure_class` values:
 
 - `parse`, `empty`, `exhausted`: terminal, never auto-restored.
-- `code_fault`, `env_<type>`: restored at boot when the original path is absent and the day is not sealed-only; until then the file holds its day's seal and tar drop (the [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed) counts it as `unarchived_raw`).
+- `code_fault`, `env_<type>`: restored at boot and on each idle reconstruct pass when the original path is absent and the day is not sealed-only; until then the file holds its day's seal and tar drop (the [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed) counts it as `unarchived_raw`).
 - A dead letter exhausted by a code fault (`reason=dead_letter_exhausted` with an `error_detail` in `QUARANTINE_CODE_FAULT_REASONS`, `RuntimeError` included, whatever its recorded class) is restored into a sealed-only day too; that day reopens and reseals.
 
-Every boot restore drops the path's ingest and append dead letters (`remove_queue_dead_letter`), because a `terminal` entry blocks re-queueing.
+Every restore drops the path's ingest and append dead letters (`remove_queue_dead_letter`), because a `terminal` entry blocks re-queueing.
+
+`restore_restorable_quarantines` runs at boot, under the archive-dir flock before any pool starts, and again on every idle reconstruct pass that is not throttled (`boot=False`; skipped while shutdown is requested and in `report` remediation mode).
+
+- Concurrency: the runtime call holds `_UNPARSABLE_RAW_MANIFEST_LOCK` from its manifest read to its save, the lock every quarantine move holds from its file move to its manifest save, so no new entry is lost and no file is taken while its move is half done; it walks no orphan files (boot alone restores those).
+- Days mid-seal or mid-restore: a restored file is late closed raw named for its day, which listend can produce at any time; the seal of a day starts only after the raw gate saw no unarchived raw (a restorable quarantine counts), the gate re-checks before every tar drop, and a sealed-only day (also one whose tar is being restored, which has no `.tar` yet) is skipped unless the entry is a code-fault dead letter, whose late raw takes the DE-35 path as at boot.
+- Requeue: the restore queues nothing itself; the day-close seal stage hands the restored file to ingest (`unarchived_raw`), as does the next whole-archive discover.
+- Log: the boot call logs `INFO: quarantine boot restore restored= kept_terminal= skipped=`; the runtime call logs `INFO: quarantine periodic restore restored=` only when it restored a file, at most once per `_QUARANTINE_RESTORE_LOG_INTERVAL_S` (`suppressed_n=`).
 
 Before the restore, boot runs `_resolve_stranded_terminal_dead_letters`: every terminal ingest or append dead letter whose raw file is still on disk goes through `_resolve_terminal_dead_letter` again.
 A code-fault or `env_<type>` raw is then restored by the same boot pass with its dead letter dropped, so discover and the day-close handoff queue it again; any other class stays quarantined and its day can close.
@@ -433,7 +440,7 @@ stateDiagram-v2
   queued_ingest --> cooldown: attempts or env_defer exhausted
   cooldown --> queued_ingest: readmit_at passed
   cooldown --> quarantined: last cycle (terminal)
-  quarantined --> discovered: boot restore (code_fault / env_*)
+  quarantined --> discovered: boot or idle-pass restore (code_fault / env_*)
   ingested --> queued_append
   queued_append --> in_tar
   queued_append --> cooldown: per-tar batch_fail exhausted

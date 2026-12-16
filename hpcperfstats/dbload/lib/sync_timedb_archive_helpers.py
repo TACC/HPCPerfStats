@@ -46,6 +46,8 @@ Attributes:
   STREAM_ARCHIVE_TASK: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME: Attribute.
   SYNC_TIMEDB_UNPARSABLE_RAW_MANIFEST_BASENAME: Attribute.
+  _UNPARSABLE_RAW_MANIFEST_LOCK: Held by every quarantine move (file move
+    to manifest save) and by ``restore_restorable_quarantines``.
   _RESTORABLE_QUARANTINE_BY_DAY: Per quarantine manifest path, its file
     identity and the restorable entries by file-name day
     (``restorable_quarantine_paths_for_day``).
@@ -1195,7 +1197,7 @@ def _quarantine_entry_is_code_fault_dead_letter(entry: dict) -> bool:
   """
   True for a dead letter exhausted by a code fault, whatever its class.
 
-  Such a file never reached the DB, so the boot restore moves it back even
+  Such a file never reached the DB, so the restore moves it back even
   into a sealed-only day.
 
   Args:
@@ -1219,7 +1221,7 @@ def _quarantine_entry_is_code_fault_dead_letter(entry: dict) -> bool:
 
 def quarantine_entry_is_restorable(entry: dict) -> bool:
   """
-  True when the boot restore would move this quarantine entry back.
+  True when the restore would move this quarantine entry back.
 
   ``code_fault`` and ``env_<type>`` entries are restorable; ``parse``,
   ``empty`` and ``exhausted`` are terminal unless the entry is a dead letter
@@ -1246,6 +1248,7 @@ def quarantine_entry_is_restorable(entry: dict) -> bool:
   )
 
 
+_UNPARSABLE_RAW_MANIFEST_LOCK = threading.Lock()
 _RESTORABLE_QUARANTINE_BY_DAY: dict[str, tuple[tuple, dict]] = {}
 _RESTORABLE_QUARANTINE_BY_DAY_LOCK = threading.Lock()
 
@@ -1254,7 +1257,7 @@ def restorable_quarantine_paths_for_day(
   archive_data_dir: str, day: date
 ) -> list[str]:
   """
-  List the quarantined files of ``day`` that the boot restore would restore.
+  List the quarantined files of ``day`` that the restore would move back.
 
   An entry counts when ``quarantine_entry_is_restorable`` holds, its
   ``original_path`` names ``day`` (file-name day, as the day close raw gate
@@ -1324,13 +1327,21 @@ def restore_restorable_quarantines(
   *,
   log_fn: Any = log_print,
   report_only: bool = False,
+  boot: bool = True,
 ) -> dict[str, int]:
   """
-  Move non-parse quarantines back to their original path at boot (A3).
+  Move non-parse quarantines back to their original path (A3).
 
   Restores manifest entries whose ``failure_class`` (derived for legacy
-  entries) is not terminal, plus orphan files in the quarantine directory
-  that have no manifest entry. A file is moved back only when its original
+  entries) is not terminal and, at boot, orphan files in the quarantine
+  directory that have no manifest entry. Boot calls it before the pools
+  start; the idle reconstruct pass calls it again with ``boot=False`` (no
+  orphan walk, no log line; the caller logs what it restored), so a day the
+  raw gate holds for a restorable quarantine clears without a restart. The
+  whole read-move-write runs under ``_UNPARSABLE_RAW_MANIFEST_LOCK``, the
+  lock every quarantine move holds from its file move to its manifest save,
+  so a runtime call never loses a new entry or takes a file mid-quarantine
+  for an orphan. A file is moved back only when its original
   path is absent (never overwrite) and the day is not sealed-only (an open
   ``.tar`` exists or the day has no archive yet); a sealed-only day already
   closed, so the file is left for the operator. A dead letter exhausted by
@@ -1346,6 +1357,8 @@ def restore_restorable_quarantines(
     tgz_archive_dir (str): Daily archive directory.
     log_fn (Any): Logger callable.
     report_only (bool): Log what would be restored and change nothing.
+    boot (bool): Boot call: also restore orphan files and log the
+      ``quarantine boot restore`` line.
 
   Returns:
     dict[str, int]: ``restored``, ``kept_terminal`` and ``skipped`` counts.
@@ -1359,81 +1372,84 @@ def restore_restorable_quarantines(
   quarantine_root = quarantine_dir_for_archive(archive_data_dir)
   if not os.path.isdir(quarantine_root):
     return counts
-  entries = _load_unparsable_raw_manifest(manifest_path)
-  known = {
-    os.path.normpath(str(e.get("quarantined_path") or ""))
-    for e in entries
-    if isinstance(e, dict)
-  }
-  candidates: list[tuple[dict | None, str, str, bool]] = []
-  for e in entries:
-    if not isinstance(e, dict):
-      continue
-    if not quarantine_entry_is_restorable(e):
-      counts["kept_terminal"] += 1
-      continue
-    candidates.append(
-      (
-        e,
-        os.path.normpath(str(e.get("quarantined_path") or "")),
-        os.path.normpath(str(e.get("original_path") or "")),
-        _quarantine_entry_is_code_fault_dead_letter(e),
+  with _UNPARSABLE_RAW_MANIFEST_LOCK:
+    entries = _load_unparsable_raw_manifest(manifest_path)
+    known = {
+      os.path.normpath(str(e.get("quarantined_path") or ""))
+      for e in entries
+      if isinstance(e, dict)
+    }
+    candidates: list[tuple[dict | None, str, str, bool]] = []
+    for e in entries:
+      if not isinstance(e, dict):
+        continue
+      if not quarantine_entry_is_restorable(e):
+        counts["kept_terminal"] += 1
+        continue
+      candidates.append(
+        (
+          e,
+          os.path.normpath(str(e.get("quarantined_path") or "")),
+          os.path.normpath(str(e.get("original_path") or "")),
+          _quarantine_entry_is_code_fault_dead_letter(e),
+        )
       )
-    )
-  for dirpath, _dirs, files in os.walk(quarantine_root):
-    for name in files:
-      qpath = os.path.normpath(os.path.join(dirpath, name))
-      if qpath not in known:
-        rel = os.path.relpath(qpath, quarantine_root)
-        candidates.append(
-          (
-            None,
-            qpath,
-            os.path.join(os.path.normpath(archive_data_dir), rel),
-            False,
+    for dirpath, _dirs, files in os.walk(quarantine_root) if boot else ():
+      for name in files:
+        qpath = os.path.normpath(os.path.join(dirpath, name))
+        if qpath not in known:
+          rel = os.path.relpath(qpath, quarantine_root)
+          candidates.append(
+            (
+              None,
+              qpath,
+              os.path.join(os.path.normpath(archive_data_dir), rel),
+              False,
+            )
           )
-        )
-  restored_entries: list[dict] = []
-  for entry, qpath, original, into_sealed_day in candidates:
-    day_tar = daily_tar_path_for_stats_path(original, tgz_archive_dir)
-    sealed_only = bool(
-      not into_sealed_day
-      and day_tar
-      and not os.path.isfile(day_tar)
-      and any(os.path.isfile(p) for p in compressed_sibling_paths(day_tar))
-    )
-    if (
-      not os.path.isfile(qpath)
-      or not original
-      or os.path.exists(original)
-      or sealed_only
-    ):
-      counts["skipped"] += 1
-      continue
-    if report_only:
-      if log_fn:
-        log_fn(
-          f"INFO: dead_end report would restore {qpath} -> {original}",
-          flush=True,
-        )
-      continue
-    try:
-      os.makedirs(os.path.dirname(original), exist_ok=True)
-      shutil.move(qpath, original)
-    except OSError as exc:
-      counts["skipped"] += 1
-      if log_fn:
-        log_fn(f"WARNING: quarantine restore failed {qpath}: {exc}", flush=True)
-      continue
-    counts["restored"] += 1
-    for kind in (JOB_KIND_INGEST, JOB_KIND_APPEND):
-      remove_queue_dead_letter(archive_data_dir, kind=kind, identity=original)
-    if entry is not None:
-      restored_entries.append(entry)
-  if restored_entries:
-    keep = [e for e in entries if not any(e is r for r in restored_entries)]
-    _save_unparsable_raw_manifest_atomic(manifest_path, keep)
-  if log_fn and any(counts.values()):
+    restored_entries: list[dict] = []
+    for entry, qpath, original, into_sealed_day in candidates:
+      day_tar = daily_tar_path_for_stats_path(original, tgz_archive_dir)
+      sealed_only = bool(
+        not into_sealed_day
+        and day_tar
+        and not os.path.isfile(day_tar)
+        and any(os.path.isfile(p) for p in compressed_sibling_paths(day_tar))
+      )
+      if (
+        not os.path.isfile(qpath)
+        or not original
+        or os.path.exists(original)
+        or sealed_only
+      ):
+        counts["skipped"] += 1
+        continue
+      if report_only:
+        if log_fn:
+          log_fn(
+            f"INFO: dead_end report would restore {qpath} -> {original}",
+            flush=True,
+          )
+        continue
+      try:
+        os.makedirs(os.path.dirname(original), exist_ok=True)
+        shutil.move(qpath, original)
+      except OSError as exc:
+        counts["skipped"] += 1
+        if log_fn:
+          log_fn(
+            f"WARNING: quarantine restore failed {qpath}: {exc}", flush=True
+          )
+        continue
+      counts["restored"] += 1
+      for kind in (JOB_KIND_INGEST, JOB_KIND_APPEND):
+        remove_queue_dead_letter(archive_data_dir, kind=kind, identity=original)
+      if entry is not None:
+        restored_entries.append(entry)
+    if restored_entries:
+      keep = [e for e in entries if not any(e is r for r in restored_entries)]
+      _save_unparsable_raw_manifest_atomic(manifest_path, keep)
+  if boot and log_fn and any(counts.values()):
     log_fn(
       "INFO: quarantine boot restore "
       + " ".join(f"{k}={v}" for k, v in counts.items()),
@@ -1603,26 +1619,23 @@ def quarantine_ingest_failed_raw_path(
   """
   if not path or not archive_data_dir:
     return False
-  path_norm = os.path.normpath(path)
   manifest_path = manifest_path_for_archive(archive_data_dir)
-  manifest_entries = _load_unparsable_raw_manifest(manifest_path)
-  already_quarantined = _quarantined_original_paths_from_manifest(
-    manifest_entries
-  )
-  quarantine_root = quarantine_dir_for_archive(archive_data_dir)
-  handled = _quarantine_one_closed_raw_path(
-    path_norm,
-    archive_data_dir,
-    reason,
-    manifest_path=manifest_path,
-    manifest_entries=manifest_entries,
-    already_quarantined=already_quarantined,
-    quarantine_root=quarantine_root,
-    log_fn=log_fn,
-    error_detail=error_detail,
-    failure_class=failure_class,
-  )
-  return handled
+  with _UNPARSABLE_RAW_MANIFEST_LOCK:
+    manifest_entries = _load_unparsable_raw_manifest(manifest_path)
+    return _quarantine_one_closed_raw_path(
+      os.path.normpath(path),
+      archive_data_dir,
+      reason,
+      manifest_path=manifest_path,
+      manifest_entries=manifest_entries,
+      already_quarantined=_quarantined_original_paths_from_manifest(
+        manifest_entries
+      ),
+      quarantine_root=quarantine_dir_for_archive(archive_data_dir),
+      log_fn=log_fn,
+      error_detail=error_detail,
+      failure_class=failure_class,
+    )
 
 
 def _checkpoint_entry_fingerprint(path: str) -> Any:

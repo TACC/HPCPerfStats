@@ -186,7 +186,7 @@ def unarchived_raw_for_day(
   The day close raw gate: the seal, the post-delete reseal and every tar drop
   refuse while either list is non-empty. A closed file counts as archived
   when the open tar or the sealed member map covers it (DL-3 raw coverage).
-  A quarantined file the boot restore would move back into the day
+  A quarantined file the restore would move back into the day
   (``restorable_quarantine_paths_for_day``: ``code_fault`` / ``env_*``) is
   closed raw too, listed by its quarantined path; a terminal quarantine is
   never listed. The day comes from

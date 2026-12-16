@@ -4479,3 +4479,124 @@ def test_quarantine_manifest_is_read_once_per_identity(tmp_path, monkeypatch):
   for _ in range(3):
     assert len(coord.raw_gate_blockers(tar_path)[0]) == 2
   assert len(reads) == 1
+
+
+def _idle_pass(tmp_path, monkeypatch):
+  """Run one non-forced idle reconstruct pass with discover and sweeps off."""
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_job_store as jq,
+    sync_timedb_queue_orchestrator as qo,
+  )
+
+  logs = []
+  monkeypatch.setattr(qo, "effective_remediation_mode", lambda: "apply")
+  monkeypatch.setattr(qo, "_discover_bg_is_busy", lambda: False)
+  monkeypatch.setattr(qo, "_submit_background_discover", lambda *a, **k: None)
+  monkeypatch.setattr(jq, "enqueue_list_job", lambda *a, **k: True)
+  monkeypatch.setattr(
+    qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
+  )
+  monkeypatch.setattr(qo, "_readmit_due_dead_letters", lambda *a, **k: 0)
+  monkeypatch.setattr(
+    qo, "_start_background_integrity_sweep", lambda *a: threading.Thread()
+  )
+  monkeypatch.setattr(qo, "_QUARANTINE_RESTORE_LOG_STATE", {}, raising=False)
+  monkeypatch.setattr(qo, "_last_idle_reconstruct_mono", 0.0)
+  qo._idle_reconstruct_pass(
+    object(),
+    str(tmp_path),
+    tgz_archive_dir=str(tmp_path / "daily"),
+    log_fn=lambda msg, **_k: logs.append(msg),
+  )
+  return logs
+
+
+def test_idle_reconstruct_pass_restores_a_held_quarantine_without_a_boot(
+  tmp_path, monkeypatch
+):
+  """A day held for a restorable quarantine clears on the next idle pass.
+
+  The boot restore was its only exit, so a long-running process kept the
+  day open (tar kept) until a restart. The file is moved back, its dead
+  letters are dropped, and the gate then sees plain closed raw on disk,
+  which the seal stage hands to ingest.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_job_store as jq
+
+  day = datetime(2022, 7, 18)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  raw = _day_raw_file(tmp_path, day, 13)
+  qpath = _quarantine(tmp_path, raw, "code_fault")
+  jq.upsert_queue_dead_letter(
+    str(tmp_path), kind="ingest", identity=str(raw), attempt=3, reason="x"
+  )
+  assert coord.raw_gate_blockers(tar_path) == ([qpath], [])
+  logs = _idle_pass(tmp_path, monkeypatch)
+  assert raw.is_file()
+  assert not os.path.exists(qpath)
+  assert coord.raw_gate_blockers(tar_path) == ([str(raw)], [])
+  assert not jq.remove_queue_dead_letter(
+    str(tmp_path), kind="ingest", identity=str(raw)
+  )
+  assert "INFO: quarantine periodic restore restored=1" in logs
+  assert not any("quarantine boot restore" in m for m in logs)
+  # Nothing left to restore: no further line.
+  assert not any(
+    "periodic restore" in m for m in _idle_pass(tmp_path, monkeypatch)
+  )
+
+
+def test_idle_reconstruct_pass_restores_nothing_while_shutdown_is_requested(
+  tmp_path, monkeypatch
+):
+  from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
+
+  day = datetime(2022, 7, 19)
+  coord, tar_path, _zst = _raw_gate_day(tmp_path, monkeypatch, day, PHASE_DONE)
+  raw = _day_raw_file(tmp_path, day, 13)
+  qpath = _quarantine(tmp_path, raw, "code_fault")
+  qo.request_shutdown()
+  try:
+    logs = _idle_pass(tmp_path, monkeypatch)
+  finally:
+    qo.reset_shutdown_for_tests()
+  assert os.path.isfile(qpath)
+  assert not raw.exists()
+  assert coord.raw_gate_blockers(tar_path) == ([qpath], [])
+  assert not any("periodic restore" in m for m in logs)
+
+
+def test_runtime_restore_never_takes_a_file_mid_quarantine(tmp_path):
+  """The periodic call walks no orphans and waits for a quarantine move.
+
+  A quarantine moves the file before it saves the manifest; at boot nothing
+  runs concurrently, at runtime an orphan walk could take the moved file
+  back before its entry exists, and a manifest rewrite could drop the new
+  entry. Both hold one lock and the runtime call skips orphans.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  orphan = os.path.join(ah.quarantine_dir_for_archive(str(tmp_path)), "h", "1")
+  os.makedirs(os.path.dirname(orphan))
+  with open(orphan, "w") as fh:
+    fh.write("moved, manifest not saved yet")
+  counts = ah.restore_restorable_quarantines(
+    str(tmp_path), str(tmp_path / "daily"), log_fn=None, boot=False
+  )
+  assert counts["restored"] == 0
+  assert os.path.isfile(orphan)
+  held = ah._UNPARSABLE_RAW_MANIFEST_LOCK.acquire()
+  done = []
+  worker = threading.Thread(
+    target=lambda: done.append(
+      ah.restore_restorable_quarantines(
+        str(tmp_path), str(tmp_path / "daily"), log_fn=None, boot=False
+      )
+    )
+  )
+  worker.start()
+  worker.join(0.5)
+  assert held and not done  # waits for the quarantine move to finish
+  ah._UNPARSABLE_RAW_MANIFEST_LOCK.release()
+  worker.join()
+  assert done

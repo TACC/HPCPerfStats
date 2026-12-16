@@ -61,6 +61,9 @@ Attributes:
   _LEGACY_GZ_WAIT_LOG_STATE: Rate-limit state of the
     ``seal_workers_below_2`` wait line.
   _LEGACY_GZ_WAIT_LOG_INTERVAL_S: Seconds between two such lines.
+  _QUARANTINE_RESTORE_LOG_STATE: Rate-limit state of the
+    ``quarantine periodic restore`` line.
+  _QUARANTINE_RESTORE_LOG_INTERVAL_S: Seconds between two such lines.
   _LEGACY_GZ_COUNTS: Gate refusals (``kept``) and union merges since boot.
   _SEAL_GUARD_COUNTS: Seal-guard merge routes and failed merge verifies
     since boot.
@@ -317,6 +320,8 @@ _LEGACY_GZ_MIGRATE_ACTIVE = threading.Lock()
 _LEGACY_GZ_NEGATIVE_CACHE: dict[str, tuple[Any, frozenset[str]]] = {}
 _LEGACY_GZ_WAIT_LOG_STATE: dict[str, list[float]] = {}
 _LEGACY_GZ_WAIT_LOG_INTERVAL_S = 3600.0
+_QUARANTINE_RESTORE_LOG_STATE: dict[str, list[float]] = {}
+_QUARANTINE_RESTORE_LOG_INTERVAL_S = 600.0
 _LEGACY_GZ_COUNTS = {"kept": 0, "merged": 0}
 _SEAL_GUARD_COUNTS = {"merges": 0, "merge_fail": 0}
 _SEAL_GUARD_MERGE_DUE: set[str] = set()
@@ -1879,7 +1884,10 @@ def _idle_reconstruct_pass(
   enqueues discover and runs fd ``-X`` GNU stat on the background executor (P1-10).
   When discover-bg is already busy, skip discover enqueue/submit (H8) but still
   scan the daily dir for cheap day_close refill (H21) without burning the
-  reconstruct throttle.
+  reconstruct throttle. A full pass also re-admits due dead letters and,
+  unless shutdown is requested or remediation runs in report mode, moves
+  restorable quarantines back (``restore_restorable_quarantines``,
+  ``boot=False``).
 
   Args:
     client (Any): job store.
@@ -1985,6 +1993,26 @@ def _idle_reconstruct_pass(
   )
   # A2: re-admit dead letters whose cooldown elapsed (bounded batch).
   work += _readmit_due_dead_letters(client, archive_dir, log_fn=log_fn)
+  # A3: a day the raw gate holds for a restorable quarantine clears without
+  # a restart (boot runs the same restore, plus its orphan walk); report
+  # mode already listed the candidates at boot.
+  if not shutdown_requested() and effective_remediation_mode() != "report":
+    try:
+      restored = restore_restorable_quarantines(
+        archive_dir, tgz_archive_dir, log_fn=log_fn, boot=False
+      )["restored"]
+    except OSError as exc:
+      restored = 0
+      _log(f"WARN: quarantine periodic restore failed err={exc}", log_fn=log_fn)
+    if restored:
+      work += restored
+      _log_once_per_key(
+        _QUARANTINE_RESTORE_LOG_STATE,
+        "periodic",
+        f"INFO: quarantine periodic restore restored={restored}",
+        interval_s=_QUARANTINE_RESTORE_LOG_INTERVAL_S,
+        log_fn=log_fn or log_print,
+      )
   # A18: one sealed archive per pass gets a full integrity check, on its own
   # thread (a multi-TB check took 5.6 h inline; hpcperfstats01 2026-11-11).
   # run_once (force) waits so its pass is complete.
@@ -3410,7 +3438,7 @@ def _run_day_close_job(
 
       Closed raw no archive holds goes to ingest (``unarchived_raw``; a
       restorable quarantined file of the day holds the seal too but stays
-      in quarantine until the boot restore); a live segment named for the
+      in quarantine until the idle-pass or boot restore); a live segment named for the
       day holds the seal (``unarchived_raw_gate``)
       until it goes idle or the hold ends (``raw_gate_blockers``); a failed
       scan fails closed. Shared by the seal and the post-delete reseal.

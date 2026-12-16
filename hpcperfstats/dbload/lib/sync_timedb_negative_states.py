@@ -348,9 +348,9 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     # Closed raw no archive holds: handed to ingest; clears once appended
     # (no cap; ends in the ingest dead-letter cooldown and quarantine). A
     # restorable quarantined file of the day stays in quarantine; it clears
-    # through the next boot restore (then ingest and append archive it, or
-    # its dead letter quarantines it again, terminal), or when the operator
-    # removes it.
+    # through the next restore (idle reconstruct pass or boot; then ingest
+    # and append archive it, or its dead letter quarantines it again,
+    # terminal), or when the operator removes it.
     "unarchived_raw": "handoff_until_archived",
     # A live segment named for the day: clears when it goes idle (closed
     # raw) or covered; ends at RAW_GATE_MAX_HOLD_FACTOR x the idle time from
