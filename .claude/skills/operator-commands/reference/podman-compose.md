@@ -120,6 +120,7 @@ Some production hosts use podman-compose with project name `-p hpcperfstats`. Co
 | Host-side `grep daily_archive_dir /home/hpcperfstats/hpcperfstats.ini` | The INI exists only inside the container (`HPCPERFSTATS_INI`) -> `No such file`, empty `DAILY`, every later path empty (hpcperfstats01 2026-11-01 append-throughput) | `podman exec hpcperfstats_pipeline_1 python3 -c "import hpcperfstats.dbload.lib.conf_parser as c; print(c.get_daily_archive_dir_path())"` (unlabeled print), captured into a host var |
 | Container->host path via `podman inspect` mounts with `s=$1 substr(p,length($2)+1)` | Mount destination is `/hpcperfstats/` (trailing slash) -> host path glued as `…/_dataarchive` (hpcperfstats01 2026-11-01); `df`/`ls`/`findmnt` then hit a nonexistent path | Strip trailing slashes from both source and destination and match on `d` or `d"/"` prefix (see Good - container path to host path below) |
 | `iostat -xm` / `cat /proc/pressure/io` for device busy on the host | `iostat` (sysstat) not installed and PSI disabled on the EL9 kernel -> no output (hpcperfstats01 2026-11-01) | Two `/proc/diskstats` samples 10 s apart; per-device read/write MB/s and `io_ticks` util% (see Good - device busy from `/proc/diskstats` below) |
+| `A=$(podman-compose -p hpcperfstats exec pipeline python3 -c "...get_archive_dir_path()...")`, then host `awk`/`ls` on `"$A/..."` | podman-compose `exec` allocates a terminal, so the captured value ends in a carriage return (`'/hpcperfstats/archive'$'\r'`); every later path is wrong and the awk profile printed nothing (hpcperfstats02 2026-12-15 replay-segment profile) | Do the whole job in one in-container `python3 -c` that calls the getter itself (see Good - sample-time profile of one raw file below). When a host variable is unavoidable, capture with plain `podman exec hpcperfstats_pipeline_1 ...` (no `-t`, no CR) or pipe through `tr -d '\r'` |
 | Operator classify / day-resolve paste with `SAMPLE_PATH` / `REPLACE_WITH_PATH` / `REPLACE_WITH` literals | Commands fail or classify nonsense; empty-ingest root-cause hunt stalls (hpcperfstats03 2026-08-26 ingest-empty-append-flood) | Resolve a real path first (`LLEN`/`LRANGE` append LIST, or `find` under INI `archive_dir`); bake that absolute path into the `python3 -c` classify / day-resolve one-liner - never leave placeholders |
 
 ## Good - podman service check + filtered log tail (paths from INI first)
@@ -131,6 +132,27 @@ docker compose -p hpcperfstats -f docker-compose.yaml ps | grep pipeline
 
 docker compose -p hpcperfstats -f docker-compose.yaml exec pipeline \
   su hpcperfstats -c "sh -lc 'LOG=\${HPCPERFSTATS_SYNC_TIMEDB_LOG:-/home/hpcperfstats/log/sync_timedb.log}; tail -200 \"\$LOG\" | grep -E \"populate_prewarm|chunk prewarm|ingest may begin|populate stalled\" || true'"
+```
+
+## Good - sample-time profile of one raw file
+
+Prints the sample count, first and last sample time, earliest and latest sample time, the number of backward jumps over 300 s, then samples per Chicago day. Plain `podman exec` passes argv unchanged, so Python string literals survive (podman-compose strips them, row above). Change only the host directory and file name literals. Tested as written and with a 2-space indent (2026-12-15).
+
+```bash
+P='import os,datetime as d,collections as k'
+P=$P';import hpcperfstats.dbload.lib.conf_parser as c'
+P=$P';f=os.path.join(c.get_archive_dir_path(),'
+P=$P'"c303-013.ls6.tacc.utexas.edu","1794890842")'
+P=$P';R=(l.split() for l in open(f,errors="replace"))'
+P=$P';T=[int(float(x[0])) for x in R'
+P=$P' if len(x)>=3 and x[0][:1].isdigit()]'
+P=$P';B=sum(T[i]<T[i-1]-300 for i in range(1,len(T)))'
+P=$P';g=d.datetime.fromtimestamp'
+P=$P';print(len(T),g(T[0]),g(T[-1]),g(min(T)),g(max(T)),B)'
+P=$P';D=k.Counter(str(g(t).date()) for t in T)'
+P=$P';[print(*x) for x in sorted(D.items())]'
+podman exec -e TZ=America/Chicago hpcperfstats_pipeline_1 \
+  python3 -c "$P"
 ```
 
 ## Anti-pattern - host `cd` before Compose
