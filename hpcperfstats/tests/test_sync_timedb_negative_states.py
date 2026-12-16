@@ -98,3 +98,19 @@ def test_negative_state_exits_cover_new_values():
   assert '"raw_gate_check_failed"' in inspect.getsource(
     qo._drain_day_close_ready
   )
+
+
+def test_late_hold_has_an_exit_and_is_reached_by_append_dispatch():
+  """INV-NEG: the append dispatch late hold has an exit row."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
+
+  assert set(ns.SYNC_TIMEDB_NEGATIVE_STATE_EXITS["append_restore_hold"]) == {
+    "late_hold"
+  }
+  assert ns.negative_state_exit("append_restore_hold", "late_hold") == (
+    "fraction_or_restore_or_max_hold_release"
+  )
+  src = inspect.getsource(qo._try_submit_pending_append_days)
+  assert "lah.late_hold(" in src and "lah.clear_late_hold(" in src

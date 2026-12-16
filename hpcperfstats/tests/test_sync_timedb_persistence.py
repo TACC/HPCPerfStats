@@ -241,3 +241,25 @@ def test_persistence_contract_bump_clears_zero_host_marks(tmp_path):
   with open(contract_path, encoding="utf-8") as handle:
     payload = json.load(handle)
   assert payload["contract_version"] == SYNC_TIMEDB_PERSISTENCE_CONTRACT_VERSION
+
+
+@pytest.mark.django_db(databases=[])
+def test_late_hold_sidecar_registered(tmp_path):
+  """The late hold sidecar is a registered kind: versioned, reset with the
+  rest, and an unknown version or broken file reads as no entries."""
+  archive_dir = str(tmp_path / "archive")
+  os.makedirs(archive_dir)
+  path = persist_mod.artifact_path(archive_dir, "late_append_hold")
+  assert os.path.basename(path) == ".sync_timedb_late_append_hold.json"
+  assert load_persistence_document(path, "late_append_hold") == {"entries": {}}
+  save_persistence_document(
+    path, "late_append_hold", {"entries": {"2026-11-16": 1.5}}
+  )
+  doc = load_persistence_document(path, "late_append_hold")
+  assert doc["entries"] == {"2026-11-16": 1.5}
+  assert doc["schema_version"] == persist_mod.LATE_APPEND_HOLD_SCHEMA_VERSION
+  with open(path, "w", encoding="utf-8") as fh:
+    fh.write('{"schema_version": 99, "entries": {"2026-11-16": 1.5}}')
+  assert load_persistence_document(path, "late_append_hold") == {"entries": {}}
+  reset_sync_timedb_persistence(archive_dir)
+  assert not os.path.exists(path)

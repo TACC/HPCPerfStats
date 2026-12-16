@@ -5036,6 +5036,9 @@ def _park_restore_and_open_days(monkeypatch, tmp_path):
   monkeypatch.setattr(ah.cfg, "get_archive_seal_parallel_workers", lambda: 1)
   monkeypatch.setattr(ah, "log_print", lambda *_a, **_k: None)
   monkeypatch.setitem(qo._MEM_TELEM_RUNTIME, "append_restore_held_n", 0)
+  # The fake raw paths have no bytes, so the late-segment hold would park
+  # every sealed day; its own tests are test_sync_timedb_late_append_hold.py.
+  monkeypatch.setattr(qo.lah, "late_hold", lambda *_a, **_k: False)
   submitted: list[str] = []
 
   class _Pool:
@@ -5140,7 +5143,7 @@ def test_append_restore_held_while_a_day_waits_for_a_seal_slot(
   for day in _SEALED_DAYS:
     assert qo._APPEND_DAY_LISTS.peek_len(day) == 1
   token = qo.format_append_writers_census_token()
-  assert token.endswith(" restore_held=4")
+  assert token.endswith(" restore_held=4 late_held=0")
 
 
 def test_append_restore_released_when_the_seal_waiter_claims(
@@ -5155,7 +5158,9 @@ def test_append_restore_released_when_the_seal_waiter_claims(
   assert ah.try_claim_seal_slot(str(waiter))
   assert submit(inflight) == 1
   assert submitted[-1] == "2026-11-07"
-  assert qo.format_append_writers_census_token().endswith(" restore_held=0")
+  assert qo.format_append_writers_census_token().endswith(
+    " restore_held=0 late_held=0"
+  )
 
 
 def test_append_restore_released_when_the_waiters_files_are_gone(
@@ -5908,10 +5913,13 @@ def test_append_census_includes_writers_and_parked():
     append_parked_n=26,
     append_restoring_n=1,
     append_restore_held_n=2,
+    append_late_held_n=3,
   )
   try:
     token = qo.format_append_writers_census_token()
-    assert token == ("append_writers=4/4 parked=26 restoring=1 restore_held=2")
+    assert token == (
+      "append_writers=4/4 parked=26 restoring=1 restore_held=2 late_held=3"
+    )
     census_src = inspect.getsource(qo._reconstruct_coordinator_loop)
     assert "format_append_writers_census_token()" in census_src
     append_src = inspect.getsource(qo._append_coordinator_loop)
@@ -5925,6 +5933,7 @@ def test_append_census_includes_writers_and_parked():
       append_parked_n=0,
       append_restoring_n=0,
       append_restore_held_n=0,
+      append_late_held_n=0,
     )
 
 

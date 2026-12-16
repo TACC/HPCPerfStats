@@ -13,6 +13,8 @@ Attributes:
   QUEUE_DEAD_LETTER_SCHEMA_VERSION: Attribute.
   SEALED_MEMBER_MAP_SCHEMA_VERSION: Schema of the per-day sealed member map
     written beside the daily ``.tar.zst`` (``sealed_member_map`` kind).
+  LATE_APPEND_HOLD_SCHEMA_VERSION: Schema of the late-segment hold sidecar
+    (``late_append_hold`` kind: ``entries`` day -> first pending time).
   PERSISTENCE_ARTIFACT_REGISTRY: Attribute.
   PERSISTENCE_CONTRACT_BASENAME: Attribute.
   SYNC_TIMEDB_PERSISTENCE_CONTRACT_VERSION: Attribute.
@@ -65,6 +67,7 @@ PERSISTENCE_ARTIFACT_REGISTRY: dict[str, str] = {
   "file_complete_ingest_mark": ".sync_timedb_file_complete_ingest_mark.json",
   "job_store_snapshot": ".sync_timedb_job_store.json",
   "archive_members_store_dir": ".sync_timedb_archive_members",
+  "late_append_hold": ".sync_timedb_late_append_hold.json",
 }
 
 INGEST_CHECKPOINT_SCHEMA_VERSION = 1
@@ -77,6 +80,7 @@ ZERO_HOST_INGEST_MARK_SCHEMA_VERSION = 1
 FILE_COMPLETE_INGEST_MARK_SCHEMA_VERSION = 1
 JOB_STORE_SNAPSHOT_SCHEMA_VERSION = 1
 SEALED_MEMBER_MAP_SCHEMA_VERSION = 1
+LATE_APPEND_HOLD_SCHEMA_VERSION = 1
 
 LogFn = Callable[..., Any] | None
 
@@ -92,6 +96,7 @@ _KIND_SCHEMA_VERSION: dict[str, int] = {
   "file_complete_ingest_mark": FILE_COMPLETE_INGEST_MARK_SCHEMA_VERSION,
   "job_store_snapshot": JOB_STORE_SNAPSHOT_SCHEMA_VERSION,
   "sealed_member_map": SEALED_MEMBER_MAP_SCHEMA_VERSION,
+  "late_append_hold": LATE_APPEND_HOLD_SCHEMA_VERSION,
 }
 _LIST_ENTRY_KINDS = frozenset(
   {
@@ -112,6 +117,7 @@ _DICT_ENTRIES_KINDS = frozenset(
     "zero_host_ingest_mark",
     "file_complete_ingest_mark",
     "sealed_member_map",
+    "late_append_hold",
   }
 )
 _DICT_PASSTHROUGH_KINDS = frozenset(
@@ -122,6 +128,7 @@ _DICT_PASSTHROUGH_KINDS = frozenset(
     "zero_host_ingest_mark",
     "file_complete_ingest_mark",
     "sealed_member_map",
+    "late_append_hold",
   }
 )
 _KIND_LOAD_DEFAULT_FACTORY: dict[str, Callable[[], Any]] = {
@@ -135,6 +142,7 @@ _KIND_LOAD_DEFAULT_FACTORY: dict[str, Callable[[], Any]] = {
   "zero_host_ingest_mark": lambda: {"entries": {}},
   "file_complete_ingest_mark": lambda: {"entries": {}},
   "sealed_member_map": lambda: None,
+  "late_append_hold": lambda: {"entries": {}},
   "job_store_snapshot": lambda: {
     "ingest": {},
     "lists": {},

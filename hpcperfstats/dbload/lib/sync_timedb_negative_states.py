@@ -358,6 +358,15 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "unarchived_raw_gate": "idle_or_max_hold_release",
     "unarchived_raw_check_failed": "cooperative_retry",
   },
+  # Append restore batches parked at dispatch (lease kept, no attempt bump).
+  "append_restore_hold": {
+    # A sealed, tar-dropped day's late segments: clears when the day's tar
+    # is restored for another reason or the parked bytes reach
+    # LATE_HOLD_MAX_SEALED_FRACTION of the sealed size; ends at
+    # LATE_HOLD_MAX_FACTOR x sync_seal_quiet_hours from the persisted first
+    # pending time, when one restore appends every held segment.
+    "late_hold": "fraction_or_restore_or_max_hold_release",
+  },
   # Parked queue dead letters (never terminal, no cycle): held, then
   # readmitted by ``_readmit_due_dead_letters``.
   "dead_letter_park": {

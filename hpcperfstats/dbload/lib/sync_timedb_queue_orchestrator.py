@@ -152,6 +152,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_job_discover as jd,
   sync_timedb_job_reconstruct as jr,
   sync_timedb_job_store as jq,
+  sync_timedb_late_append_hold as lah,
   sync_timedb_liveness as live,
   sync_timedb_mem_telemetry as mem_telem,
   sync_timedb_progress_report as progress,
@@ -5226,6 +5227,7 @@ _MEM_TELEM_RUNTIME: dict[str, Any] = {
   "append_parked_n": 0,
   "append_restoring_n": 0,
   "append_restore_held_n": 0,
+  "append_late_held_n": 0,
   "day_close_inflight_n": 0,
   "hot_used": 0,
   "catch_used": 0,
@@ -5377,8 +5379,8 @@ def note_mem_telem_runtime(**kwargs: Any) -> None:
   Args:
     **kwargs: Keys among ``submitted``, ``append_inflight_n``,
       ``append_writers_cap``, ``append_parked_n``, ``append_restoring_n``,
-      ``append_restore_held_n``, ``day_close_inflight_n``,
-      ``hot_used``, ``catch_used``, ``fill_block``, ``inflight_sizes``.
+      ``append_restore_held_n``, ``append_late_held_n``,
+      ``day_close_inflight_n``, ``hot_used``, ``catch_used``, ``fill_block``, ``inflight_sizes``.
 
   Returns:
     None
@@ -5494,12 +5496,13 @@ def format_append_writers_census_token() -> str:
   Return the census token for local append writers and parked claims.
 
   Returns:
-    str: ``append_writers=N/cap parked=M restoring=R restore_held=H`` from
-    the latest append-coordinator snapshot (zeros until that loop
-    publishes); ``R`` is the in-flight batches whose daily tar still needs
-    its sealed-day restore (at most ``APPEND_RESTORE_SLOTS``), ``H`` the
-    restore batches the last dispatch pass held because a day waits for a
-    seal slot.
+    str: ``append_writers=N/cap parked=M restoring=R restore_held=H
+    late_held=L`` from the latest append-coordinator snapshot (zeros until
+    that loop publishes); ``R`` is the in-flight batches whose daily tar
+    still needs its sealed-day restore (at most ``APPEND_RESTORE_SLOTS``),
+    ``H`` the restore batches the last dispatch pass held because a day
+    waits for a seal slot, ``L`` the sealed days whose restore the late
+    hold (``sync_timedb_late_append_hold``) kept parked.
 
   Examples:
     >>> note_mem_telem_runtime(
@@ -5508,18 +5511,20 @@ def format_append_writers_census_token() -> str:
     ...   append_parked_n=0,
     ...   append_restoring_n=0,
     ...   append_restore_held_n=0,
+    ...   append_late_held_n=0,
     ... )
     >>> format_append_writers_census_token()
-    'append_writers=0/0 parked=0 restoring=0 restore_held=0'
+    'append_writers=0/0 parked=0 restoring=0 restore_held=0 late_held=0'
   """
   writers_n = int(_MEM_TELEM_RUNTIME.get("append_inflight_n") or 0)
   writers_cap = int(_MEM_TELEM_RUNTIME.get("append_writers_cap") or 0)
   parked_n = int(_MEM_TELEM_RUNTIME.get("append_parked_n") or 0)
   restoring_n = int(_MEM_TELEM_RUNTIME.get("append_restoring_n") or 0)
   held_n = int(_MEM_TELEM_RUNTIME.get("append_restore_held_n") or 0)
+  late_n = int(_MEM_TELEM_RUNTIME.get("append_late_held_n") or 0)
   return (
     f"append_writers={writers_n}/{writers_cap} parked={parked_n}"
-    f" restoring={restoring_n} restore_held={held_n}"
+    f" restoring={restoring_n} restore_held={held_n} late_held={late_n}"
   )
 
 
@@ -6828,6 +6833,9 @@ def _try_submit_pending_append_days(
   batch also stays parked while ``live_seal_slot_waiter_count`` is above 0
   (DE-46: a restored day is one more open tar for the seal queue); the
   census token ``restore_held=`` counts the batches held for that reason.
+  Before either, a sealed, tar-dropped day whose parked bytes are under the
+  late hold's threshold stays parked (``lah.late_hold``; census
+  ``late_held=``), and a day whose tar exists again drops its hold entry.
 
   Args:
     client (Any): Job store used to requeue popped claims on submit fail.
@@ -6866,6 +6874,7 @@ def _try_submit_pending_append_days(
     0
   """
   submitted = 0
+  late_held = 0
   if allowed_day is _SELECT_APPEND_DAY_HERE:
     allowed_day = _select_append_day(tgz_archive_dir)
   ready: list[tuple[bool, str, str, int]] = []
@@ -6896,6 +6905,13 @@ def _try_submit_pending_append_days(
     if not tar_path or tar_path in inflight or tar_seal_in_progress(tar_path):
       continue
     restore = space.restore_bytes_estimate(tar_path) > 0
+    if not restore:
+      lah.clear_late_hold(day)
+    elif lah.late_hold(
+      day, tar_path, _APPEND_DAY_LISTS.batch_bytes(day, pending_n)
+    ):
+      late_held += 1
+      continue
     ready.append((restore, day, tar_path, min(batch_size, pending_n)))
   # DE-44: batches that need no sealed-day restore go first (claim order kept
   # within each group); a restore batch waits, parked, while one of them is
@@ -6943,7 +6959,9 @@ def _try_submit_pending_append_days(
     submitted += 1
     restoring += restore
     plain_left -= not restore
-  note_mem_telem_runtime(append_restore_held_n=held)
+  note_mem_telem_runtime(
+    append_restore_held_n=held, append_late_held_n=late_held
+  )
   return submitted
 
 
