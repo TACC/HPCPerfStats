@@ -261,3 +261,104 @@ def test_listend_rotation_valkey_error_is_swallowed(monkeypatch):
   ld._recent_host_worker_stop_event.clear()
   assert done == [1]
   assert client.ops[0][0] == "lpush"
+
+
+def _day_split_env(tmp_path, monkeypatch):
+  from zoneinfo import ZoneInfo
+
+  monkeypatch.setattr(ld.cfg, "get_archive_dir_path", lambda: str(tmp_path))
+  monkeypatch.setattr(
+    ld.cfg, "get_local_timezone", lambda: ZoneInfo("America/Chicago")
+  )
+  queued = []
+  monkeypatch.setattr(ld, "_enqueue_rotation_record", queued.append)
+  monkeypatch.setattr(ld, "_enqueue_monitor_identity_update", lambda i: None)
+  monkeypatch.setattr(ld, "_enqueue_recent_host_update", lambda h: None)
+  monkeypatch.setattr(ld, "_segment_state_by_host", {})
+  _release_sticky_archive_writer()
+  return queued
+
+
+def _schema(host):
+  return f"$\n1 {host}\n$hpcperfstats 3.0\n!host_cpu user,E\n"
+
+
+def test_live_sample_after_replay_dollar_starts_a_segment_for_its_day(
+  tmp_path, monkeypatch
+):
+  """hpcperfstats02 2026-12-15: a 3.0 resend `$` renamed `current` for an
+  old day and live samples were appended to it, filing them under a sealed
+  day. A live sample now starts a new segment named for its own day, with
+  the schema of the host's last live `$`."""
+  import time
+
+  queued = _day_split_env(tmp_path, monkeypatch)
+  host = "n020.demo.cluster.local"
+  now = int(time.time())
+  old = now - 20 * 86400
+  live_schema = _schema(host).replace("user,E", "user,E,U=cs")
+  live_dollar = live_schema + f"{now - 120}.0 1 {host}\nhost_cpu 0 1\n"
+  ld.append_monitor_payload_to_archive(live_dollar)
+  ld.append_monitor_payload_to_archive(_dollar(host, old))
+  replay_path = os.path.join(tmp_path, host, str(old))
+  assert os.path.samefile(replay_path, tmp_path / host / "current")
+  sample = f"{now}.0 1 {host}\nhost_cpu 0 7\n"
+  result = ld.append_monitor_payload_to_archive(sample)
+  _release_sticky_archive_writer()
+
+  current = tmp_path / host / "current"
+  assert current.read_text() == live_schema + sample
+  assert os.path.samefile(current, tmp_path / host / str(now))
+  assert open(replay_path).read() == _dollar(host, old), (
+    "the replay segment keeps only its own samples"
+  )
+  assert result.offset == len(live_schema.encode())
+  assert result.length == len(sample.encode())
+  assert [r.closed_epoch for r in queued] == [now - 120, old]
+  assert queued[-1].new_epoch == now
+
+
+def test_local_midnight_splits_a_segment_by_chicago_day(tmp_path, monkeypatch):
+  """Both samples share a UTC day but not a Chicago day: the second goes to
+  a new segment named for its own (Chicago) day."""
+  queued = _day_split_env(tmp_path, monkeypatch)
+  host = "n021.demo.cluster.local"
+  evening = 1797303600  # 2026-12-14 21:00 CST, 2026-12-15 03:00 UTC
+  after_midnight = evening + 4 * 3600
+  ld.append_monitor_payload_to_archive(_dollar(host, evening))
+  ld.append_monitor_payload_to_archive(
+    f"{evening + 60}.0 1 {host}\nhost_cpu 0 6\n"
+  )
+  assert queued == [], "same Chicago day: no split"
+  sample = f"{after_midnight}.0 1 {host}\nhost_cpu 0 9\n"
+  ld.append_monitor_payload_to_archive(sample)
+  _release_sticky_archive_writer()
+
+  current = tmp_path / host / "current"
+  assert os.path.samefile(current, tmp_path / host / str(after_midnight))
+  assert current.read_text().endswith(sample)
+  assert current.read_text().startswith("$\n1 ")
+  assert [r.closed_epoch for r in queued] == [evening]
+
+
+def test_day_split_after_restart_uses_the_schema_at_the_head_of_current(
+  tmp_path, monkeypatch
+):
+  """With no cached live `$` (listend restarted), a split copies the schema
+  lines at the head of `current`."""
+  import time
+
+  queued = _day_split_env(tmp_path, monkeypatch)
+  host = "n022.demo.cluster.local"
+  now = int(time.time())
+  old = now - 20 * 86400
+  ld.append_monitor_payload_to_archive(_dollar(host, old))
+  _release_sticky_archive_writer()
+  monkeypatch.setattr(ld, "_segment_state_by_host", {})
+  sample = f"{now}.0 1 {host}\nhost_cpu 0 3\n"
+  ld.append_monitor_payload_to_archive(sample)
+  _release_sticky_archive_writer()
+
+  current = tmp_path / host / "current"
+  assert current.read_text() == _schema(host) + sample
+  assert [r.closed_epoch for r in queued] == [old]

@@ -53,6 +53,12 @@ Attributes:
   _DUP_GUARD_MAX_HOSTS: Host guards kept before the oldest is dropped.
   _dup_guard_by_host: host_dir -> ``[current, previous]`` dicts of header
     key -> appended span; written only by the host's affine archive thread.
+  _SCHEMA_PREFIX_MAX_BYTES: Most bytes read from the head of ``current`` to
+    find its schema lines when no live ``$`` is cached.
+  _segment_state_by_host: host_dir -> ``[name day, live schema]``: the local
+    day of the ``current`` segment's digit name (``None`` when it has no digit
+    name) and the schema prefix of the host's last live ``$`` (``b""`` until
+    one arrives); written only by the host's affine archive thread.
   _LISTEND_DUP_STAT_KEYS: Ordered counter names of the ``listend
     dup_samples`` summary line.
   _listend_dup_stats: Window counters for skipped duplicates and the
@@ -199,6 +205,8 @@ _digit_epoch_link_cache_lock = Lock()
 _DUP_GUARD_SLOTS = 256
 _DUP_GUARD_MAX_HOSTS = 16_384
 _dup_guard_by_host: dict[str, list] = {}
+_SCHEMA_PREFIX_MAX_BYTES = 4 << 20
+_segment_state_by_host: dict[str, list] = {}
 _LISTEND_DUP_STAT_KEYS = (
   "skipped",
   "redelivered",
@@ -1672,6 +1680,163 @@ def _sticky_append_sample_bytes(
       flock(lock_fd, LOCK_UN)
 
 
+def _local_day(epoch: float) -> Any:
+  """Return the site-local calendar day of a unix time.
+
+  sync_timedb files raw by the local day of its digit name, so listend uses
+  the same ``[DEFAULT] timezone`` (the container clock may be UTC).
+
+  Args:
+    epoch (float): Unix seconds.
+
+  Returns:
+    Any: ``datetime.date`` in the configured timezone.
+
+  Examples:
+    >>> _local_day(1797303600).isoformat()  # doctest: +SKIP
+    '2026-12-14'
+  """
+  from datetime import datetime
+
+  return datetime.fromtimestamp(epoch, cfg.get_local_timezone()).date()
+
+
+def _segment_state(host_dir: str, current_path: str) -> list:
+  """Return the host's ``[name day, live schema]``, seeding it once.
+
+  After a restart the name day comes from the digit name ``current`` is
+  linked to (one ``scandir``, then cached; ``None`` when there is none).
+
+  Args:
+    host_dir (str): Per-host archive directory.
+    current_path (str): Path to the live ``current`` file.
+
+  Returns:
+    list: The host's mutable ``[day or None, schema bytes]`` entry.
+
+  Examples:
+    >>> _segment_state("/no/host", "/no/host/current")
+    [None, b'']
+    >>> del _segment_state_by_host["/no/host"]
+  """
+  state = _segment_state_by_host.get(host_dir)
+  if state is not None:
+    return state
+  day = None
+  if os.path.exists(current_path) and _current_is_hardlinked_to_digit_epoch(
+    host_dir, current_path
+  ):
+    with _digit_epoch_link_cache_lock:
+      name = os.path.basename(
+        (_digit_epoch_link_cache.get(host_dir) or ("",))[0]
+      )
+    if name.isdigit():
+      day = _local_day(int(name))
+  if len(_segment_state_by_host) >= _DUP_GUARD_MAX_HOSTS:
+    with contextlib.suppress(RuntimeError, StopIteration, KeyError):
+      del _segment_state_by_host[next(iter(_segment_state_by_host))]
+  state = [day, b""]
+  _segment_state_by_host[host_dir] = state
+  return state
+
+
+def _schema_prefix_from_current(current_path: str) -> bytes:
+  """Return the ``$`` schema lines at the head of ``current``.
+
+  Args:
+    current_path (str): Path to the live ``current`` file.
+
+  Returns:
+    bytes: The bytes before the first sample header, or ``b""`` when the
+    file does not start with ``$`` or has no sample header within
+    ``_SCHEMA_PREFIX_MAX_BYTES``.
+
+  Examples:
+    >>> _schema_prefix_from_current("/no/file")
+    b''
+  """
+  try:
+    with open(current_path, "rb") as fd:
+      head = fd.read(_SCHEMA_PREFIX_MAX_BYTES)
+  except OSError:
+    return b""
+  pos = _first_sample_header(head, True)[0] if head.startswith(b"$") else -1
+  return head[:pos] if pos > 0 else b""
+
+
+def _rotate_current(
+  host: str, host_dir: str, current_path: str, body: bytes
+) -> tuple[int, int, _RotationRecord | None]:
+  """Close ``current`` and start a new segment holding ``body``.
+
+  The closed segment keeps its digit name; the new ``current`` is linked to
+  a free digit name from its first sample second (``+1`` on conflict).
+
+  Args:
+    host (str): Hostname token from the payload.
+    host_dir (str): Per-host archive directory.
+    current_path (str): Path to the live ``current`` file.
+    body (bytes): Full contents of the new segment (schema lines first).
+
+  Returns:
+    tuple[int, int, _RotationRecord | None]: Digit name of the new segment,
+    bytes of the closed segment (``-1`` when there was no ``current``) and
+    the rotation record of the closed segment, if any.
+
+  Raises:
+    RuntimeError: ``current`` cannot be hardlinked safely before unlink.
+    OSError: The archive write fails.
+    TimeoutError: The exclusive flock cannot be acquired.
+
+  Examples:
+    >>> callable(_rotate_current)
+    True
+  """
+  _release_sticky_archive_writer(unlink_sidecar=True)
+  os.makedirs(host_dir, exist_ok=True)
+  # Wall clock is only the safety-link cutoff / fallback when the payload
+  # has no sample timestamp.
+  rotate_wall_ts = int(time.time())
+  closed_bytes = -1
+  closed_path = ""
+  with file_write_lock(current_path):
+    if os.path.exists(current_path):
+      if not _current_is_hardlinked_to_digit_epoch(host_dir, current_path):
+        _ensure_current_hardlinked_to_timestamp(
+          host_dir, current_path, rotate_wall_ts
+        )
+        if not _current_is_hardlinked_to_digit_epoch(host_dir, current_path):
+          raise RuntimeError(
+            "current is not hardlinked to a digit epoch before unlink"
+          )
+      with _digit_epoch_link_cache_lock:
+        closed_path = (_digit_epoch_link_cache.get(host_dir) or ("",))[0]
+      closed_bytes = os.path.getsize(current_path)
+      os.unlink(current_path)
+    with open(current_path, "wb") as fd:
+      fd.write(body)
+    epoch_ts = _digit_epoch_start_ts_for_new_current(
+      current_path, fallback_ts=rotate_wall_ts
+    )
+    new_epoch = _link_current_to_unique_digit_epoch(
+      host_dir, current_path, epoch_ts, step=1
+    )
+  # Epoch name and current share an inode until the next rotation.
+  # sync_timedb skips epoch files same-inode-as-current to avoid read races.
+  rotation = None
+  if closed_path:
+    name = os.path.basename(closed_path)
+    rotation = _RotationRecord(
+      fqdn=host,
+      closed_path=closed_path,
+      rotated_at=rotate_wall_ts,
+      closed_epoch=int(name) if name.isdigit() else None,
+      closed_bytes=closed_bytes,
+      new_epoch=int(new_epoch),
+    )
+  return int(new_epoch), closed_bytes, rotation
+
+
 def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
   """
   Append one monitor payload to the per-host archive ``current`` file.
@@ -1754,57 +1919,41 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
       key = hash(header)
   payload_len = len(payload_bytes)
   write_offset = 0
-  unlinked_current = False
-  closed_unlink_bytes = 0
+  closed_unlink_bytes = -1
   rotation: _RotationRecord | None = None
-  closed_path = ""
+  state = _segment_state(host_dir, current_path)
+  sample_ts = (
+    _parse_plausible_unix_seconds(
+      header.split(None, 1)[0].decode("ascii", "replace")
+    )
+    if header_pos >= 0
+    else None
+  )
+  sample_day = _local_day(sample_ts) if sample_ts is not None else None
   if is_dollar:
-    _release_sticky_archive_writer(unlink_sidecar=True)
-    os.makedirs(host_dir, exist_ok=True)
-    # Wall clock is only the safety-link cutoff / fallback when the ``$``
-    # payload has no sample timestamp. New digit names prefer the first
-    # plausible sample second in the newly written ``current`` file.
-    rotate_wall_ts = int(time.time())
-    with file_write_lock(current_path):
-      if os.path.exists(current_path):
-        if not _current_is_hardlinked_to_digit_epoch(host_dir, current_path):
-          _ensure_current_hardlinked_to_timestamp(
-            host_dir, current_path, rotate_wall_ts
-          )
-          if not _current_is_hardlinked_to_digit_epoch(host_dir, current_path):
-            raise RuntimeError(
-              "current is not hardlinked to a digit epoch before unlink"
-            )
-
-        with _digit_epoch_link_cache_lock:
-          closed_path = (_digit_epoch_link_cache.get(host_dir) or ("",))[0]
-        closed_unlink_bytes = os.path.getsize(current_path)
-        os.unlink(current_path)
-        unlinked_current = True
-
-      with open(current_path, "wb") as fd:
-        fd.write(payload_bytes)
-      write_offset = 0
-      # Name the new segment from first sample ts in the file; +1 on conflict.
-      epoch_ts = _digit_epoch_start_ts_for_new_current(
-        current_path,
-        fallback_ts=rotate_wall_ts,
+    new_epoch, closed_unlink_bytes, rotation = _rotate_current(
+      host, host_dir, current_path, payload_bytes
+    )
+    state[0] = _local_day(new_epoch)
+    # A `$` whose samples are on today's local day (or that has none) is
+    # live; a 3.0 dumpfile resend starts with old samples.
+    if sample_day is None or sample_day == _local_day(time.time()):
+      state[1] = (
+        payload_bytes[:header_pos] if header_pos >= 0 else payload_bytes
       )
-      new_epoch = _link_current_to_unique_digit_epoch(
-        host_dir, current_path, epoch_ts, step=1
-      )
-      if unlinked_current and closed_path:
-        name = os.path.basename(closed_path)
-        rotation = _RotationRecord(
-          fqdn=host,
-          closed_path=closed_path,
-          rotated_at=rotate_wall_ts,
-          closed_epoch=int(name) if name.isdigit() else None,
-          closed_bytes=closed_unlink_bytes,
-          new_epoch=int(new_epoch),
-        )
-      # Epoch name and current share an inode until the next ``$`` rotation.
-      # sync_timedb skips epoch files same-inode-as-current to avoid read races.
+  elif (
+    sample_day is not None
+    and state[0] is not None
+    and sample_day != state[0]
+    and (schema := state[1] or _schema_prefix_from_current(current_path))
+  ):
+    # Never append a sample to a segment named for another local day: the
+    # live stream after a replay `$`, or a stream crossing local midnight.
+    new_epoch, closed_unlink_bytes, rotation = _rotate_current(
+      host, host_dir, current_path, schema + payload_bytes
+    )
+    state[0] = _local_day(new_epoch)
+    write_offset = len(schema)
   else:
     write_offset = _sticky_append_sample_bytes(
       host,
@@ -1812,6 +1961,7 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
       current_path,
       payload_bytes,
     )
+  unlinked_current = closed_unlink_bytes >= 0
   if key is not None:
     if guard is None:
       guard = _dup_guard_for_new_host(host_dir)
@@ -1830,8 +1980,8 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
       identity = None
     if identity is not None:
       _enqueue_monitor_identity_update(identity)
-    if rotation is not None:
-      _enqueue_rotation_record(rotation)
+  if rotation is not None:
+    _enqueue_rotation_record(rotation)
 
   now = time.time()
   with _timestamps_lock:

@@ -211,6 +211,7 @@ Accounting (job-level) ingest is not a supervisord program:
 ### Archive layout
 
 `listend.py` appends monitor payloads under the configured archive directory, per host, using a `current` file and `$`-prefixed rotation.
+A sample whose site-local day differs from the day of the segment's digit name also starts a new segment, so one segment never holds two local days.
 Epoch-named files and hardlink relationships are coordinated so `sync_timedb` can avoid racing active writes (`hpcperfstats/dbload/lib/sync_timedb_archive_helpers.py` and the listend tests).
 This is the transport and archive contract in `.claude/rules/monitor/monitor-workspace-contract.md`.
 A per-host duplicate-sample guard keeps a redelivered or re-sent sample (same header line) from being appended twice, and an archive item whose consume channel already went away is left for the broker to redeliver instead of being archived (`.claude/rules/listend-live-db-ingest-contract.md`).

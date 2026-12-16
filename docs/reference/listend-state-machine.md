@@ -13,17 +13,17 @@ Code:
 
 ## Section 1 Message steps
 
-| Step        | What happens                                                                                                           | Thread role                         |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Boot        | single-instance flock, last-exit record, archive pool and live DB pool start, broker wait, AMQP consumers start        | `main`                              |
-| Connect     | each consumer opens its connection, declares or attaches its quorum queue and starts consuming                         | `amqp-consumer-N`                   |
-| Receive     | a delivery is peeked for its host and enqueued to the archive worker that owns the host                                | `amqp-consumer-N`                   |
-| Archive     | the payload is appended to the host's `current` file; duplicate samples are skipped; a `$` line rotates the file       | `archive-N`                         |
-| Ack         | the delivery is acked after a durable append, or nacked (requeue) on error or backpressure                             | `archive-N`                         |
-| Recent host | the host's `recent_host` and `monitor_identity` Valkey keys are written                                                | `recent-host-worker`                |
-| Live DB     | with live DB ingest on, the appended range is parsed and written to `host_data`                                        | `listend-db-N`, `ingest-write-pool` |
-| Census      | one `listend census` line every `IDLE_CHECK_INTERVAL`, one consume and queue-depth line every `MESSAGE_WINDOW_SECONDS` | `idle-monitor`                      |
-| Exit        | SIGTERM sets a flag; the main loop stops the consumers, drains the pools and records the exit                          | `main`                              |
+| Step        | What happens                                                                                                                                                                                                                                                                 | Thread role                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Boot        | single-instance flock, last-exit record, archive pool and live DB pool start, broker wait, AMQP consumers start                                                                                                                                                              | `main`                              |
+| Connect     | each consumer opens its connection, declares or attaches its quorum queue and starts consuming                                                                                                                                                                               | `amqp-consumer-N`                   |
+| Receive     | a delivery is peeked for its host and enqueued to the archive worker that owns the host                                                                                                                                                                                      | `amqp-consumer-N`                   |
+| Archive     | the payload is appended to the host's `current` file; duplicate samples are skipped; a `$` line rotates the file, and so does a sample whose local day differs from the day of the segment's digit name (the new segment starts with the schema of the host's last live `$`) | `archive-N`                         |
+| Ack         | the delivery is acked after a durable append, or nacked (requeue) on error or backpressure                                                                                                                                                                                   | `archive-N`                         |
+| Recent host | the host's `recent_host` and `monitor_identity` Valkey keys are written                                                                                                                                                                                                      | `recent-host-worker`                |
+| Live DB     | with live DB ingest on, the appended range is parsed and written to `host_data`                                                                                                                                                                                              | `listend-db-N`, `ingest-write-pool` |
+| Census      | one `listend census` line every `IDLE_CHECK_INTERVAL`, one consume and queue-depth line every `MESSAGE_WINDOW_SECONDS`                                                                                                                                                       | `idle-monitor`                      |
+| Exit        | SIGTERM sets a flag; the main loop stops the consumers, drains the pools and records the exit                                                                                                                                                                                | `main`                              |
 
 `LISTEND_THREAD_ROLES` lists the role families; `N` is the worker index.
 Each family logs `listend thread_start role=<family>` once per process, at its first thread.
@@ -86,7 +86,7 @@ Error lines of those paths carry `error_type=<class>`.
 | `consuming=k/n`                                              | consumers that started consuming / consumer sessions                                                                                                                                                                                    |
 | `alive=consume:,archive:,db:`                                | live threads / started threads per pool                                                                                                                                                                                                 |
 | `busy_idle_s=consume:,archive:,db:`                          | seconds a pool with work waiting has gone without finishing any (0 when it has no work)                                                                                                                                                 |
-| `recent_host_idle_s=` `last_msg_age_s=` `last_rotate_age_s=` | seconds since the last Valkey write, message and `$` rotation (`-` before the first)                                                                                                                                                    |
+| `recent_host_idle_s=` `last_msg_age_s=` `last_rotate_age_s=` | seconds since the last Valkey write, message and rotation (`-` before the first)                                                                                                                                                        |
 
 `census_gap_s=` above a few `IDLE_CHECK_INTERVAL` means the idle monitor was blocked; the totals tell a quiet broker (`consumed_total` flat, `last_msg_age_s` rising) from a stuck pool (`busy_idle_s` rising).
 
