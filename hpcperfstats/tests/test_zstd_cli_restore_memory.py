@@ -183,12 +183,19 @@ def test_decompress_passes_output_cache_trim_hook(monkeypatch, tmp_path):
     seen.update(kwargs)
     return MagicMock(returncode=0, stdout="", stderr="")
 
+  trims: list = []
+
+  class _RecordingTrim(z._RestoreOutputCacheTrim):
+    def __call__(self, size: int) -> None:
+      trims.append((self.path, size))
+
+  monkeypatch.setattr(z, "_RestoreOutputCacheTrim", _RecordingTrim)
   compressed = _patch_fake_decompress(monkeypatch, tmp_path, _fake_run)
   output = tmp_path / "2026-11-07.tar.decomp.tmp"
   z._decompress_to_path(str(compressed), str(output), 1)
-  hook = seen.get("on_progress")
-  assert isinstance(hook, z._RestoreOutputCacheTrim)
-  assert hook.path == str(output)
+  output.write_bytes(b"x" * 8192)
+  seen["on_progress"](0)
+  assert trims == [(str(output), 8192)], "each poll trims at the output size"
 
 
 PAGE = mmap.PAGESIZE

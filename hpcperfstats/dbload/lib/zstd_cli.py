@@ -12,6 +12,16 @@ Attributes:
     blocking seal compress runs (a poll interval, not a timeout).
   _LIBC: One-entry cache of the libc handle ``_libc`` loads (None when
     unavailable).
+  RESUME_SIDECAR_VERSION: Version of the restore resume sidecar
+    (``<tmp>.resume.json`` beside a ``.decomp.tmp``); any other version is
+    not a resume point.
+  _RESUME_CHECKPOINT_BYTES: Output bytes between two restore resume
+    checkpoints.
+  _RESUME_CHECKPOINT_POLLS: Progress polls (one a second) after which a
+    checkpoint runs although fewer than ``_RESUME_CHECKPOINT_BYTES`` arrived.
+  _RESUME_PIPELINE: bash script of a resumed restore: ``zstd -dc`` of the
+    source into ``dd``, which discards the durable prefix and appends the
+    rest to the partial; ``pipefail`` keeps either child's failure.
 """
 
 from __future__ import annotations
@@ -19,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import io
+import json
 import mmap
 import os
 import shutil
@@ -48,6 +59,14 @@ _GZIP_FORMAT = ("--format=gzip",)
 _RESTORE_CACHE_TRIM_MAX_BYTES_PER_TICK = 4 << 30
 _SYNC_FILE_RANGE_WRITE = 2
 _SEAL_SHUTDOWN_POLL_S = 1.0
+RESUME_SIDECAR_VERSION = 1
+_RESUME_CHECKPOINT_BYTES = 64 << 30
+_RESUME_CHECKPOINT_POLLS = 600
+_RESUME_PIPELINE = (
+  'set -o pipefail; "$1" -dc "$2" -q -- "$3" | '
+  'dd iflag=skip_bytes,fullblock skip="$4" bs=1M '
+  'oflag=append conv=notrunc status=none of="$5"'
+)
 _LIBC: list[Any] = []
 
 
@@ -346,12 +365,14 @@ class _RestoreOutputCacheTrim:
     _dropped: Page-aligned bytes from offset 0 proven no longer cached.
   """
 
-  def __init__(self, path: str) -> None:
+  def __init__(self, path: str, start: int = 0) -> None:
     """
     Remember the output path; the file need not exist yet.
 
     Args:
       path (str): Restore output path.
+      start (int): Offset the restore writes from (a resumed restore's
+        durable prefix, which an earlier run already wrote back).
 
     Returns:
       None
@@ -363,8 +384,8 @@ class _RestoreOutputCacheTrim:
     self.path = path
     self._enabled = _page_cache_hints_enabled()
     self._fd: int | None = None
-    self._started = 0
-    self._dropped = 0
+    self._started = int(start)
+    self._dropped = self._started - self._started % mmap.PAGESIZE
 
   def __call__(self, size: int) -> None:
     """
@@ -418,6 +439,264 @@ class _RestoreOutputCacheTrim:
       with contextlib.suppress(OSError):
         os.close(self._fd)
       self._fd = None
+
+
+def resume_sidecar_path(tmp_path: str) -> str:
+  """
+  Return the resume sidecar path of a restore temp.
+
+  Args:
+    tmp_path (str): Restore temp (``<day>.tar.decomp.tmp``).
+
+  Returns:
+    str: ``<day>.tar.decomp.resume.json``.
+
+  Examples:
+    >>> resume_sidecar_path("/d/2026-01-02.tar.decomp.tmp")
+    '/d/2026-01-02.tar.decomp.resume.json'
+  """
+  return f"{tmp_path.removesuffix('.tmp')}.resume.json"
+
+
+def _file_identity(path: str) -> dict[str, int]:
+  """
+  Return the identity a resume sidecar records for the sealed source.
+
+  Args:
+    path (str): Sealed ``.tar.zst`` path.
+
+  Returns:
+    dict[str, int]: ``size``, ``mtime_ns`` and ``ino`` of the file.
+
+  Raises:
+    OSError: The file cannot be stat'ed.
+
+  Examples:
+    >>> sorted(_file_identity("/"))
+    ['ino', 'mtime_ns', 'size']
+  """
+  st = os.stat(path)
+  return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ino": st.st_ino}
+
+
+def resume_offset(tmp_path: str, compressed_path: str) -> int:
+  """
+  Return the durable offset a restore into ``tmp_path`` can resume from.
+
+  A resume point needs a sidecar of ``RESUME_SIDECAR_VERSION`` that names
+  the current identity of a ``.tar.zst`` source and the partial's inode,
+  and a partial at least ``durable_offset`` bytes long. A ``.tar.gz``
+  source never resumes (it restarts from zero).
+
+  Args:
+    tmp_path (str): Restore temp (``<day>.tar.decomp.tmp``).
+    compressed_path (str): Sealed source the restore reads.
+
+  Returns:
+    int: The durable offset, or 0 when there is no valid resume point.
+
+  Examples:
+    >>> resume_offset("/nonexistent/x.tar.decomp.tmp", "/nonexistent/x.zst")
+    0
+  """
+  try:
+    with open(resume_sidecar_path(tmp_path), encoding="utf-8") as fd:
+      doc = json.load(fd)
+    offset = int(doc["durable_offset"])
+    partial = os.stat(tmp_path)
+    valid = (
+      doc.get("version") == RESUME_SIDECAR_VERSION
+      and detect_compressed_format(compressed_path) == "zst"
+      and doc.get("zst") == _file_identity(compressed_path)
+      and doc.get("partial_ino") == partial.st_ino
+      and 0 < offset <= partial.st_size
+    )
+  except OSError, ValueError, KeyError, TypeError, AttributeError:
+    return 0
+  return offset if valid else 0
+
+
+def discard_restore_partial(tmp_path: str) -> None:
+  """
+  Remove a restore temp and its resume sidecar (both are temps).
+
+  Args:
+    tmp_path (str): Restore temp (``<day>.tar.decomp.tmp``).
+
+  Returns:
+    None
+
+  Examples:
+    >>> discard_restore_partial("/nonexistent/2026-01-02.tar.decomp.tmp")
+  """
+  for path in (tmp_path, resume_sidecar_path(tmp_path)):
+    with contextlib.suppress(OSError):
+      os.remove(path)
+
+
+def _write_resume_sidecar(path: str, doc: dict[str, Any]) -> None:
+  """
+  Write a resume sidecar durably: temp, fsync, rename, directory fsync.
+
+  Args:
+    path (str): Sidecar path.
+    doc (dict[str, Any]): Sidecar document.
+
+  Returns:
+    None
+
+  Raises:
+    OSError: A write, fsync or rename failed.
+
+  Examples:
+    >>> _write_resume_sidecar("/nonexistent/x.resume.json", {})
+    Traceback (most recent call last):
+        ...
+    FileNotFoundError: [Errno 2] No such file or directory: \
+'/nonexistent/x.resume.json.tmp'
+  """
+  tmp = f"{path}.tmp"
+  with open(tmp, "w", encoding="utf-8") as fd:
+    json.dump(doc, fd, sort_keys=True)
+    fd.flush()
+    os.fsync(fd.fileno())
+  os.replace(tmp, path)
+  dir_fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+  try:
+    os.fsync(dir_fd)
+  finally:
+    os.close(dir_fd)
+
+
+class _ResumeCheckpoint:
+  """
+  Record a durable resume point of a running ``.tar.zst`` restore.
+
+  Called once per progress poll with the partial's size. When at least
+  ``_RESUME_CHECKPOINT_BYTES`` arrived since the last checkpoint, or
+  ``_RESUME_CHECKPOINT_POLLS`` polls passed with any new bytes, and the
+  shutdown flag is clear, it ``fdatasync``s the partial and then writes the
+  sidecar naming the size measured before that ``fdatasync``, so every byte
+  below ``durable_offset`` is on disk when the sidecar names it. Once
+  draining no checkpoint runs; the last durable offset stands. A failed
+  checkpoint logs one WARN and waits for the next interval.
+
+  Attributes:
+    tmp_path: Restore temp being written.
+    sidecar: Its resume sidecar path.
+    _source: Identity of the sealed source the sidecar records.
+    _durable: Last offset a sidecar names (the resume start at first).
+    _polls: Polls since the last checkpoint.
+  """
+
+  def __init__(self, tmp_path: str, compressed_path: str, start: int) -> None:
+    """
+    Remember the partial, its source identity and the durable start.
+
+    Args:
+      tmp_path (str): Restore temp being written.
+      compressed_path (str): Sealed ``.tar.zst`` source.
+      start (int): Durable offset already recorded (0 for a fresh restore).
+
+    Returns:
+      None
+
+    Raises:
+      OSError: The source cannot be stat'ed.
+
+    Examples:
+      >>> _ResumeCheckpoint("/d/x.tar.decomp.tmp", "/", 0).sidecar
+      '/d/x.tar.decomp.resume.json'
+    """
+    self.tmp_path = tmp_path
+    self.sidecar = resume_sidecar_path(tmp_path)
+    self._source = _file_identity(compressed_path)
+    self._durable = int(start)
+    self._polls = 0
+
+  def __call__(self, size: int) -> None:
+    """
+    Checkpoint the partial when the byte or poll interval has passed.
+
+    Args:
+      size (int): Partial size measured by this progress poll.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ResumeCheckpoint("/nonexistent/x.tmp", "/", 0)(0)
+    """
+    from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
+      shutdown_stop_requested,
+    )
+
+    self._polls += 1
+    due = (
+      size - self._durable >= _RESUME_CHECKPOINT_BYTES
+      or self._polls >= _RESUME_CHECKPOINT_POLLS
+    )
+    if size <= self._durable or not due or shutdown_stop_requested():
+      return
+    self._polls = 0
+    try:
+      fd = os.open(self.tmp_path, os.O_RDONLY)
+      try:
+        st = os.fstat(fd)
+        os.fdatasync(fd)
+      finally:
+        os.close(fd)
+      _write_resume_sidecar(
+        self.sidecar,
+        {
+          "version": RESUME_SIDECAR_VERSION,
+          "zst": self._source,
+          "partial_ino": st.st_ino,
+          "durable_offset": st.st_size,
+        },
+      )
+    except OSError as exc:
+      log_print(
+        f"WARN: restore resume checkpoint failed path={self.tmp_path} "
+        f"err={exc!r}",
+        flush=True,
+      )
+      return
+    self._durable = st.st_size
+
+
+def _pipeline_zstd_write_bytes(pid: int) -> int:
+  """
+  Return the bytes the resume pipeline's ``zstd`` has written so far.
+
+  ``pid`` is the ``bash`` running ``_RESUME_PIPELINE``; its ``zstd`` child
+  writes every decompressed byte, the skipped prefix included, so the skip
+  phase counts as progress.
+
+  Args:
+    pid (int): Pid of the pipeline's ``bash``.
+
+  Returns:
+    int: ``wchar`` of the ``zstd`` child, or 0 when it is not running.
+
+  Examples:
+    >>> _pipeline_zstd_write_bytes(-1)
+    0
+  """
+  try:
+    with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as fd:
+      children = fd.read().split()
+    for child in children:
+      with open(f"/proc/{child}/comm", encoding="ascii") as fd:
+        if fd.read().strip() != "zstd":
+          continue
+      with open(f"/proc/{child}/io", encoding="ascii") as fd:
+        for line in fd:
+          if line.startswith("wchar:"):
+            return int(line.split()[1])
+  except OSError, ValueError:
+    pass
+  return 0
 
 
 def _release_thread_db_connections() -> None:
@@ -848,14 +1127,23 @@ def _decompress_to_path(
   compressed_path: str,
   output_path: str,
   thread_count: int,
+  resume_offset: int = 0,
 ) -> None:
   """
-  Internal helper to handle decompress to path.
+  Decompress a sealed daily archive into ``output_path``.
+
+  A ``.tar.zst`` restore checkpoints a durable resume point
+  (``_ResumeCheckpoint``). With ``resume_offset`` the partial is cut to that
+  offset and ``_RESUME_PIPELINE`` re-decompresses from the start, discards
+  the first ``resume_offset`` bytes and appends the rest; progress is the
+  ``zstd`` child's written bytes, so the skip phase is not idle.
 
   Args:
-    compressed_path (str): String for compressed path.
-    output_path (str): String for output path.
-    thread_count (int): Integer value for thread count.
+    compressed_path (str): Sealed ``.tar.zst`` or ``.tar.gz`` source.
+    output_path (str): Restore temp to write (``<day>.tar.decomp.tmp``).
+    thread_count (int): zstd ``-T`` value.
+    resume_offset (int): Durable prefix of ``output_path`` to keep (a
+      ``.tar.zst`` source only); 0 writes the whole output.
 
   Returns:
     None
@@ -896,18 +1184,67 @@ def _decompress_to_path(
     shutdown_stop_requested,
   )
 
+  checkpoint = (
+    _ResumeCheckpoint(output_path, compressed_path, resume_offset)
+    if fmt == "zst"
+    else None
+  )
+  progress_pid_fn = None
+  if resume_offset:
+    os.truncate(output_path, resume_offset)
+    cmd = [
+      "bash",
+      "-c",
+      _RESUME_PIPELINE,
+      "restore-resume",
+      zstd_executable(),
+      *_thread_args(thread_count),
+      compressed_path,
+      str(resume_offset),
+      output_path,
+    ]
+    progress_pid_fn = _pipeline_zstd_write_bytes
+    log_print(
+      f"archive: restore resume path={output_path} offset={resume_offset}",
+      flush=True,
+    )
+
+  def _on_poll(_progress: int) -> None:
+    """
+    Trim the output's page cache and checkpoint it, once per poll.
+
+    Args:
+      _progress (int): The runner's progress counter (unused: both hooks
+        need the output's size).
+
+    Returns:
+      None
+
+    Examples:
+      >>> _on_poll(0)  # doctest: +SKIP
+    """
+    try:
+      size = os.path.getsize(output_path)
+    except OSError:
+      return
+    trim(size)
+    if checkpoint is not None:
+      checkpoint(size)
+
   # DE-45: no idle Postgres backend and no growing output page cache while
   # the restore runs. DE-8: output-byte progress + idle kill (process group
   # SIGTERM, grace, SIGKILL, reap) so a hung restore cannot hold the restore
   # token forever; the shutdown flag stops it the same way (drain).
   _release_thread_db_connections()
-  with contextlib.closing(_RestoreOutputCacheTrim(output_path)) as trim:
+  trim = _RestoreOutputCacheTrim(output_path, resume_offset)
+  with contextlib.closing(trim):
     result = run_subprocess_with_progress(
       cmd,
       progress_path=output_path,
       stage="zstd_decompress",
       metric="bytes",
-      on_progress=trim,
+      progress_pid_fn=progress_pid_fn,
+      on_progress=_on_poll,
       stop_requested=shutdown_stop_requested,
       stdout=subprocess.DEVNULL,
       stderr=subprocess.PIPE,
@@ -1095,21 +1432,21 @@ def decompress_compressed_to_tar(
         daemon=True,
       )
       renew_thread.start()
+    # A partial a stopped or killed restore kept resumes when its sidecar
+    # still matches the source; any other partial is discarded. A stop
+    # (SubprocessStopped) propagates and keeps the pair; every failure
+    # below discards it, since its bytes are suspect.
     tmp_path = f"{tar_path}.decomp.tmp"
-    with contextlib.suppress(OSError):
-      if os.path.exists(tmp_path):
-        os.remove(tmp_path)
+    offset = resume_offset(tmp_path, compressed_path)
+    if not offset:
+      discard_restore_partial(tmp_path)
     try:
-      _decompress_to_path(compressed_path, tmp_path, thread_count)
+      _decompress_to_path(compressed_path, tmp_path, thread_count, offset)
     except OSError, subprocess.CalledProcessError, ValueError, RuntimeError:
-      with contextlib.suppress(OSError):
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
+      discard_restore_partial(tmp_path)
       return False
     if not _verify_uncompressed_tar_readable(tmp_path):
-      with contextlib.suppress(OSError):
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
+      discard_restore_partial(tmp_path)
       return False
     # Sealed membership maps are untrusted; drop pre-identity L1/store before
     # replace so warm sealed+tar=None keys cannot skip post-restore populate.
@@ -1129,10 +1466,9 @@ def decompress_compressed_to_tar(
           recover_interrupted_append(tar_path, log_fn=log_print)
           os.replace(tmp_path, tar_path)
     except OSError, TimeoutError:
-      with contextlib.suppress(OSError):
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
+      discard_restore_partial(tmp_path)
       return False
+    discard_restore_partial(tmp_path)
     drop_page_cache_for_paths(compressed_path, tar_path)
     invalidate_after_daily_tar_mutation(
       tar_path,

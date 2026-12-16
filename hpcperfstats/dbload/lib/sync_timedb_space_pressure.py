@@ -458,18 +458,24 @@ def restore_bytes_estimate(tar_path: str) -> int:
   Returns:
     int: 0 when the tar is present and non-empty or nothing is sealed; the
     zstd frame content size when recorded; else ``UNKNOWN_RATIO`` times the
-    sealed file size.
+    sealed file size. A resumable restore partial's durable prefix is
+    already on disk and is subtracted, never below 1, so the restore still
+    counts as one.
 
   Examples:
     >>> restore_bytes_estimate("/nonexistent/2026-09-07.tar")
     0
   """
+  from hpcperfstats.dbload.lib.zstd_cli import resume_offset
+
   if _size(tar_path) > 0:
     return 0
   for sealed in (f"{tar_path}.zst", f"{tar_path}.gz"):
     if os.path.isfile(sealed):
       known = sealed.endswith(".zst") and _zst_frame_content_size(sealed)
-      return int(known) if known else _size(sealed) * UNKNOWN_RATIO
+      need = int(known) if known else _size(sealed) * UNKNOWN_RATIO
+      done = resume_offset(f"{tar_path}.decomp.tmp", sealed)
+      return max(1, need - done) if done else need
   return 0
 
 

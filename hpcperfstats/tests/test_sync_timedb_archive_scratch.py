@@ -575,3 +575,93 @@ def test_boot_sweep_covers_offline_tmp(tmp_path):
   assert path.exists()
   assert _boot_sweep(tmp_path) == 1
   assert not path.exists()
+
+
+# A restore partial with a valid resume sidecar survives a restart so the
+# next restore resumes it (hpcperfstats02 2026-12-14 lost 66 GB of a
+# restore to the boot sweep); the idle sweep still removes it once idle.
+
+_PARTIALS = ["decomp.tmp", "rebuild.tmp.decomp.tmp"]
+
+
+def _resumable(daily, suffix, *, age_s=60):
+  import json
+
+  zst = _file(daily, f"{DAY}.tar.zst", age_s=OLD)
+  partial = _file(daily, f"{DAY}.tar.{suffix}", age_s=age_s, size=64)
+  st = zst.stat()
+  side = daily / f"{DAY}.tar.{suffix.removesuffix('.tmp')}.resume.json"
+  side.write_text(
+    json.dumps(
+      {
+        "version": 1,
+        "zst": {
+          "size": st.st_size,
+          "mtime_ns": st.st_mtime_ns,
+          "ino": st.st_ino,
+        },
+        "partial_ino": partial.stat().st_ino,
+        "durable_offset": 64,
+      }
+    )
+  )
+  stamp = time.time() - age_s
+  os.utime(side, (stamp, stamp))
+  return partial, side, zst
+
+
+@pytest.mark.parametrize("suffix", _PARTIALS)
+def test_boot_sweep_keeps_a_resumable_restore_partial(tmp_path, suffix):
+  partial, side, zst = _resumable(tmp_path, suffix)
+  assert _boot_sweep(tmp_path) == 0
+  assert partial.exists() and side.exists() and zst.exists()
+
+
+@pytest.mark.parametrize("suffix", _PARTIALS)
+def test_boot_sweep_removes_a_partial_whose_sidecar_is_stale(tmp_path, suffix):
+  partial, side, _zst = _resumable(tmp_path, suffix)
+  side.write_text('{"version": 1, "durable_offset": 64}')
+  assert _boot_sweep(tmp_path) == 1
+  assert not partial.exists() and not side.exists()
+
+
+@pytest.mark.parametrize("suffix", _PARTIALS)
+def test_idle_sweep_removes_an_idle_resumable_partial_and_its_sidecar(
+  tmp_path, suffix
+):
+  partial, side, zst = _resumable(tmp_path, suffix, age_s=OLD)
+  assert _sweep(tmp_path) == 1
+  assert not partial.exists() and not side.exists()
+  assert zst.exists()
+
+
+def test_idle_sweep_keeps_a_young_resumable_partial(tmp_path):
+  partial, side, _zst = _resumable(tmp_path, "decomp.tmp")
+  assert _sweep(tmp_path) == 0
+  assert partial.exists() and side.exists()
+
+
+@pytest.mark.parametrize(
+  "name",
+  [
+    f"{DAY}.tar.decomp.resume.json",
+    f"{DAY}.tar.rebuild.tmp.decomp.resume.json",
+  ],
+)
+def test_orphan_resume_sidecar_is_removed_at_once(tmp_path, name):
+  side = _file(tmp_path, name, age_s=60)
+  assert _sweep(tmp_path) == 1
+  assert not side.exists()
+
+
+def test_orphan_resume_sidecar_is_kept_while_the_day_tar_lock_is_held(tmp_path):
+  side = _file(tmp_path, f"{DAY}.tar.decomp.resume.json", age_s=60)
+  with file_write_lock(str(tmp_path / f"{DAY}.tar")):
+    assert _sweep(tmp_path) == 0
+  assert side.exists()
+
+
+def test_old_corrupt_tar_rebuild_target_is_removed(tmp_path):
+  path = _file(tmp_path, f"{DAY}.tar.rebuild.tmp")
+  assert _sweep(tmp_path) == 1
+  assert not path.exists()

@@ -32,6 +32,7 @@ Scope: `sync_timedb` ingest/archive/discover/pool paths only. Do not unify with 
    - day_close yield - cooperative `yielded` return plus `JanitorDeferTracker` backoff (`WRITE_LOCK_BACKOFF_BASE_S` doubling to `WRITE_LOCK_BACKOFF_MAX_S`), never a blocking wait.
    - subprocesses - `run_subprocess_with_progress` idle kill (law 4).
    - shutdown drain - the restore decompress, its `tar tf` verify and the day_close seal compress read the process shutdown flag once per poll (`stop_requested=shutdown_stop_requested`; the blocking seal through `_run_zstd_until_shutdown`), kill the child's process group and raise `SubprocessStopped`; a flag read, not a timer. Other long children (sealed `zstd -dc | tar tf -`, `zstd -t`, sealed scans, clone-append `dd`, union append, sealed extract) are known drain blockers (`docs/reference/sync-timedb-state-machine.md`, shutdown stop). Test: `test_progress_stop_predicate_kills_process_group`.
+   - restore resume checkpoint - one `fdatasync` of the restore partial per `_RESUME_CHECKPOINT_BYTES` or `_RESUME_CHECKPOINT_POLLS` polls, skipped once the shutdown flag is set (a device wait bounded by the bytes written since the previous checkpoint).
 
    A new wait class states its own bound here; it never adds a timer.
 4. Subprocess kill contract - `start_new_session` / process group -> SIGTERM -> grace -> SIGKILL -> reap; never leave exclusive flock held across kill without `finally`. Prefer `run_subprocess_with_progress` in `sync_timedb_progress_io.py`.

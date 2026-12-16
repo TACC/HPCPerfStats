@@ -1253,7 +1253,7 @@ def test_replace_corrupt_tar_from_compressed_backup_restores_via_zstd(
     **kwargs,
   ):
     assert compressed_path == str(zst_path)
-    assert out_tar_path == str(tar_path) + ".decomp.tmp"
+    assert out_tar_path == str(tar_path) + ".rebuild.tmp"
     inner = tmp_path / "inn.txt"
     inner.write_text("ok")
     with tarfile.open(str(out_tar_path), "w") as tf:
@@ -1350,7 +1350,7 @@ def test_replace_corrupt_tar_keeps_tar_when_restore_fails(
   assert tar_path.read_text() == "only-copy"
 
 
-def test_replace_corrupt_tar_replaces_via_decomp_tmp(monkeypatch, tmp_path):
+def test_replace_corrupt_tar_replaces_via_rebuild_tmp(monkeypatch, tmp_path):
   """Restore must write ``.decomp.tmp`` then replace; never unlink-first."""
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
@@ -1380,7 +1380,7 @@ def test_replace_corrupt_tar_replaces_via_decomp_tmp(monkeypatch, tmp_path):
   assert replace_corrupt_tar_from_compressed_backup(
     str(tar_path), str(zst_path), str(gz_path), 1
   )
-  assert seen["dest"] == str(tar_path) + ".decomp.tmp"
+  assert seen["dest"] == str(tar_path) + ".rebuild.tmp"
   assert seen["tar_during_restore"] == "bad"
   assert verify_tar_archive_readable(str(tar_path))
   assert not Path(str(tar_path) + ".decomp.tmp").exists()
@@ -10343,3 +10343,35 @@ def test_f2_row5_append_inflight_defers_count_on_census(monkeypatch, capsys):
   tokens = qo._census_health_tokens("/nonexistent").split()
   assert "populate_deferred_append=5" in tokens
   assert coord_mod.take_append_inflight_defer_count() == 0
+
+
+def test_corrupt_tar_rebuild_never_touches_a_kept_restore_partial(
+  tmp_path, monkeypatch
+):
+  """A kept ``<tar>.decomp.tmp`` is a restore's resume point; the corrupt-tar
+  rebuild restores into its own ``<tar>.rebuild.tmp``."""
+  tar = tmp_path / "2026-01-04.tar"
+  tar.write_bytes(b"corrupt")
+  zst = tmp_path / "2026-01-04.tar.zst"
+  zst.write_bytes(b"z")
+  kept = tmp_path / "2026-01-04.tar.decomp.tmp"
+  kept.write_bytes(b"resume me")
+  targets = []
+
+  def _restore(src, target, *_a, **_k):
+    targets.append(target)
+    with open(target, "wb") as f:
+      f.write(b"restored")
+    return True
+
+  monkeypatch.setattr(
+    helpers, "_tar_readable_prefix_covered_by_sealed", lambda *_a: (True, "")
+  )
+  monkeypatch.setattr(helpers, "archive_space_admit", lambda *a, **k: True)
+  monkeypatch.setattr(helpers, "decompress_compressed_to_tar", _restore)
+
+  assert replace_corrupt_tar_from_compressed_backup(str(tar), str(zst), "", 1)
+
+  assert targets == [f"{tar}.rebuild.tmp"]
+  assert kept.read_bytes() == b"resume me"
+  assert tar.read_bytes() == b"restored"

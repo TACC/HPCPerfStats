@@ -4279,7 +4279,7 @@ def replace_corrupt_tar_from_compressed_backup(
   """
   Restore a corrupt ``tar_path`` from ``.tar.zst`` or legacy ``.gz``.
 
-  Writes a sibling ``.decomp.tmp`` **outside** the exclusive write lock,
+  Writes a sibling ``.rebuild.tmp`` **outside** the exclusive write lock,
   then ``os.replace`` onto ``tar_path`` under a short ``file_write_lock``
   only after decompress returns True. Never unlinks ``tar_path`` before a
   verified replacement exists.
@@ -4337,7 +4337,8 @@ def replace_corrupt_tar_from_compressed_backup(
     op="restore_corrupt_tar",
   ):
     return False
-  rebuild = tar_path + ".decomp.tmp"
+  # Its own name: a kept `<tar>.decomp.tmp` is a restore's resume point.
+  rebuild = tar_path + ".rebuild.tmp"
   try:
     if os.path.exists(rebuild):
       os.remove(rebuild)

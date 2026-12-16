@@ -20,12 +20,23 @@ Safety copies (``.corrupt.*`` including corrupt journals, ``.pre-restore.*``,
 salvage backups, the unparsable-raw quarantine), the real ``.tar`` /
 ``.tar.zst``, sidecar data, lock sidecars and every other name never match.
 
+A restore partial (``<day>.tar.decomp.tmp``, or the corrupt-tar rebuild's
+``<day>.tar.rebuild.tmp.decomp.tmp``) with a valid resume sidecar is kept
+by the startup sweep, so a restart resumes it; the idle sweep removes it
+and its sidecar once idle, and a sidecar whose partial is gone is removed
+at once.
+
 Attributes:
   SCRATCH_NAME_RE: ``<day>.tar.<kind>.tmp`` with ``kind`` one of ``merge``,
-    ``dedupe``, ``repair``, ``decomp``, ``zst``, or the legacy gz migrate
-    temps ``zst.gz2zst`` (convert), ``zst.gzmerge`` (merge) and
-    ``zst.offline`` (the offline ``.sh``, run only with the pipeline
-    stopped); every kind needs the day's locks.
+    ``dedupe``, ``repair``, ``decomp``, ``rebuild`` (the corrupt-tar
+    rebuild target), ``rebuild.tmp.decomp`` (its restore temp), ``zst``, or
+    the legacy gz migrate temps ``zst.gz2zst`` (convert), ``zst.gzmerge``
+    (merge) and ``zst.offline`` (the offline ``.sh``, run only with the
+    pipeline stopped); every kind needs the day's locks.
+  RESUME_SIDECAR_RE: The resume sidecar of a restore partial
+    (``<day>.tar.decomp.resume.json`` or
+    ``<day>.tar.rebuild.tmp.decomp.resume.json``); removed with its
+    partial, or alone once the partial is gone; needs the day's locks.
   JOURNAL_NAME_RE: ``<day>.tar.append_journal`` (recovered, not deleted;
     needs the day's locks, no idle age).
   STAGING_DIR_RE: ``hps_union_extract_``, ``hps_pax_convert_`` (residue of
@@ -62,11 +73,19 @@ from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   recover_interrupted_append,
 )
+from hpcperfstats.dbload.lib.zstd_cli import (
+  discard_restore_partial,
+  resume_offset,
+)
 
 SCRATCH_NAME_RE = re.compile(
   r"^(\d{4}-\d{2}-\d{2})\.tar\."
-  r"(?:merge|dedupe|repair|decomp|zst|zst\.gz2zst|zst\.gzmerge|zst\.offline)"
+  r"(?:merge|dedupe|repair|decomp|rebuild|rebuild\.tmp\.decomp|zst"
+  r"|zst\.gz2zst|zst\.gzmerge|zst\.offline)"
   r"\.tmp$"
+)
+RESUME_SIDECAR_RE = re.compile(
+  r"^(\d{4}-\d{2}-\d{2})\.tar\.(?:rebuild\.tmp\.)?decomp\.resume\.json$"
 )
 STAGING_DIR_RE = re.compile(
   r"^hps_(?:union_extract|pax_convert|tar_repair)_[A-Za-z0-9_]{8}$"
@@ -226,19 +245,31 @@ def sweep_dead_archive_scratch(
       continue
     for name in names:
       journal = JOURNAL_NAME_RE.match(name)
-      match = SCRATCH_NAME_RE.match(name) or journal
+      sidecar = RESUME_SIDECAR_RE.match(name)
+      match = SCRATCH_NAME_RE.match(name) or journal or sidecar
       is_dir = STAGING_DIR_RE.match(name) is not None
       if match is None and not is_dir and not WRITE_TEMP_RE.match(name):
         continue
       path = os.path.join(directory, name)
+      day = match.group(1) if match else ""
+      # A resume sidecar goes with its partial; alone it is dead at once.
+      if sidecar and os.path.lexists(
+        f"{path.removesuffix('.resume.json')}.tmp"
+      ):
+        continue
+      # A restart resumes a partial whose sidecar matches the sealed source.
+      zst = os.path.join(directory, f"{day}.tar.zst")
+      if boot and name.endswith(".decomp.tmp") and resume_offset(path, zst):
+        continue
       # At boot nothing of ours can own a day's scratch; its locks still do.
-      idle_s = 0.0 if boot and match and not journal else max_idle_s
+      idle_s = (
+        0.0 if sidecar or (boot and match and not journal) else max_idle_s
+      )
       if (
         not journal
         and _dead_scratch_idle_and_bytes(path, now_s, idle_s) is None
       ):
         continue
-      day = match.group(1) if match else ""
       if day and (
         archive_append_inflight_for_day(day)
         or daily_tar_restore_in_progress_for_day(day)
@@ -277,6 +308,8 @@ def sweep_dead_archive_scratch(
             shutil.rmtree(path)
           else:
             os.remove(path)
+            if name.endswith(".decomp.tmp"):
+              discard_restore_partial(path)
           removed += 1
           emit(f"archive scratch removed {detail}", flush=True)
       except TimeoutError, OSError:

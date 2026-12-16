@@ -272,7 +272,9 @@ def test_decompress_verifies_tmp_before_replace_no_pipe_preflight(
     lambda p: verify_calls.append(p) or True,
   )
 
-  def _fake_decompress(compressed_path, output_path, thread_count):
+  def _fake_decompress(
+    compressed_path, output_path, thread_count, resume_offset=0
+  ):
     with open(output_path, "wb") as f:
       f.write(b"tar-bytes")
 
@@ -302,7 +304,9 @@ def test_decompress_tmp_verify_failure_skips_replace(monkeypatch, tmp_path):
     lambda p: False,
   )
 
-  def _fake_decompress(compressed_path, output_path, thread_count):
+  def _fake_decompress(
+    compressed_path, output_path, thread_count, resume_offset=0
+  ):
     with open(output_path, "wb") as f:
       f.write(b"bad-tar")
 
@@ -425,7 +429,9 @@ def test_concurrent_decompress_compressed_to_tar_runs_one_zstd(
   hold = threading.Event()
   owner_started = threading.Event()
 
-  def _slow_decompress(compressed_path, output_path, thread_count):
+  def _slow_decompress(
+    compressed_path, output_path, thread_count, resume_offset=0
+  ):
     decompress_calls.append(output_path)
     owner_started.set()
     hold.wait(timeout=5)
@@ -567,7 +573,9 @@ def test_decompress_uses_file_lock_when_store_unset(monkeypatch, tmp_path):
   hold = threading.Event()
   started = threading.Event()
 
-  def _slow_decompress(compressed_path, output_path, thread_count):
+  def _slow_decompress(
+    compressed_path, output_path, thread_count, resume_offset=0
+  ):
     calls.append(1)
     started.set()
     hold.wait(timeout=2)
@@ -630,7 +638,7 @@ def test_decompress_compressed_to_tar_does_not_skip_empty_dest(
   )
   called = []
 
-  def _write_tmp(compressed_path, output_path, thread_count):
+  def _write_tmp(compressed_path, output_path, thread_count, resume_offset=0):
     del compressed_path, thread_count
     called.append(output_path)
     member = tmp_path / "m.txt"
@@ -780,3 +788,233 @@ def test_seal_stops_on_shutdown_and_removes_tmp(monkeypatch, tmp_path):
   assert hashlib.sha256(open(tar_path, "rb").read()).hexdigest() == before
   assert not ah.tar_seal_in_progress(tar_path)
   assert _pid_gone(int(pidfile.read_text()))
+
+
+def _sealed_day(tmp_path, size=3 << 20):
+  """Build ``<day>.tar`` (random member), seal it, return (tar, zst, bytes)."""
+  tar_path = tmp_path / "2024-02-03.tar"
+  zst_path = tmp_path / "2024-02-03.tar.zst"
+  member = tmp_path / "m.bin"
+  member.write_bytes(os.urandom(size))
+  with tarfile.open(tar_path, "w") as tf:
+    tf.add(str(member), arcname="m.bin")
+  original = tar_path.read_bytes()
+  zstd_compress_tar_to_file(str(tar_path), str(zst_path), 1, 3)
+  tar_path.unlink()
+  return tar_path, zst_path, original
+
+
+def _write_sidecar(tmp, src, offset, **overrides):
+  import json
+
+  st = os.stat(src)
+  doc = {
+    "version": 1,
+    "zst": {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ino": st.st_ino},
+    "partial_ino": os.stat(tmp).st_ino,
+    "durable_offset": offset,
+  }
+  doc.update(overrides)
+  side = str(tmp).removesuffix(".tmp") + ".resume.json"
+  with open(side, "w") as f:
+    json.dump(doc, f)
+  return side
+
+
+def _spy_runner(monkeypatch):
+  from hpcperfstats.dbload.lib import sync_timedb_progress_io as pio
+
+  real = pio.run_subprocess_with_progress
+  argvs = []
+
+  def _spy(args, **kw):
+    argvs.append((list(args), kw))
+    return real(args, **kw)
+
+  monkeypatch.setattr(pio, "run_subprocess_with_progress", _spy)
+  return argvs
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_stopped_restore_resumes_from_its_durable_offset(tmp_path, monkeypatch):
+  """hpcperfstats02 2026-12-14: a restart threw away 66 GB of a restore.
+
+  A partial whose sidecar names the current .tar.zst and the partial's inode
+  resumes: bytes past the durable offset are cut, the prefix is skipped and
+  the rest appended, and the result is the original tar.
+  """
+  tar_path, zst_path, original = _sealed_day(tmp_path)
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  offset = 1 << 20
+  tmp.write_bytes(original[:offset] + b"\x00garbage past the durable point")
+  side = _write_sidecar(tmp, zst_path, offset)
+  argvs = _spy_runner(monkeypatch)
+
+  assert decompress_compressed_to_tar(str(zst_path), str(tar_path), 1)
+
+  assert tar_path.read_bytes() == original
+  assert not os.path.exists(side)
+  assert not tmp.exists()
+  restore_argv, restore_kw = argvs[0]
+  assert restore_argv[:2] == ["bash", "-c"], restore_argv
+  assert str(offset) in restore_argv
+  assert restore_kw["progress_pid_fn"] is not None, (
+    "the skip phase must count as progress (zstd written bytes)"
+  )
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+@pytest.mark.parametrize(
+  "override",
+  [
+    {"version": 99},
+    {"partial_ino": -1},
+    {"durable_offset": 10 << 20},
+    {"zst": {"size": 1, "mtime_ns": 1, "ino": 1}},
+  ],
+)
+def test_restore_restarts_from_zero_when_the_resume_point_does_not_match(
+  tmp_path, monkeypatch, override
+):
+  tar_path, zst_path, original = _sealed_day(tmp_path)
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(b"\x01" * (1 << 20))
+  side = _write_sidecar(tmp, zst_path, 1 << 20, **override)
+  argvs = _spy_runner(monkeypatch)
+
+  assert decompress_compressed_to_tar(str(zst_path), str(tar_path), 1)
+
+  assert tar_path.read_bytes() == original
+  assert argvs[0][0][0] != "bash", "a mismatched sidecar is not a resume point"
+  assert not os.path.exists(side)
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
+def test_failed_resumed_verify_discards_the_partial_and_its_sidecar(
+  tmp_path, monkeypatch
+):
+  tar_path, zst_path, original = _sealed_day(tmp_path)
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(original[: 1 << 20])
+  side = _write_sidecar(tmp, zst_path, 1 << 20)
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.zstd_cli._verify_uncompressed_tar_readable",
+    lambda _p: False,
+  )
+
+  assert not decompress_compressed_to_tar(str(zst_path), str(tar_path), 1)
+
+  assert not tmp.exists()
+  assert not os.path.exists(side)
+  assert zst_path.is_file()
+
+
+def test_stopped_restore_keeps_the_partial_and_its_sidecar(
+  tmp_path, monkeypatch
+):
+  from hpcperfstats.dbload.lib.sync_timedb_progress_io import SubprocessStopped
+
+  tar_path = tmp_path / "2024-02-03.tar"
+  zst_path = tmp_path / "2024-02-03.tar.zst"
+  zst_path.write_bytes(b"z")
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  side = str(tmp).removesuffix(".tmp") + ".resume.json"
+
+  def _stopped(compressed_path, output_path, thread_count, resume_offset=0):
+    with open(output_path, "wb") as f:
+      f.write(b"partial")
+    with open(side, "w") as f:
+      f.write("{}")
+    raise SubprocessStopped("zstd_decompress", output_path)
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.zstd_cli._decompress_to_path", _stopped
+  )
+  with pytest.raises(SubprocessStopped):
+    decompress_compressed_to_tar(str(zst_path), str(tar_path), 1)
+  assert tmp.read_bytes() == b"partial"
+  assert os.path.exists(side)
+
+
+def test_checkpoint_fdatasyncs_before_it_records_the_durable_offset(
+  tmp_path, monkeypatch
+):
+  import json
+
+  from hpcperfstats.dbload.lib import zstd_cli as z
+
+  zst = tmp_path / "2024-02-03.tar.zst"
+  zst.write_bytes(b"z")
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(b"x" * 4096)
+  side = tmp_path / "2024-02-03.tar.decomp.resume.json"
+  order = []
+  real_sync = os.fdatasync
+  monkeypatch.setattr(z, "_RESUME_CHECKPOINT_BYTES", 1024)
+  monkeypatch.setattr(
+    os, "fdatasync", lambda fd: (order.append("sync"), real_sync(fd))[1]
+  )
+  real_write = z._write_resume_sidecar
+  monkeypatch.setattr(
+    z,
+    "_write_resume_sidecar",
+    lambda p, d: (
+      order.append(("sidecar", d["durable_offset"])),
+      real_write(p, d),
+    ),
+  )
+
+  z._ResumeCheckpoint(str(tmp), str(zst), 0)(4096)
+
+  assert order == ["sync", ("sidecar", 4096)]
+  doc = json.loads(side.read_text())
+  assert doc["partial_ino"] == tmp.stat().st_ino
+  assert z.resume_offset(str(tmp), str(zst)) == 4096
+
+
+def test_checkpoint_runs_after_the_poll_interval_with_few_bytes(
+  tmp_path, monkeypatch
+):
+  from hpcperfstats.dbload.lib import zstd_cli as z
+
+  zst = tmp_path / "2024-02-03.tar.zst"
+  zst.write_bytes(b"z")
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(b"x" * 100)
+  monkeypatch.setattr(z, "_RESUME_CHECKPOINT_POLLS", 3)
+  cp = z._ResumeCheckpoint(str(tmp), str(zst), 0)
+  cp(100)
+  cp(100)
+  assert z.resume_offset(str(tmp), str(zst)) == 0
+  cp(100)
+  assert z.resume_offset(str(tmp), str(zst)) == 100
+
+
+def test_no_checkpoint_once_shutdown_is_requested(tmp_path, monkeypatch):
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_progress_io as pio,
+    zstd_cli as z,
+  )
+
+  zst = tmp_path / "2024-02-03.tar.zst"
+  zst.write_bytes(b"z")
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(b"x" * 4096)
+  monkeypatch.setattr(z, "_RESUME_CHECKPOINT_BYTES", 1)
+  monkeypatch.setattr(pio, "shutdown_stop_requested", lambda: True)
+  monkeypatch.setattr(
+    os, "fdatasync", lambda fd: pytest.fail("no fdatasync while draining")
+  )
+  z._ResumeCheckpoint(str(tmp), str(zst), 0)(4096)
+  assert z.resume_offset(str(tmp), str(zst)) == 0
+
+
+def test_gz_source_never_resumes(tmp_path):
+  from hpcperfstats.dbload.lib import zstd_cli as z
+
+  gz = tmp_path / "2024-02-03.tar.gz"
+  gz.write_bytes(b"g")
+  tmp = tmp_path / "2024-02-03.tar.decomp.tmp"
+  tmp.write_bytes(b"x" * 10)
+  _write_sidecar(tmp, gz, 10)
+  assert z.resume_offset(str(tmp), str(gz)) == 0

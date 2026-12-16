@@ -57,13 +57,14 @@ An unreadable journal is renamed `.corrupt.<ts>` and the tar stays untouched.
 
 Scratch files are derived temporaries, never the only copy:
 
-- `<day>.tar.{merge,dedupe,repair,decomp,zst}.tmp`, the legacy gz migrate temps `<day>.tar.zst.{gz2zst,gzmerge,offline}.tmp`, `hps_{union_extract,pax_convert,tar_repair}_*` dirs (`pax_convert` is residue only; the convert path is gone), `.atomic.*` (including clone-append journal and new-tar temps) and `*.json.tmp` write temps.
+- `<day>.tar.{merge,dedupe,repair,decomp,rebuild,zst}.tmp`, the corrupt-tar rebuild's restore temp `<day>.tar.rebuild.tmp.decomp.tmp`, the restore resume sidecars `<day>.tar.decomp.resume.json` and `<day>.tar.rebuild.tmp.decomp.resume.json` (see [restore resume](#restore-resume)), the legacy gz migrate temps `<day>.tar.zst.{gz2zst,gzmerge,offline}.tmp`, `hps_{union_extract,pax_convert,tar_repair}_*` dirs (`pax_convert` is residue only; the convert path is gone), `.atomic.*` (including clone-append journal and new-tar temps) and `*.json.tmp` write temps.
 - They live in `{daily_dir}`, `{archive_dir}`, their `.sync_timedb_*` subdirs and the sealed-ingest spool `.sync_archive_ingest_spool` (always beside the sealed archive; member extracts `hps_union_extract_*`).
 - The extract helper (`_extract_member_copies`) removes its dir on success, failure, exceptions and yields, so only a killed process leaves one.
   It holds every member one archive pass extracts at once (up to the day's union, or every ingested member of a sealed day), admitted by `archive_space_admit` (`op=union_extract` / `ingest_spool_extract`) for their summed listing sizes.
 
 The idle sweep removes a dead-day file unmodified for `sync_archive_scratch_max_idle_hours` while the day's tar and restore locks are free, or a day-less path whose whole tree is that idle.
-The startup sweep, under the archive-dir flock, drops the age for day-scoped files.
+The startup sweep, under the archive-dir flock, drops the age for day-scoped files, except a restore partial whose resume sidecar is valid, which it keeps for the next restore.
+A resume sidecar is removed with its partial, and alone (partial gone) at once, under the same day guards and locks.
 Safety copies (`.corrupt.*`, `.pre-restore.*`, salvage, quarantine) are never touched, and `report` mode only logs.
 
 ## Section 2 Flag catalog
@@ -176,6 +177,21 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
   - Terminal: none needed; with no live waiter the one-slot rule above applies.
 - Census: `append_writers=<N>/<CAP> parked=<M> restoring=<R> restore_held=<H>`, where `<H>` counts the restore batches the last dispatch pass held for the seal-wait hold.
 - Rationale: parallel multi-TB restores of sealed days held every append writer for more than a day, so no open-tar append drained and those days could not reseal; and each restored day is one more multi-TB open tar for the seal queue, so restores wait while any day waits for a seal slot (priority: ingest, then space freeing, then appends, then sealed-day restores).
+
+#### Restore resume
+
+A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_offset`, `_ResumeCheckpoint`, `discard_restore_partial`).
+
+- Set: a `.tar.zst` restore (`_decompress_to_path`) checkpoints every `_RESUME_CHECKPOINT_BYTES` of output or `_RESUME_CHECKPOINT_POLLS` progress polls, whichever comes first, never once the shutdown flag is set: it `fdatasync`s `<day>.tar.decomp.tmp`, then writes `<day>.tar.decomp.resume.json` (`version`, the `.tar.zst` `size` / `mtime_ns` / `ino`, `partial_ino`, `durable_offset` = the size read before the `fdatasync`) by temp, fsync, rename and directory fsync.
+  A stopped restore (`SubprocessStopped`) or a killed process keeps the pair.
+- Resume: the next restore of the day (`_run_owned_restore`) keeps the pair when the sidecar has this version, names the current `.tar.zst` identity and the partial's inode, and the partial holds `durable_offset` bytes; it cuts the partial to `durable_offset` and runs `zstd -dc | dd iflag=skip_bytes skip=<durable_offset> oflag=append` (`_RESUME_PIPELINE`, one process group), whose progress is the `zstd` child's written bytes (`wchar`), so the skip phase is not idle; the page cache trim starts at `durable_offset`; it logs `archive: restore resume path= offset=`.
+  A `.tar.gz` source never resumes.
+- Clear: the resumed restore passes the same `tar tf` verify and `os.replace` installs the tar; the sidecar is removed.
+- Bound: each restore attempt either resumes or discards: a mismatch discards the pair at start, and a decompress failure, a verify failure or an `os.replace` failure discards it (its bytes are suspect).
+- Terminal: the source identity changes (the next restore discards the pair), or the day needs no restore and the idle sweep removes the pair once the partial is idle for `sync_archive_scratch_max_idle_hours`.
+- Space: `restore_bytes_estimate` subtracts a resumable partial's `durable_offset`, never below 1, so the batch still counts as a restore.
+- The corrupt-tar rebuild (`replace_corrupt_tar_from_compressed_backup`) restores into its own `<day>.tar.rebuild.tmp`, so it never removes a kept `<day>.tar.decomp.tmp`.
+- Rationale: hpcperfstats02 2026-12-14 lost 66 GB of a 1 MB/s restore to a restart, because the next restore and the boot sweep deleted the partial.
 
 #### day_close seal quiet rule `deferred_quiet`
 
@@ -630,7 +646,7 @@ For a missing sealed map the lookup queues one background rebuild, and the next 
 
 Once the process shutdown flag is set (`request_shutdown`, `shutdown_utils.shutdown_requested[0]`), drain stops three long children; each reads the flag once per poll (no timer), kills the child's process group (TERM, grace, KILL, reap), logs `subprocess stopped stage= path= reason=shutdown` and raises `SubprocessStopped` (`sync_timedb_progress_io.py`), which is neither a `RuntimeError`, an `OSError` nor a `ProgressIdleError`:
 
-- the restore decompress (`_decompress_to_path`, `run_subprocess_with_progress(stop_requested=shutdown_stop_requested)`, stage `zstd_decompress`); the partial `<day>.tar.decomp.tmp` stays (no delete-on-failure path runs), the `.tar.zst` is never touched, and `decompress_compressed_to_tar` starts no new restore while the flag is set;
+- the restore decompress (`_decompress_to_path`, `run_subprocess_with_progress(stop_requested=shutdown_stop_requested)`, stage `zstd_decompress`); the partial `<day>.tar.decomp.tmp` and its resume sidecar stay (no delete-on-failure path runs) and the next restore resumes from the last durable checkpoint (see [restore resume](#restore-resume)), the `.tar.zst` is never touched, and `decompress_compressed_to_tar` starts no new restore while the flag is set;
 - the restore verify (`_verify_uncompressed_tar_readable`: `tar tf` through the same runner, stage `tar_verify`, progress = the child's read bytes `rchar`, so a stuck read is idle-killed and counts as a failed verify, while a stop propagates and keeps the partial);
 - the day_close seal compress (`_seal_one_daily_tar` -> `atomic_seal_tar_to_zst` -> `zstd_compress_tar_to_file` -> `_run_zstd_until_shutdown`, stage `zstd_compress`): no ingest yield, no idle kill; on a stop the seal's cleanup removes `<day>.tar.zst.tmp` and the open `.tar` is untouched.
 

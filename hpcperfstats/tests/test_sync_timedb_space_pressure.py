@@ -861,3 +861,54 @@ def test_pressure_off_breach_parks_the_batch_without_submit(
   assert qo._APPEND_DAY_LISTS.peek_first("2026-09-01") is not None
   assert sp.reserved_bytes() == 0
   reset_append_day_lists()
+
+
+def _resume_pair(tmp_path, offset, zst_bytes=1000):
+  import json
+
+  tar = tmp_path / "2026-09-07.tar"
+  zst = tmp_path / "2026-09-07.tar.zst"
+  zst.write_bytes(b"z" * zst_bytes)
+  partial = tmp_path / "2026-09-07.tar.decomp.tmp"
+  partial.write_bytes(b"p" * offset)
+  st = zst.stat()
+  (tmp_path / "2026-09-07.tar.decomp.resume.json").write_text(
+    json.dumps(
+      {
+        "version": 1,
+        "zst": {
+          "size": st.st_size,
+          "mtime_ns": st.st_mtime_ns,
+          "ino": st.st_ino,
+        },
+        "partial_ino": partial.stat().st_ino,
+        "durable_offset": offset,
+      }
+    )
+  )
+  return str(tar)
+
+
+def test_restore_estimate_subtracts_a_resumable_partial(tmp_path, monkeypatch):
+  """A resumed restore writes only what its durable prefix lacks."""
+  monkeypatch.setattr(sp, "_zst_frame_content_size", lambda _p: 5000)
+  tar = _resume_pair(tmp_path, 1200)
+  assert sp.restore_bytes_estimate(tar) == 5000 - 1200
+
+
+def test_restore_estimate_with_a_partial_never_reads_as_no_restore(
+  tmp_path, monkeypatch
+):
+  """The estimate also classifies a batch as a restore (> 0): never 0."""
+  monkeypatch.setattr(sp, "_zst_frame_content_size", lambda _p: 1000)
+  tar = _resume_pair(tmp_path, 1000)
+  assert sp.restore_bytes_estimate(tar) == 1
+
+
+def test_restore_estimate_ignores_a_partial_without_a_valid_sidecar(
+  tmp_path, monkeypatch
+):
+  monkeypatch.setattr(sp, "_zst_frame_content_size", lambda _p: 5000)
+  tar = _resume_pair(tmp_path, 1200)
+  (tmp_path / "2026-09-07.tar.decomp.resume.json").write_text("{}")
+  assert sp.restore_bytes_estimate(tar) == 5000
