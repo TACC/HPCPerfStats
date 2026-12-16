@@ -16,7 +16,7 @@ Version: 3.1
 # Committed Release is the fleet release (agent-owned; bumped only for a user-approved
 # production release, with a %%changelog entry). One-off builds: --define "hpc_release N"
 # (prepare / rpm_debug_shm_verify.sh pass HPCS_RELEASE through); never edit this line on a node.
-Release: %{?hpc_release}%{!?hpc_release:4}%{?dist}
+Release: %{?hpc_release}%{!?hpc_release:5}%{?dist}
 License: GPL
 Vendor: Texas Advanced Computing Center
 Group: System Environment/Base
@@ -179,6 +179,13 @@ fi
 %systemd_postun_with_restart hpcperfstats.service
 
 %changelog
+* Tue Dec 15 2026 sharrell@tacc.utexas.edu - 3.1-5
+- Send order: cached samples go to the broker oldest first. Each send tick drains the disk
+  spool backlog first and sends the RAM window only after it, within the same per-tick batch
+  and runtime budget, so a new $ after an outage or a restart follows the older samples and
+  listend keeps them in the segment of their own schema. A spool that cannot be read is skipped
+  for the tick and the RAM window still goes out; a failed publish still ends the tick.
+
 * Sat Dec 12 2026 sharrell@tacc.utexas.edu - 3.1-4
 - Counter self-rotation: an event set that does not fit the PMU counters is rotated by
   hpcperfstatsd itself in perf groups (PERF_FORMAT_GROUP, one group enabled per collect by

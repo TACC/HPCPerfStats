@@ -1,7 +1,8 @@
 /* monitor_daemon_collect_to_ring via its public callers: a `$` rotate or a job end (write_hdr)
  * forces COLLECT_FULL, so fast and slow keys emit as @full; a job begin keeps the phase it was
- * given. During a broker outage the RAM window spills to the disk spool, a rotated `$` is sent
- * with the RAM ring before the spooled backlog, and the heap is trimmed once when it drains.
+ * given. During a broker outage the RAM window spills to the disk spool; after it the spooled
+ * backlog is sent before the RAM ring and its rotated `$` (oldest first), and the heap is trimmed
+ * once when it drains.
  * stats_runtime is stubbed so the test owns the phase. */
 #include <assert.h>
 #include <limits.h>
@@ -269,7 +270,7 @@ static unsigned long spooled(void)
 }
 
 /* H = 2 * ceil(send_freq / sample_freq) + 4 = 6 entries stay in RAM; older ones spill. */
-static void test_outage_rotation_sends_ring_then_spool(void)
+static void test_outage_rotation_sends_spool_then_ring(void)
 {
   static char dir[256];
   const char *tmp = getenv("TMPDIR");
@@ -300,8 +301,8 @@ static void test_outage_rotation_sends_ring_then_spool(void)
   /* One tick drains it unless the runtime budget (slow under valgrind) cuts it short. */
   for (int i = 0; i < 10 && g_ring.r_count - resent_before < 10; i++)
     tick(monitor_daemon_send_timer_cb);
-  /* Five newest samples, then the `$`, then the four spooled samples oldest first. */
-  assert(strcmp(g_bodies, "5S4") == 0);
+  /* Oldest first: the four spooled samples, then the five RAM samples, then the `$`. */
+  assert(strcmp(g_bodies, "45S") == 0);
   assert(g_ring.q_count == 0);
   assert(g_malloc_trims == 1);
   tick(monitor_daemon_send_timer_cb);
@@ -419,7 +420,7 @@ int main(void)
 #ifndef MONITOR_SHARED_NODE_MULTI_JID
   test_header_request_makes_next_sample_a_header();
 #endif
-  test_outage_rotation_sends_ring_then_spool();
+  test_outage_rotation_sends_spool_then_ring();
   test_conf_reload_cpu_counter_mode();
   ev_timer_stop(EV_DEFAULT, &sample_timer);
   free(g_payload);

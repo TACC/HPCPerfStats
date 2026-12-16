@@ -55,11 +55,13 @@ void stats_buffer_set_frozen_time(const struct timespec *ts);
 enum stats_row_tier stats_buffer_payload_row_tier(const struct stats_buffer *sf);
 int stats_wr_hdr(struct stats_buffer *sf);
 
-/*! Send the RAM ring oldest first, then (sp and conn non-NULL) spooled records oldest first,
- *  together within max_batches AMQP bodies and max_runtime_us (<= 0: no limit). A body holds a
- *  `$` alone or up to RING_BATCH_ENTRIES (stats_buffer.c) samples under the soft max. Spooled records publish with conn's host,
- *  port, queue and credentials and are committed only after their publish succeeds. w->status
- *  keeps the last send status; processed_entries (may be NULL) counts the records sent. */
+/*! Send cached samples oldest first: (sp and conn non-NULL) spooled records, then, once the spool
+ *  is empty or cannot be read, the RAM ring, together within max_batches AMQP bodies and
+ *  max_runtime_us (<= 0: no limit); a failed publish ends the call. A body holds a `$` alone or
+ *  up to RING_BATCH_ENTRIES (stats_buffer.c) samples under the soft max. Spooled records publish
+ *  with conn's host, port, queue and credentials and are committed only after their publish
+ *  succeeds. w->status keeps the last send status; processed_entries (may be NULL) counts the
+ *  records sent. */
 void ring_buffer_resend_limited(struct sf_ring_buffer *w, struct stats_spool *sp,
                                 const struct stats_buffer *conn, int max_batches,
                                 long max_runtime_us, int *processed_entries);

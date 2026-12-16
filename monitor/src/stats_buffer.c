@@ -488,14 +488,14 @@ void ring_buffer_resend_limited(struct sf_ring_buffer *w, struct stats_spool *sp
     *processed_entries = 0;
 
   for (;;) {
-    int sent;
+    int sent = 0;
 
-    if (w->q_count > 0)
+    /* Spill moves the ring's oldest entries to the spool tail, so the spool drains first; once
+     * it is empty or unreadable (0) it is skipped for the rest of the call and the ring follows. */
+    if (sp != NULL && conn != NULL && (sent = ring_buffer_send_spool_batch(w, sp, conn)) == 0)
+      sp = NULL;
+    if (sent == 0 && w->q_count > 0)
       sent = ring_buffer_send_head(w);
-    else if (sp != NULL && conn != NULL)
-      sent = ring_buffer_send_spool_batch(w, sp, conn);
-    else
-      break;
     if (sent <= 0)
       break;
     w->r_count += sent;

@@ -75,9 +75,9 @@ static void monitor_start_timers_and_jobid_watcher(struct sf_ring_buffer *rb)
   /*
    * Full `$`/banner + `!` schema (`stats_wr_hdr`): listend treats payloads whose body begins with
    * `$` as rotation/schema messages.
-   * Startup emits `$` synchronously in main (after CPU topology init) before the spooled backlog so
-   * a fresh daemon rotates listend `current` immediately; this timer only handles periodic
-   * rotation.
+   * Startup emits `$` synchronously in main (after CPU topology init), sent right after any
+   * spooled backlog so a fresh daemon rotates listend `current` once the older samples are out;
+   * this timer only handles periodic rotation.
    */
   rotate_timer.data = (void *)rb;
   ev_timer_init(&rotate_timer, monitor_daemon_rotate_timer_cb,
@@ -268,8 +268,8 @@ int main(int argc, char *argv[])
 #endif
 
   /*
-   * Empty ring: publish `$` before the spooled backlog so listend recreates `current` on startup;
-   * the same send then drains the spool (legacy dumpfiles first) within its budget.
+   * Empty ring: the same send drains the spool (legacy dumpfiles first) within its budget, then
+   * publishes the `$` so listend rotates `current` after the older samples.
    */
   monitor_daemon_rotate_collect_flush(&ring_buffer);
 #ifdef DEBUG

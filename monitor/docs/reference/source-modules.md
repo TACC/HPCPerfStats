@@ -89,7 +89,7 @@ A reload therefore does not reset a DCGM engine in a bad state; `systemctl resta
 
 Daemon loop
 : `monitor_release_log.c` gives release builds a compact startup block, an hourly status line and first-fail RabbitMQ errors; DEBUG builds keep verbose tick status and resend chatter.
-The ring holds the RAM window (`2 * ceil(send_freq / sample_freq) + 4` entries); past it the oldest entries spill to the disk spool (`stats_spool.c`), and each send tick sends the ring first, then drains the spool ([README: unsent samples and the spool](../../README.md#unsent-samples-and-the-spool)).
+The ring holds the RAM window (`2 * ceil(send_freq / sample_freq) + 4` entries); past it the oldest entries spill to the disk spool (`stats_spool.c`), and each send tick drains the spool first, then sends the ring, so samples go out oldest first ([README: unsent samples and the spool](../../README.md#unsent-samples-and-the-spool)).
 The full `$` schema header goes out every 6 h and when JOBID unloads to `-`.
 After each collect, `monitor_daemon_reanchor_sample_timer` re-arms a one-shot timer to the next `sample_freq` boundary measured from libev's cached `ev_now()` (which predates the collect).
 A boundary less than a quarter period after the last collect start counts as served, so each boundary gets one collect (`monitor_timing_reanchor_wait` in `monitor_timing.c`).

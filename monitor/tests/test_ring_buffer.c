@@ -1,14 +1,17 @@
 /*
  * Ring buffer / stats_buffer integration tests (STATS_BUFFER_TEST_SEND_HOOK in stats_buffer_rmq.c).
- * Exercises ring_buffer_insert, ring_buffer_spill and ring_buffer_resend_limited (RAM ring, then
- * a real stats_spool under TMPDIR) without a live broker.
+ * Exercises ring_buffer_insert, ring_buffer_spill and ring_buffer_resend_limited (a real
+ * stats_spool under TMPDIR, then the RAM ring) without a live broker.
  */
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "cpuid.h"
 #include "collect_tier.h"
@@ -416,17 +419,18 @@ static void test_spill_keeps_ram_window(void)
   assert(ring_buffer_spill(&w, NULL, 0) == -EINVAL);
   assert(w.q_count == 3 && w.f_count == 2);
 
-  /* Drain: the RAM window goes out first, then the spooled records. */
+  /* Drain oldest first: the spooled records, then the RAM window. */
   reset_hook();
   ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
-  assert(strcmp(g_sent_log, "s2\ns3\ns4\n|s0\ns1\n|") == 0);
+  assert(strcmp(g_sent_log, "s0\ns1\n|s2\ns3\ns4\n|") == 0);
   assert(w.q_count == 0 && stats_spool_empty(sp));
   free_payload_buf(conn);
   close_test_spool(sp, dir);
 }
 
-/* The RAM ring (with a fresh `$`) is sent before the spool, and both share one budget. */
-static void test_resend_ring_before_spool(void)
+/* The spool (older) is sent before the RAM ring (newer), both share one budget, and the ring's
+ * `$` still goes out alone. */
+static void test_resend_spool_before_ring(void)
 {
   char dir[512];
   struct stats_spool *sp = open_test_spool(dir, sizeof(dir));
@@ -443,20 +447,66 @@ static void test_resend_ring_before_spool(void)
 
   reset_hook();
   ring_buffer_resend_limited(&w, sp, conn, 2, -1, &processed);
-  assert(strcmp(g_sent_log, "new0\n|$hdr\n|") == 0);
-  assert(processed == 2 && w.q_count == 0);
-  assert(spooled_count(sp) == 2);
+  assert(strcmp(g_sent_log, "old0\nold1\n|new0\n|") == 0);
+  assert(processed == 3 && w.q_count == 1);
+  assert(stats_spool_empty(sp));
 
   reset_hook();
   ring_buffer_resend_limited(&w, sp, conn, -1, -1, &processed);
-  assert(strcmp(g_sent_log, "old0\nold1\n|") == 0);
-  assert(processed == 2 && w.r_count == 4);
-  assert(stats_spool_empty(sp));
+  assert(strcmp(g_sent_log, "$hdr\n|") == 0);
+  assert(processed == 1 && w.r_count == 4 && w.q_count == 0);
   free_payload_buf(conn);
   close_test_spool(sp, dir);
 }
 
-/* A failed publish commits nothing: the records stay spooled for the next tick. */
+/* Replace the spool's only segment with a directory so every read of it fails (EISDIR). */
+static void break_spool_segment(const char *dir)
+{
+  char path[1024] = "";
+  DIR *d = opendir(dir);
+  struct dirent *de;
+  int found = 0;
+
+  assert(d != NULL);
+  while ((de = readdir(d)) != NULL) {
+    if (strncmp(de->d_name, "spool-", 6) != 0)
+      continue;
+    assert(snprintf(path, sizeof(path), "%s/%s", dir, de->d_name) < (int)sizeof(path));
+    found++;
+  }
+  assert(closedir(d) == 0);
+  assert(found == 1);
+  assert(unlink(path) == 0);
+  assert(mkdir(path, 0700) == 0);
+}
+
+/* A spool that cannot be read does not starve the RAM ring; its records stay spooled. */
+static void test_resend_unreadable_spool_sends_ring(void)
+{
+  char dir[512];
+  struct stats_spool *sp = open_test_spool(dir, sizeof(dir));
+  struct sf_ring_buffer w;
+  struct stats_buffer *conn = make_payload_buf("");
+  int processed = 0;
+
+  memset(&w, 0, sizeof(w));
+  assert(ring_buffer_insert(make_payload_buf("old0\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_spill(&w, sp, 0) == 0);
+  break_spool_segment(dir);
+  assert(ring_buffer_insert(make_payload_buf("new0\n"), &w, -1, 1) == 0);
+  assert(ring_buffer_insert(make_payload_buf("new1\n"), &w, -1, 1) == 0);
+
+  reset_hook();
+  ring_buffer_resend_limited(&w, sp, conn, -1, -1, &processed);
+  assert(strcmp(g_sent_log, "new0\nnew1\n|") == 0);
+  assert(processed == 2 && w.status == 0 && w.q_count == 0);
+  assert(spooled_count(sp) == 1);
+  free_payload_buf(conn);
+  close_test_spool(sp, dir);
+}
+
+/* A failed publish commits nothing and ends the call: the records stay spooled and the ring is
+ * not sent ahead of them. */
 static void test_resend_spool_failure_keeps_records(void)
 {
   char dir[512];
@@ -467,16 +517,17 @@ static void test_resend_spool_failure_keeps_records(void)
   memset(&w, 0, sizeof(w));
   assert(ring_buffer_insert(make_payload_buf("old0\n"), &w, -1, 1) == 0);
   assert(ring_buffer_spill(&w, sp, 0) == 0);
+  assert(ring_buffer_insert(make_payload_buf("new0\n"), &w, -1, 1) == 0);
   reset_hook();
   g_fail_after_n = 0;
   ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
-  assert(w.status != 0);
-  assert(spooled_count(sp) == 1);
+  assert(w.status != 0 && g_send_hook_calls == 1);
+  assert(spooled_count(sp) == 1 && w.q_count == 1);
 
   reset_hook();
   ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
-  assert(w.status == 0);
-  assert(strcmp(g_sent_log, "old0\n|") == 0);
+  assert(w.status == 0 && w.q_count == 0);
+  assert(strcmp(g_sent_log, "old0\n|new0\n|") == 0);
   assert(stats_spool_empty(sp));
   free_payload_buf(conn);
   close_test_spool(sp, dir);
@@ -544,7 +595,8 @@ int main(void)
   test_insert_overwrite_schema_head_keeps_order();
   test_insert_overwrite_victim_is_newest();
   test_spill_keeps_ram_window();
-  test_resend_ring_before_spool();
+  test_resend_spool_before_ring();
+  test_resend_unreadable_spool_sends_ring();
   test_resend_spool_failure_keeps_records();
   reset_hook();
   printf("test_ring_buffer passed\n");

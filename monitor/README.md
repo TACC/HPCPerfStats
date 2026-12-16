@@ -55,7 +55,7 @@ While the broker refuses sends, each sample past that window moves from RAM to t
 - Dump files `YYYY-MM-DD.sf` left by older builds are adopted at start and drained before any segment; each is deleted once fully sent.
 - A healthy broker keeps the spool empty and the daemon does no spool I/O.
 
-When the broker returns, each send tick sends the RAM window first (the newest samples, including any new `$` schema), then drains the spool oldest-first within the per-tick resend budget.
+When the broker returns, each send tick sends cached samples oldest first within the per-tick resend budget: the spool drains first, then the RAM window (including any new `$` schema).
 A clean shutdown appends the RAM ring to the spool and syncs it to disk.
 After a restart the daemon resumes at `spool.cursor`; a missing or corrupt cursor resends from the start of the oldest file (logged once).
 On `SIGHUP` the daemon reopens the spool only when the dump directory or the record cap changed; the files and the cursor are kept.

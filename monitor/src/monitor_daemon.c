@@ -213,8 +213,8 @@ static void monitor_daemon_spill_ram_window(struct sf_ring_buffer *w)
     (void)ring_buffer_spill(w, g_spool, monitor_daemon_ram_window());
 }
 
-/* Send the RAM ring, then the spool within the remaining budget; save the spool cursor once, and
- * trim the heap once when a backlog has drained. */
+/* Send the spool, then the RAM ring, within one budget (oldest first); save the spool cursor once,
+ * and trim the heap once when a backlog has drained. */
 static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer *w)
 {
   long started_us;

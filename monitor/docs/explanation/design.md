@@ -141,8 +141,10 @@ A healthy broker drains the ring every send tick, so the spool stays empty and t
   When a dropped segment held a `$` schema record, the newest one is sent before the next spooled sample, so the consumer never reads samples without a schema.
 - Dump files `YYYY-MM-DD.sf` written by older builds are adopted at start, drained first and deleted only once fully sent.
 
-Order after an outage: each send tick publishes the RAM window first, so the newest samples and any new `$` arrive at once, then drains the spool oldest-first within the per-tick resend budget.
-listend appends samples within a host stream in arrival order, as it does for any sample sent after a `$`.
+Order after an outage: each send tick publishes cached samples oldest first, draining the spool and then the RAM window within one per-tick resend budget; since spilling moves the oldest RAM entries to the spool tail, the broker receives every host stream in time order.
+A new `$` in the RAM window therefore goes out after the older spooled samples, so listend appends them to the segment of the schema they were written under and rotates `current` only when that `$` arrives.
+A spool that cannot be read is skipped for that tick (logged once) and the RAM window is still sent; a failed publish ends the tick.
+listend appends samples within a host stream in arrival order.
 
 Spool page cache is charged to the unit's cgroup, and `IOSchedulingClass=idle` can leave dirty pages unwritten during heavy job I/O.
 The spool therefore starts writeback of each record (`sync_file_range`), drops the previous tick's written range and every consumed range from the cache (`POSIX_FADV_DONTNEED`), and syncs only at shutdown.
