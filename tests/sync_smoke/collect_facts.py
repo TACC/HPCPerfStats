@@ -356,8 +356,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
   Returns:
     dict: ``archive_dir``, ``daily_archive_dir`` (str | None), ``config``
     section (``source``, ``seal_quiet_h``, ``keep_uncompressed_tar``), and
-    ``scratch_max_idle_h`` (float | None) and ``timezone`` (str | None),
-    which the sections that use them record.
+    ``scratch_max_idle_h`` (float | None), ``timezone`` and
+    ``host_name_ext`` (str | None), which the sections that use them record.
 
   Examples:
     >>> ns = argparse.Namespace(archive_dir="/a", daily_archive_dir="/d")
@@ -373,7 +373,11 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
     "seal_quiet_h": None,
     "keep_uncompressed_tar": None,
   }
-  extra: dict = {"scratch_max_idle_h": None, "timezone": None}
+  extra: dict = {
+    "scratch_max_idle_h": None,
+    "timezone": None,
+    "host_name_ext": None,
+  }
   try:
     from hpcperfstats.dbload.lib import conf_parser as cfg
   except Exception as exc:
@@ -387,6 +391,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
       ("keep_uncompressed_tar", "get_archive_keep_uncompressed_tar"),
       ("scratch_max_idle_h", "get_sync_archive_scratch_max_idle_hours"),
       ("timezone", "get_timezone"),
+      ("host_name_ext", "get_host_name_ext"),
     ):
       if key == "archive_dir" and archive:
         continue
@@ -397,7 +402,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
       except Exception as exc:
         # An INI without [DEFAULT] timezone (tests) leaves the day bounds on
         # the collector's local time; Django refuses to start without it.
-        if key != "timezone":
+        # Without host_name_ext the raw scan keeps every host directory.
+        if key not in ("timezone", "host_name_ext"):
           col.note("config", exc)
         continue
       if key == "archive_dir":
@@ -408,8 +414,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
         config[key] = float(value)
       elif key == "scratch_max_idle_h":
         extra[key] = float(value)
-      elif key == "timezone":
-        extra[key] = str(value or "") or None
+      elif key in ("timezone", "host_name_ext"):
+        extra[key] = str(value or "").strip() or None
       else:
         config[key] = bool(value)
   if archive:
@@ -605,7 +611,7 @@ def _identity_day(identity: str) -> str | None:
   path = str(identity or "").split("|", 1)[0]
   try:
     stamp = time.localtime(int(os.path.basename(path)))
-  except (TypeError, ValueError, OverflowError, OSError):
+  except TypeError, ValueError, OverflowError, OSError:
     return None
   return time.strftime("%Y-%m-%d", stamp)
 
@@ -1448,7 +1454,7 @@ def _day_bounds(days: list[str], tz_name: str | None) -> list[tuple]:
   if tz_name:
     try:
       zone = zoneinfo.ZoneInfo(tz_name)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+    except zoneinfo.ZoneInfoNotFoundError, ValueError:
       zone = None
   out = []
   for day in days:
@@ -1534,6 +1540,7 @@ def collect_sealed_day_raw(
   daily_dir: str | None,
   daily_archive: dict,
   tz_name: str | None,
+  host_ext: str | None = None,
 ) -> dict:
   """List closed raw named for a sealed day whose tar is gone.
 
@@ -1549,6 +1556,8 @@ def collect_sealed_day_raw(
     daily_dir (str | None): Daily archive directory.
     daily_archive (dict): The ``daily_archive`` section.
     tz_name (str | None): ``[DEFAULT] timezone``.
+    host_ext (str | None): ``[DEFAULT] host_name_ext``; when set, only host
+      directories ending in it are scanned, as discover and day close do.
 
   Returns:
     dict: ``timezone`` (the zone of the day bounds), ``zst_only_days``,
@@ -1568,7 +1577,9 @@ def collect_sealed_day_raw(
   open_days = set(daily_archive.get("days_open") or []) | set(
     daily_archive.get("dual_days") or []
   )
-  sealed = [d for d in daily_archive.get("zst_days") or [] if d not in open_days]
+  sealed = [
+    d for d in daily_archive.get("zst_days") or [] if d not in open_days
+  ]
   out: dict = {
     "timezone": tz_name,
     "zst_only_days": len(sealed),
@@ -1589,7 +1600,13 @@ def collect_sealed_day_raw(
   per_day: dict[str, dict] = {}
   uncovered = []
   with os.scandir(archive_dir) as top:
-    hosts = [e for e in top if not e.name.startswith(".") and e.is_dir()]
+    hosts = [
+      e
+      for e in top
+      if not e.name.startswith(".")
+      and (not host_ext or e.name.endswith(host_ext))
+      and e.is_dir()
+    ]
   for host in hosts:
     if time.monotonic() > deadline:
       out["budget_exhausted"] = "time"
@@ -2178,6 +2195,7 @@ def collect(argv: list[str] | None = None) -> dict:
       daily,
       daily_archive,
       paths["timezone"],
+      paths["host_name_ext"],
     ),
     "late_hold": col.guard("late_hold", collect_late_hold, archive),
     "statvfs": col.guard(

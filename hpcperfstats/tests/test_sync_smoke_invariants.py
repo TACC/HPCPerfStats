@@ -609,3 +609,19 @@ def test_pending_not_busy_ignores_queued_discover():
   store["pending"]["append"] = 2
   out = inv.check_pending_not_busy({"job_store": store}, ctx)
   assert out[0].severity == "warn" and "discover" not in out[0].message
+
+
+def test_tar_zst_dual_quiet_when_the_day_was_seal_waiting_last_tier():
+  """hpcperfstats04 2026-12-17: 12-04 and 12-12 warned at T2 though they
+  were in their seal quiet wait at T1 and became seal-quiet minutes before
+  T2; day close resealed and dropped both tars 4 min after T2. A day is
+  stuck only when it was dual, done and seal-quiet at both tiers."""
+  facts = _dual_facts(DUAL_02[:3])
+  prev = _dual_facts(DUAL_02[:3])
+  prev["seal_wait"]["waiting"] = dict.fromkeys(DUAL_02[:2], "quiet_wait")
+  out = inv.check_tar_zst_dual(facts, inv.InvariantContext(prev_facts=prev))
+  assert out[0].severity == "warn"
+  assert out[0].actual == DUAL_02[2:3]
+  prev["seal_wait"]["waiting"][DUAL_02[2]] = "append_pending"
+  out = inv.check_tar_zst_dual(facts, inv.InvariantContext(prev_facts=prev))
+  assert out[0].severity == "info"

@@ -393,7 +393,10 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
     prev, why = _section(ctx.prev_facts, "daily_archive")
     if prev is None:
       return [_finding(name, "skipped", f"previous tier {why}")]
-    before = set(prev.get("dual_days") or [])
+    # A day in its seal quiet wait at the previous tier may have turned
+    # quiet just before this one, with its reseal not yet run.
+    prev_waiting = _seal_waiting(ctx.prev_facts)[0] or {}
+    before = set(prev.get("dual_days") or []) - set(prev_waiting)
     stuck = [d for d in stuck if d in before]
   if stuck:
     return [

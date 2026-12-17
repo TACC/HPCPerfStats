@@ -405,3 +405,30 @@ def test_fresh_and_resumed_restore_of_one_day_fail_the_forbidden_check(
   facts = collect_tree(tmp_path, procs)
   findings = run("SYNC-FORBIDDEN-DUAL-ZSTD-RESTORE", make_ctx(facts=facts))
   assert {f.severity for f in findings} == {"fail"}
+
+
+def test_raw_outside_host_name_ext_is_not_listed(tmp_path):
+  """hpcperfstats02 2026-12-17: raw under localhost.localdomain/ (a 2022
+  node with no FQDN) failed SEALED-DAY-RAW at T1 and T2, but discover and
+  day close list only host dirs ending in [DEFAULT] host_name_ext, so the
+  pipeline never owns those files. The collector applies the same filter."""
+  from hpcperfstats.tests.test_sync_smoke_collect_facts import (
+    fake_proc,
+    run_collector,
+    write_ini,
+  )
+
+  healthy_tree(tmp_path)
+  sealed_day_tree(tmp_path)
+  _raw(tmp_path)
+  stray = touch(
+    tmp_path / "archive" / "localhost.localdomain" / str(SEALED_EPOCH)
+  )
+  ini = write_ini(tmp_path, tmp_path / "archive", tmp_path / "daily")
+  ini.write_text("[DEFAULT]\nhost_name_ext = .cluster\n" + ini.read_text())
+  facts = run_collector(
+    tmp_path, ini=ini, proc=fake_proc(tmp_path, [main_proc()])
+  )
+  paths = [r["path"] for r in facts["sealed_day_raw"]["uncovered"]]
+  assert paths == [str(tmp_path / "archive" / KEY)]
+  assert str(stray) not in paths
