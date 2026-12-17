@@ -39,6 +39,7 @@ Attributes:
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from collections import Counter
 from dataclasses import replace
@@ -1296,18 +1297,52 @@ def check_consume_stall(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", f"busy_idle_s consume={idle}, last_msg={age}")]
 
 
+def _waiting_seconds(
+  waiting: float | None, consumed: float | None
+) -> float | None:
+  """Return broker waiting as seconds of the line's own consume rate.
+
+  Args:
+    waiting (float | None): ``messages waiting`` on a 600 s line.
+    consumed (float | None): Messages consumed in that line's 600 s.
+
+  Returns:
+    float | None: 0 with nothing waiting, ``math.inf`` when messages wait
+    and none were consumed, None when either value is unknown.
+
+  Examples:
+    >>> _waiting_seconds(110, 4400)
+    15.0
+    >>> _waiting_seconds(5, 0)
+    inf
+  """
+  if waiting is None or consumed is None:
+    return None
+  if not waiting:
+    return 0.0
+  if not consumed:
+    return math.inf
+  return waiting * C.STATUS_INTERVAL_S / consumed
+
+
 def check_broker_backlog(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-BROKER-BACKLOG``: no backlog at the broker or archive queues.
 
   The backlog site showed 9-426 messages waiting and ``archive_q_depth``
-  up to 497 on consecutive 600 s lines; a healthy site shows 0.
+  up to 497 on consecutive 600 s lines. Waiting is judged in seconds of the
+  same line's consume rate: a busy healthy site shows short bursts (91-215
+  waiting while consuming about 4400 per 10 min on hpcperfstats01), a
+  backlog stays above ``WAITING_FAIL_CONSUME_S`` (20901 waiting after a
+  broker boot failure there).
 
   Args:
     ctx (ListendContext): Tier inputs.
 
   Returns:
-    list[Finding]: Fail when ``messages waiting`` > 0 or ``archive_q_depth``
-    > ``ARCHIVE_Q_DEPTH_FAIL`` on two 600 s lines in a row, or (T1/T2) the
+    list[Finding]: Fail when ``messages waiting`` exceeds
+    ``WAITING_FAIL_CONSUME_S`` of the line's consume rate (any waiting with
+    nothing consumed) or ``archive_q_depth`` > ``ARCHIVE_Q_DEPTH_FAIL`` on
+    two 600 s lines in a row, or (T1/T2) the
     ingest queue's ready count grew since the previous tier.
 
   Examples:
@@ -1342,9 +1377,19 @@ def check_broker_backlog(ctx: ListendContext) -> list[Finding]:
       )
     ]
   waiting = [num(group(r, "STATUS", "waiting")) for r in rows]
+  consumed = [num(group(r, "STATUS", "consumed")) for r in rows]
   depth = [num(r.tokens.get("archive_q_depth")) for r in rows]
+  waiting_s = [
+    _waiting_seconds(w, c) for w, c in zip(waiting, consumed, strict=True)
+  ]
   bad = []
-  if _two_in_a_row(waiting, 0):
+  ctx.margin(
+    cid,
+    "WAITING_FAIL_CONSUME_S",
+    max((s for s in waiting_s if s is not None and s < math.inf), default=None),
+    C.WAITING_FAIL_CONSUME_S,
+  )
+  if _two_in_a_row(waiting_s, C.WAITING_FAIL_CONSUME_S):
     bad.append(f"messages waiting max {max(w or 0 for w in waiting):g}")
   ctx.margin(
     cid,
@@ -1360,7 +1405,10 @@ def check_broker_backlog(ctx: ListendContext) -> list[Finding]:
         cid,
         "fail",
         "; ".join(bad) + " on consecutive 600 s lines",
-        expected=f"waiting 0, archive_q_depth <= {C.ARCHIVE_Q_DEPTH_FAIL}",
+        expected=(
+          f"waiting <= {C.WAITING_FAIL_CONSUME_S:g} s of consumption,"
+          f" archive_q_depth <= {C.ARCHIVE_Q_DEPTH_FAIL}"
+        ),
         actual={"waiting": waiting, "archive_q_depth": depth},
         evidence=rows,
       )

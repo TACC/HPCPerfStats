@@ -324,10 +324,36 @@ def test_dup_ratio_records_its_threshold_margin_without_regrading():
 
 
 def test_row_4_broker_backlog_and_archive_depth_fail():
-  """stampede3: waiting 9-426, archive_q_depth up to 497."""
-  lines = [status(600, waiting=9, depth=40), status(1200, waiting=426)]
+  """hpcperfstats01 2026-12-16 boot backlog (20901 and 19892 waiting while
+  consuming 4778 and 4229 per 10 min); stampede3 archive_q_depth to 497."""
+  lines = [
+    status(600, consumed=4778, waiting=20901),
+    status(1200, consumed=4229, waiting=19892),
+  ]
   assert sev(ctx(lines), K.check_broker_backlog) == "fail"
   lines = [status(600, depth=497), status(1200, depth=300)]
+  assert sev(ctx(lines), K.check_broker_backlog) == "fail"
+
+
+def test_broker_backlog_ignores_bursts_under_a_minute_of_consumption():
+  """hpcperfstats01 2026-12-17 T2: 91-215 waiting on consecutive lines
+  while consuming about 4400 per 10 min (under 30 s of throughput) failed
+  the old zero-tolerance check; all consumers were up."""
+  lines = [
+    status(600, consumed=4660, waiting=109),
+    status(1200, consumed=4627, waiting=90),
+    status(1800, consumed=4344, waiting=111),
+    status(2400, consumed=3303, waiting=215),
+  ]
+  assert sev(ctx(lines), K.check_broker_backlog) == "info"
+
+
+def test_broker_backlog_fails_when_nothing_is_consumed():
+  """A stopped consumer: any message waiting on two lines is a backlog."""
+  lines = [
+    status(600, consumed=0, waiting=5),
+    status(1200, consumed=0, waiting=8),
+  ]
   assert sev(ctx(lines), K.check_broker_backlog) == "fail"
 
 

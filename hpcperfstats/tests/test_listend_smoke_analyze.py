@@ -202,8 +202,13 @@ def test_partial_facts_tier_exits_1(tmp_path: Path):
 
 
 def test_calibration_fault_exits_2(tmp_path: Path):
-  """stampede3 backlog shape: waiting 9 and 426 on consecutive lines."""
-  lines = [*healthy(60), status(3610, waiting=9), status(3650, waiting=426)]
+  """stampede3 backlog shape: waiting 9 and 426 on consecutive lines with
+  archive_q_depth 420 and 497."""
+  lines = [
+    *healthy(60),
+    status(3610, waiting=9, depth=420),
+    status(3650, waiting=426, depth=497),
+  ]
   d = tier_dir(tmp_path, "t0", lines, 3700.0, FACTS)
   res = analyze(d)
   doc = report_of(res, d)

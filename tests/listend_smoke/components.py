@@ -42,6 +42,9 @@ Attributes:
   ARCHIVE_Q_DEPTH_FAIL (int): ``archive_q_depth`` on two 600 s lines in a
     row that fails (the backlog site showed up to 497 with up to 426
     messages waiting at the broker).
+  WAITING_FAIL_CONSUME_S (float): Broker ``messages waiting``, in seconds
+    of the same 600 s line's consume rate, that fails on two lines in a
+    row (any waiting fails when nothing was consumed).
   DUP_RATIO_FAIL (float): Duplicate skips or stale unarchived items per
     consumed message that fail (the capture's one dup site showed 1-36
     skips and 12-77 stale items against 1203-1595 messages a window, so
@@ -130,6 +133,7 @@ CONSUME_IDLE_FAIL_S = 300.0
 LAST_MSG_FAIL_S = 300.0
 ARCHIVE_IDLE_FAIL_S = 300.0
 ARCHIVE_Q_DEPTH_FAIL = 100
+WAITING_FAIL_CONSUME_S = 60.0
 DUP_RATIO_FAIL = 0.0005
 ROTATE_AGE_FAIL_S = 6 * 3600.0 + 3600.0
 RECENT_HOST_IDLE_FAIL_S = 600.0
