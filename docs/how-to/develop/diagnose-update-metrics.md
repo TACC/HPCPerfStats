@@ -137,6 +137,8 @@ The once-a-minute `metrics census` line prints them grouped (`queue=`, `readines
   Explicit-date runs keep the single blocking pass followed by the 600 s sleep.
 - `run_with_db_retry: abandoned task after pool reset, not exiting: server closed the connection unexpectedly` after a stall reset: the reset socket-shut the backend of a task it abandoned, and only that task ended.
   A real database outage logs `database unavailable, exiting` and exits with code 2.
+- Before those lines, a sliding stall logs `metrics sliding stall stack pending=<P> n=<N> threads=<NAMES> stack=<FRAMES>` once per distinct metrics-pool thread stack, innermost frame first: the frames name what the stalled threads were doing (for example a COPY result the thread stopped reading, while its backend waits in `ClientWrite`).
+  Format: [section 4.3 of the state machine](../../reference/update-metrics-state-machine.md#section-43-consumer-and-compute).
 - `boot_ready ... previous_exit=drain_killed`: the previous process got SIGTERM, recorded `stopping` within `SHUTDOWN_POLL_S`, and supervisord killed it before the drain finished; `crashed` means it died without a SIGTERM (for example the OOM killer).
 
 ### Stall reasons

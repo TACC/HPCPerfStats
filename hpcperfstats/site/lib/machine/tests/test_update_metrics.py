@@ -8453,6 +8453,134 @@ def test_backfill_lane_gets_turn_when_fresh_fills_prefetch(monkeypatch):
   assert stats["backfill_admitted_total"] == 2
 
 
+def _job_rows(*jids):
+  """``job_data`` rows for ``_FakeJobRows`` keyed by jid."""
+  return {jid: {"jid": jid, "nhosts": 1} for jid in jids}
+
+
+def _fail_jid(monkeypatch, jid, *, kind, lane, attempts=1, expired=True):
+  """Record ``attempts`` failures of ``jid``; optionally end its backoff."""
+  monkeypatch.setattr(update_metrics, "log_print", lambda *a, **k: None)
+  monkeypatch.setattr(
+    update_metrics, "persist_metrics_failed_final", lambda jid, err: True
+  )
+  for _ in range(attempts):
+    update_metrics._note_job_outcome(
+      {"jid": jid, "ok": False, "failure_kind": kind, "lane": lane}
+    )
+  if expired:
+    update_metrics._JOB_FAILURE_MEMORY[jid]["retry_at"] = time.monotonic() - 1
+
+
+@pytest.mark.machine_unit_mock
+def test_failed_backfill_jid_is_reoffered_when_backoff_ends(monkeypatch):
+  """hpcperfstats04 2026-12-16: 26 backfill jids failed in one sliding
+  stall and stayed ``failing:26`` for 17 h, because the lane cursor had
+  passed them and only a relisted candidate is retried. A failed backfill
+  jid whose backoff ended is offered to the lane again (once per backoff
+  step), and a finished outcome clears it from the failure memory."""
+  monkeypatch.setattr(update_metrics, "_JOB_FAILURE_MEMORY", {})
+  _patch_lane_env(
+    monkeypatch, slots=2, strict_ready={"b9"}, rows=_job_rows("b9")
+  )
+  _fail_jid(monkeypatch, "b9", kind="sliding_session_stall", lane="backfill")
+  stats = _lane_stats()
+  ready = _run_fill([_lane_state([])], stats)
+  assert _ready_queue_jids(ready) == ["b9"]
+  assert ready[0].lane == update_metrics.BACKFILL_LANE
+  assert stats["backfill_admitted_total"] == 1
+  # Offered once per backoff step: an immediate second fill does not list it.
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == []
+  update_metrics._note_job_outcome({"jid": "b9", "ok": True})
+  assert "b9" not in update_metrics._JOB_FAILURE_MEMORY
+
+
+@pytest.mark.machine_unit_mock
+def test_failed_backfill_jid_inside_backoff_is_not_reoffered(monkeypatch):
+  """A failed backfill jid still inside its backoff is not offered."""
+  monkeypatch.setattr(update_metrics, "_JOB_FAILURE_MEMORY", {})
+  _patch_lane_env(
+    monkeypatch, slots=2, strict_ready={"b9"}, rows=_job_rows("b9")
+  )
+  _fail_jid(
+    monkeypatch,
+    "b9",
+    kind="sliding_session_stall",
+    lane="backfill",
+    expired=False,
+  )
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == []
+
+
+@pytest.mark.machine_unit_mock
+def test_failed_backfill_retry_respects_lane_room(monkeypatch):
+  """Re-offers are bounded by the lane's slot room like listed refs."""
+  monkeypatch.setattr(update_metrics, "_JOB_FAILURE_MEMORY", {})
+  jids = ["r1", "r2", "r3"]
+  _patch_lane_env(
+    monkeypatch, slots=2, strict_ready=set(jids), rows=_job_rows(*jids)
+  )
+  # Pool of 2 with no fresh work: the lane's room is exactly 2.
+  monkeypatch.setattr(
+    update_metrics.cfg, "get_metrics_pool_processes", lambda: 2
+  )
+  for jid in jids:
+    _fail_jid(monkeypatch, jid, kind="worker_db_error", lane="backfill")
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == [
+    "r1",
+    "r2",
+  ]
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == [
+    "r3"
+  ]
+
+
+@pytest.mark.machine_unit_mock
+def test_failed_backfill_jid_past_last_step_follows_daily_rule(monkeypatch):
+  """At the last backoff step a backfill job whose metrics failed is closed
+  out (``persist_metrics_failed_final``) and never re-offered; a
+  prewarm-only failure keeps its metrics and is re-offered on the daily
+  step."""
+  monkeypatch.setattr(update_metrics, "_JOB_FAILURE_MEMORY", {})
+  _patch_lane_env(
+    monkeypatch,
+    slots=2,
+    strict_ready={"closed", "prewarm"},
+    rows=_job_rows("closed", "prewarm"),
+  )
+  steps = len(update_metrics.JOB_FAILURE_BACKOFF_S)
+  _fail_jid(
+    monkeypatch,
+    "closed",
+    kind="sliding_session_stall",
+    lane="backfill",
+    attempts=steps,
+  )
+  _fail_jid(
+    monkeypatch,
+    "prewarm",
+    kind="prewarm_failed",
+    lane="backfill",
+    attempts=steps,
+  )
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == [
+    "prewarm"
+  ]
+
+
+@pytest.mark.machine_unit_mock
+def test_failed_fresh_lane_jid_is_not_reoffered_by_the_lane(monkeypatch):
+  """Fresh-lane failures stay with the fresh days' relisting."""
+  monkeypatch.setattr(update_metrics, "_JOB_FAILURE_MEMORY", {})
+  _patch_lane_env(
+    monkeypatch, slots=2, strict_ready={"f1"}, rows=_job_rows("f1")
+  )
+  _fail_jid(monkeypatch, "f1", kind="worker_db_error", lane="fresh")
+  assert _ready_queue_jids(_run_fill([_lane_state([])], _lane_stats())) == []
+  fresh = _fresh_state(datetime(2026, 12, 16), [])
+  assert _ready_queue_jids(_run_fill([fresh], _lane_stats())) == []
+
+
 @pytest.mark.machine_unit_mock
 def test_in_window_bounds_sql_probes_each_host_via_index(monkeypatch):
   """hs04 2026-11-01: ``GROUP BY host`` MIN/MAX read ~1.4M index entries per

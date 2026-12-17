@@ -583,8 +583,10 @@ def _consumer_progress_total(stats: Any) -> int:
   )
 
 
-# jid -> {"attempts", "retry_at", "kind", "error"}; survives passes of the
-# long-running loop, reset on process restart.
+# jid -> {"attempts", "retry_at", "kind", "lane", "error"}, plus
+# "closed_out" (backfill failed_final persisted) and "reoffer_at" (next
+# backfill re-offer); survives passes of the long-running loop, reset on
+# process restart.
 _JOB_FAILURE_MEMORY: dict[Any, dict[str, Any]] = {}
 _JOB_FAILURE_MEMORY_LOCK = threading.Lock()
 _JOB_FAILURE_MEMORY_MAX = 100_000
@@ -656,6 +658,7 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
     step = min(entry["attempts"], len(JOB_FAILURE_BACKOFF_S)) - 1
     entry["retry_at"] = time.monotonic() + JOB_FAILURE_BACKOFF_S[step]
     entry["kind"] = kind
+    entry["lane"] = outcome.get("lane")
     entry["error"] = (
       f"{outcome.get('error_type')}: {outcome.get('error_message')}"
     )
@@ -701,6 +704,8 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
     if close_out:
       try:
         if persist_metrics_failed_final(jid, entry["error"]):
+          with _JOB_FAILURE_MEMORY_LOCK:
+            entry["closed_out"] = True
           with _BACKFILL_LOCK:
             _BACKFILL_FAILED_FINAL["count"] += 1
       except Exception as exc:
@@ -727,6 +732,44 @@ def _job_failure_backoff_active(jid: Any) -> bool:
   with _JOB_FAILURE_MEMORY_LOCK:
     entry = _JOB_FAILURE_MEMORY.get(jid)
     return entry is not None and entry["retry_at"] > time.monotonic()
+
+
+def _take_due_backfill_retries(limit: int) -> list[Any]:
+  """
+  Claim up to ``limit`` failed backfill jids whose backoff has ended.
+
+  The lane cursor may already have passed a failed jid, so it would wait
+  for the next lap or a restart; the lane offers these again instead.
+  A claimed jid is not claimed again for its current backoff step
+  (``reoffer_at``), whether or not readiness admits it. Closed-out jids
+  (``persist_metrics_failed_final`` done) are terminal and never claimed.
+
+  Args:
+    limit (int): Most jids to claim (the lane's free room).
+
+  Returns:
+    list[Any]: Claimed jids, oldest failure first.
+
+  Examples:
+    >>> _take_due_backfill_retries(0)
+    []
+  """
+  now = time.monotonic()
+  taken: list[Any] = []
+  with _JOB_FAILURE_MEMORY_LOCK:
+    for jid, entry in _JOB_FAILURE_MEMORY.items():
+      if len(taken) >= limit:
+        break
+      if (
+        entry.get("lane") != BACKFILL_LANE
+        or entry.get("closed_out")
+        or max(entry["retry_at"], entry.get("reoffer_at", 0.0)) > now
+      ):
+        continue
+      step = min(entry["attempts"], len(JOB_FAILURE_BACKOFF_S)) - 1
+      entry["reoffer_at"] = now + JOB_FAILURE_BACKOFF_S[step]
+      taken.append(jid)
+  return taken
 
 
 def _job_failure_census() -> dict[str, Any]:
@@ -5916,6 +5959,47 @@ def _tag_backfill_refs(chunk: Any) -> Any:
   return chunk
 
 
+def _due_backfill_retry_refs(limit: int) -> list[Any]:
+  """
+  Lane-tagged refs for failed backfill jids whose backoff ended.
+
+  Claims jids with ``_take_due_backfill_retries`` and reads their size
+  fields from ``job_data`` (one ``jid__in`` query), so admission costs
+  them like listed refs. A jid with no ``job_data`` row is dropped.
+
+  Args:
+    limit (int): Most refs to return (the lane's free room).
+
+  Returns:
+    list[Any]: Candidate refs with ``lane = "backfill"``.
+
+  Examples:
+    >>> _due_backfill_retry_refs(0)
+    []
+  """
+  jids = _take_due_backfill_retries(limit)
+  if not jids:
+    return []
+  rows = job_data.objects.filter(jid__in=jids).values(
+    "jid", "start_time", "end_time", "nhosts", "host_list"
+  )
+  return _tag_backfill_refs(
+    _chunk_rows_to_candidate_refs(
+      [
+        (
+          r["jid"],
+          r["end_time"],
+          r["start_time"],
+          False,
+          r["nhosts"],
+          r["host_list"],
+        )
+        for r in rows
+      ]
+    )
+  )
+
+
 def _iter_backfill_pks(
   before: Any,
   min_time: Any,
@@ -6829,14 +6913,25 @@ def _fill_ready_queue(
   # a busy or slow fresh window cannot starve it below its guaranteed floor.
   ordered.extend(lanes)
   for state in ordered:
-    if (
+    lane = state.get("lane") == BACKFILL_LANE
+    room = (
       _backfill_lane_room(stats, scheduler_shared_lock, ready_queue)
-      if state.get("lane") == BACKFILL_LANE
+      if lane
       else prefetch_chunks - len(ready_queue)
-    ) <= 0:
+    )
+    if room <= 0:
       continue
     try:
-      pk_chunk, is_new = _resume_or_next_pk_chunk(state)
+      # The cursor has usually passed a failed lane jid, so those whose
+      # backoff ended go before the next page.
+      pk_chunk = (
+        _due_backfill_retry_refs(room)
+        if lane and not state.get("pending_tail")
+        else None
+      )
+      is_new = False
+      if not pk_chunk:
+        pk_chunk, is_new = _resume_or_next_pk_chunk(state)
     except (OperationalError, DatabaseError) as exc:
       _handle_listing_query_db_error(
         state=state,

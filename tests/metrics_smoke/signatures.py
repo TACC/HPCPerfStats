@@ -291,6 +291,21 @@ SIGNATURES: tuple[Signature, ...] = (
     " METRICS-DB-UNAVAILABLE nor METRICS-ERRORS grades it",
   ),
   line(
+    "SLIDING-STALL-STACK",
+    "other",
+    "metrics sliding stall stack pending=",
+    f"{SM}#section-43-consumer-and-compute",
+    regex=r"metrics sliding stall stack pending=(?P<pending>\d+)"
+    r" n=(?P<n>\d+) threads=(?P<threads>\S+) stack=(?P<stack>.*)",
+    modules=("hpcperfstats/analysis/metrics/lib/metrics_sliding_session.py",),
+    example="metrics sliding stall stack pending=20 n=20"
+    " threads=metrics-pool_0,metrics-pool_1,... stack=socket.py:12:recv"
+    " < copy_fetch.py:80:run_copy_to_bytes",
+    note="diagnostic only: one line per distinct metrics-pool thread stack"
+    " when a sliding session stalls, before its refs fail with"
+    " sliding_session_stall; no check grades it",
+  ),
+  line(
     "PREWARM-KILLED",
     "error",
     "prewarm worker exceeded ",

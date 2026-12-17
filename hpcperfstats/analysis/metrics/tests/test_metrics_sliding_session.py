@@ -851,3 +851,107 @@ def test_cost_model_learns_denser_grids_but_never_drops_below_floor():
   # Unknown grid size (0) teaches rows only.
   model.observe(_ref("rows", 100, **timed), 1, 0)
   assert model.grid_bytes_per_host_minute() == 5 * floor
+
+
+def _stuck_in_compute(release):
+  """Stand-in for a metrics task blocked reading its result stream."""
+  release.wait(30)
+  return {"jid": "never", "ok": True}
+
+
+@pytest.mark.machine_unit_mock
+def test_sliding_stall_logs_pool_thread_stacks_once_folded(monkeypatch):
+  """hpcperfstats04 2026-12-16: 20 metrics-pool threads stopped reading
+  their COPY results for 15 min and the stall handler abandoned them with
+  no record of what they were doing. A sliding stall now logs each distinct
+  stack of the pool's threads once (identical stacks folded into n=), before
+  the stalled refs are soft-failed; threads outside the pool are left out."""
+  from concurrent.futures import ThreadPoolExecutor
+
+  lines = []
+  monkeypatch.setattr(mss, "log_print", lambda msg, **_k: lines.append(msg))
+  release = threading.Event()
+  executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mpool")
+
+  class _Pool:
+    thread_role = "mpool"
+
+    def apply_async(self, fn, args):
+      del fn, args
+      future = executor.submit(_stuck_in_compute, release)
+      return SimpleNamespace(
+        ready=future.done, get=lambda timeout=None: future.result(timeout)
+      )
+
+  try:
+    rows = mss.run_metrics_sliding_session(
+      primary_refs=[
+        SimpleNamespace(jid=j, estimated_sample_count=1) for j in ("a", "b")
+      ],
+      metrics_obj=object(),
+      shared_pool=_Pool(),
+      unwrap_fn=lambda a: a,
+      persist_fn=lambda p: p,
+      prewarm_worker_fn=None,
+      inline_prewarm_fn=None,
+      prewarm_mode="inline",
+      max_inflight=2,
+      poll_timeout_s=0.05,
+      stall_timeout_s=0.3,
+      supplement_enabled=False,
+      empty_supplement_sleep_s=0.0,
+    )
+  finally:
+    release.set()
+    executor.shutdown(wait=True)
+  assert [r["base_outcome"]["status"] for r in rows] == [
+    "sliding_session_stall"
+  ] * 2
+  stack_lines = [m for m in lines if "metrics sliding stall stack " in m]
+  assert len(stack_lines) == 1, lines
+  (line,) = stack_lines
+  assert " pending=2 n=2 " in line
+  assert "mpool_0" in line and "mpool_1" in line
+  assert "_stuck_in_compute" in line
+  assert "MainThread" not in line
+
+
+@pytest.mark.machine_unit_mock
+def test_sliding_stall_stack_sample_failure_is_one_warning(monkeypatch):
+  """A failing stack sample logs one WARNING and never changes the stall
+  outcome."""
+  lines = []
+  monkeypatch.setattr(mss, "log_print", lambda msg, **_k: lines.append(msg))
+
+  def _boom():
+    raise RuntimeError("frames unavailable")
+
+  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+
+  class _Pool:
+    thread_role = "metrics-pool"
+
+    def apply_async(self, fn, args):
+      del fn, args
+      return _SlowAsync()
+
+  rows = mss.run_metrics_sliding_session(
+    primary_refs=[SimpleNamespace(jid="a", estimated_sample_count=1)],
+    metrics_obj=object(),
+    shared_pool=_Pool(),
+    unwrap_fn=lambda a: a,
+    persist_fn=lambda p: p,
+    prewarm_worker_fn=None,
+    inline_prewarm_fn=None,
+    prewarm_mode="inline",
+    max_inflight=1,
+    poll_timeout_s=0.0,
+    stall_timeout_s=0.05,
+    supplement_enabled=False,
+    empty_supplement_sleep_s=0.0,
+  )
+  assert rows[0]["base_outcome"]["status"] == "sliding_session_stall"
+  assert lines == [
+    "WARNING metrics sliding stall stack failed:"
+    " RuntimeError: frames unavailable"
+  ]
