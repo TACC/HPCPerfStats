@@ -844,8 +844,17 @@ def _emit_progress_report_if_due(
   depth_now["ingest_catchup"] = int(
     (band.get("ingest_catchup") or {}).get("queued", 0) or 0,
   )
+  # Parked append claims keep their lease under the live append-coordinator
+  # (late hold, space freeze, seal in progress), so they are not orphans.
+  parked = {
+    jq.JOB_KIND_APPEND: int(_MEM_TELEM_RUNTIME.get("append_parked_n") or 0)
+  }
   inflight_map = {
-    kind: int((census.get(kind) or {}).get("inflight", 0) or 0)
+    kind: max(
+      0,
+      int((census.get(kind) or {}).get("inflight", 0) or 0)
+      - parked.get(kind, 0),
+    )
     for kind in jq.JOB_KINDS_ALL
   }
   oldest_day, oldest_age_s = progress.resolve_oldest_queued_day(client)

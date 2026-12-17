@@ -9095,3 +9095,50 @@ def test_process_exits_after_drain_with_live_restore(tmp_path):
   assert done.returncode == 0, done.stderr[-2000:]
   assert done.stdout.strip().splitlines()[-1] == "SubprocessStopped"
   assert _pids_gone(pidfile)
+
+
+def _status_line_with(monkeypatch, *, append_inflight, parked):
+  """Return the forced status line for an append census and parked count."""
+  import threading
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_job_store as jq,
+    sync_timedb_progress_report as progress,
+    sync_timedb_queue_orchestrator as qo,
+  )
+
+  census = {jq.JOB_KIND_APPEND: {"inflight": append_inflight, "queued": 0}}
+  monkeypatch.setattr(jq, "queue_census", lambda client: census)
+  monkeypatch.setattr(qo, "_status_band_ratios", lambda client: {})
+  monkeypatch.setattr(qo, "_status_extra_meters", dict)
+  monkeypatch.setattr(
+    progress, "resolve_oldest_queued_day", lambda client: (None, None)
+  )
+  monkeypatch.setitem(qo._MEM_TELEM_RUNTIME, "append_parked_n", parked)
+  lines: list[str] = []
+  qo._emit_progress_report_if_due(
+    None,
+    busy_flags={jq.JOB_KIND_APPEND: False},
+    busy_lock=threading.Lock(),
+    log_fn=lambda msg, **k: lines.append(msg),
+    force=True,
+  )
+  return next(ln for ln in lines if "queue_orchestrator status" in ln)
+
+
+def test_parked_append_claims_are_not_orphan_inflight(monkeypatch):
+  """hpcperfstats01-04 2026-12-17: claims the append coordinator holds
+  parked (late hold, space freeze) keep their lease while no batch runs;
+  the status line called all of them orphans (orphan_inflight=append:N with
+  census parked=N) and SYNC-STALL-ORPHAN-INFLIGHT failed on every site."""
+  line = _status_line_with(monkeypatch, append_inflight=41, parked=41)
+  assert "orphan_inflight" not in line
+
+
+def test_leases_beyond_the_parked_claims_stay_orphan_inflight(monkeypatch):
+  """Append leases the coordinator does not hold parked are still reported,
+  and a parked count read ahead of the store census never goes negative."""
+  line = _status_line_with(monkeypatch, append_inflight=45, parked=41)
+  assert "orphan_inflight=append:4" in line
+  line = _status_line_with(monkeypatch, append_inflight=40, parked=41)
+  assert "orphan_inflight" not in line

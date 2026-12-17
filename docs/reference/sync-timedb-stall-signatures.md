@@ -133,7 +133,7 @@ Day-close identities are full daily tar paths, and `day_close=4/61` on a census 
 
 `queue_orchestrator status` prints every `PROGRESS_REPORT_INTERVAL_S`.
 It always prints `ingest_hot=` and `ingest_catchup=` as `<INFLIGHT>/<QUEUED>`, even idle (`ingest_hot=0/0`, `ingest_catchup=0/0`).
-It also prints `orphan_inflight=` (store inflight of a kind that is not busy), `<KIND>_q_delta=`, `oldest_day=` and `oldest_age_s=`; the per-kind `<KIND>=<INFLIGHT>/<QUEUED>` ratios, `busy=` and `fill_block=` are on the census line only.
+It also prints `orphan_inflight=` (store inflight of a kind that is not busy, less the append claims the append-coordinator holds parked, the census `parked=`), `<KIND>_q_delta=`, `oldest_day=` and `oldest_age_s=`; the per-kind `<KIND>=<INFLIGHT>/<QUEUED>` ratios, `busy=` and `fill_block=` are on the census line only.
 Its daily archive backlog tokens come from one name-only listing of `<DAILY_DIR>` and print even when 0 (absent means the directory could not be listed):
 
 | Token              | Counts                                                                            |
