@@ -6,7 +6,7 @@
 # Flow (minimize downtime — build while old containers keep running):
 #   1. Preserve live STATIC_ROOT/frontend into the build context (web still up)
 #   2. Build --target hpcperfstats-pipeline-refresh (stack still up on old image)
-#   3. Stop pipeline + web; down proxy
+#   3. Stop pipeline (then save its log and last-exit records) + web; down proxy
 #   4. Remove web + pipeline (+ proxy) containers
 #   5. docker compose up -d web proxy pipeline  (new image)
 #   6. Deploy smoke T0 (root, unless --no-tests): tests/run_deploy_smoke.sh
@@ -58,6 +58,14 @@ It restarts web and pipeline, which write to db: during a PostgreSQL 18 migratio
 a run after the relational copy makes scripts/pg18_write_primary_marker.sh refuse
 the cutover until the copy is redone.
 Leaves pipeline cgroup memory.high at the default (max).
+
+After the pipeline stop and before its container is removed, the old pipeline's
+evidence is saved read-only in test_runs/previous_pipeline_capture/:
+pipeline_previous.log (podman logs --timestamps --since PREVIOUS_PIPELINE_LOG_SINCE)
+and previous_last_exit/<daemon>.json (podman cp of each daemon's
+.<daemon>_last_exit.json; archive_dir is read from the pipeline before
+supervisorctl shutdown). A failure only warns. The deploy smoke moves both
+into test_runs/deploy_smoke/<deploy_id>/ before T0.
 
 IMPORTANT: This does NOT ship SPA/OpenAPI/Orval fixes. After frontend changes run:
   ./scripts/rebuild_frontend.sh
@@ -266,9 +274,12 @@ build_pipeline_image() {
 stop_and_remove_web_pipeline() {
   echo "Leaving db / valkey / rabbitmq running. Not rebuilding proxy image."
   echo "Shutting down pipeline supervisord ..."
+  previous_pipeline_resolve_archive_dir
   pipeline_supervisor_shutdown
   echo "Stopping pipeline (grace ${PIPELINE_STOP_TIMEOUT}s) ..."
   run_cmd "${PODMAN_COMPOSE[@]}" stop -t "${PIPELINE_STOP_TIMEOUT}" pipeline || true
+  echo "Saving the previous pipeline log and last-exit records ..."
+  previous_pipeline_capture
   echo "Stopping web (grace ${WEB_STOP_TIMEOUT}s) ..."
   run_cmd "${PODMAN_COMPOSE[@]}" stop -t "${WEB_STOP_TIMEOUT}" web || true
 
@@ -308,10 +319,16 @@ DEPLOY_SMOKE_ID=""
 DEPLOY_SMOKE_FOLLOW_PID=""
 DEPLOY_SMOKE_INTERRUPTED=0
 DEPLOY_SMOKE_ARGV=()
-# The replaced pipeline's log and last-exit records, staged by a rebuild that
-# captures them (PREVIOUS_PIPELINE_CAPTURED=1) for the new deploy dir.
+# Evidence of how the replaced pipeline ended: saved after its stop and before
+# its container is removed (removal deletes its log; the new daemons overwrite
+# the last-exit records at boot), staged here and moved into the new deploy dir
+# before T0. PREVIOUS_PIPELINE_CAPTURED marks a stage this run wrote.
 PREVIOUS_PIPELINE_STAGE="${REPO_ROOT}/test_runs/previous_pipeline_capture"
 PREVIOUS_PIPELINE_CAPTURED=0
+PREVIOUS_PIPELINE_LOG_SINCE=30m
+PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S=300
+PREVIOUS_PIPELINE_DAEMONS=(sync_timedb listend update_metrics)
+PREVIOUS_PIPELINE_ARCHIVE_DIR=
 
 # Decide once, before the build, whether the deploy smoke runs (state run,
 # dry-run or off). A missing precondition prints its one WARN here.
@@ -382,6 +399,60 @@ deploy_smoke_stop_follow() {
 deploy_smoke_print_status_hint() {
   echo "Deploy smoke results (root): tests/run_deploy_smoke.sh --status --deploy-id ${DEPLOY_SMOKE_ID}"
   echo "Suite summary: ${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}/suite.md"
+}
+
+# While the old pipeline still runs: its archive_dir from the baked INI, where
+# the daemons keep .<daemon>_last_exit.json (empty when the exec fails).
+previous_pipeline_resolve_archive_dir() {
+  local name="${HPCPERFSTATS_COMPOSE_PROJECT}_pipeline_1"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman exec ${name} python3 -c <conf_parser.get_archive_dir_path()>"
+    return 0
+  fi
+  PREVIOUS_PIPELINE_ARCHIVE_DIR="$(timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" \
+    "${PODMAN[@]}" exec "${name}" python3 -c \
+    'from hpcperfstats.dbload.lib.conf_parser import get_archive_dir_path as g; print(g())' \
+    2>/dev/null)" || PREVIOUS_PIPELINE_ARCHIVE_DIR=
+}
+
+# After the old pipeline stopped, before its container is removed: read-only
+# copies of its last PREVIOUS_PIPELINE_LOG_SINCE of log (timestamped) and the
+# daemons' last-exit records into PREVIOUS_PIPELINE_STAGE (replacing an earlier
+# one). Evidence only: every failure is a WARN and the rebuild continues.
+previous_pipeline_capture() {
+  local name="${HPCPERFSTATS_COMPOSE_PROJECT}_pipeline_1" stage="${PREVIOUS_PIPELINE_STAGE}" daemon
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman logs --timestamps --since ${PREVIOUS_PIPELINE_LOG_SINCE} ${name} > ${stage}/pipeline_previous.log"
+    echo "[dry-run] (not executed) podman cp ${name}:<archive_dir>/.<daemon>_last_exit.json ${stage}/previous_last_exit/<daemon>.json (${PREVIOUS_PIPELINE_DAEMONS[*]})"
+    return 0
+  fi
+  rm -rf -- "${stage}"
+  PREVIOUS_PIPELINE_CAPTURED=1
+  if ! "${PODMAN[@]}" container exists "${name}" 2>/dev/null; then
+    echo "${0##*/}: no ${name} container; no previous pipeline evidence to save"
+    return 0
+  fi
+  if ! mkdir -p -- "${stage}" || ! chmod 700 -- "${stage}" \
+    || ! mkdir -- "${stage}/previous_last_exit"; then
+    echo "WARN: cannot create ${stage}; previous pipeline evidence not saved" >&2
+    return 0
+  fi
+  if ! timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" logs --timestamps \
+    --since "${PREVIOUS_PIPELINE_LOG_SINCE}" "${name}" >"${stage}/pipeline_previous.log" 2>&1; then
+    echo "WARN: podman logs ${name} failed; ${stage}/pipeline_previous.log not saved" >&2
+    rm -f -- "${stage}/pipeline_previous.log"
+  fi
+  if [[ -z "${PREVIOUS_PIPELINE_ARCHIVE_DIR}" ]]; then
+    echo "WARN: archive_dir of ${name} unknown; last-exit records not saved" >&2
+  else
+    for daemon in "${PREVIOUS_PIPELINE_DAEMONS[@]}"; do
+      timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" cp \
+        "${name}:${PREVIOUS_PIPELINE_ARCHIVE_DIR}/.${daemon}_last_exit.json" \
+        "${stage}/previous_last_exit/${daemon}.json" >/dev/null 2>&1 \
+        || echo "WARN: podman cp of ${name} .${daemon}_last_exit.json failed; not saved" >&2
+    done
+  fi
+  echo "${0##*/}: previous pipeline evidence in ${stage} (a part not saved is warned above)"
 }
 
 # Before T0: move this run's PREVIOUS_PIPELINE_STAGE into the new deploy dir

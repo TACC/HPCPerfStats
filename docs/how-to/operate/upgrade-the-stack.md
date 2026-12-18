@@ -121,8 +121,8 @@ Each deploy writes `test_runs/deploy_smoke/<DEPLOY_ID>/` (mode 0700); the suite 
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `suite.json`, `suite.md`                     | Suite state and summary per tier; `--status` prints `suite.md` with overdue tiers marked                                      |
 | `pipeline_t<N>.log`                          | The pipeline log captured once per tier and handed to the `sync_timedb`, listend and `update_metrics` parts                   |
-| `pipeline_previous.log`                      | `./scripts/rebuild_full_site.sh` only: the last 30 minutes of the replaced pipeline's log, with timestamps, up to its stop    |
-| `previous_last_exit/<DAEMON>.json`           | `./scripts/rebuild_full_site.sh` only: the replaced `sync_timedb`, listend and `update_metrics` last-exit records             |
+| `pipeline_previous.log`                      | The last 30 minutes of the replaced pipeline's log, with timestamps, up to its stop                                           |
+| `previous_last_exit/<DAEMON>.json`           | The replaced `sync_timedb`, listend and `update_metrics` last-exit records                                                    |
 | `site_t<N>/`                                 | `report.json`, `report.md` and the `logs/` excerpts copied from the site smoke run                                            |
 | `sync_t<N>/`                                 | `pipeline.log`, `facts.json`, `log_capture_end`, `summary.json`, `report.json`, `report.md`, and `logs/` excerpts per finding |
 | `listend_t<N>/`                              | The same files for listend, plus the broker queue table `rabbitmq_queues.txt`                                                 |
@@ -130,10 +130,10 @@ Each deploy writes `test_runs/deploy_smoke/<DEPLOY_ID>/` (mode 0700); the suite 
 | `digest.md`, `digest.log`, `digest_host.txt` | The operator digest, the output of its automatic render, and the host facts it read                                           |
 | `SUPERSEDED`                                 | Present when a newer deploy replaced this one; it closes the open tiers                                                       |
 
-`./scripts/rebuild_full_site.sh` saves the replaced pipeline's evidence after `stop pipeline`, before `down` removes the container (and its log) and before the new daemons overwrite their last-exit records at boot.
+`./scripts/rebuild_full_site.sh` and `./scripts/rebuild_pipeline.sh` save the replaced pipeline's evidence after the pipeline stop, before the container is removed (`down`, or the `rm` before `up -d web proxy pipeline`; removal deletes its log) and before the new daemons overwrite their last-exit records at boot.
 It reads `archive_dir` from the running pipeline before `supervisorctl shutdown`, then runs `podman logs --timestamps --since 30m` and a `podman cp` of each `.<DAEMON>_last_exit.json` from the stopped container, each under `timeout`.
 It stages them in `test_runs/previous_pipeline_capture/` and moves them into the deploy directory before T0 starts.
-Without the deploy smoke (`--no-tests`, not root, no deploy id) they stay in `test_runs/previous_pipeline_capture/` until the next full rebuild replaces them.
+Without the deploy smoke (`--no-tests`, not root, no deploy id) they stay in `test_runs/previous_pipeline_capture/` until the next rebuild replaces them.
 A failed capture prints a `WARN` line and the rebuild continues.
 
 `<DAEMON>`: `sync_timedb`, `listend` or `update_metrics`.

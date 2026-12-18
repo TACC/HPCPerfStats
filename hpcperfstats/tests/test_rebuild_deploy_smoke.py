@@ -78,12 +78,27 @@ echo "podman $*" >>"$FAKE_LOG"
 case $1 in
   inspect) echo false ;;
   cp)
+    src=${*: -2:1}
     dst=${*: -1}
+    case $src in
+      *_last_exit.json)
+        [ -z "${FAKE_CP_FAIL:-}" ] || exit 125
+        echo "{\"src\": \"${src#*:}\"}" >"$dst"
+        exit 0 ;;
+    esac
     case $dst in
       *:*) ;;
       *) tar -C "$STUB_FRONTEND" -cf "$dst" . ;;
     esac ;;
-  container) exit 1 ;;
+  container)
+    [ "$*" = "container exists hpcperfstats_pipeline_1" ] || exit 1 ;;
+  exec)
+    case "$*" in
+      *get_archive_dir_path*) echo /hpcperfstats/archive ;;
+    esac ;;
+  logs)
+    [ -z "${FAKE_LOGS_FAIL:-}" ] || exit 125
+    echo "2026-12-16T20:00:00Z update_metrics exit reason=db_unavailable" ;;
 esac
 exit 0
 """
@@ -556,37 +571,116 @@ def test_rebuild_full_site_failed_up_verify_runs_no_t0(tmp_path: Path) -> None:
   assert not any(line.startswith(("systemd-run", "journalctl")) for line in log)
 
 
-def test_rebuild_full_site_moves_previous_pipeline_evidence_into_deploy_dir(
-  tmp_path: Path,
+DAEMONS = ("sync_timedb", "listend", "update_metrics")
+STAGE = Path("test_runs") / "previous_pipeline_capture"
+
+
+def test_rebuild_moves_previous_pipeline_evidence_into_deploy_dir(
+  rebuild: Rebuild,
 ) -> None:
   """The saved old-pipeline log and last-exit records land in the deploy dir
   before T0 starts, so the digest lists them (hpcperfstats01 2026-12-16)."""
-  rb = _full_site_checkout(tmp_path)
-  rc, out, log = rb.run()
+  rc, out, log = rebuild.run()
   assert rc == 0, out
-  deploy = rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
-  assert (deploy / "pipeline_previous.log").is_file()
-  for daemon in ("sync_timedb", "listend", "update_metrics"):
-    assert (deploy / "previous_last_exit" / f"{daemon}.json").is_file()
+  deploy = rebuild.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
+  assert "db_unavailable" in (deploy / "pipeline_previous.log").read_text()
+  for daemon in DAEMONS:
+    record = json.loads(
+      (deploy / "previous_last_exit" / f"{daemon}.json").read_text()
+    )
+    assert record == {"src": f"/hpcperfstats/archive/.{daemon}_last_exit.json"}
   assert oct(deploy.stat().st_mode & 0o777) == "0o700"
-  assert not (rb.root / "test_runs" / "previous_pipeline_capture").exists()
+  assert not (rebuild.root / STAGE).exists()
   assert _first(log, "podman logs --timestamps") < _first(log, "systemd-run ")
+  assert f"{rebuild.script.name}: previous pipeline evidence in " in out
+  assert "WARN: podman" not in out and "WARN: archive_dir" not in out, out
 
 
-def test_rebuild_pipeline_never_adopts_a_stale_previous_pipeline_stage(
+def test_rebuild_pipeline_saves_evidence_after_stop_before_recreate(
   tmp_path: Path,
 ) -> None:
-  """rebuild_pipeline.sh captures nothing, so a stage left by an earlier
-  full rebuild (smoke off) is not filed under this deploy."""
+  """archive_dir is read before supervisorctl shutdown; logs and cp run on
+  the stopped pipeline, before its container is removed and recreated."""
   rb = _pipeline_checkout(tmp_path)
-  stage = rb.root / "test_runs" / "previous_pipeline_capture"
-  stage.mkdir(parents=True)
-  (stage / "pipeline_previous.log").write_text("older deploy\n")
-  rc, out, _ = rb.run()
+  rc, out, log = rb.run()
   assert rc == 0, out
-  assert (stage / "pipeline_previous.log").is_file()
+  name = "hpcperfstats_pipeline_1"
+  shutdown = _first(
+    log, f"podman inspect --format {{{{.State.Running}}}} {name}"
+  )
+  assert _first(log, "get_archive_dir_path") < shutdown
+  stop = _first(log, " stop -t 480 pipeline")
+  logs = _first(log, f"podman logs --timestamps --since 30m {name}")
+  copies = [
+    _first(log, f"podman cp {name}:/hpcperfstats/archive/.{d}_last_exit.json")
+    for d in DAEMONS
+  ]
+  remove = _first(log, f"podman rm -f --depend {name}")
+  assert stop < logs < min(copies) and max(copies) < remove
+  assert remove < _last(log, "up -d web proxy pipeline")
+
+
+@pytest.mark.parametrize("script", ["pipeline", "full"])
+def test_rebuild_failed_previous_pipeline_capture_only_warns(
+  tmp_path: Path, script: str
+) -> None:
+  rb = (_pipeline_checkout if script == "pipeline" else _full_site_checkout)(
+    tmp_path
+  )
+  rc, out, log = rb.run(FAKE_LOGS_FAIL="1", FAKE_CP_FAIL="1")
+  assert rc == 0, out
+  assert "WARN: podman logs hpcperfstats_pipeline_1 failed" in out
+  assert (
+    "WARN: podman cp of hpcperfstats_pipeline_1 .listend_last_exit.json" in out
+  )
+  run = _first(log, "systemd-run ")
+  assert _last(log, "up -d") < run
   deploy = rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
   assert not (deploy / "pipeline_previous.log").exists()
+  assert not any((deploy / "previous_last_exit").iterdir())
+
+
+def test_rebuild_replaces_a_stale_previous_pipeline_stage(
+  rebuild: Rebuild,
+) -> None:
+  """A stage an earlier run left behind is replaced by this run's capture,
+  never filed under this deploy."""
+  stage = rebuild.root / STAGE
+  (stage / "previous_last_exit").mkdir(parents=True)
+  (stage / "pipeline_previous.log").write_text("older deploy\n")
+  (stage / "previous_last_exit" / "stale.json").write_text("{}")
+  rc, out, _ = rebuild.run()
+  assert rc == 0, out
+  deploy = rebuild.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
+  assert "older deploy" not in (deploy / "pipeline_previous.log").read_text()
+  assert not (deploy / "previous_last_exit" / "stale.json").exists()
+
+
+def test_adopt_skips_a_stage_this_run_did_not_write(tmp_path: Path) -> None:
+  """The shared deploy smoke block files a stage under the deploy only when
+  this run captured it (PREVIOUS_PIPELINE_CAPTURED=1)."""
+  script = (REPO / "scripts" / "rebuild_pipeline.sh").read_text()
+  start = script.index("deploy_smoke_adopt_previous_pipeline() {")
+  fn = script[start : script.index("\n}\n", start) + 3]
+  stage = tmp_path / "test_runs" / "previous_pipeline_capture"
+  stage.mkdir(parents=True)
+  (stage / "pipeline_previous.log").write_text("older deploy\n")
+  deploy = tmp_path / "test_runs" / "deploy_smoke" / DEPLOY_ID
+  for captured in ("0", "1"):
+    prog = (
+      f"REPO_ROOT={tmp_path}\nDEPLOY_SMOKE_ID={DEPLOY_ID}\n"
+      f"PREVIOUS_PIPELINE_STAGE={stage}\n"
+      f"PREVIOUS_PIPELINE_CAPTURED={captured}\n"
+      + fn
+      + "deploy_smoke_adopt_previous_pipeline\n"
+    )
+    proc = subprocess.run(
+      ["bash", "-c", prog], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
+    moved = (deploy / "pipeline_previous.log").exists()
+    assert moved == (captured == "1"), captured
+  assert not stage.exists()
 
 
 def test_rebuild_full_site_without_deploy_id_keeps_previous_pipeline_stage(
@@ -595,32 +689,29 @@ def test_rebuild_full_site_without_deploy_id_keeps_previous_pipeline_stage(
   rb = _full_site_checkout(tmp_path)
   rc, out, _ = rb.run(STUB_NO_PIPELINE="1")
   assert rc == 0, out
-  stage = rb.root / "test_runs" / "previous_pipeline_capture"
+  stage = rb.root / STAGE
   assert (stage / "pipeline_previous.log").is_file()
   assert not (rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID).exists()
 
 
-def test_rebuild_full_site_previous_pipeline_evidence_stays_without_smoke(
-  tmp_path: Path,
+def test_rebuild_previous_pipeline_evidence_stays_without_smoke(
+  rebuild: Rebuild,
 ) -> None:
-  rb = _full_site_checkout(tmp_path)
-  rc, out, _ = rb.run("--no-tests")
+  rc, out, _ = rebuild.run("--no-tests")
   assert rc == 0, out
-  stage = rb.root / "test_runs" / "previous_pipeline_capture"
-  assert (stage / "pipeline_previous.log").is_file()
-  assert not (rb.root / "test_runs" / "deploy_smoke").exists()
+  assert (rebuild.root / STAGE / "pipeline_previous.log").is_file()
+  assert not (rebuild.root / "test_runs" / "deploy_smoke").exists()
 
 
-def test_rebuild_full_site_dry_run_prints_previous_pipeline_capture(
-  tmp_path: Path,
+def test_rebuild_dry_run_prints_previous_pipeline_capture(
+  rebuild: Rebuild,
 ) -> None:
-  rb = _full_site_checkout(tmp_path)
-  rc, out, log = rb.run("--dry-run")
+  rc, out, log = rebuild.run("--dry-run")
   assert rc == 0, out
   assert "[dry-run] (not executed) podman logs --timestamps --since 30m" in out
   assert "[dry-run] (not executed) podman cp hpcperfstats_pipeline_1:" in out
-  assert not any(" logs " in line or " cp " in line for line in log)
-  assert not (rb.root / "test_runs").exists()
+  assert not any(" logs " in line or "_last_exit" in line for line in log)
+  assert not (rebuild.root / STAGE).exists()
 
 
 def test_rebuild_deploy_smoke_help_lists_no_tests(rebuild: Rebuild) -> None:

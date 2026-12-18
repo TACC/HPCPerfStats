@@ -228,7 +228,7 @@ The digest holds, in order:
 4. `Findings`: every fail, warn and skipped finding of every part, worst first, grouped by part and id across tiers, with its message, actual and expected values, components, `doc:` section and a log excerpt; info findings only as counts, except threshold margins within 20 % of their limit.
 5. `Coverage`, then `Trends` (T0 -> T1 -> T2 of each part).
 6. `Containers now`: state, start time and restart count of the stack containers.
-7. `Send Claude next`: the report and excerpt paths, the replaced pipeline's `pipeline_previous.log` and `previous_last_exit/<DAEMON>.json` records when the full rebuild saved them ([Deploy smoke](upgrade-the-stack.md#deploy-smoke)), and the paste blocks from the reports.
+7. `Send Claude next`: the report and excerpt paths, the replaced pipeline's `pipeline_previous.log` and `previous_last_exit/<DAEMON>.json` records when the rebuild saved them ([Deploy smoke](upgrade-the-stack.md#deploy-smoke)), and the paste blocks from the reports.
 
 The renderer runs in a one-shot container with no network on the running pipeline image, else on the deploy's recorded pipeline image.
 When neither runs, the digest falls back to `suite.md`, the head of each part's `report.md` and the host facts under a `renderer unavailable` header, and exits 3.

@@ -50,3 +50,4 @@ Example: the seal-slot order change adds `SYNC-STALL-SEAL-SLOT-ORDER` (fails whe
 - `sync-timedb-change-regression-gate.md` - live smoke registry (signatures, components, roles).
 - `docs/how-to/operate/verify-sync-timedb.md`, `docs/how-to/operate/run-deployed-site-smoke.md` - how operators read smoke results.
 - `plan-creation-contract.md` - plan todos for sync_timedb post-deploy verify.
+- `scripts/rebuild_full_site.sh` and `scripts/rebuild_pipeline.sh` save the replaced pipeline's `pipeline_previous.log` and `previous_last_exit/<daemon>.json` into the deploy dir before T0 (`deploy_smoke_adopt_previous_pipeline`); the digest lists them under `Send Claude next`. A diagnosis of a previous exit that is not clean (`db_unavailable`, `crashed`) starts from those files.

@@ -58,13 +58,6 @@ STUCK_STOP_SAMPLE_INTERVAL_S=30
 # Roots the stuck-stop sampler reads (tests point them at a fake tree).
 STUCK_STOP_CGROUP_ROOT=/sys/fs/cgroup
 STUCK_STOP_PROC_ROOT=/proc
-# Evidence of how the old pipeline ended, saved after its stop and before down
-# removes it (down deletes its log; the new daemons overwrite the last-exit
-# records at boot). Staged in PREVIOUS_PIPELINE_STAGE (deploy smoke block).
-PREVIOUS_PIPELINE_LOG_SINCE=30m
-PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S=300
-PREVIOUS_PIPELINE_DAEMONS=(sync_timedb listend update_metrics)
-PREVIOUS_PIPELINE_ARCHIVE_DIR=
 
 usage() {
   cat <<'EOF'
@@ -583,62 +576,6 @@ compose_stop_pipeline_with_capture() {
   wait "${sampler_pid}" 2>/dev/null || true
 }
 
-# While the old pipeline still runs: its archive_dir from the baked INI, where
-# the daemons keep .<daemon>_last_exit.json (empty when the exec fails).
-previous_pipeline_resolve_archive_dir() {
-  local name
-  name="$(compose_service_container_name pipeline)"
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "[dry-run] (not executed) podman exec ${name} python3 -c <conf_parser.get_archive_dir_path()>"
-    return 0
-  fi
-  PREVIOUS_PIPELINE_ARCHIVE_DIR="$(timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" \
-    "${PODMAN[@]}" exec "${name}" python3 -c \
-    'from hpcperfstats.dbload.lib.conf_parser import get_archive_dir_path as g; print(g())' \
-    2>/dev/null)" || PREVIOUS_PIPELINE_ARCHIVE_DIR=
-}
-
-# After the old pipeline stopped, before down removes it: read-only copies of
-# its last PREVIOUS_PIPELINE_LOG_SINCE of log (timestamped) and the daemons'
-# last-exit records into PREVIOUS_PIPELINE_STAGE (replacing an earlier one).
-# Evidence only: every failure is a WARN and the rebuild continues.
-previous_pipeline_capture() {
-  local name stage="${PREVIOUS_PIPELINE_STAGE}" daemon
-  name="$(compose_service_container_name pipeline)"
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "[dry-run] (not executed) podman logs --timestamps --since ${PREVIOUS_PIPELINE_LOG_SINCE} ${name} > ${stage}/pipeline_previous.log"
-    echo "[dry-run] (not executed) podman cp ${name}:<archive_dir>/.<daemon>_last_exit.json ${stage}/previous_last_exit/<daemon>.json (${PREVIOUS_PIPELINE_DAEMONS[*]})"
-    return 0
-  fi
-  rm -rf -- "${stage}"
-  PREVIOUS_PIPELINE_CAPTURED=1
-  if ! "${PODMAN[@]}" container exists "${name}" 2>/dev/null; then
-    echo "rebuild_full_site.sh: no ${name} container; no previous pipeline evidence to save"
-    return 0
-  fi
-  if ! mkdir -p -- "${stage}" || ! chmod 700 -- "${stage}" \
-    || ! mkdir -- "${stage}/previous_last_exit"; then
-    echo "WARN: cannot create ${stage}; previous pipeline evidence not saved" >&2
-    return 0
-  fi
-  if ! timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" logs --timestamps \
-    --since "${PREVIOUS_PIPELINE_LOG_SINCE}" "${name}" >"${stage}/pipeline_previous.log" 2>&1; then
-    echo "WARN: podman logs ${name} failed; ${stage}/pipeline_previous.log not saved" >&2
-    rm -f -- "${stage}/pipeline_previous.log"
-  fi
-  if [[ -z "${PREVIOUS_PIPELINE_ARCHIVE_DIR}" ]]; then
-    echo "WARN: archive_dir of ${name} unknown; last-exit records not saved" >&2
-  else
-    for daemon in "${PREVIOUS_PIPELINE_DAEMONS[@]}"; do
-      timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" cp \
-        "${name}:${PREVIOUS_PIPELINE_ARCHIVE_DIR}/.${daemon}_last_exit.json" \
-        "${stage}/previous_last_exit/${daemon}.json" >/dev/null 2>&1 \
-        || echo "WARN: podman cp of ${name} .${daemon}_last_exit.json failed; not saved" >&2
-    done
-  fi
-  echo "rebuild_full_site.sh: previous pipeline evidence in ${stage} (a part not saved is warned above)"
-}
-
 compose_down_project() {
   if [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' \
     "$(compose_service_container_name "${PG18_SERVICE}")" 2>/dev/null)" == true ]]; then
@@ -854,10 +791,16 @@ DEPLOY_SMOKE_ID=""
 DEPLOY_SMOKE_FOLLOW_PID=""
 DEPLOY_SMOKE_INTERRUPTED=0
 DEPLOY_SMOKE_ARGV=()
-# The replaced pipeline's log and last-exit records, staged by a rebuild that
-# captures them (PREVIOUS_PIPELINE_CAPTURED=1) for the new deploy dir.
+# Evidence of how the replaced pipeline ended: saved after its stop and before
+# its container is removed (removal deletes its log; the new daemons overwrite
+# the last-exit records at boot), staged here and moved into the new deploy dir
+# before T0. PREVIOUS_PIPELINE_CAPTURED marks a stage this run wrote.
 PREVIOUS_PIPELINE_STAGE="${REPO_ROOT}/test_runs/previous_pipeline_capture"
 PREVIOUS_PIPELINE_CAPTURED=0
+PREVIOUS_PIPELINE_LOG_SINCE=30m
+PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S=300
+PREVIOUS_PIPELINE_DAEMONS=(sync_timedb listend update_metrics)
+PREVIOUS_PIPELINE_ARCHIVE_DIR=
 
 # Decide once, before the build, whether the deploy smoke runs (state run,
 # dry-run or off). A missing precondition prints its one WARN here.
@@ -928,6 +871,60 @@ deploy_smoke_stop_follow() {
 deploy_smoke_print_status_hint() {
   echo "Deploy smoke results (root): tests/run_deploy_smoke.sh --status --deploy-id ${DEPLOY_SMOKE_ID}"
   echo "Suite summary: ${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}/suite.md"
+}
+
+# While the old pipeline still runs: its archive_dir from the baked INI, where
+# the daemons keep .<daemon>_last_exit.json (empty when the exec fails).
+previous_pipeline_resolve_archive_dir() {
+  local name="${HPCPERFSTATS_COMPOSE_PROJECT}_pipeline_1"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman exec ${name} python3 -c <conf_parser.get_archive_dir_path()>"
+    return 0
+  fi
+  PREVIOUS_PIPELINE_ARCHIVE_DIR="$(timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" \
+    "${PODMAN[@]}" exec "${name}" python3 -c \
+    'from hpcperfstats.dbload.lib.conf_parser import get_archive_dir_path as g; print(g())' \
+    2>/dev/null)" || PREVIOUS_PIPELINE_ARCHIVE_DIR=
+}
+
+# After the old pipeline stopped, before its container is removed: read-only
+# copies of its last PREVIOUS_PIPELINE_LOG_SINCE of log (timestamped) and the
+# daemons' last-exit records into PREVIOUS_PIPELINE_STAGE (replacing an earlier
+# one). Evidence only: every failure is a WARN and the rebuild continues.
+previous_pipeline_capture() {
+  local name="${HPCPERFSTATS_COMPOSE_PROJECT}_pipeline_1" stage="${PREVIOUS_PIPELINE_STAGE}" daemon
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman logs --timestamps --since ${PREVIOUS_PIPELINE_LOG_SINCE} ${name} > ${stage}/pipeline_previous.log"
+    echo "[dry-run] (not executed) podman cp ${name}:<archive_dir>/.<daemon>_last_exit.json ${stage}/previous_last_exit/<daemon>.json (${PREVIOUS_PIPELINE_DAEMONS[*]})"
+    return 0
+  fi
+  rm -rf -- "${stage}"
+  PREVIOUS_PIPELINE_CAPTURED=1
+  if ! "${PODMAN[@]}" container exists "${name}" 2>/dev/null; then
+    echo "${0##*/}: no ${name} container; no previous pipeline evidence to save"
+    return 0
+  fi
+  if ! mkdir -p -- "${stage}" || ! chmod 700 -- "${stage}" \
+    || ! mkdir -- "${stage}/previous_last_exit"; then
+    echo "WARN: cannot create ${stage}; previous pipeline evidence not saved" >&2
+    return 0
+  fi
+  if ! timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" logs --timestamps \
+    --since "${PREVIOUS_PIPELINE_LOG_SINCE}" "${name}" >"${stage}/pipeline_previous.log" 2>&1; then
+    echo "WARN: podman logs ${name} failed; ${stage}/pipeline_previous.log not saved" >&2
+    rm -f -- "${stage}/pipeline_previous.log"
+  fi
+  if [[ -z "${PREVIOUS_PIPELINE_ARCHIVE_DIR}" ]]; then
+    echo "WARN: archive_dir of ${name} unknown; last-exit records not saved" >&2
+  else
+    for daemon in "${PREVIOUS_PIPELINE_DAEMONS[@]}"; do
+      timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" cp \
+        "${name}:${PREVIOUS_PIPELINE_ARCHIVE_DIR}/.${daemon}_last_exit.json" \
+        "${stage}/previous_last_exit/${daemon}.json" >/dev/null 2>&1 \
+        || echo "WARN: podman cp of ${name} .${daemon}_last_exit.json failed; not saved" >&2
+    done
+  fi
+  echo "${0##*/}: previous pipeline evidence in ${stage} (a part not saved is warned above)"
 }
 
 # Before T0: move this run's PREVIOUS_PIPELINE_STAGE into the new deploy dir
