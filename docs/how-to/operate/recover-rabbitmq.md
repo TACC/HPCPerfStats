@@ -104,6 +104,26 @@ To capture one dump for debugging:
 2. Recreate `rabbitmq` and capture the dump.
 3. Restore the production compose and recreate `rabbitmq` again.
 
+## Troubleshooting
+
+### The broker logs BOOT FAILED after a deploy
+
+At boot Ra replays every quorum write-ahead log file and waits a fixed 60 s for its segment writer to flush them.
+When the replay takes longer, the broker logs `BOOT FAILED` with `{timeout,{gen_server,call,[ra_log_segment_writer,await,60000]}}` and exits; `restart: always` starts it again until a boot finishes.
+Publishers and `listend` wait meanwhile, so the ingest queue holds a backlog once the broker is up.
+`services-conf/rabbitmq_quorum_wal.conf` caps the log at `quorum_queue.wal_max_size_bytes = 64000000` ([broker settings](../../reference/compose-services.md#broker-settings)).
+A broker that last ran without that cap can still replay a larger log once, on its first boot with the cap.
+
+To count the failed boots in the broker log:
+
+```bash
+podman-compose -p hpcperfstats logs rabbitmq 2>&1 \
+  | grep -c -e 'BOOT FAILED' -e 'ra_log_segment_writer,await'
+```
+
+Let `restart: always` finish the replay.
+Do not delete the `quorum/` directory under `/var/lib/rabbitmq/mnesia/` to speed up a boot: it holds the quorum queue messages.
+
 ## Related
 
 - [Compose services: rabbitmq](../../reference/compose-services.md#rabbitmq)

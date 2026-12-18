@@ -327,11 +327,12 @@ On hosts with less than 96 GiB RAM, lower `mem_limit`, `memswap_limit` and the a
 | Crash dumps        | Off: `ERL_CRASH_DUMP_SECONDS=0`, `ulimits.core: 0`                                                                                                                             |
 | Default queue type | `services-conf/rabbitmq_default_queue_type.conf` (`default_queue_type = quorum`); new durable monitor ingest queues are quorum                                                 |
 | Frame size         | `services-conf/rabbitmq_frame_max.conf` (`frame_max = 131072`, the RabbitMQ default), matching pika `LISTEND_AMQP_FRAME_MAX`                                                   |
+| Quorum WAL         | `services-conf/rabbitmq_quorum_wal.conf` (`quorum_queue.wal_max_size_bytes = 64000000`), so a boot replays the quorum WAL within the fixed 60 s Ra wait                        |
 | Node name          | Static `hostname: rabbitmq-prod` and `RABBITMQ_NODENAME=rabbit@rabbitmq-prod`, so recreates add no `rabbit@*` mnesia trees                                                     |
 | Management login   | `loopback_users.guest = false` in `services-conf/rabbitmq_management.conf`, so `web` can authenticate to `rabbitmq`                                                            |
 
 `stop_grace_period: 60m` gives the broker time for orderly shutdown (quorum and mnesia) before SIGKILL.
-Recreate `rabbitmq` after changing limits, the watermark, logging, crash-dump knobs or `ERL_FLAGS`; recreate `rabbitmq` and `pipeline` after changing `rabbitmq_frame_max.conf` ([Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change)).
+Recreate `rabbitmq` after changing limits, the watermark, the quorum WAL cap, logging, crash-dump knobs or `ERL_FLAGS`; recreate `rabbitmq` and `pipeline` after changing `rabbitmq_frame_max.conf` ([Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change)).
 Existing brokers and the quorum default are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change); recovery and preserve-extract are in [Recover RabbitMQ](../how-to/operate/recover-rabbitmq.md).
 
 ### Broker monitoring

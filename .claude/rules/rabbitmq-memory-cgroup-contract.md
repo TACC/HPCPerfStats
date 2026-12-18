@@ -27,6 +27,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 9. Crash dumps: rabbitmq compose must set `ERL_CRASH_DUMP_SECONDS=0` and `ulimits.core: 0` so production OOMs do not write `erl_crash.dump` / OS cores (one-off debug override only - see `docs/how-to/operate/recover-rabbitmq.md`).
 10. Stale mnesia: preserve/extract `rabbit@*` dirs; never delete without explicit OK. When the node is down, use `sh -c` conf.d/cgroup/mnesia diagnostics - do not assume cookie mismatch first.
 11. Pipeline memory scream: supervisord program `rabbitmq-watcher` (`hpcperfstats/rabbitmq_watcher.py`) polls management `/api/nodes` every 5 minutes, always logs a line prefixed `[rabbitmq-watcher]`, and inserts literal `ERROR` when `mem_used` is at/above 40 GiB and at each +10 GiB band (50/60/...). Soft-fails on HTTP errors without ERROR paging. Recreate pipeline after shipping. Does not replace `rabbitmqctl status` Alarms.
+12. Quorum WAL: compose mounts `services-conf/rabbitmq_quorum_wal.conf` at `/etc/rabbitmq/conf.d/27-quorum_wal.conf` with `quorum_queue.wal_max_size_bytes = 64000000`. Ra waits at most 60 s (fixed `AWAIT_TIMEOUT`) at boot for the segment writer to flush the replayed WAL; the 512 MiB default failed boot after deploys (hpcperfstats01/02 2026-12). Use the `quorum_queue.*` key: `raft.wal_max_size_bytes` does not reach the quorum_queues Ra system on 4.3+. Do not raise it back, and do not tune `segment_max_entries`.
 
 ## Operator verification
 
@@ -43,6 +44,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 - `test_docker_compose_rabbitmq_logging_warning_not_info` asserts warning console + connection/channel error.
 - `test_docker_compose_rabbitmq_disables_crash_dumps` asserts `ERL_CRASH_DUMP_SECONDS=0` + `core: 0`.
 - `test_docker_compose_stateful_service_stop_grace_periods` asserts `stop_grace_period: 60m` on `rabbitmq`, `db` and legacy `db_pg18`, `20m` on `valkey`, plus the `docs/reference/compose-services.md` table.
+- `test_docker_compose_rabbitmq_caps_quorum_wal_size` asserts the 27-quorum_wal mount, the 64000000 value and the docs row.
 - `test_operator_rabbitmq_recovery_runbook_exists` asserts preserve/extract runbook.
 - `test_rabbitmq_watcher.py` + supervisord tests assert 5 min / 40 GiB / +10 GiB scream + GIL program wire.
 

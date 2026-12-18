@@ -481,6 +481,27 @@ def test_docker_compose_rabbitmq_defaults_to_quorum_queue_type():
   assert "default_queue_type = classic" not in conf_text
 
 
+def test_docker_compose_rabbitmq_caps_quorum_wal_size():
+  """Ra's fixed 60 s boot await failed on the 512 MiB default quorum WAL."""
+  repo_root = Path(__file__).resolve().parents[2]
+  content = (repo_root / "docker-compose.defaults.yaml").read_text()
+  conf_text = (
+    repo_root / "services-conf" / "rabbitmq_quorum_wal.conf"
+  ).read_text()
+
+  assert (
+    "./services-conf/rabbitmq_quorum_wal.conf:"
+    "/etc/rabbitmq/conf.d/27-quorum_wal.conf:ro" in content
+  )
+  settings = [
+    ln for ln in conf_text.splitlines() if ln.strip() and ln[0] != "#"
+  ]
+  assert settings == ["quorum_queue.wal_max_size_bytes = 64000000"]
+  services = (repo_root / _COMPOSE_SERVICES_DOC).read_text()
+  assert "`quorum_queue.wal_max_size_bytes = 64000000`" in services
+  assert "services-conf/rabbitmq_quorum_wal.conf" in services
+
+
 def test_docker_compose_rabbitmq_vm_memory_cap_is_96gib():
   """Unbounded RMQ RSS OOM'd the host; 96g cgroup + 64GiB watermark headroom (lowered from 80GiB)."""
   repo_root = Path(__file__).resolve().parents[2]
