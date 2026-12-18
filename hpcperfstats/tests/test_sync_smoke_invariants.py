@@ -328,6 +328,25 @@ def test_verified_raw_stuck_passes_when_the_count_falls(healthy):
   assert _severity(inv.check_invariants(facts), "VERIFIED-RAW-STUCK") == "n/a"
 
 
+def test_verified_raw_stuck_skips_the_day_a_running_stage_holds(healthy):
+  """hpcperfstats02 2026-12-18: 2026-11-25 kept 560 verified raw while its
+  multi-TB seal ran for 5 h; the raw can only go after that seal."""
+  _verified_manifest(healthy, 3)
+  prev = collect_tree(healthy)
+  facts = collect_tree(healthy)
+  held = inv.InvariantContext(prev_facts=prev, running_day="2026-01-01")
+  got = next(
+    f
+    for f in inv.check_invariants(facts, held)
+    if f.id == PREFIX + "VERIFIED-RAW-STUCK"
+  )
+  assert got.severity == "info" and "running day-close stage" in got.message
+  stuck = inv.InvariantContext(prev_facts=prev, running_day="2026-01-02")
+  assert _severity(
+    inv.check_invariants(facts, stuck), "VERIFIED-RAW-STUCK"
+  ) == ("fail")
+
+
 def test_verified_raw_stuck_warns_when_only_a_newer_day_waits(healthy):
   _verified_manifest(healthy, 3)
   newer = healthy / "archive" / ".sync_timedb_day_raw_removal"

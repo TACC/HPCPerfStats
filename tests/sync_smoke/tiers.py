@@ -240,6 +240,25 @@ class TierContext(core.TierContext):
     return frozenset(k for k in busy.split(",") if k and k != "-")
 
   @cached_property
+  def progressing_stage(self) -> tuple[str, str, float] | None:
+    """Return the day-close stage the newest census shows still advancing.
+
+    Returns:
+      tuple[str, str, float] | None: Day, stage and age of the newest E7
+      ``dc_stage`` whose idle time is at most ``STAGE_IDLE_FAIL_S`` (a
+      stage past it is ``SYNC-STAGE-STUCK``'s fail), or None.
+
+    Examples:
+      >>> ctx(records=[]).progressing_stage is None  # doctest: +SKIP
+      True
+    """
+    rows = [r for r in self.census if "dc_stage" in r.tokens]
+    parsed = _parse_dc_stage(rows[-1].tokens["dc_stage"]) if rows else None
+    if parsed is None or parsed[3] > C.STAGE_IDLE_FAIL_S:
+      return None
+    return parsed[0], parsed[1], parsed[2]
+
+  @cached_property
   def seal_quiet_days(self) -> tuple[int | None, str]:
     """Return how many open days may seal (seal-quiet), and the source.
 
@@ -843,7 +862,9 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
 
   Source: E3 ``total_day_complete`` advance; fallback the window's
   ``progress day= complete=``. Only ``yielded=`` / ``incomplete_raw=``
-  activity warns; no day_close activity at all fails.
+  activity warns; no day_close activity at all fails, unless a day-close
+  stage is still advancing (``progressing_stage``; a multi-TB seal runs
+  for hours, and ``SYNC-STAGE-STUCK`` grades a stage that stops).
 
   Args:
     ctx (TierContext): Tier inputs.
@@ -889,6 +910,17 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
         f"day_close cycles ({activity} yielded/incomplete) but no day"
         f" completed ({source})",
         actual=actual,
+      )
+    ]
+  if (running := ctx.progressing_stage) is not None:
+    day, stage, age = running
+    return [
+      finding(
+        cid,
+        "info",
+        f"no day completed yet; {day} is in stage {stage} for {age:g}s and"
+        f" still advancing ({source})",
+        actual={**actual, "running": f"{day}:{stage}"},
       )
     ]
   return [
@@ -2544,6 +2576,7 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
       if mtime is None
       else ctx.queues_changed_after(float(mtime)),
       late_held=None if late is None else int(late),
+      running_day=(ctx.progressing_stage or (None,))[0],
     ),
   )
 

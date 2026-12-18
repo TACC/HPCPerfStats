@@ -352,6 +352,22 @@ def test_dayclose_cadence():
   assert sev(run(cid, make_ctx([census(2)], tier="t1"))) == {"skipped"}
 
 
+def test_dayclose_cadence_running_seal_is_not_a_fail():
+  """hpcperfstats02 2026-12-18: 2026-11-25 sealed for 18489 s (idle 8 s)
+  and the check failed with 'no day_close activity'."""
+  cid = "SYNC-T1-DAYCLOSE-CADENCE"
+  prev = prev_summary(last_census={"tokens": {"total_day_complete": "5"}})
+  kw = {"tier": "t1", "prev_summary": prev}
+  e4 = status(1, days_seal_quiet=1)
+  seal = census(2, total_day_complete=5, dc_stage="2026-11-25:seal:18489:8")
+  got = run(cid, make_ctx([e4, seal], **kw))
+  assert sev(got) == {"info"} and "2026-11-25 is in stage seal" in (
+    got[0].message
+  )
+  idle = census(2, total_day_complete=5, dc_stage="2026-11-25:seal:18489:4000")
+  assert sev(run(cid, make_ctx([e4, idle], **kw))) == {"fail"}
+
+
 def test_hot_band():
   cid = "SYNC-T1-HOT-BAND"
   ok = [boot(), status(1, ingest_hot="4/9"), status(601, ingest_hot="4/2")]

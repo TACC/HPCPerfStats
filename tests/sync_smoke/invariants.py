@@ -67,12 +67,15 @@ class InvariantContext:
       the facts have no snapshot mtime), or None when unknown.
     late_held (int | None): The newest census ``late_held=`` (days whose
       late-segment restore the append dispatch held), or None without it.
+    running_day (str | None): Day of the newest census ``dc_stage`` that is
+      still advancing (its raw waits for that stage), or None.
   """
 
   prev_facts: dict | None = None
   busy_kinds: frozenset[str] | None = None
   queues_changing: bool | None = None
   late_held: int | None = None
+  running_day: str | None = None
 
 
 def _finding(
@@ -294,10 +297,14 @@ def check_verified_raw_stuck(
   if prev is None:
     return [_finding(name, "skipped", f"previous tier {why}")]
   before = {r["day"]: _on_disk(r) for r in prev.get("not_done") or []}
+  # The day a still-advancing day-close stage holds deletes its raw only
+  # after that stage (a seal of several TB runs for hours).
   stuck = {
     d: n
     for d, n in pending.items()
-    if isinstance(before.get(d), int) and n >= before[d]
+    if isinstance(before.get(d), int)
+    and n >= before[d]
+    and d != ctx.running_day
   }
   if stuck:
     days = sorted(stuck)[:SAMPLE_MAX]
@@ -312,6 +319,8 @@ def check_verified_raw_stuck(
         actual={d: {"now": stuck[d], "before": before[d]} for d in days},
       )
     ]
+  if ctx.running_day in pending:
+    note += f"; {ctx.running_day} waits for its running day-close stage"
   return [
     _finding(
       name,
