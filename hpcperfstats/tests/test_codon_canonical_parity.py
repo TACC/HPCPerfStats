@@ -442,6 +442,20 @@ def test_pyext_line_batch_carry_keys_survive_round_trip(pyext: Any) -> None:
   assert "h" not in out["carry_raw"]
 
 
+def test_pyext_line_batch_times_are_aware_utc(pyext: Any) -> None:
+  """hpcperfstats04 2026-12-18: the pyext built naive local datetimes, which
+  every consumer reads as UTC, so listend live rows landed 6 h early in a
+  CST container; ``.timestamp()`` comparisons hid it."""
+  from datetime import UTC, datetime
+
+  out = pyext.parse_stats_lines_codon(
+    ["!cpu user,E,W=64,U=cs", "1797610794.5 J1 h", "cpu 0 150"], 0
+  )
+  t = out["stats"]["time"][0]
+  assert t.tzinfo is not None and t.utcoffset().total_seconds() == 0
+  assert t == datetime.fromtimestamp(1797610794.5, tz=UTC)
+
+
 def _pyext_sentinel_rows(pyext: Any, flushes: list[list[str]]) -> dict:
   carry_raw: dict = {"\0cfg\0bridge_max": [3.0]}
   carry_arc: dict = {}

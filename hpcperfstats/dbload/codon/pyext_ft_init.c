@@ -331,7 +331,10 @@ py_opt_time(long is_null, double unix_s)
   if (is_null) {
     return Py_NewRef(Py_None);
   }
-  args = Py_BuildValue("(d)", unix_s);
+  /* Aware UTC: without a tz argument fromtimestamp returns naive local time,
+   * which every consumer reads as UTC (hpcperfstats04 2026-12-18: listend
+   * live rows landed 6 h early in a CST container). */
+  args = Py_BuildValue("(dO)", unix_s, PyDateTime_TimeZone_UTC);
   if (args == NULL) {
     return NULL;
   }

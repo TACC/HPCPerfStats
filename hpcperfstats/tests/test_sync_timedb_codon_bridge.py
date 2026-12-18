@@ -237,6 +237,22 @@ def test_codon_kernel_max_slots_matches_bridge() -> None:
   assert bridge.MAX_CODON_SLOTS == 128
 
 
+def test_pyext_time_conversion_passes_utc() -> None:
+  """hpcperfstats04 2026-12-18: ``PyDateTime_FromTimestamp`` without a tz
+  returns naive local time, read downstream as UTC (6 h early in a CST
+  container). The baked check is
+  ``test_pyext_line_batch_times_are_aware_utc``; this one runs on the host."""
+  from pathlib import Path
+
+  pyext = (
+    Path(__file__).resolve().parents[1] / "dbload" / "codon" / "pyext_ft_init.c"
+  ).read_text(encoding="utf-8")
+  body = pyext.split("py_opt_time(long is_null, double unix_s)", 1)[1]
+  body = body.split("\n}\n", 1)[0]
+  assert '"(dO)", unix_s, PyDateTime_TimeZone_UTC' in body
+  assert pyext.count("PyDateTime_FromTimestamp(") == 1
+
+
 def test_configure_codon_slots_equal_ingest_threads(
   monkeypatch: pytest.MonkeyPatch,
 ) -> None:
