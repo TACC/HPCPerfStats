@@ -2292,8 +2292,11 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
   Returns:
     list[Finding]: n/a with live DB off; fail when a sampled second is in
     ``host_data`` but misses expected keys; skipped when the section is
-    missing or skipped or no sample could be read; info when every sample
-    is complete or absent (sync_timedb ingests an absent second).
+    missing or skipped or no sample could be read; warn when a sampled
+    second is absent (sampled seconds are older than
+    ``LIVE_COMPLETE_MIN_AGE_S``, so live DB did not write it, and
+    sync_timedb rewrites that file from the missing second on); info when
+    every sample is complete.
 
   Examples:
     >>> check_live_db_complete(ListendContext("t1", [], None, 0.0, 1.0))[
@@ -2310,7 +2313,8 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
     return [finding(cid, "skipped", section_why(ctx.facts, "live_db_complete"))]
   read = [s for s in sec["samples"] if s["db_error"] is None]
   bad = [s for s in read if s["db_n"] and s["missing_n"]]
-  absent = sum(1 for s in read if not s["db_n"])
+  missing = [s for s in read if not s["db_n"]]
+  absent = len(missing)
   actual = {
     "segments": sec["segments"],
     "samples": len(sec["samples"]),
@@ -2341,12 +2345,26 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
     return [
       finding(cid, "skipped", f"no sample second read: {why}", actual=actual)
     ]
+  if missing:
+    shown = ", ".join(
+      f"{s['host']} @{s['second']}" for s in missing[: C.LIVE_COMPLETE_SHOWN]
+    )
+    return [
+      finding(
+        cid,
+        "warn",
+        f"{absent} of {len(read)} sampled seconds are not in host_data:"
+        " live DB did not write them, so sync_timedb rewrites each such"
+        f" file from that second on: {shown}",
+        expected="every settled sample second is in host_data",
+        actual=actual,
+      )
+    ]
   return [
     finding(
       cid,
       "info",
-      f"{len(read) - absent} sampled seconds complete, {absent} not in"
-      " host_data yet (sync_timedb ingests them)",
+      f"{len(read)} sampled seconds complete",
       actual=actual,
     )
   ]

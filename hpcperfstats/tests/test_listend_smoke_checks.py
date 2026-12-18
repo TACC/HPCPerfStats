@@ -960,17 +960,24 @@ def test_live_db_complete_fails_on_an_incomplete_sample():
   )
 
 
-def test_live_db_complete_passes_complete_and_absent_samples():
-  facts = _complete_facts(_complete_sample(3, []), _complete_sample(0, ["x"]))
+def test_live_db_complete_passes_when_every_sample_is_complete():
+  facts = _complete_facts(_complete_sample(3, []), _complete_sample(3, []))
   got = K.check_live_db_complete(ctx(_db_on(3), tier="t2", facts=facts))[0]
   assert got.severity == "info"
-  assert "1 sampled seconds complete, 1 not in host_data" in got.message
+  assert got.message == "2 sampled seconds complete"
 
 
-def test_live_db_complete_absent_sample_alone_is_info():
-  facts = _complete_facts(_complete_sample(0, ["a/b/", "c/d/", "e/f/"]))
-  got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))
-  assert got[0].severity == "info"
+def test_live_db_complete_warns_on_an_absent_settled_sample():
+  """hpcperfstats04 2026-12-18: live DB dropped every file's first sample,
+  and this check graded the absent seconds as info."""
+  facts = _complete_facts(
+    _complete_sample(3, []),
+    _complete_sample(0, ["a/b/", "c/d/", "e/f/"], second=1796001200),
+  )
+  got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))[0]
+  assert got.severity == "warn"
+  assert got.message.startswith("1 of 2 sampled seconds are not in host_data")
+  assert "c1.x @1796001200" in got.message
 
 
 def test_live_db_complete_is_na_with_live_db_off():

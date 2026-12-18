@@ -1028,6 +1028,7 @@ def _worker_main(
   )
   from hpcperfstats.dbload.lib.sync_timedb_sample_ingest import (
     ingest_monitor_sample_text,
+    sample_measurement_types,
   )
 
   set_thread_role(f"listend-db-{int(worker_idx)}", script_name=LISTEND_SCRIPT)
@@ -1200,17 +1201,21 @@ def _worker_main(
         )
         message = None
         continue
+      # A header carries its first (@full) sample in the same message; that
+      # one goes to the parse below whole, whose engines read the ``$`` and
+      # ``!`` lines the way file ingest does.
       if message and message[0] == "$":
-        schema, schema_fast = parse_schema_from_bang_lines(message)
-        if schema:
-          schema_by_host[host] = schema
-          schema_fast_by_host[host] = schema_fast
-        note_monitor_header(
-          message, host, carry_by_host.setdefault(host, DeltaCarryState())
-        )
         seeded_hosts.add(host)
-        message = None
-        continue
+        if not sample_measurement_types(message):
+          schema, schema_fast = parse_schema_from_bang_lines(message)
+          if schema:
+            schema_by_host[host] = schema
+            schema_fast_by_host[host] = schema_fast
+          note_monitor_header(
+            message, host, carry_by_host.setdefault(host, DeltaCarryState())
+          )
+          message = None
+          continue
 
       _ensure_schema_seed(host)
       has_bang = payload_has_schema_bang(message)

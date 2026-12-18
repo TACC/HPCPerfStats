@@ -1901,3 +1901,67 @@ def test_worker_counts_a_raising_parse_and_inserts_nothing(
     "WARN: listend db ingest sample parse failed host=c1.x"
     " error_type=RuntimeError error=codon worker EOF suppressed_n=0"
   ]
+
+
+def test_worker_writes_the_sample_a_header_message_carries(
+  monkeypatch, tmp_path
+):
+  """hpcperfstats04 2026-12-18: every file's first sample never reached
+  host_data (the ``$`` message was read for its schema and dropped), so
+  sync_timedb found each file's first second missing and rewrote the file.
+  A header is always followed by one full sample in the same message."""
+  import queue as _queue
+  import threading as _threading
+
+  import pandas as pd
+
+  from hpcperfstats.dbload.lib import (
+    listend_db_ingest as ldi,
+    sync_timedb_codon_bridge as bridge,
+  )
+
+  monkeypatch.setattr(bridge, "codon_ingest_parse_enabled", lambda: False)
+  monkeypatch.setattr(
+    ldi, "seed_schema_from_current_file", lambda host: ({}, {})
+  )
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.django_bootstrap.ensure_django", lambda: None
+  )
+  submitted: list = []
+  monkeypatch.setattr(
+    ldi,
+    "_submit_listend_write_frames",
+    lambda **kw: submitted.append(kw),
+  )
+  header = (
+    b"$hpcperfstats 3.1\n$hostname c1.x\n$build x86_64-ver3.1-hw-full\n"
+    b"!host_ib rx,E,W=64 tx,E,W=64\n"
+    b"1710000001.0 j1 c1.x\nhost_ib 0 100 200\n"
+  )
+  sample = b"1710000031.0 j1 c1.x\nhost_ib 0 160 290\n"
+  path = tmp_path / "current"
+  path.write_bytes(header + sample)
+  work: _queue.Queue = _queue.Queue()
+  for offset, length in ((0, len(header)), (len(header), len(sample))):
+    work.put(("c1.x", os.open(path, os.O_RDONLY), offset, length, length))
+  work.put(None)
+  counters = {name: ldi._ThreadCounter() for name in ldi._COUNTER_NAMES}
+  ldi._worker_main(
+    0,
+    work,
+    _threading.Event(),
+    ldi._ThreadCounter(),
+    _threading.Lock(),
+    counters,
+    100,
+    1 << 20,
+  )
+  assert counters["schema_miss"].value == 0
+  frames = [f for kw in submitted for f in kw["stats_frames"]]
+  rows = pd.concat(frames, ignore_index=True)
+  rows["sec"] = [
+    int(t) if isinstance(t, (int, float)) else int(pd.Timestamp(t).timestamp())
+    for t in rows["time"]
+  ]
+  assert set(rows["sec"]) == {1710000001, 1710000031}
+  assert sorted(rows.loc[rows["sec"] == 1710000031, "delta"]) == [60.0, 90.0]

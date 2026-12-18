@@ -110,8 +110,8 @@ Attributes:
   DIGIT_NAME_RE (re.Pattern[str]): A rotated (digit-epoch) segment name.
   LIVE_COMPLETE_HOSTS (int): Hosts (one closed segment each) the
     ``live_db_complete`` section samples.
-  LIVE_COMPLETE_SAMPLES_PER_HOST (int): Sample seconds checked per segment,
-    spread across the file.
+  LIVE_COMPLETE_SAMPLES_PER_HOST (int): Sample seconds checked per segment
+    besides its first one, spread across the file.
   LIVE_COMPLETE_MAX_FILE_BYTES (int): Largest segment parsed (a larger one
     is skipped and counted as ``oversize``).
   LIVE_COMPLETE_MIN_AGE_S (float): A sample younger than this is not
@@ -1036,11 +1036,11 @@ def expected_sample_keys(path: str, newest: float) -> dict:
   ``sync_timedb._parse_stats_file_payload_impl``: ``parse_stats_lines``
   (Codon when the bridge is enabled, else the CPython twin) over every line
   decoded by ``_decode_stats_readline``, ``build_stats_dataframes``, then
-  ``compute_deltas_and_arc`` when the rows carry no ``arc`` yet. The first
-  sample second of the file is dropped (it has no previous reading in the
-  file), as is every second after ``newest``; up to
-  ``LIVE_COMPLETE_SAMPLES_PER_HOST`` of the rest are picked spread across
-  the file. A key is ``(type, event, dev)`` with ``dev`` as the COPY writer
+  ``compute_deltas_and_arc`` when the rows carry no ``arc`` yet. Seconds
+  after ``newest`` are dropped. The file's first sample second (the sample
+  the ``$`` header message carries) is always picked, plus up to
+  ``LIVE_COMPLETE_SAMPLES_PER_HOST`` of the rest spread across the file.
+  A key is ``(type, event, dev)`` with ``dev`` as the COPY writer
   stores it (``_copy_dev_text``, which needs Django set up).
 
   Read-only: ingest's parse persists ``%affinity`` and sentinel marks to
@@ -1099,8 +1099,10 @@ def expected_sample_keys(path: str, newest: float) -> dict:
       (str(typ), str(event), _copy_dev_text(dev))
     )
   seconds = sorted({s for _h, s in keys})
-  usable = [s for s in seconds[1:] if s <= newest]
-  chosen = set(spread_pick(usable, LIVE_COMPLETE_SAMPLES_PER_HOST))
+  usable = [s for s in seconds if s <= newest]
+  chosen = set(usable[:1]) | set(
+    spread_pick(usable[1:], LIVE_COMPLETE_SAMPLES_PER_HOST)
+  )
   return {hs: k for hs, k in keys.items() if hs[1] in chosen}
 
 

@@ -608,9 +608,11 @@ def run_live(archive: Path, query, started: float = SEG_EPOCH - 1000.0):
   )
 
 
-def test_live_complete_picks_closed_post_start_segment_and_skips_first(
+def test_live_complete_picks_closed_post_start_segment_and_its_first_sample(
   tmp_path,
 ):
+  """The first sample is the one the ``$`` header carries; live DB dropped
+  it on every file (hpcperfstats04 2026-12-18) while this check skipped it."""
   asked: list[tuple[str, int]] = []
 
   def query(host, second):
@@ -624,7 +626,12 @@ def test_live_complete_picks_closed_post_start_segment_and_skips_first(
     str(tmp_path / "archive" / "c1.x" / str(SEG_EPOCH))
   }
   seconds = [int(t) for t in SEG_TIMES]
-  assert [s for _h, s in asked] == [seconds[1], seconds[3], seconds[6]]
+  assert [s for _h, s in asked] == [
+    seconds[0],
+    seconds[1],
+    seconds[3],
+    seconds[6],
+  ]
   assert {h for h, _s in asked} == {"c1.x"}
   assert all(
     s["missing_n"] == 0 and s["expected_n"] == 3 for s in sec["samples"]
