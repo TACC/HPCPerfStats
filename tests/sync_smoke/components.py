@@ -460,7 +460,7 @@ REGISTRY: tuple[Component, ...] = (
     "subsystem:space-admission",
     "subsystem",
     ("SYNC-T2-ADVANCE",),
-    ("SYNC-STALL-RSS-HOLD",),
+    ("SYNC-STALL-RSS-HOLD", "SYNC-SPACE-PRESSURE"),
     (ERR,),
     log_patterns=(
       r"archive_space_admit deny",

@@ -503,6 +503,23 @@ def test_quarantine_growth():
   assert sev(run(cid, short)) == {"skipped"}
 
 
+def test_space_pressure_warns_with_free_space_and_parked_appends():
+  """hpcperfstats02 2026-12-18: 781 append claims sat parked for hours under
+  space pressure and no digest said so."""
+  cid = "SYNC-SPACE-PRESSURE"
+  under = census(
+    60, space="pressure", free="0.71T", resume_at="2.00T", parked=781
+  )
+  got = run(cid, make_ctx([census(1, space="ok", free="3T"), under]))
+  assert sev(got) == {"warn"}
+  msg = got[0].message
+  assert "free=0.71T" in msg and "2.00T" in msg and "781 append" in msg
+  ok = census(60, space="ok", free="3.1T", pressure_below="1.00T")
+  got = run(cid, make_ctx([under, ok], tier="t1"))
+  assert sev(got) == {"info"} and "free=3.1T" in got[0].message
+  assert sev(run(cid, make_ctx([census(1)], tier="t2"))) == {"n/a"}
+
+
 def test_reaped_growth():
   cid = "SYNC-REAPED-GROWTH"
   reap = line(

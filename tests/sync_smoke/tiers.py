@@ -2698,6 +2698,47 @@ def check_reaped_growth(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", f"reaps {prev:.1f}/h -> {rate:.1f}/h")]
 
 
+def check_space_pressure(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SPACE-PRESSURE``: the daily archive filesystem has free space.
+
+  Reads the newest census ``space=`` token. Under pressure only clone
+  appends to open tars run: sealed-day restores and copying appends stay
+  parked until free space reaches ``resume_at``, so days needing them do
+  not close.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Warn while ``space=pressure`` (with ``free=``,
+    ``resume_at=`` and the parked append claims); info with the free space
+    otherwise; n/a without a ``space=`` token (the pressure gate is off).
+
+  Examples:
+    >>> check_space_pressure(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SPACE-PRESSURE"
+  row = next((r for r in reversed(ctx.census) if "space" in r.tokens), None)
+  if row is None:
+    return [finding(cid, "n/a", "no census space= token (pressure gate off)")]
+  tok = row.tokens
+  if tok["space"] != "pressure":
+    return [finding(cid, "info", f"space=ok free={tok.get('free', '-')}")]
+  return [
+    finding(
+      cid,
+      "warn",
+      f"daily archive filesystem under space pressure: free="
+      f"{tok.get('free', '-')}, growth resumes at {tok.get('resume_at', '-')};"
+      f" {tok.get('parked', '-')} append claim(s) parked (sealed-day restores"
+      " and copying appends wait; only clone appends to open tars run)",
+      expected="space=ok",
+      actual={k: tok.get(k) for k in ("space", "free", "resume_at", "parked")},
+      evidence=[row],
+    )
+  ]
+
+
 def window_counts(ctx: TierContext) -> dict[str, float]:
   """Return the window rates the next tier compares against.
 
@@ -2795,6 +2836,7 @@ CHECKS: tuple[CheckSpec, ...] = (
       ("SYNC-SEAL-GUARD-MERGE", TIERS, check_seal_guard_merge),
       ("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
       ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
+      ("SYNC-SPACE-PRESSURE", TIERS, check_space_pressure),
     )
   ),
   *(
