@@ -45,7 +45,7 @@ To deploy a release:
 1. Rewrite the site INI if the release changes `hpcperfstats.ini.example` ([Rewrite the site INI](#rewrite-the-site-ini)).
 2. Run `./scripts/rebuild_full_site.sh`.
    It bakes the INI into the image (immutable-image policy: never bind-mount a mutable INI over production).
-3. Check the end of the output for `Stack summary`: the Compose network id, `podman-compose ps -a`, and the container and image id of each service.
+3. Check the end of the output for `Stack summary`: the Compose network id, `podman-compose ps`, and the container and image id of each service.
 4. As root, let the rebuild follow the deploy smoke T0 (about 15 minutes), then read its result ([Deploy smoke](#deploy-smoke)).
 
 The image build runs the Dockerfile stage `codon-build` (`hpcperfstats/dbload/codon/build_codon_ext.sh` inside the image) and ships `/opt/hpcperfstats/codon_parse` for `sync_timedb` (on `PYTHONPATH` in supervisord).

@@ -64,10 +64,18 @@ _PODMAN_STUB = r"""
 case "$1" in
   ps)
     [ -z "${STUB_PS_RC:-}" ] || exit "$STUB_PS_RC"
+    case "$*" in *"index .Labels"*)
+      echo "Error: cannot index slice/array with type string" >&2
+      exit 125 ;;
+    esac
     echo "$*" >"$STUB_DIR/ps_args"
+    svc=""
+    for a in "$@"; do
+      case "$a" in label=com.docker.compose.service=*) svc="${a##*=}" ;; esac
+    done
     printf '%s\n' "${STUB_PS:-p_web_1 web
 p_pipeline_1 pipeline
-p_pipeline_2 pipeline}"
+p_pipeline_2 pipeline}" | awk -v s="$svc" '$2 == s { print $1 }'
     ;;
   inspect)
     [ -z "${STUB_INSPECT_RC:-}" ] || exit "$STUB_INSPECT_RC"
@@ -234,6 +242,26 @@ def test_pipeline_identity_reads_first_pipeline(tmp_path: Path) -> None:
   )
   ps = (tmp_path / "ps_args").read_text()
   assert "--filter label=com.docker.compose.project=proj" in ps
+
+
+def test_compose_containers_selects_each_service_by_label_filter(
+  tmp_path: Path,
+) -> None:
+  """Podman 6 renders ``.Labels`` in ``ps --format`` as a string.
+
+  The stub fails like podman 6 on ``index .Labels`` (hpcperfstats01
+  2026-12-18: HARNESS-NO-PIPELINE with the pipeline up), so the lookup
+  must select each service by label filter.
+  """
+  result = _bash(
+    tmp_path,
+    'compose_containers proj\necho "$PIPELINE|$WEB|$RABBITMQ"',
+    STUB_PS="p_rabbitmq_1 rabbitmq\np_web_1 web\np_pipeline_1 pipeline",
+  )
+  assert result.returncode == 0, result.stderr
+  assert result.stdout.strip() == "p_pipeline_1|p_web_1|p_rabbitmq_1"
+  ps = (tmp_path / "ps_args").read_text()
+  assert "--filter label=com.docker.compose.service=rabbitmq" in ps
 
 
 @pytest.mark.parametrize(

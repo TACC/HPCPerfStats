@@ -54,9 +54,17 @@ _STUBS = {
 printf '%s\n' "$*" >>"$S/podman_calls"
 case "$1" in
   ps)
+    case "$*" in *"index .Labels"*)
+      echo "Error: cannot index slice/array with type string" >&2
+      exit 125 ;;
+    esac
+    svc=""
+    for a in "$@"; do
+      case "$a" in label=com.docker.compose.service=*) svc="${a##*=}" ;; esac
+    done
     if [ -f "$S/ps" ]; then cat "$S/ps"; else
       printf 'p_web_1 web\np_db_1 db\np_proxy_1 proxy\np_valkey_1 valkey\n'
-    fi ;;
+    fi | awk -v s="$svc" '$2 == s { print $1 }' ;;
   inspect) echo "$STUB_WEB_IMAGE" ;;
   image)
     case "$2" in

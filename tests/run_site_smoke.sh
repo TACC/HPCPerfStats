@@ -262,22 +262,19 @@ ini_first_server() {
   ' hpcperfstats.ini
 }
 
+# podman 6 renders .Labels in --format as a string, so each role is
+# selected by label filter.
 discover_containers() {
-  local listing name service
-  listing="$(podman ps \
-    --filter "label=com.docker.compose.project=${PROJECT}" \
-    --format '{{.Names}} {{index .Labels "com.docker.compose.service"}}')" ||
-    die PODMAN-PS "podman ps failed"
-  while read -r name service; do
-    case "$service" in
-      web | db | proxy)
-        [[ -n "${CONTAINER[$service]:-}" ]] || CONTAINER[$service]="$name"
-        ;;
-    esac
-  done <<<"$listing"
+  local role names
+  for role in web db proxy; do
+    names="$(podman ps \
+      --filter "label=com.docker.compose.project=${PROJECT}" \
+      --filter "label=com.docker.compose.service=${role}" \
+      --format '{{.Names}}')" || die PODMAN-PS "podman ps failed"
+    [[ -z "$names" ]] || CONTAINER[$role]="${names%%$'\n'*}"
+  done
   [[ -n "${CONTAINER[web]:-}" ]] ||
     die NO-WEB "no running web container in project ${PROJECT}"
-  local role
   for role in db proxy; do
     [[ -n "${CONTAINER[$role]:-}" ]] ||
       note "WARN PREFLIGHT-NO-${role^^}: no running ${role} container in project ${PROJECT}"

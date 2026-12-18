@@ -21,23 +21,17 @@ readonly BUILD_IDENTITY=/home/hpcperfstats/hpcperfstats/site/build_identity.json
 
 # First pipeline, web and rabbitmq container of compose project $1 ->
 # PIPELINE, WEB, RABBITMQ (empty when absent). Returns non-zero when podman
-# ps fails.
+# ps fails. podman 6 renders .Labels in --format as a string, so each
+# service is selected by label filter (podman ANDs label filters).
 compose_containers() {
-  local listing name service
-  listing="$(podman ps \
-    --filter "label=com.docker.compose.project=$1" \
-    --format '{{.Names}} {{index .Labels "com.docker.compose.service"}}')" ||
-    return
-  PIPELINE=""
-  WEB=""
-  RABBITMQ=""
-  while read -r name service; do
-    case "$service" in
-      pipeline) [[ -n "$PIPELINE" ]] || PIPELINE="$name" ;;
-      web) [[ -n "$WEB" ]] || WEB="$name" ;;
-      rabbitmq) [[ -n "$RABBITMQ" ]] || RABBITMQ="$name" ;;
-    esac
-  done <<<"$listing"
+  local service names
+  for service in pipeline web rabbitmq; do
+    names="$(podman ps \
+      --filter "label=com.docker.compose.project=$1" \
+      --filter "label=com.docker.compose.service=${service}" \
+      --format '{{.Names}}')" || return
+    printf -v "${service^^}" '%s' "${names%%$'\n'*}"
+  done
 }
 
 # StartedAt (unix) and image ID of container $1 -> STARTED, IMAGE.

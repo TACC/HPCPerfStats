@@ -1029,8 +1029,8 @@ print_stack_summary() {
   net_id="$("${PODMAN[@]}" network inspect "${HPCPERFSTATS_NETWORK_NAME}" --format '{{.Id}}' 2>/dev/null || echo 'MISSING')"
   echo "Network ${HPCPERFSTATS_NETWORK_NAME} id=${net_id}"
   echo ""
-  echo "--- podman-compose ps -a ---"
-  "${PODMAN_COMPOSE[@]}" ps -a 2>/dev/null || true
+  echo "--- podman-compose ps ---"
+  "${PODMAN_COMPOSE[@]}" ps 2>/dev/null || true
   echo ""
   echo "--- Containers (name / container ID / image ID / status) ---"
   "${PODMAN[@]}" ps -a \
