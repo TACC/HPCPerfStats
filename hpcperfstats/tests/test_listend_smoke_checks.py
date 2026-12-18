@@ -857,6 +857,142 @@ def test_live_db_backpressure():
   assert sev(ctx(lines, tier="t1"), K.check_live_db_backpressure) == "fail"
 
 
+def _codon(status: str | None, abi: str = "cp314t", **last: object):
+  token = "" if status is None else f" codon_parse={status}"
+  return [
+    x.replace("db_workers=0", f"db_workers=32{token}").replace(
+      "abi=cp314t", f"abi={abi}"
+    )
+    for x in _db_on(3, **last)
+  ]
+
+
+def test_live_db_codon_enabled_is_info():
+  got = K.check_live_db_codon(ctx(_codon("enabled")))[0]
+  assert (got.severity, got.message) == (
+    "info",
+    "codon_parse=enabled on abi=cp314t",
+  )
+
+
+def test_live_db_codon_disabled_on_the_pipeline_interpreter_fails():
+  got = K.check_live_db_codon(ctx(_codon("disabled")))[0]
+  assert got.severity == "fail"
+  assert "codon_parse=disabled on abi=cp314t" in got.message
+
+
+def test_live_db_codon_disabled_on_a_gil_interpreter_warns():
+  assert sev(ctx(_codon("disabled", abi="cp314")), K.check_live_db_codon) == (
+    "warn"
+  )
+
+
+def test_live_db_codon_without_the_token_is_skipped():
+  assert sev(ctx(_codon(None)), K.check_live_db_codon) == "skipped"
+
+
+def test_live_db_codon_fails_on_a_parse_failure_line():
+  warn = ln(
+    30,
+    "WARN: listend db ingest sample parse failed host=c1.x"
+    " error_type=RuntimeError error=codon worker EOF suppressed_n=0",
+    "listend-db-3",
+  )
+  lines = [*_codon("enabled"), warn]
+  got = K.check_live_db_codon(ctx(sorted(lines)))[0]
+  assert got.severity == "fail"
+  assert "1 WARN lines" in got.message
+
+
+def test_live_db_codon_fails_when_parse_errors_rise():
+  lines = _codon("enabled", db_parse_err_total=4)
+  got = K.check_live_db_codon(ctx(lines))[0]
+  assert got.severity == "fail"
+  assert "db_parse_err_total +4" in got.message
+
+
+def test_live_db_codon_is_na_with_live_db_off():
+  assert sev(ctx(healthy(3)), K.check_live_db_codon) == "n/a"
+
+
+def _complete_sample(db_n: int, missing: list[str], **kw: object) -> dict:
+  row = {
+    "segment": "/a/c1.x/1796000000",
+    "host": "c1.x",
+    "second": 1796000600,
+    "expected_n": 3,
+    "db_n": db_n,
+    "missing_n": len(missing),
+    "missing": missing,
+    "extra_n": 0,
+    "db_error": None,
+  }
+  row.update(kw)
+  return row
+
+
+def _complete_facts(*samples: dict, parse_errors=()) -> dict:
+  return {
+    "live_db_complete": {
+      "listend_started_at": BASE,
+      "scan": {
+        "hosts": 9,
+        "hosts_with_segment": 1,
+        "oversize": 0,
+        "truncated": False,
+      },
+      "segments": 1,
+      "parse_errors": list(parse_errors),
+      "samples": list(samples),
+    }
+  }
+
+
+def test_live_db_complete_fails_on_an_incomplete_sample():
+  facts = _complete_facts(
+    _complete_sample(3, []),
+    _complete_sample(2, ["mem/MemFree/"], second=1796001200),
+  )
+  got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))[0]
+  assert got.severity == "fail"
+  assert "c1.x @1796001200 has 2 of 3 keys, missing mem/MemFree/" in (
+    got.message
+  )
+
+
+def test_live_db_complete_passes_complete_and_absent_samples():
+  facts = _complete_facts(_complete_sample(3, []), _complete_sample(0, ["x"]))
+  got = K.check_live_db_complete(ctx(_db_on(3), tier="t2", facts=facts))[0]
+  assert got.severity == "info"
+  assert "1 sampled seconds complete, 1 not in host_data" in got.message
+
+
+def test_live_db_complete_absent_sample_alone_is_info():
+  facts = _complete_facts(_complete_sample(0, ["a/b/", "c/d/", "e/f/"]))
+  got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))
+  assert got[0].severity == "info"
+
+
+def test_live_db_complete_is_na_with_live_db_off():
+  facts = _complete_facts(_complete_sample(2, ["mem/MemFree/"]))
+  got = K.check_live_db_complete(ctx(healthy(3), tier="t1", facts=facts))
+  assert got[0].severity == "n/a"
+
+
+@pytest.mark.parametrize(
+  "facts",
+  [
+    None,
+    {"live_db_complete": {"skipped": "no closed segment named after"}},
+    _complete_facts(_complete_sample(2, ["m/e/"], db_error="timeout")),
+    _complete_facts(parse_errors=["/a/c1.x/1: ValueError: bad"]),
+  ],
+)
+def test_live_db_complete_skips_without_a_readable_sample(facts):
+  got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))
+  assert got[0].severity == "skipped"
+
+
 def test_census_alive():
   assert sev(ctx(healthy(10), end=601.0), K.check_census_alive) == "info"
   lines = [census(60), census(500)]

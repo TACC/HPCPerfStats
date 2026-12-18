@@ -2,8 +2,9 @@
 
 The collector runs the way the deploy smoke streams it into the pipeline:
 ``python3 -I -`` with the ``facts_bundle listend`` program
-(collector_base.py + collect_facts.py) on stdin, the archive dir and Valkey
-location from the environment overrides or an ``HPCPERFSTATS_INI`` file.
+(collector_base.py + readonly_db.py + collect_facts.py) on stdin, the archive
+dir and Valkey location from the environment overrides or an
+``HPCPERFSTATS_INI`` file.
 Valkey is a fake unix-socket server thread that speaks the RESP subset the
 collector uses (AUTH, SELECT, SCAN, TTL, GETRANGE) and records every command.
 """
@@ -562,3 +563,222 @@ def test_load_rabbitmq_boot_missing(tmp_path):
   out = rf.load_rabbitmq_boot(str(tmp_path))
   assert out["status"] == "missing"
   assert out["reason"] == f"{rf.BOOT_FILENAME} absent"
+
+
+SEG_EPOCH = 1796000000
+SEG_TIMES = [SEG_EPOCH + 600 * i + 0.5 for i in range(7)]
+
+
+def segment_text(host: str = "c1.x") -> bytes:
+  """A closed raw segment: ``$`` header, schema, seven samples."""
+  lines = [
+    "$hpcperfstats 3.1",
+    f"$hostname {host}",
+    "!cpu user,E,W=64,U=cs system,E,W=64,U=cs",
+    "!mem MemFree,U=KB",
+  ]
+  for i, t in enumerate(SEG_TIMES):
+    lines += [
+      f"{t} 123 {host}",
+      f"cpu 0 {100 + i * 10} {50 + i}",
+      f"cpu 1 {200 + i * 10} {60 + i}",
+      f"mem 0 {1000 + i}",
+    ]
+  return ("\n".join(lines) + "\n").encode()
+
+
+FULL_KEYS = [("cpu", "system", ""), ("cpu", "user", ""), ("mem", "MemFree", "")]
+
+
+def live_archive(root: Path) -> Path:
+  """Host ``c1.x`` with one closed post-start segment plus noise."""
+  archive = root / "archive"
+  host = archive / "c1.x"
+  touch(host / str(SEG_EPOCH), 4000, segment_text())
+  touch(host / "current", 10, segment_text())
+  os.link(host / "current", host / str(SEG_EPOCH + 9000))
+  touch(host / str(SEG_EPOCH - 100000), 90000, segment_text())
+  touch(archive / "nohost" / str(SEG_EPOCH), 4000, segment_text("nohost"))
+  return archive
+
+
+def run_live(archive: Path, query, started: float = SEG_EPOCH - 1000.0):
+  return cf.collect_live_db_complete(
+    str(archive), True, started, ".x", NOW, query
+  )
+
+
+def test_live_complete_picks_closed_post_start_segment_and_skips_first(
+  tmp_path,
+):
+  asked: list[tuple[str, int]] = []
+
+  def query(host, second):
+    asked.append((host, second))
+    return FULL_KEYS
+
+  sec = run_live(live_archive(tmp_path), query)
+  assert sec["segments"] == 1
+  assert sec["scan"]["hosts"] == 1
+  assert {s["segment"] for s in sec["samples"]} == {
+    str(tmp_path / "archive" / "c1.x" / str(SEG_EPOCH))
+  }
+  seconds = [int(t) for t in SEG_TIMES]
+  assert [s for _h, s in asked] == [seconds[1], seconds[3], seconds[6]]
+  assert {h for h, _s in asked} == {"c1.x"}
+  assert all(
+    s["missing_n"] == 0 and s["expected_n"] == 3 for s in sec["samples"]
+  )
+
+
+def test_live_complete_reports_missing_keys_of_an_incomplete_sample(tmp_path):
+  sec = run_live(live_archive(tmp_path), lambda h, s: FULL_KEYS[:2])
+  row = sec["samples"][0]
+  assert (row["db_n"], row["missing_n"], row["missing"]) == (
+    2,
+    1,
+    ["mem/MemFree/"],
+  )
+
+
+def test_live_complete_absent_sample_has_no_db_rows(tmp_path):
+  sec = run_live(live_archive(tmp_path), lambda h, s: [])
+  assert all(s["db_n"] == 0 and s["missing_n"] == 3 for s in sec["samples"])
+
+
+def test_live_complete_skips_too_new_samples(tmp_path):
+  archive = live_archive(tmp_path)
+  newest = int(SEG_TIMES[3]) + cf.LIVE_COMPLETE_MIN_AGE_S
+  sec = cf.collect_live_db_complete(
+    str(archive), True, SEG_EPOCH - 1000.0, ".x", newest, lambda h, s: []
+  )
+  assert max(s["second"] for s in sec["samples"]) == int(SEG_TIMES[3])
+
+
+def test_live_complete_records_db_timeout(tmp_path):
+  def query(host, second):
+    raise cf.QueryError("LIVE_COMPLETE_KEYS", "canceled", timeout=True)
+
+  sec = run_live(live_archive(tmp_path), query)
+  assert {s["db_error"] for s in sec["samples"]} == {"timeout"}
+
+
+def test_live_complete_segment_without_host_rows_gives_no_samples(tmp_path):
+  archive = tmp_path / "archive"
+  touch(archive / "c1.x" / str(SEG_EPOCH), 4000, b"garbage\n")
+  sec = run_live(archive, lambda h, s: [])
+  assert (sec["segments"], sec["samples"], sec["parse_errors"]) == (1, [], [])
+
+
+def test_live_complete_records_parse_errors(tmp_path, monkeypatch):
+  def boom(path, newest):
+    raise ValueError("bad schema")
+
+  monkeypatch.setattr(cf, "expected_sample_keys", boom)
+  sec = run_live(live_archive(tmp_path), lambda h, s: [])
+  assert sec["samples"] == []
+  assert sec["parse_errors"][0].endswith("ValueError: bad schema")
+
+
+@pytest.mark.parametrize(
+  ("enabled", "started", "why"),
+  [
+    (False, 1.0, "live DB ingest off"),
+    ("FileNotFoundError: no ini", 1.0, "unreadable: FileNotFoundError"),
+    (True, None, "no listend.py process found"),
+    (True, NOW, "no closed segment named after listend start"),
+  ],
+)
+def test_live_complete_skip_reasons(tmp_path, enabled, started, why):
+  with pytest.raises(cf.SectionSkipped, match=why):
+    cf.collect_live_db_complete(
+      str(live_archive(tmp_path)), enabled, started, ".x", NOW, None
+    )
+
+
+def test_live_complete_section_matches_schema(tmp_path):
+  sec = run_live(live_archive(tmp_path), lambda h, s: FULL_KEYS[:1])
+  doc_schema = SCHEMA["properties"]["live_db_complete"]
+  jsonschema.validate(sec, {"$defs": SCHEMA["$defs"], **doc_schema})
+
+
+def test_listend_started_at_reads_fake_proc(tmp_path):
+  proc = tmp_path / "proc"
+  (proc / "7").mkdir(parents=True)
+  (proc / "9").mkdir()
+  (proc / "stat").write_text("cpu 1 2\nbtime 1796000000\n")
+  ticks = os.sysconf("SC_CLK_TCK")
+  rest = " ".join(["S"] + ["0"] * 18 + [str(500 * ticks)])
+  (proc / "7" / "cmdline").write_bytes(b"listend.py [main]\0")
+  (proc / "7" / "stat").write_text(f"7 (python3) {rest} 0 0\n")
+  (proc / "9" / "cmdline").write_bytes(b"sync_timedb.py [main]\0")
+  (proc / "9" / "stat").write_text(f"9 (python3) {rest} 0 0\n")
+  assert cf.listend_started_at(str(proc)) == 1796000500.0
+
+
+def test_collector_skips_live_complete_without_a_post_start_segment(
+  tmp_path, valkey
+):
+  archive = build_archive(tmp_path)
+  ini = tmp_path / "hpcperfstats.ini"
+  ini.write_text(
+    "[DEFAULT]\nhost_name_ext = .x\n\n"
+    f"[PIPELINE]\narchive_dir = {archive}\nlistend_db_ingest_enabled = yes\n"
+  )
+  res = subprocess.run(
+    [
+      sys.executable,
+      "-I",
+      "-",
+      "--now",
+      str(NOW),
+      "--listend-started-at",
+      str(NOW),
+      "--valkey-location",
+      f"unix://{valkey({}).path}?db=1",
+    ],
+    input=BUNDLE,
+    capture_output=True,
+    cwd=tmp_path,
+    env={"PATH": os.environ.get("PATH", ""), "HPCPERFSTATS_INI": str(ini)},
+    timeout=60,
+    check=True,
+  )
+  doc = json.loads(res.stdout)
+  jsonschema.validate(doc, SCHEMA)
+  assert doc["live_db_complete"]["skipped"].startswith(
+    "no closed segment named after listend start"
+  )
+
+
+def test_live_complete_parse_never_persists_side_table_marks(
+  tmp_path, monkeypatch
+):
+  from hpcperfstats.dbload.lib import (
+    monitor_mark_side_ingest as side,
+    sync_timedb_parsing as stp,
+  )
+
+  lines = ["$hpcperfstats 3.1", "$hostname c1.x", "!cpu user,E,W=64,U=cs"]
+  for i in range(3):
+    lines += [
+      f"{SEG_EPOCH + 600 * i}.5 123 c1.x",
+      "%jobs jids=123",
+      "%affinity jid=123 cpus=0-1 gpus=- cg=x",
+      f"cpu 0 {100 + i}",
+    ]
+  path = tmp_path / str(SEG_EPOCH)
+  path.write_text("\n".join(lines) + "\n")
+  persisted: list = []
+
+  def record(marks):
+    persisted.append(marks)
+
+  monkeypatch.setattr(side, "persist_monitor_marks", record)
+  stp.parse_stats_lines(lines, 0, delta_carry=stp.DeltaCarryState())
+  assert persisted, "the plain ingest parse persists these marks"
+  persisted.clear()
+  keys = cf.expected_sample_keys(str(path), NOW)
+  assert keys
+  assert persisted == []
+  assert side.persist_monitor_marks is record

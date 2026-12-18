@@ -92,9 +92,9 @@ Attributes:
   AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
     RabbitMQ connection`` and one ``Starting Connection`` line per this many
     seconds across all consumers.
-  _amqp_connect_error_log: Process-wide ``_LogThrottle`` of the connect
+  _amqp_connect_error_log: Process-wide ``LogThrottle`` of the connect
     error line.
-  _amqp_starting_connection_log: Process-wide ``_LogThrottle`` of the
+  _amqp_starting_connection_log: Process-wide ``LogThrottle`` of the
     ``Starting Connection`` line; separate from the error throttle so a
     reconnect attempt never hides the error line that follows it.
   _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
@@ -152,6 +152,7 @@ from hpcperfstats.dbload.lib.daemon_last_exit import (
 )
 from hpcperfstats.dbload.lib.daemon_telemetry import (
   LISTEND_SCRIPT,
+  LogThrottle,
   census_clock_tokens,
   make_action_required_tag,
   set_thread_role,
@@ -355,63 +356,8 @@ BROKER_WAIT_LOG_INTERVAL_S = 30.0
 AMQP_CONNECT_ERROR_LOG_INTERVAL_S = 30.0
 
 
-class _LogThrottle:
-  """Let one log line through per interval and count the ones held back.
-
-  ``take`` holds a lock because the AMQP consumer threads share one throttle.
-
-  Attributes:
-    interval_s: Shortest gap between two lines that go through.
-    last_monotonic: When the last line went through, or None.
-    suppressed: Lines held back since then.
-    lock: Guard for ``last_monotonic`` and ``suppressed``.
-  """
-
-  def __init__(self, interval_s: float) -> None:
-    """
-    Store an empty throttle; its first ``take`` goes through.
-
-    Args:
-      interval_s (float): Shortest gap between two lines that go through.
-
-    Returns:
-      None
-
-    Examples:
-      >>> _LogThrottle(30.0).suppressed
-      0
-    """
-    self.interval_s = float(interval_s)
-    self.last_monotonic: float | None = None
-    self.suppressed = 0
-    self.lock = Lock()
-
-  def take(self) -> int | None:
-    """
-    Decide whether the caller logs its line now.
-
-    Returns:
-      int | None: Lines held back since the last one that went through
-      (the caller logs it as ``suppressed_n=``), or None when this line is
-      held back too.
-
-    Examples:
-      >>> t = _LogThrottle(60.0)
-      >>> t.take(), t.take(), t.suppressed
-      (0, None, 1)
-    """
-    now = time.monotonic()
-    with self.lock:
-      last = self.last_monotonic
-      if last is not None and now - last < self.interval_s:
-        self.suppressed += 1
-        return None
-      held, self.suppressed, self.last_monotonic = self.suppressed, 0, now
-      return held
-
-
-_amqp_connect_error_log = _LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
-_amqp_starting_connection_log = _LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+_amqp_connect_error_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+_amqp_starting_connection_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
 
 
 def _amqp_broker_probe() -> BaseException | None:
@@ -455,7 +401,7 @@ def _wait_for_amqp_broker() -> bool:
     True
   """
   started = time.monotonic()
-  throttle = _LogThrottle(BROKER_WAIT_LOG_INTERVAL_S)
+  throttle = LogThrottle(BROKER_WAIT_LOG_INTERVAL_S)
   attempts = 0
   while True:
     attempts += 1
@@ -503,6 +449,31 @@ def _valkey_boot_probe() -> str:
   return "ok"
 
 
+def _codon_parse_status() -> str:
+  """
+  Return the Codon ingest-parse status the live DB parse threads run under.
+
+  Reads the ``status=`` word of the bridge's
+  ``format_codon_parse_startup_line``, the same source as sync_timedb's
+  ``codon_parse status=`` startup line.
+
+  Returns:
+    str: ``enabled`` or ``disabled``, or ``error`` when the bridge raised.
+
+  Examples:
+    >>> _codon_parse_status() in ("enabled", "disabled", "error")
+    True
+  """
+  try:
+    from hpcperfstats.dbload.lib.sync_timedb_codon_bridge import (
+      format_codon_parse_startup_line,
+    )
+
+    return format_codon_parse_startup_line().split()[1].partition("=")[2]
+  except Exception:
+    return "error"
+
+
 def _format_listend_boot_ready_line(
   last_exit: LastExitRecorder, consuming: int, consumers: int
 ) -> str:
@@ -538,6 +509,7 @@ def _format_listend_boot_ready_line(
     f"archive_threads={_archive_pool_n} "
     f"db_ingest={'off' if db_pool is None else 'on'} "
     f"db_workers={0 if db_pool is None else db_pool.pool_processes} "
+    f"{'' if db_pool is None else f'codon_parse={_codon_parse_status()} '}"
     f"backpressure={cfg.get_listend_db_ingest_backpressure()} "
     f"valkey={_valkey_boot_probe()} "
     f"{format_previous_exit_tokens(last_exit.previous)}"
@@ -3812,6 +3784,7 @@ def _listend_census_line(now: float | None = None) -> str:
     f"listend census {census_clock_tokens(now)} {counts}"
     f" db_ok_total={int(db.get('db_ok', 0))}"
     f" db_err_total={int(db.get('db_err', 0))}"
+    f" db_parse_err_total={int(db.get('parse_err', 0))}"
     f" db_drop_total={int(db.get('queue_drops', 0))}"
     f" consuming={consuming}/{len(sessions)}"
     f" alive=consume:{alive_amqp_consumer_count()}/"

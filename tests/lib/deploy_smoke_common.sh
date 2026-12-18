@@ -96,8 +96,8 @@ harness_run_argv() {
 facts_bundle_files() {
   FACTS_BUNDLE=(tests/smoke_core/collector_base.py)
   case "$1" in
-    sync | listend) ;;
-    metrics) FACTS_BUNDLE+=(tests/smoke_core/readonly_db.py) ;;
+    sync) ;;
+    listend | metrics) FACTS_BUNDLE+=(tests/smoke_core/readonly_db.py) ;;
     *) return 1 ;;
   esac
   FACTS_BUNDLE+=("tests/$1_smoke/collect_facts.py")

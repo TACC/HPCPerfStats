@@ -4,9 +4,9 @@ The sync_timedb, listend and update_metrics facts collectors run inside the
 running pipeline container as one stdin program for ``python3 -I -``, so
 nothing is written into the container. ``facts_bundle_files`` in
 ``tests/lib/deploy_smoke_common.sh`` is the one list of the files joined
-per collector: this module, then (metrics only) ``readonly_db.py``, then
-``<part>_smoke/collect_facts.py``. The collector uses the names defined
-here without importing them (``noqa: F821`` where ruff needs it).
+per collector: this module, then (listend and metrics) ``readonly_db.py``,
+then ``<part>_smoke/collect_facts.py``. The collector uses the names
+defined here without importing them (``noqa: F821`` where ruff needs it).
 
 Concatenation contract (the same as ``readonly_db.py``): this module imports
 only the standard library at top level, has no relative or test-package

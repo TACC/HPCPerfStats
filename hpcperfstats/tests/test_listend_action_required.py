@@ -102,7 +102,7 @@ def test_archive_worker_failure_is_tagged_on_the_same_line(monkeypatch, lines):
 )
 def test_queue_declare_rejection_is_tagged(lines, exc, tagged, monkeypatch):
   monkeypatch.setattr(
-    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
+    listend, "_amqp_connect_error_log", listend.LogThrottle(30.0)
   )
   assert listend._log_amqp_outer_loop_error(exc) == "connection"
   (line,) = lines

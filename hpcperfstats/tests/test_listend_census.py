@@ -99,6 +99,7 @@ CENSUS_TOKENS = (
   *(f"{k}_total" for k in listend._LISTEND_TOTAL_KEYS),
   "db_ok_total",
   "db_err_total",
+  "db_parse_err_total",
   "db_drop_total",
   "consuming",
   "alive",
@@ -178,7 +179,13 @@ def test_census_never_calls_the_10_minute_suffix(monkeypatch):
     _workers = ()
 
     def snapshot_counters(self):
-      return {"db_ok": 5, "db_err": 1, "queue_drops": 7, "db_queue_depth": 0}
+      return {
+        "db_ok": 5,
+        "db_err": 1,
+        "parse_err": 3,
+        "queue_drops": 7,
+        "db_queue_depth": 0,
+      }
 
     def format_idle_monitor_suffix(self):
       calls.append("suffix")
@@ -192,6 +199,7 @@ def test_census_never_calls_the_10_minute_suffix(monkeypatch):
   tokens = _tokens(listend._listend_census_line(now=10.0))
   assert calls == []
   assert (tokens["db_ok_total"], tokens["db_err_total"]) == ("5", "1")
+  assert tokens["db_parse_err_total"] == "3"
   assert tokens["db_drop_total"] == "7"
   assert tokens["alive"].endswith(",db:0/2")
 

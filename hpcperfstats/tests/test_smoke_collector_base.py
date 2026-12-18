@@ -3,7 +3,7 @@
 The sync, listend and metrics facts collectors run in the pipeline container
 as one stdin program each: ``facts_bundle <part>`` in
 ``tests/lib/deploy_smoke_common.sh`` joins ``collector_base.py`` (and, for
-metrics, ``readonly_db.py``) before the collector. These tests pin the
+listend and metrics, ``readonly_db.py``) before the collector. These tests pin the
 shared error sink, skip shape and capped JSON sidecar read, and that each
 bundle is one valid program: no redefined names, no undefined names, its
 doctests pass. The collectors' own tests load their bundle through
@@ -196,7 +196,7 @@ def test_facts_bundle_files_per_part() -> None:
     return CHECKOUT / "tests" / f"{part}_smoke" / "collect_facts.py"
 
   assert bundle_files("sync") == [base, collector("sync")]
-  assert bundle_files("listend") == [base, collector("listend")]
+  assert bundle_files("listend") == [base, readonly, collector("listend")]
   assert bundle_files("metrics") == [base, readonly, collector("metrics")]
 
 

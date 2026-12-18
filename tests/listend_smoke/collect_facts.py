@@ -1,22 +1,24 @@
 """Read-only listend facts collector, streamed into the pipeline container.
 
 The deploy smoke wrapper runs this file, after
-``tests/smoke_core/collector_base.py`` (``facts_bundle listend`` in
-``tests/lib/deploy_smoke_common.sh``), as one stdin program inside the
-running pipeline container (it needs the ``hpcperfstats`` data volume and
-the Valkey socket mount)::
+``tests/smoke_core/collector_base.py`` and ``tests/smoke_core/readonly_db.py``
+(``facts_bundle listend`` in ``tests/lib/deploy_smoke_common.sh``), as one
+stdin program inside the running pipeline container (it needs the
+``hpcperfstats`` data volume and the Valkey socket mount)::
 
   facts_bundle listend | podman exec -i -u hpcperfstats <pipeline> python3 -I -
 
-``_Collector`` and ``read_capped_json`` come from ``collector_base.py``,
-whose docstring states the concatenation contract this file obeys.
+``_Collector``, ``SectionSkipped`` and ``read_capped_json`` come from
+``collector_base.py``, ``ReadOnlySession`` / ``ReadOnlyError`` /
+``QueryError`` from ``readonly_db.py``; their docstrings state the
+concatenation contract this file obeys.
 
 ``-I`` drops ``PYTHONPATH`` and the script directory from ``sys.path``, so
-the only project code reachable is the installed ``hpcperfstats`` package,
-and the only module imported from it is ``conf_parser`` (stdlib-only, no
-Django) for ``archive_dir`` and ``[CACHE] valkey_location``. Everything else
-is stdlib; Valkey is read with raw RESP over its unix socket (no client
-library).
+the only project code reachable is the installed ``hpcperfstats`` package.
+Every section but ``live_db_complete`` imports only ``conf_parser``
+(stdlib-only, no Django) for ``archive_dir``, ``[CACHE] valkey_location``
+and ``listend_db_ingest_enabled``; Valkey is read with raw RESP over its
+unix socket (no client library).
 
 Sections:
 
@@ -35,6 +37,15 @@ Sections:
   the section ``{"skipped": "valkey location is not a unix socket"}``.
 - ``current_vs_recent_host``: hosts whose ``current`` is fresh while their
   ``recent_host`` key is missing or lags.
+- ``live_db_complete`` (live DB ingest only): for the newest closed raw
+  segment of up to ``LIVE_COMPLETE_HOSTS`` hosts written after listend
+  started, the ``(type, event, dev)`` keys the archived-file ingest would
+  write for a few sample seconds, against the ``host_data`` rows of that
+  (host, second). It parses with ``sync_timedb_parsing`` (pandas) and
+  queries through ``ReadOnlySession`` (Django), both imported only when
+  live DB ingest is on and a segment was found. It never writes: the
+  parse's side-table mark writes are switched off (``expected_sample_keys``)
+  and the session is proved read-only before every query.
 
 It writes nothing (no file, no Valkey write command) and signals nothing.
 Output: one JSON document on stdout, shaped as ``facts_schema.json``
@@ -97,9 +108,30 @@ Attributes:
   LIST_CAP (int): Longest sample list per section.
   READ_ONLY_COMMANDS (frozenset[str]): The only Valkey commands sent.
   DIGIT_NAME_RE (re.Pattern[str]): A rotated (digit-epoch) segment name.
+  LIVE_COMPLETE_HOSTS (int): Hosts (one closed segment each) the
+    ``live_db_complete`` section samples.
+  LIVE_COMPLETE_SAMPLES_PER_HOST (int): Sample seconds checked per segment,
+    spread across the file.
+  LIVE_COMPLETE_MAX_FILE_BYTES (int): Largest segment parsed (a larger one
+    is skipped and counted as ``oversize``).
+  LIVE_COMPLETE_MIN_AGE_S (float): A sample younger than this is not
+    checked (listend flushes within ``listend_db_ingest_flush_hold_s``).
+  LIVE_COMPLETE_START_SLACK_S (float): A segment's name epoch must be this
+    far past listend's start, so every sample in it reached the live path
+    (allows node clock skew).
+  LIVE_COMPLETE_TIME_BUDGET_S (float): Wall-clock budget of the segment
+    walk and parses.
+  LIVE_COMPLETE_STATEMENT_TIMEOUT_MS (int): Read-only session
+    ``statement_timeout``.
+  LIVE_COMPLETE_ROW_LIMIT (int): ``LIMIT`` of one host-second query; a
+    result this long is reported as ``db_error=row_limit``.
+  LIVE_COMPLETE_MISSING_CAP (int): Missing keys listed per sample.
+  LIVE_COMPLETE_SQL (str): Keys of one (host, unix second) in
+    ``host_data``.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -149,6 +181,21 @@ LIST_CAP = 50
 
 READ_ONLY_COMMANDS = frozenset({"AUTH", "SELECT", "SCAN", "TTL", "GETRANGE"})
 DIGIT_NAME_RE = re.compile(r"^[0-9]+$")
+
+LIVE_COMPLETE_HOSTS = 8
+LIVE_COMPLETE_SAMPLES_PER_HOST = 3
+LIVE_COMPLETE_MAX_FILE_BYTES = 64 * 1024 * 1024
+LIVE_COMPLETE_MIN_AGE_S = 300.0
+LIVE_COMPLETE_START_SLACK_S = 60.0
+LIVE_COMPLETE_TIME_BUDGET_S = 180.0
+LIVE_COMPLETE_STATEMENT_TIMEOUT_MS = 15_000
+LIVE_COMPLETE_ROW_LIMIT = 20_000
+LIVE_COMPLETE_MISSING_CAP = 8
+LIVE_COMPLETE_SQL = (
+  "SELECT type, event, COALESCE(dev, '') AS dev FROM host_data"
+  " WHERE host = %(host)s AND time >= %(lo)s AND time < %(hi)s"
+  " LIMIT %(limit)s"
+)
 
 
 def _age_histogram(ages: list[float]) -> dict:
@@ -819,6 +866,466 @@ def compare_current_recent_host(
   }
 
 
+def live_db_config() -> tuple[bool | str, str]:
+  """Read ``listend_db_ingest_enabled`` and ``host_name_ext`` (``conf_parser``).
+
+  Returns:
+    tuple[bool | str, str]: The live DB setting, or the read error text
+    (``<type>: <message>``, at most 200 characters) when unreadable; and
+    the host directory suffix (empty when unreadable).
+
+  Examples:
+    >>> type(live_db_config()[0]) in (bool, str)
+    True
+  """
+  try:
+    from hpcperfstats.dbload.lib import conf_parser as cfg
+
+    enabled = bool(cfg.get_listend_db_ingest_enabled())
+    host_ext = str(cfg.get_host_name_ext() or "").strip()
+  except Exception as exc:
+    return f"{type(exc).__name__}: {exc}"[:200], ""
+  return enabled, host_ext
+
+
+def listend_started_at(proc_root: str = "/proc") -> float | None:
+  """Return the start time of the newest ``listend.py`` process.
+
+  The process title is ``listend.py [main]``; its cmdline holds
+  ``listend.py``. Start time = ``btime`` (``/proc/stat``) plus field 22 of
+  ``/proc/<pid>/stat`` in clock ticks.
+
+  Args:
+    proc_root (str): procfs mount (tests pass a fake tree).
+
+  Returns:
+    float | None: Unix start time, or None when no process matched.
+
+  Examples:
+    >>> listend_started_at("/nonexistent-proc") is None
+    True
+  """
+  try:
+    with open(os.path.join(proc_root, "stat"), encoding="ascii") as fh:
+      btime = next(
+        int(line.split()[1]) for line in fh if line.startswith("btime ")
+      )
+    names = os.listdir(proc_root)
+  except OSError, StopIteration, ValueError, IndexError:
+    return None
+  ticks = os.sysconf("SC_CLK_TCK")
+  starts = []
+  for pid in names:
+    if not pid.isdigit():
+      continue
+    base = os.path.join(proc_root, pid)
+    try:
+      with open(os.path.join(base, "cmdline"), "rb") as fh:
+        if b"listend.py" not in fh.read(4096):
+          continue
+      with open(os.path.join(base, "stat"), encoding="ascii") as fh:
+        fields = fh.read(4096).rsplit(")", 1)[1].split()
+      starts.append(btime + int(fields[19]) / ticks)
+    except OSError, IndexError, ValueError:
+      continue
+  return max(starts) if starts else None
+
+
+def closed_segments_since(
+  archive_dir: str, host_ext: str, since: float, deadline: float
+) -> tuple[list[tuple[int, str, int]], dict]:
+  """Pick each host's newest closed raw segment named after ``since``.
+
+  A segment is a digit-named file (its name is the first sample's unix
+  second) in a host directory ending in ``host_ext`` (as discover filters),
+  not the inode of the host's ``current`` (the live segment and its digit
+  link), non-empty and at most ``LIVE_COMPLETE_MAX_FILE_BYTES``.
+
+  Args:
+    archive_dir (str): Archive directory.
+    host_ext (str): ``[DEFAULT] host_name_ext``; empty accepts every host.
+    since (float): Earliest name epoch (listend start plus slack).
+    deadline (float): ``time.monotonic()`` deadline of the walk.
+
+  Returns:
+    tuple[list[tuple[int, str, int]], dict]: ``(epoch, path, size)`` per
+    host, newest first, at most ``LIVE_COMPLETE_HOSTS``; counters
+    ``hosts``, ``hosts_with_segment``, ``oversize`` and ``truncated``.
+
+  Examples:
+    >>> closed_segments_since("/nonexistent-x", "", 0.0, 0.0)[0]
+    []
+  """
+  counters = {
+    "hosts": 0,
+    "hosts_with_segment": 0,
+    "oversize": 0,
+    "truncated": False,
+  }
+  found: list[tuple[int, str, int]] = []
+  try:
+    hosts = [
+      e
+      for e in os.scandir(archive_dir)
+      if not e.name.startswith(".")
+      and e.name.endswith(host_ext)
+      and e.is_dir(follow_symlinks=False)
+    ]
+  except OSError:
+    return [], counters
+  for host in hosts:
+    if counters["hosts"] >= ARCHIVE_HOST_BUDGET or time.monotonic() > deadline:
+      counters["truncated"] = True
+      break
+    counters["hosts"] += 1
+    try:
+      live = os.stat(os.path.join(host.path, "current")).st_ino
+    except OSError:
+      live = None
+    best = None
+    try:
+      with os.scandir(host.path) as it:
+        for entry in it:
+          if not DIGIT_NAME_RE.match(entry.name) or int(entry.name) < since:
+            continue
+          st = entry.stat(follow_symlinks=False)
+          if not stat.S_ISREG(st.st_mode) or st.st_ino == live:
+            continue
+          if not 0 < st.st_size <= LIVE_COMPLETE_MAX_FILE_BYTES:
+            counters["oversize"] += st.st_size > 0
+            continue
+          if best is None or int(entry.name) > best[0]:
+            best = (int(entry.name), entry.path, int(st.st_size))
+    except OSError:
+      continue
+    if best is not None:
+      counters["hosts_with_segment"] += 1
+      found.append(best)
+  found.sort(reverse=True)
+  return found[:LIVE_COMPLETE_HOSTS], counters
+
+
+def spread_pick(items: list, k: int) -> list:
+  """Pick ``k`` items spread evenly across ``items`` (ends included).
+
+  Args:
+    items (list): Sorted candidates.
+    k (int): How many to pick.
+
+  Returns:
+    list: At most ``k`` distinct items in order.
+
+  Examples:
+    >>> spread_pick([1, 2, 3, 4, 5, 6, 7], 3)
+    [1, 4, 7]
+    >>> spread_pick([1, 2], 3)
+    [1, 2]
+  """
+  if len(items) <= k:
+    return list(items)
+  if k == 1:
+    return [items[-1]]
+  idx = sorted({round(i * (len(items) - 1) / (k - 1)) for i in range(k)})
+  return [items[i] for i in idx]
+
+
+def expected_sample_keys(path: str, newest: float) -> dict:
+  """Parse one closed segment the way sync_timedb ingests it.
+
+  Runs the canonical contents path of
+  ``sync_timedb._parse_stats_file_payload_impl``: ``parse_stats_lines``
+  (Codon when the bridge is enabled, else the CPython twin) over every line
+  decoded by ``_decode_stats_readline``, ``build_stats_dataframes``, then
+  ``compute_deltas_and_arc`` when the rows carry no ``arc`` yet. The first
+  sample second of the file is dropped (it has no previous reading in the
+  file), as is every second after ``newest``; up to
+  ``LIVE_COMPLETE_SAMPLES_PER_HOST`` of the rest are picked spread across
+  the file. A key is ``(type, event, dev)`` with ``dev`` as the COPY writer
+  stores it (``_copy_dev_text``, which needs Django set up).
+
+  Read-only: ingest's parse persists ``%affinity`` and sentinel marks to
+  side tables through ``monitor_mark_side_ingest.persist_monitor_marks``,
+  so that function is replaced by a no-op for the duration of the parse.
+
+  Args:
+    path (str): Closed segment path (read only, size checked by the caller).
+    newest (float): Latest sample second to pick.
+
+  Returns:
+    dict: ``(host, second)`` to the set of expected keys.
+
+  Examples:
+    >>> expected_sample_keys("/nonexistent-x", 0.0)  # doctest: +SKIP
+  """
+  from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
+
+  ensure_django()
+  from hpcperfstats.dbload.lib import (
+    monitor_mark_side_ingest as side,
+    sync_timedb_parsing as stp,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_host_data_insert import (
+    _copy_dev_text,
+  )
+
+  with open(path, "rb") as fh:
+    data = fh.read(LIVE_COMPLETE_MAX_FILE_BYTES + 1)
+  lines = [stp._decode_stats_readline(raw) for raw in data.splitlines(True)]
+  del data
+  carry = stp.DeltaCarryState()
+  persist = side.persist_monitor_marks
+  side.persist_monitor_marks = lambda _marks: None
+  try:
+    stats_list, proc_list = stp.parse_stats_lines(lines, 0, delta_carry=carry)
+    del lines
+    frame, _proc = stp.build_stats_dataframes(stats_list, proc_list)
+    if not frame.empty and "arc" not in frame.columns:
+      frame = stp.compute_deltas_and_arc(frame, carry=carry)
+  finally:
+    side.persist_monitor_marks = persist
+  if frame.empty:
+    return {}
+  keys: dict[tuple[str, int], set] = {}
+  for t, host, typ, event, dev in zip(
+    frame["time"],
+    frame["host"],
+    frame["type"],
+    frame["event"],
+    frame["dev"],
+    strict=True,
+  ):
+    second = int(float(t) // 1)
+    keys.setdefault((str(host), second), set()).add(
+      (str(typ), str(event), _copy_dev_text(dev))
+    )
+  seconds = sorted({s for _h, s in keys})
+  usable = [s for s in seconds[1:] if s <= newest]
+  chosen = set(spread_pick(usable, LIVE_COMPLETE_SAMPLES_PER_HOST))
+  return {hs: k for hs, k in keys.items() if hs[1] in chosen}
+
+
+def compare_sample(
+  query: Any, segment: str, host: str, second: int, expected: set
+) -> dict:
+  """Compare the ``host_data`` keys of one (host, second) with the file.
+
+  Args:
+    query (Any): ``query(host, second) -> list[tuple[str, str, str]]``
+      returning the ``(type, event, dev)`` rows in
+      ``[second, second + 1)``; raises ``QueryError`` on a DB error.
+    segment (str): Segment path (reported).
+    host (str): Hostname token of the sample line.
+    second (int): Unix second of the sample.
+    expected (set): Keys the archived file ingest would write.
+
+  Returns:
+    dict: ``segment``, ``host``, ``second``, ``expected_n``, ``db_n``,
+    ``missing_n``, ``missing`` (at most ``LIVE_COMPLETE_MISSING_CAP``
+    ``type/event/dev`` strings), ``extra_n`` and ``db_error`` (None, or
+    ``timeout`` / ``row_limit`` / the error text).
+
+  Examples:
+    >>> compare_sample(
+    ...   lambda h, s: [("cpu", "user", "")],
+    ...   "f",
+    ...   "h",
+    ...   5,
+    ...   {("cpu", "user", ""), ("mem", "free", "")},
+    ... )["missing"]
+    ['mem/free/']
+  """
+  out: dict[str, Any] = {
+    "segment": segment,
+    "host": host,
+    "second": second,
+    "expected_n": len(expected),
+    "db_n": 0,
+    "missing_n": 0,
+    "missing": [],
+    "extra_n": 0,
+    "db_error": None,
+  }
+  try:
+    rows = query(host, second)
+  except QueryError as exc:  # noqa: F821
+    out["db_error"] = "timeout" if exc.timeout else str(exc)[:200]
+    return out
+  if len(rows) >= LIVE_COMPLETE_ROW_LIMIT:
+    out["db_error"] = "row_limit"
+  have = {(str(t), str(e), str(d or "")) for t, e, d in rows}
+  missing = sorted(expected - have)
+  out.update(
+    db_n=len(have),
+    missing_n=len(missing),
+    missing=["/".join(k) for k in missing[:LIVE_COMPLETE_MISSING_CAP]],
+    extra_n=len(have - expected),
+  )
+  return out
+
+
+def collect_live_db_complete(
+  archive_dir: str | None,
+  enabled: bool | str,
+  started_at: float | None,
+  host_ext: str,
+  now: float,
+  query: Any,
+) -> dict:
+  """Check that samples listend wrote live are complete in ``host_data``.
+
+  sync_timedb treats a present (host, unix second) as ingested and never
+  backfills it from the archive, so a live sample with fewer keys than the
+  archived file ingest would write is lost for good.
+
+  Args:
+    archive_dir (str | None): Archive directory.
+    enabled (bool | str): ``listend_db_ingest_enabled``, or why it could
+      not be read.
+    started_at (float | None): listend process start (unix seconds).
+    host_ext (str): ``[DEFAULT] host_name_ext``.
+    now (float): Reference time (unix seconds).
+    query (Any): ``query(host, second)``; called lazily, so a run without
+      samples opens no DB session.
+
+  Returns:
+    dict: ``listend_started_at``, ``scan`` counters, ``segments``,
+    ``parse_errors`` (capped) and ``samples`` (``compare_sample`` rows).
+
+  Raises:
+    SectionSkipped: Live DB off or unknown, archive or listend start
+      unknown, or no closed segment written since listend started.
+
+  Examples:
+    >>> try:
+    ...   collect_live_db_complete(None, True, 1.0, "", 2.0, None)
+    ... except SectionSkipped as exc:
+    ...   print(exc)
+    archive_dir unknown
+  """
+  if isinstance(enabled, str):
+    raise SectionSkipped(  # noqa: F821
+      f"listend_db_ingest_enabled unreadable: {enabled}"
+    )
+  if not enabled:
+    raise SectionSkipped("live DB ingest off")  # noqa: F821
+  if not archive_dir:
+    raise SectionSkipped("archive_dir unknown")  # noqa: F821
+  if started_at is None:
+    raise SectionSkipped("no listend.py process found")  # noqa: F821
+  deadline = time.monotonic() + LIVE_COMPLETE_TIME_BUDGET_S
+  segments, scan = closed_segments_since(
+    archive_dir, host_ext, started_at + LIVE_COMPLETE_START_SLACK_S, deadline
+  )
+  if not segments:
+    raise SectionSkipped(  # noqa: F821
+      f"no closed segment named after listend start {started_at:.0f}"
+      f" (+{LIVE_COMPLETE_START_SLACK_S:.0f}s) in {scan['hosts']} hosts"
+    )
+  samples: list[dict] = []
+  parse_errors: list[str] = []
+  for _epoch, path, _size in segments:
+    if time.monotonic() > deadline:
+      scan["truncated"] = True
+      break
+    try:
+      keys = expected_sample_keys(path, now - LIVE_COMPLETE_MIN_AGE_S)
+    except Exception as exc:
+      parse_errors.append(f"{path}: {type(exc).__name__}: {exc}"[:300])
+      continue
+    for (host, second), expected in sorted(keys.items()):
+      samples.append(compare_sample(query, path, host, second, expected))
+  return {
+    "listend_started_at": started_at,
+    "scan": scan,
+    "segments": len(segments),
+    "parse_errors": parse_errors[:LIVE_COMPLETE_HOSTS],
+    "samples": samples[: LIVE_COMPLETE_HOSTS * LIVE_COMPLETE_SAMPLES_PER_HOST],
+  }
+
+
+def live_db_query(col: _Collector) -> Any:  # noqa: F821
+  """Return a lazy ``query(host, second)`` over a verified read-only session.
+
+  The first call sets up Django like the pipeline and wraps the connection
+  in ``ReadOnlySession`` (``LIVE_COMPLETE_STATEMENT_TIMEOUT_MS``); a
+  session that cannot be proved read-only raises ``SectionSkipped``.
+
+  Args:
+    col (_Collector): Error sink.
+
+  Returns:
+    Any: The query callable; ``query.close()`` closes the connection.
+
+  Examples:
+    >>> callable(live_db_query(_Collector()))
+    True
+  """
+  from datetime import UTC, datetime as _dt
+
+  state: dict[str, Any] = {}
+
+  def query(host: str, second: int) -> list[tuple[str, str, str]]:
+    """Fetch the ``(type, event, dev)`` rows of one host second.
+
+    Args:
+      host (str): Hostname token.
+      second (int): Unix second.
+
+    Returns:
+      list[tuple[str, str, str]]: Rows, at most
+      ``LIVE_COMPLETE_ROW_LIMIT``.
+
+    Raises:
+      SectionSkipped: Django setup failed or the session is not read-only.
+
+    Examples:
+      >>> query("h", 1)  # doctest: +SKIP
+    """
+    if "session" not in state:
+      try:
+        from hpcperfstats.dbload.lib.django_bootstrap import ensure_django
+
+        ensure_django()
+        from django.db import connection
+
+        state["session"] = ReadOnlySession(  # noqa: F821
+          connection, LIVE_COMPLETE_STATEMENT_TIMEOUT_MS
+        )
+      except Exception as exc:
+        col.note("live_db_complete", exc)
+        raise SectionSkipped(  # noqa: F821
+          f"django setup failed: {type(exc).__name__}"
+        ) from exc
+    params = {
+      "host": host,
+      "lo": _dt.fromtimestamp(second, tz=UTC),
+      "hi": _dt.fromtimestamp(second + 1, tz=UTC),
+      "limit": LIVE_COMPLETE_ROW_LIMIT,
+    }
+    try:
+      rows = state["session"].run(
+        "LIVE_COMPLETE_KEYS", LIVE_COMPLETE_SQL, params
+      )
+    except ReadOnlyError as exc:  # noqa: F821
+      raise SectionSkipped(f"db session {exc.kind}: {exc}") from exc  # noqa: F821
+    return [(r["type"], r["event"], r["dev"]) for r in rows]
+
+  def close() -> None:
+    """Close the DB connection when a session was opened.
+
+    Returns:
+      None
+
+    Examples:
+      >>> close()  # doctest: +SKIP
+    """
+    if "session" in state:
+      state["session"].connection.close()
+
+  query.close = close
+  return query
+
+
 def build_parser() -> argparse.ArgumentParser:
   """Return the collector's argument parser.
 
@@ -845,6 +1352,7 @@ def build_parser() -> argparse.ArgumentParser:
     "--valkey-key-budget", type=int, default=VALKEY_KEY_BUDGET, help=hidden
   )
   p.add_argument("--now", type=float, default=None, help=hidden)
+  p.add_argument("--listend-started-at", type=float, default=None, help=hidden)
   return p
 
 
@@ -897,6 +1405,28 @@ def collect(argv: list[str] | None = None) -> dict:
       recent_ages,
     )
   )
+  enabled, host_ext = live_db_config()
+  started = (
+    args.listend_started_at
+    if args.listend_started_at is not None
+    else listend_started_at()
+  )
+  query = live_db_query(col)
+  # Pipeline modules log to stdout, which carries only the facts document.
+  with contextlib.redirect_stdout(sys.stderr):
+    try:
+      complete = col.guard(
+        "live_db_complete",
+        collect_live_db_complete,
+        archive_dir,
+        enabled,
+        started,
+        host_ext,
+        now,
+        query,
+      )
+    finally:
+      query.close()
   scheme = urllib.parse.urlsplit(cfg["valkey_location"]).scheme
   return {
     "schema_version": SCHEMA_VERSION,
@@ -907,6 +1437,7 @@ def collect(argv: list[str] | None = None) -> dict:
     "last_exit": col.guard("last_exit", collect_last_exit, archive_dir),
     "valkey": valkey,
     "current_vs_recent_host": join,
+    "live_db_complete": complete,
     "errors": col.errors,
   }
 

@@ -185,7 +185,9 @@ def test_listend_stdin_bundle_and_rabbitmq_capture(
 ) -> None:
   result = _daemon(rig, "listend", tmp_path / "d")
   assert result.returncode == 0, result.stderr
-  assert (rig.state / "exec_stdin").read_text() == "# base\n# listend facts\n"
+  assert (rig.state / "exec_stdin").read_text() == (
+    "# base\n# readonly\n# listend facts\n"
+  )
   assert [json.loads(c) for c in rig.lines("compose_calls")] == [
     ["-p", "hpcperfstats", "exec", "-T", "rabbitmq", *LIST_QUEUES]
   ]
@@ -479,6 +481,7 @@ def test_failed_facts_still_runs_the_analyzer(rig: Rig, tmp_path: Path) -> None:
   [
     ("listend", "listend_smoke/analyze.py"),
     ("listend", "listend_smoke/collect_facts.py"),
+    ("listend", "smoke_core/readonly_db.py"),
     ("metrics", "smoke_core/readonly_db.py"),
     ("metrics", "metrics_smoke/__init__.py"),
   ],

@@ -14,6 +14,7 @@ Attributes:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -76,6 +77,7 @@ def ingest_monitor_sample_text(
   schema: dict,
   schema_fast: dict,
   carry: Any,
+  on_parse_error: Callable[[BaseException], Any] | None = None,
 ) -> tuple[Any, Any]:
   """
   Parse one complete monitor sample into post-delta host/proc dataframes.
@@ -92,6 +94,9 @@ def ingest_monitor_sample_text(
       None and host rows exist, a new ``DeltaCarryState`` is created locally
       and discarded (caller should pass a durable carry for multi-sample
       hosts).
+    on_parse_error (Callable[[BaseException], Any] | None): Called with the
+      exception when the parse (Codon or the CPython twin) raises; the
+      sample still yields empty frames, and nothing re-parses it.
 
   Returns:
     tuple[Any, Any]: ``(stats_df, proc_df)`` suitable for
@@ -156,7 +161,9 @@ def ingest_monitor_sample_text(
       flush_parser_side_marks(parser)
       stats_cols = parser.take_stats_columns()
       proc_list = parser.proc_stats
-  except Exception:
+  except Exception as exc:
+    if on_parse_error is not None:
+      on_parse_error(exc)
     return empty
 
   proc_n = (

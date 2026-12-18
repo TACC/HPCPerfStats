@@ -12,10 +12,10 @@ SQL, params, elapsed ms, row count, leading rows or the error) for the
 report.
 
 Users: ``site_smoke.truth_db`` (imports it as ``smoke_core.readonly_db``)
-and the update_metrics facts collector (concatenated, below).
+and the listend and update_metrics facts collectors (concatenated, below).
 
 Concatenation contract: the facts collector runs in the pipeline container
-as ``facts_bundle metrics | podman exec -i -u hpcperfstats <pipeline>
+as ``facts_bundle <part> | podman exec -i -u hpcperfstats <pipeline>
 python3 -I -`` (``tests/lib/deploy_smoke_common.sh`` streams
 ``collector_base.py``, this module, then the collector), so nothing is
 written into the container. To keep that one program valid this module imports only the

@@ -1781,3 +1781,123 @@ def test_idle_monitor_suffix_has_no_conn_recycle_token():
 
   assert "conn_recycle" not in ldi._COUNTER_NAMES
   assert "conn_recycle" not in inspect.getsource(ldi)
+
+
+def test_sample_ingest_reports_a_parse_exception_and_stays_empty(monkeypatch):
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_codon_bridge as bridge,
+    sync_timedb_parsing as stp,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_sample_ingest import (
+    ingest_monitor_sample_text,
+  )
+
+  def boom(self, lines):
+    raise RuntimeError("feed failed")
+
+  monkeypatch.setattr(bridge, "codon_ingest_parse_enabled", lambda: False)
+  monkeypatch.setattr(stp.IncrementalStatsParser, "feed_lines", boom)
+  seen: list[BaseException] = []
+  schema = {"cpu": ["user", "sys"]}
+  stats, proc = ingest_monitor_sample_text(
+    "1710000001.0 j1 host.example.edu\ncpu 0 10 20\n",
+    schema=schema,
+    schema_fast=schema,
+    carry=stp.DeltaCarryState(),
+    on_parse_error=seen.append,
+  )
+  assert stats.empty and proc.empty
+  assert [type(e).__name__ for e in seen] == ["RuntimeError"]
+
+
+def test_parse_error_counts_every_sample_and_warns_once_per_interval(
+  monkeypatch,
+):
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+  from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
+
+  clock = [1000.0]
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.daemon_telemetry.time.monotonic",
+    lambda: clock[0],
+  )
+  monkeypatch.setattr(
+    ldi, "_parse_error_log", LogThrottle(ldi.PARSE_ERROR_LOG_INTERVAL_S)
+  )
+  lines: list[str] = []
+  monkeypatch.setattr(ldi, "log_print", lambda msg, **_k: lines.append(msg))
+  counters = {name: ldi._ThreadCounter() for name in ldi._COUNTER_NAMES}
+  for _ in range(5):
+    ldi._note_sample_parse_error(counters, "c1.x", RuntimeError("eof"))
+  clock[0] += ldi.PARSE_ERROR_LOG_INTERVAL_S
+  ldi._note_sample_parse_error(counters, "c2.x", ValueError("bad"))
+  assert counters["parse_err"].value == 6
+  assert lines == [
+    "WARN: listend db ingest sample parse failed host=c1.x"
+    " error_type=RuntimeError error=eof suppressed_n=0",
+    "WARN: listend db ingest sample parse failed host=c2.x"
+    " error_type=ValueError error=bad suppressed_n=4",
+  ]
+
+
+def test_worker_counts_a_raising_parse_and_inserts_nothing(
+  monkeypatch, tmp_path
+):
+  import queue as _queue
+  import threading as _threading
+
+  from hpcperfstats.dbload.lib import (
+    listend_db_ingest as ldi,
+    sync_timedb_codon_bridge as bridge,
+    sync_timedb_parsing as stp,
+  )
+  from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
+
+  def boom(self, lines):
+    raise RuntimeError("codon worker EOF")
+
+  schema = {"cpu": ["user", "sys"]}
+  monkeypatch.setattr(bridge, "codon_ingest_parse_enabled", lambda: False)
+  monkeypatch.setattr(stp.IncrementalStatsParser, "feed_lines", boom)
+  monkeypatch.setattr(
+    ldi, "seed_schema_from_current_file", lambda host: (schema, schema)
+  )
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.django_bootstrap.ensure_django", lambda: None
+  )
+  submitted: list = []
+  monkeypatch.setattr(
+    ldi,
+    "_submit_listend_write_frames",
+    lambda **kw: submitted.append(kw),
+  )
+  monkeypatch.setattr(ldi, "_parse_error_log", LogThrottle(60.0))
+  lines: list[str] = []
+  monkeypatch.setattr(ldi, "log_print", lambda msg, **_k: lines.append(msg))
+  payload = b"1710000001.0 j1 c1.x\ncpu 0 10 20\n"
+  path = tmp_path / "current"
+  path.write_bytes(payload)
+  work: _queue.Queue = _queue.Queue()
+  for _ in range(3):
+    fd = os.open(path, os.O_RDONLY)
+    work.put(("c1.x", fd, 0, len(payload), len(payload)))
+  work.put(None)
+  counters = {name: ldi._ThreadCounter() for name in ldi._COUNTER_NAMES}
+  ldi._worker_main(
+    0,
+    work,
+    _threading.Event(),
+    ldi._ThreadCounter(),
+    _threading.Lock(),
+    counters,
+    100,
+    1 << 20,
+  )
+  assert counters["parse_err"].value == 3
+  assert counters["schema_miss"].value == 0
+  assert submitted == []
+  warns = [m for m in lines if "sample parse failed" in m]
+  assert warns == [
+    "WARN: listend db ingest sample parse failed host=c1.x"
+    " error_type=RuntimeError error=codon worker EOF suppressed_n=0"
+  ]

@@ -6,7 +6,8 @@
   "type": "object",
   "required": [
     "schema_version", "collected_at", "archive_dir", "config", "archive",
-    "last_exit", "valkey", "current_vs_recent_host", "errors"
+    "last_exit", "valkey", "current_vs_recent_host", "live_db_complete",
+    "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -145,6 +146,53 @@
               }
             },
             "samples_truncated": {"type": "integer"}
+          }
+        }
+      ]
+    },
+    "live_db_complete": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "live DB ingest only: host_data keys of sample seconds from the newest closed segment (written after listend started) of up to LIVE_COMPLETE_HOSTS hosts, against the keys the archived-file ingest would write",
+          "required": ["listend_started_at", "scan", "segments", "parse_errors", "samples"],
+          "additionalProperties": false,
+          "properties": {
+            "listend_started_at": {"type": "number"},
+            "scan": {
+              "type": "object",
+              "required": ["hosts", "hosts_with_segment", "oversize", "truncated"],
+              "additionalProperties": false,
+              "properties": {
+                "hosts": {"type": "integer", "description": "host directories visited"},
+                "hosts_with_segment": {"type": "integer"},
+                "oversize": {"type": "integer", "description": "segments over LIVE_COMPLETE_MAX_FILE_BYTES skipped"},
+                "truncated": {"type": "boolean", "description": "host or time budget reached"}
+              }
+            },
+            "segments": {"type": "integer"},
+            "parse_errors": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 300}},
+            "samples": {
+              "type": "array",
+              "maxItems": 24,
+              "items": {
+                "type": "object",
+                "required": ["segment", "host", "second", "expected_n", "db_n", "missing_n", "missing", "extra_n", "db_error"],
+                "additionalProperties": false,
+                "properties": {
+                  "segment": {"type": "string"},
+                  "host": {"type": "string", "description": "hostname token of the sample line"},
+                  "second": {"type": "integer"},
+                  "expected_n": {"type": "integer"},
+                  "db_n": {"type": "integer", "description": "distinct keys in host_data for the host second (0: absent, sync_timedb ingests it)"},
+                  "missing_n": {"type": "integer"},
+                  "missing": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+                  "extra_n": {"type": "integer"},
+                  "db_error": {"type": ["string", "null"], "description": "timeout, row_limit or the DB error"}
+                }
+              }
+            }
           }
         }
       ]

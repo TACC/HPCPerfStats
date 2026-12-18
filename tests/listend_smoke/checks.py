@@ -10,9 +10,10 @@ so the registry's components for the check id are attached
 
 Inputs: the listend records of the window (``[listend:<role>]`` lines), the
 collector's ``facts.json`` (archive census, last-exit record, Valkey key
-ages, ``current`` vs ``recent_host``), the wrapper's
-``rabbitmq_queues.txt`` / ``.rc`` capture and the rabbitmq-watcher lines of
-the tier's ``pipeline.log`` (both read from the tier dir: ``context_for``).
+ages, ``current`` vs ``recent_host``, live sample completeness), the
+wrapper's ``rabbitmq_queues.txt`` / ``.rc`` capture and the rabbitmq-watcher
+lines of the tier's ``pipeline.log`` (both read from the tier dir:
+``context_for``).
 
 ``CHECKS`` lists every check with the tiers that run it;
 ``CENSUS_DEPENDENT`` names the checks that need the census, boot_ready,
@@ -88,6 +89,7 @@ TOTAL_KEYS = (
   "reconnect_total",
   "db_ok_total",
   "db_err_total",
+  "db_parse_err_total",
   "db_drop_total",
 )
 HANDLED = frozenset(
@@ -103,6 +105,7 @@ HANDLED = frozenset(
     "QUEUE-DEPTH-FAILED",
     "DB-WORKER-RESPAWN",
     "DB-SUBMIT-FAILED",
+    "DB-PARSE-FAILED",
     "DB-POOL-START-FAILED",
     "ARCHIVE-POOL-START-FAILED",
     "DB-QUEUE-CLIPPED",
@@ -2218,6 +2221,137 @@ def check_live_db_backpressure(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", f"pause share {share:.0%} ({mode})")]
 
 
+def check_live_db_codon(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-LIVE-DB-CODON``: live samples parse on Codon, without errors.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: n/a with live DB off; fail when boot_ready reports
+    ``codon_parse=`` other than ``enabled`` on the free-threaded pipeline
+    interpreter (``abi=`` ending in ``t``; warn on another ABI), when a
+    ``sample parse failed`` WARN line is in the window, or when
+    ``db_parse_err_total`` rose; skipped when boot_ready has no
+    ``codon_parse=`` (an image without the token).
+
+  Examples:
+    >>> check_live_db_codon(ListendContext("t0", [], None, 0.0, 1.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-LIVE-DB-CODON"
+  na = _db_state(ctx, cid)
+  if na is not None:
+    return [na]
+  failed = ctx.with_sig("DB-PARSE-FAILED")
+  rose = ctx.delta("db_parse_err_total") or 0
+  if failed or rose > 0:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"live sample parse failed: db_parse_err_total +{rose:g},"
+        f" {len(failed)} WARN lines (the samples stay out of host_data"
+        " until sync_timedb ingests their segment)",
+        evidence=failed,
+      )
+    ]
+  status = ctx.boot.get("codon_parse")
+  abi = ctx.boot.get("abi") or ""
+  if status is None:
+    return [
+      finding(cid, "skipped", "boot_ready has no codon_parse= (older image)")
+    ]
+  if status != "enabled":
+    severity = "fail" if abi.endswith("t") else "warn"
+    return [
+      finding(
+        cid,
+        severity,
+        f"live DB parse runs codon_parse={status} on abi={abi or '?'}:"
+        " the CPython twin, not the Codon path",
+      )
+    ]
+  return [finding(cid, "info", f"codon_parse=enabled on abi={abi}")]
+
+
+def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-LIVE-DB-COMPLETE``: no live sample is incomplete in host_data.
+
+  sync_timedb treats a present (host, unix second) as ingested and never
+  backfills it from the archive, so a sample second that ``host_data``
+  holds with fewer keys than the archived-file ingest would write is lost
+  for good. The collector's ``live_db_complete`` section compares both for
+  a few sample seconds of closed segments written after listend started.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: n/a with live DB off; fail when a sampled second is in
+    ``host_data`` but misses expected keys; skipped when the section is
+    missing or skipped or no sample could be read; info when every sample
+    is complete or absent (sync_timedb ingests an absent second).
+
+  Examples:
+    >>> check_live_db_complete(ListendContext("t1", [], None, 0.0, 1.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-LIVE-DB-COMPLETE"
+  na = _db_state(ctx, cid)
+  if na is not None:
+    return [na]
+  sec = section(ctx.facts, "live_db_complete")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "live_db_complete"))]
+  read = [s for s in sec["samples"] if s["db_error"] is None]
+  bad = [s for s in read if s["db_n"] and s["missing_n"]]
+  absent = sum(1 for s in read if not s["db_n"])
+  actual = {
+    "segments": sec["segments"],
+    "samples": len(sec["samples"]),
+    "read": len(read),
+    "incomplete": len(bad),
+    "absent": absent,
+    "db_errors": len(sec["samples"]) - len(read),
+    "parse_errors": len(sec["parse_errors"]),
+  }
+  if bad:
+    shown = "; ".join(
+      f"{s['host']} @{s['second']} has {s['db_n']} of {s['expected_n']}"
+      f" keys, missing {', '.join(s['missing'][:3])}"
+      for s in bad[: C.LIVE_COMPLETE_SHOWN]
+    )
+    return [
+      finding(
+        cid,
+        "fail",
+        f"{len(bad)} of {len(read)} sampled seconds are incomplete in"
+        f" host_data (sync_timedb will not backfill them): {shown}",
+        expected="every present sample second holds every key",
+        actual=actual,
+      )
+    ]
+  if not read:
+    why = "; ".join(sec["parse_errors"][:2]) or "every DB read failed"
+    return [
+      finding(cid, "skipped", f"no sample second read: {why}", actual=actual)
+    ]
+  return [
+    finding(
+      cid,
+      "info",
+      f"{len(read) - absent} sampled seconds complete, {absent} not in"
+      " host_data yet (sync_timedb ingests them)",
+      actual=actual,
+    )
+  ]
+
+
 def check_census_alive(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-CENSUS-ALIVE``: the census and the 600 s line keep printing.
 
@@ -2732,6 +2866,8 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-LIVE-DB-SUBMIT", TIERS, check_live_db_submit),
     CheckSpec("LISTEND-LIVE-DB-WRITE", TIERS, check_live_db_write),
     CheckSpec("LISTEND-LIVE-DB-BACKPRESSURE", T12, check_live_db_backpressure),
+    CheckSpec("LISTEND-LIVE-DB-COMPLETE", T12, check_live_db_complete),
+    CheckSpec("LISTEND-LIVE-DB-CODON", TIERS, check_live_db_codon),
     CheckSpec("LISTEND-CENSUS-ALIVE", TIERS, check_census_alive),
     CheckSpec("LISTEND-CENSUS-TOTALS", TIERS, check_census_totals),
     CheckSpec("LISTEND-QUEUE-PROBE", TIERS, check_queue_probe),

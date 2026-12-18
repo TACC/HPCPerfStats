@@ -156,7 +156,11 @@ def test_fully_healthy_tier_exits_0(tmp_path: Path):
   for cid in ("LISTEND-VALKEY-FACTS", "LISTEND-LOG-VOLUME", "LISTEND-WATCHER"):
     assert by_id[cid]["severity"] == "info", cid
   na = {i for i, f in by_id.items() if f["severity"] == "n/a"}
-  assert na == {"LISTEND-LIVE-DB-SUBMIT", "LISTEND-LIVE-DB-WRITE"}
+  assert na == {
+    "LISTEND-LIVE-DB-SUBMIT",
+    "LISTEND-LIVE-DB-WRITE",
+    "LISTEND-LIVE-DB-CODON",
+  }
 
 
 def test_report_trend_carries_the_listend_counters(tmp_path: Path):

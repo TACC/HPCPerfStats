@@ -84,6 +84,8 @@ Attributes:
   FLUSH_ELAPSED_FAIL_S (float): ``flush_elapsed_max_s`` on a 600 s line
     that fails.
   PAUSE_SHARE_FAIL (float): Share of the window spent paused that fails.
+  LIVE_COMPLETE_SHOWN (int): Incomplete sample seconds named in the
+    ``LISTEND-LIVE-DB-COMPLETE`` message.
   FRAME_MAX (int): Mirror of ``LISTEND_AMQP_FRAME_MAX`` (RabbitMQ default).
   RESTART_START_SLACK_S (float): Main process start drift between tiers
     that still counts as the same process.
@@ -155,6 +157,7 @@ DB_DROP_FAIL_FRAC = 0.01
 DB_RESPAWN_FAIL_N = 2
 FLUSH_ELAPSED_FAIL_S = 60.0
 PAUSE_SHARE_FAIL = 0.5
+LIVE_COMPLETE_SHOWN = 3
 FRAME_MAX = 131072
 RESTART_START_SLACK_S = 2.0
 LOG_WINDOW_SLACK_S = CENSUS_GAP_FAIL_S
@@ -355,7 +358,11 @@ REGISTRY: tuple[Component, ...] = (
     "live-db-write",
     ("LISTEND-LIVE-DB-WRITE",),
     ("LISTEND-LIVE-DB-WRITE",),
-    ("LISTEND-LIVE-DB-WRITE",),
+    (
+      "LISTEND-LIVE-DB-WRITE",
+      "LISTEND-LIVE-DB-COMPLETE",
+      "LISTEND-LIVE-DB-CODON",
+    ),
   ),
   _sub(
     "backpressure",

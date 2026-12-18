@@ -80,6 +80,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "prefetch",
       "archive_threads",
       "db_ingest",
+      "codon_parse",
       "backpressure",
       "valkey",
       "previous_exit",
@@ -135,6 +136,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "reconnect_total",
       "db_ok_total",
       "db_err_total",
+      "db_parse_err_total",
       "db_drop_total",
       "consuming",
       "alive",
@@ -365,6 +367,14 @@ SIGNATURES: tuple[Signature, ...] = (
     "listend db ingest submit failed host=",
     _ERRORS,
     example="ERROR: listend db ingest submit failed host=c1.x: boom",
+  ),
+  line(
+    "DB-PARSE-FAILED",
+    "warn",
+    "listend db ingest sample parse failed host=",
+    _ERRORS,
+    example="WARN: listend db ingest sample parse failed host=c1.x"
+    " error_type=RuntimeError error=codon worker EOF suppressed_n=0",
   ),
   line(
     "DB-POOL-START-FAILED",

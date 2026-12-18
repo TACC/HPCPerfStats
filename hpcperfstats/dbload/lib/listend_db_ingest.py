@@ -24,6 +24,9 @@ Attributes:
   _submit_listend_write_frames: Blocking ``submit_ingest_write_and_wait``.
   _ARCHIVE_HINT_PEEK_BYTES: Max bytes scanned for archive host/ts/dollar peek.
   _MIN_PLAUSIBLE_UNIX_SECONDS: Lowest unix seconds accepted as a stats timestamp.
+  PARSE_ERROR_LOG_INTERVAL_S: At most one ``listend db ingest sample parse
+    failed`` WARN per this many seconds across all parse threads.
+  _parse_error_log: Process-wide ``LogThrottle`` of that WARN line.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ import zlib
 from typing import Any
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
 from hpcperfstats.dbload.lib.print_utils import log_print
 
 # Module constants (not INI) for connection / idle hygiene.
@@ -46,6 +50,8 @@ _SHUTDOWN_JOIN_TIMEOUT_S = 15.0
 # Consume pause hysteresis (fractions of total queue byte budget).
 _PAUSE_WATERMARK = 0.95
 _RESUME_WATERMARK = 0.50
+PARSE_ERROR_LOG_INTERVAL_S = 60.0
+_parse_error_log = LogThrottle(PARSE_ERROR_LOG_INTERVAL_S)
 
 # Shared counter names (in-process ints guarded by ``_ThreadCounter``).
 _COUNTER_NAMES = (
@@ -55,6 +61,7 @@ _COUNTER_NAMES = (
   "db_ok",
   "db_err",
   "batch_flush",
+  "parse_err",
 )
 
 
@@ -902,6 +909,41 @@ def _inc_counter(counters: dict, name: str, amount: int = 1) -> None:
     val.value = int(val.value) + int(amount)
 
 
+def _note_sample_parse_error(
+  counters: dict, host: str, exc: BaseException
+) -> None:
+  """
+  Count one live sample whose parse raised and log a rate-limited WARN.
+
+  The sample stays out of the DB (no partial insert) and sync_timedb
+  ingests it from the archived segment. ``parse_err`` feeds the census
+  ``db_parse_err_total`` token.
+
+  Args:
+    counters (dict): The pool's shared counter map (``_ThreadCounter``).
+    host (str): Host token of the sample.
+    exc (BaseException): The parse failure.
+
+  Returns:
+    None
+
+  Examples:
+    >>> c = {"parse_err": _ThreadCounter()}
+    >>> _note_sample_parse_error(c, "h", ValueError("x"))  # doctest: +SKIP
+    >>> c["parse_err"].value  # doctest: +SKIP
+    1
+  """
+  _inc_counter(counters, "parse_err")
+  held = _parse_error_log.take()
+  if held is not None:
+    log_print(
+      f"WARN: listend db ingest sample parse failed host={host}"
+      f" error_type={type(exc).__name__} error={str(exc)[:200]}"
+      f" suppressed_n={held}",
+      flush=True,
+    )
+
+
 def _release_listend_db_worker_memory() -> None:
   """
   Drop heap after flush / idle recycle (not every sample).
@@ -1189,13 +1231,18 @@ def _worker_main(
 
       schema_fast = schema_fast_by_host.get(host) or {}
       carry = carry_by_host.setdefault(host, DeltaCarryState())
+      parse_errors: list[BaseException] = []
       stats_df, proc_df = ingest_monitor_sample_text(
         message,
         schema=schema,
         schema_fast=schema_fast,
         carry=carry,
+        on_parse_error=parse_errors.append,
       )
       message = None  # drop payload ref after parse
+      if parse_errors:
+        _note_sample_parse_error(counters, host, parse_errors[0])
+        continue
       if getattr(stats_df, "empty", True) and getattr(proc_df, "empty", True):
         # Covered schema but unusable / incomplete: count as a schema_miss skip.
         _inc_counter(counters, "schema_miss")

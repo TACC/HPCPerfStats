@@ -16,6 +16,7 @@ from hpcperfstats.dbload.lib import (
   process_title,
   python_abi_startup_log,
 )
+from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
 
 TEARDOWN = ["sessions_stop", "archive_stop", "db_stop", "clear_amqp", "sigchld"]
 
@@ -248,6 +249,60 @@ def test_boot_ready_logged_once_with_every_token(harness):
   assert tokens["previous_exit"] == "none"
 
 
+def _boot_ready_tokens(monkeypatch, pool, codon_line=None):
+  """Format one boot_ready line with stubbed probes; return its tokens."""
+  from hpcperfstats.dbload.lib import sync_timedb_codon_bridge as bridge
+
+  monkeypatch.setattr(listend.cfg, "get_rmq_queue", lambda: "stats")
+  monkeypatch.setattr(
+    listend.cfg, "get_listend_db_ingest_backpressure", lambda: "drop"
+  )
+  monkeypatch.setattr(listend, "_valkey_boot_probe", lambda: "ok")
+  monkeypatch.setattr(listend, "_live_db_ingest_pool_active", lambda: pool)
+  if isinstance(codon_line, Exception):
+
+    def _raise():
+      raise codon_line
+
+    monkeypatch.setattr(bridge, "format_codon_parse_startup_line", _raise)
+  elif codon_line is not None:
+    monkeypatch.setattr(
+      bridge, "format_codon_parse_startup_line", lambda: codon_line
+    )
+  rec = SimpleNamespace(process_id="p1", previous=("none", None, None, None))
+  line = listend._format_listend_boot_ready_line(rec, 2, 2)
+  return dict(t.split("=", 1) for t in line.split()[2:])
+
+
+@pytest.mark.parametrize(
+  ("line", "status"),
+  [
+    (
+      "codon_parse status=enabled module=m api=parse_stats_lines_codon"
+      " gil=off contexts=32 codon_mode=process_pool codonrt_serialize=0",
+      "enabled",
+    ),
+    ("codon_parse status=disabled reason=extension_unavailable", "disabled"),
+    (RuntimeError("bridge import failed"), "error"),
+  ],
+)
+def test_boot_ready_reports_codon_parse_with_live_db_on(
+  monkeypatch, line, status
+):
+  pool = SimpleNamespace(pool_processes=32)
+  tokens = _boot_ready_tokens(monkeypatch, pool, line)
+  assert tokens["db_ingest"] == "on"
+  assert tokens["codon_parse"] == status
+  keys = list(tokens)
+  assert keys.index("codon_parse") == keys.index("db_workers") + 1
+
+
+def test_boot_ready_has_no_codon_parse_with_live_db_off(monkeypatch):
+  tokens = _boot_ready_tokens(monkeypatch, None)
+  assert tokens["db_ingest"] == "off"
+  assert "codon_parse" not in tokens
+
+
 @pytest.mark.usefixtures("boot_cfg")
 def test_boot_ready_after_bounded_wait_reports_partial_consuming(
   harness, monkeypatch
@@ -388,7 +443,7 @@ def test_sigterm_during_broker_wait_exits_143_without_consumers(
 def test_log_throttle_counts_held_lines(monkeypatch):
   now = [100.0]
   monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
-  throttle = listend._LogThrottle(30.0)
+  throttle = LogThrottle(30.0)
   assert [throttle.take() for _ in range(16)] == [0] + [None] * 15
   now[0] += 30.0
   assert throttle.take() == 15
@@ -401,9 +456,7 @@ def test_connect_error_line_is_rate_limited_across_consumers(monkeypatch):
   now = [100.0]
   monkeypatch.setattr(listend, "log_print", lambda msg, **_k: logs.append(msg))
   monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
-  monkeypatch.setattr(
-    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
-  )
+  monkeypatch.setattr(listend, "_amqp_connect_error_log", LogThrottle(30.0))
   exc = AMQPConnectionError("Connection refused")
   kinds = {listend._log_amqp_outer_loop_error(exc) for _ in range(16)}
   assert kinds == {"connection"}

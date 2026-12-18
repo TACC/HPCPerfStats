@@ -15,6 +15,8 @@ production:
 * ``ACTION_REQUIRED kind=<kind>``: the prefix on an existing operator line
   for a terminal state the daemon cannot resolve on its own
   (``make_action_required_tag``).
+* ``suppressed_n=``: lines a rate-limited log line held back since it last
+  went through (``LogThrottle``).
 
 Every structure is guarded by its own lock: the pipeline runs free-threaded.
 
@@ -31,6 +33,7 @@ Attributes:
   _STARTED_ROLES: Roles that already logged ``thread_start``.
   _CENSUS_LOCK: Guards ``_LAST_CENSUS_MONO``.
   _LAST_CENSUS_MONO: Monotonic time of the previous census line, or None.
+  LogThrottle: One log line per interval, counting the held-back ones.
 """
 
 from __future__ import annotations
@@ -230,6 +233,62 @@ def runtime_identity_tokens() -> str:
     f"abi=cp{sys.version_info.major}{sys.version_info.minor}{sys.abiflags} "
     f"gil={'-' if gil is None else int(gil)}"
   )
+
+
+class LogThrottle:
+  """Let one log line through per interval and count the ones held back.
+
+  ``take`` holds a lock because the threads of one daemon share a throttle
+  (listend's AMQP consumers, its live DB parse threads).
+
+  Attributes:
+    interval_s: Shortest gap between two lines that go through.
+    last_monotonic: When the last line went through, or None.
+    suppressed: Lines held back since then.
+    lock: Guard for ``last_monotonic`` and ``suppressed``.
+  """
+
+  def __init__(self, interval_s: float) -> None:
+    """
+    Store an empty throttle; its first ``take`` goes through.
+
+    Args:
+      interval_s (float): Shortest gap between two lines that go through.
+
+    Returns:
+      None
+
+    Examples:
+      >>> LogThrottle(30.0).suppressed
+      0
+    """
+    self.interval_s = float(interval_s)
+    self.last_monotonic: float | None = None
+    self.suppressed = 0
+    self.lock = threading.Lock()
+
+  def take(self) -> int | None:
+    """
+    Decide whether the caller logs its line now.
+
+    Returns:
+      int | None: Lines held back since the last one that went through
+      (the caller logs it as ``suppressed_n=``), or None when this line is
+      held back too.
+
+    Examples:
+      >>> t = LogThrottle(60.0)
+      >>> t.take(), t.take(), t.suppressed
+      (0, None, 1)
+    """
+    now = time.monotonic()
+    with self.lock:
+      last = self.last_monotonic
+      if last is not None and now - last < self.interval_s:
+        self.suppressed += 1
+        return None
+      held, self.suppressed, self.last_monotonic = self.suppressed, 0, now
+      return held
 
 
 def make_action_required_tag(kinds: Iterable[str]) -> Callable[[str], str]:

@@ -292,8 +292,8 @@ def _run_consumer_until_sleeps(monkeypatch, listend, connect, n_sleeps):
   m(listend.cfg, "get_rmq_server", lambda: "rabbitmq")
   m(listend.cfg, "get_rmq_queue", lambda: "stats")
   m(listend.pika, "BlockingConnection", connect)
-  m(listend, "_amqp_connect_error_log", listend._LogThrottle(30.0))
-  m(listend, "_amqp_starting_connection_log", listend._LogThrottle(30.0))
+  m(listend, "_amqp_connect_error_log", listend.LogThrottle(30.0))
+  m(listend, "_amqp_starting_connection_log", listend.LogThrottle(30.0))
   m(listend, "_amqp_consumer_count", 2)
   m(listend.time, "sleep", _sleep)
   listend._idle_monitor_stop_event.clear()
@@ -382,7 +382,7 @@ def test_classify_amqp_outer_error_logs_establishing_for_tcp(monkeypatch):
   logs = []
   monkeypatch.setattr(listend, "log_print", lambda m: logs.append(m))
   monkeypatch.setattr(
-    listend, "_amqp_connect_error_log", listend._LogThrottle(30.0)
+    listend, "_amqp_connect_error_log", listend.LogThrottle(30.0)
   )
   kind = listend._log_amqp_outer_loop_error(Exception("Connection refused"))
   assert kind == "connection"
