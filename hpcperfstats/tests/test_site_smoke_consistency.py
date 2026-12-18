@@ -242,6 +242,11 @@ class FakeTruth:
   def newest_host_data(self, record=None):
     self._rec(record, "T4_NEWEST_HOST_DATA")
 
+  def user_window_count(self, username, since, until, record=None):
+    self._rec(record, "C9_USER_WINDOW_COUNT")
+    self.window_args = (username, since, until)
+    return self.count
+
   def power_day_bucket(self, day, cap, record=None):
     self._rec(record, "C15_POWER_DAY_BUCKET")
     self.power_args = (day, cap)
@@ -541,3 +546,36 @@ def test_c15_check_api_error_fails(tmp_path) -> None:
   ctx, _ = _ctx(tmp_path, [(503, {}, '{"error": "retry"}')])
   (f,) = cons.check_c15(ctx)
   assert (f.id, f.severity, f.fault_layer) == ("C15", "fail", "api_error")
+
+
+def _monitor_body(total: int) -> str:
+  return json.dumps(
+    {
+      "window_days": 30,
+      "start_time": "2026-11-16T15:29:41+00:00",
+      "end_time": "2026-12-16T15:29:41+00:00",
+      "results": [{"username": "u", "total_jobs": total}],
+    }
+  )
+
+
+def test_c9_counts_the_db_only_up_to_the_monitor_window_end(tmp_path) -> None:
+  """hpcperfstats04 2026-12-16 T0: C9 warned 3200 != 3203 because the DB
+  count ran to now while job_monitor (cached for the page timeout) counted
+  to its own end_time; jobs that ended in between were counted only once.
+  The DB count is bounded by the response's end_time."""
+  ctx, _ = _ctx(tmp_path, [(200, {}, _monitor_body(5))])
+  findings = cons.check_c9(ctx)
+  assert [(f.id, f.severity) for f in findings] == [("C9", "info")]
+  user, since, until = ctx.truth.window_args
+  assert user == "u"
+  assert since.isoformat() == "2026-11-16T15:29:41+00:00"
+  assert until.isoformat() == "2026-12-16T15:29:41+00:00"
+
+
+def test_c9_skips_a_monitor_response_without_its_window(tmp_path) -> None:
+  """No end_time in the response: skipped, never compared to an open window."""
+  body = json.loads(_monitor_body(5))
+  del body["end_time"]
+  ctx, _ = _ctx(tmp_path, [(200, {}, json.dumps(body))])
+  assert [f.severity for f in cons.check_c9(ctx)] == ["skipped"]

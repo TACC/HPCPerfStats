@@ -1952,7 +1952,9 @@ def check_c9(ctx: RunContext) -> list[Finding]:
 
   Compares the sampled users present in the monitor (or its first row).
   The job list cannot express the monitor's sub-day window start, so the
-  DB count over the exact window is the reference.
+  DB count over the exact window is the reference: ``start_time`` to the
+  response's ``end_time``, so jobs that ended after the API computed (or
+  cached) its answer are not counted.
 
   Args:
     ctx (RunContext): Run context.
@@ -1975,10 +1977,14 @@ def check_c9(ctx: RunContext) -> list[Finding]:
     run.skip("job_monitor has no rows in its window")
     return run.done()
   since = _parse_instant(monitor.data.get("start_time"))
+  until = _parse_instant(monitor.data.get("end_time"))
+  if since is None or until is None:
+    run.skip("job_monitor response has no start_time/end_time window")
+    return run.done()
   for user in users:
     queries: list[dict] = []
     try:
-      db_count = ctx.truth.user_window_count(user, since, queries)
+      db_count = ctx.truth.user_window_count(user, since, until, queries)
     except TruthError as exc:
       run.skip(str(exc), queries)
       continue

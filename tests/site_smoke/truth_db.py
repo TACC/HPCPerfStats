@@ -123,6 +123,7 @@ TEMPLATES: dict[str, str] = {
   "C9_USER_WINDOW_COUNT": (
     "SELECT count(*) AS n FROM job_data "
     "WHERE username = %(username)s AND end_time >= %(since)s"
+    " AND end_time <= %(until)s"
   ),
   "DD_JOB_DATA": (
     "SELECT jid, nhosts, cardinality(host_list) AS host_list_len, "
@@ -241,7 +242,7 @@ def template_params(name: str) -> frozenset[str]:
 
   Examples:
     >>> sorted(template_params("C9_USER_WINDOW_COUNT"))
-    ['since', 'username']
+    ['since', 'until', 'username']
   """
   return frozenset(_PLACEHOLDER.findall(TEMPLATES[name]))
 
@@ -588,24 +589,32 @@ class TruthDB(ReadOnlySession):
     return rows[0] if rows else None
 
   def user_window_count(
-    self, username: str, since: datetime, record: list[dict] | None = None
+    self,
+    username: str,
+    since: datetime,
+    until: datetime,
+    record: list[dict] | None = None,
   ) -> int:
-    """Count a user's jobs that ended at or after ``since`` (C9).
+    """Count a user's jobs that ended within ``[since, until]`` (C9).
 
     Args:
       username (str): Job user.
       since (datetime): Aware window start.
+      until (datetime): Aware window end (the API's ``end_time``, so jobs
+        that ended after the API computed or cached its answer are left out).
       record (list[dict] | None): ``db_queries`` list to append to.
 
     Returns:
       int: Job count.
 
     Examples:
-      >>> truth.user_window_count("alice", since)  # doctest: +SKIP
+      >>> truth.user_window_count("alice", since, until)  # doctest: +SKIP
       31
     """
     rows = self.query(
-      "C9_USER_WINDOW_COUNT", {"username": username, "since": since}, record
+      "C9_USER_WINDOW_COUNT",
+      {"username": username, "since": since, "until": until},
+      record,
     )
     return int(rows[0]["n"]) if rows else 0
 
