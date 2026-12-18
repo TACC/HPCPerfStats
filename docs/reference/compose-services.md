@@ -395,6 +395,7 @@ nginx serves `/static/` and `/media/` directly, shells the SPA under `/machine/`
 Each route is one exact (`location = /login/`) or anchored-regex location, never a `^~` prefix, so probes such as `/login/index.php` 404 at the edge.
 A server-level guard also 404s raw URIs that are not normalized (`//`, dot segments, `\`, `;`, encoded `. / \` or control bytes), because nginx matches the normalized path but forwards the raw one.
 Shared `proxy_*` directives are in `services-conf/nginx-django-proxy-common.inc`.
+The `django_server` upstream in `services-conf/nginx.conf` is the single server `web:8000` with `max_fails=0`, so nginx never marks it down after a failed request; the Gunicorn master replaces a dead worker.
 Nested `/api/` locations come from the generated `services-conf/nginx-api-route-allowlist.inc`, regenerated from `EXPECTED_ROUTE_TEMPLATES` by `write_nginx_api_route_allowlist_include.py`; unknown `/api/...` paths return 404 at the edge, and every other path gets 404 from nginx.
 
 When you add a top-level Django route, extend the allowlist in `nginx-static-files.conf`.
