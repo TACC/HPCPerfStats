@@ -36,6 +36,11 @@ Attributes:
   INTEGRITY_OLDEST_CHECK_WARN_S (float): Oldest integrity check age that
     warns while unchecked sealed days remain.
   COMPLETED_WINDOW (int): Census lines ``total_completed`` must rise across.
+  RATE_MEAN_MIN_FILES (int): ``ingest file`` lines a window needs before
+    ``rates`` carries per-file mean seconds.
+  DB_SKIP_KINDS (tuple[str, ...]): ``db_skip=`` values counted one by one
+    in ``rates`` (``no`` wrote, the rest found the file complete in
+    ``host_data``); any other value counts as ``other``.
   STATUS_INTERVAL_S (float): ``queue_orchestrator status`` cadence (mirror
     of ``sync_timedb_progress_report.PROGRESS_REPORT_INTERVAL_S``); a
     window shorter than N of these cannot hold N status lines.
@@ -101,6 +106,8 @@ CODON_STALL_S = 900.0
 PERSIST_STALL_S = 120.0
 INTEGRITY_OLDEST_CHECK_WARN_S = 86400.0
 COMPLETED_WINDOW = 5
+RATE_MEAN_MIN_FILES = 20
+DB_SKIP_KINDS = ("no", "head_tail", "tail_window", "full_scan")
 STATUS_INTERVAL_S = 600.0
 CENSUS_INTERVAL_S = 60.0
 TIER_OVERDUE_S = 3600.0

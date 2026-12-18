@@ -227,26 +227,52 @@ The digest holds, in order:
 3. `Scheduler`: the timers and the filtered journal of the tier units, for tiers not done.
 4. `Findings`: every fail, warn and skipped finding of every part, worst first, grouped by part and id across tiers, with its message, actual and expected values, components, `doc:` section and a log excerpt; info findings only as counts, except threshold margins within 20 % of their limit.
 5. `Coverage`, then `Trends` (T0 -> T1 -> T2 of each part).
-6. `Containers now`: state, start time and restart count of the stack containers.
-7. `Send Claude next`: the report and excerpt paths, the replaced pipeline's `pipeline_previous.log` and `previous_last_exit/<DAEMON>.json` records when the rebuild saved them ([Deploy smoke](upgrade-the-stack.md#deploy-smoke)), and the paste blocks from the reports.
+6. `Compared with previous deploy`: each part's rates against the newest older deploy on this host ([Compare rates with the previous deploy](#compare-rates-with-the-previous-deploy)).
+7. `Containers now`: state, start time and restart count of the stack containers.
+8. `Send Claude next`: the report and excerpt paths, the replaced pipeline's `pipeline_previous.log` and `previous_last_exit/<DAEMON>.json` records when the rebuild saved them ([Deploy smoke](upgrade-the-stack.md#deploy-smoke)), and the paste blocks from the reports.
 
 The renderer runs in a one-shot container with no network on the running pipeline image, else on the deploy's recorded pipeline image.
 When neither runs, the digest falls back to `suite.md`, the head of each part's `report.md` and the host facts under a `renderer unavailable` header, and exits 3.
 
 The last line is `deploy-smoke-digest: exit=<N> deploy_id=<DEPLOY_ID> digest=<PATH>`:
 
-| Code | Meaning                                                          |
-| ---- | ---------------------------------------------------------------- |
-| 0    | Pass, or no deploy smoke runs yet (`deploy_id=none`)             |
-| 1    | Any warn or skipped finding, or an overdue or running-stale tier |
-| 2    | Any fail                                                         |
-| 3    | Harness error, an unreadable report, or the renderer unavailable |
+| Code | Meaning                                                                                                         |
+| ---- | --------------------------------------------------------------------------------------------------------------- |
+| 0    | Pass, or no deploy smoke runs yet (`deploy_id=none`)                                                            |
+| 1    | Any warn or skipped finding, an overdue or running-stale tier, or a rate that warns against the previous deploy |
+| 2    | Any fail                                                                                                        |
+| 3    | Harness error, an unreadable report, or the renderer unavailable                                                |
 
 With `--report-dir` the exit is that report's exit code.
 
 The deploy suite also renders `digest.md` by itself: after a tier, when no tier of the deploy is still scheduled or running (after T2 for the default deploy kind), `tests/run_deploy_smoke.sh` runs `tests/check_deploy_smoke.sh` and keeps its output in `digest.log` beside it.
 A failed render logs one `WARN HARNESS-DIGEST` line and leaves the tier exit unchanged.
 `tests/run_deploy_smoke.sh --status` prints the digest path last, or the command to render it when none exists yet.
+
+## Compare rates with the previous deploy
+
+The digest's `Compared with previous deploy <DEPLOY_ID>` section answers whether a deploy made the pipeline faster or slower.
+It compares this deploy with the newest older deploy directory under `test_runs/deploy_smoke/` that holds part summaries (the directory is per host, so both ran on the same host), tier by tier.
+
+Each daemon tier analysis writes `rates` into its `<PART>_t<N>/summary.json` (`tests/smoke_core/rates.py`):
+
+- `per_h`: census counters per hour (`total_*` and `*_total` values of the report trend, diffed against the previous tier, or counted from the daemon start at T0 or after a restart), plus window counts per hour.
+- `counts`: sync_timedb window counts from its `ingest file path=` lines: `ingest_files`, `ingest_files_wrote` (`stats_rows` above 0), `db_skip_no`, `db_skip_head_tail`, `db_skip_tail_window`, `db_skip_full_scan`, `db_skip_other`, `stats_rows`, and the summed `elapsed_s`, `parse_elapsed_s` and `postgres_s`.
+- `gauges`: values at the capture end. sync_timedb: `ingest_queued` (census `ingest=` queued) and, from `RATE_MEAN_MIN_FILES` files, `file_elapsed_mean_s`, `file_parse_elapsed_mean_s` and `file_postgres_mean_s`. update_metrics: `fresh_coverage_pct`, `backfill_remaining` and `readiness_not_ready`.
+
+A summary without `rates` (a deploy analysed before they existed) gets its counter rates from its report trend and census timestamps the same way, without window counts or the sync gauges.
+
+The section holds, in order:
+
+1. `live DB ingest <BEFORE> -> <NOW>` when listend's `boot_ready db_ingest=` differs between the two deploys, else `live DB ingest <NOW> in both`.
+2. While live DB ingest is on, `Data dropped`: listend's newest `db_drop_total` (samples it shed, left for sync_timedb to ingest from the files), and over every tier the sync_timedb ingest files that still wrote rows against those `db_skip=full_scan` found complete, with the `host_data` rows sync_timedb wrote.
+3. `host_data_freshness_min (site Q1)`: minutes since the newest `host_data` sample, from the site part's `Q1` finding, per tier.
+4. One line per graded daemon: `SYNC-RATE-VS-PREVIOUS` (`total_completed` per hour with backlog `ingest_queued`, and `file_elapsed_mean_s`), `LISTEND-RATE-VS-PREVIOUS` (`consumed_total` per hour with backlog RabbitMQ `ready`) and `METRICS-RATE-VS-PREVIOUS` (`done_total` per hour with backlog `backfill_remaining`).
+5. A table per part: every rate and gauge as `previous -> now (change)` per tier.
+
+A daemon line is `warn` when a key rate falls by more than `RATE_SLOWDOWN_WARN_FRAC` at the same tier, unless its backlog shows less work (0 now, or below `BACKLOG_SHRINK_FRAC` of the previous deploy's, printed as `not comparable (less work)`), or when `file_elapsed_mean_s` grows by more than that fraction.
+It is `info` otherwise, and `n/a` without a previous deploy or a tier both deploys measured.
+A slowdown warns and never fails, because a smaller backlog or a quieter cluster also lowers a raw rate: read the backlog printed beside each rate.
 
 ## Verify the result
 

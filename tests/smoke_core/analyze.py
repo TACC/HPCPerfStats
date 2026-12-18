@@ -34,7 +34,7 @@ from typing import Any
 
 from site_smoke.finding import Finding
 
-from smoke_core import baseline as B, report as R
+from smoke_core import baseline as B, rates as RT, report as R
 from smoke_core.checks import (
   DEPLOY_KINDS,
   CheckSpec,
@@ -45,6 +45,7 @@ from smoke_core.checks import (
   run_checks,
   select_checks,
   selected_ids,
+  ts,
 )
 from smoke_core.logparse import Record, daemon_records, parse_file
 from smoke_core.profile import DaemonProfile
@@ -132,6 +133,9 @@ class DaemonAnalyzer:
     trend_extra (Callable[[TierContext], dict[str, Any]]): Daemon values
       added to ``summary.trend`` that no flat census token carries (facts,
       grouped census tokens); None values are dropped.
+    rate_extra (Callable[[TierContext], dict[str, Any]]): Daemon window
+      ``counts`` and ``gauges`` for ``summary.json`` ``rates``
+      (``smoke_core.rates.tier_rates``).
   """
 
   profile: DaemonProfile
@@ -145,6 +149,7 @@ class DaemonAnalyzer:
   too_early: Callable[[TierContext], dict[str, str]] = _nothing_early
   trend_tokens: tuple[str, ...] = ()
   trend_extra: Callable[[TierContext], dict[str, Any]] = _no_extra
+  rate_extra: Callable[[TierContext], dict[str, Any]] = _no_extra
 
 
 def check_anchors(checks: tuple[CheckSpec, ...]) -> dict[str, str]:
@@ -201,6 +206,51 @@ def trend_values(
       parsed = num(value)
       out[key] = value if parsed is None else parsed
   return out
+
+
+def tier_rates(
+  ctx: TierContext,
+  values: dict[str, Any],
+  prev_report: dict | None,
+  main_start: float | None,
+  analyzer: DaemonAnalyzer,
+) -> dict[str, Any]:
+  """Return the ``rates`` block of this tier's ``summary.json``.
+
+  The counters run from the previous tier's trend and newest census while
+  the process is the same, else from 0 at the main process start (or the
+  container ``StartedAt``) to this window's newest census.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+    values (dict[str, Any]): This tier's ``summary.trend`` values.
+    prev_report (dict | None): The previous tier's ``report.json``.
+    main_start (float | None): Main process start (unix).
+    analyzer (DaemonAnalyzer): Daemon wiring (``rate_extra``).
+
+  Returns:
+    dict[str, Any]: ``smoke_core.rates.tier_rates`` result.
+
+  Examples:
+    >>> tier_rates(
+    ...   TierContext("t0", [], None, 0.0, 1.0), {}, None, None, analyzer
+    ... )["per_h"]  # doctest: +SKIP
+    {}
+  """
+  last = (ctx.prev_summary or {}).get("last_census") or {}
+  if ctx.tier != "t0" and not ctx.restarted and prev_report and last:
+    base = (prev_report.get("summary") or {}).get("trend") or {}
+    since = last.get("ts")
+  else:
+    base, since = None, main_start or ctx.started_at
+  counter_s = ts(ctx.census[-1]) - since if ctx.census and since else None
+  return RT.tier_rates(
+    values,
+    base,
+    counter_s,
+    ctx.end - ctx.window_start,
+    analyzer.rate_extra(ctx),
+  )
 
 
 def build_parser(analyzer: DaemonAnalyzer) -> argparse.ArgumentParser:
@@ -445,6 +495,11 @@ def analyze(
     not_scheduled=idle,
     deploy_kind=args.deploy_kind,
   )
+  values = {
+    **trend_values(ctx, analyzer.trend_tokens),
+    **analyzer.trend_extra(ctx),
+  }
+  prev_report = R.load_report(args.prev_tier_dir)
   summary = B.build_summary(
     tier=args.tier,
     deploy_id=args.deploy_id,
@@ -458,6 +513,7 @@ def analyze(
     last_census=snap(ctx.census[-1] if ctx.census else None),
     last_status=snap(ctx.status[-1] if ctx.status else None),
     boot=ctx.boot or None,
+    rates=tier_rates(ctx, values, prev_report, main_start, analyzer),
     **analyzer.summary_extra(ctx),
   )
   B.write_summary(tier_dir, summary)
@@ -483,11 +539,7 @@ def analyze(
     "checks_run": [s.id for s in specs],
     **analyzer.meta_extra(ctx),
   }
-  trend = R.build_trend(
-    findings,
-    R.load_report(args.prev_tier_dir),
-    {**trend_values(ctx, analyzer.trend_tokens), **analyzer.trend_extra(ctx)},
-  )
+  trend = R.build_trend(findings, prev_report, values)
   return R.write_report(
     tier_dir,
     findings,

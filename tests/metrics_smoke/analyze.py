@@ -65,6 +65,37 @@ def too_early(ctx: K.TierContext) -> dict[str, str]:
   return dict.fromkeys(C.COMPONENTS, why) if why else {}
 
 
+def rate_extra(ctx: K.TierContext) -> dict[str, Any]:
+  """Return the update_metrics gauges of ``summary.json`` ``rates``.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    dict[str, Any]: ``gauges``: ``fresh_coverage_pct`` and
+    ``backfill_remaining`` (``trend_extra``) and ``readiness_not_ready``,
+    the newest census ``readiness=`` ``proxy_nr`` plus ``strict_nr`` (None
+    without a census or either count).
+
+  Examples:
+    >>> rate_extra(K.TierContext("t0", [], None, 0.0, 1.0))["gauges"][
+    ...   "readiness_not_ready"
+    ... ]
+  """
+  trend = K.trend_extra(ctx)
+  ready = (
+    K.kv_list(ctx.census[-1].tokens.get("readiness")) if ctx.census else {}
+  )
+  counts = [K.num(ready.get(k)) for k in ("proxy_nr", "strict_nr")]
+  return {
+    "gauges": {
+      "fresh_coverage_pct": trend["fresh_coverage_pct"],
+      "backfill_remaining": trend["backfill_remaining"],
+      "readiness_not_ready": None if None in counts else sum(counts),
+    }
+  }
+
+
 ANALYZER = core.DaemonAnalyzer(
   profile=PROFILE,
   prog="python3 -m metrics_smoke.analyze",
@@ -74,6 +105,7 @@ ANALYZER = core.DaemonAnalyzer(
   summary_extra=summary_extra,
   too_early=too_early,
   trend_extra=K.trend_extra,
+  rate_extra=rate_extra,
 )
 
 

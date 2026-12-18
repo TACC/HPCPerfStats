@@ -445,6 +445,9 @@ A check that cannot read its input is `skipped`, never a pass; a continuous-only
 | `METRICS-ERRORS`                          | all    | warn: ERROR or WARN lines no other check grades, counted per class                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `METRICS-LOG-WINDOW`, `METRICS-TELEMETRY` | all    | warn: the capture starts late, or the image logs no update_metrics telemetry                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
+Each tier also writes `rates` into `metrics_t<N>/summary.json`: `done_total` per hour (from the census `totals=`), and the gauges `fresh_coverage_pct`, `backfill_remaining` and `readiness_not_ready` (newest census `readiness=` `proxy_nr` plus `strict_nr`).
+The digest grades `done_total` per hour against the previous deploy as `METRICS-RATE-VS-PREVIOUS`, with `backfill_remaining` as its backlog ([Compare rates with the previous deploy](../how-to/operate/run-deployed-site-smoke.md#compare-rates-with-the-previous-deploy)).
+
 ## Section 8 Knobs and constants
 
 `[PIPELINE]` keys with their defaults from `conf_parser.py`; operator guidance for the main ones is in [Pipeline configuration](pipeline-configuration.md#update_metrics-pools).

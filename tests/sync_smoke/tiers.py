@@ -2245,9 +2245,7 @@ def check_seal_guard_merge(ctx: TierContext) -> list[Finding]:
       day
       for g in guards
       if (day := g.tokens.get("zst", "").rsplit("/", 1)[-1].split(".")[0])
-      and not any(
-        m.tokens.get("day") == day and ts(m) >= ts(g) for m in merged
-      )
+      and not any(m.tokens.get("day") == day and ts(m) >= ts(g) for m in merged)
     }
   )
   if open_days:
@@ -2720,6 +2718,48 @@ def window_counts(ctx: TierContext) -> dict[str, float]:
     "gate_rate": len(ctx.with_sig("NOT-HEAD-TAIL-INGESTED")) / hours,
     "reaped_rate": reaped / hours,
   }
+
+
+def rate_extra(ctx: TierContext) -> dict[str, Any]:
+  """Return the sync window counts and gauges of ``summary.json`` ``rates``.
+
+  Counts come from the window's ``ingest file path=`` lines: files, files
+  that wrote rows (``stats_rows`` above 0), files per ``db_skip=`` kind
+  (``C.DB_SKIP_KINDS``, else ``other``), ``stats_rows`` (``host_data``
+  rows written) and the summed ``elapsed_s`` / ``parse_elapsed_s`` /
+  ``postgres_s``. Gauges: the newest census ``ingest=`` queued count and,
+  from ``C.RATE_MEAN_MIN_FILES`` files, the per-file mean seconds.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    dict[str, Any]: ``counts`` and ``gauges``.
+
+  Examples:
+    >>> rate_extra(ctx(records=[]))["counts"]["ingest_files"]  # doctest: +SKIP
+    0
+  """
+  counts: Counter[str] = Counter(ingest_files=0)
+  for r in ctx.with_sig("INGEST-FILE"):
+    tok = r.tokens
+    kind = tok.get("db_skip") or "no"
+    counts["ingest_files"] += 1
+    counts[f"db_skip_{kind if kind in C.DB_SKIP_KINDS else 'other'}"] += 1
+    rows = num(tok.get("stats_rows")) or 0
+    counts["ingest_files_wrote"] += rows > 0
+    counts["stats_rows"] += rows
+    for key in ("elapsed_s", "parse_elapsed_s", "postgres_s"):
+      counts[key] += num(tok.get(key)) or 0
+  files = counts["ingest_files"]
+  queued = pair(ctx.census[-1].tokens.get("ingest")) if ctx.census else None
+  gauges: dict[str, Any] = {"ingest_queued": queued[1] if queued else None}
+  if files >= C.RATE_MEAN_MIN_FILES:
+    for key in ("elapsed_s", "parse_elapsed_s", "postgres_s"):
+      gauges[f"file_{key.removesuffix('_s')}_mean_s"] = round(
+        counts[key] / files, 3
+      )
+  return {"counts": dict(counts), "gauges": gauges}
 
 
 CHECKS: tuple[CheckSpec, ...] = (

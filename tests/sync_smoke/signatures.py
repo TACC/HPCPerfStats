@@ -365,6 +365,21 @@ SIGNATURES: tuple[Signature, ...] = (
   line("STUCK-COHORT-RECYCLE", "other", "stuck_cohort_recycle", _INGEST),
   line("INGEST-TIMEOUT", "other", "ingest per-file timeout path=", _INGEST),
   line(
+    "INGEST-FILE",
+    "other",
+    "ingest file path=",
+    _INGEST,
+    regex=r"ingest file path=\S+ outcome=(?P<outcome>\S+)",
+    example="ingest file path=/a/h/1767225600 outcome=db_skip elapsed_s=0.4"
+    " timeout_s=0.0 ingest_ok=yes archive=yes db_skip=full_scan"
+    " size_bytes=9",
+  ),
+  *tokens(
+    "INGEST-FILE",
+    ("db_skip", "elapsed_s", "parse_elapsed_s", "postgres_s", "stats_rows"),
+    _INGEST,
+  ),
+  line(
     "ARCHIVE-JOB-DONE",
     "other",
     "archive_job_done day=",

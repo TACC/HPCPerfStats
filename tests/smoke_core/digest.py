@@ -17,7 +17,9 @@ and id across tiers, worst first, with message, actual vs expected,
 components, ``doc:`` anchor and a bounded log excerpt; info findings as
 counts, except ``threshold-margin`` findings within ``NEAR_MARGIN`` of
 their limit), coverage, trends (``summary.trend`` T0 -> T1 -> T2), the
-container state, then the files and paste blocks to hand Claude next.
+comparison of each part's rates with the previous deploy on this host
+(``smoke_core.rates.compare_section``), the container state, then the files
+and paste blocks to hand Claude next.
 Host facts come from ``digest_host.txt`` that the bash script writes into
 the deploy dir (``key=value`` lines, then ``## <Section>`` blocks).
 
@@ -25,7 +27,8 @@ Output is LF only, without ANSI or control characters, each line cut at
 ``LINE_MAX``. ``digest.md`` in the deploy dir is always complete; stdout is
 cut at ``MAX_LINES`` / ``MAX_BYTES`` unless ``--full``. The last stdout
 line is ``digest: exit=<n>``: the worst of the suite exit, every report's
-exit, 1 for an overdue or running-stale tier and 3 for a harness problem.
+exit, 1 for an overdue or running-stale tier or a rate that warns against
+the previous deploy, and 3 for a harness problem.
 With ``--report-dir`` one report is rendered (nothing written) and the exit
 is its ``exit_code``. Stdlib only.
 
@@ -72,6 +75,7 @@ from sync_smoke.suite import (
 )
 
 from smoke_core.baseline import write_private
+from smoke_core.rates import compare_section
 from smoke_core.report import (
   DOC_TAG_PREFIX,
   REPORT_JSON,
@@ -596,7 +600,8 @@ def render_deploy(
   }
   code = suite_exit if suite_exit is not None else int(suite.get("exit") or 0)
   code = max([code, *(r.exit_code for r in reports)])
-  if {"overdue", "running-stale"} & set(statuses.values()):
+  compared, compare_code = compare_section(deploy_dir)
+  if {"overdue", "running-stale"} & set(statuses.values()) or compare_code:
     code = max(code, 1)
   if problems:
     code = 3
@@ -649,6 +654,7 @@ def render_deploy(
   body, pastes = findings_section(reports, deploy_dir, show)
   lines += ["", *body, "", *coverage_section(reports), ""]
   lines += trend_section(reports)
+  lines += compared
   lines += ["## Containers now", ""]
   lines += sections.get("Containers") or ["(no host facts)"]
   lines += _footer(reports, show, pastes, previous_pipeline_files(deploy_dir))

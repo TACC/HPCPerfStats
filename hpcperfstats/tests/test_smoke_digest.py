@@ -314,3 +314,47 @@ def test_footer_names_the_saved_previous_pipeline_evidence(tmp_path):
   assert f"- {show}/pipeline_previous.log" in footer
   assert f"- {show}/previous_last_exit/sync_timedb.json" in footer
   assert f"- {show}/previous_last_exit/update_metrics.json" in footer
+
+
+PREV_DEPLOY = "20261130T080000Z-0123456789aa"
+
+
+def rate_deploy(root: Path, completed_per_h: float) -> Path:
+  """A done T0 sync deploy (exit 0) and an older one beside it.
+
+  Args:
+    root (Path): Suite root.
+    completed_per_h (float): This deploy's ``total_completed`` rate; the
+      previous deploy's is 1000 at the same backlog.
+
+  Returns:
+    Path: This deploy's dir.
+  """
+  deploy = root / DEPLOY_ID
+  deploy.mkdir(parents=True)
+  t0 = {"sync": part(0, "sync_t0")}
+  (deploy / "suite.json").write_text(
+    json.dumps(suite(t0=tier("done", "2026-12-01T08:15:00Z", t0, 0)))
+  )
+  ok = finding("FAKE-ALIVE", "info", "ok", covers=["role:main"])
+  write_report(deploy, "sync_t0", [ok])
+  for d, rate in ((deploy, completed_per_h), (root / PREV_DEPLOY, 1000.0)):
+    (d / "sync_t0").mkdir(parents=True, exist_ok=True)
+    rates = {"per_h": {"total_completed": rate}, "gauges": {"ingest_queued": 9}}
+    (d / "sync_t0" / "summary.json").write_text(json.dumps({"rates": rates}))
+  return deploy
+
+
+def test_rate_slowdown_against_the_previous_deploy_warns(tmp_path):
+  text, code = D.render_deploy(rate_deploy(tmp_path, 600.0), NOW, 0)
+  assert f"## Compared with previous deploy {PREV_DEPLOY}" in text
+  assert "- warn SYNC-RATE-VS-PREVIOUS: t0 total_completed:" in text
+  assert text.index("## Trends") < text.index("## Compared with previous")
+  assert text.index("## Compared with previous") < text.index("## Containers")
+  assert code == 1
+
+
+def test_small_rate_change_keeps_the_digest_exit(tmp_path):
+  text, code = D.render_deploy(rate_deploy(tmp_path, 950.0), NOW, 0)
+  assert "- info SYNC-RATE-VS-PREVIOUS:" in text
+  assert code == 0

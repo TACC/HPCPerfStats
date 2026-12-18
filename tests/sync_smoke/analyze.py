@@ -103,6 +103,7 @@ ANALYZER = core.DaemonAnalyzer(
   harness_findings=_registry_findings,
   summary_extra=_summary_extra,
   meta_extra=_meta_extra,
+  rate_extra=T.rate_extra,
   trend_tokens=(
     "total_ingested",
     "total_completed",

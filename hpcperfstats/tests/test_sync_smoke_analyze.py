@@ -159,6 +159,25 @@ def test_report_trend_carries_the_census_totals_and_restarts(tmp_path):
   assert (trend["restarts"], trend["previous_exit"]) == (0, "clean")
 
 
+def test_summary_rates_carry_census_counter_rates(tmp_path):
+  d = tier_dir(tmp_path, "t0", "synthetic_indicators.log", 1796140000)
+  analyze(d, "--now")
+  rates = json.loads((d / "summary.json").read_text())["rates"]
+  assert rates["totals"]["total_completed"] == 13148
+  window = rates["counter_window_s"]
+  assert window > 0
+  assert rates["per_h"]["total_completed"] == round(13148 * 3600 / window, 3)
+  assert rates["gauges"] == {"ingest_queued": 0}
+
+
+def test_summary_rates_count_the_ingest_file_lines(tmp_path):
+  d = tier_dir(tmp_path, "t0", "hpcperfstats02_window.log", FIXTURE_END)
+  analyze(d)
+  counts = json.loads((d / "summary.json").read_text())["rates"]["counts"]
+  assert (counts["ingest_files"], counts["db_skip_no"]) == (19, 19)
+  assert (counts["ingest_files_wrote"], counts["stats_rows"]) == (19, 109825)
+
+
 def test_t1_rebaselines_after_restart(tmp_path):
   t0 = tier_dir(tmp_path, "t0", "synthetic_indicators.log", 1796140000)
   analyze(t0, "--now")
