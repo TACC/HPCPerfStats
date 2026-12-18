@@ -4194,6 +4194,17 @@ def _run_day_close_job(
     return "complete"
   if tar_dropped:
     return "complete"
+  # No tar, no sealed copy and no raw named for the day (live included):
+  # nothing can ever seal, so day_close_is_complete never holds; raw that
+  # appears later enqueues the day again through ingest and append.
+  if archive_data_dir and not any(
+    os.path.exists(p) for p in (tar_path, *compressed_sibling_paths(tar_path))
+  ):
+    with contextlib.suppress(OSError):
+      if not jd.closed_raw_paths_for_day(
+        str(archive_data_dir), cal, include_live=True
+      ):
+        return "complete"
   return "incomplete_raw"
 
 

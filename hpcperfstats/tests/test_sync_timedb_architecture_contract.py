@@ -12,6 +12,8 @@ import os
 import re
 from datetime import date, datetime
 
+import pytest
+
 from hpcperfstats.dbload.lib import (
   sync_timedb_job_reconstruct as jr,
   sync_timedb_job_store as jq,
@@ -738,6 +740,74 @@ def test_day_close_without_tar_hands_off_remaining_raw(tmp_path, monkeypatch):
   )
   assert handed == [("2020-01-07.tar", "no_open_tar")]
   assert outcome == "incomplete_raw"
+
+
+@pytest.mark.parametrize(
+  ("raw_named_for_day", "expected"),
+  [([], "complete"), (["/raw/h/1656628804"], "incomplete_raw")],
+)
+def test_day_close_with_nothing_left_on_disk_completes(
+  tmp_path, monkeypatch, raw_named_for_day, expected
+):
+  """hpcperfstats02 2026-12-18: 2022-06-30 had no tar, no sealed copy and no
+  raw (its only raw were three empty files, quarantined), so no seal could
+  ever make day_close_is_complete true and the day requeued incomplete_raw
+  every claim forever. Raw named for the day keeps it open."""
+  import os
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_job_discover as jd,
+    sync_timedb_queue_orchestrator as qo,
+  )
+
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
+  monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
+    lambda *a, **k: None,
+  )
+  listed = []
+
+  def _listing(archive_dir, day, *, include_live=False):
+    listed.append((archive_dir, str(day), include_live))
+    return list(raw_named_for_day)
+
+  monkeypatch.setattr(jd, "closed_raw_paths_for_day", _listing)
+
+  class _Coord:
+    def __init__(self, **_kw):
+      pass
+
+    def requeue_closed_raw_paths_for_ingest(self, tar_path, *, reason):
+      return []
+
+    def run_post_seal_verify_sync(self, _tar):
+      return False
+
+    def apply_batch_delete(self, _tar):
+      return 0
+
+    def has_closed_raw_on_disk(self, _tar):
+      return False
+
+    def phase(self, _tar):
+      return "done"
+
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.sync_timedb_day_raw_removal.DayRawRemovalCoordinator",
+    _Coord,
+  )
+  outcome = qo._run_day_close_job(
+    "2022-06-30",
+    tgz_archive_dir=str(daily),
+    archive_data_dir=str(tmp_path),
+    log_fn=lambda *a, **k: None,
+  )
+  assert outcome == expected
+  assert (str(tmp_path), "2022-06-30", True) in listed
+  assert not os.listdir(daily)
 
 
 def test_daily_dir_scan_enqueues_zst_only_day_with_open_manifest(tmp_path):
