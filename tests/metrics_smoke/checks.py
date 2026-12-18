@@ -1825,16 +1825,20 @@ def trend_extra(ctx: TierContext) -> dict[str, Any]:
 
   Returns:
     dict[str, Any]: ``done_total`` / ``failed_total`` from the newest
-    census ``totals=``, ``backfill_remaining`` (``_remaining`` of the facts
-    ``backfill`` section) and ``fresh_coverage_pct`` (facts
-    ``fresh_coverage``); None when the input is missing.
+    census ``totals=``, ``backfill_remaining`` (the exact facts
+    ``backfill`` count, else the newest census ``backfill_db(hourly)``
+    count, else the planner estimate, which stays the same until an
+    ANALYZE) and ``fresh_coverage_pct`` (facts ``fresh_coverage``); None
+    when the input is missing.
 
   Examples:
     >>> trend_extra(TierContext("t0", [], None, 0.0, 1.0))["done_total"]
   """
   totals = kv_list(ctx.census[-1].tokens.get("totals")) if ctx.census else {}
   backfill = section(ctx.facts, "backfill")
-  left = _remaining(backfill)[0] if backfill is not None else None
+  left, how = _remaining(backfill) if backfill is not None else (None, "")
+  if how != "exact" and (db := _census_db_counts(ctx)):
+    left = db[-1][1]
   fresh = section(ctx.facts, "fresh_coverage") or {}
   jobs = fresh.get("jobs")
   return {
@@ -1899,6 +1903,26 @@ def _census_lane_closed(ctx: TierContext) -> float:
   )
 
 
+def _census_db_counts(ctx: TierContext) -> list[tuple[float, float]]:
+  """Return ``(time, dirty + stale + awaiting)`` of each census line.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[tuple[float, float]]: One pair per census line whose
+    ``backfill_db(hourly)`` token carries all three counts, in log order.
+  """
+  vals = []
+  for r in ctx.census:
+    m = re.search(r"backfill_db\(hourly\)=(\S*)", r.message)
+    db = kv_list(m[1] if m else None)
+    parts = [num(db.get(k)) for k in ("dirty", "stale", "awaiting")]
+    if None not in parts:
+      vals.append((ts(r), sum(parts)))
+  return vals
+
+
 def _census_db_remaining(ctx: TierContext) -> tuple[float, float] | None:
   """Return exact remaining jobs from the window's ``backfill_db`` counts.
 
@@ -1911,13 +1935,7 @@ def _census_db_remaining(ctx: TierContext) -> tuple[float, float] | None:
     least ``BACKFILL_DB_REFRESH_S`` (the counts repeat between refreshes);
     else None.
   """
-  vals = []
-  for r in ctx.census:
-    m = re.search(r"backfill_db\(hourly\)=(\S*)", r.message)
-    db = kv_list(m[1] if m else None)
-    parts = [num(db.get(k)) for k in ("dirty", "stale", "awaiting")]
-    if None not in parts:
-      vals.append((ts(r), sum(parts)))
+  vals = _census_db_counts(ctx)
   if len(vals) < 2:
     return None
   (t0, first), (t1, last) = vals[0], vals[-1]

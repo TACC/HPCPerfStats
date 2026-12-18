@@ -875,6 +875,23 @@ def test_backfill_progress_reads_census_db_counts_under_estimates():
   assert sev("METRICS-BACKFILL-PROGRESS", later(short, **est)) == "skipped"
 
 
+def test_trend_backfill_remaining_reads_census_counts_under_estimates():
+  """hpcperfstats02/03 2026-12-18: backfill_remaining sat at 3014642 and
+  553848 across tiers and deploys while the lane cleared thousands of jobs;
+  capped facts fell back to the planner estimate, which only an ANALYZE
+  moves. The newest census backfill_db count is the moving value."""
+  lines = [
+    census(HOUR + 30, 605, **_db(1000)),
+    census(2 * HOUR - 30, 610, **_db(900)),
+  ]
+  capped = later(lines, facts_doc=_capped(0.29, 2 * HOUR))
+  assert K.trend_extra(capped)["backfill_remaining"] == 905
+  exact = later(lines, facts_doc=facts(null=700, now=2 * HOUR))
+  assert K.trend_extra(exact)["backfill_remaining"] == round(
+    K._remaining(exact.facts["backfill"])[0]
+  )
+
+
 def test_backfill_progress_flat_with_full_slots_is_not_a_fail():
   full = "v:19,slots:6/6,queued:9,done:1"
   c = later(
