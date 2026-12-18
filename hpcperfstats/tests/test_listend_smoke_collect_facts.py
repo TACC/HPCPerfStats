@@ -523,3 +523,42 @@ def test_load_rabbitmq_queues_missing(tmp_path):
   out = rf.load_rabbitmq_queues(str(tmp_path))
   assert (out["status"], out["queues"]) == ("missing", [])
   assert out["reason"] == f"{rf.QUEUES_FILENAME} absent"
+
+
+BOOT_TEXT = (
+  "created=1797000000\nrestart_count=5\nboot_failed=5\nsegment_writer_await=5\n"
+)
+
+
+@pytest.mark.parametrize(
+  ("text", "rc", "status"),
+  [
+    (BOOT_TEXT, "0", "ok"),
+    (BOOT_TEXT, "124", "timeout"),
+    (BOOT_TEXT, "137", "timeout"),
+    (BOOT_TEXT, None, "error"),
+    (
+      "created=\nrestart_count=\nboot_failed=\nsegment_writer_await=\n",
+      "1",
+      "error",
+    ),
+    (BOOT_TEXT.replace("boot_failed=5", "boot_failed="), "0", "error"),
+  ],
+  ids=["ok", "timeout", "timeout-killed", "no-rc", "no-container", "blank"],
+)
+def test_load_rabbitmq_boot_outcomes(tmp_path, text, rc, status):
+  (tmp_path / rf.BOOT_FILENAME).write_text(text)
+  if rc is not None:
+    (tmp_path / rf.BOOT_RC_FILENAME).write_text(rc + "\n")
+  out = rf.load_rabbitmq_boot(str(tmp_path))
+  assert out["status"] == status
+  assert set(out) == {*rf.BOOT_KEYS, "status", "reason"}
+  if status == "ok":
+    assert out["created"] == 1797000000
+    assert out["boot_failed"] == 5 and out["restart_count"] == 5
+
+
+def test_load_rabbitmq_boot_missing(tmp_path):
+  out = rf.load_rabbitmq_boot(str(tmp_path))
+  assert out["status"] == "missing"
+  assert out["reason"] == f"{rf.BOOT_FILENAME} absent"

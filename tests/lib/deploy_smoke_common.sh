@@ -19,8 +19,9 @@ readonly SUITE_TIMEOUT_SEC=300
 readonly LOCK_WAIT_SEC=600
 readonly BUILD_IDENTITY=/home/hpcperfstats/hpcperfstats/site/build_identity.json
 
-# First pipeline and web container of compose project $1 -> PIPELINE, WEB
-# (empty when absent). Returns non-zero when podman ps fails.
+# First pipeline, web and rabbitmq container of compose project $1 ->
+# PIPELINE, WEB, RABBITMQ (empty when absent). Returns non-zero when podman
+# ps fails.
 compose_containers() {
   local listing name service
   listing="$(podman ps \
@@ -29,10 +30,12 @@ compose_containers() {
     return
   PIPELINE=""
   WEB=""
+  RABBITMQ=""
   while read -r name service; do
     case "$service" in
       pipeline) [[ -n "$PIPELINE" ]] || PIPELINE="$name" ;;
       web) [[ -n "$WEB" ]] || WEB="$name" ;;
+      rabbitmq) [[ -n "$RABBITMQ" ]] || RABBITMQ="$name" ;;
     esac
   done <<<"$listing"
 }

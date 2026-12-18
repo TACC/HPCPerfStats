@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from hpcperfstats.tests.sync_smoke_import import CHECKOUT_ROOT
 from hpcperfstats.tests.test_run_sync_smoke_wrappers import (
   IMAGE,
   LOG_LINES,
@@ -31,6 +32,11 @@ from hpcperfstats.tests.test_run_sync_smoke_wrappers import (
   WEB_COMMIT,
   Rig,
 )
+
+# isort: off
+# listend_smoke resolves only after sync_smoke_import put it on sys.path.
+from listend_smoke.signatures import SIG
+# isort: on
 
 LIST_QUEUES = [
   "rabbitmqctl",
@@ -109,8 +115,10 @@ def test_podman_argv_and_tier_files(
   assert result.returncode == 0, result.stderr
   deploy = deploy.resolve()
   tier = deploy / f"{daemon}_t0"
+  broker_logs = [["logs", "p_rabbitmq_1"]] if daemon == "listend" else []
   assert rig.podman_calls("logs") == [
-    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"]
+    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"],
+    *broker_logs,
   ]
   assert (tier / "pipeline.log").read_text().splitlines() == list(LOG_LINES)
   assert int((tier / "log_capture_end").read_text()) >= rig.started
@@ -226,6 +234,118 @@ def test_rabbitmq_rc_is_always_recorded(
   assert (tier / "rabbitmq_queues.txt").read_text().startswith("stats\t")
   assert f"rabbitmqctl list_queues exited {rc}" in result.stderr
   rig.analyze_argv("listend")
+
+
+BOOT_LOG = (
+  "2026-12-16 15:25:01 [error] <0.9.0> BOOT FAILED\n"
+  "2026-12-16 15:25:01 [error] <0.9.0> {failed_to_start_child,ra_log_wal,"
+  "{timeout,{gen_server,call,[ra_log_segment_writer,await,60000]}}}\n"
+  "2026-12-16 15:26:30 [info] <0.9.0> Server startup complete\n"
+)
+
+
+def _boot_record(tier: Path) -> dict[str, str]:
+  """Return the ``key=value`` pairs of a tier's ``rabbitmq_boot.txt``.
+
+  Args:
+    tier (Path): Tier dir.
+
+  Returns:
+    dict[str, str]: Keys to their (possibly empty) values.
+  """
+  text = (tier / "rabbitmq_boot.txt").read_text()
+  return dict(ln.split("=", 1) for ln in text.splitlines())
+
+
+def test_listend_t0_records_the_broker_boot(rig: Rig, tmp_path: Path) -> None:
+  result = _daemon(
+    rig,
+    "listend",
+    tmp_path / "d",
+    STUB_RMQ_LOG=BOOT_LOG * 2,
+    STUB_RMQ_RESTARTS="2",
+    STUB_RMQ_CREATED="1797000000",
+  )
+  assert result.returncode == 0, result.stderr
+  tier = tmp_path / "d" / "listend_t0"
+  assert _boot_record(tier) == {
+    "created": "1797000000",
+    "restart_count": "2",
+    "boot_failed": "2",
+    "segment_writer_await": "2",
+  }
+  assert (tier / "rabbitmq_boot.rc").read_text() == "0\n"
+  assert [
+    "inspect",
+    "-f",
+    "{{.Created.Unix}} {{.RestartCount}}",
+    "p_rabbitmq_1",
+  ] in rig.podman_calls("inspect")
+  timeouts = [c for c in rig.lines("timeout_calls") if "podman logs" in c]
+  assert timeouts == ["-k 10 60 podman logs p_rabbitmq_1"]
+
+
+def test_clean_broker_log_counts_zero(rig: Rig, tmp_path: Path) -> None:
+  result = _daemon(rig, "listend", tmp_path / "d")
+  assert result.returncode == 0, result.stderr
+  record = _boot_record(tmp_path / "d" / "listend_t0")
+  assert (record["boot_failed"], record["segment_writer_await"]) == ("0", "0")
+  assert record["restart_count"] == "0"
+
+
+@pytest.mark.parametrize(
+  ("env", "rc"),
+  [
+    ({"STUB_RMQ_LOGS_RC": "125"}, "125"),
+    ({"STUB_RMQ_LOGS_TIMEOUT_RC": "124"}, "124"),
+    ({"STUB_RMQ_RESTARTS": "x"}, "1"),
+  ],
+  ids=["logs-fail", "logs-timeout", "inspect-unreadable"],
+)
+def test_broker_boot_rc_is_always_recorded(
+  rig: Rig, tmp_path: Path, env: dict[str, str], rc: str
+) -> None:
+  result = _daemon(rig, "listend", tmp_path / "d", **env)
+  assert result.returncode == 0, result.stderr
+  tier = tmp_path / "d" / "listend_t0"
+  assert (tier / "rabbitmq_boot.rc").read_text() == f"{rc}\n"
+  assert set(_boot_record(tier)) == {
+    "created",
+    "restart_count",
+    "boot_failed",
+    "segment_writer_await",
+  }
+  assert f"rabbitmq boot capture exited {rc}" in result.stderr
+  rig.analyze_argv("listend")
+
+
+def test_no_rabbitmq_container_records_rc_1(rig: Rig, tmp_path: Path) -> None:
+  (rig.state / "ps").write_text("p_web_1 web\np_pipeline_1 pipeline\n")
+  result = _daemon(rig, "listend", tmp_path / "d")
+  assert result.returncode == 0, result.stderr
+  tier = tmp_path / "d" / "listend_t0"
+  assert (tier / "rabbitmq_boot.rc").read_text() == "1\n"
+  assert ["logs", "p_rabbitmq_1"] not in rig.podman_calls("logs")
+
+
+def test_broker_boot_is_captured_at_t0_only(rig: Rig, tmp_path: Path) -> None:
+  deploy = tmp_path / "d"
+  assert _daemon(rig, "listend", deploy).returncode == 0
+  result = _daemon(rig, "listend", deploy, "--tier", "t1")
+  assert result.returncode == 0, result.stderr
+  assert not (deploy / "listend_t1" / "rabbitmq_boot.rc").exists()
+  metrics = _daemon(rig, "metrics", tmp_path / "e")
+  assert metrics.returncode == 0, metrics.stderr
+  assert not (tmp_path / "e" / "metrics_t0" / "rabbitmq_boot.rc").exists()
+
+
+def test_boot_tokens_match_the_signature_literals() -> None:
+  text = (CHECKOUT_ROOT / "tests" / "run_daemon_smoke.sh").read_text()
+  for name, sid in (
+    ("BOOT_FAILED_TOKEN", "BROKER-BOOT-FAILED"),
+    ("SEGMENT_WRITER_AWAIT_TOKEN", "BROKER-BOOT-SEGMENT-WRITER-AWAIT"),
+  ):
+    assert f"readonly {name}='{SIG[sid].literal}'\n" in text
 
 
 def test_project_reaches_podman_ps_and_podman_compose(

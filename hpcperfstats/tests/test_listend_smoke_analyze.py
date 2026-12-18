@@ -2,7 +2,8 @@
 
 A tier dir is built the way the deploy smoke wrapper leaves it:
 ``pipeline.log``, ``facts.json``, ``log_capture_end`` and the
-``rabbitmq_queues.txt`` / ``.rc`` capture. ``python3 -m
+``rabbitmq_queues.txt`` / ``.rc`` and ``rabbitmq_boot.txt`` / ``.rc``
+captures. ``python3 -m
 listend_smoke.analyze`` then writes ``summary.json``, ``report.json`` and
 ``report.md``, prints ``listend-smoke: exit=<n> report=<path>`` last and
 exits with that code.
@@ -71,6 +72,9 @@ def tier_dir(
     "log_capture_end": f"{int(BASE + end)}\n",
     "rabbitmq_queues.txt": f"{QUEUE}\tquorum\t0\t5\t16\n",
     "rabbitmq_queues.rc": "0\n",
+    "rabbitmq_boot.txt": f"created={int(BASE) - 120}\nrestart_count=0\n"
+    "boot_failed=0\nsegment_writer_await=0\n",
+    "rabbitmq_boot.rc": "0\n",
   }
   if facts is not None:
     files["facts.json"] = json.dumps(facts)

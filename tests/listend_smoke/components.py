@@ -99,6 +99,11 @@ Attributes:
     leg at the default leg length and a short CADENCE sample interval stays
     below it; the killed-harness leftovers of the calibration capture held
     363-991.
+  BROKER_RECREATE_SLACK_S (float): Seconds before the pipeline StartedAt
+    within which a rabbitmq container counts as created by this deploy
+    (``LISTEND-BROKER-BOOT``; an older container's log may hold an earlier
+    deploy's boot). A full deploy creates the broker shortly before the
+    pipeline; ``restart: always`` restarts keep the created time.
   LISTEND_THREAD_ROLES (tuple[str, ...]): Mirror of the code constant.
   LISTEND_ACTION_REQUIRED_KINDS (tuple[str, ...]): Mirror of the code
     constant.
@@ -155,6 +160,7 @@ RESTART_START_SLACK_S = 2.0
 LOG_WINDOW_SLACK_S = CENSUS_GAP_FAIL_S
 CAMPAIGN_QUEUE_SUFFIX = "_measure"
 CAMPAIGN_QUEUE_READY_WARN = 300
+BROKER_RECREATE_SLACK_S = 3600.0
 
 LISTEND_THREAD_ROLES: tuple[str, ...] = (
   "amqp-consumer-N",
@@ -374,6 +380,12 @@ REGISTRY: tuple[Component, ...] = (
     ("LISTEND-WATCHER",),
     f"{NA_PREFIX}the watcher reports, it has no queue",
     ("LISTEND-WATCHER",),
+  ),
+  _sub(
+    "broker-boot",
+    ("LISTEND-BROKER-BOOT",),
+    f"{NA_PREFIX}the broker boots once per deploy",
+    ("LISTEND-BROKER-BOOT",),
   ),
   _sub(
     "rabbitmq-queues",

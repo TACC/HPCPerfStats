@@ -15,6 +15,10 @@
 #   rabbitmq_queues.txt, .rc       listend only: rabbitmqctl list_queues in
 #                                  the rabbitmq service under timeout; the
 #                                  .rc file always holds its exit status
+#   rabbitmq_boot.txt, .rc         listend T0 only: the rabbitmq container's
+#                                  created time, RestartCount and the lines
+#                                  of its whole log that carry the boot
+#                                  failure tokens; .rc as above
 #   summary.json, report.json, report.md   written by the analyzer
 #
 # The T0 start delay runs without the lock; the shared smoke lock covers
@@ -36,6 +40,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy_smoke_common.sh"
 readonly FACTS_TIMEOUT_SEC=600
 readonly RABBITMQ_TIMEOUT_SEC=60
 readonly ANALYZE_TIMEOUT_SEC=1800
+# Broker boot failure tokens (listend_smoke/signatures.py BROKER-BOOT-*).
+readonly BOOT_FAILED_TOKEN='BOOT FAILED'
+readonly SEGMENT_WRITER_AWAIT_TOKEN='ra_log_segment_writer,await'
 T0_WAIT_SEC="${HPC_DAEMON_SMOKE_T0_WAIT_SEC:-900}"
 
 DAEMON=""
@@ -175,6 +182,38 @@ capture_rabbitmq_queues() {
     log "WARN rabbitmqctl list_queues exited ${rc}; the analyzer reports it"
 }
 
+# Broker boot record into tier dir $1 (rabbitmq_boot.txt): the rabbitmq
+# container's created time and RestartCount, and how many lines of its whole
+# log (a full deploy recreates the container) carry BOOT_FAILED_TOKEN and
+# SEGMENT_WRITER_AWAIT_TOKEN. Exit status into rabbitmq_boot.rc: 1 without
+# a running rabbitmq container or a readable inspect, else the podman logs
+# status, timeouts (124, 137) included.
+capture_rabbitmq_boot() {
+  local rc=0 inspect="" created="" restarts="" lines="" failed="" await=""
+  if [[ -n "$RABBITMQ" ]]; then
+    inspect="$(podman inspect -f '{{.Created.Unix}} {{.RestartCount}}' \
+      "$RABBITMQ" 2>/dev/null)" || true
+    read -r created restarts <<<"$inspect" || true
+  fi
+  if [[ "$created" =~ ^[0-9]{9,11}$ && "$restarts" =~ ^[0-9]+$ ]]; then
+    lines="$(timeout -k 10 "$RABBITMQ_TIMEOUT_SEC" \
+      podman logs "$RABBITMQ" 2>&1 |
+      { grep -F -e "$BOOT_FAILED_TOKEN" -e "$SEGMENT_WRITER_AWAIT_TOKEN" ||
+        true; })" || rc=$?
+    failed="$(grep -c -F -- "$BOOT_FAILED_TOKEN" <<<"$lines")" || true
+    await="$(grep -c -F -- "$SEGMENT_WRITER_AWAIT_TOKEN" <<<"$lines")" || true
+  else
+    rc=1
+  fi
+  printf 'created=%s\nrestart_count=%s\n' "$created" "$restarts" \
+    >"$1/rabbitmq_boot.txt"
+  printf 'boot_failed=%s\nsegment_writer_await=%s\n' "$failed" "$await" \
+    >>"$1/rabbitmq_boot.txt"
+  printf '%s\n' "$rc" >"$1/rabbitmq_boot.rc"
+  ((rc == 0)) ||
+    log "WARN rabbitmq boot capture exited ${rc}; the analyzer reports it"
+}
+
 main() {
   parse_args "$@"
 
@@ -262,6 +301,8 @@ main() {
     log "WARN facts collection in ${PIPELINE} failed; the analyzer reports it"
   fi
   [[ "$DAEMON" != listend ]] || capture_rabbitmq_queues "$tier_dir"
+  [[ "$DAEMON" != listend || "$TIER" != t0 ]] ||
+    capture_rabbitmq_boot "$tier_dir"
 
   selinux_bind_opt
   local mount_dir="${DEPLOY_MOUNT}/${deploy_id}"

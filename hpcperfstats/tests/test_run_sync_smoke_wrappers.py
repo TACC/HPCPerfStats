@@ -27,7 +27,8 @@ Attributes:
   _PODMAN_STUB (str): Python source of the ``podman`` stub.
   _COMPOSE_STUB (str): Python source of the ``podman-compose`` stub.
   _TIMEOUT_STUB (str): ``/bin/sh`` body of the ``timeout`` stub (fakes a
-    timed-out ``rabbitmqctl`` when asked, else runs the real one).
+    timed-out ``rabbitmqctl`` or rabbitmq ``podman logs`` when asked, else
+    runs the real one).
   _SH_STUBS (dict[str, str]): Other stub command names to ``/bin/sh`` body.
   _SITE_STUB (str): ``/bin/sh`` body of the fake ``run_site_smoke.sh``.
   _DIGEST_STUB (str): ``/bin/sh`` body of the fake
@@ -74,9 +75,16 @@ if cmd == "ps":
   if os.path.exists(ps):
     sys.stdout.write(open(ps).read())
   else:
-    print("p_web_1 web\np_pipeline_1 pipeline\np_db_1 db")
+    print("p_web_1 web\np_pipeline_1 pipeline\np_db_1 db\np_rabbitmq_1 rabbitmq")
+elif cmd == "inspect" and args[-1] == "p_rabbitmq_1":
+  created = int(os.environ["STUB_STARTED"]) - 30
+  restarts = os.environ.get("STUB_RMQ_RESTARTS", "0")
+  print(os.environ.get("STUB_RMQ_CREATED", created), restarts)
 elif cmd == "inspect":
   print(os.environ["STUB_STARTED"], os.environ["STUB_IMAGE"])
+elif cmd == "logs" and args[-1] == "p_rabbitmq_1":
+  sys.stdout.write(os.environ.get("STUB_RMQ_LOG", ""))
+  sys.exit(int(os.environ.get("STUB_RMQ_LOGS_RC", "0")))
 elif cmd == "logs":
   if os.environ.get("STUB_LOGS_RC"):
     sys.exit(int(os.environ["STUB_LOGS_RC"]))
@@ -154,6 +162,12 @@ case " $* " in
     if [ -n "${STUB_RMQ_TIMEOUT_RC:-}" ]; then
       printf 'stats\tquorum\t0\t1\t16\n'
       exit "$STUB_RMQ_TIMEOUT_RC"
+    fi
+    ;;
+  *" podman logs p_rabbitmq_1 "*)
+    if [ -n "${STUB_RMQ_LOGS_TIMEOUT_RC:-}" ]; then
+      printf 'BOOT FAILED\n'
+      exit "$STUB_RMQ_LOGS_TIMEOUT_RC"
     fi
     ;;
 esac
@@ -1037,7 +1051,8 @@ def test_tier_captures_the_pipeline_log_once_for_every_part(rig: Rig) -> None:
   assert result.returncode == 0, result.stderr
   deploy = (rig.suite_root / rig.deploy_id).resolve()
   assert rig.podman_calls("logs") == [
-    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"]
+    ["logs", "--timestamps", "--since", str(rig.started), "p_pipeline_1"],
+    ["logs", "p_rabbitmq_1"],
   ]
   tier_log = deploy / "pipeline_t0.log"
   assert tier_log.stat().st_mode & 0o777 == 0o600

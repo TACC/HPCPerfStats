@@ -1,4 +1,4 @@
-"""Parse the broker queue table the deploy smoke wrapper captures per tier.
+"""Parse the broker captures the deploy smoke wrapper writes per tier.
 
 The wrapper runs, in the ``rabbitmq`` container and under ``timeout``::
 
@@ -17,9 +17,19 @@ Every outcome has the same keys: ``status`` (``ok``, ``empty``,
 ``ready_without_consumers`` (queue names with ready > 0 and no consumer,
 such as an unconsumed ``<queue>_measure`` quorum queue).
 
+At T0 the wrapper also writes ``rabbitmq_boot.txt`` (``key=value`` lines:
+the rabbitmq container's ``created`` unix time and ``restart_count``, and
+how many lines of its whole log carry the boot failure tokens,
+``boot_failed`` and ``segment_writer_await``) and its exit status to
+``rabbitmq_boot.rc``; ``load_rabbitmq_boot`` reads them.
+
 Attributes:
   QUEUES_FILENAME (str): Captured stdout, in the tier directory.
   RC_FILENAME (str): Captured exit status, in the tier directory.
+  BOOT_FILENAME (str): Broker boot record, in the tier directory.
+  BOOT_RC_FILENAME (str): Its capture exit status, in the tier directory.
+  BOOT_KEYS (tuple[str, ...]): Integer keys of the boot record.
+  BOOT_MAX_BYTES (int): Bytes of the boot record read.
   LIST_QUEUES_COLUMNS (tuple[str, ...]): ``list_queues`` columns, in order.
   COUNT_COLUMNS (tuple[str, ...]): Integer columns.
   TEXT_MAX_BYTES (int): Bytes of the capture read.
@@ -52,6 +62,30 @@ NAME_MAX_CHARS = 255
 UNPARSED_SAMPLE_N = 5
 UNPARSED_LINE_MAX_CHARS = 200
 TIMEOUT_EXIT_CODES = frozenset({124, 137})
+BOOT_FILENAME = "rabbitmq_boot.txt"
+BOOT_RC_FILENAME = "rabbitmq_boot.rc"
+BOOT_KEYS = ("created", "restart_count", "boot_failed", "segment_writer_await")
+BOOT_MAX_BYTES = 4096
+
+
+def _read_rc(path: str) -> int | None:
+  """Read a capture exit status file.
+
+  Args:
+    path (str): ``.rc`` file the wrapper wrote.
+
+  Returns:
+    int | None: The status, or None when the file is absent or not an int.
+
+  Examples:
+    >>> _read_rc("/nonexistent.rc") is None
+    True
+  """
+  try:
+    with open(path, encoding="ascii") as fh:
+      return int(fh.read(32).strip())
+  except OSError, ValueError:
+    return None
 
 
 def _outcome(status: str, reason: str | None = None) -> dict:
@@ -173,15 +207,60 @@ def load_rabbitmq_queues(tier_dir: str) -> dict:
     return _outcome("missing", f"{QUEUES_FILENAME} absent")
   except OSError as exc:
     return _outcome("error", f"unreadable: {type(exc).__name__}")
-  rc: int | None = None
-  try:
-    with open(os.path.join(tier_dir, RC_FILENAME), encoding="ascii") as fh:
-      rc = int(fh.read(32).strip())
-  except OSError, ValueError:
-    rc = None
+  rc = _read_rc(os.path.join(tier_dir, RC_FILENAME))
   out = parse_list_queues(data.decode("utf-8", "replace"))
   if rc in TIMEOUT_EXIT_CODES:
     out.update(status="timeout", reason=f"rabbitmqctl timed out rc={rc}")
   elif rc:
     out.update(status="error", reason=f"rabbitmqctl rc={rc}")
   return out
+
+
+def load_rabbitmq_boot(tier_dir: str) -> dict:
+  """Read the tier's broker boot record and its exit status.
+
+  Args:
+    tier_dir (str): Tier directory holding ``BOOT_FILENAME`` and
+      ``BOOT_RC_FILENAME``.
+
+  Returns:
+    dict: ``status`` (``ok``, ``missing``, ``timeout`` or ``error``),
+    ``reason`` and every ``BOOT_KEYS`` key as an int (None when absent or
+    not an integer). ``missing`` without the record; ``timeout`` when the
+    exit status is in ``TIMEOUT_EXIT_CODES``; ``error`` for another
+    non-zero or unreadable status, an unreadable record or a key that is
+    not an integer.
+
+  Examples:
+    >>> load_rabbitmq_boot("/nonexistent-tier")["status"]
+    'missing'
+  """
+  out: dict = dict.fromkeys(BOOT_KEYS)
+  try:
+    with open(os.path.join(tier_dir, BOOT_FILENAME), "rb") as fh:
+      text = fh.read(BOOT_MAX_BYTES).decode("utf-8", "replace")
+  except FileNotFoundError:
+    return {**out, "status": "missing", "reason": f"{BOOT_FILENAME} absent"}
+  except OSError as exc:
+    return {
+      **out,
+      "status": "error",
+      "reason": f"unreadable: {type(exc).__name__}",
+    }
+  for line in text.splitlines():
+    key, _, value = line.partition("=")
+    if key in out and value.strip().isdigit():
+      out[key] = int(value)
+  rc = _read_rc(os.path.join(tier_dir, BOOT_RC_FILENAME))
+  if rc in TIMEOUT_EXIT_CODES:
+    return {
+      **out,
+      "status": "timeout",
+      "reason": f"podman logs timed out rc={rc}",
+    }
+  if rc != 0:
+    return {**out, "status": "error", "reason": f"boot capture rc={rc}"}
+  bad = [k for k in BOOT_KEYS if out[k] is None]
+  if bad:
+    return {**out, "status": "error", "reason": f"no integer {', '.join(bad)}"}
+  return {**out, "status": "ok", "reason": None}

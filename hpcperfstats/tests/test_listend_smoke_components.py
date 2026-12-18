@@ -48,6 +48,7 @@ STEP_ROWS = (
   "subsystem:census",
   "subsystem:reconnect",
   "subsystem:broker-memory",
+  "subsystem:broker-boot",
   "subsystem:shutdown",
   "subsystem:errors",
 )
@@ -94,7 +95,7 @@ def test_required_roles_exclude_live_db_roles_only():
 
 def test_every_step_matrix_row_is_a_component():
   names = [c.name for c in C.REGISTRY]
-  assert len(STEP_ROWS) == 22
+  assert len(STEP_ROWS) == 23
   assert [n for n in STEP_ROWS if n not in names] == []
   assert len(names) == len(set(names))
   assert {c.kind for c in C.REGISTRY} <= set(C.COMPONENT_KINDS)

@@ -14,6 +14,8 @@ Drift rules (``hpcperfstats/tests/test_listend_smoke_signatures.py``):
   ``hpcperfstats/dbload/lib/daemon_*.py`` module or a module named in
   ``modules``.
 - ``origin="external"``: text from the broker or pika; ``note`` says which.
+  The ``BROKER-BOOT-*`` rows are rabbitmq container log text that
+  ``tests/run_daemon_smoke.sh`` counts with the same literals.
 - ``literal`` is a substring of every line ``regex`` matches (the parser
   tests it before running the regex), and ``example`` matches ``regex``.
 
@@ -425,6 +427,29 @@ SIGNATURES: tuple[Signature, ...] = (
     regex=r"\[rabbitmq-watcher\] fetch_failed reason=",
     example="[rabbitmq-watcher] fetch_failed reason=timeout",
     modules=(_WATCHER,),
+  ),
+  line(
+    "BROKER-BOOT-FAILED",
+    "other",
+    "BOOT FAILED",
+    _ERRORS,
+    tiers=("t0",),
+    origin="external",
+    note="RabbitMQ boot failure banner in the rabbitmq container log;"
+    " tests/run_daemon_smoke.sh counts it (BOOT_FAILED_TOKEN), never in"
+    " the pipeline log",
+  ),
+  line(
+    "BROKER-BOOT-SEGMENT-WRITER-AWAIT",
+    "other",
+    "ra_log_segment_writer,await",
+    _ERRORS,
+    tiers=("t0",),
+    origin="external",
+    example="{failed_to_start_child,ra_log_wal,{timeout,{gen_server,call,"
+    "[ra_log_segment_writer,await,60000]}}}",
+    note="Ra WAL replay timeout in the rabbitmq container log;"
+    " tests/run_daemon_smoke.sh counts it (SEGMENT_WRITER_AWAIT_TOKEN)",
   ),
   line(
     "QUEUE-ATTACHED",

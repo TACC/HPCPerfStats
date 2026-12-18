@@ -64,8 +64,11 @@ from smoke_core.registry import TOO_EARLY_TAG
 from smoke_core.signature import TIERS
 
 from listend_smoke import components as C
-from listend_smoke.rabbitmq_facts import load_rabbitmq_queues
-from listend_smoke.signatures import LD, SIGNATURES, WATCHER_MARK, group
+from listend_smoke.rabbitmq_facts import (
+  load_rabbitmq_boot,
+  load_rabbitmq_queues,
+)
+from listend_smoke.signatures import LD, SIG, SIGNATURES, WATCHER_MARK, group
 
 T0 = ("t0",)
 T12 = ("t1", "t2")
@@ -143,6 +146,22 @@ class ListendContext(core.TierContext):
     if self.tier_dir is None:
       return {"status": "missing", "reason": "no tier dir", "queues": []}
     return load_rabbitmq_queues(str(self.tier_dir))
+
+  @cached_property
+  def rabbitmq_boot(self) -> dict:
+    """Return the broker boot record of this tier.
+
+    Returns:
+      dict: ``rabbitmq_facts.load_rabbitmq_boot`` outcome; ``missing``
+      without a tier dir.
+
+    Examples:
+      >>> ListendContext("t0", [], None, 0.0, 1.0).rabbitmq_boot["status"]
+      'missing'
+    """
+    if self.tier_dir is None:
+      return {"status": "missing", "reason": "no tier dir"}
+    return load_rabbitmq_boot(str(self.tier_dir))
 
   @cached_property
   def watcher(self) -> list[Record]:
@@ -1128,6 +1147,80 @@ def check_broker_consumers(ctx: ListendContext) -> list[Finding]:
       )
     ]
   return [finding(cid, "info", f"{n} consumers on {q['name']}")]
+
+
+def check_broker_boot(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-BROKER-BOOT``: the broker booted on its first try this deploy.
+
+  RabbitMQ logs ``BOOT FAILED`` and exits when a boot step fails (Ra's WAL
+  replay overrunning its fixed ``ra_log_segment_writer`` await, for one);
+  ``restart: always`` retries it while publishers and listend wait. The
+  wrapper counts both signature literals over the rabbitmq container's
+  whole log.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when either token was logged; warn on restarts
+    with neither token; n/a when the container predates the pipeline
+    StartedAt by more than ``BROKER_RECREATE_SLACK_S`` (this deploy did
+    not recreate it); skipped without a usable capture; else info.
+
+  Examples:
+    >>> check_broker_boot(ListendContext("t0", [], None, 0.0, 1.0))[0].severity
+    'skipped'
+  """
+  cid = "LISTEND-BROKER-BOOT"
+  boot = ctx.rabbitmq_boot
+  if boot["status"] != "ok":
+    return [
+      finding(
+        cid,
+        "skipped",
+        f"rabbitmq boot capture {boot['status']}: {boot['reason']}",
+      )
+    ]
+  age = ctx.started_at - boot["created"]
+  if age > C.BROKER_RECREATE_SLACK_S:
+    return [
+      finding(
+        cid,
+        "n/a",
+        f"rabbitmq container created {age:.0f}s before the pipeline"
+        " started: this deploy did not recreate the broker",
+      )
+    ]
+  restarts = boot["restart_count"]
+  hits = {
+    SIG["BROKER-BOOT-FAILED"].literal: boot["boot_failed"],
+    SIG["BROKER-BOOT-SEGMENT-WRITER-AWAIT"].literal: boot[
+      "segment_writer_await"
+    ],
+  }
+  if any(hits.values()):
+    return [
+      finding(
+        cid,
+        "fail",
+        "rabbitmq failed to boot this deploy: "
+        + ", ".join(f"{n} lines with {tok!r}" for tok, n in hits.items())
+        + f", RestartCount={restarts}",
+        expected="no boot failure line",
+        actual={**hits, "restart_count": restarts},
+      )
+    ]
+  if restarts:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"rabbitmq RestartCount={restarts} with no boot failure line",
+        expected=0,
+        actual=restarts,
+      )
+    ]
+  return [finding(cid, "info", "rabbitmq booted without a restart")]
 
 
 def check_broker_unconsumed(ctx: ListendContext) -> list[Finding]:
@@ -2620,6 +2713,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-DB-POOL", T0, check_db_pool),
     CheckSpec("LISTEND-QUEUE-DECLARE", TIERS, check_queue_declare),
     CheckSpec("LISTEND-CONSUMING", TIERS, check_consuming),
+    CheckSpec("LISTEND-BROKER-BOOT", T0, check_broker_boot),
     CheckSpec("LISTEND-BROKER-CONSUMERS", TIERS, check_broker_consumers),
     CheckSpec("LISTEND-BROKER-UNCONSUMED", TIERS, check_broker_unconsumed),
     CheckSpec("LISTEND-CONSUME-PROGRESS", TIERS, check_consume_progress),

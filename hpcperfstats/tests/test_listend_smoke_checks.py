@@ -363,6 +363,70 @@ def test_row_4_single_backlog_line_passes():
   assert sev(ctx(lines), K.check_broker_backlog) == "info"
 
 
+def boot_ctx(
+  tmp_path: Path,
+  *,
+  failed: int = 0,
+  awaits: int = 0,
+  restarts: int = 0,
+  age: float = 120.0,
+  rc: str = "0",
+) -> K.ListendContext:
+  """Return a T0 context whose tier dir holds a broker boot record."""
+  (tmp_path / "rabbitmq_boot.txt").write_text(
+    f"created={int(BASE - age)}\nrestart_count={restarts}\n"
+    f"boot_failed={failed}\nsegment_writer_await={awaits}\n"
+  )
+  (tmp_path / "rabbitmq_boot.rc").write_text(rc + "\n")
+  return K.context_for(tmp_path)("t0", [], None, BASE, BASE + 900)
+
+
+def test_broker_boot_fails_on_the_ra_wal_replay_timeout(tmp_path: Path):
+  """hpcperfstats02 2026-12-16: five BOOT FAILED restarts after a deploy."""
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path, failed=5, awaits=5, restarts=5))
+  assert f.severity == "fail"
+  assert "'BOOT FAILED'" in f.message and "RestartCount=5" in f.message
+  assert "'ra_log_segment_writer,await'" in f.message
+  assert f.actual["restart_count"] == 5
+
+
+def test_broker_boot_fails_on_either_token(tmp_path: Path):
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path, awaits=1))
+  assert f.severity == "fail"
+
+
+def test_broker_boot_clean_is_info(tmp_path: Path):
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path))
+  assert f.severity == "info" and "pass" in f.tags
+
+
+def test_broker_boot_restart_without_token_warns(tmp_path: Path):
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path, restarts=2))
+  assert f.severity == "warn" and f.actual == 2
+
+
+def test_broker_boot_old_container_is_not_this_deploy(tmp_path: Path):
+  """A pool deploy keeps the broker; its log may hold an older boot."""
+  age = C.BROKER_RECREATE_SLACK_S + 60
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path, failed=3, age=age))
+  assert f.severity == "n/a"
+
+
+@pytest.mark.parametrize("rc", ["1", "124"])
+def test_broker_boot_without_a_capture_is_skipped(tmp_path: Path, rc: str):
+  (f,) = K.check_broker_boot(boot_ctx(tmp_path, failed=1, rc=rc))
+  assert f.severity == "skipped"
+  (g,) = K.check_broker_boot(
+    K.context_for(tmp_path / "none")("t0", [], None, BASE, BASE + 900)
+  )
+  assert g.severity == "skipped"
+
+
+def test_broker_boot_runs_at_t0_only():
+  spec = next(s for s in K.CHECKS if s.id == "LISTEND-BROKER-BOOT")
+  assert spec.tiers == ("t0",)
+
+
 def test_row_11_measure_queue_leftover_warns(tmp_path: Path):
   """ls6/vista/horizon: <queue>_measure quorum, 363-991 ready, 0 consumers."""
   (tmp_path / "rabbitmq_queues.txt").write_text(
