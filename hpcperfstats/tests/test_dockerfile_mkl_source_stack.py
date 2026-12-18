@@ -445,3 +445,48 @@ def test_writer_run_payload_executes_against_real_pyproject(
   assert any(_pep508_name(d) == "versioneer" for d in build)
   assert set(all_deps) == set(src) | set(rest)
   assert "scipy" not in "\n".join(all_deps).lower()
+
+
+def _runtime_omp_gate() -> tuple[str, str]:
+  """Return the runtime stage and its single-OpenMP-runtime gate RUN body."""
+  base = _stage_body(
+    (_repo_root() / "services-conf" / "pipeline_web.Dockerfile").read_text(),
+    "hpcperfstats-base",
+  )
+  gates = [b for b in _run_instructions(base) if "libiomp5" in b]
+  assert len(gates) == 1, gates
+  return base, gates[0]
+
+
+def test_runtime_mkl_is_sequential_so_one_openmp_runtime_per_process():
+  """Regression: hpcperfstats02 2026-12-16 OMP Error #15 aborted gunicorn.
+
+  MKL's default threading layer loads Intel libiomp5 while the Codon bridges
+  load LLVM libomp; two OpenMP runtimes in one process abort it.
+  """
+  base, gate = _runtime_omp_gate()
+  env = re.search(r"^ENV LD_PRELOAD=.*?(?=^\S)", base, re.M | re.S)
+  assert env, "runtime ENV block not found"
+  assert re.search(
+    r"^\s+MKL_THREADING_LAYER=SEQUENTIAL \\$", env.group(0), re.M
+  )
+  assert base.index("MKL_THREADING_LAYER=SEQUENTIAL") < base.index(gate)
+  assert base.index(gate) < base.index("COPY --chown=hpcperfstats")
+  for py in ("/usr/local/bin/python3", "/opt/python3.14t/bin/python"):
+    assert py in gate
+  assert "for first in mkl omp" in gate
+  assert "a @ a" in gate and "(512, 512)" in gate
+  assert "ne.evaluate" in gate and "1 << 21" in gate
+  assert "/opt/hpcperfstats/codon_runtime/libomp.so" in gate
+  assert "os.RTLD_DEEPBIND" in gate and "omp_get_max_threads" in gate
+  assert "/proc/self/maps" in gate
+  assert "libmkl_rt" in gate
+
+
+def test_runtime_omp_gate_python_payload_compiles():
+  """The gate's ``python -c`` payload is valid Python once unescaped."""
+  _, gate = _runtime_omp_gate()
+  match = re.search(r'-c "((?:\\"|[^"])*)"', gate)
+  assert match, gate
+  payload = match.group(1).replace('\\"', '"').replace("\\\n", "")
+  compile(payload, "omp_gate", "exec")

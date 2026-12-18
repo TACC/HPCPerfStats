@@ -933,14 +933,38 @@ RUN /bin/bash -o pipefail -c '\
 
 # Gunicorn stays GIL (/usr/local/bin/gunicorn). background_thread:false is fork-safe for prefork.
 # Path B: LD_PRELOAD + ld.so.preload so manylinux wheels hit jemalloc (link-only is not enough).
+# Sequential MKL never loads Intel libiomp5, so Codon's LLVM libomp stays the only
+# OpenMP runtime in a process (two runtimes abort it with OMP Error #15).
 ENV LD_PRELOAD=/opt/jemalloc/lib/libjemalloc.so.2 \
     MALLOC_CONF=background_thread:false,metadata_thp:auto \
+    MKL_THREADING_LAYER=SEQUENTIAL \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_ROOT_USER_ACTION=ignore \
     HPCPERFSTATS_INI=/home/hpcperfstats/hpcperfstats.ini \
     STATIC_ROOT=/home/hpcperfstats/staticfiles \
     PATH=/usr/local/bin:/opt/zstd/bin:/opt/python3.14/bin:/opt/python3.14t/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# An MKL BLAS matmul and a numexpr VML evaluate, before and after Codon's libomp
+# is deep-bound and initialized as the bridges do it, leave libiomp5 unmapped on
+# both ABIs.
+RUN /bin/bash -o pipefail -c '\
+  set -euo pipefail; \
+  for py in /usr/local/bin/python3 /opt/python3.14t/bin/python; do \
+    for first in mkl omp; do \
+      $py -c "import ctypes, os, sys; import numpy as np, numexpr as ne; \
+a = np.ones((512, 512)); x = np.arange(1 << 21, dtype=np.float64); \
+mkl = lambda: (a @ a)[0, 0] == 512.0 \
+and ne.evaluate(\"sin(x) + 1\", local_dict={\"x\": x}).size == x.size; \
+omp = lambda: ctypes.CDLL(\"/opt/hpcperfstats/codon_runtime/libomp.so\", \
+mode=os.RTLD_NOW | os.RTLD_DEEPBIND | os.RTLD_GLOBAL).omp_get_max_threads() >= 1; \
+steps = [mkl, omp] if sys.argv[1] == \"mkl\" else [omp, mkl]; \
+assert all([s() for s in steps]), sys.argv[1]; \
+maps = open(\"/proc/self/maps\").read(); \
+assert \"libmkl_rt\" in maps and \"codon_runtime/libomp.so\" in maps, sys.executable; \
+assert \"libiomp5\" not in maps, (sys.executable, sys.argv[1])" $first; \
+    done; \
+  done'
 
 WORKDIR /home/hpcperfstats
 

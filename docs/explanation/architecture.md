@@ -158,6 +158,8 @@ The native stack:
 - Stdlib `zlib` and other image-built natives link zlib-ng under `/opt/zlib-ng` (`ZLIB_COMPAT`; a direct rpath link, not apt `zlib1g`).
 - The image `zstd` CLI and CPython `_zstd` / `compression.zstd` use zstd 1.6.0 under `/opt/zstd` (CLI gzip and zlib support linked to zlib-ng; symlinked into `/usr/local/bin` and `/usr/bin`; not apt `zstd`).
 - Production images install Intel MKL from PyPI and source-compile numpy, numexpr and pandas against it for both ABIs (not a host `pip` step), so full image rebuilds take longer than wheel-only installs.
+- The image sets `MKL_THREADING_LAYER=SEQUENTIAL`, so MKL never loads Intel `libiomp5` and the Codon runtime's LLVM `libomp` is the only OpenMP runtime in any process (two OpenMP runtimes in one process abort it with `OMP: Error #15`); a build gate checks both interpreters in both load orders.
+  The Codon metrics bridge loads that `libomp` only on the free-threaded interpreter; under GIL Python (web) it reports `codon_metrics status=disabled reason=gil_interpreter`.
 - psycopg's C implementation, `psycopg-c` at the `pyproject.toml` `psycopg` version, is compiled against libpq for both ABIs (PyPI has no free-threaded `psycopg-binary` wheel); the build fails unless both interpreters report `psycopg.pq.__impl__ == "c"`, and the runtime stage carries only `libpq5`. The host `.venv` uses the `psycopg[binary]` wheel from the `test` extra.
 
 ### Image builds

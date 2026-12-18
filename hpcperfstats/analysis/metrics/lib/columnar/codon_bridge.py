@@ -15,7 +15,9 @@ On the pipeline interpreter (``/opt/python3.14t``) the kernel is required:
 :func:`require_codon_metrics` refuses scheduler start when the ``.so`` is
 missing. Host test runs (the ``.venv`` interpreter) use the NumPy reference
 implementations in :mod:`segments`, :mod:`k0_decode` and
-``sentinel_profile``.
+``sentinel_profile``. The pyext is free-threaded only, so under a GIL
+interpreter (web, host) the probe reports ``gil_interpreter`` without loading
+the Codon runtime.
 
 Attributes:
   CODON_METRICS_DIR: Baked pyext directory in the image.
@@ -220,8 +222,9 @@ def _deepbind_libomp(directory: str) -> None:
   """
   Load the bundled ``libomp.so`` with ``RTLD_DEEPBIND`` before the import.
 
-  NumPy/MKL brings ``libiomp5``; without deep binding Codon's OpenMP locks
-  resolve into that runtime and spin when a Codon-calling thread exits.
+  Deep binding keeps Codon's OpenMP symbols inside its own ``libomp``, so
+  they never resolve into another OpenMP runtime mapped in the process (the
+  image runs MKL with ``MKL_THREADING_LAYER=SEQUENTIAL``, which loads none).
 
   Args:
     directory (str): Shared Codon runtime directory holding ``libomp.so``.
@@ -302,6 +305,13 @@ def _probe_locked() -> None:
     _state.module = False
     _state.reason = f"missing_so dir={directory}"
     return
+  # The pyext is built for free-threaded 3.14t only; under a GIL interpreter
+  # (web) it cannot import, so do not load Codon's libomp into the process.
+  gil_check = getattr(sys, "_is_gil_enabled", None)
+  if gil_check is None or gil_check():
+    _state.module = False
+    _state.reason = "gil_interpreter"
+    return
   if directory not in sys.path:
     sys.path.insert(0, directory)
   os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -320,8 +330,7 @@ def _probe_locked() -> None:
     _state.module = False
     _state.reason = f"missing_methods {','.join(missing)}"
     return
-  gil_check = getattr(sys, "_is_gil_enabled", None)
-  _state.gil_off = bool(gil_check is not None and gil_check() is False)
+  _state.gil_off = gil_check() is False
   _state.gc_lib = _enable_gc_thread_registration(runtime)
   _state.module = mod
   _state.reason = "enabled"

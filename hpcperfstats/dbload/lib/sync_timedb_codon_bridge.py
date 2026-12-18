@@ -970,11 +970,12 @@ def _deepbind_codon_libomp(directory: str = CODON_RUNTIME_DIR) -> None:
   """
   Load bundled ``libomp.so`` with ``RTLD_DEEPBIND`` before the pyext import.
 
-  NumPy/MKL pulls in ``libiomp5.so``. Codon's ``libomp.so`` then resolves
-  ``__kmp_acquire_ticket_lock`` into that Intel runtime and spins forever in
-  ``__kmp_unregister_root_current_thread`` when a Codon-calling thread exits
-  (including interpreter exit after ``import numpy``). Deep-binding Codon's
-  copy keeps its OpenMP locks inside that library.
+  Without deep binding, Codon's ``libomp.so`` resolves
+  ``__kmp_acquire_ticket_lock`` into whatever OpenMP runtime is already
+  mapped and can spin in ``__kmp_unregister_root_current_thread`` when a
+  Codon-calling thread exits. Deep-binding keeps its OpenMP locks inside
+  that library. The image runs MKL with ``MKL_THREADING_LAYER=SEQUENTIAL``,
+  so MKL maps no ``libiomp5.so`` beside it.
 
   Args:
     directory (str): Codon runtime directory holding the bundled

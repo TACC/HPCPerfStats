@@ -34,6 +34,12 @@ def _clean_bridge(monkeypatch):
   codon_bridge.reset_for_tests()
 
 
+@pytest.fixture
+def free_threaded(monkeypatch):
+  """Run the probe as on the pipeline's free-threaded 3.14t interpreter."""
+  monkeypatch.setattr(sys, "_is_gil_enabled", lambda: False, raising=False)
+
+
 def _install_fake(monkeypatch, **methods):
   fake = SimpleNamespace(__name__="fake_codon_metrics", **methods)
   monkeypatch.setattr(codon_bridge._state, "module", fake)
@@ -307,6 +313,7 @@ def test_residual_collapse_kernel_error_does_not_fall_back(monkeypatch):
   assert calls == []
 
 
+@pytest.mark.usefixtures("free_threaded")
 def test_missing_residual_collapse_export_disables_kernel(
   monkeypatch, tmp_path
 ):
@@ -388,6 +395,7 @@ def test_sentinel_kernel_error_does_not_fall_back(monkeypatch, kernel):
   assert calls == []
 
 
+@pytest.mark.usefixtures("free_threaded")
 def test_missing_sentinel_exports_disable_kernel(monkeypatch, tmp_path):
   (tmp_path / codon_bridge.PYEXT_SO).write_bytes(b"")
   monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(tmp_path))
@@ -413,6 +421,7 @@ def test_missing_sentinel_exports_disable_kernel(monkeypatch, tmp_path):
   assert codon_bridge._state.reason == f"missing_methods {','.join(sentinel)}"
 
 
+@pytest.mark.usefixtures("free_threaded")
 def test_kernel_loads_beside_another_mapped_codon_runtime(
   monkeypatch, tmp_path
 ):
@@ -452,3 +461,84 @@ def test_kernel_loads_beside_another_mapped_codon_runtime(
     assert codon_bridge.kernels() is fake
   assert codon_bridge._state.reason == "enabled"
   assert seen == [str(tmp_path / "codon_runtime")] * 2
+
+
+def _baked_layout(tmp_path):
+  """Fake baked layout: pyext dir with the ``.so`` and a sibling runtime."""
+  pyext = tmp_path / "codon_metrics"
+  pyext.mkdir()
+  (pyext / codon_bridge.PYEXT_SO).write_bytes(b"")
+  return pyext, tmp_path / codon_bridge.CODON_RUNTIME_DIRNAME
+
+
+def _record_probe_calls(monkeypatch):
+  calls = []
+  monkeypatch.setattr(
+    codon_bridge, "_deepbind_libomp", lambda d: calls.append(("omp", d))
+  )
+  fake = SimpleNamespace(
+    **{m: (lambda *_a: None) for m in codon_bridge._KERNEL_METHODS}
+  )
+  monkeypatch.setattr(
+    codon_bridge.importlib,
+    "import_module",
+    lambda name: calls.append(("import", name)) or fake,
+  )
+  monkeypatch.setattr(
+    codon_bridge, "_enable_gc_thread_registration", lambda _d: None
+  )
+  return calls, fake
+
+
+@pytest.mark.parametrize("gil", ["enabled", "no_probe"])
+def test_gil_interpreter_never_loads_codon_libomp(monkeypatch, tmp_path, gil):
+  """Regression: hpcperfstats02 2026-12-16 web workers loaded Codon's libomp.
+
+  The 3.14t-only pyext fails to import under GIL python, but the probe
+  deep-bound ``libomp.so`` first; with MKL's libiomp5 the worker aborted
+  (OMP Error #15). Under a GIL interpreter the probe must stop before it.
+  """
+  pyext, _ = _baked_layout(tmp_path)
+  monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(pyext))
+  if gil == "enabled":
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True, raising=False)
+  else:
+    monkeypatch.delattr(sys, "_is_gil_enabled", raising=False)
+  calls, _ = _record_probe_calls(monkeypatch)
+  path_before = list(sys.path)
+  assert codon_bridge.kernels() is None
+  assert codon_bridge._state.reason == "gil_interpreter"
+  assert calls == []
+  assert sys.path == path_before
+  line = codon_bridge.format_startup_line()
+  assert line.startswith("codon_metrics status=disabled reason=gil_interpreter")
+
+
+@pytest.mark.usefixtures("free_threaded")
+def test_free_threaded_interpreter_deepbinds_libomp_then_imports(
+  monkeypatch, tmp_path
+):
+  pyext, runtime = _baked_layout(tmp_path)
+  monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(pyext))
+  monkeypatch.setattr(sys, "path", list(sys.path))
+  calls, fake = _record_probe_calls(monkeypatch)
+  assert codon_bridge.kernels() is fake
+  assert calls == [
+    ("omp", str(runtime)),
+    ("import", codon_bridge.MODULE_NAME),
+  ]
+  assert codon_bridge._state.reason == "enabled"
+  assert codon_bridge._state.gil_off is True
+
+
+def test_required_kernel_under_gil_interpreter_still_refuses_start(
+  monkeypatch, tmp_path
+):
+  pyext, _ = _baked_layout(tmp_path)
+  monkeypatch.setenv(codon_bridge.CODON_METRICS_DIR_ENV, str(pyext))
+  monkeypatch.setenv(codon_bridge.CODON_METRICS_REQUIRED_ENV, "1")
+  monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True, raising=False)
+  logged = []
+  with pytest.raises(SystemExit, match="refusing to start"):
+    codon_bridge.require_codon_metrics(logged.append)
+  assert "reason=gil_interpreter" in logged[0]
