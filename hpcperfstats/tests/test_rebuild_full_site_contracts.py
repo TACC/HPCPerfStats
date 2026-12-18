@@ -141,6 +141,8 @@ def test_rebuild_full_site_down_stops_db_pg18_gracefully(
     "HPCPERFSTATS_COMPOSE_PROJECT=hpcperfstats\n"
     "DRY_RUN=0\n"
     "pipeline_supervisor_shutdown() { :; }\n"
+    "previous_pipeline_resolve_archive_dir() { :; }\n"
+    "previous_pipeline_capture() { :; }\n"
     + _script_vars("STUCK_STOP_")
     + _script_fn("run_cmd")
     + _script_fn("compose_service_container_name")

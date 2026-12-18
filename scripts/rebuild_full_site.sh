@@ -58,6 +58,13 @@ STUCK_STOP_SAMPLE_INTERVAL_S=30
 # Roots the stuck-stop sampler reads (tests point them at a fake tree).
 STUCK_STOP_CGROUP_ROOT=/sys/fs/cgroup
 STUCK_STOP_PROC_ROOT=/proc
+# Evidence of how the old pipeline ended, saved after its stop and before down
+# removes it (down deletes its log; the new daemons overwrite the last-exit
+# records at boot). Staged in PREVIOUS_PIPELINE_STAGE (deploy smoke block).
+PREVIOUS_PIPELINE_LOG_SINCE=30m
+PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S=300
+PREVIOUS_PIPELINE_DAEMONS=(sync_timedb listend update_metrics)
+PREVIOUS_PIPELINE_ARCHIVE_DIR=
 
 usage() {
   cat <<'EOF'
@@ -92,6 +99,12 @@ for each task not in plain sleep (state S) or whose line changed since the
 previous sample, until the container stops or the stop returns. The sampler
 only reads /proc files the invoking user can read (never /proc/<pid>/stack)
 and sends no signal to the pipeline.
+After that stop and before down, the old pipeline's evidence is saved read-only
+in test_runs/previous_pipeline_capture/: pipeline_previous.log (podman logs
+--timestamps --since PREVIOUS_PIPELINE_LOG_SINCE) and previous_last_exit/<daemon>.json
+(podman cp of each daemon's .<daemon>_last_exit.json; archive_dir is read from the
+pipeline before supervisorctl shutdown). A failure only warns. The deploy smoke
+moves both into test_runs/deploy_smoke/<deploy_id>/ before T0.
 Down uses each service stop_grace_period from compose (do not pass down -t; a global
 timeout overrides longer db/rabbitmq/pg18 grace and risks SIGKILL mid-shutdown).
 --profile pg18-migrate keeps db_pg18 in that graceful stop instead of orphan cleanup.
@@ -570,6 +583,62 @@ compose_stop_pipeline_with_capture() {
   wait "${sampler_pid}" 2>/dev/null || true
 }
 
+# While the old pipeline still runs: its archive_dir from the baked INI, where
+# the daemons keep .<daemon>_last_exit.json (empty when the exec fails).
+previous_pipeline_resolve_archive_dir() {
+  local name
+  name="$(compose_service_container_name pipeline)"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman exec ${name} python3 -c <conf_parser.get_archive_dir_path()>"
+    return 0
+  fi
+  PREVIOUS_PIPELINE_ARCHIVE_DIR="$(timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" \
+    "${PODMAN[@]}" exec "${name}" python3 -c \
+    'from hpcperfstats.dbload.lib.conf_parser import get_archive_dir_path as g; print(g())' \
+    2>/dev/null)" || PREVIOUS_PIPELINE_ARCHIVE_DIR=
+}
+
+# After the old pipeline stopped, before down removes it: read-only copies of
+# its last PREVIOUS_PIPELINE_LOG_SINCE of log (timestamped) and the daemons'
+# last-exit records into PREVIOUS_PIPELINE_STAGE (replacing an earlier one).
+# Evidence only: every failure is a WARN and the rebuild continues.
+previous_pipeline_capture() {
+  local name stage="${PREVIOUS_PIPELINE_STAGE}" daemon
+  name="$(compose_service_container_name pipeline)"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] (not executed) podman logs --timestamps --since ${PREVIOUS_PIPELINE_LOG_SINCE} ${name} > ${stage}/pipeline_previous.log"
+    echo "[dry-run] (not executed) podman cp ${name}:<archive_dir>/.<daemon>_last_exit.json ${stage}/previous_last_exit/<daemon>.json (${PREVIOUS_PIPELINE_DAEMONS[*]})"
+    return 0
+  fi
+  rm -rf -- "${stage}"
+  PREVIOUS_PIPELINE_CAPTURED=1
+  if ! "${PODMAN[@]}" container exists "${name}" 2>/dev/null; then
+    echo "rebuild_full_site.sh: no ${name} container; no previous pipeline evidence to save"
+    return 0
+  fi
+  if ! mkdir -p -- "${stage}" || ! chmod 700 -- "${stage}" \
+    || ! mkdir -- "${stage}/previous_last_exit"; then
+    echo "WARN: cannot create ${stage}; previous pipeline evidence not saved" >&2
+    return 0
+  fi
+  if ! timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" logs --timestamps \
+    --since "${PREVIOUS_PIPELINE_LOG_SINCE}" "${name}" >"${stage}/pipeline_previous.log" 2>&1; then
+    echo "WARN: podman logs ${name} failed; ${stage}/pipeline_previous.log not saved" >&2
+    rm -f -- "${stage}/pipeline_previous.log"
+  fi
+  if [[ -z "${PREVIOUS_PIPELINE_ARCHIVE_DIR}" ]]; then
+    echo "WARN: archive_dir of ${name} unknown; last-exit records not saved" >&2
+  else
+    for daemon in "${PREVIOUS_PIPELINE_DAEMONS[@]}"; do
+      timeout "${PREVIOUS_PIPELINE_CAPTURE_TIMEOUT_S}" "${PODMAN[@]}" cp \
+        "${name}:${PREVIOUS_PIPELINE_ARCHIVE_DIR}/.${daemon}_last_exit.json" \
+        "${stage}/previous_last_exit/${daemon}.json" >/dev/null 2>&1 \
+        || echo "WARN: podman cp of ${name} .${daemon}_last_exit.json failed; not saved" >&2
+    done
+  fi
+  echo "rebuild_full_site.sh: previous pipeline evidence in ${stage} (a part not saved is warned above)"
+}
+
 compose_down_project() {
   if [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' \
     "$(compose_service_container_name "${PG18_SERVICE}")" 2>/dev/null)" == true ]]; then
@@ -578,6 +647,7 @@ compose_down_project() {
   LAST_STEP="pipeline supervisor shutdown"
   echo "rebuild_full_site.sh: ${LAST_STEP} ..."
   local shutdown_at="${SECONDS}"
+  previous_pipeline_resolve_archive_dir
   pipeline_supervisor_shutdown
   # supervisorctl shutdown returns before its programs exit, and down stops every
   # container at once: stop pipeline first so db and rabbitmq outlive its drain.
@@ -585,6 +655,9 @@ compose_down_project() {
   LAST_STEP="podman-compose stop pipeline"
   echo "rebuild_full_site.sh: ${LAST_STEP} (stop_grace_period from compose) ..."
   compose_stop_pipeline_with_capture "${shutdown_at}"
+  LAST_STEP="save previous pipeline log and last-exit records"
+  echo "rebuild_full_site.sh: ${LAST_STEP} ..."
+  previous_pipeline_capture
   LAST_STEP="podman-compose down --remove-orphans"
   echo "rebuild_full_site.sh: ${LAST_STEP} (volumes preserved; no -v; stop_grace_period from compose) ..."
   # db_pg18 sits behind profile pg18-migrate: without it, down stops db_pg18 as an
@@ -781,6 +854,10 @@ DEPLOY_SMOKE_ID=""
 DEPLOY_SMOKE_FOLLOW_PID=""
 DEPLOY_SMOKE_INTERRUPTED=0
 DEPLOY_SMOKE_ARGV=()
+# The replaced pipeline's log and last-exit records, staged by a rebuild that
+# captures them (PREVIOUS_PIPELINE_CAPTURED=1) for the new deploy dir.
+PREVIOUS_PIPELINE_STAGE="${REPO_ROOT}/test_runs/previous_pipeline_capture"
+PREVIOUS_PIPELINE_CAPTURED=0
 
 # Decide once, before the build, whether the deploy smoke runs (state run,
 # dry-run or off). A missing precondition prints its one WARN here.
@@ -853,6 +930,24 @@ deploy_smoke_print_status_hint() {
   echo "Suite summary: ${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}/suite.md"
 }
 
+# Before T0: move this run's PREVIOUS_PIPELINE_STAGE into the new deploy dir
+# (mode 700, made as run_deploy_smoke.sh makes it) so the digest lists it.
+# Failures warn and leave the files in the stage.
+deploy_smoke_adopt_previous_pipeline() {
+  local dir="${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}" entry
+  [[ "${PREVIOUS_PIPELINE_CAPTURED}" -eq 1 && -d "${PREVIOUS_PIPELINE_STAGE}" ]] || return 0
+  if ! mkdir -p -- "${dir%/*}" || { [[ ! -d "${dir}" ]] && ! mkdir -m 700 -- "${dir}"; }; then
+    echo "WARN: cannot create ${dir}; previous pipeline evidence stays in ${PREVIOUS_PIPELINE_STAGE}" >&2
+    return 0
+  fi
+  for entry in pipeline_previous.log previous_last_exit; do
+    [[ -e "${PREVIOUS_PIPELINE_STAGE}/${entry}" ]] || continue
+    mv -T -- "${PREVIOUS_PIPELINE_STAGE}/${entry}" "${dir}/${entry}" \
+      || echo "WARN: cannot move ${PREVIOUS_PIPELINE_STAGE}/${entry} into ${dir}" >&2
+  done
+  rmdir -- "${PREVIOUS_PIPELINE_STAGE}" 2>/dev/null || true
+}
+
 # INT / HUP while following: stop the display only. systemd-run runs in its
 # own session, so neither it nor the unit sees the signal.
 deploy_smoke_on_interrupt() {
@@ -886,6 +981,7 @@ deploy_smoke_run_t0() {
     return 0
   fi
   deploy_smoke_set_t0_argv "${DEPLOY_SMOKE_ID}"
+  deploy_smoke_adopt_previous_pipeline
   echo "Deploy smoke T0 runs as systemd unit ${DEPLOY_SMOKE_UNIT} (it waits until about 15 min after the pipeline start)."
   echo "Following its journal; Ctrl-C stops only the display."
   journalctl -fu "${DEPLOY_SMOKE_UNIT}" &

@@ -556,6 +556,73 @@ def test_rebuild_full_site_failed_up_verify_runs_no_t0(tmp_path: Path) -> None:
   assert not any(line.startswith(("systemd-run", "journalctl")) for line in log)
 
 
+def test_rebuild_full_site_moves_previous_pipeline_evidence_into_deploy_dir(
+  tmp_path: Path,
+) -> None:
+  """The saved old-pipeline log and last-exit records land in the deploy dir
+  before T0 starts, so the digest lists them (hpcperfstats01 2026-12-16)."""
+  rb = _full_site_checkout(tmp_path)
+  rc, out, log = rb.run()
+  assert rc == 0, out
+  deploy = rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
+  assert (deploy / "pipeline_previous.log").is_file()
+  for daemon in ("sync_timedb", "listend", "update_metrics"):
+    assert (deploy / "previous_last_exit" / f"{daemon}.json").is_file()
+  assert oct(deploy.stat().st_mode & 0o777) == "0o700"
+  assert not (rb.root / "test_runs" / "previous_pipeline_capture").exists()
+  assert _first(log, "podman logs --timestamps") < _first(log, "systemd-run ")
+
+
+def test_rebuild_pipeline_never_adopts_a_stale_previous_pipeline_stage(
+  tmp_path: Path,
+) -> None:
+  """rebuild_pipeline.sh captures nothing, so a stage left by an earlier
+  full rebuild (smoke off) is not filed under this deploy."""
+  rb = _pipeline_checkout(tmp_path)
+  stage = rb.root / "test_runs" / "previous_pipeline_capture"
+  stage.mkdir(parents=True)
+  (stage / "pipeline_previous.log").write_text("older deploy\n")
+  rc, out, _ = rb.run()
+  assert rc == 0, out
+  assert (stage / "pipeline_previous.log").is_file()
+  deploy = rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID
+  assert not (deploy / "pipeline_previous.log").exists()
+
+
+def test_rebuild_full_site_without_deploy_id_keeps_previous_pipeline_stage(
+  tmp_path: Path,
+) -> None:
+  rb = _full_site_checkout(tmp_path)
+  rc, out, _ = rb.run(STUB_NO_PIPELINE="1")
+  assert rc == 0, out
+  stage = rb.root / "test_runs" / "previous_pipeline_capture"
+  assert (stage / "pipeline_previous.log").is_file()
+  assert not (rb.root / "test_runs" / "deploy_smoke" / DEPLOY_ID).exists()
+
+
+def test_rebuild_full_site_previous_pipeline_evidence_stays_without_smoke(
+  tmp_path: Path,
+) -> None:
+  rb = _full_site_checkout(tmp_path)
+  rc, out, _ = rb.run("--no-tests")
+  assert rc == 0, out
+  stage = rb.root / "test_runs" / "previous_pipeline_capture"
+  assert (stage / "pipeline_previous.log").is_file()
+  assert not (rb.root / "test_runs" / "deploy_smoke").exists()
+
+
+def test_rebuild_full_site_dry_run_prints_previous_pipeline_capture(
+  tmp_path: Path,
+) -> None:
+  rb = _full_site_checkout(tmp_path)
+  rc, out, log = rb.run("--dry-run")
+  assert rc == 0, out
+  assert "[dry-run] (not executed) podman logs --timestamps --since 30m" in out
+  assert "[dry-run] (not executed) podman cp hpcperfstats_pipeline_1:" in out
+  assert not any(" logs " in line or " cp " in line for line in log)
+  assert not (rb.root / "test_runs").exists()
+
+
 def test_rebuild_deploy_smoke_help_lists_no_tests(rebuild: Rebuild) -> None:
   rc, out, _ = rebuild.run("--help")
   assert rc == 0, out

@@ -7,9 +7,11 @@ are shell stubs on PATH that log every call and answer from a state dir.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -91,6 +93,17 @@ case $cmd in
     case "$*" in
       *'SHOW io_method'*) echo worker ;;
       *supervisorctl*) /bin/sleep "${FAKE_SHUTDOWN_SECONDS:-0}" ;;
+      *get_archive_dir_path*)
+        [ -z "${FAKE_ARCHIVE_DIR_FAIL:-}" ] || exit 1
+        echo /hpcperfstats/archive ;;
+    esac ;;
+  logs)
+    [ -z "${FAKE_LOGS_FAIL:-}" ] || exit 125
+    echo "2026-12-16T20:00:00Z update_metrics exit reason=db_unavailable" ;;
+  cp)
+    case $1 in
+      *:*) [ -z "${FAKE_CP_FAIL:-}" ] || exit 125
+        echo "{\"src\": \"${1#*:}\"}" > "$2" ;;
     esac ;;
 esac
 exit 0
@@ -517,6 +530,73 @@ def test_pipeline_stopped_alone_before_down(site: Site) -> None:
   down = [i for i, line in enumerate(compose) if " down " in line]
   assert stop and down and stop[0] < down[0], log
   assert " -t " not in compose[stop[0]]
+
+
+CAPTURE = Path("test_runs") / "previous_pipeline_capture"
+DAEMONS = ("sync_timedb", "listend", "update_metrics")
+
+
+def test_previous_pipeline_evidence_saved_after_stop_before_down(
+  site: Site,
+) -> None:
+  """down deletes the old pipeline's log; boot overwrites its last-exit records.
+
+  hpcperfstats01 2026-12-16: the old update_metrics exited db_unavailable and
+  sync_timedb crashed, and nothing was left to say why.
+  """
+  _legacy_site(site)
+  rc, out, log = site.run()
+  assert rc == 0, out
+  lines = log.splitlines()
+
+  def first(needle: str) -> int:
+    hits = [i for i, line in enumerate(lines) if needle in line]
+    assert hits, (needle, log)
+    return hits[0]
+
+  name = f"{PROJECT}_pipeline_1"
+  logs = first(f"podman logs --timestamps --since 30m {name}")
+  assert first("get_archive_dir_path") < first("supervisorctl")
+  assert first(" stop pipeline") < logs < first(" down --remove-orphans")
+  copies = [
+    first(f"podman cp {name}:/hpcperfstats/archive/.{d}_last_exit.json")
+    for d in DAEMONS
+  ]
+  assert logs < min(copies) and max(copies) < first(" down --remove-orphans")
+  stage = site.root / CAPTURE
+  assert "db_unavailable" in (stage / "pipeline_previous.log").read_text()
+  for d in DAEMONS:
+    record = json.loads(
+      (stage / "previous_last_exit" / f"{d}.json").read_text()
+    )
+    assert record == {"src": f"/hpcperfstats/archive/.{d}_last_exit.json"}
+  assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+  assert "previous pipeline evidence in " in out
+  assert "WARN: podman" not in out and "WARN: archive_dir" not in out, out
+
+
+def test_failed_previous_pipeline_capture_only_warns(site: Site) -> None:
+  """Evidence capture is not a gate: podman logs / cp failures never abort."""
+  _legacy_site(site)
+  rc, out, log = site.run(FAKE_LOGS_FAIL="1", FAKE_CP_FAIL="1")
+  assert rc == 0, out
+  assert "WARN: podman logs hpcperfstats_pipeline_1 failed" in out
+  assert (
+    "WARN: podman cp of hpcperfstats_pipeline_1 .listend_last_exit.json" in out
+  )
+  assert " up -d --no-build" in log
+  stage = site.root / CAPTURE
+  assert not (stage / "pipeline_previous.log").exists()
+  assert not any((stage / "previous_last_exit").iterdir())
+
+
+def test_unknown_archive_dir_skips_last_exit_records(site: Site) -> None:
+  _legacy_site(site)
+  rc, out, log = site.run(FAKE_ARCHIVE_DIR_FAIL="1")
+  assert rc == 0, out
+  assert "archive_dir of hpcperfstats_pipeline_1 unknown" in out
+  assert "podman cp " not in log
+  assert (site.root / CAPTURE / "pipeline_previous.log").exists()
 
 
 def test_scan_refuses_up_when_a_db_container_keeps_running(site: Site) -> None:

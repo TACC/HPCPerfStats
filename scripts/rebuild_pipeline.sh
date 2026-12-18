@@ -308,6 +308,10 @@ DEPLOY_SMOKE_ID=""
 DEPLOY_SMOKE_FOLLOW_PID=""
 DEPLOY_SMOKE_INTERRUPTED=0
 DEPLOY_SMOKE_ARGV=()
+# The replaced pipeline's log and last-exit records, staged by a rebuild that
+# captures them (PREVIOUS_PIPELINE_CAPTURED=1) for the new deploy dir.
+PREVIOUS_PIPELINE_STAGE="${REPO_ROOT}/test_runs/previous_pipeline_capture"
+PREVIOUS_PIPELINE_CAPTURED=0
 
 # Decide once, before the build, whether the deploy smoke runs (state run,
 # dry-run or off). A missing precondition prints its one WARN here.
@@ -380,6 +384,24 @@ deploy_smoke_print_status_hint() {
   echo "Suite summary: ${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}/suite.md"
 }
 
+# Before T0: move this run's PREVIOUS_PIPELINE_STAGE into the new deploy dir
+# (mode 700, made as run_deploy_smoke.sh makes it) so the digest lists it.
+# Failures warn and leave the files in the stage.
+deploy_smoke_adopt_previous_pipeline() {
+  local dir="${REPO_ROOT}/test_runs/deploy_smoke/${DEPLOY_SMOKE_ID}" entry
+  [[ "${PREVIOUS_PIPELINE_CAPTURED}" -eq 1 && -d "${PREVIOUS_PIPELINE_STAGE}" ]] || return 0
+  if ! mkdir -p -- "${dir%/*}" || { [[ ! -d "${dir}" ]] && ! mkdir -m 700 -- "${dir}"; }; then
+    echo "WARN: cannot create ${dir}; previous pipeline evidence stays in ${PREVIOUS_PIPELINE_STAGE}" >&2
+    return 0
+  fi
+  for entry in pipeline_previous.log previous_last_exit; do
+    [[ -e "${PREVIOUS_PIPELINE_STAGE}/${entry}" ]] || continue
+    mv -T -- "${PREVIOUS_PIPELINE_STAGE}/${entry}" "${dir}/${entry}" \
+      || echo "WARN: cannot move ${PREVIOUS_PIPELINE_STAGE}/${entry} into ${dir}" >&2
+  done
+  rmdir -- "${PREVIOUS_PIPELINE_STAGE}" 2>/dev/null || true
+}
+
 # INT / HUP while following: stop the display only. systemd-run runs in its
 # own session, so neither it nor the unit sees the signal.
 deploy_smoke_on_interrupt() {
@@ -413,6 +435,7 @@ deploy_smoke_run_t0() {
     return 0
   fi
   deploy_smoke_set_t0_argv "${DEPLOY_SMOKE_ID}"
+  deploy_smoke_adopt_previous_pipeline
   echo "Deploy smoke T0 runs as systemd unit ${DEPLOY_SMOKE_UNIT} (it waits until about 15 min after the pipeline start)."
   echo "Following its journal; Ctrl-C stops only the display."
   journalctl -fu "${DEPLOY_SMOKE_UNIT}" &

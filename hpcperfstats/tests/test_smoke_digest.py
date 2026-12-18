@@ -293,3 +293,24 @@ def test_footer_names_reports_excerpts_and_paste_blocks(tmp_path):
   assert f"test_runs/deploy_smoke/{DEPLOY_ID}/zeta_t1/report.json" in footer
   assert "sync_t1/logs/1-pipeline.log" in footer
   assert "```bash\npodman logs x | tail -n 5\n```" in footer
+
+
+def test_footer_names_the_saved_previous_pipeline_evidence(tmp_path):
+  """hpcperfstats01 2026-12-16: the old pipeline's shutdown left no log.
+
+  rebuild_full_site.sh saves its last log lines and last-exit records into
+  the deploy dir; the digest must hand them to Claude when present.
+  """
+  deploy = make_deploy(tmp_path)
+  text, _ = D.render_deploy(deploy, NOW, None)
+  assert D.PREVIOUS_PIPELINE_LOG not in text
+  (deploy / D.PREVIOUS_PIPELINE_LOG).write_text("old pipeline\n")
+  (deploy / D.PREVIOUS_LAST_EXIT_DIR).mkdir()
+  for daemon in ("update_metrics", "sync_timedb"):
+    (deploy / D.PREVIOUS_LAST_EXIT_DIR / f"{daemon}.json").write_text("{}")
+  text, _ = D.render_deploy(deploy, NOW, None)
+  footer = text[text.index("## Send Claude next") :]
+  show = f"test_runs/deploy_smoke/{DEPLOY_ID}"
+  assert f"- {show}/pipeline_previous.log" in footer
+  assert f"- {show}/previous_last_exit/sync_timedb.json" in footer
+  assert f"- {show}/previous_last_exit/update_metrics.json" in footer

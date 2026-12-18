@@ -42,6 +42,10 @@ Attributes:
   HOST_FACTS (str): Host facts file name in the deploy dir.
   STDOUT_TAG (str): Prefix of the contract last stdout line.
   PART_DIR_RE (re.Pattern[str]): ``<part>_t<N>`` report dir name.
+  PREVIOUS_PIPELINE_LOG (str): The old pipeline's last log lines that
+    ``scripts/rebuild_full_site.sh`` saves into the deploy dir.
+  PREVIOUS_LAST_EXIT_DIR (str): Dir of the old daemons' last-exit records
+    saved beside it.
   _ANSI_RE (re.Pattern[str]): ANSI escape sequences.
   _CONTROL_RE (re.Pattern[str]): Control characters other than LF.
 """
@@ -86,6 +90,8 @@ DIGEST_MD = "digest.md"
 HOST_FACTS = "digest_host.txt"
 STDOUT_TAG = "digest"
 PART_DIR_RE = re.compile(r"^([a-z][a-z0-9]{0,31})_(t[012])$")
+PREVIOUS_PIPELINE_LOG = "pipeline_previous.log"
+PREVIOUS_LAST_EXIT_DIR = "previous_last_exit"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -645,12 +651,42 @@ def render_deploy(
   lines += trend_section(reports)
   lines += ["## Containers now", ""]
   lines += sections.get("Containers") or ["(no host facts)"]
-  lines += _footer(reports, show, pastes)
+  lines += _footer(reports, show, pastes, previous_pipeline_files(deploy_dir))
   return "\n".join(clean_line(x) for x in lines) + "\n", code
 
 
+def previous_pipeline_files(deploy_dir: Path) -> list[str]:
+  """List the saved evidence of the pipeline this deploy replaced.
+
+  Args:
+    deploy_dir (Path): Deploy dir.
+
+  Returns:
+    list[str]: ``PREVIOUS_PIPELINE_LOG`` and each record under
+    ``PREVIOUS_LAST_EXIT_DIR`` that exists, relative to the deploy dir.
+
+  Examples:
+    >>> previous_pipeline_files(Path("/nonexistent"))
+    []
+  """
+  found = (
+    [PREVIOUS_PIPELINE_LOG]
+    if (deploy_dir / PREVIOUS_PIPELINE_LOG).is_file()
+    else []
+  )
+  records = deploy_dir / PREVIOUS_LAST_EXIT_DIR
+  if records.is_dir():
+    found += sorted(
+      f"{PREVIOUS_LAST_EXIT_DIR}/{p.name}" for p in records.glob("*.json")
+    )
+  return found
+
+
 def _footer(
-  reports: list[PartReport], show: str, pastes: list[str]
+  reports: list[PartReport],
+  show: str,
+  pastes: list[str],
+  deploy_files: list[str] | None = None,
 ) -> list[str]:
   """Render the files to hand Claude next and the reports' paste blocks.
 
@@ -658,6 +694,8 @@ def _footer(
     reports (list[PartReport]): Reports.
     show (str): Display prefix of the report dirs.
     pastes (list[str]): Paste-block lines from ``findings_section``.
+    deploy_files (list[str] | None): Further files of the deploy dir
+      (relative to it) to hand Claude, listed after the reports.
 
   Returns:
     list[str]: Footer lines.
@@ -674,6 +712,7 @@ def _footer(
         lines += [
           f"- {show}/{rep.rel_dir}/{x}" for x in row.get("log_excerpts") or []
         ]
+  lines += [f"- {show}/{f}" for f in deploy_files or []]
   if pastes:
     lines += ["", "Paste blocks (re-read a finding's window):", "", *pastes]
   return lines
