@@ -967,16 +967,18 @@ def test_live_db_complete_passes_when_every_sample_is_complete():
   assert got.message == "2 sampled seconds complete"
 
 
-def test_live_db_complete_warns_on_an_absent_settled_sample():
-  """hpcperfstats04 2026-12-18: live DB dropped every file's first sample,
-  and this check graded the absent seconds as info."""
+def test_live_db_complete_fails_on_an_absent_settled_live_sample():
+  """hpcperfstats04 2026-12-18: listend wrote every sample 6 h early, so
+  the live segment's seconds were absent; this check graded them info."""
   facts = _complete_facts(
     _complete_sample(3, []),
     _complete_sample(0, ["a/b/", "c/d/", "e/f/"], second=1796001200),
   )
   got = K.check_live_db_complete(ctx(_db_on(3), tier="t1", facts=facts))[0]
-  assert got.severity == "warn"
-  assert got.message.startswith("1 of 2 sampled seconds are not in host_data")
+  assert got.severity == "fail"
+  assert got.message.startswith(
+    "1 of 2 settled live seconds are not in host_data"
+  )
   assert "c1.x @1796001200" in got.message
 
 
@@ -990,7 +992,7 @@ def test_live_db_complete_is_na_with_live_db_off():
   "facts",
   [
     None,
-    {"live_db_complete": {"skipped": "no closed segment named after"}},
+    {"live_db_complete": {"skipped": "no live segment opened after"}},
     _complete_facts(_complete_sample(2, ["m/e/"], db_error="timeout")),
     _complete_facts(parse_errors=["/a/c1.x/1: ValueError: bad"]),
   ],

@@ -2284,19 +2284,19 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
   backfills it from the archive, so a sample second that ``host_data``
   holds with fewer keys than the archived-file ingest would write is lost
   for good. The collector's ``live_db_complete`` section compares both for
-  a few sample seconds of closed segments written after listend started.
+  a few sample seconds of each host's live segment, which sync_timedb never
+  ingests, so every row there came from listend.
 
   Args:
     ctx (ListendContext): Tier inputs.
 
   Returns:
     list[Finding]: n/a with live DB off; fail when a sampled second is in
-    ``host_data`` but misses expected keys; skipped when the section is
-    missing or skipped or no sample could be read; warn when a sampled
-    second is absent (sampled seconds are older than
-    ``LIVE_COMPLETE_MIN_AGE_S``, so live DB did not write it, and
-    sync_timedb rewrites that file from the missing second on); info when
-    every sample is complete.
+    ``host_data`` but misses expected keys, or is absent (sampled seconds
+    are older than ``LIVE_COMPLETE_MIN_AGE_S``, so listend did not write
+    it; hpcperfstats04 2026-12-18 wrote every sample 6 h early); skipped
+    when the section is missing or skipped or no sample could be read;
+    info when every sample is complete.
 
   Examples:
     >>> check_live_db_complete(ListendContext("t1", [], None, 0.0, 1.0))[
@@ -2352,11 +2352,11 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
     return [
       finding(
         cid,
-        "warn",
-        f"{absent} of {len(read)} sampled seconds are not in host_data:"
-        " live DB did not write them, so sync_timedb rewrites each such"
-        f" file from that second on: {shown}",
-        expected="every settled sample second is in host_data",
+        "fail",
+        f"{absent} of {len(read)} settled live seconds are not in"
+        " host_data: listend did not write them (sync_timedb has not seen"
+        f" the live segment yet): {shown}",
+        expected="every settled live sample second is in host_data",
         actual=actual,
       )
     ]

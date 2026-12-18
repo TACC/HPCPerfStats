@@ -108,7 +108,7 @@ Attributes:
   LIST_CAP (int): Longest sample list per section.
   READ_ONLY_COMMANDS (frozenset[str]): The only Valkey commands sent.
   DIGIT_NAME_RE (re.Pattern[str]): A rotated (digit-epoch) segment name.
-  LIVE_COMPLETE_HOSTS (int): Hosts (one closed segment each) the
+  LIVE_COMPLETE_HOSTS (int): Hosts (one live segment each) the
     ``live_db_complete`` section samples.
   LIVE_COMPLETE_SAMPLES_PER_HOST (int): Sample seconds checked per segment
     besides its first one, spread across the file.
@@ -931,15 +931,18 @@ def listend_started_at(proc_root: str = "/proc") -> float | None:
   return max(starts) if starts else None
 
 
-def closed_segments_since(
+def live_segments_since(
   archive_dir: str, host_ext: str, since: float, deadline: float
 ) -> tuple[list[tuple[int, str, int]], dict]:
-  """Pick each host's newest closed raw segment named after ``since``.
+  """Pick each host's live ``current`` segment opened after ``since``.
 
-  A segment is a digit-named file (its name is the first sample's unix
-  second) in a host directory ending in ``host_ext`` (as discover filters),
-  not the inode of the host's ``current`` (the live segment and its digit
-  link), non-empty and at most ``LIVE_COMPLETE_MAX_FILE_BYTES``.
+  sync_timedb never ingests a live segment, so every row of its samples in
+  ``host_data`` came from listend; a closed segment is usually ingested by
+  sync already and would hide a listend that writes nothing (hpcperfstats04
+  2026-12-18). The segment is ``current`` in a host directory ending in
+  ``host_ext`` (as discover filters), whose digit-named link (the first
+  sample's unix second) is at or after ``since``, non-empty and at most
+  ``LIVE_COMPLETE_MAX_FILE_BYTES``.
 
   Args:
     archive_dir (str): Archive directory.
@@ -953,7 +956,7 @@ def closed_segments_since(
     ``hosts``, ``hosts_with_segment``, ``oversize`` and ``truncated``.
 
   Examples:
-    >>> closed_segments_since("/nonexistent-x", "", 0.0, 0.0)[0]
+    >>> live_segments_since("/nonexistent-x", "", 0.0, 0.0)[0]
     []
   """
   counters = {
@@ -978,24 +981,21 @@ def closed_segments_since(
       counters["truncated"] = True
       break
     counters["hosts"] += 1
-    try:
-      live = os.stat(os.path.join(host.path, "current")).st_ino
-    except OSError:
-      live = None
+    current = os.path.join(host.path, "current")
     best = None
     try:
+      live = os.stat(current)
       with os.scandir(host.path) as it:
         for entry in it:
           if not DIGIT_NAME_RE.match(entry.name) or int(entry.name) < since:
             continue
-          st = entry.stat(follow_symlinks=False)
-          if not stat.S_ISREG(st.st_mode) or st.st_ino == live:
+          if entry.stat(follow_symlinks=False).st_ino != live.st_ino:
             continue
-          if not 0 < st.st_size <= LIVE_COMPLETE_MAX_FILE_BYTES:
-            counters["oversize"] += st.st_size > 0
-            continue
-          if best is None or int(entry.name) > best[0]:
-            best = (int(entry.name), entry.path, int(st.st_size))
+          if not 0 < live.st_size <= LIVE_COMPLETE_MAX_FILE_BYTES:
+            counters["oversize"] += live.st_size > 0
+            break
+          best = (int(entry.name), current, int(live.st_size))
+          break
     except OSError:
       continue
     if best is not None:
@@ -1030,7 +1030,7 @@ def spread_pick(items: list, k: int) -> list:
 
 
 def expected_sample_keys(path: str, newest: float) -> dict:
-  """Parse one closed segment the way sync_timedb ingests it.
+  """Parse one raw segment the way sync_timedb ingests it.
 
   Runs the canonical contents path of
   ``sync_timedb._parse_stats_file_payload_impl``: ``parse_stats_lines``
@@ -1195,7 +1195,7 @@ def collect_live_db_complete(
 
   Raises:
     SectionSkipped: Live DB off or unknown, archive or listend start
-      unknown, or no closed segment written since listend started.
+      unknown, or no live segment opened since listend started.
 
   Examples:
     >>> try:
@@ -1215,12 +1215,12 @@ def collect_live_db_complete(
   if started_at is None:
     raise SectionSkipped("no listend.py process found")  # noqa: F821
   deadline = time.monotonic() + LIVE_COMPLETE_TIME_BUDGET_S
-  segments, scan = closed_segments_since(
+  segments, scan = live_segments_since(
     archive_dir, host_ext, started_at + LIVE_COMPLETE_START_SLACK_S, deadline
   )
   if not segments:
     raise SectionSkipped(  # noqa: F821
-      f"no closed segment named after listend start {started_at:.0f}"
+      f"no live segment opened after listend start {started_at:.0f}"
       f" (+{LIVE_COMPLETE_START_SLACK_S:.0f}s) in {scan['hosts']} hosts"
     )
   samples: list[dict] = []

@@ -591,12 +591,13 @@ FULL_KEYS = [("cpu", "system", ""), ("cpu", "user", ""), ("mem", "MemFree", "")]
 
 
 def live_archive(root: Path) -> Path:
-  """Host ``c1.x`` with one closed post-start segment plus noise."""
+  """Host ``c1.x`` with a live ``current`` opened after listend started,
+  a closed post-start segment sync would have ingested, plus noise."""
   archive = root / "archive"
   host = archive / "c1.x"
-  touch(host / str(SEG_EPOCH), 4000, segment_text())
+  touch(host / str(SEG_EPOCH - 600), 4000, segment_text())
   touch(host / "current", 10, segment_text())
-  os.link(host / "current", host / str(SEG_EPOCH + 9000))
+  os.link(host / "current", host / str(SEG_EPOCH))
   touch(host / str(SEG_EPOCH - 100000), 90000, segment_text())
   touch(archive / "nohost" / str(SEG_EPOCH), 4000, segment_text("nohost"))
   return archive
@@ -608,11 +609,13 @@ def run_live(archive: Path, query, started: float = SEG_EPOCH - 1000.0):
   )
 
 
-def test_live_complete_picks_closed_post_start_segment_and_its_first_sample(
+def test_live_complete_picks_the_live_segment_and_its_first_sample(
   tmp_path,
 ):
-  """The first sample is the one the ``$`` header carries; live DB dropped
-  it on every file (hpcperfstats04 2026-12-18) while this check skipped it."""
+  """hpcperfstats04 2026-12-18: listend wrote every sample 6 h early while
+  this check passed, because it sampled a closed segment sync had already
+  ingested. Only the live ``current`` holds seconds listend alone wrote;
+  its first sample is the one the ``$`` header carries."""
   asked: list[tuple[str, int]] = []
 
   def query(host, second):
@@ -623,7 +626,7 @@ def test_live_complete_picks_closed_post_start_segment_and_its_first_sample(
   assert sec["segments"] == 1
   assert sec["scan"]["hosts"] == 1
   assert {s["segment"] for s in sec["samples"]} == {
-    str(tmp_path / "archive" / "c1.x" / str(SEG_EPOCH))
+    str(tmp_path / "archive" / "c1.x" / "current")
   }
   seconds = [int(t) for t in SEG_TIMES]
   assert [s for _h, s in asked] == [
@@ -672,7 +675,8 @@ def test_live_complete_records_db_timeout(tmp_path):
 
 def test_live_complete_segment_without_host_rows_gives_no_samples(tmp_path):
   archive = tmp_path / "archive"
-  touch(archive / "c1.x" / str(SEG_EPOCH), 4000, b"garbage\n")
+  touch(archive / "c1.x" / "current", 10, b"garbage\n")
+  os.link(archive / "c1.x" / "current", archive / "c1.x" / str(SEG_EPOCH))
   sec = run_live(archive, lambda h, s: [])
   assert (sec["segments"], sec["samples"], sec["parse_errors"]) == (1, [], [])
 
@@ -693,7 +697,7 @@ def test_live_complete_records_parse_errors(tmp_path, monkeypatch):
     (False, 1.0, "live DB ingest off"),
     ("FileNotFoundError: no ini", 1.0, "unreadable: FileNotFoundError"),
     (True, None, "no listend.py process found"),
-    (True, NOW, "no closed segment named after listend start"),
+    (True, NOW, "no live segment opened after listend start"),
   ],
 )
 def test_live_complete_skip_reasons(tmp_path, enabled, started, why):
@@ -754,7 +758,7 @@ def test_collector_skips_live_complete_without_a_post_start_segment(
   doc = json.loads(res.stdout)
   jsonschema.validate(doc, SCHEMA)
   assert doc["live_db_complete"]["skipped"].startswith(
-    "no closed segment named after listend start"
+    "no live segment opened after listend start"
   )
 
 

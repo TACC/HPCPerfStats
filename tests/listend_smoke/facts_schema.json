@@ -155,7 +155,7 @@
         {"$ref": "#/$defs/skipped"},
         {
           "type": "object",
-          "description": "live DB ingest only: host_data keys of sample seconds from the newest closed segment (written after listend started) of up to LIVE_COMPLETE_HOSTS hosts, against the keys the archived-file ingest would write",
+          "description": "live DB ingest only: host_data keys of sample seconds from the live current segment (opened after listend started, never ingested by sync_timedb) of up to LIVE_COMPLETE_HOSTS hosts, against the keys the archived-file ingest would write",
           "required": ["listend_started_at", "scan", "segments", "parse_errors", "samples"],
           "additionalProperties": false,
           "properties": {
