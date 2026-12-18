@@ -293,7 +293,7 @@ SIGNATURES: tuple[Signature, ...] = (
   line(
     "SLIDING-STALL-STACK",
     "other",
-    "metrics sliding stall stack pending=",
+    "metrics sliding stall stack",
     f"{SM}#section-43-consumer-and-compute",
     regex=r"metrics sliding stall stack pending=(?P<pending>\d+)"
     r" n=(?P<n>\d+) threads=(?P<threads>\S+) stack=(?P<stack>.*)",
@@ -304,6 +304,21 @@ SIGNATURES: tuple[Signature, ...] = (
     note="diagnostic only: one line per distinct metrics-pool thread stack"
     " when a sliding session stalls, before its refs fail with"
     " sliding_session_stall; no check grades it",
+  ),
+  line(
+    "DRAIN-STACK",
+    "other",
+    "metrics drain stack",
+    _PROCESS,
+    regex=r"metrics drain stack after_s=(?P<after_s>\d+)"
+    r" n=(?P<n>\d+) threads=(?P<threads>\S+) stack=(?P<stack>.*)",
+    example="metrics drain stack after_s=60 n=1 threads=MainThread"
+    " stack=threading.py:373:wait < metrics_sliding_session.py:900:"
+    "run_metrics_sliding_session",
+    note="diagnostic only: one line per distinct thread stack of a process"
+    " still draining UPDATE_METRICS_DRAIN_STACK_AFTER_S after SIGTERM, so"
+    " a drain_killed exit (pipeline_previous.log) shows what it waited on;"
+    " no check grades it",
   ),
   line(
     "PREWARM-KILLED",

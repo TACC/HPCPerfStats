@@ -1264,6 +1264,14 @@ def test_calibration_row8_unclean_restart_between_tiers_is_flagged(boot, want):
   assert sev("METRICS-RESTART", later([ln(HOUR + 10, boot)])) == want
 
 
+def test_drain_killed_points_at_the_drain_stack_lines():
+  """hpcperfstats03 2026-12-18: a drain_killed finding names the 'metrics
+  drain stack' lines and pipeline_previous.log, where the cause is."""
+  severity, text = K._grade_previous({"previous_exit": "drain_killed"})
+  assert severity == "warn"
+  assert "metrics drain stack" in text and "pipeline_previous.log" in text
+
+
 STALL_BOOT = BOOT.replace(
   "exit_code=143 exit_reason=shutdown",
   "exit_code=1 exit_reason=stall_exit",

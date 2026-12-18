@@ -244,3 +244,93 @@ def test_each_idle_loop_beats_inside_its_own_loop():
     body = src[src.index(loop) :]
     beat = body.index(f'_loop_beat("{name}")')
     assert body.index("while not ") < beat < body.index("while not ") + 120
+
+
+def _parked(release) -> None:
+  """Stand-in for a drain thread blocked on something that never ends."""
+  release.wait(30)
+
+
+@pytest.fixture
+def stack_lines(monkeypatch):
+  """Lines logged by the census and by the shared stack sampler."""
+  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+
+  lines: list[str] = []
+  monkeypatch.setattr(um, "log_print", lambda m, *a, **k: lines.append(m))
+  monkeypatch.setattr(mss, "log_print", lambda m, *a, **k: lines.append(m))
+  return lines
+
+
+def test_drain_stack_sampled_once_after_threshold_folded(stack_lines):
+  """hpcperfstats03 2026-12-18: update_metrics got SIGTERM, logged one census
+  line in 130 s and was SIGKILLed (drain_killed) with nothing showing what
+  it waited on. The census now logs one stack sample of the other threads
+  once UPDATE_METRICS_DRAIN_STACK_AFTER_S has passed since it first saw the
+  flag: none before, exactly one however often it polls, identical stacks
+  folded into n=, the census thread itself left out."""
+  import threading
+
+  stopped = []
+  census = um._ProcessCensus(
+    interval_s=3600, on_shutdown=lambda: stopped.append(1)
+  )
+  after = um.UPDATE_METRICS_DRAIN_STACK_AFTER_S
+  release = threading.Event()
+  parked = [
+    threading.Thread(target=_parked, args=(release,), name=f"drain-{i}")
+    for i in range(2)
+  ]
+  for t in parked:
+    t.start()
+  try:
+    for now in (100.0, 100.0 + after / 2, 100.0 + after - 0.01):
+      census._on_shutdown_poll(now)
+    assert stopped == [1]
+    assert not [m for m in stack_lines if "drain stack" in m]
+    for step in range(10):
+      census._on_shutdown_poll(100.0 + after + step)
+  finally:
+    release.set()
+    for t in parked:
+      t.join()
+  drain = [m for m in stack_lines if m.startswith("metrics drain stack ")]
+  folded = [m for m in drain if "_parked" in m]
+  assert len(folded) == 1, drain
+  assert f" after_s={int(after)} n=2 threads=drain-0,drain-1 " in folded[0]
+  assert stopped == [1]
+  me = threading.current_thread().name
+  assert all(me not in m.split(" stack=", 1)[0] for m in drain), drain
+
+
+def test_drain_stack_failure_is_one_warning_and_census_keeps_running(
+  monkeypatch, stack_lines
+):
+  """A failing sample logs one WARNING, is not retried, and the census
+  thread keeps logging its line."""
+  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+
+  def _boom():
+    raise RuntimeError("frames unavailable")
+
+  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+  monkeypatch.setattr(um, "UPDATE_METRICS_DRAIN_STACK_AFTER_S", 0.0)
+  monkeypatch.setattr(um, "SHUTDOWN_POLL_S", 0.01)
+  monkeypatch.setattr(um, "shutdown_requested", [True])
+  census = um._ProcessCensus(interval_s=3600)
+  census._interval_s = 0.05
+  census.start()
+  try:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not any(
+      m.startswith("metrics census ") for m in stack_lines
+    ):
+      time.sleep(0.01)
+  finally:
+    census.stop()
+  warnings = [m for m in stack_lines if "drain stack" in m]
+  assert warnings == [
+    "WARNING metrics drain stack failed: RuntimeError: frames unavailable"
+  ]
+  assert any(m.startswith("metrics census ") for m in stack_lines)
+  assert not census._thread.is_alive()

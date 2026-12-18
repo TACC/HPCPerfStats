@@ -116,6 +116,10 @@ Attributes:
   CENSUS_LOG_INTERVAL_S: Seconds between ``metrics census`` log lines.
   SHUTDOWN_POLL_S: Seconds between the census thread's checks of the
     SIGTERM flag (it records ``stopping`` within one poll of the signal).
+  UPDATE_METRICS_DRAIN_STACK_AFTER_S: Seconds after the census thread first
+    sees SIGTERM before it logs one ``metrics drain stack`` sample of the
+    process's threads, well inside supervisord ``stopwaitsecs``, so a
+    ``drain_killed`` exit shows what the drain waited on.
   BACKFILL_CENSUS_INTERVAL_S: Minimum seconds between the ``job_data`` counts
     behind the census ``backfill_db(hourly)`` token.
   _BACKFILL_CENSUS_CACHE: Last ``_backfill_census`` result and its monotonic
@@ -170,6 +174,7 @@ from hpcperfstats.analysis.metrics.lib.metrics_idle_slot_supplement import (
 from hpcperfstats.analysis.metrics.lib.metrics_sliding_session import (
   ADMISSION_TELEMETRY_INTERVAL_S,
   MemoryCostModel,
+  log_thread_stacks,
   resolve_metrics_pool_max_inflight,
   run_metrics_sliding_session,
   should_use_metrics_sliding_session,
@@ -617,6 +622,7 @@ _BACKFILL_FAILED_FINAL: dict[str, int] = {"count": 0}
 _BACKFILL_ADMIT_TIMES: deque[float] = deque()
 CENSUS_LOG_INTERVAL_S = 60
 SHUTDOWN_POLL_S = 1.0
+UPDATE_METRICS_DRAIN_STACK_AFTER_S = 60.0
 # The backfill counts scan job_data; the census reuses them between refreshes.
 BACKFILL_CENSUS_INTERVAL_S = 3600.0
 _BACKFILL_CENSUS_CACHE: dict[str, Any] = {"at": None, "census": {}}
@@ -2974,7 +2980,10 @@ class _ProcessCensus:
   Every ``SHUTDOWN_POLL_S`` it also checks the SIGTERM flag and calls
   ``on_shutdown`` once when it is set, so the signal handler itself only
   sets a flag (async-signal-safe) while ``stopping`` is still recorded
-  during the drain, not after the pass returns.
+  during the drain, not after the pass returns. When the process is still
+  running ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` after it first saw the
+  flag, it logs one ``metrics drain stack`` sample of every other thread
+  (``log_thread_stacks``), once per process.
 
   Attributes:
     passes: Passes begun by this process.
@@ -2988,6 +2997,9 @@ class _ProcessCensus:
     _thread: The census thread, or None.
     _on_shutdown: Called once from the census thread when the shutdown flag
       is first seen, or None (already called, or nothing to call).
+    _shutdown_seen_at: Monotonic time the census first saw the shutdown
+      flag, or None.
+    _drain_stack_logged: True once the drain stack sample was logged.
   """
 
   def __init__(
@@ -3020,6 +3032,8 @@ class _ProcessCensus:
     self._stop = threading.Event()
     self._thread: threading.Thread | None = None
     self._on_shutdown = on_shutdown
+    self._shutdown_seen_at: float | None = None
+    self._drain_stack_logged = False
 
   def start(self) -> None:
     """
@@ -3065,12 +3079,46 @@ class _ProcessCensus:
     while not self._stop.wait(
       min(SHUTDOWN_POLL_S, max(0.0, next_line - time.monotonic()))
     ):
-      if shutdown_requested[0] and self._on_shutdown is not None:
-        on_shutdown, self._on_shutdown = self._on_shutdown, None
-        on_shutdown()
-      if time.monotonic() >= next_line:
+      now = time.monotonic()
+      if shutdown_requested[0]:
+        self._on_shutdown_poll(now)
+      if now >= next_line:
         log_print(self.line(), flush=True)
         next_line += self._interval_s
+
+  def _on_shutdown_poll(self, now: float) -> None:
+    """
+    Act on one census poll that saw the shutdown flag.
+
+    The first such poll calls ``on_shutdown`` and remembers ``now``; the
+    first poll at least ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` later logs
+    the ``metrics drain stack after_s=`` sample of every thread except the
+    census thread, once. The sample is read-only and never raises.
+
+    Args:
+      now (float): Monotonic time of the poll.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60)._on_shutdown_poll(0.0)
+    """
+    if self._on_shutdown is not None:
+      on_shutdown, self._on_shutdown = self._on_shutdown, None
+      on_shutdown()
+    if self._shutdown_seen_at is None:
+      self._shutdown_seen_at = now
+    after_s = now - self._shutdown_seen_at
+    if self._drain_stack_logged or after_s < UPDATE_METRICS_DRAIN_STACK_AFTER_S:
+      return
+    self._drain_stack_logged = True
+    census_thread = threading.current_thread()
+    log_thread_stacks(
+      "metrics drain stack",
+      f"after_s={int(after_s)}",
+      lambda thread: thread is not census_thread,
+    )
 
   def begin_pass(self) -> None:
     """

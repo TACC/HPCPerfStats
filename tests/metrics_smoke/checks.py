@@ -299,7 +299,11 @@ def _grade_previous(tokens: dict[str, str]) -> tuple[str, str]:
   if prev == "crashed":
     return "fail", "previous process died without recording its exit"
   if prev == "drain_killed":
-    return "warn", "previous process was killed while stopping"
+    return "warn", (
+      "previous process was killed while stopping; its 'metrics drain"
+      " stack' lines show what the drain waited on (in the deploy's"
+      " pipeline_previous.log for the process the deploy replaced)"
+    )
   severity, text = CLEAN_EXITS.get(
     (code, reason), ("warn", f"unexpected exit code={code} reason={reason}")
   )

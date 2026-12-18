@@ -510,36 +510,37 @@ def pop_idle_slot_supplements(
     return _pop()
 
 
-def log_pool_thread_stacks(pool: Any, pending_n: int) -> None:
+def log_thread_stacks(
+  head: str, context: str, select: Callable[[threading.Thread], bool]
+) -> None:
   """
-  Log the current stack of each thread of ``pool``, identical stacks folded.
+  Log the current stack of each selected thread, identical stacks folded.
 
-  Threads are those whose name starts with ``<pool.thread_role>_`` (the
-  ``ThreadPoolExecutor`` names of a ``SyncTimedbThreadPool``). One
-  ``metrics sliding stall stack`` line per distinct stack: ``n=`` threads
-  share it, up to ``STALL_STACK_THREAD_NAMES`` of their names, and its
-  innermost ``STALL_STACK_DEPTH`` frames as ``file:line:function``,
-  innermost first. Read-only; any error logs one WARNING instead.
+  One ``<head> <context> n= threads= stack=`` line per distinct stack:
+  ``n=`` threads share it, up to ``STALL_STACK_THREAD_NAMES`` of their
+  names, and its innermost ``STALL_STACK_DEPTH`` frames as
+  ``file:line:function``, innermost first; the most shared stack first.
+  Read-only and never raises: any error logs one
+  ``WARNING <head> failed:`` line instead.
 
   Args:
-    pool (Any): Metrics thread pool (``thread_role`` attribute).
-    pending_n (int): Stalled refs in flight, logged as ``pending=``.
+    head (str): Line prefix, for example ``metrics drain stack``.
+    context (str): ``key=value`` tokens logged after ``head``.
+    select (Callable[[threading.Thread], bool]): True for each live thread
+      whose stack is sampled.
 
   Returns:
     None
 
   Examples:
-    >>> log_pool_thread_stacks(object(), 0)
+    >>> log_thread_stacks("metrics drain stack", "after_s=60", lambda t: 0)
   """
   try:
-    role = getattr(pool, "thread_role", None)
-    if not role:
-      return
     frames = sys._current_frames()
     names_by_stack: dict[str, list[str]] = {}
     for thread in threading.enumerate():
       frame = frames.get(thread.ident)
-      if frame is None or not thread.name.startswith(f"{role}_"):
+      if frame is None or not select(thread):
         continue
       summary = traceback.StackSummary.extract(
         traceback.walk_stack(frame),
@@ -557,15 +558,38 @@ def log_pool_thread_stacks(pool: Any, pending_n: int) -> None:
       shown = ",".join(names[:STALL_STACK_THREAD_NAMES])
       more = ",..." if len(names) > STALL_STACK_THREAD_NAMES else ""
       log_print(
-        f"metrics sliding stall stack pending={pending_n} n={len(names)}"
-        f" threads={shown}{more} stack={stack}",
+        f"{head} {context} n={len(names)} threads={shown}{more} stack={stack}",
         flush=True,
       )
   except Exception as exc:
-    log_print(
-      f"WARNING metrics sliding stall stack failed: {type(exc).__name__}:"
-      f" {exc}",
-      flush=True,
+    log_print(f"WARNING {head} failed: {type(exc).__name__}: {exc}", flush=True)
+
+
+def log_pool_thread_stacks(pool: Any, pending_n: int) -> None:
+  """
+  Log the stacks of ``pool``'s threads as ``metrics sliding stall stack``.
+
+  Threads are those whose name starts with ``<pool.thread_role>_`` (the
+  ``ThreadPoolExecutor`` names of a ``SyncTimedbThreadPool``); the lines
+  and the failure WARNING are those of ``log_thread_stacks``, with
+  ``pending=`` as context. A pool without a role logs nothing.
+
+  Args:
+    pool (Any): Metrics thread pool (``thread_role`` attribute).
+    pending_n (int): Stalled refs in flight, logged as ``pending=``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> log_pool_thread_stacks(object(), 0)
+  """
+  role = getattr(pool, "thread_role", None)
+  if role:
+    log_thread_stacks(
+      "metrics sliding stall stack",
+      f"pending={pending_n}",
+      lambda thread: thread.name.startswith(f"{role}_"),
     )
 
 
