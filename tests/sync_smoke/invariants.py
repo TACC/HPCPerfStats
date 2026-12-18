@@ -69,6 +69,9 @@ class InvariantContext:
       late-segment restore the append dispatch held), or None without it.
     running_day (str | None): Day of the newest census ``dc_stage`` that is
       still advancing (its raw waits for that stage), or None.
+    space_pressure (bool | None): Whether the newest census ``space=``
+      reads ``pressure`` (sealed-day restores are refused), or None
+      without the token.
   """
 
   prev_facts: dict | None = None
@@ -76,6 +79,7 @@ class InvariantContext:
   queues_changing: bool | None = None
   late_held: int | None = None
   running_day: str | None = None
+  space_pressure: bool | None = None
 
 
 def _finding(
@@ -166,6 +170,29 @@ def _seal_waiting(facts: dict) -> tuple[dict | None, str | None]:
   return dict(sec.get("waiting") or {}), None
 
 
+def _sealed_only_days(facts: dict) -> set[str]:
+  """Return the days with a ``.tar.zst`` and no open or dual ``.tar``.
+
+  The same set ``collect_sealed_day_raw`` judges for ``SEALED-DAY-RAW``.
+
+  Args:
+    facts (dict): Facts document.
+
+  Returns:
+    set[str]: Day strings; empty without a usable ``daily_archive``.
+
+  Examples:
+    >>> da = {"zst_days": ["d1", "d2"], "dual_days": ["d2"]}
+    >>> _sealed_only_days({"daily_archive": da})
+    {'d1'}
+  """
+  da, _why = _section(facts, "daily_archive")
+  if da is None:
+    return set()
+  open_days = set(da.get("days_open") or []) | set(da.get("dual_days") or [])
+  return set(da.get("zst_days") or []) - open_days
+
+
 def check_manifest_done_raw(
   facts: dict, ctx: InvariantContext
 ) -> list[Finding]:
@@ -201,6 +228,15 @@ def check_manifest_done_raw(
   ]
   stale = sum(r.get("verified_pending") or 0 for r in flagged if r not in rows)
   note = f"; {stale} stale verified entries with raw gone" if stale else ""
+  # Raw on a sealed-only day is a late segment its append restores later;
+  # SEALED-DAY-RAW judges it against the late hold (hpcperfstats04
+  # 2026-12-18: 2026-12-15 failed here at once while its hold ran).
+  late = _sealed_only_days(facts)
+  if late:
+    held = [r["day"] for r in rows if r.get("raw_on_disk") and r["day"] in late]
+    rows = [r for r in rows if r["day"] not in held]
+    if held:
+      note += f"; {len(held)} sealed-only day(s) left to SEALED-DAY-RAW"
   if rows:
     days = [r["day"] for r in rows][:SAMPLE_MAX]
     return [
@@ -915,10 +951,14 @@ def check_sealed_day_raw(facts: dict, ctx: InvariantContext) -> list[Finding]:
     agg[0] += 1
     agg[1] += int(r["size"])
   days = sorted(by_day)[:SAMPLE_MAX]
+  # Under space pressure the append's sealed-day restore is refused until
+  # free space returns (SYNC-SPACE-PRESSURE names it), so this only warns.
+  if ctx.space_pressure:
+    note += "; held by space pressure (sealed-day restores refused)"
   return [
     _finding(
       name,
-      "fail",
+      "warn" if ctx.space_pressure else "fail",
       f"{len(stuck)} closed raw file(s) named for {len(by_day)} sealed"
       " day(s) stayed out of the archive since the previous tier: "
       + ", ".join(f"{d} ({by_day[d][0]}, {by_day[d][1]} B)" for d in days)

@@ -107,9 +107,11 @@ def test_skipped_sections_give_skipped_findings():
 
 
 def _fire_manifest_done_raw(root):
+  """A done day with raw on disk and no sealed-only archive (a sealed-only
+  day's raw is SEALED-DAY-RAW's)."""
   raw = touch(root / "archive" / "h1.cluster" / "1767225600")
   write_json(
-    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-01-01.json",
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-02-01.json",
     {
       "phase": "done",
       "entries": {str(raw): {"path": str(raw), "status": "verified"}},
@@ -444,6 +446,39 @@ def test_manifest_done_raw_fails_on_facts_without_unchecked_count(healthy):
   for row in facts["manifests"]["done_raw_on_disk"]:
     del row["raw_unchecked"]
   assert _severity(inv.check_invariants(facts), "MANIFEST-DONE-RAW") == "fail"
+
+
+def test_manifest_done_raw_leaves_a_sealed_only_day_to_sealed_day_raw(
+  healthy,
+):
+  """hpcperfstats04 2026-12-18: a late segment for sealed-only 2026-12-15
+  failed here at once while its late hold ran; SEALED-DAY-RAW owns it."""
+  _fire_manifest_done_raw(healthy)
+  touch(healthy / "daily" / "2026-02-01.tar.zst")
+  hits = _by_name(inv.check_invariants(collect_tree(healthy)))[
+    "MANIFEST-DONE-RAW"
+  ]
+  assert [f.severity for f in hits] == ["info"]
+  assert "left to SEALED-DAY-RAW" in hits[0].message
+  touch(healthy / "daily" / "2026-02-01.tar")
+  facts = collect_tree(healthy)
+  assert _severity(inv.check_invariants(facts), "MANIFEST-DONE-RAW") == "fail"
+
+
+def test_sealed_day_raw_warns_while_space_pressure_refuses_restores(healthy):
+  """hpcperfstats02 2026-12-18: 33 late raw files stayed out because space
+  pressure refused the sealed-day restore their append needs."""
+  _fire_sealed_day_raw(healthy)
+  facts = collect_tree(healthy)
+  prev = json.loads(json.dumps(facts))
+  under = inv.InvariantContext(prev_facts=prev, space_pressure=True)
+  hits = _by_name(inv.check_invariants(facts, under))["SEALED-DAY-RAW"]
+  assert [f.severity for f in hits] == ["warn"]
+  assert "held by space pressure" in hits[0].message
+  free = inv.InvariantContext(prev_facts=prev, space_pressure=False)
+  assert _severity(inv.check_invariants(facts, free), "SEALED-DAY-RAW") == (
+    "fail"
+  )
 
 
 def test_tar_zst_dual_not_applicable_when_tars_are_kept(healthy):
