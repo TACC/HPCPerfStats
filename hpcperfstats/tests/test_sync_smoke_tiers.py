@@ -368,6 +368,29 @@ def test_dayclose_cadence_running_seal_is_not_a_fail():
   assert sev(run(cid, make_ctx([e4, idle], **kw))) == {"fail"}
 
 
+def test_dayclose_cadence_and_archive_drain_warn_branches_allow_a_running_seal():
+  """hpcperfstats03 2026-12-18 T1: 2026-12-15 yielded once, then held its
+  slot 10198 s in a seal; the cadence and archive-drain checks warned."""
+  seal = "2026-12-15:seal:9000:6"
+  prev = prev_summary(
+    last_census={"tokens": {"total_day_complete": "5"}},
+    last_status={"tokens": {"days_seal_quiet": "0"}},
+  )
+  kw = {"tier": "t1", "prev_summary": prev}
+  lines = [
+    status(1, open_tar=3, days_seal_quiet=1),
+    progress(2, "2026-12-15", yielded=1),
+    census(3, total_day_complete=5, dc_stage=seal),
+  ]
+  for cid in ("SYNC-T1-DAYCLOSE-CADENCE", "SYNC-ARCHIVE-DRAIN"):
+    got = run(cid, make_ctx(lines, **kw))
+    assert sev(got) == {"info"}, cid
+    assert "2026-12-15 is in stage seal" in got[0].message
+  bare = [*lines[:2], census(3, total_day_complete=5)]
+  assert sev(run("SYNC-T1-DAYCLOSE-CADENCE", make_ctx(bare, **kw))) == {"warn"}
+  assert sev(run("SYNC-ARCHIVE-DRAIN", make_ctx(bare, **kw))) == {"warn"}
+
+
 def test_hot_band():
   cid = "SYNC-T1-HOT-BAND"
   ok = [boot(), status(1, ingest_hot="4/9"), status(601, ingest_hot="4/2")]

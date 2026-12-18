@@ -902,6 +902,10 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
     ]
   if eligible is None:
     return [finding(cid, "skipped", f"no completions and {why}", actual=actual)]
+  if running := _running_stage_info(
+    ctx, cid, "no day completed yet", actual, source
+  ):
+    return running
   if activity:
     return [
       finding(
@@ -910,17 +914,6 @@ def check_dayclose_cadence(ctx: TierContext) -> list[Finding]:
         f"day_close cycles ({activity} yielded/incomplete) but no day"
         f" completed ({source})",
         actual=actual,
-      )
-    ]
-  if (running := ctx.progressing_stage) is not None:
-    day, stage, age = running
-    return [
-      finding(
-        cid,
-        "info",
-        f"no day completed yet; {day} is in stage {stage} for {age:g}s and"
-        f" still advancing ({source})",
-        actual={**actual, "running": f"{day}:{stage}"},
       )
     ]
   return [
@@ -1012,12 +1005,54 @@ def check_archive_drain(ctx: TierContext) -> list[Finding]:
         actual=actual,
       )
     ]
+  if running := _running_stage_info(
+    ctx, cid, f"seal-quiet open tars {prev:g} -> {cur:g}", actual, source
+  ):
+    return running
   return [
     finding(
       cid,
       "warn",
       f"seal-quiet open tars not falling: {prev:g} -> {cur:g} ({source})",
       actual=actual,
+    )
+  ]
+
+
+def _running_stage_info(
+  ctx: TierContext, cid: str, what: str, actual: dict, source: str
+) -> list[Finding] | None:
+  """Grade a day-close shortfall info while a stage is still advancing.
+
+  A multi-TB seal holds its day-close slot for hours (hpcperfstats03
+  2026-12-18: 2026-12-15 for 10198 s, hpcperfstats02: 2026-11-25 for 5 h),
+  so a tier inside it sees no completion; ``SYNC-STAGE-STUCK`` grades a
+  stage that stops advancing.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+    cid (str): Check id.
+    what (str): The shortfall, opening the message.
+    actual (dict): The check's ``actual``.
+    source (str): Where the counts came from.
+
+  Returns:
+    list[Finding] | None: One info finding naming the running stage, or
+    None when no stage is advancing.
+
+  Examples:
+    >>> _running_stage_info(ctx(records=[]), "X", "w", {}, "s")  # doctest: +SKIP
+  """
+  if (running := ctx.progressing_stage) is None:
+    return None
+  day, stage, age = running
+  return [
+    finding(
+      cid,
+      "info",
+      f"{what}; {day} is in stage {stage} for {age:g}s and still advancing"
+      f" ({source})",
+      actual={**actual, "running": f"{day}:{stage}"},
     )
   ]
 
