@@ -16,6 +16,7 @@ reserved, idle node per node type, plus a counter-rotation check after each run.
 | Comparability | `compare_runs.py` over all 12 runs: **COMPARABLE** ([`overhead_profile/campaign_v31_compare.md`](overhead_profile/campaign_v31_compare.md)) |
 | Daemon CPU (ALL legs) | **0.82-2.76 core-s/h** on every node except LS6 Milan + A100 (724, `dcgm_gpu`) |
 | CPU counter rotation (x86) | **0.39-1.56 cores** of interrupt time per node (1,400-5,600 core-s/h), 1,000-6,000x the daemon |
+| Erratum (2026-12-18) | The ratio in the row above is wrong; the per-node table gives rotation core-s/h / daemon core-s/h of 507x (c573-002 Turin) to 6,239x (c460-220 ICX) on the x86 nodes, and 7x on c317-016 Milan + A100, whose daemon spends 724 core-s/h in DCGM. The per-node table values stand. |
 | Per-node profiles | [`overhead_profile/`](overhead_profile/) (one directory per node: `profile.json`, `report.md`, `profile_row.csv`, `counter_rotation_*.txt`) |
 | Cross-node table | [`overhead_profile/profiles.md`](overhead_profile/profiles.md) (also `.csv`, `.tex`) |
 | Raw data (outside git) | `<workspace_root>/paper_data/campaign_v31/<host>/` on hpcperfstats-dev: full run trees with `raw/`, run logs, check files; c573-002's node-produced derived files in `c573-002/node_original_derived/` |
