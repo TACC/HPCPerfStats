@@ -135,6 +135,7 @@ A census of one host's rows in a 22 h window, with `count(*) FILTER (WHERE EXIST
 | --- | --- |
 | One statement per host-hour: `host_data p JOIN host_data r ON ... r.time = p.time + interval` with literal bounds on both `p.time` and `r.time` | A correlated `EXISTS` per row over a multi-hour window |
 | `${Q//XAX/...}` tokens filled from `date -u -d "<START> UTC + N hour"` in a loop | One statement over the whole window |
+| The loop body in a function and the whole loop on the last line (`for i in ...; do r $i; done`) | A multi-line `for` whose lone `done` is the last pasted line: the copy dropped it and the shell sat at `>` with nothing run (hpcperfstats04 2026-12-18) |
 
 Corrected (per-hour rows and twins 21600 s later, one host; run on the dev DB):
 
@@ -155,11 +156,10 @@ SELECT $$XAX$$,
    AND p.time >= $$XAX$$ AND p.time < $$XBX$$
    AND r.time >= $$XCX$$ AND r.time < $$XDX$$)'
 t() { date -u -d "2026-12-17 23:00 UTC + $1 hour" '+%F %T+00'; }
-for i in $(seq -1 21); do
-  q=${Q//XHX/$H}; q=${q//XAX/$(t $i)}; q=${q//XBX/$(t $((i+1)))}
-  q=${q//XCX/$(t $((i+6)))}; q=${q//XDX/$(t $((i+7)))}
-  $DB $PS -c "$q"
-done
+r() { q=${Q//XHX/$H}; q=${q//XAX/$(t $1)}
+  q=${q//XBX/$(t $(($1+1)))}; q=${q//XCX/$(t $(($1+6)))}
+  q=${q//XDX/$(t $(($1+7)))}; $DB $PS -c "$q"; }
+for i in $(seq -1 21); do r $i; done
 ```
 
 ## Anti-pattern - `timescaledb_information.hypertable_compression_stats` is not a view
