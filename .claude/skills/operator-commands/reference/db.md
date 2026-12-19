@@ -136,6 +136,7 @@ A census of one host's rows in a 22 h window, with `count(*) FILTER (WHERE EXIST
 | One statement per host-hour: `host_data p JOIN host_data r ON ... r.time = p.time + interval` with literal bounds on both `p.time` and `r.time` | A correlated `EXISTS` per row over a multi-hour window |
 | `${Q//XAX/...}` tokens filled from `date -u -d "<START> UTC + N hour"` in a loop | One statement over the whole window |
 | The loop body in a function and the whole loop on the last line (`for i in ...; do r $i; done`) | A multi-line `for` whose lone `done` is the last pasted line: the copy dropped it and the shell sat at `>` with nothing run (hpcperfstats04 2026-12-18) |
+| When the paste stops short (the last two lines went missing twice on hpcperfstats04 2026-12-18), re-paste only the missing tail in the same shell: the variables and functions already defined stay set | Typing the missing keyword by hand: `done` after a half-pasted function gave `syntax error near unexpected token 'done'` |
 
 Corrected (per-hour rows and twins 21600 s later, one host; run on the dev DB):
 
