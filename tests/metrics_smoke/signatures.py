@@ -321,6 +321,23 @@ SIGNATURES: tuple[Signature, ...] = (
     " no check grades it",
   ),
   line(
+    "PROGRESS-STALL-STACK",
+    "other",
+    "metrics progress stall stack",
+    _PROCESS,
+    regex=r"metrics progress stall stack idle_s=(?P<idle_s>\d+)"
+    r" inflight=(?P<inflight>\d+) n=(?P<n>\d+) threads=(?P<threads>\S+)"
+    r" stack=(?P<stack>.*)",
+    example="metrics progress stall stack idle_s=956 inflight=120 n=1"
+    " threads=MainThread stack=connection.py:495:wait"
+    " < metrics.py:2210:_persist_metrics_batch",
+    note="diagnostic only: one line per distinct thread stack, once per"
+    " episode in which jobs are in flight and none finished for"
+    " metrics_run_stall_timeout_s (the batch idle_s METRICS-COMPUTE"
+    " grades), so a blocked sliding session shows what it waited on;"
+    " no check grades it",
+  ),
+  line(
     "PREWARM-KILLED",
     "error",
     "prewarm worker exceeded ",

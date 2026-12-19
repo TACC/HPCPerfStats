@@ -2983,7 +2983,12 @@ class _ProcessCensus:
   during the drain, not after the pass returns. When the process is still
   running ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` after it first saw the
   flag, it logs one ``metrics drain stack`` sample of every other thread
-  (``log_thread_stacks``), once per process.
+  (``log_thread_stacks``), once per process. After each census line, when
+  the running pass has jobs in flight and none has finished for
+  ``metrics_run_stall_timeout_s`` (batch ``idle_s``), it logs one
+  ``metrics progress stall stack`` sample of every other thread per such
+  episode: the sliding session's own stall sample cannot fire when the
+  session loop itself is the thing that is blocked.
 
   Attributes:
     passes: Passes begun by this process.
@@ -3000,6 +3005,8 @@ class _ProcessCensus:
     _shutdown_seen_at: Monotonic time the census first saw the shutdown
       flag, or None.
     _drain_stack_logged: True once the drain stack sample was logged.
+    _progress_stack_logged: True once the current no-progress episode was
+      sampled; cleared when a job finishes or nothing is in flight.
   """
 
   def __init__(
@@ -3034,6 +3041,7 @@ class _ProcessCensus:
     self._on_shutdown = on_shutdown
     self._shutdown_seen_at: float | None = None
     self._drain_stack_logged = False
+    self._progress_stack_logged = False
 
   def start(self) -> None:
     """
@@ -3084,7 +3092,44 @@ class _ProcessCensus:
         self._on_shutdown_poll(now)
       if now >= next_line:
         log_print(self.line(), flush=True)
+        self._on_progress_poll()
         next_line += self._interval_s
+
+  def _on_progress_poll(self) -> None:
+    """
+    Sample every other thread once per no-progress episode of the pass.
+
+    An episode is the running pass having jobs in flight (``inflight_jids``)
+    while no job has finished for ``metrics_run_stall_timeout_s`` (its
+    ``compute_batch_idle_s``). The first census poll of an episode logs one
+    ``metrics progress stall stack idle_s= inflight= n= threads= stack=``
+    line per distinct stack of every thread except the census thread; a
+    finished job or an empty pipeline ends the episode. Read-only: it acts
+    on nothing and never raises.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60)._on_progress_poll()
+    """
+    with self._lock:
+      reporter = self._reporter
+    snap = reporter.census_snapshot() if reporter is not None else {}
+    idle_s = float(snap.get("compute_batch_idle_s") or 0.0)
+    inflight = int(snap.get("inflight_jids") or 0)
+    if inflight <= 0 or idle_s < float(cfg.get_metrics_run_stall_timeout_s()):
+      self._progress_stack_logged = False
+      return
+    if self._progress_stack_logged:
+      return
+    self._progress_stack_logged = True
+    census_thread = threading.current_thread()
+    log_thread_stacks(
+      "metrics progress stall stack",
+      f"idle_s={int(idle_s)} inflight={inflight}",
+      lambda thread: thread is not census_thread,
+    )
 
   def _on_shutdown_poll(self, now: float) -> None:
     """

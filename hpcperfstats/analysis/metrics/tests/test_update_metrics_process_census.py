@@ -334,3 +334,85 @@ def test_drain_stack_failure_is_one_warning_and_census_keeps_running(
   ]
   assert any(m.startswith("metrics census ") for m in stack_lines)
   assert not census._thread.is_alive()
+
+
+def _progress_census(monkeypatch, stats: dict) -> um._ProcessCensus:
+  """A census whose attached pass reports ``stats``; stall window 900 s."""
+  monkeypatch.setattr(um.cfg, "get_metrics_run_stall_timeout_s", lambda: 900)
+  census = um._ProcessCensus(interval_s=3600)
+  reporter = um._CompletionReporter()
+  reporter.set_extra_stats_getter(lambda: dict(stats))
+  census.attach(reporter)
+  return census
+
+
+def test_progress_stall_stack_sampled_once_per_no_progress_episode(
+  monkeypatch, stack_lines
+):
+  """hpcperfstats04 2026-12-18 18:25-22:20 CST: 120 jobs sat in flight,
+  none finished for 956 s and then about one a minute, and the census
+  admit= token vanished: the sliding session loop itself was blocked, so
+  its own stall sample never ran and nothing showed what it waited on. The
+  census now samples every other thread once per episode in which jobs are
+  in flight and none finished for metrics_run_stall_timeout_s; a finished
+  job ends the episode, and the next one samples again."""
+  import threading
+
+  stats = {"inflight_jids": 120, "compute_batch_idle_s": 100.0}
+  census = _progress_census(monkeypatch, stats)
+  release = threading.Event()
+  parked = threading.Thread(target=_parked, args=(release,), name="sess-0")
+  parked.start()
+  try:
+    census._on_progress_poll()
+    assert not [m for m in stack_lines if "progress stall" in m]
+    stats["compute_batch_idle_s"] = 956.3
+    for _ in range(3):
+      census._on_progress_poll()
+    first = [m for m in stack_lines if "_parked" in m]
+    assert len(first) == 1, stack_lines
+    assert first[0].startswith(
+      "metrics progress stall stack idle_s=956 inflight=120 n=1 threads=sess-0 "
+    )
+    stats["compute_batch_idle_s"] = 6.1
+    census._on_progress_poll()
+    stats["compute_batch_idle_s"] = 901.0
+    census._on_progress_poll()
+  finally:
+    release.set()
+    parked.join()
+  assert len([m for m in stack_lines if "_parked" in m]) == 2
+  me = threading.current_thread().name
+  sampled = [m for m in stack_lines if "progress stall stack" in m]
+  assert all(me not in m.split(" stack=", 1)[0] for m in sampled)
+
+
+def test_progress_stall_stack_needs_jobs_in_flight_and_a_pass(
+  monkeypatch, stack_lines
+):
+  """An idle pipeline (nothing in flight) or no running pass is not a
+  no-progress episode, however old the batch clock is."""
+  _progress_census(
+    monkeypatch, {"inflight_jids": 0, "compute_batch_idle_s": 5000.0}
+  )._on_progress_poll()
+  um._ProcessCensus(interval_s=3600)._on_progress_poll()
+  assert not [m for m in stack_lines if "progress stall" in m]
+
+
+def test_progress_stall_stack_failure_is_one_warning(monkeypatch, stack_lines):
+  """A failing sample logs one WARNING per episode and acts on nothing."""
+  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+
+  def _boom():
+    raise RuntimeError("frames unavailable")
+
+  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+  census = _progress_census(
+    monkeypatch, {"inflight_jids": 3, "compute_batch_idle_s": 1000.0}
+  )
+  census._on_progress_poll()
+  census._on_progress_poll()
+  assert [m for m in stack_lines if "progress stall" in m] == [
+    "WARNING metrics progress stall stack failed: RuntimeError: frames"
+    " unavailable"
+  ]

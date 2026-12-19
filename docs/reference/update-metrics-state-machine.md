@@ -228,6 +228,9 @@ The consumer pops the first ready batch and runs one continuous sliding session 
 - A no-progress stall inside the session fails pending items (`sliding_session_stall`; items already in prewarm keep their committed metrics outcome) and resets the pool.
   First it logs the stack of every pool thread (`log_pool_thread_stacks`), one `metrics sliding stall stack pending=<P> n=<N> threads=<NAMES> stack=<FRAMES>` line per distinct stack: `n=` threads share it, up to `STALL_STACK_THREAD_NAMES` names are listed, and `stack=` is its innermost `STALL_STACK_DEPTH` frames as `file:line:function`, innermost first.
   A thread that stopped reading its query result (its backend waits in `ClientWrite`) shows what it is doing instead; a failed sample logs one `WARNING metrics sliding stall stack failed:` line and the stall proceeds unchanged.
+- That sample runs inside the session loop, so it cannot fire when the loop itself is blocked.
+  The census thread covers that case: after each census line, when the running pass has jobs in flight (`inflight_jids`) and none has finished for `metrics_run_stall_timeout_s` (`compute_batch_idle_s`, the batch `idle_s` that METRICS-COMPUTE grades), it logs one `metrics progress stall stack idle_s=<S> inflight=<N> n=<N> threads=<NAMES> stack=<FRAMES>` line per distinct stack of every thread but itself, once per episode; a finished job or an empty pipeline ends the episode.
+  It is read-only and acts on nothing; a failed sample logs one `WARNING metrics progress stall stack failed:` line.
 
 On the barrier path only, `effective_batch_cap` halves when a batch reaches `metrics_compute_watchdog_s` and grows by 16 after a full batch with no failure (`_next_compute_batch_cap`).
 
