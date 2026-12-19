@@ -141,3 +141,27 @@ def test_purge_hourly_lines_at_verbosity_2(seeded):
   out = _run(verbosity=2)
   assert "purge_tz hour host=purge-tz-h1.example" in out
   assert "start=2026-12-17T22:54:00+00:00 rows=4 matched=2" in out
+
+
+def test_discovery_resolves_short_job_host_names(seeded, monkeypatch):
+  """Without --host, a host known only by its short name on a job in the
+  window is purged too, and the first line counts each source."""
+  from hpcperfstats.site.lib.machine import host_data_latest
+
+  monkeypatch.setattr(
+    host_data_latest, "list_recent_host_fqdns_from_valkey", lambda: [HOST]
+  )
+  _exec(
+    "INSERT INTO job_data (jid, submit_time, start_time, end_time, "
+    "username, host_list, nhosts, ncores, runtime) VALUES "
+    "('7004', %s, %s, %s, 'u', %s, 1, 144, 7200)",
+    [T0, T0, T0 + dt.timedelta(hours=1), ["purge-tz-h3"]],
+  )
+  out = io.StringIO()
+  call_command("purge_tz_shifted_live_rows", stdout=out, **WINDOW)
+  text = out.getvalue()
+  assert text.startswith(
+    "DRY RUN hosts=3 recent=1 job_hosts=4 short_unresolved=0 "
+  )
+  assert "purge_tz host=purge-tz-h3.example rows=0" in text
+  assert "purge_tz host=purge-tz-h2.example rows=1 matched=1" in text

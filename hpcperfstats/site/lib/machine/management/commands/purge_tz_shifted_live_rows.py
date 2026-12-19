@@ -38,6 +38,7 @@ Attributes:
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
@@ -162,36 +163,77 @@ def _twin_params(
   return [host, a, b, host, a + shift, b + shift, shift]
 
 
-def _discover_hosts(start: dt.datetime, end: dt.datetime) -> list[str]:
+def _merge_host_names(
+  recent: set[str], job_hosts: set[str]
+) -> tuple[list[str], int]:
+  """Merge recent FQDNs with job ``host_list`` names into FQDNs.
+
+  ``host_list`` often holds short names (``c101-001``) while ``host_data``
+  stores FQDNs, so a short name gets the domain suffix most FQDNs share; a
+  short name that maps to no real host only costs empty hourly queries.
+
+  Args:
+    recent (set[str]): FQDNs from the Valkey recent-host inventory.
+    job_hosts (set[str]): ``host_list`` entries of jobs in the window.
+
+  Returns:
+    tuple[list[str], int]: Sorted FQDNs, and the count of short names left
+    out because no FQDN gave a suffix.
+
+  Examples:
+    >>> _merge_host_names({"a.x.org"}, {"b", "c.x.org"})
+    (['a.x.org', 'b.x.org', 'c.x.org'], 0)
+    >>> _merge_host_names(set(), {"b"})
+    ([], 1)
+  """
+  fqdns = recent | {h for h in job_hosts if "." in h}
+  short = {h for h in job_hosts if "." not in h}
+  suffixes = Counter(h.split(".", 1)[1] for h in fqdns)
+  if not suffixes:
+    return sorted(fqdns), len(short)
+  suffix = suffixes.most_common(1)[0][0]
+  return sorted(fqdns | {f"{h}.{suffix}" for h in short}), 0
+
+
+def _discover_hosts(
+  start: dt.datetime, end: dt.datetime
+) -> tuple[list[str], str]:
   """Return FQDNs that may hold phantom rows in ``[start, end)``.
 
   Union of the Valkey ``recent_host:*`` inventory (hosts listend saw
-  recently) and the FQDN entries of ``host_list`` on jobs overlapping the
-  window. Neither source reads ``host_data``.
+  recently) and the ``host_list`` names of jobs overlapping the window,
+  merged by ``_merge_host_names``. Neither source reads ``host_data``.
 
   Args:
     start (dt.datetime): Window start.
     end (dt.datetime): Window end.
 
   Returns:
-    list[str]: Sorted distinct FQDNs.
+    tuple[list[str], str]: Sorted distinct FQDNs, and a note with the
+    per-source counts for the first output line.
 
   Examples:
     >>> _discover_hosts(start, end)  # doctest: +SKIP
-    ['c101-001.example.org']
+    (['c101-001.example.org'], 'recent=1 job_hosts=1 short_unresolved=0')
   """
   from hpcperfstats.site.lib.machine.host_data_latest import (
     list_recent_host_fqdns_from_valkey,
   )
   from hpcperfstats.site.lib.machine.models import job_data
 
-  hosts = set(list_recent_host_fqdns_from_valkey())
+  recent = set(list_recent_host_fqdns_from_valkey())
+  job_hosts: set[str] = set()
   lists = job_data.objects.filter(
     start_time__lt=end, end_time__gt=start
   ).values_list("host_list", flat=True)
   for host_list in lists:
-    hosts.update(h for h in host_list or [] if "." in h)
-  return sorted(hosts)
+    job_hosts.update(host_list or [])
+  hosts, unresolved = _merge_host_names(recent, job_hosts)
+  note = (
+    f"recent={len(recent)} job_hosts={len(job_hosts)} "
+    f"short_unresolved={unresolved}"
+  )
+  return hosts, note
 
 
 class Command(BaseCommand):
@@ -244,7 +286,8 @@ class Command(BaseCommand):
       action="append",
       default=[],
       help="Limit to this host FQDN (repeat). Default: Valkey recent hosts "
-      "plus FQDNs of jobs overlapping the window.",
+      "plus the hosts of jobs overlapping the window (short names get the "
+      "common FQDN suffix); the first line counts each source.",
     )
     parser.add_argument(
       "--shift-seconds",
@@ -292,13 +335,15 @@ class Command(BaseCommand):
     if int(options["shift_seconds"]) <= 0:
       raise CommandError("--shift-seconds must be positive")
     shift = dt.timedelta(seconds=int(options["shift_seconds"]))
-    hosts = sorted(set(options["host"])) or _discover_hosts(start, end)
+    hosts, source = sorted(set(options["host"])), "source=--host"
     if not hosts:
-      raise CommandError("no hosts found; pass --host")
+      hosts, source = _discover_hosts(start, end)
+    if not hosts:
+      raise CommandError(f"no hosts found ({source}); pass --host")
     apply = bool(options["apply"])
     hourly = int(options.get("verbosity", 1)) >= 2
     self.stdout.write(
-      f"{'APPLY' if apply else 'DRY RUN'} hosts={len(hosts)} "
+      f"{'APPLY' if apply else 'DRY RUN'} hosts={len(hosts)} {source} "
       f"window={start.isoformat()}..{end.isoformat()} "
       f"shift_s={int(shift.total_seconds())}"
     )

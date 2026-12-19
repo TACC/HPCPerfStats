@@ -95,3 +95,24 @@ def test_match_and_delete_share_one_predicate():
 def test_unmatched_host_stamps_no_jobs():
   res = cmd.HostResult("h.example", 10, 0, 0, None, None)
   assert cmd.Command()._mark_jobs(res, True) == 0
+
+
+def test_short_job_host_names_get_the_fqdn_suffix():
+  """hpcperfstats04 job_data.host_list holds short names (c101-001) while
+  host_data stores FQDNs: discovery kept only FQDN entries, so a host that
+  was quiet lately (not in the Valkey recent list) was skipped silently.
+  Short names now take the suffix the FQDNs share."""
+  hosts, unresolved = cmd._merge_host_names(
+    {"c101-001.h.example"}, {"c101-002", "c101-003.h.example"}
+  )
+  assert hosts == [
+    "c101-001.h.example",
+    "c101-002.h.example",
+    "c101-003.h.example",
+  ]
+  assert unresolved == 0
+
+
+def test_short_names_without_any_fqdn_are_counted_not_dropped_silently():
+  hosts, unresolved = cmd._merge_host_names(set(), {"c101-002", "c101-004"})
+  assert hosts == [] and unresolved == 2
