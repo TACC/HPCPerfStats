@@ -127,6 +127,41 @@ podman-compose -p hpcperfstats exec -T db psql -h localhost \
   -U hpcperfstats -P footer=off -c "$J"
 ```
 
+## Anti-pattern - correlated `EXISTS` twin probe over a whole-day window (hpcperfstats04 2026-12-18)
+
+A census of one host's rows in a 22 h window, with `count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_data r WHERE r.host = p.host AND r.time = p.time + interval ...))` per row, hit `canceling statement due to statement timeout` at 120 s: about 12,000 rows per host-hour, each running its own index probe into compressed chunks. Slice by hour and join the two literal-bounded windows instead; one statement per hour, so one slow hour prints its error and the loop goes on.
+
+| Do | Don't |
+| --- | --- |
+| One statement per host-hour: `host_data p JOIN host_data r ON ... r.time = p.time + interval` with literal bounds on both `p.time` and `r.time` | A correlated `EXISTS` per row over a multi-hour window |
+| `${Q//XAX/...}` tokens filled from `date -u -d "<START> UTC + N hour"` in a loop | One statement over the whole window |
+
+Corrected (per-hour rows and twins 21600 s later, one host; run on the dev DB):
+
+```bash
+DB="podman-compose -p hpcperfstats exec -T db"
+PS="psql -h localhost -U hpcperfstats -d hpcperfstats -Atq"
+H=c101-001.horizon.tacc.utexas.edu
+Q='SET statement_timeout = 60000;
+SELECT $$XAX$$,
+ (SELECT count(*) FROM host_data WHERE host = $$XHX$$
+   AND time >= $$XAX$$ AND time < $$XBX$$),
+ (SELECT count(*) FROM host_data p JOIN host_data r
+   ON r.host = p.host AND r.type = p.type
+   AND r.event = p.event
+   AND r.dev IS NOT DISTINCT FROM p.dev
+   AND r.time = p.time + interval $$21600 seconds$$
+  WHERE p.host = $$XHX$$ AND r.host = $$XHX$$
+   AND p.time >= $$XAX$$ AND p.time < $$XBX$$
+   AND r.time >= $$XCX$$ AND r.time < $$XDX$$)'
+t() { date -u -d "2026-12-17 23:00 UTC + $1 hour" '+%F %T+00'; }
+for i in $(seq -1 21); do
+  q=${Q//XHX/$H}; q=${q//XAX/$(t $i)}; q=${q//XBX/$(t $((i+1)))}
+  q=${q//XCX/$(t $((i+6)))}; q=${q//XDX/$(t $((i+7)))}
+  $DB $PS -c "$q"
+done
+```
+
 ## Anti-pattern - `timescaledb_information.hypertable_compression_stats` is not a view
 
 Compression sizes are functions, not views: `hypertable_compression_stats('host_data')`, `chunk_compression_stats('host_data')`. Querying `timescaledb_information.hypertable_compression_stats` raises `relation … does not exist` on every fleet host (2026-07-31). The `timescaledb_information` schema exposes `hypertables`, `chunks`, `jobs`, `compression_settings` - not compression byte totals. Function name is valid across catalog 2.17.2-2.28.2 on this fleet (no `*_columnstore_stats` rename required for operator pastes).
