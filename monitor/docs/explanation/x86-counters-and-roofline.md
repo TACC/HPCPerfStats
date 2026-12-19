@@ -377,33 +377,40 @@ Each peak names its source.
   Probed Stampede3 and LS6 classes often have EDAC DIMMs without `dimm_mem_speed`, so CPU identity is the primary DRAM path there.
 - CPU FLOPS come from procfs and cpufreq.
 
-GPU names match in this order: `GH200`, then `GB200` / `B200`, then `RTX PRO 6000` / `GB202`, then `H100`, then `A100`.
+GPU names match in this order: `GH200`, then `GB200` / `B200`, then `RTX PRO 6000` / `GB202`, then the H100 and A100 variant rows in table order.
+An H100 or A100 row matches when the name holds the family, the form token after it (case-insensitive) and, for A100 bandwidth, a `memory.total` inside the row's band.
+An H100 or A100 name that matches no row gets SM count 0 and bandwidth 0 (ceiling unknown).
 Inventory fixtures live under `tests/fixtures/{stampede3,ls6,vista,horizon}_lspci_profiles/`.
 
 ### Peak constants
 
 The identity tables hold only allowlisted datasheet or TACC values for Horizon, Vista, Stampede3 and Lonestar6; nothing is invented for other parts.
 
-| Identity                                  | Peak key                                  | Value                                  |
-| ----------------------------------------- | ----------------------------------------- | -------------------------------------- |
-| GPU name contains `GB200` / `B200`        | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `8e12` B/s (HBM3e)                     |
-| GPU name `GB200` / `B200`                 | SM count for smi FLOPS fallback           | `148`                                  |
-| GPU name contains `GH200`                 | SM count for smi FLOPS fallback           | `132`                                  |
-| `GH200`, `memory.total` < 140000 MiB      | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `4e12` B/s (HBM3; Vista `97871`)       |
-| `GH200`, `memory.total` >= 140000 MiB     | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `4.9e12` B/s (HBM3e)                   |
-| GPU name contains `GH200`                 | `gpu_peak_io_link_bw_bytes_per_s` per GPU | `900e9` B/s (NVLink-C2C)               |
-| GPU name contains `H100`                  | SM / HBM per GPU                          | `132` / `3.35e12` B/s                  |
-| GPU name contains `A100`                  | SM / HBM per GPU                          | `108` / `1.555e12` B/s (A100-40)       |
-| GPU name `RTX PRO 6000` / `GB202`         | SM / GDDR per GPU                         | `188` / `1.597e12` B/s                 |
-| CPU part `0xd4f` (Grace)                  | `cpu_peak_dram_bw_bytes_per_s`            | `512e9` B/s (LPDDR5X)                  |
-| `SKYLAKE_X` (EDAC speed miss)             | DRAM                                      | `256e9` B/s (Stampede3 SKX)            |
-| `CASCADE_LAKE`                            | DRAM                                      | `282e9` B/s (DDR4-2933 6ch x 2)        |
-| `ICELAKE_SERVER`                          | DRAM                                      | `409.6e9` B/s (Stampede3 ICX)          |
-| `SAPPHIRE_RAPIDS` + model `Max`           | `cpu_peak_hbm_bw_bytes_per_s`             | `3.2768e12` B/s (2 x 1638.4 GB/s)      |
-| `SAPPHIRE_RAPIDS` (non-Max, such as 8468) | DRAM                                      | `614.4e9` B/s (DDR5-4800 8ch x 2)      |
-| `AMD_MILAN`                               | DRAM                                      | `409.6e9` B/s (LS6 DDR4-3200)          |
-| `AMD_GENOA`                               | DRAM                                      | `921.6e9` B/s (2 x 12ch DDR5-4800)     |
-| `AMD_TURIN`                               | DRAM                                      | `1.228e12` B/s (2 x 614 GB/s AMD 9555) |
+| Identity                                                          | Peak key                                  | Value                                   |
+| ----------------------------------------------------------------- | ----------------------------------------- | --------------------------------------- |
+| GPU name contains `GB200` / `B200`                                | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `8e12` B/s (HBM3e)                      |
+| GPU name `GB200` / `B200`                                         | SM count for smi FLOPS fallback           | `148`                                   |
+| GPU name contains `GH200`                                         | SM count for smi FLOPS fallback           | `132`                                   |
+| `GH200`, `memory.total` < 140000 MiB                              | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `4e12` B/s (HBM3; Vista `97871`)        |
+| `GH200`, `memory.total` >= 140000 MiB                             | `gpu_peak_mem_bw_bytes_per_s` per GPU     | `4.9e12` B/s (HBM3e)                    |
+| GPU name contains `GH200`                                         | `gpu_peak_io_link_bw_bytes_per_s` per GPU | `900e9` B/s (NVLink-C2C)                |
+| `H100` then `NVL` (H100 NVL)                                      | SM / HBM per GPU                          | `0` (no published count) / `3.9e12` B/s |
+| `H100` then `PCIe` (H100 PCIe)                                    | SM / HBM per GPU                          | `114` / `2e12` B/s                      |
+| `H100` then `HBM3` (`NVIDIA H100 80GB HBM3`, SXM)                 | SM / HBM per GPU                          | `132` / `3.35e12` B/s                   |
+| Bare `NVIDIA H100` (Stampede3 SXM5 94GB)                          | SM / HBM per GPU                          | `132` / `3.35e12` B/s (H100 SXM)        |
+| `A100` then `PCIE` or `SXM`, 30000 \<= `memory.total` < 60000 MiB | SM / HBM per GPU                          | `108` / `1.555e12` B/s (40GB)           |
+| `A100` then `PCIE`, 60000 \<= `memory.total` < 100000 MiB         | SM / HBM per GPU                          | `108` / `1.935e12` B/s (80GB PCIe)      |
+| `A100` then `SXM`, 60000 \<= `memory.total` < 100000 MiB          | SM / HBM per GPU                          | `108` / `2.039e12` B/s (80GB SXM)       |
+| GPU name `RTX PRO 6000` / `GB202`                                 | SM / GDDR per GPU                         | `188` / `1.597e12` B/s                  |
+| CPU part `0xd4f` (Grace)                                          | `cpu_peak_dram_bw_bytes_per_s`            | `512e9` B/s (LPDDR5X)                   |
+| `SKYLAKE_X` (EDAC speed miss)                                     | DRAM                                      | `256e9` B/s (Stampede3 SKX)             |
+| `CASCADE_LAKE`                                                    | DRAM                                      | `282e9` B/s (DDR4-2933 6ch x 2)         |
+| `ICELAKE_SERVER`                                                  | DRAM                                      | `409.6e9` B/s (Stampede3 ICX)           |
+| `SAPPHIRE_RAPIDS` + model `Max`                                   | `cpu_peak_hbm_bw_bytes_per_s`             | `3.2768e12` B/s (2 x 1638.4 GB/s)       |
+| `SAPPHIRE_RAPIDS` (non-Max, such as 8468)                         | DRAM                                      | `614.4e9` B/s (DDR5-4800 8ch x 2)       |
+| `AMD_MILAN`                                                       | DRAM                                      | `409.6e9` B/s (LS6 DDR4-3200)           |
+| `AMD_GENOA`                                                       | DRAM                                      | `921.6e9` B/s (2 x 12ch DDR5-4800)      |
+| `AMD_TURIN`                                                       | DRAM                                      | `1.228e12` B/s (2 x 614 GB/s AMD 9555)  |
 
 ### Verify peaks for a job
 

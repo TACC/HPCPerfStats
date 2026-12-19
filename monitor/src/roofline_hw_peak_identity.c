@@ -59,26 +59,80 @@ static int model_name_is_xeon_max(const char *model_name)
   return model_name != NULL && strstr(model_name, "Max") != NULL;
 }
 
+/*
+ * A name matches when it holds family with form after it (case-insensitive; NULL form: nothing
+ * follows family) and memory.total lies in [mem_mib_min, mem_mib_max) whenever mem_mib_max > 0.
+ * sm_count 0 means NVIDIA publishes no SM count for the variant.
+ */
+struct nvidia_variant {
+  const char *family;
+  const char *form;
+  double mem_mib_min;
+  double mem_mib_max;
+  int sm_count;
+  double hbm_bw;
+};
+
+/* Most specific first. */
+static const struct nvidia_variant nvidia_variants[] = {
+    {"H100", "NVL", 0.0, 0.0, 0, ROOFLINE_H100_NVL_HBM_BW_BYTES_PER_S},
+    {"H100", "PCIe", 0.0, 0.0, ROOFLINE_H100_PCIE_SM_COUNT, ROOFLINE_H100_PCIE_HBM_BW_BYTES_PER_S},
+    {"H100", "HBM3", 0.0, 0.0, ROOFLINE_H100_SXM_SM_COUNT, ROOFLINE_H100_SXM_HBM_BW_BYTES_PER_S},
+    /* Stampede3 H100 SXM5 94GB; no NVIDIA datasheet lists it, it keeps the H100 SXM figures. */
+    {"H100", NULL, 0.0, 0.0, ROOFLINE_H100_SXM_SM_COUNT, ROOFLINE_H100_SXM_HBM_BW_BYTES_PER_S},
+    {"A100", "PCIE", ROOFLINE_A100_40GB_MEM_MIB_MIN, ROOFLINE_A100_80GB_MEM_MIB_MIN,
+     ROOFLINE_A100_SM_COUNT, ROOFLINE_A100_40GB_HBM_BW_BYTES_PER_S},
+    {"A100", "SXM", ROOFLINE_A100_40GB_MEM_MIB_MIN, ROOFLINE_A100_80GB_MEM_MIB_MIN,
+     ROOFLINE_A100_SM_COUNT, ROOFLINE_A100_40GB_HBM_BW_BYTES_PER_S},
+    {"A100", "PCIE", ROOFLINE_A100_80GB_MEM_MIB_MIN, ROOFLINE_A100_80GB_MEM_MIB_MAX,
+     ROOFLINE_A100_SM_COUNT, ROOFLINE_A100_80GB_PCIE_HBM_BW_BYTES_PER_S},
+    {"A100", "SXM", ROOFLINE_A100_80GB_MEM_MIB_MIN, ROOFLINE_A100_80GB_MEM_MIB_MAX,
+     ROOFLINE_A100_SM_COUNT, ROOFLINE_A100_80GB_SXM_HBM_BW_BYTES_PER_S},
+};
+
+/* First matching variant; mem_total_mib < 0 skips the memory bands (SM count needs none). */
+static const struct nvidia_variant *nvidia_variant_from_name(const char *name, double mem_total_mib)
+{
+  size_t i;
+
+  for (i = 0; i < sizeof(nvidia_variants) / sizeof(nvidia_variants[0]); i++) {
+    const struct nvidia_variant *v = &nvidia_variants[i];
+    const char *rest = strstr(name, v->family);
+
+    if (rest == NULL)
+      continue;
+    rest += strlen(v->family);
+    if (v->form == NULL ? *rest != '\0' : strcasestr(rest, v->form) == NULL)
+      continue;
+    if (mem_total_mib >= 0.0 && v->mem_mib_max > 0.0 &&
+        (mem_total_mib < v->mem_mib_min || mem_total_mib >= v->mem_mib_max))
+      continue;
+    return v;
+  }
+  return NULL;
+}
+
 int roofline_nvidia_sm_count_from_name(const char *name)
 {
+  const struct nvidia_variant *v;
+
   if (name == NULL)
     return 0;
-  /* Match order: GH200, GB200/B200, RTX PRO 6000/GB202, H100, A100 */
+  /* Match order: GH200, GB200/B200, RTX PRO 6000/GB202, then the H100 / A100 variants */
   if (strstr(name, "GH200") != NULL)
     return ROOFLINE_GH200_SM_COUNT;
   if (strstr(name, "GB200") != NULL || strstr(name, "B200") != NULL)
     return ROOFLINE_GB200_SM_COUNT;
   if (name_is_rtx_pro_6000(name))
     return ROOFLINE_RTX_PRO_6000_SM_COUNT;
-  if (strstr(name, "H100") != NULL)
-    return ROOFLINE_H100_SM_COUNT;
-  if (strstr(name, "A100") != NULL)
-    return ROOFLINE_A100_40_SM_COUNT;
-  return 0;
+  v = nvidia_variant_from_name(name, -1.0);
+  return v != NULL ? v->sm_count : 0;
 }
 
 double roofline_nvidia_hbm_bw_from_name_mem(const char *name, double mem_total_mib)
 {
+  const struct nvidia_variant *v;
+
   if (name == NULL)
     return 0.0;
   if (strstr(name, "GH200") != NULL) {
@@ -90,11 +144,9 @@ double roofline_nvidia_hbm_bw_from_name_mem(const char *name, double mem_total_m
     return ROOFLINE_GB200_HBM_BW_BYTES_PER_S;
   if (name_is_rtx_pro_6000(name))
     return ROOFLINE_RTX_PRO_6000_GDDR_BW_BYTES_PER_S;
-  if (strstr(name, "H100") != NULL)
-    return ROOFLINE_H100_HBM_BW_BYTES_PER_S;
-  if (strstr(name, "A100") != NULL)
-    return ROOFLINE_A100_40_HBM_BW_BYTES_PER_S;
-  return 0.0;
+  /* A negative or NaN size would skip the bands, so it becomes 0, which no band holds. */
+  v = nvidia_variant_from_name(name, mem_total_mib > 0.0 ? mem_total_mib : 0.0);
+  return v != NULL ? v->hbm_bw : 0.0;
 }
 
 double roofline_nvidia_c2c_bw_from_name(const char *name)

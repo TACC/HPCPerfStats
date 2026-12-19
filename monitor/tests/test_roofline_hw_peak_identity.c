@@ -28,16 +28,46 @@ static void test_gh200_sm_hbm_c2c(void)
   assert(roofline_nvidia_c2c_bw_from_name("NVIDIA GB200") == 0.0);
 }
 
+static void assert_nvidia_variant(const char *name, double mem_total_mib, int sm, double hbm)
+{
+  assert(roofline_nvidia_sm_count_from_name(name) == sm);
+  assert(roofline_nvidia_hbm_bw_from_name_mem(name, mem_total_mib) == hbm);
+}
+
+/* NVIDIA MIG user guide shows "NVIDIA H100 80GB HBM3"; Stampede3 smi reports the H100 SXM5 94GB
+ * as the bare "NVIDIA H100". */
+static void test_h100_variants(void)
+{
+  assert_nvidia_variant("NVIDIA H100 PCIe", 81559.0, ROOFLINE_H100_PCIE_SM_COUNT,
+                        ROOFLINE_H100_PCIE_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA H100 NVL", 95830.0, 0, ROOFLINE_H100_NVL_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA H100 80GB HBM3", 81559.0, ROOFLINE_H100_SXM_SM_COUNT,
+                        ROOFLINE_H100_SXM_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA H100", 95830.0, ROOFLINE_H100_SXM_SM_COUNT,
+                        ROOFLINE_H100_SXM_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA H100 CNX", 81920.0, 0, 0.0);
+}
+
+/* A100-SXM4-40GB / -80GB: NVIDIA MIG user guide; A100-PCIE-40GB: Lonestar6 smi. */
+static void test_a100_variants(void)
+{
+  assert_nvidia_variant("NVIDIA A100-PCIE-40GB", 40960.0, ROOFLINE_A100_SM_COUNT,
+                        ROOFLINE_A100_40GB_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("A100-SXM4-40GB", 40536.0, ROOFLINE_A100_SM_COUNT,
+                        ROOFLINE_A100_40GB_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA A100 80GB PCIe", 81920.0, ROOFLINE_A100_SM_COUNT,
+                        ROOFLINE_A100_80GB_PCIE_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA A100-SXM4-80GB", 81920.0, ROOFLINE_A100_SM_COUNT,
+                        ROOFLINE_A100_80GB_SXM_HBM_BW_BYTES_PER_S);
+  assert_nvidia_variant("NVIDIA A100X", 81920.0, 0, 0.0);
+  /* A memory size outside every band leaves the bandwidth unknown. */
+  assert(roofline_nvidia_hbm_bw_from_name_mem("NVIDIA A100-PCIE-40GB", 0.0) == 0.0);
+}
+
 static void test_s3_ls6_gpu_identity(void)
 {
-  const char *h100 = "NVIDIA H100";
-  const char *a100 = "NVIDIA A100-PCIE-40GB";
   const char *rtx = "NVIDIA RTX PRO 6000 Blackwell Server Edition";
 
-  assert(roofline_nvidia_sm_count_from_name(h100) == ROOFLINE_H100_SM_COUNT);
-  assert(roofline_nvidia_hbm_bw_from_name_mem(h100, 0.0) == ROOFLINE_H100_HBM_BW_BYTES_PER_S);
-  assert(roofline_nvidia_sm_count_from_name(a100) == ROOFLINE_A100_40_SM_COUNT);
-  assert(roofline_nvidia_hbm_bw_from_name_mem(a100, 0.0) == ROOFLINE_A100_40_HBM_BW_BYTES_PER_S);
   assert(roofline_nvidia_sm_count_from_name(rtx) == ROOFLINE_RTX_PRO_6000_SM_COUNT);
   assert(roofline_nvidia_hbm_bw_from_name_mem(rtx, 0.0) ==
          ROOFLINE_RTX_PRO_6000_GDDR_BW_BYTES_PER_S);
@@ -231,6 +261,8 @@ int main(void)
 {
   test_gb200_sm_and_hbm();
   test_gh200_sm_hbm_c2c();
+  test_h100_variants();
+  test_a100_variants();
   test_s3_ls6_gpu_identity();
   test_grace_dram();
   test_cpu_dram_cpuid_identity();

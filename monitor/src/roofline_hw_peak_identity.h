@@ -19,11 +19,29 @@
 #define ROOFLINE_GRACE_DRAM_BW_BYTES_PER_S 512000000000.0   /* 512 GB/s LPDDR5X */
 #define ROOFLINE_GRACE_CPU_PART 0xd4f
 
-/* Stampede3 / Lonestar6 GPU (smi name identity) */
-#define ROOFLINE_H100_SM_COUNT 132
-#define ROOFLINE_H100_HBM_BW_BYTES_PER_S 3350000000000.0 /* 3.35 TB/s HBM3 NVIDIA H100 SXM */
-#define ROOFLINE_A100_40_SM_COUNT 108
-#define ROOFLINE_A100_40_HBM_BW_BYTES_PER_S 1555000000000.0 /* 1.555 TB/s A100 PCIe 40GB */
+/*
+ * H100 / A100 per variant (smi name identity), NVIDIA sources read 2026-12-18:
+ * SM counts (H100 SXM5, H100 PCIe, A100) and H100 PCIe bandwidth: "NVIDIA Hopper Architecture
+ * In-Depth" Table 3, 2022-03-22,
+ * https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/
+ * H100 SXM and H100 NVL bandwidth: https://www.nvidia.com/en-us/data-center/h100/
+ * A100 bandwidth per memory size and form factor:
+ * https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf
+ * No NVIDIA source gives the H100 NVL SM count, so it has none.
+ */
+#define ROOFLINE_H100_SXM_SM_COUNT 132
+#define ROOFLINE_H100_SXM_HBM_BW_BYTES_PER_S 3350000000000.0
+#define ROOFLINE_H100_PCIE_SM_COUNT 114
+#define ROOFLINE_H100_PCIE_HBM_BW_BYTES_PER_S 2000000000000.0
+#define ROOFLINE_H100_NVL_HBM_BW_BYTES_PER_S 3900000000000.0
+#define ROOFLINE_A100_SM_COUNT 108
+#define ROOFLINE_A100_40GB_HBM_BW_BYTES_PER_S 1555000000000.0
+#define ROOFLINE_A100_80GB_PCIE_HBM_BW_BYTES_PER_S 1935000000000.0
+#define ROOFLINE_A100_80GB_SXM_HBM_BW_BYTES_PER_S 2039000000000.0
+/* smi memory.total bands: 40GB cards report about 40536-40960 MiB, 80GB cards about 81920. */
+#define ROOFLINE_A100_40GB_MEM_MIB_MIN 30000.0
+#define ROOFLINE_A100_80GB_MEM_MIB_MIN 60000.0
+#define ROOFLINE_A100_80GB_MEM_MIB_MAX 100000.0
 /* RTX PRO 6000 Blackwell Server Edition: 24064 CUDA cores / 128 = 188 SMs; 1597 GB/s GDDR */
 #define ROOFLINE_RTX_PRO_6000_SM_COUNT 188
 #define ROOFLINE_RTX_PRO_6000_GDDR_BW_BYTES_PER_S 1597000000000.0
