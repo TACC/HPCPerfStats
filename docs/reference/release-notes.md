@@ -237,3 +237,11 @@ The deploy smoke gains the part `tools`, run after the site part at every tier, 
 It never writes on the server: `hpcperfstats-sacct-gen` is checked on the paths the ingest refuses before any write and in file mode with a stub `sacct`.
 Smoke: not automatable - needs write access to production accounting data (the staff ingest of a real day).
 No operator step is needed.
+
+## 2026-12-18: Purge time-shifted live-ingest rows
+
+A site that ran `listend_db_ingest_enabled = yes` on an image older than this release has `host_data` rows stored 21600 s before their true time (the live parse built local times in a CST container).
+After the fixed image is deployed and the files for that window are ingested, dry-run `manage.py purge_tz_shifted_live_rows --start <FIRST_LIVE_TIME> --end <FIX_DEPLOY_TIME>` for one host, then run it with `--apply` for all hosts.
+It deletes only rows whose twin with the same host, type, event, dev and value sits exactly `--shift-seconds` later, and marks the jobs that read them for metrics recompute.
+On a PostgreSQL 18 migration site, run it before D1 or after cutover, never between D1 and D3; the next copy pass re-copies the changed chunks.
+Sites that never enabled live ingest need no step.
