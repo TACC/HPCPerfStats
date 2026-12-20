@@ -18,7 +18,11 @@ daemon delta covers the whole load. Checks per window (``WINDOW_CHECKS``):
   ``amd_fp_dp_ops``) or the Grace ``arm_fp_*_spec`` operation count (flops per op must not
   exceed the 128-bit SVE FMA ceiling);
 - instructions: ``instr_retired`` (``instr_retired_any``) vs ``perf stat -a instructions`` over
-  the window;
+  its own short dp window (``gemm-instr``). perf holds a general counter, and over a rotated FLOP
+  window (Intel reduced G 3: 1200 s at 30 s) the daemon would read it as another PMU user: past
+  ``pmu_contention_window`` collects its gate publishes PMU_CONTENDED on the FLOP totals that
+  window judges and re-plans its groups. ``instr_retired`` is always on, so this window keeps the
+  requested seconds (20 s, against the 300 s of 10 collects at 30 s);
 - energy (x86): ``pkg_energy`` / ``dram_energy`` (mJ, mod 2^32) vs powercap ``energy_uj``
   (package-N zones, dram subzones; mod max_energy_range_uj + 1).
 
@@ -93,6 +97,7 @@ ROTATION_ERROR = 0.05
 ROTATED_OUT = 14
 MIRRORS = ("fast", "full")
 # host_cpu_hw keys the GEMM windows judge (FLOPs, Intel lanes, instructions).
+INSTR_KEYS = ("instr_retired", "instr_retired_any")
 GEMM_KEYS = ("fp_ops_retired", "amd_fp_dp_ops", "arm_fp_dp_spec", "arm_fp_sp_spec",
              "arm_fp_hp_spec", "instr_retired", "instr_retired_any")
 NOT_BUILT = 10
@@ -104,14 +109,16 @@ COUNTER_CHECKS = ("mem_read", "mem_write", "mem_socket0", "flops_dp", "flops_sp"
 WINDOW_CHECKS = {
     "memory-read": ("mem_read", "mem_socket0"),
     "memory-write": ("mem_write",),
-    "gemm-dp": ("flops_dp", "instructions", "energy_pkg", "energy_dram"),
+    "gemm-dp": ("flops_dp", "energy_pkg", "energy_dram"),
     "gemm-sp": ("flops_sp",),
+    "gemm-instr": ("instructions",),
 }
 _ORACLE = {
     "memory-read": re.compile(r"total_bytes_read=(\d+)"),
     "memory-write": re.compile(r"total_bytes_written=(\d+)"),
     "gemm-dp": re.compile(r"done total_flops=(\d+)"),
     "gemm-sp": re.compile(r"done total_flops=(\d+)"),
+    "gemm-instr": re.compile(r"done total_flops=(\d+)"),
 }
 _ZONE_RE = re.compile(r"^intel-rapl:\d+(:\d+)?$")
 STATUSES = ("PASS", "FAIL", "NOT_RUN", "SKIP")
@@ -300,6 +307,8 @@ def window_groups(snap, kind):
         else:
             wanted = t == "host_cpu_hw"
         for key, n in keys.items():
+            if kind == "gemm-instr":
+                wanted = wanted and key in INSTR_KEYS
             if wanted and (kind.startswith("memory-") or key in GEMM_KEYS
                            or key.startswith("fp_arith_inst_retired_")):
                 g = max(g, n)
@@ -600,7 +609,7 @@ def check_instructions(a, b, perf):
     count, problem = _perf_count(perf.get("output", ""))
     if problem or not count:
         return result(name, "NOT_RUN", reason=problem or "perf counted 0 instructions")
-    for key in ("instr_retired", "instr_retired_any"):
+    for key in INSTR_KEYS:
         mine, problem = sum_delta(a, b, "host_cpu_hw", key)
         if not problem:
             return _ratio_result(name, "instructions", mine, count,
@@ -679,10 +688,11 @@ def evaluate_window(w, kind, arch_class):
     oracle = oracle_from_log(load.get("log_tail", ""), kind)
     if kind.startswith("memory-"):
         out = check_memory(a, b, kind.split("-")[1], oracle)
+    elif kind == "gemm-instr":
+        out = [check_instructions(a, b, w.get("perf"))]
     else:
         out = [check_flops(a, b, kind.split("-")[1], oracle, arch_class)]
         if kind == "gemm-dp":
-            out.append(check_instructions(a, b, w.get("perf")))
             out.extend(check_energy(a, b))
     if oracle is None:
         last = (load.get("log_tail", "").strip().splitlines() or ["none"])[-1][:200]

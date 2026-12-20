@@ -501,6 +501,23 @@ class Instructions(unittest.TestCase):
         r = ca.check_instructions(a, a, {"output": "10000,,instructions,1,100.00,,\n"})
         self.assertEqual(r["status"], "NOT_RUN")
 
+    def test_perf_holder_stays_out_of_the_long_rotated_flop_window(self):
+        # perf stat -a instructions takes a general counter. Held for a whole rotated FLOP window
+        # (Intel reduced G 3: 1200 s; Zen5 G 2: 600 s, both past pmu_contention_window x 30 s),
+        # it makes the daemon's contention gate publish PMU_CONTENDED on the FLOP totals it
+        # judges, and re-plan its groups. So instructions has its own window, which never
+        # lengthens for rotated FLOP keys (instr_retired is always on).
+        self.assertNotIn("instructions", ca.WINDOW_CHECKS["gemm-dp"])
+        self.assertEqual(ca.WINDOW_CHECKS["gemm-instr"], ("instructions",))
+        sn = {"groups": {"host_cpu_hw": {"fp_arith_inst_retired_scalar_double": 3,
+                                         "fp_ops_retired": 2}}}
+        self.assertEqual(ca.window_groups(sn, "gemm-dp"), 3)
+        self.assertEqual(ca.window_groups(sn, "gemm-instr"), 1)
+        w = {"a": self.A, "b": self.B, "load": {"rc": 0, "log_tail": ""},
+             "perf": {"output": "10000,,instructions,1,100.00,,\n"}}
+        res = ca.evaluate_window(w, "gemm-instr", "intel")
+        self.assertEqual([(r["name"], r["status"]) for r in res], [("instructions", "PASS")])
+
 
 def rapl(pkg, dram=None, vendor="intel"):
     row = {"pkg_energy": pkg}

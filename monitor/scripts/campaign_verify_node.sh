@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
-# Correctness-campaign node verify: site conf, pull, gates, debug RPM verify, GPU / DF steps,
-# then erase the debug RPM only when every step returned 0.
+# Correctness-campaign node verify: site conf, pull, gates, debug RPM verify, GPU steps, the
+# second cpu_counter_mode pass, then erase the debug RPM only when every step returned 0.
 #
 #   scripts/campaign_verify_node.sh ls6|stampede3|vista|gb200      (root, any cwd)
 #
-#   ls6        Lonestar6: Genoa (lscpu "EPYC 9xxx") adds the DRAM step (perf on every
-#              amd_umc_<N> PMU, or the amd_df channels without one) and needs the Genoa
-#              amd_umc commit.
+#   ls6        Lonestar6: Genoa (lscpu "EPYC 9xxx") needs the Genoa amd_umc commit.
 #   stampede3  Stampede3 (SKX, ICX, SPR, PVC, H100, Turin).
 #   vista      Vista Grace nodes (no fleet build: every fleet marker is removed).
 #   gb200      Horizon GB200: needs the CC 10.0 peak row, then a short verify (standalone checks
 #              off) and one tensor load (1004).
 #
-# ls6, stampede3 and vista run the GPU step the node has: four dcgmproftester loads when
-# nvidia-smi lists a GPU, an xpumcli stress run when xpumcli lists a PVC device, else none.
-# CPU_COUNTER_MODE=full adds, on x86_64 after a passing verify, a second verify of the installed
-# build with "cpu_counter_mode full" appended to the installed conf (restored, and the unit
-# restarted, on every path); its reports go to test_runs/monitor/cpu_counter_mode_full/.
+# The verify's dram_oracle check compares the daemon's AMD DRAM rows with perf on the same
+# amd_umc_<N> / amd_df events (Genoa, Turin, Milan). ls6, stampede3 and vista run the GPU step
+# the node has: four dcgmproftester loads when nvidia-smi lists a GPU, an xpumcli stress run when
+# xpumcli lists a PVC device, else none.
+# CPU_COUNTER_MODE names the second pass after a passing verify: a verify of the installed build
+# with "cpu_counter_mode <MODE>" appended to the installed conf (restored, and the unit restarted,
+# on every path), reports in test_runs/monitor/cpu_counter_mode_<MODE>/. The pass is the arch's
+# other mode: full on x86_64 (packaged auto), reduced on aarch64 (packaged full); "other" picks
+# it, another value is skipped with a line. gb200 runs it with its standalone checks off too.
 # HPCS_COMMIT (sha or prefix): fetch and check out that commit (detached) instead of pulling
 # master, and stop before the build unless HEAD then matches it.
 # HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) keeps the
-# debug RPM when the erase would come too late to leave the overhead run its hours.
+# debug RPM when the erase would come too late to leave the overhead run its hours;
+# HPCS_NEXT_STEP (default "overhead run") names the step the visit runs after the erase.
+# HPCS_VERIFY_ONLY=1 (the joint script's --verify-only visit) adds the spool drain step before
+# the erase deadline check and the erase (visit_steps).
 # On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
 # resolve it to reduced (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
 # the debug shm schema shows (`reduced auto rotated <G>`); any other mode keeps the debug RPM.
@@ -28,14 +33,13 @@
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
 # cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). Everything runs
 # inside main, which bash has parsed before the pull or pin checkout below can rewrite this file.
-# HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_AMD_DF / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
+# HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
 # HPCS_PMU_DEVICES override system paths for the tests (defaults /root, /tmp,
-# /dev/shm/hpcperfstatsd-debug, /sys/bus/event_source/devices/amd_df, /opt/apps/cmake,
-# /etc/hpcperfstats/hpcperfstats.conf, /sys/bus/event_source/devices).
+# /dev/shm/hpcperfstatsd-debug, /opt/apps/cmake, /etc/hpcperfstats/hpcperfstats.conf,
+# /sys/bus/event_source/devices).
 BAK="${HPCS_CONF_BAK_DIR:-/root}"
 TMPD="${HPCS_TMP:-/tmp}"
 D="${HPCS_DEBUG_SHM:-/dev/shm/hpcperfstatsd-debug}"
-A="${HPCS_AMD_DF:-/sys/bus/event_source/devices/amd_df}"
 CMR="${HPCS_CMAKE_ROOT:-/opt/apps/cmake}"
 ETC="${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
 PMU="${HPCS_PMU_DEVICES:-/sys/bus/event_source/devices}"
@@ -81,62 +85,11 @@ broker_guard() {
   test "$BK" = 0 && echo "NOTE localhost broker: no DB rows"
 }
 
-df_run() {
-  echo "== 2a. DRAM read / write under socket-0 read load"
-  lscpu | grep -E '^(Model name|Socket|NUMA node)' | cut -c1-90
-  C=$(lscpu -p=CPU,SOCKET | awk -F, '!/^#/ && $2==0 {print $1}' \
-    | paste -sd, -)
-  N=$(echo "$C" | tr ',' '\n' | wc -l)
-  echo "socket0 cpus=$N"
-  set -- "$PMU"/amd_umc_*
-  if test -e "$1"; then
-    umc_oracle "$@"
-  else
-    df_oracle
-  fi
-  DRC=0
-}
-
-# perf stat -a of the event list $E around the socket-0 read load; $1 is the output filter.
-load_stat() {
-  # shellcheck disable=SC2086  # E is a word list of -e options
-  perf stat -a -x, $E -- taskset -c "$C" \
-    ./scripts/canary_gemm_load.sh run --kernel read --mib 8192 \
-    --threads "$N" --seconds 20 2>&1 \
-    | grep -E "$1|total_bytes" | cut -c1-120
-}
-
-# The daemon's Genoa / Turin source: CAS on every amd_umc_<N> PMU (64 B each).
-umc_oracle() {
-  echo "amd_umc PMUs $#, cpumask $(cat "$1/cpumask")"
-  cat "$1/format/event" "$1/format/rdwrmask"
-  for R in 1 2; do
-    E=""
-    for P in "$@"; do
-      E="$E -e ${P##*/}/event=0xa,rdwrmask=$R/"
-    done
-    echo "== rdwrmask $R (1 read CAS, 2 write CAS)"
-    load_stat amd_umc
-  done
-}
-
-# No amd_umc PMU: the daemon's amd_df fallback set, DF channels 0-11.
-df_oracle() {
-  echo "no amd_umc PMU: amd_df channels 0-11"
-  echo "cpumask $(cat "$A/cpumask")"
-  cat "$A/format/event" "$A/format/umask"
-  for U in 0xffe 0xfff; do
-    E=""
-    for n in 0 1 2 3 4 5 6 7 8 9 10 11; do
-      EV=$(printf 0x%x $((31 + 64 * n)))
-      E="$E -e amd_df/event=$EV,umask=$U/"
-    done
-    echo "== umask $U (0xffe read beats, 0xfff write beats)"
-    load_stat amd_df
-  done
-}
+# Whole minutes (rounded) from epoch $1 to now.
+minutes_since() { echo $((($(date +%s) - $1 + 30) / 60)); }
 
 # $1 prepare script; the rest are extra environment assignments for rpm_debug_shm_verify.sh.
+# Pass 1 (debug build and verify) sets PM1, its elapsed minutes.
 verify_run() {
   local prep="$1"
   shift
@@ -148,6 +101,8 @@ verify_run() {
   # One second back: find -newer is strict, so a report from the same second still counts.
   touch -d "@$(($(date +%s) - 1))" "$L/start"
   echo "== 2. verify start $(date -u +%FT%TZ)"
+  local t0
+  t0=$(date +%s)
   timeout 1800 "./scripts/${prep}" --debug-build >"$L/prep.log" 2>&1
   PRC=$?
   echo "== prep rc=$PRC"
@@ -156,6 +111,8 @@ verify_run() {
     ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify.log" 2>&1
   VRC=$?
   echo "== verify rc=$VRC end $(date -u +%FT%TZ)"
+  PM1=$(minutes_since "$t0")
+  echo "== pass 1 elapsed $PM1 min"
   tail -n 5 "$L/verify.log" | cut -c1-160
   FR=$(find "$R" -maxdepth 1 -newer "$L/start" \
     -name "fault_inject_rpm_debug_*.txt" | head -n 1)
@@ -195,27 +152,36 @@ auto_check() {
   test "$ARC" = 0 || echo "STOP auto did not pick reduced: mux interval must be the kernel default"
 }
 
-# Second verify of the installed build with cpu_counter_mode full (x86 only); FRC its rc.
-full_run() {
-  test "${CPU_COUNTER_MODE:-}" = full && test "$VRC" = 0 || return 0
-  test "$(uname -m)" = x86_64 || {
-    echo "cpu_counter_mode full: x86 only, skipped"
+# Second verify of the installed build in the arch's other cpu_counter_mode (header); FRC its rc,
+# PM2 its elapsed minutes.
+# The arguments are extra environment assignments for rpm_debug_shm_verify.sh.
+mode_run() {
+  local m="${CPU_COUNTER_MODE:-}" other=full
+  test "$(uname -m)" = x86_64 || other=reduced
+  test "$m" = other && m=$other
+  test -n "$m" && test "$VRC" = 0 || return 0
+  test "$m" = "$other" || {
+    echo "cpu_counter_mode $m: the $(uname -m) second pass is $other, skipped"
     return 0
   }
   FRC=x
+  local t0
+  t0=$(date +%s)
   cp -p "$ETC" "$TMPD/hps-etc-conf.bak" || return 1
   trap 'cp -p "$TMPD/hps-etc-conf.bak" "$ETC"; systemctl restart hpcperfstats' EXIT
-  echo "cpu_counter_mode full" >>"$ETC"
+  echo "cpu_counter_mode $m" >>"$ETC"
   systemctl restart hpcperfstats
   local i=0
   while test ! -e "$D/full" && test "$i" -lt 300; do sleep 1; i=$((i + 1)); done
-  RF="$R/cpu_counter_mode_full"
+  RF="$R/cpu_counter_mode_$m"
   mkdir -p "$RF"
-  SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 10800 \
-    ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify_full.log" 2>&1
+  env "$@" SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 10800 \
+    ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify_$m.log" 2>&1
   FRC=$?
-  echo "== 2b. cpu_counter_mode full verify rc=$FRC"
-  tail -n 5 "$L/verify_full.log" | cut -c1-160
+  echo "== 2b. cpu_counter_mode $m verify rc=$FRC"
+  PM2=$(minutes_since "$t0")
+  echo "== pass 2 (cpu_counter_mode $m) elapsed $PM2 min"
+  tail -n 5 "$L/verify_$m.log" | cut -c1-160
   show_json "$RF"
   cp -p "$TMPD/hps-etc-conf.bak" "$ETC"
   trap - EXIT
@@ -316,16 +282,41 @@ tensor_run() {
   echo "tester rc=$TRC"
 }
 
-# $1 header line, $2 KEEP line; erases only when VRC, S2 (GPU / tester) and DRC are all 0.
+# HPCS_VERIFY_ONLY=1: records the steps' verdict (correctness.rc, 0 when every step passed) and
+# the passes' elapsed minutes (passes) in the node-local log dir, then, after passing steps, runs
+# measurement/bin/spool_drain_check.sh against the installed debug daemon (spool_drain.txt, its rc
+# in spool_drain.rc; SPOOL_CHECK=0 writes skipped). The spool verdict does not decide the erase.
+visit_steps() {
+  local l src
+  l="${TMPD}/hps-cc-$(hostname -s)"
+  mkdir -p "$l"
+  rm -f "$l/spool_drain.txt" "$l/spool_drain.rc" "$l/passes"
+  echo $((1 - OK)) >"$l/correctness.rc"
+  test -z "${PM1:-}" || echo "pass 1 $PM1 min${PM2:+, pass 2 $PM2 min}" >"$l/passes"
+  test "$OK" = 1 || return 0
+  if test "${SPOOL_CHECK:-1}" = 0; then
+    echo "== spool drain skipped (SPOOL_CHECK=0)"
+    echo skipped >"$l/spool_drain.rc"
+    return 0
+  fi
+  HPCS_DAEMON_CONF="$ETC" measurement/bin/spool_drain_check.sh </dev/null \
+    >"$l/spool_drain.txt" 2>&1
+  src=$?
+  echo "$src" >"$l/spool_drain.rc"
+  echo "== spool drain rc=$src $(tail -n 1 "$l/spool_drain.txt" | cut -c1-150)"
+}
+
+# $1 header line, $2 KEEP line; erases only when VRC, S2 (GPU / tester), FRC (second mode pass)
+# and ARC (auto mode) are all 0 and the erase deadline has not passed.
 cleanup() {
   echo "$1"
   OK=0
   test "$VRC" = 0 && test "$S2" = 0 && OK=1
-  test "$DRC" = 0 || OK=0
   test "$FRC" = 0 || OK=0
   test "${ARC:-0}" = 0 || OK=0
+  test "${HPCS_VERIFY_ONLY:-}" != 1 || visit_steps
   test "$(date +%s)" -le "${HPCS_ERASE_DEADLINE:-9999999999}" || {
-    echo "STOP: allocation too short for the overhead run"
+    echo "STOP: allocation too short for the ${HPCS_NEXT_STEP:-overhead run}"
     OK=0
   }
   M="$2"
@@ -365,14 +356,11 @@ run_profile() {
   command -v cmake >/dev/null || export PATH="$PATH:$CM"
   echo "cmake=$(command -v cmake)"
   broker_guard "$fleet"
-  VRC=x GRC=x DRC=0 FRC=0 ARC=0
-  test "$GEN" = 1 && DRC=x
-  # The DF step runs whether or not the checkout gate passed.
-  test "$GEN" = 1 && test -x scripts/canary_gemm_load.sh && df_run
-  test "$G" = 1 && verify_run "$prep" && auto_check && full_run && gpu_run
+  VRC=x GRC=x FRC=0 ARC=0
+  test "$G" = 1 && verify_run "$prep" && auto_check && mode_run && gpu_run
   S2=$GRC
-  cleanup "== 4. cleanup (only if verify, full, GPU and DF steps ok)" \
-    "== KEEP debug RPM: verify=$VRC gpu=$GRC df=$DRC full=$FRC auto=$ARC"
+  cleanup "== 4. cleanup (only if verify, second mode, GPU and auto steps ok)" \
+    "== KEEP debug RPM: verify=$VRC gpu=$GRC mode2=$FRC auto=$ARC"
 }
 
 run_gb200() {
@@ -386,12 +374,13 @@ run_gb200() {
   test "$G" = 1 && M="== checkout ok (GB200 peaks)"
   echo "$M"
   broker_guard horizon
-  VRC=x TRC=x DRC=0 FRC=0
-  test "$G" = 1 && verify_run prepare_rpmbuild_horizon.sh PERF_RAW_FLOPS_CHECK=0 \
-    SCF_PERF_CHECK=0 PMU_SHARING_CHECK=0 FP_SLICES_CHECK=0 && tensor_run
+  VRC=x TRC=x FRC=0
+  local off=(PERF_RAW_FLOPS_CHECK=0 SCF_PERF_CHECK=0 PMU_SHARING_CHECK=0 FP_SLICES_CHECK=0)
+  test "$G" = 1 && verify_run prepare_rpmbuild_horizon.sh "${off[@]}" && tensor_run &&
+    mode_run "${off[@]}"
   S2=$TRC
-  cleanup "== 4. cleanup (only if verify rc=0 and tester rc=0)" \
-    "== KEEP debug RPM: verify=$VRC tester=$TRC (rerun needs it)"
+  cleanup "== 4. cleanup (only if verify, tester and second mode rc=0)" \
+    "== KEEP debug RPM: verify=$VRC tester=$TRC mode2=$FRC (rerun needs it)"
 }
 
 main() {

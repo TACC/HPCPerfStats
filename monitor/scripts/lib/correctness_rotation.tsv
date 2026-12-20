@@ -1,0 +1,68 @@
+# Expected self-rotation plan of every campaign class x requested cpu_counter_mode, for the
+# rotation_plan check (scripts/lib/rotation_plan.py) and the begin-verdict part of journal_check.
+# Tab-separated: class, mode, family, banner, counters, core, uncore_type, uncore.
+#
+#   class        a class of correctness_classes.tsv
+#   mode         requested cpu_counter_mode (the conf line; the packaged x86 conf is auto, the
+#                packaged aarch64 conf is full)
+#   family       CPU family the class runs on (intel, zen3, zen4, zen5, grace); a node whose host
+#                is in no class row takes the first class of its family
+#   banner       effective mode the $cpu_counter_mode banner must print at the kernel default
+#                perf_event_mux_interval_ms (the campaign keeps it at the default)
+#   counters     the class row's general counters per CPU (x86_core_perf rows: Intel 8, AMD 6;
+#                Grace 6); a begin line with fewer (hyperthreading on, a VM) supplies the core
+#                verdict itself, which must still be fits or rotated with the banner and schema
+#                agreeing
+#   core         core begin verdict: alternatives COND:VERDICT separated by ";", COND one of
+#                wd1 (nmi_watchdog 1 or unknown), wd0, * (any); VERDICT fits, opened, rotated <G>,
+#                or "rotated ?" (rotated, G from the begin line: not derived offline)
+#   uncore_type  the AMD uncore type with a fit gate (amd_uncore_fit), or - (Intel IMC / HBM and
+#                Grace SCF have none, so their schema carries no G=)
+#   uncore       its begin verdict: COND one of default, raised (amd_df
+#                perf_event_mux_interval_ms above the kernel default, from its begin line), *
+#
+# Derived from the daemon's planning code and its unit tests: test_x86_core_perf.c (Intel reduced
+# watchdog on G 3 / off G 2, full on G 2 / off fits; Milan / Genoa fit every mode; Turin G 2),
+# test_x86_uncore_fit.c (Milan DF 8 events on 4 counters G 2, opened whole in full / auto at a
+# raised amd_df interval; UMC 2 events on 4 counters fits), test_arm_core_perf.c and
+# monitor-arm-direct-perf law 12 (Grace reduced and full both G 2). Turin full with the watchdog
+# off has no unit-test row: 8 slots on 6 counters must rotate, its G comes from the begin line.
+skx	auto	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+skx	reduced	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+skx	full	intel	full	8	wd1:rotated 2;wd0:fits	-	-
+icx	auto	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+icx	reduced	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+icx	full	intel	full	8	wd1:rotated 2;wd0:fits	-	-
+spr	auto	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+spr	reduced	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+spr	full	intel	full	8	wd1:rotated 2;wd0:fits	-	-
+pvc	auto	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+pvc	reduced	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+pvc	full	intel	full	8	wd1:rotated 2;wd0:fits	-	-
+h100	auto	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+h100	reduced	intel	reduced	8	wd1:rotated 3;wd0:rotated 2	-	-
+h100	full	intel	full	8	wd1:rotated 2;wd0:fits	-	-
+amd-rtx	auto	zen5	reduced	6	*:rotated 2	amd_x86_uncore_df_turin	*:fits
+amd-rtx	reduced	zen5	reduced	6	*:rotated 2	amd_x86_uncore_df_turin	*:fits
+amd-rtx	full	zen5	full	6	wd1:rotated 2;wd0:rotated ?	amd_x86_uncore_df_turin	*:fits
+milan/a100	auto	zen3	reduced	6	*:fits	amd_x86_uncore_df_milan	default:rotated 2;raised:opened
+milan/a100	reduced	zen3	reduced	6	*:fits	amd_x86_uncore_df_milan	*:rotated 2
+milan/a100	full	zen3	full	6	*:fits	amd_x86_uncore_df_milan	default:rotated 2;raised:opened
+milan-cpu	auto	zen3	reduced	6	*:fits	amd_x86_uncore_df_milan	default:rotated 2;raised:opened
+milan-cpu	reduced	zen3	reduced	6	*:fits	amd_x86_uncore_df_milan	*:rotated 2
+milan-cpu	full	zen3	full	6	*:fits	amd_x86_uncore_df_milan	default:rotated 2;raised:opened
+genoa	auto	zen4	reduced	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+genoa	reduced	zen4	reduced	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+genoa	full	zen4	full	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+ls6-h100	auto	zen4	reduced	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+ls6-h100	reduced	zen4	reduced	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+ls6-h100	full	zen4	full	6	*:fits	amd_x86_uncore_df_genoa	*:fits
+gh	auto	grace	reduced	6	*:rotated 2	-	-
+gh	reduced	grace	reduced	6	*:rotated 2	-	-
+gh	full	grace	full	6	*:rotated 2	-	-
+gg	auto	grace	reduced	6	*:rotated 2	-	-
+gg	reduced	grace	reduced	6	*:rotated 2	-	-
+gg	full	grace	full	6	*:rotated 2	-	-
+gb	auto	grace	reduced	6	*:rotated 2	-	-
+gb	reduced	grace	reduced	6	*:rotated 2	-	-
+gb	full	grace	full	6	*:rotated 2	-	-

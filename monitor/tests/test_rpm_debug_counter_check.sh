@@ -380,6 +380,68 @@ if kill -0 "${lpid}" 2>/dev/null; then fail "load ${lpid} still running after SI
 grep -q '^interrupted$' "${T}/int.out" || fail "no interrupted line: $(cat "${T}/int.out")"
 stop_writer
 
+# --- fp_slices (canary_counter_check.sh --precisions) with self-rotated Grace slices: the
+# packaged aarch64 full rotates arm_fp_*_spec in perf groups (schema G=<n>; G=3 here), so two
+# collects in three print -14. A -14 snapshot must never enter a delta (it wrapped by 2^48),
+# each end takes the slice from the next measured collect at that collect's own timestamp, and
+# the window grows to (G - 1) x interval / CANARY_ROTATION_ERROR (2 x 1 s / 0.25 = 8 s here from
+# --window 1). ---
+mkdir -p "${T}/fps/shm"
+cat >"${T}/fps/writer.sh" <<'EOF'
+#!/usr/bin/env bash
+D=$1; ts=1000; i=0; d=0
+printf '$x\n$cpu_counter_mode full full rotated 3\n%s\n' \
+  '!host_cpu_hw instr_retired,E,W=48 arm_fp_dp_spec,E,W=64,G=3 arm_fp_sp_spec,E,W=64,G=3 arm_fp_hp_spec,E,W=64,G=3' \
+  >"$D/schema.tmp" && mv "$D/schema.tmp" "$D/schema"
+while :; do
+  ts=$((ts + 1)); i=$((i + 1000))
+  [ "$(cat "$D/../mode" 2>/dev/null)" = dp ] && d=$((d + 100))
+  f="$d 0 0"
+  [ $((ts % 3)) -ne 0 ] && f="-14 -14 -14"
+  { printf '\n%d.000000 job host\n' "$ts"
+    for c in 0 1; do echo "host_cpu_hw $c @fast $i $f"; done; } >"$D/fast.tmp" && mv "$D/fast.tmp" "$D/fast"
+  sleep 1
+done
+EOF
+cat >"${T}/fps/perf" <<'EOF'
+#!/usr/bin/env bash
+H=$(dirname "$0"); w="${*: -1}"; m=$(cat "$H/mode")
+for _ in $(seq "$w"); do
+  sleep 1
+  [ "$m" = idle ] || echo "gemm_load $m GFLOP/s=7e-7 elapsed=1s check=1.000" >>"$H/gemm.log"
+done
+dp=0; [ "$m" = dp ] && dp=$((200 * w))
+{ echo "$((2000 * w)),,instructions,100,50.00,,"
+  echo "${dp},,armv8_pmuv3_0/event=0x801c/,100,50.00,,"
+  echo "0,,armv8_pmuv3_0/event=0x8018/,100,50.00,,"
+  echo "0,,armv8_pmuv3_0/event=0x8014/,100,50.00,,"; } >&2
+EOF
+cat >"${T}/fps/load" <<'EOF'
+#!/usr/bin/env bash
+F="$(dirname "$0")/mode"
+case $1 in start) echo "$3" >"$F" ;; stop) echo idle >"$F" ;; esac
+EOF
+chmod +x "${T}/fps/writer.sh" "${T}/fps/perf" "${T}/fps/load"
+echo idle >"${T}/fps/mode"
+: >"${T}/fps/gemm.log"
+"${T}/fps/writer.sh" "${T}/fps/shm" &
+WPID=$!
+for _ in $(seq 20); do [ -s "${T}/fps/shm/fast" ] && break; sleep 0.25; done
+set +e
+out="$(CANARY_SHM="${T}/fps/shm" CANARY_PERF="${T}/fps/perf" CANARY_LOAD="${T}/fps/load" \
+  CANARY_GEMM_LOG="${T}/fps/gemm.log" CANARY_LOG_DIR="${T}/reports" CANARY_PY="${PY}" \
+  CANARY_ROTATION_ERROR=0.25 timeout 120 "${ROOT}/scripts/canary_counter_check.sh" \
+  --precisions dp --warm 0 --window 1 2>&1)"
+rc=$?
+set -e
+stop_writer
+[ "${rc}" -eq 0 ] || fail "fp_slices with rotated slices exit ${rc}, want 0: ${out}"
+grep -q 'keys rotate in 3 groups, sample interval 1 s: 8 s window' <<<"${out}" ||
+  fail "fp_slices window not sized for G: ${out}"
+grep -q 'arm_fp_dp_spec  monitor 200 .*mon/perf 1.000' <<<"${out}" ||
+  fail "fp_slices dp rate wrong across -14 snapshots: ${out}"
+grep -q '^slice dp .*PASS' <<<"${out}" || fail "fp_slices slice dp not PASS: ${out}"
+
 # --- Extra wired checks map exit codes: 0 PASS, 1 FAIL, 2 NOT_RUN, off SKIP, n/a NOT_RUN ---
 RES="${T}/extra.tsv"
 : >"${RES}"

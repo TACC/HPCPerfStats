@@ -2,7 +2,8 @@
 # campaign's pass table). Tab-separated: class, check, expected, note.
 #
 #   class     a class of correctness_classes.tsv (host -> class map), or "*" for every class
-#             that has no row of its own for that check
+#             that has no row of its own for that check; <class>@<mode> overrides the class's
+#             row in the pass of that cpu_counter_mode (correctness_matrix.py --mode)
 #   check     a name of correctness_summary.CHECKS
 #   expected  P = PASS, N = NOT_RUN, S = SKIP, P/N = PASS or NOT_RUN (PASS when the source
 #             exists, else NOT_RUN with the reason in the note)
@@ -23,6 +24,27 @@
 *	instructions	P	
 *	pmu_sharing	P	
 *	fault_inject	P	
+*	rotation_plan	P	
+*	journal_check	P	el8 amd_df / amd_umc cpumask on CPU 0: socket-coverage WARN is a NOTE
+*	mux_timer	P	
+*	pmu_contention	P	induced pinned holder; reduced -13 + re-plan, full keeps its plan
+*	opa_pma	N	no Omni-Path port (host_opa type absent)
+*	dram_oracle	N	no AMD DRAM PMU (amd_umc_<N> / amd_df)
+skx	opa_pma	P	OPA100: classic counters, no STL PMA latch
+icx	opa_pma	P	OPA100: classic counters, no STL PMA latch
+icx	mux_timer	P/N	vnfs-collector held perf_event fds on c460-220 (v31fit): NOT_RUN names it
+icx	pmu_contention	P/N	vnfs-collector held perf_event fds on c460-220 (v31fit): NOT_RUN names it
+spr	opa_pma	P/N	CN5000 STL PMA bracket needs opapmaquery (opa-basic-tools)
+pvc	opa_pma	P	OPA100: classic counters, no STL PMA latch
+h100	opa_pma	P	OPA100: classic counters, no STL PMA latch
+amd-rtx	opa_pma	P	OPA100: classic counters, no STL PMA latch
+amd-rtx	dram_oracle	P	Turin UMC read / write CAS vs perf within 2%
+milan/a100	dram_oracle	P	Milan DF beats vs perf within 5% (both multiplexed), G 2: 1500 s window
+milan-cpu	dram_oracle	P	Milan DF beats vs perf within 5% (both multiplexed), G 2: 1500 s window
+genoa	dram_oracle	P	Genoa UMC read / write CAS vs perf within 2%
+ls6-h100	dram_oracle	P	Genoa UMC read / write CAS vs perf within 2%
+gb	mux_timer	N	nvidia-powerd holds core PMU counters: NOT_RUN names it
+gb	pmu_contention	P	passive: nvidia-powerd is the holder (full WARN, reduced -13)
 skx	mem_read	P	IMC x64
 skx	mem_write	P	
 skx	mem_socket0	N	x86 uncore rows sum every socket
@@ -73,8 +95,8 @@ h100	energy_dram	P/N	dram zone
 h100	perf_raw_flops	P	
 h100	scf_perf	N	not Grace
 h100	fp_slices	N	not Grace
-amd-rtx	mem_read	P	DF x64
-amd-rtx	mem_write	N	DF beats combine read + write
+amd-rtx	mem_read	P	UMC read CAS x64 (amd_umc_<N> rdwrmask 1)
+amd-rtx	mem_write	P	UMC write CAS x64 (amd_umc_<N> rdwrmask 2)
 amd-rtx	mem_socket0	N	x86 uncore rows sum every socket
 amd-rtx	flops_dp	P	Zen5 dp split
 amd-rtx	flops_sp	P	
@@ -103,8 +125,8 @@ milan-cpu	energy_dram	N	no AMD DRAM domain
 milan-cpu	perf_raw_flops	P	
 milan-cpu	scf_perf	N	not Grace
 milan-cpu	fp_slices	N	not Grace
-genoa	mem_read	P	
-genoa	mem_write	N	DF beats combine read + write
+genoa	mem_read	P	UMC read CAS x64 (amd_umc_<N> rdwrmask 1)
+genoa	mem_write	P	UMC write CAS x64 (amd_umc_<N> rdwrmask 2)
 genoa	mem_socket0	N	x86 uncore rows sum every socket
 genoa	flops_dp	P	total
 genoa	flops_sp	P	total
@@ -113,8 +135,8 @@ genoa	energy_dram	N	no AMD DRAM domain
 genoa	perf_raw_flops	P	
 genoa	scf_perf	N	not Grace
 genoa	fp_slices	N	not Grace
-ls6-h100	mem_read	P	
-ls6-h100	mem_write	N	DF beats combine read + write
+ls6-h100	mem_read	P	UMC read CAS x64 (amd_umc_<N> rdwrmask 1)
+ls6-h100	mem_write	P	UMC write CAS x64 (amd_umc_<N> rdwrmask 2)
 ls6-h100	mem_socket0	N	x86 uncore rows sum every socket
 ls6-h100	flops_dp	P	total
 ls6-h100	flops_sp	P	total
@@ -133,6 +155,7 @@ gh	energy_dram	N	no RAPL
 gh	perf_raw_flops	N	x86 only
 gh	scf_perf	P/N	SCF unbound
 gh	fp_slices	P	
+gh@reduced	fp_slices	N	full pass only: its 4-event perf stat is a holder the reduced pass reacts to
 gg	mem_read	P	SCF x64
 gg	mem_write	P	
 gg	mem_socket0	P	>= 0.75
@@ -143,6 +166,7 @@ gg	energy_dram	N	no RAPL
 gg	perf_raw_flops	N	x86 only
 gg	scf_perf	P	
 gg	fp_slices	P	
+gg@reduced	fp_slices	N	full pass only: its 4-event perf stat is a holder the reduced pass reacts to
 gb	mem_read	P	
 gb	mem_write	P	
 gb	mem_socket0	P	
@@ -153,3 +177,4 @@ gb	energy_dram	N	no RAPL
 gb	perf_raw_flops	N	x86 only
 gb	scf_perf	P	
 gb	fp_slices	P	
+gb@reduced	fp_slices	N	full pass only: its 4-event perf stat is a holder the reduced pass reacts to

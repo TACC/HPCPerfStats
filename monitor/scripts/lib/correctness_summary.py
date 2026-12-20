@@ -54,6 +54,13 @@ CHECKS = (
     ("scf_perf", "canary", "Grace SCF dram_cas_* vs perf nvidia_scf_pmu within 5%"),
     ("pmu_sharing", "canary", "PMU sharing keys: running share <= 100% on a quiet node"),
     ("fp_slices", "canary", "Grace precision slices, monitor vs perf, flops-per-op ceiling"),
+    ("rotation_plan", "node", "banner, schema G= and begin verdicts match the class rotation table"),
+    ("journal_check", "node", "Config line, begin verdicts, no rotation / coverage / contention "
+     "fault lines"),
+    ("opa_pma", "node", "CN5000 STL PMA latch and counters bracket opapmaquery; OPA100 unlatched"),
+    ("mux_timer", "node", "no kernel perf_mux_hrtimer_handler and no LOC rise with the daemon"),
+    ("dram_oracle", "node", "AMD DRAM rows vs perf on the same UMC / DF events within 2%"),
+    ("pmu_contention", "node", "contention WARN / -13 / re-plan / release with an induced holder"),
     ("fault_inject", "fault_inject", "forced failures map to codes, recover, every site fires"),
 )
 _LAYERS = {layer for _, layer, _ in CHECKS}

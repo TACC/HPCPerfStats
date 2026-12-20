@@ -37,12 +37,13 @@
 # total fp_ops_retired (Intel and AMD; the Intel fp_arith_inst_retired_* lane sum must agree
 # with it when the lanes are measured, Zen5 splits DP with amd_fp_dp_ops) or the Grace
 # arm_fp_*_spec flops-per-op ceiling above. Instructions: instr_retired vs `perf stat -a
-# instructions` over the dp window. Energy (x86): pkg_energy / dram_energy vs powercap
-# energy_uj (package-N and dram zones) over the dp window. A window whose judged keys are
-# self-rotated (schema G=<n>) runs its load for at least (G - 1) x the measured sample interval
-# / CANARY_ROTATION_ERROR (default 0.05: 600 s at G 2 and 30 s), so rotation averages out; a
-# load cut shorter is NOT_RUN. A missing source is NOT_RUN, never PASS; RESULT: FAIL only on a
-# measured mismatch or a daemon that stopped publishing.
+# instructions` over a second, short dp window (perf holds a counter). Energy (x86): pkg_energy
+# / dram_energy vs powercap energy_uj (package-N and dram zones) over the dp window. A window
+# whose judged keys are self-rotated (schema G=<n>) runs its load for at least (G - 1) x the
+# measured sample interval / CANARY_ROTATION_ERROR (default 0.05: 600 s at G 2 and 30 s), so
+# rotation averages out; a load cut shorter is NOT_RUN. A missing source is NOT_RUN, never
+# PASS; RESULT: FAIL only on a measured mismatch or a daemon that stopped publishing. The
+# precision slices size --window the same way from the slices' G.
 #
 # Usage:
 #   ./scripts/canary_counter_check.sh [--precisions "dp sp hp idle"] [--window S] [--warm S]
@@ -184,8 +185,9 @@ snap() {
   ' "${SHM}/schema" "${SHM}/fast"
 }
 
-# rates A B "KEYS": per-KEY rates between two snaps, summed over devices; 48-bit wrap aware.
-# Output: "<key> <rate|NA> <dt> <ndev>".
+# rates A B "KEYS": per-KEY rates between two snaps, summed over devices; 48-bit wrap aware. A
+# cell "<v>@<ts>" (snap_measured) counts from its own collect's timestamp; a sentinel (negative)
+# cell makes that key NA, never a wrapped delta. Output: "<key> <rate|NA> <dt> <ndev>".
 rates() {
   awk -v keys="$3" '
     BEGIN { nk = split(keys, k, " ") }
@@ -195,11 +197,30 @@ rates() {
     END { dt=t1-t0; n=0; for (c in cpu) n++
           for (j=1;j<=nk;j++) {
             s=0; ok=(dt>0 && n>0)
-            for (c in cpu) { if (b[c,j]=="NA" || a[c,j]=="" ) { ok=0; break }
-                             d=b[c,j]-a[c,j]; if (d<0) d+=2^48; s+=d }
-            if (ok) printf "%s %.6g %d %d\n", k[j], s/dt, dt, n
+            for (c in cpu) { va=a[c,j]; vb=b[c,j]; ta=t0; tb=t1
+                             if (split(va, p, "@")==2) { va=p[1]; ta=p[2] }
+                             if (split(vb, p, "@")==2) { vb=p[1]; tb=p[2] }
+                             if (va !~ /^[0-9]+$/ || vb !~ /^[0-9]+$/ || tb<=ta) { ok=0; break }
+                             d=vb-va; if (d<0) d+=2^48; s+=d/(tb-ta) }
+            if (ok) printf "%s %.6g %d %d\n", k[j], s, dt, n
             else printf "%s NA %d %d\n", k[j], dt, n } }
   ' "$1" "$2"
+}
+
+# snap_measured FILE: snap of KEYS into FILE with each ROTATED_OUT (-14) cell taken from the next
+# collects (at most FP_GROUPS - 1) as "<v>@<ts>", so rates() measures it from that collect.
+snap_measured() {
+  local n=1
+  snap host_cpu_hw "${KEYS}" >"$1"
+  while [ "${n}" -lt "${FP_GROUPS}" ] &&
+    awk '$1!="TS" && / -14( |$)/ { f=1 } END { exit !f }' "$1"; do
+    wait_new
+    snap host_cpu_hw "${KEYS}" >"${WORK}/next"
+    awk 'FNR==NR { if ($1=="TS") t=$2; else for (j=2;j<=NF;j++) v[$1,j]=$j; next }
+         $1!="TS" { for (j=2;j<=NF;j++) if ($j=="-14" && v[$1,j] ~ /^[0-9]+$/) $j=v[$1,j] "@" t }
+         { print }' "${WORK}/next" "$1" >"${WORK}/merged" && mv "${WORK}/merged" "$1"
+    n=$((n + 1))
+  done
 }
 
 # perf rates in KEYS order (one slot per event line, NA when not counted).
@@ -352,8 +373,13 @@ accuracy_check() {
       "no socket-0 CPU list or no taskset to pin the memory load" mem_read mem_socket0 mem_write
   fi
   acc_plan gemm-dp
-  acc_window gemm-dp --perf -- "${LOAD}" run --precision dp --size "${CANARY_ACC_SIZE:-1024}" \
+  acc_window gemm-dp -- "${LOAD}" run --precision dp --size "${CANARY_ACC_SIZE:-1024}" \
     --seconds "${ACC_LOAD}"
+  # perf holds a counter: only this short window, so the daemon never sees a PMU user for
+  # pmu_contention_window collects (counter_accuracy.py, instructions).
+  acc_plan gemm-instr
+  acc_window gemm-instr --perf -- "${LOAD}" run --precision dp \
+    --size "${CANARY_ACC_SIZE:-1024}" --seconds "${ACC_LOAD}"
   acc_plan gemm-sp
   acc_window gemm-sp -- "${LOAD}" run --precision sp --size "${CANARY_ACC_SIZE:-1024}" \
     --seconds "${ACC_LOAD}"
@@ -420,6 +446,17 @@ if [ "${SHARING_ONLY}" -eq 1 ]; then
   exit "${rc}"
 fi
 
+# Slices self-rotated in G groups (packaged aarch64 full: G 2) read within CANARY_ROTATION_ERROR
+# only over (G - 1) x the sample interval / error (600 s at G 2 and 30 s); an interval that could
+# not be measured keeps --window.
+read -r fp_window FP_INTERVAL FP_GROUPS <<<"$(timeout $((4 * WAIT_MAX + 30)) "${ACC_PY}" \
+  "${ACC_LIB}" load-seconds --shm "${SHM}" --kind gemm-dp --seconds "${WINDOW}" \
+  --wait-max "${WAIT_MAX}" --error "${ACC_ERROR}" || echo "${WINDOW} - 1")"
+if [ "${FP_GROUPS}" -gt 1 ]; then
+  WINDOW="${fp_window}"
+  say "fp_slices: keys rotate in ${FP_GROUPS} groups, sample interval ${FP_INTERVAL} s:" \
+    "${WINDOW} s window"
+fi
 for p in ${PRECISIONS}; do
   say "===== ${p}"
   if [ "${p}" != idle ]; then
@@ -431,7 +468,7 @@ for p in ${PRECISIONS}; do
   fi
   sleep "${WARM}"
   wait_new
-  snap host_cpu_hw "${KEYS}" >"${WORK}/a"
+  snap_measured "${WORK}/a"
   snap host_cpu_hw "${SHARE_KEYS}" >"${WORK}/sa"
   g0=$(wc -l <"${GEMM_LOG}" 2>/dev/null || echo 0)
   timeout $((WINDOW + 60)) "${PERF}" stat -a -x, -e "${EVENTS}" -- sleep "${WINDOW}" \
@@ -446,7 +483,7 @@ for p in ${PRECISIONS}; do
         END { if (n) printf "%.6g", s/n; else print "NA" }')
   fi
   wait_new
-  snap host_cpu_hw "${KEYS}" >"${WORK}/b"
+  snap_measured "${WORK}/b"
   snap host_cpu_hw "${SHARE_KEYS}" >"${WORK}/sb"
   rates "${WORK}/a" "${WORK}/b" "${KEYS}" >"${WORK}/m"
   sharing_line "${p}"

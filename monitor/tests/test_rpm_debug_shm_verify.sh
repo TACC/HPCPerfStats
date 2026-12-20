@@ -262,6 +262,34 @@ for cls in grace amd; do
     || { echo "run_canary_checks stopped before fp_slices for arch ${cls}" >&2; exit 1; }
 done
 
+# conf_mode without a conf file is auto, also where errexit reaches command substitutions (EL8
+# /bin/sh, which check-local runs, is bash in posix mode): awk's exit 2 on the missing file
+# aborted run_canary_checks there.
+got="$(bash --posix -c 'set -e; . "$1"; conf_mode "$2"' _ "${verify}" "${fake}/no-such.conf")" \
+  || got="aborted rc $?"
+test "${got}" = auto \
+  || { echo "conf_mode without a conf file under posix errexit: ${got}" >&2; exit 1; }
+
+# fp_slices runs in the Grace full pass only: its own perf stat is a holder the reduced pass
+# reacts to, so the reduced (and auto) pass records NOT_RUN naming the mode.
+printf '#!/bin/sh\necho grace\n' > "${fake}/arch_py"
+printf '#!/bin/sh\necho "fake check ok"\n' > "${fake}/bin/timeout"
+chmod +x "${fake}/arch_py" "${fake}/bin/timeout"
+for m in reduced full; do
+  printf 'sample_freq 30\ncpu_counter_mode %s\n' "${m}" > "${fake}/fp_${m}.conf"
+  : > "${fake}/fp_${m}.tsv"
+  set +e
+  (HPCPERFSTATS_CONF="${fake}/fp_${m}.conf" PERF_RAW_FLOPS_CHECK=0 PMU_SHARING_CHECK=0 \
+    SCF_PERF_CHECK=0 run_fn run_canary_checks "${fake}/arch_py" "${fake}/fp_${m}.tsv" \
+    "${fake}/shm" 1 >"${fake}/fp_${m}.log" 2>&1)
+  set -e
+done
+grep -q 'NOT_RUN: fp_slices (.*full pass only.*mode reduced' "${fake}/fp_reduced.log" \
+  || { echo "reduced pass ran fp_slices: $(cat "${fake}/fp_reduced.log")" >&2; exit 1; }
+grep -q 'Running fp_slices' "${fake}/fp_full.log" \
+  || { echo "full pass did not run fp_slices: $(cat "${fake}/fp_full.log")" >&2; exit 1; }
+rm -f "${fake}/bin/timeout"
+
 # After the perf_raw_flops stop/start the later canaries read fast (canary_counter_check.sh dies
 # without it): the restart wait must cover fast with the slow tier on, and only then.
 printf '#!/bin/sh\necho amd\n' > "${fake}/arch_py"
@@ -314,6 +342,8 @@ run_verify_node() {
     DIST_TOP=hpcperfstats-3.0 HPCPERFSTATS_DEBUG_SHM_DIR="${fake}/shm" ENABLE_SLOW_TIER="$2" \
     SKIP_INSTALL=1 SKIP_SHM_LS=1 COUNTER_CHECK=0 PERF_RAW_FLOPS_CHECK=0 SCF_PERF_CHECK=0 \
     PMU_SHARING_CHECK=0 FP_SLICES_CHECK=0 WAIT_FULL_SECONDS=2 WAIT_FULL_POLL_SECONDS=1 \
+    ROTATION_PLAN_CHECK=0 JOURNAL_CHECK=0 OPA_PMA_CHECK=0 MUX_TIMER_CHECK=0 \
+    DRAM_ORACLE_CHECK=0 PMU_CONTENTION_CHECK=0 \
     run_fn verify_node >"${fake}/verify_node.log" 2>&1)
   rc=$?
   set -e
@@ -334,5 +364,34 @@ test "${rc}" = 0 \
 run_verify_node 'printf "\n1.0 - h1\nhost_cpu - @fast 3 4\n" > "${SHM_DIR}/fast"' 1
 test "${rc}" = 0 \
   || { echo "verify_node must pass once fast is republished (rc ${rc}): $(cat "${fake}/verify_node.log")" >&2; exit 1; }
+
+grep -q "^rotation_plan	SKIP	-	ROTATION_PLAN_CHECK=0" "${fake}/work/results.tsv" \
+  || { echo "verify_node must record the node checks: $(cat "${fake}/work/results.tsv")" >&2; exit 1; }
+grep -q "^pmu_contention	SKIP" "${fake}/work/results.tsv" \
+  || { echo "verify_node must record pmu_contention: $(cat "${fake}/work/results.tsv")" >&2; exit 1; }
+
+# The node checks: each records one row; a node without the source is NOT_RUN with the reason
+# (no banner, no host_opa type, no AMD DRAM PMU); the checks that stop or restart the daemon
+# are switched off here (they have their own stubbed test, test_node_check_scripts.sh).
+printf '!host_cpu user,E\n' > "${fake}/shm/schema"
+printf '\n1.0 - h1\nhost_cpu - @full 1\n' > "${fake}/shm/full"
+mkdir -p "${fake}/nopmu"
+: > "${fake}/node.tsv"
+set +e
+# shellcheck disable=SC2016  # the bash -c program takes its values as "$@"
+(MUX_TIMER_CHECK=0 PMU_CONTENTION_CHECK=0 JOURNAL_CHECK=0 NC_PMU_DEVICES="${fake}/nopmu" \
+  WAIT_FULL_SECONDS=2 WAIT_FULL_POLL_SECONDS=1 HPCPERFSTATS_CONF="${fake}/none.conf" \
+  run_fn bash -c '. "$1"; run_node_checks "$2" "$3" "$4" 0 "$5" && \
+    run_late_node_checks "$2" "$3" "$4" 0' _ "${verify}" "${fake}/py" "${fake}/node.tsv" \
+  "${fake}/shm" "${fake}/none.json" >"${fake}/node.log" 2>&1)
+rc=$?
+set -e
+test "${rc}" = 0 || { echo "node checks aborted (rc ${rc}): $(cat "${fake}/node.log")" >&2; exit 1; }
+for row in "rotation_plan	NOT_RUN	-	no \$cpu_counter_mode banner" "opa_pma	NOT_RUN	-	no host_opa type" \
+  "dram_oracle	NOT_RUN	-	needs an AMD DRAM PMU" "journal_check	SKIP" "mux_timer	SKIP" \
+  "pmu_contention	SKIP"; do
+  grep -q "^${row}" "${fake}/node.tsv" \
+    || { echo "node checks: no '${row}' row: $(cat "${fake}/node.tsv")" >&2; exit 1; }
+done
 
 echo "test_rpm_debug_shm_verify passed"

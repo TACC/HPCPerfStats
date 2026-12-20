@@ -10,6 +10,9 @@ each host to its campaign class (``--class-map HOST=CLASS`` adds or overrides a 
 hosts of one class merge and the worst status wins (FAIL > NOT_RUN > SKIP > PASS).
 ``--classes`` limits the table to the named classes (a pass that runs on some classes only, such
 as the x86 ``cpu_counter_mode full`` pass); files of hosts in other classes are listed as ignored.
+``--mode MODE`` grades a second ``cpu_counter_mode`` pass: the expected table's
+``<class>@<MODE>`` rows override that class's rows (the Grace reduced pass leaves ``fp_slices``
+NOT_RUN).
 
 Prints a matrix (rows = classes, columns = ``correctness_summary.CHECKS``; cells ``P 1.00`` /
 ``F 0.62`` / ``N`` / ``S``, ``!`` after a PASS whose ratio fails the re-check, ``-`` for a class
@@ -37,6 +40,7 @@ from lib.correctness_summary import CHECKS, SCHEMA_VERSION  # noqa: E402
 from lib.counter_accuracy import (  # noqa: E402
     GRACE_CEILING_SLACK, GRACE_FLOPS_PER_OP_CEILING, STATUSES, TOLERANCES, within)
 
+PASS_MODES = ("auto", "reduced", "full")
 LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
 CLASSES_TSV = os.path.join(LIB, "correctness_classes.tsv")
 EXPECTED_TSV = os.path.join(LIB, "correctness_expected.tsv")
@@ -98,27 +102,37 @@ def load_classes(path, overrides=()):
     return classes, hosts
 
 
-def load_expected(path, classes):
-    """{class: {check: (code, note)}}; a ``*`` row applies to every class without its own."""
-    default, own = {}, {}
+def load_expected(path, classes, mode=None):
+    """{class: {check: (code, note)}}; a ``*`` row applies to every class without its own and a
+    ``<class>@<mode>`` row overrides the class's row when ``mode`` is that mode."""
+    if mode is not None and mode not in PASS_MODES:
+        raise InputError("--mode %s is not one of %s" % (mode, " ".join(PASS_MODES)))
+    default, own, by_mode = {}, {}, {}
     for n, f in _rows(path):
         if len(f) not in (3, 4):
             raise InputError("%s:%d: want class, check, expected, note" % (path, n))
-        cls, check, code = f[:3]
+        key, check, code = f[:3]
+        cls, _, row_mode = key.partition("@")
         if cls != "*" and cls not in classes:
             raise InputError("%s:%d: unknown class %s" % (path, n, cls))
+        if row_mode and (cls == "*" or row_mode not in PASS_MODES):
+            raise InputError("%s:%d: %s: want <class>@<%s>" % (path, n, key, "|".join(PASS_MODES)))
         if check not in CHECK_NAMES:
             raise InputError("%s:%d: unknown check %s" % (path, n, check))
         if code not in EXPECTED_CODES:
             raise InputError("%s:%d: expected %s is not one of %s"
                              % (path, n, code, " ".join(sorted(EXPECTED_CODES))))
-        table = default if cls == "*" else own.setdefault(cls, {})
+        if row_mode:
+            table = by_mode.setdefault((cls, row_mode), {})
+        else:
+            table = default if cls == "*" else own.setdefault(cls, {})
         if check in table:
-            raise InputError("%s:%d: duplicate row %s %s" % (path, n, cls, check))
+            raise InputError("%s:%d: duplicate row %s %s" % (path, n, key, check))
         table[check] = (code, f[3] if len(f) == 4 else "")
     expected = {}
     for cls in classes:
         row = dict(default, **own.get(cls, {}))
+        row.update(by_mode.get((cls, mode), {}))
         missing = [c for c in CHECK_NAMES if c not in row]
         if missing:
             raise InputError("%s: class %s has no expectation for %s"
@@ -310,11 +324,12 @@ def main(argv=None):
                    help="map a host to a class (repeatable; needed for milan-cpu, ls6-h100)")
     p.add_argument("--classes", metavar="CLASS[,CLASS...]",
                    help="only these classes (for a pass that runs on some classes only)")
+    p.add_argument("--mode", help="the pass's cpu_counter_mode: apply <class>@<MODE> rows")
     args = p.parse_args(argv)
     errors, docs, skipped = [], [], {}
     try:
         classes, hosts = load_classes(CLASSES_TSV, args.class_map)
-        expected = load_expected(args.expected, classes)
+        expected = load_expected(args.expected, classes, args.mode)
         if args.classes:
             keep = args.classes.split(",")
             unknown = [c for c in keep if c not in classes]

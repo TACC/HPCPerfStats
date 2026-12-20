@@ -2,8 +2,8 @@
 """scripts/campaign_verify_node.sh on a fake checkout with stub commands on PATH.
 
 The script replaces two operator paste blocks (pastes over 4 KB lose lines on cluster nodes,
-c313-031 2026-11-23). These tests lock its gates, the Genoa / GPU branches and the guarded
-debug RPM erase. Python 3.6 compatible (run by `make check` on EL8 nodes).
+c313-031 2026-11-23). These tests lock its gates, the GPU branches, the second cpu_counter_mode
+pass per arch (x86_64 full, aarch64 and gb200 reduced) and the guarded debug RPM erase. Python 3.6 compatible (run by `make check` on EL8 nodes).
 """
 
 import os
@@ -56,7 +56,7 @@ TREE_SCRIPTS = {
         'echo "verify RPM_BUILD=$RPM_BUILD checks=${PERF_RAW_FLOPS_CHECK-on}'
         '${SCF_PERF_CHECK-on}${PMU_SHARING_CHECK-on}${FP_SLICES_CHECK-on} '
         'skip=${SKIP_INSTALL:-0} rd=${REPORT_DIR##*/} '
-        'mode=$(grep -c "^cpu_counter_mode full" "$HPCS_ETC_CONF")" >>"$CALLS"; '
+        'mode=$(grep -c "^cpu_counter_mode " "$HPCS_ETC_CONF")" >>"$CALLS"; '
         'if [ -n "${SKIP_INSTALL:-}" ] && [ -n "${KILL_FULL:-}" ]; then kill -TERM "$PPID"; fi; '
         'if [ -n "${SKIP_INSTALL:-}" ]; then exit "${FULL_RC:-0}"; fi; '
         'if [ -n "${WRITE_JSON:-}" ]; then mkdir -p "$REPORT_DIR"; '
@@ -67,6 +67,9 @@ TREE_SCRIPTS = {
         'exit "${VERIFY_RC:-0}"'),
     "canary_gemm_load.sh": "true",
 }
+SPOOL = ('echo "spool conf=$HPCS_DAEMON_CONF" >>"$CALLS"; echo "conf restored"; '
+         'echo "${SPOOL_VERDICT:-PASS spool_drain: segments=2 drained in 0.4 s}"; '
+         'exit "${SPOOL_RC:-0}"')
 # Real tools the script and the stubs use; PATH holds only these and the stubs, so a host
 # dcgmproftester / nvidia-smi / perf never leaks in.
 BASE_TOOLS = ("bash", "awk", "cat", "chmod", "cp", "cut", "date", "dirname", "echo", "env", "find",
@@ -90,6 +93,8 @@ class CampaignVerifyNode(unittest.TestCase):
         shutil.copy(str(SCRIPT), str(scripts / SCRIPT.name))
         for name, body in TREE_SCRIPTS.items():
             _exe(scripts / name, body)
+        (self.mon / "measurement" / "bin").mkdir(parents=True)
+        _exe(self.mon / "measurement" / "bin" / "spool_drain_check.sh", SPOOL)
         for marker in ("stampede3", "ls6", "horizon"):
             (scripts / "fleet" / (marker + ".force")).touch()
         src = self.mon / "src"
@@ -118,11 +123,6 @@ class CampaignVerifyNode(unittest.TestCase):
         self.mux.write_text("1\n")
         (shm / "fast").write_text("100.0 1 c317-001\nnvidia_gpu 0 @fast 5 9\n")
         (shm / "full").write_text("100.0 1 c317-001\nnvidia_gpu 0 @full 5 7 9\n")
-        df = self.tmp / "amd_df"
-        (df / "format").mkdir(parents=True)
-        (df / "cpumask").write_text("0\n")
-        (df / "format" / "event").write_text("config:0-7\n")
-        (df / "format" / "umask").write_text("config:8-15\n")
         for d in ("bak", "tmp"):
             (self.tmp / d).mkdir()
         self.etc_conf = self.tmp / "hpcperfstats.conf"
@@ -136,7 +136,6 @@ class CampaignVerifyNode(unittest.TestCase):
                 "HOME": str(self.tmp), "CALLS": str(self.tmp / "calls"), "CPU_MODEL": cpu,
                 "HPCS_CONF_BAK_DIR": str(self.tmp / "bak"), "HPCS_TMP": str(self.tmp / "tmp"),
                 "HPCS_DEBUG_SHM": str(self.tmp / "shm"),
-                "HPCS_AMD_DF": str(self.tmp / "amd_df"),
                 "HPCS_PMU_DEVICES": str(self.tmp / "pmu"),
                 "HPCS_CMAKE_ROOT": str(self.tmp / "cmake"),
                 "HPCS_ETC_CONF": str(self.tmp / "hpcperfstats.conf")}
@@ -199,33 +198,14 @@ class CampaignVerifyNode(unittest.TestCase):
         (self.mon / "src" / "amd_x86_uncore_df.c").write_text("/* zen3 only */\n")
         self.assert_erased(self.run_node())
 
-    def test_genoa_runs_the_umc_step_and_erases(self):
-        # The oracle is the daemon's Genoa / Turin source: CAS on every amd_umc_<N> PMU.
-        for n in range(12):
-            umc = self.tmp / "pmu" / "amd_umc_{}".format(n)
-            (umc / "format").mkdir(parents=True)
-            (umc / "cpumask").write_text("0\n")
-            (umc / "format" / "event").write_text("config:0-7\n")
-            (umc / "format" / "rdwrmask").write_text("config:8-9\n")
+    def test_genoa_dram_oracle_runs_inside_the_verify(self):
+        # The DRAM oracle (perf on the daemon's amd_umc_<N> / amd_df events against its chan
+        # rows) needs the debug daemon running, so it is the verify's dram_oracle check
+        # (tests/test_node_checks.py); this script runs no perf of its own.
         res = self.run_node(cpu=GENOA)
         self.assertIn("genoa=1", res.stdout)
-        self.assertIn("== 2a. DRAM read / write under socket-0 read load", res.stdout)
-        self.assertIn("amd_umc PMUs 12, cpumask 0", res.stdout)
-        self.assertIn("socket0 cpus=2", res.stdout)
-        perf = [ln for ln in self.calls.splitlines() if ln.startswith("perf ")]
-        self.assertEqual(len(perf), 2)
-        self.assertEqual(perf[0].count("/event=0xa,rdwrmask=1/"), 12)
-        self.assertIn("-e amd_umc_11/event=0xa,rdwrmask=2/", perf[1])
-        self.assertNotIn("amd_df/", self.calls)
-        self.assert_erased(res)
-
-    def test_genoa_without_amd_umc_runs_the_df_channels(self):
-        res = self.run_node(cpu=GENOA)
-        self.assertIn("no amd_umc PMU: amd_df channels 0-11", res.stdout)
-        perf = [ln for ln in self.calls.splitlines() if ln.startswith("perf ")]
-        self.assertEqual(len(perf), 2)
-        self.assertEqual(perf[0].count("-e amd_df/event="), 12)
-        self.assertIn("event=0x2df,umask=0xfff/", perf[1])
+        self.assertNotIn("== 2a.", res.stdout)
+        self.assertNotIn("perf ", self.calls)
         self.assert_erased(res)
 
     def test_genoa_gate_stops_without_the_df_commit(self):
@@ -235,19 +215,13 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertNotIn("prep ", self.calls)
         self.assertNotIn("site_conf", self.calls)
         self.assertIn("NOTE localhost broker: no DB rows", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x df=0")
-
-    def test_genoa_without_canary_keeps_the_rpm(self):
-        (self.mon / "scripts" / "canary_gemm_load.sh").unlink()
-        res = self.run_node(cpu=GENOA)
-        self.assertNotIn("== 2a.", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=0 df=x")
+        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x mode2=0")
 
     def test_missing_shared_emit_commit_stops_both_node_types(self):
         (self.mon / "src" / "job_shared_emit.c").write_text("/* old */\n")
         res = self.run_node()
         self.assertIn("== STOP: checkout too old", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x df=0")
+        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x mode2=0")
         res = self.run_node(node="gb200")
         self.assertIn("== STOP: GB200 peak change not pulled yet", res.stdout)
         self.assertNotIn("prep ", self.calls)
@@ -289,25 +263,25 @@ class CampaignVerifyNode(unittest.TestCase):
         (self.tmp / "stubs" / "dcgmproftester13").unlink()
         res = self.run_node(NGPU="1")
         self.assertIn("STOP no dcgmproftester", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x df=0")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x mode2=0")
 
     def test_gpu_present_without_debug_shm_keeps_the_rpm(self):
         (self.tmp / "shm" / "schema").unlink()
         res = self.run_node(NGPU="1")
         self.assertIn("STOP no debug shm", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x df=0")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x mode2=0")
 
     def test_failed_verify_keeps_the_rpm(self):
         res = self.run_node(VERIFY_RC="1")
         self.assertIn("== verify rc=1", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=1 gpu=0 df=0")
+        self.assert_kept(res, "== KEEP debug RPM: verify=1 gpu=0 mode2=0")
 
     def test_failed_prepare_skips_verify_and_keeps_the_rpm(self):
         res = self.run_node(PREP_RC="1")
         self.assertIn("== prep rc=1", res.stdout)
         self.assertNotIn("verify RPM_BUILD", self.calls)
         self.assertNotIn("== 3.", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x df=0")
+        self.assert_kept(res, "== KEEP debug RPM: verify=x gpu=x mode2=0")
 
     def test_failed_fleet_guard_allows_the_default_broker(self):
         res = self.run_node(GUARD_RC="1")
@@ -330,7 +304,7 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIn("verify RPM_BUILD=1 checks=0000", self.calls)
         self.assertIn("tester --no-dcgm-validation -t 1004 -d 120", self.calls)
         self.assertIn("tester rc=0", out)
-        self.assertIn("== 4. cleanup (only if verify rc=0 and tester rc=0)", out)
+        self.assertIn("== 4. cleanup (only if verify, tester and second mode rc=0)", out)
         self.assert_erased(res)
 
     def test_gb200_without_the_peak_row_stops(self):
@@ -338,12 +312,12 @@ class CampaignVerifyNode(unittest.TestCase):
         res = self.run_node(node="gb200")
         self.assertIn("== STOP: GB200 peak change not pulled yet", res.stdout)
         self.assertNotIn("prep ", self.calls)
-        self.assert_kept(res, "== KEEP debug RPM: verify=x tester=x (rerun needs it)")
+        self.assert_kept(res, "== KEEP debug RPM: verify=x tester=x mode2=0 (rerun needs it)")
 
     def test_gb200_failed_tester_keeps_the_rpm(self):
         res = self.run_node(node="gb200", TESTER_RC="3")
         self.assertIn("tester rc=3", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=3 (rerun needs it)")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=3 mode2=0 (rerun needs it)")
 
     def test_stampede3_profile_keeps_its_marker_and_skips_the_df_step_on_turin(self):
         res = self.run_node(node="stampede3", cpu="AMD EPYC 9555 64-Core Processor")
@@ -394,14 +368,46 @@ class CampaignVerifyNode(unittest.TestCase):
         before = self.etc_conf.read_text()
         res = self.run_node(CPU_COUNTER_MODE="full", FULL_RC="1")
         self.assertEqual(self.etc_conf.read_text(), before)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x df=0 full=1")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=x mode2=1")
 
-    def test_full_mode_pass_is_x86_only(self):
+    def test_full_mode_on_aarch64_is_skipped(self):
         res = self.run_node(node="vista", cpu="Neoverse-V2", UNAME_M="aarch64",
                             CPU_COUNTER_MODE="full")
-        self.assertIn("cpu_counter_mode full: x86 only, skipped", res.stdout)
+        self.assertIn("cpu_counter_mode full: the aarch64 second pass is reduced, skipped",
+                      res.stdout)
         self.assertEqual(self.calls.count("verify "), 1)
         self.assert_erased(res)
+
+    def test_aarch64_second_pass_runs_reduced_and_restores_the_conf(self):
+        # The packaged aarch64 conf is full, so the Grace second pass is reduced.
+        before = self.etc_conf.read_text()
+        for mode in ("reduced", "other"):
+            if (self.tmp / "calls").exists():
+                (self.tmp / "calls").unlink()
+            res = self.run_node(node="vista", cpu="Neoverse-V2", UNAME_M="aarch64",
+                                CPU_COUNTER_MODE=mode)
+            verifies = [ln for ln in self.calls.splitlines() if ln.startswith("verify ")]
+            self.assertIn("skip=1 rd=cpu_counter_mode_reduced mode=1", verifies[-1], mode)
+            self.assertIn("== 2b. cpu_counter_mode reduced verify rc=0", res.stdout)
+            self.assertEqual(self.etc_conf.read_text(), before)
+            self.assert_erased(res)
+        res = self.run_node(CPU_COUNTER_MODE="other")
+        self.assertIn("== 2b. cpu_counter_mode full verify rc=0", res.stdout)
+
+    def test_gb200_runs_the_mode_pair_with_its_checks_off(self):
+        before = self.etc_conf.read_text()
+        res = self.run_node(node="gb200", UNAME_M="aarch64", CPU_COUNTER_MODE="reduced")
+        verifies = [ln for ln in self.calls.splitlines() if ln.startswith("verify ")]
+        self.assertEqual(len(verifies), 2, self.calls)
+        self.assertIn("checks=0000 skip=1 rd=cpu_counter_mode_reduced mode=1", verifies[1])
+        self.assertLess(self.calls.index("tester --no-dcgm-validation -t 1004"),
+                        self.calls.index("skip=1"))
+        self.assertEqual(self.etc_conf.read_text(), before)
+        self.assert_erased(res)
+        (self.tmp / "calls").unlink()
+        res = self.run_node(node="gb200", UNAME_M="aarch64", CPU_COUNTER_MODE="reduced",
+                            FULL_RC="2")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=0 mode2=2 (rerun needs it)")
 
     def test_auto_mode_resolving_to_reduced_is_confirmed(self):
         res = self.run_node()
@@ -436,7 +442,7 @@ class CampaignVerifyNode(unittest.TestCase):
         res = self.run_node()
         self.assertIn("== auto mode: full auto (mux 16 ms", res.stdout)
         self.assertIn("STOP auto did not pick reduced", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=0 df=0 full=0 auto=1")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 gpu=0 mode2=0 auto=1")
 
     def test_auto_mode_without_a_banner_keeps_the_rpm(self):
         (self.tmp / "shm" / "schema").write_text("!nvidia_gpu sm_active,E\n")
@@ -486,6 +492,89 @@ class CampaignVerifyNode(unittest.TestCase):
         res = self.run_node(HPCS_ERASE_DEADLINE="1")
         self.assertIn("STOP: allocation too short for the overhead run", res.stdout)
         self.assert_kept(res, "== KEEP debug RPM: verify=0")
+
+    def test_passed_erase_deadline_names_the_step_the_visit_runs_next(self):
+        # A verification-only visit installs the release RPM after the erase, not the overhead
+        # run; the joint visit passes that step's name.
+        res = self.run_node(HPCS_ERASE_DEADLINE="1", HPCS_NEXT_STEP="release install")
+        self.assertIn("STOP: allocation too short for the release install", res.stdout)
+        self.assertNotIn("overhead run", res.stdout)
+        self.assert_kept(res, "== KEEP debug RPM: verify=0")
+
+    def cc(self, name):
+        path = self.tmp / "tmp" / "hps-cc-c317-001" / name
+        return path.read_text() if path.exists() else None
+
+    def test_verify_only_runs_the_spool_step_against_the_debug_daemon_before_the_erase(self):
+        # The spool code is the same in the debug and the release build, so the verification-only
+        # visit checks it on the installed debug daemon instead of a release window.
+        res = self.run_node(HPCS_VERIFY_ONLY="1")
+        self.assert_erased(res)
+        self.assertIn("spool conf={}\n".format(self.etc_conf), self.calls)
+        self.assertLess(self.calls.index("spool conf="), self.calls.index("rpm -e hpcperfstatsd"))
+        self.assertIn("== spool drain rc=0 PASS spool_drain: segments=2", res.stdout)
+        self.assertIn("PASS spool_drain: segments=2", self.cc("spool_drain.txt"))
+        self.assertEqual(self.cc("spool_drain.rc"), "0\n")
+        self.assertEqual(self.cc("correctness.rc"), "0\n")
+
+    def test_verify_only_failed_spool_step_is_recorded_and_the_rpm_is_still_erased(self):
+        # The spool step is judged by the visit verdict; the release RPM replaces the debug one
+        # either way.
+        res = self.run_node(HPCS_VERIFY_ONLY="1", SPOOL_RC="1",
+                            SPOOL_VERDICT="FAIL spool_drain: no spool segment")
+        self.assert_erased(res)
+        self.assertIn("== spool drain rc=1 FAIL spool_drain: no spool segment", res.stdout)
+        self.assertEqual(self.cc("spool_drain.rc"), "1\n")
+        self.assertEqual(self.cc("correctness.rc"), "0\n")
+
+    def test_verify_only_spool_check_0_skips_the_spool_step(self):
+        res = self.run_node(HPCS_VERIFY_ONLY="1", SPOOL_CHECK="0")
+        self.assert_erased(res)
+        self.assertNotIn("spool conf=", self.calls)
+        self.assertIn("== spool drain skipped (SPOOL_CHECK=0)", res.stdout)
+        self.assertEqual(self.cc("spool_drain.rc"), "skipped\n")
+
+    def test_verify_only_failed_verify_runs_no_spool_step_and_records_the_failure(self):
+        stale = self.tmp / "tmp" / "hps-cc-c317-001"
+        stale.mkdir(parents=True)
+        (stale / "spool_drain.rc").write_text("0\n")
+        (stale / "passes").write_text("pass 1 99 min, pass 2 99 min\n")
+        res = self.run_node(HPCS_VERIFY_ONLY="1", VERIFY_RC="1")
+        self.assert_kept(res, "== KEEP debug RPM: verify=1")
+        self.assertNotIn("spool conf=", self.calls)
+        self.assertEqual(self.cc("correctness.rc"), "1\n")
+        # A spool verdict of an earlier visit must not be packed as this visit's.
+        self.assertIsNone(self.cc("spool_drain.rc"))
+
+    def test_verify_only_erase_deadline_is_checked_after_the_spool_step(self):
+        # The deadline guards the erase moment: the spool step runs before it.
+        res = self.run_node(HPCS_VERIFY_ONLY="1", HPCS_ERASE_DEADLINE="1",
+                            HPCS_NEXT_STEP="release install")
+        self.assertIn("spool conf=", self.calls)
+        self.assertIn("STOP: allocation too short for the release install", res.stdout)
+        self.assert_kept(res, "== KEEP debug RPM: verify=0")
+
+    def test_each_correctness_pass_prints_its_elapsed_minutes(self):
+        res = self.run_node(CPU_COUNTER_MODE="other")
+        self.assert_erased(res)
+        self.assertRegex(res.stdout, r"\n== pass 1 elapsed \d+ min\n")
+        self.assertRegex(res.stdout, r"\n== pass 2 \(cpu_counter_mode full\) elapsed \d+ min\n")
+
+    def test_verify_only_records_the_pass_minutes_for_the_verdict(self):
+        self.run_node(HPCS_VERIFY_ONLY="1", CPU_COUNTER_MODE="other")
+        self.assertEqual(self.cc("passes"), "pass 1 0 min, pass 2 0 min\n")
+
+    def test_verify_only_failed_first_pass_records_only_that_pass(self):
+        self.run_node(HPCS_VERIFY_ONLY="1", CPU_COUNTER_MODE="other", VERIFY_RC="1")
+        self.assertEqual(self.cc("passes"), "pass 1 0 min\n")
+
+    def test_full_visit_runs_no_spool_step_and_writes_no_visit_files(self):
+        res = self.run_node()
+        self.assert_erased(res)
+        self.assertNotIn("spool", self.calls + res.stdout)
+        self.assertIsNone(self.cc("correctness.rc"))
+        self.assertIsNone(self.cc("spool_drain.rc"))
+        self.assertIsNone(self.cc("passes"))
 
     def test_script_is_executable_and_parses(self):
         self.assertTrue(os.access(str(SCRIPT), os.X_OK))

@@ -33,7 +33,14 @@
 #             (default 1; 0 = SKIP): the standalone counter checks wired from the inventory
 #             in docs/how-to/run-correctness-campaign.md (NOT_RUN where the arch does
 #             not apply),
-#             EXTRA_CHECK_TIMEOUT (default 1800 per check),
+#           ROTATION_PLAN_CHECK / JOURNAL_CHECK / OPA_PMA_CHECK / MUX_TIMER_CHECK /
+#             DRAM_ORACLE_CHECK / PMU_CONTENTION_CHECK (default 1; 0 = SKIP): the node checks
+#             of the same inventory (self-rotation plan, journal, CN5000 STL PMA, kernel mux
+#             timer, AMD DRAM oracle, contention verdict; HPCS_CLASS names the campaign class
+#             when the host is in no correctness_classes.tsv row),
+#             EXTRA_CHECK_TIMEOUT (default 1800 per check; FP_SLICES_TIMEOUT 3600,
+#             DRAM_ORACLE_TIMEOUT 3600 and PMU_CONTENTION_TIMEOUT 2700 for the checks whose
+#             windows grow with the rotation G or the contention hold),
 #           GOLDEN_DIR=/path|auto or GOLDEN_CHECK=1 (opt-in golden diff),
 #           HPCPERFSTATS_CONF=/path/to/hpcperfstats.conf, REPORT_DIR (default
 #             <workspace>/test_runs/monitor).
@@ -57,6 +64,8 @@ env_flag_on() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MONITOR_DIR="${MONITOR_DIR:-${SCRIPT_DIR}/..}"
+# shellcheck source=lib/node_check_common.sh
+. "${SCRIPT_DIR}/lib/node_check_common.sh"
 
 monitor_spec_field() {
   local field="$1"
@@ -330,8 +339,10 @@ run_extra_check() {
 # unattended as root in bounded time (check inventory in
 # docs/how-to/run-correctness-campaign.md).
 run_canary_checks() {
-  local py="$1" results="$2" shm_dir="$3" slow="$4" class grace=0 scf=0 x86=0 idle_pmu=0
+  local py="$1" results="$2" shm_dir="$3" slow="$4" class grace=0 scf=0 x86=0 idle_pmu=0 fp=0
+  local mode
   class="$("${py}" "${SCRIPT_DIR}/lib/counter_accuracy.py" arch --field class)" || class=other
+  mode="$(conf_mode "${HPCPERFSTATS_CONF:-/etc/hpcperfstats/hpcperfstats.conf}")"
   test "${class}" != grace || grace=1
   if test "${grace}" = 1 && ls -d /sys/bus/event_source/devices/nvidia_scf_pmu_* >/dev/null 2>&1; then
     scf=1
@@ -354,9 +365,78 @@ run_canary_checks() {
     "${SCRIPT_DIR}/canary_counter_check.sh" --scf --warm 30 --window 60
   run_extra_check "${results}" pmu_sharing PMU_SHARING_CHECK 1 - -- \
     "${SCRIPT_DIR}/canary_counter_check.sh" --sharing-only --window 60
-  run_extra_check "${results}" fp_slices FP_SLICES_CHECK "${grace}" \
-    "Grace arm_fp_*_spec keys only (arch ${class})" -- \
+  # Three precisions, each a window sized for the slices' G (600 s at G 2 and 30 s) plus warm-up
+  # and settles: about 2100 s. Full pass only: its own perf stat is a holder that a reduced
+  # (or auto) daemon reacts to.
+  test "${grace}" = 1 && test "${mode}" = full && fp=1
+  EXTRA_CHECK_TIMEOUT="${FP_SLICES_TIMEOUT:-3600}" run_extra_check "${results}" fp_slices \
+    FP_SLICES_CHECK "${fp}" \
+    "Grace arm_fp_*_spec keys, cpu_counter_mode full pass only (arch ${class}, mode ${mode})" -- \
     "${SCRIPT_DIR}/canary_counter_check.sh" --precisions "dp sp hp" --warm 30 --window 60
+}
+
+# conf_mode CONF: the requested cpu_counter_mode of CONF (last line; auto without one; the renamed
+# fit reads as reduced).
+conf_mode() {
+  local m
+  m="$(nc_conf_value cpu_counter_mode "$1" auto)"
+  test "${m}" != fit || m=reduced # legacy-fit
+  printf '%s\n' "${m}"
+}
+
+# run_node_checks PY RESULTS SHM_DIR ENABLE_SLOW CAPS: the read-only node checks while no check
+# holds counters (rotation_plan, journal_check, opa_pma), then mux_timer, which stops and starts
+# the unit (the mirrors are awaited again after it).
+run_node_checks() {
+  local py="$1" results="$2" shm_dir="$3" slow="$4" caps="$5" conf work mode holders="" pid
+  local banner=0 journal=0 opa=0 debug=() cls=()
+  conf="${HPCPERFSTATS_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
+  mode="$(conf_mode "${conf}")"
+  work="$(mktemp -d)"
+  grep -q '^[$]cpu_counter_mode ' "${shm_dir}/schema" 2>/dev/null && banner=1
+  grep -q '^!host_opa ' "${shm_dir}/schema" 2>/dev/null && opa=1
+  : >"${work}/journal"
+  if env_flag_on "${ROTATION_PLAN_CHECK:-1}" || env_flag_on "${JOURNAL_CHECK:-1}" ||
+    env_flag_on "${OPA_PMA_CHECK:-1}"; then
+    command -v journalctl >/dev/null 2>&1 && nc_journal_run "${work}/journal" && journal=1
+  fi
+  if env_flag_on "${JOURNAL_CHECK:-1}"; then
+    pid="$(nc_daemon_pid)" || pid=""
+    holders="$(nc_perf_holders ${pid:+"${pid}"})"
+  fi
+  test "$("${py}" -c "import json,sys; print(int(bool(json.load(open(sys.argv[1])).get('configure', {}).get('debug'))))" "${caps}" 2>/dev/null)" != 1 ||
+    debug=(--debug-build)
+  test -z "${HPCS_CLASS:-}" || cls=(--class "${HPCS_CLASS}")
+  run_extra_check "${results}" rotation_plan ROTATION_PLAN_CHECK "${banner}" \
+    "no \$cpu_counter_mode banner in ${shm_dir}/schema" -- "${py}" \
+    "${SCRIPT_DIR}/lib/rotation_plan.py" --schema "${shm_dir}/schema" \
+    --journal "${work}/journal" --mode "${mode}" ${cls[@]+"${cls[@]}"}
+  run_extra_check "${results}" journal_check JOURNAL_CHECK "${journal}" \
+    "no journal for this daemon run (journalctl)" -- "${py}" "${SCRIPT_DIR}/lib/journal_check.py" \
+    --journal "${work}/journal" --conf "${conf}" --mode "${mode}" --holders "${holders}" \
+    ${debug[@]+"${debug[@]}"} ${cls[@]+"${cls[@]}"}
+  run_extra_check "${results}" opa_pma OPA_PMA_CHECK "${opa}" "no host_opa type in the schema" \
+    -- "${py}" "${SCRIPT_DIR}/lib/opa_pma_check.py" --shm "${shm_dir}" --journal "${work}/journal"
+  rm -rf "${work}"
+  run_extra_check "${results}" mux_timer MUX_TIMER_CHECK 1 - -- "${SCRIPT_DIR}/mux_timer_check.sh"
+  wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${slow}"
+}
+
+# run_late_node_checks PY RESULTS SHM_DIR ENABLE_SLOW: the node checks that load the node or
+# restart the daemon: dram_oracle (AMD DRAM PMUs), then pmu_contention (short conf, restored with
+# a restart on every path; the mirrors are awaited again after it).
+run_late_node_checks() {
+  local py="$1" results="$2" shm_dir="$3" slow="$4" amd=0
+  ls -d "${NC_PMU_DEVICES:-/sys/bus/event_source/devices}"/amd_umc_* \
+    "${NC_PMU_DEVICES:-/sys/bus/event_source/devices}"/amd_df >/dev/null 2>&1 && amd=1
+  # Milan DF rotates in 2 groups: a 1500 s window at 30 s keeps rotation within 2% (limit 5%).
+  EXTRA_CHECK_TIMEOUT="${DRAM_ORACLE_TIMEOUT:-3600}" run_extra_check "${results}" dram_oracle \
+    DRAM_ORACLE_CHECK "${amd}" "needs an AMD DRAM PMU (amd_umc_<N> or amd_df)" -- "${py}" \
+    "${SCRIPT_DIR}/lib/dram_oracle.py" --shm "${shm_dir}"
+  # Restart, 4 + 5 + 4 collects, the 60 s hold and the restore restart: about 900 s at 30 s.
+  EXTRA_CHECK_TIMEOUT="${PMU_CONTENTION_TIMEOUT:-2700}" run_extra_check "${results}" \
+    pmu_contention PMU_CONTENTION_CHECK 1 - -- "${SCRIPT_DIR}/pmu_contention_check.sh"
+  wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${slow}"
 }
 
 # write_correctness_summary PY RESULTS REPORT_DIR CAPS VALIDATE_REPORT VALIDATE_RC: the per-node
@@ -598,8 +678,10 @@ PY
   echo 0 >"${VERIFY_WORK}/validate_rc"
   echo "PASS: validate_shm_messages (slug=${slug})"
 
+  run_node_checks "${py}" "${results}" "${shm_dir}" "${enable_slow}" "${caps}"
   run_counter_accuracy "${caps}" "${shm_dir}" "${py}" "${results}" "${report_dir}"
   run_canary_checks "${py}" "${results}" "${shm_dir}" "${enable_slow}"
+  run_late_node_checks "${py}" "${results}" "${shm_dir}" "${enable_slow}"
 
   # Live fault injection (DEBUG RPMs; SKIP line otherwise): restarts the daemon twice, so it
   # runs after every check that reads the running daemon.

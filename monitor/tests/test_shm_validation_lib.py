@@ -3094,6 +3094,143 @@ class X86DirectPerfValidationTests(unittest.TestCase):
             self.assertIsNone(probe_x86_cpu_vendor(str(Path(td) / "missing")))
 
 
+class RotationPlanTests(unittest.TestCase):
+    """rotation_plan (scripts/lib/rotation_plan.py): banner, schema G= and begin verdicts against
+    correctness_rotation.tsv for every campaign class x mode."""
+
+    X86_RED = ("x86_core_perf: cpu_counter_mode=reduced (requested auto, interval 1 ms, default 1 ms), "
+               "8 general slots needed, 8 counters, nmi_watchdog=1: rotated 3\n")
+
+    @staticmethod
+    def schema(banner: str, hw_g: int = 1, extra: str = "") -> str:
+        g = ",G=%d" % hw_g if hw_g > 1 else ""
+        return ("$sentinels 4\n" + banner + "\n!host_cpu_hw instr_retired,E,W=48 "
+                "fp_ops_retired,E,W=64 fp_arith_inst_retired_scalar_double,E,W=48" + g + "\n" + extra)
+
+    def setUp(self) -> None:
+        from lib import rotation_plan as rp
+
+        self.rp = rp
+        self.table = rp.load_table()
+
+    def run_check(self, cls: str, mode: str, schema: str, journal: str) -> tuple[list[str], list[str]]:
+        return self.rp.check(self.table[(cls, mode)], schema, journal)
+
+    def test_table_covers_every_class_and_family_rows_agree(self) -> None:
+        from correctness_matrix import load_classes
+
+        classes, _ = load_classes(str(MONITOR / "scripts" / "lib" / "correctness_classes.tsv"))
+        self.assertEqual(len(classes), 13)
+        for cls in classes:
+            for mode in ("auto", "reduced", "full"):
+                self.assertIn((cls, mode), self.table, (cls, mode))
+        by_family: dict[tuple[str, str], tuple[str, ...]] = {}
+        for (cls, mode), row in self.table.items():
+            sig = tuple(row[k] for k in ("banner", "counters", "core", "uncore"))
+            self.assertEqual(by_family.setdefault((row["family"], mode), sig), sig, (cls, mode))
+
+    def test_intel_reduced_rotated_plan_passes(self) -> None:
+        problems, notes = self.run_check("spr", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 3", 3), self.X86_RED)
+        self.assertEqual(problems, [])
+        self.assertIn("core rotated 3", notes[-1])
+
+    def test_missing_g_where_rotation_is_expected_is_the_kernel_mux_fallback(self) -> None:
+        journal = self.X86_RED.replace(": rotated 3", ": opened")
+        problems, _ = self.run_check("spr", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 1"), journal)
+        self.assertTrue(any("kernel multiplexing fallback" in p for p in problems), problems)
+        self.assertTrue(any("banner rotated 1, want 3" in p for p in problems), problems)
+
+    def test_banner_g_must_equal_the_schema_g(self) -> None:
+        problems, _ = self.run_check("spr", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 2", 3), self.X86_RED)
+        self.assertEqual(problems, ["banner rotated 2, want 3 (core rotated 3)"])
+
+    def test_unexpected_g_on_a_type_without_a_fit_gate_fails(self) -> None:
+        imc = "!intel_x86_uncore_imc_spr dram_cas_reads,E,W=48,G=2 dram_cas_writes,E,W=48\n"
+        problems, _ = self.run_check("spr", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 3", 3, imc), self.X86_RED)
+        self.assertEqual(problems, ["intel_x86_uncore_imc_spr carries G=2 but no rotation is "
+                                    "expected on it"])
+
+    def test_watchdog_off_and_full_mode_follow_the_table(self) -> None:
+        wd0 = self.X86_RED.replace("nmi_watchdog=1: rotated 3", "nmi_watchdog=0: rotated 2")
+        problems, _ = self.run_check("icx", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 2", 2), wd0)
+        self.assertEqual(problems, [])
+        full = wd0.replace("=reduced (requested auto", "=full (requested full").replace(
+            ": rotated 2", ": fits")
+        problems, _ = self.run_check("icx", "full", self.schema(
+            "$cpu_counter_mode full full rotated 1"), full)
+        self.assertEqual(problems, [])
+        problems, _ = self.run_check("icx", "full", self.schema(
+            "$cpu_counter_mode reduced full rotated 1"), full)
+        self.assertEqual(problems, ["banner effective mode reduced (requested full), want full"])
+
+    def test_fewer_counters_take_the_begin_verdict(self) -> None:
+        ht = self.X86_RED.replace("8 counters", "4 counters").replace(": rotated 3", ": rotated 4")
+        problems, notes = self.run_check("skx", "auto", self.schema(
+            "$cpu_counter_mode reduced auto rotated 4", 4), ht)
+        self.assertEqual(problems, [])
+        self.assertIn("4 counters per CPU (class row 8): core verdict from the begin line", notes)
+
+    def test_milan_df_rotates_at_the_default_interval_and_opens_when_raised(self) -> None:
+        core = ("x86_core_perf: cpu_counter_mode=reduced (requested auto, interval 1 ms, default "
+                "1 ms), 4 general slots needed, 6 counters, nmi_watchdog=1: fits\n")
+        df = ("amd_x86_uncore_df_milan: 8 row(s), 16 counter fd(s) open via direct perf; amd_df 8 "
+              "events per CPU, 4 counters, mode auto, amd_df interval 1 ms, default 1 ms: rotated 2\n")
+        rows = "!amd_x86_uncore_df_milan dram_data_beats,E,W=48%s pmu_enabled_time,E,W=64%s\n"
+        banner = "$cpu_counter_mode reduced auto rotated 1"
+        problems, _ = self.run_check("milan-cpu", "auto", self.schema(banner, 1, rows % (",G=2", ",G=2")),
+                                     core + df)
+        self.assertEqual(problems, [])
+        problems, _ = self.run_check("milan-cpu", "auto", self.schema(banner, 1, rows % ("", "")), core + df)
+        self.assertEqual(problems, ["amd_x86_uncore_df_milan schema largest G=none, want 2 (rotated 2)"])
+        raised = df.replace("amd_df interval 1 ms", "amd_df interval 4 ms").replace(": rotated 2", ": opened")
+        problems, _ = self.run_check("milan-cpu", "auto", self.schema(banner, 1, rows % ("", "")),
+                                     core + raised)
+        self.assertEqual(problems, [])
+
+    def test_rotation_without_an_offline_g_needs_a_rotated_begin_line(self) -> None:
+        core = ("x86_core_perf: cpu_counter_mode=full (requested full, interval 1 ms, default 1 ms), "
+                "8 general slots needed, 6 counters, nmi_watchdog=0: %s\n")
+        umc = ("amd_x86_uncore_df_turin: 24 row(s), 48 counter fd(s) open via direct perf; amd_umc_<N> "
+               "2 events per CPU, 4 counters: fits\n!amd_x86_uncore_df_turin dram_read_beats,E,W=48\n")
+        schema = self.schema("$cpu_counter_mode full full rotated 2", 2, umc.split("\n", 1)[1])
+        problems, _ = self.run_check("amd-rtx", "full", schema, core % "rotated 2" + umc)
+        self.assertEqual(problems, [])
+        problems, _ = self.run_check("amd-rtx", "full", schema, core % "opened" + umc)
+        self.assertIn("core begin verdict 'opened': rotation expected (kernel multiplexing fallback)",
+                      problems)
+
+    def test_grace_full_and_reduced(self) -> None:
+        for mode in ("full", "reduced"):
+            line = ("arm_core_perf: cpu_counter_mode=%s (requested %s, interval 4 ms, default 4 ms), "
+                    "9 general events (2 always on, 7 rotated), 6 counters: rotated 2\n" % (mode, mode))
+            problems, _ = self.run_check("gb", mode, self.schema(
+                "$cpu_counter_mode %s %s rotated 2" % (mode, mode), 2), line)
+            self.assertEqual(problems, [], mode)
+
+    def test_resolve_class_by_host_then_family(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            info = Path(td) / "cpuinfo"
+            info.write_text("vendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 17\n", encoding="utf-8")
+            self.assertEqual(self.rp.resolve_class(self.table, "c318-005.ls6", str(info))[0], "genoa")
+            cls, how = self.rp.resolve_class(self.table, "c300-001", str(info))
+            self.assertEqual(cls, "genoa")
+            self.assertIn("family zen4", how)
+            info.write_text("vendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 1\n", encoding="utf-8")
+            self.assertEqual(self.rp.resolve_class(self.table, "c300-001", str(info))[0], "milan/a100")
+
+    def test_cli_not_run_without_a_banner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            schema = Path(td) / "schema"
+            schema.write_text("!host_cpu_hw instr_retired,E\n", encoding="utf-8")
+            self.assertEqual(self.rp.main(["--schema", str(schema), "--journal", str(schema),
+                                           "--mode", "auto", "--class", "spr"]), 2)
+
+
 class FaultInjectSitesTests(unittest.TestCase):
     def _sites(self, lines, types, ci):
         import fault_inject_check as fic

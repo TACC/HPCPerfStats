@@ -314,6 +314,24 @@ class Matrix(unittest.TestCase):
         rc, _ = run(self.c.out, "--classes", "skx,nope")
         self.assertEqual(rc, 2)
 
+    def test_mode_applies_the_class_at_mode_rows_of_the_second_pass(self):
+        # The Grace reduced pass leaves fp_slices NOT_RUN (its perf stat is a holder the
+        # reduced pass reacts to): expected there via gh@reduced, still a deviation in the
+        # default (full) pass.
+        not_run = {"fp_slices": ("NOT_RUN", None, "Grace fp_slices runs in the full pass only")}
+        for cls in ("gh", "gg", "gb"):
+            self.c.write_class(cls, not_run)
+        rc, doc = run_json(self.c.out, "--classes", "gh,gg,gb", "--mode", "reduced")
+        self.assertEqual((rc, doc["deviations"]), (0, []))
+        rc, doc = run_json(self.c.out, "--classes", "gh,gg,gb")
+        self.assertEqual(rc, 1)
+        self.assertEqual({d["check"] for d in doc["deviations"]}, {"fp_slices"})
+        expected = cm.load_expected(cm.EXPECTED_TSV, self.c.classes, mode="reduced")
+        self.assertEqual(expected["gh"]["fp_slices"][0], "N")
+        self.assertEqual(expected["skx"]["fp_slices"][0], "N")
+        rc, _ = run(self.c.out, "--mode", "fit")  # legacy-fit: the renamed mode is not a pass
+        self.assertEqual(rc, 2)
+
     def test_class_map_rejects_unknown_class(self):
         self.c.write_all()
         rc, _ = run(self.c.out, "--class-map", "c1=nope")

@@ -6,12 +6,94 @@ TEST_ROOT="${MONITOR_ROOT}/tests"
 BOOTSTRAP="${TEST_ROOT}/scripts/bootstrap_local_rabbitmq.sh"
 VALIDATOR="${TEST_ROOT}/rmq_integration_validate.py"
 
-BUILD_DIR="${1:-${MONITOR_ROOT}/.build-static}"
-DAEMON_BIN="${BUILD_DIR}/src/hpcperfstatsd"
 REPO_ROOT="$(cd "${MONITOR_ROOT}/../.." && pwd)"
 VENV_PY="${REPO_ROOT}/.venv/bin/python"
 VENV_PIP="${REPO_ROOT}/.venv/bin/pip"
 REQ_FILE="${TEST_ROOT}/requirements-rabbitmq-integration.txt"
+
+# check_send_order BODIES_JSON DRAIN_START MIN_BACKLOG: the outage case's verdict over the
+# message bodies in the order the queue delivered them. Every sample block header
+# (<timestamp> <jobid> <host>) carries a timestamp that does not decrease, at least MIN_BACKLOG
+# samples are older than DRAIN_START (the backlog the spool held), and a `$` sits after the last
+# backlog sample and before the first sample of the daemon started at DRAIN_START (its startup
+# schema goes out after the backlog).
+check_send_order() {
+  "${VENV_PY}" - "$@" <<'PY'
+import json
+import sys
+
+bodies = json.load(open(sys.argv[1], encoding="utf-8"))
+drain_start = float(sys.argv[2])
+min_backlog = int(sys.argv[3])
+events = []
+for body in bodies:
+    if body.startswith("$"):
+        events.append(None)
+        continue
+    for line in body.splitlines():
+        fields = line.split()
+        try:
+            ts = float(fields[0]) if len(fields) >= 3 else None
+        except ValueError:
+            ts = None
+        if ts is not None:
+            events.append(ts)
+samples = [e for e in events if e is not None]
+for prev, cur in zip(samples, samples[1:]):
+    if cur < prev:
+        sys.exit(f"send order: sample {cur} delivered after {prev}")
+backlog = [i for i, e in enumerate(events) if e is not None and e < drain_start]
+if len(backlog) < min_backlog:
+    sys.exit(f"send order: {len(backlog)} backlog sample(s), need >= {min_backlog}")
+first_new = next((i for i, e in enumerate(events) if e is not None and e >= drain_start),
+                 len(events))
+if None not in events[backlog[-1] + 1:first_new]:
+    sys.exit("send order: no startup $ between the backlog and the new daemon's samples")
+print(f"send order ok: {len(backlog)} backlog sample(s), then $, then "
+      f"{len(samples) - len(backlog)} new sample(s)")
+PY
+}
+
+# --order-selftest: the outage verdict on synthetic deliveries (no broker, no daemon): in order
+# passes; a reversed backlog, or a startup $ ahead of the backlog, fails. make check runs it, on
+# cluster nodes too, so without the workspace venv it uses python3 (3.6+), and skips (77)
+# without one.
+if [[ "${1:-}" == "--order-selftest" ]]; then
+  if [[ ! -x "${VENV_PY}" ]]; then
+    VENV_PY="$(command -v python3)" || {
+      echo "SKIP: order self-test needs python3"
+      exit 77
+    }
+  fi
+  st="$(mktemp -d)"
+  trap 'rm -rf "${st}"' EXIT
+  "${VENV_PY}" - "${st}" <<'PY'
+import json
+import sys
+
+d = sys.argv[1]
+schema = "$hpcperfstats 3.1\nhostname h\n!host_mem used\n"
+back = ["100.0 - h\nhost_mem - 1\n", "101.0 - h\nhost_mem - 1\n102.0 - h\nhost_mem - 1\n"]
+new = ["200.0 - h\nhost_mem - 1\n"]
+cases = {"ok": [schema] + back + [schema] + new,
+         "reversed": [schema] + back[::-1] + [schema] + new,
+         "dollar_first": [schema, schema] + back + new}
+for name, bodies in cases.items():
+    json.dump(bodies, open(f"{d}/{name}.json", "w", encoding="utf-8"))
+PY
+  check_send_order "${st}/ok.json" 150 3
+  for bad in reversed dollar_first; do
+    if check_send_order "${st}/${bad}.json" 150 3 2>/dev/null; then
+      echo "error: order self-test: ${bad} delivery passed" >&2
+      exit 1
+    fi
+  done
+  echo "order self-test passed"
+  exit 0
+fi
+
+BUILD_DIR="${1:-${MONITOR_ROOT}/.build-static}"
+DAEMON_BIN="${BUILD_DIR}/src/hpcperfstatsd"
 
 if [[ ! -x "${DAEMON_BIN}" ]]; then
   echo "error: daemon binary not found: ${DAEMON_BIN}" >&2
@@ -228,6 +310,86 @@ timeout "${VALIDATOR_TIMEOUT_SECONDS:-120}" \
   --min-messages "${MIN_MESSAGES}" \
   --timeout-seconds "${VALIDATE_TIMEOUT_SECONDS:-20}" \
   --out-json "${RMQ_MESSAGES_JSON}"
+
+# stop_monitor: SIGTERM the daemon (it spools its RAM ring at shutdown), SIGKILL after 15 s.
+stop_monitor() {
+  kill "${MON_PID}" 2>/dev/null || true
+  if ! timeout 15 bash -c "while kill -0 ${MON_PID} 2>/dev/null; do sleep 0.2; done"; then
+    kill -9 "${MON_PID}" 2>/dev/null || true
+  fi
+  wait "${MON_PID}" 2>/dev/null || true
+  MON_PID=""
+}
+
+# fetch_bodies QUEUE OUT_JSON: every message left on QUEUE, decoded, in delivery order.
+fetch_bodies() {
+  "${VENV_PY}" - "$RMQ_PORT" "$1" "$RMQ_USER" "$RMQ_PASSWORD" "$RMQ_VHOST" "$2" <<'PY'
+import json
+import sys
+
+import pika
+
+port, queue, user, password, vhost, out = sys.argv[1:7]
+params = pika.ConnectionParameters(host="127.0.0.1", port=int(port), virtual_host=vhost,
+                                   credentials=pika.PlainCredentials(user, password),
+                                   connection_attempts=2, retry_delay=0.5, socket_timeout=3)
+conn = pika.BlockingConnection(params)
+ch = conn.channel()
+bodies = []
+while True:
+    method, _, body = ch.basic_get(queue=queue, auto_ack=True)
+    if method is None:
+        break
+    bodies.append(body.decode("utf-8"))
+conn.close()
+json.dump(bodies, open(out, "w", encoding="utf-8"))
+print(f"fetched {len(bodies)} message(s) from {queue}")
+PY
+}
+
+# Outage case (spool-first): a daemon whose broker port is closed runs past its RAM window, so
+# samples spill to spool-*.sfs, and is stopped; a daemon on the live broker with the same dump
+# dir must then deliver the backlog oldest first and its startup $ after it.
+echo "Outage case: broker port closed, then restored"
+OUT_QUEUE="${QUEUE_NAME}-outage"
+OUT_DUMP="${TMP_BASE}/dump-outage"
+CLOSED_PORT="$(find_free_port)"
+mkdir -p "${OUT_DUMP}"
+sed -e "s/^port .*/port ${CLOSED_PORT}/" -e "s/^queue .*/queue ${OUT_QUEUE}/" "${CONF_FILE}" \
+  >"${TMP_BASE}/outage.conf"
+sed -e "s/^queue .*/queue ${OUT_QUEUE}/" "${CONF_FILE}" >"${TMP_BASE}/drain.conf"
+OUTAGE_SECONDS="${OUTAGE_SECONDS:-12}"
+"${DAEMON_BIN}" -c "${TMP_BASE}/outage.conf" -t "${OUT_DUMP}" >"${MONITOR_LOG}" 2>&1 &
+MON_PID="$!"
+sleep "${OUTAGE_SECONDS}"
+if ! compgen -G "${OUT_DUMP}/spool-*.sfs" >/dev/null; then
+  echo "error: no spool segment after ${OUTAGE_SECONDS}s with the broker port closed" >&2
+  sed -n '1,120p' "${MONITOR_LOG}" >&2 || true
+  exit 1
+fi
+stop_monitor
+ls "${OUT_DUMP}"
+
+DRAIN_START="$(date +%s.%N)"
+"${DAEMON_BIN}" -c "${TMP_BASE}/drain.conf" -t "${OUT_DUMP}" >"${MONITOR_LOG}" 2>&1 &
+MON_PID="$!"
+elapsed=0
+while compgen -G "${OUT_DUMP}/spool-*.sfs" >/dev/null; do
+  if (( elapsed >= QUEUE_WAIT_TIMEOUT_SECONDS )); then
+    echo "error: spool not drained after ${elapsed}s: $(ls "${OUT_DUMP}")" >&2
+    sed -n '1,120p' "${MONITOR_LOG}" >&2 || true
+    exit 1
+  fi
+  sleep 1
+  elapsed=$((elapsed + 1))
+done
+# A few samples of the new daemon follow its startup $.
+sleep "${DRAIN_EXTRA_SECONDS:-4}"
+stop_monitor
+fetch_bodies "${OUT_QUEUE}" "${TMP_BASE}/outage.json"
+# The conf's 1 s sample and send intervals give a RAM window of 6 samples; 7 backlog samples
+# mean the outage daemon spilled past it.
+check_send_order "${TMP_BASE}/outage.json" "${DRAIN_START}" 7
 
 TEST_OK=1
 echo "RabbitMQ integration test passed"
