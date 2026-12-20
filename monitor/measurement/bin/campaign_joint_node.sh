@@ -1,21 +1,39 @@
 #!/usr/bin/env bash
 # One joint-campaign visit: correctness (DEBUG RPM), then the overhead run (release RPM).
 #
-#   measurement/bin/campaign_joint_node.sh stampede3|ls6|vista|horizon     (root, any cwd)
+#   measurement/bin/campaign_joint_node.sh [--verify-only] stampede3|ls6|vista|horizon  (root)
 #
-# Runs scripts/campaign_verify_node.sh for the cluster (horizon -> gb200; on x86_64 with
-# CPU_COUNTER_MODE=full for the second, full-mode verify pass). Only when that run erased the
-# debug RPM does it exec measurement/bin/campaign_node_run.sh, which builds the release RPM and
-# launches the detached overhead run. The allocation must cover correctness, the overhead run and
-# the post-run, so the gate (21 h x86_64, 23 h aarch64) is five (x86_64, two verify passes) or
-# four hours above campaign_node_run.sh's MIN_HOURS, and the verify erases the debug RPM only
-# while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE). The
+# --verify-only replaces the overhead run with the release install: the verify runs with
+# HPCS_VERIFY_ONLY=1 (spool drain step on the debug daemon before its erase deadline check), then
+# campaign_node_run.sh --verify-only installs the release RPM and packs the visit. Its gate is 4.5 h
+# on both arches: 3.5 h for correctness (worst two-pass estimate 170 min: v31fit pass times plus the
+# node-check windows those visits did not run) and the spool step (26 min bound at the packaged
+# conf), above that mode's MIN_HOURS (1); its erase deadline leaves MIN_HOURS with no slack. The
+# node runner is exec'd, so its exit and its last line (== verify-only visit: <verdict>) end the
+# visit. A kept debug RPM (correctness failed or the erase deadline passed) still packs the visit
+# through campaign_post_node.sh --verify-only (HPCS_VERIFY_FAIL names why), then ends with
+# == verify-only visit: FAIL (...) and exit 1.
+#
+# Both visits record the node's unit state and site conf before the verify installs the debug RPM
+# (pre_visit_record, measurement/lib/pre_visit.sh); the node gets them back after its last step:
+# the verify-only node runner after the release install, the full visit's campaign_post_node.sh
+# after the post-run.
+#
+# Runs scripts/campaign_verify_node.sh for the cluster (horizon -> gb200) with CPU_COUNTER_MODE
+# set to the arch's other mode for the second verify pass (full on x86_64, reduced on aarch64).
+# Only when that run erased the debug RPM does it exec measurement/bin/campaign_node_run.sh,
+# which builds the release RPM and launches the detached overhead run. The allocation must cover
+# correctness, the overhead run and the post-run, so the gate (22 h x86_64, 25 h aarch64) is five
+# hours (two verify passes, with the long counter-accuracy windows) above campaign_node_run.sh's
+# MIN_HOURS, which already holds the post-run reserve (RESERVE_S there); the verify erases the debug RPM
+# only while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE; HPCS_NEXT_STEP names the
+# overhead run or the release install in its "allocation too short" line). The
 # first launch relaunches itself under setsid nohup with its output in <log>/joint.log and prints
 # the tail -f line, so a dropped session cannot kill the visit. The child holds
 # ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh takes) from after --check through
 # the verify; the node runner takes it again. Before anything is built it runs
 # campaign_node_run.sh --check (last line CHECK OK) and stops otherwise. HPCS_RELEASE (default
-# 2.v31fit) sets the Release of both RPMs. With HPCS_COMMIT set, the child first checks it out
+# 5.v315) sets the Release of both RPMs. With HPCS_COMMIT set, the child first checks it out
 # (packaged conf and spec reset, fetch, detached checkout) and re-execs the pinned script, stopping
 # with STOP: cannot check out HPCS_COMMIT when HEAD cannot match; the verify pins again.
 # Everything runs inside main, called on the script's last line, which bash has read before a
@@ -84,43 +102,55 @@ pin_checkout() {
 }
 
 main() {
-  local cluster="${1:-}" prof need full
+  local cluster prof need run other visit=full step="overhead run" vo=""
+  local what="the overhead run and the post-run"
+  local -a flag=()
+  if test "${1:-}" = --verify-only; then
+    flag=(--verify-only) visit=verify step="release install" vo=1
+    what="the spool step, the release install and the pack"
+    shift
+  fi
+  cluster="${1:-}"
   case "${cluster}" in
     stampede3 | ls6 | vista) prof="${cluster}" ;;
     horizon) prof=gb200 ;;
     *)
-      echo "usage: $0 stampede3|ls6|vista|horizon" >&2
+      echo "usage: $0 [--verify-only] stampede3|ls6|vista|horizon" >&2
       return 2
       ;;
   esac
-  local mon n log left secs crc
+  local mon n log left secs crc why
   mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   n="$(hostname -s)"
   log="${HPCS_LOG_DIR:-${mon}/../test_runs/joint/${n}}"
   mkdir -p "${log}" "${HOME}/hps_campaign"
   if test -z "${HPCS_JOINT_CHILD:-}"; then
-    HPCS_JOINT_CHILD=1 setsid nohup bash "${mon}/measurement/bin/${0##*/}" "${cluster}" \
-      </dev/null >"${log}/joint.log" 2>&1 &
+    HPCS_JOINT_CHILD=1 setsid nohup bash "${mon}/measurement/bin/${0##*/}" "${flag[@]}" \
+      "${cluster}" </dev/null >"${log}/joint.log" 2>&1 &
     echo "== detached; follow with: tail -f ${log}/joint.log"
     return 0
   fi
-  test -z "${HPCS_COMMIT:-}" || pin_checkout "${mon}" "${cluster}" || return 1
-  # need: the gate in hours; run: campaign_node_run.sh's MIN_HOURS for this arch.
+  test -z "${HPCS_COMMIT:-}" || pin_checkout "${mon}" "${flag[@]}" "${cluster}" || return 1
+  # run: MIN_HOURS of campaign_node_run.sh for this arch and visit; corr: minutes of correctness
+  # above it; slack: seconds the erase deadline leaves above run; need: the gate in minutes.
+  local corr=300 slack=1800
   case "$(uname -m)" in
-    x86_64) need=21 run=16 full=full ;;
-    *) need=23 run=19 full="" ;;
+    x86_64) run=17 other=full ;;
+    *) run=20 other=reduced ;;
   esac
+  test "${visit}" = full || { run=1 slack=0 corr=210; }
+  need=$((run * 60 + corr))
   left="${HPCS_ALLOC_LEFT:-$(squeue -h -w "${n}" -o %L | head -n 1)}"
   test -n "${left}" || {
     left="$(scontrol_left)"
     test -z "${left}" || export HPCS_ALLOC_LEFT="${left}"
   }
   secs="$(alloc_seconds "${left}")"
-  echo "== joint ${n} cluster=${cluster} profile=${prof} full=${full:-no}" \
+  echo "== joint ${n} cluster=${cluster} profile=${prof} other=${other} visit=${visit}" \
     "left=${left:-unknown} $(date -u +%FT%TZ)"
-  test "${secs}" -ge $((need * 3600)) || {
-    echo "STOP: need >= ${need} h left for correctness, the overhead run and the post-run" \
-      "(set HPCS_ALLOC_LEFT when Slurm cannot tell)"
+  test "${secs}" -ge $((need * 60)) || {
+    echo "STOP: need >= $(awk -v m="${need}" 'BEGIN {print m / 60}') h left for correctness," \
+      "${what} (set HPCS_ALLOC_LEFT when Slurm cannot tell)"
     return 1
   }
   unbound_cs_pmus || return 1
@@ -130,8 +160,8 @@ main() {
   }
 
   # The node runner's own gates first, before its lock is taken here: --check takes it too.
-  export HPCS_CAMPAIGN=v31fit HPCS_RELEASE="${HPCS_RELEASE:-2.v31fit}"
-  "${mon}/measurement/bin/campaign_node_run.sh" --check "${cluster}" </dev/null \
+  export HPCS_CAMPAIGN=v315 HPCS_RELEASE="${HPCS_RELEASE:-5.v315}"
+  "${mon}/measurement/bin/campaign_node_run.sh" --check "${flag[@]}" "${cluster}" </dev/null \
     >"${log}/check.log" 2>&1
   crc=$?
   grep -E '^(STOP|CHECK OK)' "${log}/check.log" | cut -c1-120
@@ -146,22 +176,32 @@ main() {
     return 1
   }
 
-  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - 1800)) \
-    CPU_COUNTER_MODE="${full}" "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- \
-    </dev/null >"${log}/correctness.log" 2>&1
+  # shellcheck source=../lib/pre_visit.sh
+  . "${mon}/measurement/lib/pre_visit.sh"
+  pre_visit_record "${HOME}/hps_campaign" "${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
+  HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - slack)) HPCS_NEXT_STEP="${step}" \
+    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" \
+    "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- </dev/null \
+    >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"
   grep -E '^(== |json=|PASS|FAIL|NOT_RUN|STOP)' "${log}/correctness.log" | cut -c1-120
   if ! grep -q '^== erasing debug RPM' "${log}/correctness.log" \
     || rpm -q hpcperfstatsd >/dev/null 2>&1; then
-    echo "STOP: the debug RPM was not erased; overhead run not launched"
+    echo "STOP: the debug RPM was not erased; ${step} not started"
+    test -n "${vo}" || return 1
+    why="correctness failed"
+    grep -q '^STOP: allocation too short' "${log}/correctness.log" && why="erase deadline passed"
+    HPCS_VERIFY_FAIL="${why}, debug RPM kept" "${mon}/measurement/bin/campaign_post_node.sh" \
+      --verify-only </dev/null 9>&-
+    echo "== verify-only visit: FAIL (debug RPM kept, release install not run)"
     return 1
   fi
 
-  # The overhead gate reads the allocation again; a value given by hand is now stale.
+  # The node runner's gate reads the allocation again; a value given by hand is now stale.
   test -n "${HPCS_ALLOC_LEFT:-}" && export HPCS_ALLOC_LEFT=$((secs - SECONDS))
-  echo "== overhead run $(date -u +%FT%TZ)"
+  echo "== ${step} $(date -u +%FT%TZ)"
   exec 9>&-
-  exec "${mon}/measurement/bin/campaign_node_run.sh" "${cluster}"
+  exec "${mon}/measurement/bin/campaign_node_run.sh" "${flag[@]}" "${cluster}"
 }
 
 main "$@"; exit $?

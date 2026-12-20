@@ -11,7 +11,9 @@ import fcntl
 import os
 import shutil
 import stat
+import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -34,15 +36,20 @@ STUBS = {
     "rpmspec": ('[ -z "${NOSPEC:-}" ] || exit 1; rel=3; prev=; for a; do '
                 '[ "$prev" = --define ] && case "$a" in "hpc_release "*) rel=${a#hpc_release };; '
                 'esac; prev=$a; done; echo "3.1-$rel.el8"'),
-    "rpm": ('case "$1" in --eval) echo .el8;; -qp) echo 3.1-1.el8;; *) '
+    "rpm": ('case "$1" in --eval) echo .el8;; -qp) echo 3.1-1.el8;; '
+            '-Uvh) echo "rpm $*" >>"$HOME/calls"; exit "${UVH_RC:-0}";; *) '
             '[ -n "${INSTV:-}" ] && echo "$INSTV" && exit 0; '
             'echo "package hpcperfstatsd is not installed"; exit 1;; esac'),
-    "systemctl": 'echo "${XPUM:-inactive}"',
+    "systemctl": ('echo "systemctl $*" >>"$HOME/calls"; case "$*" in '
+                  '"is-active xpum") echo "${XPUM:-inactive}";; '
+                  '"is-active -q hpcperfstats") [ -n "${UNIT_ACTIVE:-}" ]; exit;; '
+                  '"is-enabled -q hpcperfstats") [ -n "${UNIT_ENABLED:-}" ]; exit;; esac; true'),
+    "journalctl": 'echo "journalctl $*" >>"$HOME/calls"',
     "lspci": "true",
     "uname": 'echo "${ARCH:-x86_64}"',
     "setsid": '"$@"',
     "timeout": 'shift 2; "$@"',
-    "sleep": "true",
+    "sleep": '[ "$1" = 1 ] && echo "sleep 1" >>"$HOME/calls"; true',
     "gcc": "true", "autoreconf": "true", "cmake": "true",
 }
 PREPARE = """#!/bin/bash
@@ -65,6 +72,8 @@ def node(tmp_path: Path) -> Path:
     mon = tmp_path / "w" / "monitor"
     (mon / "measurement" / "bin").mkdir(parents=True)
     shutil.copy(SCRIPT, mon / "measurement" / "bin" / SCRIPT.name)
+    (mon / "measurement" / "lib").mkdir()
+    shutil.copy(SCRIPT.parents[1] / "lib" / "pre_visit.sh", mon / "measurement" / "lib")
     _exe(mon / "measurement" / "bin" / "run_overhead_profile.sh",
          '#!/bin/bash\necho "harness $* py=$HPCPERFSTATS_PYTHON"\n')
     (mon / "scripts" / "fleet").mkdir(parents=True)
@@ -73,6 +82,11 @@ def node(tmp_path: Path) -> Path:
          '#!/bin/bash\n[ -z "${BF:-}" ] || { echo "configure: error: C compiler cannot '
          'create executables"; exit 77; }\n')
     _exe(mon / "scripts" / "prepare_rpmbuild_ls6.sh", PREPARE)
+    _exe(mon / "measurement" / "bin" / "campaign_post_node.sh",
+         '#!/bin/bash\necho "post $* camp=$HPCS_CAMPAIGN unit=$HPCS_UNIT_STATE" >>"$HOME/calls"\n'
+         'cp "$HPCS_ETC_CONF" "$HOME/conf_during_post" 2>/dev/null\necho "post ran"\n'
+         '[ -z "${POST_VERDICT:-}" ] || echo "== verify-only verdict: $POST_VERDICT"\n'
+         'exit "${POST_RC:-0}"\n')
     (mon / "site").mkdir()
     (mon / "site" / "hpcperfstats.site.conf").write_text(
         "server localhost\nqueue default\nuser guest\npassword guest\n")
@@ -89,7 +103,7 @@ def node(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(node: Path, cluster: str = "ls6", *, check: bool = False,
+def _run(node: Path, cluster: str = "ls6", *, check: bool = False, verify: bool = False,
          **env: str) -> subprocess.CompletedProcess:
     full = {"PATH": f"{node / 'stubs'}:/usr/bin:/bin", "HOME": str(node / "home"),
             "HPCS_ETC_CONF": str(node / "etc" / "hpcperfstats.conf"),
@@ -97,12 +111,13 @@ def _run(node: Path, cluster: str = "ls6", *, check: bool = False,
             "HPCS_DROPIN_DIR": str(node / "etc" / "dropins"),
             "HPCS_CPUFREQ": str(node / "etc" / "scaling_governor"), **env}
     script = node / "w" / "monitor" / "measurement" / "bin" / SCRIPT.name
-    args = ["bash", str(script), *(["--check"] if check else []), cluster]
+    args = ["bash", str(script), *(["--check"] if check else []),
+            *(["--verify-only"] if verify else []), cluster]
     return subprocess.run(args, capture_output=True, text=True,
                           env=full, timeout=60, check=False)
 
 
-def _log(node: Path, wait: float = 5.0, campaign: str = "v31") -> str:
+def _log(node: Path, wait: float = 5.0, campaign: str = "v315") -> str:
     """The fake harness's log. It runs detached, so a launch may still be writing it."""
     path = node / "w" / "test_runs" / "overhead" / f"{campaign}_c313-031.log"
     deadline = time.monotonic() + wait
@@ -145,10 +160,10 @@ def test_grace_campaign_conf_keeps_the_full_event_set(node: Path) -> None:
 
 @pytest.mark.parametrize("env, reason", [
     ({"CF": "1"}, "make check failed"),
-    ({"INSTV": "3.1-3.el8"}, "sorts >= 3.1-3.el8"),
+    ({"INSTV": "3.1-5.v315.el8"}, "sorts >= 3.1-5.v315.el8"),
     ({"NOSPEC": "1"}, "cannot read Version-Release from hpcperfstats.spec"),
-    ({"SQ": "10:00:00"}, "need >= 16 h left"),
-    ({"SQ": ""}, "need >= 16 h left"),
+    ({"SQ": "10:00:00"}, "need >= 17 h left"),
+    ({"SQ": ""}, "need >= 17 h left"),
     ({"XPUM": "active"}, "xpum.service active"),
     ({"ARCH": "aarch64"}, "not cpu_backend arm"),
 ])
@@ -189,20 +204,53 @@ def test_older_installed_package_is_fine(node: Path) -> None:
     assert _run(node, INSTV="3.0-15").returncode == 0
 
 
-def test_default_build_is_the_spec_release_above_the_previous_fleet(node: Path) -> None:
-    """Without HPCS_RELEASE the gate expects the spec Release, so a node on the previous
-    fleet release passes and the release rpmbuild gets no define."""
-    res = _run(node, INSTV="3.1-2.el8")
+def test_default_build_is_the_campaign_release(node: Path) -> None:
+    """Without HPCS_RELEASE the build is the campaign's 5.v315, like the joint visit, so a node
+    on the fleet's 3.1-5 takes it."""
+    res = _run(node, INSTV="3.1-5.el8")
+    assert res.returncode == 0, res.stdout
+    assert "will build=3.1-5.v315.el8" in res.stdout
+    assert "--define hpc_release 5.v315" in (
+        node / "w" / "monitor" / "rpmbuild.args").read_text()
+
+
+def test_empty_hpcs_release_builds_the_spec_release(node: Path) -> None:
+    res = _run(node, INSTV="3.1-2.el8", HPCS_RELEASE="")
     assert res.returncode == 0, res.stdout
     assert "will build=3.1-3.el8" in res.stdout
     assert "hpc_release" not in (node / "w" / "monitor" / "rpmbuild.args").read_text()
 
 
-def test_hpcs_release_reaches_the_gate_and_the_release_rpmbuild(node: Path) -> None:
-    res = _run(node, INSTV="3.1-2.el8", HPCS_RELEASE="2.v31fit")
+def test_overhead_run_stops_an_hour_before_the_allocation_end(node: Path) -> None:
+    # 47 h left: the post-run (rotation check, spool drain, journal check, pack) gets 60 min.
+    res = _run(node)
     assert res.returncode == 0, res.stdout
-    assert "will build=3.1-2.v31fit.el8" in res.stdout
-    assert "--define hpc_release 2.v31fit" in (
+    assert "stops by %d s" % (47 * 3600 - 3600) in res.stdout
+
+
+@pytest.mark.parametrize("arch,groups", [
+    ("x86_64", ("filesystem", "x86_perf", "ib_mad", "dcgm_gpu")),
+    ("aarch64", ("filesystem", "arm_cpu", "perf_event", "dcgm_gpu", "hwmon_power", "ib_mad"))])
+def test_min_hours_cover_the_largest_plan_and_the_reserve(arch: str, groups: tuple) -> None:
+    """MIN_HOURS less the post-run reserve fits the harness plan of the arch's largest driver
+    group set, so the timeout never cuts a run that passed the gate."""
+    sys.path.insert(0, str(SCRIPT.parents[1]))
+    from lib.schedule import build_schedule
+
+    text = SCRIPT.read_text()
+    min_h = int(re.search(r"^\s*%s\) BACKEND=\w+ MIN_HOURS=(\d+)" % arch, text, re.M).group(1))
+    reserve = int(re.search(r"^RESERVE_S=(\d+)$", text, re.M).group(1))
+    plan = build_schedule(groups, blocks=3, leg_seconds=1800, settle_seconds=60,
+                          fwq_seconds=300, max_hours=20, cadence_sweep=[60],
+                          profile_collectors=True, governors=("performance",), allow_fit=False)
+    assert min_h * 3600 - reserve >= plan["projected_seconds"], (arch, plan["projected_seconds"])
+
+
+def test_hpcs_release_reaches_the_gate_and_the_release_rpmbuild(node: Path) -> None:
+    res = _run(node, INSTV="3.1-5.el8", HPCS_RELEASE="7.custom")
+    assert res.returncode == 0, res.stdout
+    assert "will build=3.1-7.custom.el8" in res.stdout
+    assert "--define hpc_release 7.custom" in (
         node / "w" / "monitor" / "rpmbuild.args").read_text()
 
 
@@ -231,8 +279,8 @@ def test_grace_campaign_conf_keeps_the_full_event_set(node: Path) -> None:
 
 
 @pytest.mark.parametrize("env, reason", [
-    ({"SQ": "10:00:00"}, "need >= 16 h left"),
-    ({"INSTV": "3.1-3.el8"}, "sorts >= 3.1-3.el8"),
+    ({"SQ": "10:00:00"}, "need >= 17 h left"),
+    ({"INSTV": "3.1-5.v315.el8"}, "sorts >= 3.1-5.v315.el8"),
     ({"XPUM": "active"}, "xpum.service active"),
 ])
 def test_check_mode_fails_on_any_gate(node: Path, env: dict, reason: str) -> None:
@@ -256,6 +304,12 @@ def test_sysconfig_leftover_stops_but_comments_pass(node: Path) -> None:
     sc.write_text("# comment\nHPCPERFSTATS_DISABLE_TYPES=host_ib\n")
     res = _run(node)
     assert "has settings" in res.stdout and res.returncode == 1
+
+
+def test_default_campaign_is_v315(node: Path) -> None:
+    res = _run(node)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "launched out=measurement/results/v315_c313-031_" in res.stdout
 
 
 def test_campaign_name_prefixes_the_run_dir_and_log(node: Path) -> None:
@@ -329,3 +383,151 @@ def test_build_children_do_not_keep_the_lock(node: Path) -> None:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)   # raises if a leaked child holds it
     finally:
         subprocess.run(["pkill", "-f", "[/]bin/sleep 31"], check=False)
+
+
+def _calls(node: Path) -> list:
+    path = node / "home" / "calls"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+SITE_CONF = "server stats.ls6.example\nqueue ls6\nuser guest\npassword secret\n"
+
+
+@pytest.mark.parametrize("left, ok", [("0:59:00", False), ("1:00:00", True)])
+def test_verify_only_check_needs_1_hour(node: Path, left: str, ok: bool) -> None:
+    res = _run(node, check=True, verify=True, SQ=left)
+    assert (res.returncode == 0) is ok, res.stdout
+    assert ("CHECK OK" in res.stdout) is ok
+    if not ok:
+        assert "STOP: need >= 1 h left" in res.stdout
+
+
+def test_verify_only_min_hours_cover_the_release_build_install_and_pack() -> None:
+    """Release build (7-14 min on the v31fit nodes; 30 min budgeted), then the RPM install, the
+    conf and unit restore and the pack (10 min budgeted). No release window and no hourly wait."""
+    text = SCRIPT.read_text()
+    min_h = int(re.search(r"\|\| MIN_HOURS=(\d+)$", text, re.M).group(1))
+    assert min_h * 3600 >= 1800 + 600, min_h
+    assert "MONITOR_RELEASE_HOURLY_SEC" not in text and "WINDOW_SLACK_S" not in text
+
+
+def test_verify_only_installs_the_release_rpm_then_packs_without_running_it(node: Path) -> None:
+    res = _run(node, verify=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = _calls(node)
+    order = ["rpm -Uvh --replacepkgs rpmbuild/RPMS/x86_64/hpcperfstatsd-3.1-1.el8.x86_64.rpm",
+             "post --verify-only camp=v315 unit=disable stop (post-erase record, no pre-visit "
+             "record)", "systemctl disable hpcperfstats", "systemctl stop hpcperfstats"]
+    at = [calls.index(c) for c in order]
+    assert at == sorted(at), calls
+    # No campaign conf, no daemon run and no journal wait: the spool step ran on the debug daemon.
+    assert "systemctl start hpcperfstats" not in calls, calls
+    assert "systemctl daemon-reload" not in calls, calls
+    assert not any(c.startswith("journalctl ") for c in calls), calls
+    assert not (node / "home" / "hps_campaign" / "measure.conf").exists()
+    assert (node / "home" / "conf_during_post").read_text() == SITE_CONF
+    assert _log(node, wait=0.5) == ""
+    # End state as the full visit leaves it: the release RPM, the site conf back, the unit in
+    # its state from before the install (here inactive and disabled).
+    assert (node / "etc" / "hpcperfstats.conf").read_text() == SITE_CONF
+    assert calls[-1] == "systemctl stop hpcperfstats", calls
+    # The post step makes the visit's run directory; the node runner makes none.
+    assert not list((node / "w" / "monitor" / "measurement" / "results").glob("v315_verify_*"))
+
+
+PRE_CONF = "server prod.example\nqueue ls6\nuser guest\npassword pre\n"
+
+
+def test_verify_only_broker_keys_come_from_the_pre_visit_conf_after_the_erase(node: Path) -> None:
+    # LS6: the site file says localhost, so the broker is the node's conf, which the debug RPM
+    # erase removed; without the pre-visit copy the runner stopped before the release install.
+    camp = node / "home" / "hps_campaign"
+    camp.mkdir(parents=True)
+    (camp / "pre_visit.conf").write_text(PRE_CONF)
+    (node / "etc" / "hpcperfstats.conf").unlink()
+    res = _run(node, check=True, verify=True)
+    assert res.returncode == 0, res.stdout
+    assert "broker=prod.example queue=ls6 from {}".format(camp / "pre_visit.conf") in res.stdout
+
+
+@pytest.mark.parametrize("unit, tail", [
+    ("enable restart", ["systemctl enable hpcperfstats", "systemctl restart hpcperfstats"]),
+    ("disable stop", ["systemctl disable hpcperfstats", "systemctl stop hpcperfstats"])])
+def test_verify_only_restores_the_pre_visit_unit_state_and_conf(node: Path, unit: str,
+                                                                tail: list) -> None:
+    # The joint visit recorded them before the debug RPM install; the debug erase left no conf
+    # and a disabled, stopped unit, which is not the node's own state.
+    camp = node / "home" / "hps_campaign"
+    camp.mkdir(parents=True)
+    (camp / "pre_visit_unit").write_text(unit + "\n")
+    (camp / "pre_visit.conf").write_text(PRE_CONF)
+    (node / "etc" / "hpcperfstats.conf").unlink()
+    res = _run(node, verify=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = _calls(node)
+    assert calls[-2:] == tail, calls
+    assert "post --verify-only camp=v315 unit=%s (pre-visit record)" % unit in calls
+    assert (node / "etc" / "hpcperfstats.conf").read_text() == PRE_CONF
+    assert not (camp / "pre_visit_unit").exists() and not (camp / "pre_visit.conf").exists()
+    assert "== end state: " in res.stdout and "unit %s" % unit.split()[1] in res.stdout
+
+
+def test_verify_only_pre_visit_record_wins_over_a_post_erase_conf(node: Path) -> None:
+    camp = node / "home" / "hps_campaign"
+    camp.mkdir(parents=True)
+    (camp / "pre_visit_unit").write_text("enable restart\n")
+    (camp / "pre_visit.conf").write_text("server prod.example\n")
+    res = _run(node, verify=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (node / "etc" / "hpcperfstats.conf").read_text() == "server prod.example\n"
+
+
+def test_verify_only_rpm_failure_keeps_the_pre_visit_record_for_the_rerun(node: Path) -> None:
+    camp = node / "home" / "hps_campaign"
+    camp.mkdir(parents=True)
+    (camp / "pre_visit_unit").write_text("enable restart\n")
+    res = _run(node, verify=True, UVH_RC="1")
+    assert res.returncode == 1
+    assert (camp / "pre_visit_unit").read_text() == "enable restart\n"
+
+
+def test_verify_only_restores_an_active_enabled_unit(node: Path) -> None:
+    res = _run(node, verify=True, UNIT_ACTIVE="1", UNIT_ENABLED="1")
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = _calls(node)
+    assert calls[-2:] == ["systemctl enable hpcperfstats", "systemctl restart hpcperfstats"], calls
+
+
+def test_verify_only_without_a_prior_site_conf_keeps_the_release_rpm_conf(node: Path) -> None:
+    (node / "etc" / "hpcperfstats.conf").unlink()
+    (node / "w" / "monitor" / "site" / "hpcperfstats.site.conf").write_text(SITE_CONF)
+    res = _run(node, verify=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (node / "etc" / "hpcperfstats.conf").exists()
+    assert "kept the release RPM's conf (no prior site conf)" in res.stdout
+
+
+@pytest.mark.parametrize("env, rc", [({"POST_RC": "1"}, 1), ({"UVH_RC": "1"}, 1)])
+def test_verify_only_restores_conf_and_unit_on_failure(node: Path, env: dict, rc: int) -> None:
+    res = _run(node, verify=True, UNIT_ACTIVE="1", **env)
+    assert res.returncode == rc, res.stdout + res.stderr
+    assert (node / "etc" / "hpcperfstats.conf").read_text() == SITE_CONF
+    calls = _calls(node)
+    assert calls[-2:] == ["systemctl disable hpcperfstats", "systemctl restart hpcperfstats"], calls
+    if "UVH_RC" in env:
+        assert "STOP: rpm -Uvh" in res.stdout
+        assert not any(c.startswith("post ") for c in calls)
+
+
+@pytest.mark.parametrize("env, rc, last", [
+    ({"POST_VERDICT": "PASS (correctness PASS rc=0, spool drain PASS rc=0)"}, 0,
+     "== verify-only visit: PASS (correctness PASS rc=0, spool drain PASS rc=0)"),
+    ({"POST_VERDICT": "FAIL (correctness PASS rc=0, spool drain FAIL rc=1)", "POST_RC": "1"},
+     1, "== verify-only visit: FAIL (correctness PASS rc=0, spool drain FAIL rc=1)"),
+    ({"UVH_RC": "1"}, 1, "== verify-only visit: FAIL (exit 1, no post-run verdict)")])
+def test_verify_only_last_line_is_the_visit_verdict(node: Path, env: dict, rc: int,
+                                                     last: str) -> None:
+    # The joint visit execs this script, so its last line ends joint.log.
+    res = _run(node, verify=True, **env)
+    assert res.returncode == rc, res.stdout + res.stderr
+    assert res.stdout.rstrip().splitlines()[-1] == last

@@ -88,9 +88,10 @@ runs 60 clean collect cycles, then 30 failing dcgm_fetch ones, then recovers:
 
 Broker return (manual; not run by this script): copy OUT/soak.conf, point server/port at a
 live broker, and start the same binary with -c <that conf> -t <the same dump dir>. Check
-that the RAM window is sent first, the spool drains oldest-first (spool.cursor advances), and
-each spool-*.sfs segment is unlinked once sent (ls the dump dir until only spool.cursor is
-left).
+that the spool drains first, oldest segment first (spool.cursor advances between send calls),
+then the RAM window, and that each spool-*.sfs segment is unlinked once sent and spool.cursor
+once the spool is empty (ls the dump dir until neither is left). On a node with the installed
+unit, measurement/bin/spool_drain_check.sh runs this outage and return.
 
 Exit status: 0 SOAK_PASS, 1 SOAK_FAIL or run error, 2 usage error.
 EOF

@@ -80,20 +80,24 @@ def _run(tree: Path, cpu: str, *args: str, **env: str) -> subprocess.CompletedPr
                           capture_output=True, text=True, env=full, timeout=60, check=False)
 
 
-INTEL_REDUCED = "instructions,cycles,ref-cycles,r03c7,r04c7,r18c7,r60c7,r80c7"
+# Every event the daemon opens in the mode (x86_core_perf.c resolve: keyed events plus the mode's
+# FLOP-total members; arm_core_perf.c opens its whole set in both modes); the daemon self-rotates
+# what does not fit, the perf stat row shows the kernel rotating the same set.
 INTEL_FULL = "instructions,cycles,ref-cycles,r01c7,r02c7,r04c7,r08c7,r10c7,r20c7,r40c7,r80c7"
+INTEL_REDUCED = INTEL_FULL + ",r03c7,r18c7,r60c7"
+MILAN = "cycles,instructions,r00c0,rff03"
+TURIN = "cycles,instructions,r00c0,r0f03,raf03,r8f03"
 
 
 GRACE_FIT7 = "cycles,r08,r801c,r8018,r8014,r80c1,r80c0"
+GRACE_MONITOR = GRACE_FIT7 + ",r80e3,r80e7"
 
 
 @pytest.mark.parametrize("cpu, rows, sets", [
-    ("milan", ("reduced", "full"), ("cycles,instructions,rff03", "cycles,instructions,rff03")),
-    ("turin", ("reduced", "full"),
-     ("cycles,instructions,r0f03", "cycles,instructions,r0f03,raf03,r8f03")),
+    ("milan", ("reduced", "full"), (MILAN, MILAN)),
+    ("turin", ("reduced", "full"), (TURIN, TURIN)),
     ("skx", ("reduced", "full"), (INTEL_REDUCED, INTEL_FULL)),
-    ("grace", ("fit7", "reduced", "monitor"),
-     (GRACE_FIT7, "cycles,r08,r80c1,r80c0", GRACE_FIT7 + ",r80e3,r80e7")),
+    ("grace", ("fit7", "reduced", "monitor"), (GRACE_FIT7, GRACE_MONITOR, GRACE_MONITOR)),
 ])
 def test_event_sets_follow_the_cpu_class(tree: Path, cpu: str, rows: tuple, sets: tuple) -> None:
     res = _run(tree, cpu)
@@ -177,7 +181,8 @@ def test_daemon_rows_restore_on_sigterm(tree: Path) -> None:
 def test_daemon_rows_on_grace_raise_the_armv8_pmu_interval_and_restore(tree: Path) -> None:
     conf = (tree / "hpcperfstats.conf").read_text()
     _exe(tree / "stubs" / "journalctl", "echo 'arm_core_perf: cpu_counter_mode=reduced (requested "
-         "reduced, interval 1 ms, default 1 ms), 3 general events, 6 counters: fits'")
+         "reduced, interval 1 ms, default 1 ms), 3 general events (3 always on, 0 rotated), "
+         "6 counters: fits'")
     res = _run(tree, "grace", "--daemon-rows", HPCS_RAISED_MUX_MS="10", UNIT_ACTIVE="active")
     assert res.returncode == 0, res.stdout + res.stderr
     for label in ("daemon-reduced", "daemon-full", "daemon-auto"):
@@ -201,6 +206,95 @@ def test_daemon_rows_on_grace_restore_after_a_failed_restart(tree: Path) -> None
     assert (tree / "hpcperfstats.conf").read_text() == conf
     assert _mux(tree, "grace").read_text().strip() == "1"
     assert (tree / "systemctl.log").read_text().splitlines()[-1] == "stop hpcperfstats"
+
+
+CORE = ("x86_core_perf: cpu_counter_mode={eff} (requested {req}, interval {iv} ms, default 4 ms), "
+        "{need} general slots needed, 8 counters, nmi_watchdog=1: {verdict}")
+DF = "amd_x86_uncore_df_milan: 8 row(s), 8 counter fd(s) open via direct perf; {note}"
+
+
+def _journal_per_mode(tree: Path, lines: dict) -> None:
+    """journalctl prints the lines of the mode the conf holds (the daemon row being measured)."""
+    jdir = tree / "journal"
+    jdir.mkdir(exist_ok=True)
+    for mode, text in lines.items():
+        (jdir / mode).write_text("\n".join(text) + "\n")
+    _exe(tree / "stubs" / "journalctl", 'cat "' + str(jdir) + '/$(awk \'$1 == "cpu_counter_mode" '
+         '{print $2}\' "$HPCS_DAEMON_CONF")"')
+
+
+def _core(mode: str, verdict: str, iv: int = 4, eff: str = "", need: int = 6) -> str:
+    return CORE.format(eff=eff or mode, req=mode, iv=iv, need=need, verdict=verdict)
+
+
+def test_daemon_row_verdicts_pass_when_they_match_the_rotation_table(tree: Path) -> None:
+    """Self-rotated reduced and full at the default interval, auto at the raised interval opened
+    for the kernel; Milan's DF rotates in reduced and opens where the site raised amd_df."""
+    _journal_per_mode(tree, {
+        "reduced": [_core("reduced", "rotated 2"),
+                    DF.format(note="amd_df 8 events per CPU, 4 counters, mode reduced: rotated 2")],
+        "full": [_core("full", "rotated 3"),
+                 DF.format(note="amd_df 8 events per CPU, 4 counters, mode full, amd_df interval "
+                                "4 ms, default 4 ms: rotated 2")],
+        "auto": [_core("auto", "opened", iv=10, eff="full"),
+                 DF.format(note="amd_df 8 events per CPU, 4 counters, mode auto, amd_df interval "
+                                "10 ms, default 4 ms: opened")],
+    })
+    res = _run(tree, "milan", "--daemon-rows", HPCS_RAISED_MUX_MS="10")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "daemon-reduced verdict: core rotated 2 OK (expect fits or rotated G)" in res.stdout
+    assert "daemon-full verdict: core rotated 3 OK (expect fits or rotated G)" in res.stdout
+    assert "daemon-auto verdict: core opened OK (expect fits or opened)" in res.stdout
+    assert "daemon-auto verdict: amd_df opened OK (expect opened)" in res.stdout
+    assert "daemon-full verdict: amd_df rotated 2 OK (expect rotated G)" in res.stdout
+    assert "daemon rows verdict: OK" in res.stdout
+
+
+@pytest.mark.parametrize("mode, line, why", [
+    ("auto", _core("auto", "rotated 2", iv=10, eff="full"), "core rotated 2 MISMATCH (expect fits or opened)"),
+    ("reduced", _core("reduced", "opened"), "core opened MISMATCH (expect fits or rotated G)"),
+    ("full", _core("full", "opened"), "core opened MISMATCH (expect fits or rotated G)"),
+    ("full", _core("full", "rotated 1"), "core rotated 1 MISMATCH (expect fits or rotated G)"),
+    ("reduced", _core("reduced", "fits", need=9).replace("8 counters", "4 counters"),
+     "core fits MISMATCH (expect rotated G)"),
+    ("auto", DF.format(note="amd_df 8 events per CPU, 4 counters, mode auto, amd_df interval 10 ms, "
+                            "default 4 ms: rotated 2"), "amd_df rotated 2 MISMATCH (expect opened)"),
+    ("reduced", DF.format(note="amd_umc<N> 8 events per CPU, 4 counters: fits"),
+     "amd_umc<N> fits MISMATCH (expect rotated G)"),
+])
+def test_daemon_row_verdict_mismatch_fails(tree: Path, mode: str, line: str, why: str) -> None:
+    good = {"reduced": [_core("reduced", "rotated 2")], "full": [_core("full", "rotated 2")],
+            "auto": [_core("auto", "opened", iv=10, eff="full")]}
+    good[mode] = good[mode] + [line] if "events per CPU" in line else [line]
+    _journal_per_mode(tree, good)
+    res = _run(tree, "milan", "--daemon-rows", HPCS_RAISED_MUX_MS="10")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"daemon-{mode} verdict: {why}" in res.stdout
+    assert "daemon rows verdict: MISMATCH (1)" in res.stdout
+    assert (tree / "hpcperfstats.conf").read_text().count("cpu_counter_mode auto") == 1
+
+
+def test_daemon_row_without_a_core_verdict_line_fails(tree: Path) -> None:
+    _journal_per_mode(tree, {"reduced": ["nothing here"], "full": [_core("full", "rotated 2")],
+                             "auto": [_core("auto", "opened", iv=10, eff="full")]})
+    res = _run(tree, "skx", "--daemon-rows", HPCS_RAISED_MUX_MS="10")
+    assert res.returncode == 1
+    assert "daemon-reduced verdict: core missing MISMATCH (no cpu_counter_mode line)" in res.stdout
+
+
+def test_grace_daemon_row_verdicts_read_the_arm_line(tree: Path) -> None:
+    arm = ("arm_core_perf: cpu_counter_mode={m} (requested {m}, interval {iv} ms, default 4 ms), "
+           "9 general events ({on} always on, {rot} rotated), 6 counters: {v}")
+    _journal_per_mode(tree, {
+        "reduced": [arm.format(m="reduced", iv=4, on=3, rot=0, v="fits")],
+        "full": [arm.format(m="full", iv=4, on=3, rot=6, v="rotated 2")],
+        "auto": [arm.format(m="auto", iv=10, on=9, rot=0, v="opened")],
+    })
+    res = _run(tree, "grace", "--daemon-rows", HPCS_RAISED_MUX_MS="10")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "daemon-reduced verdict: core fits OK" in res.stdout
+    assert "daemon-full verdict: core rotated 2 OK" in res.stdout
+    assert "daemon-auto verdict: core opened OK" in res.stdout
 
 
 def test_unknown_option_exits_2(tree: Path) -> None:

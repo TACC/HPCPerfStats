@@ -16,7 +16,7 @@ The wire format the checks validate (line kinds, the value sentinel catalog, tie
 ## Run the per-node campaign
 
 `./scripts/rpm_debug_shm_verify.sh` is the one command of the campaign.
-It runs, in order: optional build, install and soak of the DEBUG RPM (`preflight`), validation of the `/dev/shm` messages, the counter-accuracy layer, the wired canary checks, and last the live fault injection, which restarts the daemon.
+It runs, in order: optional build, install and soak of the DEBUG RPM (`preflight`), validation of the `/dev/shm` messages, the read-only node checks and the kernel multiplexing timer check, the counter-accuracy layer, the wired canary checks, the DRAM oracle and the contention check, and last the live fault injection, which restarts the daemon.
 Nothing reads the terminal, every wait and external command is bounded, and loads stop on every exit including Ctrl-C.
 
 To run it on one node:
@@ -52,13 +52,46 @@ It does these steps:
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
    On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> rotated <G> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
    Any mode other than `reduced auto` keeps the debug RPM: `auto` picks `reduced` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
-4. With `CPU_COUNTER_MODE=full` on an x86_64 node, after a passing verify: appends `cpu_counter_mode full` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_full/`), then restores the conf on every exit path and restarts the daemon.
+4. With `CPU_COUNTER_MODE` naming the arch's other mode, after a passing verify: appends `cpu_counter_mode <MODE>` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_<MODE>/`), then restores the conf on every exit path and restarts the daemon.
+   The other mode is `full` on x86_64 (the packaged conf says `auto`) and `reduced` on aarch64 (the packaged conf says `full`); `CPU_COUNTER_MODE=other` picks it, and any other value prints a skip line.
 5. Runs the GPU step the node has: four `dcgmproftester` loads when `nvidia-smi -L` lists a GPU, or an idle and a stressed `intel_gpu` snapshot around `xpumcli diag -d 0 --stress --stresstime 1` when `xpumcli discovery` lists a device.
 
-On `ls6`, a Genoa node (`lscpu` `EPYC 9xxx`) adds the DF channel step and needs the Genoa DF commit.
-`gb200` needs the CC 10.0 peak row, turns the four standalone checks off, and runs one tensor load (1004).
-The debug RPM is erased only when every step returned 0; otherwise a `== KEEP debug RPM: ...` line names the step rc values.
+On `ls6`, a Genoa node (`lscpu` `EPYC 9xxx`) needs the Genoa `amd_umc` commit.
+`gb200` needs the CC 10.0 peak row, turns the four standalone checks off, runs one tensor load (1004), and then the second mode pass with the same checks off.
+The debug RPM is erased only when every step returned 0; otherwise a `== KEEP debug RPM: ...` line names the step rc values (`mode2=` is the second mode pass).
 Tests: `tests/test_campaign_verify_node.py`.
+
+### Run a verification-only visit
+
+`measurement/bin/campaign_joint_node.sh --verify-only <CLUSTER>` (root, any cwd) verifies a build on one node class without the overhead measurement; a timing campaign uses the full visit in the next section.
+It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_COMMIT` pin, allocation gate, `campaign_node_run.sh --check --verify-only`, `campaign.lock`, correctness in both modes with every node check), with these differences:
+
+1. The allocation gate is 4.5 h on x86_64 and aarch64: 3.5 h for correctness and the spool step above the verify-only minimum of `campaign_node_run.sh` (1 h: the release build, the install and the pack).
+   The worst two-pass correctness estimate is 170 min (the per-class pass times of the v31fit visits plus the windows of the node checks those visits did not run), and the spool step is bounded at 26 min at the packaged conf.
+2. Before the verify installs the debug RPM, it records the node's unit state and site conf as in step 5 of the full visit below.
+3. The verify runs with `HPCS_VERIFY_ONLY=1`.
+   Each correctness pass prints `== pass <N> ... elapsed <MIN> min` (in `joint.log`).
+   The verify writes the steps' verdict to `hps-cc-<host>/correctness.rc` (0 when every step passed) and the pass minutes to `hps-cc-<host>/passes`.
+   After passing steps it runs `measurement/bin/spool_drain_check.sh` against the installed debug daemon (`hps-cc-<host>/spool_drain.txt`, exit status in `hps-cc-<host>/spool_drain.rc`); the spool code is the same in the debug and the release build.
+   `SPOOL_CHECK=0` skips the spool step.
+   The spool verdict does not decide the erase.
+4. The verify then checks the erase deadline, which leaves the 1 h minimum, and erases the debug RPM.
+   When correctness failed or the deadline has passed (`STOP: allocation too short for the release install`), the debug RPM stays for the rerun: the visit runs the post step of step 7 with the reason, which packs the reports and writes a `FAIL (<REASON>, debug RPM kept; ...)` verdict, then ends with `== verify-only visit: FAIL (debug RPM kept, release install not run)` and exit 1.
+5. After the erase, `campaign_node_run.sh --verify-only <CLUSTER>` builds the release RPM the full visit builds (Release `HPCS_RELEASE`, default `5.v315`).
+   It writes no campaign conf and runs no harness and no release window.
+   When the site file names a localhost broker and the erase removed the node's conf, it reads the broker keys from `pre_visit.conf`.
+6. It installs the RPM with `rpm -Uvh --replacepkgs`.
+7. It runs `measurement/bin/campaign_post_node.sh --verify-only`, which runs no check.
+   It creates `measurement/results/<CAMPAIGN>_verify_<host>_<UTC>/`, judges `correctness.rc` (with the pass minutes) and `spool_drain.rc` (a missing file is `NOT_RUN`) and writes the verdict and an `end-state unit:` line to the run directory's `verdict` file.
+   It packs the run directory, `../test_runs/joint/<host>/`, the release build logs, this visit's correctness reports (both modes) and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>_verify.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`); copy it as your own user.
+8. On every exit path it restores the node's state from before the visit: the release RPM stays installed, the site conf and the unit's enabled and active state return to the pre-visit record, so a node that was reporting reports again on the release RPM.
+   Without a record it uses the state found after the debug RPM erase (usually no conf, disabled and stopped), and the `end-state unit:` line says which was used.
+   The record is removed once the release RPM is installed.
+
+The post-run prints the verdict after the `scp` line as `== verify-only verdict: PASS|NOT_RUN|FAIL (correctness ... (pass 1 <MIN> min, pass 2 <MIN> min), spool drain ...)`.
+It exits 1 on `FAIL`; a `NOT_RUN` or skipped step is not a failure.
+The node runner, and with it the joint visit, exits with that status, and the last line of `../test_runs/joint/<host>/joint.log` is `== verify-only visit: <VERDICT>` (`FAIL (exit <N>, no post-run verdict)` when the visit stopped before the post-run).
+Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_node_run.py`, `measurement/tests/test_campaign_post_node.py`, `tests/test_campaign_verify_node.py`.
 
 ### Run correctness and the overhead profile in one visit
 
@@ -66,18 +99,32 @@ Tests: `tests/test_campaign_verify_node.py`.
 
 1. Relaunches itself under `setsid nohup` and prints the `tail -f` line for `../test_runs/joint/<host>/joint.log`, so a dropped session does not stop the visit.
 2. With `HPCS_COMMIT=<SHA>` and HEAD at another commit, resets the packaged `src/hpcperfstats.conf` and `hpcperfstats.spec`, fetches, checks out that commit detached and re-execs the pinned copy of the script, so every later step runs the pinned tooling; it stops with `STOP: cannot check out HPCS_COMMIT` when HEAD still does not match.
-3. Refuses an allocation below 21 h (x86_64) or 23 h (aarch64), which covers correctness (two verify passes on x86_64, with the long counter-accuracy windows), the overhead run and the post-run.
+3. Refuses an allocation below 22 h (x86_64) or 25 h (aarch64): five hours of correctness (two verify passes, with the long counter-accuracy windows) above the overhead run's minimum (17 h x86_64, 20 h aarch64), which is the arch's largest harness plan plus the post-run's 60 min.
    The time left comes from `HPCS_ALLOC_LEFT`, else `squeue`, else the end time of the one job `scontrol listpids` shows on the node.
    A node with a CoreSight PMU device (`arm-cs-arch-pmu.*`) that has no driver stops here; a node without a cpufreq interface runs with `HPCS_GOVERNORS=none`.
-4. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_RELEASE` (default `2.v31fit`) sets the Release of both RPMs.
+4. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_CAMPAIGN` (default `v315`) names the run and `HPCS_RELEASE` (default `5.v315`, above the fleet's 3.1-5) sets the Release of both RPMs.
 5. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node.
-6. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`), with `CPU_COUNTER_MODE=full` on x86_64 (log in `../test_runs/joint/<host>/correctness.log`); the verify erases the debug RPM only while the overhead run's minimum plus 30 min remain, and pins `HPCS_COMMIT` again before it builds.
-7. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run.
+   Then it records the node's own state before the verify installs the debug RPM: the unit's enabled and active state in `~/hps_campaign/pre_visit_unit` and the site conf in `~/hps_campaign/pre_visit.conf` (mode 600, never printed).
+   A record left by a visit that kept its debug RPM is kept for the rerun.
+6. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`) with `CPU_COUNTER_MODE` set to the arch's other mode, so every class runs both modes: `full` on x86_64 after the packaged `auto`, `reduced` on aarch64 after the packaged `full` (log in `../test_runs/joint/<host>/correctness.log`).
+   The verify erases the debug RPM only while the overhead run's minimum plus 30 min remain, and pins `HPCS_COMMIT` again before it builds.
+7. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run; the run stops 60 min before the allocation ends, which leaves the post-run its time.
 
-After the overhead run, `measurement/bin/campaign_post_node.sh` (root) runs `counter_rotation_check.sh` with the daemon stopped (`--daemon-rows` on x86_64 when the script offers it), then packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs and this visit's correctness reports into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
+After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks the installed release RPM and packs the visit:
+
+1. Runs `counter_rotation_check.sh --daemon-rows` with the daemon stopped (one `OK` / `MISMATCH` verdict per core and AMD uncore begin line).
+2. Runs `scripts/lib/journal_check.py --all-runs` over the release journal of the overhead run, from the epoch in the run directory's `window_start` to the rotation check (`hps-cc-<host>/release_journal.txt`, verdict in `hps-cc-<host>/journal_check.txt`; `JOURNAL_CHECK=0` skips it, and a run directory without `window_start` gives `NOT_RUN`).
+   The harness writes `window_start` 1 s after it installs the RPM and its conf, so the daemon the RPM's `%post` started with the packaged conf is outside the window.
+   Every leg's `Config:` line must show the harness conf's `cpu_counter_mode` and `pmu_contention=10/0.90/600s`, every leg that runs `host_cpu_hw` must log the class's begin verdicts (`HPCS_CLASS` names the class of a host outside `correctness_classes.tsv`), no forbidden line may appear, a contention WARN must name a holder (the harness's own `perf stat -p` is one), and no hourly status line may show `opa_mad_fail_delta` above 0.
+3. Runs `measurement/bin/spool_drain_check.sh` (spool-first: the daemon behind a closed broker port spills to the disk spool and drains it oldest first once the conf is back; `hps-cc-<host>/spool_drain.txt`; `SPOOL_CHECK=0` skips it).
+4. Puts back the node's pre-visit site conf and unit state from the joint visit's record, so a node that was reporting reports again on the release RPM, and removes the record (`== end state: ... (pre-visit record)`).
+   The harness legs ran on the campaign conf, and the harness itself restores the state it found after the debug RPM erase; this step runs after them and on every exit path once the post-run has started.
+   Without a record the harness's end state stays (`== end state: as the harness left it (no pre-visit record)`).
+5. Packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs, this visit's correctness reports and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>.tar.zst`.
+
 It prints the `scp` command (target `HPCS_SCP_DEST`, `host:dir`); copy the archive as your own user.
 To retry a visit that stopped with the debug RPM kept, or after the erase, remove the package with `rpm -e hpcperfstatsd` and run the joint script again: `--check` refuses an installed package that sorts at or above the one it builds.
-Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`.
+Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`; the shared record and restore are `measurement/lib/pre_visit.sh`.
 
 ## Validate the shm messages by hand
 
@@ -161,7 +208,7 @@ Each load runs between two fresh samples, so the daemon delta covers all of it.
 | `mem_write`                  | `--kernel write` (`total_bytes_written`)                                | `dram_cas_writes` (+ `hbm_cas_writes`); AMD Zen4 / Zen5 `dram_write_beats` x 64 B; NOT_RUN on Zen2 / Zen3 (one combined event)                                                                                                             | 0.75-1.5                                                   |
 | `mem_socket0`                | the read load                                                           | Grace `scf0` share of all SCF bytes; x86 NOT_RUN (each uncore row sums every socket)                                                                                                                                                       | >= 0.75                                                    |
 | `flops_dp` / `flops_sp`      | dp / sp GEMM, `done total_flops`                                        | Intel `fp_arith_inst_retired_*` lane-weighted (scalar 1, 128b 2/4, 256b 4/8, 512b 8/16 dp/sp; FMA counts twice); AMD `fp_ops_retired`, Zen5 `amd_fp_dp_ops` (sp = total - dp; Zen3 / Zen4 total only); Grace `arm_fp_*_spec` FLOPs per op  | Intel / AMD 0.9-1.1; Grace at most 4 / 8 (128-bit SVE FMA) |
-| `instructions`               | the dp GEMM window                                                      | `instr_retired` (else `instr_retired_any`) vs `perf stat -a -e instructions`                                                                                                                                                               | 0.95-1.05                                                  |
+| `instructions`               | a second, short dp GEMM window                                          | `instr_retired` (else `instr_retired_any`) vs `perf stat -a -e instructions`                                                                                                                                                               | 0.95-1.05                                                  |
 | `energy_pkg` / `energy_dram` | the dp GEMM window                                                      | `pkg_energy` / `dram_energy` (mJ, mod 2^32) vs powercap `energy_uj` of `package-N` / `dram` zones (mod `max_energy_range_uj` + 1); x86 only, AMD has no DRAM domain                                                                        | 0.95-1.05                                                  |
 
 A missing source (no PMU or a sentinel on a counter key, no `perf`, no powercap, a load kernel the installed `canary_gemm_load.sh` lacks, no `taskset`) is `NOT_RUN` with the reason, never `PASS`; a `fast` payload that stops advancing is `FAIL`.
@@ -169,6 +216,8 @@ A self-rotated key (schema `G=<n>`) counts one collect in n and is scaled by wal
 Before each window, `counter_accuracy.py load-seconds` reads the largest G among the keys that window judges and measures the sample interval over three samples, and the load runs for at least (G - 1) x interval / `CANARY_ROTATION_ERROR` (default 0.05, inside every tolerance above): 600 s at G 2 and a 30 s interval, 1200 s at G 3, 1800 s at G 4.
 Each window end that reads `ROTATED_OUT` on a judged key takes that key from the next idle samples (at most G - 1).
 A rotated key is then judged like any other; when the load ran shorter (cut short, or the interval could not be measured) it is `NOT_RUN` with the length it needed.
+`perf stat -a -e instructions` runs only in its own short window (`COUNTER_CHECK_SECONDS`): it holds a general counter, and over a rotated FLOP window the daemon would see it as another PMU user for more than `pmu_contention_window` collects, publish `PMU_CONTENDED` on the FLOP totals that window judges (`reduced`) and re-plan its groups.
+`instr_retired` is always on, so that window never grows with G.
 
 Extra time per node at `sample_freq 30`, against 20 s loads (the windows of a node whose judged keys do not rotate are unchanged):
 
@@ -181,7 +230,7 @@ Extra time per node at `sample_freq 30`, against 20 s loads (the windows of a no
 | AMD Milan, Genoa / Turin without `amd_umc`         | DF beats (G 2)                                  | 600 s (memory windows)   | about 20 min |
 | Grace `full` (packaged) or `reduced`               | `arm_fp_*_spec` (G 2)                           | 600 s (GEMM windows)     | about 20 min |
 
-An x86_64 campaign node runs the verify twice (`auto`, then `CPU_COUNTER_MODE=full`), so Intel nodes add both rows.
+A campaign node runs the verify twice (x86_64 `auto`, then `full`; aarch64 `full`, then `reduced`), so Intel nodes add both Intel rows.
 `COUNTER_CHECK_TIMEOUT` defaults to 7200 s and the campaign's verify bound to 10800 s.
 Knobs: `COUNTER_CHECK_SECONDS` (shortest load, default 20), `COUNTER_CHECK_TIMEOUT` (default 7200 s) and `CANARY_ROTATION_ERROR` (rotation error a rotated window is sized for, default 0.05); the standalone script also takes `--seconds` and `--results FILE`.
 `COUNTER_CHECK=0` skips the layer, and a release RPM (no DEBUG mirror) prints SKIP.
@@ -219,6 +268,9 @@ For each of `dp sp hp idle` it starts the GEMM load and measures the monitor's `
 - accuracy: GEMM GFLOP/s divided by the monitor FP rate must not exceed the 128-bit SVE FMA ceiling (4 / 8 / 16 FLOPs per dp / sp / hp operation), with a 1% margin, or 5% when the core events ran under 50% of enabled time.
   A count scaled up from a fifth of the time scatters by a few percent run to run: dp has read 1-4% low at 20% running while sp and hp passed.
   Monitor and perf both scale by enabled / running time, so only this check catches a count that reads low while another program (for example `nvidia-powerd`) holds most counters.
+
+When the slices self-rotate (schema `G=<n>`; the packaged aarch64 `full` rotates them in 2 groups), the window grows to (G - 1) x the measured sample interval / `CANARY_ROTATION_ERROR` (600 s at G 2 and 30 s), as in the accuracy layer.
+A snapshot cell that reads `ROTATED_OUT` (`-14`) never enters a delta: it is taken from the next measured sample (at most G - 1) at that sample's own timestamp.
 
 ```bash
 ./scripts/canary_counter_check.sh
@@ -299,6 +351,40 @@ A DGEMM that leaves `tensor_dmma_active` idle (no FP64 tensor pipe) gives `NOT_P
 Output: `measurement/results/gpu_tensor_<host>_<UTC>/` (`summary.txt`, `load_*.txt`, `samples/`), ending with `ROW {major, minor, lanes, {...}},` (the `g_peaks` row to paste) and `GPU_TENSOR_CALIBRATE_OK` / `_FAIL` / `_NOT_RUN`.
 On an H100 or GH200 node (sm_90) the run should reproduce the CC 9.0 row's published 4096 / 256, which checks the method.
 Tests: `tests/test_gpu_toolchain.sh`, `tests/test_gpu_tensor_calibrate.sh`, `tests/test_gpu_calibrate_eval.py`.
+
+## Run the node checks
+
+`rpm_debug_shm_verify.sh` runs six node checks through `run_extra_check` (bounded, one row each in the campaign JSON; exit 0 PASS, 2 or 77 NOT_RUN with the last output line as the reason, anything else FAIL).
+The class comes from `scripts/lib/correctness_classes.tsv` by host, else from `HPCS_CLASS`, else from the first class of the node's CPU family; the requested mode is the installed conf's `cpu_counter_mode` (`auto` without one).
+
+Right after validation, while nothing else holds counters:
+
+- `rotation_plan` (`scripts/lib/rotation_plan.py`): `scripts/lib/correctness_rotation.tsv` holds the expected self-rotation plan of every class x mode (core verdict per NMI watchdog state, the AMD uncore verdict per `amd_df` interval).
+  The `$cpu_counter_mode` banner must print the expected effective mode and `rotated <G>`, the largest `host_cpu_hw` schema `G=` must equal that G (no `G=` when nothing rotates), the AMD uncore type must carry its expected G, and no other type may carry `G=`.
+  A set left to the kernel (verdict `opened`, or no `G=` where rotation is expected) FAILs; with fewer counters than the class row (hyperthreading on, a VM) the begin line's own verdict is used and must still agree.
+- `journal_check` (`scripts/lib/journal_check.py`): the journal of this daemon run.
+  A release build's `Config:` line must show the conf's `cpu_counter_mode` and `pmu_contention=<window>/<threshold>/<hold>s` (a DEBUG build has no `Config:` line, so each `cpu_counter_mode` / `pmu_contention_*` key the conf sets must have its `Setting <key> to <value>` line).
+  The core and AMD uncore begin verdicts must match the rotation table.
+  `perf_util_rotate: ... failed`, `cannot be split into (perf) groups`, `rotation groups could not be set up` and `PMU counters shared` with no other perf_event holder FAIL; the uncore socket-coverage WARN is a NOTE when the `amd_df` / `amd_umc_<N>` cpumasks really name fewer CPUs than the node has sockets (an el8 kernel puts them on CPU 0), else a FAIL.
+- `opa_pma` (`scripts/lib/opa_pma_check.py`): a `host_opa` port whose classic sysfs data counters do not read (CN5000) must have the `reading the STL PMA over libibumad` latch line, and between two daemon samples `opapmaquery -o getdatacounters -h <HFI + 1> -p <PORT> -n <1 << PORT>` must read `port_xmit_data` / `port_rcv_data` (flits) and the packet counters inside the two samples; `NOT_RUN` without `opapmaquery`.
+  An OPA100 port must have no latch line, and no hourly `opa_mad_fail_delta` may be above 0.
+- `mux_timer` (`scripts/mux_timer_check.sh`): with no other perf_event holder (else `NOT_RUN` naming it), `perf record -a -e timer:hrtimer_expire_entry` for `MUX_SECONDS` (10) must show no `perf_mux_hrtimer_handler`; a begin verdict `opened` (Milan `amd_df` at a raised interval in `full` / `auto`) expects the timer instead.
+  It then compares local timer interrupts per CPU per second (`LOC`, aarch64 `arch_timer`) over `MUX_LOC_SECONDS` (30) with the daemon running and stopped: more than `MUX_LOC_BOUND` (10) extra FAILs.
+  Kernel rotation at the default interval added about 97 per CPU per second on GH200 and about 1000 on x86 (v31fit `counter_rotation` records), while an idle node varies by under 1.
+  The unit is started again on every path.
+
+After the canary checks:
+
+- `dram_oracle` (`scripts/lib/dram_oracle.py`): the daemon's AMD DRAM rows against `perf stat -a` on the same events over the same pinned socket-0 load, within the source's limit: 2% for Genoa / Turin `amd_umc_<N>` read and write CAS (`rdwrmask` 1 / 2), whose events fit their counters on both sides; 5% for Milan `amd_df` channel beats and the Genoa / Turin DF fallback beats without `amd_umc`, where the daemon self-rotates the DF rows and perf's count is kernel-multiplexed.
+  `DRAM_ORACLE_LIMIT` sets one limit for every source; the window stays sized for a 2% rotation error in either case.
+  A self-rotated row set (Milan DF, G 2) loads for (G - 1) x interval / limit (1500 s at 30 s).
+- `pmu_contention` (`scripts/pmu_contention_check.sh`): appends `pmu_contention_window 2` and `pmu_contention_hold 60` to the installed conf and restarts the daemon; the conf is restored and the daemon restarted on every exit path.
+  With no other holder: no `PMU counters shared` over window + 2 collects; then a pinned `perf stat -a` group of `branch-instructions` sized from the core begin line must draw a WARN naming `perf`, with `reduced` publishing `-13` on the FLOP total (`fp_ops_retired`, Grace `arm_est_flops`) and re-planning its groups, and `full` keeping its counter plan with no `-13`.
+  After the holder ends, `PMU counters free again` must follow within the hold plus 2 collects (`reduced`: `FLOP keys publish again`, then `no other perf_event holder found`), the FLOP total lifetimes must not drop, and a second episode in the same hour must log no second WARN.
+  When only `nvidia-powerd` holds counters (GB200), the passive variant needs the WARN naming it, `-13` in `reduced` and none in `full`; any other holder is `NOT_RUN`.
+
+`FP_SLICES_TIMEOUT` (3600), `DRAM_ORACLE_TIMEOUT` (3600) and `PMU_CONTENTION_TIMEOUT` (2700) bound the checks whose windows grow with G or the hold; the others use `EXTRA_CHECK_TIMEOUT` (1800).
+Tests: `tests/test_shm_validation_lib.py` (`RotationPlanTests`), `tests/test_node_checks.py`, `tests/test_node_check_scripts.sh`, `tests/test_rpm_debug_shm_verify.sh`.
 
 ## Inject faults
 
@@ -390,7 +476,19 @@ Each entry gives what the check proves, whether it is wired, and its opt-out swi
 - `canary_counter_check.sh --sharing-only`: PMU sharing keys: running share \<= 100% on a quiet node.
   Wired: Yes; switch (summary name): `PMU_SHARING_CHECK` (`pmu_sharing`).
 - `canary_counter_check.sh` precision mode: Grace precision slices, `instr_retired` within 5%, FLOPs-per-op ceiling.
-  Wired: Grace; NOT_RUN on x86; switch (summary name): `FP_SLICES_CHECK` (`fp_slices`).
+  Wired: Grace `cpu_counter_mode full` pass; NOT_RUN on x86 and in the Grace reduced pass (its own `perf stat` is a holder the reduced daemon reacts to); switch (summary name): `FP_SLICES_CHECK` (`fp_slices`).
+- `rotation_plan.py`: banner, schema `G=` and begin verdicts against the class rotation table.
+  Wired: Yes; switch (summary name): `ROTATION_PLAN_CHECK` (`rotation_plan`).
+- `journal_check.py`: `Config:` (or DEBUG `Setting`) lines, begin verdicts, no rotation / split / coverage / contention fault lines.
+  Wired: Yes; switch (summary name): `JOURNAL_CHECK` (`journal_check`).
+- `opa_pma_check.py`: CN5000 STL PMA latch and counters bracket `opapmaquery`; OPA100 ports unlatched; no `opa_mad_fail_delta`.
+  Wired: Omni-Path nodes; NOT_RUN without `host_opa` or `opapmaquery`; switch (summary name): `OPA_PMA_CHECK` (`opa_pma`).
+- `mux_timer_check.sh`: no `perf_mux_hrtimer_handler` expiry and no local timer interrupt rise with the daemon running.
+  Wired: Yes; NOT_RUN with another perf_event holder; switch (summary name): `MUX_TIMER_CHECK` (`mux_timer`).
+- `dram_oracle.py`: AMD DRAM rows vs perf on the same `amd_umc_<N>` / `amd_df` events within 2% (UMC) or 5% (DF).
+  Wired: AMD; NOT_RUN without those PMUs; switch (summary name): `DRAM_ORACLE_CHECK` (`dram_oracle`).
+- `pmu_contention_check.sh`: contention WARN, `-13`, re-plan and release lines with an induced or `nvidia-powerd` holder, one WARN per hour, conf restored.
+  Wired: Yes; NOT_RUN with another holder; switch (summary name): `PMU_CONTENTION_CHECK` (`pmu_contention`).
 - live fault injection: forced failures map to the planned codes, values recover, gaps bridge, every site fires.
   Wired: Yes; release RPMs SKIP; switch (summary name): `FAULT_INJECT` (`fault_inject`).
 - `measurement/bin/verify_grace_scf_imc.sh`: Grace SCF with perf and a transient DEBUG daemon, DCGM cadence, NVSwitch denied.
@@ -417,7 +515,8 @@ Each entry gives what the check proves, whether it is wired, and its opt-out swi
 ### Aggregate the campaign matrix
 
 On the dev host, `scripts/correctness_matrix.py test_runs/monitor/campaign` aggregates every node's JSON (directories are searched recursively for `correctness_*.json`; `--class-map HOST=milan-cpu` or `HOST=ls6-h100` maps an operator-picked node) into one matrix.
-Both `cpu_counter_mode` passes write JSON with the same file name pattern, so aggregate each pass on its own: the `auto` pass over the files outside `cpu_counter_mode_full/`, and the full pass over `cpu_counter_mode_full/` directories with `--classes` naming the x86 classes (the table then holds only those classes; files of hosts in other classes are listed as ignored).
+Both `cpu_counter_mode` passes write JSON with the same file name pattern, so aggregate each pass on its own: the packaged-mode pass over the files outside `cpu_counter_mode_<MODE>/`, and the second pass over `cpu_counter_mode_full/` with `--classes` naming the x86 classes, or `cpu_counter_mode_reduced/` with `--classes` naming the Grace classes and `--mode reduced` (the table then holds only those classes; files of hosts in other classes are listed as ignored).
+`--mode <MODE>` applies the expected table's `<class>@<MODE>` rows, such as `fp_slices` NOT_RUN in the Grace reduced pass.
 Rows are campaign classes, columns the checks, cells `P 1.00` / `F 0.62` / `N` / `S`.
 Only files with `schema_version` 1 and `debug_build` true count, and the newest file per host wins.
 `scripts/lib/correctness_classes.tsv` maps hosts to classes (unmapped hosts print as `?<host>`); hosts of one class merge with the worst status winning (FAIL > NOT_RUN > SKIP > PASS).

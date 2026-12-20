@@ -23,6 +23,14 @@ Builds the **release** RPM, installs it, runs it as the real `hpcperfstats.servi
 writes a provenance-stamped metric suite. Run it on a node **reserved for this activity**,
 one node per CPU architecture (x86_64 Intel, x86_64 AMD, aarch64 CPU-only classes).
 A campaign visit runs `bin/campaign_joint_node.sh <CLUSTER>` instead: the correctness campaign first, then this profile through `bin/campaign_node_run.sh`, and `bin/campaign_post_node.sh` after it ends (`docs/how-to/run-correctness-campaign.md`, section "Run correctness and the overhead profile in one visit").
+The campaign defaults are `v315` with RPM Release `5.v315` (`HPCS_CAMPAIGN`, `HPCS_RELEASE`), above the fleet's 3.1-5: run directories `measurement/results/v315_<host>_<UTC>/`, the visit archive `/tmp/v315_<host>.tar.zst`, copied as your own user to `<WORKSPACE_ROOT>/paper_data/campaign_v315/` on the dev host (the post-run prints the `scp` line).
+The overhead run stops 60 min before the allocation ends, so `campaign_node_run.sh` needs 17 h (x86_64) or 20 h (aarch64): the arch's largest harness plan plus that reserve.
+The post-run runs the counter rotation check with `--daemon-rows` (one `OK` / `MISMATCH` verdict per core and AMD uncore begin line, exit 1 on a mismatch), then `scripts/lib/journal_check.py --all-runs` over the release journal of the overhead run (every leg's `Config:` line and begin verdicts, forbidden lines, no hourly `opa_mad_fail_delta` above 0; `hps-cc-<host>/journal_check.txt`, `JOURNAL_CHECK=0` skips it), then the spool drain check (section 0d), then puts back the node's pre-visit site conf and unit state (recorded by the joint script before the debug RPM install; the harness itself restores the post-erase state) before it packs the archive.
+The v315 verification wave runs `bin/campaign_joint_node.sh --verify-only <CLUSTER>` instead (no overhead profile; the full visit above waits for the timing campaign): the same correctness passes, then the spool drain check (section 0d) against the installed debug daemon before the debug RPM erase (the spool code is the same in both builds), then `campaign_node_run.sh --verify-only` builds and installs the same release RPM without a release window or the campaign conf, and `campaign_post_node.sh --verify-only` packs `/tmp/v315_<host>_verify.tar.zst` (no rotation check, no journal check, no hourly wait).
+The visit exits 1 when a correctness step or the spool drain check failed (a `NOT_RUN` step is not a failure), and the last line of `joint.log` is `== verify-only visit: <VERDICT>`; the verdict carries each correctness pass's elapsed minutes.
+A visit that kept the debug RPM (correctness failed or the erase deadline passed) still packs the archive with a `FAIL` verdict naming why, and keeps the debug RPM for the rerun.
+Its allocation gate is 4.5 h on both arches: 3.5 h for both correctness passes (worst estimate 170 min from the v31fit pass times plus the node-check windows they did not run) and the spool step (26 min bound), plus the verify-only minimum of 1 h (release build, 7-14 min on the v31fit nodes; install and pack, about 10 min).
+The node ends with release RPM 5.v315 installed and its state from before the visit: the joint script records the unit's enabled and active state and the site conf before the debug RPM install (`~/hps_campaign/pre_visit_unit`, `pre_visit.conf`), and the node runner restores them after the release install; without that record it uses the state after the debug RPM erase, and the verdict file's `end-state unit:` line says which.
 
 From `HPCPerfStats/monitor/` on the reserved node (in `tmux` or under `nohup`; a full run
 is up to 12 h):
@@ -95,7 +103,9 @@ shortened to fit (see step 4): with two sets raise `--max-hours` (about 24) so b
    `hpcperfstatsd-3.0-15` RPM mid-run, and the next leg started that older binary) aborts the
    run naming the leg. Keep config management from reinstalling the package on a reserved node.
 2. **Install**: saves the site conf, `rpm -Uvh --replacepkgs`, writes the site conf back
-   (the spec lists it without `%config`, so the RPM overwrites it), checks `server`/`queue`.
+   (`%config(noreplace)` keeps an edited conf, older specs overwrite it), checks `server`/`queue`.
+   One second after that it writes the epoch to `window_start` in the result dir: the
+   campaign post-run judges the release journal from there, past the daemon `%post` started.
    `restore.sh` is written to the result dir before any change. A fresh node needs
    `--conf PATH`. The measured package stays installed afterwards (reserved node).
 3. **Discovery**: one 2-minute ALL start; the daemon's `Enabled types:` journal line is the
@@ -144,6 +154,7 @@ shortened to fit (see step 4): with two sets raise `--max-hours` (about 24) so b
 | `profile.json` | schema v1; every metric `{value, unit, ci95, n, source}` or `{status: NOT_MEASURED, reason}`; `governor_sets` (per governor: `headline`, `metrics`, `collector_matrix`, `baseline_drift`, from that set's legs only); top-level `metrics` / `collector_matrix` are the first set's (`metrics_governor`); `collector_matrix.variants` (paired VARIANT rows) and `schema_keys` (emitted keys per type) |
 | `report.md` | **headline: daemon wakeups/s (voluntary + nonvoluntary context switches of every thread) next to core-s/h, one row per governor**, with the ALL-leg clock p50 and the OFF-leg node busy cores; then per governor the headline table and per-driver table (SOLO − NONE paired within block, share of ALL, interaction residual); hottest daemon threads per governor (`thread_top`: tid, comm, core-s/h, user s/h, system s/h, wakeups/s, active = share of 1 s windows with run time > 0; `—` where older raw lacks the field; embedded DCGM/NVML workers share the daemon's name, so match tids with `gdb -p PID -batch -ex 'thread apply all bt'`); legs with governor, busy cores, clock min/p50/max, wakeups/s |
 | `profile_row.csv` | one row of headline metrics |
+| `window_start` | epoch 1 s after the RPM install and conf write; start of the release journal window `campaign_post_node.sh` checks |
 | `raw/` | `samples.jsonl` per leg (1 Hz), FWQ quanta, `perf.csv`, journal excerpts, `schema.txt` (last `$` schema message drained from `<queue>_measure` on NONE/SOLO/VARIANT/CADENCE legs), `provenance.json`, `run.json`, `commands.log` |
 
 `bin/summarize_profile.py RESULT_DIR` rebuilds every output from `raw/` (it also runs after
@@ -247,6 +258,30 @@ for diagnosis and never feeds a headline number.
 ## 0c. GPU tensor-peak calibration (Blackwell HMMA / DMMA per SM per clock)
 
 `measurement/bin/gpu_tensor_calibrate.sh build` then `run`: procedure in [Run the correctness campaign](../docs/how-to/run-correctness-campaign.md#calibrate-gpu-tensor-peaks).
+
+## 0d. Spool drain check (spool-first sending)
+
+`bin/spool_drain_check.sh` checks on the node that unsent samples spill to the disk spool and that the daemon sends the spool first, oldest segment first, once the broker is back.
+`bin/campaign_post_node.sh` runs it after the rotation check and the journal check (`SPOOL_CHECK=0` skips it) and packs its output as `hps-cc-<host>/spool_drain.txt`.
+In a verification-only visit `scripts/campaign_verify_node.sh` runs it instead, against the debug daemon before the debug RPM erase (same output file, exit status in `hps-cc-<host>/spool_drain.rc`, `SPOOL_CHECK=0` skips it).
+
+What it does, as root with the unit installed and the harness not running:
+
+1. Records the unit state and copies the conf; refuses (exit 77, nothing changed) when spool segments are already in `/var/lib/hpcperfstats/dump` or the closed port has a listener.
+2. Sets `server 127.0.0.1` and `port 1` in the conf, restarts the unit and waits past the RAM window (`2 * ceil(send_freq / sample_freq) + 4` samples, plus 2 samples and 30 s); a `spool-*.sfs` segment must exist.
+3. Stops and starts the unit under the closed port and stops it again, so the second daemon's RAM ring lands in a newer segment.
+4. Restores the conf, starts the unit and polls the dump dir until no segment is left, within `2 * send_freq + 60` s.
+
+The check passes when every segment retired was the oldest one left, `spool.cursor` never moved back, the dump dir holds no segment within the bound, and the journal of the window has no lost or dropped sample.
+The conf and the unit state come back on every exit path; the conf is never printed.
+The restored daemon sends the backlog to the site broker, so those samples reach the archive.
+Polling sees a drain that one send call finishes as one step; the send order itself is checked message by message by the outage case of `tests/test_rabbitmq_integration.sh` on the dev host.
+
+To run it by hand on the node:
+
+```bash
+sudo ./measurement/bin/spool_drain_check.sh
+```
 
 ---
 

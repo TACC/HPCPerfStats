@@ -69,6 +69,17 @@ def test_help_names_cap_and_criteria():
         assert s in r.stdout
 
 
+def test_help_broker_return_says_the_spool_drains_first():
+    # Spool-first (monitor 3.1-5): ring_buffer_resend_limited sends the disk spool before the RAM
+    # ring, and the cursor is unlinked once the spool is empty.
+    out = " ".join(_run("--help").stdout.split())
+    assert "the spool drains first, oldest segment first" in out
+    assert "then the RAM window" in out
+    assert "spool_drain_check.sh" in out
+    assert "RAM window is sent first" not in out
+    assert "only spool.cursor" not in out
+
+
 _RUN = ("--binary", "/bin/true", "--rss-max-kib", "1")
 
 

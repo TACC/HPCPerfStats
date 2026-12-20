@@ -63,7 +63,9 @@ else awk -v s="$since" '$1 >= s' "$S/journal"; fi
 RPM = r"""#!/usr/bin/env bash
 case "$1" in
   -q) exit 1 ;;
-  -Uvh) printf 'server localhost\nqueue default\nuser guest\npassword guest\n' > "$FAKE_SITE_CONF" ;;
+  -Uvh) printf 'server localhost\nqueue default\nuser guest\npassword guest\n' > "$FAKE_SITE_CONF"
+    # %post starts the unit with the packaged conf.
+    test -z "${FAKE_POST_START:-}" || printf '%s c1 hpcperfstatsd[9]: Config: cpu_counter_mode=auto\n' "$(date +%s.%N)" >> "$FAKE_STATE/journal" ;;
   -qip) echo "Name : hpcperfstatsd" ;;
 esac
 exit 0
@@ -224,6 +226,27 @@ def test_execute_aborts_and_restores_on_unmapped_type(fake_host, monkeypatch):
         orchestrator.Run(args).execute()
     assert fake_host["site"].read_text() == SITE
     assert (fake_host["run"] / "raw" / "run.json").is_file()
+
+
+def test_window_start_follows_the_post_install_daemon_and_precedes_discovery(fake_host,
+                                                                             monkeypatch):
+    """campaign_post_node.sh judges the release journal from <out>/window_start: after every
+    line of the daemon rpm -Uvh's %post started with the packaged conf (cpu_counter_mode auto),
+    at or before the first start under the harness conf."""
+    monkeypatch.setenv("FAKE_POST_START", "1")
+    monkeypatch.setenv("FAKE_TYPES", "host_cpu,brand_new_collector")
+    args = orchestrator.build_parser().parse_args([
+        "--rpm", str(fake_host["rpm"]), "--out", str(fake_host["run"]), "--force",
+        "--rmq-mgmt-port", "1", "--fwq-cpus", "0", "--fwq-quantum-us", "200",
+        "--governors", "none"])
+    with pytest.raises(orchestrator.driver_map.UnmappedTypeError):
+        orchestrator.Run(args).execute()
+    start = int((fake_host["run"] / "window_start").read_text())
+    journal = (fake_host["state"] / "journal").read_text().splitlines()
+    post = [float(line.split()[0]) for line in journal if "cpu_counter_mode=auto" in line]
+    discovery = [float(line.split()[0]) for line in journal if "Enabled types:" in line]
+    assert post and discovery, journal
+    assert max(post) < start <= min(discovery)
 
 
 def test_preflight_root_shell_allocation_user(fake_host, tmp_path, monkeypatch):

@@ -1,23 +1,50 @@
 #!/usr/bin/env bash
 # After a joint-campaign overhead run: counter rotation check, then one archive of the visit.
 #
-#   measurement/bin/campaign_post_node.sh        (root, any cwd, after the overhead run ended)
+#   measurement/bin/campaign_post_node.sh [--verify-only]  (root, any cwd, after the run ended)
+#
+# --verify-only (run by campaign_node_run.sh --verify-only after its release RPM install, or by
+# campaign_joint_node.sh when the debug RPM was kept, with HPCS_VERIFY_FAIL naming why) packs the
+# verification-only visit instead: no rotation check, no daemon stop / start, no journal check and
+# no spool step (campaign_verify_node.sh ran the spool step against the debug daemon before the
+# erase). It judges what campaign_verify_node.sh recorded in /tmp/hps-cc-<host>/ (correctness.rc:
+# 0 when every correctness step passed, with the passes' minutes from passes; spool_drain.rc: the
+# spool step's exit, 77 NOT_RUN, or skipped; a missing file is NOT_RUN); HPCS_VERIFY_FAIL makes it
+# FAIL. The verdict, plus an end-state unit line from HPCS_UNIT_STATE, goes to the verdict file of
+# a new measurement/results/<campaign>_verify_<host>_<UTC>/; it packs
+# /tmp/<campaign>_<host>_verify.tar.zst with that run directory, test_runs/joint/<host>/, the
+# release build logs (<host>_31_*.log), this visit's correctness reports and /tmp/hps-cc-<host>/
+# (spool_drain.txt, the recorded files and the verify's node-check logs), and prints the verdict
+# after the scp line as the last line (== verify-only verdict: PASS|NOT_RUN|FAIL (...)); the exit
+# is 1 on FAIL (a NOT_RUN or skipped step is not a failure), else 0.
 #
 # Refuses while the harness runs. Prints the package history (a foreign install during the run
 # invalidates legs), stops the daemon if it is active, runs measurement/bin/counter_rotation_check.sh
 # (with --daemon-rows when the script offers it), starts the daemon again only if it was
 # active, saves the daemon's cpu_counter_mode, general-counter and PMU contention (WARN on
 # entering, INFO on leaving) journal lines from the check window to
-# /tmp/hps-cc-<host>/pmu_mode_journal.txt, then packs into
-# /tmp/<campaign>_<host>.tar.zst (mode 644, nothing removed):
+# /tmp/hps-cc-<host>/pmu_mode_journal.txt, runs scripts/lib/journal_check.py --all-runs over the
+# release journal of the overhead run (from the epoch in the run directory's window_start, which
+# the harness writes after its RPM install and conf write, to the rotation check;
+# every leg's Config line and begin verdicts against ~/hps_campaign/measure.conf and the class's
+# rotation table, HPCS_CLASS naming the class when the host is in no class row; forbidden lines;
+# no hourly opa_mad_fail_delta above 0; /tmp/hps-cc-<host>/release_journal.txt and
+# journal_check.txt; JOURNAL_CHECK=0 skips it), runs measurement/bin/spool_drain_check.sh
+# (spool-first: the daemon behind a closed broker port spills to the disk spool and drains it
+# oldest first once the conf is back; output in /tmp/hps-cc-<host>/spool_drain.txt;
+# SPOOL_CHECK=0 skips it), then packs into /tmp/<campaign>_<host>.tar.zst (mode 644, nothing
+# removed):
 #   the newest measurement/results/<campaign>_<host>_*/ run directory and
 #   counter_rotation_<host>_*.txt, test_runs/joint/<host>/, the overhead launch and release build
 #   logs (test_runs/overhead/<campaign>_<host>.log, <host>_31_*.log), every test_runs/monitor
 #   report for this host written after this visit's correctness start (auto in monitor/, full in
 #   monitor/cpu_counter_mode_full/), and the node-local verify logs in /tmp/hps-cc-<host>/.
+# Before the pack (and on every exit path after the harness check) it puts back the node's
+# pre-visit site conf and unit state when the joint visit recorded them (restore_pre_visit).
 # Copy it as your own user, never as root: the last line prints the scp command, with HPCS_SCP_DEST
-# (host:dir) as the target when set.
-# HPCS_CAMPAIGN (default v31fit) names the run directory and the archive; HPCS_TMP overrides /tmp
+# (host:dir) as the target when set, else <WORKSPACE_ROOT>/paper_data/campaign_<campaign> on the dev
+# host.
+# HPCS_CAMPAIGN (default v315) names the run directory and the archive; HPCS_TMP overrides /tmp
 # for the tests.
 
 # Newest entry of type $1 (d or f) named $2 directly under ${res}, by mtime.
@@ -26,30 +53,45 @@ newest() {
     | sort -n | tail -n 1 | cut -d' ' -f2-
 }
 
-main() {
-  local mon top n tmpd res chk run rot start out w crc camp t0 jl
-  local -a rows=() files=() logs=()
-  mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  top="$(cd "${mon}/.." && pwd)"
-  n="$(hostname -s)"
-  tmpd="${HPCS_TMP:-/tmp}"
-  res="${mon}/measurement/results"
-  chk="${mon}/measurement/bin/counter_rotation_check.sh"
-  camp="${HPCS_CAMPAIGN:-v31fit}"
-  out="${tmpd}/${camp}_${n}.tar.zst"
-  if pgrep -f '[o]verhead_profile.py' >/dev/null; then
-    echo "STOP: the overhead harness is still running; run this after it ends"
-    return 1
-  fi
-  run="$(newest d "${camp}_${n}_*")"
-  test -n "${run}" || {
-    echo "STOP: no run directory for ${n} under ${res}"
-    return 1
-  }
-  echo "== ${n} run=${run##*/} $(date -u +%FT%TZ)"
-  echo "== package history (a foreign install during the run invalidates legs)"
-  rpm -qa --last 2>/dev/null | grep -i hpcperf | head -n 3
+# step_verdict NAME RC NOT_RUN_RC: "NAME PASS rc=0", "NAME NOT_RUN rc=RC", "NAME skipped",
+# "NAME NOT_RUN (no rc)" for an empty RC, or "NAME FAIL rc=RC".
+step_verdict() {
+  case "$2" in
+    skipped) echo "$1 skipped" ;;
+    0) echo "$1 PASS rc=0" ;;
+    "") echo "$1 NOT_RUN (no rc)" ;;
+    "$3") echo "$1 NOT_RUN rc=$2" ;;
+    *) echo "$1 FAIL rc=$2" ;;
+  esac
+}
 
+# release_journal_check MON SINCE UNTIL DIR: journal_check.py --all-runs over the release journal
+# from epoch SINCE to epoch UNTIL against the harness conf; writes DIR/release_journal.txt and
+# DIR/journal_check.txt, returns its exit (2 NOT_RUN without the conf or SINCE).
+release_journal_check() {
+  local mon="$1" since="$2" until="$3" dir="$4" py out="$4/journal_check.txt"
+  local conf="${HOME}/hps_campaign/measure.conf"
+  local -a cls=()
+  if test -z "${since}" || ! test -f "${conf}"; then
+    echo "journal_check: NOT_RUN: no ${conf} or no window start" >"${out}"
+    return 2
+  fi
+  py="${HOME}/hps_campaign/py/python3"
+  test -x "${py}" || py=python3
+  test -z "${HPCS_CLASS:-}" || cls=(--class "${HPCS_CLASS}")
+  journalctl -u hpcperfstats --since "@${since}" --until "@${until}" --no-pager \
+    >"${dir}/release_journal.txt" 2>&1
+  "${py}" "${mon}/scripts/lib/journal_check.py" --all-runs --journal "${dir}/release_journal.txt" \
+    --conf "${conf}" ${cls[@]+"${cls[@]}"} >"${out}" 2>&1
+}
+
+# rotation_check MON N TMPD: counter_rotation_check.sh (--daemon-rows when offered) with the
+# daemon stopped, then the mode / contention journal lines of the check window into
+# TMPD/hps-cc-N/pmu_mode_journal.txt. Sets the caller's t0 to the check's start epoch.
+rotation_check() {
+  local chk="$1/measurement/bin/counter_rotation_check.sh" jl="$3/hps-cc-$2/pmu_mode_journal.txt"
+  local w crc
+  local -a rows=()
   grep -q -- '--daemon-rows' "${chk}" && rows=(--daemon-rows)
   w="$(systemctl is-active hpcperfstats)"
   test "${w}" = active && systemctl stop hpcperfstats
@@ -58,19 +100,118 @@ main() {
   crc=$?
   test "${w}" = active && systemctl start hpcperfstats
   echo "== rotation check rc=${crc} ${rows[*]}"
-  mkdir -p "${tmpd}/hps-cc-${n}"
-  jl="${tmpd}/hps-cc-${n}/pmu_mode_journal.txt"
   journalctl -u hpcperfstats --since "@${t0}" --no-pager 2>&1 \
     | grep -E 'cpu_counter_mode=|general counters per CPU|PMU counters (shared|free again)' \
     | tail -n 40 >"${jl}"
   echo "== counter-mode journal lines: $(grep -c . "${jl}") (${jl})"
-  rot="$(newest f "counter_rotation_${n}_*.txt")"
+}
 
+# Full post-run only: puts back the node's pre-visit site conf and unit state from the joint
+# visit's record (measurement/lib/pre_visit.sh), once, before the pack and on every exit path
+# after the post-run started (EXIT trap); without a record the harness's end state stays.
+restore_pre_visit() {
+  local d="${HOME}/hps_campaign" pv en run conf="conf kept"
+  local etc="${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
+  test -z "${PV_DONE:-}" || return 0
+  PV_DONE=1
+  if ! pv="$(pre_visit_read "${d}")"; then
+    echo "== end state: as the harness left it (no pre-visit record)"
+    return 0
+  fi
+  read -r en run <<<"${pv}"
+  pre_visit_apply "${en}" "${run}" "${d}/pre_visit.conf" "${etc}" && conf="site conf restored"
+  pre_visit_clear "${d}"
+  echo "== end state: unit ${run} / ${en}d, ${conf} (pre-visit record)"
+}
+
+main() {
+  local mon top n tmpd res run rot start out camp t0 sd rc cc verify=0 kind="" verdict
+  local -a files=() logs=() names=()
+  if test "${1:-}" = --verify-only; then
+    verify=1 kind=verify_
+  fi
+  mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  top="$(cd "${mon}/.." && pwd)"
+  n="$(hostname -s)"
+  tmpd="${HPCS_TMP:-/tmp}"
+  res="${mon}/measurement/results"
+  camp="${HPCS_CAMPAIGN:-v315}"
+  out="${tmpd}/${camp}_${n}${kind:+_verify}.tar.zst"
+  if pgrep -f '[o]verhead_profile.py' >/dev/null; then
+    echo "STOP: the overhead harness is still running; run this after it ends"
+    return 1
+  fi
+  # shellcheck source=../lib/pre_visit.sh
+  . "${mon}/measurement/lib/pre_visit.sh"
+  if test "${verify}" = 0; then
+    trap restore_pre_visit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
+  if test "${verify}" = 1; then
+    run="${res}/${camp}_verify_${n}_$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "${run}"
+  else
+    run="$(newest d "${camp}_${n}_*")"
+  fi
+  test -n "${run}" || {
+    echo "STOP: no run directory for ${n} under ${res}"
+    return 1
+  }
+  echo "== ${n} run=${run##*/} $(date -u +%FT%TZ)"
+  echo "== package history (a foreign install during the run invalidates legs)"
+  rpm -qa --last 2>/dev/null | grep -i hpcperf | head -n 3
+
+  mkdir -p "${tmpd}/hps-cc-${n}"
+  if test "${verify}" = 1; then
+    cc="${tmpd}/hps-cc-${n}"
+    verdict="$(step_verdict correctness "$(cat "${cc}/correctness.rc" 2>/dev/null)" -)"
+    test -s "${cc}/passes" && verdict="${verdict} ($(cat "${cc}/passes"))"
+    verdict="${verdict}, $(step_verdict "spool drain" \
+      "$(cat "${cc}/spool_drain.rc" 2>/dev/null)" 77)"
+    if test -n "${HPCS_VERIFY_FAIL:-}"; then
+      verdict="FAIL (${HPCS_VERIFY_FAIL}; ${verdict})"
+    else
+      case "${verdict}" in
+        *FAIL*) verdict="FAIL (${verdict})" ;;
+        *NOT_RUN* | *skipped*) verdict="NOT_RUN (${verdict})" ;;
+        *) verdict="PASS (${verdict})" ;;
+      esac
+    fi
+    echo "${verdict}" >"${run}/verdict"
+    test -z "${HPCS_UNIT_STATE:-}" || echo "end-state unit: ${HPCS_UNIT_STATE}" >>"${run}/verdict"
+  else
+    rotation_check "${mon}" "${n}" "${tmpd}"
+    sd="${tmpd}/hps-cc-${n}/spool_drain.txt"
+    if test "${JOURNAL_CHECK:-1}" = 0; then
+      echo "== journal check skipped (JOURNAL_CHECK=0)"
+    else
+      release_journal_check "${mon}" "$(cat "${run}/window_start" 2>/dev/null)" "${t0}" \
+        "${tmpd}/hps-cc-${n}"
+      rc=$?
+      echo "== journal check rc=${rc}" \
+        "$(tail -n 1 "${tmpd}/hps-cc-${n}/journal_check.txt" | cut -c1-150)"
+    fi
+    if test "${SPOOL_CHECK:-1}" = 0; then
+      echo "== spool drain skipped (SPOOL_CHECK=0)"
+    else
+      "${mon}/measurement/bin/spool_drain_check.sh" </dev/null >"${sd}" 2>&1
+      rc=$?
+      echo "== spool drain rc=${rc} $(tail -n 1 "${sd}" | cut -c1-150)"
+    fi
+  fi
+
+  test "${verify}" = 1 || restore_pre_visit
   files=("${run#"${top}"/}")
-  test -n "${rot}" && files+=("${rot#"${top}"/}")
+  names=(-name "${n}_31_*.log")
+  if test "${verify}" = 0; then
+    rot="$(newest f "counter_rotation_${n}_*.txt")"
+    test -n "${rot}" && files+=("${rot#"${top}"/}")
+    names+=(-o -name "${camp}_${n}.log")
+  fi
   test -d "${top}/test_runs/joint/${n}" && files+=("test_runs/joint/${n}")
   while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
-    -maxdepth 1 -type f \( -name "${camp}_${n}.log" -o -name "${n}_31_*.log" \) 2>/dev/null | sort)
+    -maxdepth 1 -type f \( "${names[@]}" \) 2>/dev/null | sort)
   start="${tmpd}/hps-cc-${n}/start"
   if test -e "${start}"; then
     while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" \
@@ -87,7 +228,11 @@ main() {
   }
   chmod 644 "${out}"
   echo "== archive ${out} $(du -h "${out}" | cut -f1)"
-  echo "As your own user: scp ${out} ${HPCS_SCP_DEST:-<DEV_HOST>:<PAPER_DATA_DIR>}/"
+  echo "As your own user: scp ${out}" \
+    "${HPCS_SCP_DEST:-<DEV_HOST>:<WORKSPACE_ROOT>/paper_data/campaign_${camp}}/"
+  test "${verify}" = 1 || return 0
+  echo "== verify-only verdict: ${verdict}"
+  test "${verdict%% *}" != FAIL
 }
 
 main "$@"

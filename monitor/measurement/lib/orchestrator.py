@@ -688,6 +688,10 @@ class Run:
             if errs:
                 raise PreflightError("; ".join(errs))
         self.systemctl("daemon-reload")
+        # The campaign post-run reads the release journal from window_start, which one second on
+        # sorts after every line of the daemon %post started and before any start under this conf.
+        time.sleep(1)
+        (self.out / "window_start").write_text(f"{int(time.time())}\n")
 
     def provenance(self) -> None:
         props = self.systemctl("show", UNIT, "-p", ",".join(UNIT_PROPS), check=False).stdout
