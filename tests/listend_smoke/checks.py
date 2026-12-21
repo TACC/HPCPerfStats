@@ -226,8 +226,9 @@ class ListendContext(core.TierContext):
 
     Returns:
       int | None: boot_ready ``consumers=``, else the newest
-      ``listend amqp consumers=`` line, else the census ``consuming=``
-      denominator, else None.
+      ``listend amqp consumers=`` line, else a nonzero census
+      ``consuming=`` denominator (0 means no consumer is bound yet, not a
+      configured count), else None.
 
     Examples:
       >>> ListendContext("t0", [], None, 0.0, 1.0).consumers is None
@@ -240,7 +241,7 @@ class ListendContext(core.TierContext):
     if value is None and self.census:
       value = num(
         (self.census[-1].tokens.get("consuming") or "").split("/")[-1]
-      )
+      ) or None
     return int(value) if value is not None else None
 
   @cached_property

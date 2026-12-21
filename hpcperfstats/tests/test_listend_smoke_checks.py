@@ -628,6 +628,18 @@ def test_archive_pool():
   assert sev(ctx(lines), K.check_archive_pool) == "fail"
 
 
+def test_archive_pool_unknown_consumers_while_broker_refuses():
+  """hpcperfstats02 2026-12-21: the broker never booted, so listend logged
+  no consumer count and its census said ``consuming=0/0``; the check failed
+  with "expected 2 x 0 consumers" instead of treating the count as
+  unknown."""
+  lines = [ln(1, "listend archive pool started threads=32")]
+  lines.append(census(60, consuming="0/0"))
+  c = ctx(sorted(lines))
+  assert c.consumers is None
+  assert sev(c, K.check_archive_pool) != "fail"
+
+
 def test_db_pool():
   assert sev(ctx(healthy(2)), K.check_db_pool) == "info"
   lines = [*healthy(2), ln(1, "listend db ingest pool started workers=32")]
