@@ -10,6 +10,14 @@ The campaign post-run printed `scp <archive> <host>:/data/HPCPerfStats/paper_dat
 | --- | --- |
 | Create the destination directory on the dev host before giving the copy command (the agent runs on the dev host: `mkdir -p <DIR>`), or give one connection that creates it and writes the file: `ssh <USER>@<HOST> "mkdir -p <DIR> && cat > <DIR>/<FILE>" < <ARCHIVE>`. Always name the dev-host user in the target (`<USER>@<HOST>`, the account the agent runs as on the dev host): the copy runs from a root shell on the node, where a bare host means `root@` | Give an `scp` to a new directory and assume it exists, or a target without the user; every connection to the dev host costs a password and a token |
 
+## Anti-pattern - bare words like `failed` in a debug-daemon journal filter (LS6 c318-005, Vista c642-041 2026-12-21)
+
+A diagnostic filtered `journalctl -u hpcperfstats` with `grep -E 'Started|...|failed'` on a node running the DEBUG RPM. The debug daemon logs every unread key each collect (`stats_active_slot:235: host_vm - zone_reclaim_failed -1`, `thp_split_page_failed`, ...), so `failed` matched key names and `tail -n 60` showed only that flood; the systemd start/stop lines and the daemon's own WARN/Config lines never reached the paste.
+
+| Do | Don't |
+| --- | --- |
+| Take systemd lifecycle lines from the unit's systemd records (`journalctl -u hpcperfstats -o cat _COMM=systemd`, or `systemctl show -p ActiveEnterTimestamp,NRestarts,ExecMainStatus hpcperfstats`), and filter daemon lines with anchored phrases and an exclusion: `grep -vE 'stats_active_slot' \| grep -E 'Config:|WARN|PMU counters|ERROR'` | Bare words (`failed`, `error`, `start`) that occur inside DEBUG key names or per-key trace lines |
+
 ## Anti-pattern - a fixed checkout path in a node block (Vista i618-141 2026-12-06)
 
 A joint-campaign visit block set `M=/root/taccstatstesting/HPCPerfStats/monitor` because an LS6 node had its checkout there (2026-11-23). On i618-141 the operator's freshly pulled checkout lived elsewhere, so the guard printed `grep: ...: No such file or directory` and `STOP: stale`, and the visit needed a second round trip. The checkout path differs per node and per operator.
