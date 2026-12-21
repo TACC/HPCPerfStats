@@ -47,6 +47,11 @@ from hpcperfstats.analysis.metrics.lib.job_host_data_scope import (
 from hpcperfstats.analysis.metrics.lib.phase_profile import (
   phase as _profile_phase,
 )
+from hpcperfstats.analysis.metrics.lib.window_time import (
+  as_utc,
+  in_zone_of,
+  real_add,
+)
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.site.lib.machine.cache_utils import (
   KEY_JID_HOST_WINDOW_ROW_COUNT,
@@ -267,7 +272,7 @@ def _estimate_one_min_samples_for_window(start_time: Any, end_time: Any) -> int:
     60
   """
   try:
-    span_s = float((end_time - start_time).total_seconds())
+    span_s = float((as_utc(end_time) - as_utc(start_time)).total_seconds())
   except Exception:
     return 1
   if not (span_s > 0):
@@ -357,13 +362,18 @@ def _iter_aggregate_time_filter_chunks(
     yield dict(tkw)
     return
   try:
-    cur = gte
-    while cur < lte:
+    # Step and compare in UTC so slices stay equal in real time across a
+    # DST change; bounds go back in the window's zone.
+    cur, stop = as_utc(gte), as_utc(lte)
+    while cur < stop:
       nxt = cur + timedelta(seconds=slice_s)
-      if nxt >= lte:
-        yield {"time__gte": cur, "time__lte": lte}
+      if nxt >= stop:
+        yield {"time__gte": in_zone_of(gte, cur), "time__lte": lte}
         break
-      yield {"time__gte": cur, "time__lt": nxt}
+      yield {
+        "time__gte": in_zone_of(gte, cur),
+        "time__lt": in_zone_of(gte, nxt),
+      }
       cur = nxt
   except TypeError:
     # Non-datetime bounds (unit tests / odd callers): one chunk, no wall split.
@@ -404,12 +414,12 @@ def _split_time_filter_for_timeout(time_filter: Any) -> Any:
   if gte is None or lte is None:
     return None
   try:
-    span_s = float((lte - gte).total_seconds())
+    span_s = float((as_utc(lte) - as_utc(gte)).total_seconds())
   except Exception:
     return None
   if span_s < 120.0:
     return None
-  mid = gte + timedelta(seconds=span_s / 2.0)
+  mid = real_add(gte, timedelta(seconds=span_s / 2.0))
   return (
     {"time__gte": gte, "time__lte": mid},
     {"time__gt": mid, "time__lte": lte},
@@ -1394,7 +1404,7 @@ class jid_table:
     n_hosts = len(self.acct_host_list)
     budget = int(cfg.get_plot_aggregate_max_host_time_points())
     n_buckets = _resolve_plot_aggregate_time_bucket_count(n_hosts)
-    step = (self.end_time - self.start_time) / n_buckets
+    step = (as_utc(self.end_time) - as_utc(self.start_time)) / n_buckets
     if step.total_seconds() < LARGE_JOB_SLOT_S:
       return
     est_samples = _estimate_one_min_samples_for_window(
@@ -1413,7 +1423,7 @@ class jid_table:
       )
     if not need_sampling:
       return
-    slots = [self.start_time + step * i for i in range(n_buckets)]
+    slots = [real_add(self.start_time, step * i) for i in range(n_buckets)]
     self._base_filter = {
       "time__slots": slots,
       "time__slot_s": LARGE_JOB_SLOT_S,

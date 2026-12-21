@@ -40,6 +40,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.k0_decode import (
 from hpcperfstats.analysis.metrics.lib.prewarm_progress import (
   report_prewarm_progress,
 )
+from hpcperfstats.analysis.metrics.lib.window_time import as_utc, real_add
 from hpcperfstats.dbload.lib.process_title import running_under_gunicorn
 
 COPY_SELECT_COLUMNS = (
@@ -87,9 +88,14 @@ def _time_clause(time_filter: dict[str, Any] | None) -> tuple[str, list[Any]]:
   if not time_filter:
     return "TRUE", []
   if "time__slots" in time_filter:
+    # Slots in the site zone compare by wall time, which misorders the
+    # repeated hour of a DST fall-back, so order and add by instant.
     slots = list(time_filter["time__slots"])
     width = timedelta(seconds=int(time_filter["time__slot_s"]))
-    return "h.time >= %s AND h.time < %s", [min(slots), max(slots) + width]
+    return "h.time >= %s AND h.time < %s", [
+      min(slots, key=as_utc),
+      real_add(max(slots, key=as_utc), width),
+    ]
   if "time__in" in time_filter:
     return "h.time = ANY(%s::timestamptz[])", [list(time_filter["time__in"])]
   parts: list[str] = []

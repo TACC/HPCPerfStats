@@ -52,6 +52,7 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   SentinelRun,
   load_sentinel_runs,
 )
+from hpcperfstats.analysis.metrics.lib.window_time import as_utc
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   GPU_STATS_TYPES,
   HOST_CPU_HW_TYPE,
@@ -184,7 +185,8 @@ def _slot_delta_scale(base: dict[str, Any]) -> float:
   width = base.get("time__slot_s")
   if len(slots) < 2 or not width:
     return 1.0
-  return max(1.0, (slots[1] - slots[0]).total_seconds() / float(width))
+  spacing = as_utc(slots[1]) - as_utc(slots[0])
+  return max(1.0, spacing.total_seconds() / float(width))
 
 
 def direct_perf_hosts(jt: Any) -> frozenset[str]:
