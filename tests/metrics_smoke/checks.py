@@ -2772,6 +2772,15 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("METRICS-FRESH-COVERAGE", T12, check_fresh_coverage),
     CheckSpec("METRICS-GATE-FAILED", T12, check_gate_failed),
     CheckSpec("METRICS-PREWARM", TIERS, check_prewarm),
+    CheckSpec(
+      "METRICS-FIRST-LAST-BOUND",
+      TIERS,
+      _lines_check(
+        "METRICS-FIRST-LAST-BOUND",
+        ("FIRST-LAST-BOUND",),
+        "first_last bisection bound",
+      ),
+    ),
     CheckSpec("METRICS-PREWARM-KILLED", TIERS, check_prewarm_killed),
     CheckSpec("METRICS-ARTIFACTS", T12, check_artifacts),
     CheckSpec("METRICS-COMPLETIONS", TIERS, check_completions),

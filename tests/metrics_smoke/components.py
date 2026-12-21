@@ -291,7 +291,7 @@ REGISTRY: tuple[Component, ...] = (
     "role",
     _m("COMPUTE"),
     _m("COMPUTE"),
-    _m("FAILING", "DB-UNAVAILABLE"),
+    _m("FAILING", "DB-UNAVAILABLE", "FIRST-LAST-BOUND"),
   ),
   _c(
     "role:public-ef-refresh",

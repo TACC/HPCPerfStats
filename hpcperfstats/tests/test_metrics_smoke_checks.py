@@ -549,6 +549,20 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
       [census(150, 1, prewarm="backlog:3,oldest_s:1200.0,backpressure:0")]
     ),
   ),
+  "METRICS-FIRST-LAST-BOUND": (
+    "fail",
+    lambda: ctx(
+      [
+        ln(
+          100,
+          "WARN metrics first_last bisection bound jid=7 host=c1"
+          " loop=first steps=256 start=a end=b lo=c hi=d t=e own=True"
+          " suppressed_n=0",
+          "metrics-pool",
+        )
+      ]
+    ),
+  ),
   "METRICS-PREWARM-KILLED": (
     "fail",
     lambda: ctx(_kills(*range(C.PREWARM_KILL_FAIL_JOBS))),

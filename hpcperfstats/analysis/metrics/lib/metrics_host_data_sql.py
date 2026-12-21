@@ -4,19 +4,34 @@ Set-based PostgreSQL helpers for metrics / update_metrics offload paths.
 Attributes:
   LIVE_DISTINCT_STATEMENT_TIMEOUT_MS: Local statement_timeout (ms) for live
     distinct freshen probes.
+  FIRST_LAST_BISECT_MAX_STEPS: Most steps one bisection loop of
+    ``first_last_scoped_times`` may take before the job fails. Algorithmic,
+    not a timeout or retry knob: each step at least halves the interval,
+    so microsecond precision over any datetime span takes at most about 64
+    steps; a loop past this bound is not converging (a probe answered
+    outside the bounds it was sent).
+  FIRST_LAST_BOUND_LOG_INTERVAL_S: Shortest gap between two
+    ``metrics first_last bisection bound`` lines; the ones held back are
+    counted as ``suppressed_n=`` on the next.
+  _FIRST_LAST_BOUND_LOG: Process-wide throttle of that line.
   _COUNTER_VALUE_COLS: ``host_data`` columns safe to interpolate into SQL.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 from hpcperfstats.analysis.metrics.lib.phase_profile import (
   phase as _profile_phase,
 )
+from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
+from hpcperfstats.dbload.lib.print_utils import log_print
 
 # Short budget for optional live-distinct freshen (not portal default ~120s).
 LIVE_DISTINCT_STATEMENT_TIMEOUT_MS = 15000
+FIRST_LAST_BISECT_MAX_STEPS = 256
+FIRST_LAST_BOUND_LOG_INTERVAL_S = 300.0
+_FIRST_LAST_BOUND_LOG = LogThrottle(FIRST_LAST_BOUND_LOG_INTERVAL_S)
 
 
 def in_window_per_host_min_max_rows(
@@ -102,6 +117,87 @@ def _scope_sql(
   )
 
 
+def _utc_midpoint(start: Any, end: Any) -> Any:
+  """
+  Real-time midpoint of an aware window, as a UTC datetime.
+
+  Job windows arrive in the site zone from ``jid_table``, and on two
+  datetimes of one ZoneInfo both ``end - start`` and ``+ timedelta`` are
+  wall-time arithmetic, so a local-zone midpoint lands up to an hour off
+  across a DST change.
+
+  Args:
+    start (Any): Aware window start.
+    end (Any): Aware window end.
+
+  Returns:
+    Any: UTC datetime halfway between them.
+
+  Examples:
+    >>> from datetime import datetime
+    >>> from zoneinfo import ZoneInfo
+    >>> chi = ZoneInfo("America/Chicago")
+    >>> _utc_midpoint(
+    ...   datetime(2026, 11, 1, 0, 30, tzinfo=chi),
+    ...   datetime(2026, 11, 1, 2, 30, tzinfo=chi),
+    ... ).isoformat()
+    '2026-11-01T07:00:00+00:00'
+  """
+  from datetime import UTC
+
+  start, end = start.astimezone(UTC), end.astimezone(UTC)
+  return start + (end - start) / 2
+
+
+def _bisection_bound_exceeded(
+  jid: str, host: str, window: tuple[Any, Any], loop: str, state: tuple
+) -> NoReturn:
+  """
+  Log one rate-limited WARN for a non-converging bisection and fail the job.
+
+  Raises ``RuntimeError`` (never a Django DB error, which
+  ``run_with_db_retry`` would retry in place), so ``_unwrap`` takes the
+  compute-failure path and no bounds are returned.
+
+  Args:
+    jid (str): Job id.
+    host (str): Hostname.
+    window (tuple[Any, Any]): Job window ``(start, end)``.
+    loop (str): ``first`` or ``last``.
+    state (tuple): ``(lo, hi, t, own)`` at the bound: the interval and the
+      last sample time with its ownership.
+
+  Returns:
+    NoReturn: Always raises.
+
+  Raises:
+    RuntimeError: Always, naming ``FIRST_LAST_BISECT_MAX_STEPS``.
+
+  Examples:
+    >>> _bisection_bound_exceeded(  # doctest: +ELLIPSIS
+    ...   "7", "h", (0, 1), "first", (0, 1, 0, True)
+    ... )
+    Traceback (most recent call last):
+    ...
+    RuntimeError: first_last_scoped_times first bisection exceeded ...
+  """
+  lo, hi, t, own = state
+  held = _FIRST_LAST_BOUND_LOG.take()
+  if held is not None:
+    log_print(
+      f"WARN metrics first_last bisection bound jid={jid} host={host}"
+      f" loop={loop} steps={FIRST_LAST_BISECT_MAX_STEPS}"
+      f" start={window[0]} end={window[1]} lo={lo} hi={hi} t={t}"
+      f" own={own} suppressed_n={held}",
+      flush=True,
+    )
+  raise RuntimeError(
+    f"first_last_scoped_times {loop} bisection exceeded"
+    f" FIRST_LAST_BISECT_MAX_STEPS={FIRST_LAST_BISECT_MAX_STEPS} steps"
+    f" jid={jid} host={host}"
+  )
+
+
 def first_last_scoped_times(
   hosts: list[str],
   start: Any,
@@ -134,6 +230,11 @@ def first_last_scoped_times(
   Returns:
     dict[str, tuple[Any, Any]]: Host to ``(first, last)``.
 
+  Raises:
+    RuntimeError: A bisection loop reached ``FIRST_LAST_BISECT_MAX_STEPS``
+      (``_bisection_bound_exceeded``); the job takes the compute-failure
+      path.
+
   Examples:
     >>> first_last_scoped_times([], None, None)
     {}
@@ -145,10 +246,14 @@ def first_last_scoped_times(
       list(hosts), {"time__gte": start, "time__lte": end}
     )
     return {r["host"]: (r["mn"], r["mx"]) for r in rows}
-  from datetime import timedelta
+  from datetime import UTC, timedelta
 
   from django.db import connection
 
+  # Bisect in UTC: zone-local arithmetic put a midpoint an hour past ``hi``
+  # across a DST fall-back, so loop 1 never converged (hpcperfstats04
+  # 2026-12-21; ``_utc_midpoint``).
+  start, end = start.astimezone(UTC), end.astimezone(UTC)
   excl = set(exclusive_hosts or ())
   scope, scope_params = _scope_sql(jid, [h for h in hosts if h in excl])
   # Nearest sample in a half-open interval plus whether it has a job row;
@@ -197,12 +302,25 @@ def first_last_scoped_times(
         out[host] = (None, None)
         continue
       lo, hi = start - tick, anchor  # first owned sample is in (lo, hi]
-      while hi - lo > tick:
+      t = own = None
+      for steps in range(FIRST_LAST_BISECT_MAX_STEPS + 1):
+        if hi - lo <= tick:
+          break
+        if steps == FIRST_LAST_BISECT_MAX_STEPS:
+          _bisection_bound_exceeded(
+            jid, host, (start, end), "first", (lo, hi, t, own)
+          )
         mid = lo + (hi - lo) / 2
         t, own = _sample(latest_in, lo, mid)
         lo, hi = (lo, t) if own else (mid, hi)
       first, lo, hi = hi, anchor, end + tick  # last owned is in [lo, hi)
-      while hi - lo > tick:
+      for steps in range(FIRST_LAST_BISECT_MAX_STEPS + 1):
+        if hi - lo <= tick:
+          break
+        if steps == FIRST_LAST_BISECT_MAX_STEPS:
+          _bisection_bound_exceeded(
+            jid, host, (start, end), "last", (lo, hi, t, own)
+          )
         mid = lo + (hi - lo) / 2
         t, own = _sample(earliest_in, mid, hi)
         lo, hi = (t, hi) if own else (lo, mid)
@@ -248,7 +366,7 @@ def hosts_owning_mid_sample(
 
   excl = set(exclusive_hosts or ())
   scope, scope_params = _scope_sql(jid, [h for h in hosts if h in excl])
-  mid = start + (end - start) / 2
+  mid = _utc_midpoint(start, end)
   # Scalar subquery in the SELECT list, never ``WHERE EXISTS``: hs04 v3
   # flattened EXISTS into a hash semi-join over every job-scoped row of
   # host_data (all chunks, all hosts) and it timed out. A target-list
@@ -350,7 +468,7 @@ def rows_per_sample_estimate(hosts: list[str], start: Any, end: Any) -> int:
     return 0
   from django.db import connection
 
-  mid = start + (end - start) / 2
+  mid = _utc_midpoint(start, end)
   sql = (
     "SELECT COALESCE(MAX((SELECT COUNT(*) FROM host_data d"
     " WHERE d.host = h.host AND d.time >= %s AND d.time <= %s"

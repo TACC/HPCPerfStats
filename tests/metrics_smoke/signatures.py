@@ -338,6 +338,24 @@ SIGNATURES: tuple[Signature, ...] = (
     " no check grades it",
   ),
   line(
+    "FIRST-LAST-BOUND",
+    "warn",
+    "metrics first_last bisection bound ",
+    f"{SM}#section-43-consumer-and-compute",
+    regex=r"metrics first_last bisection bound jid=(?P<jid>\S+)"
+    r" host=(?P<host>\S+) loop=(?P<loop>first|last) steps=(?P<steps>\d+)"
+    r".* suppressed_n=(?P<suppressed>\d+)",
+    modules=("hpcperfstats/analysis/metrics/lib/metrics_host_data_sql.py",),
+    example="WARN metrics first_last bisection bound jid=71526 host=c117-002"
+    " loop=first steps=256 start=2026-11-01 00:13:02-05:00"
+    " end=2026-11-01 20:13:12-06:00 lo=2026-11-01 06:31:00+00:00"
+    " hi=2026-11-01 06:32:00+00:00 t=2026-11-01 06:32:00+00:00 own=True"
+    " suppressed_n=0",
+    note="a job-bound bisection stopped at FIRST_LAST_BISECT_MAX_STEPS and"
+    " failed its job (worker_compute_error); at most one line per"
+    " FIRST_LAST_BOUND_LOG_INTERVAL_S, suppressed_n counts the rest",
+  ),
+  line(
     "PREWARM-KILLED",
     "error",
     "prewarm worker exceeded ",
