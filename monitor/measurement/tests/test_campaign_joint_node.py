@@ -41,7 +41,8 @@ STUBS = {
             'sed -i \'2i echo "pinned $*" >>"$CALLS"\' "$JOINT_SCRIPT";; esac'),
 }
 VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-} '
-          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} pkg=${PACKAGED_CONF:-}" '
+          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} pkg=${PACKAGED_CONF:-} '
+          'vr=${HPCS_VISIT_REMOVES:-}" '
           '>>"$CALLS"; mkdir -p "$HPCS_ETC_DIR"; echo "server x" >"$HPCS_ETC_DIR/hpcperfstats.conf"; '
           '[ -z "${DEADLINE:-}" ] || echo "STOP: allocation too short for the pack"; '
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
@@ -425,7 +426,17 @@ def test_the_verify_runs_on_the_debug_rpms_own_conf(tree, flags):
     # 600) survived the install as %config(noreplace) on c317-016 / c318-005.
     res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
     assert res.returncode == 0, res.stdout + res.stderr
-    assert " pkg=1\n" in calls, calls
+    assert " pkg=1 " in calls, calls
+
+
+@pytest.mark.parametrize("flags", [(), ("--verify-only",)])
+def test_the_visit_tells_the_verify_that_it_owns_the_package_removal(tree, flags):
+    # A standalone campaign_verify_node.sh removes the package itself; inside a visit the
+    # removal waits for the pack (verify-only) and the full visit's overhead run needs the
+    # broker keys after a passing verify, so the visit removes it.
+    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert " vr=1\n" in calls, calls
 
 
 def test_kept_debug_rpm_in_the_full_visit_prints_no_visit_verdict(tree):

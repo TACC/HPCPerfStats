@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Correctness-campaign node verify: site conf, pull, gates, debug RPM verify, GPU steps, the
-# second cpu_counter_mode pass, then erase the debug RPM only when every step returned 0.
+# second cpu_counter_mode pass, then the debug RPM erase or the package removal.
+#
+# Run by itself, the script ends without our package or conf on the node, pass or fail
+# (.claude/rules/monitor/monitor-operator-node-testing.md): from the debug verify on, the last
+# step and an EXIT trap (TERM, Ctrl-C) run remove_monitor_package (measurement/lib/
+# remove_package.sh); a STOP before the verify (checkout, pin, prepare) removes nothing.
+# HPCS_VISIT_REMOVES=1 (set by measurement/bin/campaign_joint_node.sh, which removes the package
+# after its pack or its overhead run) instead erases only the debug RPM, and only when every step
+# returned 0, so the overhead run keeps the broker keys; otherwise a KEEP line names the step rc
+# values.
 #
 #   scripts/campaign_verify_node.sh ls6|stampede3|vista|gb200      (root, any cwd)
 #
@@ -21,14 +30,14 @@
 # it, another value is skipped with a line. gb200 runs it with its standalone checks off too.
 # HPCS_COMMIT (sha or prefix): fetch and check out that commit (detached) instead of pulling
 # master, and stop before the build unless HEAD then matches it.
-# HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) keeps the
-# debug RPM when the erase would come too late to leave the overhead run its hours;
+# HPCS_ERASE_DEADLINE (epoch seconds, set by measurement/bin/campaign_joint_node.sh) fails the
+# run when the erase would come too late to leave the overhead run its hours;
 # HPCS_NEXT_STEP (default "overhead run") names the step the visit runs after the erase.
 # HPCS_VERIFY_ONLY=1 (the joint script's --verify-only visit) adds the spool drain step before
 # the erase deadline check and the erase (visit_steps).
 # On x86_64 the first verify runs with the packaged `cpu_counter_mode auto`; a passing node must
 # resolve it to reduced (mux interval at the kernel default), which the `$cpu_counter_mode` banner in
-# the debug shm schema shows (`reduced auto rotated <G>`); any other mode keeps the debug RPM.
+# the debug shm schema shows (`reduced auto rotated <G>`); any other mode fails the run.
 #
 # Replaces two operator paste blocks (6.2 KB / 4.1 KB): a paste over 4 KB loses lines on
 # cluster nodes (c313-031 2026-11-23, see measurement/bin/campaign_node_run.sh). Everything runs
@@ -36,7 +45,7 @@
 # HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
 # HPCS_PMU_DEVICES override system paths for the tests (defaults /root, /tmp,
 # /dev/shm/hpcperfstatsd-debug, /opt/apps/cmake, /etc/hpcperfstats/hpcperfstats.conf,
-# /sys/bus/event_source/devices).
+# /sys/bus/event_source/devices); HPCS_ETC_DIR / HPCS_SYSCONFIG those of the removal.
 BAK="${HPCS_CONF_BAK_DIR:-/root}"
 TMPD="${HPCS_TMP:-/tmp}"
 D="${HPCS_DEBUG_SHM:-/dev/shm/hpcperfstatsd-debug}"
@@ -107,6 +116,7 @@ verify_run() {
   PRC=$?
   echo "== prep rc=$PRC"
   test "$PRC" -ne 0 && { tail -n 20 "$L/prep.log"; return 1; }
+  trap end_run EXIT
   env "$@" RPM_BUILD=1 REPORT_DIR="$R" timeout 10800 \
     ./scripts/rpm_debug_shm_verify.sh </dev/null >"$L/verify.log" 2>&1
   VRC=$?
@@ -170,7 +180,7 @@ mode_run() {
   local t0
   t0=$(date +%s)
   cp -p "$ETC" "$TMPD/hps-etc-conf.bak" || return 1
-  trap 'cp -p "$TMPD/hps-etc-conf.bak" "$ETC"; systemctl restart hpcperfstats' EXIT
+  trap 'cp -p "$TMPD/hps-etc-conf.bak" "$ETC"; systemctl restart hpcperfstats; end_run' EXIT
   echo "cpu_counter_mode $m" >>"$ETC"
   systemctl restart hpcperfstats
   nc_wait_payload 300 "$(nc_mark)"
@@ -185,7 +195,7 @@ mode_run() {
   tail -n 5 "$L/verify_$m.log" | cut -c1-160
   show_json "$RF"
   cp -p "$TMPD/hps-etc-conf.bak" "$ETC"
-  trap - EXIT
+  trap end_run EXIT
   systemctl restart hpcperfstats
   nc_wait_payload 300 "$(nc_mark)"
   test "$FRC" = 0
@@ -308,8 +318,11 @@ visit_steps() {
   echo "== spool drain rc=$src $(tail -n 1 "$l/spool_drain.txt" | cut -c1-150)"
 }
 
-# $1 header line, $2 KEEP line; erases only when VRC, S2 (GPU / tester), FRC (second mode pass)
-# and ARC (auto mode) are all 0 and the erase deadline has not passed.
+# Last step and EXIT trap from the debug verify on: a standalone run removes the package.
+end_run() { test -n "${HPCS_VISIT_REMOVES:-}" || remove_monitor_package; }
+
+# $1 header line, $2 the step rc values. The run passes when VRC, S2 (GPU / tester), FRC (second
+# mode pass) and ARC (auto mode) are all 0 and the erase deadline has not passed.
 cleanup() {
   echo "$1"
   OK=0
@@ -321,11 +334,15 @@ cleanup() {
     echo "STOP: allocation too short for the ${HPCS_NEXT_STEP:-overhead run}"
     OK=0
   }
-  M="$2"
+  M="== FAIL: $2"
+  test -z "${HPCS_VISIT_REMOVES:-}" || M="== KEEP debug RPM: $2"
   test "$OK" = 1 && M="== erasing debug RPM"
   echo "$M"
-  test "$OK" = 1 && systemctl stop hpcperfstats
-  test "$OK" = 1 && timeout 120 rpm -e hpcperfstatsd
+  if test -n "${HPCS_VISIT_REMOVES:-}" && test "$OK" = 1; then
+    systemctl stop hpcperfstats
+    timeout 120 rpm -e hpcperfstatsd
+  fi
+  test "$VRC" = x || end_run
   rpm -q hpcperfstatsd
   systemctl is-active hpcperfstats
   echo "== end $(date -u +%FT%TZ)"
@@ -362,7 +379,7 @@ run_profile() {
   test "$G" = 1 && verify_run "$prep" && auto_check && mode_run && gpu_run
   S2=$GRC
   cleanup "== 4. cleanup (only if verify, second mode, GPU and auto steps ok)" \
-    "== KEEP debug RPM: verify=$VRC gpu=$GRC mode2=$FRC auto=$ARC"
+    "verify=$VRC gpu=$GRC mode2=$FRC auto=$ARC"
 }
 
 run_gb200() {
@@ -382,7 +399,7 @@ run_gb200() {
     mode_run "${off[@]}"
   S2=$TRC
   cleanup "== 4. cleanup (only if verify, tester and second mode rc=0)" \
-    "== KEEP debug RPM: verify=$VRC tester=$TRC mode2=$FRC (rerun needs it)"
+    "verify=$VRC tester=$TRC mode2=$FRC"
 }
 
 main() {
@@ -397,6 +414,8 @@ main() {
   NC_SHM="$D"
   # shellcheck source=lib/node_check_common.sh
   . scripts/lib/node_check_common.sh
+  # shellcheck source=../measurement/lib/remove_package.sh
+  . measurement/lib/remove_package.sh
   case "$1" in
     ls6) run_profile ls6 prepare_rpmbuild_ls6.sh ls6 stampede3.force horizon.force ;;
     stampede3)

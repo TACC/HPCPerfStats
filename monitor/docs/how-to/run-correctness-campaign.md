@@ -55,14 +55,16 @@ It does these steps:
 2. Removes the other clusters' fleet markers, resets the packaged conf and spec, and runs `git pull --ff-only`, or with `HPCS_COMMIT=<SHA>` fetches and checks out that commit (detached) and stops before the build unless `HEAD` then matches it.
 3. Checks the checkout gates, then runs the debug RPM build and `rpm_debug_shm_verify.sh` (logs in `/tmp/hps-cc-<host>/`, reports in `../test_runs/monitor/`).
    On x86_64 this verify runs with the packaged `cpu_counter_mode auto`, and an `== auto mode: <EFFECTIVE> <REQUESTED> rotated <G> (mux ... ms, tick ... ms)` line shows what the daemon resolved it to (the `$cpu_counter_mode` banner in the debug shm schema).
-   Any mode other than `reduced auto` keeps the debug RPM: `auto` picks `reduced` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
+   Any mode other than `reduced auto` fails the run: `auto` picks `reduced` only while the `cpu` PMU mux interval is at the kernel default (one timer tick).
 4. With `CPU_COUNTER_MODE` naming the arch's other mode, after a passing verify: appends `cpu_counter_mode <MODE>` to the installed conf, restarts the daemon, runs `rpm_debug_shm_verify.sh` again with `SKIP_INSTALL=1` (reports in `../test_runs/monitor/cpu_counter_mode_<MODE>/`), then restores the conf on every exit path and restarts the daemon.
    The other mode is `full` on x86_64 (the packaged conf says `auto`) and `reduced` on aarch64 (the packaged conf says `full`); `CPU_COUNTER_MODE=other` picks it, and any other value prints a skip line.
 5. Runs the GPU step the node has: four `dcgmproftester` loads when `nvidia-smi -L` lists a GPU, or an idle and a stressed `intel_gpu` snapshot around `xpumcli diag -d 0 --stress --stresstime 1` when `xpumcli discovery` lists a device.
 
 On `ls6`, a Genoa node (`lscpu` `EPYC 9xxx`) needs the Genoa `amd_umc` commit.
 `gb200` needs the CC 10.0 peak row, turns the four standalone checks off, runs one tensor load (1004), and then the second mode pass with the same checks off.
-The debug RPM is erased only when every step returned 0; otherwise a `== KEEP debug RPM: ...` line names the step rc values (`mode2=` is the second mode pass), and the visit that ran the script removes the package (see [Hand the node back](#hand-the-node-back)).
+Run by itself, the script ends without our package or conf on the node, pass or fail: from the debug verify on, its last step and its EXIT trap (TERM, Ctrl-C) run `remove_monitor_package` (see [Hand the node back](#hand-the-node-back)), after an `== erasing debug RPM` line on a pass or an `== FAIL: ...` line that names the step rc values (`mode2=` is the second mode pass).
+A STOP before the verify (checkout gate, `HPCS_COMMIT` mismatch, failed prepare) removes nothing.
+Inside a visit (`HPCS_VISIT_REMOVES=1`, set by `campaign_joint_node.sh`) the script erases only the debug RPM, and only when every step returned 0, so the overhead run keeps its broker keys; otherwise an `== KEEP debug RPM: ...` line names the step rc values, and the visit removes the package after its pack.
 Tests: `tests/test_campaign_verify_node.py`.
 
 ### Run a verification-only visit
@@ -132,7 +134,8 @@ It prints `== removed hpcperfstatsd and /etc/hpcperfstats (rpm -q: not installed
 TERM or Ctrl-C from the verify on removes it too; a STOP before the debug RPM install (allocation, lock, `--check`) removes nothing.
 Tests: `measurement/tests/test_remove_package.py`.
 
-A visit killed with SIGKILL, and a standalone run of `campaign_verify_node.sh`, `rpm_debug_shm_verify.sh` or `run_overhead_profile.sh`, runs no removal; finish it on the node as root:
+A standalone run of `campaign_verify_node.sh` removes the package too.
+A visit or run killed with SIGKILL, and a standalone run of `rpm_debug_shm_verify.sh` or `run_overhead_profile.sh`, runs no removal; finish it on the node as root:
 
 ```bash
 rpm -e hpcperfstatsd
@@ -544,7 +547,7 @@ Tests: `tests/test_correctness_matrix.py`.
 
 - Sentinel layers report `SKIP`: the capture has no `$sentinels` banner, so it came from a daemon that predates sentinels ([legacy formats](../reference/legacy-formats.md#value-sentinels)); capture again from the current build.
 - A check is `NOT_RUN`: read its `reason` in the JSON; it names the missing source (PMU, `perf`, powercap, `taskset`, load kernel) or the earlier failure that stopped the run.
-- `== KEEP debug RPM: ...` after `campaign_verify_node.sh`: a step returned non-zero; the line names each step rc, and the logs are in `/tmp/hps-cc-<host>/`.
+- `== KEEP debug RPM: ...` (in a visit) or `== FAIL: ...` (run by itself) after `campaign_verify_node.sh`: a step returned non-zero; the line names each step rc, and the logs are in `/tmp/hps-cc-<host>/`.
 - The hourly release status line adds `sentinels: SLUG=n ...` (tokens emitted per code since the last hour, `sentinels: none` when there were none); a code that keeps rising on a release node points at the collector to check with a DEBUG run.
 - To soften a run while debugging, set `CROSS_SAMPLE_CHECK=0 STRICT_PLAUSIBILITY=0 STRICT_LIVE_SPOT_CHECK=0`, or opt out of one sentinel layer with `STRICT_SENTINELS=0`, `SENTINEL_PROBE_CHECK=0`, `INDEPENDENT_READ_CHECK=0` or `CONSUMER_PARSE_CHECK=0`.
 

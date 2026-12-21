@@ -19,7 +19,8 @@
 # and campaign_post_node.sh removes it after a launched overhead run (remove_monitor_package,
 # measurement/lib/remove_package.sh; the removal line comes before the last STOP / verdict line).
 # From the verify on, an EXIT trap removes it on any other exit (INT, TERM); STOP lines before
-# the verify leave the node as found. So the verify runs with PACKAGED_CONF=1,
+# the verify leave the node as found. The verify runs with HPCS_VISIT_REMOVES=1, so it erases
+# only the debug RPM on a pass and leaves the removal to this visit. It runs with PACKAGED_CONF=1,
 # which puts the debug RPM's own conf (debug cadence, packaged cpu_counter_mode) in place of the
 # node's before the install, where %config(noreplace) would keep the node's.
 #
@@ -187,7 +188,7 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - slack)) HPCS_NEXT_STEP="${step}" \
-    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" PACKAGED_CONF=1 \
+    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" PACKAGED_CONF=1 HPCS_VISIT_REMOVES=1 \
     "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- </dev/null \
     >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"

@@ -3,7 +3,8 @@
 
 The script replaces two operator paste blocks (pastes over 4 KB lose lines on cluster nodes,
 c313-031 2026-11-23). These tests lock its gates, the GPU branches, the second cpu_counter_mode
-pass per arch (x86_64 full, aarch64 and gb200 reduced) and the guarded debug RPM erase. Python 3.6 compatible (run by `make check` on EL8 nodes).
+pass per arch (x86_64 full, aarch64 and gb200 reduced), the guarded debug RPM erase in a visit and
+the package removal of a standalone run. Python 3.6 compatible (run by `make check` on EL8 nodes).
 """
 
 import os
@@ -33,7 +34,10 @@ STUBS = {
                   'case "$1" in start|restart) (/bin/sleep 0.2; printf "%s 1 c317-001\\n'
                   'nvidia_gpu 0 @full 5 7 9\\n" "$(date +%s.%N)" >"$HPCS_DEBUG_SHM/full.n"; '
                   '/bin/mv "$HPCS_DEBUG_SHM/full.n" "$HPCS_DEBUG_SHM/full") & ;; esac; true'),
-    "rpm": 'echo "rpm $*" >>"$CALLS"; echo hpcperfstatsd-3.1-1.el8.x86_64',
+    # Installed until an `rpm -e`; `rpm -q` then exits 1 like rpm does.
+    "rpm": ('echo "rpm $*" >>"$CALLS"; case "$1" in -e) touch "$CALLS.erased";; '
+            '-q) [ -e "$CALLS.erased" ] && { echo "package hpcperfstatsd is not installed"; '
+            'exit 1; };; esac; echo hpcperfstatsd-3.1-1.el8.x86_64'),
     "timeout": 'shift; exec "$@"',
     # LATE_SRC: the daemon restart left `fast` missing; it reappears at the 3rd sleep.
     "sleep": ('echo "sleep $*" >>"$CALLS"; if [ -n "${LATE_SRC:-}" ]; then '
@@ -103,6 +107,9 @@ class CampaignVerifyNode(unittest.TestCase):
         for name, body in TREE_SCRIPTS.items():
             _exe(scripts / name, body)
         (self.mon / "measurement" / "bin").mkdir(parents=True)
+        (self.mon / "measurement" / "lib").mkdir()
+        shutil.copy(str(SCRIPT.parents[1] / "measurement" / "lib" / "remove_package.sh"),
+                    str(self.mon / "measurement" / "lib"))
         _exe(self.mon / "measurement" / "bin" / "spool_drain_check.sh", SPOOL)
         for marker in ("stampede3", "ls6", "horizon"):
             (scripts / "fleet" / (marker + ".force")).touch()
@@ -136,6 +143,18 @@ class CampaignVerifyNode(unittest.TestCase):
             (self.tmp / d).mkdir()
         self.etc_conf = self.tmp / "hpcperfstats.conf"
         self.etc_conf.write_text("sample_freq 30\nsample_freq_slow 60\n")
+        # What remove_monitor_package deletes: the package's conf dir and sysconfig, and the
+        # broker keys a full visit's overhead run reads after the verify.
+        self.etc_dir = self.tmp / "etc_hpcperfstats"
+        self.etc_dir.mkdir()
+        for name in ("hpcperfstats.conf", "hpcperfstats.conf.rpmsave"):
+            (self.etc_dir / name).write_text("server x\n")
+        self.sysconfig = self.tmp / "sysconfig_hpcperfstatsd"
+        for path in (self.sysconfig, Path(str(self.sysconfig) + ".rpmsave")):
+            path.write_text("HPCPERFSTATS_OPTS=\n")
+        self.broker = self.tmp / "hps_campaign" / "broker.conf"
+        self.broker.parent.mkdir()
+        self.broker.write_text("server x\n")
 
     def tearDown(self):
         shutil.rmtree(str(self.tmp))
@@ -147,7 +166,10 @@ class CampaignVerifyNode(unittest.TestCase):
                 "HPCS_DEBUG_SHM": str(self.tmp / "shm"),
                 "HPCS_PMU_DEVICES": str(self.tmp / "pmu"),
                 "HPCS_CMAKE_ROOT": str(self.tmp / "cmake"),
-                "HPCS_ETC_CONF": str(self.tmp / "hpcperfstats.conf")}
+                "HPCS_ETC_CONF": str(self.tmp / "hpcperfstats.conf"),
+                "HPCS_ETC_DIR": str(self.etc_dir), "HPCS_SYSCONFIG": str(self.sysconfig),
+                # As campaign_joint_node.sh runs it; the standalone tests clear it.
+                "HPCS_VISIT_REMOVES": "1"}
         full.update(env)
         args = ["bash", str(self.mon / "scripts" / SCRIPT.name)] + ([node] if node else [])
         res = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -161,6 +183,21 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIn("== erasing debug RPM", res.stdout, res.stdout + res.stderr)
         self.assertIn("systemctl stop hpcperfstats", self.calls)
         self.assertIn("rpm -e hpcperfstatsd", self.calls)
+
+    def assert_confs_kept(self):
+        self.assertTrue((self.etc_dir / "hpcperfstats.conf.rpmsave").exists())
+        self.assertTrue(self.sysconfig.exists())
+        self.assertTrue(self.broker.exists())
+
+    def assert_removed(self, res):
+        self.assertIn("== removed hpcperfstatsd and {} (rpm -q: not installed)".format(
+            self.etc_dir), res.stdout, res.stdout + res.stderr)
+        self.assertIn("systemctl stop hpcperfstats", self.calls)
+        self.assertIn("rpm -e hpcperfstatsd", self.calls)
+        self.assertFalse(self.etc_dir.exists())
+        self.assertEqual(sorted(p.name for p in self.tmp.glob("sysconfig_hpcperfstatsd*")), [])
+        self.assertFalse(self.broker.exists())
+        self.assertNotIn("KEEP", res.stdout)
 
     def assert_kept(self, res, keep_line):
         self.assertIn(keep_line, res.stdout, res.stdout + res.stderr)
@@ -321,12 +358,12 @@ class CampaignVerifyNode(unittest.TestCase):
         res = self.run_node(node="gb200")
         self.assertIn("== STOP: GB200 peak change not pulled yet", res.stdout)
         self.assertNotIn("prep ", self.calls)
-        self.assert_kept(res, "== KEEP debug RPM: verify=x tester=x mode2=0 (rerun needs it)")
+        self.assert_kept(res, "== KEEP debug RPM: verify=x tester=x mode2=0")
 
     def test_gb200_failed_tester_keeps_the_rpm(self):
         res = self.run_node(node="gb200", TESTER_RC="3")
         self.assertIn("tester rc=3", res.stdout)
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=3 mode2=0 (rerun needs it)")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=3 mode2=0")
 
     def test_stampede3_profile_keeps_its_marker_and_skips_the_df_step_on_turin(self):
         res = self.run_node(node="stampede3", cpu="AMD EPYC 9555 64-Core Processor")
@@ -419,7 +456,7 @@ class CampaignVerifyNode(unittest.TestCase):
         (self.tmp / "calls").unlink()
         res = self.run_node(node="gb200", UNAME_M="aarch64", CPU_COUNTER_MODE="reduced",
                             FULL_RC="2")
-        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=0 mode2=2 (rerun needs it)")
+        self.assert_kept(res, "== KEEP debug RPM: verify=0 tester=0 mode2=2")
 
     def test_auto_mode_resolving_to_reduced_is_confirmed(self):
         res = self.run_node()
@@ -590,6 +627,63 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertIsNone(self.cc("correctness.rc"))
         self.assertIsNone(self.cc("spool_drain.rc"))
         self.assertIsNone(self.cc("passes"))
+
+    def test_visit_pass_erases_only_the_rpm_for_the_overhead_run(self):
+        # The full visit's overhead run reads the broker keys after the erase; the visit's
+        # post-run removes the package and every conf.
+        res = self.run_node()
+        self.assert_erased(res)
+        self.assertNotIn("== removed", res.stdout)
+        self.assert_confs_kept()
+
+    def test_visit_failure_keeps_the_rpm_and_confs_for_the_visit_to_pack_and_remove(self):
+        res = self.run_node(VERIFY_RC="1")
+        self.assert_kept(res, "== KEEP debug RPM: verify=1 gpu=0 mode2=0")
+        self.assertNotIn("== removed", res.stdout)
+        self.assert_confs_kept()
+
+    def test_standalone_failed_verify_removes_the_package_and_every_conf(self):
+        res = self.run_node(VERIFY_RC="1", HPCS_VISIT_REMOVES="")
+        self.assertIn("== FAIL: verify=1 gpu=0 mode2=0", res.stdout)
+        self.assertNotIn("erasing", res.stdout)
+        self.assert_removed(res)
+        self.assertIn("package hpcperfstatsd is not installed", res.stdout)
+
+    def test_standalone_failed_gb200_tester_removes_the_package(self):
+        res = self.run_node(node="gb200", TESTER_RC="3", HPCS_VISIT_REMOVES="")
+        self.assertIn("== FAIL: verify=0 tester=3 mode2=0", res.stdout)
+        self.assert_removed(res)
+
+    def test_standalone_pass_removes_the_package_and_every_conf(self):
+        res = self.run_node(HPCS_VISIT_REMOVES="")
+        self.assertIn("== erasing debug RPM", res.stdout)
+        self.assert_removed(res)
+        self.assertEqual(self.calls.count("rpm -e"), 1, self.calls)
+
+    def test_standalone_passed_erase_deadline_still_removes(self):
+        # The deadline guards the visit's next step; a standalone run has none to protect.
+        res = self.run_node(HPCS_ERASE_DEADLINE="1", HPCS_VISIT_REMOVES="")
+        self.assertIn("STOP: allocation too short for the overhead run", res.stdout)
+        self.assertIn("== FAIL: verify=0 gpu=0 mode2=0", res.stdout)
+        self.assert_removed(res)
+
+    def test_standalone_stop_before_the_install_removes_nothing(self):
+        for env in ({"PREP_RC": "1"}, {"HPCS_COMMIT": "fff9999"}):
+            res = self.run_node(HPCS_VISIT_REMOVES="", **env)
+            self.assertIn("== FAIL: verify=x", res.stdout)
+            self.assertNotIn("rpm -e", self.calls)
+            self.assertNotIn("systemctl stop", self.calls)
+            self.assertNotIn("== removed", res.stdout)
+            self.assert_confs_kept()
+
+    def test_standalone_killed_second_pass_restores_the_conf_then_removes(self):
+        before = self.etc_conf.read_text()
+        res = self.run_node(CPU_COUNTER_MODE="full", KILL_FULL="1", HPCS_VISIT_REMOVES="")
+        self.assertEqual(self.etc_conf.read_text(), before)
+        tail = self.calls[self.calls.index("skip=1"):]
+        self.assertLess(tail.index("systemctl restart hpcperfstats"),
+                        tail.index("rpm -e hpcperfstatsd"), self.calls)
+        self.assert_removed(res)
 
     def test_script_is_executable_and_parses(self):
         self.assertTrue(os.access(str(SCRIPT), os.X_OK))
