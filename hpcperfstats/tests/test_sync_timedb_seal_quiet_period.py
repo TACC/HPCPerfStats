@@ -409,3 +409,37 @@ def test_complete_day_close_forgets_the_stamp_once_the_tar_is_gone(tmp_path):
   )
   assert store.day_last_append(DAY_TOK) is None
   store.close()
+
+
+@pytest.mark.parametrize(
+  ("pressure", "age_days", "pending", "want"),
+  [
+    (True, 3, 0, ""),
+    (True, 2.9, 0, "quiet_wait"),
+    (True, 5, 1, "append_pending"),
+    (False, 5, 0, "quiet_wait"),
+  ],
+)
+def test_pressure_seals_an_old_idle_day_without_the_quiet_wait(
+  tmp_path, monkeypatch, pressure, age_days, pending, want
+):
+  """hpcperfstats02 2026-12-21: days 12-06..12-19 got appends every day, so
+  the quiet clock restarted daily, nothing sealed and the disk filled. Under
+  space pressure a day older than ``sync_space_pressure_seal_min_age_days``
+  with no work held is quiet even right after an append; a younger day, a
+  day with held work, or any day without pressure keeps the quiet wait.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
+
+  monkeypatch.setattr(sp, "under_pressure", lambda *_a, **_k: pressure)
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.conf_parser.get_sync_space_pressure_seal_min_age_days",
+    lambda: 3,
+  )
+  store = _store(tmp_path)
+  now = END + age_days * 86400
+  store.note_day_appended(DAY_TOK, now - 600)
+  if pending:
+    note_day_remainder(jq.JOB_KIND_APPEND, DAY_TOK, pending)
+  assert jr.day_seal_wait_reason(DAY, job_store=store, now=now) == want
+  store.close()

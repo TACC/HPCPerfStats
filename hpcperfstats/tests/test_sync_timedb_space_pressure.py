@@ -914,110 +914,30 @@ def test_restore_estimate_ignores_a_partial_without_a_valid_sidecar(
   assert sp.restore_bytes_estimate(tar) == 5000
 
 
-def _space_parked_day(monkeypatch, tmp_path, *, pressure: bool):
-  """Park one claim of 2026-09-01 behind the space gate, then set pressure.
-
-  Returns the parked raw path. The append remainder counts the claim, so
-  only the published space park can release the day's seal-quiet hold.
+@pytest.mark.parametrize(
+  ("free", "restore_for", "expected"),
+  [
+    (TIB // 2, {}, ["2026-09-01", "2026-09-02", "2026-09-03"]),
+    (3 * TIB, {}, ["2026-09-01", "2026-09-02", "2026-09-03"]),
+    (3 * TIB, {"2026-09-01": 5}, ["2026-09-02", "2026-09-03", "2026-09-01"]),
+  ],
+)
+def test_append_dispatch_goes_oldest_day_first(
+  monkeypatch, tmp_path, free, restore_for, expected
+):
+  """hpcperfstats02 2026-12-21: every day took clone appends daily, so the
+  seal quiet clock never ran out and no day sealed. The append writers go
+  to the oldest day first, with or without pressure, so it finishes and can
+  seal; batches that need a sealed-day restore still go after the rest
+  (DE-44), oldest first among themselves.
   """
-  got = _submit(monkeypatch, tmp_path, ["2026-09-01"], free=TIB // 2)
-  assert got == []
-  monkeypatch.setattr(sp, "under_pressure", lambda *_a, **_k: pressure)
-  return str(tmp_path / "raw-2026-09-01")
-
-
-def test_space_gate_publishes_the_claims_it_parks(monkeypatch, tmp_path):
-  """The append dispatch reports each day it refused under pressure."""
-  _space_parked_day(monkeypatch, tmp_path, pressure=True)
-  assert sp.parked_claims("2026-09-01") == 1
-  assert sp.parked_claims("2026-09-02") == 0
-  monkeypatch.setattr(sp, "under_pressure", lambda *_a, **_k: False)
-  assert sp.parked_claims("2026-09-01") == 0
-  # A day that gets its batch drops out of the next published map.
-  _submit(monkeypatch, tmp_path, ["2026-09-01"], free=3 * TIB)
-  monkeypatch.setattr(sp, "under_pressure", lambda *_a, **_k: True)
-  assert sp.parked_claims("2026-09-01") == 0
-  reset_append_day_lists()
-
-
-@pytest.mark.parametrize("pressure", [True, False])
-def test_space_parked_claims_stop_holding_seal_quiet_only_under_pressure(
-  monkeypatch, tmp_path, pressure
-):
-  """hpcperfstats02 2026-12-21: 68 KB free, every open day logged
-  ``seal_quiet_wait reason=append_pending`` because its parked claims held
-  the seal, so pressure could never free space. Under pressure a day whose
-  only work is space-parked seals; without pressure it still waits.
-  """
-  from datetime import date
-
-  from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
-
-  monkeypatch.setattr(cfg, "get_sync_seal_quiet_hours", lambda: 24.0)
-  _space_parked_day(monkeypatch, tmp_path, pressure=pressure)
-  day = date(2026, 9, 1)
-  now = jr.day_end_epoch(day) + 48 * 3600
-  want = "" if pressure else "append_pending"
-  assert jr.day_seal_wait_reason(day, now=now) == want
-  assert qo._day_close_append_or_hot_active(
-    None, str(tmp_path / "2026-09-01.tar"), str(tmp_path)
-  ) is (not pressure)
-  reset_append_day_lists()
-
-
-def test_queued_and_claimed_work_still_holds_the_seal_under_pressure(
-  monkeypatch, tmp_path
-):
-  """Only space-parked claims are released: queued ingest or append work,
-  and a live dead letter that is not a space park, keep the day unquiet."""
-  from datetime import date
-
-  from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
-  from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
-    note_day_remainder,
+  monkeypatch.setattr(qo.tca, "clone_capable", lambda *_a, **_k: True)
+  got = _submit(
+    monkeypatch,
+    tmp_path,
+    ["2026-09-03", "2026-09-01", "2026-09-02"],
+    free=free,
+    restore_for=restore_for,
   )
-
-  monkeypatch.setattr(cfg, "get_sync_seal_quiet_hours", lambda: 24.0)
-  raw = _space_parked_day(monkeypatch, tmp_path, pressure=True)
-  day = date(2026, 9, 1)
-  now = jr.day_end_epoch(day) + 48 * 3600
-  for kind in (jq.JOB_KIND_APPEND, jq.JOB_KIND_INGEST):
-    note_day_remainder(kind, "2026-09-01", 1)
-    assert jr.day_seal_wait_reason(day, now=now) == "append_pending"
-    note_day_remainder(kind, "2026-09-01", -1)
-  store = SyncTimedbJobStore(str(tmp_path / "archive"))
-  ident = str(tmp_path / str(int(jr.day_end_epoch(day)) - 3600))
-  for space_park, want in ((True, ""), (False, "append_pending")):
-    jq.upsert_queue_dead_letter(
-      store.archive_dir,
-      kind=jq.JOB_KIND_INGEST,
-      identity=ident,
-      attempt=1,
-      reason="x",
-      space=space_park,
-    )
-    assert jr.day_seal_wait_reason(day, job_store=store, now=now) == want
-    jq.remove_queue_dead_letter(
-      store.archive_dir, kind=jq.JOB_KIND_INGEST, identity=ident
-    )
-  assert qo._space_parked_paths(
-    str(tmp_path / "2026-09-01.tar"), store.archive_dir
-  ) == frozenset({raw})
-  store.close()
+  assert got == [f"{day}.tar" for day in expected]
   reset_append_day_lists()
-
-
-def test_seal_with_raw_accepts_space_parked_raw_missing_from_the_tar(
-  monkeypatch, tmp_path
-):
-  """A remaining raw file not in the open tar defers the seal, unless its
-  append is parked by the space gate (it stays on disk, outside the seal)."""
-  tar = tmp_path / "2026-09-01.tar"
-  tar.write_bytes(b"\0" * 1024)
-  late = str(tmp_path / "late")
-  monkeypatch.setattr(ah, "get_mutable_tar_authority_member_map", lambda _t: {})
-  remaining = {str(tar) + ".zst": [late]}
-  assert not qo._remaining_raw_all_in_open_tar(None, str(tar), remaining, False)
-  assert qo._remaining_raw_all_in_open_tar(
-    None, str(tar), remaining, False, parked=frozenset({late})
-  )

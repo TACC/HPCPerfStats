@@ -490,6 +490,9 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Hours a day must be quiet before its tar is sealed or resealed; also the idle time (min 6 h) after which a host's current counts as closed (default 24).
 # sync_seal_quiet_hours = 24
 
+# Under space pressure a day at least this many days past its end with no work held seals without the quiet wait (default 3).
+# sync_space_pressure_seal_min_age_days = 3
+
 # Inclusive hot-band window for ingest job scores (days; default 3, minimum 1).
 # sync_ingest_hot_days = 3
 

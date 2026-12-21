@@ -516,15 +516,15 @@ def day_seal_wait_reason(
   Judge the seal quiet rule for one day from the live process state.
 
   Pending work is this day's ingest and append remainder (queued, claimed
-  or parked; DE-32) plus its live ingest/append dead letters. Under space
-  pressure the append claims the space gate parked and the space dead
-  letters do not count: such a day seals from its current tar and the
-  parked raw stays on disk for the late path. The last
+  or parked; DE-32) plus its live ingest/append dead letters. The last
   append is the job store stamp; a day with none (appended before the
   stamp existed) uses the open tar's mtime, which every append moves and
   which is never older than the last append, and pins it as the stamp. A
   day with neither starts its clock at its end. Cheapest checks first: a day younger than its end plus
-  ``sync_seal_quiet_hours`` returns without a ``stat``.
+  ``sync_seal_quiet_hours`` returns without a ``stat``. Under space
+  pressure a day at least ``sync_space_pressure_seal_min_age_days`` past
+  its end with no work pending is quiet without the wait since its last
+  append (day close still runs pre-seal verify and the raw gate).
 
   Args:
     day (date): Calendar day of the daily tar.
@@ -541,23 +541,29 @@ def day_seal_wait_reason(
     'quiet_wait'
   """
   from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
-  from hpcperfstats.dbload.lib.conf_parser import get_sync_seal_quiet_hours
+  from hpcperfstats.dbload.lib.conf_parser import (
+    get_sync_seal_quiet_hours,
+    get_sync_space_pressure_seal_min_age_days,
+  )
 
   clock = time.time() if now is None else float(now)
   quiet_h = get_sync_seal_quiet_hours()
   if clock < day_end_epoch(day) + quiet_h * 3600.0:
     return "quiet_wait"
   key = day.isoformat()
-  pending = (
-    day_remainder(jq.JOB_KIND_APPEND, key)
-    - sp.parked_claims(key)
-    + day_remainder(jq.JOB_KIND_INGEST, key)
+  pending = day_remainder(jq.JOB_KIND_APPEND, key) + day_remainder(
+    jq.JOB_KIND_INGEST, key
   )
-  if pending <= 0:
+  if not pending:
     archive_dir = str(getattr(job_store, "archive_dir", "") or "")
-    pending = jq.live_dead_letter_day_counts(
-      archive_dir, skip_space=sp.under_pressure(tar_path)
-    ).get(key, 0)
+    pending = jq.live_dead_letter_day_counts(archive_dir).get(key, 0)
+  min_age_s = get_sync_space_pressure_seal_min_age_days() * 86400.0
+  if (
+    not pending
+    and clock >= day_end_epoch(day) + min_age_s
+    and sp.under_pressure(tar_path)
+  ):
+    return ""
   stamp_fn = getattr(job_store, "day_last_append", None)
   last = stamp_fn(key) if callable(stamp_fn) else None
   if last is None and tar_path:

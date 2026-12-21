@@ -16,12 +16,11 @@ reflink clone append that cannot grow the filesystem (2026-11-11):
 - ``archive_space_admit`` (archive helpers) refuses every op but ``seal``:
   union rebuild, salvage, corrupt-tar restore, repair and the dedupe copy;
 - seal, raw delete and tar drop are never gated here (they give space back);
-- work the space gate parks stops holding day close: claims the append
-  dispatch refused (``note_parked_claims`` / ``parked_claims``) and space
-  dead letters no longer keep a day from being seal-quiet or sealed from
-  its current ``.tar``, and a post-seal verified, unchanged ``.tar`` drops
-  while raw remains. That raw stays on disk (raw is deleted only against a
-  sealed copy) and takes the late path once pressure ends.
+- the seal quiet rule (``jr.day_seal_wait_reason``) lets a day at least
+  ``sync_space_pressure_seal_min_age_days`` past its end with no work held
+  seal without the ``sync_seal_quiet_hours`` wait, and the append dispatch
+  serves the oldest days first (always), so old days finish their clone
+  appends and seal; pre-seal verify and the raw gate still run first.
 
 Without pressure appends and restores keep the hard reserve
 (``sync_archive_min_free_bytes``) plus room for the later reseal, net of the
@@ -38,8 +37,7 @@ Attributes:
   UNKNOWN_RATIO: Restore size multiple of a sealed file with no size header.
   _DENY_LOG_STATE: Rate-limit state for ``space_pressure deny`` lines.
   _LOCK: Guards ``_STATE`` across append, day-close and census threads.
-  _STATE: Pressure flag, the byte reservations of admitted work and the
-    per-day count of append claims the space gate parked.
+  _STATE: Pressure flag and the byte reservations of admitted work.
 """
 
 from __future__ import annotations
@@ -103,7 +101,7 @@ _DENY_LOG_STATE: dict[str, dict[str, float]] = {}
 
 def reset_for_tests() -> None:
   """
-  Clear the pressure flag, reservations, parked claims and deny-log limits.
+  Clear the pressure flag, reservations and deny-log rate limits.
 
   Returns:
     None
@@ -114,7 +112,7 @@ def reset_for_tests() -> None:
   _DENY_LOG_STATE.clear()
   with _LOCK:
     _STATE.clear()
-    _STATE.update(pressure=False, reserved={}, parked={})
+    _STATE.update(pressure=False, reserved={})
 
 
 reset_for_tests()
@@ -219,46 +217,6 @@ def under_pressure(path: str = "") -> bool:
     elif threshold <= 0 or free >= 2 * threshold:
       _STATE["pressure"] = False
     return bool(_STATE["pressure"])
-
-
-def note_parked_claims(parked: dict[str, int]) -> None:
-  """
-  Replace the per-day count of append claims the space gate refused.
-
-  The append dispatch publishes it on every pass, so a day that got its
-  batch, or whose claims left, drops out on the next pass.
-
-  Args:
-    parked (dict[str, int]): ``YYYY-MM-DD`` -> parked claims of that day.
-
-  Returns:
-    None
-
-  Examples:
-    >>> note_parked_claims({})
-  """
-  with _LOCK:
-    _STATE["parked"] = dict(parked)
-
-
-def parked_claims(day: str) -> int:
-  """
-  Return the day's append claims the space gate parked, while under pressure.
-
-  Args:
-    day (str): Calendar day ``YYYY-MM-DD``.
-
-  Returns:
-    int: Claims of ``day`` the last dispatch pass refused for space; 0
-    without pressure, so outside pressure nothing reads as released.
-
-  Examples:
-    >>> parked_claims("2026-09-07")
-    0
-  """
-  with _LOCK:
-    n = int(_STATE["parked"].get(str(day), 0))
-  return n if n and under_pressure() else 0
 
 
 def fits_hard_reserve(path: str, need: int, *, restore_need: int = 0) -> bool:

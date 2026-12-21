@@ -27,7 +27,7 @@ This rule keeps A cold-path worker contracts used by day_close threads and share
 
 Legacy `.tar.gz` migration is the day_close stage `migrate_legacy_gz` (`.claude/rules/sync-timedb-lock-and-archive-contract.md`, Day-close cold path), not a janitor tick.
 
-Ingest is never gated on day-close completion. Day-close waits for filesystem remaining-raw empty and a seal-quiet day (`sync_seal_quiet_hours` since the last append and no append work held; under space pressure work the space gate parks does not hold the day).
+Ingest is never gated on day-close completion. Day-close waits for filesystem remaining-raw empty and a seal-quiet day (`sync_seal_quiet_hours` since the last append and no append work held; under space pressure a day `sync_space_pressure_seal_min_age_days` past its end skips the wait).
 
 ## Canonical modules (keep)
 

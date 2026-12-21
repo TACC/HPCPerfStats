@@ -186,6 +186,7 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "archive_seal_parallel_workers"),
   ("PIPELINE", "sync_day_close_raw_paths_per_batch"),
   ("PIPELINE", "sync_seal_quiet_hours"),
+  ("PIPELINE", "sync_space_pressure_seal_min_age_days"),
   ("PIPELINE", "sync_ingest_hot_days"),
   ("PIPELINE", "sync_day_close_max_inflight"),
   ("PIPELINE", "sync_day_close_raw_removal_max_deletes_per_pass"),
@@ -381,6 +382,7 @@ INI_OPTION_DEFAULTS = {
   "archive_seal_parallel_workers": "2",
   "sync_day_close_raw_paths_per_batch": "1000",
   "sync_seal_quiet_hours": "24",
+  "sync_space_pressure_seal_min_age_days": "3",
   "sync_ingest_hot_days": "3",
   "sync_day_close_max_inflight": "8",
   "sync_day_close_raw_removal_max_deletes_per_pass": "0",
@@ -4321,6 +4323,25 @@ def get_sync_seal_quiet_hours() -> float:
   """
   _ensure_cfg_loaded()
   return max(0.0, float(_pipeline_get("sync_seal_quiet_hours")))
+
+
+def get_sync_space_pressure_seal_min_age_days() -> int:
+  """
+  Days past its end after which a day seals under space pressure unwaited.
+
+  Under space pressure a day this old with no ingest or append work held
+  for it is seal-quiet without waiting ``sync_seal_quiet_hours`` since its
+  last append; younger days keep the quiet wait.
+
+  Returns:
+    int: Non-negative whole days (default 3).
+
+  Examples:
+    >>> get_sync_space_pressure_seal_min_age_days() >= 0
+    True
+  """
+  _ensure_cfg_loaded()
+  return max(0, _pipeline_getint("sync_space_pressure_seal_min_age_days"))
 
 
 def get_sync_ingest_hot_days() -> Any:

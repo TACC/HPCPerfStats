@@ -119,7 +119,6 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
   The quarantine manifest is read once per file identity (`_RESTORABLE_QUARANTINE_BY_DAY`); a manifest that exists but does not load is a `RawGateCheckError` (`load_persistence_document(..., strict=True)`).
   - Clear: ingest and append archive the file, or it is deleted or terminally quarantined; a restorable quarantined file clears when the next restore moves it back, on the next idle reconstruct pass or at boot (then ingest and append archive it, or its dead letter quarantines it again as terminal), or when the operator removes it.
   - Bound: the seal stage hands the paths to `_handoff_retryable_paths_to_ingest` (`over_cap=True`, dead-letter cooldown respected) and day_close returns `yielded` (yield backoff 30-300 s, no attempt bump); no time cap.
-  - Under [space pressure](#space-pressure) the seal and the post-delete reseal leave out raw whose work the space gate parks (`_space_parked_paths`: the day's append claims the dispatch refused for space, and ingest/append [space parks](#space-parks)); it is neither handed to ingest nor counted, and the day seals from its current tar without it.
   - Terminal: ingest and append archive the file, or its dead letter turns terminal and quarantine moves it off disk; a `code_fault` or `env_<type>` quarantine keeps holding the day until the next idle reconstruct pass (or boot) restores it, and longer only while its original path exists or the move fails (no cap, like other closed unarchived raw).
 - `unarchived_raw_gate n=`: live segments named for the day (`raw_gate_blockers`).
   - Set: the seal stage (`DayRawRemovalCoordinator.raw_gate_blockers`) or a tar drop (`try_finish_tar_drop_if_ready`, `apply_batch_delete` completion) finds a live segment while nothing else blocks; the first such pass persists `first_raw_gate_block_at` in the day-removal manifest (absent = not held yet; no persistence contract bump).
@@ -129,8 +128,6 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
 - `unarchived_raw_check_failed`: the day listing or the open-tar member read failed (`RawGateCheckError`; an empty member read of a tar larger than `EMPTY_TAR_MAX_BYTES` is a failed read).
   The seal yields; the `tar_drop` stage keeps the tar (stage `fail`); in the `apply_batch_delete` completion the pass is saved first and the job returns `raw_gate_check_failed`, which keeps the tar and requeues the day without an attempt bump (yield backoff), bounded by the `env_defer` counter into the env dead-letter cooldown at `sync_noprogress_escalate_after`.
 - Tar drops: day close seals and reseals with `keep_uncompressed_tar=True` (also the reconcile seal), so only the `tar_drop` stage and the `apply_batch_delete` completion drop the tar, after `_remaining_raw_paths_blocking_tar_drop` re-ran the gate; in `verification_complete`, `deleting` and `done` that map is the manifest blockers, else the DE-35 adoption (sealed-only days), else the gate (open tar).
-  Under space pressure `try_finish_tar_drop_if_ready` skips that map when the post-seal parity is complete (`post_seal_verification_complete`) and the live `archive_identity` of the tar equals the manifest `verified_tar_identity`, so the tar holds nothing its sealed copy lacks; the `tar_drop` stage then asks it even with raw left, and the raw stays on disk for the late path (raw delete still needs the sealed map to cover each file).
-  A tar that changed after verify keeps the map and reopens verify (`reopen_verify_if_tar_grew_since_verify`).
 - Census: `raw_gate_held=` counts the days a live segment still holds (`raw_gate_held_count`).
 - Rationale: hpcperfstats02 sealed 2026-11-16 and dropped its tar while a silent node's `current`, named for that day by its first replayed sample, sat on disk; when it closed, its append restored the whole multi-TB day.
 
@@ -152,11 +149,7 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
 - Without pressure, and with X = 0 (only the freeze is off), `_append_batch_need` keeps every batch above `sync_archive_min_free_bytes` plus half the restore for its reseal, net of the reservations other admitted work holds.
   A batch counts raw bytes, or `take * CLONE_HEADER_BYTES` for a clone, plus the restore of a sealed day.
   Reservations are `space.reserve` before append submit (released in `_drain_append_ready`) and `space.reserving` around `finish` / `growth` restores; each counts only what its tar and `.decomp.tmp` have not grown by yet.
-- Release: under pressure work the space gate parks stops holding day close, so the seal, raw delete and tar drop can free space while appends wait.
-  `_try_submit_pending_append_days` publishes each pass the days it refused for space (not allowed by `_select_append_day`, or refused by `_append_batch_need`) with their parked claim counts (`note_parked_claims`); `parked_claims(day)` reads them only while `under_pressure()`.
-  The [seal quiet rule](#day_close-seal-quiet-rule-deferred_quiet) and the `wait_on_ingest` / job-entry append check (`_day_close_append_or_hot_active`) subtract them, the seal quiet rule also skips space dead letters, the [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed) and the seal-with-raw check (`_remaining_raw_all_in_open_tar`) leave their raw out, and a post-seal verified, unchanged tar drops while raw remains.
-  Queued, claimed and in-flight work, other live dead letters and the quiet hours keep holding the day.
-  The parked raw is not in the seal and stays on disk; once pressure ends its append restores the sealed day and appends it (the late path).
+- Seal: under pressure the [seal quiet rule](#day_close-seal-quiet-rule-deferred_quiet) lets a day at least `sync_space_pressure_seal_min_age_days` past its end with no work held seal without the quiet wait, and the append writers take the oldest days first (as always), so old days finish their clone appends and seal.
 - Clear: pressure clears at 2X free.
   The success path is the seal, raw delete and tar drop of day close, which pressure never gates (the seal keeps only the hard reserve).
 - Bound: parked appends are re-selected every append tick; refused restores and repairs defer as `env:ENOSPC` (`env_defer` or the day-close yield backoff) and never burn attempts.
@@ -168,7 +161,7 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
 `APPEND_RESTORE_SLOTS` (1) in `sync_timedb_queue_orchestrator.py` caps the in-flight append batches whose daily tar must first be restored from its sealed copy.
 
 - Set: `_try_submit_pending_append_days` reads `restore_bytes_estimate(tar) > 0` before submit (no non-empty `.tar`, a `.tar.zst` or `.tar.gz` present; the same signal `_append_batch_need` reserves for).
-  It submits every batch that needs no restore first (claim order kept within each group) and leaves a restore batch parked (lease kept, no requeue, no attempt bump) while a no-restore batch of the same pass is still unsubmitted (for example refused by `_append_batch_need`) or an in-flight batch's tar still needs its restore.
+  It submits every batch that needs no restore first (oldest day first within each group, so the oldest day finishes its appends and can seal) and leaves a restore batch parked (lease kept, no requeue, no attempt bump) while a no-restore batch of the same pass is still unsubmitted (for example refused by `_append_batch_need`) or an in-flight batch's tar still needs its restore.
   A no-restore day whose tar already has a writer waits for that writer, not a free one, so it does not hold restores back.
 - Edge: the worker restores only when `to_add > 0`; a batch whose worker finds nothing to add holds the slot without restoring until it drains.
 - Clear: the running restore batch drains, or its restore replaces the tar (the estimate reads 0), on the next append tick.
@@ -221,14 +214,15 @@ A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_off
 `jr.day_seal_wait_reason` (`sync_timedb_job_reconstruct.py`) is the one gate of every seal and reseal; its negative answers are `append_pending` and `quiet_wait`, and the day_close outcome is `deferred_quiet`.
 
 - Set: the day has ingest or append work held for it (the per-day remainder: queued, claimed or parked; or a live, non-terminal ingest/append dead letter), or `sync_seal_quiet_hours` (default 24) have not passed since the later of the day's end and its last-append stamp.
-  Under [space pressure](#space-pressure) the append claims the space gate parked (`space.parked_claims`) and the [space parks](#space-parks) do not count as held work.
 - Stamp: `SyncTimedbJobStore.note_day_appended`, called only by `_drain_append_ready` for an append that wrote members (`ArchiveAppendOutcome.appended > 0`); persisted in the job store snapshot (`last_append`, absent in older snapshots and read as empty, no contract bump); never moved by a union rebuild, dedupe, restore or seal.
   A day without a stamp uses its open tar's mtime (never older than its last append) and pins it as the stamp; a day without either starts at its end.
   `_drain_day_close_ready` drops the stamp on `complete` once the tar is gone (`forget_day_appended`).
 - Readers: the daily-dir scan, the cheap enqueue (append drain, discover) and the job entry of `_run_day_close_job` skip a day that is not quiet; the `seal` stage and the post-delete reseal check again before claiming a seal slot (`stage_exit seal result=yielded reason=seal_quiet_<REASON>`), so a waiting day is never a seal-slot waiter and never holds a sealed-day restore (DE-46).
 - Clear: the day's work drains and the quiet hours pass; the next daily-dir scan enqueues it.
 - Bound: `_drain_day_close_ready` ACKs `deferred_quiet` (no requeue, no attempt bump), and the scan re-checks every idle reconstruct pass (`_IDLE_RECONSTRUCT_MIN_INTERVAL_S`).
-- Terminal: the day seals once quiet; a day that never stops receiving appends stays open with its data in the open tar (no bypass of the quiet hours, also under space pressure).
+- Space pressure: while `under_pressure()`, a day at least `sync_space_pressure_seal_min_age_days` (default 3) past its end with no work held is quiet without waiting `sync_seal_quiet_hours` since its last append; younger days and days with held work keep the rule above.
+  Day close still runs pre-seal verify and the [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed) before that seal, so raw missing from the tar still holds it.
+- Terminal: the day seals once quiet; a day that never stops receiving appends stays open with its data in the open tar (under space pressure, only until it is `sync_space_pressure_seal_min_age_days` old with no work held).
 - Census: `seal_quiet_wait=` (days the last scan left unqueued), line `queue_orchestrator day_close seal_quiet_wait day= reason=` at most once per day per `SEAL_QUIET_LOG_INTERVAL_S`.
 - Rationale: wall-clock min-age eligibility resealed a 2-3 TB day after every late append batch, and claimed sealed-only days waiting for their append every few minutes (DE-48).
 
@@ -393,7 +387,6 @@ A `space=true` dead-letter entry (`reason=env:ENOSPC`, `sync_timedb_space_pressu
 Both drains park on the first such defer (`_dead_letter_claim(space=True)`) instead of spinning the `env_defer` counter.
 A park keeps the prior `cycle`, is never `terminal` (so never quarantined) and sets `readmit_at = now`.
 It is blocked (`dead_letter_blocked`) and held from readmission (`due_dead_letter_readmissions`) exactly while `under_pressure()`.
-While pressure lasts it does not hold its day's seal ([seal quiet rule](#day_close-seal-quiet-rule-deferred_quiet), [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed)).
 When pressure ends, the readmit pass re-enqueues it and a success ACK removes it.
 Without pressure the same defer takes the bounded `env_defer` path.
 The census line carries `parked_space=N` while any park exists.

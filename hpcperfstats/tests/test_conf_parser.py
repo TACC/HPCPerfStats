@@ -1800,3 +1800,16 @@ def test_get_metrics_backfill_knobs_defaults_and_ini_override(
   assert cfg.get_metrics_backfill_fresh_reserve_slots() == 2
   assert cfg.get_metrics_backfill_quiescence_days() == 7.0
   assert cfg.get_metrics_backfill_max_jobs_per_hour() == 0
+
+
+def test_space_pressure_seal_min_age_days_defaults_to_3(temp_ini, monkeypatch):
+  """Under space pressure only days at least 3 days past their end may seal
+  without the quiet wait (user decision 2026-12-21)."""
+  monkeypatch.setenv("HPCPERFSTATS_INI", temp_ini)
+  import importlib
+
+  import hpcperfstats.dbload.lib.conf_parser as cfg
+
+  importlib.reload(cfg)
+  assert cfg.INI_OPTION_DEFAULTS["sync_space_pressure_seal_min_age_days"] == "3"
+  assert cfg.get_sync_space_pressure_seal_min_age_days() == 3

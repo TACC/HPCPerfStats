@@ -2563,11 +2563,9 @@ def _day_close_append_or_hot_active(
   """
   # DE-27: only this day's append backlog (queued or claimed, from the
   # per-day remainder rebuilt at boot, DE-32) holds the day; a global append
-  # depth made every day wait for the whole fleet's appends to drain. Under
-  # space pressure the claims the space gate parked do not hold it.
+  # depth made every day wait for the whole fleet's appends to drain.
   day = calendar_date_from_daily_tar_path(tar_path)
-  key = day.isoformat() if day is not None else ""
-  if key and day_remainder(jq.JOB_KIND_APPEND, key) > space.parked_claims(key):
+  if day is not None and day_remainder(jq.JOB_KIND_APPEND, day.isoformat()) > 0:
     return True
   return _day_close_live_ingest_or_populate(
     job_store,
@@ -2683,7 +2681,6 @@ def _remaining_raw_all_in_open_tar(
   tar_path: str,
   remaining_raw_by_gz: dict[str, list[str]] | None,
   remaining_is_sentinel: bool,
-  parked: frozenset[str] = frozenset(),
 ) -> bool:
   """
   Return True when every remaining closed raw file is in the open tar.
@@ -2700,13 +2697,11 @@ def _remaining_raw_all_in_open_tar(
     remaining_raw_by_gz (dict[str, list[str]] | None): Remaining raw map
       (or the H19 sentinel).
     remaining_is_sentinel (bool): True when the map is the H19 sentinel.
-    parked (frozenset[str]): Raw paths whose work the space gate parks
-      (``_space_parked_paths``): under pressure the seal leaves them out.
 
   Returns:
     bool: True when the open tar exists and every remaining path (possibly
-    none) is a same-size tar member or space-parked; False when the tar is
-    missing, the sentinel cannot be listed, or a path is in neither.
+    none) is a same-size tar member; False when the tar is missing, the
+    sentinel cannot be listed, or a path is not in the tar.
 
   Examples:
     >>> _remaining_raw_all_in_open_tar(None, "/nope/2020-01-01.tar", {}, False)
@@ -2734,42 +2729,7 @@ def _remaining_raw_all_in_open_tar(
   except OSError, RuntimeError, TimeoutError:
     return False
   return all(
-    path in parked or raw_path_in_sealed_members(path, members, tar_path)
-    for path in paths
-  )
-
-
-def _space_parked_paths(tar_path: str, archive_data_dir: str) -> frozenset[str]:
-  """
-  Return the day's raw paths whose work the space gate parks.
-
-  Under space pressure a day seals from its current tar without them: the
-  append claims the dispatch refused for space (``space.parked_claims``)
-  and the ingest/append space dead letters. Their raw stays on disk (raw
-  is deleted only against a sealed copy) and takes the late path once
-  pressure ends.
-
-  Args:
-    tar_path (str): Daily ``.tar`` path.
-    archive_data_dir (str): Archive data root holding the dead letters.
-
-  Returns:
-    frozenset[str]: Space-parked raw paths; empty without pressure.
-
-  Examples:
-    >>> _space_parked_paths("/nope/2020-01-01.tar", "")
-    frozenset()
-  """
-  if not space.under_pressure(tar_path):
-    return frozenset()
-  day = os.path.basename(tar_path)[:10]
-  claims = (
-    _APPEND_DAY_LISTS.peek_batch(day, _APPEND_DAY_LISTS.peek_len(day))
-    if space.parked_claims(day)
-    else []
-  )
-  return frozenset(c.identity for c in claims) | jq.space_parked_identities(
-    archive_data_dir
+    raw_path_in_sealed_members(path, members, tar_path) for path in paths
   )
 
 
@@ -3491,9 +3451,7 @@ def _run_day_close_job(
       in quarantine until the idle-pass or boot restore); a live segment named for the
       day holds the seal (``unarchived_raw_gate``)
       until it goes idle or the hold ends (``raw_gate_blockers``); a failed
-      scan fails closed. Under space pressure raw whose work the space gate
-      parks (``_space_parked_paths``) does not hold it. Shared by the seal
-      and the post-delete reseal.
+      scan fails closed. Shared by the seal and the post-delete reseal.
 
       Returns:
         str | None: ``yielded``, or None to seal.
@@ -3515,8 +3473,6 @@ def _run_day_close_job(
       except Exception:
         reason = "unarchived_raw_check_failed"
       else:
-        parked = _space_parked_paths(tar_path, root) if closed else frozenset()
-        closed = [path for path in closed if path not in parked]
         if closed:
           quarantine = os.path.join(quarantine_dir_for_archive(root), "")
           _handoff_retryable_paths_to_ingest(
@@ -3943,11 +3899,7 @@ def _run_day_close_job(
     # A raw file not yet appended keeps the old "no seal with raw" rule, so a
     # whole tar (up to 723 GB on 01) is not recompressed per late append.
     seal_with_raw = raw_remains_for_seal and _remaining_raw_all_in_open_tar(
-      coord,
-      tar_path,
-      remaining_for_seal,
-      skip_merge_remaining_raw,
-      parked=_space_parked_paths(tar_path, root),
+      coord, tar_path, remaining_for_seal, skip_merge_remaining_raw
     )
     # The skip_merge placeholder in ``remaining_for_seal`` is not a file, so
     # ``only_when_no_remaining_raw`` could never defer the seal on that path
@@ -4151,10 +4103,8 @@ def _run_day_close_job(
       finish_fn = getattr(coord, "try_finish_tar_drop_if_ready", None)
       _stage_enter("tar_drop")
       try:
-        # Known remaining (incl. skip_merge cheap True): skip try_finish find,
-        # except under space pressure, where try_finish may drop a post-seal
-        # verified, unchanged tar while raw remains.
-        if remaining_raw and not space.under_pressure(tar_path):
+        # Known remaining (incl. skip_merge cheap True): skip try_finish find.
+        if remaining_raw:
           _stage_exit(
             "tar_drop",
             result="skip",
@@ -6895,8 +6845,8 @@ def _try_submit_pending_append_days(
   process is sealing stays parked until the seal ends, and a batch is
   submitted only when its new bytes plus any restore of a sealed day keep
   the hard reserve (a restore never runs under pressure); the rest stay
-  parked. Batches whose tar needs no sealed-day restore go first; a restore
-  batch submits only when every such batch of this pass got a writer and
+  parked. Batches whose tar needs no sealed-day restore go first, and each
+  group goes oldest day first; a restore batch submits only when every such batch of this pass got a writer and
   fewer than ``APPEND_RESTORE_SLOTS`` in-flight batches need one (DE-44), so
   a multi-day restore never holds every writer. A restore batch whose worker
   then finds nothing to add still holds the slot until it drains. A restore
@@ -6906,9 +6856,6 @@ def _try_submit_pending_append_days(
   Before either, a sealed, tar-dropped day whose parked bytes are under the
   late hold's threshold stays parked (``lah.late_hold``; census
   ``late_held=``), and a day whose tar exists again drops its hold entry.
-  Each pass publishes the days the space gate refused (not allowed, or no
-  room for the batch) with their parked claim counts
-  (``space.note_parked_claims``), which day close reads under pressure.
 
   Args:
     client (Any): Job store used to requeue popped claims on submit fail.
@@ -6951,17 +6898,13 @@ def _try_submit_pending_append_days(
   if allowed_day is _SELECT_APPEND_DAY_HERE:
     allowed_day = _select_append_day(tgz_archive_dir)
   ready: list[tuple[bool, str, str, int]] = []
-  parked: dict[str, int] = {}
   for day in _APPEND_DAY_LISTS.day_keys():
     pending_n = _APPEND_DAY_LISTS.peek_len(day)
-    if pending_n <= 0:
-      continue
-    if not (
+    if pending_n <= 0 or not (
       allowed_day is space.ALL_DAYS
       or day == allowed_day
       or (isinstance(allowed_day, frozenset) and day in allowed_day)
     ):
-      parked[day] = pending_n
       continue
     left = day_remainder(jq.JOB_KIND_APPEND, day)
     ingest_left = day_remainder(jq.JOB_KIND_INGEST, day)
@@ -6990,17 +6933,18 @@ def _try_submit_pending_append_days(
       late_held += 1
       continue
     ready.append((restore, day, tar_path, min(batch_size, pending_n)))
-  # DE-44: batches that need no sealed-day restore go first (claim order kept
-  # within each group); a restore batch waits, parked, while one of them is
-  # still unsubmitted or a restore slot is taken. DE-46: it also waits while
-  # any day waits for a seal slot (seals never wait on restores).
+  # DE-44: batches that need no sealed-day restore go first, oldest day first
+  # within each group (the oldest day finishes its appends and can seal); a
+  # restore batch waits, parked, while one of them is still unsubmitted or a
+  # restore slot is taken. DE-46: it also waits while any day waits for a
+  # seal slot (seals never wait on restores).
   restoring = sum(space.restore_bytes_estimate(t) > 0 for t in inflight)
   plain_left = sum(not r[0] for r in ready)
   seal_waiters = (
     live_seal_slot_waiter_count() if any(r[0] for r in ready) else 0
   )
   held = 0
-  for restore, day, tar_path, take in sorted(ready, key=lambda r: r[0]):
+  for restore, day, tar_path, take in sorted(ready):
     if len(inflight) >= cap:
       break
     if restore and (plain_left or restoring >= APPEND_RESTORE_SLOTS):
@@ -7010,7 +6954,6 @@ def _try_submit_pending_append_days(
       continue
     need = _append_batch_need(day, tar_path, take)
     if need is None:
-      parked[day] = _APPEND_DAY_LISTS.peek_len(day)
       continue
     batch_claims = _APPEND_DAY_LISTS.pop_batch(day, take)
     if not batch_claims:
@@ -7040,7 +6983,6 @@ def _try_submit_pending_append_days(
   note_mem_telem_runtime(
     append_restore_held_n=held, append_late_held_n=late_held
   )
-  space.note_parked_claims(parked)
   return submitted
 
 
