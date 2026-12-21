@@ -1340,20 +1340,38 @@ class _DayRawRemovalState:
     """
     Drop ``.tar`` when sealed and no closed raw files remain on disk.
 
+    Under space pressure a tar whose post-seal parity is complete and whose
+    identity is still the one verified (nothing reached it after the seal)
+    holds nothing its sealed copy lacks, so it drops while raw remains; the
+    raw stays on disk (raw is deleted only against a sealed copy) and takes
+    the late path. A tar that changed after verify keeps the raw gate and
+    goes through ``reopen_verify_if_tar_grew_since_verify``.
+
     Returns:
       bool: True or False for this check.
 
     Examples:
       >>> _DayRawRemovalState().try_finish_tar_drop_if_ready()  # doctest: +SKIP
     """
+    from hpcperfstats.dbload.lib import sync_timedb_space_pressure as space
+
     if not os.path.isfile(self.tar_path):
       return True
     zst_path, gz_path = compressed_sibling_paths(self.tar_path)
     if not (os.path.isfile(zst_path) or os.path.isfile(gz_path)):
       self._log_tar_drop_skip("sealed_missing", sealed_ok=False)
       return False
-    remaining_raw = self._remaining_raw_paths_blocking_tar_drop(
-      note_gate_block=True
+    with self._lock:
+      verified = self._manifest.get("verified_tar_identity")
+    released = (
+      space.under_pressure(self.tar_path)
+      and self.post_seal_verification_complete()
+      and archive_identity(self.tar_path) == verified
+    )
+    remaining_raw = (
+      {}
+      if released
+      else self._remaining_raw_paths_blocking_tar_drop(note_gate_block=True)
     )
     if remaining_raw_by_gz_has_paths_on_disk(remaining_raw, zst_path):
       self._log_tar_drop_skip("remaining_raw_on_disk")

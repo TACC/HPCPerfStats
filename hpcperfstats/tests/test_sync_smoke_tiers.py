@@ -559,6 +559,29 @@ def test_space_pressure_warns_with_free_space_and_parked_appends():
   assert sev(run(cid, make_ctx([census(1)], tier="t2"))) == {"n/a"}
 
 
+def test_space_pressure_fails_when_no_seal_releases_space():
+  """hpcperfstats02 2026-12-21: under space pressure every open day waited
+  on parked appends, nothing sealed, and the archive disk filled to 68 KB;
+  the digest only warned."""
+  cid = "SYNC-SPACE-PRESSURE"
+  rows = [
+    census(t, space="pressure", free="0.5T", resume_at="6.0T")
+    for t in (60, 3600, 7 * 3600)
+  ]
+  kw = {"tier": "t2", "end": BASE + 7 * 3600 + 60}
+  got = run(cid, make_ctx(rows, **kw))
+  assert sev(got) == {"fail"} and "no seal completed" in got[0].message
+  seal = line(
+    5000,
+    "day-close",
+    "queue_orchestrator day_close stage_exit day=2026-12-14 stage=seal"
+    " result=ok",
+  )
+  assert sev(run(cid, make_ctx(sorted([*rows, seal]), **kw))) == {"warn"}
+  short = {"tier": "t1", "end": BASE + 3600 + 60}
+  assert sev(run(cid, make_ctx(rows[:2], **short))) == {"warn"}
+
+
 def test_reaped_growth():
   cid = "SYNC-REAPED-GROWTH"
   reap = line(

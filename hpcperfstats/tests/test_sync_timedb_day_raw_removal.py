@@ -1641,6 +1641,54 @@ def test_try_finish_tar_drop_marks_absent_verified_raw_deleted(
   assert entry["delete_reason"] == "already_absent"
 
 
+@pytest.mark.parametrize(
+  ("pressure", "stage", "tar_changed", "dropped"),
+  [
+    (True, VERIFY_STAGE_POST_SEAL, False, True),
+    (True, VERIFY_STAGE_POST_SEAL, True, False),
+    (True, VERIFY_STAGE_PRE_SEAL, False, False),
+    (False, VERIFY_STAGE_POST_SEAL, False, False),
+  ],
+)
+def test_tar_drop_under_pressure_releases_raw_only_for_a_verified_tar(
+  tmp_path, monkeypatch, pressure, stage, tar_changed, dropped
+):
+  """hpcperfstats02 2026-12-21 (68 KB free on 100 TB): sealed days kept a
+  multi-TB ``.tar`` while late raw stayed on disk, so pressure could not
+  free space. Under pressure the tar drops with raw on disk only when the
+  post-seal parity is done and the tar is the one verified (nothing
+  appended since); the raw stays on disk either way.
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    archive_identity,
+  )
+
+  day = datetime(2022, 5, 28)
+  seg = _make_closed_segment(tmp_path, "cluster.integration.test", day)
+  tar_path, zst = _seal_day(tmp_path, seg, day)
+  late = seg.parent / str(int(seg.name) + 60)
+  late.write_text("late raw\n")
+  coord = _make_coordinator(tmp_path)
+  state = coord._get_or_create_day(tar_path)
+  identity = archive_identity(tar_path)
+  with state._lock:
+    state._manifest["phase"] = PHASE_VERIFICATION_COMPLETE
+    state._manifest["verify_stage"] = stage
+    state._manifest["verified_tar_identity"] = (
+      {**identity, "size": identity["size"] + 1} if tar_changed else identity
+    )
+  monkeypatch.setattr(
+    state,
+    "_remaining_raw_paths_blocking_tar_drop",
+    lambda **_k: {str(zst): [str(late)]},
+  )
+  monkeypatch.setattr(sp, "under_pressure", lambda *_a, **_k: pressure)
+  assert coord.try_finish_tar_drop_if_ready(tar_path) is dropped
+  assert os.path.isfile(tar_path) is not dropped
+  assert late.is_file() and seg.is_file() and os.path.isfile(zst)
+
+
 def test_done_manifest_with_verified_raw_on_disk_reopens_on_load(tmp_path):
   """A done manifest whose verified raw is still on disk reopens on load
   and the next delete pass removes the raw."""

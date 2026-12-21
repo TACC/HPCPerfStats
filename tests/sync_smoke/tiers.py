@@ -1041,7 +1041,9 @@ def _running_stage_info(
     None when no stage is advancing.
 
   Examples:
-    >>> _running_stage_info(ctx(records=[]), "X", "w", {}, "s")  # doctest: +SKIP
+    >>> _running_stage_info(
+    ...   ctx(records=[]), "X", "w", {}, "s"
+    ... )  # doctest: +SKIP
   """
   if (running := ctx.progressing_stage) is None:
     return None
@@ -2782,10 +2784,16 @@ def check_space_pressure(ctx: TierContext) -> list[Finding]:
   Args:
     ctx (TierContext): Tier inputs.
 
+  A window of at least ``C.SPACE_NO_SEAL_FAIL_S`` that is under pressure
+  in every census line and completes no seal fails: seals and the raw and
+  tar drops after them are the only way the space comes back
+  (hpcperfstats02 2026-12-21 filled its archive disk this way).
+
   Returns:
-    list[Finding]: Warn while ``space=pressure`` (with ``free=``,
-    ``resume_at=`` and the parked append claims); info with the free space
-    otherwise; n/a without a ``space=`` token (the pressure gate is off).
+    list[Finding]: Fail as above; warn while ``space=pressure`` (with
+    ``free=``, ``resume_at=`` and the parked append claims); info with the
+    free space otherwise; n/a without a ``space=`` token (the pressure gate
+    is off).
 
   Examples:
     >>> check_space_pressure(ctx(records=[]))  # doctest: +SKIP
@@ -2797,14 +2805,26 @@ def check_space_pressure(ctx: TierContext) -> list[Finding]:
   tok = row.tokens
   if tok["space"] != "pressure":
     return [finding(cid, "info", f"space=ok free={tok.get('free', '-')}")]
+  exits = (SIG["STAGE-EXIT"].pattern.search(r.message) for r in ctx.records)
+  sealed = any(
+    m and m["stage"] == "seal" and m["result"] == "ok" for m in exits
+  )
+  stuck = (
+    not sealed
+    and _window_hours(ctx) * 3600.0 >= C.SPACE_NO_SEAL_FAIL_S
+    and all(
+      r.tokens["space"] == "pressure" for r in ctx.census if "space" in r.tokens
+    )
+  )
   return [
     finding(
       cid,
-      "warn",
+      "fail" if stuck else "warn",
       f"daily archive filesystem under space pressure: free="
       f"{tok.get('free', '-')}, growth resumes at {tok.get('resume_at', '-')};"
       f" {tok.get('parked', '-')} append claim(s) parked (sealed-day restores"
-      " and copying appends wait; only clone appends to open tars run)",
+      " and copying appends wait; only clone appends to open tars run)"
+      + (f"; no seal completed in {_window_hours(ctx):.1f} h" if stuck else ""),
       expected="space=ok",
       actual={k: tok.get(k) for k in ("space", "free", "resume_at", "parked")},
       evidence=[row],

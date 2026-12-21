@@ -29,8 +29,8 @@ Attributes:
   _DEAD_LETTER_INDEX_CACHE: ``sidecar path -> (mtime_ns, index)`` cache for the
     per-path dead-letter predicate.
   _DEAD_LETTER_LOCK: Guards ``_DEAD_LETTER_INDEX_CACHE``.
-  _LIVE_DEAD_LETTER_DAYS_CACHE: ``sidecar path -> (mtime_ns, day counts)``
-    for :func:`live_dead_letter_day_counts`.
+  _LIVE_DEAD_LETTER_DAYS_CACHE: ``(sidecar path, skip_space) -> (mtime_ns,
+    day counts)`` for :func:`live_dead_letter_day_counts`.
   _DEAD_LETTER_WRITE_LOCK: Serializes dead-letter sidecar writers.
   _DEAD_LETTER_CAP_WARN: Last ``over cap`` WARN time (one per 300 s).
   QUEUE_MAX_MEMBERS_FLOOR: Minimum accepted queue capacity bound.
@@ -3087,10 +3087,37 @@ def space_parked_census_token(archive_data_dir: str) -> str:
   return f" parked_space={n}" if n else ""
 
 
-_LIVE_DEAD_LETTER_DAYS_CACHE: dict[str, tuple[int, dict[str, int]]] = {}
+def space_parked_identities(archive_data_dir: str) -> frozenset[str]:
+  """
+  Return the identities of the ingest and append space parks.
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+
+  Returns:
+    frozenset[str]: Raw paths whose work a ``space=true`` dead letter holds.
+
+  Examples:
+    >>> space_parked_identities("/nonexistent-dir")
+    frozenset()
+  """
+  if not archive_data_dir:
+    return frozenset()
+  return frozenset(
+    identity
+    for (kind, identity), entry in _dead_letter_index(archive_data_dir).items()
+    if kind in (JOB_KIND_INGEST, JOB_KIND_APPEND) and entry.get("space")
+  )
 
 
-def live_dead_letter_day_counts(archive_data_dir: str) -> dict[str, int]:
+_LIVE_DEAD_LETTER_DAYS_CACHE: dict[
+  tuple[str, bool], tuple[int, dict[str, int]]
+] = {}
+
+
+def live_dead_letter_day_counts(
+  archive_data_dir: str, *, skip_space: bool = False
+) -> dict[str, int]:
   """
   Count non-terminal ingest and append dead letters per calendar day.
 
@@ -3101,6 +3128,8 @@ def live_dead_letter_day_counts(archive_data_dir: str) -> dict[str, int]:
 
   Args:
     archive_data_dir (str): Archive data directory root.
+    skip_space (bool): Leave out space parks (the seal quiet rule under
+      space pressure, where a space park no longer holds the day).
 
   Returns:
     dict[str, int]: ``YYYY-MM-DD`` -> live entry count (days without one
@@ -3119,22 +3148,26 @@ def live_dead_letter_day_counts(archive_data_dir: str) -> dict[str, int]:
   index = _dead_letter_index(archive_data_dir)
   if not index:
     return {}
-  path = queue_dead_letter_path(archive_data_dir)
+  key = (queue_dead_letter_path(archive_data_dir), bool(skip_space))
   with _DEAD_LETTER_LOCK:
-    mtime_ns = (_DEAD_LETTER_INDEX_CACHE.get(path) or (None,))[0]
-    cached = _LIVE_DEAD_LETTER_DAYS_CACHE.get(path)
+    mtime_ns = (_DEAD_LETTER_INDEX_CACHE.get(key[0]) or (None,))[0]
+    cached = _LIVE_DEAD_LETTER_DAYS_CACHE.get(key)
     if cached is not None and mtime_ns is not None and cached[0] == mtime_ns:
       return cached[1]
   counts: dict[str, int] = {}
   for (kind, identity), entry in index.items():
-    if kind not in (JOB_KIND_INGEST, JOB_KIND_APPEND) or entry.get("terminal"):
+    if (
+      kind not in (JOB_KIND_INGEST, JOB_KIND_APPEND)
+      or entry.get("terminal")
+      or (skip_space and entry.get("space"))
+    ):
       continue
     day = remainder_day_for_identity(identity)
     if day:
       counts[day] = counts.get(day, 0) + 1
   with _DEAD_LETTER_LOCK:
     if mtime_ns is not None:
-      _LIVE_DEAD_LETTER_DAYS_CACHE[path] = (mtime_ns, counts)
+      _LIVE_DEAD_LETTER_DAYS_CACHE[key] = (mtime_ns, counts)
   return counts
 
 
