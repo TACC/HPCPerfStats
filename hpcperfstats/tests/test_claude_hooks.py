@@ -1327,6 +1327,35 @@ def test_opa_umad_backend_files_load_the_opa_rules(
   assert (debug_rule in names) is debug_logging
 
 
+@pytest.mark.parametrize(
+  ("rel", "governed"),
+  [
+    ("monitor/measurement/bin/campaign_joint_node.sh", True),
+    ("monitor/measurement/bin/campaign_post_node.sh", True),
+    ("monitor/measurement/bin/run_overhead_profile.sh", True),
+    ("monitor/measurement/lib/remove_package.sh", True),
+    ("monitor/measurement/tests/test_remove_package.py", True),
+    ("monitor/measurement/tests/test_campaign_joint_node.py", True),
+    ("monitor/measurement/RUNBOOK.md", True),
+    ("monitor/scripts/campaign_verify_node.sh", True),
+    ("monitor/scripts/rpm_debug_shm_verify.sh", True),
+    ("monitor/docs/how-to/run-correctness-campaign.md", True),
+    ("monitor/src/monitor.c", False),
+    ("monitor/scripts/build_static_bundle.sh", False),
+    ("hpcperfstats/listend.py", False),
+  ],
+)
+def test_campaign_harness_files_load_the_operator_node_testing_rule(
+  rel: str, governed: bool
+) -> None:
+  # Every operator harness that installs hpcperfstatsd on a node must hand
+  # the node back without the package (rpm -e and conf removal), so the rule
+  # loads on the visit scripts, their helpers, tests and runbook docs only.
+  names = {r.rel_path for r in hook_rules.rules_for_path(CHECKOUT, rel)}
+  rule = ".claude/rules/monitor/monitor-operator-node-testing.md"
+  assert (rule in names) is governed
+
+
 def test_stack_rule_globs_stay_in_their_stack() -> None:
   # One agent per stack: Claude auto-loads a rule whose paths: match a read
   # file, so no rule glob may reach a tracked file of the other stack.
