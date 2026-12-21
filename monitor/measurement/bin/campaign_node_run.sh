@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
 # One campaign node run: gates, fleet release RPM build, harness-built conf, detached launch.
 #
-#   measurement/bin/campaign_node_run.sh [--check] [--verify-only] stampede3|ls6|vista|horizon
+#   measurement/bin/campaign_node_run.sh [--check [--verify-only]] stampede3|ls6|vista|horizon
 #                                                                           (root, any cwd)
 #
 # --check runs every gate before the build and exits: last line `CHECK OK` and rc 0, or STOP
-# lines and rc 1. It stops no harness and builds, installs and launches nothing, so a caller
-# can gate a step that removes our package (law 19) before running it.
+# lines and rc 1. It stops no harness and builds, installs and launches nothing, so
+# campaign_joint_node.sh runs it before the debug RPM install. When the broker keys come from the
+# node's conf it keeps a copy of the four keys in ~/hps_campaign/broker.conf (mode 600, never
+# printed): the verify replaces that conf with the debug RPM's and the debug erase removes it, so
+# the overhead run after the erase reads the copy. The visit's package removal deletes the copy.
 #
-# --verify-only (the verification-only visit, after campaign_verify_node.sh ran the spool step on
-# the debug daemon and erased it) builds the same release RPM, then writes no campaign conf and
-# runs no harness and no release window: it installs the RPM (rpm -Uvh --replacepkgs) and runs
-# campaign_post_node.sh --verify-only (the visit's run directory, verdict and archive), whose exit
-# is this script's. On every exit path (EXIT trap) the site conf and the unit's enabled and active
-# state return to the joint visit's pre-visit record, or, without one, to what was found after the
-# debug RPM erase (the release RPM's conf stays when there was none); the release RPM stays
-# installed. The last line is the visit's verdict (== verify-only visit: <the post-run's
-# verdict>, or FAIL / NOT_RUN with the exit status).
-# Its MIN_HOURS (1) covers the release build (7-14 min on the v31fit nodes, 30 min budgeted), the
-# install, the conf and unit restore and the pack (10 min budgeted).
+# --check --verify-only gates the verification-only visit, which runs nothing of this script
+# after the verify (campaign_joint_node.sh packs the visit and removes the package): no broker
+# keys and no allocation minimum (MIN_HOURS 0; the joint gate covers the verify, the pack and the
+# removal). --verify-only without --check is a usage error.
 #
 # Replaces the long operator paste: a paste over 4 KB loses lines while a command runs
 # (c313-031 2026-11-23: the tty buffer dropped the allocation check). Every gate runs before
@@ -48,10 +44,14 @@ case "${CLUSTER}" in
   stampede3 | ls6 | horizon) PREP="prepare_rpmbuild_${CLUSTER}.sh" ;;
   vista) PREP="prepare_rpmbuild_dirs.sh" ;;
   *)
-    echo "usage: $0 [--check] [--verify-only] stampede3|ls6|vista|horizon" >&2
+    echo "usage: $0 [--check [--verify-only]] stampede3|ls6|vista|horizon" >&2
     exit 2
     ;;
 esac
+if test "${VERIFY}" = 1 && test "${CHECK}" = 0; then
+  echo "usage: $0 --check --verify-only ${CLUSTER}: --verify-only runs only with --check" >&2
+  exit 2
+fi
 CAMPAIGN="${HPCS_CAMPAIGN:-v315}"
 HPCS_RELEASE="${HPCS_RELEASE-5.v315}"
 RESERVE_S=3600
@@ -64,8 +64,6 @@ esac
 
 MONITOR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${MONITOR}" || exit 1
-# shellcheck source=../lib/pre_visit.sh
-. measurement/lib/pre_visit.sh
 N="$(hostname -s)"
 SITE=site/hpcperfstats.site.conf
 ETC="${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
@@ -81,58 +79,6 @@ mkdir -p "${L}" "${D}/py"
 stop() {
   OK=0
   echo "STOP: $*"
-}
-
-# Restores the site conf and the unit state release_install chose, removes the pre-visit record
-# once the release RPM is installed, then prints the visit's verdict as the last line: the
-# post-run's verdict line, else FAIL (NOT_RUN on exit 0) with the exit status.
-# shellcheck disable=SC2317,SC2329  # invoked via trap
-restore_unit() {
-  local rc=$? v=FAIL
-  if pre_visit_apply "${UNIT_ENABLE}" "${UNIT_RUN}" "${D}/site_conf.saved" "${ETC}"; then
-    rm -f "${D}/site_conf.saved"
-  else
-    echo "kept the release RPM's conf (no prior site conf)"
-  fi
-  test "${INSTALLED}" = 0 || pre_visit_clear "${D}"
-  echo "== end state: $(rpm -q hpcperfstatsd 2>&1), unit ${UNIT_RUN} / ${UNIT_ENABLE}d"
-  test "${rc}" = 0 && v=NOT_RUN
-  v="${v} (exit ${rc}, no post-run verdict)"
-  v="$(sed -n 's/^== verify-only verdict: //p' "${D}/post_verify.log" 2>/dev/null | tail -n 1 \
-    | grep . || echo "${v}")"
-  echo "== verify-only visit: ${v}"
-}
-
-# --verify-only: install the release RPM, then the verification-only post-run; returns the
-# post-run's exit. The end state is the joint visit's pre-visit record (~/hps_campaign/
-# pre_visit_unit and pre_visit.conf, taken before the debug RPM install) when there is one, else
-# the unit state and conf found now, after the debug RPM erase; HPCS_UNIT_STATE tells the post-run
-# which, for the verdict file.
-release_install() {
-  local src="post-erase record, no pre-visit record" pv
-  INSTALLED=0 UNIT_ENABLE=disable UNIT_RUN=stop
-  systemctl is-enabled -q hpcperfstats 2>/dev/null && UNIT_ENABLE=enable
-  systemctl is-active -q hpcperfstats 2>/dev/null && UNIT_RUN=restart
-  rm -f "${D}/site_conf.saved" "${D}/post_verify.log"
-  test -f "${ETC}" && install -m 600 "${ETC}" "${D}/site_conf.saved"
-  if pv="$(pre_visit_read "${D}")"; then
-    read -r UNIT_ENABLE UNIT_RUN <<<"${pv}"
-    src="pre-visit record"
-    test -f "${D}/pre_visit.conf" && install -m 600 "${D}/pre_visit.conf" "${D}/site_conf.saved"
-  fi
-  trap restore_unit EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  echo "== install ${RPM} (end state: unit ${UNIT_RUN} / ${UNIT_ENABLE}d, ${src})"
-  rpm -Uvh --replacepkgs "${RPM}" 9>&- || {
-    echo "STOP: rpm -Uvh ${RPM} failed"
-    return 1
-  }
-  INSTALLED=1
-  HPCS_UNIT_STATE="${UNIT_ENABLE} ${UNIT_RUN} (${src})" HPCS_CAMPAIGN="${CAMPAIGN}" \
-    "${MONITOR}/measurement/bin/campaign_post_node.sh" --verify-only </dev/null 9>&- \
-    | tee "${D}/post_verify.log"
-  return "${PIPESTATUS[0]}"
 }
 
 # One copy per node: two copies building the same ../.build tree delete each other's configure
@@ -158,7 +104,7 @@ case "$(uname -m)" in
   aarch64) BACKEND=arm MIN_HOURS=20 CCM="cpu_counter_mode full" ;;
   *) stop "unsupported arch $(uname -m)" ;;
 esac
-test "${VERIFY}" = 0 || MIN_HOURS=1
+test "${VERIFY}" = 0 || MIN_HOURS=0
 
 # Harness and build scripts need Python 3.9+; LS6 (EL8) system python3 is 3.6.
 P3=""
@@ -185,22 +131,31 @@ if test "${GOV}" != none && test ! -e "${CPUFREQ}"; then
   stop "no cpufreq governor on this node; rerun with HPCS_GOVERNORS=none if accepted"
 fi
 
-# Broker keys: the site conf unless it is the repo-default localhost, then the node's conf, or,
-# when the debug RPM erase removed that, the joint visit's pre-visit copy of it.
-SRC="${SITE}"
+# Broker keys (full visit only): the site conf unless it names localhost, else the node's conf,
+# copied to BK for the run after the debug erase removed it.
+BK="${D}/broker.conf"
 declare -A B
-case "$(awk '$1=="server"{print $2; exit}' "${SITE}" 2>/dev/null)" in
-  "" | localhost | 127.*) SRC="${ETC}" ;;
-esac
-test "${SRC}" != "${ETC}" || test -f "${ETC}" || test ! -f "${D}/pre_visit.conf" \
-  || SRC="${D}/pre_visit.conf"
-for k in server queue user password; do
-  v="$(awk -v k="${k}" '$1==k{print $2; exit}' "${SRC}" 2>/dev/null)"
-  test -n "${v}" || stop "no ${k} in ${SRC}"
-  B[${k}]="${v}"
-done
-case "${B[server]}" in localhost | 127.*) stop "${SRC} broker is ${B[server]}" ;; esac
-echo "broker=${B[server]} queue=${B[queue]} from ${SRC}"
+if test "${VERIFY}" = 0; then
+  SRC="${SITE}"
+  case "$(awk '$1=="server"{print $2; exit}' "${SITE}" 2>/dev/null)" in
+    "" | localhost | 127.*) SRC="${ETC}" ;;
+  esac
+  test "${SRC}" != "${ETC}" || test -f "${ETC}" || SRC="${BK}"
+  for k in server queue user password; do
+    v="$(awk -v k="${k}" '$1==k{print $2; exit}' "${SRC}" 2>/dev/null)"
+    test -n "${v}" || stop "no ${k} in ${SRC}"
+    B[${k}]="${v}"
+  done
+  case "${B[server]}" in localhost | 127.*) stop "${SRC} broker is ${B[server]}" ;; esac
+  echo "broker=${B[server]} queue=${B[queue]} from ${SRC}"
+  if test "${OK}" = 1 && test "${SRC}" = "${ETC}"; then
+    (
+      umask 077
+      printf '%s %s\n' server "${B[server]}" queue "${B[queue]}" user "${B[user]}" \
+        password "${B[password]}" >"${BK}"
+    )
+  fi
+fi
 
 # Leftovers from fault injection or a manual unit override change what is measured.
 E='^[[:space:]]*(#|$)'
@@ -293,10 +248,6 @@ if test "${OK}" = 1; then
   grep -q "\"cpu_backend\": *\"${BACKEND}\"" rpmbuild/build-info/monitor-build-capabilities.json \
     2>/dev/null || stop "build capabilities are not cpu_backend ${BACKEND}"
   echo "new=$(rpm -qp --qf "${QF}" "${RPM}" 2>/dev/null) rpm=${RPM}"
-fi
-if test "${OK}" = 1 && test "${VERIFY}" = 1; then
-  release_install
-  exit $?
 fi
 if test "${OK}" = 1; then
   (

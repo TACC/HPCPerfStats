@@ -72,8 +72,6 @@ def node(tmp_path: Path) -> Path:
     mon = tmp_path / "w" / "monitor"
     (mon / "measurement" / "bin").mkdir(parents=True)
     shutil.copy(SCRIPT, mon / "measurement" / "bin" / SCRIPT.name)
-    (mon / "measurement" / "lib").mkdir()
-    shutil.copy(SCRIPT.parents[1] / "lib" / "pre_visit.sh", mon / "measurement" / "lib")
     _exe(mon / "measurement" / "bin" / "run_overhead_profile.sh",
          '#!/bin/bash\necho "harness $* py=$HPCPERFSTATS_PYTHON"\n')
     (mon / "scripts" / "fleet").mkdir(parents=True)
@@ -82,11 +80,6 @@ def node(tmp_path: Path) -> Path:
          '#!/bin/bash\n[ -z "${BF:-}" ] || { echo "configure: error: C compiler cannot '
          'create executables"; exit 77; }\n')
     _exe(mon / "scripts" / "prepare_rpmbuild_ls6.sh", PREPARE)
-    _exe(mon / "measurement" / "bin" / "campaign_post_node.sh",
-         '#!/bin/bash\necho "post $* camp=$HPCS_CAMPAIGN unit=$HPCS_UNIT_STATE" >>"$HOME/calls"\n'
-         'cp "$HPCS_ETC_CONF" "$HOME/conf_during_post" 2>/dev/null\necho "post ran"\n'
-         '[ -z "${POST_VERDICT:-}" ] || echo "== verify-only verdict: $POST_VERDICT"\n'
-         'exit "${POST_RC:-0}"\n')
     (mon / "site").mkdir()
     (mon / "site" / "hpcperfstats.site.conf").write_text(
         "server localhost\nqueue default\nuser guest\npassword guest\n")
@@ -393,141 +386,61 @@ def _calls(node: Path) -> list:
 SITE_CONF = "server stats.ls6.example\nqueue ls6\nuser guest\npassword secret\n"
 
 
-@pytest.mark.parametrize("left, ok", [("0:59:00", False), ("1:00:00", True)])
-def test_verify_only_check_needs_1_hour(node: Path, left: str, ok: bool) -> None:
+def test_verify_only_without_check_is_a_usage_error(node: Path) -> None:
+    # The verification-only visit builds and installs no release RPM: the node runner only
+    # gates it.
+    res = _run(node, verify=True)
+    assert res.returncode == 2 and "usage:" in res.stderr, res.stdout + res.stderr
+    assert "--check --verify-only" in res.stderr
+    assert not (node / "w" / "monitor" / "rpmbuild").exists()
+    assert _calls(node) == []
+
+
+@pytest.mark.parametrize("left", ["0:10:00", ""])
+def test_verify_only_check_needs_no_allocation_of_its_own(node: Path, left: str) -> None:
+    # Nothing of this script runs after the verify; the joint gate covers the verify, the pack
+    # and the package removal.
     res = _run(node, check=True, verify=True, SQ=left)
-    assert (res.returncode == 0) is ok, res.stdout
-    assert ("CHECK OK" in res.stdout) is ok
-    if not ok:
-        assert "STOP: need >= 1 h left" in res.stdout
+    assert res.returncode == 0, res.stdout
+    assert res.stdout.splitlines()[-1] == "CHECK OK"
 
 
-def test_verify_only_min_hours_cover_the_release_build_install_and_pack() -> None:
-    """Release build (7-14 min on the v31fit nodes; 30 min budgeted), then the RPM install, the
-    conf and unit restore and the pack (10 min budgeted). No release window and no hourly wait."""
+def test_verify_only_min_hours_is_0() -> None:
     text = SCRIPT.read_text()
-    min_h = int(re.search(r"\|\| MIN_HOURS=(\d+)$", text, re.M).group(1))
-    assert min_h * 3600 >= 1800 + 600, min_h
+    assert int(re.search(r"\|\| MIN_HOURS=(\d+)$", text, re.M).group(1)) == 0
     assert "MONITOR_RELEASE_HOURLY_SEC" not in text and "WINDOW_SLACK_S" not in text
 
 
-def test_verify_only_installs_the_release_rpm_then_packs_without_running_it(node: Path) -> None:
-    res = _run(node, verify=True)
-    assert res.returncode == 0, res.stdout + res.stderr
-    calls = _calls(node)
-    order = ["rpm -Uvh --replacepkgs rpmbuild/RPMS/x86_64/hpcperfstatsd-3.1-1.el8.x86_64.rpm",
-             "post --verify-only camp=v315 unit=disable stop (post-erase record, no pre-visit "
-             "record)", "systemctl disable hpcperfstats", "systemctl stop hpcperfstats"]
-    at = [calls.index(c) for c in order]
-    assert at == sorted(at), calls
-    # No campaign conf, no daemon run and no journal wait: the spool step ran on the debug daemon.
-    assert "systemctl start hpcperfstats" not in calls, calls
-    assert "systemctl daemon-reload" not in calls, calls
-    assert not any(c.startswith("journalctl ") for c in calls), calls
-    assert not (node / "home" / "hps_campaign" / "measure.conf").exists()
-    assert (node / "home" / "conf_during_post").read_text() == SITE_CONF
-    assert _log(node, wait=0.5) == ""
-    # End state as the full visit leaves it: the release RPM, the site conf back, the unit in
-    # its state from before the install (here inactive and disabled).
-    assert (node / "etc" / "hpcperfstats.conf").read_text() == SITE_CONF
-    assert calls[-1] == "systemctl stop hpcperfstats", calls
-    # The post step makes the visit's run directory; the node runner makes none.
-    assert not list((node / "w" / "monitor" / "measurement" / "results").glob("v315_verify_*"))
-
-
-PRE_CONF = "server prod.example\nqueue ls6\nuser guest\npassword pre\n"
-
-
-def test_verify_only_broker_keys_come_from_the_pre_visit_conf_after_the_erase(node: Path) -> None:
-    # LS6: the site file says localhost, so the broker is the node's conf, which the debug RPM
-    # erase removed; without the pre-visit copy the runner stopped before the release install.
-    camp = node / "home" / "hps_campaign"
-    camp.mkdir(parents=True)
-    (camp / "pre_visit.conf").write_text(PRE_CONF)
+def test_verify_only_check_needs_no_broker_keys(node: Path) -> None:
+    # A rerun after a visit that removed /etc/hpcperfstats: the site file says localhost and
+    # the node has no conf; the verification-only visit publishes nothing of the runner's.
     (node / "etc" / "hpcperfstats.conf").unlink()
     res = _run(node, check=True, verify=True)
     assert res.returncode == 0, res.stdout
-    assert "broker=prod.example queue=ls6 from {}".format(camp / "pre_visit.conf") in res.stdout
+    assert "broker=" not in res.stdout and "STOP" not in res.stdout
+    assert not (node / "home" / "hps_campaign" / "broker.conf").exists()
 
 
-@pytest.mark.parametrize("unit, tail", [
-    ("enable restart", ["systemctl enable hpcperfstats", "systemctl restart hpcperfstats"]),
-    ("disable stop", ["systemctl disable hpcperfstats", "systemctl stop hpcperfstats"])])
-def test_verify_only_restores_the_pre_visit_unit_state_and_conf(node: Path, unit: str,
-                                                                tail: list) -> None:
-    # The joint visit recorded them before the debug RPM install; the debug erase left no conf
-    # and a disabled, stopped unit, which is not the node's own state.
-    camp = node / "home" / "hps_campaign"
-    camp.mkdir(parents=True)
-    (camp / "pre_visit_unit").write_text(unit + "\n")
-    (camp / "pre_visit.conf").write_text(PRE_CONF)
+def test_check_keeps_the_node_broker_keys_for_the_run_after_the_debug_erase(node: Path) -> None:
+    # LS6: the site file says localhost, so the broker is the node's conf, which the verify
+    # replaces with the debug RPM's conf and the debug erase removes.
+    res = _run(node, check=True)
+    assert res.returncode == 0, res.stdout
+    keys = node / "home" / "hps_campaign" / "broker.conf"
+    assert keys.read_text() == SITE_CONF
+    assert stat.S_IMODE(keys.stat().st_mode) == 0o600
     (node / "etc" / "hpcperfstats.conf").unlink()
-    res = _run(node, verify=True)
+    res = _run(node)
     assert res.returncode == 0, res.stdout + res.stderr
-    calls = _calls(node)
-    assert calls[-2:] == tail, calls
-    assert "post --verify-only camp=v315 unit=%s (pre-visit record)" % unit in calls
-    assert (node / "etc" / "hpcperfstats.conf").read_text() == PRE_CONF
-    assert not (camp / "pre_visit_unit").exists() and not (camp / "pre_visit.conf").exists()
-    assert "== end state: " in res.stdout and "unit %s" % unit.split()[1] in res.stdout
+    assert "broker=stats.ls6.example queue=ls6 from {}".format(keys) in res.stdout
+    conf = (node / "home" / "hps_campaign" / "measure.conf").read_text().splitlines()
+    assert conf[:5] == ["server stats.ls6.example", "queue ls6", "port 5672", "user guest",
+                        "password secret"]
 
 
-def test_verify_only_pre_visit_record_wins_over_a_post_erase_conf(node: Path) -> None:
-    camp = node / "home" / "hps_campaign"
-    camp.mkdir(parents=True)
-    (camp / "pre_visit_unit").write_text("enable restart\n")
-    (camp / "pre_visit.conf").write_text("server prod.example\n")
-    res = _run(node, verify=True)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert (node / "etc" / "hpcperfstats.conf").read_text() == "server prod.example\n"
-
-
-def test_verify_only_rpm_failure_keeps_the_pre_visit_record_for_the_rerun(node: Path) -> None:
-    camp = node / "home" / "hps_campaign"
-    camp.mkdir(parents=True)
-    (camp / "pre_visit_unit").write_text("enable restart\n")
-    res = _run(node, verify=True, UVH_RC="1")
+def test_no_node_conf_and_no_kept_keys_stops(node: Path) -> None:
+    (node / "etc" / "hpcperfstats.conf").unlink()
+    res = _run(node, check=True)
     assert res.returncode == 1
-    assert (camp / "pre_visit_unit").read_text() == "enable restart\n"
-
-
-def test_verify_only_restores_an_active_enabled_unit(node: Path) -> None:
-    res = _run(node, verify=True, UNIT_ACTIVE="1", UNIT_ENABLED="1")
-    assert res.returncode == 0, res.stdout + res.stderr
-    calls = _calls(node)
-    assert calls[-2:] == ["systemctl enable hpcperfstats", "systemctl restart hpcperfstats"], calls
-
-
-def test_verify_only_without_a_prior_site_conf_keeps_the_release_rpm_conf(node: Path) -> None:
-    (node / "etc" / "hpcperfstats.conf").unlink()
-    (node / "w" / "monitor" / "site" / "hpcperfstats.site.conf").write_text(SITE_CONF)
-    res = _run(node, verify=True)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert not (node / "etc" / "hpcperfstats.conf").exists()
-    assert "kept the release RPM's conf (no prior site conf)" in res.stdout
-
-
-@pytest.mark.parametrize("env, rc", [({"POST_RC": "1"}, 1), ({"UVH_RC": "1"}, 1)])
-def test_verify_only_restores_conf_and_unit_on_failure(node: Path, env: dict, rc: int) -> None:
-    res = _run(node, verify=True, UNIT_ACTIVE="1", **env)
-    assert res.returncode == rc, res.stdout + res.stderr
-    assert (node / "etc" / "hpcperfstats.conf").read_text() == SITE_CONF
-    calls = _calls(node)
-    assert calls[-2:] == ["systemctl disable hpcperfstats", "systemctl restart hpcperfstats"], calls
-    if "UVH_RC" in env:
-        assert "STOP: rpm -Uvh" in res.stdout
-        assert not any(c.startswith("post ") for c in calls)
-
-
-@pytest.mark.parametrize("env, rc, last", [
-    ({"POST_VERDICT": "PASS (correctness PASS rc=0, spool drain PASS rc=0)"}, 0,
-     "== verify-only visit: PASS (correctness PASS rc=0, spool drain PASS rc=0)"),
-    ({"POST_VERDICT": "FAIL (correctness PASS rc=0, spool drain FAIL rc=1)", "POST_RC": "1"},
-     1, "== verify-only visit: FAIL (correctness PASS rc=0, spool drain FAIL rc=1)"),
-    ({"UVH_RC": "1"}, 1, "== verify-only visit: FAIL (exit 1, no post-run verdict)")])
-def test_verify_only_last_line_is_the_visit_verdict(node: Path, env: dict, rc: int,
-                                                     last: str) -> None:
-    # The joint visit execs this script, so its last line ends joint.log.
-    res = _run(node, verify=True, **env)
-    assert res.returncode == rc, res.stdout + res.stderr
-    assert res.stdout.rstrip().splitlines()[-1] == last
+    assert "STOP: no server in {}".format(node / "home" / "hps_campaign" / "broker.conf") \
+        in res.stdout

@@ -3,20 +3,20 @@
 #
 #   measurement/bin/campaign_post_node.sh [--verify-only]  (root, any cwd, after the run ended)
 #
-# --verify-only (run by campaign_node_run.sh --verify-only after its release RPM install, or by
-# campaign_joint_node.sh when the debug RPM was kept, with HPCS_VERIFY_FAIL naming why) packs the
+# --verify-only (run by campaign_joint_node.sh --verify-only after the verify, with
+# HPCS_VERIFY_FAIL naming why when the verify did not erase the debug RPM) packs the
 # verification-only visit instead: no rotation check, no daemon stop / start, no journal check and
 # no spool step (campaign_verify_node.sh ran the spool step against the debug daemon before the
 # erase). It judges what campaign_verify_node.sh recorded in /tmp/hps-cc-<host>/ (correctness.rc:
 # 0 when every correctness step passed, with the passes' minutes from passes; spool_drain.rc: the
 # spool step's exit, 77 NOT_RUN, or skipped; a missing file is NOT_RUN); HPCS_VERIFY_FAIL makes it
-# FAIL. The verdict, plus an end-state unit line from HPCS_UNIT_STATE, goes to the verdict file of
-# a new measurement/results/<campaign>_verify_<host>_<UTC>/; it packs
-# /tmp/<campaign>_<host>_verify.tar.zst with that run directory, test_runs/joint/<host>/, the
-# release build logs (<host>_31_*.log), this visit's correctness reports and /tmp/hps-cc-<host>/
-# (spool_drain.txt, the recorded files and the verify's node-check logs), and prints the verdict
-# after the scp line as the last line (== verify-only verdict: PASS|NOT_RUN|FAIL (...)); the exit
-# is 1 on FAIL (a NOT_RUN or skipped step is not a failure), else 0.
+# FAIL. The verdict goes to the verdict file of a new measurement/results/<campaign>_verify_<host>_
+# <UTC>/; it packs /tmp/<campaign>_<host>_verify.tar.zst with that run directory,
+# test_runs/joint/<host>/, this visit's correctness reports and
+# /tmp/hps-cc-<host>/ (spool_drain.txt, the recorded files and the verify's node-check logs),
+# removes the package after the scp line and prints the verdict as the last line
+# (== verify-only verdict: PASS|NOT_RUN|FAIL (...); FAIL (package not removed; ...) when the
+# removal failed); the exit is 1 on FAIL (a NOT_RUN or skipped step is not a failure), else 0.
 #
 # Refuses while the harness runs. Prints the package history (a foreign install during the run
 # invalidates legs), stops the daemon if it is active, runs measurement/bin/counter_rotation_check.sh
@@ -39,11 +39,12 @@
 #   logs (test_runs/overhead/<campaign>_<host>.log, <host>_31_*.log), every test_runs/monitor
 #   report for this host written after this visit's correctness start (auto in monitor/, full in
 #   monitor/cpu_counter_mode_full/), and the node-local verify logs in /tmp/hps-cc-<host>/.
-# Before the pack (and on every exit path after the harness check) it puts back the node's
-# pre-visit site conf and unit state when the joint visit recorded them (restore_pre_visit).
-# Copy it as your own user, never as root: the last line prints the scp command, with HPCS_SCP_DEST
-# (host:dir) as the target when set, else <WORKSPACE_ROOT>/paper_data/campaign_<campaign> on the dev
-# host.
+# Copy it as your own user, never as root: the scp line names HPCS_SCP_DEST (host:dir) as the
+# target when set, else <WORKSPACE_ROOT>/paper_data/campaign_<campaign> on the dev host.
+# Both modes end the visit: after the scp line, and on every exit path after the harness check
+# (EXIT trap, STOP lines included), remove_monitor_package (measurement/lib/remove_package.sh)
+# erases hpcperfstatsd and removes /etc/hpcperfstats; its line follows the scp line, and its
+# status is the full post-run's exit.
 # HPCS_CAMPAIGN (default v315) names the run directory and the archive; HPCS_TMP overrides /tmp
 # for the tests.
 
@@ -106,27 +107,9 @@ rotation_check() {
   echo "== counter-mode journal lines: $(grep -c . "${jl}") (${jl})"
 }
 
-# Full post-run only: puts back the node's pre-visit site conf and unit state from the joint
-# visit's record (measurement/lib/pre_visit.sh), once, before the pack and on every exit path
-# after the post-run started (EXIT trap); without a record the harness's end state stays.
-restore_pre_visit() {
-  local d="${HOME}/hps_campaign" pv en run conf="conf kept"
-  local etc="${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
-  test -z "${PV_DONE:-}" || return 0
-  PV_DONE=1
-  if ! pv="$(pre_visit_read "${d}")"; then
-    echo "== end state: as the harness left it (no pre-visit record)"
-    return 0
-  fi
-  read -r en run <<<"${pv}"
-  pre_visit_apply "${en}" "${run}" "${d}/pre_visit.conf" "${etc}" && conf="site conf restored"
-  pre_visit_clear "${d}"
-  echo "== end state: unit ${run} / ${en}d, ${conf} (pre-visit record)"
-}
-
 main() {
   local mon top n tmpd res run rot start out camp t0 sd rc cc verify=0 kind="" verdict
-  local -a files=() logs=() names=()
+  local -a files=() logs=()
   if test "${1:-}" = --verify-only; then
     verify=1 kind=verify_
   fi
@@ -141,13 +124,11 @@ main() {
     echo "STOP: the overhead harness is still running; run this after it ends"
     return 1
   fi
-  # shellcheck source=../lib/pre_visit.sh
-  . "${mon}/measurement/lib/pre_visit.sh"
-  if test "${verify}" = 0; then
-    trap restore_pre_visit EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-  fi
+  # shellcheck source=../lib/remove_package.sh
+  . "${mon}/measurement/lib/remove_package.sh"
+  trap remove_monitor_package EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   if test "${verify}" = 1; then
     run="${res}/${camp}_verify_${n}_$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p "${run}"
@@ -179,7 +160,6 @@ main() {
       esac
     fi
     echo "${verdict}" >"${run}/verdict"
-    test -z "${HPCS_UNIT_STATE:-}" || echo "end-state unit: ${HPCS_UNIT_STATE}" >>"${run}/verdict"
   else
     rotation_check "${mon}" "${n}" "${tmpd}"
     sd="${tmpd}/hps-cc-${n}/spool_drain.txt"
@@ -201,17 +181,15 @@ main() {
     fi
   fi
 
-  test "${verify}" = 1 || restore_pre_visit
   files=("${run#"${top}"/}")
-  names=(-name "${n}_31_*.log")
   if test "${verify}" = 0; then
     rot="$(newest f "counter_rotation_${n}_*.txt")"
     test -n "${rot}" && files+=("${rot#"${top}"/}")
-    names+=(-o -name "${camp}_${n}.log")
+    while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
+      -maxdepth 1 -type f \( -name "${n}_31_*.log" -o -name "${camp}_${n}.log" \) 2>/dev/null \
+      | sort)
   fi
   test -d "${top}/test_runs/joint/${n}" && files+=("test_runs/joint/${n}")
-  while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
-    -maxdepth 1 -type f \( "${names[@]}" \) 2>/dev/null | sort)
   start="${tmpd}/hps-cc-${n}/start"
   if test -e "${start}"; then
     while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" \
@@ -230,7 +208,11 @@ main() {
   echo "== archive ${out} $(du -h "${out}" | cut -f1)"
   echo "As your own user: scp ${out}" \
     "${HPCS_SCP_DEST:-<DEV_HOST>:<WORKSPACE_ROOT>/paper_data/campaign_${camp}}/"
-  test "${verify}" = 1 || return 0
+  test "${verify}" = 1 || {
+    remove_monitor_package
+    return
+  }
+  remove_monitor_package || verdict="FAIL (package not removed; ${verdict})"
   echo "== verify-only verdict: ${verdict}"
   test "${verdict%% *}" != FAIL
 }

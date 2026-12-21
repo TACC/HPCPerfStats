@@ -61,7 +61,8 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    groups.
 9. Restore on every exit path: drop-in removed, measure queue deleted, site conf and
    service active/enabled state restored; `restore.sh` is written before the first change.
-   The measured package stays installed (reserved node).
+   The measured package stays installed while the visit lasts; the visit's end removes it
+   with every conf (`monitor-operator-node-testing.md`).
 10. Cost a feature inside a group with a VARIANT leg, never a SOLO subtraction across groups.
    `driver_map.VARIANTS` runs the base group with one measurement-only daemon knob in the same
    runtime drop-in (the only entry, `arm_cpu_noscf`: `host_cpu_hw` with `driver_map.NOSCF_ENV=0`), is
@@ -156,10 +157,12 @@ Applies to `monitor/measurement/**` (harness, sampler, FWQ, report) and the
    Before building a measured RPM, check the node's / cluster manager's version
    (`rpm -q hpcperfstatsd`) and build with a `Release` above it via
    `--define "hpc_release N"` / `HPCS_RELEASE=N` (never a spec edit;
-   `.claude/rules/monitor/monitor-version-and-packaging.md`). Never leave a measurement node without our
-   package, including between runs. The harness records the daemon's sha256 after install and
-   aborts when it changes before or during any leg (`check_daemon_binary`); after every run
-   check `rpm -qa --last | grep hpcperf` and drop legs that ran after a foreign install.
+   `.claude/rules/monitor/monitor-version-and-packaging.md`). The harness records the daemon's
+   sha256 after install and aborts when it changes before or during any leg
+   (`check_daemon_binary`); after every run check `rpm -qa --last | grep hpcperf` and drop legs
+   that ran after a foreign install. When the visit is over, the package and every conf leave
+   the node (`monitor-operator-node-testing.md`), so the next fleet RPM install meets nothing
+   of ours.
 20. Memory is reported with CPU. Every profile carries daemon RSS next to core-s/h: the
    sampler stores `VmRSS`, `RssAnon`, `RssFile`, `VmHWM`, PSS and USS per second, and helper
    processes (standalone DCGM `nv-hostengine`) with their CPU ticks and `VmRSS`. Each leg reports
@@ -185,3 +188,4 @@ Statistics use fixed seeds; parsers use fixtures captured from a real `/proc`.
 - `.claude/rules/monitor/monitor-workspace-contract.md` - listend consumes only configured queues; `_measure` is never ingested.
 - `.claude/skills/monitor-test-runs-output-directory/SKILL.md` - trial-run logs under `test_runs/`; committed profiles under `docs/measurements/`.
 - `.claude/rules/monitor/monitor-measurement-records.md` - what gets committed under `docs/measurements/`, when, and how it stays consistent with the plans.
+- `.claude/rules/monitor/monitor-operator-node-testing.md` - every operator verification or measurement run ends by removing our RPM and every `/etc/hpcperfstats` file, on every exit path.

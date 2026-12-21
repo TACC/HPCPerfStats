@@ -59,6 +59,7 @@ Use these during plan, implement, self-review, and verification - do not restate
 | [claude-config-layout.md](../claude-config-layout.md) | No silent rule drift, rule trees in sync; exactly one `.claude/`, at the checkout root |
 | [python-venv-enforcement.md](python-venv-enforcement.md) | Python tooling: repo `.venv` |
 | [monitor-overhead-measurement.md](monitor-overhead-measurement.md) | Overhead profile harness (`measurement/`, `--measure-overhead`): release RPM only, paired blocks, NOT_MEASURED |
+| [monitor-operator-node-testing.md](monitor-operator-node-testing.md) | Operator node verification / measurement runs: end every path by removing our RPM and every `/etc/hpcperfstats` file (`measurement/lib/remove_package.sh`) |
 | [monitor-docs-structure-and-style.md](monitor-docs-structure-and-style.md) | New or moved monitor docs: `monitor/docs/{how-to,explanation,reference}/` placement, templates, `EXTRA_DIST` + `make check` pins |
 | [monitor-measurement-records.md](monitor-measurement-records.md) | Every cited measurement committed under `docs/measurements/` in the same task; README layout; tables rebuilt; plan and record agree |
 | [test-first-discipline.md](test-first-discipline.md) | Test-first workflow |

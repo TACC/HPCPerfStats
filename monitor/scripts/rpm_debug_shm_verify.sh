@@ -12,7 +12,8 @@
 # Optional: ENABLE_SLOW_TIER, HPCPERFSTATS_DEBUG_SHM_DIR, WORKSPACE_ROOT,
 #           SKIP_INSTALL=1, SKIP_SHM_LS=1, FAST (default 30), FULL (default 60),
 #           PACKAGED_CONF=1 (the RPM's own conf over HPCPERFSTATS_CONF before the install; for
-#             callers that restore the node's conf, e.g. campaign_joint_node.sh),
+#             callers that remove the package and its confs afterwards, e.g.
+#             campaign_joint_node.sh),
 #           POST_INSTALL_SLEEP_SECONDS (defaults to FULL; soak via stress-ng --cpu 0),
 #           WAIT_SHM_SECONDS, WAIT_FULL_SECONDS (default 900; 0 = no wait): after each daemon
 #             start, bound on the wait for full rows (and fast rows with the slow tier on),
