@@ -848,6 +848,24 @@ def test_live_db_submit():
   assert sev(ctx(_db_on(3)), K.check_live_db_submit) == "fail"
 
 
+def test_live_db_submit_drop_fail_cites_the_drop_stack_samples():
+  """hpcperfstats01 2026-12-21: drop bursts no py-spy could catch. The
+  drop finding carries the parse threads' stack samples as evidence; the
+  sample's failure WARNING is not a sample."""
+  stack = (
+    "listend db ingest drop stack shard=7 qsize=93 bytes=268000000"
+    " drops=5812 suppressed_n=4 n=1 threads=listend-db-7"
+    " stack=threading.py:373:wait < listend_db_ingest.py:1203:_flush"
+  )
+  failed = "WARNING listend db ingest drop stack failed: RuntimeError: x"
+  lines = _db_on(3, db_submit_total=600, db_drop_total=60)
+  lines = sorted([*lines, ln(100, stack, "archive-3"), ln(101, failed)])
+  (f,) = K.check_live_db_submit(ctx(lines))
+  assert f.severity == "fail"
+  assert stack in (f.body_excerpt or "")
+  assert failed not in (f.body_excerpt or "")
+
+
 def test_live_db_write():
   lines = _db_on(3, db_submit_total=600, db_ok_total=600)
   assert sev(ctx(lines), K.check_live_db_write) == "info"

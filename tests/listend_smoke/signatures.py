@@ -377,6 +377,20 @@ SIGNATURES: tuple[Signature, ...] = (
     " error_type=RuntimeError error=codon worker EOF suppressed_n=0",
   ),
   line(
+    "DB-DROP-STACK",
+    "other",
+    "listend db ingest drop stack",
+    _LINES,
+    regex=(
+      r"listend db ingest drop stack shard=(?P<shard>\d+)"
+      r" qsize=(?P<qsize>\d+) bytes=(?P<bytes>\d+) drops=(?P<drops>\d+)"
+      r" suppressed_n=(?P<suppressed_n>\d+) n=(?P<n>\d+)"
+    ),
+    example="listend db ingest drop stack shard=7 qsize=93 bytes=268000000"
+    " drops=5812 suppressed_n=4 n=1 threads=listend-db-7"
+    " stack=threading.py:373:wait < listend_db_ingest.py:1203:_flush",
+  ),
+  line(
     "DB-POOL-START-FAILED",
     "error",
     "Failed to start listend db ingest pool",

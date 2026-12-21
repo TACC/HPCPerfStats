@@ -254,11 +254,13 @@ def _parked(release) -> None:
 @pytest.fixture
 def stack_lines(monkeypatch):
   """Lines logged by the census and by the shared stack sampler."""
-  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+  from hpcperfstats.lib import thread_stacks
 
   lines: list[str] = []
   monkeypatch.setattr(um, "log_print", lambda m, *a, **k: lines.append(m))
-  monkeypatch.setattr(mss, "log_print", lambda m, *a, **k: lines.append(m))
+  monkeypatch.setattr(
+    thread_stacks, "log_print", lambda m, *a, **k: lines.append(m)
+  )
   return lines
 
 
@@ -308,12 +310,12 @@ def test_drain_stack_failure_is_one_warning_and_census_keeps_running(
 ):
   """A failing sample logs one WARNING, is not retried, and the census
   thread keeps logging its line."""
-  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+  from hpcperfstats.lib import thread_stacks
 
   def _boom():
     raise RuntimeError("frames unavailable")
 
-  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+  monkeypatch.setattr(thread_stacks.sys, "_current_frames", _boom)
   monkeypatch.setattr(um, "UPDATE_METRICS_DRAIN_STACK_AFTER_S", 0.0)
   monkeypatch.setattr(um, "SHUTDOWN_POLL_S", 0.01)
   monkeypatch.setattr(um, "shutdown_requested", [True])
@@ -401,12 +403,12 @@ def test_progress_stall_stack_needs_jobs_in_flight_and_a_pass(
 
 def test_progress_stall_stack_failure_is_one_warning(monkeypatch, stack_lines):
   """A failing sample logs one WARNING per episode and acts on nothing."""
-  from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
+  from hpcperfstats.lib import thread_stacks
 
   def _boom():
     raise RuntimeError("frames unavailable")
 
-  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+  monkeypatch.setattr(thread_stacks.sys, "_current_frames", _boom)
   census = _progress_census(
     monkeypatch, {"inflight_jids": 3, "compute_batch_idle_s": 1000.0}
   )

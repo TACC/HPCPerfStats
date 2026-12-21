@@ -19,8 +19,6 @@ Attributes:
     hpcperfstats04 job); with ``PIVOT_CACHE_MAX_BYTES`` it bounds the grids
     held beside the largest.
   ADMISSION_TELEMETRY_INTERVAL_S: Seconds between ``telemetry_fn`` calls.
-  STALL_STACK_DEPTH: Innermost frames a stall stack sample logs per thread.
-  STALL_STACK_THREAD_NAMES: Thread names listed per folded stack line.
   LEARN_WINDOW: Finished jobs whose sizes the cost model keeps.
   LEARN_QUANTILE: Quantile of that window the cost model costs refs at.
 """
@@ -28,11 +26,7 @@ Attributes:
 from __future__ import annotations
 
 import contextlib
-import os
-import sys
-import threading
 import time
-import traceback
 from collections import deque
 from collections.abc import Callable
 from typing import Any
@@ -43,7 +37,7 @@ from hpcperfstats.analysis.metrics.lib.columnar.kernels import (
 from hpcperfstats.analysis.metrics.lib.metrics_idle_slot_supplement import (
   pop_supplement_refs_from_ready_queue,
 )
-from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.lib.thread_stacks import log_thread_stacks
 
 METRICS_ROWS_PER_HOST_MINUTE = 312
 METRICS_PEAK_BYTES_PER_ROW = 140
@@ -55,8 +49,6 @@ METRICS_PEAK_BYTES_PER_ROW = 140
 METRICS_GRID_BYTES_PER_HOST_MINUTE = 611
 PIVOTED_TYPES_PER_JOB = 24
 ADMISSION_TELEMETRY_INTERVAL_S = 60.0
-STALL_STACK_DEPTH = 12
-STALL_STACK_THREAD_NAMES = 4
 LEARN_WINDOW = 200
 LEARN_QUANTILE = 0.9
 
@@ -508,61 +500,6 @@ def pop_idle_slot_supplements(
     return _pop()
   with ready_queue_lock:
     return _pop()
-
-
-def log_thread_stacks(
-  head: str, context: str, select: Callable[[threading.Thread], bool]
-) -> None:
-  """
-  Log the current stack of each selected thread, identical stacks folded.
-
-  One ``<head> <context> n= threads= stack=`` line per distinct stack:
-  ``n=`` threads share it, up to ``STALL_STACK_THREAD_NAMES`` of their
-  names, and its innermost ``STALL_STACK_DEPTH`` frames as
-  ``file:line:function``, innermost first; the most shared stack first.
-  Read-only and never raises: any error logs one
-  ``WARNING <head> failed:`` line instead.
-
-  Args:
-    head (str): Line prefix, for example ``metrics drain stack``.
-    context (str): ``key=value`` tokens logged after ``head``.
-    select (Callable[[threading.Thread], bool]): True for each live thread
-      whose stack is sampled.
-
-  Returns:
-    None
-
-  Examples:
-    >>> log_thread_stacks("metrics drain stack", "after_s=60", lambda t: 0)
-  """
-  try:
-    frames = sys._current_frames()
-    names_by_stack: dict[str, list[str]] = {}
-    for thread in threading.enumerate():
-      frame = frames.get(thread.ident)
-      if frame is None or not select(thread):
-        continue
-      summary = traceback.StackSummary.extract(
-        traceback.walk_stack(frame),
-        limit=STALL_STACK_DEPTH,
-        lookup_lines=False,
-      )
-      stack = " < ".join(
-        f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in summary
-      )
-      names_by_stack.setdefault(stack, []).append(thread.name)
-    for stack, names in sorted(
-      names_by_stack.items(), key=lambda item: -len(item[1])
-    ):
-      names.sort()
-      shown = ",".join(names[:STALL_STACK_THREAD_NAMES])
-      more = ",..." if len(names) > STALL_STACK_THREAD_NAMES else ""
-      log_print(
-        f"{head} {context} n={len(names)} threads={shown}{more} stack={stack}",
-        flush=True,
-      )
-  except Exception as exc:
-    log_print(f"WARNING {head} failed: {type(exc).__name__}: {exc}", flush=True)
 
 
 def log_pool_thread_stacks(pool: Any, pending_n: int) -> None:

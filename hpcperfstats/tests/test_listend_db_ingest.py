@@ -6,6 +6,8 @@ import os
 import queue
 from unittest import mock
 
+import pytest
+
 
 def _write_archive_sample(tmp_path, host, text):
   """Write ``text`` to ``{tmp_path}/{host}/current`` and return path/range."""
@@ -1966,3 +1968,195 @@ def test_worker_writes_the_sample_a_header_message_carries(
   ]
   assert set(rows["sec"]) == {1710000001, 1710000031}
   assert sorted(rows.loc[rows["sec"] == 1710000031, "delta"]) == [60.0, 90.0]
+
+
+def _parked_db_worker(release) -> None:
+  """Stand-in for a listend-db-N thread blocked during a drop burst."""
+  release.wait(30)
+
+
+@pytest.fixture
+def parked_threads():
+  """Start parked threads by name; release and join them at teardown."""
+  import threading
+
+  release = threading.Event()
+  started: list[threading.Thread] = []
+
+  def _start(*names: str) -> None:
+    for name in names:
+      t = threading.Thread(target=_parked_db_worker, args=(release,), name=name)
+      t.start()
+      started.append(t)
+
+  yield _start
+  release.set()
+  for t in started:
+    t.join()
+
+
+def _drop_stack_pool(tmp_path, monkeypatch, *, q=None, budget=10):
+  """A started one-shard pool whose sample overruns ``budget``, plus the
+  captured log lines of the pool and the shared stack sampler."""
+  import threading
+
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+  from hpcperfstats.lib import thread_stacks
+
+  lines: list[str] = []
+  monkeypatch.setattr(ldi, "log_print", lambda m, *a, **k: lines.append(m))
+  monkeypatch.setattr(
+    thread_stacks, "log_print", lambda m, *a, **k: lines.append(m)
+  )
+  pool = ldi.ListendDbIngestPool(
+    pool_processes=1, queue_max_gb=1.0, batch_samples=10, enabled=True
+  )
+  _wire_started_pool(pool, q=q)
+  pool._byte_locks = [threading.Lock()]
+  pool.per_worker_budget_bytes = budget
+  path, offset, length = _write_archive_sample(tmp_path, "h1", "x" * 20)
+
+  def _submit() -> bool:
+    return pool.submit(
+      "h1", "", archive_path=path, offset=offset, length=length
+    )
+
+  return pool, lines, _submit
+
+
+def _drop_stack_lines(lines):
+  return [m for m in lines if m.startswith("listend db ingest drop stack ")]
+
+
+def test_budget_drop_logs_one_shard_stack_sample_outside_byte_lock(
+  tmp_path, monkeypatch, parked_threads
+):
+  """hpcperfstats01 2026-12-21: drop bursts of 6,000 per 10 minutes with
+  max_shard_bytes at the per-worker budget, and a manual py-spy always
+  landed in a quiet moment. A budget drop now logs the folded stacks of the
+  listend-db-N threads with the shard's index, depth and queued bytes, and
+  samples after releasing the shard's byte lock."""
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+
+  pool, lines, submit = _drop_stack_pool(tmp_path, monkeypatch)
+  held: list[bool] = []
+  real = ldi.log_thread_stacks
+
+  def _spy(head, context, select):
+    held.append(pool._byte_locks[0].locked())
+    real(head, context, select)
+
+  monkeypatch.setattr(ldi, "log_thread_stacks", _spy)
+  parked_threads("listend-db-0", "archive-0")
+  assert submit() is False
+  assert held == [False]
+  (line,) = _drop_stack_lines(lines)
+  assert line.startswith(
+    "listend db ingest drop stack shard=0 qsize=0 bytes=0 drops=1"
+    " suppressed_n=0 n=1 threads=listend-db-0 stack="
+  )
+  assert "_parked_db_worker" in line
+  assert "archive-0" not in line
+
+
+def test_second_drop_inside_interval_logs_no_stack_then_counts_suppressed(
+  tmp_path, monkeypatch, parked_threads
+):
+  """At most one sample per DROP_STACK_LOG_INTERVAL_S; the next one reports
+  the drops since the last sample and the samples held back."""
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+
+  parked_threads("listend-db-0")
+  pool, lines, submit = _drop_stack_pool(tmp_path, monkeypatch)
+  assert submit() is False
+  assert submit() is False
+  assert submit() is False
+  assert len(_drop_stack_lines(lines)) == 1
+  pool._drop_stack_log.last_monotonic -= ldi.DROP_STACK_LOG_INTERVAL_S
+  assert submit() is False
+  sampled = _drop_stack_lines(lines)
+  assert len(sampled) == 2
+  assert " drops=3 suppressed_n=2 " in sampled[1]
+  assert pool._counters["queue_drops"].value == 4
+
+
+def test_queue_full_drop_logs_stack_sample(
+  tmp_path, monkeypatch, parked_threads
+):
+  """The queue.Full branch samples like the byte budget branch."""
+  parked_threads("listend-db-0")
+  q = queue.Queue(maxsize=1)
+  q.put_nowait("blocker")
+  _pool, lines, submit = _drop_stack_pool(
+    tmp_path, monkeypatch, q=q, budget=10**9
+  )
+  assert submit() is False
+  (line,) = _drop_stack_lines(lines)
+  assert line.startswith(
+    "listend db ingest drop stack shard=0 qsize=1 bytes=0 drops=1"
+    " suppressed_n=0 "
+  )
+
+
+def test_drop_stack_samples_the_write_stage_threads(
+  tmp_path, monkeypatch, parked_threads
+):
+  """The sample also shows the shared write stage's threads, where a
+  parse thread blocked in submit_ingest_write_and_wait is waiting."""
+  parked_threads("ingest-write-0", "archive-0")
+  _pool, lines, submit = _drop_stack_pool(tmp_path, monkeypatch)
+  assert submit() is False
+  (line,) = _drop_stack_lines(lines)
+  assert " n=1 threads=ingest-write-0 stack=" in line
+  assert "_parked_db_worker" in line
+
+
+def test_write_thread_prefix_matches_the_write_stage_thread_names():
+  """WRITE_THREAD_NAME_PREFIX is the prefix start_ingest_write_stage gives
+  its threads, so the drop stack keeps finding them."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import (
+    listend_db_ingest as ldi,
+    sync_timedb_ingest_write_stage as ws,
+  )
+
+  src = inspect.getsource(ws.start_ingest_write_stage)
+  assert f'name=f"{ldi.WRITE_THREAD_NAME_PREFIX}{{idx}}"' in src
+  assert ldi.WRITE_THREAD_NAME_PREFIX in ldi.DROP_STACK_THREAD_PREFIXES
+
+
+def test_drop_stack_failure_is_one_warning_and_submit_still_drops(
+  tmp_path, monkeypatch
+):
+  """A failing sample logs one WARNING, never raises, and the drop is
+  counted once."""
+  from hpcperfstats.lib import thread_stacks
+
+  def _boom():
+    raise RuntimeError("frames unavailable")
+
+  monkeypatch.setattr(thread_stacks.sys, "_current_frames", _boom)
+  pool, lines, submit = _drop_stack_pool(tmp_path, monkeypatch)
+  assert submit() is False
+  assert lines == [
+    "WARNING listend db ingest drop stack failed:"
+    " RuntimeError: frames unavailable"
+  ]
+  assert pool._counters["queue_drops"].value == 1
+
+
+def test_drop_stack_context_failure_is_one_warning(tmp_path, monkeypatch):
+  """A failure while reading the shard's depth is the same one WARNING."""
+  pool, lines, submit = _drop_stack_pool(tmp_path, monkeypatch)
+
+  def _qsize():
+    raise RuntimeError("qsize unavailable")
+
+  monkeypatch.setattr(pool._queues[0], "qsize", _qsize)
+  assert submit() is False
+  assert lines == [
+    "WARNING listend db ingest drop stack failed:"
+    " RuntimeError: qsize unavailable"
+  ]
+  assert pool._counters["queue_drops"].value == 1

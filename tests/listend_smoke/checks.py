@@ -2077,7 +2077,8 @@ def check_live_db_submit(ctx: ListendContext) -> list[Finding]:
   Returns:
     list[Finding]: n/a with live DB off; fail on submit failures, a
     ``busy_idle_s db`` above ``DB_IDLE_FAIL_S``, drops above
-    ``DB_DROP_FAIL_FRAC`` of submits, or no submit while messages flowed.
+    ``DB_DROP_FAIL_FRAC`` of submits (evidence: the window's
+    ``DB-DROP-STACK`` samples), or no submit while messages flowed.
 
   Examples:
     >>> check_live_db_submit(ListendContext("t0", [], None, 0.0, 1.0))[
@@ -2107,7 +2108,12 @@ def check_live_db_submit(ctx: ListendContext) -> list[Finding]:
     return [finding(cid, "fail", f"busy_idle_s db={idle:g}")]
   if submits and drops / submits > C.DB_DROP_FAIL_FRAC:
     return [
-      finding(cid, "fail", f"db_drop_total +{drops:g} of {submits:g} submits")
+      finding(
+        cid,
+        "fail",
+        f"db_drop_total +{drops:g} of {submits:g} submits",
+        evidence=ctx.with_sig("DB-DROP-STACK"),
+      )
     ]
   if submits <= 0 and (ctx.delta("consumed_total") or 0) > 0:
     return [finding(cid, "fail", "messages consumed, db_submit_total flat")]

@@ -13,6 +13,7 @@ from hpcperfstats.analysis.metrics.lib import metrics_sliding_session as mss
 from hpcperfstats.analysis.metrics.lib.metrics_idle_slot_supplement import (
   pop_supplement_refs_from_ready_queue,
 )
+from hpcperfstats.lib import thread_stacks
 
 
 class _ReadyAsync:
@@ -869,7 +870,9 @@ def test_sliding_stall_logs_pool_thread_stacks_once_folded(monkeypatch):
   from concurrent.futures import ThreadPoolExecutor
 
   lines = []
-  monkeypatch.setattr(mss, "log_print", lambda msg, **_k: lines.append(msg))
+  monkeypatch.setattr(
+    thread_stacks, "log_print", lambda msg, **_k: lines.append(msg)
+  )
   release = threading.Event()
   executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mpool")
 
@@ -921,12 +924,14 @@ def test_sliding_stall_stack_sample_failure_is_one_warning(monkeypatch):
   """A failing stack sample logs one WARNING and never changes the stall
   outcome."""
   lines = []
-  monkeypatch.setattr(mss, "log_print", lambda msg, **_k: lines.append(msg))
+  monkeypatch.setattr(
+    thread_stacks, "log_print", lambda msg, **_k: lines.append(msg)
+  )
 
   def _boom():
     raise RuntimeError("frames unavailable")
 
-  monkeypatch.setattr(mss.sys, "_current_frames", _boom)
+  monkeypatch.setattr(thread_stacks.sys, "_current_frames", _boom)
 
   class _Pool:
     thread_role = "metrics-pool"

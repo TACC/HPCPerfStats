@@ -174,7 +174,6 @@ from hpcperfstats.analysis.metrics.lib.metrics_idle_slot_supplement import (
 from hpcperfstats.analysis.metrics.lib.metrics_sliding_session import (
   ADMISSION_TELEMETRY_INTERVAL_S,
   MemoryCostModel,
-  log_thread_stacks,
   resolve_metrics_pool_max_inflight,
   run_metrics_sliding_session,
   should_use_metrics_sliding_session,
@@ -259,6 +258,7 @@ from hpcperfstats.dbload.lib.shutdown_utils import (
   shutdown_requested,
   sleep_until_shutdown,
 )
+from hpcperfstats.lib.thread_stacks import log_thread_stacks
 from hpcperfstats.site.lib.machine.artifact_readiness_expressions import (
   DetailArtifactInputFingerprintHex,
   HostDataSchemaKeyCount,

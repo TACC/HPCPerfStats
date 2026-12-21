@@ -27,6 +27,13 @@ Attributes:
   PARSE_ERROR_LOG_INTERVAL_S: At most one ``listend db ingest sample parse
     failed`` WARN per this many seconds across all parse threads.
   _parse_error_log: Process-wide ``LogThrottle`` of that WARN line.
+  DROP_STACK_LOG_INTERVAL_S: At most one ``listend db ingest drop stack``
+    sample per this many seconds per pool (one pool per process).
+  DB_THREAD_NAME_PREFIX: Name prefix of the ``listend-db-N`` parse threads.
+  WRITE_THREAD_NAME_PREFIX: Name prefix of the shared write stage's
+    ``ingest-write-N`` threads (role ``ingest-write-pool``), as
+    ``start_ingest_write_stage`` names them.
+  DROP_STACK_THREAD_PREFIXES: Thread name prefixes a drop stack samples.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from typing import Any
 import hpcperfstats.dbload.lib.conf_parser as cfg
 from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.lib.thread_stacks import log_thread_stacks
 
 # Module constants (not INI) for connection / idle hygiene.
 _QUEUE_GET_TIMEOUT_S = 30.0
@@ -52,6 +60,10 @@ _PAUSE_WATERMARK = 0.95
 _RESUME_WATERMARK = 0.50
 PARSE_ERROR_LOG_INTERVAL_S = 60.0
 _parse_error_log = LogThrottle(PARSE_ERROR_LOG_INTERVAL_S)
+DROP_STACK_LOG_INTERVAL_S = 3600.0
+DB_THREAD_NAME_PREFIX = "listend-db-"
+WRITE_THREAD_NAME_PREFIX = "ingest-write-"
+DROP_STACK_THREAD_PREFIXES = (DB_THREAD_NAME_PREFIX, WRITE_THREAD_NAME_PREFIX)
 
 # Shared counter names (in-process ints guarded by ``_ThreadCounter``).
 _COUNTER_NAMES = (
@@ -1296,6 +1308,8 @@ class ListendDbIngestPool:
     _byte_counts: Per-worker queued-byte counters.
     _byte_locks: Per-worker locks for those counters.
     _counters: Named idle-monitor counters.
+    _drop_stack_log: ``LogThrottle`` of the drop stack sample.
+    _drop_stack_drops: ``queue_drops`` at the last drop stack sample.
     _flush_window: Window avg/max successful flush rows and elapsed.
     _pause_seconds_window: Accumulated pause seconds in the current idle
       monitor window (closed intervals only).
@@ -1392,6 +1406,8 @@ class ListendDbIngestPool:
     self._pause_seconds_window = 0.0
     self._flush_window = _FlushWindowStats()
     self._worker_lock = threading.Lock()
+    self._drop_stack_log = LogThrottle(DROP_STACK_LOG_INTERVAL_S)
+    self._drop_stack_drops = 0
     # Disabled pools do not start threads or allocate queues.
     if not self.enabled:
       self._stop = None
@@ -1515,7 +1531,7 @@ class ListendDbIngestPool:
         self.flush_hold_s,
         self._flush_window,
       ),
-      name=f"listend-db-{worker_idx}",
+      name=f"{DB_THREAD_NAME_PREFIX}{worker_idx}",
       daemon=True,
     )
 
@@ -1800,7 +1816,9 @@ class ListendDbIngestPool:
     Opens ``archive_path`` ``O_RDONLY`` and queues the held fd plus the
     already-appended byte range. Never copies the sample string onto the
     shard queue. Missing path, open failure, over-budget, or
-    ``queue.Full`` increments ``queue_drops`` (caller already acked).
+    ``queue.Full`` increments ``queue_drops`` (caller already acked);
+    over-budget and ``queue.Full`` also log the shard's drop stack sample
+    after the byte lock is released (``_log_drop_stack``).
 
     Args:
       host (str): Monitor hostname token.
@@ -1834,16 +1852,15 @@ class ListendDbIngestPool:
     try:
       fd = os.open(str(archive_path), os.O_RDONLY)
       with byte_lock:
-        if int(byte_count.value) + size > self.per_worker_budget_bytes:
-          _inc_counter(self._counters, "queue_drops")
-          return False
-        q.put_nowait((host, fd, offset_i, size, size))
-        byte_count.value = int(byte_count.value) + size
-      fd = None
-      return True
+        fits = int(byte_count.value) + size <= self.per_worker_budget_bytes
+        if fits:
+          q.put_nowait((host, fd, offset_i, size, size))
+          byte_count.value = int(byte_count.value) + size
+      if fits:
+        fd = None
+        return True
     except queue.Full:
-      _inc_counter(self._counters, "queue_drops")
-      return False
+      pass
     except Exception:
       _inc_counter(self._counters, "queue_drops")
       return False
@@ -1851,6 +1868,49 @@ class ListendDbIngestPool:
       if fd is not None:
         with contextlib.suppress(Exception):
           os.close(int(fd))
+    _inc_counter(self._counters, "queue_drops")
+    self._log_drop_stack(idx)
+    return False
+
+  def _log_drop_stack(self, idx: int) -> None:
+    """
+    Log the live DB thread stacks once per ``DROP_STACK_LOG_INTERVAL_S``.
+
+    Called by ``submit`` after a budget or ``queue.Full`` drop on shard
+    ``idx``, outside its byte lock. Logs one ``listend db ingest drop stack
+    shard= qsize= bytes= drops= suppressed_n=`` line per distinct stack of
+    the threads named by ``DROP_STACK_THREAD_PREFIXES``; ``drops=`` counts
+    every ``queue_drops`` since the previous sample. Never raises: any
+    error logs one ``WARNING listend db ingest drop stack failed:`` line.
+
+    Args:
+      idx (int): Host-affine shard index that dropped the sample.
+
+    Returns:
+      None
+
+    Examples:
+      >>> pool = ListendDbIngestPool(enabled=False)
+      >>> pool._log_drop_stack(0)  # doctest: +SKIP
+    """
+    head = "listend db ingest drop stack"
+    try:
+      held = self._drop_stack_log.take()
+      if held is None:
+        return
+      drops = int(self._counters["queue_drops"].value)
+      since, self._drop_stack_drops = drops - self._drop_stack_drops, drops
+      log_thread_stacks(
+        head,
+        f"shard={idx} qsize={self._queues[idx].qsize()}"
+        f" bytes={int(self._byte_counts[idx].value)} drops={since}"
+        f" suppressed_n={held}",
+        lambda thread: thread.name.startswith(DROP_STACK_THREAD_PREFIXES),
+      )
+    except Exception as exc:
+      log_print(
+        f"WARNING {head} failed: {type(exc).__name__}: {exc}", flush=True
+      )
 
   def snapshot_counters(self) -> dict:
     """
