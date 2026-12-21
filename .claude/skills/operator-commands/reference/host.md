@@ -76,6 +76,30 @@ else
 fi
 ```
 
+## Anti-pattern - plain `rm` in a root move loop (hpcperfstats02 2026-12-21)
+
+A block that offloaded the oldest sealed `.tar.zst` days to the database disk ran `cp -p`, `cmp -s`, then `rm "$A/$f"` per file. Root's shell aliases `rm` to `rm -i`, so the first `rm` stopped at `remove regular file ...?` and the operator's `^C` ended the loop with that day copied twice. The same block's `xargs stat | awk '... {exit}'` printed `xargs: stat: terminated by signal 13`, which is harmless (awk stopped reading at the size cap).
+
+| Do | Don't |
+| --- | --- |
+| Call `command rm -- "$path"` (no alias, no option parsing of the name); skip the copy when `cmp -s` already matches so a rerun resumes; send `xargs` stderr to `/dev/null` when `awk` exits early on purpose | Use bare `rm` in a host block run as root, or re-copy every file on a rerun |
+
+```bash
+A=/data/hpcperfstats_data/site_data/daily_archive
+O=/data/hpcperfstats_db/archive_offload
+mkdir -p "$O"
+L=$(cd "$A" && ls -1 | grep -E "^20[0-9-]{8}\.tar\.zst$" | sort \
+  | xargs stat -c "%s %n" 2>/dev/null | awk '{t += $1; print $2}
+  t > 1.5e12 {exit}')
+echo "$L" | wc -l
+for f in $L; do
+  { cmp -s "$A/$f" "$O/$f" || cp -p "$A/$f" "$O/$f"; } \
+    && cmp -s "$A/$f" "$O/$f" && command rm -- "$A/$f" \
+    && echo "moved $f" || { echo "STOP $f"; break; }
+done | tail -n 4
+df -h "$A" "$O" | tail -n 2
+```
+
 ## Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map)
 
 Good - container path to host path (INI via `conf_parser` inside the container; trailing-slash-safe mount map):
