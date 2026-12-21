@@ -163,4 +163,28 @@ for doc in $(find docs -type f \( -name '*.md' -o -name '*.tsv' \) | sort); do
 done
 test "${missing_doc}" -eq 0 || exit 1
 
+# Regression: every EXTRA_DIST entry names an existing path, or make dist stops with "No rule to
+# make target" (two entries glued by a missing space in tests/Makefile.am broke the debug RPM prep).
+missing_dist=0
+for mk in ${mk_files}; do
+  mk_dir=$(dirname "${mk}")
+  # shellcheck disable=SC2013,SC2016  # entries hold no whitespace; $(top_srcdir) is Makefile text
+  for entry in $(awk '
+    /^EXTRA_DIST[[:space:]]*\+?=/ { on = 1; sub(/^EXTRA_DIST[[:space:]]*\+?=/, "") }
+    on { cont = sub(/\\[[:space:]]*$/, ""); print; if (!cont) on = 0 }' "${mk}"); do
+    case "${entry}" in
+      '$(top_srcdir)/'*) path="${entry#'$(top_srcdir)/'}" ;;
+      '$(srcdir)/'*) path="${mk_dir}/${entry#'$(srcdir)/'}" ;;
+      *) path="${mk_dir}/${entry}" ;;
+    esac
+    case "${path}" in
+      *'$('*) echo "FAIL: ${mk} EXTRA_DIST entry ${entry} has an unexpanded variable (missing space?)" >&2
+        missing_dist=1 ;;
+      *) test -e "${path}" \
+        || { echo "FAIL: ${mk} EXTRA_DIST entry ${entry} does not exist (${path})" >&2; missing_dist=1; } ;;
+    esac
+  done
+done
+test "${missing_dist}" -eq 0 || exit 1
+
 echo "test_make_dist_extra_dist_prereqs passed"
