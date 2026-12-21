@@ -20,6 +20,10 @@
 #   SRCDIR          Download and build under this directory (default: <repo>/.build/src-static)
 #   JOBS            Parallel jobs (default: nproc)
 #   SKIP_DEPS       If set to 1, skip building deps (use existing PREFIX)
+#   HPC_BUNDLE_SRC_CACHE  Directory of pinned dependency tarballs (e.g. the default SRCDIR
+#                   of an earlier networked run): deps build from those copies and never
+#                   download; a tarball missing there stops the build (offline pin gate,
+#                   scripts/campaign_pin_gate.sh)
 #   SKIP_CLEAN      If set to 1, do not remove .build-static before configuring
 #                   (default: remove it so a prior failed/partial monitor build cannot
 #                   poison the next run)
@@ -230,6 +234,24 @@ fetch_url() {
     exit 1
   fi
   fetch_url_validate_gzip "${dest}" "${url}"
+}
+
+# fetch_pinned URL DEST: fetch_url, or with HPC_BUNDLE_SRC_CACHE the cached copy of DEST's
+# tarball (gzip-checked); a tarball missing from the cache is an error, never a download.
+fetch_pinned() {
+  local url="$1" dest="$2" cached
+  if test -z "${HPC_BUNDLE_SRC_CACHE:-}"; then
+    fetch_url "${url}" "${dest}"
+    return
+  fi
+  cached="${HPC_BUNDLE_SRC_CACHE}/${dest##*/}"
+  if test ! -f "${cached}"; then
+    echo "error: ${dest##*/} is not in HPC_BUNDLE_SRC_CACHE=${HPC_BUNDLE_SRC_CACHE} (no download)." >&2
+    echo "Fill it once with network: SRCDIR=${HPC_BUNDLE_SRC_CACHE} $0 --deps-only" >&2
+    exit 1
+  fi
+  test "${cached}" -ef "${dest}" || cp -f "${cached}" "${dest}"
+  fetch_url_validate_gzip "${dest}" "${cached}"
 }
 
 # True on an x86 build host (configure auto selects the x86 CPU backend there).
@@ -472,7 +494,7 @@ build_libev() {
   local ev_cflags
   if test ! -d "$d"; then
     # shellcheck disable=SC2059  # *_URL_FMT is the printf format
-    fetch_url "$(printf "${LIBEV_URL_FMT}" "${LIBEV_VER}")" "$t"
+    fetch_pinned "$(printf "${LIBEV_URL_FMT}" "${LIBEV_VER}")" "$t"
     tar -C "${SRCDIR}" -xzf "$t"
   fi
   cd "$d"
@@ -490,7 +512,7 @@ build_rabbitmq_c() {
   local cmake_c_flags cmake_cxx_flags
   if test ! -d "$d"; then
     # shellcheck disable=SC2059  # *_URL_FMT is the printf format
-    fetch_url "$(printf "${RABBITMQ_C_URL_FMT}" "${RABBITMQ_VER}")" "$t"
+    fetch_pinned "$(printf "${RABBITMQ_C_URL_FMT}" "${RABBITMQ_VER}")" "$t"
     tar -C "${SRCDIR}" -xzf "$t"
   fi
   # Fresh build dir so CMAKE_C_FLAGS=-fPIC is not ignored by a stale cache.
@@ -528,7 +550,7 @@ build_libbpf() {
   local t="${SRCDIR}/libbpf-${LIBBPF_VER}.tar.gz"
   if test ! -d "$d"; then
     # shellcheck disable=SC2059  # *_URL_FMT is the printf format
-    fetch_url "$(printf "${LIBBPF_URL_FMT}" "${LIBBPF_VER}")" "$t"
+    fetch_pinned "$(printf "${LIBBPF_URL_FMT}" "${LIBBPF_VER}")" "$t"
     tar -C "${SRCDIR}" -xzf "$t"
   fi
   cd "$d/src"

@@ -27,6 +27,8 @@
 #   SKIP_DEPS  If 1, skip rebuilding static deps when PREFIX already has the .a files
 #              (passed through to build_static_bundle.sh --deps-only). Prepare removes
 #              embedded-static-prefix/ each run; leave unset for normal use.
+#   HPC_BUNDLE_SRC_CACHE  Build the embedded deps from the pinned tarballs in this directory,
+#              offline (build_static_bundle.sh; scripts/campaign_pin_gate.sh sets it).
 #   HPC_BUNDLE_RELEASE_BUILD  Defaults to 1 so dependency builds match release tuning;
 #              set to 0 to override.
 #   HPCS_RELEASE  One-off RPM Release (digits first, then [0-9A-Za-z._]): the printed rpmbuild

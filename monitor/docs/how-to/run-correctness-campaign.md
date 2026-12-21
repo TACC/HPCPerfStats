@@ -43,6 +43,46 @@ The conf is `%config(noreplace)`: an edited conf already on the node stays (rpm 
 `systemctl start` and `restart` return before the new daemon removes the previous daemon's `fast` and `full` (the unit is `Type=simple`).
 So every step that starts or restarts the daemon (the install, the `perf_raw_flops` stop and start, `mux_timer`, `pmu_contention`, the fault injection's restore, the second mode pass) waits for a mirror whose header is later than the one present right after the restart; the first collect after a start writes `full`.
 
+### Before handing out a pin
+
+A campaign pin (`HPCS_COMMIT`) goes to node operators only after `scripts/campaign_pin_gate.sh` passed on the dev host on that exact commit.
+A green `make check` does not prove that the node's `make dist` and `rpmbuild` work.
+
+To gate a pin:
+
+1. From `HPCPerfStats/monitor/` on the dev host (no root), run the gate for the commit and the cluster the node blocks are for (`stampede3`, `ls6`, `vista` or `horizon`):
+
+   ```bash
+   ./scripts/campaign_pin_gate.sh --commit <SHA> stampede3
+   ```
+
+2. Wait for the last line, `PIN GATE PASS <SHA>`, and record it with its log directory (`test_runs/pin_gate/<SHA12>_<CLUSTER>_<UTC>/`) in the campaign plan next to the pin.
+
+3. On `PIN GATE FAIL: <STEP>`, read that step's log in the same directory, fix the cause, commit, and gate the new commit.
+   Never hand out a pin whose gate failed; every new pin needs its own PASS line.
+
+The gate exports the commit's `monitor/` tree with `git archive` into the log directory, so uncommitted edits and the checkout's fleet markers play no part, and removes the tree on every exit.
+On that tree it fails on a committed `scripts/fleet/*.force`, runs `bash -n`, `shellcheck` and the usage smoke of the campaign scripts, then the cluster's prepare with `--debug-build` (autoreconf, configure, `make dist` with the embedded static prefix) and a site conf whose server is `pin-gate.invalid`.
+It builds the debug RPM (`hpc_debug_build 1`) and the release RPM with `--define "hpc_release <REL>"`, `<REL>` being the default `HPCS_RELEASE` of `campaign_joint_node.sh` at that commit (`--release <REL>` overrides it, `--release ""` builds the spec Release).
+Each RPM must list the daemon, the conf, `/etc/sysconfig/hpcperfstatsd` and the unit, carry that Release, and give `./etc/hpcperfstats/hpcperfstats.conf` to `rpm2cpio | cpio` (what `PACKAGED_CONF=1` reads) with the site server in it.
+The debug conf must have the debug cadence and the `debug-verify` capabilities stash must say `debug`; the release `build-info` capabilities must say not debug and name the host's CPU backend.
+The dependencies build from the pinned tarballs in `<workspace_root>/.build/src-static` (`--src-cache <DIR>`, passed on as `HPC_BUNDLE_SRC_CACHE`), with no download: a tarball missing there, or a commit whose `build_static_bundle.sh` predates `HPC_BUNDLE_SRC_CACHE`, fails the gate.
+The RPMs are built for the dev host's arch; for an aarch64 cluster (`vista`, `horizon`) the gate prints a NOTE, and `cross_compile_test.sh` covers the aarch64 compile.
+Tests: `tests/test_campaign_pin_gate.py`, `tests/test_build_static_bundle_src_cache.sh`.
+
+### Roll out a wave canary first
+
+The first node of a wave is the canary: hand out only its block.
+Hand out the other nodes' blocks after the canary built and installed the debug RPM and passed pass 1, which its correctness log shows as `== prep rc=0` and `== verify rc=0`.
+On the canary, from `HPCPerfStats/monitor/` (replace `<NODE>` with its short host name):
+
+```bash
+grep -E '^== (prep|verify) rc=' \
+  ../test_runs/joint/<NODE>/correctness.log
+```
+
+A failure on the canary stops the wave: no other block goes out until a fixed pin passed the gate and a new canary passed its prep and pass 1.
+
 ### Run it on a campaign node
 
 `scripts/campaign_verify_node.sh <PROFILE>` (root, any cwd) wraps the campaign for the node profiles it defines, so nobody pastes a multi-KB block: pastes over 4 KB lose lines on cluster nodes.
