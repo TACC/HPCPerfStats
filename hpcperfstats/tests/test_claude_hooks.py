@@ -1337,6 +1337,7 @@ def test_opa_umad_backend_files_load_the_opa_rules(
     ("monitor/measurement/tests/test_remove_package.py", True),
     ("monitor/measurement/tests/test_campaign_joint_node.py", True),
     ("monitor/measurement/RUNBOOK.md", True),
+    ("monitor/scripts/campaign_pin_gate.sh", True),
     ("monitor/scripts/campaign_verify_node.sh", True),
     ("monitor/scripts/rpm_debug_shm_verify.sh", True),
     ("monitor/docs/how-to/run-correctness-campaign.md", True),
