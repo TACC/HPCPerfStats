@@ -41,7 +41,8 @@ restore() {
   if test -f "${WORK}/conf.bak"; then
     cp -p "${WORK}/conf.bak" "${CONF}"
     timeout 120 systemctl restart "${NC_UNIT}"
-    nc_wait_payload 900 || echo "pmu_contention: WARN: no full payload within 900 s after restore"
+    nc_wait_payload 900 "$(nc_mark)" ||
+      echo "pmu_contention: WARN: no full payload within 900 s after restore"
   fi
   rm -rf "${WORK}"
 }
@@ -110,7 +111,8 @@ cp -p "${CONF}" "${WORK}/conf.bak" || { say "NOT_RUN: cannot back up ${CONF}"; e
 printf 'pmu_contention_window %d\npmu_contention_hold %d\n' "${WINDOW}" "${HOLD}" >>"${CONF}"
 SINCE="$(date +%s)"
 timeout 120 systemctl restart "${NC_UNIT}" || { say "FAIL: restart with the short conf"; exit 1; }
-nc_wait_payload 900 || { say "FAIL: no full payload within 900 s of the restart"; exit 1; }
+nc_wait_payload 900 "$(nc_mark)" ||
+  { say "FAIL: no full payload within 900 s of the restart"; exit 1; }
 T="$(nc_conf_value sample_freq "${CONF}" 30)"
 T="${T%.*}"
 MODE="$(nc_banner_mode)"

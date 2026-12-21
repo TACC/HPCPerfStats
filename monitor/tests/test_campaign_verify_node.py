@@ -27,7 +27,12 @@ STUBS = {
               '*) printf "Model name:  %s\\nSocket(s): 2\\n" "$CPU_MODEL";; esac'),
     "nvidia-smi": ('if [ "$1" = -L ]; then i=0; while [ "$i" -lt "${NGPU:-0}" ]; do '
                    'echo "GPU $i: NVIDIA A100"; i=$((i + 1)); done; else echo "0, A100"; fi'),
-    "systemctl": 'echo "systemctl $*" >>"$CALLS"; [ "$1" = is-active ] && echo active; true',
+    # A (re)start: the new daemon writes its first full a moment after systemctl returned (the
+    # previous daemon's full stays until then, Type=simple).
+    "systemctl": ('echo "systemctl $*" >>"$CALLS"; [ "$1" = is-active ] && echo active; '
+                  'case "$1" in start|restart) (/bin/sleep 0.2; printf "%s 1 c317-001\\n'
+                  'nvidia_gpu 0 @full 5 7 9\\n" "$(date +%s.%N)" >"$HPCS_DEBUG_SHM/full.n"; '
+                  '/bin/mv "$HPCS_DEBUG_SHM/full.n" "$HPCS_DEBUG_SHM/full") & ;; esac; true'),
     "rpm": 'echo "rpm $*" >>"$CALLS"; echo hpcperfstatsd-3.1-1.el8.x86_64',
     "timeout": 'shift; exec "$@"',
     # LATE_SRC: the daemon restart left `fast` missing; it reappears at the 3rd sleep.
@@ -56,7 +61,9 @@ TREE_SCRIPTS = {
         'echo "verify RPM_BUILD=$RPM_BUILD checks=${PERF_RAW_FLOPS_CHECK-on}'
         '${SCF_PERF_CHECK-on}${PMU_SHARING_CHECK-on}${FP_SLICES_CHECK-on} '
         'skip=${SKIP_INSTALL:-0} rd=${REPORT_DIR##*/} '
-        'mode=$(grep -c "^cpu_counter_mode " "$HPCS_ETC_CONF")" >>"$CALLS"; '
+        'mode=$(grep -c "^cpu_counter_mode " "$HPCS_ETC_CONF") '
+        'pkg=${PACKAGED_CONF:-} full=$(cut -d" " -f1 "$HPCS_DEBUG_SHM/full" | head -n 1)" '
+        '>>"$CALLS"; '
         'if [ -n "${SKIP_INSTALL:-}" ] && [ -n "${KILL_FULL:-}" ]; then kill -TERM "$PPID"; fi; '
         'if [ -n "${SKIP_INSTALL:-}" ]; then exit "${FULL_RC:-0}"; fi; '
         'if [ -n "${WRITE_JSON:-}" ]; then mkdir -p "$REPORT_DIR"; '
@@ -91,6 +98,8 @@ class CampaignVerifyNode(unittest.TestCase):
         scripts = self.mon / "scripts"
         (scripts / "fleet").mkdir(parents=True)
         shutil.copy(str(SCRIPT), str(scripts / SCRIPT.name))
+        (scripts / "lib").mkdir()
+        shutil.copy(str(SCRIPT.parent / "lib" / "node_check_common.sh"), str(scripts / "lib"))
         for name, body in TREE_SCRIPTS.items():
             _exe(scripts / name, body)
         (self.mon / "measurement" / "bin").mkdir(parents=True)
@@ -359,6 +368,9 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertEqual(len(verifies), 2, self.calls)
         self.assertIn("skip=0 rd=monitor mode=0", verifies[0])
         self.assertIn("skip=1 rd=cpu_counter_mode_full mode=1", verifies[1])
+        # The second pass starts on the restarted daemon's own full, never on the previous
+        # daemon's mirror that the restart leaves in place until the new daemon unlinks it.
+        self.assertNotIn("full=100.0", verifies[1])
         self.assertIn("== 2b. cpu_counter_mode full verify rc=0", out)
         self.assertEqual(self.etc_conf.read_text(), before)
         self.assertGreaterEqual(self.calls.count("systemctl restart hpcperfstats"), 2)
@@ -412,6 +424,9 @@ class CampaignVerifyNode(unittest.TestCase):
     def test_auto_mode_resolving_to_reduced_is_confirmed(self):
         res = self.run_node()
         self.assertIn("== auto mode: reduced auto (mux 1 ms, tick ", res.stdout)
+        # The tick is the CLOCK_MONOTONIC_COARSE resolution the daemon compares (Python's time
+        # module has no name for that clock: every v315 node printed "tick ?").
+        self.assertRegex(res.stdout, r"tick [0-9.]+ ms\)")
         self.assert_erased(res)
 
     def test_auto_mode_reduced_with_rotation_groups_is_confirmed(self):

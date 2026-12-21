@@ -11,6 +11,8 @@
 #
 # Optional: ENABLE_SLOW_TIER, HPCPERFSTATS_DEBUG_SHM_DIR, WORKSPACE_ROOT,
 #           SKIP_INSTALL=1, SKIP_SHM_LS=1, FAST (default 30), FULL (default 60),
+#           PACKAGED_CONF=1 (the RPM's own conf over HPCPERFSTATS_CONF before the install; for
+#             callers that restore the node's conf, e.g. campaign_joint_node.sh),
 #           POST_INSTALL_SLEEP_SECONDS (defaults to FULL; soak via stress-ng --cpu 0),
 #           WAIT_SHM_SECONDS, WAIT_FULL_SECONDS (default 900; 0 = no wait): after each daemon
 #             start, bound on the wait for full rows (and fast rows with the slow tier on),
@@ -127,13 +129,28 @@ find_main_daemon_rpm() {
   return 1
 }
 
+# install_main_daemon_rpm RPM_TOPDIR: rpm -Uvh of the main daemon RPM; with PACKAGED_CONF=1 the
+# RPM's own conf first replaces HPCPERFSTATS_CONF (mode 600), so %post starts the daemon on the
+# debug cadence and packaged cpu_counter_mode instead of a node conf %config(noreplace) keeps.
 install_main_daemon_rpm() {
   local rpm_topdir="$1"
-  local main_rpm
+  local main_rpm conf="${HPCPERFSTATS_CONF:-/etc/hpcperfstats/hpcperfstats.conf}" pkg
   main_rpm="$(find_main_daemon_rpm "${rpm_topdir}")" || {
     echo "ERROR: main hpcperfstatsd RPM not found under ${rpm_topdir}/RPMS" >&2
     return 1
   }
+  if env_flag_on "${PACKAGED_CONF:-0}"; then
+    pkg="$(mktemp)"
+    if ! rpm2cpio "${main_rpm}" | cpio -i --quiet --to-stdout ./etc/hpcperfstats/hpcperfstats.conf \
+      >"${pkg}" || ! test -s "${pkg}"; then
+      rm -f "${pkg}"
+      echo "ERROR: cannot read the packaged conf from ${main_rpm##*/} (PACKAGED_CONF=1)" >&2
+      return 1
+    fi
+    sudo install -m 600 "${pkg}" "${conf}"
+    rm -f "${pkg}"
+    echo "Installed the packaged conf of ${main_rpm##*/} over ${conf} (PACKAGED_CONF=1)"
+  fi
   echo "Installing ${main_rpm##*/} (--replacepkgs --replacefiles: same-version rebuilds) ..."
   sudo rpm -Uvh --replacepkgs --replacefiles "${main_rpm}"
 }
@@ -160,20 +177,22 @@ build_debug_rpm() {
   }
 }
 
-# wait_payloads SHM_DIR SECONDS ENABLE_SLOW: waits up to SECONDS for metric rows in full and, with
-# the slow tier on, in fast. The daemon unlinks both at startup and rewrites each at its tier's
-# first tick (fast up to one sample_freq_slow after full); slow tier off writes no fast.
+# wait_payloads SHM_DIR SECONDS ENABLE_SLOW [MARK]: waits up to SECONDS for metric rows in full
+# and, with the slow tier on, in fast; with MARK (nc_mark right after this script started or
+# restarted the unit) only for samples newer than MARK. The daemon unlinks both at startup, after
+# systemctl returned, and rewrites full at its first tick and fast at the next; slow tier off
+# writes no fast.
 wait_payloads() {
-  local shm_dir="$1" seconds="$2" names=full deadline name
+  local NC_SHM="$1" seconds="$2" names=full deadline name
 
   test "${seconds}" -gt 0 2>/dev/null || return 0
   env_flag_on "$3" && names="full fast"
   deadline=$(($(date +%s) + seconds))
   for name in ${names}; do
     echo "Waiting up to ${seconds}s for a ${name} payload with metric rows ..."
-    until grep -qE '^[a-z][a-z0-9_]* ' "${shm_dir}/${name}" 2>/dev/null; do
+    until nc_mirror_fresh "${name}" "${4:-}"; do
       if test "$(date +%s)" -ge "${deadline}"; then
-        echo "ERROR: no metric rows in ${shm_dir}/${name} after ${seconds}s" >&2
+        echo "ERROR: no ${4:+new }metric rows in ${NC_SHM}/${name} after ${seconds}s" >&2
         return 1
       fi
       sleep "${WAIT_FULL_POLL_SECONDS:-15}"
@@ -358,7 +377,8 @@ run_canary_checks() {
     "x86 perf FLOP events only (arch ${class})" -- "${SCRIPT_DIR}/perf_raw_flops_check.sh"
   if test "${idle_pmu}" = 1; then
     systemctl start hpcperfstats.service
-    wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${slow}"
+    wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${slow}" \
+      "$(NC_SHM="${shm_dir}" nc_mark)"
   fi
   run_extra_check "${results}" scf_perf SCF_PERF_CHECK "${scf}" \
     "needs Grace nvidia_scf_pmu_* PMUs (arch ${class})" -- \
@@ -426,9 +446,11 @@ run_node_checks() {
 # restart the daemon: dram_oracle (AMD DRAM PMUs), then pmu_contention (short conf, restored with
 # a restart on every path; the mirrors are awaited again after it).
 run_late_node_checks() {
-  local py="$1" results="$2" shm_dir="$3" slow="$4" amd=0
-  ls -d "${NC_PMU_DEVICES:-/sys/bus/event_source/devices}"/amd_umc_* \
-    "${NC_PMU_DEVICES:-/sys/bus/event_source/devices}"/amd_df >/dev/null 2>&1 && amd=1
+  local py="$1" results="$2" shm_dir="$3" slow="$4" amd=0 d
+  # Either PMU is enough: Milan / Rome have amd_df and no amd_umc_<N>.
+  for d in "${NC_PMU_DEVICES:-/sys/bus/event_source/devices}"/{amd_umc_*,amd_df}; do
+    test ! -e "${d}" || amd=1
+  done
   # Milan DF rotates in 2 groups: a 1500 s window at 30 s keeps rotation within 2% (limit 5%).
   EXTRA_CHECK_TIMEOUT="${DRAM_ORACLE_TIMEOUT:-3600}" run_extra_check "${results}" dram_oracle \
     DRAM_ORACLE_CHECK "${amd}" "needs an AMD DRAM PMU (amd_umc_<N> or amd_df)" -- "${py}" \
@@ -494,7 +516,7 @@ main() {
 verify_node() {
   local monitor_dir rpm_topdir dist_top ws py caps shm_dir tier enable_slow
   local slug expectations report_dir verify_dir results validate_report
-  local post_install_sleep fi_out fi_rc
+  local post_install_sleep fi_out fi_rc mark=""
 
   monitor_dir="${VERIFY_MONITOR_DIR}"
   ws="${VERIFY_WS}"
@@ -526,6 +548,7 @@ verify_node() {
 
   if test "${SKIP_INSTALL:-0}" != "1"; then
     install_main_daemon_rpm "${rpm_topdir}"
+    mark="$(NC_SHM="${shm_dir}" nc_mark)"
     echo "RPM %post enables and starts hpcperfstats.service (no extra restart here)."
     post_install_sleep="${POST_INSTALL_SLEEP_SECONDS:-${FULL}}"
     if test "${post_install_sleep}" -gt 0 2>/dev/null; then
@@ -557,7 +580,7 @@ verify_node() {
     fi
   fi
 
-  wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${enable_slow}" || return 1
+  wait_payloads "${shm_dir}" "${WAIT_FULL_SECONDS:-900}" "${enable_slow}" "${mark}" || return 1
 
   slug="$("${py}" -c "import json; print(json.load(open('${caps}'))['capability_slug'])")"
   echo "capability_slug=${slug}"

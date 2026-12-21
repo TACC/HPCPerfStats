@@ -144,8 +144,9 @@ auto_check() {
   test "$(uname -m)" = x86_64 || return 0
   AM=$(sed -n 's/^[$]cpu_counter_mode //p' "$D/schema" 2>/dev/null | head -n 1)
   MX=$(cat "$PMU/cpu/perf_event_mux_interval_ms" 2>/dev/null)
-  TK=$(python3 -c 'import time; print(time.clock_getres(
-    time.CLOCK_MONOTONIC_COARSE) * 1000)' 2>/dev/null)
+  # Python's time module has no CLOCK_MONOTONIC_COARSE name; the Linux clock id is 6.
+  TK=$(python3 -c 'import time; print(time.clock_getres(getattr(
+    time, "CLOCK_MONOTONIC_COARSE", 6)) * 1000)' 2>/dev/null)
   echo "== auto mode: ${AM:-none} (mux ${MX:-?} ms, tick ${TK:-?} ms)"
   ARC=1
   case "$AM" in "reduced auto" | "reduced auto rotated "* | "fit auto") ARC=0 ;; esac # legacy-fit
@@ -153,7 +154,8 @@ auto_check() {
 }
 
 # Second verify of the installed build in the arch's other cpu_counter_mode (header); FRC its rc,
-# PM2 its elapsed minutes.
+# PM2 its elapsed minutes. After each restart it waits for the restarted daemon's own full mirror,
+# since the restart returns before the new daemon unlinks the previous daemon's mirrors.
 # The arguments are extra environment assignments for rpm_debug_shm_verify.sh.
 mode_run() {
   local m="${CPU_COUNTER_MODE:-}" other=full
@@ -171,8 +173,7 @@ mode_run() {
   trap 'cp -p "$TMPD/hps-etc-conf.bak" "$ETC"; systemctl restart hpcperfstats' EXIT
   echo "cpu_counter_mode $m" >>"$ETC"
   systemctl restart hpcperfstats
-  local i=0
-  while test ! -e "$D/full" && test "$i" -lt 300; do sleep 1; i=$((i + 1)); done
+  nc_wait_payload 300 "$(nc_mark)"
   RF="$R/cpu_counter_mode_$m"
   mkdir -p "$RF"
   env "$@" SKIP_INSTALL=1 REPORT_DIR="$RF" timeout 10800 \
@@ -186,6 +187,7 @@ mode_run() {
   cp -p "$TMPD/hps-etc-conf.bak" "$ETC"
   trap - EXIT
   systemctl restart hpcperfstats
+  nc_wait_payload 300 "$(nc_mark)"
   test "$FRC" = 0
 }
 
@@ -392,6 +394,9 @@ main() {
       ;;
   esac
   cd "$(dirname "${BASH_SOURCE[0]}")/.." || return 1
+  NC_SHM="$D"
+  # shellcheck source=lib/node_check_common.sh
+  . scripts/lib/node_check_common.sh
   case "$1" in
     ls6) run_profile ls6 prepare_rpmbuild_ls6.sh ls6 stampede3.force horizon.force ;;
     stampede3)

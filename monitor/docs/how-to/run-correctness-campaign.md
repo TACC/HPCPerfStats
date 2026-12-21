@@ -37,7 +37,11 @@ To run it on one node:
 
 The soak after install runs about one `full` interval of `stress-ng --cpu 0`, then waits about `sample_freq_slow` for a second full snapshot.
 The debug RPM installs `sample_freq 30` and `sample_freq_slow 60` in `/etc/hpcperfstats/hpcperfstats.conf`; the validator derives its cross-sample wait bounds from that file.
+The conf is `%config(noreplace)`: an edited conf already on the node stays (rpm writes `.rpmnew`) and sets the cadence and `cpu_counter_mode` of the run.
+`PACKAGED_CONF=1` installs the RPM's own conf over `HPCPERFSTATS_CONF` (mode 600) before `rpm -Uvh`; use it only where the node's conf is put back afterwards (the campaign visits do).
 `WAIT_SHM_SECONDS` (default 300) bounds the wait for the mirror files.
+`systemctl start` and `restart` return before the new daemon removes the previous daemon's `fast` and `full` (the unit is `Type=simple`).
+So every step that starts or restarts the daemon (the install, the `perf_raw_flops` stop and start, `mux_timer`, `pmu_contention`, the fault injection's restore, the second mode pass) waits for a mirror whose header is later than the one present right after the restart; the first collect after a start writes `full`.
 
 ### Run it on a campaign node
 
@@ -69,6 +73,8 @@ It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_C
 1. The allocation gate is 4.5 h on x86_64 and aarch64: 3.5 h for correctness and the spool step above the verify-only minimum of `campaign_node_run.sh` (1 h: the release build, the install and the pack).
    The worst two-pass correctness estimate is 170 min (the per-class pass times of the v31fit visits plus the windows of the node checks those visits did not run), and the spool step is bounded at 26 min at the packaged conf.
 2. Before the verify installs the debug RPM, it records the node's unit state and site conf as in step 5 of the full visit below.
+   The verify runs with `PACKAGED_CONF=1`, so both passes start from the debug RPM's own conf (debug cadence, packaged `cpu_counter_mode`), not from a conf an earlier campaign left on the node.
+   A kept debug RPM keeps running on that conf until the rerun; the record keeps the site conf.
 3. The verify runs with `HPCS_VERIFY_ONLY=1`.
    Each correctness pass prints `== pass <N> ... elapsed <MIN> min` (in `joint.log`).
    The verify writes the steps' verdict to `hps-cc-<host>/correctness.rc` (0 when every step passed) and the pass minutes to `hps-cc-<host>/passes`.
@@ -107,6 +113,7 @@ Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_
    Then it records the node's own state before the verify installs the debug RPM: the unit's enabled and active state in `~/hps_campaign/pre_visit_unit` and the site conf in `~/hps_campaign/pre_visit.conf` (mode 600, never printed).
    A record left by a visit that kept its debug RPM is kept for the rerun.
 6. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`) with `CPU_COUNTER_MODE` set to the arch's other mode, so every class runs both modes: `full` on x86_64 after the packaged `auto`, `reduced` on aarch64 after the packaged `full` (log in `../test_runs/joint/<host>/correctness.log`).
+   It sets `PACKAGED_CONF=1`, so the first pass runs on the debug RPM's own conf whatever conf the node had; the post-run puts the recorded site conf back.
    The verify erases the debug RPM only while the overhead run's minimum plus 30 min remain, and pins `HPCS_COMMIT` again before it builds.
 7. Continues only when that run erased the debug RPM, then hands over to `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run; the run stops 60 min before the allocation ends, which leaves the post-run its time.
 
@@ -218,6 +225,9 @@ Each window end that reads `ROTATED_OUT` on a judged key takes that key from the
 A rotated key is then judged like any other; when the load ran shorter (cut short, or the interval could not be measured) it is `NOT_RUN` with the length it needed.
 `perf stat -a -e instructions` runs only in its own short window (`COUNTER_CHECK_SECONDS`): it holds a general counter, and over a rotated FLOP window the daemon would see it as another PMU user for more than `pmu_contention_window` collects, publish `PMU_CONTENDED` on the FLOP totals that window judges (`reduced`) and re-plan its groups.
 `instr_retired` is always on, so that window never grows with G.
+The `instructions` line also gives the share of their enabled time the daemon's counters ran over the window (`pmu_running_time` / `pmu_enabled_time`).
+Under `MIN_RUNNING_SHARE` (40%, `scripts/lib/counter_accuracy.py`) the check is `NOT_RUN`, naming the perf_event holders found at the window start: another holder, such as `nvidia-powerd` on GB200, takes the core counters, and the collects where they never ran count nothing.
+The window's own `perf` group can at most halve the share, so above the floor the counts are compared and a miss FAILs.
 
 Extra time per node at `sample_freq 30`, against 20 s loads (the windows of a node whose judged keys do not rotate are unchanged):
 
@@ -375,7 +385,7 @@ Right after validation, while nothing else holds counters:
 
 After the canary checks:
 
-- `dram_oracle` (`scripts/lib/dram_oracle.py`): the daemon's AMD DRAM rows against `perf stat -a` on the same events over the same pinned socket-0 load, within the source's limit: 2% for Genoa / Turin `amd_umc_<N>` read and write CAS (`rdwrmask` 1 / 2), whose events fit their counters on both sides; 5% for Milan `amd_df` channel beats and the Genoa / Turin DF fallback beats without `amd_umc`, where the daemon self-rotates the DF rows and perf's count is kernel-multiplexed.
+- `dram_oracle` (`scripts/lib/dram_oracle.py`, on a node with `amd_umc_<N>` or `amd_df` PMUs; Milan has only `amd_df`): the daemon's AMD DRAM rows against `perf stat -a` on the same events over the same pinned socket-0 load, within the source's limit: 2% for Genoa / Turin `amd_umc_<N>` read and write CAS (`rdwrmask` 1 / 2), whose events fit their counters on both sides; 5% for Milan `amd_df` channel beats and the Genoa / Turin DF fallback beats without `amd_umc`, where the daemon self-rotates the DF rows and perf's count is kernel-multiplexed.
   `DRAM_ORACLE_LIMIT` sets one limit for every source; the window stays sized for a 2% rotation error in either case.
   A self-rotated row set (Milan DF, G 2) loads for (G - 1) x interval / limit (1500 s at 30 s).
 - `pmu_contention` (`scripts/pmu_contention_check.sh`): appends `pmu_contention_window 2` and `pmu_contention_hold 60` to the installed conf and restarts the daemon; the conf is restored and the daemon restarted on every exit path.
@@ -389,7 +399,7 @@ Tests: `tests/test_shm_validation_lib.py` (`RotationPlanTests`), `tests/test_nod
 ## Inject faults
 
 Live fault injection (`FAULT_INJECT`, default 1; `FAULT_INJECT=0` skips; release RPMs print a SKIP line) runs last.
-`scripts/fault_inject_verify.sh` restarts the DEBUG daemon with `debug_fault_inject` for `FAULT_INJECT_TICKS` (3) cycles after one clean cycle on every injectable point the node has, captures the samples the plan needs, restores the conf, and checks:
+`scripts/fault_inject_verify.sh` restarts the DEBUG daemon with `debug_fault_inject` for `FAULT_INJECT_TICKS` (3) cycles after one clean cycle on every injectable point the node has, captures the samples the plan needs, restores the conf (on every exit path), restarts the daemon, waits up to `FAULT_INJECT_WAIT_SECONDS` (900) for its first `full`, and checks:
 
 - the mapped codes land on only the planned keys;
 - values come back after release, where the read path does not latch;

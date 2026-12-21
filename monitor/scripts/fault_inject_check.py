@@ -286,9 +286,11 @@ def capture(shm_dir: Path, out_dir: Path, *, restart_cmd: str, plan: list[dict],
     while len(stamps) < count or (fast_seen and last_full < full_after):
         new = False
         for kind in KINDS:
-            if not (shm_dir / kind).is_file():
+            # The restart returns before the new daemon unlinks the old mirrors (Type=simple).
+            try:
+                ts, body, _ = read_shm_sample(shm_dir / kind)
+            except FileNotFoundError:
                 continue
-            ts, body, _ = read_shm_sample(shm_dir / kind)
             if ts is None or ts <= prev[kind]:
                 continue
             prev[kind], new = ts, True

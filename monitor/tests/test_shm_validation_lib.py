@@ -3483,6 +3483,33 @@ class FaultInjectSitesTests(unittest.TestCase):
             self.assertEqual(c.main(), 0)
 
 
+class FaultInjectCaptureTests(unittest.TestCase):
+    def test_capture_rides_out_the_restart_unlink(self) -> None:
+        """The restart returns before the new daemon unlinks the old mirrors (Type=simple), so a
+        mirror can vanish between the is_file check and the read; the capture keeps polling
+        (v315: FAIL fault_inject capture [Errno 2] .../full on six nodes)."""
+        import fault_inject_check as fic
+
+        with tempfile.TemporaryDirectory() as td:
+            shm = Path(td)
+            (shm / "schema").write_text("!host_ps x,\n", encoding="utf-8")
+            (shm / "full").write_text("\n1797840000.100000 - h\nhost_ps - @full 1\n", encoding="utf-8")
+            writer = ("for n in 1 2 3; do sleep 0.2; printf '\\n17978400%02d.5 - h\\nhost_ps - @full %d\\n' "
+                      f"$((n + 10)) $n > {shm}/full.tmp; mv {shm}/full.tmp {shm}/full; done &")
+            real, calls = fic.read_shm_sample, []
+
+            def racing_read(path: Path):
+                calls.append(path.name)
+                if len(calls) == 2:
+                    raise FileNotFoundError(2, "No such file or directory", str(path))
+                return real(path)
+
+            with patch.object(fic, "read_shm_sample", racing_read), patch.object(fic, "POLL_SEC", 0.05):
+                fic.capture(shm, shm / "cap", restart_cmd=writer, plan=[], timeout=10)
+            self.assertEqual(sorted(p.name for p in (shm / "cap").glob("t*.full")),
+                             ["t0.full", "t1.full", "t2.full"])
+
+
 class FaultInjectScheduleTests(unittest.TestCase):
     """Collect-time faults arm after rows exist; the IB opendir fault runs after the MAD one."""
 

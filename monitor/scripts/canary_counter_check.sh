@@ -314,10 +314,11 @@ scf_check() {
 acc() { timeout 60 "${ACC_PY}" "${ACC_LIB}" "$@"; }
 
 # acc_plan KIND: ACC_LOAD (load seconds), ACC_INTERVAL (sample interval or -) and ACC_GROUPS
-# (largest G the window judges) from the live schema; the interval is measured over 3 samples.
+# (largest G the window judges) from the live schema (awaited when a restart removed it); the
+# interval is measured over 3 samples.
 acc_plan() {
   local plan
-  plan="$(timeout $((4 * WAIT_MAX + 30)) "${ACC_PY}" "${ACC_LIB}" load-seconds --shm "${SHM}" \
+  plan="$(timeout $((5 * WAIT_MAX + 30)) "${ACC_PY}" "${ACC_LIB}" load-seconds --shm "${SHM}" \
     --kind "$1" --seconds "${ACC_SECONDS}" --wait-max "${WAIT_MAX}" --error "${ACC_ERROR}")" ||
     plan="${ACC_SECONDS} - 1"
   read -r ACC_LOAD ACC_INTERVAL ACC_GROUPS <<<"${plan}"

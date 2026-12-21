@@ -496,6 +496,56 @@ class Instructions(unittest.TestCase):
         r = ca.check_instructions(self.A, self.B, {"output": "<not counted>,,instructions,0,0,,"})
         self.assertEqual(r["status"], "NOT_RUN")
 
+    PERF = {"output": "10000,,instructions,1,100.00,,\n"}
+
+    def test_held_counters_are_not_run_naming_the_holder_and_the_share(self):
+        # GB200 v315: nvidia-powerd held the core counters, the daemon's ran 7% of their enabled
+        # time and instr_retired read 0.740 of perf -a. Intervals where they never ran add
+        # nothing (NOT_SCHEDULED), so the two are not comparable: NOT_RUN, on any node.
+        a = snap(cpus(instr_retired=0, pmu_enabled_time=0, pmu_running_time=0))
+        b = snap(cpus(instr_retired=3700, pmu_enabled_time=1000, pmu_running_time=70))
+        r = ca.check_instructions(a, b, self.PERF, holders=["nvidia-powerd(2923)"])
+        self.assertEqual(r["status"], "NOT_RUN", r)
+        self.assertIn("ran 7.0% of their enabled time", r["reason"])
+        self.assertIn("nvidia-powerd(2923)", r["reason"])
+        r = ca.check_instructions(a, b, self.PERF, holders=[])
+        self.assertEqual(r["status"], "NOT_RUN", r)
+        self.assertIn("no other holder found at the window start", r["reason"])
+
+    def test_shared_counters_above_the_floor_still_compare(self):
+        # The window's own perf group alone can halve the daemon's share; above the floor a
+        # real miss still FAILs, and the share is on the line.
+        a = snap(cpus(instr_retired=0, pmu_enabled_time=0, pmu_running_time=0))
+        b = snap(cpus(instr_retired=7400, pmu_enabled_time=1000, pmu_running_time=500))
+        r = ca.check_instructions(a, b, self.PERF, holders=["perf(77)"])
+        self.assertEqual(r["status"], "FAIL", r)
+        self.assertIn("daemon counters ran 50.0% of their enabled time", r["reason"])
+        b = snap(cpus(instr_retired=5000, pmu_enabled_time=1000, pmu_running_time=500))
+        self.assertEqual(ca.check_instructions(a, b, self.PERF)["status"], "PASS")
+        r = ca.check_instructions(self.A, self.B, self.PERF)
+        self.assertNotIn("enabled time", r["reason"])
+
+    def test_perf_event_holders_skip_the_daemon(self):
+        with tempfile.TemporaryDirectory() as d:
+            for pid, comm, fds in ((10, "hpcperfstatsd", 3), (20, "nvidia-powerd", 2),
+                                   (30, "bash", 0)):
+                fd = Path(d, str(pid), "fd")
+                fd.mkdir(parents=True)
+                Path(d, str(pid), "comm").write_text(comm + "\n")
+                for n in range(fds):
+                    os.symlink("anon_inode:[perf_event]", str(fd / str(n)))
+                os.symlink("/dev/null", str(fd / "99"))
+            self.assertEqual(ca.perf_event_holders(d), ["nvidia-powerd(20)"])
+
+    def test_evaluate_passes_the_window_holders(self):
+        a = snap(cpus(instr_retired=0, pmu_enabled_time=0, pmu_running_time=0))
+        b = snap(cpus(instr_retired=3700, pmu_enabled_time=1000, pmu_running_time=70))
+        w = {"a": a, "b": b, "load": {"rc": 0, "log_tail": ""}, "perf": self.PERF,
+             "holders": ["nvidia-powerd(2923)"]}
+        r = ca.evaluate_window(w, "gemm-instr", "grace")[0]
+        self.assertEqual(r["status"], "NOT_RUN", r)
+        self.assertIn("nvidia-powerd(2923)", r["reason"])
+
     def test_no_pmu_daemon_is_not_run(self):
         a = snap(cpus(instr_retired=-2, instr_retired_any=-2))
         r = ca.check_instructions(a, a, {"output": "10000,,instructions,1,100.00,,\n"})
@@ -731,6 +781,18 @@ class Rotation(unittest.TestCase):
             (shm / "schema").write_text("!host_cpu_hw instr_retired,E,W=48\n")
             (shm / "fast").write_text("\n1.0 - h\nhost_cpu_hw 0 @fast 7\n")
             self.assertEqual(ca.load_seconds(str(shm), "gemm-dp", 20, 1), "20 - 1")
+
+    def test_load_seconds_waits_for_the_mirrors_a_restart_removed(self):
+        """Right after a daemon restart fast / full are gone until its first ticks; the plan
+        reads G from the first sample then, never sizing a rotated window as G 1 (v315 Milan
+        c313-031: mem_read NOT_RUN "sample interval was not measured" after mux_timer)."""
+        with tempfile.TemporaryDirectory() as d:
+            shm, w = self._shm(d, [("full", 10.0, 1, 1)] + [("fast", 10.0 + n, 1, 1)
+                                                            for n in range(1, 6)])
+            Path(shm, "full").unlink()
+            got = ca.load_seconds(str(shm), "memory-read", 2, 5, error=0.25)
+            w.wait(timeout=10)
+            self.assertEqual(got, "4 1 2")
 
 
 class Arch(unittest.TestCase):

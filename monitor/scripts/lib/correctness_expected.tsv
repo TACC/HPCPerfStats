@@ -44,6 +44,7 @@ milan-cpu	dram_oracle	P	Milan DF beats vs perf within 5% (both multiplexed), G 2
 genoa	dram_oracle	P	Genoa UMC read / write CAS vs perf within 2%
 ls6-h100	dram_oracle	P	Genoa UMC read / write CAS vs perf within 2%
 gb	mux_timer	N	nvidia-powerd holds core PMU counters: NOT_RUN names it
+gb	instructions	P/N	NOT_RUN naming nvidia-powerd while the daemon's core counters run under 40% of their enabled time
 gb	pmu_contention	P	passive: nvidia-powerd is the holder (full WARN, reduced -13)
 skx	mem_read	P	IMC x64
 skx	mem_write	P	

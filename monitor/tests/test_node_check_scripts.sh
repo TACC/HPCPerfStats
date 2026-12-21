@@ -4,13 +4,17 @@
 # scripts/pmu_contention_check.sh against a fake node: stub systemctl / journalctl / perf on PATH,
 # a fake /proc for the perf_event holder scan, a fake /proc/interrupts and a debug shm writer
 # whose host_cpu_hw fp_ops_retired turns -13 while the stub perf holder runs under reduced. The
+# writer keeps the daemon's mirror layout and timing: "%f" epoch headers (1797840082.123456), a
+# slow tier at the 30 / 600 ratio (full on the first tick after a start, then every 20th), and
+# a (re)start that gets a new MainPID and unlinks fast / full only after systemctl returned. The
 # stub perf stat plays the daemon's journal side (the contention WARN once per hour, the release
 # INFO lines). Locks: mux_timer PASS with no timer, FAIL on a perf_mux_hrtimer_handler expiry or
 # on a LOC rise, NOT_RUN on a foreign holder, the timer expected when a begin verdict says opened,
 # the unit started again; pmu_contention PASS for reduced (-13, re-plan, release lines, lifetime)
 # and full (keeps its plan, no -13), FAIL on a WARN with no holder, a missing WARN or a second WARN
 # in the hour, NOT_RUN on a foreign holder, the nvidia-powerd passive path, and the conf restored
-# and the unit restarted on every path, failures included.
+# and the unit restarted on every path, failures included; each check returns only once the
+# restarted daemon wrote its own full sample (the previous daemon's mirror does not count).
 set -euo pipefail
 set +o posix
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,6 +38,8 @@ echo hpcperfstatsd >"${T}/proc/4242/comm"
 echo systemd >"${T}/proc/1/comm"
 ln -s 'anon_inode:[perf_event]' "${T}/proc/4242/fd/9"
 echo active >"${T}/state"
+echo 4242 >"${T}/pid"
+echo 0 >"${T}/gen"
 
 cat >"${T}/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
@@ -42,12 +48,19 @@ echo "$*" >>"$T/calls"
 case $1 in
 show)
   case $3 in
-  MainPID) if [ "$(cat "$T/state")" = active ]; then echo 4242; else echo 0; fi ;;
+  MainPID) if [ "$(cat "$T/state")" = active ]; then cat "$T/pid"; else echo 0; fi ;;
   InvocationID) echo inv-1 ;;
   esac ;;
 is-active) cat "$T/state"; [ "$(cat "$T/state")" = active ] ;;
 stop) echo inactive >"$T/state" ;;
 start | restart)
+  # A new daemon process: new MainPID (its /proc entry holds the perf fds), and the writer runs
+  # its startup unlink of fast / full a moment after this returns (Type=simple).
+  old=$(cat "$T/pid"); new=$((old + 1)); rm -rf "$T/proc/$old"
+  mkdir -p "$T/proc/$new/fd"; echo hpcperfstatsd >"$T/proc/$new/comm"
+  ln -s 'anon_inode:[perf_event]' "$T/proc/$new/fd/9"; echo "$new" >"$T/pid"
+  date +%s.%N >"$T/started_at"
+  echo $(($(cat "$T/gen") + 1)) >"$T/gen"
   echo active >"$T/state"
   cp "$T/conf" "$T/conf.at.$(wc -l <"$T/calls")"
   cat "$T/begin" >"$T/journal"
@@ -95,21 +108,33 @@ esac
 exit 1
 EOF
 chmod +x "${T}/bin/"*
-# Debug shm writer: one sample per second in fast and full; fp_ops_retired +100 per tick, -13
-# while the holder runs under reduced (FAKE_PASSIVE: -13 from the first sample).
+# Debug shm writer, one sample per second: full (every key) on the first tick after a start and
+# every SLOW-th tick (sample_freq_slow / sample_freq = 600 / 30), fast (no R=S key) otherwise,
+# with the daemon's "%f" epoch header. A (re)start (gen changes) unlinks fast and full half a
+# second after systemctl returned, as the new daemon's stats_buffer_debug_shm_init does.
+# fp_ops_retired +100 per tick, -13 while the holder runs under reduced (FAKE_PASSIVE: -13 from
+# the first sample).
 cat >"${T}/writer.sh" <<'EOF'
 #!/usr/bin/env bash
-T=$1; D=$T/shm; ts=1000; fp=0
+T=$1; D=$T/shm; fp=0; gen=; n=0; SLOW=20
 while :; do
   m=$(cat "$T/banner_mode")
   printf '$sentinels 4\n$cpu_counter_mode %s auto rotated 3\n!host_cpu_hw instr_retired,E,W=48 cpu_util_total_accum_us,E,R=S fp_ops_retired,E,W=64,U=FLOP\n' "$m" >"$D/schema.tmp"
   mv "$D/schema.tmp" "$D/schema"
-  ts=$((ts + 1)); fp=$((fp + 100)); v=$fp
+  g=$(cat "$T/gen")
+  if [ "$g" != "$gen" ]; then gen=$g; sleep 0.5; rm -f "$D/fast" "$D/full"; n=0; fi
+  fp=$((fp + 100)); v=$fp
   if [ "$m" = reduced ] && { [ -e "$T/holder" ] || [ -e "$T/passive" ]; }; then v=-13; fi
   [ "$(cat "$T/state")" = active ] || { sleep 0.5; continue; }
-  { printf '\n%d.000000 - host\n' "$ts"; for c in 0 1; do echo "host_cpu_hw $c @fast 5 $v"; done; } >"$D/fast.tmp"
-  { printf '\n%d.000000 - host\n' "$ts"; for c in 0 1; do echo "host_cpu_hw $c @full 5 7 $v"; done; } >"$D/full.tmp"
-  mv "$D/fast.tmp" "$D/fast"; mv "$D/full.tmp" "$D/full"
+  ts=$(date +%s.%N | cut -c1-17)
+  if [ $((n % SLOW)) -eq 0 ]; then
+    { printf '\n%s - host\n' "$ts"; for c in 0 1; do echo "host_cpu_hw $c @full 5 7 $v"; done; } >"$D/full.tmp"
+    mv "$D/full.tmp" "$D/full"
+  else
+    { printf '\n%s - host\n' "$ts"; for c in 0 1; do echo "host_cpu_hw $c @fast 5 $v"; done; } >"$D/fast.tmp"
+    mv "$D/fast.tmp" "$D/fast"
+  fi
+  n=$((n + 1))
   sleep 1
 done
 EOF
@@ -119,7 +144,7 @@ printf 'x86_core_perf: cpu_counter_mode=reduced (requested auto, interval 1 ms, 
 cp "${T}/begin" "${T}/journal"
 "${T}/writer.sh" "${T}" &
 WPID=$!
-printf 'server broker\nsample_freq 1\nsample_freq_slow 1\ncpu_counter_mode auto\n' >"${T}/conf"
+printf 'server broker\nsample_freq 1\nsample_freq_slow 20\ncpu_counter_mode auto\n' >"${T}/conf"
 cp "${T}/conf" "${T}/conf.orig"
 # /proc/interrupts: LOC grows 2 per CPU per s while stopped, 2 + FAKE_LOC_EXTRA while active.
 printf '           CPU0       CPU1\n  0:         10          0   IO-APIC   2-edge      timer\nLOC:       1000       1000   Local timer interrupts\n' >"${T}/interrupts"
@@ -146,9 +171,23 @@ set_mode() {
   echo "$1" >"${T}/banner_mode"
   for _ in $(seq 40); do grep -q "^\$cpu_counter_mode $1 " "${T}/shm/schema" && break; sleep 0.25; done
   grep -q "^\$cpu_counter_mode $1 " "${T}/shm/schema" || fail "writer never showed mode $1"
-  before=$(head -n 2 "${T}/shm/fast")
-  for _ in $(seq 40); do [ "$(head -n 2 "${T}/shm/fast")" != "${before}" ] && return 0; sleep 0.25; done
+  before=$(newest_ts)
+  for _ in $(seq 40); do [ "$(newest_ts)" != "${before}" ] && return 0; sleep 0.25; done
   fail "writer wrote no sample after switching to mode $1"
+}
+# newest_ts: the header timestamp of the newer mirror (each tick writes one of fast / full; a
+# restart unlinks both, and awk's exit 2 on a missing one must not end the test under errexit).
+newest_ts() {
+  { awk 'FNR == 2 { print $1 }' "${T}/shm/fast" "${T}/shm/full" 2>/dev/null || true; } |
+    sort -g | tail -n 1
+}
+# fresh_after WHAT: the full mirror is the restarted daemon's (header after the last start).
+fresh_after() {
+  local s f
+  s=$(cat "${T}/started_at")
+  f=$(awk 'FNR == 2 { print $1 }' "${T}/shm/full" 2>/dev/null || true)
+  awk -v f="${f:-0}" -v s="${s}" 'BEGIN { exit !(f > s) }' ||
+    fail "$1 returned on the previous daemon's mirror (full ${f:-missing}, started ${s})"
 }
 run() { # run WANT SCRIPT [ARGS]: output in $out
   local want=$1 rc
@@ -161,6 +200,16 @@ run() { # run WANT SCRIPT [ARGS]: output in $out
 }
 has() { grep -q -- "$1" <<<"${out}"; }
 
+# --- mirror readers: the first collect after a start writes full only (fast comes at the next
+# tick), and gawk stops at a missing input file, so the readers take the mirrors that exist ---
+mkdir -p "${T}/only_full"
+printf '!host_cpu_hw instr_retired,E cpu_util_total_accum_us,E,R=S fp_ops_retired,E\n' \
+  >"${T}/only_full/schema"
+printf '\n1797840082.123456 - host\nhost_cpu_hw 0 @full 5 7 9\n' >"${T}/only_full/full"
+got="$(NC_SHM="${T}/only_full" bash -c '. "$1"; nc_sample_ts; nc_flop_cells fp_ops_retired' _ \
+  "${ROOT}/scripts/lib/node_check_common.sh" | xargs)"
+[ "${got}" = "1797840082.123456 0 9" ] || fail "mirror readers with only full: '${got}'"
+
 # --- mux_timer ---
 : >"${T}/calls"
 run 0 mux_timer_check.sh
@@ -168,6 +217,7 @@ has '0 perf_mux_hrtimer_handler' || fail "mux_timer count line: ${out}"
 grep -q '^stop hpcperfstats' "${T}/calls" || fail "mux_timer did not stop the unit: $(cat "${T}/calls")"
 grep -q '^start hpcperfstats' "${T}/calls" || fail "mux_timer did not start the unit: $(cat "${T}/calls")"
 [ "$(cat "${T}/state")" = active ] || fail "mux_timer left the unit stopped"
+fresh_after mux_timer
 FAKE_MUX_LINES=3 run 1 mux_timer_check.sh
 has 'FAIL.*3 perf_mux_hrtimer_handler' || fail "mux timer expiries not failed: ${out}"
 FAKE_LOC_EXTRA=500 loc_writer &
@@ -205,6 +255,7 @@ check_restored() {
 rm -f "${T}/holder_specs"
 run 0 pmu_contention_check.sh
 check_restored reduced
+fresh_after pmu_contention
 grep -q 'pmu_contention_window 2' "${T}"/conf.at.* || fail "short window not in force during the step"
 grep -q 'pmu_contention_hold 60' "${T}"/conf.at.* || fail "short hold not in force during the step"
 [ "$(head -n 1 "${T}/holder_specs")" = '{branch-instructions,branch-instructions}:D' ] ||

@@ -17,7 +17,9 @@
 # Both visits record the node's unit state and site conf before the verify installs the debug RPM
 # (pre_visit_record, measurement/lib/pre_visit.sh); the node gets them back after its last step:
 # the verify-only node runner after the release install, the full visit's campaign_post_node.sh
-# after the post-run.
+# after the post-run. So the verify runs with PACKAGED_CONF=1, which puts the debug RPM's own conf
+# (debug cadence, packaged cpu_counter_mode) in place of the node's before the install, where
+# %config(noreplace) would keep the node's; a kept debug RPM runs on it until the rerun.
 #
 # Runs scripts/campaign_verify_node.sh for the cluster (horizon -> gb200) with CPU_COUNTER_MODE
 # set to the arch's other mode for the second verify pass (full on x86_64, reduced on aarch64).
@@ -180,7 +182,7 @@ main() {
   . "${mon}/measurement/lib/pre_visit.sh"
   pre_visit_record "${HOME}/hps_campaign" "${HPCS_ETC_CONF:-/etc/hpcperfstats/hpcperfstats.conf}"
   HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - slack)) HPCS_NEXT_STEP="${step}" \
-    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" \
+    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" PACKAGED_CONF=1 \
     "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- </dev/null \
     >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"

@@ -37,7 +37,7 @@ STUBS = {
             'sed -i \'2i echo "pinned $*" >>"$CALLS"\' "$JOINT_SCRIPT";; esac'),
 }
 VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-} '
-          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} '
+          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} pkg=${PACKAGED_CONF:-} '
           'pre=$(cat "$HOME/hps_campaign/pre_visit_unit" 2>/dev/null)" >>"$CALLS"; '
           '[ -z "${DEADLINE:-}" ] || echo "STOP: allocation too short for the release install"; '
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
@@ -378,6 +378,16 @@ def test_full_visit_records_the_pre_visit_state_before_the_verify(tree):
     assert " pre=enable restart\n" in calls, calls
     assert (tmp / "hps_campaign" / "pre_visit.conf").read_text() == "server stats.example\n"
     assert "== pre-visit unit enable restart, conf saved" in res.stdout
+
+
+@pytest.mark.parametrize("flags", [(), ("--verify-only",)])
+def test_the_verify_runs_on_the_debug_rpms_own_conf(tree, flags):
+    # The visit restores the pre-visit conf at its end, so the verify may put the debug RPM's
+    # packaged conf in place: a leftover campaign conf (the archived name of reduced,
+    # sample_freq_slow 600) survived the install as %config(noreplace) on c317-016 / c318-005.
+    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert " pkg=1 " in calls, calls
 
 
 def test_kept_debug_rpm_in_the_full_visit_prints_no_visit_verdict(tree):

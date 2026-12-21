@@ -30,7 +30,8 @@ STOPPED=0
 finish() {
   if test "${STOPPED}" = 1; then
     timeout 120 systemctl start "${NC_UNIT}"
-    nc_wait_payload 900 || echo "mux_timer: WARN: no full payload within 900 s after the start"
+    nc_wait_payload 900 "$(nc_mark)" ||
+      echo "mux_timer: WARN: no full payload within 900 s after the start"
   fi
   rm -rf "${WORK}"
 }
@@ -112,5 +113,5 @@ test "${rc}" = 1 && status=FAIL
 test "${rc}" = 2 && status=NOT_RUN
 expiries="${n} perf_mux_hrtimer_handler expiries${opened:+ (expected: ${opened})},"
 echo "mux_timer: ${status}: ${expiries}" \
-  "LOC +$(awk -v on="${on:-0}" -v off="${off:-0}" 'BEGIN { printf "%.1f", on - off }') /s per CPU"
+  "LOC $(awk -v on="${on:-0}" -v off="${off:-0}" 'BEGIN { printf "%+.1f", on - off }') /s per CPU"
 exit "${rc}"

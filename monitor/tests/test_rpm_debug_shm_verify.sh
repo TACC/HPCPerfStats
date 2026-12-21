@@ -202,6 +202,43 @@ run_fn install_main_daemon_rpm "${fake}/top" >/dev/null
 grep -q -- '--replacepkgs --replacefiles' "${fake}/rpm.args" \
   || { echo "install must pass --replacefiles: $(cat "${fake}/rpm.args")" >&2; exit 1; }
 
+# PACKAGED_CONF=1 (campaign visits, which restore the node's conf at the end): the debug RPM's
+# own conf goes over the installed one before rpm -Uvh, so %post starts the daemon on the debug
+# cadence and packaged cpu_counter_mode. %config(noreplace) kept a leftover campaign conf (the
+# archived name of reduced, sample_freq_slow 600) and wrote .rpmnew (c317-016 / c318-005).
+printf 'cpu_counter_mode full\nsample_freq_slow 600\n' > "${fake}/etc.conf"
+printf '#!/bin/sh\ncp "%s/etc.conf" "%s/conf.at.install"\necho "rpm $*" > "%s/rpm.args"\n' \
+  "${fake}" "${fake}" "${fake}" > "${fake}/bin/rpm"
+printf '#!/bin/sh\necho "rpm2cpio $*" > "%s/rpm2cpio.args"; echo CPIO\n' "${fake}" \
+  > "${fake}/bin/rpm2cpio"
+printf '#!/bin/sh\ncat >/dev/null\necho "cpio $*" > "%s/cpio.args"\nprintf "%s"\n' "${fake}" \
+  'sample_freq 30\nsample_freq_slow 60\ncpu_counter_mode auto\n' > "${fake}/bin/cpio"
+chmod +x "${fake}/bin/rpm" "${fake}/bin/rpm2cpio" "${fake}/bin/cpio"
+(PACKAGED_CONF=1 HPCPERFSTATS_CONF="${fake}/etc.conf" run_fn install_main_daemon_rpm \
+  "${fake}/top" >"${fake}/pkgconf.log" 2>&1) \
+  || { echo "packaged conf install failed: $(cat "${fake}/pkgconf.log")" >&2; exit 1; }
+grep -q '^cpu_counter_mode auto$' "${fake}/conf.at.install" \
+  || { echo "rpm -Uvh must see the packaged conf: $(cat "${fake}/conf.at.install")" >&2; exit 1; }
+grep -q -- '--to-stdout ./etc/hpcperfstats/hpcperfstats.conf' "${fake}/cpio.args" \
+  || { echo "packaged conf must come from the RPM payload: $(cat "${fake}/cpio.args")" >&2; exit 1; }
+test "$(stat -c %a "${fake}/etc.conf")" = 600 \
+  || { echo "packaged conf must be mode 600 (broker secrets)" >&2; exit 1; }
+grep -q 'packaged conf' "${fake}/pkgconf.log" \
+  || { echo "packaged conf install must say so: $(cat "${fake}/pkgconf.log")" >&2; exit 1; }
+printf 'cpu_counter_mode full\n' > "${fake}/etc.conf"
+(HPCPERFSTATS_CONF="${fake}/etc.conf" run_fn install_main_daemon_rpm "${fake}/top" >/dev/null)
+grep -q '^cpu_counter_mode full$' "${fake}/etc.conf" \
+  || { echo "without PACKAGED_CONF the node conf must stay" >&2; exit 1; }
+printf '#!/bin/sh\ncat >/dev/null\nexit 2\n' > "${fake}/bin/cpio"
+if (PACKAGED_CONF=1 HPCPERFSTATS_CONF="${fake}/etc.conf" run_fn install_main_daemon_rpm \
+  "${fake}/top" >"${fake}/pkgconf.log" 2>&1); then
+  echo "an unreadable packaged conf must fail the install step" >&2; exit 1
+fi
+grep -q '^cpu_counter_mode full$' "${fake}/etc.conf" \
+  || { echo "a failed extraction must leave the node conf alone" >&2; exit 1; }
+rm -f "${fake}/bin/rpm2cpio" "${fake}/bin/cpio"
+printf '#!/bin/sh\necho "rpm $*" > "%s/rpm.args"\n' "${fake}" > "${fake}/bin/rpm"
+
 # RPM_BUILD=1: stale daemon RPMs are removed before rpmbuild, so a failed build installs none.
 printf 'Name: x\n' > "${fake}/top/SPECS/hpcperfstats.spec"
 printf '#!/bin/sh\nexit 1\n' > "${fake}/bin/rpmbuild"
@@ -238,6 +275,24 @@ grep -q "no metric rows in ${fake}/shm/fast after 2s" "${fake}/wait.log" \
 printf '\n1795000000.0 - h1\nhost_cpu - @fast 1 2\n' > "${fake}/shm/fast"
 run_fn wait_payloads "${fake}/shm" 2 1 >/dev/null \
   || { echo "wait_payloads must pass once fast and full have metric rows" >&2; exit 1; }
+# A restart (Type=simple) returns before the new daemon unlinks the old mirrors, so with the
+# mark taken right after it (both headers 1795000000.0) the previous daemon's samples do not
+# count: fault_inject capture ENOENT on full and canary "no fast or schema" on the v315 nodes
+# came from waits that passed on them.
+mark="1795000000.0 1795000000.0"
+if WAIT_FULL_POLL_SECONDS=1 run_fn wait_payloads "${fake}/shm" 2 1 "${mark}" \
+  >"${fake}/wait.log" 2>&1; then
+  echo "wait_payloads must not take the previous daemon's mirrors after a restart" >&2; exit 1
+fi
+grep -q "no new metric rows in ${fake}/shm/full after 2s" "${fake}/wait.log" \
+  || { echo "stale-mirror timeout must name full: $(cat "${fake}/wait.log")" >&2; exit 1; }
+printf '\n1795000030.123456 - h1\nhost_cpu - @full 1 2 3\n' > "${fake}/shm/full"
+if WAIT_FULL_POLL_SECONDS=1 run_fn wait_payloads "${fake}/shm" 2 1 "${mark}" >/dev/null 2>&1; then
+  echo "wait_payloads must also want the restarted daemon's fast (slow tier on)" >&2; exit 1
+fi
+printf '\n1795000060.5 - h1\nhost_cpu - @fast 1 2\n' > "${fake}/shm/fast"
+run_fn wait_payloads "${fake}/shm" 2 1 "${mark}" >/dev/null \
+  || { echo "wait_payloads must pass on the restarted daemon's samples" >&2; exit 1; }
 
 # run_canary_checks under the script's set -euo pipefail: on a non-x86 class (Grace) the x86
 # test must not abort the run (c122-018 2026-11-21: every canary after counter accuracy came out
@@ -291,9 +346,15 @@ grep -q 'Running fp_slices' "${fake}/fp_full.log" \
 rm -f "${fake}/bin/timeout"
 
 # After the perf_raw_flops stop/start the later canaries read fast (canary_counter_check.sh dies
-# without it): the restart wait must cover fast with the slow tier on, and only then.
+# without it): the restart wait must cover fast with the slow tier on, and only then. The fake
+# start is a restarted daemon that writes its first full a moment later.
 printf '#!/bin/sh\necho amd\n' > "${fake}/arch_py"
-printf '#!/bin/sh\necho "systemctl $*" >> "%s/systemctl.log"\n' "${fake}" > "${fake}/bin/systemctl"
+cat > "${fake}/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "${fake}/systemctl.log"
+[ "\$1" = start ] || exit 0
+(sleep 0.5; printf '\n%s - h1\nhost_cpu - @full 1 2 3\n' "\$(date +%s.%N)" > "${fake}/shm/full") &
+EOF
 printf '#!/bin/sh\necho "fake check ok"\n' > "${fake}/bin/timeout"
 chmod +x "${fake}/arch_py" "${fake}/bin/systemctl" "${fake}/bin/timeout"
 rm -f "${fake}/shm/fast"
@@ -315,7 +376,7 @@ for slow in 1 0; do
     cat "${fake}/perf_raw_0.log" >&2; exit 1
   fi
 done
-grep -q "no metric rows in ${fake}/shm/fast" "${fake}/perf_raw_1.log" \
+grep -q "no new metric rows in ${fake}/shm/fast" "${fake}/perf_raw_1.log" \
   || { echo "post-perf_raw wait must report the missing fast" >&2; exit 1; }
 rm -f "${fake}/bin/systemctl" "${fake}/bin/timeout"
 
@@ -393,5 +454,22 @@ for row in "rotation_plan	NOT_RUN	-	no \$cpu_counter_mode banner" "opa_pma	NOT_R
   grep -q "^${row}" "${fake}/node.tsv" \
     || { echo "node checks: no '${row}' row: $(cat "${fake}/node.tsv")" >&2; exit 1; }
 done
+
+# Milan / Rome have amd_df and no amd_umc_<N>: dram_oracle runs there (v315 c313-031 / c317-016
+# recorded NOT_RUN "needs an AMD DRAM PMU" beside their amd_x86_uncore_df_milan rows).
+mkdir -p "${fake}/milanpmu/amd_df"
+: > "${fake}/milan.tsv"
+printf '#!/bin/sh\necho "dram_oracle: PASS (fake)"\n' > "${fake}/oracle_py"
+chmod +x "${fake}/oracle_py"
+set +e
+# shellcheck disable=SC2016  # the bash -c program takes its values as "$@"
+(PMU_CONTENTION_CHECK=0 NC_PMU_DEVICES="${fake}/milanpmu" WAIT_FULL_SECONDS=0 \
+  run_fn bash -c '. "$1"; run_late_node_checks "$2" "$3" "$4" 0' _ "${verify}" "${fake}/oracle_py" \
+  "${fake}/milan.tsv" "${fake}/shm" >"${fake}/milan.log" 2>&1)
+rc=$?
+set -e
+test "${rc}" = 0 || { echo "late node checks aborted (rc ${rc}): $(cat "${fake}/milan.log")" >&2; exit 1; }
+grep -q "^dram_oracle	PASS" "${fake}/milan.tsv" \
+  || { echo "amd_df alone must run dram_oracle: $(cat "${fake}/milan.tsv")" >&2; exit 1; }
 
 echo "test_rpm_debug_shm_verify passed"

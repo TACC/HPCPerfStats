@@ -96,6 +96,12 @@ RAPL_TYPES = ("intel_x86_rapl", "amd_x86_rapl")
 ROTATION_ERROR = 0.05
 ROTATED_OUT = 14
 MIRRORS = ("fast", "full")
+# Least share of their enabled time the daemon's core counters must run for instr_retired to be
+# compared with perf -a. The window's own perf group can at most halve it (the two take turns on
+# the counters); GB200 under nvidia-powerd ran 7%, and the collects where they never ran add
+# nothing (NOT_SCHEDULED).
+MIN_RUNNING_SHARE = 0.40
+
 # host_cpu_hw keys the GEMM windows judge (FLOPs, Intel lanes, instructions).
 INSTR_KEYS = ("instr_retired", "instr_retired_any")
 GEMM_KEYS = ("fp_ops_retired", "amd_fp_dp_ops", "arm_fp_dp_spec", "arm_fp_sp_spec",
@@ -366,8 +372,8 @@ def load_seconds(shm_dir, kind, seconds, wait_max, error=ROTATION_ERROR):
     """``<load seconds> <interval> <G>`` for a window of ``kind``: ``seconds`` when nothing it
     judges rotates, else at least rotation_seconds for the largest G at the measured sample
     interval (``-`` when the interval could not be measured: the load keeps ``seconds`` and
-    evaluate reports the rotated keys NOT_RUN)."""
-    snap = read_snapshot(shm_dir)
+    evaluate reports the rotated keys NOT_RUN). Mirrors a restart removed are awaited (wait_max)."""
+    snap = read_snapshot(shm_dir) or wait_new_snapshot(shm_dir, wait_max)
     groups = window_groups(snap, kind) if snap is not None else 1
     if groups <= 1:
         return "%d - 1" % seconds
@@ -600,7 +606,23 @@ def _perf_count(text):
     return None, "perf printed no instructions line"
 
 
-def check_instructions(a, b, perf):
+def perf_event_holders(proc_root="/proc", skip_comms=("hpcperfstatsd",)):
+    """``comm(pid)`` of each process other than the daemon that holds perf_event fds."""
+    out = []
+    for pid in sorted((p for p in os.listdir(proc_root) if p.isdigit()), key=int):
+        fd_dir = os.path.join(proc_root, pid, "fd")
+        try:
+            held = any(os.readlink(os.path.join(fd_dir, fd)) == "anon_inode:[perf_event]"
+                       for fd in os.listdir(fd_dir))
+        except OSError:
+            continue
+        comm = (_read(os.path.join(proc_root, pid, "comm")) or "?").strip()
+        if held and comm not in skip_comms:
+            out.append("%s(%s)" % (comm, pid))
+    return out
+
+
+def check_instructions(a, b, perf, holders=None):
     name = "instructions"
     if not perf:
         return result(name, "NOT_RUN", reason="perf was not run for this window")
@@ -609,11 +631,23 @@ def check_instructions(a, b, perf):
     count, problem = _perf_count(perf.get("output", ""))
     if problem or not count:
         return result(name, "NOT_RUN", reason=problem or "perf counted 0 instructions")
+    # Another perf_event holder leaves the daemon's counters part of their enabled time (D6 keys).
+    run, _ = sum_delta(a, b, "host_cpu_hw", "pmu_running_time")
+    enabled, _ = sum_delta(a, b, "host_cpu_hw", "pmu_enabled_time")
+    share = "; daemon counters ran %.1f%% of their enabled time" % (100.0 * run / enabled) \
+        if run is not None and enabled else ""
+    if share and run < MIN_RUNNING_SHARE * enabled:
+        return result(name, "NOT_RUN", reason=(
+            "%s, under %d%%: another perf_event holder takes the core counters (%s), and the "
+            "collects where they never ran count nothing, so the daemon does not compare with "
+            "perf -a" % (share[2:], 100 * MIN_RUNNING_SHARE,
+                         ", ".join(holders) if holders else "no other holder found at the "
+                         "window start")))
     for key in INSTR_KEYS:
         mine, problem = sum_delta(a, b, "host_cpu_hw", key)
         if not problem:
             return _ratio_result(name, "instructions", mine, count,
-                                 "daemon %s %.4g / perf -a %.4g" % (key, mine, count))
+                                 "daemon %s %.4g / perf -a %.4g%s" % (key, mine, count, share))
     return result(name, "NOT_RUN", reason=problem)
 
 
@@ -689,7 +723,7 @@ def evaluate_window(w, kind, arch_class):
     if kind.startswith("memory-"):
         out = check_memory(a, b, kind.split("-")[1], oracle)
     elif kind == "gemm-instr":
-        out = [check_instructions(a, b, w.get("perf"))]
+        out = [check_instructions(a, b, w.get("perf"), w.get("holders"))]
     else:
         out = [check_flops(a, b, kind.split("-")[1], oracle, arch_class)]
         if kind == "gemm-dp":
@@ -753,6 +787,7 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
                      error_status="FAIL")
             return 3
         w["a"] = settle(w["a"], shm, wait_max, powercap, keep_last=True)
+        w["holders"] = perf_event_holders()  # before this window's own perf holds a counter
         perf_proc = None
         if perf:
             exe = shutil.which(perf)

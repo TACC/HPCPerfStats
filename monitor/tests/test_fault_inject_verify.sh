@@ -7,7 +7,9 @@
 # (older daemon), PASS for a fired nvml_fetch whose GPU row reads values from the fallback path
 # (and a dcgm_fetch that then fires there), NOT_RUN when no planned point fired, FAIL when a key
 # outside the injected point changes code, NOTE for a never-fired site of a CI-covered file, FAIL
-# for one outside CI coverage, and the FAULT_INJECT=0 / release SKIP lines.
+# for one outside CI coverage, and the FAULT_INJECT=0 / release SKIP lines. The fake daemon
+# unlinks the old mirrors 1.5 s after the restart returned, and the script must return only on
+# the restored daemon's own full.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,6 +47,8 @@ printf '%s\n' '$hpcperfstats 3.1' '$hostname h1' '$sentinels 3' \
 # fault_fired file (older daemon); unreached = loadavg never fires either.
 cat >"${WORK}/writer.sh" <<'W'
 conf="$1"; shm="$2"; mode="$3"; i=0; fired=0; nfired=0; dfired=0
+# The daemon's startup unlink comes after systemctl returned (Type=simple).
+sleep 1.5
 rm -f "$shm/fast" "$shm/full" "$shm/fault_fired"
 spec="$(sed -n 's/^debug_fault_inject //p' "$conf")"
 while test "$i" -lt 200; do
@@ -98,8 +102,14 @@ done
 W
 restart_cmd() {
   # shellcheck disable=SC2016 # $(cat ...) and $! expand when the restart command runs
-  printf 'test -f %s/pid && kill $(cat %s/pid) 2>/dev/null; sh %s/writer.sh %s %s %s >/dev/null 2>&1 & echo $! >%s/pid' \
-    "${WORK}" "${WORK}" "${WORK}" "${WORK}/conf" "${SHM}" "$1" "${WORK}"
+  printf 'test -f %s/pid && kill $(cat %s/pid) 2>/dev/null; date +%%s.%%N >%s/started; sh %s/writer.sh %s %s %s >/dev/null 2>&1 & echo $! >%s/pid' \
+    "${WORK}" "${WORK}" "${WORK}" "${WORK}" "${WORK}/conf" "${SHM}" "$1" "${WORK}"
+}
+# restored_full WHAT: the full mirror on return is the restored daemon's (header after its start).
+restored_full() {
+  f="$(awk 'NF { print $1; exit }' "${SHM}/full" 2>/dev/null)"
+  awk -v f="${f:-0}" -v s="$(cat "${WORK}/started")" 'BEGIN { exit !(f > s) }' \
+    || { echo "FAIL: $1 returned before the restored daemon's full (${f:-missing})" >&2; exit 1; }
 }
 run_verify() {
   printf 'sample_freq 1\nsample_freq_slow 2\n' >"${WORK}/conf"
@@ -112,6 +122,7 @@ run_verify() {
 }
 
 run_verify clean >"${WORK}/clean.txt" 2>&1 || { cat "${WORK}/clean.txt" >&2; exit 1; }
+restored_full "clean run"
 grep -q '^fault injection: debug_fault_inject open:/proc/loadavg@1+1,nvml_fetch@1+1,dcgm_fetch@6+1$' "${WORK}/clean.txt"
 grep -q '^PASS fault_inject open:/proc/loadavg@1+1' "${WORK}/clean.txt"
 grep -q '^NOTE fault_inject nvml_fetch@1+1: fault point not reached on this node (0 fires; e.g. DCGM serves the GPUs' "${WORK}/clean.txt"
@@ -157,6 +168,7 @@ if run_verify leak >"${WORK}/leak.txt" 2>&1; then
 fi
 grep -q 'host_ps/- ctxt changed to BACKEND_ERROR outside the injected points' "${WORK}/leak.txt"
 ! grep -q debug_fault_inject "${WORK}/conf" || { echo "FAIL: conf not restored after FAIL" >&2; exit 1; }
+restored_full "failed run"
 
 # A never-fired site in a file no CI fault target forces still FAILs.
 if run_verify uncovered >"${WORK}/uncovered.txt" 2>&1; then

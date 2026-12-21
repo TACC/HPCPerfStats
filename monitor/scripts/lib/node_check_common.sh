@@ -61,10 +61,43 @@ nc_conf_value() {
   printf '%s\n' "${v:-$3}"
 }
 
-# nc_sample_ts: header timestamp of the newer of the fast / full mirrors (empty when unreadable).
+# nc_mirrors: the fast / full mirrors that exist, one per line. A start unlinks both and its first
+# collect writes full alone; gawk stops at a missing input file.
+nc_mirrors() {
+  local f
+  for f in "${NC_SHM}/fast" "${NC_SHM}/full"; do test ! -e "${f}" || printf '%s\n' "${f}"; done
+}
+
+# nc_sample_ts: header timestamp of the newer of the fast / full mirrors as written ("%f", so a
+# new sample always changes it; empty when unreadable).
 nc_sample_ts() {
-  awk 'FNR == 1 { h = 0 } !h && NF { if ($1 + 0 > t) t = $1 + 0; h = 1 } END { if (t) print t }' \
-    "${NC_SHM}/fast" "${NC_SHM}/full" 2>/dev/null
+  local -a m
+  mapfile -t m < <(nc_mirrors)
+  test "${#m[@]}" -gt 0 || return 0
+  awk 'FNR == 1 { h = 0 }
+       !h && NF { if ($1 + 0 > t) { t = $1 + 0; s = $1 } h = 1 } END { print s }' "${m[@]}" \
+    2>/dev/null
+}
+
+# nc_mirror_ts NAME: header timestamp of the NAME mirror, 0 when it is missing.
+nc_mirror_ts() {
+  awk 'NF { print $1; exit }' "${NC_SHM}/$1" 2>/dev/null | grep . || echo 0
+}
+
+# nc_mark: "<full ts> <fast ts>" right after systemctl start / restart returned. The previous
+# daemon has exited by then, but its mirrors stay until the new daemon's startup unlinks them
+# (Type=simple: after systemctl returned), so a later header is the new daemon's.
+nc_mark() { printf '%s %s\n' "$(nc_mirror_ts full)" "$(nc_mirror_ts fast)"; }
+
+# nc_mirror_fresh NAME [MARK]: status 0 when the NAME mirror (full | fast) has metric rows and,
+# with MARK (nc_mark), a header later than MARK's for NAME.
+nc_mirror_fresh() {
+  local full fast
+  grep -qE '^[a-z][a-z0-9_]* ' "${NC_SHM}/$1" 2>/dev/null || return 1
+  test -n "${2:-}" || return 0
+  read -r full fast <<<"$2"
+  test "$1" = full || full="${fast}"
+  awk -v t="$(nc_mirror_ts "$1")" -v m="${full}" 'BEGIN { exit !(t + 0 > m + 0) }'
 }
 
 # nc_wait_collects N BOUND: waits for N new samples, at most BOUND seconds; status 1 on timeout.
@@ -82,11 +115,11 @@ nc_wait_collects() {
   done
 }
 
-# nc_wait_payload BOUND: waits up to BOUND seconds for metric rows in the full mirror (a restart
-# unlinks it until the first full tick); status 1 on timeout.
+# nc_wait_payload BOUND MARK: waits up to BOUND seconds for the restarted daemon's full mirror
+# (nc_mirror_fresh against MARK; the first tick after a start writes full); status 1 on timeout.
 nc_wait_payload() {
   local deadline=$(($(date +%s) + $1))
-  until grep -qE '^[a-z][a-z0-9_]* ' "${NC_SHM}/full" 2>/dev/null; do
+  until nc_mirror_fresh full "$2"; do
     test "$(date +%s)" -lt "${deadline}" || return 1
     sleep 1
   done
@@ -101,8 +134,11 @@ nc_banner_mode() {
 # (fast rows skip the R=S keys of the schema).
 nc_flop_cells() {
   local m
-  m="$(awk 'FNR == 1 { h = 0 } !h && NF { print $1, FILENAME; h = 1 }' "${NC_SHM}/fast" \
-    "${NC_SHM}/full" 2>/dev/null | sort -g | tail -n 1 | cut -d' ' -f2)"
+  local -a f
+  mapfile -t f < <(nc_mirrors)
+  test "${#f[@]}" -gt 0 || return 0
+  m="$(awk 'FNR == 1 { h = 0 } !h && NF { print $1, FILENAME; h = 1 }' "${f[@]}" 2>/dev/null |
+    sort -g | tail -n 1 | cut -d' ' -f2)"
   test -n "${m}" || return 0
   awk -v key="$1" '
     FNR == NR { if ($1 == "!host_cpu_hw") for (i = 2; i <= NF; i++) {

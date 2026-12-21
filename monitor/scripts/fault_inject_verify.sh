@@ -4,7 +4,8 @@
 # Restarts the daemon with `debug_fault_inject <spec>` appended to its conf (every injectable
 # point this node has, for FAULT_INJECT_TICKS collect cycles after one clean cycle; the IB
 # opendir fault last, see fault_inject_check.py), captures the `fast` and `full` samples of the
-# collect cycles the plan needs plus fault_fired, restores the conf and restarts again, then runs
+# collect cycles the plan needs plus fault_fired, restores the conf, restarts again and waits for
+# the restored daemon's own full sample (FAULT_INJECT_WAIT_SECONDS, default 900), then runs
 # scripts/fault_inject_check.py: codes on exactly the planned keys, values back after release,
 # bridge validity, and every registered failure site fired (NOTE for sites whose collector is not
 # active on this node, and for a planned point the daemon never reached). Its last line is
@@ -14,11 +15,15 @@
 # FAULT_INJECT_CONF (default HPCPERFSTATS_CONF or /etc/hpcperfstats/hpcperfstats.conf),
 # FAULT_INJECT_TICKS (default 3), FAULT_INJECT_SAMPLE_FREQ (default 30),
 # FAULT_INJECT_RESTART_CMD (default `systemctl restart hpcperfstats.service`),
-# FAULT_INJECT_REPORT (full report path), FAULT_INJECT_SYS_ROOT (default /sys).
+# FAULT_INJECT_REPORT (full report path), FAULT_INJECT_SYS_ROOT (default /sys),
+# FAULT_INJECT_WAIT_SECONDS (default 900).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CHECK="${SCRIPT_DIR}/fault_inject_check.py"
+NC_SHM="${SHM_DIR:-}"
+# shellcheck source=lib/node_check_common.sh
+. "${SCRIPT_DIR}/lib/node_check_common.sh"
 
 case "${FAULT_INJECT:-1}" in
 0 | false | FALSE | no | NO | off | OFF)
@@ -39,7 +44,17 @@ freq="${FAULT_INJECT_SAMPLE_FREQ:-30}"
 restart="${FAULT_INJECT_RESTART_CMD:-systemctl restart hpcperfstats.service}"
 work="$(mktemp -d)"
 backup="${work}/conf.orig"
-trap 'if test -f "${backup}"; then cp -p "${backup}" "${conf}"; sh -c "${restart}" || true; fi; rm -rf "${work}"' EXIT
+# restore_conf: puts the node's conf back, restarts the daemon on it and returns once that daemon
+# wrote its own full mirror; the restart returns before it unlinks the faulted daemon's mirrors.
+restore_conf() {
+  cp -p "${backup}" "${conf}"
+  rm -f "${backup}"
+  local bound="${FAULT_INJECT_WAIT_SECONDS:-900}"
+  sh -c "${restart}"
+  nc_wait_payload "${bound}" "$(nc_mark)" ||
+    echo "fault_inject: WARN: no full payload within ${bound} s of the restore"
+}
+trap 'if test -f "${backup}"; then restore_conf || true; fi; rm -rf "${work}"' EXIT
 
 spec="$("${PY}" "${CHECK}" plan --capabilities "${CAPS}" --manifest "${MANIFEST}" --ticks "${ticks}" \
   --sys-root "${FAULT_INJECT_SYS_ROOT:-/sys}" --out "${work}/plan.json")"
@@ -55,9 +70,7 @@ printf '\ndebug_fault_inject %s\n' "${spec}" >>"${conf}"
   --plan "${work}/plan.json" --timeout "$((freq * 3 + 30))"
 
 # Restore before judging, so a failed check still leaves the node on its real conf.
-cp -p "${backup}" "${conf}"
-rm -f "${backup}"
-sh -c "${restart}"
+restore_conf
 
 report_args=()
 if test -n "${FAULT_INJECT_REPORT:-}"; then
