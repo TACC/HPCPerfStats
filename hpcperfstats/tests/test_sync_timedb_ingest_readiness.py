@@ -13,7 +13,11 @@ from hpcperfstats.site.lib.machine.models import host_data
 
 
 @pytest.fixture(autouse=True)
-def _clear_readiness_caches():
+def _clear_readiness_caches(monkeypatch):
+  # Most tests here prove the head+tail gate, which applies only while live
+  # ingest is off; live ingest now defaults on. Tests of the live-on gate
+  # set it themselves.
+  monkeypatch.setattr(cfg, "get_listend_db_ingest_enabled", lambda: False)
   readiness.reset_sync_ingest_readiness_caches()
   host_itimes.reset_host_itimes_caches()
   yield

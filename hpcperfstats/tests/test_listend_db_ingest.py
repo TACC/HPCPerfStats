@@ -59,10 +59,11 @@ def test_compute_listend_db_queue_budgets_splits_evenly():
 
 
 def test_listend_db_ingest_enabled_defaults():
-  """Registry and getter fallback are off (opt-in = yes)."""
+  """Registry default is on (turn off with = no); user decision 2026-12-21
+  after hpcperfstats04 showed sync_timedb skipping 720 of 721 files."""
   import hpcperfstats.dbload.lib.conf_parser as cfg
 
-  assert cfg.INI_OPTION_DEFAULTS["listend_db_ingest_enabled"] == "no"
+  assert cfg.INI_OPTION_DEFAULTS["listend_db_ingest_enabled"] == "yes"
 
 
 def test_disabled_pool_does_not_start_threads():

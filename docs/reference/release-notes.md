@@ -245,3 +245,9 @@ After the fixed image is deployed and the files for that window are ingested, dr
 It deletes only rows whose twin with the same host, type, event, dev and value sits exactly `--shift-seconds` later, and marks the jobs that read them for metrics recompute.
 On a PostgreSQL 18 migration site, run it before D1 or after cutover, never between D1 and D3; the next copy pass re-copies the changed chunks.
 Sites that never enabled live ingest need no step.
+
+## 2026-12-21: listend live DB ingest on by default
+
+`listend_db_ingest_enabled` defaults to `yes`: listend writes each sample to `host_data` as it arrives, and sync_timedb then skips files whose seconds are already present (`db_skip=full_scan`) instead of writing them again.
+A site whose baked `hpcperfstats.ini` does not set the key turns live ingest on at its next rebuild; to keep it off, set `listend_db_ingest_enabled = no` in `[PIPELINE]` before rebuilding.
+Live ingest adds `listend_db_ingest_pool_processes` parse threads and shares the sync_timedb write stage, so size Postgres `max_connections` as in [Pipeline configuration](pipeline-configuration.md).

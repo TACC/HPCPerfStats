@@ -221,7 +221,7 @@ Enable `[PIPELINE] sync_ingest_telemetry = yes` in the site INI on the same code
 | ---------------------------------- | ------- | ----------------------------------------------------------------- |
 | `listend_amqp_consumer_count`      | `16`    | Competing AMQP consume threads (floor 1, no upper clamp)          |
 | `listend_amqp_prefetch`            | `32`    | Per-consumer `basic_qos` in drop mode                             |
-| `listend_db_ingest_enabled`        | `no`    | Optional live DB dual-write                                       |
+| `listend_db_ingest_enabled`        | `yes`   | Live DB dual-write (`no` turns it off)                            |
 | `listend_db_ingest_pool_processes` | `32`    | Live DB ingest threads when enabled                               |
 | `listend_db_ingest_batch_samples`  | `100`   | Flush after this many samples                                     |
 | `listend_db_ingest_flush_max_rows` | `2000`  | Flush after this many pending rows                                |

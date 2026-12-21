@@ -8,7 +8,7 @@ The companion pages are the [sync_timedb state machine](sync-timedb-state-machin
 Code:
 
 - `hpcperfstats/listend.py` (consumers, archive pool, idle monitor, census, boot and exit)
-- `hpcperfstats/dbload/lib/listend_db_ingest.py` (live DB ingest pool, off unless `listend_db_ingest_enabled`)
+- `hpcperfstats/dbload/lib/listend_db_ingest.py` (live DB ingest pool, on unless `listend_db_ingest_enabled = no`)
 - `hpcperfstats/dbload/lib/daemon_telemetry.py`, `daemon_last_exit.py` (shared telemetry helpers)
 
 ## Section 1 Message steps

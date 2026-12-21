@@ -128,7 +128,7 @@ Monitor C code has its own agent rule tree, `.claude/rules/monitor/`, and applic
 
 ### Python packages
 
-- `hpcperfstats/listend.py`: RabbitMQ consumer and archive writer, with best-effort Valkey recent-host tracking and optional live DB ingest (`dbload/lib/listend_db_ingest.py`, `[PIPELINE] listend_db_ingest_enabled`, default `no`).
+- `hpcperfstats/listend.py`: RabbitMQ consumer and archive writer, with best-effort Valkey recent-host tracking and live DB ingest (`dbload/lib/listend_db_ingest.py`, `[PIPELINE] listend_db_ingest_enabled`, default `yes`).
 - `hpcperfstats/dbload/`: time-series and accounting loaders (`sync_timedb.py`, `sync_acct.py`, helpers), with the in-process archive-members and job stores under `dbload/lib/`.
 - `hpcperfstats/analysis/`: metrics computation, plotting, roofline and vendor-specific logic; `update_metrics.py` persists plot and detail artifacts after recompute.
 - `hpcperfstats/site/`: the Django project, DRF APIs, OpenAPI schema, and the React/Next frontend under `site/frontend/`.

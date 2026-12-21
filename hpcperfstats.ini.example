@@ -432,8 +432,8 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Require head+tail DB ingest readiness before tar append or raw delete (default yes). When yes, first and last digit-leading timestamp seconds must exist in host_data. When listend live DB ingest is on, archive/delete also requires a sync_timedb file-complete mark.
 # sync_archive_require_db_ingest = yes
 
-# listend async dual-write of samples to Timescale after archive append (default no; opt-in = yes).
-# listend_db_ingest_enabled = no
+# listend async dual-write of samples to Timescale after archive append (default yes; set no to turn off).
+# listend_db_ingest_enabled = yes
 
 # Host-affine thread count for listend live DB ingest (default 32). Size against Postgres max_connections alongside sync_ingest_pool_processes.
 # listend_db_ingest_pool_processes = 32

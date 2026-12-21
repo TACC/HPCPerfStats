@@ -360,7 +360,7 @@ INI_OPTION_DEFAULTS = {
   "sync_ingest_stuck_inflight_recycle_s": "3600",
   "sync_ingest_telemetry": "no",
   "sync_archive_require_db_ingest": "yes",
-  "listend_db_ingest_enabled": "no",
+  "listend_db_ingest_enabled": "yes",
   "listend_db_ingest_backpressure": "drop",
   "listend_db_ingest_pool_processes": "32",
   "listend_db_ingest_queue_max_gb": "8",
@@ -4399,9 +4399,9 @@ def get_sync_archive_require_db_ingest() -> Any:
 
 def get_listend_db_ingest_enabled() -> Any:
   """
-  Whether listend asynchronously dual-writes samples to Timescale (default off).
+  Whether listend asynchronously dual-writes samples to Timescale (default on).
 
-  Opt in with ``listend_db_ingest_enabled = yes``.
+  Turn it off with ``listend_db_ingest_enabled = no``.
 
   Returns:
     Any: Open return polymorphism from ``get_listend_db_ingest_enabled``:
@@ -4414,7 +4414,7 @@ def get_listend_db_ingest_enabled() -> Any:
   _ensure_cfg_loaded()
   return _parse_bool(
     _pipeline_get("listend_db_ingest_enabled"),
-    default=False,
+    default=True,
   )
 
 

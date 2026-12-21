@@ -283,8 +283,8 @@ def test_get_listend_amqp_consumer_count_default_8(temp_ini, monkeypatch):
   assert cfg.get_listend_amqp_consumer_count() == 16
   assert cfg.INI_OPTION_DEFAULTS["listend_amqp_prefetch"] == "32"
   assert cfg.get_listend_amqp_prefetch() == 32
-  assert cfg.INI_OPTION_DEFAULTS["listend_db_ingest_enabled"] == "no"
-  assert cfg.get_listend_db_ingest_enabled() is False
+  assert cfg.INI_OPTION_DEFAULTS["listend_db_ingest_enabled"] == "yes"
+  assert cfg.get_listend_db_ingest_enabled() is True
 
   with open(temp_ini) as f:
     content = f.read()
