@@ -42,7 +42,9 @@ STARTED = 1796025600
 
 _FUNCTIONS = (
   "compose_containers",
+  "inspect_two",
   "container_started_image",
+  "container_created_restarts",
   "pipeline_identity",
   "selinux_bind_opt",
   "harness_run_argv",
@@ -357,11 +359,12 @@ def test_facts_bundle_joins_from_the_cwd_and_fails_on_a_missing_file(
   (tests / "smoke_core").mkdir(parents=True)
   (tests / "listend_smoke").mkdir()
   (tests / "smoke_core" / "collector_base.py").write_text("base = 1\n")
+  (tests / "smoke_core" / "readonly_db.py").write_text("ro = 3\n")
   (tests / "listend_smoke" / "collect_facts.py").write_text("part = 2\n")
   script = f'cd "{tmp_path / "co"}"\nfacts_bundle "$PART"'
   result = _bash(tmp_path, script, PART="listend")
   assert result.returncode == 0, result.stderr
-  assert result.stdout == "base = 1\npart = 2\n"
+  assert result.stdout == "base = 1\nro = 3\npart = 2\n"
   result = _bash(tmp_path, script, PART="sync")
   assert result.returncode != 0
   assert "tests/sync_smoke/collect_facts.py" in result.stderr

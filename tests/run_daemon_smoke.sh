@@ -189,13 +189,10 @@ capture_rabbitmq_queues() {
 # a running rabbitmq container or a readable inspect, else the podman logs
 # status, timeouts (124, 137) included.
 capture_rabbitmq_boot() {
-  local rc=0 inspect="" created="" restarts="" lines="" failed="" await=""
-  if [[ -n "$RABBITMQ" ]]; then
-    inspect="$(podman inspect -f '{{.Created.Unix}} {{.RestartCount}}' \
-      "$RABBITMQ" 2>/dev/null)" || true
-    read -r created restarts <<<"$inspect" || true
-  fi
-  if [[ "$created" =~ ^[0-9]{9,11}$ && "$restarts" =~ ^[0-9]+$ ]]; then
+  local rc=0 lines="" failed="" await=""
+  CREATED=""
+  RESTARTS=""
+  if [[ -n "$RABBITMQ" ]] && container_created_restarts "$RABBITMQ"; then
     lines="$(timeout -k 10 "$RABBITMQ_TIMEOUT_SEC" \
       podman logs "$RABBITMQ" 2>&1 |
       { grep -F -e "$BOOT_FAILED_TOKEN" -e "$SEGMENT_WRITER_AWAIT_TOKEN" ||
@@ -205,7 +202,7 @@ capture_rabbitmq_boot() {
   else
     rc=1
   fi
-  printf 'created=%s\nrestart_count=%s\n' "$created" "$restarts" \
+  printf 'created=%s\nrestart_count=%s\n' "$CREATED" "$RESTARTS" \
     >"$1/rabbitmq_boot.txt"
   printf 'boot_failed=%s\nsegment_writer_await=%s\n' "$failed" "$await" \
     >>"$1/rabbitmq_boot.txt"

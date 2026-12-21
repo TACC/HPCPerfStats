@@ -71,11 +71,20 @@ with open(os.path.join(S, "podman_calls"), "a") as fh:
   fh.write(json.dumps(args) + "\n")
 cmd = args[0]
 if cmd == "ps":
+  # podman ANDs label filters and prints only {{.Names}}: rows are
+  # "<name> <service>", filtered by the com.docker.compose.service label.
   ps = os.path.join(S, "ps")
-  if os.path.exists(ps):
-    sys.stdout.write(open(ps).read())
-  else:
-    print("p_web_1 web\np_pipeline_1 pipeline\np_db_1 db\np_rabbitmq_1 rabbitmq")
+  rows = (
+    open(ps).read()
+    if os.path.exists(ps)
+    else "p_web_1 web\np_pipeline_1 pipeline\np_db_1 db\np_rabbitmq_1 rabbitmq"
+  )
+  svc = [a.split("=", 2)[2] for a in args
+         if a.startswith("label=com.docker.compose.service=")]
+  for row in rows.splitlines():
+    name, _, service = row.partition(" ")
+    if not svc or service == svc[0]:
+      print(name)
 elif cmd == "inspect" and args[-1] == "p_rabbitmq_1":
   created = int(os.environ["STUB_STARTED"]) - 30
   restarts = os.environ.get("STUB_RMQ_RESTARTS", "0")
@@ -1067,7 +1076,7 @@ def test_tier_captures_the_pipeline_log_once_for_every_part(rig: Rig) -> None:
   stdins = [json.loads(line) for line in rig.lines("exec_stdins")]
   assert stdins == [
     "# base\n# stub\n",
-    "# base\n# listend facts\n",
+    "# base\n# readonly\n# listend facts\n",
     "# base\n# readonly\n# metrics facts\n",
   ]
   assert len(rig.lines("compose_calls")) == 1

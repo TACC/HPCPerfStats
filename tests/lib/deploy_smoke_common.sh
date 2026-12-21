@@ -34,18 +34,35 @@ compose_containers() {
   done
 }
 
+# Two space-separated fields of container $1 by inspect format $2 ->
+# INSPECT_A, INSPECT_B (empty when inspect fails). The only podman inspect
+# of the wrappers.
+inspect_two() {
+  local inspect
+  inspect="$(podman inspect -f "$2" "$1" 2>/dev/null)" || true
+  INSPECT_A=""
+  INSPECT_B=""
+  read -r INSPECT_A INSPECT_B <<<"$inspect" || true
+}
+
 # StartedAt (unix) and image ID of container $1 -> STARTED, IMAGE.
 # Returns 1 when StartedAt is unreadable (inspect failed included), 2 when
 # the image ID is.
 container_started_image() {
-  local inspect
-  inspect="$(podman inspect -f '{{.State.StartedAt.Unix}} {{.Image}}' \
-    "$1" 2>/dev/null)" || true
-  STARTED=""
-  IMAGE=""
-  read -r STARTED IMAGE <<<"$inspect" || true
+  inspect_two "$1" '{{.State.StartedAt.Unix}} {{.Image}}'
+  STARTED="$INSPECT_A"
+  IMAGE="$INSPECT_B"
   [[ "$STARTED" =~ ^[0-9]{9,11}$ ]] || return 1
   [[ "$IMAGE" =~ ^[0-9a-f]{64}$ ]] || return 2
+}
+
+# Created time (unix) and RestartCount of container $1 -> CREATED, RESTARTS.
+# Returns 1 when either is unreadable (inspect failed included).
+container_created_restarts() {
+  inspect_two "$1" '{{.Created.Unix}} {{.RestartCount}}'
+  CREATED="$INSPECT_A"
+  RESTARTS="$INSPECT_B"
+  [[ "$CREATED" =~ ^[0-9]{9,11}$ && "$RESTARTS" =~ ^[0-9]+$ ]]
 }
 
 # Running pipeline of compose project $1 -> PIPELINE, WEB, STARTED, IMAGE

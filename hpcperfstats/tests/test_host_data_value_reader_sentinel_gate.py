@@ -72,6 +72,12 @@ READERS: dict[str, tuple[str, str]] = {
     LEGACY,
     "legacy per-core rows; ingest collapses devices at parse time now",
   ),
+  "site/lib/machine/management/commands/purge_tz_shifted_live_rows.py": (
+    NO_VALUE,
+    "deletes a row only when its twin 21600 s later has the same key and "
+    "the same value (a sentinel code matches only the same code); never "
+    "reads value as a measurement",
+  ),
 }
 
 
