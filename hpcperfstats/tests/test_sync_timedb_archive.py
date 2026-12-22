@@ -9071,7 +9071,7 @@ def test_space_admit_denies_reseal_below_reserve(tmp_path, monkeypatch):
       keep_uncompressed_tar=True,
       log_fn=lambda m, **k: logs.append(m),
     )
-    is None
+    == helpers.SEAL_SPACE_DENIED
   )
   assert not os.path.exists(zst_p) and not os.path.exists(zst_p + ".tmp")
   assert any("archive_space_admit deny op=seal" in m for m in logs)
@@ -9087,6 +9087,65 @@ def test_space_admit_denies_reseal_below_reserve(tmp_path, monkeypatch):
     )
     is not None
   )
+
+
+def _seal_need_seen(monkeypatch, helpers, tar_p, zst_p):
+  """Run one denied seal and return the ``bytes_needed`` it asked to admit."""
+  need = []
+  monkeypatch.setattr(
+    helpers,
+    "archive_space_admit",
+    lambda _p, n, **_k: need.append(n) and False,
+  )
+  result = helpers.atomic_seal_tar_to_zst(
+    tar_p,
+    zst_p,
+    num_threads=1,
+    compress_level=3,
+    keep_uncompressed_tar=True,
+    log_fn=None,
+  )
+  assert result == helpers.SEAL_SPACE_DENIED
+  return need[0]
+
+
+def test_first_seal_admission_estimate_is_tar_over_output_fraction(
+  tmp_path, monkeypatch
+):
+  """No ``.tar.zst`` yet: the seal still asks for tar // SEAL_OUTPUT_FRACTION."""
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_p, zst_p, _raw = _a14_day(tmp_path)
+  assert _seal_need_seen(monkeypatch, helpers, tar_p, zst_p) == (
+    os.path.getsize(tar_p) // helpers.SEAL_OUTPUT_FRACTION
+  )
+
+
+def test_reseal_admission_estimate_scales_the_existing_zst(
+  tmp_path, monkeypatch
+):
+  """hpcperfstats02 2026-12-22: a reseal asked for tar / 3 (1.14 TB) while
+  the day compresses about 15x, so it was refused on 402 GB free for 8 days.
+  A reseal scales the existing ``.tar.zst`` by how much the tar grew since
+  that zst was sealed (the byte sum its sealed member map records).
+  """
+  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+
+  tar_p, zst_p, raw = _a14_day(tmp_path, names=("h/1",))
+  (raw / "m0").write_bytes(b"\0" * 300_000)
+  with tarfile.open(tar_p, "w") as tf:
+    tf.add(str(raw / "m0"), arcname="h/1")
+  assert isinstance(_a14_seal(tar_p, zst_p), dict)
+  sealed_bytes = 300_000
+  (raw / "m1").write_bytes(b"\0" * 600_000)
+  with tarfile.open(tar_p, "a") as tf:
+    tf.add(str(raw / "m1"), arcname="h/2")
+  zst_bytes = os.path.getsize(zst_p)
+  tar_bytes = os.path.getsize(tar_p)
+  expected = -(-zst_bytes * tar_bytes // sealed_bytes)
+  need = _seal_need_seen(monkeypatch, helpers, tar_p, zst_p)
+  assert need == expected
+  assert need < tar_bytes // helpers.SEAL_OUTPUT_FRACTION
 
 
 def test_enospc_during_append_is_environment_not_corruption(

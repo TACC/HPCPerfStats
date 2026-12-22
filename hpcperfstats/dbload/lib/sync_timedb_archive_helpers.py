@@ -14,6 +14,9 @@ Attributes:
   SEAL_NEEDS_MERGE: ``atomic_seal_tar_to_zst`` result when the tar lacks a
     member key of the existing zst, or holds it smaller: the seal never
     overwrites, and day_close routes the day to the reconcile union merge.
+  SEAL_SPACE_DENIED: ``atomic_seal_tar_to_zst`` result when
+    ``archive_space_admit`` refused the seal (``env:ENOSPC``): nothing was
+    written, and day_close yields the day instead of verifying a seal.
   GZ_PROOF_MULTISET: Gz unlink gate proof for a convert: the placed zst is
     byte-identical to the gz (ordered listing, duplicates included).
   GZ_PROOF_CHOSEN: Gz unlink gate proof for a drop or merge: the placed zst
@@ -1873,6 +1876,7 @@ _DAILY_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STREAM_ARCHIVE_TASK = "stream_archive"
 
 SEAL_NEEDS_MERGE = "needs_merge"
+SEAL_SPACE_DENIED = "space_denied"
 GZ_PROOF_MULTISET = "multiset"
 GZ_PROOF_CHOSEN = "chosen_set"
 _GZ_STREAM_CHUNK = 8 << 20
@@ -4090,14 +4094,19 @@ def validate_sealed_daily_archive_for_raw_removal(
       f"Sealed archive missing; creating from valid uncompressed tar: {tar_path}",
     )
     try:
-      atomic_seal_tar_to_zst(
-        tar_path,
-        zst_path,
-        num_threads=get_archive_zstd_thread_count(),
-        compress_level=cfg.get_archive_zstd_level(),
-        keep_uncompressed_tar=cfg.get_archive_keep_uncompressed_tar(),
-        log_fn=log_fn,
-      )
+      if (
+        atomic_seal_tar_to_zst(
+          tar_path,
+          zst_path,
+          num_threads=get_archive_zstd_thread_count(),
+          compress_level=cfg.get_archive_zstd_level(),
+          keep_uncompressed_tar=cfg.get_archive_keep_uncompressed_tar(),
+          log_fn=log_fn,
+        )
+        == SEAL_SPACE_DENIED
+      ):
+        _log_skip(f"Skipping removal: auto-seal deferred env:ENOSPC {tar_path}")
+        return False, None
       sealed_path = zst_path
       sealed_readable, members_sealed = (
         _sealed_archive_members_via_store_or_scan(
@@ -9290,6 +9299,14 @@ def reconcile_open_tar_with_sealed_zst(
     )
   finally:
     release_seal_slot(tar_path)
+  if seal_snapshot == SEAL_SPACE_DENIED:
+    from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
+      DayCloseYieldError,
+    )
+
+    raise DayCloseYieldError(
+      tar_path, phase="reconcile_merge", reason="env:ENOSPC"
+    )
   if seal_snapshot is None and action in ("seal_from_tar", "merge_and_seal"):
     return ReconcileResult(False, action, "seal_failed")
   tar_removed = force_remove_uncompressed_tar and not os.path.isfile(tar_path)
@@ -11003,6 +11020,51 @@ def _seal_skip_existing_zst_equivalent(
   return True, zst_members
 
 
+def _seal_admission_need(
+  tar_path: str,
+  zst_path: str,
+  zst_members: dict[str, int] | None,
+) -> int:
+  """
+  Estimate the bytes a seal of ``tar_path`` writes, for ``archive_space_admit``.
+
+  A reseal scales the existing ``.tar.zst`` by how much the tar grew since
+  that zst was sealed: ``size(zst) * size(tar) / sealed bytes``, where the
+  sealed bytes are the member byte sum of the zst's member map (the only
+  record of the tar it was sealed from; slightly below that tar's size, so
+  the estimate errs high). A first seal, or a zst with no member map, keeps
+  ``size(tar) // SEAL_OUTPUT_FRACTION``.
+
+  Args:
+    tar_path (str): Daily ``.tar`` about to be sealed.
+    zst_path (str): Its ``.tar.zst`` sibling (may be absent).
+    zst_members (dict[str, int] | None): Member map of the existing zst, or
+      None when there is no readable zst.
+
+  Returns:
+    int: Estimated compressed bytes, rounded up.
+
+  Examples:
+    >>> d = tempfile.mkdtemp()
+    >>> tar = os.path.join(d, "2024-01-02.tar")
+    >>> with open(tar, "wb") as f:
+    ...   _ = f.write(b"x" * 9000)
+    >>> _seal_admission_need(tar, tar + ".zst", None)
+    3000
+    >>> with open(tar + ".zst", "wb") as f:
+    ...   _ = f.write(b"z" * 100)
+    >>> _seal_admission_need(tar, tar + ".zst", {"h/1": 3000})
+    300
+    >>> shutil.rmtree(d)
+  """
+  tar_bytes = os.path.getsize(tar_path)
+  sealed_bytes = sum_member_bytes(zst_members) if zst_members else 0
+  zst_bytes = os.path.getsize(zst_path) if os.path.isfile(zst_path) else 0
+  if sealed_bytes > 0 and zst_bytes > 0:
+    return -(-zst_bytes * tar_bytes // sealed_bytes)
+  return tar_bytes // SEAL_OUTPUT_FRACTION
+
+
 def atomic_seal_tar_to_zst(
   tar_path: str,
   zst_path: str,
@@ -11022,7 +11084,9 @@ def atomic_seal_tar_to_zst(
 
   Returns a zst member map snapshot when seal skipped or compress succeeded;
     ``SEAL_NEEDS_MERGE`` when the existing zst has a member key the tar lacks
-    or holds smaller (the zst is never overwritten then); ``None`` otherwise.
+    or holds smaller (the zst is never overwritten then);
+    ``SEAL_SPACE_DENIED`` when ``archive_space_admit`` refused it;
+    ``None`` otherwise.
 
   Args:
     tar_path (str): String for tar path.
@@ -11071,11 +11135,11 @@ def atomic_seal_tar_to_zst(
     pass
   if not archive_space_admit(
     tar_path,
-    os.path.getsize(tar_path) // SEAL_OUTPUT_FRACTION,
+    _seal_admission_need(tar_path, zst_path, zst_members),
     op="seal",
     log_fn=log_fn,
   ):
-    return None
+    return SEAL_SPACE_DENIED
   sealed_member_snapshot = None
   try:
     with file_write_lock(tar_path), tar_sealing(tar_path):
@@ -11362,7 +11426,8 @@ def _seal_one_daily_tar(
   Returns:
     bool | str: True when the seal ran without raising, False when it failed
     (the failure and zstd's stderr are logged), ``SEAL_NEEDS_MERGE`` when the
-    seal guard routed the day to the union merge.
+    seal guard routed the day to the union merge, ``SEAL_SPACE_DENIED`` when
+    the space admission refused it.
 
   Examples:
     It runs on a seal worker thread (it sets that thread's title and log
@@ -11409,8 +11474,8 @@ def _seal_one_daily_tar(
         remaining_raw_by_gz=remaining_raw_by_gz,
         force_remove_uncompressed_tar=force_remove_uncompressed_tar,
       )
-      if sealed_members == SEAL_NEEDS_MERGE:
-        return SEAL_NEEDS_MERGE
+      if sealed_members in (SEAL_NEEDS_MERGE, SEAL_SPACE_DENIED):
+        return sealed_members
       # A refused or failed seal proves nothing new about the zst, so the
       # drop's two archive streams wait for a seal that placed or kept one.
       if isinstance(sealed_members, dict):
@@ -11443,6 +11508,7 @@ def seal_dirty_daily_archives(
   only_daily_tar_paths: Any | None = None,
   only_when_no_remaining_raw: bool = False,
   needs_merge_out: set[str] | None = None,
+  space_denied_out: set[str] | None = None,
 ) -> list[str]:
   """
   Seal every dirty ``YYYY-MM-DD.tar`` under ``daily_archive_dir`` per policy.
@@ -11472,6 +11538,8 @@ def seal_dirty_daily_archives(
     raw.
     needs_merge_out (set[str] | None): Receives the daily tars whose seal
       returned ``SEAL_NEEDS_MERGE`` (not counted as failed).
+    space_denied_out (set[str] | None): Receives the daily tars whose seal
+      returned ``SEAL_SPACE_DENIED`` (not counted as failed).
 
   Returns:
     list[str]: Daily tar paths whose seal failed (logged with zstd stderr);
@@ -11550,10 +11618,12 @@ def seal_dirty_daily_archives(
       if err is not None:
         raise err
       results.append((candidate, result))
-  if needs_merge_out is not None:
-    needs_merge_out.update(
-      c[0] for c, result in results if result == SEAL_NEEDS_MERGE
-    )
+  for out, marker in (
+    (needs_merge_out, SEAL_NEEDS_MERGE),
+    (space_denied_out, SEAL_SPACE_DENIED),
+  ):
+    if out is not None:
+      out.update(c[0] for c, result in results if result == marker)
   return [c[0] for c, result in results if not result]
 
 

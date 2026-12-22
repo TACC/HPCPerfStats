@@ -26,6 +26,8 @@ from hpcperfstats.dbload.lib import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_job_store import SyncTimedbJobStore
 
+_REAL_SEAL_DIRTY = ah.seal_dirty_daily_archives
+
 
 @pytest.fixture(autouse=True)
 def _clear_boot_flag():
@@ -516,3 +518,90 @@ def test_day_close_seal_keeps_the_tar_for_the_tar_drop_stage(
   monkeypatch.setattr(ah.cfg, "get_archive_keep_uncompressed_tar", lambda: 0)
   claim()
   assert keep == [True]
+
+
+def _record_post_seal_verify(monkeypatch):
+  """Count ``run_post_seal_verify_sync`` calls on the harness coordinator."""
+  verifies = []
+  coord_cls = drr.DayRawRemovalCoordinator
+  monkeypatch.setattr(
+    coord_cls,
+    "run_post_seal_verify_sync",
+    lambda _self, t: verifies.append(t) or False,
+  )
+  return verifies
+
+
+def test_seal_space_denial_yields_env_enospc_without_post_seal_verify(
+  tmp_path, monkeypatch
+):
+  """hpcperfstats02 2026-12-22: ``archive_space_admit deny op=seal`` then
+  ``stage=post_seal_verify result=fail reason=verify_false``, 229 times an
+  hour for 8 days. The denied seal returned the "tar absent" None, so the
+  stage logged ``result=ok`` and post_seal_verify ran against a missing
+  ``.tar.zst``. A denial is ``env:ENOSPC``: the day yields (no attempt
+  bump), verifies nothing and records no ``sealed`` progress.
+  """
+  claim, _calls, logs = _seal_harness(tmp_path, monkeypatch)
+  monkeypatch.setattr(ah, "seal_dirty_daily_archives", _REAL_SEAL_DIRTY)
+  monkeypatch.setattr(ah, "archive_space_admit", lambda *a, **k: False)
+  verifies = _record_post_seal_verify(monkeypatch)
+  recorded = []
+  monkeypatch.setattr(
+    qo.progress, "record", lambda _d, key, n=1: recorded.append(key)
+  )
+  assert claim() == "yielded"
+  assert verifies == []
+  assert "sealed" not in recorded
+  assert any("stage=seal result=yielded reason=env:ENOSPC" in m for m in logs)
+  assert not any("stage=seal result=ok" in m for m in logs)
+  assert not any("stage=post_seal_verify" in m for m in logs)
+  assert not os.path.exists(str(tmp_path / "daily" / "2020-01-10.tar.zst"))
+  assert not ah._SEAL_SLOTS_HELD
+
+
+def test_reseal_space_denial_yields_env_enospc_without_post_seal_verify(
+  tmp_path, monkeypatch
+):
+  """The post-delete reseal treats a space denial the same way as the seal."""
+  claim, _calls, logs = _seal_harness(tmp_path, monkeypatch)
+  coord_cls = drr.DayRawRemovalCoordinator
+  monkeypatch.setattr(coord_cls, "has_closed_raw_on_disk", lambda _s, _t: False)
+  monkeypatch.setattr(
+    coord_cls, "remaining_raw_paths_blocking_tar_drop", lambda _s, _t: {}
+  )
+  seals = []
+
+  def fake_seal(*_a, **k):
+    seals.append(k)
+    if len(seals) == 2:
+      denied = k.get("space_denied_out")
+      if denied is not None:
+        denied.update(k["only_daily_tar_paths"])
+    return []
+
+  monkeypatch.setattr(ah, "seal_dirty_daily_archives", fake_seal)
+  verifies = _record_post_seal_verify(monkeypatch)
+  assert claim() == "yielded"
+  assert len(seals) == 2
+  assert len(verifies) == 1
+  assert any("stage=seal result=yielded reason=env:ENOSPC" in m for m in logs)
+  assert not any("reason=reseal_after_delete" in m for m in logs)
+
+
+def test_reconcile_seal_space_denial_yields_env_enospc(tmp_path, monkeypatch):
+  """A reconcile seal (no zst yet) refused for space yields the day at
+  ``reconcile_merge``; it never reads as ``seal_failed`` or ``sealed``.
+  """
+  real_reconcile = ah.reconcile_open_tar_with_sealed_zst
+  claim, calls, logs = _seal_harness(tmp_path, monkeypatch)
+  monkeypatch.setattr(ah, "reconcile_open_tar_with_sealed_zst", real_reconcile)
+  monkeypatch.setattr(
+    ah, "atomic_seal_tar_to_zst", lambda *a, **k: ah.SEAL_SPACE_DENIED
+  )
+  assert claim() == "yielded"
+  assert calls == []
+  assert any(
+    "stage=reconcile_merge result=yielded reason=env:ENOSPC" in m for m in logs
+  )
+  assert not ah._SEAL_SLOTS_HELD

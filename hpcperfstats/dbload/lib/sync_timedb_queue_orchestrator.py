@@ -3572,6 +3572,7 @@ def _run_day_close_job(
     merged_this_claim = False
     merged_expected: dict[str, tuple[int, str]] | None = None
     needs_merge: set[str] = set()
+    space_denied: set[str] = set()
     # True only on H19 append_idle remaining path (not phase_done_sealed):
     # remaining already answered; do not re-find between seal and post_seal.
     # Cleared after raw_delete so tar_drop can re-probe (3J).
@@ -3931,10 +3932,15 @@ def _run_day_close_job(
           remaining_raw_by_gz=remaining_for_seal,
           log_fn=quiet,
           needs_merge_out=needs_merge,
+          space_denied_out=space_denied,
         )
       )
     finally:
       release_seal_slot(tar_path)
+    # A space-denied seal wrote nothing, so the day defers before any verify.
+    if tar_path in space_denied:
+      _stage_exit("seal", result="yielded", reason="env:ENOSPC")
+      return "yielded"
     early = _seal_guard_outcome(
       tar_path,
       needs_merge=needs_merge,
@@ -4057,9 +4063,13 @@ def _run_day_close_job(
           remaining_raw_by_gz=remaining_for_reseal,
           log_fn=quiet,
           needs_merge_out=needs_merge,
+          space_denied_out=space_denied,
         )
       finally:
         release_seal_slot(tar_path)
+      if tar_path in space_denied:
+        _stage_exit("seal", result="yielded", reason="env:ENOSPC")
+        return "yielded"
       early = _seal_guard_outcome(
         tar_path,
         needs_merge=needs_merge,

@@ -494,6 +494,21 @@ SIGNATURES: tuple[Signature, ...] = (
     note="a live segment named for the day holds the seal (bounded hold)",
   ),
   line(
+    "STAGE-EXIT-SEAL-ENOSPC",
+    "other",
+    "env:ENOSPC",
+    _DAY_CLOSE,
+    regex=(
+      rf"queue_orchestrator day_close stage_exit day={_DAY}"
+      r" stage=(?P<stage>seal|reconcile_merge) result=yielded"
+      r" reason=env:ENOSPC"
+    ),
+    tiers=_T12,
+    example="queue_orchestrator day_close stage_exit day=2026-11-28"
+    " stage=seal result=yielded reason=env:ENOSPC",
+    note="seal refused by archive_space_admit; deferred, nothing verified",
+  ),
+  line(
     "DAY-CLOSE-RAW-GATE-EXPIRED",
     "other",
     "day_close raw_gate expired day=",

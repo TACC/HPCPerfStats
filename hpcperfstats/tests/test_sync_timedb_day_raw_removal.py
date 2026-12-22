@@ -3155,7 +3155,7 @@ def test_enospc_injection_append_seal_rebuild_salvage_no_loss(
     compress_level=3,
     keep_uncompressed_tar=True,
     log_fn=None,
-  ) is None and not os.path.exists(zst)
+  ) == ah.SEAL_SPACE_DENIED and not os.path.exists(zst)
   assert not ah.rebuild_daily_tar_member_union_in_place(
     tar_path, zst, {get_tar_member_name(str(seg_a)): 1}, log_fn=None
   )

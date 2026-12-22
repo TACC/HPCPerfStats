@@ -261,6 +261,19 @@ A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_off
 - Census: `seal_slot_waiters=`, `seal_slot_oldest_waiter=`.
 - Rationale: concurrent multi-TB seals on a saturated shared volume free nothing for hours, and a day in its yield backoff lost every release to newer days.
 
+#### day_close seal `reason=env:ENOSPC`
+
+A negative outcome of the seal stage, the post-delete reseal and the reconcile seal (DE-9 / `missing_zst`).
+
+- Set: `archive_space_admit(op="seal")` refuses the seal, so `atomic_seal_tar_to_zst` writes nothing and returns `SEAL_SPACE_DENIED` (`seal_dirty_daily_archives` reports it through `space_denied_out`, never as a failed seal).
+  The seal stage and the reseal log `stage_exit seal result=yielded reason=env:ENOSPC`; the reconcile seal raises `DayCloseYieldError(reason=env:ENOSPC)` (`stage_exit reconcile_merge result=yielded reason=env:ENOSPC`).
+  The claim returns `yielded` before post-seal verify, raw delete and tar drop, and records no `sealed` progress.
+- Estimate: a first seal asks for `size(tar) // SEAL_OUTPUT_FRACTION`; a reseal scales the existing `.tar.zst` by the tar's growth since that seal, `size(zst) * size(tar) / sealed bytes`, where the sealed bytes are the member byte sum of the zst's member map (`_seal_admission_need`); a zst with no member map falls back to the first-seal estimate.
+- Clear: the next claim's seal is admitted (free space returned by raw deletes, other days' tar drops or the operator).
+- Bound: yield backoff 30-300 s, no attempt bump, no dead letter.
+- Terminal: none beyond free space; the hard reserve `sync_archive_min_free_bytes` is never given up, and the denial logs `archive_space_admit deny op=seal ... reason=env:ENOSPC` on each claim.
+- Rationale: hpcperfstats02 2026-12-22 refused a reseal asking for tar / 3 (the day compresses about 15x) and, reading the refusal as "tar absent", logged `seal result=ok` and failed post-seal verify against the old `.tar.zst` 229 times an hour for 8 days.
+
 #### day_close seal guard `seal_guard_merge`
 
 - Polarity: negative, outcome.
