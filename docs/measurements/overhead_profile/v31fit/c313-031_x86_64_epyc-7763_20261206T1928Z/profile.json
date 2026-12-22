@@ -495,11 +495,11 @@
       "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
     },
     "node_power_w_delta": {
-      "value": 4.919934307838865,
+      "value": 4.9201275589778675,
       "unit": "W",
       "ci95": [
-        4.552259487801135,
-        5.287609127876595
+        4.552377471818272,
+        5.287877646137463
       ],
       "n": null,
       "source": "powercap/hwmon energy counters"
@@ -1342,11 +1342,11 @@
           "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
         },
         "node_power_w_delta": {
-          "value": 4.919934307838865,
+          "value": 4.9201275589778675,
           "unit": "W",
           "ci95": [
-            4.552259487801135,
-            5.287609127876595
+            4.552377471818272,
+            5.287877646137463
           ],
           "n": null,
           "source": "powercap/hwmon energy counters"
