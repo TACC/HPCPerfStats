@@ -335,6 +335,11 @@ For each of `dp sp hp idle` it starts the GEMM load and measures the monitor's `
 When the slices self-rotate (schema `G=<n>`; the packaged aarch64 `full` rotates them in 2 groups), the window grows to (G - 1) x the measured sample interval / `CANARY_ROTATION_ERROR` (600 s at G 2 and 30 s), as in the accuracy layer.
 A snapshot cell that reads `ROTATED_OUT` (`-14`) never enters a delta: it is taken from the next measured sample (at most G - 1) at that sample's own timestamp.
 
+The precision and `--scf` perf oracles run `perf stat -a -A -I 1000` (the script's `PERF_STAT` array), one count per CPU per second.
+`counter_accuracy.py perf-rates` sums the counts perf scaled on each line and divides by the window; the `--accuracy` instructions check uses the same parser.
+An event with a CPU-second that perf never counted reads `NA`, and the log names it (`perf <event>: <not counted>`).
+An `NA` perf rate leaves that comparison out of the summary; a run with no `instr_retired` comparison left fails, and `--scf` fails on an `NA` read or write rate.
+
 ```bash
 ./scripts/canary_counter_check.sh
 ./scripts/canary_counter_check.sh --precisions dp \
