@@ -94,8 +94,9 @@ def test_rapl_wraparound(tmp_path):
     _zone(root, "intel-rapl:0", "package-0", 1_000_000, 1_000_000_000)
     _zone(root, "intel-rapl:0:0", "dram", 2_000_005, 1_000_000_000)
     after = rapl.read_energy(powercap_root=root, hwmon_root=tmp_path / "none")
-    delta = rapl.energy_delta_j(before, after)
-    assert delta["intel-rapl:0/package-0"] == 2.0
+    delta, problem = rapl.energy_chain_j([(0.0, before), (1.0, after)])
+    assert problem is None
+    assert delta["intel-rapl:0/package-0"] == 2.000001  # the counter range is max_uj + 1
     assert delta["intel-rapl:0:0/dram"] == 2.0
     assert before["source"] == "powercap"
 

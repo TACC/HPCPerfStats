@@ -416,9 +416,12 @@ def _node_summary(quiet: list[dict[str, Any]], proc: dict[str, Any] | None) -> d
     energy = None
     e0, e1 = nodes[0].get("energy"), nodes[-1].get("energy")
     if e0 and e1 and e0.get("source") and span > 0:
-        joules = rapl.energy_delta_j(e0, e1)
-        energy = {"source": e0["source"], "zones_w": {k: v / span for k, v in joules.items()},
+        joules, problem = rapl.energy_chain_j([(s["wall"], s.get("energy")) for s in nodes])
+        energy = {"source": e0["source"],
+                  "zones_w": {k: v / span for k, v in (joules or {}).items()},
                   "total_w": sum(joules.values()) / span if joules else None}
+        if problem:
+            energy["problem"] = problem
     harness = _rate([[s for s in nodes if s.get("self")]],
                     lambda s: s["self"].get("cpu_s"), 3600.0)
     busy_ci = stats.mean_ci(busy)

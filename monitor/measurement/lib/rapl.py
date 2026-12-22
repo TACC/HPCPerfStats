@@ -5,6 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+# Zone power above which one step between two energy samples could hold a second wrap of
+# max_energy_range_uj (above any package or DRAM zone shipped).
+MAX_ZONE_W = 1000
+
 
 def _read_int(path: Path) -> int | None:
     try:
@@ -50,17 +54,30 @@ def read_energy(powercap_root: Path | str = "/sys/class/powercap",
     return {"source": "hwmon" if zones else None, "zones": zones}
 
 
-def energy_delta_j(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float]:
-    """Joules per zone, unwrapping one counter wrap via ``max_energy_range_uj``."""
+def energy_chain_j(samples: list[tuple[float, dict[str, Any] | None]]
+                   ) -> tuple[dict[str, float] | None, str | None]:
+    """(joules per zone, None) over ``(wall, read_energy())`` samples in time order: each step
+    unwraps at most one wrap of ``max_energy_range_uj`` (range max + 1), so a long leg sampled
+    every second keeps every wrap. (None, problem) when a step is long enough for a zone at
+    MAX_ZONE_W to wrap twice. A zone without a range that goes backwards (reset) is left out."""
+    chains: dict[str, list[tuple[float, dict[str, Any]]]] = {}
+    for wall, energy in samples:
+        for name, zone in ((energy or {}).get("zones") or {}).items():
+            chains.setdefault(name, []).append((wall, zone))
     out: dict[str, float] = {}
-    for name, end in after.get("zones", {}).items():
-        start = before.get("zones", {}).get(name)
-        if start is None:
-            continue
-        delta = end["energy_uj"] - start["energy_uj"]
-        if delta < 0:
-            if not end.get("max_uj"):
-                continue
-            delta += end["max_uj"]
-        out[name] = delta / 1e6
-    return out
+    for name, chain in chains.items():
+        total = 0
+        for (t0, z0), (t1, z1) in zip(chain, chain[1:]):
+            delta, span = z1["energy_uj"] - z0["energy_uj"], (z1.get("max_uj") or 0) + 1
+            if span > 1:
+                if (t1 - t0) * MAX_ZONE_W * 1e6 > span:
+                    return None, (f"{name} samples {t1 - t0:.0f} s apart: at {MAX_ZONE_W} W the "
+                                  f"zone can wrap more than once in its {span} uJ range")
+                delta %= span
+            elif delta < 0:
+                break
+            total += delta
+        else:
+            if len(chain) > 1:
+                out[name] = total / 1e6
+    return out, None
