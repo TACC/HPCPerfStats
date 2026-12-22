@@ -43,7 +43,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 
 The post-deploy todo (`operator-stall-verify-doc`, or another post-deploy verify todo) names its smoke check ids, or carries the `Smoke: not automatable` line.
 
-Example: the seal-slot order change adds `SYNC-STALL-SEAL-SLOT-ORDER` (fails when a newer day seals while an older day waits for a slot) and `SYNC-INVARIANT-VERIFIED-RAW-STUCK` (fails when the oldest seal-quiet day keeps its verified raw across tiers), which replaces the hand check of hpcperfstats02 2026-10-19.
+Example: the seal-slot order change adds `SYNC-STALL-SEAL-SLOT-ORDER` (fails when a newer day seals while an older day waits for a slot) and `SYNC-INVARIANT-VERIFIED-RAW-STUCK` (fails when the oldest seal-quiet day keeps its verified raw across tiers while no day-close seal is advancing; warns while one is, since the day waits for that seal's slot), which replaces the hand check of hpcperfstats02 2026-10-19.
 
 ## Overlap
 
