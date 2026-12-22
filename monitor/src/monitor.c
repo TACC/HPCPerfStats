@@ -222,6 +222,7 @@ static void monitor_log_release_startup_summary(void)
 
 int main(int argc, char *argv[])
 {
+  monitor_log_line_buffer_stdout();
   srand(1);
   int daemonmode = 0;
 

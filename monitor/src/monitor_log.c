@@ -84,4 +84,9 @@ void monitor_log_debug(const char *fmt, ...)
   vfprintf(stdout, fmt, ap);
   va_end(ap);
 }
+
+void monitor_log_line_buffer_stdout(void)
+{
+  setvbuf(stdout, NULL, _IOLBF, 0);
+}
 #endif

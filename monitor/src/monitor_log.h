@@ -42,11 +42,18 @@ void monitor_log_debug(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;
+
+/* Line-buffer stdout (DEBUG TRACE / ERROR / debug / WARN sink) so each line reaches the journal
+ * whole and in order with the unbuffered stderr INFO lines. Call first in main, before any
+ * output on stdout. */
+void monitor_log_line_buffer_stdout(void);
 #else
 static inline void monitor_log_debug(const char *fmt, ...)
 {
   (void)fmt;
 }
+
+static inline void monitor_log_line_buffer_stdout(void) {}
 #endif
 
 #endif
