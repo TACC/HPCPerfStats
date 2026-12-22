@@ -148,6 +148,7 @@ install_main_daemon_rpm() {
       echo "ERROR: cannot read the packaged conf from ${main_rpm##*/} (PACKAGED_CONF=1)" >&2
       return 1
     fi
+    sudo install -d -m 755 "${conf%/*}"
     sudo install -m 600 "${pkg}" "${conf}"
     rm -f "${pkg}"
     echo "Installed the packaged conf of ${main_rpm##*/} over ${conf} (PACKAGED_CONF=1)"

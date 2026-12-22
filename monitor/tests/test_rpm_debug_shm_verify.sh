@@ -225,6 +225,22 @@ test "$(stat -c %a "${fake}/etc.conf")" = 600 \
   || { echo "packaged conf must be mode 600 (broker secrets)" >&2; exit 1; }
 grep -q 'packaged conf' "${fake}/pkgconf.log" \
   || { echo "packaged conf install must say so: $(cat "${fake}/pkgconf.log")" >&2; exit 1; }
+# The visits leave a node without /etc/hpcperfstats, so the dir is created at the spec %dir mode
+# 755 under any umask and the conf at 600 (c492-081 2026-12-21: "cannot create regular file").
+clean="${fake}/clean/etc/hpcperfstats"
+printf '#!/bin/sh\ncp "%s/hpcperfstats.conf" "%s/conf.at.install"\necho "rpm $*" > "%s/rpm.args"\n' \
+  "${clean}" "${fake}" "${fake}" > "${fake}/bin/rpm"
+(umask 077; PACKAGED_CONF=1 HPCPERFSTATS_CONF="${clean}/hpcperfstats.conf" \
+  run_fn install_main_daemon_rpm "${fake}/top" >"${fake}/pkgconf.log" 2>&1) \
+  || { echo "packaged conf install on a clean node failed: $(cat "${fake}/pkgconf.log")" >&2; exit 1; }
+test "$(stat -c %a "${clean}")" = 755 \
+  || { echo "conf dir must get the spec mode 755, got $(stat -c %a "${clean}")" >&2; exit 1; }
+test "$(stat -c %a "${clean}/hpcperfstats.conf")" = 600 \
+  || { echo "packaged conf on a clean node must be mode 600" >&2; exit 1; }
+grep -q '^cpu_counter_mode auto$' "${fake}/conf.at.install" \
+  || { echo "rpm -Uvh must see the packaged conf on a clean node" >&2; exit 1; }
+printf '#!/bin/sh\ncp "%s/etc.conf" "%s/conf.at.install"\necho "rpm $*" > "%s/rpm.args"\n' \
+  "${fake}" "${fake}" "${fake}" > "${fake}/bin/rpm"
 printf 'cpu_counter_mode full\n' > "${fake}/etc.conf"
 (HPCPERFSTATS_CONF="${fake}/etc.conf" run_fn install_main_daemon_rpm "${fake}/top" >/dev/null)
 grep -q '^cpu_counter_mode full$' "${fake}/etc.conf" \
