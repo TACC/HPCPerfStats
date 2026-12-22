@@ -599,6 +599,39 @@ class Energy(unittest.TestCase):
         self.assertAlmostEqual(r["energy_pkg"]["ratio"], 1.0)
         self.assertEqual(r["energy_dram"]["status"], "PASS", r)
 
+    # Stampede3 SPR c512-122 2026-12-22, 1200 s gemm-dp window: about 419 kJ per package zone
+    # against max_energy_range_uj 262143328849 wrapped twice between the window ends; one-wrap
+    # correction read 3.141e+11 uJ for the daemon's 8.384e+08 mJ (ratio 2.6693); ICX c460-220,
+    # same range: 1.156e+11 uJ for 6.399e+08 mJ (ratio 5.5338).
+    SPR_MAX_UJ = 262143328849
+    PER_ZONE_UJ = 419200000000
+
+    def long_window(self, reads_every=None):
+        mx, start = self.SPR_MAX_UJ, self.SPR_MAX_UJ - 1000000000
+        rows_a, w = rapl(0)
+        rows_b, _ = rapl(self.PER_ZONE_UJ // 1000)
+        a = snap(rows_a, w, ts=0.0, powercap=zones(start, max_uj=mx))
+        b = snap(rows_b, w, ts=1200.0,
+                 powercap=zones((start + self.PER_ZONE_UJ) % (mx + 1), max_uj=mx))
+        if reads_every:
+            b["powercap_reads"] = [
+                {"t": t, "zones": zones((start + self.PER_ZONE_UJ * t // 1200) % (mx + 1),
+                                        max_uj=mx)}
+                for t in range(reads_every, 1200, reads_every)]
+        return a, b
+
+    def test_zone_wrapping_twice_is_chained_through_the_window_reads(self):
+        r = by_name(ca.check_energy(*self.long_window(reads_every=5)))
+        self.assertEqual(r["energy_pkg"]["status"], "PASS", r)
+        self.assertAlmostEqual(r["energy_pkg"]["ratio"], 1.0)
+
+    def test_reads_too_sparse_to_rule_out_a_second_wrap_are_not_run(self):
+        r = by_name(ca.check_energy(*self.long_window()))
+        self.assertEqual(r["energy_pkg"]["status"], "NOT_RUN", r)
+        self.assertIn("wrap more than once", r["energy_pkg"]["reason"])
+        r = by_name(ca.check_energy(*self.long_window(reads_every=400)))
+        self.assertEqual(r["energy_pkg"]["status"], "NOT_RUN", r)
+
     def test_mismatch_fails(self):
         rows_a, w = rapl(0, 0)
         rows_b, _ = rapl(1000, 100)
@@ -881,6 +914,40 @@ class Cli(unittest.TestCase):
             self.assertIsNone(w["perf"])
             self.assertGreaterEqual(w["load"]["seconds"], 0)
             self.assertIsNone(w["interval"])
+
+    def test_window_reads_powercap_during_the_load(self):
+        """The load window chains powercap reads taken every --powercap-poll seconds, so a zone
+        cannot wrap twice between two reads of a long load."""
+        with tempfile.TemporaryDirectory() as d:
+            shm = Path(d, "shm")
+            shm.mkdir()
+            (shm / "schema").write_text("!t k,E\n")
+            (shm / "fast").write_text("\n1.0 - h\nt 0 @fast 1\n")
+            zone = Path(d, "powercap", "intel-rapl:0")
+            zone.mkdir(parents=True)
+            (zone / "name").write_text("package-0\n")
+            (zone / "energy_uj").write_text("5\n")
+            (zone / "max_energy_range_uj").write_text("1000\n")
+            load = Path(d, "load.sh")
+            load.write_text("#!/bin/sh\nprintf '\\n2.0 - h\\nt 0 @fast 5\\n' > %s/fast\nsleep 2\n"
+                            "(sleep 0.5; printf '\\n3.0 - h\\nt 0 @fast 9\\n' > %s/fast) &\n"
+                            % (shm, shm))
+            load.chmod(0o755)
+            out = os.path.join(d, "w.json")
+            writer = subprocess.Popen(
+                ["sh", "-c", "sleep 0.5; printf '\\n1.5 - h\\nt 0 @fast 2\\n' > %s/fast" % shm])
+            p = self.run_cli("window", "--shm", str(shm), "--out", out, "--wait-max", "5",
+                             "--load-timeout", "10", "--log", os.path.join(d, "load.log"),
+                             "--powercap", str(Path(d, "powercap")), "--powercap-poll", "0.5",
+                             "--", str(load))
+            writer.wait(timeout=10)
+            self.assertEqual(p.returncode, 0, p.stdout)
+            w = json.loads(Path(out).read_text())
+            reads = w["powercap_reads"]
+            self.assertGreaterEqual(len(reads), 2, reads)
+            self.assertEqual(reads[0]["zones"]["intel-rapl:0"]["energy_uj"], 5)
+            self.assertLessEqual(w["a"]["wall"], reads[0]["t"])
+            self.assertLessEqual(reads[-1]["t"], w["b"]["wall"])
 
     def test_evaluate_passes_the_window_rotation_to_the_checks(self):
         """evaluate judges a rotated key with the window's measured interval and load length."""

@@ -24,7 +24,9 @@ daemon delta covers the whole load. Checks per window (``WINDOW_CHECKS``):
   window judges and re-plans its groups. ``instr_retired`` is always on, so this window keeps the
   requested seconds (20 s, against the 300 s of 10 collects at 30 s);
 - energy (x86): ``pkg_energy`` / ``dram_energy`` (mJ, mod 2^32) vs powercap ``energy_uj``
-  (package-N zones, dram subzones; mod max_energy_range_uj + 1).
+  (package-N zones, dram subzones) chained over reads every POWERCAP_POLL_S seconds of the load,
+  each step mod max_energy_range_uj + 1; a step long enough for a second wrap at
+  POWERCAP_MAX_ZONE_W is NOT_RUN (an SPR package range of 262 kJ wraps every ~750 s at 350 W).
 
 Self-rotated keys (schema option ``G=<n>``, banner ``$cpu_counter_mode <effective> <requested>
 rotated <G>``): a key's perf group counts one collect in n and the daemon scales that collect by
@@ -94,6 +96,10 @@ RAPL_TYPES = ("intel_x86_rapl", "amd_x86_rapl")
 # Accepted rotation error of a self-rotated key over one window: the load lasts
 # (G - 1) x sample interval / ROTATION_ERROR seconds (600 s at G 2 and 30 s).
 ROTATION_ERROR = 0.05
+# Powercap read cadence during a load window, and the zone power above which a step between two
+# reads could hold a second wrap of max_energy_range_uj (above any package or DRAM zone shipped).
+POWERCAP_POLL_S = 5.0
+POWERCAP_MAX_ZONE_W = 1000
 ROTATED_OUT = 14
 MIRRORS = ("fast", "full")
 # Least share of their enabled time the daemon's core counters must run for instr_retired to be
@@ -652,18 +658,28 @@ def check_instructions(a, b, perf, holders=None):
 
 
 def _powercap_delta(a, b, want):
+    """(uJ over the zones ``want`` picks, None) or (None, problem): each zone chained from the
+    window start through the load's reads (``b["powercap_reads"]``) to the window end, one wrap
+    at most per step; a step long enough for two wraps at POWERCAP_MAX_ZONE_W is a problem."""
     za, zb = a.get("powercap") or {}, b.get("powercap") or {}
+    reads = ([(a["wall"], za)] + [(r["t"], r["zones"] or {}) for r in b.get("powercap_reads") or ()]
+             + [(b["wall"], zb)])
     total, n = 0, 0
     for zone in sorted(zb):
-        z = zb[zone]
-        if not want(zone, z["name"]) or zone not in za:
+        if not want(zone, zb[zone]["name"]) or zone not in za:
             continue
-        d = z["energy_uj"] - za[zone]["energy_uj"]
-        if z["max_uj"] > 0:
-            d %= z["max_uj"] + 1
-        elif d < 0:
-            return None, "powercap %s went backwards with no max_energy_range_uj" % zone
-        total += d
+        chain = [(t, zones[zone]) for t, zones in reads if zone in zones]
+        for (t0, z0), (t1, z1) in zip(chain, chain[1:]):
+            d, span = z1["energy_uj"] - z0["energy_uj"], z1["max_uj"] + 1
+            if z1["max_uj"] > 0:
+                if (t1 - t0) * POWERCAP_MAX_ZONE_W * 1e6 > span:
+                    return None, ("powercap %s reads %.0f s apart: at %d W the zone can wrap more "
+                                  "than once in its %d uJ range"
+                                  % (zone, t1 - t0, POWERCAP_MAX_ZONE_W, span))
+                d %= span
+            elif d < 0:
+                return None, "powercap %s went backwards with no max_energy_range_uj" % zone
+            total += d
         n += 1
     return (total, None) if n else (None, "no readable powercap zone")
 
@@ -719,6 +735,7 @@ def evaluate_window(w, kind, arch_class):
     a, b, load = w["a"], dict(w["b"]), w.get("load") or {}
     b["rotation"] = {"interval": w.get("interval"), "load_s": load.get("seconds"),
                      "error": w.get("rotation_error")}
+    b["powercap_reads"] = w.get("powercap_reads")
     oracle = oracle_from_log(load.get("log_tail", ""), kind)
     if kind.startswith("memory-"):
         out = check_memory(a, b, kind.split("-")[1], oracle)
@@ -766,12 +783,13 @@ def _stop(proc, sig=signal.SIGTERM, grace=5):
 
 
 def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=None,
-               interval=None, error=ROTATION_ERROR):
-    """Snapshot, run ``cmd`` (bounded; perf -a alongside), snapshot after it; JSON to ``out``.
+               interval=None, error=ROTATION_ERROR, powercap_poll=POWERCAP_POLL_S):
+    """Snapshot, run ``cmd`` (bounded; perf -a alongside; powercap read every ``powercap_poll``
+    s into ``powercap_reads``), snapshot after it; JSON to ``out``.
     Both ends are settled (``settle``) so a self-rotated key has a value; ``interval`` (the
     measured sample interval) and ``error`` go with the window for evaluate to judge it."""
     w = {"a": None, "b": None, "load": None, "perf": None, "error": None,
-         "interval": interval, "rotation_error": error}
+         "interval": interval, "rotation_error": error, "powercap_reads": []}
     procs = []
 
     def _term(signum, _frame):
@@ -806,11 +824,18 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
                 w["load"] = {"rc": 127, "timed_out": False}
             else:
                 procs.append(load)
-                try:
-                    w["load"] = {"rc": load.wait(timeout=load_timeout), "timed_out": False}
-                except subprocess.TimeoutExpired:
-                    _stop(load)
-                    w["load"] = {"rc": load.returncode, "timed_out": True}
+                deadline = started + load_timeout
+                while w["load"] is None:
+                    try:
+                        rc = load.wait(timeout=max(0.0, min(powercap_poll, deadline - time.time())))
+                        w["load"] = {"rc": rc, "timed_out": False}
+                    except subprocess.TimeoutExpired:
+                        if powercap:
+                            w["powercap_reads"].append({"t": time.time(),
+                                                        "zones": read_powercap(powercap)})
+                        if time.time() >= deadline:
+                            _stop(load)
+                            w["load"] = {"rc": load.returncode, "timed_out": True}
         w["load"]["seconds"] = time.time() - started
         w["load"]["log_tail"] = (_read(log) or "")[-8192:]
         w["b"] = wait_new_snapshot(shm, wait_max, powercap, after_ts=_sample_ts(shm))
@@ -930,6 +955,7 @@ def main(argv=None):
     s.add_argument("--log", required=True)
     s.add_argument("--perf")
     s.add_argument("--powercap")
+    s.add_argument("--powercap-poll", type=float, default=POWERCAP_POLL_S)
     s.add_argument("--interval", type=float)
     s.add_argument("--error", type=float, default=ROTATION_ERROR)
     s.add_argument("command", nargs=argparse.REMAINDER)
@@ -963,7 +989,7 @@ def main(argv=None):
         if not cmd:
             p.error("window needs -- CMD")
         return run_window(args.shm, args.out, cmd, args.wait_max, args.load_timeout, args.log,
-                          args.perf, args.powercap, args.interval, args.error)
+                          args.perf, args.powercap, args.interval, args.error, args.powercap_poll)
     if args.cmd == "evaluate":
         text = _read(args.window)
         try:
