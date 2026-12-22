@@ -5,7 +5,8 @@
 # precision slices and the GEMM flops-per-op accuracy check PASS; a count that reads low
 # against the GEMM FAILs; a stale fast file ends with FAIL instead of hanging; Ctrl-C exits 130
 # and stops the load (the "interrupted" line still reaches the output); a perf "<not counted>"
-# event keeps its slot; bad options exit 2.
+# CPU-second makes its event NA, named, and the others keep their slots; perf runs per CPU per
+# second (-A -I 1000), so the fake's aggregate count, 20% low, cannot fail O3; bad options exit 2.
 set -euo pipefail
 # check-local runs this as /bin/sh; EL8 bash 4.4 in posix mode keeps `VAR=x run` after run
 # returns (c313-031: CANARY_SHM=.../none leaked into every later run).
@@ -76,25 +77,44 @@ done
 EOF
 # Fake perf stat: instructions 2000/s, the mode's FP event 200/s; appends one GEMM log line
 # per second of the window (FAKE_GFLOPS, default 7e-7, i.e. 3.5 flops per FP op at 200/s;
-# the sp / hp ceilings are 8 / 16). FAKE_NOT_COUNTED=1 makes instructions "<not counted>".
+# the sp / hp ceilings are 8 / 16). With -A -I 1000 it prints one line per CPU (2) per second,
+# CPU0 at 50% of its enabled time with its count already scaled, like perf; without them one
+# aggregate line per event that reads 20% low (c492-081: perf's one count scaled over the
+# window's totals read low while the daemon was right). FAKE_NOT_COUNTED=1 makes CPU1's first
+# second of instructions "<not counted>" (the aggregate line: instructions "<not counted>").
 cat >"${T}/perf" <<'EOF'
 #!/usr/bin/env bash
 s=$(date +%s.%N)
 H=$(dirname "$0")
+per_cpu=0
+case " $* " in *" -A -I 1000 "*) per_cpu=1 ;; esac
 case "$*" in
 *cmem_rd_data*)
   # SCF: runs the command after --, counting the base load (per PMU 4e7 read beats/s, 2 per
   # 64-byte transfer, and 6.4e8 write bytes/s) over its own lifetime like perf, with ../perfon
   # present while the command runs. FAKE_SCF_SKEW scales the read count (monitor/perf mismatch).
+  # Per CPU per second: each PMU's count in two interval lines on its cpumask CPU.
   ev=""
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ev="$ev $1"; shift; done
   shift
   touch "$H/perfon"; "$@"; rm -f "$H/perfon"
   read -r rd wr < <(awk -v a="$s" -v b="$(date +%s.%N)" -v k="${FAKE_SCF_SKEW:-1}" \
-    'BEGIN { printf "%.0f %.0f\n", 4e7 * (b - a) * k, 6.4e8 * (b - a) }')
+    -v agg="$((1 - per_cpu))" \
+    'BEGIN { f = agg ? 0.8 : 1; printf "%.0f %.0f\n", 4e7 * (b - a) * k * f, 6.4e8 * (b - a) * f }')
+  c=0
   for p in $(echo "$ev" | grep -o 'nvidia_scf_pmu_[0-9]*/cmem_rd_data' | cut -d/ -f1); do
-    echo "${rd},,${p}/cmem_rd_data/,100,100.00,," >&2
-    echo "${wr},,${p}/cmem_wr_total_bytes/,100,100.00,," >&2
+    if [ "${per_cpu}" = 1 ]; then
+      for half in "1.000,CPU${c},$((rd / 2)),$((wr / 2))" \
+        "2.000,CPU${c},$((rd - rd / 2)),$((wr - wr / 2))"; do
+        IFS=, read -r t cpu r1 w1 <<<"${half}"
+        echo "${t},${cpu},${r1},,${p}/cmem_rd_data/,100,100.00,," >&2
+        echo "${t},${cpu},${w1},,${p}/cmem_wr_total_bytes/,100,100.00,," >&2
+      done
+    else
+      echo "${rd},,${p}/cmem_rd_data/,100,100.00,," >&2
+      echo "${wr},,${p}/cmem_wr_total_bytes/,100,100.00,," >&2
+    fi
+    c=$((c + 72))
   done
   exit 0
   ;;
@@ -107,12 +127,28 @@ for _ in $(seq "$w"); do
     >>"$H/gemm.log"
 done
 dp=0; sp=0; hp=0
-case $m in dp) dp=$((200 * w)) ;; sp) sp=$((200 * w)) ;; hp) hp=$((200 * w)) ;; esac
-ins=$((2000 * w)); [ "${FAKE_NOT_COUNTED:-0}" = 1 ] && ins="<not counted>"
+case $m in dp) dp=200 ;; sp) sp=200 ;; hp) hp=200 ;; esac
+if [ "${per_cpu}" = 1 ]; then
+  for i in $(seq "$w"); do
+    for c in 0 1; do
+      run=1000 pct=100.00 ins=1000
+      [ "$c" = 0 ] && run=500 pct=50.00
+      [ "${FAKE_NOT_COUNTED:-0}" = 1 ] && [ "$c$i" = 11 ] && ins="<not counted>" run=0 pct=0.00
+      echo "${i}.000,CPU${c},${ins},,instructions,${run},${pct},,"
+      run=1000 pct=100.00
+      [ "$c" = 0 ] && run=500 pct=50.00
+      echo "${i}.000,CPU${c},$((dp / 2)),,armv8_pmuv3_0/event=0x801c/,${run},${pct},,"
+      echo "${i}.000,CPU${c},$((sp / 2)),,armv8_pmuv3_0/event=0x8018/,${run},${pct},,"
+      echo "${i}.000,CPU${c},$((hp / 2)),,armv8_pmuv3_0/event=0x8014/,${run},${pct},,"
+    done
+  done >&2
+  exit 0
+fi
+ins=$((1600 * w)); [ "${FAKE_NOT_COUNTED:-0}" = 1 ] && ins="<not counted>"
 { echo "${ins},,instructions,100,50.00,,"
-  echo "${dp},,armv8_pmuv3_0/event=0x801c/,100,50.00,,"
-  echo "${sp},,armv8_pmuv3_0/event=0x8018/,100,50.00,,"
-  echo "${hp},,armv8_pmuv3_0/event=0x8014/,100,50.00,,"; } >&2
+  echo "$((dp * 4 * w / 5)),,armv8_pmuv3_0/event=0x801c/,100,50.00,,"
+  echo "$((sp * 4 * w / 5)),,armv8_pmuv3_0/event=0x8018/,100,50.00,,"
+  echo "$((hp * 4 * w / 5)),,armv8_pmuv3_0/event=0x8014/,100,50.00,,"; } >&2
 EOF
 cat >"${T}/load" <<'EOF'
 #!/usr/bin/env bash
@@ -248,10 +284,12 @@ has '^scf read  FAIL' || fail "SCF mismatch not caught: ${out}"
 CANARY_PMU_DIR="${T}/nopmu" run 1 --scf --warm 0 --window 1
 has 'FAIL: no nvidia_scf_pmu_' || fail "missing SCF PMU not reported"
 
-# perf "<not counted>" keeps its slot: instructions NA, FP events still compared.
+# A CPU-second perf never counted: instructions NA and named, FP events still compared.
 FAKE_NOT_COUNTED=1 run 1 --warm 0 --window 2 --precisions dp
 has 'arm_fp_dp_spec  monitor 200 .*mon/perf 1.000' ||
   fail "dp slot shifted after <not counted>: ${out}"
+has 'instr_retired   monitor 2000 .*perf NA ' || fail "instructions not NA: ${out}"
+has 'perf instructions: <not counted>' || fail "<not counted> CPU-second not named: ${out}"
 
 # Ctrl-C: exit 130 and the load is stopped.
 timeout 60 "${SCRIPT}" --warm 0 --window 30 --precisions dp >"${T}/int.out" 2>&1 &

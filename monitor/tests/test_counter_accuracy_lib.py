@@ -912,6 +912,33 @@ class Cli(unittest.TestCase):
             self.assertEqual(p.returncode, 1)
             self.assertIn("RESULT: FAIL", p.stdout)
 
+    def test_perf_rates_sums_each_event_per_cpu_per_second(self):
+        """canary_counter_check.sh's perf oracles share _perf_count: per event, the sum of every
+        per-CPU per-interval count perf scaled, divided by the window; perf's running share; the
+        unit perf applied; a CPU-second perf never counted makes that event NA, named."""
+        with tempfile.TemporaryDirectory() as d:
+            perf = Path(d, "perf")
+            perf.write_text(
+                "1.000,CPU0,3000,,instructions,500,50.00,,\n"
+                "1.000,CPU1,1000,,instructions,1000,100.00,,\n"
+                "1.000,CPU0,40,,armv8_pmuv3_0/event=0x801c/,500,50.00,,\n"
+                "1.000,CPU1,<not counted>,,armv8_pmuv3_0/event=0x801c/,0,0.00,,\n"
+                "1.000,CPU0,6,MiB,nvidia_scf_pmu_0/cmem_wr_total_bytes/,1000,100.00,,\n"
+                "1.000,CPU72,2,MiB,nvidia_scf_pmu_1/cmem_wr_total_bytes/,1000,100.00,,\n"
+                "2.000,CPU0,4000,,instructions,1000,100.00,,\n"
+                "2.000,CPU1,2000,,instructions,1000,100.00,,\n")
+            p = subprocess.run(
+                [sys.executable, str(LIB), "perf-rates", "--seconds", "2", "--file", str(perf),
+                 "instructions", "armv8_pmuv3_0/event=0x801c/", "cmem_wr_total_bytes",
+                 "cmem_rd_data"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.splitlines(),
+                         ["5000 87.50 -", "NA NA -", "4 100.00 MiB", "NA NA -"])
+        self.assertIn("perf armv8_pmuv3_0/event=0x801c/: <not counted>", p.stderr)
+        self.assertIn("perf printed no cmem_rd_data line", p.stderr)
+
     def test_window_runs_command_between_snapshots(self):
         with tempfile.TemporaryDirectory() as d:
             shm = Path(d, "shm")

@@ -606,23 +606,25 @@ def check_flops(a, b, precision, oracle_flops, arch_class):
                          "daemon %.4g FLOPs (%s) / GEMM %.4g" % (flops, how, oracle_flops))
 
 
-def _perf_count(text):
-    """(count, share, None) or (None, None, problem) from perf -x, output: the sum of every
-    ``instructions`` line (each already scaled by perf; with -I / -A one per CPU per interval,
-    the count two fields before the event) and perf's running share of its enabled time (None
-    when no line gives one)."""
+def _perf_count(text, event="instructions"):
+    """(count, share, unit, None) or (None, None, None, problem) from perf -x, output: the sum
+    of every line whose event field contains ``event`` (each already scaled by perf; with -I / -A
+    one per CPU per interval, the count two fields before the event; an uncore event name such
+    as ``cmem_rd_data`` sums every PMU), perf's running share of its enabled time (None when no
+    line gives one) and the unit perf applied ("" when none)."""
     count, run, enabled = 0.0, 0.0, 0.0
-    lines = 0
+    lines, unit = 0, ""
     for line in text.splitlines():
         f = line.split(",")
-        ev = next((i for i, x in enumerate(f) if "instructions" in x), -1)
+        ev = next((i for i, x in enumerate(f) if event in x), -1)
         if ev < 2:
             continue
         try:
             count += float(f[ev - 2])
         except ValueError:
-            return None, None, "perf instructions: %s" % f[ev - 2]
+            return None, None, None, "perf %s: %s" % (event, f[ev - 2])
         lines += 1
+        unit = unit or f[ev - 1]
         try:
             r, pct = float(f[ev + 1]), float(f[ev + 2])
         except (IndexError, ValueError):
@@ -631,8 +633,24 @@ def _perf_count(text):
             run += r
             enabled += r * 100.0 / pct
     if not lines:
-        return None, None, "perf printed no instructions line"
-    return count, (run / enabled if enabled else None), None
+        return None, None, None, "perf printed no %s line" % event
+    return count, (run / enabled if enabled else None), unit, None
+
+
+def perf_rates(text, events, seconds):
+    """One ``<rate|NA> <running %|NA> <unit|->`` line per event (canary_counter_check.sh's perf
+    oracles) and the problems that made an event NA."""
+    lines, problems = [], []
+    for event in events:
+        count, share, unit, problem = _perf_count(text, event)
+        if problem:
+            problems.append(problem)
+            lines.append("NA NA -")
+            continue
+        lines.append("%.6g %s %s" % (count / seconds,
+                                     "NA" if share is None else "%.2f" % (100.0 * share),
+                                     unit or "-"))
+    return lines, problems
 
 
 def perf_event_holders(proc_root="/proc", skip_comms=("hpcperfstatsd",)):
@@ -657,7 +675,7 @@ def check_instructions(a, b, perf, holders=None):
         return result(name, "NOT_RUN", reason="perf was not run for this window")
     if perf.get("error"):
         return result(name, "NOT_RUN", reason=perf["error"])
-    count, perf_share, problem = _perf_count(perf.get("output", ""))
+    count, perf_share, _, problem = _perf_count(perf.get("output", ""))
     if problem or not count:
         return result(name, "NOT_RUN", reason=problem or "perf counted 0 instructions")
     # Another perf_event holder leaves the daemon's counters part of their enabled time (D6 keys).
@@ -997,6 +1015,10 @@ def main(argv=None):
     s.add_argument("names", nargs="*")
     s = sub.add_parser("summarize")
     s.add_argument("--results", required=True)
+    s = sub.add_parser("perf-rates")
+    s.add_argument("--file", required=True)
+    s.add_argument("--seconds", type=float, required=True)
+    s.add_argument("events", nargs="+")
     args = p.parse_args(argv)
 
     if args.cmd == "arch":
@@ -1025,6 +1047,12 @@ def main(argv=None):
         for r in res:
             _print(r)
         append_results(args.results, res)
+        return 0
+    if args.cmd == "perf-rates":
+        lines, problems = perf_rates(_read(args.file) or "", args.events, args.seconds)
+        print("\n".join(lines))
+        for problem in problems:
+            print(problem, file=sys.stderr)
         return 0
     if args.cmd == "record":
         names = list(COUNTER_CHECKS) if args.all else args.names

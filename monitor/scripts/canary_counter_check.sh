@@ -13,7 +13,9 @@
 # daemon built before Phase 1b (keys absent) is reported, not failed. Run as root on a node with
 # the 3.1 debug RPM installed, from the monitor checkout. Nothing here reads the terminal,
 # every wait and external command is time-limited, and the GEMM load is stopped on any exit
-# (including Ctrl-C).
+# (including Ctrl-C). Every perf oracle here counts per CPU per second (PERF_STAT) and sums the
+# counts perf scaled (counter_accuracy.py perf-rates); a CPU-second perf never counted makes
+# that event NA and is named in the log.
 #
 # --scf instead checks the Grace SCF memory counters: it runs a DRAM-bound dp GEMM
 # (--size 4096, matrices larger than L3) and compares the monitor's arm_aarch64_imc
@@ -66,6 +68,9 @@ WINDOW=120
 WARM=60
 SHM="${CANARY_SHM:-/dev/shm/hpcperfstatsd-debug}"
 PERF="${CANARY_PERF:-perf}"
+# Per CPU (-A) per second (-I 1000), as counter_accuracy.py PERF_STAT_ARGS: one aggregate count
+# scaled by the window's totals reads low when perf's share of a counter varies.
+PERF_STAT=(stat -a -A -I 1000 "-x,")
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOAD="${CANARY_LOAD:-${HERE}/canary_gemm_load.sh}"
 WAIT_MAX="${CANARY_WAIT_MAX:-150}"
@@ -223,16 +228,15 @@ snap_measured() {
   done
 }
 
-# perf rates in KEYS order (one slot per event line, NA when not counted).
-# Output: "<key> <rate|NA> <running%|NA>".
-perf_rates() {
-  awk -F, -v keys="${KEYS}" -v win="$2" '
-    BEGIN { nk = split(keys, k, " ") }
-    NF>4 { n++; run[n]=$5; if ($1 ~ /^[0-9.]+$/) r[n]=$1/win }
-    END { for (j=1;j<=nk;j++)
-            printf "%s %s %s\n", k[j], (j in r) ? sprintf("%.6g", r[j]) : "NA",
-                   (j in run) ? run[j] : "NA" }
-  ' "$1"
+# perf_rates FILE SECONDS EVENT...: counter_accuracy.py perf-rates over PERF_STAT output, one
+# "<rate|NA> <running%|NA> <unit|->" line per EVENT; an event with a CPU-second perf never
+# counted is NA, and its "perf <event>: <not counted>" line goes to the log.
+perf_rates() { acc perf-rates --file "$1" --seconds "$2" "${@:3}"; }
+# FP slices: perf_rates of EVENTS in KEYS order. Output: "<key> <rate|NA> <running%|NA>".
+fp_perf_rates() {
+  # shellcheck disable=SC2086 # EVENTS splits into one argument per event
+  perf_rates "$1" "$2" ${EVENTS//,/ } |
+    awk -v keys="${KEYS}" 'BEGIN { split(keys, k, " ") } { n++; print k[n], $1, $2 }'
 }
 
 say "host $(hostname -s), $(rpm -q hpcperfstatsd 2>/dev/null || echo 'rpm query failed')"
@@ -269,7 +273,7 @@ scf_check() {
   # perf runs from just after sample a until the daemon writes the first sample after WINDOW,
   # and is divided by its own wall time, so both rates cover the same span of a varying load.
   t0=$(date +%s.%N)
-  timeout $((WINDOW + WAIT_MAX + 60)) "${PERF}" stat -a -x, -e "${ev}" -- sh -c '
+  timeout $((WINDOW + WAIT_MAX + 60)) "${PERF}" "${PERF_STAT[@]}" -e "${ev}" -- sh -c '
     sleep "$1"; ts() { awk "NF { print \$1; exit }" "$2" 2>/dev/null; }
     t=$(ts "$@"); i=0
     while [ "$(ts "$@")" = "$t" ] && [ "$i" -lt "$3" ]; do sleep 1; i=$((i + 1)); done
@@ -280,21 +284,17 @@ scf_check() {
   snap arm_aarch64_imc "${IMC_KEYS}" >"${WORK}/b"
   stop_load
   rates "${WORK}/a" "${WORK}/b" "${IMC_KEYS}" >"${WORK}/m"
-  # perf lines alternate rd (32-byte beats), wr (bytes) per PMU; sum each, keep any unit.
-  awk -F, -v win="${pwin}" '
-    NF>4 { n++; ok = ($1 ~ /^[0-9.]+$/); if (!ok) bad=1
-           if (n % 2) { rd += $1; ru = $2 } else { wr += $1; wu = $2 } }
-    END { if (bad || n == 0 || n % 2) print "NA NA - -"
-          else printf "%.6g %.6g %s %s\n", rd/win, wr/win, (ru=="" ? "-" : ru),
-                      (wu=="" ? "-" : wu) }
-  ' "${WORK}/perf" >"${WORK}/p"
+  # Rates summed over every PMU: rd in 32-byte beats, wr in bytes (any unit perf applied kept).
+  perf_rates "${WORK}/perf" "${pwin}" cmem_rd_data cmem_wr_total_bytes >"${WORK}/p"
   awk '
+    BEGIN { pr = pw = "NA"; ru = wu = "-" }
     FNR==NR { if ($1=="dram_cas_reads") mr=$2; if ($1=="dram_cas_writes") mw=$2
               dt=$3; nd=$4; next }
-    { pr=$1; pw=$2; ru=$3; wu=$4 }
+    FNR==1 { pr=$1; ru=$3 }
+    FNR==2 { pw=$1; wu=$3 }
     END {
       if (ru != "-" || wu != "-") printf "  WARN: perf applied a unit (%s / %s)\n", ru, wu
-      if (mr=="NA" || mw=="NA" || pr=="NA" || pr<=0 || pw<=0) {
+      if (mr=="NA" || mw=="NA" || pr=="NA" || pw=="NA" || pr<=0 || pw<=0) {
         printf "  monitor rd %s wr %s cas/s, perf rd %s beats/s wr %s B/s (%s s, %s rows)\n",
           mr, mw, pr, pw, dt, nd
         print "RESULT: FAIL"; exit 1 }
@@ -472,7 +472,7 @@ for p in ${PRECISIONS}; do
   snap_measured "${WORK}/a"
   snap host_cpu_hw "${SHARE_KEYS}" >"${WORK}/sa"
   g0=$(wc -l <"${GEMM_LOG}" 2>/dev/null || echo 0)
-  timeout $((WINDOW + 60)) "${PERF}" stat -a -x, -e "${EVENTS}" -- sleep "${WINDOW}" \
+  timeout $((WINDOW + 60)) "${PERF}" "${PERF_STAT[@]}" -e "${EVENTS}" -- sleep "${WINDOW}" \
     2>"${WORK}/perf" >/dev/null
   prc=$?
   [ "${prc}" -eq 0 ] || say "WARN: perf exit ${prc}"
@@ -488,7 +488,7 @@ for p in ${PRECISIONS}; do
   snap host_cpu_hw "${SHARE_KEYS}" >"${WORK}/sb"
   rates "${WORK}/a" "${WORK}/b" "${KEYS}" >"${WORK}/m"
   sharing_line "${p}"
-  perf_rates "${WORK}/perf" "${WINDOW}" >"${WORK}/p"
+  fp_perf_rates "${WORK}/perf" "${WINDOW}" >"${WORK}/p"
   paste -d' ' "${WORK}/m" "${WORK}/p" >"${WORK}/j"
   awk -v p="${p}" -v out="${SUMMARY}" '
     { key=$1; m=$2; dt=$3; n=$4; pr=$6; run=$7
