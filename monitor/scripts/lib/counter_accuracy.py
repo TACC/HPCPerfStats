@@ -107,6 +107,12 @@ MIRRORS = ("fast", "full")
 # the counters); GB200 under nvidia-powerd ran 7%, and the collects where they never ran add
 # nothing (NOT_SCHEDULED).
 MIN_RUNNING_SHARE = 0.40
+# perf stat -a for the instructions oracle: one count per CPU (-A) per second (-I 1000), each
+# scaled by its own enabled / running. One aggregate count scaled by the window's totals reads
+# low when perf's share differs between the load and the idle rest of the window or between the
+# loaded and the idle socket (c492-081 SKX full beside vnfs-collector: perf -a 2.697e12 against
+# 3.042e12 in the reduced pass, daemon 3.033e12 in both at equal GEMM GFLOP/s).
+PERF_STAT_ARGS = ("stat", "-a", "-A", "-I", "1000", "-x,", "-e", "instructions")
 
 # host_cpu_hw keys the GEMM windows judge (FLOPs, Intel lanes, instructions).
 INSTR_KEYS = ("instr_retired", "instr_retired_any")
@@ -601,15 +607,32 @@ def check_flops(a, b, precision, oracle_flops, arch_class):
 
 
 def _perf_count(text):
-    """(count, None) or (None, problem) for the ``instructions`` line of perf -x, output."""
+    """(count, share, None) or (None, None, problem) from perf -x, output: the sum of every
+    ``instructions`` line (each already scaled by perf; with -I / -A one per CPU per interval,
+    the count two fields before the event) and perf's running share of its enabled time (None
+    when no line gives one)."""
+    count, run, enabled = 0.0, 0.0, 0.0
+    lines = 0
     for line in text.splitlines():
         f = line.split(",")
-        if len(f) >= 3 and "instructions" in f[2]:
-            try:
-                return float(f[0]), None
-            except ValueError:
-                return None, "perf instructions: %s" % f[0]
-    return None, "perf printed no instructions line"
+        ev = next((i for i, x in enumerate(f) if "instructions" in x), -1)
+        if ev < 2:
+            continue
+        try:
+            count += float(f[ev - 2])
+        except ValueError:
+            return None, None, "perf instructions: %s" % f[ev - 2]
+        lines += 1
+        try:
+            r, pct = float(f[ev + 1]), float(f[ev + 2])
+        except (IndexError, ValueError):
+            continue
+        if pct > 0:
+            run += r
+            enabled += r * 100.0 / pct
+    if not lines:
+        return None, None, "perf printed no instructions line"
+    return count, (run / enabled if enabled else None), None
 
 
 def perf_event_holders(proc_root="/proc", skip_comms=("hpcperfstatsd",)):
@@ -634,7 +657,7 @@ def check_instructions(a, b, perf, holders=None):
         return result(name, "NOT_RUN", reason="perf was not run for this window")
     if perf.get("error"):
         return result(name, "NOT_RUN", reason=perf["error"])
-    count, problem = _perf_count(perf.get("output", ""))
+    count, perf_share, problem = _perf_count(perf.get("output", ""))
     if problem or not count:
         return result(name, "NOT_RUN", reason=problem or "perf counted 0 instructions")
     # Another perf_event holder leaves the daemon's counters part of their enabled time (D6 keys).
@@ -642,6 +665,8 @@ def check_instructions(a, b, perf, holders=None):
     enabled, _ = sum_delta(a, b, "host_cpu_hw", "pmu_enabled_time")
     share = "; daemon counters ran %.1f%% of their enabled time" % (100.0 * run / enabled) \
         if run is not None and enabled else ""
+    perf_note = "; perf -a ran %.1f%% of its enabled time" % (100.0 * perf_share) \
+        if perf_share is not None and perf_share < 1.0 else ""
     if share and run < MIN_RUNNING_SHARE * enabled:
         return result(name, "NOT_RUN", reason=(
             "%s, under %d%%: another perf_event holder takes the core counters (%s), and the "
@@ -653,7 +678,8 @@ def check_instructions(a, b, perf, holders=None):
         mine, problem = sum_delta(a, b, "host_cpu_hw", key)
         if not problem:
             return _ratio_result(name, "instructions", mine, count,
-                                 "daemon %s %.4g / perf -a %.4g%s" % (key, mine, count, share))
+                                 "daemon %s %.4g / perf -a %.4g%s%s"
+                                 % (key, mine, count, share, perf_note))
     return result(name, "NOT_RUN", reason=problem)
 
 
@@ -812,8 +838,7 @@ def run_window(shm, out, cmd, wait_max, load_timeout, log, perf=None, powercap=N
             if exe is None:
                 w["perf"] = {"output": "", "error": "perf not found (%s)" % perf}
             else:
-                perf_proc = _spawn([exe, "stat", "-a", "-x,", "-o", perf_out, "-e", "instructions"],
-                                   subprocess.DEVNULL)
+                perf_proc = _spawn([exe, *PERF_STAT_ARGS, "-o", perf_out], subprocess.DEVNULL)
                 procs.append(perf_proc)
         with open(log, "w") as logf:
             started = time.time()

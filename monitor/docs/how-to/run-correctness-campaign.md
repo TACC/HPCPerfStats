@@ -274,6 +274,8 @@ Each window end that reads `ROTATED_OUT` on a judged key takes that key from the
 A rotated key is then judged like any other; when the load ran shorter (cut short, or the interval could not be measured) it is `NOT_RUN` with the length it needed.
 `perf stat -a -e instructions` runs only in its own short window (`COUNTER_CHECK_SECONDS`): it holds a general counter, and over a rotated FLOP window the daemon would see it as another PMU user for more than `pmu_contention_window` collects, publish `PMU_CONTENDED` on the FLOP totals that window judges (`reduced`) and re-plan its groups.
 `instr_retired` is always on, so that window never grows with G.
+perf counts per CPU per second (`perf stat -a -A -I 1000`, `PERF_STAT_ARGS`), and the oracle sums the counts perf scaled line by line: one aggregate count scaled by the window's totals reads low when perf's share of its counter differs between the load and the idle rest of the window, or between the loaded and the idle socket.
+A CPU-second perf never counted (`<not counted>`) makes the check `NOT_RUN`; when perf's counter was shared, the line gives perf's running share too.
 The `instructions` line also gives the share of their enabled time the daemon's counters ran over the window (`pmu_running_time` / `pmu_enabled_time`).
 Under `MIN_RUNNING_SHARE` (40%, `scripts/lib/counter_accuracy.py`) the check is `NOT_RUN`, naming the perf_event holders found at the window start: another holder, such as `nvidia-powerd` on GB200, takes the core counters, and the collects where they never ran count nothing.
 The window's own `perf` group can at most halve the share, so above the floor the counts are compared and a miss FAILs.

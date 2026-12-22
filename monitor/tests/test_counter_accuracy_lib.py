@@ -525,6 +525,34 @@ class Instructions(unittest.TestCase):
         r = ca.check_instructions(self.A, self.B, self.PERF)
         self.assertNotIn("enabled time", r["reason"])
 
+    def test_perf_counts_per_cpu_per_interval(self):
+        # c492-081 (SKX, vnfs-collector holding counters, cpu_counter_mode full): the daemon read
+        # 3.033e12 instructions in both passes (equal GEMM GFLOP/s), perf -a 3.042e12 in pass 1
+        # and 2.697e12 in pass 2. perf's one aggregate count is scaled by the window's total
+        # enabled / running, which assumes its share was the same while the 20 s load ran as
+        # over the idle rest of the window and on the loaded and the idle socket. perf runs
+        # per CPU (-A) and per second (-I 1000), and the oracle sums the lines it scaled.
+        self.assertEqual(ca.PERF_STAT_ARGS[:6], ("stat", "-a", "-A", "-I", "1000", "-x,"))
+        out = ("# started on Tue Dec 22 23:21:30 2026\n\n"
+               "1.000,CPU0,4000,,instructions,500,50.00,,\n"
+               "1.000,CPU1,100,,instructions,1000,100.00,,\n"
+               "2.000,CPU0,5800,,instructions,1000,100.00,,\n"
+               "2.000,CPU1,100,,instructions,1000,100.00,,\n")
+        r = ca.check_instructions(self.A, self.B, {"output": out})
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertAlmostEqual(r["ratio"], 1.0)
+        self.assertIn("perf -a 1e+04", r["reason"])
+        self.assertIn("perf -a ran 87.5% of its enabled time", r["reason"])
+
+    def test_perf_cpu_interval_not_counted_is_not_run(self):
+        # A CPU-second where perf's counter never ran has no count to scale: the sum would miss
+        # it, so the oracle is incomplete.
+        out = ("1.000,CPU0,9900,,instructions,1000,100.00,,\n"
+               "1.000,CPU1,<not counted>,,instructions,0,0.00,,\n")
+        r = ca.check_instructions(self.A, self.B, {"output": out})
+        self.assertEqual(r["status"], "NOT_RUN", r)
+        self.assertIn("<not counted>", r["reason"])
+
     def test_perf_event_holders_skip_the_daemon(self):
         with tempfile.TemporaryDirectory() as d:
             for pid, comm, fds in ((10, "hpcperfstatsd", 3), (20, "nvidia-powerd", 2),

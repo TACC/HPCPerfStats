@@ -199,7 +199,8 @@ write) echo "write_load done total_bytes_written=$((d * 100 / ${FAKE_MEM_PCT:-10
 esac
 rm -f "$T/load.pid"
 EOF
-# Fake `perf stat -a -x, -o FILE -e instructions`: counts truth/instr until SIGINT.
+# Fake `perf stat -a -A -I 1000 -x, -e instructions -o FILE` (counter_accuracy PERF_STAT_ARGS):
+# counts truth/instr until SIGINT and writes one line.
 cat >"${T}/perf" <<'EOF'
 #!/usr/bin/env bash
 T=$(dirname "$0"); out=/dev/null
