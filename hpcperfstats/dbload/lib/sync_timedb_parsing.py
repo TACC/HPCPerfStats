@@ -1728,13 +1728,13 @@ def _maybe_raise_ingest_read_deadline(line_idx: Any, bytes_read: Any) -> None:
   Examples:
     >>> _maybe_raise_ingest_read_deadline(None, None)
   """
-  from hpcperfstats.dbload.lib.sync_timedb_ingest_progress import (
-    record_ingest_progress,
-  )
-
   if (line_idx and line_idx % _READ_LOOP_DEADLINE_EVERY_LINES == 0) or (
     bytes_read and bytes_read % _READ_LOOP_DEADLINE_EVERY_BYTES == 0
   ):
+    from hpcperfstats.dbload.lib.sync_timedb_ingest_progress import (
+      record_ingest_progress,
+    )
+
     record_ingest_progress(int(bytes_read or 0))
 
 

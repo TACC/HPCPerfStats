@@ -87,3 +87,40 @@ def test_idle_window_zero_disables_the_check(monkeypatch):
     _read_checkpoint(_LINES)
   finally:
     prog.end_ingest_progress(toks)
+
+
+def test_iter_stats_file_lines_does_not_import_per_line(tmp_path, monkeypatch):
+  """hpcperfstats03 2026-12-22: the read checkpoint ran a function-local
+  import on every line, so free-threaded ingest threads contended on
+  sys.modules for ~10M imports per 1.17 GB file. Only the checkpoint every
+  ``_READ_LOOP_DEADLINE_EVERY_LINES`` lines may import."""
+  import builtins
+
+  n_lines = 5000
+  path = tmp_path / "stats"
+  path.write_text("".join(f"{i} 1 h\n" for i in range(n_lines)))
+  real_import = builtins.__import__
+  count = {"n": 0}
+
+  def _counting_import(*args, **kwargs):
+    count["n"] += 1
+    return real_import(*args, **kwargs)
+
+  lines = []
+  monkeypatch.setattr(builtins, "__import__", _counting_import)
+  for line in parsing.iter_stats_file_lines(str(path)):
+    lines.append(line)
+  monkeypatch.setattr(builtins, "__import__", real_import)
+  assert len(lines) == n_lines
+  assert count["n"] < 10
+
+
+def test_read_checkpoint_calls_record_progress_only_on_the_boundary(
+  monkeypatch,
+):
+  calls = []
+  monkeypatch.setattr(prog, "record_ingest_progress", calls.append)
+  parsing._maybe_raise_ingest_read_deadline(_LINES - 1, 7)
+  assert calls == []
+  parsing._maybe_raise_ingest_read_deadline(_LINES, 9)
+  assert calls == [9]
