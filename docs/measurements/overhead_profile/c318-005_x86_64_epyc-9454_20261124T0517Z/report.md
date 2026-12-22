@@ -30,6 +30,11 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | PSS steady state (`daemon_pss_mib`) | 1.756 [1.671, 1.841] MiB |
 | USS steady state (`daemon_uss_mib`) | 1.665 [1.58, 1.749] MiB |
 | VmHWM (`daemon_vmhwm_mib`) | 4.202 [4.058, 4.347] MiB |
+| RSS peak (max over ALL legs) (`daemon_rss_peak_mib`) | 4.336 MiB |
+| RssAnon (heap) steady state (`daemon_rss_anon_mib`) | NOT_MEASURED (rss_anon_mib not available in ALL legs) |
+| RSS growth within a leg (`daemon_rss_slope_mib_per_h`) | 0.992 [0.5459, 1.438] MiB/h |
+| RSS change, first to last ALL leg (`daemon_rss_run_growth_mib`) | 0.09335 MiB |
+| Helper process RSS (ALL) (`helper_rss_mib`) | NOT_MEASURED (no helper process (standalone DCGM) sampled in ALL legs) |
 | Threads (`daemon_threads`) | 1 [1, 1] count |
 | Open FDs (`daemon_fds`) | 614 [614, 614] count |
 | perf_event FDs held (`daemon_perf_event_fds`) | 602 [602, 602] count |
@@ -55,7 +60,7 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | Node context switches, ALL − OFF (`node_ctxt_per_s_delta`) | 161.1 [129.7, 192.6] /s |
 | PSI cpu some avg10, ALL − OFF (`node_psi_cpu_some_avg10_delta`) | NOT_MEASURED (PSI not available (kernel without CONFIG_PSI or psi=0)) |
 | Node memory used, ALL − OFF (`node_mem_used_mib_delta`) | 65.23 [-776.4, 906.8] MiB |
-| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | 18.48 [18.26, 18.7] W |
+| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | 18.47 [18.25, 18.69] W |
 | Harness self-cost (sampler) (`harness_cpu_s_per_h`) | 65.9 [29.08, 102.7] core-s/h |
 | FWQ mean slowdown, ALL vs OFF (`fwq_mean_slowdown_pct`) | 0.4941 [0.4855, 0.5026] % |
 | FWQ p99 quantum, ALL / OFF (`fwq_p99_ratio`) | 1.014 [1.013, 1.014] ratio |
@@ -67,11 +72,13 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 
 ## Per-driver cost (SOLO − NONE, paired within block) — governor `performance`
 
-| Driver group | Types | CPU core-s/h [95% CI] | Share of ALL | ms/fast | ms/full | USS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 1.011 [0.8969, 1.125] | 0.6399 | — | — | 0.3564 | 9.987e+05 | 0.3293 | 0 | 0.009907 |  |
-| ib_mad | host_ib | 0.2331 [0.2012, 0.2649] | 0.1474 | — | — | 0.196 | 1.393e+04 | 4.773 | 0 | 0.0003222 |  |
-| x86_perf | amd_x86_rapl, amd_x86_uncore_df_genoa, host_cpu_hw | 0.1439 [0.09867, 0.189] | 0.09092 | — | — | 0.4376 | 2.538e+06 | 0.07874 | 602 | 0.003272 |  |
+Node core-s/h = daemon CPU + interrupt time + helper processes the group causes (CPU counter rotation, standalone DCGM); cite it, not daemon CPU alone.
+
+| Driver group | Types | Node core-s/h | Daemon CPU core-s/h [95% CI] | Interrupt Δ core-s/h | Helper Δ core-s/h | Share of ALL | ms/fast | ms/full | USS Δ MiB | RSS Δ MiB | Helper RSS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 0.928 | 1.011 [0.8969, 1.125] | -0.08301 | 0 | 0.6399 | — | — | 0.3564 | 0.6345 | 0 | 9.987e+05 | 0.3293 | 0 | 0.009907 |  |
+| ib_mad | host_ib | 0.2777 | 0.2331 [0.2012, 0.2649] | 0.04463 | 0 | 0.1474 | — | — | 0.196 | 0.4961 | 0 | 1.393e+04 | 4.773 | 0 | 0.0003222 |  |
+| x86_perf | amd_x86_rapl, amd_x86_uncore_df_genoa, host_cpu_hw | 2581 | 0.1439 [0.09867, 0.189] | 2580 | 0 | 0.09092 | — | — | 0.4376 | 0.6477 | 0 | 2.538e+06 | 0.07874 | 602 | 0.003272 |  |
 
 Framework (NONE): 0.2307 core-s/h
 Interaction residual: -0.03877 core-s/h
@@ -107,6 +114,15 @@ Cycles: 63
 | host_vfs | 63 | 0.04313 | 0.04344 | 0.0003149 |
 | amd_x86_rapl | 63 | 0.042 | 0.05506 | 0.01306 |
 | host_sysv_shm | 63 | 0.02759 | 0.02754 | 0 |
+
+## CPU counter rotation (kernel multiplexing, node interrupt cost)
+
+Group x86_perf on 96 CPUs, minus the same block's NONE leg. Charged to interrupt time on every core, not to the daemon.
+
+| Pairing | n | Interrupt cores | Interrupts/s | Per CPU /s | us per interrupt |
+| --- | --- | --- | --- | --- | --- |
+| SOLO - NONE | 3 | 0.7168 | 94,683 | 986.3 | 7.57 |
+| ALL - NONE | 6 | 0.7165 | 94,699 | 986.4 | 7.57 |
 
 ## Daemon threads (hottest, first usable ALL leg) — governor `performance`
 

@@ -30,6 +30,11 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | PSS steady state (`daemon_pss_mib`) | 1.517 [1.37, 1.663] MiB |
 | USS steady state (`daemon_uss_mib`) | 1.453 [1.307, 1.6] MiB |
 | VmHWM (`daemon_vmhwm_mib`) | 4.792 [3.542, 6.042] MiB |
+| RSS peak (max over ALL legs) (`daemon_rss_peak_mib`) | 3.844 MiB |
+| RssAnon (heap) steady state (`daemon_rss_anon_mib`) | NOT_MEASURED (rss_anon_mib not available in ALL legs) |
+| RSS growth within a leg (`daemon_rss_slope_mib_per_h`) | 0.3563 [0.1231, 0.5894] MiB/h |
+| RSS change, first to last ALL leg (`daemon_rss_run_growth_mib`) | 0.2323 MiB |
+| Helper process RSS (ALL) (`helper_rss_mib`) | NOT_MEASURED (no helper process (standalone DCGM) sampled in ALL legs) |
 | Threads (`daemon_threads`) | 1 [1, 1] count |
 | Open FDs (`daemon_fds`) | 1262 [1262, 1262] count |
 | perf_event FDs held (`daemon_perf_event_fds`) | 1252 [1252, 1252] count |
@@ -67,11 +72,13 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 
 ## Per-driver cost (SOLO − NONE, paired within block) — governor `performance`
 
-| Driver group | Types | CPU core-s/h [95% CI] | Share of ALL | ms/fast | ms/full | USS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 0.4374 [0.3854, 0.4894] | 0.4873 | — | — | 0.5326 | -17.22 | 0.3595 | 0 | 0 |  |
-| x86_perf | host_cpu_hw, intel_x86_rapl, intel_x86_uncore_imc_icx | 0.3444 [0.2965, 0.3922] | 0.3837 | — | — | 1.058 | -92.55 | -6.637e-06 | 1252 | 0 |  |
-| ib_mad | host_opa | 0.02697 [0.02013, 0.03381] | 0.03006 | — | — | 1.759 | -109.8 | 0.002399 | 0 | 0 |  |
+Node core-s/h = daemon CPU + interrupt time + helper processes the group causes (CPU counter rotation, standalone DCGM); cite it, not daemon CPU alone.
+
+| Driver group | Types | Node core-s/h | Daemon CPU core-s/h [95% CI] | Interrupt Δ core-s/h | Helper Δ core-s/h | Share of ALL | ms/fast | ms/full | USS Δ MiB | RSS Δ MiB | Helper RSS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 0.6385 | 0.4374 [0.3854, 0.4894] | 0.2011 | 0 | 0.4873 | — | — | 0.5326 | 0.5808 | 0 | -17.22 | 0.3595 | 0 | 0 |  |
+| x86_perf | host_cpu_hw, intel_x86_rapl, intel_x86_uncore_imc_icx | 5613 | 0.3444 [0.2965, 0.3922] | 5612 | 0 | 0.3837 | — | — | 1.058 | 1.07 | 0 | -92.55 | -6.637e-06 | 1252 | 0 |  |
+| ib_mad | host_opa | 0.1272 | 0.02697 [0.02013, 0.03381] | 0.1003 | 0 | 0.03006 | — | — | 1.759 | 1.759 | 0 | -109.8 | 0.002399 | 0 | 0 |  |
 
 Framework (NONE): 0.07805 core-s/h
 Interaction residual: 0.01117 core-s/h

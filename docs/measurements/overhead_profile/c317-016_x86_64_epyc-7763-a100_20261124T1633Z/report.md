@@ -30,6 +30,11 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | PSS steady state (`daemon_pss_mib`) | 140.1 [139, 141.2] MiB |
 | USS steady state (`daemon_uss_mib`) | 133.2 [132, 134.4] MiB |
 | VmHWM (`daemon_vmhwm_mib`) | 149.1 [148, 150.1] MiB |
+| RSS peak (max over ALL legs) (`daemon_rss_peak_mib`) | 149.8 MiB |
+| RssAnon (heap) steady state (`daemon_rss_anon_mib`) | NOT_MEASURED (rss_anon_mib not available in ALL legs) |
+| RSS growth within a leg (`daemon_rss_slope_mib_per_h`) | 0.7225 [0.4831, 0.9619] MiB/h |
+| RSS change, first to last ALL leg (`daemon_rss_run_growth_mib`) | -0.01218 MiB |
+| Helper process RSS (ALL) (`helper_rss_mib`) | NOT_MEASURED (no helper process (standalone DCGM) sampled in ALL legs) |
 | Threads (`daemon_threads`) | 7 [7, 7] count |
 | Open FDs (`daemon_fds`) | 820 [820, 820] count |
 | perf_event FDs held (`daemon_perf_event_fds`) | 778 [778, 778] count |
@@ -55,7 +60,7 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | Node context switches, ALL − OFF (`node_ctxt_per_s_delta`) | 200.2 [181.8, 218.6] /s |
 | PSI cpu some avg10, ALL − OFF (`node_psi_cpu_some_avg10_delta`) | NOT_MEASURED (PSI not available (kernel without CONFIG_PSI or psi=0)) |
 | Node memory used, ALL − OFF (`node_mem_used_mib_delta`) | 244.6 [-240.2, 729.4] MiB |
-| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | 24.22 [24.07, 24.37] W |
+| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | 24.17 [24.05, 24.3] W |
 | Harness self-cost (sampler) (`harness_cpu_s_per_h`) | 89.07 [44.8, 133.3] core-s/h |
 | FWQ mean slowdown, ALL vs OFF (`fwq_mean_slowdown_pct`) | 0.8616 [0.767, 0.9562] % |
 | FWQ p99 quantum, ALL / OFF (`fwq_p99_ratio`) | 1.014 [1.013, 1.014] ratio |
@@ -67,12 +72,14 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 
 ## Per-driver cost (SOLO − NONE, paired within block) — governor `performance`
 
-| Driver group | Types | CPU core-s/h [95% CI] | Share of ALL | ms/fast | ms/full | USS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| dcgm_gpu | nvidia_gpu | 736.3 [733.1, 739.6] | 1.017 | — | — | 132.2 | 4.384e+04 | 6.328 | 0 | 0.2268 |  |
-| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 1.578 [1.421, 1.735] | 0.00218 | — | — | 0.4327 | 1.283e+06 | 0.3227 | 0 | 0.005372 |  |
-| x86_perf | amd_x86_rapl, amd_x86_uncore_df_milan, host_cpu_hw | 0.3578 [0.3067, 0.4089] | 0.0004941 | — | — | 0.5241 | 3.3e+06 | 0.06878 | 778 | 0.004146 |  |
-| ib_mad | host_ib | 0.2584 [0.1707, 0.3461] | 0.0003568 | — | — | 0.1908 | 1.514e+04 | 4.763 | 0 | 0 |  |
+Node core-s/h = daemon CPU + interrupt time + helper processes the group causes (CPU counter rotation, standalone DCGM); cite it, not daemon CPU alone.
+
+| Driver group | Types | Node core-s/h | Daemon CPU core-s/h [95% CI] | Interrupt Δ core-s/h | Helper Δ core-s/h | Share of ALL | ms/fast | ms/full | USS Δ MiB | RSS Δ MiB | Helper RSS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dcgm_gpu | nvidia_gpu | 740.7 | 736.3 [733.1, 739.6] | 4.344 | 0.01985 | 1.017 | — | — | 132.2 | 146 | 0 | 4.384e+04 | 6.328 | 0 | 0.2268 |  |
+| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 2.36 | 1.578 [1.421, 1.735] | 0.7352 | 0.04657 | 0.00218 | — | — | 0.4327 | 0.7628 | 0 | 1.283e+06 | 0.3227 | 0 | 0.005372 |  |
+| x86_perf | amd_x86_rapl, amd_x86_uncore_df_milan, host_cpu_hw | 5498 | 0.3578 [0.3067, 0.4089] | 5498 | -0.2603 | 0.0004941 | — | — | 0.5241 | 0.6906 | 0 | 3.3e+06 | 0.06878 | 778 | 0.004146 |  |
+| ib_mad | host_ib | 0.4213 | 0.2584 [0.1707, 0.3461] | 0.1164 | 0.04658 | 0.0003568 | — | — | 0.1908 | 0.4401 | 0 | 1.514e+04 | 4.763 | 0 | 0 |  |
 
 Framework (NONE): 0.2714 core-s/h
 Interaction residual: -14.69 core-s/h

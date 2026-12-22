@@ -60,7 +60,7 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | Node context switches, ALL − OFF (`node_ctxt_per_s_delta`) | 36.53 [7.35, 65.71] /s |
 | PSI cpu some avg10, ALL − OFF (`node_psi_cpu_some_avg10_delta`) | NOT_MEASURED (PSI not available (kernel without CONFIG_PSI or psi=0)) |
 | Node memory used, ALL − OFF (`node_mem_used_mib_delta`) | -461 [-1616, 694.5] MiB |
-| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | -3.643 [-19.51, 12.22] W |
+| Package+DRAM power, ALL − OFF (`node_power_w_delta`) | -3.724 [-19.59, 12.14] W |
 | Harness self-cost (sampler) (`harness_cpu_s_per_h`) | 73.65 [50.53, 96.77] core-s/h |
 | FWQ mean slowdown, ALL vs OFF (`fwq_mean_slowdown_pct`) | 0.04369 [0.01243, 0.07494] % |
 | FWQ p99 quantum, ALL / OFF (`fwq_p99_ratio`) | 1.004 [1.003, 1.004] ratio |

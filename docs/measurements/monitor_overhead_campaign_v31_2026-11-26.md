@@ -24,22 +24,24 @@ reserved, idle node per node type, plus a counter-rotation check after each run.
 ### Per node
 
 Rotation = ALL - NONE interrupt time (kernel perf multiplexing, charged to every core, not to the
-daemon). Total = daemon + rotation.
+daemon). Total = daemon + rotation. RSS steady is the daemon's mean RSS over the ALL legs, peak
+RSS the maximum over all ALL legs, and RSS growth the least-squares slope within a leg
+(`profiles.md` has the confidence intervals).
 
-| Node | Node type | CPUs | Kernel | Governor | Daemon core-s/h | Rotation cores | Rotation core-s/h | Total core-s/h | us per rotation |
-|---|---|---|---|---|---|---|---|---|---|
-| c573-002 | Stampede3 amd-rtx, AMD Turin 9555 | 128 | el9 5.14 | performance | 2.76 | 0.389 | 1,400 | 1,403 | 3.04 |
-| c318-005 | LS6 Genoa 9454 | 96 | el8 4.18 | performance | 1.58 | 0.717 | 2,579 | 2,581 | 7.57 |
-| c313-031 | LS6 Milan 7763 | 128 | el8 4.18 | none | 2.67 | 1.181 | 4,251 | 4,253 | 9.25 |
-| c317-016 | LS6 Milan 7763 + A100 | 128 | el8 4.18 | performance | 724.1 | 1.483 | 5,339 | 6,063 | 11.69 |
-| c492-081 | Stampede3 SKX 8160 | 48 | el9 5.14 | performance | 0.82 | 0.994 | 3,579 | 3,580 | 20.81 |
-| c460-220 | Stampede3 ICX 8380 | 80 | el9 5.14 | performance | 0.90 | 1.560 | 5,615 | 5,616 | 19.56 |
-| c512-122 | Stampede3 SPR Max 9480 | 112 | el9 5.14 | performance | 1.59 | 0.867 | 3,120 | 3,122 | 7.87 |
-| c561-009 | Stampede3 SPR 8468 + H100 | 96 | el9 5.14 | performance | 1.57 | 0.559 | 2,014 | 2,015 | 5.85 |
-| c551-001 | Stampede3 SPR 8468 + PVC | 96 | el9 5.14 | performance | 1.17 | 0.576 | 2,072 | 2,073 | 6.13 |
-| c642-041 | Vista GH200 | 72 | el9 5.14 | performance | 0.91 | not measurable | - | >= 0.91 | - |
-| i618-141 | Vista Grace-Grace | 144 | el9 5.14 | performance | 1.62 | not measurable | - | >= 1.62 | - |
-| c122-018 | Horizon GB200 | 144 | el10 6.12 | ondemand | 2.40 | 0 added (nvidia-powerd already rotates) | 0 | 2.40 | - |
+| Node | Node type | CPUs | Kernel | Governor | Daemon core-s/h | RSS steady MiB | Peak RSS MiB | RSS growth MiB/h | Rotation cores | Rotation core-s/h | Total core-s/h | us per rotation |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| c573-002 | Stampede3 amd-rtx, AMD Turin 9555 | 128 | el9 5.14 | performance | 2.76 | 29.9 | 33.7 | -0.35 | 0.389 | 1,400 | 1,403 | 3.04 |
+| c318-005 | LS6 Genoa 9454 | 96 | el8 4.18 | performance | 1.58 | 4.01 | 4.34 | 0.99 | 0.717 | 2,579 | 2,581 | 7.57 |
+| c313-031 | LS6 Milan 7763 | 128 | el8 4.18 | none | 2.67 | 3.87 | 4.08 | 0.05 | 1.181 | 4,251 | 4,253 | 9.25 |
+| c317-016 | LS6 Milan 7763 + A100 | 128 | el8 4.18 | performance | 724.1 | 149 | 150 | 0.72 | 1.483 | 5,339 | 6,063 | 11.69 |
+| c492-081 | Stampede3 SKX 8160 | 48 | el9 5.14 | performance | 0.82 | 3.43 | 3.62 | 0.31 | 0.994 | 3,579 | 3,580 | 20.81 |
+| c460-220 | Stampede3 ICX 8380 | 80 | el9 5.14 | performance | 0.90 | 3.66 | 3.84 | 0.36 | 1.560 | 5,615 | 5,616 | 19.56 |
+| c512-122 | Stampede3 SPR Max 9480 | 112 | el9 5.14 | performance | 1.59 | 3.87 | 4.43 | 0.42 | 0.867 | 3,120 | 3,122 | 7.87 |
+| c561-009 | Stampede3 SPR 8468 + H100 | 96 | el9 5.14 | performance | 1.57 | 29.3 | 29.7 | 1.02 | 0.559 | 2,014 | 2,015 | 5.85 |
+| c551-001 | Stampede3 SPR 8468 + PVC | 96 | el9 5.14 | performance | 1.17 | 3.65 | 3.90 | 0.55 | 0.576 | 2,072 | 2,073 | 6.13 |
+| c642-041 | Vista GH200 | 72 | el9 5.14 | performance | 0.91 | 30.3 | 32.5 | 2.02 | not measurable | - | >= 0.91 | - |
+| i618-141 | Vista Grace-Grace | 144 | el9 5.14 | performance | 1.62 | 6.04 | 7.38 | 4.15 | not measurable | - | >= 1.62 | - |
+| c122-018 | Horizon GB200 | 144 | el10 6.12 | ondemand | 2.40 | 30.2 | 30.4 | -0.37 | 0 added (nvidia-powerd already rotates) | 0 | 2.40 | - |
 
 Grace kernels report 0 interrupt time, so rotation there (about 100 per second per CPU at a 10 ms
 interval) cannot be measured with `/proc/stat`. Whole-node busy time ALL - OFF was 3.5 core-s/h (95%

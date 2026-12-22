@@ -189,6 +189,20 @@
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
+    "daemon_rss_anon_mib": {
+      "status": "NOT_MEASURED",
+      "reason": "rss_anon_mib not available in ALL legs"
+    },
+    "daemon_rss_slope_mib_per_h": {
+      "value": -0.367755330688926,
+      "unit": "MiB/h",
+      "ci95": [
+        -0.392786593953566,
+        -0.342724067424286
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
     "daemon_threads": {
       "value": 2.0,
       "unit": "count",
@@ -348,6 +362,24 @@
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_peak_mib": {
+      "value": 30.4375,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_run_growth_mib": {
+      "value": 0.05312499999999787,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "helper_rss_mib": {
+      "status": "NOT_MEASURED",
+      "reason": "no helper process (standalone DCGM) sampled in ALL legs"
     },
     "broker_bytes_acked_per_h": {
       "value": 5075026.520363702,
@@ -588,11 +620,16 @@
         "ms_per_fast_sample": 5.592015471301952,
         "ms_per_full_sample": 6.389267007259385,
         "uss_mib_delta": 0.26311342592592596,
+        "rss_mib_delta": 0.32561342592592596,
         "broker_bytes_per_h_delta": 1376683.027913727,
         "wakeups_per_s_delta": 0.0007658620325180591,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.0009333484550100478,
-        "share_of_all": 0.2839966456184729
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.2839966456184729,
+        "node_core_s_per_h": 0.681983769228899
       },
       {
         "group": "ib_mad",
@@ -615,11 +652,16 @@
         "ms_per_fast_sample": 4.534397897269016,
         "ms_per_full_sample": 4.8072305835906874,
         "uss_mib_delta": 0.625,
+        "rss_mib_delta": 0.625,
         "broker_bytes_per_h_delta": 43377.56063463839,
         "wakeups_per_s_delta": 19.17975471894539,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.001000924287660314,
-        "share_of_all": 0.22916674540630796
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.22916674540630796,
+        "node_core_s_per_h": 0.5508682005407038
       },
       {
         "group": "arm_cpu",
@@ -642,11 +684,16 @@
         "ms_per_fast_sample": 2.817514976837266,
         "ms_per_full_sample": 3.5058335906119176,
         "uss_mib_delta": 0.6401273148148148,
+        "rss_mib_delta": 0.6401273148148148,
         "broker_bytes_per_h_delta": 3545890.092935557,
         "wakeups_per_s_delta": -0.009980832724631211,
         "perf_event_fds_delta": 1296.0,
         "init_cpu_s_delta": 0.0004688686429001907,
-        "share_of_all": 0.1533920198002845
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.1533920198002845,
+        "node_core_s_per_h": 0.3684706755554073
       },
       {
         "group": "dcgm_gpu",
@@ -669,11 +716,16 @@
         "ms_per_fast_sample": 1.9464813109454753,
         "ms_per_full_sample": 1.9544407974830171,
         "uss_mib_delta": 21.13270405330372,
+        "rss_mib_delta": 25.570204053303723,
         "broker_bytes_per_h_delta": 57127.75344081502,
         "wakeups_per_s_delta": 0.0008765151671842423,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.28537199247892453,
-        "share_of_all": 0.10080392739661481
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.10080392739661481,
+        "node_core_s_per_h": 0.24203829090607734
       },
       {
         "group": "hwmon_power",
@@ -696,11 +748,16 @@
         "ms_per_fast_sample": 1.4005194767449645,
         "ms_per_full_sample": 1.390163135661414,
         "uss_mib_delta": -0.020833333333333332,
+        "rss_mib_delta": -0.020833333333333332,
         "broker_bytes_per_h_delta": 8872.623904201773,
         "wakeups_per_s_delta": -0.011302578508813799,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.00028685629522867944,
-        "share_of_all": 0.06957243956352442
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.06957243956352442,
+        "node_core_s_per_h": 0.16714528505910456
       },
       {
         "group": "perf_event",
@@ -723,11 +780,16 @@
         "ms_per_fast_sample": 0.07240126941738205,
         "ms_per_full_sample": 0.07345620285411414,
         "uss_mib_delta": -0.041666666666666664,
+        "rss_mib_delta": -0.041666666666666664,
         "broker_bytes_per_h_delta": 17345.09435229854,
         "wakeups_per_s_delta": 0.002038167545053251,
         "perf_event_fds_delta": 4.0,
         "init_cpu_s_delta": 0.00013846298718717064,
-        "share_of_all": 0.003971526916889839
+        "irq_core_s_per_h_delta": 0.0,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.003971526916889839,
+        "node_core_s_per_h": 0.009469445155236641
       }
     ],
     "variants": [],
@@ -787,6 +849,99 @@
       "note": null
     },
     "method": "SOLO\u2212NONE paired within block; replicates max(pooled, half-range)"
+  },
+  "counter_rotation": {
+    "status": "ok",
+    "group": "arm_cpu",
+    "online_cpus": 144,
+    "solo": {
+      "n": 3,
+      "irq_cores": 0.0,
+      "intr_per_s": 9.63379820698598,
+      "intr_per_s_per_cpu": 0.06690137643740264,
+      "us_per_interrupt": 0.0
+    },
+    "all": {
+      "n": 6,
+      "irq_cores": 0.0,
+      "intr_per_s": 55.596426163298624,
+      "intr_per_s_per_cpu": 0.3860862928006849,
+      "us_per_interrupt": 0.0
+    },
+    "pairs": [
+      {
+        "leg_id": "performance-b1-SOLO-arm_cpu",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 65.35968209851126,
+        "intr_per_s_per_cpu": 0.4538866812396615,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b2-SOLO-arm_cpu",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 59.14745113026402,
+        "intr_per_s_per_cpu": 0.41074618840461125,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b3-SOLO-arm_cpu",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": -95.60573860781733,
+        "intr_per_s_per_cpu": -0.6639287403320648,
+        "us_per_interrupt": null
+      },
+      {
+        "leg_id": "performance-b1-ALL-first",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 84.68936880610272,
+        "intr_per_s_per_cpu": 0.5881206167090467,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b1-ALL-second",
+        "none_leg_id": "performance-b1-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 114.65002894031386,
+        "intr_per_s_per_cpu": 0.7961807565299573,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b2-ALL-first",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 94.9835302042593,
+        "intr_per_s_per_cpu": 0.6596078486406896,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b2-ALL-second",
+        "none_leg_id": "performance-b2-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 127.68294240279465,
+        "intr_per_s_per_cpu": 0.8866871000194073,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b3-ALL-first",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": 17.74398985057269,
+        "intr_per_s_per_cpu": 0.12322215174008812,
+        "us_per_interrupt": 0.0
+      },
+      {
+        "leg_id": "performance-b3-ALL-second",
+        "none_leg_id": "performance-b3-NONE-",
+        "irq_cores": 0.0,
+        "intr_per_s": -106.17130322425146,
+        "intr_per_s_per_cpu": -0.7373007168350796,
+        "us_per_interrupt": null
+      }
+    ]
   },
   "governor_sets": [
     {
@@ -959,6 +1114,20 @@
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
+        "daemon_rss_anon_mib": {
+          "status": "NOT_MEASURED",
+          "reason": "rss_anon_mib not available in ALL legs"
+        },
+        "daemon_rss_slope_mib_per_h": {
+          "value": -0.367755330688926,
+          "unit": "MiB/h",
+          "ci95": [
+            -0.392786593953566,
+            -0.342724067424286
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
         "daemon_threads": {
           "value": 2.0,
           "unit": "count",
@@ -1118,6 +1287,24 @@
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_peak_mib": {
+          "value": 30.4375,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_run_growth_mib": {
+          "value": 0.05312499999999787,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "helper_rss_mib": {
+          "status": "NOT_MEASURED",
+          "reason": "no helper process (standalone DCGM) sampled in ALL legs"
         },
         "broker_bytes_acked_per_h": {
           "value": 5075026.520363702,
@@ -1357,11 +1544,16 @@
             "ms_per_fast_sample": 5.592015471301952,
             "ms_per_full_sample": 6.389267007259385,
             "uss_mib_delta": 0.26311342592592596,
+            "rss_mib_delta": 0.32561342592592596,
             "broker_bytes_per_h_delta": 1376683.027913727,
             "wakeups_per_s_delta": 0.0007658620325180591,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.0009333484550100478,
-            "share_of_all": 0.2839966456184729
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.2839966456184729,
+            "node_core_s_per_h": 0.681983769228899
           },
           {
             "group": "ib_mad",
@@ -1384,11 +1576,16 @@
             "ms_per_fast_sample": 4.534397897269016,
             "ms_per_full_sample": 4.8072305835906874,
             "uss_mib_delta": 0.625,
+            "rss_mib_delta": 0.625,
             "broker_bytes_per_h_delta": 43377.56063463839,
             "wakeups_per_s_delta": 19.17975471894539,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.001000924287660314,
-            "share_of_all": 0.22916674540630796
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.22916674540630796,
+            "node_core_s_per_h": 0.5508682005407038
           },
           {
             "group": "arm_cpu",
@@ -1411,11 +1608,16 @@
             "ms_per_fast_sample": 2.817514976837266,
             "ms_per_full_sample": 3.5058335906119176,
             "uss_mib_delta": 0.6401273148148148,
+            "rss_mib_delta": 0.6401273148148148,
             "broker_bytes_per_h_delta": 3545890.092935557,
             "wakeups_per_s_delta": -0.009980832724631211,
             "perf_event_fds_delta": 1296.0,
             "init_cpu_s_delta": 0.0004688686429001907,
-            "share_of_all": 0.1533920198002845
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.1533920198002845,
+            "node_core_s_per_h": 0.3684706755554073
           },
           {
             "group": "dcgm_gpu",
@@ -1438,11 +1640,16 @@
             "ms_per_fast_sample": 1.9464813109454753,
             "ms_per_full_sample": 1.9544407974830171,
             "uss_mib_delta": 21.13270405330372,
+            "rss_mib_delta": 25.570204053303723,
             "broker_bytes_per_h_delta": 57127.75344081502,
             "wakeups_per_s_delta": 0.0008765151671842423,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.28537199247892453,
-            "share_of_all": 0.10080392739661481
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.10080392739661481,
+            "node_core_s_per_h": 0.24203829090607734
           },
           {
             "group": "hwmon_power",
@@ -1465,11 +1672,16 @@
             "ms_per_fast_sample": 1.4005194767449645,
             "ms_per_full_sample": 1.390163135661414,
             "uss_mib_delta": -0.020833333333333332,
+            "rss_mib_delta": -0.020833333333333332,
             "broker_bytes_per_h_delta": 8872.623904201773,
             "wakeups_per_s_delta": -0.011302578508813799,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.00028685629522867944,
-            "share_of_all": 0.06957243956352442
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.06957243956352442,
+            "node_core_s_per_h": 0.16714528505910456
           },
           {
             "group": "perf_event",
@@ -1492,11 +1704,16 @@
             "ms_per_fast_sample": 0.07240126941738205,
             "ms_per_full_sample": 0.07345620285411414,
             "uss_mib_delta": -0.041666666666666664,
+            "rss_mib_delta": -0.041666666666666664,
             "broker_bytes_per_h_delta": 17345.09435229854,
             "wakeups_per_s_delta": 0.002038167545053251,
             "perf_event_fds_delta": 4.0,
             "init_cpu_s_delta": 0.00013846298718717064,
-            "share_of_all": 0.003971526916889839
+            "irq_core_s_per_h_delta": 0.0,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.003971526916889839,
+            "node_core_s_per_h": 0.009469445155236641
           }
         ],
         "variants": [],

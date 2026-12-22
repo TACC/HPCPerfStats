@@ -56,41 +56,41 @@
   },
   "metrics": {
     "daemon_cpu_core_s_per_h": {
-      "value": 1.5935783973011441,
+      "value": 1.593578397301143,
       "unit": "core-s/h",
       "ci95": [
-        1.4637438506119242,
-        1.723412943990364
+        1.4637438506119231,
+        1.723412943990363
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "daemon_cpu_core_s_per_day": {
-      "value": 38.24588153522746,
+      "value": 38.24588153522743,
       "unit": "core-s/day",
       "ci95": [
-        35.129852414686184,
-        41.36191065576874
+        35.129852414686155,
+        41.36191065576871
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "daemon_cpu_pct_one_core": {
-      "value": 0.044266066591698454,
+      "value": 0.04426606659169841,
       "unit": "%",
       "ci95": [
-        0.04110260107761003,
-        0.047429532105786876
+        0.04110260107761002,
+        0.047429532105786806
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "daemon_cpu_pct_node": {
-      "value": 0.0003952327374258791,
+      "value": 0.00039523273742587874,
       "unit": "%",
       "ci95": [
-        0.0003669875096215182,
-        0.00042347796523024004
+        0.0003669875096215181,
+        0.0004234779652302394
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
@@ -179,6 +179,20 @@
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
+    "daemon_rss_anon_mib": {
+      "status": "NOT_MEASURED",
+      "reason": "rss_anon_mib not available in ALL legs"
+    },
+    "daemon_rss_slope_mib_per_h": {
+      "value": 0.4223702728634289,
+      "unit": "MiB/h",
+      "ci95": [
+        0.07491491545404638,
+        0.7698256302728114
+      ],
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
     "daemon_threads": {
       "value": 1.0,
       "unit": "count",
@@ -220,10 +234,10 @@
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "daemon_minflt_per_s": {
-      "value": 0.30505862660855876,
+      "value": 0.3050586266085588,
       "unit": "/s",
       "ci95": [
-        0.034056890275034946,
+        0.034056890275035,
         0.5760603629420826
       ],
       "n": 6,
@@ -280,11 +294,11 @@
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "startup_cpu_s": {
-      "value": 0.017727202544716245,
+      "value": 0.017727202544716252,
       "unit": "CPU-s",
       "ci95": [
-        0.007518662839014617,
-        0.027935742250417873
+        0.007518662839014624,
+        0.02793574225041788
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
@@ -300,11 +314,11 @@
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "daemon_cpu_core_s_per_h_under_load": {
-      "value": 1.38655777394547,
+      "value": 1.3865577739454704,
       "unit": "core-s/h",
       "ci95": [
-        1.104990216687266,
-        1.668125331203674
+        1.1049902166872665,
+        1.6681253312036743
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
@@ -339,6 +353,24 @@
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
+    "daemon_rss_peak_mib": {
+      "value": 4.4296875,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "daemon_rss_run_growth_mib": {
+      "value": 0.8226339509493186,
+      "unit": "MiB",
+      "ci95": null,
+      "n": 6,
+      "source": "raw/legs/*ALL*/samples.jsonl"
+    },
+    "helper_rss_mib": {
+      "status": "NOT_MEASURED",
+      "reason": "no helper process (standalone DCGM) sampled in ALL legs"
+    },
     "broker_bytes_acked_per_h": {
       "value": 4452409.64036617,
       "unit": "bytes/h",
@@ -370,11 +402,11 @@
       "source": "raw/legs/*ALL*/samples.jsonl"
     },
     "broker_bytes_per_send": {
-      "value": 371034.13669718086,
+      "value": 371034.1366971808,
       "unit": "bytes",
       "ci95": [
-        370583.14660420676,
-        371485.12679015496
+        370583.1466042067,
+        371485.1267901549
       ],
       "n": 6,
       "source": "raw/legs/*ALL*/samples.jsonl"
@@ -388,11 +420,11 @@
       "reason": "perf stat not run or events not counted"
     },
     "node_busy_cores_delta": {
-      "value": 0.8876519017778179,
+      "value": 0.8876519017778182,
       "unit": "cores",
       "ci95": [
         0.8846398951825334,
-        0.8906639083731025
+        0.8906639083731029
       ],
       "n": null,
       "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
@@ -408,31 +440,31 @@
       "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
     },
     "node_softirq_per_s_delta": {
-      "value": 12458.540331541288,
+      "value": 12458.54033154129,
       "unit": "/s",
       "ci95": [
-        11713.61880552473,
+        11713.618805524733,
         13203.461857557846
       ],
       "n": null,
       "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
     },
     "node_ctxt_per_s_delta": {
-      "value": 100.60354140393883,
+      "value": 100.60354140393838,
       "unit": "/s",
       "ci95": [
-        61.04990021913071,
-        140.15718258874696
+        61.049900219130485,
+        140.15718258874628
       ],
       "n": null,
       "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
     },
     "node_mem_used_mib_delta": {
-      "value": -36.99041032665173,
+      "value": -36.990410326652636,
       "unit": "MiB",
       "ci95": [
-        -144.06008564516233,
-        70.07926499185888
+        -144.06008564516324,
+        70.07926499185797
       ],
       "n": null,
       "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
@@ -442,21 +474,21 @@
       "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
     },
     "node_power_w_delta": {
-      "value": 5.338584896301086,
+      "value": 5.255428903684901,
       "unit": "W",
       "ci95": [
-        4.382922804090971,
-        6.2942469885112
+        4.319651569410393,
+        6.19120623795941
       ],
       "n": null,
       "source": "powercap/hwmon energy counters"
     },
     "harness_cpu_s_per_h": {
-      "value": 81.93462746024021,
+      "value": 81.9346274602402,
       "unit": "core-s/h",
       "ci95": [
-        35.36850534751021,
-        128.50074957297022
+        35.368505347510194,
+        128.5007495729702
       ],
       "n": 24,
       "source": "sampler /proc/self/schedstat"
@@ -472,11 +504,11 @@
       "source": "raw/legs/*/fwq/fwq_cpu*.bin"
     },
     "fwq_p99_ratio": {
-      "value": 1.0064998881253235,
+      "value": 1.0064998881253233,
       "unit": "ratio",
       "ci95": [
         1.005504335559201,
-        1.007495440691446
+        1.0074954406914456
       ],
       "n": 24,
       "source": "raw/legs/*/fwq/fwq_cpu*.bin"
@@ -544,9 +576,9 @@
           "intel_x86_uncore_imc_spr"
         ],
         "cpu_core_s_per_h": {
-          "mean": 0.7793326708726553,
-          "lo": 0.6887061550823222,
-          "hi": 0.8699591866629884,
+          "mean": 0.7793326708726558,
+          "lo": 0.6887061550823227,
+          "hi": 0.8699591866629889,
           "n": 3,
           "method": "replicates:max(pooled_within,half_range)",
           "n_blocks": 3
@@ -554,11 +586,16 @@
         "ms_per_fast_sample": null,
         "ms_per_full_sample": null,
         "uss_mib_delta": 1.497397116217585,
+        "rss_mib_delta": 1.4869804495509182,
         "broker_bytes_per_h_delta": -17.25487423639557,
         "wakeups_per_s_delta": 0.00018688880848971579,
         "perf_event_fds_delta": 1810.0,
-        "init_cpu_s_delta": 0.0014154683042965424,
-        "share_of_all": 0.4897583748002697
+        "init_cpu_s_delta": 0.0014154683042965348,
+        "irq_core_s_per_h_delta": 3124.3867137711445,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.48975837480027035,
+        "node_core_s_per_h": 3125.166046442017
       },
       {
         "group": "filesystem",
@@ -603,9 +640,9 @@
           "lustre_osc"
         ],
         "cpu_core_s_per_h": {
-          "mean": 0.7532662457234572,
-          "lo": 0.6669780982304762,
-          "hi": 0.8395543932164383,
+          "mean": 0.7532662457234571,
+          "lo": 0.666978098230476,
+          "hi": 0.8395543932164382,
           "n": 3,
           "method": "replicates:max(pooled_within,half_range)",
           "n_blocks": 3
@@ -613,11 +650,16 @@
         "ms_per_fast_sample": null,
         "ms_per_full_sample": null,
         "uss_mib_delta": 0.9687086271837148,
+        "rss_mib_delta": 1.0325107105170481,
         "broker_bytes_per_h_delta": 0.01160987651252062,
         "wakeups_per_s_delta": 0.3079647034650414,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.0,
-        "share_of_all": 0.4734397008437717
+        "irq_core_s_per_h_delta": 0.04212560355275722,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.473439700843772,
+        "node_core_s_per_h": 0.7953918492762143
       },
       {
         "group": "ib_mad",
@@ -630,39 +672,44 @@
           "host_opa"
         ],
         "cpu_core_s_per_h": {
-          "mean": 0.06522267912336847,
-          "lo": 0.010489775583830588,
-          "hi": 0.11995558266290636,
+          "mean": 0.06522267912336843,
+          "lo": 0.010489775583830657,
+          "hi": 0.11995558266290621,
           "n": 3,
           "method": "replicates:max(pooled_within,half_range)",
           "n_blocks": 3
         },
         "ms_per_fast_sample": null,
         "ms_per_full_sample": null,
-        "uss_mib_delta": 1.4261572712465551,
+        "uss_mib_delta": 1.4261572712465556,
+        "rss_mib_delta": 1.417042687913222,
         "broker_bytes_per_h_delta": 0.0006640652856238679,
         "wakeups_per_s_delta": 0.3348783230821395,
         "perf_event_fds_delta": 0.0,
         "init_cpu_s_delta": 0.0013209840866585225,
-        "share_of_all": 0.04156936936318538
+        "irq_core_s_per_h_delta": 0.10104685383957701,
+        "helper_core_s_per_h_delta": 0.0,
+        "helper_rss_mib_delta": 0.0,
+        "share_of_all": 0.04156936936318537,
+        "node_core_s_per_h": 0.16626953296294544
       }
     ],
     "variants": [],
     "framework": {
       "status": "ok",
       "cpu_core_s_per_h": {
-        "mean": 0.034102562549532485,
-        "lo": 0.031784868175240635,
-        "hi": 0.036420256923824335,
+        "mean": 0.034102562549532506,
+        "lo": 0.031784868175240656,
+        "hi": 0.036420256923824355,
         "n": 3,
         "method": "replicates:max(pooled_within,half_range)"
       }
     },
     "all": {
       "cpu_core_s_per_h": {
-        "mean": 1.5935783973011441,
-        "lo": 1.4637438506119242,
-        "hi": 1.723412943990364,
+        "mean": 1.593578397301143,
+        "lo": 1.4637438506119231,
+        "hi": 1.723412943990363,
         "n": 3,
         "method": "replicates:max(pooled_within,half_range)"
       },
@@ -692,9 +739,9 @@
     },
     "residual": {
       "cpu_core_s_per_h": {
-        "mean": -0.038345760967869395,
-        "lo": -0.22233862632147416,
-        "hi": 0.14564710438573536,
+        "mean": -0.03834576096787087,
+        "lo": -0.22233862632147403,
+        "hi": 0.14564710438573228,
         "n": 3,
         "method": "replicates:max(pooled_within,half_range)"
       },
@@ -709,90 +756,90 @@
     "online_cpus": 112,
     "solo": {
       "n": 3,
-      "irq_cores": 0.8678851982697626,
+      "irq_cores": 0.8678851982697625,
       "intr_per_s": 110216.90411762537,
       "intr_per_s_per_cpu": 984.0795010502264,
-      "us_per_interrupt": 7.874341364006864
+      "us_per_interrupt": 7.874341364006863
     },
     "all": {
       "n": 6,
-      "irq_cores": 0.866724961221911,
-      "intr_per_s": 110189.56515211216,
-      "intr_per_s_per_cpu": 983.8354031438583,
-      "us_per_interrupt": 7.865760426672942
+      "irq_cores": 0.8667249612219107,
+      "intr_per_s": 110189.56515211215,
+      "intr_per_s_per_cpu": 983.8354031438585,
+      "us_per_interrupt": 7.865760426672938
     },
     "pairs": [
       {
         "leg_id": "performance-b1-SOLO-x86_perf",
         "none_leg_id": "performance-b1-NONE-",
-        "irq_cores": 0.8675498429849096,
+        "irq_cores": 0.867549842984911,
         "intr_per_s": 110267.37722335034,
         "intr_per_s_per_cpu": 984.5301537799138,
-        "us_per_interrupt": 7.867692737695735
+        "us_per_interrupt": 7.867692737695748
       },
       {
         "leg_id": "performance-b2-SOLO-x86_perf",
         "none_leg_id": "performance-b2-NONE-",
-        "irq_cores": 0.8654483818864279,
+        "irq_cores": 0.865448381886428,
         "intr_per_s": 110201.59025672442,
         "intr_per_s_per_cpu": 983.9427701493252,
-        "us_per_interrupt": 7.853320263984292
+        "us_per_interrupt": 7.853320263984294
       },
       {
         "leg_id": "performance-b3-SOLO-x86_perf",
         "none_leg_id": "performance-b3-NONE-",
-        "irq_cores": 0.8706573699379504,
+        "irq_cores": 0.8706573699379485,
         "intr_per_s": 110181.7448728013,
         "intr_per_s_per_cpu": 983.7655792214401,
-        "us_per_interrupt": 7.902011090340563
+        "us_per_interrupt": 7.9020110903405465
       },
       {
         "leg_id": "performance-b1-ALL-first",
         "none_leg_id": "performance-b1-NONE-",
-        "irq_cores": 0.8694078125302972,
+        "irq_cores": 0.8694078125302964,
         "intr_per_s": 110230.98485346546,
         "intr_per_s_per_cpu": 984.2052219059416,
-        "us_per_interrupt": 7.887145467184535
+        "us_per_interrupt": 7.887145467184528
       },
       {
         "leg_id": "performance-b1-ALL-second",
         "none_leg_id": "performance-b1-NONE-",
-        "irq_cores": 0.8686148365260083,
+        "irq_cores": 0.868614836526009,
         "intr_per_s": 110204.1959604375,
         "intr_per_s_per_cpu": 983.9660353610491,
-        "us_per_interrupt": 7.881867191679659
+        "us_per_interrupt": 7.881867191679664
       },
       {
         "leg_id": "performance-b2-ALL-first",
         "none_leg_id": "performance-b2-NONE-",
-        "irq_cores": 0.8640380396320394,
+        "irq_cores": 0.8640380396320392,
         "intr_per_s": 110170.34422749165,
         "intr_per_s_per_cpu": 983.6637877454611,
-        "us_per_interrupt": 7.842746119117865
+        "us_per_interrupt": 7.842746119117863
       },
       {
         "leg_id": "performance-b2-ALL-second",
         "none_leg_id": "performance-b2-NONE-",
-        "irq_cores": 0.8659459388340716,
+        "irq_cores": 0.8659459388340711,
         "intr_per_s": 110207.29418249018,
         "intr_per_s_per_cpu": 983.993698057948,
-        "us_per_interrupt": 7.857428541890957
+        "us_per_interrupt": 7.857428541890953
       },
       {
         "leg_id": "performance-b3-ALL-first",
         "none_leg_id": "performance-b3-NONE-",
-        "irq_cores": 0.8655696313203308,
+        "irq_cores": 0.8655696313203303,
         "intr_per_s": 110173.63471570343,
         "intr_per_s_per_cpu": 983.6931671044949,
-        "us_per_interrupt": 7.856413501777284
+        "us_per_interrupt": 7.856413501777278
       },
       {
         "leg_id": "performance-b3-ALL-second",
         "none_leg_id": "performance-b3-NONE-",
-        "irq_cores": 0.8667735084887189,
+        "irq_cores": 0.8667735084887183,
         "intr_per_s": 110150.93697308464,
         "intr_per_s_per_cpu": 983.4905086882557,
-        "us_per_interrupt": 7.868961738387345
+        "us_per_interrupt": 7.8689617383873385
       }
     ]
   },
@@ -812,11 +859,11 @@
         },
         "wakeups_scope": "all_threads",
         "cpu_core_s_per_h": {
-          "value": 1.5935783973011441,
+          "value": 1.593578397301143,
           "unit": "core-s/h",
           "ci95": [
-            1.4637438506119242,
-            1.723412943990364
+            1.4637438506119231,
+            1.723412943990363
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
@@ -832,10 +879,10 @@
           "source": "sysfs scaling_cur_freq"
         },
         "off_busy_cores": {
-          "value": 0.04449599792964702,
+          "value": 0.04449599792964701,
           "unit": "cores",
           "ci95": [
-            0.04363805543242482,
+            0.04363805543242479,
             0.04535394042686922
           ],
           "n": 4,
@@ -844,41 +891,41 @@
       },
       "metrics": {
         "daemon_cpu_core_s_per_h": {
-          "value": 1.5935783973011441,
+          "value": 1.593578397301143,
           "unit": "core-s/h",
           "ci95": [
-            1.4637438506119242,
-            1.723412943990364
+            1.4637438506119231,
+            1.723412943990363
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "daemon_cpu_core_s_per_day": {
-          "value": 38.24588153522746,
+          "value": 38.24588153522743,
           "unit": "core-s/day",
           "ci95": [
-            35.129852414686184,
-            41.36191065576874
+            35.129852414686155,
+            41.36191065576871
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "daemon_cpu_pct_one_core": {
-          "value": 0.044266066591698454,
+          "value": 0.04426606659169841,
           "unit": "%",
           "ci95": [
-            0.04110260107761003,
-            0.047429532105786876
+            0.04110260107761002,
+            0.047429532105786806
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "daemon_cpu_pct_node": {
-          "value": 0.0003952327374258791,
+          "value": 0.00039523273742587874,
           "unit": "%",
           "ci95": [
-            0.0003669875096215182,
-            0.00042347796523024004
+            0.0003669875096215181,
+            0.0004234779652302394
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
@@ -967,6 +1014,20 @@
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
+        "daemon_rss_anon_mib": {
+          "status": "NOT_MEASURED",
+          "reason": "rss_anon_mib not available in ALL legs"
+        },
+        "daemon_rss_slope_mib_per_h": {
+          "value": 0.4223702728634289,
+          "unit": "MiB/h",
+          "ci95": [
+            0.07491491545404638,
+            0.7698256302728114
+          ],
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
         "daemon_threads": {
           "value": 1.0,
           "unit": "count",
@@ -1008,10 +1069,10 @@
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "daemon_minflt_per_s": {
-          "value": 0.30505862660855876,
+          "value": 0.3050586266085588,
           "unit": "/s",
           "ci95": [
-            0.034056890275034946,
+            0.034056890275035,
             0.5760603629420826
           ],
           "n": 6,
@@ -1068,11 +1129,11 @@
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "startup_cpu_s": {
-          "value": 0.017727202544716245,
+          "value": 0.017727202544716252,
           "unit": "CPU-s",
           "ci95": [
-            0.007518662839014617,
-            0.027935742250417873
+            0.007518662839014624,
+            0.02793574225041788
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
@@ -1088,11 +1149,11 @@
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "daemon_cpu_core_s_per_h_under_load": {
-          "value": 1.38655777394547,
+          "value": 1.3865577739454704,
           "unit": "core-s/h",
           "ci95": [
-            1.104990216687266,
-            1.668125331203674
+            1.1049902166872665,
+            1.6681253312036743
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
@@ -1127,6 +1188,24 @@
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
+        "daemon_rss_peak_mib": {
+          "value": 4.4296875,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "daemon_rss_run_growth_mib": {
+          "value": 0.8226339509493186,
+          "unit": "MiB",
+          "ci95": null,
+          "n": 6,
+          "source": "raw/legs/*ALL*/samples.jsonl"
+        },
+        "helper_rss_mib": {
+          "status": "NOT_MEASURED",
+          "reason": "no helper process (standalone DCGM) sampled in ALL legs"
+        },
         "broker_bytes_acked_per_h": {
           "value": 4452409.64036617,
           "unit": "bytes/h",
@@ -1158,11 +1237,11 @@
           "source": "raw/legs/*ALL*/samples.jsonl"
         },
         "broker_bytes_per_send": {
-          "value": 371034.13669718086,
+          "value": 371034.1366971808,
           "unit": "bytes",
           "ci95": [
-            370583.14660420676,
-            371485.12679015496
+            370583.1466042067,
+            371485.1267901549
           ],
           "n": 6,
           "source": "raw/legs/*ALL*/samples.jsonl"
@@ -1176,11 +1255,11 @@
           "reason": "perf stat not run or events not counted"
         },
         "node_busy_cores_delta": {
-          "value": 0.8876519017778179,
+          "value": 0.8876519017778182,
           "unit": "cores",
           "ci95": [
             0.8846398951825334,
-            0.8906639083731025
+            0.8906639083731029
           ],
           "n": null,
           "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
@@ -1196,31 +1275,31 @@
           "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
         },
         "node_softirq_per_s_delta": {
-          "value": 12458.540331541288,
+          "value": 12458.54033154129,
           "unit": "/s",
           "ci95": [
-            11713.61880552473,
+            11713.618805524733,
             13203.461857557846
           ],
           "n": null,
           "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
         },
         "node_ctxt_per_s_delta": {
-          "value": 100.60354140393883,
+          "value": 100.60354140393838,
           "unit": "/s",
           "ci95": [
-            61.04990021913071,
-            140.15718258874696
+            61.049900219130485,
+            140.15718258874628
           ],
           "n": null,
           "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
         },
         "node_mem_used_mib_delta": {
-          "value": -36.99041032665173,
+          "value": -36.990410326652636,
           "unit": "MiB",
           "ci95": [
-            -144.06008564516233,
-            70.07926499185888
+            -144.06008564516324,
+            70.07926499185797
           ],
           "n": null,
           "source": "raw/legs/*/samples.jsonl (ALL \u2212 OFF)"
@@ -1230,21 +1309,21 @@
           "reason": "PSI not available (kernel without CONFIG_PSI or psi=0)"
         },
         "node_power_w_delta": {
-          "value": 5.338584896301086,
+          "value": 5.255428903684901,
           "unit": "W",
           "ci95": [
-            4.382922804090971,
-            6.2942469885112
+            4.319651569410393,
+            6.19120623795941
           ],
           "n": null,
           "source": "powercap/hwmon energy counters"
         },
         "harness_cpu_s_per_h": {
-          "value": 81.93462746024021,
+          "value": 81.9346274602402,
           "unit": "core-s/h",
           "ci95": [
-            35.36850534751021,
-            128.50074957297022
+            35.368505347510194,
+            128.5007495729702
           ],
           "n": 24,
           "source": "sampler /proc/self/schedstat"
@@ -1260,11 +1339,11 @@
           "source": "raw/legs/*/fwq/fwq_cpu*.bin"
         },
         "fwq_p99_ratio": {
-          "value": 1.0064998881253235,
+          "value": 1.0064998881253233,
           "unit": "ratio",
           "ci95": [
             1.005504335559201,
-            1.007495440691446
+            1.0074954406914456
           ],
           "n": 24,
           "source": "raw/legs/*/fwq/fwq_cpu*.bin"
@@ -1331,9 +1410,9 @@
               "intel_x86_uncore_imc_spr"
             ],
             "cpu_core_s_per_h": {
-              "mean": 0.7793326708726553,
-              "lo": 0.6887061550823222,
-              "hi": 0.8699591866629884,
+              "mean": 0.7793326708726558,
+              "lo": 0.6887061550823227,
+              "hi": 0.8699591866629889,
               "n": 3,
               "method": "replicates:max(pooled_within,half_range)",
               "n_blocks": 3
@@ -1341,11 +1420,16 @@
             "ms_per_fast_sample": null,
             "ms_per_full_sample": null,
             "uss_mib_delta": 1.497397116217585,
+            "rss_mib_delta": 1.4869804495509182,
             "broker_bytes_per_h_delta": -17.25487423639557,
             "wakeups_per_s_delta": 0.00018688880848971579,
             "perf_event_fds_delta": 1810.0,
-            "init_cpu_s_delta": 0.0014154683042965424,
-            "share_of_all": 0.4897583748002697
+            "init_cpu_s_delta": 0.0014154683042965348,
+            "irq_core_s_per_h_delta": 3124.3867137711445,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.48975837480027035,
+            "node_core_s_per_h": 3125.166046442017
           },
           {
             "group": "filesystem",
@@ -1390,9 +1474,9 @@
               "lustre_osc"
             ],
             "cpu_core_s_per_h": {
-              "mean": 0.7532662457234572,
-              "lo": 0.6669780982304762,
-              "hi": 0.8395543932164383,
+              "mean": 0.7532662457234571,
+              "lo": 0.666978098230476,
+              "hi": 0.8395543932164382,
               "n": 3,
               "method": "replicates:max(pooled_within,half_range)",
               "n_blocks": 3
@@ -1400,11 +1484,16 @@
             "ms_per_fast_sample": null,
             "ms_per_full_sample": null,
             "uss_mib_delta": 0.9687086271837148,
+            "rss_mib_delta": 1.0325107105170481,
             "broker_bytes_per_h_delta": 0.01160987651252062,
             "wakeups_per_s_delta": 0.3079647034650414,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.0,
-            "share_of_all": 0.4734397008437717
+            "irq_core_s_per_h_delta": 0.04212560355275722,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.473439700843772,
+            "node_core_s_per_h": 0.7953918492762143
           },
           {
             "group": "ib_mad",
@@ -1417,39 +1506,44 @@
               "host_opa"
             ],
             "cpu_core_s_per_h": {
-              "mean": 0.06522267912336847,
-              "lo": 0.010489775583830588,
-              "hi": 0.11995558266290636,
+              "mean": 0.06522267912336843,
+              "lo": 0.010489775583830657,
+              "hi": 0.11995558266290621,
               "n": 3,
               "method": "replicates:max(pooled_within,half_range)",
               "n_blocks": 3
             },
             "ms_per_fast_sample": null,
             "ms_per_full_sample": null,
-            "uss_mib_delta": 1.4261572712465551,
+            "uss_mib_delta": 1.4261572712465556,
+            "rss_mib_delta": 1.417042687913222,
             "broker_bytes_per_h_delta": 0.0006640652856238679,
             "wakeups_per_s_delta": 0.3348783230821395,
             "perf_event_fds_delta": 0.0,
             "init_cpu_s_delta": 0.0013209840866585225,
-            "share_of_all": 0.04156936936318538
+            "irq_core_s_per_h_delta": 0.10104685383957701,
+            "helper_core_s_per_h_delta": 0.0,
+            "helper_rss_mib_delta": 0.0,
+            "share_of_all": 0.04156936936318537,
+            "node_core_s_per_h": 0.16626953296294544
           }
         ],
         "variants": [],
         "framework": {
           "status": "ok",
           "cpu_core_s_per_h": {
-            "mean": 0.034102562549532485,
-            "lo": 0.031784868175240635,
-            "hi": 0.036420256923824335,
+            "mean": 0.034102562549532506,
+            "lo": 0.031784868175240656,
+            "hi": 0.036420256923824355,
             "n": 3,
             "method": "replicates:max(pooled_within,half_range)"
           }
         },
         "all": {
           "cpu_core_s_per_h": {
-            "mean": 1.5935783973011441,
-            "lo": 1.4637438506119242,
-            "hi": 1.723412943990364,
+            "mean": 1.593578397301143,
+            "lo": 1.4637438506119231,
+            "hi": 1.723412943990363,
             "n": 3,
             "method": "replicates:max(pooled_within,half_range)"
           },
@@ -1479,9 +1573,9 @@
         },
         "residual": {
           "cpu_core_s_per_h": {
-            "mean": -0.038345760967869395,
-            "lo": -0.22233862632147416,
-            "hi": 0.14564710438573536,
+            "mean": -0.03834576096787087,
+            "lo": -0.22233862632147403,
+            "hi": 0.14564710438573228,
             "n": 3,
             "method": "replicates:max(pooled_within,half_range)"
           },
@@ -2196,7 +2290,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9338713550886446,
+      "busy_cores": 0.933871355088644,
       "cur_freq_mhz": {
         "min": 2085.604,
         "p50": 2436.53975,
@@ -2255,7 +2349,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.934548684531827,
+      "busy_cores": 0.9345486845318275,
       "cur_freq_mhz": {
         "min": 2055.212,
         "p50": 2440.865,
@@ -2292,7 +2386,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03893385285601868,
+      "busy_cores": 0.03893385285601863,
       "cur_freq_mhz": {
         "min": 2085.669,
         "p50": 3500.0,
@@ -2329,7 +2423,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.04483998570434778,
+      "busy_cores": 0.04483998570434781,
       "cur_freq_mhz": {
         "min": 2088.854,
         "p50": 3500.0,
@@ -2374,7 +2468,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03892917784465997,
+      "busy_cores": 0.038929177844659886,
       "cur_freq_mhz": {
         "min": 2059.513,
         "p50": 3500.0,
@@ -2413,7 +2507,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03792689577270313,
+      "busy_cores": 0.037926895772703036,
       "cur_freq_mhz": {
         "min": 2115.835,
         "p50": 3500.0,
@@ -2454,7 +2548,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.932443438073126,
+      "busy_cores": 0.9324434380731235,
       "cur_freq_mhz": {
         "min": 2125.936,
         "p50": 2444.6454999999996,
@@ -2513,7 +2607,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9287742171446138,
+      "busy_cores": 0.9287742171446136,
       "cur_freq_mhz": {
         "min": 2090.881,
         "p50": 2435.5645,
@@ -2572,7 +2666,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9312466888929997,
+      "busy_cores": 0.9312466888930003,
       "cur_freq_mhz": {
         "min": 2051.206,
         "p50": 2433.87,
@@ -2609,7 +2703,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03793242593769862,
+      "busy_cores": 0.037932425937698605,
       "cur_freq_mhz": {
         "min": 2077.531,
         "p50": 3500.0,
@@ -2646,7 +2740,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.044445725207691134,
+      "busy_cores": 0.04444572520769114,
       "cur_freq_mhz": {
         "min": 2067.619,
         "p50": 3500.0,
@@ -2691,7 +2785,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03872775754355519,
+      "busy_cores": 0.03872775754355518,
       "cur_freq_mhz": {
         "min": 2090.432,
         "p50": 3500.0,
@@ -2730,7 +2824,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.037797099951283476,
+      "busy_cores": 0.03779709995128346,
       "cur_freq_mhz": {
         "min": 2060.171,
         "p50": 3500.0,
@@ -2771,7 +2865,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9300444257525976,
+      "busy_cores": 0.9300444257525972,
       "cur_freq_mhz": {
         "min": 2107.089,
         "p50": 2433.96,
@@ -2830,7 +2924,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9324158123413917,
+      "busy_cores": 0.932415812341394,
       "cur_freq_mhz": {
         "min": 2089.941,
         "p50": 2439.84925,
@@ -2889,7 +2983,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9320306402453123,
+      "busy_cores": 0.9320306402453115,
       "cur_freq_mhz": {
         "min": 2106.286,
         "p50": 2434.125,
@@ -2948,7 +3042,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9324317622432534,
+      "busy_cores": 0.9324317622432533,
       "cur_freq_mhz": {
         "min": 2066.371,
         "p50": 2436.246,
@@ -2985,7 +3079,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03931816152612819,
+      "busy_cores": 0.03931816152612808,
       "cur_freq_mhz": {
         "min": 2096.646,
         "p50": 3500.0,
@@ -3022,7 +3116,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.045207082900496784,
+      "busy_cores": 0.04520708290049676,
       "cur_freq_mhz": {
         "min": 2118.103,
         "p50": 3500.0,
@@ -3049,7 +3143,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.04349119790605238,
+      "busy_cores": 0.04349119790605233,
       "cur_freq_mhz": {
         "min": 2060.457,
         "p50": 3500.0,
@@ -3098,7 +3192,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9352333340142549,
+      "busy_cores": 0.9352333340142559,
       "cur_freq_mhz": {
         "min": 2138.341,
         "p50": 2439.395,
@@ -3153,7 +3247,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.03725823907495294,
+      "busy_cores": 0.03725823907495283,
       "cur_freq_mhz": {
         "min": 2065.695,
         "p50": 3500.0,
@@ -3233,7 +3327,7 @@
       "governor_observed": [
         "performance"
       ],
-      "busy_cores": 0.9369080486775668,
+      "busy_cores": 0.9369080486775688,
       "cur_freq_mhz": {
         "min": 2108.38,
         "p50": 2436.7705,

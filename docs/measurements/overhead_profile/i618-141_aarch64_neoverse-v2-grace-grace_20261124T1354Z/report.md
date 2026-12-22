@@ -30,6 +30,11 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 | PSS steady state (`daemon_pss_mib`) | 3.014 [2.797, 3.231] MiB |
 | USS steady state (`daemon_uss_mib`) | 2.707 [2.691, 2.723] MiB |
 | VmHWM (`daemon_vmhwm_mib`) | 6.438 [5.125, 7.75] MiB |
+| RSS peak (max over ALL legs) (`daemon_rss_peak_mib`) | 7.375 MiB |
+| RssAnon (heap) steady state (`daemon_rss_anon_mib`) | NOT_MEASURED (rss_anon_mib not available in ALL legs) |
+| RSS growth within a leg (`daemon_rss_slope_mib_per_h`) | 4.148 [0.1648, 8.131] MiB/h |
+| RSS change, first to last ALL leg (`daemon_rss_run_growth_mib`) | -1.164 MiB |
+| Helper process RSS (ALL) (`helper_rss_mib`) | NOT_MEASURED (no helper process (standalone DCGM) sampled in ALL legs) |
 | Threads (`daemon_threads`) | 1 [1, 1] count |
 | Open FDs (`daemon_fds`) | 1461 [1461, 1461] count |
 | perf_event FDs held (`daemon_perf_event_fds`) | 1300 [1300, 1300] count |
@@ -67,13 +72,15 @@ Wakeups/s (voluntary + nonvoluntary context switches of every daemon thread) doe
 
 ## Per-driver cost (SOLO − NONE, paired within block) — governor `performance`
 
-| Driver group | Types | CPU core-s/h [95% CI] | Share of ALL | ms/fast | ms/full | USS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 0.7039 [0.6254, 0.7823] | 0.434 | — | — | 0.1675 | 1.135e+06 | 0.565 | 0 | 0.0001607 |  |
-| arm_cpu | host_cpu_hw | 0.6607 [0.5859, 0.7356] | 0.4073 | — | — | 0.3526 | 3.559e+06 | 0.0009372 | 1296 | -2.871e-05 |  |
-| hwmon_power | host_power_socket | 0.132 [0.117, 0.1471] | 0.08142 | — | — | 0 | 8877 | 2.124e-05 | 0 | -0.0001214 |  |
-| ib_mad | host_ib | 0.1237 [0.1064, 0.1409] | 0.07614 | — | — | 0.1875 | 1.369e+04 | 4.763 | 0 | 7.98e-05 |  |
-| perf_event | arm_aarch64_imc | 0.002506 [-0.001934, 0.006946] | 0.001574 | — | — | 0 | 1.727e+04 | 2.113e-05 | 4 | -3.54e-05 |  |
+Node core-s/h = daemon CPU + interrupt time + helper processes the group causes (CPU counter rotation, standalone DCGM); cite it, not daemon CPU alone.
+
+| Driver group | Types | Node core-s/h | Daemon CPU core-s/h [95% CI] | Interrupt Δ core-s/h | Helper Δ core-s/h | Share of ALL | ms/fast | ms/full | USS Δ MiB | RSS Δ MiB | Helper RSS Δ MiB | Broker Δ B/h | Wakeups Δ/s | perf FDs Δ | Init Δ CPU-s | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| filesystem | beegfs_client, host_block, host_cpu, host_mem, host_net, host_nfs, host_numa, host_proc, host_ps, host_roofline_peak, host_sysv_shm, host_tmpfs, host_vfs, host_vm, lustre_llite, lustre_mdc, lustre_osc | 0.7039 | 0.7039 [0.6254, 0.7823] | 0 | 0 | 0.434 | — | — | 0.1675 | 0.2925 | 0 | 1.135e+06 | 0.565 | 0 | 0.0001607 |  |
+| arm_cpu | host_cpu_hw | 0.6607 | 0.6607 [0.5859, 0.7356] | 0 | 0 | 0.4073 | — | — | 0.3526 | 0.3526 | 0 | 3.559e+06 | 0.0009372 | 1296 | -2.871e-05 |  |
+| hwmon_power | host_power_socket | 0.132 | 0.132 [0.117, 0.1471] | 0 | 0 | 0.08142 | — | — | 0 | 0 | 0 | 8877 | 2.124e-05 | 0 | -0.0001214 |  |
+| ib_mad | host_ib | 0.1237 | 0.1237 [0.1064, 0.1409] | 0 | 0 | 0.07614 | — | — | 0.1875 | 0.25 | 0 | 1.369e+04 | 4.763 | 0 | 7.98e-05 |  |
+| perf_event | arm_aarch64_imc | 0.002506 | 0.002506 [-0.001934, 0.006946] | 0 | 0 | 0.001574 | — | — | 0 | 0 | 0 | 1.727e+04 | 2.113e-05 | 4 | -3.54e-05 |  |
 
 Framework (NONE): 0.04623 core-s/h
 Interaction residual: -0.04678 core-s/h
