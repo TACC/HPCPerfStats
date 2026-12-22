@@ -1,5 +1,6 @@
 """listend SIGTERM exit contract: flag-only handler, exit 143 after teardown."""
 
+import itertools
 import os
 import signal
 import threading
@@ -424,6 +425,65 @@ def test_broker_wait_line_is_rate_limited(harness, monkeypatch):
   assert len(waits) == 1
   assert "attempts=1 suppressed_n=0 error_type=AMQPConnectionError" in waits[0]
   assert len(ready) == 1 and f"attempts={broker.attempts}" in ready[0]
+
+
+def _simulated_broker_outage(monkeypatch, outage_s):
+  """Run one broker wait on a fake clock against an ``outage_s`` refusal.
+
+  Returns ``(start, [(t, line), ...])``: every listend line with the fake
+  monotonic time it was logged at.
+  """
+  now = [1000.0]
+  start = now[0]
+  logs: list[tuple[float, str]] = []
+
+  def _wait(timeout):
+    now[0] += timeout
+    return False
+
+  def _probe():
+    if now[0] - start < outage_s:
+      return AMQPConnectionError("Connection refused")
+    return None
+
+  m = monkeypatch.setattr
+  m(listend, "log_print", lambda msg, **_k: logs.append((now[0], msg)))
+  m(listend.time, "monotonic", lambda: now[0])
+  m(listend._idle_monitor_stop_event, "wait", _wait)
+  m(listend, "_amqp_broker_probe", _probe)
+  assert listend._wait_for_amqp_broker() is True
+  return start, logs
+
+
+def test_broker_wait_line_backs_off_over_a_long_outage(monkeypatch):
+  """hpcperfstats02 2026-12-21: RabbitMQ down for hours (disk full) logged
+  ``broker_wait`` every 30 s, 442 lines that failed LISTEND-LOG-VOLUME."""
+  outage_s = 3 * 3600.0
+  start, logs = _simulated_broker_outage(monkeypatch, outage_s)
+  waits = [(t, m) for t, m in logs if m.startswith("listend broker_wait ")]
+  ready = [(t, m) for t, m in logs if m.startswith("listend broker_ready ")]
+  assert len(waits) <= 25
+  assert waits[0][0] == start and " attempts=1 suppressed_n=0 " in waits[0][1]
+  gaps = [b[0] - a[0] for a, b in itertools.pairwise(waits)]
+  assert gaps[0] == pytest.approx(listend.BROKER_WAIT_LOG_INTERVAL_S)
+  assert gaps == sorted(gaps)
+  assert max(gaps) == pytest.approx(listend.BROKER_WAIT_LOG_MAX_INTERVAL_S)
+  logged_or_held = sum(
+    1 + int(m.split(" suppressed_n=")[1].split()[0]) for _t, m in waits
+  )
+  assert f" attempts={logged_or_held} " in waits[-1][1]
+  assert len(ready) == 1
+  ready_t, ready_line = ready[0]
+  assert ready_t - start <= outage_s + listend.BROKER_PROBE_INTERVAL_S
+  probes = int(outage_s / listend.BROKER_PROBE_INTERVAL_S) + 1
+  assert ready_line.endswith(f" attempts={probes}")
+
+
+def test_broker_wait_backoff_restarts_fast_on_the_next_wait(monkeypatch):
+  _simulated_broker_outage(monkeypatch, 3 * 3600.0)
+  start, logs = _simulated_broker_outage(monkeypatch, 100.0)
+  waits = [t for t, m in logs if m.startswith("listend broker_wait ")]
+  assert waits[:2] == [start, start + listend.BROKER_WAIT_LOG_INTERVAL_S]
 
 
 def test_sigterm_during_broker_wait_exits_143_without_consumers(

@@ -35,7 +35,8 @@ A second process that exits on `listend is already running` never holds the floc
 
 Before it starts any AMQP consumer, `main` waits for the broker: it opens and closes one connection every `BROKER_PROBE_INTERVAL_S` until the broker accepts.
 The wait has no deadline, because listend has nothing to do without the broker; SIGTERM ends it within one probe and exits 143 with no consumer started.
-While the broker refuses, listend logs `listend broker_wait waited_s= attempts= suppressed_n= error_type= error=` at most once per `BROKER_WAIT_LOG_INTERVAL_S` (`suppressed_n=` counts the refused attempts not logged); when it accepts, one `listend broker_ready waited_s= attempts=` line.
+While the broker refuses, listend logs `listend broker_wait waited_s= attempts= suppressed_n= error_type= error=` on the first refusal and again after `BROKER_WAIT_LOG_INTERVAL_S`; the gap then doubles after each line up to `BROKER_WAIT_LOG_MAX_INTERVAL_S`, so an outage of hours stays a few lines per hour (`suppressed_n=` counts the refused attempts not logged).
+When it accepts, listend logs one `listend broker_ready waited_s= attempts=` line at once; the next wait starts again at the short gap.
 The `BOOT_READY_WAIT_S` window for `boot_ready` starts after `broker_ready`, so the per-consumer start stagger runs against an accepting broker.
 
 Exit codes:

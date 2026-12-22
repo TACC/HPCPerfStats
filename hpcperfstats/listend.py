@@ -87,8 +87,9 @@ Attributes:
     above the 541 reconnect backoff cap and below the deploy smoke's boot
     stall limit.
   BROKER_PROBE_INTERVAL_S: Sleep between boot broker probes.
-  BROKER_WAIT_LOG_INTERVAL_S: At most one ``listend broker_wait`` line per
-    this many seconds.
+  BROKER_WAIT_LOG_INTERVAL_S: Gap between the first two ``listend
+    broker_wait`` lines of a wait; each later gap doubles.
+  BROKER_WAIT_LOG_MAX_INTERVAL_S: Cap of the doubling ``broker_wait`` gap.
   AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
     RabbitMQ connection`` and one ``Starting Connection`` line per this many
     seconds across all consumers.
@@ -353,6 +354,7 @@ def _listend_exit_code(
 BOOT_READY_WAIT_S = 90.0
 BROKER_PROBE_INTERVAL_S = 1.0
 BROKER_WAIT_LOG_INTERVAL_S = 30.0
+BROKER_WAIT_LOG_MAX_INTERVAL_S = 600.0
 AMQP_CONNECT_ERROR_LOG_INTERVAL_S = 30.0
 
 
@@ -389,9 +391,12 @@ def _wait_for_amqp_broker() -> bool:
 
   listend has nothing to do without the broker, so the wait has no
   wall-clock deadline and reports progress. While refused it logs
-  ``listend broker_wait`` at most once per ``BROKER_WAIT_LOG_INTERVAL_S``
-  (``suppressed_n=`` counts the attempts not logged); on accept it logs one
-  ``listend broker_ready`` line. SIGTERM ends the wait within one probe.
+  ``listend broker_wait`` on the first refusal, then after
+  ``BROKER_WAIT_LOG_INTERVAL_S``, with the gap doubling after each line up
+  to ``BROKER_WAIT_LOG_MAX_INTERVAL_S`` so an outage of hours stays a few
+  lines per hour (``suppressed_n=`` counts the attempts not logged). On
+  accept it logs one ``listend broker_ready`` line at once; each wait
+  starts again at the short gap. SIGTERM ends the wait within one probe.
 
   Returns:
     bool: True when the broker accepted, False when shutdown began first.
@@ -418,6 +423,10 @@ def _wait_for_amqp_broker() -> bool:
         f" error={_format_amqp_consume_error(exc)[:200]}",
         flush=True,
       )
+      if attempts > 1:
+        throttle.interval_s = min(
+          2 * throttle.interval_s, BROKER_WAIT_LOG_MAX_INTERVAL_S
+        )
     if _idle_monitor_stop_event.wait(BROKER_PROBE_INTERVAL_S):
       return False
 
