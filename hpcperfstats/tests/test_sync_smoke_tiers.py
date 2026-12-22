@@ -1120,6 +1120,39 @@ def test_stall_discover():
   assert sev(run(cid, make_ctx([]))) == {"skipped"}
 
 
+def test_stall_discover_counts_walk_progress_lines_as_liveness():
+  """hpcperfstats01 2026-12-21: a whole-archive walk (215,022 files) ran
+  ~75 min between ``discover seen=`` lines while it printed ``progress``
+  lines with ``discover=`` / ``skip_complete=`` every ~10 min."""
+  cid = "SYNC-STALL-DISCOVER"
+  busy = census(1, busy="discover")
+  seen = line(2, "discover-bg", "queue_orchestrator discover seen=5 ingest=1")
+  coord = "reconstruct-coordinator"
+  skip = line(
+    3000, coord, "queue_orchestrator progress day=2026-12-10 skip_complete=2"
+  )
+  disc = line(
+    6000,
+    coord,
+    "queue_orchestrator progress day=2026-12-16 discover=1"
+    " skip_complete=27 ingest=1 ingested=1 populate_wait=1",
+  )
+  assert sev(run(cid, make_ctx([busy, seen, disc], end=BASE + 7200))) == {
+    "info"
+  }
+  assert sev(run(cid, make_ctx([busy, seen, skip], end=BASE + 5000))) == {
+    "info"
+  }
+  reconstruct = line(
+    6000,
+    coord,
+    "queue_orchestrator progress day=2026-11-25 reconstruct_enq=120"
+    " incomplete_seen=120",
+  )
+  stale = make_ctx([busy, seen, reconstruct], end=BASE + 7200)
+  assert sev(run(cid, stale)) == {"fail"}
+
+
 def test_stall_discover_records_its_threshold_margin_without_regrading():
   busy = census(1, busy="discover")
   seen = line(2, "discover-bg", "queue_orchestrator discover seen=5 ingest=1")
@@ -1234,6 +1267,17 @@ def test_invariants_get_previous_facts_and_census_context():
   assert ctx.busy_kinds == frozenset() and ctx.queues_changing is True
   busy = make_ctx([census(1, busy="append,discover")]).busy_kinds
   assert busy == {"append", "discover"}
+
+
+def test_invariants_get_the_age_of_an_advancing_seal_only(monkeypatch):
+  seen = []
+  monkeypatch.setattr(T, "check_invariants", lambda f, c: seen.append(c))
+  seal = census(1, dc_stage="2026-11-21:seal:9779:28")
+  verify = census(1, dc_stage="2026-11-21:verify:600:28")
+  for lines in ([seal], [verify], [census(1, dc_stage="-")]):
+    T.check_invariant_set(make_ctx(lines))
+  got = [(c.running_day, c.running_seal_age) for c in seen]
+  assert got == [("2026-11-21", 9779.0), ("2026-11-21", None), (None, None)]
 
 
 def test_job_store_stale_judges_queue_change_after_the_snapshot():

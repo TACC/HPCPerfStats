@@ -69,6 +69,8 @@ class InvariantContext:
       late-segment restore the append dispatch held), or None without it.
     running_day (str | None): Day of the newest census ``dc_stage`` that is
       still advancing (its raw waits for that stage), or None.
+    running_seal_age (float | None): Age in seconds of that stage when it
+      is a seal (other days wait for its seal slot), or None.
     space_pressure (bool | None): Whether the newest census ``space=``
       reads ``pressure`` (sealed-day restores are refused), or None
       without the token.
@@ -79,6 +81,7 @@ class InvariantContext:
   queues_changing: bool | None = None
   late_held: int | None = None
   running_day: str | None = None
+  running_seal_age: float | None = None
   space_pressure: bool | None = None
 
 
@@ -276,14 +279,19 @@ def check_verified_raw_stuck(
   stuck (hpcperfstats02 2026-10-19: 1507 verified raw files kept while
   the day lost every seal slot). Fails when the oldest such day is stuck,
   since seal slots go to the oldest waiting day first; warns when only
-  newer days are, as they can wait behind it. Raw on disk is
+  newer days are, as they can wait behind it, and while a seal still
+  advances, as the stuck days wait for its slot (hpcperfstats02
+  2026-12-22: three days yielded ``seal_slot_busy`` for hours behind
+  2026-11-21's seal; a newer day holding the slot is
+  ``SYNC-STALL-SEAL-SLOT-ORDER``). Raw on disk is
   ``verified_on_disk``, or ``verified_pending`` when the collector's stat
   budget ran out; entries whose raw is already gone are stale bookkeeping
   and reported as info (``stale_entries``).
 
   Args:
     facts (dict): Facts document.
-    ctx (InvariantContext): Supplies ``prev_facts``.
+    ctx (InvariantContext): Supplies ``prev_facts``, ``running_day`` and
+      ``running_seal_age``.
 
   Returns:
     list[Finding]: One ``VERIFIED-RAW-STUCK`` finding.
@@ -344,13 +352,19 @@ def check_verified_raw_stuck(
   }
   if stuck:
     days = sorted(stuck)[:SAMPLE_MAX]
+    behind = (
+      f"; waiting behind {ctx.running_day}'s seal, advancing for "
+      f"{ctx.running_seal_age:.0f}s"
+      if ctx.running_seal_age is not None
+      else ""
+    )
     return [
       _finding(
         name,
-        "fail" if min(pending) in stuck else "warn",
+        "warn" if behind or min(pending) not in stuck else "fail",
         f"{len(stuck)} seal-quiet day(s) kept their verified raw since "
         f"the previous tier: {', '.join(f'{d} ({stuck[d]})' for d in days)}"
-        f"{note}",
+        f"{note}{behind}",
         expected="verified raw deleted by the next day_close pass",
         actual={d: {"now": stuck[d], "before": before[d]} for d in days},
       )

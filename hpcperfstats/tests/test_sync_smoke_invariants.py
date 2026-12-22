@@ -349,6 +349,29 @@ def test_verified_raw_stuck_skips_the_day_a_running_stage_holds(healthy):
   ) == ("fail")
 
 
+def test_verified_raw_stuck_warns_behind_an_older_days_advancing_seal(healthy):
+  """hpcperfstats02 2026-12-22: 2026-11-21's seal held the slot for hours
+  (``dc_stage=2026-11-21:seal:9779:28``) while 2026-11-27, -28 and 12-05
+  yielded ``seal_slot_busy`` with their verified raw: ordered waiting."""
+  _verified_manifest(healthy, 3)
+  prev = collect_tree(healthy)
+  facts = collect_tree(healthy)
+  sealing = inv.InvariantContext(
+    prev_facts=prev, running_day="2025-12-31", running_seal_age=9779.0
+  )
+  got = next(
+    f
+    for f in inv.check_invariants(facts, sealing)
+    if f.id == PREFIX + "VERIFIED-RAW-STUCK"
+  )
+  assert got.severity == "warn"
+  assert "2025-12-31" in got.message and "9779" in got.message
+  other_stage = inv.InvariantContext(prev_facts=prev, running_day="2025-12-31")
+  assert _severity(
+    inv.check_invariants(facts, other_stage), "VERIFIED-RAW-STUCK"
+  ) == ("fail")
+
+
 def test_verified_raw_stuck_warns_when_only_a_newer_day_waits(healthy):
   _verified_manifest(healthy, 3)
   newer = healthy / "archive" / ".sync_timedb_day_raw_removal"

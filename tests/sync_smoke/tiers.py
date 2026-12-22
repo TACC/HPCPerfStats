@@ -35,7 +35,8 @@ Attributes:
   HANDLED_ELSEWHERE (frozenset[str]): Signature ids whose lines other
     checks grade (kept out of ``SYNC-COMPONENT-ERROR``).
   DEAD_END_BAD_RE (re.Pattern[str]): Dead-end snapshot ERROR / report mode.
-  DISCOVER_SEEN_RE (re.Pattern[str]): A discover pass result line.
+  DISCOVER_LIVE_RE (re.Pattern[str]): A discover pass result line, or a
+    walk ``progress`` line with ``discover=`` or ``skip_complete=``.
   WRITE_BEHIND_ERR_RE (re.Pattern[str]): E9 write-behind failure ERROR.
   REAPED_RE (re.Pattern[str]): ``reaped kind= count=`` line.
   SIG (dict[str, Signature]): ``signatures.SIGNATURES`` by id.
@@ -117,10 +118,13 @@ HANDLED_ELSEWHERE = frozenset(
 DEAD_END_BAD_RE = re.compile(
   r"dead_end migration snapshot failed|migrations run in report mode"
 )
-DISCOVER_SEEN_RE = re.compile(r"\bdiscover seen=")
 WRITE_BEHIND_ERR_RE = re.compile(r"write-behind write failed name=(\S+)")
 REAPED_RE = re.compile(r"queue_orchestrator reaped kind=\S+ count=(\d+)")
 SIG: dict[str, Signature] = {s.id: s for s in SIGNATURES}
+DISCOVER_LIVE_RE = re.compile(
+  rf"\bdiscover seen=|{SIG['PROGRESS-DAY'].regex}"
+  r" .*\b(?:discover|skip_complete)="
+)
 
 
 class TierContext(core.TierContext):
@@ -2345,14 +2349,20 @@ def check_seal_guard_merge(ctx: TierContext) -> list[Finding]:
 
 
 def stall_discover(ctx: TierContext) -> list[Finding]:
-  """``SYNC-STALL-DISCOVER``: discover busy with no pass result.
+  """``SYNC-STALL-DISCOVER``: discover busy with no walk progress.
+
+  A whole-archive walk prints ``discover seen=`` once per pass (about
+  75 min on 215,022 files, hpcperfstats01 2026-12-21) and a
+  ``queue_orchestrator progress day=`` line with ``discover=`` or
+  ``skip_complete=`` as it goes; either counts as liveness
+  (``reconstruct_enq``-only progress lines do not).
 
   Args:
     ctx (TierContext): Tier inputs.
 
   Returns:
     list[Finding]: Fail when the newest census has ``busy=discover`` and
-    no ``discover seen=`` line came for ``DISCOVER_STALL_S``.
+    no discover liveness line came for ``DISCOVER_STALL_S``.
 
   Examples:
     >>> stall_discover(ctx(records=[]))  # doctest: +SKIP
@@ -2362,7 +2372,7 @@ def stall_discover(ctx: TierContext) -> list[Finding]:
     return [finding(cid, "skipped", "no census lines")]
   if "discover" not in ctx.busy_kinds:
     return [finding(cid, "info", "discover not busy")]
-  seen = [r for r in ctx.records if DISCOVER_SEEN_RE.search(r.message)]
+  seen = [r for r in ctx.records if DISCOVER_LIVE_RE.search(r.message)]
   since = ts(seen[-1]) if seen else ctx.window_start
   idle = ctx.end - since
   ctx.margin(cid, "DISCOVER_STALL_S", idle, C.DISCOVER_STALL_S)
@@ -2371,11 +2381,11 @@ def stall_discover(ctx: TierContext) -> list[Finding]:
       finding(
         cid,
         "fail",
-        f"discover busy with no discover seen= for {idle:.0f}s",
+        f"discover busy with no walk progress for {idle:.0f}s",
         evidence=seen[-1:] or ctx.census[-1:],
       )
     ]
-  return [finding(cid, "info", f"last discover pass {idle:.0f}s ago")]
+  return [finding(cid, "info", f"last discover progress {idle:.0f}s ago")]
 
 
 def stall_rss_hold(ctx: TierContext) -> list[Finding]:
@@ -2613,6 +2623,7 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
     >>> check_invariant_set(ctx(records=[], facts=None))  # doctest: +SKIP
   """
   mtime = ((ctx.facts or {}).get("job_store") or {}).get("mtime")
+  stage = ctx.progressing_stage
   late = num(ctx.census[-1].tokens.get("late_held")) if ctx.census else None
   space = next(
     (r.tokens["space"] for r in reversed(ctx.census) if "space" in r.tokens),
@@ -2627,7 +2638,8 @@ def check_invariant_set(ctx: TierContext) -> list[Finding]:
       if mtime is None
       else ctx.queues_changed_after(float(mtime)),
       late_held=None if late is None else int(late),
-      running_day=(ctx.progressing_stage or (None,))[0],
+      running_day=stage and stage[0],
+      running_seal_age=stage[2] if stage and stage[1] == "seal" else None,
       space_pressure=space if space is None else space == "pressure",
     ),
   )

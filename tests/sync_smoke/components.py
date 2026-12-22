@@ -27,7 +27,8 @@ Attributes:
   STAGE_AGE_WARN_S (float): E7 ``dc_stage`` age that warns (4.5x the
     longest seal of the calibration capture).
   DISCOVER_STALL_S (float): ``busy=discover`` with no ``discover seen=``
-    line for this long fails.
+    or walk ``progress`` (``discover=`` / ``skip_complete=``) line for
+    this long fails.
   RSS_HOLD_STALL_S (float): ``rss_hold ... inflight=0`` lasting this long
     fails.
   CODON_STALL_S (float): Full ``codon_slot_occ`` with frozen
