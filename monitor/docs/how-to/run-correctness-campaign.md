@@ -160,7 +160,7 @@ After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks th
    Every leg's `Config:` line must show the harness conf's `cpu_counter_mode` and `pmu_contention=10/0.90/600s`, every leg that runs `host_cpu_hw` must log the class's begin verdicts (`HPCS_CLASS` names the class of a host outside `correctness_classes.tsv`), no forbidden line may appear, a contention WARN must name a holder (the harness's own `perf stat -p` is one), and no hourly status line may show `opa_mad_fail_delta` above 0.
 3. Runs `measurement/bin/spool_drain_check.sh` (spool-first: the daemon behind a closed broker port spills to the disk spool and drains it oldest first once the conf is back; `hps-cc-<host>/spool_drain.txt`; `SPOOL_CHECK=0` skips it).
 4. Packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs, this visit's correctness reports and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`, `host:dir`); copy the archive as your own user.
-5. Removes the package and every conf (see [Hand the node back](#hand-the-node-back)); the post-run exits with the removal's status.
+5. Removes the package, every conf and the spool (see [Hand the node back](#hand-the-node-back)); the post-run exits with the removal's status.
    It refuses, and removes nothing, while the overhead harness still runs.
 
 To retry a visit, run the joint script again: the failed visit removed its package, so the rerun builds a new debug RPM, and `--check` refuses only a package someone else installed that sorts at or above the one it builds.
@@ -168,8 +168,8 @@ Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_
 
 ### Hand the node back
 
-Every campaign visit ends without our package or conf on the node, pass or fail, so the sys admins' next fleet RPM install never meets a newer campaign Release.
-`remove_monitor_package` (`measurement/lib/remove_package.sh`) stops the unit, runs `rpm -e hpcperfstatsd`, and deletes `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` and `.rpmnew`, and the conf copies under `~/hps_campaign/`.
+Every campaign visit ends without our package, conf or spool on the node, pass or fail, so the sys admins' next fleet RPM install never meets a newer campaign Release and their next daemon never sends the visit's samples.
+`remove_monitor_package` (`measurement/lib/remove_package.sh`) stops the unit, runs `rpm -e hpcperfstatsd`, and deletes `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` and `.rpmnew`, the conf copies under `~/hps_campaign/`, and the daemon's spool `/var/lib/hpcperfstats/dump` (unsent samples are dropped), then `/var/lib/hpcperfstats` when it is empty.
 It prints `== removed hpcperfstatsd and /etc/hpcperfstats (rpm -q: not installed)`, or a `STOP:` line with the recovery command.
 TERM or Ctrl-C from the verify on removes it too; a STOP before the debug RPM install (allocation, lock, `--check`) removes nothing.
 Tests: `measurement/tests/test_remove_package.py`.
@@ -180,6 +180,8 @@ A visit or run killed with SIGKILL, and a standalone run of `rpm_debug_shm_verif
 ```bash
 rpm -e hpcperfstatsd
 rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*
+rm -rf /var/lib/hpcperfstats/dump
+rmdir /var/lib/hpcperfstats
 ```
 
 ## Validate the shm messages by hand

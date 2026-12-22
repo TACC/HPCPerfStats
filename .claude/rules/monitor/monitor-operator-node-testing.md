@@ -21,7 +21,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 
 Every operator verification or measurement run on a compute node ends by removing our RPM and every file under `/etc/hpcperfstats/`, on every exit path: pass, fail, STOP and Ctrl-C (user decision 2026-12-21, approval step waived because the user asked for this rule).
 
-- Removal means: stop the unit, `rpm -e hpcperfstatsd`, then delete `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` / `.rpmnew`, and the conf copies a visit keeps under `~/hps_campaign/` (broker keys, harness conf).
+- Removal means: stop the unit, `rpm -e hpcperfstatsd`, then delete `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` / `.rpmnew`, the conf copies a visit keeps under `~/hps_campaign/` (broker keys, harness conf), and the daemon's spool `/var/lib/hpcperfstats/dump` with `/var/lib/hpcperfstats` when that is left empty (user decision 2026-12-22: unsent debug-run samples are dropped, so the next fleet daemon never sends them to production). The unit passes no `-t` and its sandbox writes only below `/var/lib/hpcperfstats`, so that default is the only spool. A symlinked spool loses the link, never its target.
 - A failed run removes too; a rerun rebuilds the debug RPM (about 10 min). No visit keeps a debug RPM for a rerun.
 - The node is left without our package, conf or unit by design. No step records the node's pre-visit conf or unit state to put back, and no step installs a release RPM only to leave it on the node.
 - A STOP before our first install (allocation, lock, `--check`, pin checkout) removes nothing: the node keeps what it had.
@@ -33,7 +33,7 @@ A campaign Release (`5.v315` and the like) sorts above the fleet's Release. Left
 
 ## How
 
-- One helper: `remove_monitor_package` in `measurement/lib/remove_package.sh` (`HPCS_ETC_DIR` / `HPCS_SYSCONFIG` override the paths for tests). Call it; never paste a second `rpm -e` / `rm` list into a script.
+- One helper: `remove_monitor_package` in `measurement/lib/remove_package.sh` (`HPCS_ETC_DIR` / `HPCS_SYSCONFIG` / `HPCS_DUMP_DIR` override the paths for tests). Call it; never paste a second `rpm -e` / `rm` list into a script.
 - It prints one last-step line, `== removed hpcperfstatsd and /etc/hpcperfstats (rpm -q: not installed)`, or a STOP line with the recovery command and status 1. A second call in the same shell returns the first result.
 - Where the visit ends:
   - `campaign_post_node.sh` (both modes): after the pack and the `scp` line, and from its EXIT trap on every exit after the harness check. The verify-only verdict stays the last line and turns `FAIL (package not removed; ...)` when the removal failed; the full post-run exits with the removal's status.
@@ -66,6 +66,8 @@ A SIGKILL (or a lost node) runs no trap. Recover on the node as root (`rpm -e` s
 ```bash
 rpm -e hpcperfstatsd
 rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*
+rm -rf /var/lib/hpcperfstats/dump
+rmdir /var/lib/hpcperfstats
 ```
 
 The operator docs (`docs/how-to/run-correctness-campaign.md`) carry the same line.

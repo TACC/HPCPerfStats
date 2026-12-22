@@ -84,7 +84,7 @@ SPOOL = ('echo "spool conf=$HPCS_DAEMON_CONF" >>"$CALLS"; echo "conf restored"; 
 # Real tools the script and the stubs use; PATH holds only these and the stubs, so a host
 # dcgmproftester / nvidia-smi / perf never leaks in.
 BASE_TOOLS = ("bash", "awk", "cat", "chmod", "cp", "cut", "date", "dirname", "echo", "env", "find",
-              "grep", "head", "ln", "ls", "mkdir", "paste", "python3", "rm", "sed", "sort",
+              "grep", "head", "ln", "ls", "mkdir", "paste", "python3", "rm", "rmdir", "sed", "sort",
               "tail", "touch", "tr", "uniq", "wc", "xargs")
 JSON = ('{"overall": "PASS", "counts": {"PASS": 1}, "capability_slug": "x86perf", '
         '"checks": [{"status": "PASS", "name": "memory_bw", "ratio": 1.0, "reason": null}]}')
@@ -155,6 +155,10 @@ class CampaignVerifyNode(unittest.TestCase):
         self.broker = self.tmp / "hps_campaign" / "broker.conf"
         self.broker.parent.mkdir()
         self.broker.write_text("server x\n")
+        # The debug daemon's unsent spool, which the removal deletes and a visit keeps.
+        self.dump_dir = self.tmp / "var_lib_hps" / "dump"
+        self.dump_dir.mkdir(parents=True)
+        (self.dump_dir / "spool-1.sfs").write_text("x\n")
 
     def tearDown(self):
         shutil.rmtree(str(self.tmp))
@@ -168,6 +172,7 @@ class CampaignVerifyNode(unittest.TestCase):
                 "HPCS_CMAKE_ROOT": str(self.tmp / "cmake"),
                 "HPCS_ETC_CONF": str(self.tmp / "hpcperfstats.conf"),
                 "HPCS_ETC_DIR": str(self.etc_dir), "HPCS_SYSCONFIG": str(self.sysconfig),
+                "HPCS_DUMP_DIR": str(self.dump_dir),
                 # As campaign_joint_node.sh runs it; the standalone tests clear it.
                 "HPCS_VISIT_REMOVES": "1"}
         full.update(env)
@@ -188,6 +193,7 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertTrue((self.etc_dir / "hpcperfstats.conf.rpmsave").exists())
         self.assertTrue(self.sysconfig.exists())
         self.assertTrue(self.broker.exists())
+        self.assertTrue(self.dump_dir.exists())
 
     def assert_removed(self, res):
         self.assertIn("== removed hpcperfstatsd and {} (rpm -q: not installed)".format(
@@ -197,6 +203,7 @@ class CampaignVerifyNode(unittest.TestCase):
         self.assertFalse(self.etc_dir.exists())
         self.assertEqual(sorted(p.name for p in self.tmp.glob("sysconfig_hpcperfstatsd*")), [])
         self.assertFalse(self.broker.exists())
+        self.assertFalse(self.dump_dir.parent.exists())
         self.assertNotIn("KEEP", res.stdout)
 
     def assert_kept(self, res, keep_line):

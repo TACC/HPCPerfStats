@@ -127,7 +127,8 @@ def run(tree, flags=(), **env):
     tmp, mon = tree
     full = {"PATH": "{}:{}".format(tmp / "stubs", tmp / "sysbin"), "HOME": str(tmp),
             "CALLS": str(tmp / "calls"), "HPCS_TMP": str(tmp / "tmp"),
-            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig")}
+            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig"),
+            "HPCS_DUMP_DIR": str(tmp / "var_lib_hps" / "dump")}
     full.update(env)
     res = subprocess.run(["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + list(flags),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,

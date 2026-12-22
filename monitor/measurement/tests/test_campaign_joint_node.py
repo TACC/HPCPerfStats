@@ -106,7 +106,8 @@ def run(tree, cluster="stampede3", flags=(), **env):
             "HPCS_JOINT_CHILD": "1", "HPCS_CPUFREQ": str(tmp / "scaling_governor"),
             "HPCS_PLATFORM_DEVICES": str(tmp / "platform"), "HEAD_FILE": str(tmp / "head"),
             "JOINT_SCRIPT": str(mon / "measurement" / "bin" / SCRIPT.name),
-            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig")}
+            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig"),
+            "HPCS_DUMP_DIR": str(tmp / "var_lib_hps" / "dump")}
     full.update(env)
     args = (["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + list(flags)
             + ([cluster] if cluster else []))

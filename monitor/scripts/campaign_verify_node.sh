@@ -45,7 +45,8 @@
 # HPCS_CONF_BAK_DIR / HPCS_TMP / HPCS_DEBUG_SHM / HPCS_CMAKE_ROOT / HPCS_ETC_CONF /
 # HPCS_PMU_DEVICES override system paths for the tests (defaults /root, /tmp,
 # /dev/shm/hpcperfstatsd-debug, /opt/apps/cmake, /etc/hpcperfstats/hpcperfstats.conf,
-# /sys/bus/event_source/devices); HPCS_ETC_DIR / HPCS_SYSCONFIG those of the removal.
+# /sys/bus/event_source/devices); HPCS_ETC_DIR / HPCS_SYSCONFIG / HPCS_DUMP_DIR those of the
+# removal.
 BAK="${HPCS_CONF_BAK_DIR:-/root}"
 TMPD="${HPCS_TMP:-/tmp}"
 D="${HPCS_DEBUG_SHM:-/dev/shm/hpcperfstatsd-debug}"
