@@ -118,15 +118,15 @@ def _schema_keys(run_dir: Path) -> dict[str, Any]:
 
 
 def _load_legs(run_dir: Path) -> list[dict[str, Any]]:
+    """Leg summaries recomputed in memory where meta.json exists, else the leg's summary.json;
+    the raw tree is only read (a rebuild over an archive copy leaves it unchanged)."""
     legs = []
     base = run_dir / "raw" / "legs"
     if not base.is_dir():
         return legs
     for leg_dir in sorted(base.iterdir()):
         if (leg_dir / "meta.json").is_file():
-            summary = leg_summary.summarize_leg(leg_dir)
-            (leg_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-            legs.append(summary)
+            legs.append(leg_summary.summarize_leg(leg_dir))
         elif (leg_dir / "summary.json").is_file():
             legs.append(json.loads((leg_dir / "summary.json").read_text()))
     return legs
