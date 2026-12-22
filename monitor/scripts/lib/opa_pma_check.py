@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -116,6 +117,20 @@ def query(tool, dev, timeout=60):
     return counts, None
 
 
+def stalled(shm, wait_max, when):
+    """FAIL line for a bracket wait (``when`` the opapmaquery read) that saw no new sample, with
+    each mirror's age: all old is a stalled daemon, a fresh schema only is header collects, a
+    fresh fast / full is a sample the reader did not take."""
+    now, ages = time.time(), []
+    for name in ("fast", "full", "schema"):
+        try:
+            ages.append("%s %.0f s old" % (name, now - os.stat(os.path.join(shm, name)).st_mtime))
+        except OSError:
+            ages.append("%s missing" % name)
+    return ("FAIL daemon samples did not advance within %g s %s the opapmaquery read "
+            "(mirror ages: %s)" % (wait_max, when, ", ".join(ages)))
+
+
 def check(shm, journal, sys_root, tool, wait_max):
     """(status, lines): status PASS / FAIL / NOT_RUN."""
     snap = read_snapshot(shm)
@@ -151,7 +166,7 @@ def check(shm, journal, sys_root, tool, wait_max):
             tool, ", ".join(cn5000))]
     a = wait_new_snapshot(shm, wait_max)
     if a is None:
-        return "FAIL", notes + ["FAIL daemon samples did not advance within %g s" % wait_max]
+        return "FAIL", notes + [stalled(shm, wait_max, "before")]
     got = {}
     for dev in cn5000:
         counts, problem = query(exe, dev)
@@ -160,7 +175,7 @@ def check(shm, journal, sys_root, tool, wait_max):
         got[dev] = counts
     b = wait_new_snapshot(shm, wait_max, after_ts=a["ts"])
     if b is None:
-        return "FAIL", notes + ["FAIL daemon samples did not advance within %g s" % wait_max]
+        return "FAIL", notes + [stalled(shm, wait_max, "after")]
     for dev in cn5000:
         problems += bracket(dev, a["rows"].get("host_opa", {}).get(dev, {}), got[dev],
                             b["rows"].get("host_opa", {}).get(dev, {}))

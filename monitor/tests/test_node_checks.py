@@ -313,6 +313,23 @@ class OpaPma(unittest.TestCase):
         self.assertEqual((self.root / "args").read_text().split(), ["-o", "getdatacounters", "-h", "1",
                                                                    "-p", "1", "-n", "0x2"])
 
+    def test_cn5000_stalled_samples_name_the_wait_and_the_mirror_ages(self) -> None:
+        """c512-122 (CN5000) 2026-12-22 printed only 'daemon samples did not advance within
+        150 s': neither which wait (before or after the opapmaquery read) nor whether the daemon,
+        a header-only collect (schema) or the reader stalled. The FAIL line now says both."""
+        self.port(classic=False)
+        j = self.root / "j"
+        j.write_text(LATCH, encoding="utf-8")
+        tool = self.root / "opapmaquery"
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+        status, lines = self.op.check(str(self.root / "shm"), LATCH, str(self.root / "sys"),
+                                      str(tool), 0.3)
+        self.assertEqual(status, "FAIL")
+        self.assertRegex(lines[-1], r"^FAIL daemon samples did not advance within 0.3 s before "
+                                    r"the opapmaquery read \(mirror ages: fast missing, full \d+ s "
+                                    r"old, schema \d+ s old\)$")
+
     def test_no_host_opa_is_not_run(self) -> None:
         (self.root / "shm" / "schema").write_text("$sentinels 4\n!host_cpu k,E\n", encoding="utf-8")
         j = self.root / "j"
