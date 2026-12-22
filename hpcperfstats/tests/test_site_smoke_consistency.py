@@ -247,6 +247,10 @@ class FakeTruth:
     self.window_args = (username, since, until)
     return self.count
 
+  def drill_facet(self, facet, value, record):
+    self._rec(record, "S_FACET_PAGE")
+    return self.count
+
   def power_day_bucket(self, day, cap, record=None):
     self._rec(record, "C15_POWER_DAY_BUCKET")
     self.power_args = (day, cap)
@@ -579,3 +583,39 @@ def test_c9_skips_a_monitor_response_without_its_window(tmp_path) -> None:
   del body["end_time"]
   ctx, _ = _ctx(tmp_path, [(200, {}, json.dumps(body))])
   assert [f.severity for f in cons.check_c9(ctx)] == ["skipped"]
+
+
+def _monitor_urls(adapter) -> list[str]:
+  return [r.url for r in adapter.sent if "/api/job_monitor/" in r.url]
+
+
+def test_c9_reads_a_fresh_monitor_answer_past_the_page_cache(tmp_path) -> None:
+  """hpcperfstats04 T0: C9 warned 629 != 634 on every deploy. job_monitor
+  is page-cached and the cache is not dropped when sync_acct inserts jobs,
+  so jobs that ended before a cached answer's end_time but were ingested
+  after it (the accounting backlog caught up at each deploy) were counted
+  by the DB only. C9 reads a nonce URL (its own cache key), so the API
+  answer is computed when C9 asks and both sides count the same rows."""
+  ctx, adapter = _ctx(tmp_path, [(200, {}, _monitor_body(5))])
+  assert [(f.id, f.severity) for f in cons.check_c9(ctx)] == [("C9", "info")]
+  (url,) = _monitor_urls(adapter)
+  assert "smoke_nonce=" in url
+
+
+def test_c9_confirms_a_mismatch_on_a_second_fresh_read(tmp_path) -> None:
+  """Jobs ingested between the API answer and the DB count make the DB
+  higher once; a second fresh read that agrees passes."""
+  replies = [(200, {}, _monitor_body(4)), (200, {}, _monitor_body(5))]
+  ctx, adapter = _ctx(tmp_path, replies)
+  assert [(f.id, f.severity) for f in cons.check_c9(ctx)] == [("C9", "info")]
+  first, second = _monitor_urls(adapter)
+  assert first != second
+
+
+def test_c9_fails_a_mismatch_that_holds_on_both_fresh_reads(tmp_path) -> None:
+  """A fresh answer that still disagrees is a real API fault, not a warn."""
+  ctx, adapter = _ctx(tmp_path, [(200, {}, _monitor_body(4))])
+  (f,) = cons.check_c9(ctx)
+  assert (f.id, f.severity, f.fault_layer) == ("C9", "fail", "api")
+  assert (f.expected, f.actual) == (5, 4)
+  assert len(_monitor_urls(adapter)) == 2

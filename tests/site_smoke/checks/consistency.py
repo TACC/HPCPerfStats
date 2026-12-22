@@ -40,11 +40,14 @@ Attributes:
     the C15 floor.
   POWER_NODE_HOURS_REL_TOL (float): Relative C15 node-hour tolerance (float
     summation order on large days); the larger of the two applies.
+  C9_FRESH_READS (int): Fresh ``job_monitor`` reads C9 makes at most; a
+    mismatch is reported only when the last one still disagrees.
   _MEMO (weakref.WeakKeyDictionary): Per-run cache of API results.
 """
 
 from __future__ import annotations
 
+import secrets
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -52,6 +55,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from site_smoke.checks import access
 from site_smoke.checks.api import POWER_EFFICIENCY_DAYS, R_POWER
 from site_smoke.fault_layer import (
   UNOBSERVED,
@@ -116,6 +120,7 @@ HIST_METRIC = "runtime"
 PLOT_POLLS = 3
 PLOT_POLL_WAIT_MAX_S = 5.0
 BUDGET_RESERVE = 0.5
+C9_FRESH_READS = 2
 HOST_WINDOW_MAX = timedelta(days=7)
 NODE_HOURS_TOL = 0.01
 POWER_NODE_HOURS_REL_TOL = 1e-6
@@ -1953,8 +1958,12 @@ def check_c9(ctx: RunContext) -> list[Finding]:
   Compares the sampled users present in the monitor (or its first row).
   The job list cannot express the monitor's sub-day window start, so the
   DB count over the exact window is the reference: ``start_time`` to the
-  response's ``end_time``, so jobs that ended after the API computed (or
-  cached) its answer are not counted.
+  response's ``end_time``. The page cache is not dropped when accounting
+  ingest adds jobs that ended inside a cached window, so C9 reads a nonce
+  URL (its own cache key) and the API counts the rows the DB holds when C9
+  asks. Jobs ingested between that answer and the DB count can still make
+  the DB higher, so a mismatch is read again (fresh nonce, fresh count, up
+  to ``C9_FRESH_READS``) and only the last read is reported.
 
   Args:
     ctx (RunContext): Run context.
@@ -1966,10 +1975,49 @@ def check_c9(ctx: RunContext) -> list[Finding]:
     >>> check_c9(ctx)  # doctest: +SKIP
   """
   run = _Run(ctx, "C9")
-  monitor = run.api(R_MONITOR, "/api/job_monitor/")
-  if monitor.error is not None:
-    run.read_failed("job_monitor failed", monitor)
-    return run.done()
+  sampled = ctx.samples.users if ctx.samples else []
+  for attempt in range(1, C9_FRESH_READS + 1):
+    nonce = f"{ctx.config.seed}-{secrets.token_hex(6)}"
+    param = access.CACHED_ROUTES[R_MONITOR]
+    path = access.nonce_path("/api/job_monitor/", param, nonce)
+    monitor = run.api(R_MONITOR, path, memo=False)
+    if monitor.error is not None:
+      run.read_failed("job_monitor failed", monitor)
+      return run.done()
+    rows = {r.get("username"): r for r in monitor.data.get("results") or []}
+    users = [u for u in sampled if u in rows] or list(rows)[:1]
+    if not users:
+      run.skip("job_monitor has no rows in its window")
+      return run.done()
+    since = _parse_instant(monitor.data.get("start_time"))
+    until = _parse_instant(monitor.data.get("end_time"))
+    if since is None or until is None:
+      run.skip("job_monitor response has no start_time/end_time window")
+      return run.done()
+    compared: list[tuple[str, Finding | None, list[dict], str | None]] = []
+    for user in users:
+      queries: list[dict] = []
+      try:
+        db_count = ctx.truth.user_window_count(user, since, until, queries)
+      except TruthError as exc:
+        compared.append((user, None, queries, str(exc)))
+        continue
+      total = int(rows[user].get("total_jobs") or 0)
+      finding = c9_monitor_total(user, total, db_count, monitor.cache_state())
+      compared.append((user, finding, queries, None))
+    if attempt == C9_FRESH_READS or all(c[1] is None for c in compared):
+      break
+  for user, finding, queries, skipped in compared:
+    if skipped is not None:
+      run.skip(skipped, queries)
+      continue
+    run.report(
+      finding,
+      monitor,
+      queries,
+      lambda q, user=user: ctx.truth.drill_facet("user", user, q),
+    )
+  return run.done()
   rows = {r.get("username"): r for r in monitor.data.get("results") or []}
   sampled = ctx.samples.users if ctx.samples else []
   users = [u for u in sampled if u in rows] or list(rows)[:1]
