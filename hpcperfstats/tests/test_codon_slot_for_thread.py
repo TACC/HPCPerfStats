@@ -35,9 +35,8 @@ def _run_in_threads(n: int, fn) -> list:
   return results
 
 
-def test_slot_for_thread_spreads_threads_across_all_slots(
-  slot_pool_32: None,
-) -> None:
+@pytest.mark.usefixtures("slot_pool_32")
+def test_slot_for_thread_spreads_threads_across_all_slots() -> None:
   pairs = _run_in_threads(
     32, lambda: (bridge._slot_for_thread(), bridge._slot_for_thread())
   )
@@ -45,7 +44,8 @@ def test_slot_for_thread_spreads_threads_across_all_slots(
   assert len({first for first, _ in pairs}) == 32
 
 
-def test_slot_for_thread_honors_sticky_slot(slot_pool_32: None) -> None:
+@pytest.mark.usefixtures("slot_pool_32")
+def test_slot_for_thread_honors_sticky_slot() -> None:
   def bound() -> int:
     bridge.bind_codon_worker_slot(37)
     return bridge._slot_for_thread()
