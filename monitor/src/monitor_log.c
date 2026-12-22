@@ -39,7 +39,10 @@ void monitor_log_warn(const char *fmt, ...)
     return;
   va_start(ap, fmt);
 #ifdef DEBUG
+  /* Under systemd stdout is the journal socket, which glibc buffers fully; flush so the line
+   * reaches the journal when logged. */
   vfprintf(stdout, fmt, ap);
+  fflush(stdout);
 #else
   {
     char buf[2048];
@@ -60,6 +63,7 @@ void monitor_log_error(const char *fmt, ...)
   va_start(ap, fmt);
 #ifdef DEBUG
   vfprintf(stdout, fmt, ap);
+  fflush(stdout);
 #else
   {
     char buf[2048];

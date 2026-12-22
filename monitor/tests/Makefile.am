@@ -485,6 +485,8 @@ test_procfile_parse_SOURCES = \
 test_monitor_log_SOURCES = \
 	test_monitor_log.c \
 	$(top_srcdir)/src/monitor_log.c
+# -DDEBUG in every build: the DEBUG WARN / ERROR stdout path is the one under test.
+test_monitor_log_CPPFLAGS = $(AM_CPPFLAGS) -DDEBUG
 
 test_monitor_release_logging_SOURCES = \
 	test_monitor_release_logging.c \
