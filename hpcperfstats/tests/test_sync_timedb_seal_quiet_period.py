@@ -443,3 +443,43 @@ def test_pressure_seals_an_old_idle_day_without_the_quiet_wait(
     note_day_remainder(jq.JOB_KIND_APPEND, DAY_TOK, pending)
   assert jr.day_seal_wait_reason(DAY, job_store=store, now=now) == want
   store.close()
+
+
+def test_enqueue_day_close_returns_false_on_dedupe_hit(tmp_path):
+  """hpcperfstats01 2026-12-22: ``enqueue_day_close_if_needed`` returned True
+  when the job-store dedupe skipped an identity already queued, so every
+  ~5 s reconstruct pass counted ``reconstruct_enq=`` for a day whose reseal
+  was running. Only a real push returns True."""
+  store = _store(tmp_path)
+  tar = str(tmp_path / f"{DAY_TOK}.tar")
+  kwargs = {"calendar_day": DAY, "filesystem_complete": False}
+  assert jr.enqueue_day_close_if_needed(store, tar, seal_quiet=True, **kwargs)
+  assert not jr.enqueue_day_close_if_needed(
+    store, tar, seal_quiet=True, **kwargs
+  )
+  assert store.queued_count(jq.JOB_KIND_DAY_CLOSE) == 1
+  store.close()
+
+
+def test_daily_dir_scan_counts_a_queued_day_once(tmp_path, monkeypatch):
+  store = _store(tmp_path)
+  daily = tmp_path / "daily"
+  daily.mkdir()
+  tar = daily / f"{DAY_TOK}.tar"
+  tar.write_bytes(b"t")
+  os.utime(tar, (END, END))
+  recorded: list[tuple[str, str]] = []
+  monkeypatch.setattr(
+    qo.progress, "record", lambda day, key, _n: recorded.append((day, key))
+  )
+
+  def scan() -> int:
+    return qo._enqueue_day_closes_for_daily_dir(
+      store, tgz_archive_dir=str(daily), archive_data_dir=store.archive_dir
+    )
+
+  assert scan() == 1
+  assert scan() == 0
+  assert recorded.count((DAY_TOK, "reconstruct_enq")) == 1
+  assert recorded.count((DAY_TOK, "incomplete_seen")) == 1
+  store.close()

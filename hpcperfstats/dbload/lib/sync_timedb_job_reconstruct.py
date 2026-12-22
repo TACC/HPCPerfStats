@@ -993,13 +993,14 @@ def enqueue_day_close_if_needed(
     phase_name=phase_name,
   ):
     return False
-  jq.enqueue_list_job(
-    client,
-    kind=jq.JOB_KIND_DAY_CLOSE,
-    identity=os.path.normpath(str(tar_path)),
-    dedupe=True,
+  return bool(
+    jq.enqueue_list_job(
+      client,
+      kind=jq.JOB_KIND_DAY_CLOSE,
+      identity=os.path.normpath(str(tar_path)),
+      dedupe=True,
+    )
   )
-  return True
 
 
 def enqueue_cheap_day_close_if_needed(
