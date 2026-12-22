@@ -1186,7 +1186,9 @@ def collect_integrity(daily_dir: str | None, zst_days: list[str]) -> dict:
   Returns:
     dict: ``present``, ``rows``, ``ok``, ``failed``,
     ``operator_restore_needed`` / ``reseal_from_tar`` (day lists, capped),
-    ``unchecked_sealed`` (zst days with no row), ``oldest_checked_at``,
+    ``unchecked_sealed`` (zst days with no row),
+    ``oldest_unchecked_mtime`` (mtime of the longest-waiting unchecked
+    ``.tar.zst``, i.e. when it was sealed), ``oldest_checked_at``,
     ``newest_checked_at``; or ``skipped``.
 
   Examples:
@@ -1204,6 +1206,7 @@ def collect_integrity(daily_dir: str | None, zst_days: list[str]) -> dict:
     "operator_restore_needed": [],
     "reseal_from_tar": [],
     "unchecked_sealed": 0,
+    "oldest_unchecked_mtime": None,
     "oldest_checked_at": None,
     "newest_checked_at": None,
   }
@@ -1234,7 +1237,17 @@ def collect_integrity(daily_dir: str | None, zst_days: list[str]) -> dict:
       checked.append(at)
   out["operator_restore_needed"] = _capped(restore)[0]
   out["reseal_from_tar"] = _capped(reseal)[0]
-  out["unchecked_sealed"] = sum(1 for d in zst_days if d not in doc)
+  unchecked = [d for d in zst_days if d not in doc]
+  out["unchecked_sealed"] = len(unchecked)
+  sealed_at = []
+  for day in unchecked:
+    try:
+      st = os.stat(os.path.join(daily_dir, f"{day}.tar.zst"))
+    except OSError:
+      continue
+    sealed_at.append(float(st.st_mtime))
+  if sealed_at:
+    out["oldest_unchecked_mtime"] = min(sealed_at)
   if checked:
     out["oldest_checked_at"] = min(checked)
     out["newest_checked_at"] = max(checked)

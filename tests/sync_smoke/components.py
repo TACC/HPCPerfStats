@@ -33,8 +33,11 @@ Attributes:
   CODON_STALL_S (float): Full ``codon_slot_occ`` with frozen
     ``total_completed`` for this long fails.
   PERSIST_STALL_S (float): E7 ``persist`` age that warns while queues move.
-  INTEGRITY_OLDEST_CHECK_WARN_S (float): Oldest integrity check age that
-    warns while unchecked sealed days remain.
+  INTEGRITY_UNCHECKED_WAIT_WARN_S (float): Seconds the longest-waiting
+    unchecked sealed day may wait since its seal before it warns (the
+    sweep checks fresh days first, one at a time, and a multi-TB check
+    took 5.6 h on hpcperfstats01, so the limit covers an in-flight check
+    plus a few queued ones).
   COMPLETED_WINDOW (int): Census lines ``total_completed`` must rise across.
   SPACE_NO_SEAL_FAIL_S (float): A window this long under space pressure
     throughout with no ``stage=seal result=ok`` fails (seals are what give
@@ -107,7 +110,7 @@ DISCOVER_STALL_S = 3600.0
 RSS_HOLD_STALL_S = 900.0
 CODON_STALL_S = 900.0
 PERSIST_STALL_S = 120.0
-INTEGRITY_OLDEST_CHECK_WARN_S = 86400.0
+INTEGRITY_UNCHECKED_WAIT_WARN_S = 86400.0
 COMPLETED_WINDOW = 5
 SPACE_NO_SEAL_FAIL_S = 21600.0
 RATE_MEAN_MIN_FILES = 20

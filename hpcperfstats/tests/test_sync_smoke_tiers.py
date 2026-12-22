@@ -822,11 +822,31 @@ def test_integrity():
     make_ctx(tier="t1", facts=integrity_facts(reseal_from_tar=["2026-10-02"])),
   )
   assert sev(out) == {"info"} and any("reseal" in f.tags for f in out)
-  old = integrity_facts(unchecked_sealed=3, oldest_checked_at=BASE - 200000)
-  assert sev(run(cid, make_ctx(tier="t1", facts=old))) == {"warn"}
-  # E7 integrity token when the facts section is unusable
+  # hpcperfstats01 2026-12-21 T1: one fresh day queued behind the sweep and
+  # a census whose first ok row is 40 days old is a current sweep (ok days
+  # are never rechecked, so the oldest check age only grows).
+  current = integrity_facts(
+    unchecked_sealed=1,
+    oldest_checked_at=BASE - 3451661,
+    oldest_unchecked_mtime=BASE - 3600,
+  )
+  assert sev(run(cid, make_ctx(tier="t1", facts=current))) == {"info"}
+  stuck = integrity_facts(
+    unchecked_sealed=1,
+    oldest_checked_at=BASE - 100,
+    oldest_unchecked_mtime=BASE - 200000,
+  )
+  out = run(cid, make_ctx(tier="t1", facts=stuck))
+  assert sev(out) == {"warn"}
+  assert "oldest waiting 200000s since its seal" in out[0].message
+  # Without a seal time the wait is unknown and gets no verdict.
+  unknown = integrity_facts(unchecked_sealed=3, oldest_checked_at=BASE - 1e6)
+  assert sev(run(cid, make_ctx(tier="t1", facts=unknown))) == {"info"}
+  # E7 integrity token when the facts section is unusable: its age field is
+  # the oldest check, not a wait.
   e7 = [census(1, integrity="10/0/3/90000")]
-  assert sev(run(cid, make_ctx(e7, tier="t2"))) == {"warn"}
+  out = run(cid, make_ctx(e7, tier="t2"))
+  assert sev(out) == {"info"} and "wait unknown" in out[0].message
   assert sev(run(cid, make_ctx(tier="t1"))) == {"skipped"}
 
 

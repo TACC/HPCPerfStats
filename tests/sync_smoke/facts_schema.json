@@ -284,8 +284,8 @@
           "description": "{daily_archive_dir}/.sync_timedb_sealed_integrity.json (one row per checked day)",
           "required": [
             "present", "rows", "ok", "failed", "operator_restore_needed",
-            "reseal_from_tar", "unchecked_sealed", "oldest_checked_at",
-            "newest_checked_at"
+            "reseal_from_tar", "unchecked_sealed", "oldest_unchecked_mtime",
+            "oldest_checked_at", "newest_checked_at"
           ],
           "additionalProperties": false,
           "properties": {
@@ -296,6 +296,7 @@
             "operator_restore_needed": {"$ref": "#/$defs/day_list"},
             "reseal_from_tar": {"$ref": "#/$defs/day_list"},
             "unchecked_sealed": {"type": "integer", "description": ".tar.zst days with no census row"},
+            "oldest_unchecked_mtime": {"type": ["number", "null"], "description": "mtime (seal time) of the longest-waiting unchecked .tar.zst"},
             "oldest_checked_at": {"type": ["number", "null"]},
             "newest_checked_at": {"type": ["number", "null"]}
           }

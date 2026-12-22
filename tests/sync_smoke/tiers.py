@@ -1613,15 +1613,20 @@ def check_integrity(ctx: TierContext) -> list[Finding]:
   """``SYNC-INTEGRITY``: sealed archives verified, none needs a restore.
 
   Sources: facts integrity sidecar census; E7 ``integrity=<ok>/<failed>/
-  <unchecked>/<oldest_age_s>`` for the unchecked count and oldest check
-  age when the facts have none.
+  <unchecked>/<oldest_age_s>`` for the unchecked count when the facts
+  have none. The sweep never rechecks an ok day of unchanged identity, so
+  the oldest check age tracks the census start, not the backlog; the
+  warn grades how long the longest-waiting unchecked ``.tar.zst`` has
+  waited since it was sealed (facts ``oldest_unchecked_mtime``). Without
+  that the wait is unknown and the unchecked count is reported as info.
 
   Args:
     ctx (TierContext): Tier inputs.
 
   Returns:
     list[Finding]: Fail per ``operator_restore_needed`` day list, info on
-    ``reseal_from_tar``, warn on old unchecked sealed days, else a pass.
+    ``reseal_from_tar``, warn when an unchecked sealed day has waited
+    over ``INTEGRITY_UNCHECKED_WAIT_WARN_S``, else a pass.
 
   Examples:
     >>> check_integrity(ctx(records=[], facts=None))  # doctest: +SKIP
@@ -1645,7 +1650,7 @@ def check_integrity(ctx: TierContext) -> list[Finding]:
       )
     ]
   out: list[Finding] = []
-  unchecked = oldest_age = None
+  unchecked = wait = None
   if sec is not None:
     if sec.get("operator_restore_needed"):
       out.append(
@@ -1668,35 +1673,40 @@ def check_integrity(ctx: TierContext) -> list[Finding]:
         )
       )
     unchecked = num(sec.get("unchecked_sealed"))
-    oldest = num(sec.get("oldest_checked_at"))
+    sealed = num(sec.get("oldest_unchecked_mtime"))
     collected = num((ctx.facts or {}).get("collected_at"))
-    if oldest is not None and collected is not None:
-      oldest_age = collected - oldest
-  if e7 is not None:
+    if sealed is not None and collected is not None:
+      wait = collected - sealed
+  if e7 is not None and unchecked is None:
     parts = e7.split("/")
-    if unchecked is None and len(parts) == 4:
+    if len(parts) == 4:
       unchecked = num(parts[2])
-    if oldest_age is None and len(parts) == 4:
-      oldest_age = num(parts[3])
   if unchecked:
     ctx.margin(
       cid,
-      "INTEGRITY_OLDEST_CHECK_WARN_S",
-      oldest_age,
-      C.INTEGRITY_OLDEST_CHECK_WARN_S,
+      "INTEGRITY_UNCHECKED_WAIT_WARN_S",
+      wait,
+      C.INTEGRITY_UNCHECKED_WAIT_WARN_S,
     )
-  if unchecked and (
-    oldest_age is None or oldest_age > C.INTEGRITY_OLDEST_CHECK_WARN_S
-  ):
+  if unchecked and wait is None:
+    out.append(
+      finding(
+        cid,
+        "info",
+        f"{unchecked:g} sealed days unchecked, wait unknown"
+        " (no oldest_unchecked_mtime in the facts)",
+      )
+    )
+  elif unchecked and wait > C.INTEGRITY_UNCHECKED_WAIT_WARN_S:
     out.append(
       finding(
         cid,
         "warn",
-        f"{unchecked:g} sealed days unchecked, oldest check"
-        f" {'never' if oldest_age is None else f'{oldest_age:.0f}s ago'}",
+        f"{unchecked:g} sealed days unchecked, oldest waiting"
+        f" {wait:.0f}s since its seal",
       )
     )
-  if not any(f.severity in ("fail", "warn") for f in out):
+  elif not any(f.severity in ("fail", "warn") for f in out):
     out.append(finding(cid, "info", "integrity sweep current"))
   return out
 
