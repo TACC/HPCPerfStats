@@ -516,13 +516,19 @@ def test_connect_error_line_is_rate_limited_across_consumers(monkeypatch):
   now = [100.0]
   monkeypatch.setattr(listend, "log_print", lambda msg, **_k: logs.append(msg))
   monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
-  monkeypatch.setattr(listend, "_amqp_connect_error_log", LogThrottle(30.0))
+  interval_s = listend.AMQP_RECONNECT_LOG_INTERVAL_S
+  monkeypatch.setattr(
+    listend, "_amqp_connect_error_log", LogThrottle(interval_s)
+  )
   exc = AMQPConnectionError("Connection refused")
   kinds = {listend._log_amqp_outer_loop_error(exc) for _ in range(16)}
   assert kinds == {"connection"}
   assert len(logs) == 1 and logs[0].endswith(" suppressed_n=0")
-  now[0] += listend.AMQP_CONNECT_ERROR_LOG_INTERVAL_S
+  now[0] += interval_s - 1.0
+  listend._log_amqp_outer_loop_error(exc)
+  assert len(logs) == 1
+  now[0] += 1.0
   listend._log_amqp_outer_loop_error(exc)
   assert len(logs) == 2
   assert logs[1].startswith("Error establishing RabbitMQ connection: ")
-  assert logs[1].endswith(" suppressed_n=15")
+  assert logs[1].endswith(" suppressed_n=16")

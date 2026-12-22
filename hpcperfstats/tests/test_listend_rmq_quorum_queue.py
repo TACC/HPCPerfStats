@@ -7,6 +7,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import hpcperfstats.tests.sync_smoke_import  # noqa: F401
+
+# isort: off
+# listend_smoke resolves only after sync_smoke_import put it on sys.path.
+from listend_smoke.components import LOG_LINES_FAIL_PER_H
+
+# isort: on
+
 
 def test_declare_existing_queue_logs_attach_through_the_callers_log_fn(
   monkeypatch,
@@ -296,12 +304,13 @@ def test_reconnect_request_test_does_not_leak_into_consumer_pool_tests():
 
 
 def _run_consumer_until_sleeps(
-  monkeypatch, listend, connect, n_sleeps, on_sleep=None
+  monkeypatch, listend, connect, n_sleeps, on_sleep=None, stamps=None
 ):
   """Run one consumer thread body until it has slept ``n_sleeps`` times.
 
   Every process-wide ``LogThrottle`` of listend starts fresh; ``on_sleep``
-  gets the sleep count after each reconnect sleep.
+  gets the sleep count after each reconnect sleep. When ``stamps`` is a
+  list, it gets ``time.monotonic()`` of each logged line.
   """
   logs: list[str] = []
   sleeps: list[float] = []
@@ -313,8 +322,13 @@ def _run_consumer_until_sleeps(
     if len(sleeps) >= n_sleeps:
       listend._idle_monitor_stop_event.set()
 
+  def _log(msg, **_k):
+    logs.append(str(msg))
+    if stamps is not None:
+      stamps.append(listend.time.monotonic())
+
   m = monkeypatch.setattr
-  m(listend, "log_print", lambda msg, **_k: logs.append(str(msg)))
+  m(listend, "log_print", _log)
   m(listend, "set_thread_role", lambda *_a, **_k: None)
   m(listend.cfg, "get_rmq_server", lambda: "rabbitmq")
   m(listend.cfg, "get_rmq_queue", lambda: "stats")
@@ -355,6 +369,78 @@ def test_refused_connections_back_off_and_log_once_per_window(monkeypatch):
   errors = [m for m in logs if "Error establishing RabbitMQ" in m]
   assert starting == ["Starting Connection suppressed_n=0"]
   assert len(errors) == 1 and errors[0].endswith(" suppressed_n=0")
+
+
+RETRY_STEP_S = 60.0 / 16
+
+
+def _storm(monkeypatch, listend, connect, hours):
+  """Run one consumer against ``connect`` for ``hours`` of fake time.
+
+  Each reconnect sleep advances the fake clock by ``RETRY_STEP_S``: 16
+  consumers at the 60 s backoff cap share the process-wide throttles, so
+  together they retry about that often. Returns the logged lines, the
+  fake-clock second of each, and the second of each connection attempt.
+  """
+  now = [0.0]
+  attempts: list[float] = []
+  stamps: list[float] = []
+
+  def _connect(parameters):
+    attempts.append(now[0])
+    return connect(parameters)
+
+  def _advance(_n_sleeps):
+    now[0] += RETRY_STEP_S
+    if now[0] >= hours * 3600.0:
+      listend._idle_monitor_stop_event.set()
+
+  monkeypatch.setattr(listend.time, "monotonic", lambda: now[0])
+  logs, _ = _run_consumer_until_sleeps(
+    monkeypatch, listend, _connect, 10**9, _advance, stamps
+  )
+  return logs, stamps, attempts
+
+
+def _suppressed_n(line):
+  """Return the ``suppressed_n=`` value at the end of ``line``."""
+  return int(line.rsplit("suppressed_n=", 1)[1])
+
+
+def test_refused_connection_storm_logs_connect_lines_once_per_window(
+  monkeypatch,
+):
+  """hpcperfstats01 2026-12-22: ``Starting Connection`` logged every 30 s.
+
+  One hour of 16 consumers retrying a refusing broker logs ``Starting
+  Connection`` and ``Error establishing RabbitMQ connection`` at most once
+  per ``AMQP_RECONNECT_LOG_INTERVAL_S`` each, plus the first, and the
+  lines plus their ``suppressed_n=`` account for every attempt up to the
+  last line. With the 60 s census and the 10-minute idle line the hour
+  stays within the deploy smoke's ``LOG_LINES_FAIL_PER_H``.
+  """
+  from pika.exceptions import AMQPConnectionError
+
+  import hpcperfstats.listend as listend
+
+  def _refuse(_parameters):
+    raise AMQPConnectionError("Connection refused")
+
+  logs, stamps, attempts = _storm(monkeypatch, listend, _refuse, 1)
+  assert len(attempts) > 900
+  background = 3600 // listend.IDLE_CHECK_INTERVAL + (
+    3600 // listend.MESSAGE_WINDOW_SECONDS
+  )
+  assert background + len(logs) <= LOG_LINES_FAIL_PER_H, len(logs)
+  cap = 1 + int(3600 // listend.AMQP_RECONNECT_LOG_INTERVAL_S)
+  for prefix in ("Starting Connection", "Error establishing RabbitMQ"):
+    hits = [
+      (t, m) for t, m in zip(stamps, logs, strict=True) if m.startswith(prefix)
+    ]
+    assert 2 <= len(hits) <= cap, (prefix, len(hits))
+    assert _suppressed_n(hits[0][1]) == 0
+    represented = sum(1 + _suppressed_n(m) for _, m in hits)
+    assert represented == sum(t <= hits[-1][0] for t in attempts)
 
 
 def test_connection_closed_during_consume_backs_off(monkeypatch):

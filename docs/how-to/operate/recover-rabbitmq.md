@@ -74,7 +74,7 @@ To recreate `rabbitmq` and confirm that `listend` consumes again:
    ```
 
    While the broker is down, `listend` waits before its consumers start (`listend broker_wait`) or, once running, retries with a growing per-consumer backoff.
-   `Starting Connection` and `Error establishing RabbitMQ connection` print at most once per `AMQP_CONNECT_ERROR_LOG_INTERVAL_S` across all consumers; `suppressed_n=` counts the attempts not printed ([error and broker lines](../../reference/listend-state-machine.md#section-5-error-and-broker-lines)).
+   `Starting Connection` and `Error establishing RabbitMQ connection` print at most once per `AMQP_RECONNECT_LOG_INTERVAL_S` across all consumers; `suppressed_n=` counts the attempts not printed ([error and broker lines](../../reference/listend-state-machine.md#section-5-error-and-broker-lines)).
 
 3. Read the newest `listend census` lines; they print once a minute:
 

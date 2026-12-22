@@ -90,14 +90,12 @@ Attributes:
   BROKER_WAIT_LOG_INTERVAL_S: Gap between the first two ``listend
     broker_wait`` lines of a wait; each later gap doubles.
   BROKER_WAIT_LOG_MAX_INTERVAL_S: Cap of the doubling ``broker_wait`` gap.
-  AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
-    RabbitMQ connection`` and one ``Starting Connection`` line per this many
-    seconds across all consumers.
-  AMQP_RECONNECT_LOG_INTERVAL_S: At most one 541 consume-setup line, and
-    after each consumer's first bind one queue-attach and one ``listend
-    amqp consumer=`` rebind line, per this many seconds across all
-    consumers, so a reconnect loop of hours stays within the deploy smoke's
-    log volume budget.
+  AMQP_RECONNECT_LOG_INTERVAL_S: At most one ``Starting Connection``, one
+    ``Error establishing RabbitMQ connection`` and one 541 consume-setup
+    line, and after each consumer's first bind one queue-attach and one
+    ``listend amqp consumer=`` rebind line, per this many seconds across
+    all consumers, so a reconnect loop of hours stays within the deploy
+    smoke's log volume budget.
   _amqp_connect_error_log: Process-wide ``LogThrottle`` of the connect
     error line.
   _amqp_starting_connection_log: Process-wide ``LogThrottle`` of the
@@ -367,12 +365,11 @@ BOOT_READY_WAIT_S = 90.0
 BROKER_PROBE_INTERVAL_S = 1.0
 BROKER_WAIT_LOG_INTERVAL_S = 30.0
 BROKER_WAIT_LOG_MAX_INTERVAL_S = 600.0
-AMQP_CONNECT_ERROR_LOG_INTERVAL_S = 30.0
 AMQP_RECONNECT_LOG_INTERVAL_S = 300.0
 
 
-_amqp_connect_error_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
-_amqp_starting_connection_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+_amqp_connect_error_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_amqp_starting_connection_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_consume_setup_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_queue_attached_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_rebind_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
@@ -2244,10 +2241,9 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   Log an outer reconnect-loop failure; return a coarse error kind.
 
   ``Error establishing RabbitMQ connection`` goes through the process-wide
-  ``_amqp_connect_error_log`` throttle, so N consumers retrying against a
-  down broker log one line per ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S`` with
-  ``suppressed_n=``; the 541 line goes through ``_amqp_consume_setup_log``
-  (one per ``AMQP_RECONNECT_LOG_INTERVAL_S``).
+  ``_amqp_connect_error_log`` throttle and the 541 line through
+  ``_amqp_consume_setup_log``, so N consumers retrying log each line once
+  per ``AMQP_RECONNECT_LOG_INTERVAL_S`` with ``suppressed_n=``.
 
   Args:
     exc (BaseException): Exception from connect, declare, or consume setup.

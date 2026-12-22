@@ -577,8 +577,7 @@ def check_restarted(ctx: ListendContext) -> list[Finding]:
 def _throttled_count(records: list[Record]) -> int:
   """Return the events that throttled listend lines stand for.
 
-  listend logs one ``CONNECT-ERROR`` line per
-  ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S``, and one ``QUORUM-541`` and one
+  listend logs one ``CONNECT-ERROR``, one ``QUORUM-541`` and one
   reconnect ``AMQP-CONSUMER`` line per ``AMQP_RECONNECT_LOG_INTERVAL_S``,
   and counts the rest as ``suppressed_n=`` on the next one. Events held
   back after the last line of the window are not counted.
@@ -1102,14 +1101,15 @@ def check_consuming(ctx: ListendContext) -> list[Finding]:
   )
   if len(worst) >= C.CONSUMING_SHORT_CENSUS:
     errors = ctx.with_sig("CONNECT-ERROR")
+    n_errors = _throttled_count(errors)
     return [
       finding(
         cid,
         "fail",
         f"consuming={worst[-1].tokens.get('consuming')} for {len(worst)}"
-        f" census lines; {len(errors)} 'Error establishing RabbitMQ"
-        " connection' lines in the window",
-        actual={"census_lines": len(worst), "connect_errors": len(errors)},
+        f" census lines; {n_errors} 'Error establishing RabbitMQ"
+        " connection' errors in the window",
+        actual={"census_lines": len(worst), "connect_errors": n_errors},
         evidence=[worst[0], worst[-1], *errors[:3]],
       )
     ]

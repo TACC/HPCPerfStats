@@ -1218,6 +1218,22 @@ def test_rate_limited_connect_errors_count_their_suppressed_lines():
   assert f.severity == "fail" and f.actual["connect_errors"] == 17
 
 
+def test_consuming_counts_throttled_connect_errors_with_suppressed_n():
+  """One connect-error line per 300 s stands for every held-back error."""
+  lines = healthy(10)
+  lines += [census(600 + 60 * i, consuming="3/16") for i in range(1, 4)]
+  lines += [
+    ln(601, "Error establishing RabbitMQ connection: x error_type=E"),
+    ln(
+      660,
+      "Error establishing RabbitMQ connection: x error_type=E suppressed_n=79",
+    ),
+  ]
+  (f,) = K.check_consuming(ctx(sorted(lines)))
+  assert f.severity == "fail" and f.actual["connect_errors"] == 81
+  assert "81 'Error establishing RabbitMQ connection'" in f.message
+
+
 def test_broker_wait_lines_do_not_fail_amqp_errors():
   lines = [_broker_wait(30 * i, 30.0 * i, 30 * i + 1) for i in range(3)]
   lines += [ln(85, "listend broker_ready waited_s=85.0 attempts=86")]
