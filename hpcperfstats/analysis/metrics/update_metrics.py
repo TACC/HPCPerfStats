@@ -2997,6 +2997,9 @@ class _ProcessCensus:
     _lock: Guards the reporter, totals and pass fields.
     _reporter: The running pass's reporter, or None.
     _totals: Finished passes' sums per ``_CENSUS_TOTAL_FIELDS`` name.
+    _completed_events: The last finished pass's ``(monotonic, count)``
+      finished-job events; ``attach`` seeds the next pass's reporter with
+      them, so ``done_1h`` is a rolling hour across passes.
     _pass_started: Monotonic start of the running pass, or None.
     _stop: Set by ``stop``.
     _thread: The census thread, or None.
@@ -3033,6 +3036,7 @@ class _ProcessCensus:
     self._lock = threading.Lock()
     self._reporter: _CompletionReporter | None = None
     self._totals = _census_pass_totals(None)
+    self._completed_events: deque[tuple[float, int]] = deque()
     self.passes = 0
     self.last_pass_done = 0
     self._pass_started: float | None = None
@@ -3201,6 +3205,10 @@ class _ProcessCensus:
     """
     Take a pass's reporter; its groups print on the census line.
 
+    The reporter's finished-job window starts with the earlier passes'
+    events (it prunes those older than its window), so ``done_1h`` counts
+    the last hour of the process, not of this pass.
+
     Args:
       reporter (_CompletionReporter): The running pass's reporter.
 
@@ -3210,12 +3218,15 @@ class _ProcessCensus:
     Examples:
       >>> _ProcessCensus(60).attach(_CompletionReporter())
     """
-    with self._lock:
+    with self._lock, reporter._lock:
+      reporter._completed_events.extendleft(reversed(self._completed_events))
       self._reporter = reporter
 
   def detach(self, reporter: _CompletionReporter) -> None:
     """
     Fold a finished pass's counts into the totals and drop its reporter.
+
+    Its finished-job events are kept for the next pass's ``done_1h``.
 
     Args:
       reporter (_CompletionReporter): The reporter ``attach`` took.
@@ -3232,9 +3243,12 @@ class _ProcessCensus:
       0
     """
     final = _census_pass_totals(reporter.census_snapshot())
+    with reporter._lock:
+      events = deque(reporter._completed_events)
     with self._lock:
       if self._reporter is reporter:
         self._reporter = None
+      self._completed_events = events
       for name, value in final.items():
         self._totals[name] += value
       self.last_pass_done = final["done"]

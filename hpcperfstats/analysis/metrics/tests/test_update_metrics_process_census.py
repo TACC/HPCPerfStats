@@ -101,6 +101,36 @@ def test_totals_are_monotonic_across_passes(census):
   }
 
 
+def test_done_1h_rolls_across_passes_and_drops_jobs_older_than_an_hour(
+  census, monkeypatch
+):
+  """done_1h counts the last hour's finished jobs of every pass.
+
+  hpcperfstats04 2026-12-22: each pass's fresh reporter printed done_1h:0
+  while totals done rose (METRICS-COMPLETIONS).
+  """
+  clock = [10_000.0]
+  monkeypatch.setattr(um.time, "monotonic", lambda: clock[0])
+
+  def done_1h() -> int:
+    return int(_group(_tokens(census.line())["jobs"])["done_1h"])
+
+  with _Pass(census) as p:
+    p.reporter.sync_completed_total(5)
+  clock[0] += 1800.0
+  with _Pass(census) as p:
+    assert done_1h() == 5
+    p.reporter.sync_completed_total(2)
+    assert done_1h() == 7
+    assert _group(_tokens(census.line())["jobs"])["done"] == "2"
+  clock[0] += 1900.0
+  with _Pass(census):
+    assert done_1h() == 2
+  clock[0] += 3600.0
+  with _Pass(census):
+    assert done_1h() == 0
+
+
 def test_stall_exit_and_prewarm_worker_replacements_count(census, monkeypatch):
   """A stall exit counts once; worker replacements are the pool's own."""
   from hpcperfstats.analysis.metrics.lib import prewarm_process_pool as ppp
