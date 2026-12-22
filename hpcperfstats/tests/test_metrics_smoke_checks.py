@@ -794,6 +794,15 @@ def test_strict_date_mode_makes_continuous_checks_na():
   assert f.severity == "n/a" and "strict_date" in f.message
 
 
+def test_pass_cadence_idle_samples_with_rising_pass_number_do_not_fail():
+  """hpcperfstats04 2026-12-22: passes 14 -> 19 between two idle samples."""
+  lines = [
+    census(150 + i * C.CENSUS_INTERVAL_S, i, **{"pass": f"n:{i},state:idle"})
+    for i in range(int(2 * C.PASS_IDLE_FAIL_S / C.CENSUS_INTERVAL_S))
+  ]
+  assert sev("METRICS-PASS-CADENCE", ctx([*boot_lines(), *lines])) == "info"
+
+
 def test_skipped_facts_section_is_skipped_with_its_reason():
   c = later([], facts_doc=facts(fresh_coverage={"skipped": "db down"}))
   f = run("METRICS-FRESH-COVERAGE", c)

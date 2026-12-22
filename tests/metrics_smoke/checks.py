@@ -924,7 +924,11 @@ def check_pass_cadence(ctx: TierContext) -> list[Finding]:
   idle_from: Record | None = None
   for r in rows:
     if kv_list(r.tokens["pass"]).get("state") == "idle":
-      idle_from = idle_from or r
+      # A pass that ran between two idle samples ends the idle span.
+      same_pass = idle_from and ctx.group(idle_from, "pass", "n") == ctx.group(
+        r, "pass", "n"
+      )
+      idle_from = idle_from if same_pass else r
       idle = ts(r) - ts(idle_from)
       ctx.margin(cid, "PASS_IDLE_FAIL_S", idle, C.PASS_IDLE_FAIL_S)
       if idle > C.PASS_IDLE_FAIL_S:
