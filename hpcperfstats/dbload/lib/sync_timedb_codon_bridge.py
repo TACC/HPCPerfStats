@@ -33,7 +33,7 @@ Attributes:
   _slot_n: Active stripe / Codon-worker count.
   _slot_locks: Per-slot ``threading.Lock`` list (in-process / test path).
   _slot_held: Current native Codon hold count (census).
-  _slot_held_lock: Guards ``_slot_held``.
+  _slot_held_lock: Guards ``_slot_held`` and ``_thread_slot_seq``.
   _codon_workers: Codon worker processes (stdio servers) for the FT baked
     ``.so`` path.
   _codon_worker_cv: Condition guarding worker checkout / busy flags.
@@ -43,6 +43,8 @@ Attributes:
   _boehm_timing_started: True once Boehm's own collection timer was started.
   _gc_tls: Per-thread Boehm registration flag.
   _sticky_codon_slot: Ingest thread id -> sticky slot index.
+  _thread_slot: Per-thread stripe slot for threads with no sticky slot.
+  _thread_slot_seq: Counter handing each such thread its slot index.
   _respawn_n: Codon worker processes started to replace a dead, cut-off or
     over-RSS worker (census ``codon_respawn_n``).
   _respawn_lock: Guards ``_respawn_n``.
@@ -54,6 +56,7 @@ import atexit
 import contextlib
 import ctypes
 import importlib
+import itertools
 import logging
 import os
 import struct
@@ -86,6 +89,8 @@ MAX_CODON_SLOTS = 128
 # (``feed_collapse.CARRY_BRIDGE_MAX_KEY``).
 CODON_CARRY_BRIDGE_MAX_KEY = "\0cfg\0bridge_max"
 _sticky_codon_slot = threading.local()
+_thread_slot = threading.local()
+_thread_slot_seq = itertools.count()
 
 _codon_mod: Any | bool | None = None
 _codon_probe_done: bool = False
@@ -332,6 +337,11 @@ def _slot_for_thread() -> int:
   """
   Bind the calling thread to a stripe slot.
 
+  Uses the sticky slot when one is bound, else a slot handed to the thread
+  once from a process-wide counter, so ``N`` threads take ``N`` distinct
+  slots. Hashing the thread id put every thread on slot 0: CPython idents
+  are 64-byte-aligned addresses and ``hash(int)`` is the int itself.
+
   Returns:
     int: Slot index in ``[0, N)``.
 
@@ -339,8 +349,13 @@ def _slot_for_thread() -> int:
     >>> 0 <= _slot_for_thread() < codon_context_pool_size()
     True
   """
-  n = codon_context_pool_size()
-  return hash(threading.get_ident()) % n
+  slot = codon_sticky_worker_slot()
+  if slot is None:
+    slot = getattr(_thread_slot, "index", None)
+    if slot is None:
+      with _slot_held_lock:
+        slot = _thread_slot.index = next(_thread_slot_seq)
+  return int(slot) % codon_context_pool_size()
 
 
 def _call_with_slot_lock(fn: Callable[..., Any]) -> Any:
@@ -1539,12 +1554,7 @@ def _iter_codon_parse_file_frames(
     codon_worker_parse_file_frames,
   )
 
-  sticky = codon_sticky_worker_slot()
-  slot = (
-    int(sticky) % codon_context_pool_size()
-    if sticky is not None
-    else _slot_for_thread()
-  )
+  slot = _slot_for_thread()
   lock = _slot_locks[slot]
   global _slot_held
   wait_t0 = time.perf_counter()
