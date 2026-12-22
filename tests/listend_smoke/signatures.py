@@ -238,7 +238,7 @@ SIGNATURES: tuple[Signature, ...] = (
     regex=r"listend amqp consumer=(?P<index>\d+)",
     example="listend amqp consumer=3 prefetch=32 frame_max=131072 queue=q",
   ),
-  *tokens("AMQP-CONSUMER", ("frame_max",), _STEPS),
+  *tokens("AMQP-CONSUMER", ("frame_max", "suppressed_n"), _STEPS),
   line(
     "STARTING-CONNECTION",
     "other",
@@ -302,7 +302,10 @@ SIGNATURES: tuple[Signature, ...] = (
     "other",
     "AMQP quorum consume-setup timeout (541): ",
     _ERRORS,
+    example="AMQP quorum consume-setup timeout (541): (541, 'INTERNAL_ERROR"
+    " - timed out consuming from quorum queue') suppressed_n=98",
   ),
+  *tokens("QUORUM-541", ("suppressed_n",), _ERRORS),
   line(
     "PEER-RESET",
     "other",
@@ -383,11 +386,13 @@ SIGNATURES: tuple[Signature, ...] = (
     _LINES,
     regex=(
       r"listend db ingest drop stack shard=(?P<shard>\d+)"
-      r" qsize=(?P<qsize>\d+) bytes=(?P<bytes>\d+) drops=(?P<drops>\d+)"
+      r" qsize=(?P<qsize>\d+) bytes=(?P<bytes>\d+)"
+      r"(?: queued_bytes=(?P<queued_bytes>\d+))? drops=(?P<drops>\d+)"
       r" suppressed_n=(?P<suppressed_n>\d+) n=(?P<n>\d+)"
     ),
     example="listend db ingest drop stack shard=7 qsize=93 bytes=268000000"
-    " drops=5812 suppressed_n=4 n=1 threads=listend-db-7"
+    " queued_bytes=8589000000 drops=5812 suppressed_n=4 n=1"
+    " threads=listend-db-7"
     " stack=threading.py:373:wait < listend_db_ingest.py:1203:_flush",
   ),
   line(

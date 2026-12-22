@@ -62,7 +62,7 @@ Attributes:
     ``recent_host`` is missing or lags, as a share of fresh hosts, that
     fails (``recent_host`` counts sat within 3 % of the host dirs).
   CONSUME_ERRORS_FAIL_PER_H (float): ``Error while consuming``, 541 and
-    peer-reset lines per hour that fail (one site logged 7284 consume
+    peer-reset errors per hour that fail (541 lines add ``suppressed_n=``) (one site logged 7284 consume
     errors in 25 h; the others none).
   LOG_LINES_FAIL_PER_H (float): listend lines per steady hour that fail
     (the 600 s line made 6 lines an hour; the census adds 60; the

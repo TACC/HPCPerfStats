@@ -9,7 +9,7 @@ timestamp-second presence would poison duplicate-scan repair.
 Attributes:
   _COUNTER_NAMES: Shared idle-monitor counter keys (no shm leftover names).
   _GLOBAL_POOL: Process-global ``ListendDbIngestPool`` or ``None``.
-  _MIN_QUEUED_PAYLOAD_BYTES: Minimum payload floor used for watermark math.
+  _MIN_QUEUED_PAYLOAD_BYTES: Minimum payload floor that sizes Queue maxsize.
   _PAUSE_WATERMARK: High-watermark fraction of the total byte budget.
   _QUEUE_GET_TIMEOUT_S: Idle ``queue.get`` timeout before a flush.
   _RESUME_WATERMARK: Low-watermark fraction that resumes consume.
@@ -469,10 +469,13 @@ def compute_listend_db_queue_budgets(
   min_payload_bytes: int = _MIN_QUEUED_PAYLOAD_BYTES,
 ) -> dict:
   """
-  Derive per-worker byte budget and Queue maxsize from total GiB budget.
+  Derive the shared byte budget and per-shard Queue maxsize from GiB.
 
-  Hard-caps ``queue_max_gb`` at 8.0 GiB. When ``queue_max_gb`` is None,
-  reads the raw INI value so callers can log a clip of site INI 12.
+  The byte budget is shared by every host-affine shard: any one shard may
+  hold all of it, so each shard's Queue maxsize is the whole budget over
+  the payload floor. Hard-caps ``queue_max_gb`` at 8.0 GiB. When
+  ``queue_max_gb`` is None, reads the raw INI value so callers can log a
+  clip of site INI 12.
 
   Args:
     pool_processes (int | None): Worker count override, or INI default.
@@ -480,8 +483,7 @@ def compute_listend_db_queue_budgets(
     min_payload_bytes (int): Minimum payload floor for Queue maxsize.
 
   Returns:
-    dict: ``pool_processes``, ``budget_bytes``,
-    ``per_worker_budget_bytes``, ``queue_maxsize``,
+    dict: ``pool_processes``, ``budget_bytes``, ``queue_maxsize``,
     ``queue_max_gb_clipped``.
 
   Examples:
@@ -508,13 +510,10 @@ def compute_listend_db_queue_budgets(
   clipped = raw_gb > cap_gb
   max_gb = min(cap_gb, max(0.001, raw_gb))
   budget_bytes = int(max(0.001, max_gb) * (1024**3))
-  per_worker_budget = max(min_payload_bytes, budget_bytes // n)
-  floor = max(1, int(min_payload_bytes))
-  maxsize = max(1, per_worker_budget // floor)
+  maxsize = max(1, budget_bytes // max(1, int(min_payload_bytes)))
   return {
     "pool_processes": n,
     "budget_bytes": budget_bytes,
-    "per_worker_budget_bytes": per_worker_budget,
     "queue_maxsize": maxsize,
     "queue_max_gb_clipped": clipped,
   }
@@ -981,7 +980,6 @@ def _worker_main(
   byte_lock: Any,
   counters: dict,
   batch_samples: int,
-  per_worker_budget: int,
   flush_max_rows: int = 2000,
   flush_hold_s: float = 5.0,
   flush_window: Any = None,
@@ -1002,10 +1000,10 @@ def _worker_main(
       ``(host, fd, offset, length, size)`` tuples, or ``None`` to stop.
     stop_event (Any): Shared stop flag; the loop exits when set.
     byte_count (Any): Per-shard queued-byte counter (``.value``).
-    byte_lock (Any): Mutex guarding ``byte_count``.
+    byte_lock (Any): Pool-wide mutex guarding every shard's byte counter,
+      so ``submit`` sees a consistent total for the shared budget.
     counters (dict): Shared idle-monitor ``_ThreadCounter`` map.
     batch_samples (int): Sample-count flush cap (at least 1).
-    per_worker_budget (int): Per-shard byte cap (tracked on put).
     flush_max_rows (int): Pending host+proc row cap; ``<= 0`` disables.
     flush_hold_s (float): Hold-age seconds; ``<= 0`` disables age flush.
     flush_window (Any): Optional ``_FlushWindowStats`` for the 10-minute
@@ -1019,7 +1017,6 @@ def _worker_main(
     >>> callable(_worker_main)
     True
   """
-  del per_worker_budget  # tracked on put; kept for future diagnostics
   # Cap BLAS/OpenMP before any numpy/pandas import (32 threads x default
   # OpenBLAS threads exhausts pthread resources: EAGAIN).
   from hpcperfstats.dbload.lib.blas_thread_env import (
@@ -1302,11 +1299,13 @@ class ListendDbIngestPool:
   ``queue.Queue``. Host affinity (``adler32 % N``) keeps per-host FIFO
   and ``DeltaCarryState`` on one writer. Queue items are held archive
   fds plus a byte range — no spawn Process, no ``/dev/shm`` payload bus,
-  and no full-sample strings on the shard queues.
+  and no full-sample strings on the shard queues. Every shard draws on one
+  shared byte budget (``budget_bytes``): a sample is accepted while the
+  bytes queued across all shards plus the sample fit it.
 
   Attributes:
     _byte_counts: Per-worker queued-byte counters.
-    _byte_locks: Per-worker locks for those counters.
+    _byte_lock: Pool-wide lock guarding every per-worker byte counter.
     _counters: Named idle-monitor counters.
     _drop_stack_log: ``LogThrottle`` of the drop stack sample.
     _drop_stack_drops: ``queue_drops`` at the last drop stack sample.
@@ -1322,11 +1321,10 @@ class ListendDbIngestPool:
     _worker_lock: Mutex for start / respawn of affine worker threads.
     _workers: Started worker threads.
     batch_samples: Flush size in samples.
-    budget_bytes: Total queued-byte budget.
+    budget_bytes: Queued-byte budget shared by all workers.
     enabled: Whether live DB ingest is on.
     flush_hold_s: Hold-age flush seconds (0 disables).
     flush_max_rows: Pending host+proc row flush cap (0 disables).
-    per_worker_budget_bytes: Per-thread queued-byte cap.
     pool_processes: Thread count (INI key name is historical).
     queue_maxsize: ``Queue`` item cap derived from the byte budget.
   """
@@ -1370,7 +1368,6 @@ class ListendDbIngestPool:
     )
     self.pool_processes = int(budgets["pool_processes"])
     self.budget_bytes = int(budgets["budget_bytes"])
-    self.per_worker_budget_bytes = int(budgets["per_worker_budget_bytes"])
     self.queue_maxsize = int(budgets["queue_maxsize"])
     self._queue_max_gb_clipped = bool(budgets.get("queue_max_gb_clipped"))
     self.batch_samples = max(
@@ -1399,7 +1396,7 @@ class ListendDbIngestPool:
     )
     self._queues: list = []
     self._byte_counts: list = []
-    self._byte_locks: list = []
+    self._byte_lock = threading.Lock()
     self._workers: list = []
     self._started = False
     self._pause_started_mono: float | None = None
@@ -1472,11 +1469,8 @@ class ListendDbIngestPool:
     with self._worker_lock:
       for i in range(self.pool_processes):
         q: queue.Queue = queue.Queue(maxsize=self.queue_maxsize)
-        byte_count = _ThreadCounter(0)
-        byte_lock = threading.Lock()
         self._queues.append(q)
-        self._byte_counts.append(byte_count)
-        self._byte_locks.append(byte_lock)
+        self._byte_counts.append(_ThreadCounter(0))
         thread = self._make_worker_thread(i)
         self._workers.append(thread)
         thread.start()
@@ -1492,7 +1486,7 @@ class ListendDbIngestPool:
       f"listend db ingest pool started workers={self.pool_processes} "
       f"write_pool={write_n} write_queue_max={parse_q_max} "
       f"queue_maxsize={self.queue_maxsize} "
-      f"per_worker_budget_bytes={self.per_worker_budget_bytes} "
+      f"budget_bytes={self.budget_bytes} "
       f"batch_samples={self.batch_samples} "
       f"flush_max_rows={self.flush_max_rows} "
       f"flush_hold_s={self.flush_hold_s:.3f}",
@@ -1523,10 +1517,9 @@ class ListendDbIngestPool:
         self._queues[worker_idx],
         self._stop,
         self._byte_counts[worker_idx],
-        self._byte_locks[worker_idx],
+        self._byte_lock,
         self._counters,
         self.batch_samples,
-        self.per_worker_budget_bytes,
         self.flush_max_rows,
         self.flush_hold_s,
         self._flush_window,
@@ -1607,7 +1600,6 @@ class ListendDbIngestPool:
         del leftover
     self._queues = []
     self._byte_counts = []
-    self._byte_locks = []
     self._workers = []
     self._started = False
     with contextlib.suppress(Exception):
@@ -1634,37 +1626,9 @@ class ListendDbIngestPool:
         total += int(byte_count.value)
     return total
 
-  def worker_has_headroom(self, worker_idx: int, size: int) -> bool:
-    """
-    Return True when worker ``worker_idx`` can accept ``size`` more bytes.
-
-    Args:
-      worker_idx (int): Host-affine worker index.
-      size (int): Payload size in bytes.
-
-    Returns:
-      bool: True when under that worker's byte budget.
-
-    Examples:
-      >>> p = ListendDbIngestPool(enabled=False, pool_processes=1)
-      >>> p.worker_has_headroom(0, 1)
-      False
-    """
-    if not self._started or not self._byte_counts:
-      return False
-    idx = int(worker_idx) % max(1, self.pool_processes)
-    if idx < 0 or idx >= len(self._byte_counts):
-      return False
-    size_i = max(0, int(size))
-    byte_count = self._byte_counts[idx]
-    try:
-      return int(byte_count.value) + size_i <= self.per_worker_budget_bytes
-    except Exception:
-      return False
-
   def can_enqueue(self, host: str, message: str) -> bool:
     """
-    Return True when the host-affine worker can accept ``message`` now.
+    Return True when the shared byte budget can accept ``message`` now.
 
     Args:
       host (str): Monitor hostname token.
@@ -1681,17 +1645,18 @@ class ListendDbIngestPool:
       return False
     if not host or message is None:
       return False
-    idx = host_affine_worker_index(host, self.pool_processes)
     size = _payload_byte_size(message)
-    return self.worker_has_headroom(idx, size)
+    return self.queued_bytes() + size <= self.budget_bytes
 
   def should_pause_consume(self) -> bool:
     """
     Return True when RabbitMQ consume should stop for DB backpressure.
 
-    Triggers when aggregate queued bytes reach the high watermark fraction of
-    the total budget, or when any worker cannot accept another minimum-floor
-    payload (same condition as a would-be queue drop).
+    Triggers when the bytes queued across all workers reach the high
+    watermark fraction of the shared budget. A single shard never pauses
+    consume on its own: it may use the whole budget, and a drop happens
+    only when the shared total is full. The headroom above the watermark
+    is far larger than the minimum payload floor at every allowed budget.
 
     Returns:
       bool: True when listend should stop consuming.
@@ -1703,20 +1668,14 @@ class ListendDbIngestPool:
     if not self.enabled or not self._started or self._stop.is_set():
       return False
     budget = max(1, int(self.budget_bytes))
-    if self.queued_bytes() >= int(_PAUSE_WATERMARK * budget):
-      return True
-    floor = max(1, int(_MIN_QUEUED_PAYLOAD_BYTES))
-    for i in range(len(self._byte_counts)):
-      if not self.worker_has_headroom(i, floor):
-        return True
-    return False
+    return self.queued_bytes() >= int(_PAUSE_WATERMARK * budget)
 
   def should_resume_consume(self) -> bool:
     """
     Return True when RabbitMQ consume may restart after a DB pause.
 
-    Requires aggregate usage at or below the low watermark and every worker
-    having headroom for a minimum-floor payload.
+    Requires the bytes queued across all workers at or below the low
+    watermark fraction of the shared budget.
 
     Returns:
       bool: True when listend may resume consuming.
@@ -1730,13 +1689,7 @@ class ListendDbIngestPool:
     if self._stop.is_set():
       return True
     budget = max(1, int(self.budget_bytes))
-    if self.queued_bytes() > int(_RESUME_WATERMARK * budget):
-      return False
-    floor = max(1, int(_MIN_QUEUED_PAYLOAD_BYTES))
-    for i in range(len(self._byte_counts)):
-      if not self.worker_has_headroom(i, floor):
-        return False
-    return True
+    return self.queued_bytes() <= int(_RESUME_WATERMARK * budget)
 
   def note_pause_enter(self) -> None:
     """
@@ -1815,10 +1768,11 @@ class ListendDbIngestPool:
 
     Opens ``archive_path`` ``O_RDONLY`` and queues the held fd plus the
     already-appended byte range. Never copies the sample string onto the
-    shard queue. Missing path, open failure, over-budget, or
-    ``queue.Full`` increments ``queue_drops`` (caller already acked);
-    over-budget and ``queue.Full`` also log the shard's drop stack sample
-    after the byte lock is released (``_log_drop_stack``).
+    shard queue. The sample fits when the bytes queued across all shards
+    plus ``length`` fit the shared ``budget_bytes``. Missing path, open
+    failure, over-budget, or ``queue.Full`` increments ``queue_drops``
+    (caller already acked); over-budget and ``queue.Full`` also log the
+    drop stack sample after the byte lock is released (``_log_drop_stack``).
 
     Args:
       host (str): Monitor hostname token.
@@ -1847,12 +1801,11 @@ class ListendDbIngestPool:
     offset_i = int(offset)
     q = self._queues[idx]
     byte_count = self._byte_counts[idx]
-    byte_lock = self._byte_locks[idx]
     fd = None
     try:
       fd = os.open(str(archive_path), os.O_RDONLY)
-      with byte_lock:
-        fits = int(byte_count.value) + size <= self.per_worker_budget_bytes
+      with self._byte_lock:
+        fits = self.queued_bytes() + size <= self.budget_bytes
         if fits:
           q.put_nowait((host, fd, offset_i, size, size))
           byte_count.value = int(byte_count.value) + size
@@ -1877,9 +1830,11 @@ class ListendDbIngestPool:
     Log the live DB thread stacks once per ``DROP_STACK_LOG_INTERVAL_S``.
 
     Called by ``submit`` after a budget or ``queue.Full`` drop on shard
-    ``idx``, outside its byte lock. Logs one ``listend db ingest drop stack
-    shard= qsize= bytes= drops= suppressed_n=`` line per distinct stack of
-    the threads named by ``DROP_STACK_THREAD_PREFIXES``; ``drops=`` counts
+    ``idx``, outside the byte lock. Logs one ``listend db ingest drop stack
+    shard= qsize= bytes= queued_bytes= drops= suppressed_n=`` line per
+    distinct stack of the threads named by ``DROP_STACK_THREAD_PREFIXES``;
+    ``bytes=`` is the shard's queued bytes, ``queued_bytes=`` the total
+    across all shards that the shared budget caps, and ``drops=`` counts
     every ``queue_drops`` since the previous sample. Never raises: any
     error logs one ``WARNING listend db ingest drop stack failed:`` line.
 
@@ -1903,7 +1858,8 @@ class ListendDbIngestPool:
       log_thread_stacks(
         head,
         f"shard={idx} qsize={self._queues[idx].qsize()}"
-        f" bytes={int(self._byte_counts[idx].value)} drops={since}"
+        f" bytes={int(self._byte_counts[idx].value)}"
+        f" queued_bytes={self.queued_bytes()} drops={since}"
         f" suppressed_n={held}",
         lambda thread: thread.name.startswith(DROP_STACK_THREAD_PREFIXES),
       )

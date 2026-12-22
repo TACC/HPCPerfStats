@@ -271,6 +271,38 @@ def test_row_8_consumer_rebinds_fail():
   assert f.severity == "fail" and f.actual["rebinds"] == 46
 
 
+def _throttled_541_storm() -> list[str]:
+  """hpcperfstats01 2026-12-22: 100 reconnects logged as two lines each."""
+  lines = healthy(5)
+  for t, held in ((400, 0), (700, 98)):
+    lines += [
+      ln(
+        t,
+        "listend amqp consumer=0 prefetch=32 frame_max=131072 queue=q"
+        f" suppressed_n={held}",
+        "amqp-consumer-0",
+      ),
+      ln(
+        t,
+        "AMQP quorum consume-setup timeout (541): (541, 'INTERNAL_ERROR"
+        " - timed out consuming from quorum queue') suppressed_n="
+        f"{held + 1 if t == 700 else 0}",
+        "amqp-consumer-0",
+      ),
+    ]
+  return sorted(lines)
+
+
+def test_rebind_counts_throttled_reconnect_lines_with_suppressed_n():
+  (f,) = K.check_rebind(ctx(_throttled_541_storm()))
+  assert f.severity == "fail" and f.actual["rebinds"] == 100
+
+
+def test_amqp_errors_counts_throttled_541_lines_with_suppressed_n():
+  (f,) = K.check_amqp_errors(ctx(_throttled_541_storm()))
+  assert f.severity == "fail" and f.actual["consume_errors"] == 101
+
+
 def test_row_2_log_volume_over_steady_band_fails():
   """ls6: 1290-1830 listend lines per hour from consumer churn."""
   lines = [

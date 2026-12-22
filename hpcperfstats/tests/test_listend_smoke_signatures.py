@@ -183,3 +183,20 @@ def test_watcher_lines_need_their_own_reader() -> None:
   )
   assert rec is not None and "WATCHER-LINE" in rec.sig_ids
   assert logparse.daemon_records([rec], "listend") == []
+
+
+def test_drop_stack_line_carries_the_shared_budget_total() -> None:
+  """2026-12-22: the live DB byte budget is shared by every shard, so the
+  drop stack line adds ``queued_bytes=`` (the total the budget caps) after
+  the dropping shard's ``bytes=``; a line from an image before that still
+  classifies, without the total."""
+  sig = SIG["DB-DROP-STACK"]
+  new = sig.pattern.search(sig.example)
+  assert new is not None and new["queued_bytes"] == "8589000000"
+  assert new["bytes"] == "268000000" and new["drops"] == "5812"
+  old = sig.pattern.search(
+    "listend db ingest drop stack shard=31 qsize=9 bytes=244310860"
+    " drops=40 suppressed_n=2 n=1 threads=listend-db-31 stack=a"
+  )
+  assert old is not None and old["queued_bytes"] is None
+  assert old["drops"] == "40"

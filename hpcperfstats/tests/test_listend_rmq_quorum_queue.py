@@ -8,6 +8,20 @@ from unittest.mock import MagicMock
 import pytest
 
 
+def test_declare_existing_queue_logs_attach_through_the_callers_log_fn(
+  monkeypatch,
+):
+  import hpcperfstats.lib.rmq_quorum_queue as rq
+
+  default: list[str] = []
+  monkeypatch.setattr(rq, "log_print", default.append)
+  given: list[str] = []
+  rq.declare_durable_quorum_queue(MagicMock(), "q", log_fn=given.append)
+  rq.declare_durable_quorum_queue(MagicMock(), "q")
+  line = "AMQP attached to existing queue 'q' (passive declare; type unchanged)"
+  assert given == default == [line]
+
+
 def test_declare_existing_queue_uses_passive_without_x_queue_type():
   from hpcperfstats.lib.rmq_quorum_queue import declare_durable_quorum_queue
 
@@ -128,13 +142,18 @@ def test_classify_amqp_outer_error_logs_consume_setup_for_541(monkeypatch):
 
   logs = []
   monkeypatch.setattr(listend, "log_print", lambda m: logs.append(m))
+  monkeypatch.setattr(
+    listend, "_amqp_consume_setup_log", listend.LogThrottle(30.0)
+  )
   exc = Exception(
     '(541, "INTERNAL_ERROR - timed out consuming from quorum queue '
     "'stampede3'\")"
   )
   kind = listend._log_amqp_outer_loop_error(exc)
   assert kind == "quorum_consume_setup"
-  assert any("quorum consume-setup" in m for m in logs)
+  assert logs == [
+    f"AMQP quorum consume-setup timeout (541): {exc} suppressed_n=0"
+  ]
   assert not any("Error establishing RabbitMQ connection" in m for m in logs)
 
 
@@ -276,13 +295,21 @@ def test_reconnect_request_test_does_not_leak_into_consumer_pool_tests():
   assert out.returncode == 0, out.stdout[-2000:]
 
 
-def _run_consumer_until_sleeps(monkeypatch, listend, connect, n_sleeps):
-  """Run one consumer thread body until it has slept ``n_sleeps`` times."""
+def _run_consumer_until_sleeps(
+  monkeypatch, listend, connect, n_sleeps, on_sleep=None
+):
+  """Run one consumer thread body until it has slept ``n_sleeps`` times.
+
+  Every process-wide ``LogThrottle`` of listend starts fresh; ``on_sleep``
+  gets the sleep count after each reconnect sleep.
+  """
   logs: list[str] = []
   sleeps: list[float] = []
 
   def _sleep(seconds):
     sleeps.append(seconds)
+    if on_sleep is not None:
+      on_sleep(len(sleeps))
     if len(sleeps) >= n_sleeps:
       listend._idle_monitor_stop_event.set()
 
@@ -292,8 +319,9 @@ def _run_consumer_until_sleeps(monkeypatch, listend, connect, n_sleeps):
   m(listend.cfg, "get_rmq_server", lambda: "rabbitmq")
   m(listend.cfg, "get_rmq_queue", lambda: "stats")
   m(listend.pika, "BlockingConnection", connect)
-  m(listend, "_amqp_connect_error_log", listend.LogThrottle(30.0))
-  m(listend, "_amqp_starting_connection_log", listend.LogThrottle(30.0))
+  for name, value in list(vars(listend).items()):
+    if isinstance(value, listend.LogThrottle):
+      m(listend, name, listend.LogThrottle(value.interval_s))
   m(listend, "_amqp_consumer_count", 2)
   m(listend.time, "sleep", _sleep)
   listend._idle_monitor_stop_event.clear()
@@ -341,7 +369,7 @@ def test_connection_closed_during_consume_backs_off(monkeypatch):
   connection = MagicMock(is_closed=False)
   connection.channel.return_value = channel
   m = monkeypatch.setattr
-  m(listend, "declare_durable_quorum_queue", lambda ch, _q: ch)
+  m(listend, "declare_durable_quorum_queue", lambda ch, _q, **_k: ch)
   m(listend, "_get_rmq_queue_depth_for_monitor", lambda: 0)
   m(listend, "_negotiated_amqp_frame_max", lambda *_a: 131072)
   m(listend, "_listend_qos_prefetch_count", lambda: 32)
@@ -350,6 +378,55 @@ def test_connection_closed_during_consume_backs_off(monkeypatch):
   )
   assert sleeps == [10, 20, 40]
   assert sum("Error while consuming from RabbitMQ: " in m for m in logs) == 3
+
+
+@pytest.mark.parametrize("raised_by", ["basic_consume", "start_consuming"])
+def test_541_reconnect_storm_logs_each_reconnect_line_once_per_window(
+  monkeypatch, raised_by
+):
+  """hpcperfstats01 2026-12-22: 971 attached / prefetch and 963 541 lines.
+
+  The boot attach and prefetch lines always log; 100 reconnects inside one
+  throttle window then log the first reconnect's attach, prefetch and 541
+  lines once, and after the window one line of each carries
+  ``suppressed_n=`` for the reconnects held back.
+  """
+  from pika.exceptions import ChannelClosedByBroker
+
+  import hpcperfstats.listend as listend
+
+  channel = MagicMock()
+  getattr(channel, raised_by).side_effect = ChannelClosedByBroker(
+    541, "INTERNAL_ERROR - timed out consuming from quorum queue 'stats'"
+  )
+  connection = MagicMock(is_closed=False)
+  connection.channel.return_value = channel
+  m = monkeypatch.setattr
+  m(listend, "_get_rmq_queue_depth_for_monitor", lambda: 0)
+  m(listend, "_negotiated_amqp_frame_max", lambda *_a: 131072)
+  m(listend, "_listend_qos_prefetch_count", lambda: 32)
+
+  def _age_throttles(n_sleeps):
+    if n_sleeps == 100:
+      for value in vars(listend).values():
+        if isinstance(value, listend.LogThrottle) and value.last_monotonic:
+          value.last_monotonic -= value.interval_s + 1.0
+
+  logs, sleeps = _run_consumer_until_sleeps(
+    monkeypatch, listend, lambda _p: connection, 101, _age_throttles
+  )
+  assert sleeps[:5] == [10, 20, 40, 60, 60] and len(sleeps) == 101
+  attached = [m for m in logs if m.startswith("AMQP attached to existing")]
+  rebinds = [m for m in logs if m.startswith("listend amqp consumer=0 ")]
+  timeouts = [m for m in logs if "consume-setup timeout (541)" in m]
+  assert len(attached) == len(rebinds) == 3 and len(timeouts) == 2
+  assert "suppressed_n=" not in attached[0] + rebinds[0]
+  assert [m.rsplit(" ", 1)[1] for m in attached[1:] + rebinds[1:]] == [
+    "suppressed_n=0",
+    "suppressed_n=98",
+  ] * 2
+  assert timeouts[0].endswith(" suppressed_n=0")
+  assert timeouts[1].endswith(" suppressed_n=99")
 
 
 def test_classify_amqp_outer_error_logs_peer_reset(monkeypatch):

@@ -93,11 +93,22 @@ Attributes:
   AMQP_CONNECT_ERROR_LOG_INTERVAL_S: At most one ``Error establishing
     RabbitMQ connection`` and one ``Starting Connection`` line per this many
     seconds across all consumers.
+  AMQP_RECONNECT_LOG_INTERVAL_S: At most one 541 consume-setup line, and
+    after each consumer's first bind one queue-attach and one ``listend
+    amqp consumer=`` rebind line, per this many seconds across all
+    consumers, so a reconnect loop of hours stays within the deploy smoke's
+    log volume budget.
   _amqp_connect_error_log: Process-wide ``LogThrottle`` of the connect
     error line.
   _amqp_starting_connection_log: Process-wide ``LogThrottle`` of the
     ``Starting Connection`` line; separate from the error throttle so a
     reconnect attempt never hides the error line that follows it.
+  _amqp_consume_setup_log: Process-wide ``LogThrottle`` of the ``AMQP
+    quorum consume-setup timeout (541):`` line.
+  _amqp_queue_attached_log: Process-wide ``LogThrottle`` of the reconnect
+    ``AMQP attached to existing queue`` line.
+  _amqp_rebind_log: Process-wide ``LogThrottle`` of the reconnect
+    ``listend amqp consumer=`` line.
   _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
     ``listend census`` line (each logs as ``<name>_total``).
   _DUP_EVENT_TOTALS: ``_listend_dup_stats`` key -> lifetime total it also
@@ -120,6 +131,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import heapq
 import itertools
 import json
@@ -356,10 +368,38 @@ BROKER_PROBE_INTERVAL_S = 1.0
 BROKER_WAIT_LOG_INTERVAL_S = 30.0
 BROKER_WAIT_LOG_MAX_INTERVAL_S = 600.0
 AMQP_CONNECT_ERROR_LOG_INTERVAL_S = 30.0
+AMQP_RECONNECT_LOG_INTERVAL_S = 300.0
 
 
 _amqp_connect_error_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
 _amqp_starting_connection_log = LogThrottle(AMQP_CONNECT_ERROR_LOG_INTERVAL_S)
+_amqp_consume_setup_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_amqp_queue_attached_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_amqp_rebind_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+
+
+def _log_throttled(throttle: LogThrottle, message: str) -> None:
+  """
+  Log ``message`` with ``suppressed_n=`` when ``throttle`` lets it through.
+
+  Args:
+    throttle (LogThrottle): Process-wide throttle of this line.
+    message (str): Line text without the ``suppressed_n=`` suffix.
+
+  Returns:
+    None
+
+  Examples:
+    >>> from unittest import mock
+    >>> t = LogThrottle(30.0)
+    >>> with mock.patch.dict(_log_throttled.__globals__, log_print=print):
+    ...   _log_throttled(t, "Starting Connection")
+    ...   _log_throttled(t, "Starting Connection")
+    Starting Connection suppressed_n=0
+  """
+  held = throttle.take()
+  if held is not None:
+    log_print(f"{message} suppressed_n={held}")
 
 
 def _amqp_broker_probe() -> BaseException | None:
@@ -2206,7 +2246,8 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   ``Error establishing RabbitMQ connection`` goes through the process-wide
   ``_amqp_connect_error_log`` throttle, so N consumers retrying against a
   down broker log one line per ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S`` with
-  ``suppressed_n=``.
+  ``suppressed_n=``; the 541 line goes through ``_amqp_consume_setup_log``
+  (one per ``AMQP_RECONNECT_LOG_INTERVAL_S``).
 
   Args:
     exc (BaseException): Exception from connect, declare, or consume setup.
@@ -2220,7 +2261,9 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
     >>> _log_amqp_outer_loop_error(Exception("x"))  # doctest: +SKIP
   """
   if is_quorum_consume_setup_error(exc):
-    log_print(f"AMQP quorum consume-setup timeout (541): {exc}")
+    _log_throttled(
+      _amqp_consume_setup_log, f"AMQP quorum consume-setup timeout (541): {exc}"
+    )
     return "quorum_consume_setup"
   if is_amqp_peer_reset_reconnect_error(exc):
     log_print(f"AMQP peer reset / stream lost / handshake timeout: {exc}")
@@ -2228,16 +2271,14 @@ def _log_amqp_outer_loop_error(exc: BaseException) -> str:
   rejected = isinstance(exc, QuorumQueuePreconditionError) or (
     is_amqp_not_found_error(exc)
   )
-  held = _amqp_connect_error_log.take()
-  if held is not None:
-    log_print(
-      _error_line(
-        "Error establishing RabbitMQ connection",
-        exc,
-        "queue_declare_rejected" if rejected else None,
-      )
-      + f" suppressed_n={held}"
-    )
+  _log_throttled(
+    _amqp_connect_error_log,
+    _error_line(
+      "Error establishing RabbitMQ connection",
+      exc,
+      "queue_declare_rejected" if rejected else None,
+    ),
+  )
   return "connection"
 
 
@@ -3913,9 +3954,10 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
   _amqp_tls.session = session
   connection = None
   while not _idle_monitor_stop_event.is_set():
-    held = _amqp_starting_connection_log.take()
-    if held is not None:
-      log_print(f"Starting Connection suppressed_n={held}")
+    _log_throttled(_amqp_starting_connection_log, "Starting Connection")
+    # A consumer's first bind (generation 0) always logs its attach and
+    # prefetch lines; every later bind is a reconnect and is throttled.
+    first_bind = session.generation == 0
     parameters = listend_amqp_connection_parameters(cfg.get_rmq_server())
     reconnect_sleep_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
     channel = None
@@ -3926,7 +3968,13 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       if int(_amqp_consumer_count) <= 1:
         set_amqp_connection(connection, channel)
       queue_name = cfg.get_rmq_queue()
-      channel = declare_durable_quorum_queue(channel, queue_name)
+      channel = declare_durable_quorum_queue(
+        channel,
+        queue_name,
+        log_fn=log_print
+        if first_bind
+        else functools.partial(_log_throttled, _amqp_queue_attached_log),
+      )
       session.bind(connection, channel)
       if int(_amqp_consumer_count) <= 1:
         set_amqp_connection(connection, channel)
@@ -3938,10 +3986,14 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       channel.basic_qos(prefetch_count=prefetch)
       _amqp_applied_prefetch = prefetch
       frame_max = _negotiated_amqp_frame_max(connection, parameters)
-      log_print(
-        f"listend amqp consumer={session.index} prefetch={prefetch} frame_max={frame_max} queue={queue_name}",
-        flush=True,
+      bind_line = (
+        f"listend amqp consumer={session.index} prefetch={prefetch}"
+        f" frame_max={frame_max} queue={queue_name}"
       )
+      if first_bind:
+        log_print(bind_line, flush=True)
+      else:
+        _log_throttled(_amqp_rebind_log, bind_line)
       consume_start_logged = False
       had_consumer = False
       stagger_done = False
@@ -3995,7 +4047,10 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
           break
         except Exception as e:
           if is_quorum_consume_setup_error(e):
-            log_print(f"AMQP quorum consume-setup timeout (541): {e}")
+            _log_throttled(
+              _amqp_consume_setup_log,
+              f"AMQP quorum consume-setup timeout (541): {e}",
+            )
           elif is_amqp_peer_reset_reconnect_error(e):
             log_print(f"AMQP peer reset / stream lost during consume: {e}")
           else:

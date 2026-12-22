@@ -574,20 +574,24 @@ def check_restarted(ctx: ListendContext) -> list[Finding]:
   ]
 
 
-def _connect_error_count(records: list[Record]) -> int:
-  """Return the connect errors that ``CONNECT-ERROR`` lines stand for.
+def _throttled_count(records: list[Record]) -> int:
+  """Return the events that throttled listend lines stand for.
 
-  listend logs one such line per ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S`` and
-  counts the rest as ``suppressed_n=`` on the next one.
+  listend logs one ``CONNECT-ERROR`` line per
+  ``AMQP_CONNECT_ERROR_LOG_INTERVAL_S``, and one ``QUORUM-541`` and one
+  reconnect ``AMQP-CONSUMER`` line per ``AMQP_RECONNECT_LOG_INTERVAL_S``,
+  and counts the rest as ``suppressed_n=`` on the next one. Events held
+  back after the last line of the window are not counted.
 
   Args:
-    records (list[Record]): ``CONNECT-ERROR`` records.
+    records (list[Record]): Records of one throttled line, or of lines
+      that carry no ``suppressed_n=`` (each counts once).
 
   Returns:
     int: Lines plus their ``suppressed_n=`` (0 on an older image).
 
   Examples:
-    >>> _connect_error_count([])
+    >>> _throttled_count([])
     0
   """
   return sum(1 + int(num(r.tokens.get("suppressed_n")) or 0) for r in records)
@@ -625,7 +629,7 @@ def check_boot_ready(ctx: ListendContext) -> list[Finding]:
       ctx.margin(cid, "BOOT_READY_FAIL_S", after, C.BOOT_READY_FAIL_S)
     have, _, want = (boot.tokens.get("consuming") or "").partition("/")
     errors = [r for r in ctx.with_sig("CONNECT-ERROR") if r.ts <= boot.ts]
-    n_errors = _connect_error_count(errors)
+    n_errors = _throttled_count(errors)
     if have != want or not have:
       return [
         finding(
@@ -2592,7 +2596,7 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   ``consuming=`` is ``LISTEND-BOOT-READY``'s fail and keeps failing here.
   The wait for the broker before any consumer starts logs ``listend
   broker_wait`` (``broker_wait_lines``, never a fail here); connect-error
-  counts add each line's ``suppressed_n=``.
+  and 541 counts add each line's ``suppressed_n=``.
 
   Args:
     ctx (ListendContext): Tier inputs.
@@ -2600,7 +2604,7 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
   Returns:
     list[Finding]: Fail on any ``Error establishing RabbitMQ connection``
     except those at or before a ``boot_ready`` with every consumer
-    consuming, or on consume / 541 / peer-reset lines above
+    consuming, or on consume / 541 / peer-reset errors above
     ``CONSUME_ERRORS_FAIL_PER_H``; warn on fewer.
 
   Examples:
@@ -2619,18 +2623,20 @@ def check_amqp_errors(ctx: ListendContext) -> list[Finding]:
     *ctx.with_sig("QUORUM-541"),
     *ctx.with_sig("PEER-RESET"),
   ]
-  rate = len(consume) / _hours(ctx)
-  n_connect, n_race = map(_connect_error_count, (connect, boot_race))
+  n_connect, n_race, n_consume = map(
+    _throttled_count, (connect, boot_race, consume)
+  )
+  rate = n_consume / _hours(ctx)
   actual = {
     "connect_errors": n_connect,
     "boot_connect_errors": n_race,
     "broker_wait_lines": len(ctx.with_sig("BROKER-WAIT")),
-    "consume_errors": len(consume),
+    "consume_errors": n_consume,
     "consume_per_h": round(rate, 2),
   }
   msg = (
-    f"{n_connect} 'Error establishing RabbitMQ connection', {len(consume)}"
-    f" consume/541/peer-reset lines ({rate:.1f}/h)"
+    f"{n_connect} 'Error establishing RabbitMQ connection', {n_consume}"
+    f" consume/541/peer-reset errors ({rate:.1f}/h)"
   )
   ctx.margin(
     cid, "CONSUME_ERRORS_FAIL_PER_H", rate, C.CONSUME_ERRORS_FAIL_PER_H
@@ -2668,7 +2674,8 @@ def check_rebind(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-REBIND``: consumers do not rebind after boot.
 
   Each process logs ``listend amqp consumer=`` once per consumer at boot;
-  more lines are reconnect rebinds (the churn site logged dozens).
+  more lines are reconnect rebinds (the churn site logged dozens), and
+  each adds its ``suppressed_n=`` (the throttled rebinds held back).
 
   Args:
     ctx (ListendContext): Tier inputs.
@@ -2687,7 +2694,7 @@ def check_rebind(ctx: ListendContext) -> list[Finding]:
     int(num(group(r, "AMQP-CONSUMERS", "n")) or 0)
     for r in ctx.with_sig("AMQP-CONSUMERS")
   )
-  rebinds = max(0, len(lines) - boots)
+  rebinds = max(0, _throttled_count(lines) - boots)
   if not rebinds:
     return [finding(cid, "info", "no consumer rebind after boot")]
   n = ctx.consumers or 1

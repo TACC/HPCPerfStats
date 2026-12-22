@@ -24,6 +24,7 @@ Attributes:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pika
@@ -165,7 +166,11 @@ def _open_replacement_channel(channel: Any) -> Any:
   return opener()
 
 
-def declare_durable_quorum_queue(channel: Any, queue_name: str) -> Any:
+def declare_durable_quorum_queue(
+  channel: Any,
+  queue_name: str,
+  log_fn: Callable[[str], None] | None = None,
+) -> Any:
   """
   Attach to an existing ingest queue, or create it as durable quorum.
 
@@ -179,6 +184,10 @@ def declare_durable_quorum_queue(channel: Any, queue_name: str) -> Any:
     channel (Any): Open pika channel. After 404/406 this object is dead;
       callers must use the returned channel.
     queue_name (str): Queue name (typically ``cfg.get_rmq_queue()``).
+    log_fn (Callable[[str], None] | None): Logger of the ``AMQP attached
+      to existing queue`` line of the passive attach (listend throttles it
+      on reconnects); None logs it with ``log_print``. The create and
+      type-mismatch lines always use ``log_print``.
 
   Returns:
     Any: The live pika channel to consume or drain (the input channel, or
@@ -210,7 +219,7 @@ def declare_durable_quorum_queue(channel: Any, queue_name: str) -> Any:
   """
   try:
     channel.queue_declare(queue=queue_name, durable=True, passive=True)
-    log_print(
+    (log_fn or log_print)(
       f"AMQP attached to existing queue {queue_name!r} (passive declare; "
       "type unchanged)"
     )

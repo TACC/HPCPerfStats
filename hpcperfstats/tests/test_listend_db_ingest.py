@@ -28,12 +28,8 @@ def _wire_started_pool(pool, *, q=None, maxsize=1000):
   work_q = q if q is not None else queue.Queue(maxsize=maxsize)
   byte_count = mock.Mock()
   byte_count.value = 0
-  byte_lock = mock.MagicMock()
-  byte_lock.__enter__ = mock.Mock(return_value=None)
-  byte_lock.__exit__ = mock.Mock(return_value=False)
   pool._queues = [work_q]
   pool._byte_counts = [byte_count]
-  pool._byte_locks = [byte_lock]
   pool._counters = {name: mock.Mock(value=0) for name in ldi._COUNTER_NAMES}
   for c in pool._counters.values():
     c.get_lock.return_value = mock.MagicMock()
@@ -43,7 +39,8 @@ def _wire_started_pool(pool, *, q=None, maxsize=1000):
   return work_q
 
 
-def test_compute_listend_db_queue_budgets_splits_evenly():
+def test_compute_listend_db_queue_budgets_shares_the_total():
+  """No per-worker slice: each shard's Queue can hold the whole budget."""
   from hpcperfstats.dbload.lib.listend_db_ingest import (
     compute_listend_db_queue_budgets,
   )
@@ -53,11 +50,12 @@ def test_compute_listend_db_queue_budgets_splits_evenly():
     queue_max_gb=1.0,
     min_payload_bytes=256,
   )
-  assert budgets["pool_processes"] == 4
-  assert budgets["budget_bytes"] == 1024**3
-  assert budgets["per_worker_budget_bytes"] == (1024**3) // 4
-  assert budgets["queue_maxsize"] == budgets["per_worker_budget_bytes"] // 256
-  assert budgets["queue_max_gb_clipped"] is False
+  assert budgets == {
+    "pool_processes": 4,
+    "budget_bytes": 1024**3,
+    "queue_maxsize": (1024**3) // 256,
+    "queue_max_gb_clipped": False,
+  }
 
 
 def test_listend_db_ingest_enabled_defaults():
@@ -139,12 +137,12 @@ def test_submit_drops_when_byte_budget_exceeded(tmp_path):
 
   pool = ldi.ListendDbIngestPool(
     pool_processes=1,
-    queue_max_gb=0.000001,  # tiny -> tiny per-worker budget
+    queue_max_gb=0.000001,
     batch_samples=10,
     enabled=True,
   )
   _wire_started_pool(pool)
-  pool.per_worker_budget_bytes = 10
+  pool.budget_bytes = 10
 
   body = "x" * 20
   path, offset, length = _write_archive_sample(tmp_path, "h1", body)
@@ -159,7 +157,135 @@ def test_submit_drops_when_byte_budget_exceeded(tmp_path):
   assert pool._counters["queue_drops"].value >= 1
 
 
-def _wire_fake_pool_bytes(pool, *, queued: int, budget: int, per_worker: int):
+def _shared_budget_pool(n: int = 2):
+  """A started ``n``-shard pool on the 0.001 GiB budget with real queues
+  and counters (no threads), plus a host per shard."""
+  import threading
+
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+
+  pool = ldi.ListendDbIngestPool(
+    pool_processes=n, queue_max_gb=0.001, batch_samples=10, enabled=True
+  )
+  pool._stop = threading.Event()
+  pool._queues = [queue.Queue(maxsize=pool.queue_maxsize) for _ in range(n)]
+  pool._byte_counts = [ldi._ThreadCounter() for _ in range(n)]
+  pool._counters = {name: ldi._ThreadCounter() for name in ldi._COUNTER_NAMES}
+  pool._started = True
+  hosts: dict[int, str] = {}
+  i = 0
+  while len(hosts) < n:
+    host = f"c{i:03d}.x"
+    hosts.setdefault(ldi.host_affine_worker_index(host, n), host)
+    i += 1
+  return pool, hosts
+
+
+def test_shard_past_even_slice_accepts_while_shared_budget_has_room(tmp_path):
+  """hpcperfstats02 2026-12-22: shard=31 dropped at bytes=244310860 (its
+  256 MiB slice of 8 GiB) with every other shard empty. A shard holding
+  more than total/N bytes still accepts while the total has room."""
+  pool, hosts = _shared_budget_pool(2)
+  pool._byte_counts[0].value = (pool.budget_bytes * 3) // 4
+  path, offset, length = _write_archive_sample(tmp_path, hosts[0], "x" * 1000)
+  assert pool.submit(
+    hosts[0], "", archive_path=path, offset=offset, length=length
+  )
+  assert pool._counters["queue_drops"].value == 0
+  assert pool._byte_counts[0].value == (pool.budget_bytes * 3) // 4 + 1000
+  assert pool.queued_bytes() == pool._byte_counts[0].value
+
+
+def test_submit_drops_only_when_shared_budget_is_full(tmp_path, monkeypatch):
+  """The budget is shared: an empty shard drops when the other shards
+  hold the whole total, and the drop stack line names the total."""
+  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
+
+  monkeypatch.setattr(ldi, "log_thread_stacks", mock.Mock())
+  pool, hosts = _shared_budget_pool(2)
+  pool._byte_counts[1].value = pool.budget_bytes - 999
+  path, offset, length = _write_archive_sample(tmp_path, hosts[0], "x" * 1000)
+  assert not pool.submit(
+    hosts[0], "", archive_path=path, offset=offset, length=length
+  )
+  assert pool._counters["queue_drops"].value == 1
+  assert pool._byte_counts[0].value == 0
+  context = ldi.log_thread_stacks.call_args.args[1]
+  assert context.startswith(
+    f"shard=0 qsize=0 bytes=0 queued_bytes={pool.budget_bytes - 999} drops=1"
+  )
+  path, offset, length = _write_archive_sample(tmp_path, hosts[0], "x" * 999)
+  assert pool.submit(
+    hosts[0], "", archive_path=path, offset=offset, length=length
+  )
+  assert pool.queued_bytes() == pool.budget_bytes
+
+
+def test_shared_byte_accounting_returns_to_zero_after_worker_drains(
+  tmp_path, monkeypatch
+):
+  """A shard filled past total/N drains back to zero bytes, so the
+  shared budget is free again for every shard."""
+  import threading
+
+  from hpcperfstats.dbload.lib import (
+    listend_db_ingest as ldi,
+    sync_timedb_codon_bridge as bridge,
+    sync_timedb_parsing as stp,
+  )
+  from hpcperfstats.dbload.lib.daemon_telemetry import LogThrottle
+
+  def boom(self, lines):
+    raise RuntimeError("parse skipped")
+
+  monkeypatch.setattr(bridge, "codon_ingest_parse_enabled", lambda: False)
+  monkeypatch.setattr(stp.IncrementalStatsParser, "feed_lines", boom)
+  schema = {"cpu": ["user", "sys"]}
+  monkeypatch.setattr(
+    ldi, "seed_schema_from_current_file", lambda host: (schema, schema)
+  )
+  monkeypatch.setattr(
+    "hpcperfstats.dbload.lib.django_bootstrap.ensure_django", lambda: None
+  )
+  monkeypatch.setattr(ldi, "_submit_listend_write_frames", lambda **kw: None)
+  monkeypatch.setattr(ldi, "_parse_error_log", LogThrottle(60.0))
+  monkeypatch.setattr(ldi, "log_print", lambda msg, **_k: None)
+  pool, hosts = _shared_budget_pool(2)
+  big = (pool.budget_bytes * 3) // 4
+  path, _offset, length = _write_archive_sample(
+    tmp_path, hosts[0], f"1710000001.0 j1 {hosts[0]}\ncpu 0 10 20\n"
+  )
+  for size in (big, length):
+    assert pool.submit(hosts[0], "", archive_path=path, offset=0, length=size)
+  assert pool.queued_bytes() == big + length
+  pool._queues[0].put(None)
+  ldi._worker_main(
+    0,
+    pool._queues[0],
+    threading.Event(),
+    pool._byte_counts[0],
+    pool._byte_lock,
+    pool._counters,
+    100,
+  )
+  assert pool._byte_counts[0].value == 0
+  assert pool.queued_bytes() == 0
+
+
+def test_pause_follows_shared_watermark_not_a_full_shard():
+  """One shard holding most of the budget no longer pauses consume while
+  the shared total is under the high watermark."""
+  pool, _hosts = _shared_budget_pool(2)
+  pool._byte_counts[0].value = int(pool.budget_bytes * 0.9)
+  assert pool.should_pause_consume() is False
+  pool._byte_counts[1].value = int(pool.budget_bytes * 0.06)
+  assert pool.should_pause_consume() is True
+  assert pool.should_resume_consume() is False
+  pool._byte_counts[0].value = 0
+  assert pool.should_resume_consume() is True
+
+
+def _wire_fake_pool_bytes(pool, *, queued: int, budget: int):
   """Attach mock byte counters for watermark unit tests."""
   from hpcperfstats.dbload.lib import listend_db_ingest as ldi
 
@@ -169,9 +295,6 @@ def _wire_fake_pool_bytes(pool, *, queued: int, budget: int, per_worker: int):
   byte_count.value = queued
   pool._byte_counts = [byte_count]
   pool._queues = [queue.Queue(maxsize=1000)]
-  pool._byte_locks = [mock.MagicMock()]
-  pool._byte_locks[0].__enter__ = mock.Mock(return_value=None)
-  pool._byte_locks[0].__exit__ = mock.Mock(return_value=False)
   pool._counters = {name: mock.Mock(value=0) for name in ldi._COUNTER_NAMES}
   for c in pool._counters.values():
     c.get_lock.return_value = mock.MagicMock()
@@ -180,7 +303,6 @@ def _wire_fake_pool_bytes(pool, *, queued: int, budget: int, per_worker: int):
   pool._started = True
   pool.enabled = True
   pool.budget_bytes = budget
-  pool.per_worker_budget_bytes = per_worker
   pool.pool_processes = 1
   return pool
 
@@ -196,7 +318,7 @@ def test_should_pause_and_resume_hysteresis():
   )
   budget = 1000
   # Above pause watermark (0.95) -> pause.
-  _wire_fake_pool_bytes(pool, queued=950, budget=budget, per_worker=budget)
+  _wire_fake_pool_bytes(pool, queued=950, budget=budget)
   assert pool.should_pause_consume() is True
   assert pool.should_resume_consume() is False
 
@@ -209,33 +331,6 @@ def test_should_pause_and_resume_hysteresis():
   pool._byte_counts[0].value = 500
   assert pool.should_pause_consume() is False
   assert pool.should_resume_consume() is True
-
-
-def test_should_pause_when_worker_full_even_if_aggregate_low():
-  from hpcperfstats.dbload.lib import listend_db_ingest as ldi
-
-  pool = ldi.ListendDbIngestPool(
-    pool_processes=2,
-    queue_max_gb=1.0,
-    batch_samples=10,
-    enabled=True,
-  )
-  pool._stop = mock.Mock()
-  pool._stop.is_set.return_value = False
-  # Worker 0 full (no min-floor headroom); worker 1 empty.
-  # Aggregate can be low vs total budget.
-  b0 = mock.Mock(value=1000)
-  b1 = mock.Mock(value=0)
-  pool._byte_counts = [b0, b1]
-  pool._queues = [queue.Queue(), queue.Queue()]
-  pool._started = True
-  pool.enabled = True
-  pool.budget_bytes = 100_000
-  pool.per_worker_budget_bytes = 1000
-  pool.pool_processes = 2
-  assert pool.should_pause_consume() is True
-  assert pool.worker_has_headroom(0, ldi._MIN_QUEUED_PAYLOAD_BYTES) is False
-  assert pool.worker_has_headroom(1, ldi._MIN_QUEUED_PAYLOAD_BYTES) is True
 
 
 def test_on_message_pauses_without_archive(tmp_path, monkeypatch):
@@ -264,7 +359,7 @@ def test_on_message_pauses_without_archive(tmp_path, monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=999, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=999, budget=1000)
   monkeypatch.setattr(listend, "_live_db_ingest_pool_active", lambda: pool)
   listend._db_backpressure_pause = False
 
@@ -319,7 +414,7 @@ def test_on_message_drop_mode_archives_when_full(tmp_path, monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=999, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=999, budget=1000)
   monkeypatch.setattr(listend, "_live_db_ingest_pool_active", lambda: pool)
   monkeypatch.setattr(ldi, "_GLOBAL_POOL", pool)
   listend._db_backpressure_pause = False
@@ -1001,7 +1096,7 @@ def test_pause_resume_wait_emits_no_transition_info(monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=999, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=999, budget=1000)
   logs = []
 
   monkeypatch.setattr(
@@ -1047,7 +1142,7 @@ def test_idle_monitor_pause_s_closed_interval(monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=0, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=0, budget=1000)
 
   mono = {"t": 1000.0}
   monkeypatch.setattr(ldi.time, "monotonic", lambda: mono["t"])
@@ -1076,7 +1171,7 @@ def test_idle_monitor_pause_s_open_interval_and_window_reset(monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=0, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=0, budget=1000)
 
   mono = {"t": 5000.0}
   monkeypatch.setattr(ldi.time, "monotonic", lambda: mono["t"])
@@ -1112,7 +1207,7 @@ def test_wait_connection_loss_does_not_note_pause_exit(monkeypatch):
     batch_samples=10,
     enabled=True,
   )
-  _wire_fake_pool_bytes(pool, queued=999, budget=1000, per_worker=1000)
+  _wire_fake_pool_bytes(pool, queued=999, budget=1000)
 
   mono = {"t": 100.0}
   monkeypatch.setattr(ldi.time, "monotonic", lambda: mono["t"])
@@ -1143,7 +1238,7 @@ def test_submit_does_not_retain_sample_string(tmp_path):
     enabled=True,
   )
   q = _wire_started_pool(pool)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
 
   body = "1710000001.0 1 myhost x\n"
   path, offset, length = _write_archive_sample(tmp_path, "myhost", body)
@@ -1182,7 +1277,7 @@ def test_submit_pread_survives_current_rotate(tmp_path):
     enabled=True,
   )
   q = _wire_started_pool(pool)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
 
   original = b"1710000001.0 1 myhost original-payload\n"
   path, offset, length = _write_archive_sample(tmp_path, "myhost", original)
@@ -1222,7 +1317,7 @@ def test_submit_drops_when_open_fails(tmp_path):
     enabled=True,
   )
   q = _wire_started_pool(pool)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
 
   missing = str(tmp_path / "no-such-host" / "current")
   assert (
@@ -1252,7 +1347,7 @@ def test_submit_closes_fd_on_queue_full(tmp_path, monkeypatch):
   q = queue.Queue(maxsize=1)
   q.put_nowait("blocker")
   _wire_started_pool(pool, q=q)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
 
   opened = []
   closed = []
@@ -1295,7 +1390,7 @@ def test_queue_max_gb_ini_clamped():
   )
   assert budgets["budget_bytes"] == 8 * (1024**3)
   assert budgets["queue_max_gb_clipped"] is True
-  assert budgets["per_worker_budget_bytes"] == (8 * (1024**3)) // 48
+  assert budgets["queue_maxsize"] == (8 * (1024**3)) // 256
 
 
 def test_submit_full_queue_increments_drops(tmp_path):
@@ -1311,7 +1406,7 @@ def test_submit_full_queue_increments_drops(tmp_path):
   q = queue.Queue(maxsize=1)
   q.put_nowait("blocker")
   _wire_started_pool(pool, q=q)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
 
   path, offset, length = _write_archive_sample(
     tmp_path, "myhost", "payload-data"
@@ -1340,7 +1435,7 @@ def test_submit_drops_without_archive_range():
     enabled=True,
   )
   q = _wire_started_pool(pool)
-  pool.per_worker_budget_bytes = 10**9
+  pool.budget_bytes = 10**9
   assert pool.submit("myhost", "payload-must-not-be-queued") is False
   assert pool._counters["queue_drops"].value >= 1
   assert q.empty()
@@ -1465,7 +1560,6 @@ def test_stop_drains_leftover_queue_items():
   q.put_nowait(leftover)
   pool._queues = [q]
   pool._byte_counts = [ldi._ThreadCounter(7)]
-  pool._byte_locks = [__import__("threading").Lock()]
   pool._workers = []
   pool._stop = __import__("threading").Event()
   pool._started = True
@@ -1894,7 +1988,6 @@ def test_worker_counts_a_raising_parse_and_inserts_nothing(
     _threading.Lock(),
     counters,
     100,
-    1 << 20,
   )
   assert counters["parse_err"].value == 3
   assert counters["schema_miss"].value == 0
@@ -1957,7 +2050,6 @@ def test_worker_writes_the_sample_a_header_message_carries(
     _threading.Lock(),
     counters,
     100,
-    1 << 20,
   )
   assert counters["schema_miss"].value == 0
   frames = [f for kw in submitted for f in kw["stats_frames"]]
@@ -1998,8 +2090,6 @@ def parked_threads():
 def _drop_stack_pool(tmp_path, monkeypatch, *, q=None, budget=10):
   """A started one-shard pool whose sample overruns ``budget``, plus the
   captured log lines of the pool and the shared stack sampler."""
-  import threading
-
   from hpcperfstats.dbload.lib import listend_db_ingest as ldi
   from hpcperfstats.lib import thread_stacks
 
@@ -2012,8 +2102,7 @@ def _drop_stack_pool(tmp_path, monkeypatch, *, q=None, budget=10):
     pool_processes=1, queue_max_gb=1.0, batch_samples=10, enabled=True
   )
   _wire_started_pool(pool, q=q)
-  pool._byte_locks = [threading.Lock()]
-  pool.per_worker_budget_bytes = budget
+  pool.budget_bytes = budget
   path, offset, length = _write_archive_sample(tmp_path, "h1", "x" * 20)
 
   def _submit() -> bool:
@@ -2043,7 +2132,7 @@ def test_budget_drop_logs_one_shard_stack_sample_outside_byte_lock(
   real = ldi.log_thread_stacks
 
   def _spy(head, context, select):
-    held.append(pool._byte_locks[0].locked())
+    held.append(pool._byte_lock.locked())
     real(head, context, select)
 
   monkeypatch.setattr(ldi, "log_thread_stacks", _spy)
@@ -2052,7 +2141,8 @@ def test_budget_drop_logs_one_shard_stack_sample_outside_byte_lock(
   assert held == [False]
   (line,) = _drop_stack_lines(lines)
   assert line.startswith(
-    "listend db ingest drop stack shard=0 qsize=0 bytes=0 drops=1"
+    "listend db ingest drop stack shard=0 qsize=0 bytes=0 queued_bytes=0"
+    " drops=1"
     " suppressed_n=0 n=1 threads=listend-db-0 stack="
   )
   assert "_parked_db_worker" in line
@@ -2093,7 +2183,8 @@ def test_queue_full_drop_logs_stack_sample(
   assert submit() is False
   (line,) = _drop_stack_lines(lines)
   assert line.startswith(
-    "listend db ingest drop stack shard=0 qsize=1 bytes=0 drops=1"
+    "listend db ingest drop stack shard=0 qsize=1 bytes=0 queued_bytes=0"
+    " drops=1"
     " suppressed_n=0 "
   )
 
