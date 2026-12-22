@@ -247,7 +247,7 @@ class FakeTruth:
     self.window_args = (username, since, until)
     return self.count
 
-  def drill_facet(self, facet, value, record):
+  def drill_facet(self, _facet, value, record):
     self._rec(record, "S_FACET_PAGE")
     return self.count
 
