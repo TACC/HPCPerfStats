@@ -144,12 +144,15 @@ def test_rebuild_full_site_down_stops_db_pg18_gracefully(
     "previous_pipeline_resolve_archive_dir() { :; }\n"
     "previous_pipeline_capture() { :; }\n"
     + _script_vars("STUCK_STOP_")
+    + _script_vars("PG18_ONESHOT_")
+    + "declare -A PG18_ONESHOT_RECIPE=()\n"
     + _script_fn("run_cmd")
     + _script_fn("compose_service_container_name")
     + _script_fn("stuck_stop_read_tasks")
     + _script_fn("stuck_stop_sample")
     + _script_fn("stuck_stop_sampler")
     + _script_fn("compose_stop_pipeline_with_capture")
+    + _script_fn("pg18_oneshot_stop_running")
     + _script_fn("compose_down_project")
     + "compose_down_project\n"
   )
@@ -350,3 +353,289 @@ def test_stuck_stop_capture_fields_readable_rootless() -> None:
   )
   assert match, proc.stdout + proc.stderr
   assert match.group(1) not in ("0", "?"), proc.stdout
+
+
+_COPY_CMD = [
+  "-u",
+  "/migrate/pg18_host_data_chunk_copy.py",
+  "--source-host",
+  "db",
+  "--target-host",
+  "db18",
+  "--state-file",
+  "/hpcperfstats/pg18_migrate/state.json",
+  "--workers",
+  "4",
+]
+
+
+def _oneshot_inspect(entrypoint: object, mounts: list[dict]) -> str:
+  """podman inspect JSON of a running copy container started by compose run."""
+  import json
+
+  return json.dumps(
+    [
+      {
+        "Config": {
+          "Entrypoint": entrypoint,
+          "Cmd": _COPY_CMD,
+          "Env": ["PATH=/usr/bin", "PGPASSWORD=s3cret value"],
+          "Labels": {"com.docker.compose.service": "web"},
+        },
+        "Mounts": mounts,
+      }
+    ]
+  )
+
+
+def _run_oneshot_cycle(
+  tmp_path: Path,
+  inspect_json: str,
+  running: str = "true",
+  run_fails: bool = False,
+  pg18_was_running: int = 1,
+  indexes_json: str = "",
+) -> tuple[int, str, list[str]]:
+  """Run the shipped down + restart functions against a fake podman/compose.
+
+  ``indexes_json``, when set, makes hpcperfstats_pg18_indexes run as well.
+  """
+  (tmp_path / "hpcperfstats_pg18_copy.json").write_text(inspect_json)
+  if indexes_json:
+    (tmp_path / "hpcperfstats_pg18_indexes.json").write_text(indexes_json)
+  log = tmp_path / "calls.log"
+  prog = (
+    "set -euo pipefail\n"
+    'fake_compose() { echo "compose $*" >> "$FAKE_LOG";'
+    ' [[ "$*" != *" run "* || "$FAKE_RUN_FAILS" == 0 ]]; }\n'
+    "PODMAN_COMPOSE=(fake_compose -p hpcperfstats)\n"
+    "fake_podman() {\n"
+    '  case "$1" in\n'
+    "    ps) return 0 ;;\n"
+    '    inspect) if [[ "$2" == --format ]]; then\n'
+    '        [[ "$4" == hpcperfstats_pg18_copy ]] && echo "$FAKE_RUNNING"\n'
+    '        [[ -f "$FAKE_DIR/$4.json" && "$4" != *copy ]] && echo true\n'
+    "        return 0\n"
+    '      fi; cat "$FAKE_DIR/$2.json" ;;\n'
+    '    *) echo "podman $*" >> "$FAKE_LOG" ;;\n'
+    "  esac\n"
+    "}\n"
+    "PODMAN=(fake_podman)\n"
+    "compose_yaml_python() { echo python3; }\n"
+    "sleep() { :; }\n"
+    "PG18_SERVICE=db_pg18\n"
+    f"PG18_WAS_RUNNING={pg18_was_running}\n"
+    "HPCPERFSTATS_COMPOSE_PROJECT=hpcperfstats\n"
+    "DRY_RUN=0\n"
+    "pipeline_supervisor_shutdown() { :; }\n"
+    "previous_pipeline_resolve_archive_dir() { :; }\n"
+    "previous_pipeline_capture() { :; }\n"
+    "compose_stop_pipeline_with_capture() {"
+    ' echo "compose stop pipeline" >> "$FAKE_LOG"; }\n'
+    + _script_vars("PG18_ONESHOT_")
+    + "declare -A PG18_ONESHOT_RECIPE=()\n"
+    + _script_fn("run_cmd")
+    + _script_fn("compose_service_container_name")
+    + _script_fn("pg18_oneshot_recipe")
+    + _script_fn("pg18_oneshot_stop_running")
+    + _script_fn("pg18_oneshot_restart_saved")
+    + _script_fn("compose_down_project")
+    + "compose_down_project || exit 3\n"
+    + "pg18_oneshot_restart_saved\n"
+    + 'echo "unrestarted=[${PG18_ONESHOT_UNRESTARTED}]"\n'
+  )
+  proc = subprocess.run(
+    ["bash", "-c", prog],
+    capture_output=True,
+    text=True,
+    env={
+      "FAKE_LOG": str(log),
+      "FAKE_DIR": str(tmp_path),
+      "FAKE_RUNNING": running,
+      "FAKE_RUN_FAILS": "1" if run_fails else "0",
+      "PATH": "/usr/bin:/bin",
+    },
+    check=False,
+  )
+  calls = log.read_text().splitlines() if log.exists() else []
+  return proc.returncode, proc.stdout + proc.stderr, calls
+
+
+_MIGRATE_BIND = [
+  {"Destination": "/hpcperfstats", "Source": "/data/site_data"},
+  {"Destination": "/migrate", "Source": "/site/check out/scripts"},
+]
+
+
+@pytest.mark.parametrize(
+  "entrypoint", [["/usr/local/bin/python3"], "/usr/local/bin/python3"]
+)
+def test_rebuild_restarts_running_pg18_copy_with_its_command(
+  tmp_path: Path, entrypoint: object
+) -> None:
+  """Regression: rebuild_full_site.sh's down removed the running PG18 copy.
+
+  The copy is a podman-compose run container, so --remove-orphans deleted it
+  and every rebuild needed a hand restart. It is now stopped before the
+  pipeline and started again after db_pg18 with the same service, entrypoint,
+  /migrate bind, PGPASSWORD and arguments, restart off. The password never
+  reaches the printed command.
+  """
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path, _oneshot_inspect(entrypoint, _MIGRATE_BIND)
+  )
+  assert rc == 0, out
+  run = (
+    "compose -p hpcperfstats --profile pg18-migrate run -d --no-deps"
+    " --name hpcperfstats_pg18_copy -e PGPASSWORD=s3cret value"
+    " -v /site/check out/scripts:/migrate:ro"
+    " --entrypoint /usr/local/bin/python3 web " + " ".join(_COPY_CMD)
+  )
+  assert calls == [
+    "podman stop -t 30 hpcperfstats_pg18_copy",
+    "compose stop pipeline",
+    "compose -p hpcperfstats --profile pg18-migrate down --remove-orphans",
+    "podman rm -f hpcperfstats_pg18_copy",
+    run,
+    "podman update --restart=no hpcperfstats_pg18_copy",
+  ], calls
+  assert "s3cret" not in out
+  assert "PGPASSWORD=\\<redacted\\>" in out
+  assert "unrestarted=[]" in out
+
+
+def test_rebuild_leaves_stopped_pg18_copy_down(tmp_path: Path) -> None:
+  """A copy that had exited or was stopped by hand is not started again."""
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path,
+    _oneshot_inspect(["/usr/local/bin/python3"], _MIGRATE_BIND),
+    running="false",
+  )
+  assert rc == 0, out
+  assert calls == [
+    "compose stop pipeline",
+    "compose -p hpcperfstats --profile pg18-migrate down --remove-orphans",
+  ], calls
+
+
+def test_rebuild_refuses_before_any_stop_when_copy_recipe_unreadable(
+  tmp_path: Path,
+) -> None:
+  """A running copy without its /migrate bind cannot be restarted the same way.
+
+  The rebuild stops before the copy or the pipeline is touched, so nothing
+  is lost.
+  """
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path,
+    _oneshot_inspect(["/usr/local/bin/python3"], _MIGRATE_BIND[:1]),
+  )
+  assert rc == 3, out
+  assert "no entrypoint, /migrate bind or compose service" in out
+  assert calls == [], calls
+
+
+def test_rebuild_pg18_copy_restart_failure_warns_and_goes_on(
+  tmp_path: Path,
+) -> None:
+  """Every start attempt failing names the copy for a hand restart.
+
+  The rebuild still reaches its summary and deploy smoke (rc 0): the stack is
+  up and the copy's state file is intact.
+  """
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path,
+    _oneshot_inspect(["/usr/local/bin/python3"], _MIGRATE_BIND),
+    run_fails=True,
+  )
+  assert rc == 0, out
+  assert sum(" run -d " in c for c in calls) == 3, calls
+  assert not any("update --restart=no" in c for c in calls), calls
+  assert "hpcperfstats_pg18_copy not restarted; start it by hand" in out
+  assert "unrestarted=[ hpcperfstats_pg18_copy]" in out
+
+
+def test_rebuild_does_not_restart_copy_without_db_pg18(tmp_path: Path) -> None:
+  """A copy recorded while db_pg18 was not running has no target: report it."""
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path,
+    _oneshot_inspect(["/usr/local/bin/python3"], _MIGRATE_BIND),
+    pg18_was_running=0,
+  )
+  assert rc == 0, out
+  assert not any(" run -d " in c for c in calls), calls
+  assert "was running without db_pg18; not restarted" in out
+  assert "unrestarted=[ hpcperfstats_pg18_copy]" in out
+
+
+def test_rebuild_stops_no_oneshot_when_any_recipe_unreadable(
+  tmp_path: Path,
+) -> None:
+  """All recipes are read before any one-shot container is stopped.
+
+  With a good copy and an index restore missing its /migrate bind, nothing
+  is stopped, so the copy is not left stopped by a refused rebuild.
+  """
+  rc, out, calls = _run_oneshot_cycle(
+    tmp_path,
+    _oneshot_inspect(["/usr/local/bin/python3"], _MIGRATE_BIND),
+    indexes_json=_oneshot_inspect(
+      ["/usr/local/bin/python3"], _MIGRATE_BIND[:1]
+    ),
+  )
+  assert rc == 3, out
+  assert calls == [], calls
+
+
+def test_pg18_oneshot_recipe_reads_real_podman_inspect(tmp_path: Path) -> None:
+  """The recipe parser reads this host's real podman inspect JSON shape.
+
+  Starts a container the way the operator starts the copy (compose service
+  label, --entrypoint, /migrate bind, PGPASSWORD) and checks every recorded
+  field. Skips when podman, the rootless /data runtime or the local web image
+  is missing, or the host cannot start a container.
+  """
+  if shutil.which("podman") is None:
+    pytest.skip("podman is not installed")
+  repo = _repo_root()
+  name = f"hpcperfstats-test_oneshot_{uuid.uuid4().hex[:12]}"
+  image = "localhost/hpcperfstats:latest"
+  prog = (
+    "set -uo pipefail\n"
+    f'source "{repo}/scripts/lib/podman_runtime.sh"\n'
+    "podman_runtime_require >&2 || exit 75\n"
+    f"podman image exists {image} || exit 76\n"
+    f"trap 'podman rm -f -t 0 {name} >/dev/null 2>&1' EXIT\n"
+    f"podman run -d --rm --name {name} --network none"
+    " --label io.podman.compose.project=hpcperfstats-test"
+    " --label com.docker.compose.service=web -e PGPASSWORD=pw"
+    f" -v {tmp_path}:/migrate:ro --entrypoint sleep {image} 300 1"
+    " >/dev/null || exit 77\n"
+    "PODMAN=(podman)\n"
+    "compose_yaml_python() { echo python3; }\n"
+    + _script_fn("pg18_oneshot_recipe")
+    + f'eval "f=($(pg18_oneshot_recipe {name}))"\n'
+    + 'printf "%s|" "${f[@]}"\n'
+  )
+  try:
+    proc = subprocess.run(
+      ["bash", "-c", prog],
+      capture_output=True,
+      text=True,
+      env={**os.environ, "HPCPERFSTATS_COMPOSE_PROJECT": "hpcperfstats-test"},
+      timeout=120,
+      check=False,
+    )
+  finally:
+    subprocess.run(
+      ["podman", "rm", "-f", "-t", "0", name], capture_output=True, check=False
+    )
+  reasons = {
+    75: "rootless /data podman runtime unavailable",
+    76: f"{image} is not built on this host",
+    77: "this host cannot start a rootless container",
+  }
+  if proc.returncode in reasons:
+    pytest.skip(f"{reasons[proc.returncode]}: {proc.stderr.strip()[-300:]}")
+  assert proc.returncode == 0, proc.stderr
+  assert proc.stdout == f"pw|web|sleep|{tmp_path}|300|1|", proc.stdout

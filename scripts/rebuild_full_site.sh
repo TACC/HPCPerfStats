@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Full-stack image rebuild: podman build web, proxy, db (hpcperfstats-db:guard1);
 # compose down + up -d --no-build. db_pg18 (profile pg18-migrate, legacy PG15 sites)
-# is restarted only when it was running before the rebuild.
+# is restarted only when it was running before the rebuild, then any PG18 copy or
+# index-restore container that was running, with its recorded command.
 # CPython bake uses --enable-optimizations only (no custom Clang host profiles).
 # Leaves pipeline cgroup memory.high at the default (max); a value below
 # memory.max throttles every new process in the pipeline cgroup.
@@ -51,6 +52,16 @@ PG18_READY_TIMEOUT="${HPCPERFSTATS_PG18_READY_TIMEOUT:-3600}"
 PG15_BIND_DEVICE=
 PG18_BIND_DEVICE=
 PG18_WAS_RUNNING=0
+# PG18 migration one-shot containers (podman-compose run, restart off). down
+# removes them, so a running one is recorded and stopped before the pipeline
+# stops and started again with the same command once db_pg18 is ready; each
+# resumes from its state file.
+PG18_ONESHOT_CONTAINERS=(hpcperfstats_pg18_copy hpcperfstats_pg18_indexes)
+PG18_ONESHOT_STOP_TIMEOUT=30
+PG18_ONESHOT_START_ATTEMPTS=3
+# container name -> shell-quoted "<PGPASSWORD> <service> <entrypoint> <scripts bind> <cmd...>"
+declare -A PG18_ONESHOT_RECIPE=()
+PG18_ONESHOT_UNRESTARTED=
 # A pipeline task alive this long into stop pipeline outlived supervisord's
 # SIGKILL (sync_timedb stopwaitsecs in services-conf/supervisord.conf).
 STUCK_STOP_SAMPLE_AFTER_S=130
@@ -71,8 +82,11 @@ stack:
   podman-compose up -d --no-build
 
 db_pg18 (profile pg18-migrate, defined only by the legacy docker-compose.pg15-primary.yaml
-include) is started again only when it was running before down; the PG18 copy
-container is never started.
+include) is started again only when it was running before down. A PG18 copy or
+index-restore container (hpcperfstats_pg18_copy, hpcperfstats_pg18_indexes)
+that was running is stopped before the pipeline, then started again after
+db_pg18 is ready with the same command and restart off; it resumes from its
+state file. One that was stopped or exited stays down.
 
 Preflight (before any build or stop; also under --dry-run) refuses, leaving the
 stack running, when docker-compose.yaml still names docker-compose.pg18-primary.yaml
@@ -430,6 +444,7 @@ run_stack_up_and_verify() {
     [[ "${rc}" -eq 0 ]] || return 1
   fi
   restart_db_pg18_if_it_was_running || return 1
+  pg18_oneshot_restart_saved
   UP_COMPLETED=1
 }
 
@@ -581,6 +596,7 @@ compose_down_project() {
     "$(compose_service_container_name "${PG18_SERVICE}")" 2>/dev/null)" == true ]]; then
     PG18_WAS_RUNNING=1
   fi
+  pg18_oneshot_stop_running || return 1
   LAST_STEP="pipeline supervisor shutdown"
   echo "rebuild_full_site.sh: ${LAST_STEP} ..."
   local shutdown_at="${SECONDS}"
@@ -747,7 +763,7 @@ verify_postgres_socket_shared() {
 }
 
 # Restart db_pg18 only when it ran before down and the site still defines it
-# (legacy include). The PG18 copy container is never started here.
+# (legacy include). One-shot copy containers follow in pg18_oneshot_restart_saved.
 restart_db_pg18_if_it_was_running() {
   local name elapsed=0 io_method services
   [[ "${PG18_WAS_RUNNING}" -eq 1 ]] || return 0
@@ -777,6 +793,93 @@ restart_db_pg18_if_it_was_running() {
   io_method="$("${PODMAN[@]}" exec "${name}" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD}" psql \
     -h 127.0.0.1 -U "${POSTGRES_USER}" -d postgres -Atc "SHOW io_method"')" || return 1
   echo "rebuild_full_site.sh: ${name} ready; io_method=${io_method}"
+}
+
+# Print the shell-quoted restart recipe of one-shot container $1 from podman
+# inspect: PGPASSWORD (empty when unset), compose service, entrypoint, host
+# source of the /migrate bind, then the command arguments.
+pg18_oneshot_recipe() {
+  local py
+  py="$(compose_yaml_python)" || return 1
+  "${PODMAN[@]}" inspect "$1" | "${py}" -c '
+import json
+import shlex
+import sys
+
+c = json.load(sys.stdin)[0]
+cfg = c["Config"]
+ep = cfg.get("Entrypoint") or ""
+if isinstance(ep, list):
+    ep = shlex.join(ep)
+binds = [m["Source"] for m in c.get("Mounts") or []
+         if m.get("Destination") == "/migrate"]
+svc = (cfg.get("Labels") or {}).get("com.docker.compose.service", "")
+if not (ep and binds and svc):
+    sys.exit(sys.argv[1] + ": no entrypoint, /migrate bind or compose service")
+pw = [e.split("=", 1)[1] for e in cfg.get("Env") or []
+      if e.startswith("PGPASSWORD=")]
+print(shlex.join([(pw or [""])[0], svc, ep, binds[0], *(cfg.get("Cmd") or [])]))
+' "$1"
+}
+
+# Record every running PG18 one-shot container, then stop them (clients of db and
+# db_pg18; a stop rolls back their open transactions). A recipe that cannot be
+# read stops the rebuild before any container is stopped.
+pg18_oneshot_stop_running() {
+  local name
+  for name in "${PG18_ONESHOT_CONTAINERS[@]}"; do
+    [[ "$("${PODMAN[@]}" inspect --format '{{.State.Running}}' "${name}" 2>/dev/null)" \
+      == true ]] || continue
+    LAST_STEP="record ${name} (running PG18 one-shot)"
+    PG18_ONESHOT_RECIPE["${name}"]="$(pg18_oneshot_recipe "${name}")" || return 1
+  done
+  for name in "${!PG18_ONESHOT_RECIPE[@]}"; do
+    echo "rebuild_full_site.sh: ${name} is running; stopping it, restarted after ${PG18_SERVICE}"
+    run_cmd "${PODMAN[@]}" stop -t "${PG18_ONESHOT_STOP_TIMEOUT}" "${name}" || return 1
+  done
+}
+
+# Start each recorded one-shot container again with its recorded command, restart
+# off, after db_pg18 is ready. A container that does not start is named in
+# PG18_ONESHOT_UNRESTARTED and warned about; the rebuild goes on to its summary
+# and deploy smoke (the copy state is intact; the operator restarts it).
+pg18_oneshot_restart_saved() {
+  local name attempt
+  local -a f tail run shown
+  for name in "${!PG18_ONESHOT_RECIPE[@]}"; do
+    LAST_STEP="restart ${name} (was running before down)"
+    if [[ "${PG18_WAS_RUNNING}" -ne 1 ]]; then
+      echo "rebuild_full_site.sh: ${name} was running without ${PG18_SERVICE}; not restarted" >&2
+      PG18_ONESHOT_UNRESTARTED+=" ${name}"
+      continue
+    fi
+    eval "f=(${PG18_ONESHOT_RECIPE[${name}]})"
+    run=("${PODMAN_COMPOSE[@]}" --profile pg18-migrate run -d --no-deps --name "${name}")
+    shown=("${run[@]}")
+    if [[ -n "${f[0]}" ]]; then
+      run+=(-e "PGPASSWORD=${f[0]}")
+      shown+=(-e "PGPASSWORD=<redacted>")
+    fi
+    tail=(-v "${f[3]}:/migrate:ro" --entrypoint "${f[2]}" "${f[1]}" "${f[@]:4}")
+    run+=("${tail[@]}")
+    shown+=("${tail[@]}")
+    echo "rebuild_full_site.sh: ${LAST_STEP} ..."
+    printf '+'
+    printf ' %q' "${shown[@]}"
+    printf '\n'
+    [[ "${DRY_RUN}" -eq 0 ]] || continue
+    for ((attempt = 1; attempt <= PG18_ONESHOT_START_ATTEMPTS; attempt++)); do
+      "${PODMAN[@]}" rm -f "${name}" >/dev/null 2>&1 || true
+      "${run[@]}" && break
+      echo "rebuild_full_site.sh: ${name} start attempt ${attempt} failed" >&2
+      sleep 10
+    done
+    if ((attempt > PG18_ONESHOT_START_ATTEMPTS)) \
+      || ! "${PODMAN[@]}" update --restart=no "${name}"; then
+      echo "rebuild_full_site.sh: ${name} not restarted; start it by hand" >&2
+      PG18_ONESHOT_UNRESTARTED+=" ${name}"
+    fi
+  done
 }
 
 # Deploy smoke (tests/run_deploy_smoke.sh). Only that script is called; it
@@ -1055,6 +1158,9 @@ run_compose_up_and_summary() {
   PHASE=summary
   print_stack_summary
   echo "Full-site rebuild complete (build + up)."
+  if [[ -n "${PG18_ONESHOT_UNRESTARTED}" ]]; then
+    echo "rebuild_full_site.sh: WARNING: not restarted, start by hand:${PG18_ONESHOT_UNRESTARTED}" >&2
+  fi
   deploy_smoke_run_t0
 }
 

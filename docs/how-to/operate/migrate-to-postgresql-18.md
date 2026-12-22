@@ -277,6 +277,12 @@ One-shot `run -d` containers inherit `restart: always` from `web`.
 Without `podman update --restart=no`, a finished copy (even `exit 0`) starts another full pass, and a failing C2 retries in a loop.
 Every detached start on this page turns it off; remove the copy container (`podman rm -f hpcperfstats_pg18_copy`) before C2.
 
+`./scripts/rebuild_full_site.sh` keeps a running copy or C2 index restore (`hpcperfstats_pg18_copy`, `hpcperfstats_pg18_indexes`) going.
+Before the pipeline stops, it records the container's command, its `/migrate` bind and `PGPASSWORD`, then stops it (`podman stop -t 30`).
+After `db_pg18` is ready, it starts the container again with the same command and restart off; the container resumes from its state file.
+A container that had exited or was stopped is left down.
+If a restart fails, the rebuild still finishes and warns `not restarted, start by hand` after `Full-site rebuild complete`: rerun the start block.
+
 ### Watch progress (host; Ctrl-C stops watching, not the copy)
 
 ```bash
