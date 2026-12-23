@@ -38,7 +38,7 @@ To run it on one node:
 The soak after install runs about one `full` interval of `stress-ng --cpu 0`, then waits about `sample_freq_slow` for a second full snapshot.
 The debug RPM installs `sample_freq 30` and `sample_freq_slow 60` in `/etc/hpcperfstats/hpcperfstats.conf`; the validator derives its cross-sample wait bounds from that file.
 The conf is `%config(noreplace)`: an edited conf already on the node stays (rpm writes `.rpmnew`) and sets the cadence and `cpu_counter_mode` of the run.
-`PACKAGED_CONF=1` installs the RPM's own conf over `HPCPERFSTATS_CONF` (mode 600) before `rpm -Uvh`; the campaign visits use it, since they remove the package and every conf at the end.
+`PACKAGED_CONF=1` installs the RPM's own conf over `HPCPERFSTATS_CONF` (mode 600, its directory created first) before `rpm -Uvh`; the campaign visits use it for the debug RPM and for the release RPM they keep on the node.
 `WAIT_SHM_SECONDS` (default 300) bounds the wait for the mirror files.
 `systemctl start` and `restart` return before the new daemon removes the previous daemon's `fast` and `full` (the unit is `Type=simple`).
 So every step that starts or restarts the daemon (the install, the `perf_raw_flops` stop and start, `mux_timer`, `pmu_contention`, the fault injection's restore, the second mode pass) waits for a mirror whose header is later than the one present right after the restart; the first collect after a start writes `full`.
@@ -102,9 +102,8 @@ It does these steps:
 
 On `ls6`, a Genoa node (`lscpu` `EPYC 9xxx`) needs the Genoa `amd_umc` commit.
 `gb200` needs the CC 10.0 peak row, turns the four standalone checks off, runs one tensor load (1004), and then the second mode pass with the same checks off.
-Run by itself, the script ends without our package or conf on the node, pass or fail: from the debug verify on, its last step and its EXIT trap (TERM, Ctrl-C) run `remove_monitor_package` (see [Hand the node back](#hand-the-node-back)), after an `== erasing debug RPM` line on a pass or an `== FAIL: ...` line that names the step rc values (`mode2=` is the second mode pass).
-A STOP before the verify (checkout gate, `HPCS_COMMIT` mismatch, failed prepare) removes nothing.
-Inside a visit (`HPCS_VISIT_REMOVES=1`, set by `campaign_joint_node.sh`) the script erases only the debug RPM, and only when every step returned 0, so the overhead run keeps its broker keys; otherwise an `== KEEP debug RPM: ...` line names the step rc values, and the visit removes the package after its pack.
+Its last step erases the debug RPM after an `== erasing debug RPM` line when every step returned 0; otherwise an `== KEEP debug RPM: ...` line names the step rc values (`mode2=` is the second mode pass) and the debug RPM stays.
+It removes no conf, no spool and nothing else of ours on any path; what follows the erase is the visit's step (see [Run a verification-only visit](#run-a-verification-only-visit) and [Hand a Stampede3 node back](#hand-a-stampede3-node-back)).
 Tests: `tests/test_campaign_verify_node.py`.
 
 ### Run a verification-only visit
@@ -112,9 +111,11 @@ Tests: `tests/test_campaign_verify_node.py`.
 `measurement/bin/campaign_joint_node.sh --verify-only <CLUSTER>` (root, any cwd) verifies a build on one node class without the overhead measurement; a timing campaign uses the full visit in the next section.
 It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_COMMIT` pin, allocation gate, `campaign_node_run.sh --check --verify-only`, `campaign.lock`, correctness in both modes with every node check), with these differences:
 
-1. The allocation gate is 3.75 h on x86_64 and aarch64: 3.5 h for correctness and the spool step, plus 15 min for the pack and the package removal.
+1. The allocation gate is 3.75 h on Stampede3 (x86_64 and aarch64): 3.5 h for correctness and the spool step, plus 15 min for the pack.
+   On LS6, Vista and Horizon it is 4.5 h: 45 min more for the release build (7-14 min on the v31fit nodes, 30 min budgeted) and its install with the wait for the unit's `Config:` line.
    The worst two-pass correctness estimate is 170 min (the per-class pass times of the v31fit visits plus the windows of the node checks those visits did not run), and the spool step is bounded at 26 min at the packaged conf.
    `campaign_node_run.sh --check --verify-only` runs the node runner's gates without the broker keys and without an allocation minimum of its own.
+   Off Stampede3 it also refuses a checkout whose effective broker (`site/hpcperfstats.site.conf` over `src/hpcperfstats.conf`, `scripts/site_conf.sh fleet-guard`) is empty or localhost (`STOP: no site broker in site/hpcperfstats.site.conf: ...`), since the release RPM the visit keeps would send nowhere.
 2. The verify runs with `PACKAGED_CONF=1`, so both passes start from the debug RPM's own conf (debug cadence, packaged `cpu_counter_mode`), not from a conf an earlier campaign left on the node.
 3. The verify runs with `HPCS_VERIFY_ONLY=1`.
    Each correctness pass prints `== pass <N> ... elapsed <MIN> min` (in `joint.log`).
@@ -122,16 +123,20 @@ It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_C
    After passing steps it runs `measurement/bin/spool_drain_check.sh` against the installed debug daemon (`hps-cc-<host>/spool_drain.txt`, exit status in `hps-cc-<host>/spool_drain.rc`); the spool code is the same in the debug and the release build.
    `SPOOL_CHECK=0` skips the spool step.
    The spool verdict does not decide the erase.
-4. The verify then checks the erase deadline, which leaves 15 min for the pack and the package removal, and erases the debug RPM.
-   When correctness failed or the deadline has passed (`STOP: allocation too short for the pack and package removal`), the visit prints `STOP: the debug RPM was not erased` and passes the reason to the post step.
-5. It runs `measurement/bin/campaign_post_node.sh --verify-only`, which runs no check and builds or installs no release RPM.
-   It creates `measurement/results/<CAMPAIGN>_verify_<host>_<UTC>/`, judges `correctness.rc` (with the pass minutes) and `spool_drain.rc` (a missing file is `NOT_RUN`) and writes the verdict to the run directory's `verdict` file (`FAIL (<REASON>; ...)` when the debug RPM was not erased).
-   It packs the run directory, `../test_runs/joint/<host>/`, this visit's correctness reports (both modes) and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>_verify.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`); copy it as your own user.
-6. It removes the package and every conf, pass or fail (see [Hand the node back](#hand-the-node-back)).
+4. The verify then checks the erase deadline, which leaves 15 min for the pack (60 min off Stampede3, with the release build and install), and erases the debug RPM.
+   When correctness failed or the deadline has passed (`STOP: allocation too short for the pack`, or `for the release install and pack`), the visit prints `STOP: the debug RPM was not erased` and passes the reason to the post step; on Stampede3 the debug RPM stays installed for the hand-back.
+5. On LS6, Vista and Horizon, after the verify, pass or fail, it runs `measurement/bin/campaign_node_run.sh --verify-only <CLUSTER>` (log `../test_runs/joint/<host>/release.log`).
+   It runs the full visit's bundle, `make check`, prepare and release `rpmbuild` with Release `5.v315` and the checkout's site overlay (the prepare's fleet broker guard stays in force), then `keep_release` (`measurement/lib/visit_end.sh`): the RPM is installed with its packaged conf (`PACKAGED_CONF=1`), the unit is enabled and restarted, and the step waits up to `HPCS_RELEASE_WAIT` seconds (default 120) for an active unit with the daemon's `Config:` line in its journal.
+   Its last line is `== release installed: <NVRA> active`, or `== release FAIL: <WHY>; <rpm -q hpcperfstatsd>` (the `rpm -q` part says whether the node still has a package); a failure removes nothing.
+   After a failed verify the release RPM replaces the kept debug RPM (the step accepts an installed package of the Version-Release it builds; `--check` still refuses one), and the verdict stays `FAIL (<REASON>; ...)` with the release result added.
+   A Stampede3 node gets no release RPM.
+6. It runs `measurement/bin/campaign_post_node.sh --verify-only`, which runs no check.
+   It creates `measurement/results/<CAMPAIGN>_verify_<host>_<UTC>/`, judges `correctness.rc` (with the pass minutes) and `spool_drain.rc` (a missing file is `NOT_RUN`) and writes the verdict to the run directory's `verdict` file (`FAIL (<REASON>; ...)` when the debug RPM was not erased or the release step failed; `..., release installed: <NVRA> active)` after a kept release).
+   It packs the run directory, `../test_runs/joint/<host>/`, this visit's release build logs, this visit's correctness reports (both modes) and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>_verify.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`); copy it as your own user.
 
-The post-run prints the verdict after the `scp` and removal lines as `== verify-only verdict: PASS|NOT_RUN|FAIL (correctness ... (pass 1 <MIN> min, pass 2 <MIN> min), spool drain ...)`; a failed removal turns it into `FAIL (package not removed; ...)`.
+The post-run prints the verdict after the `scp` line as `== verify-only verdict: PASS|NOT_RUN|FAIL (correctness ... (pass 1 <MIN> min, pass 2 <MIN> min), spool drain ..., release installed: <NVRA> active)`.
 It exits 1 on `FAIL`; a `NOT_RUN` or skipped step is not a failure.
-The joint visit exits with that status, and the last line of `../test_runs/joint/<host>/joint.log` is `== verify-only visit: <VERDICT>` (`FAIL (exit <N>, no post-run verdict)` when the post step printed none).
+The joint visit exits with that status, and the last line of `../test_runs/joint/<host>/joint.log` is `== verify-only visit: <VERDICT>` (`FAIL (exit <N>, no post-run verdict)` when the post step printed none); on Stampede3 the line `== Stampede3: hand the node back by hand (measurement/RUNBOOK.md, Hand a Stampede3 node back)` follows it.
 Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_node_run.py`, `measurement/tests/test_campaign_post_node.py`, `tests/test_campaign_verify_node.py`.
 
 ### Run correctness and the overhead profile in one visit
@@ -145,12 +150,13 @@ Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_
    A node with a CoreSight PMU device (`arm-cs-arch-pmu.*`) that has no driver stops here; a node without a cpufreq interface runs with `HPCS_GOVERNORS=none`.
 4. Runs `measurement/bin/campaign_node_run.sh --check <CLUSTER>` (log `check.log`) and stops unless it ends with `CHECK OK`, so a node the overhead run would refuse is not touched; `HPCS_CAMPAIGN` (default `v315`) names the run and `HPCS_RELEASE` (default `5.v315`, above the fleet's 3.1-5) sets the Release of both RPMs.
    When the site file names a localhost broker, the check reads the broker keys from the node's `/etc/hpcperfstats/hpcperfstats.conf` and keeps them in `~/hps_campaign/broker.conf` (mode 600, never printed) for the overhead run after the debug RPM erase.
+   Every node runner mode writes the cluster to `~/hps_campaign/cluster` for the post-run.
 5. Refuses while another campaign script holds `~/hps_campaign/campaign.lock` on the node.
 6. Runs `campaign_verify_node.sh` for the cluster (`horizon` uses `gb200`) with `CPU_COUNTER_MODE` set to the arch's other mode, so every class runs both modes: `full` on x86_64 after the packaged `auto`, `reduced` on aarch64 after the packaged `full` (log in `../test_runs/joint/<host>/correctness.log`).
    It sets `PACKAGED_CONF=1`, so the first pass runs on the debug RPM's own conf whatever conf the node had.
    The verify erases the debug RPM only while the overhead run's minimum plus 30 min remain, and pins `HPCS_COMMIT` again before it builds.
 7. Continues only when that run erased the debug RPM, then runs `measurement/bin/campaign_node_run.sh`, which builds the release RPM and starts the detached overhead run; the run stops 60 min before the allocation ends, which leaves the post-run its time.
-   When the debug RPM was not erased, or the node runner did not launch the overhead run, the visit removes the package and every conf, then ends with a `STOP:` line.
+   When the debug RPM was not erased, or the node runner did not launch the overhead run, the visit ends with a `STOP:` line (followed by the hand-back line on Stampede3) and removes nothing.
 
 After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks the installed release RPM and packs the visit:
 
@@ -160,29 +166,45 @@ After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks th
    Every leg's `Config:` line must show the harness conf's `cpu_counter_mode` and `pmu_contention=10/0.90/600s`, every leg that runs `host_cpu_hw` must log the class's begin verdicts (`HPCS_CLASS` names the class of a host outside `correctness_classes.tsv`), no forbidden line may appear, a contention WARN must name a holder (the harness's own `perf stat -p` is one), and no hourly status line may show `opa_mad_fail_delta` above 0.
 3. Runs `measurement/bin/spool_drain_check.sh` (spool-first: the daemon behind a closed broker port spills to the disk spool and drains it oldest first once the conf is back; `hps-cc-<host>/spool_drain.txt`; `SPOOL_CHECK=0` skips it).
 4. Packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs, this visit's correctness reports and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`, `host:dir`); copy the archive as your own user.
-5. Removes the package, every conf and the spool (see [Hand the node back](#hand-the-node-back)); the post-run exits with the removal's status.
-   It refuses, and removes nothing, while the overhead harness still runs.
+5. Reads the cluster from `~/hps_campaign/cluster`.
+   On Stampede3 it ends with the hand-back line (see [Hand a Stampede3 node back](#hand-a-stampede3-node-back)) and exits 0.
+   On the other clusters `keep_release` puts the release RPM the harness ran back on its packaged conf (the harness leaves its campaign conf installed), enables and restarts the unit and waits for its `Config:` line; its `== release installed: <NVRA> active` or `== release FAIL: ...` line is the last line and its status the exit.
+   Without the record it prints the hand-back line and a `STOP:` line and exits 1.
+   It refuses while the overhead harness still runs.
 
-To retry a visit, run the joint script again: the failed visit removed its package, so the rerun builds a new debug RPM, and `--check` refuses only a package someone else installed that sorts at or above the one it builds.
+To retry a visit, remove our package and confs by hand (the first lines of the node's operator block, below), then run the joint script again: the rerun builds a new debug RPM, and `--check` refuses an installed package that sorts at or above the one it builds.
 Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`.
 
-### Hand the node back
+### Before the next visit
 
-Every campaign visit ends without our package, conf or spool on the node, pass or fail, so the sys admins' next fleet RPM install never meets a newer campaign Release and their next daemon never sends the visit's samples.
-`remove_monitor_package` (`measurement/lib/remove_package.sh`) stops the unit, runs `rpm -e hpcperfstatsd`, and deletes `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` and `.rpmnew`, the conf copies under `~/hps_campaign/`, and the daemon's spool `/var/lib/hpcperfstats/dump` (unsent samples are dropped), then `/var/lib/hpcperfstats` when it is empty.
-It prints `== removed hpcperfstatsd and /etc/hpcperfstats (rpm -q: not installed)`, or a `STOP:` line with the recovery command.
-TERM or Ctrl-C from the verify on removes it too; a STOP before the debug RPM install (allocation, lock, `--check`) removes nothing.
-Tests: `measurement/tests/test_remove_package.py`.
-
-A standalone run of `campaign_verify_node.sh` removes the package too.
-A visit or run killed with SIGKILL, and a standalone run of `rpm_debug_shm_verify.sh` or `run_overhead_profile.sh`, runs no removal; finish it on the node as root:
+No script removes our package, a conf or the spool (user decision 2026-12-22).
+Every visit end, on every cluster, deletes only the broker key copies `~/hps_campaign/broker.conf` and `~/hps_campaign/measure.conf` (`drop_campaign_keys`): the joint visit from the verify on, on every exit that does not hand over to a launched overhead run, and the post-run on every exit after its harness check, after the journal check read `measure.conf`.
+LS6, Vista and Horizon nodes keep the release package after a visit, and a later visit's `--check` refuses it (it sorts at the Release the visit builds), so each node's operator block starts with these lines as root:
 
 ```bash
 rpm -e hpcperfstatsd
 rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*
-rm -rf /var/lib/hpcperfstats/dump
-rmdir /var/lib/hpcperfstats
 ```
+
+### Hand a Stampede3 node back
+
+A Stampede3 node leaves a visit without our package, conf or spool, so the sys admins' next fleet RPM install meets no newer campaign Release and their next daemon sends none of the visit's samples.
+No script does it: after the visit's last line (`== Stampede3: hand the node back by hand ...`), and after a killed or stopped visit, run on the node as root:
+
+```bash
+systemctl stop hpcperfstats
+rpm -e hpcperfstatsd
+rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*
+rm -rf /var/lib/hpcperfstats/dump
+rm -f ~/hps_campaign/broker.conf ~/hps_campaign/measure.conf
+rmdir /var/lib/hpcperfstats 2>/dev/null || true
+rpm -q hpcperfstatsd || true
+```
+
+The last line must print `package hpcperfstatsd is not installed`.
+The spool's unsent samples are dropped; `rmdir` removes `/var/lib/hpcperfstats` only when it is empty.
+The visit already deleted the broker key copies; the `rm -f` line is a backstop for a killed visit.
+The other clusters keep the release package and its conf.
 
 ## Validate the shm messages by hand
 
@@ -596,7 +618,7 @@ Tests: `tests/test_correctness_matrix.py`.
 
 - Sentinel layers report `SKIP`: the capture has no `$sentinels` banner, so it came from a daemon that predates sentinels ([legacy formats](../reference/legacy-formats.md#value-sentinels)); capture again from the current build.
 - A check is `NOT_RUN`: read its `reason` in the JSON; it names the missing source (PMU, `perf`, powercap, `taskset`, load kernel) or the earlier failure that stopped the run.
-- `== KEEP debug RPM: ...` (in a visit) or `== FAIL: ...` (run by itself) after `campaign_verify_node.sh`: a step returned non-zero; the line names each step rc, and the logs are in `/tmp/hps-cc-<host>/`.
+- `== KEEP debug RPM: ...` after `campaign_verify_node.sh`: a step returned non-zero; the line names each step rc, the logs are in `/tmp/hps-cc-<host>/`, and the debug RPM stays installed.
 - The hourly release status line adds `sentinels: SLUG=n ...` (tokens emitted per code since the last hour, `sentinels: none` when there were none); a code that keeps rising on a release node points at the collector to check with a DEBUG run.
 - To soften a run while debugging, set `CROSS_SAMPLE_CHECK=0 STRICT_PLAUSIBILITY=0 STRICT_LIVE_SPOT_CHECK=0`, or opt out of one sentinel layer with `STRICT_SENTINELS=0`, `SENTINEL_PROBE_CHECK=0`, `INDEPENDENT_READ_CHECK=0` or `CONSUMER_PARSE_CHECK=0`.
 

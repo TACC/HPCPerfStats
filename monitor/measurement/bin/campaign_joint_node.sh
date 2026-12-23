@@ -4,25 +4,31 @@
 #   measurement/bin/campaign_joint_node.sh [--verify-only] stampede3|ls6|vista|horizon  (root)
 #
 # --verify-only replaces the overhead run: the verify runs with HPCS_VERIFY_ONLY=1 (spool drain
-# step on the debug daemon before its erase deadline check), then campaign_post_node.sh
-# --verify-only packs the visit (HPCS_VERIFY_FAIL names why when the debug RPM was not erased:
-# correctness failed or the erase deadline passed) and removes the package; no release RPM is
-# built or installed. Its gate is 3.75 h on both arches: 3.5 h for correctness (worst two-pass
+# step on the debug daemon before its erase deadline check). On LS6, Vista and Horizon, after the
+# verify, pass or fail (a failed verify keeps the debug RPM and the release RPM replaces it),
+# campaign_node_run.sh --verify-only builds the release RPM and keeps it installed with its
+# packaged (site) conf, unit enabled and running (log <log>/release.log; its last line goes to
+# the post-run as HPCS_VISIT_END, or is added to HPCS_VERIFY_FAIL when it failed). A Stampede3
+# node gets no release RPM. Then campaign_post_node.sh --verify-only packs the visit
+# (HPCS_VERIFY_FAIL names why when the debug RPM was not erased: correctness failed or the erase
+# deadline passed). The gate is 3.75 h on Stampede3: 3.5 h for correctness (worst two-pass
 # estimate 170 min: v31fit pass times plus the node-check windows those visits did not run) and
-# the spool step (26 min bound at the packaged conf), plus 15 min for the pack and the package
-# removal, which the erase deadline keeps free. The last line is == verify-only visit: <the
-# post-run's verdict> (FAIL (exit N, no post-run verdict) without one), the exit the post-run's.
+# the spool step (26 min bound at the packaged conf), plus 15 min for the pack, which the erase
+# deadline keeps free. Elsewhere it is 4.5 h: the erase deadline also keeps 45 min free for the
+# release build (7-14 min on the v31fit nodes, 30 min budgeted) and its install with the wait for
+# the unit's Config line. The last line is == verify-only visit: <the post-run's verdict>
+# (FAIL (exit N, no post-run verdict) without one), the exit the post-run's.
 #
-# Every path after the verify ends without our package or conf on the node
-# (.claude/rules/monitor/monitor-operator-node-testing.md): the verify-only post-run removes it;
-# the full visit removes it here when the debug RPM was kept or the overhead run was not launched,
-# and campaign_post_node.sh removes it after a launched overhead run (remove_monitor_package,
-# measurement/lib/remove_package.sh; the removal line comes before the last STOP / verdict line).
-# From the verify on, an EXIT trap removes it on any other exit (INT, TERM); STOP lines before
-# the verify leave the node as found. The verify runs with HPCS_VISIT_REMOVES=1, so it erases
-# only the debug RPM on a pass and leaves the removal to this visit. It runs with PACKAGED_CONF=1,
-# which puts the debug RPM's own conf (debug cadence, packaged cpu_counter_mode) in place of the
-# node's before the install, where %config(noreplace) would keep the node's.
+# No step removes our package, a conf or the spool (user decision 2026-12-22,
+# .claude/rules/monitor/monitor-operator-node-testing.md): on Stampede3 a kept debug RPM stays, and
+# every path after the verify that does not hand over to the overhead run ends with
+# HANDBACK_POINTER (measurement/lib/visit_end.sh), the RUNBOOK section the operator follows by
+# hand. From the verify on, every exit that does not hand over to a launched overhead run (an
+# EXIT trap, so INT and TERM too) drops the broker key copies in ~/hps_campaign
+# (drop_campaign_keys); campaign_post_node.sh drops them after a launched run. The verify runs
+# with PACKAGED_CONF=1, which puts the debug RPM's own conf (debug cadence, packaged
+# cpu_counter_mode) in place of the node's before the install, where %config(noreplace) would
+# keep the node's.
 #
 # Runs scripts/campaign_verify_node.sh for the cluster (horizon -> gb200) with CPU_COUNTER_MODE
 # set to the arch's other mode for the second verify pass (full on x86_64, reduced on aarch64).
@@ -32,7 +38,7 @@
 # hours (two verify passes, with the long counter-accuracy windows) above campaign_node_run.sh's
 # MIN_HOURS, which already holds the post-run reserve (RESERVE_S there); the verify erases the debug RPM
 # only while MIN_HOURS plus 30 min still remain (HPCS_ERASE_DEADLINE; HPCS_NEXT_STEP names the
-# overhead run or the pack and package removal in its "allocation too short" line). The
+# overhead run, or the verify-only steps after the erase, in its "allocation too short" line). The
 # first launch relaunches itself under setsid nohup with its output in <log>/joint.log and prints
 # the tail -f line, so a dropped session cannot kill the visit. The child holds
 # ~/hps_campaign/campaign.lock (the lock campaign_node_run.sh takes) from after --check through
@@ -108,12 +114,12 @@ pin_checkout() {
 }
 
 main() {
-  local cluster prof need run other visit=full step="overhead run" vo="" rc
+  local cluster prof need run other visit=full step="overhead run" vo="" rc end
   local what="the overhead run and the post-run"
   local -a flag=()
   if test "${1:-}" = --verify-only; then
-    flag=(--verify-only) visit=verify step="pack and package removal" vo=1
-    what="the spool step, the pack and the package removal"
+    flag=(--verify-only) visit=verify step="release install and pack" vo=1
+    what="the spool step, the release build and install and the pack"
     shift
   fi
   cluster="${1:-}"
@@ -125,6 +131,10 @@ main() {
       return 2
       ;;
   esac
+  test -z "${vo}" || test "${cluster}" != stampede3 || {
+    step=pack
+    what="the spool step and the pack"
+  }
   local mon n log left secs crc why
   mon="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   n="$(hostname -s)"
@@ -145,6 +155,7 @@ main() {
     *) run=20 other=reduced ;;
   esac
   test "${visit}" = full || { run=0 slack=900 corr=225; }
+  test "${visit}" = full || test "${cluster}" = stampede3 || { slack=3600 corr=270; }
   need=$((run * 60 + corr))
   left="${HPCS_ALLOC_LEFT:-$(squeue -h -w "${n}" -o %L | head -n 1)}"
   test -n "${left}" || {
@@ -182,13 +193,13 @@ main() {
     return 1
   }
 
-  # shellcheck source=../lib/remove_package.sh
-  . "${mon}/measurement/lib/remove_package.sh"
-  trap remove_monitor_package EXIT
+  # shellcheck source=../lib/visit_end.sh
+  . "${mon}/measurement/lib/visit_end.sh"
+  trap drop_campaign_keys EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   HPCS_ERASE_DEADLINE=$(($(date +%s) + secs - run * 3600 - slack)) HPCS_NEXT_STEP="${step}" \
-    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" PACKAGED_CONF=1 HPCS_VISIT_REMOVES=1 \
+    HPCS_VERIFY_ONLY="${vo}" CPU_COUNTER_MODE="${other}" PACKAGED_CONF=1 \
     "${mon}/scripts/campaign_verify_node.sh" "${prof}" 9>&- </dev/null \
     >"${log}/correctness.log" 2>&1
   echo "== correctness rc=$? log=${log}/correctness.log"
@@ -199,20 +210,37 @@ main() {
     why="correctness failed"
     grep -q '^STOP: allocation too short' "${log}/correctness.log" && why="erase deadline passed"
     test -n "${vo}" || {
-      remove_monitor_package
       echo "STOP: the debug RPM was not erased; ${step} not started"
+      test "${cluster}" != stampede3 || echo "${HANDBACK_POINTER}"
       return 1
     }
     echo "STOP: the debug RPM was not erased"
   fi
   exec 9>&-
   if test -n "${vo}"; then
-    trap - EXIT
-    HPCS_VERIFY_FAIL="${why}" "${mon}/measurement/bin/campaign_post_node.sh" --verify-only \
-      </dev/null | tee "${log}/post_verify.log"
+    end=""
+    if test "${cluster}" != stampede3; then
+      "${mon}/measurement/bin/campaign_node_run.sh" --verify-only "${cluster}" </dev/null \
+        >"${log}/release.log" 2>&1
+      rc=$?
+      grep -E '^(STOP|== release )' "${log}/release.log" | cut -c1-160
+      end="$(sed -n 's/^== release //p' "${log}/release.log" | tail -n 1)"
+      case "${rc} ${end}" in
+        "0 installed: "*) end="release ${end}" ;;
+        *" FAIL: "*) why="${why:+${why}; }release ${end}" end="" ;;
+        *)
+          why="${why:+${why}; }release step printed no result (exit ${rc}, release.log);"
+          why="${why} $(rpm -q hpcperfstatsd 2>&1 | head -n 1)" end=""
+          ;;
+      esac
+    fi
+    HPCS_VERIFY_FAIL="${why}" HPCS_VISIT_END="${end}" \
+      "${mon}/measurement/bin/campaign_post_node.sh" --verify-only </dev/null \
+      | tee "${log}/post_verify.log"
     rc="${PIPESTATUS[0]}"
     why="$(sed -n 's/^== verify-only verdict: //p' "${log}/post_verify.log" | tail -n 1)"
     echo "== verify-only visit: ${why:-FAIL (exit ${rc}, no post-run verdict)}"
+    test "${cluster}" != stampede3 || echo "${HANDBACK_POINTER}"
     return "${rc}"
   fi
 
@@ -225,8 +253,8 @@ main() {
     trap - EXIT
     return 0
   fi
-  remove_monitor_package
   echo "STOP: the overhead run was not launched (campaign_node_run.sh rc=${rc})"
+  test "${cluster}" != stampede3 || echo "${HANDBACK_POINTER}"
   return 1
 }
 

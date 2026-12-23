@@ -9,14 +9,16 @@
 # no spool step (campaign_verify_node.sh ran the spool step against the debug daemon before the
 # erase). It judges what campaign_verify_node.sh recorded in /tmp/hps-cc-<host>/ (correctness.rc:
 # 0 when every correctness step passed, with the passes' minutes from passes; spool_drain.rc: the
-# spool step's exit, 77 NOT_RUN, or skipped; a missing file is NOT_RUN); HPCS_VERIFY_FAIL makes it
-# FAIL. The verdict goes to the verdict file of a new measurement/results/<campaign>_verify_<host>_
-# <UTC>/; it packs /tmp/<campaign>_<host>_verify.tar.zst with that run directory,
-# test_runs/joint/<host>/, this visit's correctness reports and
-# /tmp/hps-cc-<host>/ (spool_drain.txt, the recorded files and the verify's node-check logs),
-# removes the package after the scp line and prints the verdict as the last line
-# (== verify-only verdict: PASS|NOT_RUN|FAIL (...); FAIL (package not removed; ...) when the
-# removal failed); the exit is 1 on FAIL (a NOT_RUN or skipped step is not a failure), else 0.
+# spool step's exit, 77 NOT_RUN, or skipped; a missing file is NOT_RUN); HPCS_VERIFY_FAIL (the
+# debug RPM was not erased, or the release step failed) makes it FAIL, and HPCS_VISIT_END (the
+# release step's "release installed: <NVRA> active" off Stampede3) closes its parenthesis. The
+# verdict goes to the verdict file of a new measurement/results/<campaign>_verify_<host>_<UTC>/;
+# it packs /tmp/<campaign>_<host>_verify.tar.zst with that run directory,
+# test_runs/joint/<host>/, this visit's release build logs (<host>_31_*.log newer than the
+# correctness start), this visit's correctness reports and /tmp/hps-cc-<host>/ (spool_drain.txt,
+# the recorded files and the verify's node-check logs), and prints the verdict after the scp line
+# as the last line (== verify-only verdict: PASS|NOT_RUN|FAIL (...)); the exit is 1 on FAIL (a
+# NOT_RUN or skipped step is not a failure), else 0.
 #
 # Refuses while the harness runs. Prints the package history (a foreign install during the run
 # invalidates legs), stops the daemon if it is active, runs measurement/bin/counter_rotation_check.sh
@@ -41,10 +43,15 @@
 #   monitor/cpu_counter_mode_full/), and the node-local verify logs in /tmp/hps-cc-<host>/.
 # Copy it as your own user, never as root: the scp line names HPCS_SCP_DEST (host:dir) as the
 # target when set, else <WORKSPACE_ROOT>/paper_data/campaign_<campaign> on the dev host.
-# Both modes end the visit: after the scp line, and on every exit path after the harness check
-# (EXIT trap, STOP lines included), remove_monitor_package (measurement/lib/remove_package.sh)
-# erases hpcperfstatsd and removes /etc/hpcperfstats; its line follows the scp line, and its
-# status is the full post-run's exit.
+# Neither mode removes our package, a conf or the spool (user decision 2026-12-22,
+# .claude/rules/monitor/monitor-operator-node-testing.md). After the scp line the full post-run
+# reads the cluster from ~/hps_campaign/cluster (campaign_node_run.sh writes it): on Stampede3 it
+# prints HANDBACK_POINTER (measurement/lib/visit_end.sh) and exits 0; elsewhere keep_release puts
+# the release RPM the harness ran back on its packaged (site) conf (the harness leaves its campaign
+# conf installed) with the unit enabled and running, and its status is the exit; without the
+# record it prints the pointer and a STOP line and exits 1. Every exit after the harness check
+# (an EXIT trap, so STOP lines, INT and TERM too) drops the broker key copies in ~/hps_campaign
+# (drop_campaign_keys), after the journal check has read measure.conf.
 # HPCS_CAMPAIGN (default v315) names the run directory and the archive; HPCS_TMP overrides /tmp
 # for the tests.
 
@@ -108,7 +115,7 @@ rotation_check() {
 }
 
 main() {
-  local mon top n tmpd res run rot start out camp t0 sd rc cc verify=0 kind="" verdict
+  local mon top n tmpd res run rot start out camp t0 sd rc cc cl verify=0 kind="" verdict
   local -a files=() logs=()
   if test "${1:-}" = --verify-only; then
     verify=1 kind=verify_
@@ -124,9 +131,9 @@ main() {
     echo "STOP: the overhead harness is still running; run this after it ends"
     return 1
   fi
-  # shellcheck source=../lib/remove_package.sh
-  . "${mon}/measurement/lib/remove_package.sh"
-  trap remove_monitor_package EXIT
+  # shellcheck source=../lib/visit_end.sh
+  . "${mon}/measurement/lib/visit_end.sh"
+  trap drop_campaign_keys EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   if test "${verify}" = 1; then
@@ -159,6 +166,7 @@ main() {
         *) verdict="PASS (${verdict})" ;;
       esac
     fi
+    test -z "${HPCS_VISIT_END:-}" || verdict="${verdict%)}, ${HPCS_VISIT_END})"
     echo "${verdict}" >"${run}/verdict"
   else
     rotation_check "${mon}" "${n}" "${tmpd}"
@@ -182,15 +190,18 @@ main() {
   fi
 
   files=("${run#"${top}"/}")
+  start="${tmpd}/hps-cc-${n}/start"
   if test "${verify}" = 0; then
     rot="$(newest f "counter_rotation_${n}_*.txt")"
     test -n "${rot}" && files+=("${rot#"${top}"/}")
     while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
       -maxdepth 1 -type f \( -name "${n}_31_*.log" -o -name "${camp}_${n}.log" \) 2>/dev/null \
       | sort)
+  elif test -e "${start}"; then
+    while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" && find test_runs/overhead \
+      -maxdepth 1 -type f -name "${n}_31_*.log" -newer "${start}" 2>/dev/null | sort)
   fi
   test -d "${top}/test_runs/joint/${n}" && files+=("test_runs/joint/${n}")
-  start="${tmpd}/hps-cc-${n}/start"
   if test -e "${start}"; then
     while IFS= read -r f; do files+=("${f}"); done < <(cd "${top}" \
       && find test_runs/monitor -maxdepth 2 -type f -name "*${n}*" -newer "${start}" | sort)
@@ -208,13 +219,22 @@ main() {
   echo "== archive ${out} $(du -h "${out}" | cut -f1)"
   echo "As your own user: scp ${out}" \
     "${HPCS_SCP_DEST:-<DEV_HOST>:<WORKSPACE_ROOT>/paper_data/campaign_${camp}}/"
-  test "${verify}" = 1 || {
-    remove_monitor_package
+  if test "${verify}" = 1; then
+    echo "== verify-only verdict: ${verdict}"
+    test "${verdict%% *}" != FAIL
     return
-  }
-  remove_monitor_package || verdict="FAIL (package not removed; ${verdict})"
-  echo "== verify-only verdict: ${verdict}"
-  test "${verdict%% *}" != FAIL
+  fi
+  cl="$(cat "${HOME}/hps_campaign/cluster" 2>/dev/null)"
+  case "${cl}" in
+    stampede3) echo "${HANDBACK_POINTER}" ;;
+    "")
+      echo "${HANDBACK_POINTER}"
+      echo "STOP: no cluster in ${HOME}/hps_campaign/cluster (campaign_node_run.sh writes it);" \
+        "the release RPM stays as the harness left it"
+      return 1
+      ;;
+    *) keep_release "${mon}" ;;
+  esac
 }
 
 main "$@"

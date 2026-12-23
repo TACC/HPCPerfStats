@@ -98,7 +98,7 @@ class PinGateTest(unittest.TestCase):
         write(mon / "measurement" / "bin" / "campaign_joint_node.sh", JOINT)
         write(mon / "scripts" / "campaign_verify_node.sh", VERIFY)
         for rel in ("measurement/bin/campaign_node_run.sh", "measurement/bin/campaign_post_node.sh",
-                    "measurement/lib/remove_package.sh", "scripts/rpm_debug_shm_verify.sh"):
+                    "measurement/lib/visit_end.sh", "scripts/rpm_debug_shm_verify.sh"):
             write(mon / rel, PLAIN)
         write(self.repo / ".shellcheckrc", "external-sources=true\n", 0o644)
         self.git("init", "-q")
@@ -156,7 +156,7 @@ class PinGateTest(unittest.TestCase):
             self.assertIn("hpc_release 5.v315", b)
         checked = " ".join(c for c in calls if c.startswith("shellcheck "))
         for script in ("campaign_joint_node.sh", "campaign_verify_node.sh",
-                       "remove_package.sh", "prepare_rpmbuild_stampede3.sh"):
+                       "visit_end.sh", "prepare_rpmbuild_stampede3.sh"):
             self.assertIn(script, checked)
         self.assertIn("== debug RPM ok", out)
         self.assertIn("== release RPM ok", out)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One campaign node run: gates, fleet release RPM build, harness-built conf, detached launch.
 #
-#   measurement/bin/campaign_node_run.sh [--check [--verify-only]] stampede3|ls6|vista|horizon
+#   measurement/bin/campaign_node_run.sh [--check] [--verify-only] stampede3|ls6|vista|horizon
 #                                                                           (root, any cwd)
 #
 # --check runs every gate before the build and exits: last line `CHECK OK` and rc 0, or STOP
@@ -9,12 +9,24 @@
 # campaign_joint_node.sh runs it before the debug RPM install. When the broker keys come from the
 # node's conf it keeps a copy of the four keys in ~/hps_campaign/broker.conf (mode 600, never
 # printed): the verify replaces that conf with the debug RPM's and the debug erase removes it, so
-# the overhead run after the erase reads the copy. The visit's package removal deletes the copy.
+# the overhead run after the erase reads the copy.
 #
-# --check --verify-only gates the verification-only visit, which runs nothing of this script
-# after the verify (campaign_joint_node.sh packs the visit and removes the package): no broker
-# keys and no allocation minimum (MIN_HOURS 0; the joint gate covers the verify, the pack and the
-# removal). --verify-only without --check is a usage error.
+# --verify-only is the verification-only visit's release step on LS6, Vista and Horizon (user
+# decision 2026-12-22: those nodes keep hpcperfstats; a Stampede3 node is handed back by hand, so
+# --verify-only stampede3 without --check is a usage error). After campaign_verify_node.sh, pass
+# or fail, campaign_joint_node.sh --verify-only runs it (the release RPM replaces a debug RPM a
+# failed verify kept, so that Version-Release installed is no STOP here): the same bundle,
+# make check, prepare and release rpmbuild as the full visit, with the prepare's fleet broker
+# guard in force,
+# then keep_release (measurement/lib/visit_end.sh) installs the RPM with its packaged conf (the
+# site overlay), enables and starts the unit and waits for its Config line. No campaign conf, no
+# harness. Last line: == release installed: <NVRA> active (rc 0) or == release FAIL: <why>;
+# <rpm -q> (rc 1); nothing is removed on a failure. --check --verify-only reads no broker keys and
+# has no allocation minimum (MIN_HOURS 0: the joint gate covers the verify, the release build and
+# install, and the pack); off Stampede3 it refuses a checkout whose effective broker
+# (site/hpcperfstats.site.conf over src/hpcperfstats.conf, scripts/site_conf.sh fleet-guard) is
+# empty or local, since the kept release would send nowhere. Every mode writes the cluster to
+# ~/hps_campaign/cluster for campaign_post_node.sh.
 #
 # Replaces the long operator paste: a paste over 4 KB loses lines while a command runs
 # (c313-031 2026-11-23: the tty buffer dropped the allocation check). Every gate runs before
@@ -48,8 +60,9 @@ case "${CLUSTER}" in
     exit 2
     ;;
 esac
-if test "${VERIFY}" = 1 && test "${CHECK}" = 0; then
-  echo "usage: $0 --check --verify-only ${CLUSTER}: --verify-only runs only with --check" >&2
+if test "${VERIFY}${CHECK}${CLUSTER}" = 10stampede3; then
+  echo "usage: $0 --verify-only stampede3: a Stampede3 node keeps no release RPM" \
+    "(hand it back by hand, measurement/RUNBOOK.md)" >&2
   exit 2
 fi
 CAMPAIGN="${HPCS_CAMPAIGN:-v315}"
@@ -76,8 +89,10 @@ QF='%{VERSION}-%{RELEASE}'
 OK=1
 mkdir -p "${L}" "${D}/py"
 
+# WHY keeps the first STOP reason for the --verify-only release line.
 stop() {
   OK=0
+  WHY="${WHY:-${*%, last lines:}}"
   echo "STOP: $*"
 }
 
@@ -91,6 +106,9 @@ if ! flock -n 9; then
   echo "STOP: another campaign_node_run.sh is running on this node (${D}/campaign.lock)"
   exit 1
 fi
+echo "${CLUSTER}" >"${D}/cluster"
+# shellcheck source=../lib/visit_end.sh
+. "${MONITOR}/measurement/lib/visit_end.sh"
 
 if test "${CHECK}" = 0; then
   pkill -TERM -f overhead_profile.py
@@ -155,6 +173,10 @@ if test "${VERIFY}" = 0; then
         password "${B[password]}" >"${BK}"
     )
   fi
+elif test "${CLUSTER}" != stampede3; then
+  HPCS_BUNDLE_FLEET="${CLUSTER}" HPCS_ALLOW_DEFAULT_BROKER=0 scripts/site_conf.sh fleet-guard . \
+    >/dev/null 2>&1 || stop "no site broker in ${SITE}: the release RPM the visit keeps on the" \
+    "node would send nowhere"
 fi
 
 # Leftovers from fault injection or a manual unit override change what is measured.
@@ -176,7 +198,9 @@ FREE="$(df -Pk . | awk 'NR==2{print int($4/1048576)}')"
 test "${FREE}" -ge 20 || stop "${FREE} GB free here, need 20"
 
 # Cluster manager pushes its RPM over an older or missing one (law 19): build above it.
-# An empty HPCS_RELEASE builds the spec's Release, the fleet's current one.
+# An empty HPCS_RELEASE builds the spec's Release, the fleet's current one. The --verify-only
+# release step accepts an installed package of exactly that Version-Release: the debug RPM a
+# failed verify kept, which the release RPM replaces.
 INST="$(rpm -q --qf "${QF}" hpcperfstatsd 2>/dev/null)" || INST=""
 REL_DEF=()
 test -z "${HPCS_RELEASE:-}" || REL_DEF=(--define "hpc_release ${HPCS_RELEASE}")
@@ -185,7 +209,8 @@ EXP="$(rpmspec -q ${REL_DEF[@]+"${REL_DEF[@]}"} --qf "${QF}\n" hpcperfstats.spec
 test -n "${EXP}" || stop "cannot read Version-Release from hpcperfstats.spec (rpmspec)"
 echo "installed=${INST:-none} will build=${EXP:-unknown}"
 if test -n "${INST}" && test -n "${EXP}" \
-  && test "$(printf '%s\n%s\n' "${EXP}" "${INST}" | sort -V | tail -1)" = "${INST}"; then
+  && test "$(printf '%s\n%s\n' "${EXP}" "${INST}" | sort -V | tail -1)" = "${INST}" \
+  && ! { test "${VERIFY}${CHECK}" = 10 && test "${INST}" = "${EXP}"; }; then
   stop "installed ${INST} sorts >= ${EXP}: rerun with HPCS_RELEASE=<higher>"
 fi
 
@@ -230,8 +255,10 @@ if test "${OK}" = 1; then
 fi
 if test "${OK}" = 1; then
   rm -rf rpmbuild
-  # The campaign conf replaces the packaged one, so the packaged localhost broker is irrelevant.
-  if HPCS_ALLOW_DEFAULT_BROKER=1 "./scripts/${PREP}" >"${L}/${N}_31_prepare.log" 2>&1 9>&-; then
+  # The full visit's campaign conf replaces the packaged one, so its packaged broker is
+  # irrelevant; the release RPM --verify-only keeps on the node needs the site broker.
+  if HPCS_ALLOW_DEFAULT_BROKER=$((1 - VERIFY)) "./scripts/${PREP}" >"${L}/${N}_31_prepare.log" \
+    2>&1 9>&-; then
     rpmbuild -ba --define "_topdir ${PWD}/rpmbuild" ${REL_DEF[@]+"${REL_DEF[@]}"} \
       "${PWD}/rpmbuild/SPECS/hpcperfstats.spec" >"${L}/${N}_31_rpmbuild.log" 2>&1 9>&-
     echo "rpmbuild rc=$?"
@@ -248,6 +275,14 @@ if test "${OK}" = 1; then
   grep -q "\"cpu_backend\": *\"${BACKEND}\"" rpmbuild/build-info/monitor-build-capabilities.json \
     2>/dev/null || stop "build capabilities are not cpu_backend ${BACKEND}"
   echo "new=$(rpm -qp --qf "${QF}" "${RPM}" 2>/dev/null) rpm=${RPM}"
+fi
+if test "${VERIFY}" = 1; then
+  test "${OK}" = 1 || {
+    release_fail "${WHY}"
+    exit 1
+  }
+  keep_release "${MONITOR}" 9>&-
+  exit $?
 fi
 if test "${OK}" = 1; then
   (

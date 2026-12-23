@@ -48,7 +48,7 @@ readonly CAMPAIGN_SCRIPTS=(
   measurement/bin/campaign_joint_node.sh
   measurement/bin/campaign_node_run.sh
   measurement/bin/campaign_post_node.sh
-  measurement/lib/remove_package.sh
+  measurement/lib/visit_end.sh
   scripts/campaign_verify_node.sh
   scripts/rpm_debug_shm_verify.sh
   scripts/prepare_rpmbuild_dirs.sh

@@ -59,6 +59,12 @@ touch rpmbuild/SOURCES/hpcperfstats-3.1.tar.gz
 echo '{"configure":{"cpu_backend":"'"${PREP_BACKEND:-x86}"'"}}' \
   > rpmbuild/build-info/monitor-build-capabilities.json
 """
+# measurement/lib/visit_end.sh as the node runner uses it (the real one: test_visit_end.py).
+VISIT_END = """
+keep_release() { echo "keep $1" >>"$HOME/calls"; echo "== release installed: X active"; \
+  return "${KEEP_RC:-0}"; }
+release_fail() { echo "== release FAIL: $1; rpm-q"; }
+"""
 
 
 def _exe(path: Path, body: str) -> None:
@@ -71,10 +77,15 @@ def node(tmp_path: Path) -> Path:
     """A fake monitor checkout (site conf points at localhost, as on LS6) plus stub commands."""
     mon = tmp_path / "w" / "monitor"
     (mon / "measurement" / "bin").mkdir(parents=True)
+    (mon / "scripts" / "fleet").mkdir(parents=True)
     shutil.copy(SCRIPT, mon / "measurement" / "bin" / SCRIPT.name)
+    (mon / "measurement" / "lib").mkdir()
+    (mon / "measurement" / "lib" / "visit_end.sh").write_text(VISIT_END)
+    shutil.copy(SCRIPT.parents[2] / "scripts" / "site_conf.sh", mon / "scripts" / "site_conf.sh")
+    (mon / "src").mkdir()
+    (mon / "src" / "hpcperfstats.conf").write_text("server localhost\nqueue default\n")
     _exe(mon / "measurement" / "bin" / "run_overhead_profile.sh",
          '#!/bin/bash\necho "harness $* py=$HPCPERFSTATS_PYTHON"\n')
-    (mon / "scripts" / "fleet").mkdir(parents=True)
     (mon / "scripts" / "fleet" / "ls6.force").touch()
     _exe(mon / "scripts" / "build_static_bundle.sh",
          '#!/bin/bash\n[ -z "${BF:-}" ] || { echo "configure: error: C compiler cannot '
@@ -386,20 +397,86 @@ def _calls(node: Path) -> list:
 SITE_CONF = "server stats.ls6.example\nqueue ls6\nuser guest\npassword secret\n"
 
 
-def test_verify_only_without_check_is_a_usage_error(node: Path) -> None:
-    # The verification-only visit builds and installs no release RPM: the node runner only
-    # gates it.
+def _site_broker(node: Path) -> None:
+    (node / "w" / "monitor" / "site" / "hpcperfstats.site.conf").write_text(SITE_CONF)
+
+
+def test_verify_only_builds_the_release_rpm_with_the_site_conf_and_keeps_it(node: Path) -> None:
+    # User decision 2026-12-22: after the verify erased the debug RPM, an LS6 / Vista / Horizon
+    # node keeps hpcperfstats on the release RPM, built with the checkout's site overlay (the
+    # prepare's fleet guard is not waived) and installed with its packaged conf.
+    _site_broker(node)
     res = _run(node, verify=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stdout.splitlines()[-1] == "== release installed: X active"
+    prep = (node / "w" / "test_runs" / "overhead" / "c313-031_31_prepare.log").read_text()
+    assert "ALLOW=0" in prep
+    assert "--define hpc_release 5.v315" in (node / "w" / "monitor" / "rpmbuild.args").read_text()
+    assert "keep {}".format(node / "w" / "monitor") in _calls(node)
+    # No campaign conf, no harness, no broker keys of the runner's.
+    assert not (node / "home" / "hps_campaign" / "measure.conf").exists()
+    assert "broker=" not in res.stdout
+    assert _log(node, wait=0.5) == ""
+
+
+def test_verify_only_replaces_a_kept_debug_rpm_of_the_same_release(node: Path) -> None:
+    # User decision 2026-12-22 ("Install release anyway"): after a failed verify the debug RPM
+    # (same Version-Release) is still installed; the release step replaces it instead of
+    # refusing it as a package that sorts at or above the build.
+    _site_broker(node)
+    res = _run(node, verify=True, INSTV="3.1-5.v315.el8")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "sorts >=" not in res.stdout
+    assert res.stdout.splitlines()[-1] == "== release installed: X active"
+    assert _run(node, check=True, verify=True, INSTV="3.1-5.v315.el8").returncode == 1
+
+
+def test_verify_only_failed_build_ends_with_a_release_fail_line(node: Path) -> None:
+    _site_broker(node)
+    res = _run(node, verify=True, BF="1")
+    assert res.returncode == 1
+    assert res.stdout.splitlines()[-1] == (
+        "== release FAIL: static bundle build failed ({}/c313-031_31_bundle.log); rpm-q".format(node / "w" / "monitor" / "../test_runs/overhead"))
+    assert not any(c.startswith("keep ") for c in _calls(node))
+
+
+def test_verify_only_install_failure_is_the_exit(node: Path) -> None:
+    _site_broker(node)
+    res = _run(node, verify=True, KEEP_RC="1")
+    assert res.returncode == 1
+
+
+def test_stampede3_verify_only_installs_nothing(node: Path) -> None:
+    # A Stampede3 node is handed back by hand after the verify; the runner only gates it.
+    res = _run(node, "stampede3", verify=True)
     assert res.returncode == 2 and "usage:" in res.stderr, res.stdout + res.stderr
-    assert "--check --verify-only" in res.stderr
+    assert "Stampede3" in res.stderr
     assert not (node / "w" / "monitor" / "rpmbuild").exists()
     assert _calls(node) == []
 
 
+def test_verify_only_check_refuses_a_localhost_site_broker_off_stampede3(node: Path) -> None:
+    # The release RPM the visit leaves installed would send to localhost: refuse before the
+    # debug RPM is built (LS6 c318-006 2026-12-22 had no site conf).
+    res = _run(node, check=True, verify=True)
+    assert res.returncode == 1
+    assert "STOP: no site broker" in res.stdout, res.stdout
+    assert "CHECK OK" not in res.stdout
+    res = _run(node, "stampede3", check=True, verify=True)
+    assert res.returncode == 0, res.stdout
+    _site_broker(node)
+    assert _run(node, check=True, verify=True).returncode == 0
+
+
+def test_every_mode_records_the_cluster_for_the_post_run(node: Path) -> None:
+    _run(node, check=True)
+    assert (node / "home" / "hps_campaign" / "cluster").read_text() == "ls6\n"
+
+
 @pytest.mark.parametrize("left", ["0:10:00", ""])
 def test_verify_only_check_needs_no_allocation_of_its_own(node: Path, left: str) -> None:
-    # Nothing of this script runs after the verify; the joint gate covers the verify, the pack
-    # and the package removal.
+    # The joint gate covers the verify, the release build and install and the pack.
+    _site_broker(node)
     res = _run(node, check=True, verify=True, SQ=left)
     assert res.returncode == 0, res.stdout
     assert res.stdout.splitlines()[-1] == "CHECK OK"
@@ -412,8 +489,9 @@ def test_verify_only_min_hours_is_0() -> None:
 
 
 def test_verify_only_check_needs_no_broker_keys(node: Path) -> None:
-    # A rerun after a visit that removed /etc/hpcperfstats: the site file says localhost and
-    # the node has no conf; the verification-only visit publishes nothing of the runner's.
+    # The node has no conf (removed by hand before the visit); the release RPM carries the site
+    # conf, so the runner reads no broker keys.
+    _site_broker(node)
     (node / "etc" / "hpcperfstats.conf").unlink()
     res = _run(node, check=True, verify=True)
     assert res.returncode == 0, res.stdout

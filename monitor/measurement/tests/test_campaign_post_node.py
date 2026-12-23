@@ -2,9 +2,11 @@
 
 After a joint-campaign overhead run the script runs the counter rotation check and packs the
 visit (run directory, rotation txt, joint logs, this visit's correctness reports) into one
-archive the user copies, then removes our package and every conf (the end of every visit). These
-tests lock the harness guard, the daemon stop / start around the check, --daemon-rows on both
-arches when the check script offers it, the archive contents and the removal on every exit path.
+archive the user copies. It removes nothing (user decision 2026-12-22): off Stampede3 the full
+post-run puts the release RPM back on its packaged (site) conf with keep_release, on Stampede3
+it ends with the pointer to the manual hand-back. These tests lock the harness guard, the daemon
+stop / start around the check, --daemon-rows on both arches when the check script offers it, the
+archive contents and that no exit path removes our package or a conf.
 """
 
 import calendar
@@ -18,16 +20,23 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "campaign_post_node.sh"
-REMOVE_LIB = Path(__file__).resolve().parents[1] / "lib" / "remove_package.sh"
+HANDBACK = ("== Stampede3: hand the node back by hand "
+            "(measurement/RUNBOOK.md, Hand a Stampede3 node back)")
+# measurement/lib/visit_end.sh as the post-run uses it (the real one: test_visit_end.py).
+VISIT_END = ('HANDBACK_POINTER="' + HANDBACK + '"\n'
+             'keep_release() { echo "keep $1" >>"$CALLS"; [ -n "${KEEP_RC:-}" ] && '
+             '{ echo "== release FAIL: unit not active; x"; return "$KEEP_RC"; }; '
+             'echo "== release installed: hpcperfstatsd-3.1-5.v315.el9.x86_64 active"; }\n'
+             'drop_campaign_keys() { rm -f "$HOME/hps_campaign/broker.conf" '
+             '"$HOME/hps_campaign/measure.conf"; }\n')
+RELEASE = "== release installed: hpcperfstatsd-3.1-5.v315.el9.x86_64 active"
 HOST = "c460-220"
 
 STUBS = {
     "hostname": "echo " + HOST,
     "uname": 'echo "${UNAME_M:-x86_64}"',
     "pgrep": 'exit "${PGREP_RC:-1}"',
-    # rpm -q succeeds while $HOME/installed exists; rpm -e removes it unless RPM_E_RC is set.
-    "rpm": ('case "$1" in -q) [ -e "$HOME/installed" ];; -e) echo "rpm $*" >>"$CALLS"; '
-            '[ -n "${RPM_E_RC:-}" ] && exit "$RPM_E_RC"; rm -f "$HOME/installed";; '
+    "rpm": ('case "$1" in -q) [ -e "$HOME/installed" ];; -e) echo "rpm $*" >>"$CALLS";; '
             '*) echo hpcperfstatsd-3.1-9.el9.x86_64;; esac'),
     # With FAKE_JOURNAL ("<epoch> <line>" rows) it prints the rows inside --since / --until.
     "journalctl": ('echo "journalctl $*" >>"$CALLS.j"; if [ -n "${FAKE_JOURNAL:-}" ]; then '
@@ -56,7 +65,6 @@ JOURNAL_PY = ('echo "$*" >>"$CALLS.py"; '
               'all runs)}"; exit "${JC_RC:-0}"')
 BASE_TOOLS = ("awk", "bash", "cat", "chmod", "cut", "date", "dirname", "du", "find", "grep", "head",
               "install", "ls", "mkdir", "rm", "sort", "tail", "tar", "timeout", "zstd")
-REMOVED = "systemctl stop hpcperfstats\nrpm -e hpcperfstatsd\n"
 
 # The harness's window_start for the fixture run directory (v315_<host>_20261205T0400Z): five
 # minutes after the directory stamp, past the RPM install the harness does first.
@@ -79,7 +87,9 @@ def tree(tmp_path):
     (mon / "measurement" / "bin").mkdir(parents=True)
     shutil.copy(str(SCRIPT), str(mon / "measurement" / "bin" / SCRIPT.name))
     (mon / "measurement" / "lib").mkdir(parents=True)
-    shutil.copy(str(REMOVE_LIB), str(mon / "measurement" / "lib" / REMOVE_LIB.name))
+    (mon / "measurement" / "lib" / "visit_end.sh").write_text(VISIT_END)
+    (tmp_path / "hps_campaign").mkdir()
+    (tmp_path / "hps_campaign" / "cluster").write_text("ls6\n")
     (tmp_path / "etc_hps").mkdir()
     for name in ("hpcperfstats.conf", "hpcperfstats.conf.rpmsave"):
         (tmp_path / "etc_hps" / name).write_text("server x\n")
@@ -126,9 +136,7 @@ def tree(tmp_path):
 def run(tree, flags=(), **env):
     tmp, mon = tree
     full = {"PATH": "{}:{}".format(tmp / "stubs", tmp / "sysbin"), "HOME": str(tmp),
-            "CALLS": str(tmp / "calls"), "HPCS_TMP": str(tmp / "tmp"),
-            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig"),
-            "HPCS_DUMP_DIR": str(tmp / "var_lib_hps" / "dump")}
+            "CALLS": str(tmp / "calls"), "HPCS_TMP": str(tmp / "tmp")}
     full.update(env)
     res = subprocess.run(["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + list(flags),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -137,15 +145,13 @@ def run(tree, flags=(), **env):
     return res, calls.read_text() if calls.exists() else ""
 
 
-def removed(tree, res):
-    """The package and the confs are gone and the removal line follows the scp line."""
+def kept(tree, res):
+    """Nothing of ours was removed: the package and the confs are still there."""
     tmp, _ = tree
-    assert not (tmp / "installed").exists() and not (tmp / "etc_hps").exists()
+    assert (tmp / "installed").exists() and (tmp / "etc_hps" / "hpcperfstats.conf").exists()
+    assert "rpm -e" not in res.stdout
     lines = res.stdout.rstrip().splitlines()
-    at = [i for i, l in enumerate(lines) if l.startswith("== removed hpcperfstatsd and ")]
-    assert len(at) == 1, res.stdout
-    scp = [i for i, l in enumerate(lines) if l.startswith("As your own user: scp ")]
-    assert not scp or scp[-1] < at[0], res.stdout
+    assert not any(l.startswith("== removed") for l in lines), res.stdout
     return lines
 
 
@@ -192,7 +198,7 @@ def test_overhead_launch_and_build_logs_are_packed(tree):
     assert "test_runs/overhead/v315_c999-001.log" not in got
 
 
-def test_refuses_while_the_harness_runs_and_removes_nothing(tree):
+def test_refuses_while_the_harness_runs(tree):
     # The visit is not over: the harness still measures the release RPM.
     tmp, _ = tree
     res, calls = run(tree, PGREP_RC="0")
@@ -208,7 +214,7 @@ def test_x86_check_uses_daemon_rows_between_stop_and_start(tree):
     lines = calls.splitlines()
     assert lines == ["systemctl is-active hpcperfstats", "systemctl stop hpcperfstats",
                      "check --daemon-rows", "systemctl start hpcperfstats", "spool",
-                     "systemctl stop hpcperfstats", "rpm -e hpcperfstatsd"]
+                     "keep " + str(tree[1])]
     assert "== rotation check rc=0 --daemon-rows" in res.stdout
 
 
@@ -373,7 +379,7 @@ def test_check_without_daemon_rows_runs_plain(tree):
 
 def test_inactive_daemon_is_not_started(tree):
     res, calls = run(tree, UNIT_STATE="inactive")
-    assert calls.endswith(REMOVED) and calls.count("systemctl stop") == 1, calls
+    assert "systemctl stop" not in calls, calls
     assert "systemctl start" not in calls
 
 
@@ -393,8 +399,8 @@ def test_archive_holds_the_visit_and_only_this_visit(tree):
     assert not any("_old.json" in m or "c999-001" in m for m in names)
     out = tmp / "tmp" / ("v315_" + HOST + ".tar.zst")
     assert stat.S_IMODE(out.stat().st_mode) == 0o644
-    lines = removed(tree, res)
-    assert lines[-2] == "As your own user: scp {} devhost:/paper/v31fit/".format(out)
+    lines = kept(tree, res)
+    assert lines[-2:] == ["As your own user: scp {} devhost:/paper/v31fit/".format(out), RELEASE]
 
 
 def test_default_campaign_is_v315_and_copies_to_its_paper_data_dir(tree):
@@ -403,7 +409,7 @@ def test_default_campaign_is_v315_and_copies_to_its_paper_data_dir(tree):
     assert res.returncode == 0, res.stdout + res.stderr
     out = tmp / "tmp" / ("v315_" + HOST + ".tar.zst")
     assert out.exists()
-    assert removed(tree, res)[-2] == (
+    assert kept(tree, res)[-2] == (
         "As your own user: scp {} <DEV_HOST>:<WORKSPACE_ROOT>/paper_data/campaign_v315/"
         .format(out))
 
@@ -425,14 +431,14 @@ def test_node_local_verify_logs_are_packed(tree):
     assert "hps-cc-" + HOST + "/verify.log" in members(tree)
 
 
-def test_missing_run_directory_stops_and_still_removes_the_package(tree):
+def test_missing_run_directory_stops_and_touches_nothing(tree):
     tmp, mon = tree
     shutil.rmtree(str(mon / "measurement" / "results" / ("v315_" + HOST + "_20261205T0400Z")))
     res, calls = run(tree)
     assert "STOP: no run directory" in res.stdout
     assert res.returncode == 1
-    assert calls == REMOVED
-    removed(tree, res)
+    assert calls == ""
+    kept(tree, res)
 
 
 def test_script_is_executable_and_parses():
@@ -469,9 +475,12 @@ def _verify_run_dir(tree):
 def vtree(tree):
     """The tree after a verification-only visit: no overhead run directory, the spool step's
     files from the correctness phase, no rotation report, no harness launch log of this visit."""
-    _, mon = tree
+    tmp, mon = tree
     shutil.rmtree(str(mon / "measurement" / "results" / ("v315_" + HOST + "_20261205T0400Z")))
     _verify_files(tree)
+    # A release build log of an earlier visit, older than this visit's correctness start.
+    old = tmp / "w" / "test_runs" / "overhead" / (HOST + "_31_rpmbuild.log")
+    os.utime(str(old), (1_000_000_000, 1_000_000_000))
     return tree
 
 
@@ -480,8 +489,8 @@ def test_verify_only_judges_correctness_and_the_spool_step_and_packs_the_verify_
     res, calls = run(vtree, flags=("--verify-only",))
     assert res.returncode == 0, res.stdout + res.stderr
     # The spool step ran before the debug RPM erase; the post-run touches neither the unit nor
-    # the journal and runs no check; it only removes the package at the end.
-    assert calls == REMOVED, calls
+    # the journal, runs no check and removes nothing.
+    assert calls == "", calls
     assert not (tmp / "calls.py").exists()
     assert not (tmp / "calls.j").exists()
     verdict = ("PASS (correctness PASS rc=0 (pass 1 38 min, pass 2 41 min), "
@@ -499,16 +508,38 @@ def test_verify_only_judges_correctness_and_the_spool_step_and_packs_the_verify_
                  "hps-cc-" + HOST + "/spool_drain.rc",
                  "hps-cc-" + HOST + "/spool_drain.txt"):
         assert name in got, name
-    # The visit builds no release RPM: overhead launch and build logs of earlier visits stay out.
-    assert not any(m.startswith("test_runs/overhead/") for m in got), got
+    # This visit's release build logs (newer than the correctness start) go in; the overhead
+    # launch log and older build logs stay out.
+    assert "test_runs/overhead/" + HOST + "_31_bundle.log" in got, got
+    assert "test_runs/overhead/" + HOST + "_31_rpmbuild.log" not in got, got
+    assert "test_runs/overhead/v315_" + HOST + ".log" not in got, got
     assert not any("pmu_mode_journal" in m or "counter_rotation" in m for m in got)
     out = tmp / "tmp" / VERIFY_ARCHIVE
     assert stat.S_IMODE(out.stat().st_mode) == 0o644
-    lines = removed(vtree, res)
-    assert lines[-3] == (
+    lines = kept(vtree, res)
+    assert lines[-2] == (
         "As your own user: scp {} <DEV_HOST>:<WORKSPACE_ROOT>/paper_data/campaign_v315/"
         .format(out))
     assert lines[-1] == "== verify-only verdict: " + verdict
+
+
+def test_verify_only_verdict_carries_the_release_end_state(vtree):
+    end = "release installed: hpcperfstatsd-3.1-5.v315.el9.x86_64 active"
+    res, _ = run(vtree, flags=("--verify-only",), HPCS_VISIT_END=end)
+    assert res.returncode == 0, res.stdout + res.stderr
+    verdict = ("PASS (correctness PASS rc=0 (pass 1 38 min, pass 2 41 min), "
+               "spool drain PASS rc=0, " + end + ")")
+    assert res.stdout.rstrip().splitlines()[-1] == "== verify-only verdict: " + verdict
+    assert (_verify_run_dir(vtree) / "verdict").read_text() == verdict + "\n"
+
+
+def test_verify_only_failed_release_step_fails_the_verdict(vtree):
+    why = "release FAIL: rpmbuild failed; package hpcperfstatsd is not installed"
+    res, _ = run(vtree, flags=("--verify-only",), HPCS_VERIFY_FAIL=why)
+    assert res.returncode == 1
+    assert res.stdout.rstrip().splitlines()[-1] == (
+        "== verify-only verdict: FAIL (" + why + "; correctness PASS rc=0 (pass 1 38 min, "
+        "pass 2 41 min), spool drain PASS rc=0)")
 
 
 @pytest.mark.parametrize("files, steps", [
@@ -521,8 +552,8 @@ def test_verify_only_failed_step_exits_1_after_packing(vtree, files, steps):
     _verify_files(vtree, **files)
     res, _ = run(vtree, flags=("--verify-only",))
     assert res.returncode == 1, res.stdout + res.stderr
-    lines = removed(vtree, res)
-    assert lines[-3].startswith("As your own user: scp ")
+    lines = kept(vtree, res)
+    assert lines[-2].startswith("As your own user: scp ")
     assert lines[-1] == "== verify-only verdict: FAIL (%s)" % steps
     run_dir = _verify_run_dir(vtree)
     assert (run_dir / "verdict").read_text() == "FAIL (%s)\n" % steps
@@ -538,14 +569,14 @@ def test_verify_only_failed_step_exits_1_after_packing(vtree, files, steps):
     ({}, "erase deadline passed",
      "FAIL (erase deadline passed; correctness PASS rc=0 "
      "(pass 1 38 min, pass 2 41 min), spool drain PASS rc=0)")])
-def test_verify_only_failed_verify_packs_the_reports_then_removes_the_debug_rpm(vtree, files,
-                                                                               why, verdict):
+def test_verify_only_failed_verify_packs_the_reports_and_keeps_the_debug_rpm(vtree, files,
+                                                                            why, verdict):
     _verify_files(vtree, **files)
     res, calls = run(vtree, flags=("--verify-only",), HPCS_VERIFY_FAIL=why)
     assert res.returncode == 1, res.stdout + res.stderr
-    assert calls == REMOVED, calls
-    lines = removed(vtree, res)
-    assert lines[-3].startswith("As your own user: scp ")
+    assert calls == "", calls
+    lines = kept(vtree, res)
+    assert lines[-2].startswith("As your own user: scp ")
     assert lines[-1] == "== verify-only verdict: " + verdict
     assert (_verify_run_dir(vtree) / "verdict").read_text() == verdict + "\n"
     got = members(vtree, VERIFY_ARCHIVE)
@@ -585,10 +616,10 @@ def test_verify_only_makes_its_own_run_directory_and_ignores_an_older_one(vtree)
     assert "run=" + new[0].name in res.stdout
 
 
-def test_full_post_run_exit_is_the_archive_not_the_step_verdicts(tree):
+def test_full_post_run_exit_is_the_release_step_not_the_step_verdicts(tree):
     res, _ = run(tree, JC_RC="1", SPOOL_RC="1")
     assert res.returncode == 0, res.stdout + res.stderr
-    assert removed(tree, res)[-1].startswith("== removed hpcperfstatsd and ")
+    assert kept(tree, res)[-1] == RELEASE
     assert "verdict" not in res.stdout
 
 
@@ -601,41 +632,100 @@ def test_full_post_run_does_not_pick_a_verify_run_directory(tree):
     assert "run=v315_" + HOST + "_20261205T0400Z" in res.stdout
 
 
-def test_full_post_run_removes_the_package_after_the_pack(tree):
-    # The checks need the release daemon; the node is handed back without it after the pack.
+def test_full_post_run_off_stampede3_keeps_the_release_rpm_on_its_site_conf(tree):
+    # The harness leaves its campaign conf installed; keep_release puts the RPM's packaged conf
+    # (site overlay) back and leaves the unit enabled and running, after the pack.
     res, calls = run(tree)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert calls.endswith(REMOVED), calls
-    lines = removed(tree, res)
-    out = res.stdout
-    assert out.index("== archive ") < out.index("== removed ")
-    assert lines[-1] == "== removed hpcperfstatsd and {} (rpm -q: not installed)".format(
-        tree[0] / "etc_hps")
-    # The archive still holds the run; removal never touches the visit's files.
+    assert calls.endswith("keep {}\n".format(tree[1])), calls
+    lines = kept(tree, res)
+    assert res.stdout.index("== archive ") < res.stdout.index(RELEASE)
+    assert lines[-1] == RELEASE
     assert any(m.endswith("profile.json") for m in members(tree))
 
 
-def test_full_post_run_killed_mid_step_still_removes_the_package(tree):
-    # Any exit after the harness check ends the visit: the EXIT trap removes the package.
-    res, calls = run(tree, KILL_POST="1")
-    assert res.returncode == 143, res.stdout + res.stderr
-    assert calls.endswith(REMOVED), calls
-    removed(tree, res)
-
-
-def test_failed_removal_fails_the_full_post_run(tree):
+def test_full_post_run_on_stampede3_installs_nothing_and_points_at_the_hand_back(tree):
     tmp, _ = tree
-    res, _ = run(tree, RPM_E_RC="1")
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert res.stdout.rstrip().splitlines()[-1].startswith(
-        "STOP: hpcperfstatsd still installed; as root: rpm -e hpcperfstatsd; rm -rf ")
-    assert (tmp / "installed").exists()
+    (tmp / "hps_campaign" / "cluster").write_text("stampede3\n")
+    res, calls = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "keep " not in calls
+    lines = kept(tree, res)
+    assert lines[-2].startswith("As your own user: scp ")
+    assert lines[-1] == HANDBACK
 
 
-def test_failed_removal_fails_the_verify_only_verdict(vtree):
-    res, _ = run(vtree, flags=("--verify-only",), RPM_E_RC="1")
+def test_full_post_run_without_the_cluster_record_stops_after_the_pack(tree):
+    tmp, _ = tree
+    (tmp / "hps_campaign" / "cluster").unlink()
+    res, calls = run(tree)
+    assert res.returncode == 1
+    assert "keep " not in calls
+    lines = kept(tree, res)
+    assert lines[-1] == ("STOP: no cluster in {} (campaign_node_run.sh writes it); the release "
+                         "RPM stays as the harness left it".format(tmp / "hps_campaign" / "cluster"))
+    assert lines[-2] == HANDBACK
+    assert any(m.endswith("profile.json") for m in members(tree))
+
+
+def test_full_post_run_killed_mid_step_removes_nothing(tree):
+    res, calls = run(tree, KILL_POST="1")
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert "keep " not in calls and "rpm -e" not in calls
+    kept(tree, res)
+
+
+def test_failed_release_step_fails_the_full_post_run(tree):
+    res, _ = run(tree, KEEP_RC="1")
     assert res.returncode == 1, res.stdout + res.stderr
-    lines = res.stdout.rstrip().splitlines()
-    assert lines[-2].startswith("STOP: hpcperfstatsd still installed")
-    assert lines[-1] == ("== verify-only verdict: FAIL (package not removed; PASS (correctness "
-                         "PASS rc=0 (pass 1 38 min, pass 2 41 min), spool drain PASS rc=0))")
+    assert res.stdout.rstrip().splitlines()[-1].startswith("== release FAIL: ")
+    kept(tree, res)
+
+
+def test_script_removes_nothing():
+    text = SCRIPT.read_text()
+    for word in ("remove_package", "remove_monitor_package", "rpm -e", "rm -rf"):
+        assert word not in text
+
+
+def _keys(tree):
+    """The broker key copies under ~/hps_campaign (the fixture already has measure.conf)."""
+    camp = tree[0] / "hps_campaign"
+    (camp / "broker.conf").write_text("password secret\n")
+    return [camp / "broker.conf", camp / "measure.conf"]
+
+
+@pytest.mark.parametrize("cluster", ["stampede3", "ls6"])
+def test_full_post_run_drops_the_broker_key_copies_after_the_journal_check(tree, cluster):
+    # User decision 2026-12-22 ("Delete them everywhere"): the journal check still reads
+    # measure.conf; the visit end then drops both copies, and only those.
+    tmp, _ = tree
+    (tmp / "hps_campaign" / "cluster").write_text(cluster + "\n")
+    keys = _keys(tree)
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "--conf " + str(keys[1]) in (tmp / "calls.py").read_text()
+    assert not any(k.exists() for k in keys)
+    assert (tmp / "hps_campaign" / "cluster").exists()
+    kept(tree, res)
+
+
+def test_verify_only_post_run_drops_the_broker_key_copies(vtree):
+    keys = _keys(vtree)
+    res, _ = run(vtree, flags=("--verify-only",))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not any(k.exists() for k in keys)
+
+
+@pytest.mark.parametrize("env", [{"KILL_POST": "1"}, {"KEEP_RC": "1"}])
+def test_post_run_stopped_or_failed_still_drops_the_broker_key_copies(tree, env):
+    keys = _keys(tree)
+    run(tree, **env)
+    assert not any(k.exists() for k in keys)
+
+
+def test_post_run_refused_while_the_harness_runs_keeps_the_broker_key_copies(tree):
+    keys = _keys(tree)
+    res, _ = run(tree, PGREP_RC="0")
+    assert res.returncode == 1
+    assert all(k.exists() for k in keys)

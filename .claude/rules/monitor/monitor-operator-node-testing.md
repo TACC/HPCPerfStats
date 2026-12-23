@@ -4,14 +4,14 @@ paths:
   - "monitor/measurement/bin/run_overhead_profile.sh"
   - "monitor/measurement/lib/**"
   - "monitor/measurement/tests/test_campaign_*.py"
-  - "monitor/measurement/tests/test_remove_package.py"
+  - "monitor/measurement/tests/test_visit_end.py"
   - "monitor/measurement/RUNBOOK.md"
   - "monitor/scripts/campaign_pin_gate.sh"
   - "monitor/scripts/campaign_verify_node.sh"
   - "monitor/scripts/rpm_debug_shm_verify.sh"
   - "monitor/docs/how-to/run-correctness-campaign.md"
 ---
-# Monitor operator node testing: hand the node back without our package
+# Monitor operator node testing: no script removes our package; Stampede3 nodes are handed back by hand
 
 Applies to the operator harness that installs `hpcperfstatsd` on a compute node to verify or measure it: the campaign visits (`measurement/bin/campaign_joint_node.sh`, `campaign_node_run.sh`, `campaign_post_node.sh`), the steps they wrap (`scripts/campaign_verify_node.sh`, `scripts/rpm_debug_shm_verify.sh`, `measurement/bin/run_overhead_profile.sh`), the shared helpers in `measurement/lib/`, the dev-host pin gate (`scripts/campaign_pin_gate.sh`), how a pin and a wave reach the operators, and the docs that tell an operator how to run them.
 
@@ -19,28 +19,28 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 
 ## Law
 
-Every operator verification or measurement run on a compute node ends by removing our RPM and every file under `/etc/hpcperfstats/`, on every exit path: pass, fail, STOP and Ctrl-C (user decision 2026-12-21, approval step waived because the user asked for this rule).
+User decision 2026-12-22 (approval step waived because the user asked for this rule change), verbatim: "change the remove rpm at the end to only be for stampede3, and do it manually in the runbook, don't have it in any scripts. The rest of the clusters should keep hpcperfstats, whatever version is installed".
 
-- Removal means: stop the unit, `rpm -e hpcperfstatsd`, then delete `/etc/hpcperfstats/` (the conf, `*.rpmsave`, `*.rpmnew`), `/etc/sysconfig/hpcperfstatsd` with its `.rpmsave` / `.rpmnew`, the conf copies a visit keeps under `~/hps_campaign/` (broker keys, harness conf), and the daemon's spool `/var/lib/hpcperfstats/dump` with `/var/lib/hpcperfstats` when that is left empty (user decision 2026-12-22: unsent debug-run samples are dropped, so the next fleet daemon never sends them to production). The unit passes no `-t` and its sandbox writes only below `/var/lib/hpcperfstats`, so that default is the only spool. A symlinked spool loses the link, never its target.
-- A failed run removes too; a rerun rebuilds the debug RPM (about 10 min). No visit keeps a debug RPM for a rerun.
-- The node is left without our package, conf or unit by design. No step records the node's pre-visit conf or unit state to put back, and no step installs a release RPM only to leave it on the node.
-- A STOP before our first install (allocation, lock, `--check`, pin checkout) removes nothing: the node keeps what it had.
-- A post-run that refuses because the overhead harness still runs removes nothing: the visit is not over.
+- No script removes our package, a conf (`/etc/hpcperfstats/`, `/etc/sysconfig/hpcperfstatsd*`) or the daemon's spool (`/var/lib/hpcperfstats/dump`), on any path: pass, fail, STOP, Ctrl-C. No visit records a pre-visit state to restore.
+- The one exception (answer "Delete them everywhere"): the broker key copies `~/hps_campaign/broker.conf` and `~/hps_campaign/measure.conf` leave every node at the end of every visit, on every cluster (`drop_campaign_keys`): the joint visit from the verify on, on every exit that does not hand over to a launched overhead run (EXIT trap), and the post-run on every exit after its harness check, after the journal check read `measure.conf`. The Stampede3 RUNBOOK block keeps its `rm -f` line as a backstop.
+- The verify's debug RPM erase stays: `campaign_verify_node.sh` erases the debug RPM after passing steps (that replaces the debug build, it does not hand the node back) and keeps it after a failure (`== KEEP debug RPM: ...`).
+- Stampede3: the visit installs nothing after the verify (a failed verify keeps the debug RPM for the hand-back), and every path after the verify that does not hand over to the overhead run ends with `HANDBACK_POINTER` (`measurement/lib/visit_end.sh`): `== Stampede3: hand the node back by hand (measurement/RUNBOOK.md, Hand a Stampede3 node back)`. The operator runs that RUNBOOK section by hand (stop the unit, `rpm -e`, every conf, the spool, `rmdir /var/lib/hpcperfstats` when empty, `rpm -q` check); `docs/how-to/run-correctness-campaign.md` carries the same block.
+- LS6, Vista and Horizon keep hpcperfstats (follow-up answer the same day: "Release 5.v315 + site conf"): after the verify, pass or fail (answer "Install release anyway": the release RPM replaces a debug RPM a failed verify kept, and the verdict stays FAIL with the correctness reason plus the release result), the verify-only visit builds the release RPM (`campaign_node_run.sh --verify-only`: the full visit's bundle, `make check`, prepare and `rpmbuild` lines, Release `5.v315`, the checkout's site overlay with the prepare's fleet broker guard in force) and `keep_release` installs it with its packaged conf (`PACKAGED_CONF=1`), enables and restarts the unit and waits (`HPCS_RELEASE_WAIT`, default 120 s) for an active unit with its `Config:` line. The full visit's post-run does the same with the RPM the harness ran (the harness leaves its campaign conf installed). The verdict carries `release installed: <NVRA> active`, or `FAIL (release FAIL: <WHY>; <rpm -q>; ...)`, which says whether the node still has a package; a failure removes nothing.
+- Off Stampede3, `campaign_node_run.sh --check --verify-only` refuses a checkout whose effective broker is empty or local (`scripts/site_conf.sh fleet-guard`), since the kept release would send nowhere.
+- Next visit (answer "In the operator block"): `--check` refuses an installed package that sorts at or above the one it builds, so each node's operator block starts with `rpm -e hpcperfstatsd` and `rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*` as the manual pre-visit step. No script does it.
+- Spool (answer "Manual on Stampede3 only"): only the Stampede3 hand-back deletes the spool; the other clusters keep theirs.
 
 ## Why
 
-A campaign Release (`5.v315` and the like) sorts above the fleet's Release. Left installed, it blocks the sys admins' package workflow: their next fleet RPM is an older version to rpm, and a leftover `.rpmsave` or edited conf is not theirs. The node must look as if our package had never been installed.
+A campaign Release (`5.v315` and the like) sorts above the fleet's Release. Left on a Stampede3 node it blocks the sys admins' package workflow (their next fleet RPM is older to rpm, and a leftover `.rpmsave` or edited conf is not theirs), and a leftover spool would let their next daemon send the visit's debug-run samples to production. On LS6, Vista and Horizon the user wants the node to report to its site on the verified build.
 
 ## How
 
-- One helper: `remove_monitor_package` in `measurement/lib/remove_package.sh` (`HPCS_ETC_DIR` / `HPCS_SYSCONFIG` / `HPCS_DUMP_DIR` override the paths for tests). Call it; never paste a second `rpm -e` / `rm` list into a script.
-- It prints one last-step line, `== removed hpcperfstatsd and /etc/hpcperfstats (rpm -q: not installed)`, or a STOP line with the recovery command and status 1. A second call in the same shell returns the first result.
-- Where the visit ends:
-  - `campaign_post_node.sh` (both modes): after the pack and the `scp` line, and from its EXIT trap on every exit after the harness check. The verify-only verdict stays the last line and turns `FAIL (package not removed; ...)` when the removal failed; the full post-run exits with the removal's status.
-  - `campaign_joint_node.sh`: from the verify on, an EXIT trap removes on INT / TERM; a full visit whose verify kept the debug RPM, or whose overhead run was not launched, removes before its last STOP line; the verify-only visit always ends in `campaign_post_node.sh --verify-only`, then prints `== verify-only visit: <VERDICT>`. The trap is cleared only where another step owns the removal (the post-run, a launched overhead run).
-  - `campaign_verify_node.sh` run by itself (user decision 2026-12-21): from the debug verify on, its last step (pass or fail, an erase deadline included) and its EXIT trap (TERM, Ctrl-C, a kill during the second mode pass after the conf restore) remove; a STOP before the verify (checkout gate, pin, prepare) removes nothing. The joint visit runs it with `HPCS_VISIT_REMOVES=1`: it then erases only the debug RPM on a pass and keeps it on a fail, because the visit removes after its pack and the full visit's overhead run still needs the broker keys.
-- The other steps a visit wraps (`rpm_debug_shm_verify.sh`, `run_overhead_profile.sh`) leave the removal to the visit. An operator who runs one by itself ends with the recovery line below.
-- Tests: `measurement/tests/test_remove_package.py` (the helper) and the campaign script tests (`test_campaign_joint_node.py`, `test_campaign_post_node.py`, `test_campaign_node_run.py`, `tests/test_campaign_verify_node.py`) lock the removal on every path and that a STOP before the install removes nothing.
+- One place for the end of a visit: `measurement/lib/visit_end.sh` (`HANDBACK_POINTER`, `keep_release`, `release_fail`, `drop_campaign_keys`). Never paste an `rpm -e`, an `rm -rf` of a conf or a spool path into a script.
+- The `--verify-only` release step accepts an installed package of exactly the Version-Release it builds (the debug RPM a failed verify kept; `rpm -Uvh --replacepkgs` replaces it); `--check` still refuses it.
+- `campaign_node_run.sh` writes the cluster to `~/hps_campaign/cluster` in every mode; `campaign_post_node.sh` reads it (Stampede3 pointer, `keep_release` elsewhere, a STOP line without it).
+- The verify-only allocation gate is 3.75 h on Stampede3 and 4.5 h elsewhere: the erase deadline keeps 15 min (Stampede3: the pack) or 60 min (release build budgeted at 30 min from the 7-14 min v31fit builds, install with the Config wait, pack) free.
+- Tests: `measurement/tests/test_visit_end.py` (the helper) and the campaign script tests (`test_campaign_joint_node.py`, `test_campaign_post_node.py`, `test_campaign_node_run.py`, `tests/test_campaign_verify_node.py`) lock that no path removes anything, the Stampede3 pointer, the release step and its failure verdicts.
 
 ## Before a pin goes to an operator: the pin gate
 
@@ -61,20 +61,11 @@ User decision 2026-12-21, approval step waived because the user asked for this r
 
 ## Killed runs
 
-A SIGKILL (or a lost node) runs no trap. Recover on the node as root (`rpm -e` stops the unit through `%preun`):
-
-```bash
-rpm -e hpcperfstatsd
-rm -rf /etc/hpcperfstats /etc/sysconfig/hpcperfstatsd*
-rm -rf /var/lib/hpcperfstats/dump
-rmdir /var/lib/hpcperfstats
-```
-
-The operator docs (`docs/how-to/run-correctness-campaign.md`) carry the same line.
+A SIGKILL (or a lost node) runs no trap, and no step removes anything anyway. On Stampede3 run the RUNBOOK hand-back by hand; on the other clusters the next visit's operator block removes the leftover package first.
 
 ## Overlap
 
-- `monitor-overhead-measurement.md` - law 19 keeps the cluster manager from replacing the measured package during a run (build above its Release, abort on a binary change); this rule removes the package when the run is over. Law 9's harness restore covers the state inside a run.
+- `monitor-overhead-measurement.md` - law 19 keeps the cluster manager from replacing the measured package during a run (build above its Release, abort on a binary change); this rule says what stays on the node when the run is over. Law 9's harness restore covers the state inside a run.
 - `monitor-version-and-packaging.md` - `HPCS_RELEASE` / `hpc_release` one-off Releases; never a spec edit.
 - `monitor-systemd-service-contract.md` - the unit the RPM installs and `%preun` stops.
-- `../shared/operator-shell-blocks.md` - paste-safe recovery lines.
+- `../shared/operator-shell-blocks.md` - paste-safe hand-back and pre-visit lines.

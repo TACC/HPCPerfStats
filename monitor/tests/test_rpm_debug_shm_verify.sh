@@ -202,7 +202,7 @@ run_fn install_main_daemon_rpm "${fake}/top" >/dev/null
 grep -q -- '--replacepkgs --replacefiles' "${fake}/rpm.args" \
   || { echo "install must pass --replacefiles: $(cat "${fake}/rpm.args")" >&2; exit 1; }
 
-# PACKAGED_CONF=1 (campaign visits, which restore the node's conf at the end): the debug RPM's
+# PACKAGED_CONF=1 (campaign visits): the debug RPM's
 # own conf goes over the installed one before rpm -Uvh, so %post starts the daemon on the debug
 # cadence and packaged cpu_counter_mode. %config(noreplace) kept a leftover campaign conf (the
 # archived name of reduced, sample_freq_slow 600) and wrote .rpmnew (c317-016 / c318-005).

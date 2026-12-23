@@ -1333,8 +1333,8 @@ def test_opa_umad_backend_files_load_the_opa_rules(
     ("monitor/measurement/bin/campaign_joint_node.sh", True),
     ("monitor/measurement/bin/campaign_post_node.sh", True),
     ("monitor/measurement/bin/run_overhead_profile.sh", True),
-    ("monitor/measurement/lib/remove_package.sh", True),
-    ("monitor/measurement/tests/test_remove_package.py", True),
+    ("monitor/measurement/lib/visit_end.sh", True),
+    ("monitor/measurement/tests/test_visit_end.py", True),
     ("monitor/measurement/tests/test_campaign_joint_node.py", True),
     ("monitor/measurement/RUNBOOK.md", True),
     ("monitor/scripts/campaign_pin_gate.sh", True),
@@ -1349,9 +1349,10 @@ def test_opa_umad_backend_files_load_the_opa_rules(
 def test_campaign_harness_files_load_the_operator_node_testing_rule(
   rel: str, governed: bool
 ) -> None:
-  # Every operator harness that installs hpcperfstatsd on a node must hand
-  # the node back without the package (rpm -e and conf removal), so the rule
-  # loads on the visit scripts, their helpers, tests and runbook docs only.
+  # No operator harness that installs hpcperfstatsd on a node may remove the
+  # package, a conf or the spool (Stampede3 is handed back by hand), so the
+  # rule loads on the visit scripts, their helpers, tests and runbook docs
+  # only.
   names = {r.rel_path for r in hook_rules.rules_for_path(CHECKOUT, rel)}
   rule = ".claude/rules/monitor/monitor-operator-node-testing.md"
   assert (rule in names) is governed

@@ -2,9 +2,9 @@
 
 One joint-campaign visit runs the correctness campaign (DEBUG RPM) and only then the overhead run
 (release RPM). These tests lock its gates: allocation for both phases, the one-copy lock, the
-debug RPM erased before the release run, the cluster -> verify profile mapping, and the package
-and its confs removed on every path after the debug RPM install that does not hand over to a
-running overhead run.
+debug RPM erased before the release run, the cluster -> verify profile mapping, the verify-only
+visit's release step off Stampede3, and that no path removes our package or a conf (user decision
+2026-12-22: Stampede3 nodes are handed back by hand, the visit's last line points there).
 """
 
 import os
@@ -18,6 +18,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "campaign_joint_node.sh"
+HANDBACK = ("== Stampede3: hand the node back by hand "
+            "(measurement/RUNBOOK.md, Hand a Stampede3 node back)")
+RELEASE = "== release installed: hpcperfstatsd-3.1-5.v315.el9.x86_64 active"
 
 STUBS = {
     "hostname": "echo c492-081",
@@ -27,7 +30,8 @@ STUBS = {
                  'show) echo "JobId=$3 EndTime=${END_TIME:-}";; esac'),
     # rpm -q succeeds while $HOME/installed exists (the verify stub leaves it for a kept debug
     # RPM); rpm -e removes it.
-    "rpm": ('echo "rpm $*" >>"$CALLS"; case "$1" in -q) [ -e "$HOME/installed" ];; '
+    "rpm": ('echo "rpm $*" >>"$CALLS"; case "$1" in -q) [ -e "$HOME/installed" ] || '
+            '{ echo "package hpcperfstatsd is not installed"; exit 1; };; '
             '-e) rm -f "$HOME/installed";; esac'),
     "setsid": 'echo "setsid $*" >>"$CALLS"',
     "systemctl": 'echo "systemctl $*" >>"$CALLS"',
@@ -41,8 +45,7 @@ STUBS = {
             'sed -i \'2i echo "pinned $*" >>"$CALLS"\' "$JOINT_SCRIPT";; esac'),
 }
 VERIFY = ('echo "verify $1 mode=${CPU_COUNTER_MODE:-} by=${HPCS_ERASE_DEADLINE:-} '
-          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} pkg=${PACKAGED_CONF:-} '
-          'vr=${HPCS_VISIT_REMOVES:-}" '
+          'next=${HPCS_NEXT_STEP:-} vo=${HPCS_VERIFY_ONLY:-} pkg=${PACKAGED_CONF:-}" '
           '>>"$CALLS"; mkdir -p "$HPCS_ETC_DIR"; echo "server x" >"$HPCS_ETC_DIR/hpcperfstats.conf"; '
           '[ -z "${DEADLINE:-}" ] || echo "STOP: allocation too short for the pack"; '
           'echo "== checkout ok"; echo "json=/x/correctness_c492-081_a.json"; '
@@ -58,13 +61,14 @@ NODE_RUN = ('a=; v=; for x; do case "$x" in --check) a=1;; --verify-only) v=" ve
             '[ -n "${CHECK_NOOK:-}" ] && exit 0; echo "CHECK OK"; exit 0; fi; '
             'echo "node_run $c$v campaign=${HPCS_CAMPAIGN:-} left=${HPCS_ALLOC_LEFT:-} '
             'rel=${HPCS_RELEASE:-}" >>"$CALLS"; '
+            '[ -z "$v" ] || echo "STOP: from the node runner"; '
+            '[ -z "$v" ] || echo "${RELEASE_LAST-' + RELEASE + '}"; '
             '[ -z "${NODE_LAST:-}" ] || echo "$NODE_LAST"; exit "${NODE_RC:-0}"')
 BASE_TOOLS = ("bash", "awk", "cat", "cut", "date", "dirname", "env", "flock", "grep", "head",
               "install", "mkdir", "rm", "sed", "sleep", "sort", "stat", "tail", "tee", "timeout",
               "touch")
-# Like the real post step, the stub removes the package and the confs after the pack.
-POST = ('echo "post $* fail=${HPCS_VERIFY_FAIL:-}" >>"$CALLS"; echo "As your own user: scp x y/"; '
-        '. "$(dirname "$0")/../lib/remove_package.sh"; remove_monitor_package; '
+POST = ('echo "post $* fail=${HPCS_VERIFY_FAIL:-} end=${HPCS_VISIT_END:-}" >>"$CALLS"; '
+        'echo "As your own user: scp x y/"; '
         'if [ -n "${HPCS_VERIFY_FAIL:-}" ]; then '
         'echo "== verify-only verdict: FAIL (${HPCS_VERIFY_FAIL}; ...)"; exit 1; fi; '
         '[ -z "${POST_VERDICT:-}" ] || echo "== verify-only verdict: $POST_VERDICT"; '
@@ -83,8 +87,8 @@ def tree(tmp_path):
     (mon / "measurement" / "bin").mkdir(parents=True)
     shutil.copy(str(SCRIPT), str(mon / "measurement" / "bin" / SCRIPT.name))
     (mon / "measurement" / "lib").mkdir()
-    shutil.copy(str(SCRIPT.parents[1] / "lib" / "remove_package.sh"),
-                str(mon / "measurement" / "lib" / "remove_package.sh"))
+    shutil.copy(str(SCRIPT.parents[1] / "lib" / "visit_end.sh"),
+                str(mon / "measurement" / "lib" / "visit_end.sh"))
     _exe(mon / "scripts" / "campaign_verify_node.sh", VERIFY)
     _exe(mon / "measurement" / "bin" / "campaign_node_run.sh", NODE_RUN)
     _exe(mon / "measurement" / "bin" / "campaign_post_node.sh", POST)
@@ -106,8 +110,8 @@ def run(tree, cluster="stampede3", flags=(), **env):
             "HPCS_JOINT_CHILD": "1", "HPCS_CPUFREQ": str(tmp / "scaling_governor"),
             "HPCS_PLATFORM_DEVICES": str(tmp / "platform"), "HEAD_FILE": str(tmp / "head"),
             "JOINT_SCRIPT": str(mon / "measurement" / "bin" / SCRIPT.name),
-            "HPCS_ETC_DIR": str(tmp / "etc_hps"), "HPCS_SYSCONFIG": str(tmp / "sysconfig"),
-            "HPCS_DUMP_DIR": str(tmp / "var_lib_hps" / "dump")}
+            # The verify stub writes the conf here; no step of the visit may remove it.
+            "HPCS_ETC_DIR": str(tmp / "etc_hps")}
     full.update(env)
     args = (["bash", str(mon / "measurement" / "bin" / SCRIPT.name)] + list(flags)
             + ([cluster] if cluster else []))
@@ -163,62 +167,64 @@ def test_given_allocation_is_passed_on_reduced_by_the_elapsed_time(tree):
     assert 79200 - 5 <= left <= 79200, calls
 
 
-def _removed(tree, res, calls):
-    """The package and every conf left the node, and the removal line came before the last
-    line."""
+def _kept(tree, calls):
+    """Nothing of ours was removed: no rpm -e or unit stop, and the conf is still there."""
     tmp, _ = tree
-    assert not (tmp / "installed").exists(), calls
-    assert not (tmp / "etc_hps").exists()
-    lines = res.stdout.rstrip().splitlines()
-    assert any(l.startswith("== removed hpcperfstatsd and ") for l in lines[:-1]), res.stdout
+    assert "rpm -e" not in calls and "systemctl stop" not in calls, calls
+    assert (tmp / "etc_hps" / "hpcperfstats.conf").exists()
 
 
-def test_kept_debug_rpm_stops_before_the_overhead_run_and_removes_the_package(tree):
+def test_kept_debug_rpm_stops_before_the_overhead_run_and_points_at_the_hand_back(tree):
+    tmp, _ = tree
     res, calls = run(tree, ERASE="")
     assert "node_run" not in calls
     assert res.returncode == 1
-    _removed(tree, res, calls)
+    _kept(tree, calls)
+    assert (tmp / "installed").exists()
+    assert res.stdout.rstrip().splitlines()[-2:] == [
+        "STOP: the debug RPM was not erased; overhead run not started", HANDBACK]
+
+
+def test_kept_debug_rpm_off_stampede3_ends_with_the_stop_line(tree):
+    res, calls = run(tree, cluster="ls6", ERASE="")
+    _kept(tree, calls)
     assert res.stdout.rstrip().splitlines()[-1] == (
         "STOP: the debug RPM was not erased; overhead run not started")
+    assert "hand the node back" not in res.stdout
 
 
 def test_a_still_installed_package_stops_before_the_overhead_run(tree):
     res, calls = run(tree, INSTALLED="1")
     assert "STOP: the debug RPM was not erased" in res.stdout
     assert "node_run" not in calls
-    _removed(tree, res, calls)
+    _kept(tree, calls)
 
 
-@pytest.mark.parametrize("flags", [(), ("--verify-only",)])
-def test_failed_visit_leaves_no_package_so_a_rerun_starts_clean(tree, flags):
-    # A rerun rebuilds the debug RPM; nothing of the failed visit stays on the node, so the
-    # rerun's --check finds no installed package to sort against.
-    tmp, _ = tree
-    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00", ERASE="")
-    assert res.returncode == 1
-    assert not (tmp / "installed").exists(), calls
-    assert not list((tmp / "hps_campaign").glob("pre_visit*"))
-
-
-def test_overhead_run_that_was_not_launched_removes_the_package(tree):
-    # The debug RPM is gone; the node runner stopped before its harness installed the release
-    # RPM, so the visit ends here and takes the confs the verify left.
+def test_overhead_run_that_was_not_launched_removes_nothing(tree):
     res, calls = run(tree, NODE_RC="1")
     assert res.returncode == 1
-    _removed(tree, res, calls)
-    assert res.stdout.rstrip().splitlines()[-1] == (
-        "STOP: the overhead run was not launched (campaign_node_run.sh rc=1)")
+    _kept(tree, calls)
+    assert res.stdout.rstrip().splitlines()[-2:] == [
+        "STOP: the overhead run was not launched (campaign_node_run.sh rc=1)", HANDBACK]
 
 
 @pytest.mark.parametrize("flags", [(), ("--verify-only",)])
-def test_visit_stopped_during_the_verify_removes_the_package(tree, flags):
-    # TERM (or Ctrl-C) after the debug RPM install ends the visit: the EXIT trap removes it.
+def test_visit_stopped_during_the_verify_removes_nothing(tree, flags):
+    # TERM (or Ctrl-C) during the verify ends the visit; the debug RPM and its conf stay for
+    # the operator (the next visit block removes them by hand first).
     tmp, _ = tree
     res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00", KILL_JOINT="1", INSTALLED="1")
-    assert res.returncode == 143, res.stdout + res.stderr
+    assert res.returncode != 0, res.stdout + res.stderr
     assert "post " not in calls and "node_run" not in calls
-    assert not (tmp / "installed").exists() and not (tmp / "etc_hps").exists()
-    assert res.stdout.rstrip().splitlines()[-1].startswith("== removed hpcperfstatsd and ")
+    _kept(tree, calls)
+    assert (tmp / "installed").exists()
+
+
+def test_script_removes_nothing():
+    text = SCRIPT.read_text()
+    for word in ("remove_package", "remove_monitor_package", "HPCS_VISIT_REMOVES", "rpm -e",
+                 "rm -rf"):
+        assert word not in text
 
 
 def test_launched_overhead_run_keeps_the_package_for_the_post_run(tree):
@@ -313,15 +319,30 @@ def test_erase_hours_match_the_node_runner_min_hours():
                                           ("x86_64", "3:45:00", True),
                                           ("aarch64", "3:44:00", False),
                                           ("aarch64", "3:45:00", True)])
-def test_verify_only_allocation_is_3_75_hours_on_both_arches(tree, arch, left, ok):
+def test_stampede3_verify_only_allocation_is_3_75_hours_on_both_arches(tree, arch, left, ok):
     # 3.5 h of correctness (both modes, every node check, the GPU step) and the spool step, plus
-    # 15 min for the pack and the package removal; no release build or install.
+    # 15 min for the pack; no release build or install.
     res, calls = run(tree, flags=("--verify-only",), UNAME_M=arch, SQUEUE_LEFT=left)
     assert ("verify " in calls) is ok, res.stdout
     assert ("check " in calls) is ok, res.stdout
     if not ok:
-        assert ("STOP: need >= 3.75 h left for correctness, the spool step, the pack and the "
-                "package removal") in res.stdout
+        assert ("STOP: need >= 3.75 h left for correctness, the spool step and the pack"
+                in res.stdout)
+        assert res.returncode == 1
+
+
+@pytest.mark.parametrize("cluster,arch", [("ls6", "x86_64"), ("vista", "aarch64"),
+                                          ("horizon", "aarch64")])
+@pytest.mark.parametrize("left,ok", [("4:29:00", False), ("4:30:00", True)])
+def test_verify_only_allocation_off_stampede3_is_4_5_hours(tree, cluster, arch, left, ok):
+    # The Stampede3 gate plus 45 min: the release build (7-14 min on the v31fit nodes, 30 min
+    # budgeted) and its install with the bounded wait for the unit's Config line.
+    res, calls = run(tree, cluster=cluster, flags=("--verify-only",), UNAME_M=arch,
+                     SQUEUE_LEFT=left)
+    assert ("verify " in calls) is ok, res.stdout
+    if not ok:
+        assert ("STOP: need >= 4.5 h left for correctness, the spool step, the release build "
+                "and install and the pack") in res.stdout
         assert res.returncode == 1
 
 
@@ -329,11 +350,16 @@ def test_verify_only_correctness_reserve_covers_both_passes_and_the_spool_step()
     """The verify-only gate holds the worst two-pass correctness estimate (v31fit per-class
     timings plus the v315 node-check windows: 170 min) and the spool step's bound at the packaged
     conf (campaign_verify_node.sh runs it on the debug daemon before the erase deadline check),
-    plus the slack the erase deadline keeps for the pack and the package removal."""
+    plus the slack the erase deadline keeps for the pack (Stampede3) or for the release build,
+    install and pack (the other clusters)."""
     joint = SCRIPT.read_text()
     m = re.search(r"\|\| \{ run=0 slack=(\d+) corr=(\d+); \}$", joint, re.M)
     slack, corr = int(m.group(1)), int(m.group(2))
     assert slack >= 600, slack
+    r = re.search(r"stampede3 \|\| \{ slack=(\d+) corr=(\d+); \}$", joint, re.M)
+    rslack, rcorr = int(r.group(1)), int(r.group(2))
+    # 30 min release build budget + 15 min install and Config wait, kept free by the deadline.
+    assert rslack - slack >= 45 * 60 and rcorr * 60 - rslack == corr * 60 - slack
     conf = (SCRIPT.parents[2] / "src" / "hpcperfstats.conf").read_text()
     sf = float(re.search(r"^sample_freq\s+(\S+)", conf, re.M).group(1))
     send = float(re.search(r"^send_freq\s+(\S+)", conf, re.M).group(1))
@@ -344,18 +370,58 @@ def test_verify_only_correctness_reserve_covers_both_passes_and_the_spool_step()
 
 
 @pytest.mark.parametrize("arch,other", [("x86_64", "full"), ("aarch64", "reduced")])
-def test_verify_only_runs_both_modes_with_the_spool_step_then_packs_without_a_release_rpm(
+def test_stampede3_verify_only_runs_both_modes_then_packs_without_a_release_rpm(
         tree, arch, other):
+    tmp, _ = tree
     res, calls = run(tree, flags=("--verify-only",), UNAME_M=arch, SQUEUE_LEFT="9:00:00")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "check stampede3 verify-only rel=5.v315" in calls
     assert "verify stampede3 mode=%s by=" % other in calls
-    assert " next=pack and package removal vo=1 " in calls, calls
+    assert " next=pack vo=1 " in calls, calls
     # No release build or install: the node runner only ran its --check.
     assert "node_run" not in calls
     assert calls.index("verify ") < calls.index("rpm -q hpcperfstatsd") < calls.index(
-        "post --verify-only fail=\n")
+        "post --verify-only fail= end=\n")
     assert "visit=verify" in res.stdout
+    assert res.stdout.rstrip().splitlines()[-1] == HANDBACK
+    _kept(tree, calls)
+
+
+@pytest.mark.parametrize("cluster,arch", [("ls6", "x86_64"), ("vista", "aarch64"),
+                                          ("horizon", "aarch64")])
+def test_verify_only_off_stampede3_installs_the_release_rpm_after_the_debug_erase(
+        tree, cluster, arch):
+    tmp, _ = tree
+    res, calls = run(tree, cluster=cluster, flags=("--verify-only",), UNAME_M=arch,
+                     SQUEUE_LEFT="9:00:00", POST_VERDICT="PASS (...)")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert " next=release install and pack vo=1 " in calls, calls
+    order = ["verify ", "rpm -q hpcperfstatsd", "node_run %s verify-only" % cluster,
+             "post --verify-only fail= end=release installed: "
+             "hpcperfstatsd-3.1-5.v315.el9.x86_64 active\n"]
+    at = [calls.index(line) for line in order]
+    assert at == sorted(at), calls
+    # The release step's STOP and result lines reach joint.log; its full log is packed.
+    assert "STOP: from the node runner" in res.stdout and RELEASE in res.stdout
+    assert (tmp / "log" / "release.log").exists()
+    assert res.stdout.rstrip().splitlines()[-1] == "== verify-only visit: PASS (...)"
+    assert "hand the node back" not in res.stdout
+    _kept(tree, calls)
+
+
+@pytest.mark.parametrize("env, why", [
+    ({"RELEASE_LAST": "== release FAIL: rpmbuild failed; package hpcperfstatsd is not installed",
+      "NODE_RC": "1"},
+     "release FAIL: rpmbuild failed; package hpcperfstatsd is not installed"),
+    ({"RELEASE_LAST": "", "NODE_RC": "3"},
+     "release step printed no result (exit 3, release.log); package hpcperfstatsd is not "
+     "installed")])
+def test_verify_only_failed_release_step_fails_the_verdict_and_removes_nothing(tree, env, why):
+    res, calls = run(tree, cluster="ls6", flags=("--verify-only",), SQUEUE_LEFT="9:00:00", **env)
+    assert "post --verify-only fail=%s end=\n" % why in calls, calls
+    assert res.returncode == 1
+    assert res.stdout.rstrip().splitlines()[-1] == "== verify-only visit: FAIL (%s; ...)" % why
+    _kept(tree, calls)
 
 
 def test_full_visit_runs_no_spool_step_in_the_verify(tree):
@@ -364,19 +430,22 @@ def test_full_visit_runs_no_spool_step_in_the_verify(tree):
     assert " next=overhead run vo= " in calls, calls
 
 
-def test_verify_only_erase_deadline_leaves_the_pack_and_removal_15_minutes(tree):
+@pytest.mark.parametrize("cluster,slack", [("stampede3", 900), ("ls6", 3600)])
+def test_verify_only_erase_deadline_leaves_the_steps_after_the_erase_their_time(
+        tree, cluster, slack):
     # The spool step runs before the deadline check, so the deadline guards the erase moment
-    # itself: it leaves the pack and the package removal their time.
-    res, calls = run(tree, flags=("--verify-only",), SQUEUE_LEFT="9:00:00")
+    # itself: it leaves the pack (and off Stampede3 the release build and install) their time.
+    res, calls = run(tree, cluster=cluster, flags=("--verify-only",), SQUEUE_LEFT="9:00:00")
     by = int(calls.split("by=")[1].split()[0])
-    assert abs(by - (time.time() + 9 * 3600 - 900)) < 60, calls
+    assert abs(by - (time.time() + 9 * 3600 - slack)) < 60, calls
 
 
-@pytest.mark.parametrize("flags, step", [((), "overhead run"),
-                                         (("--verify-only",), "pack and package removal")])
-def test_verify_names_the_step_its_erase_deadline_protects(tree, flags, step):
+@pytest.mark.parametrize("cluster, flags, step", [
+    ("stampede3", (), "overhead run"), ("stampede3", ("--verify-only",), "pack"),
+    ("ls6", ("--verify-only",), "release install and pack")])
+def test_verify_names_the_step_its_erase_deadline_protects(tree, cluster, flags, step):
     # campaign_verify_node.sh names it in its "allocation too short" line.
-    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
+    res, calls = run(tree, cluster=cluster, flags=flags, SQUEUE_LEFT="26:00:00")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "next=%s vo=" % step in calls, calls
 
@@ -390,28 +459,28 @@ def test_verify_only_visit_ends_with_the_post_run_verdict_and_exit(tree, rc, ver
                  POST_VERDICT=verdict)
     assert res.returncode == int(rc), res.stdout + res.stderr
     lines = res.stdout.rstrip().splitlines()
-    assert lines[-1] == "== verify-only visit: " + last
-    assert any(l.startswith("== removed hpcperfstatsd and ") for l in lines[:-1]), res.stdout
+    assert lines[-2:] == ["== verify-only visit: " + last, HANDBACK]
 
 
 @pytest.mark.parametrize("env, why", [({}, "correctness failed"),
                                        ({"DEADLINE": "1"}, "erase deadline passed")])
 def test_verify_only_failed_verify_packs_the_visit_and_ends_with_a_verdict(tree, env, why):
-    # The post step packs the reports with the reason, then removes the debug RPM (a rerun
-    # rebuilds it).
+    # The post step packs the reports with the reason; the debug RPM stays for the hand-back.
     res, calls = run(tree, flags=("--verify-only",), SQUEUE_LEFT="9:00:00", ERASE="", **env)
     assert "STOP: the debug RPM was not erased" in res.stdout
     assert "node_run" not in calls
-    assert "post --verify-only fail=%s\n" % why in calls, calls
+    assert "post --verify-only fail=%s end=\n" % why in calls, calls
     assert "As your own user: scp x y/" in res.stdout
     assert res.returncode == 1
-    assert res.stdout.rstrip().splitlines()[-1] == (
-        "== verify-only visit: FAIL (%s; ...)" % why)
+    assert res.stdout.rstrip().splitlines()[-2:] == [
+        "== verify-only visit: FAIL (%s; ...)" % why, HANDBACK]
+    _kept(tree, calls)
 
 
 @pytest.mark.parametrize("flags", [(), ("--verify-only",)])
 def test_the_visit_records_no_pre_visit_state(tree, flags):
-    # The node is handed back without our package or conf, so nothing is kept to restore.
+    # No step restores a pre-visit state: the node keeps the release RPM or is handed back
+    # by hand.
     tmp, _ = tree
     (tmp / "etc.conf").write_text("server stats.example\npassword secret\n")
     res, _ = run(tree, flags=flags, SQUEUE_LEFT="26:00:00", HPCS_ETC_CONF=str(tmp / "etc.conf"))
@@ -422,22 +491,11 @@ def test_the_visit_records_no_pre_visit_state(tree, flags):
 
 @pytest.mark.parametrize("flags", [(), ("--verify-only",)])
 def test_the_verify_runs_on_the_debug_rpms_own_conf(tree, flags):
-    # The visit removes every conf at its end, so the verify may put the debug RPM's packaged
-    # conf in place: a leftover campaign conf (the archived name of reduced, sample_freq_slow
+    # The verify puts the debug RPM's packaged conf in place: a leftover campaign conf (the archived name of reduced, sample_freq_slow
     # 600) survived the install as %config(noreplace) on c317-016 / c318-005.
     res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
     assert res.returncode == 0, res.stdout + res.stderr
-    assert " pkg=1 " in calls, calls
-
-
-@pytest.mark.parametrize("flags", [(), ("--verify-only",)])
-def test_the_visit_tells_the_verify_that_it_owns_the_package_removal(tree, flags):
-    # A standalone campaign_verify_node.sh removes the package itself; inside a visit the
-    # removal waits for the pack (verify-only) and the full visit's overhead run needs the
-    # broker keys after a passing verify, so the visit removes it.
-    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert " vr=1\n" in calls, calls
+    assert " pkg=1\n" in calls, calls
 
 
 def test_kept_debug_rpm_in_the_full_visit_prints_no_visit_verdict(tree):
@@ -566,3 +624,89 @@ def test_no_commit_pin_runs_no_git(tree):
 def test_script_is_executable_and_parses():
     assert os.access(str(SCRIPT), os.X_OK)
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+
+
+@pytest.mark.parametrize("env, why", [({}, "correctness failed"),
+                                       ({"DEADLINE": "1"}, "erase deadline passed")])
+def test_verify_only_failed_correctness_off_stampede3_still_installs_the_release(tree, env, why):
+    # User decision 2026-12-22 ("Install release anyway"): the release RPM replaces the kept
+    # debug RPM; the verdict stays FAIL with the correctness reason and adds the release result.
+    res, calls = run(tree, cluster="ls6", flags=("--verify-only",), SQUEUE_LEFT="9:00:00",
+                     ERASE="", **env)
+    assert "STOP: the debug RPM was not erased" in res.stdout
+    assert calls.index("node_run ls6 verify-only") < calls.index("post --verify-only"), calls
+    assert ("post --verify-only fail=%s end=release installed: "
+            "hpcperfstatsd-3.1-5.v315.el9.x86_64 active\n" % why) in calls, calls
+    assert res.returncode == 1
+    assert "hand the node back" not in res.stdout
+    _kept(tree, calls)
+
+
+def test_verify_only_failed_correctness_and_failed_release_name_both(tree):
+    res, calls = run(tree, cluster="ls6", flags=("--verify-only",), SQUEUE_LEFT="9:00:00",
+                     ERASE="", NODE_RC="1",
+                     RELEASE_LAST="== release FAIL: rpmbuild failed; hpcperfstatsd-3.1-5.v315")
+    assert ("post --verify-only fail=correctness failed; release FAIL: rpmbuild failed; "
+            "hpcperfstatsd-3.1-5.v315 end=\n") in calls, calls
+    assert res.returncode == 1
+
+
+def test_stampede3_failed_correctness_keeps_the_debug_rpm_and_runs_no_release_step(tree):
+    tmp, _ = tree
+    res, calls = run(tree, flags=("--verify-only",), SQUEUE_LEFT="9:00:00", ERASE="")
+    assert "node_run" not in calls
+    assert (tmp / "installed").exists()
+    assert res.stdout.rstrip().splitlines()[-1] == HANDBACK
+
+
+def _keys(tree):
+    """The broker key copies a visit keeps: broker.conf (--check) and measure.conf (harness)."""
+    camp = tree[0] / "hps_campaign"
+    camp.mkdir(exist_ok=True)
+    for name in ("broker.conf", "measure.conf"):
+        (camp / name).write_text("password secret\n")
+    return [camp / "broker.conf", camp / "measure.conf"]
+
+
+@pytest.mark.parametrize("cluster", ["stampede3", "ls6"])
+@pytest.mark.parametrize("erase", ["1", ""])
+def test_verify_only_visit_end_drops_the_broker_key_copies(tree, cluster, erase):
+    # User decision 2026-12-22 ("Delete them everywhere"): the credential copies leave every
+    # node at the end of the visit; the package and its confs stay.
+    keys = _keys(tree)
+    res, calls = run(tree, cluster=cluster, flags=("--verify-only",), SQUEUE_LEFT="9:00:00",
+                     ERASE=erase)
+    assert not any(k.exists() for k in keys), res.stdout
+    _kept(tree, calls)
+
+
+@pytest.mark.parametrize("env", [{"ERASE": ""}, {"NODE_RC": "1"}])
+def test_full_visit_stop_after_the_verify_drops_the_broker_key_copies(tree, env):
+    keys = _keys(tree)
+    res, calls = run(tree, **env)
+    assert res.returncode == 1
+    assert not any(k.exists() for k in keys), res.stdout
+    _kept(tree, calls)
+
+
+def test_launched_overhead_run_keeps_the_broker_key_copies_for_the_harness(tree):
+    keys = _keys(tree)
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert all(k.exists() for k in keys)
+
+
+@pytest.mark.parametrize("flags", [(), ("--verify-only",)])
+def test_visit_stopped_during_the_verify_drops_the_broker_key_copies(tree, flags):
+    keys = _keys(tree)
+    res, calls = run(tree, flags=flags, SQUEUE_LEFT="26:00:00", KILL_JOINT="1", INSTALLED="1")
+    assert res.returncode != 0
+    assert not any(k.exists() for k in keys), res.stdout
+    _kept(tree, calls)
+
+
+def test_stop_before_the_verify_keeps_the_broker_key_copies(tree):
+    keys = _keys(tree)
+    res, _ = run(tree, CHECK_FAIL="1")
+    assert res.returncode == 1
+    assert all(k.exists() for k in keys)
