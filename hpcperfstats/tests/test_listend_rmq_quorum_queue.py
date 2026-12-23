@@ -515,6 +515,52 @@ def test_541_reconnect_storm_logs_each_reconnect_line_once_per_window(
   assert timeouts[1].endswith(" suppressed_n=99")
 
 
+def test_541_storm_logs_startup_depth_line_once_per_window(monkeypatch):
+  """hpcperfstats01 2026-12-22: about 60 startup depth lines an hour.
+
+  Consumer 0 logs ``Messages waiting to be consumed at startup:`` on every
+  bind. In an hour of quorum 541 reconnects the line logs at most once per
+  ``AMQP_RECONNECT_LOG_INTERVAL_S`` plus the first, its ``suppressed_n=``
+  accounts for every bind up to the last line, and the management-API
+  depth probe runs only for a line that logs.
+  """
+  from pika.exceptions import ChannelClosedByBroker
+
+  import hpcperfstats.listend as listend
+
+  probes: list[int] = []
+
+  def _probe():
+    probes.append(1)
+    return 7
+
+  channel = MagicMock()
+  channel.basic_consume.side_effect = ChannelClosedByBroker(
+    541, "INTERNAL_ERROR - timed out consuming from quorum queue 'stats'"
+  )
+  connection = MagicMock(is_closed=False)
+  connection.channel.return_value = channel
+  m = monkeypatch.setattr
+  m(listend, "_get_rmq_queue_depth_for_monitor", _probe)
+  m(listend, "_negotiated_amqp_frame_max", lambda *_a: 131072)
+  m(listend, "_listend_qos_prefetch_count", lambda: 32)
+  logs, stamps, attempts = _storm(
+    monkeypatch, listend, lambda _p: connection, 1
+  )
+  assert len(attempts) > 900
+  hits = [
+    (t, m)
+    for t, m in zip(stamps, logs, strict=True)
+    if m.startswith("Messages waiting to be consumed at startup: 7")
+  ]
+  cap = 1 + int(3600 // listend.AMQP_RECONNECT_LOG_INTERVAL_S)
+  assert 2 <= len(hits) <= cap, len(hits)
+  assert _suppressed_n(hits[0][1]) == 0
+  represented = sum(1 + _suppressed_n(m) for _, m in hits)
+  assert represented == sum(t <= hits[-1][0] for t in attempts)
+  assert len(probes) == len(hits)
+
+
 def test_classify_amqp_outer_error_logs_peer_reset(monkeypatch):
   import hpcperfstats.listend as listend
 

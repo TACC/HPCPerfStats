@@ -92,10 +92,10 @@ Attributes:
   BROKER_WAIT_LOG_MAX_INTERVAL_S: Cap of the doubling ``broker_wait`` gap.
   AMQP_RECONNECT_LOG_INTERVAL_S: At most one ``Starting Connection``, one
     ``Error establishing RabbitMQ connection`` and one 541 consume-setup
-    line, and after each consumer's first bind one queue-attach and one
-    ``listend amqp consumer=`` rebind line, per this many seconds across
-    all consumers, so a reconnect loop of hours stays within the deploy
-    smoke's log volume budget.
+    line, one startup queue-depth line, and after each consumer's first
+    bind one queue-attach and one ``listend amqp consumer=`` rebind line,
+    per this many seconds across all consumers, so a reconnect loop of
+    hours stays within the deploy smoke's log volume budget.
   _amqp_connect_error_log: Process-wide ``LogThrottle`` of the connect
     error line.
   _amqp_starting_connection_log: Process-wide ``LogThrottle`` of the
@@ -107,6 +107,8 @@ Attributes:
     ``AMQP attached to existing queue`` line.
   _amqp_rebind_log: Process-wide ``LogThrottle`` of the reconnect
     ``listend amqp consumer=`` line.
+  _amqp_startup_depth_log: Process-wide ``LogThrottle`` of consumer 0's
+    ``Messages waiting to be consumed at startup:`` line.
   _LISTEND_TOTAL_KEYS: Ordered names of the process-lifetime totals on the
     ``listend census`` line (each logs as ``<name>_total``).
   _DUP_EVENT_TOTALS: ``_listend_dup_stats`` key -> lifetime total it also
@@ -141,6 +143,7 @@ import time
 import urllib.request
 from base64 import b64encode
 from collections import deque
+from collections.abc import Callable
 from fcntl import LOCK_EX, LOCK_NB, LOCK_UN, flock
 from threading import Event, Lock, Thread, current_thread, local, main_thread
 from typing import Any, NamedTuple
@@ -373,15 +376,20 @@ _amqp_starting_connection_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_consume_setup_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_queue_attached_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_rebind_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_amqp_startup_depth_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 
 
-def _log_throttled(throttle: LogThrottle, message: str) -> None:
+def _log_throttled(
+  throttle: LogThrottle, message: str | Callable[[], str]
+) -> None:
   """
   Log ``message`` with ``suppressed_n=`` when ``throttle`` lets it through.
 
   Args:
     throttle (LogThrottle): Process-wide throttle of this line.
-    message (str): Line text without the ``suppressed_n=`` suffix.
+    message (str | Callable[[], str]): Line text without the
+      ``suppressed_n=`` suffix, or a callable that builds it; the callable
+      runs only when the line logs, so a suppressed line costs no probe.
 
   Returns:
     None
@@ -396,7 +404,8 @@ def _log_throttled(throttle: LogThrottle, message: str) -> None:
   """
   held = throttle.take()
   if held is not None:
-    log_print(f"{message} suppressed_n={held}")
+    text = message() if callable(message) else message
+    log_print(f"{text} suppressed_n={held}")
 
 
 def _amqp_broker_probe() -> BaseException | None:
@@ -3975,8 +3984,12 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       if int(_amqp_consumer_count) <= 1:
         set_amqp_connection(connection, channel)
       if session.index == 0:
-        log_print(
-          f"Messages waiting to be consumed at startup: {_get_rmq_queue_depth_for_monitor()}"
+        _log_throttled(
+          _amqp_startup_depth_log,
+          lambda: (
+            "Messages waiting to be consumed at startup: "
+            f"{_get_rmq_queue_depth_for_monitor()}"
+          ),
         )
       prefetch = _listend_qos_prefetch_count()
       channel.basic_qos(prefetch_count=prefetch)

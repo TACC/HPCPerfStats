@@ -103,6 +103,7 @@ Error lines of those paths carry `error_type=<class>`.
 The deploy smoke (`tests/listend_smoke/`) grades these lines.
 A healthy listend logs none of the error lines.
 All consumers share one `Starting Connection` line, one `Error establishing RabbitMQ connection` line and one `AMQP quorum consume-setup timeout (541):` line per `AMQP_RECONNECT_LOG_INTERVAL_S`; the first of each in a process always logs, and each line's `suppressed_n=` counts the attempts or failures not logged.
+Consumer 0 logs `Messages waiting to be consumed at startup:` on every bind through the same throttle: the first line in a process always logs, then one line per `AMQP_RECONNECT_LOG_INTERVAL_S` with `suppressed_n=` counting the binds not logged, and the broker depth probe runs only for a line that logs.
 A consumer's first bind in a process logs its `AMQP attached to existing queue` and `listend amqp consumer=` lines unthrottled; every later bind (a reconnect) shares one line of each per `AMQP_RECONNECT_LOG_INTERVAL_S` across all consumers, with `suppressed_n=`.
 Each consumer keeps its own reconnect backoff: a 541, a peer reset or handshake timeout, or any pika `AMQPConnectionError` (refused, closed by the broker) doubles its sleep from `AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS` up to `AMQP_RECONNECT_BACKOFF_CAP_SECONDS`, and the sleep resets once the consumer has consumed for `AMQP_RECONNECT_STABLE_CONSUME_SECONDS`.
 
