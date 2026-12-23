@@ -93,6 +93,16 @@ Regression: `hpcperfstats/tests/test_sync_timedb_ingest_write_lock.py::test_writ
 Steps 1 and 3 have no direct test (`_reraise_if_ingest_control_flow` on the write path; one-reset-then-abort in `_insert_rows_individually`).
 Post-deploy T0: see `docs/how-to/operate/verify-sync-timedb.md` (Troubleshooting, cascading already in progress inserts).
 
+## Write-path dirty stamp (every host_data write)
+
+Every branch of `_write_stats_payload_to_db` that writes `host_data`, and the `db_skip` start resolve (`_resolve_streaming_ingest_start_impl`, `start_idx == -1`), ends with one `_invalidate_jid_caches` call:
+
+- COPY branch (the Codon path and listend live flushes): `host_spans` merged from `_write_host_copy_payload`, which returns `host -> (min, max)` of the rows `_STAGE_INSERT` inserted (`RETURNING`; conflict rows report nothing).
+- DataFrame path and `emit=insert` fallback: the payload's jids (`_jids_from_host_or_proc_payload`).
+- `db_skip`: the file's host and head/tail span (`read_stats_file_tail_identity`; user decision 2026-12-22).
+
+Spans resolve to jobs through `cache_utils.jids_for_host_spans` (one `job_data` query per write; `host_list_names_for_fqdn` inverts `_fqdn_hosts_for_job`); `mark_jids_metrics_dirty` keeps its ended, processed and runtime filters. Best effort: a failure logs `WARN: ingest dirty stamp failed` once per `_DIRTY_STAMP_WARN_INTERVAL_S` with `suppressed_n=` and never fails the ingest. A new write branch or early return that writes host rows calls the same helper. Regression: `test_sync_timedb_ingest_dirty_stamp.py`, `test_ingest_dirty_stamp_compose.py`; smoke `METRICS-LATE-ROWS-UNSTAMPED`.
+
 ## Throughput / thread-count changes
 
 Changing `sync_ingest_pool_processes` (or recommending a new production ingest width) requires:
