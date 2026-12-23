@@ -99,6 +99,7 @@ BOOT_TOKENS: tuple[str, ...] = (
   "exit_code",
   "exit_reason",
   "drain_s",
+  "drain_cancelled",
   "stall_reason",
   "stall_detail",
 )
@@ -319,6 +320,20 @@ SIGNATURES: tuple[Signature, ...] = (
     " still draining UPDATE_METRICS_DRAIN_STACK_AFTER_S after SIGTERM, so"
     " a drain_killed exit (pipeline_previous.log) shows what it waited on;"
     " no check grades it",
+  ),
+  line(
+    "DRAIN-CANCEL",
+    "other",
+    "metrics drain cancel statements",
+    _PROCESS,
+    regex=r"metrics drain cancel statements n=(?P<n>\d+)"
+    r" total=(?P<total>\d+) after_s=(?P<after_s>\d+)",
+    example="metrics drain cancel statements n=1 total=1 after_s=0",
+    note="diagnostic only: after SIGTERM the census cancels the metrics"
+    " workers' in-flight compute statements each poll, at most one line"
+    " per DRAIN_CANCEL_LOG_INTERVAL_S; the total reaches the next boot as"
+    " the boot_ready drain_cancelled= token, which METRICS-T0-PREVIOUS-EXIT"
+    " and METRICS-RESTART grade",
   ),
   line(
     "PROGRESS-STALL-STACK",

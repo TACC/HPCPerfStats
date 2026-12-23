@@ -120,6 +120,8 @@ Attributes:
     sees SIGTERM before it logs one ``metrics drain stack`` sample of the
     process's threads, well inside supervisord ``stopwaitsecs``, so a
     ``drain_killed`` exit shows what the drain waited on.
+  DRAIN_CANCEL_LOG_INTERVAL_S: Minimum seconds between two ``metrics drain
+    cancel statements`` lines (cancels in between count on the next line).
   BACKFILL_CENSUS_INTERVAL_S: Minimum seconds between the ``job_data`` counts
     behind the census ``backfill_db(hourly)`` token.
   _BACKFILL_CENSUS_CACHE: Last ``_backfill_census`` result and its monotonic
@@ -226,6 +228,9 @@ from hpcperfstats.analysis.metrics.lib.metrics_sliding_session import (
 )
 from hpcperfstats.analysis.metrics.lib.performance_rank_refresher import (
   PerformanceRankRefresher,
+)
+from hpcperfstats.analysis.metrics.lib.statement_cancel import (
+  cancel_registered_statements,
 )
 from hpcperfstats.dbload.lib import process_memory
 from hpcperfstats.dbload.lib.daemon_last_exit import (
@@ -623,6 +628,7 @@ _BACKFILL_ADMIT_TIMES: deque[float] = deque()
 CENSUS_LOG_INTERVAL_S = 60
 SHUTDOWN_POLL_S = 1.0
 UPDATE_METRICS_DRAIN_STACK_AFTER_S = 60.0
+DRAIN_CANCEL_LOG_INTERVAL_S = 10.0
 # The backfill counts scan job_data; the census reuses them between refreshes.
 BACKFILL_CENSUS_INTERVAL_S = 3600.0
 _BACKFILL_CENSUS_CACHE: dict[str, Any] = {"at": None, "census": {}}
@@ -657,7 +663,7 @@ def _note_job_outcome(outcome: dict[str, Any]) -> None:
     if outcome.get("ok"):
       _JOB_FAILURE_MEMORY.pop(jid, None)
       return
-    if kind == "sliding_session_interrupted":
+    if kind in ("sliding_session_interrupted", "shutdown_cancelled"):
       return
     entry = _JOB_FAILURE_MEMORY.setdefault(jid, {"attempts": 0})
     entry["attempts"] += 1
@@ -2980,7 +2986,9 @@ class _ProcessCensus:
   Every ``SHUTDOWN_POLL_S`` it also checks the SIGTERM flag and calls
   ``on_shutdown`` once when it is set, so the signal handler itself only
   sets a flag (async-signal-safe) while ``stopping`` is still recorded
-  during the drain, not after the pass returns. When the process is still
+  during the drain, not after the pass returns. Each shutdown poll also
+  cancels the metrics workers' in-flight compute statements
+  (``_cancel_drain_statements``). When the process is still
   running ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` after it first saw the
   flag, it logs one ``metrics drain stack`` sample of every other thread
   (``log_thread_stacks``), once per process. After each census line, when
@@ -3008,6 +3016,11 @@ class _ProcessCensus:
     _shutdown_seen_at: Monotonic time the census first saw the shutdown
       flag, or None.
     _drain_stack_logged: True once the drain stack sample was logged.
+    _on_drain_cancelled: Called with the running total each time a shutdown
+      poll cancels statements, or None.
+    _cancelled_total: Statements the shutdown polls cancelled.
+    _cancelled_unlogged: Of those, the ones no drain cancel line counted.
+    _cancel_logged_at: Monotonic time of the last drain cancel line, or None.
     _progress_stack_logged: True once the current no-progress episode was
       sampled; cleared when a job finishes or nothing is in flight.
   """
@@ -3016,6 +3029,7 @@ class _ProcessCensus:
     self,
     interval_s: float = CENSUS_LOG_INTERVAL_S,
     on_shutdown: Callable[[], None] | None = None,
+    on_drain_cancelled: Callable[[int], None] | None = None,
   ) -> None:
     """
     Create an idle census with zero totals.
@@ -3024,6 +3038,9 @@ class _ProcessCensus:
       interval_s (float): Seconds between census lines.
       on_shutdown (Callable[[], None] | None): Called once on the census
         thread when ``shutdown_requested`` is first seen, or None.
+      on_drain_cancelled (Callable[[int], None] | None): Called on the
+        census thread with the running total of cancelled statements each
+        time a shutdown poll cancels some, or None.
 
     Returns:
       None
@@ -3045,6 +3062,10 @@ class _ProcessCensus:
     self._on_shutdown = on_shutdown
     self._shutdown_seen_at: float | None = None
     self._drain_stack_logged = False
+    self._on_drain_cancelled = on_drain_cancelled
+    self._cancelled_total = 0
+    self._cancelled_unlogged = 0
+    self._cancel_logged_at: float | None = None
     self._progress_stack_logged = False
 
   def start(self) -> None:
@@ -3135,14 +3156,55 @@ class _ProcessCensus:
       lambda thread: thread is not census_thread,
     )
 
+  def _cancel_drain_statements(self, now: float, after_s: float) -> None:
+    """
+    Cancel the metrics workers' in-flight compute statements for the drain.
+
+    Each poll sends a cancel for every statement running inside
+    ``metrics._unwrap``'s compute block (a persist is never in it), so a
+    statement started after the previous poll is cancelled too. One
+    ``metrics drain cancel statements n= total= after_s=`` line is logged
+    at most every ``DRAIN_CANCEL_LOG_INTERVAL_S``; ``n=`` counts every
+    cancel since the previous line. ``on_drain_cancelled`` gets the running
+    total whenever it grows.
+
+    Args:
+      now (float): Monotonic time of the poll.
+      after_s (float): Seconds since the census first saw the flag.
+
+    Returns:
+      None
+
+    Examples:
+      >>> _ProcessCensus(60)._cancel_drain_statements(0.0, 0.0)
+    """
+    sent = cancel_registered_statements()
+    if sent:
+      self._cancelled_total += sent
+      self._cancelled_unlogged += sent
+      if self._on_drain_cancelled is not None:
+        self._on_drain_cancelled(self._cancelled_total)
+    if self._cancelled_unlogged and (
+      self._cancel_logged_at is None
+      or now - self._cancel_logged_at >= DRAIN_CANCEL_LOG_INTERVAL_S
+    ):
+      log_print(
+        f"metrics drain cancel statements n={self._cancelled_unlogged} "
+        f"total={self._cancelled_total} after_s={int(after_s)}",
+        flush=True,
+      )
+      self._cancel_logged_at, self._cancelled_unlogged = now, 0
+
   def _on_shutdown_poll(self, now: float) -> None:
     """
     Act on one census poll that saw the shutdown flag.
 
-    The first such poll calls ``on_shutdown`` and remembers ``now``; the
-    first poll at least ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` later logs
-    the ``metrics drain stack after_s=`` sample of every thread except the
-    census thread, once. The sample is read-only and never raises.
+    The first such poll calls ``on_shutdown`` and remembers ``now``; every
+    poll cancels the in-flight compute statements
+    (``_cancel_drain_statements``); the first poll at least
+    ``UPDATE_METRICS_DRAIN_STACK_AFTER_S`` later logs the ``metrics drain
+    stack after_s=`` sample of every thread except the census thread, once.
+    The sample is read-only and never raises.
 
     Args:
       now (float): Monotonic time of the poll.
@@ -3159,6 +3221,7 @@ class _ProcessCensus:
     if self._shutdown_seen_at is None:
       self._shutdown_seen_at = now
     after_s = now - self._shutdown_seen_at
+    self._cancel_drain_statements(now, after_s)
     if self._drain_stack_logged or after_s < UPDATE_METRICS_DRAIN_STACK_AFTER_S:
       return
     self._drain_stack_logged = True
@@ -10704,13 +10767,16 @@ def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
 
   Args:
     last_exit (LastExitRecorder): This process's last-exit recorder; gives
-      ``process_id``, the graded previous exit, its stall reason and the
-      stall detail (exception class and message) when one was recorded.
+      ``process_id``, the graded previous exit, its stall reason, the
+      stall detail (exception class and message) when one was recorded and
+      the statements its shutdown drain cancelled.
 
   Returns:
     str: The full log message (tokens are ``key=value`` with no spaces);
       ``pool=`` is the metrics thread count, ``workers=`` the Bokeh prewarm
-      process setting and ``memory_budget_gib=`` the sliding-session budget.
+      process setting, ``memory_budget_gib=`` the sliding-session budget and
+      ``drain_cancelled=`` the previous drain's cancelled statements (``-``
+      when the record has none).
 
   Examples:
     >>> line = _format_update_metrics_boot_ready_line(
@@ -10722,6 +10788,7 @@ def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
   budget = process_memory.memory_admit_base_bytes() * float(
     cfg.get_metrics_memory_budget_pct()
   )
+  drain_cancelled = last_exit.previous_drain_cancelled
   return (
     f"update_metrics boot_ready pid={os.getpid()} "
     f"process_id={last_exit.process_id or '-'} "
@@ -10735,6 +10802,7 @@ def _format_update_metrics_boot_ready_line(last_exit: LastExitRecorder) -> str:
     f"backfill={'on' if cfg.get_metrics_backfill_enabled() else 'off'} "
     f"memory_budget_gib={budget / 100.0 / 2**30:.1f} "
     f"{format_previous_exit_tokens(last_exit.previous)} "
+    f"drain_cancelled={'-' if drain_cancelled is None else drain_cancelled} "
     f"stall_reason={last_exit.previous_stall_reason or '-'} "
     f"stall_detail={last_exit.previous_stall_detail or '-'}"
   )
@@ -10797,7 +10865,8 @@ def _run_continuous_scheduler_passes(last_exit: LastExitRecorder) -> int:
   log_print(_format_update_metrics_boot_ready_line(last_exit), flush=True)
   global _PROCESS_CENSUS
   census = _PROCESS_CENSUS = _ProcessCensus(
-    on_shutdown=lambda: last_exit.mark_stopping("SIGTERM")
+    on_shutdown=lambda: last_exit.mark_stopping("SIGTERM"),
+    on_drain_cancelled=last_exit.note_drain_cancelled,
   )
   census.start()
   try:

@@ -32,7 +32,7 @@ def test_invalidate_jid_caches_uses_ingest_fast(monkeypatch):
   import pandas as pd
 
   stats = pd.DataFrame({"jid": ["100", "100", "101"]})
-  st._invalidate_jid_caches(stats, None)
+  st._invalidate_jid_caches(st._jids_from_host_or_proc_payload(stats))
 
   assert ("derived", True, ("100", "101")) in calls
   assert ("plots", True, ("100", "101")) in calls

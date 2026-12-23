@@ -28,6 +28,7 @@ UM_BOOT_READY_TOKENS = (
   "exit_code",
   "exit_reason",
   "drain_s",
+  "drain_cancelled",
   "stall_reason",
   "stall_detail",
 )
@@ -282,3 +283,46 @@ def test_sigterm_records_stopping_before_the_pass_returns(
   final = _record(scheduler_boot.archive)
   assert (final["state"], final["code"]) == ("exited", 143)
   assert final["drain_s"] is not None
+
+
+def test_next_boot_reports_statements_the_drain_cancelled(
+  scheduler_boot, monkeypatch
+):
+  """hpcperfstats04 2026-12-22: the census cancels in-flight compute
+  statements during the drain; the count reaches the record while it still
+  says ``stopping`` (so a drain_killed exit keeps it) and the next boot's
+  ``drain_cancelled=`` token after a clean exit."""
+  import time
+
+  monkeypatch.setattr(update_metrics, "SHUTDOWN_POLL_S", 0.02)
+  sent = iter([2])
+  monkeypatch.setattr(
+    update_metrics, "cancel_registered_statements", lambda: next(sent, 0)
+  )
+  seen: list[dict] = []
+
+  def _draining_pass():
+    update_metrics.shutdown_requested[0] = True
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+      rec = _record(scheduler_boot.archive)
+      if rec.get("drain_cancelled"):
+        seen.append(rec)
+        return
+      time.sleep(0.02)
+
+  scheduler_boot.passes = [_draining_pass]
+  update_metrics._run_continuous_scheduler()
+  (during,) = seen
+  assert (during["state"], during["drain_cancelled"]) == ("stopping", 2)
+  assert any(
+    ln.startswith("metrics drain cancel statements n=2 total=2 ")
+    for ln in scheduler_boot.lines
+  )
+  scheduler_boot.lines.clear()
+  update_metrics.shutdown_requested[0] = False
+  scheduler_boot.passes = [None]
+  update_metrics._run_continuous_scheduler()
+  (ready,) = _boot_ready_lines(scheduler_boot.lines)
+  assert " previous_exit=clean exit_code=143 " in ready
+  assert " drain_cancelled=2 " in ready

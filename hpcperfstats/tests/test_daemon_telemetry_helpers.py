@@ -345,3 +345,40 @@ def test_action_required_tag_per_daemon():
   assert other_tag("disk_full") == "ACTION_REQUIRED kind=disk_full "
   with pytest.raises(ValueError):
     other_tag("legacy_gz_kept")
+
+
+@pytest.mark.parametrize(
+  ("exit_kind", "want"), [("exited", 3), ("stopping", 3), ("running", None)]
+)
+def test_drain_cancelled_round_trips_for_clean_and_killed_drains(
+  tmp_path, exit_kind, want
+):
+  """update_metrics records how many in-flight statements its shutdown drain
+  cancelled; the next boot reads it back for a clean exit and for a
+  drain_killed one (record still ``stopping``), never for a crash."""
+  rec = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  rec.begin()
+  if exit_kind != "running":
+    rec.mark_stopping("SIGTERM")
+  rec.note_drain_cancelled(3)
+  if exit_kind == "exited":
+    rec.mark_exited(143, "shutdown")
+  rec.close()
+  assert _SIDE.read(str(tmp_path))["drain_cancelled"] == 3
+  nxt = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  nxt.begin()
+  assert nxt.previous_drain_cancelled == want
+  assert _SIDE.read(str(tmp_path))["drain_cancelled"] is None
+  nxt.close()
+
+
+def test_record_without_drain_cancelled_reports_none(tmp_path):
+  """A record written before the key existed reads as unknown."""
+  _SIDE.write(
+    str(tmp_path),
+    {"schema_version": 4, "state": "exited", "code": 143, "reason": "x"},
+  )
+  nxt = dl.LastExitRecorder(str(tmp_path), _SIDE)
+  nxt.begin()
+  assert nxt.previous_drain_cancelled is None
+  nxt.close()

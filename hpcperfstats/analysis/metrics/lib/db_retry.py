@@ -9,6 +9,9 @@ from typing import Any
 from django.db import close_old_connections
 from django.db.utils import DatabaseError, OperationalError
 
+from hpcperfstats.analysis.metrics.lib.statement_cancel import (
+  is_shutdown_statement_cancel,
+)
 from hpcperfstats.dbload.lib.db_unavailable import (
   is_database_unavailable_error,
   log_and_raise_database_unavailable,
@@ -23,6 +26,8 @@ def run_with_db_retry(
 ) -> Any:
   """
   Run ``func`` and retry on DB connection errors.
+
+  A statement the shutdown drain cancelled is raised at once, never re-run.
 
   Args:
     func (Any): Callable invoked by this helper.
@@ -47,7 +52,7 @@ def run_with_db_retry(
       close_old_connections()
       if is_database_unavailable_error(exc):
         log_and_raise_database_unavailable(exc, context="run_with_db_retry")
-      if attempt + 1 >= attempts:
+      if attempt + 1 >= attempts or is_shutdown_statement_cancel(exc):
         raise
       if on_retry is not None:
         on_retry(exc, attempt + 1)

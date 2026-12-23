@@ -135,6 +135,11 @@ def test_host_stage_insert_unchanged():
   )
   assert "GREATEST" not in hdi._STAGE_INSERT
   assert "WHERE" not in hdi._STAGE_INSERT
+  # Only rows the insert added report a span (late-row dirty stamp).
+  assert "RETURNING host, time" in hdi._STAGE_INSERT
+  assert "min(time), max(time) FROM inserted GROUP BY host" in (
+    hdi._STAGE_INSERT
+  )
 
 
 def test_host_copy_batch_collapses_conflict_keys():
@@ -308,6 +313,9 @@ def test_bulk_insert_host_data_ignore_conflicts_uses_stage_and_conflict(
     def execute(self, sql, params=None):
       executes.append(str(sql))
 
+    def fetchall(self):
+      return [("h", t0, t1)]
+
     def copy(self, sql):
       executes.append(str(sql))
       return _CopyCtx()
@@ -325,6 +333,8 @@ def test_bulk_insert_host_data_ignore_conflicts_uses_stage_and_conflict(
 
   import django.db as django_db
 
+  t0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+  t1 = datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC)
   monkeypatch.setattr(django_db, "connection", _Conn())
   monkeypatch.setattr(
     django_db,
@@ -338,6 +348,8 @@ def test_bulk_insert_host_data_ignore_conflicts_uses_stage_and_conflict(
   assert "ON CONFLICT (time, host, type, event, dev) DO NOTHING" in joined
   assert len(copy_writes) == 1
   assert copy_writes[0].count(b"\n") == 2
+  # The insert returns the per-host span of the rows it inserted.
+  assert hdi._write_host_copy_payload(b"row\n") == {"h": (t0, t1)}
 
 
 def test_bulk_insert_host_copy_s_and_conflict_insert_under_write_telem(
@@ -365,6 +377,9 @@ def test_bulk_insert_host_copy_s_and_conflict_insert_under_write_telem(
 
     def execute(self, sql, params=None):
       del sql, params
+
+    def fetchall(self):
+      return []
 
     def copy(self, sql):
       del sql
@@ -477,6 +492,9 @@ def test_host_stage_ddl_once_per_connection(monkeypatch):
     def execute(self, sql, params=None):
       del params
       executes.append(str(sql))
+
+    def fetchall(self):
+      return []
 
     def copy(self, sql):
       executes.append(str(sql))

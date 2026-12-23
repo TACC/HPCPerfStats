@@ -424,7 +424,7 @@ REGISTRY: tuple[Component, ...] = (
     "step",
     _m("DIRTY-STALE"),
     _m("DIRTY-STALE"),
-    f"{NA_PREFIX}a dirty job is recomputed like any other (step:compute)",
+    _m("LATE-ROWS-UNSTAMPED"),
   ),
   _c(
     "step:public-ef",

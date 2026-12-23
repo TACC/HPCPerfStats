@@ -128,6 +128,12 @@ Attributes:
   POWER_METRICS_ROWS_SQL (str): Template ``power_metrics_rows``.
   _NODE_EXPECTED (str): A job whose ``node_gflop_per_wh`` must be a value.
   POWER_METRICS_JOBS_SQL (str): Template ``power_metrics_jobs``.
+  LATE_ROWS_JOB_LIMIT (int): Newest processed ended jobs of the fresh
+    window the ``late_rows`` section probes.
+  _LATE_JOBS (str): ``FROM`` item ``j`` of those jobs, each with ``hosts``,
+    its ``host_list`` as ``host_data`` hosts (an entry without a dot gets
+    ``.<host_name_ext>``, as ``update_metrics._fqdn_hosts_for_job``).
+  LATE_ROWS_SQL (str): Template ``late_rows``.
   TEMPLATES (dict[str, tuple[str, str | None]]): Template name to
     ``(sql, index)``; ``index`` names the index the plan must use, None
     for the catalog estimate. The compose EXPLAIN test reads this table.
@@ -338,6 +344,24 @@ POWER_METRICS_JOBS_SQL = (
   f"{_md_probe('cpu_energy_wh', 'md.no_data_reason = %(module_reason)s')} "
   f"AS cpu_module FROM {_POWER_JOBS}) AS e"
 )
+LATE_ROWS_JOB_LIMIT = 200
+_LATE_JOBS = (
+  "(SELECT jid, start_time, end_time, telemetry_first_time AS tf, "
+  "telemetry_last_time AS tl, ARRAY(SELECT CASE WHEN strpos(h, '.') > 0 "
+  "THEN h ELSE h || %(host_suffix)s END FROM unnest(host_list) AS h) "
+  "AS hosts FROM job_data WHERE end_time >= %(start)s "
+  "AND end_time < %(now)s AND metrics_distinct_time_count IS NOT NULL "
+  "AND metrics_dirty_at IS NULL AND metrics_skipped_since IS NULL "
+  "AND telemetry_first_time IS NOT NULL AND telemetry_last_time IS NOT NULL "
+  f"AND {_COMPUTED} ORDER BY end_time DESC LIMIT %(limit)s) AS j"
+)
+LATE_ROWS_SQL = (
+  "SELECT j.jid, j.end_time, (EXISTS (SELECT 1 FROM host_data hd "
+  "WHERE hd.host = ANY(j.hosts) AND hd.time > j.tl AND hd.time <= j.end_time)"
+  " OR EXISTS (SELECT 1 FROM host_data hd WHERE hd.host = ANY(j.hosts) "
+  "AND hd.time >= j.start_time AND hd.time < j.tf)) AS late "
+  f"FROM {_LATE_JOBS} ORDER BY j.end_time DESC"
+)
 TEMPLATES: dict[str, tuple[str, str | None]] = {
   "fresh_coverage": (
     FRESH_COVERAGE_SQL,
@@ -375,6 +399,11 @@ TEMPLATES: dict[str, tuple[str, str | None]] = {
   "power_metrics_jobs": (
     POWER_METRICS_JOBS_SQL,
     "job_data_metrics_version_idx, metrics_data_jid_metric_idx",
+  ),
+  "late_rows": (
+    LATE_ROWS_SQL,
+    "job_data end_time (newest LATE_ROWS_JOB_LIMIT), "
+    "host_data_host_time_desc_idx per host",
   ),
 }
 
@@ -886,6 +915,59 @@ def collect_nvidia_gpu_flops_rows(db: DbRun, now: datetime) -> dict:
   return out
 
 
+def collect_late_rows(
+  db: DbRun, windows: dict, host_name_ext: str | None
+) -> dict:
+  """Processed ended jobs whose host rows landed after their metrics.
+
+  ``telemetry_first_time`` / ``telemetry_last_time`` are the in-window
+  ``host_data`` bounds on the job's hosts when update_metrics persisted it.
+  A row on those hosts inside ``[start_time, end_time]`` but outside the
+  bounds arrived after that persist, so ingest must have stamped
+  ``metrics_dirty_at`` (``cache_utils.mark_jids_metrics_dirty``; the
+  recompute clears the stamp and moves the bounds). Jobs the backfill lane
+  skipped (``metrics_skipped_since``) and jobs below the runtime floor are
+  left out, as the stamp leaves them out.
+
+  Index: the ``job_data.end_time`` range, newest ``LATE_ROWS_JOB_LIMIT``
+  first; then two ``host_data_host_time_desc_idx`` range probes per host
+  of each job, each stopping at its first row.
+
+  Args:
+    db (DbRun): Read-only session of the run.
+    windows (dict): ``compute_windows`` result (``fresh_start``, ``now``).
+    host_name_ext (str | None): ``[DEFAULT] host_name_ext``.
+
+  Returns:
+    dict: ``jobs`` (probed), ``late`` (list of ``{"jid", "end_time"}``
+    with rows outside their bounds and no stamp, newest first).
+
+  Raises:
+    SectionSkipped: Without ``host_name_ext``.
+
+  Examples:
+    >>> collect_late_rows(db, windows, "example.edu")  # doctest: +SKIP
+  """
+  if host_name_ext is None:
+    raise SectionSkipped("host_name_ext unknown")  # noqa: F821
+  params = {
+    "start": windows["fresh_start"],
+    "now": windows["now"],
+    "host_suffix": "." + host_name_ext.strip("."),
+    "min_runtime": MIN_RUNTIME_S,
+    "limit": LATE_ROWS_JOB_LIMIT,
+  }
+  rows = db.query("late_rows", "late_rows", params)
+  return {
+    "jobs": len(rows),
+    "late": [
+      {"jid": str(r.get("jid")), "end_time": _iso(r.get("end_time"))}
+      for r in rows
+      if r.get("late")
+    ],
+  }
+
+
 def collect_opa_traffic(db: DbRun, now: datetime) -> dict:
   """Per Omni-Path port, whether ``port_xmit_data`` counts in the window.
 
@@ -1042,6 +1124,7 @@ def collect_db(
   contract: int | None,
   reason: str | None,
   gate_reason: str | None,
+  host_name_ext: str | None = None,
 ) -> dict:
   """Run every DB section in order on one read-only session.
 
@@ -1051,6 +1134,8 @@ def collect_db(
     contract (int | None): ``METRICS_CONTRACT_VERSION``.
     reason (str | None): ``METRICS_FAILED_FINAL_REASON``.
     gate_reason (str | None): ``INSUFFICIENT_DATA_FOR_METRICS_PROCESSING``.
+    host_name_ext (str | None): ``[DEFAULT] host_name_ext``; None skips
+      ``late_rows``.
 
   Returns:
     dict: The DB sections keyed by name.
@@ -1091,6 +1176,9 @@ def collect_db(
     "power_metrics": guard(
       "power_metrics", collect_power_metrics, db, contract
     ),
+    "late_rows": guard(
+      "late_rows", collect_late_rows, db, windows, host_name_ext
+    ),
   }
 
 
@@ -1104,6 +1192,7 @@ def build_document(
   quiescence_days: float | None,
   archive_dir: str | None,
   collected_at: float,
+  host_name_ext: str | None = None,
 ) -> dict:
   """Assemble the facts document (header, DB sections, last exit, queries).
 
@@ -1117,6 +1206,8 @@ def build_document(
     quiescence_days (float | None): ``metrics_backfill_quiescence_days``.
     archive_dir (str | None): Archive directory.
     collected_at (float): Unix time of the collection.
+    host_name_ext (str | None): ``[DEFAULT] host_name_ext``; None skips
+      ``late_rows``.
 
   Returns:
     dict: The document ``facts_schema.json`` describes.
@@ -1143,6 +1234,7 @@ def build_document(
       "failed_final_reason": reason,
       "gate_failed_reason": gate_reason,
       "quiescence_days": quiescence_days,
+      "host_name_ext": host_name_ext,
       "fresh_window_days": FRESH_WINDOW_DAYS,
       "coverage_window_h": [COVERAGE_WINDOW_START_H, COVERAGE_WINDOW_END_H],
       "backfill_count_cap": BACKFILL_COUNT_CAP,
@@ -1150,7 +1242,9 @@ def build_document(
     },
     "windows": {k: _iso(v) for k, v in windows.items()},
   }
-  doc.update(collect_db(db, windows, contract, reason, gate_reason))
+  doc.update(
+    collect_db(db, windows, contract, reason, gate_reason, host_name_ext)
+  )
   doc["last_exit"] = db.col.guard("last_exit", collect_last_exit, archive_dir)
   doc["queries"] = list(getattr(db.session, "executed", []))
   doc["errors"] = db.col.errors
@@ -1202,6 +1296,27 @@ def _quiescence_days(col: _Collector) -> float | None:  # noqa: F821
     return None
 
 
+def _host_name_ext(col: _Collector) -> str | None:  # noqa: F821
+  """Return ``[DEFAULT] host_name_ext`` via conf_parser, or None.
+
+  Args:
+    col (_Collector): Error sink (a getter failure is noted).
+
+  Returns:
+    str | None: The domain suffix, or None when the getter failed.
+
+  Examples:
+    >>> _host_name_ext(_Collector())  # doctest: +SKIP
+  """
+  try:
+    from hpcperfstats.dbload.lib import conf_parser
+
+    return str(conf_parser.get_host_name_ext() or "")
+  except Exception as exc:
+    col.note("config", f"host_name_ext: {type(exc).__name__}: {exc}")
+    return None
+
+
 def _metrics_constants(
   col: _Collector,  # noqa: F821
 ) -> tuple[int | None, str | None, str | None]:
@@ -1246,6 +1361,7 @@ def main() -> int:
   db = DbRun(col, None)
   archive_dir = _resolve_archive_dir(col)
   quiescence = _quiescence_days(col)
+  host_name_ext = _host_name_ext(col)
   collected_at = datetime.now().timestamp()
   connection = None
   contract = reason = gate_reason = None
@@ -1278,6 +1394,7 @@ def main() -> int:
       quiescence_days=quiescence,
       archive_dir=archive_dir,
       collected_at=collected_at,
+      host_name_ext=host_name_ext,
     )
   finally:
     if connection is not None:

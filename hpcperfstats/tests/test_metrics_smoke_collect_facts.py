@@ -57,6 +57,7 @@ DB_SECTIONS = (
   "nvidia_gpu_flops_rows",
   "opa_traffic",
   "power_metrics",
+  "late_rows",
 )
 POWER_TEMPLATES = ("power_metrics_jobs", "power_metrics_rows")
 
@@ -155,6 +156,10 @@ def _rows() -> dict[str, list[dict]]:
       {"metric": "node_gflop_per_wh", "with_value": 30, "with_reason": 10},
       {"metric": "cpu_energy_wh", "with_value": 33, "with_reason": 7},
     ],
+    "late_rows": [
+      {"jid": "8", "end_time": datetime(2026, 12, 5, 9, tzinfo=UTC), "late": 0},
+      {"jid": "7", "end_time": datetime(2026, 12, 5, 8, tzinfo=UTC), "late": 1},
+    ],
   }
 
 
@@ -186,6 +191,7 @@ def _document(
   quiescence: float | None = 7.0,
   archive_dir: str | None = None,
   db_down: str | None = None,
+  host_name_ext: str | None = "example.edu",
 ) -> tuple[dict, FakeSession]:
   """Build one facts document with a fake session; JSON round-trip it."""
   session = FakeSession(rows if rows is not None else _rows(), raises)
@@ -200,6 +206,7 @@ def _document(
     quiescence_days=quiescence,
     archive_dir=archive_dir,
     collected_at=NOW.timestamp(),
+    host_name_ext=host_name_ext,
   )
   return json.loads(json.dumps(doc, default=str)), session
 
@@ -234,7 +241,12 @@ def test_healthy_document_shapes_every_template_and_validates(ns) -> None:
     "opa_traffic",
     "power_metrics_jobs",
     "power_metrics_rows",
+    "late_rows",
   ]
+  assert doc["late_rows"] == {
+    "jobs": 2,
+    "late": [{"jid": "7", "end_time": "2026-12-05T08:00:00+00:00"}],
+  }
   assert doc["nvidia_gpu_flops_rows"]["devices"] == 32
   assert doc["nvidia_gpu_flops_rows"]["examples"] == []
   assert doc["power_metrics"]["jobs"] == 40
@@ -272,6 +284,7 @@ MIN_RUNTIME_TEMPLATES = (
   "backfill_below_contract",
   "backfill_dirty",
   "artifacts",
+  "late_rows",
 )
 
 
@@ -500,6 +513,35 @@ def test_unknown_contract_skips_contract_sections(ns) -> None:
   assert "skipped" in doc["partial_final"]
   ran = {q["template"] for q in session.executed}
   assert not ran & {"backfill_below_contract", "failed_final", "partial_final"}
+
+
+def test_unknown_host_name_ext_skips_late_rows_only(ns) -> None:
+  doc, session = _document(ns, host_name_ext=None)
+  jsonschema.validate(doc, SCHEMA)
+  assert "skipped" in doc["late_rows"]
+  assert "skipped" not in doc["partial_final"]
+  assert "late_rows" not in {q["template"] for q in session.executed}
+
+
+def test_late_rows_sql_probes_rows_outside_the_persisted_bounds(ns) -> None:
+  """Late rows: on the job's hosts, inside its window, outside the
+  telemetry bounds update_metrics persisted; only unstamped processed jobs
+  that the backfill lane did not skip, short host_list names given the
+  site suffix (``update_metrics._fqdn_hosts_for_job``)."""
+  sql = ns["LATE_ROWS_SQL"]
+  for part in (
+    "hd.time > j.tl AND hd.time <= j.end_time",
+    "hd.time >= j.start_time AND hd.time < j.tf",
+    "metrics_dirty_at IS NULL",
+    "metrics_skipped_since IS NULL",
+    "metrics_distinct_time_count IS NOT NULL",
+    "ELSE h || %(host_suffix)s",
+    "ORDER BY end_time DESC LIMIT %(limit)s",
+  ):
+    assert part in sql, part
+  params = _params(ns)["late_rows"]
+  assert params["host_suffix"] == ".example.edu"
+  assert params["limit"] == ns["LATE_ROWS_JOB_LIMIT"]
 
 
 def test_unknown_quiescence_skips_partial_final_only(ns) -> None:

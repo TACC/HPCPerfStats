@@ -9,7 +9,8 @@ A/B arm ``HPCPERFSTATS_HOST_INSERT_ARM=baseline|candidate`` selects Django
   Attributes:
   HOST_DATA_COPY_COLUMNS (tuple[str, ...]): Column order for COPY / INSERT.
   _STAGE_DDL (str): TEMP staging table DDL (ON COMMIT DELETE ROWS).
-  _STAGE_INSERT (str): INSERT...SELECT...ON CONFLICT DO NOTHING SQL.
+  _STAGE_INSERT (str): INSERT...SELECT...ON CONFLICT DO NOTHING SQL; returns
+    one ``(host, min(time), max(time))`` row per host of the rows it inserted.
   _HOST_STAGE_NAME (str): Host COPY stage table name.
   _HOST_CONFLICT_COLS (tuple[str, ...]): Unique key columns for pre-COPY
     collapse (same as Timescale ON CONFLICT target).
@@ -56,6 +57,7 @@ CREATE TEMP TABLE IF NOT EXISTS host_data_ingest_stage (
 """
 
 _STAGE_INSERT = """
+WITH inserted AS (
 INSERT INTO host_data (
   time, host, jid, type, dev, event, unit, value, delta, arc
 )
@@ -63,6 +65,9 @@ SELECT
   time, host, jid, type, dev, event, unit, value, delta, arc
 FROM host_data_ingest_stage
 ON CONFLICT (time, host, type, event, dev) DO NOTHING
+RETURNING host, time
+)
+SELECT host, min(time), max(time) FROM inserted GROUP BY host
 """
 
 _HOST_STAGE_NAME = "host_data_ingest_stage"
@@ -703,24 +708,28 @@ def host_data_objs_to_copy_bytes(objs: Sequence[Any]) -> bytes:
   return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _write_host_copy_payload(payload: bytes) -> None:
+def _write_host_copy_payload(payload: bytes) -> dict[str, tuple[Any, Any]]:
   """
   COPY ``payload`` into the host staging table and run the insert.
 
   When write telemetry is on, records ``stage_ddl_s``, ``copy_s``, and
-  ``conflict_insert_s``. The ``DO NOTHING`` statement is unchanged.
+  ``conflict_insert_s``. Conflicting rows are skipped (``DO NOTHING``); the
+  insert returns the time span of the rows it did insert, per host, so
+  ingest can mark the jobs those late rows belong to.
 
   Args:
     payload (bytes): UTF-8 text COPY body. Empty skips the statement.
 
   Returns:
-    None
+    dict[str, tuple[Any, Any]]: ``host -> (first, last)`` of inserted rows;
+    empty when nothing was inserted.
 
   Examples:
     >>> _write_host_copy_payload(b"")
+    {}
   """
   if not payload:
-    return
+    return {}
   from contextlib import nullcontext
 
   from django.db import connection, transaction
@@ -748,8 +757,10 @@ def _write_host_copy_payload(payload: bytes) -> None:
       copy.write(payload)
     with conflict_cm:
       cursor.execute(_STAGE_INSERT)
+      spans = {host: (first, last) for host, first, last in cursor.fetchall()}
   if created:
     _mark_copy_stage(connection, _HOST_STAGE_NAME)
+  return spans
 
 
 def bulk_insert_host_rows(

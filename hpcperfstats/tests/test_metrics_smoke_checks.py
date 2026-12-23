@@ -269,6 +269,7 @@ def facts(
     "nvidia_gpu_flops_rows": gpu_rows(now),
     "opa_traffic": opa_rows(now),
     "power_metrics": power(),
+    "late_rows": {"jobs": 40, "late": []},
     "last_exit": {
       "present": True,
       "mtime": BASE,
@@ -638,6 +639,10 @@ CASES: dict[str, tuple[str, Callable[[], K.TierContext]]] = {
     ),
   ),
   "METRICS-DIRTY-STALE": ("fail", lambda: later([], facts_doc=dirty_facts(2))),
+  "METRICS-LATE-ROWS-UNSTAMPED": (
+    "fail",
+    lambda: later([], facts_doc=facts(late_rows=late_rows(HOUR))),
+  ),
   "METRICS-GPU-FLOPS-ROWS": (
     "fail",
     lambda: later(
@@ -1593,6 +1598,45 @@ def test_gpu_flops_rows_skipped_section_is_skipped():
   assert f.severity == "skipped"
 
 
+LATE = "METRICS-LATE-ROWS-UNSTAMPED"
+
+
+def late_rows(*ended_at: float) -> dict:
+  """``late_rows`` with one unstamped late job per end time after BASE."""
+  return {
+    "jobs": 40,
+    "late": [
+      {"jid": str(100 + i), "end_time": iso(sec).replace("Z", "+00:00")}
+      for i, sec in enumerate(ended_at)
+    ],
+  }
+
+
+def test_late_rows_fail_names_jobs_that_ended_after_the_pipeline_start():
+  """A job computed and late-ingested by this image with no dirty stamp."""
+  f = run(LATE, later([], facts_doc=facts(late_rows=late_rows(-HOUR, HOUR))))
+  assert f.severity == "fail"
+  assert "2 of 40 processed job(s)" in f.message
+  assert "1 ended after the pipeline start (jid 101)" in f.message
+
+
+def test_late_rows_before_the_pipeline_start_only_warn():
+  """The old image may have written those rows (no stamp then)."""
+  f = run(LATE, later([], facts_doc=facts(late_rows=late_rows(-HOUR))))
+  assert f.severity == "warn"
+  assert "ended before it (jid 100)" in f.message
+
+
+def test_late_rows_none_late_passes():
+  assert sev(LATE, later([])) == "info"
+
+
+def test_late_rows_skipped_section_is_skipped():
+  doc = facts(late_rows={"skipped": "host_name_ext unknown"})
+  f = run(LATE, later([], facts_doc=doc))
+  assert f.severity == "skipped" and "host_name_ext" in f.message
+
+
 OPA = "METRICS-OPA-TRAFFIC-NOT-MEASURED"
 
 
@@ -1716,3 +1760,40 @@ def test_power_metrics_stored_skipped_section_is_skipped():
   f = run("METRICS-POWER-METRICS-STORED", later([], facts_doc=doc))
   assert f.severity == "skipped"
   assert "contract 19 below 20" in f.message
+
+
+CANCEL_BOOT = BOOT.replace(
+  "drain_s=1.000 stall_reason=", "drain_s=1.000 drain_cancelled=3 stall_reason="
+)
+
+
+def test_previous_exit_passes_a_drain_that_cancelled_and_exited_clean():
+  """hpcperfstats04 2026-12-22: the drain now cancels in-flight compute
+  statements; a clean exit after cancelling passes and names the count."""
+  f = run("METRICS-T0-PREVIOUS-EXIT", ctx(boot_lines(boot=CANCEL_BOOT)))
+  assert f.severity == "info"
+  assert "clean shutdown (SIGTERM)" in f.message
+  assert "after the drain cancelled 3 in-flight statement(s)" in f.message
+  assert f.actual["drain_cancelled"] == "3"
+
+
+@pytest.mark.parametrize(
+  "cancelled", ["drain_cancelled=3", "drain_cancelled=-"]
+)
+def test_previous_exit_still_warns_a_killed_drain_that_cancelled(cancelled):
+  """Failing case: cancelling statements is no pass when supervisord still
+  SIGKILLed the drain (drain_killed stays warn, with or without cancels)."""
+  boot = CANCEL_BOOT.replace(
+    "previous_exit=clean", "previous_exit=drain_killed"
+  )
+  boot = boot.replace("drain_cancelled=3", cancelled)
+  f = run("METRICS-T0-PREVIOUS-EXIT", ctx(boot_lines(boot=boot)))
+  assert f.severity == "warn"
+  assert ("cancelled 3" in f.message) == cancelled.endswith("3")
+
+
+def test_old_boot_line_without_drain_cancelled_grades_as_before():
+  """A boot_ready from an image without the token names no cancels."""
+  f = run("METRICS-T0-PREVIOUS-EXIT", ctx(boot_lines(boot=BOOT)))
+  assert f.severity == "info"
+  assert "cancelled" not in f.message

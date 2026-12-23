@@ -8,7 +8,8 @@
     "schema_version", "collected_at", "collector_pid", "archive_dir",
     "config", "windows", "fresh_coverage", "backfill", "failed_final",
     "partial_final", "artifacts", "backfill_cursor", "nvidia_gpu_flops_rows",
-    "opa_traffic", "power_metrics", "last_exit", "queries", "errors"
+    "opa_traffic", "power_metrics", "late_rows", "last_exit", "queries",
+    "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -20,7 +21,7 @@
       "type": "object",
       "required": [
         "contract_version", "failed_final_reason", "gate_failed_reason",
-        "quiescence_days", "fresh_window_days", "coverage_window_h", "backfill_count_cap",
+        "quiescence_days", "host_name_ext", "fresh_window_days", "coverage_window_h", "backfill_count_cap",
         "statement_timeout_ms"
       ],
       "additionalProperties": false,
@@ -29,6 +30,7 @@
         "failed_final_reason": {"type": ["string", "null"], "description": "METRICS_FAILED_FINAL_REASON"},
         "gate_failed_reason": {"type": ["string", "null"], "description": "INSUFFICIENT_DATA_FOR_METRICS_PROCESSING, the window-coverage gate-failure marker (null when lib.metrics did not import)"},
         "quiescence_days": {"type": ["number", "null"], "description": "metrics_backfill_quiescence_days (conf_parser)"},
+        "host_name_ext": {"type": ["string", "null"], "description": "[DEFAULT] host_name_ext (conf_parser); null skips late_rows"},
         "fresh_window_days": {"type": "integer"},
         "coverage_window_h": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "[start, end] hours before now"},
         "backfill_count_cap": {"type": "integer"},
@@ -234,6 +236,32 @@
             "node_missing_example": {"type": ["string", "null"], "description": "smallest jid of the node_missing jobs"},
             "cpu_expected": {"$ref": "#/$defs/count", "description": "jobs with a job_cpu_gpu_watt_hours value whose cpu_energy_wh is not the module-power reason"},
             "cpu_with_value": {"$ref": "#/$defs/count", "description": "jobs with a cpu_energy_wh value"}
+          }
+        }
+      ]
+    },
+    "late_rows": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "required": ["jobs", "late"],
+          "additionalProperties": false,
+          "properties": {
+            "jobs": {"$ref": "#/$defs/count", "description": "newest processed ended jobs of the fresh window probed (at most LATE_ROWS_JOB_LIMIT; no metrics_dirty_at, not backfill-skipped, telemetry bounds set)"},
+            "late": {
+              "type": "array",
+              "description": "probed jobs with host_data on their hosts inside [start_time, end_time] but outside their persisted telemetry bounds: rows that landed after the persist with no dirty stamp",
+              "items": {
+                "type": "object",
+                "required": ["jid", "end_time"],
+                "additionalProperties": false,
+                "properties": {
+                  "jid": {"type": "string"},
+                  "end_time": {"type": ["string", "null"], "description": "job end_time (ISO)"}
+                }
+              }
+            }
           }
         }
       ]

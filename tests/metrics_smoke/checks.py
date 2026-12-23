@@ -286,12 +286,21 @@ def _grade_previous(tokens: dict[str, str]) -> tuple[str, str]:
 
   Returns:
     tuple[str, str]: Severity and text; the text ends with
-    ``(stall_reason=<R> stall_detail=<D>)`` when the line names them.
+    ``(stall_reason=<R> stall_detail=<D>)`` when the line names them. A
+    ``drain_cancelled=`` above 0 (statements the shutdown drain cancelled)
+    is named in the text and never changes the severity: a drain that
+    cancelled and exited clean passes, one that was still killed warns.
   """
   prev = tokens.get("previous_exit")
   code, reason = tokens.get("exit_code", "-"), tokens.get("exit_reason", "-")
   stall = tokens.get("stall_reason", "-")
   detail = tokens.get("stall_detail", "-")
+  cancelled = tokens.get("drain_cancelled", "-")
+  cancel_text = (
+    f" after the drain cancelled {cancelled} in-flight statement(s)"
+    if cancelled.isdigit() and int(cancelled) > 0
+    else ""
+  )
   if prev is None:
     return "skipped", "boot_ready has no previous_exit token"
   if prev == "none":
@@ -300,13 +309,14 @@ def _grade_previous(tokens: dict[str, str]) -> tuple[str, str]:
     return "fail", "previous process died without recording its exit"
   if prev == "drain_killed":
     return "warn", (
-      "previous process was killed while stopping; its 'metrics drain"
-      " stack' lines show what the drain waited on (in the deploy's"
-      " pipeline_previous.log for the process the deploy replaced)"
+      f"previous process was killed while stopping{cancel_text}; its"
+      " 'metrics drain stack' lines show what the drain waited on (in the"
+      " deploy's pipeline_previous.log for the process the deploy replaced)"
     )
   severity, text = CLEAN_EXITS.get(
     (code, reason), ("warn", f"unexpected exit code={code} reason={reason}")
   )
+  text += cancel_text
   if stall != "-" or detail != "-":
     extra = f" stall_detail={detail}" if detail != "-" else ""
     text += f" (stall_reason={stall}{extra})"
@@ -464,6 +474,7 @@ def check_previous_exit(ctx: TierContext) -> list[Finding]:
           "previous_exit",
           "exit_code",
           "exit_reason",
+          "drain_cancelled",
           "stall_reason",
           "stall_detail",
         )
@@ -2405,6 +2416,57 @@ def check_dirty_stale(ctx: TierContext) -> list[Finding]:
   return [finding(cid, "info", f"{dirty['n']} dirty, oldest {age:.0f}s")]
 
 
+def check_late_rows_unstamped(ctx: TierContext) -> list[Finding]:
+  """``METRICS-LATE-ROWS-UNSTAMPED``: late host rows stamp their job dirty.
+
+  Every ingest write (sync_timedb COPY and ``db_skip``, listend's live
+  flush) stamps ``metrics_dirty_at`` on the ended jobs its rows overlap, so
+  a processed job never keeps host rows outside the telemetry bounds of its
+  persisted metrics without a stamp. A job that ended after the pipeline
+  started had its metrics and every late row written by this image.
+
+  Args:
+    ctx (TierContext): Tier inputs (facts ``late_rows``).
+
+  Returns:
+    list[Finding]: Fail when a job that ended after the pipeline start has
+    late rows and no stamp; warn when only jobs that ended before it do
+    (the old image may have written their rows); info otherwise.
+  """
+  cid = "METRICS-LATE-ROWS-UNSTAMPED"
+  sec = section(ctx.facts, "late_rows")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "late_rows"))]
+  if not sec["late"]:
+    return [
+      finding(
+        cid,
+        "info",
+        f"none of {sec['jobs']} processed job(s) has late host rows"
+        " without a dirty stamp",
+      )
+    ]
+  after = [
+    j["jid"]
+    for j in sec["late"]
+    if j.get("end_time")
+    and datetime.fromisoformat(j["end_time"]).timestamp() >= ctx.started_at
+  ]
+  named = after or [j["jid"] for j in sec["late"]]
+  ended = "ended after the pipeline start" if after else "ended before it"
+  return [
+    finding(
+      cid,
+      "fail" if after else "warn",
+      f"{len(sec['late'])} of {sec['jobs']} processed job(s) have host rows"
+      " outside their persisted telemetry bounds and no metrics_dirty_at;"
+      f" {len(named)} {ended} (jid {', '.join(named[:5])})",
+      actual=sec,
+      expected="late host rows stamp metrics_dirty_at at ingest",
+    )
+  ]
+
+
 def check_pub_ef(ctx: TierContext) -> list[Finding]:
   """``METRICS-PUB-EF``: the /pub/ EF refresher keeps refreshing.
 
@@ -2797,6 +2859,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     ),
     CheckSpec("METRICS-PARTIAL-FINAL", ("t2",), check_partial_final),
     CheckSpec("METRICS-DIRTY-STALE", T12, check_dirty_stale),
+    CheckSpec("METRICS-LATE-ROWS-UNSTAMPED", T12, check_late_rows_unstamped),
     CheckSpec("METRICS-GPU-FLOPS-ROWS", T12, check_gpu_flops_rows),
     CheckSpec("METRICS-OPA-TRAFFIC-NOT-MEASURED", TIERS, check_opa_traffic),
     CheckSpec("METRICS-POWER-METRICS-STORED", T12, check_power_metrics_stored),

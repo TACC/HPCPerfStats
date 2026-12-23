@@ -65,6 +65,8 @@ from django_valkey import get_valkey_connection
 from valkey import Valkey
 from valkey.exceptions import ValkeyError
 
+import hpcperfstats.dbload.lib.conf_parser as cfg
+
 # Sentinel so we can cache None (e.g. "job not found")
 _CACHE_MISS = object()
 
@@ -530,6 +532,81 @@ def mark_jids_metrics_dirty(jids: Any) -> int:
       | Q(end_time__lt=window_start)
     )
     .update(metrics_dirty_at=now)
+  )
+
+
+def host_list_names_for_fqdn(fqdn: str) -> list[str]:
+  """
+  Return the ``job_data.host_list`` spellings of one ``host_data`` host.
+
+  Inverts ``update_metrics._fqdn_hosts_for_job``, which reads a
+  ``host_list`` entry without a dot as ``<entry>.<host_name_ext>``: the
+  FQDN itself, plus the short name when the FQDN ends in that suffix.
+
+  Args:
+    fqdn (str): ``host_data.host`` (the hostname token of the stats file).
+
+  Returns:
+    list[str]: ``[fqdn]`` or ``[fqdn, short]``.
+
+  Examples:
+    >>> host_list_names_for_fqdn("")
+    []
+  """
+  host = str(fqdn or "").strip()
+  if not host:
+    return []
+  suffix = "." + str(cfg.get_host_name_ext() or "").strip(".")
+  short = host[: -len(suffix)] if host.endswith(suffix) else ""
+  return [host, short] if short and "." not in short else [host]
+
+
+def jids_for_host_spans(spans: Any) -> set[str]:
+  """
+  Return the jobs whose host and window overlap freshly written host rows.
+
+  One ``job_data`` query per ingest write: a job matches a host's span when
+  its ``host_list`` holds that host (``host_list_names_for_fqdn``) and
+  ``[start_time, end_time]`` meets ``[first, last]``. The per-host terms sit
+  under one overlap of every host name and the union of the spans, so the
+  planner can use the ``host_list`` GIN index
+  (``job_data_host_list_gin_idx``) and the ``end_time`` btree instead of one
+  GIN scan per host. ``job_data`` holds only ended jobs, and
+  ``mark_jids_metrics_dirty`` decides which of them to stamp.
+
+  Args:
+    spans (Any): Mapping ``host -> (first, last)`` of aware datetimes.
+
+  Returns:
+    set[str]: Matching jids; empty without spans.
+
+  Examples:
+    >>> jids_for_host_spans({})
+    set()
+  """
+  from django.db.models import Q
+
+  from hpcperfstats.site.lib.machine.models import job_data as _job_data_model
+
+  match = Q()
+  every_name: list[str] = []
+  for host, (first, last) in (spans or {}).items():
+    names = host_list_names_for_fqdn(host)
+    if names:
+      every_name += names
+      match |= Q(
+        host_list__overlap=names, start_time__lte=last, end_time__gte=first
+      )
+  if not match:
+    return set()
+  return set(
+    _job_data_model.objects.filter(
+      host_list__overlap=every_name,
+      start_time__lte=max(last for _f, last in spans.values()),
+      end_time__gte=min(first for first, _l in spans.values()),
+    )
+    .filter(match)
+    .values_list("jid", flat=True)
   )
 
 

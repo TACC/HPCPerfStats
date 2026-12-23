@@ -150,6 +150,10 @@ from hpcperfstats.analysis.metrics.lib.sentinel_reasons import (
   researcher_reason,
   researcher_visible,
 )
+from hpcperfstats.analysis.metrics.lib.statement_cancel import (
+  cancellable_statements,
+  is_shutdown_statement_cancel,
+)
 from hpcperfstats.dbload.lib.db_unavailable import DatabaseUnavailableExit
 from hpcperfstats.dbload.lib.monitor_naming.canonical import (
   AMD_DF_STATS_TYPES,
@@ -2138,6 +2142,10 @@ def _unwrap(args: Any) -> Any:
   """
   Compute one job in a titled worker thread for ``Metrics.run``.
 
+  The compute's statements are ``cancellable_statements``: after SIGTERM
+  the census cancels them and the job returns ``shutdown_cancelled``. The
+  persist runs after this returns, so it is never cancelled.
+
   Args:
     args (Any): Args passed to this helper.
 
@@ -2168,6 +2176,7 @@ def _unwrap(args: Any) -> Any:
         >>> _compute()  # doctest: +SKIP
       """
       with (
+        cancellable_statements(),
         _pg_session_statement_timeout_for_metrics_worker(),
         phase_profile.phase("metrics_compute"),
         consumed_series.consumer_stage("metrics"),
@@ -2200,7 +2209,10 @@ def _unwrap(args: Any) -> Any:
     )
     return {
       "jid": _metrics_jid_value(job),
-      "status": "worker_db_error",
+      # A read the shutdown drain cancelled is retried after the restart.
+      "status": "shutdown_cancelled"
+      if is_shutdown_statement_cancel(exc)
+      else "worker_db_error",
       "rows": [],
       "distinct_time_count": None,
       "error_type": type(exc).__name__,

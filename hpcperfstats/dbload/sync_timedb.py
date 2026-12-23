@@ -34,6 +34,10 @@ Attributes:
   SYNC_TIMEDB_PROCESS_TITLE: Attribute.
   _ARCHIVE_SKIP_FROM_OUTCOME: Attribute.
   _DB_COMPLETE_REASON_TO_SKIP: Attribute.
+  _DIRTY_STAMP_LOG_STATE: ``_log_once_per_key`` state of the ingest dirty
+    stamp failure WARN.
+  _DIRTY_STAMP_WARN_INTERVAL_S: Seconds between ingest dirty stamp failure
+    WARN lines.
   _HOST_ITIMES_CACHE: Attribute.
   _HOST_ITIMES_CACHE_MAX_ENTRIES: Attribute.
   _HOST_ITIMES_CACHE_REFRESH_SECONDS: Attribute.
@@ -146,6 +150,7 @@ from hpcperfstats.dbload.lib.shutdown_utils import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   INGEST_PARSE_FAILED_QUARANTINE_REASON,
+  _log_once_per_key,
   build_tar_append_member_map,
   calendar_date_from_daily_tar_path,
   clear_daily_archive_members_cache,  # noqa: F401
@@ -161,6 +166,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   normalize_daily_compressed_path,
   quarantine_ingest_failed_raw_path,
   raw_stats_path_tar_append_decision,
+  read_stats_file_tail_identity,
   stats_file_is_active_segment,
   update_mutable_tar_authority_after_append,
   verify_tar_archive_readable,
@@ -2765,36 +2771,84 @@ def _jids_from_host_or_proc_payload(payload: Any) -> set[str]:
   return out
 
 
-def _invalidate_jid_caches(stats: Any, proc_stats: Any) -> None:
+_DIRTY_STAMP_WARN_INTERVAL_S = 300.0
+_DIRTY_STAMP_LOG_STATE: dict[str, list[float]] = {}
+
+
+def _merge_host_span(spans: dict, host: str, first: Any, last: Any) -> None:
   """
-  Internal helper to handle invalidate job id caches.
+  Widen ``spans[host]`` to cover ``[first, last]``.
 
   Args:
-    stats (Any): Host dataframe or columnar SoA Mapping.
-    proc_stats (Any): Proc dataframe or empty.
+    spans (dict): ``host -> (first, last)`` being built.
+    host (str): ``host_data.host``.
+    first (Any): Earliest row time.
+    last (Any): Latest row time.
 
   Returns:
     None
 
   Examples:
-    >>> _invalidate_jid_caches(None, None)  # doctest: +SKIP
+    >>> s = {}
+    >>> _merge_host_span(s, "h", 2, 3)
+    >>> _merge_host_span(s, "h", 1, 2)
+    >>> s
+    {'h': (1, 3)}
   """
+  old = spans.get(host)
+  spans[host] = (
+    (first, last) if old is None else (min(old[0], first), max(old[1], last))
+  )
+
+
+def _invalidate_jid_caches(jids: Any = (), host_spans: Any = None) -> None:
+  """
+  Clear jid and plot caches and stamp ``metrics_dirty_at`` after an ingest.
+
+  Every ``host_data`` write calls it once: payloads that carry a ``jid``
+  column pass ``jids``; COPY writes and ``db_skip`` files pass the hosts and
+  time span of their rows, and ``cache_utils.jids_for_host_spans`` finds the
+  jobs in one ``job_data`` query. ``mark_jids_metrics_dirty`` stamps only
+  ended jobs that need a recompute. Best effort: a failure never fails the
+  ingest and logs one WARN per ``_DIRTY_STAMP_WARN_INTERVAL_S``
+  (``suppressed_n=``).
+
+  Args:
+    jids (Any): Iterable of jid strings from the payload.
+    host_spans (Any): Mapping ``host -> (first, last)`` of written rows, or
+      None.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _invalidate_jid_caches()
+  """
+  found: set[str] = set(jids or ())
   try:
     from hpcperfstats.site.lib.machine.cache_utils import (
       invalidate_jid_derived_cache_keys,
       invalidate_job_plot_cache_keys_for_jids,
+      jids_for_host_spans,
       mark_jids_metrics_dirty,
     )
 
-    jids = _jids_from_host_or_proc_payload(stats)
-    jids.update(_jids_from_host_or_proc_payload(proc_stats))
-    if jids:
-      invalidate_jid_derived_cache_keys(jids, ingest_fast=True)
-      invalidate_job_plot_cache_keys_for_jids(jids, ingest_fast=True)
+    if host_spans:
+      found |= jids_for_host_spans(host_spans)
+    if found:
+      invalidate_jid_derived_cache_keys(found, ingest_fast=True)
+      invalidate_job_plot_cache_keys_for_jids(found, ingest_fast=True)
       # Late rows for a finished job: update_metrics must recompute it.
-      mark_jids_metrics_dirty(jids)
-  except Exception:
-    pass
+      mark_jids_metrics_dirty(found)
+  except Exception as exc:
+    _log_once_per_key(
+      _DIRTY_STAMP_LOG_STATE,
+      "dirty_stamp",
+      f"WARN: ingest dirty stamp failed jids={len(found)}"
+      f" hosts={len(host_spans or ())} err={type(exc).__name__}: {exc}",
+      interval_s=_DIRTY_STAMP_WARN_INTERVAL_S,
+      log_fn=log_print,
+    )
 
 
 @contextmanager
@@ -3170,6 +3224,10 @@ def _write_stats_payload_to_db(
     with _held_ingest_write_timing():
       _insert_proc_data_individually(proc_stats)
       individual_need = _insert_host_data_individually(stats)
+    _invalidate_jid_caches(
+      _jids_from_host_or_proc_payload(stats)
+      | _jids_from_host_or_proc_payload(proc_stats)
+    )
     return (
       stats_file,
       individual_need if individual_need is not None else need_archival,
@@ -3178,13 +3236,15 @@ def _write_stats_payload_to_db(
   if isinstance(stats, dict) and "host_copy" in stats:
     host_copy = stats.get("host_copy") or b""
     proc_copy = stats.get("proc_copy") or b""
+    host_spans: dict[str, tuple[Any, Any]] = {}
     try:
       _time_ingest_db_reconnect()
       step = _ingest_write_frame_slice_rows()
       with _held_ingest_write_timing():
         for part in _copy_bytes_slices(host_copy, step):
           _note_ingest_write_progress()
-          _write_host_copy_payload(part)
+          for host, span in (_write_host_copy_payload(part) or {}).items():
+            _merge_host_span(host_spans, host, *span)
         for part in _copy_bytes_slices(proc_copy, step):
           _note_ingest_write_progress()
           _write_proc_copy_payload(part)
@@ -3196,6 +3256,7 @@ def _write_stats_payload_to_db(
           context="sync_timedb copy bytes",
         )
       raise CodonCopyFailed(str(copy_exc)) from copy_exc
+    _invalidate_jid_caches(host_spans=host_spans)
     return stats_file, need_archival, True
   individual_need_archival = None
   copy_proc = use_copy_proc_insert()
@@ -3320,7 +3381,10 @@ def _write_stats_payload_to_db(
       individual_need_archival = need_archival
 
   with _held_parse_stage("jid_invalidate_s"):
-    _invalidate_jid_caches(stats, proc_stats)
+    _invalidate_jid_caches(
+      _jids_from_host_or_proc_payload(stats)
+      | _jids_from_host_or_proc_payload(proc_stats)
+    )
   if DEBUG:
     log_print("File successfully added to DB")
   return (
@@ -4183,6 +4247,14 @@ def _resolve_streaming_ingest_start_impl(
       if start_idx == -1:
         db_complete_reason = "db_complete_full_scan"
   if start_idx == -1:
+    # Every row is in the DB already; stamp their jobs anyway as a safety
+    # net for live rows that listend dropped and this file now covers.
+    spans = {host: (timestamp_utc, timestamp_utc)}
+    with suppress(OSError):
+      tail_host, tail_utc = read_stats_file_tail_identity(stats_file)
+      if tail_host:
+        _merge_host_span(spans, tail_host, tail_utc, tail_utc)
+    _invalidate_jid_caches(host_spans=spans)
     need_archival, archive_skip_meta = _need_archival_and_archive_skip_meta(
       stats_file
     )

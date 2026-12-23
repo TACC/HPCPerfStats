@@ -362,6 +362,9 @@ class LastExitRecorder:
     previous_stall_detail: ``stall_detail`` of that record when it is a
       clean exit (whitespace-free, at most ``STALL_DETAIL_MAX_CHARS``),
       else None; records before schema version 4 have none.
+    previous_drain_cancelled: ``drain_cancelled`` of that record when it is
+      a clean or ``drain_killed`` exit, else None (also for records written
+      before the key existed).
     handlers_installed: Set True by the daemon once its cooperative
       shutdown handlers are installed (sync_timedb grades a SIGTERM before
       that as ``boot_interrupted``).
@@ -407,6 +410,7 @@ class LastExitRecorder:
     )
     self.previous_stall_reason: str | None = None
     self.previous_stall_detail: str | None = None
+    self.previous_drain_cancelled: int | None = None
     self.handlers_installed = False
     self._log_fn = log_fn or log_print
     self._record: dict[str, Any] = {}
@@ -482,6 +486,14 @@ class LastExitRecorder:
     if isinstance(detail, str):
       detail = _single_token(detail)[:STALL_DETAIL_MAX_CHARS]
     self.previous_stall_detail = detail or None
+    cancelled = (raw or {}).get("drain_cancelled")
+    self.previous_drain_cancelled = (
+      cancelled
+      if self.previous[0] in ("clean", "drain_killed")
+      and isinstance(cancelled, int)
+      and not isinstance(cancelled, bool)
+      else None
+    )
     self._record = {
       "schema_version": LAST_EXIT_SCHEMA_VERSION,
       "state": "running",
@@ -497,6 +509,7 @@ class LastExitRecorder:
       "stall_reason": None,
       "stall_detail": None,
       "drain_s": None,
+      "drain_cancelled": None,
       "exited_at": None,
     }
     self._write()
@@ -545,6 +558,35 @@ class LastExitRecorder:
       stopping_at=time.time(),
       signal=signal_name,
     )
+    self._write()
+
+  def note_drain_cancelled(self, total: int) -> None:
+    """
+    Record how many in-flight statements the shutdown drain cancelled.
+
+    Kept through ``mark_exited``, so the next boot reports it for a clean
+    exit and for a ``drain_killed`` one (the record still says
+    ``stopping``).
+
+    Args:
+      total (int): Statements cancelled since the drain began.
+
+    Returns:
+      None
+
+    Examples:
+      >>> import tempfile
+      >>> side = LastExitSidecar("x", "x", ())
+      >>> rec = LastExitRecorder(tempfile.mkdtemp(), side)
+      >>> rec.begin()
+      >>> rec.note_drain_cancelled(3)
+      >>> side.read(rec.archive_dir)["drain_cancelled"]
+      3
+      >>> rec.close()
+    """
+    if not self._record:
+      return
+    self._record["drain_cancelled"] = int(total)
     self._write()
 
   def mark_exited(
