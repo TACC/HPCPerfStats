@@ -499,7 +499,8 @@ SIGNATURES: tuple[Signature, ...] = (
     _ERRORS,
     regex=r"\[rabbitmq-watcher\] (?:ERROR threshold_gib=\d+ )?mem_used_gib=",
     example="[rabbitmq-watcher] mem_used_gib=5.20 mem_used_bytes=1"
-    " connections=2143",
+    " connections=2143 disk_free_bytes=9000 disk_free_limit_bytes=1000"
+    " disk_alarm=0",
     modules=(_WATCHER,),
   ),
   line(

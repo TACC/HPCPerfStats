@@ -328,6 +328,7 @@ On hosts with less than 96 GiB RAM, lower `mem_limit`, `memswap_limit` and the a
 | Default queue type | `services-conf/rabbitmq_default_queue_type.conf` (`default_queue_type = quorum`); new durable monitor ingest queues are quorum                                                 |
 | Frame size         | `services-conf/rabbitmq_frame_max.conf` (`frame_max = 131072`, the RabbitMQ default), matching pika `LISTEND_AMQP_FRAME_MAX`                                                   |
 | Quorum WAL         | `services-conf/rabbitmq_quorum_wal.conf` (`quorum_queue.wal_max_size_bytes = 64000000`), so a boot replays the quorum WAL within the fixed 60 s Ra wait                        |
+| Disk limit         | `disk_free_limit` in the generated `services-conf/rabbitmq_site/disk_limit.conf`; see [Disk limit](#disk-limit)                                                                |
 | Node name          | Static `hostname: rabbitmq-prod` and `RABBITMQ_NODENAME=rabbit@rabbitmq-prod`, so recreates add no `rabbit@*` mnesia trees                                                     |
 | Management login   | `loopback_users.guest = false` in `services-conf/rabbitmq_management.conf`, so `web` can authenticate to `rabbitmq`                                                            |
 
@@ -335,12 +336,25 @@ On hosts with less than 96 GiB RAM, lower `mem_limit`, `memswap_limit` and the a
 Recreate `rabbitmq` after changing limits, the watermark, the quorum WAL cap, logging, crash-dump knobs or `ERL_FLAGS`; recreate `rabbitmq` and `pipeline` after changing `rabbitmq_frame_max.conf` ([Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change)).
 Existing brokers and the quorum default are in [Upgrade the stack](../how-to/operate/upgrade-the-stack.md#recreate-the-broker-after-a-config-change); recovery and preserve-extract are in [Recover RabbitMQ](../how-to/operate/recover-rabbitmq.md).
 
+### Disk limit
+
+RabbitMQ blocks every publisher while the free space of `/var/lib/rabbitmq` is below `disk_free_limit`; its built-in value of 50 MB is too small to stop a broker before the disk is full.
+`scripts/rebuild_full_site.sh` and `scripts/rebuild_pipeline.sh` set a site value after the stack is up (`scripts/lib/rabbitmq_disk_limit.sh`).
+They write it to `services-conf/rabbitmq_site/disk_limit.conf`, which the broker reads at start through `RABBITMQ_CONFIG_FILES`, and apply it to the running broker with `rabbitmqctl set_disk_free_limit`.
+
+- Broker data on the archive filesystem: the broker tier of the archive space budget, derived from `archive_space_low_pct` and the measured raw inflow. It is below the level where `listend` stops consuming, so `listend` pauses first and the broker blocks nodes only if the disk keeps filling.
+- Broker data on its own filesystem: the same tier for that filesystem's size, without the inflow.
+
+A blocked node keeps its samples in its own spool and sends them when the broker accepts again.
+When the step cannot measure or set the limit it prints a `WARN` line, the rebuild goes on, and the broker keeps the limit it has.
+
 ### Broker monitoring
 
 The staff Admin Monitor RabbitMQ statistics page uses the management HTTP API from `web`, not AMQP.
 
 The pipeline supervisord program `rabbitmq-watcher` polls the management API every 5 min and logs lines that start with `[rabbitmq-watcher]`.
 It logs a literal `ERROR` at 40 GiB and every +10 GiB above that.
+The line also carries `disk_free_bytes=`, `disk_free_limit_bytes=` and `disk_alarm=`; the deploy smoke check `LISTEND-BROKER-DISK-LIMIT` grades them.
 
 To inspect the broker, use `rabbitmqctl status` (its Alarms section and the watermark).
 Do not use `rabbitmqctl list_alarms`: it is absent on RabbitMQ 4.4.1, the pinned image.

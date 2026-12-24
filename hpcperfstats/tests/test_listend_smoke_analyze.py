@@ -68,7 +68,11 @@ FACTS = {
   },
   "errors": [],
 }
-WATCHER = "[rabbitmq-watcher] mem_used_gib=1.0 mem_used_bytes=1 connections=9"
+WATCHER = (
+  "[rabbitmq-watcher] mem_used_gib=1.0 mem_used_bytes=1 connections=9"
+  " disk_free_bytes=9000000000000 disk_free_limit_bytes=1000000000000"
+  " disk_alarm=0"
+)
 
 
 def tier_dir(

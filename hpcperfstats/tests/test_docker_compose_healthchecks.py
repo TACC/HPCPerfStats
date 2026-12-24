@@ -502,6 +502,14 @@ def test_docker_compose_rabbitmq_caps_quorum_wal_size():
   assert "services-conf/rabbitmq_quorum_wal.conf" in services
 
 
+def test_docs_describe_the_rabbitmq_disk_limit():
+  """The generated broker limit is documented where operators look for it."""
+  repo_root = Path(__file__).resolve().parents[2]
+  services = (repo_root / _COMPOSE_SERVICES_DOC).read_text()
+  assert "services-conf/rabbitmq_site/disk_limit.conf" in services
+  assert "`rabbitmqctl set_disk_free_limit`" in services
+
+
 def test_docker_compose_rabbitmq_vm_memory_cap_is_96gib():
   """Unbounded RMQ RSS OOM'd the host; 96g cgroup + 64GiB watermark headroom (lowered from 80GiB)."""
   repo_root = Path(__file__).resolve().parents[2]

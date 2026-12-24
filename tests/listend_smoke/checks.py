@@ -3086,6 +3086,49 @@ def check_watcher(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", f"{len(rows)} watcher lines, no ERROR band")]
 
 
+def check_broker_disk_limit(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-BROKER-DISK-LIMIT``: the broker blocks on a site-sized limit.
+
+  Source: disk tokens of the newest rabbitmq-watcher line that has them.
+
+  Args:
+    ctx (ListendContext): Tier inputs (rabbitmq-watcher lines).
+
+  Returns:
+    list[Finding]: Fail while the disk alarm blocks publishers, or when the
+    limit is RabbitMQ's built-in default after T0 (warn at T0: the first
+    poll can precede the rebuild step); skipped without the tokens.
+
+  Examples:
+    >>> check_broker_disk_limit(ListendContext("t0", [], None, 0.0, 5.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-BROKER-DISK-LIMIT"
+  rows = [r for r in ctx.watcher if "disk_free_limit_bytes" in r.tokens]
+  if not rows:
+    return [finding(cid, "skipped", "no watcher line with disk tokens")]
+  last = rows[-1]
+  free = last.tokens.get("disk_free_bytes", "?")
+  limit = int(last.tokens["disk_free_limit_bytes"])
+  if last.tokens.get("disk_alarm") == "1":
+    severity, text = "fail", "broker disk alarm blocks every publisher"
+  elif limit <= C.BROKER_DEFAULT_DISK_LIMIT_BYTES:
+    severity = "warn" if ctx.tier == "t0" else "fail"
+    text = "broker still has the built-in disk_free_limit"
+  else:
+    severity, text = "info", "broker disk_free_limit set"
+  return [
+    finding(
+      cid,
+      severity,
+      f"{text} (limit {limit}, free {free} bytes)",
+      evidence=[] if severity == "info" else [last],
+    )
+  ]
+
+
 def _error_class(r: Record) -> str:
   """Fold an error line into its class (digits as ``N``, 80 characters).
 
@@ -3238,6 +3281,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-AMQP-ERRORS", TIERS, check_amqp_errors),
     CheckSpec("LISTEND-REBIND", TIERS, check_rebind),
     CheckSpec("LISTEND-WATCHER", TIERS, check_watcher),
+    CheckSpec("LISTEND-BROKER-DISK-LIMIT", TIERS, check_broker_disk_limit),
     CheckSpec(C.ERR, TIERS, check_component_errors),
     CheckSpec("LISTEND-LOG-VOLUME", TIERS, check_log_volume),
   )

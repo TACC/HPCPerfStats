@@ -73,6 +73,8 @@ Attributes:
     ``reconnect_total`` that fail.
   WATCHER_INTERVAL_S (float): rabbitmq-watcher cadence (the capture saw
     302-303 s gaps).
+  BROKER_DEFAULT_DISK_LIMIT_BYTES (int): RabbitMQ's built-in
+    ``disk_free_limit``, far too small for a site.
   WATCHER_GAP_FAIL_S (float): Watcher line gap that fails (three
     intervals).
   DB_IDLE_FAIL_S (float): ``busy_idle_s db`` that fails (live DB only).
@@ -156,6 +158,7 @@ LOG_BOOT_GRACE_S = 600.0
 RECONNECT_RISING_N = 5
 WATCHER_INTERVAL_S = 300.0
 WATCHER_GAP_FAIL_S = 3 * WATCHER_INTERVAL_S
+BROKER_DEFAULT_DISK_LIMIT_BYTES = 50_000_000
 DB_IDLE_FAIL_S = 300.0
 DB_DROP_FAIL_FRAC = 0.01
 DB_RESPAWN_FAIL_N = 2
@@ -405,6 +408,12 @@ REGISTRY: tuple[Component, ...] = (
     ("LISTEND-WATCHER",),
     f"{NA_PREFIX}the watcher reports, it has no queue",
     ("LISTEND-WATCHER",),
+  ),
+  _sub(
+    "broker-disk",
+    ("LISTEND-BROKER-DISK-LIMIT",),
+    f"{NA_PREFIX}a limit, it has no queue",
+    ("LISTEND-BROKER-DISK-LIMIT",),
   ),
   _sub(
     "broker-boot",

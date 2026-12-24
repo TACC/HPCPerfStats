@@ -27,6 +27,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
 # shellcheck source=lib/pipeline_supervisor_shutdown.sh
 source "${SCRIPT_DIR}/lib/pipeline_supervisor_shutdown.sh"
+# shellcheck source=lib/rabbitmq_disk_limit.sh
+source "${SCRIPT_DIR}/lib/rabbitmq_disk_limit.sh"
 
 PIPELINE_BUILD_TARGET="hpcperfstats-pipeline-refresh"
 PRESERVE_FRONTEND_DIR="${REPO_ROOT}/.build/pipeline-rebuild-frontend"
@@ -574,6 +576,7 @@ main() {
         "STATIC_ROOT/frontend (post-rebuild)" || true
     fi
   fi
+  rabbitmq_apply_disk_limit
 
   echo "Rebuild complete (built while up → cut over to new image). Status:"
   if [[ "${DRY_RUN}" -eq 0 ]]; then

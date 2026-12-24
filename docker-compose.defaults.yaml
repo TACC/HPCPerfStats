@@ -331,6 +331,9 @@ services:
       # mbc (reduces allocator fragmentation under many monitor publishers).
       - ERL_FLAGS=+MBas aobf +MBlmbcs 512 +MHlmbcs 512
       - ERL_CRASH_DUMP_SECONDS=0
+      # Also read site.d: scripts/lib/rabbitmq_disk_limit.sh writes the
+      # disk_free_limit there. An empty directory is fine.
+      - RABBITMQ_CONFIG_FILES=/etc/rabbitmq/*.d/*.conf
     stop_grace_period: 60m
     healthcheck:
       # `rabbitmq-diagnostics ping` returns non-zero if the node is not ready.
@@ -354,6 +357,7 @@ services:
       - ./services-conf/rabbitmq_quorum_wal.conf:/etc/rabbitmq/conf.d/27-quorum_wal.conf:ro
       - ./services-conf/rabbitmq_vm_memory.conf:/etc/rabbitmq/conf.d/35-vm_memory.conf:ro
       - ./services-conf/rabbitmq_management.conf:/etc/rabbitmq/conf.d/40-management.conf:ro
+      - ./services-conf/rabbitmq_site:/etc/rabbitmq/site.d:ro
     networks:
       hpcperfstats_net:
         aliases:

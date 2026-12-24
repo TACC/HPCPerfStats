@@ -55,7 +55,14 @@ def test_format_watcher_line_includes_prefix_and_error() -> None:
 
 def test_fetch_mem_used_parses_nodes_json() -> None:
   payload = [
-    {"name": "rabbit@rabbitmq-prod", "running": True, "mem_used": 123456789}
+    {
+      "name": "rabbit@rabbitmq-prod",
+      "running": True,
+      "mem_used": 123456789,
+      "disk_free": 9000,
+      "disk_free_limit": 1000,
+      "disk_free_alarm": False,
+    }
   ]
   overview = {"object_totals": {"connections": 42}}
   bodies = [
@@ -89,3 +96,18 @@ def test_fetch_mem_used_parses_nodes_json() -> None:
   assert snap.mem_used_bytes == 123456789
   assert snap.connections == 42
   assert snap.node_name == "rabbit@rabbitmq-prod"
+  assert snap[3:] == (9000, 1000, False)
+
+
+def test_watcher_line_carries_disk_tokens_only_when_reported() -> None:
+  base = {
+    "mem_used_bytes": 1,
+    "mem_used_gib": 0.0,
+    "connections": 1,
+    "threshold_gib": None,
+  }
+  assert "disk" not in rw.format_watcher_line(**base)
+  line = rw.format_watcher_line(
+    **base, disk_free_bytes=9, disk_free_limit_bytes=5, disk_alarm=True
+  )
+  assert line.endswith("disk_free_bytes=9 disk_free_limit_bytes=5 disk_alarm=1")

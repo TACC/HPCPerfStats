@@ -44,6 +44,7 @@ case $cmd in
       esac
     done
     case $fmt in
+      *State.Health*) echo healthy ;;
       *State.Running*)
         [ -f "$S/running/$name" ] || exit 1
         cat "$S/running/$name" ;;
@@ -92,6 +93,10 @@ case $cmd in
   exec)
     case "$*" in
       *'SHOW io_method'*) echo worker ;;
+      *"stat -c %d /var/lib/rabbitmq"*) echo 64768 ;;
+      *"df -P -k /var/lib/rabbitmq"*)
+        printf 'Filesystem 1024-blocks\n/dev/sda1 1000000\n' ;;
+      *hpcperfstats.dbload.lib.rabbitmq_disk_limit*) echo 123456789 ;;
       *supervisorctl*) /bin/sleep "${FAKE_SHUTDOWN_SECONDS:-0}" ;;
       *get_archive_dir_path*)
         [ -z "${FAKE_ARCHIVE_DIR_FAIL:-}" ] || exit 1

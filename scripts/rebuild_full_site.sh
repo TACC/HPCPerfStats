@@ -32,6 +32,8 @@ source "${SCRIPT_DIR}/lib/compose_frontend_helpers.sh"
 source "${SCRIPT_DIR}/lib/pipeline_supervisor_shutdown.sh"
 # shellcheck source=lib/compose_bind_volume_guard.sh
 source "${SCRIPT_DIR}/lib/compose_bind_volume_guard.sh"
+# shellcheck source=lib/rabbitmq_disk_limit.sh
+source "${SCRIPT_DIR}/lib/rabbitmq_disk_limit.sh"
 
 DRY_RUN=0
 BUILD_ONLY=0
@@ -1154,6 +1156,7 @@ print_stack_summary() {
 run_compose_up_and_summary() {
   echo "=== rebuild_full_site.sh: starting podman-compose down + up (no --build) ==="
   run_stack_up_and_verify || exit 1
+  rabbitmq_apply_disk_limit
 
   PHASE=summary
   print_stack_summary

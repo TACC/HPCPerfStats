@@ -1158,6 +1158,29 @@ def test_watcher():
   assert sev(ctx([], watcher=ok[:2]), K.check_watcher) == "fail"
 
 
+@pytest.mark.parametrize(
+  ("tier", "tokens", "want"),
+  [
+    ("t1", "limit=1000000000000 alarm=0", "info"),
+    ("t1", "limit=1000000000000 alarm=1", "fail"),
+    ("t0", "limit=50000000 alarm=0", "warn"),
+    ("t1", "limit=50000000 alarm=0", "fail"),
+    ("t1", "", "skipped"),
+  ],
+)
+def test_broker_disk_limit(tier, tokens, want):
+  tokens = tokens.replace("limit=", "disk_free_limit_bytes=").replace(
+    "alarm=", "disk_free_bytes=9 disk_alarm="
+  )
+  lines = [
+    ln(0, "[rabbitmq-watcher] mem_used_gib=1.0", "", "rw"),
+    ln(300, f"[rabbitmq-watcher] mem_used_gib=1.0 {tokens}", "", "rw"),
+  ]
+  c = ctx([], watcher=lines)
+  c.tier = tier
+  assert sev(c, K.check_broker_disk_limit) == want
+
+
 def test_watcher_lines_come_from_the_tier_log(tmp_path: Path):
   (tmp_path / "pipeline.log").write_text(
     ln(10, "[rabbitmq-watcher] mem_used_gib=1.0", "main", "rabbitmq_watcher")

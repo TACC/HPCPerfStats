@@ -239,6 +239,7 @@ To apply a change to the RabbitMQ limits, watermark, `ERL_FLAGS`, logging or cra
 podman-compose -p hpcperfstats up -d --force-recreate rabbitmq
 ```
 
+The free-disk limit needs no recreate: both rebuild scripts measure the site and set it on the running broker ([Disk limit](../../reference/compose-services.md#disk-limit)).
 After a change to `services-conf/rabbitmq_frame_max.conf`, recreate `rabbitmq pipeline` instead, so `listend` reconnects with the new frame size.
 On hosts with less than 96 GiB RAM, lower both `mem_limit`/`memswap_limit` and the absolute watermark together ([Compose services](../../reference/compose-services.md#memory-cap-1)).
 

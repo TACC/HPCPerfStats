@@ -76,7 +76,11 @@ os.execv(base, [base, *args])
 _PIPELINE_PODMAN = r"""#!/bin/bash
 echo "podman $*" >>"$FAKE_LOG"
 case $1 in
-  inspect) echo false ;;
+  inspect)
+    case "$*" in
+      *State.Health*) echo healthy ;;
+      *) echo false ;;
+    esac ;;
   cp)
     src=${*: -2:1}
     dst=${*: -1}
@@ -95,6 +99,10 @@ case $1 in
   exec)
     case "$*" in
       *get_archive_dir_path*) echo /hpcperfstats/archive ;;
+      *"stat -c %d /var/lib/rabbitmq"*) echo 64768 ;;
+      *"df -P -k /var/lib/rabbitmq"*)
+        printf 'Filesystem 1024-blocks\n/dev/sda1 1000000\n' ;;
+      *hpcperfstats.dbload.lib.rabbitmq_disk_limit*) echo 123456789 ;;
     esac ;;
   logs)
     [ -z "${FAKE_LOGS_FAIL:-}" ] || exit 125
@@ -297,7 +305,7 @@ def _pipeline_checkout(tmp_path: Path) -> Rebuild:
   (root / "scripts").mkdir(parents=True)
   shutil.copy(REPO / "scripts" / "rebuild_pipeline.sh", root / "scripts")
   shutil.copytree(REPO / "scripts" / "lib", root / "scripts" / "lib")
-  (root / "services-conf").mkdir()
+  (root / "services-conf" / "rabbitmq_site").mkdir(parents=True)
   (root / "services-conf" / "pipeline_web.Dockerfile").write_text("FROM x\n")
   (root / "docker-compose.yaml").write_text("name: hpcperfstats\n")
   frontend = tmp_path / "frontend"
@@ -332,7 +340,7 @@ def _full_site_checkout(tmp_path: Path) -> Rebuild:
   (root / "scripts").mkdir(parents=True)
   shutil.copy(REPO / "scripts" / "rebuild_full_site.sh", root / "scripts")
   shutil.copytree(REPO / "scripts" / "lib", root / "scripts" / "lib")
-  (root / "services-conf").mkdir()
+  (root / "services-conf" / "rabbitmq_site").mkdir(parents=True)
   (root / "docker-compose.defaults.yaml").write_text("services: {}\n")
   bindir = tmp_path / "bin"
   bindir.mkdir()
@@ -515,6 +523,17 @@ def test_rebuild_deploy_smoke_not_root_warns_once_and_skips(
   assert out.count("WARN: deploy smoke skipped: not root") == 1
   assert out.count("WARN") == 1, out
   assert _smoke_calls(log) == []
+
+
+def test_rebuild_sets_the_broker_disk_limit_before_the_smoke(
+  rebuild: Rebuild,
+) -> None:
+  rc, out, log = rebuild.run()
+  assert rc == 0, out
+  conf = rebuild.root / "services-conf" / "rabbitmq_site" / "disk_limit.conf"
+  assert conf.read_text() == "disk_free_limit.absolute = 123456789\n"
+  live = _first(log, "rabbitmqctl set_disk_free_limit 123456789")
+  assert live < _first(log, "systemd-run ")
 
 
 def test_rebuild_deploy_smoke_missing_script_warns_once_and_skips(

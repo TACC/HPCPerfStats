@@ -124,6 +124,21 @@ podman-compose -p hpcperfstats logs rabbitmq 2>&1 \
 Let `restart: always` finish the replay.
 Do not delete the `quorum/` directory under `/var/lib/rabbitmq/mnesia/` to speed up a boot: it holds the quorum queue messages.
 
+### Every publisher is blocked by a disk alarm
+
+The free space of the broker's filesystem is below `disk_free_limit` ([Disk limit](../../reference/compose-services.md#disk-limit)).
+Nodes keep their samples in their own spool meanwhile, and the broker accepts them again by itself once the space is back.
+
+To read the free space, the limit and the alarm:
+
+```bash
+podman-compose -p hpcperfstats logs pipeline 2>&1 \
+  | grep 'rabbitmq-watcher.*disk_alarm=' | tail -n 3
+```
+
+Free space on that filesystem.
+Do not lower the limit to clear the alarm: a full disk stops the broker itself.
+
 ## Related
 
 - [Compose services: rabbitmq](../../reference/compose-services.md#rabbitmq)

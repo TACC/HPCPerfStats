@@ -1,0 +1,3 @@
+# Written on the host by scripts/lib/rabbitmq_disk_limit.sh.
+*
+!.gitignore

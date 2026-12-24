@@ -4,6 +4,7 @@ Pipeline RabbitMQ memory scream: poll management API every 5 minutes.
 Always emits a ``[rabbitmq-watcher]`` line so operators can correlate RSS
 climbs in compose logs. When ``mem_used`` is at or above 40 GiB, the line
 includes literal ``ERROR`` and a band floor (40, 50, 60, ... every 10 GiB).
+The line also carries the free disk, the ``disk_free_limit`` and its alarm.
 
 Attributes:
   WATCHER_PREFIX: Log line token for grep/pager correlation.
@@ -42,11 +43,17 @@ class NodeMemorySnapshot(NamedTuple):
     mem_used_bytes: Erlang ``mem_used`` from ``/api/nodes`` (bytes).
     connections: ``object_totals.connections`` from ``/api/overview``.
     node_name: Selected node name, or empty when absent.
+    disk_free_bytes: ``disk_free`` of the node, or None when not reported.
+    disk_free_limit_bytes: ``disk_free_limit``, or None when not reported.
+    disk_alarm: ``disk_free_alarm`` (publishers blocked), or None.
   """
 
   mem_used_bytes: int
   connections: int | None
   node_name: str
+  disk_free_bytes: int | None = None
+  disk_free_limit_bytes: int | None = None
+  disk_alarm: bool | None = None
 
 
 def error_threshold_band(mem_gib: float) -> int | None:
@@ -86,6 +93,9 @@ def format_watcher_line(
   mem_used_gib: float,
   connections: int | None,
   threshold_gib: int | None,
+  disk_free_bytes: int | None = None,
+  disk_free_limit_bytes: int | None = None,
+  disk_alarm: bool | None = None,
 ) -> str:
   """
   Build one greppable watcher log line (prefix always present).
@@ -98,6 +108,9 @@ def format_watcher_line(
     mem_used_gib (float): Same value in binary GiB for human correlation.
     connections (int | None): Connection count, or ``None`` when unknown.
     threshold_gib (int | None): ERROR band floor, or ``None`` below floor.
+    disk_free_bytes (int | None): Broker disk free; no token when None.
+    disk_free_limit_bytes (int | None): Broker limit; no token when None.
+    disk_alarm (bool | None): Disk alarm; no token when None.
 
   Returns:
     str: Single-line message starting with ``[rabbitmq-watcher]``.
@@ -126,6 +139,13 @@ def format_watcher_line(
   parts.append(f"mem_used_gib={float(mem_used_gib):.2f}")
   parts.append(f"mem_used_bytes={int(mem_used_bytes)}")
   parts.append(f"connections={conn_s}")
+  for name, value in (
+    ("disk_free_bytes", disk_free_bytes),
+    ("disk_free_limit_bytes", disk_free_limit_bytes),
+    ("disk_alarm", disk_alarm),
+  ):
+    if value is not None:
+      parts.append(f"{name}={int(value)}")
   return " ".join(parts)
 
 
@@ -209,7 +229,7 @@ def fetch_node_memory_snapshot(
   timeout_s: float = 5.0,
 ) -> NodeMemorySnapshot:
   """
-  Fetch ``mem_used`` from ``/api/nodes`` and connections from overview.
+  Fetch memory and disk from ``/api/nodes`` and connections from overview.
 
   Prefers a running node; falls back to the first dict entry.
 
@@ -220,7 +240,7 @@ def fetch_node_memory_snapshot(
     timeout_s (float): Per-request timeout in seconds.
 
   Returns:
-    NodeMemorySnapshot: Parsed memory and optional connection count.
+    NodeMemorySnapshot: Parsed memory, disk and optional connection count.
 
   Raises:
     LookupError: When nodes JSON is empty or lacks ``mem_used``.
@@ -273,6 +293,9 @@ def fetch_node_memory_snapshot(
     mem_used_bytes=mem_used,
     connections=connections,
     node_name=node_name,
+    disk_free_bytes=node.get("disk_free"),
+    disk_free_limit_bytes=node.get("disk_free_limit"),
+    disk_alarm=node.get("disk_free_alarm"),
   )
 
 
@@ -310,6 +333,9 @@ def poll_once(*, log_fn: Any = log_print) -> None:
     mem_used_gib=mem_gib,
     connections=snap.connections,
     threshold_gib=band,
+    disk_free_bytes=snap.disk_free_bytes,
+    disk_free_limit_bytes=snap.disk_free_limit_bytes,
+    disk_alarm=snap.disk_alarm,
   )
   log_fn(line, flush=True)
 
