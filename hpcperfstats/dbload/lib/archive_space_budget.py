@@ -10,7 +10,9 @@ size S:
 - resume = ``RESUME_FACTOR`` x the pressure line (pressure ends there);
 - listend floor = ``LISTEND_FLOOR_FACTOR`` x the pressure line (listend
   stops consuming below it) and listend resume =
-  ``LISTEND_RESUME_FACTOR`` x the pressure line;
+  max(``LISTEND_RESUME_FACTOR`` x the pressure line, the floor +
+  ``LISTEND_RESUME_INFLOW_DAYS`` days of inflow), room for the backlog that
+  arrives at once when it consumes again;
 - broker limit = max(``BROKER_LIMIT_FACTOR`` x the pressure line,
   ``BROKER_MIN_INFLOW_DAYS`` days of inflow) (RabbitMQ ``disk_free_limit``);
 - hard reserve = ``sync_archive_min_free_bytes``, kept even by seals.
@@ -20,9 +22,9 @@ broker < listend floor < listend resume < pressure line < resume, one step
 apart (``TIER_STEP_FRACTION`` of S, at least ``TIER_MIN_STEP_BYTES``), so a
 small filesystem keeps every tier distinct; resume is capped halfway between
 the line and a full filesystem, so it stays reachable. The reclaim headroom
-is the largest restored tar's estimated reseal need
-(``largest_restored_reseal_need``), recorded by sync_timedb with each
-ledger.
+is the largest estimated seal need of any daily tar on disk
+(``largest_seal_need``), recorded by sync_timedb with each ledger, so a full
+broker still leaves room for that seal.
 
 Inflow is the bytes of closed raw that reached the archive per day: each
 census raw walk (``_count_raw_stats_files_on_disk``, the discover ``fd``
@@ -58,6 +60,8 @@ Attributes:
   RESUME_FACTOR: Pressure ends at this multiple of the pressure line.
   LISTEND_FLOOR_FACTOR: listend pauses below this multiple of the line.
   LISTEND_RESUME_FACTOR: listend resumes at this multiple of the line.
+  LISTEND_RESUME_INFLOW_DAYS: The listend resume level is at least this many
+    days of inflow above its floor.
   BROKER_LIMIT_FACTOR: RabbitMQ disk limit as a multiple of the line.
   BROKER_MIN_INFLOW_DAYS: The broker limit is at least this many days of
     inflow.
@@ -112,6 +116,7 @@ PRESSURE_INFLOW_DAYS = 2.0
 RESUME_FACTOR = 2.0
 LISTEND_FLOOR_FACTOR = 0.6
 LISTEND_RESUME_FACTOR = 0.7
+LISTEND_RESUME_INFLOW_DAYS = 0.5
 BROKER_LIMIT_FACTOR = 0.2
 BROKER_MIN_INFLOW_DAYS = 0.25
 TIER_STEP_FRACTION = 0.002
@@ -203,7 +208,7 @@ def compute_tiers(
     pct (float): ``archive_space_low_pct``.
     inflow_per_day (float | None): Measured raw bytes per day, or None.
     hard_reserve (int): ``sync_archive_min_free_bytes``.
-    reclaim_headroom (int): Bytes the largest restored tar's reseal needs.
+    reclaim_headroom (int): Bytes the largest seal needs.
 
   Returns:
     Tiers: The tiers.
@@ -229,7 +234,10 @@ def compute_tiers(
     reserve + max(0, int(reclaim_headroom)) + step,
   )
   floor = max(LISTEND_FLOOR_FACTOR * line, broker + step)
-  floor_resume = max(LISTEND_RESUME_FACTOR * line, floor + step)
+  floor_resume = max(
+    LISTEND_RESUME_FACTOR * line,
+    floor + max(step, LISTEND_RESUME_INFLOW_DAYS * inflow),
+  )
   line = max(line, floor_resume + step)
   resume = min(RESUME_FACTOR * line, line + max(step, (size - line) / 2))
   return Tiers(
@@ -455,7 +463,7 @@ def record_reclaim_headroom(archive_dir: str, nbytes: int) -> None:
 
   Args:
     archive_dir (str): Raw archive directory.
-    nbytes (int): The largest restored tar's estimated reseal need.
+    nbytes (int): The largest estimated seal need of any daily tar.
 
   Returns:
     None
@@ -969,22 +977,22 @@ def backfill_restored_tags(
   return tagged
 
 
-def largest_restored_reseal_need(daily_dir: str) -> int:
+def largest_seal_need(tar_paths: Iterable[str]) -> int:
   """
-  Return the largest estimated reseal need among the tagged restored tars.
+  Return the largest estimated seal need among daily tars.
 
   Uses the seal admission estimate (``_seal_admission_need``: the existing
   zst scaled by the tar's growth, else the site ratio) so a reclaim
-  headroom check reserves what the reseal will ask for.
+  headroom check reserves what the seal will ask for.
 
   Args:
-    daily_dir (str): Daily archive directory.
+    tar_paths (Iterable[str]): Daily ``.tar`` paths; a missing one counts 0.
 
   Returns:
-    int: Bytes (0 with no restored tar).
+    int: Bytes (0 with no tar).
 
   Examples:
-    >>> largest_restored_reseal_need("/nonexistent")
+    >>> largest_seal_need(["/nonexistent/2026-09-07.tar"])
     0
   """
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
@@ -995,7 +1003,7 @@ def largest_restored_reseal_need(daily_dir: str) -> int:
   )
 
   best = 0
-  for tar in restored_tars(daily_dir)[0]:
+  for tar in tar_paths:
     zst = f"{tar}.zst"
     try:
       members = sealed_members_lookup(zst, request_rebuild=False)
@@ -1275,7 +1283,7 @@ def ledger_token(
   """
   Return the census `` ledger=`` token, at most once per interval.
 
-  Also records the largest restored tar's reseal need as the reclaim
+  Also records the largest seal need of any daily tar as the reclaim
   headroom in the budget sidecar, which the tier clamp reads.
 
   Args:
@@ -1316,9 +1324,14 @@ def ledger_token(
     **_other_tree_categories(archive_dir, dev),
     **raw,
   }
-  reseal_max = largest_restored_reseal_need(daily_dir)
+  reseal_max = largest_seal_need(restored_tars(daily_dir)[0])
   if os.path.isdir(str(archive_dir)):
-    record_reclaim_headroom(archive_dir, reseal_max)
+    tars = [
+      os.path.join(str(daily_dir), f"{day}.tar")
+      for day, suffixes in _daily_suffixes(daily_dir).items()
+      if "" in suffixes
+    ]
+    record_reclaim_headroom(archive_dir, largest_seal_need(tars))
   usage = _disk_usage(daily_dir)
   if usage is not None:
     excess = sum(v or 0 for v in cats.values()) - int(usage.used)

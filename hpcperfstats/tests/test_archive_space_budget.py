@@ -10,6 +10,7 @@ restored-tar cap and marker, and the byte ledger.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -45,9 +46,19 @@ def test_tiers_for_110_tb_at_2_tb_per_day():
   assert t.pressure_line == 5_500_000_000_000
   assert t.resume == 11_000_000_000_000
   assert t.listend_floor == 3_300_000_000_000
-  assert t.listend_resume == 3_850_000_000_000
+  assert t.listend_resume == 4_300_000_000_000  # floor + half a day
   assert t.broker_limit == 1_100_000_000_000
   assert t.hard_reserve == 10 * GIB
+
+
+@pytest.mark.parametrize("inflow", [None, 0.1 * TB, 2 * TB, 6 * TB])
+def test_listend_resume_leaves_room_for_the_drain_burst(inflow):
+  """A pause builds a backlog that arrives at once: a resume level that close
+  to the floor pauses again (review finding, 0.55 TB against 2 TB/day)."""
+  t = asb.compute_tiers(110 * TB, 5, inflow, 10 * GIB)
+  burst = asb.LISTEND_RESUME_INFLOW_DAYS * (inflow or 0)
+  assert t.listend_resume - t.listend_floor >= round(burst) - 1
+  assert t.listend_floor < t.listend_resume < t.pressure_line
 
 
 def test_inflow_raises_the_pressure_line_and_broker_floor():
@@ -607,3 +618,20 @@ def test_restored_days_claim_day_close_first(tmp_path):
     "2026-09-01",
     "2026-09-03",
   ]
+
+
+def test_ledger_keeps_headroom_for_the_largest_seal_of_any_open_day(tmp_path):
+  """User decision 2026-12-23: a full broker leaves room for the largest seal,
+  also of a day that was never sealed (no restored tar on disk here)."""
+  daily = tmp_path / "daily"
+  archive = tmp_path / "archive"
+  daily.mkdir()
+  archive.mkdir()
+  (daily / "2026-09-01.tar").write_bytes(b"a" * 3000)
+  (daily / "2026-09-02.tar").write_bytes(b"b" * 9000)
+  (daily / "2026-09-03.tar.zst").write_bytes(b"z" * 90_000)
+  tok = asb.ledger_token(str(daily), str(archive), force=True)
+  need = 9000 // ah.SEAL_OUTPUT_FRACTION
+  doc = json.loads((archive / asb.BUDGET_SIDECAR).read_text())
+  assert doc["reclaim_headroom"] == need
+  assert " restored_reseal_max=0" in tok

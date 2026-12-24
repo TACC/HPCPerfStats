@@ -131,16 +131,17 @@ Under space pressure (see the space tiers below) a day at least `sync_space_pres
 
 Space tiers come from `archive_space_low_pct` (P) and the measured raw inflow (bytes of closed raw written per day, the mean of hourly samples over 7 days, kept in `archive_dir/.sync_timedb_space_budget.json`), each against the size of its own filesystem (the daily archive and the raw archive):
 
-| Tier                     | Level                                           | Effect                                                                       |
-| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------------------- |
-| Pressure line            | max(P% of the filesystem, 2 days of inflow)     | sync_timedb growth freezes below it (only seals and clone appends write)     |
-| Resume                   | 2 x the pressure line                           | Pressure ends                                                                |
-| listend floor and resume | 0.6 x and 0.7 x the pressure line               | listend stops consuming below the floor and starts again at the resume level |
-| Broker limit             | max(0.2 x the pressure line, 6 hours of inflow) | RabbitMQ `disk_free_limit`                                                   |
-| Hard reserve             | `sync_archive_min_free_bytes`                   | Every space-consuming archive step, the seal included, keeps it free         |
+| Tier           | Level                                                        | Effect                                                                     |
+| -------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Pressure line  | max(P% of the filesystem, 2 days of inflow)                  | sync_timedb growth freezes below it (only seals and clone appends write)   |
+| Resume         | 2 x the pressure line                                        | Pressure ends                                                              |
+| listend floor  | 0.6 x the pressure line                                      | listend stops consuming below it                                           |
+| listend resume | max(0.7 x the pressure line, the floor + 12 hours of inflow) | listend starts again at it, with room for the backlog that arrives at once |
+| Broker limit   | max(0.2 x the pressure line, 6 hours of inflow)              | RabbitMQ `disk_free_limit`                                                 |
+| Hard reserve   | `sync_archive_min_free_bytes`                                | Every space-consuming archive step, the seal included, keeps it free       |
 
 P must be above 0 and at most 100: any other value stops sync_timedb at startup with an error naming the key. Until inflow is measured the tiers use P% alone.
-The tiers are then clamped into the order hard reserve + reclaim headroom < broker limit < listend floor < listend resume < pressure line < resume, at least 0.2% of the filesystem (and 1 GiB) apart, and resume is capped halfway between the pressure line and a full filesystem; the reclaim headroom is the largest restored tar's estimated reseal need.
+The tiers are then clamped into the order hard reserve + reclaim headroom < broker limit < listend floor < listend resume < pressure line < resume, at least 0.2% of the filesystem (and 1 GiB) apart, and resume is capped halfway between the pressure line and a full filesystem; the reclaim headroom is the largest estimated seal need of any daily tar on disk, so a broker that has filled its share still leaves room for that seal.
 Every space-consuming archive step holds its admitted bytes in one reservation ledger until it ends, so two steps never pass on the same free bytes.
 At most 2 past-day tars restored from their `.tar.zst` sit on disk at once (tagged by a marker each restore writes before it starts), counting restores in progress; a further restore waits, and restored days claim day close first.
 
