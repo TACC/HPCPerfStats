@@ -200,7 +200,10 @@ from pika.exceptions import (
 )
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
-from hpcperfstats.dbload.lib import archive_space_budget
+from hpcperfstats.dbload.lib import (
+  archive_space_budget,
+  archive_space_forecast,
+)
 from hpcperfstats.dbload.lib.daemon_last_exit import (
   LastExitRecorder,
   LastExitSidecar,
@@ -1549,8 +1552,10 @@ def _note_spool_headroom(host: str, payload: bytes, now: float) -> None:
   _spool_by_host[host] = report
 
 
-def _spool_census_tokens(now: float | None = None) -> str:
-  """Return the ``spool_*`` census tokens over the hosts still sending.
+def _smallest_spool(
+  now: float,
+) -> tuple[list[_SpoolReport], list[_SpoolReport], float | None, str]:
+  """Return the spool reports of the hosts still sending, and the smallest.
 
   A report counts down from its node time, a lower bound of what is left.
   A host silent for ``SPOOL_HOST_SEEN_S`` is down, not filling its spool,
@@ -1558,18 +1563,17 @@ def _spool_census_tokens(now: float | None = None) -> str:
   counts from the start of the stop.
 
   Args:
-    now (float | None): Unix time (tests inject).
+    now (float): Unix time.
 
   Returns:
-    str: ``spool_left_min_s= spool_left_min_host= spool_unknown_n=
-    spool_warmup_n= spool_fallback_n= spool_dropped=`` (``-`` with no
-    report).
+    tuple[list[_SpoolReport], list[_SpoolReport], float | None, str]: All
+    counted reports, those with a spool line, the smallest time left in
+    seconds (None with no report) and its host (``-``).
 
   Examples:
-    >>> _spool_census_tokens(0.0).startswith("spool_left_min_s=")
-    True
+    >>> _smallest_spool(0.0)[2:]  # doctest: +SKIP
+    (None, '-')
   """
-  now = time.time() if now is None else now
   mono = time.monotonic()
   stops = [s for s in (_space_pause_since, _archive_hold_since) if s]
   stopped_s = mono - min(stops) if stops else 0.0
@@ -1584,13 +1588,53 @@ def _spool_census_tokens(now: float | None = None) -> str:
     ((r.left_s - max(0.0, now - (r.sent_at or now)), h) for h, r in known),
     default=(None, "-"),
   )
+  return [r for _h, r in rows], [r for _h, r in known], left, host
+
+
+def _publish_spool_report(now: float | None = None) -> None:
+  """Write the smallest node spool time for sync_timedb's space forecast.
+
+  Args:
+    now (float | None): Unix time (tests inject).
+
+  Returns:
+    None
+
+  Examples:
+    >>> _publish_spool_report(0.0)  # doctest: +SKIP
+  """
+  now = time.time() if now is None else now
+  _rows, _known, left, host = _smallest_spool(now)
+  archive_space_forecast.write_sidecar(
+    cfg.get_archive_dir_path(),
+    archive_space_forecast.LISTEND_SPOOL_SIDECAR,
+    {"at": now, "left_min_s": left, "host": host},
+  )
+
+
+def _spool_census_tokens(now: float | None = None) -> str:
+  """Return the ``spool_*`` census tokens (``_smallest_spool``).
+
+  Args:
+    now (float | None): Unix time (tests inject).
+
+  Returns:
+    str: ``spool_left_min_s= spool_left_min_host= spool_unknown_n=
+    spool_warmup_n= spool_fallback_n= spool_dropped=`` (``-`` with no
+    report).
+
+  Examples:
+    >>> _spool_census_tokens(0.0).startswith("spool_left_min_s=")
+    True
+  """
+  rows, known, left, host = _smallest_spool(time.time() if now is None else now)
   return (
     f"spool_left_min_s={'-' if left is None else int(left)}"
     f" spool_left_min_host={host}"
     f" spool_unknown_n={len(rows) - len(known)}"
-    f" spool_warmup_n={sum(r.warmup for _h, r in known)}"
-    f" spool_fallback_n={sum(r.fallback for _h, r in known)}"
-    f" spool_dropped={sum(r.dropped for _h, r in known)}"
+    f" spool_warmup_n={sum(r.warmup for r in known)}"
+    f" spool_fallback_n={sum(r.fallback for r in known)}"
+    f" spool_dropped={sum(r.dropped for r in known)}"
   )
 
 
@@ -4701,6 +4745,7 @@ def _idle_monitor() -> None:
       break
     try:
       log_print(_listend_census_line(), flush=True)
+      _publish_spool_report()
     except Exception as exc:
       log_print(f"listend census census_error={type(exc).__name__}")
     if _broker_policy_state == "missing":

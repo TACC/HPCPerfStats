@@ -1286,7 +1286,8 @@ def ledger_token(
 
   Returns:
     str: `` ledger=open_tar:<B>,restored:<B>,...,shared:<B>,
-    unexplained:<B> never_removed=<B> restored_n=<N> restoring_n=<N> restored_reseal_max=<B>``, or ``""``
+    unexplained:<B> never_removed=<B> restored_n=<N> restoring_n=<N> restored_reseal_max=<B>`` and the
+    forecast tokens (``archive_space_forecast.forecast_token``), or ``""``
     before the interval passed or when the daily directory cannot be
     listed.
 
@@ -1294,6 +1295,8 @@ def ledger_token(
     >>> ledger_token("/nonexistent", "/nonexistent", force=True)
     ''
   """
+  from hpcperfstats.dbload.lib.archive_space_forecast import forecast_token
+
   now_s = time.monotonic() if now is None else float(now)
   with _LOCK:
     last = _LEDGER_STATE["at"]
@@ -1328,6 +1331,7 @@ def ledger_token(
     f" restored_n={counts['restored_n']}"
     f" restoring_n={counts['restoring_n']}"
     f" restored_reseal_max={format_bytes(reseal_max)}"
+    f"{forecast_token(daily_dir, archive_dir)}"
   )
 
 

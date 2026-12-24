@@ -12,6 +12,7 @@ import re
 import pytest
 
 import hpcperfstats.listend as ld
+from hpcperfstats.dbload.lib import archive_space_forecast
 
 HOST = "c401-001.demo.cluster.local"
 NOW = 1_795_350_000.0
@@ -139,3 +140,15 @@ def test_ingest_parsers_ignore_the_trailer():
 
   plain, with_mark = _parse(samples), _parse(marked)
   assert repr(plain) == repr(with_mark)
+
+
+def test_smallest_spool_time_is_published_for_the_space_forecast(tmp_path):
+  def reported():
+    return archive_space_forecast._node_spool(str(tmp_path), None, NOW)
+
+  ld._publish_spool_report(NOW)
+  assert reported()[1] is False
+  ld._note_spool_headroom("h1", body(tail=trailer(left_s=7200)), NOW)
+  ld._note_spool_headroom("h2", body(tail=trailer(left_s=3600)), NOW)
+  ld._publish_spool_report(NOW)
+  assert reported() == (3600.0, True)
