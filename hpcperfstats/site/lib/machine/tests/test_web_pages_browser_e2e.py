@@ -132,6 +132,20 @@ _SPA_EXPORT = Path(__file__).resolve().parents[3] / (
 )
 _POWER_PATH = "/machine/power_efficiency/"
 _POWER_TITLE = "Power Usage and Efficiency of Computation"
+_ADMIN_MONITOR_PATH = "/machine/admin_monitor/"
+_ARCHIVE_SPACE_ALERT = {
+  "version": 1,
+  "at": 1766500000.0,
+  "free_bytes": 2_500_000_000_000,
+  "free_rate": -1e7,
+  "reclaim_per_h": None,
+  "node_spool_s": 172800.0,
+  "node_spool_reported": False,
+  "blocked_since": None,
+  "loss_s": 36000.0,
+  "sealed_full_days": None,
+  "alerts": ["archive_data_loss_near"],
+}
 _STAFF_REQUIRED = "Staff access required"
 _DESKTOP = {"width": 1280, "height": 900}
 _MOBILE = {"width": 390, "height": 844}
@@ -267,5 +281,47 @@ def test_power_efficiency_page_and_staff_menu_entries():
       else:
         assert link.count() == 0
         assert group.get_by_text("Job Failure Monitor").count() == 0
+      context.close()
+    browser.close()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_monitor_archive_space_banner():
+  """Staff see the archive space alert above the page, on screen on desktop
+  and mobile, and nothing without an alert; non-staff never see it."""
+  if not (_SPA_EXPORT / "machine" / "admin_monitor").is_dir():
+    pytest.skip(
+      "SPA export lacks /machine/admin_monitor/: run `npm run build` "
+      "in hpcperfstats/site/frontend"
+    )
+  with _temporary_wsgi_server() as base_url, sync_playwright() as pw:
+    browser = pw.chromium.launch(headless=True)
+    for viewport, is_staff, space in (
+      (_DESKTOP, True, _ARCHIVE_SPACE_ALERT),
+      (_MOBILE, True, _ARCHIVE_SPACE_ALERT),
+      (_DESKTOP, True, None),
+      (_DESKTOP, False, _ARCHIVE_SPACE_ALERT),
+    ):
+      context = browser.new_context(viewport=viewport)
+      context.add_cookies([_session_cookie(base_url, is_staff)])
+      page = context.new_page()
+      page.route("**/*", _serve_export)
+      if is_staff:
+        page.route(
+          "**/api/admin_monitor/?section=archive_space*",
+          lambda route, space=space: route.fulfill(
+            json={"archive_space": space}
+          ),
+        )
+      page.goto(f"{base_url}{_ADMIN_MONITOR_PATH}")
+      banner = page.get_by_test_id("admin-monitor-archive-space-alert")
+      if is_staff and space:
+        banner.wait_for(timeout=60000)
+        assert "about 10 hours" in banner.inner_text()
+        assert banner.evaluate(_IN_VIEWPORT_JS)
+      else:
+        page.wait_for_load_state("networkidle", timeout=60000)
+        assert page.locator("main h1").count() == 1 or not is_staff
+        assert banner.count() == 0
       context.close()
     browser.close()
