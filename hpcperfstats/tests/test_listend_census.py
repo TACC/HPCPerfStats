@@ -107,6 +107,7 @@ CENSUS_TOKENS = (
   "recent_host_idle_s",
   "last_msg_age_s",
   "last_rotate_age_s",
+  "broker_policy",
 )
 
 
@@ -151,16 +152,16 @@ def test_census_totals_count_events_and_never_decrease(monkeypatch):
     skipped=4,
     stale_unarchived=1,
     error_nacks=2,
-    backpressure_nacks=1,
     redelivered=4,
   )
+  listend._count_listend(archive_hold=1)
   first = _tokens(listend._listend_census_line(now=130.0))
   assert first["consumed_total"] == "3"
   assert first["acked_total"] == "2"
   assert first["dup_skipped_total"] == "4"
   assert first["stale_unarchived_total"] == "1"
   assert first["nack_error_total"] == "2"
-  assert first["nack_backpressure_total"] == "1"
+  assert first["archive_hold_total"] == "1"
   assert first["last_msg_age_s"] == "30"
   assert first["last_rotate_age_s"] == "30"
   listend._emit_listend_dup_summary()

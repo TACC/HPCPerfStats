@@ -193,7 +193,7 @@ def test_redelivered_counter_and_summary_line(archive, monkeypatch):
   assert lines == [
     "listend dup_samples skipped=2 redelivered=1 fresh=1 trimmed_msgs=0 "
     f"skipped_bytes={2 * len(body)} hosts=1 stale_unarchived=0 "
-    "stale_acks=0 backpressure_nacks=0 error_nacks=0"
+    "stale_acks=0 error_nacks=0"
   ]
   ld._emit_listend_dup_summary()
   assert len(lines) == 1, "a window with no events logs nothing"
@@ -248,7 +248,8 @@ def test_live_generation_item_is_archived_and_acked(archive, monkeypatch):
 
 
 def test_stale_ack_and_nack_paths_are_counted(archive, monkeypatch):
-  """Ack dropped after archive, backpressure nack and error nack counters."""
+  """Ack dropped after archive and error nack counters; a DB backpressure
+  pause sends nothing back."""
   monkeypatch.setattr(ld, "log_print", lambda *a, **k: None)
   session = ld._AmqpConsumeSession(0)
   session.bind(_ImmediateConn(), _Channel())
@@ -259,14 +260,13 @@ def test_stale_ack_and_nack_paths_are_counted(archive, monkeypatch):
   monkeypatch.setattr(ld, "_live_db_ingest_pool_active", lambda: None)
   monkeypatch.setattr(ld, "_db_backpressure_pause", False)
   ch.stop_consuming = lambda: None
-  ld._request_db_backpressure_pause(ch, 10)
+  ld._request_db_backpressure_pause(ch)
   ld.on_message(ch, _Frame(11, False), None, b"\n")
   stats = ld._listend_dup_stats
   assert stats["stale_acks"] == 1
-  assert stats["backpressure_nacks"] == 1
   assert stats["error_nacks"] == 1
-  assert ch.nacked == [(10, True), (11, True)]
-  assert not archive.exists(), "a backpressure nack never archives"
+  assert ch.nacked == [(11, True)]
+  assert not archive.exists()
 
 
 def test_digit_payload_host_matches_parse_host(archive, monkeypatch):

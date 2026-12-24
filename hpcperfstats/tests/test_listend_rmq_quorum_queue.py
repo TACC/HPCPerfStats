@@ -333,6 +333,8 @@ def _run_consumer_until_sleeps(
   m(listend.cfg, "get_rmq_server", lambda: "rabbitmq")
   m(listend.cfg, "get_rmq_queue", lambda: "stats")
   m(listend.pika, "BlockingConnection", connect)
+  m(listend, "ensure_ingest_delivery_limit_policy", lambda _q: ("ok", "-"))
+  m(listend, "_broker_policy_next_check", 0.0)
   for name, value in list(vars(listend).items()):
     if isinstance(value, listend.LogThrottle):
       m(listend, name, listend.LogThrottle(value.interval_s))

@@ -79,6 +79,7 @@ TOTAL_KEYS = (
   "archived_total",
   "acked_total",
   "nack_error_total",
+  "archive_hold_total",
   "dup_skipped_total",
   "stale_unarchived_total",
   "rotate_total",
@@ -1800,6 +1801,92 @@ def check_nack(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", "no error nacks")]
 
 
+def check_archive_hold(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-ARCHIVE-HOLD``: no delivery waits on a failing archive write.
+
+  listend holds a delivery unacked and stops consuming while an archive
+  write fails for a reason only an operator clears (disk full, quota,
+  permission, read-only file system).
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail on an ``archive hold`` stop or waiting line or a
+    rising ``archive_hold_total``.
+
+  Examples:
+    >>> check_archive_hold(ListendContext("t0", [], None, 0.0, 5.0))[0].severity
+    'skipped'
+  """
+  cid = "LISTEND-ARCHIVE-HOLD"
+  lines = ctx.with_sig("ARCHIVE-HOLD") + ctx.with_sig("ARCHIVE-HOLD-WAITING")
+  held = ctx.delta("archive_hold_total") if ctx.census else None
+  if lines or (held or 0) > 0:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"archive writes failing: {len(lines)} hold lines,"
+        f" archive_hold_total +{held or 0:g}",
+        evidence=lines or ctx.census[-1:],
+      )
+    ]
+  skip = _need_delta(ctx, cid, "archive_hold_total")
+  if skip is not None:
+    return [skip]
+  return [finding(cid, "info", "no held delivery")]
+
+
+def check_broker_policy(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-BROKER-POLICY``: the broker never drops an ingest message.
+
+  Source: newest census ``broker_policy=`` (listend's last check of the
+  ingest queue's quorum delivery limit) and ``state=missing`` policy lines.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail on ``broker_policy=missing`` or a missing-policy
+    line; skipped without the census token.
+
+  Examples:
+    >>> check_broker_policy(ListendContext("t0", [], None, 0.0, 5.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-BROKER-POLICY"
+  bad = [
+    r
+    for r in ctx.with_sig("BROKER-POLICY")
+    if group(r, "BROKER-POLICY", "state") != "ok"
+  ]
+  state = ctx.last("broker_policy")
+  if bad or state == "missing":
+    return [
+      finding(
+        cid,
+        "fail",
+        f"ingest queue keeps a quorum delivery limit (broker_policy={state},"
+        f" {len(bad)} missing-policy lines)",
+        evidence=bad or ctx.census[-1:],
+      )
+    ]
+  if state == "ok":
+    return [finding(cid, "info", "delivery limit disabled on the ingest queue")]
+  if not ctx.census:
+    return [_no_census(ctx, cid)]
+  return [
+    finding(
+      cid,
+      "skipped",
+      f"census broker_policy={state} (no check yet, or an image without it)",
+    )
+  ]
+
+
 def check_rotation(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-ROTATION``: ``$`` rotations keep happening.
 
@@ -2970,6 +3057,8 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-ACK", TIERS, check_ack),
     CheckSpec("LISTEND-UNACKED-PINNED", TIERS, check_unacked_pinned),
     CheckSpec("LISTEND-NACK", TIERS, check_nack),
+    CheckSpec("LISTEND-ARCHIVE-HOLD", TIERS, check_archive_hold),
+    CheckSpec("LISTEND-BROKER-POLICY", TIERS, check_broker_policy),
     CheckSpec("LISTEND-ROTATION", T12, check_rotation),
     CheckSpec("LISTEND-ROTATION-SEGMENTS", T2, check_rotation_segments),
     CheckSpec("LISTEND-VALKEY", TIERS, check_valkey),
@@ -3004,6 +3093,8 @@ CENSUS_DEPENDENT: frozenset[str] = frozenset(
     "LISTEND-ARCHIVE-PROGRESS",
     "LISTEND-ACK",
     "LISTEND-NACK",
+    "LISTEND-ARCHIVE-HOLD",
+    "LISTEND-BROKER-POLICY",
     "LISTEND-VALKEY",
     "LISTEND-CENSUS-ALIVE",
     "LISTEND-CENSUS-TOTALS",

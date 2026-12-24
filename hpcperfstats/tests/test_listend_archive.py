@@ -435,30 +435,35 @@ def test_non_oserror_write_failure_drops_the_cached_writer(
     _release_sticky_archive_writer()
 
 
-def test_enospc_on_cached_writer_logs_action_required_and_nacks(
+class _PartialThenFullWriter(_DiskFullWriter):
+  """Cached ``current`` fd whose write lands half the bytes, then ENOSPC."""
+
+  def __init__(self, real):
+    super().__init__(real)
+    self.wrote = False
+
+  def write(self, data):
+    if self.wrote:
+      raise OSError(errno.ENOSPC, "No space left on device")
+    self.wrote = True
+    return self.real.write(bytes(data)[: len(data) // 2])
+
+
+def test_partial_write_is_truncated_so_the_retry_writes_once(
   tmp_path, monkeypatch
 ):
-  host = "n032.demo.cluster.local"
-  _fill_disk_on_cached_writer(tmp_path, monkeypatch, host)
-  lines, nacks = [], []
-  monkeypatch.setattr(ld, "log_print", lambda m, **_k: lines.append(m))
-  monkeypatch.setattr(
-    ld, "_threadsafe_basic_nack", lambda tag, **kw: nacks.append((tag, kw))
-  )
-  session = ld._AmqpConsumeSession(0)
-  session.bind(object(), object())
+  """2026-12-22: a write that ENOSPC cut short left half a sample in
+  ``current``; the retried (held) delivery then appended a second copy."""
+  host = "n033.demo.cluster.local"
+  first = _fill_disk_on_cached_writer(tmp_path, monkeypatch, host)
+  st = ld._sticky_archive_tls.state
+  st["data_fd"] = _PartialThenFullWriter(st["data_fd"].real)
+  second = f"1700000001.0 1 {host}\ncpu 1\n".encode()
   try:
-    ld._archive_and_submit_then_ack(
-      7,
-      f"1700000001.0 1 {host}\ncpu 1\n".encode(),
-      session=session,
-      ack_generation=session.generation,
-    )
+    with pytest.raises(OSError):
+      ld.append_monitor_payload_to_archive(second)
+    assert (tmp_path / host / "current").read_bytes() == first
+    ld.append_monitor_payload_to_archive(second)
+    assert (tmp_path / host / "current").read_bytes() == first + second
   finally:
     _release_sticky_archive_writer()
-  assert [m for m in lines if "Error processing message" in m] == [
-    "ACTION_REQUIRED kind=archive_write_failed Error processing message; "
-    "leaving on server: [Errno 28] No space left on device "
-    "error_type=OSError"
-  ]
-  assert [(tag, kw["requeue"]) for tag, kw in nacks] == [(7, True)]

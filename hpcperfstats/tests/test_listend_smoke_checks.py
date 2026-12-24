@@ -58,6 +58,7 @@ def census(sec: float, **kw: object) -> str:
     "recent_host_idle_s": 3,
     "last_msg_age_s": 1,
     "last_rotate_age_s": 120,
+    "broker_policy": "ok",
   }
   tokens.update(kw)
   body = " ".join(f"{k}={v}" for k, v in tokens.items())
@@ -780,6 +781,42 @@ def test_nack():
     )
   ]
   assert sev(ctx(lines), K.check_nack) == "fail"
+
+
+def test_archive_hold():
+  """A full archive disk holds deliveries; the smoke fails on it."""
+  assert sev(ctx(healthy(3)), K.check_archive_hold) == "info"
+  assert (
+    sev(ctx(healthy(3, archive_hold_total=4)), K.check_archive_hold) == "fail"
+  )
+  stop = ln(
+    5,
+    "ACTION_REQUIRED kind=archive_write_failed listend archive hold:"
+    " consume stopped until the archive write succeeds: [Errno 28] No"
+    " space left on device error_type=OSError suppressed_n=0",
+    "archive-3",
+  )
+  assert sev(ctx([stop]), K.check_archive_hold) == "fail"
+  waiting = ln(9, "listend archive hold waiting held=2 paused_s=600 retry_s=5")
+  assert sev(ctx([*healthy(3), waiting]), K.check_archive_hold) == "fail"
+  assert sev(ctx([]), K.check_archive_hold) == "skipped"
+
+
+def test_broker_policy():
+  """The ingest queue must not keep a quorum delivery limit."""
+  assert sev(ctx(healthy(3)), K.check_broker_policy) == "info"
+  missing = healthy(3, broker_policy="missing")
+  assert sev(ctx(missing), K.check_broker_policy) == "fail"
+  line = ln(
+    5,
+    "ACTION_REQUIRED kind=broker_policy_missing listend broker policy"
+    " queue=stats state=missing detail=shadowed_by=site suppressed_n=0",
+    "amqp-consumer-0",
+  )
+  assert sev(ctx([*healthy(3), line]), K.check_broker_policy) == "fail"
+  older = healthy(3, broker_policy="-")
+  assert sev(ctx(older), K.check_broker_policy) == "skipped"
+  assert sev(ctx([]), K.check_broker_policy) == "skipped"
 
 
 def test_rotation():

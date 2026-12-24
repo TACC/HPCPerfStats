@@ -754,7 +754,7 @@ def test_db_backpressure_pause_does_not_set_amqp_reconnect(monkeypatch):
   monkeypatch.setattr(listend, "_live_db_ingest_pool_active", lambda: _Pool())
   channel = _FakeChannel()
   channel.stop_consuming = lambda: setattr(channel, "stopped", True)
-  listend._request_db_backpressure_pause(channel, 1)
+  listend._request_db_backpressure_pause(channel)
   assert listend._db_backpressure_pause is True
   assert listend._amqp_reconnect_requested is False
   listend._db_backpressure_pause = False

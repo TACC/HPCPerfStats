@@ -16,7 +16,14 @@ TAG = "ACTION_REQUIRED kind="
 def lines(monkeypatch):
   out = []
   monkeypatch.setattr(listend, "log_print", lambda m, **_k: out.append(m))
-  return out
+  monkeypatch.setattr(listend, "ARCHIVE_HOLD_RETRY_S", 0.01)
+  monkeypatch.setattr(listend, "_archive_hold_count", 0)
+  monkeypatch.setattr(listend, "_archive_hold_since", None)
+  monkeypatch.setattr(listend, "_archive_hold_log", listend.LogThrottle(60.0))
+  monkeypatch.setattr(listend, "_amqp_sessions", [])
+  listend._amqp_tls.held = []
+  yield out
+  listend._amqp_tls.held = []
 
 
 class _Frame:
@@ -35,7 +42,7 @@ class _Channel:
     self.nacked.append(delivery_tag)
 
 
-def _sync_append_failure(monkeypatch, lines, exc):
+def _sync_append_failure(monkeypatch, lines, exc, text="Error processing"):
   def boom(_payload):
     raise exc
 
@@ -44,20 +51,26 @@ def _sync_append_failure(monkeypatch, lines, exc):
   monkeypatch.setattr(
     listend, "_is_amqp_channel_or_connection_dead", lambda *_a: False
   )
+  channel = _Channel()
+  channel.stop_consuming = lambda: None
   listend.on_message(
-    _Channel(), _Frame(), None, b"1710000001.0 1 h.example.com x\n"
+    channel, _Frame(), None, b"1710000001.0 1 h.example.com x\n"
   )
-  return [m for m in lines if "Error processing message" in m]
+  return [m for m in lines if text in m]
 
 
 @pytest.mark.parametrize(
   "code", [errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EPERM, errno.EROFS]
 )
 def test_archive_errno_an_operator_must_fix_is_tagged(monkeypatch, lines, code):
+  """An operator errno holds the delivery (no nack) on a tagged line."""
   exc = OSError(code, "nope")
-  (line,) = _sync_append_failure(monkeypatch, lines, exc)
-  assert line.startswith(f"{TAG}archive_write_failed Error processing message")
-  assert line.endswith(f"error_type={type(exc).__name__}")
+  (line,) = _sync_append_failure(
+    monkeypatch, lines, exc, "listend archive hold:"
+  )
+  assert line.startswith(f"{TAG}archive_write_failed listend archive hold:")
+  assert line.endswith(f"error_type={type(exc).__name__} suppressed_n=0")
+  assert listend._archive_hold_active()
 
 
 @pytest.mark.parametrize(
@@ -71,9 +84,9 @@ def test_transient_archive_error_keeps_the_untagged_line(
   assert f"error_type={type(exc).__name__}" in line
 
 
-def test_archive_worker_failure_is_tagged_on_the_same_line(monkeypatch, lines):
+def test_archive_worker_transient_failure_is_not_tagged(monkeypatch, lines):
   def boom(_payload):
-    raise OSError(errno.ENOSPC, "No space left on device")
+    raise OSError(errno.EIO, "Input/output error")
 
   monkeypatch.setattr(listend, "append_monitor_payload_to_archive", boom)
   monkeypatch.setattr(listend, "_threadsafe_basic_nack", lambda *_a, **_k: None)
@@ -87,9 +100,36 @@ def test_archive_worker_failure_is_tagged_on_the_same_line(monkeypatch, lines):
   )
   hits = [m for m in lines if "Error processing message" in m]
   assert hits == [
-    f"{TAG}archive_write_failed Error processing message; leaving on "
-    "server: [Errno 28] No space left on device error_type=OSError"
+    "Error processing message; leaving on server: [Errno 5] Input/output"
+    " error error_type=OSError"
   ]
+
+
+def test_archive_worker_hold_is_tagged(monkeypatch, lines):
+  calls = []
+
+  def full_once(_payload):
+    calls.append(1)
+    if len(calls) == 1:
+      raise OSError(errno.ENOSPC, "No space left on device")
+    return listend.ArchiveAppendResult("h", "/x", 0, 0)
+
+  monkeypatch.setattr(listend, "append_monitor_payload_to_archive", full_once)
+  monkeypatch.setattr(listend, "_threadsafe_basic_ack", lambda *_a, **_k: None)
+  session = listend._AmqpConsumeSession(0)
+  session.bind(object(), object())
+  listend._archive_and_submit_then_ack(
+    7,
+    b"1710000001.0 1 h.example.com x\n",
+    session=session,
+    ack_generation=session.generation,
+  )
+  assert [m for m in lines if TAG in m] == [
+    f"{TAG}archive_write_failed listend archive hold: consume stopped until"
+    " the archive write succeeds: [Errno 28] No space left on device"
+    " error_type=OSError suppressed_n=0"
+  ]
+  assert not listend._archive_hold_active()
 
 
 @pytest.mark.parametrize(

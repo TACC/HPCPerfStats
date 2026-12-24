@@ -10,6 +10,10 @@ def test_message_timestamps_window_bounded(monkeypatch):
 
   test_message_timestamps_window_bounded.offset = 0.0
   monkeypatch.setattr(listend.time, "time", _fake_time)
+  # An unwritable archive would hold every delivery and pause later tests.
+  monkeypatch.setattr(
+    listend, "append_monitor_payload_to_archive", lambda *_a, **_k: None
+  )
 
   channel = type(
     "Ch",

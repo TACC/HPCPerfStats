@@ -53,6 +53,8 @@ _LINES = f"{LD}#section-3-operator-log-lines"
 _PYTHON_ABI = "hpcperfstats/dbload/lib/python_abi_startup_log.py"
 _CENSUS = f"{LD}#section-4-listend-census"
 _ERRORS = f"{LD}#section-5-error-and-broker-lines"
+_HOLD = f"{LD}#archive-hold"
+_POLICY = f"{LD}#broker-delivery-limit"
 _INGEST = "hpcperfstats/dbload/lib/listend_db_ingest.py"
 _QUORUM = "hpcperfstats/lib/rmq_quorum_queue.py"
 _WATCHER = "hpcperfstats/rabbitmq_watcher.py"
@@ -126,6 +128,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "archived_total",
       "acked_total",
       "nack_error_total",
+      "archive_hold_total",
       "dup_skipped_total",
       "stale_unarchived_total",
       "rotate_total",
@@ -144,6 +147,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "recent_host_idle_s",
       "last_msg_age_s",
       "last_rotate_age_s",
+      "broker_policy",
     ),
     _CENSUS,
   ),
@@ -191,7 +195,7 @@ SIGNATURES: tuple[Signature, ...] = (
     _LINES,
     example="listend dup_samples skipped=36 redelivered=36 fresh=0"
     " trimmed_msgs=0 skipped_bytes=1 hosts=3 stale_unarchived=77"
-    " stale_acks=12 backpressure_nacks=0 error_nacks=0",
+    " stale_acks=12 error_nacks=0",
   ),
   *tokens("DUP-SAMPLES", ("skipped", "stale_unarchived"), _LINES),
   line(
@@ -415,6 +419,40 @@ SIGNATURES: tuple[Signature, ...] = (
     regex=r"ACTION_REQUIRED kind=(?P<kind>\S+)",
     example="ACTION_REQUIRED kind=archive_write_failed Error processing"
     " message; leaving on server: full error_type=OSError",
+  ),
+  line(
+    "ARCHIVE-HOLD",
+    "other",
+    "listend archive hold: consume stopped",
+    _HOLD,
+    example="ACTION_REQUIRED kind=archive_write_failed listend archive hold:"
+    " consume stopped until the archive write succeeds: [Errno 28] No space"
+    " left on device error_type=OSError suppressed_n=0",
+  ),
+  line(
+    "ARCHIVE-HOLD-WAITING",
+    "other",
+    "listend archive hold waiting ",
+    _HOLD,
+    example="listend archive hold waiting held=3 paused_s=600 retry_s=5"
+    " suppressed_n=118",
+  ),
+  *tokens("ARCHIVE-HOLD-WAITING", ("held", "paused_s"), _HOLD),
+  line(
+    "ARCHIVE-HOLD-RELEASED",
+    "other",
+    "listend archive hold released: ",
+    _HOLD,
+    example="listend archive hold released: consume resumes paused_s=1800"
+    " suppressed_n=0",
+  ),
+  line(
+    "BROKER-POLICY",
+    "other",
+    "listend broker policy queue=",
+    _POLICY,
+    regex=r"listend broker policy queue=\S+ state=(?P<state>\S+)",
+    example="listend broker policy queue=stats state=ok detail=applied",
   ),
   line(
     "SHUTDOWN",

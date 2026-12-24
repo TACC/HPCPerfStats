@@ -333,7 +333,11 @@ def test_should_pause_and_resume_hysteresis():
   assert pool.should_resume_consume() is True
 
 
-def test_on_message_pauses_without_archive(tmp_path, monkeypatch):
+def test_on_message_pause_archives_acks_and_stops_without_nack(
+  tmp_path, monkeypatch
+):
+  """Pause mode stops consuming but never sends the delivery back (a nack
+  loop drove quorum redeliveries toward the broker's delivery limit)."""
   import hpcperfstats.listend as listend
   from hpcperfstats.dbload.lib import listend_db_ingest as ldi
 
@@ -373,10 +377,12 @@ def test_on_message_pauses_without_archive(tmp_path, monkeypatch):
   channel.stop_consuming = lambda: setattr(channel, "stopped", True)
   method = type("M", (), {"delivery_tag": 7})()
 
+  monkeypatch.setattr(listend, "_after_archive_ack", lambda *_a: None)
+  monkeypatch.setattr(listend, "_archive_pool_started", False)
   listend.on_message(channel, method, None, b"1710000001.0 1 myhost x\n")
-  assert archived == []
-  assert channel.acked == []
-  assert channel.nacked == [(7, True)]
+  assert archived == [b"1710000001.0 1 myhost x\n"]
+  assert channel.acked == [7]
+  assert channel.nacked == []
   assert channel.stopped is True
   assert listend._db_backpressure_pause is True
   assert pool._counters["pause_enters"].value >= 1
@@ -1116,10 +1122,10 @@ def test_pause_resume_wait_emits_no_transition_info(monkeypatch):
   # Flap: pause -> drain -> resume -> pause again (preserve counters across flaps).
   for _ in range(3):
     pool._byte_counts[0].value = 999
-    listend._request_db_backpressure_pause(channel, 1)
+    listend._request_db_backpressure_pause(channel)
     assert listend._db_backpressure_pause is True
     pool._byte_counts[0].value = 100
-    assert listend._wait_for_db_backpressure_resume(connection) is True
+    assert listend._wait_for_consume_resume(connection) is True
     assert listend._db_backpressure_pause is False
 
   spam_needles = (
@@ -1218,11 +1224,11 @@ def test_wait_connection_loss_does_not_note_pause_exit(monkeypatch):
   channel = type("C", (), {})()
   channel.basic_nack = lambda delivery_tag=None, requeue=False: None
   channel.stop_consuming = lambda: None
-  listend._request_db_backpressure_pause(channel, 1)
+  listend._request_db_backpressure_pause(channel)
   assert pool._pause_started_mono is not None
 
   connection = type("Conn", (), {"is_closed": True})()
-  assert listend._wait_for_db_backpressure_resume(connection) is False
+  assert listend._wait_for_consume_resume(connection) is False
   assert pool._pause_started_mono is not None
   listend._db_backpressure_pause = False
 

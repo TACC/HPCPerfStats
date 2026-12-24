@@ -125,6 +125,28 @@ Attributes:
     permission, read-only) that retries cannot clear.
   action_required_tag: ``ACTION_REQUIRED kind=<kind> `` prefix; raises
     ``ValueError`` outside ``LISTEND_ACTION_REQUIRED_KINDS``.
+  ARCHIVE_HOLD_RETRY_S: Gap between two tries of a held archive write.
+  ERROR_NACK_DELAY_S: Time a delivery that failed for any other reason
+    stays unacked before its nack; the broker has no delivery limit, so
+    this paces a message that always fails.
+  _archive_hold_lock: Guard for the archive hold count and start time.
+  _archive_hold_count: Deliveries held unacked on an archive write error
+    only an operator clears; consume stays stopped while it is above 0.
+  _archive_hold_since: Monotonic start of the current hold, or None.
+  _archive_hold_log: Process-wide ``LogThrottle`` of the ``listend archive
+    hold:`` stop line and its ``waiting`` line.
+  _archive_hold_released_log: Process-wide ``LogThrottle`` of the
+    ``listend archive hold released`` line.
+  INGEST_POLICY_NAME: Broker policy listend keeps on the ingest queue.
+  INGEST_POLICY_DEFINITION: That policy's definition: no quorum delivery
+    limit, so the broker never drops a message it redelivers.
+  RMQ_MANAGEMENT_TIMEOUT_S: Timeout of one management HTTP request.
+  BROKER_POLICY_CHECK_INTERVAL_S: Shortest gap between two delivery-limit
+    policy checks (consumer 0 binds again on every reconnect).
+  _broker_policy_next_check: Monotonic time before which consumer 0 skips
+    the policy check.
+  _broker_policy_state: ``ok`` / ``missing`` from the last policy check,
+    ``-`` before one (census ``broker_policy=``).
 """
 
 from __future__ import annotations
@@ -137,9 +159,11 @@ import itertools
 import json
 import os
 import queue
+import re
 import signal
 import sys
 import time
+import urllib.error
 import urllib.request
 from base64 import b64encode
 from collections import deque
@@ -183,6 +207,7 @@ from hpcperfstats.dbload.lib.file_locking import (
 )
 from hpcperfstats.dbload.lib.print_utils import log_print
 from hpcperfstats.dbload.lib.shutdown_utils import send_sigchld_to_parent
+from hpcperfstats.dbload.lib.sync_timedb_negative_states import is_space_error
 from hpcperfstats.lib.ingest_rotation import push_rotation_record
 from hpcperfstats.lib.monitor_identity import (
   parse_monitor_identity_from_dollar_message,
@@ -230,7 +255,6 @@ _LISTEND_DUP_STAT_KEYS = (
   "skipped_bytes",
   "stale_unarchived",
   "stale_acks",
-  "backpressure_nacks",
   "error_nacks",
 )
 _listend_dup_stats: dict[str, int] = dict.fromkeys(_LISTEND_DUP_STAT_KEYS, 0)
@@ -241,7 +265,7 @@ _LISTEND_TOTAL_KEYS = (
   "archived",
   "acked",
   "nack_error",
-  "nack_backpressure",
+  "archive_hold",
   "dup_skipped",
   "stale_unarchived",
   "rotate",
@@ -254,7 +278,6 @@ _LISTEND_TOTAL_KEYS = (
 _DUP_EVENT_TOTALS = {
   "skipped": "dup_skipped",
   "stale_unarchived": "stale_unarchived",
-  "backpressure_nacks": "nack_backpressure",
   "error_nacks": "nack_error",
 }
 _listend_totals: dict[str, int] = dict.fromkeys(_LISTEND_TOTAL_KEYS, 0)
@@ -266,11 +289,23 @@ LISTEND_ACTION_REQUIRED_KINDS = (
   "queue_declare_rejected",
   "db_pool_start_failed",
   "archive_pool_start_failed",
+  "broker_policy_missing",
 )
 ARCHIVE_OPERATOR_ERRNOS = frozenset(
   {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EPERM, errno.EROFS}
 )
 action_required_tag = make_action_required_tag(LISTEND_ACTION_REQUIRED_KINDS)
+ARCHIVE_HOLD_RETRY_S = 5.0
+ERROR_NACK_DELAY_S = 60.0
+_archive_hold_lock = Lock()
+_archive_hold_count = 0
+_archive_hold_since: float | None = None
+INGEST_POLICY_NAME = "hpcperfstats-ingest-no-delivery-limit"
+INGEST_POLICY_DEFINITION = {"delivery-limit": -1}
+RMQ_MANAGEMENT_TIMEOUT_S = 2.0
+_broker_policy_state = "-"
+BROKER_POLICY_CHECK_INTERVAL_S = 600.0
+_broker_policy_next_check = 0.0
 
 
 def _error_line(text: str, exc: BaseException, kind: str | None = None) -> str:
@@ -377,6 +412,8 @@ _amqp_consume_setup_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_queue_attached_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_rebind_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_startup_depth_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_archive_hold_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_archive_hold_released_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 
 
 def _log_throttled(
@@ -602,6 +639,8 @@ class _AmqpConsumeSession:
     attach_monotonic: When the current consume session started, or None.
     reconnect_backoff_s: This consumer's outer-loop reconnect sleep after
       a 541 or connection failure; reset after a stable consume.
+    pause_stop_requested: True when an archive hold asked this consumer
+      to stop consuming; the stop is then a pause, not a reconnect.
   """
 
   def __init__(self, index: int) -> None:
@@ -626,6 +665,7 @@ class _AmqpConsumeSession:
     self.io_thread_ident: int | None = None
     self.attach_monotonic: float | None = None
     self.reconnect_backoff_s = AMQP_RECONNECT_BACKOFF_INITIAL_SECONDS
+    self.pause_stop_requested = False
 
   def bind(self, connection: Any, channel: Any) -> None:
     """
@@ -1526,7 +1566,7 @@ def _emit_listend_dup_summary() -> None:
   One line per idle-monitor window, for example
   ``listend dup_samples skipped=4 redelivered=4 fresh=0 trimmed_msgs=0
   skipped_bytes=812 hosts=1 stale_unarchived=2 stale_acks=1
-  backpressure_nacks=0 error_nacks=0``.
+  error_nacks=0``.
 
   Returns:
     None
@@ -1599,6 +1639,9 @@ def _sticky_append_sample_bytes(
     current_path (str): Path to the live ``current`` file.
     payload_bytes (bytes): Raw AMQP body to write.
 
+  ``current`` is unbuffered: a write cut short (disk full) is truncated
+  back under the lock, so a retried delivery is written once.
+
   Returns:
     int: Byte offset of this payload in ``current`` before the write.
 
@@ -1638,10 +1681,10 @@ def _sticky_append_sample_bytes(
     data_fd = None
     try:
       try:
-        data_fd = open(current_path, "ab")
+        data_fd = open(current_path, "ab", buffering=0)
       except FileNotFoundError:
         os.makedirs(host_dir, exist_ok=True)
-        data_fd = open(current_path, "ab")
+        data_fd = open(current_path, "ab", buffering=0)
       start = time.time()
       lock_fd = None
       while True:
@@ -1692,12 +1735,18 @@ def _sticky_append_sample_bytes(
           f"Timed out waiting for write lock: {current_path}"
         ) from exc
       time.sleep(POLL_INTERVAL_SECONDS)
+  offset = int(st["size"])
+  written = 0
   try:
     _refresh_lock_sidecar_mtime(lock_fd)
-    offset = int(st["size"])
-    data_fd.write(payload_bytes)
-    data_fd.flush()
+    view = memoryview(payload_bytes)
+    while written < len(view):
+      written += data_fd.write(view[written:])
   except BaseException:
+    if written:
+      with contextlib.suppress(OSError):
+        fd = data_fd.fileno()
+        os.ftruncate(fd, os.fstat(fd).st_size - written)
     # Release unlocks before it closes; never touch the closed lock fd after.
     _release_sticky_archive_writer(unlink_sidecar=False)
     raise
@@ -2033,6 +2082,161 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
   )
 
 
+def _rmq_queue_api_path(queue_name: str) -> str:
+  """
+  Return the management API path of one queue on the default vhost.
+
+  Args:
+    queue_name (str): Queue name.
+
+  Returns:
+    str: ``/api/queues/%2F/<quoted name>``.
+
+  Examples:
+    >>> _rmq_queue_api_path("a b")
+    '/api/queues/%2F/a%20b'
+  """
+  return f"/api/queues/%2F/{quote(str(queue_name), safe='')}"
+
+
+def _rmq_management_request(
+  path: str, *, method: str = "GET", body: dict | None = None
+) -> Any:
+  """
+  Send one RabbitMQ management HTTP request and return its JSON body.
+
+  The base URL and credentials come from ``RABBITMQ_MANAGEMENT_URL`` /
+  ``_USER`` / ``_PASSWORD`` (default ``http://<rmq server>:15672``,
+  guest), the same as the Admin Monitor stats.
+
+  Args:
+    path (str): API path starting with ``/api/``.
+    method (str): HTTP method.
+    body (dict | None): JSON request body, or None.
+
+  Returns:
+    Any: Parsed JSON response, or None for an empty body (``PUT``).
+
+  Raises:
+    urllib.error.URLError: The request failed (``HTTPError`` for a
+      non-2xx status).
+
+  Examples:
+    >>> _rmq_management_request("/api/overview")  # doctest: +SKIP
+    {'rabbitmq_version': '4.4.1', ...}
+  """
+  base = os.environ.get(
+    "RABBITMQ_MANAGEMENT_URL", f"http://{cfg.get_rmq_server()}:15672"
+  )
+  user = os.environ.get("RABBITMQ_MANAGEMENT_USER", "guest")
+  password = os.environ.get("RABBITMQ_MANAGEMENT_PASSWORD", "guest")
+  token = b64encode(f"{user}:{password}".encode()).decode()
+  req = urllib.request.Request(
+    f"{str(base).rstrip('/')}{path}",
+    data=None if body is None else json.dumps(body).encode(),
+    method=method,
+    headers={
+      "Authorization": f"Basic {token}",
+      "Content-Type": "application/json",
+    },
+  )
+  with urllib.request.urlopen(req, timeout=RMQ_MANAGEMENT_TIMEOUT_S) as resp:
+    raw = resp.read()
+  return json.loads(raw.decode()) if raw else None
+
+
+def ensure_ingest_delivery_limit_policy(queue_name: str) -> tuple[str, str]:
+  """
+  Make sure the broker never drops an ingest message it redelivers.
+
+  RabbitMQ 4.x quorum queues drop (or dead-letter) a message redelivered
+  more than ``delivery-limit`` times (default 20); ``-1`` disables the
+  limit. A queue argument ``x-delivery-limit`` beats any user policy, and
+  only one user policy applies to a queue. So: an existing
+  ``x-delivery-limit`` decides; a foreign policy already applied to the
+  queue is kept (never clobbered) and only checked; otherwise listend
+  upserts ``INGEST_POLICY_NAME`` (priority 0, quorum queues, exact name
+  pattern), which leaves every other policy alone.
+
+  Args:
+    queue_name (str): Ingest queue name.
+
+  Returns:
+    tuple[str, str]: ``("ok" | "missing", detail)``; detail is
+    ``applied``, ``policy=<name>``, ``queue_argument=<n>``,
+    ``shadowed_by=<name>`` or ``error_type=<class>``.
+
+  Examples:
+    >>> ensure_ingest_delivery_limit_policy("stats")  # doctest: +SKIP
+    ('ok', 'applied')
+  """
+  try:
+    try:
+      queue_info = _rmq_management_request(_rmq_queue_api_path(queue_name))
+    except urllib.error.HTTPError as exc:
+      if exc.code != 404:
+        return "missing", f"error_type={type(exc).__name__}"
+      queue_info = None
+    queue_info = queue_info or {}
+    limit = (queue_info.get("arguments") or {}).get("x-delivery-limit")
+    if limit is not None:
+      state = "ok" if int(limit) < 0 else "missing"
+      return state, f"queue_argument={limit}"
+    applied = queue_info.get("policy") or ""
+    if applied and applied != INGEST_POLICY_NAME:
+      effective = queue_info.get("effective_policy_definition") or {}
+      if int(effective.get("delivery-limit", 0)) < 0:
+        return "ok", f"policy={applied}"
+      return "missing", f"shadowed_by={applied}"
+    _rmq_management_request(
+      f"/api/policies/%2F/{INGEST_POLICY_NAME}",
+      method="PUT",
+      body={
+        "pattern": f"^{re.escape(str(queue_name))}$",
+        "definition": INGEST_POLICY_DEFINITION,
+        "priority": 0,
+        "apply-to": "quorum_queues",
+      },
+    )
+  except Exception as exc:
+    return "missing", f"error_type={type(exc).__name__}"
+  return "ok", "applied"
+
+
+def _apply_ingest_delivery_limit_policy(queue_name: str) -> None:
+  """
+  Check the ingest queue's delivery-limit policy and log the outcome.
+
+  Runs on consumer 0 before a consume bind and, while the policy is
+  missing, on the idle monitor; at most once per
+  ``BROKER_POLICY_CHECK_INTERVAL_S`` (so a reconnect storm makes no HTTP
+  storm), and logs one line per check. A missing policy does not stop
+  consuming: the line carries ``ACTION_REQUIRED kind=broker_policy_missing``
+  and the census ``broker_policy=missing`` until a later check passes.
+
+  Args:
+    queue_name (str): Ingest queue name.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _apply_ingest_delivery_limit_policy("stats")  # doctest: +SKIP
+  """
+  global _broker_policy_next_check, _broker_policy_state
+  now = time.monotonic()
+  if now < _broker_policy_next_check:
+    return
+  _broker_policy_next_check = now + BROKER_POLICY_CHECK_INTERVAL_S
+  state, detail = ensure_ingest_delivery_limit_policy(queue_name)
+  _broker_policy_state = state
+  tag = action_required_tag("broker_policy_missing") if state != "ok" else ""
+  log_print(
+    f"{tag}listend broker policy queue={queue_name} state={state}"
+    f" detail={detail}"
+  )
+
+
 def _get_rmq_queue_depth_for_monitor() -> int | str:
   """
   Return ready-queue depth for the configured ingest queue.
@@ -2053,16 +2257,7 @@ def _get_rmq_queue_depth_for_monitor() -> int | str:
   host = cfg.get_rmq_server()
   queue_name = cfg.get_rmq_queue()
   try:
-    base = os.environ.get("RABBITMQ_MANAGEMENT_URL", f"http://{host}:15672")
-    user = os.environ.get("RABBITMQ_MANAGEMENT_USER", "guest")
-    password = os.environ.get("RABBITMQ_MANAGEMENT_PASSWORD", "guest")
-    url = f"{str(base).rstrip('/')}/api/queues/%2F/{quote(str(queue_name), safe='')}"
-    token = b64encode((f"{user}:{password}").encode()).decode()
-    req = urllib.request.Request(
-      url, headers={"Authorization": f"Basic {token}"}
-    )
-    with urllib.request.urlopen(req, timeout=2) as resp:
-      data = json.loads(resp.read().decode())
+    data = _rmq_management_request(_rmq_queue_api_path(queue_name)) or {}
     ready = data.get("messages_ready")
     if ready is not None:
       return int(ready)
@@ -2760,19 +2955,22 @@ def _schedule_amqp_reconnect_teardown_on_io_thread(
     pass
 
 
-def _request_db_backpressure_pause(channel: Any, delivery_tag: Any) -> None:
+def _request_db_backpressure_pause(channel: Any) -> None:
   """
-  Nack+requeue without archive and stop consuming for DB backpressure.
+  Stop consuming for DB backpressure; nothing is sent back to the broker.
+
+  The delivery in hand is archived and acked as usual (live DB ingest is
+  best effort; sync_timedb ingests the archive); consume restarts at the
+  resume watermark.
 
   Args:
     channel (Any): Pika channel used by the consumer.
-    delivery_tag (Any): Delivery tag to nack, or ``None``.
 
   Returns:
     None
 
   Examples:
-    >>> _request_db_backpressure_pause(None, None)  # doctest: +SKIP
+    >>> _request_db_backpressure_pause(None)  # doctest: +SKIP
   """
   global _db_backpressure_pause
   pool = _live_db_ingest_pool_active()
@@ -2782,13 +2980,6 @@ def _request_db_backpressure_pause(channel: Any, delivery_tag: Any) -> None:
     # Pause duration is reported on the 10-minute idle-monitor line
     # (pause_s / paused) - no per-flap INFO here.
   _db_backpressure_pause = True
-  _note_listend_dup_event(backpressure_nacks=1)
-  try:
-    if hasattr(channel, "basic_nack") and delivery_tag is not None:
-      channel.basic_nack(delivery_tag=delivery_tag, requeue=True)
-  except Exception as nack_err:
-    if DEBUG:
-      log_print(f"Failed to nack on db backpressure pause: {nack_err}")
   try:
     channel.stop_consuming()
   except Exception as stop_err:
@@ -2796,11 +2987,201 @@ def _request_db_backpressure_pause(channel: Any, delivery_tag: Any) -> None:
       log_print(f"Failed to stop_consuming on db backpressure: {stop_err}")
 
 
-def _wait_for_db_backpressure_resume(connection: Any) -> bool:
+def _archive_hold_error(exc: BaseException) -> bool:
   """
-  Wait until live DB queues drain below the resume watermark.
+  Return True for an archive write error only an operator clears.
 
-  Pumps ``process_data_events`` so RabbitMQ heartbeats stay alive.
+  A full filesystem anywhere in the exception chain (``is_space_error``)
+  or an ``ARCHIVE_OPERATOR_ERRNOS`` errno (quota, permission, read-only).
+
+  Args:
+    exc (BaseException): Exception from the archive append.
+
+  Returns:
+    bool: True when the delivery should be held and the write retried.
+
+  Examples:
+    >>> _archive_hold_error(OSError(errno.ENOSPC, "full"))
+    True
+    >>> _archive_hold_error(OSError(errno.EIO, "io"))
+    False
+  """
+  return is_space_error(exc) or _archive_error_kind(exc) is not None
+
+
+def _archive_hold_active() -> bool:
+  """
+  Return True while any delivery is held on an archive write error.
+
+  Returns:
+    bool: True when consume must stay stopped.
+
+  Examples:
+    >>> isinstance(_archive_hold_active(), bool)
+    True
+  """
+  return _archive_hold_count > 0
+
+
+def _archive_hold_enter(exc: BaseException) -> None:
+  """
+  Count one held delivery; the first hold stops every consumer.
+
+  Each consumer is asked, on its own I/O thread, to ``stop_consuming``
+  (pika cancels the consumer and returns its undispatched prefetch); the
+  delivery stays unacked on its channel while the write is retried.
+
+  Args:
+    exc (BaseException): The archive write error.
+
+  Returns:
+    None
+
+  Examples:
+    >>> callable(_archive_hold_enter)
+    True
+  """
+  global _archive_hold_count, _archive_hold_since
+  with _archive_hold_lock:
+    _archive_hold_count += 1
+    first = _archive_hold_count == 1
+    if first:
+      _archive_hold_since = time.monotonic()
+  _count_listend(archive_hold=1)
+  if not first:
+    return
+  _log_throttled(
+    _archive_hold_log,
+    _error_line(
+      "listend archive hold: consume stopped until the archive write succeeds",
+      exc,
+      "archive_write_failed",
+    ),
+  )
+  for session in list(_amqp_sessions):
+    conn, ch = session.connection, session.channel
+    if conn is None or ch is None:
+      continue
+    session.pause_stop_requested = True
+    with contextlib.suppress(Exception):
+      conn.add_callback_threadsafe(ch.stop_consuming)
+
+
+def _archive_hold_exit() -> None:
+  """
+  Release one held delivery; the last release lets consume restart.
+
+  Returns:
+    None
+
+  Examples:
+    >>> callable(_archive_hold_exit)
+    True
+  """
+  global _archive_hold_count, _archive_hold_since
+  with _archive_hold_lock:
+    _archive_hold_count -= 1
+    if _archive_hold_count:
+      return
+    since, _archive_hold_since = _archive_hold_since, None
+  paused_s = time.monotonic() - since if since is not None else 0.0
+  _log_throttled(
+    _archive_hold_released_log,
+    f"listend archive hold released: consume resumes paused_s={paused_s:.0f}",
+  )
+
+
+def _log_archive_hold_waiting() -> None:
+  """
+  Log the rate-limited ``listend archive hold waiting`` line.
+
+  Shares the stop line's throttle, so a long hold logs at most one line
+  per ``AMQP_RECONNECT_LOG_INTERVAL_S``.
+
+  Returns:
+    None
+
+  Examples:
+    >>> callable(_log_archive_hold_waiting)
+    True
+  """
+  since = _archive_hold_since
+  _log_throttled(
+    _archive_hold_log,
+    lambda: (
+      f"listend archive hold waiting held={_archive_hold_count}"
+      f" paused_s={time.monotonic() - (since or time.monotonic()):.0f}"
+      f" retry_s={ARCHIVE_HOLD_RETRY_S:g}"
+    ),
+  )
+
+
+def _consume_pause_requested(session: _AmqpConsumeSession | None) -> bool:
+  """
+  Return True when the consumer must wait instead of consuming.
+
+  Args:
+    session (_AmqpConsumeSession | None): The consumer, or None.
+
+  Returns:
+    bool: True for a DB backpressure pause, an archive hold, or a stop an
+    archive hold asked this consumer for (a pause, never a reconnect).
+
+  Examples:
+    >>> _consume_pause_requested(None) in (True, False)
+    True
+  """
+  return (
+    _db_backpressure_pause
+    or _archive_hold_active()
+    or bool(session is not None and session.pause_stop_requested)
+  )
+
+
+def _retry_held_on_io_thread() -> None:
+  """
+  Retry the writes this I/O thread holds (no archive pool), oldest first.
+
+  A delivery whose channel closed is released (the broker redelivers it);
+  one that now fails for another reason is nacked once, as on the first
+  failure; one that writes is acked.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _retry_held_on_io_thread()
+  """
+  held = getattr(_amqp_tls, "held", None)
+  while held:
+    channel, delivery_tag, payload, redelivered = held[0]
+    result = None
+    if getattr(channel, "is_closed", False):
+      _note_listend_dup_event(stale_unarchived=1)
+    else:
+      try:
+        result = append_monitor_payload_to_archive(payload)
+      except Exception as exc:
+        if _archive_hold_error(exc):
+          _log_archive_hold_waiting()
+          return
+        _nack_after_archive_error(channel, delivery_tag, exc, archived=False)
+    held.pop(0)
+    _archive_hold_exit()
+    if result is not None:
+      with contextlib.suppress(Exception):
+        channel.basic_ack(delivery_tag=delivery_tag)
+        _count_listend(acked=1)
+      _after_archive_ack(result, redelivered)
+
+
+def _wait_for_consume_resume(connection: Any) -> bool:
+  """
+  Wait out a DB backpressure pause and any archive hold.
+
+  Pumps ``process_data_events`` so RabbitMQ heartbeats stay alive and
+  held deliveries' acks run; retries this thread's held writes every
+  ``ARCHIVE_HOLD_RETRY_S``.
 
   Args:
     connection (Any): Open pika ``BlockingConnection``.
@@ -2810,27 +3191,32 @@ def _wait_for_db_backpressure_resume(connection: Any) -> bool:
     unusable or shutdown was requested.
 
   Examples:
-    >>> _wait_for_db_backpressure_resume(None)  # doctest: +SKIP
+    >>> _wait_for_consume_resume(None)  # doctest: +SKIP
   """
   global _db_backpressure_pause
-  while _db_backpressure_pause:
+  next_retry = 0.0
+  while _db_backpressure_pause or _archive_hold_active():
     if _idle_monitor_stop_event.is_set():
       return False
     if connection is None or getattr(connection, "is_closed", True):
       return False
-    pool = _live_db_ingest_pool_active()
-    if pool is None or pool.should_resume_consume():
-      _db_backpressure_pause = False
-      if pool is not None:
-        with contextlib.suppress(Exception):
-          pool.note_pause_exit()
-      # Resume is visible via idle-monitor pause_s / paused=0 - no INFO.
-      return True
+    if _db_backpressure_pause:
+      pool = _live_db_ingest_pool_active()
+      if pool is None or pool.should_resume_consume():
+        _db_backpressure_pause = False
+        if pool is not None:
+          with contextlib.suppress(Exception):
+            pool.note_pause_exit()
+        # Resume is visible via idle-monitor pause_s / paused=0 - no INFO.
+        continue
+    if time.monotonic() >= next_retry:
+      next_retry = time.monotonic() + ARCHIVE_HOLD_RETRY_S
+      _retry_held_on_io_thread()
     try:
       connection.process_data_events(time_limit=1)
     except Exception as exc:
       if DEBUG:
-        log_print(f"process_data_events during db pause wait: {exc}")
+        log_print(f"process_data_events during consume pause wait: {exc}")
       return False
   return True
 
@@ -3052,6 +3438,31 @@ def _threadsafe_basic_ack(
       log_print(f"add_callback_threadsafe ack failed: {exc}")
 
 
+def _call_after_nack_delay(conn: Any, nack: Callable[[], None]) -> None:
+  """
+  Run ``nack`` after ``ERROR_NACK_DELAY_S`` on the connection's I/O thread.
+
+  Call it on that thread. The pika timer blocks nothing: the delivery only
+  keeps its prefetch slot. A connection that closes first drops the timer,
+  and the broker redelivers the message.
+
+  Args:
+    conn (Any): Consume connection; one without ``call_later`` nacks now.
+    nack (Callable[[], None]): Sends the nack.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _call_after_nack_delay(None, lambda: print("nack"))
+    nack
+  """
+  if hasattr(conn, "call_later"):
+    conn.call_later(ERROR_NACK_DELAY_S, nack)
+  else:
+    nack()
+
+
 def _threadsafe_basic_nack(
   delivery_tag: Any,
   *,
@@ -3060,9 +3471,10 @@ def _threadsafe_basic_nack(
   ack_generation: int = 0,
 ) -> None:
   """
-  Schedule ``basic_nack`` on the originating consume connection I/O thread.
+  Schedule a delayed ``basic_nack`` on the consume connection I/O thread.
 
-  Same closed-connection and generation guards as ``_threadsafe_basic_ack``.
+  Same closed-connection and generation guards as ``_threadsafe_basic_ack``;
+  the nack waits ``ERROR_NACK_DELAY_S`` (``_call_after_nack_delay``).
 
   Args:
     delivery_tag (Any): AMQP delivery tag to negatively acknowledge.
@@ -3112,7 +3524,7 @@ def _threadsafe_basic_nack(
 
   try:
     if hasattr(conn, "add_callback_threadsafe"):
-      conn.add_callback_threadsafe(_nack)
+      conn.add_callback_threadsafe(lambda: _call_after_nack_delay(conn, _nack))
     else:
       _nack()
   except Exception as exc:
@@ -3183,6 +3595,12 @@ def _archive_and_submit_then_ack(
   redelivers the message once that channel closes, so archiving it here
   would write it twice.
 
+  An archive write error only an operator clears (``_archive_hold_error``)
+  is never nacked: the delivery is held unacked, consume stops, and the
+  same write is retried every ``ARCHIVE_HOLD_RETRY_S`` until it succeeds,
+  the item goes stale (its channel closed; the broker redelivers it) or
+  the pool stops.
+
   Args:
     delivery_tag (Any): AMQP delivery tag.
     message (Any): Monitor payload ``str`` or AMQP ``bytes``.
@@ -3200,16 +3618,33 @@ def _archive_and_submit_then_ack(
     True
   """
   ack_channel = session.channel if session is not None else _amqp_channel
-  if session is not None:
-    live_gen, reconnect = session.generation, session.reconnect_requested
-  else:
-    live_gen, reconnect = _amqp_connection_generation, _amqp_reconnect_requested
-  if ack_generation and (live_gen != ack_generation or reconnect):
-    _note_listend_dup_event(stale_unarchived=1)
-    return
+
+  def _stale() -> bool:
+    """
+    Return True when this item's consume session moved on since enqueue.
+
+    Returns:
+      bool: True when its ack would be dropped.
+
+    Examples:
+      >>> callable(_stale)
+      True
+    """
+    if session is not None:
+      live_gen, reconnect = session.generation, session.reconnect_requested
+    else:
+      live_gen, reconnect = (
+        _amqp_connection_generation,
+        _amqp_reconnect_requested,
+      )
+    return bool(ack_generation and (live_gen != ack_generation or reconnect))
+
   result = None
   try:
-    result = append_monitor_payload_to_archive(message)
+    result = _append_holding(message, _stale)
+    if result is None:
+      _note_listend_dup_event(stale_unarchived=1)
+      return
     _threadsafe_basic_ack(
       delivery_tag, session=session, ack_generation=ack_generation
     )
@@ -3231,6 +3666,53 @@ def _archive_and_submit_then_ack(
       session=session,
       ack_generation=ack_generation,
     )
+
+
+def _append_holding(
+  message: Any, stale: Callable[[], bool]
+) -> ArchiveAppendResult | None:
+  """
+  Append on an archive worker, holding the delivery while the write fails.
+
+  An ``_archive_hold_error`` counts one hold (the first stops consume) and
+  retries the same write every ``ARCHIVE_HOLD_RETRY_S``; the hold is
+  released before this returns or raises.
+
+  Args:
+    message (Any): Monitor payload ``str`` or AMQP ``bytes``.
+    stale (Callable[[], bool]): True once the delivery's consume session
+      moved on (its ack would be dropped).
+
+  Returns:
+    ArchiveAppendResult | None: The append, or None when the delivery went
+    stale (checked before the first try and between retries) or the
+    archive pool stopped while it was held.
+
+  Raises:
+    Exception: An append error that is not an archive hold error.
+
+  Examples:
+    >>> _append_holding(b"x", lambda: True) is None
+    True
+  """
+  held = False
+  try:
+    while not stale() and not (held and _archive_pool_stop.is_set()):
+      try:
+        return append_monitor_payload_to_archive(message)
+      except Exception as exc:
+        if not _archive_hold_error(exc):
+          raise
+        if held:
+          _log_archive_hold_waiting()
+        else:
+          held = True
+          _archive_hold_enter(exc)
+      _archive_pool_stop.wait(ARCHIVE_HOLD_RETRY_S)
+    return None
+  finally:
+    if held:
+      _archive_hold_exit()
 
 
 def _archive_reorder_sort_key(
@@ -3561,8 +4043,13 @@ def on_message(
   synchronously on this thread.
 
   When live DB ingest is on and backpressure mode is ``pause``, high-watermark
-  queues cause nack+requeue without archive until the resume watermark. Mode
-  ``drop`` (default) always archives and acks, shedding live DB enqueue.
+  queues stop consuming until the resume watermark; the delivery in hand is
+  still archived and acked. Mode ``drop`` (default) keeps consuming,
+  shedding live DB enqueue.
+
+  On the sync path an archive write error only an operator clears holds
+  the delivery on this I/O thread (``_amqp_tls.held``) and stops
+  consuming; ``_wait_for_consume_resume`` retries the write.
 
   Args:
     channel (Any): Pika channel delivering the message.
@@ -3600,8 +4087,7 @@ def on_message(
       if pool.should_pause_consume() or (
         peek_host and not pool.can_enqueue(peek_host, payload)
       ):
-        _request_db_backpressure_pause(channel, delivery_tag)
-        return
+        _request_db_backpressure_pause(channel)
 
     if _archive_pool_started and _archive_queues:
       from hpcperfstats.dbload.lib.listend_db_ingest import (
@@ -3621,31 +4107,116 @@ def on_message(
       return
 
     # Sync path (tests / pool not started): archive -> ack -> submit.
-    result = append_monitor_payload_to_archive(payload)
+    result = _append_or_hold_on_io_thread(
+      channel, delivery_tag, payload, redelivered
+    )
+    if result is None:
+      return
     channel.basic_ack(delivery_tag=delivery_tag)
     _count_listend(acked=1)
     _after_archive_ack(result, redelivered)
   except Exception as e:
-    # Never ack on failure. A dead channel cannot nack; reconnect instead.
-    if _is_amqp_channel_or_connection_dead(e, channel):
-      _request_amqp_full_reconnect(channel, str(e))
-      return
-    log_print(
-      _error_line(
-        "Error processing message; leaving on server", e, _archive_error_kind(e)
-      )
+    _nack_after_archive_error(channel, delivery_tag, e, archived=result)
+
+
+def _append_or_hold_on_io_thread(
+  channel: Any, delivery_tag: Any, payload: Any, redelivered: bool
+) -> ArchiveAppendResult | None:
+  """
+  Append on the consume I/O thread; hold the delivery on a hold error.
+
+  A held delivery goes on ``_amqp_tls.held`` and this consumer stops;
+  ``_wait_for_consume_resume`` retries it.
+
+  Args:
+    channel (Any): Pika channel that delivered the message.
+    delivery_tag (Any): Delivery tag.
+    payload (Any): Monitor payload bytes.
+    redelivered (bool): AMQP ``redelivered`` flag.
+
+  Returns:
+    ArchiveAppendResult | None: The append, or None when held.
+
+  Raises:
+    Exception: An append error that is not an archive hold error.
+
+  Examples:
+    >>> callable(_append_or_hold_on_io_thread)
+    True
+  """
+  try:
+    return append_monitor_payload_to_archive(payload)
+  except Exception as exc:
+    if not _archive_hold_error(exc):
+      raise
+    held = getattr(_amqp_tls, "held", None) or []
+    held.append((channel, delivery_tag, payload, redelivered))
+    _amqp_tls.held = held
+    _archive_hold_enter(exc)
+  with contextlib.suppress(Exception):
+    channel.stop_consuming()
+  return None
+
+
+def _nack_after_archive_error(
+  channel: Any, delivery_tag: Any, exc: BaseException, *, archived: Any
+) -> None:
+  """
+  Log a failed delivery; nack it with requeue after ``ERROR_NACK_DELAY_S``.
+
+  Runs on the delivery's I/O thread. Never acks. A dead channel cannot nack; it asks for a reconnect instead.
+
+  Args:
+    channel (Any): Pika channel that delivered the message.
+    delivery_tag (Any): Delivery tag, or None.
+    exc (BaseException): The failure.
+    archived (Any): The archive append result when the append succeeded
+      and a later step failed, else None or False.
+
+  Returns:
+    None
+
+  Examples:
+    >>> callable(_nack_after_archive_error)
+    True
+  """
+  if _is_amqp_channel_or_connection_dead(exc, channel):
+    _request_amqp_full_reconnect(channel, str(exc))
+    return
+  log_print(
+    _error_line(
+      "Error processing message; leaving on server",
+      exc,
+      _archive_error_kind(exc),
     )
-    _count_listend(archive_err=int(result is None))
-    _note_listend_dup_event(error_nacks=1)
+  )
+  _count_listend(archive_err=int(not archived))
+  _note_listend_dup_event(error_nacks=1)
+  if delivery_tag is None or not hasattr(channel, "basic_nack"):
+    return
+
+  def _nack() -> None:
+    """
+    Nack the delivery unless its channel closed during the delay.
+
+    Returns:
+      None
+
+    Examples:
+      >>> callable(_nack)
+      True
+    """
+    if getattr(channel, "is_closed", False):
+      return
     try:
-      if hasattr(channel, "basic_nack") and delivery_tag is not None:
-        channel.basic_nack(delivery_tag=delivery_tag, requeue=True)
+      channel.basic_nack(delivery_tag=delivery_tag, requeue=True)
     except Exception as nack_err:
       if DEBUG:
         log_print(f"Failed to nack message after processing error: {nack_err}")
       if _is_amqp_channel_or_connection_dead(nack_err, channel):
         _request_amqp_full_reconnect(channel, str(nack_err))
-    return
+
+  _call_after_nack_delay(getattr(channel, "connection", None), _nack)
 
 
 def _consume_window_totals(now: float) -> tuple[int, int, int]:
@@ -3783,7 +4354,9 @@ def _listend_census_line(now: float | None = None) -> str:
       ``alive=consume:k/n,archive:k/n,db:k/n``,
       ``busy_idle_s=consume:s,archive:s,db:s`` and the ages
       ``recent_host_idle_s= last_msg_age_s= last_rotate_age_s=`` (``-``
-      before the first event).
+      before the first event), then ``broker_policy=`` (``ok`` /
+      ``missing`` from the last delivery-limit policy check, ``-`` before
+      one).
 
   Examples:
     >>> _listend_census_line().startswith("listend census uptime_s=")
@@ -3849,6 +4422,7 @@ def _listend_census_line(now: float | None = None) -> str:
     f" recent_host_idle_s={_age('valkey_write')}"
     f" last_msg_age_s={_age('consumed')}"
     f" last_rotate_age_s={_age('rotate')}"
+    f" broker_policy={_broker_policy_state}"
   )
 
 
@@ -3859,7 +4433,8 @@ def _idle_monitor() -> None:
   Wakes every IDLE_CHECK_INTERVAL seconds and logs one ``listend census``
   line per wake; the consume line logs once per MESSAGE_WINDOW_SECONDS
   window. The census goes first, so a slow broker probe in the 10-minute
-  line shows as ``census_gap_s`` on the next census.
+  line shows as ``census_gap_s`` on the next census. A missing broker
+  policy is checked again here, since a stable consumer never rebinds.
 
   Returns:
     None
@@ -3877,6 +4452,8 @@ def _idle_monitor() -> None:
       log_print(_listend_census_line(), flush=True)
     except Exception as exc:
       log_print(f"listend census census_error={type(exc).__name__}")
+    if _broker_policy_state == "missing":
+      _apply_ingest_delivery_limit_policy(cfg.get_rmq_queue())
     _emit_idle_monitor_report(time.time())
 
 
@@ -3984,6 +4561,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       if int(_amqp_consumer_count) <= 1:
         set_amqp_connection(connection, channel)
       if session.index == 0:
+        _apply_ingest_delivery_limit_policy(queue_name)
         _log_throttled(
           _amqp_startup_depth_log,
           lambda: (
@@ -4007,8 +4585,8 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
       had_consumer = False
       stagger_done = False
       while not _idle_monitor_stop_event.is_set():
-        if _db_backpressure_pause:
-          if not _wait_for_db_backpressure_resume(connection):
+        if _consume_pause_requested(session):
+          if not _wait_for_consume_resume(connection):
             break
           if connection.is_closed:
             break
@@ -4019,6 +4597,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
           except Exception:
             break
           had_consumer = False
+        session.pause_stop_requested = False
         if not stagger_done and session.index:
           time.sleep(_AMQP_CONSUME_STAGGER_SECONDS * int(session.index))
           stagger_done = True
@@ -4070,7 +4649,7 @@ def _amqp_consumer_main(session: _AmqpConsumeSession) -> None:
             _maybe_reset_amqp_reconnect_backoff_after_stable_consume(session)
             reconnect_sleep_s = _apply_amqp_reconnect_backoff(session)
           break
-        if _db_backpressure_pause:
+        if _consume_pause_requested(session):
           continue
         if session.reconnect_requested:
           session.reconnect_requested = False

@@ -181,6 +181,7 @@ LISTEND_ACTION_REQUIRED_KINDS: tuple[str, ...] = (
   "queue_declare_rejected",
   "db_pool_start_failed",
   "archive_pool_start_failed",
+  "broker_policy_missing",
 )
 DB_ROLES: tuple[str, ...] = ("listend-db-N", "ingest-write-pool")
 REQUIRED_ROLES: tuple[str, ...] = tuple(
@@ -324,7 +325,7 @@ REGISTRY: tuple[Component, ...] = (
   _sub(
     "archive-append",
     ("LISTEND-ARCHIVE-PROGRESS",),
-    f"{NA_PREFIX}a stuck append shows at archive-enqueue",
+    ("LISTEND-ARCHIVE-HOLD",),
     ("LISTEND-ARCHIVE-PROGRESS", "LISTEND-DUP-RATIO"),
   ),
   _sub(
@@ -402,7 +403,11 @@ REGISTRY: tuple[Component, ...] = (
     "rabbitmq-queues",
     ("LISTEND-BROKER-CONSUMERS",),
     ("LISTEND-UNACKED-PINNED",),
-    ("LISTEND-BROKER-UNCONSUMED", "LISTEND-QUEUE-DECLARE"),
+    (
+      "LISTEND-BROKER-UNCONSUMED",
+      "LISTEND-QUEUE-DECLARE",
+      "LISTEND-BROKER-POLICY",
+    ),
   ),
   _sub(
     "shutdown",
