@@ -108,6 +108,14 @@ CENSUS_TOKENS = (
   "last_msg_age_s",
   "last_rotate_age_s",
   "broker_policy",
+  "space_paused_s",
+  "hold_paused_s",
+  "spool_left_min_s",
+  "spool_left_min_host",
+  "spool_unknown_n",
+  "spool_warmup_n",
+  "spool_fallback_n",
+  "spool_dropped",
 )
 
 
@@ -116,6 +124,7 @@ def fresh_census(monkeypatch):
   """A listend with no events since boot, no consumers and no pools."""
   m = monkeypatch.setattr
   m(listend, "_listend_totals", dict.fromkeys(listend._LISTEND_TOTAL_KEYS, 0))
+  m(listend, "_spool_by_host", {})
   m(listend, "_listend_last_mono", {})
   m(listend, "_census_progress", {})
   m(listend, "_archive_done_by_worker", [])

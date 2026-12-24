@@ -60,6 +60,12 @@ FACTS = {
     "missing_n": 0,
     "missing": [],
   },
+  "repeat_headers": {
+    "hosts_read": 1,
+    "headers": 9,
+    "repeat_n": 0,
+    "repeats": [],
+  },
   "errors": [],
 }
 WATCHER = "[rabbitmq-watcher] mem_used_gib=1.0 mem_used_bytes=1 connections=9"

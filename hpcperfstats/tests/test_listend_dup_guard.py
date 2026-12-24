@@ -289,3 +289,50 @@ def test_digit_payload_host_matches_parse_host(archive, monkeypatch):
   assert hosts == expected == [HOST] * 3
   with pytest.raises(ValueError, match="not enough fields"):
     ld.append_monitor_payload_to_archive(b"1795343699.5 1\ncpu 0 1\n")
+
+
+def _spool(left_s: int) -> bytes:
+  return f"%spool v=1 t=1795343700.000001 left_s={left_s} bind=ram\n".encode()
+
+
+def test_resend_with_a_changed_spool_trailer_is_skipped(archive):
+  """The trailer holds send-time values, so a resend never repeats it."""
+  a = _sample("1795343696.933871")
+  ld.append_monitor_payload_to_archive(a + _spool(100_000))
+  before = archive.read_bytes()
+  for left_s in (100_000, 99_999, 5):
+    again = ld.append_monitor_payload_to_archive(a + _spool(left_s))
+    assert (again.length, again.dup_samples) == (0, 1)
+  assert archive.read_bytes() == before
+
+
+def test_merged_resend_with_a_spool_trailer_appends_only_new_samples(archive):
+  a, b = _sample("1795343696.933871"), _sample("1795343757.934249")
+  c = _sample("1795343817.923799")
+  ld.append_monitor_payload_to_archive(a + b + _spool(100))
+  result = ld.append_monitor_payload_to_archive(a + b + c + _spool(9))
+  assert (result.dup_samples, result.length) == (2, len(c + _spool(9)))
+  assert archive.read_bytes() == a + b + _spool(100) + c + _spool(9)
+
+
+def test_dollar_resend_with_a_new_spool_trailer_neither_rotates_nor_appends(
+  archive, monkeypatch
+):
+  rotations = []
+  real = ld._rotate_current
+  monkeypatch.setattr(
+    ld, "_rotate_current", lambda *a: rotations.append(1) or real(*a)
+  )
+  rot = _dollar("1795343757.934249")
+  ld.append_monitor_payload_to_archive(rot + _spool(100))
+  before = archive.read_bytes()
+  assert ld.append_monitor_payload_to_archive(rot + _spool(7)).length == 0
+  assert rotations == [1]
+  assert archive.read_bytes() == before
+
+
+def test_a_percent_line_that_is_not_the_last_line_keeps_the_bytes(archive):
+  a, b = _sample("1795343696.933871"), _sample("1795343757.934249")
+  ld.append_monitor_payload_to_archive(a)
+  odd = a + _spool(3) + b
+  assert ld.append_monitor_payload_to_archive(odd).length == len(odd)

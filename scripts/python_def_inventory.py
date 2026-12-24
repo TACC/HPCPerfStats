@@ -1579,6 +1579,9 @@ def records_to_jsonable(
   """
   Serialize inventory records to a JSON-compatible document.
 
+  Roots are stored as repo labels: the committed snapshot must not name the
+  directory it was generated in.
+
   Args:
     records (Sequence[DefRecord]): Sequence for records.
     roots (Sequence[str]): Sequence for roots.
@@ -1598,7 +1601,7 @@ def records_to_jsonable(
   )
   doc: dict[str, Any] = {
     "version": 1,
-    "roots": list(roots),
+    "roots": [_repo_label(Path(root)) for root in roots],
     "summary": summary,
     "defs": defs,
   }

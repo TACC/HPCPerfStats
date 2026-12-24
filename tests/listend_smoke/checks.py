@@ -80,6 +80,7 @@ TOTAL_KEYS = (
   "acked_total",
   "nack_error_total",
   "archive_hold_total",
+  "space_pause_total",
   "dup_skipped_total",
   "stale_unarchived_total",
   "rotate_total",
@@ -1838,6 +1839,164 @@ def check_archive_hold(ctx: ListendContext) -> list[Finding]:
   return [finding(cid, "info", "no held delivery")]
 
 
+def check_space_pause(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-SPACE-PAUSE``: listend consumes; free space is above its floor.
+
+  Below the archive space floor listend stops consuming and messages wait
+  in the broker, then in the node spools.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail while the newest census has ``space_paused_s`` above
+    0; warn when a pause started in the window and ended; skipped without
+    the census token.
+
+  Examples:
+    >>> check_space_pause(ListendContext("t0", [], None, 0.0, 5.0))[0].severity
+    'skipped'
+  """
+  cid = "LISTEND-SPACE-PAUSE"
+  lines = ctx.with_sig("SPACE-PAUSE")
+  paused_s = num(ctx.last("space_paused_s"))
+  if paused_s:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"consume stopped for {paused_s:g} s: the archive filesystem is"
+        " below the listend floor",
+        evidence=lines or ctx.census[-1:],
+      )
+    ]
+  pauses = ctx.delta("space_pause_total") if ctx.census else None
+  if lines or (pauses or 0) > 0:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"consume stopped for space and resumed (space_pause_total"
+        f" +{pauses or 0:g})",
+        evidence=lines or ctx.census[-1:],
+      )
+    ]
+  if paused_s is None:
+    return [
+      finding(cid, "skipped", "no census space_paused_s token")
+      if ctx.census
+      else _no_census(ctx, cid)
+    ]
+  return [finding(cid, "info", "no space pause")]
+
+
+def check_spool_deadline(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-SPOOL-DEADLINE``: no node spool fills while consume is stopped.
+
+  ``spool_left_min_s`` is a lower bound of the time until the first node
+  drops samples. A stop (space pause or archive hold) that has lasted as
+  long as what is left is projected to outlast it. Nodes that report no
+  spool time are given ``SPOOL_DEFAULT_S`` from the start of the stop.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when the running stop has reached or is projected
+    to outlast the smallest spool; warn when nodes dropped samples or could
+    not use their spool; skipped without the census tokens.
+
+  Examples:
+    >>> check_spool_deadline(ListendContext("t0", [], None, 0.0, 5.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-SPOOL-DEADLINE"
+  if not ctx.census:
+    return [_no_census(ctx, cid)]
+  unknown = num(ctx.last("spool_unknown_n"))
+  if unknown is None:
+    return [finding(cid, "skipped", "no census spool_* tokens")]
+  stopped = max(
+    num(ctx.last(k)) or 0.0 for k in ("space_paused_s", "hold_paused_s")
+  )
+  host, left = (
+    ctx.last("spool_left_min_host"),
+    num(ctx.last("spool_left_min_s")),
+  )
+  bounds = [] if left is None else [(left, str(host))]
+  if unknown:
+    bounds.append(
+      (C.SPOOL_DEFAULT_S - stopped, f"{unknown:g} nodes without a report")
+    )
+  ev = ctx.census[-1:]
+  if stopped and bounds and min(bounds)[0] <= stopped:
+    least, who = min(bounds)
+    return [
+      finding(
+        cid,
+        "fail",
+        f"consume stopped for {stopped:g} s and {who} can spool"
+        f" {max(0.0, least):g} s more before samples are lost",
+        evidence=ev,
+      )
+    ]
+  dropped = ctx.delta("spool_dropped") or 0
+  fallback = num(ctx.last("spool_fallback_n")) or 0
+  if dropped > 0 or fallback:
+    return [
+      finding(
+        cid,
+        "warn",
+        f"nodes dropped {max(0, dropped):g} samples; {fallback:g} nodes"
+        " cannot use their disk spool",
+        evidence=ev,
+      )
+    ]
+  shown = "no node reports a spool" if left is None else f"least {left:g} s"
+  return [finding(cid, "info", f"{shown} ({unknown:g} nodes unknown)")]
+
+
+def check_repeat_headers(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-ARCHIVE-REPEAT-HEADER``: no sample is archived twice.
+
+  ``LISTEND-DUP-RATIO`` counts the duplicates listend skipped; this reads
+  the archive for the ones it did not (for example a listend whose guard
+  does not know the monitor's trailing ``%spool`` line).
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when a host's live segment repeats a sample header;
+    skipped when the section is missing or skipped.
+
+  Examples:
+    >>> check_repeat_headers(ListendContext("t1", [], None, 0.0, 1.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-ARCHIVE-REPEAT-HEADER"
+  sec = section(ctx.facts, "repeat_headers")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "repeat_headers"))]
+  read = f"{sec['headers']} headers on {sec['hosts_read']} hosts"
+  if not sec["repeat_n"]:
+    return [finding(cid, "info", f"no repeated sample ({read})")]
+  shown = "; ".join(f"{r['header']} x{r['copies']}" for r in sec["repeats"][:3])
+  return [
+    finding(
+      cid,
+      "fail",
+      f"{sec['repeat_n']} samples archived more than once ({read}): {shown}",
+      expected="every sample header once per segment",
+      actual={"repeat_n": sec["repeat_n"]},
+    )
+  ]
+
+
 def check_broker_policy(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-BROKER-POLICY``: the broker never drops an ingest message.
 
@@ -3058,6 +3217,9 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-UNACKED-PINNED", TIERS, check_unacked_pinned),
     CheckSpec("LISTEND-NACK", TIERS, check_nack),
     CheckSpec("LISTEND-ARCHIVE-HOLD", TIERS, check_archive_hold),
+    CheckSpec("LISTEND-SPACE-PAUSE", TIERS, check_space_pause),
+    CheckSpec("LISTEND-SPOOL-DEADLINE", TIERS, check_spool_deadline),
+    CheckSpec("LISTEND-ARCHIVE-REPEAT-HEADER", TIERS, check_repeat_headers),
     CheckSpec("LISTEND-BROKER-POLICY", TIERS, check_broker_policy),
     CheckSpec("LISTEND-ROTATION", T12, check_rotation),
     CheckSpec("LISTEND-ROTATION-SEGMENTS", T2, check_rotation_segments),
@@ -3094,6 +3256,8 @@ CENSUS_DEPENDENT: frozenset[str] = frozenset(
     "LISTEND-ACK",
     "LISTEND-NACK",
     "LISTEND-ARCHIVE-HOLD",
+    "LISTEND-SPACE-PAUSE",
+    "LISTEND-SPOOL-DEADLINE",
     "LISTEND-BROKER-POLICY",
     "LISTEND-VALKEY",
     "LISTEND-CENSUS-ALIVE",

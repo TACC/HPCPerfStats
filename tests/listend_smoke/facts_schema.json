@@ -7,7 +7,7 @@
   "required": [
     "schema_version", "collected_at", "archive_dir", "config", "archive",
     "last_exit", "valkey", "current_vs_recent_host", "live_db_complete",
-    "sentinel_summary", "errors"
+    "sentinel_summary", "repeat_headers", "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -246,6 +246,36 @@
                   "rows": {"type": "integer"},
                   "first": {"type": "number"},
                   "last": {"type": "number"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "repeat_headers": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "sample header lines repeated in the last REPEAT_TAIL_BYTES of the live current of up to REPEAT_HOSTS fresh hosts, samples after listend start only",
+          "required": ["hosts_read", "headers", "repeat_n", "repeats"],
+          "additionalProperties": false,
+          "properties": {
+            "hosts_read": {"type": "integer"},
+            "headers": {"type": "integer", "description": "distinct sample headers checked"},
+            "repeat_n": {"type": "integer"},
+            "repeats": {
+              "type": "array",
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "required": ["host", "header", "copies"],
+                "additionalProperties": false,
+                "properties": {
+                  "host": {"type": "string"},
+                  "header": {"type": "string", "description": "<epoch> <jid> <host>"},
+                  "copies": {"type": "integer"}
                 }
               }
             }

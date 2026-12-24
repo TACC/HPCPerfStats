@@ -54,6 +54,10 @@ Sections:
   overlap it (one statement per host and table). Ingest persists a flush's
   runs before it writes that flush's rows, and a failed run merge only logs
   ERROR, so a series with rows and no run is a lost summary.
+- ``repeat_headers``: sample header lines (time, jid, host) that occur more
+  than once in the last ``REPEAT_TAIL_BYTES`` of the live ``current`` of up
+  to ``REPEAT_HOSTS`` hosts, for samples taken after listend started (the
+  duplicate guard does not outlive the process).
 
 It writes nothing (no file, no Valkey write command) and signals nothing.
 Output: one JSON document on stdout, shaped as ``facts_schema.json``
@@ -65,7 +69,7 @@ Worst-case output size: about 57 KiB. The last-exit record is capped at
 ``LIST_CAP`` rows of at most one 255-byte host name each (the sentinel
 lists at ``SENTINEL_HOSTS`` and ``SENTINEL_MISSING_CAP``); histograms and
 counters are fixed-size; ``errors`` holds at most one 500-character entry
-per distinct failure of the six sections.
+per distinct failure of the seven sections.
 
 Path and location resolution: ``--archive-dir`` / ``--valkey-location``,
 then ``HPC_LISTEND_SMOKE_ARCHIVE_DIR`` / ``HPC_LISTEND_SMOKE_VALKEY_LOCATION``
@@ -149,6 +153,10 @@ Attributes:
   SENTINEL_ROWS_SQL (str): -13 / -14 series of one host in ``host_data``.
   SENTINEL_RUNS_SQL (str): -13 / -14 series of one host with a
     ``host_sentinel_summary`` run overlapping the window.
+  REPEAT_HOSTS (int): Freshest archive hosts whose ``current`` is read.
+  REPEAT_TAIL_BYTES (int): Bytes read from the end of each ``current``.
+  REPEAT_CAP (int): Repeated headers listed.
+  SAMPLE_HEADER_RE (re.Pattern[bytes]): A sample header line.
 """
 
 import argparse
@@ -202,6 +210,11 @@ LIST_CAP = 50
 
 READ_ONLY_COMMANDS = frozenset({"AUTH", "SELECT", "SCAN", "TTL", "GETRANGE"})
 DIGIT_NAME_RE = re.compile(r"^[0-9]+$")
+
+REPEAT_HOSTS = 32
+REPEAT_TAIL_BYTES = 8 * 1024 * 1024
+REPEAT_CAP = 10
+SAMPLE_HEADER_RE = re.compile(rb"^(\d{9,}(?:\.\d+)?) \S+ \S+$", re.MULTILINE)
 
 LIVE_COMPLETE_HOSTS = 8
 LIVE_COMPLETE_SAMPLES_PER_HOST = 3
@@ -1421,8 +1434,10 @@ def live_db_query(db: Any) -> Any:
   return query
 
 
-def sentinel_hosts(current_ages: dict[str, float], host_ext: str) -> list[str]:
-  """Pick the ``SENTINEL_HOSTS`` hosts whose ``current`` changed last.
+def sentinel_hosts(
+  current_ages: dict[str, float], host_ext: str, n: int = SENTINEL_HOSTS
+) -> list[str]:
+  """Pick the ``n`` hosts whose ``current`` changed last.
 
   A host directory name is the hostname token of the monitor sample line,
   the ``host_data.host`` value (``listend.py`` names the directory from
@@ -1435,6 +1450,7 @@ def sentinel_hosts(current_ages: dict[str, float], host_ext: str) -> list[str]:
     current_ages (dict[str, float]): Host directory to ``current`` age
       (archive census).
     host_ext (str): ``[DEFAULT] host_name_ext``; empty accepts every host.
+    n (int): Most hosts returned.
 
   Returns:
     list[str]: Hosts, freshest first.
@@ -1449,7 +1465,71 @@ def sentinel_hosts(current_ages: dict[str, float], host_ext: str) -> list[str]:
     for h, age in current_ages.items()
     if h.endswith(host_ext) and age <= oldest
   )
-  return [h for _age, h in hosts[:SENTINEL_HOSTS]]
+  return [h for _age, h in hosts[:n]]
+
+
+def collect_repeat_headers(
+  archive_dir: str | None, hosts: list[str], started_at: float | None
+) -> dict:
+  """Find samples archived twice since listend started.
+
+  listend's duplicate guard skips a sample whose header line it already
+  appended for the host, so a header that repeats in one segment means a
+  resend was archived again.
+
+  Args:
+    archive_dir (str | None): Archive directory.
+    hosts (list[str]): Host directory names to read.
+    started_at (float | None): listend process start (unix seconds).
+
+  Returns:
+    dict: ``hosts_read``, ``headers`` checked, ``repeat_n`` repeated
+    headers and ``repeats`` (capped ``host``, ``header``, ``copies``).
+
+  Raises:
+    SectionSkipped: Archive, listend start or fresh hosts unknown, or no
+      ``current`` could be read.
+
+  Examples:
+    >>> try:
+    ...   collect_repeat_headers(None, [], 1.0)
+    ... except SectionSkipped as exc:
+    ...   print(exc)
+    archive_dir unknown
+  """
+  if not archive_dir:
+    raise SectionSkipped("archive_dir unknown")  # noqa: F821
+  if started_at is None:
+    raise SectionSkipped("no listend.py process found")  # noqa: F821
+  read = headers = 0
+  repeats: list[dict] = []
+  for host in hosts:
+    try:
+      with open(os.path.join(archive_dir, host, "current"), "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        fh.seek(max(0, size - REPEAT_TAIL_BYTES))
+        tail = fh.read(REPEAT_TAIL_BYTES)
+    except OSError:
+      continue
+    read += 1
+    counts: dict[bytes, int] = {}
+    for m in SAMPLE_HEADER_RE.finditer(tail):
+      if float(m[1]) > started_at:
+        counts[m[0]] = counts.get(m[0], 0) + 1
+    headers += len(counts)
+    repeats.extend(
+      {"host": host, "header": line.decode("ascii", "replace"), "copies": n}
+      for line, n in counts.items()
+      if n > 1
+    )
+  if not read:
+    raise SectionSkipped("no fresh current file could be read")  # noqa: F821
+  return {
+    "hosts_read": read,
+    "headers": headers,
+    "repeat_n": len(repeats),
+    "repeats": repeats[:REPEAT_CAP],
+  }
 
 
 def _series_key(row: dict) -> tuple[str, str, str, int]:
@@ -1671,6 +1751,13 @@ def collect(argv: list[str] | None = None) -> dict:
     "current_vs_recent_host": join,
     "live_db_complete": complete,
     "sentinel_summary": sentinel,
+    "repeat_headers": col.guard(
+      "repeat_headers",
+      collect_repeat_headers,
+      archive_dir,
+      sentinel_hosts(current_ages, host_ext, REPEAT_HOSTS),
+      started,
+    ),
     "errors": col.errors,
   }
 

@@ -930,3 +930,44 @@ def test_sentinel_hosts_skips_hosts_silent_since_before_the_window():
   oldest = cf.SENTINEL_LAG_S + cf.SENTINEL_WINDOW_S
   picked = cf.sentinel_hosts({"c1.x": oldest, "c2.x": oldest + 1.0}, ".x")
   assert picked == ["c1.x"]
+
+
+def _current(tmp_path, host, *headers):
+  d = tmp_path / host
+  d.mkdir()
+  body = "".join(f"\n{h}\ncpu 0 1\n%spool v=1 t=1\n" for h in headers)
+  (d / "current").write_text("$x\n1 c1.x\n!cpu user,E\n" + body)
+
+
+def test_repeat_headers_names_a_sample_archived_twice(tmp_path):
+  _current(
+    tmp_path,
+    "c1.x",
+    "1796000000.5 7 c1.x",
+    "1796000060.5 7 c1.x",
+    "1796000000.5 7 c1.x",
+  )
+  _current(tmp_path, "c2.x", "1796000000.5 7 c2.x", "1796000000.5 8 c2.x")
+  sec = cf.collect_repeat_headers(
+    str(tmp_path), ["c1.x", "c2.x", "gone.x"], 1795999999.0
+  )
+  assert sec == {
+    "hosts_read": 2,
+    "headers": 4,
+    "repeat_n": 1,
+    "repeats": [{"host": "c1.x", "header": "1796000000.5 7 c1.x", "copies": 2}],
+  }
+  doc_schema = SCHEMA["properties"]["repeat_headers"]
+  jsonschema.validate(sec, {"$defs": SCHEMA["$defs"], **doc_schema})
+
+
+def test_repeat_headers_ignores_samples_from_before_listend_started(tmp_path):
+  """The guard is in memory: a redelivery across a restart may repeat."""
+  _current(tmp_path, "c1.x", *["1796000000.5 7 c1.x"] * 2)
+  sec = cf.collect_repeat_headers(str(tmp_path), ["c1.x"], 1796000001.0)
+  assert (sec["headers"], sec["repeat_n"]) == (0, 0)
+
+
+def test_repeat_headers_without_a_readable_host_is_skipped(tmp_path):
+  with pytest.raises(cf.SectionSkipped, match="no fresh current"):
+    cf.collect_repeat_headers(str(tmp_path), ["gone.x"], 1.0)

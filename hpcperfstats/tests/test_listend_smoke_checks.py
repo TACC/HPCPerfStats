@@ -59,6 +59,14 @@ def census(sec: float, **kw: object) -> str:
     "last_msg_age_s": 1,
     "last_rotate_age_s": 120,
     "broker_policy": "ok",
+    "space_paused_s": 0,
+    "hold_paused_s": 0,
+    "spool_left_min_s": 170000,
+    "spool_left_min_host": "c1.x",
+    "spool_unknown_n": 0,
+    "spool_warmup_n": 0,
+    "spool_fallback_n": 0,
+    "spool_dropped": 0,
   }
   tokens.update(kw)
   body = " ".join(f"{k}={v}" for k, v in tokens.items())
@@ -1363,3 +1371,74 @@ def test_sentinel_summary_skips_without_a_readable_host(facts):
 def test_sentinel_summary_is_registered_for_every_tier():
   spec = next(s for s in K.CHECKS if s.id == "LISTEND-SENTINEL-SUMMARY")
   assert set(spec.tiers) == {"t0", "t1", "t2"}
+
+
+def test_space_pause_fails_while_paused_and_warns_after_it():
+  assert sev(ctx(healthy(3)), K.check_space_pause) == "info"
+  paused = healthy(3, space_paused_s=900)
+  got = K.check_space_pause(ctx(paused))[0]
+  assert got.severity == "fail"
+  assert "consume stopped for 900 s" in got.message
+  over = [
+    *healthy(3),
+    ln(
+      30,
+      "listend space pause: consume stopped free=3.2T floor=3.3T"
+      " resume=3.8T suppressed_n=0",
+    ),
+  ]
+  assert sev(ctx(over), K.check_space_pause) == "warn"
+  assert sev(ctx([]), K.check_space_pause) == "skipped"
+
+
+@pytest.mark.parametrize(
+  ("last", "want", "text"),
+  [
+    ({}, "info", "least 170000 s"),
+    ({"spool_left_min_s": -5}, "info", "least -5 s"),
+    ({"space_paused_s": 600}, "info", "least 170000 s"),
+    (
+      {"space_paused_s": 600, "spool_left_min_s": 500},
+      "fail",
+      "c1.x can spool 500 s more",
+    ),
+    (
+      {"hold_paused_s": 90, "spool_left_min_s": -5},
+      "fail",
+      "c1.x can spool 0 s more",
+    ),
+    (
+      {
+        "space_paused_s": 90_000,
+        "spool_left_min_s": "-",
+        "spool_unknown_n": 7,
+      },
+      "fail",
+      "7 nodes without a report can spool 82800 s more",
+    ),
+    ({"spool_fallback_n": 2}, "warn", "2 nodes cannot use their disk spool"),
+    ({"spool_dropped": 3}, "warn", "dropped 3 samples"),
+  ],
+)
+def test_spool_deadline(last, want, text):
+  got = K.check_spool_deadline(ctx(healthy(3, **last)))[0]
+  assert (got.severity, text in got.message) == (want, True), got.message
+
+
+def test_repeat_headers_fails_on_a_sample_archived_twice():
+  facts = {
+    "repeat_headers": {
+      "hosts_read": 2,
+      "headers": 40,
+      "repeat_n": 1,
+      "repeats": [
+        {"host": "c1.x", "header": "1796000000.5 7 c1.x", "copies": 2}
+      ],
+    }
+  }
+  got = K.check_repeat_headers(ctx(healthy(3), facts=facts))[0]
+  assert got.severity == "fail"
+  assert "1796000000.5 7 c1.x x2" in got.message
+  facts["repeat_headers"].update(repeat_n=0, repeats=[])
+  assert sev(ctx(healthy(3), facts=facts), K.check_repeat_headers) == "info"
+  assert sev(ctx(healthy(3)), K.check_repeat_headers) == "skipped"

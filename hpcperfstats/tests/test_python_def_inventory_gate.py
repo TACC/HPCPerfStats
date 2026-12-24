@@ -620,3 +620,11 @@ def test_inventory_check_green(inv):
     f"{len(failed)} in-scope docstring/hint failures; first="
     f"{failed[0].path}:{failed[0].lineno} {failed[0].qualname} {failed[0].issues}"
   )
+
+
+def test_snapshot_does_not_name_the_directory_it_was_generated_in(inv):
+  """The repo is public; a scratch or home path must not reach a commit."""
+  doc = inv.records_to_jsonable(
+    [], roots=["/home/someone/tmp/tree", "/home/someone/hpcperfstats-tools"]
+  )
+  assert doc["roots"] == ["HPCPerfStats", "hpcperfstats-tools"]

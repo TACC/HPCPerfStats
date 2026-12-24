@@ -55,6 +55,7 @@ _CENSUS = f"{LD}#section-4-listend-census"
 _ERRORS = f"{LD}#section-5-error-and-broker-lines"
 _HOLD = f"{LD}#archive-hold"
 _POLICY = f"{LD}#broker-delivery-limit"
+_SPACE = f"{LD}#space-pause"
 _INGEST = "hpcperfstats/dbload/lib/listend_db_ingest.py"
 _QUORUM = "hpcperfstats/lib/rmq_quorum_queue.py"
 _WATCHER = "hpcperfstats/rabbitmq_watcher.py"
@@ -129,6 +130,7 @@ SIGNATURES: tuple[Signature, ...] = (
       "acked_total",
       "nack_error_total",
       "archive_hold_total",
+      "space_pause_total",
       "dup_skipped_total",
       "stale_unarchived_total",
       "rotate_total",
@@ -148,6 +150,13 @@ SIGNATURES: tuple[Signature, ...] = (
       "last_msg_age_s",
       "last_rotate_age_s",
       "broker_policy",
+      "space_paused_s",
+      "hold_paused_s",
+      "spool_left_min_s",
+      "spool_left_min_host",
+      "spool_unknown_n",
+      "spool_fallback_n",
+      "spool_dropped",
     ),
     _CENSUS,
   ),
@@ -445,6 +454,22 @@ SIGNATURES: tuple[Signature, ...] = (
     _HOLD,
     example="listend archive hold released: consume resumes paused_s=1800"
     " suppressed_n=0",
+  ),
+  line(
+    "SPACE-PAUSE",
+    "other",
+    "listend space pause: consume stopped free=",
+    _SPACE,
+    example="listend space pause: consume stopped free=3.2T floor=3.3T"
+    " resume=3.8T suppressed_n=0",
+  ),
+  line(
+    "SPACE-PAUSE-RELEASED",
+    "other",
+    "listend space pause released: consume resumes free=",
+    _SPACE,
+    example="listend space pause released: consume resumes free=3.9T"
+    " paused_s=5400 suppressed_n=0",
   ),
   line(
     "BROKER-POLICY",

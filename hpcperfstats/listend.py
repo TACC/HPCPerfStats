@@ -137,6 +137,23 @@ Attributes:
     hold:`` stop line and its ``waiting`` line.
   _archive_hold_released_log: Process-wide ``LogThrottle`` of the
     ``listend archive hold released`` line.
+  SPACE_CHECK_INTERVAL_S: Shortest gap between two free-space readings of
+    the archive filesystem (shared by every consumer).
+  _space_check_lock: Guard for the space pause state.
+  _space_next_check: Monotonic time of the next free-space reading.
+  _space_pause_since: Monotonic start of the current space pause, or None.
+  _space_pause_log: Process-wide ``LogThrottle`` of the ``listend space
+    pause:`` line.
+  _space_pause_released_log: Process-wide ``LogThrottle`` of the ``listend
+    space pause released`` line.
+  SPOOL_MARK: Start of the monitor's trailing spool report line, with the
+    newline before it.
+  SPOOL_MARK_SCAN_BYTES: Tail of a body searched for ``SPOOL_MARK`` (above
+    the monitor's ``SPOOL_HEADROOM_MARK_MAX``).
+  SPOOL_HOST_SEEN_S: The census counts a host's spool report only when the
+    host sent this recently before now, or before the consume pause began.
+  _spool_by_host: Host -> newest ``_SpoolReport``; each key is written only
+    by the host's affine archive thread.
   INGEST_POLICY_NAME: Broker policy listend keeps on the ingest queue.
   INGEST_POLICY_DEFINITION: That policy's definition: no quorum delivery
     limit, so the broker never drops a message it redelivers.
@@ -183,6 +200,7 @@ from pika.exceptions import (
 )
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.dbload.lib import archive_space_budget
 from hpcperfstats.dbload.lib.daemon_last_exit import (
   LastExitRecorder,
   LastExitSidecar,
@@ -266,6 +284,7 @@ _LISTEND_TOTAL_KEYS = (
   "acked",
   "nack_error",
   "archive_hold",
+  "space_pause",
   "dup_skipped",
   "stale_unarchived",
   "rotate",
@@ -300,6 +319,14 @@ ERROR_NACK_DELAY_S = 60.0
 _archive_hold_lock = Lock()
 _archive_hold_count = 0
 _archive_hold_since: float | None = None
+SPACE_CHECK_INTERVAL_S = 1.0
+_space_check_lock = Lock()
+_space_next_check = 0.0
+_space_pause_since: float | None = None
+SPOOL_MARK = b"\n%spool "
+SPOOL_MARK_SCAN_BYTES = 512
+SPOOL_HOST_SEEN_S = 3600.0
+_spool_by_host: dict[str, _SpoolReport] = {}
 INGEST_POLICY_NAME = "hpcperfstats-ingest-no-delivery-limit"
 INGEST_POLICY_DEFINITION = {"delivery-limit": -1}
 RMQ_MANAGEMENT_TIMEOUT_S = 2.0
@@ -414,6 +441,8 @@ _amqp_rebind_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _amqp_startup_depth_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _archive_hold_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 _archive_hold_released_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_space_pause_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
+_space_pause_released_log = LogThrottle(AMQP_RECONNECT_LOG_INTERVAL_S)
 
 
 def _log_throttled(
@@ -624,6 +653,27 @@ class ArchiveAppendResult(NamedTuple):
   offset: int
   length: int
   dup_samples: int = 0
+
+
+class _SpoolReport(NamedTuple):
+  """
+  One node's spool state from the ``%spool`` line of its newest message.
+
+  Attributes:
+    received_at: Unix time of the host's last message.
+    sent_at: Node unix time of the report, or None without a report.
+    left_s: Seconds of samples the node's spool could still take then.
+    warmup: The node's rate window was not full yet.
+    fallback: The node keeps unsent samples in memory (spool unusable).
+    dropped: Samples the node has dropped since its daemon started.
+  """
+
+  received_at: float
+  sent_at: float | None = None
+  left_s: int = 0
+  warmup: bool = False
+  fallback: bool = False
+  dropped: int = 0
 
 
 class _AmqpConsumeSession:
@@ -1430,6 +1480,120 @@ def _sample_header_key(payload: bytes, pos: int) -> int:
   return hash(payload[pos:] if nl < 0 else payload[pos:nl])
 
 
+def _spool_mark_offset(payload: bytes) -> int:
+  """Return where the trailing ``%spool`` line starts, else ``len(payload)``.
+
+  Only the last line of the body counts: the monitor writes one per body,
+  with send-time values, so a resend of the same samples never repeats it.
+
+  Args:
+    payload (bytes): Raw AMQP body.
+
+  Returns:
+    int: Offset of the ``%`` of the trailing report line, or the body
+    length when the body does not end with one.
+
+  Examples:
+    >>> _spool_mark_offset(b"cpu 1\\n%spool v=1 t=1\\n")
+    6
+    >>> _spool_mark_offset(b"cpu 1\\n")
+    6
+  """
+  n = len(payload)
+  mark = payload.rfind(SPOOL_MARK, max(0, n - SPOOL_MARK_SCAN_BYTES))
+  if mark < 0 or payload.find(b"\n", mark + 1) not in (-1, n - 1):
+    return n
+  return mark + 1
+
+
+def _note_spool_headroom(host: str, payload: bytes, now: float) -> None:
+  """Record the host's spool report, or that the host sent none.
+
+  Resends and spool drains arrive out of order, so the report with the
+  newest node time wins. A missing, unreadable or other-version line keeps
+  the last report.
+
+  Args:
+    host (str): Hostname token.
+    payload (bytes): Raw AMQP body.
+    now (float): Unix time the message is handled.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _note_spool_headroom("doctest", b"x", 1.0)
+    >>> _spool_by_host.pop("doctest").sent_at is None
+    True
+  """
+  last = _spool_by_host.get(host) or _SpoolReport(now)
+  report = last._replace(received_at=now)
+  line = payload[_spool_mark_offset(payload) :]
+  if line:
+    kv = dict(
+      token.split("=", 1)
+      for token in line.decode("ascii", "replace").split()
+      if "=" in token
+    )
+    with contextlib.suppress(KeyError, ValueError):
+      sent_at = float(kv["t"])
+      if kv["v"] == "1" and sent_at >= (last.sent_at or 0.0):
+        report = _SpoolReport(
+          received_at=now,
+          sent_at=sent_at,
+          left_s=int(kv["left_s"]),
+          warmup=kv["bind"] == "warmup",
+          fallback=kv["fallback"] == "1",
+          dropped=int(kv["dropped"]),
+        )
+  _spool_by_host[host] = report
+
+
+def _spool_census_tokens(now: float | None = None) -> str:
+  """Return the ``spool_*`` census tokens over the hosts still sending.
+
+  A report counts down from its node time, a lower bound of what is left.
+  A host silent for ``SPOOL_HOST_SEEN_S`` is down, not filling its spool,
+  and is left out; while listend itself has stopped consuming, that age
+  counts from the start of the stop.
+
+  Args:
+    now (float | None): Unix time (tests inject).
+
+  Returns:
+    str: ``spool_left_min_s= spool_left_min_host= spool_unknown_n=
+    spool_warmup_n= spool_fallback_n= spool_dropped=`` (``-`` with no
+    report).
+
+  Examples:
+    >>> _spool_census_tokens(0.0).startswith("spool_left_min_s=")
+    True
+  """
+  now = time.time() if now is None else now
+  mono = time.monotonic()
+  stops = [s for s in (_space_pause_since, _archive_hold_since) if s]
+  stopped_s = mono - min(stops) if stops else 0.0
+  oldest = now - stopped_s - SPOOL_HOST_SEEN_S
+  rows = [
+    (host, r)
+    for host, r in list(_spool_by_host.items())
+    if r.received_at >= oldest
+  ]
+  known = [(h, r) for h, r in rows if r.sent_at is not None]
+  left, host = min(
+    ((r.left_s - max(0.0, now - (r.sent_at or now)), h) for h, r in known),
+    default=(None, "-"),
+  )
+  return (
+    f"spool_left_min_s={'-' if left is None else int(left)}"
+    f" spool_left_min_host={host}"
+    f" spool_unknown_n={len(rows) - len(known)}"
+    f" spool_warmup_n={sum(r.warmup for _h, r in known)}"
+    f" spool_fallback_n={sum(r.fallback for _h, r in known)}"
+    f" spool_dropped={sum(r.dropped for _h, r in known)}"
+  )
+
+
 def _dup_guard_for_new_host(host_dir: str) -> list:
   """Create and register an empty duplicate guard for one host.
 
@@ -1467,8 +1631,9 @@ def _dup_guard_new_bytes_offset(
   means ``payload[pos:pos+s]`` was archived before (a redelivered or
   re-sent message, or a merged re-send that begins with it); continue at
   the next header after that span. The first unseen header ends the walk,
-  so the result is a sample boundary. A span that does not end on a
-  header keeps the bytes (never drops an unproven sample).
+  so the result is a sample boundary. A trailing ``%spool`` line ends the
+  body: it holds no sample. A span that does not end on a header keeps the
+  bytes (never drops an unproven sample).
 
   Args:
     payload (bytes): Raw AMQP body.
@@ -1490,7 +1655,7 @@ def _dup_guard_new_bytes_offset(
     >>> _dup_guard_new_bytes_offset(body + newer, 1, seen, k) == len(body)
     True
   """
-  n = len(payload)
+  n = _spool_mark_offset(payload)
   start = 0
   current, previous = guard
   while True:
@@ -1499,12 +1664,12 @@ def _dup_guard_new_bytes_offset(
       return start
     end = pos + span
     if end >= n:
-      return n
+      return len(payload)
     nxt = end
     while nxt < n and payload[nxt] in b" \t\n\r\v\f":
       nxt += 1
     if nxt >= n:
-      return n
+      return len(payload)
     if not 48 <= payload[nxt] <= 57:
       return start
     start, pos = end, nxt
@@ -1962,6 +2127,7 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
 
     host = parse_host_from_monitor_payload(payload_bytes)
   key = hash(header) if header_pos >= 0 else None
+  _note_spool_headroom(host, payload_bytes, time.time())
 
   # A `$` payload is the monitor schema dump sent on every schema rotation
   # (daemon start, config reload, job end, MONITOR_DAEMON_SCHEMA_ROTATE_SEC).
@@ -2042,7 +2208,7 @@ def append_monitor_payload_to_archive(message: Any) -> ArchiveAppendResult:
     if guard is None:
       guard = _dup_guard_for_new_host(host_dir)
     current = guard[0]
-    current[key] = payload_len - header_pos
+    current[key] = _spool_mark_offset(payload_bytes) - header_pos
     if len(current) >= _DUP_GUARD_SLOTS:
       guard[0], guard[1] = {}, current
   _enqueue_recent_host_update(host)
@@ -3116,6 +3282,59 @@ def _log_archive_hold_waiting() -> None:
   )
 
 
+def _space_pause_active() -> bool:
+  """
+  Return True while the archive filesystem is too full to consume.
+
+  Reads free space at most once per ``SPACE_CHECK_INTERVAL_S`` for the whole
+  process: the pause starts below the listend floor and ends at the listend
+  resume level (``archive_space_budget.listend_should_pause``; unreadable
+  free space never pauses). Nothing is persisted, so a restart decides from
+  free space before its first bind.
+
+  Returns:
+    bool: True when consume must stay stopped.
+
+  Examples:
+    >>> isinstance(_space_pause_active(), bool)
+    True
+  """
+  global _space_next_check, _space_pause_since
+  if time.monotonic() < _space_next_check:
+    return _space_pause_since is not None
+  with _space_check_lock:
+    now = time.monotonic()
+    since = _space_pause_since
+    if now < _space_next_check:
+      return since is not None
+    _space_next_check = now + SPACE_CHECK_INTERVAL_S
+    path = cfg.get_archive_dir_path()
+    paused = archive_space_budget.listend_should_pause(path, since is not None)
+    if paused == (since is not None):
+      return paused
+    _space_pause_since = now if paused else None
+  free = archive_space_budget.format_bytes(
+    archive_space_budget.free_bytes(path)
+  )
+  if since is not None:
+    _log_throttled(
+      _space_pause_released_log,
+      f"listend space pause released: consume resumes free={free}"
+      f" paused_s={now - since:.0f}",
+    )
+    return False
+  _count_listend(space_pause=1)
+  t = archive_space_budget.tiers(path)
+  floor, resume = (t.listend_floor, t.listend_resume) if t else (None, None)
+  _log_throttled(
+    _space_pause_log,
+    f"listend space pause: consume stopped free={free}"
+    f" floor={archive_space_budget.format_bytes(floor)}"
+    f" resume={archive_space_budget.format_bytes(resume)}",
+  )
+  return True
+
+
 def _consume_pause_requested(session: _AmqpConsumeSession | None) -> bool:
   """
   Return True when the consumer must wait instead of consuming.
@@ -3124,8 +3343,9 @@ def _consume_pause_requested(session: _AmqpConsumeSession | None) -> bool:
     session (_AmqpConsumeSession | None): The consumer, or None.
 
   Returns:
-    bool: True for a DB backpressure pause, an archive hold, or a stop an
-    archive hold asked this consumer for (a pause, never a reconnect).
+    bool: True for a DB backpressure pause, a space pause, an archive
+    hold, or a stop an archive hold asked this consumer for (a pause,
+    never a reconnect).
 
   Examples:
     >>> _consume_pause_requested(None) in (True, False)
@@ -3134,6 +3354,7 @@ def _consume_pause_requested(session: _AmqpConsumeSession | None) -> bool:
   return (
     _db_backpressure_pause
     or _archive_hold_active()
+    or _space_pause_active()
     or bool(session is not None and session.pause_stop_requested)
   )
 
@@ -3177,7 +3398,7 @@ def _retry_held_on_io_thread() -> None:
 
 def _wait_for_consume_resume(connection: Any) -> bool:
   """
-  Wait out a DB backpressure pause and any archive hold.
+  Wait out a DB backpressure pause, a space pause and any archive hold.
 
   Pumps ``process_data_events`` so RabbitMQ heartbeats stay alive and
   held deliveries' acks run; retries this thread's held writes every
@@ -3195,7 +3416,9 @@ def _wait_for_consume_resume(connection: Any) -> bool:
   """
   global _db_backpressure_pause
   next_retry = 0.0
-  while _db_backpressure_pause or _archive_hold_active():
+  while (
+    _db_backpressure_pause or _archive_hold_active() or _space_pause_active()
+  ):
     if _idle_monitor_stop_event.is_set():
       return False
     if connection is None or getattr(connection, "is_closed", True):
@@ -4047,6 +4270,10 @@ def on_message(
   still archived and acked. Mode ``drop`` (default) keeps consuming,
   shedding live DB enqueue.
 
+  Below the archive space floor (``_space_pause_active``) the consumer
+  stops the same way: the listend floor is far above the hard reserve, so
+  the deliveries already here still fit.
+
   On the sync path an archive write error only an operator clears holds
   the delivery on this I/O thread (``_amqp_tls.held``) and stops
   consuming; ``_wait_for_consume_resume`` retries the write.
@@ -4088,6 +4315,10 @@ def on_message(
         peek_host and not pool.can_enqueue(peek_host, payload)
       ):
         _request_db_backpressure_pause(channel)
+
+    if _space_pause_active():
+      with contextlib.suppress(Exception):
+        channel.stop_consuming()
 
     if _archive_pool_started and _archive_queues:
       from hpcperfstats.dbload.lib.listend_db_ingest import (
@@ -4356,7 +4587,8 @@ def _listend_census_line(now: float | None = None) -> str:
       ``recent_host_idle_s= last_msg_age_s= last_rotate_age_s=`` (``-``
       before the first event), then ``broker_policy=`` (``ok`` /
       ``missing`` from the last delivery-limit policy check, ``-`` before
-      one).
+      one), ``space_paused_s=`` and ``hold_paused_s=`` (0 while consuming)
+      and the ``spool_*`` tokens (``_spool_census_tokens``).
 
   Examples:
     >>> _listend_census_line().startswith("listend census uptime_s=")
@@ -4407,6 +4639,22 @@ def _listend_census_line(now: float | None = None) -> str:
     """
     return str(int(now - last[name])) if name in last else "-"
 
+  def _since_s(start: float | None) -> int:
+    """
+    Return whole seconds since a pause began, 0 when there is none.
+
+    Args:
+      start (float | None): Monotonic start of the pause, or None.
+
+    Returns:
+      int: Seconds.
+
+    Examples:
+      >>> callable(_since_s)
+      True
+    """
+    return 0 if start is None else max(0, int(now - start))
+
   counts = " ".join(f"{k}_total={totals[k]}" for k in _LISTEND_TOTAL_KEYS)
   return (
     f"listend census {census_clock_tokens(now)} {counts}"
@@ -4423,6 +4671,9 @@ def _listend_census_line(now: float | None = None) -> str:
     f" last_msg_age_s={_age('consumed')}"
     f" last_rotate_age_s={_age('rotate')}"
     f" broker_policy={_broker_policy_state}"
+    f" space_paused_s={_since_s(_space_pause_since)}"
+    f" hold_paused_s={_since_s(_archive_hold_since)}"
+    f" {_spool_census_tokens()}"
   )
 
 
@@ -4688,12 +4939,14 @@ def main() -> None:
   ``exited`` with the code and reason after teardown. A process that exits
   on ``listend is already running`` writes no record. No consumer thread
   starts before the broker accepts a connection (``_wait_for_amqp_broker``);
-  the ``BOOT_READY_WAIT_S`` window starts after that.
+  the ``BOOT_READY_WAIT_S`` window starts after that. A rejected
+  ``archive_space_low_pct`` ends startup before any work.
 
   Returns:
     None
 
   Raises:
+    ValueError: From ``validate_archive_space_settings``.
     Exception: Raised when ``main`` hits a ``Exception`` failure path.
     SystemExit: Code 143 after the teardown when SIGTERM was received.
 
@@ -4707,6 +4960,7 @@ def main() -> None:
 
   set_daemon_process_title(name="listend.py", role="main")
   log_python_abi_startup()
+  cfg.validate_archive_space_settings()
   from hpcperfstats.dbload.lib.pg_slot_budget import (
     log_pg_slot_budget_if_needed,
   )

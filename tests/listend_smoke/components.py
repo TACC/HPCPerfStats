@@ -88,6 +88,8 @@ Attributes:
     ``LISTEND-LIVE-DB-COMPLETE`` message.
   SENTINEL_SUMMARY_SHOWN (int): Unsummarized -13 / -14 series named in
     the ``LISTEND-SENTINEL-SUMMARY`` message.
+  SPOOL_DEFAULT_S (float): Spool time assumed for a node that sends no
+    ``%spool`` report (user decision 2026-12-23: 48 h).
   FRAME_MAX (int): Mirror of ``LISTEND_AMQP_FRAME_MAX`` (RabbitMQ default).
   RESTART_START_SLACK_S (float): Main process start drift between tiers
     that still counts as the same process.
@@ -161,6 +163,7 @@ FLUSH_ELAPSED_FAIL_S = 60.0
 PAUSE_SHARE_FAIL = 0.5
 LIVE_COMPLETE_SHOWN = 3
 SENTINEL_SUMMARY_SHOWN = 3
+SPOOL_DEFAULT_S = 48 * 3600.0
 FRAME_MAX = 131072
 RESTART_START_SLACK_S = 2.0
 LOG_WINDOW_SLACK_S = CENSUS_GAP_FAIL_S
@@ -326,7 +329,11 @@ REGISTRY: tuple[Component, ...] = (
     "archive-append",
     ("LISTEND-ARCHIVE-PROGRESS",),
     ("LISTEND-ARCHIVE-HOLD",),
-    ("LISTEND-ARCHIVE-PROGRESS", "LISTEND-DUP-RATIO"),
+    (
+      "LISTEND-ARCHIVE-PROGRESS",
+      "LISTEND-DUP-RATIO",
+      "LISTEND-ARCHIVE-REPEAT-HEADER",
+    ),
   ),
   _sub(
     "ack",
@@ -374,6 +381,12 @@ REGISTRY: tuple[Component, ...] = (
     f"{NA_PREFIX}only under load",
     ("LISTEND-LIVE-DB-BACKPRESSURE",),
     ("LISTEND-LIVE-DB-BACKPRESSURE",),
+  ),
+  _sub(
+    "space-pause",
+    f"{NA_PREFIX}only while the archive filesystem is low",
+    ("LISTEND-SPACE-PAUSE",),
+    ("LISTEND-SPOOL-DEADLINE",),
   ),
   _sub(
     "census",
