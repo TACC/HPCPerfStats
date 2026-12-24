@@ -61,6 +61,7 @@ from typing import Any
 from hpcperfstats.dbload.lib import archive_space_budget as budget
 from hpcperfstats.dbload.lib.daemon_telemetry import make_action_required_tag
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.dbload.lib.sync_timedb_persistence import _save_json_atomic
 
 NODE_SPOOL_DEFAULT_S = 48 * 3600.0
 LOSS_ALERT_S = 24 * 3600.0
@@ -164,15 +165,12 @@ def write_sidecar(archive_dir: str, name: str, payload: dict[str, Any]) -> None:
   Examples:
     >>> write_sidecar("/nonexistent", "x.json", {"at": 0.0})
   """
-  path = os.path.join(archive_dir, name)
-  tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.json.tmp"
-  try:
-    with open(tmp, "w", encoding="utf-8") as fh:
-      json.dump({"version": SIDECAR_VERSION, **payload}, fh)
-    os.replace(tmp, path)
-  except OSError:
-    with contextlib.suppress(OSError):
-      os.remove(tmp)
+  if not os.path.isdir(archive_dir):
+    return
+  with contextlib.suppress(OSError):
+    _save_json_atomic(
+      os.path.join(archive_dir, name), {"version": SIDECAR_VERSION, **payload}
+    )
 
 
 def _free_rate(free: int, mono: float) -> float | None:
