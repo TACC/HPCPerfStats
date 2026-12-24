@@ -1,4 +1,4 @@
-# overlay-version: 2
+# overlay-version: 3
 # Compose overlay for local/CI test workflows (tests/run_*_workflow.sh).
 #
 # Operators / agents: cp this file to tests/docker-compose.test-overlay.yaml
@@ -31,6 +31,7 @@ services:
     volumes:
       - test_hpcperfstatsdata:/hpcperfstats/
       - test_ssh_keys:/hpcperfstats/.ssh/:ro
+      - test_rabbitmq_messages:/mnt/rabbitmq-data:ro
       - valkey_runtime:/run/valkey
       - postgres_runtime:/run/postgresql
   proxy:

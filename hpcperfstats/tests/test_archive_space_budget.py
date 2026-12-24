@@ -417,7 +417,10 @@ def test_untagged_open_tars_never_count_against_the_cap(tmp_path):
   assert sp.restored_tar_cap_reached(str(third)) is False
 
 
-def test_ledger_reports_restored_bytes_as_their_own_category(tmp_path):
+def test_ledger_reports_restored_bytes_as_their_own_category(
+  tmp_path, monkeypatch
+):
+  monkeypatch.setattr(cfg, "get_data_dir_path", lambda: str(tmp_path))
   daily = tmp_path / "daily"
   daily.mkdir()
   (daily / "2026-09-01.tar").write_bytes(b"o" * (2 * GIB // 1024))
@@ -451,6 +454,128 @@ def test_ledger_reports_restored_bytes_as_their_own_category(tmp_path):
   assert asb.ledger_token(str(daily), str(tmp_path), now=1.0) == ""
   later = asb.LEDGER_INTERVAL_S + 1.0
   assert asb.ledger_token(str(daily), str(tmp_path), now=later)
+
+
+def _ledger(daily, archive, now=0.0):
+  tok = asb.ledger_token(str(daily), str(archive), now=now, force=True)
+  fields = dict(f.split("=", 1) for f in tok.split())
+  return dict(kv.split(":") for kv in fields["ledger"].split(",")), fields[
+    "never_removed"
+  ]
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+  """One filesystem with a file of known size in every other category."""
+  daily, archive = tmp_path / "daily", tmp_path / "archive"
+  daily.mkdir()
+  (daily / "2026-09-01.tar.zst").write_bytes(b"z")
+  gib = {
+    archive / "h1.x" / "current": 1,
+    archive / "h2.x" / "1700000000": 90,
+    archive / ah.SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME / "d" / "q": 2,
+    archive / ".sync_timedb_migration_backup" / "v1" / "m": 3,
+    tmp_path / "logs" / "current" / "h.log": 4,
+    tmp_path / "logs" / "log_archive" / "s.tar.gz": 5,
+    tmp_path / "broker" / "mnesia" / "quorum" / "seg": 6,
+    daily / "2026-09-02.tar.corrupt.1": 7,
+    daily / "2026-09-03.tar.pre-restore.1": 8,
+  }
+  for path, n in gib.items():
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+      fh.truncate(n * GIB)  # sparse: the ledger sums st_size
+  monkeypatch.setattr(cfg, "get_data_dir_path", lambda: str(tmp_path))
+  monkeypatch.setattr(asb, "BROKER_DATA_DIR", str(tmp_path / "broker"))
+  monkeypatch.setattr(ah, "live_segment_idle_s", lambda: 3600.0)
+  return SimpleNamespace(root=tmp_path, daily=daily, archive=archive)
+
+
+def _used(monkeypatch, nbytes):
+  usage = SimpleNamespace(total=1000 * GIB, used=nbytes, free=GIB)
+  monkeypatch.setattr(asb, "_disk_usage", lambda _p: usage)
+
+
+def test_ledger_counts_every_writer_on_the_filesystem(site, monkeypatch):
+  _used(monkeypatch, 40 * GIB)
+  cats, never_removed = _ledger(site.daily, site.archive)
+  assert {
+    k: cats[k]
+    for k in (
+      "raw_current",
+      "quarantine",
+      "migration_backup",
+      "syslog",
+      "syslog_archive",
+      "broker",
+      "corrupt",
+      "temps",
+    )
+  } == {
+    "raw_current": "1.0G",
+    "quarantine": "2.0G",
+    "migration_backup": "3.0G",
+    "syslog": "4.0G",
+    "syslog_archive": "5.0G",
+    "broker": "6.0G",
+    "corrupt": "7.0G",
+    "temps": "8.0G",
+  }
+  assert never_removed == "17.0G"
+  assert (cats["shared"], cats["unexplained"]) == ("0.0G", "4.0G")
+
+
+def test_ledger_shared_and_unexplained_are_opposite_signs(site, monkeypatch):
+  _used(monkeypatch, 30 * GIB)
+  cats, _ = _ledger(site.daily, site.archive)
+  assert (cats["shared"], cats["unexplained"]) == ("6.0G", "0.0G")
+
+
+def test_an_idle_current_is_closed_raw_not_live(site, monkeypatch):
+  monkeypatch.setattr(ah, "live_segment_idle_s", lambda: 0.0)
+  assert _ledger(site.daily, site.archive)[0]["raw_current"] == "0.0G"
+
+
+def test_unmounted_broker_and_unreadable_trees_print_unknown(site, monkeypatch):
+  monkeypatch.setattr(asb, "BROKER_DATA_DIR", str(site.root / "absent"))
+  cats, _ = _ledger(site.daily, site.archive)
+  assert cats["broker"] == "unknown"
+  assert cats["syslog"] == "4.0G"
+  real = os.scandir
+
+  def denied(path="."):
+    if str(path).endswith(("log_archive", "archive")):
+      raise PermissionError(13, "denied", str(path))
+    return real(path)
+
+  monkeypatch.setattr(asb.os, "scandir", denied)
+  cats, never_removed = _ledger(site.daily, site.archive)
+  assert cats["syslog_archive"] == cats["raw_current"] == "unknown"
+  assert cats["quarantine"] == "2.0G"
+  assert never_removed == "12.0G"
+
+
+def test_a_file_removed_during_the_walk_is_not_unknown(site, monkeypatch):
+  real = os.lstat
+
+  def vanish(path, **kw):
+    if str(path).endswith("seg"):
+      raise FileNotFoundError(2, "gone", str(path))
+    return real(path, **kw)
+
+  monkeypatch.setattr(asb.os, "lstat", vanish)
+  assert _ledger(site.daily, site.archive)[0]["broker"] == "0.0G"
+
+
+def test_trees_on_another_filesystem_count_zero(site, monkeypatch):
+  monkeypatch.setattr(asb, "_device", _other_device(asb._device, "broker"))
+  cats, _ = _ledger(site.daily, site.archive)
+  assert cats["broker"] == "0.0G"
+  assert cats["syslog"] == "4.0G"
+
+
+def _other_device(real, name):
+  return lambda path: real(path) + (1 if path.endswith(name) else 0)
 
 
 def test_startup_rejects_zero_and_warns_on_the_retired_key(monkeypatch, capsys):

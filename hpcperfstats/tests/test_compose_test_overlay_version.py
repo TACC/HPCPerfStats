@@ -39,7 +39,7 @@ def _fake_repo(tmp_path: Path) -> Path:
 
 def test_example_is_versioned_and_maps_db_to_pg18_mount() -> None:
   text = EXAMPLE.read_text()
-  assert text.splitlines()[0] == "# overlay-version: 2"
+  assert text.splitlines()[0] == "# overlay-version: 3"
   assert "/var/lib/postgresql/data" not in text
   assert "test_postgres_data_pg18:/var/lib/postgresql" in text
   assert "  db_pg18:" not in text

@@ -89,6 +89,9 @@ services:
     volumes:
       - hpcperfstatsdata:/hpcperfstats/
       - ssh_keys:/hpcperfstats/.ssh/:ro
+      # The archive space ledger sizes the broker's files here; the Erlang
+      # cookie in it is readable by the broker's own user only.
+      - rabbitmq_messages:/mnt/rabbitmq-data:ro
       - valkey_runtime:/run/valkey
       - postgres_runtime:/run/postgresql
     networks:

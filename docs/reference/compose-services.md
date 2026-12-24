@@ -345,6 +345,9 @@ They write it to `services-conf/rabbitmq_site/disk_limit.conf`, which the broker
 - Broker data on the archive filesystem: the broker tier of the archive space budget, derived from `archive_space_low_pct` and the measured raw inflow. It is below the level where `listend` stops consuming, so `listend` pauses first and the broker blocks nodes only if the disk keeps filling.
 - Broker data on its own filesystem: the same tier for that filesystem's size, without the inflow.
 
+The `pipeline` container mounts the broker data read-only at `/mnt/rabbitmq-data`, so the census `ledger=` token can count its bytes; the management API reports queued message bytes, which can be far below what the quorum log files still hold on disk.
+The Erlang cookie in that directory stays readable by the broker's own user only.
+
 A blocked node keeps its samples in its own spool and sends them when the broker accepts again.
 When the step cannot measure or set the limit it prints a `WARN` line, the rebuild goes on, and the broker keeps the limit it has.
 

@@ -35,9 +35,14 @@ use P% alone.
 
 The ledger is the bytes by category on the archive filesystem: the daily
 archive files (one ``scandir`` of ``daily_archive_dir``), the quarantine
-tree and the raw age buckets of the last census raw walk; ``shared`` is the
-category sum minus the filesystem's used bytes (reflink extents counted by
-both an open tar and its raw).
+tree, the raw age buckets of the last census raw walk, each host's live
+``current`` segment, syslog, the migration backup and the broker's data
+(``BROKER_DATA_DIR``, a read-only mount: the management API reports queued
+message bytes, not the larger log files that hold them). Bytes on another
+filesystem count as 0 and a source that cannot be read prints ``unknown``.
+``shared`` is the category sum minus the filesystem's used bytes (reflink
+extents counted by both an open tar and its raw); ``unexplained`` is the used
+bytes beyond the category sum, a lower bound because sharing offsets it.
 
 Restored tars hold unshared bytes, unlike reflink open tars. A restore
 writes an intent marker under ``.sync_timedb_restored_tars/`` before it
@@ -67,7 +72,10 @@ Attributes:
   INFLOW_SAMPLE_STEP_S: At most one kept sample per this many seconds.
   BUDGET_REREAD_S: Readers re-read the sidecar at most this often.
   LEDGER_INTERVAL_S: The ledger token is computed at most this often.
+  BROKER_DATA_DIR: Where the pipeline container mounts the broker's data.
   RAW_AGE_BUCKETS: Raw age buckets ``(name, max age seconds)``.
+  NEVER_REMOVED: Ledger categories nothing deletes; removing any of them is
+    the operator's decision.
   RESTORE_TMP_SUFFIXES: Name suffixes (after ``<day>.tar``) of restore
     temps: a restore partial, a corrupt-tar rebuild and its partial.
   RESTORED_MARKER_DIRNAME: Directory (beside the daily tars) of the
@@ -116,12 +124,19 @@ INFLOW_SAMPLE_WINDOW_S = DAY_S
 INFLOW_SAMPLE_STEP_S = 3600.0
 BUDGET_REREAD_S = 60.0
 LEDGER_INTERVAL_S = 600.0
+BROKER_DATA_DIR = "/mnt/rabbitmq-data"
 RAW_AGE_BUCKETS: tuple[tuple[str, float], ...] = (
   ("raw_lt1d", DAY_S),
   ("raw_1_2d", 2 * DAY_S),
   ("raw_2_7d", 7 * DAY_S),
   ("raw_7_30d", 30 * DAY_S),
   ("raw_gt30d", float("inf")),
+)
+NEVER_REMOVED = (
+  "corrupt",
+  "quarantine",
+  "migration_backup",
+  "syslog_archive",
 )
 RESTORE_TMP_SUFFIXES = (
   ".decomp.tmp",
@@ -997,7 +1012,8 @@ def scan_daily_dir(daily_dir: str) -> dict[str, int]:
   Categories: ``restored`` (tagged restored tars: unshared bytes),
   ``open_tar`` (any other tar with no sealed copy), ``dual`` (any other tar
   beside its sealed copy: sealed, not dropped yet), ``zst``, ``gz``,
-  ``temps`` (``*.tmp``, ``.atomic.*``), ``corrupt`` (``*.corrupt.*``);
+  ``temps`` (``*.tmp``, ``.atomic.*``, and ``*.pre-restore.*`` tars kept
+  until post-seal parity), ``corrupt`` (``*.corrupt.*``);
   ``restored_n`` counts tagged restored tars and ``restoring_n`` the days
   whose restore is underway (any ``RESTORE_TMP_SUFFIXES`` temp, or a live
   intent marker).
@@ -1041,7 +1057,11 @@ def scan_daily_dir(daily_dir: str) -> dict[str, int]:
         if ".corrupt." in name:
           out["corrupt"] += st.st_size
           continue
-        if name.endswith(".tmp") or name.startswith(".atomic."):
+        if (
+          name.endswith(".tmp")
+          or name.startswith(".atomic.")
+          or ".pre-restore." in name
+        ):
           out["temps"] += st.st_size
         match = _DAILY_NAME_RE.fullmatch(name)
         if match:
@@ -1074,26 +1094,154 @@ def scan_daily_dir(daily_dir: str) -> dict[str, int]:
   return out
 
 
-def _tree_bytes(root: str) -> int:
+def _device(path: str) -> int | None:
   """
-  Return the summed file bytes under ``root`` (0 when absent).
+  Return the ``st_dev`` of ``path``, or None when it is absent.
+
+  Args:
+    path (str): File or directory.
+
+  Returns:
+    int | None: Device number.
+
+  Raises:
+    OSError: When ``path`` exists but cannot be read.
+
+  Examples:
+    >>> _device("/nonexistent") is None
+    True
+  """
+  try:
+    return int(os.stat(path).st_dev)
+  except FileNotFoundError:
+    return None
+
+
+def _tree_bytes(root: str, dev: int | None) -> int | None:
+  """
+  Return the summed file bytes under ``root`` on the archive filesystem.
 
   Args:
     root (str): Directory.
+    dev (int | None): ``st_dev`` of the archive filesystem, or None when
+      unknown (nothing is then excluded).
 
   Returns:
-    int: Bytes.
+    int | None: Bytes; 0 when ``root`` is absent or on another filesystem;
+    None when part of the tree cannot be read (a file or directory removed
+    during the walk is not an error).
 
   Examples:
-    >>> _tree_bytes("/nonexistent")
+    >>> _tree_bytes("/nonexistent", None)
     0
   """
+  errors: list[OSError] = []
   total = 0
-  for base, _dirs, names in os.walk(root):
-    for name in names:
-      with contextlib.suppress(OSError):
-        total += os.lstat(os.path.join(base, name)).st_size
+  try:
+    root_dev = _device(root)
+    if root_dev is None or (dev is not None and root_dev != dev):
+      return 0
+    for base, _dirs, names in os.walk(root, onerror=errors.append):
+      for name in names:
+        with contextlib.suppress(FileNotFoundError):
+          total += os.lstat(os.path.join(base, name)).st_size
+  except OSError as exc:
+    errors.append(exc)
+  if any(not isinstance(exc, FileNotFoundError) for exc in errors):
+    return None
   return total
+
+
+def _live_raw_bytes(archive_dir: str, dev: int | None) -> int | None:
+  """
+  Return the bytes of the hosts' live ``current`` segments.
+
+  An idle ``current`` is closed raw, which the raw age buckets count.
+
+  Args:
+    archive_dir (str): Raw archive directory.
+    dev (int | None): ``st_dev`` of the archive filesystem, or None.
+
+  Returns:
+    int | None: Bytes; 0 on another filesystem; None when the directory or
+    a segment cannot be read.
+
+  Examples:
+    >>> _live_raw_bytes("/nonexistent", None) is None
+    True
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    segment_is_live,
+  )
+
+  total = 0
+  try:
+    if dev is not None and os.stat(archive_dir).st_dev != dev:
+      return 0
+    with os.scandir(archive_dir) as hosts:
+      for host in hosts:
+        if host.name.startswith("."):
+          continue
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+          st = os.stat(os.path.join(host.path, "current"))
+          if segment_is_live(st.st_ino, st.st_mtime, st.st_ino):
+            total += st.st_size
+  except OSError:
+    return None
+  return total
+
+
+def _other_tree_categories(
+  archive_dir: str, dev: int | None
+) -> dict[str, int | None]:
+  """
+  Return the ledger categories outside the daily directory and closed raw.
+
+  Args:
+    archive_dir (str): Raw archive directory.
+    dev (int | None): ``st_dev`` of the archive filesystem, or None.
+
+  Returns:
+    dict[str, int | None]: Bytes per category, None for an unreadable one.
+    The broker is None, not 0, when its data is not mounted.
+
+  Examples:
+    >>> _other_tree_categories("/nonexistent", None)["quarantine"]
+    0
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
+    MIGRATION_BACKUP_DIRNAME,
+  )
+
+  def in_archive(name: str) -> int | None:
+    """
+    Return the bytes of one directory in ``archive_dir``.
+
+    Args:
+      name (str): Directory basename.
+
+    Returns:
+      int | None: As ``_tree_bytes``.
+
+    Examples:
+      >>> in_archive("x")  # doctest: +SKIP
+      0
+    """
+    return _tree_bytes(os.path.join(str(archive_dir), name), dev)
+
+  return {
+    "quarantine": in_archive(SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME),
+    "migration_backup": in_archive(MIGRATION_BACKUP_DIRNAME),
+    "raw_current": _live_raw_bytes(archive_dir, dev),
+    "syslog": _tree_bytes(cfg.get_syslog_logs_current_path(), dev),
+    "syslog_archive": _tree_bytes(cfg.get_syslog_logs_archive_path(), dev),
+    "broker": _tree_bytes(BROKER_DATA_DIR, dev)
+    if os.path.isdir(BROKER_DATA_DIR)
+    else None,
+  }
 
 
 def format_bytes(n: int | None) -> str:
@@ -1137,8 +1285,8 @@ def ledger_token(
     force (bool): Compute even when the interval has not passed.
 
   Returns:
-    str: `` ledger=open_tar:<B>,restored:<B>,...,shared:<B>
-    restored_n=<N> restoring_n=<N> restored_reseal_max=<B>``, or ``""``
+    str: `` ledger=open_tar:<B>,restored:<B>,...,shared:<B>,
+    unexplained:<B> never_removed=<B> restored_n=<N> restoring_n=<N> restored_reseal_max=<B>``, or ``""``
     before the interval passed or when the daily directory cannot be
     listed.
 
@@ -1146,10 +1294,6 @@ def ledger_token(
     >>> ledger_token("/nonexistent", "/nonexistent", force=True)
     ''
   """
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME,
-  )
-
   now_s = time.monotonic() if now is None else float(now)
   with _LOCK:
     last = _LEDGER_STATE["at"]
@@ -1161,20 +1305,27 @@ def ledger_token(
   if not daily:
     return ""
   counts = {k: daily.pop(k) for k in ("restored_n", "restoring_n")}
-  cats = dict(daily)
-  cats["quarantine"] = _tree_bytes(
-    os.path.join(str(archive_dir), SYNC_TIMEDB_UNPARSABLE_RAW_DIRNAME)
-  )
-  cats.update(raw)
+  dev = None
+  with contextlib.suppress(OSError):
+    dev = _device(daily_dir)
+  cats: dict[str, int | None] = {
+    **daily,
+    **_other_tree_categories(archive_dir, dev),
+    **raw,
+  }
   reseal_max = largest_restored_reseal_need(daily_dir)
   if os.path.isdir(str(archive_dir)):
     record_reclaim_headroom(archive_dir, reseal_max)
   usage = _disk_usage(daily_dir)
   if usage is not None:
-    cats["shared"] = max(0, sum(cats.values()) - int(usage.used))
+    excess = sum(v or 0 for v in cats.values()) - int(usage.used)
+    cats["shared"] = max(0, excess)
+    cats["unexplained"] = max(0, -excess)
+  never_removed = sum(cats[name] or 0 for name in NEVER_REMOVED)
   body = ",".join(f"{k}:{format_bytes(v)}" for k, v in cats.items())
   return (
-    f" ledger={body} restored_n={counts['restored_n']}"
+    f" ledger={body} never_removed={format_bytes(never_removed)}"
+    f" restored_n={counts['restored_n']}"
     f" restoring_n={counts['restoring_n']}"
     f" restored_reseal_max={format_bytes(reseal_max)}"
   )

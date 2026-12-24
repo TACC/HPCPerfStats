@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from hpcperfstats.dbload.lib import archive_space_budget as asb
+
 # Pages that hold the compose operator facts these tests pin.
 _INSTALL_TUTORIAL = "docs/tutorials/install-hpcperfstats.md"
 _COMPOSE_SERVICES_DOC = "docs/reference/compose-services.md"
@@ -1266,6 +1268,21 @@ def test_docker_compose_settings_example_operator_parity():
     settings_content,
   ), "settings must set ssh_keys device"
   assert _OPERATOR_SETTINGS_EXAMPLE_SSH_DEVICE in example_content
+
+
+def test_pipeline_reads_the_broker_data_read_only():
+  """The space ledger sizes the broker's files; the pipeline never writes them."""
+  repo_root = Path(__file__).resolve().parents[2]
+  for name, volume in (
+    ("docker-compose.defaults.yaml", "rabbitmq_messages"),
+    (
+      "tests/docker-compose.test-overlay.yaml.example",
+      "test_rabbitmq_messages",
+    ),
+  ):
+    assert (
+      f"- {volume}:{asb.BROKER_DATA_DIR}:ro\n" in (repo_root / name).read_text()
+    )
 
 
 def test_docker_compose_test_overlay_clears_host_binds():
