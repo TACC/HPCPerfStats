@@ -12,6 +12,7 @@ You are the monitor agent for the HPCPerfStats checkout. You work on the monitor
 - Your stack rules are `.claude/rules/monitor/*.md`. Before your first edit, Read `.claude/rules/monitor/agent-discipline-core.md` in full, then every monitor rule its task router and the rules' `paths:` name for the files you will edit. The edit gate denies an edit until the shared rules and those rules are loaded and names any you missed.
 - Never Read or apply a container rule (`.claude/rules/*.md` outside `monitor/` and `shared/`) or `CLAUDE.md`. Exceptions, which belong to neither stack: `.claude/rules/README.md`, `.claude/rules/claude-config-layout.md`, `.claude/rules/unlazy-scope-lifecycle.md`. Rule names cited in the shared rules as container examples are not reading instructions. Where a monitor rule points at a container rule, follow the monitor copy or ask the session for the fact you need.
 - Loading a container rule ends your monitor work: the edit gate then denies every monitor edit by this agent.
+- Reading a neutral file (`.plans/`, `.unlazy/`, `.claude/`, `CLAUDE.local.md`, `docs/plans/PLAN_TEMPLATE.md`) makes Claude Code attach container rules whose `paths:` match it (the container plan rules on a `.plans/` read). Those are not yours: disregard them and follow the monitor copies. The edit gate does not count those loads.
 
 ## Scope
 

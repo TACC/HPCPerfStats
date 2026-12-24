@@ -26,6 +26,7 @@ Enforcement (`.claude/hooks/hook_gate.py` `stack_decision`, Edit/Write and Bash 
 
 - An edit under `monitor/` by any agent but the `monitor` agent is denied; a container edit by the `monitor` agent is denied.
 - An agent that loaded (Read or auto-load, since session start) a rule of the other stack, or `CLAUDE.md` for monitor work, may no longer edit its own stack: start a fresh agent.
+- An auto-load that a read of a neutral file triggered (`hook_rules.NEUTRAL_TRIGGER_GLOBS`: the neutral paths below plus `docs/plans/PLAN_TEMPLATE.md`, for example the container plan rules on a `.plans/` read) does not count: the agent disregards those rules. A load with no recorded trigger counts.
 - The `monitor` agent's edits also need every always-on shared rule Read first.
 - Neutral paths belong to neither stack and take either agent: `.claude/**`, `CLAUDE.md`, `CLAUDE.local.md`, `.plans/**`, `.unlazy/**` and the hook tests. Rules that are about the rule tree or the unlazy workflow (`README.md`, `claude-config-layout.md`, `unlazy-scope-lifecycle.md`) and everything in `.claude/rules/shared/` count as neither stack's rules.
 

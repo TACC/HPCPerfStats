@@ -269,8 +269,13 @@ def cmd_instructions_loaded(payload: dict, project_dir: Path) -> None:
     hook_ledger.add_epoch(project_dir, sid, agent)
   fp = str(payload.get("file_path") or "")
   rel = hook_rules.rel_path(project_dir, fp, str(payload.get("cwd") or "")) or fp
+  trigger = str(payload.get("trigger_file_path") or "")
+  trigger_rel = hook_rules.rel_path(project_dir, trigger, str(payload.get("cwd") or "")) or trigger
   if rel:
-    hook_ledger.append(project_dir, sid, agent, {"kind": "loaded", "path": rel, "reason": reason})
+    hook_ledger.append(
+      project_dir, sid, agent,
+      {"kind": "loaded", "path": rel, "reason": reason, "trigger": trigger_rel},
+    )
 
 
 def cmd_session_start(payload: dict, project_dir: Path) -> None:

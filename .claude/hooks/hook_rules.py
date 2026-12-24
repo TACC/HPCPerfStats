@@ -48,6 +48,11 @@ NEUTRAL_GLOBS = (
   "hpcperfstats/tests/test_dev_setup_layout.py",
   "hpcperfstats/tests/dev_setup_layout_known.py",
 )
+# Files whose read makes Claude Code attach the other stack's rules (plan,
+# config and template globs) though every agent reads them: a glob load they
+# trigger does not tie an agent to that stack. PLAN_TEMPLATE.md is read by
+# both stacks' plan rules.
+NEUTRAL_TRIGGER_GLOBS = NEUTRAL_GLOBS + ("docs/plans/PLAN_TEMPLATE.md",)
 # Container rules about the rule tree or the unlazy workflow, not about
 # container code: loading one does not tie an agent to the container stack.
 STACKLESS_RULES = (

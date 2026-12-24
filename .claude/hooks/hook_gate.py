@@ -294,7 +294,10 @@ def stack_decision(payload: dict, project_dir: Path, rel: str) -> dict | None:
   nothing of the container stack; an agent that ever loaded (Read or
   auto-load, compactions included) a rule of the other stack, or
   ``CLAUDE.md`` for a monitor edit, may not edit its own stack's files.
-  Neutral paths (``hook_rules.NEUTRAL_GLOBS``) pass.
+  Neutral paths (``hook_rules.NEUTRAL_GLOBS``) pass. A glob load that a
+  neutral file triggered (``hook_rules.NEUTRAL_TRIGGER_GLOBS``, for example
+  the container plan rules on a read of ``.plans/``) does not count: the
+  agent disregards those rules; a load with no recorded trigger counts.
   """
   stack = hook_rules.path_stack(rel)
   if stack is None:
@@ -323,6 +326,12 @@ def stack_decision(payload: dict, project_dir: Path, rel: str) -> dict | None:
     )
     if r.get("kind") in ("read", "loaded")
     and hook_rules.rule_stack(str(r.get("path") or "")) == other
+    and not (
+      r.get("kind") == "loaded"
+      and r.get("reason") == "path_glob_match"
+      and r.get("trigger")
+      and hook_rules.matches_any(hook_rules.NEUTRAL_TRIGGER_GLOBS, str(r["trigger"]))
+    )
   })
   if crossed:
     return deny(
