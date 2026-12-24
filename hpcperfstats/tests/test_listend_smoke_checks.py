@@ -1219,7 +1219,7 @@ def test_rate_limited_connect_errors_count_their_suppressed_lines():
 
 
 def test_consuming_counts_throttled_connect_errors_with_suppressed_n():
-  """One connect-error line per 300 s stands for every held-back error."""
+  """One connect-error line per throttle window stands for every held one."""
   lines = healthy(10)
   lines += [census(600 + 60 * i, consuming="3/16") for i in range(1, 4)]
   lines += [
@@ -1240,3 +1240,89 @@ def test_broker_wait_lines_do_not_fail_amqp_errors():
   lines += [ln(95, BOOT_OK)]
   (f,) = K.check_amqp_errors(ctx(lines))
   assert f.severity == "info" and f.actual["broker_wait_lines"] == 3
+
+
+def _sentinel_facts(missing=(), series_n=2, errors=(None,)) -> dict:
+  hosts = [
+    {
+      "host": f"c{i}.x",
+      "series_n": 0 if i or e else series_n,
+      "missing_n": 0,
+      "db_error": e,
+    }
+    for i, e in enumerate(errors)
+  ]
+  return {
+    "sentinel_summary": {
+      "window": {"lo": BASE, "hi": BASE + 3600.0},
+      "hosts": hosts,
+      "series_n": series_n,
+      "covered_n": series_n - len(missing),
+      "missing_n": len(missing),
+      "missing": list(missing),
+    }
+  }
+
+
+def _sentinel_missing(host="c0.x", code=-14) -> dict:
+  return {
+    "host": host,
+    "type": "host_cpu_hw",
+    "event": "fp_arith_inst_retired_256b_packed_double",
+    "dev": "",
+    "code": code,
+    "rows": 40,
+    "first": BASE + 100.0,
+    "last": BASE + 3000.0,
+  }
+
+
+def test_sentinel_summary_fails_on_codes_without_a_summary_run():
+  """A lost host_sentinel_summary merge leaves -13 / -14 rows that Job
+  Detail cannot explain; the merge only logs ERROR."""
+  facts = _sentinel_facts([_sentinel_missing(), _sentinel_missing(code=-13)])
+  got = K.check_sentinel_summary(ctx(healthy(3), tier="t1", facts=facts))[0]
+  assert got.severity == "fail"
+  assert got.message.startswith(
+    "2 of 2 sentinel series (-13 / -14) in host_data have no"
+    " host_sentinel_summary run"
+  )
+  assert "c0.x host_cpu_hw/fp_arith_inst_retired_256b_packed_double" in (
+    got.message
+  )
+
+
+def test_sentinel_summary_passes_when_every_series_has_a_run():
+  got = K.check_sentinel_summary(
+    ctx(healthy(3), tier="t2", facts=_sentinel_facts())
+  )[0]
+  assert got.severity == "info"
+  assert (
+    got.message == "2 sentinel series (-13 / -14) on 1 hosts all summarized"
+  )
+
+
+def test_sentinel_summary_is_na_before_the_fleet_sends_codes():
+  got = K.check_sentinel_summary(
+    ctx(healthy(3), tier="t0", facts=_sentinel_facts(series_n=0))
+  )[0]
+  assert got.severity == "n/a"
+  assert "no sampled host sent -13 / -14" in got.message
+
+
+@pytest.mark.parametrize(
+  "facts",
+  [
+    None,
+    {"sentinel_summary": {"skipped": "no archive host"}},
+    _sentinel_facts(series_n=0, errors=("timeout", "timeout")),
+  ],
+)
+def test_sentinel_summary_skips_without_a_readable_host(facts):
+  got = K.check_sentinel_summary(ctx(healthy(3), tier="t1", facts=facts))
+  assert got[0].severity == "skipped"
+
+
+def test_sentinel_summary_is_registered_for_every_tier():
+  spec = next(s for s in K.CHECKS if s.id == "LISTEND-SENTINEL-SUMMARY")
+  assert set(spec.tiers) == {"t0", "t1", "t2"}

@@ -15,7 +15,7 @@ concatenation contract this file obeys.
 
 ``-I`` drops ``PYTHONPATH`` and the script directory from ``sys.path``, so
 the only project code reachable is the installed ``hpcperfstats`` package.
-Every section but ``live_db_complete`` imports only ``conf_parser``
+Every section but ``live_db_complete`` and ``sentinel_summary`` imports only ``conf_parser``
 (stdlib-only, no Django) for ``archive_dir``, ``[CACHE] valkey_location``
 and ``listend_db_ingest_enabled``; Valkey is read with raw RESP over its
 unix socket (no client library).
@@ -46,17 +46,26 @@ Sections:
   live DB ingest is on and a segment was found. It never writes: the
   parse's side-table mark writes are switched off (``expected_sample_keys``)
   and the session is proved read-only before every query.
+- ``sentinel_summary``: for the ``SENTINEL_HOSTS`` freshest hosts of the
+  archive census, the ``host_data`` series that hold the monitor 3.1-5
+  sentinel codes -13 (``PMU_CONTENDED``) or -14 (``ROTATED_OUT``) in the
+  literal window ``[now - SENTINEL_LAG_S - SENTINEL_WINDOW_S,
+  now - SENTINEL_LAG_S)``, against the ``host_sentinel_summary`` runs that
+  overlap it (one statement per host and table). Ingest persists a flush's
+  runs before it writes that flush's rows, and a failed run merge only logs
+  ERROR, so a series with rows and no run is a lost summary.
 
 It writes nothing (no file, no Valkey write command) and signals nothing.
 Output: one JSON document on stdout, shaped as ``facts_schema.json``
 documents. Any section may be ``{"skipped": "<reason>"}``; per-section
 failures are listed in ``errors`` and never abort the run.
 
-Worst-case output size: about 45 KiB. The last-exit record is capped at
+Worst-case output size: about 57 KiB. The last-exit record is capped at
 ``LAST_EXIT_MAX_BYTES``; the lists are capped at ``NEWEST_HOSTS_N`` and
-``LIST_CAP`` rows of at most one 255-byte host name each; histograms and
+``LIST_CAP`` rows of at most one 255-byte host name each (the sentinel
+lists at ``SENTINEL_HOSTS`` and ``SENTINEL_MISSING_CAP``); histograms and
 counters are fixed-size; ``errors`` holds at most one 500-character entry
-per distinct failure of the five sections.
+per distinct failure of the six sections.
 
 Path and location resolution: ``--archive-dir`` / ``--valkey-location``,
 then ``HPC_LISTEND_SMOKE_ARCHIVE_DIR`` / ``HPC_LISTEND_SMOKE_VALKEY_LOCATION``
@@ -121,13 +130,25 @@ Attributes:
     (allows node clock skew).
   LIVE_COMPLETE_TIME_BUDGET_S (float): Wall-clock budget of the segment
     walk and parses.
-  LIVE_COMPLETE_STATEMENT_TIMEOUT_MS (int): Read-only session
-    ``statement_timeout``.
+  DB_STATEMENT_TIMEOUT_MS (int): Read-only session ``statement_timeout``
+    (``live_db_complete`` and ``sentinel_summary``).
   LIVE_COMPLETE_ROW_LIMIT (int): ``LIMIT`` of one host-second query; a
     result this long is reported as ``db_error=row_limit``.
   LIVE_COMPLETE_MISSING_CAP (int): Missing keys listed per sample.
   LIVE_COMPLETE_SQL (str): Keys of one (host, unix second) in
     ``host_data``.
+  SENTINEL_CODES (tuple[int, ...]): Monitor 3.1-5 codes the section reads
+    (``PMU_CONTENDED``, ``ROTATED_OUT`` in ``hpcperfstats.lib.monitor_sentinel``).
+  SENTINEL_HOSTS (int): Freshest archive hosts sampled.
+  SENTINEL_WINDOW_S (float): Window length (several self-rotation turns
+    and a monitor send interval).
+  SENTINEL_LAG_S (float): Window end before ``now``, so listend has
+    flushed the samples (``listend_db_ingest_flush_hold_s``).
+  SENTINEL_ROW_LIMIT (int): ``LIMIT`` of one per-host statement.
+  SENTINEL_MISSING_CAP (int): Series without a run listed.
+  SENTINEL_ROWS_SQL (str): -13 / -14 series of one host in ``host_data``.
+  SENTINEL_RUNS_SQL (str): -13 / -14 series of one host with a
+    ``host_sentinel_summary`` run overlapping the window.
 """
 
 import argparse
@@ -188,13 +209,32 @@ LIVE_COMPLETE_MAX_FILE_BYTES = 64 * 1024 * 1024
 LIVE_COMPLETE_MIN_AGE_S = 300.0
 LIVE_COMPLETE_START_SLACK_S = 60.0
 LIVE_COMPLETE_TIME_BUDGET_S = 180.0
-LIVE_COMPLETE_STATEMENT_TIMEOUT_MS = 15_000
+DB_STATEMENT_TIMEOUT_MS = 15_000
 LIVE_COMPLETE_ROW_LIMIT = 20_000
 LIVE_COMPLETE_MISSING_CAP = 8
 LIVE_COMPLETE_SQL = (
   "SELECT type, event, COALESCE(dev, '') AS dev FROM host_data"
   " WHERE host = %(host)s AND time >= %(lo)s AND time < %(hi)s"
   " LIMIT %(limit)s"
+)
+
+SENTINEL_CODES = (-13, -14)
+SENTINEL_HOSTS = 8
+SENTINEL_WINDOW_S = 3600.0
+SENTINEL_LAG_S = 600.0
+SENTINEL_ROW_LIMIT = 5000
+SENTINEL_MISSING_CAP = 20
+SENTINEL_ROWS_SQL = (
+  "SELECT type, event, COALESCE(dev, '') AS dev, value::int AS code,"
+  " count(*) AS n, min(time) AS first, max(time) AS last FROM host_data"
+  " WHERE host = %(host)s AND time >= %(lo)s AND time < %(hi)s"
+  " AND value IN (-13, -14) GROUP BY 1, 2, 3, 4 LIMIT %(limit)s"
+)
+SENTINEL_RUNS_SQL = (
+  "SELECT type, event, dev, code FROM host_sentinel_summary"
+  " WHERE host = %(host)s AND code IN (-13, -14)"
+  " AND start_time < %(hi)s AND end_time >= %(lo)s"
+  " GROUP BY 1, 2, 3, 4 LIMIT %(limit)s"
 )
 
 
@@ -1245,43 +1285,45 @@ def collect_live_db_complete(
   }
 
 
-def live_db_query(col: _Collector) -> Any:  # noqa: F821
-  """Return a lazy ``query(host, second)`` over a verified read-only session.
+def readonly_db(col: _Collector) -> Any:  # noqa: F821
+  """Return a lazy ``run(section, label, sql, params)`` on one DB session.
 
   The first call sets up Django like the pipeline and wraps the connection
-  in ``ReadOnlySession`` (``LIVE_COMPLETE_STATEMENT_TIMEOUT_MS``); a
-  session that cannot be proved read-only raises ``SectionSkipped``.
+  in ``ReadOnlySession`` (``DB_STATEMENT_TIMEOUT_MS``), which proves the
+  session read-only before every query. A failed setup is noted under the
+  calling section and retried by the next call.
 
   Args:
     col (_Collector): Error sink.
 
   Returns:
-    Any: The query callable; ``query.close()`` closes the connection.
+    Any: The run callable; ``run.close()`` closes the connection.
 
   Examples:
-    >>> callable(live_db_query(_Collector()))
+    >>> callable(readonly_db(_Collector()))
     True
   """
-  from datetime import UTC, datetime as _dt
-
   state: dict[str, Any] = {}
 
-  def query(host: str, second: int) -> list[tuple[str, str, str]]:
-    """Fetch the ``(type, event, dev)`` rows of one host second.
+  def run(section: str, label: str, sql: str, params: dict) -> list[dict]:
+    """Run one read-only query for ``section``.
 
     Args:
-      host (str): Hostname token.
-      second (int): Unix second.
+      section (str): Facts section the query serves (error attribution).
+      label (str): Query label (``ReadOnlySession.run``).
+      sql (str): Parameterized SQL.
+      params (dict): Query parameters.
 
     Returns:
-      list[tuple[str, str, str]]: Rows, at most
-      ``LIVE_COMPLETE_ROW_LIMIT``.
+      list[dict]: Rows keyed by column name.
 
     Raises:
       SectionSkipped: Django setup failed or the session is not read-only.
+      QueryError: Statement timeout or another database error.
 
     Examples:
-      >>> query("h", 1)  # doctest: +SKIP
+      >>> run("x", "N", "SELECT 1 AS n", {})  # doctest: +SKIP
+      [{'n': 1}]
     """
     if "session" not in state:
       try:
@@ -1291,26 +1333,17 @@ def live_db_query(col: _Collector) -> Any:  # noqa: F821
         from django.db import connection
 
         state["session"] = ReadOnlySession(  # noqa: F821
-          connection, LIVE_COMPLETE_STATEMENT_TIMEOUT_MS
+          connection, DB_STATEMENT_TIMEOUT_MS
         )
       except Exception as exc:
-        col.note("live_db_complete", exc)
+        col.note(section, exc)
         raise SectionSkipped(  # noqa: F821
           f"django setup failed: {type(exc).__name__}"
         ) from exc
-    params = {
-      "host": host,
-      "lo": _dt.fromtimestamp(second, tz=UTC),
-      "hi": _dt.fromtimestamp(second + 1, tz=UTC),
-      "limit": LIVE_COMPLETE_ROW_LIMIT,
-    }
     try:
-      rows = state["session"].run(
-        "LIVE_COMPLETE_KEYS", LIVE_COMPLETE_SQL, params
-      )
+      return state["session"].run(label, sql, params)
     except ReadOnlyError as exc:  # noqa: F821
       raise SectionSkipped(f"db session {exc.kind}: {exc}") from exc  # noqa: F821
-    return [(r["type"], r["event"], r["dev"]) for r in rows]
 
   def close() -> None:
     """Close the DB connection when a session was opened.
@@ -1324,8 +1357,198 @@ def live_db_query(col: _Collector) -> Any:  # noqa: F821
     if "session" in state:
       state["session"].connection.close()
 
-  query.close = close
+  run.close = close
+  return run
+
+
+def _utc(sec: float) -> Any:
+  """Return the aware UTC datetime of a unix time (a literal query bound).
+
+  Args:
+    sec (float): Unix seconds.
+
+  Returns:
+    Any: ``datetime`` in UTC.
+
+  Examples:
+    >>> _utc(0).isoformat()
+    '1970-01-01T00:00:00+00:00'
+  """
+  from datetime import UTC, datetime
+
+  return datetime.fromtimestamp(sec, tz=UTC)
+
+
+def live_db_query(db: Any) -> Any:
+  """Return ``query(host, second)`` over ``readonly_db``'s ``run``.
+
+  Args:
+    db (Any): ``run(section, label, sql, params)`` from ``readonly_db``.
+
+  Returns:
+    Any: The query callable.
+
+  Examples:
+    >>> callable(live_db_query(readonly_db(_Collector())))
+    True
+  """
+
+  def query(host: str, second: int) -> list[tuple[str, str, str]]:
+    """Fetch the ``(type, event, dev)`` rows of one host second.
+
+    Args:
+      host (str): Hostname token.
+      second (int): Unix second.
+
+    Returns:
+      list[tuple[str, str, str]]: Rows, at most
+      ``LIVE_COMPLETE_ROW_LIMIT``.
+
+    Examples:
+      >>> query("h", 1)  # doctest: +SKIP
+    """
+    params = {
+      "host": host,
+      "lo": _utc(second),
+      "hi": _utc(second + 1),
+      "limit": LIVE_COMPLETE_ROW_LIMIT,
+    }
+    rows = db(
+      "live_db_complete", "LIVE_COMPLETE_KEYS", LIVE_COMPLETE_SQL, params
+    )
+    return [(r["type"], r["event"], r["dev"]) for r in rows]
+
   return query
+
+
+def sentinel_hosts(current_ages: dict[str, float], host_ext: str) -> list[str]:
+  """Pick the ``SENTINEL_HOSTS`` hosts whose ``current`` changed last.
+
+  A host directory name is the hostname token of the monitor sample line,
+  the ``host_data.host`` value (``listend.py`` names the directory from
+  it). Directories without ``host_ext`` are not compute hosts (as discover
+  filters them). A host whose ``current`` is older than the window start
+  sent no sample in the window, so it is not sampled (and a site with no
+  such host opens no DB session).
+
+  Args:
+    current_ages (dict[str, float]): Host directory to ``current`` age
+      (archive census).
+    host_ext (str): ``[DEFAULT] host_name_ext``; empty accepts every host.
+
+  Returns:
+    list[str]: Hosts, freshest first.
+
+  Examples:
+    >>> sentinel_hosts({"a.x": 9.0, "b.x": 1.0, "c.y": 0.0}, ".x")
+    ['b.x', 'a.x']
+  """
+  oldest = SENTINEL_LAG_S + SENTINEL_WINDOW_S
+  hosts = sorted(
+    (age, h)
+    for h, age in current_ages.items()
+    if h.endswith(host_ext) and age <= oldest
+  )
+  return [h for _age, h in hosts[:SENTINEL_HOSTS]]
+
+
+def _series_key(row: dict) -> tuple[str, str, str, int]:
+  """Return the ``(type, event, dev, code)`` key of a rows or runs row.
+
+  Args:
+    row (dict): Query row with ``type``, ``event``, ``dev`` and ``code``.
+
+  Returns:
+    tuple[str, str, str, int]: Series key (``dev`` ``''`` when NULL).
+
+  Examples:
+    >>> _series_key({"type": "t", "event": "e", "dev": None, "code": -14.0})
+    ('t', 'e', '', -14)
+  """
+  return (
+    str(row["type"]),
+    str(row["event"]),
+    str(row["dev"] or ""),
+    int(row["code"]),
+  )
+
+
+def collect_sentinel_summary(hosts: list[str], now: float, run: Any) -> dict:
+  """Check that every -13 / -14 ``host_data`` series has a summary run.
+
+  Job Detail explains these codes only from ``host_sentinel_summary``
+  (``sentinel_reasons.load_sentinel_runs``); a run merge that fails logs
+  ERROR and keeps the rows, so the codes would stay unexplained.
+
+  Args:
+    hosts (list[str]): ``host_data`` host names to sample.
+    now (float): Reference time (unix seconds).
+    run (Any): ``run(label, sql, params) -> list[dict]``; raises
+      ``QueryError`` on a DB error and ``SectionSkipped`` when no session.
+
+  Returns:
+    dict: ``window`` (``lo`` / ``hi``), per-host ``hosts`` rows
+    (``series_n``, ``missing_n``, ``db_error``), ``series_n``,
+    ``covered_n``, ``missing_n`` and ``missing`` (at most
+    ``SENTINEL_MISSING_CAP`` series with ``rows``, ``first``, ``last``).
+
+  Raises:
+    SectionSkipped: No host to sample.
+
+  Examples:
+    >>> collect_sentinel_summary(["h"], 7200.0, lambda *a: [])["series_n"]
+    0
+  """
+  if not hosts:
+    raise SectionSkipped("no archive host to sample")  # noqa: F821
+  hi = now - SENTINEL_LAG_S
+  lo = hi - SENTINEL_WINDOW_S
+  out: dict[str, Any] = {
+    "window": {"lo": lo, "hi": hi},
+    "hosts": [],
+    "series_n": 0,
+    "covered_n": 0,
+    "missing_n": 0,
+    "missing": [],
+  }
+  for host in hosts:
+    params = {
+      "host": host,
+      "lo": _utc(lo),
+      "hi": _utc(hi),
+      "limit": SENTINEL_ROW_LIMIT,
+    }
+    row_out = {"host": host, "series_n": 0, "missing_n": 0, "db_error": None}
+    out["hosts"].append(row_out)
+    try:
+      rows = run("SENTINEL_ROWS", SENTINEL_ROWS_SQL, params)
+      runs = {
+        _series_key(r) for r in run("SENTINEL_RUNS", SENTINEL_RUNS_SQL, params)
+      }
+    except QueryError as exc:  # noqa: F821
+      row_out["db_error"] = "timeout" if exc.timeout else str(exc)[:200]
+      continue
+    missing = [r for r in rows if _series_key(r) not in runs]
+    row_out.update(series_n=len(rows), missing_n=len(missing))
+    out["series_n"] += len(rows)
+    out["missing_n"] += len(missing)
+    for r in missing:
+      typ, event, dev, code = _series_key(r)
+      out["missing"].append(
+        {
+          "host": host,
+          "type": typ,
+          "event": event,
+          "dev": dev,
+          "code": code,
+          "rows": int(r["n"]),
+          "first": r["first"].timestamp(),
+          "last": r["last"].timestamp(),
+        }
+      )
+  out["covered_n"] = out["series_n"] - out["missing_n"]
+  out["missing"] = out["missing"][:SENTINEL_MISSING_CAP]
+  return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1413,7 +1636,7 @@ def collect(argv: list[str] | None = None) -> dict:
     if args.listend_started_at is not None
     else listend_started_at()
   )
-  query = live_db_query(col)
+  db = readonly_db(col)
   # Pipeline modules log to stdout, which carries only the facts document.
   with contextlib.redirect_stdout(sys.stderr):
     try:
@@ -1425,10 +1648,17 @@ def collect(argv: list[str] | None = None) -> dict:
         started,
         host_ext,
         now,
-        query,
+        live_db_query(db),
+      )
+      sentinel = col.guard(
+        "sentinel_summary",
+        collect_sentinel_summary,
+        sentinel_hosts(current_ages, host_ext),
+        now,
+        lambda label, sql, params: db("sentinel_summary", label, sql, params),
       )
     finally:
-      query.close()
+      db.close()
   scheme = urllib.parse.urlsplit(cfg["valkey_location"]).scheme
   return {
     "schema_version": SCHEMA_VERSION,
@@ -1440,6 +1670,7 @@ def collect(argv: list[str] | None = None) -> dict:
     "valkey": valkey,
     "current_vs_recent_host": join,
     "live_db_complete": complete,
+    "sentinel_summary": sentinel,
     "errors": col.errors,
   }
 

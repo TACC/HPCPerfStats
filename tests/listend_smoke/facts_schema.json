@@ -7,7 +7,7 @@
   "required": [
     "schema_version", "collected_at", "archive_dir", "config", "archive",
     "last_exit", "valkey", "current_vs_recent_host", "live_db_complete",
-    "errors"
+    "sentinel_summary", "errors"
   ],
   "additionalProperties": false,
   "properties": {
@@ -190,6 +190,62 @@
                   "missing": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
                   "extra_n": {"type": "integer"},
                   "db_error": {"type": ["string", "null"], "description": "timeout, row_limit or the DB error"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "sentinel_summary": {
+      "oneOf": [
+        {"$ref": "#/$defs/skipped"},
+        {
+          "type": "object",
+          "description": "host_data series (type, event, dev, code) holding the monitor 3.1-5 codes -13 / -14 on up to SENTINEL_HOSTS fresh archive hosts in [lo, hi), against the host_sentinel_summary runs overlapping that window; one statement per host and table",
+          "required": ["window", "hosts", "series_n", "covered_n", "missing_n", "missing"],
+          "additionalProperties": false,
+          "properties": {
+            "window": {
+              "type": "object",
+              "required": ["lo", "hi"],
+              "additionalProperties": false,
+              "properties": {"lo": {"type": "number"}, "hi": {"type": "number"}}
+            },
+            "hosts": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "required": ["host", "series_n", "missing_n", "db_error"],
+                "additionalProperties": false,
+                "properties": {
+                  "host": {"type": "string"},
+                  "series_n": {"type": "integer", "description": "-13 / -14 series in host_data for the host"},
+                  "missing_n": {"type": "integer", "description": "series with no overlapping summary run"},
+                  "db_error": {"type": ["string", "null"], "description": "timeout or the DB error; the host's counts are then 0"}
+                }
+              }
+            },
+            "series_n": {"type": "integer"},
+            "covered_n": {"type": "integer"},
+            "missing_n": {"type": "integer"},
+            "missing": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": ["host", "type", "event", "dev", "code", "rows", "first", "last"],
+                "additionalProperties": false,
+                "properties": {
+                  "host": {"type": "string"},
+                  "type": {"type": "string"},
+                  "event": {"type": "string"},
+                  "dev": {"type": "string"},
+                  "code": {"enum": [-13, -14]},
+                  "rows": {"type": "integer"},
+                  "first": {"type": "number"},
+                  "last": {"type": "number"}
                 }
               }
             }

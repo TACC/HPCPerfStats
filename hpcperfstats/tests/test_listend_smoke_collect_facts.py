@@ -43,6 +43,8 @@ SCHEMA = json.loads(
   (HARNESS_PARENT / "listend_smoke" / "facts_schema.json").read_text()
 )
 NOW = 1796100000.0
+# Every build_archive ``current`` predates the sentinel window at this time.
+STALE_NOW = NOW + 86400.0
 TTL = cf.RECENT_HOST_TTL_SECONDS
 
 
@@ -249,7 +251,10 @@ def test_sections_from_archive_and_fake_valkey(tmp_path, valkey):
   assert join["fresh_hosts"] == 3
   assert (join["missing"], join["lagging"]) == (1, 1)
   assert [s["host"] for s in join["samples"]] == ["d.x", "e.x"]
-  assert doc["errors"] == []
+  # Fresh hosts need the DB and this environment has no INI, so the
+  # sentinel section reports its setup failure.
+  assert [e["section"] for e in doc["errors"]] == ["sentinel_summary"]
+  assert doc["sentinel_summary"]["skipped"].startswith("django setup failed")
   assert doc["config"] == {"source": "cli_or_env", "valkey_scheme": "unix"}
   assert {c[0] for c in server.commands} <= cf.READ_ONLY_COMMANDS
   assert ["SELECT", "1"] in server.commands
@@ -392,7 +397,7 @@ def test_conf_parser_paths_and_no_django(tmp_path, valkey):
   probe = (
     "import json, runpy, sys\n"
     f"ns = runpy.run_path({str(script)!r}, run_name='probe')\n"
-    f"doc = ns['collect'](['--now', '{NOW}'])\n"
+    f"doc = ns['collect'](['--now', '{STALE_NOW}'])\n"
     "mods = sorted(m for m in sys.modules\n"
     "  if m.split('.')[0] in ('django', 'hpcperfstats', 'pandas'))\n"
     "print(json.dumps({'mods': mods, 'doc': doc}))\n"
@@ -418,6 +423,7 @@ def test_conf_parser_paths_and_no_django(tmp_path, valkey):
   assert doc["config"]["source"] == "conf_parser"
   assert doc["valkey"]["db"] == 3
   assert ["SELECT", "3"] in server.commands
+  assert doc["sentinel_summary"] == {"skipped": "no archive host to sample"}
 
 
 def test_password_is_sent_but_never_emitted(tmp_path, valkey):
@@ -793,3 +799,134 @@ def test_live_complete_parse_never_persists_side_table_marks(
   assert keys
   assert persisted == []
   assert side.persist_monitor_marks is record
+
+
+FP = "fp_arith_inst_retired_256b_packed_double"
+
+
+def _ts(sec: float):
+  from datetime import UTC, datetime
+
+  return datetime.fromtimestamp(sec, tz=UTC)
+
+
+class FakeSentinelDb:
+  """``run(label, sql, params)`` over canned per-host rows and runs."""
+
+  def __init__(self, rows=None, runs=None, fail=()):
+    self.rows = rows or {}
+    self.runs = runs or {}
+    self.fail = set(fail)
+    self.calls: list[tuple[str, dict]] = []
+
+  def __call__(self, label, sql, params):
+    self.calls.append((label, params))
+    if params["host"] in self.fail:
+      raise cf.QueryError(label, "canceled", timeout=True)
+    table = self.rows if label == "SENTINEL_ROWS" else self.runs
+    return table.get(params["host"], [])
+
+
+def _row(event=FP, code=-14, n=40, typ="host_cpu_hw", dev=""):
+  hi = NOW - cf.SENTINEL_LAG_S
+  return {
+    "type": typ,
+    "event": event,
+    "dev": dev,
+    "code": code,
+    "n": n,
+    "first": _ts(hi - 1800),
+    "last": _ts(hi - 60),
+  }
+
+
+def _run(event=FP, code=-14, typ="host_cpu_hw", dev=""):
+  return {"type": typ, "event": event, "dev": dev, "code": code}
+
+
+def test_sentinel_summary_reports_rows_without_an_overlapping_run():
+  """A failed host_sentinel_summary merge logs ERROR and keeps the
+  host_data rows, so Job Detail has codes it cannot explain; the section
+  lists the series the summary lost."""
+  db = FakeSentinelDb(
+    rows={
+      "c1.x": [_row(), _row("fp_ops_retired", -13, 4)],
+      "c2.x": [_row()],
+    },
+    runs={"c1.x": [_run()], "c2.x": []},
+  )
+  sec = cf.collect_sentinel_summary(["c1.x", "c2.x"], NOW, db)
+  assert (sec["series_n"], sec["covered_n"], sec["missing_n"]) == (3, 1, 2)
+  assert {(m["host"], m["event"], m["code"]) for m in sec["missing"]} == {
+    ("c1.x", "fp_ops_retired", -13),
+    ("c2.x", FP, -14),
+  }
+  miss = next(m for m in sec["missing"] if m["host"] == "c2.x")
+  assert miss["rows"] == 40
+  assert miss["last"] == NOW - cf.SENTINEL_LAG_S - 60
+
+
+def test_sentinel_summary_covered_series_report_nothing_missing():
+  db = FakeSentinelDb(rows={"c1.x": [_row()]}, runs={"c1.x": [_run()]})
+  sec = cf.collect_sentinel_summary(["c1.x"], NOW, db)
+  assert (sec["series_n"], sec["covered_n"], sec["missing"]) == (1, 1, [])
+  assert sec["hosts"] == [
+    {"host": "c1.x", "series_n": 1, "missing_n": 0, "db_error": None}
+  ]
+
+
+def test_sentinel_summary_queries_one_host_per_statement_in_literal_bounds():
+  db = FakeSentinelDb()
+  sec = cf.collect_sentinel_summary(["c1.x", "c2.x"], NOW, db)
+  hi = NOW - cf.SENTINEL_LAG_S
+  lo = hi - cf.SENTINEL_WINDOW_S
+  assert sec["window"] == {"lo": lo, "hi": hi}
+  assert [(label, p["host"]) for label, p in db.calls] == [
+    ("SENTINEL_ROWS", "c1.x"),
+    ("SENTINEL_RUNS", "c1.x"),
+    ("SENTINEL_ROWS", "c2.x"),
+    ("SENTINEL_RUNS", "c2.x"),
+  ]
+  assert all((p["lo"], p["hi"]) == (_ts(lo), _ts(hi)) for _label, p in db.calls)
+  assert "value IN (-13, -14)" in cf.SENTINEL_ROWS_SQL
+  assert "host = %(host)s" in cf.SENTINEL_RUNS_SQL
+
+
+def test_sentinel_summary_records_a_db_error_and_keeps_other_hosts():
+  db = FakeSentinelDb(
+    rows={"c2.x": [_row()]}, runs={"c2.x": [_run()]}, fail={"c1.x"}
+  )
+  sec = cf.collect_sentinel_summary(["c1.x", "c2.x"], NOW, db)
+  assert [h["db_error"] for h in sec["hosts"]] == ["timeout", None]
+  assert (sec["series_n"], sec["missing_n"]) == (1, 0)
+
+
+def test_sentinel_summary_without_hosts_is_skipped():
+  with pytest.raises(cf.SectionSkipped, match="no archive host"):
+    cf.collect_sentinel_summary([], NOW, FakeSentinelDb())
+
+
+def test_sentinel_hosts_picks_the_freshest_hosts_of_the_site():
+  ages = {"c3.x": 30.0, "c1.x": 5.0, "login.y": 1.0, "c2.x": 10.0}
+  ages.update({f"n{i}.x": 100.0 + i for i in range(cf.SENTINEL_HOSTS)})
+  picked = cf.sentinel_hosts(ages, ".x")
+  assert picked[:3] == ["c1.x", "c2.x", "c3.x"]
+  assert len(picked) == cf.SENTINEL_HOSTS
+  assert "login.y" not in picked
+
+
+def test_sentinel_summary_section_matches_schema():
+  db = FakeSentinelDb(
+    rows={"c1.x": [_row(), _row("fp_ops_retired", -13, 4)]},
+    runs={"c1.x": [_run()]},
+    fail={"c2.x"},
+  )
+  sec = cf.collect_sentinel_summary(["c1.x", "c2.x"], NOW, db)
+  doc_schema = SCHEMA["properties"]["sentinel_summary"]
+  jsonschema.validate(sec, {"$defs": SCHEMA["$defs"], **doc_schema})
+
+
+def test_sentinel_hosts_skips_hosts_silent_since_before_the_window():
+  oldest = cf.SENTINEL_LAG_S + cf.SENTINEL_WINDOW_S
+  picked = cf.sentinel_hosts({"c1.x": oldest, "c2.x": oldest + 1.0}, ".x")
+  assert picked == ["c1.x"]

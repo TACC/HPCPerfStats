@@ -86,6 +86,8 @@ Attributes:
   PAUSE_SHARE_FAIL (float): Share of the window spent paused that fails.
   LIVE_COMPLETE_SHOWN (int): Incomplete sample seconds named in the
     ``LISTEND-LIVE-DB-COMPLETE`` message.
+  SENTINEL_SUMMARY_SHOWN (int): Unsummarized -13 / -14 series named in
+    the ``LISTEND-SENTINEL-SUMMARY`` message.
   FRAME_MAX (int): Mirror of ``LISTEND_AMQP_FRAME_MAX`` (RabbitMQ default).
   RESTART_START_SLACK_S (float): Main process start drift between tiers
     that still counts as the same process.
@@ -158,6 +160,7 @@ DB_RESPAWN_FAIL_N = 2
 FLUSH_ELAPSED_FAIL_S = 60.0
 PAUSE_SHARE_FAIL = 0.5
 LIVE_COMPLETE_SHOWN = 3
+SENTINEL_SUMMARY_SHOWN = 3
 FRAME_MAX = 131072
 RESTART_START_SLACK_S = 2.0
 LOG_WINDOW_SLACK_S = CENSUS_GAP_FAIL_S
@@ -362,6 +365,7 @@ REGISTRY: tuple[Component, ...] = (
       "LISTEND-LIVE-DB-WRITE",
       "LISTEND-LIVE-DB-COMPLETE",
       "LISTEND-LIVE-DB-CODON",
+      "LISTEND-SENTINEL-SUMMARY",
     ),
   ),
   _sub(

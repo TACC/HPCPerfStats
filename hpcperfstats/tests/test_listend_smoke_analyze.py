@@ -50,6 +50,16 @@ FACTS = {
     ],
   },
   "last_exit": {"present": True, "record": {"state": "running", "pid": 7}},
+  "sentinel_summary": {
+    "window": {"lo": BASE, "hi": BASE + 3600.0},
+    "hosts": [
+      {"host": "c1.example", "series_n": 1, "missing_n": 0, "db_error": None}
+    ],
+    "series_n": 1,
+    "covered_n": 1,
+    "missing_n": 0,
+    "missing": [],
+  },
   "errors": [],
 }
 WATCHER = "[rabbitmq-watcher] mem_used_gib=1.0 mem_used_bytes=1 connections=9"

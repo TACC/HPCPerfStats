@@ -239,9 +239,10 @@ class ListendContext(core.TierContext):
       rows = self.with_sig("AMQP-CONSUMERS")
       value = num(group(rows[-1], "AMQP-CONSUMERS", "n")) if rows else None
     if value is None and self.census:
-      value = num(
-        (self.census[-1].tokens.get("consuming") or "").split("/")[-1]
-      ) or None
+      value = (
+        num((self.census[-1].tokens.get("consuming") or "").split("/")[-1])
+        or None
+      )
     return int(value) if value is not None else None
 
   @cached_property
@@ -2381,6 +2382,84 @@ def check_live_db_complete(ctx: ListendContext) -> list[Finding]:
   ]
 
 
+def check_sentinel_summary(ctx: ListendContext) -> list[Finding]:
+  """``LISTEND-SENTINEL-SUMMARY``: every -13 / -14 series has a summary run.
+
+  Ingest stores the monitor 3.1-5 codes -13 (``PMU_CONTENDED``) and -14
+  (``ROTATED_OUT``) in ``host_data`` and merges their run-length intervals
+  into ``host_sentinel_summary``, the only source Job Detail explains them
+  from. A failed merge only logs ERROR and keeps the rows, so the codes
+  would stay unexplained. The collector's ``sentinel_summary`` section
+  compares both on the freshest hosts over a recent window.
+
+  Args:
+    ctx (ListendContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when a sampled -13 / -14 series has no overlapping
+    run; skipped when the section is missing or skipped or every host read
+    failed; n/a when no sampled host sent -13 / -14 (monitors before 3.1-5
+    or no reduced-mode node); info when every series has a run.
+
+  Examples:
+    >>> check_sentinel_summary(ListendContext("t1", [], None, 0.0, 1.0))[
+    ...   0
+    ... ].severity
+    'skipped'
+  """
+  cid = "LISTEND-SENTINEL-SUMMARY"
+  sec = section(ctx.facts, "sentinel_summary")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "sentinel_summary"))]
+  read = [h for h in sec["hosts"] if h["db_error"] is None]
+  actual = {
+    "hosts": len(sec["hosts"]),
+    "read": len(read),
+    "series": sec["series_n"],
+    "missing": sec["missing_n"],
+  }
+  if sec["missing_n"]:
+    shown = "; ".join(
+      f"{m['host']} {m['type']}/{m['event']}/{m['dev']} code {m['code']}"
+      f" ({m['rows']} rows)"
+      for m in sec["missing"][: C.SENTINEL_SUMMARY_SHOWN]
+    )
+    return [
+      finding(
+        cid,
+        "fail",
+        f"{sec['missing_n']} of {sec['series_n']} sentinel series (-13 /"
+        " -14) in host_data have no host_sentinel_summary run (Job Detail"
+        f" cannot explain them): {shown}",
+        expected="every -13 / -14 series has an overlapping summary run",
+        actual=actual,
+      )
+    ]
+  if not read:
+    return [
+      finding(cid, "skipped", "every sampled host read failed", actual=actual)
+    ]
+  if not sec["series_n"]:
+    return [
+      finding(
+        cid,
+        "n/a",
+        f"no sampled host sent -13 / -14 ({len(read)} hosts read)",
+        actual=actual,
+      )
+    ]
+  hosts_with = sum(1 for h in read if h["series_n"])
+  return [
+    finding(
+      cid,
+      "info",
+      f"{sec['series_n']} sentinel series (-13 / -14) on {hosts_with} hosts"
+      " all summarized",
+      actual=actual,
+    )
+  ]
+
+
 def check_census_alive(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-CENSUS-ALIVE``: the census and the 600 s line keep printing.
 
@@ -2900,6 +2979,7 @@ CHECKS: tuple[CheckSpec, ...] = tuple(
     CheckSpec("LISTEND-LIVE-DB-BACKPRESSURE", T12, check_live_db_backpressure),
     CheckSpec("LISTEND-LIVE-DB-COMPLETE", T12, check_live_db_complete),
     CheckSpec("LISTEND-LIVE-DB-CODON", TIERS, check_live_db_codon),
+    CheckSpec("LISTEND-SENTINEL-SUMMARY", TIERS, check_sentinel_summary),
     CheckSpec("LISTEND-CENSUS-ALIVE", TIERS, check_census_alive),
     CheckSpec("LISTEND-CENSUS-TOTALS", TIERS, check_census_totals),
     CheckSpec("LISTEND-QUEUE-PROBE", TIERS, check_queue_probe),
