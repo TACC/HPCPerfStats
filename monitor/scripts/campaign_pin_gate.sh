@@ -11,8 +11,10 @@
 # its scripts/fleet/*.force markers stay untouched; the tree is removed on every exit and the
 # step logs stay next to it. Steps:
 #   1. no committed scripts/fleet/*.force marker (a marker changes every fleet's dist);
-#   2. bash -n and shellcheck of the campaign scripts, and the usage smoke of
-#      campaign_joint_node.sh and campaign_verify_node.sh (no argument: usage, exit 2);
+#   2. bash -n and shellcheck of the campaign scripts and contention_sentinel_job.sh (a commit
+#      without one fails), and the usage smoke of campaign_joint_node.sh and
+#      campaign_verify_node.sh (no argument: usage, exit 2) and contention_sentinel_job.sh
+#      (--help: Usage:, exit 0);
 #   3. the cluster's prepare (the verify's: prepare_rpmbuild_<fleet>.sh --debug-build, vista
 #      prepare_rpmbuild_dirs.sh) with a site conf whose server is pin-gate.invalid: autoreconf,
 #      configure, make dist with the embedded static prefix, built from the pinned tarballs in
@@ -43,7 +45,8 @@ fail() {
 }
 
 readonly SITE_SERVER=pin-gate.invalid
-# The scripts a visit runs or sources (paths in monitor/).
+# The scripts a visit runs or sources, and the sentinel job an operator submits (paths in
+# monitor/).
 readonly CAMPAIGN_SCRIPTS=(
   measurement/bin/campaign_joint_node.sh
   measurement/bin/campaign_node_run.sh
@@ -55,6 +58,7 @@ readonly CAMPAIGN_SCRIPTS=(
   scripts/prepare_rpmbuild_stampede3.sh
   scripts/prepare_rpmbuild_ls6.sh
   scripts/prepare_rpmbuild_horizon.sh
+  measurement/bin/contention_sentinel_job.sh
 )
 
 # check_rpm debug|release: the content checks the visits rely on, for the RPM just built.
@@ -172,6 +176,10 @@ main() {
       fail "usage smoke ${s##*/}"
     fi
   done
+  if ! out="$(timeout 60 bash measurement/bin/contention_sentinel_job.sh --help </dev/null 2>&1)" \
+    || ! grep -q '^Usage:' <<<"${out}"; then
+    fail "usage smoke contention_sentinel_job.sh"
+  fi
   echo "== scripts ok (bash -n, shellcheck, usage)"
 
   test -d "${cache}" || fail "source cache ${cache} missing (--src-cache)"

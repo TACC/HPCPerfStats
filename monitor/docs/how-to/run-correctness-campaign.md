@@ -62,7 +62,7 @@ To gate a pin:
    Never hand out a pin whose gate failed; every new pin needs its own PASS line.
 
 The gate exports the commit's `monitor/` tree with `git archive` into the log directory, so uncommitted edits and the checkout's fleet markers play no part, and removes the tree on every exit.
-On that tree it fails on a committed `scripts/fleet/*.force`, runs `bash -n`, `shellcheck` and the usage smoke of the campaign scripts, then the cluster's prepare with `--debug-build` (autoreconf, configure, `make dist` with the embedded static prefix) and a site conf whose server is `pin-gate.invalid`.
+On that tree it fails on a committed `scripts/fleet/*.force`, runs `bash -n`, `shellcheck` and the usage smoke of the campaign scripts and of the sentinel job `measurement/bin/contention_sentinel_job.sh` (`--help`), then the cluster's prepare with `--debug-build` (autoreconf, configure, `make dist` with the embedded static prefix) and a site conf whose server is `pin-gate.invalid`.
 It builds the debug RPM (`hpc_debug_build 1`) and the release RPM with `--define "hpc_release <REL>"`, `<REL>` being the default `HPCS_RELEASE` of `campaign_joint_node.sh` at that commit (`--release <REL>` overrides it, `--release ""` builds the spec Release).
 Each RPM must list the daemon, the conf, `/etc/sysconfig/hpcperfstatsd` and the unit, carry that Release, and give `./etc/hpcperfstats/hpcperfstats.conf` to `rpm2cpio | cpio` (what `PACKAGED_CONF=1` reads) with the site server in it.
 The debug conf must have the debug cadence and the `debug-verify` capabilities stash must say `debug`; the release `build-info` capabilities must say not debug and name the host's CPU backend.

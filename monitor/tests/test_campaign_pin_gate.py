@@ -38,6 +38,15 @@ JOINT = (
 )
 VERIFY = '#!/usr/bin/env bash\necho "usage: $0 ls6|stampede3" >&2\nexit 2\n'
 PLAIN = '#!/usr/bin/env bash\ntrue\n'
+SENTINEL = (
+    '#!/usr/bin/env bash\n'
+    'echo "sentinel $*" >>"$CALLS"\n'
+    'case "${1:-}" in -h | --help) echo "Usage:"; echo "  contention_sentinel_job.sh"; exit 0 ;; '
+    'esac\n'
+    'echo "contention_sentinel_job: not inside a Slurm job" >&2\n'
+    'exit 2\n'
+)
+SENTINEL_REL = "measurement/bin/contention_sentinel_job.sh"
 
 STUBS = {
     "shellcheck": 'echo "shellcheck $*" >>"$CALLS"; exit "${SHELLCHECK_RC:-0}"',
@@ -97,6 +106,7 @@ class PinGateTest(unittest.TestCase):
         write(mon / "scripts" / "build_static_bundle.sh", "# HPC_BUNDLE_SRC_CACHE\n")
         write(mon / "measurement" / "bin" / "campaign_joint_node.sh", JOINT)
         write(mon / "scripts" / "campaign_verify_node.sh", VERIFY)
+        write(mon / SENTINEL_REL, SENTINEL)
         for rel in ("measurement/bin/campaign_node_run.sh", "measurement/bin/campaign_post_node.sh",
                     "measurement/lib/visit_end.sh", "scripts/rpm_debug_shm_verify.sh"):
             write(mon / rel, PLAIN)
@@ -156,8 +166,10 @@ class PinGateTest(unittest.TestCase):
             self.assertIn("hpc_release 5.v315", b)
         checked = " ".join(c for c in calls if c.startswith("shellcheck "))
         for script in ("campaign_joint_node.sh", "campaign_verify_node.sh",
-                       "visit_end.sh", "prepare_rpmbuild_stampede3.sh"):
+                       "visit_end.sh", "prepare_rpmbuild_stampede3.sh",
+                       "contention_sentinel_job.sh"):
             self.assertIn(script, checked)
+        self.assertIn("sentinel --help", calls)
         self.assertIn("== debug RPM ok", out)
         self.assertIn("== release RPM ok", out)
         logs = list((self.repo / "test_runs" / "pin_gate").glob("*/prepare.log"))
@@ -248,6 +260,33 @@ class PinGateTest(unittest.TestCase):
         rc, out = self.gate("--commit", first[:8], "stampede3")
         self.assertEqual(rc, 0, out)
         self.assertEqual(out.splitlines()[-1], "PIN GATE PASS " + first)
+
+    def test_sentinel_job_without_help_usage_fails_the_usage_smoke(self):
+        write(self.repo / "monitor" / SENTINEL_REL,
+              '#!/usr/bin/env bash\necho "contention_sentinel_job: unknown $1" >&2\nexit 2\n')
+        self.git("commit", "-q", "-am", "sentinel without --help")
+        rc, out = self.gate("stampede3")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out.splitlines()[-1],
+                         "PIN GATE FAIL: usage smoke contention_sentinel_job.sh")
+        self.assertFalse(any(c.startswith("prep ") for c in self.lines()))
+        self.assert_clean()
+
+    def test_sentinel_job_syntax_error_fails(self):
+        write(self.repo / "monitor" / SENTINEL_REL, "#!/usr/bin/env bash\nif then (\n")
+        self.git("commit", "-q", "-am", "broken sentinel")
+        rc, out = self.gate("stampede3")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out.splitlines()[-1], "PIN GATE FAIL: bash -n " + SENTINEL_REL)
+        self.assert_clean()
+
+    def test_commit_without_the_sentinel_job_fails_like_any_listed_script(self):
+        self.git("rm", "-q", "monitor/" + SENTINEL_REL)
+        self.git("commit", "-q", "-m", "predates the sentinel job")
+        rc, out = self.gate("stampede3")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out.splitlines()[-1], "PIN GATE FAIL: missing " + SENTINEL_REL)
+        self.assert_clean()
 
     def test_commit_without_the_offline_cache_fails_before_prepare(self):
         write(self.repo / "monitor" / "scripts" / "build_static_bundle.sh", "# downloads\n")
