@@ -14,6 +14,7 @@
 
 #include "monitor_log.h"
 #include "monitor_release_log.h"
+#include "spool_headroom.h"
 #include "stats_sentinel_debug.h"
 
 #define SPOOL_NAME_MAX 32
@@ -38,8 +39,6 @@ enum spool_log {
   SPOOL_LOG_COUNT
 };
 
-enum spool_batch_state { SPOOL_BATCH_NONE, SPOOL_BATCH_RECORDS, SPOOL_BATCH_PENDING };
-
 #define SPOOL_LOG_ONCE(sp, id, ...)                                                                \
   do {                                                                                             \
     if (monitor_release_log_should_emit(&(sp)->logged[id], monitor_release_log_first_only()))      \
@@ -48,6 +47,7 @@ enum spool_batch_state { SPOOL_BATCH_NONE, SPOOL_BATCH_RECORDS, SPOOL_BATCH_PEND
 
 struct spool_seg {
   char name[SPOOL_NAME_MAX];
+  unsigned long long id; /* unique in the process, so a batch of a reopened spool never matches */
   int legacy;
   long records;      /* valid records */
   off_t bytes;       /* readable length */
@@ -76,19 +76,21 @@ struct stats_spool {
   struct spool_seg *segs; /* oldest first; the writer's segment is the last */
   size_t nsegs;
   size_t segs_cap;
-  off_t cur_off;       /* cursor offset in segs[0] */
-  long cur_sent;       /* records of segs[0] before cur_off */
-  struct spool_src rd; /* reader on segs[0] */
-  char *buf;           /* batch payloads */
+  off_t cur_off; /* cursor offset in segs[0] */
+  long cur_sent; /* records of segs[0] before cur_off */
+  size_t rd_idx; /* read position: segs[rd_idx] at rd_off, at or after the cursor */
+  off_t rd_off;
+  long rd_sent;         /* records of segs[rd_idx] before rd_off */
+  unsigned long rd_bad; /* malformed records the read position passed, not in a batch yet */
+  struct spool_src rd;  /* reader on segs[rd_idx] */
+  char *buf;            /* batch payloads */
   size_t buf_cap;
   char *line; /* legacy getline buffer */
   size_t line_cap;
-  enum spool_batch_state batch_state;
-  off_t batch_end;
-  long batch_count;
-  unsigned long batch_bad;
   char *pending; /* `$` of a dropped segment, sent before the next record */
   size_t pending_len;
+  unsigned long long pending_id;
+  int pending_sent; /* published, awaiting the ack */
   int cursor_dirty;
   int wfd;
   unsigned long long next_seq;
@@ -103,6 +105,8 @@ struct stats_spool {
   unsigned long bad;
   int logged[SPOOL_LOG_COUNT];
 };
+
+static unsigned long long spool_next_id;
 
 static int spool_err(void)
 {
@@ -164,11 +168,13 @@ static void spool_fadvise(struct stats_spool *sp, int fd, off_t off, off_t len)
     SPOOL_LOG_ONCE(sp, SPOOL_LOG_FADVISE, "spool: posix_fadvise failed: %s\n", strerror(rc));
 }
 
+/* Grow the batch buffer to need bytes plus room for the send-time `%spool` line. */
 static int spool_reserve(struct stats_spool *sp, size_t need)
 {
   size_t cap = sp->buf_cap != 0 ? sp->buf_cap : 4096;
   char *grown;
 
+  need += SPOOL_HEADROOM_MARK_MAX;
   if (need <= sp->buf_cap)
     return 0;
   while (cap < need)
@@ -367,6 +373,7 @@ static struct spool_seg *spool_push_seg(struct stats_spool *sp, const char *name
   }
   seg = &sp->segs[sp->nsegs++];
   snprintf(seg->name, sizeof(seg->name), "%s", name);
+  seg->id = ++spool_next_id;
   seg->legacy = legacy;
   seg->records = 0;
   seg->bytes = 0;
@@ -374,10 +381,33 @@ static struct spool_seg *spool_push_seg(struct stats_spool *sp, const char *name
   return seg;
 }
 
+/* Forget segs[i]. A read position on it moves to the end of the file before it (to the start of
+ * the next one when i is the head). */
 static void spool_remove_seg(struct stats_spool *sp, size_t i)
 {
+  if (i == sp->rd_idx)
+    spool_src_close(sp, &sp->rd);
   memmove(&sp->segs[i], &sp->segs[i + 1], (sp->nsegs - i - 1) * sizeof(*sp->segs));
   sp->nsegs--;
+  if (i < sp->rd_idx) {
+    sp->rd_idx--;
+  } else if (i == sp->rd_idx) {
+    sp->rd_idx = i > 0 ? i - 1 : 0;
+    sp->rd_off = i > 0 ? sp->segs[i - 1].bytes : 0;
+    sp->rd_sent = i > 0 ? sp->segs[i - 1].records : 0;
+    sp->rd_bad = i > 0 ? sp->rd_bad : 0;
+  }
+}
+
+/* Put the read position on the cursor. */
+static void spool_read_from_cursor(struct stats_spool *sp)
+{
+  if (sp->rd_idx != 0)
+    spool_src_close(sp, &sp->rd);
+  sp->rd_idx = 0;
+  sp->rd_off = sp->cur_off;
+  sp->rd_sent = sp->cur_sent;
+  sp->rd_bad = 0;
 }
 
 static unsigned long spool_unsent(const struct stats_spool *sp)
@@ -422,7 +452,7 @@ static void spool_load_pending(struct stats_spool *sp, const struct spool_seg *s
 
   if (spool_src_open(sp, seg, &src) == 0) {
     if (spool_read_record(sp, seg, &src, seg->last_schema, &r, &len) == 1 && !r.bad &&
-        r.is_schema && (copy = malloc(len + 1)) != NULL)
+        r.is_schema && (copy = malloc(len + 1 + SPOOL_HEADROOM_MARK_MAX)) != NULL)
       memcpy(copy, sp->buf, len + 1);
     spool_src_close(sp, &src);
   }
@@ -433,6 +463,8 @@ static void spool_load_pending(struct stats_spool *sp, const struct spool_seg *s
   free(sp->pending);
   sp->pending = copy;
   sp->pending_len = len;
+  sp->pending_id = ++spool_next_id;
+  sp->pending_sent = 0;
 }
 
 /* Unlink segs[0], fully sent or (dropped) given up; the writer closes when it was its file. */
@@ -447,14 +479,12 @@ static void spool_retire_head(struct stats_spool *sp, int dropped)
   }
   if (sp->nsegs == 1)
     spool_close_writer(sp);
-  spool_src_close(sp, &sp->rd);
   if (unlinkat(sp->dirfd, seg->name, 0) != 0 && errno != ENOENT)
     SPOOL_LOG_ONCE(sp, SPOOL_LOG_UNLINK, "spool: cannot unlink %s: %s\n", seg->name,
                    strerror(errno));
-  spool_remove_seg(sp, 0);
   sp->cur_off = 0;
   sp->cur_sent = 0;
-  sp->batch_state = SPOOL_BATCH_NONE;
+  spool_remove_seg(sp, 0);
   sp->cursor_dirty = 1;
 }
 
@@ -633,6 +663,7 @@ static void spool_load(struct stats_spool *sp)
   }
   spool_enforce_bounds(sp);
   spool_settle(sp);
+  spool_read_from_cursor(sp);
   /* A stale cursor must not survive into a reused segment name; save_cursor logs failures. */
   if (sp->cursor_dirty)
     (void)stats_spool_save_cursor(sp);
@@ -714,8 +745,6 @@ static void spool_abort_write(struct stats_spool *sp, off_t off)
   spool_close_writer(sp);
   if (seg->records > 0)
     return;
-  if (sp->nsegs == 1)
-    spool_src_close(sp, &sp->rd);
   if (unlinkat(sp->dirfd, seg->name, 0) != 0 && errno != ENOENT)
     SPOOL_LOG_ONCE(sp, SPOOL_LOG_UNLINK, "spool: cannot unlink %s: %s\n", seg->name,
                    strerror(errno));
@@ -730,6 +759,15 @@ static void spool_writeback(struct stats_spool *sp, off_t off, off_t len)
   if (sp->wb_cur_len == 0)
     sp->wb_cur_off = off;
   sp->wb_cur_len += len;
+}
+
+size_t stats_spool_record_bytes(size_t len)
+{
+  size_t digits = 1;
+
+  for (size_t v = len; v >= 10; v /= 10)
+    digits++;
+  return sizeof(SPOOL_FRAME_TAG) - 1 + digits + 1 + len;
 }
 
 static int spool_write_record(struct stats_spool *sp, const char *data, size_t len)
@@ -808,27 +846,46 @@ void stats_spool_tick(struct stats_spool *sp)
   sp->wb_cur_len = 0;
 }
 
-/* Advance the cursor past records (and bad ones) up to end, dropping the read range. */
-static void spool_consume(struct stats_spool *sp, off_t end, long records, unsigned long bad)
+/* Advance the cursor to end (sent: records of segs[0] before it), count the bad malformed records
+ * it passed and drop the range from the page cache; a read position behind it follows. */
+static void spool_consume(struct stats_spool *sp, off_t end, long sent, unsigned long bad)
 {
-  if (sp->rd.fd >= 0 && end > sp->cur_off)
+  if (sp->rd.fd >= 0 && sp->rd_idx == 0 && end > sp->cur_off)
     spool_fadvise(sp, sp->rd.fd, sp->cur_off, end - sp->cur_off);
   if (bad > 0)
     SPOOL_LOG_ONCE(sp, SPOOL_LOG_BAD, "spool: skipped %lu malformed record(s) in %s\n", bad,
                    sp->segs[0].name);
   sp->cur_off = end;
-  sp->cur_sent += records;
+  sp->cur_sent = sent;
   sp->bad += bad;
   sp->cursor_dirty = 1;
+  if (sp->rd_idx == 0 && sp->rd_off < end) {
+    sp->rd_off = end;
+    sp->rd_sent = sent;
+    sp->rd_bad = 0;
+  }
 }
 
-/* Fill b from segs[0]. Returns the record count, 0 after consuming only bad records or a
- * vanished file (the caller retries), or -errno. */
+/* A file vanished under the reader: its unread records are dropped. */
+static void spool_lose_read_file(struct stats_spool *sp)
+{
+  if (sp->rd_idx == 0) {
+    spool_retire_head(sp, 1);
+    return;
+  }
+  sp->dropped += (unsigned long)sp->segs[sp->rd_idx].records;
+  if (sp->rd_idx + 1 == sp->nsegs)
+    spool_close_writer(sp);
+  spool_remove_seg(sp, sp->rd_idx);
+}
+
+/* Fill b from the read position. Returns the record count, 0 after passing only bad records or
+ * a vanished file (the caller retries), or -errno. */
 static int spool_fill_batch(struct stats_spool *sp, int max_records, size_t max_bytes,
                             struct stats_spool_batch *b)
 {
-  const struct spool_seg *seg = &sp->segs[0];
-  off_t off = sp->cur_off;
+  const struct spool_seg *seg = &sp->segs[sp->rd_idx];
+  off_t off = sp->rd_off;
   unsigned long bad = 0;
   struct spool_rec r;
   size_t len = 0;
@@ -838,7 +895,7 @@ static int spool_fill_batch(struct stats_spool *sp, int max_records, size_t max_
     SPOOL_LOG_ONCE(sp, SPOOL_LOG_READ, "spool: cannot open %s: %s\n", seg->name, strerror(-rc));
     if (rc != -ENOENT)
       return rc;
-    spool_retire_head(sp, 1);
+    spool_lose_read_file(sp);
     return 0;
   }
   while (count < max_records && off < seg->bytes) {
@@ -866,15 +923,27 @@ static int spool_fill_batch(struct stats_spool *sp, int max_records, size_t max_
       break;
   }
   if (count == 0) {
-    spool_consume(sp, off, 0, bad);
+    /* With no batch awaiting an ack ahead of them they are consumed now, else the next batch
+     * carries them. */
+    if (sp->rd_idx == 0 && sp->rd_off == sp->cur_off) {
+      spool_consume(sp, off, sp->cur_sent, bad);
+    } else {
+      sp->rd_off = off;
+      sp->rd_bad += bad;
+    }
     return 0;
   }
   sp->buf[len] = '\0';
-  sp->batch_state = SPOOL_BATCH_RECORDS;
-  sp->batch_end = off;
-  sp->batch_count = count;
-  sp->batch_bad = bad;
-  *b = (struct stats_spool_batch){.data = sp->buf, .len = len, .count = count, .is_schema = schema};
+  *b = (struct stats_spool_batch){.data = sp->buf,
+                                  .len = len,
+                                  .cap = sp->buf_cap,
+                                  .count = count,
+                                  .is_schema = schema,
+                                  .id = seg->id,
+                                  .start = sp->rd_off,
+                                  .end = off,
+                                  .sent = sp->rd_sent + count,
+                                  .bad = sp->rd_bad + bad};
   return count;
 }
 
@@ -886,11 +955,14 @@ int stats_spool_next_batch(struct stats_spool *sp, int max_records, size_t max_b
   if (sp == NULL || b == NULL || max_records < 1)
     return -EINVAL;
   *b = (struct stats_spool_batch){0};
-  sp->batch_state = SPOOL_BATCH_NONE;
-  if (sp->pending != NULL) {
-    sp->batch_state = SPOOL_BATCH_PENDING;
-    *b = (struct stats_spool_batch){
-        .data = sp->pending, .len = sp->pending_len, .count = 1, .is_schema = 1};
+  if (sp->pending != NULL && !sp->pending_sent) {
+    *b = (struct stats_spool_batch){.data = sp->pending,
+                                    .len = sp->pending_len,
+                                    .cap = sp->pending_len + 1 + SPOOL_HEADROOM_MARK_MAX,
+                                    .count = 1,
+                                    .is_schema = 1,
+                                    .pending = 1,
+                                    .id = sp->pending_id};
     return 1;
   }
   do {
@@ -899,29 +971,67 @@ int stats_spool_next_batch(struct stats_spool *sp, int max_records, size_t max_b
       spool_release_buffers(sp);
       return 0;
     }
+    while (sp->rd_idx + 1 < sp->nsegs && sp->rd_off >= sp->segs[sp->rd_idx].bytes) {
+      spool_src_close(sp, &sp->rd);
+      sp->rd_idx++;
+      sp->rd_off = 0;
+      sp->rd_sent = 0;
+    }
+    if (sp->rd_off >= sp->segs[sp->rd_idx].bytes)
+      return 0;
     rc = spool_fill_batch(sp, max_records, max_bytes, b);
   } while (rc == 0);
   return rc;
 }
 
-int stats_spool_commit(struct stats_spool *sp)
+void stats_spool_mark_sent(struct stats_spool *sp, const struct stats_spool_batch *b)
 {
-  if (sp == NULL)
+  if (sp == NULL || b == NULL)
+    return;
+  if (b->pending) {
+    sp->pending_sent = b->id == sp->pending_id;
+  } else if (sp->nsegs > 0 && sp->segs[sp->rd_idx].id == b->id && sp->rd_off <= b->start) {
+    sp->rd_off = b->end;
+    sp->rd_sent = b->sent;
+    sp->rd_bad = 0;
+  }
+}
+
+int stats_spool_commit(struct stats_spool *sp, const struct stats_spool_batch *b)
+{
+  size_t i = 0;
+
+  if (sp == NULL || b == NULL)
     return -EINVAL;
-  if (sp->batch_state == SPOOL_BATCH_PENDING) {
+  if (b->pending) {
+    if (sp->pending == NULL || sp->pending_id != b->id)
+      return -ESTALE;
     free(sp->pending);
     sp->pending = NULL;
     sp->pending_len = 0;
-  } else if (sp->batch_state == SPOOL_BATCH_RECORDS) {
-    spool_consume(sp, sp->batch_end, sp->batch_count, sp->batch_bad);
-    spool_settle(sp);
-    if (sp->nsegs == 0)
-      spool_release_buffers(sp);
-  } else {
-    return -ESTALE;
+    sp->pending_sent = 0;
+    return 0;
   }
-  sp->batch_state = SPOOL_BATCH_NONE;
+  while (i < sp->nsegs && sp->segs[i].id != b->id)
+    i++;
+  if (i == sp->nsegs || (i == 0 && b->end <= sp->cur_off))
+    return -ESTALE;
+  /* Earlier files were read to their end and their batches committed first. */
+  while (i-- > 0)
+    spool_retire_head(sp, 0);
+  spool_consume(sp, b->end, b->sent, b->bad);
+  spool_settle(sp);
+  if (sp->nsegs == 0)
+    spool_release_buffers(sp);
   return 0;
+}
+
+void stats_spool_rewind(struct stats_spool *sp)
+{
+  if (sp == NULL)
+    return;
+  spool_read_from_cursor(sp);
+  sp->pending_sent = 0;
 }
 
 static int spool_write_cursor(struct stats_spool *sp)

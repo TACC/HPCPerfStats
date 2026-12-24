@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "spool_headroom.h"
 #include "stats_spool.h"
 #include "test_rm_tree.h"
 #include "test_stats_spool_stubs.h"
@@ -120,7 +121,7 @@ static int next_index(struct stats_spool *sp)
 
   assert(stats_spool_next_batch(sp, 1, 0, &b) == 1);
   idx = batch_index(&b);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   return idx;
 }
 
@@ -156,14 +157,18 @@ static void test_dollar_framing_round_trips_whole_record(void)
   snprintf(expect, sizeof(expect), "#spool %zu\n", strlen(SCHEMA_A));
   assert(strncmp(raw, expect, strlen(expect)) == 0);
   assert(memcmp(raw + strlen(expect), SCHEMA_A, strlen(SCHEMA_A)) == 0);
+  /* stats_spool_record_bytes is what the segment grows by per record. */
+  assert((size_t)n == stats_spool_record_bytes(strlen(SCHEMA_A)) + stats_spool_record_bytes(len));
 
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(b.is_schema == 1 && b.len == strlen(SCHEMA_A) && strcmp(b.data, SCHEMA_A) == 0);
-  assert(stats_spool_commit(sp) == 0);
+  /* Every batch leaves room for the send-time `%spool` line after its NUL. */
+  assert(b.cap >= b.len + 1 + SPOOL_HEADROOM_MARK_MAX);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(!b.is_schema && b.len == len && memcmp(b.data, buf, len) == 0);
-  assert(stats_spool_commit(sp) == 0);
-  assert(stats_spool_commit(sp) == -ESTALE);
+  assert(stats_spool_commit(sp, &b) == 0);
+  assert(stats_spool_commit(sp, &b) == -ESTALE);
   assert(stats_spool_empty(sp) && count_segments() == 0);
 
   /* A `$` behind samples ends their batch and is sent alone. */
@@ -172,12 +177,12 @@ static void test_dollar_framing_round_trips_whole_record(void)
   assert(stats_spool_append(sp, buf, len) == 0);
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(!b.is_schema && b.len == len);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(b.is_schema && strcmp(b.data, SCHEMA_A) == 0);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1 && !b.is_schema);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(stats_spool_close(sp) == 0);
   fixture_done();
 }
@@ -196,13 +201,13 @@ static void test_rotation_at_64_records_keeps_order(void)
   assert(spooled(sp) == 150);
   /* Batches never span segments: 64 = 6 x 10 + 4. */
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 10);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   total = 10;
   while (total < 64) {
     assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) > 0);
     total += b.count;
     batches++;
-    assert(stats_spool_commit(sp) == 0);
+    assert(stats_spool_commit(sp, &b) == 0);
   }
   assert(total == 64 && batches == 6 && count_segments() == 2);
   for (i = 64; i < 150; i++)
@@ -253,7 +258,7 @@ static void test_cursor_survives_reopen(void)
   for (i = 0; i < 10; i++)
     append_sample(sp, i);
   assert(stats_spool_next_batch(sp, 3, 1 << 20, &b) == 3);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(stats_spool_save_cursor(sp) == 0);
   assert(file_exists("spool.cursor"));
   assert(stats_spool_close(sp) == 0);
@@ -428,10 +433,12 @@ static void test_pending_schema_sent_before_next_record(void)
 
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(b.is_schema && strcmp(b.data, SCHEMA_B) == 0);
+  assert(b.cap == b.len + 1 + SPOOL_HEADROOM_MARK_MAX);
+  b.data[b.cap - 1] = '\0'; /* the room is the batch's own memory */
   /* Unsent, it comes back on the next call. */
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1);
   assert(b.is_schema && strcmp(b.data, SCHEMA_B) == 0);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(next_index(sp) == 62);
   assert(stats_spool_close(sp) == 0);
   fixture_done();
@@ -448,7 +455,7 @@ static void expect_batch(struct stats_spool *sp, const char *payload, int is_sch
   assert(stats_spool_next_batch(sp, 1, 0, &b) == 1);
   assert(b.is_schema == is_schema && b.len == strlen(payload));
   assert(strcmp(b.data, payload) == 0);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
 }
 
 static void test_legacy_adoption_keeps_dollar_whole_and_readds_newline(void)
@@ -587,13 +594,13 @@ static void test_sync_file_range_and_fadvise_go_through_stubs(void)
 
   /* Reads drop each consumed range; a drained file is dropped whole before its unlink. */
   assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 10);
-  assert(stats_spool_commit(sp) == 0);
+  assert(stats_spool_commit(sp, &b) == 0);
   assert(g_spool_stub.fadvise[g_spool_stub.n_fadvise - 1].off == 0);
   assert(g_spool_stub.fadvise[g_spool_stub.n_fadvise - 1].len == 10 * frame);
   while (count_segments() == 2) {
     assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) > 0);
     before = g_spool_stub.n_fadvise;
-    assert(stats_spool_commit(sp) == 0);
+    assert(stats_spool_commit(sp, &b) == 0);
   }
   assert(g_spool_stub.n_fadvise == before + 2);
   assert(g_spool_stub.fadvise[before + 1].off == 0 && g_spool_stub.fadvise[before + 1].len == 0);
@@ -601,6 +608,69 @@ static void test_sync_file_range_and_fadvise_go_through_stubs(void)
   assert(g_spool_stub.n_fdatasync == 0);
   assert(stats_spool_close(sp) == 0);
   assert(g_spool_stub.n_fdatasync == 1);
+  fixture_done();
+}
+
+/* The read position runs ahead of the cursor by the published batches: they are not read again,
+ * stay unsent until committed in order (across files too), and come back after a rewind. */
+static void test_read_position_ahead_of_cursor(void)
+{
+  struct stats_spool_batch a, b, c;
+  struct stats_spool *sp;
+  int i;
+
+  fixture_dir();
+  sp = open_spool(1000, 0);
+  for (i = 0; i < 70; i++)
+    append_sample(sp, i);
+  assert(count_segments() == 2);
+  assert(stats_spool_next_batch(sp, 1, 0, &a) == 1 && batch_index(&a) == 0);
+  assert(stats_spool_next_batch(sp, 1, 0, &a) == 1 && batch_index(&a) == 0);
+  stats_spool_mark_sent(sp, &a);
+  assert(stats_spool_next_batch(sp, 1, 0, &b) == 1 && batch_index(&b) == 1);
+  stats_spool_mark_sent(sp, &b);
+  assert(spooled(sp) == 70);
+
+  stats_spool_rewind(sp);
+  assert(stats_spool_next_batch(sp, 1, 0, &a) == 1 && batch_index(&a) == 0);
+  stats_spool_mark_sent(sp, &a);
+  /* Read the rest of the first file and the head of the second; commit oldest first. */
+  assert(stats_spool_next_batch(sp, 63, 1 << 20, &b) == 63);
+  stats_spool_mark_sent(sp, &b);
+  assert(stats_spool_next_batch(sp, 1, 0, &c) == 1 && batch_index(&c) == 64);
+  stats_spool_mark_sent(sp, &c);
+  assert(stats_spool_commit(sp, &a) == 0 && spooled(sp) == 69);
+  assert(stats_spool_commit(sp, &a) == -ESTALE);
+  assert(stats_spool_commit(sp, &b) == 0 && spooled(sp) == 6);
+  assert(stats_spool_commit(sp, &c) == 0 && spooled(sp) == 5);
+  assert(count_segments() == 1);
+  assert(next_index(sp) == 65);
+  assert(stats_spool_close(sp) == 0);
+  fixture_done();
+}
+
+/* A published pending `$` is not read again; a rewind or a commit decides its fate. */
+static void test_pending_schema_read_once_until_rewind(void)
+{
+  struct stats_spool_batch b, p;
+  struct stats_spool *sp;
+  int i;
+
+  fixture_dir();
+  sp = open_spool(64, 0);
+  assert(stats_spool_append(sp, SCHEMA_A, strlen(SCHEMA_A)) == 0);
+  for (i = 0; i < 130; i++)
+    append_sample(sp, i);
+  assert(stats_spool_next_batch(sp, 10, 1 << 20, &p) == 1 && p.pending && p.is_schema);
+  stats_spool_mark_sent(sp, &p);
+  assert(stats_spool_next_batch(sp, 1, 0, &b) == 1 && !b.pending && !b.is_schema);
+  stats_spool_rewind(sp);
+  assert(stats_spool_next_batch(sp, 10, 1 << 20, &b) == 1 && b.pending);
+  stats_spool_mark_sent(sp, &b);
+  assert(stats_spool_commit(sp, &p) == 0);
+  assert(stats_spool_commit(sp, &p) == -ESTALE);
+  assert(stats_spool_next_batch(sp, 1, 0, &b) == 1 && !b.pending);
+  assert(stats_spool_close(sp) == 0);
   fixture_done();
 }
 
@@ -615,7 +685,7 @@ static void test_null_and_invalid_arguments(void)
   assert(stats_spool_open(&cfg) == NULL);
   assert(stats_spool_append(NULL, "x", 1) == -EINVAL);
   assert(stats_spool_next_batch(NULL, 1, 0, &b) == -EINVAL);
-  assert(stats_spool_commit(NULL) == -EINVAL);
+  assert(stats_spool_commit(NULL, &b) == -EINVAL);
   assert(stats_spool_close(NULL) == 0);
   stats_spool_get_counters(NULL, &c);
   assert(c.spooled == 0 && c.fallback == 0);
@@ -649,6 +719,8 @@ int main(void)
   test_malformed_frame_counted();
   test_enospc_fallback_and_retry_after_600s();
   test_sync_file_range_and_fadvise_go_through_stubs();
+  test_read_position_ahead_of_cursor();
+  test_pending_schema_read_once_until_rewind();
   test_null_and_invalid_arguments();
   puts("test_stats_spool: ok");
   return 0;

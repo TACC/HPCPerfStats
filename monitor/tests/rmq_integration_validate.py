@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+"""Validate monitor payloads read from RabbitMQ (needs pika), or, with `exactly-once BODIES_JSON
+MAX_GAP_S MIN_MERGED`, judge a list of delivered bodies: every sample header once, no sample
+interval missing, and some body holding at least MIN_MERGED samples (stdlib only, Python 3.6+)."""
 import argparse
+import collections
 import json
 import sys
 import time
-
-import pika
 
 
 def parse_args():
@@ -117,7 +119,54 @@ def validate_sample_rows_against_schema(message, schema_counts):
     return validated_rows
 
 
+def sample_headers(bodies):
+    """(timestamp, host) of every sample block header ("<timestamp> <jobid> <host>")."""
+    heads = []
+    for body in bodies:
+        for line in body.splitlines():
+            fields = line.split()
+            if len(fields) != 3:
+                continue
+            try:
+                heads.append((float(fields[0]), fields[2]))
+            except ValueError:
+                continue
+    return heads
+
+
+def exactly_once_problems(bodies, max_gap, min_merged):
+    """Repeated sample headers, gaps over max_gap seconds between consecutive samples, and no
+    body with min_merged samples."""
+    heads = sample_headers(bodies)
+    problems = []
+    merged = max([len(sample_headers([body])) for body in bodies] or [0])
+    if merged < min_merged:
+        problems.append("largest body holds %d sample(s), want >= %d" % (merged, min_merged))
+    for head, n in sorted(collections.Counter(heads).items()):
+        if n > 1:
+            problems.append("sample %.6f %s delivered %d times" % (head[0], head[1], n))
+    stamps = sorted(set(t for t, _ in heads))
+    for prev, cur in zip(stamps, stamps[1:]):
+        if cur - prev > max_gap:
+            problems.append("no sample between %.6f and %.6f (%.1f s)" % (prev, cur, cur - prev))
+    return len(heads), problems
+
+
+def exactly_once_main(argv):
+    bodies = json.load(open(argv[0], encoding="utf-8"))
+    count, problems = exactly_once_problems(bodies, float(argv[1]), int(argv[2]))
+    for problem in problems:
+        print("exactly-once: " + problem, file=sys.stderr)
+    if problems:
+        return 1
+    print("exactly-once ok: %d sample header(s), each once, no gap over %s s, a body of >= %s"
+          % (count, argv[1], argv[2]))
+    return 0
+
+
 def main():
+    import pika
+
     args = parse_args()
     creds = pika.PlainCredentials(args.user, args.password)
     params = pika.ConnectionParameters(
@@ -199,6 +248,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["exactly-once"]:
+        sys.exit(exactly_once_main(sys.argv[2:]))
     try:
         main()
     except Exception as exc:

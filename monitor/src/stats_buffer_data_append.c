@@ -120,15 +120,16 @@ int stats_buffer_data_append_vfmt(char **data, size_t *len, size_t *cap, const c
   return stats_buffer_data_append_vfmt_grow(data, len, cap, fmt, ap, add);
 }
 
-void stats_buffer_data_shrink(char **data, size_t len, size_t *cap)
+void stats_buffer_data_shrink(char **data, size_t len, size_t spare, size_t *cap)
 {
+  size_t want = len + 1 + spare;
   char *q;
 
-  if (data == NULL || *data == NULL || cap == NULL || *cap <= len + 1)
+  if (data == NULL || *data == NULL || cap == NULL || *cap == want)
     return;
-  q = realloc(*data, len + 1);
+  q = realloc(*data, want);
   if (q == NULL)
     return;
   *data = q;
-  *cap = len + 1;
+  *cap = want;
 }

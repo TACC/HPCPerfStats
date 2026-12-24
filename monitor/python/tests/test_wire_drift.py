@@ -31,6 +31,8 @@ MARK_SITES = {
   "monitor_daemon.c": {"begin", "end"},
   "job_shared_emit.c": {"jobs", "affinity"},
 }
+# Files that format a send-time mark (one line appended to every published body), and its kinds.
+SEND_MARK_SITES = {"spool_headroom.c": {"spool"}}
 # Banner properties the reader interprets (the first banner line is `$<program> <version>`).
 BANNER_PROPERTIES = {
   "hostname", "uname", "uptime", "build", "sentinels", "cpu_counter_mode",
@@ -192,6 +194,23 @@ class MarkDrift(unittest.TestCase):
       self.assertEqual(found, kinds, "%s mark kinds changed" % name)
       for k in kinds:
         self.assertIn("`%%%s" % k, doc)
+
+  def test_send_mark_sites(self):
+    pattern = re.compile(r'"%%(\w+) v=')
+    found = {}
+    for p in SRC.glob("*.c"):
+      kinds = set(pattern.findall(p.read_text(encoding="utf-8")))
+      if kinds:
+        found[p.name] = kinds
+    self.assertEqual(
+      found,
+      SEND_MARK_SITES,
+      "new send-time %-mark: document it and update SEND_MARK_SITES",
+    )
+    doc = _doc()
+    for kinds in SEND_MARK_SITES.values():
+      for k in kinds:
+        self.assertIn("`%%%s v=" % k, doc)
 
 
 class SentinelDrift(unittest.TestCase):

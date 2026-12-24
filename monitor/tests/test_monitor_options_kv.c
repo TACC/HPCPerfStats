@@ -16,6 +16,7 @@
 #include "monitor_daemon.h"
 #include "monitor_log.h"
 #include "monitor_options.h"
+#include "stats_buffer_rmq_policy.h"
 
 int pid_fd;
 char *pid_file_name = NULL;
@@ -31,6 +32,7 @@ char *jobid_file_path = (char *)monitor_cli_lit_jobid_file_path;
 double sample_freq = 30;
 double sample_freq_slow = 600;
 double send_freq = 300;
+double rmq_confirm_timeout = STATS_BUFFER_RMQ_CONFIRM_TIMEOUT_DEFAULT_SEC;
 double buffer_hours = 6.0;
 int enable_slow_tier = 1;
 enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;

@@ -15,7 +15,12 @@
 /* Jitter adds 0..this percent of the base delay (hostname hash). */
 #define STATS_BUFFER_RMQ_JITTER_PCT 25
 
-/* Normal drain budgets (match historical monitor_daemon.c). */
+/* Default of the rmq_confirm_timeout conf key: seconds a published message may wait for the
+ * broker's ack (not counting time the broker blocks publishers) before it is resent. */
+#define STATS_BUFFER_RMQ_CONFIRM_TIMEOUT_DEFAULT_SEC 60
+
+/* Normal drain budgets (match historical monitor_daemon.c). Also the most messages awaiting the
+ * broker's ack at once. */
 #define STATS_BUFFER_RMQ_RESEND_MAX_BATCHES 64
 #define STATS_BUFFER_RMQ_RESEND_RUNTIME_US 12000L
 /* Recovery / post-outage: fewer batches per tick. */

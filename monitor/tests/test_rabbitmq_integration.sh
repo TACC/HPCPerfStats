@@ -54,9 +54,11 @@ print(f"send order ok: {len(backlog)} backlog sample(s), then $, then "
 PY
 }
 
-# --order-selftest: the outage verdict on synthetic deliveries (no broker, no daemon): in order
-# passes; a reversed backlog, or a startup $ ahead of the backlog, fails. make check runs it, on
-# cluster nodes too, so without the workspace venv it uses python3 (3.6+), and skips (77)
+# --order-selftest: the outage and memory-alarm verdicts on synthetic deliveries (no broker, no
+# daemon): in order passes; a reversed backlog, or a startup $ ahead of the backlog, fails; every
+# sample once with a merged body passes; a repeated sample header, a missing interval or no body
+# with enough samples fails. make check runs it,
+# on cluster nodes too, so without the workspace venv it uses python3 (3.6+), and skips (77)
 # without one.
 if [[ "${1:-}" == "--order-selftest" ]]; then
   if [[ ! -x "${VENV_PY}" ]]; then
@@ -78,6 +80,11 @@ new = ["200.0 - h\nhost_mem - 1\n"]
 cases = {"ok": [schema] + back + [schema] + new,
          "reversed": [schema] + back[::-1] + [schema] + new,
          "dollar_first": [schema, schema] + back + new}
+trail = "%spool v=1 t=105.0 left_s=60 bind=records\n"
+cases["once_ok"] = [schema + "\n" + back[0] + trail, back[1] + trail]
+cases["once_dup"] = cases["once_ok"] + [back[1] + trail]
+cases["once_gap"] = [schema + "\n" + back[0], new[0]]
+cases["once_unmerged"] = [schema + "\n" + back[0] + trail, back[0].replace("100.0", "101.0")]
 for name, bodies in cases.items():
     json.dump(bodies, open(f"{d}/{name}.json", "w", encoding="utf-8"))
 PY
@@ -85,6 +92,13 @@ PY
   for bad in reversed dollar_first; do
     if check_send_order "${st}/${bad}.json" 150 3 2>/dev/null; then
       echo "error: order self-test: ${bad} delivery passed" >&2
+      exit 1
+    fi
+  done
+  "${VENV_PY}" "${VALIDATOR}" exactly-once "${st}/once_ok.json" 5 2
+  for bad in once_dup once_gap once_unmerged; do
+    if "${VENV_PY}" "${VALIDATOR}" exactly-once "${st}/${bad}.json" 5 2 2>/dev/null; then
+      echo "error: exactly-once self-test: ${bad} delivery passed" >&2
       exit 1
     fi
   done
@@ -321,6 +335,15 @@ stop_monitor() {
   MON_PID=""
 }
 
+# rmq_ctl ARGS...: rabbitmqctl on the test broker.
+rmq_ctl() {
+  INSTALL_ROOT="${INSTALL_ROOT:-$HOME/.cache/hpcperfstats-rmq}" \
+    ERLANG_HOME="${ERLANG_HOME:-}" \
+    RABBITMQ_HOME="${RABBITMQ_HOME:-}" \
+    RMQ_NODE_NAME="${RMQ_NODE_NAME}" \
+    "${BOOTSTRAP}" ctl "$@"
+}
+
 # fetch_bodies QUEUE OUT_JSON: every message left on QUEUE, decoded, in delivery order.
 fetch_bodies() {
   "${VENV_PY}" - "$RMQ_PORT" "$1" "$RMQ_USER" "$RMQ_PASSWORD" "$RMQ_VHOST" "$2" <<'PY'
@@ -390,6 +413,43 @@ fetch_bodies "${OUT_QUEUE}" "${TMP_BASE}/outage.json"
 # The conf's 1 s sample and send intervals give a RAM window of 6 samples; 7 backlog samples
 # mean the outage daemon spilled past it.
 check_send_order "${TMP_BASE}/outage.json" "${DRAIN_START}" 7
+
+# Memory alarm case: a near-zero memory watermark makes the broker block publishers while the
+# daemon keeps sampling at 1 s. During the alarm the daemon's one connection is blocked (it asked
+# for connection.blocked); it stays the same connection throughout (a skipped send does not
+# reconnect). After the alarm clears every sample arrives once: no repeated sample header and no
+# interval over 5 s without a sample (none lost, no publish stalled the event loop), and the
+# samples held during the block go out merged, at least 5 in one body (they were not written to
+# the blocked socket one per send). The rmq_confirm_timeout clock stops while blocked, so no
+# timeout fires and nothing is resent.
+echo "Memory alarm case: broker blocks publishers, then unblocks"
+ALARM_QUEUE="${QUEUE_NAME}-alarm"
+ALARM_DUMP="${TMP_BASE}/dump-alarm"
+mkdir -p "${ALARM_DUMP}"
+sed -e "s/^queue .*/queue ${ALARM_QUEUE}/" "${CONF_FILE}" >"${TMP_BASE}/alarm.conf"
+"${DAEMON_BIN}" -c "${TMP_BASE}/alarm.conf" -t "${ALARM_DUMP}" >"${MONITOR_LOG}" 2>&1 &
+MON_PID="$!"
+sleep "${ALARM_LEAD_SECONDS:-4}"
+conn_before="$(rmq_ctl -q list_connections --no-table-headers name)"
+rmq_ctl set_vm_memory_high_watermark 0.0000001
+sleep "${ALARM_SECONDS:-15}"
+alarm_state="$(rmq_ctl -q list_connections --no-table-headers name state)"
+rmq_ctl set_vm_memory_high_watermark 0.4
+sleep "${ALARM_DRAIN_SECONDS:-10}"
+conn_after="$(rmq_ctl -q list_connections --no-table-headers name)"
+stop_monitor
+echo "connection during the alarm: ${alarm_state}"
+if ! grep -q 'blocked$' <<<"${alarm_state}"; then
+  echo "error: the daemon's connection was not blocked during the alarm" >&2
+  exit 1
+fi
+if [[ -z "${conn_before}" || "${conn_before}" != "${conn_after}" ]]; then
+  echo "error: connection changed across the alarm:" >&2
+  echo "before: ${conn_before}; after: ${conn_after}" >&2
+  exit 1
+fi
+fetch_bodies "${ALARM_QUEUE}" "${TMP_BASE}/alarm.json"
+"${VENV_PY}" "${VALIDATOR}" exactly-once "${TMP_BASE}/alarm.json" 5 5
 
 TEST_OK=1
 echo "RabbitMQ integration test passed"

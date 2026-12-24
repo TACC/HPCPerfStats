@@ -15,6 +15,7 @@
 
 #include "cpuid.h"
 #include "collect_tier.h"
+#include "spool_headroom.h"
 #include "stats.h"
 #include "stats_buffer.h"
 #include "stats_buffer_rows.h"
@@ -28,6 +29,7 @@ unsigned test_free_watched_count(void);
 
 char jobid[80] = "-";
 double send_freq = 1.0;
+double rmq_confirm_timeout = 60;
 int nr_cpus = 1;
 int n_pmcs = 0;
 processor_t processor = PROCESSOR_UNKNOWN;
@@ -91,7 +93,7 @@ static void free_payload_buf(struct stats_buffer *sf)
 static void drain_ring(struct sf_ring_buffer *w)
 {
   reset_hook();
-  ring_buffer_resend_limited(w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w->q_count == 0);
 }
 
@@ -198,7 +200,7 @@ static void test_insert_overwrite_schema_head_keeps_order(void)
   assert(strcmp(order, "$hdr\n|b\n|c\n|") == 0);
   assert(strcmp(w.q->sf->sf_data, "c\n") == 0);
   reset_hook();
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(strcmp(g_sent_log, "$hdr\n|b\nc\n|") == 0);
 }
 
@@ -266,7 +268,7 @@ static void test_resend_single_drains(void)
   memset(&w, 0, sizeof(w));
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -280,7 +282,7 @@ static void test_resend_batch_merge(void)
   assert(ring_buffer_insert(make_payload_buf("1.0 job host a\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host b\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host c\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 1u);
@@ -294,7 +296,7 @@ static void test_resend_schema_then_stats(void)
   reset_hook();
   assert(ring_buffer_insert(make_payload_buf(" $hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 2u);
 }
@@ -308,7 +310,7 @@ static void test_resend_stops_on_send_failure(void)
   g_fail_after_n = 1;
   assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf("1.0 j h x\n"), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.status != 0);
   assert(w.q_count == 1);
   drain_ring(&w);
@@ -325,12 +327,12 @@ static void test_resend_limited_batches(void)
   for (int i = 0; i < 5; i++)
     assert(ring_buffer_insert(make_payload_buf("1.0 job host x\n"), &w, -1, 1) == 0);
 
-  ring_buffer_resend_limited(&w, NULL, NULL, 1, -1, &processed);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, 1, -1, &processed);
   assert(processed > 0);
   assert(w.q_count > 0);
   assert(g_send_hook_calls == 1u);
 
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
 }
 
@@ -366,7 +368,7 @@ static void test_resend_soft_max_splits_multi_message(void)
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p3), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(w.status == 0);
   assert(g_send_hook_calls == 3u);
@@ -385,7 +387,7 @@ static void test_resend_soft_max_allows_merge_under_cap(void)
   stats_buffer_rmq_test_set_soft_max_bytes(50);
   assert(ring_buffer_insert(make_payload_buf(p1), &w, -1, 1) == 0);
   assert(ring_buffer_insert(make_payload_buf(p2), &w, -1, 1) == 0);
-  ring_buffer_resend_limited(&w, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, NULL, NULL, NULL, -1, -1, NULL);
   assert(w.q_count == 0);
   assert(g_send_hook_calls == 1u);
   assert(strcmp(g_last_payload, "aaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbb\n") == 0);
@@ -421,7 +423,7 @@ static void test_spill_keeps_ram_window(void)
 
   /* Drain oldest first: the spooled records, then the RAM window. */
   reset_hook();
-  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, -1, -1, NULL);
   assert(strcmp(g_sent_log, "s0\ns1\n|s2\ns3\ns4\n|") == 0);
   assert(w.q_count == 0 && stats_spool_empty(sp));
   free_payload_buf(conn);
@@ -446,13 +448,13 @@ static void test_resend_spool_before_ring(void)
   assert(ring_buffer_insert(make_payload_buf("$hdr\n"), &w, -1, 1) == 0);
 
   reset_hook();
-  ring_buffer_resend_limited(&w, sp, conn, 2, -1, &processed);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, 2, -1, &processed);
   assert(strcmp(g_sent_log, "old0\nold1\n|new0\n|") == 0);
   assert(processed == 3 && w.q_count == 1);
   assert(stats_spool_empty(sp));
 
   reset_hook();
-  ring_buffer_resend_limited(&w, sp, conn, -1, -1, &processed);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, -1, -1, &processed);
   assert(strcmp(g_sent_log, "$hdr\n|") == 0);
   assert(processed == 1 && w.r_count == 4 && w.q_count == 0);
   free_payload_buf(conn);
@@ -497,7 +499,7 @@ static void test_resend_unreadable_spool_sends_ring(void)
   assert(ring_buffer_insert(make_payload_buf("new1\n"), &w, -1, 1) == 0);
 
   reset_hook();
-  ring_buffer_resend_limited(&w, sp, conn, -1, -1, &processed);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, -1, -1, &processed);
   assert(strcmp(g_sent_log, "new0\nnew1\n|") == 0);
   assert(processed == 2 && w.status == 0 && w.q_count == 0);
   assert(spooled_count(sp) == 1);
@@ -520,12 +522,12 @@ static void test_resend_spool_failure_keeps_records(void)
   assert(ring_buffer_insert(make_payload_buf("new0\n"), &w, -1, 1) == 0);
   reset_hook();
   g_fail_after_n = 0;
-  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, -1, -1, NULL);
   assert(w.status != 0 && g_send_hook_calls == 1);
   assert(spooled_count(sp) == 1 && w.q_count == 1);
 
   reset_hook();
-  ring_buffer_resend_limited(&w, sp, conn, -1, -1, NULL);
+  ring_buffer_resend_limited(&w, sp, conn, NULL, -1, -1, NULL);
   assert(w.status == 0 && w.q_count == 0);
   assert(strcmp(g_sent_log, "old0\n|new0\n|") == 0);
   assert(stats_spool_empty(sp));
@@ -546,8 +548,8 @@ static void test_collect_assembles_tier_rows(void)
   reset_hook();
   sf = make_payload_buf("");
   assert(stats_buffer_collect(sf) == 0);
-  /* The payload keeps no spare capacity once collected. */
-  assert(sf->sf_data_cap == sf->sf_data_len + 1);
+  /* The payload keeps only the room for the send-time `%spool` line once collected. */
+  assert(sf->sf_data_cap == sf->sf_data_len + 1 + SPOOL_HEADROOM_MARK_MAX);
   assert(strstr(sf->sf_data, "host_tt dev0 @fast 5") != NULL);
   assert(strstr(sf->sf_data, " 6") == NULL);
   free_payload_buf(sf);

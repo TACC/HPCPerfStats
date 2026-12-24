@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <sys/fcntl.h>
+#include <sys/statvfs.h>
 #include <ev.h>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -33,6 +34,7 @@
 #include "monitor_log.h"
 #include "monitor_options.h"
 #include "monitor_release_log.h"
+#include "spool_headroom.h"
 #include "stats_sink.h"
 #include "stats_spool.h"
 #include "stats_runtime.h"
@@ -55,6 +57,7 @@ double sample_freq = 30;
 double sample_freq_slow = 600;
 double send_freq = 300;
 double buffer_hours = 48.0;
+double rmq_confirm_timeout = STATS_BUFFER_RMQ_CONFIRM_TIMEOUT_DEFAULT_SEC;
 int enable_slow_tier = 1;
 enum cpu_counter_mode cpu_counter_mode = CPU_COUNTER_MODE_AUTO;
 int pmu_contention_window = PMU_CONTENTION_WINDOW_DEFAULT;
@@ -81,6 +84,14 @@ static long g_spool_record_cap;
 /* Set while unsent samples sit in the spool or beyond the RAM window; cleared with one heap trim
  * when they have all been sent. */
 static int g_backlog;
+/* Ring inserts per send call (reset with the spool settings), the insert counters and monotonic
+ * time of the previous send call, and the headroom that call reported. */
+static struct spool_headroom_window g_headroom_window;
+static unsigned long long g_headroom_last_records;
+static unsigned long long g_headroom_last_bytes;
+static long g_headroom_last_us = -1;
+static struct spool_headroom g_headroom = {.bind = SPOOL_HEADROOM_BIND_WARMUP,
+                                           .disk_avail_bytes = -1};
 static long long monitor_daemon_last_slow_slot = -1;
 /* CLOCK_REALTIME start of the last sample-timer collect (NAN: none yet). */
 static double monitor_daemon_sample_served_at = NAN;
@@ -97,6 +108,14 @@ static long monitor_daemon_monotonic_us(void)
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
     return -1;
   return (long)ts.tv_sec * 1000000L + (long)ts.tv_nsec / 1000L;
+}
+
+static double monitor_daemon_get_realtime_now(void)
+{
+  struct timespec ts;
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+    return 0.0;
+  return (double)ts.tv_sec + ((double)ts.tv_nsec / 1000000000.0);
 }
 
 static void monitor_daemon_log_resend_stats(int q_before, int processed_entries, long elapsed_us,
@@ -213,6 +232,58 @@ static void monitor_daemon_spill_ram_window(struct sf_ring_buffer *w)
     (void)ring_buffer_spill(w, g_spool, monitor_daemon_ram_window());
 }
 
+static void monitor_daemon_headroom_reset(void)
+{
+  spool_headroom_window_reset(&g_headroom_window);
+  g_headroom_last_us = monitor_daemon_monotonic_us();
+}
+
+/* Free bytes of the spool directory's filesystem, -1 when unknown. */
+static long long monitor_daemon_spool_disk_avail(void)
+{
+  struct statvfs vfs;
+  unsigned long long avail;
+
+  if (g_spool_dir == NULL || statvfs(g_spool_dir, &vfs) != 0)
+    return -1;
+  avail = (unsigned long long)vfs.f_bavail * vfs.f_frsize;
+  return avail < (unsigned long long)LLONG_MAX ? (long long)avail : LLONG_MAX;
+}
+
+/* Add the ring inserts since the previous send call to the rate window, compute the headroom
+ * (one statvfs) and format this call's `%spool` line into buf. Returns buf, or NULL when the
+ * line does not fit. */
+static const char *monitor_daemon_headroom_trailer(const struct sf_ring_buffer *w,
+                                                   const struct stats_spool_counters *spool,
+                                                   char *buf, size_t len)
+{
+  double span = sample_freq_slow > 2.0 * send_freq ? sample_freq_slow : 2.0 * send_freq;
+  long now_us = monitor_daemon_monotonic_us();
+  struct spool_headroom_in in = {0};
+
+  if (now_us >= 0 && g_headroom_last_us >= 0)
+    spool_headroom_window_add(&g_headroom_window, w->in_records - g_headroom_last_records,
+                              w->in_bytes - g_headroom_last_bytes,
+                              (double)(now_us - g_headroom_last_us) / 1e6, span);
+  g_headroom_last_us = now_us;
+  g_headroom_last_records = w->in_records;
+  g_headroom_last_bytes = w->in_bytes;
+  in.t = monitor_daemon_get_realtime_now();
+  in.ram_records = w->q_count;
+  in.spooled_records = (long long)spool->spooled;
+  in.cap_records = g_spool_record_cap;
+  in.ram_cap = monitor_daemon_ram_cap();
+  in.spool_bytes = spool->bytes;
+  in.guard_bytes = STATS_SPOOL_BYTE_GUARD;
+  in.disk_avail_bytes = monitor_daemon_spool_disk_avail();
+  in.dropped = spool->dropped;
+  /* Without a spool every sample stays in the RAM ring, as when its appends fail. */
+  in.fallback = spool->fallback || g_spool == NULL;
+  in.span_s = span;
+  spool_headroom_compute(&in, &g_headroom_window, &g_headroom);
+  return spool_headroom_format(&g_headroom, buf, len) > 0 ? buf : NULL;
+}
+
 /* Send the spool, then the RAM ring, within one budget (oldest first); save the spool cursor once,
  * and trim the heap once when a backlog has drained. */
 static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer *w)
@@ -226,12 +297,16 @@ static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer 
   struct stats_spool_counters spool;
   struct stats_buffer *conn = NULL;
   unsigned long depth;
+  char trailer_buf[SPOOL_HEADROOM_MARK_MAX];
+  const char *trailer;
 
   stats_spool_get_counters(g_spool, &spool);
   if (!stats_spool_empty(g_spool) || w->q_count > monitor_daemon_ram_window())
     g_backlog = 1;
   if (w->q_count <= 0 && stats_spool_empty(g_spool))
     return;
+  /* One trailer for every message of this call. */
+  trailer = monitor_daemon_headroom_trailer(w, &spool, trailer_buf, sizeof(trailer_buf));
   /* Spooled records go out with the current host, port, queue and credentials. */
   if (!stats_spool_empty(g_spool))
     conn = monitor_daemon_alloc_stats_buffer();
@@ -242,7 +317,7 @@ static void monitor_daemon_resend_ring_buffer_if_nonempty(struct sf_ring_buffer 
                                         &runtime_budget_us);
   started_us = monitor_daemon_monotonic_us();
   monitor_daemon_log_ring_resend_line();
-  ring_buffer_resend_limited(w, g_spool, conn, max_batches, runtime_budget_us, &processed);
+  ring_buffer_resend_limited(w, g_spool, conn, trailer, max_batches, runtime_budget_us, &processed);
   elapsed_us = (started_us > 0) ? monitor_daemon_monotonic_us() - started_us : -1;
   (void)stats_spool_save_cursor(g_spool);
   if (conn != NULL) {
@@ -269,14 +344,6 @@ static void monitor_daemon_jobid_assign(char *dest, size_t dest_len, const char 
   if (dest == NULL || dest_len == 0)
     return;
   snprintf(dest, dest_len, "%s", (src != NULL && src[0] != '\0') ? src : "-");
-}
-
-static double monitor_daemon_get_realtime_now(void)
-{
-  struct timespec ts;
-  if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
-    return 0.0;
-  return (double)ts.tv_sec + ((double)ts.tv_nsec / 1000000000.0);
 }
 
 void monitor_daemon_reanchor_sample_timer(struct ev_loop *loop, double period)
@@ -390,6 +457,8 @@ void monitor_daemon_spool_open_or_reload(void)
   struct stats_spool_config cfg = {0};
   char *dir;
 
+  /* Start and every reload: the rate may change with the conf, so it is measured again. */
+  monitor_daemon_headroom_reset();
   if (g_spool != NULL && dumpfile_dir != NULL && g_spool_dir != NULL &&
       strcmp(g_spool_dir, dumpfile_dir) == 0 && g_spool_record_cap == max_buffer_size)
     return;
@@ -416,8 +485,12 @@ void monitor_daemon_spool_open_or_reload(void)
 
 void monitor_daemon_spool_close(struct sf_ring_buffer *w)
 {
-  int n = w->q_count;
-  int rc = ring_buffer_spill(w, g_spool, 0);
+  int n, rc;
+
+  /* Messages still awaiting the broker's ack are spooled with the rest (sent again at start). */
+  ring_buffer_rewind_unconfirmed(w, g_spool);
+  n = w->q_count;
+  rc = ring_buffer_spill(w, g_spool, 0);
 
   if (rc < 0)
     monitor_log_error("Cannot spool %d unsent sample(s) at shutdown (%s); they are lost\n",
@@ -509,13 +582,19 @@ static void monitor_daemon_collect_to_ring(struct sf_ring_buffer *w, int write_h
 static void print_buffer_status(struct sf_ring_buffer *w)
 {
 #ifdef DEBUG
+  char trailer[SPOOL_HEADROOM_MARK_MAX];
+
+  /* The last %spool line sent, whole (its "\n" ends the message). */
+  if (spool_headroom_format(&g_headroom, trailer, sizeof(trailer)) < 0)
+    snprintf(trailer, sizeof(trailer), "-\n");
   /* One fprintf: fewer lock/syscall round-trips than seven separate prints. */
   monitor_log_info(
       "status = %d, allow_overwrite = %d\n"
       "#acc_processed = %d, #cur_buffered = %d/%d, #acc_succ_sent = %d, #acc_succ_resent = %d\n"
-      "#acc_deleted = %d, #acc_spooled = %d\n",
+      "#acc_deleted = %d, #acc_spooled = %d\n"
+      "spool trailer = %s",
       w->status, allow_ring_buffer_overwrite, w->b_count, w->q_count, monitor_daemon_ram_window(),
-      w->s_count, w->r_count, w->d_count, w->f_count);
+      w->s_count, w->r_count, w->d_count, w->f_count, trailer);
 #else
   (void)w; /* Release: hourly_status_timer replaces tick-based status chatter. */
 #endif
@@ -579,11 +658,11 @@ void monitor_daemon_hourly_status_cb(struct ev_loop *loop, ev_timer *w_, int rev
                    "(total ring_resend=%lu ib_mad=%lu nvidia_zero=%lu opa_mad=%lu "
                    "pmu_contention_enter=%lu) "
                    "spooled=%lu spool_bytes=%llu spool_dropped=%lu spool_fallback=%d "
-                   "spool_bad=%lu\n",
+                   "spool_bad=%lu spool_left_s=%lld\n",
                    w->q_count, monitor_daemon_ram_window(), w->b_count, w->s_count, w->r_count, d_c,
                    d_q, d_p, rmq_c, rmq_q, rmq_p, d_ring, d_ib, d_nv, d_opa, d_pmu, ring_c, ib_c,
                    nv_c, opa_c, pmu_c, spool.spooled, spool.bytes, spool.dropped, spool.fallback,
-                   spool.bad);
+                   spool.bad, g_headroom.left_s);
   if (monitor_release_sentinel_summary(sentinels, sizeof(sentinels)) > 0)
     monitor_log_info("hourly %s\n", sentinels);
 }

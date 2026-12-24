@@ -156,7 +156,9 @@ hpcperfstatsd_SOURCES += \
 	stats_buffer_uts.c \
 	stats_buffer_uts.h \
 	stats_spool.c \
-	stats_spool.h
+	stats_spool.h \
+	spool_headroom.c \
+	spool_headroom.h
 if MONITOR_SHARED_NODE_MULTI_JID
 hpcperfstatsd_SOURCES += \
 	job_proc_discover.c \

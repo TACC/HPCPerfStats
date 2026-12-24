@@ -13,6 +13,7 @@
 
 char jobid[80] = "job42";
 double send_freq = 1.0;
+double rmq_confirm_timeout = 60;
 int nr_cpus = 1;
 int n_pmcs = 0;
 processor_t processor = PROCESSOR_UNKNOWN;

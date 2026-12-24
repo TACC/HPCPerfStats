@@ -54,6 +54,7 @@ check_PROGRAMS += test_hwdetect_probe_cache
 check_PROGRAMS += test_nvidia_gpu_dcgm_reset
 check_PROGRAMS += test_stats_runtime_phase test_stats_runtime_st_end
 check_PROGRAMS += test_job_shared_emit_ram_cap
+check_PROGRAMS += test_spool_headroom test_stats_buffer_trailer test_stats_buffer_rmq_blocked
 
 # Script tests run through the Automake test driver, so they report PASS/FAIL/SKIP lines like
 # the C drivers: each name is a generated wrapper that runs $(srcdir)/<name>.sh with the build
@@ -1337,6 +1338,7 @@ test_stats_type_get_SOURCES = \
 stats_buffer_test_core_sources = \
 	$(top_srcdir)/src/stats_buffer.c \
 	$(top_srcdir)/src/stats_spool.c \
+	$(top_srcdir)/src/spool_headroom.c \
 	$(top_srcdir)/src/stats_buffer_rmq.c \
 	$(top_srcdir)/src/stats_buffer_rmq_policy.c \
 	$(top_srcdir)/src/monitor_release_log.c \
@@ -1366,6 +1368,30 @@ test_ring_buffer_SOURCES = \
 test_ring_buffer_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
 # The overwrite test counts frees of the replaced entry (__wrap_free in test_ring_buffer_stubs.c).
 test_ring_buffer_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=free
+
+test_stats_buffer_trailer_SOURCES = \
+	test_stats_buffer_trailer.c \
+	test_stats_buffer_collect_stubs.c \
+	$(stats_buffer_test_core_sources)
+test_stats_buffer_trailer_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
+test_stats_buffer_trailer_LDADD = $(LDADD)
+
+# Broker frames come from the test; monitor_options.c parses the rmq_confirm_timeout key.
+test_stats_buffer_rmq_blocked_SOURCES = \
+	test_stats_buffer_rmq_blocked.c \
+	test_stats_buffer_collect_stubs.c \
+	test_monitor_cli_globals.c \
+	$(top_srcdir)/src/monitor_cli.c \
+	$(top_srcdir)/src/monitor_options.c \
+	$(stats_buffer_test_core_sources)
+test_stats_buffer_rmq_blocked_CPPFLAGS = $(AM_CPPFLAGS) -DSTATS_BUFFER_TEST_SEND_HOOK
+test_stats_buffer_rmq_blocked_LDADD = $(LDADD)
+
+test_spool_headroom_SOURCES = \
+	test_spool_headroom.c \
+	$(top_srcdir)/src/spool_headroom.c \
+	$(top_srcdir)/src/spool_headroom.h
+test_spool_headroom_LDADD = $(LDADD)
 
 test_stats_buffer_collect_SOURCES = \
 	test_stats_buffer_collect.c \

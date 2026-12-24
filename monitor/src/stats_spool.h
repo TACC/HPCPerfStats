@@ -7,6 +7,12 @@
  * "file=<name> offset=<bytes>\n" for the next unsent record. Legacy YYYY-MM-DD.sf dumpfiles
  * found at open drain first, split into records the way they were written.
  *
+ * Two positions: the cursor (committed: the broker acked everything before it) and the read
+ * position, ahead of it by the batches published and awaiting an ack. stats_spool_next_batch()
+ * reads at the read position, stats_spool_mark_sent() moves it past a published batch,
+ * stats_spool_commit() moves the cursor on the ack, and stats_spool_rewind() puts the read
+ * position back on the cursor so unacked batches are sent again.
+ *
  * Retention keeps at least record_cap unsent records (the oldest segment is dropped only while
  * the rest still hold record_cap) and at most record_cap + STATS_SPOOL_SEG_RECORDS; the byte
  * guard bounds the files in every case. When a dropped segment held an unsent `$` record, the
@@ -66,13 +72,23 @@ struct stats_spool_counters {
 };
 
 /* Records returned by stats_spool_next_batch(): `count` payloads concatenated in `data`
- * (NUL-terminated, owned by the spool, valid until the next spool call). A `$` record is
- * always alone in its batch (is_schema 1). */
+ * (NUL-terminated, owned by the spool, valid until the next spool call). `data` holds cap bytes,
+ * at least len + 1 + SPOOL_HEADROOM_MARK_MAX, so the sender may append the send-time `%spool`
+ * line in place. A `$` record is always alone in its batch (is_schema 1). The other fields say
+ * where the batch lies, for stats_spool_mark_sent() and stats_spool_commit(); they stay valid
+ * after data does. */
 struct stats_spool_batch {
-  const char *data;
+  char *data;
   size_t len;
+  size_t cap;
   int count;
   int is_schema;
+  int pending;           /* the `$` of a dropped segment, not a file range */
+  unsigned long long id; /* the file (or pending record) it came from */
+  off_t start;           /* file range, malformed records skipped before it included */
+  off_t end;
+  long sent;         /* valid records of the file before end */
+  unsigned long bad; /* malformed records skipped since the previous batch */
 };
 
 struct stats_spool;
@@ -87,21 +103,31 @@ struct stats_spool *stats_spool_open(const struct stats_spool_config *cfg);
  * keep it in RAM. Applies retention after a successful write. */
 int stats_spool_append(struct stats_spool *sp, const char *data, size_t len);
 
+/* Bytes one record of len payload bytes takes in a segment, its "#spool <len>\n" frame included. */
+size_t stats_spool_record_bytes(size_t len);
+
 /* Once per sample tick, after that tick's appends: drop the page cache of the range written
  * before the previous call. */
 void stats_spool_tick(struct stats_spool *sp);
 
-/* Read the oldest unsent records, at most max_records (>= 1) and, past the first record, at
- * most max_bytes of payload; the pending `$` comes first. Never spans two files. Returns the
- * record count, 0 when nothing is unsent, or -errno on a read error. Nothing is consumed until
- * stats_spool_commit(). */
+/* Read the oldest records not yet published, at the read position: at most max_records (>= 1)
+ * and, past the first record, at most max_bytes of payload; the pending `$` comes first. Never
+ * spans two files. Returns the record count, 0 when nothing is left to read, or -errno on a read
+ * error. Reading again without stats_spool_mark_sent() returns the same records. */
 int stats_spool_next_batch(struct stats_spool *sp, int max_records, size_t max_bytes,
                            struct stats_spool_batch *b);
 
-/* Mark the last batch sent: advance the cursor, drop its page cache, and unlink files that are
- * fully sent (closing the writer when the spool drains). Returns 0, or -ESTALE when there is
- * no current batch (retention dropped its file, or it was already committed). */
-int stats_spool_commit(struct stats_spool *sp);
+/* The batch just read was published: move the read position past it. */
+void stats_spool_mark_sent(struct stats_spool *sp, const struct stats_spool_batch *b);
+
+/* The broker acked b (batches are committed in the order they were read): advance the cursor to
+ * its end, drop its page cache, and unlink files that are fully sent (closing the writer when the
+ * spool drains). Returns 0, -EINVAL for NULL, or -ESTALE when retention dropped its file or it
+ * was already committed. */
+int stats_spool_commit(struct stats_spool *sp, const struct stats_spool_batch *b);
+
+/* Put the read position back on the cursor: batches published and not acked are read again. */
+void stats_spool_rewind(struct stats_spool *sp);
 
 /* Persist the cursor (tmp file + rename, no fsync) when it moved; removes it when the spool is
  * empty. Call once per send tick. Returns 0 or -errno. */

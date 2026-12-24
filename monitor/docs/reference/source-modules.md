@@ -26,6 +26,7 @@ The daemon splits into small, testable units along these lines (not exhaustive; 
 | Schema text                                             | `schema_entry_parse.c` (`parse_schema_entry`), `schema.c`                                                                                                                                  |
 | RabbitMQ payloads                                       | `stats_buffer.c`, `stats_buffer_data_append.c`                                                                                                                                             |
 | Disk spool of unsent samples                            | `stats_spool.c`, `stats_spool.h`                                                                                                                                                           |
+| Send-time spool headroom (`%spool` line)                | `spool_headroom.c`, `spool_headroom.h`                                                                                                                                                     |
 | DEBUG shm mirror                                        | `stats_buffer_debug_shm.c`, `stats_buffer_debug_shm.h`                                                                                                                                     |
 | Private dirs, privileged `dlopen` path gate             | `secure_path.c` (`ensure_private_dir`), `dyn_lib_path.c` (`dyn_lib_path_allowed`)                                                                                                          |
 | Intel CPUID and generation gating                       | `cpuid.c`, `intel_cpuid_match.c`, `intel_processor.c`                                                                                                                                      |
@@ -100,6 +101,11 @@ Options
 RabbitMQ payloads
 : A persistent AMQP connection, a cached `uname` for header and sample lines, and batched rows; the `syslog` INFO declare runs in `DEBUG` builds only.
 The soft merge cap `STATS_BUFFER_RMQ_SOFT_MAX_BYTES` (32 MiB) stops adding samples to one AMQP body when the next would exceed it; one drain call can still publish several such messages, and a single oversize sample or `$` payload publishes alone.
+Every body ends with the send-time `%spool` line ([RAW_DATA_FORMAT.md: the `%spool` mark](../RAW_DATA_FORMAT.md#the-spool-mark)), and the soft cap counts it.
+The connection asks for `connection.blocked` and puts its channel in confirm mode (`stats_buffer_rmq.c`): while the broker blocks publishers a send is skipped with no reconnect and no backoff, and a published ring entry or spool batch counts as sent only when the broker acks it (`ring_buffer_settle_confirms`, oldest first).
+A nack, a lost connection or an ack overdue by `rmq_confirm_timeout` seconds ([key table](../how-to/build-the-rpm.md); the wait stops while the broker blocks publishers, and a timeout also reconnects) returns every unacked message to unsent, so it goes out again with a fresh `%spool` line.
+At most `STATS_BUFFER_RMQ_RESEND_MAX_BATCHES` (64) messages await an ack; spill and a full ring's overwrite skip them, the spool reads ahead of its committed cursor, and shutdown spools them with the rest of the ring.
+`monitor_daemon.c` computes the line once per send round with `spool_headroom.c` (ring inserts per round in a 16-slot rate window, one `statvfs` of the spool directory); collected payloads, merged batches and spool batches keep `SPOOL_HEADROOM_MARK_MAX` bytes of room after the body, so the line is written in place with no copy of the body, and a ring entry's own NUL is put back after the publish.
 
 x86 counters
 : [x86 counters and roofline peaks](../explanation/x86-counters-and-roofline.md) describes the event rows, uncore profiles and CPU classes.

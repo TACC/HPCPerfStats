@@ -15,7 +15,9 @@
 #include "stats_buffer_data_append.h"
 #include "stats_buffer_rows.h"
 #include "stats_buffer_rmq_internal.h"
+#include "stats_buffer_rmq_policy.h"
 #include "stats_buffer_uts.h"
+#include "spool_headroom.h"
 #include "stats_spool.h"
 #include "stats_text_format.h"
 #if defined(__has_include)
@@ -37,10 +39,26 @@
 #define SF_PROPERTY_CHAR '$'
 #define SF_MARK_CHAR '%'
 
-static long stats_buffer_monotonic_us(void)
+/* Seconds a published message may wait for the broker's ack (conf rmq_confirm_timeout). */
+extern double rmq_confirm_timeout;
+
+#ifdef STATS_BUFFER_TEST_SEND_HOOK
+static long g_test_monotonic_us = -1;
+
+void stats_buffer_test_set_monotonic_us(long us)
+{
+  g_test_monotonic_us = us;
+}
+#endif
+
+long stats_buffer_monotonic_us(void)
 {
   struct timespec ts;
 
+#ifdef STATS_BUFFER_TEST_SEND_HOOK
+  if (g_test_monotonic_us >= 0)
+    return g_test_monotonic_us;
+#endif
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
     return -1;
   return (long)ts.tv_sec * 1000000L + (long)ts.tv_nsec / 1000L;
@@ -222,9 +240,21 @@ int stats_buffer_collect(struct stats_buffer *sf)
 
   stats_buffer_append_mark_lines(sf);
   stats_buffer_append_enabled_type_rows(sf, stats_buffer_payload_row_tier(sf));
-  stats_buffer_data_shrink(&sf->sf_data, sf->sf_data_len, &sf->sf_data_cap);
+  stats_buffer_data_shrink(&sf->sf_data, sf->sf_data_len, SPOOL_HEADROOM_MARK_MAX,
+                           &sf->sf_data_cap);
 out:
   return rc;
+}
+
+/* The oldest entry not awaiting an ack (the q_inflight oldest do). When every entry awaits one
+ * this wraps to w->q_first, so callers check q_count - q_inflight first. */
+static struct sf_queue *ring_buffer_first_unsent(const struct sf_ring_buffer *w)
+{
+  struct sf_queue *node = w->q_first;
+
+  for (int i = 0; i < w->q_inflight; i++)
+    node = node->forward;
+  return node;
 }
 
 int ring_buffer_insert(struct stats_buffer *sf, struct sf_ring_buffer *w, int max_buffer_size,
@@ -258,22 +288,14 @@ int ring_buffer_insert(struct stats_buffer *sf, struct sf_ring_buffer *w, int ma
       goto out;
     }
     {
-      victim = w->q->forward;
-      struct sf_queue *node = w->q_first;
-      int scanned = 0;
+      struct sf_queue *node = ring_buffer_first_unsent(w);
 
-      while (node != NULL && scanned < w->q_count) {
-        if (node->sf != NULL && !stats_buffer_is_schema_payload(node->sf)) {
+      for (int left = w->q_count - w->q_inflight; left > 0 && victim == NULL; left--) {
+        if (node->sf != NULL && !stats_buffer_is_schema_payload(node->sf))
           victim = node;
-          break;
-        }
         node = node->forward;
-        scanned++;
-        if (node == w->q_first)
-          break;
       }
-
-      if (victim->sf != NULL && stats_buffer_is_schema_payload(victim->sf)) {
+      if (victim == NULL) {
         rc = -1;
         goto out;
       }
@@ -307,6 +329,10 @@ int ring_buffer_insert(struct stats_buffer *sf, struct sf_ring_buffer *w, int ma
   w->q_count += 1;
 
 out:
+  if (rc == 0) {
+    w->in_records += 1;
+    w->in_bytes += stats_spool_record_bytes(sf->sf_data_len);
+  }
   return rc;
 }
 
@@ -330,14 +356,14 @@ static void ring_buffer_drop_node(struct sf_ring_buffer *w, struct sf_queue *nod
 
 int ring_buffer_spill(struct sf_ring_buffer *w, struct stats_spool *sp, int keep)
 {
-  while (w->q_count > 0 && w->q_count > keep) {
-    const struct stats_buffer *sf = w->q_first->sf;
-    int rc = stats_spool_append(sp, sf->sf_data, sf->sf_data_len);
+  while (w->q_count > keep && w->q_count > w->q_inflight) {
+    struct sf_queue *node = ring_buffer_first_unsent(w);
+    int rc = stats_spool_append(sp, node->sf->sf_data, node->sf->sf_data_len);
 
     if (rc < 0)
       return rc;
     w->f_count++;
-    ring_buffer_drop_node(w, w->q_first);
+    ring_buffer_drop_node(w, node);
   }
   return 0;
 }
@@ -376,57 +402,199 @@ void stats_buffer_rmq_test_set_soft_max_bytes(size_t n)
 
 enum { RING_BATCH_ENTRIES = 10 };
 
-/* Send the oldest ring entries as one body: a `$` alone, else up to RING_BATCH_ENTRIES samples
- * under the soft max. Returns the entries sent and dropped, 0 when none could be batched, or -1
- * after a failed send (w->status). */
-static int ring_buffer_send_head(struct sf_ring_buffer *w)
+/* Largest body the batching may build before the trailer: the soft max less the trailer. */
+static size_t ring_buffer_body_max(const char *trailer)
 {
-  struct sf_queue *head = w->q_first;
+  size_t soft_max = stats_buffer_rmq_soft_max_bytes();
+  size_t tlen = trailer != NULL ? strlen(trailer) : 0;
+
+  return soft_max > tlen + 1 ? soft_max - tlen : 1;
+}
+
+/* A published message awaiting the broker's ack: ring_entries oldest ring entries, or (0) a
+ * spool batch. */
+struct inflight_msg {
+  uint64_t tag;
+  unsigned long gen; /* stats_buffer_rmq_conn_gen() when published */
+  long sent_us;      /* stats_buffer_rmq_confirm_clock_us() when published */
+  int state;
+  int ring_entries;
+  struct stats_spool_batch batch;
+};
+
+enum { INFLIGHT_SENT, INFLIGHT_ACKED, INFLIGHT_NACKED };
+
+/* Unacked messages of the one ring and spool, oldest first; capped at
+ * STATS_BUFFER_RMQ_RESEND_MAX_BATCHES (the resend loop stops publishing when it is full). */
+static struct inflight_msg g_inflight[STATS_BUFFER_RMQ_RESEND_MAX_BATCHES];
+static int g_inflight_n;
+
+void stats_buffer_confirm(int ack, uint64_t tag, int multiple)
+{
+  unsigned long gen = stats_buffer_rmq_conn_gen();
+
+  for (int i = 0; i < g_inflight_n; i++) {
+    struct inflight_msg *m = &g_inflight[i];
+
+    if (m->state == INFLIGHT_SENT && m->gen == gen && (multiple ? m->tag <= tag : m->tag == tag))
+      m->state = ack ? INFLIGHT_ACKED : INFLIGHT_NACKED;
+  }
+}
+
+/* Drop the ring entries and commit the spool batches of the acked messages at the head. */
+static void inflight_release_acked(struct sf_ring_buffer *w, struct stats_spool *sp)
+{
+  int n = 0;
+
+  for (; n < g_inflight_n && g_inflight[n].state == INFLIGHT_ACKED; n++) {
+    const struct inflight_msg *m = &g_inflight[n];
+
+    if (m->ring_entries == 0) {
+      /* -ESTALE: retention dropped the file meanwhile (counted in spool_dropped). */
+      (void)stats_spool_commit(sp, &m->batch);
+      continue;
+    }
+    for (int i = 0; i < m->ring_entries; i++)
+      ring_buffer_drop_node(w, w->q_first);
+    w->q_inflight -= m->ring_entries;
+  }
+  g_inflight_n -= n;
+  memmove(g_inflight, g_inflight + n, (size_t)g_inflight_n * sizeof(*g_inflight));
+}
+
+/* Record a published message (batch NULL: ring entries); tag 0 was confirmed on publish. */
+static void inflight_add(struct sf_ring_buffer *w, struct stats_spool *sp, uint64_t tag,
+                         int ring_entries, const struct stats_spool_batch *batch)
+{
+  struct inflight_msg *m = &g_inflight[g_inflight_n++];
+
+  *m = (struct inflight_msg){.tag = tag,
+                             .gen = stats_buffer_rmq_conn_gen(),
+                             .sent_us = stats_buffer_rmq_confirm_clock_us(),
+                             .state = tag == 0 ? INFLIGHT_ACKED : INFLIGHT_SENT,
+                             .ring_entries = batch != NULL ? 0 : ring_entries};
+  if (batch != NULL) {
+    m->batch = *batch;
+    stats_spool_mark_sent(sp, batch);
+  }
+  w->q_inflight += m->ring_entries;
+  inflight_release_acked(w, sp);
+}
+
+void ring_buffer_rewind_unconfirmed(struct sf_ring_buffer *w, struct stats_spool *sp)
+{
+  g_inflight_n = 0;
+  w->q_inflight = 0;
+  stats_spool_rewind(sp);
+}
+
+void ring_buffer_settle_confirms(struct sf_ring_buffer *w, struct stats_spool *sp)
+{
+  unsigned long gen = stats_buffer_rmq_conn_gen();
+  int lost = 0;
+
+  inflight_release_acked(w, sp);
+  if (g_inflight_n == 0)
+    return;
+  for (int i = 0; i < g_inflight_n; i++)
+    lost |= g_inflight[i].state == INFLIGHT_NACKED || g_inflight[i].gen != gen;
+  if (!lost && (double)(stats_buffer_rmq_confirm_clock_us() - g_inflight[0].sent_us) >
+                   rmq_confirm_timeout * 1e6) {
+    stats_buffer_rmq_confirm_timed_out();
+    lost = 1;
+  }
+  if (lost)
+    ring_buffer_rewind_unconfirmed(w, sp);
+}
+
+/* Publish len bytes of data with conn's connection settings and the trailer written in place
+ * after them (data holds cap bytes), then put the body's NUL back so the buffer reads as before.
+ * A buffer without room for the trailer is published whole, without it (logged once). Returns 1
+ * when published (*tag set), 0 when skipped because the broker blocks publishers, -1 when the
+ * publish failed; w->status is 0 or -1. */
+static int ring_buffer_publish(struct sf_ring_buffer *w, const struct stats_buffer *conn,
+                               char *data, size_t len, size_t cap, const char *trailer,
+                               uint64_t *tag)
+{
+  static int logged_no_room;
+  struct stats_buffer msg = *conn;
+  size_t tlen = trailer != NULL ? strlen(trailer) : 0;
+  int status;
+
+  if (tlen > 0 && len + tlen + 1 > cap) {
+    if (!logged_no_room++)
+      monitor_log_warn(
+          "send: no room for the %%spool line after a %zu-byte body; sent without it\n", len);
+    tlen = 0;
+  }
+  if (tlen > 0)
+    memcpy(data + len, trailer, tlen + 1);
+  msg.sf_mark = NULL;
+  msg.sf_data = data;
+  msg.sf_data_len = len + tlen;
+  msg.sf_data_cap = cap;
+  status = stats_buffer_send_payload(&msg, tag);
+  data[len] = '\0';
+  w->status = status < 0 ? -1 : 0;
+  return status < 0 ? -1 : status == 0;
+}
+
+/* Send the oldest ring entries not yet published as one body: a `$` alone, else up to
+ * RING_BATCH_ENTRIES samples under the soft max. They stay in the ring until the broker acks
+ * them. Returns the entries published, 0 when none could be batched or the broker blocks
+ * publishers, or -1 after a failed send (w->status). */
+static int ring_buffer_send_head(struct sf_ring_buffer *w, struct stats_spool *sp,
+                                 const char *trailer)
+{
+  struct sf_queue *head = ring_buffer_first_unsent(w);
   struct sf_queue *node;
   size_t batch_len = 1;
+  size_t body_max = ring_buffer_body_max(trailer);
+  int unsent = w->q_count - w->q_inflight;
   int batch_count = 0;
+  uint64_t tag;
+  int rc;
 
-  if (head == NULL || head->sf == NULL)
+  if (unsent <= 0 || head->sf == NULL)
     return 0;
 
   /* Keep schema/header payloads isolated: listend.py treats `$` specially. */
   if (stats_buffer_is_schema_payload(head->sf)) {
-    w->status = stats_buffer_send_payload(head->sf);
-    if (w->status != 0)
-      return -1;
-    ring_buffer_drop_node(w, head);
+    rc = ring_buffer_publish(w, head->sf, head->sf->sf_data, head->sf->sf_data_len,
+                             head->sf->sf_data_cap, trailer, &tag);
+    if (rc <= 0)
+      return rc;
+    inflight_add(w, sp, tag, 1, NULL);
     return 1;
   }
 
   node = head;
-  while (batch_count < w->q_count && batch_count < RING_BATCH_ENTRIES) {
+  while (batch_count < unsent && batch_count < RING_BATCH_ENTRIES) {
     if (node == NULL || node->sf == NULL || node->sf->sf_data == NULL)
       break;
     if (stats_buffer_is_schema_payload(node->sf))
       break;
-    if (!stats_buffer_rmq_batch_can_add(batch_len, batch_count, node->sf->sf_data_len,
-                                        stats_buffer_rmq_soft_max_bytes()))
+    if (!stats_buffer_rmq_batch_can_add(batch_len, batch_count, node->sf->sf_data_len, body_max))
       break;
     batch_len += node->sf->sf_data_len;
     batch_count++;
     node = node->forward;
-    if (node == head)
-      break;
   }
 
   if (batch_count <= 0)
     return 0;
 
   if (batch_count == 1) {
-    w->status = stats_buffer_send_payload(head->sf);
+    rc = ring_buffer_publish(w, head->sf, head->sf->sf_data, head->sf->sf_data_len,
+                             head->sf->sf_data_cap, trailer, &tag);
   } else {
-    char *merged = (char *)malloc(batch_len);
-    struct stats_buffer merged_sf;
+    size_t cap = batch_len + (trailer != NULL ? strlen(trailer) : 0);
+    char *merged = (char *)malloc(cap);
 
     if (merged == NULL) {
       w->status = -1;
-      ERROR("ring_buffer_resend_limited: merged batch malloc failed (%zu bytes, batch=%d)\n",
-            batch_len, batch_count);
+      ERROR("ring_buffer_resend_limited: merged batch malloc failed (%zu bytes, batch=%d)\n", cap,
+            batch_count);
       return -1;
     }
     char *dst = merged;
@@ -438,65 +606,67 @@ static int ring_buffer_send_head(struct sf_ring_buffer *w)
       node = node->forward;
     }
     *dst = '\0';
-
-    merged_sf = *head->sf;
-    merged_sf.sf_data = merged;
-    merged_sf.sf_data_len = (size_t)(dst - merged);
-    w->status = stats_buffer_send_payload(&merged_sf);
+    rc = ring_buffer_publish(w, head->sf, merged, (size_t)(dst - merged), cap, trailer, &tag);
     free(merged);
   }
 
-  if (w->status != 0)
-    return -1;
-  for (int i = 0; i < batch_count; i++)
-    ring_buffer_drop_node(w, w->q_first);
+  if (rc <= 0)
+    return rc;
+  inflight_add(w, sp, tag, batch_count, NULL);
   return batch_count;
 }
 
-/* Send the next spool batch (same body rules as the ring) with conn's connection settings and
- * commit it. Returns the records sent, 0 when nothing is unsent or the spool cannot be read (it
- * logs that), or -1 after a failed send (w->status). */
+/* Send the next unread spool batch (same body rules as the ring) with conn's connection
+ * settings; it is committed when the broker acks it. Returns the records published, 0 when
+ * nothing is unread, the spool cannot be read (it logs that) or the broker blocks publishers,
+ * or -1 after a failed send (w->status). */
 static int ring_buffer_send_spool_batch(struct sf_ring_buffer *w, struct stats_spool *sp,
-                                        const struct stats_buffer *conn)
+                                        const struct stats_buffer *conn, const char *trailer)
 {
   struct stats_spool_batch b;
-  struct stats_buffer msg;
+  uint64_t tag;
+  int rc;
 
-  if (stats_spool_next_batch(sp, RING_BATCH_ENTRIES, stats_buffer_rmq_soft_max_bytes() - 1, &b) <=
-      0)
+  /* While blocked the read would be wasted; the ring's send records the skip. */
+  if (stats_buffer_rmq_blocked() ||
+      stats_spool_next_batch(sp, RING_BATCH_ENTRIES, ring_buffer_body_max(trailer) - 1, &b) <= 0)
     return 0;
-  msg = *conn;
-  msg.sf_mark = NULL;
-  msg.sf_data = (char *)b.data;
-  msg.sf_data_len = b.len;
-  msg.sf_data_cap = b.len + 1;
-  w->status = stats_buffer_send_payload(&msg);
-  if (w->status != 0)
-    return -1;
-  (void)stats_spool_commit(sp);
+  rc = ring_buffer_publish(w, conn, b.data, b.len, b.cap, trailer, &tag);
+  if (rc <= 0)
+    return rc;
+  inflight_add(w, sp, tag, 0, &b);
   return b.count;
 }
 
 void ring_buffer_resend_limited(struct sf_ring_buffer *w, struct stats_spool *sp,
-                                const struct stats_buffer *conn, int max_batches,
-                                long max_runtime_us, int *processed_entries)
+                                const struct stats_buffer *conn, const char *trailer,
+                                int max_batches, long max_runtime_us, int *processed_entries)
 {
+  struct stats_spool *unread = conn != NULL ? sp : NULL;
   int batches = 0;
   long started_us = max_runtime_us > 0 ? stats_buffer_monotonic_us() : -1;
 
   if (processed_entries != NULL)
     *processed_entries = 0;
+  stats_buffer_rmq_service_io();
+  ring_buffer_settle_confirms(w, sp);
 
-  for (;;) {
+  while (g_inflight_n < STATS_BUFFER_RMQ_RESEND_MAX_BATCHES) {
     int sent = 0;
 
     /* Spill moves the ring's oldest entries to the spool tail, so the spool drains first; once
-     * it is empty or unreadable (0) it is skipped for the rest of the call and the ring follows. */
-    if (sp != NULL && conn != NULL && (sent = ring_buffer_send_spool_batch(w, sp, conn)) == 0)
-      sp = NULL;
-    if (sent == 0 && w->q_count > 0)
-      sent = ring_buffer_send_head(w);
-    if (sent <= 0)
+     * it has nothing unread or is unreadable (0) it is skipped for the rest of the call and the
+     * ring follows. */
+    if (unread != NULL && (sent = ring_buffer_send_spool_batch(w, unread, conn, trailer)) == 0)
+      unread = NULL;
+    if (sent == 0)
+      sent = ring_buffer_send_head(w, sp, trailer);
+    if (sent < 0) {
+      /* The connection is gone, and with it every ack still due. */
+      ring_buffer_rewind_unconfirmed(w, sp);
+      break;
+    }
+    if (sent == 0)
       break;
     w->r_count += sent;
     if (processed_entries != NULL)

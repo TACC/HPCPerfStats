@@ -223,5 +223,36 @@ class SharedNodeTest(unittest.TestCase):
         self.assertEqual(samples[1].row("host_mem_job", "j:200").values["mem_peak"].slug, "NOT_PRESENT")
 
 
+SPOOL_LINE = ("%spool v=1 t=1767225960.250000 left_s=172500 bind=records unsent_records=10 "
+              "cap_records=5760 spool_bytes=0 guard_bytes=2147483648 disk_avail_bytes=-1 "
+              "rate_records_per_s=0.033333 rate_bytes_per_s=33 dropped=0 fallback=0")
+
+
+class SpoolMarkTest(unittest.TestCase):
+    """The send-time ``%spool`` line ends every message; it lands on the message's last sample."""
+
+    def test_trailer_is_a_mark_on_the_last_sample(self):
+        text = "!t a\n\n1.0 - h\nt - 1\n\n2.0 - h\nt - 2\n" + SPOOL_LINE + "\n\n3.0 - h\nt - 3\n"
+        samples = hr.read_file(text, strict=True)
+        self.assertEqual([len(s.marks) for s in samples], [0, 1, 0])
+        mark = samples[1].marks[0]
+        self.assertEqual(mark.kind, "spool")
+        self.assertEqual((mark.fields["v"], mark.fields["left_s"], mark.fields["bind"]),
+                         ("1", "172500", "records"))
+        self.assertEqual(mark.fields["disk_avail_bytes"], "-1")
+        self.assertEqual(samples[2].rows[0].values["a"], 3)
+
+    def test_warmup_and_schema_message(self):
+        line = SPOOL_LINE.replace("bind=records", "bind=warmup").replace("left_s=172500", "left_s=0")
+        text = "$hpcperfstats 3.1\n$hostname h\n!t a\n\n1.0 - h\nt - 1\n" + line + "\n"
+        sample = hr.read_file(text, strict=True)[0]
+        self.assertEqual((sample.marks[0].fields["bind"], sample.marks[0].fields["left_s"]),
+                         ("warmup", "0"))
+
+    def test_file_without_trailer_reads_as_before(self):
+        samples = hr.read_file(ARCHIVE, strict=True)
+        self.assertFalse(any(m.kind == "spool" for s in samples for m in s.marks))
+
+
 if __name__ == "__main__":
     unittest.main()

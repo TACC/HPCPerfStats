@@ -1,5 +1,6 @@
 #!/bin/sh
-# Contract: RMQ reconnect hardening - exp backoff, passive declare, recovery resend.
+# Contract: RMQ reconnect hardening - exp backoff, passive declare, recovery resend, publisher
+# confirms with connection.blocked, and unacked messages rewound on a failed send or shutdown.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 rmq="${ROOT}/src/stats_buffer_rmq.c"
@@ -20,5 +21,13 @@ grep -q 'stats_buffer_rmq_choose_resend_limits' "${daemon}" \
   || { echo "FAIL: ${daemon} must use recovery resend limits" >&2; exit 1; }
 grep -q 'stats_buffer_rmq_in_recovery' "${daemon}" \
   || { echo "FAIL: ${daemon} must consult RMQ recovery mode" >&2; exit 1; }
+grep -q '"connection.blocked"' "${rmq}" \
+  || { echo "FAIL: ${rmq} must advertise connection.blocked" >&2; exit 1; }
+grep -q 'amqp_confirm_select' "${rmq}" \
+  || { echo "FAIL: ${rmq} must put the channel in confirm mode" >&2; exit 1; }
+grep -q 'ring_buffer_rewind_unconfirmed' "${ROOT}/src/stats_buffer.c" \
+  || { echo "FAIL: a failed send must rewind unacked messages" >&2; exit 1; }
+grep -q 'ring_buffer_rewind_unconfirmed' "${daemon}" \
+  || { echo "FAIL: ${daemon} must spool unacked messages at shutdown" >&2; exit 1; }
 
 echo "test_stats_buffer_rmq_reconnect_contract passed"

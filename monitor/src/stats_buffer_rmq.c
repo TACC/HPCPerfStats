@@ -120,6 +120,21 @@ static int rmq_logged_queue_fail;
 static int rmq_logged_publish_fail;
 static unsigned rmq_host_jitter_seed;
 static int rmq_host_jitter_seed_ready;
+/* Publisher confirms: the channel's last delivery tag, and a generation that changes on every
+ * disconnect so tags of a lost connection are never matched. */
+static uint64_t rmq_next_tag;
+static unsigned long rmq_conn_gen;
+/* connection.blocked: no publishing until connection.unblocked or a reconnect. The confirm clock
+ * (stats_buffer_rmq_confirm_clock_us) leaves out the time spent blocked. */
+static int rmq_blocked;
+static long rmq_blocked_since_us;
+static long rmq_blocked_total_us;
+static unsigned long rmq_blocked_skips;
+static unsigned long rmq_nacks;
+static unsigned long rmq_confirm_timeouts;
+static int rmq_logged_blocked;
+static int rmq_logged_nack;
+static int rmq_logged_confirm_timeout;
 
 void stats_buffer_rmq_get_failure_counts(unsigned long *connect_failures,
                                          unsigned long *queue_failures,
@@ -321,6 +336,35 @@ static int rmq_stored_save(struct stats_buffer *sf)
   return 0;
 }
 
+static void rmq_set_blocked(int on)
+{
+  long now = stats_buffer_monotonic_us();
+
+  if (on && !rmq_blocked)
+    rmq_blocked_since_us = now;
+  else if (!on && rmq_blocked)
+    rmq_blocked_total_us += now - rmq_blocked_since_us;
+  rmq_blocked = on;
+}
+
+int stats_buffer_rmq_blocked(void)
+{
+  return rmq_blocked;
+}
+
+unsigned long stats_buffer_rmq_conn_gen(void)
+{
+  return rmq_conn_gen;
+}
+
+long stats_buffer_rmq_confirm_clock_us(void)
+{
+  long now = stats_buffer_monotonic_us();
+
+  return now - rmq_blocked_total_us - (rmq_blocked ? now - rmq_blocked_since_us : 0);
+}
+
+/* Every disconnect ends the channel's delivery tags and any block. */
 static void rmq_soft_disconnect(void)
 {
   if (rmq_conn != NULL) {
@@ -331,7 +375,38 @@ static void rmq_soft_disconnect(void)
   free(rmq_declared_queue);
   rmq_declared_queue = NULL;
   rmq_connected_valid = 0;
+  rmq_conn_gen++;
+  rmq_next_tag = 0;
+  rmq_set_blocked(0);
   /* Keep rmq_warm_queue across reconnects (SIGHUP/shutdown clears it). */
+}
+
+void stats_buffer_rmq_confirm_timed_out(void)
+{
+  rmq_confirm_timeouts++;
+  rmq_note_send_failure("RMQ confirm timeout; reconnecting and resending unacked messages",
+                        rmq_confirm_timeouts, &rmq_logged_confirm_timeout);
+  rmq_soft_disconnect();
+}
+
+void stats_buffer_rmq_handle_method(uint32_t id, const void *decoded)
+{
+  if (id == AMQP_CONNECTION_BLOCKED_METHOD || id == AMQP_CONNECTION_UNBLOCKED_METHOD) {
+    rmq_set_blocked(id == AMQP_CONNECTION_BLOCKED_METHOD);
+  } else if (id == AMQP_BASIC_ACK_METHOD) {
+    const amqp_basic_ack_t *m = decoded;
+
+    stats_buffer_confirm(1, m->delivery_tag, m->multiple);
+    monitor_release_log_clear_latch(&rmq_logged_nack);
+    monitor_release_log_clear_latch(&rmq_logged_confirm_timeout);
+  } else if (id == AMQP_BASIC_NACK_METHOD) {
+    const amqp_basic_nack_t *m = decoded;
+
+    rmq_nacks++;
+    rmq_note_send_failure("RMQ broker nacked a publish; resending unacked messages", rmq_nacks,
+                          &rmq_logged_nack);
+    stats_buffer_confirm(0, m->delivery_tag, m->multiple);
+  }
 }
 
 static int rmq_ensure_connected(struct stats_buffer *sf)
@@ -411,6 +486,29 @@ static int rmq_ensure_queue(struct stats_buffer *sf)
   return 0;
 }
 
+/* Open RMQ_CHANNEL in confirm mode; its delivery tags start at 1, and messages awaiting an ack
+ * on a previous channel never get one. */
+static int rmq_open_confirm_channel(amqp_connection_state_t conn)
+{
+  amqp_rpc_reply_t ret;
+
+  amqp_channel_open(conn, RMQ_CHANNEL);
+  ret = amqp_get_rpc_reply(conn);
+  if (ret.reply_type == AMQP_RESPONSE_NORMAL) {
+    amqp_confirm_select(conn, RMQ_CHANNEL);
+    ret = amqp_get_rpc_reply(conn);
+  }
+  if (ret.reply_type != AMQP_RESPONSE_NORMAL) {
+#ifdef DEBUG
+    rmq_debug_log_rpc_reply("RMQ channel open / confirm.select", ret);
+#endif
+    return -1;
+  }
+  rmq_conn_gen++;
+  rmq_next_tag = 0;
+  return 0;
+}
+
 static int rmq_open_tcp_and_login(amqp_connection_state_t conn, struct stats_buffer *sf,
                                   int *channel_opened_out)
 {
@@ -464,8 +562,16 @@ static int rmq_open_tcp_and_login(amqp_connection_state_t conn, struct stats_buf
   }
 
   {
-    amqp_rpc_reply_t ret = amqp_login(conn, RMQ_VHOST, 0, 131072, heartbeat_sec,
-                                      AMQP_SASL_METHOD_PLAIN, sf->sf_user, sf->sf_password);
+    /* Ask for connection.blocked / unblocked (merged into rabbitmq-c's default capabilities). */
+    amqp_table_entry_t cap = {.key = amqp_cstring_bytes("connection.blocked"),
+                              .value = {.kind = AMQP_FIELD_KIND_BOOLEAN, .value.boolean = 1}};
+    amqp_table_entry_t prop = {.key = amqp_cstring_bytes("capabilities"),
+                               .value = {.kind = AMQP_FIELD_KIND_TABLE,
+                                         .value.table = {.num_entries = 1, .entries = &cap}}};
+    amqp_table_t props = {.num_entries = 1, .entries = &prop};
+    amqp_rpc_reply_t ret =
+        amqp_login_with_properties(conn, RMQ_VHOST, 0, 131072, heartbeat_sec, &props,
+                                   AMQP_SASL_METHOD_PLAIN, sf->sf_user, sf->sf_password);
 
     if (ret.reply_type != AMQP_RESPONSE_NORMAL) {
 #ifdef DEBUG
@@ -486,34 +592,9 @@ static int rmq_open_tcp_and_login(amqp_connection_state_t conn, struct stats_buf
   }
 #endif
 
-  {
-    amqp_rpc_reply_t ret;
-
-    amqp_channel_open(conn, RMQ_CHANNEL);
-    ret = amqp_get_rpc_reply(conn);
-    if (ret.reply_type != AMQP_RESPONSE_NORMAL) {
-#ifdef DEBUG
-      rmq_debug_log_rpc_reply("RMQ amqp_channel_open", ret);
-#endif
-      return -1;
-    }
-  }
-  *channel_opened_out = 1;
-  return 0;
-}
-
-static int rmq_reopen_channel(amqp_connection_state_t conn)
-{
-  amqp_rpc_reply_t ret;
-
-  amqp_channel_open(conn, RMQ_CHANNEL);
-  ret = amqp_get_rpc_reply(conn);
-  if (ret.reply_type != AMQP_RESPONSE_NORMAL) {
-#ifdef DEBUG
-    rmq_debug_log_rpc_reply("RMQ amqp_channel_open (reopen)", ret);
-#endif
+  if (rmq_open_confirm_channel(conn) < 0)
     return -1;
-  }
+  *channel_opened_out = 1;
   return 0;
 }
 
@@ -593,7 +674,7 @@ static int rmq_declare_queue_and_bind_to_exchange(amqp_connection_state_t conn,
       return -1;
     }
     /* Channel closed by broker after NOT_FOUND; reopen then create. */
-    if (rmq_reopen_channel(conn) < 0)
+    if (rmq_open_confirm_channel(conn) < 0)
       return -1;
   }
 
@@ -625,11 +706,24 @@ static int rmq_publish_text_payload(amqp_connection_state_t conn, struct stats_b
   return 0;
 }
 
-int stats_buffer_send_payload(struct stats_buffer *sf)
+int stats_buffer_send_payload(struct stats_buffer *sf, uint64_t *tag)
 {
+  *tag = 0;
+  if (rmq_blocked) {
+    rmq_blocked_skips++;
+    rmq_note_send_failure("RMQ broker blocks publishers (connection.blocked); sends skipped",
+                          rmq_blocked_skips, &rmq_logged_blocked);
+    return STATS_BUFFER_SEND_BLOCKED;
+  }
 #ifdef STATS_BUFFER_TEST_SEND_HOOK
   /* Tests stop here; the broker path below still compiles (no unused static helpers). */
-  return stats_buffer_test_send_hook(sf);
+  {
+    int rc = stats_buffer_test_send_hook(sf);
+
+    if (rc == STATS_BUFFER_TEST_SEND_UNCONFIRMED)
+      *tag = ++rmq_next_tag;
+    return rc == STATS_BUFFER_TEST_SEND_UNCONFIRMED ? 0 : rc;
+  }
 #endif
   if (rmq_ensure_connected(sf) < 0) {
     rmq_connect_failures++;
@@ -655,9 +749,11 @@ int stats_buffer_send_payload(struct stats_buffer *sf)
     return -1;
   }
 
+  *tag = ++rmq_next_tag;
   monitor_release_log_clear_latch(&rmq_logged_connect_fail);
   monitor_release_log_clear_latch(&rmq_logged_queue_fail);
   monitor_release_log_clear_latch(&rmq_logged_publish_fail);
+  monitor_release_log_clear_latch(&rmq_logged_blocked);
   rmq_note_publish_success();
   return 0;
 }
@@ -685,7 +781,8 @@ void stats_buffer_rmq_service_io(void)
   tv0.tv_sec = 0;
   tv0.tv_usec = 0;
 
-  /* Heartbeats are driven inside wait_frame_inner(); publish-only workloads need periodic calls. */
+  /* Heartbeats are driven inside wait_frame_inner(); publish-only workloads need periodic calls.
+   * The frames carry the broker's confirms and connection.blocked / unblocked. */
   for (n = 0; n < 64; n++) {
     st = amqp_simple_wait_frame_noblock(rmq_conn, &frame, &tv0);
     if (st == AMQP_STATUS_TIMEOUT)
@@ -698,5 +795,9 @@ void stats_buffer_rmq_service_io(void)
       rmq_arm_connect_backoff();
       return;
     }
+    if (frame.frame_type == AMQP_FRAME_METHOD)
+      stats_buffer_rmq_handle_method(frame.payload.method.id, frame.payload.method.decoded);
   }
+  /* Decoded frames live in the connection's pools until released. */
+  amqp_maybe_release_buffers(rmq_conn);
 }

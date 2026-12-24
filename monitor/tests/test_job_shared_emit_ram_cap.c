@@ -121,7 +121,7 @@ static void drain_and_teardown(struct sf_ring_buffer *ring, struct stats_buffer_
                                const char *root)
 {
   g_broker_up = 1;
-  ring_buffer_resend_limited(ring, NULL, NULL, -1, -1, NULL);
+  ring_buffer_resend_limited(ring, NULL, NULL, NULL, -1, -1, NULL);
   assert(ring->q_count == 0);
   stats_buffer_collect_fixture_teardown(fx);
   dumpfile_dir = NULL;

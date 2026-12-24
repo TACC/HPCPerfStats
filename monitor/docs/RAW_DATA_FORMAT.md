@@ -38,7 +38,7 @@ All of these hold the same text format:
 | `<archive_dir>/<host>/current` and `<archive_dir>/<host>/<epoch>` on the HPCPerfStats server | What `listend.py` writes: every RabbitMQ message from the node, appended as received. A message that starts with `$` (a new header) starts a new `current`; each file is also hard-linked to a name that is the unix time of its first sample, so `current` and the newest digit file are usually the same file. |
 | `/var/lib/hpcperfstats/dump/` on a compute node | Dumpfiles: samples the daemon could not send to RabbitMQ, saved to be sent later. |
 | `/dev/shm/hpcperfstatsd-debug/{schema,fast,full}` on a node running a DEBUG build | The last schema message, the last `@fast` sample and the last `@full` sample (`*.burst` hold a whole shared-node tick). |
-| A RabbitMQ message body | One payload: a header block and/or one or more samples. |
+| A RabbitMQ message body | One payload: a header block and/or one or more samples, ending with one `%spool` line. |
 
 Text is UTF-8 (in practice ASCII), one record per line, `\n` line endings. Blank lines carry no
 data; the daemon starts every sample with one.
@@ -167,7 +167,9 @@ sample.
 
 ## Mark lines: `%`
 
-Marks come right after a sample header and record events of that moment:
+Collect-time marks come right after a sample header and record events of that moment.
+The send-time `%spool` mark is the last line of every RabbitMQ message instead, so it follows
+the last row of the message's last sample:
 
 | Mark | When | Meaning |
 |------|------|---------|
@@ -175,8 +177,46 @@ Marks come right after a sample header and record events of that moment:
 | `%end <jobid>` | A job ended. | Written together with a header block. The sample still carries the ending job's id; the next sample carries `-` (or the next job). |
 | `%jobs jids=<id>,<id>,...` | Shared-node builds, when the node is split between jobs or one job holds only part of it. | Every job on the node at this moment. |
 | `%affinity jid=<id> cpus=<list> gpus=<list> cg=<source>` | Same. | The CPUs (Linux list syntax, `0-3,8`) and GPU indices (`0,1`, or `-` for none) granted to job `<id>`. `cg=sched` says the CPU list came from the job step's scheduler affinity. |
+| `%spool v=1 t=<time> left_s=<s> bind=<bound> ...` | Every message, as its last line, written when the message is sent (also for a `$` message and for samples sent from the spool). | Spool headroom of the node at send time; the fields are in [The `%spool` mark](#the-spool-mark). |
 
 Readers should keep marks they do not recognize.
+
+### The `%spool` mark
+
+```text
+%spool v=1 t=1767225960.250000 left_s=172500 bind=records unsent_records=10 cap_records=5760 spool_bytes=0 guard_bytes=2147483648 disk_avail_bytes=401230725120 rate_records_per_s=0.033333 rate_bytes_per_s=33 dropped=0 fallback=0
+```
+
+The daemon computes it once per send round, so every message of one round carries the same
+line, and a message drained from the spool after an outage carries the values of the moment it
+was sent, not of the moment its samples were taken.
+
+| Field | Meaning |
+|-------|---------|
+| `v` | Format version, `1`. Ignore a `%spool` line with a version you do not know. |
+| `t` | Unix time (UTC seconds, 6 decimals) when the message was built; not the time of its samples. |
+| `left_s` | Seconds of new samples the node can still hold, counted from `t`, if nothing is sent after `t`, before the spool drops an unsent record. An integer, 0 or more; a lower bound. |
+| `bind` | Which bound set `left_s`: `records` (the spool record cap), `guard` (the spool byte guard), `disk` (free space of the spool filesystem), `ram` (the RAM ring while spool writes fail), or `warmup` (see below). |
+| `unsent_records` | Samples not yet sent: RAM ring plus spool, at `t`. |
+| `cap_records` | Spool record cap (`buffer_hours` of samples, or `buffer_max`); the RAM ring cap while `fallback=1`; `-1` without a record cap. |
+| `spool_bytes` | Bytes of spool files on disk. |
+| `guard_bytes` | Spool byte guard. |
+| `disk_avail_bytes` | Bytes free on the spool filesystem for unprivileged writers (`statvfs` `f_bavail`, a lower bound for the daemon); `-1` when they could not be read. |
+| `rate_records_per_s` | Measured rate of new samples, records per second (a node shared by N jobs writes N per tick). |
+| `rate_bytes_per_s` | Measured rate of new sample bytes, spool framing included. |
+| `dropped` | Unsent samples the spool dropped since the daemon started. |
+| `fallback` | `1` while spool writes fail and samples stay in the RAM ring. |
+
+`left_s` is the smallest of: free records (`cap_records - unsent_records`) over the record rate;
+free guard bytes (`guard_bytes - spool_bytes`) and `disk_avail_bytes` over the byte rate; or, while
+`fallback=1`, free RAM ring slots over the record rate alone.
+The rates are measured over at least `max(sample_freq_slow, 2 * send_freq)` seconds, so slow-tier
+samples are averaged in.
+Until the daemon has measured that long (after start or a configuration reload), or when no
+sample arrived in that time, `bind=warmup`: only the byte bounds count, and `left_s` is `0` when
+there is none.
+A consumer that has not heard from the node since `t` can count on `left_s - (now - t)` more
+seconds before the node drops data.
 
 ## Data rows
 
@@ -369,6 +409,9 @@ deltas by (type, device, key), not by sample.
 [header block][full sample with %end]  job ends; also every 6 h and at restart
 ```
 
+- Each RabbitMQ message ends with one `%spool` line, so a listend archive holds one after the
+  last sample of every message. A message carries a header block with its sample, or up to ten
+  samples; in normal operation that is the samples of one send interval.
 - In listend archives each header block starts a new file, so a file normally begins with `$`.
   Dumpfiles, DEBUG captures and concatenations may hold several header blocks, or rows with no
   header above them: carry the previous file's header forward.

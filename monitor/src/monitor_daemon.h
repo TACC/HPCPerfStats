@@ -28,6 +28,8 @@ extern double sample_freq;
 extern double sample_freq_slow;
 extern double send_freq;
 extern double buffer_hours;
+/* Seconds a published message may wait for the broker's ack (conf rmq_confirm_timeout). */
+extern double rmq_confirm_timeout;
 extern int enable_slow_tier;
 extern enum cpu_counter_mode cpu_counter_mode;
 /* PMU contention conf keys (perf_util_contention.h defaults): window in collects, threshold as a

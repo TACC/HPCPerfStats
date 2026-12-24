@@ -67,13 +67,14 @@ If a spool write fails (disk full, I/O error, permissions), the daemon logs it o
 Release builds log one `hourly status:` line to the journal.
 Its spool tokens are:
 
-| Token             | Meaning                                                         |
-| ----------------- | --------------------------------------------------------------- |
-| `spooled=`        | Unsent records on disk                                          |
-| `spool_bytes=`    | Bytes of segment and adopted dump files                         |
-| `spool_dropped=`  | Unsent records dropped by the `buffer_hours` cap or 2 GiB guard |
-| `spool_fallback=` | `1` while spool writes fail and samples stay in RAM             |
-| `spool_bad=`      | Malformed records skipped while reading the spool               |
+| Token             | Meaning                                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spooled=`        | Unsent records on disk                                                                                                                                                |
+| `spool_bytes=`    | Bytes of segment and adopted dump files                                                                                                                               |
+| `spool_dropped=`  | Unsent records dropped by the `buffer_hours` cap or 2 GiB guard                                                                                                       |
+| `spool_fallback=` | `1` while spool writes fail and samples stay in RAM                                                                                                                   |
+| `spool_bad=`      | Malformed records skipped while reading the spool                                                                                                                     |
+| `spool_left_s=`   | Spool headroom in seconds (`left_s` of the last `%spool` line); computed at the last send round, so up to one send interval old, more while the broker is unreachable |
 
 `buffered=<N>/<WINDOW>` on the same line is the RAM ring depth against the RAM window.
 

@@ -319,6 +319,18 @@ void monitor_options_apply_daemon_conf_kv(const char *key, const char *value_lin
       monitor_log_warn("%s: ignoring invalid send_freq `%s` in file %s\n", app_name, value_line,
                        conf_file_name);
   }
+  if (strcmp(key, "rmq_confirm_timeout") == 0) {
+    double v;
+
+    if (parse_double_arg(value_line, &v) == 0 && v > 0.0) {
+      rmq_confirm_timeout = v;
+      monitor_log_debug("%s: Setting rmq_confirm_timeout to %f based on file %s\n", app_name, v,
+                        conf_file_name);
+    } else {
+      monitor_log_warn("%s: ignoring invalid rmq_confirm_timeout `%s` in file %s\n", app_name,
+                       value_line, conf_file_name);
+    }
+  }
   if (strcmp(key, "buffer_hours") == 0) {
     if (sscanf(value_line, "%lf", &buffer_hours) == 1)
       monitor_log_debug("%s: Setting buffer hours to %f based on file %s\n", app_name, buffer_hours,

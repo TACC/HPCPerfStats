@@ -73,10 +73,13 @@ class Header:
 
 
 class Mark(NamedTuple):
-    """One ``%`` line, attached to the sample header it follows.
+    """One ``%`` line, attached to the sample it belongs to.
+
+    Collect-time marks follow their sample header; the send-time ``%spool`` mark is the last line
+    of a message and lands on that message's last sample.
 
     Attributes:
-        kind: First word: ``begin``, ``end``, ``jobs``, ``affinity``, or any other
+        kind: First word: ``begin``, ``end``, ``jobs``, ``affinity``, ``spool``, or any other
             word a newer daemon emits.
         text: The full line without the ``%``.
         args: Positional words after ``kind`` (``%begin 12345`` -> ``("12345",)``).

@@ -29,7 +29,7 @@ set -euo pipefail
 
 ACTION="${1:-}"
 if [[ -z "${ACTION}" ]]; then
-  echo "usage: $0 <start|stop>" >&2
+  echo "usage: $0 <start|stop|ctl ARGS...>" >&2
   exit 2
 fi
 
@@ -230,12 +230,13 @@ EOF
   run_rmqctl set_user_tags "${RMQ_USER}" management
 }
 
-stop_rabbitmq() {
+# rabbitmqctl environment for the started node; returns 1 when no install is found.
+ctl_env() {
   if [[ -z "${RABBITMQ_HOME:-}" ]]; then
     if [[ -x "${RABBITMQ_PREFIX}/sbin/rabbitmqctl" ]]; then
       RABBITMQ_HOME="${RABBITMQ_PREFIX}"
     else
-      return 0
+      return 1
     fi
   fi
   export RABBITMQ_HOME
@@ -243,6 +244,10 @@ stop_rabbitmq() {
   RABBITMQ_ERLANG_COOKIE="$(rmq_cookie)"
   export RABBITMQ_ERLANG_COOKIE
   export PATH="${ERLANG_HOME:-${ERLANG_PREFIX}}/bin:${RABBITMQ_HOME}/sbin:${PATH}"
+}
+
+stop_rabbitmq() {
+  ctl_env || return 0
   timeout 30 "${RABBITMQ_HOME}/sbin/rabbitmqctl" shutdown || true
 }
 
@@ -253,8 +258,13 @@ start)
 stop)
   stop_rabbitmq
   ;;
+ctl)
+  shift
+  ctl_env || { echo "error: no RabbitMQ install under ${INSTALL_ROOT}" >&2; exit 1; }
+  run_rmqctl "$@"
+  ;;
 *)
-  echo "usage: $0 <start|stop>" >&2
+  echo "usage: $0 <start|stop|ctl ARGS...>" >&2
   exit 2
   ;;
 esac
