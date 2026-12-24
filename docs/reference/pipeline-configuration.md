@@ -90,13 +90,13 @@ The `db` service sets the same two server parameters, so non-Django clients inhe
 
 `sync_timedb` seals each day's `YYYY-MM-DD.tar` to `YYYY-MM-DD.tar.zst` with zstd inside `pipeline`.
 
-| Key                             | Default | Effect                                                                                                                                                                                  |
-| ------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `archive_zstd_threads`          | `4`     | Seal, restore and archive decompress: `4` -> zstd `-T4`; `0` -> `-T0` (all logical cores per zstd process)                                                                              |
-| `ingest_zstd_threads`           | `4`     | Ingest and populate sealed streams: `4` -> `-T4`; `0` -> `-T0`                                                                                                                          |
-| `archive_seal_parallel_workers` | `2`     | Max daily tar seals at once (process-wide seal slots); under space pressure sync_timedb raises this by itself to a quarter of its CPUs, at most 6; set `1` on a saturated shared volume |
-| `archive_zstd_level`            | `9`     | Compression level                                                                                                                                                                       |
-| `sync_pipeline_drop_page_cache` | `yes`   | Linux-only `posix_fadvise` on pipeline file I/O (ingest streaming, archive zstd, tar paths)                                                                                             |
+| Key                             | Default | Effect                                                                                                                 |
+| ------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `archive_zstd_threads`          | `4`     | Seal, restore and archive decompress: `4` -> zstd `-T4`; `0` -> `-T0` (all logical cores per zstd process)             |
+| `ingest_zstd_threads`           | `4`     | Ingest and populate sealed streams: `4` -> `-T4`; `0` -> `-T0`                                                         |
+| `archive_seal_parallel_workers` | `2`     | Max daily tar seals at once (process-wide seal slots), also under space pressure; set `1` on a saturated shared volume |
+| `archive_zstd_level`            | `9`     | Compression level                                                                                                      |
+| `sync_pipeline_drop_page_cache` | `yes`   | Linux-only `posix_fadvise` on pipeline file I/O (ingest streaming, archive zstd, tar paths)                            |
 
 `archive_zstd_threads` and `archive_zstd_level` are also the `--threads` and `--level` defaults of `scripts/seal_open_daily_tars_to_zst.sh` and `scripts/migrate_daily_archive_gz_to_zst.sh`.
 A `day_close` with no free seal slot yields `reason=seal_slot_busy`, and its slot does other work.
@@ -366,7 +366,7 @@ These variables override INI or code defaults inside the containers; production 
 gunicorn_workers x max(api_small_executor_max_workers, parallel_db_prefetch_max)
 + listend_db_ingest_pool_processes + metrics_pool_processes
 + metrics_prewarm_processes + public_ef_pool(4)
-+ sync_ingest_pool_processes + max(sync_day_close_max_inflight, archive_seal_parallel_workers, 6) + 2
++ sync_ingest_pool_processes + sync_day_close_max_inflight + 2
 + sync_archive_pool_processes + reserve(32)
 ```
 

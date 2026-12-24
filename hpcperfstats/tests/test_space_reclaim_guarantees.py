@@ -1,11 +1,11 @@
 """Reclaim guarantees: under space pressure the pipeline can always free space.
 
 hpcperfstats02 filled to 0 bytes twice in 2026-12 while 27 days waited to
-seal. These tests pin the user decisions of 2026-12-23: more seal slots under
-pressure, restored tars and sealed days first, room for a seal next to a
-growing broker, copy appends that let a day finish, slots taken back from a
-stalled stage, no integrity sweep while samples are about to be lost, and
-restore partials dropped at boot.
+seal. These tests pin the user decisions of 2026-12-23 and 2026-12-24: the
+configured seal slots also under pressure, restored tars and sealed days
+first, room for a seal next to a growing broker, copy appends that let a day
+finish, slots taken back from a stalled stage, no integrity sweep while
+samples are about to be lost, and restore partials dropped at boot.
 """
 
 from __future__ import annotations
@@ -67,35 +67,19 @@ def _tar(tmp_path, day: str, *, tar: bytes = b"t", zst: bytes | None = None):
   return str(path)
 
 
-@pytest.mark.parametrize(
-  ("pressure", "configured", "cores", "want"),
-  [
-    (False, 2, 64, 2),  # normal operation keeps the setting
-    (True, 2, 64, 6),
-    (True, 2, 16, 4),
-    (True, 2, 2, 2),  # a small host never drops below the setting
-    (True, 1, 1, 1),
-    (True, 8, 64, 8),
-  ],
-)
-def test_seal_slot_cap_opens_under_pressure(
-  monkeypatch, pressure, configured, cores, want
+@pytest.mark.parametrize("pressure", [True, False])
+@pytest.mark.parametrize("configured", [1, 2, 8])
+def test_seal_slot_cap_is_the_setting_with_and_without_pressure(
+  monkeypatch, pressure, configured
 ):
+  """More seals on a saturated disk only delay the first one to finish."""
   _pressure(monkeypatch, pressure)
   monkeypatch.setattr(
     cfg, "get_archive_seal_parallel_workers", lambda: configured
   )
-  monkeypatch.setattr(cfg, "get_effective_cores", lambda: cores)
-  monkeypatch.setattr(os, "process_cpu_count", lambda: 128)
-  assert ah.seal_slot_cap() == want
-
-
-def test_seal_slot_cap_counts_only_cpus_the_process_may_use(monkeypatch):
-  _pressure(monkeypatch, True)
-  monkeypatch.setattr(cfg, "get_archive_seal_parallel_workers", lambda: 1)
-  monkeypatch.setattr(cfg, "get_effective_cores", lambda: 128)
-  monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
-  assert ah.seal_slot_cap() == 2
+  monkeypatch.setattr(cfg, "get_effective_cores", lambda: 64)
+  monkeypatch.setattr(os, "process_cpu_count", lambda: 64)
+  assert ah.seal_slot_cap() == configured
 
 
 def test_free_seal_slot_goes_to_a_restored_tar_before_an_older_day(
@@ -458,12 +442,12 @@ def test_coordinator_passes_the_stalled_days_to_the_fill(monkeypatch):
   assert seen["stalled_n"] == 1
 
 
-@pytest.mark.parametrize(("pressure", "want"), [(True, 6), (False, 2)])
-def test_day_close_cap_follows_the_seal_slots_under_pressure(
-  monkeypatch, tmp_path, pressure, want
+@pytest.mark.parametrize("pressure", [True, False])
+def test_day_close_cap_is_the_setting_with_and_without_pressure(
+  monkeypatch, tmp_path, pressure
 ):
   _pressure(monkeypatch, pressure)
-  monkeypatch.setattr(cfg, "get_archive_seal_parallel_workers", lambda: 2)
+  monkeypatch.setattr(cfg, "get_archive_seal_parallel_workers", lambda: 4)
   monkeypatch.setattr(cfg, "get_effective_cores", lambda: 64)
   monkeypatch.setattr(os, "process_cpu_count", lambda: 64)
   monkeypatch.setattr(cfg, "get_sync_day_close_max_inflight", lambda: 2)
@@ -481,10 +465,10 @@ def test_day_close_cap_follows_the_seal_slots_under_pressure(
       tgz_archive_dir=str(tmp_path),
       archive_data_dir=str(tmp_path),
     )
-  assert submitted == want
+  assert submitted == 2
 
 
-def test_orchestrator_sizes_the_day_close_pool_for_pressure(
+def test_orchestrator_sizes_the_day_close_pool_for_stalled_days(
   monkeypatch, tmp_path
 ):
   from hpcperfstats.tests.test_sync_timedb_last_exit import (
@@ -493,7 +477,7 @@ def test_orchestrator_sizes_the_day_close_pool_for_pressure(
   )
 
   archive = stub_orchestrator_boot(monkeypatch, tmp_path, stop="run_once")
-  monkeypatch.setattr(cfg, "get_archive_seal_parallel_workers", lambda: 12)
+  monkeypatch.setattr(cfg, "get_sync_day_close_max_inflight", lambda: 3)
   sizes: dict[str, int] = {}
 
   class _Pool(ThreadPoolExecutor):
@@ -503,7 +487,7 @@ def test_orchestrator_sizes_the_day_close_pool_for_pressure(
 
   monkeypatch.setattr(qo, "ThreadPoolExecutor", _Pool)
   _run(archive, run_once=True)
-  assert sizes[qo.DAY_CLOSE_THREAD_NAME_PREFIX] == 14
+  assert sizes[qo.DAY_CLOSE_THREAD_NAME_PREFIX] == 5
 
 
 def test_a_stage_that_beats_is_never_stalled(monkeypatch):

@@ -68,7 +68,6 @@ Attributes:
   SEAL_BROKER_GROWTH_DAYS: Days of inflow the broker may buffer while one
     seal runs (seal admission counts them as used).
   DAY_CLOSE_STALL_EXTRA_SLOTS: Most day_close places opened for stalled days.
-  SEAL_SLOTS_PRESSURE_MAX: Most seal slots space pressure opens.
   TIER_STEP_FRACTION: Minimum gap between two tiers, as a fraction of the
     filesystem size.
   TIER_MIN_STEP_BYTES: Minimum gap between two tiers in bytes.
@@ -124,7 +123,6 @@ LISTEND_RESUME_INFLOW_DAYS = 0.5
 BROKER_LIMIT_FACTOR = 0.2
 BROKER_MIN_INFLOW_DAYS = 0.25
 SEAL_BROKER_GROWTH_DAYS = 0.25
-SEAL_SLOTS_PRESSURE_MAX = 6
 DAY_CLOSE_STALL_EXTRA_SLOTS = 2
 TIER_STEP_FRACTION = 0.002
 TIER_MIN_STEP_BYTES = 1 << 30
@@ -581,26 +579,23 @@ def tiers(path: str) -> Tiers | None:
   )
 
 
-def day_close_thread_max(day_close: int, seal: int) -> int:
+def day_close_thread_max(day_close: int) -> int:
   """
   Return the most day_close jobs that can run at once.
 
-  Space pressure raises the day_close cap to the seal slots it opens, and
-  stalled days open ``DAY_CLOSE_STALL_EXTRA_SLOTS`` more places.
+  Stalled days open ``DAY_CLOSE_STALL_EXTRA_SLOTS`` places above the cap.
 
   Args:
     day_close (int): ``sync_day_close_max_inflight``.
-    seal (int): ``archive_seal_parallel_workers``.
 
   Returns:
     int: Thread pool size, and the day_close share of the PostgreSQL budget.
 
   Examples:
-    >>> day_close_thread_max(8, 2)
+    >>> day_close_thread_max(8)
     10
   """
-  most = max(int(day_close), int(seal), SEAL_SLOTS_PRESSURE_MAX)
-  return most + DAY_CLOSE_STALL_EXTRA_SLOTS
+  return int(day_close) + DAY_CLOSE_STALL_EXTRA_SLOTS
 
 
 def broker_growth_bytes(path: str, free: int) -> int:

@@ -250,10 +250,9 @@ def seal_slot_cap() -> int:
   """
   Return how many seals may run at once in the process.
 
-  ``archive_seal_parallel_workers``; under space pressure, when only a
-  finished seal gives space back, a quarter of the usable CPUs up to
-  ``asb.SEAL_SLOTS_PRESSURE_MAX`` when that is more. Usable CPUs are the
-  configured cores within the process affinity (the container's cpuset).
+  ``archive_seal_parallel_workers``, also under space pressure: space comes
+  back when a seal finishes, and more seals on a saturated disk only delay
+  the first one.
 
   Returns:
     int: At least 1.
@@ -262,13 +261,7 @@ def seal_slot_cap() -> int:
     >>> seal_slot_cap() >= 1
     True
   """
-  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
-
-  configured = max(1, int(cfg.get_archive_seal_parallel_workers()))
-  if not sp.under_pressure():
-    return configured
-  cores = min(int(cfg.get_effective_cores()), os.process_cpu_count() or 1)
-  return max(configured, min(cores // 4, asb.SEAL_SLOTS_PRESSURE_MAX))
+  return max(1, int(cfg.get_archive_seal_parallel_workers()))
 
 
 def day_reclaim_order(tar_path: str, *, pressure: bool) -> tuple[bool, bool]:

@@ -18,7 +18,6 @@ from typing import Any
 from hpcperfstats.dbload.lib.archive_space_budget import day_close_thread_max
 from hpcperfstats.dbload.lib.conf_parser import (
   get_api_small_executor_max_workers,
-  get_archive_seal_parallel_workers,
   get_gunicorn_workers,
   get_listend_db_ingest_pool_processes,
   get_metrics_pool_processes,
@@ -63,9 +62,7 @@ def estimate_django_pg_slot_peak() -> dict[str, Any]:
   # One PostgreSQL connection per Bokeh prewarm worker process.
   prewarm = max(0, int(get_metrics_prewarm_processes()))
   ingest = max(1, int(get_sync_ingest_pool_processes()))
-  day_close = day_close_thread_max(
-    get_sync_day_close_max_inflight(), get_archive_seal_parallel_workers()
-  )
+  day_close = day_close_thread_max(get_sync_day_close_max_inflight())
   archive = max(0, int(get_sync_archive_pool_processes()))
   web = gunicorn * executor
   peak = (

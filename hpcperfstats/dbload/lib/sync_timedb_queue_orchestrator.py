@@ -217,7 +217,6 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   remove_orphan_salvage_tails_in_daily_dir,
   restore_restorable_quarantines,
   seal_guard_missing_members,
-  seal_slot_cap,
   seal_slot_census_token,
   seal_slot_reserved_for,
   set_stalled_seal_slots,
@@ -8233,8 +8232,6 @@ def _fill_day_close_slots(
   )
   _prioritize_day_close_list_oldest_first(client)
   cap = max(1, int(cfg.get_sync_day_close_max_inflight()))
-  if space.under_pressure(tgz_archive_dir):
-    cap = max(cap, seal_slot_cap())
   cap += min(int(stalled_n), budget.DAY_CLOSE_STALL_EXTRA_SLOTS)
   submitted = 0
   backoff_skips = 0
@@ -10314,9 +10311,7 @@ def run_sync_timedb_queue_orchestrator(
     busy_lock = threading.Lock()
     run_once_exit = threading.Event()
     day_executor = ThreadPoolExecutor(
-      max_workers=budget.day_close_thread_max(
-        day_close_workers, cfg.get_archive_seal_parallel_workers()
-      ),
+      max_workers=budget.day_close_thread_max(day_close_workers),
       thread_name_prefix=DAY_CLOSE_THREAD_NAME_PREFIX,
     )
     threads: list[tuple[str, threading.Thread]] = []

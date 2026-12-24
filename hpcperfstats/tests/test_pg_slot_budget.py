@@ -17,7 +17,6 @@ def test_estimate_django_pg_slot_peak_formula(monkeypatch):
   monkeypatch.setattr(budget, "get_sync_ingest_pool_processes", lambda: 32)
   monkeypatch.setattr(budget, "get_sync_day_close_max_inflight", lambda: 4)
   monkeypatch.setattr(budget, "get_sync_archive_pool_processes", lambda: 2)
-  monkeypatch.setattr(budget, "get_archive_seal_parallel_workers", lambda: 2)
 
   est = budget.estimate_django_pg_slot_peak()
   web = 32 * 4
@@ -28,8 +27,8 @@ def test_estimate_django_pg_slot_peak_formula(monkeypatch):
     + 24
     + budget.PUBLIC_EF_SLOTS
     + 32
-    + 6
-    + 2  # seal slots under pressure, and places for stalled days
+    + 4
+    + 2  # places for stalled days
     + 2
     + budget.RESERVE_SLOTS
   )
@@ -56,7 +55,6 @@ def test_estimate_django_pg_slot_peak_warns_at_eighty_percent(monkeypatch):
   monkeypatch.setattr(budget, "get_sync_ingest_pool_processes", lambda: 32)
   monkeypatch.setattr(budget, "get_sync_day_close_max_inflight", lambda: 4)
   monkeypatch.setattr(budget, "get_sync_archive_pool_processes", lambda: 2)
-  monkeypatch.setattr(budget, "get_archive_seal_parallel_workers", lambda: 2)
 
   est = budget.estimate_django_pg_slot_peak()
   assert est["peak"] >= est["warn_threshold"]
