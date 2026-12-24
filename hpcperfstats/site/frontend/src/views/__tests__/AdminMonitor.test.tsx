@@ -76,7 +76,9 @@ function mockSectionQuery(
                         ? { ingest_coverage: fixture.data }
                         : section === "data_quality"
                           ? { data_quality: fixture.data }
-                          : {};
+                          : section === "archive_space"
+                            ? { archive_space: fixture.data }
+                            : {};
       return {
         data: pickResponse(raw as never),
         error: fixture.error ?? null,
@@ -101,6 +103,26 @@ describe("AdminMonitor", () => {
     mockSectionQuery({});
     renderWithProviders(<AdminMonitor />);
     expect(screen.getByText("HPCPerfStats Monitor")).toBeInTheDocument();
+  });
+
+  it("shows the archive space alert on page load, with no section expanded", () => {
+    mockSectionQuery({
+      archive_space: {
+        data: { at: 1798000000, free_bytes: 1e12, loss_s: 7200, alerts: ["archive_data_loss_near"] },
+      },
+    });
+    renderWithProviders(<AdminMonitor />);
+    expect(screen.getByTestId("admin-monitor-archive-space-alert")).toHaveTextContent(
+      "Samples will be lost in about 2 hours",
+    );
+  });
+
+  it("says so when the archive space forecast cannot be loaded", () => {
+    mockSectionQuery({ archive_space: { error: "Forbidden" } });
+    renderWithProviders(<AdminMonitor />);
+    expect(
+      screen.getByText("Error loading the archive space forecast: Forbidden"),
+    ).toBeInTheDocument();
   });
 
   it("loads host stats when section is expanded", async () => {

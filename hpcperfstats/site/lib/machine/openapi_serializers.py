@@ -6,6 +6,10 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from hpcperfstats.dbload.lib.archive_space_forecast import (
+  ARCHIVE_SPACE_ALERT_KINDS,
+)
+
 
 class ErrorDetailSerializer(serializers.Serializer):
   """
@@ -689,6 +693,29 @@ class AdminMonitorDataQualitySerializer(serializers.Serializer):
   computed_at = serializers.CharField()
 
 
+class AdminMonitorArchiveSpaceSerializer(serializers.Serializer):
+  """
+  ``section=archive_space`` payload: ``archive_space_forecast.Forecast``.
+
+  Subclasses ``Serializer``; times are Unix seconds and a null value is one
+  that is not measured or not heading towards the limit.
+  """
+
+  version = serializers.IntegerField()
+  at = serializers.FloatField()
+  free_bytes = serializers.IntegerField()
+  free_rate = serializers.FloatField(allow_null=True)
+  reclaim_per_h = serializers.FloatField(allow_null=True)
+  node_spool_s = serializers.FloatField()
+  node_spool_reported = serializers.BooleanField()
+  blocked_since = serializers.FloatField(allow_null=True)
+  loss_s = serializers.FloatField(allow_null=True)
+  sealed_full_days = serializers.FloatField(allow_null=True)
+  alerts = serializers.ListField(
+    child=serializers.ChoiceField(choices=ARCHIVE_SPACE_ALERT_KINDS)
+  )
+
+
 class AdminMonitorResponseSerializer(serializers.Serializer):
   """
   Section keys at top level; only one or a combined bundle is present per.
@@ -705,6 +732,9 @@ class AdminMonitorResponseSerializer(serializers.Serializer):
   telemetry_health = serializers.DictField(required=False)
   ingest_coverage = serializers.DictField(required=False)
   data_quality = AdminMonitorDataQualitySerializer(required=False)
+  archive_space = AdminMonitorArchiveSpaceSerializer(
+    required=False, allow_null=True
+  )
 
 
 class HealthCheckSerializer(serializers.Serializer):

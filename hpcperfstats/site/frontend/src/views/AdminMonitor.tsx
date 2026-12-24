@@ -19,6 +19,8 @@ import PageStateRoot from "../components/PageStateRoot";
 import AdminMonitorDataQualityPanel, {
   dataQualitySectionTitle,
 } from "../components/AdminMonitorDataQualityPanel";
+import AdminMonitorArchiveSpaceAlert from "../components/AdminMonitorArchiveSpaceAlert";
+import type { AdminMonitorArchiveSpace } from "@/api/generated/models/adminMonitorArchiveSpace";
 import type { AdminMonitorDataQuality } from "@/api/generated/models/adminMonitorDataQuality";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -792,6 +794,13 @@ export default function AdminMonitor() {
       (res.data_quality as AdminMonitorDataQuality | null | undefined) || null,
   });
 
+  const { data: archiveSpace, error: archiveSpaceError } = useAdminMonitorSectionQuery({
+    section: "archive_space",
+    enabled: true,
+    pickResponse: (res: AdminMonitorSectionResponse) =>
+      (res.archive_space as AdminMonitorArchiveSpace | null | undefined) || null,
+  });
+
   const ingestCoverageTitle = useMemo(() => {
     if (!ingestCoverage) return "Ingest vs Job Detail coverage";
     if (ingestCoverage.sweeper_state === "sweep_disabled") {
@@ -951,6 +960,15 @@ export default function AdminMonitor() {
   return (
     <PageStateRoot state="ready">
       <h1 className="mb-3 text-2xl font-semibold tracking-tight">HPCPerfStats Monitor</h1>
+
+      <AdminMonitorArchiveSpaceAlert space={archiveSpace} />
+      {archiveSpaceError && (
+        <BannerErrorMessage
+          variant="inline"
+          className="mb-4"
+          message={`Error loading the archive space forecast: ${archiveSpaceError}`}
+        />
+      )}
 
       <AdminMonitorCollapsibleSection
         open={hostTimeExpanded}

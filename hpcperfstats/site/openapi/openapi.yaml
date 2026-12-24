@@ -26,6 +26,9 @@ paths:
         - ?section=data_quality -> {"data_quality": {"checks": [Q1..Q4],
           "computed_at": ...}} (``admin_monitor_data_quality``; never part of the
           full bundle)
+        - ?section=archive_space -> {"archive_space": {...}} (the forecast
+          sync_timedb last published, or null when it is absent or old; one file
+          read, never cached, never part of the full bundle)
         - omitted/other       -> {"host_stats": [...], "rabbitmq_host_stats": [...],
                                   "cache_stats": {...},
                                     "rabbitmq_stats":
@@ -1704,6 +1707,62 @@ paths:
           description: Forbidden
 components:
   schemas:
+    AdminMonitorArchiveSpace:
+      type: object
+      description: |-
+        ``section=archive_space`` payload: ``archive_space_forecast.Forecast``.
+
+        Subclasses ``Serializer``; times are Unix seconds and a null value is one
+        that is not measured or not heading towards the limit.
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+          format: double
+        free_bytes:
+          type: integer
+        free_rate:
+          type: number
+          format: double
+          nullable: true
+        reclaim_per_h:
+          type: number
+          format: double
+          nullable: true
+        node_spool_s:
+          type: number
+          format: double
+        node_spool_reported:
+          type: boolean
+        blocked_since:
+          type: number
+          format: double
+          nullable: true
+        loss_s:
+          type: number
+          format: double
+          nullable: true
+        sealed_full_days:
+          type: number
+          format: double
+          nullable: true
+        alerts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertsEnum'
+      required:
+      - alerts
+      - at
+      - blocked_since
+      - free_bytes
+      - free_rate
+      - loss_s
+      - node_spool_reported
+      - node_spool_s
+      - reclaim_per_h
+      - sealed_full_days
+      - version
     AdminMonitorDataQuality:
       type: object
       description: |-
@@ -1807,6 +1866,18 @@ components:
           additionalProperties: {}
         data_quality:
           $ref: '#/components/schemas/AdminMonitorDataQuality'
+        archive_space:
+          allOf:
+          - $ref: '#/components/schemas/AdminMonitorArchiveSpace'
+          nullable: true
+    AlertsEnum:
+      enum:
+      - archive_data_loss_near
+      - sealed_archive_full
+      type: string
+      description: |-
+        * `archive_data_loss_near` - archive_data_loss_near
+        * `sealed_archive_full` - sealed_archive_full
     BucketEnum:
       enum:
       - day

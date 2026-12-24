@@ -244,6 +244,26 @@ export const WIRE_AUDIT_CASES: WireAuditCase[] = [
   {
     method: "GET",
     path: "/api/admin_monitor/",
+    label: "admin_monitor section=archive_space",
+    wire: {
+      archive_space: {
+        version: 1,
+        at: 1798000000.5,
+        free_bytes: 2000000000000,
+        free_rate: -1500000.25,
+        reclaim_per_h: null,
+        node_spool_s: 172800,
+        node_spool_reported: false,
+        blocked_since: null,
+        loss_s: 36000,
+        sealed_full_days: 12.5,
+        alerts: ["archive_data_loss_near", "sealed_archive_full"],
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/admin_monitor/",
     wire: {
       host_stats: [
         {

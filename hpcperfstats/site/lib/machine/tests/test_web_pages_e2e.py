@@ -194,6 +194,9 @@ class TestWebPagesEndToEnd:
     ):
       staff_admin = client.get("/api/admin_monitor/?section=cache")
       assert staff_admin.status_code == 200
+      staff_space = client.get("/api/admin_monitor/?section=archive_space")
+      assert staff_space.status_code == 200
+      assert "archive_space" in staff_space.json()
       staff_ingest = client.post(
         "/api/sacct/ingest/?date=2026-01-01",
         data="",
@@ -215,6 +218,8 @@ class TestWebPagesEndToEnd:
 
       non_staff_admin = client.get("/api/admin_monitor/?section=cache")
       assert non_staff_admin.status_code == 403
+      non_staff_space = client.get("/api/admin_monitor/?section=archive_space")
+      assert non_staff_space.status_code == 403
       non_staff_ingest = client.post(
         "/api/sacct/ingest/?date=2026-01-01",
         data="",

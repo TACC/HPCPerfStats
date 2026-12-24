@@ -92,6 +92,7 @@ from hpcperfstats.analysis.metrics.lib.metrics import (
   filter_staff_only_job_metrics,
   job_metrics_catalog_entries,
 )
+from hpcperfstats.dbload.lib.archive_space_forecast import read_alert
 from hpcperfstats.dbload.sync_acct import (
   AccountingFileShrinkError,
   persist_accounting_daily_file,
@@ -4412,6 +4413,9 @@ def admin_monitor(request: Any) -> Any:
   - ?section=data_quality -> {"data_quality": {"checks": [Q1..Q4],
     "computed_at": ...}} (``admin_monitor_data_quality``; never part of the
     full bundle)
+  - ?section=archive_space -> {"archive_space": {...}} (the forecast
+    sync_timedb last published, or null when it is absent or old; one file
+    read, never cached, never part of the full bundle)
   - omitted/other       -> {"host_stats": [...], "rabbitmq_host_stats": [...],
                             "cache_stats": {...},
                               "rabbitmq_stats":
@@ -4537,6 +4541,9 @@ def admin_monitor(request: Any) -> Any:
     return Response(
       {"data_quality": compute_data_quality(force_refresh=refresh)}
     )
+
+  if section == "archive_space":
+    return Response({"archive_space": read_alert(cfg.get_archive_dir_path())})
 
   host_stats = cached_orm(
     KEY_ADMIN_HOST_STATS, TIMEOUT_ADMIN_STATS, _host_stats_fn

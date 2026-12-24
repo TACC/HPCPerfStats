@@ -202,6 +202,7 @@ The columnar parity tests are in [Diagnose update_metrics](../how-to/develop/dia
 - `test_csp_report_logging.py`: `csp_report` bounded body read, both report formats, rate-limited log lines, no input reflection
 - `test_server_timing_middleware.py`, `test_request_id_logging.py`: `Server-Timing` on `/api/` responses; the nginx request id on Django log records, only when well formed
 - `test_session_build_identity.py`: Staff-only `build` (commit, build time, migration head) in `GET /api/session/`
+- `test_admin_monitor_archive_space.py`: Admin Monitor `section=archive_space`: the published space forecast, null when it is absent or old, staff only, wire shape against OpenAPI
 - `test_admin_monitor_data_quality.py`: Admin Monitor `section=data_quality` (Q1-Q4) statements, bounds and classification with mocked SQL
 - `test_admin_monitor_telemetry_health.py`: Admin Monitor `section=telemetry_health` payload and findings, the scan budget (each statement capped at what is left of it, partial results with `scan_incomplete` when it runs out, the budget below the nginx `proxy_read_timeout`) and the sentinel run shares with mocked SQL
 
@@ -255,7 +256,7 @@ Every module below is a host test unless it says compose or opt-in.
 - `test_site_smoke_consistency.py`: C and T cross-check predicates and their I/O wrappers, including the `C15` Power Usage day bucket against the database
 - `test_site_smoke_fault_layer.py`: `fault_layer` classification and the whitelisted read-only truth executor
 - `test_site_smoke_constant_parity.py`: The harness cache identity header equals `cache_middleware.CACHE_IDENTITY_HEADER`; the harness Power Usage sections equal `api_power_efficiency.SECTIONS`; the SPA `REQUEST_ID_RE` in `request-id.ts` accepts exactly the ids `sanitize_request_id` keeps; the Admin Monitor section bounds in `policy.py` equal the product server bounds (the telemetry-health scan budget, the host-stats and data-quality statement timeouts), and every section maps to the `section` its `AdminMonitor.tsx` panel requests
-- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement and its section budget, `PERF-RANK-COVERAGE` (graded), `DEPLOY-MIGRATIONS`
+- `test_site_smoke_quality.py`: Q1-Q4 predicates, record-only mode, Admin Monitor data-quality agreement and its section budget, `PERF-RANK-COVERAGE` (graded), `ARCHIVE-SPACE-ALERT` (graded), `DEPLOY-MIGRATIONS`
 - `test_site_smoke_truth_sql.py`: Compose: every truth, sampler, drill-down, `C15` power day bucket, Q1-Q4 and Performance rank SQL template on the real Timescale schema within the timeout (`tests/run_db_pytest_workflow.sh`)
 - `test_site_smoke_readonly_db.py`: Compose: a write through the smoke DB session fails, also after a forced reconnect (`tests/run_db_pytest_workflow.sh`)
 - `test_run_site_smoke_wrapper.py`: `tests/run_site_smoke.sh` with stubbed podman tools: refusals, flock, image rebuild on label mismatch, secrets on stdin only, minted key 0600, SELinux bind option, log merge, timeout, exit code, the per-run staff key (minted under `--non-interactive`, sent on stdin only, revoked on success, failure, timeout and abnormal exit, non-staff fallback when the mint fails)

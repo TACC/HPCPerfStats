@@ -9,6 +9,7 @@ from hpcperfstats.tests.site_smoke_import import FakeAdapter, make_ctx
 
 # isort: off
 # site_smoke resolves only after site_smoke_import put it on sys.path.
+import pytest
 from site_smoke import policy, registry
 from site_smoke.checks import deploy, quality
 from site_smoke.config import Secrets
@@ -425,3 +426,44 @@ def test_q2_counts_only_jobs_update_metrics_lists() -> None:
   quality.compute_quality(Recording(), [])
   q2 = seen["Q2_METRICS_COMPLETENESS"]
   assert q2["min_runtime"] == quality.Q2_MIN_RUNTIME_S
+
+
+def test_space_alert_severities_cover_every_forecast_kind() -> None:
+  from hpcperfstats.dbload.lib.archive_space_forecast import (
+    ARCHIVE_SPACE_ALERT_KINDS,
+  )
+
+  assert set(quality.SPACE_ALERT_SEVERITY) == set(ARCHIVE_SPACE_ALERT_KINDS)
+
+
+@pytest.mark.parametrize(
+  ("status", "body", "severity"),
+  [
+    (200, {"archive_space": {"alerts": []}}, "info"),
+    (200, {"archive_space": {"alerts": ["sealed_archive_full"]}}, "warn"),
+    (
+      200,
+      {
+        "archive_space": {
+          "alerts": ["archive_data_loss_near", "sealed_archive_full"]
+        }
+      },
+      "fail",
+    ),
+    (200, {"archive_space": None}, "warn"),
+    (200, {"host_stats": []}, "fail"),
+    (500, None, "fail"),
+  ],
+)
+def test_space_alert_check_grades_the_section(
+  tmp_path, status, body, severity
+) -> None:
+  adapter = FakeAdapter([(status, {}, json.dumps(body))])
+  ctx = make_ctx(
+    tmp_path,
+    secrets=Secrets(operator_key="k" * 64),
+    adapter_factory=lambda: adapter,
+  )
+  (finding,) = quality.check_space_alert(ctx)
+  assert (finding.id, finding.severity) == ("ARCHIVE-SPACE-ALERT", severity)
+  assert "section=archive_space" in adapter.sent[0].url

@@ -46,6 +46,27 @@ describe("parse-api-response", () => {
     expect(parseApiResponse("GET", "/api/admin_monitor/", wire)).toEqual(wire);
   });
 
+  it("accepts the admin monitor archive_space forecast and its null form", () => {
+    const wire = {
+      archive_space: {
+        version: 1,
+        at: 1798000000.5,
+        free_bytes: 2000000000000,
+        free_rate: -1500000.25,
+        reclaim_per_h: null,
+        node_spool_s: 172800,
+        node_spool_reported: false,
+        blocked_since: null,
+        loss_s: 36000,
+        sealed_full_days: 12.5,
+        alerts: ["archive_data_loss_near", "sealed_archive_full"],
+      },
+    };
+    expect(parseApiResponse("GET", "/api/admin_monitor/", wire)).toEqual(wire);
+    const none = { archive_space: null };
+    expect(parseApiResponse("GET", "/api/admin_monitor/", none)).toEqual(none);
+  });
+
   it("accepts job monitor wire envelope", () => {
     const wire = {
       window_days: 30,

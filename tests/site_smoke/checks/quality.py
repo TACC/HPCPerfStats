@@ -16,6 +16,10 @@ ended in the Q2 window must carry a stored job-list Performance rank
 unranked jobs newest first, so a recent unranked job means the thread is not
 running or its refresh keeps failing.
 
+``ARCHIVE-SPACE-ALERT`` is graded for real: it reads the archive space
+forecast through the Admin Monitor ``section=archive_space``, the same answer
+the page banner shows.
+
 Attributes:
   Q1_WARN_MINUTES (float): Q1 warn above this age.
   Q1_FAIL_MINUTES (float): Q1 fail above this age.
@@ -33,6 +37,8 @@ Attributes:
   H8_TOLERANCE (dict[str, float]): Allowed absolute difference per Q id.
   PERF_RANK_WARN_PCT (float): PERF-RANK-COVERAGE warn below this share.
   PERF_RANK_FAIL_PCT (float): PERF-RANK-COVERAGE fail below this share.
+  SPACE_ALERT_SEVERITY (dict[str, str]): Severity per forecast alert kind;
+    mirrors ``archive_space_forecast.ARCHIVE_SPACE_ALERT_KINDS``.
   R_ADMIN (str): Route template of the Admin Monitor API.
   _MEMO (weakref.WeakKeyDictionary): Per-run cache of computed Q values.
 """
@@ -68,6 +74,10 @@ Q4_WARN_HOURS = 24.0
 H8_TOLERANCE = {"Q1": 2.0, "Q2": 2.0, "Q3": 1.0, "Q4": 0.05}
 PERF_RANK_WARN_PCT = 100.0
 PERF_RANK_FAIL_PCT = 99.0
+SPACE_ALERT_SEVERITY = {
+  "archive_data_loss_near": "fail",
+  "sealed_archive_full": "warn",
+}
 R_ADMIN = "api/admin_monitor/"
 _MEMO: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
@@ -587,6 +597,88 @@ def h8_findings(
       ),
     )
   ]
+
+
+def space_alert_finding(status: int, body: Any) -> Finding:
+  """Grade the Admin Monitor ``archive_space`` answer.
+
+  Args:
+    status (int): HTTP status of ``api/admin_monitor/?section=archive_space``.
+    body (Any): JSON body (None when not JSON).
+
+  Returns:
+    Finding: ``fail`` when samples are about to be lost or the section does
+    not answer, ``warn`` when sealed days fill the disk or no fresh forecast
+    was published, else ``info``.
+
+  Examples:
+    >>> space_alert_finding(200, {"archive_space": None}).severity
+    'warn'
+    >>> space_alert_finding(200, {"archive_space": {"alerts": []}}).severity
+    'info'
+  """
+  suspect = "hpcperfstats/dbload/lib/archive_space_forecast.py"
+  forecast = None
+  if status != 200 or not isinstance(body, dict) or "archive_space" not in body:
+    severity = "fail"
+    message = "Admin Monitor section=archive_space did not answer"
+    suspect = "hpcperfstats/site/lib/machine/api.py"
+  elif (forecast := body["archive_space"]) is None:
+    severity = "warn"
+    message = "sync_timedb published no fresh archive space forecast"
+  else:
+    grades = {
+      k: SPACE_ALERT_SEVERITY.get(k, "fail") for k in forecast["alerts"]
+    }
+    severity = max(
+      grades.values(), key=("info", "warn", "fail").index, default="info"
+    )
+    message = (
+      f"archive space alert: {', '.join(sorted(grades))}"
+      if grades
+      else "archive space forecast has no alert"
+    )
+  return Finding(
+    id="ARCHIVE-SPACE-ALERT",
+    severity=severity,
+    layer="quality",
+    why_live="data-quality",
+    message=message,
+    actual=forecast,
+    http_status=status,
+    suspect_files=[] if severity == "info" else [suspect],
+  )
+
+
+@check(
+  "ARCHIVE-SPACE-ALERT",
+  layer="quality",
+  why_live="data-quality",
+  needs_roles=("operator",),
+  staff_only=True,
+  covers_routes=(R_ADMIN,),
+  order=76,
+)
+def check_space_alert(ctx: RunContext) -> list[Finding]:
+  """The archive filesystem is not heading for lost samples or a full disk.
+
+  Args:
+    ctx (RunContext): Run context.
+
+  Returns:
+    list[Finding]: One finding from ``space_alert_finding``.
+
+  Examples:
+    >>> check_space_alert(ctx)  # doctest: +SKIP
+  """
+  resp = role_get(
+    ctx, "operator", "/api/admin_monitor/", {"section": "archive_space"}
+  )
+  finding = space_alert_finding(resp.status, json_or_none(resp))
+  finding.url = resp.url
+  finding.role = "operator"
+  finding.request_id = resp.request_id
+  return [finding]
 
 
 def perf_rank_coverage(

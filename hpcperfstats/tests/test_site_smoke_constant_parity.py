@@ -112,14 +112,17 @@ def test_admin_section_bounds_mirror_the_product_server_bounds(
 
 def test_admin_section_api_names_match_the_spa_panels() -> None:
   """Every Admin Monitor section maps to a ``section`` an
-  ``AdminMonitor.tsx`` panel requests, and every requested one is mapped."""
+  ``AdminMonitor.tsx`` panel requests, and every requested one is mapped.
+
+  ``archive_space`` feeds the page banner, not a panel; the
+  ``ARCHIVE-SPACE-ALERT`` check reads it."""
   tsx = (
     CHECKOUT_ROOT / "hpcperfstats/site/frontend/src/views/AdminMonitor.tsx"
   ).read_text(encoding="utf-8")
   requested = re.findall(r'^\s+section: "(\w+)",$', tsx, re.MULTILINE)
   api = browser_checks.ADMIN_SECTION_API
   assert list(api) == list(browser_checks.ADMIN_SECTIONS)
-  assert sorted(api.values()) == sorted(requested)
+  assert sorted([*api.values(), "archive_space"]) == sorted(requested)
 
 
 def test_fault_layer_import_reads_no_django_settings() -> None:
