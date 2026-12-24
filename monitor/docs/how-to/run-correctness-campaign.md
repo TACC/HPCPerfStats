@@ -139,6 +139,62 @@ It exits 1 on `FAIL`; a `NOT_RUN` or skipped step is not a failure.
 The joint visit exits with that status, and the last line of `../test_runs/joint/<host>/joint.log` is `== verify-only visit: <VERDICT>` (`FAIL (exit <N>, no post-run verdict)` when the post step printed none); on Stampede3 the line `== Stampede3: hand the node back by hand (measurement/RUNBOOK.md, Hand a Stampede3 node back)` follows it.
 Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_node_run.py`, `measurement/tests/test_campaign_post_node.py`, `tests/test_campaign_verify_node.py`.
 
+### Run the PMU contention sentinel job
+
+Run it after a verification-only visit left the release RPM running on an x86_64 node whose `== auto mode:` line read `reduced auto ...`.
+`measurement/bin/contention_sentinel_job.sh` is one Slurm job that the node's daemon covers from before its start to after its end.
+The database then shows whether the job's FLOP keys carry `-13` (`PMU_CONTENDED`) while the holder runs.
+It runs as your own user and needs no root:
+
+1. Phase A runs the `scripts/canary_gemm_load.sh` double-precision GEMM on every CPU of the job (`--phase-a`, default 600 s).
+   When the GEMM does not build, one busy loop per CPU runs instead (no FP work), and the summary says so.
+2. Phase B keeps the load and adds a `perf stat` holder with 12 generic events (`--phase-b`, default 600 s).
+   At `kernel.perf_event_paranoid` 1 or 2 the holder is `perf stat -p` on the load with user-space events; at 0 or below it is `perf stat -a`.
+   `--holder task|system` picks one.
+3. Phase C runs the load alone (`--phase-c`, default 900 s), so the contended CPUs clear inside the job.
+
+Before any load it prints `STOP: ...` and exits 2 unless all of these hold:
+
+- `rpm -q hpcperfstatsd` finds the package, and the `hpcperfstats` unit is active.
+- The effective `cpu_counter_mode` is `reduced`.
+  The job reads it from the daemon's `x86_core_perf: cpu_counter_mode=` begin line when your user can read the unit's journal.
+  Otherwise it reads `/etc/hpcperfstats/hpcperfstats.conf`, which has mode 0600 and so is usually not readable.
+  When neither shows the mode, `--assume-reduced` runs the job on the visit's `== auto mode: reduced auto` line, and the summary records that.
+- Phase B lasts at least `pmu_contention_window` collects and phase C at least `pmu_contention_hold`, each plus two collects.
+  The cadence comes from the daemon's `Config:` line, else from the packaged `sample_freq 30` and `pmu_contention 10/0.90/600s`.
+  The message names the `--phase-b` or `--phase-c` value to pass.
+- The kernel allows the holder, and `perf` is on `PATH`.
+
+To run it:
+
+1. From the checkout's `monitor/` on a login node, print the `sbatch` line for the node the visit used.
+   Give `-p` and `-A` only when your cluster needs them; the line carries the phase, holder and thread options you give here.
+
+   ```bash
+   ./measurement/bin/contention_sentinel_job.sh --print-sbatch \
+     -w <NODE> -p <PARTITION> -A <ACCOUNT>
+   ```
+
+   The time limit is the three phases plus 10 min (45 min at the defaults).
+
+2. Run the printed `sbatch` line; Slurm writes the job's log to `hps_sentinel_<JOBID>.out` in the current directory.
+
+3. When the job ends, paste back its summary:
+
+   ```bash
+   cat ~/hps_sentinel/<NODE>_<JOBID>/sentinel_summary.txt
+   ```
+
+The summary has the host, the job id, the UTC start of every phase, the package and the unit's invocation.
+It adds the mode evidence, the cadence, the load, the holder mode with the paranoid value, `holder_counters`, `holder_held`, `daemon_covered`, `after_job` and `verdict`.
+`holder_held=yes` means some of perf's own events ran below 100% of their enabled time.
+The kernel multiplexed them, so the holder shared the core counters with the daemon.
+`daemon_covered=yes` means the same unit invocation was active at the start and at the end of the job.
+The job exits 1 with `verdict=FAIL (...)` when `perf stat` failed, no holder event ran below 100%, the load exited early or the daemon restarted.
+Keep the daemon running until the `after_job` time (job end plus `send_freq` plus `sample_freq`), so the samples after the job's end reach the broker.
+The next visit's `rpm -e` waits until then.
+Tests: `measurement/tests/test_contention_sentinel_job.py`.
+
 ### Run correctness and the overhead profile in one visit
 
 `measurement/bin/campaign_joint_node.sh <CLUSTER>` (root, any cwd; `stampede3`, `ls6`, `vista` or `horizon`) reserves each node type once for both campaigns:
