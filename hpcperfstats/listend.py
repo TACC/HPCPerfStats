@@ -1697,14 +1697,14 @@ def _sticky_append_sample_bytes(
     offset = int(st["size"])
     data_fd.write(payload_bytes)
     data_fd.flush()
-    st["size"] = offset + len(payload_bytes)
-    return offset
-  except OSError:
+  except BaseException:
+    # Release unlocks before it closes; never touch the closed lock fd after.
     _release_sticky_archive_writer(unlink_sidecar=False)
     raise
-  finally:
-    with contextlib.suppress(OSError):
-      flock(lock_fd, LOCK_UN)
+  with contextlib.suppress(OSError):
+    flock(lock_fd, LOCK_UN)
+  st["size"] = offset + len(payload_bytes)
+  return offset
 
 
 def _local_day(epoch: float) -> Any:

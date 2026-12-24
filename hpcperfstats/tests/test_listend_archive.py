@@ -1,5 +1,6 @@
 """Tests for monitor payload append helper (archive layout)."""
 
+import errno
 import os
 
 import pytest
@@ -362,3 +363,102 @@ def test_day_split_after_restart_uses_the_schema_at_the_head_of_current(
   current = tmp_path / host / "current"
   assert current.read_text() == _schema(host) + sample
   assert [r.closed_epoch for r in queued] == [old]
+
+
+class _DiskFullWriter:
+  """Stand-in for the cached ``current`` fd whose write hits ENOSPC."""
+
+  def __init__(self, real):
+    self.real = real
+
+  def fileno(self):
+    return self.real.fileno()
+
+  def write(self, _data):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+  def flush(self):
+    self.real.flush()
+
+  def close(self):
+    self.real.close()
+
+
+def _fill_disk_on_cached_writer(tmp_path, monkeypatch, host):
+  monkeypatch.setattr(ld.cfg, "get_archive_dir_path", lambda: str(tmp_path))
+  _release_sticky_archive_writer()
+  first = f"1700000000.0 1 {host}\ncpu 0\n".encode()
+  ld.append_monitor_payload_to_archive(first)
+  st = ld._sticky_archive_tls.state
+  st["data_fd"] = _DiskFullWriter(st["data_fd"])
+  return first
+
+
+def test_enospc_on_cached_writer_raises_the_oserror_not_closed_file(
+  tmp_path, monkeypatch
+):
+  """hpcperfstats02 2026-12-22: the error path closed the lock fd, then the
+  unlock in ``finally`` raised ``ValueError: I/O operation on closed file``
+  over the ENOSPC, so the line lost ``ACTION_REQUIRED``."""
+  host = "n030.demo.cluster.local"
+  first = _fill_disk_on_cached_writer(tmp_path, monkeypatch, host)
+  try:
+    with pytest.raises(OSError) as info:
+      ld.append_monitor_payload_to_archive(f"1700000001.0 1 {host}\ncpu 1\n")
+    assert info.value.errno == errno.ENOSPC
+    assert ld._archive_error_kind(info.value) == "archive_write_failed"
+    assert ld._sticky_archive_tls.state is None
+    third = f"1700000002.0 1 {host}\ncpu 2\n".encode()
+    result = ld.append_monitor_payload_to_archive(third)
+    assert result.offset == len(first)
+    assert (tmp_path / host / "current").read_bytes() == first + third
+  finally:
+    _release_sticky_archive_writer()
+
+
+def test_non_oserror_write_failure_drops_the_cached_writer(
+  tmp_path, monkeypatch
+):
+  host = "n031.demo.cluster.local"
+  _fill_disk_on_cached_writer(tmp_path, monkeypatch, host)
+  st = ld._sticky_archive_tls.state
+
+  def bad_write(_data):
+    raise ValueError("bad write")
+
+  st["data_fd"].write = bad_write
+  try:
+    with pytest.raises(ValueError, match="bad write"):
+      ld.append_monitor_payload_to_archive(f"1700000001.0 1 {host}\ncpu 1\n")
+    assert ld._sticky_archive_tls.state is None
+  finally:
+    _release_sticky_archive_writer()
+
+
+def test_enospc_on_cached_writer_logs_action_required_and_nacks(
+  tmp_path, monkeypatch
+):
+  host = "n032.demo.cluster.local"
+  _fill_disk_on_cached_writer(tmp_path, monkeypatch, host)
+  lines, nacks = [], []
+  monkeypatch.setattr(ld, "log_print", lambda m, **_k: lines.append(m))
+  monkeypatch.setattr(
+    ld, "_threadsafe_basic_nack", lambda tag, **kw: nacks.append((tag, kw))
+  )
+  session = ld._AmqpConsumeSession(0)
+  session.bind(object(), object())
+  try:
+    ld._archive_and_submit_then_ack(
+      7,
+      f"1700000001.0 1 {host}\ncpu 1\n".encode(),
+      session=session,
+      ack_generation=session.generation,
+    )
+  finally:
+    _release_sticky_archive_writer()
+  assert [m for m in lines if "Error processing message" in m] == [
+    "ACTION_REQUIRED kind=archive_write_failed Error processing message; "
+    "leaving on server: [Errno 28] No space left on device "
+    "error_type=OSError"
+  ]
+  assert [(tag, kw["requeue"]) for tag, kw in nacks] == [(7, True)]
