@@ -21,6 +21,17 @@
 #   with spool_dropped or spool_bad above 0).
 # Polling sees only what is on disk between polls: a drain inside one send call shows as one
 # step; the dev-host RabbitMQ integration test checks the send order message by message.
+# Spool report: when the installed daemon (HPCS_DAEMON_BIN, default /usr/sbin/hpcperfstatsd)
+# holds spool_left_s= (the hourly status format), the check prints the site-side check block
+# (measurement/bin/spool_trailer_check.py with the daemon's host token, the UTC outage window
+# from the outage restart to the conf restore and the conf's cadence) for the operator to run
+# on the site host, which proves every outage sample archived once. A DEBUG daemon prints its
+# current %spool v=1 trailer in each status line (#acc_processed = ...): the trailers of the
+# outage must show unsent_records growing and left_s falling or bind changing, and the first
+# trailer after the drain (awaited HPCS_SPOOL_TRAILER_WAIT seconds, default send_freq + grace)
+# must show unsent_records at most the pre-outage level or the RAM window, whichever is larger.
+# A release daemon logs no trailer and an older daemon has no report: those items are NOT_RUN,
+# named in the PASS line.
 # The conf and the recorded unit state come back on every exit path (EXIT trap); the conf is
 # never printed. Exit 0 PASS, 1 FAIL, 77 NOT_RUN (a prerequisite is missing; nothing was
 # changed); the last line is the verdict. Restarting the unit restarts collection on the node;
@@ -33,6 +44,7 @@ PORT="${HPCS_SPOOL_CLOSED_PORT:-1}"
 GRACE="${HPCS_SPOOL_GRACE:-30}"
 POLL="${HPCS_SPOOL_POLL:-0.5}"
 NET="${HPCS_PROC_NET:-/proc/net}"
+BIN="${HPCS_DAEMON_BIN:-/usr/sbin/hpcperfstatsd}"
 UNIT=hpcperfstats
 TMP=""
 UNIT_WAS=""
@@ -109,6 +121,71 @@ cursor_step() {
   fi
 }
 
+# trailers FILE: "t left_s bind unsent_records" per distinct %spool v=1 trailer in FILE, by t.
+trailers() {
+  grep -oE '%spool v=1( [a-z_]+=[^ ]+)+' "$1" 2>/dev/null | awk '{
+    delete v
+    for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+    print v["t"], v["left_s"], v["bind"], v["unsent_records"] }' | sort -n -u -k1,1
+}
+
+utc() { date -u -d "@$1" +%FT%TZ; }
+
+# site_check: the block the operator runs on the site host after the visit (paste-safe).
+site_check() {
+  local w
+  w="$(awk -v s="${SLOW}" -v f="${SEND}" 'BEGIN {m = s > 2 * f ? s : 2 * f
+    printf "%d", 2 * m + f}')"
+  echo "== site trailer check (site host, checkout root, after the visit):"
+  echo "podman exec -i hpcperfstats_pipeline_1 python3 - \\"
+  echo "  --host $(uname -n) \\"
+  echo "  --start $(utc "$((T0 - 600))") --end $(utc "$(awk -v d="${DRAIN_END}" \
+    -v s="${SEND}" 'BEGIN {printf "%d", d + 2 * s + 60}')") \\"
+  echo "  --outage $(utc "${T0}") $(utc "${start%.*}") \\"
+  echo "  --sample-period ${SF} --warmup-max-s ${w} \\"
+  echo "  < monitor/measurement/bin/spool_trailer_check.py"
+  echo "== end site trailer check"
+}
+
+# spool_report FILE: judge the DEBUG trailers in the journal FILE (header); sets SPOOL to the
+# clause of the PASS line, or ends with the FAIL verdict.
+spool_report() {
+  local rows o n l0 b0 u0 l1 b1 u1 pre post bound
+  if test "${REPORT}" != 1; then
+    SPOOL="spool report NOT_RUN (the installed daemon has no spool_left_s=: older build)"
+    return 0
+  fi
+  if ! grep -q '#acc_processed = ' "$1"; then
+    SPOOL="spool report NOT_RUN (no DEBUG status line: a release build logs no trailer)"
+    return 0
+  fi
+  rows="$(trailers "$1")"
+  test -n "${rows}" \
+    || verdict FAIL 1 "spool report: no %spool v=1 trailer in the DEBUG status lines"
+  o="$(awk -v a="${T0}" -v b="${start}" '$1 >= a && $1 <= b' <<<"${rows}")"
+  n="$(grep -c . <<<"${o}")"
+  test "${n}" -ge 2 \
+    || verdict FAIL 1 "spool report: ${n} DEBUG trailer(s) during the outage, need 2"
+  read -r _ l0 b0 u0 <<<"$(head -n 1 <<<"${o}")"
+  read -r _ l1 b1 u1 <<<"$(tail -n 1 <<<"${o}")"
+  test "${u1}" -gt "${u0}" 2>/dev/null \
+    || verdict FAIL 1 "spool report: unsent_records did not grow over the outage (${u0}->${u1})"
+  test "${l1}" -lt "${l0}" 2>/dev/null || test "${b1}" != "${b0}" \
+    || verdict FAIL 1 "spool report: left_s did not fall (${l0}->${l1}) and bind stayed" \
+      "${b0} over the outage"
+  pre="$(awk -v a="${T0}" '$1 < a {u = $4} END {print u}' <<<"${rows}")"
+  bound="${WINDOW}"
+  test -n "${pre}" && test "${pre}" -gt "${bound}" && bound="${pre}"
+  post="$(awk -v d="${DRAIN_END}" '$1 > d {print $4; exit}' <<<"${rows}")"
+  test -n "${post}" \
+    || verdict FAIL 1 "spool report: no DEBUG trailer within ${TWAIT} s after the drain"
+  test "${post}" -le "${bound}" 2>/dev/null \
+    || verdict FAIL 1 "spool report: unsent_records=${post} after the drain, pre-outage" \
+      "${pre:-unknown} (bound ${bound})"
+  SPOOL="spool report: outage unsent_records ${u0}->${u1}, left_s ${l0}->${l1}, bind"
+  SPOOL="${SPOOL} ${b0}->${b1}; after the drain unsent_records ${post} (bound ${bound})"
+}
+
 test -d "${DUMP}" || verdict NOT_RUN 77 "no dump directory ${DUMP}"
 test -r "${CONF}" || verdict NOT_RUN 77 "cannot read ${CONF}"
 pgrep -f '[o]verhead_profile.py' >/dev/null && verdict NOT_RUN 77 "the overhead harness is running"
@@ -118,6 +195,11 @@ test "${n0}" = 0 || verdict NOT_RUN 77 "${n0} spool segment(s) already in ${DUMP
 
 SF="$(conf_num sample_freq 30)"
 SEND="$(conf_num send_freq 300)"
+SLOW="$(conf_num sample_freq_slow 600)"
+TWAIT="${HPCS_SPOOL_TRAILER_WAIT:-$(awk -v s="${SEND}" -v g="${GRACE}" \
+  'BEGIN {printf "%d", s + g}')}"
+REPORT=0
+grep -q -a -F 'spool_left_s=' "${BIN}" 2>/dev/null && REPORT=1
 read -r WINDOW WAIT BOUND <<<"$(awk -v sf="${SF}" -v s="${SEND}" -v g="${GRACE}" \
   -v b="${HPCS_SPOOL_DRAIN_BOUND:-}" 'BEGIN {
     sf = sf < 0.1 ? 0.1 : sf; s = s < 0.1 ? 0.1 : s
@@ -127,6 +209,7 @@ read -r WINDOW WAIT BOUND <<<"$(awk -v sf="${SF}" -v s="${SEND}" -v g="${GRACE}"
 echo "host $(hostname -s) $(date -u +%FT%TZ) dump=${DUMP}"
 echo "sample_freq=${SF} send_freq=${SEND}: RAM window ${WINDOW} samples, wait ${WAIT} s," \
   "drain bound ${BOUND} s"
+echo "spool report: $(test "${REPORT}" = 1 && echo yes || echo no) (spool_left_s= in ${BIN})"
 
 TMP="$(umask 077 && mktemp -d)" || verdict NOT_RUN 77 "mktemp failed"
 cp -p "${CONF}" "${TMP}/conf" || verdict NOT_RUN 77 "cannot copy ${CONF}"
@@ -193,6 +276,21 @@ while :; do
     && verdict FAIL 1 "$(echo "${cur}" | grep -c .) segment(s) left ${BOUND} s after the restore"
   sleep "${POLL}"
 done
+DRAIN_END="${now}"
+
+test "${REPORT}" = 1 && site_check
+# The pre-outage daemon's last trailer is at most one send interval before the restart.
+since="$(awk -v t="${T0}" -v s="${SEND}" -v g="${GRACE}" 'BEGIN {printf "%d", t - s - g - 5}')"
+tj="${TMP}/trailer_journal"
+journalctl -u "${UNIT}" --since "@${since}" -o cat --no-pager >"${tj}" 2>/dev/null
+if test "${REPORT}" = 1 && grep -q '#acc_processed = ' "${tj}"; then
+  until trailers "${tj}" | awk -v d="${DRAIN_END}" '$1 > d {f = 1} END {exit !f}'; do
+    awk -v a="${DRAIN_END}" -v b="$(date +%s.%N)" -v w="${TWAIT}" 'BEGIN {exit !(b - a >= w)}' \
+      && break
+    sleep "${POLL}"
+    journalctl -u "${UNIT}" --since "@${since}" -o cat --no-pager >"${tj}" 2>/dev/null
+  done
+fi
 
 journalctl -u "${UNIT}" --since "@${T0}" -o cat --no-pager >"${TMP}/journal" 2>/dev/null
 grep -c 'Spooled [0-9]* unsent sample' "${TMP}/journal" | sed 's/^/journal shutdown spools: /'
@@ -200,5 +298,6 @@ LOSS='Cannot spool|they are lost|spool: cannot|bad frame|malformed record|retent
 LOSS="${LOSS}|Cannot open the spool|Spool close failed|spool_(dropped|bad)=[1-9]"
 bad="$(grep -E "${LOSS}" "${TMP}/journal" | head -n 1 | cut -c1-200)"
 test -z "${bad}" || verdict FAIL 1 "journal: ${bad}"
+spool_report "${tj}"
 verdict PASS 0 "segments=${nseg} drained in ${el} s (bound ${BOUND} s), ${steps} step(s)," \
-  "${moves} cursor change(s), no lost sample in the journal"
+  "${moves} cursor change(s), no lost sample in the journal; ${SPOOL}"

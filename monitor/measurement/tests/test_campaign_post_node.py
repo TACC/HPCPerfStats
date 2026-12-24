@@ -56,7 +56,16 @@ STUBS = {
 CHECK = ('echo "check $*" >>"$CALLS"; d=$(dirname "$0")/../results; '
          'echo rows >"$d/counter_rotation_' + HOST + '_20261206T1200Z.txt"')
 CHECK_ROWS = CHECK + "  # accepts --daemon-rows"
+SITE_BLOCK = ("== site trailer check (site host, checkout root, after the visit):\n"
+              "podman exec -i hpcperfstats_pipeline_1 python3 - \\\n"
+              "  --host " + HOST + ".example.org \\\n"
+              "  --start 2026-12-23T09:50:00Z --end 2026-12-23T10:40:00Z \\\n"
+              "  --outage 2026-12-23T10:00:00Z 2026-12-23T10:14:00Z \\\n"
+              "  --sample-period 30 --warmup-max-s 1500 \\\n"
+              "  < monitor/measurement/bin/spool_trailer_check.py\n"
+              "== end site trailer check\n")
 SPOOL = ('echo "spool" >>"$CALLS"; echo "conf restored"; '
+         '[ -z "${SPOOL_SITE:-}" ] || printf "%s" "$SPOOL_SITE"; '
          '[ -z "${KILL_POST:-}" ] || kill -TERM "$PPID"; '
          'echo "${SPOOL_VERDICT:-PASS spool_drain: segments=2 drained in 0.4 s}"; '
          'exit "${SPOOL_RC:-0}"')
@@ -228,6 +237,13 @@ def test_spool_drain_runs_after_the_daemon_is_back_and_is_packed(tree):
     got = (tmp / "tmp" / ("hps-cc-" + HOST) / "spool_drain.txt").read_text()
     assert "conf restored" in got
     assert "hps-cc-" + HOST + "/spool_drain.txt" in members(tree)
+
+
+def test_full_post_run_prints_the_site_trailer_check_block(tree):
+    res, _ = run(tree, SPOOL_SITE=SITE_BLOCK)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "== spool drain rc=0 PASS spool_drain" in res.stdout
+    assert SITE_BLOCK in res.stdout, res.stdout
 
 
 def test_failed_spool_drain_is_reported_and_the_visit_still_packs(tree):
@@ -531,6 +547,26 @@ def test_verify_only_verdict_carries_the_release_end_state(vtree):
                "spool drain PASS rc=0, " + end + ")")
     assert res.stdout.rstrip().splitlines()[-1] == "== verify-only verdict: " + verdict
     assert (_verify_run_dir(vtree) / "verdict").read_text() == verdict + "\n"
+
+
+def test_verify_only_site_trailer_check_is_information_in_the_verdict(vtree):
+    tmp, _ = vtree
+    cc = tmp / "tmp" / ("hps-cc-" + HOST)
+    (cc / "spool_drain.txt").write_text(
+        SITE_BLOCK + "PASS spool_drain: segments=2 drained in 0.4 s\n")
+    res, _ = run(vtree, flags=("--verify-only",))
+    assert res.returncode == 0, res.stdout + res.stderr
+    verdict = ("PASS (correctness PASS rc=0 (pass 1 38 min, pass 2 41 min), "
+               "spool drain PASS rc=0, site trailer check pending on the site host)")
+    lines = res.stdout.rstrip().splitlines()
+    assert lines[-1] == "== verify-only verdict: " + verdict
+    assert SITE_BLOCK in res.stdout, res.stdout
+    assert (_verify_run_dir(vtree) / "verdict").read_text() == verdict + "\n"
+    # Information only: a failed step still fails the visit with the block printed.
+    (cc / "correctness.rc").write_text("1\n")
+    res, _ = run(vtree, flags=("--verify-only",))
+    assert res.returncode == 1
+    assert res.stdout.rstrip().splitlines()[-1].startswith("== verify-only verdict: FAIL (")
 
 
 def test_verify_only_failed_release_step_fails_the_verdict(vtree):

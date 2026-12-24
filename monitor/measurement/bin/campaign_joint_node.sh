@@ -13,7 +13,7 @@
 # (HPCS_VERIFY_FAIL names why when the debug RPM was not erased: correctness failed or the erase
 # deadline passed). The gate is 3.75 h on Stampede3: 3.5 h for correctness (worst two-pass
 # estimate 170 min: v31fit pass times plus the node-check windows those visits did not run) and
-# the spool step (26 min bound at the packaged conf), plus 15 min for the pack, which the erase
+# the spool step (32 min bound at the packaged conf), plus 15 min for the pack, which the erase
 # deadline keeps free. Elsewhere it is 4.5 h: the erase deadline also keeps 45 min free for the
 # release build (7-14 min on the v31fit nodes, 30 min budgeted) and its install with the wait for
 # the unit's Config line. The last line is == verify-only visit: <the post-run's verdict>

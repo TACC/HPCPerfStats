@@ -209,6 +209,85 @@ class ReleaseJournal(unittest.TestCase):
             self.assertEqual(jc.main(argv), 1)
 
 
+SPOOL_HOURLY = (HOURLY % 0).replace("spool_bad=0\n", "spool_bad=0 spool_left_s=172800\n")
+TRAILER = ("hpcperfstatsd: spool %spool v=1 t=1766484000.250000 left_s=172800 bind=records "
+           "unsent_records=10 cap_records=5760 spool_bytes=0 guard_bytes=2147483648 "
+           "disk_avail_bytes=900000000000 rate_records_per_s=0.033333 rate_bytes_per_s=120 "
+           "dropped=0 fallback=0\n")
+
+
+class SpoolReport(unittest.TestCase):
+    """spool_left_s= on every hourly status line and no rmq_confirm_timeout warning, judged only
+    when the installed daemon has the spool report (spool_left_s= in its binary or journal)."""
+
+    def findings(self, journal: str, built: bool = True) -> tuple[list[str], list[str]]:
+        return jc.spool_report_findings(journal, built)
+
+    def test_every_hourly_line_with_spool_left_s_passes(self) -> None:
+        problems, notes = self.findings(START + SPOOL_HOURLY + SPOOL_HOURLY)
+        self.assertEqual(problems, [])
+        self.assertEqual(notes, ["spool report: 2 hourly line(s) with spool_left_s="])
+
+    def test_an_hourly_line_without_spool_left_s_fails_on_a_feature_build(self) -> None:
+        problems, _ = self.findings(SPOOL_HOURLY + HOURLY % 0)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("hourly status line without spool_left_s=<int>", problems[0])
+        bad = SPOOL_HOURLY.replace("spool_left_s=172800", "spool_left_s=-4")
+        self.assertIn("without spool_left_s=<int>", self.findings(bad)[0][0])
+        bad = SPOOL_HOURLY.replace("spool_left_s=172800", "spool_left_s=1.5")
+        self.assertIn("without spool_left_s=<int>", self.findings(bad)[0][0])
+
+    def test_no_hourly_line_in_the_window_is_not_run(self) -> None:
+        problems, notes = self.findings(START + CONFIG + TRAILER)
+        self.assertEqual(problems, [])
+        self.assertEqual(notes, ["spool report: NOT_RUN for spool_left_s= (no hourly status line "
+                                 "in the window)"])
+
+    def test_rmq_confirm_timeout_warning_fails(self) -> None:
+        for warn in ("hpcperfstatsd: ignoring invalid rmq_confirm_timeout `abc` in file "
+                     "/etc/hpcperfstats/hpcperfstats.conf\n",
+                     "hpcperfstatsd: WARN unknown key rmq_confirm_timeout\n"):
+            problems, _ = self.findings(SPOOL_HOURLY + warn)
+            self.assertEqual(len(problems), 1, warn)
+            self.assertIn("rmq_confirm_timeout warning", problems[0])
+        ok = "hpcperfstatsd: Setting rmq_confirm_timeout to 60 based on file /etc/x.conf\n"
+        self.assertEqual(self.findings(SPOOL_HOURLY + ok)[0], [])
+
+    def test_older_build_is_not_run_and_never_fails(self) -> None:
+        problems, notes = self.findings(START + HOURLY % 0, built=False)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("spool report: NOT_RUN", notes[0])
+
+    def test_feature_detection_reads_the_binary_or_the_journal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            new, old = Path(td) / "new", Path(td) / "old"
+            # The marker straddles the read chunk boundary.
+            new.write_bytes(b"\x00" * (jc.SCAN_CHUNK - 5) + b"spool_bad=%lu spool_left_s=%lld")
+            old.write_bytes(b"\x00" * 100 + b"spool_bad=%lu\n")
+            self.assertTrue(jc.spool_report_built(str(new), ""))
+            self.assertFalse(jc.spool_report_built(str(old), HOURLY % 0))
+            self.assertFalse(jc.spool_report_built(str(Path(td) / "missing"), ""))
+            self.assertTrue(jc.spool_report_built(str(old), SPOOL_HOURLY))
+            self.assertTrue(jc.spool_report_built(str(old), TRAILER))
+
+    def test_cli_all_runs_fails_a_feature_build_without_the_token(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            j, c, b = Path(td) / "j", Path(td) / "c", Path(td) / "hpcperfstatsd"
+            c.write_text(RCONF, encoding="utf-8")
+            b.write_bytes(b"spool_left_s=%lld")
+            legs = ReleaseJournal.LEGS
+            argv = ["--all-runs", "--journal", str(j), "--conf", str(c), "--class", "spr",
+                    "--pmu-devices", td, "--sys-cpu", td, "--daemon-binary", str(b)]
+            j.write_text(legs, encoding="utf-8")
+            self.assertEqual(jc.main(argv), 1)
+            j.write_text(legs.replace(HOURLY % 0, SPOOL_HOURLY), encoding="utf-8")
+            self.assertEqual(jc.main(argv), 0)
+            b.write_bytes(b"older daemon")
+            j.write_text(legs, encoding="utf-8")
+            self.assertEqual(jc.main(argv), 0)
+
+
 OPA_SCHEMA = ("$sentinels 4\n!host_opa port_xmit_data,E port_rcv_data,E port_xmit_pkts,E "
               "port_rcv_pkts,E port_xmit_wait,E\n")
 LATCH = ("host_opa hfi1_0/1: classic sysfs data counters unusable; reading the STL PMA over "

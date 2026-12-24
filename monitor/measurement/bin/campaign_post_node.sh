@@ -11,7 +11,10 @@
 # 0 when every correctness step passed, with the passes' minutes from passes; spool_drain.rc: the
 # spool step's exit, 77 NOT_RUN, or skipped; a missing file is NOT_RUN); HPCS_VERIFY_FAIL (the
 # debug RPM was not erased, or the release step failed) makes it FAIL, and HPCS_VISIT_END (the
-# release step's "release installed: <NVRA> active" off Stampede3) closes its parenthesis. The
+# release step's "release installed: <NVRA> active" off Stampede3) closes its parenthesis. When
+# spool_drain.txt holds the site trailer check block (a daemon with the spool report), it prints
+# the block and the verdict adds "site trailer check pending on the site host" as information
+# only (the full post-run prints the block after the spool step the same way). The
 # verdict goes to the verdict file of a new measurement/results/<campaign>_verify_<host>_<UTC>/;
 # it packs /tmp/<campaign>_<host>_verify.tar.zst with that run directory,
 # test_runs/joint/<host>/, this visit's release build logs (<host>_31_*.log newer than the
@@ -73,6 +76,13 @@ step_verdict() {
   esac
 }
 
+# site_check FILE: the site trailer check block spool_drain_check.sh wrote to FILE (nothing
+# without one). Information only: the check runs on the site host after the visit.
+site_check() {
+  awk '/^== site trailer check/ {p = 1} p {print} /^== end site trailer check/ {p = 0}' \
+    "$1" 2>/dev/null
+}
+
 # release_journal_check MON SINCE UNTIL DIR: journal_check.py --all-runs over the release journal
 # from epoch SINCE to epoch UNTIL against the harness conf; writes DIR/release_journal.txt and
 # DIR/journal_check.txt, returns its exit (2 NOT_RUN without the conf or SINCE).
@@ -115,7 +125,7 @@ rotation_check() {
 }
 
 main() {
-  local mon top n tmpd res run rot start out camp t0 sd rc cc cl verify=0 kind="" verdict
+  local mon top n tmpd res run rot start out camp t0 sd rc cc cl verify=0 kind="" verdict site
   local -a files=() logs=()
   if test "${1:-}" = --verify-only; then
     verify=1 kind=verify_
@@ -167,6 +177,11 @@ main() {
       esac
     fi
     test -z "${HPCS_VISIT_END:-}" || verdict="${verdict%)}, ${HPCS_VISIT_END})"
+    site="$(site_check "${cc}/spool_drain.txt")"
+    if test -n "${site}"; then
+      echo "${site}"
+      verdict="${verdict%)}, site trailer check pending on the site host)"
+    fi
     echo "${verdict}" >"${run}/verdict"
   else
     rotation_check "${mon}" "${n}" "${tmpd}"
@@ -186,6 +201,7 @@ main() {
       "${mon}/measurement/bin/spool_drain_check.sh" </dev/null >"${sd}" 2>&1
       rc=$?
       echo "== spool drain rc=${rc} $(tail -n 1 "${sd}" | cut -c1-150)"
+      site_check "${sd}"
     fi
   fi
 

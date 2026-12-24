@@ -24,6 +24,13 @@ forbidden lines as above, except that a contention WARN is judged by the holders
 (``possible holders: none found`` fails, a named holder such as the harness's ``perf stat -p``
 is a NOTE); at least one hourly status line, and none with ``opa_mad_fail_delta`` above 0.
 
+Spool report (both modes), only when the installed daemon has it: its binary
+(``--daemon-binary``) holds the hourly format's ``spool_left_s=``, or the journal shows
+``spool_left_s=`` or a ``%spool v=1`` trailer. Every hourly status line must then carry
+``spool_left_s=<int>`` (>= 0), and no line may warn about ``rmq_confirm_timeout`` (the packaged
+conf leaves it at its default). No hourly line in the window, or an older daemon, is a NOT_RUN
+note for these items, not a failure.
+
 CLI exit 0 PASS, 1 FAIL, 2 NOT_RUN (empty journal or unknown class); ``--mode`` defaults to the
 conf's ``cpu_counter_mode``. Python 3.7+.
 """
@@ -55,6 +62,11 @@ SHARED = "PMU counters shared"
 NAMED_HOLDERS_RE = re.compile(r"possible holders: ([^;]+)")
 HOURLY_RE = re.compile(r"hourly status: .*\bopa_mad_fail_delta=(\d+)")
 MODE_ALIASES = {"fit": "reduced"}  # legacy-fit
+SPOOL_MARKER = b"spool_left_s="
+SCAN_CHUNK = 1 << 20
+HOURLY_STATUS = "hourly status: "
+SPOOL_LEFT_RE = re.compile(r"\bspool_left_s=(\d+)(?=\s|$)")
+CONFIRM_WARN_RE = re.compile(r"(?i)\b(ignor\w*|invalid|unknown|warn\w*|error)\b")
 
 
 def parse_conf(text):
@@ -213,6 +225,46 @@ def check_release(journal, conf, cls, mode, table=None, coverage=None):
     return list(dict.fromkeys(problems + line_problems)), notes
 
 
+def spool_report_built(binary, journal):
+    """True when the daemon has the spool report: ``spool_left_s=`` in ``binary`` (read in
+    overlapping chunks) or ``spool_left_s=`` / a ``%spool v=1`` trailer in ``journal``."""
+    if "spool_left_s=" in journal or "%spool v=1 " in journal:
+        return True
+    try:
+        with open(binary, "rb") as f:
+            tail = b""
+            for chunk in iter(lambda: f.read(SCAN_CHUNK), b""):
+                if SPOOL_MARKER in tail + chunk:
+                    return True
+                tail = chunk[-len(SPOOL_MARKER):]
+    except OSError:
+        pass
+    return False
+
+
+def spool_report_findings(journal, built):
+    """(problems, notes) for the spool report items (module docstring)."""
+    if not built:
+        return [], ["spool report: NOT_RUN (the installed daemon has no spool_left_s=; older "
+                    "build)"]
+    problems, hourly = [], 0
+    for line in journal.splitlines():
+        if HOURLY_STATUS in line:
+            hourly += 1
+            if not SPOOL_LEFT_RE.search(line):
+                problems.append("hourly status line without spool_left_s=<int>: %s"
+                                % line.strip()[-160:])
+        if "rmq_confirm_timeout" in line and CONFIRM_WARN_RE.search(line):
+            problems.append("rmq_confirm_timeout warning with the conf in force: %s"
+                            % line.strip()[:200])
+    if not hourly:
+        return problems, ["spool report: NOT_RUN for spool_left_s= (no hourly status line in "
+                          "the window)"]
+    if problems:
+        return problems, []
+    return [], ["spool report: %d hourly line(s) with spool_left_s=" % hourly]
+
+
 def _named_holders(line):
     """The holders a contention WARN names ("" for ``none found`` or no list)."""
     named = NAMED_HOLDERS_RE.search(line)
@@ -286,6 +338,8 @@ def main(argv=None):
     p.add_argument("--debug-build", action="store_true")
     p.add_argument("--pmu-devices", default="/sys/bus/event_source/devices")
     p.add_argument("--sys-cpu", default="/sys/devices/system/cpu")
+    p.add_argument("--daemon-binary", default="/usr/sbin/hpcperfstatsd",
+                   help="the installed daemon (spool report detection)")
     args = p.parse_args(argv)
     journal = _read(args.journal) or ""
     if not args.all_runs:
@@ -306,6 +360,9 @@ def main(argv=None):
     else:
         problems, notes = check(journal, conf, cls, mode, args.holders, args.debug_build, table,
                                 coverage)
+    spool_problems, spool_notes = spool_report_findings(
+        journal, spool_report_built(args.daemon_binary, journal))
+    problems, notes = problems + spool_problems, notes + spool_notes
     for n in notes:
         print("NOTE journal_check %s" % n)
     for pr in problems:

@@ -113,7 +113,7 @@ It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_C
 
 1. The allocation gate is 3.75 h on Stampede3 (x86_64 and aarch64): 3.5 h for correctness and the spool step, plus 15 min for the pack.
    On LS6, Vista and Horizon it is 4.5 h: 45 min more for the release build (7-14 min on the v31fit nodes, 30 min budgeted) and its install with the wait for the unit's `Config:` line.
-   The worst two-pass correctness estimate is 170 min (the per-class pass times of the v31fit visits plus the windows of the node checks those visits did not run), and the spool step is bounded at 26 min at the packaged conf.
+   The worst two-pass correctness estimate is 170 min (the per-class pass times of the v31fit visits plus the windows of the node checks those visits did not run), and the spool step is bounded at 32 min at the packaged conf (26 min of outage and drain, plus up to one send interval and 30 s for the first trailer after the drain).
    `campaign_node_run.sh --check --verify-only` runs the node runner's gates without the broker keys and without an allocation minimum of its own.
    Off Stampede3 it also refuses a checkout whose effective broker (`site/hpcperfstats.site.conf` over `src/hpcperfstats.conf`, `scripts/site_conf.sh fleet-guard`) is empty or localhost (`STOP: no site broker in site/hpcperfstats.site.conf: ...`), since the release RPM the visit keeps would send nowhere.
 2. The verify runs with `PACKAGED_CONF=1`, so both passes start from the debug RPM's own conf (debug cadence, packaged `cpu_counter_mode`), not from a conf an earlier campaign left on the node.
@@ -121,6 +121,7 @@ It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_C
    Each correctness pass prints `== pass <N> ... elapsed <MIN> min` (in `joint.log`).
    The verify writes the steps' verdict to `hps-cc-<host>/correctness.rc` (0 when every step passed) and the pass minutes to `hps-cc-<host>/passes`.
    After passing steps it runs `measurement/bin/spool_drain_check.sh` against the installed debug daemon (`hps-cc-<host>/spool_drain.txt`, exit status in `hps-cc-<host>/spool_drain.rc`); the spool code is the same in the debug and the release build.
+   When the daemon has the spool report, the step also judges the debug daemon's `%spool v=1` trailers over the outage and after the drain, and writes the site trailer check block for [Check the spool trailer on the site](#check-the-spool-trailer-on-the-site).
    `SPOOL_CHECK=0` skips the spool step.
    The spool verdict does not decide the erase.
 4. The verify then checks the erase deadline, which leaves 15 min for the pack (60 min off Stampede3, with the release build and install), and erases the debug RPM.
@@ -132,6 +133,7 @@ It runs the same steps 1-6 as the full visit (detach and `tail -f` line, `HPCS_C
    A Stampede3 node gets no release RPM.
 6. It runs `measurement/bin/campaign_post_node.sh --verify-only`, which runs no check.
    It creates `measurement/results/<CAMPAIGN>_verify_<host>_<UTC>/`, judges `correctness.rc` (with the pass minutes) and `spool_drain.rc` (a missing file is `NOT_RUN`) and writes the verdict to the run directory's `verdict` file (`FAIL (<REASON>; ...)` when the debug RPM was not erased or the release step failed; `..., release installed: <NVRA> active)` after a kept release).
+   When `spool_drain.txt` holds the site trailer check block, it prints the block and the verdict ends with `site trailer check pending on the site host`; that clause is information and never changes PASS or FAIL.
    It packs the run directory, `../test_runs/joint/<host>/`, this visit's release build logs, this visit's correctness reports (both modes) and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>_verify.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`); copy it as your own user.
 
 The post-run prints the verdict after the `scp` line as `== verify-only verdict: PASS|NOT_RUN|FAIL (correctness ... (pass 1 <MIN> min, pass 2 <MIN> min), spool drain ..., release installed: <NVRA> active)`.
@@ -220,7 +222,9 @@ After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks th
 2. Runs `scripts/lib/journal_check.py --all-runs` over the release journal of the overhead run, from the epoch in the run directory's `window_start` to the rotation check (`hps-cc-<host>/release_journal.txt`, verdict in `hps-cc-<host>/journal_check.txt`; `JOURNAL_CHECK=0` skips it, and a run directory without `window_start` gives `NOT_RUN`).
    The harness writes `window_start` 1 s after it installs the RPM and its conf, so the daemon the RPM's `%post` started with the packaged conf is outside the window.
    Every leg's `Config:` line must show the harness conf's `cpu_counter_mode` and `pmu_contention=10/0.90/600s`, every leg that runs `host_cpu_hw` must log the class's begin verdicts (`HPCS_CLASS` names the class of a host outside `correctness_classes.tsv`), no forbidden line may appear, a contention WARN must name a holder (the harness's own `perf stat -p` is one), and no hourly status line may show `opa_mad_fail_delta` above 0.
+   With the spool report, every hourly status line must also carry `spool_left_s=<int>` and no line may warn about `rmq_confirm_timeout` ([Run the node checks](#run-the-node-checks)).
 3. Runs `measurement/bin/spool_drain_check.sh` (spool-first: the daemon behind a closed broker port spills to the disk spool and drains it oldest first once the conf is back; `hps-cc-<host>/spool_drain.txt`; `SPOOL_CHECK=0` skips it).
+   The release daemon logs no trailer, so the trailer items are `NOT_RUN`; with the spool report the post-run prints the site trailer check block after the step.
 4. Packs the run directory, the rotation report, the joint logs, the overhead launch and release build logs, this visit's correctness reports and `hps-cc-<host>/` into `/tmp/<CAMPAIGN>_<host>.tar.zst`, and prints the `scp` command (target `HPCS_SCP_DEST`, `host:dir`); copy the archive as your own user.
 5. Reads the cluster from `~/hps_campaign/cluster`.
    On Stampede3 it ends with the hand-back line (see [Hand a Stampede3 node back](#hand-a-stampede3-node-back)) and exits 0.
@@ -230,6 +234,39 @@ After the overhead run, `measurement/bin/campaign_post_node.sh` (root) checks th
 
 To retry a visit, remove our package and confs by hand (the first lines of the node's operator block, below), then run the joint script again: the rerun builds a new debug RPM, and `--check` refuses an installed package that sorts at or above the one it builds.
 Tests: `measurement/tests/test_campaign_joint_node.py`, `measurement/tests/test_campaign_post_node.py`.
+
+### Check the spool trailer on the site
+
+A daemon with the spool report ends every message with one `%spool v=1` line ([RAW_DATA_FORMAT.md](../RAW_DATA_FORMAT.md)).
+The node cannot see what the site archived, so the spool step only writes the window to check: `hps-cc-<host>/spool_drain.txt` (in the visit archive) holds a block between `== site trailer check (...)` and `== end site trailer check` with the daemon's host token, the UTC outage window and the conf's cadence.
+`measurement/bin/spool_trailer_check.py` (stdlib only) then reads that host's raw archive on the site.
+
+Prerequisites: the site host's checkout has the commit with the checker, and the visit's drained samples reached the archive (the drain ends before the visit ends).
+
+To check one visit:
+
+1. On the site host, change to the checkout root (`HPCPerfStats/`).
+
+2. Run the command lines of the block from `spool_drain.txt` as root; the general form is:
+
+   ```bash
+   podman exec -i hpcperfstats_pipeline_1 python3 - \
+     --host <HOST> \
+     --start <START_UTC> --end <END_UTC> \
+     --outage <OUTAGE_START_UTC> <OUTAGE_END_UTC> \
+     --sample-period <SAMPLE_FREQ> --warmup-max-s <SECONDS> \
+     < monitor/measurement/bin/spool_trailer_check.py
+   ```
+
+   The script runs in the pipeline container, so the archive path comes from the INI (`archive_dir`); outside the container pass `--archive-dir`.
+
+3. Read the last line, `spool_trailer_check: <VERDICT> host=... messages=... trailers=... samples=...`, where `<VERDICT>` is `PASS`, `FAIL` or `NOT_RUN` (exit 0, 1 or 2).
+
+listend writes each body verbatim and no separator of its own, so the checker cuts the files at the `%spool` lines.
+It FAILs when a message has no trailer (content after the last trailer of a file, or more than `--max-samples` (10) sample headers before one trailer: two bodies merged), when a trailer follows no sample (two trailers in one body), on a missing, repeated, unknown or out-of-range token (`bind` outside `records`, `guard`, `disk`, `ram`, `warmup`, `left_s` below 0, `fallback` not 0 or 1, `cap_records` not -1 or above 0, `bind=ram` without `fallback=1`), on `bind=warmup` more than `--warmup-max-s` from a schema message, on a sample header line archived twice, and on a gap between samples above one sample period plus `--gap-slack` (default one period) across the outage.
+It is `NOT_RUN` without an archive file or a sample of the host in the window.
+The result is not part of the node verdict; record it beside the visit's verdict.
+Tests: `measurement/tests/test_spool_trailer_check.py`.
 
 ### Before the next visit
 
@@ -512,6 +549,7 @@ Right after validation, while nothing else holds counters:
   A release build's `Config:` line must show the conf's `cpu_counter_mode` and `pmu_contention=<window>/<threshold>/<hold>s` (a DEBUG build has no `Config:` line, so each `cpu_counter_mode` / `pmu_contention_*` key the conf sets must have its `Setting <key> to <value>` line).
   The core and AMD uncore begin verdicts must match the rotation table.
   `perf_util_rotate: ... failed`, `cannot be split into (perf) groups`, `rotation groups could not be set up` and `PMU counters shared` with no other perf_event holder FAIL; the uncore socket-coverage WARN is a NOTE when the `amd_df` / `amd_umc_<N>` cpumasks really name fewer CPUs than the node has sockets (an el8 kernel puts them on CPU 0), else a FAIL.
+  Spool report: when the installed daemon has it (`spool_left_s=` in `--daemon-binary`, default `/usr/sbin/hpcperfstatsd`, or `spool_left_s=` / a `%spool v=1` trailer in the journal), every hourly status line must carry `spool_left_s=<int>` and a line that warns about `rmq_confirm_timeout` FAILs; no hourly line in the window, or an older daemon, is a `NOTE ... spool report: NOT_RUN ...` line that does not change the verdict.
 - `opa_pma` (`scripts/lib/opa_pma_check.py`): a `host_opa` port whose classic sysfs data counters do not read (CN5000) must have the `reading the STL PMA over libibumad` latch line, and between two daemon samples `opapmaquery -o getdatacounters -h <HFI + 1> -p <PORT> -n <1 << PORT>` must read `port_xmit_data` / `port_rcv_data` (flits) and the packet counters inside the two samples; `NOT_RUN` without `opapmaquery`.
   An OPA100 port must have no latch line, and no hourly `opa_mad_fail_delta` may be above 0.
 - `mux_timer` (`scripts/mux_timer_check.sh`): with no other perf_event holder (else `NOT_RUN` naming it), `perf record -a -e timer:hrtimer_expire_entry` for `MUX_SECONDS` (10) must show no `perf_mux_hrtimer_handler`; a begin verdict `opened` (Milan `amd_df` at a raised interval in `full` / `auto`) expects the timer instead.
@@ -625,8 +663,10 @@ Each entry gives what the check proves, whether it is wired, and its opt-out swi
   Wired: Grace `cpu_counter_mode full` pass; NOT_RUN on x86 and in the Grace reduced pass (its own `perf stat` is a holder the reduced daemon reacts to); switch (summary name): `FP_SLICES_CHECK` (`fp_slices`).
 - `rotation_plan.py`: banner, schema `G=` and begin verdicts against the class rotation table.
   Wired: Yes; switch (summary name): `ROTATION_PLAN_CHECK` (`rotation_plan`).
-- `journal_check.py`: `Config:` (or DEBUG `Setting`) lines, begin verdicts, no rotation / split / coverage / contention fault lines.
+- `journal_check.py`: `Config:` (or DEBUG `Setting`) lines, begin verdicts, no rotation / split / coverage / contention fault lines; with the spool report, `spool_left_s=` on every hourly line and no `rmq_confirm_timeout` warning.
   Wired: Yes; switch (summary name): `JOURNAL_CHECK` (`journal_check`).
+- `measurement/bin/spool_trailer_check.py`: one `%spool v=1` trailer per archived message with valid tokens, warm-up only near a daemon start, no sample archived twice, no gap across the spool step's outage.
+  Wired: No: reads the site's raw archive after the visit ([Check the spool trailer on the site](#check-the-spool-trailer-on-the-site)); switch (summary name): None.
 - `opa_pma_check.py`: CN5000 STL PMA latch and counters bracket `opapmaquery`; OPA100 ports unlatched; no `opa_mad_fail_delta`.
   Wired: Omni-Path nodes; NOT_RUN without `host_opa` or `opapmaquery`; switch (summary name): `OPA_PMA_CHECK` (`opa_pma`).
 - `mux_timer_check.sh`: no `perf_mux_hrtimer_handler` expiry and no local timer interrupt rise with the daemon running.

@@ -10,8 +10,10 @@ credentials never reach the output.
 """
 
 import os
+import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -27,16 +29,31 @@ CONF = ("server broker.example\nqueue site\nport 5672\nuser bob\npassword s3cr3t
 # segments in the background: spool.cursor names the segment being sent, then the segment goes;
 # the cursor goes with the last one. DRAIN_ORDER=reverse drains newest first, NO_DRAIN keeps
 # the segments, NO_SPOOL never writes one, CURSOR_BACK writes a cursor that moves back.
+# TRAILERS=1 makes it a DEBUG daemon with the spool report: each start and stop logs a status
+# line with the current %spool trailer (the outage grows unsent_records and lowers left_s), and
+# the drain daemon logs one more after the last segment went (POST_UNSENT records). TRAILERS=bare
+# logs DEBUG status lines without a trailer; LEFT_FLAT keeps left_s, BIND2 is the bind at the
+# outage stops, STUCK keeps unsent_records, NO_POST logs nothing after the drain.
 SYSTEMCTL = r'''
 echo "$*" >>"$CALLS"
 run="$STATE/run"; mode="$STATE/mode"; seq="$STATE/seq"
+trail() {
+  [ -n "${TRAILERS:-}" ] || return 0
+  u=$(cat "$STATE/unsent" 2>/dev/null || echo 4)
+  [ -z "${STUCK:-}" ] && u=$((u + ${1:-0})); echo "$u" >"$STATE/unsent"
+  left=$((100000 - u * 10)); [ -n "${LEFT_FLAT:-}" ] && left=100000
+  tr="%spool v=1 t=$(date +%s.%6N) left_s=$left bind=${2:-records} unsent_records=$u"
+  [ "$TRAILERS" = bare ] && tr=""
+  echo "hpcperfstatsd: #acc_processed = 1, #cur_buffered = 2/6 $tr" >>"$JOURNAL"
+}
 spill() {
   [ -n "${NO_SPOOL:-}" ] && return 0
   n=$(( $(cat "$seq" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$seq"
   printf 'rec\n' >"$DUMP/$(printf 'spool-%016d.sfs' "$n")"
 }
 stop_daemon() {
-  [ "$(cat "$run" 2>/dev/null)" = active ] && [ "$(cat "$mode")" = outage ] && spill
+  [ "$(cat "$run" 2>/dev/null)" = active ] && [ "$(cat "$mode")" = outage ] && spill \
+    && trail 6 "${BIND2:-records}"
   echo inactive >"$run"
 }
 start_daemon() {
@@ -44,9 +61,11 @@ start_daemon() {
   [ "${START_FAIL:-0}" = "$starts" ] && return 1
   echo active >"$run"
   if grep -q '^server 127.0.0.1$' "$HPCS_DAEMON_CONF"; then
-    echo outage >"$mode"; grep '^port ' "$HPCS_DAEMON_CONF" >>"$CALLS"; spill; return 0
+    echo outage >"$mode"; grep '^port ' "$HPCS_DAEMON_CONF" >>"$CALLS"; spill; trail 6
+    return 0
   fi
   echo normal >"$mode"
+  trail 0
   [ -n "${NO_DRAIN:-}" ] && return 0
   (
     sleep 0.2
@@ -57,6 +76,8 @@ start_daemon() {
       rm -f "$DUMP/$f"; sleep 0.15
     done
     rm -f "$DUMP/spool.cursor"
+    sleep 0.1
+    [ -n "${NO_POST:-}" ] || { echo "${POST_UNSENT:-3}" >"$STATE/unsent"; STUCK=1 trail 0; }
   ) >/dev/null 2>&1 &
 }
 case "$1" in
@@ -92,6 +113,8 @@ def tree(tmp_path):
         "   0: 00000000:1628 00000000:0000 0A 00000000:00000000\n")
     (tmp_path / "net" / "tcp6").write_text("  sl  local_address rem_address   st\n")
     (tmp_path / "hpcperfstats.conf").write_text(CONF)
+    (tmp_path / "old_daemon").write_bytes(b"\x7fELF spool_bad=%lu\n")
+    (tmp_path / "new_daemon").write_bytes(b"\x7fELF spool_bad=%lu spool_left_s=%lld\n")
     return tmp_path
 
 
@@ -101,7 +124,8 @@ def run(tree, *args, **env):
             "HPCS_DAEMON_CONF": str(tree / "hpcperfstats.conf"),
             "HPCS_DUMP_DIR": str(tree / "dump"), "HPCS_PROC_NET": str(tree / "net"),
             "JOURNAL": str(tree / "journal"), "HPCS_SPOOL_GRACE": "0",
-            "HPCS_SPOOL_POLL": "0.02", "HPCS_SPOOL_DRAIN_BOUND": "5"}
+            "HPCS_SPOOL_POLL": "0.02", "HPCS_SPOOL_DRAIN_BOUND": "5",
+            "HPCS_SPOOL_TRAILER_WAIT": "3", "HPCS_DAEMON_BIN": str(tree / "old_daemon")}
     full.update(env)
     res = subprocess.run(["bash", str(SCRIPT), *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, universal_newlines=True, env=full,
@@ -253,3 +277,100 @@ def test_missing_dump_dir_is_not_run(tree):
 def test_script_is_executable_and_parses():
     assert os.access(str(SCRIPT), os.X_OK)
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+
+
+def report(tree, **env):
+    """A run against a daemon with the spool report (DEBUG trailers unless TRAILERS says
+    otherwise); with trailers the journal starts with the pre-outage daemon's last one."""
+    pre = env.pop("PRE_UNSENT", "4")
+    if env.get("TRAILERS", "1") == "1":
+        (tree / "journal").write_text(
+            "hpcperfstatsd: #acc_processed = 9, #cur_buffered = 4/6 %%spool v=1 t=%.6f "
+            "left_s=99960 bind=records unsent_records=%s\n" % (time.time() - 50, pre))
+    full = {"TRAILERS": "1", "HPCS_DAEMON_BIN": str(tree / "new_daemon")}
+    full.update(env)
+    return run(tree, **full)
+
+
+def test_debug_trailers_track_the_outage_and_the_drain(tree):
+    res, _ = report(tree)
+    assert res.returncode == 0, res.stdout
+    assert "spool report: yes (spool_left_s= in " in res.stdout, res.stdout
+    last = verdict(res)
+    assert last.startswith("PASS spool_drain: segments=4"), last
+    assert last.endswith("; spool report: outage unsent_records 10->28, left_s 99900->99720, "
+                         "bind records->records; after the drain unsent_records 3 (bound 6)"), last
+
+
+def test_unsent_records_not_growing_over_the_outage_fails(tree):
+    res, _ = report(tree, STUCK="1")
+    assert res.returncode == 1, res.stdout
+    assert verdict(res) == ("FAIL spool_drain: spool report: unsent_records did not grow over "
+                            "the outage (4->4)"), res.stdout
+    assert (tree / "hpcperfstats.conf").read_text() == CONF
+
+
+def test_left_s_flat_with_the_same_bind_fails(tree):
+    res, _ = report(tree, LEFT_FLAT="1")
+    assert res.returncode == 1, res.stdout
+    assert verdict(res) == ("FAIL spool_drain: spool report: left_s did not fall (100000->100000)"
+                            " and bind stayed records over the outage"), res.stdout
+
+
+def test_left_s_flat_with_a_bind_change_passes(tree):
+    res, _ = report(tree, LEFT_FLAT="1", BIND2="warmup")
+    assert res.returncode == 0, res.stdout
+    assert "bind records->warmup" in verdict(res), res.stdout
+
+
+def test_backlog_left_after_the_drain_fails(tree):
+    res, _ = report(tree, POST_UNSENT="40")
+    assert res.returncode == 1, res.stdout
+    assert verdict(res) == ("FAIL spool_drain: spool report: unsent_records=40 after the drain, "
+                            "pre-outage 4 (bound 6)"), res.stdout
+
+
+def test_pre_outage_level_raises_the_bound(tree):
+    res, _ = report(tree, POST_UNSENT="9", PRE_UNSENT="12")
+    assert res.returncode == 0, res.stdout
+    assert "after the drain unsent_records 9 (bound 12)" in verdict(res), res.stdout
+
+
+def test_no_trailer_after_the_drain_fails(tree):
+    res, _ = report(tree, NO_POST="1", HPCS_SPOOL_TRAILER_WAIT="0.5")
+    assert res.returncode == 1, res.stdout
+    assert verdict(res) == ("FAIL spool_drain: spool report: no DEBUG trailer within 0.5 s after "
+                            "the drain"), res.stdout
+
+
+def test_debug_status_lines_without_a_trailer_fail(tree):
+    res, _ = report(tree, TRAILERS="bare")
+    assert res.returncode == 1, res.stdout
+    assert verdict(res) == ("FAIL spool_drain: spool report: no %spool v=1 trailer in the DEBUG "
+                            "status lines"), res.stdout
+
+
+def test_release_build_with_the_report_is_not_run_and_names_the_site_window(tree):
+    res, _ = report(tree, TRAILERS="")
+    assert res.returncode == 0, res.stdout
+    assert verdict(res).endswith("; spool report NOT_RUN (no DEBUG status line: a release build "
+                                 "logs no trailer)"), res.stdout
+    out = res.stdout.splitlines()
+    i = out.index("== site trailer check (site host, checkout root, after the visit):")
+    block = out[i + 1:out.index("== end site trailer check")]
+    assert block[0] == "podman exec -i hpcperfstats_pipeline_1 python3 - \\"
+    assert block[1] == "  --host %s \\" % os.uname()[1]
+    assert re.match(r"^  --start \S+Z --end \S+Z \\$", block[2]), block
+    assert re.match(r"^  --outage \S+Z \S+Z \\$", block[3]), block
+    assert block[4] == "  --sample-period 0.1 --warmup-max-s 1200 \\", block
+    assert block[5] == "  < monitor/measurement/bin/spool_trailer_check.py"
+    assert all(len(line) <= 68 for line in block), block
+
+
+def test_older_daemon_is_not_run_and_prints_no_site_check(tree):
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout
+    assert "spool report: no (spool_left_s= in " in res.stdout
+    assert verdict(res).endswith("; spool report NOT_RUN (the installed daemon has no "
+                                 "spool_left_s=: older build)"), res.stdout
+    assert "site trailer check" not in res.stdout

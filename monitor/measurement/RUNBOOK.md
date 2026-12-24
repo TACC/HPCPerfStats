@@ -301,6 +301,8 @@ What it does, as root with the unit installed and the harness not running:
 4. Restores the conf, starts the unit and polls the dump dir until no segment is left, within `2 * send_freq + 60` s.
 
 The check passes when every segment retired was the oldest one left, `spool.cursor` never moved back, the dump dir holds no segment within the bound, and the journal of the window has no lost or dropped sample.
+When the installed daemon has the spool report (`spool_left_s=` in `/usr/sbin/hpcperfstatsd`), a DEBUG daemon's `%spool v=1` trailers in its status lines must show `unsent_records` growing and `left_s` falling (or `bind` changing) over the outage, and the first trailer after the drain must be back at the pre-outage level or the RAM window; a release or older daemon makes these items `NOT_RUN` in the PASS line.
+With the report the output also holds the site trailer check block (`== site trailer check ...`), which the operator runs on the site host after the visit ([Run the correctness campaign](../docs/how-to/run-correctness-campaign.md#check-the-spool-trailer-on-the-site)).
 The conf and the unit state come back on every exit path; the conf is never printed.
 The restored daemon sends the backlog to the site broker, so those samples reach the archive.
 Polling sees a drain that one send call finishes as one step; the send order itself is checked message by message by the outage case of `tests/test_rabbitmq_integration.sh` on the dev host.
